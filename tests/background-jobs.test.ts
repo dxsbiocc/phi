@@ -13,7 +13,11 @@ import {
   AnimatedListItem
 } from '../src/renderer/src/features/jobs/components/AnimatedList'
 
-import type { BackgroundAgentJob, BackgroundShellJob } from '../src/shared/backgroundJobTypes'
+import {
+  stripDelegatedTaskContext,
+  type BackgroundAgentJob,
+  type BackgroundShellJob
+} from '../src/shared/backgroundJobTypes'
 import type { EnvironmentBuild } from '../src/shared/environmentBuildTypes'
 import type { RemoteProjectUploadJob } from '../src/shared/remoteProjectUploadTypes'
 import type { WrapperRun } from '../src/shared/wrapperTypes'
@@ -37,6 +41,7 @@ import { BackgroundJobHistory } from '../src/renderer/src/features/jobs/lib/back
 import {
   jobDetailFields,
   jobOperation,
+  jobSubtitle,
   remoteJupyterEntryLabel,
   remoteJupyterPhaseLabel
 } from '../src/renderer/src/features/jobs/lib/backgroundJobLabels'
@@ -1259,4 +1264,68 @@ test('persisted MCP install history preserves MCP operation and detail label', (
     fields.some((field) => field.label === 'MCP' && field.value === 'PubMed'),
     `expected MCP field label in restored history, got ${JSON.stringify(fields)}`
   )
+})
+
+test('stripDelegatedTaskContext removes Phi execution context prefix from subagent job subtitles and details', () => {
+  const wrapped = [
+    'Phi execution context:',
+    '- Current project working directory (cwd): /tmp/project',
+    '- All generated files must stay under this cwd so Phi can preview and open them.',
+    '',
+    'Delegated task:',
+    'Draw a publication-quality volcano plot from ./data/deg_results.csv'
+  ].join('\n')
+  assert.equal(
+    stripDelegatedTaskContext(wrapped),
+    'Draw a publication-quality volcano plot from ./data/deg_results.csv'
+  )
+  assert.equal(
+    stripDelegatedTaskContext(
+      'Phi execution context:\n- Current project working directory (cwd): /tmp/truncated-only'
+    ),
+    ''
+  )
+  assert.equal(stripDelegatedTaskContext('Plain delegated task'), 'Plain delegated task')
+
+  const item = selectBackgroundJobs([{ ...agent, task: wrapped }], []).active[0]
+  assert.ok(item)
+  assert.equal(
+    jobSubtitle(item),
+    'Draw a publication-quality volcano plot from ./data/deg_results.csv'
+  )
+  const fields = jobDetailFields(item, Date.parse('2026-12-15T10:01:00.000Z'))
+  assert.ok(
+    fields.some(
+      (field) =>
+        field.value === 'Draw a publication-quality volcano plot from ./data/deg_results.csv'
+    )
+  )
+  assert.ok(!fields.some((field) => field.value.includes('Phi execution context:')))
+
+  // Persisted legacy history snapshot containing an already-truncated Phi execution context prefix
+  const legacyHistoryItem = {
+    kind: 'history' as const,
+    key: 'agent:legacy-1:run-1',
+    active: false,
+    startedAt: Date.parse('2026-12-15T09:00:00.000Z'),
+    finishedAt: Date.parse('2026-12-15T09:01:00.000Z'),
+    snapshot: {
+      key: 'agent:legacy-1:run-1',
+      sourceKind: 'agent' as const,
+      title: 'Visualization',
+      startedAt: Date.parse('2026-12-15T09:00:00.000Z'),
+      finishedAt: Date.parse('2026-12-15T09:01:00.000Z'),
+      status: { tone: 'done' as const, label: '已完成' },
+      fields: [
+        { label: '对话', value: '绘制火山图' },
+        {
+          label: '任务',
+          value: 'Phi execution context:\n- Current project working directory (cwd): /tmp/old'
+        }
+      ]
+    }
+  }
+  assert.equal(jobSubtitle(legacyHistoryItem), '')
+  const legacyFields = jobDetailFields(legacyHistoryItem, Date.parse('2026-12-15T10:01:00.000Z'))
+  assert.ok(!legacyFields.some((field) => field.value.includes('Phi execution context:')))
 })

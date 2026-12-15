@@ -9,6 +9,7 @@ const KERNEL_RECEIPT_FILE = 'agent-runs.jsonl'
 export interface ColdKernelChildRun {
   readonly id: string
   readonly agent: string
+  readonly task: string
   readonly background: boolean
   readonly status: 'completed' | 'failed' | 'aborted' | 'interrupted'
   readonly startedAt: number
@@ -18,6 +19,7 @@ export interface ColdKernelChildRun {
 interface AcceptedReceipt {
   readonly requestId: string
   readonly agent: string
+  readonly task: string
   readonly background: boolean
 }
 
@@ -102,6 +104,7 @@ function parseReceipts(content: string): Map<string, ReceiptState> {
         accepted: {
           requestId,
           agent: receipt.agent,
+          task: receipt.task,
           background: receipt.background
         }
       })
@@ -180,6 +183,7 @@ export function readColdKernelChildRuns(
         {
           id: state.started.runId,
           agent: state.accepted.agent,
+          task: state.accepted.task,
           background: state.accepted.background,
           status: coldStatus(state.terminal?.status),
           startedAt: state.started.startedAt,

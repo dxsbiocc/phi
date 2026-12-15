@@ -2,9 +2,10 @@ import { getUiLocale } from '../../../lib/i18n'
 import { jobsCopy } from './jobsCopy'
 import { resourceUi } from '../../../lib/resourceUi'
 import { connectorJobCopy } from './connectorJobCopy'
-import type {
-  BackgroundAgentJob,
-  BackgroundShellJob
+import {
+  stripDelegatedTaskContext,
+  type BackgroundAgentJob,
+  type BackgroundShellJob
 } from '../../../../../shared/backgroundJobTypes'
 import type {
   RemoteJupyterStartJob,
@@ -342,6 +343,7 @@ const OPERATION_LABELS: Record<
 const UPGRADE_ACTION_VALUES = new Set(['Upgrade', '升级'])
 const UNINSTALL_ACTION_VALUES = new Set(['Uninstall', '卸载'])
 const VERSION_FIELD_LABELS = new Set(['Version', '版本'])
+const TASK_FIELD_LABELS = new Set(['Task', '任务'])
 
 function historyField(snapshot: JobHistorySnapshot, labels: Set<string>): string | undefined {
   return snapshot.fields.find((field) => labels.has(field.label))?.value || undefined
@@ -405,13 +407,18 @@ export function jobOperation(item: UnifiedBackgroundJob): string {
 
 /** The object the operation acted on, when the title does not already name it. */
 function operationTarget(item: UnifiedBackgroundJob): string | undefined {
-  if (item.kind === 'history')
-    return item.snapshot.sourceKind === 'plugin' || item.snapshot.sourceKind === 'uninstall'
-      ? historyField(item.snapshot, VERSION_FIELD_LABELS)
-      : undefined
+  if (item.kind === 'history') {
+    if (item.snapshot.sourceKind === 'plugin' || item.snapshot.sourceKind === 'uninstall') {
+      return historyField(item.snapshot, VERSION_FIELD_LABELS)
+    }
+    if (item.snapshot.sourceKind === 'agent') {
+      return stripDelegatedTaskContext(historyField(item.snapshot, TASK_FIELD_LABELS) ?? '') || undefined
+    }
+    return undefined
+  }
   if (item.kind === 'plugin') return item.install.version || undefined
   if (item.kind === 'uninstall') return item.uninstall.version || item.uninstall.detail || undefined
-  if (item.kind === 'agent') return item.run.task || undefined
+  if (item.kind === 'agent') return stripDelegatedTaskContext(item.run.task) || undefined
   if (item.kind === 'wrapper') {
     const title = jobTitle(item)
     if (item.run.workflow?.name && item.run.workflow.name !== title) return item.run.workflow.name
@@ -619,10 +626,13 @@ function timeLabel(value: string | number | undefined): string {
 /** Fields of the in-panel detail view. Connector and Jupyter jobs add their own sections. */
 export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobDetailField[] {
   if (item.kind === 'history') {
-    return item.snapshot.fields.map((field) => ({
-      ...field,
-      value: historyPluginTitle(item.snapshot.key, field.value)
-    }))
+    return item.snapshot.fields.flatMap((field) => {
+      if (item.snapshot.sourceKind === 'agent' && TASK_FIELD_LABELS.has(field.label)) {
+        const cleanTask = stripDelegatedTaskContext(field.value)
+        return cleanTask ? [{ ...field, value: cleanTask }] : []
+      }
+      return [{ ...field, value: historyPluginTitle(item.snapshot.key, field.value) }]
+    })
   }
   const status = jobStatus(item).label
   const fields: Array<JobDetailField | undefined> = (() => {
@@ -656,10 +666,11 @@ export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobD
             : undefined,
           item.job.error ? { label: jobsCopy.error, value: item.job.error, mono: true } : undefined
         ]
-      case 'agent':
+      case 'agent': {
+        const cleanTask = stripDelegatedTaskContext(item.run.task)
         return [
           { label: jobsCopy.conversation, value: item.run.sessionTitle },
-          { label: jobsCopy.task, value: item.run.task },
+          cleanTask ? { label: jobsCopy.task, value: cleanTask } : undefined,
           { label: jobsCopy.status, value: status },
           item.run.historyAvailable === false
             ? {
@@ -679,6 +690,7 @@ export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobD
             ? { label: jobsCopy.toolCall, value: jobsCopy.valueSteps(item.run.toolCalls) }
             : undefined
         ]
+      }
       case 'shell':
         return [
           { label: jobsCopy.conversation, value: item.run.sessionTitle },

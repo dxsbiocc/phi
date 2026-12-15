@@ -1,4 +1,7 @@
-import type { BackgroundAgentJob } from '../../../shared/backgroundJobTypes'
+import {
+  stripDelegatedTaskContext,
+  type BackgroundAgentJob
+} from '../../../shared/backgroundJobTypes'
 import { isRecord } from '../../../shared/guards'
 import { hostAgentExecutionId } from '../../../shared/hostAgentExecution'
 import { messageContentTitleText } from '../../../shared/sessionTitle'
@@ -88,7 +91,10 @@ function liveBackgroundAgentJob(
       sessionPath: phiOnlySessionPath(origin.phiSessionId),
       sessionTitle: messageContentTitleText(manifest.title) || '新对话',
       agentName,
-      task: (options.optionalStringField(value, 'task') ?? '').slice(0, 300),
+      task: stripDelegatedTaskContext(options.optionalStringField(value, 'task') ?? '').slice(
+        0,
+        300
+      ),
       state,
       background: value.background === true,
       startedAt: new Date(startedAt).toISOString(),
@@ -113,6 +119,7 @@ function liveBackgroundAgentJob(
 interface ColdRun {
   readonly id: string
   readonly agent: string
+  readonly task?: string
   readonly background: boolean
   readonly status: 'queued' | 'running' | 'completed' | 'failed' | 'aborted' | 'interrupted'
   readonly startedAt: number
@@ -133,7 +140,7 @@ function coldBackgroundAgentJob(
       sessionPath: phiOnlySessionPath(manifest.sessionId),
       sessionTitle: messageContentTitleText(manifest.title) || '新对话',
       agentName: run.agent,
-      task: '',
+      task: stripDelegatedTaskContext(run.task ?? '').slice(0, 300),
       state:
         run.status === 'completed'
           ? 'done'
