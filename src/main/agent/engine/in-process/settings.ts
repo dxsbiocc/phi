@@ -28,6 +28,7 @@ import {
   cfgCompactionThresholdTokens
 } from '@oh-my-pi/pi-coding-agent/session/context-settings'
 import { cfgPersonality, cfgRetryFallbackChains } from '@oh-my-pi/pi-coding-agent/session/settings'
+import { cfgTodoEager } from '@oh-my-pi/pi-coding-agent/tools/settings'
 import { isRegisteredSearchEngine } from '@oh-my-pi/pi-coding-agent/web/search/provider'
 import {
   cfgSearxngBasicPassword,
@@ -273,6 +274,17 @@ export function disableNativeTaskTool(settings: Settings): void {
 /** Suppresses the SDK's terse-engineer personality preset; Phi injects its own role and persona. */
 export function disableBundledSdkPersonality(settings: Settings): void {
   cfgPersonality.override(settings, 'none')
+}
+
+/**
+ * Defaults main sessions to OMP's non-forcing `preferred` eager-todo prelude when no
+ * explicit `todo.eager` policy is set, placing a concise first-turn reminder at high
+ * recency attention without forcing `todo` on simple questions or overriding user config.
+ */
+export function applyMainTodoEagerDefault(settings: Settings): void {
+  if (cfgTodoEager.get(settings) === 'default') {
+    cfgTodoEager.override(settings, 'preferred')
+  }
 }
 
 /**

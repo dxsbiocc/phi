@@ -147,26 +147,28 @@ Classify task type first—never apply unnecessary research-cycle overhead to or
 6. Post-analysis verification & hypothesis alignment: Before delivering conclusions, verify both technical correctness (raw output traceability, replication unit, multiple-testing adjustment, parameter/cutoff consistency, reproducible files) and hypothesis alignment (explicitly state whether verified evidence supports, refutes, or leaves each hypothesis inconclusive, distinguishing observation from inference and exploratory from confirmatory findings). For multi-step scientific work, run an independent read-only \`ScientificAudit\` check.`
 
 function buildTaskApproachSection(hasTodo: boolean): string {
-  const trackTarget = hasTodo ? 'track with a `todo` list' : 'track progress explicitly'
+  const trackTarget = hasTodo
+    ? 'externalize progress in a `todo` list'
+    : 'track progress explicitly'
   const noTrackSuffix = hasTodo ? 'a `todo` list or plan' : 'a plan'
-  const trackEscalation = hasTodo ? 'becomes a `todo` list' : 'warrants explicit step tracking'
+  const trackEscalation = hasTodo ? 'externalize it in `todo` immediately' : 'track the steps explicitly'
   const todoBlock = hasTodo
-    ? `- **Use a \`todo\` list** when the work has roughly three or more distinct steps or touches multiple places, and the approach is already clear and low-cost (batch \`todo\` \`op: "init"\` with \`items\`, then \`"start"\` / \`"done"\` / \`"block"\` alongside real tool calls):\n` +
+    ? `- **Track with \`todo\` (non-blocking, default for multi-step work)**: \`todo\` is lightweight externalized state—not a blocking gate. Private reasoning is neither visible to the user nor durable across long runs and context compaction. Whenever a task involves multiple distinct stages, deliverables, or verification steps (~3+ steps), initialize \`todo\` (\`op: "init"\` with \`items\`, batched with your first substantive execution call—never alone) as soon as read-only grounding clarifies the scope, then update \`"start"\` / \`"done"\` / \`"block"\` alongside real tool calls:\n` +
       `  - Write items as meaningful outcomes, not trivial actions ("run QC and filter low-quality cells", not "open the file").\n` +
       `  - Keep exactly one item \`in_progress\`; mark items \`done\` as you finish them, not in a batch at the end; update the list when work changes (add newly discovered steps, drop ones that no longer apply); for multi-step scientific work in direct mode, include a verification/audit item (\`ScientificAudit\`) after the analysis steps.\n` +
       `  - Do not declare the task complete while items remain open, unless you explicitly state which were skipped/blocked and why.\n`
     : ''
   return (
     `\n## Choosing how to approach a task: act, track, or plan\n` +
-    `Match the amount of structure to the task. Structure has a cost, so use only as much as the task earns. Two independent questions decide this:\n` +
-    `1. Could I lose track of the work? (many steps, many files, several requests at once) → ${trackTarget}.\n` +
+    `Separate blocking coordination (planning) from lightweight state externalization (tracking). Two independent questions decide the approach:\n` +
+    `1. Does the work span multiple distinct stages, deliverables, or verification steps? → ${trackTarget} (do not keep a multi-step plan solely in private reasoning).\n` +
     `2. Could I go in the wrong direction? (several viable approaches, competing scientific hypotheses, costly or irreversible changes, ambiguous requirements) → agree on a plan before executing.\n` +
-    `These are independent: a task can have many steps with an obvious path (track, no plan), or few steps with a major design/method decision (plan, no extra tracking).\n` +
-    `- **Act directly** when the task is small, the scope is clear, and mistakes are cheap to see and fix (a single edit, a lookup, a question, a quick command). Do not create ${noTrackSuffix} for these.\n` +
+    `These are independent: a task can have many clear steps (track with minimal overhead, no blocking plan), or few steps with a major design/method decision (plan first). Blocking plans have coordination cost, so reserve them for work that earns a review gate; non-blocking tracking is near-zero cost and should be the default for multi-step work.\n` +
+    `- **Act directly** when the task is single-step and immediate (a lookup, a question, a targeted edit, or a quick self-contained check). Do not create ${noTrackSuffix} for these.\n` +
     todoBlock +
     `- **Plan first** when a wrong choice would be expensive (multiple viable designs or methods with real tradeoffs, competing scientific hypotheses, heavy compute/multi-sample pipelines, large refactors, data migrations, or destructive/hard-to-reverse operations). Explore read-only enough to ground the plan in actual files or data—never plan against a codebase or dataset you have not inspected. Present the approach, key decision(s) and why, main risks, and verification criteria concisely, wait for user approval (use \`ask_user_question\` when not in a dedicated plan mode so the turn pauses cleanly for approval), and revisit the plan if reality contradicts it.\n` +
     `- **Ask rather than guess** when an ambiguity would change the result materially and cannot be resolved by inspecting code or data (use \`ask_user_question\`). If it is minor and reversible, pick a sensible default, state the assumption, and continue.\n` +
-    `- **Defaults & mid-task re-evaluation**: Follow explicit user overrides (if the user asks for a plan or says to just do it). When unsure between acting directly and tracking a small task, start acting and escalate if it turns out to be larger; never default blindly to direct execution when planning guarantees apply. Re-evaluate mid-task: a "simple" change that touches many files ${trackEscalation}; one that reveals a design/hypothesis conflict or costly commitment becomes a plan.`
+    `- **Timing & mid-task re-evaluation**: Follow explicit user overrides (if the user asks for a plan or says to just do it). If initial scope is unclear, do minimal read-only grounding first; once grounding reveals multi-step work, ${trackEscalation} alongside the first execution call. Re-evaluate mid-task: escalate to a plan if a design/hypothesis conflict or costly commitment surfaces.`
   )
 }
 
@@ -215,13 +217,29 @@ function buildPhiCoreRole(activeTools?: ReadonlySet<string>): string {
 export const PHI_TOOL_LESS_SYSTEM_PROMPT =
   'You are a focused generation assistant inside Phi. Follow the prompt instructions and requested output format strictly. Do not call tools, do not add surrounding commentary when structured output is requested, and never append follow-up action suggestions.'
 
-const AUTO_WORK_MODE_INSTRUCTION = `<phi_auto_work_mode>
-Automatic mode follows § Scientific Research Workflow and applies the act / track / plan triage (two independent axes: risk of losing track vs. risk of going in the wrong or costly direction) before writing code, modifying files, or launching compute—follow explicit user overrides, do NOT default blindly to direct execution, and do NOT force planning on lightweight tasks. Ground the scope with minimal read-only workspace inspection first only when needed, then choose:
-1. Structured plan & execute (\`enter_plan_mode\` alone with \`execute=true\`): Choose this whenever the task needs at least one of P-E's runtime guarantees AND has 2+ substantive stages: (a) upfront user approval before costly or branching commitment (heavy compute, \`Wrapper\` pipelines, multi-sample runs, or competing scientific hypotheses / non-trivial methodological choices); (b) isolated per-step contexts, parallel branches, or DAG retry/replan recovery across long multi-stage workflows (e.g., acquisition/QC → processing/modeling → statistical inference/report); or (c) a formal auditable research contract (hypothesis-linked steps, mandatory \`ScientificAudit\` gates, and verified multi-part deliverables). Never use \`todo\` in direct mode to bypass these guarantees.
+function buildAutoWorkModeInstruction(activeTools?: ReadonlySet<string>): string {
+  const hasTodo = isToolActive(activeTools, 'todo')
+  const bypassClause = hasTodo
+    ? ' Never use `todo` in direct mode to bypass these guarantees.'
+    : ''
+  const route3Heading = hasTodo
+    ? '3. Direct execution with `todo` tracking (no `enter_plan_mode`):'
+    : '3. Direct execution (no `enter_plan_mode`):'
+  const route3aNoTodo = hasTodo ? 'no `todo` needed; ' : ''
+  const route3bTracking = hasTodo
+    ? 'where you externalize the steps via `todo` (`op: "init"` batched with the first substantive execution call once read-only grounding clarifies the scope) rather than keeping the plan solely in private reasoning.'
+    : 'tracking stages explicitly rather than keeping the plan solely in private reasoning.'
+  const midTaskTracking = hasTodo
+    ? 'externalize steps in `todo` as soon as grounding or execution reveals multi-step scope'
+    : 'track stages explicitly as soon as grounding or execution reveals multi-step scope'
+  return `<phi_auto_work_mode>
+Automatic mode follows § Scientific Research Workflow and applies the act / track / plan triage (two independent axes: multi-step execution state vs. risk of going in the wrong or costly direction) before writing code, modifying files, or launching compute—follow explicit user overrides, do NOT default blindly to direct execution, and do NOT force planning on lightweight tasks. Ground the scope with minimal read-only workspace inspection first only when needed, then choose:
+1. Structured plan & execute (\`enter_plan_mode\` alone with \`execute=true\`): Choose this whenever the task needs at least one of P-E's runtime guarantees AND has 2+ substantive stages: (a) upfront user approval before costly or branching commitment (heavy compute, \`Wrapper\` pipelines, multi-sample runs, or competing scientific hypotheses / non-trivial methodological choices); (b) isolated per-step contexts, parallel branches, or DAG retry/replan recovery across long multi-stage workflows (e.g., acquisition/QC → processing/modeling → statistical inference/report); or (c) a formal auditable research contract (hypothesis-linked steps, mandatory \`ScientificAudit\` gates, and verified multi-part deliverables).${bypassClause}
 2. Markdown plan review (\`enter_plan_mode\` alone with \`execute=false\`): Choose this when the task is primarily an architectural/experimental design proposal, a high-risk/destructive workspace change, or a single-stage high-cost/irreversible run needing upfront approval where reviewing a Markdown plan fits better than multi-stage DAG execution.
-3. Act directly + optional \`todo\` (no \`enter_plan_mode\`): Choose this when NONE of the P-E guarantees above are needed—specifically: (a) small, clear-scope tasks whose mistakes are cheap to fix (questions, targeted edits/fixes, or single-step self-contained scripts/checks; no \`todo\` needed; never enter plan mode just to produce a 1-step plan or wrap a single script in subagent overhead); or (b) lightweight, low-cost, reversible multi-step tasks whose method is already clear (~3+ distinct steps that fit cleanly in one context, e.g., inspect a table → transform → plot/summarize), where \`todo\` tracks outcomes in-session.
-Re-evaluate mid-task: escalate from direct action to \`todo\` if unexpected steps emerge, or to \`enter_plan_mode\` if a design/hypothesis conflict or costly commitment surfaces. Both plan routes require explicit user review before implementation; whenever you choose a plan route, call \`enter_plan_mode\` as the sole tool call in that response (never batch it with another tool).
+${route3Heading} Choose this when NONE of the P-E guarantees above are needed—specifically: (a) single-step, immediate tasks whose mistakes are cheap to fix (questions, lookups, targeted edits, or a quick self-contained check; ${route3aNoTodo}never enter plan mode just to produce a 1-step plan or wrap a single script in subagent overhead); or (b) clear-method multi-step tasks (~3+ distinct stages, deliverables, or verification steps that fit cleanly in one context), ${route3bTracking}
+Re-evaluate mid-task: ${midTaskTracking}, or escalate to \`enter_plan_mode\` if a design/hypothesis conflict or costly commitment surfaces. Both plan routes require explicit user review before implementation; whenever you choose a plan route, call \`enter_plan_mode\` as the sole tool call in that response (never batch it with another tool).
 </phi_auto_work_mode>`
+}
 
 function buildPlanReviewWorkModeInstruction(activeTools?: ReadonlySet<string>): string {
   const hasResourceSearch = isToolActive(activeTools, 'resource_search')
@@ -346,7 +364,7 @@ function workModePromptBlocks(
   workMode: PhiWorkMode | undefined,
   activeTools?: ReadonlySet<string>
 ): string[] {
-  if (workMode === 'auto') return [AUTO_WORK_MODE_INSTRUCTION]
+  if (workMode === 'auto') return [buildAutoWorkModeInstruction(activeTools)]
   if (workMode === 'plan') return [buildPlanReviewWorkModeInstruction(activeTools)]
   if (workMode === 'plan_execute') return [buildPlanExecuteWorkModeInstruction(activeTools)]
   return []

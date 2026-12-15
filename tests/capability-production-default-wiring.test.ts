@@ -266,6 +266,12 @@ if (!bunRuntime) {
 
     const entry = sessions.get(sessionId)
     assert.ok(entry, 'session must be registered in sessions map')
+    const { cfgTodoEager } = await import('@oh-my-pi/pi-coding-agent/tools/settings')
+    assert.equal(
+      cfgTodoEager.get(entry.result.session.settings),
+      'preferred',
+      'production-default Main session must default todo.eager to non-forcing preferred'
+    )
 
     const capturedPrompts: string[] = []
     const capturedTools: string[][] = []
@@ -273,6 +279,12 @@ if (!bunRuntime) {
 
     await entry.result.session.prompt(
       'Please run single-cell RNA-seq quality control and Visium spatial transcriptomics deconvolution on my dataset.'
+    )
+    assert.ok(
+      entry.result.session.agent.state.messages.some(
+        (m) => (m as { customType?: string }).customType === 'eager-todo-prelude'
+      ),
+      'production-default Main session must inject non-forcing eager-todo-prelude on first actionable prompt'
     )
 
     assert.ok(capturedPrompts.length >= 1, 'LLM streamFn must be invoked')

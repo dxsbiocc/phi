@@ -37,6 +37,7 @@ import {
   applyAutoCompactionOverrides,
   applyEvalPythonInterpreterOverride,
   applyForeignHomeSkillsPolicy,
+  applyMainTodoEagerDefault,
   createPhiSettings,
   disableBundledSdkPersonality,
   disableNativeTaskTool,
@@ -231,7 +232,10 @@ async function createSessionBody(input: {
       ? desktopMemory.memoryBlock
       : undefined
   const noTools = record.noTools === 'all' || record.noTools === true
-  if (!noTools) disableFeaturedApiKeyAutoDiscovery(agentDir)
+  if (!noTools) {
+    applyMainTodoEagerDefault(settings)
+    disableFeaturedApiKeyAutoDiscovery(agentDir)
+  }
   const mcpServers = sessionMcpServers(record.mcpServers)
   const desktopMcpBinding = isRecord(record.desktopMcp)
     ? stringValue(record.desktopMcp.bindingId)

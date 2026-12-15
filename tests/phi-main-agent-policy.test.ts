@@ -196,10 +196,23 @@ test('automatic work mode alone receives routing criteria and preserves user rev
   assert.match(automatic, /do NOT default blindly to direct execution/i)
   assert.match(automatic, /Never use `todo` in direct mode to bypass these guarantees/i)
   assert.match(automatic, /competing scientific hypotheses/i)
-  assert.match(
-    automatic,
-    /lightweight, low-cost, reversible multi-step tasks whose method is already clear/i
-  )
+  assert.match(automatic, /Direct execution with `todo` tracking/i)
+  assert.match(automatic, /multi-step execution state vs\. risk of going in the wrong or costly direction/i)
+  assert.match(automatic, /clear-method multi-step tasks/i)
+  assert.match(automatic, /rather than keeping the plan solely in private reasoning/i)
+  assert.doesNotMatch(automatic, /optional `todo`|risk of losing track/i)
+  const automaticWithoutTodo = buildPhiMainSystemPrompt([], {
+    workMode: 'auto',
+    activeTools: new Set(['bash', 'read', 'write', 'enter_plan_mode'])
+  }).join('\n')
+  assert.doesNotMatch(automaticWithoutTodo, /\btodo\b/i)
+  const rpcAutoWithTodo =
+    rpcWorkModePrompt('auto', ['enter_plan_mode', 'todo'], ['enter_plan_mode']) ?? ''
+  assert.match(rpcAutoWithTodo, /direct execution with todo tracking/i)
+  assert.doesNotMatch(rpcAutoWithTodo, /risk of losing track/i)
+  const rpcAutoWithoutTodo =
+    rpcWorkModePrompt('auto', ['enter_plan_mode'], ['enter_plan_mode']) ?? ''
+  assert.doesNotMatch(rpcAutoWithoutTodo, /\btodo\b/i)
   assert.match(automatic, /Structured plan & execute/i)
   assert.match(automatic, /Direct execution/i)
   assert.match(automatic, /execute=false/)
@@ -426,8 +439,14 @@ test('Phi core role encodes scientific rigor pillars, notebook contract, and cle
   assert.match(rendered, /hidden state/)
   assert.match(rendered, /Switch methods mid-task/)
   assert.match(rendered, /## Choosing how to approach a task: act, track, or plan/)
-  assert.match(rendered, /Could I lose track of the work\?/)
+  assert.match(
+    rendered,
+    /Does the work span multiple distinct stages, deliverables, or verification steps\?/
+  )
   assert.match(rendered, /Could I go in the wrong direction\?/)
+  assert.match(rendered, /Separate blocking coordination \(planning\) from lightweight state externalization/)
+  assert.match(rendered, /Track with `todo` \(non-blocking, default for multi-step work\)/)
+  assert.doesNotMatch(rendered, /Structure has a cost|Could I lose track of the work\?|optional `todo`/)
   assert.match(rendered, /Keep exactly one item `in_progress`/)
   assert.match(rendered, /Ask rather than guess/)
   assert.match(rendered, /Re-evaluate mid-task/)
