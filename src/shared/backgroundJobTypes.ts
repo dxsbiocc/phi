@@ -1,7 +1,7 @@
 export type BackgroundAgentStepEntry = {
   at: string
   label: string
-  status?: 'running' | 'completed' | 'failed'
+  status?: 'running' | 'completed' | 'failed' | 'cancelled'
 }
 
 export type BackgroundAgentJob = {

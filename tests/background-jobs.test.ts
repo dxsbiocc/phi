@@ -35,7 +35,8 @@ import {
 import { groupBackgroundJobs } from '../src/renderer/src/features/jobs/lib/backgroundJobGroups'
 import {
   remoteJupyterEntryLabel,
-  remoteJupyterPhaseLabel
+  remoteJupyterPhaseLabel,
+  sanitizeAgentTaskText
 } from '../src/renderer/src/features/jobs/lib/backgroundJobLabels'
 import type { RemoteJupyterStartJob } from '../src/shared/remoteJupyterJobTypes'
 import {
@@ -1316,4 +1317,84 @@ test('categorizeBackgroundJobs separates cancelled count on flat jobs', () => {
   assert.equal(compute.completedCount, 0)
   assert.equal(compute.cancelledCount, 1)
   assert.equal(compute.defaultExpanded, false)
+})
+
+test('sanitizeAgentTaskText strips tool.ts Delegated task heading, single-line fallback, and truncated boilerplate', () => {
+  assert.equal(
+    sanitizeAgentTaskText(
+      'Phi execution context:\n- Current project working directory (cwd): /tmp/phi\n- Treat input/data paths outside cwd as read-only.\n\nDelegated task:\nRun fastqc on sample_A.fastq.gz'
+    ),
+    'Run fastqc on sample_A.fastq.gz'
+  )
+  assert.equal(
+    sanitizeAgentTaskText(
+      'Phi execution context: - cwd: /tmp/phi Delegated task: Inspect MultiQC summary'
+    ),
+    'Inspect MultiQC summary'
+  )
+  assert.equal(
+    sanitizeAgentTaskText(
+      'Phi execution context: - Current project working directory (cwd): /tmp/phi - Treat input/data paths outside cwd as read-only. Do not create sibling'
+    ),
+    ''
+  )
+})
+
+test('detail view uses locale-aware label widths and cancelled status for cancelled agent and environment entries', () => {
+  try {
+    const cancelledAgent: BackgroundAgentJob = {
+      ...agent,
+      state: 'cancelled',
+      completedAt: '2026-09-27T10:01:00.000Z',
+      recentSteps: [
+        { at: '2026-09-27T10:00:01.000Z', label: 'read sample.csv', status: 'completed' },
+        { at: '2026-09-27T10:00:10.000Z', label: 'wrapper_wait wrun_1', status: 'cancelled' }
+      ]
+    }
+    const [agentItem] = selectBackgroundJobs([cancelledAgent], []).recent
+    assert.ok(agentItem)
+    setUiLanguage('en')
+    const enMarkup = render(
+      createElement(BackgroundJobDetail, {
+        item: agentItem,
+        nowMs: Date.parse('2026-09-27T10:02:00.000Z'),
+        busy: false,
+        onBack: () => undefined,
+        onStop: () => undefined,
+        onOpenSession: () => undefined
+      })
+    )
+    assert.match(enMarkup, /grid-template-columns:96px minmax\(0, 1fr\)/)
+    assert.match(enMarkup, /title="Conversation"/)
+    assert.match(enMarkup, /data-phi-job-activity-status="cancelled"/)
+
+    const cancelledBuild = environment({
+      state: 'cancelled',
+      phase: 'cancelled',
+      finishedAt: '2026-09-27T10:01:00.000Z',
+      entries: [
+        { at: '2026-09-27T10:00:00.000Z', phase: 'check', message: 'preparing', status: 'completed' },
+        { at: '2026-09-27T10:00:05.000Z', phase: 'create', message: 'downloading', status: 'cancelled' },
+        { at: '2026-09-27T10:01:00.000Z', phase: 'cancelled', message: 'environment build cancelled', status: 'cancelled' }
+      ]
+    })
+    const [envItem] = selectBackgroundJobs([], [], {}, [], [cancelledBuild]).recent
+    assert.ok(envItem)
+    setUiLanguage('zh-CN')
+    const zhMarkup = render(
+      createElement(BackgroundJobDetail, {
+        item: envItem,
+        nowMs: Date.parse('2026-09-27T10:02:00.000Z'),
+        busy: false,
+        onBack: () => undefined,
+        onStop: () => undefined,
+        onOpenSession: () => undefined
+      })
+    )
+    assert.match(zhMarkup, /grid-template-columns:68px minmax\(0, 1fr\)/)
+    assert.match(zhMarkup, /data-phi-job-activity-status="cancelled"/)
+    assert.doesNotMatch(zhMarkup, /data-phi-job-activity-status="failed"/)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
 })

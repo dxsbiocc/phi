@@ -1,4 +1,8 @@
-import type { BackgroundAgentJob } from '../../../shared/backgroundJobTypes'
+import { sanitizeAgentTaskText } from '../../../shared/agentTaskText'
+import type {
+  BackgroundAgentJob,
+  BackgroundAgentStepEntry
+} from '../../../shared/backgroundJobTypes'
 import { isRecord } from '../../../shared/guards'
 import { hostAgentExecutionId } from '../../../shared/hostAgentExecution'
 import { messageContentTitleText } from '../../../shared/sessionTitle'
@@ -60,25 +64,6 @@ function liveStartedAt(value: Record<string, unknown>): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
-const EXECUTION_CONTEXT_PREFIX_RE = /^Phi execution context:\s*/i
-const INTERNAL_TAG_BLOCK_RE = /<phi_[a-z0-9_-]+>[\s\S]*?<\/phi_[a-z0-9_-]+>/gi
-const INTERNAL_TAG_RE = /<\/?phi_[a-z0-9_-]+[^>]*>/gi
-
-function sanitizeLiveAgentTask(raw: string): string {
-  if (!raw) return ''
-  let text = raw.replace(INTERNAL_TAG_BLOCK_RE, ' ').replace(INTERNAL_TAG_RE, ' ').trim()
-  if (EXECUTION_CONTEXT_PREFIX_RE.test(text)) {
-    const doubleNewline = text.indexOf('\n\n')
-    if (doubleNewline !== -1) {
-      const remainder = text.slice(doubleNewline + 2).trim()
-      if (remainder) text = remainder
-    } else {
-      const taskMarker = text.search(/\b(?:Task|Objective|User request|Request):/i)
-      text = taskMarker !== -1 ? text.slice(taskMarker).trim() : ''
-    }
-  }
-  return text.trim()
-}
 
 // eslint-disable-next-line complexity -- Preserves the existing strict worker-record validation.
 function liveBackgroundAgentJob(
@@ -106,7 +91,7 @@ function liveBackgroundAgentJob(
       sessionPath: phiOnlySessionPath(origin.phiSessionId),
       sessionTitle: messageContentTitleText(manifest.title) || '新对话',
       agentName,
-      task: sanitizeLiveAgentTask(options.optionalStringField(value, 'task') ?? '').slice(0, 300),
+      task: sanitizeAgentTaskText(options.optionalStringField(value, 'task') ?? '').slice(0, 300),
       state,
       background: value.background === true,
       startedAt: new Date(startedAt).toISOString(),
@@ -125,10 +110,11 @@ function liveBackgroundAgentJob(
             const at = options.optionalStringField(entry, 'at')
             const label = options.optionalStringField(entry, 'label')
             if (!at || !label) return []
-            const status: 'running' | 'completed' | 'failed' | undefined =
+            const status: BackgroundAgentStepEntry['status'] =
               entry.status === 'running' ||
               entry.status === 'completed' ||
-              entry.status === 'failed'
+              entry.status === 'failed' ||
+              entry.status === 'cancelled'
                 ? entry.status
                 : undefined
             return [{ at, label: label.slice(0, 500), ...(status ? { status } : {}) }]

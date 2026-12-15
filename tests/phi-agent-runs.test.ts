@@ -1778,3 +1778,38 @@ test('registry records bounded recentSteps from progress updates and settles run
   assert.equal(failed?.recentSteps?.at(-1)?.label, 'step-60')
   assert.equal(failed?.recentSteps?.at(-1)?.status, 'failed')
 })
+
+test('registry replaces same-id tool step when args arrive and marks running step cancelled on stop', async () => {
+  let time = 1_700_000_100_000
+  const registry = new AgentRunRegistry({ now: () => (time += 1000) })
+  const gate = deferred<AgentRunResult>()
+  const run = await registry.start({
+    agent: 'Wrapper',
+    task: 'Inspect QC',
+    background: true,
+    runner: async ({ onToolStep, signal }) => {
+      onToolStep?.({ id: 'tool-1', toolName: 'wrapper_run', status: 'running' })
+      onToolStep?.({
+        id: 'tool-1',
+        toolName: 'wrapper_run',
+        status: 'running',
+        args: { id: 'fastqc' }
+      })
+      signal?.addEventListener('abort', () => gate.reject(new AgentCancelledError('Wrapper')), {
+        once: true
+      })
+      return gate.promise
+    }
+  })
+  await tick()
+  const mid = registry.get(run.id)
+  assert.equal(mid?.recentSteps?.length, 1)
+  assert.equal(mid?.recentSteps?.[0]?.label, 'wrapper_run fastqc')
+  assert.equal(mid?.recentSteps?.[0]?.status, 'running')
+
+  registry.stop(run.id, { actor: 'user' })
+  const cancelled = await run.done
+  assert.equal(cancelled.state, 'cancelled')
+  assert.equal(cancelled.recentSteps?.length, 1)
+  assert.equal(cancelled.recentSteps?.[0]?.status, 'cancelled')
+})

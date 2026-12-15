@@ -18,7 +18,7 @@ export interface EnvironmentBuildLogEntry {
   at: string
   phase: string
   message: string
-  status?: 'running' | 'completed' | 'failed'
+  status?: 'running' | 'completed' | 'failed' | 'cancelled'
 }
 
 export interface EnvironmentBuild {

@@ -1,4 +1,5 @@
 import { Box, IconButton, Tooltip, Typography } from '@mui/material'
+import { getUiLocale } from '../../../lib/i18n'
 import { PhiIcons } from '../../../icons'
 import { workspacePanelText } from '../../../layout'
 
@@ -19,11 +20,12 @@ export function JobDetailField({
   actionLabel?: string
   onAction?: () => void
 }): React.JSX.Element {
+  const labelWidth = getUiLocale().startsWith('zh') ? '68px' : '96px'
   return (
     <Box
       sx={{
         display: 'grid',
-        gridTemplateColumns: '68px minmax(0, 1fr)',
+        gridTemplateColumns: `${labelWidth} minmax(0, 1fr)`,
         columnGap: 1,
         alignItems: 'baseline',
         minWidth: 0
@@ -32,6 +34,7 @@ export function JobDetailField({
       <Typography
         variant="caption"
         color="text.secondary"
+        title={label}
         sx={{
           ...workspacePanelText.label,
           fontWeight: 500,

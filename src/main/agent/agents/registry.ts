@@ -872,7 +872,8 @@ export class AgentRunRegistry {
     const at = new Date(this.now()).toISOString()
     if (parentStep.status === 'running' && parentStep.args !== undefined) {
       changes.lastStep = describeToolStart(parentStep.toolName, parentStep.args)
-      changes.recentSteps = appendRecentStep(record.snapshot.recentSteps, at, changes.lastStep)
+      const replace = record.currentStepId === rawStep.id
+      changes.recentSteps = appendRecentStep(record.snapshot.recentSteps, at, changes.lastStep, 'running', replace)
     } else if (rawStep.status === 'running' && record.currentStepId !== rawStep.id) {
       changes.recentSteps = appendRecentStep(record.snapshot.recentSteps, at, rawStep.toolName)
     }
@@ -943,7 +944,7 @@ export class AgentRunRegistry {
     record.currentStepId = undefined
     const settledSteps = settleRunningSteps(
       outcome.recentSteps ?? record.snapshot.recentSteps,
-      outcome.state === 'error' ? 'failed' : 'completed'
+      outcome.state === 'error' ? 'failed' : outcome.state === 'cancelled' ? 'cancelled' : 'completed'
     )
     const finalSnapshot: AgentRunSnapshot = {
       ...record.snapshot,

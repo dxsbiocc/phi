@@ -2,6 +2,7 @@ import { getUiLocale } from '../../../lib/i18n'
 import { jobsCopy } from './jobsCopy'
 import { resourceUi } from '../../../lib/resourceUi'
 import { connectorJobCopy } from './connectorJobCopy'
+import { sanitizeAgentTaskText } from '../../../../../shared/agentTaskText'
 import type {
   BackgroundAgentJob,
   BackgroundShellJob
@@ -37,30 +38,7 @@ export const JOB_TONE_COLOR: Record<JobTone, string> = {
 
 export type JobDetailField = { label: string; value: string; mono?: boolean; scroll?: boolean }
 
-const INTERNAL_TAG_BLOCK_RE = /<phi_[a-z0-9_-]+>[\s\S]*?<\/phi_[a-z0-9_-]+>/gi
-const INTERNAL_TAG_RE = /<\/?phi_[a-z0-9_-]+[^>]*>/gi
-const EXECUTION_CONTEXT_PREFIX_RE = /^Phi execution context:\s*/i
-
-/** Strips host-injected system preambles and internal `<phi_*>` tags from agent task text. */
-export function sanitizeAgentTaskText(raw: string): string {
-  if (!raw) return ''
-  let text = raw.replace(INTERNAL_TAG_BLOCK_RE, ' ').replace(INTERNAL_TAG_RE, ' ').trim()
-  if (EXECUTION_CONTEXT_PREFIX_RE.test(text)) {
-    const doubleNewline = text.indexOf('\n\n')
-    if (doubleNewline !== -1) {
-      const remainder = text.slice(doubleNewline + 2).trim()
-      if (remainder) text = remainder
-    } else {
-      const taskMarker = text.search(/\b(?:Task|Objective|User request|Request):/i)
-      if (taskMarker !== -1) {
-        text = text.slice(taskMarker).trim()
-      } else {
-        return ''
-      }
-    }
-  }
-  return text.trim()
-}
+export { sanitizeAgentTaskText }
 
 type PluginInstall = Extract<UnifiedBackgroundJob, { kind: 'plugin' }>['install']
 

@@ -1,7 +1,7 @@
 import { jobsCopy } from '../lib/jobsCopy'
 import { useUiLanguage } from '../../../lib/i18n'
 import { alpha, Box, IconButton, LinearProgress, Stack, Tooltip, Typography } from '@mui/material'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import type { BackgroundAgentJob } from '../../../../../shared/backgroundJobTypes'
 import { PhiIcons } from '../../../icons'
@@ -87,7 +87,18 @@ export function BackgroundJobDetail({
   onOpenSetupTerminal?: (command: string) => void
 }): React.JSX.Element {
   useUiLanguage()
-  const [copied, setCopied] = useState(false)
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
+  const copied = copiedKey === item.key
+  const copiedTimerRef = useRef<number | null>(null)
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current)
+        copiedTimerRef.current = null
+      }
+    },
+    []
+  )
   const status = jobStatus(item)
   const visualState = backgroundJobVisualState(item)
   const statusColor = visualState === 'running' ? 'primary.main' : JOB_TONE_COLOR[status.tone]
@@ -138,9 +149,14 @@ export function BackgroundJobDetail({
         : undefined
 
   const copy = async (): Promise<void> => {
+    const targetKey = item.key
     await navigator.clipboard.writeText(detailText(item, nowMs))
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1200)
+    setCopiedKey(targetKey)
+    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+    copiedTimerRef.current = window.setTimeout(() => {
+      copiedTimerRef.current = null
+      setCopiedKey((current) => (current === targetKey ? null : current))
+    }, 1200)
   }
 
   return (
@@ -343,18 +359,19 @@ export function BackgroundJobDetail({
                 borderColor: 'divider'
               }}
             >
-              {fields.map((field) => {
+              {fields.map((field, index) => {
+                const fieldKey = `${field.label}:${index}`
                 if (
                   item.kind === 'notebook-ai' &&
                   field.label === jobsCopy.generatedContentPreview
                 ) {
-                  return <NotebookJobPreview key={field.label} job={item.job} />
+                  return <NotebookJobPreview key={fieldKey} job={item.job} />
                 }
                 const isConv = isConversationFieldLabel(field.label)
                 const isWrap = field.label === 'Wrapper'
                 return (
                   <JobDetailField
-                    key={field.label}
+                    key={fieldKey}
                     {...field}
                     actionLabel={
                       isConv && canOpenConversation

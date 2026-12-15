@@ -205,7 +205,7 @@ function environmentActivity(
   if (liveEntries?.length) {
     for (const [index, entry] of liveEntries.entries()) {
       const isLast = index === liveEntries.length - 1
-      const isCancelled = entry.phase === 'cancelled'
+      const isCancelled = entry.phase === 'cancelled' || entry.status === 'cancelled'
       const isFailed = !isCancelled && (entry.status === 'failed' || entry.phase === 'failed')
       const extra =
         isLast && item.active && entry.phase === 'create'

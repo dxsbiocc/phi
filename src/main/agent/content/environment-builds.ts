@@ -55,10 +55,11 @@ function cloneBuild(record: EnvironmentBuild): EnvironmentBuild {
 
 function appendBuildEntry(
   entries: EnvironmentBuildLogEntry[] | undefined,
-  nextEntry: EnvironmentBuildLogEntry
+  nextEntry: EnvironmentBuildLogEntry,
+  settlePreviousAs: 'completed' | 'cancelled' = 'completed'
 ): EnvironmentBuildLogEntry[] {
   const next = (entries ?? []).map((entry) =>
-    entry.status === 'running' ? { ...entry, status: 'completed' as const } : { ...entry }
+    entry.status === 'running' ? { ...entry, status: settlePreviousAs } : { ...entry }
   )
   const last = next.at(-1)
   if (last && last.phase === nextEntry.phase && last.message === nextEntry.message) {
@@ -220,12 +221,16 @@ export function createEnvironmentBuilds({
         active.record.message = message
       }
     }
-    active.record.entries = appendBuildEntry(active.record.entries, {
-      at: active.record.finishedAt,
-      phase: active.record.phase,
-      message: active.record.message || state,
-      status: state === 'ready' ? 'completed' : 'failed'
-    })
+    active.record.entries = appendBuildEntry(
+      active.record.entries,
+      {
+        at: active.record.finishedAt,
+        phase: active.record.phase,
+        message: active.record.message || state,
+        status: state === 'ready' ? 'completed' : state === 'cancelled' ? 'cancelled' : 'failed'
+      },
+      state === 'cancelled' ? 'cancelled' : 'completed'
+    )
     remember(active.record.envId)
     publish(active)
   }

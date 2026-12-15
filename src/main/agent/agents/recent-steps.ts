@@ -14,9 +14,18 @@ export function appendRecentStep(
   current: readonly BackgroundAgentStepEntry[] | undefined,
   at: string,
   rawLabel: string,
-  status: BackgroundAgentStepEntry['status'] = 'running'
+  status: BackgroundAgentStepEntry['status'] = 'running',
+  replaceRunning = false
 ): BackgroundAgentStepEntry[] {
   const label = clipStepLabel(rawLabel)
+  if (replaceRunning && current?.length) {
+    const last = current.at(-1)
+    if (last?.status === 'running' && label) {
+      const next = current.map((entry) => ({ ...entry }))
+      next[next.length - 1] = { ...last, label, status }
+      return next
+    }
+  }
   const next = (current ?? []).map((entry) =>
     entry.status === 'running' ? { ...entry, status: 'completed' as const } : { ...entry }
   )
@@ -32,7 +41,7 @@ export function appendRecentStep(
 
 export function settleRunningSteps(
   current: readonly BackgroundAgentStepEntry[] | undefined,
-  status: 'completed' | 'failed'
+  status: 'completed' | 'failed' | 'cancelled'
 ): BackgroundAgentStepEntry[] | undefined {
   if (!current?.length) return current ? [...current] : undefined
   return current.map((entry) => (entry.status === 'running' ? { ...entry, status } : { ...entry }))

@@ -469,7 +469,7 @@ export const agentRunSnapshotSchema = z
           .object({
             at: z.string().min(1),
             label: z.string(),
-            status: z.enum(['running', 'completed', 'failed']).optional()
+            status: z.enum(['running', 'completed', 'failed', 'cancelled']).optional()
           })
           .strict()
       )
