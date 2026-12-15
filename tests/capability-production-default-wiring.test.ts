@@ -306,9 +306,9 @@ if (!bunRuntime) {
       'injected <phi_task_candidates> must include matching installed plugin Specialist SingleCellExpert'
     )
     assert.ok(
-      taskCandidatesBlock.includes('"tool": "capability_search"') &&
-        taskCandidatesBlock.includes('"type": "plugin"'),
-      'installable plugin candidate must instruct capability_search (never raw capability_install without opaque candidateId)'
+      taskCandidatesBlock.includes('"tool": "capability_install"') &&
+        taskCandidatesBlock.includes('"candidateId": "official:plugin:spatial-transcriptomics"'),
+      'installable official plugin candidate must instruct 1-hop capability_install with verified official:<type>:<id> candidateId'
     )
     assert.ok(
       finalPrompt.includes('<phi_capabilities>') &&
@@ -331,8 +331,10 @@ if (!bunRuntime) {
       'Turn 2 must inject <phi_task_candidates> for uninstalled catalog skill'
     )
     assert.ok(
-      turn2Candidates.includes('bulk-rnaseq-deseq2') && turn2Candidates.includes('"type": "skill"'),
-      'Q1: uninstalled catalog skill bulk-rnaseq-deseq2 must be injected with capability_search(type="skill")'
+      turn2Candidates.includes('bulk-rnaseq-deseq2') &&
+        turn2Candidates.includes('"tool": "capability_install"') &&
+        turn2Candidates.includes('"candidateId": "official:skill:bulk-rnaseq-deseq2"'),
+      'Q1: uninstalled official catalog skill bulk-rnaseq-deseq2 must be injected with 1-hop capability_install'
     )
   })
 
@@ -504,8 +506,9 @@ if (!bunRuntime) {
     )?.[0]
     assert.ok(
       planStepTurn2Candidates?.includes('bulk-rnaseq-deseq2') &&
-        planStepTurn2Candidates.includes('"type": "skill"'),
-      'Q3: PlanStep must inject uninstalled catalog skill bulk-rnaseq-deseq2 with capability_search(type="skill")'
+        planStepTurn2Candidates.includes('"tool": "capability_install"') &&
+        planStepTurn2Candidates.includes('"candidateId": "official:skill:bulk-rnaseq-deseq2"'),
+      'Q3: PlanStep must inject uninstalled official catalog skill bulk-rnaseq-deseq2 with 1-hop capability_install'
     )
     await child.dispose()
 

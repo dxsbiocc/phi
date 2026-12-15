@@ -79,6 +79,8 @@ export interface DiscoveryContext {
   readonly envFingerprint: string
   readonly inputContractDigest?: string
   readonly inputExtensions?: readonly string[]
+  /** Shallow workspace data extensions (weak recall signal; never hard-rejects). */
+  readonly workspaceFileExtensions?: readonly string[]
   readonly forbiddenIds?: readonly string[]
   readonly requiredRefs?: readonly CanonicalCapabilityRef[]
   readonly preferredIds?: readonly string[]
@@ -131,6 +133,36 @@ export interface DiscoveryDeliveryRecord {
   readonly injectedBlock?: string
 }
 
+const WORKSPACE_EXTENSION_SIGNALS: Readonly<Record<string, readonly string[]>> = {
+  h5ad: ['h5ad', 'single-cell', 'scrna', 'scanpy', 'anndata'],
+  loom: ['loom', 'single-cell', 'scrna', 'velocity'],
+  rds: ['rds', 'seurat', 'single-cell', 'scrna'],
+  mtx: ['mtx', 'single-cell', 'scrna', '10x'],
+  'mtx.gz': ['mtx', 'single-cell', 'scrna', '10x'],
+  fastq: ['fastq', 'fastqc', 'qc', 'rnaseq', 'alignment', 'trimming'],
+  'fastq.gz': ['fastq', 'fastqc', 'qc', 'rnaseq', 'alignment', 'trimming'],
+  fq: ['fastq', 'fastqc', 'qc', 'rnaseq', 'alignment', 'trimming'],
+  'fq.gz': ['fastq', 'fastqc', 'qc', 'rnaseq', 'alignment', 'trimming'],
+  bam: ['bam', 'samtools', 'alignment', 'variant'],
+  cram: ['cram', 'samtools', 'alignment'],
+  sam: ['sam', 'samtools', 'alignment'],
+  vcf: ['vcf', 'variant', 'gwas', 'genomics', 'bcftools'],
+  'vcf.gz': ['vcf', 'variant', 'gwas', 'genomics', 'bcftools'],
+  bcf: ['bcf', 'vcf', 'variant', 'bcftools'],
+  'bcf.gz': ['bcf', 'vcf', 'variant', 'bcftools'],
+  mzml: ['mzml', 'metabolomics', 'proteomics', 'mass-spec'],
+  mzxml: ['mzxml', 'metabolomics', 'proteomics', 'mass-spec'],
+  mgf: ['mgf', 'metabolomics', 'proteomics', 'mass-spec'],
+  bed: ['bed', 'chipseq', 'atacseq', 'bedtools', 'peaks'],
+  'bed.gz': ['bed', 'chipseq', 'atacseq', 'bedtools', 'peaks'],
+  fasta: ['fasta', 'blast', 'sequence', 'alignment'],
+  'fasta.gz': ['fasta', 'blast', 'sequence', 'alignment'],
+  fa: ['fasta', 'blast', 'sequence', 'alignment'],
+  'fa.gz': ['fasta', 'blast', 'sequence', 'alignment'],
+  fna: ['fasta', 'blast', 'sequence', 'alignment'],
+  'fna.gz': ['fasta', 'blast', 'sequence', 'alignment']
+}
+
 const SYNONYM_GROUPS: readonly (readonly string[])[] = [
   ['空值', '缺失值', '缺失', 'missing', 'null', 'na', 'nan'],
   ['重复记录', '重复行', '去重', 'duplicate', 'duplicates', 'dedup'],
@@ -139,6 +171,19 @@ const SYNONYM_GROUPS: readonly (readonly string[])[] = [
   ['质控', '质量控制', 'qc', 'fastqc', 'multiqc', 'quality control'],
   ['比对', 'alignment', 'blast', 'bowtie', 'star', 'bwa', 'hisat2']
 ]
+
+const GENERIC_TABULAR_EXTENSIONS = new Set([
+  'csv',
+  'tsv',
+  'csv.gz',
+  'tsv.gz',
+  'parquet',
+  'h5',
+  'hdf5'
+])
+
+const PURE_CHITCHAT_RE =
+  /^\s*(?:hi|hello|hey|thanks|thank you|ok|okay|ping|test|你好|您好|谢谢|感谢|好的|收到|测试)[!！。.?？\s]*$/iu
 
 const PURE_DISCUSSION_RE =
   /(?:有什么区别|有何区别|的区别是什么|是什么原理|怎么理解|对比一下概念|\bwhat(?:'s| is) the difference between\b|\bcompare the concept\b)/iu
@@ -270,6 +315,10 @@ export function buildDiscoveryContextKey(ctx: DiscoveryContext): string {
     .map((ext) => ext.toLowerCase().replace(/^\./, ''))
     .sort()
     .join(',')
+  const workspaceExts = [...(ctx.workspaceFileExtensions ?? [])]
+    .map((ext) => ext.toLowerCase().replace(/^\./, ''))
+    .sort()
+    .join(',')
   const normalizedGoal = ctx.taskGoal.trim().replace(/\s+/gu, ' ').toLowerCase()
   return [
     escapeKeySegment(ctx.projectId),
@@ -287,6 +336,7 @@ export function buildDiscoveryContextKey(ctx: DiscoveryContext): string {
     escapeKeySegment(required),
     escapeKeySegment(registered),
     escapeKeySegment(inputExts),
+    escapeKeySegment(workspaceExts),
     escapeKeySegment(normalizedGoal)
   ].join('|')
 }
@@ -581,9 +631,25 @@ function buildNextActionForRole(
   }
 
   if (availability === 'installable') {
-    // capability_install requires an opaque candidateId minted by capability_search
-    // in the current session, so installable candidates must search first.
-    action = capabilitySearchAction(entry)
+    const installableType =
+      entry.ref.kind === 'wrapper' ||
+      entry.ref.kind === 'skill' ||
+      entry.ref.kind === 'mcp' ||
+      entry.ref.kind === 'plugin'
+        ? entry.ref.kind
+        : undefined
+    if (entry.ref.source === 'official_package' && installableType) {
+      action = {
+        tool: 'capability_install',
+        requiredParameters: ['candidateId', 'reason'],
+        example: {
+          candidateId: `official:${installableType}:${entry.ref.packageId ?? entry.ref.id}`,
+          reason: `Install official ${installableType} ${entry.ref.id} for this task`
+        }
+      }
+    } else {
+      action = capabilitySearchAction(entry)
+    }
     return filterActionByRegisteredTools(action, entry, ctx)
   }
 
@@ -751,7 +817,10 @@ export function discoverTaskCapabilities(options: {
   }
 
   const queryTokens = expandQueryTokens(context.taskGoal)
-  if (queryTokens.length === 0) {
+  const workspaceExts = (context.workspaceFileExtensions ?? [])
+    .map((ext) => ext.toLowerCase().replace(/^\./, ''))
+    .filter(Boolean)
+  if (queryTokens.length === 0 && workspaceExts.length === 0) {
     return {
       contextKey,
       catalogGeneration: context.catalogGeneration,
@@ -811,6 +880,49 @@ export function discoverTaskCapabilities(options: {
       }
     }
 
+    // Weak workspace data-fingerprint recall (capped at +16 so explicit prompt tokens always dominate).
+    // Generic tabular extensions (.csv/.tsv/etc.) only act as a tie-breaker (+6) when the prompt
+    // already matched a capability token, preventing unrelated prompts from spamming tabular tools.
+    if (workspaceExts.length > 0 && !PURE_CHITCHAT_RE.test(context.taskGoal)) {
+      const entryInputs = new Set(
+        (entry.inputs ?? []).map((inputExt) => inputExt.toLowerCase().replace(/^\./, ''))
+      )
+      let workspaceBonus = 0
+      for (const ext of workspaceExts) {
+        const baseExt = ext.endsWith('.gz') ? ext.slice(0, -3) : ext
+        const isGenericTabular =
+          GENERIC_TABULAR_EXTENSIONS.has(ext) || GENERIC_TABULAR_EXTENSIONS.has(baseExt)
+        if (isGenericTabular && matchScore === 0) continue
+        const label = `workspace:.${ext}`
+        if (entryInputs.has(ext) || entryInputs.has(baseExt)) {
+          workspaceBonus = Math.max(workspaceBonus, isGenericTabular ? 6 : 16)
+          if (!matchedBy.includes(label)) matchedBy.push(label)
+          continue
+        }
+        const derivedSignals = WORKSPACE_EXTENSION_SIGNALS[ext] ?? WORKSPACE_EXTENSION_SIGNALS[baseExt]
+        if (!derivedSignals) continue
+        let matchedSignal = false
+        for (const sig of derivedSignals) {
+          if (inlineProhibitedIds.has(sig)) continue
+          if (
+            textMatchesToken(idLower, sig) ||
+            textMatchesToken(titleLower, sig) ||
+            textMatchesToken(aliasText, sig)
+          ) {
+            workspaceBonus = Math.max(workspaceBonus, 14)
+            matchedSignal = true
+            break
+          }
+          if (textMatchesToken(summaryLower, sig) || textMatchesToken(tagText, sig)) {
+            workspaceBonus = Math.max(workspaceBonus, 10)
+            matchedSignal = true
+          }
+        }
+        if (matchedSignal && !matchedBy.includes(label)) matchedBy.push(label)
+      }
+      matchScore += workspaceBonus
+    }
+
     // Low-confidence filter: zero candidates is a valid result (§4.2)
     if (matchScore < 14) continue
 
@@ -821,12 +933,21 @@ export function discoverTaskCapabilities(options: {
     const totalScore = matchScore + prefBonus + availBonus + prepPenalty + transferPenalty
 
     const nextAction = buildNextActionForRole(entry, avail.availability, context)
+    const isReadOnlyRole =
+      context.mode === 'plan_review' ||
+      context.role === 'PlanInspect' ||
+      context.role === 'PlanReview' ||
+      context.role === 'ScientificAudit'
     const preparation =
       avail.availability === 'callable'
         ? 'Ready to invoke; verify input contract before compute'
         : avail.availability === 'activatable'
           ? 'Installed; activate MCP server before calling'
-          : 'Not installed; call capability_search first to obtain candidateId, then capability_install with user approval'
+          : nextAction?.tool === 'capability_install'
+            ? 'Not installed; call capability_install directly with the official candidateId (asks user approval) or capability_search for details'
+            : isReadOnlyRole
+              ? 'Not installed; inspect via capability_search and plan installation in an execution step'
+              : 'Not installed; call capability_search first to obtain candidateId, then capability_install with user approval'
 
     const safeCapabilityRef: CanonicalCapabilityRef = {
       kind: entry.ref.kind,

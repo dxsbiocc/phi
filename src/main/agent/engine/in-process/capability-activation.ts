@@ -95,6 +95,8 @@ export interface CapabilityActivationController {
   getDesktopToolNames(): Set<string>
   /** Active desktop MCP tools eligible for controlled child-session proxying (§2.3). */
   listActiveDesktopToolsForProxy(): PhiTool[]
+  /** Active worker-local (leased) MCP tools eligible for controlled child-session proxying (§2.3). */
+  listActiveLeasedToolsForProxy(): PhiTool[]
   /** Closes the currently held desktop MCP binding, if any. */
   closeDesktopMcp(): Promise<void>
   /** Snapshot & restore of monotonically activated MCP tool names (for Plan Mode transitions). */
@@ -252,6 +254,40 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
           throw new Error(`MCP tool "${toolName}" is currently deactivated`)
         }
         return current.execute(toolCallId, params, onUpdate, ctx, signal)
+      }
+    }
+  }
+
+  /**
+   * Adapts a worker-local (leased) OMP CustomTool into a PhiTool delegate for
+   * controlled child-session proxying so PlanStep/Specialists can invoke worker-local MCPs.
+   */
+  private wrapLeasedDelegateTool(tool: CustomTool): PhiTool {
+    const toolName = tool.name
+    const leasedTools = this.leasedTools
+    const activeNames = this.activeNames
+    return {
+      name: tool.name,
+      label: tool.label ?? tool.name,
+      description: tool.description ?? '',
+      site: 'runtime',
+      parameters: (tool.parameters ?? { type: 'object', properties: {} }) as Record<string, unknown>,
+      loadMode: 'essential',
+      async execute(toolCallId, params, onUpdate, ctx, signal) {
+        const current = leasedTools.get(toolName)
+        if (!current) {
+          throw new Error(`MCP tool "${toolName}" is no longer connected`)
+        }
+        if (!activeNames.has(toolName)) {
+          throw new Error(`MCP tool "${toolName}" is currently deactivated`)
+        }
+        return (await current.execute(
+          toolCallId,
+          params as never,
+          onUpdate as never,
+          ctx as never,
+          signal
+        )) as Awaited<ReturnType<PhiTool['execute']>>
       }
     }
   }
@@ -901,6 +937,13 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
     return [...this.desktopTools.entries()]
       .filter(([name]) => this.activeNames.has(name))
       .map(([, tool]) => this.wrapDesktopDelegateTool(tool))
+      .sort((a, b) => stableCompare(a.name, b.name))
+  }
+
+  listActiveLeasedToolsForProxy(): PhiTool[] {
+    return [...this.leasedTools.entries()]
+      .filter(([name]) => this.activeNames.has(name) && !this.desktopTools.has(name))
+      .map(([, tool]) => this.wrapLeasedDelegateTool(tool))
       .sort((a, b) => stableCompare(a.name, b.name))
   }
 

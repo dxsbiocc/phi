@@ -99,11 +99,19 @@ export interface RpcPromptCapabilitySpecialist {
   readonly description?: string
   readonly delegation?: string
 }
+export interface RpcPromptCapabilityCatalogPackage {
+  readonly id: string
+  readonly type: 'wrapper' | 'skill' | 'mcp' | 'plugin'
+  readonly title?: string
+  readonly summary?: string
+  readonly installed?: boolean
+}
 export interface RpcPromptCapabilities {
   readonly wrappers?: readonly RpcPromptCapabilityWrapper[]
   readonly skills?: readonly RpcPromptCapabilitySkill[]
   readonly specialists?: readonly RpcPromptCapabilitySpecialist[]
   readonly unavailableMcpServers?: readonly string[]
+  readonly catalogPackages?: readonly RpcPromptCapabilityCatalogPackage[]
 }
 export interface FacadePromptContext {
   readonly personaMarkdown?: string
@@ -140,7 +148,13 @@ const hasOnlyKeys = (value: Record<string, unknown>, allowed: readonly string[])
 function validateRpcPromptCapabilities(value: unknown): Readonly<RpcPromptCapabilities> {
   if (
     !record(value) ||
-    !hasOnlyKeys(value, ['wrappers', 'skills', 'specialists', 'unavailableMcpServers'])
+    !hasOnlyKeys(value, [
+      'wrappers',
+      'skills',
+      'specialists',
+      'unavailableMcpServers',
+      'catalogPackages'
+    ])
   )
     throw new Error('Invalid trusted Phi prompt capabilities')
 
@@ -149,6 +163,7 @@ function validateRpcPromptCapabilities(value: unknown): Readonly<RpcPromptCapabi
     skills?: readonly RpcPromptCapabilitySkill[]
     specialists?: readonly RpcPromptCapabilitySpecialist[]
     unavailableMcpServers?: readonly string[]
+    catalogPackages?: readonly RpcPromptCapabilityCatalogPackage[]
   } = {}
 
   if (value.wrappers !== undefined) {
@@ -230,6 +245,36 @@ function validateRpcPromptCapabilities(value: unknown): Readonly<RpcPromptCapabi
       servers.push(item)
     }
     result.unavailableMcpServers = Object.freeze(servers)
+  }
+
+  if (value.catalogPackages !== undefined) {
+    if (!Array.isArray(value.catalogPackages) || value.catalogPackages.length > 256)
+      throw new Error('Invalid trusted Phi prompt capabilities')
+    result.catalogPackages = Object.freeze(
+      value.catalogPackages.map((item) => {
+        if (
+          !record(item) ||
+          !hasOnlyKeys(item, ['id', 'type', 'title', 'summary', 'installed']) ||
+          !text(item.id, 256) ||
+          item.id.trim().length === 0 ||
+          (item.type !== 'wrapper' &&
+            item.type !== 'skill' &&
+            item.type !== 'mcp' &&
+            item.type !== 'plugin') ||
+          (item.title !== undefined && !text(item.title, 256)) ||
+          (item.summary !== undefined && !text(item.summary, 512)) ||
+          (item.installed !== undefined && typeof item.installed !== 'boolean')
+        )
+          throw new Error('Invalid trusted Phi prompt capabilities')
+        return Object.freeze({
+          id: item.id,
+          type: item.type,
+          ...(item.title !== undefined ? { title: item.title } : {}),
+          ...(item.summary !== undefined ? { summary: item.summary } : {}),
+          ...(item.installed !== undefined ? { installed: item.installed } : {})
+        })
+      })
+    )
   }
 
   return Object.freeze(result)

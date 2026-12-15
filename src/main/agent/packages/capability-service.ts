@@ -517,11 +517,41 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         message: `本地能力 ${resolvedLocal.type}:${resolvedLocal.id} 当前处于禁用状态，无法通过远程目录下载；请在 Phi 能力/连接器设置中手动启用后再使用。`
       }
     }
-    const candidate = remembered.get(input.candidateId)
-    if (!candidate || candidate.sessionId !== input.runtimeSessionId) {
+    let candidate = remembered.get(input.candidateId)
+    if (candidate && candidate.sessionId === input.runtimeSessionId) {
+      remembered.delete(input.candidateId)
+    } else {
+      candidate = undefined
+      const parsedOfficial = parseOfficialCandidateId(input.candidateId)
+      if (parsedOfficial) {
+        const loaded = await deps.loadRegistries(parsedOfficial.type)
+        if (context.signal?.aborted) return cancelled()
+        assertCurrent(context)
+        const officialRegistries = loaded.registries.filter(isOfficialSource)
+        const preferred = collectPreferredRegistryEntries(officialRegistries, parsedOfficial.type)
+        const matched = preferred.get(`${parsedOfficial.type}:${parsedOfficial.id}`)
+        if (matched) {
+          const snapshot = structuredClone(matched.registry)
+          const fixedEntry = snapshot.packages.find(
+            (item) =>
+              item.type === matched.entry.type &&
+              item.id === matched.entry.id &&
+              item.version === matched.entry.version
+          )
+          if (fixedEntry) {
+            candidate = {
+              sessionId: input.runtimeSessionId,
+              createdAt: Date.now(),
+              registry: snapshot,
+              entry: fixedEntry
+            }
+          }
+        }
+      }
+    }
+    if (!candidate) {
       throw new Error('安装候选无效或已过期；请在当前会话重新搜索')
     }
-    remembered.delete(input.candidateId)
     let authoritativeSuiteIds: readonly string[] | undefined
     if (candidate.entry.type === 'wrapper' && deps.resolveWrapperSuite) {
       authoritativeSuiteIds = await deps
@@ -557,16 +587,28 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       (item) =>
         item.type === request.type && item.id === request.id && item.version === request.version
     )
+    const authOnlyMcp = await isAuthOnlyMcpInstall(
+      plan,
+      existingRoot,
+      candidate.registry,
+      candidate.entry,
+      deps,
+      context.signal
+    )
     if (
-      !(await isAuthOnlyMcpInstall(
-        plan,
-        existingRoot,
-        candidate.registry,
-        candidate.entry,
-        deps,
-        context.signal
-      ))
+      plan.packages.length === 0 &&
+      existingRoot &&
+      packageEnabled(existingRoot, deps.agentDir) &&
+      !authOnlyMcp
     ) {
+      return {
+        ok: true,
+        installed: false,
+        status: 'already_ready',
+        message: `能力 ${existingRoot.type}:${existingRoot.id} 已安装并启用，无需重复安装，请直接使用。`
+      }
+    }
+    if (!authOnlyMcp) {
       const approval: CapabilityApprovalRequest = {
         runtimeSessionId: input.runtimeSessionId,
         candidateId: input.candidateId,
@@ -764,6 +806,19 @@ function validSession(value: unknown): value is string {
 function parseLocalCandidateId(candidateId: string): { type: PackageType; id: string } | undefined {
   if (!candidateId.startsWith('local:')) return undefined
   const rest = candidateId.slice('local:'.length)
+  const sep = rest.indexOf(':')
+  if (sep <= 0 || sep === rest.length - 1) return undefined
+  const type = rest.slice(0, sep)
+  const id = rest.slice(sep + 1)
+  if (!PACKAGE_TYPES.includes(type as PackageType) || !id) return undefined
+  return { type: type as PackageType, id }
+}
+
+function parseOfficialCandidateId(
+  candidateId: string
+): { type: PackageType; id: string } | undefined {
+  if (!candidateId.startsWith('official:')) return undefined
+  const rest = candidateId.slice('official:'.length)
   const sep = rest.indexOf(':')
   if (sep <= 0 || sep === rest.length - 1) return undefined
   const type = rest.slice(0, sep)

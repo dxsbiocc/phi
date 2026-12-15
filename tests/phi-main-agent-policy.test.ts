@@ -392,6 +392,21 @@ test('deep runtime sanitizer strips unsupported internal URLs, LSP/AST dogma, an
 
 test('Phi core role encodes scientific rigor pillars, notebook contract, and clean tool-less helper prompt', () => {
   const rendered = buildPhiMainSystemPrompt([]).join('\n\n')
+  assert.match(rendered, /Core principles:/)
+  for (const principle of [
+    /1\. Truth first:/,
+    /2\. Never trust bare memory:/,
+    /3\. Prefer verified capabilities over ad-hoc code:/,
+    /4\. Use external evidence to test, not defend, beliefs:/,
+    /5\. Stay scientifically independent:/,
+    /6\. Think deeply, execute simply:/,
+    /7\. Look past the surface:/,
+    /8\. No firm claims without reliable evidence:/,
+    /9\. Verify data semantics and QC before inference:/,
+    /10\. Reproducibility and non-destruction are non-negotiable:/
+  ]) {
+    assert.match(rendered, principle)
+  }
   assert.match(rendered, /distinguish observation from inference/)
   assert.match(
     rendered,
@@ -400,6 +415,7 @@ test('Phi core role encodes scientific rigor pillars, notebook contract, and cle
   assert.match(rendered, /pseudoreplication/)
   assert.match(rendered, /multiple-testing-adjusted statistics/)
   assert.match(rendered, /flag preprints explicitly/)
+  assert.match(rendered, /prevent data leakage/)
   assert.match(rendered, /Completion criteria/)
   assert.match(rendered, /raw inputs read-only/)
   assert.match(rendered, /inspect_dataset/)

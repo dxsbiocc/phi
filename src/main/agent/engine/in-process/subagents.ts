@@ -56,7 +56,11 @@ import { buildEnvBuildTool, shouldRegisterEnvBuildTool } from '../../content/env
 import { buildEnvDiagnoseTool } from '../../content/env-diagnose-tool'
 import { buildEnvRequestTool } from '../../content/env-request-tool'
 import { buildScriptTools, buildSkillRunTool } from '../../content/skill-tools'
-import { buildCapabilityTools } from '../../packages/capability-tools'
+import {
+  buildCapabilityTools,
+  type CapabilityMcpRuntimeSummary
+} from '../../packages/capability-tools'
+import { parseMcpToolName } from '../phi-extension/lib/capabilities-block'
 import { buildResourceSearchTool, RESOURCE_SEARCH_TOOL_NAME } from '../../resources/resource-tools'
 import { readDirectSkills } from '../../runtime/direct-skills'
 import { specialistSkillFiles } from './specialist-skills'
@@ -204,6 +208,10 @@ export async function createPhiAgentSession(
     mcpEgressAuthorized?: boolean
     isMcpEgressAuthorized?: () => boolean
     isMcpToolActive?: (toolName: string) => boolean
+    inspectMcpRuntime?: () => {
+      summaries: readonly CapabilityMcpRuntimeSummary[]
+      unavailableServers: readonly string[]
+    }
     onCapabilitiesInstalled?: (result: unknown, signal?: AbortSignal) => Promise<void>
     parent: () => CreateAgentSessionResult | undefined
   }
@@ -438,11 +446,31 @@ export async function createPhiAgentSession(
     : undefined
   if (planStepDiscovery && skills) planStepDiscovery.skills = skills
 
+  const toDiscoveryMcpSummary = (tool: {
+    readonly name: string
+    readonly description?: string
+  }): import('../phi-extension/lib/capabilities-block').CapabilityMcpToolSummary & {
+    readonly description?: string
+  } => {
+    const parsed = parseMcpToolName(tool.name)
+    return {
+      name: tool.name,
+      ...(parsed.server ? { server: parsed.server } : {}),
+      ...(parsed.tool ? { tool: parsed.tool } : {}),
+      ...(tool.description ? { description: tool.description } : {}),
+      // Tools returned by buildControlledChildMcpTools already passed host locality & egress checks.
+      executionLocality: 'worker_local',
+      active: true
+    }
+  }
+
   const currentSkillTools = deps.getSkillTools ? deps.getSkillTools() : deps.skillTools
   const capabilityTools = isPlanStep
     ? buildCapabilityTools(requestHost, {
         runtimeSessionId: sessionId,
         ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
+        wrapperInvokeMode: 'direct',
+        ...(deps.inspectMcpRuntime ? { inspectMcpRuntime: deps.inspectMcpRuntime } : {}),
         onInstalled: async (installResult, installSignal) => {
           await deps.onCapabilitiesInstalled?.(installResult, installSignal)
           if (
@@ -479,6 +507,17 @@ export async function createPhiAgentSession(
               requestHost,
               skillHost
             )
+            const refreshedProxiedMcpTools = deps.childMcpProxyCandidates
+              ? buildControlledChildMcpTools(deps.childMcpProxyCandidates(), {
+                  roleName: runtimeDefinition.name,
+                  executionHost: deps.executionHost ?? 'local',
+                  egressAuthorized: deps.mcpEgressAuthorized === true,
+                  ...(deps.isMcpEgressAuthorized
+                    ? { isEgressAuthorized: deps.isMcpEgressAuthorized }
+                    : {}),
+                  ...(deps.isMcpToolActive ? { isToolActive: deps.isMcpToolActive } : {})
+                }).tools
+              : []
             const registeredNames = await capabilityRegistrar.register(
               [
                 buildSkillRunTool(
@@ -487,14 +526,21 @@ export async function createPhiAgentSession(
                     allowedSkills: { value: planStepAllowedSkills, enumerable: true }
                   })
                 ),
-                ...nextScriptTools
+                ...nextScriptTools,
+                ...refreshedProxiedMcpTools
               ],
               installSignal
             )
             if (planStepDiscovery) {
               planStepDiscovery.tools = [...new Set([...planStepDiscovery.tools, ...registeredNames])]
+              if (deps.childMcpProxyCandidates) {
+                planStepDiscovery.mcpTools = refreshedProxiedMcpTools.map(toDiscoveryMcpSummary)
+              }
             }
-            recordSessionDeclaredToolClassifications(sessionId, nextScriptTools)
+            recordSessionDeclaredToolClassifications(sessionId, [
+              ...nextScriptTools,
+              ...refreshedProxiedMcpTools
+            ])
           }
         }
       })
@@ -686,11 +732,7 @@ export async function createPhiAgentSession(
       planStepDiscovery.tools = [
         ...new Set([...toolNames, ...phiCustomTools.map((tool) => tool.name)])
       ]
-      planStepDiscovery.mcpTools = attachedProxiedMcpTools.map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        active: true
-      }))
+      planStepDiscovery.mcpTools = attachedProxiedMcpTools.map(toDiscoveryMcpSummary)
     }
     recordSessionDeclaredToolClassifications(sessionId, phiCustomTools)
     const customTools = phiCustomTools.map(toOmpCustomTool)

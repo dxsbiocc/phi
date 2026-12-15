@@ -34,6 +34,7 @@ export function buildCapabilityTools(
     runtimeSessionId: string
     agentRunId?: string
     onInstalled?: (result: unknown, signal?: AbortSignal) => Promise<void>
+    wrapperInvokeMode?: 'delegate' | 'direct'
     inspectMcpRuntime?: () => {
       summaries: readonly CapabilityMcpRuntimeSummary[]
       unavailableServers: readonly string[]
@@ -66,7 +67,7 @@ export function buildCapabilityTools(
     tool(
       'capability_install',
       '请求安装模块',
-      'Install, enable, or authenticate a candidate from capability_search. Explain why the task needs it. Always asks user approval (or inline OAuth/API key for MCP); respect any denial or cancellation.',
+      'Install, enable, or authenticate a candidate from capability_search or an official:<type>:<id> candidateId from <phi_task_candidates>. Explain why the task needs it. Always asks user approval (or inline OAuth/API key for MCP); respect any denial or cancellation.',
       CAPABILITY_HOST_METHODS.install,
       ['candidateId', 'reason'],
       {
@@ -150,7 +151,10 @@ export function buildCapabilityTools(
               }
               pendingRefreshByCandidateId.delete(candidateId)
               const enriched = isRecord(cachedPendingRefresh)
-                ? enrichInstalledWrapperReceipt(cachedPendingRefresh, { refreshCache: false })
+                ? enrichInstalledWrapperReceipt(cachedPendingRefresh, {
+                    refreshCache: false,
+                    invokeMode: options.wrapperInvokeMode
+                  })
                 : cachedPendingRefresh
               const finalPayload = isRecord(enriched)
                 ? { ...enriched, status: 'refreshed', idempotentRefresh: true }
@@ -200,7 +204,10 @@ export function buildCapabilityTools(
           if (isInstalled(result)) {
             if (!options.onInstalled) {
               const receipt = {
-                ...enrichInstalledWrapperReceipt(result, { refreshCache: true }),
+                ...enrichInstalledWrapperReceipt(result, {
+                  refreshCache: true,
+                  invokeMode: options.wrapperInvokeMode
+                }),
                 status: 'installed_pending_refresh',
                 requiresSessionRefresh: true,
                 notice: '已安装，当前会话待刷新。请重新打开当前会话后使用新模块。'
@@ -228,7 +235,10 @@ export function buildCapabilityTools(
             }
           }
           const payload = isInstalled(result)
-            ? enrichInstalledWrapperReceipt(result, { refreshCache: false })
+            ? enrichInstalledWrapperReceipt(result, {
+                refreshCache: false,
+                invokeMode: options.wrapperInvokeMode
+              })
             : name === 'capability_search' && options.inspectMcpRuntime
               ? enrichMcpSearchCandidates(result, options.inspectMcpRuntime())
               : result
@@ -248,7 +258,7 @@ export function buildCapabilityTools(
 }
 
 export interface WrapperInvokeHint {
-  tool: 'Wrapper'
+  tool: 'Wrapper' | 'wrapper_inspect'
   wrapperId?: string
   nextStep: string
 }
@@ -286,19 +296,28 @@ export function resolveCanonicalWrapperId(
 
 function enrichInstalledWrapperReceipt(
   result: Record<string, unknown>,
-  options?: { refreshCache?: boolean }
+  options?: { refreshCache?: boolean; invokeMode?: 'delegate' | 'direct' }
 ): Record<string, unknown> {
   const root = isRecord(result.root) ? result.root : undefined
   if (!root || root.type !== 'wrapper') return result
   const rootId = typeof root.id === 'string' ? root.id : ''
   const wrapperId = rootId ? resolveCanonicalWrapperId(rootId, options) : undefined
-  const invokeHint: WrapperInvokeHint = {
-    tool: 'Wrapper',
-    ...(wrapperId ? { wrapperId } : {}),
-    nextStep: wrapperId
-      ? `Delegate execution to the \`Wrapper\` tool for \`${wrapperId}\` (\`wrapper_inspect\` then \`wrapper_run\`). Pass \`resources\` (\`cpus\`, \`memory\`, \`time\`) to \`wrapper_run\` to override default limits instead of calling \`nextflow run\` via \`bash\`.`
-      : 'Delegate execution to the `Wrapper` tool (`wrapper_search`, `wrapper_inspect`, then `wrapper_run`). Pass `resources` (`cpus`, `memory`, `time`) to `wrapper_run` to override default limits instead of calling `nextflow run` via `bash`.'
-  }
+  const direct = options?.invokeMode === 'direct'
+  const invokeHint: WrapperInvokeHint = direct
+    ? {
+        tool: 'wrapper_inspect',
+        ...(wrapperId ? { wrapperId } : {}),
+        nextStep: wrapperId
+          ? `Call \`wrapper_inspect\` for \`${wrapperId}\` then \`wrapper_run\`. Pass \`resources\` (\`cpus\`, \`memory\`, \`time\`) to \`wrapper_run\` to override default limits instead of calling \`nextflow run\` via \`bash\`.`
+          : 'Call `wrapper_inspect` then `wrapper_run`. Pass `resources` (`cpus`, `memory`, `time`) to `wrapper_run` to override default limits instead of calling `nextflow run` via `bash`.'
+      }
+    : {
+        tool: 'Wrapper',
+        ...(wrapperId ? { wrapperId } : {}),
+        nextStep: wrapperId
+          ? `Delegate execution to the \`Wrapper\` tool for \`${wrapperId}\` (\`wrapper_inspect\` then \`wrapper_run\`). Pass \`resources\` (\`cpus\`, \`memory\`, \`time\`) to \`wrapper_run\` to override default limits instead of calling \`nextflow run\` via \`bash\`.`
+          : 'Delegate execution to the `Wrapper` tool (`wrapper_search`, `wrapper_inspect`, then `wrapper_run`). Pass `resources` (`cpus`, `memory`, `time`) to `wrapper_run` to override default limits instead of calling `nextflow run` via `bash`.'
+      }
   return { ...result, invokeHint }
 }
 

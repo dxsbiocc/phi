@@ -17,6 +17,7 @@ const REMOTE_AGENT_TOOLS = new Set([
   'find',
   'todo',
   'web_search',
+  'resource_search',
   // env_build is registered for locally managed environments only.
   ...SCOPED_PHI_AGENT_TOOL_NAMES.filter((name) => name !== 'env_build')
 ])

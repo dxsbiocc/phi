@@ -325,14 +325,16 @@ export function unmanagedPackageInstallReason(
 }
 
 function unmanagedInstallMessage(activeTools: ReadonlySet<string>): string {
-  const envTools = [
+  const alternatives = [
+    ...(activeTools.has('capability_search') ? ['`capability_search` (for Phi modules)'] : []),
     ...(activeTools.has('env_request') ? ['`env_request`'] : []),
     ...(activeTools.has('env_build') ? ['`env_build`'] : [])
   ]
-  const envClause = envTools.length > 0 ? ` or ${envTools.join(' / ')}` : ''
+  const altClause =
+    alternatives.length > 0 ? `Use ${alternatives.join(' / ')} instead.` : 'Use Phi-managed environment tools instead.'
   return (
     'Phi blocked unmanaged host package installation (`pip`/`conda`/`mamba`/`install.packages`). ' +
-    `Use \`capability_search\` (for Phi modules)${envClause} instead.`
+    altClause
   )
 }
 
@@ -450,12 +452,17 @@ function capabilityOrMissingDepNotice(input: ToolResultGuidanceInput): string | 
       ...(input.activeTools.has('env_request') ? ['`env_request`'] : []),
       ...(input.activeTools.has('env_build') ? ['`env_build`'] : [])
     ]
-    const envClause =
-      envTools.length > 0 ? ` or provision packages via ${envTools.join(' / ')}` : ''
-    return (
-      'Missing library or command detected. Check `capability_search` for an official Phi module' +
-      `${envClause} instead of host installs.`
-    )
+    if (input.activeTools.has('capability_search')) {
+      const envClause =
+        envTools.length > 0 ? ` or provision packages via ${envTools.join(' / ')}` : ''
+      return (
+        'Missing library or command detected. Check `capability_search` for an official Phi module' +
+        `${envClause} instead of host installs.`
+      )
+    }
+    if (envTools.length > 0) {
+      return `Missing library or command detected. Provision packages via ${envTools.join(' / ')} instead of host installs.`
+    }
   }
   return undefined
 }

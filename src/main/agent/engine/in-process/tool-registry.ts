@@ -369,7 +369,10 @@ export async function createSessionToolRegistry(deps: {
                   const catalogPackages = resourceSnapshot.capabilityCatalog?.catalogPackages ?? []
                   const normalizeAlias = (value: string): string =>
                     value.trim().toLowerCase().replaceAll('_', '-')
-                  return capabilityController.listActiveDesktopToolsForProxy().map((tool) => {
+                  const toCandidate = (
+                    tool: PhiTool,
+                    defaultLocality?: ChildMcpProxyCandidate['locality']
+                  ): ChildMcpProxyCandidate => {
                     const summary = summaryByName.get(tool.name)
                     const server = summary?.server
                     const serverNorm = server ? normalizeAlias(server) : undefined
@@ -381,25 +384,37 @@ export async function createSessionToolRegistry(deps: {
                         (serverNorm !== undefined && pkgNorm === serverNorm) || pkgNorm === toolNorm
                       )
                     })
+                    const locality =
+                      (catalogPkg?.executionLocality as
+                        | ChildMcpProxyCandidate['locality']
+                        | undefined) ?? defaultLocality
                     return {
                       name: tool.name,
                       ...(server ? { server } : {}),
-                      ...(catalogPkg?.executionLocality
-                        ? {
-                            locality:
-                              catalogPkg.executionLocality as ChildMcpProxyCandidate['locality']
-                          }
-                        : {}),
+                      ...(locality ? { locality } : {}),
                       tool
                     }
-                  })
+                  }
+                  const desktopCandidates = capabilityController
+                    .listActiveDesktopToolsForProxy()
+                    .map((tool) => toCandidate(tool))
+                  const seenNames = new Set(desktopCandidates.map((item) => item.name))
+                  const leasedCandidates = capabilityController
+                    .listActiveLeasedToolsForProxy()
+                    .filter((tool) => !seenNames.has(tool.name))
+                    .map((tool) => toCandidate(tool, 'worker_local'))
+                  return [...desktopCandidates, ...leasedCandidates]
                 },
                 mcpEgressAuthorized: record.mcpEgressAuthorized === true,
                 isMcpEgressAuthorized: () => record.mcpEgressAuthorized === true,
                 isMcpToolActive: (toolName: string) =>
                   capabilityController
                     .listMcpSummaries()
-                    .some((item) => item.name === toolName && item.active)
+                    .some((item) => item.name === toolName && item.active),
+                inspectMcpRuntime: () => ({
+                  summaries: capabilityController.listMcpSummaries(),
+                  unavailableServers: capabilityController.listUnavailableMcpServers()
+                })
               }
             : {}),
           ...(deps.directRunContext ? { directRunContext: deps.directRunContext } : {}),
@@ -575,7 +590,10 @@ export async function createSessionToolRegistry(deps: {
     },
     onAgentsChanged,
     resourceSnapshot,
-    capabilityController
+    capabilityController,
+    ...(deps.resolveEcosystemEnvironment
+      ? { resolveEcosystemEnvironment: deps.resolveEcosystemEnvironment }
+      : {})
   })
   customTools.push(
     buildDecisionTool(decide),

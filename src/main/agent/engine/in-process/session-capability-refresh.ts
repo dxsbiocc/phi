@@ -8,7 +8,10 @@ import { filterMainScriptTools } from '../../enablement'
 import type { PhiTool } from '../types'
 import { UnknownRecord, isRecord, stringValue } from './common'
 import { loadDesktopMcpHostTools } from './desktop-mcp-host-tools'
-import { filterDesktopMcpToolsForHost } from './session-discovery-helpers'
+import {
+  extractInstalledPluginIdsFromInstallResult,
+  filterDesktopMcpToolsForHost
+} from './session-discovery-helpers'
 import { requestHost } from './ipc'
 import { DefaultResourceLoader } from './session-factory'
 import { sessions } from './state'
@@ -25,6 +28,7 @@ import { buildSessionAgentDelegationTools, supportsDelegationTool } from './sess
 import type { CapabilityActivationController } from './capability-activation'
 import type { SessionResourceSnapshot } from './session-resource-input'
 import { listInstalledPlugins } from '../../plugins/loader'
+import { buildCapabilityCatalogSnapshot } from './capability-prerouter'
 import {
   listWrapperCompositionCatalog,
   resetWrapperCompositionCatalogCache
@@ -56,6 +60,7 @@ export function createSessionCapabilityRefreshHandler(deps: {
   onAgentsChanged?: () => void
   resourceSnapshot?: SessionResourceSnapshot
   capabilityController?: CapabilityActivationController
+  resolveEcosystemEnvironment?: (ecosystem: 'python' | 'r') => string | undefined
 }): (result: unknown, signal?: AbortSignal) => Promise<void> {
   const {
     record,
@@ -76,7 +81,8 @@ export function createSessionCapabilityRefreshHandler(deps: {
     setSkillTools,
     onAgentsChanged,
     resourceSnapshot,
-    capabilityController
+    capabilityController,
+    resolveEcosystemEnvironment
   } = deps
 
   return (result, signal) =>
@@ -118,9 +124,11 @@ export function createSessionCapabilityRefreshHandler(deps: {
           refreshSignal?.throwIfAborted()
           setSkillTools(refreshed)
           const enabled = filterMainScriptTools(refreshed, liveSkills.allowedSkills)
+          const isRemoteRefresh = record.executionHost === 'ssh' || record.remoteProject != null
           const discovered = discoverPhiAgents({
             cwd,
-            agentDir
+            agentDir,
+            scope: isRemoteRefresh ? 'remote-local' : 'local'
           }).agents.filter((agent) => !phiAgents.some((existing) => existing.name === agent.name))
           const hadDelegationTools = phiAgents.some(supportsDelegationTool)
           for (const definition of discovered) runnerFor(definition)
@@ -128,18 +136,22 @@ export function createSessionCapabilityRefreshHandler(deps: {
             definitions: discovered,
             runnerFor,
             registry: agentRuns,
-            toolOptions: { cwd },
+            toolOptions: { cwd, ...(isRemoteRefresh ? { remote: true } : {}) },
             includeRunTools: !hadDelegationTools
           })
           const tools = [
             buildSkillRunTool(requestHost, {
               runtimeSessionId: sessionId,
-              allowedSkills: liveSkills.allowedSkills
+              allowedSkills: liveSkills.allowedSkills,
+              ...(resolveEcosystemEnvironment ? { resolveEcosystemEnvironment } : {})
             }),
             ...buildScriptTools(
               enabled.filter((tool) => tool.attachTo.includes('main')),
               requestHost,
-              sessionId
+              {
+                runtimeSessionId: sessionId,
+                ...(resolveEcosystemEnvironment ? { resolveEcosystemEnvironment } : {})
+              }
             ),
             ...discoveredAgentTools
           ]
@@ -187,20 +199,43 @@ export function createSessionCapabilityRefreshHandler(deps: {
                 }
               )
               const isRemoteHost = record.executionHost === 'ssh' || record.remoteProject != null
+              const newlyInstalledPlugins = extractInstalledPluginIdsFromInstallResult(result)
               const installedPluginIds = isRemoteHost
-                ? prevCatalog?.installedPluginIds
-                  ? [...prevCatalog.installedPluginIds]
-                  : []
+                ? [
+                    ...new Set([
+                      ...(prevCatalog?.installedPluginIds ?? []),
+                      ...newlyInstalledPlugins
+                    ])
+                  ].sort()
                 : (() => {
                     try {
-                      return listInstalledPlugins({ agentDir, projectDir: cwd })
-                        .filter((plugin) => plugin.enabled)
-                        .map((plugin) => plugin.id)
-                        .sort()
+                      return [
+                        ...new Set([
+                          ...listInstalledPlugins({ agentDir, projectDir: cwd })
+                            .filter((plugin) => plugin.enabled)
+                            .map((plugin) => plugin.id),
+                          ...newlyInstalledPlugins
+                        ])
+                      ].sort()
                     } catch {
-                      return prevCatalog?.installedPluginIds
-                        ? [...prevCatalog.installedPluginIds]
-                        : []
+                      return [
+                        ...new Set([
+                          ...(prevCatalog?.installedPluginIds ?? []),
+                          ...newlyInstalledPlugins
+                        ])
+                      ].sort()
+                    }
+                  })()
+              const refreshedCatalogPackages = isRemoteHost
+                ? (prevCatalog?.catalogPackages ?? [])
+                : (() => {
+                    try {
+                      const fresh = buildCapabilityCatalogSnapshot(agentDir, cwd)
+                      return fresh.catalogPackages.length > 0
+                        ? fresh.catalogPackages
+                        : (prevCatalog?.catalogPackages ?? [])
+                    } catch {
+                      return prevCatalog?.catalogPackages ?? []
                     }
                   })()
               const prevGen = prevCatalog?.generation ?? 'default'
@@ -209,7 +244,7 @@ export function createSessionCapabilityRefreshHandler(deps: {
                 generation: nextGen,
                 installedWrappers: wrappers,
                 ...(installedPluginIds.length > 0 ? { installedPluginIds } : {}),
-                catalogPackages: prevCatalog?.catalogPackages ?? []
+                catalogPackages: refreshedCatalogPackages
               }
             } catch {
               // Wrapper catalog refresh is best-effort on remote/restricted runtimes.

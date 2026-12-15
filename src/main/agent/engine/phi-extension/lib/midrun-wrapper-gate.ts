@@ -794,8 +794,13 @@ export function midRunWrapperBlockReason(input: {
   matchedCapabilities: readonly MidRunWrapperCapabilityHint[]
   activeTools: ReadonlySet<string>
 }): string | undefined {
+  const canDirectRunWrapper =
+    input.activeTools.has('wrapper_inspect') && input.activeTools.has('wrapper_run')
+  const canDirectInstall = input.activeTools.has('capability_install')
   const actionable = input.matchedCapabilities.filter((cap) =>
-    cap.installed ? input.activeTools.has('Wrapper') : input.activeTools.has('capability_search')
+    cap.installed
+      ? input.activeTools.has('Wrapper') || canDirectRunWrapper
+      : canDirectInstall || input.activeTools.has('capability_search')
   )
   if (actionable.length === 0) return undefined
 
@@ -807,8 +812,12 @@ export function midRunWrapperBlockReason(input: {
       const suffix = action
         ? ` -> ${action}`
         : cap.installed
-          ? ` -> delegate to Wrapper (wrapper id: ${cap.id})`
-          : ` -> call capability_search(query="${cap.id}") then capability_install`
+          ? input.activeTools.has('Wrapper')
+            ? ` -> delegate to Wrapper (wrapper id: ${cap.id})`
+            : ` -> call wrapper_inspect(id="${cap.id}") then wrapper_run`
+          : canDirectInstall
+            ? ` -> call capability_install(candidateId="official:${cap.type}:${cap.id}", reason="...") or capability_search(query="${cap.id}")`
+            : ` -> call capability_search(query="${cap.id}") then capability_install`
       return `- [${status}] ${cap.type}: ${cap.title} (${cap.id})${suffix}`
     })
     .join('\n')
@@ -820,10 +829,14 @@ export function midRunWrapperBlockReason(input: {
         ? 'writing a shell script via `write`'
         : 'running a standalone tool via `bash`'
 
+  const preferredGuidance = canDirectInstall
+    ? 'Prefer delegating to an installed Wrapper (`Wrapper` or `wrapper_inspect`/`wrapper_run`) or installing it directly (`capability_install` with `official:<type>:<id>`, or `capability_search` for details). '
+    : 'Prefer delegating to an installed Wrapper (`Wrapper` or `wrapper_inspect`/`wrapper_run`) or searching/installing it first (`capability_search` then `capability_install`). '
+
   return (
     `Phi paused ${sourceLabel} once because matching official Phi Wrapper(s) exist:\n` +
     `${listed}\n` +
-    'Prefer delegating to an installed Wrapper (`Wrapper`) or searching/installing it first (`capability_search` then `capability_install`). ' +
+    preferredGuidance +
     'If the user declines installation or the wrapper genuinely does not support the required flags or workflow, retry this tool call to proceed.'
   )
 }
