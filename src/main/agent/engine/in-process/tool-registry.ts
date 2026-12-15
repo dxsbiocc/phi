@@ -55,6 +55,7 @@ import { buildDecisionTool } from '../../decisions/tool'
 import { bindSessionDecisionEvaluator } from '../decision-evaluator'
 import { subscribeToAgentRunNotices } from './agent-run-notices'
 import { buildSessionAgentDelegationTools, supportsDelegationTool } from './session-agent-tools'
+import { specialistOwnersForMain } from './live-resource-prompt'
 import {
   buildInspectDatasetTool,
   PersistentProcessEnvGuard,
@@ -244,10 +245,22 @@ export async function createSessionToolRegistry(deps: {
             )
             const selected = liveSkills.sync(merged)
             resourceSnapshot.skills = [...selected]
+            const delegatableSpecialists = new Set(
+              (resourceSnapshot.phiAgents ?? [])
+                .filter(supportsDelegationTool)
+                .map((agent) => agent.name)
+            )
+            const mainReadableSkills = selected.filter(
+              (skill) =>
+                specialistOwnersForMain(
+                  skill as { attachTo?: readonly string[] },
+                  delegatableSpecialists
+                ).length === 0
+            )
             runtimeSkills.splice(
               0,
               runtimeSkills.length,
-              ...selected.map((skill) => ({ ...skill, hide: true }))
+              ...mainReadableSkills.map((skill) => ({ ...skill, hide: true }))
             )
             return {
               ...resolved,

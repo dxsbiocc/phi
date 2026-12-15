@@ -309,7 +309,8 @@ async function createSessionBody(input: {
       managedShimController.setLocalExtension(initialExt.ecosystem, {
         envName: initialExt.envName,
         prefix: initialExt.prefix,
-        source: initialExt.source
+        source: initialExt.source,
+        ...(initialExt.rLibs ? { rLibs: initialExt.rLibs } : {})
       })
     }
   }
@@ -655,7 +656,8 @@ async function createSessionBody(input: {
         managedShimController.setLocalExtension(ext.ecosystem, {
           envName: ext.envName,
           prefix: ext.prefix,
-          source: ext.source
+          source: ext.source,
+          ...(ext.rLibs ? { rLibs: ext.rLibs } : {})
         })
       }
       applyEvalPythonInterpreterOverride(settings, next, () =>

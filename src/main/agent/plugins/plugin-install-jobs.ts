@@ -1,4 +1,5 @@
 import type {
+  InstallPackageType,
   PluginInstallAction,
   PluginInstallFailure,
   PluginInstallJob
@@ -6,6 +7,7 @@ import type {
 
 export interface PluginInstallStartInput {
   pluginId: string
+  packageType?: InstallPackageType
   title: string
   version: string
   action: PluginInstallAction
@@ -48,16 +50,20 @@ export class PluginInstallJobs {
     return this.jobs.map((job) => ({ ...job }))
   }
 
-  /** Returns `undefined` when the same plugin is already installing or upgrading. */
+  /** Returns `undefined` when the same package is already installing or upgrading. */
   begin(input: PluginInstallStartInput): PluginInstallJobHandle | undefined {
-    if (this.jobs.some((job) => job.pluginId === input.pluginId && job.state === 'running')) {
+    const targetType = input.packageType ?? 'plugin'
+    const sameTarget = (job: PluginInstallJob): boolean =>
+      job.pluginId === input.pluginId && (job.packageType ?? 'plugin') === targetType
+    if (this.jobs.some((job) => sameTarget(job) && job.state === 'running')) {
       return undefined
     }
-    this.jobs = this.jobs.filter((job) => job.pluginId !== input.pluginId)
+    this.jobs = this.jobs.filter((job) => !sameTarget(job))
     this.sequence += 1
     const job: PluginInstallJob = {
       id: `plugin-install-${this.sequence}`,
       pluginId: input.pluginId,
+      ...(input.packageType ? { packageType: input.packageType } : {}),
       title: input.title,
       version: input.version,
       action: input.action,

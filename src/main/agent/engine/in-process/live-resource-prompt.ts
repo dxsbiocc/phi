@@ -17,7 +17,9 @@ import {
   type CapabilityDiagnosticsCollector
 } from '../phi-extension/lib/capability-diagnostics'
 import {
+  buildActionableCapabilityPrelude,
   buildDiscoveryContextKey,
+  CAPABILITY_PRELUDE_CUSTOM_TYPE,
   discoverTaskCapabilities,
   type CapabilitySource,
   type CatalogCapabilityEntry,
@@ -43,14 +45,34 @@ function toSkillSummary(skill: unknown): CapabilitySkillSummary | undefined {
     description?: unknown
     filePath?: unknown
     hide?: unknown
+    attachTo?: unknown
   }
   if (value.hide === true || typeof value.name !== 'string' || !value.name) return undefined
+  const attachTo = Array.isArray(value.attachTo)
+    ? value.attachTo.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : undefined
   return {
     name: value.name,
     ...(typeof value.description === 'string' ? { description: value.description } : {}),
     ...(typeof value.filePath === 'string' ? { filePath: value.filePath } : {}),
+    ...(attachTo && attachTo.length > 0 ? { attachTo } : {}),
     hide: false
   }
+}
+
+/**
+ * Returns the delegatable specialist names that exclusively own `skill` when its
+ * `phi.attachTo` omits `'main'`. Such skills belong behind their specialist tool
+ * (e.g. `omics-visualization` → `Visualization`) so the main agent delegates
+ * instead of reading the skill directly without the specialist's attached tools.
+ */
+export function specialistOwnersForMain(
+  skill: Pick<CapabilitySkillSummary, 'attachTo'>,
+  delegatableSpecialists: ReadonlySet<string>
+): string[] {
+  if (!skill.attachTo || skill.attachTo.length === 0) return []
+  if (skill.attachTo.includes('main')) return []
+  return skill.attachTo.filter((target) => delegatableSpecialists.has(target))
 }
 
 export interface LiveResourceBlockOptions {
@@ -133,11 +155,20 @@ function computeLiveResourceFingerprint(input: {
       hasher.feedNumber(0)
       continue
     }
-    const skill = rawSkill as { name?: unknown; description?: unknown; hide?: unknown }
+    const skill = rawSkill as {
+      name?: unknown
+      description?: unknown
+      hide?: unknown
+      attachTo?: unknown
+    }
     hasher.feedNumber(1)
     hasher.feedString(typeof skill.name === 'string' ? skill.name : '')
     hasher.feedString(typeof skill.description === 'string' ? skill.description : '')
     hasher.feedNumber(skill.hide === true ? 1 : 0)
+    const attachTo = Array.isArray(skill.attachTo)
+      ? skill.attachTo.filter((item): item is string => typeof item === 'string').join(',')
+      : ''
+    hasher.feedString(attachTo)
   }
 
   const phiAgents = input.snapshot.phiAgents ?? []
@@ -243,16 +274,19 @@ function buildLiveResourceBlockWithStats(
   includeSkills: boolean,
   options: LiveResourceBlockOptions = {}
 ): { block: string; stats: LiveResourceBlockStats } {
-  const skills = (includeSkills ? (snapshot.skills ?? []) : []).flatMap((skill) => {
-    const summary = toSkillSummary(skill)
-    return summary ? [summary] : []
-  })
-  const wrappers = snapshot.capabilityCatalog?.installedWrappers ?? []
   const specialists = (snapshot.phiAgents ?? []).filter(supportsDelegationTool).map((agent) => ({
     name: agent.name,
     description: agent.description,
     delegation: agent.delegation
   }))
+  const delegatableSpecialistNames = new Set(specialists.map((agent) => agent.name))
+  const skills = (includeSkills ? (snapshot.skills ?? []) : []).flatMap((skill) => {
+    const summary = toSkillSummary(skill)
+    if (!summary) return []
+    if (specialistOwnersForMain(summary, delegatableSpecialistNames).length > 0) return []
+    return [summary]
+  })
+  const wrappers = snapshot.capabilityCatalog?.installedWrappers ?? []
   const capabilitiesBlock = renderCapabilitiesBlock({
     mcpTools: options.mcpTools,
     unavailableMcpServers: options.unavailableMcpServers,
@@ -351,10 +385,26 @@ export function toCatalogEntriesFromSnapshot(
     })
   }
 
+  const delegatableAgents = (snapshot.phiAgents ?? []).filter(
+    (agent) => agent.name !== 'General' && supportsDelegationTool(agent)
+  )
+  const delegatableSpecialistNames = new Set(delegatableAgents.map((agent) => agent.name))
+  const specialistSkillMetadata = new Map<string, { aliases: string[]; summaries: string[] }>()
+
   const installedSkillIds = new Set<string>()
   for (const skill of loaderSkills ?? []) {
     if (skill.hide === true) continue
     installedSkillIds.add(skill.name)
+    const owners = specialistOwnersForMain(skill, delegatableSpecialistNames)
+    if (owners.length > 0) {
+      for (const owner of owners) {
+        const bucket = specialistSkillMetadata.get(owner) ?? { aliases: [], summaries: [] }
+        bucket.aliases.push(skill.name)
+        if (skill.description) bucket.summaries.push(skill.description)
+        specialistSkillMetadata.set(owner, bucket)
+      }
+      continue
+    }
     const skillMeta = skill as { hasScripts?: boolean; scripts?: readonly unknown[] }
     const executable =
       skillMeta.hasScripts === true ||
@@ -374,8 +424,15 @@ export function toCatalogEntriesFromSnapshot(
     })
   }
 
-  for (const agent of snapshot.phiAgents ?? []) {
-    if (agent.name === 'General' || !supportsDelegationTool(agent)) continue
+  for (const agent of delegatableAgents) {
+    const attached = specialistSkillMetadata.get(agent.name)
+    const mergedAliases = [
+      ...(agent.pluginId ? [agent.pluginId] : []),
+      ...(attached?.aliases ?? [])
+    ]
+    const mergedSummary = [agent.description ?? '', ...(attached?.summaries ?? [])]
+      .filter((part) => part.trim().length > 0)
+      .join(' ')
     entries.push({
       ref: {
         kind: 'specialist',
@@ -384,7 +441,8 @@ export function toCatalogEntriesFromSnapshot(
         ...(agent.pluginId ? { packageId: agent.pluginId } : {})
       },
       title: agent.name,
-      summary: agent.description ?? '',
+      summary: mergedSummary,
+      ...(mergedAliases.length > 0 ? { aliases: mergedAliases } : {}),
       generation,
       executionLocality: 'worker_local',
       installed: true
@@ -411,6 +469,13 @@ export function toCatalogEntriesFromSnapshot(
       (pkg?.executionLocality as ExecutionLocality | undefined) ??
       (tool.executionLocality as ExecutionLocality | undefined) ??
       'desktop_host_bound'
+    const mcpSummary =
+      (tool as { description?: string }).description || pkg?.summary || undefined
+    const mcpAliases = [
+      ...(parsed.server ? [parsed.server] : []),
+      ...(pkg?.id && pkg.id !== parsed.server ? [pkg.id] : []),
+      ...(pkg?.title ? [pkg.title] : [])
+    ]
     entries.push({
       ref: {
         kind: 'mcp',
@@ -419,9 +484,8 @@ export function toCatalogEntriesFromSnapshot(
         tool: parsed.tool
       },
       title: `${parsed.server}/${parsed.tool}`,
-      ...((tool as { description?: string }).description
-        ? { summary: (tool as { description?: string }).description }
-        : {}),
+      ...(mcpSummary ? { summary: mcpSummary } : {}),
+      ...(mcpAliases.length > 0 ? { aliases: mcpAliases } : {}),
       generation,
       executionLocality: resolvedLocality,
       installed: true,
@@ -545,6 +609,7 @@ export function createLiveResourcePromptExtension(options: {
       )
 
       let taskCandidatesBlock: string | undefined
+      let capabilityPrelude: string | undefined
       if (options.dynamicDiscovery && typeof event.prompt === 'string' && event.prompt.trim()) {
         const discoveryContext = options.dynamicDiscovery.getContext(event.prompt)
         if (discoveryContext) {
@@ -578,6 +643,7 @@ export function createLiveResourcePromptExtension(options: {
           const discMs = Math.max(0, nowHighResMs() - discStart)
           if (discoveryMode === 'inject' && delivery.injectedBlock) {
             taskCandidatesBlock = delivery.injectedBlock
+            capabilityPrelude = buildActionableCapabilityPrelude(delivery.delivered, catalogEntries)
             for (const item of delivery.delivered) {
               recommendedKeys.add(item.canonicalKey)
             }
@@ -623,7 +689,17 @@ export function createLiveResourcePromptExtension(options: {
             .filter(Boolean),
           liveBlock,
           ...(taskCandidatesBlock ? [taskCandidatesBlock] : [])
-        ]
+        ],
+        ...(capabilityPrelude
+          ? {
+              message: {
+                customType: CAPABILITY_PRELUDE_CUSTOM_TYPE,
+                content: capabilityPrelude,
+                display: false,
+                attribution: 'agent' as const
+              }
+            }
+          : {})
       }
     })
   }

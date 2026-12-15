@@ -54,12 +54,18 @@ import {
   sessions
 } from './state'
 
-function connectResultHasError(result: unknown, serverName: string): boolean {
-  if (!isRecord(result)) return false
+function connectResultError(result: unknown, serverName: string): string | undefined {
+  if (!isRecord(result)) return undefined
   const errors = result.errors
-  if (errors instanceof Map) return errors.has(serverName)
-  if (isRecord(errors)) return typeof errors[serverName] === 'string'
-  return false
+  if (errors instanceof Map) {
+    const msg = errors.get(serverName)
+    return typeof msg === 'string' && msg.trim() ? msg.trim() : errors.has(serverName) ? 'unknown error' : undefined
+  }
+  if (isRecord(errors) && typeof errors[serverName] === 'string') {
+    const msg = errors[serverName].trim()
+    return msg || 'unknown error'
+  }
+  return undefined
 }
 
 export function updateUnavailableMcpServer(
@@ -130,7 +136,7 @@ async function syncSingleFeaturedApiKey(
   }
   try {
     const connected = await manager.connectServers({ [connectorId]: config }, {})
-    if (connectResultHasError(connected, connectorId)) {
+    if (connectResultError(connected, connectorId) !== undefined) {
       recordMcpServerFailure(agentDir, connectorId, fingerprint)
       updateUnavailableMcpServer(capabilityController, connectorId, true)
     } else {
@@ -303,10 +309,11 @@ async function connectConfiguredMcpServer(
     entry: Record<string, unknown>
     config: Record<string, unknown>
     updateUnavailable?: boolean
+    errorOut?: { message?: string }
   },
   manager: LiveMcpManager
 ): Promise<boolean> {
-  const { entry, config, updateUnavailable = true } = spec
+  const { entry, config, updateUnavailable = true, errorOut } = spec
   const markUnavailable = (failed: boolean): void => {
     if (updateUnavailable && !session.disposing) {
       updateUnavailableMcpServer(session.capabilityController, name, failed)
@@ -325,7 +332,9 @@ async function connectConfiguredMcpServer(
       await manager.disconnectServer(name)
       return false
     }
-    const failed = connectResultHasError(connected, name)
+    const errorDetail = connectResultError(connected, name)
+    const failed = errorDetail !== undefined
+    if (failed && errorOut) errorOut.message = errorDetail
     markUnavailable(failed)
     if (!failed && lease) {
       session.mcpLeases ??= new Map()
@@ -445,17 +454,20 @@ async function connectConfiguredEntryOnDemand(
     return false
   }
   try {
+    const errorOut: { message?: string } = {}
     const connected = await connectConfiguredMcpServer(
       session,
       name,
-      { entry, config: prepared.config, updateUnavailable: false },
+      { entry, config: prepared.config, updateUnavailable: false, errorOut },
       manager
     )
     if (!connected && !session.disposing) {
       errors[requested] =
         `Connector "${name}" was upgraded in a newer environment; reopen the session to use it.`
     } else if (!managerHasToolsForServer(manager.getTools(), name)) {
-      errors[requested] = `Failed to connect MCP server "${name}" or it exposed no tools.`
+      errors[requested] = errorOut.message
+        ? `Failed to connect MCP server "${name}": ${errorOut.message}`
+        : `Failed to connect MCP server "${name}" or it exposed no tools.`
     }
   } catch (error) {
     errors[requested] = error instanceof Error ? error.message : String(error)

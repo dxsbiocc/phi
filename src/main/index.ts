@@ -1510,6 +1510,7 @@ const { capabilityHost } = createAppCapabilityWiring({
   officialContentSourceOptions,
   installedPluginNamespace,
   environmentBuilds,
+  pluginInstallJobs,
   confirmAgentModuleInstallation,
   confirmExternalSkillSearch,
   promptForMcpAuth,

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import type { KernelHostCapabilityParams } from '../../shared/kernel-protocol'
+import { executeLibraryAction, localLibraryStore } from './library/library-tools'
 import { getPhiEngine, type PhiEngineBridge } from './engine/in-process-engine'
 import type {
   KernelSessionClient,
@@ -322,11 +323,13 @@ export class AppKernelDesktopServices {
         )
       },
       executeLibrary: (binding, action, params, signal) =>
-        this.bridge.hostServices.invoke(
-          'library.execute',
-          { runtimeSessionId: binding.runtimeSessionId, action, params },
-          { signal, originSessionId: binding.runtimeSessionId }
-        ) as Promise<{ summary: string; details: Record<string, unknown> }>,
+        binding.executionHost === 'local'
+          ? executeLibraryAction(action, localLibraryStore({ cwd: binding.cwd }, signal), params, signal)
+          : (this.bridge.hostServices.invoke(
+              'library.execute',
+              { runtimeSessionId: binding.runtimeSessionId, action, params },
+              { signal, originSessionId: binding.runtimeSessionId }
+            ) as Promise<{ summary: string; details: Record<string, unknown> }>),
       memory: new ConnectionMemoryService(this.bridge, resolver, this.scopes),
       hostRequestLedger: this.hostRequestLedger,
       onCapabilitiesInstalled: async (binding, _result, signal) => {

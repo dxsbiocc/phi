@@ -9,7 +9,7 @@ const KERNEL_RECEIPT_FILE = 'agent-runs.jsonl'
 export interface ColdKernelChildRun {
   readonly id: string
   readonly agent: string
-  readonly background: true
+  readonly background: boolean
   readonly status: 'completed' | 'failed' | 'aborted' | 'interrupted'
   readonly startedAt: number
   readonly completedAt?: number
@@ -175,12 +175,12 @@ export function readColdKernelChildRuns(
   }
   return [...parseReceipts(content).values()]
     .flatMap((state): ColdKernelChildRun[] => {
-      if (!state.accepted.background || !state.started) return []
+      if (!state.started) return []
       return [
         {
           id: state.started.runId,
           agent: state.accepted.agent,
-          background: true,
+          background: state.accepted.background,
           status: coldStatus(state.terminal?.status),
           startedAt: state.started.startedAt,
           ...(state.terminal?.completedAt === undefined

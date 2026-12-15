@@ -402,3 +402,115 @@ test('bindSession rejects a skill-local environment reference', async () => {
     )
   })
 })
+
+test('concurrent ensureEnvironmentReady calls for the same session and env deduplicate confirmBuild', async () => {
+  await withFixture(async ({ root, descriptor }) => {
+    let confirmCalls = 0
+    let resolveConfirm: ((value: boolean) => void) | undefined
+    const confirmBuild = (): Promise<boolean> => {
+      confirmCalls += 1
+      return new Promise<boolean>((resolve) => {
+        resolveConfirm = resolve
+      })
+    }
+    let buildStarts = 0
+    const builds = {
+      list: () => [],
+      cancel() {
+        return undefined
+      },
+      start() {
+        buildStarts += 1
+        return Promise.resolve(install(root, descriptor))
+      }
+    }
+
+    const first = ensureEnvironmentReady({
+      root,
+      descriptor,
+      ref: 'phi:python@1',
+      requester: { skill: 'omics-visualization' },
+      runtimeSessionId: 'runtime-dedupe',
+      confirmBuild,
+      builds,
+      signal: new AbortController().signal
+    })
+    const second = ensureEnvironmentReady({
+      root,
+      descriptor,
+      ref: 'phi:python@1',
+      requester: { skill: 'omics-visualization' },
+      runtimeSessionId: 'runtime-dedupe',
+      confirmBuild,
+      builds,
+      signal: new AbortController().signal
+    })
+
+    // Both calls share a single in-flight user confirmation prompt
+    assert.equal(confirmCalls, 1)
+    assert.ok(resolveConfirm)
+    resolveConfirm(true)
+
+    const [outcome1, outcome2] = await Promise.all([first, second])
+    assert.equal(outcome1.status, 'ready')
+    assert.equal(outcome2.status, 'ready')
+    assert.equal(confirmCalls, 1)
+    assert.ok(buildStarts >= 1)
+  })
+})
+
+test('aborting one concurrent ensureEnvironmentReady waiter does not cancel the shared confirmBuild for another live waiter', async () => {
+  await withFixture(async ({ root, descriptor }) => {
+    let confirmAborted = false
+    let resolveConfirm: ((value: boolean) => void) | undefined
+    const confirmBuild = ({ signal }: { signal?: AbortSignal }): Promise<boolean> => {
+      signal?.addEventListener('abort', () => {
+        confirmAborted = true
+      })
+      return new Promise<boolean>((resolve) => {
+        resolveConfirm = resolve
+      })
+    }
+    const builds = {
+      list: () => [],
+      cancel() {
+        return undefined
+      },
+      start() {
+        return Promise.resolve(install(root, descriptor))
+      }
+    }
+
+    const controller1 = new AbortController()
+    const controller2 = new AbortController()
+    const first = ensureEnvironmentReady({
+      root,
+      descriptor,
+      ref: 'phi:python@1',
+      requester: { skill: 'omics-visualization' },
+      runtimeSessionId: 'runtime-abort-isolation',
+      confirmBuild,
+      builds,
+      signal: controller1.signal
+    })
+    const second = ensureEnvironmentReady({
+      root,
+      descriptor,
+      ref: 'phi:python@1',
+      requester: { skill: 'omics-visualization' },
+      runtimeSessionId: 'runtime-abort-isolation',
+      confirmBuild,
+      builds,
+      signal: controller2.signal
+    })
+
+    controller1.abort(new Error('first caller aborted'))
+    const outcome1 = await first
+    assert.equal(outcome1.status, 'aborted')
+    assert.equal(confirmAborted, false)
+
+    resolveConfirm?.(true)
+    const outcome2 = await second
+    assert.equal(outcome2.status, 'ready')
+  })
+})

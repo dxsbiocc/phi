@@ -286,6 +286,16 @@ if (!bunRuntime) {
       ),
       'production-default Main session must inject non-forcing eager-todo-prelude on first actionable prompt'
     )
+    const preludeMsg = entry.result.session.agent.state.messages.find(
+      (m) => (m as { customType?: string }).customType === 'phi-capability-prelude'
+    ) as { content?: string; display?: boolean } | undefined
+    assert.ok(
+      preludeMsg &&
+        preludeMsg.display === false &&
+        typeof preludeMsg.content === 'string' &&
+        preludeMsg.content.includes('spatial-transcriptomics'),
+      'production-default Main session must inject hidden phi-capability-prelude for installable catalog capabilities'
+    )
 
     assert.ok(capturedPrompts.length >= 1, 'LLM streamFn must be invoked')
     const finalPrompt = capturedPrompts[0]!
@@ -1273,4 +1283,80 @@ test('local sessionResources builds capabilityCatalog, installedPluginIds dedupl
     false,
     'project-disabled plugin must not be listed in installedPluginIds'
   )
+})
+
+test('specialist-only skills (attachTo without main) route to their specialist instead of leaking as main skills', async () => {
+  const { toCatalogEntriesFromSnapshot, liveResourceBlock } = await import(
+    '../src/main/agent/engine/in-process/live-resource-prompt'
+  )
+  const { discoverTaskCapabilities } = await import(
+    '../src/main/agent/engine/phi-extension/lib/capability-discovery'
+  )
+  const snapshot = {
+    personaMarkdown: '',
+    skills: [
+      {
+        name: 'omics-visualization',
+        description: 'Render publication-ready omics figures. Trigger: 火山图、科研配图',
+        attachTo: ['Visualization']
+      },
+      {
+        name: 'general-guide',
+        description: 'General analysis guide',
+        attachTo: ['main']
+      }
+    ],
+    phiAgents: [
+      {
+        name: 'Visualization',
+        description: 'Specialist for scientific figure design',
+        tools: ['viz_catalog', 'viz_prepare', 'viz_render'],
+        skills: ['omics-visualization'],
+        pluginId: 'visualization',
+        delegationMode: 'required-first' as const,
+        visibility: 'entry' as const,
+        warnings: [],
+        systemPrompt: 'Plot figures',
+        source: 'phi' as const,
+        filePath: '/tmp/Visualization.md'
+      }
+    ]
+  }
+  const fakeLoader = {
+    getAgentsFiles: () => ({ agentsFiles: [] })
+  } as unknown as import('../src/main/agent/engine/in-process/session-factory').DefaultResourceLoader
+  const block = liveResourceBlock(fakeLoader, snapshot, true)
+  assert.ok(!block.includes('omics-visualization'), 'specialist-only skill must not be listed in main Skills')
+  assert.ok(block.includes('general-guide'), 'main-attached skill must remain listed')
+
+  const entries = toCatalogEntriesFromSnapshot(snapshot, [], [
+    {
+      name: 'omics-visualization',
+      description: 'Render publication-ready omics figures. Trigger: 火山图、科研配图',
+      attachTo: ['Visualization']
+    }
+  ])
+  assert.equal(
+    entries.some((e) => e.ref.kind === 'skill' && e.ref.id === 'omics-visualization'),
+    false,
+    'specialist-only skill must not appear as a direct skill candidate for main'
+  )
+  const discovery = discoverTaskCapabilities({
+    catalog: entries,
+    context: {
+      projectId: 'p1',
+      taskGoal: '请帮我画一张发表级别的火山图',
+      role: 'main',
+      mode: 'direct',
+      executionHost: 'local',
+      platform: 'darwin',
+      catalogGeneration: 'g1',
+      permissionVersion: 1,
+      envFingerprint: 'e1'
+    },
+    mode: 'inject'
+  })
+  assert.equal(discovery.delivered[0]?.capability.kind, 'specialist')
+  assert.equal(discovery.delivered[0]?.capability.id, 'Visualization')
+  assert.equal(discovery.delivered[0]?.nextAction?.tool, 'Visualization')
 })

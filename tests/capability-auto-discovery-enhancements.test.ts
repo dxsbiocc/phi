@@ -5,6 +5,10 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import {
+  buildActionableCapabilityPrelude,
+  CAPABILITY_PRELUDE_CUSTOM_TYPE
+} from '../src/main/agent/engine/phi-extension/lib/capability-discovery'
+import {
   discoverTaskCapabilities,
   inspectToolResultGuidance,
   midRunWrapperBlockReason,
@@ -519,4 +523,230 @@ test('Adversarial: execution-harness omits phantom capability_search for General
   assert.doesNotMatch(guidance ?? '', /capability_search/)
 
   assert.equal(remoteAgentSupportedToolNames().has('resource_search'), true)
+})
+
+test('Discovery ranking: synonym-group dedup keeps installed FastQC above uninstalled subworkflow, recalls ZH clinical/literature MCPs, and enriches connected MCP & plugin specialist metadata', () => {
+  const catalog: CatalogCapabilityEntry[] = [
+    {
+      ref: { kind: 'wrapper', id: 'module-nf-core-fastqc', source: 'official_package', packageId: 'module-nf-core-fastqc' },
+      title: 'FastQC',
+      summary: 'Run FastQC quality checks on FASTQ files.',
+      generation: 'g1',
+      executionLocality: 'worker_local',
+      installed: true,
+      active: true
+    },
+    {
+      ref: {
+        kind: 'wrapper',
+        id: 'subworkflow-nf-core-fastq-fastqc-umitools-fastp',
+        source: 'official_package',
+        packageId: 'subworkflow-nf-core-fastq-fastqc-umitools-fastp'
+      },
+      title: 'FASTQ QC + UMI + fastp',
+      summary: 'Run FastQC, UMI-tools, and fastp quality control on FASTQ files.',
+      generation: 'g1',
+      executionLocality: 'worker_local',
+      installed: false
+    },
+    {
+      ref: { kind: 'mcp', id: 'clinical-trials', source: 'official_package', packageId: 'clinical-trials', server: 'clinical-trials' },
+      title: 'Clinical Trials',
+      summary: 'Search ClinicalTrials.gov studies by NCT ID, phase, and condition.',
+      generation: 'g1',
+      executionLocality: 'desktop_remote_safe',
+      installed: false
+    },
+    {
+      ref: { kind: 'skill', id: 'literature-review', source: 'official_package', packageId: 'literature-review' },
+      title: 'literature-review',
+      summary: 'Systematic biomedical literature search and synthesis.',
+      generation: 'g1',
+      executionLocality: 'worker_local',
+      installed: false
+    },
+    {
+      ref: { kind: 'plugin', id: 'single-cell', source: 'official_package', packageId: 'single-cell' },
+      title: 'Single-Cell',
+      summary: 'Single-cell RNA-seq analysis workflows.',
+      generation: 'g1',
+      executionLocality: 'worker_local',
+      installed: true,
+      active: true
+    }
+  ]
+
+  // 1. Installed FastQC must rank above uninstalled multi-tool subworkflow on FASTQ QC prompt
+  const qcDelivery = discoverTaskCapabilities({
+    catalog,
+    context: {
+      projectId: 'p1',
+      taskGoal: '我目录里有 data/sample_R1.fastq 和 data/sample_R2.fastq，帮我检查测序碱基质量分布并给出质控摘要。',
+      role: 'main',
+      mode: 'direct',
+      executionHost: 'local',
+      platform: process.platform,
+      catalogGeneration: 'g1',
+      permissionVersion: 1,
+      envFingerprint: 'env1',
+      workspaceFileExtensions: ['fastq']
+    },
+    mode: 'inject'
+  })
+  assert.equal(qcDelivery.delivered[0]?.capability.id, 'module-nf-core-fastqc')
+  assert.equal(qcDelivery.delivered[0]?.availability, 'callable')
+  assert.equal(qcDelivery.delivered[0]?.nextAction?.tool, 'Wrapper')
+
+  // 2. Pure Chinese zero-hint clinical trials & literature review prompt recalls official MCP & skill
+  const clinicalDelivery = discoverTaskCapabilities({
+    catalog,
+    context: {
+      projectId: 'p2',
+      taskGoal: '帮我查一下 2024 年以来针对 KRAS G12C 突变非小细胞肺癌的 III 期临床试验进展，以及相关的权威文献综述。',
+      role: 'main',
+      mode: 'direct',
+      executionHost: 'local',
+      platform: process.platform,
+      catalogGeneration: 'g1',
+      permissionVersion: 1,
+      envFingerprint: 'env1'
+    },
+    mode: 'inject'
+  })
+  const recalledIds = clinicalDelivery.delivered.map((c) => c.capability.id)
+  assert.ok(recalledIds.includes('clinical-trials'), `expected clinical-trials in ${recalledIds.join(', ')}`)
+  assert.ok(recalledIds.includes('literature-review'), `expected literature-review in ${recalledIds.join(', ')}`)
+
+  // 3. Installed plugin candidate carries a non-empty nextAction fallback
+  const pluginDelivery = discoverTaskCapabilities({
+    catalog,
+    context: {
+      projectId: 'p3',
+      taskGoal: '帮我做单细胞转录组质控分析',
+      role: 'main',
+      mode: 'direct',
+      executionHost: 'local',
+      platform: process.platform,
+      catalogGeneration: 'g1',
+      permissionVersion: 1,
+      envFingerprint: 'env1'
+    },
+    mode: 'inject'
+  })
+  const scPlugin = pluginDelivery.delivered.find((c) => c.capability.kind === 'plugin' && c.capability.id === 'single-cell')
+  assert.equal(scPlugin?.nextAction?.tool, 'capability_search')
+
+  // 4. toCatalogEntriesFromSnapshot enriches connected MCP summaries/aliases and specialist plugin aliases
+  const snapshotEntries = toCatalogEntriesFromSnapshot(
+    {
+      personaMarkdown: '',
+      phiAgents: [
+        {
+          name: 'SingleCell',
+          description: 'Single-cell specialist',
+          pluginId: 'single-cell',
+          invocation: 'tool'
+        } as never
+      ],
+      capabilityCatalog: {
+        generation: 'g1',
+        installedWrappers: [],
+        installedPluginIds: ['single-cell'],
+        catalogPackages: [
+          {
+            id: 'omics-sniffer',
+            type: 'mcp',
+            title: 'Omics Sniffer',
+            summary: 'Search harmonized public multi-omics datasets across 30+ repositories',
+            executionLocality: 'desktop_remote_safe'
+          }
+        ]
+      }
+    },
+    [{ name: 'mcp__omics_sniffer_search_omics_datasets', server: 'omics-sniffer', tool: 'search_omics_datasets', active: true }]
+  )
+  const mcpEntry = snapshotEntries.find((e) => e.ref.kind === 'mcp')
+  assert.ok(mcpEntry?.summary?.includes('public multi-omics datasets'))
+  assert.ok(mcpEntry?.aliases?.includes('omics-sniffer'))
+  const specialistEntry = snapshotEntries.find((e) => e.ref.kind === 'specialist' && e.ref.id === 'SingleCell')
+  assert.ok(specialistEntry?.aliases?.includes('single-cell'))
+})
+
+test('Contextual capability prelude emits for installable MCP/Plugin and suppresses when higher-ranked callable of same kind exists', () => {
+  const catalog: CatalogCapabilityEntry[] = [
+    {
+      ref: { kind: 'mcp', source: 'official_package', packageId: 'clinical-trials', id: 'clinical-trials' },
+      title: 'Clinical Trials',
+      summary: 'Search ClinicalTrials.gov studies, status, and results',
+      generation: 'g1',
+      executionLocality: 'desktop_remote_safe',
+      installed: false
+    },
+    {
+      ref: { kind: 'mcp', source: 'official_package', packageId: 'omics-sniffer', id: 'omics-sniffer', server: 'omics-sniffer' },
+      title: 'Omics Sniffer',
+      summary: 'Search public multi-omics datasets across 30+ repositories',
+      generation: 'g1',
+      executionLocality: 'desktop_remote_safe',
+      installed: true,
+      enabled: true,
+      active: true
+    }
+  ]
+
+  // 1. Installable MCP with no higher-ranked callable MCP -> emits contextual prelude
+  const installableDelivery = discoverTaskCapabilities({
+    catalog,
+    context: {
+      projectId: 'p-prelude-1',
+      taskGoal: '帮我查一下 KRAS G12C 突变非小细胞肺癌的 III 期临床试验进展',
+      role: 'main',
+      mode: 'direct',
+      executionHost: 'local',
+      platform: process.platform,
+      catalogGeneration: 'g1',
+      permissionVersion: 1,
+      envFingerprint: 'env1',
+      registeredTools: ['capability_search', 'capability_install']
+    },
+    mode: 'inject'
+  })
+  const prelude = buildActionableCapabilityPrelude(installableDelivery.delivered, catalog)
+  assert.ok(prelude, 'expected contextual prelude for installable clinical-trials MCP')
+  assert.match(prelude, /<phi_capability_prelude>/)
+  assert.match(prelude, /official:mcp:clinical-trials/)
+  assert.match(prelude, /capability_install/)
+
+  // 2. When a higher-ranked callable MCP covers the task, lower-ranked installable MCPs are suppressed
+  const callableDelivery = discoverTaskCapabilities({
+    catalog: [
+      catalog[1]!,
+      {
+        ref: { kind: 'mcp', source: 'official_package', packageId: 'geo-extra', id: 'geo-extra' },
+        title: 'GEO Extra',
+        summary: 'Extra public multi-omics datasets search',
+        generation: 'g1',
+        executionLocality: 'desktop_remote_safe',
+        installed: false
+      }
+    ],
+    context: {
+      projectId: 'p-prelude-2',
+      taskGoal: '检索公开组学数据库中的肝细胞癌单细胞转录组公开数据集',
+      role: 'main',
+      mode: 'direct',
+      executionHost: 'local',
+      platform: process.platform,
+      catalogGeneration: 'g1',
+      permissionVersion: 1,
+      envFingerprint: 'env1',
+      registeredTools: ['capability_search', 'capability_install']
+    },
+    mode: 'inject'
+  })
+  assert.equal(callableDelivery.delivered[0]?.capability.id, 'omics-sniffer')
+  assert.equal(callableDelivery.delivered[0]?.availability, 'callable')
+  const suppressedPrelude = buildActionableCapabilityPrelude(callableDelivery.delivered, catalog)
+  assert.equal(suppressedPrelude, undefined)
+  assert.equal(CAPABILITY_PRELUDE_CUSTOM_TYPE, 'phi-capability-prelude')
 })

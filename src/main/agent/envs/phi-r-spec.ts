@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createReadStream, createWriteStream, existsSync, readdirSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, readdirSync, statSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { cpus } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -10,9 +10,11 @@ import { parse as parseYaml } from 'yaml'
 
 import {
   buildIsolatedREnv,
+  relocatePortableRHome,
   rMinorVersion,
   rscriptExecutable,
   toPhiRLockPlatform,
+  topoSortPackages,
   type EnsurePhiRResult,
   type PhiRLockPlatform,
   type PhiRProgressEvent,
@@ -27,6 +29,11 @@ export interface PhiRSpecGitHubPackage {
   sha256?: string
 }
 
+export interface PhiRSpecArchivedPackage {
+  name: string
+  version: string
+}
+
 export interface PhiRSpec {
   id: string
   r: string
@@ -34,6 +41,7 @@ export interface PhiRSpec {
   platforms?: PhiRLockPlatform[]
   repos: Record<string, PhiRRepo>
   packages: string[]
+  archived?: PhiRSpecArchivedPackage[]
   github: PhiRSpecGitHubPackage[]
 }
 
@@ -103,6 +111,23 @@ export function parsePhiRSpec(yamlText: string): PhiRSpec {
         .map((item) => item.trim())
     : []
 
+  const archived: PhiRSpecArchivedPackage[] = []
+  if (Array.isArray(parsed.archived)) {
+    for (const entry of parsed.archived) {
+      if (!isRecord(entry)) continue
+      const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+      const version =
+        typeof entry.version === 'string'
+          ? entry.version.trim()
+          : typeof entry.version === 'number'
+            ? String(entry.version)
+            : ''
+      if (name && version) {
+        archived.push({ name, version })
+      }
+    }
+  }
+
   const github: PhiRSpecGitHubPackage[] = []
   if (Array.isArray(parsed.github)) {
     for (const entry of parsed.github) {
@@ -118,7 +143,16 @@ export function parsePhiRSpec(yamlText: string): PhiRSpec {
     }
   }
 
-  return { id, r, ...(bioconductor ? { bioconductor } : {}), ...(platforms ? { platforms } : {}), repos, packages, github }
+  return {
+    id,
+    r,
+    ...(bioconductor ? { bioconductor } : {}),
+    ...(platforms ? { platforms } : {}),
+    repos,
+    packages,
+    ...(archived.length > 0 ? { archived } : {}),
+    github
+  }
 }
 
 /** Builds ordered CRAN/Bioconductor repository URLs from an r.yaml repos map. */
@@ -138,6 +172,14 @@ export function resolvePhiRSpecRepos(repos: Record<string, PhiRRepo>): Record<st
   }
   if (!result.cran) {
     result.cran = 'https://cloud.r-project.org'
+  } else if (
+    /^https?:\/\/(packagemanager\.posit\.co|p3m\.dev)\//i.test(result.cran) &&
+    !Object.values(result).some((u) => /^https?:\/\/cloud\.r-project\.org(\/|$)/i.test(u))
+  ) {
+    // Posit Package Manager snapshots only host a small fraction of macOS/Windows precompiled
+    // binaries; adding cloud.r-project.org as a fallback lets R's pkgType="both" install
+    // official CRAN binaries in seconds instead of compiling ~200 packages from source.
+    result.cran_binary = 'https://cloud.r-project.org'
   }
   return result
 }
@@ -217,54 +259,83 @@ async function downloadFile(
   urls: string[],
   destPath: string,
   fetchImpl: typeof globalThis.fetch,
-  expectedSha256?: string
+  expectedSha256?: string,
+  options?: { reuseUnverifiedCache?: boolean; timeoutMs?: number }
 ): Promise<string> {
-  if (expectedSha256 && existsSync(destPath)) {
-    const existing = await sha256File(destPath)
-    if (existing === expectedSha256) return existing
-    await rm(destPath, { force: true })
+  if (existsSync(destPath)) {
+    if (expectedSha256) {
+      const existing = await sha256File(destPath)
+      if (existing === expectedSha256) return existing
+      await rm(destPath, { force: true })
+    } else if (options?.reuseUnverifiedCache) {
+      try {
+        if (statSync(destPath).size > 0) return ''
+      } catch {
+        // Fall through to re-download
+      }
+      await rm(destPath, { force: true }).catch(() => undefined)
+    }
   }
   await mkdir(dirname(destPath), { recursive: true })
   const errors: string[] = []
+  const timeoutMs = options?.timeoutMs ?? 90_000
   for (const url of urls) {
-    const tmp = `${destPath}.part-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
-    try {
-      const res = await fetchImpl(url)
-      if (!res.ok) {
-        await res.body?.cancel().catch(() => undefined)
-        errors.push(`${url} -> HTTP ${res.status}`)
-        continue
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const tmp = `${destPath}.part-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+      try {
+        const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) })
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => undefined)
+          errors.push(`${url} -> HTTP ${res.status}`)
+          break // Don't retry deterministic 4xx/5xx on same URL; try next mirror
+        }
+        const hash = createHash('sha256')
+        if (res.body) {
+          const ws = createWriteStream(tmp)
+          const nodeStream = Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0])
+          const hasher = new Transform({
+            transform(chunk, _encoding, callback) {
+              hash.update(chunk as Buffer)
+              callback(null, chunk)
+            }
+          })
+          await pipeline(nodeStream, hasher, ws)
+        } else {
+          const data = Buffer.from(await res.arrayBuffer())
+          hash.update(data)
+          await writeFile(tmp, data)
+        }
+        const digest = hash.digest('hex')
+        if (expectedSha256 && digest !== expectedSha256) {
+          await rm(tmp, { force: true })
+          errors.push(`${url} -> sha256 mismatch (got ${digest}, want ${expectedSha256})`)
+          break
+        }
+        await rename(tmp, destPath)
+        return digest
+      } catch (err) {
+        errors.push(`${url} (attempt ${attempt + 1}) -> ${err instanceof Error ? err.message : String(err)}`)
+        await rm(tmp, { force: true }).catch(() => undefined)
       }
-      const hash = createHash('sha256')
-      if (res.body) {
-        const ws = createWriteStream(tmp)
-        const nodeStream = Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0])
-        const hasher = new Transform({
-          transform(chunk, _encoding, callback) {
-            hash.update(chunk as Buffer)
-            callback(null, chunk)
-          }
-        })
-        await pipeline(nodeStream, hasher, ws)
-      } else {
-        const data = Buffer.from(await res.arrayBuffer())
-        hash.update(data)
-        await writeFile(tmp, data)
-      }
-      const digest = hash.digest('hex')
-      if (expectedSha256 && digest !== expectedSha256) {
-        await rm(tmp, { force: true })
-        errors.push(`${url} -> sha256 mismatch (got ${digest}, want ${expectedSha256})`)
-        continue
-      }
-      await rename(tmp, destPath)
-      return digest
-    } catch (err) {
-      errors.push(`${url} -> ${err instanceof Error ? err.message : String(err)}`)
-      await rm(tmp, { force: true }).catch(() => undefined)
     }
   }
   throw new Error(`failed to download artifact:\n${errors.join('\n')}`)
+}
+
+async function runSpecPool<T>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<void>
+): Promise<void> {
+  if (items.length === 0) return
+  let next = 0
+  const workers = Array.from({ length: Math.max(1, Math.min(concurrency, items.length)) }, async () => {
+    while (next < items.length) {
+      const idx = next++
+      await fn(items[idx]!)
+    }
+  })
+  await Promise.all(workers)
 }
 
 async function tryDownloadPortableRRuntime(
@@ -372,6 +443,167 @@ async function resolveRHomeForSpec(
   )
 }
 
+const PLAN_START_MARKER = '__PHI_R_PLAN_START__'
+const PLAN_END_MARKER = '__PHI_R_PLAN_END__'
+
+export interface ResolvedRPackageItem {
+  name: string
+  version: string
+  repoUrl: string
+  filename: string
+  kind: 'binary' | 'source'
+  deps: string[]
+}
+
+/**
+ * Resolves repository URLs for network metadata queries, preferring declared mirrors
+ * (e.g. regional Bioconductor mirrors) over primary upstream URLs while adding the
+ * official CRAN binary fallback when CRAN points to Posit Package Manager.
+ */
+function resolvePhiRSpecNetworkRepos(repos: Record<string, PhiRRepo>): Record<string, string> {
+  const result: Record<string, string> = {}
+  const keys = [
+    ...PACKAGE_REPO_KEYS,
+    ...Object.keys(repos).filter(
+      (k) => k !== 'dl' && !PACKAGE_REPO_KEYS.includes(k as (typeof PACKAGE_REPO_KEYS)[number])
+    )
+  ]
+  for (const key of keys) {
+    const repo = repos[key]
+    if (!repo) continue
+    const preferred = (repo.mirrors?.[0] || repo.url).replace(/\/+$/, '')
+    if (preferred) result[key] = preferred
+  }
+  if (!result.cran) {
+    result.cran = 'https://cloud.r-project.org'
+  } else if (
+    /^https?:\/\/(packagemanager\.posit\.co|p3m\.dev)\//i.test(result.cran) &&
+    !Object.values(result).some((u) => /^https?:\/\/cloud\.r-project\.org(\/|$)/i.test(u))
+  ) {
+    result.cran_binary = 'https://cloud.r-project.org'
+  }
+  return result
+}
+
+/**
+ * Builds ordered download URLs (mirrors + primary fallback) for a resolved R package
+ * archive by matching its `Repository` base URL against declared `r.yaml` repo mirrors.
+ */
+export function buildRepoCandidateUrls(
+  repoUrl: string,
+  filename: string,
+  specRepos: Record<string, PhiRRepo>
+): string[] {
+  const cleanRepo = repoUrl.replace(/\/+$/, '')
+  const candidates: string[] = []
+  const pushUnique = (url: string): void => {
+    if (url && !candidates.includes(url)) candidates.push(url)
+  }
+
+  for (const repo of Object.values(specRepos)) {
+    const allBases = [...(repo.mirrors ?? []), repo.url]
+      .map((u) => u.replace(/\/+$/, ''))
+      .filter(Boolean)
+    const matchedBase = allBases.find(
+      (base) => cleanRepo === base || cleanRepo.startsWith(`${base}/`)
+    )
+    if (matchedBase) {
+      const suffix = cleanRepo.slice(matchedBase.length)
+      for (const base of allBases) {
+        pushUnique(`${base}${suffix}/${filename}`)
+      }
+      break
+    }
+  }
+  pushUnique(`${cleanRepo}/${filename}`)
+  return candidates
+}
+
+function rBinaryPkgType(lockPlatform: PhiRLockPlatform): { pkgType: string; ext: string } {
+  if (lockPlatform === 'win-x64') return { pkgType: 'win.binary', ext: '.zip' }
+  if (lockPlatform === 'darwin-arm64') return { pkgType: 'mac.binary.big-sur-arm64', ext: '.tgz' }
+  return { pkgType: 'mac.binary.big-sur-x86_64', ext: '.tgz' }
+}
+
+function buildResolvePlanScript(
+  repos: Record<string, string>,
+  packages: string[],
+  libPath: string,
+  lockPlatform: PhiRLockPlatform
+): string {
+  const repoEntries = Object.entries(repos)
+    .map(([k, v]) => `${JSON.stringify(k)} = ${JSON.stringify(v)}`)
+    .join(', ')
+  const pkgVec = packages.map((p) => JSON.stringify(p)).join(', ')
+  const { pkgType, ext } = rBinaryPkgType(lockPlatform)
+  return [
+    `options(repos = c(${repoEntries}), timeout = 120)`,
+    `lib <- ${JSON.stringify(libPath)}`,
+    `pkgs <- c(${pkgVec})`,
+    `installed <- rownames(installed.packages(lib.loc = c(lib, .Library)))`,
+    `missing_roots <- setdiff(pkgs, installed)`,
+    `cat(${JSON.stringify(PLAN_START_MARKER)}, "\\n", sep = "")`,
+    `if (length(missing_roots) > 0) {`,
+    `  bin_db <- tryCatch(available.packages(repos = getOption("repos"), type = ${JSON.stringify(pkgType)}, filters = "duplicates"), error = function(e) matrix(nrow = 0, ncol = 0))`,
+    `  src_db <- tryCatch(available.packages(repos = getOption("repos"), type = "source", filters = "duplicates"), error = function(e) matrix(nrow = 0, ncol = 0))`,
+    `  bin_names <- if (nrow(bin_db) > 0) rownames(bin_db) else character(0)`,
+    `  src_names <- if (nrow(src_db) > 0) rownames(src_db) else character(0)`,
+    `  src_only <- setdiff(src_names, bin_names)`,
+    `  all_db <- if (length(bin_names) > 0 && length(src_only) > 0) rbind(bin_db, src_db[src_only, , drop = FALSE]) else if (length(bin_names) > 0) bin_db else src_db`,
+    `  if (nrow(all_db) > 0) {`,
+    `    dep_list <- tools::package_dependencies(missing_roots, db = all_db, which = c("Depends", "Imports", "LinkingTo"), recursive = TRUE)`,
+    `    needed <- unique(c(missing_roots, unlist(dep_list, use.names = FALSE)))`,
+    `    needed <- setdiff(needed, c(installed, "R"))`,
+    `    for (p in needed) {`,
+    `      if (p %in% bin_names) {`,
+    `        ver <- bin_db[p, "Version"]`,
+    `        repo <- bin_db[p, "Repository"]`,
+    `        fname <- paste0(p, "_", ver, ${JSON.stringify(ext)})`,
+    `        kind <- "binary"`,
+    `      } else if (p %in% src_names) {`,
+    `        ver <- src_db[p, "Version"]`,
+    `        repo <- src_db[p, "Repository"]`,
+    `        fname <- paste0(p, "_", ver, ".tar.gz")`,
+    `        kind <- "source"`,
+    `      } else {`,
+    `        next`,
+    `      }`,
+    `      direct <- tools::package_dependencies(p, db = all_db, which = c("Depends", "Imports", "LinkingTo"), recursive = FALSE)[[1]]`,
+    `      direct <- intersect(direct, needed)`,
+    `      cat(paste(p, ver, repo, fname, kind, paste(direct, collapse = ","), sep = "\\t"), "\\n", sep = "")`,
+    `    }`,
+    `  }`,
+    `}`,
+    `cat(${JSON.stringify(PLAN_END_MARKER)}, "\\n", sep = "")`
+  ].join('\n')
+}
+
+export function parseRPackagePlan(stdout: string): ResolvedRPackageItem[] | null {
+  const startIdx = stdout.indexOf(PLAN_START_MARKER)
+  const endIdx = stdout.indexOf(PLAN_END_MARKER)
+  if (startIdx < 0 || endIdx < 0 || endIdx <= startIdx) return null
+  const body = stdout.slice(startIdx + PLAN_START_MARKER.length, endIdx).trim()
+  if (!body) return []
+  const items: ResolvedRPackageItem[] = []
+  for (const rawLine of body.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const parts = line.split('\t')
+    if (parts.length < 5) continue
+    const [name, version, repoUrl, filename, kindRaw, depsRaw = ''] = parts
+    if (!name || !version || !repoUrl || !filename) continue
+    const kind = kindRaw === 'source' ? 'source' : 'binary'
+    const deps = depsRaw
+      ? depsRaw
+          .split(',')
+          .map((d) => d.trim())
+          .filter(Boolean)
+      : []
+    items.push({ name, version, repoUrl, filename, kind, deps })
+  }
+  return items
+}
+
 function buildCranInstallScript(repos: Record<string, string>, packages: string[], libPath: string): string {
   const repoEntries = Object.entries(repos)
     .map(([k, v]) => `${JSON.stringify(k)} = ${JSON.stringify(v)}`)
@@ -379,7 +611,7 @@ function buildCranInstallScript(repos: Record<string, string>, packages: string[
   const pkgVec = packages.map((p) => JSON.stringify(p)).join(', ')
   const ncpus = Math.max(1, Math.min(4, cpus().length || 2))
   return [
-    `options(repos = c(${repoEntries}), timeout = 600, pkgType = "both", install.packages.check.source = "no")`,
+    `options(repos = c(${repoEntries}), timeout = 180, pkgType = "both", install.packages.check.source = "no")`,
     `lib <- ${JSON.stringify(libPath)}`,
     `pkgs <- c(${pkgVec})`,
     `installed <- rownames(installed.packages(lib.loc = c(lib, .Library)))`,
@@ -446,6 +678,7 @@ async function ensurePhiREnvironmentFromSpecImpl(
         marker.rHome &&
         existsSync(rscriptExecutable(marker.rHome, options.platform))
       ) {
+        await relocatePortableRHome(marker.rHome, options.platform)
         const isolatedEnv = buildIsolatedREnv(marker.rHome, libPath, options.platform)
         emit({ phase: 'done', percent: 100, message: `R ${spec.r} environment ready` })
         return {
@@ -464,6 +697,7 @@ async function ensurePhiREnvironmentFromSpecImpl(
 
   emit({ phase: 'runtime', percent: 10, message: `Preparing R ${spec.r} runtime for ${spec.id}` })
   const rHome = await resolveRHomeForSpec(options, spec, lockPlatform, fetchImpl, extract, runRCommand)
+  await relocatePortableRHome(rHome, options.platform)
   const rscriptPath = rscriptExecutable(rHome, options.platform)
   const rBin =
     options.platform === 'win32-x64' ? join(rHome, 'bin', 'x64', 'R.exe') : join(rHome, 'bin', 'R')
@@ -477,39 +711,200 @@ async function ensurePhiREnvironmentFromSpecImpl(
     const stagingIsolatedEnv = buildIsolatedREnv(rHome, stagingLib, options.platform)
     const cmdEnv: NodeJS.ProcessEnv = { ...process.env, ...stagingIsolatedEnv }
 
-    if (spec.packages.length > 0) {
+    let archivedInstalled = false
+    const installArchivedPackages = async (): Promise<void> => {
+      if (archivedInstalled || !spec.archived || spec.archived.length === 0) return
+      archivedInstalled = true
       emit({
-        phase: 'download',
-        percent: 30,
-        message: `Installing ${spec.packages.length} R packages from r.yaml`
+        phase: 'source',
+        percent: 74,
+        message: `Installing ${spec.archived.length} archived CRAN packages`
       })
-      const repos = resolvePhiRSpecRepos(spec.repos)
-      const installScriptPath = join(stagingEnv, 'install-cran.R')
-      await writeFile(installScriptPath, buildCranInstallScript(repos, spec.packages, stagingLib), 'utf8')
-      try {
-        await runRCommand(rscriptPath, ['--vanilla', installScriptPath], cmdEnv)
-      } finally {
-        await rm(installScriptPath, { force: true }).catch(() => undefined)
+      const archivedCacheDir = join(options.root, 'cache', 'r', 'archived')
+      const archivedItems = spec.archived.map((pkg) => {
+        const safeName = pkg.name.replace(/[^A-Za-z0-9._-]+/g, '_')
+        const safeVer = pkg.version.replace(/[^A-Za-z0-9._-]+/g, '_')
+        const filename = `${pkg.name}_${pkg.version}.tar.gz`
+        return {
+          pkg,
+          tarballPath: join(archivedCacheDir, `${safeName}_${safeVer}.tar.gz`),
+          urls: [
+            `https://cloud.r-project.org/src/contrib/Archive/${pkg.name}/${filename}`,
+            `https://cran.r-project.org/src/contrib/Archive/${pkg.name}/${filename}`
+          ]
+        }
+      })
+      await runSpecPool(archivedItems, 4, async ({ tarballPath, urls }) => {
+        await downloadFile(urls, tarballPath, fetchImpl, undefined, {
+          reuseUnverifiedCache: true,
+          timeoutMs: 90_000
+        })
+      })
+      for (const { tarballPath } of archivedItems) {
+        await runRCommand(
+          rBin,
+          ['CMD', 'INSTALL', '--no-multiarch', '--no-test-load', `--library=${stagingLib}`, tarballPath],
+          cmdEnv
+        )
       }
     }
+
+    if (spec.packages.length > 0) {
+      const networkRepos = resolvePhiRSpecNetworkRepos(spec.repos)
+      const fallbackRepos = resolvePhiRSpecRepos(spec.repos)
+      emit({
+        phase: 'download',
+        percent: 15,
+        message: `Resolving dependencies for ${spec.packages.length} R packages`
+      })
+      const planScriptPath = join(stagingEnv, 'resolve-plan.R')
+      await writeFile(
+        planScriptPath,
+        buildResolvePlanScript(networkRepos, spec.packages, stagingLib, lockPlatform),
+        'utf8'
+      )
+      let resolvedPlan: ResolvedRPackageItem[] | null = null
+      try {
+        const planStdout = await runRCommand(rscriptPath, ['--vanilla', planScriptPath], cmdEnv)
+        resolvedPlan = parseRPackagePlan(planStdout)
+      } finally {
+        await rm(planScriptPath, { force: true }).catch(() => undefined)
+      }
+
+      if (resolvedPlan && resolvedPlan.length > 0) {
+        const pkgCacheDir = join(options.root, 'cache', 'r', 'packages', lockPlatform)
+        const total = resolvedPlan.length
+        let downloaded = 0
+        emit({
+          phase: 'download',
+          percent: 20,
+          message: `Downloading ${total} R packages (parallel)`
+        })
+
+        const localPaths = new Map<string, string>()
+        await runSpecPool(resolvedPlan, 8, async (item) => {
+          const safeFilename = item.filename.replace(/[^A-Za-z0-9._-]+/g, '_')
+          const destPath = join(pkgCacheDir, item.kind, safeFilename)
+          const urls = buildRepoCandidateUrls(item.repoUrl, item.filename, spec.repos)
+          await downloadFile(urls, destPath, fetchImpl, undefined, {
+            reuseUnverifiedCache: true,
+            timeoutMs: 90_000
+          })
+          localPaths.set(item.name, destPath)
+          downloaded++
+          const pct = 20 + Math.floor((downloaded / Math.max(1, total)) * 45)
+          emit({
+            phase: 'download',
+            percent: pct,
+            message: `Downloaded ${downloaded}/${total} R packages`
+          })
+        })
+
+        const binaryItems = resolvedPlan.filter((p) => p.kind === 'binary')
+        if (binaryItems.length > 0) {
+          emit({
+            phase: 'materialize',
+            percent: 66,
+            message: `Extracting ${binaryItems.length} precompiled R packages`
+          })
+          const archiveKind: 'zip' | 'tar.gz' = lockPlatform === 'win-x64' ? 'zip' : 'tar.gz'
+          await runSpecPool(binaryItems, 6, async (item) => {
+            const archivePath = localPaths.get(item.name)
+            if (!archivePath) return
+            await extract(archivePath, stagingLib, archiveKind)
+          })
+        }
+
+        const sourceItems = resolvedPlan.filter((p) => p.kind === 'source')
+        if (sourceItems.length > 0) {
+          emit({
+            phase: 'source',
+            percent: 72,
+            message: `Installing ${sourceItems.length} source R packages`
+          })
+          const depGraph = Object.fromEntries(
+            resolvedPlan.map((p) => [p.name, { depends: p.deps }])
+          )
+          const orderedSourceNames = topoSortPackages(
+            depGraph,
+            sourceItems.map((p) => p.name)
+          )
+          for (const name of orderedSourceNames) {
+            const tarballPath = localPaths.get(name)
+            if (!tarballPath) continue
+            await runRCommand(
+              rBin,
+              ['CMD', 'INSTALL', '--no-multiarch', '--no-test-load', `--library=${stagingLib}`, tarballPath],
+              cmdEnv
+            )
+          }
+        }
+
+        // Install archived CRAN packages (declared in r.yaml `archived:`) before final verification
+        await installArchivedPackages()
+
+        // Verify all requested root packages are present; fall back to install.packages only for any stragglers.
+        const verifyScriptPath = join(stagingEnv, 'verify-cran.R')
+        await writeFile(
+          verifyScriptPath,
+          buildCranInstallScript(fallbackRepos, spec.packages, stagingLib),
+          'utf8'
+        )
+        try {
+          await runRCommand(rscriptPath, ['--vanilla', verifyScriptPath], cmdEnv)
+        } finally {
+          await rm(verifyScriptPath, { force: true }).catch(() => undefined)
+        }
+      } else if (resolvedPlan === null) {
+        // Fallback when plan markers were unavailable (e.g. mocked runRCommand in unit tests)
+        emit({
+          phase: 'download',
+          percent: 30,
+          message: `Installing ${spec.packages.length} R packages from r.yaml`
+        })
+        const installScriptPath = join(stagingEnv, 'install-cran.R')
+        await writeFile(
+          installScriptPath,
+          buildCranInstallScript(fallbackRepos, spec.packages, stagingLib),
+          'utf8'
+        )
+        try {
+          await runRCommand(rscriptPath, ['--vanilla', installScriptPath], cmdEnv)
+        } finally {
+          await rm(installScriptPath, { force: true }).catch(() => undefined)
+        }
+      }
+    }
+
+    await installArchivedPackages()
 
     if (spec.github.length > 0) {
       emit({
         phase: 'source',
-        percent: 75,
+        percent: 78,
         message: `Installing ${spec.github.length} GitHub R packages`
       })
       const ghCacheDir = join(options.root, 'cache', 'r', 'github')
-      for (const pkg of spec.github) {
+      const ghTarballs = spec.github.map((pkg) => {
         const safeName = pkg.name.replace(/[^A-Za-z0-9._-]+/g, '_')
         const safeRef = pkg.ref.replace(/[^A-Za-z0-9._-]+/g, '_')
         const repoHash = createHash('sha256')
           .update(`${pkg.repo}@${pkg.ref}`)
           .digest('hex')
           .slice(0, 8)
-        const tarballPath = join(ghCacheDir, `${safeName}-${safeRef}-${repoHash}.tar.gz`)
-        const url = `https://codeload.github.com/${pkg.repo}/tar.gz/${pkg.ref}`
-        await downloadFile([url], tarballPath, fetchImpl, pkg.sha256)
+        return {
+          pkg,
+          tarballPath: join(ghCacheDir, `${safeName}-${safeRef}-${repoHash}.tar.gz`),
+          url: `https://codeload.github.com/${pkg.repo}/tar.gz/${pkg.ref}`
+        }
+      })
+      await runSpecPool(ghTarballs, 4, async ({ pkg, tarballPath, url }) => {
+        await downloadFile([url], tarballPath, fetchImpl, pkg.sha256, {
+          reuseUnverifiedCache: !pkg.sha256,
+          timeoutMs: 90_000
+        })
+      })
+      for (const { tarballPath } of ghTarballs) {
         await runRCommand(
           rBin,
           ['CMD', 'INSTALL', '--no-multiarch', '--no-test-load', `--library=${stagingLib}`, tarballPath],

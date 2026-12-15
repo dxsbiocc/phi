@@ -617,7 +617,11 @@ export function prepareEnvironmentCommand(
       linuxEnv: variables
     }
   }
-  const resolved = resolveCommand(command, variables.PATH ?? '', hostPlatform)
+  const resolved =
+    resolveCommand(command, variables.PATH ?? '', hostPlatform) ??
+    (command === 'python' && hostPlatform !== 'win32'
+      ? resolveCommand('python3', variables.PATH ?? '', hostPlatform)
+      : undefined)
   if (!resolved) throw new Error(`command not found in environment ${env.envId}: ${command}`)
   return {
     executable: resolved,

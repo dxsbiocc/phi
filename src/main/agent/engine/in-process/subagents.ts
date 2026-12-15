@@ -634,7 +634,8 @@ export async function createPhiAgentSession(
       subagentShimController.setLocalExtension(initExt.ecosystem, {
         envName: initExt.envName,
         prefix: initExt.prefix,
-        source: initExt.source
+        source: initExt.source,
+        ...(initExt.rLibs ? { rLibs: initExt.rLibs } : {})
       })
   }
   let subagentShimLease: ReturnType<ManagedEnvShimController['acquireLease']> | undefined =
@@ -662,7 +663,8 @@ export async function createPhiAgentSession(
       subagentShimController.setLocalExtension(ext.ecosystem, {
         envName: ext.envName,
         prefix: ext.prefix,
-        source: ext.source
+        source: ext.source,
+        ...(ext.rLibs ? { rLibs: ext.rLibs } : {})
       })
       const nextLease = subagentShimController.acquireLease()
       subagentShimLease?.release()

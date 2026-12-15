@@ -158,14 +158,16 @@ function describeOfficialEnvironment(
   if (useWsl && platform !== 'win32-x64') {
     throw new Error(`environment ${ref} requires Windows x64`)
   }
+  const hasModernPhiBase =
+    existsSync(join(environmentsDir, 'phi-base', 'uv.lock')) ||
+    existsSync(join(environmentsDir, 'phi-base', 'environment.yml'))
   const envDirName =
     ref === WINDOWS_WSL_PYTHON_REF
       ? 'phi-python'
       : ref === WINDOWS_WSL_R_REF
         ? 'phi-r'
-        : parsed.name === 'base' &&
-            !existsSync(join(environmentsDir, 'phi-base', 'environment.yml'))
-          ? 'phi-python'
+        : (parsed.name === 'base' || parsed.name === 'python') && hasModernPhiBase
+          ? 'phi-base'
           : `phi-${parsed.name}`
   const dir = join(environmentsDir, envDirName)
   const descriptor = loadDescriptor(

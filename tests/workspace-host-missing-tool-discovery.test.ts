@@ -291,3 +291,38 @@ test('returns fewer candidates when independent discovery sources fail or time o
     [{ path: '/login/bin/jupyter', source: 'login-path' }]
   )
 })
+
+test('LocalHost allows symlinked workspace root cwd (e.g. macOS /var -> /private/var) while blocking outside paths', async () => {
+  const { mkdtempSync, mkdirSync, rmSync, symlinkSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { LocalHost } = await import('../src/main/agent/workspace-host/local-host')
+
+  const base = mkdtempSync(join(tmpdir(), 'phi-local-host-symlink-'))
+  try {
+    const realWorkspace = join(base, 'real-ws')
+    const linkWorkspace = join(base, 'link-ws')
+    mkdirSync(realWorkspace, { recursive: true })
+    symlinkSync(realWorkspace, linkWorkspace)
+
+    const host = new LocalHost(linkWorkspace)
+    const ok = await host.exec.run(['sh', '-c', 'printf ok'], {
+      cwd: linkWorkspace,
+      timeoutMs: 3_000,
+      maxOutputBytes: 256
+    })
+    assert.equal(ok.code, 0)
+    assert.equal(ok.stdout, 'ok')
+
+    await assert.rejects(
+      host.exec.run(['sh', '-c', 'printf nope'], {
+        cwd: base,
+        timeoutMs: 3_000,
+        maxOutputBytes: 256
+      }),
+      /outside the workspace root/
+    )
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})

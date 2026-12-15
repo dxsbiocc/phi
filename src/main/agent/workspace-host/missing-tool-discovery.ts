@@ -109,7 +109,16 @@ const COMMON_PATHS_SCRIPT = [
   '    printf \'common-location\\t%s\\n\' "$phi_candidate"',
   '    phi_count=$((phi_count + 1))',
   '  fi',
-  'done'
+  'done',
+  'if [ "$phi_tool" = "docker" ]; then',
+  '  for phi_candidate in /Applications/Docker.app/Contents/Resources/bin/docker "$HOME/.orbstack/bin/docker" "$HOME/.rd/bin/docker" "$HOME/.docker/bin/docker"; do',
+  '    [ "$phi_count" -ge "$phi_limit" ] && break',
+  '    if [ -f "$phi_candidate" ] && [ -x "$phi_candidate" ]; then',
+  '      printf \'common-location\\t%s\\n\' "$phi_candidate"',
+  '      phi_count=$((phi_count + 1))',
+  '    fi',
+  '  done',
+  'fi'
 ].join('\n')
 
 function assertToolName(tool: string): void {

@@ -360,10 +360,11 @@ test('ensurePhiREnvironmentFromSpec parses r.yaml, installs CRAN + GitHub packag
     })
     assert.equal(first.created, true)
     assert.equal(first.rHome, fakeRHome)
-    assert.equal(commands.length, 2)
+    assert.equal(commands.length, 3)
     assert.equal(commands[0]?.args[0], '--vanilla')
-    assert.equal(commands[1]?.args[0], 'CMD')
-    assert.equal(commands[1]?.args[1], 'INSTALL')
+    assert.equal(commands[1]?.args[0], '--vanilla')
+    assert.equal(commands[2]?.args[0], 'CMD')
+    assert.equal(commands[2]?.args[1], 'INSTALL')
 
     // Second invocation hits ready marker fast path with zero R invocations
     const second = await ensurePhiREnvironmentFromSpec({
@@ -376,7 +377,7 @@ test('ensurePhiREnvironmentFromSpec parses r.yaml, installs CRAN + GitHub packag
       fetch: fakeFetch
     })
     assert.equal(second.created, false)
-    assert.equal(commands.length, 2)
+    assert.equal(commands.length, 3)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

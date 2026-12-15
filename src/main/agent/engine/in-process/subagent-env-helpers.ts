@@ -127,9 +127,7 @@ export async function listSessionAgentRuns(params?: unknown): Promise<unknown[]>
     return sessions.get(requestedSessionId)?.agentRuns?.list() ?? []
   }
   return [...sessions.entries()].flatMap(([agentSessionId, entry]) =>
-    (entry.agentRuns?.list() ?? [])
-      .filter((run) => run.background)
-      .map((run) => ({
+    (entry.agentRuns?.list() ?? []).map((run) => ({
         agentSessionId,
         agentRunId: run.id,
         agentName: agentRunDisplayName(run),

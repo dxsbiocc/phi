@@ -33,7 +33,10 @@ import {
   categorizeBackgroundJobs
 } from '../src/renderer/src/features/jobs/lib/backgroundJobCategories'
 import { groupBackgroundJobs } from '../src/renderer/src/features/jobs/lib/backgroundJobGroups'
+import { BackgroundJobHistory } from '../src/renderer/src/features/jobs/lib/backgroundJobHistory'
 import {
+  jobDetailFields,
+  jobOperation,
   remoteJupyterEntryLabel,
   remoteJupyterPhaseLabel
 } from '../src/renderer/src/features/jobs/lib/backgroundJobLabels'
@@ -105,7 +108,7 @@ test('arrival detection reports a task only once across status refreshes', () =>
   assert.deepEqual(newlyObservedJobs(next, known), [])
 })
 
-test('job overview combines live Agent (including active foreground) and Wrapper runs and caps recent results', () => {
+test('job overview combines live and completed Agent (foreground and background) and Wrapper runs and caps recent results', () => {
   const result = selectBackgroundJobs(
     [
       agent,
@@ -131,7 +134,7 @@ test('job overview combines live Agent (including active foreground) and Wrapper
   )
   assert.deepEqual(
     result.recent.map((item) => item.key),
-    ['wrapper:wrun_2']
+    ['agent:runtime-1:foreground-done']
   )
 })
 
@@ -1226,4 +1229,34 @@ test('categorizeBackgroundJobs separates cancelled count on flat jobs', () => {
   assert.equal(compute.completedCount, 0)
   assert.equal(compute.cancelledCount, 1)
   assert.equal(compute.defaultExpanded, false)
+})
+
+test('persisted MCP install history preserves MCP operation and detail label', () => {
+  const mcpJob = {
+    id: 'plugin-install-mcp-1',
+    pluginId: 'pubmed',
+    packageType: 'mcp' as const,
+    title: 'PubMed',
+    version: '2.0.0',
+    action: 'install' as const,
+    state: 'succeeded' as const,
+    startedAt: '2026-12-15T10:00:00.000Z',
+    finishedAt: '2026-12-15T10:00:05.000Z'
+  }
+  const live = selectBackgroundJobs([], [], {}, [], [], [], [], [], [], [mcpJob])
+  const liveItem = live.recent[0]
+  assert.ok(liveItem)
+  assert.equal(liveItem.key, 'plugin:mcp:pubmed')
+
+  const history = new BackgroundJobHistory(null)
+  history.observe([liveItem])
+  const restored = history.select({ active: [], recent: [] }).recent[0]
+  assert.ok(restored)
+  assert.equal(restored.kind, 'history')
+  assert.match(jobOperation(restored), /MCP/)
+  const fields = jobDetailFields(restored, Date.parse('2026-12-15T10:01:00.000Z'))
+  assert.ok(
+    fields.some((field) => field.label === 'MCP' && field.value === 'PubMed'),
+    `expected MCP field label in restored history, got ${JSON.stringify(fields)}`
+  )
 })

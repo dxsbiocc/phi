@@ -497,6 +497,29 @@ export class BackgroundJobsStore {
     ) {
       this.invalidate('agentJobs')
       void this.requestSource('agentJobs')
+    } else if (event.type === 'agent_execution_step') {
+      const stepRunId =
+        typeof (event as { agentRunId?: unknown }).agentRunId === 'string'
+          ? (event as { agentRunId: string }).agentRunId
+          : undefined
+      const stepToolCallId =
+        typeof (event as { toolCallId?: unknown }).toolCallId === 'string'
+          ? (event as { toolCallId: string }).toolCallId
+          : undefined
+      const alreadyTracked = this.state.data.agentJobs.some(
+        (job) =>
+          (job.state === 'queued' || job.state === 'running') &&
+          (stepRunId
+            ? job.agentRunId === stepRunId
+            : stepToolCallId
+              ? job.toolCallId === stepToolCallId
+              : true)
+      )
+      if (!alreadyTracked) {
+        // Request a refresh without bumping sourceRevisions so rapid step events
+        // cannot discard an in-flight listAgentJobs() snapshot and livelock.
+        void this.requestSource('agentJobs')
+      }
     } else if (event.type === 'shell_job_started' || event.type === 'shell_job_finished') {
       this.invalidate('shellJobs')
       void this.requestSource('shellJobs')

@@ -266,3 +266,128 @@ test('phi-r rejects corrupted artifact with sha256 mismatch', async () => {
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('relocatePortableRHome rewrites hardcoded build-host R_HOME_DIR in bin/R and etc/*', async () => {
+  const { relocatePortableRHome } = await import('../src/main/agent/envs/phi-r')
+  const { mkdirSync, readFileSync, writeFileSync } = await import('node:fs')
+  const root = mkdtempSync(join(tmpdir(), 'phi-r-relocate-'))
+  try {
+    const rHome = join(root, 'R.framework', 'Versions', '4.5-arm64', 'Resources')
+    mkdirSync(join(rHome, 'bin'), { recursive: true })
+    mkdirSync(join(rHome, 'etc'), { recursive: true })
+    const oldPrefix = '/Users/runner/work/_temp/phi-r-macos/staged/r-4.5.3/R.framework/Versions/4.5-arm64/Resources'
+    writeFileSync(
+      join(rHome, 'bin', 'R'),
+      `#!/bin/sh\nR_HOME_DIR=${oldPrefix}\n. "\${R_HOME_DIR}/etc/ldpaths"\n`,
+      'utf8'
+    )
+    writeFileSync(join(rHome, 'etc', 'Makeconf'), `R_HOME = ${oldPrefix}\n`, 'utf8')
+    writeFileSync(join(rHome, 'etc', 'Renviron'), `R_SHARE_DIR=${oldPrefix}/share\n`, 'utf8')
+
+    await relocatePortableRHome(rHome, 'darwin-arm64')
+
+    assert.ok(readFileSync(join(rHome, 'bin', 'R'), 'utf8').includes(`R_HOME_DIR=${rHome}`))
+    assert.ok(!readFileSync(join(rHome, 'bin', 'R'), 'utf8').includes(oldPrefix))
+    assert.ok(readFileSync(join(rHome, 'etc', 'Makeconf'), 'utf8').includes(`R_HOME = ${rHome}`))
+    assert.ok(readFileSync(join(rHome, 'etc', 'Renviron'), 'utf8').includes(`R_SHARE_DIR=${rHome}/share`))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('phi-r-spec parses R package plan, prefers mirrors with fallback, and downloads binaries in parallel with cache', async () => {
+  const { buildRepoCandidateUrls, ensurePhiREnvironmentFromSpec, parseRPackagePlan } = await import(
+    '../src/main/agent/envs/phi-r-spec'
+  )
+  const { mkdirSync, writeFileSync } = await import('node:fs')
+
+  const plan = parseRPackagePlan(
+    [
+      'Warning: ignored noise',
+      '__PHI_R_PLAN_START__',
+      'ggplot2\t3.5.1\thttps://cloud.r-project.org/bin/macosx/big-sur-arm64/contrib/4.5\tggplot2_3.5.1.tgz\tbinary\tcli,glue',
+      'ComplexHeatmap\t2.24.0\thttps://bioconductor.org/packages/3.22/bioc/bin/macosx/big-sur-arm64/contrib/4.5\tComplexHeatmap_2.24.0.tgz\tbinary\tcirclize',
+      '__PHI_R_PLAN_END__'
+    ].join('\n')
+  )
+  assert.equal(plan?.length, 2)
+  assert.equal(plan?.[0]?.name, 'ggplot2')
+  assert.deepEqual(plan?.[0]?.deps, ['cli', 'glue'])
+
+  const urls = buildRepoCandidateUrls(
+    'https://bioconductor.org/packages/3.22/bioc/bin/macosx/big-sur-arm64/contrib/4.5',
+    'ComplexHeatmap_2.24.0.tgz',
+    {
+      bioc: {
+        url: 'https://bioconductor.org/packages/3.22/bioc',
+        mirrors: ['https://mirrors.westlake.edu.cn/bioconductor/packages/3.22/bioc']
+      }
+    }
+  )
+  assert.deepEqual(urls, [
+    'https://mirrors.westlake.edu.cn/bioconductor/packages/3.22/bioc/bin/macosx/big-sur-arm64/contrib/4.5/ComplexHeatmap_2.24.0.tgz',
+    'https://bioconductor.org/packages/3.22/bioc/bin/macosx/big-sur-arm64/contrib/4.5/ComplexHeatmap_2.24.0.tgz'
+  ])
+
+  const root = mkdtempSync(join(tmpdir(), 'phi-r-spec-parallel-'))
+  try {
+    const rHome = join(root, 'r-home')
+    mkdirSync(join(rHome, 'bin'), { recursive: true })
+    writeFileSync(join(rHome, 'bin', 'Rscript'), '#!/bin/sh\n', 'utf8')
+    writeFileSync(join(rHome, 'bin', 'R'), '#!/bin/sh\n', 'utf8')
+    const specPath = join(root, 'r.yaml')
+    writeFileSync(
+      specPath,
+      [
+        'backend: phi-r',
+        'id: viz-test',
+        'r: "4.5.3"',
+        'platforms: [darwin-arm64]',
+        'repos:',
+        '  bioc:',
+        '    url: https://bioconductor.org/packages/3.22/bioc',
+        '    mirrors: [https://mirrors.westlake.edu.cn/bioconductor/packages/3.22/bioc]',
+        'packages:',
+        '  - ComplexHeatmap',
+        ''
+      ].join('\n'),
+      'utf8'
+    )
+
+    const fetchedUrls: string[] = []
+    const extracted: string[] = []
+    const res = await ensurePhiREnvironmentFromSpec({
+      root,
+      envId: 'viz-test-1',
+      specPath,
+      platform: 'darwin-arm64',
+      rHome,
+      runRCommand: async (_cmd, args) => {
+        if (args.some((a) => a.endsWith('resolve-plan.R'))) {
+          return [
+            '__PHI_R_PLAN_START__',
+            'ComplexHeatmap\t2.24.0\thttps://bioconductor.org/packages/3.22/bioc/bin/macosx/big-sur-arm64/contrib/4.5\tComplexHeatmap_2.24.0.tgz\tbinary\t',
+            '__PHI_R_PLAN_END__'
+          ].join('\n')
+        }
+        return ''
+      },
+      fetch: async (input) => {
+        const url = String(input)
+        fetchedUrls.push(url)
+        if (url.includes('westlake')) return new Response('mirror down', { status: 503 })
+        return new Response('fake-tgz-bytes', { status: 200 })
+      },
+      extractArchive: async (archivePath, destDir) => {
+        extracted.push(`${archivePath}->${destDir}`)
+      }
+    })
+    assert.equal(res.created, true)
+    assert.equal(fetchedUrls.length, 2)
+    assert.ok(fetchedUrls[0]!.includes('mirrors.westlake.edu.cn'))
+    assert.ok(fetchedUrls[1]!.includes('bioconductor.org'))
+    assert.equal(extracted.length, 1)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

@@ -645,78 +645,106 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         return current
       }
       checkPlan(candidate.registry)
-      const callerOptions = await deps.installerOptions?.(context)
-      const options: InstallerOptions = {
-        ...callerOptions,
-        ...planningOptions,
-        beforeCommit: () => {
-          assertCurrent(context)
-          callerOptions?.beforeCommit?.()
-          assertCurrent(context)
-        }
+      const beforeQueue = listInstalled()
+      const packageType = candidate.entry.type
+      const installAction: 'install' | 'upgrade' = beforeQueue.some(
+        (item) => item.type === packageType && item.id === candidate.entry.id
+      )
+        ? 'upgrade'
+        : 'install'
+      const installJob = deps.installJobs
+        ? deps.installJobs.begin({
+            pluginId: candidate.entry.id,
+            packageType,
+            title: candidate.entry.title || candidate.entry.id,
+            version: candidate.entry.version,
+            action: installAction
+          })
+        : undefined
+      if (deps.installJobs && !installJob) {
+        throw new Error(`${candidate.entry.title || candidate.entry.id} 正在安装或更新中。`)
       }
-      if (context.signal?.aborted) return cancelled()
-      assertCurrent(context)
-      let prepared = candidate.registry
-      if (plan.packages.length > 0) {
-        const prepare = candidate.prepare ?? deps.prepare ?? prepareApprovedContent
-        const plannedKeys = new Set(plan.packages.map((entry) => `${entry.type}:${entry.id}`))
-        const requestsToPrepare = requests.filter(
-          (req, index) => index === 0 || plannedKeys.has(`${req.type}:${req.id}`)
-        )
-        try {
-          for (const req of requestsToPrepare) {
-            prepared = await prepare(prepared, req, options, context.signal)
+      let installSucceeded = false
+      try {
+        const callerOptions = await deps.installerOptions?.(context)
+        const options: InstallerOptions = {
+          ...callerOptions,
+          ...planningOptions,
+          beforeCommit: () => {
+            assertCurrent(context)
+            callerOptions?.beforeCommit?.()
+            assertCurrent(context)
           }
-        } catch (error) {
-          if (context.signal?.aborted) return cancelled()
-          throw error
         }
-      }
-      if (context.signal?.aborted) return cancelled()
-      assertCurrent(context)
-      const currentPlan = checkPlan(prepared)
-      const beforeInstall = listInstalled()
-      if (currentPlan.packages.length > 0) {
-        try {
-          await (deps.installPackages ?? installPackages)(currentPlan, options)
-        } catch (error) {
-          if (context.signal?.aborted) return cancelled()
-          throw error
-        }
-      }
-      if (context.signal?.aborted) return cancelled()
-      assertCurrent(context)
-      const installed = listInstalled()
-      for (const item of installed) {
-        const isRoot = requests.some((req) => req.type === item.type && req.id === item.id)
-        const isNew = !beforeInstall.some(
-          (previous) => previous.type === item.type && previous.id === item.id
-        )
-        if (isRoot || isNew) enablePackage(item, options)
-      }
-      if (installed.some((item) => item.type === 'wrapper')) resetWrapperCompositionCatalogCache()
-      const packages = listInstalled()
-      const result: Extract<CapabilityInstallResult, { ok: true; installed: true }> = {
-        ok: true,
-        installed: true,
-        root: currentPlan.root,
-        packages,
-        usage: packages
-          .filter(
-            (item) =>
-              requests.some((req) => req.type === item.type && req.id === item.id) ||
-              currentPlan.packages.some((entry) => entry.type === item.type && entry.id === item.id)
+        if (context.signal?.aborted) return cancelled()
+        assertCurrent(context)
+        let prepared = candidate.registry
+        if (plan.packages.length > 0) {
+          const prepare = candidate.prepare ?? deps.prepare ?? prepareApprovedContent
+          const plannedKeys = new Set(plan.packages.map((entry) => `${entry.type}:${entry.id}`))
+          const requestsToPrepare = requests.filter(
+            (req, index) => index === 0 || plannedKeys.has(`${req.type}:${req.id}`)
           )
-          .map((item) => ({
-            type: item.type,
-            id: item.id,
-            path: item.type === 'skill' ? join(item.dir, 'SKILL.md') : item.dir
-          }))
+          try {
+            for (const req of requestsToPrepare) {
+              prepared = await prepare(prepared, req, options, context.signal)
+            }
+          } catch (error) {
+            if (context.signal?.aborted) return cancelled()
+            throw error
+          }
+        }
+        if (context.signal?.aborted) return cancelled()
+        assertCurrent(context)
+        const currentPlan = checkPlan(prepared)
+        const beforeInstall = listInstalled()
+        if (currentPlan.packages.length > 0) {
+          try {
+            await (deps.installPackages ?? installPackages)(currentPlan, options)
+          } catch (error) {
+            if (context.signal?.aborted) return cancelled()
+            throw error
+          }
+        }
+        if (context.signal?.aborted) return cancelled()
+        assertCurrent(context)
+        const installed = listInstalled()
+        for (const item of installed) {
+          const isRoot = requests.some((req) => req.type === item.type && req.id === item.id)
+          const isNew = !beforeInstall.some(
+            (previous) => previous.type === item.type && previous.id === item.id
+          )
+          if (isRoot || isNew) enablePackage(item, options)
+        }
+        if (installed.some((item) => item.type === 'wrapper')) resetWrapperCompositionCatalogCache()
+        const packages = listInstalled()
+        const result: Extract<CapabilityInstallResult, { ok: true; installed: true }> = {
+          ok: true,
+          installed: true,
+          root: currentPlan.root,
+          packages,
+          usage: packages
+            .filter(
+              (item) =>
+                requests.some((req) => req.type === item.type && req.id === item.id) ||
+                currentPlan.packages.some((entry) => entry.type === item.type && entry.id === item.id)
+            )
+            .map((item) => ({
+              type: item.type,
+              id: item.id,
+              path: item.type === 'skill' ? join(item.dir, 'SKILL.md') : item.dir
+            }))
+        }
+        assertCurrent(context)
+        await deps.afterInstall?.(result, context)
+        installSucceeded = true
+        installJob?.succeed()
+        return result
+      } finally {
+        if (!installSucceeded) {
+          installJob?.fail(installAction === 'upgrade' ? 'upgrade-failed' : 'install-failed')
+        }
       }
-      assertCurrent(context)
-      await deps.afterInstall?.(result, context)
-      return result
     })
   }
 

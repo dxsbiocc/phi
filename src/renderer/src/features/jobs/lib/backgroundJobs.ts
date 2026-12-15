@@ -240,22 +240,16 @@ export function selectBackgroundJobs(
 ): { active: LiveBackgroundJob[]; recent: LiveBackgroundJob[] } {
   const maxRecent = query.maxRecent ?? 50
   const items: LiveBackgroundJob[] = [
-    ...agents
-      .filter((run) => {
-        const active =
-          run.canControl !== false && (run.state === 'queued' || run.state === 'running')
-        return run.background || active
-      })
-      .map((run): LiveBackgroundJob => ({
-        kind: 'agent',
-        key:
-          run.canControl === false
-            ? `agent:cold:${run.sessionId}:${run.agentRunId}`
-            : `agent:${run.agentSessionId}:${run.agentRunId}`,
-        active: run.canControl !== false && (run.state === 'queued' || run.state === 'running'),
-        timestamp: run.completedAt ?? run.startedAt,
-        run
-      })),
+    ...agents.map((run): LiveBackgroundJob => ({
+      kind: 'agent',
+      key:
+        run.canControl === false
+          ? `agent:cold:${run.sessionId}:${run.agentRunId}`
+          : `agent:${run.agentSessionId}:${run.agentRunId}`,
+      active: run.canControl !== false && (run.state === 'queued' || run.state === 'running'),
+      timestamp: run.completedAt ?? run.startedAt,
+      run
+    })),
     ...shells.map((run): LiveBackgroundJob => ({
       kind: 'shell',
       key: `shell:${run.agentSessionId}:${run.jobId}`,
@@ -306,7 +300,10 @@ export function selectBackgroundJobs(
     ...notebookAiJobs.map(notebookAiBackgroundJob),
     ...pluginInstalls.map((install): LiveBackgroundJob => ({
       kind: 'plugin',
-      key: `plugin:${install.pluginId}`,
+      key:
+        install.packageType && install.packageType !== 'plugin'
+          ? `plugin:${install.packageType}:${install.pluginId}`
+          : `plugin:${install.pluginId}`,
       active: install.state === 'running',
       timestamp: install.finishedAt ?? install.startedAt,
       install

@@ -10,6 +10,7 @@ export interface ShimScriptParams {
   readonly prefix: string
   readonly executablePath: string
   readonly preserveLdLibraryPath?: boolean
+  readonly rLibs?: string
   readonly isVenv?: boolean
   /** When false, `PHI_BYPASS_MANAGED_SHIMS=1` in the command is ignored (§2.2). Defaults to true for legacy callers. */
   readonly allowHostBypass?: boolean
@@ -36,6 +37,7 @@ export function buildPosixShimScript(params: ShimScriptParams): string {
     prefix,
     executablePath,
     preserveLdLibraryPath,
+    rLibs,
     isVenv,
     allowHostBypass = true
   } = params
@@ -72,6 +74,11 @@ export function buildPosixShimScript(params: ShimScriptParams): string {
         `export CONDA_DEFAULT_ENV=${posixQuote(sanitizeCommentValue(envName))}`
       ]
 
+  const rExports =
+    ecosystem === 'r' && rLibs
+      ? [`export R_LIBS=${posixQuote(rLibs)}`, "export R_LIBS_USER=''", "export R_LIBS_SITE=''"]
+      : []
+
   return (
     [
       '#!/bin/sh',
@@ -100,6 +107,7 @@ export function buildPosixShimScript(params: ShimScriptParams): string {
       'unset R_HOME R_LIBS R_LIBS_USER R_LIBS_SITE R_PROFILE_USER R_ENVIRON_USER',
       ...ldLines,
       ...envExports,
+      ...rExports,
       'export PYTHONNOUSERSITE=1',
       `export PATH=${posixQuote(`${shimDir}:${prefixBin}`)}` +
         '"${_PHI_SHIM_BASE_PATH:+:$_PHI_SHIM_BASE_PATH}"',
@@ -116,6 +124,7 @@ export function buildWindowsShimScript(params: ShimScriptParams): string {
     envName,
     prefix,
     executablePath,
+    rLibs,
     isVenv,
     allowHostBypass = true
   } = params
@@ -168,6 +177,8 @@ export function buildWindowsShimScript(params: ShimScriptParams): string {
   const envExports = isVenv
     ? [`set "VIRTUAL_ENV=${safePrefix}"`]
     : [`set "CONDA_PREFIX=${safePrefix}"`, `set "CONDA_DEFAULT_ENV=${safeEnvName}"`]
+  const rExports =
+    ecosystem === 'r' && rLibs ? [`set "R_LIBS=${windowsBatchValue(rLibs)}"`] : []
   return (
     [
       '@echo off',
@@ -197,6 +208,7 @@ export function buildWindowsShimScript(params: ShimScriptParams): string {
       'set "R_PROFILE_USER="',
       'set "R_ENVIRON_USER="',
       ...envExports,
+      ...rExports,
       'set "PYTHONNOUSERSITE=1"',
       'if not defined _PHI_SHIM_BASE_PATH goto :phi_path_nobase',
       `set "PATH=${safeShimDir};${prefixPaths};%_PHI_SHIM_BASE_PATH%"`,
