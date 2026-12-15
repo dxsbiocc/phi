@@ -1080,8 +1080,18 @@ test('agent task sanitization strips host execution context and internal phi tag
   const envBuild = environment({
     phase: 'create',
     entries: [
-      { at: '2026-09-27T10:00:00.000Z', phase: 'check', message: 'checking env-1', status: 'completed' },
-      { at: '2026-09-27T10:00:05.000Z', phase: 'create', message: 'downloading packages', status: 'running' }
+      {
+        at: '2026-09-27T10:00:00.000Z',
+        phase: 'check',
+        message: 'checking env-1',
+        status: 'completed'
+      },
+      {
+        at: '2026-09-27T10:00:05.000Z',
+        phase: 'create',
+        message: 'downloading packages',
+        status: 'running'
+      }
     ]
   })
   const [envItem] = selectBackgroundJobs([], [], {}, [], [envBuild]).active
@@ -1377,9 +1387,24 @@ test('detail view uses locale-aware label widths and cancelled status for cancel
       phase: 'cancelled',
       finishedAt: '2026-09-27T10:01:00.000Z',
       entries: [
-        { at: '2026-09-27T10:00:00.000Z', phase: 'check', message: 'preparing', status: 'completed' },
-        { at: '2026-09-27T10:00:05.000Z', phase: 'create', message: 'downloading', status: 'cancelled' },
-        { at: '2026-09-27T10:01:00.000Z', phase: 'cancelled', message: 'environment build cancelled', status: 'cancelled' }
+        {
+          at: '2026-09-27T10:00:00.000Z',
+          phase: 'check',
+          message: 'preparing',
+          status: 'completed'
+        },
+        {
+          at: '2026-09-27T10:00:05.000Z',
+          phase: 'create',
+          message: 'downloading',
+          status: 'cancelled'
+        },
+        {
+          at: '2026-09-27T10:01:00.000Z',
+          phase: 'cancelled',
+          message: 'environment build cancelled',
+          status: 'cancelled'
+        }
       ]
     })
     const [envItem] = selectBackgroundJobs([], [], {}, [], [cancelledBuild]).recent

@@ -64,7 +64,6 @@ function liveStartedAt(value: Record<string, unknown>): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
-
 // eslint-disable-next-line complexity -- Preserves the existing strict worker-record validation.
 function liveBackgroundAgentJob(
   value: unknown,

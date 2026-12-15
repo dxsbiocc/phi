@@ -5020,6 +5020,7 @@ async function harness(
     './team-pack-desktop',
     '../shared/hostAgentExecution',
     '../shared/agentRunNotice',
+    '../shared/agentTaskText',
     '../shared/wrapperRunNotice',
     '../shared/wrapperResearchQcTypes',
     '../shared/agentAvatar',
