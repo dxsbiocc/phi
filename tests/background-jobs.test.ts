@@ -17,7 +17,11 @@ import type { BackgroundAgentJob, BackgroundShellJob } from '../src/shared/backg
 import type { EnvironmentBuild } from '../src/shared/environmentBuildTypes'
 import type { RemoteProjectUploadJob } from '../src/shared/remoteProjectUploadTypes'
 import type { WrapperRun } from '../src/shared/wrapperTypes'
-import { BackgroundJobsPanel } from '../src/renderer/src/features/jobs/BackgroundJobsPanel'
+import {
+  BackgroundJobsPanel,
+  CategoryGroupIcon,
+  CategorySummaryBadges
+} from '../src/renderer/src/features/jobs/BackgroundJobsPanel'
 import { BackgroundJobDetail } from '../src/renderer/src/features/jobs/components/BackgroundJobDetail'
 import { scrollJupyterLogToEnd } from '../src/renderer/src/features/jobs/lib/jupyterLogScroll'
 import { BackgroundJobGroup } from '../src/renderer/src/components/BackgroundJobGroup'
@@ -1230,7 +1234,7 @@ test('categorizeBackgroundJobs groups by task type, sorts running -> error -> co
   assert.equal(backgroundJobCategoryTitle('system'), 'System & Updates')
   setUiLanguage('zh-CN')
   assert.equal(backgroundJobCategoryTitle('subagents'), '子智能体')
-  assert.equal(backgroundJobCategoryTitle('workflows'), '分析流程与工具')
+  assert.equal(backgroundJobCategoryTitle('workflows'), '流程与工具')
   assert.equal(backgroundJobCategoryTitle('compute'), '命令与笔记本')
   assert.equal(backgroundJobCategoryTitle('system'), '系统与环境')
 
@@ -1394,6 +1398,87 @@ test('detail view uses locale-aware label widths and cancelled status for cancel
     assert.match(zhMarkup, /grid-template-columns:68px minmax\(0, 1fr\)/)
     assert.match(zhMarkup, /data-phi-job-activity-status="cancelled"/)
     assert.doesNotMatch(zhMarkup, /data-phi-job-activity-status="failed"/)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
+})
+
+test('job group header is taller than job rows, shows total count next to title, and renders icon-only status pills', () => {
+  try {
+    setUiLanguage('zh-CN')
+    const markup = render(
+      createElement(
+        BackgroundJobGroup,
+        {
+          id: 'system',
+          title: '系统与环境',
+          icon: createElement(CategoryGroupIcon, { categoryId: 'system' }),
+          count: 5,
+          expanded: true,
+          onToggle: () => undefined,
+          summary: createElement(CategorySummaryBadges, {
+            section: {
+              id: 'system',
+              items: [],
+              includeAppUpdate: false,
+              totalCount: 5,
+              runningCount: 1,
+              errorCount: 1,
+              completedCount: 2,
+              cancelledCount: 1,
+              defaultExpanded: true
+            }
+          })
+        },
+        'rows'
+      )
+    )
+    assert.match(markup, /min-height:60px/)
+    assert.match(markup, /data-phi-job-group-icon="system"/)
+    assert.match(markup, /data-phi-job-group-total="5"[\s\S]*?>5</)
+    assert.match(markup, /data-phi-job-group-status="running"/)
+    assert.match(markup, /data-phi-job-group-status="error"/)
+    assert.match(markup, /data-phi-job-group-status="completed"/)
+    assert.match(markup, /data-phi-job-group-status="cancelled"/)
+    assert.match(markup, /aria-label="1 运行中"/)
+    assert.match(markup, /aria-label="1 失败"/)
+    assert.match(markup, /aria-label="2 完成"/)
+    assert.match(markup, /aria-label="1 已取消"/)
+    assert.doesNotMatch(markup, />1 失败</)
+    assert.doesNotMatch(markup, />2 完成</)
+
+    setUiLanguage('en')
+    const enMarkup = render(
+      createElement(
+        BackgroundJobGroup,
+        {
+          id: 'workflows',
+          title: 'Workflows & Wrappers',
+          count: 5,
+          expanded: false,
+          onToggle: () => undefined,
+          summary: createElement(CategorySummaryBadges, {
+            section: {
+              id: 'workflows',
+              items: [],
+              includeAppUpdate: false,
+              totalCount: 5,
+              runningCount: 1,
+              errorCount: 1,
+              completedCount: 2,
+              cancelledCount: 1,
+              defaultExpanded: false
+            }
+          })
+        },
+        'rows'
+      )
+    )
+    assert.match(enMarkup, /title="Workflows &amp; Wrappers"/)
+    assert.match(enMarkup, /aria-label="1 running"/)
+    assert.match(enMarkup, /aria-label="1 failed"/)
+    assert.match(enMarkup, /aria-label="2 done"/)
+    assert.match(enMarkup, /aria-label="1 cancelled"/)
   } finally {
     setUiLanguage('zh-CN')
   }
