@@ -36,6 +36,7 @@ import { PLAN_INSPECT_STEP_AGENT } from '../../../shared/planRunTypes'
 import { errorMessage } from '../../../shared/errorCodes'
 import { isAgentRunCancelActor, type AgentRunCancelActor } from '../../../shared/agentRunNotice'
 import { hostBlockedReport, PlanHostBlockedError } from './plan-host-block'
+import { runtimeDiagnosticCandidate } from './runtime-diagnostics'
 import { WriteLeaseStore } from './write-leases'
 
 export { isAgentRunCancelActor, type AgentRunCancelActor }
@@ -985,24 +986,6 @@ export class AgentRunRegistry {
       }
     }
   }
-}
-
-function runtimeDiagnosticCandidate(error: unknown): string | undefined {
-  const parts: string[] = []
-  const primary = errorMessage(error).trim()
-  if (primary) parts.push(primary)
-  if (error instanceof Error && error.cause !== undefined) {
-    const causeMsg = errorMessage(error.cause).trim()
-    if (causeMsg && !primary.includes(causeMsg)) parts.push(causeMsg)
-  }
-  const code =
-    typeof error === 'object' &&
-    error !== null &&
-    typeof (error as { code?: unknown }).code === 'string'
-      ? (error as { code: string }).code.trim()
-      : ''
-  if (code && !parts.some((part) => part.includes(code))) parts.push(code)
-  return parts.length > 0 ? parts.join(': ') : undefined
 }
 
 export function agentRunDisplayName(run: Pick<AgentRunSnapshot, 'agent' | 'displayName'>): string {

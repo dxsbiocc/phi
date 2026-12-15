@@ -367,3 +367,7 @@ export function applyEvalPythonInterpreterOverride(
   if (interpreter) cfgPythonInterpreter.override(settings, interpreter)
   return interpreter
 }
+
+export function readTodoEagerSetting(settings: Settings): string {
+  return cfgTodoEager.get(settings)
+}

@@ -266,9 +266,11 @@ if (!bunRuntime) {
 
     const entry = sessions.get(sessionId)
     assert.ok(entry, 'session must be registered in sessions map')
-    const { cfgTodoEager } = await import('@oh-my-pi/pi-coding-agent/tools/settings')
+    const { readTodoEagerSetting } = await import(
+      '../src/main/agent/engine/in-process/settings'
+    )
     assert.equal(
-      cfgTodoEager.get(entry.result.session.settings),
+      readTodoEagerSetting(entry.result.session.settings),
       'preferred',
       'production-default Main session must default todo.eager to non-forcing preferred'
     )

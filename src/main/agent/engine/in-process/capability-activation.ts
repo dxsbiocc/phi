@@ -27,6 +27,7 @@ import {
   sameLeasedSelection,
   selectMcpActivationCandidates,
   stableCompare,
+  type CapabilityActivationController,
   type CapabilityActivationControllerOptions,
   type CapabilityActivationResult,
   type SyncMcpResult
@@ -37,73 +38,10 @@ export {
   ensureEssentialCustomTool,
   ensureEssentialPhiTool,
   filterPlanRestoredTools,
+  type CapabilityActivationController,
   type CapabilityActivationControllerOptions,
   type CapabilityActivationResult,
   type SyncMcpResult
-}
-
-export interface CapabilityActivationController {
-  readonly threshold: number
-  readonly maxActiveNativeMcp: number
-  /** Current revision counter; increments on every state mutation for O(1) prompt caching. */
-  getRevision(): number
-  /** Bump revision when external capability state (wrappers, skills, agents) changes. */
-  markChanged(): void
-  /** Stores initial desktop MCP tools before session creation and determines direct exposure. */
-  setInitialDesktopMcp(handle: DesktopMcpHostTools | undefined): void
-  /** Stores initial leased MCP tools before session creation. */
-  setInitialLeasedMcp(tools: readonly CustomTool[]): void
-  /** Returns desktop MCP tools that should be included in `createAgentSession`'s initial `customTools`. */
-  getInitialActiveDesktopTools(): PhiTool[]
-  /** Returns leased MCP tools (wrapped `essential`) to push via `refreshMCPTools` on startup. */
-  getInitialActiveLeasedTools(): CustomTool[]
-  /** Synchronizes a refreshed desktop MCP binding, optionally auto-promoting specific tools. */
-  syncDesktopMcp(
-    handle: DesktopMcpHostTools | undefined,
-    options?: {
-      promoteNewlyAdded?: boolean
-      promoteNames?: readonly string[]
-      signal?: AbortSignal
-    }
-  ): Promise<SyncMcpResult>
-  /** Synchronizes updated leased MCP tools (e.g. `onToolsChanged` or connector toggle). */
-  syncLeasedMcp(
-    tools: readonly CustomTool[],
-    options?: {
-      promoteNewlyAdded?: boolean
-      promoteNames?: readonly string[]
-      signal?: AbortSignal
-    }
-  ): Promise<SyncMcpResult>
-  /** Records unavailable/failed/backoff MCP server names for `<phi_capabilities>` rendering. */
-  setUnavailableMcpServers(servers: readonly string[]): void
-  /** Lists unavailable MCP server names in deterministic sorted order. */
-  listUnavailableMcpServers(): string[]
-  /** Monotonically promotes deferred MCP tools by tool name or server name to top-level native tools. */
-  activate(
-    request: { tools?: readonly string[]; servers?: readonly string[] },
-    signal?: AbortSignal
-  ): Promise<CapabilityActivationResult>
-  /** Auto-promotes newly installed MCP tools to top-level native tools (subject to `maxActiveNativeMcp`). */
-  promoteNewlyInstalled(
-    toolNames: readonly string[],
-    signal?: AbortSignal
-  ): Promise<CapabilityActivationResult>
-  /** Current MCP summaries for rendering `<phi_capabilities>`. */
-  listMcpSummaries(): CapabilityMcpToolSummary[]
-  /** Current desktop MCP tool names (for conflict filtering and diffing). */
-  getDesktopToolNames(): Set<string>
-  /** Active desktop MCP tools eligible for controlled child-session proxying (§2.3). */
-  listActiveDesktopToolsForProxy(): PhiTool[]
-  /** Active worker-local (leased) MCP tools eligible for controlled child-session proxying (§2.3). */
-  listActiveLeasedToolsForProxy(): PhiTool[]
-  /** Closes the currently held desktop MCP binding, if any. */
-  closeDesktopMcp(): Promise<void>
-  /** Snapshot & restore of monotonically activated MCP tool names (for Plan Mode transitions). */
-  snapshotActivatedNames(): string[]
-  restoreActivatedNames(names: readonly string[], signal?: AbortSignal): Promise<void>
-  /** Builds the first-class native `capability_activate` tool bound to this controller. */
-  buildActivateTool(): PhiTool
 }
 
 interface ControllerStateSnapshot {

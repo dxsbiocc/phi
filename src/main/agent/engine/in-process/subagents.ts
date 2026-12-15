@@ -23,6 +23,7 @@ import {
 import {
   buildSubagentPlanStepReceiptExtension,
   cleanupSpecialistRunResources,
+  logAuditWorkspaceDrift,
   type SubagentDirectRunContext
 } from './subagent-env-helpers'
 import { applyCustomToolConcurrency, toOmpCustomTool } from '../tool-adapter'
@@ -939,12 +940,7 @@ export async function createPhiAgentSession(
           }
           if (drift?.drifted && !auditWorkspaceDriftWarned) {
             auditWorkspaceDriftWarned = true
-            const sample = [...drift.added, ...drift.modified, ...drift.removed].slice(0, 5)
-            console.warn(
-              `[ScientificAudit] Detected workspace drift in ${sessionCwd} ` +
-                `(added=${drift.added.length}, modified=${drift.modified.length}, removed=${drift.removed.length}` +
-                `${drift.truncated ? ', truncated=true' : ''}): ${sample.join(', ')}`
-            )
+            logAuditWorkspaceDrift(sessionCwd, drift)
           }
         } catch {
           // Best-effort drift check; never fail session disposal.

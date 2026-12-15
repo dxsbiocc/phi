@@ -162,3 +162,21 @@ export async function waitSessionAgentRun(params: unknown): Promise<{
   if (!run) throw new Error(`Unknown run: ${runId}`)
   return { run, timedOut: result.timedOut }
 }
+
+export function logAuditWorkspaceDrift(
+  sessionCwd: string,
+  drift: {
+    drifted: boolean
+    added: readonly string[]
+    modified: readonly string[]
+    removed: readonly string[]
+    truncated?: boolean
+  }
+): void {
+  const sample = [...drift.added, ...drift.modified, ...drift.removed].slice(0, 5)
+  console.warn(
+    `[ScientificAudit] Detected workspace drift in ${sessionCwd} ` +
+      `(added=${drift.added.length}, modified=${drift.modified.length}, removed=${drift.removed.length}` +
+      `${drift.truncated ? ', truncated=true' : ''}): ${sample.join(', ')}`
+  )
+}

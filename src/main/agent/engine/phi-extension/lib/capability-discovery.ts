@@ -8,211 +8,47 @@
  * the hot path, deterministic ranking, strict prompt-injection sanitization.
  */
 
-export type CapabilityKind =
-  | 'wrapper'
-  | 'skill'
-  | 'mcp'
-  | 'plugin'
-  | 'specialist'
-  | 'script'
-  | 'inspect'
+import {
+  GENERIC_TABULAR_EXTENSIONS,
+  SYNONYM_GROUPS,
+  WORKSPACE_EXTENSION_SIGNALS,
+  type CanonicalCapabilityRef,
+  type CandidateNextAction,
+  type CapabilityAvailability,
+  type CapabilityKind,
+  type CapabilitySource,
+  type CatalogCapabilityEntry,
+  type DiscoveryContext,
+  type DiscoveryDeliveryRecord,
+  type DiscoveryRole,
+  type ExecutionLocality,
+  type PreCallBindingCheckInput,
+  type PreCallBindingCheckResult,
+  type TaskCapabilityCandidate
+} from './capability-discovery-types'
+import {
+  CAPABILITY_PRELUDE_CUSTOM_TYPE,
+  buildActionableCapabilityPreludeImpl,
+  validatePreCallExecutionBinding
+} from './capability-discovery-prelude'
 
-export type CapabilitySource =
-  'builtin' | 'project' | 'plugin' | 'official_package' | 'local_custom'
-
-export type ExecutionLocality =
-  | 'worker_local'
-  | 'target_bound'
-  | 'desktop_remote_safe'
-  | 'desktop_host_bound'
-  | 'remote_worker_supported'
-
-export type CapabilityAvailability = 'callable' | 'activatable' | 'installable' | 'unavailable'
-
-export type DiscoveryRole =
-  'main' | 'PlanStep' | 'PlanInspect' | 'PlanReview' | 'ScientificAudit' | 'Specialist'
-
-export interface CanonicalCapabilityRef {
-  readonly kind: CapabilityKind
-  readonly source?: CapabilitySource
-  readonly packageId?: string
-  readonly id: string
-  readonly versionConstraint?: string
-  readonly server?: string
-  readonly tool?: string
+export {
+  CAPABILITY_PRELUDE_CUSTOM_TYPE,
+  validatePreCallExecutionBinding,
+  type CanonicalCapabilityRef,
+  type CandidateNextAction,
+  type CapabilityAvailability,
+  type CapabilityKind,
+  type CapabilitySource,
+  type CatalogCapabilityEntry,
+  type DiscoveryContext,
+  type DiscoveryDeliveryRecord,
+  type DiscoveryRole,
+  type ExecutionLocality,
+  type PreCallBindingCheckInput,
+  type PreCallBindingCheckResult,
+  type TaskCapabilityCandidate
 }
-
-export interface CatalogCapabilityEntry {
-  readonly ref: CanonicalCapabilityRef
-  readonly title?: string
-  readonly summary?: string
-  readonly aliases?: readonly string[]
-  readonly tags?: readonly string[]
-  readonly version?: string
-  readonly generation: string
-  readonly platforms?: readonly NodeJS.Platform[]
-  readonly executionLocality: ExecutionLocality
-  readonly inputs?: readonly string[]
-  readonly outputs?: readonly string[]
-  readonly limitations?: string
-  readonly acceptance?: string
-  readonly installed: boolean
-  readonly active?: boolean
-  readonly connected?: boolean
-  /** True for pure Markdown guidance skills (cannot be executable routes). */
-  readonly guidanceOnly?: boolean
-  readonly contractStale?: boolean
-  readonly allowedRoles?: readonly DiscoveryRole[]
-  readonly preparationCost?: 'none' | 'low' | 'medium' | 'high'
-  readonly requiresRemoteDataTransfer?: boolean
-}
-
-export interface DiscoveryContext {
-  readonly projectId: string
-  readonly taskGoal: string
-  readonly role: DiscoveryRole
-  readonly mode: 'direct' | 'plan_review' | 'plan_execute'
-  readonly executionHost: 'local' | 'ssh'
-  readonly platform: NodeJS.Platform
-  readonly catalogGeneration: string
-  readonly permissionVersion: number
-  readonly envFingerprint: string
-  readonly inputContractDigest?: string
-  readonly inputExtensions?: readonly string[]
-  /** Shallow workspace data extensions (weak recall signal; never hard-rejects). */
-  readonly workspaceFileExtensions?: readonly string[]
-  readonly forbiddenIds?: readonly string[]
-  readonly requiredRefs?: readonly CanonicalCapabilityRef[]
-  readonly preferredIds?: readonly string[]
-  readonly egressAuthorized?: boolean
-  readonly registeredTools?: readonly string[]
-}
-
-export interface CandidateNextAction {
-  readonly tool: string
-  readonly requiredParameters: readonly string[]
-  readonly example?: Readonly<Record<string, unknown>>
-  readonly missingScientificParams?: readonly string[]
-}
-
-export interface TaskCapabilityCandidate {
-  readonly capability: CanonicalCapabilityRef
-  readonly canonicalKey: string
-  readonly matchedBy: readonly string[]
-  readonly inputs: readonly string[]
-  readonly outputs: readonly string[]
-  readonly availability: CapabilityAvailability
-  readonly unavailableReason?: string
-  readonly contractVerificationPending?: boolean
-  readonly executionLocality: ExecutionLocality
-  readonly executionHost: 'local' | 'ssh'
-  readonly nextAction?: CandidateNextAction
-  readonly preparation: string
-  readonly limitations?: string
-  readonly acceptance?: string
-  readonly score: number
-  readonly rank: number
-}
-
-export interface DiscoveryDeliveryRecord {
-  readonly contextKey: string
-  readonly catalogGeneration: string
-  readonly mode: 'shadow' | 'inject'
-  readonly retrieved: readonly {
-    readonly canonicalKey: string
-    readonly rank: number
-    readonly score: number
-  }[]
-  readonly delivered: readonly TaskCapabilityCandidate[]
-  readonly truncatedByBudget: readonly string[]
-  readonly requiredDiagnostics: readonly {
-    readonly ref: CanonicalCapabilityRef
-    readonly availability: CapabilityAvailability
-    readonly reason?: string
-  }[]
-  readonly injectedBlock?: string
-}
-
-const WORKSPACE_EXTENSION_SIGNALS: Readonly<Record<string, readonly string[]>> = {
-  h5ad: ['h5ad', 'single-cell', 'scrna', 'scanpy', 'anndata'],
-  loom: ['loom', 'single-cell', 'scrna', 'velocity'],
-  rds: ['rds', 'seurat', 'single-cell', 'scrna'],
-  mtx: ['mtx', 'single-cell', 'scrna', '10x'],
-  'mtx.gz': ['mtx', 'single-cell', 'scrna', '10x'],
-  fastq: ['fastq', 'fastqc', 'qc', 'rnaseq', 'alignment', 'trimming'],
-  'fastq.gz': ['fastq', 'fastqc', 'qc', 'rnaseq', 'alignment', 'trimming'],
-  fq: ['fastq', 'fastqc', 'qc', 'rnaseq', 'alignment', 'trimming'],
-  'fq.gz': ['fastq', 'fastqc', 'qc', 'rnaseq', 'alignment', 'trimming'],
-  bam: ['bam', 'samtools', 'alignment', 'variant'],
-  cram: ['cram', 'samtools', 'alignment'],
-  sam: ['sam', 'samtools', 'alignment'],
-  vcf: ['vcf', 'variant', 'gwas', 'genomics', 'bcftools'],
-  'vcf.gz': ['vcf', 'variant', 'gwas', 'genomics', 'bcftools'],
-  bcf: ['bcf', 'vcf', 'variant', 'bcftools'],
-  'bcf.gz': ['bcf', 'vcf', 'variant', 'bcftools'],
-  mzml: ['mzml', 'metabolomics', 'proteomics', 'mass-spec'],
-  mzxml: ['mzxml', 'metabolomics', 'proteomics', 'mass-spec'],
-  mgf: ['mgf', 'metabolomics', 'proteomics', 'mass-spec'],
-  bed: ['bed', 'chipseq', 'atacseq', 'bedtools', 'peaks'],
-  'bed.gz': ['bed', 'chipseq', 'atacseq', 'bedtools', 'peaks'],
-  fasta: ['fasta', 'blast', 'sequence', 'alignment'],
-  'fasta.gz': ['fasta', 'blast', 'sequence', 'alignment'],
-  fa: ['fasta', 'blast', 'sequence', 'alignment'],
-  'fa.gz': ['fasta', 'blast', 'sequence', 'alignment'],
-  fna: ['fasta', 'blast', 'sequence', 'alignment'],
-  'fna.gz': ['fasta', 'blast', 'sequence', 'alignment']
-}
-
-const SYNONYM_GROUPS: readonly (readonly string[])[] = [
-  ['空值', '缺失值', '缺失', 'missing', 'null', 'na', 'nan'],
-  ['重复记录', '重复行', '去重', 'duplicate', 'duplicates', 'dedup'],
-  ['表头', '列名', '字段名', 'header', 'headers', 'columns'],
-  ['差异表达', '差异分析', 'deg', 'differential expression', 'deseq2', 'edger'],
-  ['质控', '质量控制', 'qc', 'fastqc', 'multiqc', 'quality control'],
-  ['比对', 'alignment', 'blast', 'bowtie', 'star', 'bwa', 'hisat2'],
-  ['临床试验', '临床研究', 'clinical trial', 'clinical trials', 'clinical-trials', 'nct'],
-  [
-    '文献综述',
-    '文献检索',
-    '文献调研',
-    '论文检索',
-    'pubmed',
-    'literature',
-    'literature-review',
-    'biorxiv',
-    'preprint'
-  ],
-  [
-    '公开数据集',
-    '公开组学',
-    '组学数据库',
-    '公共数据库',
-    'omics-sniffer',
-    'omics datasets',
-    'public datasets',
-    'repositories'
-  ],
-  ['单细胞', '单细胞转录组', 'scrna', 'scrna-seq', 'single-cell', 'scanpy', 'anndata'],
-  ['批量转录组', '普通转录组', 'bulk转录组', 'bulk rna', 'bulk-rna-seq', 'rnaseq', 'rna-seq'],
-  ['代谢组', '代谢组学', '非靶向代谢', 'lc-ms', 'metabolomics', 'metabolite'],
-  ['蛋白组', '蛋白质组', '蛋白质组学', 'proteomics'],
-  ['宏基因组', '微生物组', 'metagenomics', 'microbiome'],
-  ['表观遗传', '表观组', '染色质', 'chip-seq', 'atac-seq', 'epigenomics', 'chromatin'],
-  ['火山图', '热图', '散点图', '可视化', '绘图', '作图', 'visualization', 'figure', 'plot'],
-  ['蛋白结构', '分子对接', 'alphafold', 'docking', 'protein-structure'],
-  ['肿瘤基因组', '体细胞突变', '变异注释', 'cancer-omics', 'cbioportal', 'genomics', 'variants'],
-  ['通路富集', '富集分析', '基因通路', 'pathway', 'enrichment', 'gene-pathway']
-]
-
-const GENERIC_TABULAR_EXTENSIONS = new Set([
-  'csv',
-  'tsv',
-  'csv.gz',
-  'tsv.gz',
-  'parquet',
-  'h5',
-  'hdf5'
-])
 
 const PURE_CHITCHAT_RE =
   /^\s*(?:hi|hello|hey|thanks|thank you|ok|okay|ping|test|你好|您好|谢谢|感谢|好的|收到|测试)[!！。.?？\s]*$/iu
@@ -1139,149 +975,12 @@ export function discoverTaskCapabilities(options: {
   }
 }
 
-export const CAPABILITY_PRELUDE_CUSTOM_TYPE = 'phi-capability-prelude'
-
-/**
- * Builds a concise, turn-scoped contextual prelude when dynamic discovery finds
- * official `installable` or `activatable` capabilities whose kind is not already
- * covered by a higher-ranked `callable` candidate in the same delivery.
- *
- * Delivered via `before_agent_start`'s hidden `message` (`display: false`) so it
- * sits adjacent to the user turn instead of being buried in a long system prompt.
- */
 export function buildActionableCapabilityPrelude(
   delivered: readonly TaskCapabilityCandidate[],
   catalog?: readonly CatalogCapabilityEntry[]
 ): string | undefined {
-  if (delivered.length === 0) return undefined
-
-  // Track kinds already satisfied by a higher-ranked callable candidate so we never
-  // distract the agent into installing a secondary item when a native/installed one wins.
-  const coveredCallableKinds = new Set<CapabilityKind>()
-  const actionable: TaskCapabilityCandidate[] = []
-
-  for (const item of delivered) {
-    if (item.availability === 'callable') {
-      coveredCallableKinds.add(item.capability.kind)
-      continue
-    }
-    if (
-      (item.availability === 'installable' || item.availability === 'activatable') &&
-      !coveredCallableKinds.has(item.capability.kind) &&
-      item.nextAction &&
-      (item.nextAction.tool === 'capability_install' ||
-        item.nextAction.tool === 'capability_activate')
-    ) {
-      actionable.push(item)
-    }
-  }
-
-  if (actionable.length === 0) return undefined
-
-  const catalogByKey = new Map<string, CatalogCapabilityEntry>()
-  if (catalog) {
-    for (const entry of catalog) {
-      catalogByKey.set(canonicalCapabilityKey(entry.ref), entry)
-    }
-  }
-
-  const lines = actionable.map((item) => {
-    const entry = catalogByKey.get(item.canonicalKey)
-    const rawTitle = sanitizeCapabilityMetadataText(entry?.title)
-    const rawSummary = sanitizeCapabilityMetadataText(entry?.summary)
-    const label = rawTitle && rawTitle !== item.capability.id
-      ? `${rawTitle} (${item.capability.id})`
-      : item.capability.id
-    const summaryPart = rawSummary ? `: ${rawSummary}` : ''
-    const argsJson = item.nextAction?.example ? JSON.stringify(item.nextAction.example) : '{}'
-    return `- [${item.capability.kind} / ${item.availability}] ${label}${summaryPart}\n  -> ${item.nextAction!.tool}(${argsJson})`
+  return buildActionableCapabilityPreludeImpl(delivered, catalog, {
+    canonicalKey: canonicalCapabilityKey,
+    sanitizeText: sanitizeCapabilityMetadataText
   })
-
-  return [
-    '<phi_capability_prelude>',
-    'Official Phi capabilities in the catalog match this request and are not yet active in this session:',
-    ...lines,
-    '',
-    'Action required: When one or more official capabilities above directly fit the user request, invoke the listed `capability_install` or `capability_activate` tool FIRST — before falling back to `bash`/`python` REST scripts, `web_search`, or raw URL `read`.',
-    'Note: `capability_install` runs inline and returns in the same turn once the user clicks Approve (lightweight official MCP connectors and skills hot-enable in seconds with structured, schema-validated outputs). Do NOT skip `capability_install` to avoid prompting the user; only fall back to general tools if the user declines or if no listed capability fits the task.',
-    '</phi_capability_prelude>'
-  ].join('\n')
-}
-
-export interface PreCallBindingCheckInput {
-  readonly capability: CanonicalCapabilityRef
-  readonly authorizedTargetHostId: string
-  readonly actualTargetHostId: string
-  readonly authorizedDataFlow: 'local_only' | 'approved_egress'
-  readonly actualDataFlow: 'local_only' | 'approved_egress' | 'unapproved_egress'
-  readonly authorizedCredentialScope?: string
-  readonly actualCredentialScope?: string
-  readonly requiredParams?: readonly string[]
-  readonly mutuallyExclusiveParamGroups?: readonly (readonly string[])[]
-  readonly params: Readonly<Record<string, unknown>>
-}
-
-export interface PreCallBindingCheckResult {
-  readonly ok: boolean
-  readonly requiresReauthorization: boolean
-  readonly errors: readonly string[]
-}
-
-/**
- * Validates execution target identity, data egress, credential scope, and
- * parameter contract before invoking a capability (§2.3 & §4.3).
- */
-export function validatePreCallExecutionBinding(
-  input: PreCallBindingCheckInput
-): PreCallBindingCheckResult {
-  const errors: string[] = []
-  let requiresReauthorization = false
-
-  if (input.authorizedTargetHostId !== input.actualTargetHostId) {
-    requiresReauthorization = true
-    errors.push(
-      `Target host identity changed (${input.authorizedTargetHostId} -> ${input.actualTargetHostId}); re-authorization required.`
-    )
-  }
-
-  if (
-    input.actualDataFlow === 'unapproved_egress' ||
-    (input.authorizedDataFlow === 'local_only' && input.actualDataFlow !== 'local_only')
-  ) {
-    requiresReauthorization = true
-    errors.push(
-      `Data flow (${input.actualDataFlow}) exceeds authorized boundary (${input.authorizedDataFlow}); re-authorization required.`
-    )
-  }
-
-  if (
-    (input.authorizedCredentialScope ?? undefined) !== (input.actualCredentialScope ?? undefined)
-  ) {
-    requiresReauthorization = true
-    errors.push(
-      `Credential scope changed (${input.authorizedCredentialScope ?? 'none'} -> ${input.actualCredentialScope ?? 'none'}); re-authorization required.`
-    )
-  }
-
-  for (const param of input.requiredParams ?? []) {
-    const val = input.params[param]
-    if (val === undefined || val === null || val === '') {
-      errors.push(`Missing required parameter "${param}".`)
-    }
-  }
-
-  for (const group of input.mutuallyExclusiveParamGroups ?? []) {
-    const present = group.filter(
-      (key) => input.params[key] !== undefined && input.params[key] !== null
-    )
-    if (present.length > 1) {
-      errors.push(`Mutually exclusive parameters specified together: ${present.join(', ')}.`)
-    }
-  }
-
-  return {
-    ok: errors.length === 0,
-    requiresReauthorization,
-    errors
-  }
 }
