@@ -1,100 +1,30 @@
 import { jobsCopy } from '../lib/jobsCopy'
-import { getUiLocale, useUiLanguage } from '../../../lib/i18n'
-import { Box, Button, IconButton, Stack, Tooltip, Typography } from '@mui/material'
-import { useEffect, useRef, useState } from 'react'
+import { useUiLanguage } from '../../../lib/i18n'
+import { alpha, Box, IconButton, LinearProgress, Stack, Tooltip, Typography } from '@mui/material'
+import { useState } from 'react'
 
 import type { BackgroundAgentJob } from '../../../../../shared/backgroundJobTypes'
-import type { RemoteJupyterStartJob } from '../../../../../shared/remoteJupyterJobTypes'
 import { PhiIcons } from '../../../icons'
-import { LabeledIconButton } from '../../../components/LabeledIconButton'
 import { workspacePanelText } from '../../../layout'
 import type { UnifiedBackgroundJob } from '../lib/backgroundJobs'
+import { backgroundJobVisualState } from '../lib/backgroundJobCategories'
 import {
   canStopJob,
   jobDetailFields,
-  jobStatus,
   jobOperation,
+  jobPercent,
+  jobStatus,
   jobTitle,
-  remoteJupyterEntryLabel,
   stopTooltip,
   JOB_TONE_COLOR
 } from '../lib/backgroundJobLabels'
+import { jobActivityEntries, jobActivityFallbackText, jobActivityHeading } from '../lib/jobActivity'
 import { buildConnectorJobDetailText } from '../lib/connectorJobDetails'
 import { ConnectorJobDetailBody } from './ConnectorJobDetailDialog'
+import { JobActivityStream } from './JobActivityStream'
 import { JobDetailField } from './JobDetailField'
+import { JobStateIcon } from './BackgroundJobRow'
 import { NotebookJobPreview } from './NotebookJobPreview'
-import { NotebookJobActivity } from './NotebookJobActivity'
-import { scrollJupyterLogToEnd } from '../lib/jupyterLogScroll'
-
-function entryTime(at: string): string {
-  const date = new Date(at)
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString(getUiLocale())
-}
-
-function JupyterStartLog({ job }: { job: RemoteJupyterStartJob }): React.JSX.Element {
-  useUiLanguage()
-  const viewportRef = useRef<HTMLDivElement | null>(null)
-  useEffect(() => {
-    scrollJupyterLogToEnd(viewportRef.current)
-  }, [job.entries.length])
-  return (
-    <Box sx={{ minWidth: 0, minHeight: 180, flex: 1, display: 'flex', flexDirection: 'column' }}>
-      <Typography
-        variant="caption"
-        color="text.secondary"
-        sx={{ ...workspacePanelText.label, display: 'block', mb: 0.35 }}
-      >
-        {jobsCopy.startupLog}
-      </Typography>
-      <Box
-        ref={viewportRef}
-        data-phi-jupyter-start-log
-        sx={{
-          maxHeight: 480,
-          minHeight: 0,
-          flex: 1,
-          overflowY: 'auto',
-          p: 1,
-          borderRadius: 1,
-          bgcolor: 'action.hover',
-          fontFamily: 'var(--font-mono)',
-          fontSize: workspacePanelText.body.fontSize,
-          lineHeight: workspacePanelText.body.lineHeight,
-          userSelect: 'text'
-        }}
-      >
-        {job.entries.length === 0 ? (
-          <Typography variant="caption" color="text.secondary" sx={workspacePanelText.body}>
-            {jobsCopy.noLogsYet}
-          </Typography>
-        ) : (
-          job.entries.map((entry, index) => (
-            <Box
-              key={`${entry.at}:${index}`}
-              sx={{
-                whiteSpace: 'pre-wrap',
-                overflowWrap: 'anywhere',
-                color:
-                  entry.kind === 'error'
-                    ? 'error.main'
-                    : entry.kind === 'output'
-                      ? 'text.secondary'
-                      : 'text.primary',
-                fontWeight: entry.kind === 'step' ? 600 : 400
-              }}
-            >
-              <Box component="span" sx={{ color: 'text.disabled', mr: 0.75 }}>
-                {entryTime(entry.at)}
-              </Box>
-              {entry.kind === 'output' ? '  ' : ''}
-              {remoteJupyterEntryLabel(entry)}
-            </Box>
-          ))
-        )}
-      </Box>
-    </Box>
-  )
-}
 
 /** The detail page stands alone, so its heading names the operation too: "安装插件 · Visualization". */
 function detailHeading(item: UnifiedBackgroundJob): string {
@@ -103,30 +33,29 @@ function detailHeading(item: UnifiedBackgroundJob): string {
 
 function detailText(item: UnifiedBackgroundJob, nowMs: number): string {
   if (item.kind === 'connector') return buildConnectorJobDetailText(item.setup, nowMs)
+  const status = jobStatus(item).label
   const lines = [
     detailHeading(item),
+    `${jobsCopy.status}：${status}`,
     ...jobDetailFields(item, nowMs).map((field) => `${field.label}：${field.value}`)
   ]
-  if (item.kind === 'jupyter') {
+  const activity = jobActivityEntries(item)
+  if (activity.length > 0) {
     lines.push(
       '',
-      jobsCopy.startupLog2,
-      ...item.job.entries.map(
-        (entry) => `${entry.at} [${entry.kind}] ${remoteJupyterEntryLabel(entry)}`
-      )
-    )
-  }
-  if (item.kind === 'notebook-ai' && item.job.entries?.length) {
-    lines.push(
-      '',
-      jobsCopy.runActivity,
-      ...item.job.entries.map(
-        (entry) =>
-          `${entry.at} [${entry.kind}${entry.label ? `:${entry.label}` : ''}] ${entry.text}`
-      )
+      item.kind === 'jupyter' ? jobsCopy.startupLog2 : jobsCopy.runActivity,
+      ...activity.map((entry) => {
+        const prefix = entry.at ? `${entry.at} ` : ''
+        const tag = entry.label ? `[${entry.label}] ` : ''
+        return `${prefix}${tag}${entry.text ?? ''}`.trimEnd()
+      })
     )
   }
   return lines.join('\n')
+}
+
+function isConversationFieldLabel(label: string): boolean {
+  return label === jobsCopy.conversation || label === 'Conversation' || label === '对话'
 }
 
 /** A job's full detail, shown in place of the list so the main view stays where it was. */
@@ -160,8 +89,13 @@ export function BackgroundJobDetail({
   useUiLanguage()
   const [copied, setCopied] = useState(false)
   const status = jobStatus(item)
+  const visualState = backgroundJobVisualState(item)
+  const statusColor = visualState === 'running' ? 'primary.main' : JOB_TONE_COLOR[status.tone]
   const canStop = canStopJob(item)
+  const canRetryJob = Boolean(onRetry && item.kind !== 'connector' && item.kind !== 'history')
   const title = detailHeading(item)
+  const percent = jobPercent(item)
+
   const sessionPath =
     item.kind === 'agent' || item.kind === 'shell' || item.kind === 'wrapper'
       ? item.run.sessionPath
@@ -171,25 +105,37 @@ export function BackgroundJobDetail({
   const isCurrentConversation = Boolean(
     sessionPath && currentSessionPath && sessionPath === currentSessionPath
   )
+  const canOpenConversation = Boolean(sessionPath && !isCurrentConversation)
   const canOpenAgentSession = Boolean(
     item.kind === 'agent' && onOpenAgentJobSession && item.run.historyAvailable !== false
   )
-  const showConversationButton = Boolean(
-    sessionPath && (!isCurrentConversation || !canOpenAgentSession)
-  )
+  const openAgentSessionLabel =
+    item.kind === 'agent' && item.run.agentName === 'PlanStep'
+      ? jobsCopy.openStepSession
+      : jobsCopy.openAgentSession
+
   const wrapperId =
     item.kind === 'wrapper'
       ? item.run.wrapper.canonicalId
       : item.kind === 'history'
         ? item.snapshot.wrapperId
         : undefined
-  const showFooter = Boolean(
-    canOpenAgentSession ||
-    showConversationButton ||
-    (wrapperId && onOpenWrapper) ||
-    (onRetry && item.kind !== 'connector' && item.kind !== 'history') ||
-    canStop
-  )
+  const canOpenWrapperTarget = Boolean(wrapperId && onOpenWrapper)
+
+  const fields = item.kind === 'connector' ? [] : jobDetailFields(item, nowMs)
+  const hasInlineConversationField = fields.some((field) => isConversationFieldLabel(field.label))
+  const hasInlineWrapperField = fields.some((field) => field.label === 'Wrapper')
+
+  const showHeaderConversationAction = canOpenConversation && !hasInlineConversationField
+  const showHeaderWrapperAction = canOpenWrapperTarget && !hasInlineWrapperField
+
+  const activityEntries = item.kind === 'connector' ? [] : jobActivityEntries(item)
+  const activityViewportAttrs =
+    item.kind === 'jupyter'
+      ? { 'data-phi-jupyter-start-log': true }
+      : item.kind === 'notebook-ai'
+        ? { 'data-phi-notebook-job-activity': true }
+        : undefined
 
   const copy = async (): Promise<void> => {
     await navigator.clipboard.writeText(detailText(item, nowMs))
@@ -200,46 +146,168 @@ export function BackgroundJobDetail({
   return (
     <Box
       data-phi-background-job-detail={item.key}
-      sx={{ display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, flex: 1, p: 1.5 }}
+      sx={{
+        display: 'flex',
+        flexDirection: 'column',
+        minWidth: 0,
+        minHeight: 0,
+        flex: 1,
+        p: 1.25
+      }}
     >
-      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: 1, minWidth: 0 }}>
-        <Button
-          size="small"
-          onClick={onBack}
-          aria-label={jobsCopy.backToJobList}
-          sx={{ flexShrink: 0, minWidth: 0, pl: 0, pr: 1, justifyContent: 'flex-start' }}
-        >
-          {jobsCopy.back}
-        </Button>
-        <Typography
-          variant="caption"
-          sx={{
-            ...workspacePanelText.body,
-            flex: 1,
-            textAlign: 'right',
-            color: JOB_TONE_COLOR[status.tone]
-          }}
-        >
-          {status.label}
-        </Typography>
+      {/* Unified icon-first header: back + status icon on left, all object actions on right */}
+      <Stack
+        direction="row"
+        spacing={0.5}
+        sx={{ alignItems: 'center', mb: 0.75, minWidth: 0, flexShrink: 0 }}
+      >
+        <Tooltip title={jobsCopy.backToJobList}>
+          <IconButton
+            size="small"
+            onClick={onBack}
+            aria-label={jobsCopy.backToJobList}
+            sx={{ p: 0.4, ml: -0.4, flexShrink: 0 }}
+          >
+            <PhiIcons.action.arrowLeft size={16} aria-hidden />
+          </IconButton>
+        </Tooltip>
+        <Tooltip title={status.label}>
+          <Box
+            component="span"
+            role="img"
+            aria-label={status.label}
+            data-phi-job-detail-status={visualState}
+            sx={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: statusColor,
+              flexShrink: 0,
+              px: 0.25
+            }}
+          >
+            <JobStateIcon state={visualState} />
+          </Box>
+        </Tooltip>
+
+        <Box sx={{ flex: 1, minWidth: 0 }} />
+
+        {item.kind === 'agent' && canOpenAgentSession && onOpenAgentJobSession && (
+          <Tooltip title={openAgentSessionLabel}>
+            <IconButton
+              size="small"
+              aria-label={openAgentSessionLabel}
+              onClick={() => onOpenAgentJobSession(item.run)}
+              sx={(theme) => ({
+                p: 0.45,
+                color: 'primary.main',
+                bgcolor: alpha(theme.palette.primary.main, 0.1),
+                '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.18) }
+              })}
+            >
+              <PhiIcons.tool.command size={15} aria-hidden />
+            </IconButton>
+          </Tooltip>
+        )}
+
+        {showHeaderConversationAction && sessionPath && (
+          <Tooltip title={jobsCopy.openConversation}>
+            <IconButton
+              size="small"
+              aria-label={jobsCopy.openConversation}
+              onClick={() => onOpenSession(sessionPath)}
+              sx={{ p: 0.45 }}
+            >
+              <PhiIcons.nav.chat size={15} aria-hidden />
+            </IconButton>
+          </Tooltip>
+        )}
+
+        {showHeaderWrapperAction && wrapperId && onOpenWrapper && (
+          <Tooltip title={jobsCopy.openWrapper}>
+            <IconButton
+              size="small"
+              aria-label={jobsCopy.openWrapper}
+              onClick={() => onOpenWrapper(wrapperId)}
+              sx={{ p: 0.45 }}
+            >
+              <PhiIcons.entity.wrapper size={15} aria-hidden />
+            </IconButton>
+          </Tooltip>
+        )}
+
+        {canRetryJob && onRetry && (
+          <Tooltip title={jobsCopy.retry}>
+            <span>
+              <IconButton
+                size="small"
+                aria-label={jobsCopy.retry}
+                disabled={busy}
+                onClick={() => onRetry(item)}
+                sx={{ p: 0.45 }}
+              >
+                <PhiIcons.action.refresh size={15} aria-hidden />
+              </IconButton>
+            </span>
+          </Tooltip>
+        )}
+
+        {canStop && (
+          <Tooltip title={stopTooltip(item)}>
+            <span>
+              <IconButton
+                size="small"
+                aria-label={stopTooltip(item)}
+                color="error"
+                disabled={busy}
+                onClick={() => onStop(item)}
+                sx={(theme) => ({
+                  p: 0.45,
+                  '&:hover': { bgcolor: alpha(theme.palette.error.main, 0.1) }
+                })}
+              >
+                <PhiIcons.action.stop size={15} aria-hidden />
+              </IconButton>
+            </span>
+          </Tooltip>
+        )}
+
         <Tooltip title={copied ? jobsCopy.copied : jobsCopy.copyDetails}>
           <IconButton
             size="small"
             aria-label={copied ? jobsCopy.copied : jobsCopy.copyDetails}
             onClick={() => void copy().catch(() => undefined)}
+            sx={{ p: 0.45 }}
           >
-            <PhiIcons.action.copy size={16} />
+            {copied ? (
+              <PhiIcons.state.check size={15} aria-hidden />
+            ) : (
+              <PhiIcons.action.copy size={15} aria-hidden />
+            )}
           </IconButton>
         </Tooltip>
       </Stack>
+
       <Typography
         variant="subtitle2"
-        sx={{ ...workspacePanelText.heading, overflowWrap: 'anywhere', mb: 1 }}
+        sx={{ ...workspacePanelText.heading, overflowWrap: 'anywhere', mb: 0.75, flexShrink: 0 }}
       >
         {title}
       </Typography>
-      <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
-        {item.kind === 'connector' ? (
+
+      {(item.kind === 'environment' || item.kind === 'upload') && item.active && (
+        <LinearProgress
+          variant={percent === undefined ? 'indeterminate' : 'determinate'}
+          value={percent ?? 0}
+          aria-label={
+            item.kind === 'upload' ? jobsCopy.fileUploadProgress : jobsCopy.environmentBuildProgress
+          }
+          sx={{ mb: 1, height: 2, borderRadius: 1, flexShrink: 0 }}
+        />
+      )}
+
+      {item.kind === 'connector' ? (
+        <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
           <ConnectorJobDetailBody
             setup={item.setup}
             nowMs={nowMs}
@@ -251,80 +319,74 @@ export function BackgroundJobDetail({
             }}
             onOpenSetupTerminal={onOpenSetupTerminal}
           />
-        ) : (
-          <Stack
-            spacing={1.25}
-            sx={item.kind === 'jupyter' ? { height: '100%', minHeight: 0 } : undefined}
-          >
-            {item.kind === 'notebook-ai' && (
-              <NotebookJobActivity key={item.job.id} job={item.job} />
-            )}
-            {jobDetailFields(item, nowMs).map((field) =>
-              item.kind === 'notebook-ai' && field.label === jobsCopy.generatedContentPreview ? (
-                <NotebookJobPreview key={field.label} job={item.job} />
-              ) : (
-                <JobDetailField key={field.label} {...field} />
-              )
-            )}
-            {item.kind === 'jupyter' && <JupyterStartLog job={item.job} />}
-          </Stack>
-        )}
-      </Box>
-      {showFooter && (
-        <Stack
-          direction="row"
-          spacing={1}
-          useFlexGap
-          sx={{ mt: 1, pt: 1, borderTop: 1, borderColor: 'divider', flexWrap: 'wrap' }}
+        </Box>
+      ) : (
+        <Box
+          sx={{
+            flex: 1,
+            minHeight: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 1
+          }}
         >
-          {item.kind === 'agent' && canOpenAgentSession && onOpenAgentJobSession && (
-            <Button
-              size="small"
-              variant="contained"
-              disableElevation
-              onClick={() => onOpenAgentJobSession(item.run)}
+          {fields.length > 0 && (
+            <Stack
+              spacing={0.5}
+              sx={{
+                flexShrink: 0,
+                maxHeight: '42%',
+                overflowY: 'auto',
+                overflowX: 'hidden',
+                pb: 0.75,
+                borderBottom: 1,
+                borderColor: 'divider'
+              }}
             >
-              {item.run.agentName === 'PlanStep'
-                ? jobsCopy.openStepSession
-                : jobsCopy.openAgentSession}
-            </Button>
+              {fields.map((field) => {
+                if (
+                  item.kind === 'notebook-ai' &&
+                  field.label === jobsCopy.generatedContentPreview
+                ) {
+                  return <NotebookJobPreview key={field.label} job={item.job} />
+                }
+                const isConv = isConversationFieldLabel(field.label)
+                const isWrap = field.label === 'Wrapper'
+                return (
+                  <JobDetailField
+                    key={field.label}
+                    {...field}
+                    actionLabel={
+                      isConv && canOpenConversation
+                        ? jobsCopy.openConversation
+                        : isWrap && canOpenWrapperTarget
+                          ? jobsCopy.openWrapper
+                          : undefined
+                    }
+                    onAction={
+                      isConv && canOpenConversation && sessionPath
+                        ? () => onOpenSession(sessionPath)
+                        : isWrap && canOpenWrapperTarget && wrapperId && onOpenWrapper
+                          ? () => onOpenWrapper(wrapperId)
+                          : undefined
+                    }
+                  />
+                )
+              })}
+            </Stack>
           )}
-          {sessionPath && showConversationButton && (
-            <Button
-              size="small"
-              disabled={isCurrentConversation}
-              onClick={isCurrentConversation ? undefined : () => onOpenSession(sessionPath)}
-            >
-              {isCurrentConversation ? jobsCopy.currentConversation : jobsCopy.openConversation}
-            </Button>
-          )}
-          {wrapperId && onOpenWrapper && (
-            <Button size="small" onClick={() => onOpenWrapper(wrapperId)}>
-              {jobsCopy.openWrapper}
-            </Button>
-          )}
-          {onRetry && item.kind !== 'connector' && item.kind !== 'history' && (
-            <LabeledIconButton
-              label={jobsCopy.retry}
-              size="small"
-              disabled={busy}
-              onClick={() => onRetry(item)}
-            >
-              <PhiIcons.action.refresh size={16} aria-hidden />
-            </LabeledIconButton>
-          )}
-          {canStop && (
-            <LabeledIconButton
-              label={stopTooltip(item)}
-              size="small"
-              color="error"
-              disabled={busy}
-              onClick={() => onStop(item)}
-            >
-              <PhiIcons.action.stop size={16} aria-hidden />
-            </LabeledIconButton>
-          )}
-        </Stack>
+
+          <JobActivityStream
+            key={item.key}
+            title={jobActivityHeading(item)}
+            entries={activityEntries}
+            emptyText={jobActivityFallbackText(item)}
+            ariaLabel={
+              item.kind === 'notebook-ai' ? jobsCopy.notebookAIActivity : jobActivityHeading(item)
+            }
+            viewportAttributes={activityViewportAttrs}
+          />
+        </Box>
       )}
     </Box>
   )

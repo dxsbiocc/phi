@@ -37,6 +37,31 @@ export const JOB_TONE_COLOR: Record<JobTone, string> = {
 
 export type JobDetailField = { label: string; value: string; mono?: boolean; scroll?: boolean }
 
+const INTERNAL_TAG_BLOCK_RE = /<phi_[a-z0-9_-]+>[\s\S]*?<\/phi_[a-z0-9_-]+>/gi
+const INTERNAL_TAG_RE = /<\/?phi_[a-z0-9_-]+[^>]*>/gi
+const EXECUTION_CONTEXT_PREFIX_RE = /^Phi execution context:\s*/i
+
+/** Strips host-injected system preambles and internal `<phi_*>` tags from agent task text. */
+export function sanitizeAgentTaskText(raw: string): string {
+  if (!raw) return ''
+  let text = raw.replace(INTERNAL_TAG_BLOCK_RE, ' ').replace(INTERNAL_TAG_RE, ' ').trim()
+  if (EXECUTION_CONTEXT_PREFIX_RE.test(text)) {
+    const doubleNewline = text.indexOf('\n\n')
+    if (doubleNewline !== -1) {
+      const remainder = text.slice(doubleNewline + 2).trim()
+      if (remainder) text = remainder
+    } else {
+      const taskMarker = text.search(/\b(?:Task|Objective|User request|Request):/i)
+      if (taskMarker !== -1) {
+        text = text.slice(taskMarker).trim()
+      } else {
+        return ''
+      }
+    }
+  }
+  return text.trim()
+}
+
 type PluginInstall = Extract<UnifiedBackgroundJob, { kind: 'plugin' }>['install']
 
 /** Name a plugin the same way the plugin list does, so 科研绘图 shows as Visualization. */
@@ -224,6 +249,10 @@ const NOTEBOOK_AI_PHASE_LABELS: Record<NotebookAiGenerationJob['phase'], string>
   }
 }
 
+export function notebookAiPhaseLabel(phase: NotebookAiGenerationJob['phase']): string {
+  return NOTEBOOK_AI_PHASE_LABELS[phase]
+}
+
 function uploadTitle(upload: RemoteProjectUploadJob): string {
   const first = upload.files[0]?.name ?? jobsCopy.localFile
   return upload.totalFiles > 1
@@ -384,7 +413,7 @@ function operationTarget(item: UnifiedBackgroundJob): string | undefined {
       : undefined
   if (item.kind === 'plugin') return item.install.version || undefined
   if (item.kind === 'uninstall') return item.uninstall.version || item.uninstall.detail || undefined
-  if (item.kind === 'agent') return item.run.task || undefined
+  if (item.kind === 'agent') return sanitizeAgentTaskText(item.run.task) || undefined
   if (item.kind === 'wrapper') {
     const title = jobTitle(item)
     if (item.run.workflow?.name && item.run.workflow.name !== title) return item.run.workflow.name
@@ -589,15 +618,19 @@ function timeLabel(value: string | number | undefined): string {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(getUiLocale())
 }
 
-/** Fields of the in-panel detail view. Connector and Jupyter jobs add their own sections. */
+/** Fields of the in-panel detail view. Status lives in the header icon; live steps live in JobActivityStream. */
 export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobDetailField[] {
   if (item.kind === 'history') {
-    return item.snapshot.fields.map((field) => ({
-      ...field,
-      value: historyPluginTitle(item.snapshot.key, field.value)
-    }))
+    return item.snapshot.fields
+      .filter(
+        (field) =>
+          field.label !== jobsCopy.status && field.label !== 'Status' && field.label !== '状态'
+      )
+      .map((field) => ({
+        ...field,
+        value: historyPluginTitle(item.snapshot.key, field.value)
+      }))
   }
-  const status = jobStatus(item).label
   const fields: Array<JobDetailField | undefined> = (() => {
     switch (item.kind) {
       case 'notebook-ai':
@@ -605,7 +638,6 @@ export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobD
           { label: 'Notebook', value: item.job.notebookPath || item.job.notebookName },
           { label: jobsCopy.project, value: item.job.projectCwd },
           { label: jobsCopy.model, value: item.job.model },
-          { label: jobsCopy.status, value: status },
           item.job.cellCount === undefined
             ? undefined
             : { label: jobsCopy.generatedCells, value: jobsCopy.valueCells(item.job.cellCount) },
@@ -617,7 +649,6 @@ export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobD
           item.job.completedAt
             ? { label: jobsCopy.finished, value: timeLabel(item.job.completedAt) }
             : undefined,
-          { label: jobsCopy.currentStep, value: NOTEBOOK_AI_PHASE_LABELS[item.job.phase] },
           { label: jobsCopy.request, value: item.job.prompt },
           item.job.sourcePreview
             ? {
@@ -629,11 +660,11 @@ export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobD
             : undefined,
           item.job.error ? { label: jobsCopy.error, value: item.job.error, mono: true } : undefined
         ]
-      case 'agent':
+      case 'agent': {
+        const cleanTask = sanitizeAgentTaskText(item.run.task)
         return [
           { label: jobsCopy.conversation, value: item.run.sessionTitle },
-          { label: jobsCopy.task, value: item.run.task },
-          { label: jobsCopy.status, value: status },
+          cleanTask ? { label: jobsCopy.task, value: cleanTask } : undefined,
           item.run.historyAvailable === false
             ? {
                 label: jobsCopy.description,
@@ -645,75 +676,45 @@ export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobD
             label: jobsCopy.duration,
             value: elapsed(item.run.startedAt, item.run.completedAt, nowMs)
           },
-          item.run.lastStep
-            ? { label: jobsCopy.lastStep, value: item.run.lastStep, scroll: true }
-            : undefined,
           item.run.toolCalls
             ? { label: jobsCopy.toolCall, value: jobsCopy.valueSteps(item.run.toolCalls) }
             : undefined
         ]
+      }
       case 'shell':
         return [
           { label: jobsCopy.conversation, value: item.run.sessionTitle },
           { label: jobsCopy.command, value: item.run.command, mono: true },
-          { label: jobsCopy.status, value: status },
           { label: jobsCopy.started, value: timeLabel(item.run.startedAt) },
           {
             label: jobsCopy.duration,
             value: elapsed(item.run.startedAt, item.run.completedAt, nowMs)
-          },
-          {
-            label: jobsCopy.output,
-            value: item.run.output || jobsCopy.noOutput,
-            mono: true,
-            scroll: true
           }
         ]
       case 'wrapper':
         return [
           { label: 'Wrapper', value: item.run.wrapper.canonicalId },
           { label: jobsCopy.runID, value: item.run.runId, mono: true },
-          { label: jobsCopy.status, value: status },
           item.run.remote ? { label: jobsCopy.server, value: item.run.remote.host } : undefined,
           ['slurm', 'slurm-controller'].includes(item.run.executor)
             ? { label: jobsCopy.scheduler, value: 'Slurm' }
-            : undefined,
-          runProgressLabel(item.run)
-            ? { label: jobsCopy.progress, value: runProgressLabel(item.run) ?? '' }
             : undefined,
           { label: jobsCopy.started, value: timeLabel(item.run.startedAt ?? item.run.createdAt) },
           {
             label: jobsCopy.duration,
             value: elapsed(item.run.startedAt ?? item.run.createdAt, item.run.completedAt, nowMs)
           },
-          { label: jobsCopy.outputDirectory, value: item.run.outDir },
-          item.run.environmentError
-            ? { label: jobsCopy.environmentError, value: item.run.environmentError, mono: true }
-            : undefined,
-          item.run.inputErrors?.length
-            ? { label: jobsCopy.inputError, value: item.run.inputErrors.join('\n'), mono: true }
-            : undefined,
-          item.run.launchDiagnostic
-            ? { label: jobsCopy.startupDiagnostics, value: item.run.launchDiagnostic, mono: true }
-            : undefined
+          { label: jobsCopy.outputDirectory, value: item.run.outDir }
         ]
       case 'environment':
         return [
           { label: jobsCopy.environment, value: item.build.ref },
           { label: jobsCopy.environmentID, value: item.build.envId, mono: true },
-          { label: jobsCopy.status, value: status },
-          { label: jobsCopy.progress, value: environmentBuildDetail(item.build) },
           { label: jobsCopy.started, value: timeLabel(item.build.startedAt) },
           {
             label: jobsCopy.duration,
             value: elapsed(item.build.startedAt, item.build.finishedAt, nowMs)
-          },
-          item.build.message
-            ? { label: jobsCopy.description, value: item.build.message }
-            : undefined,
-          item.build.error
-            ? { label: jobsCopy.error, value: item.build.error, mono: true }
-            : undefined
+          }
         ]
       case 'upload':
         return [
@@ -722,19 +723,13 @@ export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobD
             label: jobsCopy.destinationDirectory,
             value: item.upload.destinationDirectory || jobsCopy.projectRoot
           },
-          { label: jobsCopy.status, value: status },
-          { label: jobsCopy.progress, value: uploadDetail(item.upload) },
-          { label: jobsCopy.started, value: timeLabel(item.upload.createdAt) },
-          item.upload.error
-            ? { label: jobsCopy.error, value: item.upload.error, mono: true }
-            : undefined
+          { label: jobsCopy.started, value: timeLabel(item.upload.createdAt) }
         ]
       case 'plugin':
         return [
           { label: jobsCopy.plugin, value: pluginTitle(item.install) },
           { label: jobsCopy.pluginVersion, value: item.install.version },
           { label: jobsCopy.pluginJobAction, value: pluginActionLabel(item.install) },
-          { label: jobsCopy.status, value: status },
           { label: jobsCopy.started, value: timeLabel(item.install.startedAt) },
           {
             label: jobsCopy.duration,
@@ -765,7 +760,6 @@ export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobD
             ? { label: jobsCopy.description, value: item.uninstall.detail }
             : undefined,
           { label: jobsCopy.pluginJobAction, value: jobsCopy.pluginUninstallAction },
-          { label: jobsCopy.status, value: status },
           { label: jobsCopy.started, value: timeLabel(item.uninstall.startedAt) },
           {
             label: jobsCopy.duration,
@@ -773,23 +767,17 @@ export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobD
           },
           item.uninstall.finishedAt
             ? { label: jobsCopy.finished, value: timeLabel(item.uninstall.finishedAt) }
-            : undefined,
-          item.uninstall.error
-            ? { label: jobsCopy.error, value: item.uninstall.error, mono: true }
             : undefined
         ]
       case 'jupyter':
         return [
           { label: jobsCopy.project, value: item.job.projectName },
           { label: jobsCopy.server, value: item.job.serverLabel },
-          { label: jobsCopy.status, value: status },
-          { label: jobsCopy.currentStep, value: remoteJupyterPhaseLabel(item.job) },
           { label: jobsCopy.started, value: timeLabel(item.job.startedAt) },
           {
             label: jobsCopy.duration,
             value: elapsed(item.job.startedAt, item.job.finishedAt, nowMs)
-          },
-          item.job.error ? { label: jobsCopy.error, value: item.job.error, mono: true } : undefined
+          }
         ]
       case 'connector':
         return []

@@ -119,6 +119,7 @@ import materialZigSvg from '../../../node_modules/material-icon-theme/icons/zig.
 import {
   FiAlertCircle,
   FiAlertTriangle,
+  FiArrowLeft,
   FiInfo,
   FiCheck,
   FiCheckCircle,
@@ -821,6 +822,7 @@ export const PhiIcons = {
     addSession: createPhiIcon('AddSession', FiMessageSquare),
     accept: createPhiIcon('Accept', GoCheck, { defaultStrokeWidth: null }),
     approve: createPhiIcon('Approve', FiCheckCircle),
+    arrowLeft: createPhiIcon('ArrowLeft', FiArrowLeft),
     back: createPhiIcon('Back', FiChevronRight),
     bell: createPhiIcon('Bell', GoBell, { defaultStrokeWidth: null }),
     cancel: createPhiIcon('Cancel', FiXCircle),

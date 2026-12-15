@@ -1,3 +1,9 @@
+export type BackgroundAgentStepEntry = {
+  at: string
+  label: string
+  status?: 'running' | 'completed' | 'failed'
+}
+
 export type BackgroundAgentJob = {
   agentSessionId: string
   agentRunId: string
@@ -14,6 +20,7 @@ export type BackgroundAgentJob = {
   startedAt: string
   completedAt?: string
   lastStep?: string
+  recentSteps?: BackgroundAgentStepEntry[]
   toolCalls?: number
   toolCallId?: string
 }

@@ -335,3 +335,28 @@ test('ready converges progress even on fast-path builds; failed does not', async
   assert.equal(failed?.progress.packagesDone, 0)
   assert.equal(failed?.progress.bytesDone, 0)
 })
+
+test('environment builds record bounded cloned entries across start, progress, and finish', async () => {
+  const builds = createEnvironmentBuilds({
+    root: join(tmpdir(), 'phi-builds-entries'),
+    build: async (_root, _desc, options) => {
+      options?.onProgress?.({ phase: 'check', message: 'checking lockfile' })
+      options?.onProgress?.({ phase: 'check', message: 'checking lockfile' }) // duplicate consecutive
+      options?.onProgress?.({ phase: 'create', message: 'installing packages' })
+      options?.onProgress?.({ phase: 'finalize', message: 'writing manifest' })
+      return fakeHandle(envIdFor('entries'))
+    }
+  })
+  await builds.start(descriptor('entries'), { ref: 'phi:viz@1' })
+  const listed = builds.list()[0]
+  assert.ok(listed?.entries && listed.entries.length >= 4)
+  assert.deepEqual(
+    listed.entries.map((entry) => entry.phase),
+    ['check', 'check', 'create', 'finalize', 'done']
+  )
+  // All entries settled on completion; none left running.
+  assert.ok(listed.entries.every((entry) => entry.status === 'completed'))
+  // Returned entries are deep-cloned and cannot mutate internal store.
+  listed.entries[0]!.message = 'mutated'
+  assert.notEqual(builds.list()[0]?.entries?.[0]?.message, 'mutated')
+})

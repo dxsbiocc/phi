@@ -921,9 +921,10 @@ test('a failed Jupyter startup shows its error and full startup log inside the p
   )
   assert.match(markup, /aria-label="返回任务列表"/)
   assert.match(markup, /aria-label="复制详情"/)
-  assert.match(markup, /padding-left:0/)
+  assert.match(markup, /data-phi-job-detail-status="error"/)
+  assert.match(markup, /aria-label="启动失败"/)
+  assert.doesNotMatch(markup, />状态</)
   assert.match(markup, /启动 Jupyter Server · GPU/)
-  assert.match(markup, /启动失败/)
   assert.match(markup, /Remote Jupyter was not ready after 3 attempts: the process exited early/)
   assert.match(markup, /data-phi-jupyter-start-log/)
   assert.match(markup, /max-height:480px/)
@@ -961,7 +962,7 @@ test('agent job details keep an explicit button to open the conversation', () =>
   assert.match(markup, /停止这个 Agent/)
 })
 
-test('agent job details show Open step/agent session, hide redundant Open conversation on active session, and scroll Last step', () => {
+test('agent job details show Open step/agent session, hide redundant Open conversation on active session, and scroll activity stream', () => {
   setUiLanguage('zh-CN')
   const longLastStep = `bash ${'echo sample_qc_line; '.repeat(14)}`
   const planStepJob: BackgroundAgentJob = {
@@ -985,13 +986,14 @@ test('agent job details show Open step/agent session, hide redundant Open conver
       onOpenAgentJobSession: () => undefined
     })
   )
-  assert.match(activeMarkup, /查看步骤会话/)
+  assert.match(activeMarkup, /aria-label="查看步骤会话"/)
   assert.doesNotMatch(activeMarkup, /打开对话/)
-  assert.match(activeMarkup, /max-height:240px/)
+  assert.match(activeMarkup, /data-phi-job-activity-stream="true"/)
+  assert.match(activeMarkup, /role="log"/)
   assert.match(activeMarkup, /overflow-y:auto/)
   assert.ok(activeMarkup.includes(longLastStep))
 
-  // Regular subagents use Open agent session; when viewing a different session, Open conversation also appears.
+  // Regular subagents use Open agent session; when viewing a different session, Open conversation also appears inline.
   const [regularItem] = selectBackgroundJobs([agent], []).active
   assert.ok(regularItem)
   setUiLanguage('en')
@@ -1007,10 +1009,10 @@ test('agent job details show Open step/agent session, hide redundant Open conver
       onOpenAgentJobSession: () => undefined
     })
   )
-  assert.match(otherSessionMarkup, /Open agent session/)
-  assert.match(otherSessionMarkup, /Open conversation/)
+  assert.match(otherSessionMarkup, /aria-label="Open agent session"/)
+  assert.match(otherSessionMarkup, /aria-label="Open conversation"/)
 
-  // Non-agent jobs (e.g. background shell commands) disable the button and show Current conversation when active.
+  // Non-agent jobs (e.g. background shell commands) omit redundant disabled Current conversation placeholders when active.
   const shell: BackgroundShellJob = {
     agentSessionId: 'runtime-1',
     jobId: 'bg_9',
@@ -1034,9 +1036,97 @@ test('agent job details show Open step/agent session, hide redundant Open conver
       onOpenSession: () => undefined
     })
   )
-  assert.match(activeShellMarkup, /Current conversation/)
+  assert.doesNotMatch(activeShellMarkup, /Current conversation/)
   assert.doesNotMatch(activeShellMarkup, /Open conversation/)
+  assert.match(activeShellMarkup, /data-phi-job-activity-stream="true"/)
   setUiLanguage('zh-CN')
+})
+
+test('agent task sanitization strips host execution context and internal phi tags, and detail streams live steps', () => {
+  setUiLanguage('zh-CN')
+  const injectedAgent: BackgroundAgentJob = {
+    ...agent,
+    task: 'Phi execution context: - Current project working directory (cwd): /tmp/phi - Treat input/data paths outside cwd as read-only.\n\n<phi_capabilities>hidden</phi_capabilities>Analyze QC report for sample A',
+    recentSteps: [
+      { at: '2026-09-27T10:00:01.000Z', label: 'read fastqc_data.txt', status: 'completed' },
+      { at: '2026-09-27T10:00:04.000Z', label: 'wrapper_wait wrun_1', status: 'running' }
+    ]
+  }
+  const [agentItem] = selectBackgroundJobs([injectedAgent], []).active
+  assert.ok(agentItem)
+  const agentMarkup = render(
+    createElement(BackgroundJobDetail, {
+      item: agentItem,
+      nowMs: Date.parse('2026-09-27T10:00:05.000Z'),
+      busy: false,
+      onBack: () => undefined,
+      onStop: () => undefined,
+      onOpenSession: () => undefined
+    })
+  )
+  assert.doesNotMatch(agentMarkup, /Phi execution context/)
+  assert.doesNotMatch(agentMarkup, /phi_capabilities/)
+  assert.match(agentMarkup, /Analyze QC report for sample A/)
+  assert.match(agentMarkup, /read fastqc_data\.txt/)
+  assert.match(agentMarkup, /wrapper_wait wrun_1/)
+  assert.doesNotMatch(agentMarkup, />状态</)
+
+  // Environment build with live entries renders phase timeline in JobActivityStream
+  const envBuild = environment({
+    phase: 'create',
+    entries: [
+      { at: '2026-09-27T10:00:00.000Z', phase: 'check', message: 'checking env-1', status: 'completed' },
+      { at: '2026-09-27T10:00:05.000Z', phase: 'create', message: 'downloading packages', status: 'running' }
+    ]
+  })
+  const [envItem] = selectBackgroundJobs([], [], {}, [], [envBuild]).active
+  assert.ok(envItem)
+  const envMarkup = render(
+    createElement(BackgroundJobDetail, {
+      item: envItem,
+      nowMs: Date.parse('2026-09-27T10:00:08.000Z'),
+      busy: false,
+      onBack: () => undefined,
+      onStop: () => undefined,
+      onOpenSession: () => undefined
+    })
+  )
+  assert.match(envMarkup, /data-phi-job-activity-stream="true"/)
+  assert.match(envMarkup, /检查/)
+  assert.match(envMarkup, /下载安装包/)
+  assert.match(envMarkup, /role="progressbar"/)
+
+  // Wrapper run renders inline Wrapper link, step list, and header conversation action when conversation field is absent
+  const [wrapItem] = selectBackgroundJobs(
+    [],
+    [
+      wrapper({
+        sessionPath: 'phi-session:session-1',
+        steps: [
+          { id: 'qc', label: 'FastQC' },
+          { id: 'multiqc', label: 'MultiQC' }
+        ],
+        stepStates: { qc: 'completed', multiqc: 'running' }
+      })
+    ]
+  ).active
+  assert.ok(wrapItem)
+  const wrapMarkup = render(
+    createElement(BackgroundJobDetail, {
+      item: wrapItem,
+      nowMs: Date.parse('2026-09-27T10:01:05.000Z'),
+      busy: false,
+      currentSessionPath: 'phi-session:other',
+      onBack: () => undefined,
+      onStop: () => undefined,
+      onOpenSession: () => undefined,
+      onOpenWrapper: () => undefined
+    })
+  )
+  assert.match(wrapMarkup, /aria-label="打开 Wrapper"/)
+  assert.match(wrapMarkup, /aria-label="打开对话"/)
+  assert.match(wrapMarkup, /FastQC/)
+  assert.match(wrapMarkup, /MultiQC/)
 })
 
 test('categorizeBackgroundJobs groups by task type, sorts running -> error -> completed, and sets default expansion', () => {

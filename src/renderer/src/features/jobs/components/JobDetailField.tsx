@@ -1,4 +1,5 @@
-import { Box, Typography } from '@mui/material'
+import { Box, IconButton, Tooltip, Typography } from '@mui/material'
+import { PhiIcons } from '../../../icons'
 import { workspacePanelText } from '../../../layout'
 
 const pathFieldLabels = new Set(['Notebook', '项目', '输出目录', 'Project', 'Output directory'])
@@ -7,40 +8,78 @@ export function JobDetailField({
   label,
   value,
   mono = false,
-  scroll = false
+  scroll = false,
+  actionLabel,
+  onAction
 }: {
   label: string
   value: string
   mono?: boolean
   scroll?: boolean
+  actionLabel?: string
+  onAction?: () => void
 }): React.JSX.Element {
   return (
-    <Box sx={{ minWidth: 0 }}>
+    <Box
+      sx={{
+        display: 'grid',
+        gridTemplateColumns: '68px minmax(0, 1fr)',
+        columnGap: 1,
+        alignItems: 'baseline',
+        minWidth: 0
+      }}
+    >
       <Typography
         variant="caption"
         color="text.secondary"
-        sx={{ ...workspacePanelText.label, display: 'block', mb: 0.35 }}
+        sx={{
+          ...workspacePanelText.label,
+          fontWeight: 500,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap'
+        }}
       >
         {label}
       </Typography>
-      <Typography
-        component={mono ? 'pre' : 'div'}
-        variant="body2"
-        sx={{
-          ...workspacePanelText.body,
-          m: 0,
-          minWidth: 0,
-          maxHeight: scroll ? 240 : undefined,
-          overflowY: scroll ? 'auto' : undefined,
-          overflowWrap: 'anywhere',
-          whiteSpace: mono || scroll ? 'pre-wrap' : 'normal',
-          // Older saved jobs may still mark paths as monospace.
-          fontFamily: mono && !pathFieldLabels.has(label) ? 'var(--font-mono)' : undefined,
-          userSelect: 'text'
-        }}
-      >
-        {value}
-      </Typography>
+      <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.25, minWidth: 0 }}>
+        <Typography
+          component={mono ? 'pre' : 'div'}
+          variant="body2"
+          sx={{
+            ...workspacePanelText.body,
+            m: 0,
+            minWidth: 0,
+            flex: 1,
+            maxHeight: scroll ? 120 : undefined,
+            overflowY: scroll ? 'auto' : undefined,
+            overflowWrap: 'anywhere',
+            whiteSpace: mono || scroll ? 'pre-wrap' : 'normal',
+            // Older saved jobs may still mark paths as monospace.
+            fontFamily: mono && !pathFieldLabels.has(label) ? 'var(--font-mono)' : undefined,
+            userSelect: 'text'
+          }}
+        >
+          {value}
+        </Typography>
+        {onAction && actionLabel && (
+          <Tooltip title={actionLabel}>
+            <IconButton
+              size="small"
+              aria-label={actionLabel}
+              onClick={onAction}
+              sx={{
+                p: 0.25,
+                mt: '-2px',
+                flexShrink: 0,
+                color: 'primary.main'
+              }}
+            >
+              <PhiIcons.action.openExternal size={13} aria-hidden />
+            </IconButton>
+          </Tooltip>
+        )}
+      </Box>
     </Box>
   )
 }

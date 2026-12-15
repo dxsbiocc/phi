@@ -35,7 +35,9 @@ import {
 import { PLAN_INSPECT_STEP_AGENT } from '../../../shared/planRunTypes'
 import { errorMessage } from '../../../shared/errorCodes'
 import { isAgentRunCancelActor, type AgentRunCancelActor } from '../../../shared/agentRunNotice'
+import type { BackgroundAgentStepEntry } from '../../../shared/backgroundJobTypes'
 import { hostBlockedReport, PlanHostBlockedError } from './plan-host-block'
+import { appendRecentStep, settleRunningSteps } from './recent-steps'
 import { WriteLeaseStore } from './write-leases'
 
 export { isAgentRunCancelActor, type AgentRunCancelActor }
@@ -77,6 +79,8 @@ export interface AgentRunSnapshot {
   cancelReason?: string
   /** The latest tool call the agent made, as one short line. */
   lastStep?: string
+  /** Bounded rolling timeline of recent tool calls and progress steps (newest last). */
+  recentSteps?: BackgroundAgentStepEntry[]
   /** Epoch ms when the currently running tool step started. */
   currentStepStartedAt?: number
   /** Number of steers queued/buffered and not yet consumed by the child session. */
@@ -788,7 +792,11 @@ export class AgentRunRegistry {
         signal: record.controller.signal,
         onProgress: (line) => {
           if (question !== undefined) return
-          this.patch(record, { lastStep: line })
+          const at = new Date(this.now()).toISOString()
+          this.patch(record, {
+            lastStep: line,
+            recentSteps: appendRecentStep(record.snapshot.recentSteps, at, line, 'running')
+          })
           input.onProgress?.(line, record.snapshot.id)
         },
         onToolStep: (rawStep) => {
@@ -861,20 +869,25 @@ export class AgentRunRegistry {
         ? rawStep
         : { id: rawStep.id, toolName: rawStep.toolName, status: rawStep.status }
     const changes: Partial<AgentRunSnapshot> = {}
+    const at = new Date(this.now()).toISOString()
     if (parentStep.status === 'running' && parentStep.args !== undefined) {
       changes.lastStep = describeToolStart(parentStep.toolName, parentStep.args)
+      changes.recentSteps = appendRecentStep(record.snapshot.recentSteps, at, changes.lastStep)
+    } else if (rawStep.status === 'running' && record.currentStepId !== rawStep.id) {
+      changes.recentSteps = appendRecentStep(record.snapshot.recentSteps, at, rawStep.toolName)
     }
     if (rawStep.status === 'running') {
-      if (
-        record.currentStepId !== rawStep.id ||
-        record.snapshot.currentStepStartedAt === undefined
-      ) {
+      if (record.currentStepId !== rawStep.id || record.snapshot.currentStepStartedAt === undefined) {
         record.currentStepId = rawStep.id
         changes.currentStepStartedAt = this.now()
       }
-    } else if (record.currentStepId === rawStep.id) {
-      record.currentStepId = undefined
-      changes.currentStepStartedAt = undefined
+    } else {
+      if (record.currentStepId === rawStep.id) {
+        record.currentStepId = undefined
+        changes.currentStepStartedAt = undefined
+      }
+      const settled = settleRunningSteps(changes.recentSteps ?? record.snapshot.recentSteps, rawStep.status === 'error' ? 'failed' : 'completed')
+      if (settled) changes.recentSteps = settled
     }
     if (Object.keys(changes).length > 0) this.patch(record, changes)
     record.input.onToolStep?.(parentStep, record.snapshot.id)
@@ -928,9 +941,14 @@ export class AgentRunRegistry {
     record.stopping = false
     record.bufferedSteers.length = 0
     record.currentStepId = undefined
+    const settledSteps = settleRunningSteps(
+      outcome.recentSteps ?? record.snapshot.recentSteps,
+      outcome.state === 'error' ? 'failed' : 'completed'
+    )
     const finalSnapshot: AgentRunSnapshot = {
       ...record.snapshot,
       ...outcome,
+      ...(settledSteps ? { recentSteps: settledSteps } : {}),
       completedAt: this.now()
     }
     delete finalSnapshot.currentStepStartedAt

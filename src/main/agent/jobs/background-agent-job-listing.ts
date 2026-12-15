@@ -60,6 +60,26 @@ function liveStartedAt(value: Record<string, unknown>): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
+const EXECUTION_CONTEXT_PREFIX_RE = /^Phi execution context:\s*/i
+const INTERNAL_TAG_BLOCK_RE = /<phi_[a-z0-9_-]+>[\s\S]*?<\/phi_[a-z0-9_-]+>/gi
+const INTERNAL_TAG_RE = /<\/?phi_[a-z0-9_-]+[^>]*>/gi
+
+function sanitizeLiveAgentTask(raw: string): string {
+  if (!raw) return ''
+  let text = raw.replace(INTERNAL_TAG_BLOCK_RE, ' ').replace(INTERNAL_TAG_RE, ' ').trim()
+  if (EXECUTION_CONTEXT_PREFIX_RE.test(text)) {
+    const doubleNewline = text.indexOf('\n\n')
+    if (doubleNewline !== -1) {
+      const remainder = text.slice(doubleNewline + 2).trim()
+      if (remainder) text = remainder
+    } else {
+      const taskMarker = text.search(/\b(?:Task|Objective|User request|Request):/i)
+      text = taskMarker !== -1 ? text.slice(taskMarker).trim() : ''
+    }
+  }
+  return text.trim()
+}
+
 // eslint-disable-next-line complexity -- Preserves the existing strict worker-record validation.
 function liveBackgroundAgentJob(
   value: unknown,
@@ -86,7 +106,7 @@ function liveBackgroundAgentJob(
       sessionPath: phiOnlySessionPath(origin.phiSessionId),
       sessionTitle: messageContentTitleText(manifest.title) || '新对话',
       agentName,
-      task: (options.optionalStringField(value, 'task') ?? '').slice(0, 300),
+      task: sanitizeLiveAgentTask(options.optionalStringField(value, 'task') ?? '').slice(0, 300),
       state,
       background: value.background === true,
       startedAt: new Date(startedAt).toISOString(),
@@ -96,6 +116,26 @@ function liveBackgroundAgentJob(
       ...(options.optionalStringField(value, 'lastStep')
         ? { lastStep: options.optionalStringField(value, 'lastStep')?.slice(0, 2000) }
         : {}),
+      ...(() => {
+        const rawSteps = Array.isArray(value.recentSteps) ? value.recentSteps : undefined
+        if (!rawSteps?.length) return {}
+        const parsedSteps = rawSteps
+          .filter(isRecord)
+          .flatMap((entry) => {
+            const at = options.optionalStringField(entry, 'at')
+            const label = options.optionalStringField(entry, 'label')
+            if (!at || !label) return []
+            const status: 'running' | 'completed' | 'failed' | undefined =
+              entry.status === 'running' ||
+              entry.status === 'completed' ||
+              entry.status === 'failed'
+                ? entry.status
+                : undefined
+            return [{ at, label: label.slice(0, 500), ...(status ? { status } : {}) }]
+          })
+          .slice(-50)
+        return parsedSteps.length > 0 ? { recentSteps: parsedSteps } : {}
+      })(),
       ...(typeof value.toolCalls === 'number' && Number.isFinite(value.toolCalls)
         ? { toolCalls: Math.max(0, Math.trunc(value.toolCalls)) }
         : {}),
