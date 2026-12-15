@@ -617,3 +617,65 @@ test('ManagedEnvShimController handles reverse R->CUDA-Python nesting, external 
     /if "%_phi_tmp:"=%"==";" set "_PHI_SHIM_BASE_PATH=" & goto :phi_after_base/
   )
 })
+
+test('phi-r managed R shim exports R_LIBS after unsetting host R_LIBS (POSIX and Windows)', async (t) => {
+  if (process.platform === 'win32') return
+  const { deriveManagedEnvExtensionFromBinding } =
+    await import('../src/main/agent/engine/phi-extension/lib/eval-env-guard')
+  const base = mkdtempSync(join(tmpdir(), 'phi-r-shim-test-'))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const rHome = join(base, 'runtimes', 'r', '4.5.3')
+  const rLib = join(base, 'envs', 'plugin-visualization', 'lib')
+  mkdirSync(join(rHome, 'bin'), { recursive: true })
+  mkdirSync(rLib, { recursive: true })
+  writeExecutable(
+    join(rHome, 'bin', 'Rscript'),
+    '#!/bin/sh\necho "RLIBS=$R_LIBS|USER=$R_LIBS_USER|SITE=$R_LIBS_SITE"\n'
+  )
+
+  const ext = deriveManagedEnvExtensionFromBinding({
+    ref: 'plugin:visualization',
+    variables: { R_HOME: rHome, R_LIBS: rLib, R_LIBS_USER: '', R_LIBS_SITE: '' }
+  })
+  assert.ok(ext)
+  assert.equal(ext.ecosystem, 'r')
+  assert.equal(ext.prefix, rHome)
+  assert.equal(ext.rLibs, rLib)
+
+  const controller = new ManagedEnvShimController({
+    sessionId: 'phi-r-test',
+    cwd: base,
+    agentDir: join(base, 'agent'),
+    shimRootDir: join(base, 'shims'),
+    allowHostBypass: false
+  })
+  t.after(() => controller.dispose())
+  controller.setLocalExtension('r', {
+    envName: ext.envName,
+    prefix: ext.prefix,
+    source: ext.source,
+    ...(ext.rLibs ? { rLibs: ext.rLibs } : {})
+  })
+  const snap = controller.sync()
+  assert.ok(snap.shimDir)
+  const out = execFileSync('/bin/sh', ['-c', 'Rscript'], {
+    env: {
+      PATH: `${snap.shimDir}:/usr/bin:/bin`,
+      R_LIBS: '/host/bad/rlibs',
+      R_LIBS_USER: '/host/bad/user'
+    },
+    encoding: 'utf8'
+  })
+  assert.equal(out.trim(), `RLIBS=${rLib}|USER=|SITE=`)
+
+  const winRScript = buildWindowsShimScript({
+    shimDir: 'C:\\tmp\\phi-shims\\r1',
+    command: 'Rscript',
+    ecosystem: 'r',
+    envName: 'plugin:visualization',
+    prefix: 'C:\\phi\\runtime\\runtimes\\r\\4.5.3',
+    executablePath: 'C:\\phi\\runtime\\runtimes\\r\\4.5.3\\bin\\x64\\Rscript.exe',
+    rLibs: 'C:\\phi\\runtime\\envs\\plugin-visualization\\lib'
+  })
+  assert.match(winRScript, /set "R_LIBS=C:\\phi\\runtime\\envs\\plugin-visualization\\lib"/)
+})

@@ -317,7 +317,12 @@ export function jobSource(item: UnifiedBackgroundJob): string {
   if (item.kind === 'wrapper') return 'Wrapper'
   if (item.kind === 'jupyter') return jobsCopy.remoteJupyter
   if (item.kind === 'notebook-ai') return 'Notebook AI'
-  if (item.kind === 'plugin') return jobsCopy.plugin
+  if (item.kind === 'plugin') {
+    if (item.install.packageType === 'mcp') return 'MCP'
+    if (item.install.packageType === 'wrapper') return 'Wrapper'
+    if (item.install.packageType === 'skill') return jobsCopy.skill
+    return jobsCopy.plugin
+  }
   if (item.kind === 'uninstall') {
     if (item.uninstall.targetKind === 'skill') return jobsCopy.skill
     if (item.uninstall.targetKind === 'connector') return resourceUi.connector
@@ -344,12 +349,27 @@ const OPERATION_LABELS: Record<
 const UPGRADE_ACTION_VALUES = new Set(['Upgrade', '升级'])
 const UNINSTALL_ACTION_VALUES = new Set(['Uninstall', '卸载'])
 const VERSION_FIELD_LABELS = new Set(['Version', '版本'])
+const TASK_FIELD_LABELS = new Set(['Task', '任务'])
 
 function historyField(snapshot: JobHistorySnapshot, labels: Set<string>): string | undefined {
   return snapshot.fields.find((field) => labels.has(field.label))?.value || undefined
 }
 
-function pluginOperation(action: PluginInstall['action']): string {
+function pluginOperation(
+  action: PluginInstall['action'],
+  packageType?: PluginInstall['packageType']
+): string {
+  if (packageType === 'mcp') {
+    return action === 'upgrade' ? jobsCopy.operationUpgradeMcp : jobsCopy.operationInstallMcp
+  }
+  if (packageType === 'wrapper') {
+    return action === 'upgrade'
+      ? jobsCopy.operationUpgradeWrapper
+      : jobsCopy.operationInstallWrapper
+  }
+  if (packageType === 'skill') {
+    return action === 'upgrade' ? jobsCopy.operationUpgradeSkill : jobsCopy.operationInstallSkill
+  }
   if (action === 'uninstall') return jobsCopy.operationUninstallPlugin
   return action === 'upgrade' ? jobsCopy.operationUpgradePlugin : jobsCopy.operationInstallPlugin
 }
@@ -366,9 +386,16 @@ function historyUninstallTargetKind(key: string): 'skill' | 'wrapper' | 'connect
   return 'wrapper'
 }
 
+function historyPluginPackageType(key: string): PluginInstall['packageType'] {
+  if (key.startsWith('plugin:mcp:')) return 'mcp'
+  if (key.startsWith('plugin:wrapper:')) return 'wrapper'
+  if (key.startsWith('plugin:skill:')) return 'skill'
+  return 'plugin'
+}
+
 /** What the job does, such as 安装插件 or 派发子智能体. */
 export function jobOperation(item: UnifiedBackgroundJob): string {
-  if (item.kind === 'plugin') return pluginOperation(item.install.action)
+  if (item.kind === 'plugin') return pluginOperation(item.install.action, item.install.packageType)
   if (item.kind === 'uninstall') return uninstallOperation(item.uninstall.targetKind)
   if (item.kind !== 'history') return OPERATION_LABELS[item.kind]()
   const { snapshot } = item
@@ -376,19 +403,27 @@ export function jobOperation(item: UnifiedBackgroundJob): string {
     return uninstallOperation(historyUninstallTargetKind(snapshot.key))
   }
   if (snapshot.sourceKind !== 'plugin') return OPERATION_LABELS[snapshot.sourceKind]()
+  const packageType = historyPluginPackageType(snapshot.key)
   if (snapshot.fields.some((field) => UNINSTALL_ACTION_VALUES.has(field.value))) {
-    return pluginOperation('uninstall')
+    return pluginOperation('uninstall', packageType)
   }
   const upgraded = snapshot.fields.some((field) => UPGRADE_ACTION_VALUES.has(field.value))
-  return pluginOperation(upgraded ? 'upgrade' : 'install')
+  return pluginOperation(upgraded ? 'upgrade' : 'install', packageType)
 }
 
 /** The object the operation acted on, when the title does not already name it. */
 function operationTarget(item: UnifiedBackgroundJob): string | undefined {
-  if (item.kind === 'history')
-    return item.snapshot.sourceKind === 'plugin' || item.snapshot.sourceKind === 'uninstall'
-      ? historyField(item.snapshot, VERSION_FIELD_LABELS)
-      : undefined
+  if (item.kind === 'history') {
+    if (item.snapshot.sourceKind === 'plugin' || item.snapshot.sourceKind === 'uninstall') {
+      return historyField(item.snapshot, VERSION_FIELD_LABELS)
+    }
+    if (item.snapshot.sourceKind === 'agent') {
+      return (
+        sanitizeAgentTaskText(historyField(item.snapshot, TASK_FIELD_LABELS) ?? '') || undefined
+      )
+    }
+    return undefined
+  }
   if (item.kind === 'plugin') return item.install.version || undefined
   if (item.kind === 'uninstall') return item.uninstall.version || item.uninstall.detail || undefined
   if (item.kind === 'agent') return sanitizeAgentTaskText(item.run.task) || undefined
@@ -604,10 +639,13 @@ export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobD
         (field) =>
           field.label !== jobsCopy.status && field.label !== 'Status' && field.label !== '状态'
       )
-      .map((field) => ({
-        ...field,
-        value: historyPluginTitle(item.snapshot.key, field.value)
-      }))
+      .flatMap((field) => {
+        if (item.snapshot.sourceKind === 'agent' && TASK_FIELD_LABELS.has(field.label)) {
+          const cleanTask = sanitizeAgentTaskText(field.value)
+          return cleanTask ? [{ ...field, value: cleanTask }] : []
+        }
+        return [{ ...field, value: historyPluginTitle(item.snapshot.key, field.value) }]
+      })
   }
   const fields: Array<JobDetailField | undefined> = (() => {
     switch (item.kind) {
@@ -705,7 +743,17 @@ export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobD
         ]
       case 'plugin':
         return [
-          { label: jobsCopy.plugin, value: pluginTitle(item.install) },
+          {
+            label:
+              item.install.packageType === 'mcp'
+                ? 'MCP'
+                : item.install.packageType === 'wrapper'
+                  ? 'Wrapper'
+                  : item.install.packageType === 'skill'
+                    ? jobsCopy.skill
+                    : jobsCopy.plugin,
+            value: pluginTitle(item.install)
+          },
           { label: jobsCopy.pluginVersion, value: item.install.version },
           { label: jobsCopy.pluginJobAction, value: pluginActionLabel(item.install) },
           { label: jobsCopy.started, value: timeLabel(item.install.startedAt) },

@@ -210,10 +210,7 @@ test('buildEnvironment gives clear missing-lock guidance on win32-x64 when only 
       platform: 'win32-x64',
       sourceDir: dir
     }
-    await assert.rejects(
-      () => buildEnvironment(dir, descriptor),
-      /missing a pre-locked manifest/
-    )
+    await assert.rejects(() => buildEnvironment(dir, descriptor), /missing a pre-locked manifest/)
 
     // Verify doctor validates modern uv environments without running conda parseExplicitLock
     const uvLock = 'version = 1\nrequires-python = ">=3.12"\n'
@@ -360,10 +357,11 @@ test('ensurePhiREnvironmentFromSpec parses r.yaml, installs CRAN + GitHub packag
     })
     assert.equal(first.created, true)
     assert.equal(first.rHome, fakeRHome)
-    assert.equal(commands.length, 2)
+    assert.equal(commands.length, 3)
     assert.equal(commands[0]?.args[0], '--vanilla')
-    assert.equal(commands[1]?.args[0], 'CMD')
-    assert.equal(commands[1]?.args[1], 'INSTALL')
+    assert.equal(commands[1]?.args[0], '--vanilla')
+    assert.equal(commands[2]?.args[0], 'CMD')
+    assert.equal(commands[2]?.args[1], 'INSTALL')
 
     // Second invocation hits ready marker fast path with zero R invocations
     const second = await ensurePhiREnvironmentFromSpec({
@@ -376,7 +374,7 @@ test('ensurePhiREnvironmentFromSpec parses r.yaml, installs CRAN + GitHub packag
       fetch: fakeFetch
     })
     assert.equal(second.created, false)
-    assert.equal(commands.length, 2)
+    assert.equal(commands.length, 3)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -493,7 +491,11 @@ test('checkEnvironment validates phi-r lib directory and recorded rHome executab
 
     mkdirSync(join(prefix, 'lib'), { recursive: true })
     const healthy = await checkEnvironment(dir, envId, rYaml)
-    assert.equal(healthy.ok, true, `expected phi-r check to pass, got: ${healthy.problems.join('; ')}`)
+    assert.equal(
+      healthy.ok,
+      true,
+      `expected phi-r check to pass, got: ${healthy.problems.join('; ')}`
+    )
 
     rmSync(rscriptPath, { force: true })
     const missingRuntime = await checkEnvironment(dir, envId, rYaml)

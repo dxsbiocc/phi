@@ -158,14 +158,18 @@ function describeOfficialEnvironment(
   if (useWsl && platform !== 'win32-x64') {
     throw new Error(`environment ${ref} requires Windows x64`)
   }
+  const hasModernPhiBase =
+    existsSync(join(environmentsDir, 'phi-base', 'uv.lock')) ||
+    existsSync(join(environmentsDir, 'phi-base', 'environment.yml'))
   const envDirName =
     ref === WINDOWS_WSL_PYTHON_REF
       ? 'phi-python'
       : ref === WINDOWS_WSL_R_REF
         ? 'phi-r'
-        : parsed.name === 'base' &&
-            !existsSync(join(environmentsDir, 'phi-base', 'environment.yml'))
-          ? 'phi-python'
+        : parsed.name === 'base'
+          ? hasModernPhiBase
+            ? 'phi-base'
+            : 'phi-python'
           : `phi-${parsed.name}`
   const dir = join(environmentsDir, envDirName)
   const descriptor = loadDescriptor(
@@ -310,7 +314,7 @@ export async function buildEnvironment(
         (descriptor.spec.dependencies.length > 0 ||
           Boolean(
             descriptor.sourceDir &&
-              existsSync(join(descriptor.sourceDir, 'locks', `${descriptor.platform}.txt`))
+            existsSync(join(descriptor.sourceDir, 'locks', `${descriptor.platform}.txt`))
           ))
 
       if (options.signal?.aborted) throw new Error('environment build aborted')
@@ -335,11 +339,7 @@ export async function buildEnvironment(
             onSetupState: (state) => {
               options.onProgress?.({
                 phase:
-                  state.stage === 'done'
-                    ? 'done'
-                    : state.stage === 'error'
-                      ? 'failed'
-                      : 'create',
+                  state.stage === 'done' ? 'done' : state.stage === 'error' ? 'failed' : 'create',
                 message: state.message
               })
             }

@@ -19,6 +19,9 @@ export type { BackgroundJobsData } from './backgroundJobSources'
 
 const REFRESH_MS = 2000
 const RECONCILE_MS = 5 * 60_000
+const PENDING_AGENT_START_TTL_MS = 60_000
+const PENDING_AGENT_START_UNNAMED_TTL_MS = 10_000
+const UNNAMED_PENDING_AGENT_KEY = '__unnamed__'
 const MAX_WRAPPER_DELTA_BATCH = 64
 const EMPTY_ACTIVE_PLAN_RUNS: ReadonlyMap<string, ActivePlanRunRecord> = new Map()
 
@@ -113,6 +116,7 @@ export class BackgroundJobsStore {
   private wrapperRunsLoaded = false
   private readonly sourceRevisions = new Map<PollSource, number>()
   private readonly dirtyWrapperIds = new Set<string>()
+  private readonly pendingAgentStarts = new Map<string, number>()
   private lastReconciledAt = 0
   private generation = 0
   private unsubscribes: Array<(() => void) | undefined> | undefined
@@ -173,6 +177,7 @@ export class BackgroundJobsStore {
     this.failedSources.clear()
     this.wrapperRunsLoaded = false
     this.sourceRevisions.clear()
+    this.pendingAgentStarts.clear()
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -260,11 +265,27 @@ export class BackgroundJobsStore {
       if (
         reconcile ||
         this.failedSources.has(source) ||
-        needsFastPoll(source, api, this.state.data)
+        needsFastPoll(source, api, this.state.data) ||
+        (source === 'agentJobs' && this.hasPendingAgentStarts())
       ) {
         void this.requestSource(source)
       }
     }
+  }
+
+  private hasPendingAgentStarts(): boolean {
+    if (this.pendingAgentStarts.size === 0) return false
+    const now = this.ticker.now()
+    for (const [key, startedAt] of this.pendingAgentStarts) {
+      const ttl =
+        key === UNNAMED_PENDING_AGENT_KEY
+          ? PENDING_AGENT_START_UNNAMED_TTL_MS
+          : PENDING_AGENT_START_TTL_MS
+      if (now < startedAt || now - startedAt >= ttl) {
+        this.pendingAgentStarts.delete(key)
+      }
+    }
+    return this.pendingAgentStarts.size > 0
   }
 
   private reconciliationDue(): boolean {
@@ -395,6 +416,18 @@ export class BackgroundJobsStore {
   }
 
   private replaceSource<S extends PollSource>(source: S, next: BackgroundJobsData[S]): void {
+    if (source === 'agentJobs' && this.pendingAgentStarts.size > 0) {
+      const jobs = next as BackgroundJobsData['agentJobs']
+      for (const job of jobs) {
+        if (job.toolCallId) this.pendingAgentStarts.delete(job.toolCallId)
+      }
+      if (
+        this.pendingAgentStarts.has(UNNAMED_PENDING_AGENT_KEY) &&
+        jobs.some((job) => job.state === 'queued' || job.state === 'running')
+      ) {
+        this.pendingAgentStarts.delete(UNNAMED_PENDING_AGENT_KEY)
+      }
+    }
     if (sameList<unknown>(this.state.data[source], next)) return
     this.publish({ ...this.state.data, [source]: next })
   }
@@ -488,6 +521,11 @@ export class BackgroundJobsStore {
       this.state = { ...this.state, activePlanRuns: nextPlanRuns }
       this.emit()
     }
+    const eventToolCallId =
+      typeof (event as { toolCallId?: unknown }).toolCallId === 'string' &&
+      (event as { toolCallId: string }).toolCallId.trim().length > 0
+        ? (event as { toolCallId: string }).toolCallId
+        : undefined
     if (
       event.type === 'agent_execution_started' ||
       event.type === 'agent_execution_background' ||
@@ -495,8 +533,37 @@ export class BackgroundJobsStore {
       event.type === 'plan_run_updated' ||
       event.type === 'plan_run_finished'
     ) {
+      if (event.type === 'agent_execution_started') {
+        // Bridge the race where agent_execution_started fires before registry.start() finishes.
+        this.pendingAgentStarts.set(eventToolCallId ?? UNNAMED_PENDING_AGENT_KEY, this.ticker.now())
+      } else if (event.type === 'agent_execution_completed') {
+        this.pendingAgentStarts.delete(eventToolCallId ?? UNNAMED_PENDING_AGENT_KEY)
+      }
       this.invalidate('agentJobs')
       void this.requestSource('agentJobs')
+    } else if (event.type === 'agent_execution_step') {
+      const stepRunId =
+        typeof (event as { agentRunId?: unknown }).agentRunId === 'string'
+          ? (event as { agentRunId: string }).agentRunId
+          : undefined
+      const stepToolCallId =
+        typeof (event as { toolCallId?: unknown }).toolCallId === 'string'
+          ? (event as { toolCallId: string }).toolCallId
+          : undefined
+      const alreadyTracked = this.state.data.agentJobs.some(
+        (job) =>
+          (job.state === 'queued' || job.state === 'running') &&
+          (stepRunId
+            ? job.agentRunId === stepRunId
+            : stepToolCallId
+              ? job.toolCallId === stepToolCallId
+              : true)
+      )
+      if (!alreadyTracked) {
+        // Request a refresh without bumping sourceRevisions so rapid step events
+        // cannot discard an in-flight listAgentJobs() snapshot and livelock.
+        void this.requestSource('agentJobs')
+      }
     } else if (event.type === 'shell_job_started' || event.type === 'shell_job_finished') {
       this.invalidate('shellJobs')
       void this.requestSource('shellJobs')

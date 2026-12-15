@@ -146,13 +146,20 @@ export function deriveManagedEnvExtensionFromBinding(binding: {
       readonly envName: string
       readonly prefix: string
       readonly source: 'managed'
+      readonly rLibs?: string
     }
   | undefined {
   if (!binding.ref) return undefined
   const ecosystem = classifyBindingEcosystem(binding.ref, binding.variables)
   const prefix = resolveBindingPrefix(ecosystem, binding.variables)
   if (!prefix) return undefined
-  return { ecosystem, envName: binding.ref, prefix, source: 'managed' }
+  const rLibs =
+    ecosystem === 'r' &&
+    typeof binding.variables.R_LIBS === 'string' &&
+    binding.variables.R_LIBS.trim()
+      ? binding.variables.R_LIBS.trim()
+      : undefined
+  return { ecosystem, envName: binding.ref, prefix, source: 'managed', ...(rLibs ? { rLibs } : {}) }
 }
 
 /**

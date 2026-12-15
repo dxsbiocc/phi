@@ -266,6 +266,12 @@ if (!bunRuntime) {
 
     const entry = sessions.get(sessionId)
     assert.ok(entry, 'session must be registered in sessions map')
+    const { readTodoEagerSetting } = await import('../src/main/agent/engine/in-process/settings')
+    assert.equal(
+      readTodoEagerSetting(entry.result.session.settings),
+      'preferred',
+      'production-default Main session must default todo.eager to non-forcing preferred'
+    )
 
     const capturedPrompts: string[] = []
     const capturedTools: string[][] = []
@@ -273,6 +279,22 @@ if (!bunRuntime) {
 
     await entry.result.session.prompt(
       'Please run single-cell RNA-seq quality control and Visium spatial transcriptomics deconvolution on my dataset.'
+    )
+    assert.ok(
+      entry.result.session.agent.state.messages.some(
+        (m) => (m as { customType?: string }).customType === 'eager-todo-prelude'
+      ),
+      'production-default Main session must inject non-forcing eager-todo-prelude on first actionable prompt'
+    )
+    const preludeMsg = entry.result.session.agent.state.messages.find(
+      (m) => (m as { customType?: string }).customType === 'phi-capability-prelude'
+    ) as { content?: string; display?: boolean } | undefined
+    assert.ok(
+      preludeMsg &&
+        preludeMsg.display === false &&
+        typeof preludeMsg.content === 'string' &&
+        preludeMsg.content.includes('spatial-transcriptomics'),
+      'production-default Main session must inject hidden phi-capability-prelude for installable catalog capabilities'
     )
 
     assert.ok(capturedPrompts.length >= 1, 'LLM streamFn must be invoked')
@@ -306,9 +328,9 @@ if (!bunRuntime) {
       'injected <phi_task_candidates> must include matching installed plugin Specialist SingleCellExpert'
     )
     assert.ok(
-      taskCandidatesBlock.includes('"tool": "capability_search"') &&
-        taskCandidatesBlock.includes('"type": "plugin"'),
-      'installable plugin candidate must instruct capability_search (never raw capability_install without opaque candidateId)'
+      taskCandidatesBlock.includes('"tool": "capability_install"') &&
+        taskCandidatesBlock.includes('"candidateId": "official:plugin:spatial-transcriptomics"'),
+      'installable official plugin candidate must instruct 1-hop capability_install with verified official:<type>:<id> candidateId'
     )
     assert.ok(
       finalPrompt.includes('<phi_capabilities>') &&
@@ -331,8 +353,10 @@ if (!bunRuntime) {
       'Turn 2 must inject <phi_task_candidates> for uninstalled catalog skill'
     )
     assert.ok(
-      turn2Candidates.includes('bulk-rnaseq-deseq2') && turn2Candidates.includes('"type": "skill"'),
-      'Q1: uninstalled catalog skill bulk-rnaseq-deseq2 must be injected with capability_search(type="skill")'
+      turn2Candidates.includes('bulk-rnaseq-deseq2') &&
+        turn2Candidates.includes('"tool": "capability_install"') &&
+        turn2Candidates.includes('"candidateId": "official:skill:bulk-rnaseq-deseq2"'),
+      'Q1: uninstalled official catalog skill bulk-rnaseq-deseq2 must be injected with 1-hop capability_install'
     )
   })
 
@@ -504,8 +528,9 @@ if (!bunRuntime) {
     )?.[0]
     assert.ok(
       planStepTurn2Candidates?.includes('bulk-rnaseq-deseq2') &&
-        planStepTurn2Candidates.includes('"type": "skill"'),
-      'Q3: PlanStep must inject uninstalled catalog skill bulk-rnaseq-deseq2 with capability_search(type="skill")'
+        planStepTurn2Candidates.includes('"tool": "capability_install"') &&
+        planStepTurn2Candidates.includes('"candidateId": "official:skill:bulk-rnaseq-deseq2"'),
+      'Q3: PlanStep must inject uninstalled official catalog skill bulk-rnaseq-deseq2 with 1-hop capability_install'
     )
     await child.dispose()
 
@@ -1258,4 +1283,85 @@ test('local sessionResources builds capabilityCatalog, installedPluginIds dedupl
     false,
     'project-disabled plugin must not be listed in installedPluginIds'
   )
+})
+
+test('specialist-only skills (attachTo without main) route to their specialist instead of leaking as main skills', async () => {
+  const { toCatalogEntriesFromSnapshot, liveResourceBlock } =
+    await import('../src/main/agent/engine/in-process/live-resource-prompt')
+  const { discoverTaskCapabilities } =
+    await import('../src/main/agent/engine/phi-extension/lib/capability-discovery')
+  const snapshot = {
+    personaMarkdown: '',
+    skills: [
+      {
+        name: 'omics-visualization',
+        description: 'Render publication-ready omics figures. Trigger: 火山图、科研配图',
+        attachTo: ['Visualization']
+      },
+      {
+        name: 'general-guide',
+        description: 'General analysis guide',
+        attachTo: ['main']
+      }
+    ],
+    phiAgents: [
+      {
+        name: 'Visualization',
+        description: 'Specialist for scientific figure design',
+        tools: ['viz_catalog', 'viz_prepare', 'viz_render'],
+        skills: ['omics-visualization'],
+        pluginId: 'visualization',
+        delegationMode: 'required-first' as const,
+        visibility: 'entry' as const,
+        warnings: [],
+        systemPrompt: 'Plot figures',
+        source: 'phi' as const,
+        filePath: '/tmp/Visualization.md'
+      }
+    ]
+  }
+  const fakeLoader = {
+    getAgentsFiles: () => ({ agentsFiles: [] })
+  } as unknown as import('../src/main/agent/engine/in-process/session-factory').DefaultResourceLoader
+  const block = liveResourceBlock(fakeLoader, snapshot, true)
+  assert.ok(
+    !block.includes('omics-visualization'),
+    'specialist-only skill must not be listed in main Skills'
+  )
+  assert.ok(block.includes('general-guide'), 'main-attached skill must remain listed')
+
+  const entries = toCatalogEntriesFromSnapshot(
+    snapshot,
+    [],
+    [
+      {
+        name: 'omics-visualization',
+        description: 'Render publication-ready omics figures. Trigger: 火山图、科研配图',
+        attachTo: ['Visualization']
+      }
+    ]
+  )
+  assert.equal(
+    entries.some((e) => e.ref.kind === 'skill' && e.ref.id === 'omics-visualization'),
+    false,
+    'specialist-only skill must not appear as a direct skill candidate for main'
+  )
+  const discovery = discoverTaskCapabilities({
+    catalog: entries,
+    context: {
+      projectId: 'p1',
+      taskGoal: '请帮我画一张发表级别的火山图',
+      role: 'main',
+      mode: 'direct',
+      executionHost: 'local',
+      platform: 'darwin',
+      catalogGeneration: 'g1',
+      permissionVersion: 1,
+      envFingerprint: 'e1'
+    },
+    mode: 'inject'
+  })
+  assert.equal(discovery.delivered[0]?.capability.kind, 'specialist')
+  assert.equal(discovery.delivered[0]?.capability.id, 'Visualization')
+  assert.equal(discovery.delivered[0]?.nextAction?.tool, 'Visualization')
 })

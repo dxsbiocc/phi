@@ -70,3 +70,22 @@ test('environment build notices fire once for each state transition', () => {
     severity: 'info'
   })
 })
+
+test('raw multi-line dyld/Rscript failures are summarized on the first line while keeping full stderr for Messages detail', () => {
+  const rawError =
+    '/Users/demo/.phi/runtimes/r/Rscript --vanilla /tmp/resolve-plan.R exited with 1\ndyld[1234]: Library not loaded: @rpath/libR.dylib'
+  const notice = environmentBuildNotice(
+    'building',
+    build({
+      ref: 'plugin:visualization',
+      state: 'failed',
+      phase: 'failed',
+      error: rawError
+    })
+  )
+  assert.ok(notice)
+  assert.equal(notice.severity, 'error')
+  const [firstLine, ...rest] = notice.message.split('\n')
+  assert.equal(firstLine, '环境 plugin:visualization 构建失败：R 运行时动态库加载失败')
+  assert.equal(rest.join('\n'), rawError)
+})

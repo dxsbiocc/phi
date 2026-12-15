@@ -132,6 +132,18 @@ export class RemoteRuntimeController {
       : this.environments.request(params)
   }
 
+  buildEnvironment(
+    params: unknown,
+    control?: RemoteRuntimeDispatchControl
+  ): ReturnType<RemoteEnvironmentService['build']> {
+    this.requireTarget(params)
+    return control
+      ? this.controls.run(this.snapshotControl(control), () =>
+          this.environments.build(params, control.signal)
+        )
+      : this.environments.build(params)
+  }
+
   bindEnvironment(
     params: unknown,
     control?: RemoteRuntimeDispatchControl

@@ -139,6 +139,79 @@ export class MessagesStore {
     this.emit()
   }
 
+  markAllRead = (): void => {
+    const messageIds = messageIdsForContent(
+      this.state.packageUpdates,
+      this.state.appUpdate,
+      this.state.systemNotices
+    )
+    if (messageIds.length === 0) return
+    const readIds = new Set(messageIds)
+    if (
+      readIds.size === this.state.readIds.size &&
+      messageIds.every((id) => this.state.readIds.has(id))
+    ) {
+      return
+    }
+    this.state = { ...this.state, readIds }
+    writeMessageReadIds(readIds)
+    this.emit()
+  }
+
+  clearReadMessages = (): void => {
+    const currentReadIds = this.state.readIds
+    if (currentReadIds.size === 0) return
+
+    const remainingNotices = this.state.systemNotices.filter((item) => !currentReadIds.has(item.id))
+    const remainingPackageUpdates: PackageUpdateView[] = []
+    let dismissedChanged = false
+    for (const update of this.state.packageUpdates) {
+      const id = packageUpdateMessageId(update)
+      if (currentReadIds.has(id)) {
+        if (!this.dismissedIds.has(id)) {
+          this.dismissedIds.add(id)
+          dismissedChanged = true
+        }
+      } else {
+        remainingPackageUpdates.push(update)
+      }
+    }
+
+    let nextAppUpdate = this.state.appUpdate
+    if (nextAppUpdate?.status === 'available' && nextAppUpdate.latestVersion) {
+      const id = appUpdateMessageId(nextAppUpdate.latestVersion)
+      if (currentReadIds.has(id)) {
+        if (!this.dismissedIds.has(id)) {
+          this.dismissedIds.add(id)
+          dismissedChanged = true
+        }
+        nextAppUpdate = null
+      }
+    }
+
+    const noticesChanged = remainingNotices.length !== this.state.systemNotices.length
+    const packagesChanged = remainingPackageUpdates.length !== this.state.packageUpdates.length
+    const appChanged = nextAppUpdate !== this.state.appUpdate
+    if (!noticesChanged && !packagesChanged && !appChanged) return
+
+    if (dismissedChanged) {
+      writeMessageDismissedIds(this.dismissedIds)
+    }
+    if (noticesChanged) {
+      writePersistedSystemNotices(remainingNotices)
+    }
+    const readIds = new Set<string>()
+    writeMessageReadIds(readIds)
+    this.state = {
+      ...this.state,
+      packageUpdates: remainingPackageUpdates,
+      appUpdate: nextAppUpdate,
+      systemNotices: remainingNotices,
+      readIds
+    }
+    this.emit()
+  }
+
   archiveSystemNotice = (input: {
     id?: string
     severity: SystemNoticeSeverity
@@ -190,6 +263,14 @@ export class MessagesStore {
     }
     this.state = { ...this.state, systemNotices, readIds }
     this.emit()
+  }
+
+  hasSystemNoticeContaining = (severity: SystemNoticeSeverity, needle: string): boolean => {
+    const trimmed = needle.trim()
+    if (!trimmed) return false
+    return this.state.systemNotices.some(
+      (item) => item.severity === severity && item.message.includes(trimmed)
+    )
   }
 
   removeSystemNotice = (messageId: string): void => {
@@ -403,6 +484,10 @@ export function archiveSystemNoticeMessage(input: {
   messagesStore().archiveSystemNotice(input)
 }
 
+export function hasSystemNoticeContaining(severity: SystemNoticeSeverity, needle: string): boolean {
+  return messagesStore().hasSystemNoticeContaining(severity, needle)
+}
+
 export function clearAllMessages(): void {
   messagesStore().clearAllMessages()
 }
@@ -440,6 +525,8 @@ export function useUnreadMessageCount(): number {
 
 export function useMessages(): MessagesSnapshot & {
   markRead: (messageId: string) => void
+  markAllRead: () => void
+  clearReadMessages: () => void
   removeSystemNotice: (messageId: string) => void
   clearAllMessages: () => void
   refreshPackageUpdates: () => Promise<void>
@@ -450,6 +537,8 @@ export function useMessages(): MessagesSnapshot & {
   return {
     ...snapshot,
     markRead: store.markRead,
+    markAllRead: store.markAllRead,
+    clearReadMessages: store.clearReadMessages,
     removeSystemNotice: store.removeSystemNotice,
     clearAllMessages: store.clearAllMessages,
     refreshPackageUpdates: store.refreshPackageUpdates,

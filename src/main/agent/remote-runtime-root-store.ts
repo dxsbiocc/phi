@@ -56,9 +56,7 @@ function readStore(agentDir: string): RemoteRuntimeRootStore {
       if (!validHostProfileId(key) || !Array.isArray(value)) continue
       const normalized = Array.from(
         new Set(
-          value
-            .map((item) => normalizedEntry(item))
-            .filter((item): item is string => Boolean(item))
+          value.map((item) => normalizedEntry(item)).filter((item): item is string => Boolean(item))
         )
       )
       if (normalized.length > 0) sharedEnvRoots[key] = normalized

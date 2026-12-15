@@ -147,7 +147,8 @@ class LocalExecution {
   private async resolveCwd(path: string): Promise<string> {
     const root = await realpath(this.root)
     const candidate = resolve(root, path)
-    if (!isInside(root, candidate)) {
+    const logicalCandidate = resolve(this.root, path)
+    if (!isInside(root, candidate) && !isInside(this.root, logicalCandidate)) {
       throw new WorkspaceHostError('path is outside the workspace root', 'PATH_OUTSIDE_ROOT')
     }
     const cwd = await realpath(candidate)

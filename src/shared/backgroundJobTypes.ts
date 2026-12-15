@@ -49,3 +49,18 @@ export type ShellJobTimelineEvent =
   | { type: 'shell_job_finished'; shellJob: BackgroundShellJob }
 
 export type ShellJobFinishedEvent = Extract<ShellJobTimelineEvent, { type: 'shell_job_finished' }>
+
+const EXECUTION_CONTEXT_PREFIX = 'Phi execution context:'
+const DELEGATED_TASK_MARKER = /\r?\nDelegated task:\s*/
+
+/**
+ * Strips the internal `Phi execution context: ... Delegated task:` wrapper injected by
+ * `buildAgentTool` so UI subtitles and detail fields display the actual delegated task.
+ */
+export function stripDelegatedTaskContext(task: string): string {
+  const trimmed = task.trim()
+  if (!trimmed.startsWith(EXECUTION_CONTEXT_PREFIX)) return trimmed
+  const match = DELEGATED_TASK_MARKER.exec(trimmed)
+  if (!match) return ''
+  return trimmed.slice(match.index + match[0].length).trim()
+}

@@ -455,7 +455,11 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
       signal
     )
     const discovered = groups.flat()
-    if (discovered.some((candidate) => ['saved', 'login-path'].includes(candidate.source))) {
+    if (
+      discovered.some((candidate) =>
+        ['saved', 'login-path', 'user-local-bin', 'common-location'].includes(candidate.source)
+      )
+    ) {
       return undefined
     }
     if (!input.runtimeSessionId) {

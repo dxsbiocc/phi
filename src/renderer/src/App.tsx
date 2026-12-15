@@ -111,10 +111,7 @@ import {
 import { createBrowserRequestIdFactory } from './features/browser/lib/browserPanelState'
 import type { BrowserTrustedOverlayRequest } from './features/browser/lib/browserTrustedOverlayGate'
 import { useEnvironmentBuildNotices } from './features/jobs/hooks/useEnvironmentBuildNotices'
-import {
-  archiveSystemNoticeMessage,
-  clearAllMessages
-} from './features/messages/hooks/useMessages'
+import { archiveSystemNoticeMessage } from './features/messages/hooks/useMessages'
 import type { LocalPathKind } from './components/MarkdownContent'
 import { usePhiPlugins, type PhiPluginDisplayItem } from './features/phi-plugin/hooks/usePhiPlugins'
 import { pluginCopy } from './features/phi-plugin/lib/pluginCopy'
@@ -619,20 +616,15 @@ function App(): React.JSX.Element {
         persistent: options?.persistent,
         action: options?.action
       }
-      setSnackbarNotice((prev) => {
-        if (prev) archiveSnackbarNotice(prev)
-        return next
-      })
+      archiveSnackbarNotice(next)
+      setSnackbarNotice(next)
     },
     [archiveSnackbarNotice]
   )
 
   const dismissSnackbar = useCallback((): void => {
-    setSnackbarNotice((prev) => {
-      if (prev) archiveSnackbarNotice(prev)
-      return null
-    })
-  }, [archiveSnackbarNotice])
+    setSnackbarNotice(null)
+  }, [])
   useEnvironmentBuildNotices(showSnackbar)
   const mcpConnectorDialogCloserRef = useRef<(() => void) | null>(null)
   const registerMcpConnectorDialogCloser = useCallback((close: () => void): (() => void) => {
@@ -4997,7 +4989,6 @@ function App(): React.JSX.Element {
                   singleVisibleMode={responsiveSingleVisibleMode}
                   onCloseSlot={onCloseWorkspaceSidePanelSlot}
                   onClearJobs={clearCompletedBackgroundJobs}
-                  onClearMessages={clearAllMessages}
                   onRefreshJobs={() => void refreshBackgroundJobs()}
                   onToggleMaximized={toggleWorkspaceSidePanelMaximized}
                   renderSlot={(mode, slotContext) => {

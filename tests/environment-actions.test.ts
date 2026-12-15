@@ -431,3 +431,50 @@ test('clean and remove handle absent orphaned environments and unversioned stale
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('rebuild removes the existing prefix and runs through environmentBuilds so it appears in background jobs', async () => {
+  const temp = mkdtempSync(join(tmpdir(), 'phi-environment-rebuild-tracked-'))
+  const root = join(temp, 'runtime')
+  const agentDir = join(temp, 'agent')
+  const starts: Array<{ ref: string; owner?: string; requestedBy?: string }> = []
+  try {
+    const installed = installPlugin(writePluginWithEnvironment(temp), {
+      agentDir,
+      runtimeRoot: root
+    })
+    assert.equal(installed.ok, true, JSON.stringify(installed.errors))
+
+    const builds: EnvironmentBuilds = {
+      start: async (descriptor, options) => {
+        starts.push({
+          ref: options.ref,
+          owner: descriptor.owner,
+          requestedBy: options.requestedBy?.plugin
+        })
+        return undefined as never
+      },
+      list: () => [],
+      cancel: () => undefined
+    }
+    const manager = createManagedEnvironmentActions({
+      root,
+      agentDir,
+      builds,
+      catalog: async () => []
+    })
+
+    const built = await manager.build('plugin:demo', undefined, 'other-plugin')
+    const prefix = addIndexEntry(root, [], built.envId, 'demo')
+    assert.equal(existsSync(prefix), true)
+    starts.length = 0
+
+    await manager.rebuild(built.envId)
+
+    assert.equal(existsSync(prefix), false)
+    assert.deepEqual(starts, [
+      { ref: 'plugin:demo', owner: 'other-plugin', requestedBy: 'other-plugin' }
+    ])
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})

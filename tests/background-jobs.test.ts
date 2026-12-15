@@ -13,7 +13,11 @@ import {
   AnimatedListItem
 } from '../src/renderer/src/features/jobs/components/AnimatedList'
 
-import type { BackgroundAgentJob, BackgroundShellJob } from '../src/shared/backgroundJobTypes'
+import {
+  stripDelegatedTaskContext,
+  type BackgroundAgentJob,
+  type BackgroundShellJob
+} from '../src/shared/backgroundJobTypes'
 import type { EnvironmentBuild } from '../src/shared/environmentBuildTypes'
 import type { RemoteProjectUploadJob } from '../src/shared/remoteProjectUploadTypes'
 import type { WrapperRun } from '../src/shared/wrapperTypes'
@@ -27,6 +31,7 @@ import { scrollJupyterLogToEnd } from '../src/renderer/src/features/jobs/lib/jup
 import { BackgroundJobGroup } from '../src/renderer/src/components/BackgroundJobGroup'
 import { BackgroundJobRow } from '../src/renderer/src/features/jobs/components/BackgroundJobRow'
 import { needsFastPoll } from '../src/renderer/src/features/jobs/lib/backgroundJobSources'
+import { BackgroundJobsStore } from '../src/renderer/src/features/jobs/lib/backgroundJobsStore'
 import { BackgroundJobIcon } from '../src/renderer/src/features/jobs/components/BackgroundJobIcon'
 import { BackgroundJobArrivalNotice } from '../src/renderer/src/features/jobs/components/BackgroundJobArrivalNotice'
 import { ArrivalCard } from '../src/renderer/src/features/jobs/components/BackgroundJobArrivalList'
@@ -37,7 +42,11 @@ import {
   categorizeBackgroundJobs
 } from '../src/renderer/src/features/jobs/lib/backgroundJobCategories'
 import { groupBackgroundJobs } from '../src/renderer/src/features/jobs/lib/backgroundJobGroups'
+import { BackgroundJobHistory } from '../src/renderer/src/features/jobs/lib/backgroundJobHistory'
 import {
+  jobDetailFields,
+  jobOperation,
+  jobSubtitle,
   remoteJupyterEntryLabel,
   remoteJupyterPhaseLabel,
   sanitizeAgentTaskText
@@ -110,7 +119,7 @@ test('arrival detection reports a task only once across status refreshes', () =>
   assert.deepEqual(newlyObservedJobs(next, known), [])
 })
 
-test('job overview combines live Agent (including active foreground) and Wrapper runs and caps recent results', () => {
+test('job overview combines live and completed Agent (foreground and background) and Wrapper runs and caps recent results', () => {
   const result = selectBackgroundJobs(
     [
       agent,
@@ -136,7 +145,7 @@ test('job overview combines live Agent (including active foreground) and Wrapper
   )
   assert.deepEqual(
     result.recent.map((item) => item.key),
-    ['wrapper:wrun_2']
+    ['agent:runtime-1:foreground-done']
   )
 })
 
@@ -1331,6 +1340,196 @@ test('categorizeBackgroundJobs separates cancelled count on flat jobs', () => {
   assert.equal(compute.completedCount, 0)
   assert.equal(compute.cancelledCount, 1)
   assert.equal(compute.defaultExpanded, false)
+})
+
+test('persisted MCP install history preserves MCP operation and detail label', () => {
+  const mcpJob = {
+    id: 'plugin-install-mcp-1',
+    pluginId: 'pubmed',
+    packageType: 'mcp' as const,
+    title: 'PubMed',
+    version: '2.0.0',
+    action: 'install' as const,
+    state: 'succeeded' as const,
+    startedAt: '2026-12-15T10:00:00.000Z',
+    finishedAt: '2026-12-15T10:00:05.000Z'
+  }
+  const live = selectBackgroundJobs([], [], {}, [], [], [], [], [], [], [mcpJob])
+  const liveItem = live.recent[0]
+  assert.ok(liveItem)
+  assert.equal(liveItem.key, 'plugin:mcp:pubmed')
+
+  const history = new BackgroundJobHistory(null)
+  history.observe([liveItem])
+  const restored = history.select({ active: [], recent: [] }).recent[0]
+  assert.ok(restored)
+  assert.equal(restored.kind, 'history')
+  assert.match(jobOperation(restored), /MCP/)
+  const fields = jobDetailFields(restored, Date.parse('2026-12-15T10:01:00.000Z'))
+  assert.ok(
+    fields.some((field) => field.label === 'MCP' && field.value === 'PubMed'),
+    `expected MCP field label in restored history, got ${JSON.stringify(fields)}`
+  )
+})
+
+test('stripDelegatedTaskContext removes Phi execution context prefix from subagent job subtitles and details', () => {
+  const wrapped = [
+    'Phi execution context:',
+    '- Current project working directory (cwd): /tmp/project',
+    '- All generated files must stay under this cwd so Phi can preview and open them.',
+    '',
+    'Delegated task:',
+    'Draw a publication-quality volcano plot from ./data/deg_results.csv'
+  ].join('\n')
+  assert.equal(
+    stripDelegatedTaskContext(wrapped),
+    'Draw a publication-quality volcano plot from ./data/deg_results.csv'
+  )
+  assert.equal(
+    stripDelegatedTaskContext(
+      'Phi execution context:\n- Current project working directory (cwd): /tmp/truncated-only'
+    ),
+    ''
+  )
+  assert.equal(stripDelegatedTaskContext('Plain delegated task'), 'Plain delegated task')
+
+  const item = selectBackgroundJobs([{ ...agent, task: wrapped }], []).active[0]
+  assert.ok(item)
+  assert.equal(
+    jobSubtitle(item),
+    'Draw a publication-quality volcano plot from ./data/deg_results.csv'
+  )
+  const fields = jobDetailFields(item, Date.parse('2026-12-15T10:01:00.000Z'))
+  assert.ok(
+    fields.some(
+      (field) =>
+        field.value === 'Draw a publication-quality volcano plot from ./data/deg_results.csv'
+    )
+  )
+  assert.ok(!fields.some((field) => field.value.includes('Phi execution context:')))
+
+  // Persisted legacy history snapshot containing an already-truncated Phi execution context prefix
+  const legacyHistoryItem = {
+    kind: 'history' as const,
+    key: 'agent:legacy-1:run-1',
+    active: false,
+    startedAt: Date.parse('2026-12-15T09:00:00.000Z'),
+    finishedAt: Date.parse('2026-12-15T09:01:00.000Z'),
+    snapshot: {
+      key: 'agent:legacy-1:run-1',
+      sourceKind: 'agent' as const,
+      title: 'Visualization',
+      startedAt: Date.parse('2026-12-15T09:00:00.000Z'),
+      finishedAt: Date.parse('2026-12-15T09:01:00.000Z'),
+      status: { tone: 'done' as const, label: '已完成' },
+      fields: [
+        { label: '对话', value: '绘制火山图' },
+        {
+          label: '任务',
+          value: 'Phi execution context:\n- Current project working directory (cwd): /tmp/old'
+        }
+      ]
+    }
+  }
+  assert.equal(jobSubtitle(legacyHistoryItem), '')
+  const legacyFields = jobDetailFields(legacyHistoryItem, Date.parse('2026-12-15T10:01:00.000Z'))
+  assert.ok(!legacyFields.some((field) => field.value.includes('Phi execution context:')))
+})
+
+test('BackgroundJobsStore keeps fast-polling agentJobs when agent_execution_started arrives before registry.start()', async () => {
+  let nowMs = Date.parse('2026-12-15T10:00:00.000Z')
+  const ticker = {
+    now: () => nowMs,
+    subscribe: () => () => undefined
+  }
+  let agentEventHandler: ((event: Record<string, unknown>) => void) | undefined
+  let pollTick: (() => void) | undefined
+  let listAgentJobsCalls = 0
+  let currentAgentJobs: BackgroundAgentJob[] = []
+
+  const fakeApi = {
+    listAgentJobs: async () => {
+      listAgentJobsCalls += 1
+      return currentAgentJobs
+    },
+    listBackgroundShellJobs: async () => [],
+    listWrapperRuns: async () => [],
+    listEnvironmentBuilds: async () => [],
+    listMcpConnectorSetups: async () => [],
+    listRemoteProjectUploads: async () => [],
+    listRemoteJupyterJobs: async () => [],
+    listNotebookAiJobs: async () => [],
+    listPluginInstallJobs: async () => [],
+    onAgentEvent: (handler: (event: Record<string, unknown>) => void) => {
+      agentEventHandler = handler
+      return () => {
+        agentEventHandler = undefined
+      }
+    }
+  } as unknown as Window['api']
+
+  const store = new BackgroundJobsStore({
+    ticker,
+    getApi: () => fakeApi,
+    setInterval: (cb) => {
+      pollTick = cb
+      return 1 as unknown as ReturnType<typeof globalThis.setInterval>
+    },
+    clearInterval: () => {
+      pollTick = undefined
+    }
+  })
+
+  const release = store.retain()
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(listAgentJobsCalls, 1)
+    assert.equal(store.getSnapshot().jobs.active.length, 0)
+
+    // 1. agent_execution_started fires before registry.start() populates listAgentJobs().
+    agentEventHandler?.({ type: 'agent_execution_started', toolCallId: 'call-viz-1' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(listAgentJobsCalls, 2)
+    assert.equal(store.getSnapshot().jobs.active.length, 0)
+
+    // 2. Registry finishes starting the subagent; the next 2s poll must still run and pick it up.
+    nowMs += 2000
+    currentAgentJobs = [
+      {
+        ...agent,
+        agentRunId: 'viz-run-1',
+        agentName: 'Visualization',
+        toolCallId: 'call-viz-1',
+        background: false,
+        state: 'running'
+      }
+    ]
+    pollTick?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(listAgentJobsCalls, 3)
+    assert.deepEqual(
+      store.getSnapshot().jobs.active.map((item) => item.key),
+      ['agent:runtime-1:viz-run-1']
+    )
+
+    // 3. Once the subagent completes, polling stops.
+    currentAgentJobs = [
+      {
+        ...currentAgentJobs[0]!,
+        state: 'done',
+        completedAt: '2026-12-15T10:00:10.000Z'
+      }
+    ]
+    agentEventHandler?.({ type: 'agent_execution_completed', toolCallId: 'call-viz-1' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const callsAfterComplete = listAgentJobsCalls
+    nowMs += 2000
+    pollTick?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(listAgentJobsCalls, callsAfterComplete)
+  } finally {
+    release()
+  }
 })
 
 test('sanitizeAgentTaskText strips tool.ts Delegated task heading, single-line fallback, and truncated boilerplate', () => {

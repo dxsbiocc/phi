@@ -54,6 +54,58 @@ export function buildIsolatedPythonEnv(venvDir: string): Record<string, string> 
   }
 }
 
+const OFFICIAL_PYPI_INDEX = 'https://pypi.org/simple'
+const DEFAULT_PYPI_MIRRORS = [
+  'https://mirrors.aliyun.com/pypi/simple',
+  'https://pypi.tuna.tsinghua.edu.cn/simple',
+  OFFICIAL_PYPI_INDEX
+] as const
+
+/**
+ * Selects the fastest reachable PyPI simple index when the caller did not pin
+ * an explicit `indexUrl`. SHA-256 verification (`--require-hashes`) stays on
+ * regardless of mirror, and sync retries against upstream on mirror errors.
+ */
+export async function resolveFastestPyPiIndexUrl(
+  options: {
+    explicitIndexUrl?: string
+    fetch?: typeof globalThis.fetch
+    timeoutMs?: number
+  } = {}
+): Promise<{ indexUrl?: string; isMirror: boolean }> {
+  if (options.explicitIndexUrl) {
+    return { indexUrl: options.explicitIndexUrl, isMirror: false }
+  }
+  if (process.env.PHI_UV_MIRROR_PROBE === 'off') {
+    return { indexUrl: undefined, isMirror: false }
+  }
+  const fetchImpl = options.fetch ?? globalThis.fetch
+  if (typeof fetchImpl !== 'function') return { indexUrl: undefined, isMirror: false }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 2500)
+  timer.unref?.()
+  try {
+    const probe = async (base: string): Promise<string> => {
+      const res = await fetchImpl(`${base}/pip/`, {
+        method: 'HEAD',
+        redirect: 'follow',
+        signal: controller.signal
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      return base
+    }
+    const fastest = await Promise.any(DEFAULT_PYPI_MIRRORS.map((base) => probe(base)))
+    if (fastest === OFFICIAL_PYPI_INDEX) return { indexUrl: undefined, isMirror: false }
+    return { indexUrl: fastest, isMirror: true }
+  } catch {
+    return { indexUrl: undefined, isMirror: false }
+  } finally {
+    clearTimeout(timer)
+    controller.abort()
+  }
+}
+
 export function buildUvToolEnv(root: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env }
   for (const key of [
@@ -124,14 +176,17 @@ async function isUvEnvironmentReady(
   }
 }
 
-async function stripEmbeddedIndexDirectives(requirementsPath: string): Promise<void> {
-  if (!existsSync(requirementsPath)) return
-  const rawReq = await readFile(requirementsPath, 'utf8')
+async function writeStrippedIndexRequirements(
+  sourcePath: string,
+  targetPath: string
+): Promise<void> {
+  if (!existsSync(sourcePath)) return
+  const rawReq = await readFile(sourcePath, 'utf8')
   const cleaned = rawReq
     .split(/\r?\n/)
     .filter((line) => !/^\s*--(index-url|extra-index-url)\b/.test(line))
     .join('\n')
-  await writeFile(requirementsPath, cleaned, 'utf8')
+  await writeFile(targetPath, cleaned, 'utf8')
 }
 
 export interface UvLockRootMetadata {
@@ -159,8 +214,13 @@ export function parseUvLockRootMetadata(lockText: string): UvLockRootMetadata | 
   const requiresPythonMatch = headerText.match(/^\s*requires-python\s*=\s*"([^"]+)"/m)
   const requiresPython = requiresPythonMatch?.[1]
 
-  let fallback: { start: number; end: number; name: string; version: string; sourceLine: string } | null =
-    null
+  let fallback: {
+    start: number
+    end: number
+    name: string
+    version: string
+    sourceLine: string
+  } | null = null
 
   for (let i = 0; i < starts.length; i++) {
     const start = starts[i]
@@ -304,22 +364,41 @@ async function ensureUvEnvironmentImpl(options: EnsureUvOptions): Promise<Ensure
       }
     }
 
-    // Strip embedded index directives when caller supplies an explicit mirror/index
-    if (options.indexUrl) await stripEmbeddedIndexDirectives(exportedReq)
+    const resolvedIndex = options.runUv
+      ? { indexUrl: options.indexUrl, isMirror: false }
+      : await resolveFastestPyPiIndexUrl({ explicitIndexUrl: options.indexUrl })
+    const effectiveIndexUrl = resolvedIndex.indexUrl
+
+    // Strip embedded index directives into a separate file when using an auto-selected
+    // mirror so fallback to the original lock's indexes (including --extra-index-url)
+    // stays intact if the mirror misses a wheel.
+    const mirrorReq = join(stagingEnv, 'requirements.mirror.txt')
+    const primaryReq = effectiveIndexUrl ? mirrorReq : exportedReq
+    if (effectiveIndexUrl) {
+      await writeStrippedIndexRequirements(exportedReq, mirrorReq)
+    }
 
     emit({ phase: 'sync', percent: 55, message: 'Installing verified Python wheels' })
-    const syncArgs = [
-      'pip',
-      'sync',
-      '--python',
-      venvPythonPath(stagingVenv, options.platform),
-      '--require-hashes',
-      '--only-binary',
-      ':all:'
-    ]
-    if (options.indexUrl) syncArgs.push('--default-index', options.indexUrl)
-    syncArgs.push(exportedReq)
-    await runUv(syncArgs, { env: toolEnv })
+    const buildSyncArgs = (reqPath: string, indexUrl?: string): string[] => {
+      const args = [
+        'pip',
+        'sync',
+        '--python',
+        venvPythonPath(stagingVenv, options.platform),
+        '--require-hashes',
+        '--only-binary',
+        ':all:'
+      ]
+      if (indexUrl) args.push('--default-index', indexUrl)
+      args.push(reqPath)
+      return args
+    }
+    try {
+      await runUv(buildSyncArgs(primaryReq, effectiveIndexUrl), { env: toolEnv })
+    } catch (syncErr) {
+      if (!resolvedIndex.isMirror) throw syncErr
+      await runUv(buildSyncArgs(exportedReq, undefined), { env: toolEnv })
+    }
 
     await writeFile(
       join(stagingEnv, '.phi-uv-ready.json'),

@@ -120,7 +120,7 @@ test('kernel live background agent runs appear while running and after completio
     assert.equal(jobs[1]?.toolCalls, 2)
   }))
 
-test('kernel receipt journal restores background agents as cold jobs after restart', () =>
+test('kernel receipt journal restores foreground and background agents as cold jobs after restart', () =>
   withPhiDir(async (agentDir) => {
     const phiSessionId = kernelSession(agentDir, 'kernel-cold')
     const accepted = (
@@ -185,6 +185,7 @@ test('kernel receipt journal restores background agents as cold jobs after resta
     assert.deepEqual(
       jobs.map((job) => [job.agentRunId, job.agentName, job.state]),
       [
+        ['run-foreground', 'Researcher', 'done'],
         ['run-open', 'Researcher', 'interrupted'],
         ['run-unknown', 'Researcher', 'interrupted'],
         ['run-cancelled', 'Researcher', 'cancelled'],
@@ -195,6 +196,7 @@ test('kernel receipt journal restores background agents as cold jobs after resta
     assert.deepEqual(
       jobs.map((job) => job.startedAt),
       [
+        '1970-01-01T00:00:06.000Z',
         '1970-01-01T00:00:05.000Z',
         '1970-01-01T00:00:04.000Z',
         '1970-01-01T00:00:03.000Z',
@@ -205,10 +207,12 @@ test('kernel receipt journal restores background agents as cold jobs after resta
     for (const job of jobs) {
       assert.equal(job.sessionId, phiSessionId)
       assert.equal(job.sessionTitle, 'Kernel background work')
-      assert.equal(job.background, true)
+      assert.equal(job.background, job.agentRunId !== 'run-foreground')
+      assert.equal(job.task, 'Persisted task')
       assert.equal(job.canControl, false)
       assert.equal(job.historyAvailable, false)
     }
-    assert.equal(jobs[0]?.completedAt, undefined)
-    assert.equal(jobs[4]?.completedAt, '1970-01-01T00:00:05.000Z')
+    assert.equal(jobs[0]?.completedAt, '1970-01-01T00:00:08.000Z')
+    assert.equal(jobs[1]?.completedAt, undefined)
+    assert.equal(jobs[5]?.completedAt, '1970-01-01T00:00:05.000Z')
   }))

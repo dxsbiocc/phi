@@ -333,12 +333,10 @@ test('PlanStep gets managed tools and read-only roles cannot attach mutating too
     'edit',
     'capability_search',
     'capability_install',
-    'find_skills',
     'env_diagnose',
     'env_build',
     'env_request',
     'skill_run',
-    'wrapper_search',
     'wrapper_inspect',
     'wrapper_run',
     'wrapper_status',
@@ -347,6 +345,16 @@ test('PlanStep gets managed tools and read-only roles cannot attach mutating too
   ]) {
     assert.ok(writeNames.has(expected), `expected write PlanStep to include ${expected}`)
   }
+  assert.equal(
+    writeNames.has('find_skills'),
+    false,
+    'PlanStep should consolidate discovery onto capability_search instead of find_skills'
+  )
+  assert.equal(
+    writeNames.has('wrapper_search'),
+    false,
+    'PlanStep should consolidate discovery onto capability_search instead of wrapper_search'
+  )
 
   const readDeclared = filterAgentDeclaredToolsForRole('PlanInspect', definition.tools)
   const readResolved = resolveAgentTools(readDeclared, scoped)

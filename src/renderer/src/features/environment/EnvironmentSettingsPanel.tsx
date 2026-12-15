@@ -207,12 +207,10 @@ export function EnvironmentSettingsPanel({
         onNotify(severity, message)
         return
       }
-      if (fallbackNoticeRef.current) {
-        archiveFallbackNotice(fallbackNoticeRef.current)
-      }
       fallbackSeqRef.current += 1
       const next: SnackbarNotice = { id: fallbackSeqRef.current, severity, message }
       fallbackNoticeRef.current = next
+      archiveFallbackNotice(next)
       setFallbackNotice(next)
     },
     [archiveFallbackNotice, onNotify]
@@ -409,11 +407,9 @@ export function EnvironmentSettingsPanel({
   }
 
   const dismissFallbackNotice = useCallback((): void => {
-    const current = fallbackNoticeRef.current
     fallbackNoticeRef.current = null
-    archiveFallbackNotice(current)
     setFallbackNotice(null)
-  }, [archiveFallbackNotice])
+  }, [])
 
   const fallbackSnackbar = onNotify ? null : (
     <Snackbar

@@ -39,6 +39,7 @@ import { readRegistryManifestAsset } from './manifest-assets'
 import { searchOfficialCatalog, wrapperPackageIds } from './official-catalog-api'
 import { getOfficialWebsiteWrapperTools } from './official-website-catalog'
 import type { LoadedKnownRegistries } from './registries'
+import type { PluginInstallJobs } from '../plugins/plugin-install-jobs'
 
 export interface AppCapabilityWiringOptions {
   agentDir: string
@@ -51,6 +52,7 @@ export interface AppCapabilityWiringOptions {
   officialContentSourceOptions: () => InstallerOptions
   installedPluginNamespace: () => Promise<InstallerOptions['names']>
   environmentBuilds: Pick<EnvironmentBuilds, 'start'>
+  pluginInstallJobs?: Pick<PluginInstallJobs, 'begin'>
   confirmAgentModuleInstallation: (
     runtimeSessionId: string,
     summary: string,
@@ -423,6 +425,7 @@ export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): 
       names: await options.installedPluginNamespace(),
       build: (descriptor, buildOptions) => options.environmentBuilds.start(descriptor, buildOptions)
     }),
+    ...(options.pluginInstallJobs ? { installJobs: options.pluginInstallJobs } : {}),
     assertCurrent
   })
 

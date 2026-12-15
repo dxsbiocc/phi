@@ -9,11 +9,7 @@ import type {
   ManagedEnvironmentTrimCacheResult
 } from '../../../shared/environmentTypes'
 import type { EnvironmentBuilds } from '../content/environment-builds'
-import {
-  buildEnvironment,
-  bundledEnvironmentsDir,
-  describeEnvironment
-} from '../content/environment-refs'
+import { bundledEnvironmentsDir, describeEnvironment } from '../content/environment-refs'
 import {
   acquireEnvironmentLock,
   addReferrer,
@@ -316,7 +312,10 @@ export function createManagedEnvironmentActions(
     } finally {
       lock.release()
     }
-    await buildEnvironment(normalizedRoot, descriptor)
+    await dependencies.builds.start(descriptor, {
+      ref: target.ref,
+      ...(target.pluginId ? { requestedBy: { plugin: target.pluginId } } : {})
+    })
   }
 
   async function check(envIdValue: unknown): Promise<ManagedEnvironmentCheckResult> {
@@ -446,8 +445,7 @@ export function createManagedEnvironmentActions(
     const indexed = new Set(Object.keys(index.environments))
     await Promise.all(
       listDirectoryNames(join(currentRoot(), 'envs')).map(async (envId) => {
-        if (!indexed.has(envId))
-          sizes.set(envId, await sizeOf(join(currentRoot(), 'envs', envId)))
+        if (!indexed.has(envId)) sizes.set(envId, await sizeOf(join(currentRoot(), 'envs', envId)))
       })
     )
     const guarded: string[] = []

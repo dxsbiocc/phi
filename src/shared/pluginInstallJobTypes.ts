@@ -6,6 +6,8 @@
  */
 export type PluginInstallAction = 'install' | 'upgrade' | 'uninstall'
 
+export type InstallPackageType = 'plugin' | 'mcp' | 'wrapper' | 'skill'
+
 export type PluginInstallState = 'running' | 'succeeded' | 'failed'
 
 /**
@@ -17,7 +19,9 @@ export type PluginInstallFailure = 'install-failed' | 'upgrade-failed' | 'uninst
 export interface PluginInstallJob {
   id: string
   pluginId: string
-  /** Plugin display title at the time the attempt started. */
+  /** Package kind being installed; omitted or `'plugin'` for Phi plugins. */
+  packageType?: InstallPackageType
+  /** Plugin or package display title at the time the attempt started. */
   title: string
   /** Target version at the time the attempt started. */
   version: string

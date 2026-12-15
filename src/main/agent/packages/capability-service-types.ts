@@ -9,6 +9,7 @@ import type {
   RegistryTrustTier
 } from './installer-types'
 import type { installPackages } from './lifecycle'
+import type { PluginInstallJobs } from '../plugins/plugin-install-jobs'
 import type { PackageType } from './manifest'
 import type { LoadedKnownRegistries } from './registries'
 
@@ -179,6 +180,7 @@ export interface CapabilityServiceDependencies {
   ) => Promise<{ authRequired?: CapabilityAuthKind; authenticated?: boolean } | undefined>
   confirm: (request: CapabilityApprovalRequest, context: PhiHostRequestContext) => Promise<boolean>
   installerOptions?: (context: PhiHostRequestContext) => Promise<InstallerOptions>
+  installJobs?: Pick<PluginInstallJobs, 'begin'>
   afterInstall?: (
     result: Extract<CapabilityInstallResult, { ok: true; installed: true }>,
     context: PhiHostRequestContext

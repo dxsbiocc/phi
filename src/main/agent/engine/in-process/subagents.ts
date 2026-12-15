@@ -21,8 +21,9 @@ import {
   type ToolExecutionReceipt
 } from '../phi-extension'
 import {
+  attachSubagentAbortCleanup,
   buildSubagentPlanStepReceiptExtension,
-  cleanupSpecialistRunResources,
+  logAuditWorkspaceDrift,
   type SubagentDirectRunContext
 } from './subagent-env-helpers'
 import { applyCustomToolConcurrency, toOmpCustomTool } from '../tool-adapter'
@@ -56,7 +57,11 @@ import { buildEnvBuildTool, shouldRegisterEnvBuildTool } from '../../content/env
 import { buildEnvDiagnoseTool } from '../../content/env-diagnose-tool'
 import { buildEnvRequestTool } from '../../content/env-request-tool'
 import { buildScriptTools, buildSkillRunTool } from '../../content/skill-tools'
-import { buildCapabilityTools } from '../../packages/capability-tools'
+import {
+  buildCapabilityTools,
+  type CapabilityMcpRuntimeSummary
+} from '../../packages/capability-tools'
+import { parseMcpToolName } from '../phi-extension/lib/capabilities-block'
 import { buildResourceSearchTool, RESOURCE_SEARCH_TOOL_NAME } from '../../resources/resource-tools'
 import { readDirectSkills } from '../../runtime/direct-skills'
 import { specialistSkillFiles } from './specialist-skills'
@@ -84,7 +89,6 @@ import {
 } from './settings'
 import { modelBySelector, runtimeThinkingLevel } from './runtime-context'
 import { createAgentSession, DefaultResourceLoader } from './session-factory'
-import { sessions } from './state'
 import type { RuntimeThinkingLevel } from './state'
 import { createSessionModelAvailability } from './session-model-availability'
 import { injectNativeToolAbortSignal } from './native-tool-abort'
@@ -92,7 +96,7 @@ import {
   getSessionPolicySnapshot,
   recordSessionDeclaredToolClassifications
 } from './tool-policy-store'
-import { cancelPendingToolApprovals, phiToolFunctions } from './tool-support'
+import { phiToolFunctions } from './tool-support'
 import {
   createPlanStepDiscoveryState,
   resolveCapabilityCatalogWithDiskFallback
@@ -204,6 +208,10 @@ export async function createPhiAgentSession(
     mcpEgressAuthorized?: boolean
     isMcpEgressAuthorized?: () => boolean
     isMcpToolActive?: (toolName: string) => boolean
+    inspectMcpRuntime?: () => {
+      summaries: readonly CapabilityMcpRuntimeSummary[]
+      unavailableServers: readonly string[]
+    }
     onCapabilitiesInstalled?: (result: unknown, signal?: AbortSignal) => Promise<void>
     parent: () => CreateAgentSessionResult | undefined
   }
@@ -438,11 +446,31 @@ export async function createPhiAgentSession(
     : undefined
   if (planStepDiscovery && skills) planStepDiscovery.skills = skills
 
+  const toDiscoveryMcpSummary = (tool: {
+    readonly name: string
+    readonly description?: string
+  }): import('../phi-extension/lib/capabilities-block').CapabilityMcpToolSummary & {
+    readonly description?: string
+  } => {
+    const parsed = parseMcpToolName(tool.name)
+    return {
+      name: tool.name,
+      ...(parsed.server ? { server: parsed.server } : {}),
+      ...(parsed.tool ? { tool: parsed.tool } : {}),
+      ...(tool.description ? { description: tool.description } : {}),
+      // Tools returned by buildControlledChildMcpTools already passed host locality & egress checks.
+      executionLocality: 'worker_local',
+      active: true
+    }
+  }
+
   const currentSkillTools = deps.getSkillTools ? deps.getSkillTools() : deps.skillTools
   const capabilityTools = isPlanStep
     ? buildCapabilityTools(requestHost, {
         runtimeSessionId: sessionId,
         ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
+        wrapperInvokeMode: 'direct',
+        ...(deps.inspectMcpRuntime ? { inspectMcpRuntime: deps.inspectMcpRuntime } : {}),
         onInstalled: async (installResult, installSignal) => {
           await deps.onCapabilitiesInstalled?.(installResult, installSignal)
           if (
@@ -479,6 +507,17 @@ export async function createPhiAgentSession(
               requestHost,
               skillHost
             )
+            const refreshedProxiedMcpTools = deps.childMcpProxyCandidates
+              ? buildControlledChildMcpTools(deps.childMcpProxyCandidates(), {
+                  roleName: runtimeDefinition.name,
+                  executionHost: deps.executionHost ?? 'local',
+                  egressAuthorized: deps.mcpEgressAuthorized === true,
+                  ...(deps.isMcpEgressAuthorized
+                    ? { isEgressAuthorized: deps.isMcpEgressAuthorized }
+                    : {}),
+                  ...(deps.isMcpToolActive ? { isToolActive: deps.isMcpToolActive } : {})
+                }).tools
+              : []
             const registeredNames = await capabilityRegistrar.register(
               [
                 buildSkillRunTool(
@@ -487,14 +526,23 @@ export async function createPhiAgentSession(
                     allowedSkills: { value: planStepAllowedSkills, enumerable: true }
                   })
                 ),
-                ...nextScriptTools
+                ...nextScriptTools,
+                ...refreshedProxiedMcpTools
               ],
               installSignal
             )
             if (planStepDiscovery) {
-              planStepDiscovery.tools = [...new Set([...planStepDiscovery.tools, ...registeredNames])]
+              planStepDiscovery.tools = [
+                ...new Set([...planStepDiscovery.tools, ...registeredNames])
+              ]
+              if (deps.childMcpProxyCandidates) {
+                planStepDiscovery.mcpTools = refreshedProxiedMcpTools.map(toDiscoveryMcpSummary)
+              }
             }
-            recordSessionDeclaredToolClassifications(sessionId, nextScriptTools)
+            recordSessionDeclaredToolClassifications(sessionId, [
+              ...nextScriptTools,
+              ...refreshedProxiedMcpTools
+            ])
           }
         }
       })
@@ -588,7 +636,8 @@ export async function createPhiAgentSession(
       subagentShimController.setLocalExtension(initExt.ecosystem, {
         envName: initExt.envName,
         prefix: initExt.prefix,
-        source: initExt.source
+        source: initExt.source,
+        ...(initExt.rLibs ? { rLibs: initExt.rLibs } : {})
       })
   }
   let subagentShimLease: ReturnType<ManagedEnvShimController['acquireLease']> | undefined =
@@ -616,7 +665,8 @@ export async function createPhiAgentSession(
       subagentShimController.setLocalExtension(ext.ecosystem, {
         envName: ext.envName,
         prefix: ext.prefix,
-        source: ext.source
+        source: ext.source,
+        ...(ext.rLibs ? { rLibs: ext.rLibs } : {})
       })
       const nextLease = subagentShimController.acquireLease()
       subagentShimLease?.release()
@@ -686,11 +736,7 @@ export async function createPhiAgentSession(
       planStepDiscovery.tools = [
         ...new Set([...toolNames, ...phiCustomTools.map((tool) => tool.name)])
       ]
-      planStepDiscovery.mcpTools = attachedProxiedMcpTools.map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        active: true
-      }))
+      planStepDiscovery.mcpTools = attachedProxiedMcpTools.map(toDiscoveryMcpSummary)
     }
     recordSessionDeclaredToolClassifications(sessionId, phiCustomTools)
     const customTools = phiCustomTools.map(toOmpCustomTool)
@@ -895,12 +941,7 @@ export async function createPhiAgentSession(
           }
           if (drift?.drifted && !auditWorkspaceDriftWarned) {
             auditWorkspaceDriftWarned = true
-            const sample = [...drift.added, ...drift.modified, ...drift.removed].slice(0, 5)
-            console.warn(
-              `[ScientificAudit] Detected workspace drift in ${sessionCwd} ` +
-                `(added=${drift.added.length}, modified=${drift.modified.length}, removed=${drift.removed.length}` +
-                `${drift.truncated ? ', truncated=true' : ''}): ${sample.join(', ')}`
-            )
+            logAuditWorkspaceDrift(sessionCwd, drift)
           }
         } catch {
           // Best-effort drift check; never fail session disposal.
@@ -917,19 +958,7 @@ export async function createPhiAgentSession(
       }
     }
     if (deps.signal && deps.agentRunId) {
-      const runId = deps.agentRunId
-      const onAbort = (): void => {
-        cancelPendingToolApprovals({ sessionId, agentRunId: runId, reason: 'Agent run stopped' })
-        const cleanup = cleanupSpecialistRunResources(sessionId, runId)
-        sessions.get(sessionId)?.agentRuns?.trackCleanup(runId, cleanup)
-      }
-      if (deps.signal.aborted) onAbort()
-      else deps.signal.addEventListener('abort', onAbort, { once: true })
-      const originalDispose = adapted.dispose.bind(adapted)
-      adapted.dispose = async (): Promise<void> => {
-        deps.signal?.removeEventListener('abort', onAbort)
-        await originalDispose()
-      }
+      attachSubagentAbortCleanup(adapted, sessionId, deps.agentRunId, deps.signal)
     }
     if (subagentShimController || subagentShimLease) {
       const disposeWithShim = adapted.dispose.bind(adapted)

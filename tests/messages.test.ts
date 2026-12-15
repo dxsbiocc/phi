@@ -179,8 +179,11 @@ test('opening the panel does not mark read; reading one leaves the others unread
   assert.ok(!afterOneClick.has(ids[1]!))
 
   const panel = readFileSync('src/renderer/src/features/messages/MessagesPanel.tsx', 'utf8')
-  assert.doesNotMatch(panel, /markAllRead|markAllMessagesRead/)
   assert.match(panel, /markRead\(message\.id\)/)
+  assert.match(panel, /id="messages-unread"/)
+  assert.match(panel, /id="messages-read"/)
+  assert.match(panel, /data-phi-messages-mark-all-read="true"/)
+  assert.match(panel, /data-phi-messages-clear-read="true"/)
   assert.match(panel, /orderMessagesByReadState/)
   assert.match(panel, /statusPlacement="center"/)
   assert.doesNotMatch(panel, /PackageUpdatesDialog|applyAllPackageUpdates|onApplyAll/)
@@ -461,17 +464,60 @@ test('MessagesStore.clearAllMessages deletes system notices, package updates, an
   }
 })
 
-test('jobs and messages panels place icon-only clear buttons to the left of the fullscreen button', () => {
+test('jobs panel keeps clear button left of fullscreen while messages panel scopes cleanup to read group', () => {
   const sidePanel = readFileSync('src/renderer/src/components/WorkspaceSidePanel.tsx', 'utf8')
   const jobsClearIdx = sidePanel.indexOf('<JobsClearSlotAction')
-  const messagesClearIdx = sidePanel.indexOf('<MessagesClearSlotAction')
   const fullscreenIdx = sidePanel.indexOf('{showLayoutAction ? (')
 
   assert.ok(jobsClearIdx >= 0)
-  assert.ok(messagesClearIdx >= 0)
   assert.ok(fullscreenIdx > jobsClearIdx)
-  assert.ok(fullscreenIdx > messagesClearIdx)
+  assert.doesNotMatch(sidePanel, /MessagesClearSlotAction|onClearMessages/)
 
   const jobsPanel = readFileSync('src/renderer/src/features/jobs/BackgroundJobsPanel.tsx', 'utf8')
   assert.doesNotMatch(jobsPanel, /jobsCopy\.clearCompleted/)
+})
+
+test('MessagesStore.markAllRead and clearReadMessages operate strictly on unread/read scopes', () => {
+  const store = new MessagesStore()
+  store.archiveSystemNotice({ id: 'toast:err-1', severity: 'error', message: 'Build failed' })
+  store.archiveSystemNotice({
+    id: 'toast:ok-1',
+    severity: 'success',
+    message: 'Saved',
+    markAsRead: true
+  })
+
+  // clearReadMessages removes only read items and preserves unread notices.
+  store.clearReadMessages()
+  assert.deepEqual(
+    store.getSnapshot().systemNotices.map((item) => item.id),
+    ['toast:err-1']
+  )
+  assert.equal(store.getSnapshot().readIds.has('toast:err-1'), false)
+
+  // markAllRead marks remaining unread items as read without deleting them.
+  store.markAllRead()
+  assert.equal(store.getSnapshot().systemNotices.length, 1)
+  assert.equal(store.getSnapshot().readIds.has('toast:err-1'), true)
+
+  // Now clearReadMessages clears the newly read notice.
+  store.clearReadMessages()
+  assert.deepEqual(store.getSnapshot().systemNotices, [])
+  assert.equal(store.getSnapshot().readIds.size, 0)
+})
+
+test('MessagesStore.hasSystemNoticeContaining prevents duplicate error notices across toast and top-bar pill', () => {
+  const store = new MessagesStore()
+  const rawStderr =
+    'dyld[26835]: Library not loaded: /Library/Frameworks/R.framework/Versions/4.4-arm64/Resources/lib/libR.dylib'
+  store.archiveSystemNotice({
+    id: 'toast:env-err-1',
+    severity: 'error',
+    message: `环境 phi:r@1 构建失败：R 运行时动态库加载失败\n${rawStderr}`
+  })
+
+  assert.equal(store.hasSystemNoticeContaining('error', rawStderr), true)
+  assert.equal(store.hasSystemNoticeContaining('warning', rawStderr), false)
+  assert.equal(store.hasSystemNoticeContaining('error', 'unrelated error'), false)
+  assert.equal(store.hasSystemNoticeContaining('error', '   '), false)
 })

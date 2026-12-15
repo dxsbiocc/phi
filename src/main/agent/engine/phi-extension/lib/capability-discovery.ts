@@ -8,137 +8,50 @@
  * the hot path, deterministic ranking, strict prompt-injection sanitization.
  */
 
-export type CapabilityKind =
-  | 'wrapper'
-  | 'skill'
-  | 'mcp'
-  | 'plugin'
-  | 'specialist'
-  | 'script'
-  | 'inspect'
+import {
+  GENERIC_TABULAR_EXTENSIONS,
+  SYNONYM_GROUPS,
+  WORKSPACE_EXTENSION_SIGNALS,
+  type CanonicalCapabilityRef,
+  type CandidateNextAction,
+  type CapabilityAvailability,
+  type CapabilityKind,
+  type CapabilitySource,
+  type CatalogCapabilityEntry,
+  type DiscoveryContext,
+  type DiscoveryDeliveryRecord,
+  type DiscoveryRole,
+  type ExecutionLocality,
+  type PreCallBindingCheckInput,
+  type PreCallBindingCheckResult,
+  type TaskCapabilityCandidate
+} from './capability-discovery-types'
+import {
+  CAPABILITY_PRELUDE_CUSTOM_TYPE,
+  buildActionableCapabilityPreludeImpl,
+  validatePreCallExecutionBinding
+} from './capability-discovery-prelude'
 
-export type CapabilitySource =
-  'builtin' | 'project' | 'plugin' | 'official_package' | 'local_custom'
-
-export type ExecutionLocality =
-  | 'worker_local'
-  | 'target_bound'
-  | 'desktop_remote_safe'
-  | 'desktop_host_bound'
-  | 'remote_worker_supported'
-
-export type CapabilityAvailability = 'callable' | 'activatable' | 'installable' | 'unavailable'
-
-export type DiscoveryRole =
-  'main' | 'PlanStep' | 'PlanInspect' | 'PlanReview' | 'ScientificAudit' | 'Specialist'
-
-export interface CanonicalCapabilityRef {
-  readonly kind: CapabilityKind
-  readonly source?: CapabilitySource
-  readonly packageId?: string
-  readonly id: string
-  readonly versionConstraint?: string
-  readonly server?: string
-  readonly tool?: string
+export {
+  CAPABILITY_PRELUDE_CUSTOM_TYPE,
+  validatePreCallExecutionBinding,
+  type CanonicalCapabilityRef,
+  type CandidateNextAction,
+  type CapabilityAvailability,
+  type CapabilityKind,
+  type CapabilitySource,
+  type CatalogCapabilityEntry,
+  type DiscoveryContext,
+  type DiscoveryDeliveryRecord,
+  type DiscoveryRole,
+  type ExecutionLocality,
+  type PreCallBindingCheckInput,
+  type PreCallBindingCheckResult,
+  type TaskCapabilityCandidate
 }
 
-export interface CatalogCapabilityEntry {
-  readonly ref: CanonicalCapabilityRef
-  readonly title?: string
-  readonly summary?: string
-  readonly aliases?: readonly string[]
-  readonly tags?: readonly string[]
-  readonly version?: string
-  readonly generation: string
-  readonly platforms?: readonly NodeJS.Platform[]
-  readonly executionLocality: ExecutionLocality
-  readonly inputs?: readonly string[]
-  readonly outputs?: readonly string[]
-  readonly limitations?: string
-  readonly acceptance?: string
-  readonly installed: boolean
-  readonly active?: boolean
-  readonly connected?: boolean
-  /** True for pure Markdown guidance skills (cannot be executable routes). */
-  readonly guidanceOnly?: boolean
-  readonly contractStale?: boolean
-  readonly allowedRoles?: readonly DiscoveryRole[]
-  readonly preparationCost?: 'none' | 'low' | 'medium' | 'high'
-  readonly requiresRemoteDataTransfer?: boolean
-}
-
-export interface DiscoveryContext {
-  readonly projectId: string
-  readonly taskGoal: string
-  readonly role: DiscoveryRole
-  readonly mode: 'direct' | 'plan_review' | 'plan_execute'
-  readonly executionHost: 'local' | 'ssh'
-  readonly platform: NodeJS.Platform
-  readonly catalogGeneration: string
-  readonly permissionVersion: number
-  readonly envFingerprint: string
-  readonly inputContractDigest?: string
-  readonly inputExtensions?: readonly string[]
-  readonly forbiddenIds?: readonly string[]
-  readonly requiredRefs?: readonly CanonicalCapabilityRef[]
-  readonly preferredIds?: readonly string[]
-  readonly egressAuthorized?: boolean
-  readonly registeredTools?: readonly string[]
-}
-
-export interface CandidateNextAction {
-  readonly tool: string
-  readonly requiredParameters: readonly string[]
-  readonly example?: Readonly<Record<string, unknown>>
-  readonly missingScientificParams?: readonly string[]
-}
-
-export interface TaskCapabilityCandidate {
-  readonly capability: CanonicalCapabilityRef
-  readonly canonicalKey: string
-  readonly matchedBy: readonly string[]
-  readonly inputs: readonly string[]
-  readonly outputs: readonly string[]
-  readonly availability: CapabilityAvailability
-  readonly unavailableReason?: string
-  readonly contractVerificationPending?: boolean
-  readonly executionLocality: ExecutionLocality
-  readonly executionHost: 'local' | 'ssh'
-  readonly nextAction?: CandidateNextAction
-  readonly preparation: string
-  readonly limitations?: string
-  readonly acceptance?: string
-  readonly score: number
-  readonly rank: number
-}
-
-export interface DiscoveryDeliveryRecord {
-  readonly contextKey: string
-  readonly catalogGeneration: string
-  readonly mode: 'shadow' | 'inject'
-  readonly retrieved: readonly {
-    readonly canonicalKey: string
-    readonly rank: number
-    readonly score: number
-  }[]
-  readonly delivered: readonly TaskCapabilityCandidate[]
-  readonly truncatedByBudget: readonly string[]
-  readonly requiredDiagnostics: readonly {
-    readonly ref: CanonicalCapabilityRef
-    readonly availability: CapabilityAvailability
-    readonly reason?: string
-  }[]
-  readonly injectedBlock?: string
-}
-
-const SYNONYM_GROUPS: readonly (readonly string[])[] = [
-  ['空值', '缺失值', '缺失', 'missing', 'null', 'na', 'nan'],
-  ['重复记录', '重复行', '去重', 'duplicate', 'duplicates', 'dedup'],
-  ['表头', '列名', '字段名', 'header', 'headers', 'columns'],
-  ['差异表达', '差异分析', 'deg', 'differential expression', 'deseq2', 'edger'],
-  ['质控', '质量控制', 'qc', 'fastqc', 'multiqc', 'quality control'],
-  ['比对', 'alignment', 'blast', 'bowtie', 'star', 'bwa', 'hisat2']
-]
+const PURE_CHITCHAT_RE =
+  /^\s*(?:hi|hello|hey|thanks|thank you|ok|okay|ping|test|你好|您好|谢谢|感谢|好的|收到|测试)[!！。.?？\s]*$/iu
 
 const PURE_DISCUSSION_RE =
   /(?:有什么区别|有何区别|的区别是什么|是什么原理|怎么理解|对比一下概念|\bwhat(?:'s| is) the difference between\b|\bcompare the concept\b)/iu
@@ -270,6 +183,10 @@ export function buildDiscoveryContextKey(ctx: DiscoveryContext): string {
     .map((ext) => ext.toLowerCase().replace(/^\./, ''))
     .sort()
     .join(',')
+  const workspaceExts = [...(ctx.workspaceFileExtensions ?? [])]
+    .map((ext) => ext.toLowerCase().replace(/^\./, ''))
+    .sort()
+    .join(',')
   const normalizedGoal = ctx.taskGoal.trim().replace(/\s+/gu, ' ').toLowerCase()
   return [
     escapeKeySegment(ctx.projectId),
@@ -287,6 +204,7 @@ export function buildDiscoveryContextKey(ctx: DiscoveryContext): string {
     escapeKeySegment(required),
     escapeKeySegment(registered),
     escapeKeySegment(inputExts),
+    escapeKeySegment(workspaceExts),
     escapeKeySegment(normalizedGoal)
   ].join('|')
 }
@@ -358,42 +276,92 @@ function textMatchesToken(haystack: string, tok: string): boolean {
   return false
 }
 
-export function expandQueryTokens(prompt: string): string[] {
+const CJK_STOP_BIGRAMS = new Set([
+  '相关',
+  '一下',
+  '一个',
+  '一些',
+  '什么',
+  '怎么',
+  '如何',
+  '是否',
+  '可以',
+  '需要',
+  '帮我',
+  '给我',
+  '我们',
+  '目前',
+  '以及',
+  '关于',
+  '进行',
+  '使用',
+  '没有',
+  '已经',
+  '这个',
+  '这些',
+  '一份',
+  '一批',
+  '主要',
+  '基本',
+  '基础',
+  '比较',
+  '最新',
+  '权威',
+  '真实',
+  '简报',
+  '进展',
+  '概况',
+  '针对'
+])
+
+function extractQuerySignals(prompt: string): {
+  directTokens: string[]
+  matchedSynonymGroups: readonly (readonly string[])[]
+} {
   const { strippedPrompt } = extractProhibitedTargets(prompt)
   const lower = strippedPrompt.toLowerCase()
-  const tokens = new Set<string>()
+  const direct = new Set<string>()
 
   // ASCII words and path/id segments
   for (const match of lower.matchAll(/[a-z0-9][a-z0-9_./-]{1,}/gu)) {
-    tokens.add(match[0])
+    direct.add(match[0])
     for (const seg of match[0].split(/[/_.-]+/u)) {
-      if (seg.length >= 2) tokens.add(seg)
+      if (seg.length >= 2) direct.add(seg)
     }
   }
   // CJK 2-grams and full phrases
   for (const match of lower.matchAll(/[\u4e00-\u9fff]{2,}/gu)) {
     const phrase = match[0]
-    tokens.add(phrase)
+    if (!CJK_STOP_BIGRAMS.has(phrase)) direct.add(phrase)
     for (let i = 0; i < phrase.length - 1; i += 1) {
-      tokens.add(phrase.slice(i, i + 2))
+      const bigram = phrase.slice(i, i + 2)
+      if (!CJK_STOP_BIGRAMS.has(bigram)) direct.add(bigram)
     }
   }
 
-  // Synonym expansion (§4.2): match ASCII terms on word/token boundaries, not raw substrings
-  const snapshotSet = new Set(tokens)
+  const matchedSynonymGroups: (readonly string[])[] = []
   for (const group of SYNONYM_GROUPS) {
     const matched = group.some((term) => {
-      if (snapshotSet.has(term)) return true
+      if (direct.has(term)) return true
       if (isPureAsciiTerm(term)) {
         return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(term)}(?:$|[^a-z0-9])`, 'u').test(lower)
       }
       return lower.includes(term)
     })
     if (matched) {
-      for (const term of group) tokens.add(term)
+      matchedSynonymGroups.push(group)
     }
   }
 
+  return { directTokens: [...direct], matchedSynonymGroups }
+}
+
+export function expandQueryTokens(prompt: string): string[] {
+  const { directTokens, matchedSynonymGroups } = extractQuerySignals(prompt)
+  const tokens = new Set<string>(directTokens)
+  for (const group of matchedSynonymGroups) {
+    for (const term of group) tokens.add(term)
+  }
   return [...tokens]
 }
 
@@ -581,9 +549,25 @@ function buildNextActionForRole(
   }
 
   if (availability === 'installable') {
-    // capability_install requires an opaque candidateId minted by capability_search
-    // in the current session, so installable candidates must search first.
-    action = capabilitySearchAction(entry)
+    const installableType =
+      entry.ref.kind === 'wrapper' ||
+      entry.ref.kind === 'skill' ||
+      entry.ref.kind === 'mcp' ||
+      entry.ref.kind === 'plugin'
+        ? entry.ref.kind
+        : undefined
+    if (entry.ref.source === 'official_package' && installableType) {
+      action = {
+        tool: 'capability_install',
+        requiredParameters: ['candidateId', 'reason'],
+        example: {
+          candidateId: `official:${installableType}:${entry.ref.packageId ?? entry.ref.id}`,
+          reason: `Install official ${installableType} ${entry.ref.id} for this task`
+        }
+      }
+    } else {
+      action = capabilitySearchAction(entry)
+    }
     return filterActionByRegisteredTools(action, entry, ctx)
   }
 
@@ -646,6 +630,11 @@ function buildNextActionForRole(
       tool: entry.ref.id,
       requiredParameters: []
     }
+    return filterActionByRegisteredTools(action, entry, ctx)
+  }
+
+  if (entry.ref.kind === 'plugin') {
+    action = capabilitySearchAction(entry)
     return filterActionByRegisteredTools(action, entry, ctx)
   }
 
@@ -750,8 +739,15 @@ export function discoverTaskCapabilities(options: {
     }
   }
 
-  const queryTokens = expandQueryTokens(context.taskGoal)
-  if (queryTokens.length === 0) {
+  const { directTokens, matchedSynonymGroups } = extractQuerySignals(context.taskGoal)
+  const workspaceExts = (context.workspaceFileExtensions ?? [])
+    .map((ext) => ext.toLowerCase().replace(/^\./, ''))
+    .filter(Boolean)
+  if (
+    directTokens.length === 0 &&
+    matchedSynonymGroups.length === 0 &&
+    workspaceExts.length === 0
+  ) {
     return {
       contextKey,
       catalogGeneration: context.catalogGeneration,
@@ -767,9 +763,10 @@ export function discoverTaskCapabilities(options: {
     context.taskGoal
   )
   const strippedTaskGoalLower = strippedPrompt.toLowerCase()
-  const filteredQueryTokens = queryTokens.filter(
+  const filteredDirectTokens = directTokens.filter(
     (tok) => !inlineProhibitedIds.has(tok.toLowerCase())
   )
+  const directTokenSet = new Set(filteredDirectTokens)
   const preferredSet = new Set((context.preferredIds ?? []).map((id) => id.toLowerCase()))
   const scored: Array<Omit<TaskCapabilityCandidate, 'rank'>> = []
 
@@ -797,18 +794,83 @@ export function discoverTaskCapabilities(options: {
       matchedBy.push(entry.ref.id)
     }
 
-    for (const tok of filteredQueryTokens) {
-      if (tok.length < 2) continue
-      if (textMatchesToken(idLower, tok)) {
-        matchScore += 18
-        if (!matchedBy.includes(tok)) matchedBy.push(tok)
-      } else if (textMatchesToken(titleLower, tok) || textMatchesToken(aliasText, tok)) {
-        matchScore += 14
-        if (!matchedBy.includes(tok)) matchedBy.push(tok)
-      } else if (textMatchesToken(summaryLower, tok) || textMatchesToken(tagText, tok)) {
-        matchScore += 10
+    const scoreToken = (tok: string): number => {
+      if (tok.length < 2) return 0
+      if (textMatchesToken(idLower, tok)) return 18
+      if (textMatchesToken(titleLower, tok) || textMatchesToken(aliasText, tok)) return 14
+      if (textMatchesToken(summaryLower, tok) || textMatchesToken(tagText, tok)) return 10
+      return 0
+    }
+
+    for (const tok of filteredDirectTokens) {
+      const pts = scoreToken(tok)
+      if (pts > 0) {
+        matchScore += pts
         if (!matchedBy.includes(tok)) matchedBy.push(tok)
       }
+    }
+
+    // Score each matched synonym concept at most once (best term in the group)
+    // to prevent multi-alias synonym groups from inflating scores over direct matches.
+    for (const group of matchedSynonymGroups) {
+      let bestPts = 0
+      let bestTok: string | undefined
+      for (const tok of group) {
+        if (directTokenSet.has(tok) || inlineProhibitedIds.has(tok.toLowerCase())) continue
+        const pts = scoreToken(tok)
+        if (pts > bestPts) {
+          bestPts = pts
+          bestTok = tok
+        }
+      }
+      if (bestPts > 0 && bestTok) {
+        matchScore += bestPts
+        if (!matchedBy.includes(bestTok)) matchedBy.push(bestTok)
+      }
+    }
+
+    // Weak workspace data-fingerprint recall (capped at +16 so explicit prompt tokens always dominate).
+    // Generic tabular extensions (.csv/.tsv/etc.) only act as a tie-breaker (+6) when the prompt
+    // already matched a capability token, preventing unrelated prompts from spamming tabular tools.
+    if (workspaceExts.length > 0 && !PURE_CHITCHAT_RE.test(context.taskGoal)) {
+      const entryInputs = new Set(
+        (entry.inputs ?? []).map((inputExt) => inputExt.toLowerCase().replace(/^\./, ''))
+      )
+      let workspaceBonus = 0
+      for (const ext of workspaceExts) {
+        const baseExt = ext.endsWith('.gz') ? ext.slice(0, -3) : ext
+        const isGenericTabular =
+          GENERIC_TABULAR_EXTENSIONS.has(ext) || GENERIC_TABULAR_EXTENSIONS.has(baseExt)
+        if (isGenericTabular && matchScore === 0) continue
+        const label = `workspace:.${ext}`
+        if (entryInputs.has(ext) || entryInputs.has(baseExt)) {
+          workspaceBonus = Math.max(workspaceBonus, isGenericTabular ? 6 : 16)
+          if (!matchedBy.includes(label)) matchedBy.push(label)
+          continue
+        }
+        const derivedSignals =
+          WORKSPACE_EXTENSION_SIGNALS[ext] ?? WORKSPACE_EXTENSION_SIGNALS[baseExt]
+        if (!derivedSignals) continue
+        let matchedSignal = false
+        for (const sig of derivedSignals) {
+          if (inlineProhibitedIds.has(sig)) continue
+          if (
+            textMatchesToken(idLower, sig) ||
+            textMatchesToken(titleLower, sig) ||
+            textMatchesToken(aliasText, sig)
+          ) {
+            workspaceBonus = Math.max(workspaceBonus, 14)
+            matchedSignal = true
+            break
+          }
+          if (textMatchesToken(summaryLower, sig) || textMatchesToken(tagText, sig)) {
+            workspaceBonus = Math.max(workspaceBonus, 10)
+            matchedSignal = true
+          }
+        }
+        if (matchedSignal && !matchedBy.includes(label)) matchedBy.push(label)
+      }
+      matchScore += workspaceBonus
     }
 
     // Low-confidence filter: zero candidates is a valid result (§4.2)
@@ -821,12 +883,21 @@ export function discoverTaskCapabilities(options: {
     const totalScore = matchScore + prefBonus + availBonus + prepPenalty + transferPenalty
 
     const nextAction = buildNextActionForRole(entry, avail.availability, context)
+    const isReadOnlyRole =
+      context.mode === 'plan_review' ||
+      context.role === 'PlanInspect' ||
+      context.role === 'PlanReview' ||
+      context.role === 'ScientificAudit'
     const preparation =
       avail.availability === 'callable'
         ? 'Ready to invoke; verify input contract before compute'
         : avail.availability === 'activatable'
           ? 'Installed; activate MCP server before calling'
-          : 'Not installed; call capability_search first to obtain candidateId, then capability_install with user approval'
+          : nextAction?.tool === 'capability_install'
+            ? 'Not installed; call capability_install directly with the official candidateId (asks user approval) or capability_search for details'
+            : isReadOnlyRole
+              ? 'Not installed; inspect via capability_search and plan installation in an execution step'
+              : 'Not installed; call capability_search first to obtain candidateId, then capability_install with user approval'
 
     const safeCapabilityRef: CanonicalCapabilityRef = {
       kind: entry.ref.kind,
@@ -909,80 +980,12 @@ export function discoverTaskCapabilities(options: {
   }
 }
 
-export interface PreCallBindingCheckInput {
-  readonly capability: CanonicalCapabilityRef
-  readonly authorizedTargetHostId: string
-  readonly actualTargetHostId: string
-  readonly authorizedDataFlow: 'local_only' | 'approved_egress'
-  readonly actualDataFlow: 'local_only' | 'approved_egress' | 'unapproved_egress'
-  readonly authorizedCredentialScope?: string
-  readonly actualCredentialScope?: string
-  readonly requiredParams?: readonly string[]
-  readonly mutuallyExclusiveParamGroups?: readonly (readonly string[])[]
-  readonly params: Readonly<Record<string, unknown>>
-}
-
-export interface PreCallBindingCheckResult {
-  readonly ok: boolean
-  readonly requiresReauthorization: boolean
-  readonly errors: readonly string[]
-}
-
-/**
- * Validates execution target identity, data egress, credential scope, and
- * parameter contract before invoking a capability (§2.3 & §4.3).
- */
-export function validatePreCallExecutionBinding(
-  input: PreCallBindingCheckInput
-): PreCallBindingCheckResult {
-  const errors: string[] = []
-  let requiresReauthorization = false
-
-  if (input.authorizedTargetHostId !== input.actualTargetHostId) {
-    requiresReauthorization = true
-    errors.push(
-      `Target host identity changed (${input.authorizedTargetHostId} -> ${input.actualTargetHostId}); re-authorization required.`
-    )
-  }
-
-  if (
-    input.actualDataFlow === 'unapproved_egress' ||
-    (input.authorizedDataFlow === 'local_only' && input.actualDataFlow !== 'local_only')
-  ) {
-    requiresReauthorization = true
-    errors.push(
-      `Data flow (${input.actualDataFlow}) exceeds authorized boundary (${input.authorizedDataFlow}); re-authorization required.`
-    )
-  }
-
-  if (
-    (input.authorizedCredentialScope ?? undefined) !== (input.actualCredentialScope ?? undefined)
-  ) {
-    requiresReauthorization = true
-    errors.push(
-      `Credential scope changed (${input.authorizedCredentialScope ?? 'none'} -> ${input.actualCredentialScope ?? 'none'}); re-authorization required.`
-    )
-  }
-
-  for (const param of input.requiredParams ?? []) {
-    const val = input.params[param]
-    if (val === undefined || val === null || val === '') {
-      errors.push(`Missing required parameter "${param}".`)
-    }
-  }
-
-  for (const group of input.mutuallyExclusiveParamGroups ?? []) {
-    const present = group.filter(
-      (key) => input.params[key] !== undefined && input.params[key] !== null
-    )
-    if (present.length > 1) {
-      errors.push(`Mutually exclusive parameters specified together: ${present.join(', ')}.`)
-    }
-  }
-
-  return {
-    ok: errors.length === 0,
-    requiresReauthorization,
-    errors
-  }
+export function buildActionableCapabilityPrelude(
+  delivered: readonly TaskCapabilityCandidate[],
+  catalog?: readonly CatalogCapabilityEntry[]
+): string | undefined {
+  return buildActionableCapabilityPreludeImpl(delivered, catalog, {
+    canonicalKey: canonicalCapabilityKey,
+    sanitizeText: sanitizeCapabilityMetadataText
+  })
 }

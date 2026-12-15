@@ -144,7 +144,9 @@ export function registerManagedEnvironmentsIpc(options: ManagedEnvironmentsIpcOp
     const options: Electron.OpenDialogOptions = {
       properties: ['openDirectory', 'createDirectory']
     }
-    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+    const result = win
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options)
     if (result.canceled || result.filePaths.length === 0) return null
     return result.filePaths[0] ?? null
   })

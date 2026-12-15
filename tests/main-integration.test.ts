@@ -3048,6 +3048,20 @@ async function harness(
         throw new Error('env_build is mocked')
       }
     },
+    './agent/content/env-host-dispatch': {
+      dispatchEnvironmentDiagnose: async (): Promise<unknown> => {
+        throw new Error('env_diagnose is mocked')
+      },
+      dispatchEnvironmentStorageConfigure: (): unknown => {
+        throw new Error('env_storage_configure is mocked')
+      },
+      dispatchEnvironmentBuild: async (): Promise<unknown> => {
+        throw new Error('env_build is mocked')
+      },
+      dispatchEnvironmentRequest: async (): Promise<unknown> => {
+        throw new Error('env_request is mocked')
+      }
+    },
     './agent/content/env-diagnose-tool': {
       handleEnvironmentDiagnoseRequest: async (): Promise<unknown> => {
         throw new Error('env_diagnose is mocked')

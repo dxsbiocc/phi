@@ -28,6 +28,7 @@ import {
   cfgCompactionThresholdTokens
 } from '@oh-my-pi/pi-coding-agent/session/context-settings'
 import { cfgPersonality, cfgRetryFallbackChains } from '@oh-my-pi/pi-coding-agent/session/settings'
+import { cfgTodoEager } from '@oh-my-pi/pi-coding-agent/tools/settings'
 import { isRegisteredSearchEngine } from '@oh-my-pi/pi-coding-agent/web/search/provider'
 import {
   cfgSearxngBasicPassword,
@@ -276,6 +277,17 @@ export function disableBundledSdkPersonality(settings: Settings): void {
 }
 
 /**
+ * Defaults main sessions to OMP's non-forcing `preferred` eager-todo prelude when no
+ * explicit `todo.eager` policy is set, placing a concise first-turn reminder at high
+ * recency attention without forcing `todo` on simple questions or overriding user config.
+ */
+export function applyMainTodoEagerDefault(settings: Settings): void {
+  if (cfgTodoEager.get(settings) === 'default') {
+    cfgTodoEager.override(settings, 'preferred')
+  }
+}
+
+/**
  * OMP's async speculative compaction defers threshold compaction by a 12.5% grace band
  * (leaving 256K sessions uncompacted up to 95.6% at turn end, and retrying failed background
  * speculations every turn). Phi sessions compact deterministically at the configured threshold.
@@ -354,4 +366,8 @@ export function applyEvalPythonInterpreterOverride(
   const interpreter = resolveBoundPythonInterpreter(binding, syncManagedShims)
   if (interpreter) cfgPythonInterpreter.override(settings, interpreter)
   return interpreter
+}
+
+export function readTodoEagerSetting(settings: Settings): string {
+  return cfgTodoEager.get(settings)
 }

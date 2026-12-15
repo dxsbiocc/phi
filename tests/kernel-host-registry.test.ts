@@ -28,6 +28,7 @@ const EXPECTED_CAPABILITIES = [
   'memory.clear',
   'environments.bindSession',
   'environments.diagnose',
+  'environments.storageConfigure',
   'environments.build',
   'environments.setupWsl',
   'environments.request',

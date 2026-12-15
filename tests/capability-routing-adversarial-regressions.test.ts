@@ -1695,12 +1695,15 @@ test('Adversarial Round 4: win shim eol=, env -S, purpose-clause prohibitions, p
     catalog: [uninstalledWrapper],
     context: { ...baseCtx, taskGoal: 'Run trimmomatic adapter trimming' }
   })
-  assert.equal(directInstall.delivered[0]?.nextAction?.tool, 'capability_search')
-  assert.deepEqual(directInstall.delivered[0]?.nextAction?.requiredParameters, ['query'])
-  assert.deepEqual(directInstall.delivered[0]?.nextAction?.example, {
-    query: 'trimmomatic',
-    type: 'wrapper'
-  })
+  assert.equal(directInstall.delivered[0]?.nextAction?.tool, 'capability_install')
+  assert.deepEqual(directInstall.delivered[0]?.nextAction?.requiredParameters, [
+    'candidateId',
+    'reason'
+  ])
+  assert.equal(
+    directInstall.delivered[0]?.nextAction?.example?.candidateId,
+    'official:wrapper:trimmomatic'
+  )
 
   const dupDiag = discoverTaskCapabilities({
     catalog: [fastqcEntry, fastqcEntry],

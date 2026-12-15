@@ -765,7 +765,9 @@ test('hard_deny policy rejections propagate risk summary and guidance instead of
     }
   })
 
-  const [bridgeHook] = collectToolCallHooks([createBridgeToolApprovalExtension(config, host) as never])
+  const [bridgeHook] = collectToolCallHooks([
+    createBridgeToolApprovalExtension(config, host) as never
+  ])
   const bridgeOutcome = (await bridgeHook(
     { toolCallId: 'tc-hd-1', toolName: 'bash', input: { command: `echo x > ${targetPath}` } },
     {}

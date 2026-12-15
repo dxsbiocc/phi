@@ -46,6 +46,7 @@ export interface ManagedEcosystemOverride {
   readonly envId?: string
   readonly lockSha256?: string
   readonly preserveLdLibraryPath?: boolean
+  readonly rLibs?: string
   readonly source?: 'local_extension' | 'session_default' | 'external' | 'project' | 'managed'
 }
 
@@ -62,6 +63,7 @@ export interface ManagedEcosystemResolution {
   readonly conflict?: EcosystemResolutionConflict
   readonly unknownReasons?: readonly string[]
   readonly preserveLdLibraryPath?: boolean
+  readonly rLibs?: string
   readonly unavailableExternalBinding?: {
     readonly prefix: string
     readonly name: string
@@ -480,6 +482,7 @@ function resolveOverrideCandidate(
     prefix: override.prefix,
     ...(override.lockSha256 ? { lockSha256: override.lockSha256 } : {}),
     ...(override.preserveLdLibraryPath ? { preserveLdLibraryPath: true } : {}),
+    ...(override.rLibs ? { rLibs: override.rLibs } : {}),
     ...(source === 'external' && !override.lockSha256
       ? { unknownReasons: ['external_binding_no_managed_lock'] }
       : {}),

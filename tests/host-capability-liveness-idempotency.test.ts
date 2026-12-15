@@ -1583,8 +1583,10 @@ test('resolveNextflowLaunch propagates AbortSignal through ensureEnvironmentRead
     })
 
     await promptStarted
-    assert.equal(receivedPromptSignal, abortController.signal)
+    assert.ok(receivedPromptSignal instanceof AbortSignal)
+    assert.equal(receivedPromptSignal.aborted, false)
     abortController.abort(new Error('cancelled while confirming nextflow build'))
+    assert.equal(receivedPromptSignal.aborted, true)
     const result = await launchPromise
     assert.equal(result.ok, false)
     if (!result.ok) assert.match(result.error, /aborted/)

@@ -72,7 +72,9 @@ function liveBackgroundAgentJob(
   if (!isRecord(value)) return []
   const agentSessionId = options.optionalStringField(value, 'agentSessionId')
   const agentRunId =
-    options.optionalStringField(value, 'agentRunId') ?? options.optionalStringField(value, 'runId')
+    options.optionalStringField(value, 'agentRunId') ??
+    options.optionalStringField(value, 'runId') ??
+    (value.state === 'accepted' ? options.optionalStringField(value, 'requestId') : undefined)
   const agentName =
     options.optionalStringField(value, 'agentName') ?? options.optionalStringField(value, 'agent')
   const state = liveAgentJobState(value.state)
@@ -136,6 +138,7 @@ function liveBackgroundAgentJob(
 interface ColdRun {
   readonly id: string
   readonly agent: string
+  readonly task?: string
   readonly background: boolean
   readonly status: 'queued' | 'running' | 'completed' | 'failed' | 'aborted' | 'interrupted'
   readonly startedAt: number
@@ -147,7 +150,7 @@ function coldBackgroundAgentJob(
   run: ColdRun,
   liveIds: ReadonlySet<string>
 ): BackgroundAgentJob[] {
-  if (!run.background || liveIds.has(`${manifest.sessionId}:${run.id}`)) return []
+  if (liveIds.has(`${manifest.sessionId}:${run.id}`)) return []
   return [
     {
       agentSessionId: '',
@@ -156,7 +159,7 @@ function coldBackgroundAgentJob(
       sessionPath: phiOnlySessionPath(manifest.sessionId),
       sessionTitle: messageContentTitleText(manifest.title) || '新对话',
       agentName: run.agent,
-      task: '',
+      task: sanitizeAgentTaskText(run.task ?? '').slice(0, 300),
       state:
         run.status === 'completed'
           ? 'done'
@@ -165,7 +168,7 @@ function coldBackgroundAgentJob(
             : run.status === 'aborted'
               ? 'cancelled'
               : 'interrupted',
-      background: true,
+      background: run.background,
       canControl: false,
       historyAvailable: false,
       startedAt: new Date(run.startedAt).toISOString(),

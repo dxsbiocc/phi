@@ -74,7 +74,11 @@ function currentActivePluginInstalls(): ReadonlyMap<string, PluginInstallJob> {
   const installs = jobsStore().getSnapshot().data.pluginInstallJobs
   if (lastPluginInstalls === installs) return activePluginInstallsSnapshot.installs
   lastPluginInstalls = installs
-  const running = installs.filter((install) => install.state === 'running')
+  const running = installs.filter(
+    (install) =>
+      install.state === 'running' &&
+      (install.packageType === undefined || install.packageType === 'plugin')
+  )
   const signature = running.map((install) => `${install.id}:${install.pluginId}`).join('|')
   if (signature !== activePluginInstallsSnapshot.signature) {
     activePluginInstallsSnapshot = {

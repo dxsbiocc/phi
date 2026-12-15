@@ -45,6 +45,7 @@ const DETAIL_LABELS = new Set([
   '模型',
   '生成单元',
   '插件',
+  'MCP',
   '技能',
   '连接器',
   '资源',

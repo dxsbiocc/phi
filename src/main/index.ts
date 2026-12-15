@@ -227,10 +227,14 @@ import {
   confirmedEnvironmentBuild,
   environmentBuildQuestion
 } from './agent/content/environment-build-prompt'
-import { handleEnvironmentBuildRequest } from './agent/content/env-build-tool'
 import { clearRemoteDiagnoseCache } from './agent/environment/remote-diagnose'
-import { handleEnvironmentDiagnoseRequest } from './agent/content/env-diagnose-tool'
-import { confirmedEnvironmentRequest, requestProjectEnvironment } from './agent/content/env-request'
+import {
+  dispatchEnvironmentBuild,
+  dispatchEnvironmentDiagnose,
+  dispatchEnvironmentRequest,
+  dispatchEnvironmentStorageConfigure
+} from './agent/content/env-host-dispatch'
+import { confirmedEnvironmentRequest } from './agent/content/env-request'
 import { handleWslSetupRequest } from './agent/content/env-setup-wsl-tool'
 import {
   resolveAgentUserInteraction,
@@ -1438,64 +1442,60 @@ getPhiEngine().host.register('environments.bindSession', async (params, context)
     signal: context?.signal
   })
 })
-getPhiEngine().host.register('environments.diagnose', (params, context) => {
-  const remoteTarget = directRemoteRuntimeTarget(params)
-  const remoteProject = remoteTarget ? getProject(remoteTarget.projectId) : undefined
-  const remoteLocation = remoteProject?.location.kind === 'ssh' ? remoteProject.location : undefined
-  const remoteProfile = remoteLocation
-    ? getRemoteHostProfile(remoteLocation.hostProfileId, AGENT_DIR)
-    : undefined
-  return handleEnvironmentDiagnoseRequest(params, {
+getPhiEngine().host.register('environments.diagnose', (params, context) =>
+  dispatchEnvironmentDiagnose(params, {
     agentDir: AGENT_DIR,
-    remoteTarget: remoteTarget
-      ? {
-          ...remoteTarget,
-          ...(remoteLocation
-            ? {
-                hostProfileId: remoteLocation.hostProfileId,
-                workspacePath: remoteLocation.canonicalRoot || remoteLocation.remoteRoot
-              }
-            : {}),
-          ...(remoteProfile
-            ? {
-                hostLabel: remoteProfile.label,
-                hostAlias: remoteProfile.hostAlias,
-                connection: remoteConnectionConfigForProfile(remoteProfile)
-              }
-            : {})
-        }
-      : undefined,
-    signal: context.signal
+    signal: context.signal,
+    connectionForProfile: remoteConnectionConfigForProfile,
+    resolveTarget: (p) => {
+      const target = directRemoteRuntimeTarget(p)
+      if (!target) return undefined
+      const proj = getProject(target.projectId)
+      const location = proj?.location.kind === 'ssh' ? proj.location : undefined
+      return {
+        projectId: target.projectId,
+        location,
+        profile: location ? getRemoteHostProfile(location.hostProfileId, AGENT_DIR) : undefined
+      }
+    }
   })
-})
+)
+getPhiEngine().host.register('environments.storageConfigure', (params) =>
+  dispatchEnvironmentStorageConfigure(params, {
+    agentDir: AGENT_DIR,
+    resolveRemoteHostProfileId: (p) => {
+      const target = directRemoteRuntimeTarget(p)
+      const proj = target ? getProject(target.projectId) : undefined
+      return proj?.location.kind === 'ssh' ? proj.location.hostProfileId : undefined
+    }
+  })
+)
 getPhiEngine().host.register('environments.build', (params, context) =>
-  handleEnvironmentBuildRequest(params, {
+  dispatchEnvironmentBuild(params, {
+    agentDir: AGENT_DIR,
     builds: environmentBuilds,
-    confirmBuild: (request) => confirmEnvironmentBuild(request),
-    signal: context.signal
+    confirmBuild: confirmEnvironmentBuild,
+    signal: context.signal,
+    ownsRemote: (p) => remoteRuntimeController.owns(p),
+    buildRemote: (bp) =>
+      remoteRuntimeController.buildEnvironment(bp, remoteRuntimeDispatchControl(params, context))
   })
 )
 getPhiEngine().host.register('environments.setupWsl', (params, context) =>
   handleWslSetupRequest(params, {
-    confirm: (runtimeSessionId, summary) =>
-      confirmHostToolApproval(runtimeSessionId, 'env_setup_wsl', summary, context)
+    confirm: (id, summary) => confirmHostToolApproval(id, 'env_setup_wsl', summary, context)
   })
 )
-getPhiEngine().host.register('environments.request', async (params, context) => {
-  const control = remoteRuntimeDispatchControl(params, context)
-  if (remoteRuntimeController.owns(params)) {
-    try {
-      return await remoteRuntimeController.requestEnvironment(params, control)
-    } finally {
-      clearRemoteDiagnoseCache()
-    }
-  }
-  return requestProjectEnvironment(params, {
+getPhiEngine().host.register('environments.request', (params, context) =>
+  dispatchEnvironmentRequest(params, {
     builds: environmentBuilds,
-    confirm: (request) => confirmEnvironmentRequest(request),
-    signal: context.signal
+    confirm: confirmEnvironmentRequest,
+    signal: context.signal,
+    ownsRemote: (p) => remoteRuntimeController.owns(p),
+    requestRemote: (p) =>
+      remoteRuntimeController.requestEnvironment(p, remoteRuntimeDispatchControl(params, context))
   })
-})
+)
 getPhiEngine().host.register('environments.cancel', (params, context) =>
   isRemoteRuntimeCancellation(params, context)
     ? remoteRuntimeController.environments.cancel(params)
@@ -1510,6 +1510,7 @@ const { capabilityHost } = createAppCapabilityWiring({
   officialContentSourceOptions,
   installedPluginNamespace,
   environmentBuilds,
+  pluginInstallJobs,
   confirmAgentModuleInstallation,
   confirmExternalSkillSearch,
   promptForMcpAuth,

@@ -55,6 +55,7 @@ import { buildDecisionTool } from '../../decisions/tool'
 import { bindSessionDecisionEvaluator } from '../decision-evaluator'
 import { subscribeToAgentRunNotices } from './agent-run-notices'
 import { buildSessionAgentDelegationTools, supportsDelegationTool } from './session-agent-tools'
+import { specialistOwnersForMain } from './live-resource-prompt'
 import {
   buildInspectDatasetTool,
   PersistentProcessEnvGuard,
@@ -244,10 +245,22 @@ export async function createSessionToolRegistry(deps: {
             )
             const selected = liveSkills.sync(merged)
             resourceSnapshot.skills = [...selected]
+            const delegatableSpecialists = new Set(
+              (resourceSnapshot.phiAgents ?? [])
+                .filter(supportsDelegationTool)
+                .map((agent) => agent.name)
+            )
+            const mainReadableSkills = selected.filter(
+              (skill) =>
+                specialistOwnersForMain(
+                  skill as { attachTo?: readonly string[] },
+                  delegatableSpecialists
+                ).length === 0
+            )
             runtimeSkills.splice(
               0,
               runtimeSkills.length,
-              ...selected.map((skill) => ({ ...skill, hide: true }))
+              ...mainReadableSkills.map((skill) => ({ ...skill, hide: true }))
             )
             return {
               ...resolved,
@@ -369,7 +382,10 @@ export async function createSessionToolRegistry(deps: {
                   const catalogPackages = resourceSnapshot.capabilityCatalog?.catalogPackages ?? []
                   const normalizeAlias = (value: string): string =>
                     value.trim().toLowerCase().replaceAll('_', '-')
-                  return capabilityController.listActiveDesktopToolsForProxy().map((tool) => {
+                  const toCandidate = (
+                    tool: PhiTool,
+                    defaultLocality?: ChildMcpProxyCandidate['locality']
+                  ): ChildMcpProxyCandidate => {
                     const summary = summaryByName.get(tool.name)
                     const server = summary?.server
                     const serverNorm = server ? normalizeAlias(server) : undefined
@@ -381,25 +397,36 @@ export async function createSessionToolRegistry(deps: {
                         (serverNorm !== undefined && pkgNorm === serverNorm) || pkgNorm === toolNorm
                       )
                     })
+                    const locality =
+                      (catalogPkg?.executionLocality as
+                        ChildMcpProxyCandidate['locality'] | undefined) ?? defaultLocality
                     return {
                       name: tool.name,
                       ...(server ? { server } : {}),
-                      ...(catalogPkg?.executionLocality
-                        ? {
-                            locality:
-                              catalogPkg.executionLocality as ChildMcpProxyCandidate['locality']
-                          }
-                        : {}),
+                      ...(locality ? { locality } : {}),
                       tool
                     }
-                  })
+                  }
+                  const desktopCandidates = capabilityController
+                    .listActiveDesktopToolsForProxy()
+                    .map((tool) => toCandidate(tool))
+                  const seenNames = new Set(desktopCandidates.map((item) => item.name))
+                  const leasedCandidates = capabilityController
+                    .listActiveLeasedToolsForProxy()
+                    .filter((tool) => !seenNames.has(tool.name))
+                    .map((tool) => toCandidate(tool, 'worker_local'))
+                  return [...desktopCandidates, ...leasedCandidates]
                 },
                 mcpEgressAuthorized: record.mcpEgressAuthorized === true,
                 isMcpEgressAuthorized: () => record.mcpEgressAuthorized === true,
                 isMcpToolActive: (toolName: string) =>
                   capabilityController
                     .listMcpSummaries()
-                    .some((item) => item.name === toolName && item.active)
+                    .some((item) => item.name === toolName && item.active),
+                inspectMcpRuntime: () => ({
+                  summaries: capabilityController.listMcpSummaries(),
+                  unavailableServers: capabilityController.listUnavailableMcpServers()
+                })
               }
             : {}),
           ...(deps.directRunContext ? { directRunContext: deps.directRunContext } : {}),
@@ -426,7 +453,7 @@ export async function createSessionToolRegistry(deps: {
     definitions: phiAgents,
     runnerFor,
     registry: agentRuns,
-    toolOptions: { cwd }
+    toolOptions: { cwd, ...(executionHost === 'ssh' ? { remote: true } : {}) }
   })
   // A background run outlives the tool call that started it, so its end is reported to the
   // main process, which owns the conversation: it notes it in the timeline and can wake the
@@ -575,7 +602,10 @@ export async function createSessionToolRegistry(deps: {
     },
     onAgentsChanged,
     resourceSnapshot,
-    capabilityController
+    capabilityController,
+    ...(deps.resolveEcosystemEnvironment
+      ? { resolveEcosystemEnvironment: deps.resolveEcosystemEnvironment }
+      : {})
   })
   customTools.push(
     buildDecisionTool(decide),
@@ -604,7 +634,7 @@ export async function createSessionToolRegistry(deps: {
     ),
     ...userInteractionCustomTools,
     buildEnvDiagnoseTool(requestHost, { runtimeSessionId: sessionId }),
-    buildEnvStorageConfigureTool(),
+    buildEnvStorageConfigureTool(requestHost, { runtimeSessionId: sessionId }),
     ...(shouldRegisterEnvBuildTool(executionHost)
       ? [buildEnvBuildTool(requestHost, { runtimeSessionId: sessionId })]
       : []),
@@ -722,7 +752,7 @@ export async function createSessionToolRegistry(deps: {
       definitions: additions,
       runnerFor,
       registry: agentRuns,
-      toolOptions: { cwd },
+      toolOptions: { cwd, ...(executionHost === 'ssh' ? { remote: true } : {}) },
       includeRunTools: !phiAgents.some(supportsDelegationTool)
     })
     const registered = new Set(await capabilityRegistrar.register(addedTools))

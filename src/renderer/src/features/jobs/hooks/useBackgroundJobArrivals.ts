@@ -93,7 +93,10 @@ export function useBackgroundJobArrivals(): {
     }
     const added = newlyObservedJobs(display, known.current, baselineMs.current)
     const addedKeys = new Set(added.map((item) => item.key))
-    const notices: BackgroundJobArrival[] = added.map((item) => ({ item, phase: 'added' }))
+    const notices: BackgroundJobArrival[] = added.map((item) => {
+      const phase = backgroundJobPhase(item)
+      return { item, phase: phase === 'completed' || phase === 'failed' ? phase : 'added' }
+    })
     for (const item of display) {
       const phase = backgroundJobPhase(item)
       const previous = phases.current.get(item.key)

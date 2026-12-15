@@ -124,7 +124,7 @@ export async function ensureEnvironmentReady(input: {
     }
   }
   try {
-    if (!join && !(await confirmEnvironmentPreparation(input, missing.ref))) {
+    if (!join && !(await confirmEnvironmentPreparation(input, missing.ref, missing.envId))) {
       return {
         status: 'notReady',
         ref: missing.ref,
@@ -175,14 +175,67 @@ function safeRemoteHosts(): RemoteHostProfile[] {
   }
 }
 
+/**
+ * In-flight environment build confirmations keyed by `${runtimeSessionId}\0${envId}`.
+ * Parallel tool calls (e.g. concurrent `skill_run` invocations) needing the same unbuilt
+ * environment share a single user prompt instead of emitting duplicate dialogs that deadlock.
+ * The shared AbortController only aborts when every attached waiter has aborted.
+ */
+interface InFlightConfirmation {
+  readonly promise: Promise<boolean>
+  readonly controller: AbortController
+  activeWaiters: number
+}
+
+const inFlightConfirmations = new Map<string, InFlightConfirmation>()
+
 function confirmEnvironmentPreparation(
   input: Parameters<typeof ensureEnvironmentReady>[0],
-  ref: string
+  ref: string,
+  envId: string
 ): Promise<boolean> | boolean {
   const { root, descriptor, requester, runtimeSessionId, confirmBuild, signal } = input
   if (!runtimeSessionId || !confirmBuild) return true
-  const estimate = tryEstimateBuild(root, descriptor.lockText, descriptor.runtime)
-  return untilAbort(confirmBuild({ ...requester, runtimeSessionId, ref, estimate, signal }), signal)
+  if (signal?.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error ? signal.reason : new Error('Environment confirmation aborted')
+    )
+  }
+  const dedupeKey = `${runtimeSessionId}\0${envId}`
+  let entry = inFlightConfirmations.get(dedupeKey)
+  if (!entry) {
+    const controller = new AbortController()
+    const estimate = tryEstimateBuild(root, descriptor.lockText, descriptor.runtime)
+    const created: InFlightConfirmation = {
+      controller,
+      activeWaiters: 0,
+      promise: Promise.resolve(
+        confirmBuild({ ...requester, runtimeSessionId, ref, estimate, signal: controller.signal })
+      ).finally(() => {
+        if (inFlightConfirmations.get(dedupeKey) === created) {
+          inFlightConfirmations.delete(dedupeKey)
+        }
+      })
+    }
+    inFlightConfirmations.set(dedupeKey, created)
+    entry = created
+  }
+  entry.activeWaiters += 1
+  let detached = false
+  const detachWaiter = (aborted: boolean): void => {
+    if (detached) return
+    detached = true
+    entry.activeWaiters = Math.max(0, entry.activeWaiters - 1)
+    if (aborted && entry.activeWaiters === 0 && !entry.controller.signal.aborted) {
+      entry.controller.abort(signal?.reason)
+    }
+  }
+  const onAbort = (): void => detachWaiter(true)
+  signal?.addEventListener('abort', onAbort, { once: true })
+  return untilAbort(entry.promise, signal).finally(() => {
+    signal?.removeEventListener('abort', onAbort)
+    detachWaiter(false)
+  })
 }
 
 /**

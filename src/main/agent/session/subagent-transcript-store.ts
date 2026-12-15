@@ -253,8 +253,11 @@ function synthesizeInFlightEvents(activeRun: ActiveSubagentRun): Record<string, 
   return events
 }
 
+const MAX_FINISHED_RUNS_TRACKED = 1024
+
 export class SubagentTranscriptStore {
   private readonly activeRuns = new Map<string, ActiveSubagentRun>()
+  private readonly finishedRuns = new Set<string>()
   private readonly subscribersByRun = new Map<string, Set<SubagentTranscriptListener>>()
   private readonly toolOutputInlineLimit: number
   private readonly agentDir?: string
@@ -282,6 +285,7 @@ export class SubagentTranscriptStore {
     const messagesPath = getSubagentTranscriptPath(parentSessionId, childRunKey, this.agentDir)
     const key = mapKey(parentSessionId, childRunKey)
     if (this.activeRuns.has(key)) return
+    this.finishedRuns.delete(key)
 
     const runId = input.runId && input.runId.length > 0 ? input.runId : childRunKey
     const activeRun = this.createActiveRun(parentSessionId, childRunKey, messagesPath, runId)
@@ -327,6 +331,7 @@ export class SubagentTranscriptStore {
     const key = mapKey(parentSessionId, childRunKey)
     let activeRun = this.activeRuns.get(key)
     if (!activeRun) {
+      if (this.finishedRuns.has(key)) return
       const messagesPath = getSubagentTranscriptPath(parentSessionId, childRunKey, this.agentDir)
       activeRun = this.createActiveRun(parentSessionId, childRunKey, messagesPath, childRunKey)
       this.activeRuns.set(key, activeRun)
@@ -440,6 +445,16 @@ export class SubagentTranscriptStore {
       this.broadcast(key, stored)
     } finally {
       this.activeRuns.delete(key)
+      this.markFinished(key)
+    }
+  }
+
+  private markFinished(key: string): void {
+    this.finishedRuns.delete(key)
+    this.finishedRuns.add(key)
+    if (this.finishedRuns.size > MAX_FINISHED_RUNS_TRACKED) {
+      const oldest = this.finishedRuns.values().next().value
+      if (oldest !== undefined) this.finishedRuns.delete(oldest)
     }
   }
 

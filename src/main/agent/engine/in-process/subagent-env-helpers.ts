@@ -127,23 +127,21 @@ export async function listSessionAgentRuns(params?: unknown): Promise<unknown[]>
     return sessions.get(requestedSessionId)?.agentRuns?.list() ?? []
   }
   return [...sessions.entries()].flatMap(([agentSessionId, entry]) =>
-    (entry.agentRuns?.list() ?? [])
-      .filter((run) => run.background)
-      .map((run) => ({
-        agentSessionId,
-        agentRunId: run.id,
-        agentName: agentRunDisplayName(run),
-        task: run.task,
-        state: run.state,
-        background: run.background,
-        origin: run.origin ?? 'tool',
-        startedAt: run.startedAt,
-        ...(run.completedAt !== undefined ? { completedAt: run.completedAt } : {}),
-        ...(run.lastStep ? { lastStep: run.lastStep } : {}),
-        ...(run.recentSteps?.length ? { recentSteps: run.recentSteps } : {}),
-        ...(run.toolCalls !== undefined ? { toolCalls: run.toolCalls } : {}),
-        ...(run.toolCallId ? { toolCallId: run.toolCallId } : {})
-      }))
+    (entry.agentRuns?.list() ?? []).map((run) => ({
+      agentSessionId,
+      agentRunId: run.id,
+      agentName: agentRunDisplayName(run),
+      task: run.task,
+      state: run.state,
+      background: run.background,
+      origin: run.origin ?? 'tool',
+      startedAt: run.startedAt,
+      ...(run.completedAt !== undefined ? { completedAt: run.completedAt } : {}),
+      ...(run.lastStep ? { lastStep: run.lastStep } : {}),
+      ...(run.recentSteps?.length ? { recentSteps: run.recentSteps } : {}),
+      ...(run.toolCalls !== undefined ? { toolCalls: run.toolCalls } : {}),
+      ...(run.toolCallId ? { toolCallId: run.toolCallId } : {})
+    }))
   )
 }
 
@@ -164,4 +162,42 @@ export async function waitSessionAgentRun(params: unknown): Promise<{
   const run = result.runs[0] ?? entry.agentRuns.get(runId)
   if (!run) throw new Error(`Unknown run: ${runId}`)
   return { run, timedOut: result.timedOut }
+}
+
+export function logAuditWorkspaceDrift(
+  sessionCwd: string,
+  drift: {
+    drifted: boolean
+    added: readonly string[]
+    modified: readonly string[]
+    removed: readonly string[]
+    truncated?: boolean
+  }
+): void {
+  const sample = [...drift.added, ...drift.modified, ...drift.removed].slice(0, 5)
+  console.warn(
+    `[ScientificAudit] Detected workspace drift in ${sessionCwd} ` +
+      `(added=${drift.added.length}, modified=${drift.modified.length}, removed=${drift.removed.length}` +
+      `${drift.truncated ? ', truncated=true' : ''}): ${sample.join(', ')}`
+  )
+}
+
+export function attachSubagentAbortCleanup(
+  adapted: { dispose: () => Promise<void> },
+  sessionId: string,
+  runId: string,
+  signal: AbortSignal
+): void {
+  const onAbort = (): void => {
+    cancelPendingToolApprovals({ sessionId, agentRunId: runId, reason: 'Agent run stopped' })
+    const cleanup = cleanupSpecialistRunResources(sessionId, runId)
+    sessions.get(sessionId)?.agentRuns?.trackCleanup(runId, cleanup)
+  }
+  if (signal.aborted) onAbort()
+  else signal.addEventListener('abort', onAbort, { once: true })
+  const originalDispose = adapted.dispose.bind(adapted)
+  adapted.dispose = async (): Promise<void> => {
+    signal.removeEventListener('abort', onAbort)
+    await originalDispose()
+  }
 }

@@ -2,36 +2,24 @@ import { ButtonBase, CircularProgress, Tooltip } from '@mui/material'
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import { useEffect } from 'react'
 
+import {
+  archiveSystemNoticeMessage,
+  hasSystemNoticeContaining
+} from '../../features/messages/hooks/useMessages'
 import { PhiIcons } from '../../icons'
 import {
+  formatEnvSetupPillLabel,
+  formatEnvSetupTooltip,
   publishEnvSetupState,
   resetEnvSetupState,
   subscribeEnvSetupCompletion,
+  summarizeEnvSetupError,
   useEnvSetupState,
   type EnvSetupState
 } from '../../lib/envSetupStore'
 import { useUiLanguage } from '../../lib/i18n'
 
 const PILL_HEIGHT_PX = 28
-
-function runtimeDisplayName(runtime: EnvSetupState['runtime']): string {
-  return runtime === 'r' ? 'R' : 'Python'
-}
-
-function formatPillLabel(state: EnvSetupState, isZh: boolean): string {
-  const rt = runtimeDisplayName(state.runtime)
-  if (state.stage === 'preparing') {
-    const pct = Math.max(0, Math.min(100, Math.round(state.percent)))
-    return isZh ? `准备 ${rt} 环境 ${pct}%` : `Preparing ${rt} ${pct}%`
-  }
-  if (state.stage === 'done') {
-    return isZh ? `${rt} 环境就绪` : `${rt} ready`
-  }
-  if (state.stage === 'error') {
-    return isZh ? `${rt} 环境失败` : `${rt} failed`
-  }
-  return ''
-}
 
 function pillSx(stage: EnvSetupState['stage']): SxProps<Theme> {
   const tone = stage === 'done' ? 'success' : stage === 'error' ? 'error' : 'info'
@@ -65,9 +53,11 @@ function pillSx(stage: EnvSetupState['stage']): SxProps<Theme> {
  * unified global toast + Messages panel instead of a duplicate private Snackbar.
  */
 export function EnvSetupTopBarIndicator({
-  stateOverride
+  stateOverride,
+  onOpenMessages
 }: {
   stateOverride?: EnvSetupState
+  onOpenMessages?: () => void
 }): React.JSX.Element | null {
   const language = useUiLanguage()
   const isZh = language === 'zh-CN'
@@ -94,11 +84,23 @@ export function EnvSetupTopBarIndicator({
   if (state.stage === 'idle') return null
 
   return (
-    <Tooltip title={state.message || formatPillLabel(state, isZh)}>
+    <Tooltip title={formatEnvSetupTooltip(state, isZh)}>
       <ButtonBase
         data-phi-env-setup-indicator={state.stage}
         onClick={() => {
-          if (state.stage === 'error' || state.stage === 'done') {
+          if (state.stage === 'error') {
+            const summary = summarizeEnvSetupError(state.message, state.runtime, isZh)
+            const fullDetail = state.message.trim()
+            if (!hasSystemNoticeContaining('error', fullDetail || summary)) {
+              archiveSystemNoticeMessage({
+                severity: 'error',
+                message:
+                  fullDetail && fullDetail !== summary ? `${summary}\n${fullDetail}` : summary
+              })
+            }
+            onOpenMessages?.()
+            resetEnvSetupState()
+          } else if (state.stage === 'done') {
             resetEnvSetupState()
           }
         }}
@@ -111,7 +113,7 @@ export function EnvSetupTopBarIndicator({
         ) : (
           <PhiIcons.state.failed size={13} aria-hidden />
         )}
-        <span>{formatPillLabel(state, isZh)}</span>
+        <span>{formatEnvSetupPillLabel(state, isZh)}</span>
       </ButtonBase>
     </Tooltip>
   )

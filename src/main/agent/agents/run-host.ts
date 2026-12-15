@@ -734,21 +734,39 @@ async function handleTranscriptStart(deps: AgentRunHostDeps, params: unknown): P
   return { ok: true }
 }
 
-async function handleTranscriptEvent(deps: AgentRunHostDeps, params: unknown): Promise<unknown> {
-  const root = isRecord(params) ? params : undefined
-  const originSessionId = requireString(root, 'originSessionId')
-  const childRunKey = requireString(root, 'childRunKey')
+function parseTranscriptEvents(root: Record<string, unknown> | undefined): PhiAgentEvent[] {
+  if (Array.isArray(root?.events)) {
+    const events: PhiAgentEvent[] = []
+    for (const entry of root.events) {
+      if (!isRecord(entry) || typeof entry.type !== 'string' || !entry.type) {
+        throw new Error('Missing required parameter: events')
+      }
+      events.push(entry as PhiAgentEvent)
+    }
+    if (events.length === 0) throw new Error('Missing required parameter: events')
+    return events
+  }
   const event = root?.event
   if (!isRecord(event) || typeof event.type !== 'string' || !event.type) {
     throw new Error('Missing required parameter: event')
   }
+  return [event as PhiAgentEvent]
+}
+
+async function handleTranscriptEvent(deps: AgentRunHostDeps, params: unknown): Promise<unknown> {
+  const root = isRecord(params) ? params : undefined
+  const originSessionId = requireString(root, 'originSessionId')
+  const childRunKey = requireString(root, 'childRunKey')
+  const events = parseTranscriptEvents(root)
   const origin = deps.resolveSession(originSessionId)
   if (!origin || !deps.transcript) return { ok: true }
-  try {
-    deps.transcript.recordEvent(origin.phiSessionId, childRunKey, event as PhiAgentEvent)
-  } catch (error) {
-    // Transcript persistence is best-effort; never disrupt the subagent run.
-    logTranscriptPersistenceFailure('recordEvent', childRunKey, error)
+  for (const event of events) {
+    try {
+      deps.transcript.recordEvent(origin.phiSessionId, childRunKey, event)
+    } catch (error) {
+      // Transcript persistence is best-effort; never disrupt the subagent run.
+      logTranscriptPersistenceFailure('recordEvent', childRunKey, error)
+    }
   }
   return { ok: true }
 }

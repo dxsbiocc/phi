@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync } from 'node:fs'
-import { mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -135,9 +135,54 @@ export function rscriptExecutable(rHome: string, platform: PhiPlatform): string 
     : join(rHome, 'bin', 'Rscript')
 }
 
+const PORTABLE_R_TEXT_FILES = [
+  join('bin', 'R'),
+  join('etc', 'Makeconf'),
+  join('etc', 'Renviron'),
+  join('etc', 'ldpaths'),
+  join('etc', 'javaconf')
+] as const
+
+/**
+ * Relocates a portable macOS R runtime so hardcoded build-host `R_HOME_DIR`
+ * prefixes (e.g. `/Users/runner/work/_temp/...`) in `bin/R` and `etc/*` match
+ * the actual extracted `rHome`. Idempotent and safe to call on every reuse.
+ */
+export async function relocatePortableRHome(rHome: string, platform: PhiPlatform): Promise<void> {
+  if (platform === 'win32-x64') return
+  const binRPath = join(rHome, 'bin', 'R')
+  if (!existsSync(binRPath)) return
+  let binRText: string
+  try {
+    binRText = await readFile(binRPath, 'utf8')
+  } catch {
+    return
+  }
+  const match = /^R_HOME_DIR=(['"]?)([^'"\r\n]+)\1/m.exec(binRText)
+  if (!match?.[2]) return
+  const oldRHome = match[2].trim()
+  if (!oldRHome || oldRHome === rHome) return
+
+  for (const relPath of PORTABLE_R_TEXT_FILES) {
+    const filePath = join(rHome, relPath)
+    if (!existsSync(filePath)) continue
+    try {
+      const content = await readFile(filePath, 'utf8')
+      if (!content.includes(oldRHome)) continue
+      const updated = content.split(oldRHome).join(rHome)
+      await writeFile(filePath, updated, 'utf8')
+      if (relPath === join('bin', 'R')) {
+        await chmod(filePath, 0o755).catch(() => undefined)
+      }
+    } catch {
+      // Best-effort relocation for optional config files
+    }
+  }
+}
+
 /** Topological order for source packages (dependencies installed first). */
 export function topoSortPackages(
-  packages: Record<string, PhiRPackageSpec>,
+  packages: Record<string, Pick<PhiRPackageSpec, 'depends'>>,
   names: string[]
 ): string[] {
   const target = new Set(names)
@@ -355,6 +400,7 @@ async function ensurePhiREnvironmentImpl(options: EnsurePhiROptions): Promise<En
     try {
       const marker = JSON.parse(await readFile(markerPath, 'utf8')) as { lockDigest?: string }
       if (marker.lockDigest === lockDigest) {
+        await relocatePortableRHome(rHome, options.platform)
         emit({ phase: 'done', percent: 100, message: `R ${options.lock.r} environment ready` })
         return {
           envId: options.envId,
@@ -410,6 +456,7 @@ async function ensurePhiREnvironmentImpl(options: EnsurePhiROptions): Promise<En
       await rm(stagingRuntime, { recursive: true, force: true }).catch(() => undefined)
     }
   }
+  await relocatePortableRHome(rHome, options.platform)
 
   // 2. Download all package artifacts in parallel into content-addressed cache
   const entries = Object.entries(platformLock.packages)

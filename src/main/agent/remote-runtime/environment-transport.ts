@@ -62,14 +62,11 @@ export async function probeEnvironmentMarkerInRoots(
   for (const sharedRoot of sharedRoots) {
     const trimmed = sharedRoot.trim().replace(/\/+$/, '')
     if (!trimmed || trimmed === workspace.runtimeRoot) continue
-    const result = await workspace.execWithInput(
-      markerProbeScriptForRoot(trimmed, envId),
-      {
-        signal,
-        timeoutMs: PROBE_TIMEOUT_MS,
-        maxOutputBytes: MAX_METADATA_BYTES * 2
-      }
-    )
+    const result = await workspace.execWithInput(markerProbeScriptForRoot(trimmed, envId), {
+      signal,
+      timeoutMs: PROBE_TIMEOUT_MS,
+      maxOutputBytes: MAX_METADATA_BYTES * 2
+    })
     signal.throwIfAborted()
     const reply = probeReply(result.stdout, result.code)
     if (reply.status === 'ready' && reply.marker) {

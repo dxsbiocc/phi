@@ -1190,3 +1190,90 @@ test('installing a subcommand wrapper module expands to all sibling subcommands 
     f.cleanup()
   }
 })
+
+test('capability_install tracks plugin install lifecycle in pluginInstallJobs', async () => {
+  const { createPluginInstallJobs } = await import('../src/main/agent/plugins/plugin-install-jobs')
+  const f = fixture()
+  try {
+    const pluginPkg = metadata('plugin', 'metabolomics')
+    pluginPkg.title = 'Metabolomics'
+    f.registry.packages.push(pluginPkg)
+    const installJobs = createPluginInstallJobs()
+    let seenRunning = false
+    const service = createCapabilityService({
+      ...f.deps,
+      installJobs,
+      prepare: async (reg) => {
+        const current = installJobs.list()
+        seenRunning = current.some(
+          (job) =>
+            job.pluginId === 'metabolomics' && job.state === 'running' && job.action === 'install'
+        )
+        return reg
+      },
+      installPackages: async () => []
+    })
+    const found = await service.search(
+      { ...session, query: 'metabolomics', type: 'plugin' },
+      context
+    )
+    assert.equal(found.candidates.length, 1)
+    const res = await service.install(
+      { ...session, candidateId: found.candidates[0].candidateId, reason: 'Run LC-MS' },
+      context
+    )
+    assert.equal(res.ok, true)
+    assert.equal(seenRunning, true)
+    const jobs = installJobs.list()
+    assert.equal(jobs.length, 1)
+    assert.equal(jobs[0].pluginId, 'metabolomics')
+    assert.equal(jobs[0].state, 'succeeded')
+    assert.equal(jobs[0].action, 'install')
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('capability_install tracks MCP install lifecycle in installJobs with packageType=mcp', async () => {
+  const { createPluginInstallJobs } = await import('../src/main/agent/plugins/plugin-install-jobs')
+  const f = fixture()
+  try {
+    const mcpPkg = metadata('mcp', 'pubmed')
+    mcpPkg.title = 'PubMed'
+    f.registry.packages.push(mcpPkg)
+    const installJobs = createPluginInstallJobs()
+    let seenRunning = false
+    const service = createCapabilityService({
+      ...f.deps,
+      installJobs,
+      prepare: async (reg) => {
+        const current = installJobs.list()
+        seenRunning = current.some(
+          (job) =>
+            job.pluginId === 'pubmed' &&
+            job.packageType === 'mcp' &&
+            job.state === 'running' &&
+            job.action === 'install'
+        )
+        return reg
+      },
+      installPackages: async () => []
+    })
+    const found = await service.search({ ...session, query: 'pubmed', type: 'mcp' }, context)
+    assert.equal(found.candidates.length, 1)
+    const res = await service.install(
+      { ...session, candidateId: found.candidates[0].candidateId, reason: 'Search PubMed' },
+      context
+    )
+    assert.equal(res.ok, true)
+    assert.equal(seenRunning, true)
+    const jobs = installJobs.list()
+    assert.equal(jobs.length, 1)
+    assert.equal(jobs[0].pluginId, 'pubmed')
+    assert.equal(jobs[0].packageType, 'mcp')
+    assert.equal(jobs[0].state, 'succeeded')
+    assert.equal(jobs[0].action, 'install')
+  } finally {
+    f.cleanup()
+  }
+})

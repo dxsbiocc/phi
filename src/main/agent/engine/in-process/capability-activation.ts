@@ -27,6 +27,7 @@ import {
   sameLeasedSelection,
   selectMcpActivationCandidates,
   stableCompare,
+  type CapabilityActivationController,
   type CapabilityActivationControllerOptions,
   type CapabilityActivationResult,
   type SyncMcpResult
@@ -37,71 +38,10 @@ export {
   ensureEssentialCustomTool,
   ensureEssentialPhiTool,
   filterPlanRestoredTools,
+  type CapabilityActivationController,
   type CapabilityActivationControllerOptions,
   type CapabilityActivationResult,
   type SyncMcpResult
-}
-
-export interface CapabilityActivationController {
-  readonly threshold: number
-  readonly maxActiveNativeMcp: number
-  /** Current revision counter; increments on every state mutation for O(1) prompt caching. */
-  getRevision(): number
-  /** Bump revision when external capability state (wrappers, skills, agents) changes. */
-  markChanged(): void
-  /** Stores initial desktop MCP tools before session creation and determines direct exposure. */
-  setInitialDesktopMcp(handle: DesktopMcpHostTools | undefined): void
-  /** Stores initial leased MCP tools before session creation. */
-  setInitialLeasedMcp(tools: readonly CustomTool[]): void
-  /** Returns desktop MCP tools that should be included in `createAgentSession`'s initial `customTools`. */
-  getInitialActiveDesktopTools(): PhiTool[]
-  /** Returns leased MCP tools (wrapped `essential`) to push via `refreshMCPTools` on startup. */
-  getInitialActiveLeasedTools(): CustomTool[]
-  /** Synchronizes a refreshed desktop MCP binding, optionally auto-promoting specific tools. */
-  syncDesktopMcp(
-    handle: DesktopMcpHostTools | undefined,
-    options?: {
-      promoteNewlyAdded?: boolean
-      promoteNames?: readonly string[]
-      signal?: AbortSignal
-    }
-  ): Promise<SyncMcpResult>
-  /** Synchronizes updated leased MCP tools (e.g. `onToolsChanged` or connector toggle). */
-  syncLeasedMcp(
-    tools: readonly CustomTool[],
-    options?: {
-      promoteNewlyAdded?: boolean
-      promoteNames?: readonly string[]
-      signal?: AbortSignal
-    }
-  ): Promise<SyncMcpResult>
-  /** Records unavailable/failed/backoff MCP server names for `<phi_capabilities>` rendering. */
-  setUnavailableMcpServers(servers: readonly string[]): void
-  /** Lists unavailable MCP server names in deterministic sorted order. */
-  listUnavailableMcpServers(): string[]
-  /** Monotonically promotes deferred MCP tools by tool name or server name to top-level native tools. */
-  activate(
-    request: { tools?: readonly string[]; servers?: readonly string[] },
-    signal?: AbortSignal
-  ): Promise<CapabilityActivationResult>
-  /** Auto-promotes newly installed MCP tools to top-level native tools (subject to `maxActiveNativeMcp`). */
-  promoteNewlyInstalled(
-    toolNames: readonly string[],
-    signal?: AbortSignal
-  ): Promise<CapabilityActivationResult>
-  /** Current MCP summaries for rendering `<phi_capabilities>`. */
-  listMcpSummaries(): CapabilityMcpToolSummary[]
-  /** Current desktop MCP tool names (for conflict filtering and diffing). */
-  getDesktopToolNames(): Set<string>
-  /** Active desktop MCP tools eligible for controlled child-session proxying (§2.3). */
-  listActiveDesktopToolsForProxy(): PhiTool[]
-  /** Closes the currently held desktop MCP binding, if any. */
-  closeDesktopMcp(): Promise<void>
-  /** Snapshot & restore of monotonically activated MCP tool names (for Plan Mode transitions). */
-  snapshotActivatedNames(): string[]
-  restoreActivatedNames(names: readonly string[], signal?: AbortSignal): Promise<void>
-  /** Builds the first-class native `capability_activate` tool bound to this controller. */
-  buildActivateTool(): PhiTool
 }
 
 interface ControllerStateSnapshot {
@@ -252,6 +192,43 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
           throw new Error(`MCP tool "${toolName}" is currently deactivated`)
         }
         return current.execute(toolCallId, params, onUpdate, ctx, signal)
+      }
+    }
+  }
+
+  /**
+   * Adapts a worker-local (leased) OMP CustomTool into a PhiTool delegate for
+   * controlled child-session proxying so PlanStep/Specialists can invoke worker-local MCPs.
+   */
+  private wrapLeasedDelegateTool(tool: CustomTool): PhiTool {
+    const toolName = tool.name
+    const leasedTools = this.leasedTools
+    const activeNames = this.activeNames
+    return {
+      name: tool.name,
+      label: tool.label ?? tool.name,
+      description: tool.description ?? '',
+      site: 'runtime',
+      parameters: (tool.parameters ?? { type: 'object', properties: {} }) as Record<
+        string,
+        unknown
+      >,
+      loadMode: 'essential',
+      async execute(toolCallId, params, onUpdate, ctx, signal) {
+        const current = leasedTools.get(toolName)
+        if (!current) {
+          throw new Error(`MCP tool "${toolName}" is no longer connected`)
+        }
+        if (!activeNames.has(toolName)) {
+          throw new Error(`MCP tool "${toolName}" is currently deactivated`)
+        }
+        return (await current.execute(
+          toolCallId,
+          params as never,
+          onUpdate as never,
+          ctx as never,
+          signal
+        )) as Awaited<ReturnType<PhiTool['execute']>>
       }
     }
   }
@@ -901,6 +878,13 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
     return [...this.desktopTools.entries()]
       .filter(([name]) => this.activeNames.has(name))
       .map(([, tool]) => this.wrapDesktopDelegateTool(tool))
+      .sort((a, b) => stableCompare(a.name, b.name))
+  }
+
+  listActiveLeasedToolsForProxy(): PhiTool[] {
+    return [...this.leasedTools.entries()]
+      .filter(([name]) => this.activeNames.has(name) && !this.desktopTools.has(name))
+      .map(([, tool]) => this.wrapLeasedDelegateTool(tool))
       .sort((a, b) => stableCompare(a.name, b.name))
   }
 

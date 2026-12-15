@@ -37,6 +37,7 @@ import {
   applyAutoCompactionOverrides,
   applyEvalPythonInterpreterOverride,
   applyForeignHomeSkillsPolicy,
+  applyMainTodoEagerDefault,
   createPhiSettings,
   disableBundledSdkPersonality,
   disableNativeTaskTool,
@@ -231,7 +232,10 @@ async function createSessionBody(input: {
       ? desktopMemory.memoryBlock
       : undefined
   const noTools = record.noTools === 'all' || record.noTools === true
-  if (!noTools) disableFeaturedApiKeyAutoDiscovery(agentDir)
+  if (!noTools) {
+    applyMainTodoEagerDefault(settings)
+    disableFeaturedApiKeyAutoDiscovery(agentDir)
+  }
   const mcpServers = sessionMcpServers(record.mcpServers)
   const desktopMcpBinding = isRecord(record.desktopMcp)
     ? stringValue(record.desktopMcp.bindingId)
@@ -292,7 +296,11 @@ async function createSessionBody(input: {
       : {})
   })
   const stopKernelAgentRunNotices = dependencies.kernelServices?.agentRuns
-    ? agentRuns.subscribe(dependencies.kernelServices.agentRuns.listener(sessionId))
+    ? agentRuns.subscribe(
+        dependencies.kernelServices.agentRuns.listener(sessionId, {
+          awaitFinishBarriers: (runId) => agentRuns.awaitFinishBarriers(runId)
+        })
+      )
     : undefined
   const parentRef: { current?: CreateAgentSessionResult } = {}
   const browserTextVault = new BrowserTextVault()
@@ -305,7 +313,8 @@ async function createSessionBody(input: {
       managedShimController.setLocalExtension(initialExt.ecosystem, {
         envName: initialExt.envName,
         prefix: initialExt.prefix,
-        source: initialExt.source
+        source: initialExt.source,
+        ...(initialExt.rLibs ? { rLibs: initialExt.rLibs } : {})
       })
     }
   }
@@ -651,7 +660,8 @@ async function createSessionBody(input: {
         managedShimController.setLocalExtension(ext.ecosystem, {
           envName: ext.envName,
           prefix: ext.prefix,
-          source: ext.source
+          source: ext.source,
+          ...(ext.rLibs ? { rLibs: ext.rLibs } : {})
         })
       }
       applyEvalPythonInterpreterOverride(settings, next, () =>

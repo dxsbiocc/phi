@@ -823,7 +823,7 @@ assert.equal(shouldRegisterWslSetupTool('linux'), false)
 assert.equal(shouldRegisterWslSetupTool('freebsd'), false)
 assert.equal(shouldRegisterEnvBuildTool('local'), true)
 assert.equal(shouldRegisterEnvBuildTool(undefined), true)
-assert.equal(shouldRegisterEnvBuildTool('ssh'), false)
+assert.equal(shouldRegisterEnvBuildTool('ssh'), true)
 `
   const run = spawnSync('bun', ['-e', script], { cwd: process.cwd(), encoding: 'utf8' })
   assert.equal(run.status, 0, run.stderr || run.stdout)

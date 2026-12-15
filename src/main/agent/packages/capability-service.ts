@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
 import semver from 'semver'
@@ -27,6 +27,13 @@ import {
   selectUnifiedEntries,
   type IndexedRegistryEntry
 } from './capability-search-selection'
+import {
+  approvalDecision,
+  cancelled,
+  isAuthOnlyMcpInstall,
+  planFingerprint,
+  relevantPackageKeys
+} from './capability-service-helpers'
 import { prepareContentPackageInstall } from './content-source'
 import { listInstalledPackages } from './installed'
 import type {
@@ -517,11 +524,41 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         message: `本地能力 ${resolvedLocal.type}:${resolvedLocal.id} 当前处于禁用状态，无法通过远程目录下载；请在 Phi 能力/连接器设置中手动启用后再使用。`
       }
     }
-    const candidate = remembered.get(input.candidateId)
-    if (!candidate || candidate.sessionId !== input.runtimeSessionId) {
+    let candidate = remembered.get(input.candidateId)
+    if (candidate && candidate.sessionId === input.runtimeSessionId) {
+      remembered.delete(input.candidateId)
+    } else {
+      candidate = undefined
+      const parsedOfficial = parseOfficialCandidateId(input.candidateId)
+      if (parsedOfficial) {
+        const loaded = await deps.loadRegistries(parsedOfficial.type)
+        if (context.signal?.aborted) return cancelled()
+        assertCurrent(context)
+        const officialRegistries = loaded.registries.filter(isOfficialSource)
+        const preferred = collectPreferredRegistryEntries(officialRegistries, parsedOfficial.type)
+        const matched = preferred.get(`${parsedOfficial.type}:${parsedOfficial.id}`)
+        if (matched) {
+          const snapshot = structuredClone(matched.registry)
+          const fixedEntry = snapshot.packages.find(
+            (item) =>
+              item.type === matched.entry.type &&
+              item.id === matched.entry.id &&
+              item.version === matched.entry.version
+          )
+          if (fixedEntry) {
+            candidate = {
+              sessionId: input.runtimeSessionId,
+              createdAt: Date.now(),
+              registry: snapshot,
+              entry: fixedEntry
+            }
+          }
+        }
+      }
+    }
+    if (!candidate) {
       throw new Error('安装候选无效或已过期；请在当前会话重新搜索')
     }
-    remembered.delete(input.candidateId)
     let authoritativeSuiteIds: readonly string[] | undefined
     if (candidate.entry.type === 'wrapper' && deps.resolveWrapperSuite) {
       authoritativeSuiteIds = await deps
@@ -557,16 +594,29 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       (item) =>
         item.type === request.type && item.id === request.id && item.version === request.version
     )
+    const authOnlyMcp = await isAuthOnlyMcpInstall(
+      plan,
+      existingRoot,
+      candidate.registry,
+      candidate.entry,
+      deps,
+      packageEnabled,
+      context.signal
+    )
     if (
-      !(await isAuthOnlyMcpInstall(
-        plan,
-        existingRoot,
-        candidate.registry,
-        candidate.entry,
-        deps,
-        context.signal
-      ))
+      plan.packages.length === 0 &&
+      existingRoot &&
+      packageEnabled(existingRoot, deps.agentDir) &&
+      !authOnlyMcp
     ) {
+      return {
+        ok: true,
+        installed: false,
+        status: 'already_ready',
+        message: `能力 ${existingRoot.type}:${existingRoot.id} 已安装并启用，无需重复安装，请直接使用。`
+      }
+    }
+    if (!authOnlyMcp) {
       const approval: CapabilityApprovalRequest = {
         runtimeSessionId: input.runtimeSessionId,
         candidateId: input.candidateId,
@@ -603,78 +653,108 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         return current
       }
       checkPlan(candidate.registry)
-      const callerOptions = await deps.installerOptions?.(context)
-      const options: InstallerOptions = {
-        ...callerOptions,
-        ...planningOptions,
-        beforeCommit: () => {
-          assertCurrent(context)
-          callerOptions?.beforeCommit?.()
-          assertCurrent(context)
-        }
+      const beforeQueue = listInstalled()
+      const packageType = candidate.entry.type
+      const installAction: 'install' | 'upgrade' = beforeQueue.some(
+        (item) => item.type === packageType && item.id === candidate.entry.id
+      )
+        ? 'upgrade'
+        : 'install'
+      const installJob = deps.installJobs
+        ? deps.installJobs.begin({
+            pluginId: candidate.entry.id,
+            packageType,
+            title: candidate.entry.title || candidate.entry.id,
+            version: candidate.entry.version,
+            action: installAction
+          })
+        : undefined
+      if (deps.installJobs && !installJob) {
+        throw new Error(`${candidate.entry.title || candidate.entry.id} 正在安装或更新中。`)
       }
-      if (context.signal?.aborted) return cancelled()
-      assertCurrent(context)
-      let prepared = candidate.registry
-      if (plan.packages.length > 0) {
-        const prepare = candidate.prepare ?? deps.prepare ?? prepareApprovedContent
-        const plannedKeys = new Set(plan.packages.map((entry) => `${entry.type}:${entry.id}`))
-        const requestsToPrepare = requests.filter(
-          (req, index) => index === 0 || plannedKeys.has(`${req.type}:${req.id}`)
-        )
-        try {
-          for (const req of requestsToPrepare) {
-            prepared = await prepare(prepared, req, options, context.signal)
+      let installSucceeded = false
+      try {
+        const callerOptions = await deps.installerOptions?.(context)
+        const options: InstallerOptions = {
+          ...callerOptions,
+          ...planningOptions,
+          beforeCommit: () => {
+            assertCurrent(context)
+            callerOptions?.beforeCommit?.()
+            assertCurrent(context)
           }
-        } catch (error) {
-          if (context.signal?.aborted) return cancelled()
-          throw error
         }
-      }
-      if (context.signal?.aborted) return cancelled()
-      assertCurrent(context)
-      const currentPlan = checkPlan(prepared)
-      const beforeInstall = listInstalled()
-      if (currentPlan.packages.length > 0) {
-        try {
-          await (deps.installPackages ?? installPackages)(currentPlan, options)
-        } catch (error) {
-          if (context.signal?.aborted) return cancelled()
-          throw error
-        }
-      }
-      if (context.signal?.aborted) return cancelled()
-      assertCurrent(context)
-      const installed = listInstalled()
-      for (const item of installed) {
-        const isRoot = requests.some((req) => req.type === item.type && req.id === item.id)
-        const isNew = !beforeInstall.some(
-          (previous) => previous.type === item.type && previous.id === item.id
-        )
-        if (isRoot || isNew) enablePackage(item, options)
-      }
-      if (installed.some((item) => item.type === 'wrapper')) resetWrapperCompositionCatalogCache()
-      const packages = listInstalled()
-      const result: Extract<CapabilityInstallResult, { ok: true; installed: true }> = {
-        ok: true,
-        installed: true,
-        root: currentPlan.root,
-        packages,
-        usage: packages
-          .filter(
-            (item) =>
-              requests.some((req) => req.type === item.type && req.id === item.id) ||
-              currentPlan.packages.some((entry) => entry.type === item.type && entry.id === item.id)
+        if (context.signal?.aborted) return cancelled()
+        assertCurrent(context)
+        let prepared = candidate.registry
+        if (plan.packages.length > 0) {
+          const prepare = candidate.prepare ?? deps.prepare ?? prepareApprovedContent
+          const plannedKeys = new Set(plan.packages.map((entry) => `${entry.type}:${entry.id}`))
+          const requestsToPrepare = requests.filter(
+            (req, index) => index === 0 || plannedKeys.has(`${req.type}:${req.id}`)
           )
-          .map((item) => ({
-            type: item.type,
-            id: item.id,
-            path: item.type === 'skill' ? join(item.dir, 'SKILL.md') : item.dir
-          }))
+          try {
+            for (const req of requestsToPrepare) {
+              prepared = await prepare(prepared, req, options, context.signal)
+            }
+          } catch (error) {
+            if (context.signal?.aborted) return cancelled()
+            throw error
+          }
+        }
+        if (context.signal?.aborted) return cancelled()
+        assertCurrent(context)
+        const currentPlan = checkPlan(prepared)
+        const beforeInstall = listInstalled()
+        if (currentPlan.packages.length > 0) {
+          try {
+            await (deps.installPackages ?? installPackages)(currentPlan, options)
+          } catch (error) {
+            if (context.signal?.aborted) return cancelled()
+            throw error
+          }
+        }
+        if (context.signal?.aborted) return cancelled()
+        assertCurrent(context)
+        const installed = listInstalled()
+        for (const item of installed) {
+          const isRoot = requests.some((req) => req.type === item.type && req.id === item.id)
+          const isNew = !beforeInstall.some(
+            (previous) => previous.type === item.type && previous.id === item.id
+          )
+          if (isRoot || isNew) enablePackage(item, options)
+        }
+        if (installed.some((item) => item.type === 'wrapper')) resetWrapperCompositionCatalogCache()
+        const packages = listInstalled()
+        const result: Extract<CapabilityInstallResult, { ok: true; installed: true }> = {
+          ok: true,
+          installed: true,
+          root: currentPlan.root,
+          packages,
+          usage: packages
+            .filter(
+              (item) =>
+                requests.some((req) => req.type === item.type && req.id === item.id) ||
+                currentPlan.packages.some(
+                  (entry) => entry.type === item.type && entry.id === item.id
+                )
+            )
+            .map((item) => ({
+              type: item.type,
+              id: item.id,
+              path: item.type === 'skill' ? join(item.dir, 'SKILL.md') : item.dir
+            }))
+        }
+        assertCurrent(context)
+        await deps.afterInstall?.(result, context)
+        installSucceeded = true
+        installJob?.succeed()
+        return result
+      } finally {
+        if (!installSucceeded) {
+          installJob?.fail(installAction === 'upgrade' ? 'upgrade-failed' : 'install-failed')
+        }
       }
-      assertCurrent(context)
-      await deps.afterInstall?.(result, context)
-      return result
     })
   }
 
@@ -764,6 +844,19 @@ function validSession(value: unknown): value is string {
 function parseLocalCandidateId(candidateId: string): { type: PackageType; id: string } | undefined {
   if (!candidateId.startsWith('local:')) return undefined
   const rest = candidateId.slice('local:'.length)
+  const sep = rest.indexOf(':')
+  if (sep <= 0 || sep === rest.length - 1) return undefined
+  const type = rest.slice(0, sep)
+  const id = rest.slice(sep + 1)
+  if (!PACKAGE_TYPES.includes(type as PackageType) || !id) return undefined
+  return { type: type as PackageType, id }
+}
+
+function parseOfficialCandidateId(
+  candidateId: string
+): { type: PackageType; id: string } | undefined {
+  if (!candidateId.startsWith('official:')) return undefined
+  const rest = candidateId.slice('official:'.length)
   const sep = rest.indexOf(':')
   if (sep <= 0 || sep === rest.length - 1) return undefined
   const type = rest.slice(0, sep)
@@ -876,99 +969,4 @@ function approvalPackages(
   }
   for (const root of roots) visit(root)
   return [...result.values()]
-}
-
-function relevantPackageKeys(
-  plan: InstallPlan,
-  packages: readonly CapabilityApprovalPackage[]
-): Set<string> {
-  const keys = new Set<string>([`${plan.root.type}:${plan.root.id}`])
-  for (const entry of plan.packages) keys.add(`${entry.type}:${entry.id}`)
-  for (const entry of packages) keys.add(`${entry.type}:${entry.id}`)
-  return keys
-}
-
-function planFingerprint(
-  plan: InstallPlan,
-  installed: InstalledPackage[],
-  relevantKeys: ReadonlySet<string>
-): string {
-  const keys = new Set(relevantKeys)
-  keys.add(`${plan.root.type}:${plan.root.id}`)
-  for (const entry of plan.packages) keys.add(`${entry.type}:${entry.id}`)
-  return createHash('sha256')
-    .update(
-      stableJson({
-        root: plan.root,
-        packages: plan.packages.map((entry) => ({ ...entry, sourceRegistry: undefined })),
-        installed: installed
-          .filter((item) => keys.has(`${item.type}:${item.id}`))
-          .map((item) => ({
-            type: item.type,
-            id: item.id,
-            version: item.version,
-            sha256: item.sha256,
-            enabled: item.enabled
-          }))
-          .sort((left, right) =>
-            `${left.type}:${left.id}`.localeCompare(`${right.type}:${right.id}`)
-          )
-      })
-    )
-    .digest('hex')
-}
-
-function stableJson(value: unknown): string {
-  return JSON.stringify(value, (_key, item: unknown) =>
-    isRecord(item)
-      ? Object.fromEntries(
-          Object.keys(item)
-            .sort()
-            .map((key) => [key, item[key]])
-        )
-      : item
-  )
-}
-
-function approvalDecision(decision: Promise<boolean>, signal?: AbortSignal): Promise<boolean> {
-  if (!signal) return decision
-  if (signal.aborted) return Promise.resolve(false)
-  return new Promise((resolve, reject) => {
-    const onAbort = (): void => {
-      resolve(false)
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-    void decision.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
-  })
-}
-
-async function isAuthOnlyMcpInstall(
-  plan: InstallPlan,
-  existingRoot: InstalledPackage | undefined,
-  registry: LocalRegistry,
-  entry: RegistryPackageEntry,
-  deps: CapabilityServiceDependencies,
-  signal?: AbortSignal
-): Promise<boolean> {
-  if (
-    plan.packages.length > 0 ||
-    existingRoot?.type !== 'mcp' ||
-    !packageEnabled(existingRoot, deps.agentDir) ||
-    !deps.inspectMcpAuth
-  ) {
-    return false
-  }
-  const info = await deps
-    .inspectMcpAuth({ registry, entry, installed: existingRoot }, signal)
-    .catch(() => undefined)
-  return Boolean(info?.authRequired && info.authenticated === false)
-}
-
-function cancelled(): Extract<CapabilityInstallResult, { ok: false }> {
-  return {
-    ok: false,
-    installed: false,
-    status: 'cancelled',
-    message: '安装已取消；请继续使用现有功能'
-  }
 }

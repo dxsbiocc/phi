@@ -313,6 +313,7 @@ export {
   type PreCallBindingCheckResult,
   type TaskCapabilityCandidate
 } from './lib/capability-discovery'
+export { scanWorkspaceFileExtensions } from './lib/workspace-data-signals'
 export {
   ExecutionEvidenceStore,
   SubtaskRecoveryBudget,

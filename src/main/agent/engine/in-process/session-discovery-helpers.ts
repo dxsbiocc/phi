@@ -8,6 +8,7 @@ import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 import {
   buildDiscoveryContextKey,
   discoverTaskCapabilities,
+  scanWorkspaceFileExtensions,
   type DiscoveryContext,
   type KnownDirectCapability,
   type PhiExtensionEnvironmentBinding
@@ -23,7 +24,23 @@ import {
   type CapabilityCatalogSnapshot
 } from './capability-prerouter'
 import type { SessionResourceSnapshot } from './session-resource-input'
-import { stringValue } from './common'
+import { stringValue, isRecord } from './common'
+
+export function extractInstalledPluginIdsFromInstallResult(result: unknown): string[] {
+  if (!isRecord(result) || result.ok !== true || result.installed !== true) return []
+  const ids = new Set<string>()
+  const collect = (item: unknown): void => {
+    if (!isRecord(item)) return
+    if (item.type === 'plugin' && typeof item.id === 'string' && item.id.trim().length > 0) {
+      ids.add(item.id.trim())
+    }
+  }
+  collect(result.root)
+  if (Array.isArray(result.packages)) {
+    for (const pkg of result.packages) collect(pkg)
+  }
+  return [...ids].sort()
+}
 
 export function collectKnownDirectCapabilities(options: {
   readonly snapshot: SessionResourceSnapshot
@@ -124,6 +141,7 @@ export function buildMainDiscoveryContext(options: {
       })
     }
   }
+  const workspaceFileExtensions = scanWorkspaceFileExtensions(options.cwd)
   return {
     projectId: stringValue(options.record.projectId, options.cwd),
     taskGoal: options.prompt,
@@ -136,6 +154,7 @@ export function buildMainDiscoveryContext(options: {
     envFingerprint: options.environmentBinding?.ref ?? 'unbound',
     egressAuthorized: options.record.mcpEgressAuthorized === true,
     registeredTools: [...new Set([...options.customToolNames, ...options.sessionToolNames])],
+    ...(workspaceFileExtensions.length > 0 ? { workspaceFileExtensions } : {}),
     ...(forbiddenIds.length > 0 ? { forbiddenIds } : {}),
     ...(preferredIds.length > 0 ? { preferredIds } : {}),
     ...(requiredRefs.length > 0 ? { requiredRefs } : {})
@@ -325,18 +344,21 @@ export function createPlanStepDiscoveryExtension(options: {
 
       const forbiddenIds = options.getForbiddenIds?.()
       const egressAuthorized = options.getEgressAuthorized?.()
+      const executionHost = options.executionHost ?? 'local'
+      const workspaceFileExtensions = scanWorkspaceFileExtensions(options.cwd)
       const context: DiscoveryContext = {
         projectId: options.cwd,
         taskGoal: event.prompt,
         role: 'PlanStep',
         mode: 'plan_execute',
-        executionHost: options.executionHost ?? 'local',
+        executionHost,
         ...(egressAuthorized !== undefined ? { egressAuthorized } : {}),
         platform: process.platform,
         catalogGeneration: capabilityCatalog?.generation ?? 'default',
         permissionVersion: 1,
         envFingerprint: options.getEnvironmentRef() ?? 'unbound',
         registeredTools: [...options.getRegisteredTools()],
+        ...(workspaceFileExtensions.length > 0 ? { workspaceFileExtensions } : {}),
         ...(forbiddenIds && forbiddenIds.length > 0 ? { forbiddenIds } : {})
       }
       const contextKey = buildDiscoveryContextKey(context)
@@ -362,7 +384,9 @@ export function createPlanStepDiscoveryExtension(options: {
         (block) => !block.startsWith(PLAN_STEP_TASK_CANDIDATES_PREFIX)
       )
       if (discoveryMode !== 'inject' || !delivery.injectedBlock) {
-        return stripped.length !== event.systemPrompt.length ? { systemPrompt: stripped } : undefined
+        return stripped.length !== event.systemPrompt.length
+          ? { systemPrompt: stripped }
+          : undefined
       }
       for (const item of delivery.delivered) {
         recommendedKeys.add(item.canonicalKey)

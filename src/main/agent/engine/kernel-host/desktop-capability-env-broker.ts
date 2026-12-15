@@ -25,6 +25,7 @@ export const DESKTOP_CAPABILITY_ENV_SKILL_HOST_CAPABILITIES = [
   'resources.configure',
   'environments.bindSession',
   'environments.diagnose',
+  'environments.storageConfigure',
   'environments.build',
   'environments.setupWsl',
   'environments.request',
@@ -203,6 +204,22 @@ function registerEnvironmentServices(
         },
         scope.legacy
       ) as Promise<KernelHostCapabilityResult<'environments.diagnose'>>
+    }),
+    client.registerHostCapability('environments.storageConfigure', async (params, context) => {
+      const scope = await serviceContext(options, context)
+      if (params.runtimeSessionId) {
+        assertKernelIdentity(params.runtimeSessionId, scope.binding.kernelSessionId, 'environment')
+      }
+      assertNoForgedRemoteIdentity(params)
+      return options.services.invoke(
+        'environments.storageConfigure',
+        {
+          ...params,
+          runtimeSessionId: scope.binding.runtimeSessionId,
+          ...remoteIdentityFields(scope.binding)
+        },
+        scope.legacy
+      ) as Promise<KernelHostCapabilityResult<'environments.storageConfigure'>>
     }),
     client.registerHostCapability('environments.build', async (params, context) => {
       const scope = await serviceContext(options, context)

@@ -36,6 +36,7 @@ export interface CapabilitySkillSummary {
   readonly description?: string
   readonly filePath?: string
   readonly hide?: boolean
+  readonly attachTo?: readonly string[]
 }
 
 export interface CapabilitySpecialistSummary {

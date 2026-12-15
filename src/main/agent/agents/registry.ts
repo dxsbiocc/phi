@@ -38,9 +38,10 @@ import { isAgentRunCancelActor, type AgentRunCancelActor } from '../../../shared
 import type { BackgroundAgentStepEntry } from '../../../shared/backgroundJobTypes'
 import { hostBlockedReport, PlanHostBlockedError } from './plan-host-block'
 import { computeToolStepUpdate, recordProgressStep, settleStepsForRunState } from './recent-steps'
+import { agentRunDisplayName, runtimeDiagnosticCandidate } from './runtime-diagnostics'
 import { WriteLeaseStore } from './write-leases'
 
-export { isAgentRunCancelActor, type AgentRunCancelActor }
+export { agentRunDisplayName, isAgentRunCancelActor, type AgentRunCancelActor }
 export type { AgentSteerSource }
 
 export interface AgentRunCancelCause {
@@ -292,6 +293,7 @@ export class AgentRunRegistry {
   private readonly runs = new Map<string, RunRecord>()
   private readonly queue: RunRecord[] = []
   private readonly listeners = new Set<AgentRunListener>()
+  private readonly finishBarriers = new Map<string, Set<Promise<void>>>()
   private active = 0
   private sequence = 0
   private toolRuns = 0
@@ -307,6 +309,36 @@ export class AgentRunRegistry {
     this.limits = { ...DEFAULT_AGENT_RUN_LIMITS, ...options.limits }
     this.now = options.now ?? Date.now
     this.admission = options.admission
+  }
+
+  /**
+   * Registers a best-effort async barrier (e.g. draining a child transcript queue) that
+   * completion announcers can await before emitting parent-level completion.
+   */
+  registerFinishBarrier(runId: string, barrier: Promise<unknown>): void {
+    let set = this.finishBarriers.get(runId)
+    if (!set) {
+      set = new Set()
+      this.finishBarriers.set(runId, set)
+    }
+    const settled = Promise.resolve(barrier).then(
+      () => undefined,
+      () => undefined
+    )
+    set.add(settled)
+    void settled.finally(() => {
+      const current = this.finishBarriers.get(runId)
+      if (!current) return
+      current.delete(settled)
+      if (current.size === 0) this.finishBarriers.delete(runId)
+    })
+  }
+
+  /** Waits up to `timeoutMs` for all finish barriers registered for `runId` to settle. */
+  async awaitFinishBarriers(runId: string, timeoutMs = 3000): Promise<void> {
+    const barriers = this.finishBarriers.get(runId)
+    if (!barriers || barriers.size === 0) return
+    await raceWithGrace(Promise.all([...barriers]), timeoutMs)
   }
 
   launch(input: AgentLaunchInput): AgentRunHandle {
@@ -963,26 +995,4 @@ export class AgentRunRegistry {
       }
     }
   }
-}
-
-function runtimeDiagnosticCandidate(error: unknown): string | undefined {
-  const parts: string[] = []
-  const primary = errorMessage(error).trim()
-  if (primary) parts.push(primary)
-  if (error instanceof Error && error.cause !== undefined) {
-    const causeMsg = errorMessage(error.cause).trim()
-    if (causeMsg && !primary.includes(causeMsg)) parts.push(causeMsg)
-  }
-  const code =
-    typeof error === 'object' &&
-    error !== null &&
-    typeof (error as { code?: unknown }).code === 'string'
-      ? (error as { code: string }).code.trim()
-      : ''
-  if (code && !parts.some((part) => part.includes(code))) parts.push(code)
-  return parts.length > 0 ? parts.join(': ') : undefined
-}
-
-export function agentRunDisplayName(run: Pick<AgentRunSnapshot, 'agent' | 'displayName'>): string {
-  return run.displayName ?? run.agent
 }

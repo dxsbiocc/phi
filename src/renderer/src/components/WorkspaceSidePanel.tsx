@@ -22,8 +22,6 @@ import { ResultDownloadStatus } from '../features/file-preview/components/Result
 import { ProjectFileTree } from '../features/file-preview/components/ProjectFileTree'
 import { useHasClearableBackgroundJobs } from '../features/jobs/hooks/useBackgroundJobsData'
 import { jobsCopy } from '../features/jobs/lib/jobsCopy'
-import { useHasMessages } from '../features/messages/hooks/useMessages'
-import { messagesCopy } from '../features/messages/lib/messagesCopy'
 
 const ClearIcon = PhiIcons.action.delete
 const DirectoryTreeIcon = PhiIcons.entity.directoryTree
@@ -60,38 +58,11 @@ function JobsClearSlotAction({
   )
 }
 
-function MessagesClearSlotAction({
-  onClear,
-  actionSx
-}: {
-  onClear: () => void
-  actionSx: Record<string, unknown>
-}): React.JSX.Element {
-  useUiLanguage()
-  const hasMessages = useHasMessages()
-  return (
-    <Tooltip title={messagesCopy.clearAllMessages}>
-      <span style={{ display: 'inline-flex' }}>
-        <IconButton
-          type="button"
-          aria-label={messagesCopy.clearAllMessages}
-          disabled={!hasMessages}
-          onClick={onClear}
-          sx={actionSx}
-        >
-          <ClearIcon size={14} />
-        </IconButton>
-      </span>
-    </Tooltip>
-  )
-}
-
 function WorkspaceSidePanelSlotActions({
   mode,
   maximized,
   showLayoutAction,
   onClearJobs,
-  onClearMessages,
   onRefreshJobs,
   onToggleMaximized,
   onClose
@@ -100,7 +71,6 @@ function WorkspaceSidePanelSlotActions({
   maximized: boolean
   showLayoutAction: boolean
   onClearJobs?: () => void
-  onClearMessages?: () => void
   onRefreshJobs?: () => void
   onToggleMaximized: () => void
   onClose: () => void
@@ -131,9 +101,6 @@ function WorkspaceSidePanelSlotActions({
     >
       {mode === 'jobs' && onClearJobs ? (
         <JobsClearSlotAction onClear={onClearJobs} actionSx={actionSx} />
-      ) : null}
-      {mode === 'messages' && onClearMessages ? (
-        <MessagesClearSlotAction onClear={onClearMessages} actionSx={actionSx} />
       ) : null}
       {showLayoutAction ? (
         <Tooltip title={maximized ? windowUiCopy.restorePanels : windowUiCopy.expandPanel(label)}>
@@ -287,7 +254,6 @@ export function WorkspaceSidePanel({
   singleVisibleMode = null,
   onCloseSlot,
   onClearJobs,
-  onClearMessages,
   onRefreshJobs,
   onToggleMaximized,
   renderSlot
@@ -299,7 +265,6 @@ export function WorkspaceSidePanel({
   singleVisibleMode?: WorkspaceSidePanelMode | null
   onCloseSlot: (mode: WorkspaceSidePanelMode) => void
   onClearJobs?: () => void
-  onClearMessages?: () => void
   onRefreshJobs?: () => void
   onToggleMaximized: (mode: WorkspaceSidePanelMode) => void
   renderSlot: (
@@ -356,7 +321,6 @@ export function WorkspaceSidePanel({
             maximized={maximized === mode}
             showLayoutAction
             onClearJobs={onClearJobs}
-            onClearMessages={onClearMessages}
             onRefreshJobs={onRefreshJobs}
             onToggleMaximized={() => onToggleMaximized(mode)}
             onClose={() => onCloseSlot(mode)}

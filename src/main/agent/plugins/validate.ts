@@ -384,7 +384,8 @@ function validateEnvironments(
   for (const [name, declaration] of Object.entries(manifest.environments ?? {})) {
     let pathOk = true
     if (declaration.spec) {
-      pathOk = validateDeclaredEnvPath(name, 'spec', declaration.spec, 'environment.yml', fail) && pathOk
+      pathOk =
+        validateDeclaredEnvPath(name, 'spec', declaration.spec, 'environment.yml', fail) && pathOk
     }
     if (declaration.r) {
       pathOk = validateDeclaredEnvPath(name, 'r', declaration.r, 'r.yaml', fail) && pathOk
@@ -397,14 +398,19 @@ function validateEnvironments(
 
     const primaryRel = declaration.spec ?? declaration.r ?? declaration.pyproject
     if (!primaryRel) {
-      fail(`environments.${name}`, `environment '${name}' must declare at least one of spec, r, or pyproject`)
+      fail(
+        `environments.${name}`,
+        `environment '${name}' must declare at least one of spec, r, or pyproject`
+      )
       continue
     }
 
     const envRelDir = dirname(primaryRel)
     const envDir = join(pluginDir, envRelDir)
 
-    const specPath = declaration.spec ? join(pluginDir, declaration.spec) : join(envDir, 'environment.yml')
+    const specPath = declaration.spec
+      ? join(pluginDir, declaration.spec)
+      : join(envDir, 'environment.yml')
     const spec = declaration.spec
       ? validateEnvironmentSpec(specPath, name, declaration.spec, fail)
       : isFile(specPath)
@@ -439,11 +445,8 @@ function validateEnvironments(
         ? rLockPath
         : undefined
     const hasModernBackend = Boolean(rPath || pyprojectPath || modernLockPath)
-    const backend: 'phi-r' | 'uv' | 'conda' = pyprojectPath || isFile(uvLockPath)
-      ? 'uv'
-      : rPath || isFile(rLockPath)
-        ? 'phi-r'
-        : 'conda'
+    const backend: 'phi-r' | 'uv' | 'conda' =
+      pyprojectPath || isFile(uvLockPath) ? 'uv' : rPath || isFile(rLockPath) ? 'phi-r' : 'conda'
 
     const { locks, valid: locksValid } = validateEnvironmentLocks(
       pluginDir,

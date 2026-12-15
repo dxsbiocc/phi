@@ -372,7 +372,7 @@ export class ManagedEnvShimController {
           .sort(([a], [b]) => a.localeCompare(b))
           .map(([k, v]) => `${k}=${v}`)
           .join(',')
-        return `${r.ecosystem}:${r.source}:${r.envName}:${r.prefix}:${r.lockSha256 ?? ''}:${r.preserveLdLibraryPath ? 'ld1' : 'ld0'}:[${execSig}]`
+        return `${r.ecosystem}:${r.source}:${r.envName}:${r.prefix}:${r.rLibs ?? ''}:${r.lockSha256 ?? ''}:${r.preserveLdLibraryPath ? 'ld1' : 'ld0'}:[${execSig}]`
       })
       .join(';')
     const dirHash = createHash('sha256')
@@ -422,6 +422,7 @@ export class ManagedEnvShimController {
           prefix: res.prefix,
           executablePath,
           preserveLdLibraryPath: res.preserveLdLibraryPath,
+          ...(res.rLibs ? { rLibs: res.rLibs } : {}),
           isVenv,
           allowHostBypass: this.allowHostBypass
         }
