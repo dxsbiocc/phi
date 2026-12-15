@@ -85,7 +85,13 @@ function loadEnvironmentAtPrefix(
     if (!existsSync(join(linuxPrefix, 'conda-meta'))) {
       throw new Error(`environment ${envId} is not ready (status: WSL prefix is missing)`)
     }
-    return { envId, prefix: linuxPrefix, metadata, wsl, ...(shared ? { shared: true, sourceRoot } : { sourceRoot }) }
+    return {
+      envId,
+      prefix: linuxPrefix,
+      metadata,
+      wsl,
+      ...(shared ? { shared: true, sourceRoot } : { sourceRoot })
+    }
   }
   return { envId, prefix, metadata, ...(shared ? { shared: true, sourceRoot } : { sourceRoot }) }
 }

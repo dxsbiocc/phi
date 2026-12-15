@@ -735,7 +735,9 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
             .filter(
               (item) =>
                 requests.some((req) => req.type === item.type && req.id === item.id) ||
-                currentPlan.packages.some((entry) => entry.type === item.type && entry.id === item.id)
+                currentPlan.packages.some(
+                  (entry) => entry.type === item.type && entry.id === item.id
+                )
             )
             .map((item) => ({
               type: item.type,

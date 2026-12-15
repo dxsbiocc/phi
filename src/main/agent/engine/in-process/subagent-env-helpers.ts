@@ -128,20 +128,20 @@ export async function listSessionAgentRuns(params?: unknown): Promise<unknown[]>
   }
   return [...sessions.entries()].flatMap(([agentSessionId, entry]) =>
     (entry.agentRuns?.list() ?? []).map((run) => ({
-        agentSessionId,
-        agentRunId: run.id,
-        agentName: agentRunDisplayName(run),
-        task: run.task,
-        state: run.state,
-        background: run.background,
-        origin: run.origin ?? 'tool',
-        startedAt: run.startedAt,
-        ...(run.completedAt !== undefined ? { completedAt: run.completedAt } : {}),
-        ...(run.lastStep ? { lastStep: run.lastStep } : {}),
-        ...(run.recentSteps?.length ? { recentSteps: run.recentSteps } : {}),
-        ...(run.toolCalls !== undefined ? { toolCalls: run.toolCalls } : {}),
-        ...(run.toolCallId ? { toolCallId: run.toolCallId } : {})
-      }))
+      agentSessionId,
+      agentRunId: run.id,
+      agentName: agentRunDisplayName(run),
+      task: run.task,
+      state: run.state,
+      background: run.background,
+      origin: run.origin ?? 'tool',
+      startedAt: run.startedAt,
+      ...(run.completedAt !== undefined ? { completedAt: run.completedAt } : {}),
+      ...(run.lastStep ? { lastStep: run.lastStep } : {}),
+      ...(run.recentSteps?.length ? { recentSteps: run.recentSteps } : {}),
+      ...(run.toolCalls !== undefined ? { toolCalls: run.toolCalls } : {}),
+      ...(run.toolCallId ? { toolCallId: run.toolCallId } : {})
+    }))
   )
 }
 
@@ -180,4 +180,24 @@ export function logAuditWorkspaceDrift(
       `(added=${drift.added.length}, modified=${drift.modified.length}, removed=${drift.removed.length}` +
       `${drift.truncated ? ', truncated=true' : ''}): ${sample.join(', ')}`
   )
+}
+
+export function attachSubagentAbortCleanup(
+  adapted: { dispose: () => Promise<void> },
+  sessionId: string,
+  runId: string,
+  signal: AbortSignal
+): void {
+  const onAbort = (): void => {
+    cancelPendingToolApprovals({ sessionId, agentRunId: runId, reason: 'Agent run stopped' })
+    const cleanup = cleanupSpecialistRunResources(sessionId, runId)
+    sessions.get(sessionId)?.agentRuns?.trackCleanup(runId, cleanup)
+  }
+  if (signal.aborted) onAbort()
+  else signal.addEventListener('abort', onAbort, { once: true })
+  const originalDispose = adapted.dispose.bind(adapted)
+  adapted.dispose = async (): Promise<void> => {
+    signal.removeEventListener('abort', onAbort)
+    await originalDispose()
+  }
 }

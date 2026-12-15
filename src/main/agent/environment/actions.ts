@@ -445,8 +445,7 @@ export function createManagedEnvironmentActions(
     const indexed = new Set(Object.keys(index.environments))
     await Promise.all(
       listDirectoryNames(join(currentRoot(), 'envs')).map(async (envId) => {
-        if (!indexed.has(envId))
-          sizes.set(envId, await sizeOf(join(currentRoot(), 'envs', envId)))
+        if (!indexed.has(envId)) sizes.set(envId, await sizeOf(join(currentRoot(), 'envs', envId)))
       })
     )
     const guarded: string[] = []

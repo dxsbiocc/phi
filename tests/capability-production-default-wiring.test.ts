@@ -266,9 +266,7 @@ if (!bunRuntime) {
 
     const entry = sessions.get(sessionId)
     assert.ok(entry, 'session must be registered in sessions map')
-    const { readTodoEagerSetting } = await import(
-      '../src/main/agent/engine/in-process/settings'
-    )
+    const { readTodoEagerSetting } = await import('../src/main/agent/engine/in-process/settings')
     assert.equal(
       readTodoEagerSetting(entry.result.session.settings),
       'preferred',
@@ -1288,12 +1286,10 @@ test('local sessionResources builds capabilityCatalog, installedPluginIds dedupl
 })
 
 test('specialist-only skills (attachTo without main) route to their specialist instead of leaking as main skills', async () => {
-  const { toCatalogEntriesFromSnapshot, liveResourceBlock } = await import(
-    '../src/main/agent/engine/in-process/live-resource-prompt'
-  )
-  const { discoverTaskCapabilities } = await import(
-    '../src/main/agent/engine/phi-extension/lib/capability-discovery'
-  )
+  const { toCatalogEntriesFromSnapshot, liveResourceBlock } =
+    await import('../src/main/agent/engine/in-process/live-resource-prompt')
+  const { discoverTaskCapabilities } =
+    await import('../src/main/agent/engine/phi-extension/lib/capability-discovery')
   const snapshot = {
     personaMarkdown: '',
     skills: [
@@ -1328,16 +1324,23 @@ test('specialist-only skills (attachTo without main) route to their specialist i
     getAgentsFiles: () => ({ agentsFiles: [] })
   } as unknown as import('../src/main/agent/engine/in-process/session-factory').DefaultResourceLoader
   const block = liveResourceBlock(fakeLoader, snapshot, true)
-  assert.ok(!block.includes('omics-visualization'), 'specialist-only skill must not be listed in main Skills')
+  assert.ok(
+    !block.includes('omics-visualization'),
+    'specialist-only skill must not be listed in main Skills'
+  )
   assert.ok(block.includes('general-guide'), 'main-attached skill must remain listed')
 
-  const entries = toCatalogEntriesFromSnapshot(snapshot, [], [
-    {
-      name: 'omics-visualization',
-      description: 'Render publication-ready omics figures. Trigger: 火山图、科研配图',
-      attachTo: ['Visualization']
-    }
-  ])
+  const entries = toCatalogEntriesFromSnapshot(
+    snapshot,
+    [],
+    [
+      {
+        name: 'omics-visualization',
+        description: 'Render publication-ready omics figures. Trigger: 火山图、科研配图',
+        attachTo: ['Visualization']
+      }
+    ]
+  )
   assert.equal(
     entries.some((e) => e.ref.kind === 'skill' && e.ref.id === 'omics-visualization'),
     false,

@@ -59,7 +59,11 @@ function connectResultError(result: unknown, serverName: string): string | undef
   const errors = result.errors
   if (errors instanceof Map) {
     const msg = errors.get(serverName)
-    return typeof msg === 'string' && msg.trim() ? msg.trim() : errors.has(serverName) ? 'unknown error' : undefined
+    return typeof msg === 'string' && msg.trim()
+      ? msg.trim()
+      : errors.has(serverName)
+        ? 'unknown error'
+        : undefined
   }
   if (isRecord(errors) && typeof errors[serverName] === 'string') {
     const msg = errors[serverName].trim()

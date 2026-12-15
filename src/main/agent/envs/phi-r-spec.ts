@@ -17,47 +17,17 @@ import {
   topoSortPackages,
   type EnsurePhiRResult,
   type PhiRLockPlatform,
-  type PhiRProgressEvent,
   type PhiRRepo
 } from './phi-r'
 import type { PhiPlatform } from './platform'
+import type {
+  EnsurePhiRFromSpecOptions,
+  PhiRSpec,
+  PhiRSpecArchivedPackage,
+  PhiRSpecGitHubPackage
+} from './phi-r-spec-types'
 
-export interface PhiRSpecGitHubPackage {
-  name: string
-  repo: string
-  ref: string
-  sha256?: string
-}
-
-export interface PhiRSpecArchivedPackage {
-  name: string
-  version: string
-}
-
-export interface PhiRSpec {
-  id: string
-  r: string
-  bioconductor?: string
-  platforms?: PhiRLockPlatform[]
-  repos: Record<string, PhiRRepo>
-  packages: string[]
-  archived?: PhiRSpecArchivedPackage[]
-  github: PhiRSpecGitHubPackage[]
-}
-
-export interface EnsurePhiRFromSpecOptions {
-  root: string
-  envId: string
-  specPath: string
-  platform: PhiPlatform
-  fetch?: typeof globalThis.fetch
-  onProgress?: (event: PhiRProgressEvent) => void
-  /** Override R_HOME discovery (used by tests or explicit host overrides). */
-  rHome?: string
-  /** Override R script execution (used by tests). */
-  runRCommand?: (cmd: string, args: string[], env: NodeJS.ProcessEnv) => Promise<string>
-  extractArchive?: (archivePath: string, destDir: string, kind: 'zip' | 'tar.gz') => Promise<void>
-}
+export type { EnsurePhiRFromSpecOptions, PhiRSpec, PhiRSpecArchivedPackage, PhiRSpecGitHubPackage }
 
 export class PhiRRuntimeUnavailableError extends Error {
   constructor(message: string) {
@@ -314,7 +284,9 @@ async function downloadFile(
         await rename(tmp, destPath)
         return digest
       } catch (err) {
-        errors.push(`${url} (attempt ${attempt + 1}) -> ${err instanceof Error ? err.message : String(err)}`)
+        errors.push(
+          `${url} (attempt ${attempt + 1}) -> ${err instanceof Error ? err.message : String(err)}`
+        )
         await rm(tmp, { force: true }).catch(() => undefined)
       }
     }
@@ -329,12 +301,15 @@ async function runSpecPool<T>(
 ): Promise<void> {
   if (items.length === 0) return
   let next = 0
-  const workers = Array.from({ length: Math.max(1, Math.min(concurrency, items.length)) }, async () => {
-    while (next < items.length) {
-      const idx = next++
-      await fn(items[idx]!)
+  const workers = Array.from(
+    { length: Math.max(1, Math.min(concurrency, items.length)) },
+    async () => {
+      while (next < items.length) {
+        const idx = next++
+        await fn(items[idx]!)
+      }
     }
-  })
+  )
   await Promise.all(workers)
 }
 
@@ -384,7 +359,12 @@ async function detectHostRHome(
   const candidates =
     platform === 'win32-x64'
       ? ['Rscript.exe', 'Rscript']
-      : ['/Library/Frameworks/R.framework/Resources/bin/Rscript', '/usr/local/bin/Rscript', '/opt/homebrew/bin/Rscript', 'Rscript']
+      : [
+          '/Library/Frameworks/R.framework/Resources/bin/Rscript',
+          '/usr/local/bin/Rscript',
+          '/opt/homebrew/bin/Rscript',
+          'Rscript'
+        ]
   let incompatibleVersion: string | undefined
   for (const candidate of candidates) {
     if (candidate.startsWith('/') && !existsSync(candidate)) continue
@@ -392,7 +372,11 @@ async function detectHostRHome(
       const output = (
         await runRCommand(
           candidate,
-          ['--vanilla', '-e', 'cat(R.home(), "\\n", paste(R.version$major, R.version$minor, sep="."), sep="")'],
+          [
+            '--vanilla',
+            '-e',
+            'cat(R.home(), "\\n", paste(R.version$major, R.version$minor, sep="."), sep="")'
+          ],
           process.env
         )
       ).trim()
@@ -604,7 +588,11 @@ export function parseRPackagePlan(stdout: string): ResolvedRPackageItem[] | null
   return items
 }
 
-function buildCranInstallScript(repos: Record<string, string>, packages: string[], libPath: string): string {
+function buildCranInstallScript(
+  repos: Record<string, string>,
+  packages: string[],
+  libPath: string
+): string {
   const repoEntries = Object.entries(repos)
     .map(([k, v]) => `${JSON.stringify(k)} = ${JSON.stringify(v)}`)
     .join(', ')
@@ -696,7 +684,14 @@ async function ensurePhiREnvironmentFromSpecImpl(
   }
 
   emit({ phase: 'runtime', percent: 10, message: `Preparing R ${spec.r} runtime for ${spec.id}` })
-  const rHome = await resolveRHomeForSpec(options, spec, lockPlatform, fetchImpl, extract, runRCommand)
+  const rHome = await resolveRHomeForSpec(
+    options,
+    spec,
+    lockPlatform,
+    fetchImpl,
+    extract,
+    runRCommand
+  )
   await relocatePortableRHome(rHome, options.platform)
   const rscriptPath = rscriptExecutable(rHome, options.platform)
   const rBin =
@@ -743,7 +738,14 @@ async function ensurePhiREnvironmentFromSpecImpl(
       for (const { tarballPath } of archivedItems) {
         await runRCommand(
           rBin,
-          ['CMD', 'INSTALL', '--no-multiarch', '--no-test-load', `--library=${stagingLib}`, tarballPath],
+          [
+            'CMD',
+            'INSTALL',
+            '--no-multiarch',
+            '--no-test-load',
+            `--library=${stagingLib}`,
+            tarballPath
+          ],
           cmdEnv
         )
       }
@@ -834,7 +836,14 @@ async function ensurePhiREnvironmentFromSpecImpl(
             if (!tarballPath) continue
             await runRCommand(
               rBin,
-              ['CMD', 'INSTALL', '--no-multiarch', '--no-test-load', `--library=${stagingLib}`, tarballPath],
+              [
+                'CMD',
+                'INSTALL',
+                '--no-multiarch',
+                '--no-test-load',
+                `--library=${stagingLib}`,
+                tarballPath
+              ],
               cmdEnv
             )
           }
@@ -907,7 +916,14 @@ async function ensurePhiREnvironmentFromSpecImpl(
       for (const { tarballPath } of ghTarballs) {
         await runRCommand(
           rBin,
-          ['CMD', 'INSTALL', '--no-multiarch', '--no-test-load', `--library=${stagingLib}`, tarballPath],
+          [
+            'CMD',
+            'INSTALL',
+            '--no-multiarch',
+            '--no-test-load',
+            `--library=${stagingLib}`,
+            tarballPath
+          ],
           cmdEnv
         )
       }

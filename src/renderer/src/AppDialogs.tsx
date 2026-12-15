@@ -1,6 +1,9 @@
 import { lazy, Suspense, useCallback, useState } from 'react'
 import { Snackbar } from '@mui/material'
-import AppSnackbarCard, { type SnackbarNotice, type SnackbarSeverity } from './components/AppSnackbarCard'
+import AppSnackbarCard, {
+  type SnackbarNotice,
+  type SnackbarSeverity
+} from './components/AppSnackbarCard'
 import type { SettingsCategory } from './components/SettingsDialog'
 import type {
   CustomProviderConfigInput,

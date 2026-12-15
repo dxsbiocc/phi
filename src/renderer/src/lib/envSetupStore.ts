@@ -106,7 +106,9 @@ export function summarizeEnvSetupError(
 export function formatEnvSetupTooltip(state: EnvSetupState, isZh: boolean): string {
   if (state.stage === 'error') {
     const summary = summarizeEnvSetupError(state.message, state.runtime, isZh)
-    return isZh ? `${summary}，点击在消息中查看详情` : `${summary}. Click to view details in Messages`
+    return isZh
+      ? `${summary}，点击在消息中查看详情`
+      : `${summary}. Click to view details in Messages`
   }
   const singleLine = state.message.split(/\r?\n/, 1)[0]?.trim() ?? ''
   if (singleLine && singleLine.length <= 120) return singleLine

@@ -299,7 +299,13 @@ test('Adversarial: midRunWrapperBlockReason supports 1-hop capability_install an
   const oneHopReason = midRunWrapperBlockReason({
     source: 'bash',
     matchedCapabilities: [
-      { id: 'nf-core/modules/fastqc', type: 'wrapper', title: 'FastQC', installed: false, action: '' }
+      {
+        id: 'nf-core/modules/fastqc',
+        type: 'wrapper',
+        title: 'FastQC',
+        installed: false,
+        action: ''
+      }
     ],
     activeTools: new Set(['capability_install', 'capability_search'])
   })
@@ -308,7 +314,13 @@ test('Adversarial: midRunWrapperBlockReason supports 1-hop capability_install an
   const planStepDirectReason = midRunWrapperBlockReason({
     source: 'bash',
     matchedCapabilities: [
-      { id: 'nf-core/modules/fastqc', type: 'wrapper', title: 'FastQC', installed: true, action: '' }
+      {
+        id: 'nf-core/modules/fastqc',
+        type: 'wrapper',
+        title: 'FastQC',
+        installed: true,
+        action: ''
+      }
     ],
     activeTools: new Set(['wrapper_inspect', 'wrapper_run'])
   })
@@ -438,7 +450,10 @@ test('Adversarial: official capability_install returns already_ready without red
       ''
     ].join('\n')
   )
-  writeFileSync(join(installedDir, 'SKILL.md'), '---\nname: scanpy-qc\ndescription: scRNA-seq QC\n---\n')
+  writeFileSync(
+    join(installedDir, 'SKILL.md'),
+    '---\nname: scanpy-qc\ndescription: scRNA-seq QC\n---\n'
+  )
   writeFileSync(
     join(installedDir, '.source.json'),
     JSON.stringify({
@@ -510,7 +525,11 @@ test('Adversarial: official capability_install returns already_ready without red
 
 test('Adversarial: execution-harness omits phantom capability_search for General and remoteAgentSupportedToolNames includes resource_search', () => {
   const generalTools = new Set(['bash', 'read', 'env_request'])
-  const blockReason = unmanagedPackageInstallReason('bash', { command: 'pip install scanpy' }, generalTools)
+  const blockReason = unmanagedPackageInstallReason(
+    'bash',
+    { command: 'pip install scanpy' },
+    generalTools
+  )
   assert.ok(blockReason?.includes('`env_request`'))
   assert.doesNotMatch(blockReason ?? '', /capability_search/)
 
@@ -528,7 +547,12 @@ test('Adversarial: execution-harness omits phantom capability_search for General
 test('Discovery ranking: synonym-group dedup keeps installed FastQC above uninstalled subworkflow, recalls ZH clinical/literature MCPs, and enriches connected MCP & plugin specialist metadata', () => {
   const catalog: CatalogCapabilityEntry[] = [
     {
-      ref: { kind: 'wrapper', id: 'module-nf-core-fastqc', source: 'official_package', packageId: 'module-nf-core-fastqc' },
+      ref: {
+        kind: 'wrapper',
+        id: 'module-nf-core-fastqc',
+        source: 'official_package',
+        packageId: 'module-nf-core-fastqc'
+      },
       title: 'FastQC',
       summary: 'Run FastQC quality checks on FASTQ files.',
       generation: 'g1',
@@ -550,7 +574,13 @@ test('Discovery ranking: synonym-group dedup keeps installed FastQC above uninst
       installed: false
     },
     {
-      ref: { kind: 'mcp', id: 'clinical-trials', source: 'official_package', packageId: 'clinical-trials', server: 'clinical-trials' },
+      ref: {
+        kind: 'mcp',
+        id: 'clinical-trials',
+        source: 'official_package',
+        packageId: 'clinical-trials',
+        server: 'clinical-trials'
+      },
       title: 'Clinical Trials',
       summary: 'Search ClinicalTrials.gov studies by NCT ID, phase, and condition.',
       generation: 'g1',
@@ -558,7 +588,12 @@ test('Discovery ranking: synonym-group dedup keeps installed FastQC above uninst
       installed: false
     },
     {
-      ref: { kind: 'skill', id: 'literature-review', source: 'official_package', packageId: 'literature-review' },
+      ref: {
+        kind: 'skill',
+        id: 'literature-review',
+        source: 'official_package',
+        packageId: 'literature-review'
+      },
       title: 'literature-review',
       summary: 'Systematic biomedical literature search and synthesis.',
       generation: 'g1',
@@ -566,7 +601,12 @@ test('Discovery ranking: synonym-group dedup keeps installed FastQC above uninst
       installed: false
     },
     {
-      ref: { kind: 'plugin', id: 'single-cell', source: 'official_package', packageId: 'single-cell' },
+      ref: {
+        kind: 'plugin',
+        id: 'single-cell',
+        source: 'official_package',
+        packageId: 'single-cell'
+      },
       title: 'Single-Cell',
       summary: 'Single-cell RNA-seq analysis workflows.',
       generation: 'g1',
@@ -581,7 +621,8 @@ test('Discovery ranking: synonym-group dedup keeps installed FastQC above uninst
     catalog,
     context: {
       projectId: 'p1',
-      taskGoal: '我目录里有 data/sample_R1.fastq 和 data/sample_R2.fastq，帮我检查测序碱基质量分布并给出质控摘要。',
+      taskGoal:
+        '我目录里有 data/sample_R1.fastq 和 data/sample_R2.fastq，帮我检查测序碱基质量分布并给出质控摘要。',
       role: 'main',
       mode: 'direct',
       executionHost: 'local',
@@ -602,7 +643,8 @@ test('Discovery ranking: synonym-group dedup keeps installed FastQC above uninst
     catalog,
     context: {
       projectId: 'p2',
-      taskGoal: '帮我查一下 2024 年以来针对 KRAS G12C 突变非小细胞肺癌的 III 期临床试验进展，以及相关的权威文献综述。',
+      taskGoal:
+        '帮我查一下 2024 年以来针对 KRAS G12C 突变非小细胞肺癌的 III 期临床试验进展，以及相关的权威文献综述。',
       role: 'main',
       mode: 'direct',
       executionHost: 'local',
@@ -614,8 +656,14 @@ test('Discovery ranking: synonym-group dedup keeps installed FastQC above uninst
     mode: 'inject'
   })
   const recalledIds = clinicalDelivery.delivered.map((c) => c.capability.id)
-  assert.ok(recalledIds.includes('clinical-trials'), `expected clinical-trials in ${recalledIds.join(', ')}`)
-  assert.ok(recalledIds.includes('literature-review'), `expected literature-review in ${recalledIds.join(', ')}`)
+  assert.ok(
+    recalledIds.includes('clinical-trials'),
+    `expected clinical-trials in ${recalledIds.join(', ')}`
+  )
+  assert.ok(
+    recalledIds.includes('literature-review'),
+    `expected literature-review in ${recalledIds.join(', ')}`
+  )
 
   // 3. Installed plugin candidate carries a non-empty nextAction fallback
   const pluginDelivery = discoverTaskCapabilities({
@@ -633,7 +681,9 @@ test('Discovery ranking: synonym-group dedup keeps installed FastQC above uninst
     },
     mode: 'inject'
   })
-  const scPlugin = pluginDelivery.delivered.find((c) => c.capability.kind === 'plugin' && c.capability.id === 'single-cell')
+  const scPlugin = pluginDelivery.delivered.find(
+    (c) => c.capability.kind === 'plugin' && c.capability.id === 'single-cell'
+  )
   assert.equal(scPlugin?.nextAction?.tool, 'capability_search')
 
   // 4. toCatalogEntriesFromSnapshot enriches connected MCP summaries/aliases and specialist plugin aliases
@@ -663,19 +713,33 @@ test('Discovery ranking: synonym-group dedup keeps installed FastQC above uninst
         ]
       }
     },
-    [{ name: 'mcp__omics_sniffer_search_omics_datasets', server: 'omics-sniffer', tool: 'search_omics_datasets', active: true }]
+    [
+      {
+        name: 'mcp__omics_sniffer_search_omics_datasets',
+        server: 'omics-sniffer',
+        tool: 'search_omics_datasets',
+        active: true
+      }
+    ]
   )
   const mcpEntry = snapshotEntries.find((e) => e.ref.kind === 'mcp')
   assert.ok(mcpEntry?.summary?.includes('public multi-omics datasets'))
   assert.ok(mcpEntry?.aliases?.includes('omics-sniffer'))
-  const specialistEntry = snapshotEntries.find((e) => e.ref.kind === 'specialist' && e.ref.id === 'SingleCell')
+  const specialistEntry = snapshotEntries.find(
+    (e) => e.ref.kind === 'specialist' && e.ref.id === 'SingleCell'
+  )
   assert.ok(specialistEntry?.aliases?.includes('single-cell'))
 })
 
 test('Contextual capability prelude emits for installable MCP/Plugin and suppresses when higher-ranked callable of same kind exists', () => {
   const catalog: CatalogCapabilityEntry[] = [
     {
-      ref: { kind: 'mcp', source: 'official_package', packageId: 'clinical-trials', id: 'clinical-trials' },
+      ref: {
+        kind: 'mcp',
+        source: 'official_package',
+        packageId: 'clinical-trials',
+        id: 'clinical-trials'
+      },
       title: 'Clinical Trials',
       summary: 'Search ClinicalTrials.gov studies, status, and results',
       generation: 'g1',
@@ -683,7 +747,13 @@ test('Contextual capability prelude emits for installable MCP/Plugin and suppres
       installed: false
     },
     {
-      ref: { kind: 'mcp', source: 'official_package', packageId: 'omics-sniffer', id: 'omics-sniffer', server: 'omics-sniffer' },
+      ref: {
+        kind: 'mcp',
+        source: 'official_package',
+        packageId: 'omics-sniffer',
+        id: 'omics-sniffer',
+        server: 'omics-sniffer'
+      },
       title: 'Omics Sniffer',
       summary: 'Search public multi-omics datasets across 30+ repositories',
       generation: 'g1',

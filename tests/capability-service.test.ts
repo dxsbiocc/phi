@@ -1213,7 +1213,10 @@ test('capability_install tracks plugin install lifecycle in pluginInstallJobs', 
       },
       installPackages: async () => []
     })
-    const found = await service.search({ ...session, query: 'metabolomics', type: 'plugin' }, context)
+    const found = await service.search(
+      { ...session, query: 'metabolomics', type: 'plugin' },
+      context
+    )
     assert.equal(found.candidates.length, 1)
     const res = await service.install(
       { ...session, candidateId: found.candidates[0].candidateId, reason: 'Run LC-MS' },

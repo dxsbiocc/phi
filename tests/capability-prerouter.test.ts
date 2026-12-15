@@ -56,7 +56,10 @@ test('createLiveResourcePromptExtension strips legacy capability hints and never
   const turn1 = beforeAgentStart({
     type: 'before_agent_start',
     prompt: '帮我做单细胞差异表达分析',
-    systemPrompt: ['base system prompt', '<phi_capability_hint>\nstale hint\n</phi_capability_hint>']
+    systemPrompt: [
+      'base system prompt',
+      '<phi_capability_hint>\nstale hint\n</phi_capability_hint>'
+    ]
   })
   assert.ok(turn1?.systemPrompt)
   assert.equal(

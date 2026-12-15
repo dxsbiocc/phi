@@ -197,7 +197,10 @@ test('automatic work mode alone receives routing criteria and preserves user rev
   assert.match(automatic, /Never use `todo` in direct mode to bypass these guarantees/i)
   assert.match(automatic, /competing scientific hypotheses/i)
   assert.match(automatic, /Direct execution with `todo` tracking/i)
-  assert.match(automatic, /multi-step execution state vs\. risk of going in the wrong or costly direction/i)
+  assert.match(
+    automatic,
+    /multi-step execution state vs\. risk of going in the wrong or costly direction/i
+  )
   assert.match(automatic, /clear-method multi-step tasks/i)
   assert.match(automatic, /rather than keeping the plan solely in private reasoning/i)
   assert.doesNotMatch(automatic, /optional `todo`|risk of losing track/i)
@@ -444,9 +447,15 @@ test('Phi core role encodes scientific rigor pillars, notebook contract, and cle
     /Does the work span multiple distinct stages, deliverables, or verification steps\?/
   )
   assert.match(rendered, /Could I go in the wrong direction\?/)
-  assert.match(rendered, /Separate blocking coordination \(planning\) from lightweight state externalization/)
+  assert.match(
+    rendered,
+    /Separate blocking coordination \(planning\) from lightweight state externalization/
+  )
   assert.match(rendered, /Track with `todo` \(non-blocking, default for multi-step work\)/)
-  assert.doesNotMatch(rendered, /Structure has a cost|Could I lose track of the work\?|optional `todo`/)
+  assert.doesNotMatch(
+    rendered,
+    /Structure has a cost|Could I lose track of the work\?|optional `todo`/
+  )
   assert.match(rendered, /Keep exactly one item `in_progress`/)
   assert.match(rendered, /Ask rather than guess/)
   assert.match(rendered, /Re-evaluate mid-task/)

@@ -21,8 +21,8 @@ import {
   type ToolExecutionReceipt
 } from '../phi-extension'
 import {
+  attachSubagentAbortCleanup,
   buildSubagentPlanStepReceiptExtension,
-  cleanupSpecialistRunResources,
   logAuditWorkspaceDrift,
   type SubagentDirectRunContext
 } from './subagent-env-helpers'
@@ -89,7 +89,6 @@ import {
 } from './settings'
 import { modelBySelector, runtimeThinkingLevel } from './runtime-context'
 import { createAgentSession, DefaultResourceLoader } from './session-factory'
-import { sessions } from './state'
 import type { RuntimeThinkingLevel } from './state'
 import { createSessionModelAvailability } from './session-model-availability'
 import { injectNativeToolAbortSignal } from './native-tool-abort'
@@ -97,7 +96,7 @@ import {
   getSessionPolicySnapshot,
   recordSessionDeclaredToolClassifications
 } from './tool-policy-store'
-import { cancelPendingToolApprovals, phiToolFunctions } from './tool-support'
+import { phiToolFunctions } from './tool-support'
 import {
   createPlanStepDiscoveryState,
   resolveCapabilityCatalogWithDiskFallback
@@ -533,7 +532,9 @@ export async function createPhiAgentSession(
               installSignal
             )
             if (planStepDiscovery) {
-              planStepDiscovery.tools = [...new Set([...planStepDiscovery.tools, ...registeredNames])]
+              planStepDiscovery.tools = [
+                ...new Set([...planStepDiscovery.tools, ...registeredNames])
+              ]
               if (deps.childMcpProxyCandidates) {
                 planStepDiscovery.mcpTools = refreshedProxiedMcpTools.map(toDiscoveryMcpSummary)
               }
@@ -957,19 +958,7 @@ export async function createPhiAgentSession(
       }
     }
     if (deps.signal && deps.agentRunId) {
-      const runId = deps.agentRunId
-      const onAbort = (): void => {
-        cancelPendingToolApprovals({ sessionId, agentRunId: runId, reason: 'Agent run stopped' })
-        const cleanup = cleanupSpecialistRunResources(sessionId, runId)
-        sessions.get(sessionId)?.agentRuns?.trackCleanup(runId, cleanup)
-      }
-      if (deps.signal.aborted) onAbort()
-      else deps.signal.addEventListener('abort', onAbort, { once: true })
-      const originalDispose = adapted.dispose.bind(adapted)
-      adapted.dispose = async (): Promise<void> => {
-        deps.signal?.removeEventListener('abort', onAbort)
-        await originalDispose()
-      }
+      attachSubagentAbortCleanup(adapted, sessionId, deps.agentRunId, deps.signal)
     }
     if (subagentShimController || subagentShimLease) {
       const disposeWithShim = adapted.dispose.bind(adapted)

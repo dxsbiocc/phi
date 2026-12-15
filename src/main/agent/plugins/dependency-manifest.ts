@@ -293,7 +293,12 @@ function parseRYaml(text: string): ParsedManifest | undefined {
   const dependencies: PhiPluginDependency[] = []
   const channels: string[] = []
   if (typeof document.r === 'string') {
-    dependencies.push({ name: 'R', version: bounded(document.r, 128), kind: 'other', note: 'phi-r' })
+    dependencies.push({
+      name: 'R',
+      version: bounded(document.r, 128),
+      kind: 'other',
+      note: 'phi-r'
+    })
   }
   if (typeof document.bioconductor === 'string') {
     channels.push(`bioconductor-${bounded(document.bioconductor, 64)}`)

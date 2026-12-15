@@ -484,10 +484,7 @@ export function archiveSystemNoticeMessage(input: {
   messagesStore().archiveSystemNotice(input)
 }
 
-export function hasSystemNoticeContaining(
-  severity: SystemNoticeSeverity,
-  needle: string
-): boolean {
+export function hasSystemNoticeContaining(severity: SystemNoticeSeverity, needle: string): boolean {
   return messagesStore().hasSystemNoticeContaining(severity, needle)
 }
 

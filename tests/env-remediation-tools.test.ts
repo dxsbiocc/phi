@@ -501,7 +501,10 @@ test('buildSessionAgentDelegationTools omits local image parameters when toolOpt
     source: 'bundled' as const,
     filePath: '/tmp/General.md'
   }
-  const runner = async () => ({ text: 'ok', toolCalls: 0 })
+  const runner = async (): Promise<{ text: string; toolCalls: number }> => ({
+    text: 'ok',
+    toolCalls: 0
+  })
 
   const localTools = buildSessionAgentDelegationTools({
     definitions: [def],

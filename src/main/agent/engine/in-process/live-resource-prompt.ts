@@ -49,7 +49,9 @@ function toSkillSummary(skill: unknown): CapabilitySkillSummary | undefined {
   }
   if (value.hide === true || typeof value.name !== 'string' || !value.name) return undefined
   const attachTo = Array.isArray(value.attachTo)
-    ? value.attachTo.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    ? value.attachTo.filter(
+        (item): item is string => typeof item === 'string' && item.trim().length > 0
+      )
     : undefined
   return {
     name: value.name,
@@ -469,8 +471,7 @@ export function toCatalogEntriesFromSnapshot(
       (pkg?.executionLocality as ExecutionLocality | undefined) ??
       (tool.executionLocality as ExecutionLocality | undefined) ??
       'desktop_host_bound'
-    const mcpSummary =
-      (tool as { description?: string }).description || pkg?.summary || undefined
+    const mcpSummary = (tool as { description?: string }).description || pkg?.summary || undefined
     const mcpAliases = [
       ...(parsed.server ? [parsed.server] : []),
       ...(pkg?.id && pkg.id !== parsed.server ? [pkg.id] : []),

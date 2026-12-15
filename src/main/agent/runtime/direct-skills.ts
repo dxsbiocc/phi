@@ -23,7 +23,9 @@ export function readDirectSkills(files: readonly string[]): Array<{
       const rawAttachTo = (parsed.frontmatter.phi as { attachTo?: unknown } | undefined)?.attachTo
       const attachTo =
         Array.isArray(rawAttachTo) && rawAttachTo.length > 0
-          ? rawAttachTo.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          ? rawAttachTo.filter(
+              (item): item is string => typeof item === 'string' && item.trim().length > 0
+            )
           : undefined
       return [
         {

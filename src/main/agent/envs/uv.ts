@@ -66,11 +66,13 @@ const DEFAULT_PYPI_MIRRORS = [
  * an explicit `indexUrl`. SHA-256 verification (`--require-hashes`) stays on
  * regardless of mirror, and sync retries against upstream on mirror errors.
  */
-export async function resolveFastestPyPiIndexUrl(options: {
-  explicitIndexUrl?: string
-  fetch?: typeof globalThis.fetch
-  timeoutMs?: number
-} = {}): Promise<{ indexUrl?: string; isMirror: boolean }> {
+export async function resolveFastestPyPiIndexUrl(
+  options: {
+    explicitIndexUrl?: string
+    fetch?: typeof globalThis.fetch
+    timeoutMs?: number
+  } = {}
+): Promise<{ indexUrl?: string; isMirror: boolean }> {
   if (options.explicitIndexUrl) {
     return { indexUrl: options.explicitIndexUrl, isMirror: false }
   }
@@ -212,8 +214,13 @@ export function parseUvLockRootMetadata(lockText: string): UvLockRootMetadata | 
   const requiresPythonMatch = headerText.match(/^\s*requires-python\s*=\s*"([^"]+)"/m)
   const requiresPython = requiresPythonMatch?.[1]
 
-  let fallback: { start: number; end: number; name: string; version: string; sourceLine: string } | null =
-    null
+  let fallback: {
+    start: number
+    end: number
+    name: string
+    version: string
+    sourceLine: string
+  } | null = null
 
   for (let i = 0; i < starts.length; i++) {
     const start = starts[i]

@@ -1477,7 +1477,8 @@ getPhiEngine().host.register('environments.build', (params, context) =>
     confirmBuild: confirmEnvironmentBuild,
     signal: context.signal,
     ownsRemote: (p) => remoteRuntimeController.owns(p),
-    buildRemote: (bp) => remoteRuntimeController.buildEnvironment(bp, remoteRuntimeDispatchControl(params, context))
+    buildRemote: (bp) =>
+      remoteRuntimeController.buildEnvironment(bp, remoteRuntimeDispatchControl(params, context))
   })
 )
 getPhiEngine().host.register('environments.setupWsl', (params, context) =>

@@ -418,7 +418,9 @@ function operationTarget(item: UnifiedBackgroundJob): string | undefined {
       return historyField(item.snapshot, VERSION_FIELD_LABELS)
     }
     if (item.snapshot.sourceKind === 'agent') {
-      return sanitizeAgentTaskText(historyField(item.snapshot, TASK_FIELD_LABELS) ?? '') || undefined
+      return (
+        sanitizeAgentTaskText(historyField(item.snapshot, TASK_FIELD_LABELS) ?? '') || undefined
+      )
     }
     return undefined
   }

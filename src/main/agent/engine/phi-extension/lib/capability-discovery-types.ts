@@ -1,18 +1,8 @@
 export type CapabilityKind =
-  | 'wrapper'
-  | 'skill'
-  | 'mcp'
-  | 'plugin'
-  | 'specialist'
-  | 'script'
-  | 'inspect'
+  'wrapper' | 'skill' | 'mcp' | 'plugin' | 'specialist' | 'script' | 'inspect'
 
 export type CapabilitySource =
-  | 'builtin'
-  | 'project'
-  | 'plugin'
-  | 'official_package'
-  | 'local_custom'
+  'builtin' | 'project' | 'plugin' | 'official_package' | 'local_custom'
 
 export type ExecutionLocality =
   | 'worker_local'
@@ -24,12 +14,7 @@ export type ExecutionLocality =
 export type CapabilityAvailability = 'callable' | 'activatable' | 'installable' | 'unavailable'
 
 export type DiscoveryRole =
-  | 'main'
-  | 'PlanStep'
-  | 'PlanInspect'
-  | 'PlanReview'
-  | 'ScientificAudit'
-  | 'Specialist'
+  'main' | 'PlanStep' | 'PlanInspect' | 'PlanReview' | 'ScientificAudit' | 'Specialist'
 
 export interface CanonicalCapabilityRef {
   readonly kind: CapabilityKind

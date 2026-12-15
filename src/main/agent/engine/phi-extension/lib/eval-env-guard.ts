@@ -154,7 +154,9 @@ export function deriveManagedEnvExtensionFromBinding(binding: {
   const prefix = resolveBindingPrefix(ecosystem, binding.variables)
   if (!prefix) return undefined
   const rLibs =
-    ecosystem === 'r' && typeof binding.variables.R_LIBS === 'string' && binding.variables.R_LIBS.trim()
+    ecosystem === 'r' &&
+    typeof binding.variables.R_LIBS === 'string' &&
+    binding.variables.R_LIBS.trim()
       ? binding.variables.R_LIBS.trim()
       : undefined
   return { ecosystem, envName: binding.ref, prefix, source: 'managed', ...(rLibs ? { rLibs } : {}) }

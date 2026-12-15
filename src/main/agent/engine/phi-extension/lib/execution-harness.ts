@@ -331,7 +331,9 @@ function unmanagedInstallMessage(activeTools: ReadonlySet<string>): string {
     ...(activeTools.has('env_build') ? ['`env_build`'] : [])
   ]
   const altClause =
-    alternatives.length > 0 ? `Use ${alternatives.join(' / ')} instead.` : 'Use Phi-managed environment tools instead.'
+    alternatives.length > 0
+      ? `Use ${alternatives.join(' / ')} instead.`
+      : 'Use Phi-managed environment tools instead.'
   return (
     'Phi blocked unmanaged host package installation (`pip`/`conda`/`mamba`/`install.packages`). ' +
     altClause

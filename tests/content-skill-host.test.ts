@@ -239,9 +239,7 @@ test('script tools list valid skills, skip invalid ones, and keep the first dupl
       'string'
     )
     assert.equal(listed.problems.length, 2)
-    assert.ok(
-      listed.problems.some((problem) => problem === "duplicate script tool name 'echo'")
-    )
+    assert.ok(listed.problems.some((problem) => problem === "duplicate script tool name 'echo'"))
     assert.equal(
       listed.problems.filter((problem) => problem.includes("invalid skill 'broken'")).length,
       1

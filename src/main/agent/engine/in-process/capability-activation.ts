@@ -209,7 +209,10 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
       label: tool.label ?? tool.name,
       description: tool.description ?? '',
       site: 'runtime',
-      parameters: (tool.parameters ?? { type: 'object', properties: {} }) as Record<string, unknown>,
+      parameters: (tool.parameters ?? { type: 'object', properties: {} }) as Record<
+        string,
+        unknown
+      >,
       loadMode: 'essential',
       async execute(toolCallId, params, onUpdate, ctx, signal) {
         const current = leasedTools.get(toolName)

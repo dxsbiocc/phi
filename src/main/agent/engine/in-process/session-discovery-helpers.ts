@@ -384,7 +384,9 @@ export function createPlanStepDiscoveryExtension(options: {
         (block) => !block.startsWith(PLAN_STEP_TASK_CANDIDATES_PREFIX)
       )
       if (discoveryMode !== 'inject' || !delivery.injectedBlock) {
-        return stripped.length !== event.systemPrompt.length ? { systemPrompt: stripped } : undefined
+        return stripped.length !== event.systemPrompt.length
+          ? { systemPrompt: stripped }
+          : undefined
       }
       for (const item of delivery.delivered) {
         recommendedKeys.add(item.canonicalKey)

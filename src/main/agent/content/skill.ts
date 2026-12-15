@@ -775,8 +775,7 @@ function compileToolsYamlParams(
       prop.enum = ['true', 'false']
       prop.default = 'true'
     } else {
-      prop.type =
-        SCALAR_ARG_TYPES.has(rawType) || rawType === 'array' ? rawType : 'string'
+      prop.type = SCALAR_ARG_TYPES.has(rawType) || rawType === 'array' ? rawType : 'string'
       if (Array.isArray(rawSpec.enum)) prop.enum = rawSpec.enum
       if (rawSpec.default !== undefined) prop.default = rawSpec.default
     }

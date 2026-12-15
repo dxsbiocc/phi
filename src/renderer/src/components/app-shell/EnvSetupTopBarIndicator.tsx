@@ -19,8 +19,6 @@ import {
 } from '../../lib/envSetupStore'
 import { useUiLanguage } from '../../lib/i18n'
 
-export { formatEnvSetupTooltip, summarizeEnvSetupError }
-
 const PILL_HEIGHT_PX = 28
 
 function pillSx(stage: EnvSetupState['stage']): SxProps<Theme> {

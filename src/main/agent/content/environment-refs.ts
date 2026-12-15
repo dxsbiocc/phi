@@ -166,8 +166,10 @@ function describeOfficialEnvironment(
       ? 'phi-python'
       : ref === WINDOWS_WSL_R_REF
         ? 'phi-r'
-        : (parsed.name === 'base' || parsed.name === 'python') && hasModernPhiBase
-          ? 'phi-base'
+        : parsed.name === 'base'
+          ? hasModernPhiBase
+            ? 'phi-base'
+            : 'phi-python'
           : `phi-${parsed.name}`
   const dir = join(environmentsDir, envDirName)
   const descriptor = loadDescriptor(
@@ -312,7 +314,7 @@ export async function buildEnvironment(
         (descriptor.spec.dependencies.length > 0 ||
           Boolean(
             descriptor.sourceDir &&
-              existsSync(join(descriptor.sourceDir, 'locks', `${descriptor.platform}.txt`))
+            existsSync(join(descriptor.sourceDir, 'locks', `${descriptor.platform}.txt`))
           ))
 
       if (options.signal?.aborted) throw new Error('environment build aborted')
@@ -337,11 +339,7 @@ export async function buildEnvironment(
             onSetupState: (state) => {
               options.onProgress?.({
                 phase:
-                  state.stage === 'done'
-                    ? 'done'
-                    : state.stage === 'error'
-                      ? 'failed'
-                      : 'create',
+                  state.stage === 'done' ? 'done' : state.stage === 'error' ? 'failed' : 'create',
                 message: state.message
               })
             }

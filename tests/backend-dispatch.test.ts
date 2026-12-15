@@ -210,10 +210,7 @@ test('buildEnvironment gives clear missing-lock guidance on win32-x64 when only 
       platform: 'win32-x64',
       sourceDir: dir
     }
-    await assert.rejects(
-      () => buildEnvironment(dir, descriptor),
-      /missing a pre-locked manifest/
-    )
+    await assert.rejects(() => buildEnvironment(dir, descriptor), /missing a pre-locked manifest/)
 
     // Verify doctor validates modern uv environments without running conda parseExplicitLock
     const uvLock = 'version = 1\nrequires-python = ">=3.12"\n'
@@ -494,7 +491,11 @@ test('checkEnvironment validates phi-r lib directory and recorded rHome executab
 
     mkdirSync(join(prefix, 'lib'), { recursive: true })
     const healthy = await checkEnvironment(dir, envId, rYaml)
-    assert.equal(healthy.ok, true, `expected phi-r check to pass, got: ${healthy.problems.join('; ')}`)
+    assert.equal(
+      healthy.ok,
+      true,
+      `expected phi-r check to pass, got: ${healthy.problems.join('; ')}`
+    )
 
     rmSync(rscriptPath, { force: true })
     const missingRuntime = await checkEnvironment(dir, envId, rYaml)

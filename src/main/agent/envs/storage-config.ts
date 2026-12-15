@@ -95,15 +95,20 @@ export function getSharedEnvRoots(agentDir = getPhiAgentDir()): string[] {
   return readConfiguredSharedEnvRoots(agentDir)
 }
 
-function readReadyPhiEnvId(dir: string): { envId: string; runtimeEngine?: 'conda' | 'uv' | 'phi-r' } | undefined {
+function readReadyPhiEnvId(
+  dir: string
+): { envId: string; runtimeEngine?: 'conda' | 'uv' | 'phi-r' } | undefined {
   const metaPath = join(dir, '.phi', 'env.json')
   if (!existsSync(metaPath)) return undefined
   try {
     const parsed: unknown = JSON.parse(readFileSync(metaPath, 'utf8'))
     if (!isRecord(parsed)) return undefined
-    if (parsed.status !== 'ready' || typeof parsed.envId !== 'string' || !parsed.envId) return undefined
+    if (parsed.status !== 'ready' || typeof parsed.envId !== 'string' || !parsed.envId)
+      return undefined
     const engine =
-      parsed.runtimeEngine === 'uv' || parsed.runtimeEngine === 'phi-r' || parsed.runtimeEngine === 'conda'
+      parsed.runtimeEngine === 'uv' ||
+      parsed.runtimeEngine === 'phi-r' ||
+      parsed.runtimeEngine === 'conda'
         ? parsed.runtimeEngine
         : undefined
     return { envId: parsed.envId, ...(engine ? { runtimeEngine: engine } : {}) }
@@ -120,7 +125,8 @@ function collectPhiEnvIdsInDir(containerDir: string): Array<{
   if (!existsSync(containerDir)) return []
   try {
     const entries = readdirSync(containerDir, { withFileTypes: true })
-    const found: Array<{ envId: string; path: string; runtimeEngine?: 'conda' | 'uv' | 'phi-r' }> = []
+    const found: Array<{ envId: string; path: string; runtimeEngine?: 'conda' | 'uv' | 'phi-r' }> =
+      []
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
       const candidate = join(containerDir, entry.name)

@@ -743,7 +743,11 @@ export function discoverTaskCapabilities(options: {
   const workspaceExts = (context.workspaceFileExtensions ?? [])
     .map((ext) => ext.toLowerCase().replace(/^\./, ''))
     .filter(Boolean)
-  if (directTokens.length === 0 && matchedSynonymGroups.length === 0 && workspaceExts.length === 0) {
+  if (
+    directTokens.length === 0 &&
+    matchedSynonymGroups.length === 0 &&
+    workspaceExts.length === 0
+  ) {
     return {
       contextKey,
       catalogGeneration: context.catalogGeneration,
@@ -844,7 +848,8 @@ export function discoverTaskCapabilities(options: {
           if (!matchedBy.includes(label)) matchedBy.push(label)
           continue
         }
-        const derivedSignals = WORKSPACE_EXTENSION_SIGNALS[ext] ?? WORKSPACE_EXTENSION_SIGNALS[baseExt]
+        const derivedSignals =
+          WORKSPACE_EXTENSION_SIGNALS[ext] ?? WORKSPACE_EXTENSION_SIGNALS[baseExt]
         if (!derivedSignals) continue
         let matchedSignal = false
         for (const sig of derivedSignals) {

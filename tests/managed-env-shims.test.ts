@@ -620,9 +620,8 @@ test('ManagedEnvShimController handles reverse R->CUDA-Python nesting, external 
 
 test('phi-r managed R shim exports R_LIBS after unsetting host R_LIBS (POSIX and Windows)', async (t) => {
   if (process.platform === 'win32') return
-  const { deriveManagedEnvExtensionFromBinding } = await import(
-    '../src/main/agent/engine/phi-extension/lib/eval-env-guard'
-  )
+  const { deriveManagedEnvExtensionFromBinding } =
+    await import('../src/main/agent/engine/phi-extension/lib/eval-env-guard')
   const base = mkdtempSync(join(tmpdir(), 'phi-r-shim-test-'))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const rHome = join(base, 'runtimes', 'r', '4.5.3')

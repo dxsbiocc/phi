@@ -407,14 +407,16 @@ function useSharedResourcesController(
         const matched = fixedHostId
           ? hosts.find((h) => h.hostProfileId === fixedHostId)
           : (hosts.find((h) => h.hostProfileId === LOCAL_RESOURCE_HOST_ID) ?? hosts[0])
-        const initial: ManagedResourceHostSummary | undefined = matched ?? (fixedHostId
-          ? {
-              hostProfileId: fixedHostId,
-              label: hostLabel || fixedHostId,
-              remote: fixedHostId !== LOCAL_RESOURCE_HOST_ID,
-              configured: false
-            }
-          : undefined)
+        const initial: ManagedResourceHostSummary | undefined =
+          matched ??
+          (fixedHostId
+            ? {
+                hostProfileId: fixedHostId,
+                label: hostLabel || fixedHostId,
+                remote: fixedHostId !== LOCAL_RESOURCE_HOST_ID,
+                configured: false
+              }
+            : undefined)
         const nextHosts = matched || !initial ? hosts : [...hosts, initial]
         patch({
           hosts: nextHosts,
@@ -426,7 +428,10 @@ function useSharedResourcesController(
       })
       .catch((cause) => {
         if (cancelled) return
-        patch({ hostsLoading: false, hostsError: () => sharedResourcesCopy.loadHostsFailed(errorMessage(cause)) })
+        patch({
+          hostsLoading: false,
+          hostsError: () => sharedResourcesCopy.loadHostsFailed(errorMessage(cause))
+        })
       })
     return (): void => {
       cancelled = true
@@ -594,7 +599,9 @@ export function SharedResourcesSettingsPanel({
             startIcon={refreshIcon}
             sx={{ minHeight: 36, flexShrink: 0 }}
           >
-            {state.snapshotRefreshing ? sharedResourcesCopy.refreshing : sharedResourcesCopy.refresh}
+            {state.snapshotRefreshing
+              ? sharedResourcesCopy.refreshing
+              : sharedResourcesCopy.refresh}
           </Button>
         </Stack>
       )}

@@ -275,7 +275,8 @@ test('relocatePortableRHome rewrites hardcoded build-host R_HOME_DIR in bin/R an
     const rHome = join(root, 'R.framework', 'Versions', '4.5-arm64', 'Resources')
     mkdirSync(join(rHome, 'bin'), { recursive: true })
     mkdirSync(join(rHome, 'etc'), { recursive: true })
-    const oldPrefix = '/Users/runner/work/_temp/phi-r-macos/staged/r-4.5.3/R.framework/Versions/4.5-arm64/Resources'
+    const oldPrefix =
+      '/Users/runner/work/_temp/phi-r-macos/staged/r-4.5.3/R.framework/Versions/4.5-arm64/Resources'
     writeFileSync(
       join(rHome, 'bin', 'R'),
       `#!/bin/sh\nR_HOME_DIR=${oldPrefix}\n. "\${R_HOME_DIR}/etc/ldpaths"\n`,
@@ -289,16 +290,17 @@ test('relocatePortableRHome rewrites hardcoded build-host R_HOME_DIR in bin/R an
     assert.ok(readFileSync(join(rHome, 'bin', 'R'), 'utf8').includes(`R_HOME_DIR=${rHome}`))
     assert.ok(!readFileSync(join(rHome, 'bin', 'R'), 'utf8').includes(oldPrefix))
     assert.ok(readFileSync(join(rHome, 'etc', 'Makeconf'), 'utf8').includes(`R_HOME = ${rHome}`))
-    assert.ok(readFileSync(join(rHome, 'etc', 'Renviron'), 'utf8').includes(`R_SHARE_DIR=${rHome}/share`))
+    assert.ok(
+      readFileSync(join(rHome, 'etc', 'Renviron'), 'utf8').includes(`R_SHARE_DIR=${rHome}/share`)
+    )
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })
 
 test('phi-r-spec parses R package plan, prefers mirrors with fallback, and downloads binaries in parallel with cache', async () => {
-  const { buildRepoCandidateUrls, ensurePhiREnvironmentFromSpec, parseRPackagePlan } = await import(
-    '../src/main/agent/envs/phi-r-spec'
-  )
+  const { buildRepoCandidateUrls, ensurePhiREnvironmentFromSpec, parseRPackagePlan } =
+    await import('../src/main/agent/envs/phi-r-spec')
   const { mkdirSync, writeFileSync } = await import('node:fs')
 
   const plan = parseRPackagePlan(

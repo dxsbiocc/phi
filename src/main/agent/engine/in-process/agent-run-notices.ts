@@ -219,7 +219,9 @@ function buildTranscriptEventParams(
 
 function isBatchSchemaRejection(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
-  return /invalid[_\s-]*params|missing required parameter:\s*event\b|unrecognized key/i.test(message)
+  return /invalid[_\s-]*params|missing required parameter:\s*event\b|unrecognized key/i.test(
+    message
+  )
 }
 
 type TranscriptQueueOp =

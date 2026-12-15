@@ -1087,7 +1087,9 @@ test('subscribeToAgentRunNotices batches and coalesces queued transcript events 
     const store = new SubagentTranscriptStore({ agentDir: temp.dir })
     const handlers = agentRunHostHandlers({
       resolveSession: (originSessionId) =>
-        originSessionId === 'runtime-slow' ? { phiSessionId: 'parent-slow', cwd: '/tmp' } : undefined,
+        originSessionId === 'runtime-slow'
+          ? { phiSessionId: 'parent-slow', cwd: '/tmp' }
+          : undefined,
       appendToSession: (_id, event) => event,
       sendToWindow: () => undefined,
       isAppFocused: () => true,
@@ -1205,7 +1207,9 @@ test('subscribeToAgentRunNotices batches and coalesces queued transcript events 
       opened.unsubscribe()
       assert.equal(opened.hasTranscript, true)
       assert.equal(opened.activeRun, false)
-      assert.ok(opened.events.some((e) => e.type === 'tool_call_completed' && e.toolCallId === 'tool-1'))
+      assert.ok(
+        opened.events.some((e) => e.type === 'tool_call_completed' && e.toolCallId === 'tool-1')
+      )
       assert.ok(
         opened.events.some(
           (e) => e.type === 'assistant_message_finalized' && e.content === 'Audit verified.'

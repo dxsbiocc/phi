@@ -173,10 +173,10 @@ export function RemoteHostEnvironmentEditor({
     JSON.stringify(normalizedPaths) !== JSON.stringify(host.toolPaths ?? {})
   const hasOverrides = Boolean(
     host.runtimeRoot ||
-      initialSharedEnvRoots.length > 0 ||
-      initialRefRoot ||
-      initialReadOnlyRefRoots.length > 0 ||
-      Object.keys(host.toolPaths ?? {}).length
+    initialSharedEnvRoots.length > 0 ||
+    initialRefRoot ||
+    initialReadOnlyRefRoots.length > 0 ||
+    Object.keys(host.toolPaths ?? {}).length
   )
   const invalid = Boolean(runtimeError || sharedRefRootError || Object.keys(pathErrors).length)
 
@@ -184,7 +184,9 @@ export function RemoteHostEnvironmentEditor({
     const trimmed = newSharedEnvRoot.trim()
     if (!trimmed || sharedEnvRootInputError) return
     const normalized = normalizeSharedEnvRoot(trimmed)
-    setSharedEnvRoots((current) => (current.includes(normalized) ? current : [...current, normalized]))
+    setSharedEnvRoots((current) =>
+      current.includes(normalized) ? current : [...current, normalized]
+    )
     setNewSharedEnvRoot('')
   }
 

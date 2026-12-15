@@ -151,7 +151,9 @@ function buildTaskApproachSection(hasTodo: boolean): string {
     ? 'externalize progress in a `todo` list'
     : 'track progress explicitly'
   const noTrackSuffix = hasTodo ? 'a `todo` list or plan' : 'a plan'
-  const trackEscalation = hasTodo ? 'externalize it in `todo` immediately' : 'track the steps explicitly'
+  const trackEscalation = hasTodo
+    ? 'externalize it in `todo` immediately'
+    : 'track the steps explicitly'
   const todoBlock = hasTodo
     ? `- **Track with \`todo\` (non-blocking, default for multi-step work)**: \`todo\` is lightweight externalized state—not a blocking gate. Private reasoning is neither visible to the user nor durable across long runs and context compaction. Whenever a task involves multiple distinct stages, deliverables, or verification steps (~3+ steps), initialize \`todo\` (\`op: "init"\` with \`items\`, batched with your first substantive execution call—never alone) as soon as read-only grounding clarifies the scope, then update \`"start"\` / \`"done"\` / \`"block"\` alongside real tool calls:\n` +
       `  - Write items as meaningful outcomes, not trivial actions ("run QC and filter low-quality cells", not "open the file").\n` +
@@ -219,9 +221,7 @@ export const PHI_TOOL_LESS_SYSTEM_PROMPT =
 
 function buildAutoWorkModeInstruction(activeTools?: ReadonlySet<string>): string {
   const hasTodo = isToolActive(activeTools, 'todo')
-  const bypassClause = hasTodo
-    ? ' Never use `todo` in direct mode to bypass these guarantees.'
-    : ''
+  const bypassClause = hasTodo ? ' Never use `todo` in direct mode to bypass these guarantees.' : ''
   const route3Heading = hasTodo
     ? '3. Direct execution with `todo` tracking (no `enter_plan_mode`):'
     : '3. Direct execution (no `enter_plan_mode`):'

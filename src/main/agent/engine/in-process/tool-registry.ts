@@ -399,8 +399,7 @@ export async function createSessionToolRegistry(deps: {
                     })
                     const locality =
                       (catalogPkg?.executionLocality as
-                        | ChildMcpProxyCandidate['locality']
-                        | undefined) ?? defaultLocality
+                        ChildMcpProxyCandidate['locality'] | undefined) ?? defaultLocality
                     return {
                       name: tool.name,
                       ...(server ? { server } : {}),

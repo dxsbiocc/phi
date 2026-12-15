@@ -177,8 +177,7 @@ export function buildWindowsShimScript(params: ShimScriptParams): string {
   const envExports = isVenv
     ? [`set "VIRTUAL_ENV=${safePrefix}"`]
     : [`set "CONDA_PREFIX=${safePrefix}"`, `set "CONDA_DEFAULT_ENV=${safeEnvName}"`]
-  const rExports =
-    ecosystem === 'r' && rLibs ? [`set "R_LIBS=${windowsBatchValue(rLibs)}"`] : []
+  const rExports = ecosystem === 'r' && rLibs ? [`set "R_LIBS=${windowsBatchValue(rLibs)}"`] : []
   return (
     [
       '@echo off',

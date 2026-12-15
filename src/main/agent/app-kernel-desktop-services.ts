@@ -324,7 +324,12 @@ export class AppKernelDesktopServices {
       },
       executeLibrary: (binding, action, params, signal) =>
         binding.executionHost === 'local'
-          ? executeLibraryAction(action, localLibraryStore({ cwd: binding.cwd }, signal), params, signal)
+          ? executeLibraryAction(
+              action,
+              localLibraryStore({ cwd: binding.cwd }, signal),
+              params,
+              signal
+            )
           : (this.bridge.hostServices.invoke(
               'library.execute',
               { runtimeSessionId: binding.runtimeSessionId, action, params },

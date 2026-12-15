@@ -621,7 +621,9 @@ async function resolveKnownCatalogEntry(
     consumers: context.consumers.get(consumerRefKey(environment.ref, environment.pluginId)) ?? [],
     ...(environment.overrideFrom ? { overrideFrom: environment.overrideFrom } : {}),
     ...(descriptor.runtime === 'wsl2' ? { runtime: 'wsl2' as const } : {}),
-    ...(sharedSourceRoot ? { shared: true, sourceRoot: sharedSourceRoot } : { sourceRoot: context.root }),
+    ...(sharedSourceRoot
+      ? { shared: true, sourceRoot: sharedSourceRoot }
+      : { sourceRoot: context.root }),
     ...(indexEntry?.updatedAt ? { updatedAt: indexEntry.updatedAt } : {}),
     ...(error ? { error } : {})
   }
