@@ -182,7 +182,7 @@ test('Notebook preview renders typed Markdown and highlighted code instead of fl
   assert.match(markup, /展开生成内容预览/)
 })
 
-test('Notebook details show a bounded live activity timeline before long metadata', () => {
+test('Notebook details show a bounded live activity timeline alongside compact metadata', () => {
   const [item] = select([
     job({
       entries: [
@@ -226,15 +226,13 @@ test('Notebook details show a bounded live activity timeline before long metadat
     })
   )
   assert.match(markup, /data-phi-notebook-job-activity/)
+  assert.match(markup, /data-phi-job-activity-stream="true"/)
   assert.match(markup, /role="log"/)
-  assert.match(markup, /max-height:320px/)
+  assert.match(markup, /max-height:480px/)
   assert.match(markup, /overflow-y:auto/)
   assert.match(markup, /Checking the traceback/)
   assert.match(markup, /Inspecting source/)
   assert.match(markup, /The missing import is scanpy/)
-  assert.ok(
-    markup.indexOf('data-phi-notebook-job-activity') < markup.indexOf('/project/analysis.ipynb')
-  )
 })
 
 test('legacy flattened previews recognize Markdown cues while plain code remains code', () => {

@@ -3,7 +3,8 @@ import { jobsCopy } from './lib/jobsCopy'
 import { OverlayScroll } from '../../components/OverlayScroll'
 import { useUiLanguage } from '../../lib/i18n'
 import { AnimatedList, AnimatedListItem } from './components/AnimatedList'
-import { Box, Stack, Typography } from '@mui/material'
+import { Box, Tooltip, Typography } from '@mui/material'
+import { alpha, type Theme } from '@mui/material/styles'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { PhiIcons } from '../../icons'
@@ -32,56 +33,221 @@ import {
 } from './lib/requestedBackgroundJob'
 
 const ErrorBadgeIcon = PhiIcons.state.blocked
+const DoneBadgeIcon = PhiIcons.state.done
+const CancelledBadgeIcon = PhiIcons.state.abandoned
 
-function CategorySummaryBadges({
-  section,
-  expanded
+const CATEGORY_ICON_CONFIG: Record<
+  BackgroundJobCategoryId,
+  { Icon: typeof PhiIcons.entity.agent; lightColor: string; darkColor: string }
+> = {
+  subagents: { Icon: PhiIcons.entity.agent, lightColor: '#3B82F6', darkColor: '#60A5FA' },
+  workflows: { Icon: PhiIcons.wrapperTier.workflow, lightColor: '#F59E0B', darkColor: '#FBBF24' },
+  compute: { Icon: PhiIcons.tool.command, lightColor: '#14B8A6', darkColor: '#2DD4BF' },
+  system: { Icon: PhiIcons.nav.settings, lightColor: '#8B5CF6', darkColor: '#A78BFA' }
+}
+
+export function CategoryGroupIcon({
+  categoryId
+}: {
+  categoryId: BackgroundJobCategoryId
+}): React.JSX.Element {
+  const { Icon, lightColor, darkColor } = CATEGORY_ICON_CONFIG[categoryId]
+  return (
+    <Box
+      component="span"
+      aria-hidden
+      data-phi-job-group-icon={categoryId}
+      sx={(theme) => {
+        const isDark = theme.palette.mode === 'dark'
+        const tint = isDark ? darkColor : lightColor
+        return {
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: 36,
+          height: 36,
+          borderRadius: '10px',
+          flexShrink: 0,
+          color: tint,
+          bgcolor: alpha(tint, isDark ? 0.18 : 0.11)
+        }
+      }}
+    >
+      <Icon size={18} />
+    </Box>
+  )
+}
+
+type StatusPillTone = 'running' | 'error' | 'completed' | 'cancelled'
+
+const STATUS_PILL_BASE_SX = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 0.35,
+  height: 20,
+  px: 0.6,
+  borderRadius: 999,
+  fontSize: '0.72rem',
+  fontWeight: 600,
+  lineHeight: 1,
+  fontVariantNumeric: 'tabular-nums'
+} as const
+
+const STATUS_PILL_ICON_SX = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  flexShrink: 0,
+  lineHeight: 0
+} as const
+
+const STATUS_PILL_COUNT_SX = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  lineHeight: 1,
+  textBoxTrim: 'trim-both',
+  textBoxEdge: 'cap alphabetic'
+} as const
+
+function statusPillColors(theme: Theme, tone: StatusPillTone): { color: string; bgcolor: string } {
+  const isDark = theme.palette.mode === 'dark'
+  const tintAlpha = isDark ? 0.18 : 0.11
+  if (tone === 'running') {
+    return {
+      color: theme.palette.primary.main,
+      bgcolor: alpha(theme.palette.primary.main, tintAlpha)
+    }
+  }
+  if (tone === 'error') {
+    return {
+      color: theme.palette.error.main,
+      bgcolor: alpha(theme.palette.error.main, tintAlpha)
+    }
+  }
+  if (tone === 'completed') {
+    return {
+      color: theme.palette.success.main,
+      bgcolor: alpha(theme.palette.success.main, tintAlpha)
+    }
+  }
+  return {
+    color: theme.palette.text.secondary,
+    bgcolor: alpha(theme.palette.text.primary, isDark ? 0.12 : 0.07)
+  }
+}
+
+function StatusCountPill({
+  tone,
+  count,
+  label,
+  icon
+}: {
+  tone: StatusPillTone
+  count: number
+  label: string
+  icon: React.ReactNode
+}): React.JSX.Element {
+  return (
+    <Tooltip title={label} placement="top">
+      <Box
+        component="span"
+        role="img"
+        aria-label={label}
+        data-phi-job-group-status={tone}
+        sx={(theme) => ({
+          ...STATUS_PILL_BASE_SX,
+          fontFamily: theme.typography.fontFamily,
+          ...(tone === 'running' ? { gap: 0.4 } : null),
+          ...statusPillColors(theme, tone)
+        })}
+      >
+        <Box component="span" aria-hidden sx={STATUS_PILL_ICON_SX}>
+          {icon}
+        </Box>
+        <Box component="span" sx={STATUS_PILL_COUNT_SX}>
+          {count}
+        </Box>
+      </Box>
+    </Tooltip>
+  )
+}
+
+export function CategorySummaryBadges({
+  section
 }: {
   section: BackgroundJobCategorySection
-  expanded: boolean
 }): React.JSX.Element | null {
-  if (section.runningCount === 0 && section.errorCount === 0) {
-    if (expanded || section.completedCount === 0 || section.cancelledCount > 0) return null
-    return (
-      <Typography variant="caption" color="text.secondary" noWrap>
-        {jobsCopy.categoryCompletedCount(section.completedCount)}
-      </Typography>
-    )
+  useUiLanguage()
+  if (
+    section.runningCount === 0 &&
+    section.errorCount === 0 &&
+    section.completedCount === 0 &&
+    section.cancelledCount === 0
+  ) {
+    return null
   }
   return (
-    <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+    <Box
+      sx={{
+        display: 'inline-flex',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: 'flex-end',
+        columnGap: 0.4,
+        rowGap: 0.4
+      }}
+    >
       {section.runningCount > 0 && (
-        <Stack direction="row" spacing={0.4} sx={{ alignItems: 'center', color: 'primary.main' }}>
-          <Box
-            component="span"
-            aria-hidden
-            sx={{
-              width: 6,
-              height: 6,
-              borderRadius: '50%',
-              bgcolor: 'primary.main',
-              '@keyframes phiJobPulse': {
-                '0%, 100%': { opacity: 1 },
-                '50%': { opacity: 0.35 }
-              },
-              animation: 'phiJobPulse 1.6s ease-in-out infinite',
-              '@media (prefers-reduced-motion: reduce)': { animation: 'none' }
-            }}
-          />
-          <Typography variant="caption" noWrap sx={{ color: 'inherit', fontWeight: 600 }}>
-            {jobsCopy.categoryRunningCount(section.runningCount)}
-          </Typography>
-        </Stack>
+        <StatusCountPill
+          tone="running"
+          count={section.runningCount}
+          label={jobsCopy.categoryRunningCount(section.runningCount)}
+          icon={
+            <Box
+              component="span"
+              aria-hidden
+              sx={{
+                width: 6,
+                height: 6,
+                borderRadius: '50%',
+                bgcolor: 'currentColor',
+                '@keyframes phiJobPulse': {
+                  '0%, 100%': { opacity: 1 },
+                  '50%': { opacity: 0.35 }
+                },
+                animation: 'phiJobPulse 1.6s ease-in-out infinite',
+                '@media (prefers-reduced-motion: reduce)': { animation: 'none' }
+              }}
+            />
+          }
+        />
       )}
       {section.errorCount > 0 && (
-        <Stack direction="row" spacing={0.35} sx={{ alignItems: 'center', color: 'error.main' }}>
-          <ErrorBadgeIcon size={12} aria-hidden />
-          <Typography variant="caption" noWrap sx={{ color: 'inherit', fontWeight: 600 }}>
-            {jobsCopy.categoryFailedCount(section.errorCount)}
-          </Typography>
-        </Stack>
+        <StatusCountPill
+          tone="error"
+          count={section.errorCount}
+          label={jobsCopy.categoryFailedCount(section.errorCount)}
+          icon={<ErrorBadgeIcon size={12} aria-hidden />}
+        />
       )}
-    </Stack>
+      {section.completedCount > 0 && (
+        <StatusCountPill
+          tone="completed"
+          count={section.completedCount}
+          label={jobsCopy.categoryCompletedCount(section.completedCount)}
+          icon={<DoneBadgeIcon size={12} aria-hidden />}
+        />
+      )}
+      {section.cancelledCount > 0 && (
+        <StatusCountPill
+          tone="cancelled"
+          count={section.cancelledCount}
+          label={jobsCopy.categoryCancelledCount(section.cancelledCount)}
+          icon={<CancelledBadgeIcon size={12} aria-hidden />}
+        />
+      )}
+    </Box>
   )
 }
 
@@ -380,7 +546,7 @@ export function BackgroundJobsPanel({
           {...(onOpenSetupTerminal ? { onOpenSetupTerminal } : {})}
         />
       ) : (
-        <OverlayScroll sx={{ flex: 1 }}>
+        <OverlayScroll sx={{ flex: 1 }} contentSx={{ pt: 1.5, pb: 1 }}>
           <PinnedAppUpdateSlot
             loaded={loaded}
             appUpdateActive={appUpdateActive}
@@ -405,46 +571,44 @@ export function BackgroundJobsPanel({
               {jobsCopy.noBackgroundJobsYet}
             </Typography>
           )}
-          {loaded &&
-            sections.map((section, index) => {
-              const expanded = expandedOverrides[section.id] ?? section.defaultExpanded
-              const showCollapsedDoneSummary =
-                !expanded &&
-                section.runningCount === 0 &&
-                section.errorCount === 0 &&
-                section.completedCount > 0 &&
-                section.cancelledCount === 0
-              return (
-                <BackgroundJobGroup
-                  key={section.id}
-                  id={section.id}
-                  title={backgroundJobCategoryTitle(section.id)}
-                  count={showCollapsedDoneSummary ? undefined : section.totalCount}
-                  divider={index > 0}
-                  expanded={expanded}
-                  summary={<CategorySummaryBadges section={section} expanded={expanded} />}
-                  onToggle={() =>
-                    setExpandedOverrides((current) => {
-                      const nextExpanded = !(current[section.id] ?? section.defaultExpanded)
-                      if (nextExpanded === section.defaultExpanded) {
-                        if (!(section.id in current)) return current
-                        const next = { ...current }
-                        delete next[section.id]
-                        return next
-                      }
-                      return { ...current, [section.id]: nextExpanded }
-                    })
-                  }
-                >
-                  {section.includeAppUpdate && appUpdateRow}
-                  {section.items.length > 0 && (
-                    <AnimatedList animateInitial>
-                      {section.items.map(renderDisplayRow)}
-                    </AnimatedList>
-                  )}
-                </BackgroundJobGroup>
-              )
-            })}
+          {loaded && sections.length > 0 && (
+            <Box sx={{ minWidth: 0 }}>
+              {sections.map((section, index) => {
+                const expanded = expandedOverrides[section.id] ?? section.defaultExpanded
+                return (
+                  <BackgroundJobGroup
+                    key={section.id}
+                    id={section.id}
+                    title={backgroundJobCategoryTitle(section.id)}
+                    icon={<CategoryGroupIcon categoryId={section.id} />}
+                    count={section.totalCount}
+                    divider={index > 0}
+                    expanded={expanded}
+                    summary={<CategorySummaryBadges section={section} />}
+                    onToggle={() =>
+                      setExpandedOverrides((current) => {
+                        const nextExpanded = !(current[section.id] ?? section.defaultExpanded)
+                        if (nextExpanded === section.defaultExpanded) {
+                          if (!(section.id in current)) return current
+                          const next = { ...current }
+                          delete next[section.id]
+                          return next
+                        }
+                        return { ...current, [section.id]: nextExpanded }
+                      })
+                    }
+                  >
+                    {section.includeAppUpdate && appUpdateRow}
+                    {section.items.length > 0 && (
+                      <AnimatedList animateInitial>
+                        {section.items.map(renderDisplayRow)}
+                      </AnimatedList>
+                    )}
+                  </BackgroundJobGroup>
+                )
+              })}
+            </Box>
+          )}
         </OverlayScroll>
       )}
     </Box>

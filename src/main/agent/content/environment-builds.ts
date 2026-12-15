@@ -4,6 +4,7 @@ import { createBuildProgressSampler, tryEstimateBuild } from '../envs/estimate'
 import type {
   EnvironmentBuild,
   EnvironmentBuildEstimate,
+  EnvironmentBuildLogEntry,
   EnvironmentBuildProgress
 } from '../../../shared/environmentBuildTypes'
 import { buildEnvironment, type EnvironmentDescriptor } from './environment-refs'
@@ -12,6 +13,7 @@ import { errorMessage } from '../../../shared/errorCodes'
 
 const FINISHED_LIMIT = 20
 const SAMPLE_MS = 1000
+const MAX_BUILD_LOG_ENTRIES = 50
 const POST_CREATE_PHASES = new Set([
   'source-packages',
   'application',
@@ -46,8 +48,26 @@ function cloneBuild(record: EnvironmentBuild): EnvironmentBuild {
   return {
     ...record,
     estimate: { ...record.estimate },
-    progress: { ...record.progress }
+    progress: { ...record.progress },
+    ...(record.entries ? { entries: record.entries.map((entry) => ({ ...entry })) } : {})
   }
+}
+
+function appendBuildEntry(
+  entries: EnvironmentBuildLogEntry[] | undefined,
+  nextEntry: EnvironmentBuildLogEntry,
+  settlePreviousAs: 'completed' | 'cancelled' = 'completed'
+): EnvironmentBuildLogEntry[] {
+  const next = (entries ?? []).map((entry) =>
+    entry.status === 'running' ? { ...entry, status: settlePreviousAs } : { ...entry }
+  )
+  const last = next.at(-1)
+  if (last && last.phase === nextEntry.phase && last.message === nextEntry.message) {
+    next[next.length - 1] = { ...last, at: nextEntry.at, status: nextEntry.status }
+    return next
+  }
+  next.push(nextEntry)
+  return next.length > MAX_BUILD_LOG_ENTRIES ? next.slice(-MAX_BUILD_LOG_ENTRIES) : next
 }
 
 function progressFrom(estimate: EnvironmentBuildEstimate): EnvironmentBuildProgress {
@@ -201,6 +221,16 @@ export function createEnvironmentBuilds({
         active.record.message = message
       }
     }
+    active.record.entries = appendBuildEntry(
+      active.record.entries,
+      {
+        at: active.record.finishedAt,
+        phase: active.record.phase,
+        message: active.record.message || state,
+        status: state === 'ready' ? 'completed' : state === 'cancelled' ? 'cancelled' : 'failed'
+      },
+      state === 'cancelled' ? 'cancelled' : 'completed'
+    )
     remember(active.record.envId)
     publish(active)
   }
@@ -214,6 +244,14 @@ export function createEnvironmentBuilds({
     let changed = active.record.phase !== event.phase || active.record.message !== event.message
     active.record.phase = event.phase
     active.record.message = event.message
+    if (changed) {
+      active.record.entries = appendBuildEntry(active.record.entries, {
+        at: new Date().toISOString(),
+        phase: event.phase,
+        message: event.message,
+        status: 'running'
+      })
+    }
     if (event.phase === 'create' && descriptor.runtime !== 'wsl2') {
       startSampling(active, descriptor.lockText)
     } else {
@@ -263,15 +301,17 @@ export function createEnvironmentBuilds({
       if (existing?.record.state === 'building') return existing.promise
 
       const estimate = tryEstimateBuild(root, descriptor.lockText, descriptor.runtime)
+      const startedAt = new Date().toISOString()
       const record: EnvironmentBuild = {
         envId,
         ref: options.ref,
         state: 'building',
         phase: 'check',
         message: 'preparing',
-        startedAt: new Date().toISOString(),
+        startedAt,
         estimate,
-        progress: progressFrom(estimate)
+        progress: progressFrom(estimate),
+        entries: [{ at: startedAt, phase: 'check', message: 'preparing', status: 'running' }]
       }
       const placeholder = Promise.reject(new Error('environment build was not started'))
       void placeholder.catch(() => undefined)

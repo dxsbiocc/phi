@@ -396,7 +396,11 @@ function outcomeFields(
     ...optional('missingInputs', missingInputs ? [...missingInputs] : undefined),
     ...optional('error', firstDefined(live?.error, terminal?.error)),
     ...resolvedCancelAttribution(live, terminal),
-    ...optional('lastStep', firstDefined(live?.lastStep, terminal?.lastStep))
+    ...optional('lastStep', firstDefined(live?.lastStep, terminal?.lastStep)),
+    ...optional(
+      'recentSteps',
+      live?.recentSteps?.length ? live.recentSteps.map((step) => ({ ...step })) : undefined
+    )
   }
 }
 

@@ -1,4 +1,8 @@
-import type { BackgroundAgentJob } from '../../../shared/backgroundJobTypes'
+import { sanitizeAgentTaskText } from '../../../shared/agentTaskText'
+import type {
+  BackgroundAgentJob,
+  BackgroundAgentStepEntry
+} from '../../../shared/backgroundJobTypes'
 import { isRecord } from '../../../shared/guards'
 import { hostAgentExecutionId } from '../../../shared/hostAgentExecution'
 import { messageContentTitleText } from '../../../shared/sessionTitle'
@@ -86,7 +90,7 @@ function liveBackgroundAgentJob(
       sessionPath: phiOnlySessionPath(origin.phiSessionId),
       sessionTitle: messageContentTitleText(manifest.title) || '新对话',
       agentName,
-      task: (options.optionalStringField(value, 'task') ?? '').slice(0, 300),
+      task: sanitizeAgentTaskText(options.optionalStringField(value, 'task') ?? '').slice(0, 300),
       state,
       background: value.background === true,
       startedAt: new Date(startedAt).toISOString(),
@@ -96,6 +100,27 @@ function liveBackgroundAgentJob(
       ...(options.optionalStringField(value, 'lastStep')
         ? { lastStep: options.optionalStringField(value, 'lastStep')?.slice(0, 2000) }
         : {}),
+      ...(() => {
+        const rawSteps = Array.isArray(value.recentSteps) ? value.recentSteps : undefined
+        if (!rawSteps?.length) return {}
+        const parsedSteps = rawSteps
+          .filter(isRecord)
+          .flatMap((entry) => {
+            const at = options.optionalStringField(entry, 'at')
+            const label = options.optionalStringField(entry, 'label')
+            if (!at || !label) return []
+            const status: BackgroundAgentStepEntry['status'] =
+              entry.status === 'running' ||
+              entry.status === 'completed' ||
+              entry.status === 'failed' ||
+              entry.status === 'cancelled'
+                ? entry.status
+                : undefined
+            return [{ at, label: label.slice(0, 500), ...(status ? { status } : {}) }]
+          })
+          .slice(-50)
+        return parsedSteps.length > 0 ? { recentSteps: parsedSteps } : {}
+      })(),
       ...(typeof value.toolCalls === 'number' && Number.isFinite(value.toolCalls)
         ? { toolCalls: Math.max(0, Math.trunc(value.toolCalls)) }
         : {}),

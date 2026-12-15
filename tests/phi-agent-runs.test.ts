@@ -1735,3 +1735,81 @@ test('AgentRunRegistry writeLeases lifecycle and buildAgentTool write_paths bloc
   registry.stop(secondId)
   registry.stopAll()
 })
+
+test('registry records bounded recentSteps from progress updates and settles running steps on finish', async () => {
+  let time = 1_700_000_000_000
+  const registry = new AgentRunRegistry({ now: () => (time += 1000) })
+  const run = await registry.start({
+    agent: 'Wrapper',
+    task: 'Run QC pipeline',
+    background: true,
+    runner: async ({ onProgress }) => {
+      onProgress('read sample_sheet.csv')
+      onProgress('wrapper_run fastqc')
+      onProgress('wrapper_wait wrun_1')
+      return { text: 'QC complete', toolCalls: 3 }
+    }
+  })
+  const settled = await registry.wait([run.id], { timeoutMs: 2000 })
+  const done = settled.runs[0]
+  assert.ok(done?.recentSteps)
+  assert.deepEqual(
+    done.recentSteps.map((step) => step.label),
+    ['read sample_sheet.csv', 'wrapper_run fastqc', 'wrapper_wait wrun_1']
+  )
+  assert.ok(done.recentSteps.every((step) => step.status === 'completed'))
+  assert.equal(done.lastStep, 'wrapper_wait wrun_1')
+
+  // Failures mark the active running step as failed and cap recentSteps at 50 entries.
+  const failingRun = await registry.start({
+    agent: 'Wrapper',
+    task: 'Stress steps',
+    background: true,
+    runner: async ({ onProgress }) => {
+      for (let i = 1; i <= 60; i += 1) onProgress(`step-${i}`)
+      throw new Error('pipeline crashed')
+    }
+  })
+  const failedSettled = await registry.wait([failingRun.id], { timeoutMs: 2000 })
+  const failed = failedSettled.runs[0]
+  assert.equal(failed?.state, 'error')
+  assert.equal(failed?.recentSteps?.length, 50)
+  assert.equal(failed?.recentSteps?.[0]?.label, 'step-11')
+  assert.equal(failed?.recentSteps?.at(-1)?.label, 'step-60')
+  assert.equal(failed?.recentSteps?.at(-1)?.status, 'failed')
+})
+
+test('registry replaces same-id tool step when args arrive and marks running step cancelled on stop', async () => {
+  let time = 1_700_000_100_000
+  const registry = new AgentRunRegistry({ now: () => (time += 1000) })
+  const gate = deferred<AgentRunResult>()
+  const run = await registry.start({
+    agent: 'Wrapper',
+    task: 'Inspect QC',
+    background: true,
+    runner: async ({ onToolStep, signal }) => {
+      onToolStep?.({ id: 'tool-1', toolName: 'wrapper_run', status: 'running' })
+      onToolStep?.({
+        id: 'tool-1',
+        toolName: 'wrapper_run',
+        status: 'running',
+        args: { id: 'fastqc' }
+      })
+      signal?.addEventListener('abort', () => gate.reject(new AgentCancelledError('Wrapper')), {
+        once: true
+      })
+      return gate.promise
+    }
+  })
+  await tick()
+  const mid = registry.get(run.id)
+  assert.equal(mid?.recentSteps?.length, 1)
+  assert.equal(mid?.recentSteps?.[0]?.label, 'wrapper_run fastqc')
+  assert.equal(mid?.recentSteps?.[0]?.status, 'running')
+
+  registry.stop(run.id, { actor: 'user' })
+  const cancelled = await run.done
+  assert.equal(cancelled.state, 'cancelled')
+  assert.equal(cancelled.recentSteps?.length, 1)
+  assert.equal(cancelled.recentSteps?.[0]?.status, 'cancelled')
+})
