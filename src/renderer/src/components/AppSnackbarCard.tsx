@@ -71,6 +71,12 @@ export function AppSnackbarCardContent(
   useUiLanguage()
   const { label, color, softColor, backgroundColor, Icon } = appearance[notice.severity]
 
+  const visibleMessage =
+    notice.message
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0) ?? notice.message
+
   return (
     <Box
       ref={ref}
@@ -134,7 +140,7 @@ export function AppSnackbarCardContent(
         <Icon />
       </Box>
       <Typography
-        title={notice.message}
+        title={visibleMessage}
         sx={(theme) => ({
           flex: 1,
           minWidth: 0,
@@ -149,7 +155,7 @@ export function AppSnackbarCardContent(
           overflowWrap: 'anywhere'
         })}
       >
-        {notice.message}
+        {visibleMessage}
       </Typography>
       {notice.action ? (
         <Button

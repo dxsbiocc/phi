@@ -27,6 +27,7 @@ import { scrollJupyterLogToEnd } from '../src/renderer/src/features/jobs/lib/jup
 import { BackgroundJobGroup } from '../src/renderer/src/components/BackgroundJobGroup'
 import { BackgroundJobRow } from '../src/renderer/src/features/jobs/components/BackgroundJobRow'
 import { needsFastPoll } from '../src/renderer/src/features/jobs/lib/backgroundJobSources'
+import { BackgroundJobsStore } from '../src/renderer/src/features/jobs/lib/backgroundJobsStore'
 import { BackgroundJobIcon } from '../src/renderer/src/features/jobs/components/BackgroundJobIcon'
 import { BackgroundJobArrivalNotice } from '../src/renderer/src/features/jobs/components/BackgroundJobArrivalNotice'
 import { ArrivalCard } from '../src/renderer/src/features/jobs/components/BackgroundJobArrivalList'
@@ -1328,4 +1329,100 @@ test('stripDelegatedTaskContext removes Phi execution context prefix from subage
   assert.equal(jobSubtitle(legacyHistoryItem), '')
   const legacyFields = jobDetailFields(legacyHistoryItem, Date.parse('2026-12-15T10:01:00.000Z'))
   assert.ok(!legacyFields.some((field) => field.value.includes('Phi execution context:')))
+})
+
+test('BackgroundJobsStore keeps fast-polling agentJobs when agent_execution_started arrives before registry.start()', async () => {
+  let nowMs = Date.parse('2026-12-15T10:00:00.000Z')
+  const ticker = {
+    now: () => nowMs,
+    subscribe: () => () => undefined
+  }
+  let agentEventHandler: ((event: Record<string, unknown>) => void) | undefined
+  let pollTick: (() => void) | undefined
+  let listAgentJobsCalls = 0
+  let currentAgentJobs: BackgroundAgentJob[] = []
+
+  const fakeApi = {
+    listAgentJobs: async () => {
+      listAgentJobsCalls += 1
+      return currentAgentJobs
+    },
+    listBackgroundShellJobs: async () => [],
+    listWrapperRuns: async () => [],
+    listEnvironmentBuilds: async () => [],
+    listMcpConnectorSetups: async () => [],
+    listRemoteProjectUploads: async () => [],
+    listRemoteJupyterJobs: async () => [],
+    listNotebookAiJobs: async () => [],
+    listPluginInstallJobs: async () => [],
+    onAgentEvent: (handler: (event: Record<string, unknown>) => void) => {
+      agentEventHandler = handler
+      return () => {
+        agentEventHandler = undefined
+      }
+    }
+  } as unknown as Window['api']
+
+  const store = new BackgroundJobsStore({
+    ticker,
+    getApi: () => fakeApi,
+    setInterval: (cb) => {
+      pollTick = cb
+      return 1 as unknown as ReturnType<typeof globalThis.setInterval>
+    },
+    clearInterval: () => {
+      pollTick = undefined
+    }
+  })
+
+  const release = store.retain()
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(listAgentJobsCalls, 1)
+    assert.equal(store.getSnapshot().jobs.active.length, 0)
+
+    // 1. agent_execution_started fires before registry.start() populates listAgentJobs().
+    agentEventHandler?.({ type: 'agent_execution_started', toolCallId: 'call-viz-1' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(listAgentJobsCalls, 2)
+    assert.equal(store.getSnapshot().jobs.active.length, 0)
+
+    // 2. Registry finishes starting the subagent; the next 2s poll must still run and pick it up.
+    nowMs += 2000
+    currentAgentJobs = [
+      {
+        ...agent,
+        agentRunId: 'viz-run-1',
+        agentName: 'Visualization',
+        toolCallId: 'call-viz-1',
+        background: false,
+        state: 'running'
+      }
+    ]
+    pollTick?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(listAgentJobsCalls, 3)
+    assert.deepEqual(
+      store.getSnapshot().jobs.active.map((item) => item.key),
+      ['agent:runtime-1:viz-run-1']
+    )
+
+    // 3. Once the subagent completes, polling stops.
+    currentAgentJobs = [
+      {
+        ...currentAgentJobs[0]!,
+        state: 'done',
+        completedAt: '2026-12-15T10:00:10.000Z'
+      }
+    ]
+    agentEventHandler?.({ type: 'agent_execution_completed', toolCallId: 'call-viz-1' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const callsAfterComplete = listAgentJobsCalls
+    nowMs += 2000
+    pollTick?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(listAgentJobsCalls, callsAfterComplete)
+  } finally {
+    release()
+  }
 })
