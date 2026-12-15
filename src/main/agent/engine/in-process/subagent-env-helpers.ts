@@ -138,6 +138,7 @@ export async function listSessionAgentRuns(params?: unknown): Promise<unknown[]>
         startedAt: run.startedAt,
         ...(run.completedAt !== undefined ? { completedAt: run.completedAt } : {}),
         ...(run.lastStep ? { lastStep: run.lastStep } : {}),
+        ...(run.recentSteps?.length ? { recentSteps: run.recentSteps } : {}),
         ...(run.toolCalls !== undefined ? { toolCalls: run.toolCalls } : {}),
         ...(run.toolCallId ? { toolCallId: run.toolCallId } : {})
       }))

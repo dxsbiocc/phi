@@ -103,7 +103,7 @@ test('a finished plugin install reports success or a readable failure summary', 
   const fields = jobDetailFields(failed, Date.parse(finishedAt))
   assert.deepEqual(
     fields.map((field) => field.label),
-    ['插件', '版本', '操作', '状态', '开始时间', '耗时', '结束时间', '失败原因']
+    ['插件', '版本', '操作', '开始时间', '耗时', '结束时间', '失败原因']
   )
   assert.equal(fields.at(-1)?.value, '插件升级失败，详情请查看 Phi 日志。')
 })
@@ -273,7 +273,7 @@ test('English plugin labels and the failure summary follow the active language',
     )
     assert.deepEqual(
       jobDetailFields(item, Date.parse(finishedAt)).map((field) => field.label),
-      ['Plugin', 'Version', 'Action', 'Status', 'Started', 'Duration', 'Finished', 'Failure']
+      ['Plugin', 'Version', 'Action', 'Started', 'Duration', 'Finished', 'Failure']
     )
   } finally {
     setUiLanguage('zh-CN')

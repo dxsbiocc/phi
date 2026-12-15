@@ -17,3 +17,7 @@ export function runtimeDiagnosticCandidate(error: unknown): string | undefined {
   if (code && !parts.some((part) => part.includes(code))) parts.push(code)
   return parts.length > 0 ? parts.join(': ') : undefined
 }
+
+export function agentRunDisplayName(run: { agent: string; displayName?: string }): string {
+  return run.displayName ?? run.agent
+}

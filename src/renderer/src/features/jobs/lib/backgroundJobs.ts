@@ -136,6 +136,10 @@ const ENVIRONMENT_BUILD_PHASE_LABELS: Record<string, string> = {
   }
 }
 
+export function environmentPhaseLabel(phase: string): string {
+  return ENVIRONMENT_BUILD_PHASE_LABELS[phase] ?? phase
+}
+
 const MB = 1024 ** 2
 const GB = 1024 ** 3
 

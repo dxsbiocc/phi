@@ -21,7 +21,11 @@ import {
 import type { EnvironmentBuild } from '../src/shared/environmentBuildTypes'
 import type { RemoteProjectUploadJob } from '../src/shared/remoteProjectUploadTypes'
 import type { WrapperRun } from '../src/shared/wrapperTypes'
-import { BackgroundJobsPanel } from '../src/renderer/src/features/jobs/BackgroundJobsPanel'
+import {
+  BackgroundJobsPanel,
+  CategoryGroupIcon,
+  CategorySummaryBadges
+} from '../src/renderer/src/features/jobs/BackgroundJobsPanel'
 import { BackgroundJobDetail } from '../src/renderer/src/features/jobs/components/BackgroundJobDetail'
 import { scrollJupyterLogToEnd } from '../src/renderer/src/features/jobs/lib/jupyterLogScroll'
 import { BackgroundJobGroup } from '../src/renderer/src/components/BackgroundJobGroup'
@@ -44,7 +48,8 @@ import {
   jobOperation,
   jobSubtitle,
   remoteJupyterEntryLabel,
-  remoteJupyterPhaseLabel
+  remoteJupyterPhaseLabel,
+  sanitizeAgentTaskText
 } from '../src/renderer/src/features/jobs/lib/backgroundJobLabels'
 import type { RemoteJupyterStartJob } from '../src/shared/remoteJupyterJobTypes'
 import {
@@ -930,9 +935,10 @@ test('a failed Jupyter startup shows its error and full startup log inside the p
   )
   assert.match(markup, /aria-label="返回任务列表"/)
   assert.match(markup, /aria-label="复制详情"/)
-  assert.match(markup, /padding-left:0/)
+  assert.match(markup, /data-phi-job-detail-status="error"/)
+  assert.match(markup, /aria-label="启动失败"/)
+  assert.doesNotMatch(markup, />状态</)
   assert.match(markup, /启动 Jupyter Server · GPU/)
-  assert.match(markup, /启动失败/)
   assert.match(markup, /Remote Jupyter was not ready after 3 attempts: the process exited early/)
   assert.match(markup, /data-phi-jupyter-start-log/)
   assert.match(markup, /max-height:480px/)
@@ -970,7 +976,7 @@ test('agent job details keep an explicit button to open the conversation', () =>
   assert.match(markup, /停止这个 Agent/)
 })
 
-test('agent job details show Open step/agent session, hide redundant Open conversation on active session, and scroll Last step', () => {
+test('agent job details show Open step/agent session, hide redundant Open conversation on active session, and scroll activity stream', () => {
   setUiLanguage('zh-CN')
   const longLastStep = `bash ${'echo sample_qc_line; '.repeat(14)}`
   const planStepJob: BackgroundAgentJob = {
@@ -994,13 +1000,14 @@ test('agent job details show Open step/agent session, hide redundant Open conver
       onOpenAgentJobSession: () => undefined
     })
   )
-  assert.match(activeMarkup, /查看步骤会话/)
+  assert.match(activeMarkup, /aria-label="查看步骤会话"/)
   assert.doesNotMatch(activeMarkup, /打开对话/)
-  assert.match(activeMarkup, /max-height:240px/)
+  assert.match(activeMarkup, /data-phi-job-activity-stream="true"/)
+  assert.match(activeMarkup, /role="log"/)
   assert.match(activeMarkup, /overflow-y:auto/)
   assert.ok(activeMarkup.includes(longLastStep))
 
-  // Regular subagents use Open agent session; when viewing a different session, Open conversation also appears.
+  // Regular subagents use Open agent session; when viewing a different session, Open conversation also appears inline.
   const [regularItem] = selectBackgroundJobs([agent], []).active
   assert.ok(regularItem)
   setUiLanguage('en')
@@ -1016,10 +1023,10 @@ test('agent job details show Open step/agent session, hide redundant Open conver
       onOpenAgentJobSession: () => undefined
     })
   )
-  assert.match(otherSessionMarkup, /Open agent session/)
-  assert.match(otherSessionMarkup, /Open conversation/)
+  assert.match(otherSessionMarkup, /aria-label="Open agent session"/)
+  assert.match(otherSessionMarkup, /aria-label="Open conversation"/)
 
-  // Non-agent jobs (e.g. background shell commands) disable the button and show Current conversation when active.
+  // Non-agent jobs (e.g. background shell commands) omit redundant disabled Current conversation placeholders when active.
   const shell: BackgroundShellJob = {
     agentSessionId: 'runtime-1',
     jobId: 'bg_9',
@@ -1043,9 +1050,107 @@ test('agent job details show Open step/agent session, hide redundant Open conver
       onOpenSession: () => undefined
     })
   )
-  assert.match(activeShellMarkup, /Current conversation/)
+  assert.doesNotMatch(activeShellMarkup, /Current conversation/)
   assert.doesNotMatch(activeShellMarkup, /Open conversation/)
+  assert.match(activeShellMarkup, /data-phi-job-activity-stream="true"/)
   setUiLanguage('zh-CN')
+})
+
+test('agent task sanitization strips host execution context and internal phi tags, and detail streams live steps', () => {
+  setUiLanguage('zh-CN')
+  const injectedAgent: BackgroundAgentJob = {
+    ...agent,
+    task: 'Phi execution context: - Current project working directory (cwd): /tmp/phi - Treat input/data paths outside cwd as read-only.\n\n<phi_capabilities>hidden</phi_capabilities>Analyze QC report for sample A',
+    recentSteps: [
+      { at: '2026-09-27T10:00:01.000Z', label: 'read fastqc_data.txt', status: 'completed' },
+      { at: '2026-09-27T10:00:04.000Z', label: 'wrapper_wait wrun_1', status: 'running' }
+    ]
+  }
+  const [agentItem] = selectBackgroundJobs([injectedAgent], []).active
+  assert.ok(agentItem)
+  const agentMarkup = render(
+    createElement(BackgroundJobDetail, {
+      item: agentItem,
+      nowMs: Date.parse('2026-09-27T10:00:05.000Z'),
+      busy: false,
+      onBack: () => undefined,
+      onStop: () => undefined,
+      onOpenSession: () => undefined
+    })
+  )
+  assert.doesNotMatch(agentMarkup, /Phi execution context/)
+  assert.doesNotMatch(agentMarkup, /phi_capabilities/)
+  assert.match(agentMarkup, /Analyze QC report for sample A/)
+  assert.match(agentMarkup, /read fastqc_data\.txt/)
+  assert.match(agentMarkup, /wrapper_wait wrun_1/)
+  assert.doesNotMatch(agentMarkup, />状态</)
+
+  // Environment build with live entries renders phase timeline in JobActivityStream
+  const envBuild = environment({
+    phase: 'create',
+    entries: [
+      {
+        at: '2026-09-27T10:00:00.000Z',
+        phase: 'check',
+        message: 'checking env-1',
+        status: 'completed'
+      },
+      {
+        at: '2026-09-27T10:00:05.000Z',
+        phase: 'create',
+        message: 'downloading packages',
+        status: 'running'
+      }
+    ]
+  })
+  const [envItem] = selectBackgroundJobs([], [], {}, [], [envBuild]).active
+  assert.ok(envItem)
+  const envMarkup = render(
+    createElement(BackgroundJobDetail, {
+      item: envItem,
+      nowMs: Date.parse('2026-09-27T10:00:08.000Z'),
+      busy: false,
+      onBack: () => undefined,
+      onStop: () => undefined,
+      onOpenSession: () => undefined
+    })
+  )
+  assert.match(envMarkup, /data-phi-job-activity-stream="true"/)
+  assert.match(envMarkup, /检查/)
+  assert.match(envMarkup, /下载安装包/)
+  assert.match(envMarkup, /role="progressbar"/)
+
+  // Wrapper run renders inline Wrapper link, step list, and header conversation action when conversation field is absent
+  const [wrapItem] = selectBackgroundJobs(
+    [],
+    [
+      wrapper({
+        sessionPath: 'phi-session:session-1',
+        steps: [
+          { id: 'qc', label: 'FastQC' },
+          { id: 'multiqc', label: 'MultiQC' }
+        ],
+        stepStates: { qc: 'completed', multiqc: 'running' }
+      })
+    ]
+  ).active
+  assert.ok(wrapItem)
+  const wrapMarkup = render(
+    createElement(BackgroundJobDetail, {
+      item: wrapItem,
+      nowMs: Date.parse('2026-09-27T10:01:05.000Z'),
+      busy: false,
+      currentSessionPath: 'phi-session:other',
+      onBack: () => undefined,
+      onStop: () => undefined,
+      onOpenSession: () => undefined,
+      onOpenWrapper: () => undefined
+    })
+  )
+  assert.match(wrapMarkup, /aria-label="打开 Wrapper"/)
+  assert.match(wrapMarkup, /aria-label="打开对话"/)
+  assert.match(wrapMarkup, /FastQC/)
+  assert.match(wrapMarkup, /MultiQC/)
 })
 
 test('categorizeBackgroundJobs groups by task type, sorts running -> error -> completed, and sets default expansion', () => {
@@ -1148,7 +1253,7 @@ test('categorizeBackgroundJobs groups by task type, sorts running -> error -> co
   assert.equal(backgroundJobCategoryTitle('system'), 'System & Updates')
   setUiLanguage('zh-CN')
   assert.equal(backgroundJobCategoryTitle('subagents'), '子智能体')
-  assert.equal(backgroundJobCategoryTitle('workflows'), '分析流程与工具')
+  assert.equal(backgroundJobCategoryTitle('workflows'), '流程与工具')
   assert.equal(backgroundJobCategoryTitle('compute'), '命令与笔记本')
   assert.equal(backgroundJobCategoryTitle('system'), '系统与环境')
 
@@ -1424,5 +1529,181 @@ test('BackgroundJobsStore keeps fast-polling agentJobs when agent_execution_star
     assert.equal(listAgentJobsCalls, callsAfterComplete)
   } finally {
     release()
+  }
+})
+
+test('sanitizeAgentTaskText strips tool.ts Delegated task heading, single-line fallback, and truncated boilerplate', () => {
+  assert.equal(
+    sanitizeAgentTaskText(
+      'Phi execution context:\n- Current project working directory (cwd): /tmp/phi\n- Treat input/data paths outside cwd as read-only.\n\nDelegated task:\nRun fastqc on sample_A.fastq.gz'
+    ),
+    'Run fastqc on sample_A.fastq.gz'
+  )
+  assert.equal(
+    sanitizeAgentTaskText(
+      'Phi execution context: - cwd: /tmp/phi Delegated task: Inspect MultiQC summary'
+    ),
+    'Inspect MultiQC summary'
+  )
+  assert.equal(
+    sanitizeAgentTaskText(
+      'Phi execution context: - Current project working directory (cwd): /tmp/phi - Treat input/data paths outside cwd as read-only. Do not create sibling'
+    ),
+    ''
+  )
+})
+
+test('detail view uses locale-aware label widths and cancelled status for cancelled agent and environment entries', () => {
+  try {
+    const cancelledAgent: BackgroundAgentJob = {
+      ...agent,
+      state: 'cancelled',
+      completedAt: '2026-09-27T10:01:00.000Z',
+      recentSteps: [
+        { at: '2026-09-27T10:00:01.000Z', label: 'read sample.csv', status: 'completed' },
+        { at: '2026-09-27T10:00:10.000Z', label: 'wrapper_wait wrun_1', status: 'cancelled' }
+      ]
+    }
+    const [agentItem] = selectBackgroundJobs([cancelledAgent], []).recent
+    assert.ok(agentItem)
+    setUiLanguage('en')
+    const enMarkup = render(
+      createElement(BackgroundJobDetail, {
+        item: agentItem,
+        nowMs: Date.parse('2026-09-27T10:02:00.000Z'),
+        busy: false,
+        onBack: () => undefined,
+        onStop: () => undefined,
+        onOpenSession: () => undefined
+      })
+    )
+    assert.match(enMarkup, /grid-template-columns:96px minmax\(0, 1fr\)/)
+    assert.match(enMarkup, /title="Conversation"/)
+    assert.match(enMarkup, /data-phi-job-activity-status="cancelled"/)
+
+    const cancelledBuild = environment({
+      state: 'cancelled',
+      phase: 'cancelled',
+      finishedAt: '2026-09-27T10:01:00.000Z',
+      entries: [
+        {
+          at: '2026-09-27T10:00:00.000Z',
+          phase: 'check',
+          message: 'preparing',
+          status: 'completed'
+        },
+        {
+          at: '2026-09-27T10:00:05.000Z',
+          phase: 'create',
+          message: 'downloading',
+          status: 'cancelled'
+        },
+        {
+          at: '2026-09-27T10:01:00.000Z',
+          phase: 'cancelled',
+          message: 'environment build cancelled',
+          status: 'cancelled'
+        }
+      ]
+    })
+    const [envItem] = selectBackgroundJobs([], [], {}, [], [cancelledBuild]).recent
+    assert.ok(envItem)
+    setUiLanguage('zh-CN')
+    const zhMarkup = render(
+      createElement(BackgroundJobDetail, {
+        item: envItem,
+        nowMs: Date.parse('2026-09-27T10:02:00.000Z'),
+        busy: false,
+        onBack: () => undefined,
+        onStop: () => undefined,
+        onOpenSession: () => undefined
+      })
+    )
+    assert.match(zhMarkup, /grid-template-columns:68px minmax\(0, 1fr\)/)
+    assert.match(zhMarkup, /data-phi-job-activity-status="cancelled"/)
+    assert.doesNotMatch(zhMarkup, /data-phi-job-activity-status="failed"/)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
+})
+
+test('job group header is taller than job rows, shows total count next to title, and renders icon-only status pills', () => {
+  try {
+    setUiLanguage('zh-CN')
+    const markup = render(
+      createElement(
+        BackgroundJobGroup,
+        {
+          id: 'system',
+          title: '系统与环境',
+          icon: createElement(CategoryGroupIcon, { categoryId: 'system' }),
+          count: 5,
+          expanded: true,
+          onToggle: () => undefined,
+          summary: createElement(CategorySummaryBadges, {
+            section: {
+              id: 'system',
+              items: [],
+              includeAppUpdate: false,
+              totalCount: 5,
+              runningCount: 1,
+              errorCount: 1,
+              completedCount: 2,
+              cancelledCount: 1,
+              defaultExpanded: true
+            }
+          })
+        },
+        'rows'
+      )
+    )
+    assert.match(markup, /min-height:60px/)
+    assert.match(markup, /data-phi-job-group-icon="system"/)
+    assert.match(markup, /data-phi-job-group-total="5"[\s\S]*?>5</)
+    assert.match(markup, /data-phi-job-group-status="running"/)
+    assert.match(markup, /data-phi-job-group-status="error"/)
+    assert.match(markup, /data-phi-job-group-status="completed"/)
+    assert.match(markup, /data-phi-job-group-status="cancelled"/)
+    assert.match(markup, /aria-label="1 运行中"/)
+    assert.match(markup, /aria-label="1 失败"/)
+    assert.match(markup, /aria-label="2 完成"/)
+    assert.match(markup, /aria-label="1 已取消"/)
+    assert.doesNotMatch(markup, />1 失败</)
+    assert.doesNotMatch(markup, />2 完成</)
+
+    setUiLanguage('en')
+    const enMarkup = render(
+      createElement(
+        BackgroundJobGroup,
+        {
+          id: 'workflows',
+          title: 'Workflows & Wrappers',
+          count: 5,
+          expanded: false,
+          onToggle: () => undefined,
+          summary: createElement(CategorySummaryBadges, {
+            section: {
+              id: 'workflows',
+              items: [],
+              includeAppUpdate: false,
+              totalCount: 5,
+              runningCount: 1,
+              errorCount: 1,
+              completedCount: 2,
+              cancelledCount: 1,
+              defaultExpanded: false
+            }
+          })
+        },
+        'rows'
+      )
+    )
+    assert.match(enMarkup, /title="Workflows &amp; Wrappers"/)
+    assert.match(enMarkup, /aria-label="1 running"/)
+    assert.match(enMarkup, /aria-label="1 failed"/)
+    assert.match(enMarkup, /aria-label="2 done"/)
+    assert.match(enMarkup, /aria-label="1 cancelled"/)
+  } finally {
+    setUiLanguage('zh-CN')
   }
 })

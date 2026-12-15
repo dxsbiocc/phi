@@ -463,6 +463,18 @@ export const agentRunSnapshotSchema = z
     cancelActor: agentRunCancelActorSchema.optional(),
     cancelReason: z.string().max(240).optional(),
     lastStep: z.string().optional(),
+    recentSteps: z
+      .array(
+        z
+          .object({
+            at: z.string().min(1),
+            label: z.string(),
+            status: z.enum(['running', 'completed', 'failed', 'cancelled']).optional()
+          })
+          .strict()
+      )
+      .max(50)
+      .optional(),
     reported: z.boolean().optional(),
     toolCallId: nonEmptyIdSchema.optional()
   })

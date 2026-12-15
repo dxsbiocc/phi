@@ -35,11 +35,13 @@ import {
 import { PLAN_INSPECT_STEP_AGENT } from '../../../shared/planRunTypes'
 import { errorMessage } from '../../../shared/errorCodes'
 import { isAgentRunCancelActor, type AgentRunCancelActor } from '../../../shared/agentRunNotice'
+import type { BackgroundAgentStepEntry } from '../../../shared/backgroundJobTypes'
 import { hostBlockedReport, PlanHostBlockedError } from './plan-host-block'
-import { runtimeDiagnosticCandidate } from './runtime-diagnostics'
+import { computeToolStepUpdate, recordProgressStep, settleStepsForRunState } from './recent-steps'
+import { agentRunDisplayName, runtimeDiagnosticCandidate } from './runtime-diagnostics'
 import { WriteLeaseStore } from './write-leases'
 
-export { isAgentRunCancelActor, type AgentRunCancelActor }
+export { agentRunDisplayName, isAgentRunCancelActor, type AgentRunCancelActor }
 export type { AgentSteerSource }
 
 export interface AgentRunCancelCause {
@@ -78,6 +80,8 @@ export interface AgentRunSnapshot {
   cancelReason?: string
   /** The latest tool call the agent made, as one short line. */
   lastStep?: string
+  /** Bounded rolling timeline of recent tool calls and progress steps (newest last). */
+  recentSteps?: BackgroundAgentStepEntry[]
   /** Epoch ms when the currently running tool step started. */
   currentStepStartedAt?: number
   /** Number of steers queued/buffered and not yet consumed by the child session. */
@@ -820,7 +824,10 @@ export class AgentRunRegistry {
         signal: record.controller.signal,
         onProgress: (line) => {
           if (question !== undefined) return
-          this.patch(record, { lastStep: line })
+          this.patch(record, {
+            lastStep: line,
+            recentSteps: recordProgressStep(record.snapshot.recentSteps, this.now(), line)
+          })
           input.onProgress?.(line, record.snapshot.id)
         },
         onToolStep: (rawStep) => {
@@ -892,22 +899,19 @@ export class AgentRunRegistry {
       question === undefined
         ? rawStep
         : { id: rawStep.id, toolName: rawStep.toolName, status: rawStep.status }
-    const changes: Partial<AgentRunSnapshot> = {}
-    if (parentStep.status === 'running' && parentStep.args !== undefined) {
-      changes.lastStep = describeToolStart(parentStep.toolName, parentStep.args)
-    }
-    if (rawStep.status === 'running') {
-      if (
-        record.currentStepId !== rawStep.id ||
-        record.snapshot.currentStepStartedAt === undefined
-      ) {
-        record.currentStepId = rawStep.id
-        changes.currentStepStartedAt = this.now()
-      }
-    } else if (record.currentStepId === rawStep.id) {
-      record.currentStepId = undefined
-      changes.currentStepStartedAt = undefined
-    }
+    const stepLabel =
+      parentStep.status === 'running' && parentStep.args !== undefined
+        ? describeToolStart(parentStep.toolName, parentStep.args)
+        : undefined
+    const { changes, currentStepId } = computeToolStepUpdate({
+      recentSteps: record.snapshot.recentSteps,
+      currentStepId: record.currentStepId,
+      currentStepStartedAt: record.snapshot.currentStepStartedAt,
+      rawStep,
+      stepLabel,
+      now: this.now()
+    })
+    record.currentStepId = currentStepId
     if (Object.keys(changes).length > 0) this.patch(record, changes)
     record.input.onToolStep?.(parentStep, record.snapshot.id)
     // `onStep` feeds the user-facing SubagentSessionView timeline (redacted and
@@ -960,9 +964,14 @@ export class AgentRunRegistry {
     record.stopping = false
     record.bufferedSteers.length = 0
     record.currentStepId = undefined
+    const settledSteps = settleStepsForRunState(
+      outcome.recentSteps ?? record.snapshot.recentSteps,
+      outcome.state
+    )
     const finalSnapshot: AgentRunSnapshot = {
       ...record.snapshot,
       ...outcome,
+      ...(settledSteps ? { recentSteps: settledSteps } : {}),
       completedAt: this.now()
     }
     delete finalSnapshot.currentStepStartedAt
@@ -986,8 +995,4 @@ export class AgentRunRegistry {
       }
     }
   }
-}
-
-export function agentRunDisplayName(run: Pick<AgentRunSnapshot, 'agent' | 'displayName'>): string {
-  return run.displayName ?? run.agent
 }

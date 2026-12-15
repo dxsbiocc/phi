@@ -14,6 +14,13 @@ export interface EnvironmentBuildProgress {
 
 export type EnvironmentBuildState = 'building' | 'ready' | 'failed' | 'cancelled'
 
+export interface EnvironmentBuildLogEntry {
+  at: string
+  phase: string
+  message: string
+  status?: 'running' | 'completed' | 'failed' | 'cancelled'
+}
+
 export interface EnvironmentBuild {
   envId: string
   ref: string
@@ -25,4 +32,5 @@ export interface EnvironmentBuild {
   error?: string
   estimate: EnvironmentBuildEstimate
   progress: EnvironmentBuildProgress
+  entries?: EnvironmentBuildLogEntry[]
 }
