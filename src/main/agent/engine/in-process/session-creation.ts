@@ -296,7 +296,11 @@ async function createSessionBody(input: {
       : {})
   })
   const stopKernelAgentRunNotices = dependencies.kernelServices?.agentRuns
-    ? agentRuns.subscribe(dependencies.kernelServices.agentRuns.listener(sessionId))
+    ? agentRuns.subscribe(
+        dependencies.kernelServices.agentRuns.listener(sessionId, {
+          awaitFinishBarriers: (runId) => agentRuns.awaitFinishBarriers(runId)
+        })
+      )
     : undefined
   const parentRef: { current?: CreateAgentSessionResult } = {}
   const browserTextVault = new BrowserTextVault()

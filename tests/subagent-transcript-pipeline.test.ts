@@ -8,6 +8,7 @@ import { recordAgentSteer } from '../src/main/agent/agents/agent-run-control-req
 import { AgentRunRegistry } from '../src/main/agent/agents/registry'
 import { controlAgentRun } from '../src/main/agent/agents/run-control'
 import { AGENT_RUN_HOST_METHODS, agentRunHostHandlers } from '../src/main/agent/agents/run-host'
+import { buildAgentTool } from '../src/main/agent/agents/tool'
 import { buildAgentRunTools } from '../src/main/agent/agents/run-tools'
 import { createAgentRunner, type AgentSessionLike } from '../src/main/agent/agents/runner'
 import {
@@ -24,6 +25,7 @@ import {
 } from '../src/main/agent/session/subagent-transcript-store'
 import { registerSubagentTranscriptIpc } from '../src/main/ipc/agent-ipc'
 import { IPC } from '../src/shared/ipcChannels'
+import { KERNEL_HOST_CAPABILITY_REGISTRY } from '../src/shared/kernel-protocol/host-capabilities'
 
 function createTempAgentDir(): { dir: string; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), 'phi-subagent-transcript-'))
@@ -1074,6 +1076,432 @@ test('main-agent steer syncs into parent timeline and child transcript while use
     } finally {
       unsubscribe()
     }
+  } finally {
+    temp.cleanup()
+  }
+})
+
+test('subscribeToAgentRunNotices batches and coalesces queued transcript events under slow host RPC and delivers transcriptFinish before finished', async () => {
+  const temp = createTempAgentDir()
+  try {
+    const store = new SubagentTranscriptStore({ agentDir: temp.dir })
+    const handlers = agentRunHostHandlers({
+      resolveSession: (originSessionId) =>
+        originSessionId === 'runtime-slow' ? { phiSessionId: 'parent-slow', cwd: '/tmp' } : undefined,
+      appendToSession: (_id, event) => event,
+      sendToWindow: () => undefined,
+      isAppFocused: () => true,
+      showOsNotification: () => undefined,
+      redact: (t) => t,
+      persistStepOutput: () => null,
+      redactValue: (v) => v,
+      markReported: () => undefined,
+      clearReported: () => undefined,
+      deliverHostRun: () => true,
+      transcript: store
+    })
+
+    let releaseTranscriptStart!: () => void
+    const transcriptStartGate = new Promise<void>((resolve) => {
+      releaseTranscriptStart = resolve
+    })
+    let finishedDelivered!: () => void
+    const finishedPromise = new Promise<void>((resolve) => {
+      finishedDelivered = resolve
+    })
+
+    const timeline: string[] = []
+    const transcriptEventPayloads: Array<Record<string, unknown>> = []
+
+    const registry = new AgentRunRegistry()
+    const unsubscribe = subscribeToAgentRunNotices({
+      registry,
+      sessionId: 'runtime-slow',
+      requestHost: async (method, params) => {
+        timeline.push(`start:${method}`)
+        if (method === AGENT_RUN_HOST_METHODS.transcriptStart) {
+          await transcriptStartGate
+        }
+        if (method === AGENT_RUN_HOST_METHODS.transcriptEvent) {
+          const parsed =
+            KERNEL_HOST_CAPABILITY_REGISTRY['agentRun.transcriptEvent'].params.parse(params)
+          transcriptEventPayloads.push(parsed as Record<string, unknown>)
+        }
+        const result = await handlers[method]?.(params)
+        timeline.push(`end:${method}`)
+        if (method === AGENT_RUN_HOST_METHODS.finished) finishedDelivered()
+        return result
+      }
+    })
+
+    try {
+      const handle = registry.launch({
+        agent: 'ScientificAudit',
+        task: 'Verify statistical claims',
+        background: true,
+        toolCallId: 'call-slow-audit',
+        runner: async ({ onSessionEvent }) => {
+          onSessionEvent?.({
+            type: 'message_update',
+            message: { role: 'assistant' },
+            assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Checking ' }
+          })
+          onSessionEvent?.({
+            type: 'message_update',
+            message: { role: 'assistant' },
+            assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'p-values' }
+          })
+          onSessionEvent?.({
+            type: 'tool_execution_start',
+            toolCallId: 'tool-1',
+            toolName: 'bash',
+            args: { command: 'python verify.py' }
+          })
+          onSessionEvent?.({
+            type: 'tool_execution_end',
+            toolCallId: 'tool-1',
+            toolName: 'bash',
+            result: { content: [{ type: 'text', text: 'ok' }] },
+            isError: false
+          })
+          onSessionEvent?.({
+            type: 'message_end',
+            message: {
+              role: 'assistant',
+              stopReason: 'stop',
+              content: [{ type: 'text', text: 'Audit verified.' }]
+            }
+          })
+          return { text: 'Audit verified.', toolCalls: 1 }
+        }
+      })
+
+      await handle.done
+      // While transcriptStart is still blocked over a slow link, finished must NOT have been sent yet.
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      assert.equal(timeline.includes(`start:${AGENT_RUN_HOST_METHODS.finished}`), false)
+
+      releaseTranscriptStart()
+      await finishedPromise
+
+      // All 5 events (with 2 thinking deltas coalesced into 1) should have flushed in ONE batched RPC.
+      assert.equal(transcriptEventPayloads.length, 1)
+      const batch = transcriptEventPayloads[0].events as Array<Record<string, unknown>>
+      assert.equal(Array.isArray(batch), true)
+      assert.equal(batch.length, 4)
+      assert.equal(
+        (batch[0].assistantMessageEvent as { delta?: string })?.delta,
+        'Checking p-values'
+      )
+
+      // transcriptFinish must finish strictly before finished starts.
+      assert.ok(
+        timeline.indexOf(`end:${AGENT_RUN_HOST_METHODS.transcriptFinish}`) <
+          timeline.indexOf(`start:${AGENT_RUN_HOST_METHODS.finished}`),
+        `expected transcriptFinish to complete before finished starts, got ${JSON.stringify(timeline)}`
+      )
+
+      const opened = store.openTranscript('parent-slow', 'call-slow-audit', () => undefined)
+      opened.unsubscribe()
+      assert.equal(opened.hasTranscript, true)
+      assert.equal(opened.activeRun, false)
+      assert.ok(opened.events.some((e) => e.type === 'tool_call_completed' && e.toolCallId === 'tool-1'))
+      assert.ok(
+        opened.events.some(
+          (e) => e.type === 'assistant_message_finalized' && e.content === 'Audit verified.'
+        )
+      )
+    } finally {
+      unsubscribe()
+    }
+  } finally {
+    temp.cleanup()
+  }
+})
+
+test('subscribeToAgentRunNotices still delivers finished when transcript RPCs fail', async () => {
+  const registry = new AgentRunRegistry()
+  let finishedDelivered!: () => void
+  const finishedPromise = new Promise<void>((resolve) => {
+    finishedDelivered = resolve
+  })
+  const methods: string[] = []
+
+  const unsubscribe = subscribeToAgentRunNotices({
+    registry,
+    sessionId: 'runtime-fail-transcript',
+    requestHost: async (method) => {
+      methods.push(method)
+      if (method.startsWith('agentRun.transcript')) {
+        throw new Error('simulated transcript RPC failure')
+      }
+      if (method === AGENT_RUN_HOST_METHODS.finished) finishedDelivered()
+      return { ok: true }
+    }
+  })
+
+  try {
+    const handle = registry.launch({
+      agent: 'ScientificAudit',
+      task: 'Audit',
+      background: true,
+      toolCallId: 'call-fail-transcript',
+      runner: async ({ onSessionEvent }) => {
+        onSessionEvent?.({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: 'Done' }]
+          }
+        })
+        return { text: 'Done', toolCalls: 0 }
+      }
+    })
+    await handle.done
+    await finishedPromise
+    assert.ok(methods.includes(AGENT_RUN_HOST_METHODS.finished))
+  } finally {
+    unsubscribe()
+  }
+})
+
+test('TranscriptNoticeQueue preserves strict FIFO barrier ordering across steered and subsequent events', async () => {
+  const registry = new AgentRunRegistry()
+  let releaseStart!: () => void
+  const startGate = new Promise<void>((resolve) => {
+    releaseStart = resolve
+  })
+  let finishedDelivered!: () => void
+  const finishedPromise = new Promise<void>((resolve) => {
+    finishedDelivered = resolve
+  })
+  const delivered: string[] = []
+
+  const unsubscribe = subscribeToAgentRunNotices({
+    registry,
+    sessionId: 'runtime-barrier',
+    requestHost: async (method, params) => {
+      if (method === AGENT_RUN_HOST_METHODS.transcriptStart) await startGate
+      const rec = params as Record<string, unknown>
+      if (method === AGENT_RUN_HOST_METHODS.transcriptEvent) {
+        const list = Array.isArray(rec.events)
+          ? (rec.events as Array<Record<string, unknown>>)
+          : [rec.event as Record<string, unknown>]
+        for (const ev of list) {
+          delivered.push(`event:${String(ev.toolCallId ?? ev.type)}`)
+        }
+      } else {
+        delivered.push(method)
+      }
+      if (method === AGENT_RUN_HOST_METHODS.finished) finishedDelivered()
+      return { ok: true }
+    }
+  })
+
+  try {
+    let emitAfterSteer!: () => void
+    const steerApplied = new Promise<void>((resolve) => {
+      emitAfterSteer = resolve
+    })
+    const handle = registry.launch({
+      agent: 'ScientificAudit',
+      task: 'Barrier ordering test',
+      background: true,
+      toolCallId: 'call-barrier',
+      runner: async ({ onSessionEvent, onControl }) => {
+        onControl?.({ steer: async () => undefined })
+        onSessionEvent?.({
+          type: 'tool_execution_start',
+          toolCallId: 'before-steer',
+          toolName: 'bash',
+          args: { command: 'echo 1' }
+        })
+        await steerApplied
+        onSessionEvent?.({
+          type: 'tool_execution_start',
+          toolCallId: 'after-steer',
+          toolName: 'bash',
+          args: { command: 'echo 2' }
+        })
+        return { text: 'done', toolCalls: 2 }
+      }
+    })
+
+    await new Promise((resolve) => setImmediate(resolve))
+    await registry.steer(handle.id, 'Focus on p-values', 'main_agent')
+    emitAfterSteer()
+    await handle.done
+    releaseStart()
+    await finishedPromise
+
+    assert.deepEqual(delivered, [
+      AGENT_RUN_HOST_METHODS.transcriptStart,
+      'event:before-steer',
+      AGENT_RUN_HOST_METHODS.steered,
+      'event:after-steer',
+      AGENT_RUN_HOST_METHODS.transcriptFinish,
+      AGENT_RUN_HOST_METHODS.finished
+    ])
+  } finally {
+    unsubscribe()
+  }
+})
+
+test('foreground delegation tool awaits transcriptFinish before returning agent_result', async () => {
+  const registry = new AgentRunRegistry()
+  let releaseTranscriptFinish!: () => void
+  const transcriptFinishGate = new Promise<void>((resolve) => {
+    releaseTranscriptFinish = resolve
+  })
+  const order: string[] = []
+
+  const unsubscribe = subscribeToAgentRunNotices({
+    registry,
+    sessionId: 'runtime-fg-barrier',
+    requestHost: async (method) => {
+      if (method === AGENT_RUN_HOST_METHODS.transcriptFinish) {
+        order.push('start:transcriptFinish')
+        await transcriptFinishGate
+        order.push('end:transcriptFinish')
+      }
+      return { ok: true }
+    }
+  })
+
+  try {
+    const tool = buildAgentTool(
+      {
+        name: 'ScientificAudit',
+        description: 'Audit',
+        systemPrompt: 'Audit',
+        tools: ['read'],
+        source: 'bundled',
+        filePath: '/tmp/ScientificAudit.md'
+      },
+      async ({ onSessionEvent }) => {
+        onSessionEvent?.({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: 'Foreground audit ok.' }]
+          }
+        })
+        return { text: 'Foreground audit ok.', toolCalls: 0 }
+      },
+      registry
+    )
+
+    let toolReturned = false
+    const resultPromise = tool
+      .execute('call-fg-barrier', { task: 'Check results', background: false }, undefined, {
+        cwd: '/tmp',
+        recentUserImages: () => []
+      })
+      .then((res) => {
+        toolReturned = true
+        order.push('tool:returned')
+        return res
+      })
+
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(toolReturned, false)
+    assert.ok(order.includes('start:transcriptFinish'))
+
+    releaseTranscriptFinish()
+    const result = await resultPromise
+    assert.equal((result.details as { kind?: string })?.kind, 'agent_result')
+    assert.deepEqual(order, ['start:transcriptFinish', 'end:transcriptFinish', 'tool:returned'])
+  } finally {
+    unsubscribe()
+  }
+})
+
+test('TranscriptNoticeQueue falls back to single-event delivery if an older host rejects batched events', async () => {
+  const registry = new AgentRunRegistry()
+  let releaseStart!: () => void
+  const startGate = new Promise<void>((resolve) => {
+    releaseStart = resolve
+  })
+  let finishedDelivered!: () => void
+  const finishedPromise = new Promise<void>((resolve) => {
+    finishedDelivered = resolve
+  })
+  let batchAttempts = 0
+  const receivedSingleIds: string[] = []
+
+  const unsubscribe = subscribeToAgentRunNotices({
+    registry,
+    sessionId: 'runtime-legacy-host',
+    requestHost: async (method, params) => {
+      if (method === AGENT_RUN_HOST_METHODS.transcriptStart) await startGate
+      if (method === AGENT_RUN_HOST_METHODS.transcriptEvent) {
+        const rec = params as Record<string, unknown>
+        if (Array.isArray(rec.events)) {
+          batchAttempts += 1
+          throw new Error('Missing required parameter: event')
+        }
+        const ev = rec.event as Record<string, unknown>
+        receivedSingleIds.push(String(ev.toolCallId ?? ev.type))
+      }
+      if (method === AGENT_RUN_HOST_METHODS.finished) finishedDelivered()
+      return { ok: true }
+    }
+  })
+
+  try {
+    const handle = registry.launch({
+      agent: 'ScientificAudit',
+      task: 'Legacy host compatibility',
+      background: true,
+      toolCallId: 'call-legacy',
+      runner: async ({ onSessionEvent }) => {
+        onSessionEvent?.({
+          type: 'tool_execution_start',
+          toolCallId: 't1',
+          toolName: 'read',
+          args: { path: 'a.txt' }
+        })
+        onSessionEvent?.({
+          type: 'tool_execution_start',
+          toolCallId: 't2',
+          toolName: 'read',
+          args: { path: 'b.txt' }
+        })
+        return { text: 'ok', toolCalls: 2 }
+      }
+    })
+    await handle.done
+    releaseStart()
+    await finishedPromise
+
+    assert.equal(batchAttempts, 1)
+    assert.deepEqual(receivedSingleIds, ['t1', 't2'])
+  } finally {
+    unsubscribe()
+  }
+})
+
+test('SubagentTranscriptStore ignores late recordEvent after recordFinish without resurrecting activeRun', () => {
+  const temp = createTempAgentDir()
+  try {
+    const store = new SubagentTranscriptStore({ agentDir: temp.dir })
+    store.recordStart('parent-late', 'call-late', { task: 'Audit' })
+    store.recordFinish('parent-late', 'call-late', { state: 'done', durationMs: 1000 })
+
+    // Late event arriving after finish must NOT resurrect activeRuns
+    store.recordEvent('parent-late', 'call-late', {
+      type: 'message_update',
+      message: { role: 'assistant' },
+      assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'stale' }
+    })
+
+    assert.equal(store.hasActiveRun('parent-late', 'call-late'), false)
+    const opened = store.openTranscript('parent-late', 'call-late', () => undefined)
+    opened.unsubscribe()
+    assert.equal(opened.activeRun, false)
+    assert.deepEqual(opened.inFlightEvents, [])
   } finally {
     temp.cleanup()
   }

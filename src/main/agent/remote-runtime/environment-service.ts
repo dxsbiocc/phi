@@ -6,6 +6,7 @@ import {
   type EnvironmentRequestConfirm,
   type EnvRequestResult
 } from '../content/env-request'
+import type { EnvBuildRpcResult } from '../content/env-build-tool'
 import { resolveEnvRequestChannels } from '../envs'
 import { remoteMicromambaPath } from '../../../shared/remoteMicromambaTypes'
 import { buildRemoteMicromambaHostCommand } from '../workspace-host/remote-micromamba-command'
@@ -114,6 +115,159 @@ export class RemoteEnvironmentService {
     } finally {
       await workspace?.close?.().catch(() => undefined)
       this.end(input.requestId, controller)
+    }
+  }
+
+  async build(params: unknown, externalSignal?: AbortSignal): Promise<EnvBuildRpcResult> {
+    const record =
+      params && typeof params === 'object' && !Array.isArray(params)
+        ? (params as Record<string, unknown>)
+        : {}
+    const runtimeSessionId =
+      typeof record.runtimeSessionId === 'string' && record.runtimeSessionId.trim()
+        ? record.runtimeSessionId.trim()
+        : ''
+    const ref = typeof record.ref === 'string' && record.ref.trim() ? record.ref.trim() : ''
+    const pluginId =
+      typeof record.pluginId === 'string' && record.pluginId.trim()
+        ? record.pluginId.trim()
+        : undefined
+    const reason =
+      typeof record.reason === 'string' && record.reason.trim()
+        ? record.reason.trim().slice(0, 500)
+        : `Prepare managed environment ${ref}`
+    const requestId = optionalRequestId(record)
+
+    if (!ref) {
+      return { status: 'notReady', ref: '', message: 'ref is required' }
+    }
+    if (!runtimeSessionId) {
+      return { status: 'notReady', ref, message: 'runtimeSessionId is required' }
+    }
+    try {
+      assertRemoteBaseEnvironmentRef(ref, pluginId)
+    } catch (error) {
+      return { status: 'notReady', ref, runtime: 'native', message: errorText(error) }
+    }
+
+    const controller = this.begin(requestId)
+    const onExternalAbort = (): void => controller.abort()
+    if (externalSignal) {
+      if (externalSignal.aborted) controller.abort()
+      else externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+    }
+    let workspace: RemoteRuntimeWorkspace | undefined
+    try {
+      const { signal } = controller
+      signal.throwIfAborted()
+      const target = await this.options.openWorkspace(runtimeSessionId, signal)
+      workspace = target
+      const previous = await this.storedEnvironment(ref, target, signal)
+      if (previous && !ref.startsWith('plugin:')) {
+        return {
+          status: 'ready',
+          ref,
+          envId: previous.envId,
+          runtime: 'native',
+          message: `远程环境 ${ref} 已就绪（${previous.envId}）。`
+        }
+      }
+      const buildInput: ValidRemoteEnvironmentRequest = {
+        ...(requestId ? { requestId } : {}),
+        runtimeSessionId,
+        packages: [],
+        reason,
+        environment: ref,
+        ...(pluginId ? { pluginId } : {})
+      }
+      const base = await this.baseEnvironment(target, buildInput)
+      signal.throwIfAborted()
+      const platformOs = target.runtimeHost.capabilities().platform.os.toLowerCase()
+      const expectedChannels = resolveEnvRequestChannels(base.channels, {
+        includeBioconda: platformOs !== 'win32' && platformOs !== 'windows',
+        fallbackDefault: ['conda-forge']
+      })
+      if (
+        previous &&
+        sameStringArray(previous.packages, uniquePackages(base.packages)) &&
+        sameStringArray(previous.channels, expectedChannels)
+      ) {
+        return {
+          status: 'ready',
+          ref,
+          envId: previous.envId,
+          runtime: 'native',
+          message: `远程环境 ${ref} 已就绪（${previous.envId}）。`
+        }
+      }
+      const confirmed = await untilAbort(
+        this.options.confirm({
+          runtimeSessionId,
+          packages: [...base.packages],
+          reason,
+          environment: ref,
+          question: `Prepare managed environment ${ref} on the remote host? (${reason})`
+        }),
+        signal
+      )
+      if (!confirmed) {
+        return {
+          status: 'aborted',
+          ref,
+          runtime: 'native',
+          message: `用户取消了远程环境 ${ref} 的构建。`
+        }
+      }
+      const outcome = await this.withLock(`${target.projectRoot}\0${ref}`, signal, async () => {
+        const current = await this.storedEnvironment(ref, target, signal)
+        if (current && !ref.startsWith('plugin:')) {
+          return {
+            ref: current.ref,
+            envId: current.envId,
+            name: current.name,
+            added: current.added
+          }
+        }
+        return this.createOrReuse(target, buildInput, current, base, signal)
+      })
+      if ('error' in outcome && outcome.error) {
+        return { status: 'notReady', ref, runtime: 'native', message: outcome.error }
+      }
+      if ('declined' in outcome && outcome.declined) {
+        return {
+          status: 'aborted',
+          ref,
+          runtime: 'native',
+          message: `用户取消了远程环境 ${ref} 的构建。`
+        }
+      }
+      const envId = 'envId' in outcome ? outcome.envId : undefined
+      return {
+        status: 'ready',
+        ref,
+        ...(envId ? { envId } : {}),
+        runtime: 'native',
+        message: envId ? `远程环境 ${ref} 已就绪（${envId}）。` : `远程环境 ${ref} 已就绪。`
+      }
+    } catch (error) {
+      if (controller.signal.aborted) {
+        return {
+          status: 'aborted',
+          ref,
+          runtime: 'native',
+          message: `远程环境 ${ref} 的构建已中止。`
+        }
+      }
+      return {
+        status: 'notReady',
+        ref,
+        runtime: 'native',
+        message: errorText(error) || `远程环境 ${ref} 构建失败。`
+      }
+    } finally {
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort)
+      await workspace?.close?.().catch(() => undefined)
+      this.end(requestId, controller)
     }
   }
 

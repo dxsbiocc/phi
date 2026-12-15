@@ -288,6 +288,7 @@ export class AgentRunRegistry {
   private readonly runs = new Map<string, RunRecord>()
   private readonly queue: RunRecord[] = []
   private readonly listeners = new Set<AgentRunListener>()
+  private readonly finishBarriers = new Map<string, Set<Promise<void>>>()
   private active = 0
   private sequence = 0
   private toolRuns = 0
@@ -303,6 +304,36 @@ export class AgentRunRegistry {
     this.limits = { ...DEFAULT_AGENT_RUN_LIMITS, ...options.limits }
     this.now = options.now ?? Date.now
     this.admission = options.admission
+  }
+
+  /**
+   * Registers a best-effort async barrier (e.g. draining a child transcript queue) that
+   * completion announcers can await before emitting parent-level completion.
+   */
+  registerFinishBarrier(runId: string, barrier: Promise<unknown>): void {
+    let set = this.finishBarriers.get(runId)
+    if (!set) {
+      set = new Set()
+      this.finishBarriers.set(runId, set)
+    }
+    const settled = Promise.resolve(barrier).then(
+      () => undefined,
+      () => undefined
+    )
+    set.add(settled)
+    void settled.finally(() => {
+      const current = this.finishBarriers.get(runId)
+      if (!current) return
+      current.delete(settled)
+      if (current.size === 0) this.finishBarriers.delete(runId)
+    })
+  }
+
+  /** Waits up to `timeoutMs` for all finish barriers registered for `runId` to settle. */
+  async awaitFinishBarriers(runId: string, timeoutMs = 3000): Promise<void> {
+    const barriers = this.finishBarriers.get(runId)
+    if (!barriers || barriers.size === 0) return
+    await raceWithGrace(Promise.all([...barriers]), timeoutMs)
   }
 
   launch(input: AgentLaunchInput): AgentRunHandle {

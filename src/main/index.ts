@@ -227,9 +227,10 @@ import {
   confirmedEnvironmentBuild,
   environmentBuildQuestion
 } from './agent/content/environment-build-prompt'
-import { handleEnvironmentBuildRequest } from './agent/content/env-build-tool'
+import { handleEnvironmentBuildRequest, inferPluginOwner } from './agent/content/env-build-tool'
 import { clearRemoteDiagnoseCache } from './agent/environment/remote-diagnose'
 import { handleEnvironmentDiagnoseRequest } from './agent/content/env-diagnose-tool'
+import { handleEnvironmentStorageConfigureRequest } from './agent/content/env-storage-tool'
 import { confirmedEnvironmentRequest, requestProjectEnvironment } from './agent/content/env-request'
 import { handleWslSetupRequest } from './agent/content/env-setup-wsl-tool'
 import {
@@ -1468,13 +1469,44 @@ getPhiEngine().host.register('environments.diagnose', (params, context) => {
     signal: context.signal
   })
 })
-getPhiEngine().host.register('environments.build', (params, context) =>
-  handleEnvironmentBuildRequest(params, {
+getPhiEngine().host.register('environments.storageConfigure', (params) => {
+  const remoteTarget = directRemoteRuntimeTarget(params)
+  const remoteProject = remoteTarget ? getProject(remoteTarget.projectId) : undefined
+  const remoteHostProfileId =
+    remoteProject?.location.kind === 'ssh' ? remoteProject.location.hostProfileId : undefined
+  return handleEnvironmentStorageConfigureRequest(params, {
+    agentDir: AGENT_DIR,
+    ...(remoteHostProfileId ? { remoteHostProfileId } : {})
+  })
+})
+getPhiEngine().host.register('environments.build', async (params, context) => {
+  const control = remoteRuntimeDispatchControl(params, context)
+  if (remoteRuntimeController.owns(params)) {
+    try {
+      const record =
+        params && typeof params === 'object' && !Array.isArray(params)
+          ? (params as Record<string, unknown>)
+          : undefined
+      const ref = typeof record?.ref === 'string' ? record.ref.trim() : ''
+      const explicitPluginId =
+        typeof record?.pluginId === 'string' && record.pluginId.trim()
+          ? record.pluginId.trim()
+          : undefined
+      const inferredPluginId =
+        !explicitPluginId && ref ? inferPluginOwner(ref, AGENT_DIR) : undefined
+      const buildParams =
+        record && inferredPluginId ? { ...record, pluginId: inferredPluginId } : params
+      return await remoteRuntimeController.buildEnvironment(buildParams, control)
+    } finally {
+      clearRemoteDiagnoseCache()
+    }
+  }
+  return handleEnvironmentBuildRequest(params, {
     builds: environmentBuilds,
     confirmBuild: (request) => confirmEnvironmentBuild(request),
     signal: context.signal
   })
-)
+})
 getPhiEngine().host.register('environments.setupWsl', (params, context) =>
   handleWslSetupRequest(params, {
     confirm: (runtimeSessionId, summary) =>

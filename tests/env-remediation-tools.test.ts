@@ -9,6 +9,24 @@ import {
   handleEnvironmentBuildRequest,
   shouldRegisterEnvBuildTool
 } from '../src/main/agent/content/env-build-tool'
+import {
+  buildEnvStorageConfigureTool,
+  handleEnvironmentStorageConfigureRequest
+} from '../src/main/agent/content/env-storage-tool'
+import { buildSessionAgentDelegationTools } from '../src/main/agent/engine/in-process/session-agent-tools'
+import { AgentRunRegistry } from '../src/main/agent/agents/registry'
+import { RemoteEnvironmentService } from '../src/main/agent/remote-runtime/environment-service'
+import { saveRemoteHostProfile } from '../src/main/agent/remote-hosts'
+import {
+  readHostRemoteEnvironmentPaths,
+  saveHostRemoteEnvironmentPaths
+} from '../src/main/agent/remote-environment-store'
+import { KERNEL_HOST_CAPABILITY_REGISTRY } from '../src/shared/kernel-protocol/host-capabilities'
+import {
+  createRemoteRuntimeFixture,
+  installFakeMicromamba,
+  readFakeMicromambaInvocations
+} from './helpers/remoteRuntimeFixture'
 import { sessionResources } from '../src/main/agent/engine/kernel-session-support'
 import {
   buildEnvSetupWslTool,
@@ -205,10 +223,10 @@ test('buildEnvSetupWslTool rejects invalid actions and unsafe distro names befor
   assert.equal(hostCalled, true)
 })
 
-test('shouldRegisterEnvBuildTool and sessionResources gate env_build for remote SSH sessions while keeping local active', () => {
+test('shouldRegisterEnvBuildTool and sessionResources enable env_build for both local and remote SSH sessions', () => {
   assert.equal(shouldRegisterEnvBuildTool('local'), true)
   assert.equal(shouldRegisterEnvBuildTool(undefined), true)
-  assert.equal(shouldRegisterEnvBuildTool('ssh'), false)
+  assert.equal(shouldRegisterEnvBuildTool('ssh'), true)
 
   const localResources = sessionResources({
     sessionId: 'local-1',
@@ -256,4 +274,254 @@ test('shouldRegisterEnvBuildTool and sessionResources gate env_build for remote 
     subagentsSource,
     /shouldRegisterEnvBuildTool\(deps\.executionHost\)[\s\S]*buildEnvBuildTool\(/
   )
+})
+
+test('env_storage_configure proxies through environments.storageConfigure and scopes remote SSH sessions to their hostProfileId', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'phi-env-storage-remote-'))
+  try {
+    const profile = saveRemoteHostProfile(
+      {
+        label: 'GPU Cluster',
+        hostAlias: 'gpu-cluster'
+      },
+      dir
+    )
+    let seenMethod = ''
+    let seenParams: Record<string, unknown> | undefined
+    const tool = buildEnvStorageConfigureTool(
+      async (method, params) => {
+        seenMethod = method
+        seenParams = params as Record<string, unknown>
+        return handleEnvironmentStorageConfigureRequest(params, {
+          agentDir: dir,
+          remoteHostProfileId: profile.id
+        })
+      },
+      { runtimeSessionId: 'rt-ssh-1' }
+    )
+
+    const saved = await tool.execute(
+      'tc-save',
+      {
+        action: 'save',
+        runtimeRoot: '/scratch/phi-runtime',
+        sharedEnvRoots: ['/shared/conda/envs']
+      },
+      undefined,
+      undefined
+    )
+    assert.equal(saved.isError, undefined)
+    assert.equal(seenMethod, 'environments.storageConfigure')
+    assert.equal(seenParams?.runtimeSessionId, 'rt-ssh-1')
+
+    const probed = await tool.execute('tc-probe', { action: 'probe' }, undefined, undefined)
+    assert.equal(probed.isError, undefined)
+    const probeDetails = probed.details as {
+      scope?: string
+      hostProfileId?: string
+      config?: { runtimeRoot?: string; sharedEnvRoots?: string[] }
+    }
+    assert.equal(probeDetails.scope, 'remote')
+    assert.equal(probeDetails.hostProfileId, profile.id)
+    assert.equal(probeDetails.config?.runtimeRoot, '/scratch/phi-runtime')
+    assert.deepEqual(probeDetails.config?.sharedEnvRoots, ['/shared/conda/envs'])
+
+    // Adversarial: saving sharedEnvRoots alone must preserve runtimeRoot AND toolPaths (micromamba/jupyter)
+    saveHostRemoteEnvironmentPaths(
+      profile.id,
+      { micromamba: '/opt/bin/micromamba', jupyter: '/opt/bin/jupyter' },
+      dir
+    )
+    const partialSave = await tool.execute(
+      'tc-save-partial',
+      { action: 'save', sharedEnvRoots: ['/shared/conda/envs', '/opt/conda/envs'] },
+      undefined,
+      undefined
+    )
+    assert.equal(partialSave.isError, undefined)
+    const afterPartial = await tool.execute('tc-probe-2', { action: 'probe' }, undefined, undefined)
+    const afterPartialDetails = afterPartial.details as {
+      config?: { runtimeRoot?: string; sharedEnvRoots?: string[] }
+    }
+    assert.equal(afterPartialDetails.config?.runtimeRoot, '/scratch/phi-runtime')
+    assert.deepEqual(afterPartialDetails.config?.sharedEnvRoots, [
+      '/shared/conda/envs',
+      '/opt/conda/envs'
+    ])
+    assert.deepEqual(readHostRemoteEnvironmentPaths(profile.id, dir), {
+      micromamba: '/opt/bin/micromamba',
+      jupyter: '/opt/bin/jupyter'
+    })
+
+    // Adversarial: runtimeRoot: null resets runtimeRoot to default while keeping toolPaths & sharedEnvRoots
+    const resetRoot = await tool.execute(
+      'tc-reset-root',
+      { action: 'save', runtimeRoot: null },
+      undefined,
+      undefined
+    )
+    assert.equal(resetRoot.isError, undefined)
+    const afterReset = await tool.execute('tc-probe-3', { action: 'probe' }, undefined, undefined)
+    const afterResetDetails = afterReset.details as {
+      config?: { runtimeRoot?: string; sharedEnvRoots?: string[] }
+    }
+    assert.equal(afterResetDetails.config?.runtimeRoot, undefined)
+    assert.deepEqual(afterResetDetails.config?.sharedEnvRoots, [
+      '/shared/conda/envs',
+      '/opt/conda/envs'
+    ])
+    assert.deepEqual(readHostRemoteEnvironmentPaths(profile.id, dir), {
+      micromamba: '/opt/bin/micromamba',
+      jupyter: '/opt/bin/jupyter'
+    })
+
+    // Adversarial: remote session cannot access or overwrite a different SSH hostProfileId
+    const crossHost = await tool.execute(
+      'tc-cross-host',
+      { action: 'save', hostProfileId: 'other-host-profile', runtimeRoot: '/evil' },
+      undefined,
+      undefined
+    )
+    assert.equal(crossHost.isError, true)
+    assert.match(crossHost.content[0].text, /different SSH host profile/i)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('RemoteEnvironmentService.build confirms, prepares, and reuses managed base environments on remote SSH hosts', async () => {
+  const f = createRemoteRuntimeFixture()
+  try {
+    installFakeMicromamba(f)
+    let confirmCalls = 0
+    const service = new RemoteEnvironmentService({
+      openWorkspace: async () => f.workspace,
+      micromambaVersion: 'test',
+      confirm: async () => {
+        confirmCalls += 1
+        return true
+      },
+      resolveBaseEnvironment: async () => ({
+        packages: ['python=3.11'],
+        channels: ['conda-forge']
+      })
+    })
+
+    const built = await service.build({
+      runtimeSessionId: 'rt-ssh-build-1',
+      ref: 'phi:python@1',
+      reason: 'Run Python analysis'
+    })
+    assert.doesNotThrow(() =>
+      KERNEL_HOST_CAPABILITY_REGISTRY['environments.build'].result.parse(built)
+    )
+    assert.equal(built.status, 'ready')
+    assert.equal(built.ref, 'phi:python@1')
+    assert.equal(built.runtime, 'native')
+    assert.ok(built.envId)
+    assert.equal(confirmCalls, 1)
+    assert.ok(readFakeMicromambaInvocations(f).length >= 1)
+
+    // Second build reuses the already-ready environment without re-confirming
+    const reused = await service.build({
+      runtimeSessionId: 'rt-ssh-build-1',
+      ref: 'phi:python@1'
+    })
+    assert.equal(reused.status, 'ready')
+    assert.equal(reused.envId, built.envId)
+    assert.equal(confirmCalls, 1)
+
+    // Declined build on a new ref returns aborted
+    const declinedService = new RemoteEnvironmentService({
+      openWorkspace: async () => f.workspace,
+      micromambaVersion: 'test',
+      confirm: async () => false,
+      resolveBaseEnvironment: async () => ({
+        packages: ['r-base=4.3'],
+        channels: ['conda-forge']
+      })
+    })
+    const declined = await declinedService.build({
+      runtimeSessionId: 'rt-ssh-build-2',
+      ref: 'phi:r@1'
+    })
+    assert.doesNotThrow(() =>
+      KERNEL_HOST_CAPABILITY_REGISTRY['environments.build'].result.parse(declined)
+    )
+    assert.equal(declined.status, 'aborted')
+
+    // Adversarial: concurrent env_request finishing during env_build approval must not be clobbered
+    let releaseConfirm!: () => void
+    const confirmGate = new Promise<void>((resolve) => {
+      releaseConfirm = resolve
+    })
+    const racingService = new RemoteEnvironmentService({
+      openWorkspace: async () => f.workspace,
+      micromambaVersion: 'test',
+      confirm: async (req) => {
+        if (req.packages.length === 1 && req.packages[0] === 'r-base=4.3') {
+          await confirmGate
+        }
+        return true
+      },
+      resolveBaseEnvironment: async () => ({
+        packages: ['r-base=4.3'],
+        channels: ['conda-forge']
+      })
+    })
+    const buildPromise = racingService.build({
+      runtimeSessionId: 'rt-ssh-race',
+      ref: 'phi:r@1'
+    })
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    const requested = await racingService.request({
+      runtimeSessionId: 'rt-ssh-race',
+      requestId: 'req-r-ggplot',
+      environment: 'phi:r@1',
+      packages: ['r-ggplot2'],
+      reason: 'Install ggplot2'
+    })
+    assert.ok('envId' in requested && requested.envId)
+    releaseConfirm()
+    const racedBuild = await buildPromise
+    assert.equal(racedBuild.status, 'ready')
+    assert.equal(racedBuild.envId, requested.envId)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('buildSessionAgentDelegationTools omits local image parameters when toolOptions.remote is true', () => {
+  const registry = new AgentRunRegistry()
+  const def = {
+    name: 'General',
+    description: 'Generalist',
+    systemPrompt: 'Generalist',
+    tools: ['read'],
+    source: 'bundled' as const,
+    filePath: '/tmp/General.md'
+  }
+  const runner = async () => ({ text: 'ok', toolCalls: 0 })
+
+  const localTools = buildSessionAgentDelegationTools({
+    definitions: [def],
+    runnerFor: () => runner,
+    registry,
+    toolOptions: { cwd: '/tmp' }
+  })
+  const localProps = (localTools[0].parameters as { properties?: Record<string, unknown> })
+    .properties
+  assert.ok(localProps && 'image_paths' in localProps)
+  assert.ok(localProps && 'include_attached_images' in localProps)
+
+  const remoteTools = buildSessionAgentDelegationTools({
+    definitions: [def],
+    runnerFor: () => runner,
+    registry,
+    toolOptions: { cwd: '/cluster/study', remote: true }
+  })
+  const remoteProps = (remoteTools[0].parameters as { properties?: Record<string, unknown> })
+    .properties
+  assert.equal(Boolean(remoteProps && 'image_paths' in remoteProps), false)
+  assert.equal(Boolean(remoteProps && 'include_attached_images' in remoteProps), false)
 })

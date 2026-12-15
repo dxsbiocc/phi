@@ -40,7 +40,6 @@ type NativeTaskState = {
   latestProgress?: Record<string, unknown>
   report?: string
   error?: string
-  queue: Promise<void>
 }
 
 function nativeTaskChildRunKey(id: string): string {
@@ -127,16 +126,236 @@ function elapsedMs(startedAt: string | undefined, completedAt: string): number |
   return Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, end - start) : undefined
 }
 
-function enqueueHostRequest(
-  state: NativeTaskState,
-  requestHost: HostRequester,
-  method: string,
-  params: Record<string, unknown>
-): void {
-  state.queue = state.queue
-    .then(() => requestHost(method, params))
-    .then(() => undefined)
-    .catch(() => undefined)
+const MAX_TRANSCRIPT_BATCH_EVENTS = 64
+const MAX_TRANSCRIPT_BATCH_BYTES = 256 * 1024
+
+type CoalesceableDeltaInfo = {
+  deltaType: 'thinking_delta' | 'text_delta'
+  contentIndex: number | undefined
+  delta: string
+}
+
+function coalesceableDeltaInfo(event: PhiAgentEvent): CoalesceableDeltaInfo | null {
+  if (event.type !== 'message_update' || !isRecord(event.message)) return null
+  if (event.message.role !== 'assistant') return null
+  const ame = isRecord(event.assistantMessageEvent) ? event.assistantMessageEvent : undefined
+  if (!ame) return null
+  if (ame.type !== 'thinking_delta' && ame.type !== 'text_delta') return null
+  if (typeof ame.delta !== 'string') return null
+  const contentIndex =
+    typeof ame.contentIndex === 'number' && Number.isFinite(ame.contentIndex)
+      ? ame.contentIndex
+      : undefined
+  return { deltaType: ame.type, contentIndex, delta: ame.delta }
+}
+
+function pushCoalescedTranscriptEvent(buffer: PhiAgentEvent[], event: PhiAgentEvent): void {
+  const nextInfo = coalesceableDeltaInfo(event)
+  if (nextInfo && buffer.length > 0) {
+    const previous = buffer[buffer.length - 1]
+    const prevInfo = coalesceableDeltaInfo(previous)
+    if (
+      prevInfo &&
+      prevInfo.deltaType === nextInfo.deltaType &&
+      prevInfo.contentIndex === nextInfo.contentIndex
+    ) {
+      const ame = (event as { assistantMessageEvent: Record<string, unknown> })
+        .assistantMessageEvent
+      buffer[buffer.length - 1] = {
+        ...event,
+        assistantMessageEvent: {
+          ...ame,
+          delta: prevInfo.delta + nextInfo.delta
+        }
+      } as PhiAgentEvent
+      return
+    }
+  }
+  buffer.push(event)
+}
+
+function approxEventBytes(event: PhiAgentEvent): number {
+  try {
+    return Buffer.byteLength(JSON.stringify(event), 'utf8')
+  } catch {
+    return 1024
+  }
+}
+
+function takeTranscriptEventBatch(buffer: PhiAgentEvent[]): PhiAgentEvent[] {
+  const batch: PhiAgentEvent[] = []
+  let bytes = 0
+  while (buffer.length > 0 && batch.length < MAX_TRANSCRIPT_BATCH_EVENTS) {
+    const candidate = buffer[0]
+    const size = approxEventBytes(candidate)
+    if (batch.length > 0 && bytes + size > MAX_TRANSCRIPT_BATCH_BYTES) break
+    batch.push(buffer.shift()!)
+    bytes += size
+  }
+  return batch
+}
+
+function buildTranscriptEventParams(
+  sessionId: string,
+  childRunKey: string,
+  runId: string,
+  batch: PhiAgentEvent[]
+): Record<string, unknown> {
+  if (batch.length === 1) {
+    return {
+      originSessionId: sessionId,
+      childRunKey,
+      runId,
+      event: batch[0]
+    }
+  }
+  return {
+    originSessionId: sessionId,
+    childRunKey,
+    runId,
+    events: batch
+  }
+}
+
+function isBatchSchemaRejection(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return /invalid[_\s-]*params|missing required parameter:\s*event\b|unrecognized key/i.test(message)
+}
+
+type TranscriptQueueOp =
+  | { kind: 'events'; childRunKey: string; events: PhiAgentEvent[] }
+  | { kind: 'rpc'; send: () => Promise<unknown>; resolve: () => void }
+
+/**
+ * Per-run barrier-aware FIFO transcript queue:
+ * - Consecutive transcript events coalesce deltas and flush in adaptive batches while an RPC is in flight.
+ * - Control barriers (`transcriptStart`, `steered`, `transcriptFinish`, etc.) never reorder across event segments.
+ * - Falls back to single-event delivery if an older host rejects the batched `events` field.
+ */
+class TranscriptNoticeQueue {
+  private readonly ops = new Map<string, TranscriptQueueOp[]>()
+  private readonly pumping = new Set<string>()
+  private batchRejectedByHost = false
+  private disposed = false
+
+  constructor(
+    private readonly sessionId: string,
+    private readonly requestHost: HostRequester
+  ) {}
+
+  enqueueEvent(runId: string, childRunKey: string, event: PhiAgentEvent): void {
+    if (this.disposed) return
+    let queue = this.ops.get(runId)
+    if (!queue) {
+      queue = []
+      this.ops.set(runId, queue)
+    }
+    const tail = queue[queue.length - 1]
+    if (tail && tail.kind === 'events' && tail.childRunKey === childRunKey) {
+      pushCoalescedTranscriptEvent(tail.events, event)
+    } else {
+      queue.push({ kind: 'events', childRunKey, events: [event] })
+    }
+    this.pump(runId)
+  }
+
+  enqueueRpc(runId: string, send: () => Promise<unknown>): Promise<void> {
+    if (this.disposed) return Promise.resolve()
+    let queue = this.ops.get(runId)
+    if (!queue) {
+      queue = []
+      this.ops.set(runId, queue)
+    }
+    const promise = new Promise<void>((resolve) => {
+      queue.push({ kind: 'rpc', send, resolve })
+    })
+    this.pump(runId)
+    return promise
+  }
+
+  clear(): void {
+    this.disposed = true
+    for (const queue of this.ops.values()) {
+      for (const op of queue) {
+        if (op.kind === 'rpc') op.resolve()
+      }
+    }
+    this.ops.clear()
+    this.pumping.clear()
+  }
+
+  private pump(runId: string): void {
+    if (this.disposed || this.pumping.has(runId)) return
+    this.pumping.add(runId)
+    void this.runPump(runId)
+  }
+
+  private async runPump(runId: string): Promise<void> {
+    try {
+      while (!this.disposed) {
+        const queue = this.ops.get(runId)
+        const head = queue?.[0]
+        if (!queue || !head) {
+          this.ops.delete(runId)
+          return
+        }
+        if (head.kind === 'rpc') {
+          queue.shift()
+          if (queue.length === 0) this.ops.delete(runId)
+          try {
+            await Promise.resolve(head.send())
+          } catch {
+            // Best-effort notice forwarding; keep draining subsequent ops.
+          } finally {
+            head.resolve()
+          }
+          continue
+        }
+        const batch = this.batchRejectedByHost
+          ? [head.events.shift()!]
+          : takeTranscriptEventBatch(head.events)
+        if (head.events.length === 0) {
+          queue.shift()
+          if (queue.length === 0) this.ops.delete(runId)
+        }
+        await this.sendEventBatch(runId, head.childRunKey, batch)
+      }
+    } finally {
+      this.pumping.delete(runId)
+      if (!this.disposed) {
+        const remaining = this.ops.get(runId)
+        if (remaining && remaining.length > 0) this.pump(runId)
+      }
+    }
+  }
+
+  private async sendEventBatch(
+    runId: string,
+    childRunKey: string,
+    batch: PhiAgentEvent[]
+  ): Promise<void> {
+    try {
+      await this.requestHost(
+        AGENT_RUN_HOST_METHODS.transcriptEvent,
+        buildTranscriptEventParams(this.sessionId, childRunKey, runId, batch)
+      )
+    } catch (error) {
+      if (batch.length > 1 && isBatchSchemaRejection(error)) {
+        this.batchRejectedByHost = true
+        for (const event of batch) {
+          if (this.disposed) return
+          try {
+            await this.requestHost(
+              AGENT_RUN_HOST_METHODS.transcriptEvent,
+              buildTranscriptEventParams(this.sessionId, childRunKey, runId, [event])
+            )
+          } catch {
+            // Best-effort fallback delivery.
+          }
+        }
+      }
+    }
+  }
 }
 
 function commonNativeTaskParams(
@@ -234,8 +453,11 @@ function nativeTaskCompletionParams(
 
 class NativeTaskNoticeProjector {
   private readonly states = new Map<string, NativeTaskState>()
+  private readonly noticeQueue: TranscriptNoticeQueue
 
-  constructor(private readonly options: NativeTaskNoticeOptions) {}
+  constructor(private readonly options: NativeTaskNoticeOptions) {
+    this.noticeQueue = new TranscriptNoticeQueue(options.sessionId, options.requestHost)
+  }
 
   stateFor(id: string): NativeTaskState {
     let state = this.states.get(id)
@@ -250,8 +472,7 @@ class NativeTaskNoticeProjector {
           DEFAULT_DELTA_COALESCE_MS,
           () => new Date().toISOString()
         ),
-        stepStarts: new Map(),
-        queue: Promise.resolve()
+        stepStarts: new Map()
       }
       state = created
       this.states.set(id, state)
@@ -264,12 +485,7 @@ class NativeTaskNoticeProjector {
       state.pendingTranscriptEvents.push(event)
       return
     }
-    enqueueHostRequest(state, this.options.requestHost, AGENT_RUN_HOST_METHODS.transcriptEvent, {
-      originSessionId: this.options.sessionId,
-      childRunKey: nativeTaskChildRunKey(state.id),
-      runId: state.id,
-      event
-    })
+    this.noticeQueue.enqueueEvent(state.id, nativeTaskChildRunKey(state.id), event)
   }
 
   sendStep(state: NativeTaskState, step: NativeTaskStep): void {
@@ -277,35 +493,38 @@ class NativeTaskNoticeProjector {
       state.pendingSteps.push(step)
       return
     }
-    enqueueHostRequest(state, this.options.requestHost, AGENT_RUN_HOST_METHODS.nativeTaskStep, {
-      ...commonNativeTaskParams(this.options.sessionId, state),
-      step
-    })
+    void this.noticeQueue.enqueueRpc(state.id, () =>
+      this.options.requestHost(AGENT_RUN_HOST_METHODS.nativeTaskStep, {
+        ...commonNativeTaskParams(this.options.sessionId, state),
+        step
+      })
+    )
   }
 
   start(state: NativeTaskState): void {
     if (state.started || !state.task || !state.parentToolCallId) return
     state.started = true
     const common = commonNativeTaskParams(this.options.sessionId, state)
-    enqueueHostRequest(state, this.options.requestHost, AGENT_RUN_HOST_METHODS.nativeTaskStarted, {
-      ...common,
-      task: state.task,
-      parentToolCallId: state.parentToolCallId
-    })
+    void this.noticeQueue.enqueueRpc(state.id, () =>
+      this.options.requestHost(AGENT_RUN_HOST_METHODS.nativeTaskStarted, {
+        ...common,
+        task: state.task,
+        parentToolCallId: state.parentToolCallId
+      })
+    )
     if (state.detached) {
-      enqueueHostRequest(
-        state,
-        this.options.requestHost,
-        AGENT_RUN_HOST_METHODS.nativeTaskBackground,
-        common
+      void this.noticeQueue.enqueueRpc(state.id, () =>
+        this.options.requestHost(AGENT_RUN_HOST_METHODS.nativeTaskBackground, common)
       )
     }
-    enqueueHostRequest(state, this.options.requestHost, AGENT_RUN_HOST_METHODS.transcriptStart, {
-      originSessionId: this.options.sessionId,
-      childRunKey: nativeTaskChildRunKey(state.id),
-      runId: state.id,
-      task: state.task
-    })
+    void this.noticeQueue.enqueueRpc(state.id, () =>
+      this.options.requestHost(AGENT_RUN_HOST_METHODS.transcriptStart, {
+        originSessionId: this.options.sessionId,
+        childRunKey: nativeTaskChildRunKey(state.id),
+        runId: state.id,
+        task: state.task
+      })
+    )
     for (const event of state.pendingTranscriptEvents.splice(0)) {
       this.sendTranscriptEvent(state, event)
     }
@@ -325,23 +544,22 @@ class NativeTaskNoticeProjector {
     this.start(state)
     state.transcriptForwarder.dispose()
     const completionParams = nativeTaskCompletionParams(this.options.sessionId, state, endState)
-    enqueueHostRequest(
-      state,
-      this.options.requestHost,
-      AGENT_RUN_HOST_METHODS.nativeTaskFinished,
-      completionParams
+    void this.noticeQueue.enqueueRpc(state.id, () =>
+      this.options.requestHost(AGENT_RUN_HOST_METHODS.transcriptFinish, {
+        originSessionId: this.options.sessionId,
+        childRunKey: nativeTaskChildRunKey(state.id),
+        runId: state.id,
+        state: endState,
+        ...(typeof completionParams.error === 'string' ? { error: completionParams.error } : {}),
+        ...(typeof completionParams.durationMs === 'number'
+          ? { durationMs: completionParams.durationMs }
+          : {})
+      })
     )
-    enqueueHostRequest(state, this.options.requestHost, AGENT_RUN_HOST_METHODS.transcriptFinish, {
-      originSessionId: this.options.sessionId,
-      childRunKey: nativeTaskChildRunKey(state.id),
-      runId: state.id,
-      state: endState,
-      ...(typeof completionParams.error === 'string' ? { error: completionParams.error } : {}),
-      ...(typeof completionParams.durationMs === 'number'
-        ? { durationMs: completionParams.durationMs }
-        : {})
-    })
-    void state.queue.finally(() => this.states.delete(id))
+    const finished = this.noticeQueue.enqueueRpc(state.id, () =>
+      this.options.requestHost(AGENT_RUN_HOST_METHODS.nativeTaskFinished, completionParams)
+    )
+    void finished.finally(() => this.states.delete(id))
   }
 
   readonly progress = (value: unknown): void => {
@@ -382,6 +600,7 @@ class NativeTaskNoticeProjector {
       state.transcriptForwarder.dispose()
     }
     this.states.clear()
+    this.noticeQueue.clear()
   }
 }
 
@@ -434,13 +653,9 @@ export function subscribeToAgentRunNotices(options: {
   requestHost: HostRequester
 }): () => void {
   const queues = new Map<string, Promise<void>>()
-  const transcriptQueues = new Map<string, Promise<void>>()
+  const transcriptQueue = new TranscriptNoticeQueue(options.sessionId, options.requestHost)
 
-  const enqueueIn = (
-    map: Map<string, Promise<void>>,
-    runId: string,
-    send: () => Promise<unknown>
-  ): void => {
+  const enqueue = (runId: string, send: () => Promise<unknown>): Promise<void> => {
     const invoke = (): Promise<unknown> => {
       try {
         return Promise.resolve(send())
@@ -448,22 +663,18 @@ export function subscribeToAgentRunNotices(options: {
         return Promise.reject(error)
       }
     }
-    const previous = map.get(runId)
+    const previous = queues.get(runId)
     const release = (): void => {
-      if (map.get(runId) === next) map.delete(runId)
+      if (queues.get(runId) === next) queues.delete(runId)
     }
     const next = (previous ? previous.then(invoke) : invoke()).then(release, release)
-    map.set(runId, next)
+    queues.set(runId, next)
+    return next
   }
-
-  const enqueue = (runId: string, send: () => Promise<unknown>): void =>
-    enqueueIn(queues, runId, send)
-  const enqueueTranscript = (runId: string, send: () => Promise<unknown>): void =>
-    enqueueIn(transcriptQueues, runId, send)
 
   const unsubscribe = options.registry.subscribe({
     onStart: (run, task) => {
-      enqueueTranscript(run.id, () =>
+      void transcriptQueue.enqueueRpc(run.id, () =>
         options.requestHost(AGENT_RUN_HOST_METHODS.transcriptStart, {
           originSessionId: options.sessionId,
           childRunKey: childRunKeyFor(run),
@@ -476,21 +687,14 @@ export function subscribeToAgentRunNotices(options: {
       )
     },
     onSessionEvent: (run, event) => {
-      enqueueTranscript(run.id, () =>
-        options.requestHost(AGENT_RUN_HOST_METHODS.transcriptEvent, {
-          originSessionId: options.sessionId,
-          childRunKey: childRunKeyFor(run),
-          runId: run.id,
-          event
-        })
-      )
+      transcriptQueue.enqueueEvent(run.id, childRunKeyFor(run), event)
     },
     onFinish: (run) => {
       const durationMs =
         typeof run.completedAt === 'number' && typeof run.startedAt === 'number'
           ? Math.max(0, run.completedAt - run.startedAt)
           : undefined
-      enqueueTranscript(run.id, () =>
+      const transcriptFinished = transcriptQueue.enqueueRpc(run.id, () =>
         options.requestHost(AGENT_RUN_HOST_METHODS.transcriptFinish, {
           originSessionId: options.sessionId,
           childRunKey: childRunKeyFor(run),
@@ -503,18 +707,20 @@ export function subscribeToAgentRunNotices(options: {
             : {})
         })
       )
+      options.registry.registerFinishBarrier(run.id, transcriptFinished)
       if (!run.background) return
-      enqueue(run.id, () =>
-        options.requestHost(AGENT_RUN_HOST_METHODS.finished, {
+      void enqueue(run.id, async () => {
+        await options.registry.awaitFinishBarriers(run.id)
+        return options.requestHost(AGENT_RUN_HOST_METHODS.finished, {
           originSessionId: options.sessionId,
           run
         })
-      )
+      })
     },
     onStep: (run, step) => {
       if (!run.background || isHostRun(run)) return
       const displayName = run.displayName ? agentRunDisplayName(run).trim().slice(0, 512) : ''
-      enqueue(run.id, () =>
+      void enqueue(run.id, () =>
         options.requestHost(AGENT_RUN_HOST_METHODS.step, {
           originSessionId: options.sessionId,
           run: {
@@ -529,7 +735,7 @@ export function subscribeToAgentRunNotices(options: {
     },
     onReported: (run) => {
       if (!run.background || isHostRun(run)) return
-      enqueue(run.id, () =>
+      void enqueue(run.id, () =>
         options.requestHost(AGENT_RUN_HOST_METHODS.reported, {
           originSessionId: options.sessionId,
           runId: run.id
@@ -541,7 +747,7 @@ export function subscribeToAgentRunNotices(options: {
       // `agent-ipc.ts`) on worker ack, keeping host-agent cards and legacy remote kernels intact
       // without double-writing. Main-agent steers originate in the worker and sync via host RPC.
       if (isHostRun(run) || entry.source !== 'main_agent') return
-      enqueueTranscript(run.id, () =>
+      void transcriptQueue.enqueueRpc(run.id, () =>
         options.requestHost(
           AGENT_RUN_HOST_METHODS.steered,
           buildSteeredNoticeParams(options.sessionId, run, entry)
@@ -553,6 +759,6 @@ export function subscribeToAgentRunNotices(options: {
   return () => {
     unsubscribe()
     queues.clear()
-    transcriptQueues.clear()
+    transcriptQueue.clear()
   }
 }

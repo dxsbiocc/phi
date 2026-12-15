@@ -659,6 +659,7 @@ export const KERNEL_HOST_CAPABILITIES = [
   'memory.clear',
   'environments.bindSession',
   'environments.diagnose',
+  'environments.storageConfigure',
   'environments.build',
   'environments.setupWsl',
   'environments.request',
@@ -933,6 +934,22 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       .strict(),
     result: environmentDiagnosticReportSchema,
     ...service(DEFAULT_SERVICE_TIMEOUT_MS, 'optional')
+  },
+  'environments.storageConfigure': {
+    params: z
+      .object({
+        runtimeSessionId: boundedIdSchema.optional(),
+        action: z.enum(['probe', 'save']),
+        hostProfileId: boundedIdSchema.optional(),
+        runtimeRoot: nonEmptyStringSchema.max(4096).nullable().optional(),
+        sharedEnvRoots: z.array(nonEmptyStringSchema.max(4096)).max(32).optional(),
+        remoteSessionId: boundedIdSchema.optional(),
+        projectId: boundedIdSchema.optional()
+      })
+      .strict(),
+    result: jsonObjectSchema,
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
+    reconnectPolicy: 'fail-if-dispatched'
   },
   'environments.build': {
     params: z
@@ -1356,9 +1373,13 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
         originSessionId: boundedIdSchema,
         childRunKey: boundedIdSchema,
         runId: boundedIdSchema.optional(),
-        event: jsonObjectSchema
+        event: jsonObjectSchema.optional(),
+        events: z.array(jsonObjectSchema).min(1).max(128).optional()
       })
-      .strict(),
+      .strict()
+      .refine((value) => (value.event !== undefined) !== (value.events !== undefined), {
+        message: 'Exactly one of event or events must be provided'
+      }),
     result: z.object({ ok: z.literal(true) }).strict(),
     ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
     reconnectPolicy: 'resume-same-host'

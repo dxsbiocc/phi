@@ -16,7 +16,10 @@ import type {
  */
 export interface KernelAgentRunRuntime {
   admission(sessionId: string): AgentRunAdmission
-  listener(sessionId: string): AgentRunListener
+  listener(
+    sessionId: string,
+    options?: { awaitFinishBarriers?: (runId: string) => Promise<void> }
+  ): AgentRunListener
 }
 
 export interface KernelPlanRuntime {

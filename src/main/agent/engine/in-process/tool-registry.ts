@@ -454,7 +454,7 @@ export async function createSessionToolRegistry(deps: {
     definitions: phiAgents,
     runnerFor,
     registry: agentRuns,
-    toolOptions: { cwd }
+    toolOptions: { cwd, ...(executionHost === 'ssh' ? { remote: true } : {}) }
   })
   // A background run outlives the tool call that started it, so its end is reported to the
   // main process, which owns the conversation: it notes it in the timeline and can wake the
@@ -635,7 +635,7 @@ export async function createSessionToolRegistry(deps: {
     ),
     ...userInteractionCustomTools,
     buildEnvDiagnoseTool(requestHost, { runtimeSessionId: sessionId }),
-    buildEnvStorageConfigureTool(),
+    buildEnvStorageConfigureTool(requestHost, { runtimeSessionId: sessionId }),
     ...(shouldRegisterEnvBuildTool(executionHost)
       ? [buildEnvBuildTool(requestHost, { runtimeSessionId: sessionId })]
       : []),
@@ -753,7 +753,7 @@ export async function createSessionToolRegistry(deps: {
       definitions: additions,
       runnerFor,
       registry: agentRuns,
-      toolOptions: { cwd },
+      toolOptions: { cwd, ...(executionHost === 'ssh' ? { remote: true } : {}) },
       includeRunTools: !phiAgents.some(supportsDelegationTool)
     })
     const registered = new Set(await capabilityRegistrar.register(addedTools))

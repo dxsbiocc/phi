@@ -56,7 +56,7 @@ export interface EnvBuildRpcResult {
 }
 
 export function shouldRegisterEnvBuildTool(executionHost: string | undefined = 'local'): boolean {
-  return executionHost !== 'ssh'
+  return executionHost === 'local' || executionHost === 'ssh' || executionHost === undefined
 }
 
 export function buildEnvBuildTool(
@@ -166,7 +166,7 @@ export async function handleEnvironmentBuildRequest(
       status: 'notReady',
       ref,
       message:
-        '当前会话位于远程 SSH 项目，env_build 仅用于构建桌面本机受管理环境；远程分析会在执行技能脚本或调用 env_request 时在远程服务器按需准备环境。'
+        '当前远程 SSH 会话未绑定远程环境构建控制器，无法执行 env_build；请确认远程连接状态后重试。'
     }
   }
 
@@ -233,7 +233,7 @@ export async function handleEnvironmentBuildRequest(
   }
 }
 
-function inferPluginOwner(ref: string, agentDir: string): string | undefined {
+export function inferPluginOwner(ref: string, agentDir: string): string | undefined {
   if (!ref.startsWith('plugin:')) return undefined
   const envName = ref.slice('plugin:'.length)
   const owners = listInstalledPlugins({ agentDir })

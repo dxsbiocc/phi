@@ -70,11 +70,14 @@ export class KernelAgentRunCoordinator implements KernelAgentRunRuntime {
     }
   }
 
-  listener(sessionId: string): AgentRunListener {
+  listener(
+    sessionId: string,
+    options?: { awaitFinishBarriers?: (runId: string) => Promise<void> }
+  ): AgentRunListener {
     return {
       onCancelling: (run) =>
         this.core?.cancelAgentRunInteractions(sessionId, run.id, 'agent run stopped'),
-      onFinish: (run) => void this.finish(sessionId, run),
+      onFinish: (run) => void this.finish(sessionId, run, options?.awaitFinishBarriers),
       onStep: (run, step) => {
         const state = this.receipts.getByRun(sessionId, run.id, run)
         if (state) {
@@ -89,12 +92,19 @@ export class KernelAgentRunCoordinator implements KernelAgentRunRuntime {
     }
   }
 
-  private async finish(sessionId: string, run: AgentRunSnapshot): Promise<void> {
+  private async finish(
+    sessionId: string,
+    run: AgentRunSnapshot,
+    awaitFinishBarriers?: (runId: string) => Promise<void>
+  ): Promise<void> {
     try {
       const state = await this.receipts.finish(sessionId, run)
       if (!state) return
       agentRunCompletions.deliver(sessionId, run)
       this.core?.cancelAgentRunInteractions(sessionId, run.id, 'agent run ended')
+      if (run.origin === 'host' && awaitFinishBarriers) {
+        await awaitFinishBarriers(run.id).catch(() => undefined)
+      }
       this.emit(KERNEL_EVENT_AGENT_RUN_FINISHED, state, sessionId)
     } catch (error) {
       this.diagnostic(`Failed to persist agent run ${run.id}: ${String(error)}`)

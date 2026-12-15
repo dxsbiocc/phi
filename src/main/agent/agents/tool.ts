@@ -395,6 +395,7 @@ export function buildAgentTool(
       }
 
       const run = await handle.done
+      await registry.awaitFinishBarriers(run.id)
       if (run.state !== 'done') {
         return errorResult(run.error ?? `The ${name} agent did not finish.`)
       }

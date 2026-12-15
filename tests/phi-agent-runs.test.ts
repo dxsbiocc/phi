@@ -196,6 +196,8 @@ test('background step and finish notices carry the per-run display name', async 
     { background: true, displayName: 'Log triage' }
   )
   await run.done
+  await registry.awaitFinishBarriers(run.id)
+  await new Promise((resolve) => setImmediate(resolve))
   const step = notices.find((notice) => notice.method === 'agentRun.step')?.params as {
     run: AgentRunSnapshot
   }
@@ -418,6 +420,8 @@ test('steer buffers during startup before onControl binds and rolls back pending
 
   gate.resolve({ text: 'ok', toolCalls: 0 })
   await run.done
+  await registry.awaitFinishBarriers(run.id)
+  await new Promise((resolve) => setImmediate(resolve))
 })
 
 test('progress from the runner is kept as the run’s last step', async () => {
@@ -431,6 +435,8 @@ test('progress from the runner is kept as the run’s last step', async () => {
   assert.equal(registry.get(run.id)?.lastStep, 'wrapper_run fastqc')
   gate.resolve({ text: 'ok', toolCalls: 1 })
   await run.done
+  await registry.awaitFinishBarriers(run.id)
+  await new Promise((resolve) => setImmediate(resolve))
 })
 
 test('wait resolves when every targeted run has finished', async () => {
@@ -481,6 +487,8 @@ test('wait reports a timeout and leaves the runs going', async () => {
   assert.equal(result.runs[0].state, 'running')
   control.finish(0)
   await run.done
+  await registry.awaitFinishBarriers(run.id)
+  await new Promise((resolve) => setImmediate(resolve))
 })
 
 test('wait with no ids targets every unfinished run, and is empty when there are none', async () => {
@@ -511,6 +519,8 @@ test('wait stops early when its own signal aborts, without stopping the runs', a
   assert.equal(registry.get(run.id)?.state, 'running')
   control.finish(0)
   await run.done
+  await registry.awaitFinishBarriers(run.id)
+  await new Promise((resolve) => setImmediate(resolve))
 })
 
 test('stopAll cancels every unfinished run', async () => {
@@ -733,6 +743,8 @@ test('agent_steer delivers the message to a running agent and rejects a bad requ
 
   control.finish(0)
   await run.done
+  await registry.awaitFinishBarriers(run.id)
+  await new Promise((resolve) => setImmediate(resolve))
   assert.equal((await executeTool(tool, 'c', { id: run.id, message: 'late' })).isError, true)
 })
 
@@ -1140,6 +1152,8 @@ test('controlAgentRun steers a running agent through its session’s registry', 
   assert.deepEqual(control.steered, ['use hg38'])
   control.finish(0)
   await run.done
+  await registry.awaitFinishBarriers(run.id)
+  await new Promise((resolve) => setImmediate(resolve))
 })
 
 test('controlAgentRun stops a running agent', async () => {
@@ -1638,6 +1652,8 @@ test('agent_wait description and timeout output discourage polling loops in favo
 
   control.finish(0)
   await run.done
+  await registry.awaitFinishBarriers(run.id)
+  await new Promise((resolve) => setImmediate(resolve))
 })
 
 test('AgentRunRegistry writeLeases lifecycle and buildAgentTool write_paths block overlapping General dispatches and stay synced with steerEpoch', async () => {
