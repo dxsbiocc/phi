@@ -438,9 +438,15 @@ function AvailableTerminalPanel(props: AvailableTerminalPanelProps): React.JSX.E
               bgcolor: terminalTheme.background,
               WebkitAppRegion: 'no-drag',
               '& .phi-terminal-host, & .xterm': { width: '100%', height: '100%' },
-              // xterm.css hard-codes a black viewport; the strip below the last row would show it.
-              '& .xterm-viewport': { overflowY: 'auto', backgroundColor: terminalTheme.background },
-              '& .xterm-viewport::-webkit-scrollbar': { width: 0, display: 'none' },
+              // xterm.css hard-codes `.xterm .xterm-viewport { background-color: #000; overflow-y: scroll; }`
+              // with (0,2,0) specificity. Because TerminalPanel (and xterm.css) can be lazy-loaded after
+              // Emotion's style tags, match `.xterm .xterm-viewport` here ((0,3,0)) so the strip below
+              // the last fitted row always uses the active terminal background instead of black.
+              '& .xterm .xterm-viewport': {
+                overflowY: 'auto',
+                backgroundColor: terminalTheme.background
+              },
+              '& .xterm .xterm-viewport::-webkit-scrollbar': { width: 0, display: 'none' },
               // xterm 6 renders a 14px square VS Code custom scrollbar; slim and round it to match Phi.
               '& .xterm .xterm-scrollable-element > .scrollbar.vertical': {
                 width: '8px !important',
