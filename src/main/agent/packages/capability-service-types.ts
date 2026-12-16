@@ -66,8 +66,10 @@ export interface CapabilityDetailSummary {
   enabled: boolean
   wrapperKind?: CapabilityWrapperKind
   familyId?: string
+  canonicalWrapperId?: string
   tools?: readonly string[]
   nextAction?: CapabilityNextAction
+  contractNote?: string
 }
 
 export interface CapabilitySearchResult {

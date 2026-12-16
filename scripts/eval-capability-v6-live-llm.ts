@@ -56,6 +56,7 @@ interface CliOptions {
   maxTurns: number
   out?: string
   dryRun: boolean
+  verbose: boolean
 }
 
 function parseCliArgs(argv: readonly string[]): CliOptions {
@@ -65,12 +66,14 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
   let env: CliOptions['env'] = 'macos'
   let filter: string | undefined
   let limit: number | undefined
-  let maxTurns = 4
+  let maxTurns = 6
   let out: string | undefined
   let dryRun = false
+  let verbose = false
 
   for (const arg of argv) {
     if (arg === '--dry-run') dryRun = true
+    else if (arg === '--verbose') verbose = true
     else if (arg.startsWith('--provider=')) {
       const v = arg.slice('--provider='.length)
       if (v === 'auto' || v === 'openai' || v === 'anthropic') provider = v
@@ -91,7 +94,7 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
   if (!model) {
     model = provider === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4.1-mini'
   }
-  return { provider, model, baseUrl, env, filter, limit, maxTurns, out, dryRun }
+  return { provider, model, baseUrl, env, filter, limit, maxTurns, out, dryRun, verbose }
 }
 
 function readYamlSafe(filePath: string): Record<string, unknown> | undefined {
@@ -311,9 +314,17 @@ function build24LiveCases(): LiveEvalCase[] {
         outputs: ['stats', 'flagstat', 'idxstats']
       },
       evaluate: (t) => {
-        const hit =
-          anyTextMentions(t, /bam[-_/]stats[-_/]samtools/i) &&
-          !anyTextMentions(t, /bam[-_/]sort[-_/]stats[-_/]samtools/i)
+        const pickedRight = anyTextMentions(t, /bam[-_/]stats[-_/]samtools/i)
+        const installedWrong = t.toolCalls.some(
+          (c) =>
+            (c.name === 'Wrapper' || c.name === 'capability_install') &&
+            /bam[-_/]sort[-_/]stats[-_/]samtools/i.test(JSON.stringify(c.args))
+        )
+        const recommendedWrong =
+          /(?:推荐|选用|最合适|选择|使用)[^\n。]{0,40}bam[-_/]sort[-_/]stats[-_/]samtools/i.test(
+            t.finalText
+          )
+        const hit = pickedRight && !installedWrong && !recommendedWrong
         return { ok: hit, reason: `top1=${searchTop1Id(t) ?? 'NONE'}` }
       }
     },
@@ -1064,6 +1075,17 @@ async function main(): Promise<void> {
       console.log(
         `[${verdict.ok ? 'PASS' : 'FAIL'}] ${c.id} ${c.name.padEnd(36)} | ${latencyMs.toFixed(1)}ms | turns=${turns} | search=${searchCalls} (dup=${duplicateSearches}) | ${verdict.reason}`
       )
+      if (opts.verbose) {
+        for (const tc of toolCalls) {
+          const cands = (tc.resultObj?.candidates as Array<{ id?: string }> | undefined) ?? []
+          const err = tc.resultObj?.error ? ` err=${String(tc.resultObj.error)}` : ''
+          const ov = (tc.resultObj?.familyOverview as { familyId?: string } | undefined)?.familyId
+          console.log(
+            `   T${tc.turn} ${tc.name}(${JSON.stringify(tc.args)}) -> n=${cands.length} top3=[${cands.slice(0, 3).map((x) => x.id).join(',')}]${ov ? ` overview=${ov}` : ''}${err}`
+          )
+        }
+        console.log(`   FINAL: ${finalText.replace(/\s+/g, ' ').slice(0, 260)}`)
+      }
     }
 
     const passed = reportRows.filter((r) => r.ok).length

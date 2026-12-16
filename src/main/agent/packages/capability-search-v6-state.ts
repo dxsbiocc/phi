@@ -18,6 +18,26 @@ export function buildDetailRef(generation: string, type: string, id: string): st
   return `cap:${safeGen}:${type}:${id}`
 }
 
+const CANONICAL_WRAPPER_RE =
+  /^[a-z][a-z0-9-]*\/(?:modules|subworkflows|workflows)\/[a-z0-9][a-z0-9/_-]*$/
+const PACKAGE_WRAPPER_RE =
+  /^(module|subworkflow|workflow)-(nf-core|local|[a-z][a-z0-9]*)-([a-z0-9][a-z0-9-]*)$/
+const KIND_PLURAL: Record<string, string> = {
+  module: 'modules',
+  subworkflow: 'subworkflows',
+  workflow: 'workflows'
+}
+
+function formatCanonicalWrapperId(id: string): string | undefined {
+  const trimmed = id.trim()
+  if (!trimmed) return undefined
+  if (CANONICAL_WRAPPER_RE.test(trimmed)) return trimmed
+  const m = PACKAGE_WRAPPER_RE.exec(trimmed)
+  if (!m) return undefined
+  const plural = KIND_PLURAL[m[1]!]
+  return plural ? `${m[2]}/${plural}/${m[3]}` : undefined
+}
+
 /**
  * Enforces the v6 §6.1 4,000-character JSON-safe text budget on search candidates
  * without ever truncating JSON structure or dropping required identifiers.
@@ -254,6 +274,14 @@ export function createSearchV6SessionState(generationProvider: () => string): Se
           : candidate.summary
       const cappedTools =
         candidate.tools && candidate.tools.length > 0 ? candidate.tools.slice(0, 16) : undefined
+      const canonicalWrapperId =
+        candidate.type === 'wrapper' ? formatCanonicalWrapperId(candidate.id) : undefined
+      const contractNote =
+        candidate.type === 'wrapper'
+          ? candidate.installed
+            ? 'Installed wrapper; delegate to Wrapper (wrapper_inspect / wrapper_run) for full parameter schema and execution. Do not re-search capability_search.'
+            : 'Catalog metadata only (no runtime parameter schema before install). Recommend this candidate directly or call capability_install; do not re-search capability_search for inputs/outputs.'
+          : 'Catalog summary complete. Act on nextAction directly without re-searching capability_search.'
       let summaryObj: CapabilityDetailSummary = {
         detailRef: ref,
         type: candidate.type,
@@ -266,8 +294,10 @@ export function createSearchV6SessionState(generationProvider: () => string): Se
         enabled: candidate.enabled,
         ...(candidate.wrapperKind ? { wrapperKind: candidate.wrapperKind } : {}),
         ...(candidate.familyId ? { familyId: candidate.familyId } : {}),
+        ...(canonicalWrapperId ? { canonicalWrapperId } : {}),
         ...(cappedTools ? { tools: cappedTools } : {}),
-        ...(candidate.nextAction ? { nextAction: candidate.nextAction } : {})
+        ...(candidate.nextAction ? { nextAction: candidate.nextAction } : {}),
+        contractNote
       }
       if (JSON.stringify(summaryObj).length > MAX_DETAIL_SUMMARY_CHARS) {
         const overflow = JSON.stringify(summaryObj).length - MAX_DETAIL_SUMMARY_CHARS

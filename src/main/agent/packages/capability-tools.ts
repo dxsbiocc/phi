@@ -50,7 +50,7 @@ export function buildCapabilityTools(
     tool(
       'capability_search',
       '查找应用模块',
-      'Search Phi wrappers (module/subworkflow/workflow), MCP connectors, skills, and plugins in official and verified catalogs. Reports install/enable/auth status, nextAction, and detailRef. For wrappers, filter with wrapperKind, familyId, inputs, and outputs; pass detail="<detailRef>" for read-only detail or cursor="<token>" for the next page (mutually exclusive with query). Set includeExternal=true only when official catalogs have no suitable skill.',
+      'Search Phi wrappers (module/subworkflow/workflow), MCP connectors, skills, and plugins. Issue ONE search per user intent to inspect the ranked candidate list and pick the best match directly—do not fire parallel hedging searches with overlapping filters. Only set wrapperKind or familyId when the user explicitly narrows to a kind or single-step module family (omit familyId for multi-step subworkflows/workflows). Call detail="<detailRef>" only when needed to distinguish close candidates or read the canonical wrapper ID; never re-search with rewritten keywords for parameter schemas. Use cursor="<token>" for the next page (mutually exclusive with query/detail). Set includeExternal=true only when official catalogs have no suitable skill.',
       CAPABILITY_HOST_METHODS.search,
       [],
       {
@@ -59,13 +59,15 @@ export function buildCapabilityTools(
         wrapperKind: {
           type: 'string',
           enum: ['module', 'subworkflow', 'workflow'],
-          description: 'Filter wrapper search to module, subworkflow, or workflow (type=wrapper only).'
+          description:
+            'Optional: narrow wrapper search when the user explicitly requests module, subworkflow, or workflow (type=wrapper only). Omit when unsure so one search shows all matching kinds.'
         },
         familyId: {
           type: 'string',
           minLength: 1,
           maxLength: 80,
-          description: 'Restrict module search to a specific tool family such as samtools or fastqc (type=wrapper only).'
+          description:
+            'Optional: restrict to single-step module operations inside one tool family (e.g. "samtools"). Omit when looking for multi-step subworkflows or workflows.'
         },
         inputs: {
           type: 'array',
@@ -83,7 +85,8 @@ export function buildCapabilityTools(
           type: 'string',
           minLength: 1,
           maxLength: 200,
-          description: 'Read-only detailRef returned by a prior capability_search (mutually exclusive with query/cursor).'
+          description:
+            'Read-only detailRef from a prior capability_search (mutually exclusive with query/cursor). Only needed when candidate summary is insufficient; catalog detail does not contain full runtime parameter schemas.'
         },
         cursor: {
           type: 'string',

@@ -336,7 +336,51 @@ function extractOperationHints(
   matchedFamilyToken: string | undefined
 ): string[] {
   const tokens = tokenizeAscii(query)
-  const ignore = new Set<string>(['bam', 'sam', 'cram', 'fastq', 'fasta', 'vcf', 'bed', 'file', 'files', 'with', 'using', 'only', 'just', 'run', 'for', 'the', 'and', 'this'])
+  const ignore = new Set<string>([
+    'bam',
+    'sam',
+    'cram',
+    'fastq',
+    'fasta',
+    'vcf',
+    'bed',
+    'file',
+    'files',
+    'with',
+    'using',
+    'only',
+    'just',
+    'run',
+    'for',
+    'the',
+    'and',
+    'this',
+    'process',
+    'processing',
+    'subcommand',
+    'subcommands',
+    'command',
+    'commands',
+    'operation',
+    'operations',
+    'tool',
+    'tools',
+    'module',
+    'modules',
+    'wrapper',
+    'wrappers',
+    'list',
+    'available',
+    'all',
+    'overview',
+    'common',
+    'alignment',
+    'alignments',
+    'sequencing',
+    'reads',
+    'data',
+    'family'
+  ])
   if (familyId) ignore.add(familyId)
   if (matchedFamilyToken) ignore.add(matchedFamilyToken)
   const hints: string[] = []
@@ -602,6 +646,17 @@ export function rankTypedWrappers<T>(
       ) {
         score += 140
         stageNote = '覆盖剪切与剪切后 FastQC 质控阶段'
+      }
+    }
+
+    // Single-cell vs bulk RNA-seq disambiguation (prevents bulk `rna-seq` outranking `scrnaseq` for 10x/single-cell queries).
+    const asksSingleCell = /(?:single[- ]?cell|\bscrna(?:seq)?\b|\b10x\b|单细胞)/iu.test(params.query)
+    if (asksSingleCell && w.wrapperKind === 'workflow') {
+      const isSingleCellWorkflow = /(?:scrna|single[-_ ]?cell|cellranger)/i.test(`${w.id} ${w.title} ${w.summary}`)
+      if (isSingleCellWorkflow) {
+        score += 120
+      } else if (/(?:^|[-_/])rna[-_]?seq(?:[-_/]|$)/i.test(w.id)) {
+        score -= 50
       }
     }
 
