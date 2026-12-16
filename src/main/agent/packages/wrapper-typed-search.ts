@@ -449,7 +449,10 @@ export function rankTypedWrappers<T>(
     if (wantsOnlySingleStep) {
       if (w.wrapperKind === 'module') {
         score += 45
-        if (signals.wantsFlagstat && /flagstat/i.test(w.id)) score += 90
+        if (signals.wantsFlagstat && /flagstat/i.test(w.id)) {
+          score += 90
+          if (!detectedFamily && w.familyId?.toLowerCase() === 'samtools') score += 5
+        }
         if (signals.wantsSort && /sort/i.test(w.id)) score += 90
         if (signals.wantsFastqc && /fastqc/i.test(w.id)) score += 90
       } else if (w.wrapperKind === 'subworkflow' || w.wrapperKind === 'workflow') {
@@ -472,6 +475,11 @@ export function rankTypedWrappers<T>(
       } else if (signals.wantsSort && hasSort && hasStats) {
         score += 140
         stageNote = '覆盖排序、建索引与统计的完整阶段'
+      }
+      // Penalize unrequested extra stages (e.g. UMI deduplication / markdup) per v6 §4.3 step 4.
+      const asksDedupOrUmi = /(?:dedup|markdup|umi|umicollapse|去重)/iu.test(params.query)
+      if (!asksDedupOrUmi && /(?:dedup|markdup|umicollapse|umi)/i.test(w.id)) {
+        score -= 60
       }
     }
 

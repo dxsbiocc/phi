@@ -380,9 +380,10 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       input.type === 'wrapper'
         ? selectTypedWrapperEntries({ preferred, localByKey, regIndex, localIndex, officialMatches: official.matches, input })
         : undefined
-    const selected: TypedUnifiedSelectionItem[] =
+    const selected: TypedUnifiedSelectionItem[] = (
       typedOutcome?.selected ??
       selectUnifiedEntries({ preferred, localByKey, regIndex, localIndex, query: input.query, limit: input.limit + 20, officialMatches: official.matches })
+    ).slice(0, Math.max(input.limit * 3, 24))
     const allCandidates = await Promise.all(
       selected.map(async ({ registry, entry, suite, local, wrapperKind, familyId, stageNote }) => {
         let built: CapabilityCandidate
