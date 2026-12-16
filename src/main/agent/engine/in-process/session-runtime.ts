@@ -50,6 +50,7 @@ import { clearSessionPolicySnapshot } from './tool-policy-store'
 import { cancelPendingToolApprovals, serializeSessionState } from './tool-support'
 import { injectNativeToolAbortSignal } from './native-tool-abort'
 import { snapshotRunningAsyncJobPids, terminateOwnedBackgroundProcesses } from './process-cleanup'
+import { releaseSessionClusterReaper } from './cluster-job-reaper'
 import { cancelShellJobForSession, listShellJobsForSession } from './orphaned-shell-jobs'
 import { promptWithAutomaticModelFallback } from '../../session/automatic-model-fallback'
 
@@ -943,6 +944,7 @@ export async function disposeSession(params: unknown): Promise<void> {
   } finally {
     mcpUsageCache.delete(result.session)
     await terminateOwnedBackgroundProcesses({ sessionId, extraPids }).catch(() => undefined)
+    releaseSessionClusterReaper(sessionId)
     await releaseSessionResources(entry)
   }
 }

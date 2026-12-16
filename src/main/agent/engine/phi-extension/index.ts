@@ -260,6 +260,15 @@ export {
   type ContainerShimBinary
 } from './lib/container-ownership-shims'
 export {
+  CLUSTER_SHIM_BINARIES,
+  PHI_CLUSTER_LEDGER_DIR_ENV,
+  buildClusterOwnershipShimScript,
+  clusterJobLedgerDirPath,
+  ensureClusterJobLedgerDir,
+  type ClusterSchedulerKind,
+  type ClusterShimBinary
+} from './lib/cluster-ownership-shims'
+export {
   ManagedEnvShimController,
   activeShimDirRefCount,
   buildPosixShimScript,

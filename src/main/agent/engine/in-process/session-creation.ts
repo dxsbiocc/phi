@@ -60,6 +60,7 @@ import {
   isBlockedPlanningCustomTool,
   type PlanningCustomToolDescriptor
 } from '../phi-extension/lib/plan-mode'
+import { registerSessionClusterReaper } from './cluster-job-reaper'
 import { isRecord, stringValue } from './common'
 import { createInProcessExtensionHost, phiExtensionAgents } from './extension-host'
 import { requestHost, sendEvent } from './ipc'
@@ -931,6 +932,7 @@ async function createSessionBody(input: {
       }
     })
     syncReadOnlyToolNames(readOnlyToolNames, customTools, resourceSnapshot.phiAgents)
+    registerSessionClusterReaper(sessionId)
     sessions.set(sessionId, {
       result,
       agentDir,

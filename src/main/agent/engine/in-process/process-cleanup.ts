@@ -46,6 +46,7 @@ export interface OwnedProcessCleanupResult {
   terminatedPids: number[]
   forceKilledPids: number[]
   terminatedContainers?: string[]
+  terminatedClusterJobs?: string[]
 }
 
 export interface LinuxProcessStat {
@@ -661,12 +662,29 @@ export async function cleanupCancelledShellJob(options: {
     await terminateTrackedProcessTrees({ pids: options.pids }).catch(() => undefined)
   }
   if (options.toolCallId) {
-    await terminateOwnedContainers({
-      sessionId: options.sessionId,
-      toolCallId: options.toolCallId
-    }).catch(() => undefined)
+    await Promise.all([
+      terminateOwnedContainers({
+        sessionId: options.sessionId,
+        toolCallId: options.toolCallId
+      }).catch(() => undefined),
+      import('./cluster-job-reaper')
+        .then(({ terminateOwnedClusterJobs }) =>
+          terminateOwnedClusterJobs({
+            sessionId: options.sessionId,
+            toolCallId: options.toolCallId
+          })
+        )
+        .catch(() => undefined)
+    ])
   } else if (options.noOtherRunningJobs) {
-    await terminateOwnedContainers({ sessionId: options.sessionId }).catch(() => undefined)
+    await Promise.all([
+      terminateOwnedContainers({ sessionId: options.sessionId }).catch(() => undefined),
+      import('./cluster-job-reaper')
+        .then(({ terminateOwnedClusterJobs }) =>
+          terminateOwnedClusterJobs({ sessionId: options.sessionId })
+        )
+        .catch(() => undefined)
+    ])
   }
 }
 
@@ -786,15 +804,30 @@ export async function terminateOwnedContainers(
 export async function terminateOwnedBackgroundProcesses(
   options: OwnedProcessCleanupOptions
 ): Promise<OwnedProcessCleanupResult> {
-  // Kill OS processes FIRST so shell loops (e.g. `while true; do docker run ...; done`)
-  // cannot respawn a new container after container cleanup runs.
+  // Kill OS processes FIRST so shell loops (e.g. `while true; do docker run/sbatch ...; done`)
+  // cannot respawn containers or cluster jobs after cleanup runs.
   const discovered = await discoverOwnedBackgroundProcesses(options)
   const result = await terminateDiscoveredProcesses(discovered, options.graceMs)
-  const terminatedContainers = await terminateOwnedContainers({
-    sessionId: options.sessionId,
-    agentRunId: options.agentRunId,
-    containerRuntimeBins: options.containerRuntimeBins,
-    env: options.containerEnv
-  }).catch(() => [])
-  return terminatedContainers.length > 0 ? { ...result, terminatedContainers } : result
+  const [terminatedContainers, terminatedClusterJobs] = await Promise.all([
+    terminateOwnedContainers({
+      sessionId: options.sessionId,
+      agentRunId: options.agentRunId,
+      containerRuntimeBins: options.containerRuntimeBins,
+      env: options.containerEnv
+    }).catch(() => []),
+    import('./cluster-job-reaper')
+      .then(({ terminateOwnedClusterJobs }) =>
+        terminateOwnedClusterJobs({
+          sessionId: options.sessionId,
+          agentRunId: options.agentRunId,
+          env: options.containerEnv
+        })
+      )
+      .catch(() => [])
+  ])
+  return {
+    ...result,
+    ...(terminatedContainers.length > 0 ? { terminatedContainers } : {}),
+    ...(terminatedClusterJobs.length > 0 ? { terminatedClusterJobs } : {})
+  }
 }

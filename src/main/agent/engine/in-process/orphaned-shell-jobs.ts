@@ -9,6 +9,7 @@ import {
   PHI_OWNER_TOOL_CALL_ENV,
   stripLeadingBashOwnershipHeaders
 } from '../phi-extension'
+import { cancelOwnedClusterJob, listOwnedClusterJobs } from './cluster-job-reaper'
 import {
   cleanupCancelledShellJob,
   collectAncestorPids,
@@ -31,7 +32,7 @@ import {
 export interface OrphanedShellJobRecord {
   agentSessionId: string
   jobId: string
-  state: 'running'
+  state: 'queued' | 'running'
   command: string
   startedAt: number
 }
@@ -266,7 +267,7 @@ export async function listOrphanedSessionShellJobs(options: {
 }): Promise<OrphanedShellJobRecord[]> {
   const bins = options.containerRuntimeBins ?? CONTAINER_SHIM_BINARIES
   const trackedCalls = options.trackedToolCallIds ?? new Set<string>()
-  const [orphans, containers] = await Promise.all([
+  const [orphans, containers, clusterJobs] = await Promise.all([
     discoverOwnedOrphanCandidates(
       options.sessionId,
       options.trackedPids,
@@ -275,7 +276,8 @@ export async function listOrphanedSessionShellJobs(options: {
     ),
     options.trackedPids.length === 0 && trackedCalls.size === 0
       ? listDetachedSessionContainers(options.sessionId, bins, options.env)
-      : Promise.resolve([])
+      : Promise.resolve([]),
+    listOwnedClusterJobs({ sessionId: options.sessionId, env: options.env }).catch(() => [])
   ])
   const procRecords: OrphanedShellJobRecord[] = orphans.map((proc) => {
     const jobId = `${PROC_JOB_PREFIX}${proc.pid}`
@@ -287,7 +289,7 @@ export async function listOrphanedSessionShellJobs(options: {
       startedAt: stableStartedAt(`${options.sessionId}:${jobId}`)
     }
   })
-  return [...procRecords, ...containers]
+  return [...procRecords, ...containers, ...clusterJobs]
 }
 
 /**
@@ -300,6 +302,8 @@ export async function cancelOrphanedSessionShellJob(options: {
   jobId: string
   env?: NodeJS.ProcessEnv
 }): Promise<{ ok: boolean } | undefined> {
+  const clusterResult = await cancelOwnedClusterJob(options)
+  if (clusterResult !== undefined) return clusterResult
   if (options.jobId.startsWith(PROC_JOB_PREFIX)) {
     const pid = Number(options.jobId.slice(PROC_JOB_PREFIX.length))
     if (!Number.isInteger(pid) || pid <= 1) return { ok: false }

@@ -4,6 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
+  CLUSTER_SHIM_BINARIES,
+  buildClusterOwnershipShimScript,
+  type ClusterShimBinary
+} from './cluster-ownership-shims'
+import {
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
   PHI_OWNER_TOOL_CALL_ENV
@@ -273,6 +278,11 @@ const SHIM_SCRIPTS: Record<ContainerShimBinary, string> = {
   podman: buildContainerOwnershipShimScript('podman')
 }
 const SUDO_SHIM_SCRIPT = buildSudoContainerOwnershipShimScript()
+const CLUSTER_SHIM_SCRIPTS: Record<ClusterShimBinary, string> = {
+  sbatch: buildClusterOwnershipShimScript('sbatch'),
+  qsub: buildClusterOwnershipShimScript('qsub'),
+  bsub: buildClusterOwnershipShimScript('bsub')
+}
 
 const SHIM_VERSION_HASH = createHash('sha256')
   .update(SHIM_SCRIPTS.docker)
@@ -280,6 +290,12 @@ const SHIM_VERSION_HASH = createHash('sha256')
   .update(SHIM_SCRIPTS.podman)
   .update('\0')
   .update(SUDO_SHIM_SCRIPT)
+  .update('\0')
+  .update(CLUSTER_SHIM_SCRIPTS.sbatch)
+  .update('\0')
+  .update(CLUSTER_SHIM_SCRIPTS.qsub)
+  .update('\0')
+  .update(CLUSTER_SHIM_SCRIPTS.bsub)
   .digest('hex')
   .slice(0, 12)
 
@@ -327,6 +343,9 @@ export function ensureContainerOwnershipShimDir(
       writeExecutableAtomically(join(dirPath, binName), SHIM_SCRIPTS[binName])
     }
     writeExecutableAtomically(join(dirPath, SUDO_SHIM_BINARY), SUDO_SHIM_SCRIPT)
+    for (const binName of CLUSTER_SHIM_BINARIES) {
+      writeExecutableAtomically(join(dirPath, binName), CLUSTER_SHIM_SCRIPTS[binName])
+    }
     if (!options.baseDir) cachedShimDir = dirPath
     return dirPath
   } catch {
