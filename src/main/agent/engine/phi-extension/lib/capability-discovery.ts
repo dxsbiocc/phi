@@ -898,9 +898,15 @@ export function discoverTaskCapabilities(options: {
       ...(entry.ref.tool ? { tool: entry.ref.tool } : {})
     }
 
+    const rawSummary = sanitizeCapabilityMetadataText(entry.summary || entry.title)
+    const compactSummary =
+      rawSummary && rawSummary.length > 120 ? `${rawSummary.slice(0, 119).trimEnd()}…` : rawSummary
+
     scored.push({
       capability: safeCapabilityRef,
       canonicalKey,
+      ...(compactSummary ? { summary: compactSummary } : {}),
+      ...(entry.wrapperKind ? { wrapperKind: entry.wrapperKind } : {}),
       matchedBy: matchedBy.slice(0, 6),
       inputs: entry.inputs ?? [],
       outputs: entry.outputs ?? [],

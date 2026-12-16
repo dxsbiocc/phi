@@ -24,6 +24,8 @@ export interface CapabilityAuthReceipt {
 
 export type CapabilityNextAction = 'ready' | 'install' | 'enable' | 'authenticate'
 
+export type CapabilityWrapperKind = 'module' | 'subworkflow' | 'workflow'
+
 export interface CapabilityCandidate {
   candidateId: string
   type: PackageType
@@ -37,8 +39,34 @@ export interface CapabilityCandidate {
   enabled: boolean
   size: number
   tools?: readonly string[]
+  wrapperKind?: CapabilityWrapperKind
+  familyId?: string
+  detailRef?: string
+  stageNote?: string
   authRequired?: CapabilityAuthKind
   authenticated?: boolean
+  nextAction?: CapabilityNextAction
+}
+
+export interface CapabilityFamilyOverview {
+  familyId: string
+  totalVisible: number
+  operations: string[]
+}
+
+export interface CapabilityDetailSummary {
+  detailRef: string
+  type: PackageType
+  id: string
+  title: string
+  summary: string
+  version: string
+  source: string
+  installed: boolean
+  enabled: boolean
+  wrapperKind?: CapabilityWrapperKind
+  familyId?: string
+  tools?: readonly string[]
   nextAction?: CapabilityNextAction
 }
 
@@ -48,6 +76,10 @@ export interface CapabilitySearchResult {
   officialAvailable: boolean
   canFindExternal: boolean
   notice?: string
+  familyOverview?: CapabilityFamilyOverview
+  didYouMeanFamily?: string
+  nextCursor?: string
+  detail?: CapabilityDetailSummary
 }
 
 export interface CapabilityApprovalPackage {

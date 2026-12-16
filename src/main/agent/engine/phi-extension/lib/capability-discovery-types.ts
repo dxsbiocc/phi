@@ -30,6 +30,7 @@ export interface CatalogCapabilityEntry {
   readonly ref: CanonicalCapabilityRef
   readonly title?: string
   readonly summary?: string
+  readonly wrapperKind?: 'module' | 'subworkflow' | 'workflow'
   readonly aliases?: readonly string[]
   readonly tags?: readonly string[]
   readonly version?: string
@@ -82,6 +83,8 @@ export interface CandidateNextAction {
 export interface TaskCapabilityCandidate {
   readonly capability: CanonicalCapabilityRef
   readonly canonicalKey: string
+  readonly summary?: string
+  readonly wrapperKind?: 'module' | 'subworkflow' | 'workflow'
   readonly matchedBy: readonly string[]
   readonly inputs: readonly string[]
   readonly outputs: readonly string[]

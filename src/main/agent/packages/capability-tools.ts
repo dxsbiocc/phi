@@ -50,12 +50,47 @@ export function buildCapabilityTools(
     tool(
       'capability_search',
       '查找应用模块',
-      'Search Phi wrappers, MCP connectors, skills, and plugins in official and verified catalogs. Reports install/enable/auth status and nextAction. Read-only; returns candidateId values for capability_install. Set includeExternal=true only when official catalogs have no suitable skill (asks explicit user approval before querying external registries).',
+      'Search Phi wrappers (module/subworkflow/workflow), MCP connectors, skills, and plugins in official and verified catalogs. Reports install/enable/auth status, nextAction, and detailRef. For wrappers, filter with wrapperKind, familyId, inputs, and outputs; pass detail="<detailRef>" for read-only detail or cursor="<token>" for the next page (mutually exclusive with query). Set includeExternal=true only when official catalogs have no suitable skill.',
       CAPABILITY_HOST_METHODS.search,
-      ['query'],
+      [],
       {
         ...searchProperties,
         type: { type: 'string', enum: ['wrapper', 'mcp', 'connector', 'skill', 'plugin'] },
+        wrapperKind: {
+          type: 'string',
+          enum: ['module', 'subworkflow', 'workflow'],
+          description: 'Filter wrapper search to module, subworkflow, or workflow (type=wrapper only).'
+        },
+        familyId: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 80,
+          description: 'Restrict module search to a specific tool family such as samtools or fastqc (type=wrapper only).'
+        },
+        inputs: {
+          type: 'array',
+          items: { type: 'string', minLength: 1, maxLength: 120 },
+          maxItems: 10,
+          description: 'Available input types/states (e.g. ["sorted BAM", "index"]) for subworkflow stage disambiguation.'
+        },
+        outputs: {
+          type: 'array',
+          items: { type: 'string', minLength: 1, maxLength: 120 },
+          maxItems: 10,
+          description: 'Requested target deliverables (e.g. ["stats", "flagstat", "idxstats"]) for subworkflow stage disambiguation.'
+        },
+        detail: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description: 'Read-only detailRef returned by a prior capability_search (mutually exclusive with query/cursor).'
+        },
+        cursor: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description: 'Opaque pagination cursor returned by a prior capability_search (mutually exclusive with query/detail).'
+        },
         includeExternal: {
           type: 'boolean',
           description:

@@ -1,0 +1,374 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { discoverTaskCapabilities } from '../src/main/agent/engine/phi-extension/lib/capability-discovery'
+import type {
+  CatalogCapabilityEntry,
+  DiscoveryContext
+} from '../src/main/agent/engine/phi-extension/lib/capability-discovery-types'
+import { createCapabilityService } from '../src/main/agent/packages/capability-service'
+import type { LocalRegistry, RegistryPackageEntry } from '../src/main/agent/packages/installer-types'
+import { rankWrapperEntries } from '../src/main/agent/wrappers/composition/search'
+
+function makeWrapperEntry(
+  id: string,
+  title: string,
+  summary: string,
+  extra?: { category?: string; tools?: string[] }
+): RegistryPackageEntry {
+  return {
+    type: 'wrapper',
+    id,
+    version: '1.0.0',
+    title,
+    summary,
+    ...(extra?.category ? { category: extra.category } : {}),
+    ...(extra?.tools ? { tools: extra.tools } : {}),
+    sha256: '0'.repeat(64),
+    size: 1024,
+    archive: `${id}.tar.gz`
+  } as RegistryPackageEntry
+}
+
+const CONTROL_GROUP_REGISTRY: LocalRegistry = {
+  id: 'phi-packages',
+  kind: 'official',
+  trust: 'official',
+  packages: [
+    makeWrapperEntry(
+      'module-nf-core-samtools-sort',
+      'Samtools Sort',
+      'Sort BAM/SAM/CRAM alignment files by coordinate or read name using samtools',
+      { category: 'modules', tools: ['samtools'] }
+    ),
+    makeWrapperEntry(
+      'module-nf-core-samtools-flagstat',
+      'Samtools Flagstat',
+      'Count alignment flag statistics for a BAM file using samtools flagstat',
+      { category: 'modules', tools: ['samtools'] }
+    ),
+    makeWrapperEntry(
+      'module-nf-core-samtools-index',
+      'Samtools Index',
+      'Create BAI/CSI index for a coordinate-sorted BAM file using samtools index',
+      { category: 'modules', tools: ['samtools'] }
+    ),
+    makeWrapperEntry(
+      'module-nf-core-samtools-stats',
+      'Samtools Stats',
+      'Generate comprehensive BAM alignment statistics with samtools stats',
+      { category: 'modules', tools: ['samtools'] }
+    ),
+    makeWrapperEntry(
+      'module-nf-core-bcftools-sort',
+      'Bcftools Sort',
+      'Sort VCF/BCF variant files using bcftools sort',
+      { category: 'modules', tools: ['bcftools'] }
+    ),
+    makeWrapperEntry(
+      'module-nf-core-bowtie-align',
+      'Bowtie Align',
+      'Align short reads using Bowtie 1',
+      { category: 'modules', tools: ['bowtie'] }
+    ),
+    makeWrapperEntry(
+      'module-nf-core-bowtie2-align',
+      'Bowtie2 Align',
+      'Align sequencing reads to reference genome using Bowtie2',
+      { category: 'modules', tools: ['bowtie2'] }
+    ),
+    makeWrapperEntry(
+      'module-nf-core-fastqc',
+      'FastQC',
+      'Run FastQC quality control report on raw or trimmed FASTQ reads without trimming',
+      { category: 'modules', tools: ['fastqc'] }
+    ),
+    makeWrapperEntry(
+      'subworkflow-nf-core-bam-sort-stats-samtools',
+      'BAM Sort and Stats (Samtools)',
+      'Sort BAM, create BAI index, and run samtools stats, flagstat, and idxstats',
+      { category: 'subworkflows', tools: ['samtools'] }
+    ),
+    makeWrapperEntry(
+      'subworkflow-nf-core-bam-stats-samtools',
+      'BAM Stats (Samtools)',
+      'Run samtools stats, flagstat, and idxstats on an already sorted and indexed BAM',
+      { category: 'subworkflows', tools: ['samtools'] }
+    ),
+    makeWrapperEntry(
+      'subworkflow-nf-core-fastq-trim-fastp-fastqc',
+      'FASTQ Trim Fastp FastQC',
+      'Trim adapters with fastp and run FastQC quality control report on trimmed FASTQ reads',
+      { category: 'subworkflows', tools: ['fastp', 'fastqc'] }
+    ),
+    makeWrapperEntry(
+      'module-nf-core-mafft-align',
+      'MAFFT Align',
+      'Multiple sequence alignment with MAFFT module',
+      { category: 'modules', tools: ['mafft'] }
+    ),
+    makeWrapperEntry(
+      'subworkflow-nf-core-mafft-align',
+      'MAFFT Align',
+      'Multi-step multiple sequence alignment subworkflow with MAFFT',
+      { category: 'subworkflows', tools: ['mafft'] }
+    ),
+    makeWrapperEntry(
+      'workflow-nf-core-rna-seq',
+      'nf-core/rnaseq',
+      'End-to-end bulk RNA-seq alignment, quantification, and QC workflow',
+      { category: 'workflows', tools: ['star', 'salmon', 'fastqc'] }
+    )
+  ]
+}
+
+function createTestService() {
+  return createCapabilityService({
+    agentDir: '/tmp/phi-v6-typed-search-nonexistent',
+    appVersion: '1.0.0',
+    listInstalled: () => [],
+    loadRegistries: async () => ({ registries: [CONTROL_GROUP_REGISTRY], errors: [] }),
+    approve: async () => true
+  })
+}
+
+const CTX = { originSessionId: 'sess-v6', toolCallId: 'tc-1' }
+
+test('pure Chinese wrapper query does not degrade into listing all wrappers', () => {
+  const catalog = CONTROL_GROUP_REGISTRY.packages.map((p) => ({
+    manifest: { id: p.id, name: p.title, summary: p.summary }
+  }))
+  const zhOnly = rankWrapperEntries(catalog, '单细胞')
+  assert.equal(zhOnly.entries.length, 0, 'non-matching Chinese query must return 0 entries, not all')
+  assert.equal(zhOnly.unmatchedWords.includes('单细胞'), true)
+
+  const blank = rankWrapperEntries(catalog, '   ')
+  assert.equal(blank.entries.length, catalog.length, 'blank query still lists all')
+})
+
+test('v6 §4.2 Module Family->Operation lookup, family browse, typo guard, and compound family preservation', async () => {
+  const svc = createTestService()
+
+  // 1. Single-step sort -> module samtools-sort #1
+  const sortRes = await svc.search(
+    { runtimeSessionId: 'sess-v6', type: 'wrapper', query: '用 samtools，只排序这个 BAM' },
+    CTX
+  )
+  assert.equal(sortRes.candidates[0]?.id, 'module-nf-core-samtools-sort')
+  assert.equal(sortRes.candidates[0]?.wrapperKind, 'module')
+  assert.equal(sortRes.candidates[0]?.familyId, 'samtools')
+  assert.ok(sortRes.candidates[0]?.detailRef)
+
+  // 2. Typo `samtols sort` -> suggests samtools family and NEVER returns bcftools-sort
+  const typoRes = await svc.search(
+    { runtimeSessionId: 'sess-v6', type: 'wrapper', query: 'samtols sort' },
+    CTX
+  )
+  assert.equal(typoRes.didYouMeanFamily, 'samtools')
+  assert.equal(typoRes.candidates[0]?.id, 'module-nf-core-samtools-sort')
+  assert.equal(
+    typoRes.candidates.some((c) => c.id === 'module-nf-core-bcftools-sort'),
+    false,
+    'must never cross-family substitute bcftools-sort for samtols sort'
+  )
+
+  // 3. Family browse `samtools` returns familyOverview + pagination cursor
+  const browseRes = await svc.search(
+    { runtimeSessionId: 'sess-v6', type: 'wrapper', query: 'samtools', limit: 2 },
+    CTX
+  )
+  assert.equal(browseRes.familyOverview?.familyId, 'samtools')
+  assert.equal(browseRes.familyOverview?.totalVisible, 4)
+  assert.equal(browseRes.candidates.length, 2)
+  assert.ok(browseRes.nextCursor, 'family browse with limit < total must return nextCursor')
+
+  // 4. Cursor pagination returns next page without duplicates
+  const page2 = await svc.search(
+    { runtimeSessionId: 'sess-v6', cursor: browseRes.nextCursor },
+    CTX
+  )
+  assert.equal(page2.candidates.length, 2)
+  const page1Ids = new Set(browseRes.candidates.map((c) => c.id))
+  for (const c of page2.candidates) {
+    assert.equal(page1Ids.has(c.id), false, 'cursor page 2 must not repeat page 1 items')
+  }
+
+  // 5. Explicit familyId + Chinese query `只看 flagstat`
+  const flagRes = await svc.search(
+    {
+      runtimeSessionId: 'sess-v6',
+      type: 'wrapper',
+      wrapperKind: 'module',
+      familyId: 'samtools',
+      query: '只看 flagstat'
+    },
+    CTX
+  )
+  assert.equal(flagRes.candidates[0]?.id, 'module-nf-core-samtools-flagstat')
+
+  // 6. Compound family `bowtie2` is not conflated with `bowtie`
+  const bowtie2Res = await svc.search(
+    { runtimeSessionId: 'sess-v6', type: 'wrapper', query: 'bowtie2 align' },
+    CTX
+  )
+  assert.equal(bowtie2Res.candidates[0]?.id, 'module-nf-core-bowtie2-align')
+  assert.equal(bowtie2Res.candidates[0]?.familyId, 'bowtie2')
+})
+
+test('v6 §4.3 Subworkflow stage disambiguation control group and same-title type conflict', async () => {
+  const svc = createTestService()
+
+  // 1. Sort + index + stats/flagstat/idxstats -> bam-sort-stats-samtools
+  const fullBam = await svc.search(
+    {
+      runtimeSessionId: 'sess-v6',
+      type: 'wrapper',
+      query: '这个 BAM 要排序、建索引并出 stats、flagstat、idxstats'
+    },
+    CTX
+  )
+  assert.equal(fullBam.candidates[0]?.id, 'subworkflow-nf-core-bam-sort-stats-samtools')
+
+  // 2. Already sorted + indexed BAM -> bam-stats-samtools, excluding bam-sort-stats-samtools
+  const statsOnly = await svc.search(
+    {
+      runtimeSessionId: 'sess-v6',
+      type: 'wrapper',
+      wrapperKind: 'subworkflow',
+      query: '已有排序和索引，只补三份统计',
+      inputs: ['sorted BAM', 'index'],
+      outputs: ['stats', 'flagstat', 'idxstats']
+    },
+    CTX
+  )
+  assert.equal(statsOnly.candidates[0]?.id, 'subworkflow-nf-core-bam-stats-samtools')
+  assert.equal(
+    statsOnly.candidates.some((c) => c.id === 'subworkflow-nf-core-bam-sort-stats-samtools'),
+    false,
+    'must exclude re-sorting subworkflow when BAM is already sorted'
+  )
+
+  // 3. Only flagstat -> module samtools-flagstat #1
+  const onlyFlagstat = await svc.search(
+    { runtimeSessionId: 'sess-v6', type: 'wrapper', query: '只补 flagstat' },
+    CTX
+  )
+  assert.equal(onlyFlagstat.candidates[0]?.id, 'module-nf-core-samtools-flagstat')
+
+  // 4. Only FastQC, no trimming -> module fastqc #1, excludes fastq-trim-fastp-fastqc
+  const fastqcOnly = await svc.search(
+    { runtimeSessionId: 'sess-v6', type: 'wrapper', query: '只出 FastQC 报告，不做剪切' },
+    CTX
+  )
+  assert.equal(fastqcOnly.candidates[0]?.id, 'module-nf-core-fastqc')
+  assert.equal(
+    fastqcOnly.candidates.some((c) => c.id === 'subworkflow-nf-core-fastq-trim-fastp-fastqc'),
+    false,
+    'must exclude trimming subworkflow when user prohibits trimming'
+  )
+
+  // 5. Fastp trim + FastQC -> subworkflow fastq-trim-fastp-fastqc #1
+  const trimAndFastqc = await svc.search(
+    { runtimeSessionId: 'sess-v6', type: 'wrapper', query: '需要 fastp 剪切和剪切后的 FastQC 报告' },
+    CTX
+  )
+  assert.equal(trimAndFastqc.candidates[0]?.id, 'subworkflow-nf-core-fastq-trim-fastp-fastqc')
+
+  // 6. Same-title different-type collision: module-nf-core-mafft-align vs subworkflow-nf-core-mafft-align
+  const mafftMod = await svc.search(
+    { runtimeSessionId: 'sess-v6', type: 'wrapper', wrapperKind: 'module', query: 'mafft align' },
+    CTX
+  )
+  assert.equal(mafftMod.candidates[0]?.id, 'module-nf-core-mafft-align')
+  assert.equal(mafftMod.candidates[0]?.wrapperKind, 'module')
+
+  const mafftSub = await svc.search(
+    { runtimeSessionId: 'sess-v6', type: 'wrapper', wrapperKind: 'subworkflow', query: 'mafft align' },
+    CTX
+  )
+  assert.equal(mafftSub.candidates[0]?.id, 'subworkflow-nf-core-mafft-align')
+  assert.equal(mafftSub.candidates[0]?.wrapperKind, 'subworkflow')
+})
+
+test('v6 §6.1 parameter conflict validation and detailRef read-only lookup', async () => {
+  const svc = createTestService()
+
+  await assert.rejects(
+    () =>
+      svc.search(
+        { runtimeSessionId: 'sess-v6', type: 'mcp', wrapperKind: 'module', query: 'pubmed' },
+        CTX
+      ),
+    /参数冲突/
+  )
+  await assert.rejects(
+    () =>
+      svc.search(
+        {
+          runtimeSessionId: 'sess-v6',
+          type: 'wrapper',
+          wrapperKind: 'workflow',
+          familyId: 'samtools',
+          query: 'rnaseq'
+        },
+        CTX
+      ),
+    /参数冲突/
+  )
+  await assert.rejects(
+    () =>
+      svc.search(
+        { runtimeSessionId: 'sess-v6', detail: 'cap:v6:wrapper:x', query: 'samtools' },
+        CTX
+      ),
+    /参数冲突/
+  )
+
+  const searchRes = await svc.search(
+    { runtimeSessionId: 'sess-v6', type: 'wrapper', query: 'workflow-nf-core-rna-seq' },
+    CTX
+  )
+  const detailRef = searchRes.candidates[0]?.detailRef
+  assert.ok(detailRef)
+
+  const detailRes = await svc.search({ runtimeSessionId: 'sess-v6', detail: detailRef }, CTX)
+  assert.equal(detailRes.detail?.id, 'workflow-nf-core-rna-seq')
+  assert.equal(detailRes.detail?.wrapperKind, 'workflow')
+  assert.ok(JSON.stringify(detailRes.detail).length <= 2000)
+})
+
+test('v6 §5.5 L1 <phi_task_candidates> delivers concise summary directly', () => {
+  const catalog: CatalogCapabilityEntry[] = [
+    {
+      ref: { kind: 'wrapper', id: 'nf-core/workflows/scrnaseq', source: 'official_package' },
+      title: 'nf-core/scrnaseq',
+      summary: 'Single-cell RNA-seq quantification with STARsolo, Alevin, and Kallisto',
+      wrapperKind: 'workflow',
+      aliases: ['starsolo', 'scrnaseq'],
+      tags: ['single-cell', 'fastq'],
+      generation: 'g1',
+      executionLocality: 'target_bound',
+      installed: true
+    }
+  ]
+  const ctx: DiscoveryContext = {
+    projectId: 'p1',
+    taskGoal: 'Quantify 10x single-cell RNA-seq FASTQ files with STARsolo',
+    role: 'main',
+    mode: 'direct',
+    executionHost: 'local',
+    platform: 'darwin',
+    catalogGeneration: 'g1',
+    permissionVersion: 1,
+    envFingerprint: 'e1',
+    registeredTools: ['Wrapper', 'capability_search']
+  }
+  const delivery = discoverTaskCapabilities({ catalog, context: ctx, mode: 'inject' })
+  assert.equal(delivery.delivered.length, 1)
+  assert.ok(
+    delivery.delivered[0]?.summary?.includes('STARsolo'),
+    'L1 candidate must carry concise summary directly'
+  )
+  assert.equal(delivery.delivered[0]?.wrapperKind, 'workflow')
+  assert.ok(delivery.injectedBlock?.includes('"summary":'))
+})

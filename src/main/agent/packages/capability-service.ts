@@ -16,6 +16,14 @@ import { setPluginEnabled } from '../plugins/loader'
 import { resetWrapperCompositionCatalogCache } from '../wrappers/composition/discovery'
 import { invalidateCapabilityIndex } from './capability-index-store'
 import {
+  createSearchV6SessionState,
+  extractWrapperMeta,
+  fitCandidatesToTextBudget,
+  parseCapabilitySearchInput,
+  selectTypedWrapperEntries,
+  type TypedUnifiedSelectionItem
+} from './wrapper-typed-search'
+import {
   createCapabilitySearchIndex,
   type CapabilityMatchEntry,
   type CapabilitySearchIndex
@@ -120,6 +128,7 @@ interface RememberedLocalCandidate {
 export function createCapabilityService(deps: CapabilityServiceDependencies): CapabilityService {
   const remembered = new Map<string, RememberedCandidate>()
   const rememberedLocal = new Map<string, RememberedLocalCandidate>()
+  const v6SearchState = createSearchV6SessionState(() => 'v6')
   const registryIndexCache = new Map<string, CachedSearchIndex<IndexedRegistryEntry>>()
   const localIndexCache = new Map<string, CachedSearchIndex<LocalInstalledCapability>>()
   const listInstalled =
@@ -329,6 +338,16 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
   ): Promise<CapabilitySearchResult> {
     const input = searchInput(params)
     assertCurrent(context)
+    if (input.mode === 'detail') {
+      const detail = v6SearchState.getDetail(input.runtimeSessionId, input.detailRef!)
+      if (!detail) throw new Error('未找到对应的能力详情引用，请先通过 capability_search 重新查询')
+      return { candidates: [], errors: [], officialAvailable: true, canFindExternal: false, detail }
+    }
+    if (input.mode === 'cursor') {
+      const page = v6SearchState.consumeCursor(input.runtimeSessionId, input.cursor!)
+      if (!page) throw new Error('分页游标已失效或不存在，请重新发起 capability_search')
+      return { candidates: page.candidates, errors: [], officialAvailable: true, canFindExternal: false, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) }
+    }
     const startedAt = nowHighResMs()
     const [officialOutcome, loaded, localCapabilities] = await Promise.all([
       runOfficialSearch(input, context),
@@ -357,56 +376,54 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
             () => localList
           )
         : undefined
-    const selected = selectUnifiedEntries({
-      preferred,
-      localByKey,
-      regIndex,
-      localIndex,
-      query: input.query,
-      limit: input.limit,
-      officialMatches: official.matches
-    })
-    const candidates = await Promise.all(
-      selected.map(async ({ registry, entry, suite, local }) => {
+    const typedOutcome =
+      input.type === 'wrapper'
+        ? selectTypedWrapperEntries({ preferred, localByKey, regIndex, localIndex, officialMatches: official.matches, input })
+        : undefined
+    const selected: TypedUnifiedSelectionItem[] =
+      typedOutcome?.selected ??
+      selectUnifiedEntries({ preferred, localByKey, regIndex, localIndex, query: input.query, limit: input.limit + 20, officialMatches: official.matches })
+    const allCandidates = await Promise.all(
+      selected.map(async ({ registry, entry, suite, local, wrapperKind, familyId, stageNote }) => {
+        let built: CapabilityCandidate
         if (registry && entry) {
-          const base = remember(
-            input.runtimeSessionId,
-            registry,
-            entry,
-            installed,
-            undefined,
-            suite
-          )
+          const base = remember(input.runtimeSessionId, registry, entry, installed, undefined, suite)
           const shadowed = local
             ? {
                 ...base,
-                title:
-                  local.title.trim().length > 0 &&
-                  (local.type !== 'mcp' || !local.fallbackSummary || local.title !== local.id)
-                    ? local.title
-                    : base.title,
-                summary:
-                  !local.fallbackSummary && local.summary.trim().length > 0
-                    ? local.summary
-                    : base.summary,
+                title: local.title.trim().length > 0 && (local.type !== 'mcp' || !local.fallbackSummary || local.title !== local.id) ? local.title : base.title,
+                summary: !local.fallbackSummary && local.summary.trim().length > 0 ? local.summary : base.summary,
                 installed: true,
                 enabled: local.enabled,
                 ...(local.tools && local.tools.length > 0 ? { tools: [...local.tools] } : {})
               }
             : base
           if (entry.type !== 'mcp' || !deps.inspectMcpAuth) {
-            return { ...shadowed, nextAction: computeNextAction(shadowed) }
+            built = { ...shadowed, nextAction: computeNextAction(shadowed) }
+          } else {
+            const current = installed.find((item) => item.type === entry.type && item.id === entry.id)
+            const auth = await deps.inspectMcpAuth({ registry, entry, installed: current }, context.signal).catch(() => undefined)
+            const candidate = auth ? { ...shadowed, ...auth } : shadowed
+            built = { ...candidate, nextAction: computeNextAction(candidate) }
           }
-          const current = installed.find((item) => item.type === entry.type && item.id === entry.id)
-          const auth = await deps
-            .inspectMcpAuth({ registry, entry, installed: current }, context.signal)
-            .catch(() => undefined)
-          const candidate = auth ? { ...shadowed, ...auth } : shadowed
-          return { ...candidate, nextAction: computeNextAction(candidate) }
+        } else {
+          built = rememberLocal(input.runtimeSessionId, local!)
         }
-        return rememberLocal(input.runtimeSessionId, local!)
+        const wMeta = built.type === 'wrapper' && !wrapperKind ? extractWrapperMeta({ id: built.id, title: built.title, tools: built.tools }) : undefined
+        const resolvedKind = wrapperKind ?? wMeta?.wrapperKind
+        const resolvedFamily = familyId ?? wMeta?.familyId
+        const enriched: CapabilityCandidate = {
+          ...built,
+          ...(resolvedKind ? { wrapperKind: resolvedKind } : {}),
+          ...(resolvedFamily ? { familyId: resolvedFamily } : {}),
+          ...(stageNote ? { stageNote } : {})
+        }
+        return { ...enriched, detailRef: v6SearchState.rememberDetail(input.runtimeSessionId, enriched) }
       })
     )
+    const candidates = fitCandidatesToTextBudget(allCandidates.slice(0, input.limit))
+    const remainingCandidates = allCandidates.slice(candidates.length)
+    const nextCursor = remainingCandidates.length > 0 ? v6SearchState.createCursor(input.runtimeSessionId, remainingCandidates, input.limit) : undefined
     assertCurrent(context)
     const localHitCount = selected.filter((item) => item.local !== undefined).length
     const catalogHitCount = selected.filter(
@@ -435,7 +452,10 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         candidates.length === 0 &&
         loaded.registries.some(isOfficialSource) &&
         !errors.some((error) => /Phi Packages|Phi 官网|official|官方/i.test(error)),
-      ...(official.notice ? { notice: official.notice } : {})
+      ...(official.notice ? { notice: official.notice } : {}),
+      ...(typedOutcome?.familyOverview ? { familyOverview: typedOutcome.familyOverview } : {}),
+      ...(typedOutcome?.didYouMeanFamily ? { didYouMeanFamily: typedOutcome.didYouMeanFamily } : {}),
+      ...(nextCursor ? { nextCursor } : {})
     }
   }
 
@@ -789,31 +809,7 @@ async function prepareApprovedContent(
   })
 }
 
-function searchInput(params: unknown): {
-  runtimeSessionId: string
-  query: string
-  type?: PackageType
-  limit: number
-} {
-  if (
-    !isRecord(params) ||
-    !validSession(params.runtimeSessionId) ||
-    typeof params.query !== 'string' ||
-    !params.query.trim() ||
-    params.query.length > 500 ||
-    (params.type !== undefined && !PACKAGE_TYPES.includes(params.type as PackageType)) ||
-    (params.limit !== undefined &&
-      (!Number.isInteger(params.limit) || Number(params.limit) < 1 || Number(params.limit) > 50))
-  ) {
-    throw new Error('功能搜索参数无效')
-  }
-  return {
-    runtimeSessionId: params.runtimeSessionId,
-    query: params.query.trim(),
-    ...(params.type !== undefined ? { type: params.type as PackageType } : {}),
-    limit: Number(params.limit ?? 12)
-  }
-}
+const searchInput = parseCapabilitySearchInput
 
 function installInput(params: unknown): {
   runtimeSessionId: string

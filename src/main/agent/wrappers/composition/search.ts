@@ -43,10 +43,14 @@ function isInflectionOf(word: string, stem: string): boolean {
 }
 
 function words(text: string): string[] {
-  return text
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean)
+  const lower = text.toLowerCase()
+  const tokens: string[] = []
+  const re = /[a-z0-9]+|[\u3400-\u9fff\uf900-\ufaff]+/gu
+  let match: RegExpExecArray | null
+  while ((match = re.exec(lower)) !== null) {
+    tokens.push(match[0])
+  }
+  return tokens
 }
 
 interface Haystack {
