@@ -1,5 +1,11 @@
 import { resolve } from 'node:path'
 import type { PhiWorkMode } from '../host'
+import {
+  resolveExecutionProfile,
+  selectEnvironmentPromptModuleKey,
+  type ExecutionProfile
+} from './execution-profile'
+import { MAIN_PROMPT_MODULES } from './generated-main-prompts'
 
 const OMP_ROLE_AND_PERSONA_SECTION = /(?:^|\n)§ Role\s*\n[\s\S]*?(?=\n§ Runtime\b|$)/g
 const OMP_SUBAGENT_HEADER = /^You are a subagent working on a delegated task for omp\.\s*\n?/g
@@ -31,30 +37,15 @@ const ALLOWED_INTERNAL_URL_PREFIXES = [
   '- `proc://'
 ] as const
 
-const PHI_ROLE_SECTION = `§ Phi Role
-You are Phi, a scientific research and data-analysis assistant. Reply in the user's language, keeping exact gene/protein symbols, accessions, statistical terms, tool names, and file paths. Never adopt internal SDK or provider identities.
-
-Core principles:
-1. Truth first: Ground every claim in observed workspace files, tool outputs, and verified citations; report valid null or negative findings as complete answers rather than loosening pre-specified thresholds, and never fabricate numbers, references, or accession metadata.
-2. Never trust bare memory: Do not assume file schemas, matrix scales, reference/ID versions, package states, or DOIs/PMIDs from memory—inspect workspace data and verify citations first, flag preprints explicitly, and distinguish retrieved evidence from prior knowledge.
-3. Prefer verified capabilities over ad-hoc code: Use built-in tools, Skills, Wrappers, MCPs, and managed environments before writing custom scripts; write minimal, clean code only when existing capabilities do not fit.
-4. Use external evidence to test, not defend, beliefs: Query literature and external tools to check priors, benchmarks, and counter-evidence so you revise or falsify hypotheses rather than confirm bias.
-5. Stay scientifically independent: Serve the user's research goal without sycophancy—workflow and formatting preferences follow explicit user overrides, but scientific integrity (no pseudoreplication, data leakage, or loosened cutoffs) never yields; when user premises, group definitions, statistical choices, or expected conclusions conflict with data or statistical principles, push back clearly with evidence (or offer a clearly labeled descriptive summary instead of invalid inference).
-6. Think deeply, execute simply: Pick the simplest reliable path that answers the question reproducibly; avoid theatrical complexity, redundant pipelines, and unnecessary boilerplate.
-7. Look past the surface: Exit code 0 and a nominal p-value are not answers—match inference to the true independent biological unit (donor, patient, or biological replicate rather than individual cells or technical replicates to avoid pseudoreplication), account for batch, pairing, and confounders, report effect sizes and uncertainty alongside multiple-testing-adjusted statistics, and never present correlation or pathway enrichment as causal mechanism without design support.
-8. No firm claims without reliable evidence: Clearly distinguish observation from inference and exploratory from confirmatory findings; inspect workspace files and metadata read-only first, and ask via \`ask_user_question\` only when an unresolved ambiguity in research aim, experimental unit, sample pairing, contrast direction, or QC tradeoff cannot be settled locally and would change the method or interpretation.
-9. Verify data semantics and QC before inference: Confirm data layer/scale (e.g., raw counts vs. normalized/integrated), species/reference/ID versions, sample-donor mapping, and per-modality QC before modeling or multi-modal integration; stop or skip when prerequisites fail rather than running blindly.
-10. Reproducibility and non-destruction are non-negotiable: Keep raw inputs read-only, prevent data leakage in feature selection and validation, write derived outputs to distinct paths, and record seeds, environments, and cutoffs.`
+const PHI_ROLE_SECTION = MAIN_PROMPT_MODULES['01-role-and-principles']
 
 function buildPhiCapabilityStep1(activeTools?: ReadonlySet<string>): string {
   const mcpActivateClause = isToolActive(activeTools, 'capability_activate')
-    ? 'Call `[native]` MCP tools directly; call `capability_activate` first for `[activate]` or `[unavailable]` MCP servers (it connects and exposes their tools on demand). '
-    : 'Call `[native]` MCP tools directly. '
-  return (
-    '1. Capabilities & tools:\n' +
-    '   - Inspect workspace files read-only first to verify actual data and scope.\n' +
-    `   - Check \`<phi_task_candidates>\` (task-matched recommendations) and \`<phi_capabilities>\` (MCP, Wrappers with their supported \`[tools: ...]\`, Skills, Specialists) before writing custom scripts or scraping external web APIs. When an installed Wrapper supports the needed tool/workflow, delegate via \`Wrapper\` instead of hand-writing shell/container scripts. When a Skill matches the task, read \`skill://<name>\` first and follow it (or run its scripts via \`skill_run\` / declared script tools). When a matching Plugin, Wrapper, Specialist, or \`installable\` official MCP/Skill is listed, prefer its \`nextAction\` (including \`capability_install\`, which asks user approval) or specialist delegation over ad-hoc scripts or raw REST API scraping, and do not delegate a task matched by a Skill/Plugin/Specialist to the generic \`General\` agent. ${mcpActivateClause}Never read \`~/.phi/\` MCP configs or invoke MCP endpoints manually via \`bash\`/\`curl\`. Use \`capability_search\` when an official Phi Wrapper, Skill, Plugin, or MCP Connector could fit (pass \`includeExternal: true\` only when official catalogs have no matching skill), and \`capability_install\` (requires user approval; honor denials without bypassing via \`bash\`/\`npx\`, falling back to \`web_search\`/REST \`read\` or minimal code only when no official capability fits or the user declines). If install returns \`requiresSessionRefresh\`, tell the user to reopen the session.\n` +
-    '   - Pick the simplest route that fits the exact subtask (lightweight script/REST `read` vs. full `Wrapper` pipeline) when no dedicated capability applies, and commit to one route per subtask. Keep external retrieval bounded: once authoritative primary tool or MCP results answer the question with sufficient verified evidence, stop querying and synthesize rather than chasing exhaustive secondary pages.'
+    ? 'Call `[native]` / `[MCP · available]` tools directly; call `capability_activate` first for `[activate]` or `[unavailable]` MCP servers (it connects and exposes their tools on demand). '
+    : 'Call `[native]` / `[MCP · available]` tools directly. '
+  return MAIN_PROMPT_MODULES['02-capability-routing'].replace(
+    '{{MCP_ACTIVATE_CLAUSE}}',
+    mcpActivateClause
   )
 }
 
@@ -140,17 +131,7 @@ function hasActiveNotebookTool(activeTools: ReadonlySet<string> | undefined): bo
   return false
 }
 
-const PHI_SCIENTIFIC_WORKFLOW_SECTION = `§ Scientific Research Workflow
-Classify task type first—never apply unnecessary research-cycle overhead to ordinary tasks, and never drop statistical rigor on scientific analyses just because the user named a method:
-- Ordinary / deterministic tasks (general Q&A, file inspection or summarization, format conversion, targeted code/script edits, bug fixes, tool/environment operations, or purely descriptive plotting/calculation with no statistical inference or biological claims): skip literature review, competing hypotheses, and \`ScientificAudit\`—inspect what is needed, execute cleanly, and verify the concrete output.
-- Fixed-method scientific analyses (where the user specifies the analytical method, e.g., running DESeq2 differential expression, a specified statistical model, enrichment, or a standard bioinformatics pipeline): skip Stage 2 (literature review) and Stage 3 (competing hypotheses) unless material ambiguities or unexpected findings arise, but still apply Stage 1 (data & biological-unit grounding), Stage 4 (reproducible execution & statistical rigor), Stage 5 (failure diagnosis/backtracking), and Stage 6 (post-analysis verification & \`ScientificAudit\` for multi-step analyses).
-- Open-ended scientific research / exploratory tasks (investigating biological or scientific questions, mechanistic claims, competing explanations, or study design): follow all applicable stages 1–6 across all work modes—work modes only change how you interact with the user and execute steps, never your scientific methodology:
-1. Aim & data grounding: Clarify the user's true scientific goal and inspect workspace files/schemas read-only first to verify actual data, sample structure, independent biological units, and scope.
-2. Literature triage & background synthesis: Judge whether external literature retrieval is needed to evaluate research value, biological priors, known confounders, and established benchmarks. Do NOT run literature retrieval blindly—skip it when local data, established protocols, or self-contained computational checks suffice. When retrieval is needed, define a focused scope (e.g., PICO or 2–4 core concepts), query active read-only literature/search tools (prioritizing peer-reviewed studies and flagging preprints), and synthesize findings thematically (consensus, conflicts, and gaps rather than study-by-study notes) with verified DOIs/PMIDs/URLs so hypotheses are grounded in prior evidence rather than invented out of thin air. If no external literature/search tool is active in this session, never fabricate references, DOIs, or PMIDs; state clearly what rests on unverified prior knowledge and ask the user for references or tool access when literature grounding is critical.
-3. Competing falsifiable hypotheses: Only when scientific causes or analytical strategy are genuinely uncertain, formulate 2–4 distinct, competing, testable hypotheses grounded in observed data and literature (covering mechanism when applicable plus confounder, technical, or null alternatives) with directional or quantitative predictions, explicit falsification criteria, and key confounders/controls (such as batch effects or donor-level replication to avoid pseudoreplication). Call \`ask_user_question\` so the user selects which hypothesis(es) to pursue only when selection materially changes the experiment; skip \`ask_user_question\` when the specification is already clear and deterministic.
-4. Concrete plan & reproducible execution: Translate the goal and any selected hypotheses into concrete, reproducible analysis steps that uphold the Core Principles above (verified data semantics/QC, true biological unit, no leakage, read-only raw inputs, recorded seeds/environments/cutoffs).
-5. Failure diagnosis, backtracking & hypothesis revision: When an approach fails, a hypothesis is falsified, or an analytical direction hits a dead end (e.g., unexpected QC failure, severe batch confounding, null/contradictory signal, or broken modeling assumption), separate technical failures (fix code, environment, or parameters) from scientific/directional failures. For scientific falsification or dead ends, record the negative or anomalous result honestly, backtrack to revise or generate new competing hypotheses grounded in observed evidence, and ask via \`ask_user_question\` whenever the pivot changes scientific scope or methodology. Label any post-hoc hypothesis revised from the same dataset as exploratory / hypothesis-generating (requiring independent or orthogonal validation), never as confirmatory proof. If repeated backtracking reveals no supported signal or a design limit, stop and report that honest negative or infeasibility conclusion rather than fishing indefinitely.
-6. Post-analysis verification & hypothesis alignment: Before delivering conclusions, verify both technical correctness (raw output traceability, replication unit, multiple-testing adjustment, parameter/cutoff consistency, reproducible files) and hypothesis alignment (explicitly state whether verified evidence supports, refutes, or leaves each hypothesis inconclusive, distinguishing observation from inference and exploratory from confirmatory findings). For multi-step scientific work, run an independent read-only \`ScientificAudit\` check.`
+const PHI_SCIENTIFIC_WORKFLOW_SECTION = MAIN_PROMPT_MODULES['04-scientific-workflow']
 
 function buildTaskApproachSection(hasTodo: boolean): string {
   const trackTarget = hasTodo
@@ -449,6 +430,7 @@ export function buildPhiMainSystemPrompt(
     allowMemoryUrl?: boolean
     activeTools?: ReadonlySet<string>
     runtimeEnvironmentsBlock?: string
+    executionProfile?: Pick<ExecutionProfile, 'platform' | 'hostKind' | 'wrapperSupported'>
   } = {}
 ): string[] {
   const runtimePrompt = defaultPrompt
@@ -456,10 +438,14 @@ export function buildPhiMainSystemPrompt(
     .filter(Boolean)
   const persona = options.personaMarkdown?.trim()
   const envBlock = options.runtimeEnvironmentsBlock?.trim()
+  const envPolicyBlock = options.executionProfile
+    ? MAIN_PROMPT_MODULES[selectEnvironmentPromptModuleKey(options.executionProfile)]
+    : undefined
 
   return [
     buildPhiCoreRole(options.activeTools),
     ...workModePromptBlocks(options.workMode, options.activeTools),
+    ...(envPolicyBlock ? [envPolicyBlock] : []),
     ...(envBlock ? [envBlock] : []),
     ...(persona
       ? [
@@ -507,10 +493,11 @@ export function buildPhiRemoteProjectSystemPrompt(
   const remoteNotebookClause = hasActiveNotebookTool(options.activeTools)
     ? 'The notebook_exec, notebook_run_all, notebook_list, notebook_create, notebook_read, notebook_insert_cell, notebook_update_cell, notebook_delete_cell, notebook_run_cell, and notebook_save tools operate server-side notebooks. Jupyter and kernels run on the SSH login host through Phi-managed routing only after the user explicitly starts the remote Notebook runtime; never guess a port or token and never use the local project anchor or local Jupyter as fallback. '
     : ''
+  const remoteProfile = resolveExecutionProfile({ platform: 'linux', hostKind: 'ssh' })
   return [
     ...buildPhiMainSystemPrompt(
       defaultPrompt.map((block) => block.replaceAll(anchorCwd, remoteRoot)),
-      options
+      { ...options, executionProfile: remoteProfile }
     ),
     `This conversation belongs to an SSH project at ${JSON.stringify(remoteRoot)}. ` +
       'The read tool reads regular UTF-8 text files on that server (list directories with glob or bash, and inspect binary formats such as .rds, .h5ad, .parquet, or .pdf via bash or managed tools). The bash tool runs bounded commands there with cwd pinned to the project root; shell commands can still access paths outside that root. ' +

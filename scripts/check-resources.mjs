@@ -50,6 +50,7 @@ const PHI_RESOURCE_ROOTS = [
   'resources/agents',
   'resources/icons',
   'resources/palettes',
+  'resources/prompts',
   'resources/remote-helper',
   'resources/runtime',
   'resources/skills/create-wrapper',

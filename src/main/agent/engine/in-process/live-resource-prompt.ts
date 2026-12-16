@@ -7,9 +7,12 @@ import { supportsDelegationTool } from './session-agent-tools'
 import {
   parseMcpToolName,
   renderCapabilitiesBlock,
+  renderGroupedCapabilitiesBlock,
+  type CapabilityCatalogSummaryItem,
   type CapabilityMcpToolSummary,
   type CapabilitySkillSummary
 } from '../phi-extension/lib/capabilities-block'
+import type { ExecutionProfile } from '../phi-extension/lib/execution-profile'
 import {
   getDefaultCapabilityDiagnostics,
   nowHighResMs,
@@ -80,6 +83,8 @@ export function specialistOwnersForMain(
 export interface LiveResourceBlockOptions {
   readonly mcpTools?: readonly CapabilityMcpToolSummary[]
   readonly unavailableMcpServers?: readonly string[]
+  readonly executionProfile?: Pick<ExecutionProfile, 'platform' | 'hostKind' | 'wrapperSupported'>
+  readonly capabilitiesLayout?: 'grouped' | 'legacy'
 }
 
 const FNV_OFFSET_1 = 0x811c9dc5
@@ -138,10 +143,16 @@ function computeLiveResourceFingerprint(input: {
   snapshot: SessionResourceSnapshot
   unavailableMcpServers?: readonly string[]
   mcpTools?: readonly CapabilityMcpToolSummary[]
+  executionProfile?: Pick<ExecutionProfile, 'platform' | 'hostKind' | 'wrapperSupported'>
+  capabilitiesLayout?: 'grouped' | 'legacy'
 }): string {
   const hasher = createFingerprintHasher()
   hasher.feedNumber(input.revision)
   hasher.feedNumber(input.includeSkills ? 1 : 0)
+  hasher.feedString(input.capabilitiesLayout ?? '')
+  hasher.feedString(input.executionProfile?.platform ?? '')
+  hasher.feedString(input.executionProfile?.hostKind ?? '')
+  hasher.feedNumber(input.executionProfile?.wrapperSupported === false ? 0 : 1)
   hasher.feedString(input.snapshot.personaMarkdown ?? '')
 
   hasher.feedNumber(input.agentsFiles.length)
@@ -293,18 +304,77 @@ function buildLiveResourceBlockWithStats(
     return [summary]
   })
   const wrappers = snapshot.capabilityCatalog?.installedWrappers ?? []
-  const capabilitiesBlock = renderCapabilitiesBlock({
-    mcpTools: options.mcpTools,
-    unavailableMcpServers: options.unavailableMcpServers,
-    wrappers,
-    skills,
-    specialists
-  })
+  const useGroupedLayout =
+    options.capabilitiesLayout === 'grouped' ||
+    (options.capabilitiesLayout !== 'legacy' && options.executionProfile !== undefined)
+  const capabilitiesBlock = useGroupedLayout
+    ? (() => {
+        const catalogPackages = snapshot.capabilityCatalog?.catalogPackages ?? []
+        const toCatalogItem = (
+          pkg: (typeof catalogPackages)[number]
+        ): CapabilityCatalogSummaryItem => ({
+          id: pkg.id,
+          name: pkg.title,
+          summary: pkg.summary,
+          ...(pkg.platforms ? { platforms: pkg.platforms } : {}),
+          ...(pkg.executionLocality ? { executionLocality: pkg.executionLocality } : {})
+        })
+        const mcpServerSummaries: Record<string, string> = {}
+        for (const pkg of catalogPackages) {
+          if (pkg.type === 'mcp' && pkg.summary) {
+            mcpServerSummaries[pkg.id] = pkg.summary
+          }
+        }
+        return renderGroupedCapabilitiesBlock({
+          executionProfile: options.executionProfile,
+          installedPlugins: specialists,
+          installablePlugins: catalogPackages
+            .filter((pkg) => pkg.type === 'plugin')
+            .map(toCatalogItem),
+          installedSkills: skills,
+          installableSkills: catalogPackages
+            .filter((pkg) => pkg.type === 'skill')
+            .map(toCatalogItem),
+          mcpTools: options.mcpTools,
+          mcpServerSummaries,
+          unavailableMcpServers: options.unavailableMcpServers,
+          installableMcp: catalogPackages
+            .filter((pkg) => pkg.type === 'mcp')
+            .map(toCatalogItem),
+          installedWorkflows: wrappers.filter(
+            (w) =>
+              w.wrapperKind === 'workflow' ||
+              w.id.startsWith('workflow-') ||
+              w.id.includes('/workflows/')
+          ),
+          installableWorkflows: catalogPackages
+            .filter(
+              (pkg) =>
+                pkg.type === 'wrapper' &&
+                (pkg.wrapperKind === 'workflow' ||
+                  pkg.category === 'workflows' ||
+                  pkg.id.startsWith('workflow-') ||
+                  pkg.id.includes('/workflows/'))
+            )
+            .map(toCatalogItem)
+        })
+      })()
+    : renderCapabilitiesBlock({
+        mcpTools: options.mcpTools,
+        unavailableMcpServers: options.unavailableMcpServers,
+        wrappers,
+        skills,
+        specialists
+      })
   const mcpTelemetry = summarizeMcpTelemetry(options.mcpTools, options.unavailableMcpServers)
   const context = loader
     .getAgentsFiles()
     .agentsFiles.map((file) => `--- ${file.path} ---\n${file.content}`)
-  const agentLeaderPrompt = buildAgentLeaderPrompt(snapshot.phiAgents ?? [])
+  // In v6 grouped layout, specialists are listed once in <phi_capabilities>;
+  // <phi_agents> carries protocol rules only (v6 §5.2). Legacy layout retains full rollback parity.
+  const agentLeaderPrompt = buildAgentLeaderPrompt(snapshot.phiAgents ?? [], {
+    omitAgentList: useGroupedLayout && specialists.length > 0
+  })
   const block = [
     LIVE_RESOURCE_PREFIX,
     'This is the current authoritative resource snapshot. It supersedes earlier persona, capability, skill, and context-file listings in this conversation.',
@@ -341,6 +411,10 @@ export function extractLiveSkillsPromptSection(
 ): string | undefined {
   const liveBlock = systemPrompt.find((block) => block.startsWith(LIVE_RESOURCE_PREFIX))
   if (!liveBlock) return undefined
+  const groupedMatch = liveBlock.match(
+    /\[Skills · installed\]\n((?:(?!\[|<\/phi_capabilities>)[^\n]+\n?)+)/
+  )
+  if (groupedMatch?.[1]?.trim()) return groupedMatch[0].trim()
   const unifiedMatch = liveBlock.match(
     /Skills \(read via `read skill:\/\/<name>`\):\n((?:- [^\n]+\n?)+)/
   )
@@ -562,6 +636,8 @@ export function createLiveResourcePromptExtension(options: {
   getRevision?: () => number
   diagnostics?: CapabilityDiagnosticsCollector
   dynamicDiscovery?: LiveResourceDynamicDiscoveryOptions
+  executionProfile?: Pick<ExecutionProfile, 'platform' | 'hostKind' | 'wrapperSupported'>
+  capabilitiesLayout?: 'grouped' | 'legacy'
 }): ExtensionFactory {
   let cachedFingerprint = ''
   let cachedBlock = ''
@@ -590,7 +666,9 @@ export function createLiveResourcePromptExtension(options: {
         agentsFiles,
         snapshot: options.snapshot,
         unavailableMcpServers,
-        ...(unversionedMcpTools !== undefined ? { mcpTools: unversionedMcpTools } : {})
+        ...(unversionedMcpTools !== undefined ? { mcpTools: unversionedMcpTools } : {}),
+        executionProfile: options.executionProfile,
+        capabilitiesLayout: options.capabilitiesLayout
       })
 
       const canReuseCache = cachedBlock.length > 0 && fingerprint === cachedFingerprint
@@ -601,7 +679,9 @@ export function createLiveResourcePromptExtension(options: {
           options.includeSkills,
           {
             mcpTools: unversionedMcpTools ?? options.listMcpSummaries?.(),
-            unavailableMcpServers
+            unavailableMcpServers,
+            executionProfile: options.executionProfile,
+            capabilitiesLayout: options.capabilitiesLayout
           }
         )
         cachedFingerprint = fingerprint

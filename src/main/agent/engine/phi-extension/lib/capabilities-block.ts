@@ -6,10 +6,18 @@
  * dependencies and obeys the kernel boundary contract.
  */
 
+import {
+  isCapabilityCompatibleWithProfile,
+  type ExecutionProfile
+} from './execution-profile'
+
 export const DIRECT_NATIVE_MCP_THRESHOLD = 24
 export const MAX_ACTIVE_NATIVE_MCP = 32
 export const MAX_INLINE_WRAPPERS = 40
 export const MAX_CAPABILITY_SUMMARY_CHARS = 80
+export const MAX_GROUPED_SUMMARY_CHARS = 65
+/** Conservative char budget matching the v6 2,000-token L0 target (~3.6 chars/token). */
+export const MAX_GROUPED_L0_CHARS = 7200
 export const CAPABILITY_ACTIVATE_TOOL_NAME = 'capability_activate'
 
 export interface CapabilityMcpToolSummary {
@@ -21,6 +29,8 @@ export interface CapabilityMcpToolSummary {
   readonly server?: string
   /** Explicit MCP short tool name (when known from `mcpToolName` or `label`). */
   readonly tool?: string
+  /** Optional server-level summary for v6 grouped L0 rendering. */
+  readonly serverSummary?: string
   /** Explicit execution locality (e.g. `desktop_host_bound` for stdio vs `desktop_remote_safe`). */
   readonly executionLocality?: string
 }
@@ -29,6 +39,9 @@ export interface CapabilityWrapperSummary {
   readonly id: string
   readonly title?: string
   readonly summary?: string
+  readonly wrapperKind?: 'module' | 'subworkflow' | 'workflow'
+  readonly platforms?: readonly string[]
+  readonly executionLocality?: string
   readonly tools?: readonly string[]
 }
 
@@ -38,12 +51,24 @@ export interface CapabilitySkillSummary {
   readonly filePath?: string
   readonly hide?: boolean
   readonly attachTo?: readonly string[]
+  readonly platforms?: readonly string[]
 }
 
 export interface CapabilitySpecialistSummary {
   readonly name: string
   readonly description?: string
   readonly delegation?: string
+  readonly platforms?: readonly string[]
+}
+
+export interface CapabilityCatalogSummaryItem {
+  readonly id: string
+  readonly name?: string
+  readonly summary?: string
+  readonly entry?: string
+  readonly platforms?: readonly string[]
+  readonly executionLocality?: string
+  readonly authRequired?: boolean
 }
 
 export interface CapabilitiesBlockInput {
@@ -53,6 +78,21 @@ export interface CapabilitiesBlockInput {
   readonly skills?: readonly CapabilitySkillSummary[]
   readonly specialists?: readonly CapabilitySpecialistSummary[]
   readonly maxInlineWrappers?: number
+}
+
+export interface GroupedCapabilitiesBlockInput {
+  readonly executionProfile?: Pick<ExecutionProfile, 'platform' | 'hostKind' | 'wrapperSupported'>
+  readonly installedPlugins?: readonly CapabilitySpecialistSummary[]
+  readonly installablePlugins?: readonly CapabilityCatalogSummaryItem[]
+  readonly installedSkills?: readonly CapabilitySkillSummary[]
+  readonly installableSkills?: readonly CapabilityCatalogSummaryItem[]
+  readonly mcpTools?: readonly CapabilityMcpToolSummary[]
+  readonly mcpServerSummaries?: Readonly<Record<string, string>>
+  readonly unavailableMcpServers?: readonly string[]
+  readonly installableMcp?: readonly CapabilityCatalogSummaryItem[]
+  readonly installedWorkflows?: readonly CapabilityWrapperSummary[]
+  readonly installableWorkflows?: readonly CapabilityCatalogSummaryItem[]
+  readonly maxChars?: number
 }
 
 export function parseMcpToolName(
@@ -242,8 +282,8 @@ function renderSpecialistsSection(specialists: readonly CapabilitySpecialistSumm
 }
 
 /**
- * Renders the deterministic `<phi_capabilities>` block. Returns an empty string
- * when no capabilities are present so empty blocks do not waste tokens.
+ * Renders the deterministic `<phi_capabilities>` block (legacy compatible format).
+ * Returns an empty string when no capabilities are present so empty blocks do not waste tokens.
  */
 export function renderCapabilitiesBlock(input: CapabilitiesBlockInput): string {
   const sections = [
@@ -255,4 +295,264 @@ export function renderCapabilitiesBlock(input: CapabilitiesBlockInput): string {
 
   if (sections.length === 0) return ''
   return `<phi_capabilities>\n${sections.map((section) => section.join('\n')).join('\n\n')}\n</phi_capabilities>`
+}
+
+interface GroupedSection {
+  readonly header: string
+  readonly lines: readonly string[]
+  readonly foldable: boolean
+  readonly searchType: 'plugin' | 'skill' | 'mcp' | 'wrapper'
+}
+
+function formatGroupedLine(label: string, summary: string | undefined): string {
+  const clamped = truncateSummary(summary, MAX_GROUPED_SUMMARY_CHARS)
+  return clamped ? `${label} — ${clamped}` : label
+}
+
+/**
+ * Renders the v6 grouped, environment-projected L0 `<phi_capabilities>` block:
+ * - Groups by capability type × runtime availability (`[Plugins · installed]`,
+ *   `[Plugins · installable]`, `[Skills · installed]`, `[MCP · available]`,
+ *   `[Workflows · installable]`, etc.).
+ * - Converges MCP to server-level summaries (no per-tool enumeration in L0).
+ * - Omits `[Workflows]` completely when `executionProfile.wrapperSupported === false`
+ *   (native Windows without WSL2).
+ * - Folds low-priority `installable` groups with counts if total chars exceed budget.
+ */
+export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockInput): string {
+  const profile = input.executionProfile
+  const maxChars = Math.max(512, input.maxChars ?? MAX_GROUPED_L0_CHARS)
+  const sections: GroupedSection[] = []
+
+  const isCompatible = (
+    type: 'plugin' | 'skill' | 'mcp' | 'wrapper',
+    item: { readonly platforms?: readonly string[]; readonly executionLocality?: string }
+  ): boolean => (profile ? isCapabilityCompatibleWithProfile({ type, ...item }, profile) : true)
+
+  // 1. Plugins · installed (delegatable specialists / plugin agents)
+  const installedPlugins = new Map<string, CapabilitySpecialistSummary>()
+  for (const sp of input.installedPlugins ?? []) {
+    const name = sp.name?.trim()
+    if (!name || installedPlugins.has(name)) continue
+    if (!isCompatible('plugin', sp)) continue
+    installedPlugins.set(name, sp)
+  }
+  if (installedPlugins.size > 0) {
+    const sorted = [...installedPlugins.values()].sort((a, b) => stableCompare(a.name, b.name))
+    sections.push({
+      header: '[Plugins · installed]',
+      lines: sorted.map((sp) => formatGroupedLine(sp.name, sp.description || sp.delegation)),
+      foldable: false,
+      searchType: 'plugin'
+    })
+  }
+
+  // 2. Plugins · installable
+  const installablePlugins = new Map<string, CapabilityCatalogSummaryItem>()
+  for (const pkg of input.installablePlugins ?? []) {
+    const label = (pkg.entry || pkg.name || pkg.id).trim()
+    if (!label || installedPlugins.has(label) || installablePlugins.has(label)) continue
+    if (!isCompatible('plugin', pkg)) continue
+    installablePlugins.set(label, pkg)
+  }
+  if (installablePlugins.size > 0) {
+    const sorted = [...installablePlugins.entries()].sort(([a], [b]) => stableCompare(a, b))
+    sections.push({
+      header: '[Plugins · installable]',
+      lines: sorted.map(([label, pkg]) => formatGroupedLine(label, pkg.summary)),
+      foldable: true,
+      searchType: 'plugin'
+    })
+  }
+
+  // 3. Skills · installed
+  const installedSkills = new Map<string, CapabilitySkillSummary>()
+  for (const skill of input.installedSkills ?? []) {
+    if (skill.hide === true) continue
+    const name = skill.name?.trim()
+    if (!name || installedSkills.has(name)) continue
+    if (!isCompatible('skill', skill)) continue
+    installedSkills.set(name, skill)
+  }
+  if (installedSkills.size > 0) {
+    const sorted = [...installedSkills.values()].sort((a, b) => stableCompare(a.name, b.name))
+    sections.push({
+      header: '[Skills · installed]',
+      lines: sorted.map((s) => formatGroupedLine(s.name, s.description)),
+      foldable: false,
+      searchType: 'skill'
+    })
+  }
+
+  // 4. Skills · installable
+  const installableSkills = new Map<string, CapabilityCatalogSummaryItem>()
+  for (const pkg of input.installableSkills ?? []) {
+    const id = pkg.id.trim()
+    if (!id || installedSkills.has(id) || installableSkills.has(id)) continue
+    if (!isCompatible('skill', pkg)) continue
+    installableSkills.set(id, pkg)
+  }
+  if (installableSkills.size > 0) {
+    const sorted = [...installableSkills.values()].sort((a, b) => stableCompare(a.id, b.id))
+    sections.push({
+      header: '[Skills · installable]',
+      lines: sorted.map((pkg) => formatGroupedLine(pkg.id, pkg.summary || pkg.name)),
+      foldable: true,
+      searchType: 'skill'
+    })
+  }
+
+  // 5. MCP (server-level grouped by available / activate / unavailable / installable)
+  const serverStates = new Map<string, { hasNative: boolean; hasDeferred: boolean; summary?: string }>()
+  for (const tool of input.mcpTools ?? []) {
+    if (!tool.name) continue
+    const explicitServer = tool.server?.trim()
+    const explicitTool = tool.tool?.trim()
+    const { server } =
+      explicitServer && explicitTool
+        ? { server: explicitServer }
+        : parseMcpToolName(tool.name)
+    if (!server) continue
+    let state = serverStates.get(server)
+    if (!state) {
+      state = {
+        hasNative: false,
+        hasDeferred: false,
+        summary: tool.serverSummary || input.mcpServerSummaries?.[server]
+      }
+      serverStates.set(server, state)
+    }
+    if (tool.active) state.hasNative = true
+    else state.hasDeferred = true
+    if (!state.summary && tool.serverSummary) state.summary = tool.serverSummary
+  }
+
+  const availableServers: [string, string | undefined][] = []
+  const activateServers: [string, string | undefined][] = []
+  for (const [server, state] of [...serverStates.entries()].sort(([a], [b]) => stableCompare(a, b))) {
+    if (state.hasNative) availableServers.push([server, state.summary])
+    else if (state.hasDeferred) activateServers.push([server, state.summary])
+  }
+  const unavailableServers = [
+    ...new Set(
+      (input.unavailableMcpServers ?? [])
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && !serverStates.has(s))
+    )
+  ].sort(stableCompare)
+
+  if (availableServers.length > 0) {
+    sections.push({
+      header: '[MCP · available]',
+      lines: availableServers.map(([server, summary]) => formatGroupedLine(server, summary)),
+      foldable: false,
+      searchType: 'mcp'
+    })
+  }
+  if (activateServers.length > 0) {
+    sections.push({
+      header: `[MCP · activate via ${CAPABILITY_ACTIVATE_TOOL_NAME}]`,
+      lines: activateServers.map(([server, summary]) => formatGroupedLine(server, summary)),
+      foldable: false,
+      searchType: 'mcp'
+    })
+  }
+  if (unavailableServers.length > 0) {
+    sections.push({
+      header: '[MCP · unavailable]',
+      lines: unavailableServers.map((s) => formatGroupedLine(s, input.mcpServerSummaries?.[s])),
+      foldable: false,
+      searchType: 'mcp'
+    })
+  }
+
+  const knownMcpNorm = new Set(
+    [...serverStates.keys(), ...unavailableServers].map((s) => s.toLowerCase().replaceAll('_', '-'))
+  )
+  const installableMcp = new Map<string, CapabilityCatalogSummaryItem>()
+  for (const pkg of input.installableMcp ?? []) {
+    const id = pkg.id.trim()
+    if (!id || knownMcpNorm.has(id.toLowerCase().replaceAll('_', '-')) || installableMcp.has(id)) {
+      continue
+    }
+    if (!isCompatible('mcp', pkg)) continue
+    installableMcp.set(id, pkg)
+  }
+  if (installableMcp.size > 0) {
+    const sorted = [...installableMcp.values()].sort((a, b) => stableCompare(a.id, b.id))
+    sections.push({
+      header: '[MCP · installable]',
+      lines: sorted.map((pkg) => formatGroupedLine(pkg.id, pkg.summary || pkg.name)),
+      foldable: true,
+      searchType: 'mcp'
+    })
+  }
+
+  // 6. Workflows (omitted completely when executionProfile.wrapperSupported === false, v6 §5.3)
+  if (!profile || profile.wrapperSupported) {
+    const installedWorkflows = new Map<string, CapabilityWrapperSummary>()
+    for (const wf of input.installedWorkflows ?? []) {
+      const id = wf.id?.trim()
+      if (!id || installedWorkflows.has(id)) continue
+      if (wf.wrapperKind && wf.wrapperKind !== 'workflow') continue
+      if (!isCompatible('wrapper', wf)) continue
+      installedWorkflows.set(id, wf)
+    }
+    if (installedWorkflows.size > 0) {
+      const sorted = [...installedWorkflows.values()].sort((a, b) => stableCompare(a.id, b.id))
+      sections.push({
+        header: '[Workflows · installed]',
+        lines: sorted.map((wf) => {
+          const base = formatGroupedLine(wf.title || wf.id, wf.summary)
+          const tools = (wf.tools ?? []).map((t) => t.trim()).filter((t) => t.length > 0)
+          const toolsSuffix =
+            tools.length > 0
+              ? ` [tools: ${tools.slice(0, 6).join(', ')}${tools.length > 6 ? ', …' : ''}]`
+              : ''
+          return `${base}${toolsSuffix}`
+        }),
+        foldable: false,
+        searchType: 'wrapper'
+      })
+    }
+
+    const installableWorkflows = new Map<string, CapabilityCatalogSummaryItem>()
+    for (const wf of input.installableWorkflows ?? []) {
+      const id = wf.id.trim()
+      if (!id || installedWorkflows.has(id) || installableWorkflows.has(id)) continue
+      if (!isCompatible('wrapper', wf)) continue
+      installableWorkflows.set(id, wf)
+    }
+    if (installableWorkflows.size > 0) {
+      const sorted = [...installableWorkflows.values()].sort((a, b) => stableCompare(a.id, b.id))
+      sections.push({
+        header: '[Workflows · installable]',
+        lines: sorted.map((wf) => formatGroupedLine(wf.name || wf.id, wf.summary)),
+        foldable: true,
+        searchType: 'wrapper'
+      })
+    }
+  }
+
+  if (sections.length === 0) return ''
+
+  const renderSectionText = (s: GroupedSection): string => `${s.header}\n${s.lines.join('\n')}`
+  const renderedSections = sections.map(renderSectionText)
+  const joinAll = (parts: readonly string[]): string =>
+    `<phi_capabilities>\n\n${parts.join('\n\n')}\n\n</phi_capabilities>`
+
+  let output = joinAll(renderedSections)
+  if (output.length <= maxChars) return output
+
+  // Budget overflow: fold foldable installable sections from lowest priority up
+  // while preserving installed entries and exact counts (v6 §5.4).
+  for (let i = sections.length - 1; i >= 0 && output.length > maxChars; i -= 1) {
+    const section = sections[i]
+    if (!section.foldable) continue
+    renderedSections[i] =
+      `${section.header}\n(+${section.lines.length} installable; use \`capability_search({"type":"${section.searchType}","query":"<keywords>"})\`)`
+    output = joinAll(renderedSections)
+  }
+
+  return output
 }

@@ -99,6 +99,7 @@ import {
   filterDesktopMcpToolsForHost
 } from './session-discovery-helpers'
 import { createLiveResourcePromptExtension, liveResourceBlock } from './live-resource-prompt'
+import { resolveExecutionProfile } from '../phi-extension/lib/execution-profile'
 import { buildCapabilityCatalogSnapshot } from './capability-prerouter'
 import { createCapabilityActivationController } from './capability-activation'
 import {
@@ -248,6 +249,7 @@ async function createSessionBody(input: {
       ? record.workMode
       : 'direct'
   const isSshHost = record.executionHost === 'ssh' || record.remoteProject != null
+  const executionProfile = resolveExecutionProfile({ platform: process.platform, hostKind: isSshHost ? 'ssh' : 'local', role: 'main', workMode })
   const phiAgents = Array.isArray(record.phiAgents)
     ? record.phiAgents.filter(isPhiAgentDefinition)
     : !noTools
@@ -486,6 +488,7 @@ async function createSessionBody(input: {
           snapshot: resourceSnapshot,
           loader: () => sessionResourceLoader.current,
           includeSkills: true,
+          executionProfile,
           listMcpSummaries: () => capabilityController.listMcpSummaries(),
           listUnavailableMcpServers: () => capabilityController.listUnavailableMcpServers(),
           getRevision: () => capabilityController.getRevision(),
@@ -784,6 +787,7 @@ async function createSessionBody(input: {
             return [
               ...buildPhiMainSystemPrompt(defaultPrompt, {
                 workMode: effectiveWorkMode,
+                executionProfile,
                 allowMemoryUrl: Boolean(memoryTarget && !desktopServices),
                 ...(managedShimController
                   ? { runtimeEnvironmentsBlock: managedShimController.formatPromptBlock() }
@@ -799,7 +803,8 @@ async function createSessionBody(input: {
                 ? [
                     liveResourceBlock(resources, resourceSnapshot, true, {
                       mcpTools: capabilityController.listMcpSummaries(),
-                      unavailableMcpServers: capabilityController.listUnavailableMcpServers()
+                      unavailableMcpServers: capabilityController.listUnavailableMcpServers(),
+                      executionProfile
                     })
                   ]
                 : [])

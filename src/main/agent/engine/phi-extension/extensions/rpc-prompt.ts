@@ -151,33 +151,16 @@ export function createRpcPromptExtension(
       api = pi
       let lastDiscoveryContextKey = ''
       const recommendedKeys = new Set<string>()
+      let cachedRenderKey = ''
+      let cachedPrefixBlocks: readonly string[] = []
+      let cachedCapabilitiesBlock = ''
+      let cachedWorkModePrompt: string | undefined
       pi.on('before_agent_start', async (event, ctx) => {
         if (ctx.agent.kind !== 'main') return
         current(ctx)
         const session = pi.pi.AgentRegistry.global().get(ctx.agent.id)!.session!
-        const files = policy.personaPath
-          ? filterPersonaContextFile({ agentsFiles: [...policy.contextFiles] }, policy.personaPath)
-              .agentsFiles
-          : [...policy.contextFiles]
         const activeToolNames = pi.getActiveTools()
-        const tools = activeToolNames.map((name) => session.getToolByName(name))
-        if (tools.some((tool) => !tool)) throw new Error('Phi prompt tool metadata is unavailable')
-        // Explicit empty skills/custom/append sources prevent foreign disk discovery;
-        // trusted skills remain described by the already-installed Phi host tools.
-        const built = await pi.pi.buildSystemPrompt({
-          cwd: runtime.projectRoot,
-          tools: tools.filter((tool) => tool !== undefined),
-          skills: [],
-          contextFiles: files,
-          customPrompt: '',
-          appendPrompt: '',
-          includeWorkspaceTree: false
-        })
-        current(ctx)
-        if (pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session !== session)
-          throw new Error('Phi prompt session changed during preparation')
         const effectiveWorkMode = options?.getActiveWorkMode?.() ?? policy.workMode
-        const workModePrompt = rpcWorkModePrompt(effectiveWorkMode, activeToolNames, hostTools)
         const activeToolSet = new Set(activeToolNames)
         const toMcpSummary = (name: string, active: boolean): CapabilityMcpToolSummary => {
           const { server, tool } = parseMcpToolName(name, session.getToolByName(name)?.label)
@@ -191,13 +174,52 @@ export function createRpcPromptExtension(
             .filter((name) => name.startsWith('mcp__') && !activeToolSet.has(name))
             .map((name) => toMcpSummary(name, false))
         ]
-        const capabilitiesBlock = renderCapabilitiesBlock({
-          mcpTools: remoteMcpTools,
-          unavailableMcpServers: policy.capabilities?.unavailableMcpServers,
-          wrappers: policy.capabilities?.wrappers,
-          skills: policy.capabilities?.skills,
-          specialists: policy.capabilities?.specialists
-        })
+        const renderKey = `${policy.nonce}|${policy.generation}|${effectiveWorkMode ?? ''}|${[...activeToolNames].sort().join(',')}|${[...(runtime.hiddenTools ?? [])].sort().join(',')}`
+        if (renderKey !== cachedRenderKey) {
+          const files = policy.personaPath
+            ? filterPersonaContextFile({ agentsFiles: [...policy.contextFiles] }, policy.personaPath)
+                .agentsFiles
+            : [...policy.contextFiles]
+          const tools = activeToolNames.map((name) => session.getToolByName(name))
+          if (tools.some((tool) => !tool)) throw new Error('Phi prompt tool metadata is unavailable')
+          // Explicit empty skills/custom/append sources prevent foreign disk discovery;
+          // trusted skills remain described by the already-installed Phi host tools.
+          const built = await pi.pi.buildSystemPrompt({
+            cwd: runtime.projectRoot,
+            tools: tools.filter((tool) => tool !== undefined),
+            skills: [],
+            contextFiles: files,
+            customPrompt: '',
+            appendPrompt: '',
+            includeWorkspaceTree: false
+          })
+          current(ctx)
+          if (pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session !== session)
+            throw new Error('Phi prompt session changed during preparation')
+          cachedPrefixBlocks = buildPhiRemoteProjectSystemPrompt(
+            built.systemPrompt,
+            runtime.projectRoot,
+            runtime.projectRoot,
+            {
+              personaMarkdown: policy.personaMarkdown,
+              runtime: policy.runtime,
+              memoryBlock: policy.memoryBlock,
+              recoverySummary: policy.recoverySummary,
+              activeTools: activeToolSet
+            }
+          )
+          cachedCapabilitiesBlock = renderCapabilitiesBlock({
+            mcpTools: remoteMcpTools,
+            unavailableMcpServers: policy.capabilities?.unavailableMcpServers,
+            wrappers: policy.capabilities?.wrappers,
+            skills: policy.capabilities?.skills,
+            specialists: policy.capabilities?.specialists
+          })
+          cachedWorkModePrompt = rpcWorkModePrompt(effectiveWorkMode, activeToolNames, hostTools)
+          cachedRenderKey = renderKey
+        }
+        const capabilitiesBlock = cachedCapabilitiesBlock
+        const workModePrompt = cachedWorkModePrompt
         let taskCandidatesBlock: string | undefined
         if (typeof event.prompt === 'string' && event.prompt.trim()) {
           const generation = policy.nonce
@@ -248,18 +270,7 @@ export function createRpcPromptExtension(
         }
         return {
           systemPrompt: [
-            ...buildPhiRemoteProjectSystemPrompt(
-              built.systemPrompt,
-              runtime.projectRoot,
-              runtime.projectRoot,
-              {
-                personaMarkdown: policy.personaMarkdown,
-                runtime: policy.runtime,
-                memoryBlock: policy.memoryBlock,
-                recoverySummary: policy.recoverySummary,
-                activeTools: activeToolSet
-              }
-            ),
+            ...cachedPrefixBlocks,
             ...(capabilitiesBlock ? [capabilitiesBlock] : []),
             ...(taskCandidatesBlock ? [taskCandidatesBlock] : []),
             ...(workModePrompt ? [workModePrompt] : [])
