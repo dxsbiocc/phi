@@ -59,9 +59,13 @@ function canMentionBare(value: string): boolean {
   return !value.includes('\\') && !/^(?:\/|\.\.?\/|~\/|[a-z]:\/)/iu.test(value)
 }
 
+function codePointAt(text: string, index: number): string {
+  return index >= 0 && index < text.length ? String.fromCodePoint(text.codePointAt(index)!) : ''
+}
+
 function hasMentionBoundaries(text: string, start: number, end: number): boolean {
   const before = text.slice(Math.max(0, start - 2), start).match(/.$/u)?.[0] ?? ''
-  const after = end < text.length ? String.fromCodePoint(text.codePointAt(end)!) : ''
+  const after = codePointAt(text, end)
   const reference = text
     .slice(start, end)
     .replace(
@@ -70,19 +74,38 @@ function hasMentionBoundaries(text: string, start: number, end: number): boolean
     )
   const allowHanAfter = /\p{Script=Latin}/u.test(reference) && !HAN_CHARACTER.test(reference)
   // Every mention starts with an explicit prefix, so a preceding Han character cannot merge into it.
-  if (WORD_CHARACTER.test(before) && !HAN_CHARACTER.test(before)) return false
-  if (WORD_CHARACTER.test(after) && !(allowHanAfter && HAN_CHARACTER.test(after))) return false
+  const invalidBefore = WORD_CHARACTER.test(before) && !HAN_CHARACTER.test(before)
+  const invalidAfter = WORD_CHARACTER.test(after) && !(allowHanAfter && HAN_CHARACTER.test(after))
+  if (invalidBefore || invalidAfter) return false
   if (/[./\\@:$]/u.test(before) || /[/\\@]/u.test(after)) return false
   if (text.slice(Math.max(0, start - 2), start) === '${') return false
-  const afterNext = end + 1 < text.length ? String.fromCodePoint(text.codePointAt(end + 1)!) : ''
-  if (after === '.' && /[\p{L}\p{N}_/\\]/u.test(afterNext)) return false
-  return true
+  return !(after === '.' && /[\p{L}\p{N}_/\\]/u.test(codePointAt(text, end + 1)))
 }
 
-export function createChatResourceMatcher(resources: readonly ChatResourceMention[]): {
-  tokenize: (text: string) => ChatResourceToken[]
-  resolveExact: (text: string) => ChatResourceMention | undefined
-  resolveHref: (href: string | undefined) => ChatResourceMention | undefined
+function registerResourceAliases(
+  resource: ChatResourceMention,
+  byKind: Record<ChatResourceKind, ResourceIndex>,
+  references: Set<string>
+): void {
+  for (const value of [resource.name, resource.id, ...(resource.aliases ?? [])]) {
+    const alias = value.trim().toLowerCase()
+    if (!alias || /[\r\n]/u.test(alias)) continue
+    addAlias(byKind[resource.kind], alias, resource)
+    for (const [prefix, kind] of Object.entries(REFERENCE_KINDS)) {
+      if (kind === resource.kind) references.add(`${prefix}:${alias}`)
+    }
+    if (resource.kind === 'skill' && canMentionBare(alias)) references.add(`$${alias}`)
+    if (resource.kind === 'agent' && canMentionBare(alias)) {
+      for (const prefix of ['/agent:', '/prompts:', '调用智能体：'])
+        references.add(`${prefix}${alias}`)
+    }
+  }
+}
+
+function indexCatalogResources(resources: readonly ChatResourceMention[]): {
+  byKind: Record<ChatResourceKind, ResourceIndex>
+  byKindId: Record<ChatResourceKind, Map<string, ChatResourceMention>>
+  references: Set<string>
 } {
   const byKind: Record<ChatResourceKind, ResourceIndex> = {
     agent: new Map(),
@@ -108,20 +131,17 @@ export function createChatResourceMatcher(resources: readonly ChatResourceMentio
     ) {
       byKindId[resource.kind].set(normalizedId, resource)
     }
-    for (const value of [resource.name, resource.id, ...(resource.aliases ?? [])]) {
-      const alias = value.trim().toLowerCase()
-      if (!alias || /[\r\n]/u.test(alias)) continue
-      addAlias(byKind[resource.kind], alias, resource)
-      for (const [prefix, kind] of Object.entries(REFERENCE_KINDS)) {
-        if (kind === resource.kind) references.add(`${prefix}:${alias}`)
-      }
-      if (resource.kind === 'skill' && canMentionBare(alias)) references.add(`$${alias}`)
-      if (resource.kind === 'agent' && canMentionBare(alias)) {
-        for (const prefix of ['/agent:', '/prompts:', '调用智能体：'])
-          references.add(`${prefix}${alias}`)
-      }
-    }
+    registerResourceAliases(resource, byKind, references)
   }
+  return { byKind, byKindId, references }
+}
+
+export function createChatResourceMatcher(resources: readonly ChatResourceMention[]): {
+  tokenize: (text: string) => ChatResourceToken[]
+  resolveExact: (text: string) => ChatResourceMention | undefined
+  resolveHref: (href: string | undefined) => ChatResourceMention | undefined
+} {
+  const { byKind, byKindId, references } = indexCatalogResources(resources)
 
   const resolveExact = (text: string): ChatResourceMention | undefined => {
     const reference = text.trim().toLowerCase()

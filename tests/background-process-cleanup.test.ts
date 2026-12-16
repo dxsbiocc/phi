@@ -4,17 +4,41 @@ import { randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
+import nodeTest from 'node:test'
+import { fileURLToPath } from 'node:url'
 
-import { createSession } from '../src/main/agent/engine/in-process/session-creation'
-import {
-  abortSession,
-  cancelSessionShellJob,
-  disposeSession,
-  listSessionShellJobs
-} from '../src/main/agent/engine/in-process/session-runtime'
-import { sessions } from '../src/main/agent/engine/in-process/state'
-import {
+import { resolveBunExecutable } from '../src/main/agent/engine/bun-executable'
+import type { ToolCallRewrite } from '../src/main/agent/engine/phi-extension'
+
+const bunRuntime = 'Bun' in globalThis
+if (!bunRuntime) {
+  nodeTest('background process cleanup suite (via Bun runtime)', () => {
+    const result = spawnSync(resolveBunExecutable(), ['test', fileURLToPath(import.meta.url)], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      timeout: 180_000
+    })
+    assert.equal(
+      result.status,
+      0,
+      `Bun test failed (status=${result.status}):\nSTDOUT:\n${result.stdout}\nSTDERR:\n${result.stderr}`
+    )
+  })
+}
+const test: typeof nodeTest = bunRuntime
+  ? nodeTest
+  : ((() => undefined) as unknown as typeof nodeTest)
+
+const { createSession } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/session-creation')
+  : ({} as typeof import('../src/main/agent/engine/in-process/session-creation'))
+const { abortSession, cancelSessionShellJob, disposeSession, listSessionShellJobs } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/session-runtime')
+  : ({} as typeof import('../src/main/agent/engine/in-process/session-runtime'))
+const { sessions } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/state')
+  : ({} as typeof import('../src/main/agent/engine/in-process/state'))
+const {
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
   createProcessOwnershipExtension,
@@ -22,10 +46,11 @@ import {
   reduceToolCallResults,
   rewriteBashWithOwnership,
   rewriteEvalWithOwnership,
-  rewritePowershellWithOwnership,
-  type ToolCallRewrite
-} from '../src/main/agent/engine/phi-extension'
-import {
+  rewritePowershellWithOwnership
+} = bunRuntime
+  ? await import('../src/main/agent/engine/phi-extension')
+  : ({} as typeof import('../src/main/agent/engine/phi-extension'))
+const {
   collectAncestorPids,
   collectDescendantPids,
   displayShellJobCommand,
@@ -35,7 +60,9 @@ import {
   selectSafeProcessGroups,
   terminateOwnedBackgroundProcesses,
   terminateTrackedProcessTrees
-} from '../src/main/agent/engine/in-process/process-cleanup'
+} = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/process-cleanup')
+  : ({} as typeof import('../src/main/agent/engine/in-process/process-cleanup'))
 
 function isProcessAlive(pid: number): boolean {
   try {

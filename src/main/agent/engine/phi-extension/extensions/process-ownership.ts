@@ -226,7 +226,9 @@ function envMatchesApplied(
 }
 
 function sameOwner(a: NormalizedOwner, b: NormalizedOwner): boolean {
-  return a.sessionId === b.sessionId && a.agentRunId === b.agentRunId && a.toolCallId === b.toolCallId
+  return (
+    a.sessionId === b.sessionId && a.agentRunId === b.agentRunId && a.toolCallId === b.toolCallId
+  )
 }
 
 function sameKeyValueEntries(

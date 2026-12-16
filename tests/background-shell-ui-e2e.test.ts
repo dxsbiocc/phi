@@ -4,20 +4,14 @@ import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
+import nodeTest from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
 
 import type { BackgroundShellJob } from '../src/shared/backgroundJobTypes'
-import { createSession } from '../src/main/agent/engine/in-process/session-creation'
-import {
-  abortSession,
-  cancelSessionShellJob,
-  disposeSession,
-  listSessionShellJobs
-} from '../src/main/agent/engine/in-process/session-runtime'
-import { sessions } from '../src/main/agent/engine/in-process/state'
+import { resolveBunExecutable } from '../src/main/agent/engine/bun-executable'
 import {
   SessionRoutingEngine,
   type RoutedSessionDriver,
@@ -28,7 +22,6 @@ import type {
   PhiSessionCreateParams,
   WorkerSessionState
 } from '../src/main/agent/engine/types'
-import { PHI_CONTAINER_SESSION_LABEL } from '../src/main/agent/engine/phi-extension'
 import { BackgroundJobsStore } from '../src/renderer/src/features/jobs/lib/backgroundJobsStore'
 import { BackgroundJobRow } from '../src/renderer/src/features/jobs/components/BackgroundJobRow'
 import {
@@ -37,6 +30,38 @@ import {
 } from '../src/renderer/src/features/jobs/lib/backgroundJobCategories'
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 import { groupBackgroundJobs } from '../src/renderer/src/features/jobs/lib/backgroundJobGroups'
+
+const bunRuntime = 'Bun' in globalThis
+if (!bunRuntime) {
+  nodeTest('background shell UI E2E suite (via Bun runtime)', () => {
+    const result = spawnSync(resolveBunExecutable(), ['test', fileURLToPath(import.meta.url)], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      timeout: 180_000
+    })
+    assert.equal(
+      result.status,
+      0,
+      `Bun test failed (status=${result.status}):\nSTDOUT:\n${result.stdout}\nSTDERR:\n${result.stderr}`
+    )
+  })
+}
+const test: typeof nodeTest = bunRuntime
+  ? nodeTest
+  : ((() => undefined) as unknown as typeof nodeTest)
+
+const { createSession } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/session-creation')
+  : ({} as typeof import('../src/main/agent/engine/in-process/session-creation'))
+const { abortSession, cancelSessionShellJob, disposeSession, listSessionShellJobs } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/session-runtime')
+  : ({} as typeof import('../src/main/agent/engine/in-process/session-runtime'))
+const { sessions } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/state')
+  : ({} as typeof import('../src/main/agent/engine/in-process/state'))
+const { PHI_CONTAINER_SESSION_LABEL } = bunRuntime
+  ? await import('../src/main/agent/engine/phi-extension')
+  : ({} as typeof import('../src/main/agent/engine/phi-extension'))
 
 function isProcessAlive(pid: number): boolean {
   try {

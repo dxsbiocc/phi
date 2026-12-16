@@ -1806,9 +1806,18 @@ test('BackgroundJobDetail renders shell title by script/command name, scrolls co
 
     // Preamble stripping, combined short flags, wrapper value flags, and scheduler value flags.
     const edgeCases: Array<{ command: string; jobId?: string; expected: string }> = [
-      { command: 'cd /work/proj && python3 -u train.py --epochs 10', expected: 'python3 · train.py' },
-      { command: 'set -euo pipefail\nmkdir -p logs\n/opt/conda/bin/STAR --genomeDir /ref', expected: 'STAR' },
-      { command: 'timeout -s KILL 30 stdbuf -o L python3 -W ignore run.py', expected: 'python3 · run.py' },
+      {
+        command: 'cd /work/proj && python3 -u train.py --epochs 10',
+        expected: 'python3 · train.py'
+      },
+      {
+        command: 'set -euo pipefail\nmkdir -p logs\n/opt/conda/bin/STAR --genomeDir /ref',
+        expected: 'STAR'
+      },
+      {
+        command: 'timeout -s KILL 30 stdbuf -o L python3 -W ignore run.py',
+        expected: 'python3 · run.py'
+      },
       { command: 'bash -lc "while true; do sleep 1; done"', expected: 'bash -c' },
       {
         command: 'cd /work && sbatch -p gpu -c 4 --time 1:00:00 /work/submit_slurm.sh',

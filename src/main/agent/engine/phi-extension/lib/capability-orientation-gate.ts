@@ -1,8 +1,4 @@
-import {
-  HARMLESS_REDIRECT_RE,
-  SHELL_MUTATION_RE,
-  isReadOnlyBashProbe
-} from './polling-breaker'
+import { HARMLESS_REDIRECT_RE, SHELL_MUTATION_RE, isReadOnlyBashProbe } from './polling-breaker'
 
 export type CapabilityOrientationState = 'pending' | 'prompted' | 'oriented'
 
@@ -48,7 +44,16 @@ const EXTRA_READONLY_SHELL_BINARIES = new Set(
   ).split(' ')
 )
 
-const READONLY_SHELL_FLOW_KEYWORDS = new Set(['do', 'done', 'then', 'else', 'elif', 'fi', 'if', '!'])
+const READONLY_SHELL_FLOW_KEYWORDS = new Set([
+  'do',
+  'done',
+  'then',
+  'else',
+  'elif',
+  'fi',
+  'if',
+  '!'
+])
 
 const READONLY_SHELL_PREFIX_WRAPPERS = new Set(['timeout', 'nice', 'ionice', 'env'])
 
@@ -105,14 +110,25 @@ export function isReadOnlyShellInspection(toolName: string, args: unknown): bool
     if (idx >= tokens.length) continue
     // `for var in ...` loop header is purely shell iteration syntax
     if (tokens[idx] === 'for' && tokens[idx + 2] === 'in') continue
-    while (idx < tokens.length && READONLY_SHELL_PREFIX_WRAPPERS.has(tokens[idx].replace(/^.*\//, ''))) {
+    while (
+      idx < tokens.length &&
+      READONLY_SHELL_PREFIX_WRAPPERS.has(tokens[idx].replace(/^.*\//, ''))
+    ) {
       const wrapper = tokens[idx].replace(/^.*\//, '')
       idx += 1
       while (idx < tokens.length && tokens[idx].startsWith('-')) idx += 1
-      if (wrapper === 'timeout' && idx < tokens.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[idx])) {
+      if (
+        wrapper === 'timeout' &&
+        idx < tokens.length &&
+        /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[idx])
+      ) {
         idx += 1
       }
-      while (wrapper === 'env' && idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) {
+      while (
+        wrapper === 'env' &&
+        idx < tokens.length &&
+        /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])
+      ) {
         idx += 1
       }
     }

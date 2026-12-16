@@ -734,8 +734,7 @@ export function discoverTaskCapabilities(options: {
     // 1. Deterministic structured exact matches (exact capability ID or declared tool/alias).
     // Broad single-word plugin IDs (e.g. `genomics` matching "10x Genomics") are scored by
     // BM25F's 3x ID field weight instead of receiving an unconditional +60 override.
-    const isSpecificExactId =
-      entry.ref.kind !== 'plugin' || /[/._-]/u.test(idLower)
+    const isSpecificExactId = entry.ref.kind !== 'plugin' || /[/._-]/u.test(idLower)
     let exactIdMatched = false
     if (
       isSpecificExactId &&

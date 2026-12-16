@@ -1295,10 +1295,7 @@ test('capability_search preserves wrapper tools on returned candidates for tool-
         }
       ]
     })
-    const res = await service.search(
-      { ...session, query: 'STARsolo', type: 'wrapper' },
-      context
-    )
+    const res = await service.search({ ...session, query: 'STARsolo', type: 'wrapper' }, context)
     assert.equal(res.candidates.length, 1)
     assert.equal(res.candidates[0].id, 'nf-core/workflows/scrnaseq')
     assert.deepEqual(res.candidates[0].tools, ['starsolo', 'alevin', 'kallisto', 'cellranger'])
@@ -1308,9 +1305,8 @@ test('capability_search preserves wrapper tools on returned candidates for tool-
 })
 
 test('capability_search direct tool queries ("STAR", "salmon") outrank concept-expanded sibling aligners (hisat2)', async () => {
-  const { createCapabilitySearchIndex, searchCapabilityIndex } = await import(
-    '../src/main/agent/packages/capability-matcher'
-  )
+  const { createCapabilitySearchIndex, searchCapabilityIndex } =
+    await import('../src/main/agent/packages/capability-matcher')
   const index = createCapabilitySearchIndex([
     {
       id: 'module-nf-core-hisat2-align',

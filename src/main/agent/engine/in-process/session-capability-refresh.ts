@@ -106,7 +106,9 @@ export function createSessionCapabilityRefreshHandler(deps: {
               ...previous,
               additionalSkillFiles: [
                 ...new Set([
-                  ...previousFiles.filter((file) => !isInstalledCapabilitySkillFile(file, agentDir)),
+                  ...previousFiles.filter(
+                    (file) => !isInstalledCapabilitySkillFile(file, agentDir)
+                  ),
                   ...files
                 ])
               ]
@@ -130,7 +132,9 @@ export function createSessionCapabilityRefreshHandler(deps: {
                 cwd,
                 agentDir,
                 scope: 'local'
-              }).agents.filter((agent) => !phiAgents.some((existing) => existing.name === agent.name))
+              }).agents.filter(
+                (agent) => !phiAgents.some((existing) => existing.name === agent.name)
+              )
           const hadDelegationTools = phiAgents.some(supportsDelegationTool)
           for (const definition of discovered) runnerFor(definition)
           const discoveredAgentTools = buildSessionAgentDelegationTools({

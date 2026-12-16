@@ -1367,12 +1367,10 @@ test('specialist-only skills (attachTo without main) route to their specialist i
 })
 
 test('kernel-protocol strict schema and encodeFrame/parseFrame accept buildCapabilityCatalogSnapshot with wrapper tools and catalog tags/aliases/tools', async (t) => {
-  const { buildCapabilityCatalogSnapshot } = await import(
-    '../src/main/agent/engine/in-process/capability-prerouter'
-  )
-  const { resetWrapperCompositionCatalogCache } = await import(
-    '../src/main/agent/wrappers/composition/discovery'
-  )
+  const { buildCapabilityCatalogSnapshot } =
+    await import('../src/main/agent/engine/in-process/capability-prerouter')
+  const { resetWrapperCompositionCatalogCache } =
+    await import('../src/main/agent/wrappers/composition/discovery')
   const {
     capabilityCatalogSnapshotSchema,
     resourcesReloadParamsSchema,
@@ -1519,9 +1517,7 @@ test('kernel-protocol strict schema and encodeFrame/parseFrame accept buildCapab
   // 4. In Bun runtime, also round-trip through real createSession (remote SSH mode)
   // and verify intercepted LLM systemPrompt preserves [tools: ...starsolo...] and <phi_task_candidates>.
   if (typeof Bun !== 'undefined') {
-    const { createSession } = await import(
-      '../src/main/agent/engine/in-process/session-creation'
-    )
+    const { createSession } = await import('../src/main/agent/engine/in-process/session-creation')
     const { sessions } = await import('../src/main/agent/engine/in-process/state')
 
     mkdirSync(join(workDir, 'data', 'fastq', 'SRR11858774'), { recursive: true })

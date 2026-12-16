@@ -62,7 +62,9 @@ describe('CapabilityOrientationGate', () => {
       false
     )
     assert.equal(
-      isReadOnlyShellInspection('bash', { command: 'docker run --rm quay.io/biocontainers/star STAR' }),
+      isReadOnlyShellInspection('bash', {
+        command: 'docker run --rm quay.io/biocontainers/star STAR'
+      }),
       false
     )
     assert.equal(
@@ -84,21 +86,18 @@ describe('CapabilityOrientationGate', () => {
       true
     )
     assert.equal(
-      isCodeExecutionOrScriptWriteBoundary('write', { path: 'scripts/run.sh', content: '#!/bin/sh' }),
+      isCodeExecutionOrScriptWriteBoundary('write', {
+        path: 'scripts/run.sh',
+        content: '#!/bin/sh'
+      }),
       true
     )
     assert.equal(
       isCodeExecutionOrScriptWriteBoundary('write', { path: 'samplesheet.csv', content: 'a,b' }),
       false
     )
-    assert.equal(
-      isCodeExecutionOrScriptWriteBoundary('edit', { path: 'scripts/run.sh' }),
-      false
-    )
-    assert.equal(
-      isCodeExecutionOrScriptWriteBoundary('bash', { command: 'ls -la data/' }),
-      false
-    )
+    assert.equal(isCodeExecutionOrScriptWriteBoundary('edit', { path: 'scripts/run.sh' }), false)
+    assert.equal(isCodeExecutionOrScriptWriteBoundary('bash', { command: 'ls -la data/' }), false)
   })
 
   it('blocks once on first execution/script boundary (Option A) and unlocks on retry without looping', () => {

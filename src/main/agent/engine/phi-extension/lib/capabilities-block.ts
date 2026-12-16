@@ -186,14 +186,14 @@ function renderWrappersSection(
   const lines = ['Wrappers (delegate via `Wrapper`):']
   for (const wrapper of visible) {
     const summary = truncateSummary(wrapper.summary || wrapper.title)
-    const tools = (wrapper.tools ?? [])
-      .map((item) => item.trim())
-      .filter((item) => item.length > 0)
+    const tools = (wrapper.tools ?? []).map((item) => item.trim()).filter((item) => item.length > 0)
     const toolsSuffix =
       tools.length > 0
         ? ` [tools: ${tools.slice(0, 8).join(', ')}${tools.length > 8 ? ', …' : ''}]`
         : ''
-    lines.push(summary ? `- ${wrapper.id} — ${summary}${toolsSuffix}` : `- ${wrapper.id}${toolsSuffix}`)
+    lines.push(
+      summary ? `- ${wrapper.id} — ${summary}${toolsSuffix}` : `- ${wrapper.id}${toolsSuffix}`
+    )
   }
   const remaining = sorted.length - visible.length
   if (remaining > 0) {
