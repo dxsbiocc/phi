@@ -1365,3 +1365,206 @@ test('specialist-only skills (attachTo without main) route to their specialist i
   assert.equal(discovery.delivered[0]?.capability.id, 'Visualization')
   assert.equal(discovery.delivered[0]?.nextAction?.tool, 'Visualization')
 })
+
+test('kernel-protocol strict schema and encodeFrame/parseFrame accept buildCapabilityCatalogSnapshot with wrapper tools and catalog tags/aliases/tools', async (t) => {
+  const { buildCapabilityCatalogSnapshot } = await import(
+    '../src/main/agent/engine/in-process/capability-prerouter'
+  )
+  const { resetWrapperCompositionCatalogCache } = await import(
+    '../src/main/agent/wrappers/composition/discovery'
+  )
+  const {
+    capabilityCatalogSnapshotSchema,
+    resourcesReloadParamsSchema,
+    sessionCreateParamsSchema
+  } = await import('../src/shared/kernel-protocol/methods')
+  const { encodeFrame, parseFrame } = await import('../src/shared/kernel-protocol/codec')
+
+  const workDir = mkdtempSync(join(tmpdir(), 'phi-kernel-proto-cap-work-'))
+  const agentDir = mkdtempSync(join(tmpdir(), 'phi-kernel-proto-cap-agent-'))
+  t.after(() => {
+    resetWrapperCompositionCatalogCache()
+    rmSync(workDir, { recursive: true, force: true })
+    rmSync(agentDir, { recursive: true, force: true })
+  })
+
+  // Realistic nf-core/scrnaseq wrapper where aligner enum & starsolo_options live in sibling nextflow_schema.json
+  const componentDir = join(agentDir, 'wrappers', 'custom', 'workflows', 'nf-core', 'scrnaseq')
+  const wrapperDir = join(componentDir, 'wrapper')
+  mkdirSync(wrapperDir, { recursive: true })
+  writeFileSync(
+    join(wrapperDir, 'wrapper.yaml'),
+    [
+      'id: nf-core/workflows/scrnaseq',
+      'name: nf-core/scrnaseq',
+      'summary: Single-cell RNA-seq quantification pipeline supporting multiple aligners',
+      'params:',
+      '  aligner:',
+      '    kind: option',
+      '    type: string',
+      'outputs:',
+      '  counts:',
+      '    type: path',
+      '    path: results/star',
+      '    primary: true'
+    ].join('\n') + '\n',
+    'utf8'
+  )
+  writeFileSync(
+    join(componentDir, 'nextflow_schema.json'),
+    JSON.stringify({
+      $defs: {
+        mandatory_arguments: {
+          properties: {
+            aligner: {
+              type: 'string',
+              enum: ['kallisto', 'star', 'simpleaf', 'cellranger']
+            }
+          }
+        },
+        starsolo_options: {
+          title: 'STARsolo options',
+          properties: { star_index: { type: 'string' } }
+        }
+      }
+    }),
+    'utf8'
+  )
+
+  // Cached official registry with tags, aliases, and tools on catalogPackages
+  const cacheRoot = join(agentDir, 'cache', 'registries', 'phi-packages-website')
+  const gen = 'c'.repeat(64)
+  const genDir = join(cacheRoot, 'generations', gen)
+  mkdirSync(genDir, { recursive: true })
+  writeFileSync(join(cacheRoot, 'current.json'), JSON.stringify({ generation: gen }), 'utf8')
+  writeFileSync(
+    join(genDir, 'index.json'),
+    JSON.stringify({
+      packages: [
+        {
+          type: 'wrapper',
+          id: 'module-nf-core-star-starsolo',
+          title: 'STARsolo',
+          summary: 'Single-cell RNA-seq alignment with STARsolo',
+          tags: ['scrnaseq', 'alignment'],
+          aliases: ['star-solo'],
+          tools: ['starsolo', 'star'],
+          executionLocality: 'worker_local'
+        }
+      ]
+    }),
+    'utf8'
+  )
+
+  resetWrapperCompositionCatalogCache()
+  const snapshot = buildCapabilityCatalogSnapshot(agentDir, workDir)
+  assert.equal(snapshot.installedWrappers.length, 1)
+  assert.ok(
+    snapshot.installedWrappers[0]?.tools?.includes('starsolo'),
+    `expected starsolo in installedWrappers[0].tools, got ${JSON.stringify(snapshot.installedWrappers[0]?.tools)}`
+  )
+  assert.ok(
+    snapshot.catalogPackages[0]?.tags?.includes('scrnaseq') &&
+      snapshot.catalogPackages[0]?.aliases?.includes('star-solo') &&
+      snapshot.catalogPackages[0]?.tools?.includes('starsolo'),
+    'expected tags, aliases, and tools on catalogPackages[0]'
+  )
+
+  // 1. Strict Zod validation on capabilityCatalogSnapshotSchema
+  const parsedCatalog = capabilityCatalogSnapshotSchema.parse(snapshot)
+  assert.ok(parsedCatalog.installedWrappers[0]?.tools?.includes('starsolo'))
+
+  // 2. Strict Zod validation + wire frame round-trip (encodeFrame -> parseFrame) on session.create
+  const createParams = sessionCreateParamsSchema.parse({
+    cwd: workDir,
+    model: { provider: 'test-provider', id: 'test-model' },
+    sessionManager: { kind: 'memory' },
+    executionHost: 'ssh',
+    capabilityCatalog: parsedCatalog
+  })
+  const createLine = encodeFrame({
+    kind: 'request',
+    id: 'req-create-1',
+    method: 'session.create',
+    generation: 1,
+    params: createParams
+  })
+  const parsedCreateFrame = parseFrame(createLine)
+  assert.equal(
+    'kind' in parsedCreateFrame && parsedCreateFrame.kind === 'request',
+    true,
+    `session.create parseFrame failed: ${JSON.stringify(parsedCreateFrame)}`
+  )
+
+  // 3. Strict Zod validation + wire frame round-trip on resources.reload
+  const reloadParams = resourcesReloadParamsSchema.parse({
+    cwd: workDir,
+    capabilityCatalog: parsedCatalog
+  })
+  const reloadLine = encodeFrame({
+    kind: 'request',
+    id: 'req-reload-1',
+    method: 'resources.reload',
+    generation: 1,
+    sessionId: 'proto-cap-session-1',
+    params: reloadParams
+  })
+  const parsedReloadFrame = parseFrame(reloadLine)
+  assert.equal(
+    'kind' in parsedReloadFrame && parsedReloadFrame.kind === 'request',
+    true,
+    `resources.reload parseFrame failed: ${JSON.stringify(parsedReloadFrame)}`
+  )
+
+  // 4. In Bun runtime, also round-trip through real createSession (remote SSH mode)
+  // and verify intercepted LLM systemPrompt preserves [tools: ...starsolo...] and <phi_task_candidates>.
+  if (typeof Bun !== 'undefined') {
+    const { createSession } = await import(
+      '../src/main/agent/engine/in-process/session-creation'
+    )
+    const { sessions } = await import('../src/main/agent/engine/in-process/state')
+
+    mkdirSync(join(workDir, 'data', 'fastq', 'SRR11858774'), { recursive: true })
+    writeFileSync(join(workDir, 'data', 'fastq', 'SRR11858774', 'SRR11858774_1.fastq.gz'), '')
+    const sessionId = `proto-cap-e2e-${Date.now()}`
+    const { modelAccess } = await createMinimalModelAccess(agentDir)
+    t.after(async () => {
+      const existing = sessions.get(sessionId)
+      await existing?.result.session.dispose().catch(() => undefined)
+      sessions.delete(sessionId)
+    })
+    await createSession(
+      {
+        sessionId,
+        cwd: workDir,
+        agentDir,
+        model: { provider: 'test-provider', id: 'test-model' },
+        executionHost: 'ssh',
+        capabilityCatalog: parsedCatalog
+      },
+      { modelAccess }
+    )
+
+    const entry = sessions.get(sessionId)
+    assert.ok(entry, 'session must be registered in sessions map')
+    const capturedPrompts: string[] = []
+    entry.result.session.agent.streamFn = mockDoneStream(capturedPrompts)
+
+    await entry.result.session.prompt(
+      'Quantify raw 10x single-cell RNA-seq FASTQ files with STARsolo for mouse mm10.'
+    )
+    const finalPrompt = capturedPrompts[0] ?? ''
+    assert.ok(
+      finalPrompt.includes('[tools:') && finalPrompt.includes('starsolo'),
+      'intercepted LLM systemPrompt must preserve [tools: ...starsolo...] after kernel-protocol round-trip'
+    )
+    const taskCandidatesBlock = finalPrompt.match(
+      /<phi_task_candidates[\s\S]*?<\/phi_task_candidates>/
+    )?.[0]
+    assert.ok(taskCandidatesBlock, 'intercepted LLM systemPrompt must inject <phi_task_candidates>')
+    assert.ok(
+      taskCandidatesBlock.includes('nf-core/workflows/scrnaseq'),
+      'intercepted <phi_task_candidates> must include nf-core/workflows/scrnaseq'
+    )
+  }
+})
