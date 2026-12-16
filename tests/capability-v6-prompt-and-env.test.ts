@@ -189,3 +189,52 @@ test('renderGroupedCapabilitiesBlock signals deferred tools on partially-activat
   assert.match(block, /\[MCP · available\]/)
   assert.match(block, /pubmed — Biomedical literature search \(\+more via capability_activate\)/)
 })
+
+test('Windows Native L0 is strictly smaller than macOS (no installable reverse bloat) and WSL2 restores Workflows', () => {
+  const installablePlugins = Array.from({ length: 20 }, (_, i) => ({
+    id: `plugin-${i}`,
+    name: `Plugin${i}`,
+    summary: 'Specialized biomedical domain plugin for analysis'
+  }))
+  const installableSkills = Array.from({ length: 20 }, (_, i) => ({
+    id: `skill-${i}`,
+    name: `Skill${i}`,
+    summary: 'Reusable scientific workflow skill for research'
+  }))
+  const installableMcp = Array.from({ length: 20 }, (_, i) => ({
+    id: `mcp-${i}`,
+    name: `Mcp${i}`,
+    summary: 'Biomedical database connector and literature lookup'
+  }))
+  const installableWorkflows = Array.from({ length: 14 }, (_, i) => ({
+    id: `nf-core/wf-${i}`,
+    name: `nf-core/wf-${i}`,
+    summary: 'Nextflow sequencing workflow pipeline'
+  }))
+  const base = {
+    installedPlugins: [{ name: 'SingleCell', description: 'Single-cell RNA-seq analysis' }],
+    installablePlugins,
+    installedSkills: [{ name: 'literature-review', description: 'Literature synthesis' }],
+    installableSkills,
+    installableMcp,
+    installableWorkflows
+  }
+  const macBlock = renderGroupedCapabilitiesBlock({
+    ...base,
+    executionProfile: resolveExecutionProfile({ platform: 'darwin', hostKind: 'local' })
+  })
+  const winBlock = renderGroupedCapabilitiesBlock({
+    ...base,
+    executionProfile: resolveExecutionProfile({ platform: 'win32', hostKind: 'local' })
+  })
+  const wslBlock = renderGroupedCapabilitiesBlock({
+    ...base,
+    executionProfile: resolveExecutionProfile({ platform: 'win32', wslEnabled: true })
+  })
+  assert.equal(winBlock.includes('[Workflows'), false)
+  assert.equal(wslBlock.includes('[Workflows'), true)
+  assert.ok(
+    Buffer.byteLength(winBlock, 'utf8') <= Buffer.byteLength(macBlock, 'utf8'),
+    `Windows Native L0 (${Buffer.byteLength(winBlock, 'utf8')}B) must not exceed macOS (${Buffer.byteLength(macBlock, 'utf8')}B)`
+  )
+})

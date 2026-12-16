@@ -554,20 +554,34 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
   if (sections.length === 0) return ''
 
   const renderSectionText = (s: GroupedSection): string => `${s.header}\n${s.lines.join('\n')}`
+  const foldSectionText = (s: GroupedSection): string =>
+    `${s.header}\n(+${s.lines.length} installable; use \`capability_search({"type":"${s.searchType}","query":"<keywords>"})\`)`
   const renderedSections = sections.map(renderSectionText)
   const joinAll = (parts: readonly string[]): string =>
     `<phi_capabilities>\n\n${parts.join('\n\n')}\n\n</phi_capabilities>`
 
+  // Enforce an independent cap on foldable (installable) sections so omitting
+  // `[Workflows]` on Windows Native never causes other installable sections to
+  // reverse-expand and bloat L0 beyond macOS/Linux (v6 §5.3–5.4).
+  const maxInstallableBytes = Math.min(1800, Math.floor(maxChars * 0.45))
+  const foldableBytes = (): number =>
+    sections.reduce(
+      (sum, s, idx) => (s.foldable ? sum + utf8ByteLength(renderedSections[idx]) : sum),
+      0
+    )
+  for (let i = sections.length - 1; i >= 0 && foldableBytes() > maxInstallableBytes; i -= 1) {
+    if (!sections[i].foldable) continue
+    renderedSections[i] = foldSectionText(sections[i])
+  }
+
   let output = joinAll(renderedSections)
   if (utf8ByteLength(output) <= maxChars) return output
 
-  // Budget overflow: fold foldable installable sections from lowest priority up
+  // Overall budget overflow: fold remaining foldable sections from lowest priority up
   // while preserving installed entries and exact counts (v6 §5.4).
   for (let i = sections.length - 1; i >= 0 && utf8ByteLength(output) > maxChars; i -= 1) {
-    const section = sections[i]
-    if (!section.foldable) continue
-    renderedSections[i] =
-      `${section.header}\n(+${section.lines.length} installable; use \`capability_search({"type":"${section.searchType}","query":"<keywords>"})\`)`
+    if (!sections[i].foldable) continue
+    renderedSections[i] = foldSectionText(sections[i])
     output = joinAll(renderedSections)
   }
 

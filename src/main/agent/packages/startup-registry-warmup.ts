@@ -1,4 +1,5 @@
 import { writeAppLog } from '../app-logger'
+import { loadOrBuildCapabilityIndex } from './capability-index-store'
 import { syncOfficialConnectorRegistry } from './official-connector-registry'
 import { syncPreferredOfficialRegistry } from './official-website-registry'
 
@@ -52,4 +53,9 @@ export async function warmOfficialRegistryCachesInBackground(
       }
     })
   )
+  try {
+    loadOrBuildCapabilityIndex(agentDir)
+  } catch {
+    // Warm-up is best-effort and must never throw.
+  }
 }

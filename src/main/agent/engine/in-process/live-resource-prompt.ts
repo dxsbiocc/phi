@@ -305,8 +305,9 @@ function buildLiveResourceBlockWithStats(
   })
   const wrappers = snapshot.capabilityCatalog?.installedWrappers ?? []
   const useGroupedLayout =
-    options.capabilitiesLayout === 'grouped' ||
-    (options.capabilitiesLayout !== 'legacy' && options.executionProfile !== undefined)
+    process.env.PHI_V6_GROUPED_CAPABILITIES !== '0' &&
+    (options.capabilitiesLayout === 'grouped' ||
+      (options.capabilitiesLayout !== 'legacy' && options.executionProfile !== undefined))
   const capabilitiesBlock = useGroupedLayout
     ? (() => {
         const catalogPackages = snapshot.capabilityCatalog?.catalogPackages ?? []

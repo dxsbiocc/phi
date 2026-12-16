@@ -35,7 +35,7 @@ import {
   buildActionableCapabilityPreludeImpl,
   validatePreCallExecutionBinding
 } from './capability-discovery-prelude'
-import { bm25TermScore, buildCatalogBm25Index } from './capability-bm25'
+import { bm25TermScore, buildCatalogBm25Index, getDedupedCatalog, selectBm25CandidateDocIdxs } from './capability-bm25'
 
 export {
   CAPABILITY_PRELUDE_CUSTOM_TYPE,
@@ -285,10 +285,11 @@ function extractQuerySignals(prompt: string): {
   for (const group of SYNONYM_GROUPS) {
     const matched = group.some((term) => {
       if (direct.has(term)) return true
+      if (!lower.includes(term)) return false
       if (isPureAsciiTerm(term)) {
         return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(term)}(?:$|[^a-z0-9])`, 'u').test(lower)
       }
-      return lower.includes(term)
+      return true
     })
     if (matched) {
       matchedSynonymGroups.push(group)
@@ -623,16 +624,7 @@ export function discoverTaskCapabilities(options: {
 }): DiscoveryDeliveryRecord {
   const { catalog, context, mode = 'inject', maxCandidates = 3, maxCharsBudget = 2400 } = options
   const contextKey = buildDiscoveryContextKey(context)
-
-  // Deduplicate strictly by full canonical key (NEVER merge same-name different-source!)
-  // Done before requiredDiagnostics so identical duplicate catalog entries never trigger
-  // spurious `ambiguous_capability_ref`.
-  const deduped = new Map<string, CatalogCapabilityEntry>()
-  for (const entry of catalog) {
-    const key = canonicalCapabilityKey(entry.ref)
-    if (!deduped.has(key)) deduped.set(key, entry)
-  }
-  const uniqueCatalog = [...deduped.values()]
+  const { deduped, uniqueCatalog } = getDedupedCatalog(catalog, canonicalCapabilityKey)
 
   // Always compute required diagnostics independently of recommendation quota (§4.2)
   const requiredDiagnostics: Array<{
@@ -725,8 +717,10 @@ export function discoverTaskCapabilities(options: {
   const preferredSet = new Set((context.preferredIds ?? []).map((id) => id.toLowerCase()))
   const bm25Index = buildCatalogBm25Index(uniqueCatalog, catalog)
   const scored: Array<Omit<TaskCapabilityCandidate, 'rank'>> = []
+  const hasNonTabularWorkspaceExt = workspaceExts.some((ext) => !GENERIC_TABULAR_EXTENSIONS.has(ext) && !GENERIC_TABULAR_EXTENSIONS.has(ext.endsWith('.gz') ? ext.slice(0, -3) : ext))
+  const candidateDocIdxs: Iterable<number> = hasNonTabularWorkspaceExt || preferredSet.size > 0 || uniqueCatalog.length <= 64 ? uniqueCatalog.keys() : selectBm25CandidateDocIdxs(bm25Index, filteredDirectTokens, matchedSynonymGroups)
 
-  for (let docIdx = 0; docIdx < uniqueCatalog.length; docIdx += 1) {
+  for (const docIdx of candidateDocIdxs) {
     const entry = uniqueCatalog[docIdx]!
     const canonicalKey = canonicalCapabilityKey(entry.ref)
     if (options.alreadyRecommendedKeys?.has(canonicalKey)) continue
@@ -751,6 +745,7 @@ export function discoverTaskCapabilities(options: {
     if (
       isSpecificExactId &&
       idLower.length >= 2 &&
+      strippedTaskGoalLower.includes(idLower) &&
       new RegExp(`(?:^|[^a-z0-9_-])${escapeRegExp(idLower)}(?:$|[^a-z0-9_-])`, 'u').test(
         strippedTaskGoalLower
       )
@@ -767,11 +762,12 @@ export function discoverTaskCapabilities(options: {
       if (aliasLower === idLower && exactIdMatched) continue
       const pureAscii = isPureAsciiTerm(aliasLower)
       if (pureAscii && (aliasLower.length < 3 || ASCII_STOPWORDS.has(aliasLower))) continue
+      if (!strippedTaskGoalLower.includes(aliasLower)) continue
       const matchedExact = pureAscii
         ? new RegExp(`(?:^|[^a-z0-9_-])${escapeRegExp(aliasLower)}(?:$|[^a-z0-9_-])`, 'u').test(
             strippedTaskGoalLower
           )
-        : strippedTaskGoalLower.includes(aliasLower)
+        : true
       if (matchedExact) {
         exactMatchedAliases.add(aliasLower)
         if (!matchedBy.includes(aliasLower)) matchedBy.push(aliasLower)

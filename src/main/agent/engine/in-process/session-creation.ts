@@ -99,11 +99,11 @@ import {
   filterDesktopMcpToolsForHost
 } from './session-discovery-helpers'
 import { createLiveResourcePromptExtension, liveResourceBlock } from './live-resource-prompt'
-import { resolveExecutionProfile } from '../phi-extension/lib/execution-profile'
 import { buildCapabilityCatalogSnapshot } from './capability-prerouter'
 import { createCapabilityActivationController } from './capability-activation'
 import {
   bindSessionEnvironment,
+  resolveSessionExecutionProfile,
   sessionCapabilityCatalog,
   sessionContextFiles,
   sessionMcpServers
@@ -249,7 +249,7 @@ async function createSessionBody(input: {
       ? record.workMode
       : 'direct'
   const isSshHost = record.executionHost === 'ssh' || record.remoteProject != null
-  const executionProfile = resolveExecutionProfile({ platform: process.platform, hostKind: isSshHost ? 'ssh' : 'local', role: 'main', workMode })
+  const executionProfile = resolveSessionExecutionProfile({ isSshHost, workMode })
   const phiAgents = Array.isArray(record.phiAgents)
     ? record.phiAgents.filter(isPhiAgentDefinition)
     : !noTools

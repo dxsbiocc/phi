@@ -612,7 +612,7 @@ function sanitizePersistedEntry(raw: unknown): CapabilityIndexEntry | undefined 
   const summary = clampText(raw.summary, 512)
   const source = clampText(raw.source, 64) || 'official_package'
   const version = clampText(raw.version, 64) || undefined
-  const installed = typeof raw.installed === 'boolean' ? raw.installed : undefined
+  const installed = typeof raw.installed === 'boolean' ? raw.installed : false
   const entry = clampText(raw.entry, 128) || undefined
   const packageId = clampText(raw.packageId, 256) || undefined
   const category = clampText(raw.category, 64) || undefined
@@ -621,7 +621,7 @@ function sanitizePersistedEntry(raw: unknown): CapabilityIndexEntry | undefined 
       ? inferWrapperKind({ id: packageId ?? id, category, wrapperKind: raw.wrapperKind })
       : undefined
   const familyId = clampText(raw.familyId, 128) || undefined
-  const primaryTool = clampText(raw.primaryTool, 128) || undefined
+  const primaryTool = clampText(raw.primaryTool, 128) || (wrapperKind === 'module' ? familyId : undefined)
   const operation = clampText(raw.operation, 128) || undefined
   const attachTo = clampStringList(raw.attachTo, 16, 64)
   const platforms = clampStringList(raw.platforms, 16, 32)
@@ -742,12 +742,29 @@ function persistCapabilityIndex(
   try {
     const dir = capabilityIndexDirectory(agentDir)
     mkdirSync(dir, { recursive: true })
-    const filePayload: CapabilityIndexFile = {
-      schemaVersion: CAPABILITY_INDEX_SCHEMA_VERSION,
-      indexGeneration: metadata.indexGeneration,
-      entries
-    }
-    writeAtomicJson(join(dir, 'index.json'), filePayload, true)
+    const compactEntries = entries.map((e) => ({
+      id: e.id, type: e.type, name: e.name, summary: clampText(e.summary, 160),
+      ...(e.source && e.source !== 'official_package' ? { source: e.source } : {}),
+      ...(e.installed ? { installed: true } : {}),
+      ...(e.version ? { version: e.version } : {}),
+      ...(e.entry ? { entry: e.entry } : {}),
+      ...(e.packageId && e.packageId !== e.id ? { packageId: e.packageId } : {}),
+      ...(e.category && !e.wrapperKind ? { category: e.category } : {}),
+      ...(e.wrapperKind ? { wrapperKind: e.wrapperKind } : {}),
+      ...(e.familyId ? { familyId: e.familyId } : {}),
+      ...(e.primaryTool && e.primaryTool !== e.familyId ? { primaryTool: e.primaryTool } : {}),
+      ...(e.operation ? { operation: e.operation } : {}),
+      ...(e.attachTo ? { attachTo: e.attachTo } : {}),
+      ...(e.platforms ? { platforms: e.platforms } : {}),
+      ...(e.executionLocality ? { executionLocality: e.executionLocality } : {}),
+      ...(e.aliases ? { aliases: e.aliases } : {}),
+      ...(e.tags ? { tags: e.tags } : {}),
+      ...(e.tools ? { tools: e.tools } : {}),
+      ...(e.wrapperKind !== 'module' && e.inputs ? { inputs: e.inputs.slice(0, 8) } : {}),
+      ...(e.wrapperKind !== 'module' && e.outputs ? { outputs: e.outputs.slice(0, 8) } : {}),
+      ...(e.authRequired !== undefined ? { authRequired: e.authRequired } : {})
+    }))
+    writeAtomicJson(join(dir, 'index.json'), { schemaVersion: CAPABILITY_INDEX_SCHEMA_VERSION, indexGeneration: metadata.indexGeneration, entries: compactEntries }, true)
     writeAtomicJson(join(dir, 'metadata.json'), metadata, false)
   } catch {
     // Disk persistence is best-effort; in-memory index remains authoritative.

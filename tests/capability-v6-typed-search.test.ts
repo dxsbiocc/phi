@@ -607,4 +607,29 @@ test('round-4 audit: familyId-only browse without query and native Windows L1 wr
     1,
     'SSH host must evaluate linux-targeted capabilities as compatible even from win32 client'
   )
+
+  const winSvc = createCapabilityService({
+    agentDir: '/tmp/phi-v6-win-native-nonexistent',
+    appVersion: '1.0.0',
+    listInstalled: () => [],
+    loadRegistries: async () => ({ registries: [CONTROL_GROUP_REGISTRY], errors: [] }),
+    approve: async () => true,
+    executionProfile: { platform: 'win32', hostKind: 'local', wrapperSupported: false }
+  })
+  const winWrapRes = await winSvc.search(
+    { runtimeSessionId: 'sess-win', type: 'wrapper', query: 'samtools sort' },
+    CTX
+  )
+  assert.equal(winWrapRes.candidates.length, 0)
+  assert.match(winWrapRes.notice ?? '', /WSL2|SSH/)
+
+  const winBroadRes = await winSvc.search(
+    { runtimeSessionId: 'sess-win', query: 'samtools sort' },
+    CTX
+  )
+  assert.equal(
+    winBroadRes.candidates.some((c) => c.type === 'wrapper'),
+    false,
+    'broad search on native Windows must filter out incompatible wrappers'
+  )
 })

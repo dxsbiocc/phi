@@ -132,3 +132,42 @@ export function bm25TermScore(
   const tfNorm = (tf * (BM25_K1 + 1)) / (tf + BM25_K1 * (1 - BM25_B + (BM25_B * dl) / index.avgDocLength))
   return idf * tfNorm * BM25_SCALE
 }
+
+const dedupedCatalogCache = new WeakMap<
+  readonly CatalogCapabilityEntry[],
+  { length: number; deduped: Map<string, CatalogCapabilityEntry>; uniqueCatalog: readonly CatalogCapabilityEntry[] }
+>()
+
+export function getDedupedCatalog(
+  catalog: readonly CatalogCapabilityEntry[],
+  canonicalKeyFn: (ref: CatalogCapabilityEntry['ref']) => string
+): {
+  deduped: Map<string, CatalogCapabilityEntry>
+  uniqueCatalog: readonly CatalogCapabilityEntry[]
+} {
+  const cached = dedupedCatalogCache.get(catalog)
+  if (cached && cached.length === catalog.length) return cached
+  const deduped = new Map<string, CatalogCapabilityEntry>()
+  for (const entry of catalog) {
+    const key = canonicalKeyFn(entry.ref)
+    if (!deduped.has(key)) deduped.set(key, entry)
+  }
+  const result = { length: catalog.length, deduped, uniqueCatalog: [...deduped.values()] }
+  dedupedCatalogCache.set(catalog, result)
+  return result
+}
+
+export function selectBm25CandidateDocIdxs(
+  index: CatalogBm25Index,
+  directTokens: readonly string[],
+  synonymGroups: readonly (readonly string[])[]
+): Set<number> {
+  const hitSet = new Set<number>()
+  const collect = (tok: string): void => {
+    const posting = index.postings.get(tok)
+    if (posting) for (const idx of posting.keys()) hitSet.add(idx)
+  }
+  for (const tok of directTokens) collect(tok)
+  for (const group of synonymGroups) for (const tok of group) collect(tok)
+  return hitSet
+}

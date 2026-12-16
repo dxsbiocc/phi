@@ -368,11 +368,12 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       if (!page) throw new Error('分页游标已失效或不存在，请重新发起 capability_search')
       return { candidates: page.candidates, errors: [], officialAvailable: true, canFindExternal: false, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) }
     }
+    if (deps.executionProfile?.wrapperSupported === false && input.type === 'wrapper') {
+      return { candidates: [], errors: [], officialAvailable: true, canFindExternal: false, notice: '当前为 Windows 原生环境，不支持 Nextflow Wrapper；请启用 WSL2 或连接 Linux SSH 主机。' }
+    }
     const startedAt = nowHighResMs()
     const [officialOutcome, loaded, localCapabilities] = await Promise.all([
-      runOfficialSearch(input, context),
-      deps.loadRegistries(input.type),
-      runLocalCapabilities(input, context)
+      runOfficialSearch(input, context), deps.loadRegistries(input.type), runLocalCapabilities(input, context)
     ])
     const official = officialOutcome.result
     assertCurrent(context)
@@ -381,10 +382,12 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     const cacheKey = input.type ?? '*'
     const preferred = collectPreferredRegistryEntries(loaded.registries, input.type)
     const localByKey = deduplicateLocalCapabilities(localCapabilities, input.type)
+    if (deps.executionProfile?.wrapperSupported === false) {
+      for (const [k, v] of preferred) if (v.entry.type === 'wrapper') preferred.delete(k)
+      for (const [k, v] of localByKey) if (v.type === 'wrapper') localByKey.delete(k)
+    }
     const regIndex = getCachedIndex(
-      registryIndexCache,
-      cacheKey,
-      registryGenerationFingerprint(loaded.registries, preferred),
+      registryIndexCache, cacheKey, registryGenerationFingerprint(loaded.registries, preferred),
       () => [...preferred.values()].map(({ registry, entry }) => ({ ...entry, registry, entry }))
     )
     const localList = [...localByKey.values()]
@@ -398,7 +401,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
           )
         : undefined
     const typedOutcome =
-      input.type === 'wrapper'
+      input.type === 'wrapper' && process.env.PHI_V6_TYPED_SEARCH !== '0'
         ? selectTypedWrapperEntries({ preferred, localByKey, regIndex, localIndex, officialMatches: official.matches, input })
         : undefined
     const selected: TypedUnifiedSelectionItem[] = (

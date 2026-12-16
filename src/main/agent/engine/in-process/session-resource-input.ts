@@ -1,6 +1,12 @@
 import type { PhiExtensionEnvironmentBinding } from '../phi-extension'
+import {
+  resolveExecutionProfile,
+  type ExecutionProfile,
+  type ExecutionWorkMode
+} from '../phi-extension/lib/execution-profile'
 import type { MCPServerConfig } from '../mcp/omp-mcp'
 import type { PhiAgentDefinition } from '../../agents/definition'
+import { probeWsl } from '../../envs/wsl'
 import type {
   CapabilityCatalogSnapshot,
   PrerouterCatalogPackage,
@@ -310,4 +316,24 @@ export async function bindSessionEnvironment(
     variables,
     ...(input.pluginId ? { pluginId: input.pluginId } : {})
   }
+}
+
+export function resolveSessionExecutionProfile(input: {
+  isSshHost: boolean
+  workMode: ExecutionWorkMode
+}): ExecutionProfile {
+  let wslEnabled = false
+  if (!input.isSshHost && process.platform === 'win32') {
+    try {
+      wslEnabled = probeWsl().status === 'ready'
+    } catch {
+      wslEnabled = false
+    }
+  }
+  return resolveExecutionProfile({
+    platform: process.platform,
+    ...(input.isSshHost ? { hostKind: 'ssh' as const } : { wslEnabled }),
+    role: 'main',
+    workMode: input.workMode
+  })
 }

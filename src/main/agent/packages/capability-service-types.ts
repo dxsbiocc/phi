@@ -184,6 +184,8 @@ export interface CapabilityServiceDependencies {
   officialSearchTimeoutMs?: number
   /** Optional non-blocking diagnostics collector for capability search telemetry. */
   diagnostics?: CapabilityDiagnosticsCollector
+  /** Optional execution profile for platform/host compatibility filtering (e.g. native Windows). */
+  executionProfile?: { readonly platform: string; readonly hostKind: string; readonly wrapperSupported: boolean }
   assertCurrent?: (context: PhiHostRequestContext) => void
   searchOfficial?: (
     query: string,
