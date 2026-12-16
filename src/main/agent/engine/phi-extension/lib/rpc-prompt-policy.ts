@@ -106,6 +106,9 @@ export interface RpcPromptCapabilityCatalogPackage {
   readonly title?: string
   readonly summary?: string
   readonly installed?: boolean
+  readonly tags?: readonly string[]
+  readonly aliases?: readonly string[]
+  readonly tools?: readonly string[]
 }
 export interface RpcPromptCapabilities {
   readonly wrappers?: readonly RpcPromptCapabilityWrapper[]
@@ -258,11 +261,32 @@ function validateRpcPromptCapabilities(value: unknown): Readonly<RpcPromptCapabi
   if (value.catalogPackages !== undefined) {
     if (!Array.isArray(value.catalogPackages) || value.catalogPackages.length > 256)
       throw new Error('Invalid trusted Phi prompt capabilities')
+    const validateStringList = (raw: unknown): readonly string[] | undefined => {
+      if (raw === undefined) return undefined
+      if (!Array.isArray(raw) || raw.length > 32)
+        throw new Error('Invalid trusted Phi prompt capabilities')
+      const items: string[] = []
+      for (const entry of raw) {
+        if (!text(entry, 64) || entry.trim().length === 0)
+          throw new Error('Invalid trusted Phi prompt capabilities')
+        items.push(entry)
+      }
+      return items.length > 0 ? Object.freeze(items) : undefined
+    }
     result.catalogPackages = Object.freeze(
       value.catalogPackages.map((item) => {
         if (
           !record(item) ||
-          !hasOnlyKeys(item, ['id', 'type', 'title', 'summary', 'installed']) ||
+          !hasOnlyKeys(item, [
+            'id',
+            'type',
+            'title',
+            'summary',
+            'installed',
+            'tags',
+            'aliases',
+            'tools'
+          ]) ||
           !text(item.id, 256) ||
           item.id.trim().length === 0 ||
           (item.type !== 'wrapper' &&
@@ -274,12 +298,18 @@ function validateRpcPromptCapabilities(value: unknown): Readonly<RpcPromptCapabi
           (item.installed !== undefined && typeof item.installed !== 'boolean')
         )
           throw new Error('Invalid trusted Phi prompt capabilities')
+        const tags = validateStringList(item.tags)
+        const aliases = validateStringList(item.aliases)
+        const tools = validateStringList(item.tools)
         return Object.freeze({
           id: item.id,
           type: item.type,
           ...(item.title !== undefined ? { title: item.title } : {}),
           ...(item.summary !== undefined ? { summary: item.summary } : {}),
-          ...(item.installed !== undefined ? { installed: item.installed } : {})
+          ...(item.installed !== undefined ? { installed: item.installed } : {}),
+          ...(tags ? { tags } : {}),
+          ...(aliases ? { aliases } : {}),
+          ...(tools ? { tools } : {})
         })
       })
     )

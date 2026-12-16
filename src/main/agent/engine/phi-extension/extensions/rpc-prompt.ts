@@ -90,10 +90,16 @@ function buildRemoteCatalogEntries(
     if (pkg.type === 'wrapper' && installedWrapperIds.has(pkg.id)) continue
     if (pkg.type === 'skill' && installedSkillIds.has(pkg.id)) continue
     if (pkg.type === 'mcp' && connectedMcpServers.has(normMcpAlias(pkg.id))) continue
+    const mergedAliases = [
+      ...(pkg.aliases ?? []),
+      ...(pkg.tools ?? [])
+    ]
     entries.push({
       ref: { kind: pkg.type, source: 'official_package', packageId: pkg.id, id: pkg.id },
       title: pkg.title,
       summary: pkg.summary,
+      ...(pkg.tags && pkg.tags.length > 0 ? { tags: pkg.tags } : {}),
+      ...(mergedAliases.length > 0 ? { aliases: mergedAliases } : {}),
       generation,
       executionLocality:
         pkg.type === 'wrapper'

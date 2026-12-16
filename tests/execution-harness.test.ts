@@ -12,8 +12,7 @@ import {
 } from '../src/main/agent/engine/phi-extension'
 import {
   PollingCircuitBreaker,
-  isReadOnlyBashProbe,
-  preRoutedCapabilityBlockReason
+  isReadOnlyBashProbe
 } from '../src/main/agent/engine/phi-extension/lib/execution-harness'
 import { WriteLeaseStore } from '../src/main/agent/agents/write-leases'
 import {
@@ -367,27 +366,6 @@ test('harness caps deterministic length continuations and keeps user-cancelled a
     signal: new AbortController().signal
   })
   assert.equal(capped.length, 0, 'must stop continuing after hitting the consecutive cap')
-
-  // Heuristic pre-routing gate is completely disabled
-  assert.equal(
-    preRoutedCapabilityBlockReason({
-      toolName: 'bash',
-      input: { command: 'python3 analyze.py' },
-      activeTools: new Set(['bash', 'capability_search']),
-      preRoutedCapabilities: [
-        {
-          type: 'skill',
-          id: 'scanpy',
-          title: 'Scanpy',
-          installed: true,
-          action: 'read skill://scanpy'
-        }
-      ],
-      discoveredCapabilities: false,
-      preCallGateBlockedInRun: false
-    }),
-    undefined
-  )
 
   // User-cancelled run must NOT record unexpected failure on aborted assistant message
   const deps = makePersistenceDeps()

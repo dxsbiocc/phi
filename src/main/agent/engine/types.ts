@@ -484,6 +484,9 @@ export interface SessionResourceReloadInput {
       title: string
       summary: string
       kind?: string
+      tags?: readonly string[]
+      aliases?: readonly string[]
+      tools?: readonly string[]
     }>
   }
 }

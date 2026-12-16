@@ -1033,10 +1033,25 @@ test('Adversarial: BM25 cache hits on stable catalog reference, invalidates on m
           summary: '10x single-cell workflow',
           tools: ['starsolo', 'cellranger']
         }
+      ],
+      catalogPackages: [
+        {
+          id: 'workflow-nf-core-scrnaseq',
+          type: 'wrapper',
+          title: 'scRNA-seq',
+          summary: 'Single-cell quantification pipeline',
+          installed: false,
+          tags: ['scrnaseq'],
+          aliases: ['nf-core/scrnaseq'],
+          tools: ['starsolo', 'salmon']
+        }
       ]
     }
   })
   assert.deepEqual(validPolicy.capabilities?.wrappers?.[0]?.tools, ['starsolo', 'cellranger'])
+  assert.deepEqual(validPolicy.capabilities?.catalogPackages?.[0]?.tools, ['starsolo', 'salmon'])
+  assert.deepEqual(validPolicy.capabilities?.catalogPackages?.[0]?.tags, ['scrnaseq'])
+  assert.deepEqual(validPolicy.capabilities?.catalogPackages?.[0]?.aliases, ['nf-core/scrnaseq'])
   assert.throws(
     () =>
       rpcPromptPolicy({

@@ -1277,3 +1277,32 @@ test('capability_install tracks MCP install lifecycle in installJobs with packag
     f.cleanup()
   }
 })
+
+test('capability_search preserves wrapper tools on returned candidates for tool-to-wrapper lookup', async () => {
+  const f = fixture()
+  try {
+    const service = createCapabilityService({
+      ...f.deps,
+      listLocalInstalledCapabilities: async () => [
+        {
+          type: 'wrapper',
+          id: 'nf-core/workflows/scrnaseq',
+          title: 'scRNA-seq',
+          summary: 'Single-cell RNA-seq quantification pipeline',
+          enabled: true,
+          source: 'local',
+          tools: ['starsolo', 'alevin', 'kallisto', 'cellranger']
+        }
+      ]
+    })
+    const res = await service.search(
+      { ...session, query: 'STARsolo', type: 'wrapper' },
+      context
+    )
+    assert.equal(res.candidates.length, 1)
+    assert.equal(res.candidates[0].id, 'nf-core/workflows/scrnaseq')
+    assert.deepEqual(res.candidates[0].tools, ['starsolo', 'alevin', 'kallisto', 'cellranger'])
+  } finally {
+    f.cleanup()
+  }
+})

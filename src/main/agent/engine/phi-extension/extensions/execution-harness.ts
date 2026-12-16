@@ -43,7 +43,6 @@ import {
 } from '../lib/execution-harness'
 
 export interface ExecutionHarnessOptions {
-  now?: () => number
   writeLeases?: WriteLeaseStore
   /** Live check for whether the owning session is currently inside plan mode. */
   isPlanModeActive?: (ctx?: unknown) => boolean
@@ -495,14 +494,8 @@ class HarnessTracker {
     })
     const outcome = inspectToolResultGuidance({
       toolName: event.toolName,
-      args: event.input,
       resultText,
-      isError: event.isError,
-      durationMs: 0,
       activeTools,
-      discoveredCapabilitiesOrEnv: true,
-      adHocExecutionCount: 0,
-      capabilityNudgeCount: 0,
       loopNotice,
       pollingNotice
     })

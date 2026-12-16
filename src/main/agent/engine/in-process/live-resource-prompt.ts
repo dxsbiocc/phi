@@ -207,6 +207,9 @@ function computeLiveResourceFingerprint(input: {
     hasher.feedString(pkg.type)
     hasher.feedString(pkg.version ?? '')
     hasher.feedString(pkg.summary ?? '')
+    hasher.feedString((pkg.tags ?? []).join(','))
+    hasher.feedString((pkg.aliases ?? []).join(','))
+    hasher.feedString((pkg.tools ?? []).join(','))
   }
 
   const sortedUnavailable = [

@@ -483,14 +483,8 @@ test('execution harness recommends managed env tools cleanly without check_envir
 
   const missingDep = inspectToolResultGuidance({
     toolName: 'bash',
-    args: { command: 'python -c "import scanpy"' },
     resultText: "ModuleNotFoundError: No module named 'scanpy'",
-    isError: true,
-    durationMs: 100,
-    activeTools: normalActiveTools,
-    discoveredCapabilitiesOrEnv: false,
-    adHocExecutionCount: 1,
-    capabilityNudgeCount: 0
+    activeTools: normalActiveTools
   })
   assert.match(missingDep.guidance ?? '', /`env_build`/)
   assert.doesNotMatch(missingDep.guidance ?? '', /`check_environment`/)
@@ -512,6 +506,8 @@ test('main and remote system prompts prune inapplicable tool instructions when a
     /notebook_list|notebook_run_cell|localhost:8888|\.ipynb|Choosing between notebook cells and scripts/
   )
   assert.doesNotMatch(prunedMain, /download_file/)
+  assert.doesNotMatch(prunedMain, /capability_activate/)
+  assert.match(fullMain, /capability_activate/)
   // Core scientific identity, handoff, and tool contracts remain intact
   assert.match(prunedMain, /^§ Phi Role/)
   assert.match(prunedMain, /§ Capability & Environment Workflow/)

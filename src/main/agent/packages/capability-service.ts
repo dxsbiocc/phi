@@ -203,6 +203,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       installed: true,
       enabled: localEntry.enabled,
       size: 0,
+      ...(localEntry.tools && localEntry.tools.length > 0 ? { tools: [...localEntry.tools] } : {}),
       nextAction: localEntry.enabled ? 'ready' : 'enable'
     }
   }
@@ -388,7 +389,8 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
                     ? local.summary
                     : base.summary,
                 installed: true,
-                enabled: local.enabled
+                enabled: local.enabled,
+                ...(local.tools && local.tools.length > 0 ? { tools: [...local.tools] } : {})
               }
             : base
           if (entry.type !== 'mcp' || !deps.inspectMcpAuth) {
