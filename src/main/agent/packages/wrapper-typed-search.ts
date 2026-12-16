@@ -18,17 +18,21 @@ import {
 } from './capability-index-store'
 import { searchCapabilityIndex, type CapabilitySearchIndex } from './capability-matcher'
 import type { IndexedRegistryEntry, UnifiedSelectionItem } from './capability-search-selection'
-import type {
-  CapabilityCandidate,
-  CapabilityFamilyOverview,
-  LocalInstalledCapability
-} from './capability-service-types'
+import type { CapabilityFamilyOverview, LocalInstalledCapability } from './capability-service-types'
+import type { ParsedCapabilitySearchInput } from './capability-search-v6-state'
 import type { LocalRegistry, RegistryPackageEntry } from './installer-types'
 import type { PackageType } from './manifest'
-
-export const WRAPPER_KINDS: readonly WrapperKind[] = ['module', 'subworkflow', 'workflow']
-export const MAX_SEARCH_RESPONSE_CHARS = 4000
-export const MAX_DETAIL_SUMMARY_CHARS = 2000
+export {
+  buildDetailRef,
+  createSearchV6SessionState,
+  fitCandidatesToTextBudget,
+  MAX_DETAIL_SUMMARY_CHARS,
+  MAX_SEARCH_RESPONSE_CHARS,
+  parseCapabilitySearchInput,
+  WRAPPER_KINDS,
+  type ParsedCapabilitySearchInput,
+  type SearchV6SessionState
+} from './capability-search-v6-state'
 
 /** Shared operation verbs that can never independently prove a tool family (v6 §4.2). */
 const SHARED_OPERATION_WORDS = new Set([
@@ -127,28 +131,79 @@ function tokenizeCompound(text: string): string[] {
     .filter(Boolean)
 }
 
+/** Optimal String Alignment (Damerau-Levenshtein) distance: adjacent transpositions cost 1. */
 function levenshtein(a: string, b: string): number {
   if (a === b) return 0
-  if (a.length === 0) return b.length
-  if (b.length === 0) return a.length
-  const prev = new Array<number>(b.length + 1)
-  const curr = new Array<number>(b.length + 1)
-  for (let j = 0; j <= b.length; j += 1) prev[j] = j
-  for (let i = 1; i <= a.length; i += 1) {
+  const m = a.length
+  const n = b.length
+  if (m === 0) return n
+  if (n === 0) return m
+  let prev2 = new Array<number>(n + 1).fill(0)
+  let prev = new Array<number>(n + 1)
+  let curr = new Array<number>(n + 1)
+  for (let j = 0; j <= n; j += 1) prev[j] = j
+  for (let i = 1; i <= m; i += 1) {
     curr[0] = i
-    for (let j = 1; j <= b.length; j += 1) {
+    for (let j = 1; j <= n; j += 1) {
       const cost = a[i - 1] === b[j - 1] ? 0 : 1
-      curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost)
+      let d = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost)
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        d = Math.min(d, prev2[j - 2]! + 1)
+      }
+      curr[j] = d
     }
-    for (let j = 0; j <= b.length; j += 1) prev[j] = curr[j]!
+    const tmp = prev2
+    prev2 = prev
+    prev = curr
+    curr = tmp
   }
-  return prev[b.length]!
+  return prev[n]!
+}
+
+const NEGATION_FILLER_TOKENS = new Set([
+  'the',
+  'a',
+  'an',
+  'this',
+  'that',
+  'it',
+  'my',
+  'any',
+  'extra',
+  'additional',
+  'unnecessary',
+  're'
+])
+
+const TRIM_TOOL_TOKENS = new Set(['trim', 'trimming', 'fastp', 'trimgalore', 'cutadapt', 'bbduk'])
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function extractProhibitedTools(query: string): {
+  prohibitedTokens: Set<string>
+  positiveQuery: string
+} {
+  const prohibitedTokens = new Set<string>()
+  const pattern =
+    /(?:(?:不要用|不用|不做|不要|跳过|排除|别用|禁止)\s*|\b(?:without|no|skip|exclude|avoid|not\s+using|don'?t\s+use)\s+)([a-z0-9][a-z0-9_-]{1,31})/giu
+  const positiveQuery = query.replace(pattern, (match, rawTok: string) => {
+    const tok = rawTok.toLowerCase().replace(/^[_-]+|[_-]+$/g, '')
+    if (tok.length >= 2 && !NEGATION_FILLER_TOKENS.has(tok)) {
+      prohibitedTokens.add(tok)
+      return ' '
+    }
+    return match
+  })
+  return { prohibitedTokens, positiveQuery }
 }
 
 interface StageSignals {
   readonly singleStepOnly: boolean
   readonly prohibitTrim: boolean
   readonly prohibitResort: boolean
+  readonly prohibitedTokens: ReadonlySet<string>
   readonly hasSortedBam: boolean
   readonly hasBamIndex: boolean
   readonly wantsSort: boolean
@@ -163,20 +218,23 @@ interface StageSignals {
 
 function extractStageSignals(
   query: string,
+  positiveQuery: string,
+  prohibitedTokens: ReadonlySet<string>,
   inputs: readonly string[] = [],
   outputs: readonly string[] = []
 ): StageSignals {
   const qLower = query.toLowerCase()
+  const posLower = positiveQuery.toLowerCase()
   const inText = inputs.join(' ').toLowerCase()
   const outText = outputs.join(' ').toLowerCase()
-  const combinedOut = `${qLower} ${outText}`
+  const combinedOut = `${posLower} ${outText}`
 
   const singleStepOnly =
-    /(?:只排序|只补|只出|只看|只做|只需要这一步|仅做|仅出|\bonly\b|\bjust\b)/iu.test(qLower)
+    /(?:只排序|只补|只出|只看|只做|只要|只需要这一步|仅做|仅出|\bonly\b|\bjust\b)/iu.test(qLower)
   const prohibitTrim =
     /(?:不做剪切|不剪切|不要剪切|跳过剪切|不修剪|不做修剪|no\s+trim|without\s+trim|skip\s+trim)/iu.test(
       qLower
-    )
+    ) || [...prohibitedTokens].some((tok) => TRIM_TOOL_TOKENS.has(tok))
   const hasSortedBam =
     /(?:已排序|排序好|已有排序|sorted\s*bam|already\s+sorted)/iu.test(`${qLower} ${inText}`)
   const hasBamIndex =
@@ -184,12 +242,13 @@ function extractStageSignals(
     /(?:索引可用|已有索引|已建索引|already\s+indexed)/iu.test(qLower)
   const prohibitResort =
     hasSortedBam ||
+    prohibitedTokens.has('sort') ||
     /(?:不要重排|不重新排序|no\s+re-?sort|skip\s+sort|without\s+sort)/iu.test(qLower)
 
   const wantsSort =
     !prohibitResort &&
     (/(?:排序|\bsort\b)/iu.test(outText) ||
-      (/(?:排序|\bsort\b)/iu.test(qLower) && !hasSortedBam))
+      (/(?:排序|\bsort\b)/iu.test(posLower) && !hasSortedBam))
   const wantsIndex =
     !hasBamIndex && (/(?:建索引|索引|\bindex\b)/iu.test(combinedOut))
   const wantsStats =
@@ -214,6 +273,7 @@ function extractStageSignals(
     singleStepOnly,
     prohibitTrim,
     prohibitResort,
+    prohibitedTokens,
     hasSortedBam,
     hasBamIndex,
     wantsSort,
@@ -299,20 +359,34 @@ function extractOperationHints(
 
 export function rankTypedWrappers<T>(
   allWrappers: readonly TypedWrapperItem<T>[],
-  params: WrapperTypedSearchParams
+  params: WrapperTypedSearchParams,
+  precomputedKnownFamilies?: ReadonlySet<string>
 ): WrapperTypedSearchOutcome<T> {
-  const knownFamilies = new Set<string>()
-  for (const w of allWrappers) {
-    if (w.wrapperKind === 'module' && w.familyId) {
-      knownFamilies.add(w.familyId.toLowerCase())
+  let knownFamilies: ReadonlySet<string>
+  if (precomputedKnownFamilies) {
+    knownFamilies = precomputedKnownFamilies
+  } else {
+    const built = new Set<string>()
+    for (const w of allWrappers) {
+      if (w.wrapperKind === 'module' && w.familyId) {
+        built.add(w.familyId.toLowerCase())
+      }
     }
+    knownFamilies = built
   }
 
-  const compoundTokens = tokenizeCompound(params.query)
+  const { prohibitedTokens, positiveQuery } = extractProhibitedTools(params.query)
+  const compoundTokens = tokenizeCompound(positiveQuery)
   const explicitFamily = params.familyId ? normalizeFamilyToken(params.familyId) : undefined
-  const signals = extractStageSignals(params.query, params.inputs, params.outputs)
+  const signals = extractStageSignals(
+    params.query,
+    positiveQuery,
+    prohibitedTokens,
+    params.inputs,
+    params.outputs
+  )
 
-  // Detect family from explicit parameter or query tokens (exact or typo).
+  // Detect family from explicit parameter or positive (non-negated) query tokens.
   const detectedFamily = explicitFamily
     ? { familyId: explicitFamily, exact: knownFamilies.has(explicitFamily), matchedToken: explicitFamily }
     : params.wrapperKind === undefined || params.wrapperKind === 'module'
@@ -323,7 +397,7 @@ export function rankTypedWrappers<T>(
     detectedFamily && !detectedFamily.exact && !explicitFamily ? detectedFamily.familyId : undefined
 
   const opHints = extractOperationHints(
-    params.query,
+    positiveQuery,
     detectedFamily?.familyId,
     detectedFamily?.matchedToken
   )
@@ -390,12 +464,33 @@ export function rankTypedWrappers<T>(
 
   const qNorm = params.query.trim().toLowerCase()
 
+  const prohibitedPatterns = [...signals.prohibitedTokens].map((tok) => ({
+    tok,
+    idRegex: new RegExp(`(?:^|[-_/])${escapeRegExp(tok)}(?:[-_/]|$)`, 'i')
+  }))
+
   for (const w of pool) {
     // Hard exclusions for explicit prohibitions / already-satisfied prerequisites (v6 §4.3 step 1-2).
-    const isTrimSubworkflow =
-      w.wrapperKind === 'subworkflow' &&
-      itemIncludesStep(w, /\b(?:trim|fastp|trimgalore|cutadapt)\b/i)
-    if (signals.prohibitTrim && isTrimSubworkflow) {
+    if (prohibitedPatterns.length > 0) {
+      const familyLower = w.familyId?.toLowerCase()
+      const hitsProhibited = prohibitedPatterns.some(
+        ({ tok, idRegex }) =>
+          familyLower === tok ||
+          idRegex.test(w.id) ||
+          w.tools.some((tool) => tool.toLowerCase() === tok)
+      )
+      if (hitsProhibited) continue
+    }
+
+    const isTrimWrapper =
+      (w.wrapperKind === 'subworkflow' &&
+        itemIncludesStep(w, /\b(?:trim|fastp|fastplong|trimgalore|cutadapt|trimmomatic)\b/i)) ||
+      (w.wrapperKind === 'module' &&
+        (/(?:^|[-_/])(?:trim|trimgalore|cutadapt|trimmomatic|fastp|fastplong)(?:[-_/]|$)/i.test(w.id) ||
+          /\b(?:adapter|quality|read)[\s/]+trim(?:ming)?\b|\btrim\s+(?:adapters?|reads?)\b/i.test(
+            w.summary
+          )))
+    if (signals.prohibitTrim && isTrimWrapper) {
       continue
     }
 
@@ -424,9 +519,17 @@ export function rankTypedWrappers<T>(
           if (opLower === hint || w.id.toLowerCase().endsWith(`-${hint}`) || w.id.toLowerCase().endsWith(`/${hint}`)) {
             score += 120
             opMatched = true
-          } else if (opLower && levenshtein(hint, opLower) <= 1 && hint.length >= 4) {
-            score += 55
-            opMatched = true
+          } else if (opLower && hint.length >= 4) {
+            const maxDist = hint.length >= 6 && opLower.length >= 5 ? 2 : 1
+            const dist =
+              Math.abs(hint.length - opLower.length) <= maxDist ? levenshtein(hint, opLower) : maxDist + 1
+            if (dist <= maxDist) {
+              score += dist === 1 ? 60 : 40
+              opMatched = true
+            } else if (w.summary.toLowerCase().includes(hint)) {
+              score += 25
+              opMatched = true
+            }
           } else if (w.summary.toLowerCase().includes(hint)) {
             score += 25
             opMatched = true
@@ -448,14 +551,22 @@ export function rankTypedWrappers<T>(
 
     if (wantsOnlySingleStep) {
       if (w.wrapperKind === 'module') {
-        score += 45
-        if (signals.wantsFlagstat && /flagstat/i.test(w.id)) {
-          score += 90
-          if (!detectedFamily && w.familyId?.toLowerCase() === 'samtools') score += 5
+        const matchesFlagstat = signals.wantsFlagstat && /flagstat/i.test(w.id)
+        const matchesSort = signals.wantsSort && /sort/i.test(w.id)
+        const matchesFastqc = signals.wantsFastqc && /fastqc/i.test(w.id)
+        if (matchesFlagstat) {
+          // Cap BM25 summary verbosity noise when no family is named so canonical samtools wins cleanly.
+          if (!detectedFamily) {
+            score = Math.min(w.baseScore, 15) + 45 + 90 + (w.familyId?.toLowerCase() === 'samtools' ? 12 : 0)
+          } else {
+            score += 45 + 90
+          }
+        } else if (matchesSort || matchesFastqc) {
+          score += 45 + 90
+        } else if (score > 0) {
+          score += 45
         }
-        if (signals.wantsSort && /sort/i.test(w.id)) score += 90
-        if (signals.wantsFastqc && /fastqc/i.test(w.id)) score += 90
-      } else if (w.wrapperKind === 'subworkflow' || w.wrapperKind === 'workflow') {
+      } else if (score > 0 && (w.wrapperKind === 'subworkflow' || w.wrapperKind === 'workflow')) {
         score -= 40
       }
     }
@@ -535,297 +646,70 @@ export function rankTypedWrappers<T>(
   }
 }
 
-export function buildDetailRef(generation: string, type: string, id: string): string {
-  const safeGen = generation.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 24) || 'v1'
-  return `cap:${safeGen}:${type}:${id}`
-}
-
-/**
- * Enforces the v6 §6.1 4,000-character JSON-safe text budget on search candidates
- * without ever truncating JSON structure or dropping required identifiers.
- */
-export function fitCandidatesToTextBudget(
-  candidates: readonly CapabilityCandidate[],
-  maxChars: number = MAX_SEARCH_RESPONSE_CHARS
-): CapabilityCandidate[] {
-  const out: CapabilityCandidate[] = []
-  let used = 256 // reserve overhead for envelope fields
-  for (const candidate of candidates) {
-    const cost = JSON.stringify(candidate).length + 2
-    if (out.length > 0 && used + cost > maxChars) break
-    out.push(candidate)
-    used += cost
-  }
-  return out
-}
-
-export interface ParsedCapabilitySearchInput {
-  readonly runtimeSessionId: string
-  readonly mode: 'query' | 'detail' | 'cursor'
-  readonly query: string
-  readonly type?: import('./manifest').PackageType
-  readonly limit: number
-  readonly wrapperKind?: WrapperKind
-  readonly familyId?: string
-  readonly inputs?: readonly string[]
-  readonly outputs?: readonly string[]
-  readonly detailRef?: string
-  readonly cursor?: string
-}
-
-const VALID_PACKAGE_TYPES = new Set(['plugin', 'skill', 'wrapper', 'mcp'])
-
-function parseStringArray(raw: unknown, field: string): readonly string[] | undefined {
-  if (raw === undefined) return undefined
-  if (!Array.isArray(raw) || raw.length > 10) {
-    throw new Error(`功能搜索参数无效：${field} 必须是最多 10 项的字符串数组`)
-  }
-  const out: string[] = []
-  for (const item of raw) {
-    if (typeof item !== 'string' || !item.trim() || item.length > 120) {
-      throw new Error(`功能搜索参数无效：${field} 中包含无效条目`)
-    }
-    out.push(item.trim())
-  }
-  return out
-}
-
-export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySearchInput {
-  if (!params || typeof params !== 'object' || Array.isArray(params)) {
-    throw new Error('功能搜索参数无效')
-  }
-  const rec = params as Record<string, unknown>
-  const sessionId = rec.runtimeSessionId
-  if (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 256) {
-    throw new Error('功能搜索参数无效')
-  }
-
-  const hasDetail = rec.detail !== undefined
-  const hasCursor = rec.cursor !== undefined
-  const hasQuery = rec.query !== undefined
-  const hasFilter =
-    rec.type !== undefined ||
-    rec.wrapperKind !== undefined ||
-    rec.familyId !== undefined ||
-    rec.inputs !== undefined ||
-    rec.outputs !== undefined
-
-  if (hasDetail && (hasCursor || hasQuery || hasFilter)) {
-    throw new Error('功能搜索参数冲突：detail 与 query/cursor/过滤参数互斥，请单独传入 detail')
-  }
-  if (hasCursor && (hasDetail || hasQuery || hasFilter)) {
-    throw new Error('功能搜索参数冲突：cursor 与 query/detail/过滤参数互斥，请单独传入 cursor')
-  }
-
-  if (hasDetail) {
-    if (typeof rec.detail !== 'string' || !rec.detail.trim() || rec.detail.length > 200) {
-      throw new Error('功能搜索参数无效：detail 必须是非空 detailRef 字符串')
-    }
-    return {
-      runtimeSessionId: sessionId,
-      mode: 'detail',
-      query: '',
-      limit: 1,
-      detailRef: rec.detail.trim()
-    }
-  }
-
-  if (hasCursor) {
-    if (typeof rec.cursor !== 'string' || !rec.cursor.trim() || rec.cursor.length > 200) {
-      throw new Error('功能搜索参数无效：cursor 必须是非空游标字符串')
-    }
-    return {
-      runtimeSessionId: sessionId,
-      mode: 'cursor',
-      query: '',
-      limit: 8,
-      cursor: rec.cursor.trim()
-    }
-  }
-
-  if (typeof rec.query !== 'string' || !rec.query.trim() || rec.query.length > 500) {
-    throw new Error('功能搜索参数无效')
-  }
-
-  let normalizedType: import('./manifest').PackageType | undefined
-  if (rec.type !== undefined) {
-    const rawType = rec.type === 'connector' ? 'mcp' : rec.type
-    if (typeof rawType !== 'string' || !VALID_PACKAGE_TYPES.has(rawType)) {
-      throw new Error('功能搜索参数无效')
-    }
-    normalizedType = rawType as import('./manifest').PackageType
-  }
-
-  let wrapperKind: WrapperKind | undefined
-  if (rec.wrapperKind !== undefined) {
-    if (typeof rec.wrapperKind !== 'string' || !WRAPPER_KINDS.includes(rec.wrapperKind as WrapperKind)) {
-      throw new Error('功能搜索参数无效：wrapperKind 仅支持 module、subworkflow 或 workflow')
-    }
-    wrapperKind = rec.wrapperKind as WrapperKind
-  }
-
-  let familyId: string | undefined
-  if (rec.familyId !== undefined) {
-    if (typeof rec.familyId !== 'string' || !rec.familyId.trim() || rec.familyId.length > 80) {
-      throw new Error('功能搜索参数无效：familyId 必须是非空字符串')
-    }
-    familyId = rec.familyId.trim()
-  }
-
-  const inputs = parseStringArray(rec.inputs, 'inputs')
-  const outputs = parseStringArray(rec.outputs, 'outputs')
-
-  const hasWrapperOnlyParams =
-    wrapperKind !== undefined ||
-    familyId !== undefined ||
-    (inputs !== undefined && inputs.length > 0) ||
-    (outputs !== undefined && outputs.length > 0)
-
-  if (hasWrapperOnlyParams && normalizedType !== undefined && normalizedType !== 'wrapper') {
-    throw new Error(
-      `功能搜索参数冲突：wrapperKind/familyId/inputs/outputs 仅适用于 type="wrapper"，不能与 type="${normalizedType}" 同时使用`
-    )
-  }
-
-  if (familyId !== undefined && wrapperKind !== undefined && wrapperKind !== 'module') {
-    throw new Error(
-      `功能搜索参数冲突：familyId 仅适用于 wrapperKind="module"，不能与 wrapperKind="${wrapperKind}" 同时使用`
-    )
-  }
-
-  if (hasWrapperOnlyParams && normalizedType === undefined) {
-    normalizedType = 'wrapper'
-  }
-  if (familyId !== undefined && wrapperKind === undefined) {
-    wrapperKind = 'module'
-  }
-
-  if (
-    rec.limit !== undefined &&
-    (!Number.isInteger(rec.limit) || Number(rec.limit) < 1 || Number(rec.limit) > 50)
-  ) {
-    throw new Error('功能搜索参数无效')
-  }
-
-  return {
-    runtimeSessionId: sessionId,
-    mode: 'query',
-    query: rec.query.trim(),
-    ...(normalizedType !== undefined ? { type: normalizedType } : {}),
-    limit: Math.min(20, Number(rec.limit ?? 8)),
-    ...(wrapperKind !== undefined ? { wrapperKind } : {}),
-    ...(familyId !== undefined ? { familyId } : {}),
-    ...(inputs !== undefined ? { inputs } : {}),
-    ...(outputs !== undefined ? { outputs } : {})
-  }
-}
-
-export interface SearchV6SessionState {
-  rememberDetail(sessionId: string, candidate: CapabilityCandidate): string
-  getDetail(
-    sessionId: string,
-    detailRef: string
-  ): import('./capability-service-types').CapabilityDetailSummary | undefined
-  createCursor(
-    sessionId: string,
-    remaining: readonly CapabilityCandidate[],
-    pageSize: number
-  ): string
-  consumeCursor(
-    sessionId: string,
-    cursor: string
-  ): { candidates: CapabilityCandidate[]; nextCursor?: string } | undefined
-}
-
-export function createSearchV6SessionState(generationProvider: () => string): SearchV6SessionState {
-  const details = new Map<
-    string,
-    {
-      sessionId: string
-      createdAt: number
-      summary: import('./capability-service-types').CapabilityDetailSummary
-    }
-  >()
-  const cursors = new Map<
-    string,
-    { sessionId: string; createdAt: number; remaining: CapabilityCandidate[]; pageSize: number }
-  >()
-  let cursorSeq = 0
-
-  function prune(): void {
-    const now = Date.now()
-    const ttl = 10 * 60 * 1000
-    for (const [k, v] of details) if (now - v.createdAt > ttl) details.delete(k)
-    for (const [k, v] of cursors) if (now - v.createdAt > ttl) cursors.delete(k)
-    while (details.size > 512) details.delete(details.keys().next().value!)
-    while (cursors.size > 128) cursors.delete(cursors.keys().next().value!)
-  }
-
-  return {
-    rememberDetail(sessionId, candidate) {
-      prune()
-      const ref =
-        candidate.detailRef || buildDetailRef(generationProvider(), candidate.type, candidate.id)
-      const clampedSummary =
-        candidate.summary.length > MAX_DETAIL_SUMMARY_CHARS - 300
-          ? `${candidate.summary.slice(0, MAX_DETAIL_SUMMARY_CHARS - 301).trimEnd()}…`
-          : candidate.summary
-      details.set(`${sessionId}\0${ref}`, {
-        sessionId,
-        createdAt: Date.now(),
-        summary: {
-          detailRef: ref,
-          type: candidate.type,
-          id: candidate.id,
-          title: candidate.title,
-          summary: clampedSummary,
-          version: candidate.version,
-          source: candidate.source,
-          installed: candidate.installed,
-          enabled: candidate.enabled,
-          ...(candidate.wrapperKind ? { wrapperKind: candidate.wrapperKind } : {}),
-          ...(candidate.familyId ? { familyId: candidate.familyId } : {}),
-          ...(candidate.tools && candidate.tools.length > 0 ? { tools: [...candidate.tools] } : {}),
-          ...(candidate.nextAction ? { nextAction: candidate.nextAction } : {})
-        }
-      })
-      return ref
-    },
-    getDetail(sessionId, detailRef) {
-      prune()
-      return details.get(`${sessionId}\0${detailRef}`)?.summary
-    },
-    createCursor(sessionId, remaining, pageSize) {
-      prune()
-      cursorSeq += 1
-      const token = `cur_${Date.now().toString(36)}_${cursorSeq.toString(36)}`
-      cursors.set(`${sessionId}\0${token}`, {
-        sessionId,
-        createdAt: Date.now(),
-        remaining: [...remaining],
-        pageSize
-      })
-      return token
-    },
-    consumeCursor(sessionId, cursor) {
-      prune()
-      const entry = cursors.get(`${sessionId}\0${cursor}`)
-      if (!entry) return undefined
-      const page = fitCandidatesToTextBudget(entry.remaining.slice(0, entry.pageSize))
-      const rest = entry.remaining.slice(page.length)
-      let nextCursor: string | undefined
-      if (rest.length > 0) {
-        nextCursor = this.createCursor(sessionId, rest, entry.pageSize)
-      }
-      return { candidates: page, ...(nextCursor ? { nextCursor } : {}) }
-    }
-  }
-}
 
 export interface TypedUnifiedSelectionItem extends UnifiedSelectionItem {
   wrapperKind?: WrapperKind
   familyId?: string
   stageNote?: string
+}
+
+interface CachedRegistryWrapperEntry {
+  readonly key: string
+  readonly registry: LocalRegistry
+  readonly entry: RegistryPackageEntry
+  readonly id: string
+  readonly title: string
+  readonly summary: string
+  readonly tools: readonly string[]
+  readonly wrapperKind: WrapperKind
+  readonly familyId?: string
+  readonly operation?: string
+}
+
+interface CachedRegistryWrapperCatalog {
+  readonly entries: readonly CachedRegistryWrapperEntry[]
+  readonly keySet: ReadonlySet<string>
+  readonly knownFamilies: ReadonlySet<string>
+}
+
+const cachedRegistryWrapperCatalogs = new WeakMap<
+  CapabilitySearchIndex<IndexedRegistryEntry>,
+  CachedRegistryWrapperCatalog
+>()
+
+function getCachedRegistryWrapperCatalog(
+  regIndex: CapabilitySearchIndex<IndexedRegistryEntry>,
+  preferred: ReadonlyMap<string, { registry: LocalRegistry; entry: RegistryPackageEntry }>
+): CachedRegistryWrapperCatalog {
+  const existing = cachedRegistryWrapperCatalogs.get(regIndex)
+  if (existing) return existing
+  const entries: CachedRegistryWrapperEntry[] = []
+  const keySet = new Set<string>()
+  const knownFamilies = new Set<string>()
+  for (const [key, { registry, entry }] of preferred) {
+    if (entry.type !== 'wrapper') continue
+    const tools = (entry as { tools?: readonly string[] }).tools ?? []
+    const meta = extractWrapperMeta({ id: entry.id, title: entry.title, category: entry.category, tools })
+    keySet.add(key)
+    if (meta.wrapperKind === 'module' && meta.familyId) {
+      knownFamilies.add(meta.familyId.toLowerCase())
+    }
+    entries.push({
+      key,
+      registry,
+      entry,
+      id: entry.id,
+      title: entry.title,
+      summary: entry.summary,
+      tools,
+      wrapperKind: meta.wrapperKind,
+      ...(meta.familyId ? { familyId: meta.familyId } : {}),
+      ...(meta.operation ? { operation: meta.operation } : {})
+    })
+  }
+  const built: CachedRegistryWrapperCatalog = { entries, keySet, knownFamilies }
+  cachedRegistryWrapperCatalogs.set(regIndex, built)
+  return built
 }
 
 export function selectTypedWrapperEntries(params: {
@@ -841,9 +725,11 @@ export function selectTypedWrapperEntries(params: {
   didYouMeanFamily?: string
 } {
   const { preferred, localByKey, regIndex, localIndex, officialMatches, input } = params
+  const { positiveQuery } = extractProhibitedTools(input.query)
+  const bm25Query = positiveQuery.trim() || input.query
   const scoreByKey = new Map<string, { score: number; suite?: string }>()
   if (regIndex.docCount > 0) {
-    for (const hit of searchCapabilityIndex(regIndex, input.query, regIndex.docCount)) {
+    for (const hit of searchCapabilityIndex(regIndex, bm25Query, regIndex.docCount)) {
       if (hit.entry.entry.type !== 'wrapper') continue
       scoreByKey.set(`wrapper:${hit.entry.entry.id}`, { score: hit.score })
     }
@@ -873,7 +759,7 @@ export function selectTypedWrapperEntries(params: {
     }
   }
   if (localIndex && localIndex.docCount > 0) {
-    for (const hit of searchCapabilityIndex(localIndex, input.query, localIndex.docCount)) {
+    for (const hit of searchCapabilityIndex(localIndex, bm25Query, localIndex.docCount)) {
       if (hit.entry.type !== 'wrapper') continue
       const key = resolveLocalMergeKey(hit.entry)
       const prev = scoreByKey.get(key)
@@ -883,30 +769,46 @@ export function selectTypedWrapperEntries(params: {
     }
   }
 
-  const allKeys = new Set<string>()
-  for (const [key, { entry }] of preferred) if (entry.type === 'wrapper') allKeys.add(key)
-  for (const key of localByMergedKey.keys()) allKeys.add(key)
-
-  const pool: TypedWrapperItem<UnifiedSelectionItem>[] = []
-  for (const key of allKeys) {
-    const pref = preferred.get(key)
-    const local = localByMergedKey.get(key)
-    const entry = pref?.entry
-    const id = entry?.id ?? local!.id
-    const title = entry?.title ?? local!.title
-    const summary = entry?.summary ?? local!.summary
-    const tools = [...(local?.tools ?? []), ...((entry as { tools?: readonly string[] } | undefined)?.tools ?? [])]
-    const meta = extractWrapperMeta({ id, title, category: entry?.category, tools })
-    const hit = scoreByKey.get(key)
-    pool.push({
+  const catalog = getCachedRegistryWrapperCatalog(regIndex, preferred)
+  const pool: TypedWrapperItem<UnifiedSelectionItem>[] = new Array(catalog.entries.length)
+  for (let i = 0; i < catalog.entries.length; i += 1) {
+    const cached = catalog.entries[i]!
+    const local = localByMergedKey.get(cached.key)
+    const hit = scoreByKey.get(cached.key)
+    pool[i] = {
       item: {
-        ...(pref ? { registry: pref.registry, entry: pref.entry } : {}),
+        registry: cached.registry,
+        entry: cached.entry,
         ...(hit?.suite ? { suite: hit.suite } : {}),
         ...(local ? { local } : {})
       },
-      id,
-      title,
-      summary,
+      id: cached.id,
+      title: cached.title,
+      summary: cached.summary,
+      tools: local?.tools && local.tools.length > 0 ? [...local.tools, ...cached.tools] : cached.tools,
+      wrapperKind: cached.wrapperKind,
+      ...(cached.familyId ? { familyId: cached.familyId } : {}),
+      ...(cached.operation ? { operation: cached.operation } : {}),
+      baseScore: hit?.score ?? 0
+    }
+  }
+
+  let knownFamilies: ReadonlySet<string> = catalog.knownFamilies
+  let extendedFamilies: Set<string> | undefined
+  for (const [key, local] of localByMergedKey) {
+    if (catalog.keySet.has(key)) continue
+    const tools = local.tools ?? []
+    const meta = extractWrapperMeta({ id: local.id, title: local.title, tools })
+    if (meta.wrapperKind === 'module' && meta.familyId && !catalog.knownFamilies.has(meta.familyId.toLowerCase())) {
+      extendedFamilies ??= new Set(catalog.knownFamilies)
+      extendedFamilies.add(meta.familyId.toLowerCase())
+    }
+    const hit = scoreByKey.get(key)
+    pool.push({
+      item: { local, ...(hit?.suite ? { suite: hit.suite } : {}) },
+      id: local.id,
+      title: local.title,
+      summary: local.summary,
       tools,
       wrapperKind: meta.wrapperKind,
       ...(meta.familyId ? { familyId: meta.familyId } : {}),
@@ -914,15 +816,20 @@ export function selectTypedWrapperEntries(params: {
       baseScore: hit?.score ?? 0
     })
   }
+  if (extendedFamilies) knownFamilies = extendedFamilies
 
-  const outcome = rankTypedWrappers(pool, {
-    query: input.query,
-    wrapperKind: input.wrapperKind,
-    familyId: input.familyId,
-    inputs: input.inputs,
-    outputs: input.outputs,
-    limit: input.limit
-  })
+  const outcome = rankTypedWrappers(
+    pool,
+    {
+      query: input.query,
+      wrapperKind: input.wrapperKind,
+      familyId: input.familyId,
+      inputs: input.inputs,
+      outputs: input.outputs,
+      limit: input.limit
+    },
+    knownFamilies
+  )
   return {
     selected: outcome.ranked.map((r) => ({
       ...r.item,

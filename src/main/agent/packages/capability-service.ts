@@ -131,6 +131,10 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
   const v6SearchState = createSearchV6SessionState(() => 'v6')
   const registryIndexCache = new Map<string, CachedSearchIndex<IndexedRegistryEntry>>()
   const localIndexCache = new Map<string, CachedSearchIndex<LocalInstalledCapability>>()
+  const registrySnapshots = new WeakMap<
+    LocalRegistry,
+    { snapshot: LocalRegistry; entryByKey: Map<string, RegistryPackageEntry> }
+  >()
   const listInstalled =
     deps.listInstalled ?? (() => listInstalledPackages({ agentDir: deps.agentDir }))
   const planningOptions = { agentDir: deps.agentDir, appVersion: deps.appVersion }
@@ -140,21 +144,34 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     deps.officialSearchTimeoutMs ?? DEFAULT_OFFICIAL_SEARCH_TIMEOUT_MS
   )
 
+  function getRegistrySnapshot(registry: LocalRegistry) {
+    let cached = registrySnapshots.get(registry)
+    if (!cached) {
+      const snapshot = structuredClone(registry)
+      const entryByKey = new Map<string, RegistryPackageEntry>()
+      for (const item of snapshot.packages) {
+        entryByKey.set(`${item.type}:${item.id}:${item.version}`, item)
+      }
+      cached = { snapshot, entryByKey }
+      registrySnapshots.set(registry, cached)
+    }
+    return cached
+  }
+
   function remember(
     sessionId: string,
     registry: LocalRegistry,
     entry: RegistryPackageEntry,
     installed: InstalledPackage[],
     prepare?: CapabilityPrepare,
-    suite?: string
+    suite?: string,
+    installedByKey?: ReadonlyMap<string, InstalledPackage>
   ): CapabilityCandidate {
     pruneCandidates()
     while (remembered.size >= MAX_CANDIDATES) remembered.delete(remembered.keys().next().value!)
     const candidateId = randomUUID()
-    const snapshot = structuredClone(registry)
-    const fixedEntry = snapshot.packages.find(
-      (item) => item.type === entry.type && item.id === entry.id && item.version === entry.version
-    )!
+    const { snapshot, entryByKey } = getRegistrySnapshot(registry)
+    const fixedEntry = entryByKey.get(`${entry.type}:${entry.id}:${entry.version}`)!
     remembered.set(candidateId, {
       sessionId,
       createdAt: Date.now(),
@@ -163,7 +180,9 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       ...(suite ? { suite } : {}),
       ...(prepare ? { prepare } : {})
     })
-    const current = installed.find((item) => item.type === entry.type && item.id === entry.id)
+    const current = installedByKey
+      ? installedByKey.get(`${entry.type}:${entry.id}`)
+      : installed.find((item) => item.type === entry.type && item.id === entry.id)
     return {
       candidateId,
       type: entry.type,
@@ -357,6 +376,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     const official = officialOutcome.result
     assertCurrent(context)
     const installed = listInstalled()
+    const installedByKey = new Map(installed.map((item) => [`${item.type}:${item.id}`, item]))
     const cacheKey = input.type ?? '*'
     const preferred = collectPreferredRegistryEntries(loaded.registries, input.type)
     const localByKey = deduplicateLocalCapabilities(localCapabilities, input.type)
@@ -388,7 +408,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       selected.map(async ({ registry, entry, suite, local, wrapperKind, familyId, stageNote }) => {
         let built: CapabilityCandidate
         if (registry && entry) {
-          const base = remember(input.runtimeSessionId, registry, entry, installed, undefined, suite)
+          const base = remember(input.runtimeSessionId, registry, entry, installed, undefined, suite, installedByKey)
           const shadowed = local
             ? {
                 ...base,

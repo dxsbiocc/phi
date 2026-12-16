@@ -1,0 +1,297 @@
+/**
+ * v6 Capability Search Input Parsing, Text Budgeting & Session State (§6.1).
+ *
+ * Extracted from `wrapper-typed-search.ts` to keep wrapper ranking and
+ * request/session state management cleanly separated under the 1,000-line ceiling.
+ */
+
+import type { WrapperKind } from './capability-index-store'
+import type { CapabilityCandidate, CapabilityDetailSummary } from './capability-service-types'
+import type { PackageType } from './manifest'
+
+export const WRAPPER_KINDS: readonly WrapperKind[] = ['module', 'subworkflow', 'workflow']
+export const MAX_SEARCH_RESPONSE_CHARS = 4000
+export const MAX_DETAIL_SUMMARY_CHARS = 2000
+
+export function buildDetailRef(generation: string, type: string, id: string): string {
+  const safeGen = generation.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 24) || 'v1'
+  return `cap:${safeGen}:${type}:${id}`
+}
+
+/**
+ * Enforces the v6 §6.1 4,000-character JSON-safe text budget on search candidates
+ * without ever truncating JSON structure or dropping required identifiers.
+ */
+export function fitCandidatesToTextBudget(
+  candidates: readonly CapabilityCandidate[],
+  maxChars: number = MAX_SEARCH_RESPONSE_CHARS
+): CapabilityCandidate[] {
+  const out: CapabilityCandidate[] = []
+  let used = 256 // reserve overhead for envelope fields
+  for (const candidate of candidates) {
+    const cost = JSON.stringify(candidate).length + 2
+    if (out.length > 0 && used + cost > maxChars) break
+    out.push(candidate)
+    used += cost
+  }
+  return out
+}
+
+export interface ParsedCapabilitySearchInput {
+  readonly runtimeSessionId: string
+  readonly mode: 'query' | 'detail' | 'cursor'
+  readonly query: string
+  readonly type?: PackageType
+  readonly limit: number
+  readonly wrapperKind?: WrapperKind
+  readonly familyId?: string
+  readonly inputs?: readonly string[]
+  readonly outputs?: readonly string[]
+  readonly detailRef?: string
+  readonly cursor?: string
+}
+
+const VALID_PACKAGE_TYPES = new Set(['plugin', 'skill', 'wrapper', 'mcp'])
+
+function parseStringArray(raw: unknown, field: string): readonly string[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw) || raw.length > 10) {
+    throw new Error(`功能搜索参数无效：${field} 必须是最多 10 项的字符串数组`)
+  }
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string' || !item.trim() || item.length > 120) {
+      throw new Error(`功能搜索参数无效：${field} 中包含无效条目`)
+    }
+    out.push(item.trim())
+  }
+  return out
+}
+
+export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySearchInput {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    throw new Error('功能搜索参数无效')
+  }
+  const rec = params as Record<string, unknown>
+  const sessionId = rec.runtimeSessionId
+  if (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 256) {
+    throw new Error('功能搜索参数无效')
+  }
+
+  const hasDetail = rec.detail !== undefined
+  const hasCursor = rec.cursor !== undefined
+  const hasQuery = rec.query !== undefined
+  const hasFilter =
+    rec.type !== undefined ||
+    rec.wrapperKind !== undefined ||
+    rec.familyId !== undefined ||
+    rec.inputs !== undefined ||
+    rec.outputs !== undefined
+
+  if (hasDetail && (hasCursor || hasQuery || hasFilter)) {
+    throw new Error('功能搜索参数冲突：detail 与 query/cursor/过滤参数互斥，请单独传入 detail')
+  }
+  if (hasCursor && (hasDetail || hasQuery || hasFilter)) {
+    throw new Error('功能搜索参数冲突：cursor 与 query/detail/过滤参数互斥，请单独传入 cursor')
+  }
+
+  if (hasDetail) {
+    if (typeof rec.detail !== 'string' || !rec.detail.trim() || rec.detail.length > 200) {
+      throw new Error('功能搜索参数无效：detail 必须是非空 detailRef 字符串')
+    }
+    return {
+      runtimeSessionId: sessionId,
+      mode: 'detail',
+      query: '',
+      limit: 1,
+      detailRef: rec.detail.trim()
+    }
+  }
+
+  if (hasCursor) {
+    if (typeof rec.cursor !== 'string' || !rec.cursor.trim() || rec.cursor.length > 200) {
+      throw new Error('功能搜索参数无效：cursor 必须是非空游标字符串')
+    }
+    return {
+      runtimeSessionId: sessionId,
+      mode: 'cursor',
+      query: '',
+      limit: 8,
+      cursor: rec.cursor.trim()
+    }
+  }
+
+  if (typeof rec.query !== 'string' || !rec.query.trim() || rec.query.length > 500) {
+    throw new Error('功能搜索参数无效')
+  }
+
+  let normalizedType: PackageType | undefined
+  if (rec.type !== undefined) {
+    const rawType = rec.type === 'connector' ? 'mcp' : rec.type
+    if (typeof rawType !== 'string' || !VALID_PACKAGE_TYPES.has(rawType)) {
+      throw new Error('功能搜索参数无效')
+    }
+    normalizedType = rawType as PackageType
+  }
+
+  let wrapperKind: WrapperKind | undefined
+  if (rec.wrapperKind !== undefined) {
+    if (
+      typeof rec.wrapperKind !== 'string' ||
+      !WRAPPER_KINDS.includes(rec.wrapperKind as WrapperKind)
+    ) {
+      throw new Error('功能搜索参数无效：wrapperKind 仅支持 module、subworkflow 或 workflow')
+    }
+    wrapperKind = rec.wrapperKind as WrapperKind
+  }
+
+  let familyId: string | undefined
+  if (rec.familyId !== undefined) {
+    if (typeof rec.familyId !== 'string' || !rec.familyId.trim() || rec.familyId.length > 80) {
+      throw new Error('功能搜索参数无效：familyId 必须是非空字符串')
+    }
+    familyId = rec.familyId.trim()
+  }
+
+  const inputs = parseStringArray(rec.inputs, 'inputs')
+  const outputs = parseStringArray(rec.outputs, 'outputs')
+
+  const hasWrapperOnlyParams =
+    wrapperKind !== undefined ||
+    familyId !== undefined ||
+    (inputs !== undefined && inputs.length > 0) ||
+    (outputs !== undefined && outputs.length > 0)
+
+  if (hasWrapperOnlyParams && normalizedType !== undefined && normalizedType !== 'wrapper') {
+    throw new Error(
+      `功能搜索参数冲突：wrapperKind/familyId/inputs/outputs 仅适用于 type="wrapper"，不能与 type="${normalizedType}" 同时使用`
+    )
+  }
+
+  if (familyId !== undefined && wrapperKind !== undefined && wrapperKind !== 'module') {
+    throw new Error(
+      `功能搜索参数冲突：familyId 仅适用于 wrapperKind="module"，不能与 wrapperKind="${wrapperKind}" 同时使用`
+    )
+  }
+
+  if (hasWrapperOnlyParams && normalizedType === undefined) {
+    normalizedType = 'wrapper'
+  }
+  if (familyId !== undefined && wrapperKind === undefined) {
+    wrapperKind = 'module'
+  }
+
+  if (
+    rec.limit !== undefined &&
+    (!Number.isInteger(rec.limit) || Number(rec.limit) < 1 || Number(rec.limit) > 50)
+  ) {
+    throw new Error('功能搜索参数无效')
+  }
+
+  return {
+    runtimeSessionId: sessionId,
+    mode: 'query',
+    query: rec.query.trim(),
+    ...(normalizedType !== undefined ? { type: normalizedType } : {}),
+    limit: Math.min(20, Number(rec.limit ?? 8)),
+    ...(wrapperKind !== undefined ? { wrapperKind } : {}),
+    ...(familyId !== undefined ? { familyId } : {}),
+    ...(inputs !== undefined ? { inputs } : {}),
+    ...(outputs !== undefined ? { outputs } : {})
+  }
+}
+
+export interface SearchV6SessionState {
+  rememberDetail(sessionId: string, candidate: CapabilityCandidate): string
+  getDetail(sessionId: string, detailRef: string): CapabilityDetailSummary | undefined
+  createCursor(
+    sessionId: string,
+    remaining: readonly CapabilityCandidate[],
+    pageSize: number
+  ): string
+  consumeCursor(
+    sessionId: string,
+    cursor: string
+  ): { candidates: CapabilityCandidate[]; nextCursor?: string } | undefined
+}
+
+export function createSearchV6SessionState(generationProvider: () => string): SearchV6SessionState {
+  const details = new Map<
+    string,
+    { sessionId: string; createdAt: number; summary: CapabilityDetailSummary }
+  >()
+  const cursors = new Map<
+    string,
+    { sessionId: string; createdAt: number; remaining: CapabilityCandidate[]; pageSize: number }
+  >()
+  let cursorSeq = 0
+
+  function prune(): void {
+    const now = Date.now()
+    const ttl = 10 * 60 * 1000
+    for (const [k, v] of details) if (now - v.createdAt > ttl) details.delete(k)
+    for (const [k, v] of cursors) if (now - v.createdAt > ttl) cursors.delete(k)
+    while (details.size > 512) details.delete(details.keys().next().value!)
+    while (cursors.size > 128) cursors.delete(cursors.keys().next().value!)
+  }
+
+  return {
+    rememberDetail(sessionId, candidate) {
+      prune()
+      const ref =
+        candidate.detailRef || buildDetailRef(generationProvider(), candidate.type, candidate.id)
+      const clampedSummary =
+        candidate.summary.length > MAX_DETAIL_SUMMARY_CHARS - 300
+          ? `${candidate.summary.slice(0, MAX_DETAIL_SUMMARY_CHARS - 301).trimEnd()}…`
+          : candidate.summary
+      details.set(`${sessionId}\0${ref}`, {
+        sessionId,
+        createdAt: Date.now(),
+        summary: {
+          detailRef: ref,
+          type: candidate.type,
+          id: candidate.id,
+          title: candidate.title,
+          summary: clampedSummary,
+          version: candidate.version,
+          source: candidate.source,
+          installed: candidate.installed,
+          enabled: candidate.enabled,
+          ...(candidate.wrapperKind ? { wrapperKind: candidate.wrapperKind } : {}),
+          ...(candidate.familyId ? { familyId: candidate.familyId } : {}),
+          ...(candidate.tools && candidate.tools.length > 0 ? { tools: [...candidate.tools] } : {}),
+          ...(candidate.nextAction ? { nextAction: candidate.nextAction } : {})
+        }
+      })
+      return ref
+    },
+    getDetail(sessionId, detailRef) {
+      prune()
+      return details.get(`${sessionId}\0${detailRef}`)?.summary
+    },
+    createCursor(sessionId, remaining, pageSize) {
+      prune()
+      cursorSeq += 1
+      const token = `cur_${Date.now().toString(36)}_${cursorSeq.toString(36)}`
+      cursors.set(`${sessionId}\0${token}`, {
+        sessionId,
+        createdAt: Date.now(),
+        remaining: [...remaining],
+        pageSize
+      })
+      return token
+    },
+    consumeCursor(sessionId, cursor) {
+      prune()
+      const entry = cursors.get(`${sessionId}\0${cursor}`)
+      if (!entry) return undefined
+      const page = fitCandidatesToTextBudget(entry.remaining.slice(0, entry.pageSize))
+      const rest = entry.remaining.slice(page.length)
+      let nextCursor: string | undefined
+      if (rest.length > 0) {
+        nextCursor = this.createCursor(sessionId, rest, entry.pageSize)
+      }
+      return { candidates: page, ...(nextCursor ? { nextCursor } : {}) }
+    }
+  }
+}

@@ -25,7 +25,6 @@ import {
 } from '../src/main/agent/packages/capability-index-store'
 import { createCapabilityService } from '../src/main/agent/packages/capability-service'
 import type { LocalRegistry, RegistryPackageEntry } from '../src/main/agent/packages/installer-types'
-import type { PhiAgentDefinition } from '../src/main/agent/agents/types'
 import { rankWrapperEntries } from '../src/main/agent/wrappers/composition/search'
 
 const PHI_PACKAGES_ROOT =
@@ -248,7 +247,7 @@ async function main() {
 
     // === 3. 系统提示词字节数对比 (Legacy v5 vs v6 Grouped 跨平台) ===
     const installedPlugins = packages.filter((p) => p.type === 'plugin').slice(0, 6)
-    const specialists: PhiAgentDefinition[] = installedPlugins.map((p) => ({
+    const specialists = installedPlugins.map((p) => ({
       name: p.title.replace(/[^a-zA-Z0-9]/g, '') || p.id,
       description: p.summary,
       delegation: `Delegate ${p.title} tasks to this specialist.`,
@@ -370,6 +369,9 @@ async function main() {
     // === 4. 全量真实目录检索评测 (v6 §4.2, §4.3, §6.1) ===
     const registry: LocalRegistry = {
       id: 'phi-packages',
+      dir: tempAgentDir,
+      schemaVersion: 1,
+      generatedAt: new Date().toISOString(),
       kind: 'official',
       trust: 'official',
       packages
@@ -379,7 +381,7 @@ async function main() {
       appVersion: '1.0.0',
       listInstalled: () => [],
       loadRegistries: async () => ({ registries: [registry], errors: [] }),
-      approve: async () => true
+      confirm: async () => true
     })
     const ctx = { originSessionId: 'bench-v6', toolCallId: 'tc-bench' }
 
@@ -526,6 +528,117 @@ async function main() {
         params: { runtimeSessionId: 'bench-v6', type: 'wrapper', wrapperKind: 'workflow', query: 'rnaseq' },
         check: (r) => ({
           ok: /rna-?seq/i.test(r.candidates[0]?.id ?? ''),
+          note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
+        })
+      },
+      {
+        name: '对抗: bowtie align 不误中 bowtie2',
+        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: 'bowtie align' },
+        check: (r) => ({
+          ok: r.candidates[0]?.id === 'module-nf-core-bowtie-align',
+          note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
+        })
+      },
+      {
+        name: '对抗: bcftools sort 不误中 samtools',
+        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: 'bcftools sort' },
+        check: (r) => ({
+          ok: r.candidates[0]?.id === 'module-nf-core-bcftools-sort',
+          note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
+        })
+      },
+      {
+        name: '对抗: 显式 sambamba flagstat 不被覆盖',
+        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: 'sambamba flagstat' },
+        check: (r) => ({
+          ok: r.candidates[0]?.id === 'module-nf-core-sambamba-flagstat',
+          note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
+        })
+      },
+      {
+        name: '对抗: 不要用 fastp，只要 fastqc',
+        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: '不要用 fastp，只要 fastqc' },
+        check: (r) => ({
+          ok:
+            r.candidates[0]?.id === 'module-nf-core-fastqc' &&
+            !r.candidates.some((c) => c.id.includes('fastp')),
+          note: `top1=${r.candidates[0]?.id ?? 'NONE'}, excludedFastp=${!r.candidates.some((c) => c.id.includes('fastp'))}`
+        })
+      },
+      {
+        name: '对抗: familyId=samtools 操作拼错 flgasat',
+        params: {
+          runtimeSessionId: 'bench-v6',
+          type: 'wrapper',
+          wrapperKind: 'module',
+          familyId: 'samtools',
+          query: 'flgasat'
+        },
+        check: (r) => ({
+          ok: r.candidates[0]?.id === 'module-nf-core-samtools-flagstat',
+          note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
+        })
+      },
+      {
+        name: '对抗: familyId=samtools 无关操作不退回首项',
+        params: {
+          runtimeSessionId: 'bench-v6',
+          type: 'wrapper',
+          wrapperKind: 'module',
+          familyId: 'samtools',
+          query: 'zzzznotanop'
+        },
+        check: (r) => ({
+          ok: r.candidates.length === 0,
+          note: `count=${r.candidates.length}`
+        })
+      },
+      {
+        name: '对抗: 中文混排 10x 单细胞上游 workflow',
+        params: {
+          runtimeSessionId: 'bench-v6',
+          type: 'wrapper',
+          wrapperKind: 'workflow',
+          query: '对10x单细胞fastq做上游比对和定量'
+        },
+        check: (r) => ({
+          ok: r.candidates[0]?.id === 'workflow-nf-core-scrnaseq',
+          note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
+        })
+      },
+      {
+        name: '对抗: 用 samtools 处理一下 BAM (家族概览)',
+        params: {
+          runtimeSessionId: 'bench-v6',
+          type: 'wrapper',
+          query: '用 samtools 处理一下 BAM'
+        },
+        check: (r) => ({
+          ok: r.familyOverview?.familyId === 'samtools' && (r.familyOverview?.totalVisible ?? 0) >= 30,
+          note: `family=${r.familyOverview?.familyId ?? 'NONE'}, total=${r.familyOverview?.totalVisible ?? 0}`
+        })
+      },
+      {
+        name: '对抗: bwa mem 精准定位',
+        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: 'bwa mem' },
+        check: (r) => ({
+          ok: r.candidates[0]?.id === 'module-nf-core-bwa-mem',
+          note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
+        })
+      },
+      {
+        name: '对抗: macs2 callpeak 精准定位',
+        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: 'macs2 callpeak' },
+        check: (r) => ({
+          ok: r.candidates[0]?.id === 'module-nf-core-macs2-callpeak',
+          note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
+        })
+      },
+      {
+        name: '对抗: 中文文献检索 MCP (pubmed)',
+        params: { runtimeSessionId: 'bench-v6', type: 'mcp', query: '文献检索 PubMed' },
+        check: (r) => ({
+          ok: r.candidates[0]?.id === 'pubmed',
           note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
         })
       }

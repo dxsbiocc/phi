@@ -44,8 +44,14 @@ const CONTROL_GROUP_REGISTRY: LocalRegistry = {
     makeWrapperEntry(
       'module-nf-core-samtools-flagstat',
       'Samtools Flagstat',
-      'Count alignment flag statistics for a BAM file using samtools flagstat',
+      'Count alignments in a BAM/CRAM/SAM file for each FLAG type.',
       { category: 'modules', tools: ['samtools'] }
+    ),
+    makeWrapperEntry(
+      'module-nf-core-sambamba-flagstat',
+      'Sambamba Flagstat',
+      'Summarise read flags with sambamba flagstat.',
+      { category: 'modules', tools: ['sambamba'] }
     ),
     makeWrapperEntry(
       'module-nf-core-samtools-index',
@@ -248,12 +254,44 @@ test('v6 §4.3 Subworkflow stage disambiguation control group and same-title typ
     'must exclude re-sorting subworkflow when BAM is already sorted'
   )
 
-  // 3. Only flagstat -> module samtools-flagstat #1
+  // 3. Only flagstat (unnamed family) -> canonical samtools-flagstat #1 even when sambamba repeats flagstat
   const onlyFlagstat = await svc.search(
     { runtimeSessionId: 'sess-v6', type: 'wrapper', query: '只补 flagstat' },
     CTX
   )
   assert.equal(onlyFlagstat.candidates[0]?.id, 'module-nf-core-samtools-flagstat')
+
+  // 3b. Explicit sambamba flagstat -> sambamba-flagstat #1
+  const explicitSambamba = await svc.search(
+    { runtimeSessionId: 'sess-v6', type: 'wrapper', query: 'sambamba flagstat' },
+    CTX
+  )
+  assert.equal(explicitSambamba.candidates[0]?.id, 'module-nf-core-sambamba-flagstat')
+
+  // 3c. Explicit tool prohibition (`不要用 fastp，只要 fastqc`) -> excludes fastp subworkflow
+  const noFastp = await svc.search(
+    { runtimeSessionId: 'sess-v6', type: 'wrapper', query: '不要用 fastp，只要 fastqc' },
+    CTX
+  )
+  assert.equal(noFastp.candidates[0]?.id, 'module-nf-core-fastqc')
+  assert.equal(
+    noFastp.candidates.some((c) => /fastp/i.test(c.id)),
+    false,
+    'explicitly prohibited tool fastp must be excluded'
+  )
+
+  // 3d. Operation typo dist-2 (`flgasat` -> `flagstat`) recovers within explicit family
+  const opTypo = await svc.search(
+    {
+      runtimeSessionId: 'sess-v6',
+      type: 'wrapper',
+      wrapperKind: 'module',
+      familyId: 'samtools',
+      query: 'flgasat'
+    },
+    CTX
+  )
+  assert.equal(opTypo.candidates[0]?.id, 'module-nf-core-samtools-flagstat')
 
   // 4. Only FastQC, no trimming -> module fastqc #1, excludes fastq-trim-fastp-fastqc
   const fastqcOnly = await svc.search(
