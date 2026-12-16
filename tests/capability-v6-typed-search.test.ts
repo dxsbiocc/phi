@@ -410,3 +410,90 @@ test('v6 §5.5 L1 <phi_task_candidates> delivers concise summary directly', () =
   assert.equal(delivery.delivered[0]?.wrapperKind, 'workflow')
   assert.ok(delivery.injectedBlock?.includes('"summary":'))
 })
+
+test('capability-matcher: compound joining (ATAC-seq -> atacseq) and Chinese domain concepts', async () => {
+  const registry: LocalRegistry = {
+    id: 'phi-packages',
+    kind: 'official',
+    version: 1,
+    updatedAt: '2026-04-20T00:00:00Z',
+    packages: [
+      makeWrapperEntry(
+        'workflow-nf-core-atacseq',
+        'nf-core/atacseq',
+        'Chromatin accessibility ATAC-seq alignment, peak calling, and QC pipeline'
+      ),
+      makeWrapperEntry(
+        'workflow-nf-core-rna-seq',
+        'nf-core/rnaseq',
+        'Bulk RNA-seq quantification, alignment, and QC pipeline'
+      ),
+      {
+        type: 'plugin',
+        id: 'mendelian-randomization',
+        version: '1.0.0',
+        title: 'Mendelian Randomization',
+        summary: 'Two-sample Mendelian randomization and causal inference from GWAS summary statistics',
+        sha256: '0'.repeat(64),
+        size: 1024,
+        archive: 'mendelian-randomization.tar.gz'
+      } as RegistryPackageEntry,
+      {
+        type: 'plugin',
+        id: 'gwas-analysis',
+        version: '1.0.0',
+        title: 'GWAS Analysis',
+        summary: 'Genome-wide association study quality control and association testing',
+        sha256: '0'.repeat(64),
+        size: 1024,
+        archive: 'gwas-analysis.tar.gz'
+      } as RegistryPackageEntry,
+      {
+        type: 'skill',
+        id: 'manuscript-polishing',
+        version: '1.0.0',
+        title: 'Manuscript Polishing',
+        summary: 'Polish and tighten academic prose while preserving scientific facts',
+        sha256: '0'.repeat(64),
+        size: 1024,
+        archive: 'manuscript-polishing.tar.gz'
+      } as RegistryPackageEntry,
+      {
+        type: 'skill',
+        id: 'manuscript-writing',
+        version: '1.0.0',
+        title: 'Manuscript Writing',
+        summary: 'Draft and restructure scientific manuscript sections from evidence',
+        sha256: '0'.repeat(64),
+        size: 1024,
+        archive: 'manuscript-writing.tar.gz'
+      } as RegistryPackageEntry
+    ]
+  }
+
+  const svc = createCapabilityService({
+    agentDir: '/tmp/phi-v6-typed-search-nonexistent',
+    appVersion: '1.0.0',
+    listInstalled: () => [],
+    loadRegistries: async () => ({ registries: [registry], errors: [] }),
+    approve: async () => true
+  })
+
+  const atacRes = await svc.search(
+    { runtimeSessionId: 'sess-reg', type: 'wrapper', query: 'ATAC-seq 染色质开放性上游流程' },
+    CTX
+  )
+  assert.equal(atacRes.candidates[0]?.id, 'workflow-nf-core-atacseq')
+
+  const mrRes = await svc.search(
+    { runtimeSessionId: 'sess-reg', query: '孟德尔随机化分析' },
+    CTX
+  )
+  assert.equal(mrRes.candidates[0]?.id, 'mendelian-randomization')
+
+  const polishRes = await svc.search(
+    { runtimeSessionId: 'sess-reg', query: '写一份英文科研论文润色' },
+    CTX
+  )
+  assert.equal(polishRes.candidates[0]?.id, 'manuscript-polishing')
+})

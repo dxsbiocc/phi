@@ -153,7 +153,8 @@ const DOMAIN_CONCEPTS: readonly DomainConcept[] = [
   { zh: ['分子动力学'], en: ['gromacs', 'openmm', 'molecular dynamics'] },
   { zh: ['宏基因组', '微生物组'], en: ['metagenomics', 'microbiome', 'kraken', 'qiime'] },
   { zh: ['甲基化'], en: ['methylation', 'bisulfite', 'bismark'] },
-  { zh: ['染色质', '开放染色质'], en: ['atac', 'chip', 'peaks', 'macs'] },
+  { zh: ['染色质开放性', '开放染色质'], en: ['atacseq', 'atac-seq', 'atac', 'chromatin', 'peaks'] },
+  { zh: ['染色质'], en: ['chromatin', 'atac', 'chip', 'peaks', 'macs'] },
   { zh: ['聚类', '降维'], en: ['cluster', 'clustering', 'umap', 'tsne', 'pca'] },
   { zh: ['细胞注释', '注释'], en: ['annotation', 'celltype', 'celltypist'] },
   { zh: ['拟时序', '发育轨迹', '轨迹'], en: ['trajectory', 'pseudotime', 'monocle', 'velocity'] },
@@ -197,6 +198,16 @@ const DOMAIN_CONCEPTS: readonly DomainConcept[] = [
     ]
   },
   { zh: ['免疫组库', '免疫'], en: ['immune', 'tcr', 'bcr', 'airr'] },
+  { zh: ['孟德尔随机化', '因果推断'], en: ['mendelian', 'randomization', 'mendelian-randomization', 'gwas'] },
+  { zh: ['论文润色', '语言润色', '润色', '学术润色'], en: ['manuscript-polishing', 'polishing', 'polish', 'proofread', 'editing'] },
+  { zh: ['论文写作', '撰写论文', '学术写作'], en: ['manuscript-writing', 'manuscript', 'writing', 'drafting'] },
+  { zh: ['模拟审稿', '审稿', '同行评审'], en: ['manuscript-review', 'peer-review', 'reviewer', 'review'] },
+  { zh: ['文献综述', '系统综述', '系统性文献综述'], en: ['literature-review', 'systematic', 'literature', 'review'] },
+  { zh: ['基金申请', '标书', '课题申请'], en: ['grant-proposal', 'grant', 'proposal'] },
+  { zh: ['表观遗传', '表观组'], en: ['epigenomics', 'chromatin', 'methylation', 'chipseq', 'atacseq'] },
+  { zh: ['癌症基因组', '肿瘤基因组'], en: ['cbioportal', 'cancer-omics', 'oncology', 'somatic'] },
+  { zh: ['基因编辑', '敲除'], en: ['crispr', 'grna', 'sgrna', 'knockout'] },
+  { zh: ['数字病理', '病理切片', '病理'], en: ['computational-pathology', 'pathology', 'wsi', 'histology'] },
   { zh: ['序列'], en: ['sequence', 'fasta', 'biopython'] }
 ]
 
@@ -444,7 +455,12 @@ function extractAsciiTokens(query: string, hasCjkPhrases: boolean): string[] {
   for (const token of compoundMatches) {
     pushValid(token)
     if (!token.includes('-') && !token.includes('_')) continue
-    for (const part of token.split(/[-_]/)) pushValid(part)
+    const parts = token.split(/[-_]/)
+    if (parts.length >= 2 && parts.length <= 3) {
+      const joined = parts.join('')
+      if (joined.length >= 4) pushValid(joined)
+    }
+    for (const part of parts) pushValid(part)
   }
   const substantiveAscii = expandedRaw.filter((token) => !SOFT_STOP_WORDS.has(token))
   const chosenAscii = substantiveAscii.length > 0 || hasCjkPhrases ? substantiveAscii : expandedRaw
@@ -720,7 +736,11 @@ function expandAsciiTokenForIndex(raw: string, out: Set<string>): void {
     for (const seg of raw.split('/')) addIndexToken(seg, out)
   }
   if (/[/\-_.]/.test(raw)) {
-    for (const sub of raw.split(/[/\-_.]+/)) addIndexToken(sub, out)
+    const parts = raw.split(/[/\-_.]+/)
+    for (const sub of parts) addIndexToken(sub, out)
+    if (!raw.includes('/') && !raw.includes('.') && parts.length >= 2 && parts.length <= 3) {
+      addIndexToken(parts.join(''), out, 4)
+    }
   }
   const versionedMatch = /^([a-z][a-z0-9_-]*?)\d+$/.exec(raw)
   if (versionedMatch) addIndexToken(versionedMatch[1]!, out, 3)
