@@ -121,8 +121,24 @@ export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySea
     }
   }
 
-  if (typeof rec.query !== 'string' || !rec.query.trim() || rec.query.length > 500) {
+  let familyId: string | undefined
+  if (rec.familyId !== undefined) {
+    if (typeof rec.familyId !== 'string' || !rec.familyId.trim() || rec.familyId.length > 80) {
+      throw new Error('功能搜索参数无效：familyId 必须是非空字符串')
+    }
+    familyId = rec.familyId.trim()
+  }
+
+  let normalizedQuery: string
+  if (rec.query === undefined || (typeof rec.query === 'string' && !rec.query.trim())) {
+    if (!familyId) {
+      throw new Error('功能搜索参数无效')
+    }
+    normalizedQuery = familyId
+  } else if (typeof rec.query !== 'string' || rec.query.length > 500) {
     throw new Error('功能搜索参数无效')
+  } else {
+    normalizedQuery = rec.query.trim()
   }
 
   let normalizedType: PackageType | undefined
@@ -143,14 +159,6 @@ export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySea
       throw new Error('功能搜索参数无效：wrapperKind 仅支持 module、subworkflow 或 workflow')
     }
     wrapperKind = rec.wrapperKind as WrapperKind
-  }
-
-  let familyId: string | undefined
-  if (rec.familyId !== undefined) {
-    if (typeof rec.familyId !== 'string' || !rec.familyId.trim() || rec.familyId.length > 80) {
-      throw new Error('功能搜索参数无效：familyId 必须是非空字符串')
-    }
-    familyId = rec.familyId.trim()
   }
 
   const inputs = parseStringArray(rec.inputs, 'inputs')
@@ -191,7 +199,7 @@ export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySea
   return {
     runtimeSessionId: sessionId,
     mode: 'query',
-    query: rec.query.trim(),
+    query: normalizedQuery,
     ...(normalizedType !== undefined ? { type: normalizedType } : {}),
     limit: Math.min(20, Number(rec.limit ?? 8)),
     ...(wrapperKind !== undefined ? { wrapperKind } : {}),

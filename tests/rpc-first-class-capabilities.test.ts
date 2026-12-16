@@ -8,8 +8,9 @@ import test from 'node:test'
 import {
   CAPABILITY_ACTIVATE_TOOL_NAME,
   MAX_ACTIVE_NATIVE_MCP,
-  renderCapabilitiesBlock
+  renderGroupedCapabilitiesBlock
 } from '../src/main/agent/engine/phi-extension/lib/capabilities-block'
+import { resolveExecutionProfile } from '../src/main/agent/engine/phi-extension/lib/execution-profile'
 import {
   rpcPlanningToolDecision,
   rpcPromptPolicy,
@@ -292,7 +293,13 @@ test('createRpcPromptExtension renders complete <phi_capabilities> matching loca
     { agent: { id: 'Main', kind: 'main' }, sessionManager, cwd: projectRoot }
   )) as { systemPrompt: string[] }
 
-  const expectedBlock = renderCapabilitiesBlock({
+  const expectedBlock = renderGroupedCapabilitiesBlock({
+    executionProfile: resolveExecutionProfile({ platform: 'linux', hostKind: 'ssh' }),
+    installedPlugins: [{ name: 'ScientificAudit', description: 'Independent auditor' }],
+    installedSkills: [
+      { name: 'scanpy-qc', description: 'Single-cell QC' },
+      { name: 'hidden-skill', description: 'Should stay hidden', hide: true }
+    ],
     mcpTools: [
       {
         name: 'mcp__pubmed_search_articles',
@@ -309,25 +316,19 @@ test('createRpcPromptExtension renders complete <phi_capabilities> matching loca
       }
     ],
     unavailableMcpServers: ['biorxiv'],
-    wrappers: [{ id: 'nf-core/fastqc', summary: 'FASTQ QC' }],
-    skills: [
-      { name: 'scanpy-qc', description: 'Single-cell QC' },
-      { name: 'hidden-skill', description: 'Should stay hidden', hide: true }
-    ],
-    specialists: [{ name: 'ScientificAudit', description: 'Independent auditor' }]
+    installedWorkflows: [{ id: 'nf-core/fastqc', summary: 'FASTQ QC' }]
   })
 
   // Verify exact block match and KV-cache tail ordering (capabilities just before workModePrompt).
   assert.equal(result.systemPrompt.at(-2), expectedBlock)
   assert.match(result.systemPrompt.at(-1)!, /propose_plan_steps/)
-  assert.match(expectedBlock, /- pubmed \[native\]: search_articles/)
-  assert.match(expectedBlock, /- chembl \[activate\]: get_target/)
-  assert.match(expectedBlock, /- my-server \[activate\]: fetch_data/)
-  assert.match(expectedBlock, /- biorxiv \[unavailable\]/)
-  assert.match(expectedBlock, /- nf-core\/fastqc — FASTQ QC/)
-  assert.match(expectedBlock, /- scanpy-qc — Single-cell QC/)
+  assert.match(expectedBlock, /\[MCP · available\]\npubmed/)
+  assert.match(expectedBlock, /\[MCP · activate via capability_activate\]\nchembl\nmy-server/)
+  assert.match(expectedBlock, /\[MCP · unavailable\]\nbiorxiv/)
+  assert.match(expectedBlock, /\[Workflows · installed\]\nnf-core\/fastqc — FASTQ QC/)
+  assert.match(expectedBlock, /\[Skills · installed\]\nscanpy-qc — Single-cell QC/)
   assert.doesNotMatch(expectedBlock, /hidden-skill/)
-  assert.match(expectedBlock, /- ScientificAudit — Independent auditor/)
+  assert.match(expectedBlock, /\[Plugins · installed\]\nScientificAudit — Independent auditor/)
 })
 
 test('remote capability_activate promotes signed deferred MCP tools, rejects injection, enforces cap & plan mode, and serializes mutations', async () => {

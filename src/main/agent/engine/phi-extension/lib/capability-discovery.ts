@@ -360,8 +360,19 @@ export function resolveCapabilityAvailability(
     }
   }
 
-  if (entry.platforms && entry.platforms.length > 0 && !entry.platforms.includes(ctx.platform)) {
+  // Native Windows without WSL2 does not support Nextflow-based Wrappers/Workflows (v6 §5.3).
+  if (entry.ref.kind === 'wrapper' && ctx.platform === 'win32' && ctx.executionHost === 'local') {
     return { availability: 'unavailable', reason: 'platform_incompatible' }
+  }
+
+  if (entry.platforms && entry.platforms.length > 0) {
+    const effectivePlatform = ctx.executionHost === 'ssh' ? 'linux' : ctx.platform
+    const matchesPlatform = entry.platforms.some(
+      (p) => p === effectivePlatform || p.startsWith(`${effectivePlatform}-`)
+    )
+    if (!matchesPlatform) {
+      return { availability: 'unavailable', reason: 'platform_incompatible' }
+    }
   }
 
   if (ctx.executionHost === 'ssh') {

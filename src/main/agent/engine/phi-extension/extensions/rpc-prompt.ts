@@ -10,9 +10,10 @@ import type { RpcRuntimeConfig } from '../lib/rpc-runtime-config'
 import { rpcWorkModePrompt } from '../lib/rpc-plan-prompt'
 import {
   parseMcpToolName,
-  renderCapabilitiesBlock,
+  renderGroupedCapabilitiesBlock,
   type CapabilityMcpToolSummary
 } from '../lib/capabilities-block'
+import { resolveExecutionProfile } from '../lib/execution-profile'
 import {
   buildDiscoveryContextKey,
   discoverTaskCapabilities,
@@ -208,12 +209,13 @@ export function createRpcPromptExtension(
               activeTools: activeToolSet
             }
           )
-          cachedCapabilitiesBlock = renderCapabilitiesBlock({
+          cachedCapabilitiesBlock = renderGroupedCapabilitiesBlock({
+            executionProfile: resolveExecutionProfile({ platform: 'linux', hostKind: 'ssh' }),
+            installedPlugins: policy.capabilities?.specialists,
+            installedSkills: policy.capabilities?.skills,
             mcpTools: remoteMcpTools,
             unavailableMcpServers: policy.capabilities?.unavailableMcpServers,
-            wrappers: policy.capabilities?.wrappers,
-            skills: policy.capabilities?.skills,
-            specialists: policy.capabilities?.specialists
+            installedWorkflows: policy.capabilities?.wrappers
           })
           cachedWorkModePrompt = rpcWorkModePrompt(effectiveWorkMode, activeToolNames, hostTools)
           cachedRenderKey = renderKey

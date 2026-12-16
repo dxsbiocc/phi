@@ -555,3 +555,56 @@ test('adversarial audit: slash-delimited wrapper IDs, single-use cursor, and 200
   const replay = state.consumeCursor('s1', cur)
   assert.equal(replay, undefined, 'cursor must be single-use')
 })
+
+test('round-4 audit: familyId-only browse without query and native Windows L1 wrapper filtering', async () => {
+  const svc = createTestService()
+  const familyBrowse = await svc.search(
+    { runtimeSessionId: 'sess-r4', type: 'wrapper', familyId: 'samtools' } as never,
+    CTX
+  )
+  assert.ok(familyBrowse.candidates.length >= 2)
+  assert.ok(familyBrowse.candidates.every((c) => c.familyId === 'samtools'))
+
+  const catalog: CatalogCapabilityEntry[] = [
+    {
+      ref: { kind: 'wrapper', id: 'nf-core/workflows/scrnaseq', source: 'official_package' },
+      title: 'nf-core/scrnaseq',
+      summary: 'Single-cell RNA-seq quantification with STARsolo',
+      wrapperKind: 'workflow',
+      aliases: ['starsolo', 'scrnaseq'],
+      tags: ['single-cell', 'fastq'],
+      generation: 'g1',
+      executionLocality: 'target_bound',
+      installed: true
+    }
+  ]
+  const winCtx: DiscoveryContext = {
+    projectId: 'p1',
+    taskGoal: 'Quantify 10x single-cell RNA-seq FASTQ files with STARsolo',
+    role: 'main',
+    mode: 'direct',
+    executionHost: 'local',
+    platform: 'win32',
+    catalogGeneration: 'g1',
+    permissionVersion: 1,
+    envFingerprint: 'win-native',
+    registeredTools: ['Wrapper', 'capability_search']
+  }
+  const winDelivery = discoverTaskCapabilities({ catalog, context: winCtx, mode: 'inject' })
+  assert.equal(
+    winDelivery.delivered.length,
+    0,
+    'native Windows local host must not inject Nextflow wrappers into L1 candidates'
+  )
+
+  const sshDelivery = discoverTaskCapabilities({
+    catalog: [{ ...catalog[0], platforms: ['linux'] }],
+    context: { ...winCtx, executionHost: 'ssh', envFingerprint: 'ssh-linux' },
+    mode: 'inject'
+  })
+  assert.equal(
+    sshDelivery.delivered.length,
+    1,
+    'SSH host must evaluate linux-targeted capabilities as compatible even from win32 client'
+  )
+})
