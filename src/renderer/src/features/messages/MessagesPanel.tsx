@@ -41,7 +41,6 @@ const TABS_SX = {
   minHeight: 40,
   minWidth: 0,
   width: '100%',
-  '& .MuiTabs-flexContainer': { gap: 0.5 },
   '& .MuiTabs-indicator': { height: 2, borderRadius: 999 },
   '& .MuiTab-root': {
     minWidth: 0,
@@ -120,7 +119,6 @@ function MessagesTabBar({
       sx={{
         display: 'flex',
         alignItems: 'center',
-        px: 1.5,
         minHeight: 40,
         borderBottom: 1,
         borderColor: 'divider',
@@ -131,8 +129,7 @@ function MessagesTabBar({
         value={activeTab}
         onChange={(_, next: MessageTab) => onChangeTab(next)}
         aria-label={messagesCopy.tabsAriaLabel}
-        variant="scrollable"
-        scrollButtons={false}
+        variant="fullWidth"
         sx={TABS_SX}
       >
         {tabs.map((tab) => (
@@ -220,7 +217,9 @@ export function MessagesPanel(): React.JSX.Element {
     activeTab,
     setActiveTab,
     markRead,
+    markUnread,
     removeSystemNotice,
+    removeMessage,
     refreshPackageUpdates,
     refreshAppUpdate
   } = useMessages()
@@ -343,7 +342,14 @@ export function MessagesPanel(): React.JSX.Element {
               </Typography>
             </Box>
           ) : (
-            <MessageFeed messages={visibleMessages} readIds={readIds} onOpenMessage={openMessage} />
+            <MessageFeed
+              messages={visibleMessages}
+              readIds={readIds}
+              onOpenMessage={openMessage}
+              onMarkRead={markRead}
+              onMarkUnread={markUnread}
+              onRemoveMessage={removeMessage}
+            />
           )}
         </Box>
       </OverlayScroll>

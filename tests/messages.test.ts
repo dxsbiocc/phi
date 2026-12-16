@@ -626,3 +626,79 @@ test('MessagesStore.hasSystemNoticeContaining prevents duplicate error notices a
   assert.equal(store.hasSystemNoticeContaining('error', 'unrelated error'), false)
   assert.equal(store.hasSystemNoticeContaining('error', '   '), false)
 })
+
+test('MessagesStore.markUnread and removeMessage handle single-item actions across all message kinds', async () => {
+  resetAppUpdateCheckStateForTests()
+  const originalWindow = (globalThis as { window?: unknown }).window
+  const storage = new MemoryStorage()
+  const currentPackageUpdates: PackageUpdateView[] = [
+    update({ id: 'visualization', type: 'plugin', currentVersion: '1.4.0', newVersion: '1.5.0' })
+  ]
+  ;(globalThis as { window?: unknown }).window = {
+    localStorage: storage,
+    setTimeout: () => 0,
+    setInterval: () => 0,
+    api: {
+      listPackageUpdates: async () => currentPackageUpdates
+    }
+  }
+  try {
+    const store = new MessagesStore()
+    await store.refreshPackageUpdates()
+    store.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.8', currentVersion: '0.2.7' }))
+    store.archiveSystemNotice({
+      id: 'toast:single-1',
+      severity: 'error',
+      message: 'Single notice'
+    })
+
+    const pkgId = packageUpdateMessageId(currentPackageUpdates[0]!)
+    const appId = appUpdateMessageId('0.2.8')
+
+    // Mark read then mark unread again.
+    store.markRead('toast:single-1')
+    assert.equal(store.getSnapshot().readIds.has('toast:single-1'), true)
+    store.markUnread('toast:single-1')
+    assert.equal(store.getSnapshot().readIds.has('toast:single-1'), false)
+
+    // Remove system notice, package update, and app update individually.
+    store.removeMessage('toast:single-1')
+    assert.deepEqual(store.getSnapshot().systemNotices, [])
+
+    store.removeMessage(pkgId)
+    assert.deepEqual(store.getSnapshot().packageUpdates, [])
+    // Re-fetching the same package update version stays dismissed.
+    await store.refreshPackageUpdates()
+    assert.deepEqual(store.getSnapshot().packageUpdates, [])
+
+    store.removeMessage(appId)
+    assert.equal(store.getSnapshot().appUpdate, null)
+    // Re-checking the same app update version stays dismissed.
+    store.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.8', currentVersion: '0.2.7' }))
+    assert.equal(store.getSnapshot().appUpdate, null)
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window
+    } else {
+      ;(globalThis as { window?: unknown }).window = originalWindow
+    }
+    resetAppUpdateCheckStateForTests()
+  }
+})
+
+test('messages panel uses full-width tabs, single-line truncation, no redundant notice title, and hover actions', () => {
+  const panel = readFileSync('src/renderer/src/features/messages/MessagesPanel.tsx', 'utf8')
+  assert.match(panel, /variant="fullWidth"/)
+  assert.doesNotMatch(panel, /variant="scrollable"/)
+  assert.match(panel, /onMarkRead=\{markRead\}/)
+  assert.match(panel, /onMarkUnread=\{markUnread\}/)
+  assert.match(panel, /onRemoveMessage=\{removeMessage\}/)
+
+  const feed = readFileSync('src/renderer/src/features/messages/components/MessageFeed.tsx', 'utf8')
+  assert.match(feed, /textOverflow:\s*'ellipsis'/)
+  assert.match(feed, /whiteSpace:\s*'nowrap'/)
+  assert.match(feed, /const isSystemNotice = run\.lead\.kind === 'system-notice'/)
+  assert.match(feed, /\{!isSystemNotice \?/)
+  assert.match(feed, /data-phi-message-action=\{read \? 'mark-unread' : 'mark-read'\}/)
+  assert.match(feed, /data-phi-message-action="delete"/)
+})

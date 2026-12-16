@@ -10,6 +10,7 @@ import {
 } from '../../../lib/appUpdateStore'
 import {
   markMessageRead,
+  markMessageUnread,
   readMessageDismissedIds,
   readMessageReadIds,
   unreadMessageCount,
@@ -143,6 +144,19 @@ export class MessagesStore {
       this.state.systemNotices
     )
     const readIds = markMessageRead(this.state.readIds, messageIds, messageId)
+    this.state = { ...this.state, readIds }
+    writeMessageReadIds(readIds)
+    this.emit()
+  }
+
+  markUnread = (messageId: string): void => {
+    if (!this.state.readIds.has(messageId)) return
+    const messageIds = messageIdsForContent(
+      this.state.packageUpdates,
+      this.state.appUpdate,
+      this.state.systemNotices
+    )
+    const readIds = markMessageUnread(this.state.readIds, messageIds, messageId)
     this.state = { ...this.state, readIds }
     writeMessageReadIds(readIds)
     this.emit()
@@ -294,6 +308,48 @@ export class MessagesStore {
       writeMessageReadIds(readIds)
     }
     this.state = { ...this.state, systemNotices, readIds }
+    this.emit()
+  }
+
+  removeMessage = (messageId: string): void => {
+    if (this.state.systemNotices.some((item) => item.id === messageId)) {
+      this.removeSystemNotice(messageId)
+      return
+    }
+
+    const remainingPackageUpdates = this.state.packageUpdates.filter(
+      (update) => packageUpdateMessageId(update) !== messageId
+    )
+    const removedPackage = remainingPackageUpdates.length !== this.state.packageUpdates.length
+
+    const appVersion =
+      this.state.appUpdate?.status === 'available' ? this.state.appUpdate.latestVersion : undefined
+    const removedApp =
+      typeof appVersion === 'string' && appVersion.length > 0
+        ? appUpdateMessageId(appVersion) === messageId
+        : false
+
+    if (!removedPackage && !removedApp) return
+
+    if (!this.dismissedIds.has(messageId)) {
+      this.dismissedIds.add(messageId)
+      writeMessageDismissedIds(this.dismissedIds)
+    }
+
+    let readIds = this.state.readIds
+    if (readIds.has(messageId)) {
+      const nextRead = new Set(readIds)
+      nextRead.delete(messageId)
+      readIds = nextRead
+      writeMessageReadIds(readIds)
+    }
+
+    this.state = {
+      ...this.state,
+      packageUpdates: removedPackage ? remainingPackageUpdates : this.state.packageUpdates,
+      appUpdate: removedApp ? null : this.state.appUpdate,
+      readIds
+    }
     this.emit()
   }
 
@@ -535,9 +591,11 @@ export function useUnreadMessageCount(): number {
 export function useMessages(): MessagesSnapshot & {
   setActiveTab: (tab: MessageTab) => void
   markRead: (messageId: string) => void
+  markUnread: (messageId: string) => void
   markAllRead: () => void
   clearReadMessages: () => void
   removeSystemNotice: (messageId: string) => void
+  removeMessage: (messageId: string) => void
   clearAllMessages: () => void
   refreshPackageUpdates: () => Promise<void>
   refreshAppUpdate: (options?: { minIntervalMs?: number }) => Promise<void>
@@ -548,9 +606,11 @@ export function useMessages(): MessagesSnapshot & {
     ...snapshot,
     setActiveTab: store.setActiveTab,
     markRead: store.markRead,
+    markUnread: store.markUnread,
     markAllRead: store.markAllRead,
     clearReadMessages: store.clearReadMessages,
     removeSystemNotice: store.removeSystemNotice,
+    removeMessage: store.removeMessage,
     clearAllMessages: store.clearAllMessages,
     refreshPackageUpdates: store.refreshPackageUpdates,
     refreshAppUpdate: store.refreshAppUpdate
