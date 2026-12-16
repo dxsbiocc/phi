@@ -37,10 +37,22 @@ function createFakeClusterTools(root: string): { binDir: string; statePath: stri
   writeFileSync(
     driverJs,
     `
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs'
 const statePath = ${JSON.stringify(statePath)}
+const lockDir = statePath + '.lock'
 const tool = process.argv[2]
 const args = process.argv.slice(3)
+const deadline = Date.now() + 3000
+while (true) {
+  try {
+    mkdirSync(lockDir)
+    break
+  } catch {
+    if (Date.now() > deadline) throw new Error('lock timeout')
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5)
+  }
+}
+try {
 const state = JSON.parse(readFileSync(statePath, 'utf8'))
 const save = () => writeFileSync(statePath, JSON.stringify(state, null, 2))
 
@@ -99,6 +111,9 @@ if (tool === 'sbatch') {
     if (job.scheduler === 'lsf' && ids.has(job.id)) job.cancelled = true
   }
   save()
+}
+} finally {
+  try { rmdirSync(lockDir) } catch {}
 }
 `
   )
@@ -228,6 +243,81 @@ test(
       if (origLedgerDir === undefined) delete process.env[PHI_CLUSTER_LEDGER_DIR_ENV]
       else process.env[PHI_CLUSTER_LEDGER_DIR_ENV] = origLedgerDir
       await disposeSession({ sessionId }).catch(() => undefined)
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+)
+
+test(
+  'cluster reaper preserves ledger on transient squeue errors, tracks Slurm array jobs, and avoids clobbering concurrent appends',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'phi-cluster-edge-'))
+    const binDir = join(root, 'bin')
+    const ledgerDir = join(root, 'ledger')
+    mkdirSync(binDir, { recursive: true })
+    mkdirSync(ledgerDir, { recursive: true })
+    const sessionId = `sess-edge-${Date.now()}`
+    const ledgerFile = join(ledgerDir, `${sessionId}.tsv`)
+
+    try {
+      const { listOwnedClusterJobs } = await import(
+        '../src/main/agent/engine/in-process/cluster-job-reaper'
+      )
+
+      // 1) Transient squeue failure (e.g. controller timeout) must NOT prune the ledger!
+      writeFileSync(
+        join(binDir, 'squeue'),
+        '#!/bin/sh\necho "slurm_load_jobs error: Socket timed out" >&2\nexit 1\n',
+        { mode: 0o755 }
+      )
+      writeFileSync(
+        ledgerFile,
+        `slurm\t220001\t\ttc-1\t${Date.now()}\tsbatch run.sh\n`,
+        { mode: 0o600 }
+      )
+      const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` }
+      const duringOutage = await listOwnedClusterJobs({ sessionId, ledgerDir, env })
+      assert.equal(duringOutage.length, 0)
+      assert.equal(
+        readSessionClusterLedger(sessionId, { ledgerDir }).length,
+        1,
+        'transient squeue timeout must NOT prune live ledger entries'
+      )
+
+      // 2) Slurm array job task IDs (`220001_1`, `220001_[2-10]`) map back to base job ID `220001`,
+      //    and a concurrent append while squeue is running is NOT clobbered when another job finishes.
+      writeFileSync(
+        ledgerFile,
+        [
+          `slurm\t220001\t\ttc-1\t${Date.now()}\tsbatch --array=1-10 arr.sh`,
+          `slurm\t220002\t\ttc-2\t${Date.now()}\tsbatch finished.sh`
+        ].join('\n') + '\n',
+        { mode: 0o600 }
+      )
+      writeFileSync(
+        join(binDir, 'squeue'),
+        [
+          '#!/bin/sh',
+          // Simulate a concurrent sbatch appending 220003 while squeue is executing.
+          `printf "slurm\\t220003\\t\\ttc-3\\t%s\\tsbatch concurrent.sh\\n" "${Date.now()}" >> "${ledgerFile}"`,
+          'printf "220001_[2-10]\\tPENDING\\n"',
+          'printf "220001_1\\tRUNNING\\n"'
+        ].join('\n') + '\n',
+        { mode: 0o755 }
+      )
+      const active = await listOwnedClusterJobs({ sessionId, ledgerDir, env })
+      assert.equal(active.length, 1)
+      assert.equal(active[0]!.jobId, 'cluster:slurm:220001')
+      assert.equal(active[0]!.state, 'running', 'array job with running task must report running')
+
+      const ledgerAfter = readSessionClusterLedger(sessionId, { ledgerDir })
+      assert.deepEqual(
+        ledgerAfter.map((e) => e.jobId).sort(),
+        ['220001', '220003'],
+        'finished 220002 must be pruned while concurrently appended 220003 is preserved'
+      )
+    } finally {
       rmSync(root, { recursive: true, force: true })
     }
   }

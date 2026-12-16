@@ -1,5 +1,6 @@
 import { execFile, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
@@ -94,6 +95,7 @@ function writeSessionClusterLedger(
     rmSync(filePath, { force: true })
     return
   }
+  const tmpPath = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
   try {
     const content = entries
       .map((entry) =>
@@ -107,10 +109,36 @@ function writeSessionClusterLedger(
         ].join('\t')
       )
       .join('\n')
-    writeFileSync(filePath, `${content}\n`, { mode: 0o600 })
+    writeFileSync(tmpPath, `${content}\n`, { mode: 0o600 })
+    renameSync(tmpPath, filePath)
   } catch {
+    rmSync(tmpPath, { force: true })
     // Best-effort ledger pruning.
   }
+}
+
+/**
+ * Re-reads the ledger and removes only `removedKeys` (`<scheduler>:<jobId>`) so
+ * concurrent appends from shims running during async scheduler queries/cancels
+ * are never clobbered.
+ */
+function pruneSessionClusterLedgerKeys(
+  sessionId: string,
+  removedKeys: ReadonlySet<string>,
+  options: { ledgerDir?: string; env?: NodeJS.ProcessEnv } = {}
+): void {
+  if (removedKeys.size === 0) return
+  const latest = readSessionClusterLedger(sessionId, options)
+  const remaining = latest.filter((entry) => !removedKeys.has(`${entry.scheduler}:${entry.jobId}`))
+  if (remaining.length !== latest.length) {
+    writeSessionClusterLedger(sessionId, remaining, options)
+  }
+}
+
+interface SchedulerCliResult {
+  ok: boolean
+  stdout: string
+  stderr: string
 }
 
 function execSchedulerCli(
@@ -118,52 +146,79 @@ function execSchedulerCli(
   args: readonly string[],
   timeoutMs: number,
   env?: NodeJS.ProcessEnv
-): Promise<string | undefined> {
+): Promise<SchedulerCliResult> {
   return new Promise((resolve) => {
     execFile(
       binary,
       [...args],
       { maxBuffer: 512 * 1024, timeout: timeoutMs, encoding: 'utf8', env: containerCliEnv(env) },
-      (error, stdout) => resolve(error ? undefined : stdout)
+      (error, stdout, stderr) =>
+        resolve({
+          ok: !error,
+          stdout: typeof stdout === 'string' ? stdout : '',
+          stderr: typeof stderr === 'string' ? stderr : ''
+        })
     )
   })
 }
 
+interface SchedulerQueryResult {
+  /** False when the scheduler CLI timed out or errored transiently (do NOT prune ledger). */
+  authoritative: boolean
+  states: Map<string, 'queued' | 'running'>
+}
+
+const SLURM_NOT_FOUND_RE = /invalid job id/i
+const PBS_NOT_FOUND_RE = /unknown job id|job has finished/i
+const LSF_NOT_FOUND_RE = /is not found/i
+
 async function querySlurmStates(
   ids: readonly string[],
   env?: NodeJS.ProcessEnv
-): Promise<Map<string, 'queued' | 'running'>> {
+): Promise<SchedulerQueryResult> {
   const states = new Map<string, 'queued' | 'running'>()
-  if (ids.length === 0) return states
-  const out = await execSchedulerCli(
+  if (ids.length === 0) return { authoritative: true, states }
+  const res = await execSchedulerCli(
     'squeue',
     ['-h', '-j', ids.join(','), '-o', '%i\t%T'],
     SCHEDULER_QUERY_TIMEOUT_MS,
     env
   )
-  if (!out) return states
-  for (const line of out.split(/\r?\n/)) {
+  if (!res.ok) {
+    // Slurm exits non-zero with "Invalid job id specified" when all queried IDs have left the queue.
+    const confirmedGone = SLURM_NOT_FOUND_RE.test(res.stderr) && res.stdout.trim().length === 0
+    return { authoritative: confirmedGone, states }
+  }
+  const idSet = new Set(ids)
+  for (const line of res.stdout.split(/\r?\n/)) {
     const [rawId, rawState] = line.split('\t').map((part) => part?.trim() ?? '')
     if (!rawId || !rawState) continue
+    // Normalize Slurm array job task IDs (`220961_1`, `220961_[1-10]`) back to base job ID.
+    const underscoreIdx = rawId.indexOf('_')
+    const baseId = underscoreIdx > 0 ? rawId.slice(0, underscoreIdx) : rawId
+    const targetId = idSet.has(rawId) ? rawId : idSet.has(baseId) ? baseId : rawId
     const upper = rawState.toUpperCase()
-    if (upper === 'PENDING' || upper === 'PD' || upper === 'CONFIGURING' || upper === 'CF') {
-      states.set(rawId, 'queued')
-    } else if (upper === 'RUNNING' || upper === 'R' || upper === 'COMPLETING' || upper === 'CG') {
-      states.set(rawId, 'running')
+    if (upper === 'RUNNING' || upper === 'R' || upper === 'COMPLETING' || upper === 'CG') {
+      states.set(targetId, 'running')
+    } else if (upper === 'PENDING' || upper === 'PD' || upper === 'CONFIGURING' || upper === 'CF') {
+      if (states.get(targetId) !== 'running') states.set(targetId, 'queued')
     }
   }
-  return states
+  return { authoritative: true, states }
 }
 
 async function queryPbsStates(
   ids: readonly string[],
   env?: NodeJS.ProcessEnv
-): Promise<Map<string, 'queued' | 'running'>> {
+): Promise<SchedulerQueryResult> {
   const states = new Map<string, 'queued' | 'running'>()
-  if (ids.length === 0) return states
-  const out = await execSchedulerCli('qstat', [...ids], SCHEDULER_QUERY_TIMEOUT_MS, env)
-  if (!out) return states
-  for (const line of out.split(/\r?\n/)) {
+  if (ids.length === 0) return { authoritative: true, states }
+  const res = await execSchedulerCli('qstat', [...ids], SCHEDULER_QUERY_TIMEOUT_MS, env)
+  if (!res.ok) {
+    const confirmedGone = PBS_NOT_FOUND_RE.test(res.stderr) && res.stdout.trim().length === 0
+    return { authoritative: confirmedGone, states }
+  }
+  for (const line of res.stdout.split(/\r?\n/)) {
     const cols = line.trim().split(/\s+/)
     if (cols.length < 5) continue
     const id = cols[0]
@@ -177,23 +232,26 @@ async function queryPbsStates(
       states.set(matched, 'running')
     }
   }
-  return states
+  return { authoritative: true, states }
 }
 
 async function queryLsfStates(
   ids: readonly string[],
   env?: NodeJS.ProcessEnv
-): Promise<Map<string, 'queued' | 'running'>> {
+): Promise<SchedulerQueryResult> {
   const states = new Map<string, 'queued' | 'running'>()
-  if (ids.length === 0) return states
-  const out = await execSchedulerCli(
+  if (ids.length === 0) return { authoritative: true, states }
+  const res = await execSchedulerCli(
     'bjobs',
     ['-noheader', '-o', 'jobid stat', ...ids],
     SCHEDULER_QUERY_TIMEOUT_MS,
     env
   )
-  if (!out) return states
-  for (const line of out.split(/\r?\n/)) {
+  if (!res.ok) {
+    const confirmedGone = LSF_NOT_FOUND_RE.test(res.stderr) && res.stdout.trim().length === 0
+    return { authoritative: confirmedGone, states }
+  }
+  for (const line of res.stdout.split(/\r?\n/)) {
     const [id, rawState] = line.trim().split(/\s+/)
     if (!id || !rawState) continue
     const upper = rawState.toUpperCase()
@@ -203,7 +261,7 @@ async function queryLsfStates(
       states.set(id, 'running')
     }
   }
-  return states
+  return { authoritative: true, states }
 }
 
 function cancelCommandForScheduler(
@@ -230,23 +288,24 @@ export async function listOwnedClusterJobs(options: {
   const pbsIds = entries.filter((e) => e.scheduler === 'pbs').map((e) => e.jobId)
   const lsfIds = entries.filter((e) => e.scheduler === 'lsf').map((e) => e.jobId)
 
-  const [slurmStates, pbsStates, lsfStates] = await Promise.all([
+  const [slurmRes, pbsRes, lsfRes] = await Promise.all([
     querySlurmStates(slurmIds, options.env),
     queryPbsStates(pbsIds, options.env),
     queryLsfStates(lsfIds, options.env)
   ])
 
-  const liveEntries: ClusterLedgerEntry[] = []
+  const removedKeys = new Set<string>()
   const records: ClusterShellJobRecord[] = []
   for (const entry of entries) {
-    const state =
-      entry.scheduler === 'slurm'
-        ? slurmStates.get(entry.jobId)
-        : entry.scheduler === 'pbs'
-          ? pbsStates.get(entry.jobId)
-          : lsfStates.get(entry.jobId)
-    if (!state) continue
-    liveEntries.push(entry)
+    const query =
+      entry.scheduler === 'slurm' ? slurmRes : entry.scheduler === 'pbs' ? pbsRes : lsfRes
+    const state = query.states.get(entry.jobId)
+    if (!state) {
+      if (query.authoritative) {
+        removedKeys.add(`${entry.scheduler}:${entry.jobId}`)
+      }
+      continue
+    }
     records.push({
       agentSessionId: options.sessionId,
       jobId: `cluster:${entry.scheduler}:${entry.jobId}`,
@@ -255,8 +314,8 @@ export async function listOwnedClusterJobs(options: {
       startedAt: entry.submittedAt
     })
   }
-  if (liveEntries.length !== entries.length) {
-    writeSessionClusterLedger(options.sessionId, liveEntries, options)
+  if (removedKeys.size > 0) {
+    pruneSessionClusterLedgerKeys(options.sessionId, removedKeys, options)
   }
   return records
 }
@@ -280,8 +339,7 @@ export async function cancelOwnedClusterJob(options: {
   if (!owned) return { ok: false }
   const cmd = cancelCommandForScheduler(scheduler, [rawId])
   await execSchedulerCli(cmd.binary, cmd.args, SCHEDULER_CANCEL_TIMEOUT_MS, options.env)
-  const remaining = entries.filter((e) => !(e.scheduler === scheduler && e.jobId === rawId))
-  writeSessionClusterLedger(options.sessionId, remaining, options)
+  pruneSessionClusterLedgerKeys(options.sessionId, new Set([`${scheduler}:${rawId}`]), options)
   return { ok: true }
 }
 
@@ -331,7 +389,11 @@ export async function terminateOwnedClusterJobs(options: {
       for (const id of ids) terminated.push(`${scheduler}:${id}`)
     })
   )
-  writeSessionClusterLedger(options.sessionId, options.removeLedger ? [] : toKeep, options)
+  if (options.removeLedger) {
+    writeSessionClusterLedger(options.sessionId, [], options)
+  } else {
+    pruneSessionClusterLedgerKeys(options.sessionId, new Set(terminated), options)
+  }
   return terminated
 }
 

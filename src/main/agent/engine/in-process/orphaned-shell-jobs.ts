@@ -4,6 +4,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import {
   CONTAINER_SHIM_BINARIES,
   PHI_CONTAINER_SESSION_LABEL,
+  PHI_CONTAINER_TOOL_CALL_LABEL,
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
   PHI_OWNER_TOOL_CALL_ENV,
@@ -62,9 +63,12 @@ function stableStartedAt(key: string): number {
   return now
 }
 
-function cleanCommandLine(raw: string): string {
-  // `ps axeww -o pid=,pgid=,ppid=,command=` appends ` KEY=VALUE ...` env pairs after argv.
-  const withoutEnvTail = raw.replace(/\s+[A-Z_][A-Z0-9_]*=[\s\S]*$/, '').trim()
+function cleanCommandLine(raw: string, stripPsEnvTail = false): string {
+  // macOS `ps axeww -o pid=,pgid=,ppid=,command=` appends ` KEY=VALUE ...` env pairs after argv;
+  // Linux `/proc/<pid>/cmdline` contains argv only and may include legitimate `KEY=VALUE` args.
+  const withoutEnvTail = stripPsEnvTail
+    ? raw.replace(/\s+[A-Z_][A-Z0-9_]*=[\s\S]*$/, '').trim()
+    : raw.trim()
   const cleaned = stripLeadingBashOwnershipHeaders(withoutEnvTail || raw.trim())
     .replace(/\s+/g, ' ')
     .trim()
@@ -166,7 +170,7 @@ async function discoverMacOrphans(
     matched.set(entry.pid, {
       pid: entry.pid,
       ppid: entry.ppid,
-      command: cleanCommandLine(entry.command)
+      command: cleanCommandLine(entry.command, true)
     })
   }
   return collapseToRootCandidates(matched, parentByPid)
@@ -213,6 +217,7 @@ function execContainerCli(
 async function listDetachedSessionContainers(
   sessionId: string,
   bins: readonly string[],
+  trackedToolCallIds: ReadonlySet<string>,
   env?: NodeJS.ProcessEnv
 ): Promise<OrphanedShellJobRecord[]> {
   if (!isSafeOwnershipToken(sessionId)) return []
@@ -228,15 +233,17 @@ async function listDetachedSessionContainers(
           '--filter',
           `label=${PHI_CONTAINER_SESSION_LABEL}=${sessionId}`,
           '--format',
-          '{{.ID}}\t{{.Image}}\t{{.Command}}'
+          `{{.ID}}\t{{.Image}}\t{{.Command}}\t{{.Label "${PHI_CONTAINER_TOOL_CALL_LABEL}"}}`
         ],
         CONTAINER_PS_TIMEOUT_MS,
         env
       )
       if (!out) return
       for (const line of out.split(/\r?\n/)) {
-        const [id, image, cmd] = line.split('\t').map((part) => part?.trim() ?? '')
+        const [id, image, cmd, callId] = line.split('\t').map((part) => part?.trim() ?? '')
         if (!id || !/^[A-Za-z0-9_.-]{4,128}$/.test(id)) continue
+        // Deduplicate foreground containers already represented by a running async bash job.
+        if (callId && trackedToolCallIds.has(callId)) continue
         const jobId = `container:${bin}:${id}`
         const summary = [bin, 'run', image, cmd].filter(Boolean).join(' ').slice(0, 300)
         records.push({
@@ -274,9 +281,7 @@ export async function listOrphanedSessionShellJobs(options: {
       trackedCalls,
       options.isStreaming
     ),
-    options.trackedPids.length === 0 && trackedCalls.size === 0
-      ? listDetachedSessionContainers(options.sessionId, bins, options.env)
-      : Promise.resolve([]),
+    listDetachedSessionContainers(options.sessionId, bins, trackedCalls, options.env),
     listOwnedClusterJobs({ sessionId: options.sessionId, env: options.env }).catch(() => [])
   ])
   const procRecords: OrphanedShellJobRecord[] = orphans.map((proc) => {

@@ -226,7 +226,7 @@ function envMatchesApplied(
 }
 
 function sameOwner(a: NormalizedOwner, b: NormalizedOwner): boolean {
-  return a.sessionId === b.sessionId && a.agentRunId === b.agentRunId
+  return a.sessionId === b.sessionId && a.agentRunId === b.agentRunId && a.toolCallId === b.toolCallId
 }
 
 function sameKeyValueEntries(
@@ -320,7 +320,7 @@ function buildShellHeaderLines(
     const containerLines = containerShimDir
       ? [
           `case ":$PATH:" in *:${posixShellQuote(containerShimDir)}:*) ;; *) export PATH=${posixShellQuote(containerShimDir)}:"$PATH" ;; esac`,
-          'for __phi_b in /usr/bin/docker /usr/local/bin/docker /opt/homebrew/bin/docker /usr/bin/podman /usr/local/bin/podman /opt/homebrew/bin/podman; do eval "$__phi_b() { ${__phi_b##*/} \\"\\$@\\"; }"; done; unset __phi_b'
+          'for __phi_b in /usr/bin/docker /usr/local/bin/docker /opt/homebrew/bin/docker /usr/bin/podman /usr/local/bin/podman /opt/homebrew/bin/podman /usr/bin/sbatch /usr/local/bin/sbatch /usr/bin/qsub /usr/local/bin/qsub /usr/bin/bsub /usr/local/bin/bsub; do eval "$__phi_b() { ${__phi_b##*/} \\"\\$@\\"; }"; done; unset __phi_b'
         ]
       : []
     const shimLines = managedShimDir
@@ -612,7 +612,7 @@ function rewriteExtensionBashInput(
   const trusted = findTrustedShellState(eventInput, 'bash', eventInput.command)
   const envIntact = Boolean(trusted && envMatchesApplied(eventInput.env, trusted.appliedEnv))
   const effectiveHeaderShimDir = binding ? undefined : activeShimDir
-  const effectiveHeaderContainerShimDir = binding ? undefined : activeContainerShimDir
+  const effectiveHeaderContainerShimDir = activeContainerShimDir
   if (
     trusted &&
     envIntact &&
@@ -719,7 +719,8 @@ function rewriteExtensionBashInput(
         bindingFingerprint: fingerprint!
       },
       undefined,
-      allowHostBypass
+      allowHostBypass,
+      activeContainerShimDir
     )
   )
 }

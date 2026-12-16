@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -380,6 +380,43 @@ test('integration: createSession -> bash async nested script calling docker run 
   } finally {
     process.env.PATH = origPath
     await disposeSession({ sessionId }).catch(() => undefined)
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('detached container surfaces while another async bash job is running, while foreground container is deduplicated by toolCallId', { skip: process.platform === 'win32' }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'phi-detached-ctr-'))
+  const binDir = join(root, 'bin')
+  mkdirSync(binDir, { recursive: true })
+  const sessionId = `sess-det-${Date.now()}`
+  try {
+    const { listOrphanedSessionShellJobs } = await import(
+      '../src/main/agent/engine/in-process/orphaned-shell-jobs'
+    )
+    writeFileSync(
+      join(binDir, 'docker'),
+      [
+        '#!/bin/sh',
+        'printf "ctr1111\\tbusybox\\t\\"sleep 60\\"\\tcall-tracked\\n"',
+        'printf "ctr2222\\tnginx\\t\\"nginx -g daemon off\\"\\tcall-detached\\n"'
+      ].join('\n') + '\n',
+      { mode: 0o755 }
+    )
+    const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` }
+    const jobs = await listOrphanedSessionShellJobs({
+      sessionId,
+      isStreaming: false,
+      trackedPids: [999999],
+      trackedToolCallIds: new Set(['call-tracked']),
+      containerRuntimeBins: ['docker'],
+      env
+    })
+    assert.deepEqual(
+      jobs.map((j) => j.jobId),
+      ['container:docker:ctr2222'],
+      'detached container must appear while tracked foreground container is deduplicated'
+    )
+  } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })
