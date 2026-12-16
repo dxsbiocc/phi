@@ -142,6 +142,7 @@ const missingToolIds = new Set<MissingToolId>([
   'nextflow',
   'java',
   'jupyter',
+  'micromamba',
   'docker',
   'singularity',
   'apptainer',

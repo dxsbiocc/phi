@@ -6,6 +6,7 @@ import type {
 } from '../../../shared/remoteDoctorTypes'
 import { posix } from 'node:path'
 import { DEFAULT_REMOTE_RUNTIME } from '../../../shared/wrapperRemoteTypes'
+import { shellPathExpr } from '../remote-tool-resolution'
 import { remotePreflightRequirements } from '../wrappers/composition/remote-config'
 import { shellQuote } from '../wrappers/remote-ssh-session'
 import { doctorCheckFromCapability, selectedRuntimeCapability } from './capability-doctor'
@@ -28,7 +29,7 @@ interface ToolchainCheckContext {
 
 function availableCommand(candidates: string[]): string {
   const probe = candidates
-    .map((binary) => `command -v -- ${shellQuote(binary)} >/dev/null 2>&1`)
+    .map((binary) => `command -v -- ${shellPathExpr(binary)} >/dev/null 2>&1`)
     .join(' || ')
   return `bash -lc ${shellQuote(probe)}`
 }
@@ -61,9 +62,10 @@ async function nextflowCheck(
 
 async function javaCheck(context: ToolchainCheckContext): Promise<RemoteDoctorCheck> {
   const { options, profile, deferTools, run } = context
-  const configuredJava = options.nextflowBin?.startsWith('/')
-    ? posix.join(posix.dirname(options.nextflowBin), 'java')
-    : undefined
+  const configuredJava =
+    options.nextflowBin?.startsWith('/') || options.nextflowBin?.startsWith('~/')
+      ? posix.join(posix.dirname(options.nextflowBin), 'java')
+      : undefined
   const input = {
     id: 'java',
     command: availableCommand([...(configuredJava ? [configuredJava] : []), 'java']),
@@ -128,7 +130,11 @@ async function runtimeCheck(
   const capability = context.profile
     ? selectedRuntimeCapability(context.profile, runtime)
     : undefined
-  return capability && !context.options.containerRuntimeBin
+  const hasExplicitRuntimeOverride =
+    runtime === 'conda'
+      ? Boolean(context.options.micromambaBin)
+      : Boolean(context.options.containerRuntimeBin)
+  return capability && !hasExplicitRuntimeOverride
     ? doctorCheckFromCapability(capability, input)
     : context.run(input)
 }
@@ -141,7 +147,8 @@ export async function capabilityToolchainChecks(
       scheduler: context.options.scheduler ?? 'local',
       controller: context.options.controller,
       nextflowBin: context.options.nextflowBin,
-      containerRuntimeBin: context.options.containerRuntimeBin
+      containerRuntimeBin: context.options.containerRuntimeBin,
+      micromambaBin: context.options.micromambaBin
     },
     context.options.runtime ?? DEFAULT_REMOTE_RUNTIME
   )

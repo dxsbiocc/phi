@@ -13,10 +13,12 @@ import {
 import {
   appUpdateMessageId,
   buildMessages,
+  filterMessagesByTab,
   messageIdsForContent,
   orderMessagesByReadState,
   packageUpdateMessageId
 } from '../src/renderer/src/features/messages/lib/messages'
+import { messagesCopy } from '../src/renderer/src/features/messages/lib/messagesCopy'
 import {
   MESSAGE_READ_STORAGE_KEY,
   markMessageRead,
@@ -180,13 +182,51 @@ test('opening the panel does not mark read; reading one leaves the others unread
 
   const panel = readFileSync('src/renderer/src/features/messages/MessagesPanel.tsx', 'utf8')
   assert.match(panel, /markRead\(message\.id\)/)
-  assert.match(panel, /id="messages-unread"/)
-  assert.match(panel, /id="messages-read"/)
-  assert.match(panel, /data-phi-messages-mark-all-read="true"/)
-  assert.match(panel, /data-phi-messages-clear-read="true"/)
+  assert.match(panel, /data-phi-messages-tab=\{tab\.value\}/)
+  assert.match(panel, /value: 'all'/)
+  assert.match(panel, /value: 'unread'/)
+  assert.match(panel, /value: 'read'/)
   assert.match(panel, /orderMessagesByReadState/)
-  assert.match(panel, /statusPlacement="center"/)
-  assert.doesNotMatch(panel, /PackageUpdatesDialog|applyAllPackageUpdates|onApplyAll/)
+  assert.match(panel, /filterMessagesByTab/)
+  assert.match(panel, /<MessageFeed/)
+  assert.doesNotMatch(
+    panel,
+    /data-phi-messages-mark-all-read|data-phi-messages-clear-read|BackgroundJobGroup|PackageUpdatesDialog|applyAllPackageUpdates|onApplyAll/
+  )
+})
+
+test('tab filtering separates all, unread, and read messages while preserving order', () => {
+  const messages = orderMessagesByReadState(
+    buildMessages({
+      updates: [update({ id: 'alpha' }), update({ id: 'beta' })],
+      appUpdate: appUpdate()
+    }),
+    new Set(['package:skill:beta@1.1.0'])
+  )
+  const readIds = new Set(['package:skill:beta@1.1.0'])
+
+  assert.deepEqual(
+    filterMessagesByTab(messages, readIds, 'all').map((m) => m.id),
+    ['package:skill:alpha@1.1.0', 'app@0.2.0', 'package:skill:beta@1.1.0']
+  )
+  assert.deepEqual(
+    filterMessagesByTab(messages, readIds, 'unread').map((m) => m.id),
+    ['package:skill:alpha@1.1.0', 'app@0.2.0']
+  )
+  assert.deepEqual(
+    filterMessagesByTab(messages, readIds, 'read').map((m) => m.id),
+    ['package:skill:beta@1.1.0']
+  )
+
+  setUiLanguage('zh-CN')
+  assert.equal(messagesCopy.allTab, '全部')
+  assert.equal(messagesCopy.unreadTab, '未读')
+  assert.equal(messagesCopy.readTab, '已读')
+
+  setUiLanguage('en')
+  assert.equal(messagesCopy.allTab, 'All')
+  assert.equal(messagesCopy.unreadTab, 'Unread')
+  assert.equal(messagesCopy.readTab, 'Read')
 })
 
 test('starting a package update closes the dialog before the background update finishes', () => {
@@ -207,7 +247,7 @@ test('starting a package update closes the dialog before the background update f
 
   // Busy belongs to the package, so reopening the same message disables only Update.
   assert.match(panel, /busy=\{selectedUpdateBusy\}/)
-  assert.match(panel, /onClose=\{\(\) => setSelectedUpdate\(null\)\}/)
+  assert.match(panel, /closeUpdate: \(\) => setSelectedUpdate\(null\)/)
   assert.doesNotMatch(panel, /if \(!busy\)|setError|errorMessage/)
 })
 
@@ -390,88 +430,31 @@ test('MessagesStore archives dismissed system notices, tracks unread errors, and
   store.markRead('toast:1')
   assert.equal(store.getSnapshot().readIds.has('toast:1'), true)
 
-  store.removeSystemNotice('toast:1')
+  store.removeMessage('toast:1')
   assert.equal(store.getSnapshot().systemNotices.length, 1)
   assert.equal(store.getSnapshot().readIds.has('toast:1'), false)
   assert.equal(store.getSnapshot().loaded, false)
 })
 
-test('MessagesStore.clearAllMessages deletes system notices, package updates, and app updates until newer versions arrive', async () => {
-  resetAppUpdateCheckStateForTests()
-  const originalWindow = (globalThis as { window?: unknown }).window
-  let currentPackageUpdates: PackageUpdateView[] = [
-    update({ id: 'visualization', type: 'plugin', currentVersion: '1.4.0', newVersion: '1.5.0' })
-  ]
-  const storage = new MemoryStorage()
-  ;(globalThis as { window?: unknown }).window = {
-    localStorage: storage,
-    setTimeout: () => 0,
-    setInterval: () => 0,
-    api: {
-      listPackageUpdates: async () => currentPackageUpdates
-    }
-  }
-  try {
-    const store = new MessagesStore()
-    await store.refreshPackageUpdates()
-    store.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.6', currentVersion: '0.2.5' }))
-    store.archiveSystemNotice({
-      id: 'toast:clear-all',
-      severity: 'warning',
-      message: 'Sample warning notice'
-    })
-
-    assert.equal(store.getSnapshot().packageUpdates.length, 1)
-    assert.equal(store.getSnapshot().appUpdate?.latestVersion, '0.2.6')
-    assert.equal(store.getSnapshot().systemNotices.length, 1)
-
-    store.clearAllMessages()
-
-    assert.deepEqual(store.getSnapshot().packageUpdates, [])
-    assert.equal(store.getSnapshot().appUpdate, null)
-    assert.deepEqual(store.getSnapshot().systemNotices, [])
-    assert.equal(store.getSnapshot().readIds.size, 0)
-
-    // Re-fetching the same package/app versions stays cleared.
-    await store.refreshPackageUpdates()
-    store.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.6', currentVersion: '0.2.5' }))
-    assert.deepEqual(store.getSnapshot().packageUpdates, [])
-    assert.equal(store.getSnapshot().appUpdate, null)
-
-    // A brand-new store (e.g., after restart) still suppresses cleared update versions.
-    const restarted = new MessagesStore()
-    await restarted.refreshPackageUpdates()
-    restarted.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.6', currentVersion: '0.2.5' }))
-    assert.deepEqual(restarted.getSnapshot().packageUpdates, [])
-    assert.equal(restarted.getSnapshot().appUpdate, null)
-
-    // Newer versions surface normally as unread messages.
-    currentPackageUpdates = [
-      update({ id: 'visualization', type: 'plugin', currentVersion: '1.4.0', newVersion: '1.6.0' })
-    ]
-    await restarted.refreshPackageUpdates()
-    restarted.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.7', currentVersion: '0.2.5' }))
-    assert.equal(restarted.getSnapshot().packageUpdates.length, 1)
-    assert.equal(restarted.getSnapshot().packageUpdates[0]?.newVersion, '1.6.0')
-    assert.equal(restarted.getSnapshot().appUpdate?.latestVersion, '0.2.7')
-  } finally {
-    if (originalWindow === undefined) {
-      delete (globalThis as { window?: unknown }).window
-    } else {
-      ;(globalThis as { window?: unknown }).window = originalWindow
-    }
-    resetAppUpdateCheckStateForTests()
-  }
-})
-
-test('jobs panel keeps clear button left of fullscreen while messages panel scopes cleanup to read group', () => {
+test('jobs and messages panels place their header actions left of fullscreen scoped by active tab', () => {
   const sidePanel = readFileSync('src/renderer/src/components/WorkspaceSidePanel.tsx', 'utf8')
   const jobsClearIdx = sidePanel.indexOf('<JobsClearSlotAction')
+  const messagesActionIdx = sidePanel.indexOf('<MessagesHeaderSlotAction')
   const fullscreenIdx = sidePanel.indexOf('{showLayoutAction ? (')
 
   assert.ok(jobsClearIdx >= 0)
+  assert.ok(messagesActionIdx >= 0)
   assert.ok(fullscreenIdx > jobsClearIdx)
-  assert.doesNotMatch(sidePanel, /MessagesClearSlotAction|onClearMessages/)
+  assert.ok(fullscreenIdx > messagesActionIdx)
+  assert.match(sidePanel, /data-phi-messages-mark-all-read="true"/)
+  assert.match(sidePanel, /data-phi-messages-clear-read="true"/)
+
+  const store = new MessagesStore()
+  assert.equal(store.getSnapshot().activeTab, 'all')
+  store.setActiveTab('unread')
+  assert.equal(store.getSnapshot().activeTab, 'unread')
+  store.setActiveTab('read')
+  assert.equal(store.getSnapshot().activeTab, 'read')
 
   const jobsPanel = readFileSync('src/renderer/src/features/jobs/BackgroundJobsPanel.tsx', 'utf8')
   assert.doesNotMatch(jobsPanel, /jobsCopy\.clearCompleted/)
@@ -520,4 +503,81 @@ test('MessagesStore.hasSystemNoticeContaining prevents duplicate error notices a
   assert.equal(store.hasSystemNoticeContaining('warning', rawStderr), false)
   assert.equal(store.hasSystemNoticeContaining('error', 'unrelated error'), false)
   assert.equal(store.hasSystemNoticeContaining('error', '   '), false)
+})
+
+test('MessagesStore.markUnread and removeMessage handle single-item actions across all message kinds', async () => {
+  resetAppUpdateCheckStateForTests()
+  const originalWindow = (globalThis as { window?: unknown }).window
+  const storage = new MemoryStorage()
+  const currentPackageUpdates: PackageUpdateView[] = [
+    update({ id: 'visualization', type: 'plugin', currentVersion: '1.4.0', newVersion: '1.5.0' })
+  ]
+  ;(globalThis as { window?: unknown }).window = {
+    localStorage: storage,
+    setTimeout: () => 0,
+    setInterval: () => 0,
+    api: {
+      listPackageUpdates: async () => currentPackageUpdates
+    }
+  }
+  try {
+    const store = new MessagesStore()
+    await store.refreshPackageUpdates()
+    store.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.8', currentVersion: '0.2.7' }))
+    store.archiveSystemNotice({
+      id: 'toast:single-1',
+      severity: 'error',
+      message: 'Single notice'
+    })
+
+    const pkgId = packageUpdateMessageId(currentPackageUpdates[0]!)
+    const appId = appUpdateMessageId('0.2.8')
+
+    // Mark read then mark unread again.
+    store.markRead('toast:single-1')
+    assert.equal(store.getSnapshot().readIds.has('toast:single-1'), true)
+    store.markUnread('toast:single-1')
+    assert.equal(store.getSnapshot().readIds.has('toast:single-1'), false)
+
+    // Remove system notice, package update, and app update individually.
+    store.removeMessage('toast:single-1')
+    assert.deepEqual(store.getSnapshot().systemNotices, [])
+
+    store.removeMessage(pkgId)
+    assert.deepEqual(store.getSnapshot().packageUpdates, [])
+    // Re-fetching the same package update version stays dismissed.
+    await store.refreshPackageUpdates()
+    assert.deepEqual(store.getSnapshot().packageUpdates, [])
+
+    store.removeMessage(appId)
+    assert.equal(store.getSnapshot().appUpdate, null)
+    // Re-checking the same app update version stays dismissed.
+    store.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.8', currentVersion: '0.2.7' }))
+    assert.equal(store.getSnapshot().appUpdate, null)
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window
+    } else {
+      ;(globalThis as { window?: unknown }).window = originalWindow
+    }
+    resetAppUpdateCheckStateForTests()
+  }
+})
+
+test('messages panel uses full-width tabs, single-line truncation, no redundant notice title, and hover actions', () => {
+  const panel = readFileSync('src/renderer/src/features/messages/MessagesPanel.tsx', 'utf8')
+  assert.match(panel, /variant="fullWidth"/)
+  assert.doesNotMatch(panel, /variant="scrollable"/)
+  assert.match(panel, /onMarkRead=\{markRead\}/)
+  assert.match(panel, /onMarkUnread=\{markUnread\}/)
+  assert.match(panel, /onRemoveMessage=\{removeMessage\}/)
+
+  const feed = readFileSync('src/renderer/src/features/messages/components/MessageFeed.tsx', 'utf8')
+  assert.match(feed, /textOverflow:\s*'ellipsis'/)
+  assert.match(feed, /whiteSpace:\s*'nowrap'/)
+  assert.match(feed, /message\.kind !== 'system-notice'/)
+  assert.match(feed, /bgcolor:\s*'transparent'/)
+  assert.doesNotMatch(feed, /bgcolor:\s*'background\.paper'/)
+  assert.match(feed, /data-phi-message-action=\{read \? 'mark-unread' : 'mark-read'\}/)
+  assert.match(feed, /data-phi-message-action="delete"/)
 })

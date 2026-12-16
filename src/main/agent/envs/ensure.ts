@@ -42,7 +42,7 @@ import {
 } from './contract'
 import { probeHostRequirements } from './host'
 import { acquireEnvironmentLock, type EnvironmentLock } from './lock'
-import { updateEnvironmentEntry } from './index-store'
+import { readEnvironmentIndex, updateEnvironmentEntry } from './index-store'
 import { hasLiveEnvironmentLeases } from './leases'
 import {
   ensureRuntimeLayout,
@@ -221,6 +221,11 @@ function environmentUsesWsl(input: EnsureEnvironmentInput, platform: PhiPlatform
   return usesWslEnvironment(input.hostPlatform ?? process.platform, platform)
 }
 
+function isEnvironmentRepairNeeded(root: string, envId: string): boolean {
+  const indexedStatus = readEnvironmentIndex(root).environments[envId]?.status
+  return indexedStatus === 'drifted' || indexedStatus === 'failed'
+}
+
 function prepare(input: EnsureEnvironmentInput): PreparedEnvironment {
   const layout = ensureRuntimeLayout(input.root)
   const root = realpathSync(layout.root)
@@ -258,7 +263,9 @@ function prepare(input: EnsureEnvironmentInput): PreparedEnvironment {
   const prefix = join(root, 'envs', envId)
   const lockDigest = lockSha256(fingerprintLock)
   input.onProgress?.({ phase: 'check', message: `checking ${envId}` })
-  const metadata = readReadyMetadata(prefix, lockDigest, input)
+  const metadata = isEnvironmentRepairNeeded(root, envId)
+    ? undefined
+    : readReadyMetadata(prefix, lockDigest, input)
   const prepared: PreparedEnvironment = {
     key: `${root}\0${envId}`,
     root,
@@ -606,7 +613,9 @@ async function runBuild(
         prepared.platform,
         input.hostPlatform
       )
-    const metadata = readReadyMetadata(prepared.prefix, prepared.lockDigest, input)
+    const metadata = isEnvironmentRepairNeeded(prepared.root, prepared.envId)
+      ? undefined
+      : readReadyMetadata(prepared.prefix, prepared.lockDigest, input)
     const ready = metadata ? readyResult(prepared, metadata, input) : undefined
     if (ready) {
       input.onProgress?.({ phase: 'done', message: `${prepared.envId} is ready` })

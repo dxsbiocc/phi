@@ -41,7 +41,17 @@ export function selectedRuntimeCapability(
   profile: RemoteHostCapabilityProfile,
   runtime: 'singularity' | 'conda' | 'docker'
 ): RemoteHostCapability | undefined {
-  if (runtime === 'conda') return profile.toolchain.conda
+  if (runtime === 'conda') {
+    if (profile.toolchain.conda.state === 'available') return profile.toolchain.conda
+    const managedMamba = profile.runtimeRoot?.micromamba
+    if (managedMamba?.status === 'installed') {
+      return {
+        state: 'available',
+        version: managedMamba.version ? `micromamba ${managedMamba.version}` : 'micromamba'
+      }
+    }
+    return profile.toolchain.conda
+  }
   const runtimes = profile.toolchain.containerRuntimes
   if (runtimes) {
     if (runtime === 'docker') return runtimes.docker

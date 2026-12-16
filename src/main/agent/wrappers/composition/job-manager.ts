@@ -188,11 +188,6 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     return () => this.listeners.delete(listener)
   }
 
-  private usesWindowsManagedNextflow(): boolean {
-    const hostPath = (this.nextflowLaunch?.hostNextflowPath ?? nfLaunch.configuredHostNextflow)()
-    return process.platform === 'win32' && !hostPath
-  }
-
   /** Called once when a run ends on its own (completed, failed or cancelled), not on shutdown. */
   onFinish(listener: (run: WrapperRun, status: WrapperJobStatus) => void): () => void {
     this.finishListeners.add(listener)
@@ -331,23 +326,15 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
       resolved = target
     }
     const remote = resolved !== undefined
-    const wslNextflow = !remote && this.usesWindowsManagedNextflow()
     let environmentWarnings: string[] = []
     const profile =
       input.profile ??
-      (resolved
-        ? (resolved.target.hpc?.runtime ?? DEFAULT_REMOTE_RUNTIME)
-        : wslNextflow
-          ? 'conda'
-          : 'docker')
+      (resolved ? (resolved.target.hpc?.runtime ?? DEFAULT_REMOTE_RUNTIME) : 'docker')
     if (!(WRAPPER_EXECUTION_PROFILES as readonly string[]).includes(profile)) {
       return {
         ok: false,
         error: `Invalid profile: ${profile}. Must be one of ${WRAPPER_EXECUTION_PROFILES.join(', ')}.`
       }
-    }
-    if (wslNextflow && profile !== 'conda') {
-      return { ok: false, error: nfLaunch.wslNextflowProfileError(profile) }
     }
     const envCheckScope = jobHelpers.jobEnvironmentCheckScope(input.originSessionId, control)
     if (!resolved && this.checkLocalEnvironment) {

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { Box, IconButton, Tooltip, Typography } from '@mui/material'
 import { GoScreenFull, GoScreenNormal, GoSync, GoX } from 'react-icons/go'
+import { LuCheckCheck } from 'react-icons/lu'
 import { PhiIcons } from '../icons'
 import { useUiLanguage } from '../lib/i18n'
 import { windowUiCopy } from '../lib/windowUiCopy'
@@ -22,9 +23,30 @@ import { ResultDownloadStatus } from '../features/file-preview/components/Result
 import { ProjectFileTree } from '../features/file-preview/components/ProjectFileTree'
 import { useHasClearableBackgroundJobs } from '../features/jobs/hooks/useBackgroundJobsData'
 import { jobsCopy } from '../features/jobs/lib/jobsCopy'
+import { useMessages } from '../features/messages/hooks/useMessages'
+import { unreadMessageCount } from '../features/messages/lib/messageReadState'
+import { messageIdsForContent } from '../features/messages/lib/messages'
+import { messagesCopy } from '../features/messages/lib/messagesCopy'
 
 const ClearIcon = PhiIcons.action.delete
 const DirectoryTreeIcon = PhiIcons.entity.directoryTree
+
+const SLOT_ACTION_SX = {
+  width: workspacePanelActionSize,
+  height: workspacePanelActionSize,
+  p: 0.5,
+  borderRadius: 1,
+  color: 'text.secondary',
+  WebkitAppRegion: 'no-drag',
+  '&:hover': { bgcolor: 'action.hover', color: 'text.primary' },
+  '&.Mui-focusVisible': {
+    bgcolor: 'action.hover',
+    color: 'text.primary',
+    outline: '2px solid',
+    outlineColor: 'primary.main',
+    outlineOffset: -2
+  }
+} as const
 
 const workspacePanelLabels = windowUiCopy.panels
 
@@ -58,6 +80,64 @@ function JobsClearSlotAction({
   )
 }
 
+function MessagesHeaderSlotAction({
+  actionSx
+}: {
+  actionSx: Record<string, unknown>
+}): React.JSX.Element | null {
+  useUiLanguage()
+  const {
+    packageUpdates,
+    appUpdate,
+    systemNotices,
+    readIds,
+    activeTab,
+    markAllRead,
+    clearReadMessages
+  } = useMessages()
+  const ids = messageIdsForContent(packageUpdates, appUpdate, systemNotices)
+  const unreadCount = unreadMessageCount(ids, readIds)
+  const readCount = ids.length - unreadCount
+
+  if (activeTab === 'unread') {
+    return (
+      <Tooltip title={messagesCopy.markAllRead}>
+        <span style={{ display: 'inline-flex' }}>
+          <IconButton
+            type="button"
+            aria-label={messagesCopy.markAllRead}
+            data-phi-messages-mark-all-read="true"
+            disabled={unreadCount === 0}
+            onClick={markAllRead}
+            sx={actionSx}
+          >
+            <LuCheckCheck size={15} />
+          </IconButton>
+        </span>
+      </Tooltip>
+    )
+  }
+  if (activeTab === 'read') {
+    return (
+      <Tooltip title={messagesCopy.clearReadMessages}>
+        <span style={{ display: 'inline-flex' }}>
+          <IconButton
+            type="button"
+            aria-label={messagesCopy.clearReadMessages}
+            data-phi-messages-clear-read="true"
+            disabled={readCount === 0}
+            onClick={clearReadMessages}
+            sx={actionSx}
+          >
+            <ClearIcon size={14} />
+          </IconButton>
+        </span>
+      </Tooltip>
+    )
+  }
+  return null
+}
+
 function WorkspaceSidePanelSlotActions({
   mode,
   maximized,
@@ -77,22 +157,6 @@ function WorkspaceSidePanelSlotActions({
 }): React.JSX.Element {
   useUiLanguage()
   const label = workspacePanelLabels[mode]
-  const actionSx = {
-    width: workspacePanelActionSize,
-    height: workspacePanelActionSize,
-    p: 0.5,
-    borderRadius: 1,
-    color: 'text.secondary',
-    WebkitAppRegion: 'no-drag',
-    '&:hover': { bgcolor: 'action.hover', color: 'text.primary' },
-    '&.Mui-focusVisible': {
-      bgcolor: 'action.hover',
-      color: 'text.primary',
-      outline: '2px solid',
-      outlineColor: 'primary.main',
-      outlineOffset: -2
-    }
-  } as const
 
   return (
     <Box
@@ -100,8 +164,9 @@ function WorkspaceSidePanelSlotActions({
       sx={{ display: 'flex', alignItems: 'center', gap: 0.25, flexShrink: 0 }}
     >
       {mode === 'jobs' && onClearJobs ? (
-        <JobsClearSlotAction onClear={onClearJobs} actionSx={actionSx} />
+        <JobsClearSlotAction onClear={onClearJobs} actionSx={SLOT_ACTION_SX} />
       ) : null}
+      {mode === 'messages' ? <MessagesHeaderSlotAction actionSx={SLOT_ACTION_SX} /> : null}
       {showLayoutAction ? (
         <Tooltip title={maximized ? windowUiCopy.restorePanels : windowUiCopy.expandPanel(label)}>
           <IconButton
@@ -109,7 +174,7 @@ function WorkspaceSidePanelSlotActions({
             aria-label={maximized ? windowUiCopy.restorePanels : windowUiCopy.expandPanel(label)}
             aria-pressed={maximized}
             onClick={onToggleMaximized}
-            sx={actionSx}
+            sx={SLOT_ACTION_SX}
           >
             {maximized ? <GoScreenNormal size={16} /> : <GoScreenFull size={16} />}
           </IconButton>
@@ -121,7 +186,7 @@ function WorkspaceSidePanelSlotActions({
             type="button"
             aria-label={windowUiCopy.refreshJobs}
             onClick={onRefreshJobs}
-            sx={actionSx}
+            sx={SLOT_ACTION_SX}
           >
             <GoSync size={16} style={{ transform: 'scale(0.72)' }} />
           </IconButton>
@@ -132,7 +197,7 @@ function WorkspaceSidePanelSlotActions({
           type="button"
           aria-label={windowUiCopy.closePanel(label)}
           onClick={onClose}
-          sx={actionSx}
+          sx={SLOT_ACTION_SX}
         >
           <GoX size={16} />
         </IconButton>

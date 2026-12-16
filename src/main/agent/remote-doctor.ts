@@ -9,7 +9,9 @@ import type { RemoteRuntimeRootCheckResult } from '../../shared/remoteRuntimeRoo
 import { selectedRemoteDoctorRuntimeRoot } from './remote-doctor-runtime-root'
 import { getRemoteHostProfile, remoteConnectionConfigForProfile } from './remote-hosts'
 import { readHostRuntimeRoot } from './remote-runtime-root-store'
+import { resolveRemoteHpcToolPaths } from './remote-tool-resolution'
 import { getPhiAgentDir } from './runtime-paths'
+import { DEFAULT_REMOTE_RUNTIME } from '../../shared/wrapperRemoteTypes'
 import {
   getCapabilityProfile,
   saveCapabilityProfile
@@ -94,12 +96,20 @@ function normalizedOptions(input: unknown): RemoteDoctorOptions {
     ...(value.runtime === 'singularity' || value.runtime === 'conda' || value.runtime === 'docker'
       ? { runtime: value.runtime }
       : {}),
-    ...(typeof value.nextflowBin === 'string' && value.nextflowBin.trim().length <= 512
+    ...(typeof value.nextflowBin === 'string' &&
+    value.nextflowBin.trim().length > 0 &&
+    value.nextflowBin.trim().length <= 512
       ? { nextflowBin: value.nextflowBin.trim() }
       : {}),
     ...(typeof value.containerRuntimeBin === 'string' &&
+    value.containerRuntimeBin.trim().length > 0 &&
     value.containerRuntimeBin.trim().length <= 512
       ? { containerRuntimeBin: value.containerRuntimeBin.trim() }
+      : {}),
+    ...(typeof value.micromambaBin === 'string' &&
+    value.micromambaBin.trim().length > 0 &&
+    value.micromambaBin.trim().length <= 512
+      ? { micromambaBin: value.micromambaBin.trim() }
       : {}),
     ...(value.refreshCapabilities === true ? { refreshCapabilities: true } : {}),
     ...(rootOverride && (rootOverride.source === 'host' || rootOverride.source === 'project')
@@ -131,10 +141,20 @@ function report(
   capabilityProfile?: RemoteDoctorReport['capabilityProfile'],
   runtimeRootCheck?: RemoteRuntimeRootCheckResult
 ): RemoteDoctorReport {
+  const hasError =
+    checks.some((check) => check.status === 'error') || Boolean(runtimeRootCheck?.hardErrors.length)
+  const hasWarning =
+    checks.some((check) => check.status === 'warning') ||
+    Boolean(
+      runtimeRootCheck &&
+      (runtimeRootCheck.status !== 'checked' || runtimeRootCheck.warnings.length > 0)
+    )
+  const readiness = hasError ? 'blocked' : hasWarning ? 'deferred' : 'verified'
   return {
     hostProfileId,
     checkedAt: now().toISOString(),
-    ok: checks.every((check) => check.status !== 'error') && !runtimeRootCheck?.hardErrors.length,
+    ok: !hasError,
+    readiness,
     checks,
     ...(capabilityProfile ? { capabilityProfile } : {}),
     ...(runtimeRootCheck ? { runtimeRootCheck } : {})
@@ -360,11 +380,37 @@ export async function remoteDoctor(
       return report(hostProfileId, checks, now, capabilityProfile, runtimeRootCheck)
     }
 
+    const resolvedHpc = resolveRemoteHpcToolPaths(
+      {
+        scheduler: selected.scheduler ?? 'local',
+        controller: selected.controller,
+        runtime: selected.runtime ?? DEFAULT_REMOTE_RUNTIME,
+        ...(selected.nextflowBin ? { nextflowBin: selected.nextflowBin } : {}),
+        ...(selected.containerRuntimeBin
+          ? { containerRuntimeBin: selected.containerRuntimeBin }
+          : {}),
+        ...(selected.micromambaBin ? { micromambaBin: selected.micromambaBin } : {})
+      },
+      hostProfileId,
+      agentDir,
+      undefined,
+      {
+        ...(rootResolution ? { runtimeRoot: rootResolution.configured } : {})
+      }
+    )
+    const effectiveOptions: RemoteDoctorOptions = {
+      ...selected,
+      ...(resolvedHpc?.nextflowBin ? { nextflowBin: resolvedHpc.nextflowBin } : {}),
+      ...(resolvedHpc?.containerRuntimeBin
+        ? { containerRuntimeBin: resolvedHpc.containerRuntimeBin }
+        : {}),
+      ...(resolvedHpc?.micromambaBin ? { micromambaBin: resolvedHpc.micromambaBin } : {})
+    }
     const deferTools = dependencies.deferToolChecksToLaunch === true
     checks.push(
       ...(await capabilityToolchainChecks({
         profile: capabilityProfile,
-        options: selected,
+        options: effectiveOptions,
         deferTools,
         run: (input) => commandCheck(session, checkTimeoutMs, input)
       }))
