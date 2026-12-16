@@ -322,7 +322,7 @@ function buildShellHeaderLines(
     const containerLines = containerShimDir
       ? [
           `case ":$PATH:" in *:${posixShellQuote(containerShimDir)}:*) ;; *) export PATH=${posixShellQuote(containerShimDir)}:"$PATH" ;; esac`,
-          'for __phi_b in /usr/bin/docker /usr/local/bin/docker /opt/homebrew/bin/docker /usr/bin/podman /usr/local/bin/podman /opt/homebrew/bin/podman /usr/bin/sbatch /usr/local/bin/sbatch /usr/bin/qsub /usr/local/bin/qsub /usr/bin/bsub /usr/local/bin/bsub; do eval "$__phi_b() { ${__phi_b##*/} \\"\\$@\\"; }"; done; unset __phi_b'
+          'if [ -n "${BASH_VERSION:-}" ] && [ -z "${POSIXLY_CORRECT:-}" ]; then for __phi_b in /usr/bin/docker /usr/local/bin/docker /opt/homebrew/bin/docker /usr/bin/podman /usr/local/bin/podman /opt/homebrew/bin/podman /usr/bin/sbatch /usr/local/bin/sbatch /usr/bin/qsub /usr/local/bin/qsub /usr/bin/bsub /usr/local/bin/bsub; do eval "$__phi_b() { ${__phi_b##*/} \\"\\$@\\"; }"; done; unset __phi_b; fi'
         ]
       : []
     const shimLines = managedShimDir
@@ -592,6 +592,38 @@ function resolveBashSource(
   return { sourceInput, originalCommand, originalEnv }
 }
 
+function insertDirAfterBoundPrefix(
+  mergedVariables: Record<string, string>,
+  hostEnvironment: Readonly<Record<string, string | undefined>> | undefined,
+  shimDir: string
+): void {
+  const existingPath = mergedVariables.PATH
+  if (!existingPath) {
+    const hostPath = hostEnvironment?.PATH
+    mergedVariables.PATH =
+      typeof hostPath === 'string' && hostPath.length > 0 ? `${shimDir}:${hostPath}` : shimDir
+    return
+  }
+  const segments = existingPath.split(':').filter((s) => s.length > 0)
+  if (segments.includes(shimDir)) return
+  const boundPrefixes = [mergedVariables.CONDA_PREFIX, mergedVariables.VIRTUAL_ENV].filter(
+    (p): p is string => typeof p === 'string' && p.length > 0
+  )
+  let insertIdx = 0
+  while (
+    insertIdx < segments.length &&
+    boundPrefixes.some(
+      (prefix) => segments[insertIdx] === prefix || segments[insertIdx]!.startsWith(`${prefix}/`)
+    )
+  ) {
+    insertIdx += 1
+  }
+  // Fallback: if no CONDA_PREFIX/VIRTUAL_ENV matched, keep the first bound bin dir ahead.
+  if (insertIdx === 0 && segments.length > 0) insertIdx = 1
+  segments.splice(insertIdx, 0, shimDir)
+  mergedVariables.PATH = segments.join(':')
+}
+
 function rewriteExtensionBashInput(
   eventInput: unknown,
   normalized: NormalizedOwner,
@@ -661,49 +693,12 @@ function rewriteExtensionBashInput(
     ...binding.variables,
     ...(extraEntries.length > 0 ? Object.fromEntries(extraEntries) : {})
   }
-  // Preserve cross-ecosystem managed shims when a single ecosystem binding is active:
-  // insert activeShimDir right after the bound environment's own prefix PATH entries
-  // and BEFORE host/system PATH entries so the bound ecosystem wins while the non-bound
-  // ecosystem still routes through its managed shim instead of falling back to host.
-  if (activeShimDir) {
-    const existingPath = mergedVariables.PATH
-    if (existingPath) {
-      const segments = existingPath.split(':').filter((s) => s.length > 0)
-      if (!segments.includes(activeShimDir)) {
-        const boundPrefixes = [mergedVariables.CONDA_PREFIX, mergedVariables.VIRTUAL_ENV].filter(
-          (p): p is string => typeof p === 'string' && p.length > 0
-        )
-        let insertIdx = 0
-        if (boundPrefixes.length > 0) {
-          while (
-            insertIdx < segments.length &&
-            boundPrefixes.some(
-              (prefix) =>
-                segments[insertIdx] === prefix || segments[insertIdx]!.startsWith(`${prefix}/`)
-            )
-          ) {
-            insertIdx += 1
-          }
-        }
-        // Fallback: if no CONDA_PREFIX/VIRTUAL_ENV matched, keep the first bound bin dir ahead.
-        if (insertIdx === 0 && segments.length > 0) insertIdx = 1
-        segments.splice(insertIdx, 0, activeShimDir)
-        mergedVariables.PATH = segments.join(':')
-      }
-    } else {
-      const hostPath = hostEnvironment?.PATH
-      mergedVariables.PATH =
-        typeof hostPath === 'string' && hostPath.length > 0
-          ? `${activeShimDir}:${hostPath}`
-          : activeShimDir
-    }
-  }
+  // Preserve cross-ecosystem managed shims and container/cluster shims when a binding is active:
+  // insert after the bound environment's own prefix PATH entries and BEFORE host/system PATH entries
+  // so the bound ecosystem wins while non-bound shims still intercept ahead of /usr/bin.
+  if (activeShimDir) insertDirAfterBoundPrefix(mergedVariables, hostEnvironment, activeShimDir)
   if (activeContainerShimDir) {
-    const currentPath = mergedVariables.PATH ?? hostEnvironment?.PATH ?? ''
-    const segments = currentPath.split(':').filter((s) => s.length > 0)
-    if (!segments.includes(activeContainerShimDir)) {
-      mergedVariables.PATH = [activeContainerShimDir, ...segments].join(':')
-    }
+    insertDirAfterBoundPrefix(mergedVariables, hostEnvironment, activeContainerShimDir)
   }
   const effectiveBinding: EnvironmentBinding = { ...binding, variables: mergedVariables }
   const boundInput =

@@ -304,8 +304,16 @@ test('specialist loop guard state is strictly isolated across concurrent special
   const blockedA = await specialistA.emitToolCall({ toolCallId: 'a-3', ...failingCall })
   assert.equal(blockedA?.block, true)
 
-  // Specialist B and the main harness are completely unaffected
+  // Specialist B and the main harness (after orientation) are completely unaffected
   assert.equal(await specialistB.emitToolCall({ toolCallId: 'b-1', ...failingCall }), undefined)
+  assert.equal(
+    await mainHarness.emitToolCall({
+      toolCallId: 'm-orient',
+      toolName: 'capability_search',
+      input: { query: 'qc' }
+    }),
+    undefined
+  )
   assert.equal(await mainHarness.emitToolCall({ toolCallId: 'm-1', ...failingCall }), undefined)
 
   // Shared multi-agent host mode (subagentOnly: true, as used by rpc-entry.ts):

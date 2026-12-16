@@ -739,6 +739,7 @@ export function discoverTaskCapabilities(options: {
     if (
       isSpecificExactId &&
       idLower.length >= 2 &&
+      strippedTaskGoalLower.includes(idLower) &&
       new RegExp(`(?:^|[^a-z0-9_-])${escapeRegExp(idLower)}(?:$|[^a-z0-9_-])`, 'u').test(
         strippedTaskGoalLower
       )
@@ -756,7 +757,8 @@ export function discoverTaskCapabilities(options: {
       const pureAscii = isPureAsciiTerm(aliasLower)
       if (pureAscii && (aliasLower.length < 3 || ASCII_STOPWORDS.has(aliasLower))) continue
       const matchedExact = pureAscii
-        ? new RegExp(`(?:^|[^a-z0-9_-])${escapeRegExp(aliasLower)}(?:$|[^a-z0-9_-])`, 'u').test(
+        ? strippedTaskGoalLower.includes(aliasLower) &&
+          new RegExp(`(?:^|[^a-z0-9_-])${escapeRegExp(aliasLower)}(?:$|[^a-z0-9_-])`, 'u').test(
             strippedTaskGoalLower
           )
         : strippedTaskGoalLower.includes(aliasLower)
