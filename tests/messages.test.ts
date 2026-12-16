@@ -13,10 +13,13 @@ import {
 import {
   appUpdateMessageId,
   buildMessages,
+  filterMessagesByTab,
+  groupMessagesForFeed,
   messageIdsForContent,
   orderMessagesByReadState,
   packageUpdateMessageId
 } from '../src/renderer/src/features/messages/lib/messages'
+import { messagesCopy } from '../src/renderer/src/features/messages/lib/messagesCopy'
 import {
   MESSAGE_READ_STORAGE_KEY,
   markMessageRead,
@@ -180,13 +183,104 @@ test('opening the panel does not mark read; reading one leaves the others unread
 
   const panel = readFileSync('src/renderer/src/features/messages/MessagesPanel.tsx', 'utf8')
   assert.match(panel, /markRead\(message\.id\)/)
-  assert.match(panel, /id="messages-unread"/)
-  assert.match(panel, /id="messages-read"/)
-  assert.match(panel, /data-phi-messages-mark-all-read="true"/)
-  assert.match(panel, /data-phi-messages-clear-read="true"/)
+  assert.match(panel, /data-phi-messages-tab=\{tab\.value\}/)
+  assert.match(panel, /value: 'all'/)
+  assert.match(panel, /value: 'unread'/)
+  assert.match(panel, /value: 'read'/)
   assert.match(panel, /orderMessagesByReadState/)
-  assert.match(panel, /statusPlacement="center"/)
-  assert.doesNotMatch(panel, /PackageUpdatesDialog|applyAllPackageUpdates|onApplyAll/)
+  assert.match(panel, /filterMessagesByTab/)
+  assert.match(panel, /<MessageFeed/)
+  assert.doesNotMatch(
+    panel,
+    /data-phi-messages-mark-all-read|data-phi-messages-clear-read|BackgroundJobGroup|PackageUpdatesDialog|applyAllPackageUpdates|onApplyAll/
+  )
+})
+
+test('tab filtering separates all, unread, and read messages while preserving order', () => {
+  const messages = orderMessagesByReadState(
+    buildMessages({
+      updates: [update({ id: 'alpha' }), update({ id: 'beta' })],
+      appUpdate: appUpdate()
+    }),
+    new Set(['package:skill:beta@1.1.0'])
+  )
+  const readIds = new Set(['package:skill:beta@1.1.0'])
+
+  assert.deepEqual(
+    filterMessagesByTab(messages, readIds, 'all').map((m) => m.id),
+    ['package:skill:alpha@1.1.0', 'app@0.2.0', 'package:skill:beta@1.1.0']
+  )
+  assert.deepEqual(
+    filterMessagesByTab(messages, readIds, 'unread').map((m) => m.id),
+    ['package:skill:alpha@1.1.0', 'app@0.2.0']
+  )
+  assert.deepEqual(
+    filterMessagesByTab(messages, readIds, 'read').map((m) => m.id),
+    ['package:skill:beta@1.1.0']
+  )
+
+  setUiLanguage('zh-CN')
+  assert.equal(messagesCopy.allTab, '全部')
+  assert.equal(messagesCopy.unreadTab, '未读')
+  assert.equal(messagesCopy.readTab, '已读')
+
+  setUiLanguage('en')
+  assert.equal(messagesCopy.allTab, 'All')
+  assert.equal(messagesCopy.unreadTab, 'Unread')
+  assert.equal(messagesCopy.readTab, 'Read')
+})
+
+test('groupMessagesForFeed collapses consecutive same-severity notices and splits non-consecutive runs', () => {
+  setUiLanguage('zh-CN')
+  const messages = buildMessages({
+    updates: [update({ id: 'alpha', title: 'Alpha Skill' })],
+    appUpdate: appUpdate(),
+    systemNotices: [
+      { id: 'n1', severity: 'error', message: '第一条错误', createdAt: '2026-12-15T10:44:48.000Z' },
+      { id: 'n2', severity: 'error', message: '第二条错误', createdAt: '2026-12-15T10:45:00.000Z' },
+      { id: 'n3', severity: 'warning', message: '警告信息', createdAt: '2026-12-15T10:46:00.000Z' },
+      { id: 'n4', severity: 'error', message: '第三条错误', createdAt: '2026-12-15T10:47:00.000Z' }
+    ]
+  })
+
+  const runs = groupMessagesForFeed(messages)
+  assert.equal(runs.length, 5)
+  assert.equal(runs[0]?.senderKey, 'notice:error')
+  assert.equal(runs[0]?.senderLabel, '错误')
+  assert.deepEqual(
+    runs[0]?.messages.map((m) => m.id),
+    ['n1', 'n2']
+  )
+  assert.equal(runs[1]?.senderKey, 'notice:warning')
+  assert.deepEqual(
+    runs[1]?.messages.map((m) => m.id),
+    ['n3']
+  )
+  assert.equal(runs[2]?.senderKey, 'notice:error')
+  assert.deepEqual(
+    runs[2]?.messages.map((m) => m.id),
+    ['n4']
+  )
+  assert.notEqual(runs[0]?.key, runs[2]?.key)
+  assert.equal(runs[0]?.key, 'notice:error:n1')
+  assert.equal(runs[3]?.senderLabel, 'Alpha Skill')
+  assert.equal(runs[4]?.senderLabel, 'Phi 更新')
+
+  // Appending another message to the same run keeps the run key stable (no unmount/remount).
+  const singleNoticeRun = groupMessagesForFeed(messages.slice(0, 1))
+  assert.equal(singleNoticeRun[0]?.key, runs[0]?.key)
+
+  // With readIds provided, consecutive same-sender messages across unread/read boundary stay split.
+  const mixedRuns = groupMessagesForFeed(messages.slice(0, 2), new Set(['n2']))
+  assert.equal(mixedRuns.length, 2)
+  assert.deepEqual(
+    mixedRuns[0]?.messages.map((m) => m.id),
+    ['n1']
+  )
+  assert.deepEqual(
+    mixedRuns[1]?.messages.map((m) => m.id),
+    ['n2']
+  )
 })
 
 test('starting a package update closes the dialog before the background update finishes', () => {
@@ -464,14 +558,25 @@ test('MessagesStore.clearAllMessages deletes system notices, package updates, an
   }
 })
 
-test('jobs panel keeps clear button left of fullscreen while messages panel scopes cleanup to read group', () => {
+test('jobs and messages panels place their header actions left of fullscreen scoped by active tab', () => {
   const sidePanel = readFileSync('src/renderer/src/components/WorkspaceSidePanel.tsx', 'utf8')
   const jobsClearIdx = sidePanel.indexOf('<JobsClearSlotAction')
+  const messagesActionIdx = sidePanel.indexOf('<MessagesHeaderSlotAction')
   const fullscreenIdx = sidePanel.indexOf('{showLayoutAction ? (')
 
   assert.ok(jobsClearIdx >= 0)
+  assert.ok(messagesActionIdx >= 0)
   assert.ok(fullscreenIdx > jobsClearIdx)
-  assert.doesNotMatch(sidePanel, /MessagesClearSlotAction|onClearMessages/)
+  assert.ok(fullscreenIdx > messagesActionIdx)
+  assert.match(sidePanel, /data-phi-messages-mark-all-read="true"/)
+  assert.match(sidePanel, /data-phi-messages-clear-read="true"/)
+
+  const store = new MessagesStore()
+  assert.equal(store.getSnapshot().activeTab, 'all')
+  store.setActiveTab('unread')
+  assert.equal(store.getSnapshot().activeTab, 'unread')
+  store.setActiveTab('read')
+  assert.equal(store.getSnapshot().activeTab, 'read')
 
   const jobsPanel = readFileSync('src/renderer/src/features/jobs/BackgroundJobsPanel.tsx', 'utf8')
   assert.doesNotMatch(jobsPanel, /jobsCopy\.clearCompleted/)

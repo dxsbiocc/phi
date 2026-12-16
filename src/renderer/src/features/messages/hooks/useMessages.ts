@@ -20,6 +20,7 @@ import {
   appUpdateMessageId,
   messageIdsForContent,
   packageUpdateMessageId,
+  type MessageTab,
   type SystemNoticeItem,
   type SystemNoticeSeverity
 } from '../lib/messages'
@@ -90,6 +91,7 @@ type MessagesSnapshot = {
   appUpdate: AppUpdateCheck | null
   systemNotices: readonly SystemNoticeItem[]
   readIds: ReadonlySet<string>
+  activeTab: MessageTab
   loaded: boolean
 }
 
@@ -98,6 +100,7 @@ const EMPTY_SNAPSHOT: MessagesSnapshot = {
   appUpdate: null,
   systemNotices: [],
   readIds: new Set(),
+  activeTab: 'all',
   loaded: false
 }
 
@@ -121,6 +124,12 @@ export class MessagesStore {
     return () => {
       this.listeners.delete(listener)
     }
+  }
+
+  setActiveTab = (activeTab: MessageTab): void => {
+    if (this.state.activeTab === activeTab) return
+    this.state = { ...this.state, activeTab }
+    this.emit()
   }
 
   /**
@@ -524,6 +533,7 @@ export function useUnreadMessageCount(): number {
 }
 
 export function useMessages(): MessagesSnapshot & {
+  setActiveTab: (tab: MessageTab) => void
   markRead: (messageId: string) => void
   markAllRead: () => void
   clearReadMessages: () => void
@@ -536,6 +546,7 @@ export function useMessages(): MessagesSnapshot & {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
   return {
     ...snapshot,
+    setActiveTab: store.setActiveTab,
     markRead: store.markRead,
     markAllRead: store.markAllRead,
     clearReadMessages: store.clearReadMessages,
