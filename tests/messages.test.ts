@@ -14,7 +14,6 @@ import {
   appUpdateMessageId,
   buildMessages,
   filterMessagesByTab,
-  groupMessagesForFeed,
   messageIdsForContent,
   orderMessagesByReadState,
   packageUpdateMessageId
@@ -230,59 +229,6 @@ test('tab filtering separates all, unread, and read messages while preserving or
   assert.equal(messagesCopy.readTab, 'Read')
 })
 
-test('groupMessagesForFeed collapses consecutive same-severity notices and splits non-consecutive runs', () => {
-  setUiLanguage('zh-CN')
-  const messages = buildMessages({
-    updates: [update({ id: 'alpha', title: 'Alpha Skill' })],
-    appUpdate: appUpdate(),
-    systemNotices: [
-      { id: 'n1', severity: 'error', message: '第一条错误', createdAt: '2026-12-15T10:44:48.000Z' },
-      { id: 'n2', severity: 'error', message: '第二条错误', createdAt: '2026-12-15T10:45:00.000Z' },
-      { id: 'n3', severity: 'warning', message: '警告信息', createdAt: '2026-12-15T10:46:00.000Z' },
-      { id: 'n4', severity: 'error', message: '第三条错误', createdAt: '2026-12-15T10:47:00.000Z' }
-    ]
-  })
-
-  const runs = groupMessagesForFeed(messages)
-  assert.equal(runs.length, 5)
-  assert.equal(runs[0]?.senderKey, 'notice:error')
-  assert.equal(runs[0]?.senderLabel, '错误')
-  assert.deepEqual(
-    runs[0]?.messages.map((m) => m.id),
-    ['n1', 'n2']
-  )
-  assert.equal(runs[1]?.senderKey, 'notice:warning')
-  assert.deepEqual(
-    runs[1]?.messages.map((m) => m.id),
-    ['n3']
-  )
-  assert.equal(runs[2]?.senderKey, 'notice:error')
-  assert.deepEqual(
-    runs[2]?.messages.map((m) => m.id),
-    ['n4']
-  )
-  assert.notEqual(runs[0]?.key, runs[2]?.key)
-  assert.equal(runs[0]?.key, 'notice:error:n1')
-  assert.equal(runs[3]?.senderLabel, 'Alpha Skill')
-  assert.equal(runs[4]?.senderLabel, 'Phi 更新')
-
-  // Appending another message to the same run keeps the run key stable (no unmount/remount).
-  const singleNoticeRun = groupMessagesForFeed(messages.slice(0, 1))
-  assert.equal(singleNoticeRun[0]?.key, runs[0]?.key)
-
-  // With readIds provided, consecutive same-sender messages across unread/read boundary stay split.
-  const mixedRuns = groupMessagesForFeed(messages.slice(0, 2), new Set(['n2']))
-  assert.equal(mixedRuns.length, 2)
-  assert.deepEqual(
-    mixedRuns[0]?.messages.map((m) => m.id),
-    ['n1']
-  )
-  assert.deepEqual(
-    mixedRuns[1]?.messages.map((m) => m.id),
-    ['n2']
-  )
-})
-
 test('starting a package update closes the dialog before the background update finishes', () => {
   const panel = readFileSync('src/renderer/src/features/messages/MessagesPanel.tsx', 'utf8')
   const apply = panel
@@ -301,7 +247,7 @@ test('starting a package update closes the dialog before the background update f
 
   // Busy belongs to the package, so reopening the same message disables only Update.
   assert.match(panel, /busy=\{selectedUpdateBusy\}/)
-  assert.match(panel, /onClose=\{\(\) => setSelectedUpdate\(null\)\}/)
+  assert.match(panel, /closeUpdate: \(\) => setSelectedUpdate\(null\)/)
   assert.doesNotMatch(panel, /if \(!busy\)|setError|errorMessage/)
 })
 
@@ -484,78 +430,10 @@ test('MessagesStore archives dismissed system notices, tracks unread errors, and
   store.markRead('toast:1')
   assert.equal(store.getSnapshot().readIds.has('toast:1'), true)
 
-  store.removeSystemNotice('toast:1')
+  store.removeMessage('toast:1')
   assert.equal(store.getSnapshot().systemNotices.length, 1)
   assert.equal(store.getSnapshot().readIds.has('toast:1'), false)
   assert.equal(store.getSnapshot().loaded, false)
-})
-
-test('MessagesStore.clearAllMessages deletes system notices, package updates, and app updates until newer versions arrive', async () => {
-  resetAppUpdateCheckStateForTests()
-  const originalWindow = (globalThis as { window?: unknown }).window
-  let currentPackageUpdates: PackageUpdateView[] = [
-    update({ id: 'visualization', type: 'plugin', currentVersion: '1.4.0', newVersion: '1.5.0' })
-  ]
-  const storage = new MemoryStorage()
-  ;(globalThis as { window?: unknown }).window = {
-    localStorage: storage,
-    setTimeout: () => 0,
-    setInterval: () => 0,
-    api: {
-      listPackageUpdates: async () => currentPackageUpdates
-    }
-  }
-  try {
-    const store = new MessagesStore()
-    await store.refreshPackageUpdates()
-    store.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.6', currentVersion: '0.2.5' }))
-    store.archiveSystemNotice({
-      id: 'toast:clear-all',
-      severity: 'warning',
-      message: 'Sample warning notice'
-    })
-
-    assert.equal(store.getSnapshot().packageUpdates.length, 1)
-    assert.equal(store.getSnapshot().appUpdate?.latestVersion, '0.2.6')
-    assert.equal(store.getSnapshot().systemNotices.length, 1)
-
-    store.clearAllMessages()
-
-    assert.deepEqual(store.getSnapshot().packageUpdates, [])
-    assert.equal(store.getSnapshot().appUpdate, null)
-    assert.deepEqual(store.getSnapshot().systemNotices, [])
-    assert.equal(store.getSnapshot().readIds.size, 0)
-
-    // Re-fetching the same package/app versions stays cleared.
-    await store.refreshPackageUpdates()
-    store.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.6', currentVersion: '0.2.5' }))
-    assert.deepEqual(store.getSnapshot().packageUpdates, [])
-    assert.equal(store.getSnapshot().appUpdate, null)
-
-    // A brand-new store (e.g., after restart) still suppresses cleared update versions.
-    const restarted = new MessagesStore()
-    await restarted.refreshPackageUpdates()
-    restarted.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.6', currentVersion: '0.2.5' }))
-    assert.deepEqual(restarted.getSnapshot().packageUpdates, [])
-    assert.equal(restarted.getSnapshot().appUpdate, null)
-
-    // Newer versions surface normally as unread messages.
-    currentPackageUpdates = [
-      update({ id: 'visualization', type: 'plugin', currentVersion: '1.4.0', newVersion: '1.6.0' })
-    ]
-    await restarted.refreshPackageUpdates()
-    restarted.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.7', currentVersion: '0.2.5' }))
-    assert.equal(restarted.getSnapshot().packageUpdates.length, 1)
-    assert.equal(restarted.getSnapshot().packageUpdates[0]?.newVersion, '1.6.0')
-    assert.equal(restarted.getSnapshot().appUpdate?.latestVersion, '0.2.7')
-  } finally {
-    if (originalWindow === undefined) {
-      delete (globalThis as { window?: unknown }).window
-    } else {
-      ;(globalThis as { window?: unknown }).window = originalWindow
-    }
-    resetAppUpdateCheckStateForTests()
-  }
 })
 
 test('jobs and messages panels place their header actions left of fullscreen scoped by active tab', () => {

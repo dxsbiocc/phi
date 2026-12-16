@@ -206,54 +206,144 @@ function emptyMessageForTab(tab: MessageTab): string {
   return messagesCopy.noMessages
 }
 
-export function MessagesPanel(): React.JSX.Element {
-  useUiLanguage()
-  const {
-    packageUpdates,
-    appUpdate,
-    systemNotices,
-    loaded,
-    readIds,
-    activeTab,
-    setActiveTab,
-    markRead,
-    markUnread,
-    removeSystemNotice,
-    removeMessage,
-    refreshPackageUpdates,
-    refreshAppUpdate
-  } = useMessages()
-  const { downloadState } = useAppUpdateDownload()
-  const [selectedUpdate, setSelectedUpdate] = useState<PackageUpdateView | null>(null)
-  const [selectedAppUpdate, setSelectedAppUpdate] = useState<AppUpdateCheck | null>(null)
-  const [selectedNoticeId, setSelectedNoticeId] = useState<string | null>(null)
-  const [copiedNotice, setCopiedNotice] = useState(false)
+function MessageDialogs({
+  selectedUpdate,
+  selectedUpdateBusy,
+  selectedAppUpdate,
+  selectedNotice,
+  copiedNotice,
+  onCloseUpdate,
+  onApplyUpdate,
+  onCloseAppUpdate,
+  onCopyNotice,
+  onRemoveNotice,
+  onCloseNotice
+}: {
+  selectedUpdate: PackageUpdateView | null
+  selectedUpdateBusy: boolean
+  selectedAppUpdate: AppUpdateCheck | null
+  selectedNotice: SystemNoticeItem | null
+  copiedNotice: boolean
+  onCloseUpdate: () => void
+  onApplyUpdate: (update: PackageUpdateView) => void
+  onCloseAppUpdate: () => void
+  onCopyNotice: () => void
+  onRemoveNotice: (id: string) => void
+  onCloseNotice: () => void
+}): React.JSX.Element {
+  return (
+    <>
+      <PackageUpdateDialog
+        open={selectedUpdate !== null}
+        update={selectedUpdate}
+        busy={selectedUpdateBusy}
+        onClose={onCloseUpdate}
+        onApply={onApplyUpdate}
+      />
+      <AppUpdateDialog
+        open={selectedAppUpdate !== null}
+        update={selectedAppUpdate}
+        onClose={onCloseAppUpdate}
+      />
+      <NoticeDetailDialog
+        notice={selectedNotice}
+        copied={copiedNotice}
+        onCopy={onCopyNotice}
+        onRemove={onRemoveNotice}
+        onClose={onCloseNotice}
+      />
+    </>
+  )
+}
+
+function MessagesPanelBody({
+  loaded,
+  totalCount,
+  activeTab,
+  visibleMessages,
+  readIds,
+  onOpenMessage,
+  onMarkRead,
+  onMarkUnread,
+  onRemoveMessage
+}: {
+  loaded: boolean
+  totalCount: number
+  activeTab: MessageTab
+  visibleMessages: readonly Message[]
+  readIds: ReadonlySet<string>
+  onOpenMessage: (message: Message) => void
+  onMarkRead: (messageId: string) => void
+  onMarkUnread: (messageId: string) => void
+  onRemoveMessage: (messageId: string) => void
+}): React.JSX.Element {
+  return (
+    <OverlayScroll sx={{ flex: 1 }}>
+      <Box role="tabpanel" id="messages-tabpanel" aria-labelledby={`messages-tab-${activeTab}`}>
+        {!loaded && totalCount === 0 ? (
+          <Typography
+            variant="body2"
+            color="text.secondary"
+            sx={{ ...workspacePanelText.body, px: 2, py: 2 }}
+          >
+            {messagesCopy.loadingMessages}
+          </Typography>
+        ) : visibleMessages.length === 0 ? (
+          <Box data-phi-messages-empty={activeTab} sx={{ px: 2, py: 4, textAlign: 'center' }}>
+            <Typography variant="body2" color="text.secondary" sx={workspacePanelText.body}>
+              {emptyMessageForTab(activeTab)}
+            </Typography>
+          </Box>
+        ) : (
+          <MessageFeed
+            messages={visibleMessages}
+            readIds={readIds}
+            onOpenMessage={onOpenMessage}
+            onMarkRead={onMarkRead}
+            onMarkUnread={onMarkUnread}
+            onRemoveMessage={onRemoveMessage}
+          />
+        )}
+      </Box>
+    </OverlayScroll>
+  )
+}
+
+interface MessagesPanelController {
+  activeTab: MessageTab
+  loaded: boolean
+  readIds: ReadonlySet<string>
+  messages: readonly Message[]
+  visibleMessages: readonly Message[]
+  unreadCount: number
+  readCount: number
+  selectedUpdate: PackageUpdateView | null
+  selectedUpdateBusy: boolean
+  selectedAppUpdate: AppUpdateCheck | null
+  selectedNotice: SystemNoticeItem | null
+  copiedNotice: boolean
+  setActiveTab: (tab: MessageTab) => void
+  markRead: (messageId: string) => void
+  markUnread: (messageId: string) => void
+  removeMessage: (messageId: string) => void
+  apply: (update: PackageUpdateView) => void
+  openMessage: (message: Message) => void
+  closeUpdate: () => void
+  closeAppUpdate: () => void
+  copyNotice: () => void
+  removeNotice: (id: string) => void
+  closeNotice: () => void
+}
+
+function usePackageUpdateApplier(
+  refreshPackageUpdates: () => Promise<void>,
+  setSelectedUpdate: (value: PackageUpdateView | null) => void
+): {
+  isBusy: (update: PackageUpdateView | null) => boolean
+  apply: (update: PackageUpdateView) => void
+} {
   const [updatingKeys, setUpdatingKeys] = useState<ReadonlySet<string>>(() => new Set())
   const updatingKeysRef = useRef(new Set<string>())
-
-  useEffect(() => {
-    void refreshAppUpdate()
-  }, [refreshAppUpdate])
-
-  useEffect(() => {
-    return () => {
-      setActiveTab('all')
-    }
-  }, [setActiveTab])
-
-  const selectedNotice = selectedNoticeId
-    ? (systemNotices.find((item) => item.id === selectedNoticeId) ?? null)
-    : null
-  const messages = orderMessagesByReadState(
-    buildMessages({ updates: packageUpdates, appUpdate, downloadState, systemNotices }),
-    readIds
-  )
-  const unreadMessages = filterMessagesByTab(messages, readIds, 'unread')
-  const readMessages = filterMessagesByTab(messages, readIds, 'read')
-  const visibleMessages = filterMessagesByTab(messages, readIds, activeTab)
-  const selectedUpdateBusy =
-    selectedUpdate !== null && updatingKeys.has(packageUpdateKey(selectedUpdate))
-
   const refresh = async (): Promise<void> => {
     await refreshPackageUpdates()
   }
@@ -269,7 +359,6 @@ export function MessagesPanel(): React.JSX.Element {
       try {
         await window.api.applyPackageUpdate(update.type, update.id)
         await refresh()
-        // The update is gone from the refreshed list, so its message disappears too.
       } catch {
         // The background jobs list reports update failures; keep the message for a retry.
       } finally {
@@ -279,28 +368,111 @@ export function MessagesPanel(): React.JSX.Element {
     })()
   }
 
+  return {
+    isBusy: (update) => update !== null && updatingKeys.has(packageUpdateKey(update)),
+    apply
+  }
+}
+
+function openAppReleasesBestEffort(releasesUrl?: string): void {
+  if (!releasesUrl) return
+  try {
+    void window.api.openAppReleasesPage(releasesUrl).catch(() => undefined)
+  } catch {
+    // Opening the release page is best-effort and never blocks the panel.
+  }
+}
+
+function useMessagesPanelController(): MessagesPanelController {
+  const {
+    packageUpdates,
+    appUpdate,
+    systemNotices,
+    loaded,
+    readIds,
+    activeTab,
+    setActiveTab,
+    markRead,
+    markUnread,
+    removeMessage,
+    refreshPackageUpdates,
+    refreshAppUpdate
+  } = useMessages()
+  const { downloadState } = useAppUpdateDownload()
+  const [selectedUpdate, setSelectedUpdate] = useState<PackageUpdateView | null>(null)
+  const [selectedAppUpdate, setSelectedAppUpdate] = useState<AppUpdateCheck | null>(null)
+  const [selectedNoticeId, setSelectedNoticeId] = useState<string | null>(null)
+  const [copiedNotice, setCopiedNotice] = useState(false)
+  const { isBusy, apply } = usePackageUpdateApplier(refreshPackageUpdates, setSelectedUpdate)
+
+  useEffect(() => {
+    void refreshAppUpdate()
+  }, [refreshAppUpdate])
+
+  useEffect(() => () => setActiveTab('all'), [setActiveTab])
+
+  const selectedNotice = selectedNoticeId
+    ? (systemNotices.find((item) => item.id === selectedNoticeId) ?? null)
+    : null
+  const messages = orderMessagesByReadState(
+    buildMessages({ updates: packageUpdates, appUpdate, downloadState, systemNotices }),
+    readIds
+  )
+
   function openMessage(message: Message): void {
     markRead(message.id)
     if (message.kind === 'system-notice' && message.systemNotice) {
       setCopiedNotice(false)
       setSelectedNoticeId(message.systemNotice.id)
-      return
-    }
-    if (message.kind === 'package-update' && message.packageUpdate) {
+    } else if (message.kind === 'package-update' && message.packageUpdate) {
       setSelectedUpdate(message.packageUpdate)
-      return
-    }
-    if (message.kind === 'app-update' && message.appUpdate) {
+    } else if (message.kind === 'app-update' && message.appUpdate) {
       setSelectedAppUpdate(message.appUpdate)
-      return
-    }
-    if (!message.releasesUrl) return
-    try {
-      void window.api.openAppReleasesPage(message.releasesUrl).catch(() => undefined)
-    } catch {
-      // Opening the release page is best-effort and never blocks the panel.
+    } else {
+      openAppReleasesBestEffort(message.releasesUrl)
     }
   }
+
+  return {
+    activeTab,
+    loaded,
+    readIds,
+    messages,
+    visibleMessages: filterMessagesByTab(messages, readIds, activeTab),
+    unreadCount: filterMessagesByTab(messages, readIds, 'unread').length,
+    readCount: filterMessagesByTab(messages, readIds, 'read').length,
+    selectedUpdate,
+    selectedUpdateBusy: isBusy(selectedUpdate),
+    selectedAppUpdate,
+    selectedNotice,
+    copiedNotice,
+    setActiveTab,
+    markRead,
+    markUnread,
+    removeMessage,
+    apply,
+    openMessage,
+    closeUpdate: () => setSelectedUpdate(null),
+    closeAppUpdate: () => setSelectedAppUpdate(null),
+    copyNotice: () => {
+      if (!selectedNotice) return
+      void navigator.clipboard
+        ?.writeText(selectedNotice.message)
+        .then(() => setCopiedNotice(true))
+        .catch(() => undefined)
+    },
+    removeNotice: (id: string) => {
+      removeMessage(id)
+      setSelectedNoticeId(null)
+    },
+    closeNotice: () => setSelectedNoticeId(null)
+  }
+}
+
+export function MessagesPanel(): React.JSX.Element {
+  useUiLanguage()
+  const ctrl = useMessagesPanelController()
+  const { markRead, markUnread, removeMessage } = ctrl
 
   return (
     <Box
@@ -318,69 +490,37 @@ export function MessagesPanel(): React.JSX.Element {
       }}
     >
       <MessagesTabBar
-        activeTab={activeTab}
-        totalCount={messages.length}
-        unreadCount={unreadMessages.length}
-        readCount={readMessages.length}
-        onChangeTab={setActiveTab}
+        activeTab={ctrl.activeTab}
+        totalCount={ctrl.messages.length}
+        unreadCount={ctrl.unreadCount}
+        readCount={ctrl.readCount}
+        onChangeTab={ctrl.setActiveTab}
       />
 
-      <OverlayScroll sx={{ flex: 1 }}>
-        <Box role="tabpanel" id="messages-tabpanel" aria-labelledby={`messages-tab-${activeTab}`}>
-          {!loaded && messages.length === 0 ? (
-            <Typography
-              variant="body2"
-              color="text.secondary"
-              sx={{ ...workspacePanelText.body, px: 2, py: 2 }}
-            >
-              {messagesCopy.loadingMessages}
-            </Typography>
-          ) : visibleMessages.length === 0 ? (
-            <Box data-phi-messages-empty={activeTab} sx={{ px: 2, py: 4, textAlign: 'center' }}>
-              <Typography variant="body2" color="text.secondary" sx={workspacePanelText.body}>
-                {emptyMessageForTab(activeTab)}
-              </Typography>
-            </Box>
-          ) : (
-            <MessageFeed
-              messages={visibleMessages}
-              readIds={readIds}
-              onOpenMessage={openMessage}
-              onMarkRead={markRead}
-              onMarkUnread={markUnread}
-              onRemoveMessage={removeMessage}
-            />
-          )}
-        </Box>
-      </OverlayScroll>
+      <MessagesPanelBody
+        loaded={ctrl.loaded}
+        totalCount={ctrl.messages.length}
+        activeTab={ctrl.activeTab}
+        visibleMessages={ctrl.visibleMessages}
+        readIds={ctrl.readIds}
+        onOpenMessage={ctrl.openMessage}
+        onMarkRead={markRead}
+        onMarkUnread={markUnread}
+        onRemoveMessage={removeMessage}
+      />
 
-      <PackageUpdateDialog
-        open={selectedUpdate !== null}
-        update={selectedUpdate}
-        busy={selectedUpdateBusy}
-        onClose={() => setSelectedUpdate(null)}
-        onApply={apply}
-      />
-      <AppUpdateDialog
-        open={selectedAppUpdate !== null}
-        update={selectedAppUpdate}
-        onClose={() => setSelectedAppUpdate(null)}
-      />
-      <NoticeDetailDialog
-        notice={selectedNotice}
-        copied={copiedNotice}
-        onCopy={() => {
-          if (!selectedNotice) return
-          void navigator.clipboard
-            ?.writeText(selectedNotice.message)
-            .then(() => setCopiedNotice(true))
-            .catch(() => undefined)
-        }}
-        onRemove={(id) => {
-          removeSystemNotice(id)
-          setSelectedNoticeId(null)
-        }}
-        onClose={() => setSelectedNoticeId(null)}
+      <MessageDialogs
+        selectedUpdate={ctrl.selectedUpdate}
+        selectedUpdateBusy={ctrl.selectedUpdateBusy}
+        selectedAppUpdate={ctrl.selectedAppUpdate}
+        selectedNotice={ctrl.selectedNotice}
+        copiedNotice={ctrl.copiedNotice}
+        onCloseUpdate={ctrl.closeUpdate}
+        onApplyUpdate={ctrl.apply}
+        onCloseAppUpdate={ctrl.closeAppUpdate}
+        onCopyNotice={ctrl.copyNotice}
+        onRemoveNotice={ctrl.removeNotice}
+        onCloseNotice={ctrl.closeNotice}
       />
     </Box>
   )

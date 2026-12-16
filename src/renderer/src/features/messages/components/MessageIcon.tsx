@@ -31,10 +31,7 @@ function NoticeSeverityIcon({ severity }: { severity: SystemNoticeSeverity }): R
   }
 }
 
-/**
- * Circular soft-tinted avatar inspired by the GroupChat feed layout.
- * Translucent disc fill adapts cleanly across light and dark modes.
- */
+/** Circular soft-tinted icon disc that adapts across light and dark modes. */
 export function MessageIcon({
   kind,
   packageType,
@@ -68,16 +65,7 @@ export function MessageIcon({
         color: theme.palette.mode === 'dark' ? lighten(accent, 0.35) : accent,
         bgcolor: alpha(accent, theme.palette.mode === 'dark' ? 0.22 : 0.12),
         border: 1,
-        borderColor: alpha(accent, theme.palette.mode === 'dark' ? 0.34 : 0.18),
-        transition: 'transform 160ms ease, background-color 160ms ease',
-        '&:hover': {
-          transform: 'scale(1.05)',
-          bgcolor: alpha(accent, theme.palette.mode === 'dark' ? 0.28 : 0.18)
-        },
-        '@media (prefers-reduced-motion: reduce)': {
-          transition: 'none',
-          '&:hover': { transform: 'none' }
-        }
+        borderColor: alpha(accent, theme.palette.mode === 'dark' ? 0.34 : 0.18)
       })}
     >
       {kind === 'system-notice' ? (

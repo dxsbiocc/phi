@@ -82,13 +82,14 @@ function requiredTool(
 function promptRequest(
   input: RemoteWrapperToolRecoveryInput,
   tool: RequiredTool,
-  candidates: MissingToolCandidate[]
+  candidates: MissingToolCandidate[],
+  canInstall: boolean
 ): MissingToolPrompt {
   return {
     runtimeSessionId: input.runtimeSessionId,
     tool: { id: tool.promptId, label: tool.label },
     candidates,
-    ...(tool.installable
+    ...(canInstall
       ? {
           install:
             tool.id === 'micromamba'
@@ -116,6 +117,25 @@ function declined(tool: RequiredTool): RemoteWrapperToolRecoveryResult {
   }
 }
 
+function canInstallTool(
+  tool: RequiredTool,
+  dependencies: RemoteWrapperToolRecoveryDependencies
+): boolean {
+  if (!tool.installable) return false
+  return tool.id === 'micromamba' ? Boolean(dependencies.installMicromamba) : true
+}
+
+function installSelectedTool(
+  tool: RequiredTool,
+  location: string | undefined,
+  dependencies: RemoteWrapperToolRecoveryDependencies
+): Promise<string> | undefined {
+  if (!canInstallTool(tool, dependencies)) return undefined
+  return tool.id === 'micromamba'
+    ? dependencies.installMicromamba?.(location)
+    : dependencies.installNextflow(location)
+}
+
 const MAX_PROMPTS = 3
 
 export async function recoverRemoteWrapperTools(
@@ -129,20 +149,16 @@ export async function recoverRemoteWrapperTools(
     if (!tool) return { status: 'ready', report: current }
     const candidates = await dependencies.search(tool.id).catch(() => [])
     const choice = await dependencies.prompt({
-      ...promptRequest(input, tool, candidates),
+      ...promptRequest(input, tool, candidates, canInstallTool(tool, dependencies)),
       ...(rejectedPath ? { rejectedPath } : {})
     })
     rejectedPath = undefined
     if (choice.action === 'cancel') return declined(tool)
     let path: string
     if (choice.action === 'install') {
-      if (!tool.installable) return declined(tool)
-      if (tool.id === 'micromamba') {
-        if (!dependencies.installMicromamba) return declined(tool)
-        path = await dependencies.installMicromamba(choice.location)
-      } else {
-        path = await dependencies.installNextflow(choice.location)
-      }
+      const installPromise = installSelectedTool(tool, choice.location, dependencies)
+      if (!installPromise) return declined(tool)
+      path = await installPromise
     } else {
       const validation = await dependencies.validate(tool.id, choice.path)
       if (!validation.ok) {
