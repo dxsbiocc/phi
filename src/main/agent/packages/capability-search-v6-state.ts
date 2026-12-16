@@ -244,24 +244,35 @@ export function createSearchV6SessionState(generationProvider: () => string): Se
         candidate.summary.length > MAX_DETAIL_SUMMARY_CHARS - 300
           ? `${candidate.summary.slice(0, MAX_DETAIL_SUMMARY_CHARS - 301).trimEnd()}…`
           : candidate.summary
+      const cappedTools =
+        candidate.tools && candidate.tools.length > 0 ? candidate.tools.slice(0, 16) : undefined
+      let summaryObj: CapabilityDetailSummary = {
+        detailRef: ref,
+        type: candidate.type,
+        id: candidate.id,
+        title: candidate.title,
+        summary: clampedSummary,
+        version: candidate.version,
+        source: candidate.source,
+        installed: candidate.installed,
+        enabled: candidate.enabled,
+        ...(candidate.wrapperKind ? { wrapperKind: candidate.wrapperKind } : {}),
+        ...(candidate.familyId ? { familyId: candidate.familyId } : {}),
+        ...(cappedTools ? { tools: cappedTools } : {}),
+        ...(candidate.nextAction ? { nextAction: candidate.nextAction } : {})
+      }
+      if (JSON.stringify(summaryObj).length > MAX_DETAIL_SUMMARY_CHARS) {
+        const overflow = JSON.stringify(summaryObj).length - MAX_DETAIL_SUMMARY_CHARS
+        const nextLen = Math.max(40, summaryObj.summary.length - overflow - 4)
+        summaryObj = {
+          ...summaryObj,
+          summary: `${summaryObj.summary.slice(0, nextLen).trimEnd()}…`
+        }
+      }
       details.set(`${sessionId}\0${ref}`, {
         sessionId,
         createdAt: Date.now(),
-        summary: {
-          detailRef: ref,
-          type: candidate.type,
-          id: candidate.id,
-          title: candidate.title,
-          summary: clampedSummary,
-          version: candidate.version,
-          source: candidate.source,
-          installed: candidate.installed,
-          enabled: candidate.enabled,
-          ...(candidate.wrapperKind ? { wrapperKind: candidate.wrapperKind } : {}),
-          ...(candidate.familyId ? { familyId: candidate.familyId } : {}),
-          ...(candidate.tools && candidate.tools.length > 0 ? { tools: [...candidate.tools] } : {}),
-          ...(candidate.nextAction ? { nextAction: candidate.nextAction } : {})
-        }
+        summary: summaryObj
       })
       return ref
     },
@@ -283,8 +294,10 @@ export function createSearchV6SessionState(generationProvider: () => string): Se
     },
     consumeCursor(sessionId, cursor) {
       prune()
-      const entry = cursors.get(`${sessionId}\0${cursor}`)
+      const key = `${sessionId}\0${cursor}`
+      const entry = cursors.get(key)
       if (!entry) return undefined
+      cursors.delete(key)
       const page = fitCandidatesToTextBudget(entry.remaining.slice(0, entry.pageSize))
       const rest = entry.remaining.slice(page.length)
       let nextCursor: string | undefined

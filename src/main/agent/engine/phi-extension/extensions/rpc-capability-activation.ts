@@ -96,7 +96,7 @@ export function createRpcCapabilityActivationExtension(options: {
       name: CAPABILITY_ACTIVATE_TOOL_NAME,
       label: 'Activate connected capability tools',
       description:
-        'Promote deferred connected MCP tools (marked `[activate]` in `<phi_capabilities>`) into top-level native tools so you can call them directly with typed JSON arguments on the next turn. Tools already marked `[native]` can be called directly without activating. Pass `tools` (tool names) and/or `servers` (server names).',
+        'Promote deferred connected MCP tools (listed under `[MCP · activate via capability_activate]`, marked `(+more via capability_activate)`, or `[activate]` in `<phi_capabilities>`) into top-level native tools so you can call them directly with typed JSON arguments on the next turn. Tools already available as native tools can be called directly without activating. Pass `tools` (tool names) and/or `servers` (server names).',
       loadMode: 'essential',
       concurrency: 'exclusive',
       approval: 'read',

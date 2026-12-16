@@ -586,6 +586,7 @@ async function callOpenAiCompatible(params: {
   const url = `${params.baseUrl.replace(/\/+$/, '')}/chat/completions`
   const res = await fetch(url, {
     method: 'POST',
+    signal: AbortSignal.timeout(60_000),
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${params.apiKey}`
@@ -638,9 +639,13 @@ async function callAnthropic(params: {
   messages: Array<Record<string, unknown>>
   tools: readonly LlmToolDef[]
 }): Promise<LlmTurnResult> {
-  const url = `${params.baseUrl.replace(/\/+$/, '')}/v1/messages`
+  const trimmedBase = params.baseUrl.replace(/\/+$/, '')
+  const url = trimmedBase.endsWith('/v1')
+    ? `${trimmedBase}/messages`
+    : `${trimmedBase}/v1/messages`
   const res = await fetch(url, {
     method: 'POST',
+    signal: AbortSignal.timeout(60_000),
     headers: {
       'Content-Type': 'application/json',
       'x-api-key': params.apiKey,

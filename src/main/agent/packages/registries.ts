@@ -8,6 +8,7 @@ import { readGithubSources, type GithubSourceRecord } from './github-source-stor
 import type { LocalRegistry, RegistryTrustTier } from './installer-types'
 import { errorMessage, isRecord } from './installer-utils'
 import { readRegistry } from './registry'
+import { invalidateCapabilityIndex } from './capability-index-store'
 import { OFFICIAL_REGISTRY_ID } from './official-registry'
 import { syncPreferredOfficialRegistry } from './official-website-registry'
 
@@ -296,6 +297,7 @@ export function addKnownRegistry(
     addedAt
   }
   writeKnownRegistries({ version: 1, registries: [...state.registries, entry] }, options.agentDir)
+  invalidateCapabilityIndex(options.agentDir)
   return entry
 }
 
@@ -311,6 +313,7 @@ export function removeKnownRegistry(
   const registries = state.registries.filter((entry) => entry.id !== id)
   if (registries.length === state.registries.length) return false
   writeKnownRegistries({ version: 1, registries }, options.agentDir)
+  invalidateCapabilityIndex(options.agentDir)
   return true
 }
 

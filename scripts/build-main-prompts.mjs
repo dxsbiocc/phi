@@ -48,5 +48,22 @@ lines.push('')
 lines.push('export type MainPromptModuleKey = keyof typeof MAIN_PROMPT_MODULES')
 lines.push('')
 
-writeFileSync(outputPath, `${lines.join('\n')}`, 'utf8')
+const generated = `${lines.join('\n')}`
+if (process.argv.includes('--check')) {
+  let existing = ''
+  try {
+    existing = readFileSync(outputPath, 'utf8')
+  } catch {
+    existing = ''
+  }
+  if (existing !== generated) {
+    console.error(
+      `${path.relative(repoRoot, outputPath)} is out of sync with resources/prompts/main/**/*.md. Run: node scripts/build-main-prompts.mjs`
+    )
+    process.exit(1)
+  }
+  process.exit(0)
+}
+
+writeFileSync(outputPath, generated, 'utf8')
 console.log(`Generated ${modules.length} main prompt modules -> ${path.relative(repoRoot, outputPath)}`)

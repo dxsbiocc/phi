@@ -171,7 +171,8 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     while (remembered.size >= MAX_CANDIDATES) remembered.delete(remembered.keys().next().value!)
     const candidateId = randomUUID()
     const { snapshot, entryByKey } = getRegistrySnapshot(registry)
-    const fixedEntry = entryByKey.get(`${entry.type}:${entry.id}:${entry.version}`)!
+    const fixedEntry =
+      entryByKey.get(`${entry.type}:${entry.id}:${entry.version}`) ?? structuredClone(entry)
     remembered.set(candidateId, {
       sessionId,
       createdAt: Date.now(),

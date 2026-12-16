@@ -197,9 +197,9 @@ export function inferWrapperKind(input: {
   if (cat === 'workflows' || cat === 'workflow') return 'workflow'
 
   const lowerId = input.id.trim().toLowerCase()
-  if (lowerId.startsWith('module-') || lowerId.startsWith('module_')) return 'module'
-  if (lowerId.startsWith('subworkflow-') || lowerId.startsWith('subworkflow_')) return 'subworkflow'
-  if (lowerId.startsWith('workflow-') || lowerId.startsWith('workflow_')) return 'workflow'
+  if (/^(?:module[-_]|(?:[^/]+\/)?modules\/)/.test(lowerId)) return 'module'
+  if (/^(?:subworkflow[-_]|(?:[^/]+\/)?subworkflows\/)/.test(lowerId)) return 'subworkflow'
+  if (/^(?:workflow[-_]|(?:[^/]+\/)?workflows\/)/.test(lowerId)) return 'workflow'
   return undefined
 }
 
@@ -213,13 +213,10 @@ export function inferModuleFamilyAndOperation(
   tools?: readonly string[]
 ): { familyId?: string; primaryTool?: string; operation?: string } {
   if (wrapperKind !== 'module') return {}
-  let body = id.trim().toLowerCase()
-  for (const prefix of ['module-nf-core-', 'module-local-', 'module-']) {
-    if (body.startsWith(prefix)) {
-      body = body.slice(prefix.length)
-      break
-    }
-  }
+  const body = id
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:(?:[^/]+\/)?modules\/|module-nf-core-|module-local-|module-)/, '')
   if (!body) return {}
 
   // Check declared compound tool families first so e.g. `cellranger-arc-mkfastq`

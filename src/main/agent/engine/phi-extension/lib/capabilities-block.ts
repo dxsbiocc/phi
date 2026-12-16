@@ -441,10 +441,10 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     if (!state.summary && tool.serverSummary) state.summary = tool.serverSummary
   }
 
-  const availableServers: [string, string | undefined][] = []
+  const availableServers: [string, string | undefined, boolean][] = []
   const activateServers: [string, string | undefined][] = []
   for (const [server, state] of [...serverStates.entries()].sort(([a], [b]) => stableCompare(a, b))) {
-    if (state.hasNative) availableServers.push([server, state.summary])
+    if (state.hasNative) availableServers.push([server, state.summary, state.hasDeferred])
     else if (state.hasDeferred) activateServers.push([server, state.summary])
   }
   const unavailableServers = [
@@ -458,7 +458,10 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
   if (availableServers.length > 0) {
     sections.push({
       header: '[MCP · available]',
-      lines: availableServers.map(([server, summary]) => formatGroupedLine(server, summary)),
+      lines: availableServers.map(([server, summary, hasMore]) => {
+        const base = formatGroupedLine(server, summary)
+        return hasMore ? `${base} (+more via ${CAPABILITY_ACTIVATE_TOOL_NAME})` : base
+      }),
       foldable: false,
       searchType: 'mcp'
     })

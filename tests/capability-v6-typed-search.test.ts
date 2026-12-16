@@ -6,6 +6,11 @@ import type {
   CatalogCapabilityEntry,
   DiscoveryContext
 } from '../src/main/agent/engine/phi-extension/lib/capability-discovery-types'
+import {
+  inferModuleFamilyAndOperation,
+  inferWrapperKind
+} from '../src/main/agent/packages/capability-index-store'
+import { createSearchV6SessionState } from '../src/main/agent/packages/capability-search-v6-state'
 import { createCapabilityService } from '../src/main/agent/packages/capability-service'
 import type { LocalRegistry, RegistryPackageEntry } from '../src/main/agent/packages/installer-types'
 import { rankWrapperEntries } from '../src/main/agent/wrappers/composition/search'
@@ -496,4 +501,57 @@ test('capability-matcher: compound joining (ATAC-seq -> atacseq) and Chinese dom
     CTX
   )
   assert.equal(polishRes.candidates[0]?.id, 'manuscript-polishing')
+})
+
+test('adversarial audit: slash-delimited wrapper IDs, single-use cursor, and 2000-char detail cap', () => {
+  assert.equal(inferWrapperKind({ id: 'nf-core/workflows/rna-seq' }), 'workflow')
+  assert.equal(inferWrapperKind({ id: 'nf-core/subworkflows/bam-qc-rnaseq' }), 'subworkflow')
+  assert.equal(inferWrapperKind({ id: 'nf-core/modules/samtools-sort' }), 'module')
+  assert.equal(inferWrapperKind({ id: 'local/workflows/wsi_pathology_cohort' }), 'workflow')
+  const fam = inferModuleFamilyAndOperation('nf-core/modules/samtools-sort', 'module')
+  assert.equal(fam.familyId, 'samtools')
+  assert.equal(fam.operation, 'sort')
+
+  const state = createSearchV6SessionState(() => 'v6')
+  const hugeTools = Array.from({ length: 80 }, (_, i) => `tool_name_with_long_suffix_${i}`)
+  const ref = state.rememberDetail('s1', {
+    candidateId: 'c1',
+    type: 'mcp',
+    id: 'huge-mcp',
+    version: '1.0.0',
+    title: 'Huge MCP',
+    summary: 'A'.repeat(1900),
+    source: 'official',
+    installed: true,
+    enabled: true,
+    size: 0,
+    tools: hugeTools
+  })
+  const detail = state.getDetail('s1', ref)
+  assert.ok(detail)
+  assert.ok(JSON.stringify(detail).length <= 2000, 'detail payload must stay <= 2000 chars')
+  assert.ok((detail.tools?.length ?? 0) <= 16)
+
+  const cur = state.createCursor(
+    's1',
+    [
+      {
+        candidateId: 'c1',
+        type: 'wrapper',
+        id: 'w1',
+        version: '1.0.0',
+        title: 'w1',
+        summary: 's',
+        source: 'official',
+        installed: false,
+        enabled: false,
+        size: 0
+      }
+    ],
+    1
+  )
+  const first = state.consumeCursor('s1', cur)
+  assert.equal(first?.candidates.length, 1)
+  const replay = state.consumeCursor('s1', cur)
+  assert.equal(replay, undefined, 'cursor must be single-use')
 })

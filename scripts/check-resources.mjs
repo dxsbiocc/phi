@@ -248,6 +248,10 @@ function main() {
     )
     process.exit(1)
   }
+  execFileSync(process.execPath, [path.join(repoRoot, 'scripts', 'build-main-prompts.mjs'), '--check'], {
+    cwd: repoRoot,
+    stdio: 'inherit'
+  })
   let paths
   try {
     paths = listUntrackedResourcePaths()

@@ -166,3 +166,26 @@ test('renderGroupedCapabilitiesBlock folds installable groups when budget is tig
   assert.match(block, /\(\+40 installable; use `capability_search/)
   assert.ok(block.length <= 600)
 })
+
+test('renderGroupedCapabilitiesBlock signals deferred tools on partially-activated MCP servers', () => {
+  const block = renderGroupedCapabilitiesBlock({
+    mcpTools: [
+      {
+        name: 'mcp__pubmed__search',
+        server: 'pubmed',
+        tool: 'search',
+        active: true,
+        serverSummary: 'Biomedical literature search'
+      },
+      {
+        name: 'mcp__pubmed__fetch_fulltext',
+        server: 'pubmed',
+        tool: 'fetch_fulltext',
+        active: false,
+        serverSummary: 'Biomedical literature search'
+      }
+    ]
+  })
+  assert.match(block, /\[MCP · available\]/)
+  assert.match(block, /pubmed — Biomedical literature search \(\+more via capability_activate\)/)
+})
