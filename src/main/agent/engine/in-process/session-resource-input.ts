@@ -85,12 +85,26 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
     const inputs = nonEmptyStrings(item.inputs)
     const outputs = nonEmptyStrings(item.outputs)
     const executionLocality = validExecutionLocality(item.executionLocality)
+    const wrapperKind =
+      item.wrapperKind === 'module' ||
+      item.wrapperKind === 'subworkflow' ||
+      item.wrapperKind === 'workflow'
+        ? item.wrapperKind
+        : undefined
     installedWrappers.push({
       id: item.id,
       title: item.title,
       summary: item.summary,
       ...(typeof item.packageId === 'string' && item.packageId
         ? { packageId: item.packageId }
+        : {}),
+      ...(wrapperKind ? { wrapperKind } : {}),
+      ...(typeof item.familyId === 'string' && item.familyId ? { familyId: item.familyId } : {}),
+      ...(typeof item.primaryTool === 'string' && item.primaryTool
+        ? { primaryTool: item.primaryTool }
+        : {}),
+      ...(typeof item.operation === 'string' && item.operation
+        ? { operation: item.operation }
         : {}),
       ...(tags ? { tags } : {}),
       ...(tools ? { tools } : {}),
@@ -123,12 +137,26 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
     const inputs = nonEmptyStrings(item.inputs)
     const outputs = nonEmptyStrings(item.outputs)
     const executionLocality = validExecutionLocality(item.executionLocality)
+    const wrapperKind =
+      item.wrapperKind === 'module' ||
+      item.wrapperKind === 'subworkflow' ||
+      item.wrapperKind === 'workflow'
+        ? item.wrapperKind
+        : undefined
     catalogPackages.push({
       type: item.type,
       id: item.id,
       title: item.title,
       summary: item.summary,
       ...(typeof item.category === 'string' && item.category ? { category: item.category } : {}),
+      ...(wrapperKind ? { wrapperKind } : {}),
+      ...(typeof item.familyId === 'string' && item.familyId ? { familyId: item.familyId } : {}),
+      ...(typeof item.primaryTool === 'string' && item.primaryTool
+        ? { primaryTool: item.primaryTool }
+        : {}),
+      ...(typeof item.operation === 'string' && item.operation
+        ? { operation: item.operation }
+        : {}),
       ...(typeof item.version === 'string' && item.version ? { version: item.version } : {}),
       ...(typeof item.source === 'string' && item.source ? { source: item.source } : {}),
       ...(tags ? { tags } : {}),

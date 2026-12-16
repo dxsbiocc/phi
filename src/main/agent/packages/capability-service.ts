@@ -14,6 +14,7 @@ import { isMcpConnectorUserDisabled, setMcpConnectorEnabled } from '../mcp-conne
 import { setMcpPackageConfigEnabled } from '../mcp/package-config'
 import { setPluginEnabled } from '../plugins/loader'
 import { resetWrapperCompositionCatalogCache } from '../wrappers/composition/discovery'
+import { invalidateCapabilityIndex } from './capability-index-store'
 import {
   createCapabilitySearchIndex,
   type CapabilityMatchEntry,
@@ -727,6 +728,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
           if (isRoot || isNew) enablePackage(item, options)
         }
         if (installed.some((item) => item.type === 'wrapper')) resetWrapperCompositionCatalogCache()
+        invalidateCapabilityIndex(deps.agentDir)
         const packages = listInstalled()
         const result: Extract<CapabilityInstallResult, { ok: true; installed: true }> = {
           ok: true,
