@@ -129,6 +129,87 @@ test('agentRuns.list and shellJobs.list return healthy owners jobs when another 
   ])
 })
 
+test('shellJobs.list filters by kernelSessionId and maps agentSessionId to the desktop logical sessionId', async () => {
+  const cancelled: Array<{ driver: string; jobId: string }> = []
+  const sharedKernelJobs = [
+    {
+      agentSessionId: 'kernel-uuid-alpha',
+      jobId: 'bg_1',
+      command: 'STAR --runThreadN 16',
+      state: 'running',
+      startedAt: 100
+    },
+    {
+      agentSessionId: 'kernel-uuid-beta',
+      jobId: 'bg_2',
+      command: 'python train.py',
+      state: 'running',
+      startedAt: 200
+    }
+  ]
+
+  const drivers = new Map<string, RoutedSessionDriver>([
+    [
+      'logical-alpha',
+      stubDriver({
+        kernelSessionId: () => 'kernel-uuid-alpha',
+        shellJobs: {
+          list: async () => sharedKernelJobs,
+          cancel: async (jobId) => {
+            cancelled.push({ driver: 'logical-alpha', jobId })
+            return { ok: true }
+          }
+        }
+      })
+    ],
+    [
+      'logical-beta',
+      stubDriver({
+        kernelSessionId: () => 'kernel-uuid-beta',
+        shellJobs: {
+          list: async () => sharedKernelJobs,
+          cancel: async (jobId) => {
+            cancelled.push({ driver: 'logical-beta', jobId })
+            return { ok: true }
+          }
+        }
+      })
+    ]
+  ])
+
+  const factory: RoutedSessionFactory = {
+    create: async (createParams) => drivers.get(createParams.sessionId)!
+  }
+  const engine = new SessionRoutingEngine(legacyEngine(), () => factory)
+  await engine.sessions.create(params('logical-alpha'))
+  await engine.sessions.create(params('logical-beta'))
+
+  const shellJobs = await engine.shellJobs.list({})
+  assert.deepEqual(shellJobs, [
+    {
+      agentSessionId: 'logical-alpha',
+      jobId: 'bg_1',
+      command: 'STAR --runThreadN 16',
+      state: 'running',
+      startedAt: 100
+    },
+    {
+      agentSessionId: 'logical-beta',
+      jobId: 'bg_2',
+      command: 'python train.py',
+      state: 'running',
+      startedAt: 200
+    }
+  ])
+
+  const cancelResult = await engine.shellJobs.cancel({
+    sessionId: 'logical-alpha',
+    jobId: 'bg_1'
+  })
+  assert.deepEqual(cancelResult, { ok: true })
+  assert.deepEqual(cancelled, [{ driver: 'logical-alpha', jobId: 'bg_1' }])
+})
+
 test('respondToolApproval returns cleanly after dispose, disconnect, or duplicate settlement', async () => {
   const sinks = new Map<string, RoutedSessionSink>()
   let disconnectedLive = true

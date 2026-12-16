@@ -1,6 +1,7 @@
 import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 
 import type { PhiExtensionHost } from '../host'
+import { ensureContainerOwnershipShimDir } from '../lib/container-ownership-shims'
 import { isRecord } from '../lib/common'
 import { rewriteBoundBashInput, type EnvironmentBinding } from '../lib/environment'
 import {
@@ -8,11 +9,16 @@ import {
   type AcquiredEvalEnvGuard,
   type EvalEnvGuardOptions
 } from '../lib/eval-env-guard'
+import type { OsSandboxRuntime, OsSandboxWrapOptions } from '../lib/os-sandbox'
 import {
-  appendSandboxDenialHint,
-  type OsSandboxRuntime,
-  type OsSandboxWrapOptions
-} from '../lib/os-sandbox'
+  applyOsSandboxToShellExecution,
+  attachSandboxDenialDiagnostics,
+  installOsSandboxToolWrapper,
+  resolveExecutionTarget,
+  type OsSandboxToolWrapperOptions,
+  type OwnershipToolName,
+  type ProcessOwnershipToolSession
+} from '../lib/os-sandbox-tool-wrapper'
 import {
   buildJsOwnershipHeader,
   buildPythonOwnershipHeader,
@@ -27,6 +33,7 @@ import {
 import {
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
+  PHI_OWNER_TOOL_CALL_ENV,
   posixShellQuote,
   powershellQuote,
   stripLeadingBashOwnershipHeaders,
@@ -34,11 +41,19 @@ import {
   unwrapBoundBashCommand
 } from '../lib/process-ownership-headers'
 
-export { PHI_OWNER_AGENT_RUN_ENV, PHI_OWNER_SESSION_ENV }
+export {
+  PHI_OWNER_AGENT_RUN_ENV,
+  PHI_OWNER_SESSION_ENV,
+  PHI_OWNER_TOOL_CALL_ENV,
+  installOsSandboxToolWrapper,
+  type OsSandboxToolWrapperOptions,
+  type ProcessOwnershipToolSession
+}
 
 export interface ProcessOwnershipOwner {
   sessionId: string
   agentRunId?: string
+  toolCallId?: string
 }
 
 export interface ProcessOwnershipExtensionOptions extends EvalEnvGuardOptions {
@@ -61,10 +76,9 @@ export interface ProcessOwnershipExtensionOptions extends EvalEnvGuardOptions {
    * for the non-bound ecosystem so Python expansion never drops R (and vice versa).
    */
   managedShimDir?: () => string | undefined
-  /**
-   * When false, `PHI_BYPASS_MANAGED_SHIMS=1` inside commands does not disable
-   * managed shim PATH injection (§2.2). Defaults to true for legacy callers.
-   */
+  /** Optional container ownership shim dir (`docker`/`podman`); auto-enabled on POSIX tool wrapper. */
+  containerShimDir?: string | (() => string | undefined)
+  /** When false, `PHI_BYPASS_MANAGED_SHIMS=1` does not disable managed shim PATH injection (§2.2). */
   allowHostBypass?: boolean
   /**
    * Optional pre-compiled OS-level sandbox runtime applied only at execution time
@@ -82,29 +96,22 @@ export interface ProcessOwnershipExtensionOptions extends EvalEnvGuardOptions {
   consumeSandboxOverride?: (toolCallId: string) => OsSandboxWrapOptions | undefined
 }
 
-export interface ProcessOwnershipToolSession {
-  getToolByName: (name: string) => unknown
-}
+type ShellRewriteKind = 'bash' | 'powershell'
+
+const OWNERSHIP_TOOL_NAMES: readonly OwnershipToolName[] = ['bash', 'powershell', 'eval']
 
 interface NormalizedOwner {
   sessionId: string
   agentRunId?: string
+  toolCallId?: string
 }
 
-type ShellRewriteKind = 'bash' | 'powershell'
-type OwnershipToolName = 'bash' | 'powershell' | 'eval'
-
-const OWNERSHIP_TOOL_NAMES: readonly OwnershipToolName[] = ['bash', 'powershell', 'eval']
-
-type ExecutionAwareTool = {
-  name?: string
-  execute: (
-    toolCallId: string,
-    args: unknown,
-    signal?: AbortSignal,
-    onUpdate?: unknown,
-    context?: unknown
-  ) => unknown
+function normalizeToolCallToken(toolCallId: string | undefined): string | undefined {
+  if (typeof toolCallId !== 'string') return undefined
+  const trimmed = toolCallId.trim()
+  if (!trimmed) return undefined
+  const safe = trimmed.replace(/[^A-Za-z0-9._:-]/g, '_').slice(0, 128)
+  return safe.length > 0 ? safe : undefined
 }
 
 interface InstalledToolOwnershipState {
@@ -127,6 +134,7 @@ interface ShellInjectedOwnershipState {
   owner: NormalizedOwner
   extraEnv: ReadonlyArray<readonly [string, string]>
   managedShimDir?: string
+  containerShimDir?: string
   allowHostBypass: boolean
   preBound?: PreBoundBashSnapshot
 }
@@ -171,15 +179,20 @@ function normalizeOwner(owner: ProcessOwnershipOwner): NormalizedOwner {
       'process ownership requires a non-empty single-line sessionId without whitespace'
     )
   }
+  const toolCallId = normalizeToolCallToken(owner.toolCallId)
   if (owner.agentRunId !== undefined) {
     if (typeof owner.agentRunId !== 'string' || !isSafeOwnerToken(owner.agentRunId)) {
       throw new Error(
         'process ownership agentRunId must be a non-empty single-line token without whitespace'
       )
     }
-    return { sessionId: owner.sessionId, agentRunId: owner.agentRunId }
+    return {
+      sessionId: owner.sessionId,
+      agentRunId: owner.agentRunId,
+      ...(toolCallId ? { toolCallId } : {})
+    }
   }
-  return { sessionId: owner.sessionId }
+  return { sessionId: owner.sessionId, ...(toolCallId ? { toolCallId } : {}) }
 }
 
 function isPhiOwnerEnvKey(key: string): boolean {
@@ -227,7 +240,8 @@ function fingerprintBoundBash(
   binding: EnvironmentBinding,
   hostEnvironment?: Readonly<Record<string, string | undefined>>,
   extraEntries: ReadonlyArray<readonly [string, string]> = [],
-  managedShimDir?: string
+  managedShimDir?: string,
+  containerShimDir?: string
 ): string {
   const hostEnv = hostEnvironment ?? binding.hostEnv ?? process.env
   const variables = Object.entries(binding.variables).sort(([a], [b]) => a.localeCompare(b))
@@ -235,7 +249,14 @@ function fingerprintBoundBash(
   const hostEnvKeys = Object.keys(hostEnv)
     .filter((key) => SAFE_ENV_KEY.test(key) && !isPhiOwnerEnvKey(key))
     .sort()
-  return JSON.stringify([binding.ref, variables, sortedExtra, hostEnvKeys, managedShimDir ?? null])
+  return JSON.stringify([
+    binding.ref,
+    variables,
+    sortedExtra,
+    hostEnvKeys,
+    managedShimDir ?? null,
+    containerShimDir ?? null
+  ])
 }
 
 function findTrackedState<T extends InjectedOwnershipState>(
@@ -292,9 +313,15 @@ function buildShellHeaderLines(
   normalized: NormalizedOwner,
   extraEntries: ReadonlyArray<readonly [string, string]>,
   managedShimDir?: string,
-  allowHostBypass = true
+  allowHostBypass = true,
+  containerShimDir?: string
 ): string[] {
   if (kind === 'bash') {
+    const containerLines = containerShimDir
+      ? [
+          `case ":$PATH:" in *:${posixShellQuote(containerShimDir)}:*) ;; *) export PATH=${posixShellQuote(containerShimDir)}:"$PATH" ;; esac`
+        ]
+      : []
     const shimLines = managedShimDir
       ? allowHostBypass
         ? [
@@ -306,12 +333,16 @@ function buildShellHeaderLines(
           ]
       : []
     return [
+      ...containerLines,
       ...shimLines,
       ...extraEntries.map(([key, value]) => `export ${key}=${posixShellQuote(value)}`),
       `export ${PHI_OWNER_SESSION_ENV}=${posixShellQuote(normalized.sessionId)}`,
       normalized.agentRunId !== undefined
         ? `export ${PHI_OWNER_AGENT_RUN_ENV}=${posixShellQuote(normalized.agentRunId)}`
-        : `unset ${PHI_OWNER_AGENT_RUN_ENV}`
+        : `unset ${PHI_OWNER_AGENT_RUN_ENV}`,
+      ...(normalized.toolCallId !== undefined
+        ? [`export ${PHI_OWNER_TOOL_CALL_ENV}=${posixShellQuote(normalized.toolCallId)}`]
+        : [])
     ]
   }
   const psShimLines = managedShimDir
@@ -341,12 +372,14 @@ function isReusableShellState(
   extraEntries: ReadonlyArray<readonly [string, string]>,
   preBound?: PreBoundBashSnapshot,
   managedShimDir?: string,
-  allowHostBypass = true
+  allowHostBypass = true,
+  containerShimDir?: string
 ): boolean {
   if (!trusted || !envIntact) return false
   if (!sameOwner(trusted.owner, normalized)) return false
   if (!sameKeyValueEntries(trusted.extraEnv, extraEntries)) return false
   if (trusted.managedShimDir !== managedShimDir) return false
+  if (trusted.containerShimDir !== containerShimDir) return false
   if (trusted.allowHostBypass !== allowHostBypass) return false
   return (
     preBound === undefined || trusted.preBound?.bindingFingerprint === preBound.bindingFingerprint
@@ -371,7 +404,8 @@ function rewriteShellWithOwnership(
   extraEnv?: Readonly<Record<string, string>>,
   preBound?: PreBoundBashSnapshot,
   managedShimDir?: string,
-  allowHostBypass = true
+  allowHostBypass = true,
+  containerShimDir?: string
 ): Record<string, unknown> | undefined {
   const normalized = normalizeOwner(owner)
   if (!isRecord(input) || typeof input.command !== 'string') return undefined
@@ -386,7 +420,8 @@ function rewriteShellWithOwnership(
       extraEntries,
       preBound,
       managedShimDir,
-      allowHostBypass
+      allowHostBypass,
+      containerShimDir
     )
   ) {
     return input
@@ -399,7 +434,7 @@ function rewriteShellWithOwnership(
   const sourceForEnv =
     envIntact && originalEnv !== undefined ? { ...input, env: originalEnv } : input
   const base = withOwnedEnvRecord(sourceForEnv, normalized, extraEntries)
-  const appliedCommand = `${buildShellHeaderLines(kind, normalized, extraEntries, managedShimDir, allowHostBypass).join('\n')}\n${originalCommand}`
+  const appliedCommand = `${buildShellHeaderLines(kind, normalized, extraEntries, managedShimDir, allowHostBypass, containerShimDir).join('\n')}\n${originalCommand}`
   const result: Record<string, unknown> = { ...base, command: appliedCommand }
   const nextPreBound = preBound ?? trusted?.preBound
   recordOwnershipState(input, result, {
@@ -411,6 +446,7 @@ function rewriteShellWithOwnership(
     owner: normalized,
     extraEnv: extraEntries,
     ...(managedShimDir ? { managedShimDir } : {}),
+    ...(containerShimDir ? { containerShimDir } : {}),
     allowHostBypass,
     ...(nextPreBound ? { preBound: nextPreBound } : {})
   })
@@ -492,7 +528,8 @@ function linkDerivedState(
 function resolveBindingContext(
   options: ProcessOwnershipExtensionOptions | undefined,
   extraEntries: ReadonlyArray<readonly [string, string]>,
-  managedShimDir?: string
+  managedShimDir?: string,
+  containerShimDir?: string
 ): {
   binding: EnvironmentBinding | undefined
   hostEnvironment: Readonly<Record<string, string | undefined>> | undefined
@@ -508,7 +545,13 @@ function resolveBindingContext(
     binding,
     hostEnvironment,
     fingerprint: binding
-      ? fingerprintBoundBash(binding, hostEnvironment, extraEntries, managedShimDir)
+      ? fingerprintBoundBash(
+          binding,
+          hostEnvironment,
+          extraEntries,
+          managedShimDir,
+          containerShimDir
+        )
       : undefined
   }
 }
@@ -555,19 +598,26 @@ function rewriteExtensionBashInput(
   const extraEntries = validExtraEnvEntries(options?.extraEnv)
   const allowHostBypass = options?.allowHostBypass ?? true
   const activeShimDir = options?.managedShimDir?.()
+  const activeContainerShimDir =
+    typeof options?.containerShimDir === 'function'
+      ? options.containerShimDir()
+      : options?.containerShimDir
   const { binding, hostEnvironment, fingerprint } = resolveBindingContext(
     options,
     extraEntries,
-    activeShimDir
+    activeShimDir,
+    activeContainerShimDir
   )
   const trusted = findTrustedShellState(eventInput, 'bash', eventInput.command)
   const envIntact = Boolean(trusted && envMatchesApplied(eventInput.env, trusted.appliedEnv))
   const effectiveHeaderShimDir = binding ? undefined : activeShimDir
+  const effectiveHeaderContainerShimDir = binding ? undefined : activeContainerShimDir
   if (
     trusted &&
     envIntact &&
     trusted.preBound?.bindingFingerprint === fingerprint &&
     trusted.managedShimDir === effectiveHeaderShimDir &&
+    trusted.containerShimDir === effectiveHeaderContainerShimDir &&
     trusted.allowHostBypass === allowHostBypass
   ) {
     return rewriteShellWithOwnership(
@@ -577,7 +627,8 @@ function rewriteExtensionBashInput(
       options?.extraEnv,
       trusted.preBound,
       effectiveHeaderShimDir,
-      allowHostBypass
+      allowHostBypass,
+      effectiveHeaderContainerShimDir
     )
   }
 
@@ -598,7 +649,8 @@ function rewriteExtensionBashInput(
         options?.extraEnv,
         undefined,
         activeShimDir,
-        allowHostBypass
+        allowHostBypass,
+        activeContainerShimDir
       )
     )
   }
@@ -641,6 +693,13 @@ function rewriteExtensionBashInput(
         typeof hostPath === 'string' && hostPath.length > 0
           ? `${activeShimDir}:${hostPath}`
           : activeShimDir
+    }
+  }
+  if (activeContainerShimDir) {
+    const currentPath = mergedVariables.PATH ?? hostEnvironment?.PATH ?? ''
+    const segments = currentPath.split(':').filter((s) => s.length > 0)
+    if (!segments.includes(activeContainerShimDir)) {
+      mergedVariables.PATH = [activeContainerShimDir, ...segments].join(':')
     }
   }
   const effectiveBinding: EnvironmentBinding = { ...binding, variables: mergedVariables }
@@ -748,27 +807,16 @@ function rewriteToolInputForExecution(
   toolName: OwnershipToolName,
   args: unknown,
   owner: NormalizedOwner,
-  options?: ProcessOwnershipExtensionOptions
+  options?: ProcessOwnershipExtensionOptions,
+  toolCallId?: string
 ): Record<string, unknown> | undefined {
-  if (toolName === 'bash') return rewriteExtensionBashInput(args, owner, options)
+  if (toolName === 'bash') {
+    const safeCallId = normalizeToolCallToken(toolCallId)
+    const callOwner = safeCallId ? { ...owner, toolCallId: safeCallId } : owner
+    return rewriteExtensionBashInput(args, callOwner, options)
+  }
   if (toolName === 'powershell') return rewriteExtensionPowershellInput(args, owner, options)
   return rewriteEvalWithOwnership(args, owner)
-}
-
-function resolveExecutionTarget(tool: unknown): ExecutionAwareTool | undefined {
-  let current: unknown = tool
-  for (let depth = 0; depth < 4; depth += 1) {
-    if (!isRecord(current)) return undefined
-    const inner = (current as { tool?: unknown }).tool
-    if (isRecord(inner) && typeof inner.execute === 'function') {
-      current = inner
-      continue
-    }
-    break
-  }
-  return isRecord(current) && typeof current.execute === 'function'
-    ? (current as unknown as ExecutionAwareTool)
-    : undefined
 }
 
 /**
@@ -776,57 +824,17 @@ function resolveExecutionTarget(tool: unknown): ExecutionAwareTool | undefined {
  * boundary (unwrapping OMP's `ExtensionToolWrapper` when present) so process
  * ownership tags, `extraEnv`, and active `environmentBinding` are injected only
  * on a fresh execution-time copy of `args`.
- *
- * Because this runs after `beforeToolCall` / `tool_call` hooks and never
- * returns `{ input }` to OMP's agent loop, assistant history (`toolCall.arguments`),
- * persisted `messages.jsonl`, approval prompts, `tool_execution_start`, and
- * `tool_result` hooks remain completely free of injected `export PHI_OWNER_*` or
- * `__phi_bound_bash_` headers.
  */
-function extractSandboxShellCommand(
-  toolName: OwnershipToolName,
-  executionArgs: unknown,
-  options?: ProcessOwnershipExtensionOptions
-): string | undefined {
-  if (toolName !== 'bash' && toolName !== 'powershell') return undefined
-  if (!options?.osSandbox?.available || options.isOsSandboxEnabled?.() === false) return undefined
-  if (!isRecord(executionArgs) || typeof executionArgs.command !== 'string') return undefined
-  return executionArgs.command.length > 0 ? executionArgs.command : undefined
-}
-
-function applyOsSandboxToShellExecution(
-  toolName: OwnershipToolName,
-  toolCallId: string,
-  executionArgs: unknown,
-  options?: ProcessOwnershipExtensionOptions
-): { args: unknown; sandboxApplied: boolean } {
-  const command = extractSandboxShellCommand(toolName, executionArgs, options)
-  const osSandbox = options?.osSandbox
-  if (!command || !osSandbox || !isRecord(executionArgs)) {
-    return { args: executionArgs, sandboxApplied: false }
-  }
-  const wrapOptions = options?.consumeSandboxOverride?.(toolCallId)
-  const wrapped =
-    toolName === 'powershell'
-      ? osSandbox.wrapPowershellCommand?.(command, wrapOptions)
-      : osSandbox.wrapBashCommand(command, wrapOptions)
-  if (!wrapped) return { args: executionArgs, sandboxApplied: false }
-  return { args: { ...executionArgs, command: wrapped.command }, sandboxApplied: true }
-}
-
-function attachSandboxDenialDiagnostics(result: unknown): unknown {
-  if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-    return (result as PromiseLike<unknown>).then((resolved) => appendSandboxDenialHint(resolved))
-  }
-  return appendSandboxDenialHint(result)
-}
-
 export function installProcessOwnershipToolWrapper(
   session: ProcessOwnershipToolSession,
   owner: ProcessOwnershipOwner,
   options?: ProcessOwnershipExtensionOptions
 ): OwnershipToolName[] {
   const normalized = normalizeOwner(owner)
+  const effectiveOptions: ProcessOwnershipExtensionOptions = {
+    ...options,
+    containerShimDir: options?.containerShimDir ?? (() => ensureContainerOwnershipShimDir())
+  }
   const wrappedNames: OwnershipToolName[] = []
   for (const toolName of OWNERSHIP_TOOL_NAMES) {
     const registered = session.getToolByName(toolName)
@@ -836,10 +844,10 @@ export function installProcessOwnershipToolWrapper(
     const existing = installedToolOwnership.get(target)
     if (existing) {
       existing.owner = normalized
-      existing.options = options
+      existing.options = effectiveOptions
       continue
     }
-    const state: InstalledToolOwnershipState = { owner: normalized, options }
+    const state: InstalledToolOwnershipState = { owner: normalized, options: effectiveOptions }
     const originalExecute = target.execute.bind(target)
     target.execute = (toolCallId, args, signal, onUpdate, context) => {
       const acquired =
@@ -849,7 +857,13 @@ export function installProcessOwnershipToolWrapper(
       }
       const lease = acquired.kind === 'acquired' ? acquired.lease : undefined
       try {
-        const rewritten = rewriteToolInputForExecution(toolName, args, state.owner, state.options)
+        const rewritten = rewriteToolInputForExecution(
+          toolName,
+          args,
+          state.owner,
+          state.options,
+          toolCallId
+        )
         const sandboxed = applyOsSandboxToShellExecution(
           toolName,
           toolCallId,
@@ -888,51 +902,6 @@ export function installProcessOwnershipToolWrapper(
       }
     }
     installedToolOwnership.set(target, state)
-  }
-  return wrappedNames
-}
-
-export interface OsSandboxToolWrapperOptions {
-  readonly osSandbox?: OsSandboxRuntime
-  readonly isOsSandboxEnabled?: () => boolean
-  readonly consumeSandboxOverride?: (toolCallId: string) => OsSandboxWrapOptions | undefined
-}
-
-const installedOsSandboxTools = new WeakMap<
-  ExecutionAwareTool,
-  { options: OsSandboxToolWrapperOptions }
->()
-
-/**
- * Idempotently wraps registered `bash` and `powershell` tools at the execution
- * boundary with OS-level sandboxing only (without injecting process-ownership
- * shell headers). Used by the remote SSH RPC extension where `tool_call` hooks
- * must keep arguments untouched for signed execution/approval verification.
- */
-export function installOsSandboxToolWrapper(
-  session: ProcessOwnershipToolSession,
-  options: OsSandboxToolWrapperOptions
-): OwnershipToolName[] {
-  if (!options.osSandbox?.available) return []
-  const wrappedNames: OwnershipToolName[] = []
-  for (const toolName of ['bash', 'powershell'] as const) {
-    const registered = session.getToolByName(toolName)
-    const target = resolveExecutionTarget(registered)
-    if (!target) continue
-    wrappedNames.push(toolName)
-    const existing = installedOsSandboxTools.get(target)
-    if (existing) {
-      existing.options = options
-      continue
-    }
-    const state = { options }
-    const originalExecute = target.execute.bind(target)
-    target.execute = (toolCallId, args, signal, onUpdate, context) => {
-      const sandboxed = applyOsSandboxToShellExecution(toolName, toolCallId, args, state.options)
-      const result = originalExecute(toolCallId, sandboxed.args, signal, onUpdate, context)
-      return sandboxed.sandboxApplied ? attachSandboxDenialDiagnostics(result) : result
-    }
-    installedOsSandboxTools.set(target, state)
   }
   return wrappedNames
 }

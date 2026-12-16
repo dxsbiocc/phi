@@ -1249,12 +1249,14 @@ test('categorizeBackgroundJobs groups by task type, sorts running -> error -> co
   setUiLanguage('en')
   assert.equal(backgroundJobCategoryTitle('subagents'), 'Subagents')
   assert.equal(backgroundJobCategoryTitle('workflows'), 'Workflows & Wrappers')
-  assert.equal(backgroundJobCategoryTitle('compute'), 'Shell & Notebook')
+  assert.equal(backgroundJobCategoryTitle('shell'), 'Bash & Scripts')
+  assert.equal(backgroundJobCategoryTitle('compute'), 'Notebook & Jupyter')
   assert.equal(backgroundJobCategoryTitle('system'), 'System & Updates')
   setUiLanguage('zh-CN')
   assert.equal(backgroundJobCategoryTitle('subagents'), '子智能体')
   assert.equal(backgroundJobCategoryTitle('workflows'), '流程与工具')
-  assert.equal(backgroundJobCategoryTitle('compute'), '命令与笔记本')
+  assert.equal(backgroundJobCategoryTitle('shell'), '后台命令与脚本')
+  assert.equal(backgroundJobCategoryTitle('compute'), '笔记本与 Jupyter')
   assert.equal(backgroundJobCategoryTitle('system'), '系统与环境')
 
   // Distinct visual state attributes render on BackgroundJobRow
@@ -1335,11 +1337,15 @@ test('categorizeBackgroundJobs separates cancelled count on flat jobs', () => {
   assert.equal(workflows.cancelledCount, 1)
   assert.equal(workflows.defaultExpanded, false)
 
-  const compute = sections.find((section) => section.id === 'compute')
-  assert.ok(compute)
-  assert.equal(compute.completedCount, 0)
-  assert.equal(compute.cancelledCount, 1)
-  assert.equal(compute.defaultExpanded, false)
+  const shell = sections.find((section) => section.id === 'shell')
+  assert.ok(shell)
+  assert.equal(shell.completedCount, 0)
+  assert.equal(shell.cancelledCount, 1)
+  assert.equal(shell.defaultExpanded, false)
+  assert.equal(
+    sections.find((section) => section.id === 'compute'),
+    undefined
+  )
 })
 
 test('persisted MCP install history preserves MCP operation and detail label', () => {

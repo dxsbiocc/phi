@@ -1,5 +1,23 @@
 export const PHI_OWNER_SESSION_ENV = 'PHI_OWNER_SESSION_ID'
 export const PHI_OWNER_AGENT_RUN_ENV = 'PHI_OWNER_AGENT_RUN_ID'
+export const PHI_OWNER_TOOL_CALL_ENV = 'PHI_OWNER_TOOL_CALL_ID'
+
+const OS_SANDBOX_BODY_RE =
+  /^__phi_sb_run\(\) \{[\s\S]*?unset __phi_sb_tmp __phi_sb_cache\n([\s\S]*?)\n__phi_sb_rc=\$\?/
+
+export function unwrapOsSandboxBashCommand(command: string): string {
+  const match = OS_SANDBOX_BODY_RE.exec(command)
+  if (!match?.[1]) return command
+  return match[1].replaceAll("'\\''", "'")
+}
+
+const BASH_TOOL_CALL_ID_RE = /(?:^|\n)export PHI_OWNER_TOOL_CALL_ID='([A-Za-z0-9._:-]{1,128})'/
+
+export function extractBashOwnerToolCallId(command: string): string | undefined {
+  const unwrapped = unwrapOsSandboxBashCommand(command)
+  const match = BASH_TOOL_CALL_ID_RE.exec(unwrapped)
+  return match?.[1]
+}
 
 const SAFE_ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
 const BOUND_BASH_FN_OPEN = /^(__phi_bound_bash_[0-9a-f]{32})\(\) \{ /
@@ -122,15 +140,19 @@ function matchBashExtraExportLine(
 const BASH_OWNER_ASSIGN_PREFIXES = [
   `export ${PHI_OWNER_SESSION_ENV}=`,
   `export ${PHI_OWNER_AGENT_RUN_ENV}=`,
+  `export ${PHI_OWNER_TOOL_CALL_ENV}=`,
   `${PHI_OWNER_SESSION_ENV}=`,
-  `${PHI_OWNER_AGENT_RUN_ENV}=`
+  `${PHI_OWNER_AGENT_RUN_ENV}=`,
+  `${PHI_OWNER_TOOL_CALL_ENV}=`
 ] as const
 
 const BASH_OWNER_UNSET_PREFIXES = [
   `unset ${PHI_OWNER_AGENT_RUN_ENV}`,
   `unset ${PHI_OWNER_SESSION_ENV}`,
+  `unset ${PHI_OWNER_TOOL_CALL_ENV}`,
   `unset -v ${PHI_OWNER_AGENT_RUN_ENV}`,
-  `unset -v ${PHI_OWNER_SESSION_ENV}`
+  `unset -v ${PHI_OWNER_SESSION_ENV}`,
+  `unset -v ${PHI_OWNER_TOOL_CALL_ENV}`
 ] as const
 
 function matchBashOwnerLine(text: string, start: number): number | undefined {

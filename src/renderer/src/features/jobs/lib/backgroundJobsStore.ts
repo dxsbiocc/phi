@@ -564,7 +564,16 @@ export class BackgroundJobsStore {
         // cannot discard an in-flight listAgentJobs() snapshot and livelock.
         void this.requestSource('agentJobs')
       }
-    } else if (event.type === 'shell_job_started' || event.type === 'shell_job_finished') {
+    } else if (
+      event.type === 'shell_job_started' ||
+      event.type === 'shell_job_finished' ||
+      (event.type === 'tool_execution_end' &&
+        ((event as { toolName?: unknown }).toolName === 'bash' ||
+          (event as { toolName?: unknown }).toolName === 'powershell' ||
+          (event as { toolName?: unknown }).toolName === 'wait')) ||
+      (event.type === 'agent_end' &&
+        this.state.data.shellJobs.some((job) => job.state === 'queued' || job.state === 'running'))
+    ) {
       this.invalidate('shellJobs')
       void this.requestSource('shellJobs')
     }

@@ -33,15 +33,11 @@ import type { PhiTool } from '../types'
 import { registerNativeProxyFetchRoute } from './native-wire-stream'
 import { createModelAccessStreamFn } from './cursor-stream-reconnect'
 import {
-  allowApprovalWaits,
   applyAutoCompactionOverrides,
   applyEvalPythonInterpreterOverride,
-  applyForeignHomeSkillsPolicy,
   applyMainTodoEagerDefault,
+  applyPhiSessionSettingDefaults,
   createPhiSettings,
-  disableBundledSdkPersonality,
-  disableNativeTaskTool,
-  disableSpeculativeCompactionDeferral,
   syncAutoCompactionPolicyForModel
 } from './settings'
 import { normalizeProjectMemorySettings } from '../../../../shared/projectMemoryTypes'
@@ -210,11 +206,7 @@ async function createSessionBody(input: {
   const baseSettings = await Settings.init({ cwd: settingsCwd, agentDir })
   const settings = await baseSettings.cloneForCwd(settingsCwd)
   applyAutoCompactionOverrides(settings, autoCompactionOverrides(record.autoCompaction))
-  disableSpeculativeCompactionDeferral(settings)
-  allowApprovalWaits(settings)
-  applyForeignHomeSkillsPolicy(settings)
-  disableNativeTaskTool(settings)
-  disableBundledSdkPersonality(settings)
+  applyPhiSessionSettingDefaults(settings)
   const memoryPolicy = normalizeProjectMemorySettings(record.memory)
   const memoryTarget = memoryPolicy.enabled ? { agentDir, cwd } : undefined
   const desktopServices = record.desktopServices === true

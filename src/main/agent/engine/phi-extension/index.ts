@@ -243,9 +243,22 @@ export {
   suppressPlanExecutePromptContext
 } from './lib/plan-mode'
 export {
+  PHI_OWNER_TOOL_CALL_ENV,
+  extractBashOwnerToolCallId,
   stripLeadingBashOwnershipHeaders,
-  stripLeadingPowershellOwnershipHeaders
+  stripLeadingPowershellOwnershipHeaders,
+  unwrapBoundBashCommand,
+  unwrapOsSandboxBashCommand
 } from './lib/process-ownership-headers'
+export {
+  CONTAINER_SHIM_BINARIES,
+  PHI_CONTAINER_AGENT_RUN_LABEL,
+  PHI_CONTAINER_SESSION_LABEL,
+  PHI_CONTAINER_TOOL_CALL_LABEL,
+  buildContainerOwnershipShimScript,
+  ensureContainerOwnershipShimDir,
+  type ContainerShimBinary
+} from './lib/container-ownership-shims'
 export {
   ManagedEnvShimController,
   activeShimDirRefCount,

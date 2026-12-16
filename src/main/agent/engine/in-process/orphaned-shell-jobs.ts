@@ -1,0 +1,425 @@
+import { execFile } from 'node:child_process'
+import { readdir, readFile } from 'node:fs/promises'
+
+import {
+  CONTAINER_SHIM_BINARIES,
+  PHI_CONTAINER_SESSION_LABEL,
+  PHI_OWNER_AGENT_RUN_ENV,
+  PHI_OWNER_SESSION_ENV,
+  PHI_OWNER_TOOL_CALL_ENV,
+  stripLeadingBashOwnershipHeaders
+} from '../phi-extension'
+import {
+  cleanupCancelledShellJob,
+  collectAncestorPids,
+  collectAsyncJobPids,
+  collectDescendantPids,
+  collectRunningAsyncJobPids,
+  containerCliEnv,
+  displayShellJobCommand,
+  extractAsyncJobToolCallId,
+  hasExactWhitespaceBoundedToken,
+  isSafeOwnershipToken,
+  parseLinuxEnviron,
+  parseLinuxStat,
+  parseMacPsEwwOutput,
+  snapshotMacProcesses,
+  snapshotProcessTreePids,
+  terminateTrackedProcessTrees
+} from './process-cleanup'
+
+export interface OrphanedShellJobRecord {
+  agentSessionId: string
+  jobId: string
+  state: 'running'
+  command: string
+  startedAt: number
+}
+
+interface OwnedProcessCandidate {
+  pid: number
+  ppid: number
+  command: string
+}
+
+const PROC_JOB_PREFIX = 'proc:'
+const CONTAINER_JOB_RE = /^container:(docker|podman):([A-Za-z0-9_.-]{4,128})$/
+const CONTAINER_PS_TIMEOUT_MS = 2_000
+const CONTAINER_STOP_TIMEOUT_MS = 6_000
+const CONTAINER_RM_TIMEOUT_MS = 4_000
+const firstSeenAt = new Map<string, number>()
+
+function stableStartedAt(key: string): number {
+  const existing = firstSeenAt.get(key)
+  if (existing !== undefined) return existing
+  const now = Date.now()
+  firstSeenAt.set(key, now)
+  if (firstSeenAt.size > 500) {
+    const oldest = firstSeenAt.keys().next().value
+    if (oldest) firstSeenAt.delete(oldest)
+  }
+  return now
+}
+
+function cleanCommandLine(raw: string): string {
+  // `ps axeww -o pid=,pgid=,ppid=,command=` appends ` KEY=VALUE ...` env pairs after argv.
+  const withoutEnvTail = raw.replace(/\s+[A-Z_][A-Z0-9_]*=[\s\S]*$/, '').trim()
+  const cleaned = stripLeadingBashOwnershipHeaders(withoutEnvTail || raw.trim())
+    .replace(/\s+/g, ' ')
+    .trim()
+  return (cleaned || raw.trim()).slice(0, 300)
+}
+
+async function discoverOwnedOrphanCandidates(
+  sessionId: string,
+  trackedPids: readonly number[],
+  trackedToolCallIds: ReadonlySet<string>,
+  isStreaming: boolean
+): Promise<OwnedProcessCandidate[]> {
+  if (!isSafeOwnershipToken(sessionId)) return []
+  const trackedRoots = trackedPids.filter((pid) => Number.isInteger(pid) && pid > 1)
+  if (process.platform === 'linux') {
+    return discoverLinuxOrphans(sessionId, trackedRoots, trackedToolCallIds, isStreaming)
+  }
+  if (process.platform === 'darwin') {
+    return discoverMacOrphans(sessionId, trackedRoots, trackedToolCallIds, isStreaming)
+  }
+  return []
+}
+
+async function discoverLinuxOrphans(
+  sessionId: string,
+  trackedRoots: readonly number[],
+  trackedToolCallIds: ReadonlySet<string>,
+  isStreaming: boolean
+): Promise<OwnedProcessCandidate[]> {
+  let procEntries: string[]
+  try {
+    procEntries = await readdir('/proc')
+  } catch {
+    return []
+  }
+  const parentByPid = new Map<number, number>()
+  for (const entry of procEntries) {
+    if (!/^\d+$/.test(entry)) continue
+    const pid = Number(entry)
+    if (!Number.isInteger(pid) || pid <= 1) continue
+    try {
+      const raw = await readFile(`/proc/${pid}/stat`, 'utf8')
+      const stat = parseLinuxStat(raw)
+      if (stat) parentByPid.set(stat.pid, stat.ppid)
+    } catch {
+      // Process exited during scan.
+    }
+  }
+  const protectedPids = collectAncestorPids(process.pid, parentByPid)
+  const trackedSet = new Set(collectDescendantPids(trackedRoots, parentByPid))
+  const matched = new Map<number, OwnedProcessCandidate>()
+  for (const [pid, ppid] of parentByPid) {
+    if (protectedPids.has(pid) || trackedSet.has(pid)) continue
+    if (isStreaming && ppid !== 1) continue
+    try {
+      const env = parseLinuxEnviron(await readFile(`/proc/${pid}/environ`))
+      if (env[PHI_OWNER_SESSION_ENV] !== sessionId) continue
+      if (env[PHI_OWNER_AGENT_RUN_ENV] !== undefined) continue
+      const callId = env[PHI_OWNER_TOOL_CALL_ENV]
+      if (callId && trackedToolCallIds.has(callId)) continue
+      const cmdRaw = await readFile(`/proc/${pid}/cmdline`).catch(() => Buffer.alloc(0))
+      const cmd = cmdRaw.toString('utf8').split('\0').filter(Boolean).join(' ').trim()
+      matched.set(pid, { pid, ppid, command: cleanCommandLine(cmd || `pid ${pid}`) })
+    } catch {
+      // Process exited or unreadable.
+    }
+  }
+  return collapseToRootCandidates(matched, parentByPid)
+}
+
+async function discoverMacOrphans(
+  sessionId: string,
+  trackedRoots: readonly number[],
+  trackedToolCallIds: ReadonlySet<string>,
+  isStreaming: boolean
+): Promise<OwnedProcessCandidate[]> {
+  const snapshot = await snapshotMacProcesses()
+  if (!snapshot) return []
+  const entries = parseMacPsEwwOutput(snapshot.stdout)
+  const parentByPid = new Map<number, number>()
+  for (const entry of entries) parentByPid.set(entry.pid, entry.ppid)
+  const protectedPids = collectAncestorPids(process.pid, parentByPid)
+  if (snapshot.childPid !== undefined) protectedPids.add(snapshot.childPid)
+  const trackedSet = new Set(collectDescendantPids(trackedRoots, parentByPid))
+  const matched = new Map<number, OwnedProcessCandidate>()
+  for (const entry of entries) {
+    if (entry.pid <= 1 || protectedPids.has(entry.pid) || trackedSet.has(entry.pid)) continue
+    if (isStreaming && entry.ppid !== 1) continue
+    if (!hasExactWhitespaceBoundedToken(entry.command, PHI_OWNER_SESSION_ENV, sessionId)) continue
+    if (entry.command.includes(`${PHI_OWNER_AGENT_RUN_ENV}=`)) continue
+    let coveredByTrackedCall = false
+    for (const callId of trackedToolCallIds) {
+      if (hasExactWhitespaceBoundedToken(entry.command, PHI_OWNER_TOOL_CALL_ENV, callId)) {
+        coveredByTrackedCall = true
+        break
+      }
+    }
+    if (coveredByTrackedCall) continue
+    matched.set(entry.pid, {
+      pid: entry.pid,
+      ppid: entry.ppid,
+      command: cleanCommandLine(entry.command)
+    })
+  }
+  return collapseToRootCandidates(matched, parentByPid)
+}
+
+function collapseToRootCandidates(
+  matched: ReadonlyMap<number, OwnedProcessCandidate>,
+  parentByPid: ReadonlyMap<number, number>
+): OwnedProcessCandidate[] {
+  const roots: OwnedProcessCandidate[] = []
+  for (const candidate of matched.values()) {
+    let cur = candidate.ppid
+    let hasMatchedAncestor = false
+    const seen = new Set<number>([candidate.pid])
+    while (cur > 1 && !seen.has(cur)) {
+      if (matched.has(cur)) {
+        hasMatchedAncestor = true
+        break
+      }
+      seen.add(cur)
+      cur = parentByPid.get(cur) ?? 0
+    }
+    if (!hasMatchedAncestor) roots.push(candidate)
+  }
+  return roots
+}
+
+function execContainerCli(
+  binary: string,
+  args: readonly string[],
+  timeoutMs: number,
+  env?: NodeJS.ProcessEnv
+): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    execFile(
+      binary,
+      [...args],
+      { maxBuffer: 512 * 1024, timeout: timeoutMs, encoding: 'utf8', env: containerCliEnv(env) },
+      (error, stdout) => resolve(error ? undefined : stdout)
+    )
+  })
+}
+
+async function listDetachedSessionContainers(
+  sessionId: string,
+  bins: readonly string[],
+  env?: NodeJS.ProcessEnv
+): Promise<OrphanedShellJobRecord[]> {
+  if (!isSafeOwnershipToken(sessionId)) return []
+  const records: OrphanedShellJobRecord[] = []
+  await Promise.all(
+    bins.map(async (bin) => {
+      const out = await execContainerCli(
+        bin,
+        [
+          'ps',
+          '--filter',
+          'status=running',
+          '--filter',
+          `label=${PHI_CONTAINER_SESSION_LABEL}=${sessionId}`,
+          '--format',
+          '{{.ID}}\t{{.Image}}\t{{.Command}}'
+        ],
+        CONTAINER_PS_TIMEOUT_MS,
+        env
+      )
+      if (!out) return
+      for (const line of out.split(/\r?\n/)) {
+        const [id, image, cmd] = line.split('\t').map((part) => part?.trim() ?? '')
+        if (!id || !/^[A-Za-z0-9_.-]{4,128}$/.test(id)) continue
+        const jobId = `container:${bin}:${id}`
+        const summary = [bin, 'run', image, cmd].filter(Boolean).join(' ').slice(0, 300)
+        records.push({
+          agentSessionId: sessionId,
+          jobId,
+          state: 'running',
+          command: summary,
+          startedAt: stableStartedAt(`${sessionId}:${jobId}`)
+        })
+      }
+    })
+  )
+  return records
+}
+
+/**
+ * Surfaces detached background processes (`nohup ... &`, `cmd &`) and detached
+ * `docker run -d` containers owned by this session that are not tracked by
+ * `asyncJobManager`, so users can monitor and kill them from the UI.
+ */
+export async function listOrphanedSessionShellJobs(options: {
+  sessionId: string
+  isStreaming: boolean
+  trackedPids: readonly number[]
+  trackedToolCallIds?: ReadonlySet<string>
+  containerRuntimeBins?: readonly string[]
+  env?: NodeJS.ProcessEnv
+}): Promise<OrphanedShellJobRecord[]> {
+  const bins = options.containerRuntimeBins ?? CONTAINER_SHIM_BINARIES
+  const trackedCalls = options.trackedToolCallIds ?? new Set<string>()
+  const [orphans, containers] = await Promise.all([
+    discoverOwnedOrphanCandidates(
+      options.sessionId,
+      options.trackedPids,
+      trackedCalls,
+      options.isStreaming
+    ),
+    options.trackedPids.length === 0 && trackedCalls.size === 0
+      ? listDetachedSessionContainers(options.sessionId, bins, options.env)
+      : Promise.resolve([])
+  ])
+  const procRecords: OrphanedShellJobRecord[] = orphans.map((proc) => {
+    const jobId = `${PROC_JOB_PREFIX}${proc.pid}`
+    return {
+      agentSessionId: options.sessionId,
+      jobId,
+      state: 'running',
+      command: proc.command,
+      startedAt: stableStartedAt(`${options.sessionId}:${jobId}`)
+    }
+  })
+  return [...procRecords, ...containers]
+}
+
+/**
+ * Cancels a synthetic orphaned process (`proc:<pid>`) or container
+ * (`container:<bin>:<id>`) job after verifying ownership by `sessionId`.
+ * Returns `undefined` when `jobId` is not a synthetic orphaned job id.
+ */
+export async function cancelOrphanedSessionShellJob(options: {
+  sessionId: string
+  jobId: string
+  env?: NodeJS.ProcessEnv
+}): Promise<{ ok: boolean } | undefined> {
+  if (options.jobId.startsWith(PROC_JOB_PREFIX)) {
+    const pid = Number(options.jobId.slice(PROC_JOB_PREFIX.length))
+    if (!Number.isInteger(pid) || pid <= 1) return { ok: false }
+    const candidates = await discoverOwnedOrphanCandidates(options.sessionId, [], new Set(), false)
+    if (!candidates.some((item) => item.pid === pid)) return { ok: false }
+    const pids = await snapshotProcessTreePids([pid])
+    await terminateTrackedProcessTrees({ pids })
+    return { ok: true }
+  }
+  const match = CONTAINER_JOB_RE.exec(options.jobId)
+  if (!match) return undefined
+  const [, bin, id] = match
+  if (!bin || !id || !isSafeOwnershipToken(options.sessionId)) return { ok: false }
+  const verified = await execContainerCli(
+    bin,
+    [
+      'ps',
+      '-aq',
+      '--filter',
+      `id=${id}`,
+      '--filter',
+      `label=${PHI_CONTAINER_SESSION_LABEL}=${options.sessionId}`
+    ],
+    CONTAINER_PS_TIMEOUT_MS,
+    options.env
+  )
+  const matchedIds = (verified ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^[A-Za-z0-9_.-]{4,128}$/.test(line))
+  if (matchedIds.length === 0) return { ok: false }
+  await execContainerCli(
+    bin,
+    ['stop', '-t', '2', ...matchedIds],
+    CONTAINER_STOP_TIMEOUT_MS,
+    options.env
+  )
+  await execContainerCli(bin, ['rm', '-f', ...matchedIds], CONTAINER_RM_TIMEOUT_MS, options.env)
+  return { ok: true }
+}
+
+interface SessionAsyncJobLike {
+  id: string
+  type: string
+  status: string
+  queued?: boolean
+  startTime: number
+  label?: string
+  errorText?: string
+  resultText?: string
+  process?: { pid?: number; command?: string }
+  pid?: number
+}
+
+export interface SessionShellJobManagerLike {
+  getAllJobs(): readonly SessionAsyncJobLike[]
+  getJob?(jobId: string): SessionAsyncJobLike | undefined
+  getRunningJobs?(): readonly SessionAsyncJobLike[]
+  cancel(jobId: string): boolean
+}
+
+export async function listShellJobsForSession(options: {
+  sessionId: string
+  manager: SessionShellJobManagerLike | undefined
+  isStreaming: boolean
+}): Promise<unknown[]> {
+  const managed = options.manager
+    ? options.manager.getAllJobs().flatMap((job) => {
+        if (job.type !== 'bash') return []
+        const output = (job.errorText || job.resultText || '').trim()
+        return [
+          {
+            agentSessionId: options.sessionId,
+            jobId: job.id,
+            state: job.queued && job.status === 'running' ? 'queued' : job.status,
+            command: displayShellJobCommand(job),
+            startedAt: job.startTime,
+            ...(output ? { output: output.slice(-400) } : {})
+          }
+        ]
+      })
+    : []
+  const runningJobs = options.manager?.getRunningJobs?.() ?? []
+  const trackedToolCallIds = new Set<string>()
+  for (const job of runningJobs) {
+    const callId = extractAsyncJobToolCallId(job)
+    if (callId) trackedToolCallIds.add(callId)
+  }
+  const orphans = await listOrphanedSessionShellJobs({
+    sessionId: options.sessionId,
+    isStreaming: options.isStreaming,
+    trackedPids: collectRunningAsyncJobPids(options.manager),
+    trackedToolCallIds
+  }).catch(() => [])
+  return [...managed, ...orphans]
+}
+
+export async function cancelShellJobForSession(options: {
+  sessionId: string
+  jobId: string
+  manager: SessionShellJobManagerLike | undefined
+  isStreaming: boolean
+}): Promise<{ ok: boolean }> {
+  const orphanResult = await cancelOrphanedSessionShellJob({
+    sessionId: options.sessionId,
+    jobId: options.jobId
+  })
+  if (orphanResult !== undefined) return orphanResult
+  if (!options.manager) return { ok: false }
+  const job = options.manager.getJob?.(options.jobId)
+  const pids = await snapshotProcessTreePids(collectAsyncJobPids(job))
+  const ok = options.manager.cancel(options.jobId)
+  if (ok) {
+    await cleanupCancelledShellJob({
+      sessionId: options.sessionId,
+      pids,
+      toolCallId: extractAsyncJobToolCallId(job),
+      noOtherRunningJobs: (options.manager.getRunningJobs?.() ?? []).length === 0,
+      isStreaming: options.isStreaming
+    })
+  }
+  return { ok }
+}
