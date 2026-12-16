@@ -31,6 +31,23 @@ export const WRAPPER_COMPOSITION_TOOL_NAMES = [
   'wrapper_cancel'
 ] as const
 
+const ENVIRONMENT_ERROR_PATTERN =
+  /\b(docker|singularity|apptainer|conda|mamba|micromamba|nextflow|java|runtime|drifted|not found|unavailable)\b|未找到|不可用|运行环境/i
+
+const USER_DECLINED_PATTERN = /\b(declined|cancelled|canceled|aborted)\b|取消/i
+
+export function withAgentEnvironmentRecoveryGuidance(
+  error: string,
+  context: { profile?: string; target?: string } = {}
+): string {
+  if (!ENVIRONMENT_ERROR_PATTERN.test(error) || USER_DECLINED_PATTERN.test(error)) return error
+  const guidance =
+    context.profile !== 'conda' && /\b(singularity|apptainer|docker)\b/i.test(error)
+      ? 'Try inspecting available container modules/binaries on the host (e.g. `module avail`, `which apptainer singularity docker`), or retry `wrapper_run` with `profile: "conda"` so Phi can use or automatically install managed `micromamba`.'
+      : 'Do not stop and pass this raw environment error straight to the user if you can resolve it: inspect available modules/installations on the host (`module avail`, existing conda/mamba/micromamba/nextflow paths) or use Phi built-in environment tools to repair/install the missing runtime before asking the user.'
+  return `${error}\n\n[Agent recovery guidance] ${guidance}`
+}
+
 /**
  * The generic, progressively-loaded `wrapper_*` tools described in
  * resources/skills/create-wrapper/references/guide.md section 4 — search,
@@ -223,7 +240,7 @@ export function buildWrapperCompositionRunTool(
     loadMode: 'essential',
     label: 'Run Wrapper',
     description:
-      'Start one wrapper by id in the BACKGROUND, merging the given parameter overrides into its default params.json, and return immediately with a run id. It launches a real Nextflow run that keeps going by itself; follow it with wrapper_status, block on it with wrapper_wait, stop it with wrapper_cancel. When several wrappers form one user workflow, pass the same workflow.id and workflow.name on each call, with a distinct workflow.step; reuse the id across follow-up turns for this execution and choose a new id for another execution. In an SSH project the target defaults to that project server and explicit "local" is rejected; in a local project the target defaults to local, and "remote" uses its saved server. For a remote run every kind:input path MUST be a path on the server (Phi checks it exists there; local paths do not work), outputs stay on the server, and it survives Phi being closed. Choose `profile` based on what the user has available or prefers: docker (default locally outside managed Windows) or singularity (default on the server) for container runtimes, conda (the supported profile for managed Nextflow in Windows WSL2) to build/reuse a conda environment from the module\'s environment.yml instead.',
+      'Start one wrapper by id in the BACKGROUND, merging the given parameter overrides into its default params.json, and return immediately with a run id. It launches a real Nextflow run that keeps going by itself; follow it with wrapper_status, block on it with wrapper_wait, stop it with wrapper_cancel. When several wrappers form one user workflow, pass the same workflow.id and workflow.name on each call, with a distinct workflow.step; reuse the id across follow-up turns for this execution and choose a new id for another execution. In an SSH project the target defaults to that project server and explicit "local" is rejected; in a local project the target defaults to local, and "remote" uses its saved server. For a remote run every kind:input path MUST be a path on the server (Phi checks it exists there; local paths do not work), outputs stay on the server, and it survives Phi being closed. Choose `profile` based on what the user has available or prefers: docker (default locally) or singularity (default on the server) for container runtimes, or conda (using conda, mamba, or micromamba) to build/reuse an environment from the module\'s environment.yml instead. Local Nextflow runs are unavailable on Windows without a configured host Nextflow; use a remote server there.',
     site: 'host',
     parameters: {
       type: 'object',
@@ -246,7 +263,7 @@ export function buildWrapperCompositionRunTool(
           type: 'string',
           enum: [...WRAPPER_EXECUTION_PROFILES],
           description:
-            'Execution profile. Omit it to use the default: conda for managed Nextflow on Windows WSL2, docker for other local runs, or the configured runtime for a remote run. Docker and Singularity use containers. Conda builds or reuses an environment.'
+            'Execution profile. Omit it to use the default: docker for local runs, or the configured runtime for a remote run. Docker and Singularity use containers. Conda builds or reuses an environment (supporting conda, mamba, or micromamba).'
         },
         continue_when_done: {
           type: 'boolean',
@@ -363,7 +380,9 @@ export function buildWrapperCompositionRunTool(
       } catch (error) {
         return errorResult(`Failed to start wrapper run (${id}): ${errorMessage(error)}`)
       }
-      if (!started.ok) return errorResult(started.error)
+      if (!started.ok) {
+        return errorResult(withAgentEnvironmentRecoveryGuidance(started.error, { profile, target }))
+      }
       const { runId, outDir, remote } = started.status
       guardState?.runIdToWrapperId.set(runId, id)
       guardState?.lastRunIdByWrapperId.set(id, runId)

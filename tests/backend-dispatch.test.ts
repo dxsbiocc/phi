@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -255,7 +255,15 @@ test('buildEnvironment gives clear missing-lock guidance on win32-x64 when only 
     assert.ok(missingVenvCheck.problems.some((p) => p.includes('venv')))
 
     mkdirSync(join(prefix, 'venv', 'bin'), { recursive: true })
-    writeFileSync(join(prefix, 'venv', 'bin', 'python'), '#!/bin/sh\n', 'utf8')
+    const pythonBin = join(prefix, 'venv', 'bin', 'python')
+    writeFileSync(pythonBin, '#!/bin/sh\necho "broken libpython" >&2\nexit 1\n', 'utf8')
+    chmodSync(pythonBin, 0o755)
+    const brokenCheck = await checkEnvironment(dir, envId, uvLock)
+    assert.equal(brokenCheck.ok, false)
+    assert.ok(brokenCheck.problems.some((p) => p.includes('uv python runtime probe failed')))
+
+    writeFileSync(pythonBin, '#!/bin/sh\nexit 0\n', 'utf8')
+    chmodSync(pythonBin, 0o755)
     const check = await checkEnvironment(dir, envId, uvLock)
     assert.equal(check.ok, true, `expected uv check to pass, got: ${check.problems.join('; ')}`)
   } finally {
@@ -442,7 +450,12 @@ test('checkEnvironment validates phi-r lib directory and recorded rHome executab
     const fakeRHome = join(dir, 'fake-r')
     mkdirSync(join(fakeRHome, 'bin'), { recursive: true })
     const rscriptPath = join(fakeRHome, 'bin', 'Rscript')
-    writeFileSync(rscriptPath, '#!/bin/sh\n', 'utf8')
+    writeFileSync(
+      rscriptPath,
+      '#!/bin/sh\necho "dyld: Library not loaded: libR.dylib" >&2\nexit 1\n',
+      'utf8'
+    )
+    chmodSync(rscriptPath, 0o755)
 
     const envId = computeEnvId({
       scope: 'plugin',
@@ -490,6 +503,12 @@ test('checkEnvironment validates phi-r lib directory and recorded rHome executab
     assert.ok(missingLib.problems.some((p) => p.includes('lib directory')))
 
     mkdirSync(join(prefix, 'lib'), { recursive: true })
+    const brokenRuntime = await checkEnvironment(dir, envId, rYaml)
+    assert.equal(brokenRuntime.ok, false)
+    assert.ok(brokenRuntime.problems.some((p) => p.includes('phi-r runtime probe failed')))
+
+    writeFileSync(rscriptPath, '#!/bin/sh\nexit 0\n', 'utf8')
+    chmodSync(rscriptPath, 0o755)
     const healthy = await checkEnvironment(dir, envId, rYaml)
     assert.equal(
       healthy.ok,

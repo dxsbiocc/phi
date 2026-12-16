@@ -5,7 +5,7 @@ import type {
 } from '../../../shared/agentInteractionTypes'
 
 export type ResolvedMissingToolChoice =
-  { action: 'path'; path: string } | { action: 'install' } | { action: 'cancel' }
+  { action: 'path'; path: string } | { action: 'install'; location?: string } | { action: 'cancel' }
 
 export function abortErrorFromSignal(signal: AbortSignal): Error {
   const reason = signal.reason
@@ -69,12 +69,24 @@ function fallbackOptions(input: MissingToolPrompt): Array<{
   ]
 }
 
+function isValidInstallLocation(location: string): boolean {
+  return (
+    location.length <= 4096 &&
+    !/[\r\n\0]/.test(location) &&
+    (location.startsWith('/') || location.startsWith('~/'))
+  )
+}
+
 function normalizedChoice(response: unknown): ResolvedMissingToolChoice {
   const value = response as AgentUserInteractionResponse | null | undefined
   if (value?.cancelled) return { action: 'cancel' }
   const choice: MissingToolChoice | undefined = value?.missingToolChoice
   if (!choice || choice.action === 'cancel') return { action: 'cancel' }
-  if (choice.action === 'install') return { action: 'install' }
+  if (choice.action === 'install') {
+    const location = typeof choice.location === 'string' ? choice.location.trim() : ''
+    if (!location) return { action: 'install' }
+    return isValidInstallLocation(location) ? { action: 'install', location } : { action: 'cancel' }
+  }
   const path = choice.path.trim()
   return path ? { action: 'path', path } : { action: 'cancel' }
 }

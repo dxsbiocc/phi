@@ -98,7 +98,9 @@ export async function checkRemoteSubmitPreflight(input: {
       scheduler: hpc.scheduler,
       controller: hpc.controller,
       runtime: hpc.runtime,
-      ...(hpc.nextflowBin ? { nextflowBin: hpc.nextflowBin } : {})
+      ...(hpc.nextflowBin ? { nextflowBin: hpc.nextflowBin } : {}),
+      ...(hpc.containerRuntimeBin ? { containerRuntimeBin: hpc.containerRuntimeBin } : {}),
+      ...(hpc.micromambaBin ? { micromambaBin: hpc.micromambaBin } : {})
     },
     {
       agentDir,

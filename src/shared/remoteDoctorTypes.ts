@@ -14,6 +14,7 @@ export interface RemoteDoctorOptions {
   runtime?: RemoteContainerRuntime
   nextflowBin?: string
   containerRuntimeBin?: string
+  micromambaBin?: string
   refreshCapabilities?: boolean
   runtimeRootOverride?: {
     source: Exclude<RemoteRuntimeRootSource, 'default'>
@@ -22,6 +23,7 @@ export interface RemoteDoctorOptions {
 }
 
 export type RemoteDoctorStatus = 'ok' | 'warning' | 'error'
+export type RemoteDoctorReadiness = 'verified' | 'deferred' | 'blocked'
 
 export interface RemoteDoctorCheck {
   id: string
@@ -92,6 +94,8 @@ export interface RemoteDoctorReport {
   hostProfileId: string
   checkedAt: string
   ok: boolean
+  /** Distinguishes fully verified hosts from hosts with deferred/warning checks or blocking errors. */
+  readiness?: RemoteDoctorReadiness
   checks: RemoteDoctorCheck[]
   capabilityProfile?: RemoteHostCapabilityProfile
   runtimeRootCheck?: RemoteRuntimeRootCheckResult

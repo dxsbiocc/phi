@@ -14,7 +14,7 @@ export interface MissingToolCandidate {
   version?: string
 }
 
-export type WrapperRecoverableTool = 'nextflow' | 'docker' | 'singularity'
+export type WrapperRecoverableTool = 'nextflow' | 'micromamba' | 'docker' | 'singularity'
 
 export interface RemoteWrapperToolRecoveryInput {
   runtimeSessionId: string
@@ -22,6 +22,7 @@ export interface RemoteWrapperToolRecoveryInput {
   profile: RemoteContainerRuntime
   report: RemoteDoctorReport
   installLocation: string
+  micromambaInstallLocation?: string
 }
 
 export interface RemoteWrapperToolRecoveryDependencies {
@@ -32,7 +33,8 @@ export interface RemoteWrapperToolRecoveryDependencies {
     path: string
   ): Promise<{ ok: true; path: string } | { ok: false; error: MissingToolRejectReason }>
   save(tool: WrapperRecoverableTool, path: string): Promise<void>
-  installNextflow(): Promise<string>
+  installNextflow(location?: string): Promise<string>
+  installMicromamba?(location?: string): Promise<string>
   rerun(): Promise<RemoteDoctorReport>
 }
 
@@ -58,7 +60,14 @@ function requiredTool(
     return { id: 'nextflow', promptId: 'nextflow', label: 'Nextflow', installable: true }
   }
   if (!failed(report, 'runtime')) return undefined
-  if (profile === 'conda') return undefined
+  if (profile === 'conda') {
+    return {
+      id: 'micromamba',
+      promptId: 'micromamba',
+      label: 'Conda / micromamba',
+      installable: true
+    }
+  }
   if (profile === 'docker') {
     return { id: 'docker', promptId: 'docker', label: 'Docker', installable: false }
   }
@@ -81,12 +90,20 @@ function promptRequest(
     candidates,
     ...(tool.installable
       ? {
-          install: {
-            environment: 'phi-nextflow',
-            location: input.installLocation,
-            packages: ['nextflow', 'openjdk>=17'],
-            approximateSize: 'about 350 MiB download'
-          }
+          install:
+            tool.id === 'micromamba'
+              ? {
+                  environment: 'phi-micromamba',
+                  location: input.micromambaInstallLocation ?? input.installLocation,
+                  packages: ['micromamba'],
+                  approximateSize: 'about 12 MiB download'
+                }
+              : {
+                  environment: 'phi-nextflow',
+                  location: input.installLocation,
+                  packages: ['nextflow', 'openjdk>=17'],
+                  approximateSize: 'about 350 MiB download'
+                }
         }
       : {})
   }
@@ -120,7 +137,12 @@ export async function recoverRemoteWrapperTools(
     let path: string
     if (choice.action === 'install') {
       if (!tool.installable) return declined(tool)
-      path = await dependencies.installNextflow()
+      if (tool.id === 'micromamba') {
+        if (!dependencies.installMicromamba) return declined(tool)
+        path = await dependencies.installMicromamba(choice.location)
+      } else {
+        path = await dependencies.installNextflow(choice.location)
+      }
     } else {
       const validation = await dependencies.validate(tool.id, choice.path)
       if (!validation.ok) {

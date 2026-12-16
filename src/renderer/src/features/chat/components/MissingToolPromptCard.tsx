@@ -14,6 +14,7 @@ import { useState } from 'react'
 import type { AgentUserInteractionResponse } from '../../../types'
 import { useUiLanguage } from '../../../lib/i18n'
 import {
+  isValidInstallLocation,
   missingToolPromptDraftForRequest,
   missingToolPromptResponse,
   reduceMissingToolPromptDraft,
@@ -34,7 +35,7 @@ type MissingToolPromptCardProps = {
   ) => void
 }
 
-const INSTALLABLE_TOOLS = new Set<MissingToolId>(['nextflow', 'java', 'jupyter'])
+const INSTALLABLE_TOOLS = new Set<MissingToolId>(['nextflow', 'java', 'jupyter', 'micromamba'])
 
 function SummaryRow({ label, value }: { label: string; value: string }): React.JSX.Element {
   return (
@@ -63,6 +64,8 @@ export function MissingToolPromptCard({
   const draft = missingToolPromptDraftForRequest(request.requestId, savedDraft)
   const install = INSTALLABLE_TOOLS.has(request.tool.id) ? request.install : undefined
   const enteredPath = draft.path.trim()
+  const trimmedInstallLocation = draft.installLocation.trim()
+  const invalidInstallLocation = !isValidInstallLocation(draft.installLocation)
 
   const updateDraft = (action: MissingToolPromptDraftAction): void => {
     setSavedDraft((current) =>
@@ -239,6 +242,24 @@ export function MissingToolPromptCard({
                 label={missingToolPromptCopy.approximateSize}
                 value={install.approximateSize}
               />
+              {draft.reviewingInstall ? (
+                <TextField
+                  size="small"
+                  fullWidth
+                  label={missingToolPromptCopy.customInstallLocationLabel}
+                  placeholder={install.location}
+                  value={draft.installLocation}
+                  error={invalidInstallLocation}
+                  helperText={
+                    invalidInstallLocation
+                      ? missingToolPromptCopy.customInstallLocationError
+                      : undefined
+                  }
+                  onChange={(event) =>
+                    updateDraft({ type: 'enter-install-location', location: event.target.value })
+                  }
+                />
+              ) : null}
               <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1 }}>
                 {draft.reviewingInstall ? (
                   <>
@@ -249,7 +270,13 @@ export function MissingToolPromptCard({
                       size="small"
                       variant="contained"
                       color="warning"
-                      onClick={() => respond({ kind: 'install' })}
+                      disabled={invalidInstallLocation}
+                      onClick={() =>
+                        respond({
+                          kind: 'install',
+                          ...(trimmedInstallLocation ? { location: trimmedInstallLocation } : {})
+                        })
+                      }
                     >
                       {missingToolPromptCopy.confirmInstallation}
                     </Button>

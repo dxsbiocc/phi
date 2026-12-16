@@ -66,7 +66,10 @@ describe('remote micromamba settings UI', () => {
     )
 
     assert.match(markup, /micromamba path/)
-    assert.match(markup, /Installed by Phi in the runtime directory/)
+    assert.doesNotMatch(
+      markup,
+      /Installed by Phi in the runtime directory|Default: ~\/\.phi\/runtime/
+    )
     assert.doesNotMatch(markup, /Install \/ update micromamba|Advanced Download Settings/)
   })
 })

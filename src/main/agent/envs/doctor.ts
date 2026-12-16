@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 
 import Ajv from 'ajv'
 
@@ -19,7 +21,7 @@ import {
 } from './ensure'
 import { readEnvironmentIndex, updateEnvironmentEntry } from './index-store'
 import { hasLiveEnvironmentLeases } from './leases'
-import { rscriptExecutable } from './phi-r'
+import { buildIsolatedREnv, rscriptExecutable } from './phi-r'
 import { ensureMambarc, ensureRuntimeLayout, runMicromamba } from './runtime'
 import { envMetadataSchema } from './schemas'
 import { venvPythonPath } from './uv'
@@ -32,8 +34,33 @@ import {
 } from './wsl'
 
 import { errorMessage } from '../../../shared/errorCodes'
+const execFileAsync = promisify(execFile)
+const RUNTIME_PROBE_TIMEOUT_MS = 10_000
 const ajv = new Ajv({ allErrors: true, strict: false })
 const validateEnvMetadata = ajv.compile(envMetadataSchema)
+
+async function probeRuntimeExecutable(
+  executable: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv
+): Promise<{ ok: true } | { ok: false; detail: string }> {
+  try {
+    await execFileAsync(executable, args, {
+      timeout: RUNTIME_PROBE_TIMEOUT_MS,
+      maxBuffer: 256 * 1024,
+      windowsHide: true,
+      ...(env ? { env } : {})
+    })
+    return { ok: true }
+  } catch (error) {
+    const stderr =
+      error && typeof error === 'object' && 'stderr' in error && typeof error.stderr === 'string'
+        ? error.stderr.trim()
+        : ''
+    const detail = stderr ? stderr.split(/\r?\n/)[0] : errorMessage(error)
+    return { ok: false, detail }
+  }
+}
 
 export interface LockPackage {
   name: string
@@ -347,10 +374,19 @@ export async function checkEnvironment(
         }
         if (envJsonCheck.runtimeEngine === 'uv') {
           const venvDir = join(prefix, 'venv')
+          const pythonPath = venvPythonPath(venvDir, effectivePlatform)
           if (!isDirectory(venvDir)) {
             problems.push('uv venv directory is missing')
-          } else if (!existsSync(venvPythonPath(venvDir, effectivePlatform))) {
+          } else if (!existsSync(pythonPath)) {
             problems.push('uv python executable is missing')
+          } else if (!viaWsl) {
+            const probe = await probeRuntimeExecutable(pythonPath, [
+              '-c',
+              'import sys, importlib.metadata; list(importlib.metadata.distributions()); print(sys.executable)'
+            ])
+            if (!probe.ok) {
+              problems.push(`uv python runtime probe failed: ${probe.detail}`)
+            }
           }
         } else {
           const libDir = join(prefix, 'lib')
@@ -358,8 +394,23 @@ export async function checkEnvironment(
             problems.push('phi-r lib directory is missing')
           }
           if (typeof markerData?.rHome === 'string' && markerData.rHome.trim()) {
-            if (!existsSync(rscriptExecutable(markerData.rHome, effectivePlatform))) {
-              problems.push(`phi-r runtime Rscript is missing at ${markerData.rHome}`)
+            const rHome = markerData.rHome.trim()
+            const rscriptPath = rscriptExecutable(rHome, effectivePlatform)
+            if (!existsSync(rscriptPath)) {
+              problems.push(`phi-r runtime Rscript is missing at ${rHome}`)
+            } else if (!viaWsl && isDirectory(libDir)) {
+              const probe = await probeRuntimeExecutable(
+                rscriptPath,
+                [
+                  '--vanilla',
+                  '-e',
+                  'cat(R.version.string, nrow(installed.packages(lib.loc=Sys.getenv("R_LIBS_USER"))), "\n")'
+                ],
+                buildIsolatedREnv(rHome, libDir, effectivePlatform)
+              )
+              if (!probe.ok) {
+                problems.push(`phi-r runtime probe failed: ${probe.detail}`)
+              }
             }
           }
         }
