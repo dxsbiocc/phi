@@ -303,7 +303,7 @@ test('Workstream 4: micromamba-fetch gives clear checksum error and tools.ts dro
   const runtimeRoot = mkdtempSync(join(tmpdir(), 'phi-ws4-'))
   try {
     await assert.rejects(
-      ensureMicromambaPath({ platform: 'darwin-arm64', runtimeRoot }),
+      ensureMicromambaPath({ platform: 'darwin-arm64', runtimeRoot, allowBundled: false }),
       /No pinned micromamba SHA-256 checksum is configured/
     )
   } finally {
