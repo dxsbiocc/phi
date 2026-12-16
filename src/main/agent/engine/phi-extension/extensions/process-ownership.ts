@@ -319,7 +319,8 @@ function buildShellHeaderLines(
   if (kind === 'bash') {
     const containerLines = containerShimDir
       ? [
-          `case ":$PATH:" in *:${posixShellQuote(containerShimDir)}:*) ;; *) export PATH=${posixShellQuote(containerShimDir)}:"$PATH" ;; esac`
+          `case ":$PATH:" in *:${posixShellQuote(containerShimDir)}:*) ;; *) export PATH=${posixShellQuote(containerShimDir)}:"$PATH" ;; esac`,
+          'for __phi_b in /usr/bin/docker /usr/local/bin/docker /opt/homebrew/bin/docker /usr/bin/podman /usr/local/bin/podman /opt/homebrew/bin/podman; do eval "$__phi_b() { ${__phi_b##*/} \\"\\$@\\"; }"; done; unset __phi_b'
         ]
       : []
     const shimLines = managedShimDir

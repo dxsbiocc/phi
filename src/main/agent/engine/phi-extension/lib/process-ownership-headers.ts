@@ -185,6 +185,8 @@ function consumeRepeated(
 
 const BASH_MANAGED_SHIM_HEADER_RE =
   /^(?:\[ "\$\{PHI_BYPASS_MANAGED_SHIMS:-0\}" = "1" \] \|\| )?case ":\$PATH:" in \*:'(?:[^']|'\\'')*':\*\) ;; \*\) export PATH='(?:[^']|'\\'')*':"\$PATH" ;; esac/
+const BASH_CONTAINER_ABSPATH_WRAP_RE =
+  /^for __phi_b in \/usr\/bin\/docker \/usr\/local\/bin\/docker \/opt\/homebrew\/bin\/docker \/usr\/bin\/podman \/usr\/local\/bin\/podman \/opt\/homebrew\/bin\/podman; do eval "\$__phi_b\(\) \{ \$\{__phi_b##\*\/\} \\"\\\$@\\"; \}"; done; unset __phi_b/
 const BASH_UNSET_BYPASS_HEADER_RE = /^unset PHI_BYPASS_MANAGED_SHIMS\b/
 
 function matchBashManagedShimLine(text: string, start: number): number | undefined {
@@ -192,6 +194,10 @@ function matchBashManagedShimLine(text: string, start: number): number | undefin
   const unsetMatch = BASH_UNSET_BYPASS_HEADER_RE.exec(slice)
   if (unsetMatch) {
     return scanLineEnd(text, start + unsetMatch[0].length, true)
+  }
+  const absWrapMatch = BASH_CONTAINER_ABSPATH_WRAP_RE.exec(slice)
+  if (absWrapMatch) {
+    return scanLineEnd(text, start + absWrapMatch[0].length, true)
   }
   const match = BASH_MANAGED_SHIM_HEADER_RE.exec(slice)
   if (!match) return undefined

@@ -13,6 +13,7 @@ export const PHI_CONTAINER_SESSION_LABEL = 'phi.owner.session'
 export const PHI_CONTAINER_AGENT_RUN_LABEL = 'phi.owner.agent_run'
 export const PHI_CONTAINER_TOOL_CALL_LABEL = 'phi.owner.tool_call'
 export const CONTAINER_SHIM_BINARIES = ['docker', 'podman'] as const
+export const SUDO_SHIM_BINARY = 'sudo' as const
 
 export type ContainerShimBinary = (typeof CONTAINER_SHIM_BINARIES)[number]
 
@@ -130,15 +131,155 @@ export function buildContainerOwnershipShimScript(binName: ContainerShimBinary):
   ].join('\n')
 }
 
+export function buildSudoContainerOwnershipShimScript(): string {
+  return [
+    '#!/bin/sh',
+    'SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)',
+    'REAL_SUDO=""',
+    'OLD_IFS=$IFS',
+    'set -f',
+    'IFS=:',
+    'for dir in $PATH; do',
+    '  [ -z "$dir" ] && dir="."',
+    '  case "$dir" in',
+    '    "$SELF_DIR"|"$SELF_DIR"/) continue ;;',
+    '  esac',
+    '  if [ -x "$dir/sudo" ] && [ ! -d "$dir/sudo" ]; then',
+    '    REAL_SUDO="$dir/sudo"',
+    '    break',
+    '  fi',
+    'done',
+    'IFS=$OLD_IFS',
+    'set +f',
+    'if [ -z "$REAL_SUDO" ]; then',
+    "  printf 'sudo: command not found\\n' >&2",
+    '  exit 127',
+    'fi',
+    `OWNER_SESSION="\${${PHI_OWNER_SESSION_ENV}:-}"`,
+    `OWNER_RUN="\${${PHI_OWNER_AGENT_RUN_ENV}:-}"`,
+    `OWNER_CALL="\${${PHI_OWNER_TOOL_CALL_ENV}:-}"`,
+    'if [ -z "$OWNER_SESSION" ]; then',
+    '  exec "$REAL_SUDO" "$@"',
+    'fi',
+    'IDX=0',
+    'SKIP_NEXT=0',
+    'STAGE="sudo"',
+    'INJECT_AFTER=0',
+    'for arg in "$@"; do',
+    '  IDX=$((IDX + 1))',
+    '  if [ "$SKIP_NEXT" -eq 1 ]; then',
+    '    SKIP_NEXT=0',
+    '    continue',
+    '  fi',
+    '  if [ "$STAGE" = "sudo" ]; then',
+    '    case "$arg" in',
+    '      -u|-g|-C|-D|-h|-p|-r|-t|-T|-U|--user|--group|--chdir|--host|--prompt|--role|--type|--command-timeout|--other-user)',
+    '        SKIP_NEXT=1',
+    '        continue',
+    '        ;;',
+    '      --)',
+    '        STAGE="cmd"',
+    '        continue',
+    '        ;;',
+    '      -*|*=*)',
+    '        continue',
+    '        ;;',
+    '      docker|podman|*/docker|*/podman)',
+    '        STAGE="docker"',
+    '        continue',
+    '        ;;',
+    '      *)',
+    '        break',
+    '        ;;',
+    '    esac',
+    '  elif [ "$STAGE" = "cmd" ]; then',
+    '    case "$arg" in',
+    '      docker|podman|*/docker|*/podman)',
+    '        STAGE="docker"',
+    '        continue',
+    '        ;;',
+    '      *)',
+    '        break',
+    '        ;;',
+    '    esac',
+    '  elif [ "$STAGE" = "docker" ]; then',
+    '    case "$arg" in',
+    '      -H|--host|--context|--config|-l|--log-level|--tlscacert|--tlscert|--tlskey|-c|--connection|--identity|--root|--runroot|--runtime|--storage-driver|--storage-opt|--tmpdir|--url|--volumepath)',
+    '        SKIP_NEXT=1',
+    '        continue',
+    '        ;;',
+    '      -*)',
+    '        continue',
+    '        ;;',
+    '      run|create)',
+    '        INJECT_AFTER="$IDX"',
+    '        break',
+    '        ;;',
+    '      container)',
+    '        STAGE="container"',
+    '        continue',
+    '        ;;',
+    '      *)',
+    '        break',
+    '        ;;',
+    '    esac',
+    '  elif [ "$STAGE" = "container" ]; then',
+    '    case "$arg" in',
+    '      -*)',
+    '        continue',
+    '        ;;',
+    '      run|create)',
+    '        INJECT_AFTER="$IDX"',
+    '        break',
+    '        ;;',
+    '      *)',
+    '        break',
+    '        ;;',
+    '    esac',
+    '  fi',
+    'done',
+    'if [ "$INJECT_AFTER" -eq 0 ]; then',
+    '  exec "$REAL_SUDO" "$@"',
+    'fi',
+    'TOTAL=$#',
+    'POS=0',
+    'for arg in "$@"; do',
+    '  POS=$((POS + 1))',
+    '  if [ "$POS" -eq 1 ]; then',
+    '    set -- "$arg"',
+    '  else',
+    '    set -- "$@" "$arg"',
+    '  fi',
+    '  if [ "$POS" -eq "$INJECT_AFTER" ]; then',
+    `    set -- "$@" --label "${PHI_CONTAINER_SESSION_LABEL}=$OWNER_SESSION"`,
+    '    if [ -n "$OWNER_RUN" ]; then',
+    `      set -- "$@" --label "${PHI_CONTAINER_AGENT_RUN_LABEL}=$OWNER_RUN"`,
+    '    fi',
+    '    if [ -n "$OWNER_CALL" ]; then',
+    `      set -- "$@" --label "${PHI_CONTAINER_TOOL_CALL_LABEL}=$OWNER_CALL"`,
+    '    fi',
+    '  fi',
+    '  if [ "$POS" -ge "$TOTAL" ]; then',
+    '    break',
+    '  fi',
+    'done',
+    'exec "$REAL_SUDO" "$@"',
+    ''
+  ].join('\n')
+}
+
 const SHIM_SCRIPTS: Record<ContainerShimBinary, string> = {
   docker: buildContainerOwnershipShimScript('docker'),
   podman: buildContainerOwnershipShimScript('podman')
 }
+const SUDO_SHIM_SCRIPT = buildSudoContainerOwnershipShimScript()
 
 const SHIM_VERSION_HASH = createHash('sha256')
   .update(SHIM_SCRIPTS.docker)
   .update('\0')
   .update(SHIM_SCRIPTS.podman)
+  .update('\0')
+  .update(SUDO_SHIM_SCRIPT)
   .digest('hex')
   .slice(0, 12)
 
@@ -185,6 +326,7 @@ export function ensureContainerOwnershipShimDir(
     for (const binName of CONTAINER_SHIM_BINARIES) {
       writeExecutableAtomically(join(dirPath, binName), SHIM_SCRIPTS[binName])
     }
+    writeExecutableAtomically(join(dirPath, SUDO_SHIM_BINARY), SUDO_SHIM_SCRIPT)
     if (!options.baseDir) cachedShimDir = dirPath
     return dirPath
   } catch {
