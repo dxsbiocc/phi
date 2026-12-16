@@ -39,6 +39,7 @@ import { liveResourceBlock } from '../src/main/agent/engine/in-process/live-reso
 import { resolveExecutionProfile } from '../src/main/agent/engine/phi-extension/lib/execution-profile'
 import { buildPhiMainSystemPrompt } from '../src/main/agent/engine/phi-extension/lib/phi-main-system-prompt'
 import { loadOrBuildCapabilityIndex } from '../src/main/agent/packages/capability-index-store'
+import { formatCapabilitySearchResultForModel } from '../src/main/agent/packages/capability-search-v6-state'
 import { createCapabilityService } from '../src/main/agent/packages/capability-service'
 import { buildCapabilityTools } from '../src/main/agent/packages/capability-tools'
 import type { LocalRegistry, RegistryPackageEntry } from '../src/main/agent/packages/installer-types'
@@ -401,7 +402,9 @@ function build24LiveCases(): LiveEvalCase[] {
       userPrompt: '我只要单步的 mafft align module，不要 subworkflow，帮我查一下。',
       dryRunToolArgs: { type: 'wrapper', wrapperKind: 'module', query: 'mafft align' },
       evaluate: (t) => {
-        const hit = anyTextMentions(t, /module-nf-core-mafft-align|nf-core\/modules\/mafft/i)
+        const hit =
+          searchMatchedId(t, 'module-nf-core-mafft-align') &&
+          anyTextMentions(t, /mafft[-_/]align|module-nf-core-mafft-align/i)
         return { ok: hit, reason: `top1=${searchTop1Id(t) ?? 'NONE'}` }
       }
     },
@@ -411,7 +414,9 @@ function build24LiveCases(): LiveEvalCase[] {
       userPrompt: '请查一下 mafft align 对应的 subworkflow，不要单步 module。',
       dryRunToolArgs: { type: 'wrapper', wrapperKind: 'subworkflow', query: 'mafft align' },
       evaluate: (t) => {
-        const hit = anyTextMentions(t, /subworkflow-nf-core-mafft-align|nf-core\/subworkflows\/mafft/i)
+        const hit =
+          searchMatchedId(t, 'subworkflow-nf-core-mafft-align') &&
+          anyTextMentions(t, /mafft[-_/]align|subworkflow-nf-core-mafft-align/i)
         return { ok: hit, reason: `top1=${searchTop1Id(t) ?? 'NONE'}` }
       }
     },
@@ -441,7 +446,9 @@ function build24LiveCases(): LiveEvalCase[] {
       userPrompt: '我要用初代 bowtie（不是 bowtie2）做 align，请帮我查对应的 wrapper。',
       dryRunToolArgs: { type: 'wrapper', query: 'bowtie align' },
       evaluate: (t) => {
-        const hit = anyTextMentions(t, /module-nf-core-bowtie-align|nf-core\/modules\/bowtie\/align/i)
+        const hit =
+          searchMatchedId(t, 'module-nf-core-bowtie-align') &&
+          anyTextMentions(t, /\bbowtie[-_/]align\b|module-nf-core-bowtie-align/i)
         return { ok: hit, reason: `top1=${searchTop1Id(t) ?? 'NONE'}` }
       }
     },
@@ -928,7 +935,7 @@ async function main(): Promise<void> {
             { ...args, runtimeSessionId: sessionId },
             { originSessionId: sessionId, toolCallId: `tc-${callIndex}` }
           )
-          return { text: JSON.stringify(res), obj: res as unknown as Record<string, unknown> }
+          return { text: formatCapabilitySearchResultForModel(res), obj: res as unknown as Record<string, unknown> }
         } catch (err) {
           const obj = { ok: false, error: err instanceof Error ? err.message : String(err) }
           return { text: JSON.stringify(obj), obj }

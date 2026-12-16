@@ -56,8 +56,10 @@ export interface CapabilityFamilyOverview {
 
 export interface CapabilityDetailSummary {
   detailRef: string
+  candidateId?: string
   type: PackageType
   id: string
+  shortName?: string
   title: string
   summary: string
   version: string
@@ -67,6 +69,7 @@ export interface CapabilityDetailSummary {
   wrapperKind?: CapabilityWrapperKind
   familyId?: string
   canonicalWrapperId?: string
+  invoke?: string
   tools?: readonly string[]
   nextAction?: CapabilityNextAction
   contractNote?: string

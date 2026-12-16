@@ -38,6 +38,106 @@ function formatCanonicalWrapperId(id: string): string | undefined {
   return plural ? `${m[2]}/${plural}/${m[3]}` : undefined
 }
 
+/** Strips verbose package prefixes (`module-nf-core-`, `subworkflow-nf-core-`, `workflow-nf-core-`, etc.) for compact LLM selection. */
+export function formatShortCapabilityName(type: string, id: string): string {
+  const trimmed = id.trim()
+  if (type !== 'wrapper') return trimmed
+  const pkg = PACKAGE_WRAPPER_RE.exec(trimmed)
+  if (pkg) return pkg[3]!
+  const slash = /^[a-z][a-z0-9-]*\/(?:modules|subworkflows|workflows)\/(.+)$/.exec(trimmed)
+  if (slash) return slash[1]!.replace(/\//g, '-')
+  return trimmed
+}
+
+function buildInvokeGuidance(candidate: CapabilityCandidate, canonicalWrapperId?: string): string {
+  if (candidate.type === 'wrapper') {
+    const target = canonicalWrapperId || candidate.id
+    if (candidate.installed) {
+      return `Call Wrapper for "${target}" (wrapper_inspect then wrapper_run).`
+    }
+    const familyHint = candidate.familyId
+      ? ` Once ${candidate.familyId} is installed, other ${candidate.familyId} subcommands can be wrapped or run directly in the environment without re-searching.`
+      : ''
+    return `Install via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }), then run via Wrapper ("${target}").${familyHint}`
+  }
+  if (candidate.type === 'skill') {
+    return candidate.installed
+      ? `Read skill://${candidate.id} and follow its instructions.`
+      : `Install via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }), then read skill://${candidate.id}.`
+  }
+  if (candidate.type === 'mcp') {
+    if (candidate.installed && candidate.enabled) {
+      return `Activate via capability_activate({ servers: ["${candidate.id}"] }) to expose its tools, then call them directly.`
+    }
+    return `Install/enable via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }), then call capability_activate({ servers: ["${candidate.id}"] }).`
+  }
+  return candidate.installed
+    ? `Delegate to the installed ${candidate.title || candidate.id} specialist directly.`
+    : `Install via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }) to enable this plugin.`
+}
+
+function clampOneLine(text: string, max = 120): string {
+  const clean = text.replace(/\s+/g, ' ').trim()
+  return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean
+}
+
+/**
+ * Compact model-facing JSON formatter for `capability_search`:
+ * - Turn 1 list: up to 10 short-name candidates (`samtools-sort`, `bowtie-align`, no `module-nf-core-` prefix), minimal fields.
+ * - Turn 2 detail: ONLY `{ name, kind, description, invoke, candidateId?, tools? }` without envelope clutter.
+ */
+export function formatCapabilitySearchResultForModel(raw: unknown): string {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return JSON.stringify(raw)
+  const res = raw as Record<string, unknown>
+  if (res.detail && typeof res.detail === 'object' && !Array.isArray(res.detail)) {
+    const d = res.detail as Record<string, unknown>
+    const type = typeof d.type === 'string' ? d.type : 'wrapper'
+    const id = typeof d.id === 'string' ? d.id : ''
+    const name = typeof d.shortName === 'string' && d.shortName ? d.shortName : formatShortCapabilityName(type, id)
+    const out: Record<string, unknown> = {
+      name,
+      kind: typeof d.wrapperKind === 'string' ? d.wrapperKind : type,
+      description: typeof d.summary === 'string' ? d.summary : '',
+      ...(typeof d.invoke === 'string' ? { invoke: d.invoke } : {}),
+      ...(typeof d.candidateId === 'string' ? { candidateId: d.candidateId } : {}),
+      ...(Array.isArray(d.tools) && d.tools.length > 0 ? { tools: d.tools } : {})
+    }
+    return JSON.stringify(out)
+  }
+  const rawCandidates = Array.isArray(res.candidates) ? res.candidates : []
+  const candidates = rawCandidates.map((item) => {
+    if (!item || typeof item !== 'object') return item
+    const c = item as Record<string, unknown>
+    const type = typeof c.type === 'string' ? c.type : 'wrapper'
+    const id = typeof c.id === 'string' ? c.id : ''
+    const status = typeof c.nextAction === 'string' ? c.nextAction : c.installed ? 'ready' : 'install'
+    return {
+      name: formatShortCapabilityName(type, id),
+      kind: typeof c.wrapperKind === 'string' ? c.wrapperKind : type,
+      summary: clampOneLine(typeof c.summary === 'string' ? c.summary : '', 120),
+      status,
+      ...(typeof c.stageNote === 'string' ? { stageNote: c.stageNote } : {}),
+      ...(typeof c.detailRef === 'string' ? { detailRef: c.detailRef } : {}),
+      ...(typeof c.candidateId === 'string' ? { candidateId: c.candidateId } : {}),
+      ...(c.invokeHint !== undefined ? { invokeHint: c.invokeHint } : {}),
+      ...(Array.isArray(c.activeTools) && c.activeTools.length > 0 ? { activeTools: c.activeTools } : {}),
+      ...(Array.isArray(c.deferredTools) && c.deferredTools.length > 0 ? { deferredTools: c.deferredTools } : {})
+    }
+  })
+  const ov = res.familyOverview as { familyId?: string; totalVisible?: number; operations?: string[] } | undefined
+  const overviewCoversAll =
+    ov !== undefined && Array.isArray(ov.operations) && typeof ov.totalVisible === 'number' && ov.operations.length >= ov.totalVisible
+  const out: Record<string, unknown> = {
+    candidates,
+    ...(ov ? { familyOverview: { family: ov.familyId, total: ov.totalVisible, operations: ov.operations } } : {}),
+    ...(typeof res.didYouMeanFamily === 'string' ? { didYouMeanFamily: res.didYouMeanFamily } : {}),
+    ...(typeof res.nextCursor === 'string' && !overviewCoversAll ? { nextCursor: res.nextCursor } : {}),
+    ...(typeof res.notice === 'string' && res.notice ? { notice: res.notice } : {}),
+    ...(Array.isArray(res.errors) && res.errors.length > 0 ? { errors: res.errors } : {})
+  }
+  return JSON.stringify(out)
+}
+
 /**
  * Enforces the v6 §6.1 4,000-character JSON-safe text budget on search candidates
  * without ever truncating JSON structure or dropping required identifiers.
@@ -136,7 +236,7 @@ export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySea
       runtimeSessionId: sessionId,
       mode: 'cursor',
       query: '',
-      limit: 8,
+      limit: 10,
       cursor: rec.cursor.trim()
     }
   }
@@ -221,7 +321,7 @@ export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySea
     mode: 'query',
     query: normalizedQuery,
     ...(normalizedType !== undefined ? { type: normalizedType } : {}),
-    limit: Math.min(20, Number(rec.limit ?? 8)),
+    limit: Math.min(20, Number(rec.limit ?? 10)),
     ...(wrapperKind !== undefined ? { wrapperKind } : {}),
     ...(familyId !== undefined ? { familyId } : {}),
     ...(inputs !== undefined ? { inputs } : {}),
@@ -276,16 +376,14 @@ export function createSearchV6SessionState(generationProvider: () => string): Se
         candidate.tools && candidate.tools.length > 0 ? candidate.tools.slice(0, 16) : undefined
       const canonicalWrapperId =
         candidate.type === 'wrapper' ? formatCanonicalWrapperId(candidate.id) : undefined
-      const contractNote =
-        candidate.type === 'wrapper'
-          ? candidate.installed
-            ? 'Installed wrapper; delegate to Wrapper (wrapper_inspect / wrapper_run) for full parameter schema and execution. Do not re-search capability_search.'
-            : 'Catalog metadata only (no runtime parameter schema before install). Recommend this candidate directly or call capability_install; do not re-search capability_search for inputs/outputs.'
-          : 'Catalog summary complete. Act on nextAction directly without re-searching capability_search.'
+      const shortName = formatShortCapabilityName(candidate.type, candidate.id)
+      const invoke = buildInvokeGuidance(candidate, canonicalWrapperId)
       let summaryObj: CapabilityDetailSummary = {
         detailRef: ref,
+        candidateId: candidate.candidateId,
         type: candidate.type,
         id: candidate.id,
+        shortName,
         title: candidate.title,
         summary: clampedSummary,
         version: candidate.version,
@@ -295,9 +393,9 @@ export function createSearchV6SessionState(generationProvider: () => string): Se
         ...(candidate.wrapperKind ? { wrapperKind: candidate.wrapperKind } : {}),
         ...(candidate.familyId ? { familyId: candidate.familyId } : {}),
         ...(canonicalWrapperId ? { canonicalWrapperId } : {}),
+        invoke,
         ...(cappedTools ? { tools: cappedTools } : {}),
-        ...(candidate.nextAction ? { nextAction: candidate.nextAction } : {}),
-        contractNote
+        ...(candidate.nextAction ? { nextAction: candidate.nextAction } : {})
       }
       if (JSON.stringify(summaryObj).length > MAX_DETAIL_SUMMARY_CHARS) {
         const overflow = JSON.stringify(summaryObj).length - MAX_DETAIL_SUMMARY_CHARS

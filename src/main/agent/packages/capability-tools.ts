@@ -8,6 +8,7 @@ import {
 
 import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
+import { formatCapabilitySearchResultForModel } from './capability-search-v6-state'
 export const CAPABILITY_HOST_METHODS = {
   search: 'capabilities.search',
   install: 'capabilities.install',
@@ -50,7 +51,7 @@ export function buildCapabilityTools(
     tool(
       'capability_search',
       '查找应用模块',
-      'Search Phi wrappers (module/subworkflow/workflow), MCP connectors, skills, and plugins. Issue ONE search per user intent to inspect the ranked candidate list and pick the best match directly—do not fire parallel hedging searches with overlapping filters. Only set wrapperKind or familyId when the user explicitly narrows to a kind or single-step module family (omit familyId for multi-step subworkflows/workflows). Call detail="<detailRef>" only when needed to distinguish close candidates or read the canonical wrapper ID; never re-search with rewritten keywords for parameter schemas. Use cursor="<token>" for the next page (mutually exclusive with query/detail). Set includeExternal=true only when official catalogs have no suitable skill.',
+      'Search Phi wrappers, MCP connectors, skills, and plugins. Usually 1-2 calls total: Call 1 returns up to 10 compact candidates (short names like samtools-sort, bowtie-align) so you can pick the right tool directly; if not in the first 10, page with cursor="<nextCursor>". Call 2 (optional): detail="<detailRef>" returns ONLY the tool description and exact invocation method. Never fire parallel hedging searches or repeatedly re-search subcommands—if a tool family (e.g. samtools) is found or installed, unlisted subcommands can be run or wrapped directly in its environment. Set includeExternal=true only when official catalogs have no suitable skill.',
       CAPABILITY_HOST_METHODS.search,
       [],
       {
@@ -86,7 +87,7 @@ export function buildCapabilityTools(
           minLength: 1,
           maxLength: 200,
           description:
-            'Read-only detailRef from a prior capability_search (mutually exclusive with query/cursor). Only needed when candidate summary is insufficient; catalog detail does not contain full runtime parameter schemas.'
+            'Read-only detailRef from Call 1 (mutually exclusive with query/cursor). Returns only the full description and invocation method.'
         },
         cursor: {
           type: 'string',
@@ -280,8 +281,12 @@ export function buildCapabilityTools(
             : name === 'capability_search' && options.inspectMcpRuntime
               ? enrichMcpSearchCandidates(result, options.inspectMcpRuntime())
               : result
+          const text =
+            name === 'capability_search'
+              ? formatCapabilitySearchResultForModel(payload)
+              : JSON.stringify(payload)
           return {
-            content: [{ type: 'text', text: JSON.stringify(payload) }],
+            content: [{ type: 'text', text }],
             details: payload,
             ...(isRecord(result) && result.ok === false ? { isError: true } : {})
           }

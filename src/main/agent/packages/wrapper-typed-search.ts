@@ -492,7 +492,7 @@ export function rankTypedWrappers<T>(
       familyOverview: {
         familyId: detectedFamily.familyId,
         totalVisible: sortedFamily.length,
-        operations: operations.slice(0, 20)
+        operations: operations.slice(0, 60)
       },
       ...(didYouMeanFamily ? { didYouMeanFamily } : {}),
       totalMatched: sortedFamily.length
