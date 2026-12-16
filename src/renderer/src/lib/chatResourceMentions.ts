@@ -27,7 +27,8 @@ const REFERENCE_KINDS: Record<string, ChatResourceKind> = {
 }
 
 // Consume URLs as a whole so their path, query and host cannot produce mentions.
-const URL_PATTERN = '(?:[a-z][a-z\\d+.-]*://|www\\.)[^\\s<>"\'`()\\[\\]{},;，。！？、：；]+'
+const URL_PATTERN =
+  '(?:[a-z][a-z\\d+.-]*://|www\\.)[^\\s<>"\'`()\\[\\]{},;，。！？、：；（）【】《》「」『』“”‘’]+'
 const WORD_CHARACTER = /[\p{L}\p{N}\p{M}_-]/u
 const HAN_CHARACTER = /\p{Script=Han}/u
 
@@ -73,8 +74,7 @@ function hasMentionBoundaries(text: string, start: number, end: number): boolean
   if (WORD_CHARACTER.test(after) && !(allowHanAfter && HAN_CHARACTER.test(after))) return false
   if (/[./\\@:$]/u.test(before) || /[/\\@]/u.test(after)) return false
   if (text.slice(Math.max(0, start - 2), start) === '${') return false
-  const afterNext =
-    end + 1 < text.length ? String.fromCodePoint(text.codePointAt(end + 1)!) : ''
+  const afterNext = end + 1 < text.length ? String.fromCodePoint(text.codePointAt(end + 1)!) : ''
   if (after === '.' && /[\p{L}\p{N}_/\\]/u.test(afterNext)) return false
   return true
 }
@@ -101,7 +101,11 @@ export function createChatResourceMatcher(resources: readonly ChatResourceMentio
   const references = new Set<string>()
   for (const resource of resources) {
     const normalizedId = resource.id.trim().toLowerCase()
-    if (normalizedId && !/[\r\n]/u.test(normalizedId) && !byKindId[resource.kind].has(normalizedId)) {
+    if (
+      normalizedId &&
+      !/[\r\n]/u.test(normalizedId) &&
+      !byKindId[resource.kind].has(normalizedId)
+    ) {
       byKindId[resource.kind].set(normalizedId, resource)
     }
     for (const value of [resource.name, resource.id, ...(resource.aliases ?? [])]) {
@@ -137,14 +141,14 @@ export function createChatResourceMatcher(resources: readonly ChatResourceMentio
 
   const resolveHref = (href: string | undefined): ChatResourceMention | undefined => {
     if (!href || href !== href.trim()) return undefined
-    const match = /^(agent|skill|wrapper|plugin|connector|mcp):\/\/([^/\\?#]+)\/?$/iu.exec(href)
-    if (!match) return undefined
+    const match = /^(agent|skill|wrapper|plugin|connector|mcp):\/\/([^\\?#]+?)\/?$/iu.exec(href)
+    if (!match || match[2].startsWith('/')) return undefined
     try {
       const alias = decodeURIComponent(match[2])
       if (alias !== alias.trim() || /[?#\p{Cc}]/u.test(alias)) return undefined
       const kind = REFERENCE_KINDS[match[1].toLowerCase()]
       const key = alias.toLowerCase()
-      // Encoded path separators are allowed in ids; exact catalog ids take precedence over aliases.
+      // Exact catalog IDs (including namespaced or percent-encoded IDs) take precedence over aliases; subpaths never match.
       return byKindId[kind].get(key) ?? byKind[kind].get(key) ?? undefined
     } catch {
       return undefined
@@ -172,10 +176,11 @@ export function createChatResourceMatcher(resources: readonly ChatResourceMentio
       let resource = matchedText.includes('://')
         ? resolveHref(matchedText)
         : resolveExact(matchedText)
-      // Trailing sentence punctuation belongs to the surrounding text, not the root URI.
-      if (!resource && /[.:!]$/.test(matchedText) && matchedText.includes('://')) {
-        resource = resolveHref(matchedText.slice(0, -1))
-        if (resource) matchedText = matchedText.slice(0, -1)
+      // Trailing sentence punctuation belongs to the surrounding prose, not the root URI.
+      if (!resource && matchedText.includes('://') && /[.!:]$/.test(matchedText)) {
+        const trimmed = matchedText.replace(/[.!:]+$/u, '')
+        resource = resolveHref(trimmed)
+        if (resource) matchedText = trimmed
       }
       const end = match.index + matchedText.length
       if (!resource || !hasMentionBoundaries(text, match.index, end)) continue
