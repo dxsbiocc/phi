@@ -16,8 +16,22 @@ export const MAX_ACTIVE_NATIVE_MCP = 32
 export const MAX_INLINE_WRAPPERS = 40
 export const MAX_CAPABILITY_SUMMARY_CHARS = 80
 export const MAX_GROUPED_SUMMARY_CHARS = 65
-/** Conservative char budget matching the v6 2,000-token L0 target (~3.6 chars/token). */
-export const MAX_GROUPED_L0_CHARS = 7200
+/** Tight UTF-8 byte budget for grouped `<phi_capabilities>` before folding installable sections. */
+export const MAX_GROUPED_L0_CHARS = 4500
+
+function utf8ByteLength(text: string): number {
+  let bytes = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80) bytes += 1
+    else if (code < 0x800) bytes += 2
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4
+      i += 1
+    } else bytes += 3
+  }
+  return bytes
+}
 export const CAPABILITY_ACTIVATE_TOOL_NAME = 'capability_activate'
 
 export interface CapabilityMcpToolSummary {
@@ -542,11 +556,11 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     `<phi_capabilities>\n\n${parts.join('\n\n')}\n\n</phi_capabilities>`
 
   let output = joinAll(renderedSections)
-  if (output.length <= maxChars) return output
+  if (utf8ByteLength(output) <= maxChars) return output
 
   // Budget overflow: fold foldable installable sections from lowest priority up
   // while preserving installed entries and exact counts (v6 §5.4).
-  for (let i = sections.length - 1; i >= 0 && output.length > maxChars; i -= 1) {
+  for (let i = sections.length - 1; i >= 0 && utf8ByteLength(output) > maxChars; i -= 1) {
     const section = sections[i]
     if (!section.foldable) continue
     renderedSections[i] =

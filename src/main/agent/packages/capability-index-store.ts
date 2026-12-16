@@ -724,10 +724,11 @@ export function readPersistedCapabilityIndex(
   }
 }
 
-function writeAtomicJson(targetPath: string, payload: unknown): void {
+function writeAtomicJson(targetPath: string, payload: unknown, compact = false): void {
   const tmpPath = `${targetPath}.${randomUUID()}.tmp`
   try {
-    writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' })
+    const serialized = compact ? JSON.stringify(payload) : `${JSON.stringify(payload, null, 2)}\n`
+    writeFileSync(tmpPath, serialized, { encoding: 'utf8', flag: 'wx' })
     renameSync(tmpPath, targetPath)
   } finally {
     rmSync(tmpPath, { force: true })
@@ -749,8 +750,8 @@ function persistCapabilityIndex(
       indexGeneration: metadata.indexGeneration,
       entries
     }
-    writeAtomicJson(join(dir, 'index.json'), filePayload)
-    writeAtomicJson(join(dir, 'metadata.json'), metadata)
+    writeAtomicJson(join(dir, 'index.json'), filePayload, true)
+    writeAtomicJson(join(dir, 'metadata.json'), metadata, false)
   } catch {
     // Disk persistence is best-effort; in-memory index remains authoritative.
   }

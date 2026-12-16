@@ -328,8 +328,8 @@ async function main() {
         ...(profile ? { executionProfile: profile } : {})
       })
       const fullPrompt = [...baseBlocks, live].join('\n\n')
-      const agentsMatch = live.match(/<phi_agents>[\s\S]*?<\/phi_agents>/)?.[0] ?? ''
-      const capsMatch = live.match(/<phi_capabilities>[\s\S]*?<\/phi_capabilities>/)?.[0] ?? ''
+      const agentsMatch = live.match(/<phi_agents>\n[\s\S]*?<\/phi_agents>/)?.[0] ?? ''
+      const capsMatch = live.match(/<phi_capabilities>\n[\s\S]*?<\/phi_capabilities>/)?.[0] ?? ''
       const hasWorkflows = capsMatch.includes('[Workflows')
       return {
         label,
