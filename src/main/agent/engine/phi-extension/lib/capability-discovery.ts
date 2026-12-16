@@ -597,6 +597,42 @@ const PREP_COST_PENALTY: Readonly<Record<'none' | 'low' | 'medium' | 'high', num
   high: -12
 }
 
+const preparedCatalogCache = new WeakMap<
+  readonly CatalogCapabilityEntry[],
+  {
+    length: number
+    deduped: Map<string, CatalogCapabilityEntry>
+    uniqueCatalog: CatalogCapabilityEntry[]
+    canonicalKeys: string[]
+  }
+>()
+
+function getPreparedCatalog(catalog: readonly CatalogCapabilityEntry[]): {
+  deduped: Map<string, CatalogCapabilityEntry>
+  uniqueCatalog: CatalogCapabilityEntry[]
+  canonicalKeys: string[]
+} {
+  const cached = preparedCatalogCache.get(catalog)
+  if (cached && cached.length === catalog.length) return cached
+  const deduped = new Map<string, CatalogCapabilityEntry>()
+  const canonicalKeys: string[] = []
+  for (const entry of catalog) {
+    const key = canonicalCapabilityKey(entry.ref)
+    if (!deduped.has(key)) {
+      deduped.set(key, entry)
+      canonicalKeys.push(key)
+    }
+  }
+  const prepared = {
+    length: catalog.length,
+    deduped,
+    uniqueCatalog: [...deduped.values()],
+    canonicalKeys
+  }
+  preparedCatalogCache.set(catalog, prepared)
+  return prepared
+}
+
 /**
  * Discovers, filters, ranks, and budgets task-scoped capability candidates from
  * the complete authorized catalog snapshot (§4.2 & §4.3).
@@ -616,12 +652,7 @@ export function discoverTaskCapabilities(options: {
   // Deduplicate strictly by full canonical key (NEVER merge same-name different-source!)
   // Done before requiredDiagnostics so identical duplicate catalog entries never trigger
   // spurious `ambiguous_capability_ref`.
-  const deduped = new Map<string, CatalogCapabilityEntry>()
-  for (const entry of catalog) {
-    const key = canonicalCapabilityKey(entry.ref)
-    if (!deduped.has(key)) deduped.set(key, entry)
-  }
-  const uniqueCatalog = [...deduped.values()]
+  const { deduped, uniqueCatalog, canonicalKeys } = getPreparedCatalog(catalog)
 
   // Always compute required diagnostics independently of recommendation quota (§4.2)
   const requiredDiagnostics: Array<{
@@ -713,11 +744,28 @@ export function discoverTaskCapabilities(options: {
   const directTokenSet = new Set(filteredDirectTokens)
   const preferredSet = new Set((context.preferredIds ?? []).map((id) => id.toLowerCase()))
   const bm25Index = buildCatalogBm25Index(uniqueCatalog, catalog)
+  const activeCompoundTokens = filteredDirectTokens.filter(
+    (tok) => compoundSegments.has(tok) && bm25Index.postings.has(tok)
+  )
+  const activeDirectTokens = filteredDirectTokens.filter(
+    (tok) => !compoundSegments.has(tok) && bm25Index.postings.has(tok)
+  )
+  const activeSynonymGroups = matchedSynonymGroups
+    .map((group) =>
+      group.filter(
+        (tok) =>
+          tok.length >= 2 &&
+          !directTokenSet.has(tok) &&
+          !inlineProhibitedIds.has(tok.toLowerCase()) &&
+          bm25Index.postings.has(tok)
+      )
+    )
+    .filter((group) => group.length > 0)
   const scored: Array<Omit<TaskCapabilityCandidate, 'rank'>> = []
 
   for (let docIdx = 0; docIdx < uniqueCatalog.length; docIdx += 1) {
     const entry = uniqueCatalog[docIdx]!
-    const canonicalKey = canonicalCapabilityKey(entry.ref)
+    const canonicalKey = canonicalKeys[docIdx]!
     if (options.alreadyRecommendedKeys?.has(canonicalKey)) continue
     if (entryMatchesForbiddenSet(entry, inlineProhibitedIds)) continue
     const avail = resolveCapabilityAvailability(entry, context)
@@ -780,8 +828,7 @@ export function discoverTaskCapabilities(options: {
     }
 
     const coveredSubsegments = new Set<string>()
-    for (const tok of filteredDirectTokens) {
-      if (!compoundSegments.has(tok)) continue
+    for (const tok of activeCompoundTokens) {
       const pts = scoreToken(tok)
       if (pts > 0) {
         matchScore += pts
@@ -790,8 +837,8 @@ export function discoverTaskCapabilities(options: {
       }
     }
 
-    for (const tok of filteredDirectTokens) {
-      if (compoundSegments.has(tok) || coveredSubsegments.has(tok)) continue
+    for (const tok of activeDirectTokens) {
+      if (coveredSubsegments.has(tok)) continue
       const pts = scoreToken(tok)
       if (pts > 0) {
         matchScore += pts
@@ -800,11 +847,10 @@ export function discoverTaskCapabilities(options: {
     }
 
     // Score each matched synonym concept at most once (best BM25 term in the group).
-    for (const group of matchedSynonymGroups) {
+    for (const group of activeSynonymGroups) {
       let bestPts = 0
       let bestTok: string | undefined
       for (const tok of group) {
-        if (directTokenSet.has(tok) || inlineProhibitedIds.has(tok.toLowerCase())) continue
         const pts = scoreToken(tok)
         if (pts > bestPts) {
           bestPts = pts

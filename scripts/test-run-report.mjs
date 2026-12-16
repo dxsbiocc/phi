@@ -1,6 +1,15 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { spawn } from 'node:child_process'
-import { closeSync, mkdtempSync, openSync, readSync, rmSync } from 'node:fs'
+import {
+  chmodSync,
+  closeSync,
+  lstatSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readSync,
+  rmSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -19,6 +28,40 @@ const OUTPUT_TAIL_BYTES = 4 * 1024 * 1024
  * tail (results, even totals) may never reach the file. The gate treats a missing summary as
  * unproven and reruns the lane instead of trusting a truncated report.
  */
+function makeTreeWritable(targetPath) {
+  let stats
+  try {
+    stats = lstatSync(targetPath)
+  } catch {
+    return
+  }
+  if (stats.isSymbolicLink() || !stats.isDirectory()) return
+  try {
+    chmodSync(targetPath, 0o700)
+  } catch {
+    // Best-effort permission restoration before cleanup retry.
+  }
+  let entries
+  try {
+    entries = readdirSync(targetPath)
+  } catch {
+    return
+  }
+  for (const entry of entries) {
+    makeTreeWritable(path.join(targetPath, entry))
+  }
+}
+
+function removeReportDir(directory) {
+  try {
+    rmSync(directory, { recursive: true, force: true })
+  } catch (error) {
+    if (error?.code !== 'EACCES' && error?.code !== 'EPERM') throw error
+    makeTreeWritable(directory)
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
 export function runWithReportFile(
   args,
   { cwd, onOutput, environment = process.env, temporaryRoot = tmpdir() }
@@ -35,7 +78,7 @@ export function runWithReportFile(
       try {
         if (reader !== undefined) closeSync(reader)
       } finally {
-        rmSync(directory, { recursive: true, force: true })
+        removeReportDir(directory)
       }
     }
   }
