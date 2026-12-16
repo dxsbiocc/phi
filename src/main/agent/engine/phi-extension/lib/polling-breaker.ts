@@ -8,9 +8,9 @@ export const POLL_BLOCK_UNCHANGED_PROBES = 6
 const MAX_DIGEST_OUTPUT_CHARS = 200
 const STILL_RUNNING_RE = /still running/i
 
-const HARMLESS_REDIRECT_RE =
+export const HARMLESS_REDIRECT_RE =
   /(?:(?<=^|[\s;&|])\d+)?(?:>&\d+|>>?\s*\/dev\/null)(?=$|[\s;&|])|&>>?\s*\/dev\/null(?=$|[\s;&|])/gu
-const SHELL_MUTATION_RE =
+export const SHELL_MUTATION_RE =
   />>?|\b(?:tee|rm|rmdir|mv|cp|mkdir|touch|chmod|chown|ln|install|tar|unzip|gunzip|gzip|bzip2|xz|wget|dd)\b|\bsed\s+-[^\s]*i|\bfind\b[^\n]*(?:-delete|-exec|-execdir|-ok|-okdir)\b|\bcurl\b[^\n]*\s-(?:[oO]|-output)\b/iu
 const PROBE_BASH_BINARIES = new Set(
   (

@@ -27,13 +27,8 @@ import {
 import { buildSessionAgentDelegationTools, supportsDelegationTool } from './session-agent-tools'
 import type { CapabilityActivationController } from './capability-activation'
 import type { SessionResourceSnapshot } from './session-resource-input'
-import { listInstalledPlugins } from '../../plugins/loader'
 import { buildCapabilityCatalogSnapshot } from './capability-prerouter'
-import {
-  listWrapperCompositionCatalog,
-  resetWrapperCompositionCatalogCache
-} from '../../wrappers/composition/discovery'
-import { extractWrapperManifestTools } from '../../wrappers/composition/manifest'
+import { resetWrapperCompositionCatalogCache } from '../../wrappers/composition/discovery'
 
 export function createSessionCapabilityRefreshHandler(deps: {
   record: UnknownRecord
@@ -173,88 +168,35 @@ export function createSessionCapabilityRefreshHandler(deps: {
           phiAgents.push(...accepted)
           if (resourceSnapshot) {
             try {
-              const isRemoteHost = record.executionHost === 'ssh' || record.remoteProject != null
               const prevCatalog = resourceSnapshot.capabilityCatalog
-              const wrappers = isRemoteHost
-                ? (prevCatalog?.installedWrappers ?? [])
+              const newlyInstalledPlugins = extractInstalledPluginIdsFromInstallResult(result)
+              const freshLocalSnapshot = isRemoteRefresh
+                ? undefined
                 : (() => {
                     resetWrapperCompositionCatalogCache()
-                    const prevById = new Map(
-                      (prevCatalog?.installedWrappers ?? []).map((item) => [item.id, item])
-                    )
-                    return listWrapperCompositionCatalog({ agentDir, projectDir: cwd }).map(
-                      (entry) => {
-                        const prev = prevById.get(entry.manifest.id)
-                        const manifestMeta = entry.manifest as {
-                          version?: string
-                          tags?: readonly string[]
-                          platforms?: readonly string[]
-                          executionLocality?: string
-                          inputs?: Record<string, unknown>
-                          outputs?: Record<string, unknown>
-                        }
-                        const tools = extractWrapperManifestTools(entry.manifest, entry.toolFamily, {
-                          wrapperDir: entry.wrapperDir,
-                          componentDir: entry.componentDir
-                        })
-                        return {
-                          ...prev,
-                          id: entry.manifest.id,
-                          title: entry.manifest.name,
-                          summary: entry.manifest.summary,
-                          ...(entry.packageId ? { packageId: entry.packageId } : {}),
-                          ...(tools.length > 0 ? { tools } : {}),
-                          ...(manifestMeta.version ? { version: manifestMeta.version } : {}),
-                          ...(manifestMeta.tags ? { tags: [...manifestMeta.tags] } : {}),
-                          ...(manifestMeta.platforms
-                            ? { platforms: [...manifestMeta.platforms] }
-                            : {}),
-                          ...(manifestMeta.executionLocality
-                            ? { executionLocality: manifestMeta.executionLocality }
-                            : {})
-                        }
-                      }
-                    )
+                    return buildCapabilityCatalogSnapshot(agentDir, cwd)
                   })()
-              const newlyInstalledPlugins = extractInstalledPluginIdsFromInstallResult(result)
-              const installedPluginIds = isRemoteHost
-                ? [
-                    ...new Set([
-                      ...(prevCatalog?.installedPluginIds ?? []),
-                      ...newlyInstalledPlugins
-                    ])
-                  ].sort()
-                : (() => {
-                    try {
-                      return [
-                        ...new Set([
-                          ...listInstalledPlugins({ agentDir, projectDir: cwd })
-                            .filter((plugin) => plugin.enabled)
-                            .map((plugin) => plugin.id),
-                          ...newlyInstalledPlugins
-                        ])
-                      ].sort()
-                    } catch {
-                      return [
-                        ...new Set([
-                          ...(prevCatalog?.installedPluginIds ?? []),
-                          ...newlyInstalledPlugins
-                        ])
-                      ].sort()
-                    }
-                  })()
-              const refreshedCatalogPackages = isRemoteHost
-                ? (prevCatalog?.catalogPackages ?? [])
-                : (() => {
-                    try {
-                      const fresh = buildCapabilityCatalogSnapshot(agentDir, cwd)
-                      return fresh.catalogPackages.length > 0
-                        ? fresh.catalogPackages
-                        : (prevCatalog?.catalogPackages ?? [])
-                    } catch {
-                      return prevCatalog?.catalogPackages ?? []
-                    }
-                  })()
+              const prevById = new Map(
+                (prevCatalog?.installedWrappers ?? []).map((item) => [item.id, item])
+              )
+              const wrappers = freshLocalSnapshot
+                ? freshLocalSnapshot.installedWrappers.map((entry) => ({
+                    ...prevById.get(entry.id),
+                    ...entry
+                  }))
+                : (prevCatalog?.installedWrappers ?? [])
+              const installedPluginIds = [
+                ...new Set([
+                  ...(freshLocalSnapshot
+                    ? (freshLocalSnapshot.installedPluginIds ?? [])
+                    : (prevCatalog?.installedPluginIds ?? [])),
+                  ...newlyInstalledPlugins
+                ])
+              ].sort()
+              const refreshedCatalogPackages =
+                freshLocalSnapshot && freshLocalSnapshot.catalogPackages.length > 0
+                  ? freshLocalSnapshot.catalogPackages
+                  : (prevCatalog?.catalogPackages ?? [])
               const prevGen = prevCatalog?.generation ?? 'default'
               const nextGen = `${prevGen.split('#')[0]}#${Date.now()}`
               resourceSnapshot.capabilityCatalog = {

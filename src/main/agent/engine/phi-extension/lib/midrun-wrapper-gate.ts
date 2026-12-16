@@ -607,149 +607,72 @@ function findCdTarget(tokens: readonly ParsedBashToken[], startIdx: number): str
 }
 
 const CONTAINER_RUN_BINS = new Set(['docker', 'podman'])
-const CONTAINER_RUN_VALUE_FLAGS = new Set([
-  '-v',
-  '--volume',
-  '-w',
-  '--workdir',
-  '-e',
-  '--env',
-  '--env-file',
-  '-u',
-  '--user',
-  '--name',
-  '--entrypoint',
-  '-p',
-  '--publish',
-  '--cpus',
-  '-m',
-  '--memory',
-  '--memory-swap',
-  '--network',
-  '--net',
-  '--platform',
-  '--mount',
-  '--gpus',
-  '--ipc',
-  '--shm-size',
-  '--add-host',
-  '--ulimit',
-  '-l',
-  '--label',
-  '-h',
-  '--hostname',
-  '--security-opt',
-  '--cap-add',
-  '--cap-drop',
-  '--device',
-  '--tmpfs',
-  '--log-driver',
-  '--log-opt',
-  '--restart',
-  '--pull'
-])
 const APPTAINER_BINS = new Set(['apptainer', 'singularity'])
-const APPTAINER_VALUE_FLAGS = new Set([
-  '-B',
-  '--bind',
-  '--pwd',
-  '--env',
-  '--env-file',
-  '-H',
-  '--home',
-  '-W',
-  '--workdir',
-  '--overlay',
-  '-S',
-  '--scratch',
-  '--mount'
-])
 const CONDA_RUN_BINS = new Set(['micromamba', 'conda', 'mamba'])
-const CONDA_RUN_VALUE_FLAGS = new Set(['-p', '--prefix', '-n', '--name', '-r', '--root-prefix', '--cwd'])
+
+const CONTAINER_GLOBAL_VALUE_FLAGS = new Set(['-H', '--host', '--context', '--config'])
+const CONTAINER_RUN_VALUE_FLAGS = new Set(
+  '-v --volume -w --workdir -e --env --env-file -u --user --name --entrypoint -p --publish --cpus -m --memory --memory-swap --network --net --platform --mount --gpus --ipc --shm-size --add-host --ulimit -l --label -h --hostname --security-opt --cap-add --cap-drop --device --tmpfs --log-driver --log-opt --restart --pull'.split(
+    ' '
+  )
+)
+const APPTAINER_VALUE_FLAGS = new Set(
+  '-B --bind --pwd --env --env-file -H --home -W --workdir --overlay -S --scratch --mount'.split(' ')
+)
+const CONDA_RUN_VALUE_FLAGS = new Set(
+  '-p --prefix -n --name -r --root-prefix --cwd'.split(' ')
+)
+
+function skipFlagsUntilPositional(
+  tokens: readonly ParsedBashToken[],
+  startIdx: number,
+  valueFlags: ReadonlySet<string>
+): number {
+  let idx = startIdx
+  while (idx < tokens.length) {
+    const arg = tokens[idx]
+    if (REDIRECTION_PREFIX_RE.test(arg.raw)) {
+      idx += STANDALONE_REDIRECTION_RE.test(arg.raw) ? 2 : 1
+      continue
+    }
+    if (arg.unquoted === '--') return idx + 1
+    if (arg.unquoted.startsWith('-')) {
+      idx += !arg.unquoted.includes('=') && valueFlags.has(arg.unquoted) ? 2 : 1
+      continue
+    }
+    break
+  }
+  return idx
+}
 
 function advancePastContainerOrEnvRunner(
   tokens: readonly ParsedBashToken[],
   bin: string,
   startIdx: number
 ): number | undefined {
-  let idx = startIdx + 1
-  if (CONTAINER_RUN_BINS.has(bin)) {
-    while (idx < tokens.length && tokens[idx].unquoted.startsWith('-')) {
-      const flag = tokens[idx].unquoted
-      idx += !flag.includes('=') && (flag === '-H' || flag === '--host' || flag === '--context' || flag === '--config') ? 2 : 1
-    }
-    const sub = tokens[idx]?.unquoted
-    if (sub !== 'run' && sub !== 'exec') return undefined
-    idx += 1
-    while (idx < tokens.length) {
-      const arg = tokens[idx]
-      if (REDIRECTION_PREFIX_RE.test(arg.raw)) {
-        idx += STANDALONE_REDIRECTION_RE.test(arg.raw) ? 2 : 1
-        continue
-      }
-      if (arg.unquoted === '--') {
-        idx += 1
-        break
-      }
-      if (arg.unquoted.startsWith('-')) {
-        idx += !arg.unquoted.includes('=') && CONTAINER_RUN_VALUE_FLAGS.has(arg.unquoted) ? 2 : 1
-        continue
-      }
-      break
-    }
-    // Skip the container image or container name positional argument.
-    return idx + 1 < tokens.length ? idx + 1 : undefined
-  }
-  if (APPTAINER_BINS.has(bin)) {
-    while (idx < tokens.length && tokens[idx].unquoted.startsWith('-')) idx += 1
-    const sub = tokens[idx]?.unquoted
-    if (sub !== 'exec' && sub !== 'run') return undefined
-    idx += 1
-    while (idx < tokens.length) {
-      const arg = tokens[idx]
-      if (REDIRECTION_PREFIX_RE.test(arg.raw)) {
-        idx += STANDALONE_REDIRECTION_RE.test(arg.raw) ? 2 : 1
-        continue
-      }
-      if (arg.unquoted === '--') {
-        idx += 1
-        break
-      }
-      if (arg.unquoted.startsWith('-')) {
-        idx += !arg.unquoted.includes('=') && APPTAINER_VALUE_FLAGS.has(arg.unquoted) ? 2 : 1
-        continue
-      }
-      break
-    }
-    // Skip the image path/URI positional argument.
-    return idx + 1 < tokens.length ? idx + 1 : undefined
-  }
-  if (CONDA_RUN_BINS.has(bin)) {
-    while (idx < tokens.length && tokens[idx].unquoted.startsWith('-')) {
-      const flag = tokens[idx].unquoted
-      idx += !flag.includes('=') && CONDA_RUN_VALUE_FLAGS.has(flag) ? 2 : 1
-    }
-    if (tokens[idx]?.unquoted !== 'run') return undefined
-    idx += 1
-    while (idx < tokens.length) {
-      const arg = tokens[idx]
-      if (REDIRECTION_PREFIX_RE.test(arg.raw)) {
-        idx += STANDALONE_REDIRECTION_RE.test(arg.raw) ? 2 : 1
-        continue
-      }
-      if (arg.unquoted === '--') {
-        idx += 1
-        break
-      }
-      if (arg.unquoted.startsWith('-')) {
-        idx += !arg.unquoted.includes('=') && CONDA_RUN_VALUE_FLAGS.has(arg.unquoted) ? 2 : 1
-        continue
-      }
-      break
-    }
-    return idx < tokens.length ? idx : undefined
-  }
-  return undefined
+  const isContainer = CONTAINER_RUN_BINS.has(bin)
+  const isApptainer = APPTAINER_BINS.has(bin)
+  const isConda = CONDA_RUN_BINS.has(bin)
+  if (!isContainer && !isApptainer && !isConda) return undefined
+
+  const globalFlags = isContainer
+    ? CONTAINER_GLOBAL_VALUE_FLAGS
+    : isConda
+      ? CONDA_RUN_VALUE_FLAGS
+      : new Set<string>()
+  const subIdx = skipFlagsUntilPositional(tokens, startIdx + 1, globalFlags)
+  const sub = tokens[subIdx]?.unquoted
+  if (isConda ? sub !== 'run' : sub !== 'run' && sub !== 'exec') return undefined
+
+  const subFlags = isContainer
+    ? CONTAINER_RUN_VALUE_FLAGS
+    : isApptainer
+      ? APPTAINER_VALUE_FLAGS
+      : CONDA_RUN_VALUE_FLAGS
+  const posIdx = skipFlagsUntilPositional(tokens, subIdx + 1, subFlags)
+  // Container/apptainer runners take an image/container positional argument before the inner command.
+  const innerIdx = isConda ? posIdx : posIdx + 1
+  return innerIdx < tokens.length ? innerIdx : undefined
 }
 
 function extractSegmentCommandTerms(

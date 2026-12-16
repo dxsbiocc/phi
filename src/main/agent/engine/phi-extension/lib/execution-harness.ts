@@ -18,15 +18,6 @@ export {
   type ToolPreflightKind,
   type ToolPreflightResult
 } from './tool-preflight'
-import {
-  extractBashCommandTerms,
-  extractEnvRequestPackageNames
-} from './midrun-wrapper-gate'
-import {
-  inspectOrphanBackgroundRunsOnStop as inspectOrphanBackgroundRunsOnStopCore,
-  inspectOrphanWrapperOnStop as inspectOrphanWrapperOnStopCore,
-  type OrphanWrapperStopInput as ActiveOrphanWrapperStopInput
-} from './active-wrapper-guard'
 export {
   POLL_BLOCK_UNCHANGED_PROBES,
   POLL_BLOCK_WAIT_TIMEOUTS,
@@ -37,43 +28,15 @@ export {
   type PollingAfterToolResultInput,
   type PollingBeforeToolCallInput
 } from './polling-breaker'
-
 export {
-  extractBashCommandTerms,
-  extractEnvRequestPackageNames
-}
-export {
-  activeWrapperOverlapBlockReason,
-  extractActiveWrapperTargets,
-  type ActiveWrapperOverlapInput,
-  type ActiveWrapperRunInfo,
-  type ActiveWrapperTargets
-} from './active-wrapper-guard'
-
-export type OrphanWrapperStopInput = Omit<
-  ActiveOrphanWrapperStopInput,
-  'maxConsecutiveContinuations' | 'maxPromptContinuations'
->
-
-export function inspectOrphanWrapperOnStop(
-  input: OrphanWrapperStopInput
-): { continue: false } | { continue: true; additionalContext: string } {
-  return inspectOrphanWrapperOnStopCore({
-    ...input,
-    maxConsecutiveContinuations: MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
-    maxPromptContinuations: MAX_PROMPT_HARNESS_CONTINUATIONS
-  })
-}
-
-export function inspectOrphanBackgroundRunsOnStop(
-  input: OrphanWrapperStopInput
-): { continue: false } | { continue: true; additionalContext: string } {
-  return inspectOrphanBackgroundRunsOnStopCore({
-    ...input,
-    maxConsecutiveContinuations: MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
-    maxPromptContinuations: MAX_PROMPT_HARNESS_CONTINUATIONS
-  })
-}
+  CapabilityOrientationGate,
+  isCapabilityDiscoveryOrOfficialTool,
+  isCodeExecutionOrScriptWriteBoundary,
+  isExecutableScriptPath,
+  isReadOnlyShellInspection,
+  type CapabilityOrientationInput,
+  type CapabilityOrientationState
+} from './capability-orientation-gate'
 
 export const MAX_CONSECUTIVE_HARNESS_CONTINUATIONS = 3
 export const MAX_INCOMPLETE_TODO_CONSECUTIVE_CONTINUATIONS = 2

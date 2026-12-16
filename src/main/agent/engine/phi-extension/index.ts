@@ -173,13 +173,8 @@ export {
   type SiblingOverlapConflict,
   type SiblingOverlapConflictInput
 } from '../../agents/write-leases'
-export { inspectOrphanBackgroundRunsOnStop } from './lib/active-wrapper-guard'
 export {
-  activeWrapperOverlapBlockReason,
-  extractActiveWrapperTargets,
-  extractBashCommandTerms,
-  extractEnvRequestPackageNames,
-  inspectOrphanWrapperOnStop,
+  CapabilityOrientationGate,
   inspectPrematureStop,
   inspectToolPreflight,
   inspectToolResultGuidance,
@@ -187,10 +182,8 @@ export {
   unmanagedPackageInstallReason,
   MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
   MAX_PROMPT_HARNESS_CONTINUATIONS,
-  type ActiveWrapperOverlapInput,
-  type ActiveWrapperRunInfo,
-  type ActiveWrapperTargets,
-  type OrphanWrapperStopInput,
+  type CapabilityOrientationInput,
+  type CapabilityOrientationState,
   type PrematureStopDecision,
   type PrematureStopKind,
   type ToolPreflightKind,

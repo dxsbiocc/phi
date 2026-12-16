@@ -509,6 +509,20 @@ const GENERIC_SCHEMA_OPTIONS_SECTIONS = new Set([
   'testing'
 ])
 
+function addSelectorEnumValues(
+  values: readonly unknown[],
+  addTool: (raw: string | undefined) => void
+): void {
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    addTool(value)
+    // Compound selector values like `star_salmon` or `star_rsem` expose both engines.
+    if (value.includes('_')) {
+      for (const part of value.split('_')) addTool(part)
+    }
+  }
+}
+
 function extractNextflowSchemaTools(
   dirs: readonly (string | undefined)[],
   addTool: (raw: string | undefined) => void
@@ -532,14 +546,7 @@ function extractNextflowSchemaTools(
       if (!isRecord(props)) return
       for (const [propName, propDef] of Object.entries(props)) {
         if (!TOOL_SELECTOR_PARAM_RE.test(propName) || !isRecord(propDef)) continue
-        if (!Array.isArray(propDef.enum)) continue
-        for (const value of propDef.enum) {
-          if (typeof value !== 'string') continue
-          addTool(value)
-          if (value.includes('_')) {
-            for (const part of value.split('_')) addTool(part)
-          }
-        }
+        if (Array.isArray(propDef.enum)) addSelectorEnumValues(propDef.enum, addTool)
       }
     }
 
@@ -596,14 +603,7 @@ export function extractWrapperManifestTools(
 
   for (const [paramName, param] of Object.entries(manifest.params ?? {})) {
     if (TOOL_SELECTOR_PARAM_RE.test(paramName) && Array.isArray(param.enum)) {
-      for (const value of param.enum) {
-        if (typeof value !== 'string') continue
-        addTool(value)
-        // Compound selector values like `star_salmon` or `star_rsem` expose both engines.
-        if (value.includes('_')) {
-          for (const part of value.split('_')) addTool(part)
-        }
-      }
+      addSelectorEnumValues(param.enum, addTool)
     }
     if (typeof param.assetKind === 'string') {
       const idxMatch = INDEX_ASSET_KIND_RE.exec(param.assetKind.trim())

@@ -12,6 +12,7 @@ import type {
 } from '@oh-my-pi/pi-coding-agent'
 
 import {
+  CapabilityOrientationGate,
   PollingCircuitBreaker,
   ToolLoopGuard,
   classifyBeforeAgentStartPrompt,
@@ -137,6 +138,7 @@ class HarnessTracker {
   private totalContinuations = 0
   private readonly loopGuard = new ToolLoopGuard()
   private readonly pollingBreaker = new PollingCircuitBreaker()
+  private readonly capabilityOrientationGate = new CapabilityOrientationGate()
   private readonly writeLeases?: WriteLeaseStore
   private readonly isPlanModeActive?: (ctx?: unknown) => boolean
   private readonly hasPendingAsyncWork?: (ctx?: unknown) => boolean
@@ -193,6 +195,7 @@ class HarnessTracker {
     this.totalContinuations = 0
     this.loopGuard.reset()
     this.pollingBreaker.reset()
+    this.capabilityOrientationGate.reset()
     if (!this.sharedEvidenceStore) {
       this.evidenceStore = new ExecutionEvidenceStore()
     }
@@ -380,7 +383,21 @@ class HarnessTracker {
       args: event.input,
       activeTools
     })
-    return loopReason ? { block: true, reason: loopReason } : undefined
+    if (loopReason) {
+      return { block: true, reason: loopReason }
+    }
+    const orientationBlock = this.capabilityOrientationGate.beforeToolCall({
+      toolName: effectiveToolName,
+      args: effectiveArgs,
+      activeTools,
+      planModeActive: this.isPlanModeActive?.(ctx) === true,
+      isOfficialScriptTool: Boolean(this.resolveScriptToolSkill?.(effectiveToolName))
+    })
+    if (orientationBlock) {
+      this.loopGuard.markCallBlocked(event.toolCallId)
+      return orientationBlock
+    }
+    return undefined
   }
 
   onToolStart(event: ToolExecutionStartEvent): void {
@@ -429,6 +446,11 @@ class HarnessTracker {
     this.toolCallsInTurn = Math.max(1, this.toolCallsInTurn)
     const resultText = extractResultText(event.content)
     const { effectiveToolName, effectiveArgs } = unwrapXdevToolArgs(event.toolName, event.input)
+    this.capabilityOrientationGate.observeToolResult(
+      effectiveToolName,
+      effectiveArgs,
+      Boolean(this.resolveScriptToolSkill?.(effectiveToolName))
+    )
     const details = (event as { details?: unknown }).details
     const isBackground = isBackgroundToolInvocation(
       effectiveToolName,
