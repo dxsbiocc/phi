@@ -138,7 +138,10 @@ function collectLocalWrappers(
       ...(cwd ? { projectDir: cwd } : {})
     })
     for (const entry of entries) {
-      const tools = extractWrapperManifestTools(entry.manifest, entry.toolFamily)
+      const tools = extractWrapperManifestTools(entry.manifest, entry.toolFamily, {
+        wrapperDir: entry.wrapperDir,
+        componentDir: entry.componentDir
+      })
       const aliases = [
         ...(entry.packageId ? [entry.packageId] : []),
         ...(entry.toolFamily && entry.toolFamily !== entry.packageId ? [entry.toolFamily] : [])

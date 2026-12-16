@@ -215,7 +215,10 @@ function collectInstalledWrappersFromDisk(
       const packageId = entry.packageId ? clampText(entry.packageId, 256) : undefined
       const tags = clampStringList([entry.toolFamily, entry.packageId], 32, 256)
       const tools = clampStringList(
-        extractWrapperManifestTools(manifest, entry.toolFamily),
+        extractWrapperManifestTools(manifest, entry.toolFamily, {
+          wrapperDir: entry.wrapperDir,
+          componentDir: entry.componentDir
+        }),
         32,
         64
       )

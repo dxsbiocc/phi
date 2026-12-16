@@ -193,7 +193,10 @@ export function createSessionCapabilityRefreshHandler(deps: {
                           inputs?: Record<string, unknown>
                           outputs?: Record<string, unknown>
                         }
-                        const tools = extractWrapperManifestTools(entry.manifest, entry.toolFamily)
+                        const tools = extractWrapperManifestTools(entry.manifest, entry.toolFamily, {
+                          wrapperDir: entry.wrapperDir,
+                          componentDir: entry.componentDir
+                        })
                         return {
                           ...prev,
                           id: entry.manifest.id,

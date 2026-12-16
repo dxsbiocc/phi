@@ -1068,3 +1068,47 @@ test('Adversarial: BM25 cache hits on stable catalog reference, invalidates on m
     /Invalid trusted Phi prompt capabilities/
   )
 })
+
+test('extractWrapperManifestTools reads sibling nextflow_schema.json enums and tool *_options sections', async () => {
+  const { extractWrapperManifestTools } = await import(
+    '../src/main/agent/wrappers/composition/manifest'
+  )
+  const dir = mkdtempSync(join(tmpdir(), 'phi-nf-schema-'))
+  try {
+    writeFileSync(
+      join(dir, 'nextflow_schema.json'),
+      JSON.stringify({
+        $defs: {
+          mandatory_arguments: {
+            properties: {
+              aligner: {
+                type: 'string',
+                enum: ['kallisto', 'star', 'simpleaf', 'cellranger']
+              }
+            }
+          },
+          starsolo_options: { properties: { star_feature: { type: 'string' } } },
+          generic_options: { properties: { publish_dir_mode: { type: 'string' } } }
+        }
+      })
+    )
+    const tools = extractWrapperManifestTools(
+      {
+        params: {
+          aligner: { kind: 'option', type: 'string', required: false }
+        },
+        outputs: {}
+      },
+      undefined,
+      { wrapperDir: dir }
+    )
+    assert.ok(tools.includes('starsolo'))
+    assert.ok(tools.includes('star'))
+    assert.ok(tools.includes('kallisto'))
+    assert.ok(tools.includes('simpleaf'))
+    assert.ok(tools.includes('cellranger'))
+    assert.ok(!tools.includes('generic'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

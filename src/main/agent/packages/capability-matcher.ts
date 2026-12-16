@@ -764,50 +764,55 @@ function indexTokensForEntry(entry: CapabilityMatchEntry): string[] {
   return weighted
 }
 
-function expandSearchQueryTerms(prepared: PreparedCapabilityQuery): Set<string> {
-  const queryTerms = new Set<string>()
-  const addTermWithParts = (raw: string): void => {
+function expandSearchQueryTerms(prepared: PreparedCapabilityQuery): {
+  directTerms: Set<string>
+  synonymTerms: Set<string>
+} {
+  const directTerms = new Set<string>()
+  const synonymTerms = new Set<string>()
+  const addTermWithParts = (raw: string, target: Set<string>): void => {
     const normalized = raw.trim().toLowerCase()
     if (!normalized) return
     if (/\s/.test(normalized)) {
       for (const word of normalized.split(/\s+/)) {
-        expandAsciiTokenForIndex(word, queryTerms)
+        expandAsciiTokenForIndex(word, target)
       }
       return
     }
-    expandAsciiTokenForIndex(normalized, queryTerms)
+    expandAsciiTokenForIndex(normalized, target)
   }
 
   if (ASCII_COMPOUND_QUERY_RE.test(prepared.trimmed)) {
-    addTermWithParts(prepared.trimmed)
+    addTermWithParts(prepared.trimmed, directTerms)
     const trimmedAlias = normalizeToolFamilyAlias(prepared.trimmed)
-    if (trimmedAlias) addTermWithParts(trimmedAlias)
+    if (trimmedAlias) addTermWithParts(trimmedAlias, directTerms)
   }
 
   for (const token of prepared.asciiTokens) {
-    addTermWithParts(token)
+    addTermWithParts(token, directTerms)
     const alias = normalizeToolFamilyAlias(token)
-    if (alias) addTermWithParts(alias)
+    if (alias) addTermWithParts(alias, directTerms)
     for (const concept of EN_CONCEPT_MAP.get(token) ?? []) {
-      for (const syn of concept.en) addTermWithParts(syn)
+      for (const syn of concept.en) addTermWithParts(syn, synonymTerms)
     }
     for (const accTerm of resolveAccessionConceptTerms(token) ?? []) {
-      addTermWithParts(accTerm)
+      addTermWithParts(accTerm, synonymTerms)
     }
   }
 
   for (const phrase of prepared.cjkPhrases) {
-    queryTerms.add(phrase)
+    directTerms.add(phrase)
     if (phrase.length > 2) {
-      for (const gram of cjkBigrams(phrase)) queryTerms.add(gram)
+      for (const gram of cjkBigrams(phrase)) directTerms.add(gram)
     }
     const concept = prepared.cjkPhraseToConcept.get(phrase)
     if (concept) {
-      for (const syn of concept.en) addTermWithParts(syn)
+      for (const syn of concept.en) addTermWithParts(syn, synonymTerms)
     }
   }
 
-  return queryTerms
+  for (const term of directTerms) synonymTerms.delete(term)
+  return { directTerms, synonymTerms }
 }
 
 /** Builds an in-memory inverted BM25 index over capability entries for O(K) search. */
@@ -843,13 +848,16 @@ export function createCapabilitySearchIndex<T extends CapabilityMatchEntry>(
 
 function collectCandidateDocIndices<T extends CapabilityMatchEntry>(
   index: CapabilitySearchIndex<T>,
-  queryTerms: ReadonlySet<string>
+  directTerms: ReadonlySet<string>,
+  synonymTerms: ReadonlySet<string>
 ): number[] {
   const candidateDocs = new Set<number>()
-  for (const term of queryTerms) {
-    const posting = index.postings.get(term)
-    if (!posting) continue
-    for (const docIdx of posting.keys()) candidateDocs.add(docIdx)
+  for (const terms of [directTerms, synonymTerms]) {
+    for (const term of terms) {
+      const posting = index.postings.get(term)
+      if (!posting) continue
+      for (const docIdx of posting.keys()) candidateDocs.add(docIdx)
+    }
   }
   return candidateDocs.size > 0 ? [...candidateDocs] : index.entries.map((_entry, idx) => idx)
 }
@@ -857,21 +865,30 @@ function collectCandidateDocIndices<T extends CapabilityMatchEntry>(
 function computeBm25Score<T extends CapabilityMatchEntry>(
   index: CapabilitySearchIndex<T>,
   docIdx: number,
-  queryTerms: ReadonlySet<string>
+  directTerms: ReadonlySet<string>,
+  synonymTerms: ReadonlySet<string>
 ): number {
   const k1 = 1.2
   const b = 0.75
   let bm25 = 0
   const dl = index.docLengths[docIdx] ?? 1
-  for (const term of queryTerms) {
-    const posting = index.postings.get(term)
-    const tf = posting?.get(docIdx) ?? 0
-    if (tf <= 0 || !posting) continue
-    const df = posting.size
-    const idf = Math.log(1 + (index.docCount - df + 0.5) / (df + 0.5))
-    bm25 +=
-      idf * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * dl) / Math.max(1, index.avgDocLength))))
+  const addTerms = (terms: ReadonlySet<string>, weight: number): void => {
+    for (const term of terms) {
+      const posting = index.postings.get(term)
+      const tf = posting?.get(docIdx) ?? 0
+      if (tf <= 0 || !posting) continue
+      const df = posting.size
+      const idf = Math.log(1 + (index.docCount - df + 0.5) / (df + 0.5))
+      bm25 +=
+        weight *
+        idf *
+        ((tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * dl) / Math.max(1, index.avgDocLength))))
+    }
   }
+  addTerms(directTerms, 1)
+  // Discount concept-expanded siblings so direct tool queries (e.g. "STAR", "salmon")
+  // are never outranked by unrelated sibling aligners (e.g. "hisat2-align").
+  addTerms(synonymTerms, 0.2)
   return bm25
 }
 
@@ -887,15 +904,16 @@ export function searchCapabilityIndex<T extends CapabilityMatchEntry>(
   const prepared = prepareCapabilityQuery(query)
   if (!prepared.trimmed || index.docCount === 0) return []
 
-  const queryTerms = expandSearchQueryTerms(prepared)
+  const { directTerms, synonymTerms } = expandSearchQueryTerms(prepared)
   const scored: Array<{ entry: T; score: number }> = []
-  const indicesToScore = collectCandidateDocIndices(index, queryTerms)
+  const indicesToScore = collectCandidateDocIndices(index, directTerms, synonymTerms)
 
   for (const docIdx of indicesToScore) {
     const entry = index.entries[docIdx]!
     const detail = analyzePreparedCapabilityMatch(prepared, entry)
     if (detail.score <= 0) continue
-    const combined = detail.score + Math.round(computeBm25Score(index, docIdx, queryTerms) * 4)
+    const combined =
+      detail.score + Math.round(computeBm25Score(index, docIdx, directTerms, synonymTerms) * 4)
     if (combined > 0) scored.push({ entry, score: combined })
   }
 
