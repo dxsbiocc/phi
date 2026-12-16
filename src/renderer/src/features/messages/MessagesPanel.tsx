@@ -6,27 +6,207 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Tab,
+  Tabs,
   Typography
 } from '@mui/material'
+import { alpha } from '@mui/material/styles'
 
 import { AppUpdateDialog } from '../../components/AppUpdateDialog'
-import { BackgroundJobGroup } from '../../components/BackgroundJobGroup'
 import { OverlayScroll } from '../../components/OverlayScroll'
 import { PackageUpdateDialog } from '../../components/PackageUpdateDialog'
-import { SidePanelCard } from '../../components/SidePanelCard'
 import { useAppUpdateDownload } from '../../lib/appUpdateStore'
 import { useUiLanguage } from '../../lib/i18n'
 import { workspacePanelText } from '../../layout'
 import type { AppUpdateCheck } from '../../../../shared/appUpdateTypes'
 import type { PackageUpdateView } from '../../../../shared/packageManagerTypes'
-import { MessageIcon } from './components/MessageIcon'
+import { MessageFeed } from './components/MessageFeed'
 import { useMessages } from './hooks/useMessages'
 import { messagesCopy } from './lib/messagesCopy'
-import { buildMessages, orderMessagesByReadState, type Message } from './lib/messages'
+import {
+  buildMessages,
+  filterMessagesByTab,
+  orderMessagesByReadState,
+  type Message,
+  type MessageTab,
+  type SystemNoticeItem
+} from './lib/messages'
 
 /** Busy state is per package, not per dialog: reopening the same message stays disabled. */
 function packageUpdateKey(update: PackageUpdateView): string {
   return `${update.type}:${update.id}`
+}
+
+const TABS_SX = {
+  minHeight: 40,
+  minWidth: 0,
+  width: '100%',
+  '& .MuiTabs-flexContainer': { gap: 0.5 },
+  '& .MuiTabs-indicator': { height: 2, borderRadius: 999 },
+  '& .MuiTab-root': {
+    minWidth: 0,
+    minHeight: 40,
+    px: 1,
+    py: 0.5,
+    fontSize: '0.78rem',
+    fontWeight: 500,
+    textTransform: 'none',
+    color: 'text.secondary',
+    '&.Mui-selected': { color: 'text.primary', fontWeight: 600 }
+  }
+} as const
+
+function TabCountPill({
+  count,
+  highlight = false
+}: {
+  count: number
+  highlight?: boolean
+}): React.JSX.Element {
+  return (
+    <Box
+      component="span"
+      sx={(theme) => ({
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        minWidth: 18,
+        height: 18,
+        px: 0.55,
+        borderRadius: 999,
+        fontFamily: 'var(--font-mono)',
+        fontSize: '0.68rem',
+        fontWeight: 600,
+        lineHeight: 1,
+        fontVariantNumeric: 'tabular-nums',
+        color: highlight ? theme.palette.success.main : theme.palette.text.secondary,
+        bgcolor: highlight
+          ? alpha(theme.palette.success.main, theme.palette.mode === 'dark' ? 0.2 : 0.12)
+          : alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.11 : 0.06)
+      })}
+    >
+      {count}
+    </Box>
+  )
+}
+
+function MessagesTabBar({
+  activeTab,
+  totalCount,
+  unreadCount,
+  readCount,
+  onChangeTab
+}: {
+  activeTab: MessageTab
+  totalCount: number
+  unreadCount: number
+  readCount: number
+  onChangeTab: (tab: MessageTab) => void
+}): React.JSX.Element {
+  const tabs: readonly { value: MessageTab; label: string; count: number; highlight?: boolean }[] =
+    [
+      { value: 'all', label: messagesCopy.allTab, count: totalCount },
+      {
+        value: 'unread',
+        label: messagesCopy.unreadTab,
+        count: unreadCount,
+        highlight: unreadCount > 0
+      },
+      { value: 'read', label: messagesCopy.readTab, count: readCount }
+    ]
+
+  return (
+    <Box
+      sx={{
+        display: 'flex',
+        alignItems: 'center',
+        px: 1.5,
+        minHeight: 40,
+        borderBottom: 1,
+        borderColor: 'divider',
+        flexShrink: 0
+      }}
+    >
+      <Tabs
+        value={activeTab}
+        onChange={(_, next: MessageTab) => onChangeTab(next)}
+        aria-label={messagesCopy.tabsAriaLabel}
+        variant="scrollable"
+        scrollButtons={false}
+        sx={TABS_SX}
+      >
+        {tabs.map((tab) => (
+          <Tab
+            key={tab.value}
+            id={`messages-tab-${tab.value}`}
+            aria-controls="messages-tabpanel"
+            value={tab.value}
+            data-phi-messages-tab={tab.value}
+            label={
+              <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.6 }}>
+                <span>{tab.label}</span>
+                <TabCountPill count={tab.count} highlight={tab.highlight} />
+              </Box>
+            }
+          />
+        ))}
+      </Tabs>
+    </Box>
+  )
+}
+
+function NoticeDetailDialog({
+  notice,
+  copied,
+  onCopy,
+  onRemove,
+  onClose
+}: {
+  notice: SystemNoticeItem | null
+  copied: boolean
+  onCopy: () => void
+  onRemove: (id: string) => void
+  onClose: () => void
+}): React.JSX.Element {
+  return (
+    <Dialog open={notice !== null} onClose={onClose} maxWidth="sm" fullWidth>
+      <DialogTitle>{messagesCopy.noticeDetailTitle}</DialogTitle>
+      <DialogContent dividers>
+        <Typography
+          component="pre"
+          sx={{
+            m: 0,
+            fontFamily: 'var(--font-mono)',
+            fontSize: '0.82rem',
+            lineHeight: 1.55,
+            whiteSpace: 'pre-wrap',
+            overflowWrap: 'anywhere',
+            userSelect: 'text'
+          }}
+        >
+          {notice?.message ?? ''}
+        </Typography>
+      </DialogContent>
+      <DialogActions>
+        {notice ? (
+          <Button color="error" onClick={() => onRemove(notice.id)}>
+            {messagesCopy.removeMessage}
+          </Button>
+        ) : null}
+        <Box sx={{ flex: 1 }} />
+        <Button onClick={onCopy}>{copied ? messagesCopy.copied : messagesCopy.copyMessage}</Button>
+        <Button variant="contained" onClick={onClose}>
+          {messagesCopy.close}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  )
+}
+
+function emptyMessageForTab(tab: MessageTab): string {
+  if (tab === 'unread') return messagesCopy.noUnreadMessages
+  if (tab === 'read') return messagesCopy.noReadMessages
+  return messagesCopy.noMessages
 }
 
 export function MessagesPanel(): React.JSX.Element {
@@ -37,9 +217,9 @@ export function MessagesPanel(): React.JSX.Element {
     systemNotices,
     loaded,
     readIds,
+    activeTab,
+    setActiveTab,
     markRead,
-    markAllRead,
-    clearReadMessages,
     removeSystemNotice,
     refreshPackageUpdates,
     refreshAppUpdate
@@ -49,12 +229,6 @@ export function MessagesPanel(): React.JSX.Element {
   const [selectedAppUpdate, setSelectedAppUpdate] = useState<AppUpdateCheck | null>(null)
   const [selectedNoticeId, setSelectedNoticeId] = useState<string | null>(null)
   const [copiedNotice, setCopiedNotice] = useState(false)
-  const [expandedOverrides, setExpandedOverrides] = useState<
-    Partial<Record<'unread' | 'read', boolean>>
-  >({})
-  const selectedNotice = selectedNoticeId
-    ? (systemNotices.find((item) => item.id === selectedNoticeId) ?? null)
-    : null
   const [updatingKeys, setUpdatingKeys] = useState<ReadonlySet<string>>(() => new Set())
   const updatingKeysRef = useRef(new Set<string>())
 
@@ -62,28 +236,22 @@ export function MessagesPanel(): React.JSX.Element {
     void refreshAppUpdate()
   }, [refreshAppUpdate])
 
+  useEffect(() => {
+    return () => {
+      setActiveTab('all')
+    }
+  }, [setActiveTab])
+
+  const selectedNotice = selectedNoticeId
+    ? (systemNotices.find((item) => item.id === selectedNoticeId) ?? null)
+    : null
   const messages = orderMessagesByReadState(
     buildMessages({ updates: packageUpdates, appUpdate, downloadState, systemNotices }),
     readIds
   )
-  const unreadMessages = messages.filter((message) => !readIds.has(message.id))
-  const readMessages = messages.filter((message) => readIds.has(message.id))
-  const hasUnread = unreadMessages.length > 0
-  const prevHasUnreadRef = useRef(hasUnread)
-  useEffect(() => {
-    if (prevHasUnreadRef.current && !hasUnread) {
-      setExpandedOverrides((current) => {
-        if (current.read === undefined) return current
-        const copy = { ...current }
-        delete copy.read
-        return copy
-      })
-    }
-    prevHasUnreadRef.current = hasUnread
-  }, [hasUnread])
-  const unreadExpanded = expandedOverrides.unread ?? true
-  const readDefaultExpanded = !hasUnread
-  const readExpanded = expandedOverrides.read ?? readDefaultExpanded
+  const unreadMessages = filterMessagesByTab(messages, readIds, 'unread')
+  const readMessages = filterMessagesByTab(messages, readIds, 'read')
+  const visibleMessages = filterMessagesByTab(messages, readIds, activeTab)
   const selectedUpdateBusy =
     selectedUpdate !== null && updatingKeys.has(packageUpdateKey(selectedUpdate))
 
@@ -135,41 +303,6 @@ export function MessagesPanel(): React.JSX.Element {
     }
   }
 
-  const renderMessage = (message: Message): React.JSX.Element => {
-    const read = readIds.has(message.id)
-    return (
-      <SidePanelCard
-        key={message.id}
-        role="button"
-        tabIndex={0}
-        aria-label={messagesCopy.openMessage(message.title)}
-        data-phi-message={message.id}
-        data-phi-message-read={read}
-        onClick={() => openMessage(message)}
-        onKeyDown={(event) => {
-          if (event.currentTarget !== event.target) return
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault()
-            openMessage(message)
-          }
-        }}
-        icon={
-          <MessageIcon
-            kind={message.kind}
-            packageType={message.packageType}
-            noticeSeverity={message.systemNotice?.severity}
-          />
-        }
-        title={message.title}
-        unread={!read}
-        unreadLabel={messagesCopy.unreadMessage}
-        status={message.status}
-        statusPlacement="center"
-        subtitle={message.subtitle}
-      />
-    )
-  }
-
   return (
     <Box
       role="region"
@@ -185,111 +318,36 @@ export function MessagesPanel(): React.JSX.Element {
         bgcolor: 'background.paper'
       }}
     >
+      <MessagesTabBar
+        activeTab={activeTab}
+        totalCount={messages.length}
+        unreadCount={unreadMessages.length}
+        readCount={readMessages.length}
+        onChangeTab={setActiveTab}
+      />
+
       <OverlayScroll sx={{ flex: 1 }}>
-        {!loaded && messages.length === 0 && (
-          <Typography
-            variant="body2"
-            color="text.secondary"
-            sx={{ ...workspacePanelText.body, px: 1, py: 1 }}
-          >
-            {messagesCopy.loadingMessages}
-          </Typography>
-        )}
-        {loaded && messages.length === 0 && (
-          <Typography
-            variant="body2"
-            color="text.secondary"
-            sx={{ ...workspacePanelText.body, px: 1.5, py: 1.5 }}
-          >
-            {messagesCopy.noMessages}
-          </Typography>
-        )}
-        {unreadMessages.length > 0 && (
-          <BackgroundJobGroup
-            id="messages-unread"
-            title={messagesCopy.unreadGroup}
-            count={unreadMessages.length}
-            expanded={unreadExpanded}
-            onToggle={() =>
-              setExpandedOverrides((current) => {
-                const next = !(current.unread ?? true)
-                if (next === true) {
-                  const copy = { ...current }
-                  delete copy.unread
-                  return copy
-                }
-                return { ...current, unread: next }
-              })
-            }
-            action={
-              <Button
-                size="small"
-                variant="text"
-                data-phi-messages-mark-all-read="true"
-                onClick={markAllRead}
-                sx={{
-                  minWidth: 0,
-                  px: 0.75,
-                  py: 0.2,
-                  fontSize: '0.72rem',
-                  lineHeight: 1.4,
-                  color: 'text.secondary',
-                  textTransform: 'none',
-                  flexShrink: 0,
-                  '&:hover': { color: 'primary.main', bgcolor: 'action.hover' }
-                }}
-              >
-                {messagesCopy.markAllRead}
-              </Button>
-            }
-          >
-            {unreadMessages.map(renderMessage)}
-          </BackgroundJobGroup>
-        )}
-        {readMessages.length > 0 && (
-          <BackgroundJobGroup
-            id="messages-read"
-            title={messagesCopy.readGroup}
-            count={readMessages.length}
-            divider={unreadMessages.length > 0}
-            expanded={readExpanded}
-            onToggle={() =>
-              setExpandedOverrides((current) => {
-                const next = !(current.read ?? readDefaultExpanded)
-                if (next === readDefaultExpanded) {
-                  const copy = { ...current }
-                  delete copy.read
-                  return copy
-                }
-                return { ...current, read: next }
-              })
-            }
-            action={
-              <Button
-                size="small"
-                variant="text"
-                data-phi-messages-clear-read="true"
-                onClick={clearReadMessages}
-                sx={{
-                  minWidth: 0,
-                  px: 0.75,
-                  py: 0.2,
-                  fontSize: '0.72rem',
-                  lineHeight: 1.4,
-                  color: 'text.secondary',
-                  textTransform: 'none',
-                  flexShrink: 0,
-                  '&:hover': { color: 'error.main', bgcolor: 'action.hover' }
-                }}
-              >
-                {messagesCopy.clearReadMessages}
-              </Button>
-            }
-          >
-            {readMessages.map(renderMessage)}
-          </BackgroundJobGroup>
-        )}
+        <Box role="tabpanel" id="messages-tabpanel" aria-labelledby={`messages-tab-${activeTab}`}>
+          {!loaded && messages.length === 0 ? (
+            <Typography
+              variant="body2"
+              color="text.secondary"
+              sx={{ ...workspacePanelText.body, px: 2, py: 2 }}
+            >
+              {messagesCopy.loadingMessages}
+            </Typography>
+          ) : visibleMessages.length === 0 ? (
+            <Box data-phi-messages-empty={activeTab} sx={{ px: 2, py: 4, textAlign: 'center' }}>
+              <Typography variant="body2" color="text.secondary" sx={workspacePanelText.body}>
+                {emptyMessageForTab(activeTab)}
+              </Typography>
+            </Box>
+          ) : (
+            <MessageFeed messages={visibleMessages} readIds={readIds} onOpenMessage={openMessage} />
+          )}
+        </Box>
       </OverlayScroll>
+
       <PackageUpdateDialog
         open={selectedUpdate !== null}
         update={selectedUpdate}
@@ -302,60 +360,22 @@ export function MessagesPanel(): React.JSX.Element {
         update={selectedAppUpdate}
         onClose={() => setSelectedAppUpdate(null)}
       />
-      <Dialog
-        open={selectedNotice !== null}
+      <NoticeDetailDialog
+        notice={selectedNotice}
+        copied={copiedNotice}
+        onCopy={() => {
+          if (!selectedNotice) return
+          void navigator.clipboard
+            ?.writeText(selectedNotice.message)
+            .then(() => setCopiedNotice(true))
+            .catch(() => undefined)
+        }}
+        onRemove={(id) => {
+          removeSystemNotice(id)
+          setSelectedNoticeId(null)
+        }}
         onClose={() => setSelectedNoticeId(null)}
-        maxWidth="sm"
-        fullWidth
-      >
-        <DialogTitle>{messagesCopy.noticeDetailTitle}</DialogTitle>
-        <DialogContent dividers>
-          <Typography
-            component="pre"
-            sx={{
-              m: 0,
-              fontFamily: 'var(--font-mono)',
-              fontSize: '0.82rem',
-              lineHeight: 1.55,
-              whiteSpace: 'pre-wrap',
-              overflowWrap: 'anywhere',
-              userSelect: 'text'
-            }}
-          >
-            {selectedNotice?.message ?? ''}
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          {selectedNotice ? (
-            <Button
-              color="error"
-              onClick={() => {
-                removeSystemNotice(selectedNotice.id)
-                setSelectedNoticeId(null)
-              }}
-            >
-              {messagesCopy.removeMessage}
-            </Button>
-          ) : null}
-          <Box sx={{ flex: 1 }} />
-          <Button
-            onClick={() => {
-              if (!selectedNotice) return
-              void navigator.clipboard
-                ?.writeText(selectedNotice.message)
-                .then(() => {
-                  setCopiedNotice(true)
-                })
-                .catch(() => undefined)
-            }}
-          >
-            {copiedNotice ? messagesCopy.copied : messagesCopy.copyMessage}
-          </Button>
-          <Button variant="contained" onClick={() => setSelectedNoticeId(null)}>
-            {messagesCopy.close}
-          </Button>
-        </DialogActions>
-      </Dialog>
+      />
     </Box>
   )
 }

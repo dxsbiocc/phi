@@ -9,6 +9,7 @@ import { messagesCopy } from './messagesCopy'
 
 export type MessageKind = 'package-update' | 'app-update' | 'system-notice'
 export type SystemNoticeSeverity = 'error' | 'warning' | 'info' | 'success'
+export type MessageTab = 'all' | 'unread' | 'read'
 
 export interface SystemNoticeItem {
   id: string
@@ -32,6 +33,15 @@ export interface Message {
   releasesUrl?: string
   /** Set on archived toast / system notifications so clicking opens full details. */
   systemNotice?: SystemNoticeItem
+}
+
+export interface MessageRun {
+  /** Unique per run, not per sender: the same sender appearing twice makes two runs. */
+  key: string
+  senderKey: string
+  senderLabel: string
+  lead: Message
+  messages: Message[]
 }
 
 /** A newer package version produces a new id, so the message returns as unread. */
@@ -71,6 +81,100 @@ export function orderMessagesByReadState(
     group.push(message)
   }
   return [...unread, ...read]
+}
+
+export function filterMessagesByTab(
+  messages: readonly Message[],
+  readIds: ReadonlySet<string>,
+  tab: MessageTab
+): Message[] {
+  if (tab === 'unread') {
+    return messages.filter((message) => !readIds.has(message.id))
+  }
+  if (tab === 'read') {
+    return messages.filter((message) => readIds.has(message.id))
+  }
+  return [...messages]
+}
+
+export function messageSenderKey(message: Message): string {
+  if (message.kind === 'system-notice') {
+    return `notice:${message.systemNotice?.severity ?? 'info'}`
+  }
+  if (message.kind === 'package-update') {
+    return `package:${message.packageType ?? 'skill'}:${message.packageUpdate?.id ?? message.id}`
+  }
+  return 'app-update'
+}
+
+const PACKAGE_ICON_COLORS: Record<PackageManagerType, string> = {
+  plugin: '#3B8A56',
+  skill: '#3B7BB8',
+  wrapper: '#009B7D',
+  mcp: '#3574B0'
+}
+
+const NOTICE_ICON_COLORS: Record<SystemNoticeSeverity, string> = {
+  error: '#D12929',
+  warning: '#C27400',
+  info: '#2563EB',
+  success: '#16834A'
+}
+
+const APP_UPDATE_COLOR = '#7353CC'
+
+export function messageAccentColor(
+  kind: MessageKind,
+  packageType?: PackageManagerType,
+  noticeSeverity?: SystemNoticeSeverity
+): string {
+  if (kind === 'system-notice') {
+    return NOTICE_ICON_COLORS[noticeSeverity ?? 'info']
+  }
+  if (kind === 'package-update') {
+    return PACKAGE_ICON_COLORS[packageType ?? 'skill']
+  }
+  return APP_UPDATE_COLOR
+}
+
+export function messageSenderLabel(message: Message): string {
+  if (message.kind === 'system-notice') {
+    return message.status
+  }
+  if (message.kind === 'app-update') {
+    return messagesCopy.appUpdateSender
+  }
+  return message.title
+}
+
+/**
+ * Collapses consecutive messages from the same sender into a single visual run,
+ * mirroring the GroupChat thread presentation without mutating the flat list.
+ * When `readIds` is provided, unread and read messages never collapse into the
+ * same run so the unread/read boundary stays visually distinct.
+ */
+export function groupMessagesForFeed(
+  messages: readonly Message[],
+  readIds?: ReadonlySet<string>
+): MessageRun[] {
+  const runs: MessageRun[] = []
+  for (const message of messages) {
+    const senderKey = messageSenderKey(message)
+    const last = runs.at(-1)
+    const sameReadState = !readIds || !last || readIds.has(last.lead.id) === readIds.has(message.id)
+    if (last && last.senderKey === senderKey && sameReadState) {
+      last.messages.push(message)
+    } else {
+      runs.push({
+        key: `${senderKey}:${message.id}`,
+        senderKey,
+        senderLabel: messageSenderLabel(message),
+        lead: message,
+        messages: [message]
+      })
+    }
+  }
+  return runs
 }
 
 function appUpdateStatusLabel(

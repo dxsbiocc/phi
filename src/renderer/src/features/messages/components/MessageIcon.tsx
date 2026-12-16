@@ -1,24 +1,9 @@
+import { Box } from '@mui/material'
+import { alpha, lighten } from '@mui/material/styles'
 import { FiAlertTriangle, FiCheckCircle, FiInfo, FiXCircle } from 'react-icons/fi'
 import { PhiIcons } from '../../../icons'
-import { SidePanelIconTile } from '../../../components/SidePanelIconTile'
 import type { PackageManagerType } from '../../../../../shared/packageManagerTypes'
-import type { MessageKind, SystemNoticeSeverity } from '../lib/messages'
-
-const packageIconColors: Record<PackageManagerType, string> = {
-  plugin: '#4C8F5B',
-  skill: '#5A8FBF',
-  wrapper: '#00A98A',
-  mcp: '#3C80BC'
-}
-
-const noticeIconColors: Record<SystemNoticeSeverity, string> = {
-  error: '#C81919',
-  warning: '#B76D00',
-  info: '#2455E8',
-  success: '#16834A'
-}
-
-const appUpdateColor = '#7958D4'
+import { messageAccentColor, type MessageKind, type SystemNoticeSeverity } from '../lib/messages'
 
 function PackageTypeIcon({ type }: { type: PackageManagerType }): React.JSX.Element {
   switch (type) {
@@ -36,50 +21,72 @@ function PackageTypeIcon({ type }: { type: PackageManagerType }): React.JSX.Elem
 function NoticeSeverityIcon({ severity }: { severity: SystemNoticeSeverity }): React.JSX.Element {
   switch (severity) {
     case 'error':
-      return <FiXCircle size={15} />
+      return <FiXCircle size={16} />
     case 'warning':
-      return <FiAlertTriangle size={15} />
+      return <FiAlertTriangle size={16} />
     case 'success':
-      return <FiCheckCircle size={15} />
+      return <FiCheckCircle size={16} />
     default:
-      return <FiInfo size={15} />
+      return <FiInfo size={16} />
   }
 }
 
-/** The package-type mark is shared with the jobs and catalog surfaces. */
+/**
+ * Circular soft-tinted avatar inspired by the GroupChat feed layout.
+ * Translucent disc fill adapts cleanly across light and dark modes.
+ */
 export function MessageIcon({
   kind,
   packageType,
-  noticeSeverity
+  noticeSeverity,
+  size = 34
 }: {
   kind: MessageKind
   packageType?: PackageManagerType
   noticeSeverity?: SystemNoticeSeverity
+  size?: number
 }): React.JSX.Element {
-  if (kind === 'system-notice') {
-    const severity = noticeSeverity ?? 'info'
-    return (
-      <SidePanelIconTile
-        data-phi-message-icon={`notice-${severity}`}
-        backgroundColor={noticeIconColors[severity]}
-        size={26}
-      >
-        <NoticeSeverityIcon severity={severity} />
-      </SidePanelIconTile>
-    )
-  }
-  const type = packageType ?? 'skill'
+  const accent = messageAccentColor(kind, packageType, noticeSeverity)
+  const iconKind =
+    kind === 'system-notice'
+      ? `notice-${noticeSeverity ?? 'info'}`
+      : kind === 'package-update'
+        ? `package-${packageType ?? 'skill'}`
+        : kind
+
   return (
-    <SidePanelIconTile
-      data-phi-message-icon={kind === 'package-update' ? `package-${type}` : kind}
-      backgroundColor={kind === 'package-update' ? packageIconColors[type] : appUpdateColor}
-      size={26}
+    <Box
+      aria-hidden="true"
+      data-phi-message-icon={iconKind}
+      sx={(theme) => ({
+        width: size,
+        height: size,
+        borderRadius: '50%',
+        flexShrink: 0,
+        display: 'grid',
+        placeItems: 'center',
+        color: theme.palette.mode === 'dark' ? lighten(accent, 0.35) : accent,
+        bgcolor: alpha(accent, theme.palette.mode === 'dark' ? 0.22 : 0.12),
+        border: 1,
+        borderColor: alpha(accent, theme.palette.mode === 'dark' ? 0.34 : 0.18),
+        transition: 'transform 160ms ease, background-color 160ms ease',
+        '&:hover': {
+          transform: 'scale(1.05)',
+          bgcolor: alpha(accent, theme.palette.mode === 'dark' ? 0.28 : 0.18)
+        },
+        '@media (prefers-reduced-motion: reduce)': {
+          transition: 'none',
+          '&:hover': { transform: 'none' }
+        }
+      })}
     >
-      {kind === 'package-update' ? (
-        <PackageTypeIcon type={type} />
+      {kind === 'system-notice' ? (
+        <NoticeSeverityIcon severity={noticeSeverity ?? 'info'} />
+      ) : kind === 'package-update' ? (
+        <PackageTypeIcon type={packageType ?? 'skill'} />
       ) : (
         <PhiIcons.state.launching size={16} />
       )}
-    </SidePanelIconTile>
+    </Box>
   )
 }

@@ -2,6 +2,10 @@ import { defineCopy } from '../../../lib/i18n'
 
 const english = {
   messages: 'Messages',
+  tabsAriaLabel: 'Message filter',
+  allTab: 'All',
+  unreadTab: 'Unread',
+  readTab: 'Read',
   unreadMessage: 'Unread',
   unreadGroup: 'Unread',
   readGroup: 'Read',
@@ -9,6 +13,9 @@ const english = {
   clearReadMessages: 'Clear read',
   loadingMessages: 'Loading messages…',
   noMessages: 'No messages',
+  noUnreadMessages: 'No unread messages',
+  noReadMessages: 'No read messages',
+  appUpdateSender: 'Phi Update',
   packageUpdateStatus: 'Update available',
   appUpdateStatus: 'Available',
   appUpdateDownloading: (percent: number | null) =>
@@ -33,6 +40,10 @@ const english = {
 
 export const messagesCopy = defineCopy(english, {
   messages: '消息',
+  tabsAriaLabel: '消息筛选',
+  allTab: '全部',
+  unreadTab: '未读',
+  readTab: '已读',
   unreadMessage: '未读',
   unreadGroup: '未读',
   readGroup: '已读',
@@ -40,6 +51,9 @@ export const messagesCopy = defineCopy(english, {
   clearReadMessages: '清空已读',
   loadingMessages: '正在读取消息…',
   noMessages: '暂无消息',
+  noUnreadMessages: '暂无未读消息',
+  noReadMessages: '暂无已读消息',
+  appUpdateSender: 'Phi 更新',
   packageUpdateStatus: '可更新',
   appUpdateStatus: '可用',
   appUpdateDownloading: (percent) => (percent !== null ? `下载中 ${percent}%` : '下载中…'),
