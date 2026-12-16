@@ -476,6 +476,7 @@ export interface SessionResourceReloadInput {
       title: string
       summary: string
       packageId?: string
+      tools?: readonly string[]
     }>
     installedPluginIds?: readonly string[]
     catalogPackages: ReadonlyArray<{

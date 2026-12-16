@@ -7,6 +7,7 @@ import { isInjectedMcpServer, readDisabledMcpServerNames } from '../mcp-connecto
 import { readMcpConfig } from '../mcp/package-config'
 import { readDirectSkills } from '../runtime/direct-skills'
 import { listWrapperCompositionCatalog } from '../wrappers/composition/discovery'
+import { extractWrapperManifestTools } from '../wrappers/composition/manifest'
 import type { LocalInstalledCapability } from './capability-service-types'
 import type { PackageType } from './manifest'
 
@@ -137,6 +138,11 @@ function collectLocalWrappers(
       ...(cwd ? { projectDir: cwd } : {})
     })
     for (const entry of entries) {
+      const tools = extractWrapperManifestTools(entry.manifest, entry.toolFamily)
+      const aliases = [
+        ...(entry.packageId ? [entry.packageId] : []),
+        ...(entry.toolFamily && entry.toolFamily !== entry.packageId ? [entry.toolFamily] : [])
+      ]
       out.push({
         type: 'wrapper',
         id: entry.manifest.id,
@@ -144,7 +150,9 @@ function collectLocalWrappers(
         summary: entry.manifest.summary,
         enabled: true,
         source: 'local',
-        ...(entry.packageId ? { packageId: entry.packageId, aliases: [entry.packageId] } : {}),
+        ...(entry.packageId ? { packageId: entry.packageId } : {}),
+        ...(aliases.length > 0 ? { aliases } : {}),
+        ...(tools.length > 0 ? { tools } : {}),
         precedence: 20
       })
     }

@@ -29,6 +29,7 @@ export interface CapabilityWrapperSummary {
   readonly id: string
   readonly title?: string
   readonly summary?: string
+  readonly tools?: readonly string[]
 }
 
 export interface CapabilitySkillSummary {
@@ -185,7 +186,14 @@ function renderWrappersSection(
   const lines = ['Wrappers (delegate via `Wrapper`):']
   for (const wrapper of visible) {
     const summary = truncateSummary(wrapper.summary || wrapper.title)
-    lines.push(summary ? `- ${wrapper.id} — ${summary}` : `- ${wrapper.id}`)
+    const tools = (wrapper.tools ?? [])
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0)
+    const toolsSuffix =
+      tools.length > 0
+        ? ` [tools: ${tools.slice(0, 8).join(', ')}${tools.length > 8 ? ', …' : ''}]`
+        : ''
+    lines.push(summary ? `- ${wrapper.id} — ${summary}${toolsSuffix}` : `- ${wrapper.id}${toolsSuffix}`)
   }
   const remaining = sorted.length - visible.length
   if (remaining > 0) {

@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import {
-  extractBashCommandTerms,
-  extractWriteScriptCommandTerms,
-  midRunWrapperBlockReason
-} from '../src/main/agent/engine/phi-extension/lib/midrun-wrapper-gate'
+import { extractBashCommandTerms } from '../src/main/agent/engine/phi-extension/lib/midrun-wrapper-gate'
 
 test('extractBashCommandTerms extracts canonical, package, and short wrapper terms from nextflow run bypasses', () => {
   assert.deepEqual(
@@ -63,88 +59,30 @@ test('extractBashCommandTerms extracts canonical, package, and short wrapper ter
   assert.deepEqual(extractBashCommandTerms('nextflow -version'), ['nextflow'])
 })
 
-test('nextflow run bypass terms match installed wrappers and produce an actionable mid-run block reason', () => {
-  const terms = extractBashCommandTerms(
-    'nextflow run /Users/demo/.phi/wrappers/tree/workflows/nf-core/scrnaseq/main.nf -profile docker'
-  )
-  assert.ok(terms.includes('nf-core/workflows/scrnaseq'))
-
-  const reason = midRunWrapperBlockReason({
-    source: 'bash',
-    matchedCapabilities: [
-      {
-        type: 'wrapper',
-        id: 'nf-core/workflows/scrnaseq',
-        title: 'nf-core/scrnaseq',
-        installed: true,
-        action: 'Delegate to Wrapper'
-      }
-    ],
-    activeTools: new Set(['bash', 'Wrapper'])
-  })
-  assert.ok(reason)
-  assert.match(reason, /nf-core\/workflows\/scrnaseq/)
-  assert.match(reason, /Wrapper/)
-})
-
-test('extractWriteScriptCommandTerms catches shell-script wrapper bypasses without false-gating python or markdown files', () => {
-  // Shell script writing a direct `nextflow run` bypass or `STAR --runMode genomeGenerate`
+test('extractBashCommandTerms unwraps docker, apptainer, singularity, and micromamba runners', () => {
   assert.deepEqual(
-    extractWriteScriptCommandTerms({
-      path: 'scripts/run_gse151309_scrnaseq.sh',
-      content:
-        '#!/usr/bin/env bash\nset -euo pipefail\nnextflow run /data/wrappers/workflows/nf-core/scrnaseq/main.nf -profile singularity\n'
-    }),
-    ['nf-core/workflows/scrnaseq', 'workflow-nf-core-scrnaseq', 'scrnaseq']
-  )
-
-  assert.deepEqual(
-    extractWriteScriptCommandTerms({
-      path: 'scripts/build_star_index.sh',
-      content: '#!/bin/bash\nSTAR --runMode genomeGenerate --genomeDir idx\n'
-    }),
+    extractBashCommandTerms(
+      '/usr/bin/time -v docker run --rm --user $(id -u):$(id -g) -v /data:/work -w /work community.wave.seqera.io/library/htslib_samtools_star_gawk:ae438e9a604351a4 STAR --genomeDir /work/idx --soloType CB_UMI_Simple'
+    ),
     ['star']
   )
 
-  // Extensionless file with shell shebang is also caught
   assert.deepEqual(
-    extractWriteScriptCommandTerms({
-      path: 'scripts/run_align',
-      content: '#!/usr/bin/env bash\nsamtools sort in.bam -o out.bam\n'
-    }),
+    extractBashCommandTerms(
+      'apptainer exec --bind /data:/work /opt/images/cellranger.sif cellranger count --id=s1'
+    ),
+    ['cellranger']
+  )
+
+  assert.deepEqual(
+    extractBashCommandTerms(
+      'singularity exec -B /data:/work /opt/images/samtools.sif samtools sort in.bam -o out.bam'
+    ),
     ['samtools']
   )
 
-  // Python scripts and Markdown notes must NOT be gated
   assert.deepEqual(
-    extractWriteScriptCommandTerms({
-      path: 'scripts/analyze_hepatocytes.py',
-      content: '#!/usr/bin/env python3\n# uses STARsolo output\nprint("samtools")\n'
-    }),
-    []
+    extractBashCommandTerms('micromamba run -p /opt/envs/rna salmon quant -i idx -l A'),
+    ['salmon']
   )
-  assert.deepEqual(
-    extractWriteScriptCommandTerms({
-      path: 'results/reports/summary.md',
-      content: 'STAR --runMode genomeGenerate\nnextflow run nf-core/scrnaseq\n'
-    }),
-    []
-  )
-
-  const writeReason = midRunWrapperBlockReason({
-    source: 'write',
-    matchedCapabilities: [
-      {
-        type: 'wrapper',
-        id: 'nf-core/workflows/scrnaseq',
-        title: 'nf-core/scrnaseq',
-        installed: true,
-        action: 'delegate to Wrapper (wrapper id: nf-core/workflows/scrnaseq)'
-      }
-    ],
-    activeTools: new Set(['write', 'Wrapper'])
-  })
-  assert.ok(writeReason)
-  assert.match(writeReason, /writing a shell script via `write`/)
-  assert.match(writeReason, /nf-core\/workflows\/scrnaseq/)
 })

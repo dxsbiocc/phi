@@ -80,6 +80,7 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
       continue
     }
     const tags = nonEmptyStrings(item.tags)
+    const tools = nonEmptyStrings(item.tools)
     const platforms = nonEmptyStrings(item.platforms)
     const inputs = nonEmptyStrings(item.inputs)
     const outputs = nonEmptyStrings(item.outputs)
@@ -92,6 +93,7 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
         ? { packageId: item.packageId }
         : {}),
       ...(tags ? { tags } : {}),
+      ...(tools ? { tools } : {}),
       ...(typeof item.version === 'string' && item.version ? { version: item.version } : {}),
       ...(typeof item.source === 'string' && item.source ? { source: item.source } : {}),
       ...(platforms ? { platforms } : {}),
@@ -114,6 +116,9 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
     ) {
       continue
     }
+    const tags = nonEmptyStrings(item.tags)
+    const aliases = nonEmptyStrings(item.aliases)
+    const tools = nonEmptyStrings(item.tools)
     const platforms = nonEmptyStrings(item.platforms)
     const inputs = nonEmptyStrings(item.inputs)
     const outputs = nonEmptyStrings(item.outputs)
@@ -126,6 +131,9 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
       ...(typeof item.category === 'string' && item.category ? { category: item.category } : {}),
       ...(typeof item.version === 'string' && item.version ? { version: item.version } : {}),
       ...(typeof item.source === 'string' && item.source ? { source: item.source } : {}),
+      ...(tags ? { tags } : {}),
+      ...(aliases ? { aliases } : {}),
+      ...(tools ? { tools } : {}),
       ...(platforms ? { platforms } : {}),
       ...(executionLocality ? { executionLocality } : {}),
       ...(inputs ? { inputs } : {}),

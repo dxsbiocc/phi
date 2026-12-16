@@ -77,20 +77,28 @@ function extractKnownDataExtension(fileName: string): string | undefined {
 }
 
 /**
- * Performs a fast, bounded shallow scan (depth <= 2) of a workspace directory
+ * Performs a fast, bounded shallow scan (depth <= 3, max 64 directories) of a workspace directory
  * to collect known bioinformatics/data file extensions as weak discovery signals.
  * Never throws on missing or unreadable directories.
  */
 export function scanWorkspaceFileExtensions(
   rootDir: string,
-  options?: { readonly maxDepth?: number; readonly maxEntriesPerDir?: number }
+  options?: {
+    readonly maxDepth?: number
+    readonly maxEntriesPerDir?: number
+    readonly maxDirs?: number
+  }
 ): string[] {
   if (!rootDir || typeof rootDir !== 'string') return []
-  const maxDepth = options?.maxDepth ?? 2
+  const maxDepth = options?.maxDepth ?? 3
   const maxEntriesPerDir = options?.maxEntriesPerDir ?? 120
+  const maxDirs = options?.maxDirs ?? 64
   const found = new Set<string>()
+  let visitedDirs = 0
 
   const visit = (dir: string, depth: number): void => {
+    if (visitedDirs >= maxDirs) return
+    visitedDirs += 1
     let entries
     try {
       entries = readdirSync(dir, { withFileTypes: true })
@@ -104,7 +112,7 @@ export function scanWorkspaceFileExtensions(
       const name = entry.name
       if (name.startsWith('.') || SKIPPED_DIRS.has(name)) continue
       if (entry.isDirectory()) {
-        if (depth < maxDepth) {
+        if (depth < maxDepth && visitedDirs < maxDirs) {
           visit(join(dir, name), depth + 1)
         }
       } else if (entry.isFile() || entry.isSymbolicLink()) {

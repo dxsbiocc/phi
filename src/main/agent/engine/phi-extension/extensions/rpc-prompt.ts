@@ -39,6 +39,7 @@ function buildRemoteCatalogEntries(
       ref: { kind: 'wrapper', source: 'official_package', id: w.id },
       title: w.title,
       summary: w.summary,
+      ...(w.tools && w.tools.length > 0 ? { aliases: w.tools } : {}),
       generation,
       executionLocality: 'target_bound',
       installed: true,

@@ -428,3 +428,72 @@ export function parseWrapperCompositionManifest(yamlText: string): WrapperCompos
     outputs: parsedOutputs
   }
 }
+
+const TOOL_SELECTOR_PARAM_RE =
+  /(?:^|_)(?:aligner|quantifier|mapper|caller|assembler|trimmer|tool|tools|method|engine|backend|algorithm|profiler|classifier|predictor|pseudo_aligner)(?:$|_)/iu
+
+const NON_TOOL_ENUM_VALUES = new Set([
+  'none',
+  'auto',
+  'default',
+  'true',
+  'false',
+  'all',
+  'custom',
+  'other',
+  'manual',
+  'skip'
+])
+
+const INDEX_ASSET_KIND_RE = /^([a-z][a-z0-9-]{1,31})_(?:index|idx|db|database)$/iu
+
+/**
+ * Extracts concrete underlying bioinformatics tool names declared by a wrapper's
+ * structured `wrapper.yaml` schema (`toolFamily`, tool-selector param enums such
+ * as `aligner: [starsolo, cellranger, alevin, ...]`, and tool-specific index
+ * `assetKind` such as `star_index`). Used to populate exact tool-to-wrapper
+ * lookup indices without hardcoding wrapper IDs.
+ */
+export function extractWrapperManifestTools(
+  manifest: Pick<WrapperCompositionManifest, 'params' | 'outputs'>,
+  toolFamily?: string
+): string[] {
+  const tools = new Set<string>()
+  const addTool = (raw: string | undefined): void => {
+    if (!raw) return
+    const normalized = raw.trim().toLowerCase()
+    if (normalized.length < 2 || normalized.length > 64) return
+    if (NON_TOOL_ENUM_VALUES.has(normalized)) return
+    if (!/^[a-z][a-z0-9._+-]*$/u.test(normalized)) return
+    tools.add(normalized)
+  }
+
+  addTool(toolFamily)
+
+  for (const [paramName, param] of Object.entries(manifest.params ?? {})) {
+    if (TOOL_SELECTOR_PARAM_RE.test(paramName) && Array.isArray(param.enum)) {
+      for (const value of param.enum) {
+        if (typeof value !== 'string') continue
+        addTool(value)
+        // Compound selector values like `star_salmon` or `star_rsem` expose both engines.
+        if (value.includes('_')) {
+          for (const part of value.split('_')) addTool(part)
+        }
+      }
+    }
+    if (typeof param.assetKind === 'string') {
+      const idxMatch = INDEX_ASSET_KIND_RE.exec(param.assetKind.trim())
+      if (idxMatch?.[1]) addTool(idxMatch[1])
+    }
+  }
+
+  for (const output of Object.values(manifest.outputs ?? {})) {
+    const assetKind = output.sharedAsset?.kind
+    if (typeof assetKind === 'string') {
+      const idxMatch = INDEX_ASSET_KIND_RE.exec(assetKind.trim())
+      if (idxMatch?.[1]) addTool(idxMatch[1])
+    }
+  }
+
+  return [...tools].slice(0, 32)
+}

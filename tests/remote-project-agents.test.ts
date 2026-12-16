@@ -165,11 +165,11 @@ test('bundled PlanStep and PlanInspect are runnable by the remote host but hidde
       'wrapper_run',
       'capability_install',
       'env_diagnose',
+      'env_build',
       'env_request',
       'skill_run'
     ])
       assert.ok(planStepAgent.tools.includes(tool), `bundled PlanStep must keep ${tool}`)
-    assert.equal(planStepAgent.tools.includes('env_build'), false)
     assert.ok(inspectAgent.tools.includes('find'))
     assert.equal(
       result.entries.some((entry) => ['PlanStep', 'PlanInspect'].includes(entry.name)),

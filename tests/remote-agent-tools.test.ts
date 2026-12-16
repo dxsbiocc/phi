@@ -79,10 +79,24 @@ test('remote specialist inventory excludes parent management and agent-specific 
   }
 
   const wrapper = resolveRemoteAgentTools(
-    { ...agent(['read', 'wrapper_run']), name: 'Wrapper' },
+    { ...agent(['read', 'wrapper_run', 'env_build']), name: 'Wrapper' },
     available
   )
   assert.deepEqual(wrapper.agent.tools, ['read', 'wrapper_run'])
+  assert.ok(wrapper.diagnostics.includes('该 agent 在远程项目中缺少：env_build'))
+
+  const untrustedPlanStep = resolveRemoteAgentTools(
+    { ...agent(['read', 'env_build']), name: 'PlanStep', invocation: 'host' },
+    available
+  )
+  assert.deepEqual(untrustedPlanStep.agent.tools, ['read'])
+
+  const trustedPlanStep = resolveRemoteAgentTools(
+    { ...agent(['read', 'env_build']), name: 'PlanStep', invocation: 'host' },
+    available,
+    { trustedBundledPlanStep: true }
+  )
+  assert.deepEqual(trustedPlanStep.agent.tools, ['read', 'env_build'])
 })
 
 test('remote-local discovery reads global, built-in General/Wrapper, and plugin agents in priority order', () => {
@@ -185,6 +199,7 @@ test('remote agent static inventory comes from the RPC server/host roster and fi
     'wrapper_run',
     'capability_search',
     'env_diagnose',
+    'env_build',
     'skill_run',
     'env_request',
     'web_search'
@@ -199,7 +214,6 @@ test('remote agent static inventory comes from the RPC server/host roster and fi
     'browser',
     'download_file',
     'present_files',
-    'env_build',
     ...NOTEBOOK_TOOL_NAMES
   ]) {
     assert.equal(supported.has(name), false, name)

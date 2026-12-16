@@ -8,10 +8,10 @@ import {
   buildActionableCapabilityPrelude,
   CAPABILITY_PRELUDE_CUSTOM_TYPE
 } from '../src/main/agent/engine/phi-extension/lib/capability-discovery'
+import { buildCatalogBm25Index } from '../src/main/agent/engine/phi-extension/lib/capability-bm25'
 import {
   discoverTaskCapabilities,
   inspectToolResultGuidance,
-  midRunWrapperBlockReason,
   scanWorkspaceFileExtensions,
   unmanagedPackageInstallReason,
   type CatalogCapabilityEntry,
@@ -23,11 +23,18 @@ import {
   extractInstalledPluginIdsFromInstallResult
 } from '../src/main/agent/engine/in-process/session-discovery-helpers'
 import { toCatalogEntriesFromSnapshot } from '../src/main/agent/engine/in-process/live-resource-prompt'
+import { sessionCapabilityCatalog } from '../src/main/agent/engine/in-process/session-resource-input'
+import { renderCapabilitiesBlock } from '../src/main/agent/engine/phi-extension/lib/capabilities-block'
 import { rpcPromptPolicy } from '../src/main/agent/engine/phi-extension/lib/rpc-prompt-policy'
+import {
+  createCapabilitySearchIndex,
+  searchCapabilityIndex
+} from '../src/main/agent/packages/capability-matcher'
 import { createCapabilityService } from '../src/main/agent/packages/capability-service'
 import { buildCapabilityTools } from '../src/main/agent/packages/capability-tools'
 import { skillVersionDir, writeSkillsRegistry } from '../src/main/agent/packages/store'
 import type { LocalRegistry } from '../src/main/agent/packages/types'
+import { extractWrapperManifestTools } from '../src/main/agent/wrappers/composition/manifest'
 
 test('Step 1: scanWorkspaceFileExtensions discovers compound & single omics extensions and skips hidden/build dirs', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'phi-ws-signals-'))
@@ -293,38 +300,6 @@ test('Adversarial: buildMainDiscoveryContext scans workspace extensions on remot
   })
   assert.equal(ctx.executionHost, 'ssh')
   assert.deepEqual(ctx.workspaceFileExtensions, ['fastq.gz'])
-})
-
-test('Adversarial: midRunWrapperBlockReason supports 1-hop capability_install and PlanStep direct wrapper tools', () => {
-  const oneHopReason = midRunWrapperBlockReason({
-    source: 'bash',
-    matchedCapabilities: [
-      {
-        id: 'nf-core/modules/fastqc',
-        type: 'wrapper',
-        title: 'FastQC',
-        installed: false,
-        action: ''
-      }
-    ],
-    activeTools: new Set(['capability_install', 'capability_search'])
-  })
-  assert.ok(oneHopReason?.includes('official:wrapper:nf-core/modules/fastqc'))
-
-  const planStepDirectReason = midRunWrapperBlockReason({
-    source: 'bash',
-    matchedCapabilities: [
-      {
-        id: 'nf-core/modules/fastqc',
-        type: 'wrapper',
-        title: 'FastQC',
-        installed: true,
-        action: ''
-      }
-    ],
-    activeTools: new Set(['wrapper_inspect', 'wrapper_run'])
-  })
-  assert.ok(planStepDirectReason?.includes('wrapper_inspect(id="nf-core/modules/fastqc")'))
 })
 
 test('Adversarial: PlanStep capability_install emits direct wrapper_inspect invokeHint on install and refreshOnly', async () => {
@@ -819,4 +794,262 @@ test('Contextual capability prelude emits for installable MCP/Plugin and suppres
   const suppressedPrelude = buildActionableCapabilityPrelude(callableDelivery.delivered, catalog)
   assert.equal(suppressedPrelude, undefined)
   assert.equal(CAPABILITY_PRELUDE_CUSTOM_TYPE, 'phi-capability-prelude')
+})
+
+test('Discovery ranking: BM25F ranks 10x workflow and SingleCell specialist in top-2 without magic bonuses, and exact tool declarations resolve STARsolo to #1', () => {
+  const extractedTools = extractWrapperManifestTools({
+    params: {
+      aligner: {
+        kind: 'option',
+        type: 'string',
+        required: false,
+        enum: ['alevin', 'cellranger', 'kallisto', 'simpleaf', 'star', 'starsolo', 'none']
+      },
+      star_index: {
+        kind: 'input',
+        type: 'directory',
+        required: false,
+        assetKind: 'star_index'
+      }
+    },
+    outputs: {
+      counts: { type: 'directory', path: 'counts', primary: true }
+    }
+  })
+  assert.deepEqual(extractedTools, ['alevin', 'cellranger', 'kallisto', 'simpleaf', 'star', 'starsolo'])
+
+  const parsedCatalog = sessionCapabilityCatalog({
+    generation: 'g1',
+    installedWrappers: [
+      {
+        id: 'nf-core/workflows/scrnaseq',
+        title: 'nf-core/scrnaseq',
+        summary: 'Pipeline for processing 10x Genomics single cell rnaseq data',
+        packageId: 'workflow-nf-core-scrnaseq',
+        source: 'official_package',
+        executionLocality: 'worker_local',
+        tools: extractedTools
+      },
+      {
+        id: 'nf-core/modules/simpleaf-quant',
+        title: 'simpleaf quant',
+        summary: 'Quantify single-cell RNA-seq reads with alevin-fry via simpleaf',
+        packageId: 'module-nf-core-simpleaf-quant',
+        source: 'official_package',
+        executionLocality: 'worker_local',
+        tools: ['simpleaf']
+      },
+      {
+        id: 'nf-core/modules/simpleaf-index',
+        title: 'simpleaf index',
+        summary: 'Build a single-cell RNA-seq reference index for simpleaf',
+        packageId: 'module-nf-core-simpleaf-index',
+        source: 'official_package',
+        executionLocality: 'worker_local',
+        tools: ['simpleaf']
+      }
+    ],
+    catalogPackages: [
+      {
+        type: 'plugin',
+        id: 'genomics',
+        title: 'Genomics',
+        summary: 'Variant calling and genomics analysis with pathways and data reports',
+        source: 'official_package',
+        executionLocality: 'worker_local'
+      }
+    ]
+  })
+  assert.ok(parsedCatalog)
+  assert.deepEqual(parsedCatalog.installedWrappers[0]?.tools, extractedTools)
+
+  // 1. <phi_capabilities> exposes declared tools inline so LLM sees STARsolo without 80-char truncation hiding it
+  const capBlock = renderCapabilitiesBlock({ wrappers: parsedCatalog.installedWrappers })
+  assert.match(capBlock, /nf-core\/workflows\/scrnaseq.*\[tools:.*starsolo/)
+
+  // 2. capability_search BM25 index resolves concrete tool name "starsolo" directly to nf-core/workflows/scrnaseq
+  const searchIndex = createCapabilitySearchIndex(
+    parsedCatalog.installedWrappers.map((w) => ({
+      id: w.id,
+      title: w.title,
+      summary: w.summary,
+      tools: w.tools
+    }))
+  )
+  const starsoloHits = searchCapabilityIndex(searchIndex, 'starsolo', 5)
+  assert.equal(starsoloHits[0]?.entry.id, 'nf-core/workflows/scrnaseq')
+
+  // 3. Task-scoped discovery: generic 10x prompt puts workflow + SingleCell in top-2 via BM25F
+  const catalog = toCatalogEntriesFromSnapshot(
+    {
+      personaMarkdown: '',
+      phiAgents: [
+        {
+          name: 'SingleCell',
+          description: 'Single-cell RNA-seq analysis specialist for 10x datasets and cell-cycle/pathway scoring',
+          pluginId: 'single-cell',
+          invocation: 'tool'
+        } as never
+      ],
+      capabilityCatalog: parsedCatalog
+    },
+    []
+  )
+
+  const genericDelivery = discoverTaskCapabilities({
+    catalog,
+    context: {
+      projectId: 'p-fig2a',
+      taskGoal:
+        'Workspace directory data/ contains raw 10x Genomics single-cell RNA-seq FASTQ files and data/samples.tsv. Quantify raw gene expression from the FASTQ reads, isolate hepatocytes, and characterize metabolic pathways vs cell-cycle reactivation.',
+      role: 'main',
+      mode: 'direct',
+      executionHost: 'ssh',
+      platform: 'linux',
+      catalogGeneration: 'g1',
+      permissionVersion: 1,
+      envFingerprint: 'unbound',
+      registeredTools: ['bash', 'read', 'write', 'Wrapper', 'SingleCell', 'capability_install']
+    },
+    mode: 'inject'
+  })
+  const genericTop2 = genericDelivery.delivered.slice(0, 2).map((item) => item.capability.id)
+  assert.ok(genericTop2.includes('nf-core/workflows/scrnaseq'), `expected workflow in top-2, got ${genericTop2}`)
+  assert.ok(genericTop2.includes('SingleCell'), `expected SingleCell in top-2, got ${genericTop2}`)
+
+  // 4. Concrete tool mention ("STARsolo") resolves nf-core/workflows/scrnaseq to #1 deterministically
+  const exactToolDelivery = discoverTaskCapabilities({
+    catalog,
+    context: {
+      projectId: 'p-fig2a-exact',
+      taskGoal: 'Run STARsolo alignment and UMI quantification on our 10x v3 FASTQ samples',
+      role: 'main',
+      mode: 'direct',
+      executionHost: 'ssh',
+      platform: 'linux',
+      catalogGeneration: 'g1',
+      permissionVersion: 1,
+      envFingerprint: 'unbound',
+      registeredTools: ['bash', 'read', 'write', 'Wrapper', 'SingleCell', 'capability_install']
+    },
+    mode: 'inject'
+  })
+  assert.equal(exactToolDelivery.delivered[0]?.capability.id, 'nf-core/workflows/scrnaseq')
+  assert.equal(exactToolDelivery.delivered[0]?.nextAction?.tool, 'Wrapper')
+  assert.ok(exactToolDelivery.delivered[0]?.matchedBy.includes('starsolo'))
+})
+
+test('scanWorkspaceFileExtensions detects FASTQ files nested at depth 3 (data/fastq/<sample>/*.fastq.gz)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'phi-depth3-scan-'))
+  try {
+    mkdirSync(join(dir, 'data', 'fastq', 'SRR11858774'), { recursive: true })
+    writeFileSync(join(dir, 'data', 'fastq', 'SRR11858774', 'SRR11858774_1.fastq.gz'), '')
+    const exts = scanWorkspaceFileExtensions(dir)
+    assert.deepEqual(exts, ['fastq.gz'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Adversarial: BM25 cache hits on stable catalog reference, invalidates on mutation, ignores 2-letter ASCII alias hijack, and rpcPromptPolicy validates wrapper tools', () => {
+  const catalog: CatalogCapabilityEntry[] = [
+    {
+      ref: { kind: 'wrapper', id: 'local/modules/go-enrichment', source: 'official_package' },
+      title: 'GO Enrichment',
+      summary: 'Gene Ontology enrichment analysis',
+      aliases: ['go'],
+      generation: 'g1',
+      executionLocality: 'worker_local',
+      installed: true
+    },
+    {
+      ref: { kind: 'wrapper', id: 'nf-core/modules/samtools-sort', source: 'official_package' },
+      title: 'samtools sort',
+      summary: 'Sort BAM alignment files with samtools',
+      aliases: ['samtools'],
+      generation: 'g1',
+      executionLocality: 'worker_local',
+      installed: true
+    }
+  ]
+
+  // 1. WeakMap cache hits on same catalog reference and rebuilds if mutated in place
+  const idx1 = buildCatalogBm25Index(catalog, catalog)
+  const idx2 = buildCatalogBm25Index(catalog, catalog)
+  assert.equal(idx1, idx2)
+  catalog.push({
+    ref: { kind: 'wrapper', id: 'nf-core/modules/fastqc', source: 'official_package' },
+    title: 'FastQC',
+    summary: 'Quality control for raw sequencing reads',
+    aliases: ['fastqc'],
+    generation: 'g1',
+    executionLocality: 'worker_local',
+    installed: true
+  })
+  const idx3 = buildCatalogBm25Index(catalog, catalog)
+  assert.notEqual(idx3, idx1)
+  assert.equal(idx3.docCount, 3)
+
+  // 2. 2-letter ASCII alias ("go") must not hijack unrelated prompts with +40 exact-alias boost
+  const delivery = discoverTaskCapabilities({
+    catalog,
+    context: {
+      projectId: 'p-adv-alias',
+      taskGoal: 'Please go sort the BAM alignments with samtools',
+      role: 'main',
+      mode: 'direct',
+      executionHost: 'local',
+      platform: process.platform,
+      catalogGeneration: 'g1',
+      permissionVersion: 1,
+      envFingerprint: 'unbound',
+      registeredTools: ['bash', 'Wrapper']
+    },
+    mode: 'inject'
+  })
+  assert.equal(delivery.delivered[0]?.capability.id, 'nf-core/modules/samtools-sort')
+  assert.ok(!delivery.delivered[0]?.matchedBy.includes('go'))
+
+  // 3. rpcPromptPolicy accepts and freezes capabilities.wrappers[].tools and rejects malformed tools
+  const rpcBase = {
+    schema: 1,
+    nonce: 'b'.repeat(32),
+    phiSessionId: 'sess-ssh-adv',
+    projectId: 'proj-ssh-adv',
+    projectRoot: '/cluster/study',
+    contextRoot: '/cluster/study',
+    hostAlias: 'hpc-1',
+    generation: 1,
+    workMode: 'auto',
+    contextFiles: []
+  }
+  const validPolicy = rpcPromptPolicy({
+    ...rpcBase,
+    capabilities: {
+      wrappers: [
+        {
+          id: 'nf-core/workflows/scrnaseq',
+          title: 'nf-core/scrnaseq',
+          summary: '10x single-cell workflow',
+          tools: ['starsolo', 'cellranger']
+        }
+      ]
+    }
+  })
+  assert.deepEqual(validPolicy.capabilities?.wrappers?.[0]?.tools, ['starsolo', 'cellranger'])
+  assert.throws(
+    () =>
+      rpcPromptPolicy({
+        ...rpcBase,
+        capabilities: {
+          wrappers: [
+            {
+              id: 'nf-core/workflows/scrnaseq',
+              tools: ['']
+            }
+          ]
+        }
+      }),
+    /Invalid trusted Phi prompt capabilities/
+  )
 })

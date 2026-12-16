@@ -198,6 +198,7 @@ function computeLiveResourceFingerprint(input: {
     hasher.feedString(wrapper.version ?? '')
     hasher.feedString(wrapper.executionLocality ?? '')
     hasher.feedString((wrapper.tags ?? []).join(','))
+    hasher.feedString((wrapper.tools ?? []).join(','))
   }
   const catalogPackages = catalog?.catalogPackages ?? []
   hasher.feedNumber(catalogPackages.length)
@@ -367,6 +368,10 @@ export function toCatalogEntriesFromSnapshot(
   for (const wrapper of catalog?.installedWrappers ?? []) {
     installedWrapperIds.add(wrapper.id)
     if (wrapper.packageId) installedWrapperIds.add(wrapper.packageId)
+    const wrapperAliases = [
+      ...(wrapper.tools ?? []),
+      ...(wrapper.packageId && wrapper.packageId !== wrapper.id ? [wrapper.packageId] : [])
+    ]
     entries.push({
       ref: {
         kind: 'wrapper',
@@ -376,6 +381,7 @@ export function toCatalogEntriesFromSnapshot(
       },
       title: wrapper.title,
       summary: wrapper.summary,
+      ...(wrapperAliases.length > 0 ? { aliases: wrapperAliases } : {}),
       ...(wrapper.tags ? { tags: wrapper.tags } : {}),
       ...(wrapper.version ? { version: wrapper.version } : {}),
       generation,
@@ -513,6 +519,10 @@ export function toCatalogEntriesFromSnapshot(
     if (pkg.type === 'skill' && installedSkillIds.has(pkg.id)) continue
     if (pkg.type === 'plugin' && installedPluginIds.has(pkg.id)) continue
     if (pkg.type === 'mcp' && connectedMcpServers.has(normMcpAlias(pkg.id))) continue
+    const pkgAliases = [
+      ...(pkg.aliases ?? []),
+      ...(pkg.tools ?? [])
+    ]
     entries.push({
       ref: {
         kind: pkg.type,
@@ -522,6 +532,8 @@ export function toCatalogEntriesFromSnapshot(
       },
       title: pkg.title,
       summary: pkg.summary,
+      ...(pkgAliases.length > 0 ? { aliases: pkgAliases } : {}),
+      ...(pkg.tags ? { tags: pkg.tags } : {}),
       ...(pkg.version ? { version: pkg.version } : {}),
       generation,
       ...(pkg.platforms ? { platforms: pkg.platforms as NodeJS.Platform[] } : {}),

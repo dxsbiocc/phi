@@ -22,9 +22,7 @@ import {
   isUserDeniedOrDeferredToolOutcome,
   isUserWaitOrReviewTool,
   toolPreflightReason,
-  unmanagedPackageInstallReason,
-  type ActiveWrapperRunInfo,
-  type PreRoutedCapabilityHint
+  unmanagedPackageInstallReason
 } from '../lib/execution-harness'
 import type { WriteLeaseStore } from '../../../agents/write-leases'
 import type { PlanMethodIntent } from '../../../../../shared/planRunTypes'
@@ -46,12 +44,6 @@ import {
 
 export interface ExecutionHarnessOptions {
   now?: () => number
-  /** @deprecated Heuristic pre-routing removed; kept optional for caller compatibility. */
-  getPreRoutedCapabilities?: () => readonly PreRoutedCapabilityHint[]
-  /** @deprecated Heuristic mid-run wrapper gate removed; kept optional for caller compatibility. */
-  matchCapabilitiesForTerms?: (terms: readonly string[]) => readonly PreRoutedCapabilityHint[]
-  /** @deprecated Heuristic prose overlap removed; kept optional for caller compatibility. */
-  getActiveWrapperRuns?: () => readonly ActiveWrapperRunInfo[]
   writeLeases?: WriteLeaseStore
   /** Live check for whether the owning session is currently inside plan mode. */
   isPlanModeActive?: (ctx?: unknown) => boolean

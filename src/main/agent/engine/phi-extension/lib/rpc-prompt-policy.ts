@@ -88,6 +88,7 @@ export interface RpcPromptCapabilityWrapper {
   readonly id: string
   readonly title?: string
   readonly summary?: string
+  readonly tools?: readonly string[]
 }
 export interface RpcPromptCapabilitySkill {
   readonly name: string
@@ -173,17 +174,24 @@ function validateRpcPromptCapabilities(value: unknown): Readonly<RpcPromptCapabi
       value.wrappers.map((item) => {
         if (
           !record(item) ||
-          !hasOnlyKeys(item, ['id', 'title', 'summary']) ||
+          !hasOnlyKeys(item, ['id', 'title', 'summary', 'tools']) ||
           !text(item.id, 256) ||
           item.id.trim().length === 0 ||
           (item.title !== undefined && !text(item.title, 256)) ||
-          (item.summary !== undefined && !text(item.summary, 512))
+          (item.summary !== undefined && !text(item.summary, 512)) ||
+          (item.tools !== undefined &&
+            (!Array.isArray(item.tools) ||
+              item.tools.length > 32 ||
+              !item.tools.every((tool) => text(tool, 64) && tool.trim().length > 0)))
         )
           throw new Error('Invalid trusted Phi prompt capabilities')
+        const tools =
+          item.tools !== undefined ? Object.freeze([...(item.tools as string[])]) : undefined
         return Object.freeze({
           id: item.id,
           ...(item.title !== undefined ? { title: item.title } : {}),
-          ...(item.summary !== undefined ? { summary: item.summary } : {})
+          ...(item.summary !== undefined ? { summary: item.summary } : {}),
+          ...(tools && tools.length > 0 ? { tools } : {})
         })
       })
     )

@@ -20,10 +20,7 @@ export {
 } from './tool-preflight'
 import {
   extractBashCommandTerms,
-  extractEnvRequestPackageNames,
-  extractMissingDependencyTerms,
-  extractWriteScriptCommandTerms,
-  midRunWrapperBlockReason
+  extractEnvRequestPackageNames
 } from './midrun-wrapper-gate'
 import {
   inspectOrphanBackgroundRunsOnStop as inspectOrphanBackgroundRunsOnStopCore,
@@ -43,10 +40,7 @@ export {
 
 export {
   extractBashCommandTerms,
-  extractEnvRequestPackageNames,
-  extractMissingDependencyTerms,
-  extractWriteScriptCommandTerms,
-  midRunWrapperBlockReason
+  extractEnvRequestPackageNames
 }
 export {
   activeWrapperOverlapBlockReason,

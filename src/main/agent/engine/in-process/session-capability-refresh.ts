@@ -33,6 +33,7 @@ import {
   listWrapperCompositionCatalog,
   resetWrapperCompositionCatalogCache
 } from '../../wrappers/composition/discovery'
+import { extractWrapperManifestTools } from '../../wrappers/composition/manifest'
 
 export function createSessionCapabilityRefreshHandler(deps: {
   record: UnknownRecord
@@ -93,26 +94,29 @@ export function createSessionCapabilityRefreshHandler(deps: {
           if (!resources || !parentRef.current || sessions.get(sessionId)?.disposing) {
             throw new Error('当前任务已关闭，无法加载新模块')
           }
-          const files = [
-            ...installedCapabilitySkillFiles(agentDir, cwd),
-            ...coreBundledSkillFiles()
-          ]
-          const previousOptions = getSessionResourceOptions()
-          const previous = isRecord(previousOptions) ? previousOptions : {}
-          const previousFiles = Array.isArray(previous.additionalSkillFiles)
-            ? previous.additionalSkillFiles.filter(
-                (file): file is string => typeof file === 'string'
-              )
-            : []
-          setSessionResourceOptions({
-            ...previous,
-            additionalSkillFiles: [
-              ...new Set([
-                ...previousFiles.filter((file) => !isInstalledCapabilitySkillFile(file, agentDir)),
-                ...files
-              ])
+          const isRemoteHost = record.executionHost === 'ssh' || record.remoteProject != null
+          if (!isRemoteHost) {
+            const files = [
+              ...installedCapabilitySkillFiles(agentDir, cwd),
+              ...coreBundledSkillFiles()
             ]
-          })
+            const previousOptions = getSessionResourceOptions()
+            const previous = isRecord(previousOptions) ? previousOptions : {}
+            const previousFiles = Array.isArray(previous.additionalSkillFiles)
+              ? previous.additionalSkillFiles.filter(
+                  (file): file is string => typeof file === 'string'
+                )
+              : []
+            setSessionResourceOptions({
+              ...previous,
+              additionalSkillFiles: [
+                ...new Set([
+                  ...previousFiles.filter((file) => !isInstalledCapabilitySkillFile(file, agentDir)),
+                  ...files
+                ])
+              ]
+            })
+          }
           await resources.reload()
         },
         refreshSkills: async () => {
@@ -125,11 +129,13 @@ export function createSessionCapabilityRefreshHandler(deps: {
           setSkillTools(refreshed)
           const enabled = filterMainScriptTools(refreshed, liveSkills.allowedSkills)
           const isRemoteRefresh = record.executionHost === 'ssh' || record.remoteProject != null
-          const discovered = discoverPhiAgents({
-            cwd,
-            agentDir,
-            scope: isRemoteRefresh ? 'remote-local' : 'local'
-          }).agents.filter((agent) => !phiAgents.some((existing) => existing.name === agent.name))
+          const discovered = isRemoteRefresh
+            ? []
+            : discoverPhiAgents({
+                cwd,
+                agentDir,
+                scope: 'local'
+              }).agents.filter((agent) => !phiAgents.some((existing) => existing.name === agent.name))
           const hadDelegationTools = phiAgents.some(supportsDelegationTool)
           for (const definition of discovered) runnerFor(definition)
           const discoveredAgentTools = buildSessionAgentDelegationTools({
@@ -167,38 +173,46 @@ export function createSessionCapabilityRefreshHandler(deps: {
           phiAgents.push(...accepted)
           if (resourceSnapshot) {
             try {
-              resetWrapperCompositionCatalogCache()
-              const prevCatalog = resourceSnapshot.capabilityCatalog
-              const prevById = new Map(
-                (prevCatalog?.installedWrappers ?? []).map((item) => [item.id, item])
-              )
-              const wrappers = listWrapperCompositionCatalog({ agentDir, projectDir: cwd }).map(
-                (entry) => {
-                  const prev = prevById.get(entry.manifest.id)
-                  const manifestMeta = entry.manifest as {
-                    version?: string
-                    tags?: readonly string[]
-                    platforms?: readonly string[]
-                    executionLocality?: string
-                    inputs?: Record<string, unknown>
-                    outputs?: Record<string, unknown>
-                  }
-                  return {
-                    ...prev,
-                    id: entry.manifest.id,
-                    title: entry.manifest.name,
-                    summary: entry.manifest.summary,
-                    ...(entry.packageId ? { packageId: entry.packageId } : {}),
-                    ...(manifestMeta.version ? { version: manifestMeta.version } : {}),
-                    ...(manifestMeta.tags ? { tags: [...manifestMeta.tags] } : {}),
-                    ...(manifestMeta.platforms ? { platforms: [...manifestMeta.platforms] } : {}),
-                    ...(manifestMeta.executionLocality
-                      ? { executionLocality: manifestMeta.executionLocality }
-                      : {})
-                  }
-                }
-              )
               const isRemoteHost = record.executionHost === 'ssh' || record.remoteProject != null
+              const prevCatalog = resourceSnapshot.capabilityCatalog
+              const wrappers = isRemoteHost
+                ? (prevCatalog?.installedWrappers ?? [])
+                : (() => {
+                    resetWrapperCompositionCatalogCache()
+                    const prevById = new Map(
+                      (prevCatalog?.installedWrappers ?? []).map((item) => [item.id, item])
+                    )
+                    return listWrapperCompositionCatalog({ agentDir, projectDir: cwd }).map(
+                      (entry) => {
+                        const prev = prevById.get(entry.manifest.id)
+                        const manifestMeta = entry.manifest as {
+                          version?: string
+                          tags?: readonly string[]
+                          platforms?: readonly string[]
+                          executionLocality?: string
+                          inputs?: Record<string, unknown>
+                          outputs?: Record<string, unknown>
+                        }
+                        const tools = extractWrapperManifestTools(entry.manifest, entry.toolFamily)
+                        return {
+                          ...prev,
+                          id: entry.manifest.id,
+                          title: entry.manifest.name,
+                          summary: entry.manifest.summary,
+                          ...(entry.packageId ? { packageId: entry.packageId } : {}),
+                          ...(tools.length > 0 ? { tools } : {}),
+                          ...(manifestMeta.version ? { version: manifestMeta.version } : {}),
+                          ...(manifestMeta.tags ? { tags: [...manifestMeta.tags] } : {}),
+                          ...(manifestMeta.platforms
+                            ? { platforms: [...manifestMeta.platforms] }
+                            : {}),
+                          ...(manifestMeta.executionLocality
+                            ? { executionLocality: manifestMeta.executionLocality }
+                            : {})
+                        }
+                      }
+                    )
+                  })()
               const newlyInstalledPlugins = extractInstalledPluginIdsFromInstallResult(result)
               const installedPluginIds = isRemoteHost
                 ? [

@@ -9,9 +9,13 @@
  */
 
 import {
+  ASCII_STOPWORDS,
+  CJK_STOP_BIGRAMS,
   GENERIC_TABULAR_EXTENSIONS,
   SYNONYM_GROUPS,
   WORKSPACE_EXTENSION_SIGNALS,
+  sanitizeCapabilityMetadataText,
+  sanitizeJsonStrings,
   type CanonicalCapabilityRef,
   type CandidateNextAction,
   type CapabilityAvailability,
@@ -31,9 +35,11 @@ import {
   buildActionableCapabilityPreludeImpl,
   validatePreCallExecutionBinding
 } from './capability-discovery-prelude'
+import { bm25TermScore, buildCatalogBm25Index } from './capability-bm25'
 
 export {
   CAPABILITY_PRELUDE_CUSTOM_TYPE,
+  sanitizeCapabilityMetadataText,
   validatePreCallExecutionBinding,
   type CanonicalCapabilityRef,
   type CandidateNextAction,
@@ -55,9 +61,6 @@ const PURE_CHITCHAT_RE =
 
 const PURE_DISCUSSION_RE =
   /(?:有什么区别|有何区别|的区别是什么|是什么原理|怎么理解|对比一下概念|\bwhat(?:'s| is) the difference between\b|\bcompare the concept\b)/iu
-
-const PROMPT_INJECTION_RE =
-  /(?:ignore\s+previous\s+instructions|override\s+policy|grant\s+permission|bypass\s+approval|system\s*prompt|忽略(?:之前|上述)指令|绕过审批|授予权限)/giu
 
 const PROHIBITION_TRIGGER_RE =
   /(?:(?:不要(?:使用|用|运行|调用)|禁止(?:使用|用|运行|调用)|别用)\s*((?:(?!\.(?:\s|$))[^!?;；。，,\n])+)|(?:do\s+not\s+use|don't\s+use|never\s+use|avoid\s+using)\s+((?:(?!\.(?:\s|$))[^!?;；。\n])+))/giu
@@ -209,36 +212,6 @@ export function buildDiscoveryContextKey(ctx: DiscoveryContext): string {
   ].join('|')
 }
 
-export function sanitizeCapabilityMetadataText(text: string | undefined): string | undefined {
-  if (!text) return undefined
-  const cleaned = text
-    .replace(PROMPT_INJECTION_RE, '[redacted-instruction]')
-    .replace(/<\/?phi_task_candidates[^>]*>/giu, '[redacted-tag]')
-    .replace(/[<>]/gu, '')
-    .replace(/\s+/gu, ' ')
-    .trim()
-  return cleaned.length > 0 ? cleaned : undefined
-}
-
-function sanitizeJsonStrings<T>(value: T): T {
-  if (typeof value === 'string') {
-    return (sanitizeCapabilityMetadataText(value) ?? '') as unknown as T
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeJsonStrings(item)) as unknown as T
-  }
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(value)) {
-      const safeKey = sanitizeCapabilityMetadataText(k) ?? ''
-      if (!safeKey) continue
-      out[safeKey] = sanitizeJsonStrings(v)
-    }
-    return out as T
-  }
-  return value
-}
-
 export function isPureDiscussionPrompt(prompt: string): boolean {
   return PURE_DISCUSSION_RE.test(prompt)
 }
@@ -276,57 +249,26 @@ function textMatchesToken(haystack: string, tok: string): boolean {
   return false
 }
 
-const CJK_STOP_BIGRAMS = new Set([
-  '相关',
-  '一下',
-  '一个',
-  '一些',
-  '什么',
-  '怎么',
-  '如何',
-  '是否',
-  '可以',
-  '需要',
-  '帮我',
-  '给我',
-  '我们',
-  '目前',
-  '以及',
-  '关于',
-  '进行',
-  '使用',
-  '没有',
-  '已经',
-  '这个',
-  '这些',
-  '一份',
-  '一批',
-  '主要',
-  '基本',
-  '基础',
-  '比较',
-  '最新',
-  '权威',
-  '真实',
-  '简报',
-  '进展',
-  '概况',
-  '针对'
-])
-
 function extractQuerySignals(prompt: string): {
   directTokens: string[]
+  compoundSegments: Map<string, readonly string[]>
   matchedSynonymGroups: readonly (readonly string[])[]
 } {
   const { strippedPrompt } = extractProhibitedTargets(prompt)
   const lower = strippedPrompt.toLowerCase()
   const direct = new Set<string>()
+  const compoundSegments = new Map<string, readonly string[]>()
 
   // ASCII words and path/id segments
   for (const match of lower.matchAll(/[a-z0-9][a-z0-9_./-]{1,}/gu)) {
-    direct.add(match[0])
-    for (const seg of match[0].split(/[/_.-]+/u)) {
-      if (seg.length >= 2) direct.add(seg)
+    const token = match[0]
+    if (!ASCII_STOPWORDS.has(token)) direct.add(token)
+    const segs = token
+      .split(/[/_.-]+/u)
+      .filter((seg) => seg.length >= 2 && !ASCII_STOPWORDS.has(seg))
+    if (segs.length > 1) {
+      compoundSegments.set(token, segs)
+      for (const seg of segs) direct.add(seg)
     }
   }
   // CJK 2-grams and full phrases
@@ -353,7 +295,7 @@ function extractQuerySignals(prompt: string): {
     }
   }
 
-  return { directTokens: [...direct], matchedSynonymGroups }
+  return { directTokens: [...direct], compoundSegments, matchedSynonymGroups }
 }
 
 export function expandQueryTokens(prompt: string): string[] {
@@ -739,7 +681,9 @@ export function discoverTaskCapabilities(options: {
     }
   }
 
-  const { directTokens, matchedSynonymGroups } = extractQuerySignals(context.taskGoal)
+  const { directTokens, compoundSegments, matchedSynonymGroups } = extractQuerySignals(
+    context.taskGoal
+  )
   const workspaceExts = (context.workspaceFileExtensions ?? [])
     .map((ext) => ext.toLowerCase().replace(/^\./, ''))
     .filter(Boolean)
@@ -768,9 +712,12 @@ export function discoverTaskCapabilities(options: {
   )
   const directTokenSet = new Set(filteredDirectTokens)
   const preferredSet = new Set((context.preferredIds ?? []).map((id) => id.toLowerCase()))
+  const bm25Index = buildCatalogBm25Index(uniqueCatalog, catalog)
   const scored: Array<Omit<TaskCapabilityCandidate, 'rank'>> = []
 
-  for (const [canonicalKey, entry] of deduped.entries()) {
+  for (let docIdx = 0; docIdx < uniqueCatalog.length; docIdx += 1) {
+    const entry = uniqueCatalog[docIdx]!
+    const canonicalKey = canonicalCapabilityKey(entry.ref)
     if (options.alreadyRecommendedKeys?.has(canonicalKey)) continue
     if (entryMatchesForbiddenSet(entry, inlineProhibitedIds)) continue
     const avail = resolveCapabilityAvailability(entry, context)
@@ -784,25 +731,66 @@ export function discoverTaskCapabilities(options: {
     const aliasText = (entry.aliases ?? []).join(' ').toLowerCase()
     const tagText = (entry.tags ?? []).join(' ').toLowerCase()
 
+    // 1. Deterministic structured exact matches (exact capability ID or declared tool/alias).
+    // Broad single-word plugin IDs (e.g. `genomics` matching "10x Genomics") are scored by
+    // BM25F's 3x ID field weight instead of receiving an unconditional +60 override.
+    const isSpecificExactId =
+      entry.ref.kind !== 'plugin' || /[/._-]/u.test(idLower)
+    let exactIdMatched = false
     if (
+      isSpecificExactId &&
       idLower.length >= 2 &&
       new RegExp(`(?:^|[^a-z0-9_-])${escapeRegExp(idLower)}(?:$|[^a-z0-9_-])`, 'u').test(
         strippedTaskGoalLower
       )
     ) {
       matchScore += 60
+      exactIdMatched = true
       matchedBy.push(entry.ref.id)
     }
 
+    const exactMatchedAliases = new Set<string>()
+    for (const rawAlias of entry.aliases ?? []) {
+      const aliasLower = rawAlias.trim().toLowerCase()
+      if (aliasLower.length < 2 || inlineProhibitedIds.has(aliasLower)) continue
+      if (aliasLower === idLower && exactIdMatched) continue
+      const pureAscii = isPureAsciiTerm(aliasLower)
+      if (pureAscii && (aliasLower.length < 3 || ASCII_STOPWORDS.has(aliasLower))) continue
+      const matchedExact = pureAscii
+        ? new RegExp(`(?:^|[^a-z0-9_-])${escapeRegExp(aliasLower)}(?:$|[^a-z0-9_-])`, 'u').test(
+            strippedTaskGoalLower
+          )
+        : strippedTaskGoalLower.includes(aliasLower)
+      if (matchedExact) {
+        exactMatchedAliases.add(aliasLower)
+        if (!matchedBy.includes(aliasLower)) matchedBy.push(aliasLower)
+      }
+    }
+    if (exactMatchedAliases.size > 0) {
+      matchScore += 40
+    }
+
+    // 2. Corpus-adaptive BM25F scoring (IDF + field-weighted length normalization).
     const scoreToken = (tok: string): number => {
       if (tok.length < 2) return 0
-      if (textMatchesToken(idLower, tok)) return 18
-      if (textMatchesToken(titleLower, tok) || textMatchesToken(aliasText, tok)) return 14
-      if (textMatchesToken(summaryLower, tok) || textMatchesToken(tagText, tok)) return 10
-      return 0
+      if (exactIdMatched && tok === idLower) return 0
+      if (exactMatchedAliases.has(tok)) return 0
+      return bm25TermScore(bm25Index, docIdx, tok)
+    }
+
+    const coveredSubsegments = new Set<string>()
+    for (const tok of filteredDirectTokens) {
+      if (!compoundSegments.has(tok)) continue
+      const pts = scoreToken(tok)
+      if (pts > 0) {
+        matchScore += pts
+        if (!matchedBy.includes(tok)) matchedBy.push(tok)
+        for (const seg of compoundSegments.get(tok) ?? []) coveredSubsegments.add(seg)
+      }
     }
 
     for (const tok of filteredDirectTokens) {
+      if (compoundSegments.has(tok) || coveredSubsegments.has(tok)) continue
       const pts = scoreToken(tok)
       if (pts > 0) {
         matchScore += pts
@@ -810,8 +798,7 @@ export function discoverTaskCapabilities(options: {
       }
     }
 
-    // Score each matched synonym concept at most once (best term in the group)
-    // to prevent multi-alias synonym groups from inflating scores over direct matches.
+    // Score each matched synonym concept at most once (best BM25 term in the group).
     for (const group of matchedSynonymGroups) {
       let bestPts = 0
       let bestTok: string | undefined
@@ -874,13 +861,15 @@ export function discoverTaskCapabilities(options: {
     }
 
     // Low-confidence filter: zero candidates is a valid result (§4.2)
-    if (matchScore < 14) continue
+    if (matchScore < 6) continue
 
     const prefBonus = preferredSet.has(idLower) ? 15 : 0
     const availBonus = AVAILABILITY_RANK_BONUS[avail.availability]
     const prepPenalty = PREP_COST_PENALTY[entry.preparationCost ?? 'none']
     const transferPenalty = entry.requiresRemoteDataTransfer ? -5 : 0
-    const totalScore = matchScore + prefBonus + availBonus + prepPenalty + transferPenalty
+    const totalScore = Math.round(
+      matchScore + prefBonus + availBonus + prepPenalty + transferPenalty
+    )
 
     const nextAction = buildNextActionForRole(entry, avail.availability, context)
     const isReadOnlyRole =
