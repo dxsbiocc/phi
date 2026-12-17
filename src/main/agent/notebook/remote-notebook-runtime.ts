@@ -259,8 +259,14 @@ async function disposeRemoteNotebookBackends(state: RemoteNotebookRuntimeState):
   state.remoteNotebookSessionIds.clear()
   state.remoteHostServers.clear()
   state.projectHostProfileIds.clear()
-  await Promise.all(backends.map((backend) => backend.dispose()))
-  await Promise.all(hosts.map((host) => host.primaryBackend.runtime?.disposeAll?.()))
+  const backendResults = await Promise.allSettled(backends.map((backend) => backend.dispose()))
+  const hostResults = await Promise.allSettled(
+    hosts.map((host) => host.primaryBackend.runtime?.disposeAll?.())
+  )
+  const failed = [...backendResults, ...hostResults].find(
+    (result): result is PromiseRejectedResult => result.status === 'rejected'
+  )
+  if (failed) throw failed.reason
 }
 
 async function releaseHostReference(
@@ -280,7 +286,16 @@ async function releaseHostReference(
     return
   }
   const next = host.projects.values().next().value
-  if (next) host.primaryBackend.controller?.setProjectCwd?.(next.canonicalRoot)
+  if (!next) return
+  if (typeof host.primaryBackend.controller?.setActiveProject === 'function') {
+    host.primaryBackend.controller.setActiveProject({
+      projectCwd: next.canonicalRoot,
+      projectId: next.project.id,
+      projectName: next.project.name
+    })
+  } else {
+    host.primaryBackend.controller?.setProjectCwd?.(next.canonicalRoot)
+  }
 }
 
 export function createRemoteNotebookRuntime(
@@ -299,8 +314,18 @@ export function createRemoteNotebookRuntime(
     remoteNotebookSessionIds: state.remoteNotebookSessionIds
   })
   const disposeRemoteNotebookBackend = async (projectId: string): Promise<void> => {
-    await baseDisposal.disposeRemoteNotebookBackend(projectId)
+    let disposeError: unknown
+    let hasDisposeError = false
+    try {
+      await baseDisposal.disposeRemoteNotebookBackend(projectId)
+    } catch (error) {
+      disposeError = error
+      hasDisposeError = true
+      state.remoteNotebookBackends.delete(projectId)
+      state.remoteNotebookSessionIds.delete(projectId)
+    }
     await releaseHostReference(state, projectId)
+    if (hasDisposeError) throw disposeError
   }
   const backendFor: RemoteNotebookRuntime['remoteNotebookBackend'] = (project, sessionId) =>
     remoteNotebookBackend(state, project, sessionId)

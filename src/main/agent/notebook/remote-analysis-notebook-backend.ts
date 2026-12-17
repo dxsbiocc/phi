@@ -64,6 +64,12 @@ export type RemoteNotebookServerStatus = {
 export const REMOTE_JUPYTER_AUTO_START_TIMEOUT_MS = 10 * 60_000
 const READY_POLL_MS = 250
 
+export interface RemoteNotebookActiveProject {
+  projectCwd: string
+  projectId?: string
+  projectName?: string
+}
+
 export class RemoteNotebookRuntimeController {
   private starting?: Promise<void>
   private approval?: Promise<boolean>
@@ -71,23 +77,35 @@ export class RemoteNotebookRuntimeController {
   private lastError?: string
   private agentInitiatedStart = false
   private activeProjectCwd: string
+  private activeProjectId?: string
+  private activeProjectName?: string
 
   constructor(
     private readonly options: {
       projectCwd: string
+      projectId?: string
+      projectName?: string
       serverLabel: string
       runtime: JupyterRuntimeBackend
       /** Starts the background-job record of one startup attempt. */
-      beginJob?: () => RemoteJupyterStartJobHandle | undefined
+      beginJob?: (project: RemoteNotebookActiveProject) => RemoteJupyterStartJobHandle | undefined
     }
   ) {
     this.activeProjectCwd = options.projectCwd
+    this.activeProjectId = options.projectId
+    this.activeProjectName = options.projectName
   }
 
   private job?: RemoteJupyterStartJobHandle
 
   setProjectCwd(projectCwd: string): void {
     this.activeProjectCwd = projectCwd
+  }
+
+  setActiveProject(project: RemoteNotebookActiveProject): void {
+    this.activeProjectCwd = project.projectCwd
+    this.activeProjectId = project.projectId
+    this.activeProjectName = project.projectName
   }
 
   status(): RemoteNotebookServerStatus {
@@ -123,10 +141,18 @@ export class RemoteNotebookRuntimeController {
     }
   }
 
-  start(promptRuntimeSessionId?: string): RemoteNotebookServerStatus {
+  start(
+    promptRuntimeSessionId?: string,
+    initiatingProject?: RemoteNotebookActiveProject
+  ): RemoteNotebookServerStatus {
     if (!this.starting && !this.status().hasEndpoint) {
+      if (initiatingProject) this.setActiveProject(initiatingProject)
       this.lastError = undefined
-      const job = this.options.beginJob?.()
+      const job = this.options.beginJob?.({
+        projectCwd: this.activeProjectCwd,
+        projectId: this.activeProjectId,
+        projectName: this.activeProjectName
+      })
       this.job = job
       job?.step(`Connecting to ${this.options.serverLabel}; preparing to start remote Jupyter`, {
         code: 'connecting',
@@ -341,6 +367,7 @@ export function createRemoteAnalysisNotebookBackend(
 
 export class RemoteAnalysisNotebookBackend {
   readonly projectCwd: string
+  readonly projectId?: string
   readonly projectName: string
   readonly hostProfileId?: string
   readonly workspace: NotebookWorkspace
@@ -354,6 +381,7 @@ export class RemoteAnalysisNotebookBackend {
 
   constructor(private readonly options: RemoteBackendOptions) {
     this.projectCwd = options.projectCwd
+    this.projectId = options.projectId
     this.projectName = options.projectName
     this.hostProfileId = options.hostProfileId
     this.ownsRuntime = !options.sharedHost
@@ -450,14 +478,16 @@ export class RemoteAnalysisNotebookBackend {
     const startJobs = options.startJobs
     const controller = new RemoteNotebookRuntimeController({
       projectCwd: options.projectCwd,
+      projectId: options.projectId,
+      projectName: options.projectName,
       serverLabel: options.serverLabel,
       runtime,
       ...(startJobs
         ? {
-            beginJob: () => {
+            beginJob: (active) => {
               this.currentJob = startJobs.begin({
-                projectId: options.projectId ?? options.projectCwd,
-                projectName: options.projectName,
+                projectId: active.projectId ?? active.projectCwd,
+                projectName: active.projectName ?? options.projectName,
                 serverLabel: options.serverLabel
               })
               return this.currentJob

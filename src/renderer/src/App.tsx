@@ -725,14 +725,27 @@ function App(): React.JSX.Element {
     onUpdateProjectRemoteConnection,
     onUpdateProjectRemoteDefaults
   } = useProjects(showSnackbarError)
+  const runtimeStartLogHostIds = useMemo(
+    () =>
+      new Set(
+        projects.flatMap((project) =>
+          project.location?.kind === 'ssh' && jupyterStartupOverview.projectIds.includes(project.id)
+            ? [project.location.hostProfileId]
+            : []
+        )
+      ),
+    [jupyterStartupOverview.projectIds, projects]
+  )
   const runtimeStartLogCwds = useMemo(
     () =>
       projects.flatMap((project) =>
-        project.location?.kind === 'ssh' && jupyterStartupOverview.projectIds.includes(project.id)
+        project.location?.kind === 'ssh' &&
+        (jupyterStartupOverview.projectIds.includes(project.id) ||
+          runtimeStartLogHostIds.has(project.location.hostProfileId))
           ? [project.workingDirectory, project.location.canonicalRoot]
           : []
       ),
-    [jupyterStartupOverview.projectIds, projects]
+    [jupyterStartupOverview.projectIds, projects, runtimeStartLogHostIds]
   )
   useTerminalWorkspaceRestoration(
     rendererApi.terminal,
@@ -862,7 +875,13 @@ function App(): React.JSX.Element {
     let active = true
     void Promise.resolve().then(() => {
       if (!active) return
-      if (activeProjectId && jupyterStartupOverview.projectIds.includes(activeProjectId)) {
+      const activeMatchesStartupHost =
+        activeProjectLocation?.kind === 'ssh' &&
+        runtimeStartLogHostIds.has(activeProjectLocation.hostProfileId)
+      if (
+        (activeProjectId && jupyterStartupOverview.projectIds.includes(activeProjectId)) ||
+        activeMatchesStartupHost
+      ) {
         void refreshAnalysisJupyterRuntimeStatus()
       }
       void refreshRunningJupyterRuntimes()
@@ -872,10 +891,12 @@ function App(): React.JSX.Element {
     }
   }, [
     activeProjectId,
+    activeProjectLocation,
     isSidebarOpen,
     workspaceSidebarMode,
     jupyterStartupOverview.signature,
     jupyterStartupOverview.projectIds,
+    runtimeStartLogHostIds,
     refreshAnalysisJupyterRuntimeStatus,
     refreshRunningJupyterRuntimes
   ])
@@ -970,11 +991,24 @@ function App(): React.JSX.Element {
           item.location?.kind === 'ssh' &&
           (item.location.canonicalRoot === projectCwd || item.workingDirectory === projectCwd)
       )
-      if (project) requestBackgroundJob(jupyterProjectJobRequestKey(project.id))
+      const projectHostId =
+        project?.location?.kind === 'ssh' ? project.location.hostProfileId : undefined
+      const jobProject =
+        project && jupyterStartupOverview.projectIds.includes(project.id)
+          ? project
+          : projectHostId
+            ? (projects.find(
+                (item) =>
+                  item.location?.kind === 'ssh' &&
+                  item.location.hostProfileId === projectHostId &&
+                  jupyterStartupOverview.projectIds.includes(item.id)
+              ) ?? project)
+            : undefined
+      if (jobProject) requestBackgroundJob(jupyterProjectJobRequestKey(jobProject.id))
       else if (!projectCwd) requestBackgroundJob(LATEST_JUPYTER_JOB_KEY)
       onOpenBackgroundJobs()
     },
-    [onOpenBackgroundJobs, projects, requestBackgroundJob]
+    [jupyterStartupOverview.projectIds, onOpenBackgroundJobs, projects, requestBackgroundJob]
   )
   const onOpenWebUrl = useCallback(
     (url: string): void => {

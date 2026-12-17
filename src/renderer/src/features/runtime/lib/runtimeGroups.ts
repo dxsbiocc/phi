@@ -31,6 +31,7 @@ export function runtimeStatusesSnapshot(statuses: readonly AnalysisJupyterRuntim
       server.cleanupUnconfirmed,
       server.canAbandonCleanup,
       notebooks.sessions.map((session) => [
+        session.projectCwd,
         session.notebookPath,
         session.sessionId,
         session.state,

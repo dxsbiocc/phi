@@ -97,6 +97,20 @@ test('runtime polling detects Notebook list changes without reacting to timestam
     runtimeStatusesSnapshot([
       {
         ...runtimeStatus,
+        notebooks: {
+          ...runtimeStatus.notebooks,
+          sessions: runtimeStatus.notebooks.sessions.map((session, index) =>
+            index === 0 ? { ...session, projectCwd: '/projects/other' } : session
+          )
+        }
+      }
+    ]),
+    initial
+  )
+  assert.notEqual(
+    runtimeStatusesSnapshot([
+      {
+        ...runtimeStatus,
         server: { ...runtimeStatus.server, messageCode: 'ready' }
       }
     ]),

@@ -424,15 +424,20 @@ test('disposing one project backend leaves the other registration intact', async
 test('projects on the same SSH host share one host runtime and dispose it only after the last project closes', async () => {
   const created: FakeBackend[] = []
   let disposeAllCalls = 0
-  const promotedCwds: string[] = []
+  const promotedProjects: Array<{ projectCwd: string; projectId?: string; projectName?: string }> =
+    []
   const sharedRuntime = {
     disposeAll: async () => {
       disposeAllCalls += 1
     }
   }
   const sharedController = {
-    setProjectCwd: (cwd: string) => {
-      promotedCwds.push(cwd)
+    setActiveProject: (project: {
+      projectCwd: string
+      projectId?: string
+      projectName?: string
+    }) => {
+      promotedProjects.push(project)
     }
   }
   const sharedSessions = {}
@@ -463,8 +468,49 @@ test('projects on the same SSH host share one host runtime and dispose it only a
 
   await runtime.disposeRemoteNotebookBackend('project-a')
   assert.equal(disposeAllCalls, 0)
-  assert.deepEqual(promotedCwds, ['/canonical/project-b'])
+  assert.deepEqual(promotedProjects, [
+    { projectCwd: '/canonical/project-b', projectId: 'project-b', projectName: 'Remote project-b' }
+  ])
 
   await runtime.disposeRemoteNotebookBackend('project-b')
   assert.equal(disposeAllCalls, 1)
+})
+
+test('disposal failures still release host references and invoke runtime.disposeAll', async () => {
+  const created: FakeBackend[] = []
+  let disposeAllCalls = 0
+  const sharedRuntime = {
+    disposeAll: async () => {
+      disposeAllCalls += 1
+    }
+  }
+  const runtime = createRuntime(
+    createServices(created, {
+      createRemoteAnalysisNotebookBackend: ((options) => {
+        const backend = fakeBackend(options) as FakeBackend & {
+          runtime: typeof sharedRuntime
+          controller: Record<string, never>
+          sessions: Record<string, never>
+        }
+        backend.runtime = sharedRuntime
+        backend.controller = {}
+        backend.sessions = {}
+        backend.dispose = async () => {
+          backend.disposed += 1
+          throw new Error('ssh close failed')
+        }
+        created.push(backend)
+        return backend as unknown as RemoteAnalysisNotebookBackend
+      }) as RemoteNotebookRuntimeServices['createRemoteAnalysisNotebookBackend']
+    })
+  )
+
+  runtime.remoteNotebookBackend(remoteProject('project-a'), 'session-a')
+  await assert.rejects(() => runtime.disposeRemoteNotebookBackend('project-a'), /ssh close failed/)
+  assert.equal(disposeAllCalls, 1)
+  assert.equal(runtime.remoteNotebookSessionIds.has('project-a'), false)
+
+  runtime.remoteNotebookBackend(remoteProject('project-b'), 'session-b')
+  await assert.rejects(() => runtime.disposeRemoteNotebookBackends(), /ssh close failed/)
+  assert.equal(disposeAllCalls, 2)
 })

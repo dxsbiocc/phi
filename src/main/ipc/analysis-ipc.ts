@@ -318,7 +318,18 @@ function registerJupyterIpc(options: AnalysisIpcOptions): void {
   })
   options.ipcMain.handle(IPC.analysis.startJupyter, async (_, cwd: string) => {
     const activeRemote = findActiveRemoteBackend(options, cwd)
-    if (activeRemote) return activeRemote.controller.start()
+    if (activeRemote) {
+      return activeRemote.controller.start(
+        undefined,
+        activeRemote.projectCwd === cwd
+          ? {
+              projectCwd: activeRemote.projectCwd,
+              projectId: activeRemote.projectId,
+              projectName: activeRemote.projectName
+            }
+          : undefined
+      )
+    }
     if (
       options.jupyter.serverRegistry.activeStatuses().some((server) => server.projectCwd === cwd)
     ) {
@@ -328,10 +339,15 @@ function registerJupyterIpc(options: AnalysisIpcOptions): void {
     if (!workspace) {
       throw new Error('请选择一个已添加的项目或当前 workspace')
     }
-    return (
-      options.notebooks.operations.remoteBackendFor(workspace)?.controller.start() ??
-      options.jupyter.serverRegistry.start(workspace.workingDirectory)
-    )
+    const remote = options.notebooks.operations.remoteBackendFor(workspace)
+    if (remote) {
+      return remote.controller.start(undefined, {
+        projectCwd: remote.projectCwd,
+        projectId: remote.projectId,
+        projectName: remote.projectName
+      })
+    }
+    return options.jupyter.serverRegistry.start(workspace.workingDirectory)
   })
   options.ipcMain.handle(
     IPC.analysis.stopJupyter,
@@ -339,9 +355,11 @@ function registerJupyterIpc(options: AnalysisIpcOptions): void {
       const activeRemote = findActiveRemoteBackend(options, cwd)
       if (activeRemote) {
         await closeRemoteSessions(activeRemote, cwd)
-        return activeRemote.controller.stop({
+        const status = await activeRemote.controller.stop({
           abandonUnconfirmed: handlerOptions?.abandonUnconfirmed === true
         })
+        await closeRemoteSessions(activeRemote, cwd)
+        return status
       }
       if (
         options.jupyter.serverRegistry.activeStatuses().some((server) => server.projectCwd === cwd)
