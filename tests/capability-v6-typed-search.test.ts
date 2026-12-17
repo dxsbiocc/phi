@@ -672,3 +672,48 @@ test('strict 2-step names-only Turn 1 and direct-name Turn 2 detail contract', a
     assert.equal(dParsed.errors, undefined)
   }
 })
+
+test('long English 10x single-cell workflow query never false-locks onto singlem family typo', async () => {
+  const registry: LocalRegistry = {
+    id: 'phi-packages',
+    kind: 'official',
+    trust: 'official',
+    packages: [
+      makeWrapperEntry(
+        'module-nf-core-singlem-dbdownload',
+        'SingleM DB Download',
+        'Download SingleM metagenomic reference database',
+        { category: 'modules', tools: ['singlem'] }
+      ),
+      makeWrapperEntry(
+        'workflow-nf-core-scrnaseq',
+        'nf-core/scrnaseq',
+        'Pipeline for processing 10x Genomics single cell rnaseq data',
+        { category: 'workflows', tools: ['cellranger', 'starsolo', 'alevin'] }
+      ),
+      makeWrapperEntry(
+        'workflow-nf-core-rna-seq',
+        'nf-core/rnaseq',
+        'Bulk RNA sequencing analysis pipeline using STAR and Salmon',
+        { category: 'workflows', tools: ['star', 'salmon'] }
+      )
+    ]
+  }
+  const svc = createCapabilityService({
+    agentDir: '/tmp/phi-v6-singlecell-nonexistent',
+    appVersion: '1.0.0',
+    listInstalled: () => [],
+    loadRegistries: async () => ({ registries: [registry], errors: [] }),
+    approve: async () => true
+  })
+  const res = await svc.search(
+    {
+      runtimeSessionId: 'sess-sc',
+      type: 'wrapper',
+      query: '10x single cell RNA-seq FASTQ alignment quantification workflow'
+    },
+    CTX
+  )
+  assert.equal(res.didYouMeanFamily, undefined, 'must not trigger singlem typo guard on "single"')
+  assert.equal(res.candidates[0]?.id, 'workflow-nf-core-scrnaseq')
+})

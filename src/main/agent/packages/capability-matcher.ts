@@ -59,7 +59,10 @@ const DOMAIN_CONCEPTS: readonly DomainConcept[] = [
     zh: ['差异表达', '差异基因', '差异分析'],
     en: ['deseq2', 'edger', 'differential', 'expression', 'deg']
   },
-  { zh: ['单细胞'], en: ['scrna', 'single-cell', 'single cell', 'seurat', 'scanpy', 'anndata'] },
+  {
+    zh: ['单细胞'],
+    en: ['scrnaseq', 'scrna', 'single-cell', 'single cell', '10x', 'cellranger', 'starsolo', 'seurat', 'scanpy', 'anndata']
+  },
   { zh: ['空间转录组', '空间组学'], en: ['spatial', 'visium', 'squidpy'] },
   { zh: ['转录组'], en: ['rnaseq', 'rna-seq', 'rna', 'transcriptome', 'salmon', 'star', 'hisat2'] },
   { zh: ['富集', '通路'], en: ['enrichment', 'ora', 'gsea', 'pathway', 'go', 'kegg', 'reactome'] },

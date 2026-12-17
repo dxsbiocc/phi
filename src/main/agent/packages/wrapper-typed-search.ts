@@ -295,9 +295,90 @@ function normalizeFamilyToken(value: string): string {
   return value.trim().toLowerCase().replace(/^module-nf-core-/, '').replace(/^nf-core\/modules\//, '')
 }
 
+/** Common English / bioinformatics domain words that must NEVER be fuzzy-corrected into a module family (e.g. `single` -> `singlem`). */
+const NON_FAMILY_TYPO_WORDS = new Set([
+  'single',
+  'double',
+  'paired',
+  'short',
+  'long',
+  'bulk',
+  'total',
+  'spatial',
+  'human',
+  'mouse',
+  'genome',
+  'genomic',
+  'genomics',
+  'transcript',
+  'transcriptome',
+  'transcriptomics',
+  'expression',
+  'differential',
+  'variant',
+  'variants',
+  'methylation',
+  'chromatin',
+  'protein',
+  'proteomics',
+  'sequence',
+  'sequences',
+  'sequencing',
+  'alignment',
+  'alignments',
+  'quantification',
+  'annotation',
+  'assembly',
+  'pipeline',
+  'workflow',
+  'workflows',
+  'subworkflow',
+  'subworkflows',
+  'module',
+  'modules',
+  'wrapper',
+  'wrappers',
+  'quality',
+  'control',
+  'adapter',
+  'adapters',
+  'reads',
+  'clean',
+  'sorted',
+  'indexed',
+  'merged',
+  'filtered',
+  'matrix',
+  'counts',
+  'peaks',
+  'calling',
+  'analysis',
+  'multi',
+  'omics',
+  'clinical',
+  'cancer',
+  'tumor',
+  'immune',
+  'cells',
+  'tissue',
+  'sample',
+  'samples',
+  'library',
+  'reference',
+  'upstream',
+  'downstream',
+  'complete',
+  'standard',
+  'primary',
+  'secondary',
+  'process',
+  'processing'
+])
+
 function findClosestFamily(
   tokens: readonly string[],
-  knownFamilies: ReadonlySet<string>
+  knownFamilies: ReadonlySet<string>,
+  allowFuzzyTypo = true
 ): { familyId: string; exact: boolean; matchedToken: string } | undefined {
   // 1. Exact compound token match first (preserves `bowtie2`, `cellranger-arc`).
   for (const tok of tokens) {
@@ -307,10 +388,12 @@ function findClosestFamily(
     }
   }
 
+  if (!allowFuzzyTypo) return undefined
+
   // 2. Fuzzy edit-distance <= 2 against known families for tokens length >= 5 (e.g. `samtols` -> `samtools`).
   let best: { familyId: string; dist: number; matchedToken: string } | undefined
   for (const tok of tokens) {
-    if (tok.length < 5 || SHARED_OPERATION_WORDS.has(tok)) continue
+    if (tok.length < 5 || SHARED_OPERATION_WORDS.has(tok) || NON_FAMILY_TYPO_WORDS.has(tok)) continue
     for (const family of knownFamilies) {
       if (Math.abs(family.length - tok.length) > 2) continue
       const maxDist = tok.length >= 7 ? 2 : 1
@@ -431,10 +514,14 @@ export function rankTypedWrappers<T>(
   )
 
   // Detect family from explicit parameter or positive (non-negated) query tokens.
+  const asksWorkflowOrPipeline =
+    /\b(?:workflow|workflows|pipeline|subworkflow|subworkflows|end-to-end)\b|工作流|全流程|端到端/iu.test(
+      params.query
+    )
   const detectedFamily = explicitFamily
     ? { familyId: explicitFamily, exact: knownFamilies.has(explicitFamily), matchedToken: explicitFamily }
     : params.wrapperKind === undefined || params.wrapperKind === 'module'
-      ? findClosestFamily(compoundTokens, knownFamilies)
+      ? findClosestFamily(compoundTokens, knownFamilies, !asksWorkflowOrPipeline)
       : undefined
 
   const didYouMeanFamily =
