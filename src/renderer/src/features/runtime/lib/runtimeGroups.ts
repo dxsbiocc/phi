@@ -178,12 +178,17 @@ export function groupRuntimeStatuses(input: {
   const currentServerCwd = input.runtimeStatus?.server.projectCwd ?? input.currentCanonicalCwd
   const additional = input.additionalRuntimeStatuses ?? []
   const matchedAdditional = findMatchedAdditional(additional, currentServerCwd, currentHostKey)
+  const mergedCurrentStatus = matchedAdditional
+    ? input.runtimeStatus
+      ? mergeRuntimeStatuses(matchedAdditional, input.runtimeStatus)
+      : matchedAdditional
+    : input.runtimeStatus
   const currentEntry: TaggedRuntimeEntry = {
     projectCwd: input.projectCwd,
-    runtimeStatus: matchedAdditional ?? input.runtimeStatus,
+    runtimeStatus: mergedCurrentStatus,
     current: true,
-    kind: (matchedAdditional?.server.runtimeKind ?? currentKind) as 'local' | 'ssh',
-    serverLabel: matchedAdditional?.server.serverLabel ?? currentServerLabel
+    kind: (mergedCurrentStatus?.server.runtimeKind ?? currentKind) as 'local' | 'ssh',
+    serverLabel: mergedCurrentStatus?.server.serverLabel ?? currentServerLabel
   }
   const extraEntries = collectAdditionalEntries({
     additional,

@@ -302,3 +302,85 @@ test('backgroundEnvironment.waitUntilReady joins an in-flight cold-start scan an
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('out-of-order background remoteDoctor does not overwrite newer user-initiated availability', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'phi-doctor-order-'))
+  const agentDir = join(root, 'agent')
+  mkdirSync(agentDir)
+  try {
+    const host = saveRemoteHostProfile({ label: 'GPU Order', hostAlias: 'gpu-order' }, agentDir)
+    let releaseBackground!: () => void
+    const bgGate = new Promise<void>((resolve) => {
+      releaseBackground = resolve
+    })
+    const backgroundRun = remoteDoctor(
+      host.id,
+      undefined,
+      { probeHardware: false },
+      {
+        agentDir,
+        userInitiated: false,
+        connectImpl: async () => {
+          await bgGate
+          throw new Error('stale background timeout')
+        }
+      }
+    )
+    const userRun = remoteDoctor(
+      host.id,
+      undefined,
+      { probeHardware: false },
+      {
+        agentDir,
+        userInitiated: true,
+        connectImpl: async () => ({
+          exec: async () => ({ code: 0, stdout: '', stderr: '' }),
+          close: async () => undefined
+        })
+      }
+    )
+    const userReport = await userRun
+    assert.equal(userReport.ok, true)
+    assert.equal(getSshHostAvailability(host.id, agentDir)?.status, 'available')
+
+    releaseBackground()
+    const bgReport = await backgroundRun
+    assert.equal(bgReport.ok, false)
+    assert.equal(getSshHostAvailability(host.id, agentDir)?.status, 'available')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('remoteHostProbeStore.hydrateAvailability never overwrites fresher live status or invalidated hosts', async () => {
+  let resolveSaved!: (
+    records: { hostId: string; status: 'available' | 'unavailable'; checkedAt: string }[]
+  ) => void
+  const savedPromise = new Promise<
+    { hostId: string; status: 'available' | 'unavailable'; checkedAt: string }[]
+  >((resolve) => {
+    resolveSaved = resolve
+  })
+  const store = createRemoteHostProbeStore(() => ({
+    listRemoteHosts: async () => [],
+    listOpenSshHosts: async () => [],
+    listSshHostAvailability: () => savedPromise,
+    saveSshHostAvailability: async () => [],
+    remoteDoctor: async () => {
+      throw new Error('unexpected doctor call')
+    }
+  }))
+  const bg = store.startSilentBackgroundProbe()
+  store.recordAvailability('gpu-1', 'available')
+  store.invalidateHost('gpu-2')
+  resolveSaved([
+    { hostId: 'gpu-1', status: 'unavailable', checkedAt: '2026-01-01T00:00:00.000Z' },
+    { hostId: 'gpu-2', status: 'unavailable', checkedAt: '2026-01-01T00:00:00.000Z' },
+    { hostId: 'gpu-3', status: 'available', checkedAt: '2026-01-01T00:00:00.000Z' }
+  ])
+  await bg
+  assert.equal(store.getSnapshot().savedAvailability['gpu-1'], 'available')
+  assert.equal(store.getSnapshot().savedAvailability['gpu-2'], undefined)
+  assert.equal(store.getSnapshot().savedAvailability['gpu-3'], 'available')
+  store.dispose()
+})

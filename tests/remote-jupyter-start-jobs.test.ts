@@ -172,4 +172,14 @@ test('shared host controller updates startup job project metadata on promotion a
   assert.equal(jobs.list()[0]?.projectId, 'proj-c')
   assert.equal(jobs.list()[0]?.projectName, 'Project C')
   assert.equal(controller.status().projectCwd, '/server/project-c')
+
+  await assert.rejects(
+    controller.ensureReady(
+      { approveRemoteJupyterStart: async () => true },
+      { projectCwd: '/server/project-d', projectId: 'proj-d', projectName: 'Project D' }
+    )
+  )
+  assert.equal(jobs.list()[0]?.projectId, 'proj-d')
+  assert.equal(jobs.list()[0]?.projectName, 'Project D')
+  assert.equal(controller.status().projectCwd, '/server/project-d')
 })

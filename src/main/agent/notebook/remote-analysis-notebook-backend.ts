@@ -200,7 +200,12 @@ export class RemoteNotebookRuntimeController {
    */
   async ensureReady(
     control: NotebookToolDispatchControl = {},
-    options: { projectName?: string; timeoutMs?: number } = {}
+    options: {
+      projectCwd?: string
+      projectId?: string
+      projectName?: string
+      timeoutMs?: number
+    } = {}
   ): Promise<void> {
     const signal = control.signal
     signal?.throwIfAborted()
@@ -232,7 +237,14 @@ export class RemoteNotebookRuntimeController {
         )
       }
       if (!this.starting && !this.status().hasEndpoint) {
-        this.start(control.runtimeSessionId)
+        const initiatingProject = options.projectCwd
+          ? {
+              projectCwd: options.projectCwd,
+              projectId: options.projectId,
+              projectName: options.projectName
+            }
+          : undefined
+        this.start(control.runtimeSessionId, initiatingProject)
         if (this.starting) this.agentInitiatedStart = true
       }
     }
@@ -448,8 +460,8 @@ export class RemoteAnalysisNotebookBackend {
     try {
       if (this.ownsRuntime) {
         await this.runtime.releaseProject?.(this.projectCwd)
-        await this.sessions.closeProject(this.projectCwd)
       }
+      await this.sessions.closeProject(this.projectCwd)
     } finally {
       await this.options.projectHost.close?.()
     }
@@ -533,7 +545,11 @@ export class RemoteAnalysisNotebookBackend {
       resolveNotebookWorkspaceByCwd: () => this.workspace,
       resolveKernelsByCwd: () => this.kernels(),
       ensureJupyterServerReady: async (_cwd, control) =>
-        this.controller.ensureReady(control, { projectName: options.projectName }),
+        this.controller.ensureReady(control, {
+          projectCwd: options.projectCwd,
+          projectId: options.projectId,
+          projectName: options.projectName
+        }),
       notebookSessionRegistry: this.sessions,
       notebookExecutor: options.notebookExecutor,
       onDraftChanged: options.onDraftChanged

@@ -211,6 +211,11 @@ const inFlightRemoteDoctors = new Map<
     promise: Promise<RemoteDoctorReport>
   }
 >()
+const latestDoctorSeq = new Map<string, number>()
+
+function doctorHostSeqKey(agentDir: string, hostProfileId: string): string {
+  return JSON.stringify([agentDir, hostProfileId])
+}
 
 function sshAvailabilityStatusFromReport(result: RemoteDoctorReport): SshHostAvailabilityStatus {
   const ssh = result.checks.find((check) => check.id === 'ssh')
@@ -269,7 +274,18 @@ export async function remoteDoctor(
     const existing = inFlightRemoteDoctors.get(dedupeKey)
     if (existing && (!userInitiated || existing.userInitiated)) return existing.promise
   }
-  const task = runRemoteDoctor(hostProfileId, remotePath, selected, agentDir, dependencies)
+  const hostSeqKey = doctorHostSeqKey(agentDir, hostProfileId)
+  const seq = (latestDoctorSeq.get(hostSeqKey) ?? 0) + 1
+  latestDoctorSeq.set(hostSeqKey, seq)
+  const task = runRemoteDoctor(
+    hostProfileId,
+    remotePath,
+    selected,
+    agentDir,
+    dependencies,
+    hostSeqKey,
+    seq
+  )
   if (dependencies.skipInFlightDedupe === true) return task
   inFlightRemoteDoctors.set(dedupeKey, { hostProfileId, agentDir, userInitiated, promise: task })
   try {
@@ -286,7 +302,9 @@ async function runRemoteDoctor(
   remotePath: string | undefined,
   selected: RemoteDoctorOptions,
   agentDir: string,
-  dependencies: RemoteDoctorDependencies
+  dependencies: RemoteDoctorDependencies,
+  hostSeqKey: string,
+  seq: number
 ): Promise<RemoteDoctorReport> {
   const checks: RemoteDoctorCheck[] = []
   const now = dependencies.now ?? (() => new Date())
@@ -305,7 +323,7 @@ async function runRemoteDoctor(
     runtimeRootCheck?: Parameters<typeof report>[4]
   ): RemoteDoctorReport => {
     const result = report(hostProfileId, checks, now, capabilityProfile, runtimeRootCheck)
-    if (dependencies.persistAvailability !== false) {
+    if (dependencies.persistAvailability !== false && latestDoctorSeq.get(hostSeqKey) === seq) {
       recordRemoteDoctorAvailability(hostProfileId, result, agentDir)
     }
     return result

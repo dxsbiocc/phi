@@ -82,6 +82,7 @@ export function reduceMissingToolPromptDraft(
         ...draft,
         candidatePath: null,
         installSelected: true,
+        path: '',
         reviewingInstall: true
       }
     case 'close-install':
@@ -99,7 +100,12 @@ export function resolveMissingToolStepSelection(
 ): MissingToolStepSelection {
   const entered = draft.path.trim()
   if (entered) return { kind: 'path', path: entered }
-  if (draft.candidatePath) return { kind: 'candidate', path: draft.candidatePath }
+  if (
+    draft.candidatePath &&
+    candidates.some((candidate) => candidate.path === draft.candidatePath)
+  ) {
+    return { kind: 'candidate', path: draft.candidatePath }
+  }
   if (draft.installSelected && canInstall) return { kind: 'install' }
   if (candidates.length > 0) return { kind: 'candidate', path: candidates[0].path }
   if (canInstall) return { kind: 'install' }

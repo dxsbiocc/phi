@@ -13,7 +13,10 @@ import { createElement, type ComponentProps } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
 import { RuntimeSidebar } from '../src/renderer/src/features/runtime/RuntimeView'
-import { runtimeStatusesSnapshot } from '../src/renderer/src/features/runtime/lib/runtimeGroups'
+import {
+  groupRuntimeStatuses,
+  runtimeStatusesSnapshot
+} from '../src/renderer/src/features/runtime/lib/runtimeGroups'
 import type { AnalysisJupyterRuntimeStatus } from '../src/renderer/src/types'
 
 const runtimeStatus: AnalysisJupyterRuntimeStatus = {
@@ -691,4 +694,73 @@ test('a remote Jupyter card links to its startup log and keeps the full message 
   assert.match(markup, new RegExp(`title="${message}"`))
   assert.doesNotMatch(render({ onOpenStartLog: () => undefined }), /查看启动日志/)
   assert.doesNotMatch(render({}), /查看启动日志/)
+})
+
+test('groupRuntimeStatuses merges sessions from current runtimeStatus and matchedAdditional', () => {
+  const currentStatus: AnalysisJupyterRuntimeStatus = {
+    server: {
+      projectCwd: '/srv/proj-a',
+      runtimeKind: 'ssh',
+      serverLabel: 'da-9-7',
+      state: 'ready',
+      hasEndpoint: true,
+      remotePort: 8899
+    },
+    notebooks: {
+      activeSessionCount: 1,
+      busySessionCount: 0,
+      sessions: [
+        {
+          projectCwd: '/srv/proj-a',
+          notebookPath: '/srv/proj-a/a.ipynb',
+          sessionId: 'sess-a',
+          kernelName: 'python3',
+          kernelDisplayName: 'Python 3',
+          state: 'idle'
+        }
+      ]
+    }
+  }
+  const additionalStatus: AnalysisJupyterRuntimeStatus = {
+    server: {
+      projectCwd: '/srv/proj-b',
+      runtimeKind: 'ssh',
+      serverLabel: 'da-9-7',
+      state: 'ready',
+      hasEndpoint: true,
+      remotePort: 8899
+    },
+    notebooks: {
+      activeSessionCount: 1,
+      busySessionCount: 1,
+      sessions: [
+        {
+          projectCwd: '/srv/proj-b',
+          notebookPath: '/srv/proj-b/b.ipynb',
+          sessionId: 'sess-b',
+          kernelName: 'python3',
+          kernelDisplayName: 'Python 3',
+          state: 'busy'
+        }
+      ]
+    }
+  }
+  const groups = groupRuntimeStatuses({
+    projectCwd: 'remote://da-9-7/srv/proj-a',
+    runtimeStatus: currentStatus,
+    currentRuntimeKind: 'ssh',
+    currentServerLabel: 'da-9-7',
+    currentCanonicalCwd: '/srv/proj-a',
+    additionalRuntimeStatuses: [additionalStatus],
+    localLabel: 'Local',
+    remoteFallbackLabel: 'SSH'
+  })
+  assert.equal(groups.length, 1)
+  assert.equal(groups[0]?.entries.length, 1)
+  const mergedSessions = groups[0]?.entries[0]?.runtimeStatus?.notebooks.sessions ?? []
+  assert.deepEqual(mergedSessions.map((session) => session.notebookPath).sort(), [
+    '/srv/proj-a/a.ipynb',
+    '/srv/proj-b/b.ipynb'
+  ])
+  assert.equal(groups[0]?.entries[0]?.runtimeStatus?.notebooks.busySessionCount, 1)
 })

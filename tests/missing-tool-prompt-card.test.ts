@@ -13,6 +13,7 @@ import {
   missingToolPromptDraftForRequest,
   missingToolPromptResponse,
   reduceMissingToolPromptDraft,
+  resolveMissingToolStepSelection,
   type MissingToolPromptRequest
 } from '../src/renderer/src/features/chat/lib/missingToolPrompt'
 
@@ -233,4 +234,26 @@ test('path draft survives a live language change', () => {
 
   assert.equal(chineseDraft, englishDraft)
   assert.equal(chineseDraft.path, '/custom/envs/nextflow')
+})
+
+test('review-install clears custom path and stale candidatePath falls back cleanly', () => {
+  let draft = reduceMissingToolPromptDraft(createMissingToolPromptDraft('request-1'), {
+    type: 'enter-path',
+    path: '/tmp/custom-nextflow'
+  })
+  draft = reduceMissingToolPromptDraft(draft, { type: 'review-install' })
+  assert.equal(draft.path, '')
+  draft = reduceMissingToolPromptDraft(draft, { type: 'close-install' })
+  assert.deepEqual(resolveMissingToolStepSelection(draft, [{ path: '/opt/bin/nextflow' }], true), {
+    kind: 'install'
+  })
+
+  const staleDraft = reduceMissingToolPromptDraft(createMissingToolPromptDraft('request-1'), {
+    type: 'select-candidate',
+    path: '/removed/bin/nextflow'
+  })
+  assert.deepEqual(
+    resolveMissingToolStepSelection(staleDraft, [{ path: '/opt/bin/nextflow' }], true),
+    { kind: 'candidate', path: '/opt/bin/nextflow' }
+  )
 })

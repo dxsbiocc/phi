@@ -74,6 +74,8 @@ export function createRemoteHostProbeStore(
   }
   const listeners = new Set<() => void>()
   let startupProbePromise: Promise<void> | null = null
+  let storeGeneration = 0
+  const invalidatedHosts = new Set<string>()
 
   const emit = (): void => {
     for (const listener of listeners) listener()
@@ -103,6 +105,7 @@ export function createRemoteHostProbeStore(
       return api.remoteDoctor(hostProfileId, remotePath, options)
     },
     (hostId, state) => {
+      invalidatedHosts.delete(hostId)
       const nextDoctorStates = { ...snapshot.hostDoctorStates }
       if (state.phase === 'idle') delete nextDoctorStates[hostId]
       else nextDoctorStates[hostId] = state
@@ -129,10 +132,11 @@ export function createRemoteHostProbeStore(
     let changed = false
     const nextAvailability = { ...snapshot.savedAvailability }
     for (const record of records) {
-      if (nextAvailability[record.hostId] !== record.status) {
-        nextAvailability[record.hostId] = record.status
-        changed = true
-      }
+      if (invalidatedHosts.has(record.hostId)) continue
+      if (record.hostId in nextAvailability) continue
+      if (snapshot.hostDoctorStates[record.hostId]) continue
+      nextAvailability[record.hostId] = record.status
+      changed = true
     }
     if (changed) {
       updateSnapshot({ ...snapshot, savedAvailability: nextAvailability })
@@ -144,6 +148,7 @@ export function createRemoteHostProbeStore(
     status: SshHostAvailabilityStatus,
     options?: { persist?: boolean; checkedAt?: string }
   ): void => {
+    invalidatedHosts.delete(hostId)
     if (snapshot.savedAvailability[hostId] !== status) {
       updateSnapshot({
         ...snapshot,
@@ -176,12 +181,14 @@ export function createRemoteHostProbeStore(
     ) {
       return Promise.resolve()
     }
+    const generation = storeGeneration
     startupProbePromise = Promise.allSettled([
       api.listRemoteHosts(),
       api.listOpenSshHosts(),
       api.listSshHostAvailability()
     ])
       .then(([profiles, discovered, saved]) => {
+        if (generation !== storeGeneration) return
         if (
           profiles.status === 'rejected' &&
           discovered.status === 'rejected' &&
@@ -198,16 +205,19 @@ export function createRemoteHostProbeStore(
         }
       })
       .catch(() => {
-        startupProbePromise = null
+        if (generation === storeGeneration) startupProbePromise = null
         // Silent background detection never interrupts startup with a toast.
       })
     return startupProbePromise
   }
 
-  const probeHost = (host: Pick<RemoteHostProfile, 'id' | 'hostAlias'>): Promise<void> =>
-    doctorController.check(remoteHostDoctorTarget(host.id, host.hostAlias))
+  const probeHost = (host: Pick<RemoteHostProfile, 'id' | 'hostAlias'>): Promise<void> => {
+    invalidatedHosts.delete(host.id)
+    return doctorController.check(remoteHostDoctorTarget(host.id, host.hostAlias))
+  }
 
   const probeAllHosts = (hosts: RemoteHostProfile[], openSshHosts: OpenSshHost[]): void => {
+    invalidatedHosts.clear()
     doctorController.invalidate()
     updateSnapshot({ ...snapshot, hostDoctorStates: {} })
     for (const target of remoteHostProbeTargets(hosts, openSshHosts)) {
@@ -216,6 +226,7 @@ export function createRemoteHostProbeStore(
   }
 
   const invalidateHost = (hostId: string): void => {
+    invalidatedHosts.add(hostId)
     doctorController.invalidate(hostId)
     const nextDoctorStates = { ...snapshot.hostDoctorStates }
     const nextAvailability = { ...snapshot.savedAvailability }
@@ -232,13 +243,18 @@ export function createRemoteHostProbeStore(
   }
 
   const invalidateAll = (): void => {
+    storeGeneration += 1
+    startupProbePromise = null
+    invalidatedHosts.clear()
     doctorController.invalidate()
     updateSnapshot({ ...snapshot, hostDoctorStates: {} })
   }
 
   const dispose = (): void => {
+    storeGeneration += 1
     doctorController.dispose()
     startupProbePromise = null
+    invalidatedHosts.clear()
     listeners.clear()
     snapshot = { hostDoctorStates: {}, savedAvailability: {} }
   }

@@ -59,6 +59,7 @@ function SummaryRow({ label, value }: { label: string; value: string }): React.J
 }
 
 function OptionRow({
+  name,
   selected,
   ariaLabel,
   primary,
@@ -66,6 +67,7 @@ function OptionRow({
   monospace = false,
   onSelect
 }: {
+  name: string
   selected: boolean
   ariaLabel: string
   primary: string
@@ -87,6 +89,7 @@ function OptionRow({
       <FormControlLabel
         control={
           <Radio
+            name={name}
             size="small"
             checked={selected}
             onChange={onSelect}
@@ -210,10 +213,11 @@ export function MissingToolPromptCard({
             ) : null}
 
             {request.candidates.length > 0 || install ? (
-              <Stack spacing={0.5}>
+              <Stack spacing={0.5} role="radiogroup">
                 {request.candidates.map((candidate) => (
                   <OptionRow
                     key={`${candidate.source}:${candidate.path}`}
+                    name={`missing-tool-choice-${request.requestId}`}
                     selected={selection?.kind === 'candidate' && selection.path === candidate.path}
                     ariaLabel={`${missingToolPromptCopy.chooseCandidate}: ${candidate.path}`}
                     primary={candidate.path}
@@ -224,6 +228,7 @@ export function MissingToolPromptCard({
                 ))}
                 {install ? (
                   <OptionRow
+                    name={`missing-tool-choice-${request.requestId}`}
                     selected={selection?.kind === 'install'}
                     ariaLabel={missingToolPromptCopy.installANewEnvironment}
                     primary={missingToolPromptCopy.installANewEnvironment}
