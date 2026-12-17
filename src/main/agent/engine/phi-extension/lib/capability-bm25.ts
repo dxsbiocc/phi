@@ -116,11 +116,7 @@ export function buildCatalogBm25Index(
   return index
 }
 
-export function bm25TermScore(
-  index: CatalogBm25Index,
-  docIdx: number,
-  term: string
-): number {
+export function bm25TermScore(index: CatalogBm25Index, docIdx: number, term: string): number {
   const posting = index.postings.get(term)
   if (!posting) return 0
   const tf = posting.get(docIdx) ?? 0
@@ -129,13 +125,18 @@ export function bm25TermScore(
   const rawIdf = Math.log(1 + (index.docCount - df + 0.5) / (df + 0.5))
   const idf = df === 1 ? Math.max(Math.LN2, rawIdf) : rawIdf
   const dl = index.docLengths[docIdx] ?? 1
-  const tfNorm = (tf * (BM25_K1 + 1)) / (tf + BM25_K1 * (1 - BM25_B + (BM25_B * dl) / index.avgDocLength))
+  const tfNorm =
+    (tf * (BM25_K1 + 1)) / (tf + BM25_K1 * (1 - BM25_B + (BM25_B * dl) / index.avgDocLength))
   return idf * tfNorm * BM25_SCALE
 }
 
 const dedupedCatalogCache = new WeakMap<
   readonly CatalogCapabilityEntry[],
-  { length: number; deduped: Map<string, CatalogCapabilityEntry>; uniqueCatalog: readonly CatalogCapabilityEntry[] }
+  {
+    length: number
+    deduped: Map<string, CatalogCapabilityEntry>
+    uniqueCatalog: readonly CatalogCapabilityEntry[]
+  }
 >()
 
 export function getDedupedCatalog(

@@ -144,7 +144,10 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     deps.officialSearchTimeoutMs ?? DEFAULT_OFFICIAL_SEARCH_TIMEOUT_MS
   )
 
-  function getRegistrySnapshot(registry: LocalRegistry) {
+  function getRegistrySnapshot(registry: LocalRegistry): {
+    snapshot: LocalRegistry
+    entryByKey: Map<string, RegistryPackageEntry>
+  } {
     let cached = registrySnapshots.get(registry)
     if (!cached) {
       const snapshot = structuredClone(registry)
@@ -360,7 +363,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     assertCurrent(context)
     if (input.mode === 'detail') {
       const detail = v6SearchState.getDetail(input.runtimeSessionId, input.detailRef!)
-      if (!detail) throw new Error('未找到对应的能力详情引用，请先通过 capability_search 重新查询')
+      if (!detail) throw new Error('未找到对应的能力详情，请先通过 capability_search 获取候选名称后再查 detail')
       return { candidates: [], errors: [], officialAvailable: true, canFindExternal: false, detail }
     }
     if (input.mode === 'cursor') {

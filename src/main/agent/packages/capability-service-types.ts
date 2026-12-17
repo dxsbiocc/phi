@@ -72,7 +72,6 @@ export interface CapabilityDetailSummary {
   invoke?: string
   tools?: readonly string[]
   nextAction?: CapabilityNextAction
-  contractNote?: string
 }
 
 export interface CapabilitySearchResult {
@@ -190,7 +189,11 @@ export interface CapabilityServiceDependencies {
   /** Optional non-blocking diagnostics collector for capability search telemetry. */
   diagnostics?: CapabilityDiagnosticsCollector
   /** Optional execution profile for platform/host compatibility filtering (e.g. native Windows). */
-  executionProfile?: { readonly platform: string; readonly hostKind: string; readonly wrapperSupported: boolean }
+  executionProfile?: {
+    readonly platform: string
+    readonly hostKind: string
+    readonly wrapperSupported: boolean
+  }
   assertCurrent?: (context: PhiHostRequestContext) => void
   searchOfficial?: (
     query: string,

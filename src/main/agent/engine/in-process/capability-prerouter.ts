@@ -1,10 +1,7 @@
 import { createHash } from 'node:crypto'
 
 import { isEnabled } from '../../enablement'
-import {
-  loadOrBuildCapabilityIndex,
-  type WrapperKind
-} from '../../packages/capability-index-store'
+import { loadOrBuildCapabilityIndex, type WrapperKind } from '../../packages/capability-index-store'
 
 const silentLogger = { info: (): void => undefined, warn: (): void => undefined }
 

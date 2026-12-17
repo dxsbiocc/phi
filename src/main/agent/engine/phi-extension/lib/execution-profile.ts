@@ -8,12 +8,7 @@
 export type ExecutionPlatform = 'darwin' | 'linux' | 'win32'
 export type ExecutionHostKind = 'local' | 'wsl2' | 'ssh'
 export type ExecutionRole =
-  | 'main'
-  | 'plan_step'
-  | 'wrapper'
-  | 'plugin_agent'
-  | 'general'
-  | 'plan_inspect'
+  'main' | 'plan_step' | 'wrapper' | 'plugin_agent' | 'general' | 'plan_inspect'
 export type ExecutionWorkMode = 'auto' | 'direct' | 'plan' | 'plan_execute'
 
 export interface ExecutionProfile {

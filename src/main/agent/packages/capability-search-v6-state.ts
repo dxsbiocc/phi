@@ -28,7 +28,7 @@ const KIND_PLURAL: Record<string, string> = {
   workflow: 'workflows'
 }
 
-function formatCanonicalWrapperId(id: string): string | undefined {
+export function formatCanonicalWrapperId(id: string): string | undefined {
   const trimmed = id.trim()
   if (!trimmed) return undefined
   if (CANONICAL_WRAPPER_RE.test(trimmed)) return trimmed
@@ -89,7 +89,10 @@ export function formatCapabilitySearchResultForModel(raw: unknown): string {
     const d = res.detail as Record<string, unknown>
     const type = typeof d.type === 'string' ? d.type : 'wrapper'
     const id = typeof d.id === 'string' ? d.id : ''
-    const name = typeof d.shortName === 'string' && d.shortName ? d.shortName : formatShortCapabilityName(type, id)
+    const name =
+      typeof d.shortName === 'string' && d.shortName
+        ? d.shortName
+        : formatShortCapabilityName(type, id)
     const out: Record<string, unknown> = {
       name,
       kind: typeof d.wrapperKind === 'string' ? d.wrapperKind : type,
@@ -100,12 +103,23 @@ export function formatCapabilitySearchResultForModel(raw: unknown): string {
     }
     return JSON.stringify(out)
   }
-  const ov = res.familyOverview as { familyId?: string; totalVisible?: number; operations?: string[] } | undefined
-  if (ov && typeof ov.familyId === 'string' && Array.isArray(ov.operations) && ov.operations.length > 0) {
+  const ov = res.familyOverview as
+    { familyId?: string; totalVisible?: number; operations?: string[] } | undefined
+  if (
+    ov &&
+    typeof ov.familyId === 'string' &&
+    Array.isArray(ov.operations) &&
+    ov.operations.length > 0
+  ) {
     const fam = ov.familyId
     const out: Record<string, unknown> = {
       family: fam,
-      candidates: ov.operations.map((op) => `module:${fam}-${op}`),
+      candidates: ov.operations.map((op) => {
+        const short = formatShortCapabilityName('wrapper', op)
+        return short === fam || short.startsWith(`${fam}-`)
+          ? `module:${short}`
+          : `module:${fam}-${short}`
+      }),
       ...(typeof res.notice === 'string' && res.notice ? { notice: res.notice } : {}),
       ...(Array.isArray(res.errors) && res.errors.length > 0 ? { errors: res.errors } : {})
     }
@@ -211,7 +225,7 @@ export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySea
 
   if (hasDetail) {
     if (typeof rec.detail !== 'string' || !rec.detail.trim() || rec.detail.length > 200) {
-      throw new Error('功能搜索参数无效：detail 必须是非空 detailRef 字符串')
+      throw new Error('功能搜索参数无效：detail 必须是非空工具名称字符串')
     }
     return {
       runtimeSessionId: sessionId,

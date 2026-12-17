@@ -8,7 +8,10 @@ import {
 
 import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
-import { formatCapabilitySearchResultForModel } from './capability-search-v6-state'
+import {
+  formatCanonicalWrapperId,
+  formatCapabilitySearchResultForModel
+} from './capability-search-v6-state'
 export const CAPABILITY_HOST_METHODS = {
   search: 'capabilities.search',
   install: 'capabilities.install',
@@ -74,13 +77,15 @@ export function buildCapabilityTools(
           type: 'array',
           items: { type: 'string', minLength: 1, maxLength: 120 },
           maxItems: 10,
-          description: 'Available input types/states (e.g. ["sorted BAM", "index"]) for subworkflow stage disambiguation.'
+          description:
+            'Available input types/states (e.g. ["sorted BAM", "index"]) for subworkflow stage disambiguation.'
         },
         outputs: {
           type: 'array',
           items: { type: 'string', minLength: 1, maxLength: 120 },
           maxItems: 10,
-          description: 'Requested target deliverables (e.g. ["stats", "flagstat", "idxstats"]) for subworkflow stage disambiguation.'
+          description:
+            'Requested target deliverables (e.g. ["stats", "flagstat", "idxstats"]) for subworkflow stage disambiguation.'
         },
         detail: {
           type: 'string',
@@ -93,7 +98,8 @@ export function buildCapabilityTools(
           type: 'string',
           minLength: 1,
           maxLength: 200,
-          description: 'Opaque pagination cursor returned by a prior capability_search (mutually exclusive with query/detail).'
+          description:
+            'Opaque pagination cursor returned by a prior capability_search (mutually exclusive with query/detail).'
         },
         includeExternal: {
           type: 'boolean',
@@ -306,23 +312,14 @@ export interface WrapperInvokeHint {
   nextStep: string
 }
 
-const CANONICAL_WRAPPER_ID_RE =
-  /^[a-z][a-z0-9-]*\/(?:modules|subworkflows|workflows)\/[a-z][a-z0-9-]*$/
-const WRAPPER_PACKAGE_ID_RE =
-  /^(module|subworkflow|workflow)-(nf-core|local|[a-z][a-z0-9]*)-([a-z0-9][a-z0-9-]*)$/
-const WRAPPER_KIND_PLURAL: Record<string, string> = {
-  module: 'modules',
-  subworkflow: 'subworkflows',
-  workflow: 'workflows'
-}
-
 export function resolveCanonicalWrapperId(
   packageOrWrapperId: string,
   options?: { refreshCache?: boolean }
 ): string | undefined {
   const trimmed = packageOrWrapperId.trim()
   if (!trimmed) return undefined
-  if (CANONICAL_WRAPPER_ID_RE.test(trimmed)) return trimmed
+  const canonical = formatCanonicalWrapperId(trimmed)
+  if (canonical === trimmed) return trimmed
   try {
     if (options?.refreshCache !== false) resetWrapperCompositionCatalogCache()
     const matches = listWrapperCompositionCatalog().filter((entry) => entry.packageId === trimmed)
@@ -330,11 +327,7 @@ export function resolveCanonicalWrapperId(
   } catch {
     // Catalog inspection is best-effort; fall back to deterministic package ID mapping.
   }
-  const match = WRAPPER_PACKAGE_ID_RE.exec(trimmed)
-  if (!match) return undefined
-  const [, kind, provider, name] = match
-  const plural = WRAPPER_KIND_PLURAL[kind]
-  return plural ? `${provider}/${plural}/${name}` : undefined
+  return canonical
 }
 
 function enrichInstalledWrapperReceipt(
@@ -476,14 +469,37 @@ function enrichMcpSearchCandidates(
     unavailableServers: readonly string[]
   }
 ): unknown {
-  if (!isRecord(result) || !Array.isArray(result.candidates)) return result
+  if (!isRecord(result)) return result
   let changed = false
-  const candidates = result.candidates.map((candidate) => {
-    const next = enrichSingleMcpCandidate(candidate, runtime)
-    if (next.changed) changed = true
-    return next.value
-  })
-  return changed ? { ...result, candidates } : result
+  let nextDetail = result.detail
+  if (isRecord(result.detail)) {
+    const enriched = enrichSingleMcpCandidate(result.detail, runtime)
+    if (enriched.changed && isRecord(enriched.value)) {
+      changed = true
+      const ev = enriched.value
+      const invokeHint = isRecord(ev.invokeHint) ? ev.invokeHint : undefined
+      const liveTools = [
+        ...(Array.isArray(ev.activeTools) ? ev.activeTools : []),
+        ...(Array.isArray(ev.deferredTools) ? ev.deferredTools : [])
+      ].slice(0, 16)
+      nextDetail = {
+        ...ev,
+        ...(typeof invokeHint?.nextStep === 'string' ? { invoke: invokeHint.nextStep } : {}),
+        ...(liveTools.length > 0 ? { tools: liveTools } : {})
+      }
+    }
+  }
+  let candidates = result.candidates
+  if (Array.isArray(result.candidates)) {
+    candidates = result.candidates.map((candidate) => {
+      const next = enrichSingleMcpCandidate(candidate, runtime)
+      if (next.changed) changed = true
+      return next.value
+    })
+  }
+  return changed
+    ? { ...result, ...(nextDetail !== undefined ? { detail: nextDetail } : {}), candidates }
+    : result
 }
 
 function isInstalled(value: unknown): value is Record<string, unknown> {

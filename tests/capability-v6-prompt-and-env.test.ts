@@ -67,7 +67,9 @@ test('v6 liveResourceBlock eliminates <phi_agents> specialist duplication, conve
   const loader = { getAgentsFiles: () => ({ agentsFiles: [] }) }
   const snapshot: SessionResourceSnapshot = {
     personaMarkdown: '',
-    skills: [{ name: 'literature-review', description: 'Systematic literature search and synthesis' }],
+    skills: [
+      { name: 'literature-review', description: 'Systematic literature search and synthesis' }
+    ],
     phiAgents: [
       makeSpecialist('SingleCell', 'Single-cell RNA-seq analysis and annotation'),
       makeSpecialist('Visualization', 'Scientific figures and publication plots')
@@ -112,8 +114,18 @@ test('v6 liveResourceBlock eliminates <phi_agents> specialist duplication, conve
   const macBlock = liveResourceBlock(loader as never, snapshot, true, {
     executionProfile: resolveExecutionProfile({ platform: 'darwin', hostKind: 'local' }),
     mcpTools: [
-      { name: 'mcp__pubmed__search_articles', active: true, server: 'pubmed', tool: 'search_articles' },
-      { name: 'mcp__pubmed__fetch_abstract', active: true, server: 'pubmed', tool: 'fetch_abstract' }
+      {
+        name: 'mcp__pubmed__search_articles',
+        active: true,
+        server: 'pubmed',
+        tool: 'search_articles'
+      },
+      {
+        name: 'mcp__pubmed__fetch_abstract',
+        active: true,
+        server: 'pubmed',
+        tool: 'fetch_abstract'
+      }
     ]
   })
 
@@ -140,7 +152,12 @@ test('v6 liveResourceBlock eliminates <phi_agents> specialist duplication, conve
   const winBlock = liveResourceBlock(loader as never, snapshot, true, {
     executionProfile: resolveExecutionProfile({ platform: 'win32', hostKind: 'local' }),
     mcpTools: [
-      { name: 'mcp__pubmed__search_articles', active: true, server: 'pubmed', tool: 'search_articles' }
+      {
+        name: 'mcp__pubmed__search_articles',
+        active: true,
+        server: 'pubmed',
+        tool: 'search_articles'
+      }
     ]
   })
   assert.equal(winBlock.includes('[Workflows'), false)

@@ -66,4 +66,6 @@ if (process.argv.includes('--check')) {
 }
 
 writeFileSync(outputPath, generated, 'utf8')
-console.log(`Generated ${modules.length} main prompt modules -> ${path.relative(repoRoot, outputPath)}`)
+console.log(
+  `Generated ${modules.length} main prompt modules -> ${path.relative(repoRoot, outputPath)}`
+)

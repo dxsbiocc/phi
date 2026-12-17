@@ -25,16 +25,8 @@ function writeOfficialWebsiteRegistryFixture(
   const root = join(agentDir, 'cache', 'registries', 'phi-packages-website')
   const genDir = join(root, 'generations', generation)
   mkdirSync(genDir, { recursive: true })
-  writeFileSync(
-    join(root, 'current.json'),
-    JSON.stringify({ version: 2, generation }),
-    'utf8'
-  )
-  writeFileSync(
-    join(genDir, 'index.json'),
-    JSON.stringify({ schemaVersion: 1, packages }),
-    'utf8'
-  )
+  writeFileSync(join(root, 'current.json'), JSON.stringify({ version: 2, generation }), 'utf8')
+  writeFileSync(join(genDir, 'index.json'), JSON.stringify({ schemaVersion: 1, packages }), 'utf8')
 }
 
 test('CapabilityIndexStore persists lightweight index, hydrates on restart, and never stores credentials or volatile state', () => {
@@ -159,7 +151,10 @@ test('CapabilityIndexStore persists lightweight index, hydrates on restart, and 
 })
 
 test('CapabilityIndexStore supports incremental upsert/remove and preserves compound module families', () => {
-  assert.equal(inferWrapperKind({ id: 'module-nf-core-bowtie2-align', category: 'modules' }), 'module')
+  assert.equal(
+    inferWrapperKind({ id: 'module-nf-core-bowtie2-align', category: 'modules' }),
+    'module'
+  )
   assert.equal(inferWrapperKind({ id: 'subworkflow-nf-core-bam-stats-samtools' }), 'subworkflow')
   assert.equal(inferWrapperKind({ id: 'workflow-nf-core-rna-seq' }), 'workflow')
   assert.equal(inferWrapperKind({ id: 'custom-unknown-tool' }), undefined)
@@ -174,11 +169,14 @@ test('CapabilityIndexStore supports incremental upsert/remove and preserves comp
     primaryTool: 'bowtie2',
     operation: 'align'
   })
-  assert.deepEqual(inferModuleFamilyAndOperation('module-nf-core-cellranger-arc-mkfastq', 'module'), {
-    familyId: 'cellranger-arc',
-    primaryTool: 'cellranger-arc',
-    operation: 'mkfastq'
-  })
+  assert.deepEqual(
+    inferModuleFamilyAndOperation('module-nf-core-cellranger-arc-mkfastq', 'module'),
+    {
+      familyId: 'cellranger-arc',
+      primaryTool: 'cellranger-arc',
+      operation: 'mkfastq'
+    }
+  )
   assert.deepEqual(inferModuleFamilyAndOperation('module-nf-core-fastqc', 'module'), {
     familyId: 'fastqc',
     primaryTool: 'fastqc'

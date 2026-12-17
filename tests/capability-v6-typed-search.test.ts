@@ -14,8 +14,15 @@ import {
   createSearchV6SessionState,
   formatCapabilitySearchResultForModel
 } from '../src/main/agent/packages/capability-search-v6-state'
-import { createCapabilityService } from '../src/main/agent/packages/capability-service'
-import type { LocalRegistry, RegistryPackageEntry } from '../src/main/agent/packages/installer-types'
+import {
+  createCapabilityService,
+  type CapabilityService
+} from '../src/main/agent/packages/capability-service'
+import { buildCapabilityTools } from '../src/main/agent/packages/capability-tools'
+import type {
+  LocalRegistry,
+  RegistryPackageEntry
+} from '../src/main/agent/packages/installer-types'
 import { rankWrapperEntries } from '../src/main/agent/wrappers/composition/search'
 
 function makeWrapperEntry(
@@ -136,7 +143,7 @@ const CONTROL_GROUP_REGISTRY: LocalRegistry = {
   ]
 }
 
-function createTestService() {
+function createTestService(): CapabilityService {
   return createCapabilityService({
     agentDir: '/tmp/phi-v6-typed-search-nonexistent',
     appVersion: '1.0.0',
@@ -153,7 +160,11 @@ test('pure Chinese wrapper query does not degrade into listing all wrappers', ()
     manifest: { id: p.id, name: p.title, summary: p.summary }
   }))
   const zhOnly = rankWrapperEntries(catalog, '单细胞')
-  assert.equal(zhOnly.entries.length, 0, 'non-matching Chinese query must return 0 entries, not all')
+  assert.equal(
+    zhOnly.entries.length,
+    0,
+    'non-matching Chinese query must return 0 entries, not all'
+  )
   assert.equal(zhOnly.unmatchedWords.includes('单细胞'), true)
 
   const blank = rankWrapperEntries(catalog, '   ')
@@ -197,10 +208,7 @@ test('v6 §4.2 Module Family->Operation lookup, family browse, typo guard, and c
   assert.ok(browseRes.nextCursor, 'family browse with limit < total must return nextCursor')
 
   // 4. Cursor pagination returns next page without duplicates
-  const page2 = await svc.search(
-    { runtimeSessionId: 'sess-v6', cursor: browseRes.nextCursor },
-    CTX
-  )
+  const page2 = await svc.search({ runtimeSessionId: 'sess-v6', cursor: browseRes.nextCursor }, CTX)
   assert.equal(page2.candidates.length, 2)
   const page1Ids = new Set(browseRes.candidates.map((c) => c.id))
   for (const c of page2.candidates) {
@@ -315,7 +323,11 @@ test('v6 §4.3 Subworkflow stage disambiguation control group and same-title typ
 
   // 5. Fastp trim + FastQC -> subworkflow fastq-trim-fastp-fastqc #1
   const trimAndFastqc = await svc.search(
-    { runtimeSessionId: 'sess-v6', type: 'wrapper', query: '需要 fastp 剪切和剪切后的 FastQC 报告' },
+    {
+      runtimeSessionId: 'sess-v6',
+      type: 'wrapper',
+      query: '需要 fastp 剪切和剪切后的 FastQC 报告'
+    },
     CTX
   )
   assert.equal(trimAndFastqc.candidates[0]?.id, 'subworkflow-nf-core-fastq-trim-fastp-fastqc')
@@ -329,7 +341,12 @@ test('v6 §4.3 Subworkflow stage disambiguation control group and same-title typ
   assert.equal(mafftMod.candidates[0]?.wrapperKind, 'module')
 
   const mafftSub = await svc.search(
-    { runtimeSessionId: 'sess-v6', type: 'wrapper', wrapperKind: 'subworkflow', query: 'mafft align' },
+    {
+      runtimeSessionId: 'sess-v6',
+      type: 'wrapper',
+      wrapperKind: 'subworkflow',
+      query: 'mafft align'
+    },
     CTX
   )
   assert.equal(mafftSub.candidates[0]?.id, 'subworkflow-nf-core-mafft-align')
@@ -441,7 +458,8 @@ test('capability-matcher: compound joining (ATAC-seq -> atacseq) and Chinese dom
         id: 'mendelian-randomization',
         version: '1.0.0',
         title: 'Mendelian Randomization',
-        summary: 'Two-sample Mendelian randomization and causal inference from GWAS summary statistics',
+        summary:
+          'Two-sample Mendelian randomization and causal inference from GWAS summary statistics',
         sha256: '0'.repeat(64),
         size: 1024,
         archive: 'mendelian-randomization.tar.gz'
@@ -493,10 +511,7 @@ test('capability-matcher: compound joining (ATAC-seq -> atacseq) and Chinese dom
   )
   assert.equal(atacRes.candidates[0]?.id, 'workflow-nf-core-atacseq')
 
-  const mrRes = await svc.search(
-    { runtimeSessionId: 'sess-reg', query: '孟德尔随机化分析' },
-    CTX
-  )
+  const mrRes = await svc.search({ runtimeSessionId: 'sess-reg', query: '孟德尔随机化分析' }, CTX)
   assert.equal(mrRes.candidates[0]?.id, 'mendelian-randomization')
 
   const polishRes = await svc.search(
@@ -642,7 +657,10 @@ test('strict 2-step names-only Turn 1 and direct-name Turn 2 detail contract', a
   const sid = 'Sess-MixedCase-V6'
 
   // 1. Standard Turn 1 returns ONLY compact kind:shortName strings (zero summary/UUID/detailRef)
-  const listRes = await svc.search({ runtimeSessionId: sid, type: 'wrapper', query: 'samtools sort' }, CTX)
+  const listRes = await svc.search(
+    { runtimeSessionId: sid, type: 'wrapper', query: 'samtools sort' },
+    CTX
+  )
   const listParsed = JSON.parse(formatCapabilitySearchResultForModel(listRes))
   assert.ok(Array.isArray(listParsed.candidates) && listParsed.candidates.length > 0)
   assert.equal(listParsed.candidates[0], 'module:samtools-sort')
@@ -652,7 +670,10 @@ test('strict 2-step names-only Turn 1 and direct-name Turn 2 detail contract', a
   assert.equal(JSON.stringify(listParsed).includes('detailRef'), false)
 
   // 2. Family overview returns { family, candidates: ['module:<family>-<op>', ...] } with NO nextCursor
-  const famRes = await svc.search({ runtimeSessionId: sid, type: 'wrapper', query: 'samtools', limit: 2 }, CTX)
+  const famRes = await svc.search(
+    { runtimeSessionId: sid, type: 'wrapper', query: 'samtools', limit: 2 },
+    CTX
+  )
   const famParsed = JSON.parse(formatCapabilitySearchResultForModel(famRes))
   assert.equal(famParsed.family, 'samtools')
   assert.equal(famParsed.nextCursor, undefined)
@@ -666,7 +687,9 @@ test('strict 2-step names-only Turn 1 and direct-name Turn 2 detail contract', a
     assert.equal(dParsed.name, 'samtools-sort')
     assert.equal(dParsed.kind, 'module')
     assert.ok(typeof dParsed.description === 'string' && dParsed.description.length > 0)
-    assert.ok(typeof dParsed.invoke === 'string' && dParsed.invoke.includes('nf-core/modules/samtools-sort'))
+    assert.ok(
+      typeof dParsed.invoke === 'string' && dParsed.invoke.includes('nf-core/modules/samtools-sort')
+    )
     assert.ok(typeof dParsed.candidateId === 'string' && dParsed.candidateId.length > 0)
     assert.equal(dParsed.candidates, undefined)
     assert.equal(dParsed.errors, undefined)
@@ -716,4 +739,69 @@ test('long English 10x single-cell workflow query never false-locks onto singlem
   )
   assert.equal(res.didYouMeanFamily, undefined, 'must not trigger singlem typo guard on "single"')
   assert.equal(res.candidates[0]?.id, 'workflow-nf-core-scrnaseq')
+})
+
+test('Turn 2 detail enriches live MCP runtime active tools and familyOverview never double-prefixes', async () => {
+  const formattedFam = JSON.parse(
+    formatCapabilitySearchResultForModel({
+      candidates: [],
+      familyOverview: {
+        familyId: 'samtools',
+        totalVisible: 2,
+        operations: ['sort', 'module-nf-core-samtools-flagstat']
+      }
+    })
+  )
+  assert.deepEqual(formattedFam.candidates, ['module:samtools-sort', 'module:samtools-flagstat'])
+
+  const tools = buildCapabilityTools(
+    async (_method, params) => {
+      const rec = params as Record<string, unknown>
+      if (rec.detail) {
+        return {
+          candidates: [],
+          errors: [],
+          officialAvailable: true,
+          canFindExternal: false,
+          detail: {
+            detailRef: 'cap:v6:mcp:pubmed',
+            candidateId: 'local:mcp:pubmed',
+            type: 'mcp',
+            id: 'pubmed',
+            shortName: 'pubmed',
+            title: 'PubMed',
+            summary: 'Search biomedical literature on PubMed',
+            version: '1.0.0',
+            source: 'local',
+            installed: true,
+            enabled: true,
+            invoke: 'Activate via capability_activate({ servers: ["pubmed"] })',
+            nextAction: 'ready'
+          }
+        }
+      }
+      return { candidates: [], errors: [], officialAvailable: true, canFindExternal: false }
+    },
+    {
+      runtimeSessionId: 'sess-mcp-live',
+      inspectMcpRuntime: () => ({
+        summaries: [
+          {
+            name: 'mcp__pubmed__search_articles',
+            active: true,
+            server: 'pubmed',
+            tool: 'search_articles'
+          }
+        ],
+        unavailableServers: []
+      })
+    }
+  )
+  const searchTool = tools.find((t) => t.name === 'capability_search')!
+  const out = await searchTool.execute('tc-1', { detail: 'mcp:pubmed' }, undefined, undefined)
+  const text = out.content[0]?.type === 'text' ? out.content[0].text : ''
+  const parsed = JSON.parse(text)
+  assert.equal(parsed.name, 'pubmed')
+  assert.match(parsed.invoke, /already active in this session/i)
+  assert.deepEqual(parsed.tools, ['mcp__pubmed__search_articles'])
 })

@@ -10,7 +10,15 @@
  *      across all v6 §4.2, §4.3, §6.1 control-group scenarios.
  */
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  mkdirSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -24,7 +32,10 @@ import {
   readPersistedCapabilityIndex
 } from '../src/main/agent/packages/capability-index-store'
 import { createCapabilityService } from '../src/main/agent/packages/capability-service'
-import type { LocalRegistry, RegistryPackageEntry } from '../src/main/agent/packages/installer-types'
+import type {
+  LocalRegistry,
+  RegistryPackageEntry
+} from '../src/main/agent/packages/installer-types'
 import { rankWrapperEntries } from '../src/main/agent/wrappers/composition/search'
 
 const PHI_PACKAGES_ROOT =
@@ -161,7 +172,8 @@ function loadRealCatalog(root: string): {
 
   // 4. Wrappers (modules, subworkflows, workflows)
   for (const kindDir of ['modules', 'subworkflows', 'workflows'] as const) {
-    const kindKey = kindDir === 'modules' ? 'module' : kindDir === 'subworkflows' ? 'subworkflow' : 'workflow'
+    const kindKey =
+      kindDir === 'modules' ? 'module' : kindDir === 'subworkflows' ? 'subworkflow' : 'workflow'
     const base = join(root, 'wrappers', kindDir)
     const yamls = walkWrapperYamls(base)
     for (const ymlPath of yamls) {
@@ -170,7 +182,10 @@ function loadRealCatalog(root: string): {
       const rel = relative(base, ymlPath).replace(/\/wrapper\/wrapper\.yaml$/, '')
       const rawId = typeof doc.id === 'string' && doc.id.trim() ? doc.id.trim() : rel
       // Canonical package ID matching registry-builder convention: e.g. module-nf-core-samtools-sort
-      const pkgId = `${kindKey}-${rawId.replace(/^nf-core\/(modules|subworkflows|workflows)\//, 'nf-core-').replace(/^local\/(modules|subworkflows|workflows)\//, 'local-').replace(/[/_]+/g, '-')}`
+      const pkgId = `${kindKey}-${rawId
+        .replace(/^nf-core\/(modules|subworkflows|workflows)\//, 'nf-core-')
+        .replace(/^local\/(modules|subworkflows|workflows)\//, 'local-')
+        .replace(/[/_]+/g, '-')}`
       counts[kindKey] += 1
       packages.push({
         type: 'wrapper',
@@ -189,7 +204,7 @@ function loadRealCatalog(root: string): {
   return { packages, counts }
 }
 
-async function main() {
+async function main(): Promise<void> {
   const tLoadStart = performance.now()
   const { packages, counts } = loadRealCatalog(PHI_PACKAGES_ROOT)
   const tLoadMs = performance.now() - tLoadStart
@@ -210,7 +225,10 @@ async function main() {
     const domainPkgs = packages.filter((p) => p.type !== 'wrapper')
     const rawAllJson = JSON.stringify({ packages })
     const rawDomainJson = JSON.stringify({ packages: domainPkgs })
-    writeFileSync(join(websiteRoot, 'current.json'), JSON.stringify({ version: 2, generation: gen }))
+    writeFileSync(
+      join(websiteRoot, 'current.json'),
+      JSON.stringify({ version: 2, generation: gen })
+    )
     writeFileSync(
       join(websiteRoot, 'generations', gen, 'index.json'),
       JSON.stringify({ schemaVersion: 1, packages })
@@ -316,7 +334,15 @@ async function main() {
       label: string,
       layout: 'legacy' | 'grouped',
       profile?: ReturnType<typeof resolveExecutionProfile>
-    ) => {
+    ): {
+      label: string
+      totalBytes: number
+      liveBytes: number
+      agentsBytes: number
+      capsBytes: number
+      estTokens: number
+      hasWorkflows: boolean
+    } => {
       const baseBlocks = buildPhiMainSystemPrompt(['BASE_DEFAULT_PROMPT'], {
         workMode: 'direct',
         ...(profile ? { executionProfile: profile } : {})
@@ -345,22 +371,41 @@ async function main() {
     const v6Mac = measureScenario(
       'v6 Grouped (macOS local)',
       'grouped',
-      resolveExecutionProfile({ platform: 'darwin', hostKind: 'local', role: 'main', workMode: 'direct' })
+      resolveExecutionProfile({
+        platform: 'darwin',
+        hostKind: 'local',
+        role: 'main',
+        workMode: 'direct'
+      })
     )
     const v6Win = measureScenario(
       'v6 Grouped (Windows native, no WSL2)',
       'grouped',
-      resolveExecutionProfile({ platform: 'win32', hostKind: 'local', role: 'main', workMode: 'direct' })
+      resolveExecutionProfile({
+        platform: 'win32',
+        hostKind: 'local',
+        role: 'main',
+        workMode: 'direct'
+      })
     )
     const v6Ssh = measureScenario(
       'v6 Grouped (SSH remote)',
       'grouped',
-      resolveExecutionProfile({ platform: 'linux', hostKind: 'ssh', role: 'main', workMode: 'direct' })
+      resolveExecutionProfile({
+        platform: 'linux',
+        hostKind: 'ssh',
+        role: 'main',
+        workMode: 'direct'
+      })
     )
 
-    console.log('\n=== 3. 系统提示词字节数与去重对比 (6 installed plugins, 8 skills, 4 MCP/28 tools, 3 workflows + full installable domain/workflow catalog) ===')
+    console.log(
+      '\n=== 3. 系统提示词字节数与去重对比 (6 installed plugins, 8 skills, 4 MCP/28 tools, 3 workflows + full installable domain/workflow catalog) ==='
+    )
     for (const row of [legacyM, v6Mac, v6Win, v6Ssh]) {
-      const deltaPct = (((row.totalBytes - legacyM.totalBytes) / legacyM.totalBytes) * 100).toFixed(1)
+      const deltaPct = (((row.totalBytes - legacyM.totalBytes) / legacyM.totalBytes) * 100).toFixed(
+        1
+      )
       console.log(
         `${row.label.padEnd(38)} | total=${row.totalBytes} B (~${row.estTokens} tok, ${deltaPct}%) | live=${row.liveBytes} B | <phi_agents>=${row.agentsBytes} B | <phi_capabilities>=${row.capsBytes} B | Workflows=${row.hasWorkflows}`
       )
@@ -394,7 +439,11 @@ async function main() {
     const cases: EvalCase[] = [
       {
         name: '§4.3 只排序 BAM (samtools sort)',
-        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: '用 samtools，只排序这个 BAM' },
+        params: {
+          runtimeSessionId: 'bench-v6',
+          type: 'wrapper',
+          query: '用 samtools，只排序这个 BAM'
+        },
         check: (r) => ({
           ok: r.candidates[0]?.id === 'module-nf-core-samtools-sort',
           note: `top1=${r.candidates[0]?.id ?? 'NONE'} (${r.candidates[0]?.wrapperKind})`
@@ -461,7 +510,11 @@ async function main() {
       },
       {
         name: '§4.3 只出 FastQC 不做剪切',
-        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: '只出 FastQC 报告，不做剪切' },
+        params: {
+          runtimeSessionId: 'bench-v6',
+          type: 'wrapper',
+          query: '只出 FastQC 报告，不做剪切'
+        },
         check: (r) => ({
           ok:
             r.candidates[0]?.id === 'module-nf-core-fastqc' &&
@@ -520,12 +573,20 @@ async function main() {
         params: { runtimeSessionId: 'bench-v6', type: 'plugin', query: '单细胞' },
         check: (r) => ({
           ok: r.candidates.some((c) => c.id === 'single-cell'),
-          note: `top3=${r.candidates.slice(0, 3).map((c) => c.id).join(', ')}`
+          note: `top3=${r.candidates
+            .slice(0, 3)
+            .map((c) => c.id)
+            .join(', ')}`
         })
       },
       {
         name: '§6.1 Workflow 精准查找 rnaseq',
-        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', wrapperKind: 'workflow', query: 'rnaseq' },
+        params: {
+          runtimeSessionId: 'bench-v6',
+          type: 'wrapper',
+          wrapperKind: 'workflow',
+          query: 'rnaseq'
+        },
         check: (r) => ({
           ok: /rna-?seq/i.test(r.candidates[0]?.id ?? ''),
           note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
@@ -557,7 +618,11 @@ async function main() {
       },
       {
         name: '对抗: 不要用 fastp，只要 fastqc',
-        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: '不要用 fastp，只要 fastqc' },
+        params: {
+          runtimeSessionId: 'bench-v6',
+          type: 'wrapper',
+          query: '不要用 fastp，只要 fastqc'
+        },
         check: (r) => ({
           ok:
             r.candidates[0]?.id === 'module-nf-core-fastqc' &&
@@ -614,7 +679,9 @@ async function main() {
           query: '用 samtools 处理一下 BAM'
         },
         check: (r) => ({
-          ok: r.familyOverview?.familyId === 'samtools' && (r.familyOverview?.totalVisible ?? 0) >= 30,
+          ok:
+            r.familyOverview?.familyId === 'samtools' &&
+            (r.familyOverview?.totalVisible ?? 0) >= 30,
           note: `family=${r.familyOverview?.familyId ?? 'NONE'}, total=${r.familyOverview?.totalVisible ?? 0}`
         })
       },

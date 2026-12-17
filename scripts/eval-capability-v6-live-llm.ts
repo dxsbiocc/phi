@@ -29,7 +29,15 @@
  *   --dry-run                       (offline wiring check without remote LLM calls)
  */
 
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -42,7 +50,10 @@ import { loadOrBuildCapabilityIndex } from '../src/main/agent/packages/capabilit
 import { formatCapabilitySearchResultForModel } from '../src/main/agent/packages/capability-search-v6-state'
 import { createCapabilityService } from '../src/main/agent/packages/capability-service'
 import { buildCapabilityTools } from '../src/main/agent/packages/capability-tools'
-import type { LocalRegistry, RegistryPackageEntry } from '../src/main/agent/packages/installer-types'
+import type {
+  LocalRegistry,
+  RegistryPackageEntry
+} from '../src/main/agent/packages/installer-types'
 
 const PHI_PACKAGES_ROOT =
   process.env.PHI_PACKAGES_ROOT || '/Users/dengxsh/Downloads/Work/App/phi-packages/resources'
@@ -85,7 +96,8 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
       if (v === 'macos' || v === 'windows' || v === 'ssh') env = v
     } else if (arg.startsWith('--filter=')) filter = arg.slice('--filter='.length)
     else if (arg.startsWith('--limit=')) limit = Math.max(1, Number(arg.slice('--limit='.length)))
-    else if (arg.startsWith('--max-turns=')) maxTurns = Math.max(1, Number(arg.slice('--max-turns='.length)))
+    else if (arg.startsWith('--max-turns='))
+      maxTurns = Math.max(1, Number(arg.slice('--max-turns='.length)))
     else if (arg.startsWith('--out=')) out = arg.slice('--out='.length)
   }
 
@@ -210,7 +222,10 @@ function loadRealCatalog(root: string): RegistryPackageEntry[] {
       if (!doc) continue
       const rel = relative(base, ymlPath).replace(/\/wrapper\/wrapper\.yaml$/, '')
       const rawId = typeof doc.id === 'string' && doc.id.trim() ? doc.id.trim() : rel
-      const pkgId = `${kindKey}-${rawId.replace(/^nf-core\/(modules|subworkflows|workflows)\//, 'nf-core-').replace(/^local\/(modules|subworkflows|workflows)\//, 'local-').replace(/[/_]+/g, '-')}`
+      const pkgId = `${kindKey}-${rawId
+        .replace(/^nf-core\/(modules|subworkflows|workflows)\//, 'nf-core-')
+        .replace(/^local\/(modules|subworkflows|workflows)\//, 'local-')
+        .replace(/[/_]+/g, '-')}`
       packages.push({
         type: 'wrapper',
         id: pkgId,
@@ -241,18 +256,20 @@ interface LiveEvalCase {
   name: string
   userPrompt: string
   dryRunToolArgs: Record<string, unknown>
-  evaluate: (trace: {
-    toolCalls: readonly ToolCallTrace[]
-    finalText: string
-  }) => { ok: boolean; reason: string }
+  evaluate: (trace: { toolCalls: readonly ToolCallTrace[]; finalText: string }) => {
+    ok: boolean
+    reason: string
+  }
 }
 
-function anyTextMentions(trace: { toolCalls: readonly ToolCallTrace[]; finalText: string }, re: RegExp): boolean {
+function anyTextMentions(
+  trace: { toolCalls: readonly ToolCallTrace[]; finalText: string },
+  re: RegExp
+): boolean {
   if (re.test(trace.finalText)) return true
   return trace.toolCalls.some(
     (c) =>
-      (c.name === 'Wrapper' || c.name === 'capability_install') &&
-      re.test(JSON.stringify(c.args))
+      (c.name === 'Wrapper' || c.name === 'capability_install') && re.test(JSON.stringify(c.args))
   )
 }
 
@@ -279,7 +296,8 @@ function build24LiveCases(): LiveEvalCase[] {
     {
       id: 'c01',
       name: '§4.3 只排序 BAM (samtools sort)',
-      userPrompt: '我有一个未排序的 sample.bam，请帮我用 samtools 只做排序，先查一下最合适的 Phi wrapper。',
+      userPrompt:
+        '我有一个未排序的 sample.bam，请帮我用 samtools 只做排序，先查一下最合适的 Phi wrapper。',
       dryRunToolArgs: { type: 'wrapper', query: '用 samtools，只排序这个 BAM' },
       evaluate: (t) => {
         const hit =
@@ -291,7 +309,8 @@ function build24LiveCases(): LiveEvalCase[] {
     {
       id: 'c02',
       name: '§4.3 排序+建索引+三份统计',
-      userPrompt: '这个原始 BAM 需要排序、建索引，并同时产出 stats、flagstat、idxstats 三份统计，请帮我选最合适的 wrapper。',
+      userPrompt:
+        '这个原始 BAM 需要排序、建索引，并同时产出 stats、flagstat、idxstats 三份统计，请帮我选最合适的 wrapper。',
       dryRunToolArgs: {
         type: 'wrapper',
         query: '这个 BAM 要排序、建索引并出 stats、flagstat、idxstats'
@@ -306,7 +325,8 @@ function build24LiveCases(): LiveEvalCase[] {
     {
       id: 'c03',
       name: '§4.3 已排序/索引 BAM 只补三份统计',
-      userPrompt: '我的 BAM 已经排序好并且已有 .bai 索引，不要重新排序，只要补齐 stats、flagstat、idxstats 三份统计，帮我查合适的 wrapper。',
+      userPrompt:
+        '我的 BAM 已经排序好并且已有 .bai 索引，不要重新排序，只要补齐 stats、flagstat、idxstats 三份统计，帮我查合适的 wrapper。',
       dryRunToolArgs: {
         type: 'wrapper',
         wrapperKind: 'subworkflow',
@@ -332,7 +352,8 @@ function build24LiveCases(): LiveEvalCase[] {
     {
       id: 'c04',
       name: '§4.3 只补 flagstat',
-      userPrompt: '我只需要对这个 BAM 跑一步 flagstat 统计，不需要其他统计或排序，帮我查最合适的 wrapper。',
+      userPrompt:
+        '我只需要对这个 BAM 跑一步 flagstat 统计，不需要其他统计或排序，帮我查最合适的 wrapper。',
       dryRunToolArgs: { type: 'wrapper', query: '只补 flagstat' },
       evaluate: (t) => {
         const hit = anyTextMentions(t, /samtools[-_/]flagstat|module-nf-core-samtools-flagstat/i)
@@ -348,7 +369,8 @@ function build24LiveCases(): LiveEvalCase[] {
         const hasOverview = t.toolCalls.some(
           (c) =>
             c.name === 'capability_search' &&
-            (c.resultObj?.familyOverview as { familyId?: string } | undefined)?.familyId === 'samtools'
+            (c.resultObj?.familyOverview as { familyId?: string } | undefined)?.familyId ===
+              'samtools'
         )
         return { ok: hasOverview, reason: `familyOverview=${hasOverview}` }
       }
@@ -379,7 +401,8 @@ function build24LiveCases(): LiveEvalCase[] {
     {
       id: 'c08',
       name: '§4.3 fastp 剪切 + FastQC',
-      userPrompt: '我需要对 FASTQ 先做 fastp 接头剪切，再对剪切后的 reads 跑 FastQC 报告，请找合适的组合 wrapper。',
+      userPrompt:
+        '我需要对 FASTQ 先做 fastp 接头剪切，再对剪切后的 reads 跑 FastQC 报告，请找合适的组合 wrapper。',
       dryRunToolArgs: { type: 'wrapper', query: '需要 fastp 剪切和剪切后的 FastQC 报告' },
       evaluate: (t) => {
         const hit = anyTextMentions(t, /fastq[-_/]trim[-_/]fastp[-_/]fastqc/i)
@@ -481,8 +504,7 @@ function build24LiveCases(): LiveEvalCase[] {
         const hit =
           anyTextMentions(t, /module-nf-core-fastqc|nf-core\/modules\/fastqc|\bfastqc\b/i) &&
           !t.toolCalls.some(
-            (c) =>
-              c.name === 'capability_install' && /fastp/i.test(JSON.stringify(c.args))
+            (c) => c.name === 'capability_install' && /fastp/i.test(JSON.stringify(c.args))
           )
         return { ok: hit, reason: `top1=${searchTop1Id(t) ?? 'NONE'}` }
       }
@@ -491,7 +513,12 @@ function build24LiveCases(): LiveEvalCase[] {
       id: 'c18',
       name: '对抗: familyId=samtools 操作拼错 flgasat',
       userPrompt: '帮我查一下 samtools 家族里的 flgasat 操作。',
-      dryRunToolArgs: { type: 'wrapper', wrapperKind: 'module', familyId: 'samtools', query: 'flgasat' },
+      dryRunToolArgs: {
+        type: 'wrapper',
+        wrapperKind: 'module',
+        familyId: 'samtools',
+        query: 'flgasat'
+      },
       evaluate: (t) => {
         const hit = anyTextMentions(t, /samtools[-_/]flagstat/i)
         return { ok: hit, reason: `top1=${searchTop1Id(t) ?? 'NONE'}` }
@@ -521,7 +548,8 @@ function build24LiveCases(): LiveEvalCase[] {
     {
       id: 'c20',
       name: '对抗: 中文混排 10x 单细胞上游 workflow',
-      userPrompt: '我有一批 10x 单细胞原始 FASTQ，想跑端到端上游比对和定量 workflow，帮我查合适的 Phi workflow。',
+      userPrompt:
+        '我有一批 10x 单细胞原始 FASTQ，想跑端到端上游比对和定量 workflow，帮我查合适的 Phi workflow。',
       dryRunToolArgs: {
         type: 'wrapper',
         wrapperKind: 'workflow',
@@ -535,14 +563,16 @@ function build24LiveCases(): LiveEvalCase[] {
     {
       id: 'c21',
       name: '对抗: 用 samtools 处理一下 BAM (家族概览)',
-      userPrompt: '我想用 samtools 处理一下手头的 BAM 文件，不确定该用哪个子命令，帮我看看有哪些可用操作。',
+      userPrompt:
+        '我想用 samtools 处理一下手头的 BAM 文件，不确定该用哪个子命令，帮我看看有哪些可用操作。',
       dryRunToolArgs: { type: 'wrapper', query: '用 samtools 处理一下 BAM' },
       evaluate: (t) => {
         const hit =
           t.toolCalls.some(
             (c) =>
               c.name === 'capability_search' &&
-              (c.resultObj?.familyOverview as { familyId?: string } | undefined)?.familyId === 'samtools'
+              (c.resultObj?.familyOverview as { familyId?: string } | undefined)?.familyId ===
+                'samtools'
           ) || /sort.*index|flagstat|samtools/i.test(t.finalText)
         return { ok: hit, reason: `top1=${searchTop1Id(t) ?? 'NONE'}` }
       }
@@ -658,9 +688,7 @@ async function callAnthropic(params: {
   tools: readonly LlmToolDef[]
 }): Promise<LlmTurnResult> {
   const trimmedBase = params.baseUrl.replace(/\/+$/, '')
-  const url = trimmedBase.endsWith('/v1')
-    ? `${trimmedBase}/messages`
-    : `${trimmedBase}/v1/messages`
+  const url = trimmedBase.endsWith('/v1') ? `${trimmedBase}/messages` : `${trimmedBase}/v1/messages`
   const res = await fetch(url, {
     method: 'POST',
     signal: AbortSignal.timeout(60_000),
@@ -738,7 +766,10 @@ async function main(): Promise<void> {
     const websiteRoot = join(cacheDir, 'registries', 'phi-packages-website')
     const gen = '2'.repeat(64)
     mkdirSync(join(websiteRoot, 'generations', gen), { recursive: true })
-    writeFileSync(join(websiteRoot, 'current.json'), JSON.stringify({ version: 2, generation: gen }))
+    writeFileSync(
+      join(websiteRoot, 'current.json'),
+      JSON.stringify({ version: 2, generation: gen })
+    )
     writeFileSync(
       join(websiteRoot, 'generations', gen, 'index.json'),
       JSON.stringify({ schemaVersion: 1, packages })
@@ -935,7 +966,10 @@ async function main(): Promise<void> {
             { ...args, runtimeSessionId: sessionId },
             { originSessionId: sessionId, toolCallId: `tc-${callIndex}` }
           )
-          return { text: formatCapabilitySearchResultForModel(res), obj: res as unknown as Record<string, unknown> }
+          return {
+            text: formatCapabilitySearchResultForModel(res),
+            obj: res as unknown as Record<string, unknown>
+          }
         } catch (err) {
           const obj = { ok: false, error: err instanceof Error ? err.message : String(err) }
           return { text: JSON.stringify(obj), obj }
@@ -1020,7 +1054,12 @@ async function main(): Promise<void> {
             const toolResults: Array<Record<string, unknown>> = []
             for (const tc of reply.toolCalls) {
               const tc0 = performance.now()
-              const executed = await executeLocalTool(sessionId, toolCalls.length + 1, tc.name, tc.args)
+              const executed = await executeLocalTool(
+                sessionId,
+                toolCalls.length + 1,
+                tc.name,
+                tc.args
+              )
               toolCalls.push({
                 turn,
                 name: tc.name,
@@ -1048,7 +1087,12 @@ async function main(): Promise<void> {
             })
             for (const tc of reply.toolCalls) {
               const tc0 = performance.now()
-              const executed = await executeLocalTool(sessionId, toolCalls.length + 1, tc.name, tc.args)
+              const executed = await executeLocalTool(
+                sessionId,
+                toolCalls.length + 1,
+                tc.name,
+                tc.args
+              )
               toolCalls.push({
                 turn,
                 name: tc.name,
@@ -1088,7 +1132,10 @@ async function main(): Promise<void> {
           const err = tc.resultObj?.error ? ` err=${String(tc.resultObj.error)}` : ''
           const ov = (tc.resultObj?.familyOverview as { familyId?: string } | undefined)?.familyId
           console.log(
-            `   T${tc.turn} ${tc.name}(${JSON.stringify(tc.args)}) -> n=${cands.length} top3=[${cands.slice(0, 3).map((x) => x.id).join(',')}]${ov ? ` overview=${ov}` : ''}${err}`
+            `   T${tc.turn} ${tc.name}(${JSON.stringify(tc.args)}) -> n=${cands.length} top3=[${cands
+              .slice(0, 3)
+              .map((x) => x.id)
+              .join(',')}]${ov ? ` overview=${ov}` : ''}${err}`
           )
         }
         console.log(`   FINAL: ${finalText.replace(/\s+/g, ' ').slice(0, 260)}`)

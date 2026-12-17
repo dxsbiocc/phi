@@ -89,7 +89,12 @@ export interface WrapperTypedSearchParams {
 }
 
 export interface WrapperTypedSearchOutcome<T> {
-  readonly ranked: Array<{ item: T; wrapperKind: WrapperKind; familyId?: string; stageNote?: string }>
+  readonly ranked: Array<{
+    item: T
+    wrapperKind: WrapperKind
+    familyId?: string
+    stageNote?: string
+  }>
   readonly familyOverview?: CapabilityFamilyOverview
   readonly didYouMeanFamily?: string
   readonly totalMatched: number
@@ -235,8 +240,9 @@ function extractStageSignals(
     /(?:不做剪切|不剪切|不要剪切|跳过剪切|不修剪|不做修剪|no\s+trim|without\s+trim|skip\s+trim)/iu.test(
       qLower
     ) || [...prohibitedTokens].some((tok) => TRIM_TOOL_TOKENS.has(tok))
-  const hasSortedBam =
-    /(?:已排序|排序好|已有排序|sorted\s*bam|already\s+sorted)/iu.test(`${qLower} ${inText}`)
+  const hasSortedBam = /(?:已排序|排序好|已有排序|sorted\s*bam|already\s+sorted)/iu.test(
+    `${qLower} ${inText}`
+  )
   const hasBamIndex =
     /(?:索引可用|已有索引|已建索引|indexed\s*bam|\bbai\b|\bindex\b)/iu.test(inText) ||
     /(?:索引可用|已有索引|已建索引|already\s+indexed)/iu.test(qLower)
@@ -247,16 +253,13 @@ function extractStageSignals(
 
   const wantsSort =
     !prohibitResort &&
-    (/(?:排序|\bsort\b)/iu.test(outText) ||
-      (/(?:排序|\bsort\b)/iu.test(posLower) && !hasSortedBam))
-  const wantsIndex =
-    !hasBamIndex && (/(?:建索引|索引|\bindex\b)/iu.test(combinedOut))
-  const wantsStats =
-    /(?:\bstats\b|三份统计|全部统计|全套统计|统计报告)/iu.test(combinedOut)
+    (/(?:排序|\bsort\b)/iu.test(outText) || (/(?:排序|\bsort\b)/iu.test(posLower) && !hasSortedBam))
+  const wantsIndex = !hasBamIndex && /(?:建索引|索引|\bindex\b)/iu.test(combinedOut)
+  const wantsStats = /(?:\bstats\b|三份统计|全部统计|全套统计|统计报告)/iu.test(combinedOut)
   const wantsFlagstat = /\bflagstat\b/iu.test(combinedOut)
   const wantsIdxstats = /\bidxstats\b/iu.test(combinedOut)
   const wantsTrim =
-    !prohibitTrim && (/(?:剪切|修剪|\btrim\b|\btrimming\b|\bfastp\b)/iu.test(combinedOut))
+    !prohibitTrim && /(?:剪切|修剪|\btrim\b|\btrimming\b|\bfastp\b)/iu.test(combinedOut)
   const wantsFastqc = /\bfastqc\b/iu.test(combinedOut)
 
   const requestedOutputs = [
@@ -287,93 +290,34 @@ function extractStageSignals(
   }
 }
 
-function itemIncludesStep(item: { id: string; title: string; summary: string }, pattern: RegExp): boolean {
+function itemIncludesStep(
+  item: { id: string; title: string; summary: string },
+  pattern: RegExp
+): boolean {
   return pattern.test(`${item.id} ${item.title} ${item.summary}`)
 }
 
 function normalizeFamilyToken(value: string): string {
-  return value.trim().toLowerCase().replace(/^module-nf-core-/, '').replace(/^nf-core\/modules\//, '')
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^module-nf-core-/, '')
+    .replace(/^nf-core\/modules\//, '')
 }
 
 /** Common English / bioinformatics domain words that must NEVER be fuzzy-corrected into a module family (e.g. `single` -> `singlem`). */
-const NON_FAMILY_TYPO_WORDS = new Set([
-  'single',
-  'double',
-  'paired',
-  'short',
-  'long',
-  'bulk',
-  'total',
-  'spatial',
-  'human',
-  'mouse',
-  'genome',
-  'genomic',
-  'genomics',
-  'transcript',
-  'transcriptome',
-  'transcriptomics',
-  'expression',
-  'differential',
-  'variant',
-  'variants',
-  'methylation',
-  'chromatin',
-  'protein',
-  'proteomics',
-  'sequence',
-  'sequences',
-  'sequencing',
-  'alignment',
-  'alignments',
-  'quantification',
-  'annotation',
-  'assembly',
-  'pipeline',
-  'workflow',
-  'workflows',
-  'subworkflow',
-  'subworkflows',
-  'module',
-  'modules',
-  'wrapper',
-  'wrappers',
-  'quality',
-  'control',
-  'adapter',
-  'adapters',
-  'reads',
-  'clean',
-  'sorted',
-  'indexed',
-  'merged',
-  'filtered',
-  'matrix',
-  'counts',
-  'peaks',
-  'calling',
-  'analysis',
-  'multi',
-  'omics',
-  'clinical',
-  'cancer',
-  'tumor',
-  'immune',
-  'cells',
-  'tissue',
-  'sample',
-  'samples',
-  'library',
-  'reference',
-  'upstream',
-  'downstream',
-  'complete',
-  'standard',
-  'primary',
-  'secondary',
-  'process',
-  'processing'
-])
+const NON_FAMILY_TYPO_WORDS = new Set(
+  (
+    'single double paired short long bulk total spatial human mouse genome genomic genomics ' +
+    'transcript transcriptome transcriptomics expression differential variant variants methylation ' +
+    'chromatin protein proteomics sequence sequences sequencing alignment alignments quantification ' +
+    'annotation assembly pipeline workflow workflows subworkflow subworkflows module modules ' +
+    'wrapper wrappers quality control adapter adapters reads clean sorted indexed merged filtered ' +
+    'matrix counts peaks calling analysis multi omics clinical cancer tumor immune cells tissue ' +
+    'sample samples library reference upstream downstream complete standard primary secondary ' +
+    'process processing'
+  ).split(' ')
+)
 
 function findClosestFamily(
   tokens: readonly string[],
@@ -393,7 +337,8 @@ function findClosestFamily(
   // 2. Fuzzy edit-distance <= 2 against known families for tokens length >= 5 (e.g. `samtols` -> `samtools`).
   let best: { familyId: string; dist: number; matchedToken: string } | undefined
   for (const tok of tokens) {
-    if (tok.length < 5 || SHARED_OPERATION_WORDS.has(tok) || NON_FAMILY_TYPO_WORDS.has(tok)) continue
+    if (tok.length < 5 || SHARED_OPERATION_WORDS.has(tok) || NON_FAMILY_TYPO_WORDS.has(tok))
+      continue
     for (const family of knownFamilies) {
       if (Math.abs(family.length - tok.length) > 2) continue
       const maxDist = tok.length >= 7 ? 2 : 1
@@ -478,7 +423,11 @@ function extractOperationHints(
   if (/建索引/u.test(query) && !hints.includes('index')) {
     hints.push('index')
   }
-  if (/剪切|修剪/u.test(query) && !/不做剪切|不剪切|不要剪切|跳过剪切/u.test(query) && !hints.includes('trim')) {
+  if (
+    /剪切|修剪/u.test(query) &&
+    !/不做剪切|不剪切|不要剪切|跳过剪切/u.test(query) &&
+    !hints.includes('trim')
+  ) {
     hints.push('trim')
   }
   return hints
@@ -519,7 +468,11 @@ export function rankTypedWrappers<T>(
       params.query
     )
   const detectedFamily = explicitFamily
-    ? { familyId: explicitFamily, exact: knownFamilies.has(explicitFamily), matchedToken: explicitFamily }
+    ? {
+        familyId: explicitFamily,
+        exact: knownFamilies.has(explicitFamily),
+        matchedToken: explicitFamily
+      }
     : params.wrapperKind === undefined || params.wrapperKind === 'module'
       ? findClosestFamily(compoundTokens, knownFamilies, !asksWorkflowOrPipeline)
       : undefined
@@ -539,10 +492,14 @@ export function rankTypedWrappers<T>(
     pool = pool.filter((w) => w.wrapperKind === params.wrapperKind)
   }
   if (explicitFamily) {
-    pool = pool.filter((w) => w.wrapperKind === 'module' && w.familyId?.toLowerCase() === explicitFamily)
+    pool = pool.filter(
+      (w) => w.wrapperKind === 'module' && w.familyId?.toLowerCase() === explicitFamily
+    )
   } else if (didYouMeanFamily) {
     // Hard guard (v6 §4.2): never cross-family substitute on a family typo (`samtols sort` -> `samtools` only).
-    pool = pool.filter((w) => w.wrapperKind === 'module' && w.familyId?.toLowerCase() === didYouMeanFamily)
+    pool = pool.filter(
+      (w) => w.wrapperKind === 'module' && w.familyId?.toLowerCase() === didYouMeanFamily
+    )
   }
 
   // Step 2: Check for family-only browse (e.g. `query: "samtools"` or `"用 samtools 处理一下 BAM"` with no operation cues).
@@ -617,7 +574,9 @@ export function rankTypedWrappers<T>(
       (w.wrapperKind === 'subworkflow' &&
         itemIncludesStep(w, /\b(?:trim|fastp|fastplong|trimgalore|cutadapt|trimmomatic)\b/i)) ||
       (w.wrapperKind === 'module' &&
-        (/(?:^|[-_/])(?:trim|trimgalore|cutadapt|trimmomatic|fastp|fastplong)(?:[-_/]|$)/i.test(w.id) ||
+        (/(?:^|[-_/])(?:trim|trimgalore|cutadapt|trimmomatic|fastp|fastplong)(?:[-_/]|$)/i.test(
+          w.id
+        ) ||
           /\b(?:adapter|quality|read)[\s/]+trim(?:ming)?\b|\btrim\s+(?:adapters?|reads?)\b/i.test(
             w.summary
           )))
@@ -626,8 +585,7 @@ export function rankTypedWrappers<T>(
     }
 
     const forcesSortSubworkflow =
-      w.wrapperKind === 'subworkflow' &&
-      /(?:^|[-_/])sort(?:[-_/]|$)/i.test(w.id)
+      w.wrapperKind === 'subworkflow' && /(?:^|[-_/])sort(?:[-_/]|$)/i.test(w.id)
     if (signals.prohibitResort && forcesSortSubworkflow) {
       continue
     }
@@ -641,19 +599,29 @@ export function rankTypedWrappers<T>(
     }
 
     // Family + Operation two-level scoring for modules.
-    if (detectedFamily && w.wrapperKind === 'module' && w.familyId?.toLowerCase() === detectedFamily.familyId) {
+    if (
+      detectedFamily &&
+      w.wrapperKind === 'module' &&
+      w.familyId?.toLowerCase() === detectedFamily.familyId
+    ) {
       score += 80
       if (opHints.length > 0) {
         const opLower = (w.operation ?? '').toLowerCase()
         let opMatched = false
         for (const hint of opHints) {
-          if (opLower === hint || w.id.toLowerCase().endsWith(`-${hint}`) || w.id.toLowerCase().endsWith(`/${hint}`)) {
+          if (
+            opLower === hint ||
+            w.id.toLowerCase().endsWith(`-${hint}`) ||
+            w.id.toLowerCase().endsWith(`/${hint}`)
+          ) {
             score += 120
             opMatched = true
           } else if (opLower && hint.length >= 4) {
             const maxDist = hint.length >= 6 && opLower.length >= 5 ? 2 : 1
             const dist =
-              Math.abs(hint.length - opLower.length) <= maxDist ? levenshtein(hint, opLower) : maxDist + 1
+              Math.abs(hint.length - opLower.length) <= maxDist
+                ? levenshtein(hint, opLower)
+                : maxDist + 1
             if (dist <= maxDist) {
               score += dist === 1 ? 60 : 40
               opMatched = true
@@ -688,7 +656,11 @@ export function rankTypedWrappers<T>(
         if (matchesFlagstat) {
           // Cap BM25 summary verbosity noise when no family is named so canonical samtools wins cleanly.
           if (!detectedFamily) {
-            score = Math.min(w.baseScore, 15) + 45 + 90 + (w.familyId?.toLowerCase() === 'samtools' ? 12 : 0)
+            score =
+              Math.min(w.baseScore, 15) +
+              45 +
+              90 +
+              (w.familyId?.toLowerCase() === 'samtools' ? 12 : 0)
           } else {
             score += 45 + 90
           }
@@ -737,9 +709,13 @@ export function rankTypedWrappers<T>(
     }
 
     // Single-cell vs bulk RNA-seq disambiguation (prevents bulk `rna-seq` outranking `scrnaseq` for 10x/single-cell queries).
-    const asksSingleCell = /(?:single[- ]?cell|\bscrna(?:seq)?\b|\b10x\b|单细胞)/iu.test(params.query)
+    const asksSingleCell = /(?:single[- ]?cell|\bscrna(?:seq)?\b|\b10x\b|单细胞)/iu.test(
+      params.query
+    )
     if (asksSingleCell && w.wrapperKind === 'workflow') {
-      const isSingleCellWorkflow = /(?:scrna|single[-_ ]?cell|cellranger)/i.test(`${w.id} ${w.title} ${w.summary}`)
+      const isSingleCellWorkflow = /(?:scrna|single[-_ ]?cell|cellranger)/i.test(
+        `${w.id} ${w.title} ${w.summary}`
+      )
       if (isSingleCellWorkflow) {
         score += 120
       } else if (/(?:^|[-_/])rna[-_]?seq(?:[-_/]|$)/i.test(w.id)) {
@@ -770,11 +746,7 @@ export function rankTypedWrappers<T>(
     scored.push({ entry: w, score, ...(stageNote ? { stageNote } : {}) })
   }
 
-  scored.sort(
-    (a, b) =>
-      b.score - a.score ||
-      a.entry.id.localeCompare(b.entry.id, 'en')
-  )
+  scored.sort((a, b) => b.score - a.score || a.entry.id.localeCompare(b.entry.id, 'en'))
 
   return {
     ranked: scored.map((s) => ({
@@ -787,7 +759,6 @@ export function rankTypedWrappers<T>(
     totalMatched: scored.length
   }
 }
-
 
 export interface TypedUnifiedSelectionItem extends UnifiedSelectionItem {
   wrapperKind?: WrapperKind
@@ -831,7 +802,12 @@ function getCachedRegistryWrapperCatalog(
   for (const [key, { registry, entry }] of preferred) {
     if (entry.type !== 'wrapper') continue
     const tools = (entry as { tools?: readonly string[] }).tools ?? []
-    const meta = extractWrapperMeta({ id: entry.id, title: entry.title, category: entry.category, tools })
+    const meta = extractWrapperMeta({
+      id: entry.id,
+      title: entry.title,
+      category: entry.category,
+      tools
+    })
     keySet.add(key)
     if (meta.wrapperKind === 'module' && meta.familyId) {
       knownFamilies.add(meta.familyId.toLowerCase())
@@ -880,7 +856,10 @@ export function selectTypedWrapperEntries(params: {
     if (match.type !== 'wrapper') continue
     const key = `wrapper:${match.id}`
     const prev = scoreByKey.get(key)
-    scoreByKey.set(key, { score: (prev?.score ?? 0) + 35, ...(match.suite ? { suite: match.suite } : {}) })
+    scoreByKey.set(key, {
+      score: (prev?.score ?? 0) + 35,
+      ...(match.suite ? { suite: match.suite } : {})
+    })
   }
   const localByMergedKey = new Map<string, LocalInstalledCapability>()
   const resolveLocalMergeKey = (local: LocalInstalledCapability): string => {
@@ -927,7 +906,8 @@ export function selectTypedWrapperEntries(params: {
       id: cached.id,
       title: cached.title,
       summary: cached.summary,
-      tools: local?.tools && local.tools.length > 0 ? [...local.tools, ...cached.tools] : cached.tools,
+      tools:
+        local?.tools && local.tools.length > 0 ? [...local.tools, ...cached.tools] : cached.tools,
       wrapperKind: cached.wrapperKind,
       ...(cached.familyId ? { familyId: cached.familyId } : {}),
       ...(cached.operation ? { operation: cached.operation } : {}),
@@ -941,7 +921,11 @@ export function selectTypedWrapperEntries(params: {
     if (catalog.keySet.has(key)) continue
     const tools = local.tools ?? []
     const meta = extractWrapperMeta({ id: local.id, title: local.title, tools })
-    if (meta.wrapperKind === 'module' && meta.familyId && !catalog.knownFamilies.has(meta.familyId.toLowerCase())) {
+    if (
+      meta.wrapperKind === 'module' &&
+      meta.familyId &&
+      !catalog.knownFamilies.has(meta.familyId.toLowerCase())
+    ) {
       extendedFamilies ??= new Set(catalog.knownFamilies)
       extendedFamilies.add(meta.familyId.toLowerCase())
     }

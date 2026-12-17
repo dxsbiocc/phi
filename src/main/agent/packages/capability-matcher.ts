@@ -61,7 +61,18 @@ const DOMAIN_CONCEPTS: readonly DomainConcept[] = [
   },
   {
     zh: ['单细胞'],
-    en: ['scrnaseq', 'scrna', 'single-cell', 'single cell', '10x', 'cellranger', 'starsolo', 'seurat', 'scanpy', 'anndata']
+    en: [
+      'scrnaseq',
+      'scrna',
+      'single-cell',
+      'single cell',
+      '10x',
+      'cellranger',
+      'starsolo',
+      'seurat',
+      'scanpy',
+      'anndata'
+    ]
   },
   { zh: ['空间转录组', '空间组学'], en: ['spatial', 'visium', 'squidpy'] },
   { zh: ['转录组'], en: ['rnaseq', 'rna-seq', 'rna', 'transcriptome', 'salmon', 'star', 'hisat2'] },
@@ -201,16 +212,37 @@ const DOMAIN_CONCEPTS: readonly DomainConcept[] = [
     ]
   },
   { zh: ['免疫组库', '免疫'], en: ['immune', 'tcr', 'bcr', 'airr'] },
-  { zh: ['孟德尔随机化', '因果推断'], en: ['mendelian', 'randomization', 'mendelian-randomization', 'gwas'] },
-  { zh: ['论文润色', '语言润色', '润色', '学术润色'], en: ['manuscript-polishing', 'polishing', 'polish', 'proofread', 'editing'] },
-  { zh: ['论文写作', '撰写论文', '学术写作'], en: ['manuscript-writing', 'manuscript', 'writing', 'drafting'] },
-  { zh: ['模拟审稿', '审稿', '同行评审'], en: ['manuscript-review', 'peer-review', 'reviewer', 'review'] },
-  { zh: ['文献综述', '系统综述', '系统性文献综述'], en: ['literature-review', 'systematic', 'literature', 'review'] },
+  {
+    zh: ['孟德尔随机化', '因果推断'],
+    en: ['mendelian', 'randomization', 'mendelian-randomization', 'gwas']
+  },
+  {
+    zh: ['论文润色', '语言润色', '润色', '学术润色'],
+    en: ['manuscript-polishing', 'polishing', 'polish', 'proofread', 'editing']
+  },
+  {
+    zh: ['论文写作', '撰写论文', '学术写作'],
+    en: ['manuscript-writing', 'manuscript', 'writing', 'drafting']
+  },
+  {
+    zh: ['模拟审稿', '审稿', '同行评审'],
+    en: ['manuscript-review', 'peer-review', 'reviewer', 'review']
+  },
+  {
+    zh: ['文献综述', '系统综述', '系统性文献综述'],
+    en: ['literature-review', 'systematic', 'literature', 'review']
+  },
   { zh: ['基金申请', '标书', '课题申请'], en: ['grant-proposal', 'grant', 'proposal'] },
-  { zh: ['表观遗传', '表观组'], en: ['epigenomics', 'chromatin', 'methylation', 'chipseq', 'atacseq'] },
+  {
+    zh: ['表观遗传', '表观组'],
+    en: ['epigenomics', 'chromatin', 'methylation', 'chipseq', 'atacseq']
+  },
   { zh: ['癌症基因组', '肿瘤基因组'], en: ['cbioportal', 'cancer-omics', 'oncology', 'somatic'] },
   { zh: ['基因编辑', '敲除'], en: ['crispr', 'grna', 'sgrna', 'knockout'] },
-  { zh: ['数字病理', '病理切片', '病理'], en: ['computational-pathology', 'pathology', 'wsi', 'histology'] },
+  {
+    zh: ['数字病理', '病理切片', '病理'],
+    en: ['computational-pathology', 'pathology', 'wsi', 'histology']
+  },
   { zh: ['序列'], en: ['sequence', 'fasta', 'biopython'] }
 ]
 

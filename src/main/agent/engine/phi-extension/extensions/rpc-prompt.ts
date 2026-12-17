@@ -91,10 +91,7 @@ function buildRemoteCatalogEntries(
     if (pkg.type === 'wrapper' && installedWrapperIds.has(pkg.id)) continue
     if (pkg.type === 'skill' && installedSkillIds.has(pkg.id)) continue
     if (pkg.type === 'mcp' && connectedMcpServers.has(normMcpAlias(pkg.id))) continue
-    const mergedAliases = [
-      ...(pkg.aliases ?? []),
-      ...(pkg.tools ?? [])
-    ]
+    const mergedAliases = [...(pkg.aliases ?? []), ...(pkg.tools ?? [])]
     entries.push({
       ref: { kind: pkg.type, source: 'official_package', packageId: pkg.id, id: pkg.id },
       title: pkg.title,
@@ -178,11 +175,14 @@ export function createRpcPromptExtension(
         const renderKey = `${policy.nonce}|${policy.generation}|${effectiveWorkMode ?? ''}|${[...activeToolNames].sort().join(',')}|${[...(runtime.hiddenTools ?? [])].sort().join(',')}`
         if (renderKey !== cachedRenderKey) {
           const files = policy.personaPath
-            ? filterPersonaContextFile({ agentsFiles: [...policy.contextFiles] }, policy.personaPath)
-                .agentsFiles
+            ? filterPersonaContextFile(
+                { agentsFiles: [...policy.contextFiles] },
+                policy.personaPath
+              ).agentsFiles
             : [...policy.contextFiles]
           const tools = activeToolNames.map((name) => session.getToolByName(name))
-          if (tools.some((tool) => !tool)) throw new Error('Phi prompt tool metadata is unavailable')
+          if (tools.some((tool) => !tool))
+            throw new Error('Phi prompt tool metadata is unavailable')
           // Explicit empty skills/custom/append sources prevent foreign disk discovery;
           // trusted skills remain described by the already-installed Phi host tools.
           const built = await pi.pi.buildSystemPrompt({

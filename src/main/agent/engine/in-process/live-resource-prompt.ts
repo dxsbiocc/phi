@@ -339,9 +339,7 @@ function buildLiveResourceBlockWithStats(
           mcpTools: options.mcpTools,
           mcpServerSummaries,
           unavailableMcpServers: options.unavailableMcpServers,
-          installableMcp: catalogPackages
-            .filter((pkg) => pkg.type === 'mcp')
-            .map(toCatalogItem),
+          installableMcp: catalogPackages.filter((pkg) => pkg.type === 'mcp').map(toCatalogItem),
           installedWorkflows: wrappers.filter(
             (w) =>
               w.wrapperKind === 'workflow' ||
@@ -597,10 +595,7 @@ export function toCatalogEntriesFromSnapshot(
     if (pkg.type === 'skill' && installedSkillIds.has(pkg.id)) continue
     if (pkg.type === 'plugin' && installedPluginIds.has(pkg.id)) continue
     if (pkg.type === 'mcp' && connectedMcpServers.has(normMcpAlias(pkg.id))) continue
-    const pkgAliases = [
-      ...(pkg.aliases ?? []),
-      ...(pkg.tools ?? [])
-    ]
+    const pkgAliases = [...(pkg.aliases ?? []), ...(pkg.tools ?? [])]
     entries.push({
       ref: {
         kind: pkg.type,

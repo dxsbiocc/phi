@@ -6,10 +6,7 @@
  * dependencies and obeys the kernel boundary contract.
  */
 
-import {
-  isCapabilityCompatibleWithProfile,
-  type ExecutionProfile
-} from './execution-profile'
+import { isCapabilityCompatibleWithProfile, type ExecutionProfile } from './execution-profile'
 
 export const DIRECT_NATIVE_MCP_THRESHOLD = 24
 export const MAX_ACTIVE_NATIVE_MCP = 32
@@ -240,14 +237,14 @@ function renderWrappersSection(
   const lines = ['Wrappers (delegate via `Wrapper`):']
   for (const wrapper of visible) {
     const summary = truncateSummary(wrapper.summary || wrapper.title)
-    const tools = (wrapper.tools ?? [])
-      .map((item) => item.trim())
-      .filter((item) => item.length > 0)
+    const tools = (wrapper.tools ?? []).map((item) => item.trim()).filter((item) => item.length > 0)
     const toolsSuffix =
       tools.length > 0
         ? ` [tools: ${tools.slice(0, 8).join(', ')}${tools.length > 8 ? ', …' : ''}]`
         : ''
-    lines.push(summary ? `- ${wrapper.id} — ${summary}${toolsSuffix}` : `- ${wrapper.id}${toolsSuffix}`)
+    lines.push(
+      summary ? `- ${wrapper.id} — ${summary}${toolsSuffix}` : `- ${wrapper.id}${toolsSuffix}`
+    )
   }
   const remaining = sorted.length - visible.length
   if (remaining > 0) {
@@ -417,15 +414,16 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
   }
 
   // 5. MCP (server-level grouped by available / activate / unavailable / installable)
-  const serverStates = new Map<string, { hasNative: boolean; hasDeferred: boolean; summary?: string }>()
+  const serverStates = new Map<
+    string,
+    { hasNative: boolean; hasDeferred: boolean; summary?: string }
+  >()
   for (const tool of input.mcpTools ?? []) {
     if (!tool.name) continue
     const explicitServer = tool.server?.trim()
     const explicitTool = tool.tool?.trim()
     const { server } =
-      explicitServer && explicitTool
-        ? { server: explicitServer }
-        : parseMcpToolName(tool.name)
+      explicitServer && explicitTool ? { server: explicitServer } : parseMcpToolName(tool.name)
     if (!server) continue
     let state = serverStates.get(server)
     if (!state) {
@@ -443,7 +441,9 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
 
   const availableServers: [string, string | undefined, boolean][] = []
   const activateServers: [string, string | undefined][] = []
-  for (const [server, state] of [...serverStates.entries()].sort(([a], [b]) => stableCompare(a, b))) {
+  for (const [server, state] of [...serverStates.entries()].sort(([a], [b]) =>
+    stableCompare(a, b)
+  )) {
     if (state.hasNative) availableServers.push([server, state.summary, state.hasDeferred])
     else if (state.hasDeferred) activateServers.push([server, state.summary])
   }
