@@ -5,10 +5,7 @@ import {
   nowHighResMs,
   recordCapabilityDiagnostic
 } from '../engine/phi-extension/lib/capability-diagnostics'
-import {
-  isCapabilityCompatibleWithProfile,
-  resolveExecutionProfile
-} from '../engine/phi-extension/lib/execution-profile'
+import { isCapabilityCompatibleWithProfile } from '../engine/phi-extension/lib/execution-profile'
 import type { PhiHostRequestContext } from '../engine/types'
 import { resetWrapperCompositionCatalogCache } from '../wrappers/composition/discovery'
 import {
@@ -39,7 +36,6 @@ import {
 } from './capability-search-selection'
 import {
   createCapabilitySearchSessionState,
-  fitCandidatesToTextBudget,
   parseCapDetailRef,
   parseCapabilitySearchInput,
   sanitizeDetailRefGeneration
@@ -56,17 +52,18 @@ import {
   installInput,
   isAuthOnlyMcpInstall,
   packageEnabled,
+  paginateGatedSearchCandidates,
   parseOfficialCandidateId,
   planFingerprint,
   prepareApprovedContent,
-  refreshLocalLiveEnabled,
   relevantPackageKeys,
-  shadowCandidateWithLocal,
-  sourceLabel
+  sanitizeDetailForRole,
+  sourceLabel,
+  toResolvedExecutionProfile
 } from './capability-service-helpers'
+import { createCandidateMaterializer } from './capability-service-materialize'
 import type {
   CapabilityApprovalRequest,
-  CapabilityCandidate,
   CapabilityInstallResult,
   CapabilitySearchResult,
   CapabilityService,
@@ -120,6 +117,11 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
   const candidatesStore = createCandidateMemoryStore(deps)
   let currentIndexGeneration = 'gen0'
   const searchState = createCapabilitySearchSessionState(() => currentIndexGeneration)
+  const { materializeCandidate, materializeCandidatesFast } = createCandidateMaterializer({
+    deps,
+    candidatesStore,
+    searchState
+  })
   const registryIndexCache = new Map<string, CachedSearchIndex<IndexedRegistryEntry>>()
   const localIndexCache = new Map<string, CachedSearchIndex<LocalInstalledCapability>>()
   const cachedLocalByGen = new Map<string, readonly LocalInstalledCapability[]>()
@@ -171,7 +173,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     }
   }
 
-  function getInstalledForGeneration(_generation: string): {
+  function getInstalledLive(): {
     installed: InstalledPackage[]
     installedByKey: Map<string, InstalledPackage>
   } {
@@ -210,156 +212,6 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     )
   }
 
-  function finalizeCandidate(
-    sessionId: string,
-    built: CapabilityCandidate,
-    wrapperKind?: TypedUnifiedSelectionItem['wrapperKind'],
-    familyId?: string
-  ): CapabilityCandidate {
-    const wMeta =
-      built.type === 'wrapper' && !wrapperKind
-        ? extractWrapperMeta({ id: built.id, title: built.title, tools: built.tools })
-        : undefined
-    const resolvedKind = wrapperKind ?? wMeta?.wrapperKind
-    const resolvedFamily = familyId ?? wMeta?.familyId
-    const enriched: CapabilityCandidate = {
-      ...built,
-      ...(resolvedKind ? { wrapperKind: resolvedKind } : {}),
-      ...(resolvedFamily ? { familyId: resolvedFamily } : {})
-    }
-    return { ...enriched, detailRef: searchState.rememberDetail(sessionId, enriched) }
-  }
-
-  function tryMaterializeCandidateSync(
-    sessionId: string,
-    item: TypedUnifiedSelectionItem,
-    installed: InstalledPackage[],
-    installedByKey: ReadonlyMap<string, InstalledPackage>,
-    cwd?: string
-  ): CapabilityCandidate | undefined {
-    const { registry, entry, indexEntry, suite, wrapperKind, familyId } = item
-    if (indexEntry && indexEntry.type === 'mcp' && indexEntry.authKind && deps.checkIndexMcpAuth) {
-      return undefined
-    }
-    if (!indexEntry && registry && entry && entry.type === 'mcp' && deps.inspectMcpAuth) {
-      return undefined
-    }
-    const local = item.local ? refreshLocalLiveEnabled(item.local, deps, cwd) : undefined
-    let built: CapabilityCandidate
-    if (indexEntry) {
-      const shadowed = shadowCandidateWithLocal(
-        candidatesStore.rememberDeferredIndex(sessionId, indexEntry, installedByKey, suite),
-        local
-      )
-      built = { ...shadowed, nextAction: computeNextAction(shadowed) }
-    } else if (registry && entry) {
-      const shadowed = shadowCandidateWithLocal(
-        candidatesStore.rememberRegistry(
-          sessionId,
-          registry,
-          entry,
-          installed,
-          undefined,
-          suite,
-          installedByKey
-        ),
-        local
-      )
-      built = { ...shadowed, nextAction: computeNextAction(shadowed) }
-    } else {
-      built = candidatesStore.rememberLocal(sessionId, local!, cwd)
-    }
-    return finalizeCandidate(sessionId, built, wrapperKind, familyId)
-  }
-
-  async function materializeCandidate(
-    sessionId: string,
-    item: TypedUnifiedSelectionItem,
-    installed: InstalledPackage[],
-    installedByKey: ReadonlyMap<string, InstalledPackage>,
-    context: PhiHostRequestContext,
-    cwd?: string
-  ): Promise<CapabilityCandidate> {
-    const syncBuilt = tryMaterializeCandidateSync(sessionId, item, installed, installedByKey, cwd)
-    if (syncBuilt) return syncBuilt
-    const { registry, entry, indexEntry, suite, wrapperKind, familyId } = item
-    const local = item.local ? refreshLocalLiveEnabled(item.local, deps, cwd) : undefined
-    let built: CapabilityCandidate
-    if (indexEntry) {
-      const shadowed = shadowCandidateWithLocal(
-        candidatesStore.rememberDeferredIndex(sessionId, indexEntry, installedByKey, suite),
-        local
-      )
-      const auth = await deps.checkIndexMcpAuth!(
-        {
-          id: indexEntry.id,
-          authKind: indexEntry.authKind!,
-          ...(indexEntry.authUrl ? { authUrl: indexEntry.authUrl } : {}),
-          installed: shadowed.installed
-        },
-        context.signal
-      ).catch(() => undefined)
-      const candidate = auth ? { ...shadowed, ...auth } : shadowed
-      built = { ...candidate, nextAction: computeNextAction(candidate) }
-    } else {
-      const shadowed = shadowCandidateWithLocal(
-        candidatesStore.rememberRegistry(
-          sessionId,
-          registry!,
-          entry!,
-          installed,
-          undefined,
-          suite,
-          installedByKey
-        ),
-        local
-      )
-      const current = installedByKey.get(`${entry!.type}:${entry!.id}`)
-      const auth = await deps.inspectMcpAuth!(
-        { registry: registry!, entry: entry!, installed: current },
-        context.signal
-      ).catch(() => undefined)
-      const candidate = auth ? { ...shadowed, ...auth } : shadowed
-      built = { ...candidate, nextAction: computeNextAction(candidate) }
-    }
-    return finalizeCandidate(sessionId, built, wrapperKind, familyId)
-  }
-
-  async function materializeCandidatesFast(
-    sessionId: string,
-    items: readonly TypedUnifiedSelectionItem[],
-    installed: InstalledPackage[],
-    installedByKey: ReadonlyMap<string, InstalledPackage>,
-    context: PhiHostRequestContext,
-    cwd?: string
-  ): Promise<CapabilityCandidate[]> {
-    const out = new Array<CapabilityCandidate>(items.length)
-    let pendingAsync: Array<Promise<void>> | undefined
-    for (let i = 0; i < items.length; i += 1) {
-      const syncItem = tryMaterializeCandidateSync(
-        sessionId,
-        items[i]!,
-        installed,
-        installedByKey,
-        cwd
-      )
-      if (syncItem) {
-        out[i] = syncItem
-      } else {
-        pendingAsync ??= []
-        pendingAsync.push(
-          materializeCandidate(sessionId, items[i]!, installed, installedByKey, context, cwd).then(
-            (resolved) => {
-              out[i] = resolved
-            }
-          )
-        )
-      }
-    }
-    if (pendingAsync) await Promise.all(pendingAsync)
-    return out
-  }
-
   async function resolveUncachedDetail(
     sessionId: string,
     rawTarget: string,
@@ -388,9 +240,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         executionProfile: profile
       })
       if (!bestItem) return undefined
-      const { installed, installedByKey } = getInstalledForGeneration(
-        snapshot.metadata.indexGeneration
-      )
+      const { installed, installedByKey } = getInstalledLive()
       const candidate = await materializeCandidate(
         sessionId,
         bestItem,
@@ -489,9 +339,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       ? Math.min(outcome.selected.length, 200)
       : Math.max(input.limit * 2, 20)
     const selected = outcome.selected.slice(0, maxMaterialize)
-    const { installed, installedByKey } = getInstalledForGeneration(
-      snapshot.metadata.indexGeneration
-    )
+    const { installed, installedByKey } = getInstalledLive()
     const allCandidates = await materializeCandidatesFast(
       input.runtimeSessionId,
       selected,
@@ -502,30 +350,20 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     )
     const canInstall =
       !executionProfile?.activeTools || executionProfile.activeTools.has('capability_install')
-    const gatedCandidates = canInstall
-      ? allCandidates
-      : allCandidates.map((c) => {
-          if (c.installed && c.enabled) return c
-          const { candidateId: _omitted, ...rest } = c
-          return { ...rest, candidateId: '' }
-        })
-    const overviewReserve = outcome.familyOverview
-      ? JSON.stringify({
-          family: outcome.familyOverview.familyId,
-          totalVisible: outcome.familyOverview.totalVisible,
-          operations: outcome.familyOverview.operations
-        }).length + 192
-      : 256
-    const candidates = fitCandidatesToTextBudget(
-      gatedCandidates.slice(0, input.limit),
-      undefined,
-      overviewReserve
-    )
-    const remainingCandidates = gatedCandidates.slice(candidates.length)
-    const nextCursor =
-      remainingCandidates.length > 0
-        ? searchState.createCursor(input.runtimeSessionId, remainingCandidates, input.limit)
-        : undefined
+    const errors =
+      snapshot.metadata.status === 'incomplete' && snapshot.metadata.warnings?.length
+        ? [...snapshot.metadata.warnings]
+        : []
+    const { candidates, nextCursor } = paginateGatedSearchCandidates({
+      allCandidates,
+      canInstall,
+      limit: input.limit,
+      runtimeSessionId: input.runtimeSessionId,
+      searchState,
+      familyOverview: outcome.familyOverview,
+      errors,
+      didYouMeanFamily: outcome.didYouMeanFamily
+    })
     assertCurrent(context)
 
     recordCapabilityDiagnostic(
@@ -544,44 +382,13 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
 
     return {
       candidates,
-      errors:
-        snapshot.metadata.status === 'incomplete' && snapshot.metadata.warnings?.length
-          ? [...snapshot.metadata.warnings]
-          : [],
+      errors,
       officialAvailable: view.hasOfficialCatalog,
       canFindExternal: candidates.length === 0 && view.hasOfficialCatalog,
       ...(outcome.familyOverview ? { familyOverview: outcome.familyOverview } : {}),
       ...(outcome.didYouMeanFamily ? { didYouMeanFamily: outcome.didYouMeanFamily } : {}),
       ...(nextCursor ? { nextCursor } : {})
     }
-  }
-
-  function sanitizeDetailForRole(
-    detail: NonNullable<CapabilitySearchResult['detail']>,
-    canInstall: boolean
-  ): NonNullable<CapabilitySearchResult['detail']> {
-    if (canInstall || (detail.installed && detail.enabled)) return detail
-    const { candidateId: _omitted, nextAction, ...rest } = detail
-    const invoke =
-      typeof detail.invoke === 'string' && detail.invoke.includes('capability_install')
-        ? 'Not installed; installation requires an execution role with capability_install enabled.'
-        : detail.invoke
-    return {
-      ...rest,
-      invoke,
-      ...(nextAction && nextAction !== 'install' ? { nextAction } : {})
-    }
-  }
-
-  function toResolvedExecutionProfile(
-    profile: CapabilityServiceDependencies['executionProfile']
-  ) {
-    if (!profile) return undefined
-    return resolveExecutionProfile({
-      platform: profile.platform,
-      hostKind:
-        profile.hostKind === 'ssh' || profile.hostKind === 'wsl2' ? profile.hostKind : 'local'
-    })
   }
 
   async function search(
@@ -766,30 +573,18 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     )
     const canInstall =
       !profile?.activeTools || profile.activeTools.has('capability_install')
-    const gatedCandidates = canInstall
-      ? allCandidates
-      : allCandidates.map((c) => {
-          if (c.installed && c.enabled) return c
-          const { candidateId: _omitted, ...rest } = c
-          return { ...rest, candidateId: '' }
-        })
-    const overviewReserve = typedOutcome?.familyOverview
-      ? JSON.stringify({
-          family: typedOutcome.familyOverview.familyId,
-          totalVisible: typedOutcome.familyOverview.totalVisible,
-          operations: typedOutcome.familyOverview.operations
-        }).length + 192
-      : 256
-    const candidates = fitCandidatesToTextBudget(
-      gatedCandidates.slice(0, input.limit),
-      undefined,
-      overviewReserve
-    )
-    const remainingCandidates = gatedCandidates.slice(candidates.length)
-    const nextCursor =
-      remainingCandidates.length > 0
-        ? searchState.createCursor(input.runtimeSessionId, remainingCandidates, input.limit)
-        : undefined
+    const errors = [...loaded.errors, ...(loaded.stateError ? [loaded.stateError] : [])]
+    const { candidates, nextCursor } = paginateGatedSearchCandidates({
+      allCandidates,
+      canInstall,
+      limit: input.limit,
+      runtimeSessionId: input.runtimeSessionId,
+      searchState,
+      familyOverview: typedOutcome?.familyOverview,
+      errors,
+      notice: official.notice,
+      didYouMeanFamily: typedOutcome?.didYouMeanFamily
+    })
     assertCurrent(context)
     recordCapabilityDiagnostic(
       {
@@ -806,7 +601,6 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       },
       diagnostics
     )
-    const errors = [...loaded.errors, ...(loaded.stateError ? [loaded.stateError] : [])]
     return {
       candidates,
       errors,

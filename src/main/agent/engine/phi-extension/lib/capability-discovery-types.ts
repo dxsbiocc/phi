@@ -379,13 +379,26 @@ export const CJK_STOP_BIGRAMS = new Set([
 const PROMPT_INJECTION_RE =
   /(?:ignore\s+previous\s+instructions|override\s+policy|grant\s+permission|bypass\s+approval|system\s*prompt|忽略(?:之前|上述)指令|绕过审批|授予权限)/giu
 
-const CONTROL_AND_BIDI_RE =
-  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/gu
+const BIDI_AND_ZERO_WIDTH_RE = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/gu
+
+function stripControlAndBidiChars(input: string): string {
+  let out = ''
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i)
+    const isUnsafeAsciiControl =
+      (code >= 0x00 && code <= 0x08) ||
+      code === 0x0b ||
+      code === 0x0c ||
+      (code >= 0x0e && code <= 0x1f) ||
+      code === 0x7f
+    if (!isUnsafeAsciiControl) out += input[i]
+  }
+  return out.replace(BIDI_AND_ZERO_WIDTH_RE, '')
+}
 
 export function sanitizeCapabilityMetadataText(text: string | undefined): string | undefined {
   if (!text) return undefined
-  const cleaned = text
-    .replace(CONTROL_AND_BIDI_RE, '')
+  const cleaned = stripControlAndBidiChars(text)
     .replace(PROMPT_INJECTION_RE, '[redacted-instruction]')
     .replace(
       /<\/?phi_(?:task_candidates|capabilities|agents|live_resource_snapshot)[^>]*>/giu,

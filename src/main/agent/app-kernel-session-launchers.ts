@@ -51,6 +51,25 @@ import type {
   AppRemoteSessionRoutingOptions
 } from './remote-session-routing'
 
+const REMOTE_CAPABILITY_ROLLBACK_ENV_KEYS = [
+  'PHI_UNIFIED_INDEX',
+  'PHI_GROUPED_CAPABILITIES',
+  'PHI_TYPED_WRAPPER_SEARCH'
+] as const
+
+export function remoteCapabilityRollbackEnvironment(
+  sourceEnv: NodeJS.ProcessEnv = process.env
+): Readonly<Record<string, string>> {
+  const forwarded: Record<string, string> = {}
+  for (const key of REMOTE_CAPABILITY_ROLLBACK_ENV_KEYS) {
+    const value = sourceEnv[key]
+    if (value === '0' || value === '1') {
+      forwarded[key] = value
+    }
+  }
+  return forwarded
+}
+
 function kernelBuildDirectory(
   paths: ReturnType<AppRemoteSessionRoutingOptions['appPaths']>,
   target: LocalKernelPackageTarget
@@ -641,7 +660,10 @@ async function tryFastReattachRemoteKernel(input: {
       previous: input.cached.previous,
       lastSeen: input.context.afterSeq,
       signal: input.signal,
-      environment: { PHI_KERNEL_ADOPT_ROOTS: input.cached.runtimeRoot },
+      environment: {
+        ...remoteCapabilityRollbackEnvironment(),
+        PHI_KERNEL_ADOPT_ROOTS: input.cached.runtimeRoot
+      },
       configureClient: input.context.configureClient,
       onDiagnostic: (text: string) => logKernelDiagnostic('remote', text),
       hello: {
@@ -778,7 +800,10 @@ async function launchAppRemoteKernel(input: {
       runtimeRoot: target.workspace.runtimeRoot,
       buildDirectory: kernelBuildDirectory(paths, 'linux-x64'),
       signal: input.signal,
-      environment: { PHI_KERNEL_ADOPT_ROOTS: target.workspace.runtimeRoot },
+      environment: {
+        ...remoteCapabilityRollbackEnvironment(),
+        PHI_KERNEL_ADOPT_ROOTS: target.workspace.runtimeRoot
+      },
       configureClient: input.context.configureClient,
       onDiagnostic: (text: string) => logKernelDiagnostic('remote', text),
       onProgress: (progress) => {

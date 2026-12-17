@@ -169,26 +169,44 @@ function explicitEnvironment(
   }
 }
 
+const SOCKET_IDENTITY_ROLLBACK_ENV_KEYS = [
+  'PHI_UNIFIED_INDEX',
+  'PHI_GROUPED_CAPABILITIES',
+  'PHI_TYPED_WRAPPER_SEARCH'
+] as const
+
 /**
  * The socket is shared per runtime root and kernel identity. Including the build
  * hash keeps a redeployed build of the same Phi version from attaching to the
- * previous build's still-running kernel.
+ * previous build's still-running kernel. Explicit capability rollback flags are
+ * also folded into the suffix so toggling them starts a fresh kernel instead of
+ * silently attaching to an already-running one with stale env flags.
  */
 export function kernelSocketIdentity(
   deployment: {
     readonly phiVersion: string
     readonly kernelSha256: string
   },
-  runtime?: { readonly home: string; readonly agentDir: string }
+  runtime?: {
+    readonly home: string
+    readonly agentDir: string
+    readonly environment?: Readonly<Record<string, string>>
+  }
 ): string {
-  const runtimeSuffix = runtime
-    ? `+${createHash('sha256')
-        .update(runtime.home)
-        .update('\0')
-        .update(runtime.agentDir)
-        .digest('hex')
-        .slice(0, 12)}`
-    : ''
+  const rollbackEntries = runtime?.environment
+    ? SOCKET_IDENTITY_ROLLBACK_ENV_KEYS.flatMap((key) => {
+        const value = runtime.environment?.[key]
+        return value === '0' || value === '1' ? [[key, value] as const] : []
+      })
+    : []
+  let runtimeSuffix = ''
+  if (runtime) {
+    const hash = createHash('sha256').update(runtime.home).update('\0').update(runtime.agentDir)
+    for (const [key, value] of rollbackEntries) {
+      hash.update('\0').update(key).update('=').update(value)
+    }
+    runtimeSuffix = `+${hash.digest('hex').slice(0, 12)}`
+  }
   return `${deployment.phiVersion}+${deployment.kernelSha256.slice(0, 12)}${runtimeSuffix}`
 }
 
@@ -245,7 +263,8 @@ export function buildRemoteKernelLaunchCommand(
     shellQuote(
       kernelSocketIdentity(deployment, {
         home: explicit.HOME,
-        agentDir: explicit.PI_CODING_AGENT_DIR
+        agentDir: explicit.PI_CODING_AGENT_DIR,
+        environment: explicit
       })
     ),
     ...(graceMs === undefined ? [] : ['--grace-ms', String(graceMs)]),

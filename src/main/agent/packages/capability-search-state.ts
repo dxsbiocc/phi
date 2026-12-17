@@ -496,6 +496,21 @@ export function formatCapabilitySearchResultForModel(raw: unknown): string {
 }
 
 /**
+ * Maximum extra Unicode code points that session-level `enrichMcpSearchCandidates`
+ * can add to a ready MCP candidate (`runtimeStatus` + clamped 140-cp `invokeHint`
+ * + JSON keys/escapes). Reserved during pagination budgeting so Turn-1 pages stay
+ * 1:1 aligned with `formatCapabilitySearchResultForModel` without dropping items.
+ */
+const READY_MCP_ENRICHMENT_RESERVE_CHARS = 220
+
+function needsReadyMcpEnrichmentReserve(candidate: CapabilityCandidate): boolean {
+  if (candidate.type !== 'mcp' || !candidate.installed || !candidate.enabled) return false
+  if (candidate.nextAction !== undefined && candidate.nextAction !== 'ready') return false
+  const record = candidate as unknown as Record<string, unknown>
+  return record.invokeHint === undefined
+}
+
+/**
  * Enforces the 4,000 Unicode code-point budget (§6.1) on model-visible
  * search candidates so pagination aligns 1:1 with `formatCapabilitySearchResultForModel`.
  */
@@ -510,7 +525,11 @@ export function fitCandidatesToTextBudget(
   for (let i = 0; i < candidates.length; i += 1) {
     const candidate = candidates[i]!
     const item = projectCandidateForModel(candidate as unknown as Record<string, unknown>, diffs[i])
-    const itemLen = codePointLength(JSON.stringify(item)) + (out.length > 0 ? 1 : 0)
+    const enrichmentReserve = needsReadyMcpEnrichmentReserve(candidate)
+      ? READY_MCP_ENRICHMENT_RESERVE_CHARS
+      : 0
+    const itemLen =
+      codePointLength(JSON.stringify(item)) + enrichmentReserve + (out.length > 0 ? 1 : 0)
     if (out.length > 0 && usedChars + itemLen > maxChars) break
     out.push(candidate)
     usedChars += itemLen

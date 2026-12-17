@@ -5,6 +5,10 @@ import semver from 'semver'
 import { errorMessage } from '../../../shared/errorCodes'
 import { isEnabled, setEnabled } from '../enablement'
 import { stableJson } from '../engine/phi-extension/lib/capability-text-utils'
+import {
+  resolveExecutionProfile,
+  type ExecutionProfile
+} from '../engine/phi-extension/lib/execution-profile'
 import type { PhiHostRequestContext } from '../engine/types'
 import {
   isInjectedMcpServer,
@@ -17,12 +21,18 @@ import { setPluginEnabled } from '../plugins/loader'
 import type { TypedUnifiedSelectionItem } from './capability-index-search'
 import type { CapabilityIndexEntry } from './capability-index-store'
 import { collectPreferredRegistryEntries, isOfficialSource } from './capability-search-selection'
-import { scoreDirectDetailTarget } from './capability-search-state'
+import {
+  fitCandidatesToTextBudget,
+  scoreDirectDetailTarget,
+  type CapabilitySearchSessionState
+} from './capability-search-state'
 import type {
   CapabilityApprovalPackage,
   CapabilityCandidate,
+  CapabilityFamilyOverview,
   CapabilityInstallResult,
   CapabilityPrepare,
+  CapabilitySearchResult,
   CapabilityServiceDependencies,
   LocalInstalledCapability
 } from './capability-service-types'
@@ -839,4 +849,71 @@ export async function prepareApprovedContent(
           : init?.signal
       })
   })
+}
+
+export function toResolvedExecutionProfile(
+  profile: CapabilityServiceDependencies['executionProfile']
+): ExecutionProfile | undefined {
+  if (!profile) return undefined
+  return resolveExecutionProfile({
+    platform: profile.platform,
+    hostKind:
+      profile.hostKind === 'ssh' || profile.hostKind === 'wsl2' ? profile.hostKind : 'local'
+  })
+}
+
+export function sanitizeDetailForRole(
+  detail: NonNullable<CapabilitySearchResult['detail']>,
+  canInstall: boolean
+): NonNullable<CapabilitySearchResult['detail']> {
+  if (canInstall || (detail.installed && detail.enabled)) return detail
+  const rest = { ...detail }
+  delete rest.candidateId
+  const nextAction = rest.nextAction
+  if (nextAction === 'install') delete rest.nextAction
+  const invoke =
+    typeof detail.invoke === 'string' && detail.invoke.includes('capability_install')
+      ? 'Not installed; installation requires an execution role with capability_install enabled.'
+      : detail.invoke
+  return { ...rest, invoke }
+}
+
+export function paginateGatedSearchCandidates(params: {
+  allCandidates: readonly CapabilityCandidate[]
+  canInstall: boolean
+  limit: number
+  runtimeSessionId: string
+  searchState: CapabilitySearchSessionState
+  familyOverview?: CapabilityFamilyOverview
+  errors?: readonly string[]
+  notice?: string
+  didYouMeanFamily?: string
+}): { candidates: CapabilityCandidate[]; nextCursor?: string } {
+  const gatedCandidates = params.canInstall
+    ? [...params.allCandidates]
+    : params.allCandidates.map((c) =>
+        c.installed && c.enabled ? c : { ...c, candidateId: '' }
+      )
+  const extraEnvelopeLen =
+    (params.errors && params.errors.length > 0 ? JSON.stringify(params.errors).length + 12 : 0) +
+    (params.notice ? JSON.stringify(params.notice).length + 12 : 0) +
+    (params.didYouMeanFamily ? JSON.stringify(params.didYouMeanFamily).length + 22 : 0)
+  const baseReserve = params.familyOverview
+    ? JSON.stringify({
+        family: params.familyOverview.familyId,
+        totalVisible: params.familyOverview.totalVisible,
+        operations: params.familyOverview.operations
+      }).length + 192
+    : 256
+  const candidates = fitCandidatesToTextBudget(
+    gatedCandidates.slice(0, params.limit),
+    undefined,
+    baseReserve + extraEnvelopeLen
+  )
+  const remaining = gatedCandidates.slice(candidates.length)
+  const nextCursor =
+    remaining.length > 0
+      ? params.searchState.createCursor(params.runtimeSessionId, remaining, params.limit)
+      : undefined
+  return { candidates, ...(nextCursor ? { nextCursor } : {}) }
 }

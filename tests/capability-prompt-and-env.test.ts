@@ -564,7 +564,11 @@ test('adversarial fixes: L0 sanitizes forged XML/control chars, hides specialist
     1,
     'forged </phi_capabilities> in metadata must be stripped'
   )
-  assert.equal(/[\u001b\u202e]/.test(l0), false, 'control/bidi chars must be stripped from L0')
+  assert.equal(
+    l0.includes('\u001b') || l0.includes('\u202e'),
+    false,
+    'control/bidi chars must be stripped from L0'
+  )
   assert.equal(
     l0.includes('specialist-only-skill'),
     false,

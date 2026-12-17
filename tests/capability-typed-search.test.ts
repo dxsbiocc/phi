@@ -1338,3 +1338,84 @@ test('adversarial fixes: read-only Turn 2 detail strips candidateId, fail-closed
     'L1 must exclude trim subworkflow when user says "without trimming"'
   )
 })
+
+test('MCP search pagination accounts for post-budget invokeHint enrichment with zero dropped candidates', async () => {
+  const totalServers = 18
+  const localMcps = Array.from({ length: totalServers }, (_, index) => {
+    const num = String(index + 1).padStart(2, '0')
+    return {
+      type: 'mcp' as const,
+      id: `bio-database-connector-${num}`,
+      title: `Bio Database Connector ${num}`,
+      summary: `Query curated biomedical literature, gene annotations, pathway records, and structured metadata from connector ${num}.`,
+      installed: true,
+      enabled: true,
+      source: 'user' as const
+    }
+  })
+
+  const svc = createCapabilityService({
+    agentDir: '/tmp/phi-mcp-pagination-budget-nonexistent',
+    appVersion: '1.0.0',
+    listInstalled: () => [],
+    listLocalInstalledCapabilities: async () => localMcps,
+    loadRegistries: async () => ({ registries: [], errors: [] }),
+    confirm: async () => true
+  })
+
+  const tools = buildCapabilityTools(
+    async (_method, params) =>
+      svc.search(params as Record<string, unknown>, {
+        originSessionId: 'sess-mcp-page',
+        toolCallId: 'tc-mcp-page'
+      }),
+    {
+      runtimeSessionId: 'sess-mcp-page',
+      inspectMcpRuntime: () => ({
+        summaries: [],
+        unavailableServers: localMcps.map((item) => item.id)
+      })
+    }
+  )
+  const searchTool = tools.find((tool) => tool.name === 'capability_search')
+  assert.ok(searchTool, 'capability_search tool must be registered')
+
+  const seenNames: string[] = []
+  let cursor: string | undefined
+  let pages = 0
+
+  do {
+    const res = await searchTool.execute(
+      `tc-mcp-page-${pages}`,
+      cursor
+        ? { cursor }
+        : { query: 'biomedical connector', type: 'mcp', limit: 20 }
+    )
+    const text = res.content[0]?.type === 'text' ? res.content[0].text : ''
+    assert.ok(
+      Array.from(text).length <= 4_000,
+      `page ${pages + 1} exceeded 4,000 code points (got ${Array.from(text).length})`
+    )
+    const parsed = JSON.parse(text) as {
+      candidates: Array<{ name: string; invokeHint?: string }>
+      nextCursor?: string
+    }
+    const rawDetails = res.details as { candidates: unknown[] }
+    assert.equal(
+      parsed.candidates.length,
+      rawDetails.candidates.length,
+      `page ${pages + 1} must not silently drop candidates after enrichMcpSearchCandidates`
+    )
+    for (const candidate of parsed.candidates) {
+      assert.ok(candidate.invokeHint, `${candidate.name} should carry enriched invokeHint`)
+      seenNames.push(candidate.name)
+    }
+    cursor = parsed.nextCursor
+    pages += 1
+  } while (cursor && pages < 10)
+
+  assert.equal(cursor, undefined, 'pagination must terminate cleanly')
+  assert.ok(pages >= 2, `18 enriched ready MCPs must span >= 2 pages within 4,000 cp (got ${pages})`)
+  assert.equal(seenNames.length, totalServers, 'every ready MCP candidate must be returned across pages')
+  assert.equal(new Set(seenNames).size, totalServers, 'paginated MCP candidates must not duplicate')
+})

@@ -481,6 +481,8 @@ async function createSessionBody(input: {
     sessionRunId: string
     intents: readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
   } = { sessionRunId: 'direct_0', intents: [] }
+  const getLiveSessionToolNames = (): string[] =>
+    parentRef.current?.session.getEnabledToolNames?.() ?? parentRef.current?.session.getActiveToolNames?.() ?? []
   const extensionFactories = noTools
     ? [createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent)]
     : [
@@ -526,12 +528,7 @@ async function createSessionBody(input: {
           loader: () => sessionResourceLoader.current,
           includeSkills: true,
           executionProfile,
-          getActiveTools: () =>
-            new Set(
-              parentRef.current?.session.getEnabledToolNames?.() ??
-                parentRef.current?.session.getActiveToolNames?.() ??
-                []
-            ),
+          getActiveTools: () => new Set(getLiveSessionToolNames()),
           listMcpSummaries: () => capabilityController.listMcpSummaries(),
           listUnavailableMcpServers: () => capabilityController.listUnavailableMcpServers(),
           getRevision: () => capabilityController.getRevision(),
@@ -550,17 +547,12 @@ async function createSessionBody(input: {
                 wslAvailable: executionProfile.hostKind === 'wsl2',
                 environmentBinding: liveEnvironmentBinding,
                 customToolNames: customToolsRef.current.map((tool) => tool.name),
-                sessionToolNames:
-                  parentRef.current?.session.getEnabledToolNames?.() ??
-                  parentRef.current?.session.getActiveToolNames?.() ??
-                  [],
+                sessionToolNames: getLiveSessionToolNames(),
                 activeIntents: directContextRef.intents
               })
           }
         }),
-        createPlanStepsExtension(extensionHost, {
-          availableAgents: phiAgents.map((agent) => agent.name)
-        }),
+        createPlanStepsExtension(extensionHost, { availableAgents: phiAgents.map((a) => a.name) }),
         createPlanStepRetryExtension(extensionHost),
         createCheckEnvironmentExtension(extensionHost, { cwd }),
         createResearchReadExtension(agentRuns),
