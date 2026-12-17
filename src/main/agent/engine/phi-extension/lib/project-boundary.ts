@@ -17,6 +17,7 @@ import {
   type ToolPolicyDecision,
   type ToolPolicySnapshot
 } from '../../../../../shared/tool-policy'
+import { evaluateGlobalProtectedPathRealPath } from './global-protected-path-realpath'
 import { isRecord } from './common'
 import {
   analyzeShellExecutableUses,
@@ -513,13 +514,22 @@ export function matchesOutsideProjectGrantsRealPath(
 
 /**
  * Execution-point wrapper around pure `decideToolPolicy` that verifies outside-project
- * directory grants against on-disk realpaths so symlinks cannot escape granted directories.
+ * directory grants and global protected paths against on-disk realpaths so symlinks
+ * cannot escape granted directories or bypass protected path rules.
  */
 export function decideToolPolicyWithRealPath(
   snapshot: ToolPolicySnapshot | null | undefined,
   call: ToolPolicyCall
 ): ToolPolicyDecision {
   const decision = decideToolPolicy(snapshot, call)
+  if (decision.action !== 'deny' && snapshot?.globalRules?.protectedPaths.length) {
+    const realProtected = evaluateGlobalProtectedPathRealPath(snapshot, call, {
+      expandHome,
+      resolveNearestRealPath,
+      readOnlyFileTools: READ_ONLY_FILE_TOOLS
+    })
+    if (realProtected) return realProtected
+  }
   if (
     decision.action === 'allow' &&
     decision.reason === 'outside_project_session_grant' &&
@@ -530,10 +540,7 @@ export function decideToolPolicyWithRealPath(
       snapshot.outsideProjectGrants,
       call.toolName,
       call.outsideProject,
-      {
-        cwd: call.cwd ?? snapshot.projectRoot,
-        homeDir: call.homeDir
-      }
+      { cwd: call.cwd ?? snapshot.projectRoot, homeDir: call.homeDir }
     )
   ) {
     return { action: 'ask', kind: 'outside_project', reason: 'outside_project' }

@@ -29,10 +29,10 @@ export function useEnvironmentSettings(
       .then((result) => {
         if (cancelled) return
         setEnvironmentSnapshot(result.snapshot)
-        setShowSummary(result.showSummary)
       })
-      .catch((error: unknown) => {
-        if (!cancelled) notifyError(error, appCopy.loadEnvironmentFailed)
+      .catch(() => {
+        // Silent background detection never interrupts startup with a toast;
+        // users can view status or trigger manual re-detection in Settings.
       })
       .finally(() => {
         if (!cancelled) setIsLoadingEnvironment(false)
@@ -40,7 +40,7 @@ export function useEnvironmentSettings(
     return () => {
       cancelled = true
     }
-  }, [api, notifyError, setShowSummary])
+  }, [api])
   const onRedetectEnvironment = useCallback(async (): Promise<void> => {
     setIsRedetectingEnvironment(true)
     try {

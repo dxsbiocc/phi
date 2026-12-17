@@ -70,13 +70,19 @@ export function remoteConnectionDoctorTarget(
   }
 }
 
+function targetOptionsForKey(options?: RemoteDoctorOptions): RemoteDoctorOptions | null {
+  if (!options) return null
+  const entries = Object.entries(options).filter(([key]) => key !== 'userInitiated')
+  return entries.length > 0 ? (Object.fromEntries(entries) as RemoteDoctorOptions) : null
+}
+
 export function remoteDoctorTargetKey(target: RemoteDoctorTarget): string {
   return JSON.stringify([
     target.identity,
     target.revision,
     target.hostProfileId,
     target.remotePath ?? null,
-    target.options ?? null
+    targetOptionsForKey(target.options)
   ])
 }
 

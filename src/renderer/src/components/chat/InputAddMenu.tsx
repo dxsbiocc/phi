@@ -132,6 +132,7 @@ export function InputAddPanel({
   resources = [],
   cwd,
   onPickFiles,
+  onTriggerFileMention,
   onInsertReference,
   onTrustChanged,
   onClose
@@ -143,6 +144,7 @@ export function InputAddPanel({
   resources?: readonly ChatResourceMention[]
   cwd: string
   onPickFiles?: () => Promise<string[]>
+  onTriggerFileMention?: () => void
   onInsertReference: (reference: string) => void
   onTrustChanged?: () => Promise<void>
   onClose: () => void
@@ -187,8 +189,15 @@ export function InputAddPanel({
           icon={<InputFileIcon fontSize="small" />}
           primary={chatCopy.filesAndFolders}
           selected
-          disabled={!onPickFiles}
-          onClick={() => void pickFiles()}
+          disabled={!onPickFiles && !onTriggerFileMention}
+          onClick={() => {
+            if (onPickFiles) {
+              void pickFiles()
+              return
+            }
+            onClose()
+            onTriggerFileMention?.()
+          }}
         />
       </InputAddGroup>
 

@@ -35,6 +35,7 @@ const FullPermissionIcon = PERMISSION_MODE_ICON_META.full.Icon
 
 type NewProjectDialogProps = {
   open: boolean
+  defaultPermissionMode?: PermissionMode
   onClose: () => void
   onPickDirectory: () => Promise<string | null>
   onCreate: (
@@ -49,6 +50,7 @@ type NewProjectDialogProps = {
 
 function NewProjectDialog({
   open,
+  defaultPermissionMode = 'ask',
   onClose,
   onPickDirectory,
   onCreate,
@@ -65,9 +67,10 @@ function NewProjectDialog({
   const [hostsLoading, setHostsLoading] = useState(false)
   const [hostsError, setHostsError] = useState<string | null>(null)
   const [createError, setCreateError] = useState<string | null>(null)
-  const [permissionMode, setPermissionMode] = useState<PermissionMode>('ask')
+  const [permissionModeOverride, setPermissionModeOverride] = useState<PermissionMode | null>(null)
   const [memoryEnabled, setMemoryEnabled] = useState(true)
   const [isCreating, setIsCreating] = useState(false)
+  const permissionMode = permissionModeOverride ?? defaultPermissionMode
 
   useEffect(() => {
     if (!open || locationMode !== 'ssh') return
@@ -97,7 +100,7 @@ function NewProjectDialog({
     setHostProfileId('')
     setRemoteRoot('')
     setCreateError(null)
-    setPermissionMode('ask')
+    setPermissionModeOverride(null)
     setMemoryEnabled(true)
   }
 
@@ -202,7 +205,7 @@ function NewProjectDialog({
               fullWidth
               value={permissionMode}
               onChange={(_, next: PermissionMode | null) => {
-                if (next) setPermissionMode(next)
+                if (next) setPermissionModeOverride(next)
               }}
               sx={projectSegmentedGroupSx}
             >

@@ -229,13 +229,13 @@ export function getEnvironment(agentDir = getPhiAgentDir()): EnvironmentGetResul
     const snapshot = scanAndPersistEnvironment(agentDir)
     return {
       snapshot,
-      showSummary: !snapshot.summaryDismissed
+      showSummary: false
     }
   }
   const snapshot = readEnvironmentSnapshot(agentDir)
   return {
     snapshot,
-    showSummary: !snapshot.summaryDismissed
+    showSummary: false
   }
 }
 

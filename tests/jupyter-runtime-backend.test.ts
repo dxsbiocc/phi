@@ -408,6 +408,104 @@ test('app disposal closes every remote runtime child and tunnel handle', async (
   }
 })
 
+test('shared-host remote backend serves multiple projects with root-relative notebook paths', async () => {
+  const fixture = await createFixture()
+  const projectA = '/remote/project-a'
+  const projectB = '/remote/project-b'
+  const createdPaths: string[] = []
+  const deletedSessions: string[] = []
+  const backend = new RemoteJupyterRuntimeBackend({
+    sharedHost: true,
+    rootDir: '/',
+    runtimeSessionId: 'runtime-shared',
+    kernelspecs: {
+      prepareRuntime: async () => ({
+        source: 'managed',
+        kernels: diagnostics(),
+        launch: {
+          command: fixture.jupyter,
+          args: ['server'],
+          cwd: fixture.root,
+          env: { JUPYTER_RUNTIME_DIR: fixture.root }
+        }
+      }),
+      select: (available, name) => {
+        const selected = available.kernels.find((kernel) => kernel.name === (name ?? 'phi-python'))
+        if (!selected) throw new Error('kernel missing')
+        return selected
+      }
+    },
+    createSupervisor: (launch) => fixture.supervisor(launch)
+  })
+  try {
+    await backend.start(projectA)
+    await backend.start(projectB)
+
+    assert.equal(backend.status(projectA).state, 'ready')
+    assert.equal(backend.status(projectB).state, 'ready')
+    assert.equal(backend.connection(projectA)?.runtimeId, backend.connection(projectB)?.runtimeId)
+    assert.equal(fixture.sshCalls.filter((args) => args.includes('-L')).length, 1)
+
+    let sessionSeq = 0
+    const sessions = new AnalysisNotebookSessionRegistry({
+      runtimeBackend: backend,
+      client: {
+        createSession: async (_connection, input) => {
+          createdPaths.push(input.notebookRelativePath)
+          sessionSeq += 1
+          return {
+            id: `session-${sessionSeq}`,
+            kernelId: `kernel-${sessionSeq}`,
+            kernelName: 'phi-python',
+            executionState: 'idle'
+          }
+        },
+        deleteSession: async (_connection, sessionId) => {
+          deletedSessions.push(sessionId)
+        },
+        interruptKernel: async () => undefined
+      }
+    })
+    const doc = parseNotebook({
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: {
+        kernelspec: {
+          display_name: 'Python 3.12 (phi-python)',
+          language: 'python',
+          name: 'phi-python'
+        }
+      },
+      cells: []
+    })
+    await sessions.ensureSession({
+      projectCwd: projectA,
+      notebookPath: `${projectA}/a.ipynb`,
+      document: doc,
+      kernels: diagnostics()
+    })
+    await sessions.ensureSession({
+      projectCwd: projectB,
+      notebookPath: `${projectB}/sub/b.ipynb`,
+      document: doc,
+      kernels: diagnostics()
+    })
+
+    assert.deepEqual(createdPaths, ['remote/project-a/a.ipynb', 'remote/project-b/sub/b.ipynb'])
+    assert.equal(sessions.allSummary().activeSessionCount, 2)
+
+    await backend.releaseProject(projectA)
+    assert.equal(backend.status(projectB).state, 'ready')
+
+    await sessions.closeAll()
+    assert.deepEqual(deletedSessions, ['session-1', 'session-2'])
+    assert.equal(sessions.allSummary().activeSessionCount, 0)
+  } finally {
+    await backend.disposeAll().catch(() => undefined)
+    await fixture.cleanup()
+  }
+})
+
 // Every fake-host step is a fresh bash/perl process; on a loaded gate host each one can take
 // seconds, so the budget is generous. It only bounds how long a real failure takes to surface.
 async function waitFor(

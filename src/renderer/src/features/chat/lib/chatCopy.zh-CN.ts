@@ -325,6 +325,10 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
         return '风险提示：尝试在宿主机直接安装包（建议优先使用 Phi 托管环境）'
       case 'irreversible_remote_action':
         return '风险提示：检测到不可逆的 Git 或远程仓库操作'
+      case 'global_command_denylist':
+        return '全局安全策略：命令命中全局命令黑名单'
+      case 'global_protected_path':
+        return '全局安全策略：路径命中全局受保护敏感路径'
       default:
         return undefined
     }

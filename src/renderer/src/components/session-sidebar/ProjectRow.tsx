@@ -299,7 +299,7 @@ function ProjectRowImpl({
             <ExpandMoreIcon
               className="project-toggle-icon"
               sx={{
-                opacity: 0,
+                opacity: expanded ? 1 : 0,
                 flexShrink: 0,
                 fontSize: '1rem',
                 color: 'text.secondary',

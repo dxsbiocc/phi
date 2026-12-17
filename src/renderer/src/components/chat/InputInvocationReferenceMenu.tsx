@@ -6,6 +6,7 @@ import type { ResourceIconRef } from '../../../../shared/resourceIconTypes'
 import type { InputInvocationReferenceKind } from '../../lib/inputReferences'
 import type { PromptAgentSummary } from '../../types'
 import { PromptAgentStatus, RemoteAgentTrustControl } from '../../features/agent/AgentTrustPanel'
+import { summarizeAgentDiagnostics } from '../../features/agent/lib/agentDiagnostics'
 import { ResourceIcon } from '../ResourceIcon'
 
 export type InputInvocationReferenceCandidate = {
@@ -36,11 +37,38 @@ type InputInvocationReferenceMenuProps = {
 
 function menuTitle(state: InputInvocationReferenceMenuState): string {
   const label = state.kind === 'skill' ? 'Skill' : chatCopy.agent
-  return `${state.operator}${state.query || label}`
+  return state.query ? `${state.operator}${state.query}` : label
 }
 
 function emptyText(kind: InputInvocationReferenceKind): string {
   return kind === 'skill' ? chatCopy.noMatchingSkills : chatCopy.noMatchingAgents
+}
+
+function InvocationDiagnosticSummary({
+  diagnostics
+}: {
+  diagnostics?: readonly string[]
+}): React.JSX.Element | null {
+  const summary = summarizeAgentDiagnostics(diagnostics)
+  if (summary.length === 0) return null
+  const tooltip = diagnostics?.join('\n')
+  return (
+    <Box sx={{ pl: '44px', pr: 1.25, pb: 0.5 }}>
+      {summary.map((message) => (
+        <Typography
+          key={message}
+          component="span"
+          variant="caption"
+          color="text.secondary"
+          noWrap
+          title={tooltip}
+          sx={{ display: 'block' }}
+        >
+          {message}
+        </Typography>
+      ))}
+    </Box>
+  )
 }
 
 function InputInvocationReferenceRow({
@@ -89,13 +117,19 @@ function InputInvocationReferenceRow({
         <ListItemText
           primary={candidate.name}
           secondary={candidate.description || undefined}
+          sx={{ minWidth: 0 }}
           slotProps={{
             primary: { noWrap: true, sx: { fontSize: '0.9rem', fontWeight: 750 } },
             secondary: { noWrap: true, sx: { fontSize: '0.78rem' } }
           }}
         />
-        {candidate.kind === 'agent' && <PromptAgentStatus agent={candidate} compact />}
+        {candidate.kind === 'agent' && (
+          <PromptAgentStatus agent={candidate} compact hideDiagnostics />
+        )}
       </ListItemButton>
+      {candidate.kind === 'agent' && (
+        <InvocationDiagnosticSummary diagnostics={candidate.diagnostics} />
+      )}
       {candidate.agent && cwd && (
         <RemoteAgentTrustControl
           agent={candidate.agent}

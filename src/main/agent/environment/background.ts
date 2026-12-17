@@ -1,4 +1,5 @@
 import { execFile, fork, type ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type {
@@ -6,6 +7,7 @@ import type {
   EnvironmentSnapshot,
   EnvironmentToolId
 } from '../../../shared/environmentTypes'
+import { getEnvironmentPath } from './store'
 
 type EnvironmentOperation =
   | { operation: 'get' | 'redetect' | 'dismissSummary' }
@@ -49,12 +51,15 @@ export function createBackgroundEnvironment({
   workerUrl?: URL
 }): {
   get: () => Promise<EnvironmentGetResult>
+  waitUntilReady: () => Promise<void>
   redetect: () => Promise<EnvironmentSnapshot>
   dismissSummary: () => Promise<EnvironmentSnapshot>
   setToolPath: (id: EnvironmentToolId, path: string | null) => Promise<EnvironmentSnapshot>
   dispose: () => Promise<void>
 } {
   let queue = Promise.resolve()
+  let pendingCount = 0
+  let inFlightGet: Promise<EnvironmentGetResult> | null = null
   let disposed = false
   let disposal: Promise<void> | undefined
   let active:
@@ -127,10 +132,15 @@ export function createBackgroundEnvironment({
 
   function enqueue<T>(operation: EnvironmentOperation): Promise<T> {
     if (disposed) return Promise.reject(new Error('Environment service is disposed'))
-    const result = queue.then(() => {
-      if (disposed) throw new Error('Environment service is disposed')
-      return run<T>({ ...operation, agentDir })
-    })
+    pendingCount += 1
+    const result = queue
+      .then(() => {
+        if (disposed) throw new Error('Environment service is disposed')
+        return run<T>({ ...operation, agentDir })
+      })
+      .finally(() => {
+        pendingCount -= 1
+      })
     queue = result.then(
       () => undefined,
       () => undefined
@@ -138,14 +148,47 @@ export function createBackgroundEnvironment({
     return result
   }
 
+  const get = (): Promise<EnvironmentGetResult> => {
+    if (inFlightGet) return inFlightGet
+    const task = enqueue<EnvironmentGetResult>({ operation: 'get' }).finally(() => {
+      if (inFlightGet === task) inFlightGet = null
+    })
+    inFlightGet = task
+    return task
+  }
+
+  const waitUntilReady = async (): Promise<void> => {
+    if (disposed || existsSync(getEnvironmentPath(agentDir))) return
+    if (inFlightGet) {
+      await inFlightGet.catch(() => undefined)
+      return
+    }
+    if (pendingCount > 0) {
+      await queue
+      if (disposed || existsSync(getEnvironmentPath(agentDir))) return
+    }
+    try {
+      await get()
+    } catch {
+      // On-demand callers fall back cleanly when background detection fails.
+    }
+  }
+
+  const enqueueMutation = <T>(operation: EnvironmentOperation): Promise<T> => {
+    inFlightGet = null
+    return enqueue<T>(operation)
+  }
+
   return {
-    get: () => enqueue({ operation: 'get' }),
-    redetect: () => enqueue({ operation: 'redetect' }),
-    dismissSummary: () => enqueue({ operation: 'dismissSummary' }),
-    setToolPath: (toolId, path) => enqueue({ operation: 'setToolPath', toolId, path }),
+    get,
+    waitUntilReady,
+    redetect: () => enqueueMutation({ operation: 'redetect' }),
+    dismissSummary: () => enqueueMutation({ operation: 'dismissSummary' }),
+    setToolPath: (toolId, path) => enqueueMutation({ operation: 'setToolPath', toolId, path }),
     dispose: () => {
       if (disposal) return disposal
       disposed = true
+      inFlightGet = null
       const current = active
       current?.reject(new Error('Environment service is disposed'))
       disposal = current

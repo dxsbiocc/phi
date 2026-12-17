@@ -270,6 +270,9 @@ test('the invocation menu scrolls the selected option into view after highlight 
       PromptAgentStatus: 'AgentStatus',
       RemoteAgentTrustControl: 'TrustControl'
     },
+    '../../features/agent/lib/agentDiagnostics': {
+      summarizeAgentDiagnostics: () => []
+    },
     '../ResourceIcon': { ResourceIcon: 'ResourceIcon' }
   })
   const Menu = loaded.InputInvocationReferenceMenu as typeof InputInvocationReferenceMenu

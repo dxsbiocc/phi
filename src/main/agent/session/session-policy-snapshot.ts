@@ -1,10 +1,13 @@
 import {
   BUILTIN_READ_ONLY_TOOL_CLASSIFICATIONS,
+  hasGlobalSecurityRules,
+  type GlobalSecurityPolicy,
   type OutsideProjectGrant,
   type ToolClassification,
   type ToolPermissionMode,
   type ToolPolicySnapshot
 } from '../../../shared/tool-policy'
+import { readAppSettings } from '../app-settings'
 import { getPhiEngine } from '../engine/in-process-engine'
 import { sharedDesktopMcpApprovalGate } from '../engine/kernel-host/desktop-mcp-approval-gate'
 import { SessionRoutingEngine } from '../engine/session-routing-engine'
@@ -238,11 +241,21 @@ function collectToolClassifications(input: {
   }
 }
 
+function resolveSnapshotGlobalRules(
+  explicit: GlobalSecurityPolicy | undefined,
+  fallback: GlobalSecurityPolicy | undefined
+): GlobalSecurityPolicy | undefined {
+  const live = explicit ?? readAppSettings().globalSecurityPolicy
+  if (explicit !== undefined) return live
+  return hasGlobalSecurityRules(live) ? live : fallback
+}
+
 export function buildSessionToolPolicySnapshot(input: {
   readonly logicalSessionId: string
   readonly kernelSessionId?: string
   readonly params: PhiSessionCreateParams
   readonly peekVersion?: boolean
+  readonly globalRules?: GlobalSecurityPolicy
 }): ToolPolicySnapshot {
   const { logicalSessionId, kernelSessionId, params, peekVersion } = input
   const effectivePhiSessionId = resolveEffectivePhiSessionId(logicalSessionId, params)
@@ -260,6 +273,10 @@ export function buildSessionToolPolicySnapshot(input: {
     effectivePhiSessionId
   )
   const failClosed = params.policySnapshot?.failClosedUnknownTools
+  const globalRules = resolveSnapshotGlobalRules(
+    input.globalRules,
+    params.policySnapshot?.globalRules
+  )
   const version = peekVersion
     ? Math.max(1, currentPolicySnapshotVersion(versionKey))
     : nextPolicySnapshotVersion(versionKey)
@@ -269,7 +286,8 @@ export function buildSessionToolPolicySnapshot(input: {
     ...(projectRoot ? { projectRoot } : {}),
     toolClassifications,
     ...(failClosed?.length ? { failClosedUnknownTools: [...failClosed] } : {}),
-    ...(outsideProjectGrants.length > 0 ? { outsideProjectGrants } : {})
+    ...(outsideProjectGrants.length > 0 ? { outsideProjectGrants } : {}),
+    ...(hasGlobalSecurityRules(globalRules) ? { globalRules } : {})
   }
 }
 
@@ -347,6 +365,22 @@ export async function pushProjectToolPolicy(projectId: string, projectCwd?: stri
         logicalSessionId: target.logicalSessionId,
         kernelSessionId: target.kernelSessionId,
         params: target.params
+      })
+  )
+}
+
+export async function pushAllSessionsToolPolicy(globalRules?: GlobalSecurityPolicy): Promise<void> {
+  const engine = getPhiEngine()
+  if (!(engine instanceof SessionRoutingEngine)) return
+  const effectiveGlobalRules = globalRules ?? readAppSettings().globalSecurityPolicy
+  await engine.pushToolPolicyForMatchingSessions(
+    () => true,
+    (target) =>
+      buildSessionToolPolicySnapshot({
+        logicalSessionId: target.logicalSessionId,
+        kernelSessionId: target.kernelSessionId,
+        params: target.params,
+        globalRules: effectiveGlobalRules
       })
   )
 }

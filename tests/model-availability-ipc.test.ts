@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import * as appSettings from '../src/main/agent/app-settings'
 import * as management from '../src/main/agent/model-management'
+import * as guards from '../src/shared/guards'
 import { IPC } from '../src/shared/ipcChannels'
 
 test('model-management IPC exposes only discovery/toggles and validates targets without auth/session actions', async (t) => {
@@ -33,7 +34,11 @@ test('model-management IPC exposes only discovery/toggles and validates targets 
       exports,
       require: (name: string) => {
         if (name.endsWith('/ipcChannels')) return { IPC }
+        if (name.endsWith('/guards')) return guards
         if (name.endsWith('/app-settings')) return appSettings
+        if (name.endsWith('/session-policy-snapshot')) {
+          return { pushAllSessionsToolPolicy: async () => undefined }
+        }
         if (name.endsWith('/model-management'))
           return {
             getModelAvailability: (dir: string) => management.getModelAvailability(dir, engine),

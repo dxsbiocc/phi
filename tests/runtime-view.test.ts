@@ -13,7 +13,10 @@ import { createElement, type ComponentProps } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
 import { RuntimeSidebar } from '../src/renderer/src/features/runtime/RuntimeView'
-import { runtimeStatusesSnapshot } from '../src/renderer/src/features/runtime/lib/runtimeGroups'
+import {
+  groupRuntimeStatuses,
+  runtimeStatusesSnapshot
+} from '../src/renderer/src/features/runtime/lib/runtimeGroups'
 import type { AnalysisJupyterRuntimeStatus } from '../src/renderer/src/types'
 
 const runtimeStatus: AnalysisJupyterRuntimeStatus = {
@@ -93,6 +96,20 @@ test('runtime polling detects Notebook list changes without reacting to timestam
 
   assert.equal(sameSessionsWithNewTime, initial)
   assert.notEqual(disconnectedNotebook, initial)
+  assert.notEqual(
+    runtimeStatusesSnapshot([
+      {
+        ...runtimeStatus,
+        notebooks: {
+          ...runtimeStatus.notebooks,
+          sessions: runtimeStatus.notebooks.sessions.map((session, index) =>
+            index === 0 ? { ...session, projectCwd: '/projects/other' } : session
+          )
+        }
+      }
+    ]),
+    initial
+  )
   assert.notEqual(
     runtimeStatusesSnapshot([
       {
@@ -181,9 +198,9 @@ test('runtime sidebar shows the Jupyter Accordion before Notebook Kernels', () =
   assert.match(markup, /本地 · 31888/)
   assert.doesNotMatch(markup, /端口 31888/)
   assert.match(markup, /r_analysis\.ipynb/)
-  assert.match(markup, />R</)
+  assert.match(markup, />research · R</)
   assert.match(markup, /eda\.ipynb/)
-  assert.match(markup, /Python 3/)
+  assert.match(markup, /research · Python 3/)
   assert.match(markup, /idle\.ipynb/)
   assert.doesNotMatch(markup, /正在执行/)
   assert.doesNotMatch(markup, /已连接/)
@@ -236,14 +253,19 @@ test('stopped remote Jupyter remains visible beside a running local server', () 
   const gpuSection = markup.split('data-phi-runtime-sidebar-server-cwd="/remote/research"')[1] ?? ''
 
   assert.equal((markup.match(/data-phi-runtime-sidebar-server="true"/g) ?? []).length, 2)
-  assert.ok(markup.includes('>GPU · 端口待分配</span>'))
-  assert.match(markup, /GPU · 端口待分配/)
+  assert.ok(markup.includes('>GPU</span>'))
+  assert.doesNotMatch(markup, /端口待分配/)
+  assert.doesNotMatch(gpuSection, />research</)
   assert.doesNotMatch(markup, /GPU · Jupyter/)
   assert.match(gpuSection, /aria-label="启动 Jupyter server"/)
 })
 
-test('runtime sidebar groups local Jupyter and remote projects by server', () => {
-  const remote = (cwd: string, host: string): AnalysisJupyterRuntimeStatus => ({
+test('runtime sidebar merges multiple remote projects on the same SSH host into one server', () => {
+  const remote = (
+    cwd: string,
+    host: string,
+    session?: AnalysisJupyterRuntimeStatus['notebooks']['sessions'][number]
+  ): AnalysisJupyterRuntimeStatus => ({
     server: {
       projectCwd: cwd,
       runtimeKind: 'ssh',
@@ -251,12 +273,24 @@ test('runtime sidebar groups local Jupyter and remote projects by server', () =>
       state: 'ready',
       hasEndpoint: true
     },
-    notebooks: { activeSessionCount: 0, busySessionCount: 0, sessions: [] }
+    notebooks: {
+      activeSessionCount: session ? 1 : 0,
+      busySessionCount: 0,
+      sessions: session ? [session] : []
+    }
   })
   const markup = renderRuntimeSidebar(runtimeStatus, {
     additionalRuntimeStatuses: [
-      remote('/remote/first', 'GPU'),
-      remote('/remote/second', 'GPU'),
+      remote('/remote/first', 'GPU', {
+        projectCwd: '/remote/first',
+        notebookPath: '/remote/first/a.ipynb',
+        state: 'idle'
+      }),
+      remote('/remote/second', 'GPU', {
+        projectCwd: '/remote/second',
+        notebookPath: '/remote/second/b.ipynb',
+        state: 'idle'
+      }),
       remote('/remote/third', 'CPU')
     ]
   })
@@ -275,13 +309,62 @@ test('runtime sidebar groups local Jupyter and remote projects by server', () =>
     markup
       .split('data-phi-runtime-group-label="GPU"')[1]
       ?.split('data-phi-runtime-group-label="CPU"')[0] ?? ''
-  assert.match(gpuGroup, /data-phi-runtime-sidebar-server-cwd="\/remote\/first"/)
-  assert.match(gpuGroup, /data-phi-runtime-sidebar-server-cwd="\/remote\/second"/)
-  assert.equal((markup.match(/data-phi-runtime-service-divider="true"/g) ?? []).length, 3)
+  assert.equal((gpuGroup.match(/data-phi-runtime-sidebar-server="true"/g) ?? []).length, 1)
+  assert.match(gpuGroup, /a\.ipynb/)
+  assert.match(gpuGroup, /b\.ipynb/)
+  assert.equal((markup.match(/data-phi-runtime-service-divider="true"/g) ?? []).length, 2)
   assert.match(markup, /data-phi-runtime-server-badge="local"/)
-  assert.equal((markup.match(/data-phi-runtime-server-badge="ssh"/g) ?? []).length, 3)
-  assert.match(markup, />GP<\/span>/)
-  assert.match(markup, />CP<\/span>/)
+  assert.equal((markup.match(/data-phi-runtime-server-badge="ssh"/g) ?? []).length, 2)
+  assert.equal((markup.match(/data-phi-runtime-server-badge="ssh"[^>]*><svg /g) ?? []).length, 2)
+  assert.doesNotMatch(markup, />GP<\/span>/)
+  assert.doesNotMatch(markup, />CP<\/span>/)
+})
+
+test('shared SSH server marks only notebooks in the current project as directly closeable', () => {
+  const sharedGpu: AnalysisJupyterRuntimeStatus = {
+    server: {
+      projectCwd: '/remote/first',
+      runtimeKind: 'ssh',
+      serverLabel: 'GPU',
+      state: 'ready',
+      hasEndpoint: true,
+      remotePort: 28888
+    },
+    notebooks: {
+      activeSessionCount: 2,
+      busySessionCount: 0,
+      sessions: [
+        {
+          projectCwd: '/remote/first',
+          notebookPath: '/remote/first/a.ipynb',
+          kernelName: 'python3',
+          state: 'idle'
+        },
+        {
+          projectCwd: '/remote/second',
+          notebookPath: '/remote/second/b.ipynb',
+          kernelName: 'python3',
+          state: 'idle'
+        }
+      ]
+    }
+  }
+  const markup = renderRuntimeSidebar(sharedGpu, {
+    projectCwd: '/local/anchor-second',
+    currentRuntimeKind: 'ssh',
+    currentServerLabel: 'GPU',
+    currentCanonicalCwd: '/remote/second',
+    additionalRuntimeStatuses: [sharedGpu]
+  })
+
+  assert.equal((markup.match(/data-phi-runtime-sidebar-server="true"/g) ?? []).length, 1)
+  assert.match(markup, /a\.ipynb/)
+  assert.match(markup, /first · python3 · 切换到此项目后打开/)
+  assert.match(markup, /b\.ipynb/)
+  assert.match(markup, /second · python3/)
+  assert.equal((markup.match(/data-phi-runtime-sidebar-kernel-close="true"/g) ?? []).length, 1)
+  assert.match(markup, /aria-label="关闭 b\.ipynb kernel"/)
+  assert.doesNotMatch(markup, /aria-label="关闭 a\.ipynb kernel"/)
 })
 
 test('each Jupyter service expands its notebooks from an Accordion header', () => {
@@ -304,15 +387,14 @@ test('each Jupyter service expands its notebooks from an Accordion header', () =
   assert.equal((markup.match(/data-phi-runtime-accordion="true"/g) ?? []).length, 2)
   assert.match(markup, />Jupyter<\/h2>/)
   assert.match(markup, />本地 · 31888<\/span>/)
-  assert.match(markup, />GPU · 端口待分配<\/span>/)
+  assert.match(markup, />GPU<\/span>/)
+  assert.doesNotMatch(markup, /端口待分配/)
   assert.equal((markup.match(/data-phi-runtime-service-divider="true"/g) ?? []).length, 1)
   assert.equal((markup.match(/aria-expanded="true"/g) ?? []).length, 2)
-  assert.ok(
-    markup.indexOf('>GPU · 端口待分配</span>') < markup.indexOf('data-phi-runtime-start-log')
-  )
+  assert.ok(markup.indexOf('>GPU</span>') < markup.indexOf('data-phi-runtime-start-log'))
 })
 
-test('Jupyter Accordion keeps a borderless fixed header in both expansion states', () => {
+test('Jupyter Accordion keeps a borderless fixed header aligned within the service divider', () => {
   const source = readFileSync(
     resolve(process.cwd(), 'src/renderer/src/features/runtime/RuntimeView.tsx'),
     'utf8'
@@ -322,6 +404,9 @@ test('Jupyter Accordion keeps a borderless fixed header in both expansion states
   assert.match(source, /'&\.Mui-expanded': \{ m: '0 !important' \}/)
   assert.match(source, /height: 64/)
   assert.match(source, /'&\.Mui-expanded': \{ minHeight: 64 \}/)
+  assert.match(source, /width: 'calc\(100% - 12px\)'/)
+  assert.match(source, /mx: 0\.75,\s*px: 0\.75/)
+  assert.match(source, /right: 34/)
   assert.doesNotMatch(source, /scrollbarGutter/)
 })
 
@@ -469,8 +554,8 @@ test('remote runtime keeps disconnected guidance in a tooltip without expanded s
     }
   })
 
-  assert.match(markup, /cluster-login/)
-  assert.match(markup, /cluster-login · 端口待分配/)
+  assert.ok(markup.includes('>cluster-login</span>'))
+  assert.doesNotMatch(markup, /端口待分配/)
   assert.match(markup, /title="连接已断开；重新连接后 kernel 将重启，内存状态会丢失。"/)
   assert.doesNotMatch(markup, /登录节点/)
   assert.doesNotMatch(markup, /PID 2026|Port 31888/)
@@ -563,6 +648,7 @@ test('runtime sidebar renders the empty Notebook list inline', () => {
   })
 
   assert.match(markup, />本地 · 31888<\/span>/)
+  assert.doesNotMatch(markup, />research</)
   assert.match(markup, />Notebook<\/span>/)
   assert.match(markup, /data-phi-runtime-sidebar-empty-kernels="true"/)
   assert.match(markup, /当前项目没有已连接的 Notebook/)
@@ -608,4 +694,73 @@ test('a remote Jupyter card links to its startup log and keeps the full message 
   assert.match(markup, new RegExp(`title="${message}"`))
   assert.doesNotMatch(render({ onOpenStartLog: () => undefined }), /查看启动日志/)
   assert.doesNotMatch(render({}), /查看启动日志/)
+})
+
+test('groupRuntimeStatuses merges sessions from current runtimeStatus and matchedAdditional', () => {
+  const currentStatus: AnalysisJupyterRuntimeStatus = {
+    server: {
+      projectCwd: '/srv/proj-a',
+      runtimeKind: 'ssh',
+      serverLabel: 'da-9-7',
+      state: 'ready',
+      hasEndpoint: true,
+      remotePort: 8899
+    },
+    notebooks: {
+      activeSessionCount: 1,
+      busySessionCount: 0,
+      sessions: [
+        {
+          projectCwd: '/srv/proj-a',
+          notebookPath: '/srv/proj-a/a.ipynb',
+          sessionId: 'sess-a',
+          kernelName: 'python3',
+          kernelDisplayName: 'Python 3',
+          state: 'idle'
+        }
+      ]
+    }
+  }
+  const additionalStatus: AnalysisJupyterRuntimeStatus = {
+    server: {
+      projectCwd: '/srv/proj-b',
+      runtimeKind: 'ssh',
+      serverLabel: 'da-9-7',
+      state: 'ready',
+      hasEndpoint: true,
+      remotePort: 8899
+    },
+    notebooks: {
+      activeSessionCount: 1,
+      busySessionCount: 1,
+      sessions: [
+        {
+          projectCwd: '/srv/proj-b',
+          notebookPath: '/srv/proj-b/b.ipynb',
+          sessionId: 'sess-b',
+          kernelName: 'python3',
+          kernelDisplayName: 'Python 3',
+          state: 'busy'
+        }
+      ]
+    }
+  }
+  const groups = groupRuntimeStatuses({
+    projectCwd: 'remote://da-9-7/srv/proj-a',
+    runtimeStatus: currentStatus,
+    currentRuntimeKind: 'ssh',
+    currentServerLabel: 'da-9-7',
+    currentCanonicalCwd: '/srv/proj-a',
+    additionalRuntimeStatuses: [additionalStatus],
+    localLabel: 'Local',
+    remoteFallbackLabel: 'SSH'
+  })
+  assert.equal(groups.length, 1)
+  assert.equal(groups[0]?.entries.length, 1)
+  const mergedSessions = groups[0]?.entries[0]?.runtimeStatus?.notebooks.sessions ?? []
+  assert.deepEqual(mergedSessions.map((session) => session.notebookPath).sort(), [
+    '/srv/proj-a/a.ipynb',
+    '/srv/proj-b/b.ipynb'
+  ])
+  assert.equal(groups[0]?.entries[0]?.runtimeStatus?.notebooks.busySessionCount, 1)
 })

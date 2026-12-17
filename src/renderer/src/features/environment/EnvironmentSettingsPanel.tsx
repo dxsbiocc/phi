@@ -11,8 +11,10 @@ import DialogActions from '@mui/material/DialogActions'
 import DialogContent from '@mui/material/DialogContent'
 import DialogContentText from '@mui/material/DialogContentText'
 import DialogTitle from '@mui/material/DialogTitle'
+import IconButton from '@mui/material/IconButton'
 import Snackbar from '@mui/material/Snackbar'
 import Stack from '@mui/material/Stack'
+import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 
 import type {
@@ -27,6 +29,7 @@ import AppSnackbarCard, {
   type SnackbarSeverity
 } from '../../components/AppSnackbarCard'
 import { snackbarAutoHideDuration } from '../../lib/snackbarDuration'
+import { PhiIcons } from '../../icons'
 import { EnvironmentBuildConfirmDialog } from '../../components/EnvironmentBuildConfirmDialog'
 import { ConfirmationDialog } from '../../components/ConfirmationDialog'
 import { useSessionStore } from '../../stores/sessionStore'
@@ -487,16 +490,36 @@ export function EnvironmentSettingsPanel({
             </Typography>
           ) : null}
         </Box>
-        <Button
-          size="small"
-          variant="outlined"
-          disabled={loading || redetecting || managedLoading || actionWorking}
-          onClick={() => void refreshAll()}
-          startIcon={redetecting ? <CircularProgress size={14} color="inherit" /> : undefined}
-          sx={{ minHeight: 40, flexShrink: 0 }}
-        >
-          {environmentUi.detectAgain}
-        </Button>
+        <Tooltip title={environmentUi.detectAgain}>
+          <span style={{ display: 'inline-flex', flexShrink: 0 }}>
+            <IconButton
+              aria-label={environmentUi.detectAgain}
+              aria-busy={redetecting}
+              disabled={loading || redetecting || managedLoading || actionWorking}
+              data-phi-environment-redetect-button="true"
+              data-phi-environment-redetect-spinning={redetecting ? 'true' : 'false'}
+              onClick={() => void refreshAll()}
+              sx={{
+                width: 40,
+                height: 40,
+                color: redetecting ? 'primary.main' : 'text.secondary',
+                '&.Mui-disabled': {
+                  color: redetecting ? 'primary.main' : 'action.disabled',
+                  opacity: redetecting ? 0.88 : undefined
+                },
+                '@keyframes phi-env-refresh-spin': {
+                  from: { transform: 'rotate(0deg)' },
+                  to: { transform: 'rotate(360deg)' }
+                },
+                '& svg': {
+                  animation: redetecting ? 'phi-env-refresh-spin 0.9s linear infinite' : 'none'
+                }
+              }}
+            >
+              <PhiIcons.action.refresh size={20} aria-hidden />
+            </IconButton>
+          </span>
+        </Tooltip>
       </Box>
 
       <EnvironmentStorageSection

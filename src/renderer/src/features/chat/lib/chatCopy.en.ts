@@ -334,6 +334,10 @@ export const chatEnglish = {
         return 'Risk: Installing packages directly on the host (prefer Phi managed env)'
       case 'irreversible_remote_action':
         return 'Risk: Irreversible Git or remote repository operation'
+      case 'global_command_denylist':
+        return 'Global security policy: Command matches global command denylist'
+      case 'global_protected_path':
+        return 'Global security policy: Path matches global protected paths'
       default:
         return undefined
     }

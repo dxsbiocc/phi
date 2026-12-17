@@ -79,7 +79,10 @@ export const homeCopy = defineCopy(
     recentlyUsed: 'Recently used',
     today: 'Today',
     yesterday: 'Yesterday',
-    valueDaysAgo: (value0: string | number) => `${value0} days ago`
+    valueDaysAgo: (value0: string | number) => `${value0} days ago`,
+    personaHintTitle: 'Customize your assistant’s personality and reply style anytime',
+    personaHintAction: 'Customize',
+    dismissPersonaHint: 'Dismiss assistant style suggestion'
   },
   {
     continueYourWork: '继续你的工作',
@@ -156,6 +159,9 @@ export const homeCopy = defineCopy(
     recentlyUsed: '最近使用',
     today: '今天',
     yesterday: '昨天',
-    valueDaysAgo: (value0: string | number) => `${value0} 天前`
+    valueDaysAgo: (value0: string | number) => `${value0} 天前`,
+    personaHintTitle: '随时可自定义助手性格与回复风格',
+    personaHintAction: '去定制',
+    dismissPersonaHint: '关闭助手风格提示'
   }
 )

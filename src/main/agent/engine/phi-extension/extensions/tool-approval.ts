@@ -14,13 +14,20 @@ const HARD_DENY_GUIDANCE: Readonly<Record<string, string>> = {
     'Phi blocks modifying managed runtime environments directly; use env_build or env_request instead.',
   shared_reference_mutation:
     'Shared reference assets are read-only and cannot be modified by agent tools.',
-  refused_xdev_call: 'Non-canonical xd:// device calls are not permitted.'
+  refused_xdev_call: 'Non-canonical xd:// device calls are not permitted.',
+  global_command_denylist:
+    "Blocked by the user's Global Command Denylist. Do not retry or work around this rule; ask the user how they want to proceed.",
+  global_protected_path:
+    "Blocked by the user's Global Protected Paths rule. Do not modify or run commands against this path; ask the user how they want to proceed."
 }
 
 export function formatToolPolicyDenyReason(evaluated: PhiExtensionToolPolicyEvaluation): string {
   const code = evaluated.decision.reason
-  const summary = evaluated.call.risk?.summary?.trim()
   const guidance = HARD_DENY_GUIDANCE[code]
+  if (code === 'global_command_denylist' || code === 'global_protected_path') {
+    return guidance ? `Policy denied (${code}): ${guidance}` : code
+  }
+  const summary = evaluated.call.risk?.summary?.trim()
   if (summary && guidance) {
     return `Policy denied (${code}): ${summary}. ${guidance}`
   }

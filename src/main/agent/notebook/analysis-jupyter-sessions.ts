@@ -215,12 +215,14 @@ function canonicalPath(path: string): string {
 function notebookRelativePath(
   projectCwd: string,
   notebookPath: string,
-  runtimeKind: JupyterRuntimeKind = 'local'
+  runtimeKind: JupyterRuntimeKind = 'local',
+  runtimeRootDir?: string
 ): string {
   if (runtimeKind === 'ssh') {
     const project = posix.resolve(projectCwd)
     const target = posix.resolve(project, notebookPath)
-    return posix.relative(project, target)
+    const base = runtimeRootDir ? posix.resolve(runtimeRootDir) : project
+    return posix.relative(base, target)
   }
   const project = canonicalPath(projectCwd)
   const absolutePath = canonicalPath(
@@ -419,14 +421,14 @@ export class AnalysisNotebookSessionRegistry {
   private readonly runtimeBackend?: Pick<
     JupyterRuntimeBackend,
     'claimKernel' | 'releaseKernel' | 'touchActivity'
-  > & { readonly kind?: JupyterRuntimeKind }
+  > & { readonly kind?: JupyterRuntimeKind; readonly rootDir?: string }
 
   constructor(options: {
     getConnection?: (projectCwd: string) => JupyterServerConnection | null
     runtimeBackend?: Pick<
       JupyterRuntimeBackend,
       'connection' | 'claimKernel' | 'releaseKernel' | 'touchActivity'
-    > & { readonly kind?: JupyterRuntimeKind }
+    > & { readonly kind?: JupyterRuntimeKind; readonly rootDir?: string }
     client?: JupyterSessionClient
     now?: () => Date
     prepareKernel?: PrepareNotebookKernel
@@ -722,9 +724,25 @@ export class AnalysisNotebookSessionRegistry {
     }
   }
 
+  allSummary(): AnalysisNotebookProjectSummary {
+    const sessions = [...this.records.values()].map(publicStatus)
+    return {
+      activeSessionCount: sessions.length,
+      busySessionCount: sessions.filter((session) => session.state === 'busy').length,
+      sessions
+    }
+  }
+
   async closeProject(projectCwd: string): Promise<void> {
     const entries = [...this.records.values()].filter((record) => record.projectCwd === projectCwd)
     await Promise.all(entries.map((record) => this.closeSession(projectCwd, record.notebookPath)))
+  }
+
+  async closeAll(): Promise<void> {
+    const entries = [...this.records.values()]
+    await Promise.all(
+      entries.map((record) => this.closeSession(record.projectCwd, record.notebookPath))
+    )
   }
 
   private async prepareSelectedKernel(
@@ -780,7 +798,8 @@ export class AnalysisNotebookSessionRegistry {
       notebookRelativePath: notebookRelativePath(
         input.projectCwd,
         input.notebookPath,
-        this.runtimeBackend?.kind
+        this.runtimeBackend?.kind,
+        this.runtimeBackend?.rootDir
       ),
       notebookName: basename(input.notebookPath),
       kernelName: kernel.name

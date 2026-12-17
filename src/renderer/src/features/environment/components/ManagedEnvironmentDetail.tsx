@@ -5,13 +5,16 @@ import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Chip from '@mui/material/Chip'
+import CircularProgress from '@mui/material/CircularProgress'
 import Divider from '@mui/material/Divider'
+import IconButton from '@mui/material/IconButton'
 import Paper from '@mui/material/Paper'
 import Stack from '@mui/material/Stack'
 import Switch from '@mui/material/Switch'
 import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 import { GoArrowLeft } from 'react-icons/go'
+import { PhiIcons } from '../../../icons'
 
 import type {
   EnvironmentToolId,
@@ -222,7 +225,7 @@ export function ManagedEnvironmentDetail({
         data-phi-environment-choice-selected={String(managedSelected)}
         sx={{ p: 1.5, borderRadius: 2, borderColor: managedSelected ? 'success.main' : 'divider' }}
       >
-        <Stack direction="row" spacing={2} sx={{ alignItems: 'flex-start' }}>
+        <Stack direction="row" spacing={2} sx={{ alignItems: 'center' }}>
           <Box sx={{ flex: 1, minWidth: 0 }}>
             <Stack
               direction="row"
@@ -233,23 +236,100 @@ export function ManagedEnvironmentDetail({
               <Typography variant="h6" sx={{ fontWeight: 700 }}>
                 {environmentUi.phiManagedEnvironment}
               </Typography>
-              <Chip
-                size="small"
-                color={managedSelected ? 'success' : 'default'}
-                variant="outlined"
-                label={managedSelected ? environmentUi.enabled : environmentUi.disabled}
-              />
+              {!hostTool ? (
+                <Chip
+                  size="small"
+                  color={managedSelected ? 'success' : 'default'}
+                  variant="outlined"
+                  label={managedSelected ? environmentUi.enabled : environmentUi.disabled}
+                />
+              ) : null}
             </Stack>
             <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
               {environmentUi.phiBuildsAndMaintainsThisEnvironmentFromA}
             </Typography>
           </Box>
-          <Switch
-            checked={managedSelected}
-            disabled={hostBusy || switchingMode || !hostTool || (managedSelected && !localPath)}
-            onChange={(_, checked) => void selectManaged(checked)}
-            slotProps={{ input: { 'aria-label': environmentUi.enablePhiManagedEnvironment } }}
-          />
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
+            {canBuild ? (
+              <Tooltip title={environmentUi.reviewEstimateAndBuild} enterDelay={300}>
+                <span style={{ display: 'inline-flex' }}>
+                  <IconButton
+                    size="small"
+                    color="primary"
+                    aria-label={environmentUi.build}
+                    disabled={busy || !managedSelected}
+                    onClick={onBuild}
+                    sx={{ width: 36, height: 36 }}
+                  >
+                    <PhiIcons.action.download size={18} aria-hidden />
+                  </IconButton>
+                </span>
+              </Tooltip>
+            ) : null}
+            {canCheck ? (
+              <Tooltip
+                title={
+                  checking ? environmentUi.checkingEnvironment : environmentUi.checkEnvironment
+                }
+                enterDelay={300}
+              >
+                <span style={{ display: 'inline-flex' }}>
+                  <IconButton
+                    size="small"
+                    aria-label={environmentUi.checkEnvironment}
+                    disabled={busy || checking || !managedSelected}
+                    onClick={onCheck}
+                    sx={{ width: 36, height: 36, color: 'text.secondary' }}
+                  >
+                    {checking ? (
+                      <CircularProgress size={16} color="inherit" />
+                    ) : (
+                      <PhiIcons.action.approve size={18} aria-hidden />
+                    )}
+                  </IconButton>
+                </span>
+              </Tooltip>
+            ) : null}
+            {canRebuild ? (
+              <Tooltip title={environmentUi.rebuild} enterDelay={300}>
+                <span style={{ display: 'inline-flex' }}>
+                  <IconButton
+                    size="small"
+                    aria-label={environmentUi.rebuild}
+                    disabled={busy || !managedSelected}
+                    onClick={onRebuild}
+                    sx={{ width: 36, height: 36, color: 'text.secondary' }}
+                  >
+                    <PhiIcons.action.refresh size={18} aria-hidden />
+                  </IconButton>
+                </span>
+              </Tooltip>
+            ) : null}
+            {removable ? (
+              <Tooltip title={environmentUi.removeManagedEnvironment} enterDelay={300}>
+                <span style={{ display: 'inline-flex' }}>
+                  <IconButton
+                    size="small"
+                    color="error"
+                    aria-label={environmentUi.remove}
+                    disabled={busy || !managedSelected}
+                    onClick={onRemove}
+                    sx={{ width: 36, height: 36 }}
+                  >
+                    <PhiIcons.action.delete size={18} aria-hidden />
+                  </IconButton>
+                </span>
+              </Tooltip>
+            ) : null}
+            {hostTool ? (
+              <Switch
+                checked={managedSelected}
+                disabled={hostBusy || switchingMode || (managedSelected && !localPath)}
+                onChange={(_, checked) => void selectManaged(checked)}
+                slotProps={{ input: { 'aria-label': environmentUi.enablePhiManagedEnvironment } }}
+              />
+            ) : null}
+          </Stack>
         </Stack>
 
         {modeError ? (
@@ -257,46 +337,6 @@ export function ManagedEnvironmentDetail({
             {modeError}
           </Alert>
         ) : null}
-
-        <Stack direction="row" spacing={1} useFlexGap sx={{ mt: 1.5, flexWrap: 'wrap' }}>
-          {canBuild ? (
-            <Tooltip title={environmentUi.reviewEstimateAndBuild} enterDelay={400}>
-              <span>
-                <Button variant="contained" disabled={busy || !managedSelected} onClick={onBuild}>
-                  {environmentUi.build}
-                </Button>
-              </span>
-            </Tooltip>
-          ) : null}
-          {canCheck ? (
-            <Button
-              variant="outlined"
-              disabled={busy || checking || !managedSelected}
-              onClick={onCheck}
-            >
-              {checking ? environmentUi.checkingEnvironment : environmentUi.checkEnvironment}
-            </Button>
-          ) : null}
-          {canRebuild ? (
-            <Button variant="outlined" disabled={busy || !managedSelected} onClick={onRebuild}>
-              {environmentUi.rebuild}
-            </Button>
-          ) : null}
-          {removable ? (
-            <Tooltip title={environmentUi.removeManagedEnvironment} enterDelay={400}>
-              <span>
-                <Button
-                  variant="outlined"
-                  color="error"
-                  disabled={busy || !managedSelected}
-                  onClick={onRemove}
-                >
-                  {environmentUi.remove}
-                </Button>
-              </span>
-            </Tooltip>
-          ) : null}
-        </Stack>
         {checkResult ? (
           <Alert
             severity={checkResult.ok ? 'success' : 'warning'}

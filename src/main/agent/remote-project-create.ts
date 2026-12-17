@@ -3,6 +3,7 @@ import type { RemoteProjectCreateInput } from '../../shared/projectLocation'
 import { readAppUiLanguage } from './app-settings'
 import { createRemoteProject, type Project } from './projects'
 import { remoteDoctor } from './remote-doctor'
+import { saveSshHostAvailability } from './ssh-host-availability'
 
 const REQUIRED_CHECKS = ['ssh', 'sftp', 'path', 'path_read', 'path_write', 'shell'] as const
 
@@ -19,12 +20,25 @@ function formatCheckFailureMessage(
   return /[\u4e00-\u9fa5]/.test(message) ? `${message}。${detail}` : `${message}. ${detail}`
 }
 
+function recordVerifiedAvailability(
+  hostId: string,
+  checkedAt: string,
+  saveAvailability: typeof saveSshHostAvailability
+): void {
+  try {
+    saveAvailability({ hostId, status: 'available', checkedAt })
+  } catch {
+    // Availability caching is best-effort and must not block project creation.
+  }
+}
+
 /** Validate the candidate workspace before the registry can gain a remote project. */
 export async function createCheckedRemoteProject(
   input: RemoteProjectCreateInput,
   dependencies: {
     doctorImpl?: typeof remoteDoctor
     createImpl?: typeof createRemoteProject
+    saveAvailabilityImpl?: typeof saveSshHostAvailability
   } = {}
 ): Promise<Project> {
   const isZh = readAppUiLanguage() === 'zh-CN'
@@ -54,5 +68,10 @@ export async function createCheckedRemoteProject(
       )
     }
   }
+  recordVerifiedAvailability(
+    input.hostProfileId,
+    report.checkedAt,
+    dependencies.saveAvailabilityImpl ?? saveSshHostAvailability
+  )
   return (dependencies.createImpl ?? createRemoteProject)(input)
 }

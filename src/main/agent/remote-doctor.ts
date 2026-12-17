@@ -11,6 +11,8 @@ import { getRemoteHostProfile, remoteConnectionConfigForProfile } from './remote
 import { readHostRuntimeRoot } from './remote-runtime-root-store'
 import { resolveRemoteHpcToolPaths } from './remote-tool-resolution'
 import { getPhiAgentDir } from './runtime-paths'
+import { saveSshHostAvailability } from './ssh-host-availability'
+import type { SshHostAvailabilityStatus } from '../../shared/sshHostAvailability'
 import { DEFAULT_REMOTE_RUNTIME } from '../../shared/wrapperRemoteTypes'
 import {
   getCapabilityProfile,
@@ -54,6 +56,10 @@ export interface RemoteDoctorDependencies {
   now?: () => Date
   /** Tool checks are repeated after saved setup at launch; Doctor never executes setup lines. */
   deferToolChecksToLaunch?: boolean
+  /** Persist SSH host availability when the doctor run completes (default: true). */
+  persistAvailability?: boolean
+  /** Bypass in-flight deduplication for isolated tests. */
+  skipInFlightDedupe?: boolean
 }
 
 function systemSftpAvailable(): boolean {
@@ -196,6 +202,63 @@ async function commandCheck(
   }
 }
 
+const inFlightRemoteDoctors = new Map<
+  string,
+  {
+    hostProfileId: string
+    agentDir: string
+    userInitiated: boolean
+    promise: Promise<RemoteDoctorReport>
+  }
+>()
+const latestDoctorSeq = new Map<string, number>()
+
+function doctorHostSeqKey(agentDir: string, hostProfileId: string): string {
+  return JSON.stringify([agentDir, hostProfileId])
+}
+
+function sshAvailabilityStatusFromReport(result: RemoteDoctorReport): SshHostAvailabilityStatus {
+  const ssh = result.checks.find((check) => check.id === 'ssh')
+  if (ssh?.status === 'ok') return 'available'
+  if (ssh?.status === 'warning') return 'attention'
+  return 'unavailable'
+}
+
+function recordRemoteDoctorAvailability(
+  hostProfileId: string,
+  result: RemoteDoctorReport,
+  agentDir: string
+): void {
+  try {
+    saveSshHostAvailability(
+      {
+        hostId: hostProfileId,
+        status: sshAvailabilityStatusFromReport(result),
+        checkedAt: result.checkedAt
+      },
+      agentDir
+    )
+  } catch {
+    // Availability caching is best-effort and must not fail doctor calls.
+  }
+}
+
+/** Joins an already-running doctor probe for this host without starting a new SSH connection. */
+export async function waitForPendingRemoteDoctor(
+  hostProfileId: string,
+  agentDir = getPhiAgentDir()
+): Promise<RemoteDoctorReport | null> {
+  const pending = [...inFlightRemoteDoctors.values()].find(
+    (entry) => entry.hostProfileId === hostProfileId && entry.agentDir === agentDir
+  )
+  if (!pending) return null
+  try {
+    return await pending.promise
+  } catch {
+    return null
+  }
+}
+
 /** Read-only server and candidate-directory checks, usable before a project exists. */
 export async function remoteDoctor(
   hostProfileId: string,
@@ -203,9 +266,50 @@ export async function remoteDoctor(
   options: RemoteDoctorOptions = {},
   dependencies: RemoteDoctorDependencies = {}
 ): Promise<RemoteDoctorReport> {
+  const agentDir = dependencies.agentDir ?? getPhiAgentDir()
+  const selected = normalizedOptions(options)
+  const userInitiated = dependencies.userInitiated === true
+  const dedupeKey = JSON.stringify([agentDir, hostProfileId, remotePath ?? null, selected])
+  const bypassDedupe = dependencies.skipInFlightDedupe === true
+  if (!bypassDedupe) {
+    const existing = inFlightRemoteDoctors.get(dedupeKey)
+    if (existing && (!userInitiated || existing.userInitiated)) return existing.promise
+  }
+  const hostSeqKey = doctorHostSeqKey(agentDir, hostProfileId)
+  const seq = (latestDoctorSeq.get(hostSeqKey) ?? 0) + 1
+  latestDoctorSeq.set(hostSeqKey, seq)
+  const task = runRemoteDoctor({
+    hostProfileId,
+    remotePath,
+    selected,
+    agentDir,
+    dependencies,
+    hostSeqKey,
+    seq
+  })
+  if (bypassDedupe) return task
+  inFlightRemoteDoctors.set(dedupeKey, { hostProfileId, agentDir, userInitiated, promise: task })
+  try {
+    return await task
+  } finally {
+    if (inFlightRemoteDoctors.get(dedupeKey)?.promise === task) {
+      inFlightRemoteDoctors.delete(dedupeKey)
+    }
+  }
+}
+
+async function runRemoteDoctor(params: {
+  readonly hostProfileId: string
+  readonly remotePath: string | undefined
+  readonly selected: RemoteDoctorOptions
+  readonly agentDir: string
+  readonly dependencies: RemoteDoctorDependencies
+  readonly hostSeqKey: string
+  readonly seq: number
+}): Promise<RemoteDoctorReport> {
+  const { hostProfileId, remotePath, selected, agentDir, dependencies, hostSeqKey, seq } = params
   const checks: RemoteDoctorCheck[] = []
   const now = dependencies.now ?? (() => new Date())
-  const agentDir = dependencies.agentDir ?? getPhiAgentDir()
   const profile = getRemoteHostProfile(hostProfileId, agentDir)
   if (!profile) {
     checks.push({
@@ -216,8 +320,16 @@ export async function remoteDoctor(
     })
     return report(hostProfileId, checks, now)
   }
-
-  const selected = normalizedOptions(options)
+  const finalize = (
+    capabilityProfile?: Parameters<typeof report>[3],
+    runtimeRootCheck?: Parameters<typeof report>[4]
+  ): RemoteDoctorReport => {
+    const result = report(hostProfileId, checks, now, capabilityProfile, runtimeRootCheck)
+    if (dependencies.persistAvailability !== false && latestDoctorSeq.get(hostSeqKey) === seq) {
+      recordRemoteDoctorAvailability(hostProfileId, result, agentDir)
+    }
+    return result
+  }
   const checkTimeoutMs = dependencies.checkTimeoutMs ?? CHECK_TIMEOUT_MS
   const connectTimeoutMs = dependencies.connectTimeoutMs ?? CONNECT_TIMEOUT_MS
   const probeTimeoutMs = dependencies.probeTimeoutMs ?? PROBE_TIMEOUT_MS
@@ -247,7 +359,7 @@ export async function remoteDoctor(
       message: diagnosis.message,
       suggestion: diagnosis.suggestion
     })
-    return report(hostProfileId, checks, now)
+    return finalize()
   }
 
   checks.push({ id: 'ssh', status: 'ok', message: 'Non-interactive SSH connection succeeded' })
@@ -270,7 +382,7 @@ export async function remoteDoctor(
         agentDir,
         resolve: dependencies.micromambaProfile
       })
-      return report(hostProfileId, checks, now, withRuntimeRoot, runtimeRootCheck)
+      return finalize(withRuntimeRoot, runtimeRootCheck)
     }
     checks.push(
       (dependencies.sftpAvailable ?? systemSftpAvailable)()
@@ -335,7 +447,7 @@ export async function remoteDoctor(
     })
     checks.push(shell)
     if (shell.status !== 'ok') {
-      return report(hostProfileId, checks, now, undefined, runtimeRootCheck)
+      return finalize(undefined, runtimeRootCheck)
     }
     const profileKey = remotePath
       ? { hostAlias: profile.hostAlias, projectRoot: remotePath }
@@ -377,7 +489,7 @@ export async function remoteDoctor(
         ? reconcileRemoteHelperProfile(detectedWithRuntimeRoot, { profileKey, agentDir })
         : detectedWithRuntimeRoot
     if (selected.scope === 'workspace') {
-      return report(hostProfileId, checks, now, capabilityProfile, runtimeRootCheck)
+      return finalize(capabilityProfile, runtimeRootCheck)
     }
 
     const resolvedHpc = resolveRemoteHpcToolPaths(
@@ -415,7 +527,7 @@ export async function remoteDoctor(
         run: (input) => commandCheck(session, checkTimeoutMs, input)
       }))
     )
-    return report(hostProfileId, checks, now, capabilityProfile, runtimeRootCheck)
+    return finalize(capabilityProfile, runtimeRootCheck)
   } finally {
     await bounded(session.close(), 3_000).catch(() => undefined)
   }

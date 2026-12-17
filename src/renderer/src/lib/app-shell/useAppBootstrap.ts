@@ -42,7 +42,7 @@ export type AppBootstrapDeps = {
   showSnackbarError: (error: unknown, fallback: string) => void
   resetJupyterRuntimeForCwdChange: () => void
   setPersonaMarkdownState: (markdown: string | null) => void
-  setShowOnboarding: (show: boolean) => void
+  setNeedsPersonaSetup: (needsSetup: boolean) => void
   setIsLoadingHomeSessions: (loading: boolean) => void
 }
 
@@ -58,7 +58,7 @@ export function useAppBootstrap(deps: AppBootstrapDeps): void {
     showSnackbarError,
     resetJupyterRuntimeForCwdChange,
     setPersonaMarkdownState,
-    setShowOnboarding,
+    setNeedsPersonaSetup,
     setIsLoadingHomeSessions
   } = deps
 
@@ -71,9 +71,9 @@ export function useAppBootstrap(deps: AppBootstrapDeps): void {
       ])
       document.title = name
       setPersonaMarkdownState(markdown)
-      setShowOnboarding(!onboarded)
+      setNeedsPersonaSetup(!onboarded)
     })()
-  }, [rendererApi, setPersonaMarkdownState, setShowOnboarding])
+  }, [rendererApi, setPersonaMarkdownState, setNeedsPersonaSetup])
 
   useEffect(() => {
     const selectionAtStart = useSessionStore.getState()

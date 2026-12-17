@@ -1,17 +1,7 @@
-import { Box, Typography } from '@mui/material'
-import { TbDeviceDesktop } from 'react-icons/tb'
+import { Box } from '@mui/material'
+import { TbCpu, TbDeviceDesktop } from 'react-icons/tb'
 
 const remoteColors = ['#166F86', '#7358A6', '#A85D3F', '#3D719C', '#91624F']
-
-function remoteMonogram(label: string): string {
-  const words = label
-    .trim()
-    .split(/[\s_-]+/u)
-    .filter(Boolean)
-  const letters =
-    words.length > 1 ? words.slice(0, 2).map((word) => word[0]) : [...label].slice(0, 2)
-  return letters.join('').toLocaleUpperCase() || 'SSH'
-}
 
 function remoteColor(label: string): string {
   const hash = [...label.toLocaleLowerCase()].reduce(
@@ -45,16 +35,7 @@ export function RuntimeServerBadge({
         flexShrink: 0
       }}
     >
-      {kind === 'local' ? (
-        <TbDeviceDesktop size={21} />
-      ) : (
-        <Typography
-          component="span"
-          sx={{ fontSize: '0.7rem', fontWeight: 800, letterSpacing: 0.4 }}
-        >
-          {remoteMonogram(label)}
-        </Typography>
-      )}
+      {kind === 'local' ? <TbDeviceDesktop size={21} /> : <TbCpu size={21} />}
     </Box>
   )
 }

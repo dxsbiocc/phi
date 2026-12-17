@@ -43,6 +43,7 @@ export interface JupyterRuntimeStatus {
 
 export interface JupyterRuntimeBackend {
   readonly kind: JupyterRuntimeKind
+  readonly rootDir?: string
   status(projectCwd: string): JupyterRuntimeStatus
   start(projectCwd: string, signal?: AbortSignal, promptRuntimeSessionId?: string): Promise<void>
   stop(projectCwd: string, options?: { abandonUnconfirmed?: boolean }): Promise<void>
@@ -142,12 +143,17 @@ export interface RemoteJupyterRuntimeBackendOptions {
   kernelspecs: RemoteKernelAdapter
   runtimeSessionId: string
   createSupervisor: (launch: RemoteJupyterLaunchCommand) => RemoteSupervisor
+  /** Allows multiple projects on the same SSH host to share one remote Jupyter Server. */
+  sharedHost?: boolean
+  /** Root directory configured for the remote Jupyter Server (e.g. '/' when shared). */
+  rootDir?: string
   /** Human-readable preparation steps, for the startup log. */
   onProgress?: (text: string, metadata?: RemoteJupyterStartJobStepMetadata) => void
 }
 
 export class RemoteJupyterRuntimeBackend implements JupyterRuntimeBackend {
   readonly kind = 'ssh' as const
+  readonly rootDir?: string
   private boundProject?: string
   private currentConnection?: JupyterServerConnection
   private currentKernels?: AnalysisKernelDiagnostics
@@ -157,12 +163,14 @@ export class RemoteJupyterRuntimeBackend implements JupyterRuntimeBackend {
   private starting?: Promise<void>
   private startAbort?: AbortController
 
-  constructor(private readonly options: RemoteJupyterRuntimeBackendOptions) {}
+  constructor(private readonly options: RemoteJupyterRuntimeBackendOptions) {
+    this.rootDir = options.rootDir
+  }
 
   status(projectCwd: string): JupyterRuntimeStatus {
     const supervisorStatus = this.supervisor?.status()
     const state = this.preparing ? 'preparing_environment' : (supervisorStatus?.state ?? 'stopped')
-    const active = this.boundProject === projectCwd
+    const active = this.isProjectActive(projectCwd)
     return {
       kind: this.kind,
       projectCwd,
@@ -226,7 +234,7 @@ export class RemoteJupyterRuntimeBackend implements JupyterRuntimeBackend {
   }
 
   async stop(projectCwd: string, options: { abandonUnconfirmed?: boolean } = {}): Promise<void> {
-    if (this.boundProject !== projectCwd) return
+    if (!this.isProjectActive(projectCwd)) return
     this.startAbort?.abort()
     this.currentConnection = undefined
     this.currentKernels = undefined
@@ -241,18 +249,19 @@ export class RemoteJupyterRuntimeBackend implements JupyterRuntimeBackend {
   }
 
   releaseKernel(projectCwd: string, owner: string): void {
-    if (this.boundProject === projectCwd) this.supervisor?.releaseKernel(owner)
+    if (this.isProjectActive(projectCwd)) this.supervisor?.releaseKernel(owner)
   }
 
   touchActivity(projectCwd: string): void {
-    if (this.boundProject === projectCwd) this.supervisor?.touchActivity()
+    if (this.isProjectActive(projectCwd)) this.supervisor?.touchActivity()
   }
 
   cellTimeoutMs(projectCwd: string): number | undefined {
-    return this.boundProject === projectCwd ? this.supervisor?.cellTimeoutMs() : undefined
+    return this.isProjectActive(projectCwd) ? this.supervisor?.cellTimeoutMs() : undefined
   }
 
   async releaseProject(projectCwd: string): Promise<void> {
+    if (this.options.sharedHost) return
     if (this.boundProject !== projectCwd) return
     const statusBefore = this.supervisor?.status()
     if (!(statusBefore?.state === 'stopped' && statusBefore.cleanupUnconfirmed)) {
@@ -271,16 +280,17 @@ export class RemoteJupyterRuntimeBackend implements JupyterRuntimeBackend {
 
   async disposeAll(): Promise<void> {
     if (this.boundProject) await this.stop(this.boundProject)
+    else if (this.options.sharedHost) await this.stop('/')
   }
 
   connection(projectCwd: string): JupyterServerConnection | null {
-    if (this.boundProject !== projectCwd) return null
+    if (!this.isProjectActive(projectCwd)) return null
     if (this.supervisor?.status().state !== 'ready') return null
     return this.currentConnection ?? null
   }
 
   kernels(projectCwd: string): AnalysisKernelDiagnostics | null {
-    return this.boundProject === projectCwd ? (this.currentKernels ?? null) : null
+    return this.isProjectActive(projectCwd) ? (this.currentKernels ?? null) : null
   }
 
   selectKernel(projectCwd: string, name?: string): AnalysisKernelSummary {
@@ -289,7 +299,15 @@ export class RemoteJupyterRuntimeBackend implements JupyterRuntimeBackend {
     return this.options.kernelspecs.select(diagnostics, name)
   }
 
+  private isProjectActive(projectCwd: string): boolean {
+    return this.options.sharedHost === true || this.boundProject === projectCwd
+  }
+
   private claimProject(projectCwd: string): void {
+    if (this.options.sharedHost) {
+      this.boundProject ??= projectCwd
+      return
+    }
     if (this.boundProject && this.boundProject !== projectCwd) {
       throw new Error('远程 Jupyter runtime 已由另一个项目占用')
     }
@@ -301,7 +319,7 @@ export class RemoteJupyterRuntimeBackend implements JupyterRuntimeBackend {
   }
 
   private requireActiveProject(projectCwd: string): RemoteSupervisor {
-    if (this.boundProject !== projectCwd || !this.supervisor) {
+    if (!this.isProjectActive(projectCwd) || !this.supervisor) {
       throw new Error('远程 Jupyter runtime 未绑定当前项目')
     }
     return this.supervisor

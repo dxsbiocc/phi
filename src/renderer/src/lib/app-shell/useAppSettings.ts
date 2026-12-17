@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   DEFAULT_ALLOW_EXTERNAL_FILE_READ,
   DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT,
+  DEFAULT_GLOBAL_SECURITY_POLICY,
   DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED,
   DEFAULT_PREVENT_SLEEP_DURING_RUNS,
+  DEFAULT_PROJECT_PERMISSION_MODE,
   DEFAULT_SHOW_COMPATIBLE_AGENTS,
   type PhiAppSettings,
   type PhiAppSettingsPatch
@@ -27,7 +29,9 @@ function initialSettings(): SettingsView {
     preventSleepDuringRuns: DEFAULT_PREVENT_SLEEP_DURING_RUNS,
     nextActionSuggestionsEnabled: DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED,
     showCompatibleAgents: DEFAULT_SHOW_COMPATIBLE_AGENTS,
-    fileOpenConversationLayout: DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT
+    fileOpenConversationLayout: DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT,
+    defaultProjectPermissionMode: DEFAULT_PROJECT_PERMISSION_MODE,
+    globalSecurityPolicy: DEFAULT_GLOBAL_SECURITY_POLICY
   }
 }
 

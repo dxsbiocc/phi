@@ -1,39 +1,50 @@
+import { useEffect, useMemo, useState } from 'react'
 import { describeApprovalSandboxScope } from '../features/chat/lib/approvalSandboxScope'
 import { chatCopy } from '../features/chat/lib/chatCopy'
 import { settingsUi } from '../features/settings/lib/settingsUi'
 import { useUiLanguage } from '../lib/i18n'
 import {
-  Alert,
   Box,
   Button,
   Chip,
   Divider,
-  MenuItem,
+  IconButton,
+  InputAdornment,
   Paper,
-  Select,
   Stack,
+  TextField,
   ToggleButton,
   ToggleButtonGroup,
   Tooltip,
+  type TooltipProps,
   Typography
 } from '@mui/material'
+import {
+  DEFAULT_GLOBAL_SECURITY_POLICY,
+  DEFAULT_PROJECT_PERMISSION_MODE,
+  type GlobalSecurityPolicy
+} from '../../../shared/appSettingsTypes'
 import { PERMISSION_MODE_ICON_META, PhiIcons } from '../icons'
 import type {
   ModelOption,
   PermissionMode,
+  PhiAppSettingsPatch,
   Project,
   ThinkingLevel,
   ToolApprovalRequest,
   ToolApprovalResponseOptions
 } from '../types'
 
-type PermissionViewProps = {
+type PermissionFilterMode = 'all' | PermissionMode
+type SecurityRuleKey = keyof GlobalSecurityPolicy
+
+export type PermissionViewProps = {
   projects: Project[]
-  models: ModelOption[]
+  models?: ModelOption[]
   pendingApproval: ToolApprovalRequest | null
   updatingProjectId: string | null
-  onUpdateProjectPermissionMode: (projectId: string, mode: PermissionMode) => void
-  onUpdateProjectDefaults: (
+  onUpdateProjectPermissionMode: (projectId: string, mode: PermissionMode) => void | Promise<void>
+  onUpdateProjectDefaults?: (
     projectId: string,
     defaults: {
       defaultModel?: { providerId: string; modelId: string } | null
@@ -46,6 +57,10 @@ type PermissionViewProps = {
     approved: boolean,
     options?: ToolApprovalResponseOptions
   ) => void
+  defaultProjectPermissionMode?: PermissionMode
+  globalSecurityPolicy?: GlobalSecurityPolicy
+  isSavingAppSettings?: boolean
+  onUpdateAppSettings?: (patch: PhiAppSettingsPatch) => void
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -63,12 +78,15 @@ const TOOL_LABELS: Record<string, string> = {
     return settingsUi.browserAction
   }
 }
+
 const ApproveIcon = PhiIcons.action.approve
 const DenyIcon = PhiIcons.state.denied
 const ShieldIcon = PhiIcons.settings.permissions
 const AskPermissionIcon = PhiIcons.state.ask
 const AutoPermissionIcon = PhiIcons.state.auto
 const FullPermissionIcon = PhiIcons.state.full
+const AddIcon = PhiIcons.action.add
+const SearchIcon = PhiIcons.action.search
 
 const PERMISSION_MODE_DETAILS = {
   ask: {
@@ -97,14 +115,102 @@ const PERMISSION_MODE_DETAILS = {
   }
 } satisfies Record<PermissionMode, { label: string; description: string }>
 
-const THINKING_LEVELS: ThinkingLevel[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-const THINKING_LEVEL_LABELS: Record<ThinkingLevel, string> = {
-  minimal: 'Minimal',
-  low: 'Low',
-  medium: 'Medium',
-  high: 'High',
-  xhigh: 'X-High',
-  max: 'Max'
+const SCROLL_TOOLTIP_ENTER_DELAY_MS = 550
+const SCROLL_TOOLTIP_NEXT_DELAY_MS = 350
+const SCROLL_TOOLTIP_COOLDOWN_MS = 250
+
+const scrollDismissListeners = new Set<() => void>()
+let lastScrollTimestamp = 0
+let isScrollListenerAttached = false
+
+function handleGlobalScrollActivity(): void {
+  lastScrollTimestamp = Date.now()
+  for (const dismiss of scrollDismissListeners) {
+    dismiss()
+  }
+}
+
+function subscribeScrollDismiss(dismiss: () => void): () => void {
+  scrollDismissListeners.add(dismiss)
+  if (!isScrollListenerAttached && typeof window !== 'undefined') {
+    window.addEventListener('scroll', handleGlobalScrollActivity, { capture: true, passive: true })
+    window.addEventListener('wheel', handleGlobalScrollActivity, { capture: true, passive: true })
+    isScrollListenerAttached = true
+  }
+  return () => {
+    scrollDismissListeners.delete(dismiss)
+    if (
+      scrollDismissListeners.size === 0 &&
+      isScrollListenerAttached &&
+      typeof window !== 'undefined'
+    ) {
+      window.removeEventListener('scroll', handleGlobalScrollActivity, true)
+      window.removeEventListener('wheel', handleGlobalScrollActivity, true)
+      isScrollListenerAttached = false
+    }
+  }
+}
+
+const SCROLL_SAFE_POPPER_SLOT_PROPS: TooltipProps['slotProps'] = {
+  popper: {
+    modifiers: [
+      { name: 'hide', enabled: true },
+      {
+        name: 'preventOverflow',
+        options: {
+          boundary: 'clippingParents',
+          altAxis: true,
+          tether: false
+        }
+      }
+    ],
+    sx: {
+      '&[data-popper-reference-hidden]': {
+        visibility: 'hidden',
+        pointerEvents: 'none'
+      }
+    }
+  },
+  transition: {
+    timeout: { enter: 120, exit: 0 }
+  }
+}
+
+function ScrollSafeTooltip({
+  onlyWhenTruncated = false,
+  enterDelay = SCROLL_TOOLTIP_ENTER_DELAY_MS,
+  enterNextDelay = SCROLL_TOOLTIP_NEXT_DELAY_MS,
+  leaveDelay = 0,
+  ...props
+}: Omit<TooltipProps, 'open' | 'onOpen' | 'onClose'> & {
+  onlyWhenTruncated?: boolean
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+
+  useEffect(() => {
+    return subscribeScrollDismiss(() => setOpen(false))
+  }, [])
+
+  return (
+    <Tooltip
+      {...props}
+      open={open}
+      disableInteractive
+      enterDelay={enterDelay}
+      enterNextDelay={enterNextDelay}
+      leaveDelay={leaveDelay}
+      slotProps={SCROLL_SAFE_POPPER_SLOT_PROPS}
+      onOpen={(event) => {
+        if (Date.now() - lastScrollTimestamp < SCROLL_TOOLTIP_COOLDOWN_MS) return
+        if (onlyWhenTruncated) {
+          const target = event.currentTarget as HTMLElement | null
+          if (target && target.scrollWidth <= target.clientWidth + 1) return
+        }
+        setOpen(true)
+      }}
+      onClose={() => setOpen(false)}
+    />
+  )
 }
 
 function permissionColor(mode: PermissionMode): 'success' | 'warning' | 'error' {
@@ -113,20 +219,227 @@ function permissionColor(mode: PermissionMode): 'success' | 'warning' | 'error' 
   return 'warning'
 }
 
+function PermissionModeToggle({
+  value,
+  disabled,
+  compact = false,
+  onChange
+}: {
+  value: PermissionMode
+  disabled?: boolean
+  compact?: boolean
+  onChange: (next: PermissionMode) => void
+}): React.JSX.Element {
+  return (
+    <ToggleButtonGroup
+      exclusive
+      size="small"
+      value={value}
+      disabled={disabled}
+      onChange={(_, next: PermissionMode | null) => {
+        if (next && next !== value) onChange(next)
+      }}
+      sx={{
+        flexShrink: 0,
+        '& .MuiToggleButton-root': {
+          minWidth: compact ? 66 : 78,
+          minHeight: compact ? 30 : 34,
+          px: compact ? 1 : 1.25,
+          py: compact ? 0.25 : 0.5
+        }
+      }}
+    >
+      <ToggleButton value="ask">
+        <ScrollSafeTooltip title={PERMISSION_MODE_DETAILS.ask.description}>
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+            <AskPermissionIcon sx={{ fontSize: 15 }} />
+            <Typography component="span" variant="caption" sx={{ fontWeight: 600 }} noWrap>
+              {settingsUi.ask}
+            </Typography>
+          </Stack>
+        </ScrollSafeTooltip>
+      </ToggleButton>
+      <ToggleButton value="auto">
+        <ScrollSafeTooltip title={PERMISSION_MODE_DETAILS.auto.description}>
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+            <AutoPermissionIcon sx={{ fontSize: 15 }} />
+            <Typography component="span" variant="caption" sx={{ fontWeight: 600 }} noWrap>
+              {settingsUi.auto}
+            </Typography>
+          </Stack>
+        </ScrollSafeTooltip>
+      </ToggleButton>
+      <ToggleButton value="full" sx={{ color: 'error.main' }}>
+        <ScrollSafeTooltip title={PERMISSION_MODE_DETAILS.full.description}>
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+            <FullPermissionIcon sx={{ fontSize: 15 }} />
+            <Typography component="span" variant="caption" sx={{ fontWeight: 600 }} noWrap>
+              {settingsUi.fullAccess}
+            </Typography>
+          </Stack>
+        </ScrollSafeTooltip>
+      </ToggleButton>
+    </ToggleButtonGroup>
+  )
+}
+
+function SecurityRuleChipList({
+  rules,
+  chipColor,
+  disabled,
+  onRemove
+}: {
+  rules: readonly string[]
+  chipColor: 'error' | 'warning' | 'success'
+  disabled: boolean
+  onRemove: (rule: string) => void
+}): React.JSX.Element {
+  if (rules.length === 0) {
+    return (
+      <Typography variant="caption" color="text.disabled" sx={{ display: 'block', mt: 1 }}>
+        {settingsUi.noSecurityRulesYet}
+      </Typography>
+    )
+  }
+  return (
+    <Stack direction="row" spacing={0.75} sx={{ mt: 1.25, flexWrap: 'wrap', rowGap: 0.75 }}>
+      {rules.map((rule) => (
+        <Chip
+          key={rule}
+          size="small"
+          color={chipColor}
+          variant="outlined"
+          label={rule}
+          disabled={disabled}
+          onDelete={() => onRemove(rule)}
+          sx={{ maxWidth: '100%', fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
+        />
+      ))}
+    </Stack>
+  )
+}
+
+function SecurityRuleEditor({
+  title,
+  hint,
+  placeholder,
+  rules,
+  chipColor,
+  disabled,
+  onAdd,
+  onRemove
+}: {
+  title: string
+  hint: string
+  placeholder: string
+  rules: readonly string[]
+  chipColor: 'error' | 'warning' | 'success'
+  disabled: boolean
+  onAdd: (rule: string) => void
+  onRemove: (rule: string) => void
+}): React.JSX.Element {
+  const [draft, setDraft] = useState('')
+  const trimmed = draft.trim()
+  const isInvalid = trimmed.length > 512 || trimmed.includes('\0')
+  const isDuplicate = trimmed.length > 0 && rules.includes(trimmed)
+
+  const handleSubmit = (): void => {
+    if (!trimmed || isInvalid || isDuplicate || disabled) return
+    onAdd(trimmed)
+    setDraft('')
+  }
+
+  return (
+    <Box sx={{ px: 2.5, py: 2 }}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+        <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+          {title}
+        </Typography>
+        {rules.length > 0 ? (
+          <Chip size="small" color={chipColor} variant="outlined" label={rules.length} />
+        ) : null}
+      </Stack>
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25 }}>
+        {hint}
+      </Typography>
+      <Stack direction="row" spacing={1} sx={{ mt: 1.25, alignItems: 'center' }}>
+        <TextField
+          size="small"
+          fullWidth
+          value={draft}
+          disabled={disabled}
+          placeholder={placeholder}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              handleSubmit()
+            }
+          }}
+          sx={{ '& input': { fontFamily: 'var(--font-mono)', fontSize: '0.82rem' } }}
+        />
+        <ScrollSafeTooltip title={settingsUi.addSecurityRule}>
+          <span>
+            <IconButton
+              size="small"
+              color="primary"
+              aria-label={`${settingsUi.addSecurityRule}: ${title}`}
+              disabled={disabled || !trimmed || isInvalid || isDuplicate}
+              onClick={handleSubmit}
+              sx={{ width: 34, height: 34, border: 1, borderColor: 'divider', borderRadius: 1 }}
+            >
+              <AddIcon fontSize="small" />
+            </IconButton>
+          </span>
+        </ScrollSafeTooltip>
+      </Stack>
+      <SecurityRuleChipList
+        rules={rules}
+        chipColor={chipColor}
+        disabled={disabled}
+        onRemove={onRemove}
+      />
+    </Box>
+  )
+}
+
 export function PermissionSettingsSection({
   projects,
-  models,
   pendingApproval,
   updatingProjectId,
   onUpdateProjectPermissionMode,
-  onUpdateProjectDefaults,
   onOpenApprovalSession,
-  onRespondApproval
+  onRespondApproval,
+  defaultProjectPermissionMode = DEFAULT_PROJECT_PERMISSION_MODE,
+  globalSecurityPolicy = DEFAULT_GLOBAL_SECURITY_POLICY,
+  isSavingAppSettings = false,
+  onUpdateAppSettings
 }: PermissionViewProps): React.JSX.Element {
   useUiLanguage()
+  const [searchQuery, setSearchQuery] = useState('')
+  const [modeFilter, setModeFilter] = useState<PermissionFilterMode>('all')
+  const [isBatchDowngrading, setIsBatchDowngrading] = useState(false)
+
   const askCount = projects.filter((project) => project.permissionMode === 'ask').length
   const fullCount = projects.filter((project) => project.permissionMode === 'full').length
   const autoCount = projects.length - askCount - fullCount
+  const nonAskProjects = useMemo(
+    () => projects.filter((project) => project.permissionMode !== 'ask'),
+    [projects]
+  )
+
+  const filteredProjects = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+    return projects.filter((project) => {
+      if (modeFilter !== 'all' && project.permissionMode !== modeFilter) return false
+      if (!query) return true
+      return (
+        project.name.toLowerCase().includes(query) ||
+        project.workingDirectory.toLowerCase().includes(query)
+      )
+    })
+  }, [projects, modeFilter, searchQuery])
+
   const pendingOutsideDirectory =
     pendingApproval?.outsideProject?.readOnly && pendingApproval.outsideProject.directory
       ? pendingApproval.outsideProject.directory
@@ -153,14 +466,53 @@ export function PermissionSettingsSection({
         .join('\n')
     : ''
 
+  const updateRuleList = (key: SecurityRuleKey, nextRules: string[]): void => {
+    if (!onUpdateAppSettings) return
+    onUpdateAppSettings({
+      globalSecurityPolicy: {
+        ...globalSecurityPolicy,
+        [key]: nextRules
+      }
+    })
+  }
+
+  const handleAddRule = (key: SecurityRuleKey, rule: string): void => {
+    const current = globalSecurityPolicy[key]
+    if (current.includes(rule)) return
+    updateRuleList(key, [...current, rule])
+  }
+
+  const handleRemoveRule = (key: SecurityRuleKey, rule: string): void => {
+    updateRuleList(
+      key,
+      globalSecurityPolicy[key].filter((item) => item !== rule)
+    )
+  }
+
+  const handleBatchDowngradeToAsk = async (): Promise<void> => {
+    if (nonAskProjects.length === 0 || isBatchDowngrading) return
+    setIsBatchDowngrading(true)
+    try {
+      for (const project of nonAskProjects) {
+        try {
+          await onUpdateProjectPermissionMode(project.id, 'ask')
+        } catch {
+          // Continue downgrading remaining projects even if one update fails.
+        }
+      }
+    } finally {
+      setIsBatchDowngrading(false)
+    }
+  }
+
   return (
-    <Stack spacing={3}>
+    <Stack spacing={2.5}>
       <Box>
         <Typography variant="h5">{settingsUi.permissions}</Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, maxWidth: 760 }}>
           {settingsUi.chooseTheApprovalPolicyForCommandsAndFile}
         </Typography>
-        <Stack direction="row" spacing={1} sx={{ mt: 1, flexWrap: 'wrap', rowGap: 1 }}>
+        <Stack direction="row" spacing={1} sx={{ mt: 1.25, flexWrap: 'wrap', rowGap: 1 }}>
           <Chip size="small" label={settingsUi.valueProjects(projects.length)} />
           <Chip
             size="small"
@@ -218,7 +570,9 @@ export function PermissionSettingsSection({
                 {settingsUi.deny}
               </Button>
               {pendingOutsideDirectory && (
-                <Tooltip title={chatCopy.allowDirectoryInSessionHint(pendingOutsideDirectory)}>
+                <ScrollSafeTooltip
+                  title={chatCopy.allowDirectoryInSessionHint(pendingOutsideDirectory)}
+                >
                   <Button
                     variant="outlined"
                     onClick={() =>
@@ -229,7 +583,7 @@ export function PermissionSettingsSection({
                   >
                     {chatCopy.allowDirectoryInSession}
                   </Button>
-                </Tooltip>
+                </ScrollSafeTooltip>
               )}
               <Button
                 variant="contained"
@@ -284,20 +638,162 @@ export function PermissionSettingsSection({
             </Typography>
           )}
         </Paper>
-      ) : (
-        <Alert severity="info" variant="outlined" sx={{ borderRadius: 1 }}>
-          {settingsUi.noActionsAwaitingApproval}
-        </Alert>
-      )}
+      ) : null}
+
+      <Paper variant="outlined" sx={{ px: 2.5, py: 2, borderRadius: 1 }}>
+        <Stack
+          direction={{ xs: 'column', sm: 'row' }}
+          spacing={1.5}
+          sx={{ alignItems: { xs: 'flex-start', sm: 'center' }, justifyContent: 'space-between' }}
+        >
+          <Box sx={{ minWidth: 0 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+              {settingsUi.defaultNewProjectPolicy}
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>
+              {settingsUi.defaultNewProjectPolicyHint}
+            </Typography>
+          </Box>
+          <PermissionModeToggle
+            value={defaultProjectPermissionMode}
+            disabled={isSavingAppSettings || !onUpdateAppSettings}
+            onChange={(next) => onUpdateAppSettings?.({ defaultProjectPermissionMode: next })}
+          />
+        </Stack>
+      </Paper>
 
       <Paper variant="outlined" sx={{ borderRadius: 1, overflow: 'hidden' }}>
         <Box sx={{ px: 2.5, py: 2 }}>
-          <Typography variant="h6" sx={{ fontWeight: 700 }}>
-            {settingsUi.projectPermissions}
+          <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+            {settingsUi.globalSecurityRules}
           </Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-            {settingsUi.chooseASafetyPolicyFirstModelSettingsBecome}
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>
+            {settingsUi.globalSecurityRulesHint}
           </Typography>
+        </Box>
+        <Divider />
+        <Stack divider={<Divider flexItem />}>
+          <SecurityRuleEditor
+            title={settingsUi.commandDenylist}
+            hint={settingsUi.commandDenylistHint}
+            placeholder={settingsUi.commandDenylistPlaceholder}
+            rules={globalSecurityPolicy.commandDenylist}
+            chipColor="error"
+            disabled={isSavingAppSettings || !onUpdateAppSettings}
+            onAdd={(rule) => handleAddRule('commandDenylist', rule)}
+            onRemove={(rule) => handleRemoveRule('commandDenylist', rule)}
+          />
+          <SecurityRuleEditor
+            title={settingsUi.protectedPaths}
+            hint={settingsUi.protectedPathsHint}
+            placeholder={settingsUi.protectedPathsPlaceholder}
+            rules={globalSecurityPolicy.protectedPaths}
+            chipColor="warning"
+            disabled={isSavingAppSettings || !onUpdateAppSettings}
+            onAdd={(rule) => handleAddRule('protectedPaths', rule)}
+            onRemove={(rule) => handleRemoveRule('protectedPaths', rule)}
+          />
+          <SecurityRuleEditor
+            title={settingsUi.commandAllowlist}
+            hint={settingsUi.commandAllowlistHint}
+            placeholder={settingsUi.commandAllowlistPlaceholder}
+            rules={globalSecurityPolicy.commandAllowlist}
+            chipColor="success"
+            disabled={isSavingAppSettings || !onUpdateAppSettings}
+            onAdd={(rule) => handleAddRule('commandAllowlist', rule)}
+            onRemove={(rule) => handleRemoveRule('commandAllowlist', rule)}
+          />
+        </Stack>
+      </Paper>
+
+      <Paper variant="outlined" sx={{ borderRadius: 1, overflow: 'hidden' }}>
+        <Box sx={{ px: 2.5, py: 2 }}>
+          <Stack
+            direction={{ xs: 'column', sm: 'row' }}
+            spacing={1.5}
+            sx={{ alignItems: { xs: 'flex-start', sm: 'center' }, justifyContent: 'space-between' }}
+          >
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                {settingsUi.projectPermissions}
+              </Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>
+                {settingsUi.chooseASafetyPolicyFirstModelSettingsBecome}
+              </Typography>
+            </Box>
+            {projects.length > 0 ? (
+              <ScrollSafeTooltip
+                title={
+                  nonAskProjects.length > 0
+                    ? settingsUi.batchDowngradeToAskTooltip(nonAskProjects.length)
+                    : settingsUi.batchDowngradeAllSafeTooltip
+                }
+              >
+                <span>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="success"
+                    startIcon={<AskPermissionIcon fontSize="small" />}
+                    disabled={
+                      nonAskProjects.length === 0 ||
+                      isBatchDowngrading ||
+                      updatingProjectId !== null
+                    }
+                    onClick={() => void handleBatchDowngradeToAsk()}
+                    sx={{ flexShrink: 0 }}
+                  >
+                    {settingsUi.batchDowngradeToAsk}
+                  </Button>
+                </span>
+              </ScrollSafeTooltip>
+            ) : null}
+          </Stack>
+
+          {projects.length > 0 ? (
+            <Stack
+              direction={{ xs: 'column', sm: 'row' }}
+              spacing={1.25}
+              sx={{ mt: 1.5, alignItems: { xs: 'stretch', sm: 'center' } }}
+            >
+              <TextField
+                size="small"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder={settingsUi.searchProjectsPlaceholder}
+                sx={{ flex: 1, minWidth: 180 }}
+                slotProps={{
+                  input: {
+                    startAdornment: (
+                      <InputAdornment position="start">
+                        <SearchIcon fontSize="small" sx={{ color: 'text.secondary' }} />
+                      </InputAdornment>
+                    )
+                  }
+                }}
+              />
+              <Stack direction="row" spacing={0.75} sx={{ flexWrap: 'wrap', rowGap: 0.75 }}>
+                {(
+                  [
+                    { id: 'all', label: settingsUi.all },
+                    { id: 'ask', label: settingsUi.ask },
+                    { id: 'auto', label: settingsUi.auto },
+                    { id: 'full', label: settingsUi.fullAccess }
+                  ] as const
+                ).map((item) => (
+                  <Chip
+                    key={item.id}
+                    size="small"
+                    clickable
+                    label={item.label}
+                    color={modeFilter === item.id ? 'primary' : 'default'}
+                    variant={modeFilter === item.id ? 'filled' : 'outlined'}
+                    onClick={() => setModeFilter(item.id)}
+                  />
+                ))}
+              </Stack>
+            </Stack>
+          ) : null}
         </Box>
         <Divider />
 
@@ -305,27 +801,39 @@ export function PermissionSettingsSection({
           <Box sx={{ p: 3 }}>
             <Typography color="text.secondary">{settingsUi.noProjectsYet}</Typography>
           </Box>
+        ) : filteredProjects.length === 0 ? (
+          <Box sx={{ p: 3 }}>
+            <Typography color="text.secondary">{settingsUi.noMatchingProjects}</Typography>
+          </Box>
         ) : (
-          <Stack divider={<Divider flexItem />}>
-            {projects.map((project, index) => {
+          <Stack divider={<Divider flexItem />} sx={{ maxHeight: 380, overflowY: 'auto' }}>
+            {filteredProjects.map((project) => {
               const permissionIcon = PERMISSION_MODE_ICON_META[project.permissionMode]
               const PermissionIcon = permissionIcon.Icon
-              const details = PERMISSION_MODE_DETAILS[project.permissionMode]
               const modeColor = permissionColor(project.permissionMode)
 
               return (
-                <Box
+                <Stack
                   key={project.id}
+                  direction={{ xs: 'column', sm: 'row' }}
+                  spacing={1.5}
                   sx={{
-                    p: 2.5,
-                    bgcolor: index % 2 === 0 ? 'background.paper' : 'action.hover'
+                    px: 2.5,
+                    py: 1.25,
+                    alignItems: { xs: 'flex-start', sm: 'center' },
+                    justifyContent: 'space-between',
+                    '&:hover': { bgcolor: 'action.hover' }
                   }}
                 >
-                  <Stack direction="row" spacing={1.5} sx={{ alignItems: 'flex-start' }}>
+                  <Stack
+                    direction="row"
+                    spacing={1.25}
+                    sx={{ alignItems: 'center', flex: 1, minWidth: 0, width: '100%' }}
+                  >
                     <Box
                       sx={{
-                        width: 38,
-                        height: 38,
+                        width: 28,
+                        height: 28,
                         borderRadius: 1,
                         display: 'flex',
                         alignItems: 'center',
@@ -335,216 +843,40 @@ export function PermissionSettingsSection({
                         flexShrink: 0
                       }}
                     >
-                      <PermissionIcon aria-label={permissionIcon.label} fontSize="small" />
+                      <PermissionIcon aria-label={permissionIcon.label} sx={{ fontSize: 15 }} />
                     </Box>
                     <Box sx={{ flex: 1, minWidth: 0 }}>
-                      <Stack
-                        direction="row"
-                        spacing={1}
-                        sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 0.5 }}
+                      <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
+                        {project.name}
+                      </Typography>
+                      <ScrollSafeTooltip
+                        onlyWhenTruncated
+                        title={project.workingDirectory}
+                        placement="bottom-start"
                       >
-                        <Typography variant="subtitle1" sx={{ fontWeight: 700, minWidth: 0 }}>
-                          {project.name}
-                        </Typography>
-                        <Chip
-                          size="small"
-                          color={modeColor}
-                          variant="outlined"
-                          icon={<PermissionIcon />}
-                          label={details.label}
-                        />
-                      </Stack>
-                      <Tooltip title={project.workingDirectory} placement="bottom-start">
                         <Typography
-                          variant="body2"
+                          variant="caption"
                           component="div"
+                          color="text.secondary"
+                          noWrap
                           sx={{
-                            mt: 0.25,
-                            color: 'text.secondary',
                             fontFamily: 'var(--font-mono)',
-                            fontSize: '0.78rem',
-                            minWidth: 0,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap'
+                            fontSize: '0.75rem'
                           }}
                         >
                           {project.workingDirectory}
                         </Typography>
-                      </Tooltip>
+                      </ScrollSafeTooltip>
                     </Box>
                   </Stack>
 
-                  <Box
-                    sx={{
-                      display: 'grid',
-                      gridTemplateColumns: {
-                        xs: '1fr',
-                        lg: 'minmax(320px, 360px) minmax(220px, 1fr) minmax(150px, 170px)'
-                      },
-                      gap: 1.5,
-                      mt: 2
-                    }}
-                  >
-                    <Box>
-                      <Typography
-                        variant="caption"
-                        color="text.secondary"
-                        sx={{ display: 'block', mb: 0.75 }}
-                      >
-                        {settingsUi.safetyPolicy}
-                      </Typography>
-                      <ToggleButtonGroup
-                        exclusive
-                        size="small"
-                        value={project.permissionMode}
-                        disabled={updatingProjectId === project.id}
-                        onChange={(_, next: PermissionMode | null) => {
-                          if (next && next !== project.permissionMode) {
-                            onUpdateProjectPermissionMode(project.id, next)
-                          }
-                        }}
-                        sx={{
-                          display: 'flex',
-                          width: '100%',
-                          '& .MuiToggleButton-root': {
-                            flex: '1 1 0',
-                            minWidth: 0,
-                            minHeight: 38,
-                            px: 1
-                          }
-                        }}
-                      >
-                        <ToggleButton value="ask">
-                          <Tooltip title={PERMISSION_MODE_DETAILS.ask.description} enterDelay={400}>
-                            <Stack
-                              direction="row"
-                              spacing={0.75}
-                              sx={{ alignItems: 'center', width: '100%', justifyContent: 'center' }}
-                            >
-                              <AskPermissionIcon fontSize="small" />
-                              <Typography component="span" variant="body2" noWrap>
-                                {settingsUi.ask}
-                              </Typography>
-                            </Stack>
-                          </Tooltip>
-                        </ToggleButton>
-                        <ToggleButton value="auto">
-                          <Tooltip
-                            title={PERMISSION_MODE_DETAILS.auto.description}
-                            enterDelay={400}
-                          >
-                            <Stack
-                              direction="row"
-                              spacing={0.75}
-                              sx={{ alignItems: 'center', width: '100%', justifyContent: 'center' }}
-                            >
-                              <AutoPermissionIcon fontSize="small" />
-                              <Typography component="span" variant="body2" noWrap>
-                                {settingsUi.auto}
-                              </Typography>
-                            </Stack>
-                          </Tooltip>
-                        </ToggleButton>
-                        <ToggleButton value="full" sx={{ color: 'error.main' }}>
-                          <Tooltip
-                            title={PERMISSION_MODE_DETAILS.full.description}
-                            enterDelay={400}
-                          >
-                            <Stack
-                              direction="row"
-                              spacing={0.75}
-                              sx={{ alignItems: 'center', width: '100%', justifyContent: 'center' }}
-                            >
-                              <FullPermissionIcon fontSize="small" />
-                              <Typography component="span" variant="body2" noWrap>
-                                {settingsUi.fullAccess}
-                              </Typography>
-                            </Stack>
-                          </Tooltip>
-                        </ToggleButton>
-                      </ToggleButtonGroup>
-                    </Box>
-
-                    <Box sx={{ minWidth: 0 }}>
-                      <Typography
-                        variant="caption"
-                        color="text.secondary"
-                        sx={{ display: 'block', mb: 0.75 }}
-                      >
-                        {settingsUi.defaultModel}
-                      </Typography>
-                      <Select
-                        size="small"
-                        fullWidth
-                        displayEmpty
-                        value={
-                          project.defaultModel
-                            ? `${project.defaultModel.providerId}/${project.defaultModel.modelId}`
-                            : ''
-                        }
-                        onChange={(event) => {
-                          const value = event.target.value
-                          const model = models.find(
-                            (item) => `${item.providerId}/${item.modelId}` === value
-                          )
-                          onUpdateProjectDefaults(project.id, {
-                            defaultModel: model
-                              ? { providerId: model.providerId, modelId: model.modelId }
-                              : null
-                          })
-                        }}
-                        sx={{
-                          minWidth: 0,
-                          '& .MuiSelect-select': {
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap'
-                          }
-                        }}
-                      >
-                        <MenuItem value="">{settingsUi.useGlobalModel}</MenuItem>
-                        {models.map((model) => (
-                          <MenuItem
-                            key={`${model.providerId}/${model.modelId}`}
-                            value={`${model.providerId}/${model.modelId}`}
-                          >
-                            {model.name}
-                          </MenuItem>
-                        ))}
-                      </Select>
-                    </Box>
-
-                    <Box sx={{ minWidth: 0 }}>
-                      <Typography
-                        variant="caption"
-                        color="text.secondary"
-                        sx={{ display: 'block', mb: 0.75 }}
-                      >
-                        {settingsUi.reasoningLevel}
-                      </Typography>
-                      <Select
-                        size="small"
-                        fullWidth
-                        displayEmpty
-                        value={project.defaultThinkingLevel ?? ''}
-                        onChange={(event) => {
-                          onUpdateProjectDefaults(project.id, {
-                            defaultThinkingLevel: (event.target.value ||
-                              null) as ThinkingLevel | null
-                          })
-                        }}
-                      >
-                        <MenuItem value="">{settingsUi.useGlobalDefault}</MenuItem>
-                        {THINKING_LEVELS.map((level) => (
-                          <MenuItem key={level} value={level}>
-                            {THINKING_LEVEL_LABELS[level]}
-                          </MenuItem>
-                        ))}
-                      </Select>
-                    </Box>
-                  </Box>
-                </Box>
+                  <PermissionModeToggle
+                    compact
+                    value={project.permissionMode}
+                    disabled={updatingProjectId === project.id || isBatchDowngrading}
+                    onChange={(next) => onUpdateProjectPermissionMode(project.id, next)}
+                  />
+                </Stack>
               )
             })}
           </Stack>

@@ -142,6 +142,7 @@ function RuntimeKernelIcon({
 function RuntimeSidebarSection({
   projectCwd,
   runtimeStatus,
+  currentCanonicalCwd,
   groupLabel,
   groupKind,
   isCurrent = true,
@@ -185,13 +186,7 @@ function RuntimeSidebarSection({
     server?.runtimeKind === 'ssh' && onOpenStartLog && startLogCwds?.includes(server.projectCwd)
   )
   const serverPort = groupKind === 'ssh' ? server?.remotePort : server?.port
-  const title = `${groupLabel}${
-    serverPort !== undefined
-      ? ` · ${serverPort}`
-      : groupKind === 'ssh'
-        ? ` · ${runtimeUi.portPending}`
-        : ''
-  }`
+  const title = serverPort !== undefined ? `${groupLabel} · ${serverPort}` : groupLabel
 
   return (
     <Accordion
@@ -222,9 +217,9 @@ function RuntimeSidebarSection({
         expandIcon={<PhiIcons.action.expand sx={{ fontSize: 18 }} />}
         data-phi-runtime-summary="true"
         sx={{
+          width: 'calc(100% - 12px)',
           mx: 0.75,
-          px: 0.25,
-          pr: 1,
+          px: 0.75,
           py: 0,
           height: 64,
           borderRadius: 1.5,
@@ -265,10 +260,8 @@ function RuntimeSidebarSection({
               />
             </Stack>
           }
-          secondary={fileName(projectCwd)}
           slotProps={{
-            primary: { component: 'div' },
-            secondary: { component: 'div', sx: { fontSize: '0.8rem' } }
+            primary: { component: 'div' }
           }}
         />
       </AccordionSummary>
@@ -281,7 +274,7 @@ function RuntimeSidebarSection({
           ...runtimeSidebarHoverActionSx,
           position: 'absolute',
           top: 18,
-          right: 21,
+          right: 34,
           zIndex: 1
         }}
       >
@@ -394,12 +387,20 @@ function RuntimeSidebarSection({
               notebookSessions.map((session) => {
                 const notebookName = fileName(session.notebookPath)
                 const kernelIconKind = runtimeKernelIconKind(session)
+                const sessionIsCurrent =
+                  isCurrent &&
+                  (groupKind !== 'ssh' ||
+                    !currentCanonicalCwd ||
+                    session.projectCwd === currentCanonicalCwd ||
+                    session.projectCwd === projectCwd)
                 return (
                   <ListItemButton
                     key={`${session.projectCwd}:${session.notebookPath}`}
                     data-phi-runtime-sidebar-kernel="true"
-                    disabled={!isCurrent}
-                    onClick={isCurrent ? () => onOpenNotebook?.(session.notebookPath) : undefined}
+                    disabled={!sessionIsCurrent}
+                    onClick={
+                      sessionIsCurrent ? () => onOpenNotebook?.(session.notebookPath) : undefined
+                    }
                     sx={{
                       alignItems: 'flex-start',
                       mx: 0.75,
@@ -451,11 +452,13 @@ function RuntimeSidebarSection({
                     </Box>
                     <ListItemText
                       primary={notebookName}
-                      secondary={
-                        isCurrent
-                          ? kernelLabel(session)
-                          : `${kernelLabel(session)} · ${runtimeUi.switchProjectToOpenNotebook}`
-                      }
+                      secondary={[
+                        session.projectCwd ? fileName(session.projectCwd) : '',
+                        kernelLabel(session),
+                        sessionIsCurrent ? '' : runtimeUi.switchProjectToOpenNotebook
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                       slotProps={{
                         primary: {
                           noWrap: true,
@@ -472,7 +475,7 @@ function RuntimeSidebarSection({
                         }
                       }}
                     />
-                    {isCurrent ? (
+                    {sessionIsCurrent ? (
                       <Stack
                         className="runtime-sidebar-row-actions"
                         direction="row"

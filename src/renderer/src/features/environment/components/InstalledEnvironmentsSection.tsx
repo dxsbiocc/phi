@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react'
 import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
-import Button from '@mui/material/Button'
 import Chip from '@mui/material/Chip'
 import CircularProgress from '@mui/material/CircularProgress'
+import IconButton from '@mui/material/IconButton'
 import InputAdornment from '@mui/material/InputAdornment'
 import Paper from '@mui/material/Paper'
 import Stack from '@mui/material/Stack'
@@ -38,8 +38,8 @@ type InstalledEnvironmentsSectionProps = {
   trimmingCache: boolean
   checkResults: Readonly<Record<string, ManagedEnvironmentCheckResult>>
   onBuild: (entry: ManagedEnvironmentEntry) => void
-  onCheck: (entry: ManagedEnvironmentEntry) => void
-  onRebuild: (entry: ManagedEnvironmentEntry) => void
+  onCheck?: (entry: ManagedEnvironmentEntry) => void
+  onRebuild?: (entry: ManagedEnvironmentEntry) => void
   onRemove: (entry: ManagedEnvironmentEntry) => void
   onOpen: (entry: ManagedEnvironmentEntry) => void
   onClean: () => void
@@ -52,7 +52,6 @@ const EXTENSION_SOURCES = new Set<ManagedEnvironmentEntry['source']>([
   'mcp',
   'project'
 ])
-const MUTABLE_STATES = new Set<ManagedEnvironmentEntry['state']>(['ready', 'failed', 'drifted'])
 
 function stateChipColor(
   state: ManagedEnvironmentEntry['state']
@@ -137,33 +136,36 @@ function InstalledRowInfo({
         <Typography
           variant="caption"
           color="text.secondary"
+          noWrap
+          title={`${environment.ref} · ${environment.envId}`}
           sx={{
             display: 'block',
             mt: 0.4,
-            fontFamily: 'var(--font-mono)',
-            overflowWrap: 'anywhere'
+            fontFamily: 'var(--font-mono)'
           }}
         >
           {environment.ref} · {environment.envId}
         </Typography>
-        <Stack direction="row" spacing={1.25} useFlexGap sx={{ mt: 0.4, flexWrap: 'wrap' }}>
-          <Typography variant="caption" color="text.secondary">
-            {environment.state === 'absent' && environment.estimate
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          noWrap
+          sx={{ display: 'block', mt: 0.4 }}
+        >
+          {[
+            environment.state === 'absent' && environment.estimate
               ? formatBuildEstimate(environment.estimate)
-              : `${environmentUi.diskUsage} ${formatEnvironmentSize(environment.sizeBytes)}`}
-          </Typography>
-          <Typography variant="caption" color="text.secondary">
-            {consumerCount > 0
+              : `${environmentUi.diskUsage} ${formatEnvironmentSize(environment.sizeBytes)}`,
+            consumerCount > 0
               ? environmentUi.valueConsumers(consumerCount)
-              : environmentUi.noConsumers}
-          </Typography>
-          {environment.updatedAt ? (
-            <Typography variant="caption" color="text.secondary">
-              {environmentUi.updatedAtLabel}{' '}
-              {new Date(environment.updatedAt).toLocaleString(getUiLocale())}
-            </Typography>
-          ) : null}
-        </Stack>
+              : environmentUi.noConsumers,
+            environment.updatedAt
+              ? `${environmentUi.updatedAtLabel} ${new Date(environment.updatedAt).toLocaleString(getUiLocale())}`
+              : ''
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </Typography>
       </Box>
     </Stack>
   )
@@ -174,77 +176,93 @@ function InstalledRowActions({
   busy,
   checking,
   onBuild,
-  onCheck,
-  onRebuild,
-  onRemove,
-  onOpen
+  onRemove
 }: {
   environment: ManagedEnvironmentEntry
   busy: boolean
   checking: boolean
   onBuild: () => void
-  onCheck: () => void
-  onRebuild: () => void
   onRemove: () => void
-  onOpen: () => void
 }): React.JSX.Element {
-  const isMutable = MUTABLE_STATES.has(environment.state)
   const canBuild = environment.source !== 'orphaned' && environment.state === 'absent'
-  const canRebuild = environment.source !== 'orphaned' && isMutable
-  const canRemove =
-    isMutable || (environment.source === 'orphaned' && environment.state !== 'building')
+  const canRemoveOrphan = environment.source === 'orphaned' && environment.state !== 'building'
+  const canOpenDetail = environment.source !== 'orphaned'
   return (
     <Stack
       direction="row"
-      spacing={0.75}
-      useFlexGap
-      sx={{ flexWrap: 'wrap', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}
+      spacing={0.5}
+      sx={{ alignItems: 'center', flexShrink: 0, justifyContent: 'flex-end' }}
     >
       {canBuild ? (
         <Tooltip title={environmentUi.reviewEstimateAndBuild} enterDelay={400}>
-          <span>
-            <Button size="small" variant="contained" disabled={busy} onClick={onBuild}>
-              {environmentUi.build}
-            </Button>
+          <span style={{ display: 'inline-flex' }}>
+            <IconButton
+              size="small"
+              color="primary"
+              aria-label={environmentUi.build}
+              disabled={busy}
+              onClick={(event) => {
+                event.stopPropagation()
+                onBuild()
+              }}
+              sx={{ width: 34, height: 34 }}
+            >
+              <PhiIcons.action.download size={18} aria-hidden />
+            </IconButton>
           </span>
         </Tooltip>
       ) : null}
-      {isMutable ? (
-        <Button
-          size="small"
-          variant="outlined"
-          disabled={busy || checking}
-          onClick={onCheck}
-          startIcon={checking ? <CircularProgress size={12} color="inherit" /> : undefined}
+      {canRemoveOrphan ? (
+        <Tooltip title={environmentUi.deleteEnvironment} enterDelay={400}>
+          <span style={{ display: 'inline-flex' }}>
+            <IconButton
+              size="small"
+              color="error"
+              aria-label={environmentUi.deleteEnvironment}
+              disabled={busy || checking}
+              onClick={(event) => {
+                event.stopPropagation()
+                onRemove()
+              }}
+              data-phi-installed-environment-delete={environment.envId}
+              sx={{ width: 34, height: 34 }}
+            >
+              <PhiIcons.action.delete size={18} aria-hidden />
+            </IconButton>
+          </span>
+        </Tooltip>
+      ) : null}
+      {canOpenDetail ? (
+        <Box
+          aria-hidden
+          sx={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            color: 'text.secondary',
+            pl: 0.25
+          }}
         >
-          {checking ? environmentUi.checkingEnvironment : environmentUi.checkEnvironment}
-        </Button>
-      ) : null}
-      {canRebuild ? (
-        <Button size="small" variant="outlined" disabled={busy || checking} onClick={onRebuild}>
-          {environmentUi.rebuild}
-        </Button>
-      ) : null}
-      {environment.source !== 'orphaned' ? (
-        <Button size="small" variant="text" disabled={busy} onClick={onOpen}>
-          {environmentUi.viewDetailsShort}
-        </Button>
-      ) : null}
-      {canRemove ? (
-        <Button
-          size="small"
-          color="error"
-          variant="outlined"
-          disabled={busy || checking}
-          onClick={onRemove}
-          data-phi-installed-environment-delete={environment.envId}
-        >
-          {environmentUi.deleteEnvironment}
-        </Button>
+          <PhiIcons.action.back size={16} aria-hidden />
+        </Box>
       ) : null}
     </Stack>
   )
 }
+
+const CLICKABLE_ENV_ROW_SX = {
+  cursor: 'pointer',
+  transition: (theme: {
+    transitions: {
+      create: (props: string[], opts: { duration: number }) => string
+      duration: { shortest: number }
+    }
+  }) =>
+    theme.transitions.create(['border-color', 'background-color'], {
+      duration: theme.transitions.duration.shortest
+    }),
+  '&:hover': { borderColor: 'primary.main', bgcolor: 'action.hover' },
+  '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2 }
+} as const
 
 function InstalledEnvironmentRow({
   environment,
@@ -252,8 +270,6 @@ function InstalledEnvironmentRow({
   checking,
   checkResult,
   onBuild,
-  onCheck,
-  onRebuild,
   onRemove,
   onOpen
 }: {
@@ -262,21 +278,38 @@ function InstalledEnvironmentRow({
   checking: boolean
   checkResult: ManagedEnvironmentCheckResult | undefined
   onBuild: () => void
-  onCheck: () => void
-  onRebuild: () => void
   onRemove: () => void
   onOpen: () => void
 }): React.JSX.Element {
+  const clickable = environment.source !== 'orphaned' && !busy
   return (
     <Paper
       variant="outlined"
+      role={clickable ? 'button' : undefined}
+      tabIndex={clickable ? 0 : undefined}
+      aria-label={
+        clickable
+          ? `${environment.label?.trim() || environment.ref} ${environmentUi.viewDetailsShort}`
+          : undefined
+      }
       data-phi-installed-environment-row={environment.envId}
-      sx={{ p: 1.5, borderRadius: 2 }}
+      onClick={clickable ? onOpen : undefined}
+      onKeyDown={
+        clickable
+          ? (event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                onOpen()
+              }
+            }
+          : undefined
+      }
+      sx={{ p: 1.5, borderRadius: 2, ...(clickable ? CLICKABLE_ENV_ROW_SX : {}) }}
     >
       <Stack
-        direction={{ xs: 'column', md: 'row' }}
+        direction="row"
         spacing={1.5}
-        sx={{ alignItems: { xs: 'stretch', md: 'center' }, justifyContent: 'space-between' }}
+        sx={{ alignItems: 'center', justifyContent: 'space-between', minWidth: 0 }}
       >
         <InstalledRowInfo environment={environment} checkResult={checkResult} />
         <InstalledRowActions
@@ -284,10 +317,7 @@ function InstalledEnvironmentRow({
           busy={busy}
           checking={checking}
           onBuild={onBuild}
-          onCheck={onCheck}
-          onRebuild={onRebuild}
           onRemove={onRemove}
-          onOpen={onOpen}
         />
       </Stack>
       {checkResult && !checkResult.ok && checkResult.problems.length > 0 ? (
@@ -296,6 +326,60 @@ function InstalledEnvironmentRow({
         </Alert>
       ) : null}
     </Paper>
+  )
+}
+
+function InstalledSectionActions({
+  loading,
+  trimmingCache,
+  onClean,
+  onTrimCache
+}: {
+  loading: boolean
+  trimmingCache: boolean
+  onClean: () => void
+  onTrimCache: () => void
+}): React.JSX.Element {
+  return (
+    <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
+      <Tooltip
+        title={`${environmentUi.trimCache}：${environmentUi.trimCacheTooltip}`}
+        enterDelay={300}
+      >
+        <span style={{ display: 'inline-flex' }}>
+          <IconButton
+            size="small"
+            aria-label={environmentUi.trimCache}
+            disabled={loading || trimmingCache}
+            onClick={onTrimCache}
+            sx={{ width: 36, height: 36, color: 'text.secondary' }}
+          >
+            {trimmingCache ? (
+              <CircularProgress size={16} color="inherit" />
+            ) : (
+              <PhiIcons.action.compact size={18} aria-hidden />
+            )}
+          </IconButton>
+        </span>
+      </Tooltip>
+      <Tooltip
+        title={`${environmentUi.cleanUpUnused}：${environmentUi.cleanUpTooltip}`}
+        enterDelay={300}
+      >
+        <span style={{ display: 'inline-flex' }}>
+          <IconButton
+            size="small"
+            color="warning"
+            aria-label={environmentUi.cleanUpUnused}
+            disabled={loading}
+            onClick={onClean}
+            sx={{ width: 36, height: 36 }}
+          >
+            <PhiIcons.action.delete size={18} aria-hidden />
+          </IconButton>
+        </span>
+      </Tooltip>
+    </Stack>
   )
 }
 
@@ -343,34 +427,12 @@ function InstalledSectionToolbar({
           {environmentUi.installedEnvironmentsDescription}
         </Typography>
       </Box>
-      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', flexShrink: 0 }}>
-        <Tooltip title={environmentUi.trimCacheTooltip} enterDelay={400}>
-          <span>
-            <Button
-              size="small"
-              variant="outlined"
-              disabled={loading || trimmingCache}
-              onClick={onTrimCache}
-              startIcon={trimmingCache ? <CircularProgress size={14} color="inherit" /> : undefined}
-            >
-              {environmentUi.trimCache}
-            </Button>
-          </span>
-        </Tooltip>
-        <Tooltip title={environmentUi.cleanUpTooltip} enterDelay={400}>
-          <span>
-            <Button
-              size="small"
-              color="warning"
-              variant="outlined"
-              disabled={loading}
-              onClick={onClean}
-            >
-              {environmentUi.cleanUpUnused}
-            </Button>
-          </span>
-        </Tooltip>
-      </Stack>
+      <InstalledSectionActions
+        loading={loading}
+        trimmingCache={trimmingCache}
+        onClean={onClean}
+        onTrimCache={onTrimCache}
+      />
     </Stack>
   )
 }
@@ -439,8 +501,6 @@ export function InstalledEnvironmentsSection({
   trimmingCache,
   checkResults,
   onBuild,
-  onCheck,
-  onRebuild,
   onRemove,
   onOpen,
   onClean,
@@ -502,8 +562,6 @@ export function InstalledEnvironmentsSection({
               checking={checkingEnvId === environment.envId}
               checkResult={checkResults[environment.envId]}
               onBuild={() => onBuild(environment)}
-              onCheck={() => onCheck(environment)}
-              onRebuild={() => onRebuild(environment)}
               onRemove={() => onRemove(environment)}
               onOpen={() => onOpen(environment)}
             />

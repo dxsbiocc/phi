@@ -294,3 +294,75 @@ test('providers section reflects loading state on the header refresh button with
   assert.match(idleToolbar, /data-phi-providers-refresh-spinning="false"/)
   assert.match(idleToolbar, /aria-label="刷新状态"/)
 })
+
+test('provider card pins the toggle switch to the right edge and reveals secondary action buttons on card hover/focus', () => {
+  const builtinMarkup = render(createElement(ProviderCard, base))
+  const builtinActionsIdx = builtinMarkup.indexOf('data-phi-provider-card-actions="true"')
+  const builtinSwitchIdx = builtinMarkup.indexOf('aria-label="Enable TypeSafe provider"')
+  assert.ok(builtinActionsIdx > 0, 'expected hover action group marker in built-in provider card')
+  assert.ok(builtinSwitchIdx > 0, 'expected provider toggle switch in built-in provider card')
+  assert.ok(
+    builtinActionsIdx < builtinSwitchIdx,
+    'hover action buttons should render to the left of the switch so switches align on the right edge'
+  )
+
+  const customMarkup = render(
+    createElement(ProviderCard, {
+      ...base,
+      provider: {
+        ...provider,
+        providerId: 'xmu',
+        name: 'XMU',
+        customConfig: {
+          id: 'xmu',
+          displayName: 'XMU',
+          api: 'openai-completions',
+          baseUrl: 'https://xmu.example/v1',
+          models: [{ id: 'm1', name: 'M1' }]
+        }
+      },
+      onEditCustomProvider: () => undefined
+    })
+  )
+  const customActionsIdx = customMarkup.indexOf('data-phi-provider-card-actions="true"')
+  const editIdx = customMarkup.indexOf('aria-label="Edit"')
+  const removeIdx = customMarkup.indexOf('aria-label="Remove"')
+  const customSwitchIdx = customMarkup.indexOf('aria-label="Enable XMU provider"')
+  assert.ok(customActionsIdx > 0 && editIdx > customActionsIdx && removeIdx > editIdx)
+  assert.ok(customSwitchIdx > removeIdx)
+
+  const cardTree = componentTree(() => ProviderCard(base))
+  const paperSx = (cardTree.props as { sx?: Record<string, unknown> }).sx
+  assert.ok(paperSx)
+  assert.deepEqual(
+    paperSx[
+      '&:hover [data-phi-provider-card-actions="true"], &:focus-within [data-phi-provider-card-actions="true"]'
+    ],
+    {
+      opacity: 1,
+      pointerEvents: 'auto'
+    }
+  )
+
+  const header = elements(cardTree).find(
+    (node) => typeof node.type === 'function' && node.type.name === 'ProviderHeader'
+  )
+  assert.ok(header)
+  const headerTree = componentTree(() =>
+    (header.type as (props: unknown) => ReactElement)(header.props)
+  )
+  const actionButtons = elements(headerTree).find(
+    (node) => typeof node.type === 'function' && node.type.name === 'ProviderActionButtons'
+  )
+  assert.ok(actionButtons)
+  const actionsTree = componentTree(() =>
+    (actionButtons.type as (props: unknown) => ReactElement)(actionButtons.props)
+  )
+  const hoverGroup = elements(actionsTree).find(
+    (node) => node.props['data-phi-provider-card-actions'] === 'true'
+  )
+  assert.ok(hoverGroup)
+  const hoverGroupSx = hoverGroup.props.sx as Record<string, unknown>
+  assert.equal(hoverGroupSx.opacity, 0)
+  assert.equal(hoverGroupSx.pointerEvents, 'none')
+})

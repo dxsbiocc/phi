@@ -1,7 +1,7 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { remoteSetupCopy } from '../lib/remoteSetupCopy'
 import { Box, Stack, Typography } from '@mui/material'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import type { OpenSshHost, RemoteHostProfile } from '../../../types'
 import type { SnackbarSeverity } from '../../../components/AppSnackbarCard'
@@ -12,14 +12,7 @@ import type {
   SshBootstrapFinalResult,
   SshBootstrapTarget
 } from '../../../../../shared/sshBootstrapTypes'
-import {
-  createRemoteHostDoctorUiController,
-  remoteHostDoctorTarget,
-  type RemoteDoctorUiState
-} from '../lib/remoteDoctorUi'
-import type { SshHostAvailabilityStatus } from '../../../../../shared/sshHostAvailability'
-import { sshHostAvailabilityFromDoctor } from '../lib/remoteDoctorUi'
-import { remoteHostProbeTargets } from '../lib/remoteHostRows'
+import { remoteHostProbeStore, useRemoteHostProbeSnapshot } from '../lib/remoteHostProbeStore'
 import { RemoteHostProfilesPanel, type RemoteHostDraft } from './RemoteHostProfilesPanel'
 import { RemoteHostPasswordBootstrapDialog } from './RemoteHostPasswordBootstrapDialog'
 
@@ -57,46 +50,7 @@ export function RemoteHostSettingsSection({
   const [hostError, setHostError] = useState<string | null>(null)
   const [bootstrapTarget, setBootstrapTarget] = useState<SshBootstrapTarget | null>(null)
   const [bootstrapResult, setBootstrapResult] = useState<SshBootstrapFinalResult | null>(null)
-  const [hostDoctorStates, setHostDoctorStates] = useState<Record<string, RemoteDoctorUiState>>({})
-  const [savedAvailability, setSavedAvailability] = useState<
-    Record<string, SshHostAvailabilityStatus>
-  >({})
-  const doctorController = useMemo(
-    () =>
-      createRemoteHostDoctorUiController(
-        (hostProfileId, remotePath, options) =>
-          window.api.remoteDoctor(hostProfileId, remotePath, options),
-        (hostId, state) => {
-          setHostDoctorStates((previous) => {
-            const next = { ...previous }
-            if (state.phase === 'idle') delete next[hostId]
-            else next[hostId] = state
-            return next
-          })
-          const status = sshHostAvailabilityFromDoctor(state)
-          if (!status) return
-          setSavedAvailability((previous) => ({ ...previous, [hostId]: status }))
-          void window.api
-            .saveSshHostAvailability({
-              hostId,
-              status,
-              checkedAt: new Date().toISOString()
-            })
-            .catch(() => undefined)
-        }
-      ),
-    []
-  )
-  useEffect(() => (): void => doctorController.dispose(), [doctorController])
-
-  const probeHosts = useCallback(
-    (profiles: RemoteHostProfile[], discovered: OpenSshHost[]): void => {
-      for (const target of remoteHostProbeTargets(profiles, discovered)) {
-        void doctorController.check(target)
-      }
-    },
-    [doctorController]
-  )
+  const { hostDoctorStates, savedAvailability } = useRemoteHostProbeSnapshot()
 
   useEffect(() => {
     let cancelled = false
@@ -115,9 +69,7 @@ export function RemoteHostSettingsSection({
         if (profiles.status === 'fulfilled') setHosts(nextHosts)
         if (discovered.status === 'fulfilled') setOpenSshHosts(nextDiscovered)
         if (saved.status === 'fulfilled') {
-          setSavedAvailability(
-            Object.fromEntries(saved.value.map((record) => [record.hostId, record.status]))
-          )
+          remoteHostProbeStore.hydrateAvailability(saved.value)
         }
         if (resourceHosts.status === 'fulfilled') {
           const nextResourceConfigs: Record<string, HostResourceStoreConfig> = {}
@@ -134,7 +86,7 @@ export function RemoteHostSettingsSection({
               : null
         if (failure) setConfigError(errorMessage(failure))
         if (profiles.status === 'fulfilled' || discovered.status === 'fulfilled') {
-          probeHosts(nextHosts, nextDiscovered)
+          remoteHostProbeStore.ensureSilentProbe(nextHosts, nextDiscovered)
         }
       })
       .finally(() => {
@@ -143,7 +95,7 @@ export function RemoteHostSettingsSection({
     return (): void => {
       cancelled = true
     }
-  }, [probeHosts])
+  }, [])
 
   async function reloadOpenSshHosts(clearChecks = true): Promise<void> {
     setConfigLoading(true)
@@ -156,8 +108,10 @@ export function RemoteHostSettingsSection({
           ? window.api.sharedResourcesListHosts()
           : Promise.resolve([])
       ])
-      if (profiles.status === 'fulfilled') setHosts(profiles.value)
-      if (discovered.status === 'fulfilled') setOpenSshHosts(discovered.value)
+      const nextHosts = profiles.status === 'fulfilled' ? profiles.value : hosts
+      const nextDiscovered = discovered.status === 'fulfilled' ? discovered.value : openSshHosts
+      if (profiles.status === 'fulfilled') setHosts(nextHosts)
+      if (discovered.status === 'fulfilled') setOpenSshHosts(nextDiscovered)
       if (resourceHosts.status === 'fulfilled') {
         const next: Record<string, HostResourceStoreConfig> = {}
         for (const item of resourceHosts.value) {
@@ -173,13 +127,10 @@ export function RemoteHostSettingsSection({
             : null
       if (failure) setConfigError(errorMessage(failure))
       if (clearChecks) {
-        doctorController.invalidate()
-        setHostDoctorStates({})
+        remoteHostProbeStore.probeAllHosts(nextHosts, nextDiscovered)
+      } else {
+        remoteHostProbeStore.ensureSilentProbe(nextHosts, nextDiscovered)
       }
-      probeHosts(
-        profiles.status === 'fulfilled' ? profiles.value : hosts,
-        discovered.status === 'fulfilled' ? discovered.value : openSshHosts
-      )
     } finally {
       setConfigLoading(false)
     }
@@ -203,6 +154,7 @@ export function RemoteHostSettingsSection({
           hostname: hostDraft.hostname,
           ...connectionFields
         })
+        if (hostDraft.id) remoteHostProbeStore.invalidateHost(hostDraft.id)
         await reloadOpenSshHosts(false)
       } else {
         const profile = await window.api.saveRemoteHost({
@@ -211,9 +163,10 @@ export function RemoteHostSettingsSection({
           hostAlias: hostDraft.hostAlias,
           ...connectionFields
         })
+        if (hostDraft.id) remoteHostProbeStore.invalidateHost(hostDraft.id)
         setHosts((previous) => [...previous.filter((item) => item.id !== profile.id), profile])
+        remoteHostProbeStore.ensureSilentProbe([profile], [])
       }
-      if (hostDraft.id) doctorController.invalidate(hostDraft.id)
       setHostDraft(EMPTY_HOST_DRAFT)
       setHostDialogOpen(false)
     } catch (error) {
@@ -229,7 +182,7 @@ export function RemoteHostSettingsSection({
     try {
       await window.api.deleteRemoteHost(id)
       setHosts((previous) => previous.filter((item) => item.id !== id))
-      doctorController.invalidate(id)
+      remoteHostProbeStore.invalidateHost(id)
     } catch (error) {
       setHostError(errorMessage(error))
     } finally {
@@ -258,11 +211,13 @@ export function RemoteHostSettingsSection({
         ...previous.filter((item) => item.id !== savedProfile!.id),
         savedProfile!
       ])
-      doctorController.invalidate(host.id)
+      remoteHostProbeStore.invalidateHost(host.id)
+      remoteHostProbeStore.ensureSilentProbe([savedProfile!], [])
       onNotify?.('success', remoteSetupCopy.environmentSettingsSaved)
     } catch (error) {
       if (savedProfile) {
-        doctorController.invalidate(host.id)
+        remoteHostProbeStore.invalidateHost(host.id)
+        remoteHostProbeStore.ensureSilentProbe([savedProfile], [])
       }
       const msg = errorMessage(error)
       if (onNotify) onNotify('error', msg)
@@ -343,9 +298,7 @@ export function RemoteHostSettingsSection({
         onSave={() => void saveHost()}
         onPasswordBootstrap={openPasswordBootstrap}
         onDelete={(id) => void removeHost(id)}
-        onTest={(host) =>
-          void doctorController.check(remoteHostDoctorTarget(host.id, host.hostAlias))
-        }
+        onTest={(host) => void remoteHostProbeStore.probeHost(host)}
         onEnvironmentSave={(host, input, resourceConfig) =>
           void saveEnvironment(host, input, resourceConfig)
         }

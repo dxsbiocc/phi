@@ -1,5 +1,6 @@
 import { filePreviewCopy } from '../lib/filePreviewUiCopy'
 import {
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -30,10 +31,47 @@ export type FileTreeActionDialog = {
 }
 
 type FileTreeActionController = {
+  targetPath: string | null
+  isMenuOpen: boolean
+  isDialogOpen: boolean
   onContextMenu: (entry: FileTreeEntry, event: MouseEvent<HTMLElement>) => void
   onKeyDown: (entry: FileTreeEntry, event: KeyboardEvent<HTMLElement>) => void
   onDownload: (entry: FileTreeEntry) => void
   menuProps: FileTreeActionMenuProps
+}
+
+function elementMenuAnchorPosition(element: HTMLElement): FileTreeMenuTarget['position'] {
+  const rect = element.getBoundingClientRect()
+  return { left: rect.left + 24, top: rect.bottom }
+}
+
+export function contextMenuAnchorPosition(
+  event: Pick<MouseEvent<HTMLElement>, 'clientX' | 'clientY' | 'currentTarget'>
+): FileTreeMenuTarget['position'] {
+  if (event.clientX === 0 && event.clientY === 0) {
+    return elementMenuAnchorPosition(event.currentTarget)
+  }
+  return { left: event.clientX, top: event.clientY }
+}
+
+export function useFileTreeOverlayCallbacks(
+  isMenuOpen: boolean,
+  isDialogOpen: boolean,
+  onInteractionOpenChange?: (open: boolean) => void,
+  onDialogOpenChange?: (open: boolean) => void
+): void {
+  const isInteractionOpen = isMenuOpen || isDialogOpen
+  useEffect(() => {
+    if (!isInteractionOpen || !onInteractionOpenChange) return undefined
+    onInteractionOpenChange(true)
+    return () => onInteractionOpenChange(false)
+  }, [isInteractionOpen, onInteractionOpenChange])
+
+  useEffect(() => {
+    if (!isDialogOpen || !onDialogOpenChange) return undefined
+    onDialogOpenChange(true)
+    return () => onDialogOpenChange(false)
+  }, [isDialogOpen, onDialogOpenChange])
 }
 
 export function useFileTreeActions({
@@ -62,6 +100,7 @@ export function useFileTreeActions({
   const [notice, setNotice] = useState('')
   const visibleMenu = menu?.scope === actionScope ? menu : null
   const visibleDialog = dialog?.scope === actionScope ? dialog : null
+  const targetPath = visibleMenu?.entry.path ?? visibleDialog?.entry.path ?? null
 
   const openMenu = (entry: FileTreeEntry, position: FileTreeMenuTarget['position']): void => {
     setNotice('')
@@ -121,17 +160,19 @@ export function useFileTreeActions({
   }
 
   return {
+    targetPath,
+    isMenuOpen: visibleMenu !== null,
+    isDialogOpen: visibleDialog !== null,
     onContextMenu: (entry: FileTreeEntry, event: MouseEvent<HTMLElement>): void => {
       event.preventDefault()
       event.stopPropagation()
-      openMenu(entry, { left: event.clientX, top: event.clientY })
+      openMenu(entry, contextMenuAnchorPosition(event))
     },
     onKeyDown: (entry: FileTreeEntry, event: KeyboardEvent<HTMLElement>): void => {
       if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
       event.preventDefault()
       event.stopPropagation()
-      const rect = event.currentTarget.getBoundingClientRect()
-      openMenu(entry, { left: rect.left + 24, top: rect.bottom })
+      openMenu(entry, elementMenuAnchorPosition(event.currentTarget))
     },
     onDownload: (entry: FileTreeEntry): void => {
       void runAction('download', entry)

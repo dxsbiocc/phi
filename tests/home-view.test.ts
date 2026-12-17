@@ -548,6 +548,60 @@ test('Home composer shares file drop target, @ file menu, file reference cards, 
   )
   assert.match(
     appSource,
-    /onListInputDirectory=\{\s*activeProjectLocation\?\.kind === 'ssh' \? undefined : onListInputDirectory\s*\}/
+    /onPickInputFiles=\{activeProjectLocation\?\.kind === 'ssh' \? undefined : onPickInputFiles\}/
   )
+  assert.match(appSource, /onListInputDirectory=\{onListChatInputDirectory\}/)
+})
+
+test('HomeView renders a lightweight dismissible persona setup hint instead of auto-opening onboarding on launch', () => {
+  const defaultMarkup = renderHomeView()
+  assert.doesNotMatch(defaultMarkup, /data-phi-home-persona-hint="true"/)
+
+  const hintMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(HomeView, {
+        sessions: [session('/ordinary')],
+        sessionsLoading: false,
+        projects: [project],
+        projectSessionRefreshKey: 0,
+        onFetchProjectSessions: async () => [],
+        resources: {
+          skills: { total: 0, active: 0 },
+          wrappers: { total: 0, active: 0 },
+          connectors: { total: 0, active: 0 },
+          plugins: { total: 0, active: 0 }
+        },
+        wrapperRuns: [],
+        wrapperCatalog: [],
+        lastClosedSessionPath: null,
+        onLoadResources: async () => undefined,
+        models: [],
+        selectedModel: null,
+        thinkingLevel: 'high',
+        busy: false,
+        onSelectModel: () => undefined,
+        onSelectThinkingLevel: () => undefined,
+        projectSelection: null,
+        onNewProject: () => undefined,
+        onOpenSession: () => undefined,
+        onStartPrompt: async () => undefined,
+        showPersonaSetupHint: true,
+        onOpenPersonaSetup: () => undefined,
+        onDismissPersonaSetup: () => undefined
+      })
+    )
+  )
+  assert.match(hintMarkup, /data-phi-home-persona-hint="true"/)
+  assert.match(hintMarkup, /随时可自定义助手性格与回复风格/)
+  assert.match(hintMarkup, />去定制</)
+  assert.match(hintMarkup, /aria-label="关闭助手风格提示"/)
+
+  const bootstrapSource = readFileSync(
+    resolve(process.cwd(), 'src/renderer/src/lib/app-shell/useAppBootstrap.ts'),
+    'utf8'
+  )
+  assert.match(bootstrapSource, /setNeedsPersonaSetup\(!onboarded\)/)
+  assert.doesNotMatch(bootstrapSource, /setShowOnboarding/)
 })

@@ -60,6 +60,7 @@ import { useWorkspaceTabNavigation } from './features/workspace/hooks/useWorkspa
 import { useAppDialogs } from './lib/app-shell/useAppDialogs'
 import { useAppSettings } from './lib/app-shell/useAppSettings'
 import { useEnvironmentSettings } from './lib/app-shell/useEnvironmentSettings'
+import { remoteHostProbeStore } from './features/wrapper/lib/remoteHostProbeStore'
 import { usePanelRequests } from './lib/app-shell/usePanelRequests'
 import { useAppCommands } from './lib/app-shell/useAppCommands'
 import { useAppBootstrap } from './lib/app-shell/useAppBootstrap'
@@ -173,6 +174,10 @@ import {
   remoteWorkspaceUri
 } from '../../shared/remoteWorkspacePath'
 import { RemoteProjectFileContext } from './lib/remoteProjectFileContext'
+import {
+  normalizeRemoteInputDirectoryListing,
+  resolveRemoteInputDirectoryPath
+} from './lib/remoteInputDirectory'
 import { RemoteConnectionNotice } from './features/project/components/RemoteConnectionNotice'
 import { useRemoteConnectionRetry } from './features/project/hooks/useRemoteConnectionRetry'
 import { shouldRetryRemoteReads } from './features/project/lib/remoteConnectionUi'
@@ -494,6 +499,7 @@ function App(): React.JSX.Element {
   const [isBusy, setIsBusy] = useState(false)
   const [isSendingMessage, setIsSendingMessage] = useState(false)
   const [personaMarkdown, setPersonaMarkdownState] = useState<string | null>(null)
+  const [needsPersonaSetup, setNeedsPersonaSetup] = useState(false)
   const [isLoadingHomeSessions, setIsLoadingHomeSessions] = useState(true)
   const [snackbarNotice, setSnackbarNotice] = useState<SnackbarNotice | null>(null)
   const isSendingRef = useRef(false)
@@ -656,6 +662,8 @@ function App(): React.JSX.Element {
     nextActionSuggestionsEnabled,
     showCompatibleAgents,
     fileOpenConversationLayout,
+    defaultProjectPermissionMode,
+    globalSecurityPolicy,
     isSavingAppSettings,
     onUpdateAppSettings,
     onPickNoProjectTaskFolder
@@ -668,6 +676,9 @@ function App(): React.JSX.Element {
     onSetEnvironmentToolPath,
     onDismissEnvironmentSummary
   } = useEnvironmentSettings(rendererApi, setShowEnvironmentSummary, showSnackbarError)
+  useEffect(() => {
+    void remoteHostProbeStore.startSilentBackgroundProbe()
+  }, [])
 
   const {
     providerStatuses,
@@ -721,14 +732,27 @@ function App(): React.JSX.Element {
     onUpdateProjectRemoteConnection,
     onUpdateProjectRemoteDefaults
   } = useProjects(showSnackbarError)
+  const runtimeStartLogHostIds = useMemo(
+    () =>
+      new Set(
+        projects.flatMap((project) =>
+          project.location?.kind === 'ssh' && jupyterStartupOverview.projectIds.includes(project.id)
+            ? [project.location.hostProfileId]
+            : []
+        )
+      ),
+    [jupyterStartupOverview.projectIds, projects]
+  )
   const runtimeStartLogCwds = useMemo(
     () =>
       projects.flatMap((project) =>
-        project.location?.kind === 'ssh' && jupyterStartupOverview.projectIds.includes(project.id)
+        project.location?.kind === 'ssh' &&
+        (jupyterStartupOverview.projectIds.includes(project.id) ||
+          runtimeStartLogHostIds.has(project.location.hostProfileId))
           ? [project.workingDirectory, project.location.canonicalRoot]
           : []
       ),
-    [jupyterStartupOverview.projectIds, projects]
+    [jupyterStartupOverview.projectIds, projects, runtimeStartLogHostIds]
   )
   useTerminalWorkspaceRestoration(
     rendererApi.terminal,
@@ -858,7 +882,13 @@ function App(): React.JSX.Element {
     let active = true
     void Promise.resolve().then(() => {
       if (!active) return
-      if (activeProjectId && jupyterStartupOverview.projectIds.includes(activeProjectId)) {
+      const activeMatchesStartupHost =
+        activeProjectLocation?.kind === 'ssh' &&
+        runtimeStartLogHostIds.has(activeProjectLocation.hostProfileId)
+      if (
+        (activeProjectId && jupyterStartupOverview.projectIds.includes(activeProjectId)) ||
+        activeMatchesStartupHost
+      ) {
         void refreshAnalysisJupyterRuntimeStatus()
       }
       void refreshRunningJupyterRuntimes()
@@ -868,10 +898,12 @@ function App(): React.JSX.Element {
     }
   }, [
     activeProjectId,
+    activeProjectLocation,
     isSidebarOpen,
     workspaceSidebarMode,
     jupyterStartupOverview.signature,
     jupyterStartupOverview.projectIds,
+    runtimeStartLogHostIds,
     refreshAnalysisJupyterRuntimeStatus,
     refreshRunningJupyterRuntimes
   ])
@@ -966,11 +998,24 @@ function App(): React.JSX.Element {
           item.location?.kind === 'ssh' &&
           (item.location.canonicalRoot === projectCwd || item.workingDirectory === projectCwd)
       )
-      if (project) requestBackgroundJob(jupyterProjectJobRequestKey(project.id))
+      const projectHostId =
+        project?.location?.kind === 'ssh' ? project.location.hostProfileId : undefined
+      const jobProject =
+        project && jupyterStartupOverview.projectIds.includes(project.id)
+          ? project
+          : projectHostId
+            ? (projects.find(
+                (item) =>
+                  item.location?.kind === 'ssh' &&
+                  item.location.hostProfileId === projectHostId &&
+                  jupyterStartupOverview.projectIds.includes(item.id)
+              ) ?? project)
+            : undefined
+      if (jobProject) requestBackgroundJob(jupyterProjectJobRequestKey(jobProject.id))
       else if (!projectCwd) requestBackgroundJob(LATEST_JUPYTER_JOB_KEY)
       onOpenBackgroundJobs()
     },
-    [onOpenBackgroundJobs, projects, requestBackgroundJob]
+    [jupyterStartupOverview.projectIds, onOpenBackgroundJobs, projects, requestBackgroundJob]
   )
   const onOpenWebUrl = useCallback(
     (url: string): void => {
@@ -1617,6 +1662,7 @@ function App(): React.JSX.Element {
   const onCreateRemoteProject = async (input: RemoteProjectCreateInput): Promise<void> => {
     const knownIds = new Set(projectsRef.current.map((project) => project.id))
     const created = await rendererApi.createRemoteProject(input)
+    remoteHostProbeStore.recordAvailability(input.hostProfileId, 'available')
     await refreshProjects()
     const targetProject =
       (created?.id
@@ -1749,7 +1795,7 @@ function App(): React.JSX.Element {
     showSnackbarError,
     resetJupyterRuntimeForCwdChange: resetAnalysisJupyterRuntimeForCwdChange,
     setPersonaMarkdownState,
-    setShowOnboarding,
+    setNeedsPersonaSetup,
     setIsLoadingHomeSessions
   })
 
@@ -2125,16 +2171,19 @@ function App(): React.JSX.Element {
   const onSavePersonaMarkdown = async (markdown: string): Promise<void> => {
     const next = await rendererApi.setPersonaMarkdown(markdown)
     setPersonaMarkdownState(next)
+    setNeedsPersonaSetup(false)
   }
 
   const onCompleteOnboarding = async (description: string): Promise<void> => {
     const markdown = await rendererApi.completeOnboarding(description)
     setPersonaMarkdownState(markdown)
+    setNeedsPersonaSetup(false)
     setShowOnboarding(false)
   }
 
   const onSkipOnboarding = async (): Promise<void> => {
     await rendererApi.skipOnboarding()
+    setNeedsPersonaSetup(false)
     setShowOnboarding(false)
   }
 
@@ -2282,6 +2331,30 @@ function App(): React.JSX.Element {
   const onListInputDirectory = useCallback(
     (path: string) => rendererApi.listDirectory(path),
     [rendererApi]
+  )
+  const onListChatInputDirectory = useCallback(
+    async (path: string) => {
+      const state = useSessionStore.getState()
+      if (state.activeProjectLocation?.kind !== 'ssh') {
+        return rendererApi.listDirectory(path)
+      }
+      const scope = getActiveRemoteProject()
+      if (!scope) {
+        throw new Error(appCopy.remoteFilesUnavailable)
+      }
+      const remotePath = resolveRemoteInputDirectoryPath(
+        path,
+        state.activeDisplayCwd,
+        scope.canonicalRoot
+      )
+      const listing = await rendererApi.listRemoteWorkspaceDirectory({
+        sessionId: scope.sessionId,
+        projectId: scope.projectId,
+        path: remotePath
+      })
+      return normalizeRemoteInputDirectoryListing(listing, scope.hostAlias, scope.canonicalRoot)
+    },
+    [getActiveRemoteProject, rendererApi]
   )
 
   const selectedPrompts = activePrompts.filter(
@@ -4137,12 +4210,10 @@ function App(): React.JSX.Element {
             }
             onOpenInputAddMenu={onOpenInputAddMenu}
             onRefreshPromptAgents={refreshPromptAgents}
-            onPickInputFiles={onPickInputFiles}
+            onPickInputFiles={activeProjectLocation?.kind === 'ssh' ? undefined : onPickInputFiles}
             onGetPathForInputFile={rendererApi.getPathForFile}
             onInputFilesDropped={rendererApi.onInputFilesDropped}
-            onListInputDirectory={
-              activeProjectLocation?.kind === 'ssh' ? undefined : onListInputDirectory
-            }
+            onListInputDirectory={onListChatInputDirectory}
             onChatSubmit={onChatSubmit}
             planRunPanel={
               <Suspense fallback={null}>
@@ -4390,6 +4461,15 @@ function App(): React.JSX.Element {
         onRefreshPromptAgents: refreshPromptAgents
       }}
       onOpenSession={(path) => void onOpenSessionFromSidebar(path)}
+      showPersonaSetupHint={needsPersonaSetup}
+      onOpenPersonaSetup={() =>
+        openLocalTrustedOverlay('onboarding', () => setShowOnboarding(true))
+      }
+      onDismissPersonaSetup={() =>
+        void onSkipOnboarding().catch(() => {
+          setNeedsPersonaSetup(false)
+        })
+      }
     />
   )
 
@@ -5133,6 +5213,8 @@ function App(): React.JSX.Element {
           nextActionSuggestionsEnabled={nextActionSuggestionsEnabled}
           showCompatibleAgents={showCompatibleAgents}
           fileOpenConversationLayout={fileOpenConversationLayout}
+          defaultProjectPermissionMode={defaultProjectPermissionMode}
+          globalSecurityPolicy={globalSecurityPolicy}
           isSavingAppSettings={isSavingAppSettings}
           onUpdateAppSettings={onUpdateAppSettings}
           onPickNoProjectTaskFolder={onPickNoProjectTaskFolder}

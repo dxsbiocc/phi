@@ -217,17 +217,17 @@ test('custom Nextflow validation can resolve Java from the selected environment 
   }
 })
 
-test('environment store scans once then dismisses summary', () => {
+test('environment store scans once silently without auto-showing a summary modal', () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'phi-env-'))
   try {
     const first = getEnvironment(agentDir)
     assert.equal(first.snapshot.firstScanCompleted, true)
     assert.equal(first.snapshot.hostDependencies.length, 2)
     assert.equal(first.snapshot.hostTools.length, 2)
-    assert.equal(first.showSummary, true)
+    assert.equal(first.showSummary, false)
 
     const second = getEnvironment(agentDir)
-    assert.equal(second.showSummary, true)
+    assert.equal(second.showSummary, false)
     assert.equal(second.snapshot.scannedAt, first.snapshot.scannedAt)
 
     const dismissed = dismissEnvironmentSummary(agentDir)

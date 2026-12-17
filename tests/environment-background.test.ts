@@ -108,7 +108,7 @@ test(
       assert.equal(finished, false, 'the event loop must remain runnable during a blocked probe')
       writeFileSync(released, '')
       const first = await scanning
-      assert.equal(first.showSummary, true)
+      assert.equal(first.showSummary, false)
       assert.equal(first.snapshot.firstScanCompleted, true)
       assert.equal(first.snapshot.tools.find(({ id }) => id === 'docker')?.activePath, dockerPath)
       assert.equal(

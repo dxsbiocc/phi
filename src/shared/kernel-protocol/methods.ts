@@ -303,6 +303,14 @@ export const toolPolicyOutsideProjectGrantSchema = z
   })
   .strict()
 
+export const globalSecurityPolicySchema = z
+  .object({
+    commandDenylist: z.array(z.string().min(1).max(512)).max(200),
+    commandAllowlist: z.array(z.string().min(1).max(512)).max(200),
+    protectedPaths: z.array(z.string().min(1).max(512)).max(200)
+  })
+  .strict()
+
 export const toolPolicySnapshotSchema = z
   .object({
     version: z.number().int().positive(),
@@ -310,7 +318,8 @@ export const toolPolicySnapshotSchema = z
     projectRoot: z.string().min(1).max(4096).optional(),
     toolClassifications: z.record(z.string().min(1).max(512), toolPolicyClassificationSchema),
     failClosedUnknownTools: z.array(z.string().min(1).max(512)).max(1024).optional(),
-    outsideProjectGrants: z.array(toolPolicyOutsideProjectGrantSchema).max(256).optional()
+    outsideProjectGrants: z.array(toolPolicyOutsideProjectGrantSchema).max(256).optional(),
+    globalRules: globalSecurityPolicySchema.optional()
   })
   .strict()
 

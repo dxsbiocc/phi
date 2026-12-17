@@ -11,7 +11,10 @@ import type {
 } from '../../shared/customProviderTypes'
 import type { RemoteProjectCreateInput } from '../../shared/projectLocation'
 import type { ManualCompactionTarget } from '../../shared/contextUsageTypes'
-import type { FileOpenConversationLayout } from '../../shared/appSettingsTypes'
+import type {
+  FileOpenConversationLayout,
+  GlobalSecurityPolicy
+} from '../../shared/appSettingsTypes'
 import type { ThemeMode } from './theme'
 import type { ThemePaletteId } from './themePalettes'
 import type {
@@ -87,6 +90,8 @@ export type AppDialogsProps = {
   nextActionSuggestionsEnabled: boolean
   showCompatibleAgents: boolean
   fileOpenConversationLayout: FileOpenConversationLayout
+  defaultProjectPermissionMode: PermissionMode
+  globalSecurityPolicy: GlobalSecurityPolicy
   isSavingAppSettings: boolean
   onUpdateAppSettings: (patch: PhiAppSettingsPatch) => void
   onPickNoProjectTaskFolder: () => void
@@ -170,6 +175,8 @@ export default function AppDialogs({
   nextActionSuggestionsEnabled,
   showCompatibleAgents,
   fileOpenConversationLayout,
+  defaultProjectPermissionMode,
+  globalSecurityPolicy,
   isSavingAppSettings,
   onUpdateAppSettings,
   onPickNoProjectTaskFolder,
@@ -274,6 +281,8 @@ export default function AppDialogs({
             nextActionSuggestionsEnabled={nextActionSuggestionsEnabled}
             showCompatibleAgents={showCompatibleAgents}
             fileOpenConversationLayout={fileOpenConversationLayout}
+            defaultProjectPermissionMode={defaultProjectPermissionMode}
+            globalSecurityPolicy={globalSecurityPolicy}
             isSavingAppSettings={isSavingAppSettings}
             onUpdateAppSettings={onUpdateAppSettings}
             onPickNoProjectTaskFolder={onPickNoProjectTaskFolder}
@@ -356,6 +365,7 @@ export default function AppDialogs({
         <Suspense fallback={null}>
           <NewProjectDialog
             open={isNewProjectDialogOpen}
+            defaultPermissionMode={defaultProjectPermissionMode}
             onClose={() => setIsNewProjectDialogOpen(false)}
             onPickDirectory={() => rendererApi.pickProjectDirectory()}
             onCreate={onCreateProject}

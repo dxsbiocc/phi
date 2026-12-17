@@ -64,31 +64,56 @@ export type RemoteNotebookServerStatus = {
 export const REMOTE_JUPYTER_AUTO_START_TIMEOUT_MS = 10 * 60_000
 const READY_POLL_MS = 250
 
+export interface RemoteNotebookActiveProject {
+  projectCwd: string
+  projectId?: string
+  projectName?: string
+}
+
 export class RemoteNotebookRuntimeController {
   private starting?: Promise<void>
   private approval?: Promise<boolean>
   private waiters = 0
   private lastError?: string
   private agentInitiatedStart = false
+  private activeProjectCwd: string
+  private activeProjectId?: string
+  private activeProjectName?: string
 
   constructor(
     private readonly options: {
       projectCwd: string
+      projectId?: string
+      projectName?: string
       serverLabel: string
       runtime: JupyterRuntimeBackend
       /** Starts the background-job record of one startup attempt. */
-      beginJob?: () => RemoteJupyterStartJobHandle | undefined
+      beginJob?: (project: RemoteNotebookActiveProject) => RemoteJupyterStartJobHandle | undefined
     }
-  ) {}
+  ) {
+    this.activeProjectCwd = options.projectCwd
+    this.activeProjectId = options.projectId
+    this.activeProjectName = options.projectName
+  }
 
   private job?: RemoteJupyterStartJobHandle
 
+  setProjectCwd(projectCwd: string): void {
+    this.activeProjectCwd = projectCwd
+  }
+
+  setActiveProject(project: RemoteNotebookActiveProject): void {
+    this.activeProjectCwd = project.projectCwd
+    this.activeProjectId = project.projectId
+    this.activeProjectName = project.projectName
+  }
+
   status(): RemoteNotebookServerStatus {
-    const current = this.options.runtime.status(this.options.projectCwd)
+    const current = this.options.runtime.status(this.activeProjectCwd)
     const state = this.lastError ? 'error' : current.state
     const { message, messageCode } = this.statusMessage(current, state)
     return {
-      projectCwd: this.options.projectCwd,
+      projectCwd: this.activeProjectCwd,
       runtimeKind: 'ssh',
       serverLabel: this.options.serverLabel,
       state,
@@ -116,17 +141,25 @@ export class RemoteNotebookRuntimeController {
     }
   }
 
-  start(promptRuntimeSessionId?: string): RemoteNotebookServerStatus {
+  start(
+    promptRuntimeSessionId?: string,
+    initiatingProject?: RemoteNotebookActiveProject
+  ): RemoteNotebookServerStatus {
     if (!this.starting && !this.status().hasEndpoint) {
+      if (initiatingProject) this.setActiveProject(initiatingProject)
       this.lastError = undefined
-      const job = this.options.beginJob?.()
+      const job = this.options.beginJob?.({
+        projectCwd: this.activeProjectCwd,
+        projectId: this.activeProjectId,
+        projectName: this.activeProjectName
+      })
       this.job = job
       job?.step(`Connecting to ${this.options.serverLabel}; preparing to start remote Jupyter`, {
         code: 'connecting',
         params: { serverLabel: this.options.serverLabel }
       })
       const pending = this.options.runtime
-        .start(this.options.projectCwd, undefined, promptRuntimeSessionId)
+        .start(this.activeProjectCwd, undefined, promptRuntimeSessionId)
         .then(
           () => job?.succeed(),
           (error) => {
@@ -154,7 +187,7 @@ export class RemoteNotebookRuntimeController {
     const pending = this.starting
     this.agentInitiatedStart = false
     if (pending) this.job?.cancel()
-    await this.options.runtime.stop(this.options.projectCwd, options)
+    await this.options.runtime.stop(this.activeProjectCwd, options)
     await pending
     this.lastError = undefined
     return this.status()
@@ -167,7 +200,12 @@ export class RemoteNotebookRuntimeController {
    */
   async ensureReady(
     control: NotebookToolDispatchControl = {},
-    options: { projectName?: string; timeoutMs?: number } = {}
+    options: {
+      projectCwd?: string
+      projectId?: string
+      projectName?: string
+      timeoutMs?: number
+    } = {}
   ): Promise<void> {
     const signal = control.signal
     signal?.throwIfAborted()
@@ -199,7 +237,14 @@ export class RemoteNotebookRuntimeController {
         )
       }
       if (!this.starting && !this.status().hasEndpoint) {
-        this.start(control.runtimeSessionId)
+        const initiatingProject = options.projectCwd
+          ? {
+              projectCwd: options.projectCwd,
+              projectId: options.projectId,
+              projectName: options.projectName
+            }
+          : undefined
+        this.start(control.runtimeSessionId, initiatingProject)
         if (this.starting) this.agentInitiatedStart = true
       }
     }
@@ -285,10 +330,20 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
+export interface SharedRemoteHostRuntime {
+  runtime: RemoteJupyterRuntimeBackend
+  controller: RemoteNotebookRuntimeController
+  sessions: AnalysisNotebookSessionRegistry
+}
+
 type RemoteBackendOptions = {
   projectCwd: string
   projectName: string
   serverLabel: string
+  hostProfileId?: string
+  /** Share one Jupyter Server per SSH host (`true` creates the host server; passing a bundle attaches to it). */
+  sharedHost?: boolean | SharedRemoteHostRuntime
+  serverRootDir?: string
   runtimeSessionId: string
   micromambaVersion: string
   projectHost: WorkspaceHost
@@ -324,56 +379,33 @@ export function createRemoteAnalysisNotebookBackend(
 
 export class RemoteAnalysisNotebookBackend {
   readonly projectCwd: string
+  readonly projectId?: string
   readonly projectName: string
+  readonly hostProfileId?: string
   readonly workspace: NotebookWorkspace
   readonly runtime: RemoteJupyterRuntimeBackend
   readonly sessions: AnalysisNotebookSessionRegistry
   readonly tools: AnalysisNotebookToolExecutor
   readonly controller: RemoteNotebookRuntimeController
+  private readonly ownsRuntime: boolean
   private readonly watches = new Map<string, NotebookWorkspaceWatchSubscription>()
   private currentJob?: RemoteJupyterStartJobHandle
 
   constructor(private readonly options: RemoteBackendOptions) {
     this.projectCwd = options.projectCwd
+    this.projectId = options.projectId
     this.projectName = options.projectName
+    this.hostProfileId = options.hostProfileId
+    this.ownsRuntime = !options.sharedHost
     this.workspace = createNotebookWorkspace({
       projectCwd: options.projectCwd,
       host: options.projectHost
     })
-    const kernelspecs = this.createKernelspecs(options)
-    this.runtime = new RemoteJupyterRuntimeBackend({
-      kernelspecs,
-      runtimeSessionId: options.runtimeSessionId,
-      onProgress: (text, metadata) => this.currentJob?.step(text, metadata),
-      createSupervisor: (launch) =>
-        new RemoteJupyterServerSupervisor({
-          connection: options.connection,
-          launch,
-          // Server output is the only place a failing launch explains itself.
-          onLog: (line) => this.currentJob?.output(line),
-          onStateChange: (status) => this.currentJob?.state(status.state, status.message),
-          ...(options.resourcePolicy ? { resourcePolicy: options.resourcePolicy } : {})
-        })
-    })
-    const startJobs = options.startJobs
-    this.controller = new RemoteNotebookRuntimeController({
-      projectCwd: options.projectCwd,
-      serverLabel: options.serverLabel,
-      runtime: this.runtime,
-      ...(startJobs
-        ? {
-            beginJob: () => {
-              this.currentJob = startJobs.begin({
-                projectId: options.projectId ?? options.projectCwd,
-                projectName: options.projectName,
-                serverLabel: options.serverLabel
-              })
-              return this.currentJob
-            }
-          }
-        : {})
-    })
-    this.sessions = new AnalysisNotebookSessionRegistry({ runtimeBackend: this.runtime })
+    const hostRuntime =
+      typeof options.sharedHost === 'object' ? options.sharedHost : this.createHostRuntime(options)
+    this.runtime = hostRuntime.runtime
+    this.controller = hostRuntime.controller
+    this.sessions = hostRuntime.sessions
     this.tools = this.createToolExecutor(options)
   }
 
@@ -426,14 +458,63 @@ export class RemoteAnalysisNotebookBackend {
     ])
     this.watches.clear()
     try {
-      await this.runtime.releaseProject?.(this.projectCwd)
+      if (this.ownsRuntime) {
+        await this.runtime.releaseProject?.(this.projectCwd)
+      }
       await this.sessions.closeProject(this.projectCwd)
     } finally {
       await this.options.projectHost.close?.()
     }
   }
 
-  private createKernelspecs(options: RemoteBackendOptions): RemoteKernelspecAdapter {
+  private createHostRuntime(options: RemoteBackendOptions): SharedRemoteHostRuntime {
+    const isSharedHost = options.sharedHost === true
+    const serverRootDir = options.serverRootDir ?? (isSharedHost ? '/' : undefined)
+    const kernelspecs = this.createKernelspecs(options, serverRootDir)
+    const runtime = new RemoteJupyterRuntimeBackend({
+      kernelspecs,
+      runtimeSessionId: options.runtimeSessionId,
+      ...(isSharedHost ? { sharedHost: true } : {}),
+      ...(serverRootDir ? { rootDir: serverRootDir } : {}),
+      onProgress: (text, metadata) => this.currentJob?.step(text, metadata),
+      createSupervisor: (launch) =>
+        new RemoteJupyterServerSupervisor({
+          connection: options.connection,
+          launch,
+          // Server output is the only place a failing launch explains itself.
+          onLog: (line) => this.currentJob?.output(line),
+          onStateChange: (status) => this.currentJob?.state(status.state, status.message),
+          ...(options.resourcePolicy ? { resourcePolicy: options.resourcePolicy } : {})
+        })
+    })
+    const startJobs = options.startJobs
+    const controller = new RemoteNotebookRuntimeController({
+      projectCwd: options.projectCwd,
+      projectId: options.projectId,
+      projectName: options.projectName,
+      serverLabel: options.serverLabel,
+      runtime,
+      ...(startJobs
+        ? {
+            beginJob: (active) => {
+              this.currentJob = startJobs.begin({
+                projectId: active.projectId ?? active.projectCwd,
+                projectName: active.projectName ?? options.projectName,
+                serverLabel: options.serverLabel
+              })
+              return this.currentJob
+            }
+          }
+        : {})
+    })
+    const sessions = new AnalysisNotebookSessionRegistry({ runtimeBackend: runtime })
+    return { runtime, controller, sessions }
+  }
+
+  private createKernelspecs(
+    options: RemoteBackendOptions,
+    serverRootDir?: string
+  ): RemoteKernelspecAdapter {
     const environments = new RemoteEnvironmentService({
       openWorkspace: options.openWorkspace,
       micromambaVersion: options.micromambaVersion,
@@ -445,6 +526,7 @@ export class RemoteAnalysisNotebookBackend {
     return new RemoteKernelspecAdapter({
       environments,
       openWorkspace: options.openWorkspace,
+      ...(serverRootDir ? { serverRootDir } : {}),
       ...(options.configuredJupyterPath
         ? { configuredJupyterPath: options.configuredJupyterPath }
         : {}),
@@ -463,7 +545,11 @@ export class RemoteAnalysisNotebookBackend {
       resolveNotebookWorkspaceByCwd: () => this.workspace,
       resolveKernelsByCwd: () => this.kernels(),
       ensureJupyterServerReady: async (_cwd, control) =>
-        this.controller.ensureReady(control, { projectName: options.projectName }),
+        this.controller.ensureReady(control, {
+          projectCwd: options.projectCwd,
+          projectId: options.projectId,
+          projectName: options.projectName
+        }),
       notebookSessionRegistry: this.sessions,
       notebookExecutor: options.notebookExecutor,
       onDraftChanged: options.onDraftChanged

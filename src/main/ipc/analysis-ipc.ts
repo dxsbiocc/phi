@@ -62,6 +62,7 @@ export interface AnalysisIpcOptions {
     executor: Pick<AnalysisNotebookExecutor, 'completeCode' | 'executeCell'>
     fileWatcher: Pick<AnalysisNotebookFileWatcher, 'unwatchProject'>
     ensureServerReady: (projectCwd: string) => Promise<void>
+    waitForEnvironmentReady?: () => Promise<void>
   }
   generation: Pick<AnalysisNotebookCodeGenerator, 'listJobs' | 'generate'>
 }
@@ -237,25 +238,65 @@ function registerNotebookRemovalIpc(options: AnalysisIpcOptions): void {
   )
 }
 
+function remoteSessionSummary(
+  backend: RemoteAnalysisNotebookBackend
+): ReturnType<AnalysisNotebookSessionRegistry['projectSummary']> {
+  return typeof backend.sessions.allSummary === 'function'
+    ? backend.sessions.allSummary()
+    : backend.sessions.projectSummary(backend.projectCwd)
+}
+
+async function closeRemoteSessions(
+  backend: RemoteAnalysisNotebookBackend,
+  cwd: string
+): Promise<void> {
+  if (typeof backend.sessions.closeAll === 'function') {
+    await backend.sessions.closeAll()
+    return
+  }
+  await backend.sessions.closeProject(cwd)
+}
+
+function findActiveRemoteBackend(
+  options: AnalysisIpcOptions,
+  cwd: string
+): RemoteAnalysisNotebookBackend | undefined {
+  const activeBackends = options.notebooks.activeRemoteNotebookBackends()
+  return (
+    activeBackends.find((backend) => backend.projectCwd === cwd) ??
+    activeBackends.find((backend) => backend.controller.status().projectCwd === cwd)
+  )
+}
+
 function registerJupyterIpc(options: AnalysisIpcOptions): void {
   options.ipcMain.handle(IPC.analysis.listJupyterRuntimeStatuses, async () => {
     const local = options.jupyter.serverRegistry.activeStatuses().map((server) => ({
       server,
       notebooks: options.jupyter.localSessions.projectSummary(server.projectCwd)
     }))
-    const remote = options.notebooks.activeRemoteNotebookBackends().map((backend) => ({
-      server: backend.controller.status(),
-      notebooks: backend.sessions.projectSummary(backend.projectCwd)
-    }))
+    const seenHosts = new Set<string>()
+    const remote = options.notebooks.activeRemoteNotebookBackends().flatMap((backend) => {
+      const server = backend.controller.status()
+      const hostKey = backend.hostProfileId ?? server.serverLabel ?? backend.projectCwd
+      if (seenHosts.has(hostKey)) return []
+      seenHosts.add(hostKey)
+      return [{ server, notebooks: remoteSessionSummary(backend) }]
+    })
     return [...local, ...remote]
   })
   options.ipcMain.handle(IPC.analysis.listKernels, async (_, cwd?: string) => {
     const workspace = options.notebooks.resolveWorkspaceByCwd(cwd)
-    if (workspace) return options.notebooks.operations.kernels(workspace)
+    if (workspace) {
+      if (!options.notebooks.operations.remoteBackendFor(workspace)) {
+        await options.jupyter.waitForEnvironmentReady?.()
+      }
+      return options.notebooks.operations.kernels(workspace)
+    }
     const targetCwd = cwd ?? options.jupyter.getCurrentCwd()
     if (options.jupyter.isRemoteAnalysisCwd(targetCwd)) {
       throw new Error('远程 Notebook 会话或后端不可用；没有探测或回退到本机 Jupyter kernel。')
     }
+    await options.jupyter.waitForEnvironmentReady?.()
     return detectConfiguredAnalysisKernels()
   })
   options.ipcMain.handle(IPC.analysis.jupyterStatus, async (_, cwd: string) => {
@@ -279,39 +320,57 @@ function registerJupyterIpc(options: AnalysisIpcOptions): void {
       server:
         remote?.controller.status() ??
         options.jupyter.serverRegistry.status(workspace.workingDirectory),
-      notebooks: sessions.projectSummary(workspace.workingDirectory)
+      notebooks: remote
+        ? remoteSessionSummary(remote)
+        : sessions.projectSummary(workspace.workingDirectory)
     }
   })
   options.ipcMain.handle(IPC.analysis.startJupyter, async (_, cwd: string) => {
-    const activeRemote = options.notebooks
-      .activeRemoteNotebookBackends()
-      .find((backend) => backend.projectCwd === cwd)
-    if (activeRemote) return activeRemote.controller.start()
+    const activeRemote = findActiveRemoteBackend(options, cwd)
+    if (activeRemote) {
+      return activeRemote.controller.start(
+        undefined,
+        activeRemote.projectCwd === cwd
+          ? {
+              projectCwd: activeRemote.projectCwd,
+              projectId: activeRemote.projectId,
+              projectName: activeRemote.projectName
+            }
+          : undefined
+      )
+    }
     if (
       options.jupyter.serverRegistry.activeStatuses().some((server) => server.projectCwd === cwd)
     ) {
+      await options.jupyter.waitForEnvironmentReady?.()
       return options.jupyter.serverRegistry.start(cwd)
     }
     const workspace = options.notebooks.resolveWorkspaceByCwd(cwd)
     if (!workspace) {
       throw new Error('请选择一个已添加的项目或当前 workspace')
     }
-    return (
-      options.notebooks.operations.remoteBackendFor(workspace)?.controller.start() ??
-      options.jupyter.serverRegistry.start(workspace.workingDirectory)
-    )
+    const remote = options.notebooks.operations.remoteBackendFor(workspace)
+    if (remote) {
+      return remote.controller.start(undefined, {
+        projectCwd: remote.projectCwd,
+        projectId: remote.projectId,
+        projectName: remote.projectName
+      })
+    }
+    await options.jupyter.waitForEnvironmentReady?.()
+    return options.jupyter.serverRegistry.start(workspace.workingDirectory)
   })
   options.ipcMain.handle(
     IPC.analysis.stopJupyter,
     async (_, cwd: string, handlerOptions?: { abandonUnconfirmed?: boolean }) => {
-      const activeRemote = options.notebooks
-        .activeRemoteNotebookBackends()
-        .find((backend) => backend.projectCwd === cwd)
+      const activeRemote = findActiveRemoteBackend(options, cwd)
       if (activeRemote) {
-        await activeRemote.sessions.closeProject(cwd)
-        return activeRemote.controller.stop({
+        await closeRemoteSessions(activeRemote, cwd)
+        const status = await activeRemote.controller.stop({
           abandonUnconfirmed: handlerOptions?.abandonUnconfirmed === true
         })
+        await closeRemoteSessions(activeRemote, cwd)
+        return status
       }
       if (
         options.jupyter.serverRegistry.activeStatuses().some((server) => server.projectCwd === cwd)
@@ -326,14 +385,15 @@ function registerJupyterIpc(options: AnalysisIpcOptions): void {
       }
       const remote = options.notebooks.operations.remoteBackendFor(workspace)
       const sessions = options.notebooks.operations.sessions(workspace)
-      await sessions.closeProject(workspace.workingDirectory)
       if (remote) {
+        await closeRemoteSessions(remote, workspace.workingDirectory)
         const status = await remote.controller.stop({
           abandonUnconfirmed: handlerOptions?.abandonUnconfirmed === true
         })
-        await sessions.closeProject(workspace.workingDirectory)
+        await closeRemoteSessions(remote, workspace.workingDirectory)
         return status
       }
+      await sessions.closeProject(workspace.workingDirectory)
       options.jupyter.fileWatcher.unwatchProject(workspace.workingDirectory)
       return options.jupyter.serverRegistry.stop(workspace.workingDirectory)
     }
@@ -538,44 +598,62 @@ function registerNotebookGenerationIpc(options: AnalysisIpcOptions): void {
   )
 }
 
+type NotebookExecutionTargetResult = {
+  workspace: AnalysisWorkspaceContext
+  file: Awaited<ReturnType<AnalysisNotebookOperations['openFile']>>
+  kernels: ReturnType<AnalysisNotebookOperations['kernels']>
+  sessions: ReturnType<AnalysisNotebookOperations['sessions']>
+  sessionStatus: Awaited<
+    ReturnType<ReturnType<AnalysisNotebookOperations['sessions']>['ensureSession']>
+  >
+  target: NonNullable<
+    ReturnType<ReturnType<AnalysisNotebookOperations['sessions']>['executionTarget']>
+  >
+}
+
+async function ensureNotebookExecutionTarget(
+  options: AnalysisIpcOptions,
+  workspace: AnalysisWorkspaceContext | null | undefined,
+  notebookPath: string,
+  document: NotebookDocument
+): Promise<NotebookExecutionTargetResult> {
+  if (!workspace) throw new Error('请选择一个已添加的项目或当前 workspace')
+  const remote = options.notebooks.operations.remoteBackendFor(workspace)
+  const file = await options.notebooks.operations.openFile(workspace, notebookPath)
+  const kernels = options.notebooks.operations.kernels(workspace)
+  const sessions = options.notebooks.operations.sessions(workspace)
+  const ensure = (): Promise<NotebookExecutionTargetResult['sessionStatus']> =>
+    sessions.ensureSession({
+      projectCwd: workspace.workingDirectory,
+      notebookPath: file.path,
+      document,
+      kernels
+    })
+  let sessionStatus = await ensure()
+  let target = sessions.executionTarget(workspace.workingDirectory, file.path)
+  if (!target) {
+    if (remote) remote.controller.requireReady()
+    else await options.jupyter.ensureServerReady(workspace.workingDirectory)
+    sessionStatus = await ensure()
+    target = sessions.executionTarget(workspace.workingDirectory, file.path)
+  }
+  if (!target) throw new Error(sessionStatus.message ?? '请先连接 notebook kernel')
+  return { workspace, file, kernels, sessions, sessionStatus, target }
+}
+
 function registerNotebookExecutionIpc(options: AnalysisIpcOptions): void {
   options.ipcMain.handle(
     IPC.analysis.executeNotebookCell,
     async (_, cwd: string, notebookPath: string, document: NotebookDocument, cellId: string) => {
-      const workspace = options.notebooks.resolveWorkspaceByCwd(cwd)
-      if (!workspace) {
-        throw new Error('请选择一个已添加的项目或当前 workspace')
-      }
-      const remote = options.notebooks.operations.remoteBackendFor(workspace)
-      const file = await options.notebooks.operations.openFile(workspace, notebookPath)
-      const kernels = options.notebooks.operations.kernels(workspace)
-      const sessions = options.notebooks.operations.sessions(workspace)
-      let sessionStatus = await sessions.ensureSession({
-        projectCwd: workspace.workingDirectory,
-        notebookPath: file.path,
-        document,
-        kernels
-      })
-      let target = sessions.executionTarget(workspace.workingDirectory, file.path)
-      if (!target) {
-        if (remote) remote.controller.requireReady()
-        else await options.jupyter.ensureServerReady(workspace.workingDirectory)
-        sessionStatus = await sessions.ensureSession({
-          projectCwd: workspace.workingDirectory,
-          notebookPath: file.path,
-          document,
-          kernels
-        })
-        target = sessions.executionTarget(workspace.workingDirectory, file.path)
-      }
-      if (!target) {
-        throw new Error(sessionStatus.message ?? '请先连接 notebook kernel')
-      }
-
+      const { workspace, file, kernels, sessions, sessionStatus, target } =
+        await ensureNotebookExecutionTarget(
+          options,
+          options.notebooks.resolveWorkspaceByCwd(cwd),
+          notebookPath,
+          document
+        )
       const cell = document.cells.find((item) => item.id === cellId)
-      if (!cell) {
-        throw new Error(`Notebook cell not found: ${cellId}`)
-      }
+      if (!cell) throw new Error(`Notebook cell not found: ${cellId}`)
 
       sessions.updateSessionState(
         workspace.workingDirectory,
@@ -609,11 +687,7 @@ function registerNotebookExecutionIpc(options: AnalysisIpcOptions): void {
             'idle',
             execution.state === 'error' ? 'Cell 执行出错，kernel 仍可继续使用' : 'Cell 执行完成'
           ) ?? sessionStatus
-        return {
-          ...execution,
-          document: nextDocument,
-          sessionStatus: nextSessionStatus
-        }
+        return { ...execution, document: nextDocument, sessionStatus: nextSessionStatus }
       } catch (error) {
         sessions.updateSessionState(
           workspace.workingDirectory,

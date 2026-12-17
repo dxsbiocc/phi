@@ -702,3 +702,27 @@ test('detection output is accepted only with absolute paths', () => {
   assert.equal(parseDetectedRemoteJupyter('PHI_JUPYTER\tjupyter\t/opt/bin/python\t2.1'), undefined)
   assert.equal(parseDetectedRemoteJupyter(''), undefined)
 })
+
+test('serverRootDir configures Jupyter Server root_dir and launch cwd for host-shared servers', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    const existing = installFakeServerJupyter(join(fixture.remoteHome, 'miniconda3'))
+    const service = new RemoteEnvironmentService({
+      micromambaVersion: 'test',
+      openWorkspace: async () => fixture.workspace,
+      confirm: async () => true
+    })
+    const adapter = new RemoteKernelspecAdapter({
+      environments: service,
+      openWorkspace: async () => fixture.workspace,
+      configuredJupyterPath: () => existing.jupyter,
+      serverRootDir: '/'
+    })
+    const prepared = await adapter.prepareRuntime({ runtimeSessionId: 'runtime-1' })
+
+    assert.equal(prepared.launch.cwd, '/')
+    assert.ok(prepared.launch.args?.includes('--ServerApp.root_dir=/'))
+  } finally {
+    fixture.cleanup()
+  }
+})
