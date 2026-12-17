@@ -270,14 +270,15 @@ export async function remoteDoctor(
   const selected = normalizedOptions(options)
   const userInitiated = dependencies.userInitiated === true
   const dedupeKey = JSON.stringify([agentDir, hostProfileId, remotePath ?? null, selected])
-  if (dependencies.skipInFlightDedupe !== true) {
+  const bypassDedupe = dependencies.skipInFlightDedupe === true
+  if (!bypassDedupe) {
     const existing = inFlightRemoteDoctors.get(dedupeKey)
     if (existing && (!userInitiated || existing.userInitiated)) return existing.promise
   }
   const hostSeqKey = doctorHostSeqKey(agentDir, hostProfileId)
   const seq = (latestDoctorSeq.get(hostSeqKey) ?? 0) + 1
   latestDoctorSeq.set(hostSeqKey, seq)
-  const task = runRemoteDoctor(
+  const task = runRemoteDoctor({
     hostProfileId,
     remotePath,
     selected,
@@ -285,8 +286,8 @@ export async function remoteDoctor(
     dependencies,
     hostSeqKey,
     seq
-  )
-  if (dependencies.skipInFlightDedupe === true) return task
+  })
+  if (bypassDedupe) return task
   inFlightRemoteDoctors.set(dedupeKey, { hostProfileId, agentDir, userInitiated, promise: task })
   try {
     return await task
@@ -297,15 +298,16 @@ export async function remoteDoctor(
   }
 }
 
-async function runRemoteDoctor(
-  hostProfileId: string,
-  remotePath: string | undefined,
-  selected: RemoteDoctorOptions,
-  agentDir: string,
-  dependencies: RemoteDoctorDependencies,
-  hostSeqKey: string,
-  seq: number
-): Promise<RemoteDoctorReport> {
+async function runRemoteDoctor(params: {
+  readonly hostProfileId: string
+  readonly remotePath: string | undefined
+  readonly selected: RemoteDoctorOptions
+  readonly agentDir: string
+  readonly dependencies: RemoteDoctorDependencies
+  readonly hostSeqKey: string
+  readonly seq: number
+}): Promise<RemoteDoctorReport> {
+  const { hostProfileId, remotePath, selected, agentDir, dependencies, hostSeqKey, seq } = params
   const checks: RemoteDoctorCheck[] = []
   const now = dependencies.now ?? (() => new Date())
   const profile = getRemoteHostProfile(hostProfileId, agentDir)

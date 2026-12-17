@@ -598,44 +598,62 @@ function registerNotebookGenerationIpc(options: AnalysisIpcOptions): void {
   )
 }
 
+type NotebookExecutionTargetResult = {
+  workspace: AnalysisWorkspaceContext
+  file: Awaited<ReturnType<AnalysisNotebookOperations['openFile']>>
+  kernels: ReturnType<AnalysisNotebookOperations['kernels']>
+  sessions: ReturnType<AnalysisNotebookOperations['sessions']>
+  sessionStatus: Awaited<
+    ReturnType<ReturnType<AnalysisNotebookOperations['sessions']>['ensureSession']>
+  >
+  target: NonNullable<
+    ReturnType<ReturnType<AnalysisNotebookOperations['sessions']>['executionTarget']>
+  >
+}
+
+async function ensureNotebookExecutionTarget(
+  options: AnalysisIpcOptions,
+  workspace: AnalysisWorkspaceContext | null | undefined,
+  notebookPath: string,
+  document: NotebookDocument
+): Promise<NotebookExecutionTargetResult> {
+  if (!workspace) throw new Error('请选择一个已添加的项目或当前 workspace')
+  const remote = options.notebooks.operations.remoteBackendFor(workspace)
+  const file = await options.notebooks.operations.openFile(workspace, notebookPath)
+  const kernels = options.notebooks.operations.kernels(workspace)
+  const sessions = options.notebooks.operations.sessions(workspace)
+  const ensure = (): Promise<NotebookExecutionTargetResult['sessionStatus']> =>
+    sessions.ensureSession({
+      projectCwd: workspace.workingDirectory,
+      notebookPath: file.path,
+      document,
+      kernels
+    })
+  let sessionStatus = await ensure()
+  let target = sessions.executionTarget(workspace.workingDirectory, file.path)
+  if (!target) {
+    if (remote) remote.controller.requireReady()
+    else await options.jupyter.ensureServerReady(workspace.workingDirectory)
+    sessionStatus = await ensure()
+    target = sessions.executionTarget(workspace.workingDirectory, file.path)
+  }
+  if (!target) throw new Error(sessionStatus.message ?? '请先连接 notebook kernel')
+  return { workspace, file, kernels, sessions, sessionStatus, target }
+}
+
 function registerNotebookExecutionIpc(options: AnalysisIpcOptions): void {
   options.ipcMain.handle(
     IPC.analysis.executeNotebookCell,
     async (_, cwd: string, notebookPath: string, document: NotebookDocument, cellId: string) => {
-      const workspace = options.notebooks.resolveWorkspaceByCwd(cwd)
-      if (!workspace) {
-        throw new Error('请选择一个已添加的项目或当前 workspace')
-      }
-      const remote = options.notebooks.operations.remoteBackendFor(workspace)
-      const file = await options.notebooks.operations.openFile(workspace, notebookPath)
-      const kernels = options.notebooks.operations.kernels(workspace)
-      const sessions = options.notebooks.operations.sessions(workspace)
-      let sessionStatus = await sessions.ensureSession({
-        projectCwd: workspace.workingDirectory,
-        notebookPath: file.path,
-        document,
-        kernels
-      })
-      let target = sessions.executionTarget(workspace.workingDirectory, file.path)
-      if (!target) {
-        if (remote) remote.controller.requireReady()
-        else await options.jupyter.ensureServerReady(workspace.workingDirectory)
-        sessionStatus = await sessions.ensureSession({
-          projectCwd: workspace.workingDirectory,
-          notebookPath: file.path,
-          document,
-          kernels
-        })
-        target = sessions.executionTarget(workspace.workingDirectory, file.path)
-      }
-      if (!target) {
-        throw new Error(sessionStatus.message ?? '请先连接 notebook kernel')
-      }
-
+      const { workspace, file, kernels, sessions, sessionStatus, target } =
+        await ensureNotebookExecutionTarget(
+          options,
+          options.notebooks.resolveWorkspaceByCwd(cwd),
+          notebookPath,
+          document
+        )
       const cell = document.cells.find((item) => item.id === cellId)
-      if (!cell) {
-        throw new Error(`Notebook cell not found: ${cellId}`)
-      }
+      if (!cell) throw new Error(`Notebook cell not found: ${cellId}`)
 
       sessions.updateSessionState(
         workspace.workingDirectory,
@@ -669,11 +687,7 @@ function registerNotebookExecutionIpc(options: AnalysisIpcOptions): void {
             'idle',
             execution.state === 'error' ? 'Cell 执行出错，kernel 仍可继续使用' : 'Cell 执行完成'
           ) ?? sessionStatus
-        return {
-          ...execution,
-          document: nextDocument,
-          sessionStatus: nextSessionStatus
-        }
+        return { ...execution, document: nextDocument, sessionStatus: nextSessionStatus }
       } catch (error) {
         sessions.updateSessionState(
           workspace.workingDirectory,

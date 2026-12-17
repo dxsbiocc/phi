@@ -162,6 +162,25 @@ function collectAdditionalEntries(input: {
   return extraEntries
 }
 
+function buildRuntimeGroups(
+  entries: TaggedRuntimeEntry[],
+  localLabel: string,
+  remoteFallbackLabel: string
+): RuntimeServerGroup[] {
+  const groups = new Map<string, RuntimeServerGroup>()
+  for (const entry of entries) {
+    const { key, kind, label } = groupIdentity(entry, localLabel, remoteFallbackLabel)
+    const existing = groups.get(key)
+    if (existing) existing.entries.push(entry)
+    else groups.set(key, { key, kind, label, entries: [entry] })
+  }
+  const ordered = [...groups.values()]
+  return [
+    ...ordered.filter((group) => group.kind === 'local'),
+    ...ordered.filter((group) => group.kind === 'ssh')
+  ]
+}
+
 export function groupRuntimeStatuses(input: {
   projectCwd: string
   runtimeStatus: AnalysisJupyterRuntimeStatus | null
@@ -198,17 +217,9 @@ export function groupRuntimeStatuses(input: {
     projectCwd: input.projectCwd,
     currentServerCwd
   })
-
-  const groups = new Map<string, RuntimeServerGroup>()
-  for (const entry of [currentEntry, ...extraEntries]) {
-    const { key, kind, label } = groupIdentity(entry, input.localLabel, input.remoteFallbackLabel)
-    const existing = groups.get(key)
-    if (existing) existing.entries.push(entry)
-    else groups.set(key, { key, kind, label, entries: [entry] })
-  }
-  const ordered = [...groups.values()]
-  return [
-    ...ordered.filter((group) => group.kind === 'local'),
-    ...ordered.filter((group) => group.kind === 'ssh')
-  ]
+  return buildRuntimeGroups(
+    [currentEntry, ...extraEntries],
+    input.localLabel,
+    input.remoteFallbackLabel
+  )
 }

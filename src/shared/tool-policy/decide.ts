@@ -264,6 +264,31 @@ function decideWithRisk(
  * Fail-closed whenever the snapshot is missing/invalid or any tool is not explicitly classified
  * as read-only (neither on `VERIFIED_READ_ONLY_BUILTIN_TOOLS` nor declared `'read'`).
  */
+function evaluateRiskPreflight(call: ToolPolicyCall): ToolPolicyDecision | undefined {
+  if (call.risk === undefined) return undefined
+  if (!isValidRiskAssessment(call.risk)) {
+    return { action: 'ask', kind: 'unknown_policy', reason: 'invalid_risk_assessment' }
+  }
+  if (call.risk.level === 'hard_deny') {
+    return { action: 'deny', reason: call.risk.reasons[0] ?? 'hard_deny' }
+  }
+  return undefined
+}
+
+function evaluateEarlyAllow(call: ToolPolicyCall): ToolPolicyDecision | undefined {
+  if (
+    call.planModeActive === true &&
+    (call.toolName === 'write' || call.toolName === 'edit') &&
+    isPlanDraftWriteAllowed(call.toolName, call.input)
+  ) {
+    return { action: 'allow', reason: 'plan_mode_allowed' }
+  }
+  if (isXdevToolTransportCall(call.toolName, call.input)) {
+    return { action: 'allow', reason: 'xdev_transport_passthrough' }
+  }
+  return undefined
+}
+
 export function decideToolPolicy(
   snapshot: ToolPolicySnapshot | null | undefined,
   call: ToolPolicyCall
@@ -278,41 +303,16 @@ export function decideToolPolicy(
   }
 
   // 2. Fail-closed on malformed risk assessment; enforce hard_deny across ALL modes.
-  if (call.risk !== undefined) {
-    if (!isValidRiskAssessment(call.risk)) {
-      return {
-        action: 'ask',
-        kind: 'unknown_policy',
-        reason: 'invalid_risk_assessment'
-      }
-    }
-    if (call.risk.level === 'hard_deny') {
-      return {
-        action: 'deny',
-        reason: call.risk.reasons[0] ?? 'hard_deny'
-      }
-    }
-  }
+  const riskPreflight = evaluateRiskPreflight(call)
+  if (riskPreflight) return riskPreflight
 
   // 2.5. Global security policy: command denylist and protected sensitive paths.
   const globalRuleDecision = evaluateGlobalDenyAndProtectedPathRules(snapshot, call)
-  if (globalRuleDecision) {
-    return globalRuleDecision
-  }
+  if (globalRuleDecision) return globalRuleDecision
 
-  // 3. Plan-mode allowed draft writes (`local://` and `xd://propose`), strictly gated on planModeActive.
-  if (
-    call.planModeActive === true &&
-    (call.toolName === 'write' || call.toolName === 'edit') &&
-    isPlanDraftWriteAllowed(call.toolName, call.input)
-  ) {
-    return { action: 'allow', reason: 'plan_mode_allowed' }
-  }
-
-  // 4. OMP `write xd://<tool>` transport pass-through (except direct devices).
-  if (isXdevToolTransportCall(call.toolName, call.input)) {
-    return { action: 'allow', reason: 'xdev_transport_passthrough' }
-  }
+  // 3-4. Plan-mode draft writes and OMP `write xd://<tool>` transport pass-through.
+  const earlyAllow = evaluateEarlyAllow(call)
+  if (earlyAllow) return earlyAllow
 
   // 5. Risk-aware decision matrix (Ask / Auto / Full).
   if (call.risk !== undefined) {

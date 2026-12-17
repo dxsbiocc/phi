@@ -667,7 +667,8 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
           {
             agentDir: deps.agentDir,
             connectImpl,
-            deferToolChecksToLaunch: Boolean(hpc.setupCommands?.length)
+            deferToolChecksToLaunch: Boolean(hpc.setupCommands?.length),
+            ...(signal ? { skipInFlightDedupe: true } : {})
           }
         )
       )

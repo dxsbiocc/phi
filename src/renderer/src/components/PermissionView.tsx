@@ -283,6 +283,42 @@ function PermissionModeToggle({
   )
 }
 
+function SecurityRuleChipList({
+  rules,
+  chipColor,
+  disabled,
+  onRemove
+}: {
+  rules: readonly string[]
+  chipColor: 'error' | 'warning' | 'success'
+  disabled: boolean
+  onRemove: (rule: string) => void
+}): React.JSX.Element {
+  if (rules.length === 0) {
+    return (
+      <Typography variant="caption" color="text.disabled" sx={{ display: 'block', mt: 1 }}>
+        {settingsUi.noSecurityRulesYet}
+      </Typography>
+    )
+  }
+  return (
+    <Stack direction="row" spacing={0.75} sx={{ mt: 1.25, flexWrap: 'wrap', rowGap: 0.75 }}>
+      {rules.map((rule) => (
+        <Chip
+          key={rule}
+          size="small"
+          color={chipColor}
+          variant="outlined"
+          label={rule}
+          disabled={disabled}
+          onDelete={() => onRemove(rule)}
+          sx={{ maxWidth: '100%', fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
+        />
+      ))}
+    </Stack>
+  )
+}
+
 function SecurityRuleEditor({
   title,
   hint,
@@ -340,12 +376,7 @@ function SecurityRuleEditor({
               handleSubmit()
             }
           }}
-          sx={{
-            '& input': {
-              fontFamily: 'var(--font-mono)',
-              fontSize: '0.82rem'
-            }
-          }}
+          sx={{ '& input': { fontFamily: 'var(--font-mono)', fontSize: '0.82rem' } }}
         />
         <ScrollSafeTooltip title={settingsUi.addSecurityRule}>
           <span>
@@ -355,43 +386,19 @@ function SecurityRuleEditor({
               aria-label={`${settingsUi.addSecurityRule}: ${title}`}
               disabled={disabled || !trimmed || isInvalid || isDuplicate}
               onClick={handleSubmit}
-              sx={{
-                width: 34,
-                height: 34,
-                border: 1,
-                borderColor: 'divider',
-                borderRadius: 1
-              }}
+              sx={{ width: 34, height: 34, border: 1, borderColor: 'divider', borderRadius: 1 }}
             >
               <AddIcon fontSize="small" />
             </IconButton>
           </span>
         </ScrollSafeTooltip>
       </Stack>
-      {rules.length > 0 ? (
-        <Stack direction="row" spacing={0.75} sx={{ mt: 1.25, flexWrap: 'wrap', rowGap: 0.75 }}>
-          {rules.map((rule) => (
-            <Chip
-              key={rule}
-              size="small"
-              color={chipColor}
-              variant="outlined"
-              label={rule}
-              disabled={disabled}
-              onDelete={() => onRemove(rule)}
-              sx={{
-                maxWidth: '100%',
-                fontFamily: 'var(--font-mono)',
-                fontSize: '0.78rem'
-              }}
-            />
-          ))}
-        </Stack>
-      ) : (
-        <Typography variant="caption" color="text.disabled" sx={{ display: 'block', mt: 1 }}>
-          {settingsUi.noSecurityRulesYet}
-        </Typography>
-      )}
+      <SecurityRuleChipList
+        rules={rules}
+        chipColor={chipColor}
+        disabled={disabled}
+        onRemove={onRemove}
+      />
     </Box>
   )
 }
