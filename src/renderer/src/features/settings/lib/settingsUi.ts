@@ -232,7 +232,7 @@ export const settingsUi = defineCopy(
     enterAPIKey2: 'Enter API key',
     saveAPIKey: 'Save API key',
     aPIKeysAreNotEnabledForThisProvider: 'API keys are not enabled for this provider',
-    customLocalProviderButton: 'Local / Custom (OpenAI, Anthropic, llama.cpp, Ollama)',
+    customLocalProviderButton: 'Local/Custom',
     customLocalProviderTitle: 'Local / Custom Provider',
     customLocalProviderSubtitle:
       'Connect a custom OpenAI-compatible, Anthropic-compatible, llama.cpp, Ollama, or LM Studio endpoint. Saved to models.yml.',
@@ -559,7 +559,7 @@ export const settingsUi = defineCopy(
     enterAPIKey2: '输入 API Key',
     saveAPIKey: '保存 API Key',
     aPIKeysAreNotEnabledForThisProvider: '当前 Provider 未启用 API Key',
-    customLocalProviderButton: '本地 / 自定义端点（OpenAI、Anthropic、llama.cpp、Ollama）',
+    customLocalProviderButton: '本地/自定义',
     customLocalProviderTitle: '本地 / 自定义服务商',
     customLocalProviderSubtitle:
       '接入自定义 OpenAI / Anthropic 兼容接口，或本地 llama.cpp、Ollama、LM Studio，配置将保存至 models.yml。',
