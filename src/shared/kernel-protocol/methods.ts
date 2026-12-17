@@ -213,6 +213,8 @@ export const capabilityCatalogSnapshotSchema = z
             id: z.string().min(1).max(256),
             title: z.string().min(1).max(256),
             summary: z.string().max(1024),
+            installed: z.boolean().optional(),
+            authRequired: z.boolean().optional(),
             entry: z.string().min(1).max(128).optional(),
             category: z.string().min(1).max(128).optional(),
             wrapperKind: wrapperKindSchema.optional(),

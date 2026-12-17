@@ -786,8 +786,86 @@ export function selectEntriesFromCapabilityIndexView(params: {
     }
   })
 
-  const selected: TypedUnifiedSelectionItem[] = merged
-    .sort((a, b) => b.score - a.score || a.rank - b.rank || a.id.localeCompare(b.id, 'en'))
+  const sortedMerged = merged.sort(
+    (a, b) => b.score - a.score || a.rank - b.rank || a.id.localeCompare(b.id, 'en')
+  )
+
+  let orderedMerged = sortedMerged
+  if (
+    input.type === undefined &&
+    wrapperSupported &&
+    process.env.PHI_TYPED_WRAPPER_SEARCH !== '0'
+  ) {
+    const wrapperItems: Array<TypedWrapperItem<(typeof sortedMerged)[number]>> = []
+    for (const item of sortedMerged) {
+      const itemType = item.indexEntry?.type ?? item.local?.type
+      if (itemType !== 'wrapper') continue
+      const key = `wrapper:${item.id}`
+      const cached = view.wrapperCatalog.byKey.get(key)
+      const kind =
+        cached?.wrapperKind ??
+        item.indexEntry?.wrapperKind ??
+        extractWrapperMeta({
+          id: item.id,
+          title: item.indexEntry?.name ?? item.local?.title ?? item.id,
+          tools: item.indexEntry?.tools ?? item.local?.tools
+        }).wrapperKind ??
+        (item.local?.source === 'local_custom' || item.local?.source === 'local'
+          ? 'module'
+          : undefined)
+      if (!kind) continue
+      wrapperItems.push({
+        item,
+        id: item.id,
+        title: cached?.title ?? item.indexEntry?.name ?? item.local?.title ?? item.id,
+        summary: cached?.summary ?? item.indexEntry?.summary ?? item.local?.summary ?? '',
+        tools: cached?.tools ?? item.indexEntry?.tools ?? item.local?.tools ?? [],
+        wrapperKind: kind,
+        ...(cached?.familyId ?? item.indexEntry?.familyId
+          ? { familyId: cached?.familyId ?? item.indexEntry?.familyId }
+          : {}),
+        ...(cached?.operation ?? item.indexEntry?.operation
+          ? { operation: cached?.operation ?? item.indexEntry?.operation }
+          : {}),
+        ...(cached?.requiredSteps ?? item.indexEntry?.requiredSteps
+          ? { requiredSteps: cached?.requiredSteps ?? item.indexEntry?.requiredSteps }
+          : {}),
+        ...(cached?.includedTools ?? item.indexEntry?.includedTools
+          ? { includedTools: cached?.includedTools ?? item.indexEntry?.includedTools }
+          : {}),
+        ...(item.indexEntry?.inputs ? { inputs: item.indexEntry.inputs } : {}),
+        ...(cached?.outputs ?? item.indexEntry?.outputs
+          ? { outputs: cached?.outputs ?? item.indexEntry?.outputs }
+          : {}),
+        ...(cached?.flags ? { flags: cached.flags } : {}),
+        baseScore: item.score
+      })
+    }
+    if (wrapperItems.length > 0) {
+      const typed = rankTypedWrappers(
+        wrapperItems,
+        { query: input.query, limit: input.limit },
+        view.wrapperCatalog.knownFamilies
+      )
+      const rankedWrappers = typed.ranked.map((r) => r.item)
+      let wIdx = 0
+      const rebuilt: Array<(typeof sortedMerged)[number]> = []
+      for (const item of sortedMerged) {
+        const itemType = item.indexEntry?.type ?? item.local?.type
+        if (itemType === 'wrapper') {
+          if (wIdx < rankedWrappers.length) {
+            rebuilt.push(rankedWrappers[wIdx]!)
+            wIdx += 1
+          }
+        } else {
+          rebuilt.push(item)
+        }
+      }
+      orderedMerged = rebuilt
+    }
+  }
+
+  const selected: TypedUnifiedSelectionItem[] = orderedMerged
     .slice(0, input.limit + 20)
     .map(({ indexEntry, local }) => ({
       ...(indexEntry ? { indexEntry } : {}),

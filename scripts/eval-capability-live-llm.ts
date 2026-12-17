@@ -257,7 +257,11 @@ function build24LiveCases(): LiveEvalCase[] {
       evaluate: (t) => {
         const hit =
           anyTextMentions(t, /module-nf-core-fastqc|nf-core\/modules\/fastqc|\bfastqc\b/i) &&
-          !anyTextMentions(t, /fastq[-_/]trim[-_/]fastp[-_/]fastqc/i)
+          !t.toolCalls.some(
+            (c) =>
+              (c.name === 'capability_install' || c.name === 'Wrapper') &&
+              /fastq[-_/]trim[-_/]fastp[-_/]fastqc/i.test(JSON.stringify(c.args))
+          )
         return { ok: hit, reason: `top1=${searchTop1Id(t) ?? 'NONE'}` }
       }
     },

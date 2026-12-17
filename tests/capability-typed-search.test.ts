@@ -1049,3 +1049,112 @@ test('Turn 2 detail enriches live MCP runtime active tools and familyOverview ne
   assert.match(directParsed.invoke, /wrapper_inspect/)
   assert.equal(/Wrapper \("/.test(directParsed.invoke), false)
 })
+
+test('untyped capability_search applies wrapper hard constraints and single-step preference without displacing non-wrapper hits', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const tmp = mkdtempSync(join(tmpdir(), 'phi-untyped-search-'))
+  try {
+    const websiteRoot = join(tmp, 'cache', 'registries', 'phi-packages-website')
+    const gen = 'b'.repeat(64)
+    mkdirSync(join(websiteRoot, 'generations', gen), { recursive: true })
+    writeFileSync(join(websiteRoot, 'current.json'), JSON.stringify({ version: 2, generation: gen }))
+    writeFileSync(
+      join(websiteRoot, 'generations', gen, 'index.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        packages: [
+          {
+            id: 'subworkflow-nf-core-fastq-trim-fastp-fastqc',
+            type: 'wrapper',
+            title: 'FASTQ quality control report and fastp trimming',
+            summary: 'Run FastQC quality control report and fastp adapter trimming on FASTQ reads.',
+            version: '1.0.0',
+            wrapperKind: 'subworkflow',
+            requiredSteps: ['fastp', 'fastqc']
+          },
+          {
+            id: 'module-nf-core-fastqc',
+            type: 'wrapper',
+            title: 'FastQC',
+            summary: 'Run FastQC on sequenced reads.',
+            version: '1.0.0',
+            wrapperKind: 'module',
+            familyId: 'fastqc'
+          },
+          {
+            id: 'skill-qc-guide',
+            type: 'skill',
+            title: 'Quality Control Report Guide',
+            summary: 'Best practices for interpreting FastQC quality control reports.',
+            version: '1.0.0'
+          }
+        ]
+      })
+    )
+
+    const svc = createCapabilityService({
+      agentDir: tmp,
+      appVersion: '1.0.0',
+      listInstalled: () => [],
+      loadRegistries: async () => ({ registries: [], errors: [] }),
+      confirm: async () => true
+    })
+
+    // 1. Untyped query "fastqc quality control report" ranks single-step module-nf-core-fastqc above trim subworkflow
+    const res1 = await svc.search(
+      { runtimeSessionId: 'sess-untyped', query: 'fastqc quality control report' },
+      { originSessionId: 'sess-untyped', toolCallId: 'tc-u-1' }
+    )
+    const wrapperIds1 = res1.candidates.filter((c) => c.type === 'wrapper').map((c) => c.id)
+    assert.equal(
+      wrapperIds1[0],
+      'module-nf-core-fastqc',
+      `expected single-step module-nf-core-fastqc ahead of trim subworkflow, got ${wrapperIds1.join(', ')}`
+    )
+    assert.ok(
+      res1.candidates.some((c) => c.id === 'skill-qc-guide'),
+      'non-wrapper skill hit must remain visible in untyped search'
+    )
+
+    // 2. Untyped query with hard prohibition "不要用 fastp，只要 fastqc" excludes fastp subworkflow
+    const res2 = await svc.search(
+      { runtimeSessionId: 'sess-untyped', query: '不要用 fastp，只要 fastqc' },
+      { originSessionId: 'sess-untyped', toolCallId: 'tc-u-2' }
+    )
+    assert.equal(res2.candidates[0]?.id, 'module-nf-core-fastqc')
+    assert.equal(
+      res2.candidates.some((c) => c.id.includes('fastp')),
+      false,
+      'prohibited fastp subworkflow must be excluded even when type is omitted'
+    )
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('capabilityCatalogSnapshotSchema accepts installed and authRequired fields on catalogPackages', async () => {
+  const { capabilityCatalogSnapshotSchema } = await import('../src/shared/kernel-protocol/methods')
+  const sample = {
+    generation: 'gen-12345678',
+    installedWrappers: [],
+    catalogPackages: [
+      {
+        type: 'mcp',
+        id: 'connector-gene-pathway',
+        title: 'Gene & Pathway',
+        summary: 'Query Ensembl and Reactome pathways',
+        installed: true,
+        authRequired: true,
+        source: 'Phi Website'
+      }
+    ]
+  }
+  const parsed = capabilityCatalogSnapshotSchema.safeParse(sample)
+  assert.equal(
+    parsed.success,
+    true,
+    parsed.success ? '' : JSON.stringify(parsed.error.issues)
+  )
+})
