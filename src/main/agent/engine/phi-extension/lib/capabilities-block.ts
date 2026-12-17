@@ -6,6 +6,7 @@
  * dependencies and obeys the kernel boundary contract.
  */
 
+import { sanitizeCapabilityMetadataText } from './capability-discovery-types'
 import { stableCompare } from './capability-text-utils'
 import { isCapabilityCompatibleWithProfile, type ExecutionProfile } from './execution-profile'
 
@@ -209,15 +210,52 @@ export function parseMcpToolName(
   return { server: 'mcp', tool: trimmed }
 }
 
+function sliceCodePointsSafe(text: string, maxPoints: number): string {
+  if (maxPoints <= 0) return ''
+  let count = 0
+  let end = 0
+  let prevEnd = 0
+  while (end < text.length && count < maxPoints) {
+    prevEnd = end
+    const code = text.charCodeAt(end)
+    const step =
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      end + 1 < text.length &&
+      text.charCodeAt(end + 1) >= 0xdc00 &&
+      text.charCodeAt(end + 1) <= 0xdfff
+        ? 2
+        : 1
+    end += step
+    count += 1
+  }
+  return end < text.length ? text.slice(0, prevEnd) : text
+}
+
+const NEGATION_BOUNDARY_RE =
+  /(?:;\s*|\.\s*|,\s*|\s+)(?:do not|don't|not for|without|avoid|never|不含|不要|不包括|非用于|禁止)[^.;。；]{0,48}/iu
+
 function truncateSummary(
   text: string | undefined,
   maxChars = MAX_CAPABILITY_SUMMARY_CHARS
 ): string {
   if (!text) return ''
-  const singleLine = text.replace(/\s+/gu, ' ').trim()
+  const singleLine = sanitizeCapabilityMetadataText(text)
   if (!singleLine) return ''
   if (singleLine.length <= maxChars) return singleLine
-  return `${singleLine.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`
+  const head = sliceCodePointsSafe(singleLine, Math.max(1, maxChars - 1)).trimEnd()
+  const rest = singleLine.slice(head.length)
+  const negMatch = NEGATION_BOUNDARY_RE.exec(singleLine)
+  if (negMatch && negMatch.index + negMatch[0].length > head.length && rest.length > 0) {
+    const clause = negMatch[0].trim()
+    const reserve = clause.length + 3
+    if (reserve < maxChars - 12) {
+      const prefixBudget = Math.max(12, maxChars - reserve)
+      const prefix = sliceCodePointsSafe(singleLine, prefixBudget).trimEnd()
+      return `${prefix}… ${clause}`
+    }
+  }
+  return `${head}…`
 }
 
 function renderMcpSection(
@@ -376,8 +414,9 @@ interface GroupedSection {
 }
 
 function formatGroupedLine(label: string, summary: string | undefined): string {
+  const safeLabel = sanitizeCapabilityMetadataText(label) ?? label.replace(/[<>]/gu, '').trim()
   const clamped = truncateSummary(summary, MAX_GROUPED_SUMMARY_CHARS)
-  return clamped ? `${label} — ${clamped}` : label
+  return clamped ? `${safeLabel} — ${clamped}` : safeLabel
 }
 
 /**
@@ -436,16 +475,11 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     })
   }
 
-  // 3. Skills · installed (exclude skills exclusively attached to installed plugin specialists)
+  // 3. Skills · installed (exclude skills exclusively attached to specialists, even if owner is disabled/filtered)
   const installedSkills = new Map<string, CapabilitySkillSummary>()
   for (const skill of input.installedSkills ?? []) {
     if (skill.hide === true) continue
-    if (
-      skill.attachTo &&
-      skill.attachTo.length > 0 &&
-      !skill.attachTo.includes('main') &&
-      skill.attachTo.some((owner) => installedPlugins.has(owner))
-    ) {
+    if (skill.attachTo && skill.attachTo.length > 0 && !skill.attachTo.includes('main')) {
       continue
     }
     const name = skill.name?.trim()
@@ -468,6 +502,8 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
   for (const pkg of input.installableSkills ?? []) {
     const id = pkg.id.trim()
     if (!id || installedSkills.has(id) || installableSkills.has(id)) continue
+    const pkgAttachTo = (pkg as { readonly attachTo?: readonly string[] }).attachTo
+    if (pkgAttachTo && pkgAttachTo.length > 0 && !pkgAttachTo.includes('main')) continue
     if (!isCompatible('skill', pkg)) continue
     installableSkills.set(id, pkg)
   }
@@ -516,11 +552,27 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     if (state.hasNative) availableServers.push([server, state.summary, state.hasDeferred])
     else if (state.hasDeferred) activateServers.push([server, state.summary])
   }
+  const incompatibleMcpServers = new Set<string>()
+  if (profile) {
+    for (const pkg of input.installableMcp ?? []) {
+      if (!isCompatible('mcp', pkg)) {
+        incompatibleMcpServers.add(pkg.id.trim())
+        if (pkg.name) incompatibleMcpServers.add(pkg.name.trim())
+      }
+    }
+    for (const item of input.mcpTools ?? []) {
+      if (!isCompatible('mcp', item)) {
+        const parsed =
+          item.server?.trim() || parseMcpToolName(item.name).server
+        if (parsed) incompatibleMcpServers.add(parsed)
+      }
+    }
+  }
   const unavailableServers = [
     ...new Set(
       (input.unavailableMcpServers ?? [])
         .map((s) => s.trim())
-        .filter((s) => s.length > 0 && !serverStates.has(s))
+        .filter((s) => s.length > 0 && !serverStates.has(s) && !incompatibleMcpServers.has(s))
     )
   ].sort(stableCompare)
 

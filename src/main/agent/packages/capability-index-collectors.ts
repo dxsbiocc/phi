@@ -9,6 +9,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { listTeamSources, teamSourceRegistryDir } from '../team-pack/team-source'
 import { listInstalledPlugins } from '../plugins/loader'
 import { readDirectSkills } from '../runtime/direct-skills'
 import { listWrapperCatalog } from '../wrappers/catalog'
@@ -29,6 +30,7 @@ import type {
 } from './capability-index-store'
 import { readGithubSources } from './github-source-store'
 import { listActiveMcpPackages } from './mcp-store'
+import { readRegistry } from './registry'
 import { listActiveSkillPackages } from './store'
 
 export {
@@ -151,7 +153,10 @@ function readMcpSidecarAuth(
       const urlMatch = /\burl:\s*['"]?(https:\/\/[^\s'"]+)/i.exec(yamlText)
       return { authKind: 'oauth', ...(urlMatch?.[1] ? { authUrl: urlMatch[1] } : {}) }
     }
-    if (/\bauth:\s*header\b/.test(yamlText)) return { authKind: 'api-key' }
+    if (/\bauth:\s*header\b/.test(yamlText)) {
+      const urlMatch = /\burl:\s*['"]?(https:\/\/[^\s'"]+)/i.exec(yamlText)
+      return { authKind: 'api-key', ...(urlMatch?.[1] ? { authUrl: urlMatch[1] } : {}) }
+    }
     return {}
   } catch {
     return {}
@@ -171,7 +176,7 @@ export function parseRegistryPackagesForIndex(
   warnings: string[]
 } {
   if (!isRecord(raw) || !Array.isArray(raw.packages)) {
-    return { entries: [], incomplete: false, warnings: [] }
+    return { entries: [], incomplete: true, warnings: ['invalid registry index payload'] }
   }
   const entries: CapabilityIndexEntry[] = []
   const warnings: string[] = []
@@ -197,8 +202,15 @@ export function parseRegistryPackagesForIndex(
 
     const category = clampText(item.category, 64) || undefined
     const version = clampText(item.version, 64) || undefined
-    const source = clampText(item.source, 64) || defaultSource
-    const trust = validTrust(item.trust) ?? defaultTrust
+    const source =
+      defaultTrust === 'official' ? clampText(item.source, 64) || defaultSource : defaultSource
+    const parsedTrust = validTrust(item.trust)
+    const trust =
+      defaultTrust === 'official'
+        ? parsedTrust === 'builtin' || parsedTrust === 'official'
+          ? parsedTrust
+          : defaultTrust
+        : defaultTrust
     const size =
       typeof item.size === 'number' && Number.isFinite(item.size) && item.size >= 0
         ? Math.trunc(item.size)
@@ -227,7 +239,9 @@ export function parseRegistryPackagesForIndex(
     const authKind = validAuthKind(item.authKind) ?? sidecarAuth.authKind
     const rawAuthUrl = typeof item.authUrl === 'string' ? item.authUrl : sidecarAuth.authUrl
     const authUrl =
-      authKind === 'oauth' && rawAuthUrl && /^https:\/\//i.test(rawAuthUrl)
+      (authKind === 'oauth' || authKind === 'api-key') &&
+      rawAuthUrl &&
+      /^https:\/\//i.test(rawAuthUrl)
         ? clampText(rawAuthUrl, 256)
         : undefined
     const authRequired =
@@ -311,7 +325,12 @@ export function readCustomRegistryEntries(agentDir: string): {
           if (!isRecord(rec) || typeof rec.path !== 'string') continue
           try {
             const raw = JSON.parse(readFileSync(join(rec.path, 'index.json'), 'utf8')) as unknown
-            const trust = existsSync(join(rec.path, 'index.sig.json')) ? 'official' : 'imported'
+            let trust: 'official' | 'builtin' | 'imported' = 'imported'
+            try {
+              trust = readRegistry(rec.path).trust
+            } catch {
+              trust = 'imported'
+            }
             const res = parseRegistryPackagesForIndex(raw, {
               sourceLabel: rec.path,
               trust,
@@ -352,6 +371,29 @@ export function readCustomRegistryEntries(agentDir: string): {
     incomplete = true
     warnings.push('failed to read github-sources.json')
   }
+  try {
+    for (const teamSource of listTeamSources(agentDir)) {
+      const registryDir = teamSourceRegistryDir(agentDir, teamSource)
+      if (!registryDir) continue
+      try {
+        const raw = JSON.parse(readFileSync(join(registryDir, 'index.json'), 'utf8')) as unknown
+        const res = parseRegistryPackagesForIndex(raw, {
+          sourceLabel: `Team · ${teamSource.teamName || teamSource.teamId}`,
+          trust: 'imported',
+          registryDir
+        })
+        out.push(...res.entries)
+        if (res.incomplete) incomplete = true
+        warnings.push(...res.warnings)
+      } catch {
+        incomplete = true
+        warnings.push(`failed to read team registry ${teamSource.teamName || teamSource.teamId}`)
+      }
+    }
+  } catch {
+    incomplete = true
+    warnings.push('failed to read team sources')
+  }
   return { entries: out, incomplete, warnings }
 }
 
@@ -364,6 +406,7 @@ export function collectInstalledWrapperEntries(
     return { entries: [], incomplete: false }
   }
   const byId = new Map<string, CapabilityIndexEntry>()
+  let failed = false
   try {
     const compositionEntries = options.projectOnly && cwd
       ? listWrapperCompositionCatalog({ sourceRoot: join(cwd, '.phi', 'wrappers') })
@@ -422,7 +465,7 @@ export function collectInstalledWrapperEntries(
       })
     }
   } catch {
-    // Best-effort composition wrapper discovery.
+    failed = true
   }
 
   if (!options.projectOnly) {
@@ -468,14 +511,14 @@ export function collectInstalledWrapperEntries(
       })
     }
     } catch {
-      // Best-effort legacy wrapper discovery.
+      failed = true
     }
   }
 
   const all = [...byId.values()]
   return {
     entries: all.slice(0, MAX_INSTALLED_WRAPPERS),
-    incomplete: all.length > MAX_INSTALLED_WRAPPERS
+    incomplete: failed || all.length > MAX_INSTALLED_WRAPPERS
   }
 }
 
@@ -483,30 +526,35 @@ export function collectInstalledPluginEntries(
   agentDir: string,
   cwd?: string,
   options: { projectOnly?: boolean } = {}
-): CapabilityIndexEntry[] {
+): { entries: CapabilityIndexEntry[]; incomplete: boolean } {
   // Plugins are installed exclusively in the global agentDir registry, never project-local.
   if (options.projectOnly) {
-    return []
+    return { entries: [], incomplete: false }
   }
   try {
-    return listInstalledPlugins({ agentDir, ...(cwd ? { projectDir: cwd } : {}) }).map((plugin) => {
-      const id = clampText(plugin.id, 256)
-      const name = clampText(plugin.manifest.title || id, 256) || id
-      const summary = clampText(plugin.manifest.summary || '', 512)
-      const primaryAgent = plugin.agents[0]?.name
-      return {
-        id,
-        type: 'plugin' as const,
-        name,
-        summary,
-        source: 'installed_plugin',
-        installed: true,
-        ...(plugin.version ? { version: clampText(plugin.version, 64) } : {}),
-        ...(primaryAgent ? { entry: clampText(primaryAgent, 128) } : {})
-      }
-    })
+    return {
+      entries: listInstalledPlugins({ agentDir, ...(cwd ? { projectDir: cwd } : {}) }).map(
+        (plugin) => {
+          const id = clampText(plugin.id, 256)
+          const name = clampText(plugin.manifest.title || id, 256) || id
+          const summary = clampText(plugin.manifest.summary || '', 512)
+          const primaryAgent = plugin.agents[0]?.name
+          return {
+            id,
+            type: 'plugin' as const,
+            name,
+            summary,
+            source: 'installed_plugin',
+            installed: true,
+            ...(plugin.version ? { version: clampText(plugin.version, 64) } : {}),
+            ...(primaryAgent ? { entry: clampText(primaryAgent, 128) } : {})
+          }
+        }
+      ),
+      incomplete: false
+    }
   } catch {
-    return []
+    return { entries: [], incomplete: true }
   }
 }
 
@@ -514,9 +562,10 @@ export function collectInstalledSkillAndMcpEntries(
   agentDir: string,
   cwd?: string,
   options: { projectOnly?: boolean } = {}
-): CapabilityIndexEntry[] {
+): { entries: CapabilityIndexEntry[]; incomplete: boolean } {
   const out: CapabilityIndexEntry[] = []
   const seenSkills = new Set<string>()
+  let incomplete = false
   const scanSkillRoot = (rootDir: string, source: 'project' | 'user'): void => {
     try {
       if (!existsSync(rootDir)) return
@@ -532,8 +581,9 @@ export function collectInstalledSkillAndMcpEntries(
         }
       }
       for (const skill of readDirectSkills(files)) {
-        if (skill.hide || seenSkills.has(skill.name)) continue
-        seenSkills.add(skill.name)
+        const dedupKey = `${source}:${skill.name}`
+        if (skill.hide || seenSkills.has(dedupKey)) continue
+        seenSkills.add(dedupKey)
         const summary = clampText(skill.description, 512)
         out.push({
           id: skill.name,
@@ -546,7 +596,7 @@ export function collectInstalledSkillAndMcpEntries(
         })
       }
     } catch {
-      // ignore
+      incomplete = true
     }
   }
 
@@ -555,13 +605,14 @@ export function collectInstalledSkillAndMcpEntries(
     scanSkillRoot(join(cwd, '.pi', 'skills'), 'project')
     scanSkillRoot(join(cwd, '.omp', 'skills'), 'project')
   }
-  if (options.projectOnly) return out
+  if (options.projectOnly) return { entries: out, incomplete }
   scanSkillRoot(join(agentDir, 'skills'), 'user')
 
   try {
     for (const pkg of listActiveSkillPackages(agentDir)) {
-      if (seenSkills.has(pkg.id)) continue
-      seenSkills.add(pkg.id)
+      const dedupKey = `official_package:${pkg.id}`
+      if (seenSkills.has(dedupKey)) continue
+      seenSkills.add(dedupKey)
       const nested = join(pkg.dir, 'SKILL.md')
       const skills = existsSync(nested) ? readDirectSkills([nested]) : []
       const summary = clampText(skills[0]?.description ?? '', 512)
@@ -577,7 +628,7 @@ export function collectInstalledSkillAndMcpEntries(
       })
     }
   } catch {
-    // ignore
+    incomplete = true
   }
 
   try {
@@ -593,8 +644,8 @@ export function collectInstalledSkillAndMcpEntries(
       })
     }
   } catch {
-    // ignore
+    incomplete = true
   }
 
-  return out
+  return { entries: out, incomplete }
 }

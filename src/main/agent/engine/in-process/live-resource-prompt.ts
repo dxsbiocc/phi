@@ -360,7 +360,7 @@ function buildLiveResourceBlockWithStats(
     : renderCapabilitiesBlock({
         mcpTools: options.mcpTools,
         unavailableMcpServers: options.unavailableMcpServers,
-        wrappers,
+        wrappers: wrapperSupported ? wrappers : [],
         skills,
         specialists
       })
@@ -371,7 +371,8 @@ function buildLiveResourceBlockWithStats(
   // In grouped layout, specialists are listed once in <phi_capabilities>;
   // <phi_agents> carries protocol rules only. Legacy layout retains full rollback parity.
   const agentLeaderPrompt = buildAgentLeaderPrompt(snapshot.phiAgents ?? [], {
-    omitAgentList: useGroupedLayout && specialists.length > 0
+    omitAgentList: useGroupedLayout && specialists.length > 0,
+    wrapperSupported
   })
   const block = [
     LIVE_RESOURCE_PREFIX,

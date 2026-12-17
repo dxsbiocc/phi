@@ -242,11 +242,12 @@ export function extractSharedStageIntent(
 }
 
 export function analyzeL1WrapperStageSignals(
-  taskGoal: string,
-  knownFamilies: ReadonlySet<string>
+  rawTaskGoal: string,
+  knownFamilies: ReadonlySet<string>,
+  positiveTaskGoal = rawTaskGoal
 ): L1WrapperStageSignals {
-  const q = taskGoal.toLowerCase()
-  const shared = extractSharedStageIntent(taskGoal, taskGoal)
+  const q = positiveTaskGoal.toLowerCase()
+  const shared = extractSharedStageIntent(rawTaskGoal, positiveTaskGoal)
   const wantsSingleFlagstat =
     shared.wantsFlagstat && !shared.wantsBamStatsBundle && !shared.wantsSort
   const wantsSingleIdxstats =

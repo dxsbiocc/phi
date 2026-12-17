@@ -409,6 +409,13 @@ test('v6 §6.1 parameter conflict validation and detailRef read-only lookup', as
   assert.equal(detailRes.detail?.id, 'workflow-nf-core-rna-seq')
   assert.equal(detailRes.detail?.wrapperKind, 'workflow')
   assert.ok(JSON.stringify(detailRes.detail).length <= 2000)
+
+  // Redundant filter hints alongside detail (without query/cursor) are tolerated so LLMs do not waste a self-correction turn
+  const detailWithRedundantType = await svc.search(
+    { runtimeSessionId: 'sess-v6', detail: detailRef, type: 'wrapper' },
+    CTX
+  )
+  assert.equal(detailWithRedundantType.detail?.id, 'workflow-nf-core-rna-seq')
 })
 
 test('v6 §5.5 L1 <phi_task_candidates> delivers concise summary directly', () => {
@@ -1156,5 +1163,178 @@ test('capabilityCatalogSnapshotSchema accepts installed and authRequired fields 
     parsed.success,
     true,
     parsed.success ? '' : JSON.stringify(parsed.error.issues)
+  )
+})
+
+test('adversarial fixes: read-only Turn 2 detail strips candidateId, fail-closed invalid wrapperKind, contradictory detail+type rejected, and L1 preserves English prohibitions', async () => {
+  const { inferWrapperKind } = await import('../src/main/agent/wrappers/packages/routing-metadata')
+  const { parseCapabilitySearchInput, scoreDirectDetailTarget } = await import(
+    '../src/main/agent/packages/capability-search-state'
+  )
+
+  // 1. Fail-closed unrecognized explicit wrapperKind
+  assert.equal(
+    inferWrapperKind({
+      id: 'module-nf-core-samtools-sort',
+      category: 'modules',
+      wrapperKind: 'pipeline'
+    }),
+    undefined
+  )
+
+  // 2. Contradictory detail + type rejects while compatible detail + type succeeds
+  assert.throws(
+    () =>
+      parseCapabilitySearchInput({
+        runtimeSessionId: 's1',
+        detail: 'module:samtools-sort',
+        type: 'plugin'
+      }),
+    /参数冲突/
+  )
+  assert.equal(
+    parseCapabilitySearchInput({
+      runtimeSessionId: 's1',
+      detail: 'module:samtools-sort',
+      type: 'wrapper'
+    }).mode,
+    'detail'
+  )
+
+  // 3. @source binding in cap:<gen>:<type>:<id>@<source> is enforced
+  assert.equal(
+    scoreDirectDetailTarget('cap:gen1:wrapper:module-nf-core-fastqc@local_custom', {
+      type: 'wrapper',
+      id: 'module-nf-core-fastqc',
+      wrapperKind: 'module',
+      source: 'official_package'
+    }),
+    0
+  )
+  assert.equal(
+    scoreDirectDetailTarget('cap:gen1:wrapper:module-nf-core-fastqc@local_custom', {
+      type: 'wrapper',
+      id: 'module-nf-core-fastqc',
+      wrapperKind: 'module',
+      source: 'local_custom'
+    }),
+    3
+  )
+
+  // 4. Read-only role (activeTools omitting capability_install) never receives candidateId or install invoke on Turn 2 detail
+  const fs = await import('node:fs')
+  const path = await import('node:path')
+  const os = await import('node:os')
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'phi-readonly-detail-'))
+  try {
+    const gen = 'c'.repeat(64)
+    const websiteRoot = path.join(tmp, 'cache', 'registries', 'phi-packages-website')
+    const genDir = path.join(websiteRoot, 'generations', gen)
+    fs.mkdirSync(genDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(websiteRoot, 'current.json'),
+      JSON.stringify({ version: 2, generation: gen })
+    )
+    fs.writeFileSync(
+      path.join(genDir, 'index.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        packages: [
+          {
+            id: 'module-nf-core-fastqc',
+            type: 'wrapper',
+            title: 'fastqc',
+            summary: 'Run FastQC quality control on FASTQ files',
+            category: 'modules',
+            version: '1.0.0'
+          }
+        ]
+      })
+    )
+    const svc = createCapabilityService({
+      agentDir: tmp,
+      appVersion: '1.0.0',
+      executionProfile: {
+        platform: 'darwin',
+        hostKind: 'local',
+        wrapperSupported: true,
+        activeTools: new Set(['capability_search', 'read'])
+      },
+      loadRegistries: async () => ({ registries: [], errors: [] }),
+      listInstalled: () => [],
+      confirm: async () => false
+    })
+    const turn1 = await svc.search(
+      { runtimeSessionId: 'sess-ro', type: 'wrapper', query: 'fastqc' },
+      { originSessionId: 'sess-ro', toolCallId: 'tc-ro-1' }
+    )
+    assert.equal(Boolean(turn1.candidates[0]?.candidateId), false)
+    assert.ok(turn1.candidates[0]?.detailRef)
+    const turn2 = await svc.search(
+      { runtimeSessionId: 'sess-ro', detail: turn1.candidates[0]!.detailRef },
+      { originSessionId: 'sess-ro', toolCallId: 'tc-ro-2' }
+    )
+    assert.equal(turn2.detail?.candidateId, undefined)
+    assert.equal(turn2.detail?.invoke?.includes('capability_install('), false)
+    // Stale generation detailRef must be rejected rather than silently resolving
+    await assert.rejects(
+      () =>
+        svc.search(
+          { runtimeSessionId: 'sess-ro', detail: 'cap:stalegen000:wrapper:module-nf-core-fastqc' },
+          { originSessionId: 'sess-ro', toolCallId: 'tc-ro-3' }
+        ),
+      /过期/
+    )
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+
+  // 5. L1 discoverTaskCapabilities preserves English prohibition ("without trimming") before stage disambiguation
+  const l1Catalog = [
+    {
+      ref: { kind: 'wrapper' as const, id: 'module-nf-core-fastqc', source: 'official_package' as const },
+      title: 'fastqc',
+      summary: 'Run FastQC quality control report on raw FASTQ reads',
+      wrapperKind: 'module' as const,
+      familyId: 'fastqc',
+      generation: 'g1',
+      executionLocality: 'worker_local' as const,
+      installed: false
+    },
+    {
+      ref: {
+        kind: 'wrapper' as const,
+        id: 'subworkflow-nf-core-fastq-trim-fastp-fastqc',
+        source: 'official_package' as const
+      },
+      title: 'fastq-trim-fastp-fastqc',
+      summary: 'Trim adapters with fastp and run FastQC on trimmed FASTQ reads',
+      wrapperKind: 'subworkflow' as const,
+      requiredSteps: ['fastp', 'fastqc'],
+      generation: 'g1',
+      executionLocality: 'worker_local' as const,
+      installed: false
+    }
+  ]
+  const l1Res = discoverTaskCapabilities({
+    catalog: l1Catalog,
+    context: {
+      projectId: 'p1',
+      taskGoal: 'Run FastQC on these FASTQ files without trimming',
+      role: 'main',
+      mode: 'direct',
+      executionHost: 'local',
+      platform: 'darwin',
+      catalogGeneration: 'g1',
+      permissionVersion: 1,
+      envFingerprint: 'e1',
+      registeredTools: ['capability_search', 'capability_install', 'Wrapper']
+    }
+  })
+  assert.equal(l1Res.delivered[0]?.capability.id, 'module-nf-core-fastqc')
+  assert.equal(
+    l1Res.delivered.some((d) => d.capability.id.includes('trim')),
+    false,
+    'L1 must exclude trim subworkflow when user says "without trimming"'
   )
 })

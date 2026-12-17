@@ -93,14 +93,14 @@ export function buildCapabilityTools(
           minLength: 1,
           maxLength: 200,
           description:
-            'Read-only detailRef (cap:<indexGeneration>:<type>:<id>) or candidate name (e.g. "module:samtools-sort") to fetch full metadata, constraints, inputs/outputs, invocation method, and candidateId (mutually exclusive with query/cursor).'
+            'Read-only detailRef (cap:<indexGeneration>:<type>:<id>) or candidate name (e.g. "module:samtools-sort") to fetch full metadata, constraints, inputs/outputs, invocation method, and candidateId. Pass detail alone—omit query, cursor, and filter parameters.'
         },
         cursor: {
           type: 'string',
           minLength: 1,
           maxLength: 200,
           description:
-            'Opaque pagination cursor returned by a prior capability_search (mutually exclusive with query/detail).'
+            'Opaque pagination cursor returned by a prior capability_search. Pass cursor alone—omit query, detail, and filter parameters.'
         },
         includeExternal: {
           type: 'boolean',

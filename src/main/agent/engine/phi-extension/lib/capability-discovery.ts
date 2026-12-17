@@ -213,7 +213,8 @@ export function resolveCapabilityAvailability(
   // Native Windows without WSL2 does not support Nextflow-based Wrappers/Workflows.
   const winWslReady = ctx.platform === 'win32' && ctx.wslAvailable === true
   if (
-    entry.ref.kind === 'wrapper' &&
+    (entry.ref.kind === 'wrapper' ||
+      (entry.ref.kind === 'specialist' && entry.ref.id === 'Wrapper')) &&
     ctx.platform === 'win32' &&
     ctx.executionHost === 'local' &&
     !winWslReady
@@ -583,7 +584,7 @@ export function discoverTaskCapabilities(options: {
     ? collectKnownL1WrapperFamilies(uniqueCatalog)
     : new Set<string>()
   const wrapperStageSignals = typedWrapperStageEnabled
-    ? analyzeL1WrapperStageSignals(strippedPrompt, knownWrapperFamilies)
+    ? analyzeL1WrapperStageSignals(context.taskGoal, knownWrapperFamilies, strippedPrompt)
     : analyzeL1WrapperStageSignals('', knownWrapperFamilies)
   const effectiveBm25Tokens = wrapperStageSignals.typoFamily
     ? [...filteredDirectTokens, wrapperStageSignals.typoFamily]

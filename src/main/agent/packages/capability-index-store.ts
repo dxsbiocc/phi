@@ -12,6 +12,7 @@ import {
 import { join, resolve } from 'node:path'
 
 import { getPhiAgentDir } from '../runtime-paths'
+import { listTeamSources, teamSourceRegistryDir } from '../team-pack/team-source'
 import {
   MAX_INSTALLED_WRAPPERS,
   VALID_INDEX_TYPES,
@@ -114,6 +115,7 @@ export interface CapabilityIndexMetadata {
   readonly builtAt: string
   readonly status: 'complete' | 'incomplete'
   readonly sourceFingerprint: string
+  readonly catalogFingerprint?: string
   readonly counts: CapabilityIndexCounts
   readonly warnings?: readonly string[]
 }
@@ -133,6 +135,7 @@ export interface CapabilityIndexSnapshot {
 
 interface MemoryCacheBucket {
   readonly sourceFingerprint: string
+  readonly catalogFingerprint: string
   readonly metadata: CapabilityIndexMetadata
   readonly entries: readonly CapabilityIndexEntry[]
   readonly catalogEntries: readonly CapabilityIndexEntry[]
@@ -273,12 +276,15 @@ const CHILD_MANIFEST_PROBE_FILES = [
   'package.json'
 ] as const
 
-function statDirFingerprint(dirPath: string): string {
+const MAX_DIR_FINGERPRINT_DEPTH = 3
+
+function statDirFingerprint(dirPath: string, depth = 0): string {
   try {
     const st = lstatSync(dirPath)
     if (!st.isDirectory()) return ''
     const mtimeMs = Math.trunc(st.mtimeMs)
     const entries = readdirSync(dirPath, { withFileTypes: true })
+      .filter((entry) => entry.name !== '.git' && entry.name !== 'node_modules')
       .map((entry) => {
         const childPath = join(dirPath, entry.name)
         try {
@@ -290,6 +296,10 @@ function statDirFingerprint(dirPath: string): string {
           for (const fname of CHILD_MANIFEST_PROBE_FILES) {
             const sig = statFileFingerprint(join(childPath, fname))
             if (sig) manifestSig += `|${fname}=${sig}`
+          }
+          if (depth + 1 < MAX_DIR_FINGERPRINT_DEPTH) {
+            const nestedSig = statDirFingerprint(childPath, depth + 1)
+            if (nestedSig) manifestSig += `|sub=${nestedSig}`
           }
           return `${entry.name}:d:${Math.trunc(childStat.mtimeMs)}${manifestSig}`
         } catch {
@@ -306,17 +316,24 @@ function statDirFingerprint(dirPath: string): string {
 
 const customRegistryPathsCache = new Map<
   string,
-  { regFileFp: string; ghFileFp: string; paths: string[] }
+  { regFileFp: string; ghFileFp: string; teamDirFp: string; paths: string[] }
 >()
 
 function collectCustomRegistryFingerprints(agentDir: string): string {
   const regFile = join(agentDir, 'state', 'registries.json')
   const ghFile = join(agentDir, 'state', 'github-sources.json')
+  const teamStateDir = join(agentDir, 'team-pack', 'state')
   const regFileFp = statFileFingerprint(regFile)
   const ghFileFp = statFileFingerprint(ghFile)
+  const teamDirFp = statDirFingerprint(teamStateDir, MAX_DIR_FINGERPRINT_DEPTH - 1)
   const cached = customRegistryPathsCache.get(agentDir)
   let paths: string[]
-  if (cached && cached.regFileFp === regFileFp && cached.ghFileFp === ghFileFp) {
+  if (
+    cached &&
+    cached.regFileFp === regFileFp &&
+    cached.ghFileFp === ghFileFp &&
+    cached.teamDirFp === teamDirFp
+  ) {
     paths = cached.paths
   } else {
     paths = []
@@ -343,16 +360,26 @@ function collectCustomRegistryFingerprints(agentDir: string): string {
         // ignore
       }
     }
-    customRegistryPathsCache.set(agentDir, { regFileFp, ghFileFp, paths })
+    if (teamDirFp) {
+      try {
+        for (const teamSource of listTeamSources(agentDir)) {
+          const teamRegDir = teamSourceRegistryDir(agentDir, teamSource)
+          if (teamRegDir) paths.push(teamRegDir)
+        }
+      } catch {
+        // ignore
+      }
+    }
+    customRegistryPathsCache.set(agentDir, { regFileFp, ghFileFp, teamDirFp, paths })
   }
-  if (paths.length === 0) return ''
-  return paths
-    .map((p) => `${p}=${statFileFingerprint(join(p, 'index.json'))}`)
-    .sort()
-    .join(',')
+  if (paths.length === 0) return teamDirFp ? `team:${teamDirFp}` : ''
+  return [
+    ...(teamDirFp ? [`team:${teamDirFp}`] : []),
+    ...paths.map((p) => `${p}=${statFileFingerprint(join(p, 'index.json'))}`).sort()
+  ].join(',')
 }
 
-export function computeGlobalSourceFingerprint(agentDir: string): string {
+export function computeCatalogSourceFingerprint(agentDir: string): string {
   const resolved = resolve(agentDir)
   const parts: string[] = [`v:${CAPABILITY_INDEX_SCHEMA_VERSION}`]
   try {
@@ -370,7 +397,13 @@ export function computeGlobalSourceFingerprint(agentDir: string): string {
   parts.push(`reg:${statFileFingerprint(join(resolved, 'state', 'registries.json'))}`)
   parts.push(`gh:${statFileFingerprint(join(resolved, 'state', 'github-sources.json'))}`)
   parts.push(`custom:${collectCustomRegistryFingerprints(resolved)}`)
-  parts.push(`mcpjson:${statFileFingerprint(join(resolved, 'mcp.json'))}`)
+  return createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 32)
+}
+
+export function computeGlobalSourceFingerprint(agentDir: string): string {
+  const resolved = resolve(agentDir)
+  const parts: string[] = [`cat:${computeCatalogSourceFingerprint(resolved)}`]
+  // Intentionally exclude mcp.json (enable/disable state is dynamic per §3.4 and must not rewrite index.json).
   for (const sub of ['wrappers', 'plugins', 'skills', 'mcp', 'packages']) {
     parts.push(`${sub}:${statDirFingerprint(join(resolved, sub))}`)
   }
@@ -397,7 +430,16 @@ function readDiskRegistryEntries(
   warnings: string[]
 } {
   const generation = readRegistryPointerGeneration(cacheRoot)
-  if (!generation) return { entries: [], incomplete: false, warnings: [] }
+  if (!generation) {
+    if (existsSync(join(cacheRoot, 'current.json'))) {
+      return {
+        entries: [],
+        incomplete: true,
+        warnings: [`corrupt or invalid current.json in ${cacheRoot}`]
+      }
+    }
+    return { entries: [], incomplete: false, warnings: [] }
+  }
   try {
     const genDir = join(cacheRoot, 'generations', generation)
     const raw = readFileSync(join(genDir, 'index.json'), 'utf8')
@@ -594,6 +636,9 @@ export function readPersistedCapabilityIndex(
       builtAt: typeof metaRaw.builtAt === 'string' ? metaRaw.builtAt : new Date(0).toISOString(),
       status: metaRaw.status,
       sourceFingerprint: metaRaw.sourceFingerprint,
+      ...(typeof metaRaw.catalogFingerprint === 'string' && metaRaw.catalogFingerprint
+        ? { catalogFingerprint: metaRaw.catalogFingerprint }
+        : {}),
       counts: computeCounts(entries),
       ...(Array.isArray(metaRaw.warnings)
         ? { warnings: metaRaw.warnings.filter((w): w is string => typeof w === 'string') }
@@ -683,20 +728,32 @@ function collectGlobalInstalledSegment(agentDir: string): {
 } {
   const merged = new Map<string, CapabilityIndexEntry>()
   const warnings: string[] = []
+  let incomplete = false
   const installedWrappers = collectInstalledWrapperEntries(agentDir)
   if (installedWrappers.incomplete) {
-    warnings.push(`installed wrappers capped at ${MAX_INSTALLED_WRAPPERS}`)
+    incomplete = true
+    warnings.push(`installed wrappers incomplete or capped at ${MAX_INSTALLED_WRAPPERS}`)
   }
   for (const entry of installedWrappers.entries) merged.set(capabilityIndexEntryKey(entry), entry)
-  for (const entry of collectInstalledPluginEntries(agentDir)) {
+  const installedPlugins = collectInstalledPluginEntries(agentDir)
+  if (installedPlugins.incomplete) {
+    incomplete = true
+    warnings.push('installed plugin discovery failed')
+  }
+  for (const entry of installedPlugins.entries) {
     merged.set(capabilityIndexEntryKey(entry), entry)
   }
-  for (const entry of collectInstalledSkillAndMcpEntries(agentDir)) {
+  const installedSkillsAndMcp = collectInstalledSkillAndMcpEntries(agentDir)
+  if (installedSkillsAndMcp.incomplete) {
+    incomplete = true
+    warnings.push('installed skill or MCP discovery failed')
+  }
+  for (const entry of installedSkillsAndMcp.entries) {
     merged.set(capabilityIndexEntryKey(entry), entry)
   }
   return {
     entries: [...merged.values()],
-    incomplete: installedWrappers.incomplete,
+    incomplete,
     warnings
   }
 }
@@ -714,38 +771,51 @@ function mergeInstalledIntoCatalog(
   merged: Map<string, CapabilityIndexEntry>,
   installedEntries: readonly CapabilityIndexEntry[]
 ): void {
+  const versionCompatible = (a: string | undefined, b: string | undefined): boolean =>
+    !a || !b || a === b
+
   for (const entry of installedEntries) {
     const exactKey = capabilityIndexEntryKey(entry)
     if (merged.has(exactKey)) {
-      merged.set(exactKey, normalizeEntryForStore(mergeCapabilityIndexEntry(merged.get(exactKey), entry)))
+      merged.set(
+        exactKey,
+        normalizeEntryForStore(mergeCapabilityIndexEntry(merged.get(exactKey), entry))
+      )
       continue
     }
-    // Match installed official plugins/wrappers/skills/MCPs back to their catalog entry
-    // even when source ('installed_plugin') or version/canonical id differs from the catalog key.
+    // Match package-managed installed items back to their matching catalog entry by
+    // compatible source + canonicalId + version, while preserving same-name entries from
+    // distinct sources (e.g., user/project/local_custom) or distinct versions per §3.2.
     let matchedKey: string | undefined
     if (entry.installed) {
-      for (const [key, existing] of merged.entries()) {
-        if (existing.type !== entry.type) continue
-        if (entry.type === 'plugin') {
-          if (existing.id === entry.id) {
+      const isLocalCustomSource =
+        entry.source === 'user' || entry.source === 'project' || entry.source === 'local_custom'
+      if (!isLocalCustomSource) {
+        for (const [key, existing] of merged.entries()) {
+          if (existing.type !== entry.type) continue
+          if (!versionCompatible(existing.version, entry.version)) continue
+          if (entry.type === 'plugin') {
+            if (
+              existing.id === entry.id &&
+              (existing.source === entry.source ||
+                (entry.source === 'installed_plugin' && existing.source === 'official_package'))
+            ) {
+              matchedKey = key
+              break
+            }
+          } else if (entry.type === 'wrapper') {
+            const matchesWrapper =
+              (entry.packageId && existing.id === entry.packageId) ||
+              existing.id === entry.id ||
+              (existing.entry !== undefined && existing.entry === entry.id)
+            if (matchesWrapper && existing.source === entry.source) {
+              matchedKey = key
+              break
+            }
+          } else if (existing.source === entry.source && existing.id === entry.id) {
             matchedKey = key
-            if (!entry.version || existing.version === entry.version) break
+            break
           }
-        } else if (entry.type === 'wrapper') {
-          const matchesWrapper =
-            (entry.packageId && existing.id === entry.packageId) ||
-            existing.id === entry.id ||
-            (existing.entry !== undefined && existing.entry === entry.id)
-          if (matchesWrapper) {
-            matchedKey = key
-            if (!entry.version || existing.version === entry.version) break
-          }
-        } else if (
-          (entry.source === 'official_package' || existing.source === 'official_package') &&
-          existing.id === entry.id
-        ) {
-          matchedKey = key
-          if (!entry.version || existing.version === entry.version) break
         }
       }
     }
@@ -783,7 +853,8 @@ function extractCatalogEntriesFromPersisted(
 
 function buildGlobalIndexFromSources(
   agentDir: string,
-  sourceFingerprint: string
+  sourceFingerprint: string,
+  catalogFingerprint: string
 ): {
   metadata: CapabilityIndexMetadata
   entries: readonly CapabilityIndexEntry[]
@@ -840,6 +911,7 @@ function buildGlobalIndexFromSources(
     builtAt: new Date().toISOString(),
     status: incomplete ? 'incomplete' : 'complete',
     sourceFingerprint,
+    catalogFingerprint,
     counts: computeCounts(entries),
     ...(warnings.length > 0 ? { warnings } : {})
   }
@@ -851,6 +923,7 @@ export function loadOrBuildCapabilityIndex(
   options: { cwd?: string; forceRebuild?: boolean } = {}
 ): CapabilityIndexSnapshot {
   const resolvedAgentDir = resolve(agentDir)
+  const catalogFingerprint = computeCatalogSourceFingerprint(resolvedAgentDir)
   const sourceFingerprint = computeGlobalSourceFingerprint(resolvedAgentDir)
 
   let bucket: MemoryCacheBucket | undefined
@@ -859,7 +932,11 @@ export function loadOrBuildCapabilityIndex(
 
   if (!options.forceRebuild) {
     const cached = memoryCache.get(resolvedAgentDir)
-    if (cached && cached.sourceFingerprint === sourceFingerprint) {
+    if (
+      cached &&
+      cached.sourceFingerprint === sourceFingerprint &&
+      cached.metadata.status === 'complete'
+    ) {
       bucket = cached
       fromMemoryCache = true
     }
@@ -874,6 +951,7 @@ export function loadOrBuildCapabilityIndex(
     ) {
       bucket = {
         sourceFingerprint,
+        catalogFingerprint: persisted.metadata.catalogFingerprint ?? catalogFingerprint,
         metadata: persisted.metadata,
         entries: persisted.entries,
         catalogEntries: extractCatalogEntriesFromPersisted(persisted.entries)
@@ -884,15 +962,24 @@ export function loadOrBuildCapabilityIndex(
   }
 
   if (!bucket) {
-    const rebuilt = buildGlobalIndexFromSources(resolvedAgentDir, sourceFingerprint)
+    const rebuilt = buildGlobalIndexFromSources(
+      resolvedAgentDir,
+      sourceFingerprint,
+      catalogFingerprint
+    )
     persistCapabilityIndex(resolvedAgentDir, rebuilt.metadata, rebuilt.entries)
     bucket = {
       sourceFingerprint,
+      catalogFingerprint,
       metadata: rebuilt.metadata,
       entries: rebuilt.entries,
       catalogEntries: rebuilt.catalogEntries
     }
-    memoryCache.set(resolvedAgentDir, bucket)
+    if (rebuilt.metadata.status === 'complete') {
+      memoryCache.set(resolvedAgentDir, bucket)
+    } else {
+      memoryCache.delete(resolvedAgentDir)
+    }
   }
 
   if (!options.cwd) {
@@ -912,7 +999,8 @@ export function loadOrBuildCapabilityIndex(
     if (
       cachedCwd &&
       cachedCwd.sourceFingerprint === sourceFingerprint &&
-      cachedCwd.cwdFingerprint === cwdFingerprint
+      cachedCwd.cwdFingerprint === cwdFingerprint &&
+      cachedCwd.metadata.status === 'complete'
     ) {
       return {
         metadata: cachedCwd.metadata,
@@ -938,23 +1026,29 @@ export function loadOrBuildCapabilityIndex(
     const key = capabilityIndexEntryKey(entry)
     merged.set(key, normalizeEntryForStore(mergeCapabilityIndexEntry(merged.get(key), entry)))
   }
-  for (const entry of projectPlugins) {
+  for (const entry of projectPlugins.entries) {
     const key = capabilityIndexEntryKey(entry)
     merged.set(key, normalizeEntryForStore(mergeCapabilityIndexEntry(merged.get(key), entry)))
   }
-  for (const entry of projectSkills) {
+  for (const entry of projectSkills.entries) {
     const key = capabilityIndexEntryKey(entry)
     merged.set(key, normalizeEntryForStore(mergeCapabilityIndexEntry(merged.get(key), entry)))
   }
   const entries = [...merged.values()]
   const indexGeneration = computeIndexGeneration(`${sourceFingerprint}|cwd:${resolvedCwd}`, entries)
+  const cwdIncomplete =
+    projectWrappers.incomplete || projectPlugins.incomplete || projectSkills.incomplete
   const metadata: CapabilityIndexMetadata = {
     ...bucket.metadata,
     indexGeneration,
-    status: projectWrappers.incomplete ? 'incomplete' : bucket.metadata.status,
+    status: cwdIncomplete ? 'incomplete' : bucket.metadata.status,
     counts: computeCounts(entries)
   }
-  cwdMemoryCache.set(cwdKey, { sourceFingerprint, cwdFingerprint, metadata, entries })
+  if (metadata.status === 'complete') {
+    cwdMemoryCache.set(cwdKey, { sourceFingerprint, cwdFingerprint, metadata, entries })
+  } else {
+    cwdMemoryCache.delete(cwdKey)
+  }
   return { metadata, entries, fromMemoryCache, fromDiskCache }
 }
 
@@ -963,18 +1057,28 @@ export function refreshCapabilityIndexInstalledSegment(agentDir = getPhiAgentDir
   for (const key of [...cwdMemoryCache.keys()]) {
     if (key.startsWith(`${resolvedAgentDir}\0`)) cwdMemoryCache.delete(key)
   }
+  const currentCatalogFingerprint = computeCatalogSourceFingerprint(resolvedAgentDir)
   const existingBucket = memoryCache.get(resolvedAgentDir)
   const persisted = existingBucket ? undefined : readPersistedCapabilityIndex(resolvedAgentDir)
+  const priorCatalogFingerprint =
+    existingBucket?.catalogFingerprint ?? persisted?.metadata.catalogFingerprint
+  const priorComplete =
+    existingBucket !== undefined
+      ? existingBucket.metadata.status === 'complete'
+      : persisted?.metadata.status === 'complete'
   const existing =
-    existingBucket?.catalogEntries ??
-    (persisted ? extractCatalogEntriesFromPersisted(persisted.entries) : undefined)
+    priorComplete && priorCatalogFingerprint === currentCatalogFingerprint
+      ? (existingBucket?.catalogEntries ??
+        (persisted ? extractCatalogEntriesFromPersisted(persisted.entries) : undefined))
+      : undefined
   if (!existing) {
+    // Catalog changed or prior snapshot was incomplete/missing: force a clean full rebuild
+    // rather than stamping a new fingerprint onto stale catalog entries.
     memoryCache.delete(resolvedAgentDir)
+    capabilityIndexEpoch += 1
+    loadOrBuildCapabilityIndex(resolvedAgentDir, { forceRebuild: true })
     return
   }
-  const priorIncomplete =
-    existingBucket?.metadata.status === 'incomplete' ||
-    persisted?.metadata.status === 'incomplete'
   const sourceFingerprint = computeGlobalSourceFingerprint(resolvedAgentDir)
   const merged = new Map<string, CapabilityIndexEntry>()
   for (const e of existing) merged.set(capabilityIndexEntryKey(e), normalizeEntryForStore(e))
@@ -986,19 +1090,25 @@ export function refreshCapabilityIndexInstalledSegment(agentDir = getPhiAgentDir
     schemaVersion: CAPABILITY_INDEX_SCHEMA_VERSION,
     indexGeneration,
     builtAt: new Date().toISOString(),
-    status: priorIncomplete || installedSeg.incomplete ? 'incomplete' : 'complete',
+    status: installedSeg.incomplete ? 'incomplete' : 'complete',
     sourceFingerprint,
+    catalogFingerprint: currentCatalogFingerprint,
     counts: computeCounts(entries),
     ...(installedSeg.warnings.length > 0 ? { warnings: installedSeg.warnings } : {})
   }
   persistCapabilityIndex(resolvedAgentDir, metadata, entries)
   capabilityIndexEpoch += 1
-  memoryCache.set(resolvedAgentDir, {
-    sourceFingerprint,
-    metadata,
-    entries,
-    catalogEntries: existing
-  })
+  if (metadata.status === 'complete') {
+    memoryCache.set(resolvedAgentDir, {
+      sourceFingerprint,
+      catalogFingerprint: currentCatalogFingerprint,
+      metadata,
+      entries,
+      catalogEntries: existing
+    })
+  } else {
+    memoryCache.delete(resolvedAgentDir)
+  }
 }
 
 export function invalidateCapabilityIndex(agentDir?: string): void {

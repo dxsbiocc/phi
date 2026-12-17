@@ -55,7 +55,10 @@ function hasActiveNotebookTool(activeTools: ReadonlySet<string> | undefined): bo
   return false
 }
 
-function buildCapabilityWorkflowSection(activeTools?: ReadonlySet<string>): string {
+function buildCapabilityWorkflowSection(
+  activeTools?: ReadonlySet<string>,
+  wrapperSupported = true
+): string {
   const mcpActivateClause = isToolActive(activeTools, 'capability_activate')
     ? 'Call `[MCP · available]` tools directly; call `capability_activate` first for `[MCP · activate via capability_activate]` or `[MCP · unavailable]` MCP servers (it connects and exposes their tools on demand). '
     : 'Call `[MCP · available]` tools directly. '
@@ -84,11 +87,27 @@ function buildCapabilityWorkflowSection(activeTools?: ReadonlySet<string>): stri
       ? `Use \`check_environment\` / \`env_diagnose\` and ${envTools.join(' / ')}${envRequestNote}`
       : 'Use `check_environment` / `env_diagnose`'
 
+  const wrapperRoutingClause = wrapperSupported
+    ? ' When an installed Wrapper or Workflow matches the needed tool/pipeline, delegate via `Wrapper` instead of hand-writing shell/container scripts.'
+    : ''
+
   return renderPromptModule('02-capability-routing', {
+    WRAPPER_ROUTING_CLAUSE: wrapperRoutingClause,
     MCP_ACTIVATE_CLAUSE: mcpActivateClause,
     DOWNLOAD_FILE_BULLET: downloadFileBullet,
     SHARED_REFERENCE_BULLET: sharedReferenceBullet,
     ENV_TOOLS_CLAUSE: envToolsClause
+  })
+}
+
+export function renderDelegationProtocolModule(options: { wrapperSupported?: boolean } = {}): string {
+  const wrapperSupported = options.wrapperSupported !== false
+  return renderPromptModule('03-delegation-protocol', {
+    WRAPPER_LIST_ITEM: wrapperSupported ? 'Wrapper, ' : '',
+    WRAPPER_BG_HINT: wrapperSupported ? ' and `Wrapper`' : '',
+    WRAPPER_OWNER_LINE: wrapperSupported
+      ? '\n- Retain `Wrapper` as the specialist owner for wrapper/workflow contract verification, input mapping, execution, and troubleshooting.'
+      : ''
   })
 }
 
@@ -131,11 +150,14 @@ function buildDeliveryAndToolSection(activeTools?: ReadonlySet<string>): string 
   })
 }
 
-function buildPhiCoreRole(activeTools?: ReadonlySet<string>): string {
+function buildPhiCoreRole(
+  activeTools?: ReadonlySet<string>,
+  wrapperSupported = true
+): string {
   return [
     MAIN_PROMPT_MODULES['01-role-and-principles'],
     MAIN_PROMPT_MODULES['04-scientific-workflow'],
-    buildCapabilityWorkflowSection(activeTools),
+    buildCapabilityWorkflowSection(activeTools, wrapperSupported),
     buildExecutionSection(activeTools),
     buildDeliveryAndToolSection(activeTools)
   ].join('\n\n')
@@ -346,8 +368,9 @@ export function buildPhiMainSystemPrompt(
     ? MAIN_PROMPT_MODULES[selectEnvironmentPromptModuleKey(options.executionProfile)]
     : undefined
 
+  const wrapperSupported = options.executionProfile?.wrapperSupported !== false
   return [
-    buildPhiCoreRole(options.activeTools),
+    buildPhiCoreRole(options.activeTools, wrapperSupported),
     ...workModePromptBlocks(options.workMode, options.activeTools),
     ...(envPolicyBlock ? [envPolicyBlock] : []),
     ...(envBlock ? [envBlock] : []),

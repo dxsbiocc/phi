@@ -2,7 +2,8 @@ import { realpathSync } from 'node:fs'
 import type { ExtensionFactory, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import {
   buildPhiRemoteProjectSystemPrompt,
-  filterPersonaContextFile
+  filterPersonaContextFile,
+  renderDelegationProtocolModule
 } from '../lib/phi-main-system-prompt'
 import type { PhiWorkMode } from '../host'
 import { loadRpcPromptPolicy } from '../lib/rpc-prompt-policy-reader'
@@ -65,6 +66,7 @@ export function createRpcPromptExtension(
       const recommendedKeys = new Set<string>()
       let cachedRenderKey = ''
       let cachedPrefixBlocks: readonly string[] = []
+      let cachedAgentsProtocolBlock = ''
       let cachedCapabilitiesBlock = ''
       let cachedWorkModePrompt: string | undefined
       let cachedRemoteCatalogEntries: CatalogCapabilityEntry[] = []
@@ -124,6 +126,10 @@ export function createRpcPromptExtension(
               activeTools: activeToolSet
             }
           )
+          const hasSpecialists = (policy.capabilities?.specialists?.length ?? 0) > 0
+          cachedAgentsProtocolBlock = hasSpecialists
+            ? `<phi_agents>\n${renderDelegationProtocolModule({ wrapperSupported: true })}\n</phi_agents>`
+            : ''
           const useGroupedLayout = process.env.PHI_GROUPED_CAPABILITIES !== '0'
           const remoteWrappers = policy.capabilities?.wrappers ?? []
           cachedCapabilitiesBlock = useGroupedLayout
@@ -216,6 +222,7 @@ export function createRpcPromptExtension(
         return {
           systemPrompt: [
             ...cachedPrefixBlocks,
+            ...(cachedAgentsProtocolBlock ? [cachedAgentsProtocolBlock] : []),
             ...(capabilitiesBlock ? [capabilitiesBlock] : []),
             ...(taskCandidatesBlock ? [taskCandidatesBlock] : []),
             ...(workModePrompt ? [workModePrompt] : [])

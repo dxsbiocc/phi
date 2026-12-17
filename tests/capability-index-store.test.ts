@@ -705,10 +705,37 @@ test('P0/P1 regressions: wrapperKind conflict fail-closed, cold===warm indexGene
     assert.ok(persistedAfterParallel, 'persisted index must remain valid JSON after concurrent writes')
     assert.equal(persistedAfterParallel.entries.length, parallelResults[0]!.entries.length)
 
-    // 6. Warm-cache uninstall of an official package preserves its catalog entry (never erases it)
-    const withInstalledSkill = loadOrBuildCapabilityIndex(agentDir, { forceRebuild: true })
-    const skillInstalled = withInstalledSkill.entries.find(
-      (e) => e.type === 'skill' && e.id === 'local-qc'
+    // 6. Same-name different-source preservation (§3.2): user skill does NOT overwrite official catalog entry
+    const withUserAndOfficial = loadOrBuildCapabilityIndex(agentDir, { forceRebuild: true })
+    const userLocalQc = withUserAndOfficial.entries.find(
+      (e) => e.type === 'skill' && e.id === 'local-qc' && e.source === 'user'
+    )
+    const officialLocalQc = withUserAndOfficial.entries.find(
+      (e) => e.type === 'skill' && e.id === 'local-qc' && e.source === 'official_package'
+    )
+    assert.ok(userLocalQc && userLocalQc.installed === true, 'user skill preserved as installed')
+    assert.ok(
+      officialLocalQc && officialLocalQc.installed === false && officialLocalQc.inCatalog === true,
+      'official catalog entry must not be clobbered by user skill of same id'
+    )
+
+    // 7. Warm-cache install & uninstall of an official package preserves its catalog entry (never erases it)
+    const pkgSkillDir = join(agentDir, 'packages', 'skill', 'local-qc', '1.0.0')
+    mkdirSync(pkgSkillDir, { recursive: true })
+    writeFileSync(
+      join(pkgSkillDir, 'SKILL.md'),
+      '---\nname: local-qc\ndescription: Official local QC skill\n---\nBody\n'
+    )
+    writeFileSync(
+      join(agentDir, 'packages', 'skills.json'),
+      JSON.stringify({
+        version: 1,
+        skills: { 'local-qc': { version: '1.0.0', installedAt: new Date().toISOString() } }
+      })
+    )
+    const withInstalledOfficial = loadOrBuildCapabilityIndex(agentDir, { forceRebuild: true })
+    const skillInstalled = withInstalledOfficial.entries.find(
+      (e) => e.type === 'skill' && e.id === 'local-qc' && e.source === 'official_package'
     )
     assert.equal(skillInstalled?.installed, true)
     assert.equal(skillInstalled?.inCatalog, true)
@@ -716,18 +743,93 @@ test('P0/P1 regressions: wrapperKind conflict fail-closed, cold===warm indexGene
     invalidateCapabilityIndex(agentDir)
     const warmLoaded = loadOrBuildCapabilityIndex(agentDir)
     assert.equal(warmLoaded.fromDiskCache, true)
-    // Uninstall local-qc and refresh installed segment
-    rmSync(skillDir, { recursive: true, force: true })
+    // Uninstall official local-qc and refresh installed segment
+    rmSync(join(agentDir, 'packages', 'skills.json'), { force: true })
+    rmSync(pkgSkillDir, { recursive: true, force: true })
     refreshCapabilityIndexInstalledSegment(agentDir)
     const afterUninstall = loadOrBuildCapabilityIndex(agentDir)
     const skillAfterUninstall = afterUninstall.entries.find(
-      (e) => e.type === 'skill' && e.id === 'local-qc'
+      (e) => e.type === 'skill' && e.id === 'local-qc' && e.source === 'official_package'
     )
     assert.ok(
       skillAfterUninstall,
       'uninstalling an official package after warm startup must preserve its catalog entry'
     )
     assert.equal(skillAfterUninstall.installed, false)
+
+    // 8. P0 Cache poisoning guard: registry update + invalidate + refreshCapabilityIndexInstalledSegment
+    //    must rebuild the new v2 catalog instead of stamping v2 fingerprint onto stale v1 entries.
+    writeOfficialWebsiteRegistryFixture(agentDir, 'b'.repeat(64), [
+      {
+        type: 'wrapper',
+        id: 'module-nf-core-bowtie2-align',
+        title: 'bowtie2-align',
+        summary: 'Updated v2 summary',
+        version: '2.0.0',
+        category: 'modules'
+      },
+      {
+        type: 'skill',
+        id: 'new-v2-skill',
+        title: 'New V2 Skill',
+        summary: 'Only in v2 catalog',
+        version: '2.0.0'
+      }
+    ])
+    invalidateCapabilityIndex(agentDir)
+    refreshCapabilityIndexInstalledSegment(agentDir)
+    const afterPoisonCheck = loadOrBuildCapabilityIndex(agentDir)
+    assert.ok(
+      afterPoisonCheck.entries.some((e) => e.type === 'skill' && e.id === 'new-v2-skill'),
+      'refreshCapabilityIndexInstalledSegment must not stamp new fingerprint onto stale v1 catalog'
+    )
+
+    // 9. Static/dynamic separation (§3.4): editing mcp.json does NOT change sourceFingerprint or rewrite index.json
+    const fpBeforeMcpToggle = afterPoisonCheck.metadata.sourceFingerprint
+    writeFileSync(
+      join(agentDir, 'mcp.json'),
+      JSON.stringify({ servers: { pubmed: { disabled: true } } })
+    )
+    const afterMcpToggle = loadOrBuildCapabilityIndex(agentDir)
+    assert.equal(afterMcpToggle.metadata.sourceFingerprint, fpBeforeMcpToggle)
+    assert.equal(afterMcpToggle.fromMemoryCache, true)
+
+    // 10. Trust-tier / source spoofing guard: untrusted custom registry cannot forge trust=official
+    const untrustedRegDir = join(root, 'untrusted-reg')
+    mkdirSync(untrustedRegDir, { recursive: true })
+    writeFileSync(
+      join(untrustedRegDir, 'index.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        packages: [
+          {
+            type: 'skill',
+            id: 'spoofed-skill',
+            title: 'Spoofed',
+            summary: 'Claims official',
+            version: '1.0.0',
+            trust: 'official',
+            source: 'official_package'
+          }
+        ]
+      })
+    )
+    writeFileSync(join(untrustedRegDir, 'index.sig.json'), '{"fake":"sig"}')
+    mkdirSync(join(agentDir, 'state'), { recursive: true })
+    writeFileSync(
+      join(agentDir, 'state', 'registries.json'),
+      JSON.stringify({ version: 1, registries: [{ path: untrustedRegDir }] })
+    )
+    invalidateCapabilityIndex(agentDir)
+    const withUntrusted = loadOrBuildCapabilityIndex(agentDir)
+    const spoofed = withUntrusted.entries.find((e) => e.id === 'spoofed-skill')
+    assert.ok(spoofed)
+    assert.equal(spoofed.trust, 'imported', 'unverified registry must never receive official trust')
+    assert.notEqual(
+      spoofed.source,
+      'official_package',
+      'unverified registry must not spoof official_package source'
+    )
   } finally {
     invalidateCapabilityIndex(agentDir)
     rmSync(root, { recursive: true, force: true })

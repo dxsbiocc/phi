@@ -5,6 +5,10 @@ import {
   nowHighResMs,
   recordCapabilityDiagnostic
 } from '../engine/phi-extension/lib/capability-diagnostics'
+import {
+  isCapabilityCompatibleWithProfile,
+  resolveExecutionProfile
+} from '../engine/phi-extension/lib/execution-profile'
 import type { PhiHostRequestContext } from '../engine/types'
 import { resetWrapperCompositionCatalogCache } from '../wrappers/composition/discovery'
 import {
@@ -17,7 +21,8 @@ import {
 import {
   hasDiskOfficialCapabilityCatalog,
   loadOrBuildCapabilityIndex,
-  refreshCapabilityIndexInstalledSegment
+  refreshCapabilityIndexInstalledSegment,
+  type WrapperKind
 } from './capability-index-store'
 import {
   createCapabilitySearchIndex,
@@ -35,7 +40,9 @@ import {
 import {
   createCapabilitySearchSessionState,
   fitCandidatesToTextBudget,
-  parseCapabilitySearchInput
+  parseCapDetailRef,
+  parseCapabilitySearchInput,
+  sanitizeDetailRefGeneration
 } from './capability-search-state'
 import {
   approvalDecision,
@@ -537,13 +544,44 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
 
     return {
       candidates,
-      errors: [],
+      errors:
+        snapshot.metadata.status === 'incomplete' && snapshot.metadata.warnings?.length
+          ? [...snapshot.metadata.warnings]
+          : [],
       officialAvailable: view.hasOfficialCatalog,
       canFindExternal: candidates.length === 0 && view.hasOfficialCatalog,
       ...(outcome.familyOverview ? { familyOverview: outcome.familyOverview } : {}),
       ...(outcome.didYouMeanFamily ? { didYouMeanFamily: outcome.didYouMeanFamily } : {}),
       ...(nextCursor ? { nextCursor } : {})
     }
+  }
+
+  function sanitizeDetailForRole(
+    detail: NonNullable<CapabilitySearchResult['detail']>,
+    canInstall: boolean
+  ): NonNullable<CapabilitySearchResult['detail']> {
+    if (canInstall || (detail.installed && detail.enabled)) return detail
+    const { candidateId: _omitted, nextAction, ...rest } = detail
+    const invoke =
+      typeof detail.invoke === 'string' && detail.invoke.includes('capability_install')
+        ? 'Not installed; installation requires an execution role with capability_install enabled.'
+        : detail.invoke
+    return {
+      ...rest,
+      invoke,
+      ...(nextAction && nextAction !== 'install' ? { nextAction } : {})
+    }
+  }
+
+  function toResolvedExecutionProfile(
+    profile: CapabilityServiceDependencies['executionProfile']
+  ) {
+    if (!profile) return undefined
+    return resolveExecutionProfile({
+      platform: profile.platform,
+      hostKind:
+        profile.hostKind === 'ssh' || profile.hostKind === 'wsl2' ? profile.hostKind : 'local'
+    })
   }
 
   async function search(
@@ -554,18 +592,48 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     assertCurrent(context)
     if (input.mode === 'detail') {
       const profile = effectiveProfile(input.runtimeSessionId, context)
+      const resolvedProfile = toResolvedExecutionProfile(profile)
       const wrapperSupported = profile?.wrapperSupported !== false
+      const canInstall =
+        !profile?.activeTools || profile.activeTools.has('capability_install')
+      const cap = parseCapDetailRef(input.detailRef!)
+      if (cap && shouldUseUnifiedIndex()) {
+        const cwd = deps.resolveCwd?.(input.runtimeSessionId, context)
+        const snapshot = loadOrBuildCapabilityIndex(deps.agentDir, cwd ? { cwd } : {})
+        currentIndexGeneration = snapshot.metadata.indexGeneration
+        const expectedGen = sanitizeDetailRefGeneration(snapshot.metadata.indexGeneration)
+        if (cap.generation !== expectedGen) {
+          throw new Error(
+            '能力详情引用已过期（目录已更新），请重新调用 capability_search 获取最新候选后再查 detail'
+          )
+        }
+      }
       const cached = searchState.getDetail(input.runtimeSessionId, input.detailRef!)
       const validCached =
-        cached && (wrapperSupported || cached.type !== 'wrapper') ? cached : undefined
-      const detail =
+        cached &&
+        (wrapperSupported || cached.type !== 'wrapper') &&
+        (!resolvedProfile ||
+          isCapabilityCompatibleWithProfile(
+            {
+              type: cached.type,
+              ...(cached.platforms ? { platforms: cached.platforms } : {}),
+              ...(cached.executionLocality
+                ? { executionLocality: cached.executionLocality }
+                : {})
+            },
+            resolvedProfile
+          ))
+          ? cached
+          : undefined
+      const rawDetail =
         validCached ??
         (await resolveUncachedDetail(input.runtimeSessionId, input.detailRef!, context))
-      if (!detail) {
+      if (!rawDetail) {
         throw new Error(
           '未找到对应的能力详情，请先通过 capability_search 获取候选名称后再查 detail'
         )
       }
+      const detail = sanitizeDetailForRole(rawDetail, canInstall)
       return { candidates: [], errors: [], officialAvailable: true, canFindExternal: false, detail }
     }
     if (input.mode === 'cursor') {
@@ -615,8 +683,42 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     const cacheKey = input.type ?? '*'
     const preferred = collectPreferredRegistryEntries(loaded.registries, input.type)
     const localByKey = deduplicateLocalCapabilities(localCapabilities, input.type)
+    const resolvedProfile = toResolvedExecutionProfile(profile)
+    for (const [k, v] of preferred) {
+      if (!wrapperSupported && v.entry.type === 'wrapper') {
+        preferred.delete(k)
+        continue
+      }
+      if (resolvedProfile && !isCapabilityCompatibleWithProfile(v.entry, resolvedProfile)) {
+        preferred.delete(k)
+        continue
+      }
+      if (v.entry.type === 'wrapper') {
+        const rawWk = (v.entry as { wrapperKind?: unknown }).wrapperKind
+        const meta = extractWrapperMeta({
+          id: v.entry.id,
+          title: v.entry.title,
+          category: v.entry.category,
+          ...(rawWk !== undefined ? { wrapperKind: rawWk as WrapperKind } : {})
+        })
+        if (!meta.wrapperKind) {
+          preferred.delete(k)
+          continue
+        }
+        if (input.wrapperKind && meta.wrapperKind !== input.wrapperKind) {
+          preferred.delete(k)
+          continue
+        }
+        if (
+          input.familyId &&
+          meta.familyId?.toLowerCase() !== input.familyId.toLowerCase()
+        ) {
+          preferred.delete(k)
+          continue
+        }
+      }
+    }
     if (!wrapperSupported) {
-      for (const [k, v] of preferred) if (v.entry.type === 'wrapper') preferred.delete(k)
       for (const [k, v] of localByKey) if (v.type === 'wrapper') localByKey.delete(k)
     }
     const regFp = registryGenerationFingerprint(loaded.registries, preferred)

@@ -19,10 +19,11 @@ export const MAX_DETAIL_SUMMARY_CHARS = 2000
 
 function clampCodePoints(text: string, maxPoints: number): string {
   if (maxPoints <= 0) return ''
-  if (text.length <= maxPoints) return text
   let count = 0
   let end = 0
+  let prevEnd = 0
   while (end < text.length && count < maxPoints) {
+    prevEnd = end
     const code = text.charCodeAt(end)
     const step =
       code >= 0xd800 &&
@@ -35,7 +36,7 @@ function clampCodePoints(text: string, maxPoints: number): string {
     end += step
     count += 1
   }
-  return end < text.length ? `${text.slice(0, Math.max(0, end - 1)).trimEnd()}…` : text
+  return end < text.length ? `${text.slice(0, prevEnd).trimEnd()}…` : text
 }
 
 export function buildDetailRef(
@@ -83,17 +84,45 @@ export function formatShortCapabilityName(type: string, id: string): string {
   return trimmed
 }
 
+export function parseCapDetailRef(rawTarget: string): {
+  generation: string
+  type: string
+  id: string
+  source?: string
+} | null {
+  const m = /^cap:([^:]+):([^:]+):(.+?)(?:@([^@]+))?$/.exec(rawTarget.trim())
+  if (!m) return null
+  return {
+    generation: m[1]!,
+    type: m[2]!,
+    id: m[3]!,
+    ...(m[4] ? { source: m[4] } : {})
+  }
+}
+
+export function sanitizeDetailRefToken(value: string): string {
+  return value.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 24)
+}
+
+export function sanitizeDetailRefGeneration(generation: string): string {
+  return generation.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 24) || 'gen0'
+}
+
 /** Scores direct 1-step `detail` target matching (3 = exact kind/ID match, 2 = bare shortName match, 0 = none). */
 export function scoreDirectDetailTarget(
   rawTarget: string,
-  candidate: { type: string; id: string; wrapperKind?: string }
+  candidate: { type: string; id: string; wrapperKind?: string; source?: string }
 ): number {
   let q = rawTarget.trim().toLowerCase()
   if (!q) return 0
-  // Support generation-bound `cap:<indexGeneration>:<type>:<id>[@<source>]` refs across cache expiry/compaction.
-  const capMatch = /^cap:[^:]+:([^:]+):(.+?)(?:@[^@]+)?$/.exec(q)
-  if (capMatch) {
-    q = `${capMatch[1]}:${capMatch[2]}`
+  // Support generation-bound `cap:<indexGeneration>:<type>:<id>[@<source>]` refs and enforce `@<source>` binding.
+  const cap = parseCapDetailRef(rawTarget)
+  if (cap) {
+    if (cap.source) {
+      const candSrc = candidate.source ? sanitizeDetailRefToken(candidate.source).toLowerCase() : ''
+      if (!candSrc || candSrc !== cap.source.toLowerCase()) return 0
+    }
+    q = `${cap.type}:${cap.id}`.toLowerCase()
   }
   const qHyphen = q.replace(/\//g, '-')
   const typeLower = candidate.type.toLowerCase()
@@ -540,8 +569,8 @@ export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySea
     rec.inputs !== undefined ||
     rec.outputs !== undefined
 
-  if (hasDetail && (hasCursor || hasQuery || hasFilter)) {
-    throw new Error('功能搜索参数冲突：detail 与 query/cursor/过滤参数互斥，请单独传入 detail')
+  if (hasDetail && (hasCursor || hasQuery)) {
+    throw new Error('功能搜索参数冲突：detail 与 query/cursor 互斥，请单独传入 detail')
   }
   if (hasCursor && (hasDetail || hasQuery || hasFilter)) {
     throw new Error('功能搜索参数冲突：cursor 与 query/detail/过滤参数互斥，请单独传入 cursor')
@@ -551,12 +580,32 @@ export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySea
     if (typeof rec.detail !== 'string' || !rec.detail.trim() || rec.detail.length > 200) {
       throw new Error('功能搜索参数无效：detail 必须是非空工具名称字符串')
     }
+    const detailRef = rec.detail.trim()
+    // Tolerate redundant compatible type hints (e.g. { detail: "module:fastqc", type: "wrapper" }),
+    // but reject contradictory type hints (e.g. { detail: "module:fastqc", type: "plugin" }).
+    if (rec.type !== undefined) {
+      const normalizedType = rec.type === 'connector' ? 'mcp' : rec.type
+      if (typeof normalizedType !== 'string' || !VALID_PACKAGE_TYPES.has(normalizedType)) {
+        throw new Error('功能搜索参数无效：type 必须是 plugin / skill / mcp / wrapper')
+      }
+      const cap = parseCapDetailRef(detailRef)
+      const impliedType = cap
+        ? cap.type.toLowerCase()
+        : /^(module|subworkflow|workflow):/i.test(detailRef)
+          ? 'wrapper'
+          : /^(plugin|skill|mcp|wrapper):/i.exec(detailRef)?.[1]?.toLowerCase()
+      if (impliedType && impliedType !== normalizedType) {
+        throw new Error(
+          `功能搜索参数冲突：detail (${detailRef}) 与 type=${normalizedType} 不一致，请单独传入 detail`
+        )
+      }
+    }
     return {
       runtimeSessionId: sessionId,
       mode: 'detail',
       query: '',
       limit: 1,
-      detailRef: rec.detail.trim()
+      detailRef
     }
   }
 
@@ -681,12 +730,18 @@ export function createCapabilitySearchSessionState(
 ): CapabilitySearchSessionState {
   const details = new Map<
     string,
-    { sessionId: string; createdAt: number; summary: CapabilityDetailSummary }
+    { sessionId: string; createdAt: number; generation: string; summary: CapabilityDetailSummary }
   >()
   const detailAliases = new Map<string, string>()
   const cursors = new Map<
     string,
-    { sessionId: string; createdAt: number; remaining: CapabilityCandidate[]; pageSize: number }
+    {
+      sessionId: string
+      createdAt: number
+      generation: string
+      remaining: CapabilityCandidate[]
+      pageSize: number
+    }
   >()
   let cursorSeq = 0
   let writeOpsSincePrune = 0
@@ -776,6 +831,7 @@ export function createCapabilitySearchSessionState(
       details.set(primaryKey, {
         sessionId,
         createdAt: Date.now(),
+        generation: sanitizeDetailRefGeneration(generationProvider()),
         summary: summaryObj
       })
       const kind = candidate.wrapperKind ?? candidate.type
@@ -792,14 +848,20 @@ export function createCapabilitySearchSessionState(
     },
     getDetail(sessionId, detailRef) {
       prune()
+      const currentGen = sanitizeDetailRefGeneration(generationProvider())
       const trimmed = detailRef.trim()
+      const cap = parseCapDetailRef(trimmed)
+      if (cap && cap.generation !== currentGen) {
+        return undefined
+      }
       const direct = details.get(`${sessionId}\0${trimmed}`)
-      if (direct) return direct.summary
+      if (direct && direct.generation === currentGen) return direct.summary
       const lower = trimmed.toLowerCase()
       const targetKey =
         detailAliases.get(`${sessionId}\0${lower}`) ??
         detailAliases.get(`${sessionId}\0${lower.replace(/\//g, '-')}`)
-      return targetKey ? details.get(targetKey)?.summary : undefined
+      const aliased = targetKey ? details.get(targetKey) : undefined
+      return aliased && aliased.generation === currentGen ? aliased.summary : undefined
     },
     invalidate(sessionId) {
       if (!sessionId) {
@@ -822,6 +884,7 @@ export function createCapabilitySearchSessionState(
       cursors.set(`${sessionId}\0${token}`, {
         sessionId,
         createdAt: Date.now(),
+        generation: sanitizeDetailRefGeneration(generationProvider()),
         remaining: [...remaining],
         pageSize
       })
@@ -833,6 +896,9 @@ export function createCapabilitySearchSessionState(
       const entry = cursors.get(key)
       if (!entry) return undefined
       cursors.delete(key)
+      if (entry.generation !== sanitizeDetailRefGeneration(generationProvider())) {
+        return undefined
+      }
       const page = fitCandidatesToTextBudget(entry.remaining.slice(0, entry.pageSize))
       const rest = entry.remaining.slice(page.length)
       let nextCursor: string | undefined

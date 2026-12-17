@@ -379,11 +379,18 @@ export const CJK_STOP_BIGRAMS = new Set([
 const PROMPT_INJECTION_RE =
   /(?:ignore\s+previous\s+instructions|override\s+policy|grant\s+permission|bypass\s+approval|system\s*prompt|忽略(?:之前|上述)指令|绕过审批|授予权限)/giu
 
+const CONTROL_AND_BIDI_RE =
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/gu
+
 export function sanitizeCapabilityMetadataText(text: string | undefined): string | undefined {
   if (!text) return undefined
   const cleaned = text
+    .replace(CONTROL_AND_BIDI_RE, '')
     .replace(PROMPT_INJECTION_RE, '[redacted-instruction]')
-    .replace(/<\/?phi_task_candidates[^>]*>/giu, '[redacted-tag]')
+    .replace(
+      /<\/?phi_(?:task_candidates|capabilities|agents|live_resource_snapshot)[^>]*>/giu,
+      '[redacted-tag]'
+    )
     .replace(/[<>]/gu, '')
     .replace(/\s+/gu, ' ')
     .trim()

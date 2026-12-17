@@ -424,7 +424,8 @@ export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): 
     inspectMcpAuth: (params) => inspectConnectorAuthStatus(params, options, checkApiKeyVerified),
     checkIndexMcpAuth: async ({ id, authKind, authUrl, installed }) => {
       if (authKind === 'api-key') {
-        const apiKey = tryApiKeyConnector(id, apiKeyConnectorUrl(id))
+        const effectiveUrl = authUrl ?? apiKeyConnectorUrl(id)
+        const apiKey = tryApiKeyConnector(id, effectiveUrl)
         if (!apiKey) return { authRequired: 'api-key', authenticated: false }
         const authenticated = installed
           ? await checkApiKeyVerified(id).catch(() => false)

@@ -1,5 +1,5 @@
 import { PLAN_INSPECT_STEP_AGENT } from '../../../shared/planRunTypes'
-import { MAIN_PROMPT_MODULES } from '../engine/phi-extension/lib/generated-main-prompts'
+import { renderDelegationProtocolModule } from '../engine/phi-extension/lib/phi-main-system-prompt'
 import type { PhiAgentDefinition } from './definition'
 
 export const RESEARCH_RESULT_REVIEW =
@@ -12,6 +12,8 @@ export interface BuildAgentLeaderPromptOptions {
    * directory.
    */
   readonly omitAgentList?: boolean
+  /** When false (native Windows without WSL2), omit Wrapper delegation instructions. */
+  readonly wrapperSupported?: boolean
 }
 
 /**
@@ -22,14 +24,18 @@ export function buildAgentLeaderPrompt(
   agents: readonly PhiAgentDefinition[],
   options: BuildAgentLeaderPromptOptions = {}
 ): string {
+  const wrapperSupported = options.wrapperSupported !== false
   const visibleAgents = agents.filter(
-    (agent) => agent.invocation !== 'host' && agent.name !== PLAN_INSPECT_STEP_AGENT
+    (agent) =>
+      agent.invocation !== 'host' &&
+      agent.name !== PLAN_INSPECT_STEP_AGENT &&
+      (wrapperSupported || agent.name !== 'Wrapper')
   )
   if (visibleAgents.length === 0) return ''
 
   const protocolLines = [
     '<phi_agents>',
-    MAIN_PROMPT_MODULES['03-delegation-protocol'],
+    renderDelegationProtocolModule({ wrapperSupported }),
     `- ${RESEARCH_RESULT_REVIEW}`
   ]
 

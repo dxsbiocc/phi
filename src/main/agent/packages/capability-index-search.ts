@@ -187,10 +187,16 @@ export function selectFromPreindexedWrapperCatalog<TCore, TOut>(params: {
   let extendedFamilies: Set<string> | undefined
   for (const [key, local] of extraLocalWrappers) {
     const tools = local.tools ?? []
-    const extracted = extractWrapperMeta({ id: local.id, title: local.title, tools })
-    const resolvedKind: WrapperKind | undefined =
-      extracted.wrapperKind ??
-      (local.source === 'local_custom' || local.source === 'local' ? 'module' : undefined)
+    const extracted = extractWrapperMeta({
+      id: local.id,
+      title: local.title,
+      category: local.category,
+      tools
+    })
+    const resolvedKind: WrapperKind | undefined = extracted.unverifiedKind
+      ? undefined
+      : (extracted.wrapperKind ??
+        (local.source === 'local_custom' || local.source === 'local' ? 'module' : undefined))
     if (!resolvedKind) continue
     const meta = { ...extracted, wrapperKind: resolvedKind }
     if (
@@ -246,7 +252,9 @@ export function selectFromPreindexedWrapperCatalog<TCore, TOut>(params: {
       .toLowerCase()
       .replace(new RegExp(`\\b${(detectedFamily?.matchedToken ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g'), ' ')
       .trim()
-    return /[\u4e00-\u9fff]{2,}/.test(cleaned)
+    if (/[\u4e00-\u9fff]{2,}/.test(cleaned)) return true
+    if (lockedFamily !== undefined && /[a-z0-9]{2,}/.test(cleaned)) return true
+    return false
   })()
 
   const detectedFamilyEntries =
@@ -518,14 +526,14 @@ export function getCapabilityIndexSearchView(
 
   for (const entry of snapshot.entries) {
     const key = `${entry.type}:${entry.id}`
+    if (entry.source === 'official_package' || entry.trust === 'official') {
+      hasOfficialCatalog = true
+    }
     if (entry.installed) {
       installedByKey.set(key, entry)
       if (entry.packageId) installedByKey.set(`${entry.type}:${entry.packageId}`, entry)
     } else {
       if (!catalogByKey.has(key)) catalogByKey.set(key, entry)
-      if (entry.source === 'official_package' || entry.trust === 'official') {
-        hasOfficialCatalog = true
-      }
     }
   }
 
@@ -539,10 +547,12 @@ export function getCapabilityIndexSearchView(
 
   const pushDoc = (key: string, entry: CapabilityIndexEntry): void => {
     if (entry.type === 'wrapper') {
-      const kind =
-        entry.wrapperKind ??
-        extractWrapperMeta({ id: entry.id, title: entry.name, category: entry.category })
-          .wrapperKind
+      const kind = extractWrapperMeta({
+        id: entry.id,
+        title: entry.name,
+        category: entry.category,
+        wrapperKind: entry.wrapperKind
+      }).wrapperKind
       // Fail-closed (§3.2): wrappers with unknown/conflicting wrapperKind remain in catalogByKey
       // for direct exact-ID detail lookup, but are excluded from active search recommendations.
       if (!kind) return
@@ -564,7 +574,10 @@ export function getCapabilityIndexSearchView(
   }
 
   for (const [key, entry] of catalogByKey) pushDoc(key, entry)
+  const seenInstalledEntries = new Set<CapabilityIndexEntry>()
   for (const [key, entry] of installedByKey) {
+    if (seenInstalledEntries.has(entry)) continue
+    seenInstalledEntries.add(entry)
     if (catalogByKey.has(key)) continue
     if (entry.packageId && catalogByKey.has(`${entry.type}:${entry.packageId}`)) continue
     pushDoc(key, entry)
@@ -577,9 +590,12 @@ export function getCapabilityIndexSearchView(
   ])
   for (const doc of docsByType.get('wrapper') ?? []) {
     const e = doc.indexEntry
-    const kind =
-      e.wrapperKind ??
-      extractWrapperMeta({ id: e.id, title: e.name, category: e.category }).wrapperKind
+    const kind = extractWrapperMeta({
+      id: e.id,
+      title: e.name,
+      category: e.category,
+      wrapperKind: e.wrapperKind
+    }).wrapperKind
     if (kind) wrapperDocsByKind.get(kind)?.push(doc)
   }
 
@@ -744,12 +760,32 @@ export function selectEntriesFromCapabilityIndexView(params: {
     }
   }
 
+  const matchesExplicitWrapperFilters = (entry: CapabilityIndexEntry | undefined): boolean => {
+    if (!input.wrapperKind && !input.familyId) return true
+    if (!entry || entry.type !== 'wrapper') return false
+    if (input.wrapperKind) {
+      const kind = extractWrapperMeta({
+        id: entry.id,
+        title: entry.name,
+        category: entry.category,
+        wrapperKind: entry.wrapperKind
+      }).wrapperKind
+      if (kind !== input.wrapperKind) return false
+    }
+    if (input.familyId) {
+      const fam = entry.familyId?.toLowerCase()
+      if (!fam || fam !== input.familyId.toLowerCase()) return false
+    }
+    return true
+  }
+
   const indexHits = new Map<string, { entry: CapabilityIndexEntry; score: number }>()
   if (targetBm25.docCount > 0) {
     const bm25Cap = Math.max(24, input.limit * 2)
     for (const hit of searchCapabilityIndex(targetBm25, input.query, bm25Cap)) {
       if (!wrapperSupported && hit.entry.indexEntry.type === 'wrapper') continue
       if (!isEntryCompatible(hit.entry.indexEntry)) continue
+      if (!matchesExplicitWrapperFilters(hit.entry.indexEntry)) continue
       indexHits.set(hit.entry.key, { entry: hit.entry.indexEntry, score: hit.score })
     }
   }
@@ -759,6 +795,9 @@ export function selectEntriesFromCapabilityIndexView(params: {
     for (const hit of searchCapabilityIndex(localIndex, input.query, localIndex.docCount)) {
       if (!wrapperSupported && hit.entry.type === 'wrapper') continue
       const mergeKey = resolveLocalMergeKey(hit.entry)
+      const linkedEntry = view.catalogByKey.get(mergeKey) ?? view.installedByKey.get(mergeKey)
+      if (linkedEntry && !isEntryCompatible(linkedEntry)) continue
+      if (linkedEntry && !matchesExplicitWrapperFilters(linkedEntry)) continue
       const prior = localHits.get(mergeKey)
       if (!prior || hit.score > prior.score) {
         localHits.set(mergeKey, { entry: hit.entry, score: hit.score })
@@ -767,24 +806,28 @@ export function selectEntriesFromCapabilityIndexView(params: {
   }
 
   const matchedKeys = new Set<string>([...indexHits.keys(), ...localHits.keys()])
-  const merged = [...matchedKeys].map((key) => {
-    const idxHit = indexHits.get(key)
-    const indexEntry = idxHit?.entry ?? view.catalogByKey.get(key) ?? view.installedByKey.get(key)
-    const local = localHits.get(key)?.entry ?? localByMergedKey.get(key)
-    const rank =
-      indexEntry?.trust === 'official' || indexEntry?.source === 'official_package'
-        ? 0
-        : indexEntry?.trust === 'builtin'
-          ? 1
-          : 2
-    return {
-      ...(indexEntry ? { indexEntry } : {}),
-      ...(local ? { local } : {}),
-      id: indexEntry?.id ?? local!.id,
-      score: Math.max(idxHit?.score ?? 0, localHits.get(key)?.score ?? 0),
-      rank
-    }
-  })
+  const merged = [...matchedKeys]
+    .map((key) => {
+      const idxHit = indexHits.get(key)
+      const indexEntry = idxHit?.entry ?? view.catalogByKey.get(key) ?? view.installedByKey.get(key)
+      if (indexEntry && !isEntryCompatible(indexEntry)) return undefined
+      if (indexEntry && !matchesExplicitWrapperFilters(indexEntry)) return undefined
+      const local = localHits.get(key)?.entry ?? localByMergedKey.get(key)
+      const rank =
+        indexEntry?.trust === 'official' || indexEntry?.source === 'official_package'
+          ? 0
+          : indexEntry?.trust === 'builtin'
+            ? 1
+            : 2
+      return {
+        ...(indexEntry ? { indexEntry } : {}),
+        ...(local ? { local } : {}),
+        id: indexEntry?.id ?? local!.id,
+        score: Math.max(idxHit?.score ?? 0, localHits.get(key)?.score ?? 0),
+        rank
+      }
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== undefined)
 
   const sortedMerged = merged.sort(
     (a, b) => b.score - a.score || a.rank - b.rank || a.id.localeCompare(b.id, 'en')
@@ -802,17 +845,20 @@ export function selectEntriesFromCapabilityIndexView(params: {
       if (itemType !== 'wrapper') continue
       const key = `wrapper:${item.id}`
       const cached = view.wrapperCatalog.byKey.get(key)
-      const kind =
-        cached?.wrapperKind ??
-        item.indexEntry?.wrapperKind ??
-        extractWrapperMeta({
-          id: item.id,
-          title: item.indexEntry?.name ?? item.local?.title ?? item.id,
-          tools: item.indexEntry?.tools ?? item.local?.tools
-        }).wrapperKind ??
-        (item.local?.source === 'local_custom' || item.local?.source === 'local'
-          ? 'module'
-          : undefined)
+      const extractedKind = extractWrapperMeta({
+        id: item.id,
+        title: item.indexEntry?.name ?? item.local?.title ?? item.id,
+        category: item.indexEntry?.category ?? item.local?.category,
+        wrapperKind: item.indexEntry?.wrapperKind,
+        tools: item.indexEntry?.tools ?? item.local?.tools
+      })
+      const kind = extractedKind.unverifiedKind
+        ? undefined
+        : (cached?.wrapperKind ??
+          extractedKind.wrapperKind ??
+          (item.local?.source === 'local_custom' || item.local?.source === 'local'
+            ? 'module'
+            : undefined))
       if (!kind) continue
       wrapperItems.push({
         item,
@@ -844,7 +890,7 @@ export function selectEntriesFromCapabilityIndexView(params: {
     if (wrapperItems.length > 0) {
       const typed = rankTypedWrappers(
         wrapperItems,
-        { query: input.query, limit: input.limit },
+        { query: input.query, limit: input.limit + 20 },
         view.wrapperCatalog.knownFamilies
       )
       const rankedWrappers = typed.ranked.map((r) => r.item)
@@ -916,7 +962,8 @@ export function findDirectDetailInCapabilityIndexView(params: {
       const rank = scoreDirectDetailTarget(rawTarget, {
         type: entry.type,
         id: entry.id,
-        wrapperKind: entry.wrapperKind
+        wrapperKind: entry.wrapperKind,
+        source: entry.source
       })
       if (rank > bestRank) {
         bestRank = rank
@@ -944,7 +991,8 @@ export function findDirectDetailInCapabilityIndexView(params: {
     const rank = scoreDirectDetailTarget(rawTarget, {
       type: local.type,
       id: local.id,
-      wrapperKind: wMeta?.wrapperKind
+      wrapperKind: wMeta?.wrapperKind,
+      source: local.source
     })
     if (rank > bestRank) {
       bestRank = rank

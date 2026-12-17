@@ -696,6 +696,11 @@ export function rankTypedWrappers<T>(
           }
         }
         if (explicitFamily && !opMatched) continue
+        if (!explicitFamily && !opMatched && w.baseScore <= 0 && !signals.wantsBamStatsBundle) {
+          // §4.2: when the family is known and an explicit operation hint is misspelled/unmatched,
+          // do not fall back to arbitrary alphabetical family members.
+          continue
+        }
       }
     }
 

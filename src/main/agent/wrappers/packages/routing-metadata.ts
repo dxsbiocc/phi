@@ -58,10 +58,10 @@ export function inferWrapperKind(input: {
   category?: string
   wrapperKind?: unknown
 }): RoutingWrapperKind | undefined {
-  const explicitKind =
-    typeof input.wrapperKind === 'string' && VALID_WRAPPER_KINDS.has(input.wrapperKind)
-      ? (input.wrapperKind as RoutingWrapperKind)
-      : undefined
+  const explicitRaw = typeof input.wrapperKind === 'string' ? input.wrapperKind.trim() : ''
+  // Unrecognized non-empty explicit wrapperKind -> fail-closed (§3.2)
+  if (explicitRaw && !VALID_WRAPPER_KINDS.has(explicitRaw)) return undefined
+  const explicitKind = explicitRaw ? (explicitRaw as RoutingWrapperKind) : undefined
   const catRaw = input.category?.trim()
   const catKind = kindFromCategory(catRaw)
   // Unrecognized non-empty category -> fail-closed
