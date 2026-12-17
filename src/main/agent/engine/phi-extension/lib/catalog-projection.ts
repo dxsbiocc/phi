@@ -8,10 +8,7 @@
 
 import type { CapabilityMcpToolSummary } from './capabilities-block'
 import type { CatalogCapabilityEntry } from './capability-discovery-types'
-import type {
-  RpcPromptCapabilities,
-  RpcPromptCapabilityCatalogPackage
-} from './rpc-prompt-policy'
+import type { RpcPromptCapabilities, RpcPromptCapabilityCatalogPackage } from './rpc-prompt-policy'
 
 export function normalizeMcpCatalogAlias(value: string): string {
   return value.trim().toLowerCase().replaceAll('_', '-')
@@ -45,6 +42,10 @@ export function inferCatalogExecutionLocality(
   return 'remote_worker_supported'
 }
 
+function optionalNonEmptyArray<T>(values: readonly T[] | undefined): readonly T[] | undefined {
+  return values && values.length > 0 ? values : undefined
+}
+
 export function projectCatalogPackageToDiscoveryEntry(
   pkg: RpcPromptCapabilityCatalogPackage,
   generation: string
@@ -56,6 +57,11 @@ export function projectCatalogPackageToDiscoveryEntry(
     ...(pkg.entry ? [pkg.entry] : [])
   ]
   const platforms = filterValidPlatforms(pkg.platforms)
+  const requiredSteps = optionalNonEmptyArray(pkg.requiredSteps)
+  const includedTools = optionalNonEmptyArray(pkg.includedTools)
+  const tags = optionalNonEmptyArray(pkg.tags)
+  const inputs = optionalNonEmptyArray(pkg.inputs)
+  const outputs = optionalNonEmptyArray(pkg.outputs)
   return {
     ref: { kind: pkg.type, source: 'official_package', packageId: pkg.id, id: pkg.id },
     title: pkg.title,
@@ -64,13 +70,13 @@ export function projectCatalogPackageToDiscoveryEntry(
     ...(pkg.familyId ? { familyId: pkg.familyId } : {}),
     ...(pkg.operation ? { operation: pkg.operation } : {}),
     ...(pkg.stage ? { stage: pkg.stage } : {}),
-    ...(pkg.requiredSteps && pkg.requiredSteps.length > 0 ? { requiredSteps: pkg.requiredSteps } : {}),
-    ...(pkg.includedTools && pkg.includedTools.length > 0 ? { includedTools: pkg.includedTools } : {}),
+    ...(requiredSteps ? { requiredSteps } : {}),
+    ...(includedTools ? { includedTools } : {}),
     ...(platforms ? { platforms } : {}),
-    ...(pkg.tags && pkg.tags.length > 0 ? { tags: pkg.tags } : {}),
+    ...(tags ? { tags } : {}),
     ...(mergedAliases.length > 0 ? { aliases: [...new Set(mergedAliases)] } : {}),
-    ...(pkg.inputs && pkg.inputs.length > 0 ? { inputs: pkg.inputs } : {}),
-    ...(pkg.outputs && pkg.outputs.length > 0 ? { outputs: pkg.outputs } : {}),
+    ...(inputs ? { inputs } : {}),
+    ...(outputs ? { outputs } : {}),
     generation,
     executionLocality: inferCatalogExecutionLocality(pkg.type, pkg.executionLocality),
     installed: pkg.installed === true,
@@ -78,22 +84,57 @@ export function projectCatalogPackageToDiscoveryEntry(
   }
 }
 
-export function buildRemoteCatalogEntriesFromProjection(
+function recordSpecialistSkillAliases(
+  skill: NonNullable<RpcPromptCapabilities['skills']>[number],
+  installedSpecialistNames: ReadonlySet<string>,
+  specialistSkillAliases: Map<string, string[]>
+): boolean {
+  if (!skill.attachTo || skill.attachTo.length === 0 || skill.attachTo.includes('main')) {
+    return false
+  }
+  const matchingOwners = skill.attachTo.filter((owner) => installedSpecialistNames.has(owner))
+  if (matchingOwners.length === 0) return false
+  for (const owner of matchingOwners) {
+    const list = specialistSkillAliases.get(owner) ?? []
+    list.push(skill.name)
+    if (skill.description) list.push(skill.description)
+    specialistSkillAliases.set(owner, list)
+  }
+  return true
+}
+
+function shouldSkipCatalogPackage(
+  pkg: RpcPromptCapabilityCatalogPackage,
+  installed: {
+    wrappers: ReadonlySet<string>
+    skills: ReadonlySet<string>
+    specialists: ReadonlySet<string>
+    mcpServers: ReadonlySet<string>
+  }
+): boolean {
+  if (pkg.type === 'wrapper') return installed.wrappers.has(pkg.id)
+  if (pkg.type === 'skill') return installed.skills.has(pkg.id)
+  if (pkg.type === 'mcp') return installed.mcpServers.has(normalizeMcpCatalogAlias(pkg.id))
+  if (pkg.type === 'plugin') {
+    return (
+      pkg.installed === true ||
+      installed.specialists.has(pkg.id) ||
+      (pkg.entry !== undefined && installed.specialists.has(pkg.entry))
+    )
+  }
+  return false
+}
+
+function appendRemoteWrappersAndMcp(
   capabilities: RpcPromptCapabilities | undefined,
   remoteMcpTools: readonly CapabilityMcpToolSummary[],
-  generation: string
-): CatalogCapabilityEntry[] {
-  const entries: CatalogCapabilityEntry[] = []
-  const installedWrapperIds = new Set<string>()
-  const installedSkillIds = new Set<string>()
-  const installedSpecialistNames = new Set<string>(
-    (capabilities?.specialists ?? []).map((sp) => sp.name)
-  )
-  const specialistSkillAliases = new Map<string, string[]>()
+  generation: string,
+  entries: CatalogCapabilityEntry[]
+): { installedWrappers: Set<string>; connectedMcpServers: Set<string> } {
+  const installedWrappers = new Set<string>()
   const connectedMcpServers = new Set<string>()
-
   for (const w of capabilities?.wrappers ?? []) {
-    installedWrapperIds.add(w.id)
+    installedWrappers.add(w.id)
     const platforms = filterValidPlatforms(w.platforms)
     entries.push({
       ref: { kind: 'wrapper', source: 'official_package', id: w.id },
@@ -105,49 +146,6 @@ export function buildRemoteCatalogEntriesFromProjection(
       ...(w.tools && w.tools.length > 0 ? { aliases: w.tools } : {}),
       generation,
       executionLocality: inferCatalogExecutionLocality('wrapper', w.executionLocality),
-      installed: true,
-      active: true
-    })
-  }
-  for (const s of capabilities?.skills ?? []) {
-    if (s.hide === true) continue
-    installedSkillIds.add(s.name)
-    if (
-      s.attachTo &&
-      s.attachTo.length > 0 &&
-      !s.attachTo.includes('main') &&
-      s.attachTo.some((owner) => installedSpecialistNames.has(owner))
-    ) {
-      for (const owner of s.attachTo) {
-        if (!installedSpecialistNames.has(owner)) continue
-        const list = specialistSkillAliases.get(owner) ?? []
-        list.push(s.name)
-        if (s.description) list.push(s.description)
-        specialistSkillAliases.set(owner, list)
-      }
-      continue
-    }
-    entries.push({
-      ref: { kind: 'skill', source: 'plugin', id: s.name },
-      title: s.name,
-      summary: s.description,
-      generation,
-      executionLocality: 'remote_worker_supported',
-      installed: true,
-      active: true,
-      guidanceOnly: true
-    })
-  }
-  for (const sp of capabilities?.specialists ?? []) {
-    if (sp.name === 'General') continue
-    const extraAliases = specialistSkillAliases.get(sp.name)
-    entries.push({
-      ref: { kind: 'specialist', source: 'plugin', id: sp.name },
-      title: sp.name,
-      summary: sp.description ?? sp.delegation,
-      ...(extraAliases && extraAliases.length > 0 ? { aliases: extraAliases } : {}),
-      generation,
-      executionLocality: 'remote_worker_supported',
       installed: true,
       active: true
     })
@@ -167,18 +165,63 @@ export function buildRemoteCatalogEntriesFromProjection(
       active: mcp.active
     })
   }
+  return { installedWrappers, connectedMcpServers }
+}
+
+export function buildRemoteCatalogEntriesFromProjection(
+  capabilities: RpcPromptCapabilities | undefined,
+  remoteMcpTools: readonly CapabilityMcpToolSummary[],
+  generation: string
+): CatalogCapabilityEntry[] {
+  const entries: CatalogCapabilityEntry[] = []
+  const installedSkills = new Set<string>()
+  const installedSpecialists = new Set<string>(
+    (capabilities?.specialists ?? []).map((sp) => sp.name)
+  )
+  const specialistSkillAliases = new Map<string, string[]>()
+  const { installedWrappers, connectedMcpServers } = appendRemoteWrappersAndMcp(
+    capabilities,
+    remoteMcpTools,
+    generation,
+    entries
+  )
+  for (const s of capabilities?.skills ?? []) {
+    if (s.hide === true) continue
+    installedSkills.add(s.name)
+    if (recordSpecialistSkillAliases(s, installedSpecialists, specialistSkillAliases)) continue
+    entries.push({
+      ref: { kind: 'skill', source: 'plugin', id: s.name },
+      title: s.name,
+      summary: s.description,
+      generation,
+      executionLocality: 'remote_worker_supported',
+      installed: true,
+      active: true,
+      guidanceOnly: true
+    })
+  }
+  for (const sp of capabilities?.specialists ?? []) {
+    if (sp.name === 'General') continue
+    const extraAliases = optionalNonEmptyArray(specialistSkillAliases.get(sp.name))
+    entries.push({
+      ref: { kind: 'specialist', source: 'plugin', id: sp.name },
+      title: sp.name,
+      summary: sp.description ?? sp.delegation,
+      ...(extraAliases ? { aliases: [...extraAliases] } : {}),
+      generation,
+      executionLocality: 'remote_worker_supported',
+      installed: true,
+      active: true
+    })
+  }
+  const installed = {
+    wrappers: installedWrappers,
+    skills: installedSkills,
+    specialists: installedSpecialists,
+    mcpServers: connectedMcpServers
+  }
   for (const pkg of capabilities?.catalogPackages ?? []) {
-    if (pkg.type === 'wrapper' && installedWrapperIds.has(pkg.id)) continue
-    if (pkg.type === 'skill' && installedSkillIds.has(pkg.id)) continue
-    if (
-      pkg.type === 'plugin' &&
-      (pkg.installed === true ||
-        installedSpecialistNames.has(pkg.id) ||
-        (pkg.entry !== undefined && installedSpecialistNames.has(pkg.entry)))
-    ) {
-      continue
-    }
-    if (pkg.type === 'mcp' && connectedMcpServers.has(normalizeMcpCatalogAlias(pkg.id))) continue
+    if (shouldSkipCatalogPackage(pkg, installed)) continue
     entries.push(projectCatalogPackageToDiscoveryEntry(pkg, generation))
   }
   return entries

@@ -129,23 +129,18 @@ export function scoreDirectDetailTarget(
   const idLower = candidate.id.trim().toLowerCase()
   const shortName = formatShortCapabilityName(candidate.type, candidate.id).toLowerCase()
   const kind = (candidate.wrapperKind ?? candidate.type).toLowerCase()
-  const canonical =
-    candidate.type === 'wrapper' ? formatCanonicalWrapperId(candidate.id)?.toLowerCase() : undefined
-  if (
-    q === idLower ||
-    (canonical !== undefined && q === canonical) ||
-    q === `${kind}:${shortName}` ||
-    qHyphen === `${kind}:${shortName}` ||
-    q === `${typeLower}:${shortName}` ||
-    qHyphen === `${typeLower}:${shortName}` ||
-    q === `${typeLower}:${idLower}`
-  ) {
-    return 3
+  const exactTargets = new Set<string>([
+    idLower,
+    `${kind}:${shortName}`,
+    `${typeLower}:${shortName}`,
+    `${typeLower}:${idLower}`
+  ])
+  if (candidate.type === 'wrapper') {
+    const canonical = formatCanonicalWrapperId(candidate.id)?.toLowerCase()
+    if (canonical) exactTargets.add(canonical)
   }
-  if (q === shortName || qHyphen === shortName) {
-    return 2
-  }
-  return 0
+  if (exactTargets.has(q) || exactTargets.has(qHyphen)) return 3
+  return q === shortName || qHyphen === shortName ? 2 : 0
 }
 
 function buildInvokeGuidance(candidate: CapabilityCandidate, canonicalWrapperId?: string): string {
@@ -175,6 +170,37 @@ function buildInvokeGuidance(candidate: CapabilityCandidate, canonicalWrapperId?
     : `Install via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }) to enable this plugin.`
 }
 
+function stringArraySlice(value: unknown, max: number): string[] {
+  return Array.isArray(value)
+    ? value.filter((s): s is string => typeof s === 'string').slice(0, max)
+    : []
+}
+
+function buildItemScopeDiffNote(
+  item: Record<string, unknown>,
+  shortCounts: ReadonlyMap<string, number>,
+  flags: { hasMixedWrapperKinds: boolean; hasSubworkflows: boolean }
+): string | undefined {
+  if (typeof item.diff === 'string' && item.diff.trim()) return item.diff.trim()
+  const type = typeof item.type === 'string' ? item.type : 'wrapper'
+  const id = typeof item.id === 'string' ? item.id : ''
+  const kind = typeof item.wrapperKind === 'string' ? item.wrapperKind : type
+  const short = formatShortCapabilityName(type, id).toLowerCase()
+  const isCollision = (shortCounts.get(short) ?? 0) > 1
+  if (!isCollision && !flags.hasMixedWrapperKinds && !flags.hasSubworkflows) return undefined
+  if (kind === 'module') return '单项 module（仅执行单步操作，不附带额外前置或后置步骤）'
+  if (kind === 'workflow') return '完整端到端 workflow（覆盖全流程，仅在需要完整流程时选用）'
+  if (kind === 'subworkflow') {
+    const steps = stringArraySlice(item.requiredSteps, 4)
+    const outputs = stringArraySlice(item.outputs, 4)
+    const parts: string[] = ['阶段 subworkflow']
+    if (steps.length > 0) parts.push(`必经步骤: ${steps.join(' -> ')}`)
+    else if (outputs.length > 0) parts.push(`产物: ${outputs.join(', ')}`)
+    return parts.join('；')
+  }
+  return isCollision ? `类型: ${kind}` : undefined
+}
+
 function deriveScopeDiffNotes(
   items: readonly Record<string, unknown>[]
 ): ReadonlyArray<string | undefined> {
@@ -195,36 +221,8 @@ function deriveScopeDiffNotes(
       Number(kinds.has('workflow')) >=
     2
   const hasSubworkflows = items.filter((i) => i.wrapperKind === 'subworkflow').length >= 2
-
-  return items.map((item) => {
-    if (typeof item.diff === 'string' && item.diff.trim()) return item.diff.trim()
-    const type = typeof item.type === 'string' ? item.type : 'wrapper'
-    const id = typeof item.id === 'string' ? item.id : ''
-    const kind = typeof item.wrapperKind === 'string' ? item.wrapperKind : type
-    const short = formatShortCapabilityName(type, id).toLowerCase()
-    const isCollision = (shortCounts.get(short) ?? 0) > 1
-    if (!isCollision && !hasMixedWrapperKinds && !hasSubworkflows) return undefined
-
-    const steps = Array.isArray(item.requiredSteps)
-      ? item.requiredSteps.filter((s): s is string => typeof s === 'string').slice(0, 4)
-      : []
-    const outputs = Array.isArray(item.outputs)
-      ? item.outputs.filter((s): s is string => typeof s === 'string').slice(0, 4)
-      : []
-    if (kind === 'module') {
-      return '单项 module（仅执行单步操作，不附带额外前置或后置步骤）'
-    }
-    if (kind === 'subworkflow') {
-      const parts: string[] = ['阶段 subworkflow']
-      if (steps.length > 0) parts.push(`必经步骤: ${steps.join(' -> ')}`)
-      else if (outputs.length > 0) parts.push(`产物: ${outputs.join(', ')}`)
-      return parts.join('；')
-    }
-    if (kind === 'workflow') {
-      return '完整端到端 workflow（覆盖全流程，仅在需要完整流程时选用）'
-    }
-    return isCollision ? `类型: ${kind}` : undefined
-  })
+  const flags = { hasMixedWrapperKinds, hasSubworkflows }
+  return items.map((item) => buildItemScopeDiffNote(item, shortCounts, flags))
 }
 
 function projectCandidateForModel(
@@ -245,8 +243,7 @@ function projectCandidateForModel(
   // Progressive Turn-1 disclosure:
   // - Standard official wrapper modules: names-only (LLM knows standard bioinfo tools; diff shown on scope collision).
   // - Subworkflows, workflows, custom/local wrappers, plugins, skills, MCP: include brief summary so LLM can disambiguate.
-  const includeSummary =
-    type !== 'wrapper' || kind !== 'module' || isLocalCustomWrapper
+  const includeSummary = type !== 'wrapper' || kind !== 'module' || isLocalCustomWrapper
   const summary = includeSummary ? clampCodePoints(rawSummary, 120) : ''
   const installed = c.installed === true
   const enabled = c.enabled === true
@@ -330,7 +327,10 @@ function serializeWithinDetailBudget(obj: Record<string, unknown>): string {
     }
   }
   for (const textKey of ['description', 'invoke'] as const) {
-    if (typeof copy[textKey] === 'string' && codePointLength(serialized) > MAX_DETAIL_SUMMARY_CHARS) {
+    if (
+      typeof copy[textKey] === 'string' &&
+      codePointLength(serialized) > MAX_DETAIL_SUMMARY_CHARS
+    ) {
       const overflow = codePointLength(serialized) - MAX_DETAIL_SUMMARY_CHARS
       const targetLen = Math.max(24, codePointLength(copy[textKey] as string) - overflow - 4)
       copy[textKey] = clampCodePoints(copy[textKey] as string, targetLen)
@@ -744,6 +744,60 @@ export interface CapabilitySearchSessionState {
   ): { candidates: CapabilityCandidate[]; nextCursor?: string } | undefined
 }
 
+function buildDetailSummaryObject(
+  ref: string,
+  candidate: CapabilityCandidate,
+  canonicalWrapperId: string | undefined,
+  shortName: string
+): CapabilityDetailSummary {
+  const clampedSummary = clampCodePoints(candidate.summary, MAX_DETAIL_SUMMARY_CHARS - 350)
+  const sliceIf = <T>(arr: readonly T[] | undefined, max: number): T[] | undefined =>
+    arr && arr.length > 0 ? arr.slice(0, max) : undefined
+  const out: Record<string, unknown> = {
+    detailRef: ref,
+    candidateId: candidate.candidateId,
+    type: candidate.type,
+    id: candidate.id,
+    shortName,
+    title: candidate.title,
+    summary: clampedSummary,
+    version: candidate.version,
+    source: candidate.source,
+    installed: candidate.installed,
+    enabled: candidate.enabled,
+    invoke: buildInvokeGuidance(candidate, canonicalWrapperId)
+  }
+  const optionalScalars: Array<[string, unknown]> = [
+    ['wrapperKind', candidate.wrapperKind],
+    ['familyId', candidate.familyId],
+    ['stage', candidate.stage],
+    ['canonicalWrapperId', canonicalWrapperId],
+    ['executionLocality', candidate.executionLocality],
+    ['nextAction', candidate.nextAction]
+  ]
+  for (const [k, v] of optionalScalars) if (v) out[k] = v
+  const optionalLists: Array<[string, readonly unknown[] | undefined, number]> = [
+    ['useWhen', candidate.useWhen, 3],
+    ['avoidWhen', candidate.avoidWhen, 3],
+    ['inputs', candidate.inputs, 8],
+    ['outputs', candidate.outputs, 8],
+    ['requiredSteps', candidate.requiredSteps, 12],
+    ['optionalSteps', candidate.optionalSteps, 8],
+    ['platforms', candidate.platforms, 6],
+    ['tools', candidate.tools, 16]
+  ]
+  for (const [k, v, max] of optionalLists) {
+    const sliced = sliceIf(v, max)
+    if (sliced) out[k] = sliced
+  }
+  const summaryObj = out as unknown as CapabilityDetailSummary
+  const serializedLen = codePointLength(JSON.stringify(summaryObj))
+  if (serializedLen <= MAX_DETAIL_SUMMARY_CHARS) return summaryObj
+  const overflow = serializedLen - MAX_DETAIL_SUMMARY_CHARS
+  const nextLen = Math.max(40, codePointLength(summaryObj.summary) - overflow - 4)
+  return { ...summaryObj, summary: clampCodePoints(summaryObj.summary, nextLen) }
+}
+
 export function createCapabilitySearchSessionState(
   generationProvider: () => string
 ): CapabilitySearchSessionState {
@@ -788,64 +842,10 @@ export function createCapabilitySearchSessionState(
       const ref =
         candidate.detailRef ||
         buildDetailRef(generationProvider(), candidate.type, candidate.id, candidate.source)
-      const clampedSummary = clampCodePoints(candidate.summary, MAX_DETAIL_SUMMARY_CHARS - 350)
-      const cappedTools =
-        candidate.tools && candidate.tools.length > 0 ? candidate.tools.slice(0, 16) : undefined
       const canonicalWrapperId =
         candidate.type === 'wrapper' ? formatCanonicalWrapperId(candidate.id) : undefined
       const shortName = formatShortCapabilityName(candidate.type, candidate.id)
-      const invoke = buildInvokeGuidance(candidate, canonicalWrapperId)
-      let summaryObj: CapabilityDetailSummary = {
-        detailRef: ref,
-        candidateId: candidate.candidateId,
-        type: candidate.type,
-        id: candidate.id,
-        shortName,
-        title: candidate.title,
-        summary: clampedSummary,
-        version: candidate.version,
-        source: candidate.source,
-        installed: candidate.installed,
-        enabled: candidate.enabled,
-        ...(candidate.wrapperKind ? { wrapperKind: candidate.wrapperKind } : {}),
-        ...(candidate.familyId ? { familyId: candidate.familyId } : {}),
-        ...(candidate.stage ? { stage: candidate.stage } : {}),
-        ...(canonicalWrapperId ? { canonicalWrapperId } : {}),
-        ...(candidate.useWhen && candidate.useWhen.length > 0
-          ? { useWhen: candidate.useWhen.slice(0, 3) }
-          : {}),
-        ...(candidate.avoidWhen && candidate.avoidWhen.length > 0
-          ? { avoidWhen: candidate.avoidWhen.slice(0, 3) }
-          : {}),
-        ...(candidate.inputs && candidate.inputs.length > 0
-          ? { inputs: candidate.inputs.slice(0, 8) }
-          : {}),
-        ...(candidate.outputs && candidate.outputs.length > 0
-          ? { outputs: candidate.outputs.slice(0, 8) }
-          : {}),
-        ...(candidate.requiredSteps && candidate.requiredSteps.length > 0
-          ? { requiredSteps: candidate.requiredSteps.slice(0, 12) }
-          : {}),
-        ...(candidate.optionalSteps && candidate.optionalSteps.length > 0
-          ? { optionalSteps: candidate.optionalSteps.slice(0, 8) }
-          : {}),
-        ...(candidate.platforms && candidate.platforms.length > 0
-          ? { platforms: candidate.platforms.slice(0, 6) }
-          : {}),
-        ...(candidate.executionLocality ? { executionLocality: candidate.executionLocality } : {}),
-        invoke,
-        ...(cappedTools ? { tools: cappedTools } : {}),
-        ...(candidate.nextAction ? { nextAction: candidate.nextAction } : {})
-      }
-      const serializedLen = codePointLength(JSON.stringify(summaryObj))
-      if (serializedLen > MAX_DETAIL_SUMMARY_CHARS) {
-        const overflow = serializedLen - MAX_DETAIL_SUMMARY_CHARS
-        const nextLen = Math.max(40, codePointLength(summaryObj.summary) - overflow - 4)
-        summaryObj = {
-          ...summaryObj,
-          summary: clampCodePoints(summaryObj.summary, nextLen)
-        }
-      }
+      const summaryObj = buildDetailSummaryObject(ref, candidate, canonicalWrapperId, shortName)
       const primaryKey = `${sessionId}\0${ref}`
       details.set(primaryKey, {
         sessionId,

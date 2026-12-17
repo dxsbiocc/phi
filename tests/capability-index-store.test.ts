@@ -609,10 +609,7 @@ test('P0/P1 regressions: wrapperKind conflict fail-closed, cold===warm indexGene
     inferWrapperKind({ id: 'module-nf-core-samtools-sort', category: 'workflows' }),
     undefined
   )
-  assert.equal(
-    inferWrapperKind({ id: 'workflow-nf-core-rnaseq', category: 'modules' }),
-    undefined
-  )
+  assert.equal(inferWrapperKind({ id: 'workflow-nf-core-rnaseq', category: 'modules' }), undefined)
   assert.equal(
     inferWrapperKind({ id: 'module-nf-core-samtools-sort', category: 'modules' }),
     'module'
@@ -702,7 +699,10 @@ test('P0/P1 regressions: wrapperKind conflict fail-closed, cold===warm indexGene
       assert.ok(snap.entries.length >= 1)
     }
     const persistedAfterParallel = readPersistedCapabilityIndex(agentDir)
-    assert.ok(persistedAfterParallel, 'persisted index must remain valid JSON after concurrent writes')
+    assert.ok(
+      persistedAfterParallel,
+      'persisted index must remain valid JSON after concurrent writes'
+    )
     assert.equal(persistedAfterParallel.entries.length, parallelResults[0]!.entries.length)
 
     // 6. Same-name different-source preservation (§3.2): user skill does NOT overwrite official catalog entry

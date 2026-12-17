@@ -186,7 +186,8 @@ function computeLiveResourceFingerprint(input: {
   hasher.feedString(input.executionProfile?.hostKind ?? '')
   hasher.feedNumber(input.executionProfile?.wrapperSupported === false ? 0 : 1)
   hasher.feedNumber(
-    !input.executionProfile?.activeTools || input.executionProfile.activeTools.has('capability_activate')
+    !input.executionProfile?.activeTools ||
+      input.executionProfile.activeTools.has('capability_activate')
       ? 1
       : 0
   )
@@ -487,12 +488,12 @@ export function toCatalogEntriesFromSnapshot(
     installedSkillIds.add(skill.name)
     const owners = specialistOwnersForMain(skill, delegatableSpecialistNames)
     if (owners.length > 0) {
-      for (const owner of owners) {
+      owners.forEach((owner) => {
         const bucket = specialistSkillMetadata.get(owner) ?? { aliases: [], summaries: [] }
         bucket.aliases.push(skill.name)
         if (skill.description) bucket.summaries.push(skill.description)
         specialistSkillMetadata.set(owner, bucket)
-      }
+      })
       continue
     }
     const skillMeta = skill as { hasScripts?: boolean; scripts?: readonly unknown[] }
@@ -768,7 +769,7 @@ export function createLiveResourcePromptExtension(options: {
           const discMs = Math.max(0, nowHighResMs() - discStart)
           if (discoveryMode === 'inject' && delivery.injectedBlock) {
             taskCandidatesBlock = delivery.injectedBlock
-            for (const item of delivery.delivered) {
+            delivery.delivered.forEach((item) => {
               recommendedKeys.add(
                 buildDiscoveryDeliveryDedupKey(
                   item.canonicalKey,
@@ -776,7 +777,7 @@ export function createLiveResourcePromptExtension(options: {
                   item.contractVerificationPending ? 'pending' : 'verified'
                 )
               )
-            }
+            })
           }
           recordCapabilityDiagnostic(
             {

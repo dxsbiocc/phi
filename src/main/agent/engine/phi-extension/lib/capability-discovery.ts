@@ -11,7 +11,6 @@
 import {
   ASCII_STOPWORDS,
   GENERIC_TABULAR_EXTENSIONS,
-  WORKSPACE_EXTENSION_SIGNALS,
   sanitizeCapabilityMetadataText,
   sanitizeJsonStrings,
   type CanonicalCapabilityRef,
@@ -37,7 +36,7 @@ import {
   extractQuerySignals,
   isPureAsciiTerm,
   isPureDiscussionPrompt,
-  textMatchesToken
+  scoreWorkspaceExtensionBonus
 } from './capability-discovery-query'
 import {
   bm25TermScore,
@@ -151,19 +150,19 @@ function entryMatchesForbiddenSet(
 ): boolean {
   if (forbidden.size === 0) return false
   const idLower = entry.ref.id.toLowerCase()
-  if (forbidden.has(idLower)) return true
-  if (forbidden.has(canonicalCapabilityKey(entry.ref).toLowerCase())) return true
   const leaf = idLower.split('/').pop()
-  if (leaf && leaf.length >= 2 && forbidden.has(leaf)) return true
-  if (entry.ref.packageId && forbidden.has(entry.ref.packageId.toLowerCase())) return true
-  if (entry.ref.server && forbidden.has(entry.ref.server.toLowerCase())) return true
-  if (entry.ref.tool && forbidden.has(entry.ref.tool.toLowerCase())) return true
-  if (entry.ref.server && entry.ref.tool) {
-    const pair = `${entry.ref.server}/${entry.ref.tool}`.toLowerCase()
-    const wire = `mcp__${entry.ref.server}__${entry.ref.tool}`.toLowerCase()
-    if (forbidden.has(pair) || forbidden.has(wire)) return true
+  const candidates: string[] = [idLower, canonicalCapabilityKey(entry.ref).toLowerCase()]
+  if (leaf && leaf.length >= 2) candidates.push(leaf)
+  for (const field of [entry.ref.packageId, entry.ref.server, entry.ref.tool]) {
+    if (field) candidates.push(field.toLowerCase())
   }
-  return false
+  if (entry.ref.server && entry.ref.tool) {
+    candidates.push(
+      `${entry.ref.server}/${entry.ref.tool}`.toLowerCase(),
+      `mcp__${entry.ref.server}__${entry.ref.tool}`.toLowerCase()
+    )
+  }
+  return candidates.some((c) => forbidden.has(c))
 }
 
 export function resolveCapabilityAvailability(
@@ -735,44 +734,20 @@ export function discoverTaskCapabilities(options: {
     // Generic tabular extensions (.csv/.tsv/etc.) only act as a tie-breaker (+6) when the prompt
     // already matched a capability token, preventing unrelated prompts from spamming tabular tools.
     if (workspaceExts.length > 0 && !PURE_CHITCHAT_RE.test(context.taskGoal)) {
-      const entryInputs = new Set(
-        (entry.inputs ?? []).map((inputExt) => inputExt.toLowerCase().replace(/^\./, ''))
-      )
-      let workspaceBonus = 0
-      for (const ext of workspaceExts) {
-        const baseExt = ext.endsWith('.gz') ? ext.slice(0, -3) : ext
-        const isGenericTabular =
-          GENERIC_TABULAR_EXTENSIONS.has(ext) || GENERIC_TABULAR_EXTENSIONS.has(baseExt)
-        if (isGenericTabular && matchScore === 0) continue
-        const label = `workspace:.${ext}`
-        if (entryInputs.has(ext) || entryInputs.has(baseExt)) {
-          workspaceBonus = Math.max(workspaceBonus, isGenericTabular ? 6 : 16)
-          if (!matchedBy.includes(label)) matchedBy.push(label)
-          continue
-        }
-        const derivedSignals =
-          WORKSPACE_EXTENSION_SIGNALS[ext] ?? WORKSPACE_EXTENSION_SIGNALS[baseExt]
-        if (!derivedSignals) continue
-        let matchedSignal = false
-        for (const sig of derivedSignals) {
-          if (inlineProhibitedIds.has(sig)) continue
-          if (
-            textMatchesToken(idLower, sig) ||
-            textMatchesToken(titleLower, sig) ||
-            textMatchesToken(aliasText, sig)
-          ) {
-            workspaceBonus = Math.max(workspaceBonus, 14)
-            matchedSignal = true
-            break
-          }
-          if (textMatchesToken(summaryLower, sig) || textMatchesToken(tagText, sig)) {
-            workspaceBonus = Math.max(workspaceBonus, 10)
-            matchedSignal = true
-          }
-        }
-        if (matchedSignal && !matchedBy.includes(label)) matchedBy.push(label)
-      }
-      matchScore += workspaceBonus
+      matchScore += scoreWorkspaceExtensionBonus({
+        workspaceExts,
+        entryInputs: new Set(
+          (entry.inputs ?? []).map((inputExt) => inputExt.toLowerCase().replace(/^\./, ''))
+        ),
+        matchScore,
+        inlineProhibitedIds,
+        idLower,
+        titleLower,
+        aliasText,
+        summaryLower,
+        tagText,
+        matchedBy
+      })
     }
 
     if (stageCheck.matchedHint && !matchedBy.includes(stageCheck.matchedHint)) {

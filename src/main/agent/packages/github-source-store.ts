@@ -132,6 +132,26 @@ function isGithubSourcesState(value: unknown, agentDir: string): value is Github
   return true
 }
 
+function hasValidGithubSourceTimestampsAndSha(
+  value: Record<string, unknown>
+): value is Record<string, unknown> & {
+  sha: string
+  registryPath: string
+  addedAt: string
+  updatedAt: string
+} {
+  return (
+    typeof value.sha === 'string' &&
+    /^[a-f0-9]{40}$/.test(value.sha) &&
+    typeof value.registryPath === 'string' &&
+    isAbsolute(value.registryPath) &&
+    typeof value.addedAt === 'string' &&
+    isIsoTimestamp(value.addedAt) &&
+    typeof value.updatedAt === 'string' &&
+    isIsoTimestamp(value.updatedAt)
+  )
+}
+
 function isGithubSourceRecord(value: unknown, agentDir: string): value is GithubSourceRecord {
   if (!isRecord(value)) return false
   const expected = ['id', 'repo', 'sha', 'registryPath', 'addedAt', 'updatedAt']
@@ -143,14 +163,7 @@ function isGithubSourceRecord(value: unknown, agentDir: string): value is Github
     value.id !== githubSourceId(value.repo) ||
     !validRepo(value.repo) ||
     (value.ref !== undefined && (typeof value.ref !== 'string' || !validRef(value.ref))) ||
-    typeof value.sha !== 'string' ||
-    !/^[a-f0-9]{40}$/.test(value.sha) ||
-    typeof value.registryPath !== 'string' ||
-    !isAbsolute(value.registryPath) ||
-    typeof value.addedAt !== 'string' ||
-    !isIsoTimestamp(value.addedAt) ||
-    typeof value.updatedAt !== 'string' ||
-    !isIsoTimestamp(value.updatedAt)
+    !hasValidGithubSourceTimestampsAndSha(value)
   ) {
     return false
   }

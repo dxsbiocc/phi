@@ -176,35 +176,42 @@ export function capabilityIndexEntryKey(
   return `${source}:${entry.type}:${entry.id}:${version}`
 }
 
+const OPTIONAL_MERGE_KEYS: ReadonlyArray<keyof CapabilityIndexEntry> = [
+  'platforms',
+  'executionLocality',
+  'aliases',
+  'tags',
+  'tools',
+  'useWhen',
+  'avoidWhen',
+  'attachTo',
+  'requiredSteps',
+  'optionalSteps',
+  'includedTools',
+  'inputs',
+  'outputs',
+  'authRequired',
+  'authKind',
+  'authUrl'
+]
+
 function mergeCapabilityIndexEntry(
   existing: CapabilityIndexEntry | undefined,
   incoming: CapabilityIndexEntry
 ): CapabilityIndexEntry {
   if (!existing) return incoming
-  return {
+  const merged: Record<string, unknown> = {
     ...existing,
     ...incoming,
     name: incoming.name || existing.name,
     summary: incoming.summary || existing.summary,
     installed: Boolean(existing.installed || incoming.installed),
-    ...(existing.inCatalog || incoming.inCatalog ? { inCatalog: true } : {}),
-    platforms: incoming.platforms ?? existing.platforms,
-    executionLocality: incoming.executionLocality ?? existing.executionLocality,
-    aliases: incoming.aliases ?? existing.aliases,
-    tags: incoming.tags ?? existing.tags,
-    tools: incoming.tools ?? existing.tools,
-    useWhen: incoming.useWhen ?? existing.useWhen,
-    avoidWhen: incoming.avoidWhen ?? existing.avoidWhen,
-    attachTo: incoming.attachTo ?? existing.attachTo,
-    requiredSteps: incoming.requiredSteps ?? existing.requiredSteps,
-    optionalSteps: incoming.optionalSteps ?? existing.optionalSteps,
-    includedTools: incoming.includedTools ?? existing.includedTools,
-    inputs: incoming.inputs ?? existing.inputs,
-    outputs: incoming.outputs ?? existing.outputs,
-    authRequired: incoming.authRequired ?? existing.authRequired,
-    authKind: incoming.authKind ?? existing.authKind,
-    authUrl: incoming.authUrl ?? existing.authUrl
+    ...(existing.inCatalog || incoming.inCatalog ? { inCatalog: true } : {})
   }
+  for (const key of OPTIONAL_MERGE_KEYS) {
+    merged[key] = incoming[key] ?? existing[key]
+  }
+  return merged as unknown as CapabilityIndexEntry
 }
 
 function normalizeEntryForStore(e: CapabilityIndexEntry): CapabilityIndexEntry {
@@ -461,6 +468,52 @@ function writeAtomicJson(targetPath: string, payload: unknown, compact = false):
   }
 }
 
+const COMPACT_TRUTHY_KEYS: ReadonlyArray<keyof CapabilityIndexEntry> = [
+  'version',
+  'entry',
+  'wrapperKind',
+  'familyId',
+  'operation',
+  'stage',
+  'requiredSteps',
+  'optionalSteps',
+  'includedTools',
+  'useWhen',
+  'avoidWhen',
+  'attachTo',
+  'platforms',
+  'executionLocality',
+  'aliases',
+  'tags',
+  'tools',
+  'authKind',
+  'authUrl'
+]
+
+function compactEntryForDisk(e: CapabilityIndexEntry): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    id: e.id,
+    type: e.type,
+    name: e.name,
+    summary: clampText(e.summary, 160)
+  }
+  if (e.source && e.source !== 'official_package') out.source = e.source
+  if (e.trust && e.trust !== 'official') out.trust = e.trust
+  if (e.size !== undefined) out.size = e.size
+  if (e.installed) out.installed = true
+  if (e.inCatalog) out.inCatalog = true
+  if (e.packageId && e.packageId !== e.id) out.packageId = e.packageId
+  if (e.category && !e.wrapperKind) out.category = e.category
+  if (e.primaryTool && e.primaryTool !== e.familyId) out.primaryTool = e.primaryTool
+  for (const key of COMPACT_TRUTHY_KEYS) {
+    if (e[key]) out[key] = e[key]
+  }
+  if (e.wrapperKind !== 'module' && e.inputs) out.inputs = e.inputs.slice(0, 8)
+  if (e.wrapperKind !== 'module' && e.outputs) out.outputs = e.outputs.slice(0, 8)
+  if (e.authRequired !== undefined) out.authRequired = e.authRequired
+  return out
+}
+
 function persistCapabilityIndex(
   agentDir: string,
   metadata: CapabilityIndexMetadata,
@@ -470,42 +523,7 @@ function persistCapabilityIndex(
   try {
     const dir = capabilityIndexDirectory(agentDir)
     mkdirSync(dir, { recursive: true })
-    const compactEntries = entries.map((e) => ({
-      id: e.id,
-      type: e.type,
-      name: e.name,
-      summary: clampText(e.summary, 160),
-      ...(e.source && e.source !== 'official_package' ? { source: e.source } : {}),
-      ...(e.trust && e.trust !== 'official' ? { trust: e.trust } : {}),
-      ...(e.size !== undefined ? { size: e.size } : {}),
-      ...(e.installed ? { installed: true } : {}),
-      ...(e.inCatalog ? { inCatalog: true } : {}),
-      ...(e.version ? { version: e.version } : {}),
-      ...(e.entry ? { entry: e.entry } : {}),
-      ...(e.packageId && e.packageId !== e.id ? { packageId: e.packageId } : {}),
-      ...(e.category && !e.wrapperKind ? { category: e.category } : {}),
-      ...(e.wrapperKind ? { wrapperKind: e.wrapperKind } : {}),
-      ...(e.familyId ? { familyId: e.familyId } : {}),
-      ...(e.primaryTool && e.primaryTool !== e.familyId ? { primaryTool: e.primaryTool } : {}),
-      ...(e.operation ? { operation: e.operation } : {}),
-      ...(e.stage ? { stage: e.stage } : {}),
-      ...(e.requiredSteps ? { requiredSteps: e.requiredSteps } : {}),
-      ...(e.optionalSteps ? { optionalSteps: e.optionalSteps } : {}),
-      ...(e.includedTools ? { includedTools: e.includedTools } : {}),
-      ...(e.useWhen ? { useWhen: e.useWhen } : {}),
-      ...(e.avoidWhen ? { avoidWhen: e.avoidWhen } : {}),
-      ...(e.attachTo ? { attachTo: e.attachTo } : {}),
-      ...(e.platforms ? { platforms: e.platforms } : {}),
-      ...(e.executionLocality ? { executionLocality: e.executionLocality } : {}),
-      ...(e.aliases ? { aliases: e.aliases } : {}),
-      ...(e.tags ? { tags: e.tags } : {}),
-      ...(e.tools ? { tools: e.tools } : {}),
-      ...(e.wrapperKind !== 'module' && e.inputs ? { inputs: e.inputs.slice(0, 8) } : {}),
-      ...(e.wrapperKind !== 'module' && e.outputs ? { outputs: e.outputs.slice(0, 8) } : {}),
-      ...(e.authRequired !== undefined ? { authRequired: e.authRequired } : {}),
-      ...(e.authKind ? { authKind: e.authKind } : {}),
-      ...(e.authUrl ? { authUrl: e.authUrl } : {})
-    }))
+    const compactEntries = entries.map(compactEntryForDisk)
     writeAtomicJson(
       join(dir, 'index.json'),
       {
@@ -567,13 +585,47 @@ function sortIndexEntries(entries: Iterable<CapabilityIndexEntry>): CapabilityIn
   )
 }
 
+function isCatalogMatchForInstalledEntry(
+  existing: CapabilityIndexEntry,
+  entry: CapabilityIndexEntry
+): boolean {
+  if (existing.type !== entry.type) return false
+  if (existing.version && entry.version && existing.version !== entry.version) return false
+  if (entry.type === 'plugin') {
+    return (
+      existing.id === entry.id &&
+      (existing.source === entry.source ||
+        (entry.source === 'installed_plugin' && existing.source === 'official_package'))
+    )
+  }
+  if (entry.type === 'wrapper') {
+    const matchesWrapper =
+      (entry.packageId && existing.id === entry.packageId) ||
+      existing.id === entry.id ||
+      (existing.entry !== undefined && existing.entry === entry.id)
+    return Boolean(matchesWrapper && existing.source === entry.source)
+  }
+  return existing.source === entry.source && existing.id === entry.id
+}
+
+function findMatchingCatalogKey(
+  merged: ReadonlyMap<string, CapabilityIndexEntry>,
+  entry: CapabilityIndexEntry
+): string | undefined {
+  if (!entry.installed) return undefined
+  if (entry.source === 'user' || entry.source === 'project' || entry.source === 'local_custom') {
+    return undefined
+  }
+  for (const [key, existing] of merged.entries()) {
+    if (isCatalogMatchForInstalledEntry(existing, entry)) return key
+  }
+  return undefined
+}
+
 function mergeInstalledIntoCatalog(
   merged: Map<string, CapabilityIndexEntry>,
   installedEntries: readonly CapabilityIndexEntry[]
 ): void {
-  const versionCompatible = (a: string | undefined, b: string | undefined): boolean =>
-    !a || !b || a === b
-
   for (const entry of installedEntries) {
     const exactKey = capabilityIndexEntryKey(entry)
     if (merged.has(exactKey)) {
@@ -586,39 +638,7 @@ function mergeInstalledIntoCatalog(
     // Match package-managed installed items back to their matching catalog entry by
     // compatible source + canonicalId + version, while preserving same-name entries from
     // distinct sources (e.g., user/project/local_custom) or distinct versions per §3.2.
-    let matchedKey: string | undefined
-    if (entry.installed) {
-      const isLocalCustomSource =
-        entry.source === 'user' || entry.source === 'project' || entry.source === 'local_custom'
-      if (!isLocalCustomSource) {
-        for (const [key, existing] of merged.entries()) {
-          if (existing.type !== entry.type) continue
-          if (!versionCompatible(existing.version, entry.version)) continue
-          if (entry.type === 'plugin') {
-            if (
-              existing.id === entry.id &&
-              (existing.source === entry.source ||
-                (entry.source === 'installed_plugin' && existing.source === 'official_package'))
-            ) {
-              matchedKey = key
-              break
-            }
-          } else if (entry.type === 'wrapper') {
-            const matchesWrapper =
-              (entry.packageId && existing.id === entry.packageId) ||
-              existing.id === entry.id ||
-              (existing.entry !== undefined && existing.entry === entry.id)
-            if (matchesWrapper && existing.source === entry.source) {
-              matchedKey = key
-              break
-            }
-          } else if (existing.source === entry.source && existing.id === entry.id) {
-            matchedKey = key
-            break
-          }
-        }
-      }
-    }
+    const matchedKey = findMatchingCatalogKey(merged, entry)
     if (matchedKey) {
       const existing = merged.get(matchedKey)!
       // Preserve catalog identity (source, id, version) while overlaying installed state & entry.

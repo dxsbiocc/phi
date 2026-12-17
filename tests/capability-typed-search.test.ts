@@ -1066,7 +1066,10 @@ test('untyped capability_search applies wrapper hard constraints and single-step
     const websiteRoot = join(tmp, 'cache', 'registries', 'phi-packages-website')
     const gen = 'b'.repeat(64)
     mkdirSync(join(websiteRoot, 'generations', gen), { recursive: true })
-    writeFileSync(join(websiteRoot, 'current.json'), JSON.stringify({ version: 2, generation: gen }))
+    writeFileSync(
+      join(websiteRoot, 'current.json'),
+      JSON.stringify({ version: 2, generation: gen })
+    )
     writeFileSync(
       join(websiteRoot, 'generations', gen, 'index.json'),
       JSON.stringify({
@@ -1159,18 +1162,13 @@ test('capabilityCatalogSnapshotSchema accepts installed and authRequired fields 
     ]
   }
   const parsed = capabilityCatalogSnapshotSchema.safeParse(sample)
-  assert.equal(
-    parsed.success,
-    true,
-    parsed.success ? '' : JSON.stringify(parsed.error.issues)
-  )
+  assert.equal(parsed.success, true, parsed.success ? '' : JSON.stringify(parsed.error.issues))
 })
 
 test('adversarial fixes: read-only Turn 2 detail strips candidateId, fail-closed invalid wrapperKind, contradictory detail+type rejected, and L1 preserves English prohibitions', async () => {
   const { inferWrapperKind } = await import('../src/main/agent/wrappers/packages/routing-metadata')
-  const { parseCapabilitySearchInput, scoreDirectDetailTarget } = await import(
-    '../src/main/agent/packages/capability-search-state'
-  )
+  const { parseCapabilitySearchInput, scoreDirectDetailTarget } =
+    await import('../src/main/agent/packages/capability-search-state')
 
   // 1. Fail-closed unrecognized explicit wrapperKind
   assert.equal(
@@ -1292,7 +1290,11 @@ test('adversarial fixes: read-only Turn 2 detail strips candidateId, fail-closed
   // 5. L1 discoverTaskCapabilities preserves English prohibition ("without trimming") before stage disambiguation
   const l1Catalog = [
     {
-      ref: { kind: 'wrapper' as const, id: 'module-nf-core-fastqc', source: 'official_package' as const },
+      ref: {
+        kind: 'wrapper' as const,
+        id: 'module-nf-core-fastqc',
+        source: 'official_package' as const
+      },
       title: 'fastqc',
       summary: 'Run FastQC quality control report on raw FASTQ reads',
       wrapperKind: 'module' as const,
@@ -1387,9 +1389,7 @@ test('MCP search pagination accounts for post-budget invokeHint enrichment with 
   do {
     const res = await searchTool.execute(
       `tc-mcp-page-${pages}`,
-      cursor
-        ? { cursor }
-        : { query: 'biomedical connector', type: 'mcp', limit: 20 }
+      cursor ? { cursor } : { query: 'biomedical connector', type: 'mcp', limit: 20 }
     )
     const text = res.content[0]?.type === 'text' ? res.content[0].text : ''
     assert.ok(
@@ -1415,7 +1415,14 @@ test('MCP search pagination accounts for post-budget invokeHint enrichment with 
   } while (cursor && pages < 10)
 
   assert.equal(cursor, undefined, 'pagination must terminate cleanly')
-  assert.ok(pages >= 2, `18 enriched ready MCPs must span >= 2 pages within 4,000 cp (got ${pages})`)
-  assert.equal(seenNames.length, totalServers, 'every ready MCP candidate must be returned across pages')
+  assert.ok(
+    pages >= 2,
+    `18 enriched ready MCPs must span >= 2 pages within 4,000 cp (got ${pages})`
+  )
+  assert.equal(
+    seenNames.length,
+    totalServers,
+    'every ready MCP candidate must be returned across pages'
+  )
   assert.equal(new Set(seenNames).size, totalServers, 'paginated MCP candidates must not duplicate')
 })

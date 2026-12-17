@@ -461,8 +461,8 @@ test(
 
     const prompt = JSON.stringify(request.messages)
     assert.match(prompt, /<phi_agents>/u)
-    assert.match(prompt, /Available agents:[\s\S]*General/u)
-    assert.match(prompt, /Available agents:[\s\S]*Wrapper/u)
+    assert.match(prompt, /<phi_capabilities>[\s\S]*General/u)
+    assert.match(prompt, /<phi_capabilities>[\s\S]*Wrapper/u)
 
     const sessionEvents: KernelEventFrame[] = []
     const stop = f.client.onEvent((event) => {

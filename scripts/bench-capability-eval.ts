@@ -17,13 +17,7 @@
  */
 
 import { countNativeTokens } from '../src/main/agent/engine/tokenizer'
-import {
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  statSync,
-  writeFileSync
-} from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -58,10 +52,7 @@ import { buildCapabilityTools } from '../src/main/agent/packages/capability-tool
 import type { LocalRegistry } from '../src/main/agent/packages/installer-types'
 import { rankWrapperEntries } from '../src/main/agent/wrappers/composition/search'
 
-import {
-  SINGLE_STEP_HOLDOUT,
-  STAGE_CONFUSABLE_HOLDOUT
-} from './fixtures/capability-eval-corpus'
+import { SINGLE_STEP_HOLDOUT, STAGE_CONFUSABLE_HOLDOUT } from './fixtures/capability-eval-corpus'
 import { loadRealCatalog } from './lib/real-catalog-loader'
 
 const PHI_PACKAGES_ROOT =

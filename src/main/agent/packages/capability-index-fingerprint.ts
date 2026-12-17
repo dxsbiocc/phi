@@ -134,6 +134,46 @@ function statDirFingerprint(dirPath: string, depth = 0): string {
   }
 }
 
+function readRegistriesJsonPaths(regFile: string): string[] {
+  const out: string[] = []
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(regFile, 'utf8'))
+    if (!isRecord(parsed) || !Array.isArray(parsed.registries)) return out
+    for (const rec of parsed.registries) {
+      if (isRecord(rec) && typeof rec.path === 'string') out.push(rec.path)
+    }
+  } catch {
+    // ignore
+  }
+  return out
+}
+
+function readCustomRegistryPaths(
+  agentDir: string,
+  regFile: string,
+  flags: { regFileFp: string; ghFileFp: string; teamDirFp: string }
+): string[] {
+  const paths: string[] = flags.regFileFp ? readRegistriesJsonPaths(regFile) : []
+  if (flags.ghFileFp) {
+    try {
+      for (const gh of readGithubSources(agentDir).sources) paths.push(gh.registryPath)
+    } catch {
+      // ignore
+    }
+  }
+  if (flags.teamDirFp) {
+    try {
+      const teamDirs = listTeamSources(agentDir)
+        .map((teamSource) => teamSourceRegistryDir(agentDir, teamSource))
+        .filter((dir): dir is string => Boolean(dir))
+      paths.push(...teamDirs)
+    } catch {
+      // ignore
+    }
+  }
+  return paths
+}
+
 function collectCustomRegistryFingerprints(agentDir: string): string {
   const regFile = join(agentDir, 'state', 'registries.json')
   const ghFile = join(agentDir, 'state', 'github-sources.json')
@@ -151,40 +191,7 @@ function collectCustomRegistryFingerprints(agentDir: string): string {
   ) {
     paths = cached.paths
   } else {
-    paths = []
-    if (regFileFp) {
-      try {
-        const parsed: unknown = JSON.parse(readFileSync(regFile, 'utf8'))
-        if (isRecord(parsed) && Array.isArray(parsed.registries)) {
-          for (const rec of parsed.registries) {
-            if (isRecord(rec) && typeof rec.path === 'string') {
-              paths.push(rec.path)
-            }
-          }
-        }
-      } catch {
-        // ignore
-      }
-    }
-    if (ghFileFp) {
-      try {
-        for (const gh of readGithubSources(agentDir).sources) {
-          paths.push(gh.registryPath)
-        }
-      } catch {
-        // ignore
-      }
-    }
-    if (teamDirFp) {
-      try {
-        for (const teamSource of listTeamSources(agentDir)) {
-          const teamRegDir = teamSourceRegistryDir(agentDir, teamSource)
-          if (teamRegDir) paths.push(teamRegDir)
-        }
-      } catch {
-        // ignore
-      }
-    }
+    paths = readCustomRegistryPaths(agentDir, regFile, { regFileFp, ghFileFp, teamDirFp })
     customRegistryPathsCache.set(agentDir, { regFileFp, ghFileFp, teamDirFp, paths })
   }
   if (paths.length === 0) return teamDirFp ? `team:${teamDirFp}` : ''

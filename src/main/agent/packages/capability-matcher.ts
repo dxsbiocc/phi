@@ -484,8 +484,9 @@ export function scoreCapabilityMatch(query: string, entry: CapabilityMatchEntry)
   return scorePreparedCapabilityMatch(prepareCapabilityQuery(query), entry)
 }
 
-export interface CapabilitySearchIndex<T extends CapabilityMatchEntry = CapabilityMatchEntry>
-  extends Bm25InvertedIndex {
+export interface CapabilitySearchIndex<
+  T extends CapabilityMatchEntry = CapabilityMatchEntry
+> extends Bm25InvertedIndex {
   readonly entries: readonly T[]
   readonly docFields?: Array<EntryMatchFields | undefined>
 }
@@ -551,6 +552,27 @@ function indexTokensForEntry(entry: CapabilityMatchEntry): string[] {
   return weighted
 }
 
+function addTermWithParts(raw: string, target: Set<string>): void {
+  const normalized = raw.trim().toLowerCase()
+  if (!normalized) return
+  if (/\s/.test(normalized)) {
+    for (const word of normalized.split(/\s+/)) {
+      expandAsciiTokenForIndex(word, target)
+    }
+    return
+  }
+  expandAsciiTokenForIndex(normalized, target)
+}
+
+function appendAsciiTokenSynonyms(token: string, synonymTerms: Set<string>): void {
+  for (const concept of EN_CONCEPT_MAP.get(token) ?? []) {
+    for (const syn of concept.en) addTermWithParts(syn, synonymTerms)
+  }
+  for (const accTerm of resolveAccessionConceptTerms(token) ?? []) {
+    addTermWithParts(accTerm, synonymTerms)
+  }
+}
+
 function expandSearchQueryTerms<T extends CapabilityMatchEntry>(
   prepared: PreparedCapabilityQuery,
   index: CapabilitySearchIndex<T>
@@ -560,17 +582,6 @@ function expandSearchQueryTerms<T extends CapabilityMatchEntry>(
 } {
   const directTerms = new Set<string>()
   const synonymTerms = new Set<string>()
-  const addTermWithParts = (raw: string, target: Set<string>): void => {
-    const normalized = raw.trim().toLowerCase()
-    if (!normalized) return
-    if (/\s/.test(normalized)) {
-      for (const word of normalized.split(/\s+/)) {
-        expandAsciiTokenForIndex(word, target)
-      }
-      return
-    }
-    expandAsciiTokenForIndex(normalized, target)
-  }
 
   if (ASCII_COMPOUND_QUERY_RE.test(prepared.trimmed)) {
     addTermWithParts(prepared.trimmed, directTerms)
@@ -584,12 +595,7 @@ function expandSearchQueryTerms<T extends CapabilityMatchEntry>(
     if (alias) addTermWithParts(alias, directTerms)
     const directHits = index.postings.get(token)?.size ?? 0
     if (directHits < DIRECT_POSTING_SATURATION) {
-      for (const concept of EN_CONCEPT_MAP.get(token) ?? []) {
-        for (const syn of concept.en) addTermWithParts(syn, synonymTerms)
-      }
-      for (const accTerm of resolveAccessionConceptTerms(token) ?? []) {
-        addTermWithParts(accTerm, synonymTerms)
-      }
+      appendAsciiTokenSynonyms(token, synonymTerms)
     }
   }
 
@@ -671,9 +677,8 @@ function collectCandidateDocIndices<T extends CapabilityMatchEntry>(
   for (const token of prepared.asciiTokens) {
     if (token.length < 4) continue
     for (const [key, posting] of index.postings) {
-      if (isSafeToolPrefixMatch(token, key)) {
-        for (const docIdx of posting.keys()) candidateDocs.add(docIdx)
-      }
+      if (!isSafeToolPrefixMatch(token, key)) continue
+      for (const docIdx of posting.keys()) candidateDocs.add(docIdx)
     }
   }
   return [...candidateDocs]

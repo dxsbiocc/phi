@@ -137,6 +137,26 @@ export function extractWrapperMeta(input: {
   }
 }
 
+function detectIsTrimWrapper(
+  wrapperKind: WrapperKind,
+  idLower: string,
+  summaryLower: string,
+  stepMatches: (re: RegExp) => boolean
+): boolean {
+  if (wrapperKind === 'subworkflow') {
+    return stepMatches(/\b(?:trim|fastp|fastplong|trimgalore|cutadapt|trimmomatic)\b/i)
+  }
+  if (wrapperKind !== 'module') return false
+  return (
+    /(?:^|[-_/])(?:trim|trimgalore|cutadapt|trimmomatic|fastp|fastplong)(?:[-_/]|$)/i.test(
+      idLower
+    ) ||
+    /\b(?:adapter|quality|read)[\s/]+trim(?:ming)?\b|\btrim\s+(?:adapters?|reads?)\b/i.test(
+      summaryLower
+    )
+  )
+}
+
 export function precomputeWrapperFlags(input: {
   id: string
   title: string
@@ -155,9 +175,10 @@ export function precomputeWrapperFlags(input: {
   const summaryLower = input.summary.toLowerCase()
   const opLower = (input.operation ?? '').toLowerCase()
   const familyLower = input.familyId?.toLowerCase()
-  const toolsLowerSet = new Set<string>()
-  for (const t of input.tools ?? []) toolsLowerSet.add(t.toLowerCase())
-  for (const t of input.includedTools ?? []) toolsLowerSet.add(t.toLowerCase())
+  const toolsLowerSet = new Set<string>([
+    ...(input.tools ?? []).map((t) => t.toLowerCase()),
+    ...(input.includedTools ?? []).map((t) => t.toLowerCase())
+  ])
   const requiredStepsLower = (input.requiredSteps ?? []).map((s) => s.toLowerCase())
   const inputsLower = (input.inputs ?? []).map((i) => i.toLowerCase())
   const outputsLower = (input.outputs ?? []).map((o) => o.toLowerCase())
@@ -166,30 +187,17 @@ export function precomputeWrapperFlags(input: {
 
   const stepMatches = (re: RegExp): boolean =>
     re.test(combinedText) || requiredStepsLower.some((s) => re.test(s))
+  const hasOutputNamed = (name: string): boolean =>
+    outputsLower.some((o) => o === name || o.endsWith(`.${name}`))
 
-  const isTrimWrapper =
-    (input.wrapperKind === 'subworkflow' &&
-      stepMatches(/\b(?:trim|fastp|fastplong|trimgalore|cutadapt|trimmomatic)\b/i)) ||
-    (input.wrapperKind === 'module' &&
-      (/(?:^|[-_/])(?:trim|trimgalore|cutadapt|trimmomatic|fastp|fastplong)(?:[-_/]|$)/i.test(
-        idLower
-      ) ||
-        /\b(?:adapter|quality|read)[\s/]+trim(?:ming)?\b|\btrim\s+(?:adapters?|reads?)\b/i.test(
-          summaryLower
-        )))
-
+  const isTrimWrapper = detectIsTrimWrapper(input.wrapperKind, idLower, summaryLower, stepMatches)
   const hasSortStep =
     /(?:^|[-_/])sort(?:[-_/]|$)/i.test(idLower) ||
     requiredStepsLower.some((s) => /(?:^|[-_/])sort(?:[-_/]|$)/i.test(s))
   const forcesSortSubworkflow = input.wrapperKind === 'subworkflow' && hasSortStep
-  const hasStatsStep =
-    stepMatches(/\bstats\b/i) || outputsLower.some((o) => o === 'stats' || o.endsWith('.stats'))
-  const hasFlagstatStep =
-    stepMatches(/\bflagstat\b/i) ||
-    outputsLower.some((o) => o === 'flagstat' || o.endsWith('.flagstat'))
-  const hasIdxstatsStep =
-    stepMatches(/\bidxstats\b/i) ||
-    outputsLower.some((o) => o === 'idxstats' || o.endsWith('.idxstats'))
+  const hasStatsStep = stepMatches(/\bstats\b/i) || hasOutputNamed('stats')
+  const hasFlagstatStep = stepMatches(/\bflagstat\b/i) || hasOutputNamed('flagstat')
+  const hasIdxstatsStep = stepMatches(/\bidxstats\b/i) || hasOutputNamed('idxstats')
   const hasFastpOrTrimStep = stepMatches(/\b(?:trim|fastp)\b/i)
   const hasFastqcStep = stepMatches(/\bfastqc\b/i)
   const hasDedupOrUmi =
@@ -371,11 +379,10 @@ function findClosestFamily(
       if (Math.abs(family.length - tok.length) > 2) continue
       const maxDist = tok.length >= 7 ? 2 : 1
       const dist = levenshtein(tok, family)
-      if (dist > 0 && dist <= maxDist) {
-        if (family.replace(/\d+$/, '') === tok.replace(/\d+$/, '')) continue
-        if (!best || dist < best.dist || (dist === best.dist && family < best.familyId)) {
-          best = { familyId: family, dist, matchedToken: tok }
-        }
+      if (dist <= 0 || dist > maxDist) continue
+      if (family.replace(/\d+$/, '') === tok.replace(/\d+$/, '')) continue
+      if (!best || dist < best.dist || (dist === best.dist && family < best.familyId)) {
+        best = { familyId: family, dist, matchedToken: tok }
       }
     }
   }
@@ -517,6 +524,42 @@ export function analyzeWrapperQuery(
   }
 }
 
+function scoreModuleOperationHints(
+  flags: PrecomputedWrapperFlags,
+  opHints: readonly string[]
+): { bonus: number; matched: boolean } {
+  let bonus = 0
+  let matched = false
+  for (const hint of opHints) {
+    if (
+      flags.opLower === hint ||
+      flags.idLower.endsWith(`-${hint}`) ||
+      flags.idLower.endsWith(`/${hint}`)
+    ) {
+      bonus += 120
+      matched = true
+      continue
+    }
+    if (flags.opLower && hint.length >= 4) {
+      const maxDist = hint.length >= 6 && flags.opLower.length >= 5 ? 2 : 1
+      const dist =
+        Math.abs(hint.length - flags.opLower.length) <= maxDist
+          ? levenshtein(hint, flags.opLower)
+          : maxDist + 1
+      if (dist <= maxDist) {
+        bonus += dist === 1 ? 60 : 40
+        matched = true
+        continue
+      }
+    }
+    if (flags.summaryLower.includes(hint)) {
+      bonus += 25
+      matched = true
+    }
+  }
+  return { bonus, matched }
+}
+
 export function rankTypedWrappers<T>(
   allWrappers: readonly TypedWrapperItem<T>[],
   params: WrapperTypedSearchParams,
@@ -569,7 +612,13 @@ export function rankTypedWrappers<T>(
   const hasNonFamilyQueryTerms = (() => {
     const cleaned = analyzed.positiveQuery
       .toLowerCase()
-      .replace(new RegExp(`\\b${(detectedFamily?.matchedToken ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g'), ' ')
+      .replace(
+        new RegExp(
+          `\\b${(detectedFamily?.matchedToken ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`,
+          'g'
+        ),
+        ' '
+      )
       .trim()
     return /[\u4e00-\u9fff]{2,}/.test(cleaned)
   })()
@@ -668,35 +717,15 @@ export function rankTypedWrappers<T>(
     ) {
       score += 80
       if (opHints.length > 0) {
-        let opMatched = false
-        for (const hint of opHints) {
-          if (
-            flags.opLower === hint ||
-            flags.idLower.endsWith(`-${hint}`) ||
-            flags.idLower.endsWith(`/${hint}`)
-          ) {
-            score += 120
-            opMatched = true
-          } else if (flags.opLower && hint.length >= 4) {
-            const maxDist = hint.length >= 6 && flags.opLower.length >= 5 ? 2 : 1
-            const dist =
-              Math.abs(hint.length - flags.opLower.length) <= maxDist
-                ? levenshtein(hint, flags.opLower)
-                : maxDist + 1
-            if (dist <= maxDist) {
-              score += dist === 1 ? 60 : 40
-              opMatched = true
-            } else if (flags.summaryLower.includes(hint)) {
-              score += 25
-              opMatched = true
-            }
-          } else if (flags.summaryLower.includes(hint)) {
-            score += 25
-            opMatched = true
-          }
-        }
-        if (explicitFamily && !opMatched) continue
-        if (!explicitFamily && !opMatched && w.baseScore <= 0 && !signals.wantsBamStatsBundle) {
+        const opEval = scoreModuleOperationHints(flags, opHints)
+        score += opEval.bonus
+        if (explicitFamily && !opEval.matched) continue
+        if (
+          !explicitFamily &&
+          !opEval.matched &&
+          w.baseScore <= 0 &&
+          !signals.wantsBamStatsBundle
+        ) {
           // §4.2: when the family is known and an explicit operation hint is misspelled/unmatched,
           // do not fall back to arbitrary alphabetical family members.
           continue
@@ -715,14 +744,9 @@ export function rankTypedWrappers<T>(
         const matchesFlagstat = signals.wantsFlagstat && flags.hasFlagstatStep
         const matchesSort = signals.wantsSort && flags.hasSortStep
         const matchesFastqc = signals.wantsFastqc && flags.hasFastqcStep
-        if (matchesFlagstat) {
-          if (!detectedFamily) {
-            score =
-              Math.min(w.baseScore, 15) + 45 + 90 + (flags.familyLower === 'samtools' ? 12 : 0)
-          } else {
-            score += 45 + 90
-          }
-        } else if (matchesSort || matchesFastqc) {
+        if (matchesFlagstat && !detectedFamily) {
+          score = Math.min(w.baseScore, 15) + 45 + 90 + (flags.familyLower === 'samtools' ? 12 : 0)
+        } else if (matchesFlagstat || matchesSort || matchesFastqc) {
           score += 45 + 90
         } else if (score > 0) {
           score += 45

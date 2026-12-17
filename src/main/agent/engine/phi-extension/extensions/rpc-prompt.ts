@@ -207,7 +207,7 @@ export function createRpcPromptExtension(
             })
             if (delivery.injectedBlock) {
               taskCandidatesBlock = delivery.injectedBlock
-              for (const item of delivery.delivered) {
+              delivery.delivered.forEach((item) => {
                 recommendedKeys.add(
                   buildDiscoveryDeliveryDedupKey(
                     item.canonicalKey,
@@ -215,7 +215,7 @@ export function createRpcPromptExtension(
                     item.contractVerificationPending ? 'pending' : 'verified'
                   )
                 )
-              }
+              })
             }
           }
         }

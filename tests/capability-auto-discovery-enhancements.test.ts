@@ -752,7 +752,10 @@ test('Contextual capability prelude emits for installable MCP/Plugin and suppres
     },
     mode: 'inject'
   })
-  assert.ok(installableDelivery.injectedBlock, 'expected <phi_task_candidates> for installable clinical-trials MCP')
+  assert.ok(
+    installableDelivery.injectedBlock,
+    'expected <phi_task_candidates> for installable clinical-trials MCP'
+  )
   assert.match(installableDelivery.injectedBlock, /<phi_task_candidates/)
   assert.match(installableDelivery.injectedBlock, /official:mcp:clinical-trials/)
   assert.match(installableDelivery.injectedBlock, /capability_install/)

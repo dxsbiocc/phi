@@ -100,7 +100,9 @@ function buildCapabilityWorkflowSection(
   })
 }
 
-export function renderDelegationProtocolModule(options: { wrapperSupported?: boolean } = {}): string {
+export function renderDelegationProtocolModule(
+  options: { wrapperSupported?: boolean } = {}
+): string {
   const wrapperSupported = options.wrapperSupported !== false
   return renderPromptModule('03-delegation-protocol', {
     WRAPPER_LIST_ITEM: wrapperSupported ? 'Wrapper, ' : '',
@@ -150,10 +152,7 @@ function buildDeliveryAndToolSection(activeTools?: ReadonlySet<string>): string 
   })
 }
 
-function buildPhiCoreRole(
-  activeTools?: ReadonlySet<string>,
-  wrapperSupported = true
-): string {
+function buildPhiCoreRole(activeTools?: ReadonlySet<string>, wrapperSupported = true): string {
   return [
     MAIN_PROMPT_MODULES['01-role-and-principles'],
     MAIN_PROMPT_MODULES['04-scientific-workflow'],

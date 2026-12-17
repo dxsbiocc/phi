@@ -153,7 +153,9 @@ export function projectCatalogPackagesForGroupedBlock(
   }
   const notInstalled = (pkg: ProjectableCatalogPackage): boolean => pkg.installed !== true
   return {
-    installablePlugins: pkgs.filter((pkg) => pkg.type === 'plugin' && notInstalled(pkg)).map(toItem),
+    installablePlugins: pkgs
+      .filter((pkg) => pkg.type === 'plugin' && notInstalled(pkg))
+      .map(toItem),
     installableSkills: pkgs.filter((pkg) => pkg.type === 'skill' && notInstalled(pkg)).map(toItem),
     mcpServerSummaries,
     installableMcp: pkgs.filter((pkg) => pkg.type === 'mcp' && notInstalled(pkg)).map(toItem),
@@ -258,10 +260,9 @@ function truncateSummary(
   return `${head}…`
 }
 
-function renderMcpSection(
-  mcpTools: readonly CapabilityMcpToolSummary[],
-  unavailableServers: readonly string[]
-): string[] {
+function groupMcpToolsByServer(
+  mcpTools: readonly CapabilityMcpToolSummary[]
+): Map<string, { native: Set<string>; deferred: Set<string> }> {
   const byServer = new Map<string, { native: Set<string>; deferred: Set<string> }>()
   for (const item of mcpTools) {
     if (!item.name) continue
@@ -283,6 +284,14 @@ function renderMcpSection(
       bucket.deferred.add(tool)
     }
   }
+  return byServer
+}
+
+function renderMcpSection(
+  mcpTools: readonly CapabilityMcpToolSummary[],
+  unavailableServers: readonly string[]
+): string[] {
+  const byServer = groupMcpToolsByServer(mcpTools)
   const unavailable = new Set(
     unavailableServers
       .map((name) => name.trim())
@@ -562,8 +571,7 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     }
     for (const item of input.mcpTools ?? []) {
       if (!isCompatible('mcp', item)) {
-        const parsed =
-          item.server?.trim() || parseMcpToolName(item.name).server
+        const parsed = item.server?.trim() || parseMcpToolName(item.name).server
         if (parsed) incompatibleMcpServers.add(parsed)
       }
     }

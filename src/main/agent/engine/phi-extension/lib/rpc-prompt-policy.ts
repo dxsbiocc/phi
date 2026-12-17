@@ -50,6 +50,12 @@ function exactPlanDraftMutation(toolName: string, input: unknown): boolean {
   return Object.keys(record).every((key) => allowed.has(key))
 }
 
+function planDenialReason(mode: 'plan' | 'plan_execute'): string {
+  return mode === 'plan'
+    ? 'Plan review permits read-only investigation and the session PLAN.md draft only.'
+    : 'Structured plan review permits read-only investigation only.'
+}
+
 /** Remote structured planning never admits workspace or draft writes. */
 export function rpcPlanningToolDecision(
   mode: 'plan' | 'plan_execute',
@@ -59,26 +65,15 @@ export function rpcPlanningToolDecision(
   isReadOnlyCustomTool?: (toolName: string, input: unknown) => boolean
 ): { allowed: boolean; reason?: string } {
   if (BLOCKED_PLANNING_CUSTOM_TOOLS.has(toolName)) {
-    return {
-      allowed: false,
-      reason:
-        mode === 'plan'
-          ? 'Plan review permits read-only investigation and the session PLAN.md draft only.'
-          : 'Structured plan review permits read-only investigation only.'
-    }
+    return { allowed: false, reason: planDenialReason(mode) }
   }
   if (mode === 'plan') {
-    if (manualPlanningTools.has(toolName) || isReadOnlyCustomTool?.(toolName, input) === true) {
-      return { allowed: true }
-    }
-    if (toolName === RPC_MARKDOWN_PLAN_PROPOSAL_TOOL && authenticatedMarkdownProposal)
-      return { allowed: true }
-    if ((toolName === 'write' || toolName === 'edit') && exactPlanDraftMutation(toolName, input))
-      return { allowed: true }
-    return {
-      allowed: false,
-      reason: 'Plan review permits read-only investigation and the session PLAN.md draft only.'
-    }
+    const allowed =
+      manualPlanningTools.has(toolName) ||
+      isReadOnlyCustomTool?.(toolName, input) === true ||
+      (toolName === RPC_MARKDOWN_PLAN_PROPOSAL_TOOL && authenticatedMarkdownProposal) ||
+      ((toolName === 'write' || toolName === 'edit') && exactPlanDraftMutation(toolName, input))
+    return allowed ? { allowed: true } : { allowed: false, reason: planDenialReason('plan') }
   }
   return structuredPlanningTools.has(toolName) || isReadOnlyCustomTool?.(toolName, input) === true
     ? { allowed: true }
@@ -192,7 +187,11 @@ function validateRpcPromptCapabilities(value: unknown): Readonly<RpcPromptCapabi
 
   const isWrapperKind = (v: unknown): v is 'module' | 'subworkflow' | 'workflow' =>
     v === 'module' || v === 'subworkflow' || v === 'workflow'
-  const validateOptStringList = (raw: unknown, maxItems = 32, maxLen = 64): readonly string[] | undefined => {
+  const validateOptStringList = (
+    raw: unknown,
+    maxItems = 32,
+    maxLen = 64
+  ): readonly string[] | undefined => {
     if (raw === undefined) return undefined
     if (!Array.isArray(raw) || raw.length > maxItems)
       throw new Error('Invalid trusted Phi prompt capabilities')

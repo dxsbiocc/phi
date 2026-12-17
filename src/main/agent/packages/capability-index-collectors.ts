@@ -308,93 +308,150 @@ export function parseRegistryPackagesForIndex(
   return { entries, incomplete, warnings }
 }
 
+function appendRegistryIndexFromDir(
+  registryDir: string,
+  sourceLabel: string,
+  trust: 'official' | 'builtin' | 'imported',
+  failureWarning: string,
+  acc: { entries: CapabilityIndexEntry[]; incomplete: boolean; warnings: string[] }
+): void {
+  try {
+    const raw = JSON.parse(readFileSync(join(registryDir, 'index.json'), 'utf8')) as unknown
+    const res = parseRegistryPackagesForIndex(raw, { sourceLabel, trust, registryDir })
+    acc.entries.push(...res.entries)
+    if (res.incomplete) acc.incomplete = true
+    acc.warnings.push(...res.warnings)
+  } catch {
+    acc.incomplete = true
+    acc.warnings.push(failureWarning)
+  }
+}
+
+function readLocalCustomRegistries(
+  agentDir: string,
+  acc: { entries: CapabilityIndexEntry[]; incomplete: boolean; warnings: string[] }
+): void {
+  const regFile = join(agentDir, 'state', 'registries.json')
+  if (!existsSync(regFile)) return
+  const parsed: unknown = JSON.parse(readFileSync(regFile, 'utf8'))
+  if (!isRecord(parsed) || !Array.isArray(parsed.registries)) return
+  for (const rec of parsed.registries) {
+    if (!isRecord(rec) || typeof rec.path !== 'string') continue
+    let trust: 'official' | 'builtin' | 'imported' = 'imported'
+    try {
+      trust = readRegistry(rec.path).trust
+    } catch {
+      trust = 'imported'
+    }
+    appendRegistryIndexFromDir(
+      rec.path,
+      rec.path,
+      trust,
+      `failed to read custom registry ${rec.path}`,
+      acc
+    )
+  }
+}
+
 export function readCustomRegistryEntries(agentDir: string): {
   entries: CapabilityIndexEntry[]
   incomplete: boolean
   warnings: string[]
 } {
-  const out: CapabilityIndexEntry[] = []
-  const warnings: string[] = []
-  let incomplete = false
+  const acc: { entries: CapabilityIndexEntry[]; incomplete: boolean; warnings: string[] } = {
+    entries: [],
+    incomplete: false,
+    warnings: []
+  }
   try {
-    const regFile = join(agentDir, 'state', 'registries.json')
-    if (existsSync(regFile)) {
-      const parsed: unknown = JSON.parse(readFileSync(regFile, 'utf8'))
-      if (isRecord(parsed) && Array.isArray(parsed.registries)) {
-        for (const rec of parsed.registries) {
-          if (!isRecord(rec) || typeof rec.path !== 'string') continue
-          try {
-            const raw = JSON.parse(readFileSync(join(rec.path, 'index.json'), 'utf8')) as unknown
-            let trust: 'official' | 'builtin' | 'imported' = 'imported'
-            try {
-              trust = readRegistry(rec.path).trust
-            } catch {
-              trust = 'imported'
-            }
-            const res = parseRegistryPackagesForIndex(raw, {
-              sourceLabel: rec.path,
-              trust,
-              registryDir: rec.path
-            })
-            out.push(...res.entries)
-            if (res.incomplete) incomplete = true
-            warnings.push(...res.warnings)
-          } catch {
-            incomplete = true
-            warnings.push(`failed to read custom registry ${rec.path}`)
-          }
-        }
-      }
-    }
+    readLocalCustomRegistries(agentDir, acc)
   } catch {
-    incomplete = true
-    warnings.push('failed to read registries.json')
+    acc.incomplete = true
+    acc.warnings.push('failed to read registries.json')
   }
   try {
     for (const gh of readGithubSources(agentDir).sources) {
-      try {
-        const raw = JSON.parse(readFileSync(join(gh.registryPath, 'index.json'), 'utf8')) as unknown
-        const res = parseRegistryPackagesForIndex(raw, {
-          sourceLabel: `GitHub · ${gh.repo}@${gh.sha.slice(0, 7)}`,
-          trust: 'imported',
-          registryDir: gh.registryPath
-        })
-        out.push(...res.entries)
-        if (res.incomplete) incomplete = true
-        warnings.push(...res.warnings)
-      } catch {
-        incomplete = true
-        warnings.push(`failed to read GitHub registry ${gh.repo}`)
-      }
+      appendRegistryIndexFromDir(
+        gh.registryPath,
+        `GitHub · ${gh.repo}@${gh.sha.slice(0, 7)}`,
+        'imported',
+        `failed to read GitHub registry ${gh.repo}`,
+        acc
+      )
     }
   } catch {
-    incomplete = true
-    warnings.push('failed to read github-sources.json')
+    acc.incomplete = true
+    acc.warnings.push('failed to read github-sources.json')
   }
   try {
     for (const teamSource of listTeamSources(agentDir)) {
       const registryDir = teamSourceRegistryDir(agentDir, teamSource)
       if (!registryDir) continue
-      try {
-        const raw = JSON.parse(readFileSync(join(registryDir, 'index.json'), 'utf8')) as unknown
-        const res = parseRegistryPackagesForIndex(raw, {
-          sourceLabel: `Team · ${teamSource.teamName || teamSource.teamId}`,
-          trust: 'imported',
-          registryDir
-        })
-        out.push(...res.entries)
-        if (res.incomplete) incomplete = true
-        warnings.push(...res.warnings)
-      } catch {
-        incomplete = true
-        warnings.push(`failed to read team registry ${teamSource.teamName || teamSource.teamId}`)
-      }
+      const label = teamSource.teamName || teamSource.teamId
+      appendRegistryIndexFromDir(
+        registryDir,
+        `Team · ${label}`,
+        'imported',
+        `failed to read team registry ${label}`,
+        acc
+      )
     }
   } catch {
-    incomplete = true
-    warnings.push('failed to read team sources')
+    acc.incomplete = true
+    acc.warnings.push('failed to read team sources')
   }
-  return { entries: out, incomplete, warnings }
+  return acc
+}
+
+function collectLocalCatalogWrapperEntries(
+  agentDir: string,
+  byId: Map<string, CapabilityIndexEntry>
+): boolean {
+  try {
+    for (const wrapper of listWrapperCatalog(agentDir)) {
+      const manifest = wrapper.manifest
+      if (!manifest?.id) continue
+      if (manifest.registryStatus === 'retired' || manifest.registryStatus === 'blocked') continue
+      const id = clampText(manifest.id, 256)
+      if (!id || byId.has(id)) continue
+      const rawManifest = manifest as unknown as Record<string, unknown>
+      const name = clampText(manifest.name || id, 256) || id
+      const tags = manifest.shortId ? clampStringList([manifest.shortId], 32, 256) : undefined
+      const platforms = clampStringList(rawManifest.platforms, 16, 32)
+      const inputs = clampStringList(rawManifest.inputs, 64, 256)
+      const outputs = clampStringList(rawManifest.outputs, 64, 256)
+      const version = clampText(rawManifest.version, 64) || undefined
+      const executionLocality = validLocality(rawManifest.executionLocality)
+      const wrapperKind = inferWrapperKind({
+        id,
+        category: typeof rawManifest.category === 'string' ? rawManifest.category : undefined,
+        wrapperKind: rawManifest.wrapperKind
+      })
+      const moduleMeta = inferModuleFamilyAndOperation(id, wrapperKind)
+      byId.set(id, {
+        id,
+        type: 'wrapper',
+        name,
+        summary: clampText(manifest.summary || '', 512),
+        source: 'local_custom',
+        installed: true,
+        entry: id,
+        ...(version ? { version } : {}),
+        ...(wrapperKind ? { wrapperKind } : {}),
+        ...(moduleMeta.familyId ? { familyId: moduleMeta.familyId } : {}),
+        ...(moduleMeta.primaryTool ? { primaryTool: moduleMeta.primaryTool } : {}),
+        ...(moduleMeta.operation ? { operation: moduleMeta.operation } : {}),
+        ...(platforms ? { platforms } : {}),
+        ...(executionLocality ? { executionLocality } : {}),
+        ...(tags ? { tags } : {}),
+        ...(inputs ? { inputs } : {}),
+        ...(outputs ? { outputs } : {})
+      })
+    }
+    return false
+  } catch {
+    return true
+  }
 }
 
 export function collectInstalledWrapperEntries(
@@ -408,12 +465,13 @@ export function collectInstalledWrapperEntries(
   const byId = new Map<string, CapabilityIndexEntry>()
   let failed = false
   try {
-    const compositionEntries = options.projectOnly && cwd
-      ? listWrapperCompositionCatalog({ sourceRoot: join(cwd, '.phi', 'wrappers') })
-      : listWrapperCompositionCatalog({
-          agentDir,
-          ...(cwd ? { projectDir: cwd } : {})
-        })
+    const compositionEntries =
+      options.projectOnly && cwd
+        ? listWrapperCompositionCatalog({ sourceRoot: join(cwd, '.phi', 'wrappers') })
+        : listWrapperCompositionCatalog({
+            agentDir,
+            ...(cwd ? { projectDir: cwd } : {})
+          })
     for (const entry of compositionEntries) {
       const manifest = entry.manifest
       if (!manifest?.id) continue
@@ -469,50 +527,7 @@ export function collectInstalledWrapperEntries(
   }
 
   if (!options.projectOnly) {
-    try {
-      for (const wrapper of listWrapperCatalog(agentDir)) {
-      const manifest = wrapper.manifest
-      if (!manifest?.id) continue
-      if (manifest.registryStatus === 'retired' || manifest.registryStatus === 'blocked') continue
-      const id = clampText(manifest.id, 256)
-      if (!id || byId.has(id)) continue
-      const rawManifest = manifest as unknown as Record<string, unknown>
-      const name = clampText(manifest.name || id, 256) || id
-      const tags = manifest.shortId ? clampStringList([manifest.shortId], 32, 256) : undefined
-      const platforms = clampStringList(rawManifest.platforms, 16, 32)
-      const inputs = clampStringList(rawManifest.inputs, 64, 256)
-      const outputs = clampStringList(rawManifest.outputs, 64, 256)
-      const version = clampText(rawManifest.version, 64) || undefined
-      const executionLocality = validLocality(rawManifest.executionLocality)
-      const wrapperKind = inferWrapperKind({
-        id,
-        category: typeof rawManifest.category === 'string' ? rawManifest.category : undefined,
-        wrapperKind: rawManifest.wrapperKind
-      })
-      const moduleMeta = inferModuleFamilyAndOperation(id, wrapperKind)
-      byId.set(id, {
-        id,
-        type: 'wrapper',
-        name,
-        summary: clampText(manifest.summary || '', 512),
-        source: 'local_custom',
-        installed: true,
-        entry: id,
-        ...(version ? { version } : {}),
-        ...(wrapperKind ? { wrapperKind } : {}),
-        ...(moduleMeta.familyId ? { familyId: moduleMeta.familyId } : {}),
-        ...(moduleMeta.primaryTool ? { primaryTool: moduleMeta.primaryTool } : {}),
-        ...(moduleMeta.operation ? { operation: moduleMeta.operation } : {}),
-        ...(platforms ? { platforms } : {}),
-        ...(executionLocality ? { executionLocality } : {}),
-        ...(tags ? { tags } : {}),
-        ...(inputs ? { inputs } : {}),
-        ...(outputs ? { outputs } : {})
-      })
-    }
-    } catch {
-      failed = true
-    }
+    if (collectLocalCatalogWrapperEntries(agentDir, byId)) failed = true
   }
 
   const all = [...byId.values()]
@@ -558,6 +573,50 @@ export function collectInstalledPluginEntries(
   }
 }
 
+function collectSkillFilesInDir(rootDir: string): string[] {
+  if (!existsSync(rootDir)) return []
+  const files: string[] = []
+  for (const entry of readdirSync(rootDir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue
+    const full = join(rootDir, entry.name)
+    if (entry.isDirectory() || entry.isSymbolicLink()) {
+      const nested = join(full, 'SKILL.md')
+      if (existsSync(nested)) files.push(nested)
+    } else if (entry.isFile() && entry.name === 'SKILL.md') {
+      files.push(full)
+    }
+  }
+  return files
+}
+
+function scanSkillRootDir(
+  rootDir: string,
+  source: 'project' | 'user',
+  seenSkills: Set<string>,
+  out: CapabilityIndexEntry[]
+): boolean {
+  try {
+    for (const skill of readDirectSkills(collectSkillFilesInDir(rootDir))) {
+      const dedupKey = `${source}:${skill.name}`
+      if (skill.hide || seenSkills.has(dedupKey)) continue
+      seenSkills.add(dedupKey)
+      const summary = clampText(skill.description, 512)
+      out.push({
+        id: skill.name,
+        type: 'skill',
+        name: skill.name,
+        summary,
+        source,
+        installed: true,
+        ...extractUseAvoidClauses(summary)
+      })
+    }
+    return false
+  } catch {
+    return true
+  }
+}
+
 export function collectInstalledSkillAndMcpEntries(
   agentDir: string,
   cwd?: string,
@@ -566,47 +625,17 @@ export function collectInstalledSkillAndMcpEntries(
   const out: CapabilityIndexEntry[] = []
   const seenSkills = new Set<string>()
   let incomplete = false
-  const scanSkillRoot = (rootDir: string, source: 'project' | 'user'): void => {
-    try {
-      if (!existsSync(rootDir)) return
-      const files: string[] = []
-      for (const entry of readdirSync(rootDir, { withFileTypes: true })) {
-        if (entry.name.startsWith('.')) continue
-        const full = join(rootDir, entry.name)
-        if (entry.isDirectory() || entry.isSymbolicLink()) {
-          const nested = join(full, 'SKILL.md')
-          if (existsSync(nested)) files.push(nested)
-        } else if (entry.isFile() && entry.name === 'SKILL.md') {
-          files.push(full)
-        }
-      }
-      for (const skill of readDirectSkills(files)) {
-        const dedupKey = `${source}:${skill.name}`
-        if (skill.hide || seenSkills.has(dedupKey)) continue
-        seenSkills.add(dedupKey)
-        const summary = clampText(skill.description, 512)
-        out.push({
-          id: skill.name,
-          type: 'skill',
-          name: skill.name,
-          summary,
-          source,
-          installed: true,
-          ...extractUseAvoidClauses(summary)
-        })
-      }
-    } catch {
-      incomplete = true
-    }
-  }
 
   if (cwd) {
-    scanSkillRoot(join(cwd, '.phi', 'skills'), 'project')
-    scanSkillRoot(join(cwd, '.pi', 'skills'), 'project')
-    scanSkillRoot(join(cwd, '.omp', 'skills'), 'project')
+    incomplete =
+      scanSkillRootDir(join(cwd, '.phi', 'skills'), 'project', seenSkills, out) || incomplete
+    incomplete =
+      scanSkillRootDir(join(cwd, '.pi', 'skills'), 'project', seenSkills, out) || incomplete
+    incomplete =
+      scanSkillRootDir(join(cwd, '.omp', 'skills'), 'project', seenSkills, out) || incomplete
   }
   if (options.projectOnly) return { entries: out, incomplete }
-  scanSkillRoot(join(agentDir, 'skills'), 'user')
+  incomplete = scanSkillRootDir(join(agentDir, 'skills'), 'user', seenSkills, out) || incomplete
 
   try {
     for (const pkg of listActiveSkillPackages(agentDir)) {

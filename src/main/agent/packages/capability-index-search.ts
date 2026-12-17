@@ -172,7 +172,15 @@ export function selectFromPreindexedWrapperCatalog<TCore, TOut>(params: {
   familyOverview?: CapabilityFamilyOverview
   didYouMeanFamily?: string
 } {
-  const { catalog, extraLocalWrappers, localOverrides, input, computeScores, toOutputItem, filterCore } = params
+  const {
+    catalog,
+    extraLocalWrappers,
+    localOverrides,
+    input,
+    computeScores,
+    toOutputItem,
+    filterCore
+  } = params
 
   let knownFamilies: ReadonlySet<string> = catalog.knownFamilies
   const extraEntries: Array<{
@@ -247,7 +255,13 @@ export function selectFromPreindexedWrapperCatalog<TCore, TOut>(params: {
   const hasNonFamilyQueryTerms = (() => {
     const cleaned = analyzed.positiveQuery
       .toLowerCase()
-      .replace(new RegExp(`\\b${(detectedFamily?.matchedToken ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g'), ' ')
+      .replace(
+        new RegExp(
+          `\\b${(detectedFamily?.matchedToken ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`,
+          'g'
+        ),
+        ' '
+      )
       .trim()
     if (/[\u4e00-\u9fff]{2,}/.test(cleaned)) return true
     if (lockedFamily !== undefined && /[a-z0-9]{2,}/.test(cleaned)) return true
@@ -383,6 +397,25 @@ const cachedRegistryWrapperCatalogs = new WeakMap<
   CapabilitySearchIndex<IndexedRegistryEntry>,
   PreindexedWrapperCatalog<RegistryWrapperCore>
 >()
+
+export function mergeRankedWrappersInPlace<
+  T extends { indexEntry?: CapabilityIndexEntry; local?: { type: string } }
+>(sortedMerged: readonly T[], rankedWrappers: readonly T[]): T[] {
+  let wIdx = 0
+  const rebuilt: T[] = []
+  for (const item of sortedMerged) {
+    const itemType = item.indexEntry?.type ?? item.local?.type
+    if (itemType !== 'wrapper') {
+      rebuilt.push(item)
+      continue
+    }
+    if (wIdx < rankedWrappers.length) {
+      rebuilt.push(rankedWrappers[wIdx]!)
+      wIdx += 1
+    }
+  }
+  return rebuilt
+}
 
 export function selectTypedWrapperEntries(params: {
   preferred: ReadonlyMap<string, { registry: LocalRegistry; entry: RegistryPackageEntry }>
@@ -681,7 +714,8 @@ export function selectEntriesFromCapabilityIndexView(params: {
     if (view.catalogByKey.has(directKey) || view.installedByKey.has(directKey)) return directKey
     if (local.packageId) {
       const packageKey = `${local.type}:${local.packageId}`
-      if (view.catalogByKey.has(packageKey) || view.installedByKey.has(packageKey)) return packageKey
+      if (view.catalogByKey.has(packageKey) || view.installedByKey.has(packageKey))
+        return packageKey
     }
     return directKey
   }
@@ -864,20 +898,20 @@ export function selectEntriesFromCapabilityIndexView(params: {
         summary: cached?.summary ?? item.indexEntry?.summary ?? item.local?.summary ?? '',
         tools: cached?.tools ?? item.indexEntry?.tools ?? item.local?.tools ?? [],
         wrapperKind: kind,
-        ...(cached?.familyId ?? item.indexEntry?.familyId
+        ...((cached?.familyId ?? item.indexEntry?.familyId)
           ? { familyId: cached?.familyId ?? item.indexEntry?.familyId }
           : {}),
-        ...(cached?.operation ?? item.indexEntry?.operation
+        ...((cached?.operation ?? item.indexEntry?.operation)
           ? { operation: cached?.operation ?? item.indexEntry?.operation }
           : {}),
-        ...(cached?.requiredSteps ?? item.indexEntry?.requiredSteps
+        ...((cached?.requiredSteps ?? item.indexEntry?.requiredSteps)
           ? { requiredSteps: cached?.requiredSteps ?? item.indexEntry?.requiredSteps }
           : {}),
-        ...(cached?.includedTools ?? item.indexEntry?.includedTools
+        ...((cached?.includedTools ?? item.indexEntry?.includedTools)
           ? { includedTools: cached?.includedTools ?? item.indexEntry?.includedTools }
           : {}),
         ...(item.indexEntry?.inputs ? { inputs: item.indexEntry.inputs } : {}),
-        ...(cached?.outputs ?? item.indexEntry?.outputs
+        ...((cached?.outputs ?? item.indexEntry?.outputs)
           ? { outputs: cached?.outputs ?? item.indexEntry?.outputs }
           : {}),
         ...(cached?.flags ? { flags: cached.flags } : {}),
@@ -891,20 +925,7 @@ export function selectEntriesFromCapabilityIndexView(params: {
         view.wrapperCatalog.knownFamilies
       )
       const rankedWrappers = typed.ranked.map((r) => r.item)
-      let wIdx = 0
-      const rebuilt: Array<(typeof sortedMerged)[number]> = []
-      for (const item of sortedMerged) {
-        const itemType = item.indexEntry?.type ?? item.local?.type
-        if (itemType === 'wrapper') {
-          if (wIdx < rankedWrappers.length) {
-            rebuilt.push(rankedWrappers[wIdx]!)
-            wIdx += 1
-          }
-        } else {
-          rebuilt.push(item)
-        }
-      }
-      orderedMerged = rebuilt
+      orderedMerged = mergeRankedWrappersInPlace(sortedMerged, rankedWrappers)
     }
   }
 

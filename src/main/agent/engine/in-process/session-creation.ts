@@ -482,7 +482,9 @@ async function createSessionBody(input: {
     intents: readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
   } = { sessionRunId: 'direct_0', intents: [] }
   const getLiveSessionToolNames = (): string[] =>
-    parentRef.current?.session.getEnabledToolNames?.() ?? parentRef.current?.session.getActiveToolNames?.() ?? []
+    parentRef.current?.session.getEnabledToolNames?.() ??
+    parentRef.current?.session.getActiveToolNames?.() ??
+    []
   const extensionFactories = noTools
     ? [createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent)]
     : [
@@ -717,12 +719,10 @@ async function createSessionBody(input: {
     const mcpTools = leasedDiscovery?.tools
     const leasedErrors: unknown = leasedDiscovery?.errors
     if (leasedErrors instanceof Map) {
-      for (const serverName of leasedErrors.keys()) {
-        if (typeof serverName === 'string') initialUnavailableMcpServers.push(serverName)
-      }
-    } else if (isRecord(leasedErrors)) {
+      for (const k of leasedErrors.keys())
+        if (typeof k === 'string') initialUnavailableMcpServers.push(k)
+    } else if (isRecord(leasedErrors))
       initialUnavailableMcpServers.push(...Object.keys(leasedErrors))
-    }
     if (mcpTools) capabilityController.setInitialLeasedMcp(mcpTools)
     if (!noTools && desktopMcpBinding) {
       const desktopMcp = await loadDesktopMcpHostTools({

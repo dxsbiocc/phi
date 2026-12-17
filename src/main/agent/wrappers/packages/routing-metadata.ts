@@ -262,6 +262,75 @@ function parseYamlObject(buf: Buffer | undefined): Record<string, unknown> | und
   }
 }
 
+function collectMetaTools(tools: unknown, toolSet: Set<string>): void {
+  if (!Array.isArray(tools)) return
+  for (const toolEntry of tools) {
+    if (typeof toolEntry === 'string') {
+      const t = cleanToken(toolEntry, 48)?.toLowerCase()
+      if (t && toolSet.size < 24) toolSet.add(t)
+      continue
+    }
+    if (!isRecord(toolEntry)) continue
+    for (const toolKey of Object.keys(toolEntry)) {
+      const t = cleanToken(toolKey, 48)?.toLowerCase()
+      if (t && t !== 'description' && t !== 'homepage' && toolSet.size < 24) toolSet.add(t)
+    }
+  }
+}
+
+function collectMetaYmlFields(
+  metaYml: Record<string, unknown> | undefined,
+  sets: {
+    tagSet: Set<string>
+    toolSet: Set<string>
+    stepSet: Set<string>
+    componentToolSet: Set<string>
+    inputSet: Set<string>
+    outputSet: Set<string>
+  }
+): void {
+  if (!metaYml) return
+  if (Array.isArray(metaYml.keywords)) {
+    for (const kw of metaYml.keywords) {
+      const cleaned = cleanToken(kw, 48)?.toLowerCase()
+      if (cleaned && sets.tagSet.size < 24) sets.tagSet.add(cleaned)
+    }
+  }
+  collectMetaTools(metaYml.tools, sets.toolSet)
+  if (Array.isArray(metaYml.components)) {
+    for (const comp of metaYml.components) {
+      const c = cleanToken(comp, 96)?.toLowerCase().replace(/\//g, '-')
+      if (c && sets.stepSet.size < 48) sets.stepSet.add(c)
+      if (c && sets.componentToolSet.size < 48) sets.componentToolSet.add(c)
+    }
+  }
+  collectMetaIoEntries(metaYml.input, sets.inputSet)
+  collectMetaIoEntries(metaYml.output, sets.outputSet)
+}
+
+function collectWrapperYamlIo(
+  wrapperYaml: Record<string, unknown> | undefined,
+  inputSet: Set<string>,
+  outputSet: Set<string>
+): void {
+  if (!wrapperYaml) return
+  if (Array.isArray(wrapperYaml.params)) {
+    for (const p of wrapperYaml.params) {
+      if (!isRecord(p) || typeof p.name !== 'string') continue
+      if (p.kind === 'output') addIoSlot(p.name, p, outputSet)
+      else if (p.kind === 'input' || p.type === 'path' || p.type === 'file') {
+        addIoSlot(p.name, p, inputSet)
+      }
+    }
+  }
+  if (Array.isArray(wrapperYaml.outputs)) {
+    for (const o of wrapperYaml.outputs) {
+      if (isRecord(o) && typeof o.name === 'string') addIoSlot(o.name, o, outputSet)
+      else if (typeof o === 'string') addIoSlot(o, undefined, outputSet)
+    }
+  }
+}
+
 export function extractWrapperRoutingMetadata(params: {
   id: string
   summary: string
@@ -286,54 +355,15 @@ export function extractWrapperRoutingMetadata(params: {
   const optionalStepSet = new Set<string>()
   const componentToolSet = new Set<string>()
 
-  if (metaYml) {
-    if (Array.isArray(metaYml.keywords)) {
-      for (const kw of metaYml.keywords) {
-        const cleaned = cleanToken(kw, 48)?.toLowerCase()
-        if (cleaned && tagSet.size < 24) tagSet.add(cleaned)
-      }
-    }
-    if (Array.isArray(metaYml.tools)) {
-      for (const toolEntry of metaYml.tools) {
-        if (typeof toolEntry === 'string') {
-          const t = cleanToken(toolEntry, 48)?.toLowerCase()
-          if (t && toolSet.size < 24) toolSet.add(t)
-        } else if (isRecord(toolEntry)) {
-          for (const toolKey of Object.keys(toolEntry)) {
-            const t = cleanToken(toolKey, 48)?.toLowerCase()
-            if (t && t !== 'description' && t !== 'homepage' && toolSet.size < 24) toolSet.add(t)
-          }
-        }
-      }
-    }
-    if (Array.isArray(metaYml.components)) {
-      for (const comp of metaYml.components) {
-        const c = cleanToken(comp, 96)?.toLowerCase().replace(/\//g, '-')
-        if (c && stepSet.size < 48) stepSet.add(c)
-        if (c && componentToolSet.size < 48) componentToolSet.add(c)
-      }
-    }
-    collectMetaIoEntries(metaYml.input, inputSet)
-    collectMetaIoEntries(metaYml.output, outputSet)
-  }
-
-  if (wrapperYaml) {
-    if (Array.isArray(wrapperYaml.params)) {
-      for (const p of wrapperYaml.params) {
-        if (!isRecord(p) || typeof p.name !== 'string') continue
-        if (p.kind === 'output') addIoSlot(p.name, p, outputSet)
-        else if (p.kind === 'input' || p.type === 'path' || p.type === 'file') {
-          addIoSlot(p.name, p, inputSet)
-        }
-      }
-    }
-    if (Array.isArray(wrapperYaml.outputs)) {
-      for (const o of wrapperYaml.outputs) {
-        if (isRecord(o) && typeof o.name === 'string') addIoSlot(o.name, o, outputSet)
-        else if (typeof o === 'string') addIoSlot(o, undefined, outputSet)
-      }
-    }
-  }
+  collectMetaYmlFields(metaYml, {
+    tagSet,
+    toolSet,
+    stepSet,
+    componentToolSet,
+    inputSet,
+    outputSet
+  })
+  collectWrapperYamlIo(wrapperYaml, inputSet, outputSet)
 
   // Per §3.2: meta.yml components declare subworkflow steps; dependsOn establishes "includedTools" only.
   const combinedIncludedSeed = new Set<string>([...toolSet, ...componentToolSet])
@@ -341,22 +371,14 @@ export function extractWrapperRoutingMetadata(params: {
     kind === 'subworkflow' || kind === 'workflow'
       ? extractIncludedToolsFromDependsOn(dependsOn, combinedIncludedSeed)
       : undefined
-  const explicitRequiredSteps =
-    wrapperYaml && Array.isArray(wrapperYaml.requiredSteps)
-      ? wrapperYaml.requiredSteps
-          .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-          .map((s) => s.trim())
-          .slice(0, 48)
-      : []
-  for (const s of explicitRequiredSteps) stepSet.add(s)
-  const explicitOptionalSteps =
-    wrapperYaml && Array.isArray(wrapperYaml.optionalSteps)
-      ? wrapperYaml.optionalSteps
-          .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-          .map((s) => s.trim())
-          .slice(0, 32)
-      : []
-  for (const s of explicitOptionalSteps) optionalStepSet.add(s)
+  const addYamlSteps = (raw: unknown, max: number, target: Set<string>): void => {
+    if (!Array.isArray(raw)) return
+    for (const s of raw.slice(0, max)) {
+      if (typeof s === 'string' && s.trim()) target.add(s.trim())
+    }
+  }
+  addYamlSteps(wrapperYaml?.requiredSteps, 48, stepSet)
+  addYamlSteps(wrapperYaml?.optionalSteps, 32, optionalStepSet)
 
   const tools = toolSet.size > 0 ? [...toolSet] : undefined
   const moduleMeta = kind === 'module' ? inferModuleFamilyAndOperation(id, 'module', tools) : {}

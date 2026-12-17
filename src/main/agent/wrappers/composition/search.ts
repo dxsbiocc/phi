@@ -88,20 +88,22 @@ import { ZH_ENTRIES } from '../../packages/capability-matcher-concepts'
 
 const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/u
 
+function addConceptTerms(expanded: Set<string>, enList: readonly string[]): void {
+  for (const en of enList) {
+    const cleaned = en.trim().toLowerCase()
+    if (!cleaned) continue
+    expanded.add(cleaned)
+    for (const part of words(cleaned)) {
+      if (part.length >= 2) expanded.add(part)
+    }
+  }
+}
+
 function expandSearchTermsForWord(word: string): string[] {
   if (!CJK_RE.test(word)) return [word]
   const expanded = new Set<string>([word])
   for (const { phrase, concept } of ZH_ENTRIES) {
-    if (word.includes(phrase)) {
-      for (const en of concept.en) {
-        const cleaned = en.trim().toLowerCase()
-        if (!cleaned) continue
-        expanded.add(cleaned)
-        for (const part of words(cleaned)) {
-          if (part.length >= 2) expanded.add(part)
-        }
-      }
-    }
+    if (word.includes(phrase)) addConceptTerms(expanded, concept.en)
   }
   return [...expanded]
 }

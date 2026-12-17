@@ -356,14 +356,13 @@ export function createCandidateMemoryStore(
         ? loaded.registries.filter(isOfficialSource)
         : loaded.registries
       const desiredVersion = candidate?.deferred?.version
-      let matched: { registry: (typeof registries)[number]; entry: RegistryPackageEntry } | undefined
+      let matched:
+        { registry: (typeof registries)[number]; entry: RegistryPackageEntry } | undefined
       if (desiredVersion) {
         for (const reg of registries) {
           const exact = reg.packages.find(
             (item) =>
-              item.type === target.type &&
-              item.id === target.id &&
-              item.version === desiredVersion
+              item.type === target.type && item.id === target.id && item.version === desiredVersion
           )
           if (exact) {
             matched = { registry: reg, entry: exact }
@@ -772,6 +771,41 @@ export function executeOfficialSearchWithTimeout(
     })
 }
 
+function buildScoredDetailCandidate(
+  rawTarget: string,
+  item: {
+    type: 'wrapper' | 'mcp' | 'plugin' | 'skill'
+    id: string
+    title: string
+    category?: string
+    tools?: readonly string[]
+  },
+  base: TypedUnifiedSelectionItem
+): { rank: number; item: TypedUnifiedSelectionItem } {
+  const wMeta =
+    item.type === 'wrapper'
+      ? extractWrapperMeta({
+          id: item.id,
+          title: item.title,
+          ...(item.category ? { category: item.category } : {}),
+          ...(item.tools ? { tools: item.tools } : {})
+        })
+      : undefined
+  const rank = scoreDirectDetailTarget(rawTarget, {
+    type: item.type,
+    id: item.id,
+    wrapperKind: wMeta?.wrapperKind
+  })
+  return {
+    rank,
+    item: {
+      ...base,
+      ...(wMeta?.wrapperKind ? { wrapperKind: wMeta.wrapperKind } : {}),
+      ...(wMeta?.familyId ? { familyId: wMeta.familyId } : {})
+    }
+  }
+}
+
 export function findDirectDetailInRegistries(
   loaded: LoadedKnownRegistries,
   localByKey: Map<string, LocalInstalledCapability>,
@@ -789,44 +823,22 @@ export function findDirectDetailInRegistries(
   for (const [key, { registry, entry }] of preferred) {
     seenKeys.add(key)
     const local = localByKey.get(key)
-    const wMeta =
-      entry.type === 'wrapper'
-        ? extractWrapperMeta({ id: entry.id, title: entry.title, category: entry.category })
-        : undefined
-    const rank = scoreDirectDetailTarget(rawTarget, {
-      type: entry.type,
-      id: entry.id,
-      wrapperKind: wMeta?.wrapperKind
+    const scored = buildScoredDetailCandidate(rawTarget, entry, {
+      registry,
+      entry,
+      ...(local ? { local } : {})
     })
-    if (rank > bestRank) {
-      bestRank = rank
-      bestItem = {
-        registry,
-        entry,
-        ...(local ? { local } : {}),
-        ...(wMeta?.wrapperKind ? { wrapperKind: wMeta.wrapperKind } : {}),
-        ...(wMeta?.familyId ? { familyId: wMeta.familyId } : {})
-      }
+    if (scored.rank > bestRank) {
+      bestRank = scored.rank
+      bestItem = scored.item
     }
   }
   for (const [key, local] of localByKey) {
     if (seenKeys.has(key)) continue
-    const wMeta =
-      local.type === 'wrapper'
-        ? extractWrapperMeta({ id: local.id, title: local.title, tools: local.tools })
-        : undefined
-    const rank = scoreDirectDetailTarget(rawTarget, {
-      type: local.type,
-      id: local.id,
-      wrapperKind: wMeta?.wrapperKind
-    })
-    if (rank > bestRank) {
-      bestRank = rank
-      bestItem = {
-        local,
-        ...(wMeta?.wrapperKind ? { wrapperKind: wMeta.wrapperKind } : {}),
-        ...(wMeta?.familyId ? { familyId: wMeta.familyId } : {})
-      }
+    const scored = buildScoredDetailCandidate(rawTarget, local, { local })
+    if (scored.rank > bestRank) {
+      bestRank = scored.rank
+      bestItem = scored.item
     }
   }
   return bestItem
@@ -857,8 +869,7 @@ export function toResolvedExecutionProfile(
   if (!profile) return undefined
   return resolveExecutionProfile({
     platform: profile.platform,
-    hostKind:
-      profile.hostKind === 'ssh' || profile.hostKind === 'wsl2' ? profile.hostKind : 'local'
+    hostKind: profile.hostKind === 'ssh' || profile.hostKind === 'wsl2' ? profile.hostKind : 'local'
   })
 }
 
@@ -891,9 +902,7 @@ export function paginateGatedSearchCandidates(params: {
 }): { candidates: CapabilityCandidate[]; nextCursor?: string } {
   const gatedCandidates = params.canInstall
     ? [...params.allCandidates]
-    : params.allCandidates.map((c) =>
-        c.installed && c.enabled ? c : { ...c, candidateId: '' }
-      )
+    : params.allCandidates.map((c) => (c.installed && c.enabled ? c : { ...c, candidateId: '' }))
   const extraEnvelopeLen =
     (params.errors && params.errors.length > 0 ? JSON.stringify(params.errors).length + 12 : 0) +
     (params.notice ? JSON.stringify(params.notice).length + 12 : 0) +

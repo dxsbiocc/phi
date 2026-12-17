@@ -146,6 +146,36 @@ export interface SharedStageIntent {
   readonly multiOutputCount: number
 }
 
+function detectStageProhibitions(
+  qLower: string,
+  inText: string,
+  prohibitedTokens: ReadonlySet<string>
+): {
+  prohibitTrim: boolean
+  hasSortedBam: boolean
+  hasBamIndex: boolean
+  prohibitResort: boolean
+} {
+  const prohibitTrim =
+    /(?:不做剪切|不剪切|不要剪切|无需剪切|不用剪切|跳过剪切|不修剪|不做修剪|不要用\s*fastp|不用\s*fastp|\bwithout\s+trim(?:ming)?\b|\bno\s+trim(?:ming)?\b|\bskip\s+trim(?:ming)?\b|\bdon['’]?t\s+trim\b)/iu.test(
+      qLower
+    ) || [...prohibitedTokens].some((tok) => SHARED_TRIM_TOOL_TOKENS.has(tok))
+  const hasSortedBam =
+    /(?:已排序|已经排序|排序好|已有排序|sorted\s*bam|\balready\s+sorted\b|\bpre-?sorted\b)/iu.test(
+      `${qLower} ${inText}`
+    )
+  const hasBamIndex =
+    /(?:索引可用|已有索引|已建索引|indexed\s*bam|\bbai\b|\bindex\b)/iu.test(inText) ||
+    /(?:索引可用|已有索引|已建索引|already\s+indexed)/iu.test(qLower)
+  const prohibitResort =
+    hasSortedBam ||
+    prohibitedTokens.has('sort') ||
+    /(?:不要重排|不重排|不重新排序|无需排序|不用排序|\bdo\s+not\s+(?:re-?)?sort\b|\bno\s+(?:re-?)?sort\b|\bskip\s+sort\b|\bwithout\s+sort\b)/iu.test(
+      qLower
+    )
+  return { prohibitTrim, hasSortedBam, hasBamIndex, prohibitResort }
+}
+
 /**
  * Single source of truth for wrapper stage/prohibition/bundle intent signals,
  * shared by both L1 discovery (`discoverTaskCapabilities`) and active
@@ -166,23 +196,11 @@ export function extractSharedStageIntent(
 
   const singleStepOnly =
     /(?:只排序|只补|只出|只看|只做|只要|只需要这一步|仅做|仅出|\bonly\b|\bjust\b)/iu.test(qLower)
-  const prohibitTrim =
-    /(?:不做剪切|不剪切|不要剪切|无需剪切|不用剪切|跳过剪切|不修剪|不做修剪|不要用\s*fastp|不用\s*fastp|\bwithout\s+trim(?:ming)?\b|\bno\s+trim(?:ming)?\b|\bskip\s+trim(?:ming)?\b|\bdon['’]?t\s+trim\b)/iu.test(
-      qLower
-    ) || [...prohibitedTokens].some((tok) => SHARED_TRIM_TOOL_TOKENS.has(tok))
-  const hasSortedBam =
-    /(?:已排序|已经排序|排序好|已有排序|sorted\s*bam|\balready\s+sorted\b|\bpre-?sorted\b)/iu.test(
-      `${qLower} ${inText}`
-    )
-  const hasBamIndex =
-    /(?:索引可用|已有索引|已建索引|indexed\s*bam|\bbai\b|\bindex\b)/iu.test(inText) ||
-    /(?:索引可用|已有索引|已建索引|already\s+indexed)/iu.test(qLower)
-  const prohibitResort =
-    hasSortedBam ||
-    prohibitedTokens.has('sort') ||
-    /(?:不要重排|不重排|不重新排序|无需排序|不用排序|\bdo\s+not\s+(?:re-?)?sort\b|\bno\s+(?:re-?)?sort\b|\bskip\s+sort\b|\bwithout\s+sort\b)/iu.test(
-      qLower
-    )
+  const { prohibitTrim, hasSortedBam, hasBamIndex, prohibitResort } = detectStageProhibitions(
+    qLower,
+    inText,
+    prohibitedTokens
+  )
 
   const wantsSort =
     !prohibitResort &&
@@ -241,6 +259,21 @@ export function extractSharedStageIntent(
   }
 }
 
+function findSingleTypoFamily(
+  asciiWords: readonly string[],
+  knownFamilies: ReadonlySet<string>
+): string | undefined {
+  for (const candidateWord of asciiWords) {
+    if (candidateWord.length < 5 || NON_OP_WORDS.has(candidateWord)) continue
+    const matches = [...knownFamilies].filter(
+      (fam) =>
+        fam.length >= 5 && fam[0] === candidateWord[0] && editDistanceAtMostOne(candidateWord, fam)
+    )
+    if (matches.length === 1) return matches[0]
+  }
+  return undefined
+}
+
 export function analyzeL1WrapperStageSignals(
   rawTaskGoal: string,
   knownFamilies: ReadonlySet<string>,
@@ -266,30 +299,14 @@ export function analyzeL1WrapperStageSignals(
   const asciiWords = q.match(/[a-z0-9]+(?:-[a-z0-9]+)*/g) ?? []
   let detectedFamily: string | undefined
   for (const w of asciiWords) {
-    if (knownFamilies.has(w)) {
-      if (!detectedFamily || w.length > detectedFamily.length) detectedFamily = w
+    if (knownFamilies.has(w) && (!detectedFamily || w.length > detectedFamily.length)) {
+      detectedFamily = w
     }
   }
-  let typoFamily: string | undefined
-  if (!detectedFamily && asciiWords.length > 0) {
-    for (const candidateWord of asciiWords) {
-      if (candidateWord.length < 5 || NON_OP_WORDS.has(candidateWord)) continue
-      const matches: string[] = []
-      for (const fam of knownFamilies) {
-        if (
-          fam.length >= 5 &&
-          fam[0] === candidateWord[0] &&
-          editDistanceAtMostOne(candidateWord, fam)
-        ) {
-          matches.push(fam)
-        }
-      }
-      if (matches.length === 1) {
-        typoFamily = matches[0]
-        break
-      }
-    }
-  }
+  const typoFamily =
+    !detectedFamily && asciiWords.length > 0
+      ? findSingleTypoFamily(asciiWords, knownFamilies)
+      : undefined
 
   const activeFamily = detectedFamily ?? typoFamily
   const opHints: string[] = []

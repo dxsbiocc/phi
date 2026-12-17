@@ -502,6 +502,58 @@ function indexFileOwners(packages: MutablePackage[]): Map<string, MutablePackage
   return owners
 }
 
+function resolveIncludeTarget(
+  source: MutablePackage,
+  include: { resolvedFile?: string; target: string },
+  ownerByFile: Map<string, MutablePackage>,
+  wrappersRoot: string
+): { reason?: UnattributedWrapperInclude['reason']; targetPath?: string } {
+  if (!include.resolvedFile) return { reason: 'not-found' }
+  const candidate = relative(wrappersRoot, include.resolvedFile)
+  if (!candidate || candidate.startsWith('..') || isAbsolute(candidate)) {
+    return { reason: 'outside-wrapper-tree' }
+  }
+  const targetPath = candidate.split(sep).join('/')
+  const owner = ownerByFile.get(targetPath)
+  if (!owner) return { reason: 'unowned-file', targetPath }
+  if (owner.id !== source.id) source.dependencyIds.add(owner.id)
+  return { targetPath }
+}
+
+function attributePackageIncludes(
+  source: MutablePackage,
+  ownerByFile: Map<string, MutablePackage>,
+  wrappersRoot: string,
+  diagnostics: Map<string, UnattributedWrapperInclude>
+): void {
+  const nfFiles = [...source.filePaths]
+    .filter((candidate) => candidate.endsWith('.nf'))
+    .sort(compareText)
+  for (const path of nfFiles) {
+    const mainNf = join(wrappersRoot, ...path.split('/'))
+    for (const include of collectIncludeReferences(mainNf)) {
+      if (include.pluginId) continue
+      const { reason, targetPath } = resolveIncludeTarget(
+        source,
+        include,
+        ownerByFile,
+        wrappersRoot
+      )
+      if (!reason) continue
+      const fromCandidate = relative(wrappersRoot, include.fromFile)
+      const from = fromCandidate.startsWith('..')
+        ? include.fromFile
+        : fromCandidate.split(sep).join('/')
+      diagnostics.set(`${source.id}\0${from}\0${include.target}\0${reason}`, {
+        packageId: source.id,
+        from,
+        target: targetPath ?? include.target,
+        reason
+      })
+    }
+  }
+}
+
 function attributeIncludeDependencies(
   packages: MutablePackage[],
   ownerByFile: Map<string, MutablePackage>,
@@ -509,41 +561,7 @@ function attributeIncludeDependencies(
 ): UnattributedWrapperInclude[] {
   const diagnostics = new Map<string, UnattributedWrapperInclude>()
   for (const source of packages) {
-    for (const path of [...source.filePaths]
-      .filter((candidate) => candidate.endsWith('.nf'))
-      .sort(compareText)) {
-      const mainNf = join(wrappersRoot, ...path.split('/'))
-      for (const include of collectIncludeReferences(mainNf)) {
-        if (include.pluginId) continue
-        let reason: UnattributedWrapperInclude['reason'] | undefined
-        let targetPath: string | undefined
-        if (!include.resolvedFile) {
-          reason = 'not-found'
-        } else {
-          const candidate = relative(wrappersRoot, include.resolvedFile)
-          if (!candidate || candidate.startsWith('..') || isAbsolute(candidate)) {
-            reason = 'outside-wrapper-tree'
-          } else {
-            targetPath = candidate.split(sep).join('/')
-            const owner = ownerByFile.get(targetPath)
-            if (!owner) reason = 'unowned-file'
-            else if (owner.id !== source.id) source.dependencyIds.add(owner.id)
-          }
-        }
-        if (!reason) continue
-        const fromCandidate = relative(wrappersRoot, include.fromFile)
-        const from = fromCandidate.startsWith('..')
-          ? include.fromFile
-          : fromCandidate.split(sep).join('/')
-        const diagnostic: UnattributedWrapperInclude = {
-          packageId: source.id,
-          from,
-          target: targetPath ?? include.target,
-          reason
-        }
-        diagnostics.set(`${source.id}\0${from}\0${include.target}\0${reason}`, diagnostic)
-      }
-    }
+    attributePackageIncludes(source, ownerByFile, wrappersRoot, diagnostics)
   }
   return [...diagnostics.values()].sort(
     (left, right) =>

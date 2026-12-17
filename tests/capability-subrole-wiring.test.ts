@@ -20,9 +20,7 @@ function mockDoneStream(capturedSystemPrompts: string[], capturedToolNames: stri
       : String(context.systemPrompt ?? '')
     capturedSystemPrompts.push(promptText)
     capturedToolNames.push(
-      (context.tools ?? [])
-        .map((t) => (typeof t?.name === 'string' ? t.name : ''))
-        .filter(Boolean)
+      (context.tools ?? []).map((t) => (typeof t?.name === 'string' ? t.name : '')).filter(Boolean)
     )
     const doneMessage = {
       role: 'assistant',

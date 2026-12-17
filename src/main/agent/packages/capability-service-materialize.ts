@@ -9,10 +9,7 @@ import {
 } from './capability-service-helpers'
 
 type CandidateMemoryStore = ReturnType<typeof createCandidateMemoryStore>
-import type {
-  CapabilityCandidate,
-  CapabilityServiceDependencies
-} from './capability-service-types'
+import type { CapabilityCandidate, CapabilityServiceDependencies } from './capability-service-types'
 import type { InstalledPackage } from './installer-types'
 import { extractWrapperMeta } from './wrapper-typed-search'
 

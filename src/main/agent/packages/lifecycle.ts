@@ -98,11 +98,10 @@ export async function installPackages(
       const staged = stages[index]
       options.beforeCommit?.()
       if (staged.entry.type === 'wrapper') {
-        const wrappers: StagedPackage[] = []
-        while (stages[index]?.entry.type === 'wrapper') {
-          wrappers.push(stages[index])
-          index += 1
-        }
+        let end = index
+        while (stages[end]?.entry.type === 'wrapper') end += 1
+        const wrappers = stages.slice(index, end)
+        index = end
         installStagedWrapperPackages(wrappers, agentDir, retireWrapperPackageIds)
         retireWrapperPackageIds = undefined
         installedNow.push(...wrappers.map((item) => ({ type: item.entry.type, id: item.entry.id })))

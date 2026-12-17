@@ -401,8 +401,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       const profile = effectiveProfile(input.runtimeSessionId, context)
       const resolvedProfile = toResolvedExecutionProfile(profile)
       const wrapperSupported = profile?.wrapperSupported !== false
-      const canInstall =
-        !profile?.activeTools || profile.activeTools.has('capability_install')
+      const canInstall = !profile?.activeTools || profile.activeTools.has('capability_install')
       const cap = parseCapDetailRef(input.detailRef!)
       if (cap && shouldUseUnifiedIndex()) {
         const cwd = deps.resolveCwd?.(input.runtimeSessionId, context)
@@ -424,9 +423,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
             {
               type: cached.type,
               ...(cached.platforms ? { platforms: cached.platforms } : {}),
-              ...(cached.executionLocality
-                ? { executionLocality: cached.executionLocality }
-                : {})
+              ...(cached.executionLocality ? { executionLocality: cached.executionLocality } : {})
             },
             resolvedProfile
           ))
@@ -520,10 +517,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
           preferred.delete(k)
           continue
         }
-        if (
-          input.familyId &&
-          meta.familyId?.toLowerCase() !== input.familyId.toLowerCase()
-        ) {
+        if (input.familyId && meta.familyId?.toLowerCase() !== input.familyId.toLowerCase()) {
           preferred.delete(k)
           continue
         }
@@ -575,8 +569,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         materializeCandidate(input.runtimeSessionId, item, installed, installedByKey, context)
       )
     )
-    const canInstall =
-      !profile?.activeTools || profile.activeTools.has('capability_install')
+    const canInstall = !profile?.activeTools || profile.activeTools.has('capability_install')
     const errors = [...loaded.errors, ...(loaded.stateError ? [loaded.stateError] : [])]
     const { candidates, nextCursor } = paginateGatedSearchCandidates({
       allCandidates,
@@ -811,33 +804,41 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         }
         if (context.signal?.aborted) return cancelled()
         assertCurrent(context)
-        let prepared = candidate.registry
-        if (plan.packages.length > 0) {
+        const prepareWithAbort = async (): Promise<LocalRegistry | undefined> => {
           const prepare = candidate.prepare ?? deps.prepare ?? prepareApprovedContent
           const plannedKeys = new Set(plan.packages.map((entry) => `${entry.type}:${entry.id}`))
           const requestsToPrepare = requests.filter(
             (req, index) => index === 0 || plannedKeys.has(`${req.type}:${req.id}`)
           )
+          let nextPrepared = candidate.registry
           try {
             for (const req of requestsToPrepare) {
-              prepared = await prepare(prepared, req, options, context.signal)
+              nextPrepared = await prepare(nextPrepared, req, options, context.signal)
             }
+            return nextPrepared
           } catch (error) {
-            if (context.signal?.aborted) return cancelled()
+            if (context.signal?.aborted) return undefined
             throw error
           }
+        }
+        let prepared = candidate.registry
+        if (plan.packages.length > 0) {
+          const maybePrepared = await prepareWithAbort()
+          if (!maybePrepared) return cancelled()
+          prepared = maybePrepared
         }
         if (context.signal?.aborted) return cancelled()
         assertCurrent(context)
         const currentPlan = checkPlan(prepared)
         const beforeInstall = listInstalled()
         if (currentPlan.packages.length > 0) {
-          try {
-            await (deps.installPackages ?? installPackages)(currentPlan, options)
-          } catch (error) {
-            if (context.signal?.aborted) return cancelled()
-            throw error
-          }
+          const installOk = await (deps.installPackages ?? installPackages)(currentPlan, options)
+            .then(() => true)
+            .catch((error: unknown) => {
+              if (context.signal?.aborted) return false
+              throw error
+            })
+          if (!installOk) return cancelled()
         }
         if (context.signal?.aborted) return cancelled()
         assertCurrent(context)

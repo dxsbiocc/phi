@@ -7,11 +7,7 @@
  * instead of brittle hand-tuned score bonuses.
  */
 
-import {
-  bm25TermFrequencyScore,
-  cjkBigrams,
-  type Bm25InvertedIndex
-} from './bm25-core'
+import { bm25TermFrequencyScore, cjkBigrams, type Bm25InvertedIndex } from './bm25-core'
 import type { CatalogCapabilityEntry } from './capability-discovery-types'
 
 const BM25_SCALE = 10

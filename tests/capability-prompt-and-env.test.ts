@@ -576,7 +576,11 @@ test('adversarial fixes: L0 sanitizes forged XML/control chars, hides specialist
   )
 
   // 2. Windows Native main system prompt & leader prompt omit Wrapper delegation contradictions
-  const winProfile = resolveExecutionProfile({ platform: 'win32', hostKind: 'local', wslAvailable: false })
+  const winProfile = resolveExecutionProfile({
+    platform: 'win32',
+    hostKind: 'local',
+    wslAvailable: false
+  })
   const winPrompt = buildPhiMainSystemPrompt([], { executionProfile: winProfile }).join('\n')
   assert.equal(
     winPrompt.includes('delegate via `Wrapper`'),

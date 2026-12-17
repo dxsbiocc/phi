@@ -271,12 +271,12 @@ export function resolveRequestedMcpToolNames(
     const server = rawServer.trim()
     if (!server) continue
     const serverTools = byServer.get(server) ?? byServer.get(normalizeServerAlias(server))
-    if (serverTools && serverTools.size > 0) {
-      for (const toolName of serverTools) {
-        if (!explicitMatched.has(toolName)) serverMatched.add(toolName)
-      }
-    } else {
+    if (!serverTools || serverTools.size === 0) {
       notFound.push(server)
+      continue
+    }
+    for (const toolName of serverTools) {
+      if (!explicitMatched.has(toolName)) serverMatched.add(toolName)
     }
   }
 

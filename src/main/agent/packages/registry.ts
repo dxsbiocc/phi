@@ -189,21 +189,17 @@ function sanitizeOptionalStringList(
   return out.length > 0 ? out : undefined
 }
 
+const ROUTING_WRAPPER_KINDS = new Set(['module', 'subworkflow', 'workflow'])
+
 function parseOptionalRoutingMetadata(
   entry: Record<string, unknown>
 ): Partial<RegistryPackageEntry> {
   const out: Partial<RegistryPackageEntry> = {}
-  if (typeof entry.entry === 'string' && entry.entry.trim() && entry.entry.length <= 128) {
-    out.entry = entry.entry.trim()
-  }
-  if (
-    entry.wrapperKind === 'module' ||
-    entry.wrapperKind === 'subworkflow' ||
-    entry.wrapperKind === 'workflow'
-  ) {
-    out.wrapperKind = entry.wrapperKind
+  if (typeof entry.wrapperKind === 'string' && ROUTING_WRAPPER_KINDS.has(entry.wrapperKind)) {
+    out.wrapperKind = entry.wrapperKind as RegistryPackageEntry['wrapperKind']
   }
   for (const key of [
+    'entry',
     'familyId',
     'primaryTool',
     'operation',
