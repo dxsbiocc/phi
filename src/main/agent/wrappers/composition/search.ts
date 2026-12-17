@@ -120,9 +120,17 @@ export function rankWrapperEntries<T extends SearchableWrapper>(
   entries: readonly T[],
   query: string
 ): WrapperSearchOutcome<T> {
-  const queryWords = [...new Set(words(query))]
-  if (queryWords.length === 0)
-    return { entries: [...entries], matchedAll: true, unmatchedWords: [] }
+  const trimmed = query.trim()
+  if (!trimmed) return { entries: [...entries], matchedAll: true, unmatchedWords: [] }
+  const queryWords = [...new Set(words(trimmed))]
+  if (queryWords.length === 0) {
+    // Queries containing only punctuation/separators (e.g. " - / ") behave like an empty browse query,
+    // whereas non-ASCII linguistic queries that produced no ASCII/CJK tokens must never degrade to listing all wrappers.
+    if (!/[\p{L}\p{N}]/u.test(trimmed)) {
+      return { entries: [...entries], matchedAll: true, unmatchedWords: [] }
+    }
+    return { entries: [], matchedAll: false, unmatchedWords: [trimmed] }
+  }
 
   const scored = entries.map((entry, order) => {
     const primary = haystack(`${entry.manifest.id} ${entry.manifest.name}`)
@@ -153,7 +161,7 @@ export function rankWrapperEntries<T extends SearchableWrapper>(
   )
   return {
     entries: partial.map((item) => item.entry),
-    matchedAll: partial.length === 0,
+    matchedAll: false,
     unmatchedWords
   }
 }

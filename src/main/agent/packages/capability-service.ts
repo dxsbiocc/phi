@@ -115,9 +115,6 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
   const searchState = createCapabilitySearchSessionState(() => currentIndexGeneration)
   const registryIndexCache = new Map<string, CachedSearchIndex<IndexedRegistryEntry>>()
   const localIndexCache = new Map<string, CachedSearchIndex<LocalInstalledCapability>>()
-  let cachedInstalledGen:
-    | { generation: string; installed: InstalledPackage[]; byKey: Map<string, InstalledPackage> }
-    | undefined
   const cachedLocalByGen = new Map<string, readonly LocalInstalledCapability[]>()
 
   const listInstalled =
@@ -137,7 +134,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
   ): Promise<readonly LocalInstalledCapability[]> {
     if (!deps.listLocalInstalledCapabilities) return []
     if (deps.cacheLocalByGeneration && generationForCache) {
-      const cacheKey = `${generationForCache}\0${cwd ?? ''}`
+      const cacheKey = `${generationForCache}\0${cwd ?? ''}\0${input.runtimeSessionId}`
       const hit = cachedLocalByGen.get(cacheKey)
       if (hit) return input.type ? hit.filter((i) => i.type === input.type) : hit
       try {
@@ -167,16 +164,14 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     }
   }
 
-  function getInstalledForGeneration(generation: string): {
+  function getInstalledForGeneration(_generation: string): {
     installed: InstalledPackage[]
     installedByKey: Map<string, InstalledPackage>
   } {
-    if (cachedInstalledGen && cachedInstalledGen.generation === generation) {
-      return { installed: cachedInstalledGen.installed, installedByKey: cachedInstalledGen.byKey }
-    }
+    // Always read live installed state so enable/disable toggles (which do not bump indexGeneration)
+    // never leave stale `enabled` flags in search results.
     const installed = listInstalled()
     const byKey = new Map(installed.map((item) => [`${item.type}:${item.id}`, item]))
-    cachedInstalledGen = { generation, installed, byKey }
     return { installed, installedByKey: byKey }
   }
 
@@ -201,7 +196,11 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
   }
 
   function shouldUseUnifiedIndex(): boolean {
-    return deps.useUnifiedIndex !== false && hasDiskOfficialCapabilityCatalog(deps.agentDir)
+    return (
+      process.env.PHI_UNIFIED_INDEX !== '0' &&
+      deps.useUnifiedIndex !== false &&
+      hasDiskOfficialCapabilityCatalog(deps.agentDir)
+    )
   }
 
   function finalizeCandidate(
@@ -378,7 +377,8 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         view,
         localByKey: deduplicateLocalCapabilities(localCapabilities),
         rawTarget,
-        wrapperSupported
+        wrapperSupported,
+        executionProfile: profile
       })
       if (!bestItem) return undefined
       const { installed, installedByKey } = getInstalledForGeneration(
@@ -423,7 +423,8 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
   async function searchUnifiedIndex(
     input: ReturnType<typeof searchInput>,
     context: PhiHostRequestContext,
-    wrapperSupported: boolean
+    wrapperSupported: boolean,
+    executionProfile?: CapabilityServiceDependencies['executionProfile']
   ): Promise<CapabilitySearchResult> {
     const startedAt = nowHighResMs()
     const cwd = deps.resolveCwd?.(input.runtimeSessionId, context)
@@ -442,15 +443,30 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     if (!wrapperSupported && localByKey.size > 0) {
       for (const [k, v] of localByKey) if (v.type === 'wrapper') localByKey.delete(k)
     }
-    const localList = localByKey.size > 0 ? [...localByKey.values()] : []
+    // Only build a supplemental BM25 index for local capabilities absent from the unified
+    // CapabilityIndexStore (e.g. custom user mcp.json entries or injected test mocks);
+    // entries already in `view` are indexed once by the store and overlaid via `localByKey`.
+    const extraLocalList =
+      localByKey.size > 0
+        ? [...localByKey.values()].filter(
+            (item) =>
+              !view.catalogByKey.has(`${item.type}:${item.id}`) &&
+              !view.installedByKey.has(`${item.type}:${item.id}`) &&
+              !(
+                item.packageId &&
+                (view.catalogByKey.has(`${item.type}:${item.packageId}`) ||
+                  view.installedByKey.has(`${item.type}:${item.packageId}`))
+              )
+          )
+        : []
     const cacheKey = `${snapshot.metadata.indexGeneration}:${input.type ?? '*'}`
     const localIndex =
-      localList.length > 0
+      extraLocalList.length > 0
         ? getCachedIndex(
             localIndexCache,
             cacheKey,
-            localCapabilitiesFingerprint(localList),
-            () => localList
+            localCapabilitiesFingerprint(extraLocalList),
+            () => extraLocalList
           )
         : undefined
 
@@ -459,9 +475,13 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       localByKey,
       localIndex,
       input,
-      wrapperSupported
+      wrapperSupported,
+      executionProfile
     })
-    const selected = outcome.selected.slice(0, Math.max(input.limit * 2, 20))
+    const maxMaterialize = outcome.familyOverview
+      ? Math.min(outcome.selected.length, 200)
+      : Math.max(input.limit * 2, 20)
+    const selected = outcome.selected.slice(0, maxMaterialize)
     const { installed, installedByKey } = getInstalledForGeneration(
       snapshot.metadata.indexGeneration
     )
@@ -473,8 +493,28 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       context,
       cwd
     )
-    const candidates = fitCandidatesToTextBudget(allCandidates.slice(0, input.limit))
-    const remainingCandidates = allCandidates.slice(candidates.length)
+    const canInstall =
+      !executionProfile?.activeTools || executionProfile.activeTools.has('capability_install')
+    const gatedCandidates = canInstall
+      ? allCandidates
+      : allCandidates.map((c) => {
+          if (c.installed && c.enabled) return c
+          const { candidateId: _omitted, ...rest } = c
+          return { ...rest, candidateId: '' }
+        })
+    const overviewReserve = outcome.familyOverview
+      ? JSON.stringify({
+          family: outcome.familyOverview.familyId,
+          totalVisible: outcome.familyOverview.totalVisible,
+          operations: outcome.familyOverview.operations
+        }).length + 192
+      : 256
+    const candidates = fitCandidatesToTextBudget(
+      gatedCandidates.slice(0, input.limit),
+      undefined,
+      overviewReserve
+    )
+    const remainingCandidates = gatedCandidates.slice(candidates.length)
     const nextCursor =
       remainingCandidates.length > 0
         ? searchState.createCursor(input.runtimeSessionId, remainingCandidates, input.limit)
@@ -513,8 +553,13 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     const input = searchInput(params)
     assertCurrent(context)
     if (input.mode === 'detail') {
+      const profile = effectiveProfile(input.runtimeSessionId, context)
+      const wrapperSupported = profile?.wrapperSupported !== false
+      const cached = searchState.getDetail(input.runtimeSessionId, input.detailRef!)
+      const validCached =
+        cached && (wrapperSupported || cached.type !== 'wrapper') ? cached : undefined
       const detail =
-        searchState.getDetail(input.runtimeSessionId, input.detailRef!) ??
+        validCached ??
         (await resolveUncachedDetail(input.runtimeSessionId, input.detailRef!, context))
       if (!detail) {
         throw new Error(
@@ -548,7 +593,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     }
 
     if (shouldUseUnifiedIndex()) {
-      return searchUnifiedIndex(input, context, wrapperSupported)
+      return searchUnifiedIndex(input, context, wrapperSupported, profile)
     }
 
     const startedAt = nowHighResMs()
@@ -617,8 +662,28 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         materializeCandidate(input.runtimeSessionId, item, installed, installedByKey, context)
       )
     )
-    const candidates = fitCandidatesToTextBudget(allCandidates.slice(0, input.limit))
-    const remainingCandidates = allCandidates.slice(candidates.length)
+    const canInstall =
+      !profile?.activeTools || profile.activeTools.has('capability_install')
+    const gatedCandidates = canInstall
+      ? allCandidates
+      : allCandidates.map((c) => {
+          if (c.installed && c.enabled) return c
+          const { candidateId: _omitted, ...rest } = c
+          return { ...rest, candidateId: '' }
+        })
+    const overviewReserve = typedOutcome?.familyOverview
+      ? JSON.stringify({
+          family: typedOutcome.familyOverview.familyId,
+          totalVisible: typedOutcome.familyOverview.totalVisible,
+          operations: typedOutcome.familyOverview.operations
+        }).length + 192
+      : 256
+    const candidates = fitCandidatesToTextBudget(
+      gatedCandidates.slice(0, input.limit),
+      undefined,
+      overviewReserve
+    )
+    const remainingCandidates = gatedCandidates.slice(candidates.length)
     const nextCursor =
       remainingCandidates.length > 0
         ? searchState.createCursor(input.runtimeSessionId, remainingCandidates, input.limit)
@@ -885,8 +950,8 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
           if (isRoot || isNew) enablePackage(item, options)
         }
         if (installed.some((item) => item.type === 'wrapper')) resetWrapperCompositionCatalogCache()
-        cachedInstalledGen = undefined
         cachedLocalByGen.clear()
+        searchState.invalidate()
         refreshCapabilityIndexInstalledSegment(deps.agentDir)
         const packages = listInstalled()
         const result: Extract<CapabilityInstallResult, { ok: true; installed: true }> = {

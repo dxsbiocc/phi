@@ -89,11 +89,16 @@ export interface RpcPromptCapabilityWrapper {
   readonly title?: string
   readonly summary?: string
   readonly tools?: readonly string[]
+  readonly wrapperKind?: 'module' | 'subworkflow' | 'workflow'
+  readonly stage?: string
+  readonly platforms?: readonly string[]
+  readonly executionLocality?: string
 }
 export interface RpcPromptCapabilitySkill {
   readonly name: string
   readonly description?: string
   readonly hide?: boolean
+  readonly attachTo?: readonly string[]
 }
 export interface RpcPromptCapabilitySpecialist {
   readonly name: string
@@ -106,9 +111,22 @@ export interface RpcPromptCapabilityCatalogPackage {
   readonly title?: string
   readonly summary?: string
   readonly installed?: boolean
+  readonly entry?: string
+  readonly category?: string
+  readonly wrapperKind?: 'module' | 'subworkflow' | 'workflow'
+  readonly familyId?: string
+  readonly operation?: string
+  readonly stage?: string
+  readonly platforms?: readonly string[]
+  readonly executionLocality?: string
+  readonly authRequired?: boolean
   readonly tags?: readonly string[]
   readonly aliases?: readonly string[]
   readonly tools?: readonly string[]
+  readonly requiredSteps?: readonly string[]
+  readonly includedTools?: readonly string[]
+  readonly inputs?: readonly string[]
+  readonly outputs?: readonly string[]
 }
 export interface RpcPromptCapabilities {
   readonly wrappers?: readonly RpcPromptCapabilityWrapper[]
@@ -137,6 +155,8 @@ export interface RpcPromptPolicy extends FacadePromptContext {
   /** Main-owned session mode, retained across RPC generation recovery. */
   readonly workMode?: PhiWorkMode
   readonly memoryBlock?: string
+  /** Whether desktop_remote_safe MCP egress is authorized for this remote session (§5.3). */
+  readonly egressAuthorized?: boolean
 }
 const record = (value: unknown): value is Record<string, unknown> => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -170,6 +190,21 @@ function validateRpcPromptCapabilities(value: unknown): Readonly<RpcPromptCapabi
     catalogPackages?: readonly RpcPromptCapabilityCatalogPackage[]
   } = {}
 
+  const isWrapperKind = (v: unknown): v is 'module' | 'subworkflow' | 'workflow' =>
+    v === 'module' || v === 'subworkflow' || v === 'workflow'
+  const validateOptStringList = (raw: unknown, maxItems = 32, maxLen = 64): readonly string[] | undefined => {
+    if (raw === undefined) return undefined
+    if (!Array.isArray(raw) || raw.length > maxItems)
+      throw new Error('Invalid trusted Phi prompt capabilities')
+    const items: string[] = []
+    for (const entry of raw) {
+      if (!text(entry, maxLen) || entry.trim().length === 0)
+        throw new Error('Invalid trusted Phi prompt capabilities')
+      items.push(entry)
+    }
+    return items.length > 0 ? Object.freeze(items) : undefined
+  }
+
   if (value.wrappers !== undefined) {
     if (!Array.isArray(value.wrappers) || value.wrappers.length > 128)
       throw new Error('Invalid trusted Phi prompt capabilities')
@@ -177,24 +212,38 @@ function validateRpcPromptCapabilities(value: unknown): Readonly<RpcPromptCapabi
       value.wrappers.map((item) => {
         if (
           !record(item) ||
-          !hasOnlyKeys(item, ['id', 'title', 'summary', 'tools']) ||
+          !hasOnlyKeys(item, [
+            'id',
+            'title',
+            'summary',
+            'tools',
+            'wrapperKind',
+            'stage',
+            'platforms',
+            'executionLocality'
+          ]) ||
           !text(item.id, 256) ||
           item.id.trim().length === 0 ||
           (item.title !== undefined && !text(item.title, 256)) ||
           (item.summary !== undefined && !text(item.summary, 512)) ||
-          (item.tools !== undefined &&
-            (!Array.isArray(item.tools) ||
-              item.tools.length > 32 ||
-              !item.tools.every((tool) => text(tool, 64) && tool.trim().length > 0)))
+          (item.wrapperKind !== undefined && !isWrapperKind(item.wrapperKind)) ||
+          (item.stage !== undefined && !text(item.stage, 64)) ||
+          (item.executionLocality !== undefined && !text(item.executionLocality, 64))
         )
           throw new Error('Invalid trusted Phi prompt capabilities')
-        const tools =
-          item.tools !== undefined ? Object.freeze([...(item.tools as string[])]) : undefined
+        const tools = validateOptStringList(item.tools, 32, 64)
+        const platforms = validateOptStringList(item.platforms, 8, 32)
         return Object.freeze({
           id: item.id,
           ...(item.title !== undefined ? { title: item.title } : {}),
           ...(item.summary !== undefined ? { summary: item.summary } : {}),
-          ...(tools && tools.length > 0 ? { tools } : {})
+          ...(tools ? { tools } : {}),
+          ...(item.wrapperKind !== undefined ? { wrapperKind: item.wrapperKind } : {}),
+          ...(item.stage !== undefined ? { stage: item.stage } : {}),
+          ...(platforms ? { platforms } : {}),
+          ...(item.executionLocality !== undefined
+            ? { executionLocality: item.executionLocality }
+            : {})
         })
       })
     )
@@ -207,17 +256,19 @@ function validateRpcPromptCapabilities(value: unknown): Readonly<RpcPromptCapabi
       value.skills.map((item) => {
         if (
           !record(item) ||
-          !hasOnlyKeys(item, ['name', 'description', 'hide']) ||
+          !hasOnlyKeys(item, ['name', 'description', 'hide', 'attachTo']) ||
           !text(item.name, 256) ||
           item.name.trim().length === 0 ||
           (item.description !== undefined && !text(item.description, 512)) ||
           (item.hide !== undefined && typeof item.hide !== 'boolean')
         )
           throw new Error('Invalid trusted Phi prompt capabilities')
+        const attachTo = validateOptStringList(item.attachTo, 16, 64)
         return Object.freeze({
           name: item.name,
           ...(item.description !== undefined ? { description: item.description } : {}),
-          ...(item.hide !== undefined ? { hide: item.hide } : {})
+          ...(item.hide !== undefined ? { hide: item.hide } : {}),
+          ...(attachTo ? { attachTo } : {})
         })
       })
     )
@@ -261,18 +312,6 @@ function validateRpcPromptCapabilities(value: unknown): Readonly<RpcPromptCapabi
   if (value.catalogPackages !== undefined) {
     if (!Array.isArray(value.catalogPackages) || value.catalogPackages.length > 256)
       throw new Error('Invalid trusted Phi prompt capabilities')
-    const validateStringList = (raw: unknown): readonly string[] | undefined => {
-      if (raw === undefined) return undefined
-      if (!Array.isArray(raw) || raw.length > 32)
-        throw new Error('Invalid trusted Phi prompt capabilities')
-      const items: string[] = []
-      for (const entry of raw) {
-        if (!text(entry, 64) || entry.trim().length === 0)
-          throw new Error('Invalid trusted Phi prompt capabilities')
-        items.push(entry)
-      }
-      return items.length > 0 ? Object.freeze(items) : undefined
-    }
     result.catalogPackages = Object.freeze(
       value.catalogPackages.map((item) => {
         if (
@@ -283,9 +322,22 @@ function validateRpcPromptCapabilities(value: unknown): Readonly<RpcPromptCapabi
             'title',
             'summary',
             'installed',
+            'entry',
+            'category',
+            'wrapperKind',
+            'familyId',
+            'operation',
+            'stage',
+            'platforms',
+            'executionLocality',
+            'authRequired',
             'tags',
             'aliases',
-            'tools'
+            'tools',
+            'requiredSteps',
+            'includedTools',
+            'inputs',
+            'outputs'
           ]) ||
           !text(item.id, 256) ||
           item.id.trim().length === 0 ||
@@ -295,21 +347,49 @@ function validateRpcPromptCapabilities(value: unknown): Readonly<RpcPromptCapabi
             item.type !== 'plugin') ||
           (item.title !== undefined && !text(item.title, 256)) ||
           (item.summary !== undefined && !text(item.summary, 512)) ||
-          (item.installed !== undefined && typeof item.installed !== 'boolean')
+          (item.installed !== undefined && typeof item.installed !== 'boolean') ||
+          (item.entry !== undefined && !text(item.entry, 128)) ||
+          (item.category !== undefined && !text(item.category, 64)) ||
+          (item.wrapperKind !== undefined && !isWrapperKind(item.wrapperKind)) ||
+          (item.familyId !== undefined && !text(item.familyId, 128)) ||
+          (item.operation !== undefined && !text(item.operation, 128)) ||
+          (item.stage !== undefined && !text(item.stage, 64)) ||
+          (item.executionLocality !== undefined && !text(item.executionLocality, 64)) ||
+          (item.authRequired !== undefined && typeof item.authRequired !== 'boolean')
         )
           throw new Error('Invalid trusted Phi prompt capabilities')
-        const tags = validateStringList(item.tags)
-        const aliases = validateStringList(item.aliases)
-        const tools = validateStringList(item.tools)
+        const tags = validateOptStringList(item.tags, 32, 64)
+        const aliases = validateOptStringList(item.aliases, 32, 64)
+        const tools = validateOptStringList(item.tools, 32, 64)
+        const platforms = validateOptStringList(item.platforms, 8, 32)
+        const requiredSteps = validateOptStringList(item.requiredSteps, 48, 128)
+        const includedTools = validateOptStringList(item.includedTools, 32, 64)
+        const inputs = validateOptStringList(item.inputs, 16, 64)
+        const outputs = validateOptStringList(item.outputs, 16, 64)
         return Object.freeze({
           id: item.id,
           type: item.type,
           ...(item.title !== undefined ? { title: item.title } : {}),
           ...(item.summary !== undefined ? { summary: item.summary } : {}),
           ...(item.installed !== undefined ? { installed: item.installed } : {}),
+          ...(item.entry !== undefined ? { entry: item.entry } : {}),
+          ...(item.category !== undefined ? { category: item.category } : {}),
+          ...(item.wrapperKind !== undefined ? { wrapperKind: item.wrapperKind } : {}),
+          ...(item.familyId !== undefined ? { familyId: item.familyId } : {}),
+          ...(item.operation !== undefined ? { operation: item.operation } : {}),
+          ...(item.stage !== undefined ? { stage: item.stage } : {}),
+          ...(platforms ? { platforms } : {}),
+          ...(item.executionLocality !== undefined
+            ? { executionLocality: item.executionLocality }
+            : {}),
+          ...(item.authRequired !== undefined ? { authRequired: item.authRequired } : {}),
           ...(tags ? { tags } : {}),
           ...(aliases ? { aliases } : {}),
-          ...(tools ? { tools } : {})
+          ...(tools ? { tools } : {}),
+          ...(requiredSteps ? { requiredSteps } : {}),
+          ...(includedTools ? { includedTools } : {}),
+          ...(inputs ? { inputs } : {}),
+          ...(outputs ? { outputs } : {})
         })
       })
     )
@@ -341,7 +421,8 @@ export function rpcPromptPolicy(value: unknown): Readonly<RpcPromptPolicy> {
           'runtime',
           'memoryBlock',
           'recoverySummary',
-          'capabilities'
+          'capabilities',
+          'egressAuthorized'
         ].includes(key)
     ) ||
     value.schema !== 1 ||
@@ -362,6 +443,7 @@ export function rpcPromptPolicy(value: unknown): Readonly<RpcPromptPolicy> {
       (!text(value.personaPath, 4096) || !value.personaPath.startsWith('/'))) ||
     (value.memoryBlock !== undefined && !text(value.memoryBlock, 64 * 1024)) ||
     (value.recoverySummary !== undefined && !text(value.recoverySummary, 16 * 1024)) ||
+    (value.egressAuthorized !== undefined && typeof value.egressAuthorized !== 'boolean') ||
     !Array.isArray(value.contextFiles) ||
     value.contextFiles.length > 3
   )

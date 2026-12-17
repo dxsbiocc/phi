@@ -31,6 +31,7 @@ import {
   validLocality,
   validTrust
 } from './capability-index-collectors'
+import { readGithubSources } from './github-source-store'
 import { officialConnectorRegistryDirectory } from './official-connector-cache'
 import { officialWebsiteRegistryDirectory } from './official-website-cache'
 
@@ -68,6 +69,8 @@ export interface CapabilityIndexEntry {
   readonly size?: number
   readonly version?: string
   readonly installed?: boolean
+  /** True when this entry originates from a catalog registry (preserved across installed merges). */
+  readonly inCatalog?: boolean
   readonly entry?: string
   readonly packageId?: string
   readonly category?: string
@@ -144,19 +147,69 @@ interface CwdCacheBucket {
 
 const memoryCache = new Map<string, MemoryCacheBucket>()
 const cwdMemoryCache = new Map<string, CwdCacheBucket>()
-const dirStatCache = new Map<string, { mtimeMs: number; fp: string }>()
 const pointerGenCache = new Map<string, { mtimeMs: number; size: number; generation: string }>()
+
+let capabilityIndexEpoch = 0
+
+export function getCapabilityIndexEpoch(): number {
+  return capabilityIndexEpoch
+}
 
 export function capabilityIndexDirectory(agentDir = getPhiAgentDir()): string {
   return join(resolve(agentDir), 'cache', 'capabilities')
 }
 
 export function capabilityIndexEntryKey(
-  entry: Pick<CapabilityIndexEntry, 'type' | 'id' | 'source' | 'version' | 'installed'>
+  entry: Pick<CapabilityIndexEntry, 'type' | 'id' | 'source' | 'version'>
 ): string {
   const source = entry.source || 'official_package'
   const version = entry.version ?? ''
-  return `${source}:${entry.type}:${entry.id}:${version}:${entry.installed ? 'installed' : 'catalog'}`
+  return `${source}:${entry.type}:${entry.id}:${version}`
+}
+
+function mergeCapabilityIndexEntry(
+  existing: CapabilityIndexEntry | undefined,
+  incoming: CapabilityIndexEntry
+): CapabilityIndexEntry {
+  if (!existing) return incoming
+  return {
+    ...existing,
+    ...incoming,
+    name: incoming.name || existing.name,
+    summary: incoming.summary || existing.summary,
+    installed: Boolean(existing.installed || incoming.installed),
+    ...(existing.inCatalog || incoming.inCatalog ? { inCatalog: true } : {}),
+    platforms: incoming.platforms ?? existing.platforms,
+    executionLocality: incoming.executionLocality ?? existing.executionLocality,
+    aliases: incoming.aliases ?? existing.aliases,
+    tags: incoming.tags ?? existing.tags,
+    tools: incoming.tools ?? existing.tools,
+    useWhen: incoming.useWhen ?? existing.useWhen,
+    avoidWhen: incoming.avoidWhen ?? existing.avoidWhen,
+    attachTo: incoming.attachTo ?? existing.attachTo,
+    requiredSteps: incoming.requiredSteps ?? existing.requiredSteps,
+    optionalSteps: incoming.optionalSteps ?? existing.optionalSteps,
+    includedTools: incoming.includedTools ?? existing.includedTools,
+    inputs: incoming.inputs ?? existing.inputs,
+    outputs: incoming.outputs ?? existing.outputs,
+    authRequired: incoming.authRequired ?? existing.authRequired,
+    authKind: incoming.authKind ?? existing.authKind,
+    authUrl: incoming.authUrl ?? existing.authUrl
+  }
+}
+
+function normalizeEntryForStore(e: CapabilityIndexEntry): CapabilityIndexEntry {
+  return {
+    ...e,
+    summary: clampText(e.summary, 160),
+    ...(e.source === 'official_package' && !e.trust ? { trust: 'official' as const } : {}),
+    ...(e.wrapperKind === 'module'
+      ? { inputs: undefined, outputs: undefined }
+      : {
+          ...(e.inputs ? { inputs: e.inputs.slice(0, 8) } : {}),
+          ...(e.outputs ? { outputs: e.outputs.slice(0, 8) } : {})
+        })
+  }
 }
 
 function readRegistryPointerGeneration(cacheRoot: string): string {
@@ -212,30 +265,91 @@ function statFileFingerprint(filePath: string): string {
   }
 }
 
+const CHILD_MANIFEST_PROBE_FILES = [
+  'SKILL.md',
+  'phi-package.yaml',
+  'wrapper.yaml',
+  'index.json',
+  'package.json'
+] as const
+
 function statDirFingerprint(dirPath: string): string {
   try {
     const st = lstatSync(dirPath)
     if (!st.isDirectory()) return ''
     const mtimeMs = Math.trunc(st.mtimeMs)
-    const cached = dirStatCache.get(dirPath)
-    if (cached && cached.mtimeMs === mtimeMs) return cached.fp
     const entries = readdirSync(dirPath, { withFileTypes: true })
       .map((entry) => {
+        const childPath = join(dirPath, entry.name)
         try {
-          const childStat = lstatSync(join(dirPath, entry.name))
-          return `${entry.name}:${childStat.isDirectory() ? 'd' : 'f'}:${Math.trunc(childStat.mtimeMs)}`
+          const childStat = lstatSync(childPath)
+          if (!childStat.isDirectory()) {
+            return `${entry.name}:f:${Math.trunc(childStat.mtimeMs)}:${childStat.size}`
+          }
+          let manifestSig = ''
+          for (const fname of CHILD_MANIFEST_PROBE_FILES) {
+            const sig = statFileFingerprint(join(childPath, fname))
+            if (sig) manifestSig += `|${fname}=${sig}`
+          }
+          return `${entry.name}:d:${Math.trunc(childStat.mtimeMs)}${manifestSig}`
         } catch {
           return `${entry.name}:?`
         }
       })
       .sort()
     const fp = `${mtimeMs}[${entries.join(',')}]`
-    dirStatCache.set(dirPath, { mtimeMs, fp })
     return fp
   } catch {
-    dirStatCache.delete(dirPath)
     return ''
   }
+}
+
+const customRegistryPathsCache = new Map<
+  string,
+  { regFileFp: string; ghFileFp: string; paths: string[] }
+>()
+
+function collectCustomRegistryFingerprints(agentDir: string): string {
+  const regFile = join(agentDir, 'state', 'registries.json')
+  const ghFile = join(agentDir, 'state', 'github-sources.json')
+  const regFileFp = statFileFingerprint(regFile)
+  const ghFileFp = statFileFingerprint(ghFile)
+  const cached = customRegistryPathsCache.get(agentDir)
+  let paths: string[]
+  if (cached && cached.regFileFp === regFileFp && cached.ghFileFp === ghFileFp) {
+    paths = cached.paths
+  } else {
+    paths = []
+    if (regFileFp) {
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(regFile, 'utf8'))
+        if (isRecord(parsed) && Array.isArray(parsed.registries)) {
+          for (const rec of parsed.registries) {
+            if (isRecord(rec) && typeof rec.path === 'string') {
+              paths.push(rec.path)
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (ghFileFp) {
+      try {
+        for (const gh of readGithubSources(agentDir).sources) {
+          paths.push(gh.registryPath)
+        }
+      } catch {
+        // ignore
+      }
+    }
+    customRegistryPathsCache.set(agentDir, { regFileFp, ghFileFp, paths })
+  }
+  if (paths.length === 0) return ''
+  return paths
+    .map((p) => `${p}=${statFileFingerprint(join(p, 'index.json'))}`)
+    .sort()
+    .join(',')
 }
 
 export function computeGlobalSourceFingerprint(agentDir: string): string {
@@ -255,6 +369,7 @@ export function computeGlobalSourceFingerprint(agentDir: string): string {
   }
   parts.push(`reg:${statFileFingerprint(join(resolved, 'state', 'registries.json'))}`)
   parts.push(`gh:${statFileFingerprint(join(resolved, 'state', 'github-sources.json'))}`)
+  parts.push(`custom:${collectCustomRegistryFingerprints(resolved)}`)
   parts.push(`mcpjson:${statFileFingerprint(join(resolved, 'mcp.json'))}`)
   for (const sub of ['wrappers', 'plugins', 'skills', 'mcp', 'packages']) {
     parts.push(`${sub}:${statDirFingerprint(join(resolved, sub))}`)
@@ -350,13 +465,14 @@ function sanitizePersistedEntry(raw: unknown): CapabilityIndexEntry | undefined 
   const name = clampText(raw.name ?? id, 256) || id
   const summary = clampText(raw.summary, 512)
   const source = clampText(raw.source, 64) || 'official_package'
-  const trust = validTrust(raw.trust)
+  const trust = validTrust(raw.trust) ?? (source === 'official_package' ? 'official' : undefined)
   const size =
     typeof raw.size === 'number' && Number.isFinite(raw.size) && raw.size >= 0
       ? Math.trunc(raw.size)
       : undefined
   const version = clampText(raw.version, 64) || undefined
   const installed = typeof raw.installed === 'boolean' ? raw.installed : false
+  const inCatalog = raw.inCatalog === true ? true : undefined
   const entry = clampText(raw.entry, 128) || undefined
   const packageId = clampText(raw.packageId, 256) || undefined
   const category = clampText(raw.category, 64) || undefined
@@ -404,6 +520,7 @@ function sanitizePersistedEntry(raw: unknown): CapabilityIndexEntry | undefined 
     ...(size !== undefined ? { size } : {}),
     ...(version ? { version } : {}),
     ...(installed !== undefined ? { installed } : {}),
+    ...(inCatalog ? { inCatalog: true } : {}),
     ...(entry ? { entry } : {}),
     ...(packageId ? { packageId } : {}),
     ...(category ? { category } : {}),
@@ -517,6 +634,7 @@ function persistCapabilityIndex(
       ...(e.trust && e.trust !== 'official' ? { trust: e.trust } : {}),
       ...(e.size !== undefined ? { size: e.size } : {}),
       ...(e.installed ? { installed: true } : {}),
+      ...(e.inCatalog ? { inCatalog: true } : {}),
       ...(e.version ? { version: e.version } : {}),
       ...(e.entry ? { entry: e.entry } : {}),
       ...(e.packageId && e.packageId !== e.id ? { packageId: e.packageId } : {}),
@@ -592,6 +710,77 @@ function sortIndexEntries(entries: Iterable<CapabilityIndexEntry>): CapabilityIn
   )
 }
 
+function mergeInstalledIntoCatalog(
+  merged: Map<string, CapabilityIndexEntry>,
+  installedEntries: readonly CapabilityIndexEntry[]
+): void {
+  for (const entry of installedEntries) {
+    const exactKey = capabilityIndexEntryKey(entry)
+    if (merged.has(exactKey)) {
+      merged.set(exactKey, normalizeEntryForStore(mergeCapabilityIndexEntry(merged.get(exactKey), entry)))
+      continue
+    }
+    // Match installed official plugins/wrappers/skills/MCPs back to their catalog entry
+    // even when source ('installed_plugin') or version/canonical id differs from the catalog key.
+    let matchedKey: string | undefined
+    if (entry.installed) {
+      for (const [key, existing] of merged.entries()) {
+        if (existing.type !== entry.type) continue
+        if (entry.type === 'plugin') {
+          if (existing.id === entry.id) {
+            matchedKey = key
+            if (!entry.version || existing.version === entry.version) break
+          }
+        } else if (entry.type === 'wrapper') {
+          const matchesWrapper =
+            (entry.packageId && existing.id === entry.packageId) ||
+            existing.id === entry.id ||
+            (existing.entry !== undefined && existing.entry === entry.id)
+          if (matchesWrapper) {
+            matchedKey = key
+            if (!entry.version || existing.version === entry.version) break
+          }
+        } else if (
+          (entry.source === 'official_package' || existing.source === 'official_package') &&
+          existing.id === entry.id
+        ) {
+          matchedKey = key
+          if (!entry.version || existing.version === entry.version) break
+        }
+      }
+    }
+    if (matchedKey) {
+      const existing = merged.get(matchedKey)!
+      // Preserve catalog identity (source, id, version) while overlaying installed state & entry.
+      const overlaid: CapabilityIndexEntry = {
+        ...mergeCapabilityIndexEntry(existing, entry),
+        id: existing.id,
+        source: existing.source,
+        ...(existing.version ? { version: existing.version } : {}),
+        ...(existing.inCatalog ? { inCatalog: true } : {}),
+        installed: true
+      }
+      merged.set(matchedKey, normalizeEntryForStore(overlaid))
+    } else {
+      merged.set(exactKey, normalizeEntryForStore(entry))
+    }
+  }
+}
+
+function extractCatalogEntriesFromPersisted(
+  entries: readonly CapabilityIndexEntry[]
+): CapabilityIndexEntry[] {
+  const out: CapabilityIndexEntry[] = []
+  for (const e of entries) {
+    if (!e.installed) {
+      out.push(e.inCatalog ? e : { ...e, inCatalog: true })
+    } else if (e.inCatalog) {
+      out.push({ ...e, installed: false })
+    }
+  }
+  return out
+}
+
 function buildGlobalIndexFromSources(
   agentDir: string,
   sourceFingerprint: string
@@ -608,9 +797,12 @@ function buildGlobalIndexFromSources(
     const conn = readDiskRegistryEntries(officialConnectorRegistryDirectory(agentDir))
     if (conn.incomplete) incomplete = true
     warnings.push(...conn.warnings)
-    for (const entry of conn.entries) catalogMap.set(capabilityIndexEntryKey(entry), entry)
+    for (const entry of conn.entries) {
+      catalogMap.set(capabilityIndexEntryKey(entry), { ...entry, inCatalog: true })
+    }
   } catch {
-    // ignore
+    incomplete = true
+    warnings.push('connector registry read failed')
   }
   try {
     const web = readDiskRegistryEntries(officialWebsiteRegistryDirectory(agentDir))
@@ -618,22 +810,27 @@ function buildGlobalIndexFromSources(
     warnings.push(...web.warnings)
     for (const entry of web.entries) {
       const key = capabilityIndexEntryKey(entry)
-      if (!catalogMap.has(key)) catalogMap.set(key, entry)
+      if (!catalogMap.has(key)) catalogMap.set(key, { ...entry, inCatalog: true })
     }
   } catch {
-    // ignore
+    incomplete = true
+    warnings.push('website registry read failed')
   }
-  for (const customEntry of readCustomRegistryEntries(agentDir)) {
+  const customReg = readCustomRegistryEntries(agentDir)
+  if (customReg.incomplete) incomplete = true
+  warnings.push(...customReg.warnings)
+  for (const customEntry of customReg.entries) {
     const key = capabilityIndexEntryKey(customEntry)
-    if (!catalogMap.has(key)) catalogMap.set(key, customEntry)
+    if (!catalogMap.has(key)) catalogMap.set(key, { ...customEntry, inCatalog: true })
   }
 
-  const catalogEntries = [...catalogMap.values()]
-  const merged = new Map<string, CapabilityIndexEntry>(catalogMap)
+  const catalogEntries = [...catalogMap.values()].map(normalizeEntryForStore)
+  const merged = new Map<string, CapabilityIndexEntry>()
+  for (const entry of catalogEntries) merged.set(capabilityIndexEntryKey(entry), entry)
   const installedSeg = collectGlobalInstalledSegment(agentDir)
   if (installedSeg.incomplete) incomplete = true
   warnings.push(...installedSeg.warnings)
-  for (const entry of installedSeg.entries) merged.set(capabilityIndexEntryKey(entry), entry)
+  mergeInstalledIntoCatalog(merged, installedSeg.entries)
 
   const entries = sortIndexEntries(merged.values())
   const indexGeneration = computeIndexGeneration(sourceFingerprint, entries)
@@ -679,7 +876,7 @@ export function loadOrBuildCapabilityIndex(
         sourceFingerprint,
         metadata: persisted.metadata,
         entries: persisted.entries,
-        catalogEntries: persisted.entries.filter((e) => !e.installed)
+        catalogEntries: extractCatalogEntriesFromPersisted(persisted.entries)
       }
       memoryCache.set(resolvedAgentDir, bucket)
       fromDiskCache = true
@@ -726,14 +923,29 @@ export function loadOrBuildCapabilityIndex(
     }
   }
 
-  const projectWrappers = collectInstalledWrapperEntries(resolvedAgentDir, resolvedCwd)
-  const projectPlugins = collectInstalledPluginEntries(resolvedAgentDir, resolvedCwd)
-  const projectSkills = collectInstalledSkillAndMcpEntries(resolvedAgentDir, resolvedCwd)
+  const projectWrappers = collectInstalledWrapperEntries(resolvedAgentDir, resolvedCwd, {
+    projectOnly: true
+  })
+  const projectPlugins = collectInstalledPluginEntries(resolvedAgentDir, resolvedCwd, {
+    projectOnly: true
+  })
+  const projectSkills = collectInstalledSkillAndMcpEntries(resolvedAgentDir, resolvedCwd, {
+    projectOnly: true
+  })
   const merged = new Map<string, CapabilityIndexEntry>()
   for (const entry of bucket.entries) merged.set(capabilityIndexEntryKey(entry), entry)
-  for (const entry of projectWrappers.entries) merged.set(capabilityIndexEntryKey(entry), entry)
-  for (const entry of projectPlugins) merged.set(capabilityIndexEntryKey(entry), entry)
-  for (const entry of projectSkills) merged.set(capabilityIndexEntryKey(entry), entry)
+  for (const entry of projectWrappers.entries) {
+    const key = capabilityIndexEntryKey(entry)
+    merged.set(key, normalizeEntryForStore(mergeCapabilityIndexEntry(merged.get(key), entry)))
+  }
+  for (const entry of projectPlugins) {
+    const key = capabilityIndexEntryKey(entry)
+    merged.set(key, normalizeEntryForStore(mergeCapabilityIndexEntry(merged.get(key), entry)))
+  }
+  for (const entry of projectSkills) {
+    const key = capabilityIndexEntryKey(entry)
+    merged.set(key, normalizeEntryForStore(mergeCapabilityIndexEntry(merged.get(key), entry)))
+  }
   const entries = [...merged.values()]
   const indexGeneration = computeIndexGeneration(`${sourceFingerprint}|cwd:${resolvedCwd}`, entries)
   const metadata: CapabilityIndexMetadata = {
@@ -748,36 +960,39 @@ export function loadOrBuildCapabilityIndex(
 
 export function refreshCapabilityIndexInstalledSegment(agentDir = getPhiAgentDir()): void {
   const resolvedAgentDir = resolve(agentDir)
-  for (const key of [...dirStatCache.keys()]) {
-    if (key.startsWith(resolvedAgentDir)) dirStatCache.delete(key)
-  }
   for (const key of [...cwdMemoryCache.keys()]) {
     if (key.startsWith(`${resolvedAgentDir}\0`)) cwdMemoryCache.delete(key)
   }
+  const existingBucket = memoryCache.get(resolvedAgentDir)
+  const persisted = existingBucket ? undefined : readPersistedCapabilityIndex(resolvedAgentDir)
   const existing =
-    memoryCache.get(resolvedAgentDir)?.catalogEntries ??
-    readPersistedCapabilityIndex(resolvedAgentDir)?.entries.filter((e) => !e.installed)
+    existingBucket?.catalogEntries ??
+    (persisted ? extractCatalogEntriesFromPersisted(persisted.entries) : undefined)
   if (!existing) {
     memoryCache.delete(resolvedAgentDir)
     return
   }
+  const priorIncomplete =
+    existingBucket?.metadata.status === 'incomplete' ||
+    persisted?.metadata.status === 'incomplete'
   const sourceFingerprint = computeGlobalSourceFingerprint(resolvedAgentDir)
   const merged = new Map<string, CapabilityIndexEntry>()
-  for (const e of existing) merged.set(capabilityIndexEntryKey(e), e)
+  for (const e of existing) merged.set(capabilityIndexEntryKey(e), normalizeEntryForStore(e))
   const installedSeg = collectGlobalInstalledSegment(resolvedAgentDir)
-  for (const e of installedSeg.entries) merged.set(capabilityIndexEntryKey(e), e)
+  mergeInstalledIntoCatalog(merged, installedSeg.entries)
   const entries = sortIndexEntries(merged.values())
   const indexGeneration = computeIndexGeneration(sourceFingerprint, entries)
   const metadata: CapabilityIndexMetadata = {
     schemaVersion: CAPABILITY_INDEX_SCHEMA_VERSION,
     indexGeneration,
     builtAt: new Date().toISOString(),
-    status: installedSeg.incomplete ? 'incomplete' : 'complete',
+    status: priorIncomplete || installedSeg.incomplete ? 'incomplete' : 'complete',
     sourceFingerprint,
     counts: computeCounts(entries),
     ...(installedSeg.warnings.length > 0 ? { warnings: installedSeg.warnings } : {})
   }
   persistCapabilityIndex(resolvedAgentDir, metadata, entries)
+  capabilityIndexEpoch += 1
   memoryCache.set(resolvedAgentDir, {
     sourceFingerprint,
     metadata,
@@ -787,10 +1002,10 @@ export function refreshCapabilityIndexInstalledSegment(agentDir = getPhiAgentDir
 }
 
 export function invalidateCapabilityIndex(agentDir?: string): void {
+  capabilityIndexEpoch += 1
   if (!agentDir) {
     memoryCache.clear()
     cwdMemoryCache.clear()
-    dirStatCache.clear()
     pointerGenCache.clear()
     return
   }
@@ -798,9 +1013,6 @@ export function invalidateCapabilityIndex(agentDir?: string): void {
   memoryCache.delete(resolved)
   for (const key of [...cwdMemoryCache.keys()]) {
     if (key.startsWith(`${resolved}\0`)) cwdMemoryCache.delete(key)
-  }
-  for (const key of [...dirStatCache.keys()]) {
-    if (key.startsWith(resolved)) dirStatCache.delete(key)
   }
   for (const key of [...pointerGenCache.keys()]) {
     if (key.startsWith(resolved)) pointerGenCache.delete(key)

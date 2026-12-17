@@ -1,4 +1,5 @@
 import { HARMLESS_REDIRECT_RE, SHELL_MUTATION_RE, isReadOnlyBashProbe } from './polling-breaker'
+import { splitShellPipelines } from './shell-command-parse'
 
 export type CapabilityOrientationState = 'pending' | 'prompted' | 'oriented'
 
@@ -8,6 +9,10 @@ export interface CapabilityOrientationInput {
   readonly activeTools: ReadonlySet<string>
   readonly planModeActive?: boolean
   readonly isOfficialScriptTool?: boolean
+  /** Current assistant turn identifier; parallel calls within the same turn stay blocked. */
+  readonly turnKey?: number | string
+  /** Whether local Wrapper pipelines are supported on this host (false on Windows Native). */
+  readonly wrapperSupported?: boolean
 }
 
 const ORIENTING_TOOL_NAMES = new Set([
@@ -87,8 +92,8 @@ export function isReadOnlyShellInspection(toolName: string, args: unknown): bool
     .replace(/\bgzip\s+-(?:[a-z]*t[a-z]*|[a-z]*c[a-z]*d|dc|cd)\b/giu, 'zcat')
     .trim()
   if (!sanitized || SHELL_MUTATION_RE.test(sanitized)) return false
-  const segments = sanitized
-    .split(/(?:&&|\|\||[;|\n])/u)
+  const segments = splitShellPipelines(sanitized)
+    .flat()
     .map((part) => part.trim())
     .filter(Boolean)
   if (segments.length === 0) return true
@@ -183,9 +188,11 @@ export function isCodeExecutionOrScriptWriteBoundary(toolName: string, args: unk
  */
 export class CapabilityOrientationGate {
   private state: CapabilityOrientationState = 'pending'
+  private promptedTurnKey: number | string | undefined
 
   reset(): void {
     this.state = 'pending'
+    this.promptedTurnKey = undefined
   }
 
   getState(): CapabilityOrientationState {
@@ -224,20 +231,38 @@ export class CapabilityOrientationGate {
       return undefined
     }
 
+    const buildBlockReason = (): string => {
+      const wrapperSupported = input.wrapperSupported !== false
+      const capabilitiesList = wrapperSupported
+        ? '(Plugins, Skills, MCP servers, and Workflows)'
+        : '(Plugins, Skills, and MCP servers)'
+      const preferenceLine = wrapperSupported
+        ? 'If an installed or official Wrapper, Skill, MCP, or Plugin specialist applies, prefer it (`Wrapper` / `read skill://...` / `capability_install` / specialist delegation) over ad-hoc scripts or direct `bash`/`docker`/`nextflow` runs. '
+        : 'If an installed or official Skill, MCP, or Plugin specialist applies, prefer it (`read skill://...` / `capability_install` / specialist delegation) over ad-hoc scripts or direct shell runs. '
+      return (
+        `Capability-first check (one-time for this request): Before writing a script or running custom compute via \`${input.toolName}\`, verify whether an official Phi capability already fits this task. ` +
+        `Check \`<phi_task_candidates>\` and \`<phi_capabilities>\` ${capabilitiesList} or call \`capability_search\` for the task or target tool/method. ` +
+        preferenceLine +
+        'If you confirm no official capability fits, retry this call directly — it will not be blocked again for this request.'
+      )
+    }
+
     if (this.state === 'prompted') {
-      // Option A: never block a second time in the same user request.
+      // Keep blocking parallel code-execution tool calls emitted in the same assistant turn
+      // before the model has observed the block message.
+      if (input.turnKey !== undefined && this.promptedTurnKey === input.turnKey) {
+        return { block: true, reason: buildBlockReason() }
+      }
+      // Option A: never block a second time once the model retries on a subsequent turn.
       this.state = 'oriented'
       return undefined
     }
 
     this.state = 'prompted'
+    this.promptedTurnKey = input.turnKey
     return {
       block: true,
-      reason:
-        `Capability-first check (one-time for this request): Before writing a script or running custom compute via \`${input.toolName}\`, verify whether an official Phi capability already fits this task. ` +
-        'Check `<phi_task_candidates>` and `<phi_capabilities>` (Plugins, Skills, MCP servers, and Workflows) or call `capability_search` for the task or target tool/method. ' +
-        'If an installed or official Wrapper, Skill, MCP, or Plugin specialist applies, prefer it (`Wrapper` / `read skill://...` / `capability_install` / specialist delegation) over ad-hoc scripts or direct `bash`/`docker`/`nextflow` runs. ' +
-        'If you confirm no official capability fits, retry this call directly — it will not be blocked again for this request.'
+      reason: buildBlockReason()
     }
   }
 }

@@ -169,7 +169,7 @@ v6 继承 v5 的分型检索、阶段消歧、差异摘要与配对评测体系�
 **类型、身份与 Wrapper 子类约定**：
 
 - Wrapper 继续使用 `type = "wrapper"`，通过 `wrapperKind` 区分 `module | subworkflow | workflow`。构建时从源组件类型取得，读取已发布目录按 `category` 映射；缺失或冲突时记诊断，仅允许按身份查详情，核实前不主动推荐。
-- 分开保存 `source`、包 ID、版本、可执行规范运行 ID（`wrapperId` / `entry`）和安装用 `candidateId`。家族 ID 仅用于浏览和限定搜索，选中单个操作不代表授权安装整个家族（沿用[套件解析](../../src/main/agent/packages/wrapper-suite-resolution.ts#L40-L107)）。
+- 分开保存 `source`、包 ID、版本、可执行规范运行 ID（`wrapperId` / `entry`）和安装用 `candidateId`。家族 ID 仅用于浏览和限定搜索；仅当发起安装审批时，才按[套件解析](../../src/main/agent/packages/wrapper-suite-resolution.ts#L40-L107)展示并安装官方权威套件成员（浏览器/搜索阶段不隐式授权安装整族）。
 - 按 `source + canonicalId + version` 合并目录与本地安装状态，保留同名异源和跨类型候选。任何局部目录缺失或快照超限必须在 `metadata.json` 标记 `incomplete`，允许主动重查。
 
 **各子类扩展路由字段（仅存索引，不直接倾倒到 L0 提示词）**：
@@ -415,12 +415,18 @@ nf-core/rnaseq — RNA-seq quantification and QC
 | 13 条 workflow 清单（含分组标题）                        |       197 |        201 |   206 |
 | 76 条按类型分组的领域能力（65 字符摘要）+ 13 条 workflow |     1,681 |      1,668 | 1,697 |
 
-预算不足时的降级顺序：合并重复标签 → 改用审校短版 → 折叠低优先级 `installable` 分组并给出总数与 `capability_search` 入口；绝不截断否定词、关键边界或本轮用户硬约束。
+预算不足时的降级顺序：领域 `installable` 分组与 `[Workflows · installable]` 使用独立折叠上限（防止 Windows 原生省略 `[Workflows]` 时触发领域 `installable` 反向膨胀，也避免大型 MCP/Plugin 目录挤掉紧凑的 Workflow 小目录）；总预算仍超限时先折叠领域低优 `installable` 分组并给出总数与 `capability_search` 入口，最后才折叠 `[Workflows · installable]`；绝不截断否定词、关键边界或本轮用户硬约束。
 
-### 5.5 L1 本轮候选与 L2 按需详情
+### 5.5 L1 本轮候选、两阶段渐进搜索与 L2 按需详情
 
-- **L1 本轮候选**：精确与模糊命中均携带短用途，模糊或同名候选必须写明差异与不确定性（未确认项标注“待核实”）。意图发现摘要直接随 `<phi_task_candidates>` 送达，消除隐藏消息重复列候选；主动搜索每条候选必须在 `capability_search` 的 `content` 中对模型可见；执行前识别仅提示尚可改变的下一步。元数据按不可信输入处理，清理控制字符与伪造标签。
-- **L2 详情与契约**：候选详情（`detailRef`）补充版本、来源、适用/排除条件、必要参数、条件产物与执行位置；Wrapper 完整契约由 `wrapper_inspect` 读取实际安装版本，不因摘要预算截断执行所需 schema；Skill 正文通过 `read skill://<name>` 读取；MCP 延迟工具通过 `capability_activate` 激活并注入 schema。
+- **L1 本轮候选**：精确与模糊命中均携带短用途，模糊或同名候选必须写明差异与不确定性（未确认项标注“待核实”）。意图发现摘要直接随 `<phi_task_candidates>` 送达，消除隐藏消息重复列候选；执行前识别仅提示尚可改变的下一步。元数据按不可信输入处理，清理控制字符与伪造标签。
+- **两阶段渐进式主动搜索（Turn 1 轻量候选 → Turn 2 详情按需加载）**：
+  - **Turn 1（关键词初次检索）**：默认返回最多 **10** 条候选（最大 20 条，≤ 4,000 码点），按类型采用差异化紧凑投影：
+    - **标准官方 `wrapper` `module`**：仅列紧凑工具名称（`module:<shortName>`）+ 安装/启用状态 + `detailRef`（+ `candidateId` 如可安装），省略冗余功能描述（主流 LLM 已熟知常见生信单工具语义）；仅当存在同名跨类型或混合范围冲突时附极简 `diff`。
+    - **`subworkflow`、`workflow` 与自定义本地 `wrapper`**：保留名称 + 简短功能描述 `summary`（与 `diff`），避免组合流程隐藏必经步骤或本地工具名义不明导致误选。
+    - **`plugin`、`skill`、`mcp`**：返回名称 + 简短功能描述 `summary` + 状态（含 MCP 运行态 `runtimeStatus`/`invokeHint`）+ `detailRef`。
+  - **Turn 2（确定候选后拉取详情）**：仅对选中的目标调用 `capability_search({ detail: "<detailRef>" })` 或 `detail: "<kind>:<name>"`，渐进加载完整使用方式、版本、来源、适用/排除条件、输入输出与执行位置（≤ 2,000 码点）。
+- **L2 详情与契约**：Wrapper 完整执行契约由 `wrapper_inspect` 读取实际安装版本，不因摘要预算截断执行所需 schema；Skill 正文通过 `read skill://<name>` 读取；MCP 延迟工具通过 `capability_activate` 激活并注入 schema。
 
 ## 6. 搜索与执行边界
 
@@ -439,7 +445,7 @@ nf-core/rnaseq — RNA-seq quantification and QC
 
 - `wrapperKind`、`familyId` 及输入输出过滤仅用于 `type=wrapper`；矛盾参数返回可纠正错误；纯中文或非空查询分词为空时不得退化为“列出全部”。
 - 每个可见具体候选返回绑定 `indexGeneration` 与来源的只读 `detailRef`；仅在角色允许且可安装/启用时给出 `candidateId` 与安装动作。
-- 文本预算：自动推荐 ≤3 项、≤1,200 字符；主动搜索默认 8 项、最大 20 项、≤4,000 字符；详情摘要 ≤2,000 字符。按最终序列化 Unicode 码点计算，不截断 JSON、标识或必需动作。
+- 文本预算：自动推荐 ≤3 项、≤1,200 字符；主动搜索 Turn 1 默认 **10** 项、最大 20 项、≤4,000 字符（官方 `wrapper` `module` 仅返工具名与状态/`detailRef`，`subworkflow`/`workflow`/本地 `wrapper` 及 `plugin`/`skill`/`mcp` 附简短功能描述）；Turn 2 详情摘要 ≤2,000 字符。按最终序列化 Unicode 码点计算，不截断 JSON、标识或必需动作。
 - 共享排序：先排除越权、平台/主机不兼容、违反硬约束与契约冲突项 → 再比精确身份、范围与产物覆盖、额外工作 → 同层内 BM25 排序并以规范 ID 稳定平局。自动发现只读本地内存索引，不联网或同步扫描磁盘。
 
 ### 6.2 触发、去重与非阻断拦截
@@ -530,7 +536,7 @@ nf-core/rnaseq — RNA-seq quantification and QC
    | 当前实现（Windows + WSL2）      |                        1,108 / 1,122 / 1,149 |                    5,512 / 5,648 / 5,622 |               2,923 / 3,108 / 2,879 |             8,435 / 8,756 / 8,501 | **−31.0%**（Prompt −17.5%） |             ✅ 恢复显示              |
    | 当前实现（SSH Remote RPC）      |                              603 / 606 / 638 |                    5,267 / 5,397 / 5,363 |               2,923 / 3,108 / 2,879 |             8,190 / 8,505 / 8,242 | **−33.0%**（Prompt −21.2%） | ✅ 显示（Policy `30.6 KB / 512 KB`） |
 
-   所有分组环境 L0 均严格低于 2,000 tokens 预算（603–1,149 tokens，较基线 A 降低 52.8%）。
+   > **口径说明**：上表 `tools` Schema 列采用 `scripts/bench-capability-eval.ts` 中的代表性合成工作区夹具测算（基线 A 未启用渐进 MCP 披露，因此总计降幅包含渐进 MCP 披露贡献；纯提示词层 `systemPrompt` 净降幅为 **−17.5% 至 −21.2%**，L0 `<phi_capabilities>` 净降幅为 **−52.8%**）。§7.2 完整 A–F 组配对 Live LLM 实验及 Windows 原生 / SSH 真机打包回归仍列为发版前最终签收项。
 
 3. **双入口阶段消歧与独立留出集统计门槛验收**：
    - **§4.3 对照组双入口一致性**：11/11 场景在 L1 `discoverTaskCapabilities`（全部 `injectedBlock <= 1,200` 码点，含 `summary`、`diff` 与未核实契约 `"待核实"` 标注，且无重复隐藏 `phi-capability-prelude` 消息）与主动 `capability_search`（全部输出 `<= 4,000` 码点，含结构化候选、`detailRef`、`candidateId` 与家族概览；第 2 步 `detail="module:samtools-sort"` 为 `622 <= 2,000` 码点）双入口 100% 一致通过。
@@ -549,4 +555,4 @@ nf-core/rnaseq — RNA-seq quantification and QC
 | 3 元数据与搜索 | 补齐 `wrapperKind`/家族/操作/阶段字段，统一 `capability_search` 与兼容入口                            | C/D 组检索、歧义、分页与负例报告达标，无错误扩大范围                             |
 | 4 注入与精简   | 落地 L0 分组视图（含 Workflow 小目录）与 L1 差异摘要；逐项评估移除前 40 Wrapper、重复隐藏消息与旧提醒 | E/F 组与默认生产路径真机验收通过；`Wrapper` 专家全链路稳定，每次仅移除一项旧机制 |
 
-每一阶段支持通过开关独立退回原缓存、提示词组装或检索路径。关闭推荐或回退缓存不得解除权限、用户方法约束、凭据隔离、执行证据或产物验收。
+阶段 1/3/4 支持通过环境变量独立回退（`PHI_UNIFIED_INDEX=0`、`PHI_TYPED_WRAPPER_SEARCH=0`、`PHI_GROUPED_CAPABILITIES=0`，覆盖本地与 SSH）；阶段 2（Markdown 提示词模块化）通过对应 `.md` 模块文本或 Git 变更回退，不在运行态保留双份硬编码 TS 提示词。关闭推荐或回退缓存不得解除权限、用户方法约束、凭据隔离、执行证据或产物验收。

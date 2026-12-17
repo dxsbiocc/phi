@@ -13,18 +13,21 @@ import {
   type KnownDirectCapability,
   type PhiExtensionEnvironmentBinding
 } from '../phi-extension'
+import { buildDiscoveryDeliveryDedupKey } from '../phi-extension/lib/capability-discovery'
 import {
   parseMcpToolName,
   type CapabilityMcpToolSummary,
   type CapabilitySkillSummary
 } from '../phi-extension/lib/capabilities-block'
-import { probeWsl } from '../../envs/wsl'
 import { toCatalogEntriesFromSnapshot } from './live-resource-prompt'
 import {
   buildCapabilityCatalogSnapshot,
   type CapabilityCatalogSnapshot
 } from './capability-prerouter'
-import type { SessionResourceSnapshot } from './session-resource-input'
+import {
+  resolveSessionExecutionProfile,
+  type SessionResourceSnapshot
+} from './session-resource-input'
 import { stringValue, isRecord } from './common'
 
 export function extractInstalledPluginIdsFromInstallResult(result: unknown): string[] {
@@ -330,6 +333,12 @@ export function createPlanStepDiscoveryExtension(options: {
   let lastContextKey = ''
   const recommendedKeys = new Set<string>()
   const discoveryMode = options.mode === 'shadow' ? 'shadow' : 'inject'
+  const executionHost = options.executionHost ?? 'local'
+  const wslAvailable =
+    resolveSessionExecutionProfile({
+      isSshHost: executionHost === 'ssh',
+      workMode: 'plan_execute'
+    }).hostKind === 'wsl2'
 
   return (pi) => {
     pi.on('before_agent_start', (event) => {
@@ -347,15 +356,6 @@ export function createPlanStepDiscoveryExtension(options: {
 
       const forbiddenIds = options.getForbiddenIds?.()
       const egressAuthorized = options.getEgressAuthorized?.()
-      const executionHost = options.executionHost ?? 'local'
-      let wslAvailable = false
-      if (executionHost === 'local' && process.platform === 'win32') {
-        try {
-          wslAvailable = probeWsl().status === 'ready'
-        } catch {
-          wslAvailable = false
-        }
-      }
       const workspaceFileExtensions = scanWorkspaceFileExtensions(options.cwd)
       const context: DiscoveryContext = {
         projectId: options.cwd,
@@ -401,7 +401,13 @@ export function createPlanStepDiscoveryExtension(options: {
           : undefined
       }
       for (const item of delivery.delivered) {
-        recommendedKeys.add(item.canonicalKey)
+        recommendedKeys.add(
+          buildDiscoveryDeliveryDedupKey(
+            item.canonicalKey,
+            context,
+            item.contractVerificationPending ? 'pending' : 'verified'
+          )
+        )
       }
       return {
         systemPrompt: [...stripped, delivery.injectedBlock]

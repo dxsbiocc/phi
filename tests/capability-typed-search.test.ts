@@ -694,7 +694,9 @@ test('§6.1 structured Turn 1 search, family overview, Turn 2 enriched detail, a
   const svc = createTestService()
   const sid = 'Sess-MixedCase-V6'
 
-  // 1. Standard Turn 1 returns structured compact candidates with summary, detailRef, and candidateId (when installable)
+  // 1. Standard Turn 1 progressive disclosure:
+  //    - Standard official wrapper modules return compact name + status + detailRef (omitting redundant summary)
+  //    - Subworkflows/workflows/plugins/skills/MCP retain concise summary for disambiguation
   const listRes = await svc.search(
     { runtimeSessionId: sid, type: 'wrapper', query: 'samtools sort' },
     CTX
@@ -706,10 +708,27 @@ test('§6.1 structured Turn 1 search, family overview, Turn 2 enriched detail, a
   const first = listParsed.candidates[0]
   assert.equal(first.name, 'module:samtools-sort')
   assert.equal(first.kind, 'module')
-  assert.ok(typeof first.summary === 'string' && first.summary.length > 0)
+  assert.equal(first.summary, undefined, 'standard official wrapper module omits summary in Turn 1')
   assert.ok(typeof first.detailRef === 'string' && first.detailRef.startsWith('cap:'))
   assert.ok(typeof first.candidateId === 'string' && first.candidateId.length > 0)
   assert.equal(first.nextAction, 'install')
+
+  // Subworkflow Turn 1 retains concise summary so LLM can distinguish multi-step scope
+  const swListRes = await svc.search(
+    {
+      runtimeSessionId: sid,
+      type: 'wrapper',
+      wrapperKind: 'subworkflow',
+      query: 'bam sort stats flagstat idxstats'
+    },
+    CTX
+  )
+  const swListParsed = JSON.parse(formatCapabilitySearchResultForModel(swListRes))
+  assert.ok(
+    typeof swListParsed.candidates[0]?.summary === 'string' &&
+      swListParsed.candidates[0].summary.length > 0,
+    'subworkflow Turn 1 must keep summary for stage/scope disambiguation'
+  )
 
   // 2. Family overview returns { family, totalVisible, operations, candidates, nextCursor? }
   const famRes = await svc.search(

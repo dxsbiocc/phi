@@ -62,6 +62,12 @@ export function isCapabilityCompatibleWithProfile(
   if (capability.type === 'wrapper' && !profile.wrapperSupported) {
     return false
   }
+  if (
+    profile.hostKind === 'ssh' &&
+    capability.executionLocality?.trim().toLowerCase() === 'desktop_host_bound'
+  ) {
+    return false
+  }
   if (capability.platforms && capability.platforms.length > 0) {
     const effectivePlatform: ExecutionPlatform =
       profile.hostKind === 'wsl2' || profile.hostKind === 'ssh' ? 'linux' : profile.platform

@@ -4,6 +4,7 @@ import semver from 'semver'
 
 import { errorMessage } from '../../../shared/errorCodes'
 import { isEnabled, setEnabled } from '../enablement'
+import { stableJson } from '../engine/phi-extension/lib/capability-text-utils'
 import type { PhiHostRequestContext } from '../engine/types'
 import {
   isInjectedMcpServer,
@@ -344,8 +345,26 @@ export function createCandidateMemoryStore(
       const registries = fallbackOfficial
         ? loaded.registries.filter(isOfficialSource)
         : loaded.registries
-      const preferred = collectPreferredRegistryEntries(registries, target.type)
-      const matched = preferred.get(`${target.type}:${target.id}`)
+      const desiredVersion = candidate?.deferred?.version
+      let matched: { registry: (typeof registries)[number]; entry: RegistryPackageEntry } | undefined
+      if (desiredVersion) {
+        for (const reg of registries) {
+          const exact = reg.packages.find(
+            (item) =>
+              item.type === target.type &&
+              item.id === target.id &&
+              item.version === desiredVersion
+          )
+          if (exact) {
+            matched = { registry: reg, entry: exact }
+            break
+          }
+        }
+      }
+      if (!matched) {
+        const preferred = collectPreferredRegistryEntries(registries, target.type)
+        matched = preferred.get(`${target.type}:${target.id}`)
+      }
       if (!matched) return undefined
       const snapshot = structuredClone(matched.registry)
       const fixedEntry = snapshot.packages.find(
@@ -407,18 +426,6 @@ export function planFingerprint(
       })
     )
     .digest('hex')
-}
-
-function stableJson(value: unknown): string {
-  return JSON.stringify(value, (_key, item: unknown) =>
-    isRecord(item)
-      ? Object.fromEntries(
-          Object.keys(item)
-            .sort()
-            .map((key) => [key, item[key]])
-        )
-      : item
-  )
 }
 
 export function approvalDecision(

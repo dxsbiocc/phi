@@ -5,28 +5,17 @@
  * request/session state management cleanly separated under the 1,000-line ceiling.
  */
 
+import { codePointLength } from '../engine/phi-extension/lib/capability-text-utils'
 import type { WrapperKind } from './capability-index-store'
+export { codePointLength }
 import type { CapabilityCandidate, CapabilityDetailSummary } from './capability-service-types'
 import type { PackageType } from './manifest'
 
 export const WRAPPER_KINDS: readonly WrapperKind[] = ['module', 'subworkflow', 'workflow']
-export const DEFAULT_SEARCH_LIMIT = 8
+export const DEFAULT_SEARCH_LIMIT = 10
 export const MAX_SEARCH_LIMIT = 20
 export const MAX_SEARCH_RESPONSE_CHARS = 4000
 export const MAX_DETAIL_SUMMARY_CHARS = 2000
-
-export function codePointLength(text: string): number {
-  let count = 0
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i)
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      const next = text.charCodeAt(i + 1)
-      if (next >= 0xdc00 && next <= 0xdfff) i += 1
-    }
-    count += 1
-  }
-  return count
-}
 
 function clampCodePoints(text: string, maxPoints: number): string {
   if (maxPoints <= 0) return ''
@@ -49,8 +38,17 @@ function clampCodePoints(text: string, maxPoints: number): string {
   return end < text.length ? `${text.slice(0, Math.max(0, end - 1)).trimEnd()}…` : text
 }
 
-export function buildDetailRef(generation: string, type: string, id: string): string {
+export function buildDetailRef(
+  generation: string,
+  type: string,
+  id: string,
+  source?: string
+): string {
   const safeGen = generation.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 24) || 'gen0'
+  if (source && source !== 'official_package') {
+    const safeSrc = source.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 24)
+    return `cap:${safeGen}:${type}:${id}@${safeSrc}`
+  }
   return `cap:${safeGen}:${type}:${id}`
 }
 
@@ -92,8 +90,8 @@ export function scoreDirectDetailTarget(
 ): number {
   let q = rawTarget.trim().toLowerCase()
   if (!q) return 0
-  // Support generation-bound `cap:<indexGeneration>:<type>:<id>` refs across cache expiry/compaction.
-  const capMatch = /^cap:[^:]+:([^:]+):(.+)$/.exec(q)
+  // Support generation-bound `cap:<indexGeneration>:<type>:<id>[@<source>]` refs across cache expiry/compaction.
+  const capMatch = /^cap:[^:]+:([^:]+):(.+?)(?:@[^@]+)?$/.exec(q)
   if (capMatch) {
     q = `${capMatch[1]}:${capMatch[2]}`
   }
@@ -209,11 +207,30 @@ function projectCandidateForModel(
   const kind = typeof c.wrapperKind === 'string' ? c.wrapperKind : type
   const shortName = formatShortCapabilityName(type, id)
   const rawSummary = typeof c.summary === 'string' ? c.summary.trim() : ''
-  const summary = clampCodePoints(rawSummary, 120)
+  const isLocalCustomWrapper =
+    type === 'wrapper' &&
+    (id.startsWith('local/') ||
+      id.startsWith('module-local-') ||
+      c.source === 'local_custom' ||
+      c.source === 'local')
+  // Progressive Turn-1 disclosure:
+  // - Standard official wrapper modules: names-only (LLM knows standard bioinfo tools; diff shown on scope collision).
+  // - Subworkflows, workflows, custom/local wrappers, plugins, skills, MCP: include brief summary so LLM can disambiguate.
+  const includeSummary =
+    type !== 'wrapper' || kind !== 'module' || isLocalCustomWrapper
+  const summary = includeSummary ? clampCodePoints(rawSummary, 120) : ''
   const installed = c.installed === true
   const enabled = c.enabled === true
   const nextAction = typeof c.nextAction === 'string' ? c.nextAction : undefined
   const detailRef = typeof c.detailRef === 'string' ? c.detailRef : undefined
+  const runtimeStatus = typeof c.runtimeStatus === 'string' ? c.runtimeStatus : undefined
+  const invokeHintNextStep =
+    c.invokeHint &&
+    typeof c.invokeHint === 'object' &&
+    !Array.isArray(c.invokeHint) &&
+    typeof (c.invokeHint as Record<string, unknown>).nextStep === 'string'
+      ? clampCodePoints((c.invokeHint as Record<string, unknown>).nextStep as string, 140)
+      : undefined
   const canInstallOrEnable =
     nextAction === 'install' ||
     nextAction === 'enable' ||
@@ -232,7 +249,9 @@ function projectCandidateForModel(
     ...(diffNote ? { diff: clampCodePoints(diffNote, 90) } : {}),
     installed,
     enabled,
+    ...(runtimeStatus ? { runtimeStatus } : {}),
     ...(nextAction ? { nextAction } : {}),
+    ...(invokeHintNextStep ? { invokeHint: invokeHintNextStep } : {}),
     ...(detailRef ? { detailRef } : {}),
     ...(candidateId ? { candidateId } : {})
   }
@@ -279,6 +298,14 @@ function serializeWithinDetailBudget(obj: Record<string, unknown>): string {
       delete copy[dropKey]
       serialized = JSON.stringify(copy)
       if (codePointLength(serialized) <= MAX_DETAIL_SUMMARY_CHARS) return serialized
+    }
+  }
+  for (const textKey of ['description', 'invoke'] as const) {
+    if (typeof copy[textKey] === 'string' && codePointLength(serialized) > MAX_DETAIL_SUMMARY_CHARS) {
+      const overflow = codePointLength(serialized) - MAX_DETAIL_SUMMARY_CHARS
+      const targetLen = Math.max(24, codePointLength(copy[textKey] as string) - overflow - 4)
+      copy[textKey] = clampCodePoints(copy[textKey] as string, targetLen)
+      serialized = JSON.stringify(copy)
     }
   }
   return serialized
@@ -445,11 +472,12 @@ export function formatCapabilitySearchResultForModel(raw: unknown): string {
  */
 export function fitCandidatesToTextBudget(
   candidates: readonly CapabilityCandidate[],
-  maxChars: number = MAX_SEARCH_RESPONSE_CHARS
+  maxChars: number = MAX_SEARCH_RESPONSE_CHARS,
+  envelopeReserveChars = 256
 ): CapabilityCandidate[] {
   const out: CapabilityCandidate[] = []
   const diffs = deriveScopeDiffNotes(candidates as unknown as readonly Record<string, unknown>[])
-  let usedChars = 128
+  let usedChars = Math.max(128, envelopeReserveChars)
   for (let i = 0; i < candidates.length; i += 1) {
     const candidate = candidates[i]!
     const item = projectCandidateForModel(candidate as unknown as Record<string, unknown>, diffs[i])
@@ -591,8 +619,8 @@ export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySea
   const hasWrapperOnlyParams =
     wrapperKind !== undefined ||
     familyId !== undefined ||
-    (inputs !== undefined && inputs.length > 0) ||
-    (outputs !== undefined && outputs.length > 0)
+    inputs !== undefined ||
+    outputs !== undefined
 
   if (hasWrapperOnlyParams && normalizedType !== undefined && normalizedType !== 'wrapper') {
     throw new Error(
@@ -636,6 +664,7 @@ export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySea
 export interface CapabilitySearchSessionState {
   rememberDetail(sessionId: string, candidate: CapabilityCandidate): string
   getDetail(sessionId: string, detailRef: string): CapabilityDetailSummary | undefined
+  invalidate(sessionId?: string): void
   createCursor(
     sessionId: string,
     remaining: readonly CapabilityCandidate[],
@@ -683,7 +712,8 @@ export function createCapabilitySearchSessionState(
     rememberDetail(sessionId, candidate) {
       prune(false)
       const ref =
-        candidate.detailRef || buildDetailRef(generationProvider(), candidate.type, candidate.id)
+        candidate.detailRef ||
+        buildDetailRef(generationProvider(), candidate.type, candidate.id, candidate.source)
       const clampedSummary = clampCodePoints(candidate.summary, MAX_DETAIL_SUMMARY_CHARS - 350)
       const cappedTools =
         candidate.tools && candidate.tools.length > 0 ? candidate.tools.slice(0, 16) : undefined
@@ -770,6 +800,20 @@ export function createCapabilitySearchSessionState(
         detailAliases.get(`${sessionId}\0${lower}`) ??
         detailAliases.get(`${sessionId}\0${lower.replace(/\//g, '-')}`)
       return targetKey ? details.get(targetKey)?.summary : undefined
+    },
+    invalidate(sessionId) {
+      if (!sessionId) {
+        details.clear()
+        detailAliases.clear()
+        cursors.clear()
+        return
+      }
+      const prefix = `${sessionId}\0`
+      for (const k of [...details.keys()]) if (k.startsWith(prefix)) details.delete(k)
+      for (const k of [...detailAliases.keys()]) if (k.startsWith(prefix)) detailAliases.delete(k)
+      for (const [k, v] of [...cursors.entries()]) {
+        if (v.sessionId === sessionId) cursors.delete(k)
+      }
     },
     createCursor(sessionId, remaining, pageSize) {
       prune()

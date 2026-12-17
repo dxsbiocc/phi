@@ -32,16 +32,12 @@
 import {
   mkdirSync,
   mkdtempSync,
-  readdirSync,
-  readFileSync,
   rmSync,
-  statSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
-import yaml from 'js-yaml'
 
 import { liveResourceBlock } from '../src/main/agent/engine/in-process/live-resource-prompt'
 import { resolveExecutionProfile } from '../src/main/agent/engine/phi-extension/lib/execution-profile'
@@ -50,13 +46,12 @@ import { loadOrBuildCapabilityIndex } from '../src/main/agent/packages/capabilit
 import { formatCapabilitySearchResultForModel } from '../src/main/agent/packages/capability-search-state'
 import { createCapabilityService } from '../src/main/agent/packages/capability-service'
 import { buildCapabilityTools } from '../src/main/agent/packages/capability-tools'
-import type {
-  LocalRegistry,
-  RegistryPackageEntry
-} from '../src/main/agent/packages/installer-types'
+import type { LocalRegistry } from '../src/main/agent/packages/installer-types'
+
+import { loadRealCatalog } from './lib/real-catalog-loader'
 
 const PHI_PACKAGES_ROOT =
-  process.env.PHI_PACKAGES_ROOT || '/Users/dengxsh/Downloads/Work/App/phi-packages/resources'
+  process.env.PHI_PACKAGES_ROOT || join(process.cwd(), '..', 'phi-packages', 'resources')
 
 interface CliOptions {
   provider: 'auto' | 'openai' | 'anthropic'
@@ -108,138 +103,6 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
     model = provider === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4.1-mini'
   }
   return { provider, model, baseUrl, env, filter, limit, maxTurns, out, dryRun, verbose }
-}
-
-function readYamlSafe(filePath: string): Record<string, unknown> | undefined {
-  try {
-    const parsed = yaml.load(readFileSync(filePath, 'utf8'))
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function readSkillFrontmatter(filePath: string): { name?: string; description?: string } {
-  try {
-    const match = readFileSync(filePath, 'utf8').match(/^---\r?\n([\s\S]*?)\r?\n---/)
-    if (!match) return {}
-    const parsed = yaml.load(match[1]!)
-    if (!parsed || typeof parsed !== 'object') return {}
-    const rec = parsed as Record<string, unknown>
-    return {
-      name: typeof rec.name === 'string' ? rec.name : undefined,
-      description: typeof rec.description === 'string' ? rec.description : undefined
-    }
-  } catch {
-    return {}
-  }
-}
-
-function walkWrapperYamls(dir: string, acc: string[] = []): string[] {
-  let entries: string[]
-  try {
-    entries = readdirSync(dir)
-  } catch {
-    return acc
-  }
-  for (const name of entries) {
-    if (name.startsWith('.') || name === 'tests' || name === 'node_modules') continue
-    const full = join(dir, name)
-    let st
-    try {
-      st = statSync(full)
-    } catch {
-      continue
-    }
-    if (st.isDirectory()) {
-      const candidate = join(full, 'wrapper', 'wrapper.yaml')
-      try {
-        if (statSync(candidate).isFile()) {
-          acc.push(candidate)
-          continue
-        }
-      } catch {
-        // descend
-      }
-      walkWrapperYamls(full, acc)
-    }
-  }
-  return acc
-}
-
-function loadRealCatalog(root: string): RegistryPackageEntry[] {
-  const packages: RegistryPackageEntry[] = []
-  for (const dir of readdirSync(join(root, 'plugins')).filter((d) => !d.startsWith('.'))) {
-    const doc = readYamlSafe(join(root, 'plugins', dir, 'phi-package.yaml'))
-    if (!doc) continue
-    packages.push({
-      type: 'plugin',
-      id: String(doc.id ?? dir),
-      version: String(doc.version ?? '1.0.0'),
-      title: String(doc.title ?? dir),
-      summary: String(doc.summary ?? '').trim(),
-      category: typeof doc.category === 'string' ? doc.category : undefined,
-      sha256: '0'.repeat(64),
-      size: 1024,
-      archive: `${dir}.tar.gz`
-    } as RegistryPackageEntry)
-  }
-  for (const dir of readdirSync(join(root, 'skills')).filter((d) => !d.startsWith('.'))) {
-    const fm = readSkillFrontmatter(join(root, 'skills', dir, 'SKILL.md'))
-    packages.push({
-      type: 'skill',
-      id: fm.name || dir,
-      version: '1.0.0',
-      title: fm.name || dir,
-      summary: (fm.description || '').trim(),
-      sha256: '0'.repeat(64),
-      size: 512,
-      archive: `${dir}.tar.gz`
-    } as RegistryPackageEntry)
-  }
-  for (const dir of readdirSync(join(root, 'connectors')).filter((d) => !d.startsWith('.'))) {
-    const doc = readYamlSafe(join(root, 'connectors', dir, 'phi-package.yaml'))
-    if (!doc) continue
-    packages.push({
-      type: 'mcp',
-      id: String(doc.id ?? dir),
-      version: String(doc.version ?? '1.0.0'),
-      title: String(doc.title ?? dir),
-      summary: String(doc.summary ?? '').trim(),
-      sha256: '0'.repeat(64),
-      size: 512,
-      archive: `${dir}.tar.gz`
-    } as RegistryPackageEntry)
-  }
-  for (const kindDir of ['modules', 'subworkflows', 'workflows'] as const) {
-    const kindKey =
-      kindDir === 'modules' ? 'module' : kindDir === 'subworkflows' ? 'subworkflow' : 'workflow'
-    const base = join(root, 'wrappers', kindDir)
-    for (const ymlPath of walkWrapperYamls(base)) {
-      const doc = readYamlSafe(ymlPath)
-      if (!doc) continue
-      const rel = relative(base, ymlPath).replace(/\/wrapper\/wrapper\.yaml$/, '')
-      const rawId = typeof doc.id === 'string' && doc.id.trim() ? doc.id.trim() : rel
-      const pkgId = `${kindKey}-${rawId
-        .replace(/^nf-core\/(modules|subworkflows|workflows)\//, 'nf-core-')
-        .replace(/^local\/(modules|subworkflows|workflows)\//, 'local-')
-        .replace(/[/_]+/g, '-')}`
-      packages.push({
-        type: 'wrapper',
-        id: pkgId,
-        version: '1.0.0',
-        title: String(doc.name ?? rawId),
-        summary: String(doc.summary ?? '').trim(),
-        category: kindDir,
-        sha256: '0'.repeat(64),
-        size: 1024,
-        archive: `${pkgId}.tar.gz`
-      } as RegistryPackageEntry)
-    }
-  }
-  return packages
 }
 
 interface ToolCallTrace {
@@ -757,7 +620,7 @@ function countDuplicateSearches(toolCalls: readonly ToolCallTrace[]): number {
 
 async function main(): Promise<void> {
   const opts = parseCliArgs(process.argv.slice(2))
-  const packages = loadRealCatalog(PHI_PACKAGES_ROOT)
+  const { packages } = loadRealCatalog(PHI_PACKAGES_ROOT)
   const tempAgentDir = mkdtempSync(join(tmpdir(), 'phi-capability-live-eval-'))
 
   try {

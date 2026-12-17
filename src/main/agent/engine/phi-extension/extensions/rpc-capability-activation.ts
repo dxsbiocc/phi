@@ -6,6 +6,7 @@ import {
   MAX_ACTIVE_NATIVE_MCP,
   parseMcpToolName
 } from '../lib/capabilities-block'
+import { normalizeServerAlias, stableCompare } from '../lib/capability-text-utils'
 import type { RpcRuntimeConfig } from '../lib/rpc-runtime-config'
 
 export function hasDeferredRpcMcpTools(runtime: RpcRuntimeConfig): boolean {
@@ -36,19 +37,6 @@ export interface RpcCapabilityActivateDetails {
   notFound: string[]
   deferredDueToCap?: string[]
   note?: string
-}
-
-function stableCompare(a: string, b: string): number {
-  return a.localeCompare(b, 'en')
-}
-
-function normalizeServerAlias(server: string): string {
-  return server
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_]+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_+|_+$/g, '')
 }
 
 function addIndexedValue(index: Map<string, Set<string>>, key: string, value: string): void {

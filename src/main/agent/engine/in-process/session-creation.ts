@@ -484,37 +484,6 @@ async function createSessionBody(input: {
   const extensionFactories = noTools
     ? [createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent)]
     : [
-        createLiveResourcePromptExtension({
-          snapshot: resourceSnapshot,
-          loader: () => sessionResourceLoader.current,
-          includeSkills: true,
-          executionProfile,
-          listMcpSummaries: () => capabilityController.listMcpSummaries(),
-          listUnavailableMcpServers: () => capabilityController.listUnavailableMcpServers(),
-          getRevision: () => capabilityController.getRevision(),
-          dynamicDiscovery: {
-            mode: record.dynamicDiscoveryMode === 'shadow' ? 'shadow' : 'inject',
-            getContext: (prompt) =>
-              buildMainDiscoveryContext({
-                record,
-                cwd,
-                prompt,
-                workMode,
-                isPlanReview: parentRef.current?.session.getPlanModeState()?.enabled === true,
-                hasActivePlanExecution: Boolean(sessions.get(sessionId)?.planStepsProposal),
-                snapshot: resourceSnapshot,
-                permissionVersion: capabilityController.getRevision(),
-                wslAvailable: executionProfile.hostKind === 'wsl2',
-                environmentBinding: liveEnvironmentBinding,
-                customToolNames: customToolsRef.current.map((tool) => tool.name),
-                sessionToolNames:
-                  parentRef.current?.session.getEnabledToolNames?.() ??
-                  parentRef.current?.session.getActiveToolNames?.() ??
-                  [],
-                activeIntents: directContextRef.intents
-              })
-          }
-        }),
         ...createMainSessionExtensions(extensionConfig, extensionHost, {
           executionHarness: {
             writeLeases: agentRuns.writeLeases,
@@ -541,7 +510,8 @@ async function createSessionBody(input: {
             onVerificationSummary: (summary) => {
               sessionManager.appendCustomEntry('phi_direct_method_verification', summary)
             },
-            resolveScriptToolSkill: (toolName) => resolveScriptToolSkillRef.current?.(toolName)
+            resolveScriptToolSkill: (toolName) => resolveScriptToolSkillRef.current?.(toolName),
+            wrapperSupported: executionProfile.wrapperSupported
           },
           todoCompat: {
             getTodoPhases: () => parentRef.current?.session.getTodoPhases(),
@@ -549,6 +519,43 @@ async function createSessionBody(input: {
             persistTodoPhases: (phases) => {
               sessionManager.appendCustomEntry('user_todo_edit', { phases })
             }
+          }
+        }),
+        createLiveResourcePromptExtension({
+          snapshot: resourceSnapshot,
+          loader: () => sessionResourceLoader.current,
+          includeSkills: true,
+          executionProfile,
+          getActiveTools: () =>
+            new Set(
+              parentRef.current?.session.getEnabledToolNames?.() ??
+                parentRef.current?.session.getActiveToolNames?.() ??
+                []
+            ),
+          listMcpSummaries: () => capabilityController.listMcpSummaries(),
+          listUnavailableMcpServers: () => capabilityController.listUnavailableMcpServers(),
+          getRevision: () => capabilityController.getRevision(),
+          dynamicDiscovery: {
+            mode: record.dynamicDiscoveryMode === 'shadow' ? 'shadow' : 'inject',
+            getContext: (prompt) =>
+              buildMainDiscoveryContext({
+                record,
+                cwd,
+                prompt,
+                workMode,
+                isPlanReview: parentRef.current?.session.getPlanModeState()?.enabled === true,
+                hasActivePlanExecution: Boolean(sessions.get(sessionId)?.planStepsProposal),
+                snapshot: resourceSnapshot,
+                permissionVersion: capabilityController.getRevision(),
+                wslAvailable: executionProfile.hostKind === 'wsl2',
+                environmentBinding: liveEnvironmentBinding,
+                customToolNames: customToolsRef.current.map((tool) => tool.name),
+                sessionToolNames:
+                  parentRef.current?.session.getEnabledToolNames?.() ??
+                  parentRef.current?.session.getActiveToolNames?.() ??
+                  [],
+                activeIntents: directContextRef.intents
+              })
           }
         }),
         createPlanStepsExtension(extensionHost, {

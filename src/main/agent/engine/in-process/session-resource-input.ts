@@ -182,7 +182,9 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
       ...(platforms ? { platforms } : {}),
       ...(executionLocality ? { executionLocality } : {}),
       ...(inputs ? { inputs } : {}),
-      ...(outputs ? { outputs } : {})
+      ...(outputs ? { outputs } : {}),
+      ...(item.installed === true ? { installed: true } : {}),
+      ...(typeof item.authRequired === 'boolean' ? { authRequired: item.authRequired } : {})
     })
   }
   const installedPluginIds = nonEmptyStrings(value.installedPluginIds)
@@ -331,7 +333,7 @@ export async function bindSessionEnvironment(
 
 export function resolveSessionExecutionProfile(input: {
   isSshHost: boolean
-  workMode: ExecutionWorkMode
+  workMode?: ExecutionWorkMode
 }): ExecutionProfile {
   let wslEnabled = false
   if (!input.isSshHost && process.platform === 'win32') {
@@ -342,9 +344,9 @@ export function resolveSessionExecutionProfile(input: {
     }
   }
   return resolveExecutionProfile({
-    platform: process.platform,
+    platform: input.isSshHost ? 'linux' : process.platform,
     ...(input.isSshHost ? { hostKind: 'ssh' as const } : { wslEnabled }),
     role: 'main',
-    workMode: input.workMode
+    workMode: input.workMode ?? 'auto'
   })
 }

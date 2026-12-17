@@ -6,6 +6,7 @@
  * dependencies and obeys the kernel boundary contract.
  */
 
+import { stableCompare } from './capability-text-utils'
 import { isCapabilityCompatibleWithProfile, type ExecutionProfile } from './execution-profile'
 
 export const DIRECT_NATIVE_MCP_THRESHOLD = 24
@@ -92,7 +93,10 @@ export interface CapabilitiesBlockInput {
 }
 
 export interface GroupedCapabilitiesBlockInput {
-  readonly executionProfile?: Pick<ExecutionProfile, 'platform' | 'hostKind' | 'wrapperSupported'>
+  readonly executionProfile?: Pick<
+    ExecutionProfile,
+    'platform' | 'hostKind' | 'wrapperSupported' | 'activeTools'
+  >
   readonly installedPlugins?: readonly CapabilitySpecialistSummary[]
   readonly installablePlugins?: readonly CapabilityCatalogSummaryItem[]
   readonly installedSkills?: readonly CapabilitySkillSummary[]
@@ -114,8 +118,10 @@ export interface ProjectableCatalogPackage {
   readonly entry?: string
   readonly category?: string
   readonly wrapperKind?: string
+  readonly installed?: boolean
   readonly platforms?: readonly string[]
   readonly executionLocality?: string
+  readonly authRequired?: boolean
 }
 
 export function projectCatalogPackagesForGroupedBlock(
@@ -135,7 +141,8 @@ export function projectCatalogPackagesForGroupedBlock(
     ...(pkg.summary ? { summary: pkg.summary } : {}),
     ...(pkg.entry ? { entry: pkg.entry } : {}),
     ...(pkg.platforms ? { platforms: pkg.platforms } : {}),
-    ...(pkg.executionLocality ? { executionLocality: pkg.executionLocality } : {})
+    ...(pkg.executionLocality ? { executionLocality: pkg.executionLocality } : {}),
+    ...(pkg.authRequired !== undefined ? { authRequired: pkg.authRequired } : {})
   })
   const mcpServerSummaries: Record<string, string> = {}
   for (const pkg of pkgs) {
@@ -143,15 +150,17 @@ export function projectCatalogPackagesForGroupedBlock(
       mcpServerSummaries[pkg.id] = pkg.summary
     }
   }
+  const notInstalled = (pkg: ProjectableCatalogPackage): boolean => pkg.installed !== true
   return {
-    installablePlugins: pkgs.filter((pkg) => pkg.type === 'plugin').map(toItem),
-    installableSkills: pkgs.filter((pkg) => pkg.type === 'skill').map(toItem),
+    installablePlugins: pkgs.filter((pkg) => pkg.type === 'plugin' && notInstalled(pkg)).map(toItem),
+    installableSkills: pkgs.filter((pkg) => pkg.type === 'skill' && notInstalled(pkg)).map(toItem),
     mcpServerSummaries,
-    installableMcp: pkgs.filter((pkg) => pkg.type === 'mcp').map(toItem),
+    installableMcp: pkgs.filter((pkg) => pkg.type === 'mcp' && notInstalled(pkg)).map(toItem),
     installableWorkflows: pkgs
       .filter(
         (pkg) =>
           pkg.type === 'wrapper' &&
+          notInstalled(pkg) &&
           (pkg.wrapperKind === 'workflow' ||
             pkg.category === 'workflows' ||
             pkg.id.startsWith('workflow-') ||
@@ -198,10 +207,6 @@ export function parseMcpToolName(
     }
   }
   return { server: 'mcp', tool: trimmed }
-}
-
-function stableCompare(a: string, b: string): number {
-  return a.localeCompare(b, 'en')
 }
 
 function truncateSummary(
@@ -431,10 +436,18 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     })
   }
 
-  // 3. Skills · installed
+  // 3. Skills · installed (exclude skills exclusively attached to installed plugin specialists)
   const installedSkills = new Map<string, CapabilitySkillSummary>()
   for (const skill of input.installedSkills ?? []) {
     if (skill.hide === true) continue
+    if (
+      skill.attachTo &&
+      skill.attachTo.length > 0 &&
+      !skill.attachTo.includes('main') &&
+      skill.attachTo.some((owner) => installedPlugins.has(owner))
+    ) {
+      continue
+    }
     const name = skill.name?.trim()
     if (!name || installedSkills.has(name)) continue
     if (!isCompatible('skill', skill)) continue
@@ -475,6 +488,7 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
   >()
   for (const tool of input.mcpTools ?? []) {
     if (!tool.name) continue
+    if (!isCompatible('mcp', tool)) continue
     const explicitServer = tool.server?.trim()
     const explicitTool = tool.tool?.trim()
     const { server } =
@@ -510,18 +524,22 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     )
   ].sort(stableCompare)
 
+  const canActivateMcp =
+    !profile?.activeTools || profile.activeTools.has(CAPABILITY_ACTIVATE_TOOL_NAME)
   if (availableServers.length > 0) {
     sections.push({
       header: '[MCP · available]',
       lines: availableServers.map(([server, summary, hasMore]) => {
         const base = formatGroupedLine(server, summary)
-        return hasMore ? `${base} (+more via ${CAPABILITY_ACTIVATE_TOOL_NAME})` : base
+        return hasMore && canActivateMcp
+          ? `${base} (+more via ${CAPABILITY_ACTIVATE_TOOL_NAME})`
+          : base
       }),
       foldable: false,
       searchType: 'mcp'
     })
   }
-  if (activateServers.length > 0) {
+  if (activateServers.length > 0 && canActivateMcp) {
     sections.push({
       header: `[MCP · activate via ${CAPABILITY_ACTIVATE_TOOL_NAME}]`,
       lines: activateServers.map(([server, summary]) => formatGroupedLine(server, summary)),
@@ -542,13 +560,29 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     [...serverStates.keys(), ...unavailableServers].map((s) => s.toLowerCase().replaceAll('_', '-'))
   )
   const installableMcp = new Map<string, CapabilityCatalogSummaryItem>()
+  const authRequiredMcp = new Map<string, CapabilityCatalogSummaryItem>()
   for (const pkg of input.installableMcp ?? []) {
     const id = pkg.id.trim()
-    if (!id || knownMcpNorm.has(id.toLowerCase().replaceAll('_', '-')) || installableMcp.has(id)) {
+    if (
+      !id ||
+      knownMcpNorm.has(id.toLowerCase().replaceAll('_', '-')) ||
+      installableMcp.has(id) ||
+      authRequiredMcp.has(id)
+    ) {
       continue
     }
     if (!isCompatible('mcp', pkg)) continue
-    installableMcp.set(id, pkg)
+    if (pkg.authRequired === true) authRequiredMcp.set(id, pkg)
+    else installableMcp.set(id, pkg)
+  }
+  if (authRequiredMcp.size > 0) {
+    const sorted = [...authRequiredMcp.values()].sort((a, b) => stableCompare(a.id, b.id))
+    sections.push({
+      header: '[MCP · auth_required]',
+      lines: sorted.map((pkg) => formatGroupedLine(pkg.id, pkg.summary || pkg.name)),
+      foldable: true,
+      searchType: 'mcp'
+    })
   }
   if (installableMcp.size > 0) {
     const sorted = [...installableMcp.values()].sort((a, b) => stableCompare(a.id, b.id))
@@ -624,28 +658,46 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
   const joinAll = (parts: readonly string[]): string =>
     `<phi_capabilities>\n\n${parts.join('\n\n')}\n\n</phi_capabilities>`
 
-  // Enforce an independent cap on foldable (installable) sections so omitting
-  // `[Workflows]` on Windows Native never causes other installable sections to
-  // reverse-expand and bloat L0 beyond macOS/Linux.
-  const maxInstallableBytes = Math.min(1800, Math.floor(maxChars * 0.45))
-  const foldableBytes = (): number =>
-    sections.reduce(
-      (sum, s, idx) => (s.foldable ? sum + utf8ByteLength(renderedSections[idx]) : sum),
-      0
-    )
-  for (let i = sections.length - 1; i >= 0 && foldableBytes() > maxInstallableBytes; i -= 1) {
-    if (!sections[i].foldable) continue
-    renderedSections[i] = foldSectionText(sections[i])
+  // Enforce separate installable budgets for domain groups vs `[Workflows · installable]`
+  // (§4.4 / §5.4):
+  // 1. Domain installable groups share an independent cap so omitting `[Workflows]` on
+  //    Windows Native never causes domain groups to reverse-expand beyond macOS/Linux.
+  // 2. `[Workflows · installable]` has its own compact cap so large MCP/Plugin catalogs
+  //    never crowd out the ~13-item Workflows directory.
+  const domainFoldOrder = sections
+    .map((s, idx) => ({ s, idx }))
+    .filter(({ s }) => s.foldable && s.searchType !== 'wrapper')
+    .sort((a, b) => b.idx - a.idx)
+    .map(({ idx }) => idx)
+  const workflowFoldOrder = sections
+    .map((s, idx) => ({ s, idx }))
+    .filter(({ s }) => s.foldable && s.searchType === 'wrapper')
+    .map(({ idx }) => idx)
+
+  const maxDomainInstallableBytes = Math.min(1500, Math.floor(maxChars * 0.38))
+  const domainFoldableBytes = (): number =>
+    domainFoldOrder.reduce((sum, idx) => sum + utf8ByteLength(renderedSections[idx]), 0)
+  for (const idx of domainFoldOrder) {
+    if (domainFoldableBytes() <= maxDomainInstallableBytes) break
+    renderedSections[idx] = foldSectionText(sections[idx])
+  }
+
+  const maxWorkflowInstallableBytes = Math.min(900, Math.floor(maxChars * 0.25))
+  const workflowFoldableBytes = (): number =>
+    workflowFoldOrder.reduce((sum, idx) => sum + utf8ByteLength(renderedSections[idx]), 0)
+  for (const idx of workflowFoldOrder) {
+    if (workflowFoldableBytes() <= maxWorkflowInstallableBytes) break
+    renderedSections[idx] = foldSectionText(sections[idx])
   }
 
   let output = joinAll(renderedSections)
   if (utf8ByteLength(output) <= maxChars) return output
 
-  // Overall budget overflow: fold remaining foldable sections from lowest priority up
+  // Overall budget overflow: fold remaining foldable sections (domain first, workflow last)
   // while preserving installed entries and exact counts.
-  for (let i = sections.length - 1; i >= 0 && utf8ByteLength(output) > maxChars; i -= 1) {
-    if (!sections[i].foldable) continue
-    renderedSections[i] = foldSectionText(sections[i])
+  for (const idx of [...domainFoldOrder, ...workflowFoldOrder]) {
+    if (utf8ByteLength(output) <= maxChars) break
+    renderedSections[idx] = foldSectionText(sections[idx])
     output = joinAll(renderedSections)
   }
 

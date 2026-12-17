@@ -57,8 +57,8 @@ function hasActiveNotebookTool(activeTools: ReadonlySet<string> | undefined): bo
 
 function buildCapabilityWorkflowSection(activeTools?: ReadonlySet<string>): string {
   const mcpActivateClause = isToolActive(activeTools, 'capability_activate')
-    ? 'Call `[native]` / `[MCP · available]` tools directly; call `capability_activate` first for `[activate]` or `[unavailable]` MCP servers (it connects and exposes their tools on demand). '
-    : 'Call `[native]` / `[MCP · available]` tools directly. '
+    ? 'Call `[MCP · available]` tools directly; call `capability_activate` first for `[MCP · activate via capability_activate]` or `[MCP · unavailable]` MCP servers (it connects and exposes their tools on demand). '
+    : 'Call `[MCP · available]` tools directly. '
   const downloadFileBullet = isToolActive(activeTools, 'download_file')
     ? '\n   - Use `download_file` for direct file downloads instead of `curl`/`wget`.'
     : ''
@@ -76,9 +76,12 @@ function buildCapabilityWorkflowSection(activeTools?: ReadonlySet<string>): stri
     ...(isToolActive(activeTools, 'env_setup_wsl') ? ['`env_setup_wsl`'] : []),
     ...(isToolActive(activeTools, 'env_request') ? ['`env_request`'] : [])
   ]
+  const envRequestNote = isToolActive(activeTools, 'env_request')
+    ? ' (bundle needed packages into one `env_request` call)'
+    : ''
   const envToolsClause =
     envTools.length > 0
-      ? `Use \`check_environment\` / \`env_diagnose\` and ${envTools.join(' / ')} (bundle needed packages into one \`env_request\` call)`
+      ? `Use \`check_environment\` / \`env_diagnose\` and ${envTools.join(' / ')}${envRequestNote}`
       : 'Use `check_environment` / `env_diagnose`'
 
   return renderPromptModule('02-capability-routing', {

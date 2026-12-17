@@ -211,6 +211,7 @@ export interface CapabilityServiceDependencies {
     readonly platform: string
     readonly hostKind: string
     readonly wrapperSupported: boolean
+    readonly activeTools?: ReadonlySet<string>
   }
   /** Per-request execution profile resolver so local Windows/WSL2 and SSH sessions share one service accurately. */
   resolveExecutionProfile?: (
@@ -221,6 +222,7 @@ export interface CapabilityServiceDependencies {
         readonly platform: string
         readonly hostKind: string
         readonly wrapperSupported: boolean
+        readonly activeTools?: ReadonlySet<string>
       }
     | undefined
   assertCurrent?: (context: PhiHostRequestContext) => void

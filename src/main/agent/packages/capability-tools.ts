@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
+import { normalizeServerAlias as normalizeMcpServerKey } from '../engine/phi-extension/lib/capability-text-utils'
 import type { PhiHostRequestContext, PhiTool, PhiToolResult } from '../engine/types'
 import {
   listWrapperCompositionCatalog,
@@ -54,7 +55,7 @@ export function buildCapabilityTools(
     tool(
       'capability_search',
       '查找应用模块',
-      'Search Phi wrappers, MCP connectors, skills, and plugins. Returns up to limit candidates (default 8, max 20, <= 4,000 chars) with concise summary, competing scope differences, status, generation-bound detailRef, and candidateId when installable/enableable; paginate with cursor="<nextCursor>" if needed. Pass detail="<detailRef>" or detail="<kind:name>" (e.g. "module:samtools-sort") to inspect full version, source, useWhen/avoidWhen, inputs/outputs, requiredSteps/optionalSteps, executionLocality, and invocation guidance (<= 2,000 chars). STOP as soon as a matching capability is confirmed—immediately answer or call capability_install; NEVER run redundant exploratory searches. Set includeExternal=true only when official catalogs have no suitable skill.',
+      'Search Phi wrappers, MCP connectors, skills, and plugins. Turn 1 returns up to limit candidates (default 10, max 20, <= 4,000 chars): standard wrapper modules list compact tool name + status + detailRef (plus competing diff on scope collision), while subworkflows/workflows/custom wrappers, plugins, skills, and MCP include concise summary, status, detailRef, and candidateId when installable/enableable; paginate with cursor="<nextCursor>" if needed. Turn 2: pass detail="<detailRef>" or detail="<kind:name>" (e.g. "module:samtools-sort") to progressively load full version, source, useWhen/avoidWhen, inputs/outputs, requiredSteps/optionalSteps, executionLocality, and invocation guidance (<= 2,000 chars). STOP as soon as a matching capability is confirmed—immediately answer or call capability_install; NEVER run redundant exploratory searches. Set includeExternal=true only when official catalogs have no suitable skill.',
       CAPABILITY_HOST_METHODS.search,
       [],
       {
@@ -384,15 +385,6 @@ function applyWrapperInvokeModeToDetail(
       ? `Call wrapper_inspect for "${target}" then wrapper_run.`
       : `Install via capability_install({ candidateId: "${String(d.candidateId ?? '')}", reason: "..." }), then call wrapper_inspect for "${target}" and wrapper_run.${familyHint}`
   return { ...result, detail: { ...d, invoke } }
-}
-
-function normalizeMcpServerKey(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_]+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_+|_+$/g, '')
 }
 
 function matchMcpSummariesForServer(

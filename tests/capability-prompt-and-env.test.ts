@@ -336,11 +336,20 @@ test('Windows Native L0 is strictly smaller than macOS (no installable reverse b
   )
 })
 
-const REAL_PHI_PACKAGES = '/Users/dengxsh/Downloads/Work/App/phi-packages/resources'
+const REAL_PHI_PACKAGES =
+  process.env.PHI_PACKAGES_ROOT || join(process.cwd(), '..', 'phi-packages', 'resources')
+
+function canReadPath(filePath: string): boolean {
+  try {
+    return existsSync(filePath)
+  } catch {
+    return false
+  }
+}
 
 test(
   'Real buildRegistryWithReport extracts structured routing metadata from phi-packages manifests and L1 enforces <=1,200 char budget + §4.3 stage parity',
-  { skip: !existsSync(join(REAL_PHI_PACKAGES, 'plugins', 'single-cell', 'phi-package.yaml')) },
+  { skip: !canReadPath(join(REAL_PHI_PACKAGES, 'plugins', 'single-cell', 'phi-package.yaml')) },
   () => {
     const tmpRepo = mkdtempSync(join(tmpdir(), 'phi-real-reg-build-'))
     try {

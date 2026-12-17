@@ -28,11 +28,7 @@ import {
   type PreCallBindingCheckResult,
   type TaskCapabilityCandidate
 } from './capability-discovery-types'
-import {
-  CAPABILITY_PRELUDE_CUSTOM_TYPE,
-  buildActionableCapabilityPreludeImpl,
-  validatePreCallExecutionBinding
-} from './capability-discovery-prelude'
+import { validatePreCallExecutionBinding } from './capability-discovery-prelude'
 import {
   bm25TermScore,
   buildCatalogBm25Index,
@@ -44,6 +40,7 @@ import {
   selectBm25CandidateDocIdxs,
   textMatchesToken
 } from './capability-bm25'
+import { codePointLength } from './capability-text-utils'
 import {
   analyzeL1WrapperStageSignals,
   collectKnownL1WrapperFamilies,
@@ -52,7 +49,6 @@ import {
 } from './capability-stage-disambiguation'
 
 export {
-  CAPABILITY_PRELUDE_CUSTOM_TYPE,
   sanitizeCapabilityMetadataText,
   validatePreCallExecutionBinding,
   type CanonicalCapabilityRef,
@@ -581,8 +577,14 @@ export function discoverTaskCapabilities(options: {
       !GENERIC_TABULAR_EXTENSIONS.has(ext) &&
       !GENERIC_TABULAR_EXTENSIONS.has(ext.endsWith('.gz') ? ext.slice(0, -3) : ext)
   )
-  const knownWrapperFamilies = collectKnownL1WrapperFamilies(uniqueCatalog)
-  const wrapperStageSignals = analyzeL1WrapperStageSignals(context.taskGoal, knownWrapperFamilies)
+  const typedWrapperStageEnabled =
+    typeof process === 'undefined' || process.env?.PHI_TYPED_WRAPPER_SEARCH !== '0'
+  const knownWrapperFamilies = typedWrapperStageEnabled
+    ? collectKnownL1WrapperFamilies(uniqueCatalog)
+    : new Set<string>()
+  const wrapperStageSignals = typedWrapperStageEnabled
+    ? analyzeL1WrapperStageSignals(strippedPrompt, knownWrapperFamilies)
+    : analyzeL1WrapperStageSignals('', knownWrapperFamilies)
   const effectiveBm25Tokens = wrapperStageSignals.typoFamily
     ? [...filteredDirectTokens, wrapperStageSignals.typoFamily]
     : filteredDirectTokens
@@ -848,7 +850,6 @@ export function discoverTaskCapabilities(options: {
   const safeGeneration = (
     sanitizeCapabilityMetadataText(context.catalogGeneration) ?? 'default'
   ).replace(/"/gu, '')
-  const codePointLength = (value: string): number => Array.from(value).length
 
   // Derive concise scope diff notes when 2+ competing candidates are surfaced (§5.5).
   const topWindow = scored.slice(0, cap)
@@ -965,14 +966,4 @@ export function discoverTaskCapabilities(options: {
     requiredDiagnostics,
     ...(injectedBlock ? { injectedBlock } : {})
   }
-}
-
-export function buildActionableCapabilityPrelude(
-  delivered: readonly TaskCapabilityCandidate[],
-  catalog?: readonly CatalogCapabilityEntry[]
-): string | undefined {
-  return buildActionableCapabilityPreludeImpl(delivered, catalog, {
-    canonicalKey: canonicalCapabilityKey,
-    sanitizeText: sanitizeCapabilityMetadataText
-  })
 }

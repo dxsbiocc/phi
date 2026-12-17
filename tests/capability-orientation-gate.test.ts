@@ -286,4 +286,40 @@ describe('CapabilityOrientationGate', () => {
       undefined
     )
   })
+
+  it('keeps blocking parallel code-execution calls within the same turn and omits Wrapper on Windows Native', () => {
+    const gate = new CapabilityOrientationGate()
+    const block1 = gate.beforeToolCall({
+      toolName: 'bash',
+      args: { command: 'python3 step1.py' },
+      activeTools: FULL_ACTIVE_TOOLS,
+      turnKey: 1,
+      wrapperSupported: false
+    })
+    assert.equal(block1?.block, true)
+    assert.equal(block1?.reason.includes('Wrapper'), false)
+    assert.equal(block1?.reason.includes('Workflows'), false)
+
+    // Parallel tool call in the SAME turn (turnKey: 1) must remain blocked
+    const blockParallel = gate.beforeToolCall({
+      toolName: 'bash',
+      args: { command: 'python3 step2.py' },
+      activeTools: FULL_ACTIVE_TOOLS,
+      turnKey: 1,
+      wrapperSupported: false
+    })
+    assert.equal(blockParallel?.block, true)
+    assert.equal(gate.getState(), 'prompted')
+
+    // Retry on the NEXT assistant turn (turnKey: 2) unlocks cleanly
+    const retryNextTurn = gate.beforeToolCall({
+      toolName: 'bash',
+      args: { command: 'python3 step1.py' },
+      activeTools: FULL_ACTIVE_TOOLS,
+      turnKey: 2,
+      wrapperSupported: false
+    })
+    assert.equal(retryNextTurn, undefined)
+    assert.equal(gate.getState(), 'oriented')
+  })
 })

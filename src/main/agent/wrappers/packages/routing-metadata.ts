@@ -19,7 +19,7 @@ export const VALID_WRAPPER_KINDS = new Set<string>(['module', 'subworkflow', 'wo
  * Multi-token tool families that must not be split at the first hyphen when
  * deriving `familyId` / `primaryTool` from module IDs.
  */
-const COMPOUND_TOOL_FAMILIES = [
+export const COMPOUND_TOOL_FAMILIES = [
   'cellranger-arc',
   'cellranger-multi',
   'cellranger-atac',
@@ -31,24 +31,68 @@ const COMPOUND_TOOL_FAMILIES = [
   'r-edger'
 ] as const
 
+function kindFromCategory(category?: string): RoutingWrapperKind | undefined {
+  const cat = category?.trim().toLowerCase()
+  if (cat === 'modules' || cat === 'module') return 'module'
+  if (cat === 'subworkflows' || cat === 'subworkflow') return 'subworkflow'
+  if (cat === 'workflows' || cat === 'workflow') return 'workflow'
+  return undefined
+}
+
+function kindFromId(id: string): RoutingWrapperKind | undefined {
+  const lowerId = id.trim().toLowerCase()
+  if (/^(?:module[-_]|(?:[^/]+\/)?modules\/)/.test(lowerId)) return 'module'
+  if (/^(?:subworkflow[-_]|(?:[^/]+\/)?subworkflows\/)/.test(lowerId)) return 'subworkflow'
+  if (/^(?:workflow[-_]|(?:[^/]+\/)?workflows\/)/.test(lowerId)) return 'workflow'
+  return undefined
+}
+
+/**
+ * Resolves wrapperKind with fail-closed conflict detection (§3.2):
+ * if explicit `wrapperKind`, `category`, and canonical `id` prefix disagree,
+ * returns `undefined` so the caller excludes it from proactive recommendations
+ * until verified by direct detail inspection.
+ */
 export function inferWrapperKind(input: {
   id: string
   category?: string
   wrapperKind?: unknown
 }): RoutingWrapperKind | undefined {
-  if (typeof input.wrapperKind === 'string' && VALID_WRAPPER_KINDS.has(input.wrapperKind)) {
-    return input.wrapperKind as RoutingWrapperKind
-  }
-  const cat = input.category?.trim().toLowerCase()
-  if (cat === 'modules' || cat === 'module') return 'module'
-  if (cat === 'subworkflows' || cat === 'subworkflow') return 'subworkflow'
-  if (cat === 'workflows' || cat === 'workflow') return 'workflow'
+  const explicitKind =
+    typeof input.wrapperKind === 'string' && VALID_WRAPPER_KINDS.has(input.wrapperKind)
+      ? (input.wrapperKind as RoutingWrapperKind)
+      : undefined
+  const catRaw = input.category?.trim()
+  const catKind = kindFromCategory(catRaw)
+  // Unrecognized non-empty category -> fail-closed
+  if (catRaw && !catKind) return undefined
+  const idKind = kindFromId(input.id)
 
-  const lowerId = input.id.trim().toLowerCase()
-  if (/^(?:module[-_]|(?:[^/]+\/)?modules\/)/.test(lowerId)) return 'module'
-  if (/^(?:subworkflow[-_]|(?:[^/]+\/)?subworkflows\/)/.test(lowerId)) return 'subworkflow'
-  if (/^(?:workflow[-_]|(?:[^/]+\/)?workflows\/)/.test(lowerId)) return 'workflow'
-  return undefined
+  const candidates = [explicitKind, catKind, idKind].filter(
+    (k): k is RoutingWrapperKind => k !== undefined
+  )
+  if (candidates.length === 0) return undefined
+  const first = candidates[0]!
+  if (candidates.some((k) => k !== first)) return undefined
+  return first
+}
+
+export function extractIncludedToolsFromDependsOn(
+  dependsOn: readonly { type?: unknown; id?: unknown }[],
+  initialTools?: Iterable<string>
+): string[] | undefined {
+  const includedToolSet = new Set<string>(initialTools ?? [])
+  for (const dep of dependsOn) {
+    if (typeof dep.id !== 'string' || dep.id.startsWith('support-')) continue
+    if (dep.type !== undefined && dep.type !== 'wrapper') continue
+    if (dep.id.startsWith('module-')) {
+      const modMeta = inferModuleFamilyAndOperation(dep.id, 'module')
+      if (modMeta.primaryTool && includedToolSet.size < 32) {
+        includedToolSet.add(modMeta.primaryTool)
+      }
+    }
+  }
+  return includedToolSet.size > 0 ? [...includedToolSet] : undefined
 }
 
 export function inferModuleFamilyAndOperation(
@@ -145,6 +189,7 @@ export interface ExtractedWrapperRoutingMetadata {
   operation?: string
   stage?: string
   requiredSteps?: string[]
+  optionalSteps?: string[]
   includedTools?: string[]
   tools?: string[]
   tags?: string[]
@@ -238,6 +283,8 @@ export function extractWrapperRoutingMetadata(params: {
   const inputSet = new Set<string>()
   const outputSet = new Set<string>()
   const stepSet = new Set<string>()
+  const optionalStepSet = new Set<string>()
+  const componentToolSet = new Set<string>()
 
   if (metaYml) {
     if (Array.isArray(metaYml.keywords)) {
@@ -263,6 +310,7 @@ export function extractWrapperRoutingMetadata(params: {
       for (const comp of metaYml.components) {
         const c = cleanToken(comp, 96)?.toLowerCase().replace(/\//g, '-')
         if (c && stepSet.size < 48) stepSet.add(c)
+        if (c && componentToolSet.size < 48) componentToolSet.add(c)
       }
     }
     collectMetaIoEntries(metaYml.input, inputSet)
@@ -287,22 +335,28 @@ export function extractWrapperRoutingMetadata(params: {
     }
   }
 
-  const includedToolSet = new Set<string>(toolSet)
-  if (kind === 'subworkflow' || kind === 'workflow') {
-    for (const dep of dependsOn) {
-      if (dep.id.startsWith('support-')) continue
-      const shortStep = dep.id
-        .replace(/^(?:module|subworkflow|workflow)-(?:nf-core|local)-/, '')
-        .trim()
-      if (shortStep && stepSet.size < 48) stepSet.add(shortStep)
-      if (dep.id.startsWith('module-')) {
-        const modMeta = inferModuleFamilyAndOperation(dep.id, 'module')
-        if (modMeta.primaryTool && includedToolSet.size < 32) {
-          includedToolSet.add(modMeta.primaryTool)
-        }
-      }
-    }
-  }
+  // Per §3.2: meta.yml components declare subworkflow steps; dependsOn establishes "includedTools" only.
+  const combinedIncludedSeed = new Set<string>([...toolSet, ...componentToolSet])
+  const includedTools =
+    kind === 'subworkflow' || kind === 'workflow'
+      ? extractIncludedToolsFromDependsOn(dependsOn, combinedIncludedSeed)
+      : undefined
+  const explicitRequiredSteps =
+    wrapperYaml && Array.isArray(wrapperYaml.requiredSteps)
+      ? wrapperYaml.requiredSteps
+          .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          .map((s) => s.trim())
+          .slice(0, 48)
+      : []
+  for (const s of explicitRequiredSteps) stepSet.add(s)
+  const explicitOptionalSteps =
+    wrapperYaml && Array.isArray(wrapperYaml.optionalSteps)
+      ? wrapperYaml.optionalSteps
+          .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          .map((s) => s.trim())
+          .slice(0, 32)
+      : []
+  for (const s of explicitOptionalSteps) optionalStepSet.add(s)
 
   const tools = toolSet.size > 0 ? [...toolSet] : undefined
   const moduleMeta = kind === 'module' ? inferModuleFamilyAndOperation(id, 'module', tools) : {}
@@ -312,12 +366,14 @@ export function extractWrapperRoutingMetadata(params: {
   const finalTools = toolSet.size > 0 ? [...toolSet] : undefined
   const requiredSteps =
     (kind === 'subworkflow' || kind === 'workflow') && stepSet.size > 0 ? [...stepSet] : undefined
-  const includedTools =
-    (kind === 'subworkflow' || kind === 'workflow') && includedToolSet.size > 0
-      ? [...includedToolSet]
+  const optionalSteps =
+    (kind === 'subworkflow' || kind === 'workflow') && optionalStepSet.size > 0
+      ? [...optionalStepSet]
       : undefined
   const stage =
-    kind === 'subworkflow' ? inferSubworkflowStage(id, summary, requiredSteps ?? []) : undefined
+    kind === 'subworkflow'
+      ? inferSubworkflowStage(id, summary, requiredSteps ?? includedTools ?? [])
+      : undefined
 
   return {
     wrapperKind: kind,
@@ -326,6 +382,7 @@ export function extractWrapperRoutingMetadata(params: {
     ...(moduleMeta.operation ? { operation: moduleMeta.operation } : {}),
     ...(stage ? { stage } : {}),
     ...(requiredSteps ? { requiredSteps } : {}),
+    ...(optionalSteps ? { optionalSteps } : {}),
     ...(includedTools ? { includedTools } : {}),
     ...(finalTools ? { tools: finalTools } : {}),
     ...(tagSet.size > 0 ? { tags: [...tagSet] } : {}),

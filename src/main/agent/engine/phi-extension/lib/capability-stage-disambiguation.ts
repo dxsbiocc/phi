@@ -7,7 +7,9 @@
  * upstream workflow routing without any Node/Electron runtime dependency.
  */
 
+import { COMPOUND_TOOL_FAMILIES } from '../../../wrappers/packages/routing-metadata'
 import type { CatalogCapabilityEntry } from './capability-discovery-types'
+import { damerauLevenshtein } from './capability-text-utils'
 
 export interface L1WrapperStageSignals {
   readonly prohibitResort: boolean
@@ -25,17 +27,7 @@ export interface L1WrapperStageSignals {
   readonly opHints: readonly string[]
 }
 
-const COMPOUND_FAMILIES = [
-  'cellranger-arc',
-  'cellranger-multi',
-  'cellranger-atac',
-  'ea-utils',
-  'gatk4-spark',
-  'picard-tools',
-  'r-seurat',
-  'r-deseq2',
-  'r-edger'
-] as const
+const COMPOUND_FAMILIES = COMPOUND_TOOL_FAMILIES
 
 const ZH_OP_HINTS: ReadonlyArray<readonly [RegExp, string]> = [
   [/排序/, 'sort'],
@@ -109,41 +101,8 @@ export function deriveEntryWrapperMeta(entry: CatalogCapabilityEntry): {
 
 function editDistanceAtMostOne(a: string, b: string): boolean {
   if (a === b) return true
-  const la = a.length
-  const lb = b.length
-  if (Math.abs(la - lb) > 1) return false
-  let i = 0
-  let j = 0
-  let edits = 0
-  while (i < la && j < lb) {
-    if (a.charCodeAt(i) === b.charCodeAt(j)) {
-      i += 1
-      j += 1
-      continue
-    }
-    if (
-      i + 1 < la &&
-      j + 1 < lb &&
-      a.charCodeAt(i + 1) === b.charCodeAt(j) &&
-      a.charCodeAt(i) === b.charCodeAt(j + 1)
-    ) {
-      edits += 1
-      if (edits > 1) return false
-      i += 2
-      j += 2
-      continue
-    }
-    edits += 1
-    if (edits > 1) return false
-    if (la > lb) i += 1
-    else if (lb > la) j += 1
-    else {
-      i += 1
-      j += 1
-    }
-  }
-  if (i < la || j < lb) edits += 1
-  return edits <= 1
+  if (Math.abs(a.length - b.length) > 1) return false
+  return damerauLevenshtein(a, b) <= 1
 }
 
 export function collectKnownL1WrapperFamilies(
@@ -158,36 +117,150 @@ export function collectKnownL1WrapperFamilies(
   return families
 }
 
+const SHARED_TRIM_TOOL_TOKENS = new Set([
+  'trim',
+  'trimming',
+  'fastp',
+  'trimgalore',
+  'cutadapt',
+  'bbduk'
+])
+
+export interface SharedStageIntent {
+  readonly singleStepOnly: boolean
+  readonly prohibitTrim: boolean
+  readonly hasSortedBam: boolean
+  readonly hasBamIndex: boolean
+  readonly prohibitResort: boolean
+  readonly wantsSort: boolean
+  readonly wantsIndex: boolean
+  readonly wantsStats: boolean
+  readonly wantsFlagstat: boolean
+  readonly wantsIdxstats: boolean
+  readonly wantsTrim: boolean
+  readonly wantsFastqc: boolean
+  readonly wantsBamStatsBundle: boolean
+  readonly asksSingleCell: boolean
+  readonly asksSingleCellUpstream: boolean
+  readonly asksDedupOrUmi: boolean
+  readonly multiOutputCount: number
+}
+
+/**
+ * Single source of truth for wrapper stage/prohibition/bundle intent signals,
+ * shared by both L1 discovery (`discoverTaskCapabilities`) and active
+ * `capability_search` (`wrapper-typed-search.ts`).
+ */
+export function extractSharedStageIntent(
+  query: string,
+  positiveQuery: string = query,
+  prohibitedTokens: ReadonlySet<string> = new Set(),
+  inputs: readonly string[] = [],
+  outputs: readonly string[] = []
+): SharedStageIntent {
+  const qLower = query.toLowerCase()
+  const posLower = positiveQuery.toLowerCase()
+  const inText = inputs.join(' ').toLowerCase()
+  const outText = outputs.join(' ').toLowerCase()
+  const combinedOut = `${posLower} ${outText}`
+
+  const singleStepOnly =
+    /(?:只排序|只补|只出|只看|只做|只要|只需要这一步|仅做|仅出|\bonly\b|\bjust\b)/iu.test(qLower)
+  const prohibitTrim =
+    /(?:不做剪切|不剪切|不要剪切|无需剪切|不用剪切|跳过剪切|不修剪|不做修剪|不要用\s*fastp|不用\s*fastp|\bwithout\s+trim(?:ming)?\b|\bno\s+trim(?:ming)?\b|\bskip\s+trim(?:ming)?\b|\bdon['’]?t\s+trim\b)/iu.test(
+      qLower
+    ) || [...prohibitedTokens].some((tok) => SHARED_TRIM_TOOL_TOKENS.has(tok))
+  const hasSortedBam =
+    /(?:已排序|已经排序|排序好|已有排序|sorted\s*bam|\balready\s+sorted\b|\bpre-?sorted\b)/iu.test(
+      `${qLower} ${inText}`
+    )
+  const hasBamIndex =
+    /(?:索引可用|已有索引|已建索引|indexed\s*bam|\bbai\b|\bindex\b)/iu.test(inText) ||
+    /(?:索引可用|已有索引|已建索引|already\s+indexed)/iu.test(qLower)
+  const prohibitResort =
+    hasSortedBam ||
+    prohibitedTokens.has('sort') ||
+    /(?:不要重排|不重排|不重新排序|无需排序|不用排序|\bdo\s+not\s+(?:re-?)?sort\b|\bno\s+(?:re-?)?sort\b|\bskip\s+sort\b|\bwithout\s+sort\b)/iu.test(
+      qLower
+    )
+
+  const wantsSort =
+    !prohibitResort &&
+    (/(?:排序|\bsort(?:ing)?\b)/iu.test(outText) ||
+      (/(?:排序|\bsort(?:ing)?\b)/iu.test(posLower) && !hasSortedBam))
+  const wantsIndex = !hasBamIndex && /(?:建索引|索引|\bindex\b)/iu.test(combinedOut)
+  const wantsStats =
+    /(?:(?:^|[^a-z])stats(?:$|[^a-z])|三份统计|三种统计|全部统计|全套统计|统计报告|\bthree\s+stats\b)/iu.test(
+      combinedOut
+    )
+  const wantsFlagstat = /\bflagstat\b/iu.test(combinedOut)
+  const wantsIdxstats = /\bidxstats\b/iu.test(combinedOut)
+  const wantsTrim =
+    !prohibitTrim &&
+    /(?:剪切|修剪|去接头|\btrim(?:ming)?\b|\bfastp\b|\btrimgalore\b|\bcutadapt\b)/iu.test(
+      combinedOut
+    )
+  const wantsFastqc = /\bfastqc\b/iu.test(combinedOut)
+  const statsCount = Number(wantsFlagstat) + Number(wantsIdxstats) + Number(wantsStats)
+  const wantsBamStatsBundle =
+    statsCount >= 2 || /(?:三份统计|三种统计|\bthree\s+stats\b)/iu.test(query)
+  const asksSingleCell =
+    /(?:single[- ]?cell|\bscrna(?:seq)?\b|\b10x\b|\bcellranger\b|\bstarsolo\b|单细胞)/iu.test(query)
+  const asksSingleCellUpstream =
+    asksSingleCell && /(?:\bfastq\b|上游|比对|定量|\balign|\bquant|\bupstream\b)/iu.test(qLower)
+  const asksDedupOrUmi = /(?:dedup|markdup|umi|umitools|umicollapse|去重)/iu.test(query)
+
+  const requestedOutputs = [
+    wantsSort,
+    wantsIndex,
+    wantsStats,
+    wantsFlagstat,
+    wantsIdxstats,
+    wantsTrim,
+    wantsFastqc
+  ].filter(Boolean).length
+
+  return {
+    singleStepOnly,
+    prohibitTrim,
+    hasSortedBam,
+    hasBamIndex,
+    prohibitResort,
+    wantsSort,
+    wantsIndex,
+    wantsStats,
+    wantsFlagstat,
+    wantsIdxstats,
+    wantsTrim,
+    wantsFastqc,
+    wantsBamStatsBundle,
+    asksSingleCell,
+    asksSingleCellUpstream,
+    asksDedupOrUmi,
+    multiOutputCount: Math.max(requestedOutputs, outputs.length)
+  }
+}
+
 export function analyzeL1WrapperStageSignals(
   taskGoal: string,
   knownFamilies: ReadonlySet<string>
 ): L1WrapperStageSignals {
   const q = taskGoal.toLowerCase()
-  const prohibitResort =
-    /(?:已有排序|已排序|已经排序|不要重排|不重排|无需排序|不用排序|\balready\s+sorted\b|\bpre-?sorted\b|\bdo\s+not\s+(?:re-?)?sort\b|\bno\s+(?:re-?)?sort)/i.test(
-      q
-    )
-  const prohibitTrim =
-    /(?:不做剪切|不要剪切|无需剪切|不用剪切|不要用\s*fastp|不用\s*fastp|\bwithout\s+trim(?:ming)?\b|\bno\s+trim(?:ming)?\b|\bdon['’]?t\s+trim\b)/i.test(
-      q
-    )
-  const wantsSort = !prohibitResort && /(?:排序|\bsort(?:ing)?\b)/i.test(q)
-  const mentionsFlagstat = /\bflagstat\b/i.test(q)
-  const mentionsIdxstats = /\bidxstats\b/i.test(q)
-  const mentionsThreeStats = /(?:三份统计|三种统计|\bthree\s+stats\b)/i.test(q)
-  const mentionsStatsWord = /(?:^|[^a-z])stats(?:$|[^a-z])/i.test(q)
-  const statsCount = Number(mentionsFlagstat) + Number(mentionsIdxstats) + Number(mentionsStatsWord)
-  const wantsBamStatsBundle = mentionsThreeStats || statsCount >= 2
-  const wantsSingleFlagstat = mentionsFlagstat && !wantsBamStatsBundle && !wantsSort
-  const wantsSingleIdxstats = mentionsIdxstats && !wantsBamStatsBundle && !wantsSort
-  const wantsTrim =
-    !prohibitTrim &&
-    /(?:\bfastp\b|\btrimgalore\b|\bcutadapt\b|\btrim(?:ming)?\b|剪切|去接头)/i.test(q)
-  const wantsFastqc = /\bfastqc\b/i.test(q)
-  const asksSingleCellUpstream =
-    /(?:\b10x\b|\bcellranger\b|\bstarsolo\b|单细胞|\bsingle[- ]cell\b|\bscrna)/i.test(q) &&
-    /(?:\bfastq\b|上游|比对|定量|\balign|\bquant|\bupstream\b)/i.test(q)
-  const asksDedupOrUmi = /(?:dedup|markdup|umi|umitools|umicollapse|去重)/i.test(q)
+  const shared = extractSharedStageIntent(taskGoal, taskGoal)
+  const wantsSingleFlagstat =
+    shared.wantsFlagstat && !shared.wantsBamStatsBundle && !shared.wantsSort
+  const wantsSingleIdxstats =
+    shared.wantsIdxstats && !shared.wantsBamStatsBundle && !shared.wantsSort
+  const {
+    prohibitResort,
+    prohibitTrim,
+    wantsSort,
+    wantsBamStatsBundle,
+    wantsTrim,
+    wantsFastqc,
+    asksSingleCellUpstream,
+    asksDedupOrUmi
+  } = shared
 
   const asciiWords = q.match(/[a-z0-9]+(?:-[a-z0-9]+)*/g) ?? []
   let detectedFamily: string | undefined
@@ -197,16 +270,23 @@ export function analyzeL1WrapperStageSignals(
     }
   }
   let typoFamily: string | undefined
-  if (!detectedFamily && asciiWords.length > 0 && asciiWords.length <= 4) {
-    const first = asciiWords[0]!
-    if (first.length >= 5 && !NON_OP_WORDS.has(first)) {
+  if (!detectedFamily && asciiWords.length > 0) {
+    for (const candidateWord of asciiWords) {
+      if (candidateWord.length < 5 || NON_OP_WORDS.has(candidateWord)) continue
       const matches: string[] = []
       for (const fam of knownFamilies) {
-        if (fam.length >= 5 && fam[0] === first[0] && editDistanceAtMostOne(first, fam)) {
+        if (
+          fam.length >= 5 &&
+          fam[0] === candidateWord[0] &&
+          editDistanceAtMostOne(candidateWord, fam)
+        ) {
           matches.push(fam)
         }
       }
-      if (matches.length === 1) typoFamily = matches[0]
+      if (matches.length === 1) {
+        typoFamily = matches[0]
+        break
+      }
     }
   }
 
@@ -254,7 +334,9 @@ export function scoreL1WrapperStageDisambiguation(
     /(?:fastp|trimgalore|cutadapt|[-_/]trim[-_/]|[-_/]trim$)/.test(idLower) ||
     steps.some((s) => /(?:fastp|trimgalore|cutadapt|trim)/.test(s))
 
-  if (signals.prohibitResort && isSortWrapper) return { exclude: true, delta: 0 }
+  if (signals.prohibitResort && isSortWrapper && meta.wrapperKind === 'subworkflow') {
+    return { exclude: true, delta: 0 }
+  }
   if (signals.prohibitTrim && isTrimWrapper) return { exclude: true, delta: 0 }
   if (signals.typoFamily && meta.wrapperKind === 'module' && meta.familyId !== signals.typoFamily) {
     return { exclude: true, delta: 0 }
@@ -290,6 +372,9 @@ export function scoreL1WrapperStageDisambiguation(
         /fastp/.test(idLower)
       ) {
         delta += 20
+      }
+      if (meta.wrapperKind === 'subworkflow' && steps.length > 2) {
+        delta -= Math.min(40, (steps.length - 2) * 10)
       }
     }
   } else if (signals.asksSingleCellUpstream) {

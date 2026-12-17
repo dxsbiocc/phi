@@ -197,7 +197,10 @@ test('createRpcPromptExtension renders complete <phi_capabilities> matching loca
     contextFiles: [{ path: `ssh://fixture-host${projectRoot}/AGENTS.md`, content: 'Instructions' }],
     capabilities: {
       unavailableMcpServers: ['biorxiv'],
-      wrappers: [{ id: 'nf-core/fastqc', summary: 'FASTQ QC' }],
+      wrappers: [
+        { id: 'nf-core/workflows/rnaseq', summary: 'RNA-seq quantification workflow' },
+        { id: 'nf-core/modules/fastqc', summary: 'FASTQ QC module (must not appear in Workflows)' }
+      ],
       skills: [
         { name: 'scanpy-qc', description: 'Single-cell QC' },
         { name: 'hidden-skill', description: 'Should stay hidden', hide: true }
@@ -207,7 +210,12 @@ test('createRpcPromptExtension renders complete <phi_capabilities> matching loca
   })
   await writeFile(join(dir, RPC_PROMPT_POLICY_FILE), JSON.stringify(policy), { mode: 0o600 })
 
-  const activeTools = ['read', 'propose_plan_steps', 'mcp__pubmed_search_articles']
+  const activeTools = [
+    'read',
+    'propose_plan_steps',
+    'capability_activate',
+    'mcp__pubmed_search_articles'
+  ]
   const hiddenTools = ['mcp__chembl_get_target', 'mcp__my_server_fetch_data']
   const runtime = {
     schema: 1,
@@ -251,6 +259,7 @@ test('createRpcPromptExtension renders complete <phi_capabilities> matching loca
   const toolMeta = new Map<string, { name: string; label?: string }>([
     ['read', { name: 'read', label: 'Read' }],
     ['propose_plan_steps', { name: 'propose_plan_steps', label: 'Propose Plan' }],
+    ['capability_activate', { name: 'capability_activate', label: 'Activate Capability' }],
     [
       'mcp__pubmed_search_articles',
       { name: 'mcp__pubmed_search_articles', label: 'pubmed/search_articles' }
@@ -316,7 +325,9 @@ test('createRpcPromptExtension renders complete <phi_capabilities> matching loca
       }
     ],
     unavailableMcpServers: ['biorxiv'],
-    installedWorkflows: [{ id: 'nf-core/fastqc', summary: 'FASTQ QC' }]
+    installedWorkflows: [
+      { id: 'nf-core/workflows/rnaseq', summary: 'RNA-seq quantification workflow' }
+    ]
   })
 
   // Verify exact block match and KV-cache tail ordering (capabilities just before workModePrompt).
@@ -325,7 +336,11 @@ test('createRpcPromptExtension renders complete <phi_capabilities> matching loca
   assert.match(expectedBlock, /\[MCP · available\]\npubmed/)
   assert.match(expectedBlock, /\[MCP · activate via capability_activate\]\nchembl\nmy-server/)
   assert.match(expectedBlock, /\[MCP · unavailable\]\nbiorxiv/)
-  assert.match(expectedBlock, /\[Workflows · installed\]\nnf-core\/fastqc — FASTQ QC/)
+  assert.match(
+    expectedBlock,
+    /\[Workflows · installed\]\nnf-core\/workflows\/rnaseq — RNA-seq quantification workflow/
+  )
+  assert.doesNotMatch(expectedBlock, /fastqc/)
   assert.match(expectedBlock, /\[Skills · installed\]\nscanpy-qc — Single-cell QC/)
   assert.doesNotMatch(expectedBlock, /hidden-skill/)
   assert.match(expectedBlock, /\[Plugins · installed\]\nScientificAudit — Independent auditor/)

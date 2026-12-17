@@ -6,6 +6,11 @@ import {
   type CapabilityMcpToolSummary
 } from '../phi-extension/lib/capabilities-block'
 import type { CapabilityDiagnosticsCollector } from '../phi-extension/lib/capability-diagnostics'
+import {
+  normalizeServerAlias,
+  stableCompare,
+  stableJson
+} from '../phi-extension/lib/capability-text-utils'
 import type { DesktopMcpHostTools } from './desktop-mcp-host-tools'
 import { isRecord } from './common'
 
@@ -155,18 +160,7 @@ export function filterPlanRestoredTools(
   return tools.filter((name) => !name.startsWith('mcp__') || liveActiveMcp.has(name))
 }
 
-export function stableCompare(a: string, b: string): number {
-  return a.localeCompare(b, 'en')
-}
-
-export function stableJson(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value)
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, entryValue]) => entryValue !== undefined)
-    .sort(([a], [b]) => stableCompare(a, b))
-  return `{${entries.map(([key, entryValue]) => `${JSON.stringify(key)}:${stableJson(entryValue)}`).join(',')}}`
-}
+export { normalizeServerAlias, stableCompare, stableJson }
 
 export function desktopToolSchemaFingerprint(tool: PhiTool): string {
   return stableJson({
@@ -174,15 +168,6 @@ export function desktopToolSchemaFingerprint(tool: PhiTool): string {
     description: tool.description,
     parameters: tool.parameters
   })
-}
-
-export function normalizeServerAlias(server: string): string {
-  return server
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_]+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_+|_+$/g, '')
 }
 
 export function resolveMcpToolIdentity(tool: {

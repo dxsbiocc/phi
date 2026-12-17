@@ -1,3 +1,5 @@
+import { DOMAIN_CONCEPTS } from '../../../packages/capability-matcher-concepts'
+
 export type CapabilityKind =
   'wrapper' | 'skill' | 'mcp' | 'plugin' | 'specialist' | 'script' | 'inspect'
 
@@ -176,25 +178,10 @@ export const WORKSPACE_EXTENSION_SIGNALS: Readonly<Record<string, readonly strin
   'fna.gz': ['fasta', 'blast', 'sequence', 'alignment']
 }
 
-export const SYNONYM_GROUPS: readonly (readonly string[])[] = [
+const DISCOVERY_ONLY_SYNONYM_GROUPS: readonly (readonly string[])[] = [
   ['空值', '缺失值', '缺失', 'missing', 'null', 'na', 'nan'],
   ['重复记录', '重复行', '去重', 'duplicate', 'duplicates', 'dedup'],
   ['表头', '列名', '字段名', 'header', 'headers', 'columns'],
-  ['差异表达', '差异分析', 'deg', 'differential expression', 'deseq2', 'edger'],
-  ['质控', '质量控制', 'qc', 'fastqc', 'multiqc', 'quality control'],
-  ['比对', 'alignment', 'blast', 'bowtie', 'star', 'bwa', 'hisat2'],
-  ['临床试验', '临床研究', 'clinical trial', 'clinical trials', 'clinical-trials', 'nct'],
-  [
-    '文献综述',
-    '文献检索',
-    '文献调研',
-    '论文检索',
-    'pubmed',
-    'literature',
-    'literature-review',
-    'biorxiv',
-    'preprint'
-  ],
   [
     '公开数据集',
     '公开组学',
@@ -206,19 +193,6 @@ export const SYNONYM_GROUPS: readonly (readonly string[])[] = [
     'repositories'
   ],
   [
-    '单细胞',
-    '单细胞转录组',
-    'scrna',
-    'scrna-seq',
-    'scrnaseq',
-    'single-cell',
-    'single cell',
-    '10x',
-    '10x genomics',
-    'scanpy',
-    'anndata'
-  ],
-  [
     '批量转录组',
     '普通转录组',
     'bulk转录组',
@@ -228,14 +202,17 @@ export const SYNONYM_GROUPS: readonly (readonly string[])[] = [
     'rna-seq',
     'rna seq'
   ],
-  ['代谢组', '代谢组学', '非靶向代谢', 'lc-ms', 'metabolomics', 'metabolite'],
-  ['蛋白组', '蛋白质组', '蛋白质组学', 'proteomics'],
-  ['宏基因组', '微生物组', 'metagenomics', 'microbiome'],
-  ['表观遗传', '表观组', '染色质', 'chip-seq', 'atac-seq', 'epigenomics', 'chromatin'],
-  ['火山图', '热图', '散点图', '可视化', '绘图', '作图', 'visualization', 'figure', 'plot'],
-  ['蛋白结构', '分子对接', 'alphafold', 'docking', 'protein-structure'],
-  ['肿瘤基因组', '体细胞突变', '变异注释', 'cancer-omics', 'cbioportal', 'genomics', 'variants'],
-  ['通路富集', '富集分析', '基因通路', 'pathway', 'enrichment', 'gene-pathway']
+  ['临床试验', '临床研究', 'clinical trial', 'clinical trials', 'clinical-trials', 'nct'],
+  ['肿瘤基因组', '体细胞突变', '变异注释', 'cancer-omics', 'cbioportal', 'genomics', 'variants']
+]
+
+/**
+ * Unified synonym groups derived from the canonical `DOMAIN_CONCEPTS` table
+ * (shared with `capability-matcher.ts`) plus discovery-specific tabular/corpus groups.
+ */
+export const SYNONYM_GROUPS: readonly (readonly string[])[] = [
+  ...DISCOVERY_ONLY_SYNONYM_GROUPS,
+  ...DOMAIN_CONCEPTS.map((c) => [...c.zh, ...c.en])
 ]
 
 export const GENERIC_TABULAR_EXTENSIONS = new Set([

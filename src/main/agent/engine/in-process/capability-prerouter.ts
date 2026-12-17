@@ -28,6 +28,8 @@ export interface PrerouterCatalogPackage {
   executionLocality?: string
   inputs?: readonly string[]
   outputs?: readonly string[]
+  installed?: boolean
+  authRequired?: boolean
 }
 
 export interface PrerouterInstalledWrapper {
@@ -50,6 +52,8 @@ export interface PrerouterInstalledWrapper {
   executionLocality?: string
   inputs?: readonly string[]
   outputs?: readonly string[]
+  installed?: boolean
+  authRequired?: boolean
 }
 
 export interface CapabilityCatalogSnapshot {
@@ -71,6 +75,12 @@ export function buildCapabilityCatalogSnapshot(
   agentDir: string,
   cwd?: string
 ): CapabilityCatalogSnapshot {
+  if (process.env.PHI_UNIFIED_INDEX === '0') {
+    return {
+      installedWrappers: [],
+      catalogPackages: []
+    }
+  }
   const index = loadOrBuildCapabilityIndex(agentDir, cwd ? { cwd } : {})
 
   const installedWrappers: PrerouterInstalledWrapper[] = []
@@ -114,9 +124,9 @@ export function buildCapabilityCatalogSnapshot(
       continue
     }
 
-    if (!entry.installed) {
+    if (!entry.installed || entry.type === 'mcp') {
       if (catalogPackages.length >= MAX_SNAPSHOT_PACKAGES) continue
-      const key = `${entry.type}:${entry.id}`
+      const key = `${entry.source ?? 'official_package'}:${entry.type}:${entry.id}`
       if (seenCatalogKeys.has(key)) continue
       seenCatalogKeys.add(key)
       catalogPackages.push({
@@ -124,6 +134,8 @@ export function buildCapabilityCatalogSnapshot(
         id: entry.id,
         title: entry.name,
         summary: entry.summary,
+        ...(entry.installed ? { installed: true } : {}),
+        ...(entry.authRequired !== undefined ? { authRequired: entry.authRequired } : {}),
         ...(entry.entry ? { entry: entry.entry } : {}),
         ...(entry.category ? { category: entry.category } : {}),
         ...(entry.wrapperKind ? { wrapperKind: entry.wrapperKind } : {}),

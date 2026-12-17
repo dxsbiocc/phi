@@ -53,9 +53,11 @@ export async function warmOfficialRegistryCachesInBackground(
       }
     })
   )
-  try {
-    loadOrBuildCapabilityIndex(agentDir)
-  } catch {
-    // Warm-up is best-effort and must never throw.
+  if (process.env.PHI_UNIFIED_INDEX !== '0') {
+    try {
+      loadOrBuildCapabilityIndex(agentDir)
+    } catch {
+      // Warm-up is best-effort and must never throw.
+    }
   }
 }

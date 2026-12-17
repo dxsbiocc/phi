@@ -16,6 +16,7 @@ import { listWrapperCompositionCatalog } from '../wrappers/composition/discovery
 import { extractWrapperManifestTools } from '../wrappers/composition/manifest'
 import {
   VALID_WRAPPER_KINDS,
+  extractIncludedToolsFromDependsOn,
   extractUseAvoidClauses,
   inferModuleFamilyAndOperation,
   inferSubworkflowStage,
@@ -108,35 +109,19 @@ export function deriveCompositeWrapperFields(
   includedTools?: string[]
 } {
   if (wrapperKind !== 'subworkflow' && wrapperKind !== 'workflow') return {}
-  let requiredSteps = clampStringList(rawItem.requiredSteps, 48, 128)
+  const requiredSteps = clampStringList(rawItem.requiredSteps, 48, 128)
   const optionalSteps = clampStringList(rawItem.optionalSteps, 32, 128)
   let includedTools = clampStringList(rawItem.includedTools, 32, 64)
 
-  if (!requiredSteps && Array.isArray(rawItem.dependsOn)) {
-    const derivedSteps: string[] = []
-    const toolSet = new Set<string>(includedTools ?? [])
-    for (const dep of rawItem.dependsOn) {
-      if (!isRecord(dep) || dep.type !== 'wrapper' || typeof dep.id !== 'string') continue
-      if (dep.id.startsWith('support-')) continue
-      const shortStep = dep.id
-        .replace(/^(?:module|subworkflow|workflow)-(?:nf-core|local)-/, '')
-        .trim()
-      if (shortStep && !derivedSteps.includes(shortStep) && derivedSteps.length < 48) {
-        derivedSteps.push(shortStep)
-      }
-      if (dep.id.startsWith('module-')) {
-        const modMeta = inferModuleFamilyAndOperation(dep.id, 'module')
-        if (modMeta.primaryTool && toolSet.size < 32) toolSet.add(modMeta.primaryTool)
-      }
-    }
-    if (derivedSteps.length > 0) requiredSteps = derivedSteps
-    if (!includedTools && toolSet.size > 0) includedTools = [...toolSet]
+  if (!includedTools && Array.isArray(rawItem.dependsOn)) {
+    const depRecords = rawItem.dependsOn.filter(isRecord)
+    includedTools = extractIncludedToolsFromDependsOn(depRecords)
   }
 
   const stage =
     clampText(rawItem.stage, 64) ||
     (wrapperKind === 'subworkflow'
-      ? inferSubworkflowStage(id, summary, requiredSteps ?? [])
+      ? inferSubworkflowStage(id, summary, requiredSteps ?? includedTools ?? [])
       : undefined)
 
   return {
@@ -309,8 +294,14 @@ export function parseRegistryPackagesForIndex(
   return { entries, incomplete, warnings }
 }
 
-export function readCustomRegistryEntries(agentDir: string): CapabilityIndexEntry[] {
+export function readCustomRegistryEntries(agentDir: string): {
+  entries: CapabilityIndexEntry[]
+  incomplete: boolean
+  warnings: string[]
+} {
   const out: CapabilityIndexEntry[] = []
+  const warnings: string[] = []
+  let incomplete = false
   try {
     const regFile = join(agentDir, 'state', 'registries.json')
     if (existsSync(regFile)) {
@@ -321,53 +312,66 @@ export function readCustomRegistryEntries(agentDir: string): CapabilityIndexEntr
           try {
             const raw = JSON.parse(readFileSync(join(rec.path, 'index.json'), 'utf8')) as unknown
             const trust = existsSync(join(rec.path, 'index.sig.json')) ? 'official' : 'imported'
-            out.push(
-              ...parseRegistryPackagesForIndex(raw, {
-                sourceLabel: rec.path,
-                trust,
-                registryDir: rec.path
-              }).entries
-            )
+            const res = parseRegistryPackagesForIndex(raw, {
+              sourceLabel: rec.path,
+              trust,
+              registryDir: rec.path
+            })
+            out.push(...res.entries)
+            if (res.incomplete) incomplete = true
+            warnings.push(...res.warnings)
           } catch {
-            // ignore unreadable directory registry
+            incomplete = true
+            warnings.push(`failed to read custom registry ${rec.path}`)
           }
         }
       }
     }
   } catch {
-    // ignore
+    incomplete = true
+    warnings.push('failed to read registries.json')
   }
   try {
     for (const gh of readGithubSources(agentDir).sources) {
       try {
         const raw = JSON.parse(readFileSync(join(gh.registryPath, 'index.json'), 'utf8')) as unknown
-        out.push(
-          ...parseRegistryPackagesForIndex(raw, {
-            sourceLabel: `GitHub · ${gh.repo}@${gh.sha.slice(0, 7)}`,
-            trust: 'imported',
-            registryDir: gh.registryPath
-          }).entries
-        )
+        const res = parseRegistryPackagesForIndex(raw, {
+          sourceLabel: `GitHub · ${gh.repo}@${gh.sha.slice(0, 7)}`,
+          trust: 'imported',
+          registryDir: gh.registryPath
+        })
+        out.push(...res.entries)
+        if (res.incomplete) incomplete = true
+        warnings.push(...res.warnings)
       } catch {
-        // ignore
+        incomplete = true
+        warnings.push(`failed to read GitHub registry ${gh.repo}`)
       }
     }
   } catch {
-    // ignore
+    incomplete = true
+    warnings.push('failed to read github-sources.json')
   }
-  return out
+  return { entries: out, incomplete, warnings }
 }
 
 export function collectInstalledWrapperEntries(
   agentDir: string,
-  cwd?: string
+  cwd?: string,
+  options: { projectOnly?: boolean } = {}
 ): { entries: CapabilityIndexEntry[]; incomplete: boolean } {
+  if (options.projectOnly && (!cwd || !existsSync(join(cwd, '.phi', 'wrappers')))) {
+    return { entries: [], incomplete: false }
+  }
   const byId = new Map<string, CapabilityIndexEntry>()
   try {
-    for (const entry of listWrapperCompositionCatalog({
-      agentDir,
-      ...(cwd ? { projectDir: cwd } : {})
-    })) {
+    const compositionEntries = options.projectOnly && cwd
+      ? listWrapperCompositionCatalog({ sourceRoot: join(cwd, '.phi', 'wrappers') })
+      : listWrapperCompositionCatalog({
+          agentDir,
+          ...(cwd ? { projectDir: cwd } : {})
+        })
+    for (const entry of compositionEntries) {
       const manifest = entry.manifest
       if (!manifest?.id) continue
       const id = clampText(manifest.id, 256)
@@ -421,8 +425,9 @@ export function collectInstalledWrapperEntries(
     // Best-effort composition wrapper discovery.
   }
 
-  try {
-    for (const wrapper of listWrapperCatalog(agentDir)) {
+  if (!options.projectOnly) {
+    try {
+      for (const wrapper of listWrapperCatalog(agentDir)) {
       const manifest = wrapper.manifest
       if (!manifest?.id) continue
       if (manifest.registryStatus === 'retired' || manifest.registryStatus === 'blocked') continue
@@ -462,8 +467,9 @@ export function collectInstalledWrapperEntries(
         ...(outputs ? { outputs } : {})
       })
     }
-  } catch {
-    // Best-effort legacy wrapper discovery.
+    } catch {
+      // Best-effort legacy wrapper discovery.
+    }
   }
 
   const all = [...byId.values()]
@@ -475,8 +481,13 @@ export function collectInstalledWrapperEntries(
 
 export function collectInstalledPluginEntries(
   agentDir: string,
-  cwd?: string
+  cwd?: string,
+  options: { projectOnly?: boolean } = {}
 ): CapabilityIndexEntry[] {
+  // Plugins are installed exclusively in the global agentDir registry, never project-local.
+  if (options.projectOnly) {
+    return []
+  }
   try {
     return listInstalledPlugins({ agentDir, ...(cwd ? { projectDir: cwd } : {}) }).map((plugin) => {
       const id = clampText(plugin.id, 256)
@@ -501,7 +512,8 @@ export function collectInstalledPluginEntries(
 
 export function collectInstalledSkillAndMcpEntries(
   agentDir: string,
-  cwd?: string
+  cwd?: string,
+  options: { projectOnly?: boolean } = {}
 ): CapabilityIndexEntry[] {
   const out: CapabilityIndexEntry[] = []
   const seenSkills = new Set<string>()
@@ -543,6 +555,7 @@ export function collectInstalledSkillAndMcpEntries(
     scanSkillRoot(join(cwd, '.pi', 'skills'), 'project')
     scanSkillRoot(join(cwd, '.omp', 'skills'), 'project')
   }
+  if (options.projectOnly) return out
   scanSkillRoot(join(agentDir, 'skills'), 'user')
 
   try {

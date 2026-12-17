@@ -8,27 +8,24 @@
  */
 
 import {
+  bm25TermFrequencyScore,
+  cjkBigrams,
+  type Bm25InvertedIndex
+} from './bm25-core'
+import {
   ASCII_STOPWORDS,
   CJK_STOP_BIGRAMS,
   SYNONYM_GROUPS,
   type CatalogCapabilityEntry
 } from './capability-discovery-types'
 
-const BM25_K1 = 1.2
-const BM25_B = 0.75
 const BM25_SCALE = 10
 
 const WEIGHT_ID = 3
 const WEIGHT_TITLE_OR_ALIAS = 2
 const WEIGHT_SUMMARY_OR_TAG = 1
 
-export interface CatalogBm25Index {
-  readonly docCount: number
-  readonly avgDocLength: number
-  readonly docLengths: readonly number[]
-  /** token -> (docIdx -> weighted term frequency across fields) */
-  readonly postings: ReadonlyMap<string, ReadonlyMap<number, number>>
-}
+export type CatalogBm25Index = Bm25InvertedIndex
 
 const indexCache = new WeakMap<readonly CatalogCapabilityEntry[], CatalogBm25Index>()
 
@@ -59,14 +56,13 @@ function addFieldTokens(
   for (const match of lower.matchAll(/[\u4e00-\u9fff]{2,}/gu)) {
     const phrase = match[0]
     fieldTf.set(phrase, (fieldTf.get(phrase) ?? 0) + weight)
-    const bigramCount = Math.max(0, phrase.length - 1)
-    for (let i = 0; i < bigramCount; i += 1) {
-      const bigram = phrase.slice(i, i + 2)
+    const grams = cjkBigrams(phrase)
+    for (const bigram of grams) {
       if (bigram !== phrase) {
         fieldTf.set(bigram, (fieldTf.get(bigram) ?? 0) + weight)
       }
     }
-    added += weight * Math.max(1, bigramCount)
+    added += weight * Math.max(1, grams.length)
   }
 
   return added
@@ -122,17 +118,7 @@ export function buildCatalogBm25Index(
 }
 
 export function bm25TermScore(index: CatalogBm25Index, docIdx: number, term: string): number {
-  const posting = index.postings.get(term)
-  if (!posting) return 0
-  const tf = posting.get(docIdx) ?? 0
-  if (tf <= 0) return 0
-  const df = posting.size
-  const rawIdf = Math.log(1 + (index.docCount - df + 0.5) / (df + 0.5))
-  const idf = df === 1 ? Math.max(Math.LN2, rawIdf) : rawIdf
-  const dl = index.docLengths[docIdx] ?? 1
-  const tfNorm =
-    (tf * (BM25_K1 + 1)) / (tf + BM25_K1 * (1 - BM25_B + (BM25_B * dl) / index.avgDocLength))
-  return idf * tfNorm * BM25_SCALE
+  return bm25TermFrequencyScore(index, docIdx, term, Math.LN2) * BM25_SCALE
 }
 
 const dedupedCatalogCache = new WeakMap<

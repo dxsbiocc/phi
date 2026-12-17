@@ -6,6 +6,10 @@
  * `indexGeneration` with L0/L1 prompt projection and delivering sub-2ms hot search.
  */
 
+import {
+  isCapabilityCompatibleWithProfile,
+  resolveExecutionProfile
+} from '../engine/phi-extension/lib/execution-profile'
 import type {
   CapabilityIndexEntry,
   CapabilityIndexSnapshot,
@@ -80,6 +84,7 @@ export function buildPreindexedWrapperCatalog<TCore>(
     tools?: readonly string[]
     requiredSteps?: readonly string[]
     includedTools?: readonly string[]
+    inputs?: readonly string[]
     outputs?: readonly string[]
   }>
 ): PreindexedWrapperCatalog<TCore> {
@@ -118,6 +123,7 @@ export function buildPreindexedWrapperCatalog<TCore>(
       tools,
       requiredSteps: raw.requiredSteps,
       includedTools: raw.includedTools,
+      inputs: raw.inputs,
       outputs: raw.outputs
     })
     const entry: PreindexedWrapperEntry<TCore> = {
@@ -163,12 +169,13 @@ export function selectFromPreindexedWrapperCatalog<TCore, TOut>(params: {
     local: LocalInstalledCapability | undefined,
     suite: string | undefined
   ) => TOut
+  filterCore?: (core: TCore) => boolean
 }): {
   selected: Array<TOut & { wrapperKind: WrapperKind; familyId?: string }>
   familyOverview?: CapabilityFamilyOverview
   didYouMeanFamily?: string
 } {
-  const { catalog, extraLocalWrappers, localOverrides, input, computeScores, toOutputItem } = params
+  const { catalog, extraLocalWrappers, localOverrides, input, computeScores, toOutputItem, filterCore } = params
 
   let knownFamilies: ReadonlySet<string> = catalog.knownFamilies
   const extraEntries: Array<{
@@ -180,8 +187,12 @@ export function selectFromPreindexedWrapperCatalog<TCore, TOut>(params: {
   let extendedFamilies: Set<string> | undefined
   for (const [key, local] of extraLocalWrappers) {
     const tools = local.tools ?? []
-    const meta = extractWrapperMeta({ id: local.id, title: local.title, tools })
-    if (!meta.wrapperKind) continue
+    const extracted = extractWrapperMeta({ id: local.id, title: local.title, tools })
+    const resolvedKind: WrapperKind | undefined =
+      extracted.wrapperKind ??
+      (local.source === 'local_custom' || local.source === 'local' ? 'module' : undefined)
+    if (!resolvedKind) continue
+    const meta = { ...extracted, wrapperKind: resolvedKind }
     if (
       meta.wrapperKind === 'module' &&
       meta.familyId &&
@@ -221,28 +232,60 @@ export function selectFromPreindexedWrapperCatalog<TCore, TOut>(params: {
     limit: input.limit
   }
   const analyzed = analyzeWrapperQuery(searchParams, knownFamilies)
-  const { explicitFamily, detectedFamily, didYouMeanFamily, opHints, signals } = analyzed
+  const { explicitFamily, detectedFamily, opHints, signals } = analyzed
 
-  const lockedFamily = explicitFamily ?? didYouMeanFamily
+  const lockedFamily = explicitFamily
   const needsStageSubworkflows =
     signals.wantsBamStatsBundle ||
     (signals.wantsTrim && signals.wantsFastqc) ||
     Boolean(input.outputs && input.outputs.length > 0)
   const needsWorkflows = signals.asksSingleCell || input.wrapperKind === 'workflow'
 
+  const hasNonFamilyQueryTerms = (() => {
+    const cleaned = analyzed.positiveQuery
+      .toLowerCase()
+      .replace(new RegExp(`\\b${(detectedFamily?.matchedToken ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g'), ' ')
+      .trim()
+    return /[\u4e00-\u9fff]{2,}/.test(cleaned)
+  })()
+
+  const detectedFamilyEntries =
+    detectedFamily !== undefined ? catalog.byFamily.get(detectedFamily.familyId) : undefined
+  const exactFamilyOpHit =
+    detectedFamily !== undefined &&
+    detectedFamily.exact &&
+    !needsStageSubworkflows &&
+    !needsWorkflows &&
+    (input.wrapperKind === undefined || input.wrapperKind === 'module') &&
+    detectedFamilyEntries !== undefined &&
+    detectedFamilyEntries.length > 0 &&
+    opHints.length > 0 &&
+    detectedFamilyEntries.some((e) => {
+      const op = e.flags.opLower
+      return (
+        (op.length > 0 && opHints.includes(op)) ||
+        opHints.some((h) => e.flags.idLower.endsWith(`-${h}`) || e.flags.idLower.endsWith(`/${h}`))
+      )
+    })
+
   const canSkipBm25 =
-    lockedFamily !== undefined ||
-    (detectedFamily !== undefined &&
-      (input.wrapperKind === undefined || input.wrapperKind === 'module') &&
-      opHints.length === 0 &&
-      !signals.wantsSort &&
-      !signals.wantsFlagstat &&
-      !signals.wantsIdxstats &&
-      !signals.wantsStats &&
-      !signals.wantsTrim &&
-      !signals.wantsFastqc &&
-      (input.outputs?.length ?? 0) === 0 &&
-      (catalog.byFamily.get(detectedFamily.familyId)?.length ?? 0) > 1)
+    exactFamilyOpHit ||
+    (!hasNonFamilyQueryTerms &&
+      (lockedFamily !== undefined ||
+        (detectedFamily !== undefined &&
+          detectedFamily.exact &&
+          !needsStageSubworkflows &&
+          !needsWorkflows &&
+          (input.wrapperKind === undefined || input.wrapperKind === 'module') &&
+          opHints.length === 0 &&
+          !signals.wantsSort &&
+          !signals.wantsFlagstat &&
+          !signals.wantsIdxstats &&
+          !signals.wantsStats &&
+          !signals.wantsTrim &&
+          !signals.wantsFastqc &&
+          (input.outputs?.length ?? 0) === 0 &&
+          (detectedFamilyEntries?.length ?? 0) > 1)))
 
   const scoreByKey = canSkipBm25
     ? new Map<string, { score: number; suite?: string }>()
@@ -252,6 +295,7 @@ export function selectFromPreindexedWrapperCatalog<TCore, TOut>(params: {
   const addEntry = (e: PreindexedWrapperEntry<TCore> | undefined): void => {
     if (!e) return
     if (input.wrapperKind && e.wrapperKind !== input.wrapperKind) return
+    if (filterCore && !filterCore(e.core)) return
     candidateEntries.set(e.key, e)
   }
 
@@ -571,6 +615,7 @@ export function getCapabilityIndexSearchView(
           tools: e.tools,
           requiredSteps: e.requiredSteps,
           includedTools: e.includedTools,
+          inputs: e.inputs,
           outputs: e.outputs
         }
       }
@@ -594,20 +639,36 @@ export function selectEntriesFromCapabilityIndexView(params: {
   localIndex?: CapabilitySearchIndex<LocalInstalledCapability>
   input: ParsedCapabilitySearchInput
   wrapperSupported: boolean
+  executionProfile?: {
+    readonly platform: string
+    readonly hostKind: string
+    readonly wrapperSupported: boolean
+  }
 }): {
   selected: TypedUnifiedSelectionItem[]
   familyOverview?: CapabilityFamilyOverview
   didYouMeanFamily?: string
   usedBm25Index: boolean
 } {
-  const { view, localByKey, localIndex, input, wrapperSupported } = params
+  const { view, localByKey, localIndex, input, wrapperSupported, executionProfile } = params
+  const resolvedProfile = executionProfile
+    ? resolveExecutionProfile({
+        platform: executionProfile.platform,
+        hostKind:
+          executionProfile.hostKind === 'ssh' || executionProfile.hostKind === 'wsl2'
+            ? executionProfile.hostKind
+            : 'local'
+      })
+    : undefined
+  const isEntryCompatible = (entry: CapabilityIndexEntry): boolean =>
+    resolvedProfile ? isCapabilityCompatibleWithProfile(entry, resolvedProfile) : true
 
   const resolveLocalMergeKey = (local: LocalInstalledCapability): string => {
     const directKey = `${local.type}:${local.id}`
-    if (view.catalogByKey.has(directKey)) return directKey
+    if (view.catalogByKey.has(directKey) || view.installedByKey.has(directKey)) return directKey
     if (local.packageId) {
       const packageKey = `${local.type}:${local.packageId}`
-      if (view.catalogByKey.has(packageKey)) return packageKey
+      if (view.catalogByKey.has(packageKey) || view.installedByKey.has(packageKey)) return packageKey
     }
     return directKey
   }
@@ -661,7 +722,8 @@ export function selectEntriesFromCapabilityIndexView(params: {
       toOutputItem: (cached, local) => ({
         ...(cached ? { indexEntry: cached.core } : {}),
         ...(local ? { local } : {})
-      })
+      }),
+      ...(executionProfile ? { filterCore: isEntryCompatible } : {})
     })
     return {
       selected: outcome.selected,
@@ -687,6 +749,7 @@ export function selectEntriesFromCapabilityIndexView(params: {
     const bm25Cap = Math.max(24, input.limit * 2)
     for (const hit of searchCapabilityIndex(targetBm25, input.query, bm25Cap)) {
       if (!wrapperSupported && hit.entry.indexEntry.type === 'wrapper') continue
+      if (!isEntryCompatible(hit.entry.indexEntry)) continue
       indexHits.set(hit.entry.key, { entry: hit.entry.indexEntry, score: hit.score })
     }
   }
@@ -706,7 +769,7 @@ export function selectEntriesFromCapabilityIndexView(params: {
   const matchedKeys = new Set<string>([...indexHits.keys(), ...localHits.keys()])
   const merged = [...matchedKeys].map((key) => {
     const idxHit = indexHits.get(key)
-    const indexEntry = idxHit?.entry ?? view.catalogByKey.get(key)
+    const indexEntry = idxHit?.entry ?? view.catalogByKey.get(key) ?? view.installedByKey.get(key)
     const local = localHits.get(key)?.entry ?? localByMergedKey.get(key)
     const rank =
       indexEntry?.trust === 'official' || indexEntry?.source === 'official_package'
@@ -744,31 +807,54 @@ export function findDirectDetailInCapabilityIndexView(params: {
   localByKey: ReadonlyMap<string, LocalInstalledCapability>
   rawTarget: string
   wrapperSupported: boolean
+  executionProfile?: {
+    readonly platform: string
+    readonly hostKind: string
+    readonly wrapperSupported: boolean
+  }
 }): TypedUnifiedSelectionItem | undefined {
-  const { view, localByKey, rawTarget, wrapperSupported } = params
+  const { view, localByKey, rawTarget, wrapperSupported, executionProfile } = params
+  const resolvedProfile = executionProfile
+    ? resolveExecutionProfile({
+        platform: executionProfile.platform,
+        hostKind:
+          executionProfile.hostKind === 'ssh' || executionProfile.hostKind === 'wsl2'
+            ? executionProfile.hostKind
+            : 'local'
+      })
+    : undefined
+  const isEntryCompatible = (entry: CapabilityIndexEntry): boolean =>
+    resolvedProfile ? isCapabilityCompatibleWithProfile(entry, resolvedProfile) : true
   let bestRank = 0
   let bestItem: TypedUnifiedSelectionItem | undefined
   const seenKeys = new Set<string>()
 
-  for (const [key, entry] of view.catalogByKey) {
-    if (!wrapperSupported && entry.type === 'wrapper') continue
-    seenKeys.add(key)
-    const rank = scoreDirectDetailTarget(rawTarget, {
-      type: entry.type,
-      id: entry.id,
-      wrapperKind: entry.wrapperKind
-    })
-    if (rank > bestRank) {
-      bestRank = rank
-      const local = localByKey.get(key)
-      bestItem = {
-        indexEntry: entry,
-        ...(local ? { local } : {}),
-        ...(entry.wrapperKind ? { wrapperKind: entry.wrapperKind } : {}),
-        ...(entry.familyId ? { familyId: entry.familyId } : {})
+  const considerIndexMap = (map: ReadonlyMap<string, CapabilityIndexEntry>): void => {
+    for (const [key, entry] of map) {
+      if (seenKeys.has(key)) continue
+      if (!wrapperSupported && entry.type === 'wrapper') continue
+      if (!isEntryCompatible(entry)) continue
+      seenKeys.add(key)
+      const rank = scoreDirectDetailTarget(rawTarget, {
+        type: entry.type,
+        id: entry.id,
+        wrapperKind: entry.wrapperKind
+      })
+      if (rank > bestRank) {
+        bestRank = rank
+        const local = localByKey.get(key)
+        bestItem = {
+          indexEntry: entry,
+          ...(local ? { local } : {}),
+          ...(entry.wrapperKind ? { wrapperKind: entry.wrapperKind } : {}),
+          ...(entry.familyId ? { familyId: entry.familyId } : {})
+        }
       }
     }
   }
+
+  considerIndexMap(view.installedByKey)
+  considerIndexMap(view.catalogByKey)
 
   for (const [key, local] of localByKey) {
     if (seenKeys.has(key)) continue

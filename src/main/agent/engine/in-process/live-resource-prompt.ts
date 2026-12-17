@@ -1,7 +1,9 @@
 import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 
+import { stableCompare } from '../phi-extension/lib/capability-text-utils'
 import type { DefaultResourceLoader } from './session-factory'
 import type { SessionResourceSnapshot } from './session-resource-input'
+import { getCapabilityIndexEpoch } from '../../packages/capability-index-store'
 import { buildAgentLeaderPrompt } from '../../agents/leader-prompt'
 import { supportsDelegationTool } from './session-agent-tools'
 import {
@@ -82,7 +84,10 @@ export function specialistOwnersForMain(
 export interface LiveResourceBlockOptions {
   readonly mcpTools?: readonly CapabilityMcpToolSummary[]
   readonly unavailableMcpServers?: readonly string[]
-  readonly executionProfile?: Pick<ExecutionProfile, 'platform' | 'hostKind' | 'wrapperSupported'>
+  readonly executionProfile?: Pick<
+    ExecutionProfile,
+    'platform' | 'hostKind' | 'wrapperSupported' | 'activeTools'
+  >
   readonly capabilitiesLayout?: 'grouped' | 'legacy'
 }
 
@@ -131,8 +136,32 @@ function createFingerprintHasher(): FingerprintHasher {
   }
 }
 
-function stableCompare(a: string, b: string): number {
-  return a.localeCompare(b, 'en')
+const catalogPackagesHashCache = new WeakMap<readonly unknown[], string>()
+
+function hashCatalogPackagesArray(
+  catalogPackages: readonly NonNullable<
+    NonNullable<SessionResourceSnapshot['capabilityCatalog']>['catalogPackages']
+  >[number][]
+): string {
+  const cached = catalogPackagesHashCache.get(catalogPackages)
+  if (cached !== undefined) return cached
+  const sub = createFingerprintHasher()
+  sub.feedNumber(catalogPackages.length)
+  for (const pkg of catalogPackages) {
+    sub.feedString(pkg.id)
+    sub.feedString(pkg.type)
+    sub.feedString(pkg.entry ?? '')
+    sub.feedString(pkg.wrapperKind ?? '')
+    sub.feedString(pkg.stage ?? '')
+    sub.feedString(pkg.version ?? '')
+    sub.feedString(pkg.summary ?? '')
+    sub.feedString((pkg.tags ?? []).join(','))
+    sub.feedString((pkg.aliases ?? []).join(','))
+    sub.feedString((pkg.tools ?? []).join(','))
+  }
+  const digest = sub.digest()
+  catalogPackagesHashCache.set(catalogPackages, digest)
+  return digest
 }
 
 function computeLiveResourceFingerprint(input: {
@@ -142,16 +171,25 @@ function computeLiveResourceFingerprint(input: {
   snapshot: SessionResourceSnapshot
   unavailableMcpServers?: readonly string[]
   mcpTools?: readonly CapabilityMcpToolSummary[]
-  executionProfile?: Pick<ExecutionProfile, 'platform' | 'hostKind' | 'wrapperSupported'>
+  executionProfile?: Pick<
+    ExecutionProfile,
+    'platform' | 'hostKind' | 'wrapperSupported' | 'activeTools'
+  >
   capabilitiesLayout?: 'grouped' | 'legacy'
 }): string {
   const hasher = createFingerprintHasher()
   hasher.feedNumber(input.revision)
+  hasher.feedNumber(getCapabilityIndexEpoch())
   hasher.feedNumber(input.includeSkills ? 1 : 0)
   hasher.feedString(input.capabilitiesLayout ?? '')
   hasher.feedString(input.executionProfile?.platform ?? '')
   hasher.feedString(input.executionProfile?.hostKind ?? '')
   hasher.feedNumber(input.executionProfile?.wrapperSupported === false ? 0 : 1)
+  hasher.feedNumber(
+    !input.executionProfile?.activeTools || input.executionProfile.activeTools.has('capability_activate')
+      ? 1
+      : 0
+  )
   hasher.feedString(input.snapshot.personaMarkdown ?? '')
 
   hasher.feedNumber(input.agentsFiles.length)
@@ -213,19 +251,7 @@ function computeLiveResourceFingerprint(input: {
     hasher.feedString((wrapper.tools ?? []).join(','))
   }
   const catalogPackages = catalog?.catalogPackages ?? []
-  hasher.feedNumber(catalogPackages.length)
-  for (const pkg of catalogPackages) {
-    hasher.feedString(pkg.id)
-    hasher.feedString(pkg.type)
-    hasher.feedString(pkg.entry ?? '')
-    hasher.feedString(pkg.wrapperKind ?? '')
-    hasher.feedString(pkg.stage ?? '')
-    hasher.feedString(pkg.version ?? '')
-    hasher.feedString(pkg.summary ?? '')
-    hasher.feedString((pkg.tags ?? []).join(','))
-    hasher.feedString((pkg.aliases ?? []).join(','))
-    hasher.feedString((pkg.tools ?? []).join(','))
-  }
+  hasher.feedString(hashCatalogPackagesArray(catalogPackages))
 
   const sortedUnavailable = [
     ...new Set(
@@ -295,11 +321,15 @@ function buildLiveResourceBlockWithStats(
   includeSkills: boolean,
   options: LiveResourceBlockOptions = {}
 ): { block: string; stats: LiveResourceBlockStats } {
-  const specialists = (snapshot.phiAgents ?? []).filter(supportsDelegationTool).map((agent) => ({
-    name: agent.name,
-    description: agent.description,
-    delegation: agent.delegation
-  }))
+  const wrapperSupported = options.executionProfile?.wrapperSupported !== false
+  const specialists = (snapshot.phiAgents ?? [])
+    .filter(supportsDelegationTool)
+    .filter((agent) => wrapperSupported || agent.name !== 'Wrapper')
+    .map((agent) => ({
+      name: agent.name,
+      description: agent.description,
+      delegation: agent.delegation
+    }))
   const delegatableSpecialistNames = new Set(specialists.map((agent) => agent.name))
   const skills = (includeSkills ? (snapshot.skills ?? []) : []).flatMap((skill) => {
     const summary = toSkillSummary(skill)
@@ -570,7 +600,12 @@ export function toCatalogEntriesFromSnapshot(
     if (pkg.type === 'skill' && installedSkillIds.has(pkg.id)) continue
     if (pkg.type === 'plugin' && installedPluginIds.has(pkg.id)) continue
     if (pkg.type === 'mcp' && connectedMcpServers.has(normMcpAlias(pkg.id))) continue
-    const pkgAliases = [...(pkg.aliases ?? []), ...(pkg.tools ?? [])]
+    const pkgAliases = [
+      ...(pkg.aliases ?? []),
+      ...(pkg.tools ?? []),
+      ...(pkg.entry ? [pkg.entry] : []),
+      ...(pkg.wrapperKind === 'module' ? (pkg.includedTools ?? []) : [])
+    ]
     entries.push({
       ref: {
         kind: pkg.type,
@@ -613,7 +648,11 @@ export function createLiveResourcePromptExtension(options: {
   getRevision?: () => number
   diagnostics?: CapabilityDiagnosticsCollector
   dynamicDiscovery?: LiveResourceDynamicDiscoveryOptions
-  executionProfile?: Pick<ExecutionProfile, 'platform' | 'hostKind' | 'wrapperSupported'>
+  executionProfile?: Pick<
+    ExecutionProfile,
+    'platform' | 'hostKind' | 'wrapperSupported' | 'activeTools'
+  >
+  getActiveTools?: () => ReadonlySet<string>
   capabilitiesLayout?: 'grouped' | 'legacy'
 }): ExtensionFactory {
   let cachedFingerprint = ''
@@ -639,6 +678,11 @@ export function createLiveResourcePromptExtension(options: {
       const agentsFiles = loader.getAgentsFiles().agentsFiles
       const unavailableMcpServers = options.listUnavailableMcpServers?.()
       const unversionedMcpTools = options.getRevision ? undefined : options.listMcpSummaries?.()
+      const activeTools = options.getActiveTools?.()
+      const effectiveProfile =
+        options.executionProfile && activeTools
+          ? { ...options.executionProfile, activeTools }
+          : options.executionProfile
       const fingerprint = computeLiveResourceFingerprint({
         revision,
         includeSkills: options.includeSkills,
@@ -646,7 +690,7 @@ export function createLiveResourcePromptExtension(options: {
         snapshot: options.snapshot,
         unavailableMcpServers,
         ...(unversionedMcpTools !== undefined ? { mcpTools: unversionedMcpTools } : {}),
-        executionProfile: options.executionProfile,
+        executionProfile: effectiveProfile,
         capabilitiesLayout: options.capabilitiesLayout
       })
 
@@ -659,7 +703,7 @@ export function createLiveResourcePromptExtension(options: {
           {
             mcpTools: unversionedMcpTools ?? options.listMcpSummaries?.(),
             unavailableMcpServers,
-            executionProfile: options.executionProfile,
+            executionProfile: effectiveProfile,
             capabilitiesLayout: options.capabilitiesLayout
           }
         )

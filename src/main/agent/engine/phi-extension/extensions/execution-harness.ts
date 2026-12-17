@@ -68,6 +68,8 @@ export interface ExecutionHarnessOptions {
     sessionRunId: string
     intents: readonly PlanMethodIntent[]
   }) => void
+  /** Whether local Wrapper pipelines are supported on this host (false on Windows Native). */
+  wrapperSupported?: boolean
   /** Optional resolver mapping a declared script tool name to its owning skill ID. */
   resolveScriptToolSkill?: (toolName: string) => string | undefined
   /** Optional step identifier when the harness is attached to a plan step execution. */
@@ -128,6 +130,7 @@ function isMainAgentContext(ctx: unknown): boolean {
 class HarnessTracker {
   private toolCallsInRun = 0
   private toolCallsInTurn = 0
+  private turnSeq = 0
   private waitToolCalledInCurrentTurn = false
   private lastToolTurnHadWaitTool = false
   private backgroundStartedInCurrentTurn = false
@@ -157,6 +160,7 @@ class HarnessTracker {
     intents: readonly PlanMethodIntent[]
   }) => void
   private readonly resolveScriptToolSkill?: (toolName: string) => string | undefined
+  private readonly wrapperSupported?: boolean
   private readonly getStepId?: (ctx?: unknown) => string | undefined
   private readonly getPlanRunId?: (ctx?: unknown) => string | undefined
   private readonly sharedEvidenceStore?: ExecutionEvidenceStore
@@ -176,6 +180,7 @@ class HarnessTracker {
     this.onVerificationSummary = options.onVerificationSummary
     this.onDirectContextChanged = options.onDirectContextChanged
     this.resolveScriptToolSkill = options.resolveScriptToolSkill
+    this.wrapperSupported = options.wrapperSupported
     this.getStepId = options.getStepId
     this.getPlanRunId = options.getPlanRunId
     this.sharedEvidenceStore = options.evidenceStore
@@ -304,6 +309,7 @@ class HarnessTracker {
   }
 
   startTurn(): void {
+    this.turnSeq += 1
     this.toolCallsInTurn = 0
     this.waitToolCalledInCurrentTurn = false
     this.backgroundStartedInCurrentTurn = false
@@ -391,7 +397,9 @@ class HarnessTracker {
       args: effectiveArgs,
       activeTools,
       planModeActive: this.isPlanModeActive?.(ctx) === true,
-      isOfficialScriptTool: Boolean(this.resolveScriptToolSkill?.(effectiveToolName))
+      isOfficialScriptTool: Boolean(this.resolveScriptToolSkill?.(effectiveToolName)),
+      turnKey: this.turnSeq,
+      wrapperSupported: this.wrapperSupported
     })
     if (orientationBlock) {
       this.loopGuard.markCallBlocked(event.toolCallId)

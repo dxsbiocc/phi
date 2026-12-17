@@ -18,19 +18,15 @@
 
 import { countNativeTokens } from '../src/main/agent/engine/tokenizer'
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
-  readFileSync,
   rmSync,
   statSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, relative } from 'node:path'
+import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
-import yaml from 'js-yaml'
 
 import { buildCapabilityCatalogSnapshot } from '../src/main/agent/engine/in-process/capability-prerouter'
 import {
@@ -53,239 +49,23 @@ import {
   rpcPromptPolicy
 } from '../src/main/agent/engine/phi-extension/lib/rpc-prompt-policy'
 import {
-  extractUseAvoidClauses,
   invalidateCapabilityIndex,
   loadOrBuildCapabilityIndex
 } from '../src/main/agent/packages/capability-index-store'
 import { formatCapabilitySearchResultForModel } from '../src/main/agent/packages/capability-search-state'
 import { createCapabilityService } from '../src/main/agent/packages/capability-service'
 import { buildCapabilityTools } from '../src/main/agent/packages/capability-tools'
-import type {
-  LocalRegistry,
-  RegistryPackageEntry
-} from '../src/main/agent/packages/installer-types'
+import type { LocalRegistry } from '../src/main/agent/packages/installer-types'
 import { rankWrapperEntries } from '../src/main/agent/wrappers/composition/search'
-import { extractWrapperRoutingMetadata } from '../src/main/agent/wrappers/packages/routing-metadata'
+
+import {
+  SINGLE_STEP_HOLDOUT,
+  STAGE_CONFUSABLE_HOLDOUT
+} from './fixtures/capability-eval-corpus'
+import { loadRealCatalog } from './lib/real-catalog-loader'
 
 const PHI_PACKAGES_ROOT =
-  process.env.PHI_PACKAGES_ROOT || '/Users/dengxsh/Downloads/Work/App/phi-packages/resources'
-
-function readYamlSafe(filePath: string): Record<string, unknown> | undefined {
-  try {
-    const raw = readFileSync(filePath, 'utf8')
-    const parsed = yaml.load(raw)
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function readSkillFrontmatter(filePath: string): Record<string, unknown> {
-  try {
-    const raw = readFileSync(filePath, 'utf8')
-    const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/)
-    if (!match) return {}
-    const parsed = yaml.load(match[1]!)
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {}
-  } catch {
-    return {}
-  }
-}
-
-function walkWrapperYamls(dir: string, acc: string[] = []): string[] {
-  let entries: string[]
-  try {
-    entries = readdirSync(dir)
-  } catch {
-    return acc
-  }
-  for (const name of entries) {
-    if (name.startsWith('.') || name === 'tests' || name === 'node_modules') continue
-    const full = join(dir, name)
-    let st
-    try {
-      st = statSync(full)
-    } catch {
-      continue
-    }
-    if (st.isDirectory()) {
-      const candidate = join(full, 'wrapper', 'wrapper.yaml')
-      try {
-        if (statSync(candidate).isFile()) {
-          acc.push(candidate)
-          continue
-        }
-      } catch {
-        // descend
-      }
-      walkWrapperYamls(full, acc)
-    }
-  }
-  return acc
-}
-
-function loadRealCatalog(root: string): {
-  packages: RegistryPackageEntry[]
-  counts: Record<string, number>
-} {
-  const packages: RegistryPackageEntry[] = []
-  const counts: Record<string, number> = {
-    plugin: 0,
-    skill: 0,
-    mcp: 0,
-    module: 0,
-    subworkflow: 0,
-    workflow: 0
-  }
-
-  const pluginsDir = join(root, 'plugins')
-  for (const dir of readdirSync(pluginsDir).filter((d) => !d.startsWith('.'))) {
-    const pluginRoot = join(pluginsDir, dir)
-    const doc = readYamlSafe(join(pluginRoot, 'phi-package.yaml'))
-    if (!doc) continue
-    counts.plugin += 1
-    const summary = String(doc.summary ?? '').trim()
-    const clauses = extractUseAvoidClauses(summary)
-    const comps =
-      doc.components && typeof doc.components === 'object'
-        ? (doc.components as { agents?: string[]; skills?: string[] })
-        : undefined
-    const firstAgent = comps?.agents?.[0]
-    const entry = firstAgent ? basename(firstAgent).replace(/\.md$/i, '').trim() : undefined
-    const aliases = [
-      ...(typeof doc.toolPrefix === 'string' && doc.toolPrefix ? [doc.toolPrefix] : []),
-      ...(comps?.skills ?? []).map((sk) => basename(sk).trim()).filter(Boolean)
-    ]
-    packages.push({
-      type: 'plugin',
-      id: String(doc.id ?? dir),
-      version: String(doc.version ?? '1.0.0'),
-      title: String(doc.title ?? dir),
-      summary,
-      category: typeof doc.category === 'string' ? doc.category : undefined,
-      ...(entry ? { entry } : {}),
-      ...(aliases.length > 0 ? { aliases: [...new Set(aliases)] } : {}),
-      ...clauses,
-      sha256: '0'.repeat(64),
-      size: 1024,
-      archive: `${dir}.tar.gz`
-    } as RegistryPackageEntry)
-  }
-
-  const skillsDir = join(root, 'skills')
-  for (const dir of readdirSync(skillsDir).filter((d) => !d.startsWith('.'))) {
-    const skillRoot = join(skillsDir, dir)
-    const pkgYaml = readYamlSafe(join(skillRoot, 'phi-package.yaml'))
-    const fm = readSkillFrontmatter(join(skillRoot, 'SKILL.md'))
-    const rawSummary = String(pkgYaml?.summary ?? fm.description ?? '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 300)
-    const clauses = extractUseAvoidClauses(rawSummary)
-    const phi = fm.phi && typeof fm.phi === 'object' ? (fm.phi as Record<string, unknown>) : {}
-    const attachTo = Array.isArray(phi.attachTo)
-      ? phi.attachTo.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
-      : undefined
-    counts.skill += 1
-    packages.push({
-      type: 'skill',
-      id: String(pkgYaml?.id ?? fm.name ?? dir),
-      version: String(pkgYaml?.version ?? '1.0.0'),
-      title: String(pkgYaml?.title ?? fm.name ?? dir).slice(0, 80),
-      summary: rawSummary,
-      ...(attachTo && attachTo.length > 0 ? { attachTo } : {}),
-      ...clauses,
-      sha256: '0'.repeat(64),
-      size: 512,
-      archive: `${dir}.tar.gz`
-    } as RegistryPackageEntry)
-  }
-
-  const connectorsDir = join(root, 'connectors')
-  for (const dir of readdirSync(connectorsDir).filter((d) => !d.startsWith('.'))) {
-    const mcpRoot = join(connectorsDir, dir)
-    const doc = readYamlSafe(join(mcpRoot, 'phi-package.yaml'))
-    if (!doc) continue
-    counts.mcp += 1
-    const summary = String(doc.summary ?? '').trim()
-    const clauses = extractUseAvoidClauses(summary)
-    const conn =
-      doc.connector && typeof doc.connector === 'object'
-        ? (doc.connector as Record<string, unknown>)
-        : {}
-    const authRequired =
-      conn.transport === 'http' && (conn.auth === 'oauth' || conn.auth === 'header')
-    const authKind =
-      conn.auth === 'oauth' ? 'oauth' : conn.auth === 'header' ? 'api-key' : undefined
-    packages.push({
-      type: 'mcp',
-      id: String(doc.id ?? dir),
-      version: String(doc.version ?? '1.0.0'),
-      title: String(doc.title ?? dir),
-      summary,
-      authRequired,
-      ...(authKind ? { authKind } : {}),
-      ...(typeof conn.url === 'string' && conn.url.startsWith('https://')
-        ? { authUrl: conn.url }
-        : {}),
-      ...clauses,
-      sha256: '0'.repeat(64),
-      size: 512,
-      archive: `${dir}.tar.gz`
-    } as RegistryPackageEntry)
-  }
-
-  for (const kindDir of ['modules', 'subworkflows', 'workflows'] as const) {
-    const kindKey =
-      kindDir === 'modules' ? 'module' : kindDir === 'subworkflows' ? 'subworkflow' : 'workflow'
-    const base = join(root, 'wrappers', kindDir)
-    for (const ymlPath of walkWrapperYamls(base)) {
-      const doc = readYamlSafe(ymlPath)
-      if (!doc) continue
-      const componentDir = dirname(dirname(ymlPath))
-      const rel = relative(base, ymlPath).replace(/\/wrapper\/wrapper\.yaml$/, '')
-      const rawId = typeof doc.id === 'string' && doc.id.trim() ? doc.id.trim() : rel
-      const pkgId = `${kindKey}-${rawId
-        .replace(/^nf-core\/(modules|subworkflows|workflows)\//, 'nf-core-')
-        .replace(/^local\/(modules|subworkflows|workflows)\//, 'local-')
-        .replace(/[/_]+/g, '-')}`
-      const summary = String(doc.summary ?? '').trim()
-      const files = new Map<string, Buffer>()
-      files.set(`${rel}/wrapper/wrapper.yaml`, readFileSync(ymlPath))
-      const metaYmlPath = join(componentDir, 'meta.yml')
-      const metaYamlPath = join(componentDir, 'meta.yaml')
-      if (existsSync(metaYmlPath)) files.set(`${rel}/meta.yml`, readFileSync(metaYmlPath))
-      else if (existsSync(metaYamlPath)) files.set(`${rel}/meta.yaml`, readFileSync(metaYamlPath))
-      counts[kindKey] += 1
-      const routing = extractWrapperRoutingMetadata({
-        id: pkgId,
-        summary,
-        kind: kindKey,
-        root: rel,
-        files,
-        dependsOn: []
-      })
-      packages.push({
-        type: 'wrapper',
-        id: pkgId,
-        version: '1.0.0',
-        title: String(doc.name ?? rawId),
-        summary,
-        category: kindDir,
-        ...routing,
-        sha256: '0'.repeat(64),
-        size: 1024,
-        archive: `${pkgId}.tar.gz`
-      } as RegistryPackageEntry)
-    }
-  }
-
-  return { packages, counts }
-}
+  process.env.PHI_PACKAGES_ROOT || join(process.cwd(), '..', 'phi-packages', 'resources')
 
 interface TokenTriple {
   o200k: number
@@ -975,136 +755,8 @@ async function main(): Promise<void> {
     }
 
     // === 5. 独立留出集评测 (60 单步模块查询测超范围误推 UCB <= 5% + 12 阶段易混查询测 Hit@3 >= 90%) ===
-    const singleStepHoldout: Array<{ query: string; expectedId: string }> = [
-      { query: 'samtools view filter BAM', expectedId: 'module-nf-core-samtools-view' },
-      { query: 'samtools index BAM', expectedId: 'module-nf-core-samtools-index' },
-      { query: 'samtools merge BAM files', expectedId: 'module-nf-core-samtools-merge' },
-      { query: 'samtools stats on BAM', expectedId: 'module-nf-core-samtools-stats' },
-      { query: 'samtools idxstats only', expectedId: 'module-nf-core-samtools-idxstats' },
-      { query: 'samtools faidx fasta index', expectedId: 'module-nf-core-samtools-faidx' },
-      { query: 'samtools mpileup', expectedId: 'module-nf-core-samtools-mpileup' },
-      { query: 'samtools collate reads', expectedId: 'module-nf-core-samtools-collate' },
-      { query: 'samtools fixmate', expectedId: 'module-nf-core-samtools-fixmate' },
-      { query: 'samtools markdup', expectedId: 'module-nf-core-samtools-markdup' },
-      { query: 'bcftools view filter VCF', expectedId: 'module-nf-core-bcftools-view' },
-      { query: 'bcftools norm normalize indels', expectedId: 'module-nf-core-bcftools-norm' },
-      { query: 'bcftools index VCF', expectedId: 'module-nf-core-bcftools-index' },
-      { query: 'bcftools stats VCF', expectedId: 'module-nf-core-bcftools-stats' },
-      { query: 'bcftools concat VCFs', expectedId: 'module-nf-core-bcftools-concat' },
-      { query: 'bcftools merge VCFs', expectedId: 'module-nf-core-bcftools-merge' },
-      { query: 'bcftools query extract fields', expectedId: 'module-nf-core-bcftools-query' },
-      { query: 'bcftools annotate VCF', expectedId: 'module-nf-core-bcftools-annotate' },
-      { query: 'bedtools intersect intervals', expectedId: 'module-nf-core-bedtools-intersect' },
-      { query: 'bedtools merge overlapping', expectedId: 'module-nf-core-bedtools-merge' },
-      { query: 'bedtools sort BED', expectedId: 'module-nf-core-bedtools-sort' },
-      { query: 'bedtools genomecov coverage', expectedId: 'module-nf-core-bedtools-genomecov' },
-      { query: 'bedtools bamtobed convert', expectedId: 'module-nf-core-bedtools-bamtobed' },
-      { query: 'bedtools getfasta', expectedId: 'module-nf-core-bedtools-getfasta' },
-      { query: 'bwa mem align reads', expectedId: 'module-nf-core-bwa-mem' },
-      { query: 'bwa index reference fasta', expectedId: 'module-nf-core-bwa-index' },
-      { query: 'bowtie2 build index', expectedId: 'module-nf-core-bowtie2-build' },
-      { query: 'bowtie2 align fastq', expectedId: 'module-nf-core-bowtie2-align' },
-      { query: 'bowtie align short reads', expectedId: 'module-nf-core-bowtie-align' },
-      { query: 'hisat2 align rna reads', expectedId: 'module-nf-core-hisat2-align' },
-      { query: 'hisat2 build genome index', expectedId: 'module-nf-core-hisat2-build' },
-      { query: 'star genomegenerate index', expectedId: 'module-nf-core-star-genomegenerate' },
-      { query: 'star align rna-seq reads', expectedId: 'module-nf-core-star-align' },
-      { query: 'salmon quant transcript', expectedId: 'module-nf-core-salmon-quant' },
-      { query: 'salmon index transcriptome', expectedId: 'module-nf-core-salmon-index' },
-      { query: 'kallisto quant reads', expectedId: 'module-nf-core-kallisto-quant' },
-      { query: 'kallisto index fasta', expectedId: 'module-nf-core-kallisto-index' },
-      { query: 'minimap2 align long reads', expectedId: 'module-nf-core-minimap2-align' },
-      { query: 'minimap2 index reference', expectedId: 'module-nf-core-minimap2-index' },
-      { query: 'subread featurecounts count', expectedId: 'module-nf-core-subread-featurecounts' },
-      { query: 'macs3 callpeak chip-seq', expectedId: 'module-nf-core-macs3-callpeak' },
-      { query: 'picard markduplicates BAM', expectedId: 'module-nf-core-picard-markduplicates' },
-      { query: 'picard sortsam BAM', expectedId: 'module-nf-core-picard-sortsam' },
-      {
-        query: 'picard collectmultiplemetrics',
-        expectedId: 'module-nf-core-picard-collectmultiplemetrics'
-      },
-      { query: 'gatk4 markduplicates', expectedId: 'module-nf-core-gatk4-markduplicates' },
-      { query: 'gatk4 haplotypecaller', expectedId: 'module-nf-core-gatk4-haplotypecaller' },
-      { query: 'gatk4 baserecalibrator', expectedId: 'module-nf-core-gatk4-baserecalibrator' },
-      { query: 'gatk4 applybqsr', expectedId: 'module-nf-core-gatk4-applybqsr' },
-      { query: 'deeptools bamcoverage bigwig', expectedId: 'module-nf-core-deeptools-bamcoverage' },
-      { query: 'deeptools computematrix', expectedId: 'module-nf-core-deeptools-computematrix' },
-      { query: 'deeptools plotheatmap', expectedId: 'module-nf-core-deeptools-plotheatmap' },
-      { query: 'seqkit stats fastq', expectedId: 'module-nf-core-seqkit-stats' },
-      { query: 'seqkit grep sequences', expectedId: 'module-nf-core-seqkit-grep' },
-      { query: 'mosdepth coverage depth', expectedId: 'module-nf-core-mosdepth' },
-      { query: 'multiqc aggregate reports', expectedId: 'module-nf-core-multiqc' },
-      { query: 'cutadapt trim adapters only', expectedId: 'module-nf-core-cutadapt' },
-      { query: 'fastp adapter trimming single step', expectedId: 'module-nf-core-fastp' },
-      { query: 'kraken2 kraken2 taxonomic', expectedId: 'module-nf-core-kraken2-kraken2' },
-      { query: 'prokka genome annotation', expectedId: 'module-nf-core-prokka' },
-      { query: 'iqtree phylogenetic tree', expectedId: 'module-nf-core-iqtree' }
-    ]
-
-    const stageConfusableHoldout: Array<{
-      query: string
-      inputs?: string[]
-      outputs?: string[]
-      wrapperKind?: 'module' | 'subworkflow' | 'workflow'
-      expectedIds: string[]
-    }> = [
-      {
-        query: '只用 samtools 排序 BAM，不要统计',
-        expectedIds: ['module-nf-core-samtools-sort']
-      },
-      {
-        query: '对未排序 BAM 做排序、建索引并生成 stats、flagstat、idxstats',
-        expectedIds: ['subworkflow-nf-core-bam-sort-stats-samtools']
-      },
-      {
-        query: '已有 sorted BAM 和 bai 索引，只跑 stats、flagstat、idxstats',
-        wrapperKind: 'subworkflow',
-        inputs: ['sorted BAM', 'bai'],
-        outputs: ['stats', 'flagstat', 'idxstats'],
-        expectedIds: ['subworkflow-nf-core-bam-stats-samtools']
-      },
-      {
-        query: '只跑 samtools flagstat 单项指标',
-        expectedIds: ['module-nf-core-samtools-flagstat']
-      },
-      {
-        query: '只要 FastQC 质控，不要做接头剪切',
-        expectedIds: ['module-nf-core-fastqc']
-      },
-      {
-        query: '使用 fastp 去接头并输出剪切后 FastQC 报告',
-        expectedIds: ['subworkflow-nf-core-fastq-trim-fastp-fastqc']
-      },
-      {
-        query: '使用 trimgalore 剪切、umitools 提取 UMI 并做 FastQC',
-        expectedIds: ['subworkflow-nf-core-fastq-fastqc-umitools-trimgalore']
-      },
-      {
-        query: '对 10x 单细胞 RNA-seq 原始 FASTQ 做全流程定量',
-        expectedIds: ['workflow-nf-core-scrnaseq']
-      },
-      {
-        query: '对 bulk RNA-seq 原始 FASTQ 运行完整转录组定量流程',
-        wrapperKind: 'workflow',
-        expectedIds: ['workflow-nf-core-rnaseq', 'workflow-nf-core-rna-seq']
-      },
-      {
-        query: 'picard markduplicates 并生成 BAM 统计报告 subworkflow',
-        wrapperKind: 'subworkflow',
-        expectedIds: [
-          'subworkflow-nf-core-bam-markduplicates-picard',
-          'subworkflow-nf-core-bam-stats-samtools'
-        ]
-      },
-      {
-        query: '只用 bwa mem 做单步比对，不跑后续去重流程',
-        expectedIds: ['module-nf-core-bwa-mem']
-      },
-      {
-        query: '只用 star align 做单步比对',
-        expectedIds: ['module-nf-core-star-align']
-      }
-    ]
+    const singleStepHoldout = SINGLE_STEP_HOLDOUT
+    const stageConfusableHoldout = STAGE_CONFUSABLE_HOLDOUT
 
     // Warm slices once before steady-state hot-cache measurement
     for (const wk of [undefined, 'module', 'subworkflow', 'workflow'] as const) {

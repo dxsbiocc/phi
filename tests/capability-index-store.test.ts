@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import {
+  accessSync,
+  constants as fsConstants,
   cpSync,
   existsSync,
   mkdirSync,
@@ -8,7 +10,7 @@ import {
   rmSync,
   writeFileSync
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import test from 'node:test'
@@ -22,9 +24,11 @@ import {
   CAPABILITY_INDEX_SCHEMA_VERSION,
   capabilityIndexDirectory,
   capabilityIndexEntryKey,
+  getCapabilityIndexEpoch,
   inferModuleFamilyAndOperation,
   inferWrapperKind,
   invalidateCapabilityIndex,
+  refreshCapabilityIndexInstalledSegment,
   loadOrBuildCapabilityIndex,
   readPersistedCapabilityIndex
 } from '../src/main/agent/packages/capability-index-store'
@@ -372,11 +376,22 @@ test('CapabilityService shares CapabilityIndexStore generation, incrementally up
   }
 })
 
-const REAL_USER_WEBSITE_CACHE = '/Users/dengxsh/.phi/cache/registries/phi-packages-website'
+const REAL_USER_WEBSITE_CACHE =
+  process.env.PHI_REAL_WEBSITE_CACHE ||
+  join(homedir(), '.phi', 'cache', 'registries', 'phi-packages-website')
+
+function canReadWebsiteCache(dir: string): boolean {
+  try {
+    accessSync(join(dir, 'current.json'), fsConstants.R_OK)
+    return true
+  } catch {
+    return false
+  }
+}
 
 test(
   'Real 2,292-package official catalog achieves hot-cache search p95 < 2.0 ms with zero registry/HTTP calls',
-  { skip: !existsSync(join(REAL_USER_WEBSITE_CACHE, 'current.json')) },
+  { skip: !canReadWebsiteCache(REAL_USER_WEBSITE_CACHE) },
   async () => {
     const tempAgentDir = mkdtempSync(join(tmpdir(), 'phi-real-2292-bench-'))
     try {
@@ -572,7 +587,7 @@ test('§3.2 source+id+version dedup key, §6.1 SSH host-bridge capabilities.sear
   // 3. §5.1 & §6.1 Main prompt 02-capability-routing matches tool contract and contains no hardcoded package names
   const routingPrompt = MAIN_PROMPT_MODULES['02-capability-routing']
   assert.equal(routingPrompt.includes('10 tool names only'), false)
-  assert.equal(routingPrompt.includes('default 8, max 20'), true)
+  assert.equal(routingPrompt.includes('default 10, max 20'), true)
   for (const forbidden of [
     'samtools-sort',
     'bam-stats-samtools',
@@ -585,5 +600,136 @@ test('§3.2 source+id+version dedup key, §6.1 SSH host-bridge capabilities.sear
       false,
       `02-capability-routing.md must not hardcode concrete package/tool name ${forbidden}`
     )
+  }
+})
+
+test('P0/P1 regressions: wrapperKind conflict fail-closed, cold===warm indexGeneration, and source+id+version merge', () => {
+  // 1. wrapperKind conflict between category and id prefix must fail-closed (undefined)
+  assert.equal(
+    inferWrapperKind({ id: 'module-nf-core-samtools-sort', category: 'workflows' }),
+    undefined
+  )
+  assert.equal(
+    inferWrapperKind({ id: 'workflow-nf-core-rnaseq', category: 'modules' }),
+    undefined
+  )
+  assert.equal(
+    inferWrapperKind({ id: 'module-nf-core-samtools-sort', category: 'modules' }),
+    'module'
+  )
+
+  // 2. capabilityIndexEntryKey merges catalog + installed for same source+type+id+version
+  const catalogKey = capabilityIndexEntryKey({
+    type: 'skill',
+    id: 'demo-skill',
+    source: 'official_package',
+    version: '1.0.0'
+  })
+  const installedKey = capabilityIndexEntryKey({
+    type: 'skill',
+    id: 'demo-skill',
+    source: 'official_package',
+    version: '1.0.0'
+  })
+  assert.equal(catalogKey, installedKey)
+
+  // 3. Cold build and warm disk read produce identical indexGeneration and recover corrupt metadata.json
+  const root = mkdtempSync(join(tmpdir(), 'phi-idx-p0-regress-'))
+  const agentDir = join(root, '.phi')
+  try {
+    writeOfficialWebsiteRegistryFixture(agentDir, 'a'.repeat(64), [
+      {
+        type: 'wrapper',
+        id: 'module-nf-core-bowtie2-align',
+        title: 'bowtie2-align',
+        summary: 'A'.repeat(220),
+        version: '1.0.0',
+        category: 'modules'
+      },
+      {
+        type: 'skill',
+        id: 'local-qc',
+        title: 'Local QC',
+        summary: 'Official local QC skill',
+        version: '1.0.0'
+      }
+    ])
+    const cold = loadOrBuildCapabilityIndex(agentDir)
+    assert.equal(cold.fromDiskCache, false)
+    const bowtieCold = cold.entries.find((e) => e.id === 'module-nf-core-bowtie2-align')
+    assert.ok(bowtieCold && bowtieCold.summary.length <= 160)
+
+    invalidateCapabilityIndex(agentDir)
+    const warm = loadOrBuildCapabilityIndex(agentDir)
+    assert.equal(warm.fromDiskCache, true)
+    assert.equal(warm.metadata.indexGeneration, cold.metadata.indexGeneration)
+    assert.equal(warm.entries[0]!.trust, cold.entries[0]!.trust)
+
+    // Corrupt metadata.json -> rebuilds cleanly
+    writeFileSync(join(capabilityIndexDirectory(agentDir), 'metadata.json'), '{broken-json')
+    invalidateCapabilityIndex(agentDir)
+    const recovered = loadOrBuildCapabilityIndex(agentDir)
+    assert.equal(recovered.fromDiskCache, false)
+    assert.equal(recovered.entries.length, 2)
+
+    // 4. 2-level child manifest edit (SKILL.md) invalidates sourceFingerprint & bumps indexEpoch on invalidation
+    const skillDir = join(agentDir, 'skills', 'local-qc')
+    mkdirSync(skillDir, { recursive: true })
+    writeFileSync(
+      join(skillDir, 'SKILL.md'),
+      '---\nname: local-qc\ndescription: v1 description\n---\nBody v1\n'
+    )
+    const epochBefore = getCapabilityIndexEpoch()
+    invalidateCapabilityIndex(agentDir)
+    assert.ok(getCapabilityIndexEpoch() > epochBefore)
+    const snapV1 = loadOrBuildCapabilityIndex(agentDir)
+    writeFileSync(
+      join(skillDir, 'SKILL.md'),
+      '---\nname: local-qc\ndescription: v2 longer updated description for fingerprint\n---\nBody v2\n'
+    )
+    const snapV2 = loadOrBuildCapabilityIndex(agentDir)
+    assert.notEqual(
+      snapV2.metadata.sourceFingerprint,
+      snapV1.metadata.sourceFingerprint,
+      'editing nested SKILL.md must invalidate sourceFingerprint'
+    )
+
+    // 5. Concurrent atomic writes never leave partial/corrupt index.json or metadata.json
+    const parallelResults = Array.from({ length: 8 }, () =>
+      loadOrBuildCapabilityIndex(agentDir, { forceRebuild: true })
+    )
+    for (const snap of parallelResults) {
+      assert.ok(snap.entries.length >= 1)
+    }
+    const persistedAfterParallel = readPersistedCapabilityIndex(agentDir)
+    assert.ok(persistedAfterParallel, 'persisted index must remain valid JSON after concurrent writes')
+    assert.equal(persistedAfterParallel.entries.length, parallelResults[0]!.entries.length)
+
+    // 6. Warm-cache uninstall of an official package preserves its catalog entry (never erases it)
+    const withInstalledSkill = loadOrBuildCapabilityIndex(agentDir, { forceRebuild: true })
+    const skillInstalled = withInstalledSkill.entries.find(
+      (e) => e.type === 'skill' && e.id === 'local-qc'
+    )
+    assert.equal(skillInstalled?.installed, true)
+    assert.equal(skillInstalled?.inCatalog, true)
+    // Simulate process restart (clear memory cache, hydrate warm from disk)
+    invalidateCapabilityIndex(agentDir)
+    const warmLoaded = loadOrBuildCapabilityIndex(agentDir)
+    assert.equal(warmLoaded.fromDiskCache, true)
+    // Uninstall local-qc and refresh installed segment
+    rmSync(skillDir, { recursive: true, force: true })
+    refreshCapabilityIndexInstalledSegment(agentDir)
+    const afterUninstall = loadOrBuildCapabilityIndex(agentDir)
+    const skillAfterUninstall = afterUninstall.entries.find(
+      (e) => e.type === 'skill' && e.id === 'local-qc'
+    )
+    assert.ok(
+      skillAfterUninstall,
+      'uninstalling an official package after warm startup must preserve its catalog entry'
+    )
+    assert.equal(skillAfterUninstall.installed, false)
+  } finally {
+    invalidateCapabilityIndex(agentDir)
+    rmSync(root, { recursive: true, force: true })
   }
 })

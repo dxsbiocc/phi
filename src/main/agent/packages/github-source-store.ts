@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from '
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 import { getPhiAgentDir } from '../runtime-paths'
+import { invalidateCapabilityIndex } from './capability-index-store'
 
 import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
@@ -105,6 +106,7 @@ function writeState(state: GithubSourcesState, agentDir = getPhiAgentDir()): voi
   try {
     writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`, 'utf8')
     renameSync(temporary, target)
+    invalidateCapabilityIndex(agentDir)
   } catch (error) {
     try {
       unlinkSync(temporary)

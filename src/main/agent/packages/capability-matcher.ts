@@ -1,4 +1,9 @@
 import {
+  bm25TermFrequencyScore,
+  cjkBigrams,
+  type Bm25InvertedIndex
+} from '../engine/phi-extension/lib/bm25-core'
+import {
   EN_CONCEPT_MAP,
   GENERIC_SUPPORT_WORDS,
   HARD_STOP_WORDS,
@@ -115,7 +120,7 @@ const PARENTHETICAL_EXAMPLE_CJK_RE =
   /（\s*(?:such\s+as\b|e\.g\.?(?=\s|,|:|$)|for\s+example\b|for\s+instance\b|例如|比如|如(?!果))(?:（[^（）]*）|\([^()]*\)|[^（）])*）/gi
 
 const NEGATED_CLAUSE_RE =
-  /(?:\b(?:do\s+not|don['’]t|must\s+not|mustn['’]t|should\s+not|shouldn['’]t|never|avoid|without)\s+|(?:不要重新|不要|禁止|无需|不用|请勿|切勿))[^,.;:!?\n，。；：！？]*(?:\.[a-z0-9][^,.;:!?\n，。；：！？]*)*/gi
+  /(?:\b(?:do\s+not|don['’]t|must\s+not|mustn['’]t|should\s+not|shouldn['’]t|never|avoid|without)\s+|(?:不要重新|不要|禁止|无需|不用|请勿|切勿))(?:(?!(?:\b(?:only|just|run|use|using|perform|do|but|instead)\b|只做|只要|只出|只需要|只用|仅做|仅需|仅用|而是|改用))[^,.;:!?\n，。；：！？])*(?:\.[a-z0-9](?:(?!(?:\b(?:only|just|run|use|using|perform|do|but|instead)\b|只做|只要|只出|只需要|只用|仅做|仅需|仅用|而是|改用))[^,.;:!?\n，。；：！？])*)*/gi
 
 /**
  * Strip non-requested illustrative example parentheticals and negated prohibition clauses before
@@ -479,26 +484,15 @@ export function scoreCapabilityMatch(query: string, entry: CapabilityMatchEntry)
   return scorePreparedCapabilityMatch(prepareCapabilityQuery(query), entry)
 }
 
-export interface CapabilitySearchIndex<T extends CapabilityMatchEntry = CapabilityMatchEntry> {
+export interface CapabilitySearchIndex<T extends CapabilityMatchEntry = CapabilityMatchEntry>
+  extends Bm25InvertedIndex {
   readonly entries: readonly T[]
-  readonly docCount: number
-  readonly avgDocLength: number
-  readonly docLengths: readonly number[]
-  readonly postings: ReadonlyMap<string, ReadonlyMap<number, number>>
   readonly docFields?: Array<EntryMatchFields | undefined>
 }
 
 const INDEX_TOKEN_RE = /[a-z0-9]+(?:[/._+-][a-z0-9]+)*\+?|[\u4e00-\u9fff]{2,}/gu
 const ASCII_COMPOUND_QUERY_RE = /^[a-z0-9]+(?:[/._+-][a-z0-9]+)*\+?$/
 const DIRECT_POSTING_SATURATION = 96
-
-function cjkBigrams(run: string): string[] {
-  const grams: string[] = []
-  for (let i = 0; i <= run.length - 2; i += 1) {
-    grams.push(run.slice(i, i + 2))
-  }
-  return grams
-}
 
 function addIndexToken(token: string, out: Set<string>, minLength = 2): void {
   if (token.length >= minLength && !HARD_STOP_WORDS.has(token)) out.add(token)
@@ -517,8 +511,6 @@ function expandAsciiTokenForIndex(raw: string, out: Set<string>): void {
       addIndexToken(parts.join(''), out, 4)
     }
   }
-  const versionedMatch = /^([a-z][a-z0-9_-]*?)\d+$/.exec(raw)
-  if (versionedMatch) addIndexToken(versionedMatch[1]!, out, 3)
 }
 
 function collectEmittedIndexTokens(raw: string): Set<string> {
@@ -693,21 +685,11 @@ function computeBm25Score<T extends CapabilityMatchEntry>(
   directTerms: ReadonlySet<string>,
   synonymTerms: ReadonlySet<string>
 ): number {
-  const k1 = 1.2
-  const b = 0.75
   let bm25 = 0
-  const dl = index.docLengths[docIdx] ?? 1
   const addTerms = (terms: ReadonlySet<string>, weight: number): void => {
     for (const term of terms) {
-      const posting = index.postings.get(term)
-      const tf = posting?.get(docIdx) ?? 0
-      if (tf <= 0 || !posting) continue
-      const df = posting.size
-      const idf = Math.log(1 + (index.docCount - df + 0.5) / (df + 0.5))
-      bm25 +=
-        weight *
-        idf *
-        ((tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * dl) / Math.max(1, index.avgDocLength))))
+      const score = bm25TermFrequencyScore(index, docIdx, term)
+      if (score > 0) bm25 += weight * score
     }
   }
   addTerms(directTerms, 1)
