@@ -62,6 +62,7 @@ export interface AnalysisIpcOptions {
     executor: Pick<AnalysisNotebookExecutor, 'completeCode' | 'executeCell'>
     fileWatcher: Pick<AnalysisNotebookFileWatcher, 'unwatchProject'>
     ensureServerReady: (projectCwd: string) => Promise<void>
+    waitForEnvironmentReady?: () => Promise<void>
   }
   generation: Pick<AnalysisNotebookCodeGenerator, 'listJobs' | 'generate'>
 }
@@ -285,11 +286,17 @@ function registerJupyterIpc(options: AnalysisIpcOptions): void {
   })
   options.ipcMain.handle(IPC.analysis.listKernels, async (_, cwd?: string) => {
     const workspace = options.notebooks.resolveWorkspaceByCwd(cwd)
-    if (workspace) return options.notebooks.operations.kernels(workspace)
+    if (workspace) {
+      if (!options.notebooks.operations.remoteBackendFor(workspace)) {
+        await options.jupyter.waitForEnvironmentReady?.()
+      }
+      return options.notebooks.operations.kernels(workspace)
+    }
     const targetCwd = cwd ?? options.jupyter.getCurrentCwd()
     if (options.jupyter.isRemoteAnalysisCwd(targetCwd)) {
       throw new Error('远程 Notebook 会话或后端不可用；没有探测或回退到本机 Jupyter kernel。')
     }
+    await options.jupyter.waitForEnvironmentReady?.()
     return detectConfiguredAnalysisKernels()
   })
   options.ipcMain.handle(IPC.analysis.jupyterStatus, async (_, cwd: string) => {
@@ -335,6 +342,7 @@ function registerJupyterIpc(options: AnalysisIpcOptions): void {
     if (
       options.jupyter.serverRegistry.activeStatuses().some((server) => server.projectCwd === cwd)
     ) {
+      await options.jupyter.waitForEnvironmentReady?.()
       return options.jupyter.serverRegistry.start(cwd)
     }
     const workspace = options.notebooks.resolveWorkspaceByCwd(cwd)
@@ -349,6 +357,7 @@ function registerJupyterIpc(options: AnalysisIpcOptions): void {
         projectName: remote.projectName
       })
     }
+    await options.jupyter.waitForEnvironmentReady?.()
     return options.jupyter.serverRegistry.start(workspace.workingDirectory)
   })
   options.ipcMain.handle(

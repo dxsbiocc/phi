@@ -54,6 +54,13 @@ export function listSshHostAvailability(agentDir = getPhiAgentDir()): SshHostAva
   }
 }
 
+export function getSshHostAvailability(
+  hostId: string,
+  agentDir = getPhiAgentDir()
+): SshHostAvailabilityRecord | null {
+  return listSshHostAvailability(agentDir).find((item) => item.hostId === hostId) ?? null
+}
+
 export function saveSshHostAvailability(
   input: SshHostAvailabilityRecord,
   agentDir = getPhiAgentDir()

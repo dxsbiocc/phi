@@ -3728,7 +3728,8 @@ function registerProjectAndAnalysisIpc(): void {
       localSessions: notebookSessionRegistry,
       executor: notebookExecutor,
       fileWatcher: notebookFileWatcher,
-      ensureServerReady: ensureJupyterServerReady
+      ensureServerReady: ensureJupyterServerReady,
+      waitForEnvironmentReady: () => backgroundEnvironment.waitUntilReady()
     },
     generation: analysisNotebookCodeGenerator
   })

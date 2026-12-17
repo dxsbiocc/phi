@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 
 import type { RemoteDoctorReport } from '../src/shared/remoteDoctorTypes'
 import type { SshHostAvailabilityRecord } from '../src/shared/sshHostAvailability'
+import { createBackgroundEnvironment } from '../src/main/agent/environment/background'
+import { remoteDoctor, waitForPendingRemoteDoctor } from '../src/main/agent/remote-doctor'
+import { saveRemoteHostProfile } from '../src/main/agent/remote-hosts'
 import { createCheckedRemoteProject } from '../src/main/agent/remote-project-create'
+import { getSshHostAvailability } from '../src/main/agent/ssh-host-availability'
 import {
   remoteDoctorTargetKey,
   remoteHostCheckPresentation,
@@ -176,4 +183,83 @@ test('createCheckedRemoteProject records host availability after verified worksp
       checkedAt: '2026-12-17T01:00:00.000Z'
     }
   ])
+})
+
+test('remoteDoctor deduplicates concurrent probes, joins via waitForPendingRemoteDoctor, and persists availability', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'phi-remote-doctor-dedupe-'))
+  try {
+    const host = saveRemoteHostProfile({ label: 'GPU', hostAlias: 'gpu-box' }, agentDir)
+    const gate = deferred<void>()
+    let connectCalls = 0
+    const connectImpl = async (): Promise<{
+      exec: (cmd: string) => Promise<{ code: number; stdout: string; stderr: string }>
+      close: () => Promise<void>
+    }> => {
+      connectCalls += 1
+      await gate.promise
+      return {
+        exec: async () => ({ code: 0, stdout: '/home/u/.phi/runtime\n', stderr: '' }),
+        close: async () => undefined
+      }
+    }
+
+    const silentProbe = remoteDoctor(
+      host.id,
+      undefined,
+      { scope: 'connection' },
+      {
+        agentDir,
+        userInitiated: false,
+        connectImpl: connectImpl as never,
+        micromambaProfile: async () => undefined,
+        now: () => new Date('2026-12-17T02:00:00.000Z')
+      }
+    )
+    const userProbe = remoteDoctor(
+      host.id,
+      undefined,
+      { scope: 'connection' },
+      {
+        agentDir,
+        userInitiated: true,
+        connectImpl: connectImpl as never,
+        micromambaProfile: async () => undefined,
+        now: () => new Date('2026-12-17T02:00:00.000Z')
+      }
+    )
+    const joined = waitForPendingRemoteDoctor(host.id, agentDir)
+
+    gate.resolve()
+    const [first, second, waited] = await Promise.all([silentProbe, userProbe, joined])
+    assert.equal(connectCalls, 1)
+    assert.deepEqual(second, first)
+    assert.deepEqual(waited, first)
+    assert.deepEqual(getSshHostAvailability(host.id, agentDir), {
+      hostId: host.id,
+      status: 'available',
+      checkedAt: '2026-12-17T02:00:00.000Z'
+    })
+    assert.equal(await waitForPendingRemoteDoctor(host.id, agentDir), null)
+  } finally {
+    rmSync(agentDir, { recursive: true, force: true })
+  }
+})
+
+test('backgroundEnvironment.waitUntilReady joins an in-flight cold-start scan and resolves immediately once cached', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'phi-env-ready-'))
+  const agentDir = join(root, 'agent')
+  mkdirSync(agentDir)
+  const workerUrl = new URL('../src/main/agent/environment/scan-worker.ts', import.meta.url)
+  const environment = createBackgroundEnvironment({ agentDir, workerUrl })
+  try {
+    const initialScan = environment.get()
+    await environment.waitUntilReady()
+    assert.equal(existsSync(join(agentDir, 'environment.json')), true)
+    const result = await initialScan
+    assert.equal(result.snapshot.firstScanCompleted, true)
+    await environment.waitUntilReady()
+  } finally {
+    await environment.dispose()
+    rmSync(root, { recursive: true, force: true })
+  }
 })
