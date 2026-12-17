@@ -499,6 +499,7 @@ function App(): React.JSX.Element {
   const [isBusy, setIsBusy] = useState(false)
   const [isSendingMessage, setIsSendingMessage] = useState(false)
   const [personaMarkdown, setPersonaMarkdownState] = useState<string | null>(null)
+  const [needsPersonaSetup, setNeedsPersonaSetup] = useState(false)
   const [isLoadingHomeSessions, setIsLoadingHomeSessions] = useState(true)
   const [snackbarNotice, setSnackbarNotice] = useState<SnackbarNotice | null>(null)
   const isSendingRef = useRef(false)
@@ -1792,7 +1793,7 @@ function App(): React.JSX.Element {
     showSnackbarError,
     resetJupyterRuntimeForCwdChange: resetAnalysisJupyterRuntimeForCwdChange,
     setPersonaMarkdownState,
-    setShowOnboarding,
+    setNeedsPersonaSetup,
     setIsLoadingHomeSessions
   })
 
@@ -2168,16 +2169,19 @@ function App(): React.JSX.Element {
   const onSavePersonaMarkdown = async (markdown: string): Promise<void> => {
     const next = await rendererApi.setPersonaMarkdown(markdown)
     setPersonaMarkdownState(next)
+    setNeedsPersonaSetup(false)
   }
 
   const onCompleteOnboarding = async (description: string): Promise<void> => {
     const markdown = await rendererApi.completeOnboarding(description)
     setPersonaMarkdownState(markdown)
+    setNeedsPersonaSetup(false)
     setShowOnboarding(false)
   }
 
   const onSkipOnboarding = async (): Promise<void> => {
     await rendererApi.skipOnboarding()
+    setNeedsPersonaSetup(false)
     setShowOnboarding(false)
   }
 
@@ -4455,6 +4459,11 @@ function App(): React.JSX.Element {
         onRefreshPromptAgents: refreshPromptAgents
       }}
       onOpenSession={(path) => void onOpenSessionFromSidebar(path)}
+      showPersonaSetupHint={needsPersonaSetup}
+      onOpenPersonaSetup={() =>
+        openLocalTrustedOverlay('onboarding', () => setShowOnboarding(true))
+      }
+      onDismissPersonaSetup={() => void onSkipOnboarding()}
     />
   )
 

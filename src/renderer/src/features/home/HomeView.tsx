@@ -1,8 +1,9 @@
 import { homeCopy } from './lib/homeCopy'
 import { useUiLanguage } from '../../lib/i18n'
 import { useEffect, useState } from 'react'
-import { Box, Typography, useMediaQuery } from '@mui/material'
+import { Box, Button, IconButton, Stack, Typography, useMediaQuery } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
+import { PhiIcons } from '../../icons'
 
 import type { WrapperCompositionCatalogItem } from '../../../../shared/wrapperCompositionManifestTypes'
 import type { WrapperRun } from '../../../../shared/wrapperTypes'
@@ -49,6 +50,9 @@ interface HomeViewProps {
   onOpenSession: (path: string) => void
   onStartPrompt: (request: HomePromptRequest) => Promise<void>
   composerResources?: HomeComposerResources
+  showPersonaSetupHint?: boolean
+  onOpenPersonaSetup?: () => void
+  onDismissPersonaSetup?: () => void
 }
 
 export function HomeView({
@@ -72,7 +76,10 @@ export function HomeView({
   onNewProject,
   onOpenSession,
   onStartPrompt,
-  composerResources
+  composerResources,
+  showPersonaSetupHint = false,
+  onOpenPersonaSetup,
+  onDismissPersonaSetup
 }: HomeViewProps): React.JSX.Element {
   useUiLanguage()
   const sessionBackgroundActivity = useSessionBackgroundActivity()
@@ -252,6 +259,50 @@ export function HomeView({
             onStart={onStartPrompt}
             composerResources={composerResources}
           />
+
+          {showPersonaSetupHint && onOpenPersonaSetup ? (
+            <Stack
+              direction="row"
+              spacing={1}
+              data-phi-home-persona-hint="true"
+              sx={{
+                mb: 2,
+                px: 1.5,
+                py: 0.75,
+                borderRadius: 2,
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                border: 1,
+                borderColor: 'divider',
+                bgcolor: (theme) => alpha(theme.palette.primary.main, 0.04)
+              }}
+            >
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0 }}>
+                <PhiIcons.settings.persona
+                  fontSize="small"
+                  sx={{ color: 'primary.main', flexShrink: 0 }}
+                />
+                <Typography variant="body2" color="text.secondary" noWrap>
+                  {homeCopy.personaHintTitle}
+                </Typography>
+              </Stack>
+              <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
+                <Button size="small" onClick={onOpenPersonaSetup}>
+                  {homeCopy.personaHintAction}
+                </Button>
+                {onDismissPersonaSetup ? (
+                  <IconButton
+                    size="small"
+                    aria-label={homeCopy.dismissPersonaHint}
+                    onClick={onDismissPersonaSetup}
+                    sx={{ color: 'text.secondary' }}
+                  >
+                    <PhiIcons.action.close fontSize="small" />
+                  </IconButton>
+                ) : null}
+              </Stack>
+            </Stack>
+          ) : null}
 
           {activity.error ? (
             <Box
