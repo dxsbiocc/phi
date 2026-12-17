@@ -2,7 +2,6 @@ import { filePreviewCopy } from '../lib/filePreviewUiCopy'
 import { useUiLanguage } from '../../../lib/i18n'
 import { Box, IconButton, Typography } from '@mui/material'
 import type { KeyboardEvent, MouseEvent } from 'react'
-import { alpha } from '@mui/material/styles'
 import {
   PhiIcons,
   directoryIconForPath,
@@ -10,6 +9,13 @@ import {
   genericDirectoryIcon
 } from '../../../icons'
 import type { FileTreeEntry } from '../../../types'
+import {
+  fileTreeRowBgColor,
+  fileTreeRowBoxShadow,
+  fileTreeRowHoverBgColor,
+  fileTreeRowPresentation,
+  type FileTreeRowVisualState
+} from '../lib/fileTreeSelection'
 import { FileTreeLoadingIndicator } from './FileTreeStatusRows'
 
 const CollapseIcon = PhiIcons.action.expand
@@ -20,6 +26,7 @@ export function FileTreeRow({
   depth,
   isExpanded,
   isActive,
+  visualState,
   isLoading = false,
   genericDirectoryIcons = false,
   localDropTargetPath,
@@ -32,6 +39,7 @@ export function FileTreeRow({
   depth: number
   isExpanded: boolean
   isActive: boolean
+  visualState?: FileTreeRowVisualState
   isLoading?: boolean
   genericDirectoryIcons?: boolean
   localDropTargetPath?: string
@@ -41,6 +49,7 @@ export function FileTreeRow({
   onDownload?: () => void
 }): React.JSX.Element {
   useUiLanguage()
+  const presentation = fileTreeRowPresentation(isActive, visualState)
   const isDirectory = entry.kind === 'directory'
   const entryIcon = isDirectory
     ? genericDirectoryIcons
@@ -60,12 +69,10 @@ export function FileTreeRow({
         minWidth: 0,
         width: '100%',
         borderRadius: 1,
-        bgcolor: (theme) => (isActive ? alpha(theme.palette.primary.main, 0.1) : 'transparent'),
+        bgcolor: (theme) => fileTreeRowBgColor(theme, presentation.visualState),
+        boxShadow: (theme) => fileTreeRowBoxShadow(theme, presentation.visualState),
         '&:hover': {
-          bgcolor: (theme) =>
-            isActive
-              ? alpha(theme.palette.primary.main, 0.13)
-              : alpha(theme.palette.text.primary, 0.055)
+          bgcolor: (theme) => fileTreeRowHoverBgColor(theme, presentation.visualState)
         },
         '&:hover .phi-file-download': {
           opacity: 1,
@@ -78,9 +85,11 @@ export function FileTreeRow({
         type="button"
         data-phi-file-kind={entryIcon.kind}
         data-phi-file-path={entry.path}
+        data-phi-file-selected={presentation.selectedAttr}
+        data-phi-file-context-target={presentation.contextTargetAttr}
         data-phi-file-drop-target={localDropTargetPath ? 'remote-file-tree' : undefined}
         data-phi-file-drop-path={localDropTargetPath}
-        aria-current={isActive ? 'location' : undefined}
+        aria-current={presentation.currentAttr}
         aria-busy={isLoading || undefined}
         onClick={onClick}
         sx={{
@@ -95,7 +104,7 @@ export function FileTreeRow({
           border: 0,
           borderRadius: 1,
           bgcolor: 'transparent',
-          color: isActive ? 'primary.main' : 'text.primary',
+          color: presentation.textColor,
           display: 'flex',
           alignItems: 'center',
           gap: 0.75,
@@ -125,6 +134,7 @@ export function FileTreeRow({
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
+            fontWeight: presentation.fontWeight,
             fontFamily: entry.name.startsWith('.') ? 'var(--font-mono)' : undefined
           }}
         >

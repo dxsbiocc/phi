@@ -35,12 +35,13 @@ import {
   type DirectoryLoadState,
   type FileTreeRowDescriptor
 } from '../lib/fileTreeRows'
-import { useFileTreeActions } from '../hooks/useFileTreeActions'
+import { useFileTreeActions, useFileTreeOverlayCallbacks } from '../hooks/useFileTreeActions'
 import {
   fileTreeParentPath,
   fileTreePathInSubtree,
   type FileTreeActions
 } from '../lib/fileTreeActions'
+import { resolveFileTreeRowVisualState } from '../lib/fileTreeSelection'
 import { FileTreeActionMenu } from './FileTreeActionMenu'
 import { FileTreeRootRow } from './FileTreeRootRow'
 import { FileTreeRow } from './FileTreeRow'
@@ -80,6 +81,8 @@ type ProjectFileTreeProps = {
   subHeader?: ReactNode
   toolbarAction?: ReactNode
   variant?: 'sidebar' | 'standalone'
+  onInteractionOpenChange?: (open: boolean) => void
+  onDialogOpenChange?: (open: boolean) => void
 }
 
 function FileTreeVirtualRowShell({
@@ -143,7 +146,9 @@ export function ProjectFileTree({
   stateKey,
   subHeader,
   toolbarAction,
-  variant = 'sidebar'
+  variant = 'sidebar',
+  onInteractionOpenChange,
+  onDialogOpenChange
 }: ProjectFileTreeProps): React.JSX.Element {
   useUiLanguage()
   const treeStateKey = stateKey ?? `${variant}:${rootPath}`
@@ -325,6 +330,12 @@ export function ProjectFileTree({
       if (parent !== rootPath) loadDirectory(parent)
     }
   })
+  useFileTreeOverlayCallbacks(
+    actions.isMenuOpen,
+    actions.isDialogOpen,
+    onInteractionOpenChange,
+    onDialogOpenChange
+  )
 
   const rootExpanded = expandedPaths.has(rootPath)
   const flatRows = useMemo(
@@ -593,13 +604,19 @@ export function ProjectFileTree({
           const { entry, depth } = row
           const isDirectory = entry.kind === 'directory'
           const isExpanded = expandedPaths.has(entry.path)
-          const isActive = entry.path === activePath
+          const selection = resolveFileTreeRowVisualState({
+            rowPath: entry.path,
+            rootPath,
+            activePath,
+            contextTargetPath: actions.targetPath
+          })
           return (
             <FileTreeRow
               entry={entry}
               depth={depth}
               isExpanded={isExpanded}
-              isActive={isActive}
+              isActive={selection.isActiveLocation}
+              visualState={selection.visualState}
               isLoading={
                 isDirectory &&
                 isExpanded &&
@@ -637,6 +654,7 @@ export function ProjectFileTree({
       onOpenFile,
       onDropLocalPaths,
       onSelectDirectory,
+      rootPath,
       toggleDirectory
     ]
   )
@@ -647,7 +665,12 @@ export function ProjectFileTree({
     return fileNameFromPath(rootPath)
   }, [rootPath, rootState])
   const rootDisplayPath = rootState?.status === 'ready' ? rootState.listing.displayPath : rootPath
-  const rootActive = activePath === rootPath
+  const rootSelection = resolveFileTreeRowVisualState({
+    rowPath: rootPath,
+    rootPath,
+    activePath,
+    contextTargetPath: actions.targetPath
+  })
   const rootEntry = {
     path: rootPath,
     name: rootName,
@@ -727,7 +750,8 @@ export function ProjectFileTree({
             rootName={rootName}
             rootDisplayPath={rootDisplayPath}
             isExpanded={rootExpanded}
-            isActive={rootActive}
+            isActive={rootSelection.isActiveLocation}
+            visualState={rootSelection.visualState}
             isLoading={
               !remoteConnectionUnavailable &&
               rootExpanded &&

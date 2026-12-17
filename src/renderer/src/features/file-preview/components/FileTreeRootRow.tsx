@@ -1,6 +1,12 @@
 import { Box, Typography } from '@mui/material'
-import { alpha } from '@mui/material/styles'
 import { PhiIcons, directoryIconForPath } from '../../../icons'
+import {
+  fileTreeRowBgColor,
+  fileTreeRowBoxShadow,
+  fileTreeRowHoverBgColor,
+  fileTreeRowPresentation,
+  type FileTreeRowVisualState
+} from '../lib/fileTreeSelection'
 import { FileTreeLoadingIndicator } from './FileTreeStatusRows'
 
 const CollapseIcon = PhiIcons.action.expand
@@ -11,6 +17,7 @@ export function FileTreeRootRow({
   rootName,
   isExpanded,
   isActive,
+  visualState,
   isLoading = false,
   localDropTargetPath,
   onToggle
@@ -20,10 +27,12 @@ export function FileTreeRootRow({
   rootDisplayPath?: string
   isExpanded: boolean
   isActive: boolean
+  visualState?: FileTreeRowVisualState
   isLoading?: boolean
   localDropTargetPath?: string
   onToggle: () => void
 }): React.JSX.Element {
+  const presentation = fileTreeRowPresentation(isActive, visualState, true)
   const RootChevronIcon = isExpanded ? CollapseIcon : ExpandIcon
   const rootIcon = directoryIconForPath(rootPath, isExpanded, true)
   const RootFolderIcon = rootIcon.Icon
@@ -34,9 +43,12 @@ export function FileTreeRootRow({
       type="button"
       data-phi-file-tree-root="true"
       data-phi-file-kind="directory"
+      data-phi-file-selected={presentation.selectedAttr}
+      data-phi-file-context-target={presentation.contextTargetAttr}
       data-phi-file-drop-target={localDropTargetPath ? 'remote-file-tree' : undefined}
       data-phi-file-drop-path={localDropTargetPath}
       aria-expanded={isExpanded}
+      aria-current={presentation.currentAttr}
       aria-busy={isLoading || undefined}
       onClick={onToggle}
       sx={{
@@ -49,8 +61,9 @@ export function FileTreeRootRow({
         py: 0.45,
         border: 0,
         borderRadius: 1,
-        bgcolor: (theme) => (isActive ? alpha(theme.palette.primary.main, 0.1) : 'transparent'),
-        color: isActive ? 'primary.main' : 'text.primary',
+        bgcolor: (theme) => fileTreeRowBgColor(theme, presentation.visualState),
+        boxShadow: (theme) => fileTreeRowBoxShadow(theme, presentation.visualState),
+        color: presentation.textColor,
         display: 'flex',
         alignItems: 'center',
         gap: 0.75,
@@ -58,10 +71,7 @@ export function FileTreeRootRow({
         textAlign: 'left',
         cursor: 'pointer',
         '&:hover': {
-          bgcolor: (theme) =>
-            isActive
-              ? alpha(theme.palette.primary.main, 0.13)
-              : alpha(theme.palette.text.primary, 0.055)
+          bgcolor: (theme) => fileTreeRowHoverBgColor(theme, presentation.visualState)
         },
         '&:focus-visible': {
           outline: '2px solid',
@@ -79,7 +89,7 @@ export function FileTreeRootRow({
           overflow: 'hidden',
           textOverflow: 'ellipsis',
           whiteSpace: 'nowrap',
-          fontWeight: isActive ? 700 : 500
+          fontWeight: presentation.fontWeight
         }}
       >
         {rootName}

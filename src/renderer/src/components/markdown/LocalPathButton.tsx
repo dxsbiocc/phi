@@ -1,7 +1,7 @@
 import { markdownCopy } from './markdownUiCopy'
 import { useUiLanguage } from '../../lib/i18n'
 import { Box, Tooltip } from '@mui/material'
-import { alpha } from '@mui/material/styles'
+import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import { directoryIconForPath, fileIconForPath, PhiIcons } from '../../icons'
 import { remotePathInsideRoot, remoteWorkspaceUri } from '../../../../shared/remoteWorkspacePath'
 import { useRemoteProjectFileContext } from '../../lib/remoteProjectFileContext'
@@ -12,6 +12,54 @@ import {
   inlineLinkTooltipSlotProps,
   useInlineLinkMenu
 } from './useInlineLinkMenu'
+
+function localPathButtonSx(menuOpen: boolean): SxProps<Theme> {
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 0.45,
+    maxWidth: '100%',
+    minWidth: 0,
+    px: 0.25,
+    py: 0,
+    mx: 0.1,
+    border: 0,
+    borderRadius: 0.75,
+    bgcolor: (theme: Theme) =>
+      menuOpen
+        ? alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.18 : 0.11)
+        : 'transparent',
+    boxShadow: (theme: Theme) =>
+      menuOpen
+        ? `inset 0 0 0 1px ${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.4 : 0.28)}`
+        : 'none',
+    color: menuOpen ? 'primary.dark' : 'primary.main',
+    font: 'inherit',
+    fontWeight: 500,
+    lineHeight: 'inherit',
+    verticalAlign: 'baseline',
+    cursor: 'pointer',
+    overflowWrap: 'normal',
+    textDecoration: 'none',
+    '&:hover': {
+      bgcolor: (theme: Theme) =>
+        alpha(
+          theme.palette.primary.main,
+          menuOpen ? (theme.palette.mode === 'dark' ? 0.22 : 0.14) : 0.08
+        ),
+      color: 'primary.dark'
+    },
+    '&:focus-visible': {
+      outline: '2px solid',
+      outlineColor: 'primary.main',
+      outlineOffset: 2
+    }
+  }
+}
+
+function contextSelectedAttr(menuOpen: boolean): 'true' | undefined {
+  return menuOpen ? 'true' : undefined
+}
 
 export function LocalPathButton({
   text,
@@ -36,6 +84,7 @@ export function LocalPathButton({
   const LocalFileIcon = pathIcon.Icon
   const target = remoteUri ?? absolutePath
   const interactions = useInlineLinkMenu(target)
+  const menuOpen = interactions.position !== null
   const reveal = (): Promise<void> => window.api.revealPath(absolutePath)
   const openPath = (): void | Promise<void> => {
     if (remoteProject) {
@@ -103,9 +152,10 @@ export function LocalPathButton({
           data-phi-slot={remoteProject ? 'remote-file-link' : 'local-file-link'}
           data-phi-file-kind={pathIcon.kind}
           data-phi-path={remoteUri ?? absolutePath}
+          data-phi-context-selected={contextSelectedAttr(menuOpen)}
           aria-haspopup="menu"
           aria-controls={interactions.position ? interactions.menuId : undefined}
-          aria-expanded={interactions.position !== null}
+          aria-expanded={menuOpen}
           onContextMenu={interactions.onContextMenu}
           onKeyDown={interactions.onKeyDown}
           aria-label={`${pathKind === 'directory' ? markdownCopy.openDirectory : markdownCopy.openFile} ${absolutePath}`}
@@ -114,36 +164,7 @@ export function LocalPathButton({
               console.error('Failed to open local path:', error)
             })
           }}
-          sx={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 0.45,
-            maxWidth: '100%',
-            minWidth: 0,
-            px: 0.25,
-            py: 0,
-            mx: 0.1,
-            border: 0,
-            borderRadius: 0.75,
-            bgcolor: 'transparent',
-            color: 'primary.main',
-            font: 'inherit',
-            fontWeight: 500,
-            lineHeight: 'inherit',
-            verticalAlign: 'baseline',
-            cursor: 'pointer',
-            overflowWrap: 'normal',
-            textDecoration: 'none',
-            '&:hover': {
-              bgcolor: (theme) => alpha(theme.palette.primary.main, 0.08),
-              color: 'primary.dark'
-            },
-            '&:focus-visible': {
-              outline: '2px solid',
-              outlineColor: 'primary.main',
-              outlineOffset: 2
-            }
-          }}
+          sx={localPathButtonSx(menuOpen)}
         >
           <LocalFileIcon fontSize="inherit" sx={{ color: pathIcon.color, fontSize: '1em' }} />
           <Box component="span" sx={inlineLinkLabelSx}>

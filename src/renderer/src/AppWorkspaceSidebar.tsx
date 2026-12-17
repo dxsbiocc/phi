@@ -433,6 +433,10 @@ function AppWorkspaceSidebarImpl({
                 fileActions={workspaceFileActions}
                 downloadState={fileDownloadState}
                 onCancelDownload={onCancelFileDownload}
+                onInteractionOpenChange={
+                  compactHoverPreview ? onPreviewInteractionChange : undefined
+                }
+                onDialogOpenChange={compactHoverPreview ? onPreviewDialogChange : undefined}
               />
             </Suspense>
           )}
