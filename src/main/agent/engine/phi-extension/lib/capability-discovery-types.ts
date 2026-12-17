@@ -31,6 +31,11 @@ export interface CatalogCapabilityEntry {
   readonly title?: string
   readonly summary?: string
   readonly wrapperKind?: 'module' | 'subworkflow' | 'workflow'
+  readonly familyId?: string
+  readonly operation?: string
+  readonly stage?: string
+  readonly requiredSteps?: readonly string[]
+  readonly includedTools?: readonly string[]
   readonly aliases?: readonly string[]
   readonly tags?: readonly string[]
   readonly version?: string

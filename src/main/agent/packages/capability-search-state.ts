@@ -14,7 +14,7 @@ export const MAX_SEARCH_RESPONSE_CHARS = 4000
 export const MAX_DETAIL_SUMMARY_CHARS = 2000
 
 export function buildDetailRef(generation: string, type: string, id: string): string {
-  const safeGen = generation.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 24) || 'v1'
+  const safeGen = generation.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 24) || 'gen0'
   return `cap:${safeGen}:${type}:${id}`
 }
 
@@ -54,8 +54,13 @@ export function scoreDirectDetailTarget(
   rawTarget: string,
   candidate: { type: string; id: string; wrapperKind?: string }
 ): number {
-  const q = rawTarget.trim().toLowerCase()
+  let q = rawTarget.trim().toLowerCase()
   if (!q) return 0
+  // Support generation-bound `cap:<indexGeneration>:<type>:<id>` refs across cache expiry/compaction.
+  const capMatch = /^cap:[^:]+:([^:]+):(.+)$/.exec(q)
+  if (capMatch) {
+    q = `${capMatch[1]}:${capMatch[2]}`
+  }
   const qHyphen = q.replace(/\//g, '-')
   const typeLower = candidate.type.toLowerCase()
   const idLower = candidate.id.trim().toLowerCase()
@@ -395,8 +400,14 @@ export function createCapabilitySearchSessionState(
     { sessionId: string; createdAt: number; remaining: CapabilityCandidate[]; pageSize: number }
   >()
   let cursorSeq = 0
+  let writeOpsSincePrune = 0
 
-  function prune(): void {
+  function prune(force = false): void {
+    writeOpsSincePrune += 1
+    if (!force && writeOpsSincePrune < 64 && details.size <= 512 && cursors.size <= 128) {
+      return
+    }
+    writeOpsSincePrune = 0
     const now = Date.now()
     const ttl = 10 * 60 * 1000
     for (const [k, v] of details) if (now - v.createdAt > ttl) details.delete(k)
@@ -410,7 +421,7 @@ export function createCapabilitySearchSessionState(
 
   return {
     rememberDetail(sessionId, candidate) {
-      prune()
+      prune(false)
       const ref =
         candidate.detailRef || buildDetailRef(generationProvider(), candidate.type, candidate.id)
       const clampedSummary =
@@ -442,12 +453,15 @@ export function createCapabilitySearchSessionState(
         ...(cappedTools ? { tools: cappedTools } : {}),
         ...(candidate.nextAction ? { nextAction: candidate.nextAction } : {})
       }
-      if (JSON.stringify(summaryObj).length > MAX_DETAIL_SUMMARY_CHARS) {
-        const overflow = JSON.stringify(summaryObj).length - MAX_DETAIL_SUMMARY_CHARS
-        const nextLen = Math.max(40, summaryObj.summary.length - overflow - 4)
-        summaryObj = {
-          ...summaryObj,
-          summary: `${summaryObj.summary.slice(0, nextLen).trimEnd()}…`
+      if (clampedSummary.length + invoke.length > MAX_DETAIL_SUMMARY_CHARS - 480) {
+        const serializedLen = JSON.stringify(summaryObj).length
+        if (serializedLen > MAX_DETAIL_SUMMARY_CHARS) {
+          const overflow = serializedLen - MAX_DETAIL_SUMMARY_CHARS
+          const nextLen = Math.max(40, summaryObj.summary.length - overflow - 4)
+          summaryObj = {
+            ...summaryObj,
+            summary: `${summaryObj.summary.slice(0, nextLen).trimEnd()}…`
+          }
         }
       }
       const primaryKey = `${sessionId}\0${ref}`

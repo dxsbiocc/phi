@@ -567,6 +567,15 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
       const id = wf.id?.trim()
       if (!id || installedWorkflows.has(id)) continue
       if (wf.wrapperKind && wf.wrapperKind !== 'workflow') continue
+      if (
+        !wf.wrapperKind &&
+        (id.startsWith('module-') ||
+          id.startsWith('subworkflow-') ||
+          id.includes('/modules/') ||
+          id.includes('/subworkflows/'))
+      ) {
+        continue
+      }
       if (!isCompatible('wrapper', wf)) continue
       installedWorkflows.set(id, wf)
     }

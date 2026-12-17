@@ -1,10 +1,22 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { performance } from 'node:perf_hooks'
 import test from 'node:test'
+import { stringify as stringifyYaml } from 'yaml'
 
+import { setEnabled } from '../src/main/agent/enablement'
 import { buildCapabilityCatalogSnapshot } from '../src/main/agent/engine/in-process/capability-prerouter'
+import { createDeterministicTarGz } from '../src/main/agent/packages/archive'
 import {
   CAPABILITY_INDEX_SCHEMA_VERSION,
   capabilityIndexDirectory,
@@ -14,6 +26,9 @@ import {
   loadOrBuildCapabilityIndex,
   readPersistedCapabilityIndex
 } from '../src/main/agent/packages/capability-index-store'
+import { createCapabilityService } from '../src/main/agent/packages/capability-service'
+import { readRegistry, uninstallPackage } from '../src/main/agent/packages/installer'
+import { sha256 } from '../src/main/agent/packages/installer-utils'
 
 function writeOfficialWebsiteRegistryFixture(
   agentDir: string,
@@ -202,3 +217,285 @@ test('CapabilityIndexStore preserves compound module families and projects snaps
     rmSync(agentDir, { recursive: true, force: true })
   }
 })
+
+test('CapabilityService shares CapabilityIndexStore generation, incrementally updates on install/uninstall, and never rewrites index.json on enable/disable', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'phi-cap-index-lifecycle-'))
+  const agentDir = join(root, 'agent')
+  const registryDir = join(root, 'registry')
+  mkdirSync(agentDir, { recursive: true })
+  mkdirSync(registryDir, { recursive: true })
+  try {
+    const manifestObj = {
+      schemaVersion: 1,
+      id: 'demo-skill',
+      type: 'skill',
+      version: '1.0.0',
+      title: 'Demo Skill',
+      summary: 'Use for validating real incremental index updates. Do not use for unrelated tasks.'
+    }
+    const manifestBytes = Buffer.from(stringifyYaml(manifestObj), 'utf8')
+    const skillMdBytes = Buffer.from(
+      '---\nname: demo-skill\ndescription: Use for validating real incremental index updates.\n---\n# Demo Skill\n',
+      'utf8'
+    )
+    const filesJsonBytes = Buffer.from(
+      `${JSON.stringify(
+        {
+          version: 1,
+          files: [
+            { path: 'SKILL.md', sha256: sha256(skillMdBytes), size: skillMdBytes.length },
+            { path: 'phi-package.yaml', sha256: sha256(manifestBytes), size: manifestBytes.length }
+          ]
+        },
+        null,
+        2
+      )}\n`,
+      'utf8'
+    )
+    const archive = createDeterministicTarGz([
+      { path: 'SKILL.md', data: skillMdBytes },
+      { path: 'phi-package.yaml', data: manifestBytes },
+      { path: 'files.json', data: filesJsonBytes }
+    ])
+    const archiveName = 'skill-demo-skill-1.0.0.tar.gz'
+    writeFileSync(join(registryDir, archiveName), archive)
+    const pkgEntry = {
+      id: 'demo-skill',
+      type: 'skill' as const,
+      version: '1.0.0',
+      title: 'Demo Skill',
+      summary: manifestObj.summary,
+      archive: archiveName,
+      sha256: sha256(archive),
+      size: archive.length,
+      dependsOn: []
+    }
+    writeFileSync(
+      join(registryDir, 'index.json'),
+      `${JSON.stringify({ schemaVersion: 1, generatedAt: '2026-12-16T00:00:00Z', packages: [pkgEntry] })}\n`,
+      'utf8'
+    )
+    writeOfficialWebsiteRegistryFixture(agentDir, '4'.repeat(64), [pkgEntry])
+
+    let loadRegistriesCalls = 0
+    let searchOfficialCalls = 0
+    const registry = {
+      ...readRegistry(registryDir),
+      kind: 'official' as const,
+      trust: 'official' as const
+    }
+    const svc = createCapabilityService({
+      agentDir,
+      appVersion: '0.2.17',
+      cacheLocalByGeneration: true,
+      loadRegistries: async () => {
+        loadRegistriesCalls += 1
+        return { registries: [registry], errors: [] }
+      },
+      searchOfficial: async () => {
+        searchOfficialCalls += 1
+        return { matches: [], available: true }
+      },
+      confirm: async () => true
+    })
+    const ctx = { originSessionId: 's-lifecycle', toolCallId: 'tc-1' }
+
+    // 1. Search reads directly from CapabilityIndexStore (0 loadRegistries, 0 searchOfficial)
+    const snap0 = loadOrBuildCapabilityIndex(agentDir)
+    const res1 = await svc.search({ runtimeSessionId: 's-lifecycle', query: 'demo-skill' }, ctx)
+    assert.equal(loadRegistriesCalls, 0)
+    assert.equal(searchOfficialCalls, 0)
+    assert.equal(res1.candidates.length, 1)
+    assert.equal(res1.candidates[0]?.installed, false)
+    assert.ok(
+      res1.candidates[0]?.detailRef?.startsWith(`cap:${snap0.metadata.indexGeneration}:`),
+      `expected detailRef to bind indexGeneration ${snap0.metadata.indexGeneration}, got ${res1.candidates[0]?.detailRef}`
+    )
+
+    // 2. Install loads registry once, writes package on disk, and incrementally updates CapabilityIndexStore
+    const installRes = await svc.install(
+      {
+        runtimeSessionId: 's-lifecycle',
+        candidateId: res1.candidates[0]!.candidateId,
+        reason: 'Verify real incremental index refresh'
+      },
+      ctx
+    )
+    assert.equal(installRes.ok, true)
+    assert.equal(installRes.installed, true)
+    assert.equal(loadRegistriesCalls, 1)
+
+    const snapAfterInstall = loadOrBuildCapabilityIndex(agentDir)
+    assert.notEqual(snapAfterInstall.metadata.indexGeneration, snap0.metadata.indexGeneration)
+    assert.equal(
+      snapAfterInstall.entries.some((e) => e.id === 'demo-skill' && e.installed === true),
+      true
+    )
+
+    // 3. Toggling enable/disable does NOT rewrite index.json or metadata.json
+    const cacheDir = capabilityIndexDirectory(agentDir)
+    const indexBytesBeforeDisable = readFileSync(join(cacheDir, 'index.json'), 'utf8')
+    const metaBytesBeforeDisable = readFileSync(join(cacheDir, 'metadata.json'), 'utf8')
+    setEnabled('skill:demo-skill', false, {
+      agentDir,
+      logger: { info: () => undefined, warn: () => undefined }
+    })
+    assert.equal(readFileSync(join(cacheDir, 'index.json'), 'utf8'), indexBytesBeforeDisable)
+    assert.equal(readFileSync(join(cacheDir, 'metadata.json'), 'utf8'), metaBytesBeforeDisable)
+
+    const resDisabled = await svc.search(
+      { runtimeSessionId: 's-lifecycle', query: 'demo-skill' },
+      ctx
+    )
+    assert.equal(loadRegistriesCalls, 1, 'hot search after disable must not call loadRegistries')
+    assert.equal(resDisabled.candidates[0]?.installed, true)
+    assert.equal(resDisabled.candidates[0]?.enabled, false)
+    assert.equal(resDisabled.candidates[0]?.nextAction, 'enable')
+
+    // 4. Uninstall incrementally removes installed segment from index.json while keeping catalog segment
+    uninstallPackage('skill', 'demo-skill', { agentDir })
+    const snapAfterUninstall = loadOrBuildCapabilityIndex(agentDir)
+    assert.equal(
+      snapAfterUninstall.entries.some((e) => e.id === 'demo-skill' && e.installed === true),
+      false
+    )
+    assert.equal(
+      snapAfterUninstall.entries.some((e) => e.id === 'demo-skill' && !e.installed),
+      true
+    )
+  } finally {
+    invalidateCapabilityIndex(agentDir)
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+const REAL_USER_WEBSITE_CACHE = '/Users/dengxsh/.phi/cache/registries/phi-packages-website'
+
+test(
+  'Real 2,292-package official catalog achieves hot-cache search p95 < 2.0 ms with zero registry/HTTP calls',
+  { skip: !existsSync(join(REAL_USER_WEBSITE_CACHE, 'current.json')) },
+  async () => {
+    const tempAgentDir = mkdtempSync(join(tmpdir(), 'phi-real-2292-bench-'))
+    try {
+      const targetRoot = join(tempAgentDir, 'cache', 'registries', 'phi-packages-website')
+      mkdirSync(join(targetRoot, 'generations'), { recursive: true })
+      const pointerRaw = readFileSync(join(REAL_USER_WEBSITE_CACHE, 'current.json'), 'utf8')
+      const pointer = JSON.parse(pointerRaw) as { generation: string }
+      writeFileSync(join(targetRoot, 'current.json'), pointerRaw, 'utf8')
+      cpSync(
+        join(REAL_USER_WEBSITE_CACHE, 'generations', pointer.generation, 'index.json'),
+        join(targetRoot, 'generations', pointer.generation, 'index.json')
+      )
+
+      let loadRegistriesCalls = 0
+      let searchOfficialCalls = 0
+      const svc = createCapabilityService({
+        agentDir: tempAgentDir,
+        appVersion: '0.2.17',
+        cacheLocalByGeneration: true,
+        listInstalled: () => [],
+        loadRegistries: async () => {
+          loadRegistriesCalls += 1
+          return { registries: [], errors: [] }
+        },
+        searchOfficial: async () => {
+          searchOfficialCalls += 1
+          return { matches: [], available: false }
+        },
+        confirm: async () => false
+      })
+      const ctx = { originSessionId: 's-real-hot', toolCallId: 'tc-real' }
+
+      const queries: Array<Record<string, unknown>> = [
+        { runtimeSessionId: 's-real-hot', type: 'wrapper', query: '用 samtools，只排序这个 BAM' },
+        {
+          runtimeSessionId: 's-real-hot',
+          type: 'wrapper',
+          query: '这个 BAM 要排序、建索引并出 stats、flagstat、idxstats'
+        },
+        {
+          runtimeSessionId: 's-real-hot',
+          type: 'wrapper',
+          wrapperKind: 'subworkflow',
+          query: '已有排序和索引，只补三份统计',
+          inputs: ['sorted BAM', 'index'],
+          outputs: ['stats', 'flagstat', 'idxstats']
+        },
+        { runtimeSessionId: 's-real-hot', type: 'wrapper', query: '只补 flagstat' },
+        { runtimeSessionId: 's-real-hot', type: 'wrapper', query: 'samtools', limit: 8 },
+        { runtimeSessionId: 's-real-hot', type: 'wrapper', query: 'samtols sort' },
+        { runtimeSessionId: 's-real-hot', type: 'wrapper', query: '只出 FastQC 报告，不做剪切' },
+        {
+          runtimeSessionId: 's-real-hot',
+          type: 'wrapper',
+          query: '需要 fastp 剪切和剪切后的 FastQC 报告'
+        },
+        { runtimeSessionId: 's-real-hot', type: 'wrapper', query: 'bowtie2 align' },
+        {
+          runtimeSessionId: 's-real-hot',
+          type: 'wrapper',
+          wrapperKind: 'module',
+          query: 'mafft align'
+        },
+        {
+          runtimeSessionId: 's-real-hot',
+          type: 'wrapper',
+          wrapperKind: 'subworkflow',
+          query: 'mafft align'
+        },
+        { runtimeSessionId: 's-real-hot', type: 'plugin', query: '单细胞' },
+        {
+          runtimeSessionId: 's-real-hot',
+          type: 'wrapper',
+          wrapperKind: 'workflow',
+          query: 'rnaseq'
+        },
+        { runtimeSessionId: 's-real-hot', type: 'wrapper', query: 'bowtie align' },
+        { runtimeSessionId: 's-real-hot', type: 'wrapper', query: 'bcftools sort' },
+        { runtimeSessionId: 's-real-hot', type: 'wrapper', query: 'sambamba flagstat' },
+        { runtimeSessionId: 's-real-hot', type: 'wrapper', query: '不要用 fastp，只要 fastqc' },
+        {
+          runtimeSessionId: 's-real-hot',
+          type: 'wrapper',
+          wrapperKind: 'workflow',
+          query: '对10x单细胞fastq做上游比对和定量'
+        },
+        { runtimeSessionId: 's-real-hot', type: 'wrapper', query: 'bwa mem' },
+        { runtimeSessionId: 's-real-hot', type: 'wrapper', query: 'macs2 callpeak' }
+      ]
+
+      // Cold warmup builds CapabilityIndexStore + queried slices + JITs hot paths before measurement.
+      const warmup = await svc.search(
+        { runtimeSessionId: 's-real-hot', type: 'wrapper', query: '用 samtools sort' },
+        ctx
+      )
+      assert.equal(warmup.candidates[0]?.id, 'module-nf-core-samtools-sort')
+      for (const q of queries) {
+        await svc.search(q, ctx)
+      }
+
+      const latencies: number[] = []
+      for (let round = 0; round < 3; round += 1) {
+        for (const q of queries) {
+          const t0 = performance.now()
+          const res = await svc.search(q, ctx)
+          latencies.push(performance.now() - t0)
+          assert.ok(res.candidates.length > 0 || res.familyOverview !== undefined)
+        }
+      }
+
+      assert.equal(loadRegistriesCalls, 0)
+      assert.equal(searchOfficialCalls, 0)
+      latencies.sort((a, b) => a - b)
+      const p50 = latencies[Math.floor(latencies.length * 0.5)]!
+      const p95 = latencies[Math.min(latencies.length - 1, Math.floor(latencies.length * 0.95))]!
+      assert.ok(
+        p95 < 2.0,
+        `expected hot-cache p95 < 2.0ms across 2,292 real packages, got p50=${p50.toFixed(2)}ms, p95=${p95.toFixed(2)}ms`
+      )
+    } finally {
+      invalidateCapabilityIndex(tempAgentDir)
+      rmSync(tempAgentDir, { recursive: true, force: true })
+    }
+  }
+)

@@ -154,6 +154,7 @@ export function createRpcPromptExtension(
       let cachedPrefixBlocks: readonly string[] = []
       let cachedCapabilitiesBlock = ''
       let cachedWorkModePrompt: string | undefined
+      let cachedRemoteCatalogEntries: CatalogCapabilityEntry[] = []
       pi.on('before_agent_start', async (event, ctx) => {
         if (ctx.agent.kind !== 'main') return
         current(ctx)
@@ -220,6 +221,11 @@ export function createRpcPromptExtension(
             ...projectCatalogPackagesForGroupedBlock(policy.capabilities?.catalogPackages)
           })
           cachedWorkModePrompt = rpcWorkModePrompt(effectiveWorkMode, activeToolNames, hostTools)
+          cachedRemoteCatalogEntries = buildRemoteCatalogEntries(
+            policy.capabilities,
+            remoteMcpTools,
+            policy.nonce
+          )
           cachedRenderKey = renderKey
         }
         const capabilitiesBlock = cachedCapabilitiesBlock
@@ -227,11 +233,7 @@ export function createRpcPromptExtension(
         let taskCandidatesBlock: string | undefined
         if (typeof event.prompt === 'string' && event.prompt.trim()) {
           const generation = policy.nonce
-          const catalogEntries = buildRemoteCatalogEntries(
-            policy.capabilities,
-            remoteMcpTools,
-            generation
-          )
+          const catalogEntries = cachedRemoteCatalogEntries
           if (catalogEntries.length > 0) {
             const workspaceFileExtensions = scanWorkspaceFileExtensions(runtime.projectRoot)
             const discoveryMode: DiscoveryContext['mode'] =

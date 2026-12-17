@@ -23,7 +23,7 @@ import {
   removeMcpPackageConfig,
   writeMcpConfig
 } from '../mcp/package-config'
-import { invalidateCapabilityIndex } from './capability-index-store'
+import { refreshCapabilityIndexInstalledSegment } from './capability-index-store'
 import {
   describeMcpPackageEnvironment,
   type McpEnvironmentRecord
@@ -123,7 +123,7 @@ export async function installPackages(
       options.beforeCommit?.()
     }
     promoteRootToUser(plan.root, agentDir)
-    invalidateCapabilityIndex(agentDir)
+    refreshCapabilityIndexInstalledSegment(agentDir)
     return listInstalledPackages({ agentDir })
   } catch (error) {
     for (const item of installedNow.reverse()) {
@@ -176,7 +176,7 @@ export function uninstallPackage(
   }
   removeInstalledPackage(type, id, { ...options, agentDir })
   collectOrphanDependencies({ ...options, agentDir })
-  invalidateCapabilityIndex(agentDir)
+  refreshCapabilityIndexInstalledSegment(agentDir)
   return listInstalledPackages({ agentDir })
 }
 

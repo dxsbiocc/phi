@@ -1,0 +1,1 @@
+- Advisory judgment (`phi_decide`): Use only for genuinely ambiguous high-stakes `evidence_review` or failure `recovery`; its output is advisory and cannot bypass approvals or certify success.

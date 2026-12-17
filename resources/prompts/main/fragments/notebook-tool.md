@@ -1,0 +1,1 @@
+Operate `.ipynb` files via `notebook_*` tools (prefer `notebook_exec` for single-step create/append/replace-last execution with auto-save and live kernel variable snapshots, and `notebook_run_all` for clean top-to-bottom verification; app-managed Jupyter; never hand-edit `.ipynb` JSON or probe `localhost:8888`), and keep cell outputs compact.

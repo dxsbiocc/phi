@@ -83,6 +83,14 @@ export interface AppCapabilityWiringOptions {
   officialSearchTimeoutMs?: number
 }
 
+function apiKeyConnectorUrl(id: string): string {
+  try {
+    return apiKeyConnector(id).url
+  } catch {
+    return ''
+  }
+}
+
 function tryApiKeyConnector(id: string, url: string): ApiKeyConnectorConfig | undefined {
   try {
     const config = apiKeyConnector(id)
@@ -390,6 +398,8 @@ export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): 
     agentDir: options.agentDir,
     appVersion: options.appVersion,
     loadRegistries: options.loadPackageRegistries,
+    resolveCwd: (runtimeSessionId, context) => resolveRunCwd(options, runtimeSessionId, context),
+    cacheLocalByGeneration: options.listLocalInstalledCapabilities === undefined,
     resolveExecutionProfile: (runtimeSessionId, context) => {
       const cwd = resolveRunCwd(options, runtimeSessionId, context)
       const isSsh =
@@ -422,6 +432,23 @@ export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): 
     resolveWrapperSuite: ({ suite }, signal) =>
       resolveOfficialWrapperSuiteIds(suite, options.officialRegistryFetch, signal),
     inspectMcpAuth: (params) => inspectConnectorAuthStatus(params, options, checkApiKeyVerified),
+    checkIndexMcpAuth: async ({ id, authKind, authUrl, installed }) => {
+      if (authKind === 'api-key') {
+        const apiKey = tryApiKeyConnector(id, apiKeyConnectorUrl(id))
+        if (!apiKey) return { authRequired: 'api-key', authenticated: false }
+        const authenticated = installed
+          ? await checkApiKeyVerified(id).catch(() => false)
+          : featuredMcpApiKeyStatus(id, options.agentDir)
+        return { authRequired: 'api-key', authenticated }
+      }
+      if (authUrl) {
+        const origin = mcpOAuthAuthorizationOrigin(id, authUrl)
+        if (!origin) return { authRequired: 'oauth', authenticated: false }
+        const authenticated = await options.featuredAuthStatus(id, authUrl).catch(() => false)
+        return { authRequired: 'oauth', authenticated }
+      }
+      return { authRequired: 'oauth', authenticated: false }
+    },
     confirm: (request, context) =>
       options.confirmAgentModuleInstallation(
         request.runtimeSessionId,

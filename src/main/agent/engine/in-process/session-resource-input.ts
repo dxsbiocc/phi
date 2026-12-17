@@ -87,6 +87,8 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
     }
     const tags = nonEmptyStrings(item.tags)
     const tools = nonEmptyStrings(item.tools)
+    const requiredSteps = nonEmptyStrings(item.requiredSteps)
+    const includedTools = nonEmptyStrings(item.includedTools)
     const platforms = nonEmptyStrings(item.platforms)
     const inputs = nonEmptyStrings(item.inputs)
     const outputs = nonEmptyStrings(item.outputs)
@@ -112,6 +114,9 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
       ...(typeof item.operation === 'string' && item.operation
         ? { operation: item.operation }
         : {}),
+      ...(typeof item.stage === 'string' && item.stage ? { stage: item.stage } : {}),
+      ...(requiredSteps ? { requiredSteps } : {}),
+      ...(includedTools ? { includedTools } : {}),
       ...(tags ? { tags } : {}),
       ...(tools ? { tools } : {}),
       ...(typeof item.version === 'string' && item.version ? { version: item.version } : {}),
@@ -139,6 +144,8 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
     const tags = nonEmptyStrings(item.tags)
     const aliases = nonEmptyStrings(item.aliases)
     const tools = nonEmptyStrings(item.tools)
+    const requiredSteps = nonEmptyStrings(item.requiredSteps)
+    const includedTools = nonEmptyStrings(item.includedTools)
     const platforms = nonEmptyStrings(item.platforms)
     const inputs = nonEmptyStrings(item.inputs)
     const outputs = nonEmptyStrings(item.outputs)
@@ -154,6 +161,7 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
       id: item.id,
       title: item.title,
       summary: item.summary,
+      ...(typeof item.entry === 'string' && item.entry ? { entry: item.entry } : {}),
       ...(typeof item.category === 'string' && item.category ? { category: item.category } : {}),
       ...(wrapperKind ? { wrapperKind } : {}),
       ...(typeof item.familyId === 'string' && item.familyId ? { familyId: item.familyId } : {}),
@@ -163,6 +171,9 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
       ...(typeof item.operation === 'string' && item.operation
         ? { operation: item.operation }
         : {}),
+      ...(typeof item.stage === 'string' && item.stage ? { stage: item.stage } : {}),
+      ...(requiredSteps ? { requiredSteps } : {}),
+      ...(includedTools ? { includedTools } : {}),
       ...(typeof item.version === 'string' && item.version ? { version: item.version } : {}),
       ...(typeof item.source === 'string' && item.source ? { source: item.source } : {}),
       ...(tags ? { tags } : {}),

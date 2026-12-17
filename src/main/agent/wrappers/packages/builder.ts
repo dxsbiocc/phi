@@ -20,6 +20,10 @@ import {
   writeRegistryIconAsset
 } from '../../packages/icon-assets'
 import type { RegistryIconAsset } from '../../../../shared/resourceIconTypes'
+import {
+  extractWrapperRoutingMetadata,
+  type ExtractedWrapperRoutingMetadata
+} from './routing-metadata'
 
 import { errorMessage } from '../../../../shared/errorCodes'
 import {
@@ -97,7 +101,7 @@ export interface BuildWrapperPackageSourcesResult {
   diagnostics: WrapperPackageBuildDiagnostics
 }
 
-export interface WrapperRegistryEntry {
+export interface WrapperRegistryEntry extends ExtractedWrapperRoutingMetadata {
   id: string
   type: 'wrapper'
   version: string
@@ -619,6 +623,14 @@ function writeWrapperPackage(source: WrapperPackageSource, outDir: string): Wrap
       ? new Map([...source.files, [source.iconPath, source.iconData]])
       : source.files
   const iconAsset = writeRegistryIconAsset(source.manifest, source.iconPath, iconFiles, outDir)
+  const routingMeta = extractWrapperRoutingMetadata({
+    id: source.manifest.id,
+    summary: source.manifest.summary,
+    kind: source.kind,
+    root: source.root,
+    files: source.files,
+    dependsOn: source.manifest.dependsOn
+  })
   return {
     id: source.manifest.id,
     type: 'wrapper',
@@ -629,6 +641,7 @@ function writeWrapperPackage(source: WrapperPackageSource, outDir: string): Wrap
     sha256: sha256(archive),
     size: archive.length,
     dependsOn: source.manifest.dependsOn,
+    ...routingMeta,
     ...(iconAsset ? { iconAsset } : {})
   }
 }

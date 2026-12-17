@@ -223,6 +223,17 @@ export interface CapabilityServiceDependencies {
     },
     signal?: AbortSignal
   ) => Promise<readonly string[] | undefined>
+  /** Optional session cwd resolver for project-scoped CapabilityIndexStore projection. */
+  resolveCwd?: (runtimeSessionId: string, context: PhiHostRequestContext) => string | undefined
+  /** Fast in-memory MCP auth checker for CapabilityIndexStore candidates (avoids disk manifest reads on search). */
+  checkIndexMcpAuth?: (
+    params: { id: string; authKind: CapabilityAuthKind; authUrl?: string; installed: boolean },
+    signal?: AbortSignal
+  ) => Promise<{ authRequired?: CapabilityAuthKind; authenticated?: boolean } | undefined>
+  /** Cache local capability enumeration by `CapabilityIndexStore` generation when using default disk scanner. */
+  cacheLocalByGeneration?: boolean
+  /** Set false to bypass unified on-disk CapabilityIndexStore in isolated synthetic tests. */
+  useUnifiedIndex?: boolean
   inspectMcpAuth?: (
     params: {
       registry: LocalRegistry

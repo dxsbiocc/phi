@@ -1,29 +1,334 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import semver from 'semver'
 
+import { errorMessage } from '../../../shared/errorCodes'
 import { isEnabled, setEnabled } from '../enablement'
-import { isMcpConnectorUserDisabled, setMcpConnectorEnabled } from '../mcp-connectors'
-import { setMcpPackageConfigEnabled } from '../mcp/package-config'
+import type { PhiHostRequestContext } from '../engine/types'
+import {
+  isInjectedMcpServer,
+  isMcpConnectorUserDisabled,
+  readDisabledMcpServerNames,
+  setMcpConnectorEnabled
+} from '../mcp-connectors'
+import { readMcpConfig, setMcpPackageConfigEnabled } from '../mcp/package-config'
 import { setPluginEnabled } from '../plugins/loader'
+import type { TypedUnifiedSelectionItem } from './capability-index-search'
+import type { CapabilityIndexEntry } from './capability-index-store'
+import { collectPreferredRegistryEntries, isOfficialSource } from './capability-search-selection'
+import { scoreDirectDetailTarget } from './capability-search-state'
 import type {
   CapabilityApprovalPackage,
   CapabilityCandidate,
   CapabilityInstallResult,
-  CapabilityServiceDependencies
+  CapabilityPrepare,
+  CapabilityServiceDependencies,
+  LocalInstalledCapability
 } from './capability-service-types'
+import { prepareContentPackageInstall } from './content-source'
 import type {
   InstalledPackage,
   InstallerOptions,
   InstallPlan,
   LocalRegistry,
+  PackageRequest,
   RegistryPackageEntry
 } from './installer-types'
 import { isRecord } from './installer-utils'
+import { deduplicateLocalCapabilities } from './local-installed-capabilities'
 import type { PackageType } from './manifest'
+import type { LoadedKnownRegistries } from './registries'
+import { extractWrapperMeta } from './wrapper-typed-search'
 
 const PACKAGE_TYPES = ['wrapper', 'skill', 'plugin', 'mcp'] as const
+const MAX_CANDIDATES = 256
+const CANDIDATE_LIFETIME_MS = 30 * 60_000
 const silentLogger = { info: (): void => undefined, warn: (): void => undefined }
+
+export interface RememberedCandidate {
+  sessionId: string
+  createdAt: number
+  registry?: LocalRegistry
+  entry?: RegistryPackageEntry
+  deferred?: { type: PackageType; id: string; version?: string }
+  suite?: string
+  prepare?: CapabilityPrepare
+}
+
+export interface CandidateMemoryStore {
+  prune(): void
+  rememberRegistry(
+    sessionId: string,
+    registry: LocalRegistry,
+    entry: RegistryPackageEntry,
+    installed: InstalledPackage[],
+    prepare?: CapabilityPrepare,
+    suite?: string,
+    installedByKey?: ReadonlyMap<string, InstalledPackage>
+  ): CapabilityCandidate
+  rememberDeferredIndex(
+    sessionId: string,
+    entry: CapabilityIndexEntry,
+    installedByKey: ReadonlyMap<string, InstalledPackage>,
+    suite?: string
+  ): CapabilityCandidate
+  rememberLocal(
+    sessionId: string,
+    localEntry: LocalInstalledCapability,
+    cwd?: string
+  ): CapabilityCandidate
+  consumeRemembered(sessionId: string, candidateId: string): RememberedCandidate | undefined
+  resolveLocalInstall(
+    sessionId: string,
+    candidateId: string,
+    context: PhiHostRequestContext,
+    runLocal: (type?: PackageType) => Promise<readonly LocalInstalledCapability[]>,
+    assertCurrent: (ctx: PhiHostRequestContext) => void
+  ): Promise<CapabilityInstallResult>
+  resolveRegistryInstall(
+    candidate: RememberedCandidate | undefined,
+    fallbackOfficial: { type: PackageType; id: string } | undefined,
+    context: PhiHostRequestContext,
+    assertCurrent: (ctx: PhiHostRequestContext) => void
+  ): Promise<
+    | {
+        registry: LocalRegistry
+        entry: RegistryPackageEntry
+        suite?: string
+        prepare?: CapabilityPrepare
+      }
+    | undefined
+  >
+}
+
+export function createCandidateMemoryStore(
+  deps: CapabilityServiceDependencies
+): CandidateMemoryStore {
+  const remembered = new Map<string, RememberedCandidate>()
+  const rememberedLocal = new Map<
+    string,
+    { sessionId: string; createdAt: number; type: PackageType; id: string; enabled: boolean }
+  >()
+  const registrySnapshots = new WeakMap<
+    LocalRegistry,
+    { snapshot: LocalRegistry; entryByKey: Map<string, RegistryPackageEntry> }
+  >()
+
+  function prune(): void {
+    const now = Date.now()
+    for (const [id, candidate] of remembered) {
+      if (now - candidate.createdAt > CANDIDATE_LIFETIME_MS) remembered.delete(id)
+    }
+    for (const [key, candidate] of rememberedLocal) {
+      if (now - candidate.createdAt > CANDIDATE_LIFETIME_MS) rememberedLocal.delete(key)
+    }
+  }
+
+  function getRegistrySnapshot(registry: LocalRegistry): {
+    snapshot: LocalRegistry
+    entryByKey: Map<string, RegistryPackageEntry>
+  } {
+    let cached = registrySnapshots.get(registry)
+    if (!cached) {
+      const snapshot = structuredClone(registry)
+      const entryByKey = new Map<string, RegistryPackageEntry>()
+      for (const item of snapshot.packages) {
+        entryByKey.set(`${item.type}:${item.id}:${item.version}`, item)
+      }
+      cached = { snapshot, entryByKey }
+      registrySnapshots.set(registry, cached)
+    }
+    return cached
+  }
+
+  const localKey = (sessionId: string, candidateId: string): string =>
+    `${sessionId}\0${candidateId}`
+
+  return {
+    prune,
+    rememberRegistry(sessionId, registry, entry, installed, prepare, suite, installedByKey) {
+      prune()
+      while (remembered.size >= MAX_CANDIDATES) remembered.delete(remembered.keys().next().value!)
+      const candidateId = randomUUID()
+      const { snapshot, entryByKey } = getRegistrySnapshot(registry)
+      const fixedEntry =
+        entryByKey.get(`${entry.type}:${entry.id}:${entry.version}`) ?? structuredClone(entry)
+      remembered.set(candidateId, {
+        sessionId,
+        createdAt: Date.now(),
+        registry: snapshot,
+        entry: fixedEntry,
+        ...(suite ? { suite } : {}),
+        ...(prepare ? { prepare } : {})
+      })
+      const current = installedByKey
+        ? installedByKey.get(`${entry.type}:${entry.id}`)
+        : installed.find((item) => item.type === entry.type && item.id === entry.id)
+      return {
+        candidateId,
+        type: entry.type,
+        id: entry.id,
+        version: entry.version,
+        title: entry.title,
+        summary: entry.summary,
+        source: sourceLabel(registry),
+        trust: registry.trust,
+        installed: current !== undefined,
+        enabled: current !== undefined && packageEnabled(current, deps.agentDir),
+        size: entry.size
+      }
+    },
+    rememberDeferredIndex(sessionId, entry, installedByKey, suite) {
+      prune()
+      while (remembered.size >= MAX_CANDIDATES) remembered.delete(remembered.keys().next().value!)
+      const candidateId = randomUUID()
+      remembered.set(candidateId, {
+        sessionId,
+        createdAt: Date.now(),
+        deferred: {
+          type: entry.type,
+          id: entry.id,
+          ...(entry.version ? { version: entry.version } : {})
+        },
+        ...(suite ? { suite } : {})
+      })
+      const current = installedByKey.get(`${entry.type}:${entry.id}`)
+      const trust = entry.trust ?? 'official'
+      const source =
+        entry.source === 'official_package' ? 'Phi Packages' : entry.source || 'Phi Packages'
+      return {
+        candidateId,
+        type: entry.type,
+        id: entry.id,
+        version: entry.version ?? current?.version ?? '1.0.0',
+        title: entry.name,
+        summary: entry.summary,
+        source,
+        trust,
+        installed: current !== undefined || entry.installed === true,
+        enabled:
+          current !== undefined ? packageEnabled(current, deps.agentDir) : entry.installed === true,
+        size: entry.size ?? 0,
+        ...(entry.tools && entry.tools.length > 0 ? { tools: [...entry.tools] } : {})
+      }
+    },
+    rememberLocal(sessionId, localEntry, cwd) {
+      prune()
+      const liveLocal = refreshLocalLiveEnabled(localEntry, deps, cwd)
+      const candidateId = `local:${liveLocal.type}:${liveLocal.id}`
+      const key = localKey(sessionId, candidateId)
+      rememberedLocal.delete(key)
+      while (rememberedLocal.size >= MAX_CANDIDATES) {
+        rememberedLocal.delete(rememberedLocal.keys().next().value!)
+      }
+      rememberedLocal.set(key, {
+        sessionId,
+        createdAt: Date.now(),
+        type: liveLocal.type,
+        id: liveLocal.id,
+        enabled: liveLocal.enabled
+      })
+      return {
+        candidateId,
+        type: liveLocal.type,
+        id: liveLocal.id,
+        version: 'local',
+        title: liveLocal.title,
+        summary: liveLocal.summary,
+        source: liveLocal.source ?? 'local',
+        trust: 'imported',
+        installed: true,
+        enabled: liveLocal.enabled,
+        size: 0,
+        ...(liveLocal.tools && liveLocal.tools.length > 0 ? { tools: [...liveLocal.tools] } : {}),
+        nextAction: liveLocal.enabled ? 'ready' : 'enable'
+      }
+    },
+    consumeRemembered(sessionId, candidateId) {
+      const raw = remembered.get(candidateId)
+      if (raw && raw.sessionId === sessionId) {
+        remembered.delete(candidateId)
+        return raw
+      }
+      return undefined
+    },
+    async resolveLocalInstall(sessionId, candidateId, context, runLocal, assertCurrent) {
+      const rememberedEntry = rememberedLocal.get(localKey(sessionId, candidateId))
+      let resolvedLocal: { type: PackageType; id: string; enabled: boolean } | undefined =
+        rememberedEntry && rememberedEntry.sessionId === sessionId
+          ? { type: rememberedEntry.type, id: rememberedEntry.id, enabled: rememberedEntry.enabled }
+          : undefined
+      if (!resolvedLocal) {
+        const parsed = parseLocalCandidateId(candidateId)
+        if (parsed && deps.listLocalInstalledCapabilities) {
+          const localCaps = await runLocal(parsed.type)
+          if (context.signal?.aborted) return cancelled()
+          assertCurrent(context)
+          const matched = deduplicateLocalCapabilities(localCaps, parsed.type).get(
+            `${parsed.type}:${parsed.id}`
+          )
+          if (matched) {
+            resolvedLocal = { type: matched.type, id: matched.id, enabled: matched.enabled }
+          }
+        }
+      }
+      if (!resolvedLocal) throw new Error('安装候选无效或已过期；请在当前会话重新搜索')
+      if (resolvedLocal.enabled) {
+        return {
+          ok: true,
+          installed: false,
+          status: 'already_ready',
+          message: `本地能力 ${resolvedLocal.type}:${resolvedLocal.id} 已就绪，无需重复安装，请直接按其原生协议使用。`
+        }
+      }
+      return {
+        ok: false,
+        installed: false,
+        status: 'manual_enable_required',
+        message: `本地能力 ${resolvedLocal.type}:${resolvedLocal.id} 当前处于禁用状态，无法通过远程目录下载；请在 Phi 能力/连接器设置中手动启用后再使用。`
+      }
+    },
+    async resolveRegistryInstall(candidate, fallbackOfficial, context, assertCurrent) {
+      if (candidate?.registry && candidate.entry) {
+        return {
+          registry: candidate.registry,
+          entry: candidate.entry,
+          ...(candidate.suite ? { suite: candidate.suite } : {}),
+          ...(candidate.prepare ? { prepare: candidate.prepare } : {})
+        }
+      }
+      const target = candidate?.deferred ?? fallbackOfficial
+      if (!target) return undefined
+      const loaded = await deps.loadRegistries(target.type)
+      if (context.signal?.aborted) return undefined
+      assertCurrent(context)
+      const registries = fallbackOfficial
+        ? loaded.registries.filter(isOfficialSource)
+        : loaded.registries
+      const preferred = collectPreferredRegistryEntries(registries, target.type)
+      const matched = preferred.get(`${target.type}:${target.id}`)
+      if (!matched) return undefined
+      const snapshot = structuredClone(matched.registry)
+      const fixedEntry = snapshot.packages.find(
+        (item) =>
+          item.type === matched.entry.type &&
+          item.id === matched.entry.id &&
+          item.version === matched.entry.version
+      )
+      if (!fixedEntry) return undefined
+      return {
+        registry: snapshot,
+        entry: fixedEntry,
+        ...(candidate?.suite ? { suite: candidate.suite } : {}),
+        ...(candidate?.prepare ? { prepare: candidate.prepare } : {})
+      }
+    }
+  }
+}
+
+export type OfficialSearchResult = Awaited<
+  ReturnType<NonNullable<CapabilityServiceDependencies['searchOfficial']>>
+>
 
 export function relevantPackageKeys(
   plan: InstallPlan,
@@ -284,4 +589,208 @@ export function approvalPackages(
   }
   for (const root of roots) visit(root)
   return [...result.values()]
+}
+
+export function refreshLocalLiveEnabled(
+  local: LocalInstalledCapability,
+  deps: Pick<CapabilityServiceDependencies, 'agentDir' | 'cacheLocalByGeneration'>,
+  cwd?: string
+): LocalInstalledCapability {
+  if (!deps.cacheLocalByGeneration) return local
+  if (local.type === 'skill' && (local.source === 'project' || local.source === 'user')) {
+    try {
+      const enabled = isEnabled(
+        { key: `skill:${local.id}`, source: local.source },
+        { agentDir: deps.agentDir, ...(cwd ? { projectDir: cwd } : {}), logger: silentLogger }
+      )
+      return enabled === local.enabled ? local : { ...local, enabled }
+    } catch {
+      return local
+    }
+  }
+  if (local.type === 'mcp' && local.source === 'local') {
+    try {
+      const config = readMcpConfig(deps.agentDir)
+      const raw = isRecord(config.mcpServers) ? config.mcpServers[local.id] : undefined
+      if (!isRecord(raw)) return local
+      const disabled = new Set(readDisabledMcpServerNames(deps.agentDir))
+      const enabled = isInjectedMcpServer(local.id, raw, disabled.has(local.id))
+      return enabled === local.enabled ? local : { ...local, enabled }
+    } catch {
+      return local
+    }
+  }
+  return local
+}
+
+export function shadowCandidateWithLocal(
+  base: CapabilityCandidate,
+  local: LocalInstalledCapability | undefined
+): CapabilityCandidate {
+  if (!local) return base
+  return {
+    ...base,
+    title:
+      local.title.trim().length > 0 &&
+      (local.type !== 'mcp' || !local.fallbackSummary || local.title !== local.id)
+        ? local.title
+        : base.title,
+    summary:
+      !local.fallbackSummary && local.summary.trim().length > 0 ? local.summary : base.summary,
+    installed: true,
+    enabled: local.enabled,
+    ...(local.tools && local.tools.length > 0 ? { tools: [...local.tools] } : {})
+  }
+}
+
+export function executeOfficialSearchWithTimeout(
+  searchOfficial: CapabilityServiceDependencies['searchOfficial'],
+  query: string,
+  type: PackageType | undefined,
+  officialTimeoutMs: number,
+  context: PhiHostRequestContext
+): Promise<{ result: OfficialSearchResult; timedOut: boolean }> {
+  if (!searchOfficial) {
+    return Promise.resolve({ result: { matches: [], available: false }, timedOut: false })
+  }
+  const controller = new AbortController()
+  const onParentAbort = (): void => controller.abort(context.signal?.reason)
+  if (context.signal?.aborted) {
+    controller.abort(context.signal.reason)
+  } else {
+    context.signal?.addEventListener('abort', onParentAbort, { once: true })
+  }
+  let searchPromise: Promise<OfficialSearchResult>
+  try {
+    searchPromise = searchOfficial(query, type, controller.signal)
+  } catch (error) {
+    context.signal?.removeEventListener('abort', onParentAbort)
+    return Promise.resolve({
+      result: {
+        matches: [],
+        available: false,
+        notice: `官网目录暂不可用：${errorMessage(error)}`
+      },
+      timedOut: false
+    })
+  }
+  searchPromise.catch(() => undefined)
+
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true
+      controller.abort(new Error('official search timeout'))
+      reject(new Error('official search timeout'))
+    }, officialTimeoutMs)
+    timer.unref?.()
+  })
+
+  return Promise.race([searchPromise, timeoutPromise])
+    .then((result) => ({ result, timedOut: false }))
+    .catch((error): { result: OfficialSearchResult; timedOut: boolean } => {
+      if (context.signal?.aborted) throw error
+      if (timedOut) {
+        return {
+          result: {
+            matches: [],
+            available: false,
+            notice: '官网目录响应超时，已展示本地与缓存目录结果'
+          },
+          timedOut: true
+        }
+      }
+      return {
+        result: {
+          matches: [],
+          available: false,
+          notice: `官网目录暂不可用：${errorMessage(error)}`
+        },
+        timedOut: false
+      }
+    })
+    .finally(() => {
+      if (timer !== undefined) clearTimeout(timer)
+      context.signal?.removeEventListener('abort', onParentAbort)
+    })
+}
+
+export function findDirectDetailInRegistries(
+  loaded: LoadedKnownRegistries,
+  localByKey: Map<string, LocalInstalledCapability>,
+  rawTarget: string,
+  wrapperSupported: boolean
+): TypedUnifiedSelectionItem | undefined {
+  const preferred = collectPreferredRegistryEntries(loaded.registries)
+  if (!wrapperSupported) {
+    for (const [k, v] of preferred) if (v.entry.type === 'wrapper') preferred.delete(k)
+    for (const [k, v] of localByKey) if (v.type === 'wrapper') localByKey.delete(k)
+  }
+  let bestRank = 0
+  let bestItem: TypedUnifiedSelectionItem | undefined
+  const seenKeys = new Set<string>()
+  for (const [key, { registry, entry }] of preferred) {
+    seenKeys.add(key)
+    const local = localByKey.get(key)
+    const wMeta =
+      entry.type === 'wrapper'
+        ? extractWrapperMeta({ id: entry.id, title: entry.title, category: entry.category })
+        : undefined
+    const rank = scoreDirectDetailTarget(rawTarget, {
+      type: entry.type,
+      id: entry.id,
+      wrapperKind: wMeta?.wrapperKind
+    })
+    if (rank > bestRank) {
+      bestRank = rank
+      bestItem = {
+        registry,
+        entry,
+        ...(local ? { local } : {}),
+        ...(wMeta?.wrapperKind ? { wrapperKind: wMeta.wrapperKind } : {}),
+        ...(wMeta?.familyId ? { familyId: wMeta.familyId } : {})
+      }
+    }
+  }
+  for (const [key, local] of localByKey) {
+    if (seenKeys.has(key)) continue
+    const wMeta =
+      local.type === 'wrapper'
+        ? extractWrapperMeta({ id: local.id, title: local.title, tools: local.tools })
+        : undefined
+    const rank = scoreDirectDetailTarget(rawTarget, {
+      type: local.type,
+      id: local.id,
+      wrapperKind: wMeta?.wrapperKind
+    })
+    if (rank > bestRank) {
+      bestRank = rank
+      bestItem = {
+        local,
+        ...(wMeta?.wrapperKind ? { wrapperKind: wMeta.wrapperKind } : {}),
+        ...(wMeta?.familyId ? { familyId: wMeta.familyId } : {})
+      }
+    }
+  }
+  return bestItem
+}
+
+export async function prepareApprovedContent(
+  registry: LocalRegistry,
+  request: PackageRequest,
+  options: InstallerOptions,
+  signal?: AbortSignal
+): Promise<LocalRegistry> {
+  return prepareContentPackageInstall(registry, request, {
+    agentDir: options.agentDir,
+    appVersion: options.appVersion,
+    fetch: (input, init) =>
+      fetch(input, {
+        ...init,
+        signal: signal
+          ? AbortSignal.any([signal, ...(init?.signal ? [init.signal] : [])])
+          : init?.signal
+      })
+  })
 }

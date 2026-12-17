@@ -143,6 +143,7 @@ export function parseRegistryEntry(value: unknown, index: number): RegistryPacka
   const group = parseSkillGroupEntry(entry)
   const overview = parseConnectorOverview(entry, index)
   const changelog = parseChangelog(entry.changelog)
+  const routingMeta = parseOptionalRoutingMetadata(entry)
   return {
     id: entry.id,
     type: entry.type,
@@ -164,8 +165,79 @@ export function parseRegistryEntry(value: unknown, index: number): RegistryPacka
     ...(typeof entry.preview === 'string' ? { preview: entry.preview } : {}),
     ...(iconAsset ? { iconAsset } : {}),
     ...(manifestAsset ? { manifestAsset } : {}),
-    ...(changelog ? { changelog } : {})
+    ...(changelog ? { changelog } : {}),
+    ...routingMeta
   }
+}
+
+function sanitizeOptionalStringList(
+  value: unknown,
+  maxItems: number,
+  maxLen: number
+): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed || trimmed.length > maxLen || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+    if (out.length >= maxItems) break
+  }
+  return out.length > 0 ? out : undefined
+}
+
+function parseOptionalRoutingMetadata(
+  entry: Record<string, unknown>
+): Partial<RegistryPackageEntry> {
+  const out: Partial<RegistryPackageEntry> = {}
+  if (typeof entry.entry === 'string' && entry.entry.trim() && entry.entry.length <= 128) {
+    out.entry = entry.entry.trim()
+  }
+  if (
+    entry.wrapperKind === 'module' ||
+    entry.wrapperKind === 'subworkflow' ||
+    entry.wrapperKind === 'workflow'
+  ) {
+    out.wrapperKind = entry.wrapperKind
+  }
+  for (const key of [
+    'familyId',
+    'primaryTool',
+    'operation',
+    'stage',
+    'executionLocality'
+  ] as const) {
+    const val = entry[key]
+    if (typeof val === 'string' && val.trim() && val.length <= 128) {
+      out[key] = val.trim()
+    }
+  }
+  for (const key of [
+    'requiredSteps',
+    'optionalSteps',
+    'includedTools',
+    'inputs',
+    'outputs',
+    'aliases',
+    'tags',
+    'tools',
+    'attachTo',
+    'platforms'
+  ] as const) {
+    const list = sanitizeOptionalStringList(entry[key], 64, 160)
+    if (list) out[key] = list
+  }
+  for (const key of ['useWhen', 'avoidWhen'] as const) {
+    const list = sanitizeOptionalStringList(entry[key], 3, 240)
+    if (list) out[key] = list
+  }
+  if (typeof entry.authRequired === 'boolean') {
+    out.authRequired = entry.authRequired
+  }
+  return out
 }
 
 /**

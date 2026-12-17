@@ -11,50 +11,41 @@ import {
 } from 'node:fs'
 import { join, resolve } from 'node:path'
 
-import { listInstalledPlugins } from '../plugins/loader'
 import { getPhiAgentDir } from '../runtime-paths'
-import { listWrapperCatalog } from '../wrappers/catalog'
-import { listWrapperCompositionCatalog } from '../wrappers/composition/discovery'
-import { extractWrapperManifestTools } from '../wrappers/composition/manifest'
+import {
+  MAX_INSTALLED_WRAPPERS,
+  VALID_INDEX_TYPES,
+  clampStringList,
+  clampText,
+  collectInstalledPluginEntries,
+  collectInstalledSkillAndMcpEntries,
+  collectInstalledWrapperEntries,
+  extractUseAvoidClauses,
+  inferModuleFamilyAndOperation,
+  inferSubworkflowStage,
+  inferWrapperKind,
+  isRecord,
+  parseRegistryPackagesForIndex,
+  readCustomRegistryEntries,
+  validAuthKind,
+  validLocality,
+  validTrust
+} from './capability-index-collectors'
 import { officialConnectorRegistryDirectory } from './official-connector-cache'
 import { officialWebsiteRegistryDirectory } from './official-website-cache'
 
-export const CAPABILITY_INDEX_SCHEMA_VERSION = 1
+export {
+  extractUseAvoidClauses,
+  inferModuleFamilyAndOperation,
+  inferSubworkflowStage,
+  inferWrapperKind
+}
+
+export const CAPABILITY_INDEX_SCHEMA_VERSION = 2
 
 const GENERATION_HASH_RE = /^[a-f0-9]{64}$/
 const MAX_INDEX_FILE_BYTES = 8 * 1024 * 1024
 const MAX_METADATA_FILE_BYTES = 64 * 1024
-const MAX_CATALOG_ENTRIES = 8192
-const MAX_INSTALLED_WRAPPERS = 512
-
-const VALID_INDEX_TYPES = new Set(['plugin', 'skill', 'mcp', 'wrapper'])
-const VALID_WRAPPER_KINDS = new Set(['module', 'subworkflow', 'workflow'])
-const VALID_LOCALITIES = new Set([
-  'worker_local',
-  'target_bound',
-  'desktop_host_bound',
-  'desktop_remote_safe',
-  'remote_worker_supported'
-])
-
-/**
- * Multi-token tool families that must not be split at the first hyphen when
- * deriving `familyId` / `primaryTool` from module IDs.
- */
-const COMPOUND_TOOL_FAMILIES = [
-  'cellranger-arc',
-  'cellranger-multi',
-  'cellranger-atac',
-  'gatk4-spark',
-  'picard-tools',
-  'bedtools-genomecov',
-  'ucsc-bedgraphtobigwig',
-  'ucsc-wigtobigwig',
-  'ucsc-bedtobigbed',
-  'r-seurat',
-  'r-deseq2',
-  'r-edger'
-] as const
 
 export type CapabilityIndexType = 'plugin' | 'skill' | 'mcp' | 'wrapper'
 export type WrapperKind = 'module' | 'subworkflow' | 'workflow'
@@ -73,6 +64,8 @@ export interface CapabilityIndexEntry {
   readonly name: string
   readonly summary: string
   readonly source: string
+  readonly trust?: 'official' | 'builtin' | 'imported'
+  readonly size?: number
   readonly version?: string
   readonly installed?: boolean
   readonly entry?: string
@@ -82,6 +75,12 @@ export interface CapabilityIndexEntry {
   readonly familyId?: string
   readonly primaryTool?: string
   readonly operation?: string
+  readonly stage?: string
+  readonly requiredSteps?: readonly string[]
+  readonly optionalSteps?: readonly string[]
+  readonly includedTools?: readonly string[]
+  readonly useWhen?: readonly string[]
+  readonly avoidWhen?: readonly string[]
   readonly attachTo?: readonly string[]
   readonly platforms?: readonly string[]
   readonly executionLocality?: string
@@ -91,6 +90,8 @@ export interface CapabilityIndexEntry {
   readonly inputs?: readonly string[]
   readonly outputs?: readonly string[]
   readonly authRequired?: boolean
+  readonly authKind?: 'oauth' | 'api-key'
+  readonly authUrl?: string
 }
 
 export interface CapabilityIndexCounts {
@@ -131,9 +132,20 @@ interface MemoryCacheBucket {
   readonly sourceFingerprint: string
   readonly metadata: CapabilityIndexMetadata
   readonly entries: readonly CapabilityIndexEntry[]
+  readonly catalogEntries: readonly CapabilityIndexEntry[]
+}
+
+interface CwdCacheBucket {
+  readonly sourceFingerprint: string
+  readonly cwdFingerprint: string
+  readonly metadata: CapabilityIndexMetadata
+  readonly entries: readonly CapabilityIndexEntry[]
 }
 
 const memoryCache = new Map<string, MemoryCacheBucket>()
+const cwdMemoryCache = new Map<string, CwdCacheBucket>()
+const dirStatCache = new Map<string, { mtimeMs: number; fp: string }>()
+const pointerGenCache = new Map<string, { mtimeMs: number; size: number; generation: string }>()
 
 export function capabilityIndexDirectory(agentDir = getPhiAgentDir()): string {
   return join(resolve(agentDir), 'cache', 'capabilities')
@@ -142,131 +154,57 @@ export function capabilityIndexDirectory(agentDir = getPhiAgentDir()): string {
 export function capabilityIndexEntryKey(
   entry: Pick<CapabilityIndexEntry, 'type' | 'id' | 'source' | 'installed'>
 ): string {
-  // Installed local entries and official catalog entries with the same type+id
-  // are distinguished only when keeping both; canonical key is type:id:scope.
   return `${entry.type}:${entry.id}:${entry.installed ? 'installed' : 'catalog'}`
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
-
-function clampText(value: unknown, maxChars: number): string {
-  if (typeof value !== 'string') return ''
-  const normalized = value.replace(/\s+/g, ' ').trim()
-  return normalized.length <= maxChars ? normalized : normalized.slice(0, maxChars)
-}
-
-function clampStringList(value: unknown, maxItems: number, maxChars: number): string[] | undefined {
-  if (!Array.isArray(value)) return undefined
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const item of value) {
-    const text = clampText(item, maxChars)
-    if (!text || seen.has(text)) continue
-    seen.add(text)
-    out.push(text)
-    if (out.length >= maxItems) break
-  }
-  return out.length > 0 ? out : undefined
-}
-
-function validLocality(value: unknown): string | undefined {
-  return typeof value === 'string' && VALID_LOCALITIES.has(value) ? value : undefined
-}
-
-/**
- * Derive wrapper granularity (`module | subworkflow | workflow`) strictly from
- * explicit metadata, registry category, or canonical ID prefix.
- */
-export function inferWrapperKind(input: {
-  id: string
-  category?: string
-  wrapperKind?: unknown
-}): WrapperKind | undefined {
-  if (typeof input.wrapperKind === 'string' && VALID_WRAPPER_KINDS.has(input.wrapperKind)) {
-    return input.wrapperKind as WrapperKind
-  }
-  const cat = input.category?.trim().toLowerCase()
-  if (cat === 'modules' || cat === 'module') return 'module'
-  if (cat === 'subworkflows' || cat === 'subworkflow') return 'subworkflow'
-  if (cat === 'workflows' || cat === 'workflow') return 'workflow'
-
-  const lowerId = input.id.trim().toLowerCase()
-  if (/^(?:module[-_]|(?:[^/]+\/)?modules\/)/.test(lowerId)) return 'module'
-  if (/^(?:subworkflow[-_]|(?:[^/]+\/)?subworkflows\/)/.test(lowerId)) return 'subworkflow'
-  if (/^(?:workflow[-_]|(?:[^/]+\/)?workflows\/)/.test(lowerId)) return 'workflow'
-  return undefined
-}
-
-/**
- * Derive `familyId`, `primaryTool`, and optional `operation` for a module
- * wrapper without truncating meaningful suffixes (`bowtie2`, `cellranger-arc`).
- */
-export function inferModuleFamilyAndOperation(
-  id: string,
-  wrapperKind: WrapperKind | undefined,
-  tools?: readonly string[]
-): { familyId?: string; primaryTool?: string; operation?: string } {
-  if (wrapperKind !== 'module') return {}
-  const body = id
-    .trim()
-    .toLowerCase()
-    .replace(/^(?:(?:[^/]+\/)?modules\/|module-nf-core-|module-local-|module-)/, '')
-  if (!body) return {}
-
-  // Check declared compound tool families first so e.g. `cellranger-arc-mkfastq`
-  // keeps `cellranger-arc` intact rather than splitting into `cellranger`.
-  for (const compound of COMPOUND_TOOL_FAMILIES) {
-    if (body === compound) {
-      return { familyId: compound, primaryTool: compound }
-    }
-    if (body.startsWith(`${compound}-`)) {
-      const op = body.slice(compound.length + 1)
-      return { familyId: compound, primaryTool: compound, ...(op ? { operation: op } : {}) }
-    }
-  }
-
-  // Also check if declared tools contain a multi-segment match at the start of body.
-  if (tools && tools.length > 0) {
-    const normalizedTools = tools
-      .map((t) => t.trim().toLowerCase())
-      .filter((t) => t.includes('-'))
-      .sort((a, b) => b.length - a.length)
-    for (const tool of normalizedTools) {
-      if (body === tool) return { familyId: tool, primaryTool: tool }
-      if (body.startsWith(`${tool}-`)) {
-        const op = body.slice(tool.length + 1)
-        return { familyId: tool, primaryTool: tool, ...(op ? { operation: op } : {}) }
-      }
-    }
-  }
-
-  const dashIndex = body.indexOf('-')
-  if (dashIndex <= 0) {
-    return { familyId: body, primaryTool: body }
-  }
-  const family = body.slice(0, dashIndex)
-  const operation = body.slice(dashIndex + 1)
-  return {
-    familyId: family,
-    primaryTool: family,
-    ...(operation ? { operation } : {})
-  }
-}
-
 function readRegistryPointerGeneration(cacheRoot: string): string {
+  const pointerPath = join(cacheRoot, 'current.json')
   try {
-    const raw = readFileSync(join(cacheRoot, 'current.json'), 'utf8')
+    const st = lstatSync(pointerPath)
+    if (!st.isFile()) {
+      pointerGenCache.delete(pointerPath)
+      return ''
+    }
+    const mtimeMs = Math.trunc(st.mtimeMs)
+    const cached = pointerGenCache.get(pointerPath)
+    if (cached && cached.mtimeMs === mtimeMs && cached.size === st.size) {
+      return cached.generation
+    }
+    const raw = readFileSync(pointerPath, 'utf8')
     const parsed: unknown = JSON.parse(raw)
-    if (
+    const generation =
       isRecord(parsed) &&
       typeof parsed.generation === 'string' &&
       GENERATION_HASH_RE.test(parsed.generation)
-    ) {
-      return parsed.generation
-    }
+        ? parsed.generation
+        : ''
+    pointerGenCache.set(pointerPath, { mtimeMs, size: st.size, generation })
+    return generation
+  } catch {
+    pointerGenCache.delete(pointerPath)
     return ''
+  }
+}
+
+export function hasDiskOfficialCapabilityCatalog(agentDir = getPhiAgentDir()): boolean {
+  const resolved = resolve(agentDir)
+  try {
+    if (readRegistryPointerGeneration(officialWebsiteRegistryDirectory(resolved))) return true
+  } catch {
+    // ignore
+  }
+  try {
+    if (readRegistryPointerGeneration(officialConnectorRegistryDirectory(resolved))) return true
+  } catch {
+    // ignore
+  }
+  return false
+}
+
+function statFileFingerprint(filePath: string): string {
+  try {
+    const st = lstatSync(filePath)
+    return st.isFile() ? `${Math.trunc(st.mtimeMs)}:${st.size}` : ''
   } catch {
     return ''
   }
@@ -276,6 +214,9 @@ function statDirFingerprint(dirPath: string): string {
   try {
     const st = lstatSync(dirPath)
     if (!st.isDirectory()) return ''
+    const mtimeMs = Math.trunc(st.mtimeMs)
+    const cached = dirStatCache.get(dirPath)
+    if (cached && cached.mtimeMs === mtimeMs) return cached.fp
     const entries = readdirSync(dirPath, { withFileTypes: true })
       .map((entry) => {
         try {
@@ -286,17 +227,15 @@ function statDirFingerprint(dirPath: string): string {
         }
       })
       .sort()
-    return `${Math.trunc(st.mtimeMs)}[${entries.join(',')}]`
+    const fp = `${mtimeMs}[${entries.join(',')}]`
+    dirStatCache.set(dirPath, { mtimeMs, fp })
+    return fp
   } catch {
+    dirStatCache.delete(dirPath)
     return ''
   }
 }
 
-/**
- * Compute a fast, stat-only fingerprint of global capability sources
- * (official registry pointers + installed package directories) without
- * parsing YAML, JSON manifests, or Markdown files.
- */
 export function computeGlobalSourceFingerprint(agentDir: string): string {
   const resolved = resolve(agentDir)
   const parts: string[] = [`v:${CAPABILITY_INDEX_SCHEMA_VERSION}`]
@@ -312,96 +251,30 @@ export function computeGlobalSourceFingerprint(agentDir: string): string {
   } catch {
     parts.push('conn:')
   }
+  parts.push(`reg:${statFileFingerprint(join(resolved, 'state', 'registries.json'))}`)
+  parts.push(`gh:${statFileFingerprint(join(resolved, 'state', 'github-sources.json'))}`)
+  parts.push(`mcpjson:${statFileFingerprint(join(resolved, 'mcp.json'))}`)
   for (const sub of ['wrappers', 'plugins', 'skills', 'mcp', 'packages']) {
     parts.push(`${sub}:${statDirFingerprint(join(resolved, sub))}`)
   }
   return createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 32)
 }
 
-function parseRegistryPackagesForIndex(raw: unknown): {
-  entries: CapabilityIndexEntry[]
-  incomplete: boolean
-  warnings: string[]
-} {
-  if (!isRecord(raw) || !Array.isArray(raw.packages)) {
-    return { entries: [], incomplete: false, warnings: [] }
-  }
-  const entries: CapabilityIndexEntry[] = []
-  const warnings: string[] = []
-  let incomplete = false
-
-  for (const item of raw.packages) {
-    if (entries.length >= MAX_CATALOG_ENTRIES) {
-      incomplete = true
-      warnings.push(`catalog entries capped at ${MAX_CATALOG_ENTRIES}`)
-      break
-    }
-    if (!isRecord(item)) continue
-    const typeRaw = clampText(item.type, 32)
-    if (!VALID_INDEX_TYPES.has(typeRaw)) continue
-    const type = typeRaw as CapabilityIndexType
-    const id = clampText(item.id, 256)
-    const name = clampText(item.title ?? item.name ?? id, 256) || id
-    const summary = clampText(item.summary, 512)
-    if (!id) continue
-
-    const category = clampText(item.category, 64) || undefined
-    const version = clampText(item.version, 64) || undefined
-    const source = clampText(item.source, 64) || 'official_package'
-    const tags = clampStringList(
-      [
-        ...(Array.isArray(item.tags) ? item.tags : []),
-        ...(Array.isArray(item.keywords) ? item.keywords : [])
-      ],
-      32,
-      128
-    )
-    const aliases = clampStringList(item.aliases, 32, 128)
-    const tools = clampStringList(item.tools, 32, 128)
-    const platforms = clampStringList(item.platforms, 16, 32)
-    const executionLocality = validLocality(item.executionLocality)
-    const inputs = clampStringList(item.inputs, 64, 256)
-    const outputs = clampStringList(item.outputs, 64, 256)
-    const attachTo = clampStringList(item.attachTo, 16, 64)
-    const entryName = clampText(item.entry, 128) || undefined
-    const authRequired = typeof item.authRequired === 'boolean' ? item.authRequired : undefined
-
-    const wrapperKind =
-      type === 'wrapper'
-        ? inferWrapperKind({ id, category, wrapperKind: item.wrapperKind })
-        : undefined
-    const moduleMeta =
-      type === 'wrapper' ? inferModuleFamilyAndOperation(id, wrapperKind, tools) : {}
-
-    entries.push({
-      id,
-      type,
-      name,
-      summary,
-      source,
-      installed: false,
-      ...(version ? { version } : {}),
-      ...(entryName ? { entry: entryName } : {}),
-      ...(category ? { category } : {}),
-      ...(wrapperKind ? { wrapperKind } : {}),
-      ...(moduleMeta.familyId ? { familyId: moduleMeta.familyId } : {}),
-      ...(moduleMeta.primaryTool ? { primaryTool: moduleMeta.primaryTool } : {}),
-      ...(moduleMeta.operation ? { operation: moduleMeta.operation } : {}),
-      ...(attachTo ? { attachTo } : {}),
-      ...(platforms ? { platforms } : {}),
-      ...(executionLocality ? { executionLocality } : {}),
-      ...(aliases ? { aliases } : {}),
-      ...(tags ? { tags } : {}),
-      ...(tools ? { tools } : {}),
-      ...(inputs ? { inputs } : {}),
-      ...(outputs ? { outputs } : {}),
-      ...(authRequired !== undefined ? { authRequired } : {})
-    })
-  }
-  return { entries, incomplete, warnings }
+function computeCwdSourceFingerprint(cwd: string): string {
+  const resolved = resolve(cwd)
+  return [
+    statDirFingerprint(join(resolved, '.phi', 'wrappers')),
+    statDirFingerprint(join(resolved, '.phi', 'plugins')),
+    statDirFingerprint(join(resolved, '.phi', 'skills')),
+    statDirFingerprint(join(resolved, '.pi', 'skills')),
+    statDirFingerprint(join(resolved, '.omp', 'skills'))
+  ].join('|')
 }
 
-function readDiskRegistryEntries(cacheRoot: string): {
+function readDiskRegistryEntries(
+  cacheRoot: string,
+  sourceLabel = 'official_package'
+): {
   entries: CapabilityIndexEntry[]
   incomplete: boolean
   warnings: string[]
@@ -409,149 +282,15 @@ function readDiskRegistryEntries(cacheRoot: string): {
   const generation = readRegistryPointerGeneration(cacheRoot)
   if (!generation) return { entries: [], incomplete: false, warnings: [] }
   try {
-    const indexPath = join(cacheRoot, 'generations', generation, 'index.json')
-    const raw = readFileSync(indexPath, 'utf8')
-    return parseRegistryPackagesForIndex(JSON.parse(raw) as unknown)
-  } catch {
-    return { entries: [], incomplete: true, warnings: [`failed to read registry ${cacheRoot}`] }
-  }
-}
-
-function collectInstalledWrapperEntries(
-  agentDir: string,
-  cwd?: string
-): { entries: CapabilityIndexEntry[]; incomplete: boolean } {
-  const byId = new Map<string, CapabilityIndexEntry>()
-  try {
-    for (const entry of listWrapperCompositionCatalog({
-      agentDir,
-      ...(cwd ? { projectDir: cwd } : {})
-    })) {
-      const manifest = entry.manifest
-      if (!manifest?.id) continue
-      const id = clampText(manifest.id, 256)
-      if (!id) continue
-      const rawManifest = manifest as unknown as Record<string, unknown>
-      const name = clampText(manifest.name || id, 256) || id
-      const packageId = entry.packageId ? clampText(entry.packageId, 256) : undefined
-      const tags = clampStringList([entry.toolFamily, entry.packageId], 32, 256)
-      const tools = clampStringList(
-        extractWrapperManifestTools(manifest, entry.toolFamily, {
-          wrapperDir: entry.wrapperDir,
-          componentDir: entry.componentDir
-        }),
-        32,
-        64
-      )
-      const platforms = clampStringList(rawManifest.platforms, 16, 32)
-      const inputs = clampStringList(rawManifest.inputs, 64, 256)
-      const outputs = clampStringList(rawManifest.outputs, 64, 256)
-      const version = clampText(rawManifest.version, 64) || undefined
-      const executionLocality = validLocality(rawManifest.executionLocality)
-      const wrapperKind = inferWrapperKind({
-        id: packageId ?? id,
-        category: typeof rawManifest.category === 'string' ? rawManifest.category : undefined,
-        wrapperKind: rawManifest.wrapperKind
-      })
-      const moduleMeta = inferModuleFamilyAndOperation(packageId ?? id, wrapperKind, tools)
-      byId.set(id, {
-        id,
-        type: 'wrapper',
-        name,
-        summary: clampText(manifest.summary || '', 512),
-        source: packageId ? 'official_package' : 'local_custom',
-        installed: true,
-        entry: id,
-        ...(packageId ? { packageId } : {}),
-        ...(version ? { version } : {}),
-        ...(wrapperKind ? { wrapperKind } : {}),
-        ...(moduleMeta.familyId ? { familyId: moduleMeta.familyId } : {}),
-        ...(moduleMeta.primaryTool ? { primaryTool: moduleMeta.primaryTool } : {}),
-        ...(moduleMeta.operation ? { operation: moduleMeta.operation } : {}),
-        ...(platforms ? { platforms } : {}),
-        ...(executionLocality ? { executionLocality } : {}),
-        ...(tags ? { tags } : {}),
-        ...(tools ? { tools } : {}),
-        ...(inputs ? { inputs } : {}),
-        ...(outputs ? { outputs } : {})
-      })
-    }
-  } catch {
-    // Best-effort composition wrapper discovery.
-  }
-
-  try {
-    for (const wrapper of listWrapperCatalog(agentDir)) {
-      const manifest = wrapper.manifest
-      if (!manifest?.id) continue
-      if (manifest.registryStatus === 'retired' || manifest.registryStatus === 'blocked') continue
-      const id = clampText(manifest.id, 256)
-      if (!id || byId.has(id)) continue
-      const rawManifest = manifest as unknown as Record<string, unknown>
-      const name = clampText(manifest.name || id, 256) || id
-      const tags = manifest.shortId ? clampStringList([manifest.shortId], 32, 256) : undefined
-      const platforms = clampStringList(rawManifest.platforms, 16, 32)
-      const inputs = clampStringList(rawManifest.inputs, 64, 256)
-      const outputs = clampStringList(rawManifest.outputs, 64, 256)
-      const version = clampText(rawManifest.version, 64) || undefined
-      const executionLocality = validLocality(rawManifest.executionLocality)
-      const wrapperKind = inferWrapperKind({
-        id,
-        category: typeof rawManifest.category === 'string' ? rawManifest.category : undefined,
-        wrapperKind: rawManifest.wrapperKind
-      })
-      const moduleMeta = inferModuleFamilyAndOperation(id, wrapperKind)
-      byId.set(id, {
-        id,
-        type: 'wrapper',
-        name,
-        summary: clampText(manifest.summary || '', 512),
-        source: 'local_custom',
-        installed: true,
-        entry: id,
-        ...(version ? { version } : {}),
-        ...(wrapperKind ? { wrapperKind } : {}),
-        ...(moduleMeta.familyId ? { familyId: moduleMeta.familyId } : {}),
-        ...(moduleMeta.primaryTool ? { primaryTool: moduleMeta.primaryTool } : {}),
-        ...(moduleMeta.operation ? { operation: moduleMeta.operation } : {}),
-        ...(platforms ? { platforms } : {}),
-        ...(executionLocality ? { executionLocality } : {}),
-        ...(tags ? { tags } : {}),
-        ...(inputs ? { inputs } : {}),
-        ...(outputs ? { outputs } : {})
-      })
-    }
-  } catch {
-    // Best-effort legacy wrapper discovery.
-  }
-
-  const all = [...byId.values()]
-  return {
-    entries: all.slice(0, MAX_INSTALLED_WRAPPERS),
-    incomplete: all.length > MAX_INSTALLED_WRAPPERS
-  }
-}
-
-function collectInstalledPluginEntries(agentDir: string, cwd?: string): CapabilityIndexEntry[] {
-  try {
-    return listInstalledPlugins({ agentDir, ...(cwd ? { projectDir: cwd } : {}) }).map((plugin) => {
-      const id = clampText(plugin.id, 256)
-      const name = clampText(plugin.manifest.title || id, 256) || id
-      const summary = clampText(plugin.manifest.summary || '', 512)
-      const primaryAgent = plugin.agents[0]?.name
-      return {
-        id,
-        type: 'plugin' as const,
-        name,
-        summary,
-        source: 'installed_plugin',
-        installed: true,
-        ...(plugin.version ? { version: clampText(plugin.version, 64) } : {}),
-        ...(primaryAgent ? { entry: clampText(primaryAgent, 128) } : {})
-      }
+    const genDir = join(cacheRoot, 'generations', generation)
+    const raw = readFileSync(join(genDir, 'index.json'), 'utf8')
+    return parseRegistryPackagesForIndex(JSON.parse(raw) as unknown, {
+      sourceLabel,
+      trust: 'official',
+      registryDir: genDir
     })
   } catch {
-    return []
+    return { entries: [], incomplete: true, warnings: [`failed to read registry ${cacheRoot}`] }
   }
 }
 
@@ -609,6 +348,11 @@ function sanitizePersistedEntry(raw: unknown): CapabilityIndexEntry | undefined 
   const name = clampText(raw.name ?? id, 256) || id
   const summary = clampText(raw.summary, 512)
   const source = clampText(raw.source, 64) || 'official_package'
+  const trust = validTrust(raw.trust)
+  const size =
+    typeof raw.size === 'number' && Number.isFinite(raw.size) && raw.size >= 0
+      ? Math.trunc(raw.size)
+      : undefined
   const version = clampText(raw.version, 64) || undefined
   const installed = typeof raw.installed === 'boolean' ? raw.installed : false
   const entry = clampText(raw.entry, 128) || undefined
@@ -622,6 +366,12 @@ function sanitizePersistedEntry(raw: unknown): CapabilityIndexEntry | undefined 
   const primaryTool =
     clampText(raw.primaryTool, 128) || (wrapperKind === 'module' ? familyId : undefined)
   const operation = clampText(raw.operation, 128) || undefined
+  const stage = clampText(raw.stage, 64) || undefined
+  const requiredSteps = clampStringList(raw.requiredSteps, 48, 128)
+  const optionalSteps = clampStringList(raw.optionalSteps, 32, 128)
+  const includedTools = clampStringList(raw.includedTools, 32, 64)
+  const useWhen = clampStringList(raw.useWhen, 3, 240)
+  const avoidWhen = clampStringList(raw.avoidWhen, 3, 240)
   const attachTo = clampStringList(raw.attachTo, 16, 64)
   const platforms = clampStringList(raw.platforms, 16, 32)
   const executionLocality = validLocality(raw.executionLocality)
@@ -630,7 +380,17 @@ function sanitizePersistedEntry(raw: unknown): CapabilityIndexEntry | undefined 
   const tools = clampStringList(raw.tools, 32, 128)
   const inputs = clampStringList(raw.inputs, 64, 256)
   const outputs = clampStringList(raw.outputs, 64, 256)
-  const authRequired = typeof raw.authRequired === 'boolean' ? raw.authRequired : undefined
+  const authKind = validAuthKind(raw.authKind)
+  const authUrl =
+    authKind === 'oauth' && typeof raw.authUrl === 'string' && /^https:\/\//i.test(raw.authUrl)
+      ? clampText(raw.authUrl, 256)
+      : undefined
+  const authRequired =
+    typeof raw.authRequired === 'boolean'
+      ? raw.authRequired
+      : authKind !== undefined
+        ? true
+        : undefined
 
   return {
     id,
@@ -638,6 +398,8 @@ function sanitizePersistedEntry(raw: unknown): CapabilityIndexEntry | undefined 
     name,
     summary,
     source,
+    ...(trust ? { trust } : {}),
+    ...(size !== undefined ? { size } : {}),
     ...(version ? { version } : {}),
     ...(installed !== undefined ? { installed } : {}),
     ...(entry ? { entry } : {}),
@@ -647,6 +409,12 @@ function sanitizePersistedEntry(raw: unknown): CapabilityIndexEntry | undefined 
     ...(familyId ? { familyId } : {}),
     ...(primaryTool ? { primaryTool } : {}),
     ...(operation ? { operation } : {}),
+    ...(stage ? { stage } : {}),
+    ...(requiredSteps ? { requiredSteps } : {}),
+    ...(optionalSteps ? { optionalSteps } : {}),
+    ...(includedTools ? { includedTools } : {}),
+    ...(useWhen ? { useWhen } : {}),
+    ...(avoidWhen ? { avoidWhen } : {}),
     ...(attachTo ? { attachTo } : {}),
     ...(platforms ? { platforms } : {}),
     ...(executionLocality ? { executionLocality } : {}),
@@ -655,14 +423,12 @@ function sanitizePersistedEntry(raw: unknown): CapabilityIndexEntry | undefined 
     ...(tools ? { tools } : {}),
     ...(inputs ? { inputs } : {}),
     ...(outputs ? { outputs } : {}),
-    ...(authRequired !== undefined ? { authRequired } : {})
+    ...(authRequired !== undefined ? { authRequired } : {}),
+    ...(authKind ? { authKind } : {}),
+    ...(authUrl ? { authUrl } : {})
   }
 }
 
-/**
- * Read and validate `<agentDir>/cache/capabilities/{metadata.json,index.json}`.
- * Returns `undefined` when missing, corrupt, oversized, or schema-incompatible.
- */
 export function readPersistedCapabilityIndex(
   agentDir = getPhiAgentDir()
 ): { metadata: CapabilityIndexMetadata; entries: readonly CapabilityIndexEntry[] } | undefined {
@@ -736,7 +502,6 @@ function persistCapabilityIndex(
   metadata: CapabilityIndexMetadata,
   entries: readonly CapabilityIndexEntry[]
 ): void {
-  // Never create cache directories inside a non-existent agentDir (e.g. missing-dir probes).
   if (!existsSync(agentDir)) return
   try {
     const dir = capabilityIndexDirectory(agentDir)
@@ -747,6 +512,8 @@ function persistCapabilityIndex(
       name: e.name,
       summary: clampText(e.summary, 160),
       ...(e.source && e.source !== 'official_package' ? { source: e.source } : {}),
+      ...(e.trust && e.trust !== 'official' ? { trust: e.trust } : {}),
+      ...(e.size !== undefined ? { size: e.size } : {}),
       ...(e.installed ? { installed: true } : {}),
       ...(e.version ? { version: e.version } : {}),
       ...(e.entry ? { entry: e.entry } : {}),
@@ -756,6 +523,12 @@ function persistCapabilityIndex(
       ...(e.familyId ? { familyId: e.familyId } : {}),
       ...(e.primaryTool && e.primaryTool !== e.familyId ? { primaryTool: e.primaryTool } : {}),
       ...(e.operation ? { operation: e.operation } : {}),
+      ...(e.stage ? { stage: e.stage } : {}),
+      ...(e.requiredSteps ? { requiredSteps: e.requiredSteps } : {}),
+      ...(e.optionalSteps ? { optionalSteps: e.optionalSteps } : {}),
+      ...(e.includedTools ? { includedTools: e.includedTools } : {}),
+      ...(e.useWhen ? { useWhen: e.useWhen } : {}),
+      ...(e.avoidWhen ? { avoidWhen: e.avoidWhen } : {}),
       ...(e.attachTo ? { attachTo: e.attachTo } : {}),
       ...(e.platforms ? { platforms: e.platforms } : {}),
       ...(e.executionLocality ? { executionLocality: e.executionLocality } : {}),
@@ -764,7 +537,9 @@ function persistCapabilityIndex(
       ...(e.tools ? { tools: e.tools } : {}),
       ...(e.wrapperKind !== 'module' && e.inputs ? { inputs: e.inputs.slice(0, 8) } : {}),
       ...(e.wrapperKind !== 'module' && e.outputs ? { outputs: e.outputs.slice(0, 8) } : {}),
-      ...(e.authRequired !== undefined ? { authRequired: e.authRequired } : {})
+      ...(e.authRequired !== undefined ? { authRequired: e.authRequired } : {}),
+      ...(e.authKind ? { authKind: e.authKind } : {}),
+      ...(e.authUrl ? { authUrl: e.authUrl } : {})
     }))
     writeAtomicJson(
       join(dir, 'index.json'),
@@ -781,55 +556,84 @@ function persistCapabilityIndex(
   }
 }
 
-function buildGlobalIndexFromSources(
-  agentDir: string,
-  sourceFingerprint: string
-): { metadata: CapabilityIndexMetadata; entries: readonly CapabilityIndexEntry[] } {
+function collectGlobalInstalledSegment(agentDir: string): {
+  entries: CapabilityIndexEntry[]
+  incomplete: boolean
+  warnings: string[]
+} {
   const merged = new Map<string, CapabilityIndexEntry>()
   const warnings: string[] = []
-  let incomplete = false
-
-  // 1. Official website + connector registries (catalog entries).
-  const roots: string[] = []
-  try {
-    roots.push(officialWebsiteRegistryDirectory(agentDir))
-  } catch {
-    // ignore
-  }
-  try {
-    roots.push(officialConnectorRegistryDirectory(agentDir))
-  } catch {
-    // ignore
-  }
-  for (const root of roots) {
-    const result = readDiskRegistryEntries(root)
-    if (result.incomplete) incomplete = true
-    warnings.push(...result.warnings)
-    for (const entry of result.entries) {
-      const key = capabilityIndexEntryKey(entry)
-      if (!merged.has(key)) merged.set(key, entry)
-    }
-  }
-
-  // 2. Globally installed wrappers and plugins.
   const installedWrappers = collectInstalledWrapperEntries(agentDir)
   if (installedWrappers.incomplete) {
-    incomplete = true
     warnings.push(`installed wrappers capped at ${MAX_INSTALLED_WRAPPERS}`)
   }
-  for (const entry of installedWrappers.entries) {
-    merged.set(capabilityIndexEntryKey(entry), entry)
-  }
+  for (const entry of installedWrappers.entries) merged.set(capabilityIndexEntryKey(entry), entry)
   for (const entry of collectInstalledPluginEntries(agentDir)) {
     merged.set(capabilityIndexEntryKey(entry), entry)
   }
+  for (const entry of collectInstalledSkillAndMcpEntries(agentDir)) {
+    merged.set(capabilityIndexEntryKey(entry), entry)
+  }
+  return {
+    entries: [...merged.values()],
+    incomplete: installedWrappers.incomplete,
+    warnings
+  }
+}
 
-  const entries = [...merged.values()].sort(
+function sortIndexEntries(entries: Iterable<CapabilityIndexEntry>): CapabilityIndexEntry[] {
+  return [...entries].sort(
     (a, b) =>
       a.type.localeCompare(b.type, 'en') ||
       Number(Boolean(b.installed)) - Number(Boolean(a.installed)) ||
       a.id.localeCompare(b.id, 'en')
   )
+}
+
+function buildGlobalIndexFromSources(
+  agentDir: string,
+  sourceFingerprint: string
+): {
+  metadata: CapabilityIndexMetadata
+  entries: readonly CapabilityIndexEntry[]
+  catalogEntries: readonly CapabilityIndexEntry[]
+} {
+  const catalogMap = new Map<string, CapabilityIndexEntry>()
+  const warnings: string[] = []
+  let incomplete = false
+
+  try {
+    const conn = readDiskRegistryEntries(officialConnectorRegistryDirectory(agentDir))
+    if (conn.incomplete) incomplete = true
+    warnings.push(...conn.warnings)
+    for (const entry of conn.entries) catalogMap.set(capabilityIndexEntryKey(entry), entry)
+  } catch {
+    // ignore
+  }
+  try {
+    const web = readDiskRegistryEntries(officialWebsiteRegistryDirectory(agentDir))
+    if (web.incomplete) incomplete = true
+    warnings.push(...web.warnings)
+    for (const entry of web.entries) {
+      const key = capabilityIndexEntryKey(entry)
+      if (!catalogMap.has(key)) catalogMap.set(key, entry)
+    }
+  } catch {
+    // ignore
+  }
+  for (const customEntry of readCustomRegistryEntries(agentDir)) {
+    const key = capabilityIndexEntryKey(customEntry)
+    if (!catalogMap.has(key)) catalogMap.set(key, customEntry)
+  }
+
+  const catalogEntries = [...catalogMap.values()]
+  const merged = new Map<string, CapabilityIndexEntry>(catalogMap)
+  const installedSeg = collectGlobalInstalledSegment(agentDir)
+  if (installedSeg.incomplete) incomplete = true
+  warnings.push(...installedSeg.warnings)
+  for (const entry of installedSeg.entries) merged.set(capabilityIndexEntryKey(entry), entry)
+
+  const entries = sortIndexEntries(merged.values())
   const indexGeneration = computeIndexGeneration(sourceFingerprint, entries)
   const metadata: CapabilityIndexMetadata = {
     schemaVersion: CAPABILITY_INDEX_SCHEMA_VERSION,
@@ -840,20 +644,9 @@ function buildGlobalIndexFromSources(
     counts: computeCounts(entries),
     ...(warnings.length > 0 ? { warnings } : {})
   }
-  return { metadata, entries }
+  return { metadata, entries, catalogEntries }
 }
 
-/**
- * Load or build the unified Capability Index for `agentDir`.
- *
- * - Hot path (in-memory hit with matching source fingerprint): zero disk parsing.
- * - Warm startup path (valid on-disk `index.json` matching source fingerprint):
- *   hydrates directly from `index.json` with zero YAML/registry/Markdown scanning.
- * - Cold/stale/corrupt path: rebuilds from authoritative sources and atomically
- *   persists `index.json` + `metadata.json`.
- * - Optional `cwd` layers project-scoped custom wrappers/plugins in memory without
- *   mutating the global cache file.
- */
 export function loadOrBuildCapabilityIndex(
   agentDir = getPhiAgentDir(),
   options: { cwd?: string; forceRebuild?: boolean } = {}
@@ -879,7 +672,8 @@ export function loadOrBuildCapabilityIndex(
       bucket = {
         sourceFingerprint,
         metadata: persisted.metadata,
-        entries: persisted.entries
+        entries: persisted.entries,
+        catalogEntries: persisted.entries.filter((e) => !e.installed)
       }
       memoryCache.set(resolvedAgentDir, bucket)
       fromDiskCache = true
@@ -892,7 +686,8 @@ export function loadOrBuildCapabilityIndex(
     bucket = {
       sourceFingerprint,
       metadata: rebuilt.metadata,
-      entries: rebuilt.entries
+      entries: rebuilt.entries,
+      catalogEntries: rebuilt.catalogEntries
     }
     memoryCache.set(resolvedAgentDir, bucket)
   }
@@ -906,36 +701,102 @@ export function loadOrBuildCapabilityIndex(
     }
   }
 
-  // Layer project-scoped custom wrappers and plugins in memory only.
-  const projectWrappers = collectInstalledWrapperEntries(resolvedAgentDir, options.cwd)
-  const projectPlugins = collectInstalledPluginEntries(resolvedAgentDir, options.cwd)
+  const resolvedCwd = resolve(options.cwd)
+  const cwdKey = `${resolvedAgentDir}\0${resolvedCwd}`
+  const cwdFingerprint = computeCwdSourceFingerprint(resolvedCwd)
+  if (!options.forceRebuild) {
+    const cachedCwd = cwdMemoryCache.get(cwdKey)
+    if (
+      cachedCwd &&
+      cachedCwd.sourceFingerprint === sourceFingerprint &&
+      cachedCwd.cwdFingerprint === cwdFingerprint
+    ) {
+      return {
+        metadata: cachedCwd.metadata,
+        entries: cachedCwd.entries,
+        fromMemoryCache: true,
+        fromDiskCache: false
+      }
+    }
+  }
+
+  const projectWrappers = collectInstalledWrapperEntries(resolvedAgentDir, resolvedCwd)
+  const projectPlugins = collectInstalledPluginEntries(resolvedAgentDir, resolvedCwd)
+  const projectSkills = collectInstalledSkillAndMcpEntries(resolvedAgentDir, resolvedCwd)
   const merged = new Map<string, CapabilityIndexEntry>()
   for (const entry of bucket.entries) merged.set(capabilityIndexEntryKey(entry), entry)
   for (const entry of projectWrappers.entries) merged.set(capabilityIndexEntryKey(entry), entry)
   for (const entry of projectPlugins) merged.set(capabilityIndexEntryKey(entry), entry)
+  for (const entry of projectSkills) merged.set(capabilityIndexEntryKey(entry), entry)
   const entries = [...merged.values()]
-  const indexGeneration = computeIndexGeneration(
-    `${sourceFingerprint}|cwd:${resolve(options.cwd)}`,
-    entries
-  )
-  return {
-    metadata: {
-      ...bucket.metadata,
-      indexGeneration,
-      status: projectWrappers.incomplete ? 'incomplete' : bucket.metadata.status,
-      counts: computeCounts(entries)
-    },
-    entries,
-    fromMemoryCache,
-    fromDiskCache
+  const indexGeneration = computeIndexGeneration(`${sourceFingerprint}|cwd:${resolvedCwd}`, entries)
+  const metadata: CapabilityIndexMetadata = {
+    ...bucket.metadata,
+    indexGeneration,
+    status: projectWrappers.incomplete ? 'incomplete' : bucket.metadata.status,
+    counts: computeCounts(entries)
   }
+  cwdMemoryCache.set(cwdKey, { sourceFingerprint, cwdFingerprint, metadata, entries })
+  return { metadata, entries, fromMemoryCache, fromDiskCache }
 }
 
-/** Invalidate the in-memory Capability Index for `agentDir` (or all dirs when omitted). */
+export function refreshCapabilityIndexInstalledSegment(agentDir = getPhiAgentDir()): void {
+  const resolvedAgentDir = resolve(agentDir)
+  for (const key of [...dirStatCache.keys()]) {
+    if (key.startsWith(resolvedAgentDir)) dirStatCache.delete(key)
+  }
+  for (const key of [...cwdMemoryCache.keys()]) {
+    if (key.startsWith(`${resolvedAgentDir}\0`)) cwdMemoryCache.delete(key)
+  }
+  const existing =
+    memoryCache.get(resolvedAgentDir)?.catalogEntries ??
+    readPersistedCapabilityIndex(resolvedAgentDir)?.entries.filter((e) => !e.installed)
+  if (!existing) {
+    memoryCache.delete(resolvedAgentDir)
+    return
+  }
+  const sourceFingerprint = computeGlobalSourceFingerprint(resolvedAgentDir)
+  const merged = new Map<string, CapabilityIndexEntry>()
+  for (const e of existing) merged.set(capabilityIndexEntryKey(e), e)
+  const installedSeg = collectGlobalInstalledSegment(resolvedAgentDir)
+  for (const e of installedSeg.entries) merged.set(capabilityIndexEntryKey(e), e)
+  const entries = sortIndexEntries(merged.values())
+  const indexGeneration = computeIndexGeneration(sourceFingerprint, entries)
+  const metadata: CapabilityIndexMetadata = {
+    schemaVersion: CAPABILITY_INDEX_SCHEMA_VERSION,
+    indexGeneration,
+    builtAt: new Date().toISOString(),
+    status: installedSeg.incomplete ? 'incomplete' : 'complete',
+    sourceFingerprint,
+    counts: computeCounts(entries),
+    ...(installedSeg.warnings.length > 0 ? { warnings: installedSeg.warnings } : {})
+  }
+  persistCapabilityIndex(resolvedAgentDir, metadata, entries)
+  memoryCache.set(resolvedAgentDir, {
+    sourceFingerprint,
+    metadata,
+    entries,
+    catalogEntries: existing
+  })
+}
+
 export function invalidateCapabilityIndex(agentDir?: string): void {
   if (!agentDir) {
     memoryCache.clear()
+    cwdMemoryCache.clear()
+    dirStatCache.clear()
+    pointerGenCache.clear()
     return
   }
-  memoryCache.delete(resolve(agentDir))
+  const resolved = resolve(agentDir)
+  memoryCache.delete(resolved)
+  for (const key of [...cwdMemoryCache.keys()]) {
+    if (key.startsWith(`${resolved}\0`)) cwdMemoryCache.delete(key)
+  }
+  for (const key of [...dirStatCache.keys()]) {
+    if (key.startsWith(resolved)) dirStatCache.delete(key)
+  }
+  for (const key of [...pointerGenCache.keys()]) {
+    if (key.startsWith(resolved)) pointerGenCache.delete(key)
+  }
 }

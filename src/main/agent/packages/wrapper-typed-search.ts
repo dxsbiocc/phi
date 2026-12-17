@@ -1,14 +1,14 @@
 /**
- * Typed Wrapper Search & Disambiguation.
+ * Typed Wrapper Ranking & Stage Disambiguation Core.
  *
  * Implements:
  * - Module two-level Family -> Operation lookup (preserving compound families like
  *   `bowtie2`, `cellranger-arc`; blocking cross-family substitution on typos like
  *   `samtols sort` -> `samtools-sort`, never `bcftools-sort`).
- * - Subworkflow stage disambiguation (`need ⊆ guaranteed`, excluding unnecessary
+ * - Subworkflow stage disambiguation (`need ⊆ guaranteed` using structured
+ *   `requiredSteps`, `includedTools`, `outputs` + text cues; excluding unnecessary
  *   re-sort / trimming steps when prerequisites are already satisfied or prohibited).
- * - Family overview + cursor pagination metadata.
- * - JSON-safe response text budgeting (<= 4,000 chars for search, <= 2,000 chars for detail).
+ * - Family overview metadata & precomputed wrapper flags for zero-regex hot-path scoring.
  */
 
 import {
@@ -16,12 +16,7 @@ import {
   inferWrapperKind,
   type WrapperKind
 } from './capability-index-store'
-import { searchCapabilityIndex, type CapabilitySearchIndex } from './capability-matcher'
-import type { IndexedRegistryEntry, UnifiedSelectionItem } from './capability-search-selection'
-import type { CapabilityFamilyOverview, LocalInstalledCapability } from './capability-service-types'
-import type { ParsedCapabilitySearchInput } from './capability-search-state'
-import type { LocalRegistry, RegistryPackageEntry } from './installer-types'
-import type { PackageType } from './manifest'
+import type { CapabilityFamilyOverview } from './capability-service-types'
 
 /** Shared operation verbs that can never independently prove a tool family. */
 const SHARED_OPERATION_WORDS = new Set([
@@ -56,6 +51,27 @@ const SHARED_OPERATION_WORDS = new Set([
   'gff'
 ])
 
+export interface PrecomputedWrapperFlags {
+  readonly idLower: string
+  readonly summaryLower: string
+  readonly hayLower: string
+  readonly opLower: string
+  readonly familyLower?: string
+  readonly toolsLowerSet: ReadonlySet<string>
+  readonly requiredStepsLower: readonly string[]
+  readonly isTrimWrapper: boolean
+  readonly forcesSortSubworkflow: boolean
+  readonly hasStatsStep: boolean
+  readonly hasFlagstatStep: boolean
+  readonly hasIdxstatsStep: boolean
+  readonly hasSortStep: boolean
+  readonly hasFastpOrTrimStep: boolean
+  readonly hasFastqcStep: boolean
+  readonly hasDedupOrUmi: boolean
+  readonly isSingleCellWorkflow: boolean
+  readonly isBulkRnaSeqWorkflow: boolean
+}
+
 export interface TypedWrapperItem<T> {
   readonly item: T
   readonly id: string
@@ -65,6 +81,10 @@ export interface TypedWrapperItem<T> {
   readonly wrapperKind: WrapperKind
   readonly familyId?: string
   readonly operation?: string
+  readonly requiredSteps?: readonly string[]
+  readonly includedTools?: readonly string[]
+  readonly outputs?: readonly string[]
+  readonly flags?: PrecomputedWrapperFlags
   readonly baseScore: number
 }
 
@@ -109,7 +129,90 @@ export function extractWrapperMeta(input: {
   }
 }
 
-function tokenizeAscii(text: string): string[] {
+export function precomputeWrapperFlags(input: {
+  id: string
+  title: string
+  summary: string
+  wrapperKind: WrapperKind
+  familyId?: string
+  operation?: string
+  tools?: readonly string[]
+  requiredSteps?: readonly string[]
+  includedTools?: readonly string[]
+  outputs?: readonly string[]
+}): PrecomputedWrapperFlags {
+  const idLower = input.id.toLowerCase()
+  const titleLower = input.title.toLowerCase()
+  const summaryLower = input.summary.toLowerCase()
+  const opLower = (input.operation ?? '').toLowerCase()
+  const familyLower = input.familyId?.toLowerCase()
+  const toolsLowerSet = new Set<string>()
+  for (const t of input.tools ?? []) toolsLowerSet.add(t.toLowerCase())
+  for (const t of input.includedTools ?? []) toolsLowerSet.add(t.toLowerCase())
+  const requiredStepsLower = (input.requiredSteps ?? []).map((s) => s.toLowerCase())
+  const outputsLower = (input.outputs ?? []).map((o) => o.toLowerCase())
+  const combinedText = `${idLower} ${titleLower} ${summaryLower}`
+  const hayLower = `${combinedText} ${[...toolsLowerSet].join(' ')} ${requiredStepsLower.join(' ')} ${outputsLower.join(' ')}`
+
+  const stepMatches = (re: RegExp): boolean =>
+    re.test(combinedText) || requiredStepsLower.some((s) => re.test(s))
+
+  const isTrimWrapper =
+    (input.wrapperKind === 'subworkflow' &&
+      stepMatches(/\b(?:trim|fastp|fastplong|trimgalore|cutadapt|trimmomatic)\b/i)) ||
+    (input.wrapperKind === 'module' &&
+      (/(?:^|[-_/])(?:trim|trimgalore|cutadapt|trimmomatic|fastp|fastplong)(?:[-_/]|$)/i.test(
+        idLower
+      ) ||
+        /\b(?:adapter|quality|read)[\s/]+trim(?:ming)?\b|\btrim\s+(?:adapters?|reads?)\b/i.test(
+          summaryLower
+        )))
+
+  const hasSortStep =
+    /(?:^|[-_/])sort(?:[-_/]|$)/i.test(idLower) ||
+    requiredStepsLower.some((s) => /(?:^|[-_/])sort(?:[-_/]|$)/i.test(s))
+  const forcesSortSubworkflow = input.wrapperKind === 'subworkflow' && hasSortStep
+  const hasStatsStep =
+    stepMatches(/\bstats\b/i) || outputsLower.some((o) => o === 'stats' || o.endsWith('.stats'))
+  const hasFlagstatStep =
+    stepMatches(/\bflagstat\b/i) ||
+    outputsLower.some((o) => o === 'flagstat' || o.endsWith('.flagstat'))
+  const hasIdxstatsStep =
+    stepMatches(/\bidxstats\b/i) ||
+    outputsLower.some((o) => o === 'idxstats' || o.endsWith('.idxstats'))
+  const hasFastpOrTrimStep = stepMatches(/\b(?:trim|fastp)\b/i)
+  const hasFastqcStep = stepMatches(/\bfastqc\b/i)
+  const hasDedupOrUmi =
+    /(?:dedup|markdup|umicollapse|umi)/i.test(idLower) ||
+    requiredStepsLower.some((s) => /(?:dedup|markdup|umicollapse|umi)/i.test(s))
+  const isSingleCellWorkflow =
+    input.wrapperKind === 'workflow' && /(?:scrna|single[-_ ]?cell|cellranger)/i.test(combinedText)
+  const isBulkRnaSeqWorkflow =
+    input.wrapperKind === 'workflow' && /(?:^|[-_/])rna[-_]?seq(?:[-_/]|$)/i.test(idLower)
+
+  return {
+    idLower,
+    summaryLower,
+    hayLower,
+    opLower,
+    ...(familyLower ? { familyLower } : {}),
+    toolsLowerSet,
+    requiredStepsLower,
+    isTrimWrapper,
+    forcesSortSubworkflow,
+    hasStatsStep,
+    hasFlagstatStep,
+    hasIdxstatsStep,
+    hasSortStep,
+    hasFastpOrTrimStep,
+    hasFastqcStep,
+    hasDedupOrUmi,
+    isSingleCellWorkflow,
+    isBulkRnaSeqWorkflow
+  }
+}
+
+export function tokenizeAscii(text: string): string[] {
   return text
     .toLowerCase()
     .split(/[^a-z0-9]+/)
@@ -174,7 +277,7 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function extractProhibitedTools(query: string): {
+export function extractProhibitedTools(query: string): {
   prohibitedTokens: Set<string>
   positiveQuery: string
 } {
@@ -192,7 +295,7 @@ function extractProhibitedTools(query: string): {
   return { prohibitedTokens, positiveQuery }
 }
 
-interface StageSignals {
+export interface StageSignals {
   readonly singleStepOnly: boolean
   readonly prohibitTrim: boolean
   readonly prohibitResort: boolean
@@ -206,10 +309,13 @@ interface StageSignals {
   readonly wantsIdxstats: boolean
   readonly wantsTrim: boolean
   readonly wantsFastqc: boolean
+  readonly wantsBamStatsBundle: boolean
+  readonly asksSingleCell: boolean
+  readonly asksDedupOrUmi: boolean
   readonly multiOutputCount: number
 }
 
-function extractStageSignals(
+export function extractStageSignals(
   query: string,
   positiveQuery: string,
   prohibitedTokens: ReadonlySet<string>,
@@ -249,6 +355,12 @@ function extractStageSignals(
   const wantsTrim =
     !prohibitTrim && /(?:剪切|修剪|\btrim\b|\btrimming\b|\bfastp\b)/iu.test(combinedOut)
   const wantsFastqc = /\bfastqc\b/iu.test(combinedOut)
+  const wantsBamStatsBundle =
+    (wantsStats && (wantsFlagstat || wantsIdxstats)) ||
+    (wantsFlagstat && wantsIdxstats) ||
+    /三份统计/u.test(query)
+  const asksSingleCell = /(?:single[- ]?cell|\bscrna(?:seq)?\b|\b10x\b|单细胞)/iu.test(query)
+  const asksDedupOrUmi = /(?:dedup|markdup|umi|umicollapse|去重)/iu.test(query)
 
   const requestedOutputs = [
     wantsSort,
@@ -274,15 +386,11 @@ function extractStageSignals(
     wantsIdxstats,
     wantsTrim,
     wantsFastqc,
+    wantsBamStatsBundle,
+    asksSingleCell,
+    asksDedupOrUmi,
     multiOutputCount: requestedOutputs
   }
-}
-
-function itemIncludesStep(
-  item: { id: string; title: string; summary: string },
-  pattern: RegExp
-): boolean {
-  return pattern.test(`${item.id} ${item.title} ${item.summary}`)
 }
 
 function normalizeFamilyToken(value: string): string {
@@ -312,17 +420,14 @@ function findClosestFamily(
   knownFamilies: ReadonlySet<string>,
   allowFuzzyTypo = true
 ): { familyId: string; exact: boolean; matchedToken: string } | undefined {
-  // 1. Exact compound token match first (preserves `bowtie2`, `cellranger-arc`).
   for (const tok of tokens) {
     if (SHARED_OPERATION_WORDS.has(tok)) continue
     if (knownFamilies.has(tok)) {
       return { familyId: tok, exact: true, matchedToken: tok }
     }
   }
-
   if (!allowFuzzyTypo) return undefined
 
-  // 2. Fuzzy edit-distance <= 2 against known families for tokens length >= 5 (e.g. `samtols` -> `samtools`).
   let best: { familyId: string; dist: number; matchedToken: string } | undefined
   for (const tok of tokens) {
     if (tok.length < 5 || SHARED_OPERATION_WORDS.has(tok) || NON_FAMILY_TYPO_WORDS.has(tok))
@@ -332,7 +437,6 @@ function findClosestFamily(
       const maxDist = tok.length >= 7 ? 2 : 1
       const dist = levenshtein(tok, family)
       if (dist > 0 && dist <= maxDist) {
-        // Guard against matching a different numbered variant like `bowtie` <-> `bowtie2`
         if (family.replace(/\d+$/, '') === tok.replace(/\d+$/, '')) continue
         if (!best || dist < best.dist || (dist === best.dist && family < best.familyId)) {
           best = { familyId: family, dist, matchedToken: tok }
@@ -340,11 +444,56 @@ function findClosestFamily(
       }
     }
   }
-  if (best) {
-    return { familyId: best.familyId, exact: false, matchedToken: best.matchedToken }
-  }
-  return undefined
+  return best
+    ? { familyId: best.familyId, exact: false, matchedToken: best.matchedToken }
+    : undefined
 }
+
+const OP_HINT_IGNORE = new Set<string>([
+  'bam',
+  'sam',
+  'cram',
+  'fastq',
+  'fasta',
+  'vcf',
+  'bed',
+  'file',
+  'files',
+  'with',
+  'using',
+  'only',
+  'just',
+  'run',
+  'for',
+  'the',
+  'and',
+  'this',
+  'process',
+  'processing',
+  'subcommand',
+  'subcommands',
+  'command',
+  'commands',
+  'operation',
+  'operations',
+  'tool',
+  'tools',
+  'module',
+  'modules',
+  'wrapper',
+  'wrappers',
+  'list',
+  'available',
+  'all',
+  'overview',
+  'common',
+  'alignment',
+  'alignments',
+  'sequencing',
+  'reads',
+  'data',
+  'family'
+])
 
 function extractOperationHints(
   query: string,
@@ -352,59 +501,18 @@ function extractOperationHints(
   matchedFamilyToken: string | undefined
 ): string[] {
   const tokens = tokenizeAscii(query)
-  const ignore = new Set<string>([
-    'bam',
-    'sam',
-    'cram',
-    'fastq',
-    'fasta',
-    'vcf',
-    'bed',
-    'file',
-    'files',
-    'with',
-    'using',
-    'only',
-    'just',
-    'run',
-    'for',
-    'the',
-    'and',
-    'this',
-    'process',
-    'processing',
-    'subcommand',
-    'subcommands',
-    'command',
-    'commands',
-    'operation',
-    'operations',
-    'tool',
-    'tools',
-    'module',
-    'modules',
-    'wrapper',
-    'wrappers',
-    'list',
-    'available',
-    'all',
-    'overview',
-    'common',
-    'alignment',
-    'alignments',
-    'sequencing',
-    'reads',
-    'data',
-    'family'
-  ])
-  if (familyId) ignore.add(familyId)
-  if (matchedFamilyToken) ignore.add(matchedFamilyToken)
   const hints: string[] = []
   for (const tok of tokens) {
-    if (tok.length < 2 || ignore.has(tok)) continue
+    if (
+      tok.length < 2 ||
+      OP_HINT_IGNORE.has(tok) ||
+      tok === familyId ||
+      tok === matchedFamilyToken
+    ) {
+      continue
+    }
     hints.push(tok)
   }
-  // Map common Chinese operation cues to canonical operation tokens
   if (/排序/u.test(query) && !/已排序|已有排序|排序好/u.test(query) && !hints.includes('sort')) {
     hints.push('sort')
   }
@@ -421,24 +529,19 @@ function extractOperationHints(
   return hints
 }
 
-export function rankTypedWrappers<T>(
-  allWrappers: readonly TypedWrapperItem<T>[],
-  params: WrapperTypedSearchParams,
-  precomputedKnownFamilies?: ReadonlySet<string>
-): WrapperTypedSearchOutcome<T> {
-  let knownFamilies: ReadonlySet<string>
-  if (precomputedKnownFamilies) {
-    knownFamilies = precomputedKnownFamilies
-  } else {
-    const built = new Set<string>()
-    for (const w of allWrappers) {
-      if (w.wrapperKind === 'module' && w.familyId) {
-        built.add(w.familyId.toLowerCase())
-      }
-    }
-    knownFamilies = built
-  }
+export interface AnalyzedWrapperQuery {
+  readonly positiveQuery: string
+  readonly explicitFamily?: string
+  readonly detectedFamily?: { familyId: string; exact: boolean; matchedToken: string }
+  readonly didYouMeanFamily?: string
+  readonly opHints: readonly string[]
+  readonly signals: StageSignals
+}
 
+export function analyzeWrapperQuery(
+  params: WrapperTypedSearchParams,
+  knownFamilies: ReadonlySet<string>
+): AnalyzedWrapperQuery {
   const { prohibitedTokens, positiveQuery } = extractProhibitedTools(params.query)
   const compoundTokens = tokenizeCompound(positiveQuery)
   const explicitFamily = params.familyId ? normalizeFamilyToken(params.familyId) : undefined
@@ -449,8 +552,6 @@ export function rankTypedWrappers<T>(
     params.inputs,
     params.outputs
   )
-
-  // Detect family from explicit parameter or positive (non-negated) query tokens.
   const asksWorkflowOrPipeline =
     /\b(?:workflow|workflows|pipeline|subworkflow|subworkflows|end-to-end)\b|工作流|全流程|端到端/iu.test(
       params.query
@@ -464,37 +565,67 @@ export function rankTypedWrappers<T>(
     : params.wrapperKind === undefined || params.wrapperKind === 'module'
       ? findClosestFamily(compoundTokens, knownFamilies, !asksWorkflowOrPipeline)
       : undefined
-
   const didYouMeanFamily =
     detectedFamily && !detectedFamily.exact && !explicitFamily ? detectedFamily.familyId : undefined
-
   const opHints = extractOperationHints(
     positiveQuery,
     detectedFamily?.familyId,
     detectedFamily?.matchedToken
   )
+  return {
+    positiveQuery,
+    ...(explicitFamily ? { explicitFamily } : {}),
+    ...(detectedFamily ? { detectedFamily } : {}),
+    ...(didYouMeanFamily ? { didYouMeanFamily } : {}),
+    opHints,
+    signals
+  }
+}
 
-  // Step 1: Hard filter by explicit wrapperKind / explicit familyId / typo-locked family.
-  let pool = [...allWrappers]
+export function rankTypedWrappers<T>(
+  allWrappers: readonly TypedWrapperItem<T>[],
+  params: WrapperTypedSearchParams,
+  precomputedKnownFamilies?: ReadonlySet<string>,
+  preAnalyzed?: AnalyzedWrapperQuery
+): WrapperTypedSearchOutcome<T> {
+  let knownFamilies: ReadonlySet<string>
+  if (precomputedKnownFamilies) {
+    knownFamilies = precomputedKnownFamilies
+  } else {
+    const built = new Set<string>()
+    for (const w of allWrappers) {
+      if (w.wrapperKind === 'module' && w.familyId) built.add(w.familyId.toLowerCase())
+    }
+    knownFamilies = built
+  }
+
+  const analyzed = preAnalyzed ?? analyzeWrapperQuery(params, knownFamilies)
+  const { explicitFamily, detectedFamily, didYouMeanFamily, opHints, signals } = analyzed
+
+  let pool: readonly TypedWrapperItem<T>[] = allWrappers
   if (params.wrapperKind) {
     pool = pool.filter((w) => w.wrapperKind === params.wrapperKind)
   }
   if (explicitFamily) {
     pool = pool.filter(
-      (w) => w.wrapperKind === 'module' && w.familyId?.toLowerCase() === explicitFamily
+      (w) =>
+        w.wrapperKind === 'module' &&
+        (w.flags?.familyLower ?? w.familyId?.toLowerCase()) === explicitFamily
     )
   } else if (didYouMeanFamily) {
-    // Hard guard: never cross-family substitute on a family typo (`samtols sort` -> `samtools` only).
     pool = pool.filter(
-      (w) => w.wrapperKind === 'module' && w.familyId?.toLowerCase() === didYouMeanFamily
+      (w) =>
+        w.wrapperKind === 'module' &&
+        (w.flags?.familyLower ?? w.familyId?.toLowerCase()) === didYouMeanFamily
     )
   }
 
-  // Step 2: Check for family-only browse (e.g. `query: "samtools"` or `"用 samtools 处理一下 BAM"` with no operation cues).
   const familyMembers =
     detectedFamily && (params.wrapperKind === undefined || params.wrapperKind === 'module')
       ? pool.filter(
-          (w) => w.wrapperKind === 'module' && w.familyId?.toLowerCase() === detectedFamily.familyId
+          (w) =>
+            w.wrapperKind === 'module' &&
+            (w.flags?.familyLower ?? w.familyId?.toLowerCase()) === detectedFamily.familyId
         )
       : []
 
@@ -531,103 +662,87 @@ export function rankTypedWrappers<T>(
     }
   }
 
-  // Step 3: Score & filter candidates with stage disambiguation.
-  const scored: Array<{
-    entry: TypedWrapperItem<T>
-    score: number
-  }> = []
-
+  const scored: Array<{ entry: TypedWrapperItem<T>; score: number }> = []
   const qNorm = params.query.trim().toLowerCase()
-
   const prohibitedPatterns = [...signals.prohibitedTokens].map((tok) => ({
     tok,
     idRegex: new RegExp(`(?:^|[-_/])${escapeRegExp(tok)}(?:[-_/]|$)`, 'i')
   }))
+  const tokenizedOutputs =
+    params.outputs && params.outputs.length > 0
+      ? params.outputs.map((out) => tokenizeAscii(out)).filter((toks) => toks.length > 0)
+      : undefined
 
   for (const w of pool) {
-    // Hard exclusions for explicit prohibitions / already-satisfied prerequisites.
+    const flags =
+      w.flags ??
+      precomputeWrapperFlags({
+        id: w.id,
+        title: w.title,
+        summary: w.summary,
+        wrapperKind: w.wrapperKind,
+        familyId: w.familyId,
+        operation: w.operation,
+        tools: w.tools,
+        requiredSteps: w.requiredSteps,
+        includedTools: w.includedTools,
+        outputs: w.outputs
+      })
+
     if (prohibitedPatterns.length > 0) {
-      const familyLower = w.familyId?.toLowerCase()
       const hitsProhibited = prohibitedPatterns.some(
         ({ tok, idRegex }) =>
-          familyLower === tok ||
-          idRegex.test(w.id) ||
-          w.tools.some((tool) => tool.toLowerCase() === tok)
+          flags.familyLower === tok ||
+          flags.toolsLowerSet.has(tok) ||
+          idRegex.test(flags.idLower) ||
+          flags.requiredStepsLower.some((step) => idRegex.test(step))
       )
       if (hitsProhibited) continue
     }
-
-    const isTrimWrapper =
-      (w.wrapperKind === 'subworkflow' &&
-        itemIncludesStep(w, /\b(?:trim|fastp|fastplong|trimgalore|cutadapt|trimmomatic)\b/i)) ||
-      (w.wrapperKind === 'module' &&
-        (/(?:^|[-_/])(?:trim|trimgalore|cutadapt|trimmomatic|fastp|fastplong)(?:[-_/]|$)/i.test(
-          w.id
-        ) ||
-          /\b(?:adapter|quality|read)[\s/]+trim(?:ming)?\b|\btrim\s+(?:adapters?|reads?)\b/i.test(
-            w.summary
-          )))
-    if (signals.prohibitTrim && isTrimWrapper) {
-      continue
-    }
-
-    const forcesSortSubworkflow =
-      w.wrapperKind === 'subworkflow' && /(?:^|[-_/])sort(?:[-_/]|$)/i.test(w.id)
-    if (signals.prohibitResort && forcesSortSubworkflow) {
-      continue
-    }
+    if (signals.prohibitTrim && flags.isTrimWrapper) continue
+    if (signals.prohibitResort && flags.forcesSortSubworkflow) continue
 
     let score = w.baseScore
+    if (flags.idLower === qNorm) score += 200
 
-    // Exact package ID match gets top priority.
-    if (w.id.toLowerCase() === qNorm) {
-      score += 200
-    }
-
-    // Family + Operation two-level scoring for modules.
     if (
       detectedFamily &&
       w.wrapperKind === 'module' &&
-      w.familyId?.toLowerCase() === detectedFamily.familyId
+      flags.familyLower === detectedFamily.familyId
     ) {
       score += 80
       if (opHints.length > 0) {
-        const opLower = (w.operation ?? '').toLowerCase()
         let opMatched = false
         for (const hint of opHints) {
           if (
-            opLower === hint ||
-            w.id.toLowerCase().endsWith(`-${hint}`) ||
-            w.id.toLowerCase().endsWith(`/${hint}`)
+            flags.opLower === hint ||
+            flags.idLower.endsWith(`-${hint}`) ||
+            flags.idLower.endsWith(`/${hint}`)
           ) {
             score += 120
             opMatched = true
-          } else if (opLower && hint.length >= 4) {
-            const maxDist = hint.length >= 6 && opLower.length >= 5 ? 2 : 1
+          } else if (flags.opLower && hint.length >= 4) {
+            const maxDist = hint.length >= 6 && flags.opLower.length >= 5 ? 2 : 1
             const dist =
-              Math.abs(hint.length - opLower.length) <= maxDist
-                ? levenshtein(hint, opLower)
+              Math.abs(hint.length - flags.opLower.length) <= maxDist
+                ? levenshtein(hint, flags.opLower)
                 : maxDist + 1
             if (dist <= maxDist) {
               score += dist === 1 ? 60 : 40
               opMatched = true
-            } else if (w.summary.toLowerCase().includes(hint)) {
+            } else if (flags.summaryLower.includes(hint)) {
               score += 25
               opMatched = true
             }
-          } else if (w.summary.toLowerCase().includes(hint)) {
+          } else if (flags.summaryLower.includes(hint)) {
             score += 25
             opMatched = true
           }
         }
-        // If explicit familyId was set and operation did not match at all, do not return arbitrary members.
-        if (explicitFamily && !opMatched) {
-          continue
-        }
+        if (explicitFamily && !opMatched) continue
       }
     }
 
-    // Single-step preference: prefer module when user requests only one step.
     const wantsOnlySingleStep =
       signals.singleStepOnly ||
       (signals.multiOutputCount === 1 && !signals.wantsStats && !signals.wantsTrim) ||
@@ -636,17 +751,13 @@ export function rankTypedWrappers<T>(
 
     if (wantsOnlySingleStep) {
       if (w.wrapperKind === 'module') {
-        const matchesFlagstat = signals.wantsFlagstat && /flagstat/i.test(w.id)
-        const matchesSort = signals.wantsSort && /sort/i.test(w.id)
-        const matchesFastqc = signals.wantsFastqc && /fastqc/i.test(w.id)
+        const matchesFlagstat = signals.wantsFlagstat && flags.hasFlagstatStep
+        const matchesSort = signals.wantsSort && flags.hasSortStep
+        const matchesFastqc = signals.wantsFastqc && flags.hasFastqcStep
         if (matchesFlagstat) {
-          // Cap BM25 summary verbosity noise when no family is named so canonical samtools wins cleanly.
           if (!detectedFamily) {
             score =
-              Math.min(w.baseScore, 15) +
-              45 +
-              90 +
-              (w.familyId?.toLowerCase() === 'samtools' ? 12 : 0)
+              Math.min(w.baseScore, 15) + 45 + 90 + (flags.familyLower === 'samtools' ? 12 : 0)
           } else {
             score += 45 + 90
           }
@@ -660,67 +771,46 @@ export function rankTypedWrappers<T>(
       }
     }
 
-    // Multi-output / stage subworkflow coverage scoring (`need ⊆ guaranteed`).
-    const wantsBamStatsBundle =
-      (signals.wantsStats && (signals.wantsFlagstat || signals.wantsIdxstats)) ||
-      (signals.wantsFlagstat && signals.wantsIdxstats) ||
-      /三份统计/u.test(params.query)
-
-    if (wantsBamStatsBundle && w.wrapperKind === 'subworkflow') {
-      const hasStats = itemIncludesStep(w, /\bstats\b/i)
-      const hasSort = /(?:^|[-_/])sort(?:[-_/]|$)/i.test(w.id)
-      if (signals.hasSortedBam && hasStats && !hasSort) {
-        score += 140
-      } else if (signals.wantsSort && hasSort && hasStats) {
-        score += 140
-      }
-      // Penalize unrequested extra stages (e.g. UMI deduplication / markdup).
-      const asksDedupOrUmi = /(?:dedup|markdup|umi|umicollapse|去重)/iu.test(params.query)
-      if (!asksDedupOrUmi && /(?:dedup|markdup|umicollapse|umi)/i.test(w.id)) {
-        score -= 60
+    if (signals.wantsBamStatsBundle && w.wrapperKind === 'subworkflow') {
+      const fullStatsTriad = flags.hasStatsStep && flags.hasFlagstatStep && flags.hasIdxstatsStep
+      const triadBonus = fullStatsTriad ? 15 : 0
+      if (signals.hasSortedBam && flags.hasStatsStep && !flags.hasSortStep) {
+        score += 140 + triadBonus
+      } else if (signals.wantsSort && flags.hasSortStep && flags.hasStatsStep) {
+        score += 140 + triadBonus
       }
     }
 
-    if (signals.wantsTrim && signals.wantsFastqc) {
-      if (
-        w.wrapperKind === 'subworkflow' &&
-        itemIncludesStep(w, /\b(?:trim|fastp)\b/i) &&
-        itemIncludesStep(w, /\bfastqc\b/i)
-      ) {
+    if (signals.wantsTrim && signals.wantsFastqc && w.wrapperKind === 'subworkflow') {
+      if (flags.hasFastpOrTrimStep && flags.hasFastqcStep) {
         score += 140
       }
     }
 
-    // Single-cell vs bulk RNA-seq disambiguation (prevents bulk `rna-seq` outranking `scrnaseq` for 10x/single-cell queries).
-    const asksSingleCell = /(?:single[- ]?cell|\bscrna(?:seq)?\b|\b10x\b|单细胞)/iu.test(
-      params.query
-    )
-    if (asksSingleCell && w.wrapperKind === 'workflow') {
-      const isSingleCellWorkflow = /(?:scrna|single[-_ ]?cell|cellranger)/i.test(
-        `${w.id} ${w.title} ${w.summary}`
-      )
-      if (isSingleCellWorkflow) {
-        score += 120
-      } else if (/(?:^|[-_/])rna[-_]?seq(?:[-_/]|$)/i.test(w.id)) {
-        score -= 50
-      }
+    if (w.wrapperKind === 'subworkflow' && !signals.asksDedupOrUmi && flags.hasDedupOrUmi) {
+      score -= 60
     }
 
-    // Explicit `outputs` matching bonus.
-    if (params.outputs && params.outputs.length > 0) {
-      const hay = `${w.id} ${w.title} ${w.summary} ${w.tools.join(' ')}`.toLowerCase()
+    if (signals.asksSingleCell && w.wrapperKind === 'workflow') {
+      if (flags.isSingleCellWorkflow) score += 120
+      else if (flags.isBulkRnaSeqWorkflow) score -= 50
+    }
+
+    if (tokenizedOutputs && tokenizedOutputs.length > 0) {
       let covered = 0
-      for (const out of params.outputs) {
-        const outTokens = tokenizeAscii(out)
-        if (outTokens.length > 0 && outTokens.every((t) => hay.includes(t))) {
-          covered += 1
-        }
+      for (const outTokens of tokenizedOutputs) {
+        if (outTokens.every((t) => flags.hayLower.includes(t))) covered += 1
       }
       if (covered > 0) {
         score += covered * 35
-        if (covered === params.outputs.length) {
-          score += 50
-        }
+        if (covered === tokenizedOutputs.length) score += 50
+      }
+      if (w.wrapperKind === 'subworkflow' && flags.requiredStepsLower.length > 0) {
+        const extraSteps = Math.max(
+          0,
+          flags.requiredStepsLower.length - tokenizedOutputs.length - 1
+        )
+        if (extraSteps > 0 && !signals.wantsSort) score -= Math.min(36, extraSteps * 8)
       }
     }
 
@@ -738,211 +828,5 @@ export function rankTypedWrappers<T>(
     })),
     ...(didYouMeanFamily ? { didYouMeanFamily } : {}),
     totalMatched: scored.length
-  }
-}
-
-export interface TypedUnifiedSelectionItem extends UnifiedSelectionItem {
-  wrapperKind?: WrapperKind
-  familyId?: string
-}
-
-interface CachedRegistryWrapperEntry {
-  readonly key: string
-  readonly registry: LocalRegistry
-  readonly entry: RegistryPackageEntry
-  readonly id: string
-  readonly title: string
-  readonly summary: string
-  readonly tools: readonly string[]
-  readonly wrapperKind: WrapperKind
-  readonly familyId?: string
-  readonly operation?: string
-}
-
-interface CachedRegistryWrapperCatalog {
-  readonly entries: readonly CachedRegistryWrapperEntry[]
-  readonly keySet: ReadonlySet<string>
-  readonly knownFamilies: ReadonlySet<string>
-}
-
-const cachedRegistryWrapperCatalogs = new WeakMap<
-  CapabilitySearchIndex<IndexedRegistryEntry>,
-  CachedRegistryWrapperCatalog
->()
-
-function getCachedRegistryWrapperCatalog(
-  regIndex: CapabilitySearchIndex<IndexedRegistryEntry>,
-  preferred: ReadonlyMap<string, { registry: LocalRegistry; entry: RegistryPackageEntry }>
-): CachedRegistryWrapperCatalog {
-  const existing = cachedRegistryWrapperCatalogs.get(regIndex)
-  if (existing) return existing
-  const entries: CachedRegistryWrapperEntry[] = []
-  const keySet = new Set<string>()
-  const knownFamilies = new Set<string>()
-  for (const [key, { registry, entry }] of preferred) {
-    if (entry.type !== 'wrapper') continue
-    const tools = (entry as { tools?: readonly string[] }).tools ?? []
-    const meta = extractWrapperMeta({
-      id: entry.id,
-      title: entry.title,
-      category: entry.category,
-      tools
-    })
-    keySet.add(key)
-    if (meta.wrapperKind === 'module' && meta.familyId) {
-      knownFamilies.add(meta.familyId.toLowerCase())
-    }
-    entries.push({
-      key,
-      registry,
-      entry,
-      id: entry.id,
-      title: entry.title,
-      summary: entry.summary,
-      tools,
-      wrapperKind: meta.wrapperKind,
-      ...(meta.familyId ? { familyId: meta.familyId } : {}),
-      ...(meta.operation ? { operation: meta.operation } : {})
-    })
-  }
-  const built: CachedRegistryWrapperCatalog = { entries, keySet, knownFamilies }
-  cachedRegistryWrapperCatalogs.set(regIndex, built)
-  return built
-}
-
-export function selectTypedWrapperEntries(params: {
-  preferred: ReadonlyMap<string, { registry: LocalRegistry; entry: RegistryPackageEntry }>
-  localByKey: ReadonlyMap<string, LocalInstalledCapability>
-  regIndex: CapabilitySearchIndex<IndexedRegistryEntry>
-  localIndex?: CapabilitySearchIndex<LocalInstalledCapability>
-  officialMatches: readonly { type: PackageType; id: string; suite?: string }[]
-  input: ParsedCapabilitySearchInput
-}): {
-  selected: TypedUnifiedSelectionItem[]
-  familyOverview?: CapabilityFamilyOverview
-  didYouMeanFamily?: string
-} {
-  const { preferred, localByKey, regIndex, localIndex, officialMatches, input } = params
-  const { positiveQuery } = extractProhibitedTools(input.query)
-  const bm25Query = positiveQuery.trim() || input.query
-  const scoreByKey = new Map<string, { score: number; suite?: string }>()
-  if (regIndex.docCount > 0) {
-    for (const hit of searchCapabilityIndex(regIndex, bm25Query, regIndex.docCount)) {
-      if (hit.entry.entry.type !== 'wrapper') continue
-      scoreByKey.set(`wrapper:${hit.entry.entry.id}`, { score: hit.score })
-    }
-  }
-  for (const match of officialMatches) {
-    if (match.type !== 'wrapper') continue
-    const key = `wrapper:${match.id}`
-    const prev = scoreByKey.get(key)
-    scoreByKey.set(key, {
-      score: (prev?.score ?? 0) + 35,
-      ...(match.suite ? { suite: match.suite } : {})
-    })
-  }
-  const localByMergedKey = new Map<string, LocalInstalledCapability>()
-  const resolveLocalMergeKey = (local: LocalInstalledCapability): string => {
-    const directKey = `${local.type}:${local.id}`
-    if (preferred.has(directKey)) return directKey
-    if (local.packageId) {
-      const packageKey = `${local.type}:${local.packageId}`
-      if (preferred.has(packageKey)) return packageKey
-    }
-    return directKey
-  }
-  for (const local of localByKey.values()) {
-    if (local.type !== 'wrapper') continue
-    const mergeKey = resolveLocalMergeKey(local)
-    const prior = localByMergedKey.get(mergeKey)
-    if (!prior || (local.precedence ?? 0) > (prior.precedence ?? 0)) {
-      localByMergedKey.set(mergeKey, local)
-    }
-  }
-  if (localIndex && localIndex.docCount > 0) {
-    for (const hit of searchCapabilityIndex(localIndex, bm25Query, localIndex.docCount)) {
-      if (hit.entry.type !== 'wrapper') continue
-      const key = resolveLocalMergeKey(hit.entry)
-      const prev = scoreByKey.get(key)
-      if (!prev || hit.score > prev.score) {
-        scoreByKey.set(key, { score: hit.score, ...(prev?.suite ? { suite: prev.suite } : {}) })
-      }
-    }
-  }
-
-  const catalog = getCachedRegistryWrapperCatalog(regIndex, preferred)
-  const pool: TypedWrapperItem<UnifiedSelectionItem>[] = new Array(catalog.entries.length)
-  for (let i = 0; i < catalog.entries.length; i += 1) {
-    const cached = catalog.entries[i]!
-    const local = localByMergedKey.get(cached.key)
-    const hit = scoreByKey.get(cached.key)
-    pool[i] = {
-      item: {
-        registry: cached.registry,
-        entry: cached.entry,
-        ...(hit?.suite ? { suite: hit.suite } : {}),
-        ...(local ? { local } : {})
-      },
-      id: cached.id,
-      title: cached.title,
-      summary: cached.summary,
-      tools:
-        local?.tools && local.tools.length > 0 ? [...local.tools, ...cached.tools] : cached.tools,
-      wrapperKind: cached.wrapperKind,
-      ...(cached.familyId ? { familyId: cached.familyId } : {}),
-      ...(cached.operation ? { operation: cached.operation } : {}),
-      baseScore: hit?.score ?? 0
-    }
-  }
-
-  let knownFamilies: ReadonlySet<string> = catalog.knownFamilies
-  let extendedFamilies: Set<string> | undefined
-  for (const [key, local] of localByMergedKey) {
-    if (catalog.keySet.has(key)) continue
-    const tools = local.tools ?? []
-    const meta = extractWrapperMeta({ id: local.id, title: local.title, tools })
-    if (
-      meta.wrapperKind === 'module' &&
-      meta.familyId &&
-      !catalog.knownFamilies.has(meta.familyId.toLowerCase())
-    ) {
-      extendedFamilies ??= new Set(catalog.knownFamilies)
-      extendedFamilies.add(meta.familyId.toLowerCase())
-    }
-    const hit = scoreByKey.get(key)
-    pool.push({
-      item: { local, ...(hit?.suite ? { suite: hit.suite } : {}) },
-      id: local.id,
-      title: local.title,
-      summary: local.summary,
-      tools,
-      wrapperKind: meta.wrapperKind,
-      ...(meta.familyId ? { familyId: meta.familyId } : {}),
-      ...(meta.operation ? { operation: meta.operation } : {}),
-      baseScore: hit?.score ?? 0
-    })
-  }
-  if (extendedFamilies) knownFamilies = extendedFamilies
-
-  const outcome = rankTypedWrappers(
-    pool,
-    {
-      query: input.query,
-      wrapperKind: input.wrapperKind,
-      familyId: input.familyId,
-      inputs: input.inputs,
-      outputs: input.outputs,
-      limit: input.limit
-    },
-    knownFamilies
-  )
-  return {
-    selected: outcome.ranked.map((r) => ({
-      ...r.item,
-      wrapperKind: r.wrapperKind,
-      ...(r.familyId ? { familyId: r.familyId } : {})
-    })),
-    ...(outcome.familyOverview ? { familyOverview: outcome.familyOverview } : {}),
-    ...(outcome.didYouMeanFamily ? { didYouMeanFamily: outcome.didYouMeanFamily } : {})
   }
 }

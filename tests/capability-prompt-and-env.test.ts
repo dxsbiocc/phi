@@ -1,22 +1,34 @@
 import assert from 'node:assert/strict'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 
 import type { PhiAgentDefinition } from '../src/main/agent/agents/definition'
 import {
   extractLiveSkillsPromptSection,
-  liveResourceBlock
+  liveResourceBlock,
+  toCatalogEntriesFromSnapshot
 } from '../src/main/agent/engine/in-process/live-resource-prompt'
 import type { SessionResourceSnapshot } from '../src/main/agent/engine/in-process/session-resource-input'
 import { renderGroupedCapabilitiesBlock } from '../src/main/agent/engine/phi-extension/lib/capabilities-block'
+import {
+  discoverTaskCapabilities,
+  type DiscoveryContext
+} from '../src/main/agent/engine/phi-extension/lib/capability-discovery'
 import {
   resolveExecutionProfile,
   selectEnvironmentPromptModuleKey
 } from '../src/main/agent/engine/phi-extension/lib/execution-profile'
 import { MAIN_PROMPT_MODULES } from '../src/main/agent/engine/phi-extension/lib/generated-main-prompts'
 import {
+  PHI_TOOL_LESS_SYSTEM_PROMPT,
   buildPhiMainSystemPrompt,
-  buildPhiRemoteProjectSystemPrompt
+  buildPhiRemoteProjectSystemPrompt,
+  buildPhiSpecialistSystemPrompt
 } from '../src/main/agent/engine/phi-extension/lib/phi-main-system-prompt'
+import { buildRegistryWithReport } from '../scripts/packages/build-registry'
 
 function makeSpecialist(name: string, description: string): PhiAgentDefinition {
   return {
@@ -61,10 +73,79 @@ test('v6 Markdown prompt modules select environment rules dynamically without ha
   assert.match(remotePrompt, /Execution Environment \(SSH Remote\)/)
   assert.match(remotePrompt, /never silently fall back to local desktop execution/)
 
-  // Verify zero hardcoded domain package IDs inside modular Markdown rules (v6 §5.1).
   const allRules = Object.values(MAIN_PROMPT_MODULES).join('\n')
   assert.equal(allRules.includes('workflow-nf-core-rna-seq'), false)
   assert.equal(allRules.includes('SingleCell'), false)
+})
+
+test('Markdown prompt modularization covers all §5.1 modules with zero unresolved template placeholders', () => {
+  for (const requiredKey of [
+    '01-role-and-principles',
+    '02-capability-routing',
+    '03-delegation-protocol',
+    '04-scientific-workflow',
+    '05-execution-and-judgment',
+    '06-delivery-and-tool-contract',
+    'mode/direct-auto',
+    'mode/plan-review',
+    'mode/plan-execute',
+    'env/local-posix',
+    'env/local-win32-native',
+    'env/local-wsl2',
+    'env/remote-ssh'
+  ]) {
+    assert.ok(
+      Object.hasOwn(MAIN_PROMPT_MODULES, requiredKey),
+      `missing modular Markdown prompt module: ${requiredKey}`
+    )
+  }
+
+  const toolSets = [
+    undefined,
+    new Set(['read', 'grep', 'glob']),
+    new Set([
+      'bash',
+      'read',
+      'write',
+      'todo',
+      'download_file',
+      'resource_search',
+      'resource_store_configure',
+      'capability_activate',
+      'phi_decide',
+      'present_files',
+      'render_blocks',
+      'notebook_exec',
+      'env_build',
+      'env_request'
+    ])
+  ]
+  for (const workMode of ['direct', 'auto', 'plan', 'plan_execute'] as const) {
+    for (const activeTools of toolSets) {
+      const rendered = buildPhiMainSystemPrompt(['§ Runtime\nTools active.'], {
+        workMode,
+        activeTools,
+        personaMarkdown: 'Concise biostatistician.',
+        recoverySummary: 'prior run summary',
+        executionProfile: resolveExecutionProfile({ platform: 'darwin', hostKind: 'local' })
+      }).join('\n\n')
+      assert.doesNotMatch(rendered, /\{\{[A-Z0-9_]+\}\}/)
+    }
+  }
+  const spec = buildPhiSpecialistSystemPrompt([], 'Analyze counts.').join('\n')
+  const remote = buildPhiRemoteProjectSystemPrompt([], '/anchor', '/srv/proj', {
+    workMode: 'auto',
+    runtime: {
+      rootLabel: '~/.phi/runtime',
+      source: 'default',
+      micromambaStatus: 'installed',
+      ripgrepStatus: 'system',
+      micromambaPathLabel: '~/.phi/runtime/bin/micromamba'
+    }
+  }).join('\n')
+  assert.doesNotMatch(spec, /\{\{[A-Z0-9_]+\}\}/)
+  assert.doesNotMatch(remote, /\{\{[A-Z0-9_]+\}\}/)
+  assert.doesNotMatch(PHI_TOOL_LESS_SYSTEM_PROMPT, /\{\{[A-Z0-9_]+\}\}/)
 })
 
 test('v6 liveResourceBlock eliminates <phi_agents> specialist duplication, converges MCP to server summaries, and omits [Workflows] on Windows native', () => {
@@ -133,7 +214,6 @@ test('v6 liveResourceBlock eliminates <phi_agents> specialist duplication, conve
     ]
   })
 
-  // Specialist appears ONCE (in <phi_capabilities>, NOT duplicated in <phi_agents>).
   const singleCellOccurrences = macBlock.match(/SingleCell/g)?.length ?? 0
   assert.equal(singleCellOccurrences, 1)
   assert.equal(macBlock.includes('Available agents:'), false)
@@ -141,18 +221,14 @@ test('v6 liveResourceBlock eliminates <phi_agents> specialist duplication, conve
   assert.match(macBlock, /\[Plugins · installable\]/)
   assert.match(macBlock, /\[Skills · installed\]/)
   assert.match(macBlock, /\[MCP · available\]\npubmed — Search biomedical literature/)
-  // MCP tools are NOT enumerated one by one in L0.
   assert.equal(macBlock.includes('search_articles'), false)
   assert.equal(macBlock.includes('fetch_abstract'), false)
-  // macOS local includes Workflows.
   assert.match(macBlock, /\[Workflows · installed\]\nnf-core\/rnaseq/)
   assert.match(macBlock, /\[Workflows · installable\]\nnf-core\/atacseq/)
 
-  // extractLiveSkillsPromptSection supports v6 grouped format.
   const extractedSkills = extractLiveSkillsPromptSection([macBlock])
   assert.ok(extractedSkills?.includes('literature-review'))
 
-  // Windows native omits [Workflows] completely while keeping Plugins, Skills, MCP.
   const winBlock = liveResourceBlock(loader as never, snapshot, true, {
     executionProfile: resolveExecutionProfile({ platform: 'win32', hostKind: 'local' }),
     mcpTools: [
@@ -259,3 +335,199 @@ test('Windows Native L0 is strictly smaller than macOS (no installable reverse b
     `Windows Native L0 (${Buffer.byteLength(winBlock, 'utf8')}B) must not exceed macOS (${Buffer.byteLength(macBlock, 'utf8')}B)`
   )
 })
+
+const REAL_PHI_PACKAGES = '/Users/dengxsh/Downloads/Work/App/phi-packages/resources'
+
+test(
+  'Real buildRegistryWithReport extracts structured routing metadata from phi-packages manifests and L1 enforces <=1,200 char budget + §4.3 stage parity',
+  { skip: !existsSync(join(REAL_PHI_PACKAGES, 'plugins', 'single-cell', 'phi-package.yaml')) },
+  () => {
+    const tmpRepo = mkdtempSync(join(tmpdir(), 'phi-real-reg-build-'))
+    try {
+      const resRoot = join(tmpRepo, 'resources')
+      mkdirSync(join(resRoot, 'plugins'), { recursive: true })
+      mkdirSync(join(resRoot, 'skills'), { recursive: true })
+      mkdirSync(join(resRoot, 'connectors'), { recursive: true })
+      mkdirSync(join(resRoot, 'wrappers', 'modules', 'nf-core', 'samtools'), { recursive: true })
+      mkdirSync(join(resRoot, 'wrappers', 'modules', 'nf-core', 'bcftools'), { recursive: true })
+      mkdirSync(join(resRoot, 'wrappers', 'modules', 'nf-core', 'fastqc'), { recursive: true })
+      mkdirSync(join(resRoot, 'wrappers', 'modules', 'nf-core', 'fastp'), { recursive: true })
+      mkdirSync(join(resRoot, 'wrappers', 'subworkflows', 'nf-core'), { recursive: true })
+
+      cpSync(
+        join(REAL_PHI_PACKAGES, 'plugins', 'single-cell'),
+        join(resRoot, 'plugins', 'single-cell'),
+        { recursive: true }
+      )
+      cpSync(
+        join(REAL_PHI_PACKAGES, 'skills', 'literature-review'),
+        join(resRoot, 'skills', 'literature-review'),
+        { recursive: true }
+      )
+      cpSync(
+        join(REAL_PHI_PACKAGES, 'connectors', 'pubmed'),
+        join(resRoot, 'connectors', 'pubmed'),
+        { recursive: true }
+      )
+      for (const op of ['sort', 'index', 'stats', 'flagstat', 'idxstats']) {
+        cpSync(
+          join(REAL_PHI_PACKAGES, 'wrappers', 'modules', 'nf-core', 'samtools', op),
+          join(resRoot, 'wrappers', 'modules', 'nf-core', 'samtools', op),
+          { recursive: true }
+        )
+      }
+      cpSync(
+        join(REAL_PHI_PACKAGES, 'wrappers', 'modules', 'nf-core', 'bcftools', 'sort'),
+        join(resRoot, 'wrappers', 'modules', 'nf-core', 'bcftools', 'sort'),
+        { recursive: true }
+      )
+      cpSync(
+        join(REAL_PHI_PACKAGES, 'wrappers', 'modules', 'nf-core', 'fastqc'),
+        join(resRoot, 'wrappers', 'modules', 'nf-core', 'fastqc'),
+        { recursive: true }
+      )
+      cpSync(
+        join(REAL_PHI_PACKAGES, 'wrappers', 'modules', 'nf-core', 'fastp'),
+        join(resRoot, 'wrappers', 'modules', 'nf-core', 'fastp'),
+        { recursive: true }
+      )
+      for (const sw of [
+        'bam_stats_samtools',
+        'bam_sort_stats_samtools',
+        'fastq_trim_fastp_fastqc'
+      ]) {
+        cpSync(
+          join(REAL_PHI_PACKAGES, 'wrappers', 'subworkflows', 'nf-core', sw),
+          join(resRoot, 'wrappers', 'subworkflows', 'nf-core', sw),
+          { recursive: true }
+        )
+      }
+
+      execFileSync('git', ['init', '-q'], { cwd: tmpRepo })
+      execFileSync('git', ['add', 'resources'], { cwd: tmpRepo })
+
+      const { index } = buildRegistryWithReport({
+        repoRoot: tmpRepo,
+        outDir: join(tmpRepo, 'dist'),
+        generatedAt: '2026-12-16T00:00:00Z'
+      })
+
+      const scPlugin = index.packages.find((p) => p.id === 'single-cell')
+      assert.equal(scPlugin?.entry, 'SingleCell')
+      assert.ok(scPlugin?.aliases?.includes('sc'))
+
+      const samSort = index.packages.find((p) => p.id === 'module-nf-core-samtools-sort')
+      assert.equal(samSort?.wrapperKind, 'module')
+      assert.equal(samSort?.familyId, 'samtools')
+      assert.equal(samSort?.operation, 'sort')
+      assert.ok(samSort?.tools?.includes('samtools'))
+
+      const bamSortStats = index.packages.find(
+        (p) => p.id === 'subworkflow-nf-core-bam-sort-stats-samtools'
+      )
+      assert.equal(bamSortStats?.wrapperKind, 'subworkflow')
+      assert.equal(bamSortStats?.stage, 'bam_sort_stats')
+      assert.ok(bamSortStats?.requiredSteps?.includes('samtools-sort'))
+      assert.ok(bamSortStats?.includedTools?.includes('samtools'))
+
+      const bamStats = index.packages.find((p) => p.id === 'subworkflow-nf-core-bam-stats-samtools')
+      assert.equal(bamStats?.wrapperKind, 'subworkflow')
+      assert.equal(bamStats?.stage, 'bam_stats')
+
+      // Project through toCatalogEntriesFromSnapshot and verify L1 <=1,200 char budget + §4.3 parity
+      const snapshot: SessionResourceSnapshot = {
+        personaMarkdown: '',
+        skills: [],
+        phiAgents: [],
+        capabilityCatalog: {
+          generation: 'gen-real',
+          installedWrappers: [],
+          catalogPackages: index.packages.map((p) => ({
+            type: p.type,
+            id: p.id,
+            title: p.title,
+            summary: p.summary,
+            category: p.category,
+            wrapperKind: p.wrapperKind,
+            familyId: p.familyId,
+            operation: p.operation,
+            stage: p.stage,
+            requiredSteps: p.requiredSteps,
+            includedTools: p.includedTools,
+            tools: p.tools,
+            tags: p.tags,
+            aliases: p.aliases,
+            inputs: p.inputs,
+            outputs: p.outputs
+          }))
+        }
+      }
+      const catalog = toCatalogEntriesFromSnapshot(snapshot, undefined, undefined)
+      const makeCtx = (taskGoal: string): DiscoveryContext => ({
+        projectId: 'p1',
+        taskGoal,
+        role: 'main',
+        mode: 'direct',
+        executionHost: 'local',
+        platform: 'darwin',
+        catalogGeneration: 'gen-real',
+        permissionVersion: 1,
+        envFingerprint: 'env-1'
+      })
+
+      const l1SortOnly = discoverTaskCapabilities({
+        catalog,
+        context: makeCtx('用 samtools，只排序这个 BAM')
+      })
+      assert.equal(l1SortOnly.delivered[0]?.capability.id, 'module-nf-core-samtools-sort')
+      assert.ok((l1SortOnly.injectedBlock?.length ?? 0) <= 1200)
+
+      const l1SortedStats = discoverTaskCapabilities({
+        catalog,
+        context: makeCtx('已有排序和索引的 BAM，只补三份统计 stats flagstat idxstats')
+      })
+      assert.equal(
+        l1SortedStats.delivered[0]?.capability.id,
+        'subworkflow-nf-core-bam-stats-samtools'
+      )
+      assert.equal(
+        l1SortedStats.delivered.some(
+          (d) => d.capability.id === 'subworkflow-nf-core-bam-sort-stats-samtools'
+        ),
+        false
+      )
+      assert.ok((l1SortedStats.injectedBlock?.length ?? 0) <= 1200)
+
+      const l1FastqcNoTrim = discoverTaskCapabilities({
+        catalog,
+        context: makeCtx('只出 FastQC 报告，不做剪切')
+      })
+      assert.equal(l1FastqcNoTrim.delivered[0]?.capability.id, 'module-nf-core-fastqc')
+      assert.equal(
+        l1FastqcNoTrim.delivered.some((d) => d.capability.id.includes('trim')),
+        false
+      )
+
+      const l1TrimAndFastqc = discoverTaskCapabilities({
+        catalog,
+        context: makeCtx('需要 fastp 剪切和剪切后的 FastQC 报告')
+      })
+      assert.equal(
+        l1TrimAndFastqc.delivered[0]?.capability.id,
+        'subworkflow-nf-core-fastq-trim-fastp-fastqc'
+      )
+
+      const l1Typo = discoverTaskCapabilities({
+        catalog,
+        context: makeCtx('samtols sort')
+      })
+      assert.equal(l1Typo.delivered[0]?.capability.id, 'module-nf-core-samtools-sort')
+      assert.equal(
+        l1Typo.delivered.some((d) => d.capability.id.includes('bcftools')),
+        false
+      )
+    } finally {
+      rmSync(tmpRepo, { recursive: true, force: true })
+    }
+  }
+)

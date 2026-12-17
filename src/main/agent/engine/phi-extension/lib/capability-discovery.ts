@@ -44,6 +44,12 @@ import {
   selectBm25CandidateDocIdxs,
   textMatchesToken
 } from './capability-bm25'
+import {
+  analyzeL1WrapperStageSignals,
+  collectKnownL1WrapperFamilies,
+  deriveEntryWrapperMeta,
+  scoreL1WrapperStageDisambiguation
+} from './capability-stage-disambiguation'
 
 export {
   CAPABILITY_PRELUDE_CUSTOM_TYPE,
@@ -463,7 +469,7 @@ export function discoverTaskCapabilities(options: {
   /** Canonical keys already recommended in this step/run (at-most-once guard). */
   readonly alreadyRecommendedKeys?: ReadonlySet<string>
 }): DiscoveryDeliveryRecord {
-  const { catalog, context, mode = 'inject', maxCandidates = 3, maxCharsBudget = 2400 } = options
+  const { catalog, context, mode = 'inject', maxCandidates = 3, maxCharsBudget = 1200 } = options
   const contextKey = buildDiscoveryContextKey(context)
   const { deduped, uniqueCatalog } = getDedupedCatalog(catalog, canonicalCapabilityKey)
 
@@ -563,16 +569,36 @@ export function discoverTaskCapabilities(options: {
       !GENERIC_TABULAR_EXTENSIONS.has(ext) &&
       !GENERIC_TABULAR_EXTENSIONS.has(ext.endsWith('.gz') ? ext.slice(0, -3) : ext)
   )
-  const candidateDocIdxs: Iterable<number> =
+  const knownWrapperFamilies = collectKnownL1WrapperFamilies(uniqueCatalog)
+  const wrapperStageSignals = analyzeL1WrapperStageSignals(context.taskGoal, knownWrapperFamilies)
+  const effectiveBm25Tokens = wrapperStageSignals.typoFamily
+    ? [...filteredDirectTokens, wrapperStageSignals.typoFamily]
+    : filteredDirectTokens
+  const baseDocIdxs: Iterable<number> =
     hasNonTabularWorkspaceExt || preferredSet.size > 0 || uniqueCatalog.length <= 64
       ? uniqueCatalog.keys()
-      : selectBm25CandidateDocIdxs(bm25Index, filteredDirectTokens, matchedSynonymGroups)
+      : selectBm25CandidateDocIdxs(bm25Index, effectiveBm25Tokens, matchedSynonymGroups)
+  const candidateDocIdxSet = new Set<number>(baseDocIdxs)
+  if (
+    wrapperStageSignals.wantsBamStatsBundle ||
+    (wrapperStageSignals.wantsTrim && wrapperStageSignals.wantsFastqc) ||
+    wrapperStageSignals.asksSingleCellUpstream
+  ) {
+    for (let idx = 0; idx < uniqueCatalog.length; idx += 1) {
+      const e = uniqueCatalog[idx]!
+      if (e.ref.kind !== 'wrapper') continue
+      const k = deriveEntryWrapperMeta(e).wrapperKind
+      if (k === 'subworkflow' || k === 'workflow') candidateDocIdxSet.add(idx)
+    }
+  }
 
-  for (const docIdx of candidateDocIdxs) {
+  for (const docIdx of candidateDocIdxSet) {
     const entry = uniqueCatalog[docIdx]!
     const canonicalKey = canonicalCapabilityKey(entry.ref)
     if (options.alreadyRecommendedKeys?.has(canonicalKey)) continue
     if (entryMatchesForbiddenSet(entry, inlineProhibitedIds)) continue
+    const stageCheck = scoreL1WrapperStageDisambiguation(entry, wrapperStageSignals)
+    if (stageCheck.exclude) continue
     const avail = resolveCapabilityAvailability(entry, context)
     if (avail.availability === 'unavailable') continue
 
@@ -714,6 +740,11 @@ export function discoverTaskCapabilities(options: {
       matchScore += workspaceBonus
     }
 
+    if (stageCheck.matchedHint && !matchedBy.includes(stageCheck.matchedHint)) {
+      matchedBy.push(stageCheck.matchedHint)
+    }
+    matchScore += stageCheck.delta
+
     // Low-confidence filter: zero candidates is a valid result (§4.2)
     if (matchScore < 6) continue
 
@@ -760,7 +791,9 @@ export function discoverTaskCapabilities(options: {
       capability: safeCapabilityRef,
       canonicalKey,
       ...(compactSummary ? { summary: compactSummary } : {}),
-      ...(entry.wrapperKind ? { wrapperKind: entry.wrapperKind } : {}),
+      ...((entry.wrapperKind ?? deriveEntryWrapperMeta(entry).wrapperKind)
+        ? { wrapperKind: entry.wrapperKind ?? deriveEntryWrapperMeta(entry).wrapperKind }
+        : {}),
       matchedBy: matchedBy.slice(0, 6),
       inputs: entry.inputs ?? [],
       outputs: entry.outputs ?? [],
@@ -790,9 +823,47 @@ export function discoverTaskCapabilities(options: {
     score: item.score
   }))
 
+  const safeGeneration = (
+    sanitizeCapabilityMetadataText(context.catalogGeneration) ?? 'default'
+  ).replace(/"/gu, '')
+  const projectForPrompt = (c: TaskCapabilityCandidate): Record<string, unknown> =>
+    sanitizeJsonStrings({
+      id: c.capability.id,
+      type: c.capability.kind,
+      ...(c.wrapperKind ? { wrapperKind: c.wrapperKind } : {}),
+      ...(c.summary ? { summary: c.summary } : {}),
+      availability: c.availability,
+      ...(c.nextAction
+        ? {
+            nextAction: {
+              tool: c.nextAction.tool,
+              ...(c.nextAction.example ? { args: c.nextAction.example } : {})
+            }
+          }
+        : {}),
+      ...(c.inputs.length > 0 ? { inputs: c.inputs.slice(0, 6) } : {}),
+      ...(c.outputs.length > 0 ? { outputs: c.outputs.slice(0, 6) } : {}),
+      ...(c.limitations ? { limitations: c.limitations } : {})
+    })
+
+  const renderCandidatesBlock = (items: readonly Record<string, unknown>[]): string =>
+    `<phi_task_candidates generation="${safeGeneration}">\n${JSON.stringify(items, null, 2)}\n</phi_task_candidates>`
+
+  const fitSingleItemToBudget = (
+    projected: Record<string, unknown>
+  ): Record<string, unknown> | undefined => {
+    if (renderCandidatesBlock([projected]).length <= maxCharsBudget) return projected
+    const slim: Record<string, unknown> = { ...projected }
+    for (const optionalKey of ['limitations', 'outputs', 'inputs', 'summary'] as const) {
+      delete slim[optionalKey]
+      if (renderCandidatesBlock([slim]).length <= maxCharsBudget) return slim
+    }
+    return undefined
+  }
+
   const delivered: TaskCapabilityCandidate[] = []
+  const projectedItems: Record<string, unknown>[] = []
   const truncatedByBudget: string[] = []
-  let usedChars = 0
 
   for (let i = 0; i < scored.length; i += 1) {
     const candidate: TaskCapabilityCandidate = { ...scored[i]!, rank: i + 1 }
@@ -800,21 +871,28 @@ export function discoverTaskCapabilities(options: {
       truncatedByBudget.push(candidate.canonicalKey)
       continue
     }
-    const serializedLen = JSON.stringify(candidate).length
-    if (usedChars + serializedLen > maxCharsBudget && delivered.length > 0) {
+    const projected = projectForPrompt(candidate)
+    if (delivered.length === 0) {
+      const fitted = fitSingleItemToBudget(projected)
+      if (!fitted) {
+        truncatedByBudget.push(candidate.canonicalKey)
+        continue
+      }
+      delivered.push(candidate)
+      projectedItems.push(fitted)
+      continue
+    }
+    if (renderCandidatesBlock([...projectedItems, projected]).length > maxCharsBudget) {
       truncatedByBudget.push(candidate.canonicalKey)
       continue
     }
-    usedChars += serializedLen
     delivered.push(candidate)
+    projectedItems.push(projected)
   }
 
-  const safeGeneration = (
-    sanitizeCapabilityMetadataText(context.catalogGeneration) ?? 'default'
-  ).replace(/"/gu, '')
   const injectedBlock =
-    mode === 'inject' && delivered.length > 0
-      ? `<phi_task_candidates generation="${safeGeneration}">\n${JSON.stringify(sanitizeJsonStrings(delivered), null, 2)}\n</phi_task_candidates>`
+    mode === 'inject' && projectedItems.length > 0
+      ? renderCandidatesBlock(projectedItems)
       : undefined
 
   return {

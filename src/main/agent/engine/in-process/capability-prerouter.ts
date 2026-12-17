@@ -10,11 +10,15 @@ export interface PrerouterCatalogPackage {
   id: string
   title: string
   summary: string
+  entry?: string
   category?: string
   wrapperKind?: WrapperKind
   familyId?: string
   primaryTool?: string
   operation?: string
+  stage?: string
+  requiredSteps?: readonly string[]
+  includedTools?: readonly string[]
   version?: string
   source?: string
   tags?: readonly string[]
@@ -35,6 +39,9 @@ export interface PrerouterInstalledWrapper {
   familyId?: string
   primaryTool?: string
   operation?: string
+  stage?: string
+  requiredSteps?: readonly string[]
+  includedTools?: readonly string[]
   tags?: readonly string[]
   tools?: readonly string[]
   version?: string
@@ -83,6 +90,9 @@ export function buildCapabilityCatalogSnapshot(
         ...(entry.familyId ? { familyId: entry.familyId } : {}),
         ...(entry.primaryTool ? { primaryTool: entry.primaryTool } : {}),
         ...(entry.operation ? { operation: entry.operation } : {}),
+        ...(entry.stage ? { stage: entry.stage } : {}),
+        ...(entry.requiredSteps ? { requiredSteps: entry.requiredSteps } : {}),
+        ...(entry.includedTools ? { includedTools: entry.includedTools } : {}),
         ...(entry.tags ? { tags: entry.tags } : {}),
         ...(entry.tools ? { tools: entry.tools } : {}),
         ...(entry.version ? { version: entry.version } : {}),
@@ -96,7 +106,6 @@ export function buildCapabilityCatalogSnapshot(
     }
 
     if (entry.type === 'plugin' && entry.installed) {
-      // Dynamic enablement is evaluated at runtime, never stored in index.json.
       const enabled = isEnabled(
         { key: `plugin:${entry.id}`, source: 'plugin' },
         { agentDir, ...(cwd ? { projectDir: cwd } : {}), logger: silentLogger }
@@ -115,11 +124,15 @@ export function buildCapabilityCatalogSnapshot(
         id: entry.id,
         title: entry.name,
         summary: entry.summary,
+        ...(entry.entry ? { entry: entry.entry } : {}),
         ...(entry.category ? { category: entry.category } : {}),
         ...(entry.wrapperKind ? { wrapperKind: entry.wrapperKind } : {}),
         ...(entry.familyId ? { familyId: entry.familyId } : {}),
         ...(entry.primaryTool ? { primaryTool: entry.primaryTool } : {}),
         ...(entry.operation ? { operation: entry.operation } : {}),
+        ...(entry.stage ? { stage: entry.stage } : {}),
+        ...(entry.requiredSteps ? { requiredSteps: entry.requiredSteps } : {}),
+        ...(entry.includedTools ? { includedTools: entry.includedTools } : {}),
         ...(entry.version ? { version: entry.version } : {}),
         ...(entry.source ? { source: entry.source } : {}),
         ...(entry.tags ? { tags: entry.tags } : {}),
@@ -135,7 +148,6 @@ export function buildCapabilityCatalogSnapshot(
 
   installedPluginIds.sort()
 
-  // Combine static index generation with dynamic enabled plugin IDs for snapshot identity.
   const generation = createHash('sha256')
     .update(`${index.metadata.indexGeneration}|ep:${installedPluginIds.join(',')}`)
     .digest('hex')

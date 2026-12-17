@@ -206,6 +206,8 @@ function computeLiveResourceFingerprint(input: {
     hasher.feedString(wrapper.id)
     hasher.feedString(wrapper.title ?? '')
     hasher.feedString(wrapper.summary ?? '')
+    hasher.feedString(wrapper.wrapperKind ?? '')
+    hasher.feedString(wrapper.stage ?? '')
     hasher.feedString(wrapper.version ?? '')
     hasher.feedString(wrapper.executionLocality ?? '')
     hasher.feedString((wrapper.tags ?? []).join(','))
@@ -216,6 +218,9 @@ function computeLiveResourceFingerprint(input: {
   for (const pkg of catalogPackages) {
     hasher.feedString(pkg.id)
     hasher.feedString(pkg.type)
+    hasher.feedString(pkg.entry ?? '')
+    hasher.feedString(pkg.wrapperKind ?? '')
+    hasher.feedString(pkg.stage ?? '')
     hasher.feedString(pkg.version ?? '')
     hasher.feedString(pkg.summary ?? '')
     hasher.feedString((pkg.tags ?? []).join(','))
@@ -422,6 +427,12 @@ export function toCatalogEntriesFromSnapshot(
       },
       title: wrapper.title,
       summary: wrapper.summary,
+      ...(wrapper.wrapperKind ? { wrapperKind: wrapper.wrapperKind } : {}),
+      ...(wrapper.familyId ? { familyId: wrapper.familyId } : {}),
+      ...(wrapper.operation ? { operation: wrapper.operation } : {}),
+      ...(wrapper.stage ? { stage: wrapper.stage } : {}),
+      ...(wrapper.requiredSteps ? { requiredSteps: wrapper.requiredSteps } : {}),
+      ...(wrapper.includedTools ? { includedTools: wrapper.includedTools } : {}),
       ...(wrapperAliases.length > 0 ? { aliases: wrapperAliases } : {}),
       ...(wrapper.tags ? { tags: wrapper.tags } : {}),
       ...(wrapper.version ? { version: wrapper.version } : {}),
@@ -570,6 +581,12 @@ export function toCatalogEntriesFromSnapshot(
       },
       title: pkg.title,
       summary: pkg.summary,
+      ...(pkg.wrapperKind ? { wrapperKind: pkg.wrapperKind } : {}),
+      ...(pkg.familyId ? { familyId: pkg.familyId } : {}),
+      ...(pkg.operation ? { operation: pkg.operation } : {}),
+      ...(pkg.stage ? { stage: pkg.stage } : {}),
+      ...(pkg.requiredSteps ? { requiredSteps: pkg.requiredSteps } : {}),
+      ...(pkg.includedTools ? { includedTools: pkg.includedTools } : {}),
       ...(pkgAliases.length > 0 ? { aliases: pkgAliases } : {}),
       ...(pkg.tags ? { tags: pkg.tags } : {}),
       ...(pkg.version ? { version: pkg.version } : {}),
@@ -608,6 +625,8 @@ export function createLiveResourcePromptExtension(options: {
     deferredMcpCount: 0,
     unavailableMcpCount: 0
   }
+  let cachedCatalogKey = ''
+  let cachedCatalogEntries: CatalogCapabilityEntry[] = []
   let lastDiscoveryContextKey = ''
   const recommendedKeys = new Set<string>()
   const diagnostics = options.diagnostics ?? getDefaultCapabilityDiagnostics()
@@ -685,11 +704,17 @@ export function createLiveResourcePromptExtension(options: {
                 .map(toSkillSummary)
                 .filter((s): s is CapabilitySkillSummary => s !== undefined)
             : undefined
-          const catalogEntries = toCatalogEntriesFromSnapshot(
-            options.snapshot,
-            unversionedMcpTools ?? options.listMcpSummaries?.(),
-            loaderSkills
-          )
+          const liveMcpTools = unversionedMcpTools ?? options.listMcpSummaries?.()
+          const catalogKey = `${fingerprint}|ls:${(loaderSkills ?? []).map((s) => `${s.name}:${s.description ?? ''}`).join('\x1f')}|mcp:${(liveMcpTools ?? []).map((m) => `${m.name}:${m.active ? 1 : 0}`).join('\x1f')}`
+          if (catalogKey !== cachedCatalogKey) {
+            cachedCatalogEntries = toCatalogEntriesFromSnapshot(
+              options.snapshot,
+              liveMcpTools,
+              loaderSkills
+            )
+            cachedCatalogKey = catalogKey
+          }
+          const catalogEntries = cachedCatalogEntries
           const delivery = discoverTaskCapabilities({
             catalog: catalogEntries,
             context: discoveryContext,
