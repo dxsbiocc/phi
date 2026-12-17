@@ -102,6 +102,10 @@ export function buildPreindexedWrapperCatalog<TCore>(
       tools,
       wrapperKind: raw.wrapperKind
     })
+    if (!meta.wrapperKind) {
+      // Fail-closed (§3.2): unknown or conflicting wrapperKind is excluded from active recommendations.
+      continue
+    }
     const familyId = raw.familyId ?? meta.familyId
     const operation = raw.operation ?? meta.operation
     const flags = precomputeWrapperFlags({
@@ -170,13 +174,14 @@ export function selectFromPreindexedWrapperCatalog<TCore, TOut>(params: {
   const extraEntries: Array<{
     key: string
     local: LocalInstalledCapability
-    meta: ReturnType<typeof extractWrapperMeta>
+    meta: { wrapperKind: WrapperKind; familyId?: string; operation?: string }
     flags: PrecomputedWrapperFlags
   }> = []
   let extendedFamilies: Set<string> | undefined
   for (const [key, local] of extraLocalWrappers) {
     const tools = local.tools ?? []
     const meta = extractWrapperMeta({ id: local.id, title: local.title, tools })
+    if (!meta.wrapperKind) continue
     if (
       meta.wrapperKind === 'module' &&
       meta.familyId &&
@@ -194,7 +199,16 @@ export function selectFromPreindexedWrapperCatalog<TCore, TOut>(params: {
       operation: meta.operation,
       tools
     })
-    extraEntries.push({ key, local, meta, flags })
+    extraEntries.push({
+      key,
+      local,
+      meta: {
+        wrapperKind: meta.wrapperKind,
+        ...(meta.familyId ? { familyId: meta.familyId } : {}),
+        ...(meta.operation ? { operation: meta.operation } : {})
+      },
+      flags
+    })
   }
   if (extendedFamilies) knownFamilies = extendedFamilies
 
@@ -480,6 +494,15 @@ export function getCapabilityIndexSearchView(
   ])
 
   const pushDoc = (key: string, entry: CapabilityIndexEntry): void => {
+    if (entry.type === 'wrapper') {
+      const kind =
+        entry.wrapperKind ??
+        extractWrapperMeta({ id: entry.id, title: entry.name, category: entry.category })
+          .wrapperKind
+      // Fail-closed (§3.2): wrappers with unknown/conflicting wrapperKind remain in catalogByKey
+      // for direct exact-ID detail lookup, but are excluded from active search recommendations.
+      if (!kind) return
+    }
     const doc: IndexedSnapshotDoc = {
       key,
       indexEntry: entry,
@@ -513,7 +536,7 @@ export function getCapabilityIndexSearchView(
     const kind =
       e.wrapperKind ??
       extractWrapperMeta({ id: e.id, title: e.name, category: e.category }).wrapperKind
-    wrapperDocsByKind.get(kind)?.push(doc)
+    if (kind) wrapperDocsByKind.get(kind)?.push(doc)
   }
 
   const sliceDocs = new Map<string, readonly IndexedSnapshotDoc[]>([['*', allDocs]])

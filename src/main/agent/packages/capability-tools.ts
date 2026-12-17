@@ -48,13 +48,13 @@ export function buildCapabilityTools(
   const pendingRefreshByCandidateId = new Map<string, unknown>()
   const searchProperties = {
     query: { type: 'string', minLength: 1, maxLength: 500 },
-    limit: { type: 'integer', minimum: 1, maximum: 10 }
+    limit: { type: 'integer', minimum: 1, maximum: 20 }
   }
   return [
     tool(
       'capability_search',
       '查找应用模块',
-      'Search Phi wrappers, MCP connectors, skills, and plugins in a strict 2-step flow. Call 1 returns up to 10 tool names only (e.g. "module:samtools-sort", "subworkflow:bam-stats-samtools", "workflow:scrnaseq"); if not in the first 10, page with cursor="<nextCursor>". Call 2: pass the chosen name directly to detail (e.g. detail="module:samtools-sort") to get its description, invocation method, and candidateId. STOP as soon as detail confirms a matching capability (or a family overview already lists the operations)—immediately answer or call capability_install; NEVER run extra exploratory searches, parallel hedging searches, or fetch detail for every item in a list/overview. If a tool family (e.g. samtools) is found or installed, unlisted subcommands can be run or wrapped directly in its environment without re-searching. Set includeExternal=true only when official catalogs have no suitable skill.',
+      'Search Phi wrappers, MCP connectors, skills, and plugins. Returns up to limit candidates (default 8, max 20, <= 4,000 chars) with concise summary, competing scope differences, status, generation-bound detailRef, and candidateId when installable/enableable; paginate with cursor="<nextCursor>" if needed. Pass detail="<detailRef>" or detail="<kind:name>" (e.g. "module:samtools-sort") to inspect full version, source, useWhen/avoidWhen, inputs/outputs, requiredSteps/optionalSteps, executionLocality, and invocation guidance (<= 2,000 chars). STOP as soon as a matching capability is confirmed—immediately answer or call capability_install; NEVER run redundant exploratory searches. Set includeExternal=true only when official catalogs have no suitable skill.',
       CAPABILITY_HOST_METHODS.search,
       [],
       {
@@ -92,7 +92,7 @@ export function buildCapabilityTools(
           minLength: 1,
           maxLength: 200,
           description:
-            'Tool name from Call 1 (e.g. "module:samtools-sort", "subworkflow:bam-stats-samtools", or "samtools-sort") to fetch its full description, invocation method, and candidateId (mutually exclusive with query/cursor).'
+            'Read-only detailRef (cap:<indexGeneration>:<type>:<id>) or candidate name (e.g. "module:samtools-sort") to fetch full metadata, constraints, inputs/outputs, invocation method, and candidateId (mutually exclusive with query/cursor).'
         },
         cursor: {
           type: 'string',

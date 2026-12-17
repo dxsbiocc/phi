@@ -75,14 +75,15 @@ export function deriveEntryWrapperMeta(entry: CatalogCapabilityEntry): {
   operation?: string
 } {
   if (entry.ref.kind !== 'wrapper') return {}
-  const idLower = (entry.ref.packageId ?? entry.ref.id).trim().toLowerCase()
-  let wrapperKind = entry.wrapperKind
-  if (!wrapperKind) {
-    if (/^(?:module[-_]|(?:[^/]+\/)?modules\/)/.test(idLower)) wrapperKind = 'module'
-    else if (/^(?:subworkflow[-_]|(?:[^/]+\/)?subworkflows\/)/.test(idLower))
-      wrapperKind = 'subworkflow'
-    else if (/^(?:workflow[-_]|(?:[^/]+\/)?workflows\/)/.test(idLower)) wrapperKind = 'workflow'
+  const pkgLower = (entry.ref.packageId ?? '').trim().toLowerCase()
+  const refLower = entry.ref.id.trim().toLowerCase()
+  const inferKindFromId = (value: string): 'module' | 'subworkflow' | 'workflow' | undefined => {
+    if (/^(?:module[-_]|(?:[^/]+\/)?modules\/)/.test(value)) return 'module'
+    if (/^(?:subworkflow[-_]|(?:[^/]+\/)?subworkflows\/)/.test(value)) return 'subworkflow'
+    if (/^(?:workflow[-_]|(?:[^/]+\/)?workflows\/)/.test(value)) return 'workflow'
+    return undefined
   }
+  const wrapperKind = entry.wrapperKind ?? inferKindFromId(pkgLower) ?? inferKindFromId(refLower)
   if (wrapperKind !== 'module') return { ...(wrapperKind ? { wrapperKind } : {}) }
   if (entry.familyId) {
     return {
@@ -91,6 +92,7 @@ export function deriveEntryWrapperMeta(entry: CatalogCapabilityEntry): {
       ...(entry.operation ? { operation: entry.operation.toLowerCase() } : {})
     }
   }
+  const idLower = inferKindFromId(pkgLower) ? pkgLower : refLower || pkgLower
   const body = idLower
     .replace(/^(?:(?:[^/]+\/)?modules\/|module-nf-core-|module-local-|module-)/, '')
     .replace(/\//g, '-')

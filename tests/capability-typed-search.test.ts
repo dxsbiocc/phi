@@ -200,14 +200,14 @@ test('v6 §4.2 Module Family->Operation lookup, family browse, typo guard, and c
     'must never cross-family substitute bcftools-sort for samtols sort'
   )
 
-  // 3. Family browse `samtools` returns complete familyOverview directly without dead nextCursor
+  // 3. Family browse `samtools` returns familyOverview (operations + totalVisible) and nextCursor when limit < totalVisible (§6.1)
   const browseRes = await svc.search(
     { runtimeSessionId: 'sess-v6', type: 'wrapper', query: 'samtools', limit: 2 },
     CTX
   )
   assert.equal(browseRes.familyOverview?.familyId, 'samtools')
   assert.equal(browseRes.familyOverview?.totalVisible, 4)
-  assert.equal(browseRes.nextCursor, undefined)
+  assert.ok(browseRes.nextCursor, 'family browse with limit < totalVisible must return nextCursor')
 
   // 4. Standard multi-hit search with limit < total returns cursor pagination without duplicates
   const alignPage1 = await svc.search(
@@ -690,40 +690,55 @@ test('round-4 audit: familyId-only browse without query and native Windows L1 wr
   )
 })
 
-test('strict 2-step names-only Turn 1 and direct-name Turn 2 detail contract', async () => {
+test('§6.1 structured Turn 1 search, family overview, Turn 2 enriched detail, and §3.2/§2.3/§6.2 regressions', async () => {
   const svc = createTestService()
   const sid = 'Sess-MixedCase-V6'
 
-  // 1. Standard Turn 1 returns ONLY compact kind:shortName strings (zero summary/UUID/detailRef)
+  // 1. Standard Turn 1 returns structured compact candidates with summary, detailRef, and candidateId (when installable)
   const listRes = await svc.search(
     { runtimeSessionId: sid, type: 'wrapper', query: 'samtools sort' },
     CTX
   )
-  const listParsed = JSON.parse(formatCapabilitySearchResultForModel(listRes))
+  const listRaw = formatCapabilitySearchResultForModel(listRes)
+  assert.ok(Array.from(listRaw).length <= 4000, 'Turn 1 output must stay <= 4,000 code points')
+  const listParsed = JSON.parse(listRaw)
   assert.ok(Array.isArray(listParsed.candidates) && listParsed.candidates.length > 0)
-  assert.equal(listParsed.candidates[0], 'module:samtools-sort')
-  assert.ok(listParsed.candidates.every((item: unknown) => typeof item === 'string'))
-  assert.equal(JSON.stringify(listParsed).includes('module-nf-core-'), false)
-  assert.equal(JSON.stringify(listParsed).includes('candidateId'), false)
-  assert.equal(JSON.stringify(listParsed).includes('detailRef'), false)
+  const first = listParsed.candidates[0]
+  assert.equal(first.name, 'module:samtools-sort')
+  assert.equal(first.kind, 'module')
+  assert.ok(typeof first.summary === 'string' && first.summary.length > 0)
+  assert.ok(typeof first.detailRef === 'string' && first.detailRef.startsWith('cap:'))
+  assert.ok(typeof first.candidateId === 'string' && first.candidateId.length > 0)
+  assert.equal(first.nextAction, 'install')
 
-  // 2. Family overview returns { family, candidates: ['module:<family>-<op>', ...] } with NO nextCursor
+  // 2. Family overview returns { family, totalVisible, operations, candidates, nextCursor? }
   const famRes = await svc.search(
     { runtimeSessionId: sid, type: 'wrapper', query: 'samtools', limit: 2 },
     CTX
   )
   const famParsed = JSON.parse(formatCapabilitySearchResultForModel(famRes))
   assert.equal(famParsed.family, 'samtools')
-  assert.equal(famParsed.nextCursor, undefined)
-  assert.ok(famParsed.candidates.includes('module:samtools-sort'))
-  assert.ok(famParsed.candidates.includes('module:samtools-flagstat'))
+  assert.ok(typeof famParsed.totalVisible === 'number' && famParsed.totalVisible >= 3)
+  assert.ok(Array.isArray(famParsed.operations) && famParsed.operations.includes('sort'))
+  assert.ok(Array.isArray(famParsed.candidates) && famParsed.candidates.length > 0)
+  assert.equal(typeof famParsed.nextCursor, 'string')
 
-  // 3. Turn 2 detail accepts kind:name, bare shortName, slash form, and legacy detailRef even with mixed-case sessionId
-  for (const ref of ['module:samtools-sort', 'samtools-sort', 'module:samtools/sort']) {
+  // 3. Turn 2 detail accepts detailRef, kind:name, bare shortName, and slash form; returns §5.5 fields <= 2,000 code points
+  for (const ref of [
+    first.detailRef,
+    'module:samtools-sort',
+    'samtools-sort',
+    'module:samtools/sort'
+  ]) {
     const dRes = await svc.search({ runtimeSessionId: sid, detail: ref }, CTX)
-    const dParsed = JSON.parse(formatCapabilitySearchResultForModel(dRes))
+    const dRaw = formatCapabilitySearchResultForModel(dRes)
+    assert.ok(Array.from(dRaw).length <= 2000, 'Turn 2 detail must stay <= 2,000 code points')
+    const dParsed = JSON.parse(dRaw)
     assert.equal(dParsed.name, 'samtools-sort')
     assert.equal(dParsed.kind, 'module')
+    assert.equal(dParsed.detailRef, first.detailRef)
+    assert.equal(dParsed.version, '1.0.0')
+    assert.equal(dParsed.source, 'Phi Packages')
     assert.ok(typeof dParsed.description === 'string' && dParsed.description.length > 0)
     assert.ok(
       typeof dParsed.invoke === 'string' && dParsed.invoke.includes('nf-core/modules/samtools-sort')
@@ -732,6 +747,142 @@ test('strict 2-step names-only Turn 1 and direct-name Turn 2 detail contract', a
     assert.equal(dParsed.candidates, undefined)
     assert.equal(dParsed.errors, undefined)
   }
+
+  // 4. §3.2 Fail-closed unknown wrapperKind: excluded from active ranking
+  const unknownRegistry: LocalRegistry = {
+    id: 'phi-packages',
+    dir: '/tmp/phi-unknown-kind-registry',
+    schemaVersion: 1,
+    generatedAt: '2026-04-20T00:00:00Z',
+    kind: 'official',
+    trust: 'official',
+    packages: [
+      {
+        id: 'mystery-samtools-wrapper',
+        type: 'wrapper',
+        title: 'Mystery Samtools Wrapper',
+        summary: 'Unclassified samtools sort wrapper with missing wrapperKind',
+        version: '1.0.0',
+        tags: ['samtools', 'sort']
+      },
+      makeWrapperEntry(
+        'module-nf-core-samtools-sort',
+        'samtools sort',
+        'Sort BAM files using samtools',
+        { category: 'modules', tools: ['samtools'] }
+      )
+    ]
+  }
+  const unknownSvc = createCapabilityService({
+    loadRegistries: () => ({ registries: [unknownRegistry], errors: [] }),
+    listInstalled: () => [],
+    searchOfficial: async () => ({ available: false, matches: [] }),
+    getExecutionProfile: () => ({ platform: 'darwin', hostKind: 'local', wrapperSupported: true })
+  })
+  const activeRes = await unknownSvc.search(
+    { runtimeSessionId: 'sess-unknown', type: 'wrapper', query: 'mystery samtools sort' },
+    CTX
+  )
+  assert.equal(
+    activeRes.candidates.some((c) => c.id === 'mystery-samtools-wrapper'),
+    false,
+    '§3.2: unknown wrapperKind must be excluded from active recommendations'
+  )
+
+  // 5. §2.3 Pure Chinese wrapper_search recalls matching English wrappers & never degrades to listing all
+  const { rankWrapperEntries } = await import('../src/main/agent/wrappers/composition/search')
+  const wrapperFixtures = [
+    {
+      manifest: {
+        id: 'nf-core/workflows/scrnaseq',
+        name: 'nf-core/scrnaseq',
+        summary: 'Single-cell RNA-seq quantification with CellRanger and STARsolo'
+      }
+    },
+    {
+      manifest: {
+        id: 'nf-core/modules/samtools-sort',
+        name: 'samtools sort',
+        summary: 'Sort BAM alignment files'
+      }
+    }
+  ]
+  const zhHit = rankWrapperEntries(wrapperFixtures, '单细胞')
+  assert.equal(zhHit.entries.length, 1)
+  assert.equal(zhHit.entries[0]?.manifest.id, 'nf-core/workflows/scrnaseq')
+  const zhMiss = rankWrapperEntries(wrapperFixtures, '完全不存在的虚构生物学术语')
+  assert.equal(zhMiss.entries.length, 0)
+
+  // 6. §5.5 & §6.2 L1 contractStatus 待核实, competing diff, and composite dedup key
+  const { buildDiscoveryDeliveryDedupKey } =
+    await import('../src/main/agent/engine/phi-extension/lib/capability-discovery')
+  const l1Catalog: CatalogCapabilityEntry[] = [
+    {
+      ref: { kind: 'wrapper', id: 'module-nf-core-mafft-align', source: 'official_package' },
+      title: 'mafft align',
+      summary: 'Multiple sequence alignment with MAFFT',
+      wrapperKind: 'module',
+      aliases: ['msa'],
+      generation: 'g1',
+      executionLocality: 'worker_local',
+      installed: true
+    },
+    {
+      ref: {
+        kind: 'wrapper',
+        id: 'subworkflow-nf-core-mafft-align',
+        source: 'official_package'
+      },
+      title: 'mafft align',
+      summary: 'Multi-step MAFFT multiple sequence alignment subworkflow',
+      wrapperKind: 'subworkflow',
+      aliases: ['msa'],
+      generation: 'g1',
+      executionLocality: 'worker_local',
+      inputs: ['fasta'],
+      installed: true
+    }
+  ]
+  const l1Ctx: DiscoveryContext = {
+    projectId: 'p1',
+    taskGoal: 'Run msa alignment on FASTA sequences',
+    role: 'main',
+    mode: 'direct',
+    executionHost: 'local',
+    platform: 'darwin',
+    catalogGeneration: 'g1',
+    permissionVersion: 1,
+    envFingerprint: 'e1'
+  }
+  const firstL1 = discoverTaskCapabilities({ catalog: l1Catalog, context: l1Ctx, mode: 'inject' })
+  assert.ok(firstL1.injectedBlock?.includes('"contractStatus": "待核实"'))
+  assert.ok(firstL1.injectedBlock?.includes('"diff":'))
+  const dedupKeyPending = buildDiscoveryDeliveryDedupKey(
+    firstL1.delivered[0]!.canonicalKey,
+    l1Ctx,
+    'pending'
+  )
+  const secondL1SameState = discoverTaskCapabilities({
+    catalog: l1Catalog,
+    context: l1Ctx,
+    mode: 'inject',
+    alreadyRecommendedKeys: new Set([dedupKeyPending])
+  })
+  assert.equal(
+    secondL1SameState.delivered.some((d) => d.canonicalKey === firstL1.delivered[0]!.canonicalKey),
+    false
+  )
+  // Changing stage (plan_review) allows re-delivery under §6.2 composite dedup key
+  const secondL1DiffStage = discoverTaskCapabilities({
+    catalog: l1Catalog,
+    context: { ...l1Ctx, mode: 'plan_review', role: 'PlanReview' },
+    mode: 'inject',
+    alreadyRecommendedKeys: new Set([dedupKeyPending])
+  })
+  assert.equal(
+    secondL1DiffStage.delivered.some((d) => d.canonicalKey === firstL1.delivered[0]!.canonicalKey),
+    true
+  )
 })
 
 test('long English 10x single-cell workflow query never false-locks onto singlem family typo', async () => {

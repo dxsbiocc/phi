@@ -84,10 +84,36 @@ function contains(target: Haystack, word: string): boolean {
   )
 }
 
+import { ZH_ENTRIES } from '../../packages/capability-matcher-concepts'
+
+const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/u
+
+function expandSearchTermsForWord(word: string): string[] {
+  if (!CJK_RE.test(word)) return [word]
+  const expanded = new Set<string>([word])
+  for (const { phrase, concept } of ZH_ENTRIES) {
+    if (word.includes(phrase)) {
+      for (const en of concept.en) {
+        const cleaned = en.trim().toLowerCase()
+        if (!cleaned) continue
+        expanded.add(cleaned)
+        for (const part of words(cleaned)) {
+          if (part.length >= 2) expanded.add(part)
+        }
+      }
+    }
+  }
+  return [...expanded]
+}
+
 function wordScore(primary: Haystack, summary: Haystack, word: string): number {
-  if (contains(primary, word)) return PRIMARY_WEIGHT
-  if (contains(summary, word)) return SUMMARY_WEIGHT
-  return 0
+  const candidates = expandSearchTermsForWord(word)
+  let best = 0
+  for (const term of candidates) {
+    if (contains(primary, term)) return PRIMARY_WEIGHT
+    if (contains(summary, term)) best = Math.max(best, SUMMARY_WEIGHT)
+  }
+  return best
 }
 
 export function rankWrapperEntries<T extends SearchableWrapper>(

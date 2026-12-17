@@ -114,13 +114,15 @@ export function extractWrapperMeta(input: {
   category?: string
   tools?: readonly string[]
   wrapperKind?: WrapperKind
-}): { wrapperKind: WrapperKind; familyId?: string; operation?: string } {
-  const wrapperKind: WrapperKind =
-    inferWrapperKind({
-      id: input.id,
-      category: input.category,
-      wrapperKind: input.wrapperKind
-    }) ?? 'module'
+}): { wrapperKind?: WrapperKind; familyId?: string; operation?: string; unverifiedKind?: boolean } {
+  const wrapperKind = inferWrapperKind({
+    id: input.id,
+    category: input.category,
+    wrapperKind: input.wrapperKind
+  })
+  if (!wrapperKind) {
+    return { unverifiedKind: true }
+  }
   const inferred = inferModuleFamilyAndOperation(input.id, wrapperKind, input.tools)
   return {
     wrapperKind,

@@ -87,6 +87,18 @@ export function canonicalCapabilityKey(ref: CanonicalCapabilityRef): string {
   return `${ref.kind}:${escapeKeySegment(ref.source ?? 'unknown')}:${escapeKeySegment(ref.packageId ?? '')}:${escapeKeySegment(ref.id)}`
 }
 
+/**
+ * Composite delivery deduplication key (§6.2):
+ * canonical candidate + delivery stage (role/mode) + evidence verification state.
+ */
+export function buildDiscoveryDeliveryDedupKey(
+  canonicalKey: string,
+  context: Pick<DiscoveryContext, 'role' | 'mode'>,
+  evidenceState: 'verified' | 'pending' = 'verified'
+): string {
+  return `${canonicalKey}|stage:${context.role}:${context.mode}|ev:${evidenceState}`
+}
+
 export function buildDiscoveryContextKey(ctx: DiscoveryContext): string {
   const forbidden = [...(ctx.forbiddenIds ?? [])]
     .map((id) => id.toLowerCase())
@@ -594,6 +606,13 @@ export function discoverTaskCapabilities(options: {
 
   for (const docIdx of candidateDocIdxSet) {
     const entry = uniqueCatalog[docIdx]!
+    if (
+      entry.ref.kind === 'wrapper' &&
+      !entry.wrapperKind &&
+      !deriveEntryWrapperMeta(entry).wrapperKind
+    ) {
+      continue
+    }
     const canonicalKey = canonicalCapabilityKey(entry.ref)
     if (options.alreadyRecommendedKeys?.has(canonicalKey)) continue
     if (entryMatchesForbiddenSet(entry, inlineProhibitedIds)) continue
@@ -601,6 +620,9 @@ export function discoverTaskCapabilities(options: {
     if (stageCheck.exclude) continue
     const avail = resolveCapabilityAvailability(entry, context)
     if (avail.availability === 'unavailable') continue
+    const evidenceState = avail.contractVerificationPending ? 'pending' : 'verified'
+    const deliveryDedupKey = buildDiscoveryDeliveryDedupKey(canonicalKey, context, evidenceState)
+    if (options.alreadyRecommendedKeys?.has(deliveryDedupKey)) continue
 
     const matchedBy: string[] = []
     let matchScore = 0
@@ -826,13 +848,50 @@ export function discoverTaskCapabilities(options: {
   const safeGeneration = (
     sanitizeCapabilityMetadataText(context.catalogGeneration) ?? 'default'
   ).replace(/"/gu, '')
-  const projectForPrompt = (c: TaskCapabilityCandidate): Record<string, unknown> =>
-    sanitizeJsonStrings({
+  const codePointLength = (value: string): number => Array.from(value).length
+
+  // Derive concise scope diff notes when 2+ competing candidates are surfaced (§5.5).
+  const topWindow = scored.slice(0, cap)
+  const distinctKinds = new Set(
+    topWindow.map((item) =>
+      item.capability.kind === 'wrapper'
+        ? `wrapper:${item.wrapperKind ?? 'unknown'}`
+        : item.capability.kind
+    )
+  )
+  const deriveDiffNote = (c: TaskCapabilityCandidate): string | undefined => {
+    if (topWindow.length < 2) return undefined
+    const parts: string[] = []
+    if (distinctKinds.size > 1) {
+      if (c.capability.kind === 'wrapper' && c.wrapperKind === 'module') {
+        parts.push('单步模块，仅执行单项操作')
+      } else if (c.capability.kind === 'wrapper' && c.wrapperKind === 'subworkflow') {
+        parts.push('阶段子流程，串联多步产物')
+      } else if (c.capability.kind === 'wrapper' && c.wrapperKind === 'workflow') {
+        parts.push('端到端完整流程')
+      } else {
+        parts.push(`${c.capability.kind} 领域能力`)
+      }
+    }
+    if (c.capability.source) {
+      const sameIdOthers = topWindow.some(
+        (other) => other.canonicalKey !== c.canonicalKey && other.capability.id === c.capability.id
+      )
+      if (sameIdOthers) parts.push(`来源:${c.capability.source}`)
+    }
+    return parts.length > 0 ? parts.join('；') : undefined
+  }
+
+  const projectForPrompt = (c: TaskCapabilityCandidate): Record<string, unknown> => {
+    const diffNote = deriveDiffNote(c)
+    return sanitizeJsonStrings({
       id: c.capability.id,
       type: c.capability.kind,
       ...(c.wrapperKind ? { wrapperKind: c.wrapperKind } : {}),
       ...(c.summary ? { summary: c.summary } : {}),
+      ...(diffNote ? { diff: diffNote } : {}),
       availability: c.availability,
+      ...(c.contractVerificationPending ? { contractStatus: '待核实' } : {}),
       ...(c.nextAction
         ? {
             nextAction: {
@@ -845,6 +904,7 @@ export function discoverTaskCapabilities(options: {
       ...(c.outputs.length > 0 ? { outputs: c.outputs.slice(0, 6) } : {}),
       ...(c.limitations ? { limitations: c.limitations } : {})
     })
+  }
 
   const renderCandidatesBlock = (items: readonly Record<string, unknown>[]): string =>
     `<phi_task_candidates generation="${safeGeneration}">\n${JSON.stringify(items, null, 2)}\n</phi_task_candidates>`
@@ -852,11 +912,11 @@ export function discoverTaskCapabilities(options: {
   const fitSingleItemToBudget = (
     projected: Record<string, unknown>
   ): Record<string, unknown> | undefined => {
-    if (renderCandidatesBlock([projected]).length <= maxCharsBudget) return projected
+    if (codePointLength(renderCandidatesBlock([projected])) <= maxCharsBudget) return projected
     const slim: Record<string, unknown> = { ...projected }
-    for (const optionalKey of ['limitations', 'outputs', 'inputs', 'summary'] as const) {
+    for (const optionalKey of ['limitations', 'outputs', 'inputs', 'diff', 'summary'] as const) {
       delete slim[optionalKey]
-      if (renderCandidatesBlock([slim]).length <= maxCharsBudget) return slim
+      if (codePointLength(renderCandidatesBlock([slim])) <= maxCharsBudget) return slim
     }
     return undefined
   }
@@ -882,7 +942,7 @@ export function discoverTaskCapabilities(options: {
       projectedItems.push(fitted)
       continue
     }
-    if (renderCandidatesBlock([...projectedItems, projected]).length > maxCharsBudget) {
+    if (codePointLength(renderCandidatesBlock([...projectedItems, projected])) > maxCharsBudget) {
       truncatedByBudget.push(candidate.canonicalKey)
       continue
     }

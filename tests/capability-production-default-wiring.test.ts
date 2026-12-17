@@ -288,13 +288,11 @@ if (!bunRuntime) {
     )
     const preludeMsg = entry.result.session.agent.state.messages.find(
       (m) => (m as { customType?: string }).customType === 'phi-capability-prelude'
-    ) as { content?: string; display?: boolean } | undefined
-    assert.ok(
-      preludeMsg &&
-        preludeMsg.display === false &&
-        typeof preludeMsg.content === 'string' &&
-        preludeMsg.content.includes('spatial-transcriptomics'),
-      'production-default Main session must inject hidden phi-capability-prelude for installable catalog capabilities'
+    )
+    assert.equal(
+      preludeMsg,
+      undefined,
+      '§5.5: production-default Main session must NOT emit duplicate hidden phi-capability-prelude message'
     )
 
     assert.ok(capturedPrompts.length >= 1, 'LLM streamFn must be invoked')
@@ -1367,12 +1365,10 @@ test('specialist-only skills (attachTo without main) route to their specialist i
 })
 
 test('kernel-protocol strict schema and encodeFrame/parseFrame accept buildCapabilityCatalogSnapshot with wrapper tools and catalog tags/aliases/tools', async (t) => {
-  const { buildCapabilityCatalogSnapshot } = await import(
-    '../src/main/agent/engine/in-process/capability-prerouter'
-  )
-  const { resetWrapperCompositionCatalogCache } = await import(
-    '../src/main/agent/wrappers/composition/discovery'
-  )
+  const { buildCapabilityCatalogSnapshot } =
+    await import('../src/main/agent/engine/in-process/capability-prerouter')
+  const { resetWrapperCompositionCatalogCache } =
+    await import('../src/main/agent/wrappers/composition/discovery')
   const {
     capabilityCatalogSnapshotSchema,
     resourcesReloadParamsSchema,
@@ -1519,9 +1515,7 @@ test('kernel-protocol strict schema and encodeFrame/parseFrame accept buildCapab
   // 4. In Bun runtime, also round-trip through real createSession (remote SSH mode)
   // and verify intercepted LLM systemPrompt preserves [tools: ...starsolo...] and <phi_task_candidates>.
   if (typeof Bun !== 'undefined') {
-    const { createSession } = await import(
-      '../src/main/agent/engine/in-process/session-creation'
-    )
+    const { createSession } = await import('../src/main/agent/engine/in-process/session-creation')
     const { sessions } = await import('../src/main/agent/engine/in-process/state')
 
     mkdirSync(join(workDir, 'data', 'fastq', 'SRR11858774'), { recursive: true })

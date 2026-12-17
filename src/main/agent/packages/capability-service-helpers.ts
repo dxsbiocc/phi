@@ -175,7 +175,27 @@ export function createCandidateMemoryStore(
         trust: registry.trust,
         installed: current !== undefined,
         enabled: current !== undefined && packageEnabled(current, deps.agentDir),
-        size: entry.size
+        size: entry.size,
+        ...(entry.tools && entry.tools.length > 0 ? { tools: [...entry.tools] } : {}),
+        ...(entry.wrapperKind ? { wrapperKind: entry.wrapperKind } : {}),
+        ...(entry.familyId ? { familyId: entry.familyId } : {}),
+        ...(entry.stage ? { stage: entry.stage } : {}),
+        ...(entry.useWhen && entry.useWhen.length > 0 ? { useWhen: [...entry.useWhen] } : {}),
+        ...(entry.avoidWhen && entry.avoidWhen.length > 0
+          ? { avoidWhen: [...entry.avoidWhen] }
+          : {}),
+        ...(entry.inputs && entry.inputs.length > 0 ? { inputs: [...entry.inputs] } : {}),
+        ...(entry.outputs && entry.outputs.length > 0 ? { outputs: [...entry.outputs] } : {}),
+        ...(entry.requiredSteps && entry.requiredSteps.length > 0
+          ? { requiredSteps: [...entry.requiredSteps] }
+          : {}),
+        ...(entry.optionalSteps && entry.optionalSteps.length > 0
+          ? { optionalSteps: [...entry.optionalSteps] }
+          : {}),
+        ...(entry.platforms && entry.platforms.length > 0
+          ? { platforms: [...entry.platforms] }
+          : {}),
+        ...(entry.executionLocality ? { executionLocality: entry.executionLocality } : {})
       }
     },
     rememberDeferredIndex(sessionId, entry, installedByKey, suite) {
@@ -209,7 +229,26 @@ export function createCandidateMemoryStore(
         enabled:
           current !== undefined ? packageEnabled(current, deps.agentDir) : entry.installed === true,
         size: entry.size ?? 0,
-        ...(entry.tools && entry.tools.length > 0 ? { tools: [...entry.tools] } : {})
+        ...(entry.tools && entry.tools.length > 0 ? { tools: [...entry.tools] } : {}),
+        ...(entry.wrapperKind ? { wrapperKind: entry.wrapperKind } : {}),
+        ...(entry.familyId ? { familyId: entry.familyId } : {}),
+        ...(entry.stage ? { stage: entry.stage } : {}),
+        ...(entry.useWhen && entry.useWhen.length > 0 ? { useWhen: [...entry.useWhen] } : {}),
+        ...(entry.avoidWhen && entry.avoidWhen.length > 0
+          ? { avoidWhen: [...entry.avoidWhen] }
+          : {}),
+        ...(entry.inputs && entry.inputs.length > 0 ? { inputs: [...entry.inputs] } : {}),
+        ...(entry.outputs && entry.outputs.length > 0 ? { outputs: [...entry.outputs] } : {}),
+        ...(entry.requiredSteps && entry.requiredSteps.length > 0
+          ? { requiredSteps: [...entry.requiredSteps] }
+          : {}),
+        ...(entry.optionalSteps && entry.optionalSteps.length > 0
+          ? { optionalSteps: [...entry.optionalSteps] }
+          : {}),
+        ...(entry.platforms && entry.platforms.length > 0
+          ? { platforms: [...entry.platforms] }
+          : {}),
+        ...(entry.executionLocality ? { executionLocality: entry.executionLocality } : {})
       }
     },
     rememberLocal(sessionId, localEntry, cwd) {

@@ -428,19 +428,18 @@ nf-core/rnaseq — RNA-seq quantification and QC
 
 沿用 `capability_search`，统一读取 `CapabilityIndexStore` 并叠加当前会话的 Runtime 过滤。保留旧参数 `query`、`type`、`limit`，扩展拟议字段（同步[工具 schema](../../src/main/agent/packages/capability-tools.ts#L45-L65)、[服务端校验](../../src/main/agent/packages/capability-service.ts#L791-L813)、主机桥与 SSH 协议）：
 
-| 请求                                                                                                                                                              | 语义                                                                                                                                                                                     |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `{"type":"wrapper","query":"samtools sort"}`                                                                                                                      | 第 1 步：一次定位家族和操作，单模块优先，返回精简 `kind:shortName` 候选列表（如 `module:samtools-sort`）                                                                                 |
-| `{"type":"wrapper","query":"samtools"}`                                                                                                                           | 家族浏览：显示家族操作概览（至多 60 项操作名）与可见成员总数；概览已覆盖全部成员时不生成冗余分页游标                                                                                     |
-| `{"type":"wrapper","wrapperKind":"module","familyId":"samtools","query":"只看 flagstat"}`                                                                         | 限定家族内搜索，不跨族补齐；操作名拼写近似时在家族内纠错，无关词返回空而非退回首项                                                                                                       |
-| `{"type":"wrapper","wrapperKind":"subworkflow","query":"已有排序和索引，只补三份统计","inputs":["sorted BAM","index"],"outputs":["stats","flagstat","idxstats"]}` | 按阶段检索，输入输出为需求线索，排除强制重排或附带未请求 UMI/去重必经步骤的近邻                                                                                                          |
-| `{"type":"wrapper","wrapperKind":"workflow","query":"workflow-nf-core-rna-seq"}`                                                                                  | 按包 ID 或规范别名查找完整流程                                                                                                                                                           |
-| `{"detail":"module:samtools-sort"}`（或内部 `detailRef` `cap:<indexGeneration>:<type>:<id>`）与 `{"cursor":"<opaque>"}`                                           | 第 2 步：按第 1 步返回的 `kind:shortName`（或绑定 `indexGeneration` 的 `detailRef`）直查单条只读详情、调用契约与 `candidateId`；跨轮缓存未命中时自动回退 `CapabilityIndexStore` 精确解析 |
+| 请求                                                                                                                                                              | 语义                                               |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `{"type":"wrapper","query":"samtools sort"}`                                                                                                                      | 一次定位家族和操作，单模块优先                     |
+| `{"type":"wrapper","query":"samtools"}`                                                                                                                           | 家族浏览，显示操作概览、可见成员总数和下一页入口   |
+| `{"type":"wrapper","wrapperKind":"module","familyId":"samtools","query":"只看 flagstat"}`                                                                         | 限定家族内搜索，不跨族补齐                         |
+| `{"type":"wrapper","wrapperKind":"subworkflow","query":"已有排序和索引，只补三份统计","inputs":["sorted BAM","index"],"outputs":["stats","flagstat","idxstats"]}` | 按阶段检索，输入输出为需求线索，执行前复核实际文件 |
+| `{"type":"wrapper","wrapperKind":"workflow","query":"workflow-nf-core-rna-seq"}`                                                                                  | 按包 ID 或规范别名查找完整流程                     |
+| `{"detail":"<detailRef>"}` 或 `{"cursor":"<opaque>"}`                                                                                                             | 单条只读详情与稳定游标续页，与普通查询互斥         |
 
-- **严格两步主动检索协议（2-Step Search -> Detail）**：第 1 步模型侧格式化输出仅含 `kind:shortName` 候选标识（至多 10 项，约 90–410 B，剥离 `module-nf-core-` 等固定前缀噪音）；第 2 步模型直接传入选定项 `detail="<kind:shortName>"` 获取摘要、调用方式（自动适配 Main 委派 `Wrapper` 或 `PlanStep` 直调 `wrapper_inspect`）与 `candidateId`，确认命中后立即停止探索性重查。
 - `wrapperKind`、`familyId` 及输入输出过滤仅用于 `type=wrapper`；矛盾参数返回可纠正错误；纯中文或非空查询分词为空时不得退化为“列出全部”。
-- 每个内部候选同时维护绑定 `indexGeneration` 与来源的只读 `detailRef`（`cap:<indexGeneration>:<type>:<id>`）；仅在角色允许且可安装/启用时给出 `candidateId` 与安装动作。
-- 文本预算：L1 自动推荐 ≤3 项、最终序列化 `<phi_task_candidates>` 严格 ≤1,200 字符；主动搜索模型可见输出 ≤4,000 字符（工具 schema 单页 `limit` 1–10，服务端兼容上限 20）；详情摘要 ≤2,000 字符。按最终序列化长度精确裁剪，不截断 JSON、标识或必需动作。
+- 每个可见具体候选返回绑定 `indexGeneration` 与来源的只读 `detailRef`；仅在角色允许且可安装/启用时给出 `candidateId` 与安装动作。
+- 文本预算：自动推荐 ≤3 项、≤1,200 字符；主动搜索默认 8 项、最大 20 项、≤4,000 字符；详情摘要 ≤2,000 字符。按最终序列化 Unicode 码点计算，不截断 JSON、标识或必需动作。
 - 共享排序：先排除越权、平台/主机不兼容、违反硬约束与契约冲突项 → 再比精确身份、范围与产物覆盖、额外工作 → 同层内 BM25 排序并以规范 ID 稳定平局。自动发现只读本地内存索引，不联网或同步扫描磁盘。
 
 ### 6.2 触发、去重与非阻断拦截
@@ -534,10 +533,11 @@ nf-core/rnaseq — RNA-seq quantification and QC
    所有分组环境 L0 均严格低于 2,000 tokens 预算（603–1,149 tokens，较基线 A 降低 52.8%）。
 
 3. **双入口阶段消歧与独立留出集统计门槛验收**：
-   - **§4.3 对照组双入口一致性**：11/11 场景在 L1 `discoverTaskCapabilities`（全部 `injectedBlock <= 1,200` 字符）与主动 `capability_search`（全部输出 `<= 4,000` 字符，第 2 步 `detail="module:samtools-sort"` 为 `474 <= 2,000` 字符）双入口 100% 一致通过。
+   - **§4.3 对照组双入口一致性**：11/11 场景在 L1 `discoverTaskCapabilities`（全部 `injectedBlock <= 1,200` 码点，含 `summary`、`diff` 与未核实契约 `"待核实"` 标注，且无重复隐藏 `phi-capability-prelude` 消息）与主动 `capability_search`（全部输出 `<= 4,000` 码点，含结构化候选、`detailRef`、`candidateId` 与家族概览；第 2 步 `detail="module:samtools-sort"` 为 `622 <= 2,000` 码点）双入口 100% 一致通过。
    - **独立单步模块留出集（`N = 60`）**：`Top-1 = 60/60 (100.0%)`、`Hit@3 = 60/60 (100.0%)`；**超范围误推（单步误推为 subworkflow/workflow）= `0/60`**，精确单侧 95% Clopper-Pearson 置信上界 = **`4.87% <= 5.00%`**（达标）。
    - **阶段易混留出集（`N = 12`）**：`Top-1 = 11/12 (91.7%)`、**`Hit@3 = 12/12 (100.0% >= 90.0%)`**（达标）。
-   - **热缓存检索性能与零盘扫**：在 2,288–2,292 包真实目录上，Node V8 热缓存 `p50 = 0.31 ms`、`p95 = 0.51 ms`（Bun 运行时 72 次连续查询 `p50 = 0.61 ms`、`p95 = 1.51 ms`），均严格满足 **`p95 < 2.00 ms`**；普通热查询轮次 `loadRegistriesCalls = 0`、`searchOfficialCalls = 0`。
+   - **热缓存检索性能与零盘扫**：在 2,288–2,292 包真实目录上，Bun 运行时 72 次连续查询 `p50 = 0.65 ms`、`p95 = 1.55 ms`（Node V8 单测亦严格满足 `p95 < 2.00 ms`），热查询轮次 `loadRegistriesCalls = 0`、`searchOfficialCalls = 0`。
+   - **纯中文 `wrapper_search` 防退化与召回**：在 2,211 个真实英文 Wrapper 清单上，纯中文查询 `"单细胞"` 召回 `136/2,211` 条单细胞相关 Wrapper，无关中文词返回 `0` 条（不再退化为全量列出）。
 
 ## 8. 交付顺序与回滚
 

@@ -668,7 +668,11 @@ export function loadOrBuildCapabilityIndex(
 
   if (!bucket && !options.forceRebuild) {
     const persisted = readPersistedCapabilityIndex(resolvedAgentDir)
-    if (persisted && persisted.metadata.sourceFingerprint === sourceFingerprint) {
+    if (
+      persisted &&
+      persisted.metadata.sourceFingerprint === sourceFingerprint &&
+      persisted.metadata.status === 'complete'
+    ) {
       bucket = {
         sourceFingerprint,
         metadata: persisted.metadata,

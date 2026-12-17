@@ -461,10 +461,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       input,
       wrapperSupported
     })
-    const selected = outcome.selected.slice(
-      0,
-      outcome.familyOverview ? input.limit : Math.max(input.limit * 2, 20)
-    )
+    const selected = outcome.selected.slice(0, Math.max(input.limit * 2, 20))
     const { installed, installedByKey } = getInstalledForGeneration(
       snapshot.metadata.indexGeneration
     )
@@ -477,10 +474,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       cwd
     )
     const candidates = fitCandidatesToTextBudget(allCandidates.slice(0, input.limit))
-    const coveredCount = outcome.familyOverview
-      ? Math.max(candidates.length, outcome.familyOverview.operations.length)
-      : candidates.length
-    const remainingCandidates = allCandidates.slice(coveredCount)
+    const remainingCandidates = allCandidates.slice(candidates.length)
     const nextCursor =
       remainingCandidates.length > 0
         ? searchState.createCursor(input.runtimeSessionId, remainingCandidates, input.limit)
@@ -624,10 +618,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       )
     )
     const candidates = fitCandidatesToTextBudget(allCandidates.slice(0, input.limit))
-    const coveredCount = typedOutcome?.familyOverview
-      ? Math.max(candidates.length, typedOutcome.familyOverview.operations.length)
-      : candidates.length
-    const remainingCandidates = allCandidates.slice(coveredCount)
+    const remainingCandidates = allCandidates.slice(candidates.length)
     const nextCursor =
       remainingCandidates.length > 0
         ? searchState.createCursor(input.runtimeSessionId, remainingCandidates, input.limit)

@@ -20,9 +20,8 @@ import {
   type CapabilityDiagnosticsCollector
 } from '../phi-extension/lib/capability-diagnostics'
 import {
-  buildActionableCapabilityPrelude,
   buildDiscoveryContextKey,
-  CAPABILITY_PRELUDE_CUSTOM_TYPE,
+  buildDiscoveryDeliveryDedupKey,
   discoverTaskCapabilities,
   type CapabilitySource,
   type CatalogCapabilityEntry,
@@ -685,7 +684,6 @@ export function createLiveResourcePromptExtension(options: {
       )
 
       let taskCandidatesBlock: string | undefined
-      let capabilityPrelude: string | undefined
       if (options.dynamicDiscovery && typeof event.prompt === 'string' && event.prompt.trim()) {
         const discoveryContext = options.dynamicDiscovery.getContext(event.prompt)
         if (discoveryContext) {
@@ -725,9 +723,14 @@ export function createLiveResourcePromptExtension(options: {
           const discMs = Math.max(0, nowHighResMs() - discStart)
           if (discoveryMode === 'inject' && delivery.injectedBlock) {
             taskCandidatesBlock = delivery.injectedBlock
-            capabilityPrelude = buildActionableCapabilityPrelude(delivery.delivered, catalogEntries)
             for (const item of delivery.delivered) {
-              recommendedKeys.add(item.canonicalKey)
+              recommendedKeys.add(
+                buildDiscoveryDeliveryDedupKey(
+                  item.canonicalKey,
+                  discoveryContext,
+                  item.contractVerificationPending ? 'pending' : 'verified'
+                )
+              )
             }
           }
           recordCapabilityDiagnostic(
@@ -771,17 +774,7 @@ export function createLiveResourcePromptExtension(options: {
             .filter(Boolean),
           liveBlock,
           ...(taskCandidatesBlock ? [taskCandidatesBlock] : [])
-        ],
-        ...(capabilityPrelude
-          ? {
-              message: {
-                customType: CAPABILITY_PRELUDE_CUSTOM_TYPE,
-                content: capabilityPrelude,
-                display: false,
-                attribution: 'agent' as const
-              }
-            }
-          : {})
+        ]
       }
     })
   }

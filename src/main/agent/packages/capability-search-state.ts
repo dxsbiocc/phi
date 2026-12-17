@@ -10,8 +10,44 @@ import type { CapabilityCandidate, CapabilityDetailSummary } from './capability-
 import type { PackageType } from './manifest'
 
 export const WRAPPER_KINDS: readonly WrapperKind[] = ['module', 'subworkflow', 'workflow']
+export const DEFAULT_SEARCH_LIMIT = 8
+export const MAX_SEARCH_LIMIT = 20
 export const MAX_SEARCH_RESPONSE_CHARS = 4000
 export const MAX_DETAIL_SUMMARY_CHARS = 2000
+
+export function codePointLength(text: string): number {
+  let count = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1
+    }
+    count += 1
+  }
+  return count
+}
+
+function clampCodePoints(text: string, maxPoints: number): string {
+  if (maxPoints <= 0) return ''
+  if (text.length <= maxPoints) return text
+  let count = 0
+  let end = 0
+  while (end < text.length && count < maxPoints) {
+    const code = text.charCodeAt(end)
+    const step =
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      end + 1 < text.length &&
+      text.charCodeAt(end + 1) >= 0xdc00 &&
+      text.charCodeAt(end + 1) <= 0xdfff
+        ? 2
+        : 1
+    end += step
+    count += 1
+  }
+  return end < text.length ? `${text.slice(0, Math.max(0, end - 1)).trimEnd()}…` : text
+}
 
 export function buildDetailRef(generation: string, type: string, id: string): string {
   const safeGen = generation.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 24) || 'gen0'
@@ -112,11 +148,152 @@ function buildInvokeGuidance(candidate: CapabilityCandidate, canonicalWrapperId?
     : `Install via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }) to enable this plugin.`
 }
 
+function deriveScopeDiffNotes(
+  items: readonly Record<string, unknown>[]
+): ReadonlyArray<string | undefined> {
+  if (items.length < 2) return items.map((c) => (typeof c.diff === 'string' ? c.diff : undefined))
+  const kinds = new Set<string>()
+  const shortCounts = new Map<string, number>()
+  for (const item of items) {
+    const type = typeof item.type === 'string' ? item.type : 'wrapper'
+    const id = typeof item.id === 'string' ? item.id : ''
+    const kind = typeof item.wrapperKind === 'string' ? item.wrapperKind : type
+    kinds.add(kind)
+    const short = formatShortCapabilityName(type, id).toLowerCase()
+    shortCounts.set(short, (shortCounts.get(short) ?? 0) + 1)
+  }
+  const hasMixedWrapperKinds =
+    Number(kinds.has('module')) +
+      Number(kinds.has('subworkflow')) +
+      Number(kinds.has('workflow')) >=
+    2
+  const hasSubworkflows = items.filter((i) => i.wrapperKind === 'subworkflow').length >= 2
+
+  return items.map((item) => {
+    if (typeof item.diff === 'string' && item.diff.trim()) return item.diff.trim()
+    const type = typeof item.type === 'string' ? item.type : 'wrapper'
+    const id = typeof item.id === 'string' ? item.id : ''
+    const kind = typeof item.wrapperKind === 'string' ? item.wrapperKind : type
+    const short = formatShortCapabilityName(type, id).toLowerCase()
+    const isCollision = (shortCounts.get(short) ?? 0) > 1
+    if (!isCollision && !hasMixedWrapperKinds && !hasSubworkflows) return undefined
+
+    const steps = Array.isArray(item.requiredSteps)
+      ? item.requiredSteps.filter((s): s is string => typeof s === 'string').slice(0, 4)
+      : []
+    const outputs = Array.isArray(item.outputs)
+      ? item.outputs.filter((s): s is string => typeof s === 'string').slice(0, 4)
+      : []
+    if (kind === 'module') {
+      return '单项 module（仅执行单步操作，不附带额外前置或后置步骤）'
+    }
+    if (kind === 'subworkflow') {
+      const parts: string[] = ['阶段 subworkflow']
+      if (steps.length > 0) parts.push(`必经步骤: ${steps.join(' -> ')}`)
+      else if (outputs.length > 0) parts.push(`产物: ${outputs.join(', ')}`)
+      return parts.join('；')
+    }
+    if (kind === 'workflow') {
+      return '完整端到端 workflow（覆盖全流程，仅在需要完整流程时选用）'
+    }
+    return isCollision ? `类型: ${kind}` : undefined
+  })
+}
+
+function projectCandidateForModel(
+  c: Record<string, unknown>,
+  diffNote?: string
+): Record<string, unknown> {
+  const type = typeof c.type === 'string' ? c.type : 'wrapper'
+  const id = typeof c.id === 'string' ? c.id : ''
+  const kind = typeof c.wrapperKind === 'string' ? c.wrapperKind : type
+  const shortName = formatShortCapabilityName(type, id)
+  const rawSummary = typeof c.summary === 'string' ? c.summary.trim() : ''
+  const summary = clampCodePoints(rawSummary, 120)
+  const installed = c.installed === true
+  const enabled = c.enabled === true
+  const nextAction = typeof c.nextAction === 'string' ? c.nextAction : undefined
+  const detailRef = typeof c.detailRef === 'string' ? c.detailRef : undefined
+  const canInstallOrEnable =
+    nextAction === 'install' ||
+    nextAction === 'enable' ||
+    nextAction === 'authenticate' ||
+    !installed ||
+    !enabled
+  const candidateId =
+    canInstallOrEnable && typeof c.candidateId === 'string' && c.candidateId
+      ? c.candidateId
+      : undefined
+
+  return {
+    name: `${kind}:${shortName}`,
+    kind,
+    ...(summary ? { summary } : {}),
+    ...(diffNote ? { diff: clampCodePoints(diffNote, 90) } : {}),
+    installed,
+    enabled,
+    ...(nextAction ? { nextAction } : {}),
+    ...(detailRef ? { detailRef } : {}),
+    ...(candidateId ? { candidateId } : {})
+  }
+}
+
+function serializeWithinDetailBudget(obj: Record<string, unknown>): string {
+  const copy: Record<string, unknown> = { ...obj }
+  let serialized = JSON.stringify(copy)
+  if (codePointLength(serialized) <= MAX_DETAIL_SUMMARY_CHARS) return serialized
+
+  for (const listKey of [
+    'optionalSteps',
+    'tools',
+    'outputs',
+    'inputs',
+    'requiredSteps',
+    'avoidWhen',
+    'useWhen'
+  ] as const) {
+    if (Array.isArray(copy[listKey])) {
+      copy[listKey] = (copy[listKey] as unknown[]).slice(0, 4)
+      serialized = JSON.stringify(copy)
+      if (codePointLength(serialized) <= MAX_DETAIL_SUMMARY_CHARS) return serialized
+    }
+  }
+  if (typeof copy.description === 'string') {
+    const overflow = codePointLength(serialized) - MAX_DETAIL_SUMMARY_CHARS
+    const targetLen = Math.max(40, codePointLength(copy.description) - overflow - 4)
+    copy.description = clampCodePoints(copy.description, targetLen)
+    serialized = JSON.stringify(copy)
+    if (codePointLength(serialized) <= MAX_DETAIL_SUMMARY_CHARS) return serialized
+  }
+  for (const dropKey of [
+    'optionalSteps',
+    'platforms',
+    'tools',
+    'outputs',
+    'inputs',
+    'requiredSteps',
+    'avoidWhen',
+    'useWhen'
+  ] as const) {
+    if (dropKey in copy) {
+      delete copy[dropKey]
+      serialized = JSON.stringify(copy)
+      if (codePointLength(serialized) <= MAX_DETAIL_SUMMARY_CHARS) return serialized
+    }
+  }
+  return serialized
+}
+
 /**
- * Compact model-facing JSON formatter for `capability_search`:
- * - Turn 1 list: up to 10 names ONLY (`"module:samtools-sort"`, `"subworkflow:bam-stats-samtools"`, etc.) — zero summary/UUID/detailRef bloat.
- * - Family browse: `{ family, candidates: ["module:<family>-<op>", ...] }` ONLY — exact detail-ready names, no `nextCursor`.
- * - Turn 2 detail: `{ name, kind, description, invoke, candidateId?, tools? }` ONLY.
+ * Model-facing JSON formatter for `capability_search` (§5.5 & §6.1):
+ * - Search list: up to 8 default / 20 max structured candidates within <= 4,000 Unicode code points,
+ *   each carrying `name`, `kind`, concise `summary`, competing scope `diff` (when applicable),
+ *   status (`installed`/`enabled`/`nextAction`), generation-bound `detailRef`, and `candidateId`
+ *   when installable/enableable.
+ * - Family browse: `{ family, totalVisible, operations, candidates, nextCursor? }` within <= 4,000 code points.
+ * - Detail: full §5.5 metadata (`version`, `source`, `installed`, `enabled`, `useWhen`/`avoidWhen`,
+ *   `inputs`/`outputs`, `requiredSteps`/`optionalSteps`, `platforms`, `executionLocality`, `invoke`,
+ *   `candidateId?`, `tools?`) strictly within <= 2,000 Unicode code points.
  */
 export function formatCapabilitySearchResultForModel(raw: unknown): string {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return JSON.stringify(raw)
@@ -129,16 +306,47 @@ export function formatCapabilitySearchResultForModel(raw: unknown): string {
       typeof d.shortName === 'string' && d.shortName
         ? d.shortName
         : formatShortCapabilityName(type, id)
+    const installed = d.installed === true
+    const enabled = d.enabled === true
+    const nextAction = typeof d.nextAction === 'string' ? d.nextAction : undefined
+    const includeCandidateId =
+      typeof d.candidateId === 'string' &&
+      d.candidateId.length > 0 &&
+      (nextAction === 'install' ||
+        nextAction === 'enable' ||
+        nextAction === 'authenticate' ||
+        !installed ||
+        !enabled)
     const out: Record<string, unknown> = {
       name,
       kind: typeof d.wrapperKind === 'string' ? d.wrapperKind : type,
+      ...(typeof d.detailRef === 'string' ? { detailRef: d.detailRef } : {}),
+      ...(typeof d.version === 'string' ? { version: d.version } : {}),
+      ...(typeof d.source === 'string' ? { source: d.source } : {}),
+      installed,
+      enabled,
       description: typeof d.summary === 'string' ? d.summary : '',
+      ...(Array.isArray(d.useWhen) && d.useWhen.length > 0 ? { useWhen: d.useWhen } : {}),
+      ...(Array.isArray(d.avoidWhen) && d.avoidWhen.length > 0 ? { avoidWhen: d.avoidWhen } : {}),
+      ...(Array.isArray(d.inputs) && d.inputs.length > 0 ? { inputs: d.inputs } : {}),
+      ...(Array.isArray(d.outputs) && d.outputs.length > 0 ? { outputs: d.outputs } : {}),
+      ...(Array.isArray(d.requiredSteps) && d.requiredSteps.length > 0
+        ? { requiredSteps: d.requiredSteps }
+        : {}),
+      ...(Array.isArray(d.optionalSteps) && d.optionalSteps.length > 0
+        ? { optionalSteps: d.optionalSteps }
+        : {}),
+      ...(Array.isArray(d.platforms) && d.platforms.length > 0 ? { platforms: d.platforms } : {}),
+      ...(typeof d.executionLocality === 'string'
+        ? { executionLocality: d.executionLocality }
+        : {}),
       ...(typeof d.invoke === 'string' ? { invoke: d.invoke } : {}),
-      ...(typeof d.candidateId === 'string' ? { candidateId: d.candidateId } : {}),
+      ...(includeCandidateId ? { candidateId: d.candidateId } : {}),
       ...(Array.isArray(d.tools) && d.tools.length > 0 ? { tools: d.tools } : {})
     }
-    return JSON.stringify(out)
+    return serializeWithinDetailBudget(out)
   }
+
   const ov = res.familyOverview as
     { familyId?: string; totalVisible?: number; operations?: string[] } | undefined
   if (
@@ -148,55 +356,107 @@ export function formatCapabilitySearchResultForModel(raw: unknown): string {
     ov.operations.length > 0
   ) {
     const fam = ov.familyId
+    const rawCandidates = Array.isArray(res.candidates) ? res.candidates : []
+    const objectItems = rawCandidates.filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) && typeof item === 'object' && !Array.isArray(item)
+    )
+    const diffs = deriveScopeDiffNotes(objectItems)
+    let objIdx = 0
+    const projectedCandidates =
+      rawCandidates.length > 0
+        ? rawCandidates.map((item) => {
+            if (typeof item === 'string') return item
+            if (!item || typeof item !== 'object' || Array.isArray(item)) return String(item)
+            const note = diffs[objIdx]
+            objIdx += 1
+            return projectCandidateForModel(item as Record<string, unknown>, note)
+          })
+        : ov.operations.map((op) => {
+            const short = formatShortCapabilityName('wrapper', op)
+            return short === fam || short.startsWith(`${fam}-`)
+              ? `module:${short}`
+              : `module:${fam}-${short}`
+          })
     const out: Record<string, unknown> = {
       family: fam,
-      candidates: ov.operations.map((op) => {
-        const short = formatShortCapabilityName('wrapper', op)
-        return short === fam || short.startsWith(`${fam}-`)
-          ? `module:${short}`
-          : `module:${fam}-${short}`
-      }),
+      totalVisible: typeof ov.totalVisible === 'number' ? ov.totalVisible : ov.operations.length,
+      operations: [...ov.operations],
+      candidates: projectedCandidates,
+      ...(typeof res.nextCursor === 'string' ? { nextCursor: res.nextCursor } : {}),
       ...(typeof res.notice === 'string' && res.notice ? { notice: res.notice } : {}),
       ...(Array.isArray(res.errors) && res.errors.length > 0 ? { errors: res.errors } : {})
     }
-    return JSON.stringify(out)
+    let serialized = JSON.stringify(out)
+    while (
+      codePointLength(serialized) > MAX_SEARCH_RESPONSE_CHARS &&
+      (out.candidates as unknown[]).length > 1
+    ) {
+      ;(out.candidates as unknown[]).pop()
+      serialized = JSON.stringify(out)
+    }
+    while (
+      codePointLength(serialized) > MAX_SEARCH_RESPONSE_CHARS &&
+      (out.operations as string[]).length > 1
+    ) {
+      ;(out.operations as string[]).pop()
+      serialized = JSON.stringify(out)
+    }
+    return serialized
   }
+
   const rawCandidates = Array.isArray(res.candidates) ? res.candidates : []
-  const candidates = rawCandidates.map((item) => {
+  const objectItems = rawCandidates.filter(
+    (item): item is Record<string, unknown> =>
+      Boolean(item) && typeof item === 'object' && !Array.isArray(item)
+  )
+  const diffs = deriveScopeDiffNotes(objectItems)
+  let objIdx = 0
+  const projected = rawCandidates.map((item) => {
     if (typeof item === 'string') return item
-    if (!item || typeof item !== 'object') return String(item)
-    const c = item as Record<string, unknown>
-    const type = typeof c.type === 'string' ? c.type : 'wrapper'
-    const id = typeof c.id === 'string' ? c.id : ''
-    const kind = typeof c.wrapperKind === 'string' ? c.wrapperKind : type
-    return `${kind}:${formatShortCapabilityName(type, id)}`
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return String(item)
+    const note = diffs[objIdx]
+    objIdx += 1
+    return projectCandidateForModel(item as Record<string, unknown>, note)
   })
-  const out: Record<string, unknown> = {
-    candidates,
+
+  const envelopeBase: Record<string, unknown> = {
+    candidates: [],
     ...(typeof res.didYouMeanFamily === 'string' ? { didYouMeanFamily: res.didYouMeanFamily } : {}),
     ...(typeof res.nextCursor === 'string' ? { nextCursor: res.nextCursor } : {}),
     ...(typeof res.notice === 'string' && res.notice ? { notice: res.notice } : {}),
     ...(Array.isArray(res.errors) && res.errors.length > 0 ? { errors: res.errors } : {})
   }
-  return JSON.stringify(out)
+  const baseLen = codePointLength(JSON.stringify(envelopeBase))
+  let usedLen = baseLen
+  const kept: unknown[] = []
+  for (const item of projected) {
+    const itemLen = codePointLength(JSON.stringify(item)) + (kept.length > 0 ? 1 : 0)
+    if (kept.length > 0 && usedLen + itemLen > MAX_SEARCH_RESPONSE_CHARS) break
+    kept.push(item)
+    usedLen += itemLen
+  }
+  return JSON.stringify({ ...envelopeBase, candidates: kept })
 }
 
 /**
- * Enforces the 4,000-character JSON-safe text budget on Turn-1 compact
- * name-only search candidates without prematurely truncating a 10-item page.
+ * Enforces the 4,000 Unicode code-point budget (§6.1) on model-visible
+ * search candidates so pagination aligns 1:1 with `formatCapabilitySearchResultForModel`.
  */
 export function fitCandidatesToTextBudget(
   candidates: readonly CapabilityCandidate[],
   maxChars: number = MAX_SEARCH_RESPONSE_CHARS
 ): CapabilityCandidate[] {
   const out: CapabilityCandidate[] = []
-  let used = 128 // reserve overhead for envelope fields
-  for (const candidate of candidates) {
-    const kind = candidate.wrapperKind ?? candidate.type
-    const cost = kind.length + formatShortCapabilityName(candidate.type, candidate.id).length + 6
-    if (out.length > 0 && used + cost > maxChars) break
+  const diffs = deriveScopeDiffNotes(candidates as unknown as readonly Record<string, unknown>[])
+  let usedChars = 128
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i]!
+    const item = projectCandidateForModel(candidate as unknown as Record<string, unknown>, diffs[i])
+    const itemLen = codePointLength(JSON.stringify(item)) + (out.length > 0 ? 1 : 0)
+    if (out.length > 0 && usedChars + itemLen > maxChars) break
     out.push(candidate)
-    used += cost
+    usedChars += itemLen
   }
   return out
 }
@@ -280,7 +540,7 @@ export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySea
       runtimeSessionId: sessionId,
       mode: 'cursor',
       query: '',
-      limit: 10,
+      limit: DEFAULT_SEARCH_LIMIT,
       cursor: rec.cursor.trim()
     }
   }
@@ -365,7 +625,7 @@ export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySea
     mode: 'query',
     query: normalizedQuery,
     ...(normalizedType !== undefined ? { type: normalizedType } : {}),
-    limit: Math.min(20, Number(rec.limit ?? 10)),
+    limit: Math.min(MAX_SEARCH_LIMIT, Number(rec.limit ?? DEFAULT_SEARCH_LIMIT)),
     ...(wrapperKind !== undefined ? { wrapperKind } : {}),
     ...(familyId !== undefined ? { familyId } : {}),
     ...(inputs !== undefined ? { inputs } : {}),
@@ -424,10 +684,7 @@ export function createCapabilitySearchSessionState(
       prune(false)
       const ref =
         candidate.detailRef || buildDetailRef(generationProvider(), candidate.type, candidate.id)
-      const clampedSummary =
-        candidate.summary.length > MAX_DETAIL_SUMMARY_CHARS - 300
-          ? `${candidate.summary.slice(0, MAX_DETAIL_SUMMARY_CHARS - 301).trimEnd()}…`
-          : candidate.summary
+      const clampedSummary = clampCodePoints(candidate.summary, MAX_DETAIL_SUMMARY_CHARS - 350)
       const cappedTools =
         candidate.tools && candidate.tools.length > 0 ? candidate.tools.slice(0, 16) : undefined
       const canonicalWrapperId =
@@ -448,20 +705,41 @@ export function createCapabilitySearchSessionState(
         enabled: candidate.enabled,
         ...(candidate.wrapperKind ? { wrapperKind: candidate.wrapperKind } : {}),
         ...(candidate.familyId ? { familyId: candidate.familyId } : {}),
+        ...(candidate.stage ? { stage: candidate.stage } : {}),
         ...(canonicalWrapperId ? { canonicalWrapperId } : {}),
+        ...(candidate.useWhen && candidate.useWhen.length > 0
+          ? { useWhen: candidate.useWhen.slice(0, 3) }
+          : {}),
+        ...(candidate.avoidWhen && candidate.avoidWhen.length > 0
+          ? { avoidWhen: candidate.avoidWhen.slice(0, 3) }
+          : {}),
+        ...(candidate.inputs && candidate.inputs.length > 0
+          ? { inputs: candidate.inputs.slice(0, 8) }
+          : {}),
+        ...(candidate.outputs && candidate.outputs.length > 0
+          ? { outputs: candidate.outputs.slice(0, 8) }
+          : {}),
+        ...(candidate.requiredSteps && candidate.requiredSteps.length > 0
+          ? { requiredSteps: candidate.requiredSteps.slice(0, 12) }
+          : {}),
+        ...(candidate.optionalSteps && candidate.optionalSteps.length > 0
+          ? { optionalSteps: candidate.optionalSteps.slice(0, 8) }
+          : {}),
+        ...(candidate.platforms && candidate.platforms.length > 0
+          ? { platforms: candidate.platforms.slice(0, 6) }
+          : {}),
+        ...(candidate.executionLocality ? { executionLocality: candidate.executionLocality } : {}),
         invoke,
         ...(cappedTools ? { tools: cappedTools } : {}),
         ...(candidate.nextAction ? { nextAction: candidate.nextAction } : {})
       }
-      if (clampedSummary.length + invoke.length > MAX_DETAIL_SUMMARY_CHARS - 480) {
-        const serializedLen = JSON.stringify(summaryObj).length
-        if (serializedLen > MAX_DETAIL_SUMMARY_CHARS) {
-          const overflow = serializedLen - MAX_DETAIL_SUMMARY_CHARS
-          const nextLen = Math.max(40, summaryObj.summary.length - overflow - 4)
-          summaryObj = {
-            ...summaryObj,
-            summary: `${summaryObj.summary.slice(0, nextLen).trimEnd()}…`
-          }
+      const serializedLen = codePointLength(JSON.stringify(summaryObj))
+      if (serializedLen > MAX_DETAIL_SUMMARY_CHARS) {
+        const overflow = serializedLen - MAX_DETAIL_SUMMARY_CHARS
+        const nextLen = Math.max(40, codePointLength(summaryObj.summary) - overflow - 4)
+        summaryObj = {
+          ...summaryObj,
+          summary: clampCodePoints(summaryObj.summary, nextLen)
         }
       }
       const primaryKey = `${sessionId}\0${ref}`

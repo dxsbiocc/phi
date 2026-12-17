@@ -41,6 +41,16 @@ export interface CapabilityCandidate {
   tools?: readonly string[]
   wrapperKind?: CapabilityWrapperKind
   familyId?: string
+  stage?: string
+  useWhen?: readonly string[]
+  avoidWhen?: readonly string[]
+  inputs?: readonly string[]
+  outputs?: readonly string[]
+  requiredSteps?: readonly string[]
+  optionalSteps?: readonly string[]
+  platforms?: readonly string[]
+  executionLocality?: string
+  diff?: string
   detailRef?: string
   authRequired?: CapabilityAuthKind
   authenticated?: boolean
@@ -67,7 +77,16 @@ export interface CapabilityDetailSummary {
   enabled: boolean
   wrapperKind?: CapabilityWrapperKind
   familyId?: string
+  stage?: string
   canonicalWrapperId?: string
+  useWhen?: readonly string[]
+  avoidWhen?: readonly string[]
+  inputs?: readonly string[]
+  outputs?: readonly string[]
+  requiredSteps?: readonly string[]
+  optionalSteps?: readonly string[]
+  platforms?: readonly string[]
+  executionLocality?: string
   invoke?: string
   tools?: readonly string[]
   nextAction?: CapabilityNextAction
