@@ -4,10 +4,12 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 
 import {
   decideToolPolicy,
+  extractToolCallTargetPaths,
   isBlockedDirectoryScope,
   isPathCoveredByOutsideDirectoryGrant,
   isReadOnlyOutsideProjectTool,
   isValidOutsideProjectGrant,
+  matchesGlobalProtectedPath,
   normalizeGrantedDirectory,
   resolveStaticOutsidePath,
   stripReadSuffix,
@@ -511,15 +513,75 @@ export function matchesOutsideProjectGrantsRealPath(
   )
 }
 
+function evaluateGlobalProtectedPathRealPath(
+  snapshot: ToolPolicySnapshot,
+  call: ToolPolicyCall
+): ToolPolicyDecision | undefined {
+  const protectedPaths = snapshot.globalRules?.protectedPaths
+  if (!protectedPaths || protectedPaths.length === 0) return undefined
+  const baseCwd = call.cwd ?? snapshot.projectRoot
+  const homeDir = call.homeDir ?? homedir()
+  const realHomeDir = resolveNearestRealPath(homeDir)
+  const resolvedRules = protectedPaths.flatMap((rule) => {
+    const trimmed = rule.trim()
+    if (!trimmed || trimmed.includes('*') || trimmed.includes('?')) return [trimmed]
+    if (!trimmed.includes('/') && !trimmed.includes('\\') && !trimmed.startsWith('~')) {
+      return [trimmed]
+    }
+    const expanded = expandHome(trimmed)
+    const resolved = isAbsolute(expanded)
+      ? resolveNearestRealPath(expanded)
+      : baseCwd
+        ? resolveNearestRealPath(resolve(baseCwd, expanded))
+        : expanded
+    return resolved !== trimmed ? [trimmed, resolved] : [trimmed]
+  })
+
+  for (const target of extractToolCallTargetPaths(call, baseCwd)) {
+    const targetCwd = target.cwd ?? baseCwd
+    const expanded = expandHome(target.path)
+    const candidatePath = isAbsolute(expanded)
+      ? expanded
+      : targetCwd
+        ? resolve(targetCwd, expanded)
+        : undefined
+    if (!candidatePath) continue
+    const realTarget = resolveNearestRealPath(candidatePath)
+    if (
+      matchesGlobalProtectedPath(realTarget, resolvedRules, {
+        cwd: targetCwd,
+        homeDir: realHomeDir
+      })
+    ) {
+      if (
+        !READ_ONLY_FILE_TOOLS.has(call.toolName) &&
+        call.toolName !== 'ls' &&
+        call.toolName !== 'search'
+      ) {
+        return { action: 'deny', reason: 'global_protected_path' }
+      }
+      if (snapshot.permissionMode !== 'full') {
+        return { action: 'ask', kind: 'high_risk', reason: 'global_protected_path' }
+      }
+    }
+  }
+  return undefined
+}
+
 /**
  * Execution-point wrapper around pure `decideToolPolicy` that verifies outside-project
- * directory grants against on-disk realpaths so symlinks cannot escape granted directories.
+ * directory grants and global protected paths against on-disk realpaths so symlinks
+ * cannot escape granted directories or bypass protected path rules.
  */
 export function decideToolPolicyWithRealPath(
   snapshot: ToolPolicySnapshot | null | undefined,
   call: ToolPolicyCall
 ): ToolPolicyDecision {
   const decision = decideToolPolicy(snapshot, call)
+  if (decision.action !== 'deny' && snapshot?.globalRules?.protectedPaths.length) {
+    const realProtectedDecision = evaluateGlobalProtectedPathRealPath(snapshot, call)
+    if (realProtectedDecision) return realProtectedDecision
+  }
   if (
     decision.action === 'allow' &&
     decision.reason === 'outside_project_session_grant' &&

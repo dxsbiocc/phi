@@ -205,10 +205,11 @@ function SecurityRuleEditor({
 }): React.JSX.Element {
   const [draft, setDraft] = useState('')
   const trimmed = draft.trim()
+  const isInvalid = trimmed.length > 512 || trimmed.includes('\0')
   const isDuplicate = trimmed.length > 0 && rules.includes(trimmed)
 
   const handleSubmit = (): void => {
-    if (!trimmed || isDuplicate || disabled) return
+    if (!trimmed || isInvalid || isDuplicate || disabled) return
     onAdd(trimmed)
     setDraft('')
   }
@@ -253,7 +254,7 @@ function SecurityRuleEditor({
               size="small"
               color="primary"
               aria-label={`${settingsUi.addSecurityRule}: ${title}`}
-              disabled={disabled || !trimmed || isDuplicate}
+              disabled={disabled || !trimmed || isInvalid || isDuplicate}
               onClick={handleSubmit}
               sx={{
                 width: 34,
@@ -387,7 +388,11 @@ export function PermissionSettingsSection({
     setIsBatchDowngrading(true)
     try {
       for (const project of nonAskProjects) {
-        await onUpdateProjectPermissionMode(project.id, 'ask')
+        try {
+          await onUpdateProjectPermissionMode(project.id, 'ask')
+        } catch {
+          // Continue downgrading remaining projects even if one update fails.
+        }
       }
     } finally {
       setIsBatchDowngrading(false)

@@ -709,7 +709,7 @@ function evaluateLegacyLocalPolicy(input: {
   outsideProject?: string
   sessionId?: string
   cwd?: string
-}): boolean {
+}): { readonly action: 'allow' | 'ask' | 'deny'; readonly reason: string } {
   const { event, classified, shouldGate, outsideProject, sessionId, cwd } = input
   const toolClassifications: Record<string, ToolClassification> = {
     ...BUILTIN_READ_ONLY_TOOL_CLASSIFICATIONS,
@@ -744,7 +744,7 @@ function evaluateLegacyLocalPolicy(input: {
     planModeActive: true,
     homeDir: homedir()
   })
-  return decision.action === 'allow'
+  return { action: decision.action, reason: decision.reason }
 }
 
 function outsideProjectPath(event: unknown): string | undefined {
@@ -866,17 +866,16 @@ export function createApprovalExtension(
         // A call reaching outside the project is asked about in every permission mode.
         const outsideProject = outsideProjectPath(event)
 
-        if (!policyMeta.kernelAuthoritativeAsk) {
+        if (!policyMeta.kernelAuthoritativeAsk && !outsideProject) {
           // @deprecated Legacy fallback (`protocolMinor < 5`): evaluate locally before prompting.
-          if (
-            !outsideProject &&
-            evaluateLegacyLocalPolicy({
-              event,
-              classified,
-              shouldGate: options.shouldGate
-            })
-          ) {
-            return undefined
+          const legacyDecision = evaluateLegacyLocalPolicy({
+            event,
+            classified,
+            shouldGate: options.shouldGate
+          })
+          if (legacyDecision.action === 'allow') return undefined
+          if (legacyDecision.action === 'deny') {
+            return { block: true, reason: `Policy denied (${legacyDecision.reason})` }
           }
         }
 
@@ -897,10 +896,8 @@ export function createApprovalExtension(
         const outsideMeta = outsideProject
           ? describeOutsideProjectApproval(event.toolName, outsideProject, context?.cwd)
           : undefined
-        if (
-          !policyMeta.kernelAuthoritativeAsk &&
-          outsideProject &&
-          evaluateLegacyLocalPolicy({
+        if (!policyMeta.kernelAuthoritativeAsk && outsideProject) {
+          const legacyDecision = evaluateLegacyLocalPolicy({
             event,
             classified,
             shouldGate: options.shouldGate,
@@ -908,8 +905,10 @@ export function createApprovalExtension(
             sessionId: context?.sessionId,
             cwd: context?.cwd
           })
-        ) {
-          return undefined
+          if (legacyDecision.action === 'allow') return undefined
+          if (legacyDecision.action === 'deny') {
+            return { block: true, reason: `Policy denied (${legacyDecision.reason})` }
+          }
         }
 
         const window = options.getWindow ? options.getWindow() : getActiveWindow()

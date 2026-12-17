@@ -24,7 +24,7 @@ export function registerSettingsIpc(options: SettingsIpcOptions): void {
     const settings = updateAppSettings(patch, AGENT_DIR)
     syncPreventSleepBlocker()
     if (isRecord(patch) && Object.prototype.hasOwnProperty.call(patch, 'globalSecurityPolicy')) {
-      void pushAllSessionsToolPolicy().catch(() => undefined)
+      void pushAllSessionsToolPolicy(settings.globalSecurityPolicy).catch(() => undefined)
     }
     return settings
   })

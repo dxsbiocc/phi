@@ -1,6 +1,7 @@
 import {
   BUILTIN_READ_ONLY_TOOL_CLASSIFICATIONS,
   hasGlobalSecurityRules,
+  type GlobalSecurityPolicy,
   type OutsideProjectGrant,
   type ToolClassification,
   type ToolPermissionMode,
@@ -245,6 +246,7 @@ export function buildSessionToolPolicySnapshot(input: {
   readonly kernelSessionId?: string
   readonly params: PhiSessionCreateParams
   readonly peekVersion?: boolean
+  readonly globalRules?: GlobalSecurityPolicy
 }): ToolPolicySnapshot {
   const { logicalSessionId, kernelSessionId, params, peekVersion } = input
   const effectivePhiSessionId = resolveEffectivePhiSessionId(logicalSessionId, params)
@@ -262,7 +264,13 @@ export function buildSessionToolPolicySnapshot(input: {
     effectivePhiSessionId
   )
   const failClosed = params.policySnapshot?.failClosedUnknownTools
-  const globalRules = params.policySnapshot?.globalRules ?? readAppSettings().globalSecurityPolicy
+  const liveGlobalRules = input.globalRules ?? readAppSettings().globalSecurityPolicy
+  const globalRules =
+    input.globalRules !== undefined
+      ? liveGlobalRules
+      : hasGlobalSecurityRules(liveGlobalRules)
+        ? liveGlobalRules
+        : params.policySnapshot?.globalRules
   const version = peekVersion
     ? Math.max(1, currentPolicySnapshotVersion(versionKey))
     : nextPolicySnapshotVersion(versionKey)
@@ -355,16 +363,18 @@ export async function pushProjectToolPolicy(projectId: string, projectCwd?: stri
   )
 }
 
-export async function pushAllSessionsToolPolicy(): Promise<void> {
+export async function pushAllSessionsToolPolicy(globalRules?: GlobalSecurityPolicy): Promise<void> {
   const engine = getPhiEngine()
   if (!(engine instanceof SessionRoutingEngine)) return
+  const effectiveGlobalRules = globalRules ?? readAppSettings().globalSecurityPolicy
   await engine.pushToolPolicyForMatchingSessions(
     () => true,
     (target) =>
       buildSessionToolPolicySnapshot({
         logicalSessionId: target.logicalSessionId,
         kernelSessionId: target.kernelSessionId,
-        params: target.params
+        params: target.params,
+        globalRules: effectiveGlobalRules
       })
   )
 }

@@ -1,3 +1,4 @@
+import { stripReadSuffix } from './outside-project'
 import type { ToolPolicyCall, ToolPolicyDecision, ToolPolicySnapshot } from './types'
 
 export interface GlobalSecurityPolicy {
@@ -16,6 +17,7 @@ const MAX_RULES_PER_LIST = 200
 const MAX_RULE_LENGTH = 512
 
 const SHELL_TOOLS: ReadonlySet<string> = new Set(['bash', 'powershell'])
+const EVAL_TOOLS: ReadonlySet<string> = new Set(['eval'])
 const READ_ONLY_PATH_TOOLS: ReadonlySet<string> = new Set([
   'read',
   'glob',
@@ -47,6 +49,15 @@ const DENYLIST_COMMAND_WRAPPERS: ReadonlySet<string> = new Set([
   'nice',
   'ionice',
   'exec'
+])
+
+const SUBSHELL_INTERPRETERS: ReadonlySet<string> = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ksh',
+  'ash'
 ])
 
 export function normalizeSecurityRuleList(value: unknown): string[] {
@@ -112,7 +123,7 @@ function compileWildcardRegExp(pattern: string, caseInsensitive = false): RegExp
 }
 
 /**
- * Splits a shell command into logical segments on `;`, `&&`, `||`, `|`, and `\n`
+ * Splits a shell command into logical segments on `;`, `&&`, `||`, `|`, `\n`, and `\r`
  * while respecting single quotes, double quotes, and backslash escapes.
  */
 export function splitShellCommandSegments(command: string): string[] {
@@ -149,7 +160,7 @@ export function splitShellCommandSegments(command: string): string[] {
       current += ch
       continue
     }
-    if (ch === '\n' || ch === ';') {
+    if (ch === '\n' || ch === '\r' || ch === ';') {
       flush()
       continue
     }
@@ -196,13 +207,85 @@ function hasUnsafeAllowlistShellConstructs(command: string): boolean {
       quote = ch
       continue
     }
-    // Redirection or backgrounding outside quotes can mutate files or spawn unchecked commands.
-    if (ch === '>' || ch === '&') {
-      if (ch === '&' && (command[i + 1] === '&' || command[i - 1] === '&')) continue
+    // Redirection, subshells, brace groups, carriage returns, or backgrounding outside quotes
+    // can mutate files, read arbitrary files, or execute unchecked commands.
+    if (
+      ch === '>' ||
+      ch === '<' ||
+      ch === '(' ||
+      ch === ')' ||
+      ch === '{' ||
+      ch === '}' ||
+      ch === '\r'
+    ) {
+      return true
+    }
+    if (ch === '&') {
+      if (command[i + 1] === '&' || command[i - 1] === '&') continue
       return true
     }
   }
   return false
+}
+
+function unquoteShellWord(word: string): string {
+  let out = ''
+  let quote: "'" | '"' | null = null
+  let escaped = false
+  for (let i = 0; i < word.length; i += 1) {
+    const ch = word[i]
+    if (escaped) {
+      out += ch
+      escaped = false
+      continue
+    }
+    if (ch === '\\' && quote !== "'") {
+      escaped = true
+      continue
+    }
+    if (quote) {
+      if (ch === quote) quote = null
+      else out += ch
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
+function unwrapLeadingGroupBraces(segment: string): string {
+  let rest = segment.trim()
+  for (let i = 0; i < 4; i += 1) {
+    if (rest.startsWith('(') && rest.endsWith(')')) {
+      rest = rest.slice(1, -1).trim()
+      continue
+    }
+    if (rest.startsWith('{') && rest.endsWith('}')) {
+      rest = rest.slice(1, -1).trim().replace(/;$/, '').trim()
+      continue
+    }
+    if (rest.startsWith('(') || rest.startsWith('{')) {
+      rest = rest.slice(1).trim()
+      continue
+    }
+    break
+  }
+  return rest.replace(/[)}]+$/, '').trim()
+}
+
+function normalizeLeadingExecutable(segment: string): string {
+  const match = /^([^\s]+)([\s\S]*)$/.exec(segment.trim())
+  if (!match) return segment.trim()
+  const rawHead = unquoteShellWord(match[1])
+  const rest = match[2] ?? ''
+  const slashIdx = Math.max(rawHead.lastIndexOf('/'), rawHead.lastIndexOf('\\'))
+  const base =
+    slashIdx >= 0 && slashIdx < rawHead.length - 1 ? rawHead.slice(slashIdx + 1) : rawHead
+  return `${base}${rest}`.trim()
 }
 
 function stripLeadingEnvAssignments(segment: string): string {
@@ -213,29 +296,142 @@ function stripLeadingEnvAssignments(segment: string): string {
   return rest
 }
 
-function stripLeadingCommandWrappers(segment: string): string {
-  let rest = stripLeadingEnvAssignments(segment)
-  for (let i = 0; i < 4; i += 1) {
-    const match = /^([^\s]+)\s+([\s\S]+)$/.exec(rest)
-    if (!match) break
-    const head = match[1]
-    if (!DENYLIST_COMMAND_WRAPPERS.has(head)) break
-    rest = stripLeadingEnvAssignments(match[2])
-    // Skip short wrapper flags like `sudo -u root` or `sudo -n`.
-    if (head === 'sudo' || head === 'env' || head === 'nice') {
-      while (/^-[A-Za-z]+(?:\s+[^\s]+)?\s+/.test(rest)) {
-        const flagMatch = /^(-[A-Za-z]+)\s+([\s\S]+)$/.exec(rest)
-        if (!flagMatch) break
-        const flag = flagMatch[1]
-        rest = flagMatch[2].trimStart()
-        if ((flag === '-u' || flag === '-g' || flag === '-n') && /^[^\s-]+\s+/.test(rest)) {
-          rest = rest.replace(/^[^\s-]+\s+/, '').trimStart()
-        }
-      }
-      rest = stripLeadingEnvAssignments(rest)
+function stripWrapperFlags(head: string, input: string): string {
+  let rest = input
+  if (head !== 'sudo' && head !== 'env' && head !== 'nice' && head !== 'command') return rest
+  while (/^--(?:\s+|$)|^-[A-Za-z]+(?:\s+|$)/.test(rest)) {
+    if (/^--(?:\s+|$)/.test(rest)) {
+      rest = rest.replace(/^--\s*/, '').trimStart()
+      break
+    }
+    const flagMatch = /^(-[A-Za-z]+)\s+([\s\S]+)$/.exec(rest)
+    if (!flagMatch) break
+    const flag = flagMatch[1]
+    rest = flagMatch[2].trimStart()
+    if ((flag === '-u' || flag === '-g' || flag === '-n') && /^[^\s-]+\s+/.test(rest)) {
+      rest = rest.replace(/^[^\s-]+\s+/, '').trimStart()
     }
   }
-  return rest
+  return stripLeadingEnvAssignments(rest)
+}
+
+function stripLeadingCommandWrappers(segment: string): string {
+  let rest = stripLeadingEnvAssignments(unwrapLeadingGroupBraces(segment))
+  for (let i = 0; i < 6; i += 1) {
+    const normalized = normalizeLeadingExecutable(rest)
+    const match = /^([^\s]+)\s+([\s\S]+)$/.exec(normalized)
+    if (!match) return normalized
+    const head = match[1]
+    if (!DENYLIST_COMMAND_WRAPPERS.has(head)) return normalized
+    rest = stripWrapperFlags(head, stripLeadingEnvAssignments(match[2]))
+  }
+  return normalizeLeadingExecutable(rest)
+}
+
+function collapseUnquotedWhitespace(text: string): string {
+  let out = ''
+  let quote: "'" | '"' | null = null
+  let escaped = false
+  let pendingSpace = false
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (escaped) {
+      if (pendingSpace) {
+        out += ' '
+        pendingSpace = false
+      }
+      out += ch
+      escaped = false
+      continue
+    }
+    if (ch === '\\' && quote !== "'") {
+      if (pendingSpace) {
+        out += ' '
+        pendingSpace = false
+      }
+      out += ch
+      escaped = true
+      continue
+    }
+    if (quote) {
+      out += ch
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      if (pendingSpace) {
+        out += ' '
+        pendingSpace = false
+      }
+      quote = ch
+      out += ch
+      continue
+    }
+    if (/\s/.test(ch)) {
+      if (out.length > 0) pendingSpace = true
+      continue
+    }
+    if (pendingSpace) {
+      out += ' '
+      pendingSpace = false
+    }
+    out += ch
+  }
+  return out.trim()
+}
+
+/**
+ * Extracts nested command strings from `sh -c "..."`, `bash -e -c '...'`, `eval "..."`,
+ * or `$(...)` / backtick substitutions for denylist inspection (up to 3 levels deep).
+ */
+function extractNestedDenylistCommands(segment: string, depth = 0): string[] {
+  if (depth >= 3) return []
+  const nested: string[] = []
+  const unwrapped = collapseUnquotedWhitespace(stripLeadingCommandWrappers(segment))
+
+  // Match `bash -c "..."`, `bash -e -c '...'`, `sh --login -lc ...`
+  const shMatch = /^([^\s]+)\s+(?:--?[A-Za-z0-9-]+\s+)*(-[A-Za-z]*c[A-Za-z]*)\s+([\s\S]+)$/.exec(
+    unwrapped
+  )
+  if (shMatch && SUBSHELL_INTERPRETERS.has(shMatch[1])) {
+    const inner = unquoteShellWord(shMatch[3].trim())
+    if (inner) {
+      for (const innerSeg of splitShellCommandSegments(inner)) {
+        nested.push(innerSeg, ...extractNestedDenylistCommands(innerSeg, depth + 1))
+      }
+    }
+  }
+
+  // Match `eval "..."` / `eval '...'`
+  const evalMatch = /^eval\s+([\s\S]+)$/.exec(unwrapped)
+  if (evalMatch) {
+    const inner = unquoteShellWord(evalMatch[1].trim())
+    if (inner) {
+      for (const innerSeg of splitShellCommandSegments(inner)) {
+        nested.push(innerSeg, ...extractNestedDenylistCommands(innerSeg, depth + 1))
+      }
+    }
+  }
+
+  // Extract `$(...)` and backtick command substitutions for denylist scanning.
+  for (const match of segment.matchAll(/\$\(([^()]+)\)/g)) {
+    const inner = match[1]?.trim()
+    if (inner) {
+      for (const innerSeg of splitShellCommandSegments(inner)) {
+        nested.push(innerSeg, ...extractNestedDenylistCommands(innerSeg, depth + 1))
+      }
+    }
+  }
+  for (const match of segment.matchAll(/`([^`]+)`/g)) {
+    const inner = match[1]?.trim()
+    if (inner) {
+      for (const innerSeg of splitShellCommandSegments(inner)) {
+        nested.push(innerSeg, ...extractNestedDenylistCommands(innerSeg, depth + 1))
+      }
+    }
+  }
+  return nested
 }
 
 function isCommandPrefixBoundary(char: string | undefined): boolean {
@@ -247,10 +443,15 @@ function matchesSingleCommandSegment(
   rule: string,
   options: { readonly stripWrappers: boolean }
 ): boolean {
-  const normalizedRule = rule.trim()
+  const normalizedRule = options.stripWrappers ? collapseUnquotedWhitespace(rule) : rule.trim()
   if (!normalizedRule) return false
   const candidates = options.stripWrappers
-    ? [segment.trim(), stripLeadingCommandWrappers(segment)]
+    ? [
+        collapseUnquotedWhitespace(segment),
+        collapseUnquotedWhitespace(unwrapLeadingGroupBraces(segment)),
+        collapseUnquotedWhitespace(normalizeLeadingExecutable(unwrapLeadingGroupBraces(segment))),
+        collapseUnquotedWhitespace(stripLeadingCommandWrappers(segment))
+      ]
     : [segment.trim()]
 
   if (normalizedRule.includes('*')) {
@@ -270,12 +471,16 @@ export function matchesGlobalCommandDenylist(
   denylist: readonly string[]
 ): string | undefined {
   if (!command.trim() || denylist.length === 0) return undefined
-  const segments = splitShellCommandSegments(command)
+  const baseSegments = splitShellCommandSegments(command)
+  const allSegments = [...baseSegments]
+  for (const seg of baseSegments) {
+    allSegments.push(...extractNestedDenylistCommands(seg))
+  }
   for (const rawRule of denylist) {
     const rule = rawRule.trim()
     if (!rule) continue
     if (
-      segments.some((segment) =>
+      allSegments.some((segment) =>
         matchesSingleCommandSegment(segment, rule, { stripWrappers: true })
       )
     ) {
@@ -360,7 +565,10 @@ function resolveCandidatePaths(
   const collapsed = collapsePosixDots(expanded)
   candidates.add(collapsed)
   if (options?.cwd && !isAbsolutePosixOrWinPath(expanded) && !expanded.startsWith('~')) {
-    const base = normalizePosixSlashes(options.cwd).replace(/\/+$/, '')
+    const base = normalizePosixSlashes(expandHomePrefix(options.cwd, options?.homeDir)).replace(
+      /\/+$/,
+      ''
+    )
     if (base) {
       candidates.add(collapsePosixDots(`${base}/${expanded}`))
     }
@@ -447,7 +655,7 @@ export function matchesGlobalProtectedPath(
   return undefined
 }
 
-function extractShellTokenPaths(command: string): string[] {
+function tokenizeShellSegment(segment: string): string[] {
   const tokens: string[] = []
   let current = ''
   let quote: "'" | '"' | null = null
@@ -459,8 +667,8 @@ function extractShellTokenPaths(command: string): string[] {
     current = ''
   }
 
-  for (let i = 0; i < command.length; i += 1) {
-    const ch = command[i]
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i]
     if (escaped) {
       current += ch
       escaped = false
@@ -479,63 +687,141 @@ function extractShellTokenPaths(command: string): string[] {
       quote = ch
       continue
     }
-    if (/[\s;|&<>()\n]/.test(ch)) {
+    if (/[\s<>()\n\r]/.test(ch)) {
       flush()
       continue
     }
     current += ch
   }
   flush()
-
-  const paths: string[] = []
-  for (const token of tokens) {
-    if (!token || token.startsWith('http://') || token.startsWith('https://')) continue
-    // Handle `--file=/path` or `OUT=/path` style arguments.
-    const eqIndex = token.indexOf('=')
-    const candidate = eqIndex > 0 && eqIndex < token.length - 1 ? token.slice(eqIndex + 1) : token
-    if (
-      candidate.startsWith('/') ||
-      candidate.startsWith('~') ||
-      candidate.startsWith('$HOME') ||
-      candidate.startsWith('${HOME}') ||
-      candidate.startsWith('./') ||
-      candidate.startsWith('../') ||
-      candidate.includes('/') ||
-      candidate.startsWith('.')
-    ) {
-      paths.push(candidate)
-    }
-  }
-  return paths
+  return tokens
 }
 
-function extractToolCallTargetPaths(call: ToolPolicyCall): string[] {
-  const paths: string[] = []
+interface ScopedTargetPath {
+  readonly path: string
+  readonly cwd?: string
+}
+
+function extractShellTokenPaths(
+  command: string,
+  initialCwd?: string,
+  homeDir?: string
+): ScopedTargetPath[] {
+  const results: ScopedTargetPath[] = []
+  let activeCwd = initialCwd
+  const segments = splitShellCommandSegments(command)
+
+  for (const segment of segments) {
+    const tokens = tokenizeShellSegment(segment)
+    if (tokens.length === 0) continue
+
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i]
+      if (!token || token.startsWith('http://') || token.startsWith('https://')) continue
+      // Handle `--file=/path` or `OUT=/path` style arguments.
+      const eqIndex = token.indexOf('=')
+      const candidate = eqIndex > 0 && eqIndex < token.length - 1 ? token.slice(eqIndex + 1) : token
+      if (!candidate || candidate.startsWith('-')) continue
+      // Include both explicit paths and bare filenames (skipping command verb at index 0 unless it's a path).
+      if (
+        i > 0 ||
+        candidate.startsWith('/') ||
+        candidate.startsWith('~') ||
+        candidate.startsWith('$HOME') ||
+        candidate.startsWith('${HOME}') ||
+        candidate.startsWith('./') ||
+        candidate.startsWith('../') ||
+        candidate.includes('/') ||
+        candidate.startsWith('.')
+      ) {
+        results.push({ path: candidate, ...(activeCwd ? { cwd: activeCwd } : {}) })
+      }
+    }
+
+    // Track `cd <dir>` across chained shell segments so `cd /data/raw && rm file.csv` resolves accurately.
+    const normalizedHead = normalizeLeadingExecutable(unwrapLeadingGroupBraces(tokens[0]))
+    if (normalizedHead === 'cd' && tokens[1] && !tokens[1].startsWith('-')) {
+      const nextDir = expandHomePrefix(tokens[1], homeDir)
+      if (isAbsolutePosixOrWinPath(nextDir)) {
+        activeCwd = collapsePosixDots(nextDir)
+      } else if (activeCwd) {
+        const base = normalizePosixSlashes(expandHomePrefix(activeCwd, homeDir)).replace(/\/+$/, '')
+        activeCwd = collapsePosixDots(`${base}/${nextDir}`)
+      } else {
+        activeCwd = collapsePosixDots(nextDir)
+      }
+    }
+  }
+  return results
+}
+
+function extractEvalStringPaths(code: string, cwd?: string): ScopedTargetPath[] {
+  const results: ScopedTargetPath[] = []
+  for (const match of code.matchAll(/(?:'([^'\n\r]{1,512})'|"([^"\n\r]{1,512})")/g)) {
+    const literal = (match[1] ?? match[2] ?? '').trim()
+    if (!literal || literal.startsWith('http://') || literal.startsWith('https://')) continue
+    if (
+      literal.startsWith('/') ||
+      literal.startsWith('~') ||
+      literal.startsWith('$HOME') ||
+      literal.startsWith('${HOME}') ||
+      literal.startsWith('./') ||
+      literal.startsWith('../') ||
+      literal.includes('/') ||
+      literal.startsWith('.') ||
+      /\.[A-Za-z0-9]{1,10}$/.test(literal)
+    ) {
+      results.push({ path: literal, ...(cwd ? { cwd } : {}) })
+    }
+  }
+  return results
+}
+
+export function extractToolCallTargetPaths(
+  call: ToolPolicyCall,
+  defaultCwd?: string
+): readonly ScopedTargetPath[] {
+  const paths: ScopedTargetPath[] = []
+  const effectiveCwd =
+    (typeof call.input.cwd === 'string' && call.input.cwd.trim()
+      ? call.input.cwd.trim()
+      : undefined) ?? defaultCwd
+  const pushPath = (raw: string, cwd = effectiveCwd): void => {
+    const cleaned = call.toolName === 'read' ? stripReadSuffix(raw).path : raw.trim()
+    if (cleaned) paths.push({ path: cleaned, ...(cwd ? { cwd } : {}) })
+  }
+
   if (typeof call.outsideProject === 'string' && call.outsideProject.trim()) {
-    paths.push(call.outsideProject.trim())
+    pushPath(call.outsideProject)
   }
   if (typeof call.risk?.targetPath === 'string' && call.risk.targetPath.trim()) {
-    paths.push(call.risk.targetPath.trim())
+    pushPath(call.risk.targetPath)
   }
   if (FILE_PATH_TOOLS.has(call.toolName)) {
-    for (const key of ['path', 'file_path']) {
+    for (const key of ['path', 'file_path', 'filePath', 'target', 'destination', 'cwd']) {
       const value = call.input[key]
-      if (typeof value === 'string' && value.trim()) {
-        paths.push(value.trim())
-      }
+      if (typeof value === 'string' && value.trim()) pushPath(value)
     }
     if (Array.isArray(call.input.paths)) {
       for (const item of call.input.paths) {
-        if (typeof item === 'string' && item.trim()) paths.push(item.trim())
+        if (typeof item === 'string' && item.trim()) pushPath(item)
       }
     }
   }
   if (SHELL_TOOLS.has(call.toolName)) {
     if (typeof call.input.cwd === 'string' && call.input.cwd.trim()) {
-      paths.push(call.input.cwd.trim())
+      pushPath(call.input.cwd, defaultCwd)
     }
     if (typeof call.input.command === 'string' && call.input.command.trim()) {
-      paths.push(...extractShellTokenPaths(call.input.command))
+      paths.push(...extractShellTokenPaths(call.input.command, effectiveCwd, call.homeDir))
+    }
+  }
+  if (EVAL_TOOLS.has(call.toolName)) {
+    if (typeof call.input.cwd === 'string' && call.input.cwd.trim()) {
+      pushPath(call.input.cwd, defaultCwd)
+    }
+    if (typeof call.input.code === 'string' && call.input.code.trim()) {
+      paths.push(...extractEvalStringPaths(call.input.code, effectiveCwd))
     }
   }
   return paths
@@ -544,7 +830,7 @@ function extractToolCallTargetPaths(call: ToolPolicyCall): string[] {
 /**
  * Evaluates global command denylist and global protected path rules.
  * - Command denylist: ALWAYS denies in every permission mode (including `full`).
- * - Protected paths: ALWAYS denies mutating/shell tools in every mode; requires approval (`ask`)
+ * - Protected paths: ALWAYS denies mutating/shell/eval tools in every mode; requires approval (`ask`)
  *   for read-only file tools in `ask` and `auto` modes.
  */
 export function evaluateGlobalDenyAndProtectedPathRules(
@@ -565,12 +851,12 @@ export function evaluateGlobalDenyAndProtectedPathRules(
   }
 
   if (rules.protectedPaths.length > 0) {
-    const cwd = call.cwd ?? snapshot.projectRoot
-    const targetPaths = extractToolCallTargetPaths(call)
-    for (const targetPath of targetPaths) {
+    const baseCwd = call.cwd ?? snapshot.projectRoot
+    const targetPaths = extractToolCallTargetPaths(call, baseCwd)
+    for (const target of targetPaths) {
       if (
-        matchesGlobalProtectedPath(targetPath, rules.protectedPaths, {
-          cwd,
+        matchesGlobalProtectedPath(target.path, rules.protectedPaths, {
+          cwd: target.cwd ?? baseCwd,
           homeDir: call.homeDir
         })
       ) {
