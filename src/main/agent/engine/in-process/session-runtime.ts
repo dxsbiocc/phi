@@ -49,7 +49,9 @@ import { WorkerAgentSession, mcpUsageCache, sessions, type SessionEntry } from '
 import { clearSessionPolicySnapshot } from './tool-policy-store'
 import { cancelPendingToolApprovals, serializeSessionState } from './tool-support'
 import { injectNativeToolAbortSignal } from './native-tool-abort'
-import { terminateOwnedBackgroundProcesses } from './process-cleanup'
+import { snapshotRunningAsyncJobPids, terminateOwnedBackgroundProcesses } from './process-cleanup'
+import { releaseSessionClusterReaper } from './cluster-job-reaper'
+import { cancelShellJobForSession, listShellJobsForSession } from './orphaned-shell-jobs'
 import { promptWithAutomaticModelFallback } from '../../session/automatic-model-fallback'
 
 export function getSession(sessionId: unknown): CreateAgentSessionResult {
@@ -796,34 +798,31 @@ export async function cancelSessionPlanMode(params: unknown): Promise<boolean> {
   return true
 }
 
-export function listSessionShellJobs(): unknown[] {
-  return [...sessions.entries()].flatMap(([agentSessionId, entry]) => {
-    const manager = entry.result.session.asyncJobManager
-    if (!manager) return []
-    return manager.getAllJobs().flatMap((job) => {
-      if (job.type !== 'bash') return []
-      const output = (job.errorText || job.resultText || '').trim()
-      return [
-        {
-          agentSessionId,
-          jobId: job.id,
-          state: job.queued && job.status === 'running' ? 'queued' : job.status,
-          command: job.label,
-          startedAt: job.startTime,
-          ...(output ? { output: output.slice(-400) } : {})
-        }
-      ]
-    })
-  })
+export async function listSessionShellJobs(): Promise<unknown[]> {
+  const perSession = await Promise.all(
+    [...sessions.entries()].map(([sessionId, entry]) =>
+      listShellJobsForSession({
+        sessionId,
+        manager: entry.result.session.asyncJobManager,
+        isStreaming: Boolean(entry.result.session.isStreaming)
+      })
+    )
+  )
+  return perSession.flat()
 }
 
-export function cancelSessionShellJob(params: unknown): { ok: boolean } {
+export async function cancelSessionShellJob(params: unknown): Promise<{ ok: boolean }> {
   const record = isRecord(params) ? params : {}
-  const entry = sessions.get(stringValue(record.sessionId))
+  const sessionId = stringValue(record.sessionId)
+  const entry = sessions.get(sessionId)
   const jobId = stringValue(record.jobId)
-  const manager = entry?.result.session.asyncJobManager
-  if (!entry || !jobId || !manager) return { ok: false }
-  return { ok: manager.cancel(jobId) }
+  if (!entry || !jobId) return { ok: false }
+  return cancelShellJobForSession({
+    sessionId,
+    jobId,
+    manager: entry.result.session.asyncJobManager,
+    isStreaming: Boolean(entry.result.session.isStreaming)
+  })
 }
 
 export const ABORT_SESSION_WAIT_TIMEOUT_MS = 3_000
@@ -867,6 +866,7 @@ export async function abortSession(
   const entry = sessions.get(sessionId)
   if (!entry) throw new Error(`Unknown session: ${sessionId}`)
   const timeoutMs = options?.abortTimeoutMs ?? ABORT_SESSION_WAIT_TIMEOUT_MS
+  const extraPids = await snapshotRunningAsyncJobPids(entry.result?.session?.asyncJobManager)
   try {
     // Kill owner-scoped native work and local specialist children immediately; the SDK
     // abort below cannot reach Cursor's signal-less exec bridge or stuck child shells.
@@ -882,7 +882,7 @@ export async function abortSession(
     )
     return serializeSessionState(entry.result)
   } finally {
-    await terminateOwnedBackgroundProcesses({ sessionId }).catch(() => undefined)
+    await terminateOwnedBackgroundProcesses({ sessionId, extraPids }).catch(() => undefined)
     entry.browserTextVault?.clear()
   }
 }
@@ -934,6 +934,7 @@ export async function disposeSession(params: unknown): Promise<void> {
   // Background runs outlive their tool call, not their conversation. Stopping them is the
   // session going away, not news, so it is not announced.
   const entry = sessions.get(sessionId)
+  const extraPids = await snapshotRunningAsyncJobPids(entry?.result?.session?.asyncJobManager)
   clearSessionPolicySnapshot(sessionId)
   stopSessionOwnedWork(sessionId, entry)
   sessions.delete(sessionId)
@@ -942,7 +943,8 @@ export async function disposeSession(params: unknown): Promise<void> {
     await result.session.dispose()
   } finally {
     mcpUsageCache.delete(result.session)
-    await terminateOwnedBackgroundProcesses({ sessionId }).catch(() => undefined)
+    await terminateOwnedBackgroundProcesses({ sessionId, extraPids }).catch(() => undefined)
+    releaseSessionClusterReaper(sessionId)
     await releaseSessionResources(entry)
   }
 }

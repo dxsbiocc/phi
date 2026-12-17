@@ -173,29 +173,17 @@ export {
   type SiblingOverlapConflict,
   type SiblingOverlapConflictInput
 } from '../../agents/write-leases'
-export { inspectOrphanBackgroundRunsOnStop } from './lib/active-wrapper-guard'
 export {
-  activeWrapperOverlapBlockReason,
-  extractActiveWrapperTargets,
-  extractBashCommandTerms,
-  extractEnvRequestPackageNames,
-  extractMissingDependencyTerms,
-  inspectOrphanWrapperOnStop,
+  CapabilityOrientationGate,
   inspectPrematureStop,
   inspectToolPreflight,
   inspectToolResultGuidance,
-  isPhiCapabilityDiscoveryTool,
-  midRunWrapperBlockReason,
-  preRoutedCapabilityBlockReason,
   toolPreflightReason,
   unmanagedPackageInstallReason,
   MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
   MAX_PROMPT_HARNESS_CONTINUATIONS,
-  type ActiveWrapperOverlapInput,
-  type ActiveWrapperRunInfo,
-  type ActiveWrapperTargets,
-  type OrphanWrapperStopInput,
-  type PreRoutedCapabilityHint,
+  type CapabilityOrientationInput,
+  type CapabilityOrientationState,
   type PrematureStopDecision,
   type PrematureStopKind,
   type ToolPreflightKind,
@@ -248,9 +236,31 @@ export {
   suppressPlanExecutePromptContext
 } from './lib/plan-mode'
 export {
+  PHI_OWNER_TOOL_CALL_ENV,
+  extractBashOwnerToolCallId,
   stripLeadingBashOwnershipHeaders,
-  stripLeadingPowershellOwnershipHeaders
+  stripLeadingPowershellOwnershipHeaders,
+  unwrapBoundBashCommand,
+  unwrapOsSandboxBashCommand
 } from './lib/process-ownership-headers'
+export {
+  CONTAINER_SHIM_BINARIES,
+  PHI_CONTAINER_AGENT_RUN_LABEL,
+  PHI_CONTAINER_SESSION_LABEL,
+  PHI_CONTAINER_TOOL_CALL_LABEL,
+  buildContainerOwnershipShimScript,
+  ensureContainerOwnershipShimDir,
+  type ContainerShimBinary
+} from './lib/container-ownership-shims'
+export {
+  CLUSTER_SHIM_BINARIES,
+  PHI_CLUSTER_LEDGER_DIR_ENV,
+  buildClusterOwnershipShimScript,
+  clusterJobLedgerDirPath,
+  ensureClusterJobLedgerDir,
+  type ClusterSchedulerKind,
+  type ClusterShimBinary
+} from './lib/cluster-ownership-shims'
 export {
   ManagedEnvShimController,
   activeShimDirRefCount,

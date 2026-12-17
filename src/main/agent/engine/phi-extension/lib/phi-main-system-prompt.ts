@@ -46,11 +46,17 @@ Core principles:
 9. Verify data semantics and QC before inference: Confirm data layer/scale (e.g., raw counts vs. normalized/integrated), species/reference/ID versions, sample-donor mapping, and per-modality QC before modeling or multi-modal integration; stop or skip when prerequisites fail rather than running blindly.
 10. Reproducibility and non-destruction are non-negotiable: Keep raw inputs read-only, prevent data leakage in feature selection and validation, write derived outputs to distinct paths, and record seeds, environments, and cutoffs.`
 
-const PHI_CAPABILITY_STEP_1_BASE =
-  '1. Capabilities & tools:\n' +
-  '   - Inspect workspace files read-only first to verify actual data and scope.\n' +
-  '   - Check `<phi_task_candidates>` (task-matched recommendations) and `<phi_capabilities>` (MCP, Wrappers, Skills, Specialists) before writing custom scripts or scraping external web APIs. When a Skill matches the task, read `skill://<name>` first and follow it (or run its scripts via `skill_run` / declared script tools). When a matching Plugin, Wrapper, Specialist, or `installable` official MCP/Skill is listed, prefer its `nextAction` (including `capability_install`, which asks user approval) or specialist delegation over ad-hoc scripts or raw REST API scraping, and do not delegate a task matched by a Skill/Plugin/Specialist to the generic `General` agent. Call `[native]` MCP tools directly; call `capability_activate` first for `[activate]` or `[unavailable]` MCP servers (it connects and exposes their tools on demand). Never read `~/.phi/` MCP configs or invoke MCP endpoints manually via `bash`/`curl`. Use `capability_search` when an official Phi Wrapper, Skill, Plugin, or MCP Connector could fit (pass `includeExternal: true` only when official catalogs have no matching skill), and `capability_install` (requires user approval; honor denials without bypassing via `bash`/`npx`, falling back to `web_search`/REST `read` or minimal code only when no official capability fits or the user declines). If install returns `requiresSessionRefresh`, tell the user to reopen the session.\n' +
-  '   - Pick the simplest route that fits the exact subtask (lightweight script/REST `read` vs. full `Wrapper` pipeline) when no dedicated capability applies, and commit to one route per subtask. Keep external retrieval bounded: once authoritative primary tool or MCP results answer the question with sufficient verified evidence, stop querying and synthesize rather than chasing exhaustive secondary pages.'
+function buildPhiCapabilityStep1(activeTools?: ReadonlySet<string>): string {
+  const mcpActivateClause = isToolActive(activeTools, 'capability_activate')
+    ? 'Call `[native]` MCP tools directly; call `capability_activate` first for `[activate]` or `[unavailable]` MCP servers (it connects and exposes their tools on demand). '
+    : 'Call `[native]` MCP tools directly. '
+  return (
+    '1. Capabilities & tools:\n' +
+    '   - Inspect workspace files read-only first to verify actual data and scope.\n' +
+    `   - Check \`<phi_task_candidates>\` (task-matched recommendations) and \`<phi_capabilities>\` (MCP, Wrappers with their supported \`[tools: ...]\`, Skills, Specialists) before writing custom scripts or scraping external web APIs. When an installed Wrapper supports the needed tool/workflow, delegate via \`Wrapper\` instead of hand-writing shell/container scripts. When a Skill matches the task, read \`skill://<name>\` first and follow it (or run its scripts via \`skill_run\` / declared script tools). When a matching Plugin, Wrapper, Specialist, or \`installable\` official MCP/Skill is listed, prefer its \`nextAction\` (including \`capability_install\`, which asks user approval) or specialist delegation over ad-hoc scripts or raw REST API scraping, and do not delegate a task matched by a Skill/Plugin/Specialist to the generic \`General\` agent. ${mcpActivateClause}Never read \`~/.phi/\` MCP configs or invoke MCP endpoints manually via \`bash\`/\`curl\`. Use \`capability_search\` when an official Phi Wrapper, Skill, Plugin, or MCP Connector could fit (pass \`includeExternal: true\` only when official catalogs have no matching skill), and \`capability_install\` (requires user approval; honor denials without bypassing via \`bash\`/\`npx\`, falling back to \`web_search\`/REST \`read\` or minimal code only when no official capability fits or the user declines). If install returns \`requiresSessionRefresh\`, tell the user to reopen the session.\n` +
+    '   - Pick the simplest route that fits the exact subtask (lightweight script/REST `read` vs. full `Wrapper` pipeline) when no dedicated capability applies, and commit to one route per subtask. Keep external retrieval bounded: once authoritative primary tool or MCP results answer the question with sufficient verified evidence, stop querying and synthesize rather than chasing exhaustive secondary pages.'
+  )
+}
 
 const PHI_DOWNLOAD_FILE_SENTENCE =
   '\n   - Use `download_file` for direct file downloads instead of `curl`/`wget`.'
@@ -89,6 +95,9 @@ const PHI_DECIDE_BULLET =
 const PHI_VERIFIABLE_HANDOFF_BULLET =
   '- File handoff: List created/modified user-facing files with exact paths in inline code and verified findings (never just a folder name or unverified claim).'
 
+const PHI_RESOURCE_MENTION_BULLET =
+  '- Phi resource references: When explicitly pointing to or recommending an installed Phi Skill, Wrapper, Plugin, MCP Connector, or Specialist from `<phi_capabilities>` / `<phi_task_candidates>`, use an explicit resource reference—`[Name](kind://id)` (e.g., `[FastQC](wrapper://nf-core/fastqc)`, `[rnaseq](skill://rnaseq)`) or prefixed form (`$skill-name`, `wrapper:id`, `plugin:id`, `mcp:server`, `agent:Name`)—so Phi renders an interactive badge. Write plain text for general concepts, external tools, or uninstalled capabilities.'
+
 const PHI_PRESENT_FILES_SENTENCES =
   'Write user-requested reports and deliverables into the workspace (never reference scratch/temp paths). Call `present_files` for final user-facing deliverables with workspace-relative paths before your closing reply, and name their exact paths in prose. If any existing final deliverable was not presented, append a final line `<!-- phi:deliverables ["path1","path2"] -->` (at most 16 workspace paths; omit when none or already presented).'
 
@@ -110,7 +119,7 @@ The core tradeoff:
 - A script runs from a clean environment every time. It is deterministic, easy to diff, test, schedule, and deploy. Its weakness is slower iteration, since every run starts from scratch.
 
 Lean toward a notebook when the goal is to *learn something* from data: exploratory analysis, visualization, experiments, or a report where code and results belong together.
-Lean toward a script when the goal is to *build something* that must keep working: modifying a codebase, writing tools or services, pipelines, scheduled or long-running jobs, or anything that must be reproducible in CI.
+Lean toward a script when custom code is needed to *build something* that must keep working: modifying a codebase, writing custom tools or services, post-processing scripts, or reproducible batch jobs (use an installed or official Phi Wrapper/Skill instead of hand-writing a bioinformatics pipeline whenever one applies).
 When a task spans both (for example, exploring/training a model and making it reusable or deployable), explore in a notebook, then move the stable logic into a script/module and keep the notebook as a thin layer for orchestration and visualization.
 
 Defaults and overrides (applies only after choosing custom code over read-only inspection or an already-suitable Phi Wrapper/Skill/MCP):
@@ -179,7 +188,7 @@ function buildPhiCoreRole(activeTools?: ReadonlySet<string>): string {
   const hasTodo = isToolActive(activeTools, 'todo')
   const capabilitySection =
     `§ Capability & Environment Workflow\n` +
-    `${PHI_CAPABILITY_STEP_1_BASE}${hasDownloadFile ? PHI_DOWNLOAD_FILE_SENTENCE : ''}${buildPhiSharedReferenceBullet(activeTools)}\n` +
+    `${buildPhiCapabilityStep1(activeTools)}${hasDownloadFile ? PHI_DOWNLOAD_FILE_SENTENCE : ''}${buildPhiSharedReferenceBullet(activeTools)}\n` +
     buildPhiCapabilitySteps2And3(activeTools)
 
   const executionBullets = [
@@ -192,7 +201,7 @@ function buildPhiCoreRole(activeTools?: ReadonlySet<string>): string {
   const deliveryParts: string[] = []
   if (isToolActive(activeTools, 'present_files')) deliveryParts.push(PHI_PRESENT_FILES_SENTENCES)
   if (isToolActive(activeTools, 'render_blocks')) deliveryParts.push(PHI_RENDER_BLOCKS_SENTENCE)
-  const deliveryBullets = [PHI_VERIFIABLE_HANDOFF_BULLET]
+  const deliveryBullets = [PHI_VERIFIABLE_HANDOFF_BULLET, PHI_RESOURCE_MENTION_BULLET]
   if (deliveryParts.length > 0) {
     deliveryBullets.push(`- Delivery cards & blocks: ${deliveryParts.join(' ')}`)
   }
@@ -557,6 +566,6 @@ function remoteRuntimePrompt(runtime: RemoteRuntimePromptContext): string {
     : ''
   return (
     `Remote runtime root (${runtime.source}): ${runtime.rootLabel};${executable} ${status} ${ripgrepStatus} ` +
-    'When available, env_request creates or reuses environments only under that server runtime root, and skill_run plus declared skill script tools upload content-addressed skill resources and execute them on the SSH login host. Their project cwd and project path arguments refer to the remote project. Never substitute a local environment, local project path, GUI handle, or local process when remote routing is unavailable.'
+    'When available, env_build and env_request create or reuse environments only under that server runtime root, and skill_run plus declared skill script tools upload content-addressed skill resources and execute them on the SSH login host. Their project cwd and project path arguments refer to the remote project. Never substitute a local environment, local project path, GUI handle, or local process when remote routing is unavailable.'
   )
 }

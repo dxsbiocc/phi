@@ -1,3 +1,5 @@
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 
 import {
@@ -427,4 +429,199 @@ export function parseWrapperCompositionManifest(yamlText: string): WrapperCompos
     params: parsedParams,
     outputs: parsedOutputs
   }
+}
+
+const TOOL_SELECTOR_PARAM_RE =
+  /(?:^|_)(?:aligner|quantifier|mapper|caller|assembler|trimmer|tool|tools|method|engine|backend|algorithm|profiler|classifier|predictor|pseudo_aligner)(?:$|_)/iu
+
+const NON_TOOL_ENUM_VALUES = new Set([
+  'none',
+  'auto',
+  'default',
+  'true',
+  'false',
+  'all',
+  'custom',
+  'other',
+  'manual',
+  'skip'
+])
+
+const INDEX_ASSET_KIND_RE = /^([a-z][a-z0-9-]{1,31})_(?:index|idx|db|database)$/iu
+const NEXTFLOW_SCHEMA_MAX_BYTES = 256 * 1024
+const TOOL_OPTIONS_SECTION_RE = /^([a-z][a-z0-9_]{1,48})_options$/iu
+const GENERIC_SCHEMA_OPTIONS_SECTIONS = new Set([
+  'input_output',
+  'reference_genome',
+  'institutional_config',
+  'generic',
+  'max_job_request',
+  'general',
+  'other',
+  'process',
+  'pipeline',
+  'output',
+  'input',
+  'resource',
+  'resources',
+  'advanced',
+  'runtime',
+  'container',
+  'reporting',
+  'notification',
+  'qc',
+  'quality_control',
+  'filtering',
+  'trimming',
+  'alignment',
+  'quantification',
+  'annotation',
+  'downstream',
+  'visualization',
+  'sequencing',
+  'read',
+  'reads',
+  'sample',
+  'samples',
+  'genome',
+  'genomes',
+  'reference',
+  'references',
+  'database',
+  'databases',
+  'index',
+  'indices',
+  'indexes',
+  'skip',
+  'optional',
+  'extra',
+  'additional',
+  'custom',
+  'default',
+  'defaults',
+  'common',
+  'shared',
+  'global',
+  'local',
+  'remote',
+  'debug',
+  'test',
+  'testing'
+])
+
+function addSelectorEnumValues(
+  values: readonly unknown[],
+  addTool: (raw: string | undefined) => void
+): void {
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    addTool(value)
+    // Compound selector values like `star_salmon` or `star_rsem` expose both engines.
+    if (value.includes('_')) {
+      for (const part of value.split('_')) addTool(part)
+    }
+  }
+}
+
+function extractNextflowSchemaTools(
+  dirs: readonly (string | undefined)[],
+  addTool: (raw: string | undefined) => void
+): void {
+  let schemaPath: string | undefined
+  for (const dir of dirs) {
+    if (!dir) continue
+    const candidate = join(dir, 'nextflow_schema.json')
+    if (existsSync(candidate)) {
+      schemaPath = candidate
+      break
+    }
+  }
+  if (!schemaPath) return
+  try {
+    if (statSync(schemaPath).size > NEXTFLOW_SCHEMA_MAX_BYTES) return
+    const parsed = JSON.parse(readFileSync(schemaPath, 'utf8')) as unknown
+    if (!isRecord(parsed)) return
+
+    const addSelectorEnum = (props: unknown): void => {
+      if (!isRecord(props)) return
+      for (const [propName, propDef] of Object.entries(props)) {
+        if (!TOOL_SELECTOR_PARAM_RE.test(propName) || !isRecord(propDef)) continue
+        if (Array.isArray(propDef.enum)) addSelectorEnumValues(propDef.enum, addTool)
+      }
+    }
+
+    addSelectorEnum(parsed.properties)
+    const defs = isRecord(parsed.$defs)
+      ? parsed.$defs
+      : isRecord(parsed.definitions)
+        ? parsed.definitions
+        : undefined
+    if (!defs) return
+    for (const [sectionKey, sectionDef] of Object.entries(defs)) {
+      if (!isRecord(sectionDef)) continue
+      addSelectorEnum(sectionDef.properties)
+      const secMatch = TOOL_OPTIONS_SECTION_RE.exec(sectionKey)
+      if (!secMatch?.[1]) continue
+      const stem = secMatch[1].toLowerCase()
+      if (GENERIC_SCHEMA_OPTIONS_SECTIONS.has(stem)) continue
+      if (stem.includes('_')) {
+        const head = stem.split('_')[0]
+        if (head && !GENERIC_SCHEMA_OPTIONS_SECTIONS.has(head)) addTool(head)
+      } else {
+        addTool(stem)
+      }
+    }
+  } catch {
+    // Fault-tolerant: malformed or unreadable nextflow_schema.json must never break discovery.
+  }
+}
+
+/**
+ * Extracts concrete underlying bioinformatics tool names declared by a wrapper's
+ * structured `wrapper.yaml` schema (`toolFamily`, tool-selector param enums such
+ * as `aligner: [starsolo, cellranger, alevin, ...]`, and tool-specific index
+ * `assetKind` such as `star_index`), plus sibling `nextflow_schema.json` when
+ * `wrapperDir`/`componentDir` is supplied. Used to populate exact tool-to-wrapper
+ * lookup indices without hardcoding wrapper IDs.
+ */
+export function extractWrapperManifestTools(
+  manifest: Pick<WrapperCompositionManifest, 'params' | 'outputs'>,
+  toolFamily?: string,
+  options?: { wrapperDir?: string; componentDir?: string }
+): string[] {
+  const tools = new Set<string>()
+  const addTool = (raw: string | undefined): void => {
+    if (!raw) return
+    const normalized = raw.trim().toLowerCase()
+    if (normalized.length < 2 || normalized.length > 64) return
+    if (NON_TOOL_ENUM_VALUES.has(normalized)) return
+    if (!/^[a-z][a-z0-9._+-]*$/u.test(normalized)) return
+    tools.add(normalized)
+  }
+
+  addTool(toolFamily)
+
+  for (const [paramName, param] of Object.entries(manifest.params ?? {})) {
+    if (TOOL_SELECTOR_PARAM_RE.test(paramName) && Array.isArray(param.enum)) {
+      addSelectorEnumValues(param.enum, addTool)
+    }
+    if (typeof param.assetKind === 'string') {
+      const idxMatch = INDEX_ASSET_KIND_RE.exec(param.assetKind.trim())
+      if (idxMatch?.[1]) addTool(idxMatch[1])
+    }
+  }
+
+  for (const output of Object.values(manifest.outputs ?? {})) {
+    const assetKind = output.sharedAsset?.kind
+    if (typeof assetKind === 'string') {
+      const idxMatch = INDEX_ASSET_KIND_RE.exec(assetKind.trim())
+      if (idxMatch?.[1]) addTool(idxMatch[1])
+    }
+  }
+
+  if (options?.wrapperDir || options?.componentDir) {
+    extractNextflowSchemaTools([options.wrapperDir, options.componentDir], addTool)
+  }
+
+  return [...tools].slice(0, 32)
 }

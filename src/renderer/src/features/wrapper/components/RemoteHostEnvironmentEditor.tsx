@@ -20,43 +20,13 @@ import {
 const TOOL_FIELDS: ReadonlyArray<{
   id: RemoteEnvironmentToolId
   label: string
-  managed: string
+  autoDetect?: boolean
 }> = [
-  {
-    id: 'nextflow',
-    label: 'Nextflow',
-    get managed() {
-      return remoteSetupCopy.managedByPhi
-    }
-  },
-  {
-    id: 'jupyter',
-    label: 'Jupyter',
-    get managed() {
-      return remoteSetupCopy.jupyterDetection
-    }
-  },
-  {
-    id: 'micromamba',
-    label: 'micromamba',
-    get managed() {
-      return remoteSetupCopy.installedInRuntimeRoot
-    }
-  },
-  {
-    id: 'docker',
-    label: 'Docker',
-    get managed() {
-      return remoteSetupCopy.detectFromServerPath
-    }
-  },
-  {
-    id: 'singularity',
-    label: 'Singularity / Apptainer',
-    get managed() {
-      return remoteSetupCopy.detectFromServerPath
-    }
-  }
+  { id: 'nextflow', label: 'Nextflow' },
+  { id: 'jupyter', label: 'Jupyter', autoDetect: true },
+  { id: 'micromamba', label: 'micromamba' },
+  { id: 'docker', label: 'Docker', autoDetect: true },
+  { id: 'singularity', label: 'Singularity / Apptainer', autoDetect: true }
 ]
 
 const PATH_INPUT_SLOT_PROPS = {
@@ -257,7 +227,7 @@ export function RemoteHostEnvironmentEditor({
         error={Boolean(runtimeError)}
         disabled={busy}
         placeholder="~/.phi/runtime"
-        helperText={runtimeError ?? remoteSetupCopy.defaultRuntimeRoot}
+        helperText={runtimeError ?? undefined}
         onChange={(event) => setRuntimeRoot(event.target.value)}
         slotProps={PATH_INPUT_SLOT_PROPS}
       />
@@ -272,7 +242,7 @@ export function RemoteHostEnvironmentEditor({
             error={Boolean(sharedEnvRootInputError)}
             disabled={busy}
             placeholder={remoteSetupCopy.sharedEnvRootsPlaceholder}
-            helperText={sharedEnvRootInputError ?? remoteSetupCopy.sharedEnvRootsHelp}
+            helperText={sharedEnvRootInputError ?? undefined}
             onChange={(event) => setNewSharedEnvRoot(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter') {
@@ -292,7 +262,7 @@ export function RemoteHostEnvironmentEditor({
             {remoteSetupCopy.addSharedEnvRoot}
           </Button>
         </Stack>
-        {sharedEnvRoots.length > 0 ? (
+        {sharedEnvRoots.length > 0 && (
           <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
             {sharedEnvRoots.map((root) => (
               <Chip
@@ -305,10 +275,6 @@ export function RemoteHostEnvironmentEditor({
               />
             ))}
           </Stack>
-        ) : (
-          <Typography variant="caption" color="text.secondary">
-            {remoteSetupCopy.sharedEnvRootsEmpty}
-          </Typography>
         )}
       </Stack>
 
@@ -320,7 +286,7 @@ export function RemoteHostEnvironmentEditor({
         error={Boolean(sharedRefRootError)}
         disabled={busy}
         placeholder={remoteSetupCopy.sharedRefRootPlaceholder}
-        helperText={sharedRefRootError ?? remoteSetupCopy.sharedRefRootHelp}
+        helperText={sharedRefRootError ?? undefined}
         onChange={(event) => setSharedRefRoot(event.target.value)}
         slotProps={PATH_INPUT_SLOT_PROPS}
       />
@@ -335,7 +301,7 @@ export function RemoteHostEnvironmentEditor({
             error={Boolean(readOnlyRefRootInputError)}
             disabled={busy}
             placeholder={remoteSetupCopy.readOnlyRefRootsPlaceholder}
-            helperText={readOnlyRefRootInputError ?? remoteSetupCopy.readOnlyRefRootsHelp}
+            helperText={readOnlyRefRootInputError ?? undefined}
             onChange={(event) => setNewReadOnlyRefRoot(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter') {
@@ -355,7 +321,7 @@ export function RemoteHostEnvironmentEditor({
             {remoteSetupCopy.addSharedEnvRoot}
           </Button>
         </Stack>
-        {readOnlyRefRoots.length > 0 ? (
+        {readOnlyRefRoots.length > 0 && (
           <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
             {readOnlyRefRoots.map((root) => (
               <Chip
@@ -368,10 +334,6 @@ export function RemoteHostEnvironmentEditor({
               />
             ))}
           </Stack>
-        ) : (
-          <Typography variant="caption" color="text.secondary">
-            {remoteSetupCopy.readOnlyRefRootsEmpty}
-          </Typography>
         )}
       </Stack>
 
@@ -382,7 +344,7 @@ export function RemoteHostEnvironmentEditor({
           gap: 2
         }}
       >
-        {TOOL_FIELDS.map(({ id, label, managed }) => (
+        {TOOL_FIELDS.map(({ id, label, autoDetect }) => (
           <TextField
             key={id}
             fullWidth
@@ -391,8 +353,8 @@ export function RemoteHostEnvironmentEditor({
             value={toolPaths[id] ?? ''}
             error={Boolean(pathErrors[id])}
             disabled={busy}
-            placeholder={id === 'jupyter' ? remoteSetupCopy.autoDetect : remoteSetupCopy.phiManaged}
-            helperText={pathErrors[id] ?? remoteSetupCopy.defaultValue(managed)}
+            placeholder={autoDetect ? remoteSetupCopy.autoDetect : remoteSetupCopy.phiManaged}
+            helperText={pathErrors[id]}
             onChange={(event) =>
               setToolPaths((current) => ({ ...current, [id]: event.target.value }))
             }

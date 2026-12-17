@@ -929,9 +929,18 @@ export class SessionRoutingEngine implements PhiEngine {
     list: async (params) => {
       void params
       const results = await Promise.allSettled(
-        [...this.owners.values()].map(async (owner) => {
+        [...this.owners.entries()].map(async ([sessionId, owner]) => {
           if (owner.retired || !owner.driver?.isLive) return []
-          return (await owner.driver.shellJobs?.list()) ?? []
+          const jobs = (await owner.driver.shellJobs?.list()) ?? []
+          const kernelSessionId = owner.driver.kernelSessionId?.()
+          return jobs
+            .filter(
+              (job) =>
+                !kernelSessionId ||
+                job.agentSessionId === kernelSessionId ||
+                job.agentSessionId === sessionId
+            )
+            .map((job) => ({ ...job, agentSessionId: sessionId }))
         })
       )
       return results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []))

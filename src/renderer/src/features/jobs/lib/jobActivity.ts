@@ -358,17 +358,7 @@ function wrapperActivity(
 }
 
 function shellActivity(item: Extract<UnifiedBackgroundJob, { kind: 'shell' }>): JobActivityEntry[] {
-  const entries: JobActivityEntry[] = [
-    {
-      id: 'shell:start',
-      at: item.run.startedAt,
-      kind: 'step',
-      label: jobsCopy.startedRunning,
-      text: item.run.command,
-      status: item.active && !item.run.output ? 'running' : 'completed',
-      mono: true
-    }
-  ]
+  const entries: JobActivityEntry[] = []
   for (const [index, line] of splitOutputLines(item.run.output).entries()) {
     entries.push({ id: `shell:out:${index}`, kind: 'output', text: line, mono: true })
   }

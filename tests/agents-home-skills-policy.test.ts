@@ -10,9 +10,13 @@ test('Phi hard-disables foreign home skill discovery and wires the OMP overrides
   assert.match(settings, /cfgSkillsEnableCodexUser\.override\(settings, false\)/)
   assert.doesNotMatch(settings, /enableAgentsHomeSkills/)
 
+  assert.match(
+    settings,
+    /export function applyPhiSessionSettingDefaults[\s\S]*?applyForeignHomeSkillsPolicy\(settings\)/
+  )
+
   for (const path of [
     'src/main/agent/engine/in-process/resources.ts',
-    'src/main/agent/engine/in-process/session-creation.ts',
     'src/main/agent/engine/in-process/subagents.ts'
   ]) {
     assert.match(
@@ -21,6 +25,11 @@ test('Phi hard-disables foreign home skill discovery and wires the OMP overrides
       `${path} must apply the foreign home skills policy`
     )
   }
+  assert.match(
+    readFileSync('src/main/agent/engine/in-process/session-creation.ts', 'utf8'),
+    /applyPhiSessionSettingDefaults|applyForeignHomeSkillsPolicy/,
+    'src/main/agent/engine/in-process/session-creation.ts must apply the foreign home skills policy'
+  )
   assert.match(
     readFileSync('src/main/agent/engine/in-process/tool-registry.ts', 'utf8'),
     /settingsManager: settings/

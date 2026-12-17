@@ -4,7 +4,7 @@ import { workflowStepSummary, type BackgroundJobDisplayItem } from './background
 import { jobStatus } from './backgroundJobLabels'
 import { jobsCopy } from './jobsCopy'
 
-export type BackgroundJobCategoryId = 'subagents' | 'workflows' | 'compute' | 'system'
+export type BackgroundJobCategoryId = 'subagents' | 'workflows' | 'shell' | 'compute' | 'system'
 
 export type BackgroundJobVisualState = 'running' | 'error' | 'completed' | 'cancelled'
 
@@ -23,6 +23,7 @@ export interface BackgroundJobCategorySection {
 export const BACKGROUND_JOB_CATEGORY_ORDER: readonly BackgroundJobCategoryId[] = [
   'subagents',
   'workflows',
+  'shell',
   'compute',
   'system'
 ]
@@ -33,6 +34,8 @@ export function backgroundJobCategoryTitle(id: BackgroundJobCategoryId): string 
       return jobsCopy.categorySubagents
     case 'workflows':
       return jobsCopy.categoryWorkflows
+    case 'shell':
+      return jobsCopy.categoryShell
     case 'compute':
       return jobsCopy.categoryCompute
     case 'system':
@@ -47,6 +50,7 @@ export function jobKindToCategory(kind: LiveBackgroundJob['kind']): BackgroundJo
     case 'wrapper':
       return 'workflows'
     case 'shell':
+      return 'shell'
     case 'jupyter':
     case 'notebook-ai':
       return 'compute'
@@ -111,9 +115,9 @@ function isAppUpdateActiveStage(stage: AppUpdateDownloadState['stage'] | undefin
 }
 
 /**
- * Groups display items by task category (Subagents / Workflows & Wrappers / Shell & Notebook /
- * System & Updates), sorts each group by running -> error -> completed/cancelled then recency,
- * and omits empty groups.
+ * Groups display items by task category (Subagents / Workflows & Wrappers / Bash & Scripts /
+ * Notebook & Jupyter / System & Updates), sorts each group by running -> error ->
+ * completed/cancelled then recency, and omits empty groups.
  */
 function countCategoryItems(
   bucket: readonly BackgroundJobDisplayItem[],

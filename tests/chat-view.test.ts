@@ -209,7 +209,7 @@ test('chat history receives the workspace resource catalog for user and assistan
       {
         id: 'assistant-resource',
         role: 'assistant',
-        content: '使用grill-me技能，配合 Salmon、Office 和 Serena。'
+        content: '使用 $grill-me 技能，配合 wrapper:Salmon、plugin:Office 和 connector:Serena。'
       }
     ],
     { resourceMentions: resources }
@@ -218,6 +218,17 @@ test('chat history receives the workspace resource catalog for user and assistan
   for (const kind of ['wrapper', 'plugin', 'mcp']) {
     assert.match(markup, new RegExp(`data-phi-resource-mention="${kind}"`))
   }
+  const bareMarkup = renderChat(
+    [
+      {
+        id: 'assistant-bare',
+        role: 'assistant',
+        content: '使用 grill-me 技能，配合 Salmon、Office 和 Serena。'
+      }
+    ],
+    { resourceMentions: resources }
+  )
+  assert.doesNotMatch(bareMarkup, /data-phi-resource-mention=/)
 })
 
 test('chat view threads the in-app web opener to assistant markdown links', () => {

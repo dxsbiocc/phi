@@ -82,6 +82,19 @@ export function markMessageRead(
   return next
 }
 
+export function markMessageUnread(
+  readIds: ReadonlySet<string>,
+  messageIds: Iterable<string>,
+  messageId: string
+): Set<string> {
+  const current = new Set(messageIds)
+  const next = new Set<string>()
+  for (const id of readIds) {
+    if (current.has(id) && id !== messageId) next.add(id)
+  }
+  return next
+}
+
 export function unreadMessageCount(
   messageIds: Iterable<string>,
   readIds: ReadonlySet<string>

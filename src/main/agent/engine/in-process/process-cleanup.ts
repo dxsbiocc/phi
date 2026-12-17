@@ -1,13 +1,43 @@
 import { execFile } from 'node:child_process'
 import { readdir, readFile } from 'node:fs/promises'
 
-import { PHI_OWNER_AGENT_RUN_ENV, PHI_OWNER_SESSION_ENV } from '../phi-extension'
+import {
+  CONTAINER_SHIM_BINARIES,
+  PHI_CONTAINER_AGENT_RUN_LABEL,
+  PHI_CONTAINER_SESSION_LABEL,
+  PHI_CONTAINER_TOOL_CALL_LABEL,
+  PHI_OWNER_AGENT_RUN_ENV,
+  PHI_OWNER_SESSION_ENV,
+  extractBashOwnerToolCallId,
+  stripLeadingBashOwnershipHeaders,
+  unwrapBoundBashCommand,
+  unwrapOsSandboxBashCommand
+} from '../phi-extension'
 
 export interface OwnedProcessCleanupOptions {
   sessionId: string
   agentRunId?: string
+  extraPids?: readonly number[]
   graceMs?: number
   /** Internal test seam used when a sandbox blocks executing setuid `/bin/ps` on macOS. */
+  macPsSnapshot?: () => Promise<{ stdout: string; childPid?: number } | undefined>
+  /** Internal test seam for container CLI binaries (defaults to `['docker', 'podman']`). */
+  containerRuntimeBins?: readonly string[]
+  /** Internal test seam for container CLI environment (defaults to `process.env`). */
+  containerEnv?: NodeJS.ProcessEnv
+}
+
+export interface OwnedContainerCleanupOptions {
+  sessionId: string
+  agentRunId?: string
+  toolCallId?: string
+  containerRuntimeBins?: readonly string[]
+  env?: NodeJS.ProcessEnv
+}
+
+export interface TrackedProcessTreeCleanupOptions {
+  pids: readonly number[]
+  graceMs?: number
   macPsSnapshot?: () => Promise<{ stdout: string; childPid?: number } | undefined>
 }
 
@@ -15,6 +45,8 @@ export interface OwnedProcessCleanupResult {
   matchedPids: number[]
   terminatedPids: number[]
   forceKilledPids: number[]
+  terminatedContainers?: string[]
+  terminatedClusterJobs?: string[]
 }
 
 export interface LinuxProcessStat {
@@ -45,7 +77,7 @@ const PS_MAX_BUFFER = 16 * 1024 * 1024
 const PS_TIMEOUT_MS = 3_000
 const FORBIDDEN_ENV_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
-function isSafeOwnershipToken(value: unknown): value is string {
+export function isSafeOwnershipToken(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0) return false
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index)
@@ -138,6 +170,88 @@ export function collectAncestorPids(
   return ancestors
 }
 
+export function collectDescendantPids(
+  rootPids: readonly number[],
+  parentByPid: ReadonlyMap<number, number>
+): Set<number> {
+  const roots = new Set<number>()
+  for (const pid of rootPids) {
+    if (Number.isInteger(pid) && pid > 1) roots.add(pid)
+  }
+  if (roots.size === 0) return roots
+  const childrenByParent = new Map<number, number[]>()
+  for (const [pid, ppid] of parentByPid) {
+    if (!Number.isInteger(pid) || pid <= 1 || !Number.isInteger(ppid) || ppid <= 0) continue
+    let list = childrenByParent.get(ppid)
+    if (!list) {
+      list = []
+      childrenByParent.set(ppid, list)
+    }
+    list.push(pid)
+  }
+  const result = new Set<number>(roots)
+  const queue = [...roots]
+  while (queue.length > 0) {
+    const current = queue.shift()!
+    for (const child of childrenByParent.get(current) ?? []) {
+      if (result.has(child)) continue
+      result.add(child)
+      queue.push(child)
+    }
+  }
+  return result
+}
+
+function normalizeExtraPids(pids: readonly number[] | undefined): number[] {
+  if (!pids || pids.length === 0) return []
+  const unique = new Set<number>()
+  for (const pid of pids) {
+    if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) unique.add(pid)
+  }
+  return [...unique]
+}
+
+export function collectAsyncJobPids(job: unknown): number[] {
+  if (!job || typeof job !== 'object') return []
+  const processInfo = (job as { process?: { pids?: () => unknown } }).process
+  if (!processInfo || typeof processInfo.pids !== 'function') return []
+  try {
+    const raw = processInfo.pids()
+    if (!Array.isArray(raw)) return []
+    return normalizeExtraPids(raw.filter((pid): pid is number => typeof pid === 'number'))
+  } catch {
+    return []
+  }
+}
+
+export function collectRunningAsyncJobPids(manager: unknown): number[] {
+  if (!manager || typeof manager !== 'object') return []
+  const getRunningJobs = (manager as { getRunningJobs?: () => unknown }).getRunningJobs
+  if (typeof getRunningJobs !== 'function') return []
+  try {
+    const jobs = getRunningJobs.call(manager)
+    if (!Array.isArray(jobs)) return []
+    return normalizeExtraPids(jobs.flatMap((job) => collectAsyncJobPids(job)))
+  } catch {
+    return []
+  }
+}
+
+export function displayShellJobCommand(job: unknown): string {
+  if (!job || typeof job !== 'object') return ''
+  const record = job as { label?: unknown; process?: { command?: unknown } }
+  const raw =
+    typeof record.process?.command === 'string' && record.process.command.trim().length > 0
+      ? record.process.command
+      : typeof record.label === 'string'
+        ? record.label
+        : ''
+  if (!raw) return ''
+  const stripped = stripLeadingBashOwnershipHeaders(unwrapOsSandboxBashCommand(raw))
+  const unwrapped = unwrapBoundBashCommand(stripped)
+  return (unwrapped ?? stripped).trim() || raw.trim()
+}
+
 export function selectSafeProcessGroups(
   matched: readonly MatchedProcess[],
   protectedPgids: ReadonlySet<number>
@@ -151,7 +265,11 @@ export function selectSafeProcessGroups(
   return [...groups]
 }
 
-function hasExactWhitespaceBoundedToken(haystack: string, key: string, value: string): boolean {
+export function hasExactWhitespaceBoundedToken(
+  haystack: string,
+  key: string,
+  value: string
+): boolean {
   const needle = `${key}=${value}`
   let index = haystack.indexOf(needle)
   while (index !== -1) {
@@ -216,22 +334,49 @@ async function readLinuxMatchingProcess(
 }
 
 async function discoverLinuxOwnedProcesses(
-  sessionId: string,
-  agentRunId: string | undefined
+  sessionId: string | undefined,
+  agentRunId: string | undefined,
+  extraPids: readonly number[] = []
 ): Promise<{ matched: MatchedProcess[]; protectedPgids: Set<number> }> {
   const { protectedPids, protectedPgids } = await collectLinuxProtectedAncestors()
+  const normalizedExtra = normalizeExtraPids(extraPids).filter((pid) => !protectedPids.has(pid))
   let procEntries: string[]
   try {
     procEntries = await readdir('/proc')
   } catch {
-    return { matched: [], protectedPgids }
+    return {
+      matched: normalizedExtra.map((pid) => ({ pid, pgid: 0 })),
+      protectedPgids
+    }
   }
 
   const matched: MatchedProcess[] = []
-  for (const entry of procEntries) {
-    const proc = await readLinuxMatchingProcess(entry, protectedPids, sessionId, agentRunId)
-    if (proc) matched.push(proc)
+  if (sessionId !== undefined) {
+    for (const entry of procEntries) {
+      const proc = await readLinuxMatchingProcess(entry, protectedPids, sessionId, agentRunId)
+      if (proc) matched.push(proc)
+    }
   }
+
+  const treeRoots = [...normalizedExtra, ...matched.map((proc) => proc.pid)]
+  if (treeRoots.length > 0) {
+    const parentByPid = new Map<number, number>()
+    const pgidByPid = new Map<number, number>()
+    for (const entry of procEntries) {
+      if (!/^\d+$/.test(entry)) continue
+      const pid = Number(entry)
+      if (!Number.isInteger(pid) || pid <= 1) continue
+      const stat = await readLinuxStat(pid)
+      if (!stat) continue
+      parentByPid.set(stat.pid, stat.ppid)
+      pgidByPid.set(stat.pid, stat.pgid)
+    }
+    for (const pid of collectDescendantPids(treeRoots, parentByPid)) {
+      if (protectedPids.has(pid)) continue
+      matched.push({ pid, pgid: pgidByPid.get(pid) ?? 0 })
+    }
+  }
+
   return { matched, protectedPgids }
 }
 
@@ -255,7 +400,9 @@ function execPsCommand(
   })
 }
 
-async function snapshotMacProcesses(): Promise<{ stdout: string; childPid?: number } | undefined> {
+export async function snapshotMacProcesses(): Promise<
+  { stdout: string; childPid?: number } | undefined
+> {
   // BSD `axeww` includes processes without a controlling terminal (`x`, required for
   // detached/setsid background scripts), all users for full ppid ancestor walks (`a`),
   // process environments (`e`), and unlimited width (`ww`).
@@ -276,15 +423,22 @@ async function snapshotMacProcesses(): Promise<{ stdout: string; childPid?: numb
 }
 
 async function discoverMacOwnedProcesses(
-  sessionId: string,
+  sessionId: string | undefined,
   agentRunId: string | undefined,
   snapshotter: () => Promise<
     { stdout: string; childPid?: number } | undefined
-  > = snapshotMacProcesses
+  > = snapshotMacProcesses,
+  extraPids: readonly number[] = []
 ): Promise<{ matched: MatchedProcess[]; protectedPgids: Set<number> }> {
   const protectedPgids = new Set<number>([0, 1])
+  const normalizedExtra = normalizeExtraPids(extraPids)
   const snapshot = await snapshotter()
-  if (!snapshot) return { matched: [], protectedPgids }
+  if (!snapshot) {
+    return {
+      matched: normalizedExtra.map((pid) => ({ pid, pgid: 0 })),
+      protectedPgids
+    }
+  }
 
   const entries = parseMacPsEwwOutput(snapshot.stdout)
   const parentByPid = new Map<number, number>()
@@ -302,16 +456,27 @@ async function discoverMacOwnedProcesses(
   }
 
   const matched: MatchedProcess[] = []
-  for (const entry of entries) {
-    if (entry.pid <= 1 || protectedPids.has(entry.pid)) continue
-    if (!hasExactWhitespaceBoundedToken(entry.command, PHI_OWNER_SESSION_ENV, sessionId)) continue
-    if (
-      agentRunId !== undefined &&
-      !hasExactWhitespaceBoundedToken(entry.command, PHI_OWNER_AGENT_RUN_ENV, agentRunId)
-    ) {
-      continue
+  if (sessionId !== undefined) {
+    for (const entry of entries) {
+      if (entry.pid <= 1 || protectedPids.has(entry.pid)) continue
+      if (!hasExactWhitespaceBoundedToken(entry.command, PHI_OWNER_SESSION_ENV, sessionId)) continue
+      if (
+        agentRunId !== undefined &&
+        !hasExactWhitespaceBoundedToken(entry.command, PHI_OWNER_AGENT_RUN_ENV, agentRunId)
+      ) {
+        continue
+      }
+      matched.push({ pid: entry.pid, pgid: entry.pgid })
     }
-    matched.push({ pid: entry.pid, pgid: entry.pgid })
+  }
+
+  const treeRoots = [...normalizedExtra, ...matched.map((proc) => proc.pid)]
+  if (treeRoots.length > 0) {
+    const safeRoots = treeRoots.filter((pid) => !protectedPids.has(pid))
+    for (const pid of collectDescendantPids(safeRoots, parentByPid)) {
+      if (protectedPids.has(pid)) continue
+      matched.push({ pid, pgid: pgidByPid.get(pid) ?? 0 })
+    }
   }
 
   return { matched, protectedPgids }
@@ -376,7 +541,10 @@ function signalMatchedProcesses(
 }
 
 async function discoverOwnedBackgroundProcesses(
-  options: Pick<OwnedProcessCleanupOptions, 'sessionId' | 'agentRunId' | 'macPsSnapshot'>
+  options: Pick<
+    OwnedProcessCleanupOptions,
+    'sessionId' | 'agentRunId' | 'extraPids' | 'macPsSnapshot'
+  >
 ): Promise<{ matched: MatchedProcess[]; protectedPgids: Set<number> }> {
   if (!isSafeOwnershipToken(options.sessionId)) {
     return { matched: [], protectedPgids: new Set() }
@@ -385,27 +553,23 @@ async function discoverOwnedBackgroundProcesses(
     return { matched: [], protectedPgids: new Set() }
   }
   if (process.platform === 'linux') {
-    return discoverLinuxOwnedProcesses(options.sessionId, options.agentRunId)
+    return discoverLinuxOwnedProcesses(options.sessionId, options.agentRunId, options.extraPids)
   }
   if (process.platform === 'darwin') {
-    return discoverMacOwnedProcesses(options.sessionId, options.agentRunId, options.macPsSnapshot)
+    return discoverMacOwnedProcesses(
+      options.sessionId,
+      options.agentRunId,
+      options.macPsSnapshot,
+      options.extraPids
+    )
   }
   return { matched: [], protectedPgids: new Set() }
 }
 
-/** True when any live OS child process still carries this session's ownership token. */
-export async function hasOwnedBackgroundProcesses(
-  options: Pick<OwnedProcessCleanupOptions, 'sessionId' | 'agentRunId' | 'macPsSnapshot'>
-): Promise<boolean> {
-  const discovered = await discoverOwnedBackgroundProcesses(options)
-  return discovered.matched.length > 0
-}
-
-export async function terminateOwnedBackgroundProcesses(
-  options: OwnedProcessCleanupOptions
+async function terminateDiscoveredProcesses(
+  discovered: { matched: MatchedProcess[]; protectedPgids: Set<number> },
+  graceMsInput?: number
 ): Promise<OwnedProcessCleanupResult> {
-  const discovered = await discoverOwnedBackgroundProcesses(options)
-
   if (discovered.matched.length === 0) {
     return { matchedPids: [], terminatedPids: [], forceKilledPids: [] }
   }
@@ -420,8 +584,8 @@ export async function terminateOwnedBackgroundProcesses(
   const terminatedPids = signalMatchedProcesses(uniqueMatched, discovered.protectedPgids, 'SIGTERM')
 
   const graceMs =
-    typeof options.graceMs === 'number' && Number.isFinite(options.graceMs)
-      ? Math.max(0, options.graceMs)
+    typeof graceMsInput === 'number' && Number.isFinite(graceMsInput)
+      ? Math.max(0, graceMsInput)
       : DEFAULT_GRACE_MS
   const survivingPids = await waitForProcessesToExit(matchedPids, graceMs, POLL_INTERVAL_MS)
   if (survivingPids.length === 0) {
@@ -439,4 +603,231 @@ export async function terminateOwnedBackgroundProcesses(
   await waitForProcessesToExit(survivingPids, POST_SIGKILL_WAIT_MS, POST_SIGKILL_POLL_MS)
 
   return { matchedPids, terminatedPids, forceKilledPids }
+}
+
+/** True when any live OS child process still carries this session's ownership token. */
+export async function hasOwnedBackgroundProcesses(
+  options: Pick<OwnedProcessCleanupOptions, 'sessionId' | 'agentRunId' | 'macPsSnapshot'>
+): Promise<boolean> {
+  const discovered = await discoverOwnedBackgroundProcesses(options)
+  return discovered.matched.length > 0
+}
+
+/**
+ * Captures the full descendant PID tree of `rootPids` BEFORE a manager cancels/kills
+ * the root PID (which would otherwise reparent surviving children to PID 1).
+ */
+export async function snapshotProcessTreePids(rootPids: readonly number[]): Promise<number[]> {
+  const normalized = normalizeExtraPids(rootPids)
+  if (normalized.length === 0) return []
+  if (process.platform === 'linux') {
+    const discovered = await discoverLinuxOwnedProcesses(undefined, undefined, normalized)
+    return [...new Set([...normalized, ...discovered.matched.map((proc) => proc.pid)])]
+  }
+  if (process.platform === 'darwin') {
+    const discovered = await discoverMacOwnedProcesses(undefined, undefined, undefined, normalized)
+    return [...new Set([...normalized, ...discovered.matched.map((proc) => proc.pid)])]
+  }
+  return normalized
+}
+
+export async function snapshotRunningAsyncJobPids(
+  manager: Parameters<typeof collectRunningAsyncJobPids>[0]
+): Promise<number[]> {
+  return snapshotProcessTreePids(collectRunningAsyncJobPids(manager))
+}
+
+export function extractAsyncJobToolCallId(
+  job: { process?: { command?: string } } | undefined
+): string | undefined {
+  const raw = job?.process?.command
+  return typeof raw === 'string' && raw.length > 0 ? extractBashOwnerToolCallId(raw) : undefined
+}
+
+export async function cleanupCancelledShellJob(options: {
+  sessionId: string
+  pids: readonly number[]
+  toolCallId?: string
+  noOtherRunningJobs: boolean
+  isStreaming: boolean
+}): Promise<void> {
+  if (options.noOtherRunningJobs && !options.isStreaming) {
+    await terminateOwnedBackgroundProcesses({
+      sessionId: options.sessionId,
+      extraPids: options.pids
+    }).catch(() => undefined)
+    return
+  }
+  if (options.pids.length > 0) {
+    await terminateTrackedProcessTrees({ pids: options.pids }).catch(() => undefined)
+  }
+  if (options.toolCallId) {
+    await Promise.all([
+      terminateOwnedContainers({
+        sessionId: options.sessionId,
+        toolCallId: options.toolCallId
+      }).catch(() => undefined),
+      import('./cluster-job-reaper')
+        .then(({ terminateOwnedClusterJobs }) =>
+          terminateOwnedClusterJobs({
+            sessionId: options.sessionId,
+            toolCallId: options.toolCallId
+          })
+        )
+        .catch(() => undefined)
+    ])
+  } else if (options.noOtherRunningJobs) {
+    await Promise.all([
+      terminateOwnedContainers({ sessionId: options.sessionId }).catch(() => undefined),
+      import('./cluster-job-reaper')
+        .then(({ terminateOwnedClusterJobs }) =>
+          terminateOwnedClusterJobs({ sessionId: options.sessionId })
+        )
+        .catch(() => undefined)
+    ])
+  }
+}
+
+export async function terminateTrackedProcessTrees(
+  options: TrackedProcessTreeCleanupOptions
+): Promise<OwnedProcessCleanupResult> {
+  const normalized = normalizeExtraPids(options.pids)
+  if (normalized.length === 0) {
+    return { matchedPids: [], terminatedPids: [], forceKilledPids: [] }
+  }
+  const discovered =
+    process.platform === 'linux'
+      ? await discoverLinuxOwnedProcesses(undefined, undefined, normalized)
+      : process.platform === 'darwin'
+        ? await discoverMacOwnedProcesses(undefined, undefined, options.macPsSnapshot, normalized)
+        : { matched: normalized.map((pid) => ({ pid, pgid: 0 })), protectedPgids: new Set([0, 1]) }
+  return terminateDiscoveredProcesses(discovered, options.graceMs)
+}
+
+const CONTAINER_LIST_TIMEOUT_MS = 3_000
+const CONTAINER_STOP_TIMEOUT_MS = 6_000
+const CONTAINER_RM_TIMEOUT_MS = 4_000
+const FALLBACK_CONTAINER_PATH_DIRS = [
+  '/usr/local/bin',
+  '/opt/homebrew/bin',
+  '/Applications/Docker.app/Contents/Resources/bin',
+  '/usr/bin',
+  '/bin'
+]
+
+export function containerCliEnv(baseEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...(baseEnv ?? process.env) }
+  if (process.platform === 'win32') return env
+  const rawPath = env.PATH ?? ''
+  const parts = rawPath
+    .split(':')
+    .filter((dir) => dir.length > 0 && !/\/phi-container-shims-[^/]+$/.test(dir))
+  const seen = new Set(parts)
+  for (const dir of FALLBACK_CONTAINER_PATH_DIRS) {
+    if (!seen.has(dir)) {
+      parts.push(dir)
+      seen.add(dir)
+    }
+  }
+  env.PATH = parts.join(':')
+  return env
+}
+
+function execContainerCli(
+  binary: string,
+  args: readonly string[],
+  timeoutMs: number,
+  env?: NodeJS.ProcessEnv
+): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    execFile(
+      binary,
+      [...args],
+      { maxBuffer: 1024 * 1024, timeout: timeoutMs, encoding: 'utf8', env: containerCliEnv(env) },
+      (error, stdout) => {
+        if (error) {
+          resolve(undefined)
+          return
+        }
+        resolve(stdout)
+      }
+    )
+  })
+}
+
+/**
+ * Stops and force-removes any live Docker/Podman containers labeled with this
+ * session's (and optional agent run's) Phi ownership labels.
+ */
+export async function terminateOwnedContainers(
+  options: OwnedContainerCleanupOptions
+): Promise<string[]> {
+  if (!isSafeOwnershipToken(options.sessionId)) return []
+  if (options.agentRunId !== undefined && !isSafeOwnershipToken(options.agentRunId)) return []
+  if (options.toolCallId !== undefined && !isSafeOwnershipToken(options.toolCallId)) return []
+  const bins = options.containerRuntimeBins ?? CONTAINER_SHIM_BINARIES
+  const filterArgs = ['--filter', `label=${PHI_CONTAINER_SESSION_LABEL}=${options.sessionId}`]
+  if (options.agentRunId !== undefined) {
+    filterArgs.push('--filter', `label=${PHI_CONTAINER_AGENT_RUN_LABEL}=${options.agentRunId}`)
+  }
+  if (options.toolCallId !== undefined) {
+    filterArgs.push('--filter', `label=${PHI_CONTAINER_TOOL_CALL_LABEL}=${options.toolCallId}`)
+  }
+  const terminated: string[] = []
+  await Promise.all(
+    bins.map(async (bin) => {
+      const raw = await execContainerCli(
+        bin,
+        ['ps', '-aq', ...filterArgs],
+        CONTAINER_LIST_TIMEOUT_MS,
+        options.env
+      )
+      if (!raw) return
+      const ids = raw
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => /^[A-Za-z0-9_.-]{4,128}$/.test(line))
+      if (ids.length === 0) return
+      await execContainerCli(
+        bin,
+        ['stop', '-t', '2', ...ids],
+        CONTAINER_STOP_TIMEOUT_MS,
+        options.env
+      )
+      await execContainerCli(bin, ['rm', '-f', ...ids], CONTAINER_RM_TIMEOUT_MS, options.env)
+      for (const id of ids) terminated.push(`${bin}:${id}`)
+    })
+  )
+  return terminated
+}
+
+export async function terminateOwnedBackgroundProcesses(
+  options: OwnedProcessCleanupOptions
+): Promise<OwnedProcessCleanupResult> {
+  // Kill OS processes FIRST so shell loops (e.g. `while true; do docker run/sbatch ...; done`)
+  // cannot respawn containers or cluster jobs after cleanup runs.
+  const discovered = await discoverOwnedBackgroundProcesses(options)
+  const result = await terminateDiscoveredProcesses(discovered, options.graceMs)
+  const [terminatedContainers, terminatedClusterJobs] = await Promise.all([
+    terminateOwnedContainers({
+      sessionId: options.sessionId,
+      agentRunId: options.agentRunId,
+      containerRuntimeBins: options.containerRuntimeBins,
+      env: options.containerEnv
+    }).catch(() => []),
+    import('./cluster-job-reaper')
+      .then(({ terminateOwnedClusterJobs }) =>
+        terminateOwnedClusterJobs({
+          sessionId: options.sessionId,
+          agentRunId: options.agentRunId,
+          env: options.containerEnv
+        })
+      )
+      .catch(() => [])
+  ])
+  return {
+    ...result,
+    ...(terminatedContainers.length > 0 ? { terminatedContainers } : {}),
+    ...(terminatedClusterJobs.length > 0 ? { terminatedClusterJobs } : {})
+  }
 }

@@ -536,7 +536,10 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
   readonly shellJobs = {
     list: async (): Promise<readonly Record<string, unknown>[]> => {
       const result = await this.request('shellJobs.list', {})
-      return Array.isArray(result) ? (structuredClone(result) as Record<string, unknown>[]) : []
+      if (!Array.isArray(result)) return []
+      return (structuredClone(result) as Record<string, unknown>[]).filter(
+        (job) => job.agentSessionId === this.binding.kernelSessionId
+      )
     },
     cancel: async (jobId: string): Promise<{ ok?: boolean }> => {
       const result = record(await this.request('shellJobs.cancel', { jobId }))

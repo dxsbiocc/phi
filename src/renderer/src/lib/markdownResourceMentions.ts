@@ -16,7 +16,7 @@ function resourceLink(resource: ChatResourceMention): MarkdownNode {
 }
 
 export type ResourceMentionRemarkOptions = {
-  /** Whether exact-matching inline code spans (e.g. `` `salmon` ``) become resource mentions. */
+  /** Whether exact-matching explicit resource references in inline code spans become resource mentions. Defaults to false. */
   matchInlineCode?: boolean
 }
 
@@ -25,7 +25,7 @@ export function createResourceMentionRemarkPlugin(
   matcher: ReturnType<typeof createChatResourceMatcher>,
   options: ResourceMentionRemarkOptions = {}
 ): () => (tree: MarkdownNode) => void {
-  const { matchInlineCode = true } = options
+  const { matchInlineCode = false } = options
   return () => {
     const visit = (node: MarkdownNode): void => {
       if (

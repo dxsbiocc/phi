@@ -38,8 +38,10 @@ export interface RemoteHpcSettings {
   singularityCacheDir?: string
   /** Absolute path of the launcher when `nextflow` is not on the login shell's PATH. */
   nextflowBin?: string
-  /** Absolute path of Docker when this host-level override should win over PATH detection. */
+  /** Absolute path of Docker or Singularity/Apptainer when this host-level override should win over PATH detection. */
   containerRuntimeBin?: string
+  /** Absolute path of micromamba when this host-level override or Phi-managed binary backs `-profile conda`. */
+  micromambaBin?: string
   /** Shell lines run before Nextflow starts, e.g. `module load nextflow java`. */
   setupCommands?: string[]
   /**

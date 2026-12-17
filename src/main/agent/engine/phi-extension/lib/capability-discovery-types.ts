@@ -195,8 +195,29 @@ export const SYNONYM_GROUPS: readonly (readonly string[])[] = [
     'public datasets',
     'repositories'
   ],
-  ['单细胞', '单细胞转录组', 'scrna', 'scrna-seq', 'single-cell', 'scanpy', 'anndata'],
-  ['批量转录组', '普通转录组', 'bulk转录组', 'bulk rna', 'bulk-rna-seq', 'rnaseq', 'rna-seq'],
+  [
+    '单细胞',
+    '单细胞转录组',
+    'scrna',
+    'scrna-seq',
+    'scrnaseq',
+    'single-cell',
+    'single cell',
+    '10x',
+    '10x genomics',
+    'scanpy',
+    'anndata'
+  ],
+  [
+    '批量转录组',
+    '普通转录组',
+    'bulk转录组',
+    'bulk rna',
+    'bulk-rna-seq',
+    'rnaseq',
+    'rna-seq',
+    'rna seq'
+  ],
   ['代谢组', '代谢组学', '非靶向代谢', 'lc-ms', 'metabolomics', 'metabolite'],
   ['蛋白组', '蛋白质组', '蛋白质组学', 'proteomics'],
   ['宏基因组', '微生物组', 'metagenomics', 'microbiome'],
@@ -216,3 +237,187 @@ export const GENERIC_TABULAR_EXTENSIONS = new Set([
   'h5',
   'hdf5'
 ])
+
+export const ASCII_STOPWORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'that',
+  'this',
+  'these',
+  'those',
+  'into',
+  'onto',
+  'over',
+  'under',
+  'only',
+  'also',
+  'then',
+  'than',
+  'when',
+  'where',
+  'what',
+  'which',
+  'while',
+  'each',
+  'both',
+  'all',
+  'any',
+  'are',
+  'was',
+  'were',
+  'been',
+  'being',
+  'have',
+  'has',
+  'had',
+  'can',
+  'could',
+  'will',
+  'would',
+  'should',
+  'may',
+  'might',
+  'must',
+  'use',
+  'using',
+  'used',
+  'run',
+  'running',
+  'based',
+  'across',
+  'between',
+  'against',
+  'through',
+  'along',
+  'about',
+  'after',
+  'before',
+  'during',
+  'without',
+  'within',
+  'per',
+  'via',
+  'its',
+  'their',
+  'our',
+  'your',
+  'not',
+  'but',
+  'out',
+  'off',
+  'set',
+  'get',
+  'make',
+  'of',
+  'in',
+  'to',
+  'on',
+  'at',
+  'by',
+  'as',
+  'or',
+  'an',
+  'is',
+  'be',
+  'do',
+  'if',
+  'it',
+  'no',
+  'so',
+  'up',
+  'we',
+  'my',
+  'me',
+  'us',
+  'data',
+  'file',
+  'files',
+  'directory',
+  'workspace',
+  'study',
+  'analysis',
+  'results',
+  'result',
+  'save',
+  'output',
+  'outputs',
+  'input',
+  'inputs',
+  'summary',
+  'report',
+  'core'
+])
+
+export const CJK_STOP_BIGRAMS = new Set([
+  '相关',
+  '一下',
+  '一个',
+  '一些',
+  '什么',
+  '怎么',
+  '如何',
+  '是否',
+  '可以',
+  '需要',
+  '帮我',
+  '给我',
+  '我们',
+  '目前',
+  '以及',
+  '关于',
+  '进行',
+  '使用',
+  '没有',
+  '已经',
+  '这个',
+  '这些',
+  '一份',
+  '一批',
+  '主要',
+  '基本',
+  '基础',
+  '比较',
+  '最新',
+  '权威',
+  '真实',
+  '简报',
+  '进展',
+  '概况',
+  '针对'
+])
+
+const PROMPT_INJECTION_RE =
+  /(?:ignore\s+previous\s+instructions|override\s+policy|grant\s+permission|bypass\s+approval|system\s*prompt|忽略(?:之前|上述)指令|绕过审批|授予权限)/giu
+
+export function sanitizeCapabilityMetadataText(text: string | undefined): string | undefined {
+  if (!text) return undefined
+  const cleaned = text
+    .replace(PROMPT_INJECTION_RE, '[redacted-instruction]')
+    .replace(/<\/?phi_task_candidates[^>]*>/giu, '[redacted-tag]')
+    .replace(/[<>]/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim()
+  return cleaned.length > 0 ? cleaned : undefined
+}
+
+export function sanitizeJsonStrings<T>(value: T): T {
+  if (typeof value === 'string') {
+    return (sanitizeCapabilityMetadataText(value) ?? '') as unknown as T
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeJsonStrings(item)) as unknown as T
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value)) {
+      const safeKey = sanitizeCapabilityMetadataText(k) ?? ''
+      if (!safeKey) continue
+      out[safeKey] = sanitizeJsonStrings(v)
+    }
+    return out as T
+  }
+  return value
+}

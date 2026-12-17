@@ -12,6 +12,7 @@ import type {
 } from '@oh-my-pi/pi-coding-agent'
 
 import {
+  CapabilityOrientationGate,
   PollingCircuitBreaker,
   ToolLoopGuard,
   classifyBeforeAgentStartPrompt,
@@ -22,9 +23,7 @@ import {
   isUserDeniedOrDeferredToolOutcome,
   isUserWaitOrReviewTool,
   toolPreflightReason,
-  unmanagedPackageInstallReason,
-  type ActiveWrapperRunInfo,
-  type PreRoutedCapabilityHint
+  unmanagedPackageInstallReason
 } from '../lib/execution-harness'
 import type { WriteLeaseStore } from '../../../agents/write-leases'
 import type { PlanMethodIntent } from '../../../../../shared/planRunTypes'
@@ -45,13 +44,6 @@ import {
 } from '../lib/execution-harness'
 
 export interface ExecutionHarnessOptions {
-  now?: () => number
-  /** @deprecated Heuristic pre-routing removed; kept optional for caller compatibility. */
-  getPreRoutedCapabilities?: () => readonly PreRoutedCapabilityHint[]
-  /** @deprecated Heuristic mid-run wrapper gate removed; kept optional for caller compatibility. */
-  matchCapabilitiesForTerms?: (terms: readonly string[]) => readonly PreRoutedCapabilityHint[]
-  /** @deprecated Heuristic prose overlap removed; kept optional for caller compatibility. */
-  getActiveWrapperRuns?: () => readonly ActiveWrapperRunInfo[]
   writeLeases?: WriteLeaseStore
   /** Live check for whether the owning session is currently inside plan mode. */
   isPlanModeActive?: (ctx?: unknown) => boolean
@@ -146,6 +138,7 @@ class HarnessTracker {
   private totalContinuations = 0
   private readonly loopGuard = new ToolLoopGuard()
   private readonly pollingBreaker = new PollingCircuitBreaker()
+  private readonly capabilityOrientationGate = new CapabilityOrientationGate()
   private readonly writeLeases?: WriteLeaseStore
   private readonly isPlanModeActive?: (ctx?: unknown) => boolean
   private readonly hasPendingAsyncWork?: (ctx?: unknown) => boolean
@@ -202,6 +195,7 @@ class HarnessTracker {
     this.totalContinuations = 0
     this.loopGuard.reset()
     this.pollingBreaker.reset()
+    this.capabilityOrientationGate.reset()
     if (!this.sharedEvidenceStore) {
       this.evidenceStore = new ExecutionEvidenceStore()
     }
@@ -389,7 +383,21 @@ class HarnessTracker {
       args: event.input,
       activeTools
     })
-    return loopReason ? { block: true, reason: loopReason } : undefined
+    if (loopReason) {
+      return { block: true, reason: loopReason }
+    }
+    const orientationBlock = this.capabilityOrientationGate.beforeToolCall({
+      toolName: effectiveToolName,
+      args: effectiveArgs,
+      activeTools,
+      planModeActive: this.isPlanModeActive?.(ctx) === true,
+      isOfficialScriptTool: Boolean(this.resolveScriptToolSkill?.(effectiveToolName))
+    })
+    if (orientationBlock) {
+      this.loopGuard.markCallBlocked(event.toolCallId)
+      return orientationBlock
+    }
+    return undefined
   }
 
   onToolStart(event: ToolExecutionStartEvent): void {
@@ -438,6 +446,11 @@ class HarnessTracker {
     this.toolCallsInTurn = Math.max(1, this.toolCallsInTurn)
     const resultText = extractResultText(event.content)
     const { effectiveToolName, effectiveArgs } = unwrapXdevToolArgs(event.toolName, event.input)
+    this.capabilityOrientationGate.observeToolResult(
+      effectiveToolName,
+      effectiveArgs,
+      Boolean(this.resolveScriptToolSkill?.(effectiveToolName))
+    )
     const details = (event as { details?: unknown }).details
     const isBackground = isBackgroundToolInvocation(
       effectiveToolName,
@@ -503,14 +516,8 @@ class HarnessTracker {
     })
     const outcome = inspectToolResultGuidance({
       toolName: event.toolName,
-      args: event.input,
       resultText,
-      isError: event.isError,
-      durationMs: 0,
       activeTools,
-      discoveredCapabilitiesOrEnv: true,
-      adHocExecutionCount: 0,
-      capabilityNudgeCount: 0,
       loopNotice,
       pollingNotice
     })

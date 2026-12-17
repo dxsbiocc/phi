@@ -84,6 +84,7 @@ import {
   applyEvalPythonInterpreterOverride,
   applyForeignHomeSkillsPolicy,
   disableBundledSdkPersonality,
+  disableNativeServiceLaunch,
   disableSpeculativeCompactionDeferral,
   syncAutoCompactionPolicyForModel
 } from './settings'
@@ -380,6 +381,7 @@ export async function createPhiAgentSession(
   disableSpeculativeCompactionDeferral(settings)
   allowApprovalWaits(settings)
   applyForeignHomeSkillsPolicy(settings)
+  disableNativeServiceLaunch(settings)
   disableBundledSdkPersonality(settings)
   const baseLoaderOptions =
     isRecord(deps.resourceOptions) || !canExecuteArbitraryTools

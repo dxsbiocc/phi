@@ -476,7 +476,12 @@ test('terminal panel renders the thin reference-style shell without creating dur
     assert.match(markup, /data-phi-terminal-viewport="true"/)
     // The workbench slot owns the border; the panel must not draw a second one inside it.
     assert.doesNotMatch(markup, /border-radius:16px/)
-    assert.match(markup, /\.xterm-viewport\{[^}]*background-color:#(?:fff|ffffff)(?:;|\})/iu)
+    // Beat xterm.css's `.xterm .xterm-viewport { background-color: #000 }` (0,2,0) specificity
+    // even when TerminalPanel's lazy CSS chunk loads after Emotion's style tags.
+    assert.match(
+      markup,
+      /\.xterm \.xterm-viewport\{[^}]*background-color:#(?:fff|ffffff)(?:;|\})/iu
+    )
     assert.match(
       markup,
       /\.xterm \.xterm-scrollable-element\s*>\s*\.scrollbar\.vertical\s*>\s*\.slider\{[^}]*width:5px\s*!important/u

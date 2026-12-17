@@ -1,11 +1,3 @@
-export interface MidRunWrapperCapabilityHint {
-  type: string
-  id: string
-  title: string
-  installed: boolean
-  action: string
-}
-
 const CONDA_CHANNEL_PREFIX_RE = /^[a-z0-9._-]+::/
 const CONDA_VERSION_CONSTRAINT_RE = /[\s=<>!~[].*$/
 const TOOL_SCRIPT_SUFFIX_RE = /\.(?:pl|py|sh)$/
@@ -614,6 +606,75 @@ function findCdTarget(tokens: readonly ParsedBashToken[], startIdx: number): str
   return undefined
 }
 
+const CONTAINER_RUN_BINS = new Set(['docker', 'podman'])
+const APPTAINER_BINS = new Set(['apptainer', 'singularity'])
+const CONDA_RUN_BINS = new Set(['micromamba', 'conda', 'mamba'])
+
+const CONTAINER_GLOBAL_VALUE_FLAGS = new Set(['-H', '--host', '--context', '--config'])
+const CONTAINER_RUN_VALUE_FLAGS = new Set(
+  '-v --volume -w --workdir -e --env --env-file -u --user --name --entrypoint -p --publish --cpus -m --memory --memory-swap --network --net --platform --mount --gpus --ipc --shm-size --add-host --ulimit -l --label -h --hostname --security-opt --cap-add --cap-drop --device --tmpfs --log-driver --log-opt --restart --pull'.split(
+    ' '
+  )
+)
+const APPTAINER_VALUE_FLAGS = new Set(
+  '-B --bind --pwd --env --env-file -H --home -W --workdir --overlay -S --scratch --mount'.split(
+    ' '
+  )
+)
+const CONDA_RUN_VALUE_FLAGS = new Set('-p --prefix -n --name -r --root-prefix --cwd'.split(' '))
+
+function skipFlagsUntilPositional(
+  tokens: readonly ParsedBashToken[],
+  startIdx: number,
+  valueFlags: ReadonlySet<string>
+): number {
+  let idx = startIdx
+  while (idx < tokens.length) {
+    const arg = tokens[idx]
+    if (REDIRECTION_PREFIX_RE.test(arg.raw)) {
+      idx += STANDALONE_REDIRECTION_RE.test(arg.raw) ? 2 : 1
+      continue
+    }
+    if (arg.unquoted === '--') return idx + 1
+    if (arg.unquoted.startsWith('-')) {
+      idx += !arg.unquoted.includes('=') && valueFlags.has(arg.unquoted) ? 2 : 1
+      continue
+    }
+    break
+  }
+  return idx
+}
+
+function advancePastContainerOrEnvRunner(
+  tokens: readonly ParsedBashToken[],
+  bin: string,
+  startIdx: number
+): number | undefined {
+  const isContainer = CONTAINER_RUN_BINS.has(bin)
+  const isApptainer = APPTAINER_BINS.has(bin)
+  const isConda = CONDA_RUN_BINS.has(bin)
+  if (!isContainer && !isApptainer && !isConda) return undefined
+
+  const globalFlags = isContainer
+    ? CONTAINER_GLOBAL_VALUE_FLAGS
+    : isConda
+      ? CONDA_RUN_VALUE_FLAGS
+      : new Set<string>()
+  const subIdx = skipFlagsUntilPositional(tokens, startIdx + 1, globalFlags)
+  const sub = tokens[subIdx]?.unquoted
+  if (isConda ? sub !== 'run' : sub !== 'run' && sub !== 'exec') return undefined
+
+  const subFlags = isContainer
+    ? CONTAINER_RUN_VALUE_FLAGS
+    : isApptainer
+      ? APPTAINER_VALUE_FLAGS
+      : CONDA_RUN_VALUE_FLAGS
+  const posIdx = skipFlagsUntilPositional(tokens, subIdx + 1, subFlags)
+  // Container/apptainer runners take an image/container positional argument before the inner command.
+  const innerIdx = isConda ? posIdx : posIdx + 1
+  return innerIdx < tokens.length ? innerIdx : undefined
+}
+
 function extractSegmentCommandTerms(
   tokens: readonly ParsedBashToken[],
   pushTerm: (rawToken: string) => void,
@@ -631,6 +692,13 @@ function extractSegmentCommandTerms(
     if (COMMAND_WRAPPER_TOOLS.has(lower)) {
       idx = advancePastWrapper(tokens, lower, idx)
       continue
+    }
+    if (CONTAINER_RUN_BINS.has(lower) || APPTAINER_BINS.has(lower) || CONDA_RUN_BINS.has(lower)) {
+      const innerIdx = advancePastContainerOrEnvRunner(tokens, lower, idx)
+      if (innerIdx !== undefined) {
+        idx = innerIdx
+        continue
+      }
     }
     if (SHELL_INTERPRETER_BINS.has(lower)) {
       const nested = depth < MAX_BASH_EXTRACT_DEPTH ? findInlineShellScript(tokens, idx) : undefined
@@ -707,136 +775,4 @@ export function extractBashCommandTerms(command: string): string[] {
 
   extractBashTermsRecursive(command, pushTerm, pushExactTerm, 0)
   return terms
-}
-
-const SHELL_SCRIPT_PATH_RE = /\.(?:sh|bash|zsh|ksh)$/i
-const SHELL_SCRIPT_SHEBANG_RE =
-  /^#!\s*(?:\/usr\/bin\/env\s+(?:-S\s+)?(?:ba|z|da|k)?sh\b|\/\S*\/(?:ba|z|da|k)?sh\b)/i
-
-/**
- * Extract candidate bioinformatics/Nextflow wrapper terms from a `write` tool call when writing
- * a shell script (`.sh`/`.bash`/`.zsh`/`.ksh` or POSIX/bash shebang). Ignores Python, R, Markdown,
- * JSON, and data files so analysis code and documentation are never falsely gated.
- */
-export function extractWriteScriptCommandTerms(input: unknown): string[] {
-  if (!input || typeof input !== 'object') return []
-  const record = input as Record<string, unknown>
-  const content = typeof record.content === 'string' ? record.content : ''
-  if (!content.trim()) return []
-  const rawPath =
-    typeof record.path === 'string'
-      ? record.path
-      : typeof record.file_path === 'string'
-        ? record.file_path
-        : typeof record.filePath === 'string'
-          ? record.filePath
-          : ''
-  const trimmedPath = rawPath.trim()
-  const isShellScript =
-    (trimmedPath.length > 0 && SHELL_SCRIPT_PATH_RE.test(trimmedPath)) ||
-    SHELL_SCRIPT_SHEBANG_RE.test(content.trimStart())
-  if (!isShellScript) return []
-  return extractBashCommandTerms(content)
-}
-
-const CMD_NOT_FOUND_BEFORE_RE = /([^\s:'"`]+):\s*command not found\b/giu
-const CMD_NOT_FOUND_AFTER_RE = /\bcommand not found:\s*([^\s:'"`]+)/giu
-const SH_NOT_FOUND_RE = /\/bin\/(?:ba|da|z)?sh:\s*(?:\d+:\s*)?([^\s:'"`]+):\s*not found\b/giu
-const WIN_NOT_FOUND_RE = /'([^'\n]+)'\s+is not recognized as an internal or external command/giu
-const PYTHON_NO_MODULE_RE = /\bNo module named\s+['"]?([A-Za-z0-9_.-]+)['"]?/giu
-const R_NO_PACKAGE_RE = /\bthere is no package called\s+['"‘“]?([A-Za-z0-9_.-]+)['"’”]?/giu
-
-/** Extract missing CLI command, Python module, or R package names from tool error text. */
-export function extractMissingDependencyTerms(resultText: string): string[] {
-  if (typeof resultText !== 'string' || !resultText.trim()) return []
-  const seen = new Set<string>()
-  const terms: string[] = []
-
-  const addTerm = (raw: string, isCommand: boolean): void => {
-    const cleaned = isCommand ? normalizeCommandBasename(raw) : raw.trim().toLowerCase()
-    if (!cleaned || /^\d+$/.test(cleaned)) return
-    if (isCommand && COMMON_SHELL_UTILITIES.has(cleaned)) return
-    if (!seen.has(cleaned)) {
-      seen.add(cleaned)
-      terms.push(cleaned)
-    }
-  }
-
-  for (const re of [
-    CMD_NOT_FOUND_BEFORE_RE,
-    CMD_NOT_FOUND_AFTER_RE,
-    SH_NOT_FOUND_RE,
-    WIN_NOT_FOUND_RE
-  ]) {
-    for (const match of resultText.matchAll(re)) {
-      if (match[1]) addTerm(match[1], true)
-    }
-  }
-  for (const match of resultText.matchAll(PYTHON_NO_MODULE_RE)) {
-    const mod = match[1]
-    if (!mod) continue
-    addTerm(mod, false)
-    if (mod.includes('.')) addTerm(mod.split('.')[0], false)
-  }
-  for (const match of resultText.matchAll(R_NO_PACKAGE_RE)) {
-    if (match[1]) addTerm(match[1], false)
-  }
-
-  return terms
-}
-
-/**
- * One-shot mid-run soft gate reason when `env_request` or `bash` targets tools with matching
- * official Phi Wrappers that have not yet been checked in the current run.
- */
-export function midRunWrapperBlockReason(input: {
-  source: 'env_request' | 'bash' | 'write'
-  matchedCapabilities: readonly MidRunWrapperCapabilityHint[]
-  activeTools: ReadonlySet<string>
-}): string | undefined {
-  const canDirectRunWrapper =
-    input.activeTools.has('wrapper_inspect') && input.activeTools.has('wrapper_run')
-  const canDirectInstall = input.activeTools.has('capability_install')
-  const actionable = input.matchedCapabilities.filter((cap) =>
-    cap.installed
-      ? input.activeTools.has('Wrapper') || canDirectRunWrapper
-      : canDirectInstall || input.activeTools.has('capability_search')
-  )
-  if (actionable.length === 0) return undefined
-
-  const listed = actionable
-    .slice(0, 3)
-    .map((cap) => {
-      const status = cap.installed ? 'installed' : 'available'
-      const action = cap.action.trim()
-      const suffix = action
-        ? ` -> ${action}`
-        : cap.installed
-          ? input.activeTools.has('Wrapper')
-            ? ` -> delegate to Wrapper (wrapper id: ${cap.id})`
-            : ` -> call wrapper_inspect(id="${cap.id}") then wrapper_run`
-          : canDirectInstall
-            ? ` -> call capability_install(candidateId="official:${cap.type}:${cap.id}", reason="...") or capability_search(query="${cap.id}")`
-            : ` -> call capability_search(query="${cap.id}") then capability_install`
-      return `- [${status}] ${cap.type}: ${cap.title} (${cap.id})${suffix}`
-    })
-    .join('\n')
-
-  const sourceLabel =
-    input.source === 'env_request'
-      ? 'requesting standalone packages via `env_request`'
-      : input.source === 'write'
-        ? 'writing a shell script via `write`'
-        : 'running a standalone tool via `bash`'
-
-  const preferredGuidance = canDirectInstall
-    ? 'Prefer delegating to an installed Wrapper (`Wrapper` or `wrapper_inspect`/`wrapper_run`) or installing it directly (`capability_install` with `official:<type>:<id>`, or `capability_search` for details). '
-    : 'Prefer delegating to an installed Wrapper (`Wrapper` or `wrapper_inspect`/`wrapper_run`) or searching/installing it first (`capability_search` then `capability_install`). '
-
-  return (
-    `Phi paused ${sourceLabel} once because matching official Phi Wrapper(s) exist:\n` +
-    `${listed}\n` +
-    preferredGuidance +
-    'If the user declines installation or the wrapper genuinely does not support the required flags or workflow, retry this tool call to proceed.'
-  )
 }

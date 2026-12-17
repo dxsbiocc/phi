@@ -31,11 +31,13 @@ import {
   buildRemoteNextflowConfig,
   buildRemotePreflightScript,
   computeRemoteHostResourceLimits,
+  parseRemotePreflightCondaTool,
   parseRemotePreflightHostResources,
   remoteRunLayout,
   resolveRemoteOutDir,
   stripRemotePreflightMachineLines,
   type RemoteAutoResourceLimits,
+  type RemoteCondaTool,
   type RemoteNextflowConfigOptions,
   type RemoteRunLayout
 } from './remote-config'
@@ -338,7 +340,11 @@ async function runPreflight(
   session: RemoteSshSession,
   options: StartRemoteOptions,
   control: Control
-): Promise<{ failure?: WrapperRunResult; autoResourceLimits?: RemoteAutoResourceLimits }> {
+): Promise<{
+  failure?: WrapperRunResult
+  autoResourceLimits?: RemoteAutoResourceLimits
+  condaTool?: RemoteCondaTool
+}> {
   if (control.cancelled || control.signal.aborted) {
     return { failure: failure('', { cancelled: true }) }
   }
@@ -372,9 +378,11 @@ async function runPreflight(
   const autoResourceLimits = hostResources
     ? computeRemoteHostResourceLimits(hostResources)
     : undefined
+  const condaTool =
+    options.profile === 'conda' ? parseRemotePreflightCondaTool(result.stdout) : undefined
   const visibleOutput = stripRemotePreflightMachineLines(result.stdout)
   if (visibleOutput.trim()) options.onOutput?.(`${visibleOutput}\n`)
-  return { autoResourceLimits }
+  return { autoResourceLimits, condaTool }
 }
 
 /**
@@ -436,6 +444,7 @@ type PreparedLaunchEnvironment =
       controller: ReturnType<typeof controllerFor>
       remoteSharedAssetPlan?: sharedAssets.SharedAssetPublishPlan
       autoResourceLimits?: RemoteAutoResourceLimits
+      condaTool?: RemoteCondaTool
     }
 
 type StagedLaunchWorkspace =
@@ -565,10 +574,12 @@ async function prepareLaunchEnvironment(state: LaunchState): Promise<PreparedLau
   if (afterSharedStop) return { result: afterSharedStop }
   if (sharedPrep.shortCircuit) return { result: sharedPrep.shortCircuit }
   let autoResourceLimits: RemoteAutoResourceLimits | undefined
+  let condaTool: RemoteCondaTool | undefined
   if (!target.skipPreflight) {
     const preflight = await runPreflight(state.session, options, control)
     if (preflight.failure) return { result: preflight.failure }
     autoResourceLimits = preflight.autoResourceLimits
+    condaTool = preflight.condaTool
   }
   const afterPreflightStop = stoppedBeforeLaunch(state)
   if (afterPreflightStop) return { result: afterPreflightStop }
@@ -584,7 +595,8 @@ async function prepareLaunchEnvironment(state: LaunchState): Promise<PreparedLau
   return {
     controller,
     remoteSharedAssetPlan: sharedPrep.plan,
-    autoResourceLimits
+    autoResourceLimits,
+    condaTool
   }
 }
 
@@ -673,11 +685,12 @@ async function writeLaunchFilesAndStart(
     layout: RemoteRunLayout
     params: Record<string, unknown>
     autoResourceLimits?: RemoteAutoResourceLimits
+    condaTool?: RemoteCondaTool
   }
 ): Promise<StartedRemoteLaunch> {
   const { options, control, handshake } = state
   const { entry, target } = options
-  const { layout, params, autoResourceLimits } = args
+  const { layout, params, autoResourceLimits, condaTool } = args
   const meta: RemoteLaunchMeta = {
     runId: options.runId,
     wrapperId: entry.manifest.id,
@@ -700,7 +713,15 @@ async function writeLaunchFilesAndStart(
       ...(options.readOnlyBindMounts?.length
         ? { readOnlyBindMounts: options.readOnlyBindMounts }
         : {}),
-      ...(autoResourceLimits ? { autoResourceLimits } : {})
+      ...(autoResourceLimits ? { autoResourceLimits } : {}),
+      ...(options.profile === 'conda' && condaTool === 'micromamba'
+        ? {
+            remoteCondaConfig: {
+              useMicromamba: true,
+              cacheDir: `${target.workspaceRoot.replace(/\/+$/, '')}/wrappers/nextflow-conda`
+            }
+          }
+        : {})
     }
     await state.session.writeTextFile(
       layout.configFile,
@@ -818,7 +839,8 @@ async function launch(
     const startOutcome = await writeLaunchFilesAndStart(state, prep.controller, {
       layout: staged.layout,
       params: staged.params,
-      autoResourceLimits: prep.autoResourceLimits
+      autoResourceLimits: prep.autoResourceLimits,
+      condaTool: prep.condaTool
     })
     if ('result' in startOutcome) return startOutcome.result
     return await enterLaunchedWatch(state, {

@@ -63,15 +63,57 @@ test('a sent same-name skill from multiple sources renders one clickable icon co
   assert.doesNotMatch(markup, />\$grill-me/)
 })
 
-test('assistant prose, emphasis, inline names and resource links use the same resource components', () => {
-  const markup = render(
-    '已接入 grill-me 和 **grilling**，使用 `salmon`、Office 和 [Serena](connector://serena)。'
+test('assistant explicit references and resource links render as resource components while bare prose and inline code stay plain', () => {
+  const explicitMarkup = render(
+    '已接入 $grill-me 和 **skill:grilling**，使用 wrapper:salmon、plugin:Office、[Office](plugin://office) 和 [Serena](connector://serena)。'
   )
-  assert.equal((markup.match(/data-phi-resource-mention="skill"/g) ?? []).length, 2)
+  assert.equal((explicitMarkup.match(/data-phi-resource-mention="skill"/g) ?? []).length, 2)
   for (const kind of ['wrapper', 'plugin', 'mcp']) {
-    assert.match(markup, new RegExp(`data-phi-resource-mention="${kind}"`))
-    assert.match(markup, new RegExp(`data-phi-resource-icon="${kind}"`))
+    assert.match(explicitMarkup, new RegExp(`data-phi-resource-mention="${kind}"`))
+    assert.match(explicitMarkup, new RegExp(`data-phi-resource-icon="${kind}"`))
   }
+
+  const proseMarkup = render(
+    '已接入 grill-me 和 **grilling**，使用 `salmon`、Office、FastQC、MultiQC、Single-cell 和 Bulk RNA-seq。',
+    false,
+    [
+      ...resources,
+      { kind: 'wrapper', id: 'fastqc', name: 'FastQC' },
+      { kind: 'wrapper', id: 'multiqc', name: 'MultiQC' },
+      { kind: 'plugin', id: 'single-cell', name: 'Single-cell' },
+      { kind: 'plugin', id: 'bulk-rnaseq', name: 'Bulk RNA-seq' }
+    ]
+  )
+  assert.doesNotMatch(proseMarkup, /data-phi-resource-mention=/)
+  assert.match(proseMarkup, /<code[^>]*>salmon<\/code>/)
+})
+
+test('bare prose names and inline code stay plain text in assistant messages', () => {
+  const markup = render(
+    '已接入 grill-me 和 **grilling**，使用 `salmon`、`wrapper:salmon`、Office 和 Serena。'
+  )
+  assert.doesNotMatch(markup, /data-phi-resource-mention=/)
+  assert.match(markup, /<code[^>]*>salmon<\/code>/)
+  assert.match(markup, /<code[^>]*>wrapper:salmon<\/code>/)
+})
+
+test('unknown resource links degrade to plain text without rendering broken anchor tags', () => {
+  const markup = render('可使用 [FastQC](wrapper://missing-fastqc) 进行质控。')
+  assert.doesNotMatch(markup, /data-phi-resource-mention=/)
+  assert.doesNotMatch(markup, /<a\b/)
+  assert.match(markup, /FastQC/)
+})
+
+test('namespaced wrapper links render interactively with both raw and encoded slashes', () => {
+  const namespaced: ChatResourceMention[] = [
+    { kind: 'wrapper', id: 'nf-core/fastqc', name: 'FastQC', onOpen: () => undefined }
+  ]
+  const markup = render(
+    '使用 [FastQC](wrapper://nf-core/fastqc) 或 [FastQC](wrapper://nf-core%2Ffastqc)，但 FastQC 本身不误标。',
+    false,
+    namespaced
+  )
+  assert.equal((markup.match(/data-phi-resource-mention="wrapper"/g) ?? []).length, 2)
 })
 
 test('code samples, unknown names and external links retain their original meaning', () => {
@@ -115,4 +157,15 @@ test('sent and assistant agent invocations share an interactive icon and name co
   assert.match(linked, /<button[^>]*data-phi-resource-mention="agent"/)
   const code = render('```sh\n/agent:Reviewer\n```\n\n`/prompts:Reviewer`', true, [agent])
   assert.doesNotMatch(code, /data-phi-resource-mention=/)
+})
+
+test('markdown mention rendering stays intact when one resource id collides with another resource name', () => {
+  const catalog: ChatResourceMention[] = [
+    { kind: 'plugin', id: 'alpha', name: 'Beta' },
+    { kind: 'plugin', id: 'beta', name: 'Gamma' }
+  ]
+  const markup = render('使用 plugin:Gamma 运行。', false, catalog)
+  assert.match(markup, /data-phi-resource-mention="plugin"/)
+  assert.match(markup, /data-phi-resource-id="beta"/)
+  assert.match(markup, /Gamma/)
 })

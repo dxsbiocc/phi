@@ -1,0 +1,243 @@
+import { HARMLESS_REDIRECT_RE, SHELL_MUTATION_RE, isReadOnlyBashProbe } from './polling-breaker'
+
+export type CapabilityOrientationState = 'pending' | 'prompted' | 'oriented'
+
+export interface CapabilityOrientationInput {
+  readonly toolName: string
+  readonly args: unknown
+  readonly activeTools: ReadonlySet<string>
+  readonly planModeActive?: boolean
+  readonly isOfficialScriptTool?: boolean
+}
+
+const ORIENTING_TOOL_NAMES = new Set([
+  'capability_search',
+  'find_skills',
+  'capability_activate',
+  'capability_install',
+  'Wrapper',
+  'skill_run',
+  'enter_plan_mode',
+  'propose_plan_steps',
+  'propose_plan_markdown'
+])
+
+const DIRECT_CODE_EXECUTION_TOOLS = new Set([
+  'eval',
+  'notebook_exec',
+  'notebook_run_cell',
+  'notebook_run_all'
+])
+
+const SHELL_EXECUTION_TOOLS = new Set(['bash', 'powershell'])
+
+const EXECUTABLE_SCRIPT_EXT_RE = /\.(?:sh|bash|zsh|ksh|py|r|nf|pl|awk|smk|snakemake)$/i
+const EXECUTABLE_SCRIPT_BASENAME_RE = /^(?:Snakefile|Makefile)$/
+
+const EXTRA_READONLY_SHELL_BINARIES = new Set(
+  (
+    'zcat gzcat bzcat xzcat which type command uname nproc free lscpu nvidia-smi ' +
+    'readlink realpath basename dirname cd id whoami hostname uptime lsblk md5sum sha256sum shasum ' +
+    'jq yq cut paste join comm diff cmp grep egrep fgrep rg find fd ls ll la dir pwd cat tac ' +
+    'head tail wc stat du df file tree sort uniq tr awk sed ps pgrep echo printf date test [ [[ true false ' +
+    'squeue sinfo sacct'
+  ).split(' ')
+)
+
+const READONLY_SHELL_FLOW_KEYWORDS = new Set([
+  'do',
+  'done',
+  'then',
+  'else',
+  'elif',
+  'fi',
+  'if',
+  '!'
+])
+
+const READONLY_SHELL_PREFIX_WRAPPERS = new Set(['timeout', 'nice', 'ionice', 'env'])
+
+function stringField(record: unknown, key: string): string {
+  if (!record || typeof record !== 'object') return ''
+  const value = (record as Record<string, unknown>)[key]
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function isNamedSpecialistTool(toolName: string): boolean {
+  // Delegatable Phi specialists use PascalCase names (e.g. Visualization, ScientificAudit, PlanStep).
+  // Generic `General` delegation does not count as specialized capability orientation.
+  return /^[A-Z][A-Za-z0-9_]+$/.test(toolName) && toolName !== 'General'
+}
+
+export function isExecutableScriptPath(filePath: string): boolean {
+  const trimmed = filePath.trim()
+  if (!trimmed) return false
+  const base = trimmed.split(/[\\/]/).pop() ?? ''
+  if (!base) return false
+  return EXECUTABLE_SCRIPT_EXT_RE.test(base) || EXECUTABLE_SCRIPT_BASENAME_RE.test(base)
+}
+
+export function isReadOnlyShellInspection(toolName: string, args: unknown): boolean {
+  if (toolName === 'bash' && isReadOnlyBashProbe(toolName, args)) return true
+  if (!SHELL_EXECUTION_TOOLS.has(toolName)) return false
+  const command = stringField(args, 'command')
+  if (!command) return true
+  const sanitized = command
+    .replace(HARMLESS_REDIRECT_RE, ' ')
+    .replace(/\bgzip\s+-(?:[a-z]*t[a-z]*|[a-z]*c[a-z]*d|dc|cd)\b/giu, 'zcat')
+    .trim()
+  if (!sanitized || SHELL_MUTATION_RE.test(sanitized)) return false
+  const segments = sanitized
+    .split(/(?:&&|\|\||[;|\n])/u)
+    .map((part) => part.trim())
+    .filter(Boolean)
+  if (segments.length === 0) return true
+  for (const segment of segments) {
+    const tokens = segment.split(/\s+/u).filter(Boolean)
+    let idx = 0
+    while (idx < tokens.length) {
+      const tok = tokens[idx]
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+        idx += 1
+        continue
+      }
+      if (READONLY_SHELL_FLOW_KEYWORDS.has(tok)) {
+        idx += 1
+        continue
+      }
+      break
+    }
+    if (idx >= tokens.length) continue
+    // `for var in ...` loop header is purely shell iteration syntax
+    if (tokens[idx] === 'for' && tokens[idx + 2] === 'in') continue
+    while (
+      idx < tokens.length &&
+      READONLY_SHELL_PREFIX_WRAPPERS.has(tokens[idx].replace(/^.*\//, ''))
+    ) {
+      const wrapper = tokens[idx].replace(/^.*\//, '')
+      idx += 1
+      while (idx < tokens.length && tokens[idx].startsWith('-')) idx += 1
+      if (
+        wrapper === 'timeout' &&
+        idx < tokens.length &&
+        /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[idx])
+      ) {
+        idx += 1
+      }
+      while (
+        wrapper === 'env' &&
+        idx < tokens.length &&
+        /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])
+      ) {
+        idx += 1
+      }
+    }
+    if (idx >= tokens.length) continue
+    const binary = (tokens[idx] ?? '').replace(/^.*\//, '')
+    if (!binary) continue
+    if (binary === 'command') {
+      const nextFlag = tokens[idx + 1] ?? ''
+      if (!/^-[vV]$/.test(nextFlag)) return false
+      continue
+    }
+    if (!EXTRA_READONLY_SHELL_BINARIES.has(binary)) return false
+  }
+  return true
+}
+
+export function isCapabilityDiscoveryOrOfficialTool(toolName: string, args: unknown): boolean {
+  if (ORIENTING_TOOL_NAMES.has(toolName)) return true
+  if (toolName.startsWith('mcp__')) return true
+  if (isNamedSpecialistTool(toolName)) return true
+  if (toolName === 'read') {
+    const path = stringField(args, 'path')
+    if (path.startsWith('skill://')) return true
+  }
+  return false
+}
+
+export function isCodeExecutionOrScriptWriteBoundary(toolName: string, args: unknown): boolean {
+  if (DIRECT_CODE_EXECUTION_TOOLS.has(toolName)) return true
+  if (SHELL_EXECUTION_TOOLS.has(toolName)) {
+    return !isReadOnlyShellInspection(toolName, args)
+  }
+  if (toolName === 'write') {
+    const path = stringField(args, 'path') || stringField(args, 'file_path')
+    return isExecutableScriptPath(path)
+  }
+  return false
+}
+
+/**
+ * Per-user-request (per-run) one-time orientation gate enforcing a clean boundary
+ * between read-only grounding and custom code/script execution:
+ *
+ * - `pending`: initial state at each new `user_prompt`. Read-only tools, non-script writes,
+ *   and `edit` pass through untouched. Official capability or discovery tools transition
+ *   immediately to `oriented`.
+ * - `prompted`: entered if the agent tries to cross into custom code execution (`bash`,
+ *   `powershell`, `eval`, `notebook_exec`, or `write` of an executable script) while still
+ *   `pending`. Blocks **once** to require checking verified official capabilities first.
+ * - `oriented`: unlocked for the remainder of the user request (O(1) pass-through, never
+ *   re-blocks or re-injects).
+ */
+export class CapabilityOrientationGate {
+  private state: CapabilityOrientationState = 'pending'
+
+  reset(): void {
+    this.state = 'pending'
+  }
+
+  getState(): CapabilityOrientationState {
+    return this.state
+  }
+
+  /**
+   * Synchronizes state when a substantive execution or official capability call completes
+   * (e.g. if a tool ran without a prior `beforeToolCall` or after orientation).
+   */
+  observeToolResult(toolName: string, args: unknown, isOfficialScriptTool = false): void {
+    if (this.state === 'oriented') return
+    if (
+      isOfficialScriptTool ||
+      isCapabilityDiscoveryOrOfficialTool(toolName, args) ||
+      isCodeExecutionOrScriptWriteBoundary(toolName, args)
+    ) {
+      this.state = 'oriented'
+    }
+  }
+
+  beforeToolCall(input: CapabilityOrientationInput): { block: true; reason: string } | undefined {
+    if (this.state === 'oriented') return undefined
+    if (input.planModeActive === true) return undefined
+    if (!input.activeTools.has('capability_search')) return undefined
+
+    if (
+      input.isOfficialScriptTool === true ||
+      isCapabilityDiscoveryOrOfficialTool(input.toolName, input.args)
+    ) {
+      this.state = 'oriented'
+      return undefined
+    }
+
+    if (!isCodeExecutionOrScriptWriteBoundary(input.toolName, input.args)) {
+      return undefined
+    }
+
+    if (this.state === 'prompted') {
+      // Option A: never block a second time in the same user request.
+      this.state = 'oriented'
+      return undefined
+    }
+
+    this.state = 'prompted'
+    return {
+      block: true,
+      reason:
+        `Capability-first check (one-time for this request): Before writing a script or running custom compute via \`${input.toolName}\`, verify whether an official Phi capability already fits this task. ` +
+        'Check `<phi_capabilities>` (installed Wrappers with `[tools: ...]`, Skills, MCPs, Specialists) and call `capability_search` for the task or target tool/method. ' +
+        'If an installed or official Wrapper, Skill, MCP, or Specialist applies, prefer it (`Wrapper` / `read skill://...` / `capability_install` / specialist delegation) over ad-hoc scripts or direct `bash`/`docker`/`nextflow` runs. ' +
+        'If you confirm no official capability fits, retry this call directly — it will not be blocked again for this request.'
+    }
+  }
+}

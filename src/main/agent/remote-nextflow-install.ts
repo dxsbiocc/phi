@@ -1,8 +1,10 @@
 import { getRemoteHostProfile, remoteConnectionConfigForProfile } from './remote-hosts'
 import type { RemoteNextflowInstallResult } from '../../shared/remoteDoctorTypes'
-import { remoteMicromambaPath } from '../../shared/remoteMicromambaTypes'
+import { readHostRemoteEnvironmentPaths } from './remote-environment-store'
+import { installRemoteMicromambaForHost } from './remote-micromamba-settings'
 import { readHostRuntimeRoot } from './remote-runtime-root-store'
 import { resolveRemoteRuntimeRoot } from './remote-runtime-root'
+import { resolveRemoteMicromambaBin, shellPathExpr } from './remote-tool-resolution'
 import { getPhiAgentDir } from './runtime-paths'
 import type { ConnectImpl } from './wrappers/executor-remote'
 import {
@@ -44,11 +46,31 @@ export interface RemoteNextflowInstallDependencies {
   agentDir?: string
   connectImpl?: ConnectImpl
   micromambaVersion?: string
+  /** Optional custom parent directory where `phi-nextflow` will be created (defaults to `${runtimeRoot}/envs`). */
+  envParentDir?: string
   resolveRuntimeRoot?: (
     session: RemoteSshSession,
     hostProfileId: string,
     agentDir: string
   ) => Promise<string>
+  installMicromamba?: typeof installRemoteMicromambaForHost
+}
+
+function isMicromambaExecutable(path: string | undefined): boolean {
+  return Boolean(path && /(?:^|\/)micromamba$/.test(path))
+}
+
+async function expandRemoteDirectory(session: RemoteSshSession, rawPath: string): Promise<string> {
+  const trimmed = rawPath.trim().replace(/\/+$/, '') || '/'
+  if (trimmed === '~' || trimmed.startsWith('~/')) {
+    const home = await session.exec(`bash -lc ${shellQuote('printf "%s" "$HOME"')}`)
+    const expandedHome = home.code === 0 ? home.stdout.trim().replace(/\/+$/, '') : ''
+    if (!expandedHome.startsWith('/')) {
+      throw new Error('Could not resolve remote $HOME for the selected installation path.')
+    }
+    return trimmed === '~' ? expandedHome : `${expandedHome}/${trimmed.slice(2)}`
+  }
+  return trimmed
 }
 
 async function defaultRuntimeRoot(
@@ -73,12 +95,65 @@ function environmentReadyCommand(prefix: string): string {
   const java = `${prefix}/bin/java`
   return `bash -lc ${shellQuote(
     [
-      `test -x ${shellQuote(nextflow)}`,
-      `test -x ${shellQuote(java)}`,
-      `NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false ${shellQuote(nextflow)} -version >/dev/null 2>&1`,
-      `${shellQuote(java)} -version >/dev/null 2>&1`
+      `test -x ${shellPathExpr(nextflow)}`,
+      `test -x ${shellPathExpr(java)}`,
+      `NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false ${shellPathExpr(nextflow)} -version >/dev/null 2>&1`,
+      `${shellPathExpr(java)} -version >/dev/null 2>&1`
     ].join(' && ')
   )}`
+}
+
+async function ensureRemoteNextflowMicromamba(input: {
+  session: RemoteSshSession
+  hostProfileId: string
+  runtimeRoot: string
+  micromambaPath: string
+  hasExplicitMicromambaOverride: boolean
+  agentDir: string
+  connect: ConnectImpl
+  installMicromamba?: typeof installRemoteMicromambaForHost
+}): Promise<string> {
+  if (input.hasExplicitMicromambaOverride || !input.installMicromamba) {
+    return input.micromambaPath
+  }
+  const probe = await input.session.exec(
+    `bash -lc ${shellQuote(`test -x ${shellPathExpr(input.micromambaPath)} || command -v ${shellPathExpr(input.micromambaPath)} >/dev/null 2>&1`)}`
+  )
+  if (probe.code === 0) return input.micromambaPath
+  const installed = await input.installMicromamba(
+    input.hostProfileId,
+    { runtimeRoot: input.runtimeRoot },
+    { agentDir: input.agentDir, connect: input.connect }
+  )
+  if (
+    (installed.status === 'installed' || installed.status === 'already-installed') &&
+    installed.installPath
+  ) {
+    return installed.installPath
+  }
+  return input.micromambaPath
+}
+
+function resolveInitialMicromambaPath(input: {
+  hostProfileId: string
+  runtimeRoot: string
+  micromambaVersion?: string
+  agentDir: string
+}): { path: string; hasExplicitOverride: boolean } {
+  const savedOverride = readHostRemoteEnvironmentPaths(
+    input.hostProfileId,
+    input.agentDir
+  ).micromamba
+  const hasExplicitOverride = isMicromambaExecutable(savedOverride)
+  const path = resolveRemoteMicromambaBin({
+    ...input,
+    readPaths: (id, dir) => {
+      const paths = readHostRemoteEnvironmentPaths(id, dir)
+      return isMicromambaExecutable(paths.micromamba) ? paths : { ...paths, micromamba: undefined }
+    }
+  })
+  if (!path) throw new Error('The bundled remote micromamba version is unavailable.')
+  return { path, hasExplicitOverride }
 }
 
 /** Create/reuse Nextflow and Java in Phi's isolated micromamba runtime. */
@@ -95,22 +170,45 @@ export async function installRemoteNextflow(
     execTimeoutMs: INSTALL_TIMEOUT_MS
   })
   try {
-    const runtimeRoot = await (dependencies.resolveRuntimeRoot ?? defaultRuntimeRoot)(
+    const runtimeRoot = await expandRemoteDirectory(
       session,
-      hostProfileId,
-      agentDir
+      await (dependencies.resolveRuntimeRoot ?? defaultRuntimeRoot)(
+        session,
+        hostProfileId,
+        agentDir
+      )
     )
     const micromambaVersion = dependencies.micromambaVersion ?? currentRemoteMicromambaVersion()
-    if (!micromambaVersion) throw new Error('The bundled remote micromamba version is unavailable.')
-    const prefix = `${runtimeRoot}/envs/${NEXTFLOW_ENVIRONMENT_NAME}`
+    const initialMamba = resolveInitialMicromambaPath({
+      hostProfileId,
+      runtimeRoot,
+      micromambaVersion,
+      agentDir
+    })
+    const envParent = dependencies.envParentDir?.trim()
+      ? await expandRemoteDirectory(session, dependencies.envParentDir)
+      : `${runtimeRoot}/envs`
+    const prefix = `${envParent}/${NEXTFLOW_ENVIRONMENT_NAME}`
     const path = `${prefix}/bin/nextflow`
     const ready = environmentReadyCommand(prefix)
-    const existing = await session.exec(ready)
-    if (existing.code === 0) return { path, alreadyInstalled: true }
+    if ((await session.exec(ready)).code === 0) return { path, alreadyInstalled: true }
+
+    const micromambaPath = await ensureRemoteNextflowMicromamba({
+      session,
+      hostProfileId,
+      runtimeRoot,
+      micromambaPath: initialMamba.path,
+      hasExplicitMicromambaOverride: initialMamba.hasExplicitOverride,
+      agentDir,
+      connect,
+      installMicromamba:
+        dependencies.installMicromamba ??
+        (!dependencies.connectImpl ? installRemoteMicromambaForHost : undefined)
+    })
 
     const created = await session.exec(
       buildRemoteNextflowEnvironmentCommand({
-        micromambaPath: remoteMicromambaPath(runtimeRoot, micromambaVersion),
+        micromambaPath,
         runtimeRoot,
         prefix
       })

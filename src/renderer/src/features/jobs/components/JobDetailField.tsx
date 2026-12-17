@@ -10,6 +10,7 @@ export function JobDetailField({
   value,
   mono = false,
   scroll = false,
+  scrollX = false,
   actionLabel,
   onAction
 }: {
@@ -17,6 +18,7 @@ export function JobDetailField({
   value: string
   mono?: boolean
   scroll?: boolean
+  scrollX?: boolean
   actionLabel?: string
   onAction?: () => void
 }): React.JSX.Element {
@@ -54,10 +56,11 @@ export function JobDetailField({
             m: 0,
             minWidth: 0,
             flex: 1,
-            maxHeight: scroll ? 120 : undefined,
-            overflowY: scroll ? 'auto' : undefined,
-            overflowWrap: 'anywhere',
-            whiteSpace: mono || scroll ? 'pre-wrap' : 'normal',
+            maxHeight: scroll || scrollX ? 120 : undefined,
+            overflowX: scrollX ? 'auto' : undefined,
+            overflowY: scroll || scrollX ? 'auto' : undefined,
+            overflowWrap: scrollX ? 'normal' : 'anywhere',
+            whiteSpace: scrollX ? 'pre' : mono || scroll ? 'pre-wrap' : 'normal',
             // Older saved jobs may still mark paths as monospace.
             fontFamily: mono && !pathFieldLabels.has(label) ? 'var(--font-mono)' : undefined,
             userSelect: 'text'

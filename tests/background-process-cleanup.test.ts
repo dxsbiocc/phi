@@ -1,9 +1,44 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import test from 'node:test'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import nodeTest from 'node:test'
+import { fileURLToPath } from 'node:url'
 
-import {
+import { resolveBunExecutable } from '../src/main/agent/engine/bun-executable'
+import type { ToolCallRewrite } from '../src/main/agent/engine/phi-extension'
+
+const bunRuntime = 'Bun' in globalThis
+if (!bunRuntime) {
+  nodeTest('background process cleanup suite (via Bun runtime)', () => {
+    const result = spawnSync(resolveBunExecutable(), ['test', fileURLToPath(import.meta.url)], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      timeout: 180_000
+    })
+    assert.equal(
+      result.status,
+      0,
+      `Bun test failed (status=${result.status}):\nSTDOUT:\n${result.stdout}\nSTDERR:\n${result.stderr}`
+    )
+  })
+}
+const test: typeof nodeTest = bunRuntime
+  ? nodeTest
+  : ((() => undefined) as unknown as typeof nodeTest)
+
+const { createSession } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/session-creation')
+  : ({} as typeof import('../src/main/agent/engine/in-process/session-creation'))
+const { abortSession, cancelSessionShellJob, disposeSession, listSessionShellJobs } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/session-runtime')
+  : ({} as typeof import('../src/main/agent/engine/in-process/session-runtime'))
+const { sessions } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/state')
+  : ({} as typeof import('../src/main/agent/engine/in-process/state'))
+const {
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
   createProcessOwnershipExtension,
@@ -11,17 +46,23 @@ import {
   reduceToolCallResults,
   rewriteBashWithOwnership,
   rewriteEvalWithOwnership,
-  rewritePowershellWithOwnership,
-  type ToolCallRewrite
-} from '../src/main/agent/engine/phi-extension'
-import {
+  rewritePowershellWithOwnership
+} = bunRuntime
+  ? await import('../src/main/agent/engine/phi-extension')
+  : ({} as typeof import('../src/main/agent/engine/phi-extension'))
+const {
   collectAncestorPids,
+  collectDescendantPids,
+  displayShellJobCommand,
   parseLinuxEnviron,
   parseLinuxStat,
   parseMacPsEwwOutput,
   selectSafeProcessGroups,
-  terminateOwnedBackgroundProcesses
-} from '../src/main/agent/engine/in-process/process-cleanup'
+  terminateOwnedBackgroundProcesses,
+  terminateTrackedProcessTrees
+} = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/process-cleanup')
+  : ({} as typeof import('../src/main/agent/engine/in-process/process-cleanup'))
 
 function isProcessAlive(pid: number): boolean {
   try {
@@ -528,5 +569,192 @@ test('integration: SIGTERM-ignoring detached process is escalated to SIGKILL aft
     assert.equal(isProcessAlive(stubbornPid), false)
   } finally {
     forceCleanupChild(stubbornChild)
+  }
+})
+
+test('displayShellJobCommand strips injected ownership headers and prefers full process command', () => {
+  const command = displayShellJobCommand({
+    label: "export PHI_OWNER_SESSION_ID='sess-1'\nunset PHI_OWNER_AGENT_RUN_ID\necho trunc...",
+    process: {
+      command:
+        "export PHI_OWNER_SESSION_ID='sess-1'\nunset PHI_OWNER_AGENT_RUN_ID\nSTAR --runThreadN 16 --outSAMtype None"
+    }
+  })
+  assert.equal(command, 'STAR --runThreadN 16 --outSAMtype None')
+})
+
+test('collectDescendantPids walks multi-level process trees and ignores cycles', () => {
+  const parentByPid = new Map<number, number>([
+    [100, 1],
+    [101, 100],
+    [102, 101],
+    [103, 100],
+    [200, 1]
+  ])
+  const descendants = collectDescendantPids([100], parentByPid)
+  assert.deepEqual(
+    [...descendants].sort((a, b) => a - b),
+    [100, 101, 102, 103]
+  )
+})
+
+test('integration: terminateTrackedProcessTrees kills detached process without PHI_OWNER env', async (t) => {
+  if (process.platform !== 'linux' && process.platform !== 'darwin') {
+    t.skip(`unsupported platform: ${process.platform}`)
+    return
+  }
+
+  const useLivePsFallback = process.platform === 'darwin' && !macPsAllowedInEnvironment()
+  let untaggedChild: ChildProcess | undefined
+  try {
+    untaggedChild = spawnDetachedSleeper({
+      [PHI_OWNER_SESSION_ENV]: undefined,
+      [PHI_OWNER_AGENT_RUN_ENV]: undefined
+    })
+    const pid = untaggedChild.pid!
+    assert.equal(isProcessAlive(pid), true)
+    const macPsSnapshot = useLivePsFallback ? buildLiveMacPsSnapshot([{ pid, env: {} }]) : undefined
+
+    const result = await terminateTrackedProcessTrees({
+      pids: [pid],
+      graceMs: 150,
+      ...(macPsSnapshot ? { macPsSnapshot } : {})
+    })
+    assert.ok(result.matchedPids.includes(pid))
+    assert.equal(isProcessAlive(pid), false)
+  } finally {
+    forceCleanupChild(untaggedChild)
+  }
+})
+
+test('integration: createSession disables native service launch, exposes clean bash background jobs, and kills them on abort and cancel', async (t) => {
+  if (process.platform !== 'linux' && process.platform !== 'darwin') {
+    t.skip(`unsupported platform: ${process.platform}`)
+    return
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), 'phi-bg-bash-test-'))
+  const sessionId = `bg-bash-${randomUUID()}`
+  let pid1: number | undefined
+  let pid2: number | undefined
+  try {
+    await createSession({
+      sessionId,
+      cwd: dir,
+      agentDir: dir,
+      sessionManager: { kind: 'memory', cwd: dir }
+    })
+    const entry = sessions.get(sessionId)
+    assert.ok(entry)
+    const bashTool = entry.result.session.getToolByName('bash') as
+      { execute: (id: string, args: Record<string, unknown>) => Promise<unknown> } | undefined
+    assert.ok(bashTool)
+
+    // 1. Named daemon service launch must be disabled so bash cannot spawn untracked broker services.
+    await assert.rejects(
+      () => bashTool.execute('tc-svc', { name: 'untracked-svc', command: 'sleep 10' }),
+      /Service launch is disabled/u
+    )
+
+    // 2. Async bash job appears in listSessionShellJobs with clean command and is killed by abortSession.
+    const pidFile1 = join(dir, 'pid1.txt')
+    await bashTool.execute('tc-bg-1', {
+      command: `/bin/bash -c 'echo $$ > ${pidFile1}; sleep 30'`,
+      async: true
+    })
+    const deadline1 = Date.now() + 5000
+    while (Date.now() < deadline1) {
+      try {
+        const parsed = Number(readFileSync(pidFile1, 'utf8').trim())
+        if (Number.isInteger(parsed) && parsed > 1) {
+          pid1 = parsed
+          break
+        }
+      } catch {
+        // Wait for child shell to write its pid.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    }
+    assert.ok(pid1, 'async bash child pid should be recorded')
+    assert.equal(isProcessAlive(pid1), true)
+
+    const listedBefore = (await listSessionShellJobs()) as Array<{
+      agentSessionId: string
+      jobId: string
+      command: string
+      state: string
+    }>
+    const job1 = listedBefore.find((item) => item.agentSessionId === sessionId)
+    assert.ok(job1, 'async bash job should appear in listSessionShellJobs')
+    assert.equal(job1.state, 'running')
+    assert.ok(
+      !job1.command.includes('PHI_OWNER_SESSION_ID'),
+      `expected clean command, got: ${job1.command}`
+    )
+    assert.ok(job1.command.includes('sleep 30'))
+
+    await abortSession({ sessionId })
+    const abortDeadline = Date.now() + 3000
+    while (isProcessAlive(pid1) && Date.now() < abortDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    }
+    assert.equal(isProcessAlive(pid1), false, 'abortSession must kill running async bash process')
+
+    // 3. Individual shellJobs.cancel also kills the tracked child process.
+    const pidFile2 = join(dir, 'pid2.txt')
+    await bashTool.execute('tc-bg-2', {
+      command: `/bin/bash -c 'echo $$ > ${pidFile2}; sleep 30'`,
+      async: true
+    })
+    const deadline2 = Date.now() + 5000
+    while (Date.now() < deadline2) {
+      try {
+        const parsed = Number(readFileSync(pidFile2, 'utf8').trim())
+        if (Number.isInteger(parsed) && parsed > 1) {
+          pid2 = parsed
+          break
+        }
+      } catch {
+        // Wait for child shell to write its pid.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    }
+    assert.ok(pid2, 'second async bash child pid should be recorded')
+    assert.equal(isProcessAlive(pid2), true)
+
+    const listedRunning = (await listSessionShellJobs()) as Array<{
+      agentSessionId: string
+      jobId: string
+      state: string
+    }>
+    const job2 = listedRunning.find(
+      (item) => item.agentSessionId === sessionId && item.state === 'running'
+    )
+    assert.ok(job2, 'second running async bash job should be listed')
+
+    const cancelRes = await cancelSessionShellJob({ sessionId, jobId: job2.jobId })
+    assert.deepEqual(cancelRes, { ok: true })
+    const cancelDeadline = Date.now() + 3000
+    while (isProcessAlive(pid2) && Date.now() < cancelDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    }
+    assert.equal(isProcessAlive(pid2), false, 'cancelSessionShellJob must kill the child process')
+  } finally {
+    if (pid1) {
+      try {
+        process.kill(pid1, 'SIGKILL')
+      } catch {
+        // Already exited.
+      }
+    }
+    if (pid2) {
+      try {
+        process.kill(pid2, 'SIGKILL')
+      } catch {
+        // Already exited.
+      }
+    }
+    await disposeSession({ sessionId }).catch(() => undefined)
+    rmSync(dir, { recursive: true, force: true })
   }
 })

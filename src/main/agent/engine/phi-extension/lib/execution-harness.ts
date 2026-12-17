@@ -18,18 +18,6 @@ export {
   type ToolPreflightKind,
   type ToolPreflightResult
 } from './tool-preflight'
-import {
-  extractBashCommandTerms,
-  extractEnvRequestPackageNames,
-  extractMissingDependencyTerms,
-  extractWriteScriptCommandTerms,
-  midRunWrapperBlockReason
-} from './midrun-wrapper-gate'
-import {
-  inspectOrphanBackgroundRunsOnStop as inspectOrphanBackgroundRunsOnStopCore,
-  inspectOrphanWrapperOnStop as inspectOrphanWrapperOnStopCore,
-  type OrphanWrapperStopInput as ActiveOrphanWrapperStopInput
-} from './active-wrapper-guard'
 export {
   POLL_BLOCK_UNCHANGED_PROBES,
   POLL_BLOCK_WAIT_TIMEOUTS,
@@ -40,69 +28,19 @@ export {
   type PollingAfterToolResultInput,
   type PollingBeforeToolCallInput
 } from './polling-breaker'
-
 export {
-  extractBashCommandTerms,
-  extractEnvRequestPackageNames,
-  extractMissingDependencyTerms,
-  extractWriteScriptCommandTerms,
-  midRunWrapperBlockReason
-}
-export {
-  activeWrapperOverlapBlockReason,
-  extractActiveWrapperTargets,
-  type ActiveWrapperOverlapInput,
-  type ActiveWrapperRunInfo,
-  type ActiveWrapperTargets
-} from './active-wrapper-guard'
-
-export type OrphanWrapperStopInput = Omit<
-  ActiveOrphanWrapperStopInput,
-  'maxConsecutiveContinuations' | 'maxPromptContinuations'
->
-
-export function inspectOrphanWrapperOnStop(
-  input: OrphanWrapperStopInput
-): { continue: false } | { continue: true; additionalContext: string } {
-  return inspectOrphanWrapperOnStopCore({
-    ...input,
-    maxConsecutiveContinuations: MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
-    maxPromptContinuations: MAX_PROMPT_HARNESS_CONTINUATIONS
-  })
-}
-
-export function inspectOrphanBackgroundRunsOnStop(
-  input: OrphanWrapperStopInput
-): { continue: false } | { continue: true; additionalContext: string } {
-  return inspectOrphanBackgroundRunsOnStopCore({
-    ...input,
-    maxConsecutiveContinuations: MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
-    maxPromptContinuations: MAX_PROMPT_HARNESS_CONTINUATIONS
-  })
-}
+  CapabilityOrientationGate,
+  isCapabilityDiscoveryOrOfficialTool,
+  isCodeExecutionOrScriptWriteBoundary,
+  isExecutableScriptPath,
+  isReadOnlyShellInspection,
+  type CapabilityOrientationInput,
+  type CapabilityOrientationState
+} from './capability-orientation-gate'
 
 export const MAX_CONSECUTIVE_HARNESS_CONTINUATIONS = 3
 export const MAX_INCOMPLETE_TODO_CONSECUTIVE_CONTINUATIONS = 2
 export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6
-export const MAX_CAPABILITY_NUDGES_PER_PROMPT = 2
-
-const PHI_CAPABILITY_DISCOVERY_TOOLS = new Set([
-  'capability_search',
-  'capability_install',
-  'find_skills',
-  'skill_run',
-  'Wrapper'
-])
-
-const PHI_ENV_OR_GENERAL_TOOLS = new Set([
-  'check_environment',
-  'env_diagnose',
-  'env_build',
-  'env_request',
-  'env_setup_wsl',
-  'download_file',
-  'General'
-])
 
 const USER_WAIT_OR_REVIEW_TOOLS = new Set([
   'ask_user_question',
@@ -134,11 +72,7 @@ const INSTALL_DRY_FLAG_RE = /\s(?:--help|-h|--version|-V|--dry-run)\b/u
 export const MISSING_DEP_ERROR_RE =
   /\b(?:ModuleNotFoundError|ImportError|No module named|command not found|not recognized as an internal or external command)\b|there is no package called|\/bin\/(?:ba|da|z)?sh:\s*(?:\d+:\s*)?[^\s:'"`]+:\s*not found\b/iu
 
-const AD_HOC_BASH_SCRIPT_RE =
-  /\b(?:python\d*(?:\.\d+)?|Rscript|perl|ruby|curl|wget|aria2c)\b|<<['"]?EOF/u
-
-export type PrematureStopKind =
-  'unfinished_narration' | 'truncated_turn' | 'unbacked_background_claim' | 'incomplete_todos'
+export type PrematureStopKind = 'truncated_turn' | 'incomplete_todos'
 
 export type PrematureStopDecision =
   { continue: false } | { continue: true; kind: PrematureStopKind; additionalContext: string }
@@ -159,36 +93,12 @@ export interface PrematureStopInput {
   signalAborted: boolean
 }
 
-export interface PreRoutedCapabilityHint {
-  type: string
-  id: string
-  title: string
-  installed: boolean
-  action: string
-}
-
-export interface PreRoutedCapabilityGateInput {
-  toolName: string
-  input: unknown
-  activeTools: ReadonlySet<string>
-  preRoutedCapabilities: readonly PreRoutedCapabilityHint[]
-  discoveredCapabilities: boolean
-  preCallGateBlockedInRun: boolean
-}
-
 export interface ToolResultGuidanceInput {
   toolName: string
-  args: unknown
   resultText: string
-  isError: boolean
-  durationMs: number
   activeTools: ReadonlySet<string>
-  discoveredCapabilitiesOrEnv: boolean
-  adHocExecutionCount: number
-  capabilityNudgeCount: number
   loopNotice?: string
   pollingNotice?: string
-  matchedMissingCapabilities?: readonly PreRoutedCapabilityHint[]
 }
 
 function stringField(record: unknown, key: string): string {
@@ -199,18 +109,6 @@ function stringField(record: unknown, key: string): string {
 
 function hasManagedEcosystemTools(activeTools: ReadonlySet<string>): boolean {
   return MANAGED_ENV_OR_CAPABILITY_TOOLS.some((name) => activeTools.has(name))
-}
-
-export function isPhiCapabilityDiscoveryTool(toolName: string): boolean {
-  if (toolName === 'General') return false
-  if (PHI_CAPABILITY_DISCOVERY_TOOLS.has(toolName)) return true
-  if (toolName.startsWith('mcp__')) return true
-  return /^[A-Z][A-Za-z0-9_-]*$/.test(toolName)
-}
-
-export function isPhiEcosystemDiscoveryTool(toolName: string): boolean {
-  if (PHI_ENV_OR_GENERAL_TOOLS.has(toolName)) return true
-  return isPhiCapabilityDiscoveryTool(toolName)
 }
 
 export type BeforeAgentStartPromptKind =
@@ -296,13 +194,6 @@ export function isBackgroundToolInvocation(
   return false
 }
 
-export function isAdHocCodeOrDownloadCall(toolName: string, args: unknown): boolean {
-  if (toolName === 'eval') return true
-  if (toolName !== 'bash') return false
-  const command = stringField(args, 'command')
-  return AD_HOC_BASH_SCRIPT_RE.test(command) || command.includes('\n')
-}
-
 export function unmanagedPackageInstallReason(
   toolName: string,
   input: unknown,
@@ -338,14 +229,6 @@ function unmanagedInstallMessage(activeTools: ReadonlySet<string>): string {
     'Phi blocked unmanaged host package installation (`pip`/`conda`/`mamba`/`install.packages`). ' +
     altClause
   )
-}
-
-/** @deprecated Heuristic pre-routing gate removed; always returns undefined. */
-export function preRoutedCapabilityBlockReason(
-  input: PreRoutedCapabilityGateInput
-): string | undefined {
-  void input
-  return undefined
 }
 
 function isLengthStopReason(stopReason: string | undefined): boolean {
@@ -471,7 +354,6 @@ function capabilityOrMissingDepNotice(input: ToolResultGuidanceInput): string | 
 
 export function inspectToolResultGuidance(input: ToolResultGuidanceInput): {
   guidance?: string
-  incrementCapabilityNudge?: boolean
 } {
   const notices: string[] = []
   const capabilityNotice = capabilityOrMissingDepNotice(input)

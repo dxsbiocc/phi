@@ -7,6 +7,7 @@ import { officialWebsiteRegistryDirectory } from '../../packages/official-websit
 import { listInstalledPlugins } from '../../plugins/loader'
 import { listWrapperCatalog } from '../../wrappers/catalog'
 import { listWrapperCompositionCatalog } from '../../wrappers/composition/discovery'
+import { extractWrapperManifestTools } from '../../wrappers/composition/manifest'
 
 const GENERATION_HASH_RE = /^[a-f0-9]{64}$/
 
@@ -18,6 +19,9 @@ export interface PrerouterCatalogPackage {
   category?: string
   version?: string
   source?: string
+  tags?: readonly string[]
+  aliases?: readonly string[]
+  tools?: readonly string[]
   platforms?: readonly string[]
   executionLocality?: string
   inputs?: readonly string[]
@@ -30,6 +34,7 @@ export interface PrerouterInstalledWrapper {
   summary: string
   packageId?: string
   tags?: readonly string[]
+  tools?: readonly string[]
   version?: string
   source?: string
   platforms?: readonly string[]
@@ -109,6 +114,16 @@ function parseCatalogPackages(raw: unknown): PrerouterCatalogPackage[] {
     ) {
       continue
     }
+    const tags = clampStringList(
+      [
+        ...(Array.isArray(item.tags) ? item.tags : []),
+        ...(Array.isArray(item.keywords) ? item.keywords : [])
+      ],
+      32,
+      128
+    )
+    const aliases = clampStringList(item.aliases, 32, 128)
+    const tools = clampStringList(item.tools, 32, 128)
     const platforms = nonEmptyStringList(item.platforms)
     const inputs = nonEmptyStringList(item.inputs)
     const outputs = nonEmptyStringList(item.outputs)
@@ -120,6 +135,9 @@ function parseCatalogPackages(raw: unknown): PrerouterCatalogPackage[] {
       ...(typeof category === 'string' && category ? { category } : {}),
       ...(typeof version === 'string' && version ? { version } : {}),
       ...(typeof source === 'string' && source ? { source } : {}),
+      ...(tags ? { tags } : {}),
+      ...(aliases ? { aliases } : {}),
+      ...(tools ? { tools } : {}),
       ...(platforms ? { platforms } : {}),
       ...(typeof executionLocality === 'string' && executionLocality ? { executionLocality } : {}),
       ...(inputs ? { inputs } : {}),
@@ -196,6 +214,14 @@ function collectInstalledWrappersFromDisk(
       const title = clampText(manifest.name || id, 256) || id
       const packageId = entry.packageId ? clampText(entry.packageId, 256) : undefined
       const tags = clampStringList([entry.toolFamily, entry.packageId], 32, 256)
+      const tools = clampStringList(
+        extractWrapperManifestTools(manifest, entry.toolFamily, {
+          wrapperDir: entry.wrapperDir,
+          componentDir: entry.componentDir
+        }),
+        32,
+        64
+      )
       const platforms = clampStringList(rawManifest.platforms, 16, 32)
       const inputs = clampStringList(rawManifest.inputs, 64, 256)
       const outputs = clampStringList(rawManifest.outputs, 64, 256)
@@ -210,6 +236,7 @@ function collectInstalledWrappersFromDisk(
         summary: clampText(manifest.summary || '', 512),
         ...(packageId ? { packageId } : {}),
         ...(tags ? { tags } : {}),
+        ...(tools ? { tools } : {}),
         ...(version ? { version } : {}),
         source: packageId ? 'official_package' : 'local_custom',
         ...(platforms ? { platforms } : {}),
@@ -294,6 +321,9 @@ export function buildCapabilityCatalogSnapshot(
       const category = pkg.category ? clampText(pkg.category, 64) : undefined
       const version = pkg.version ? clampText(pkg.version, 64) : undefined
       const source = pkg.source ? clampText(pkg.source, 64) : undefined
+      const tags = clampStringList(pkg.tags, 32, 128)
+      const aliases = clampStringList(pkg.aliases, 32, 128)
+      const tools = clampStringList(pkg.tools, 32, 128)
       const platforms = clampStringList(pkg.platforms, 16, 32)
       const executionLocality = validSnapshotLocality(pkg.executionLocality)
       const inputs = clampStringList(pkg.inputs, 64, 256)
@@ -306,6 +336,9 @@ export function buildCapabilityCatalogSnapshot(
         ...(category ? { category } : {}),
         ...(version ? { version } : {}),
         ...(source ? { source } : {}),
+        ...(tags ? { tags } : {}),
+        ...(aliases ? { aliases } : {}),
+        ...(tools ? { tools } : {}),
         ...(platforms ? { platforms } : {}),
         ...(executionLocality ? { executionLocality } : {}),
         ...(inputs ? { inputs } : {}),
@@ -319,7 +352,7 @@ export function buildCapabilityCatalogSnapshot(
     `w:${installedWrappers
       .map(
         (w) =>
-          `${w.id}@${w.version ?? ''}:${w.source ?? ''}:${w.executionLocality ?? ''}:${(w.platforms ?? []).join('/')}:${(w.inputs ?? []).join('/')}:${(w.outputs ?? []).join('/')}:${w.summary}`
+          `${w.id}@${w.version ?? ''}:${w.source ?? ''}:${w.executionLocality ?? ''}:${(w.tools ?? []).join('/')}:${(w.platforms ?? []).join('/')}:${(w.inputs ?? []).join('/')}:${(w.outputs ?? []).join('/')}:${w.summary}`
       )
       .sort()
       .join(',')}`

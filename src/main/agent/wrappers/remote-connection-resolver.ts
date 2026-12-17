@@ -1,7 +1,7 @@
 import type { Project, ProjectRemoteConnection } from '../projects'
 import type { RemoteHpcSettings } from '../../../shared/wrapperRemoteTypes'
 import { getRemoteHostProfile, remoteConnectionConfigForProfile } from '../remote-hosts'
-import { readHostRemoteEnvironmentPaths } from '../remote-environment-store'
+import { resolveRemoteHpcToolPaths } from '../remote-tool-resolution'
 import { getPhiAgentDir } from '../runtime-paths'
 import type { RemoteTarget } from './composition/remote-job'
 import type { ConnectImpl } from './executor-remote'
@@ -18,33 +18,12 @@ export interface RemoteSubmitOptions {
   pollIntervalMs?: number
 }
 
-/** The saved Nextflow path may be the executable or the conda environment that holds it. */
-function nextflowExecutable(path: string): string {
-  return path.endsWith('/nextflow') && !/\/envs\/nextflow$/.test(path)
-    ? path
-    : `${path}/bin/nextflow`
-}
-
 function withHostEnvironmentPaths(
   hpc: RemoteHpcSettings | undefined,
   hostProfileId: string,
   agentDir: string
 ): RemoteHpcSettings | undefined {
-  if (!hpc) return undefined
-  const paths = readHostRemoteEnvironmentPaths(hostProfileId, agentDir)
-  const containerRuntimeBin =
-    hpc.runtime === 'docker'
-      ? paths.docker
-      : hpc.runtime === 'singularity'
-        ? (paths.singularity ?? paths.apptainer)
-        : undefined
-  return {
-    ...hpc,
-    ...(!hpc.nextflowBin && paths.nextflow
-      ? { nextflowBin: nextflowExecutable(paths.nextflow) }
-      : {}),
-    ...(!hpc.containerRuntimeBin && containerRuntimeBin ? { containerRuntimeBin } : {})
-  }
+  return resolveRemoteHpcToolPaths(hpc, hostProfileId, agentDir)
 }
 
 /** Resolve a project binding to the OpenSSH host alias owned by Phi. */

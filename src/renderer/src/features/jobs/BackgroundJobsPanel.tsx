@@ -42,7 +42,8 @@ const CATEGORY_ICON_CONFIG: Record<
 > = {
   subagents: { Icon: PhiIcons.entity.agent, lightColor: '#3B82F6', darkColor: '#60A5FA' },
   workflows: { Icon: PhiIcons.wrapperTier.workflow, lightColor: '#F59E0B', darkColor: '#FBBF24' },
-  compute: { Icon: PhiIcons.tool.command, lightColor: '#14B8A6', darkColor: '#2DD4BF' },
+  shell: { Icon: PhiIcons.tool.command, lightColor: '#14B8A6', darkColor: '#2DD4BF' },
+  compute: { Icon: PhiIcons.nav.analysis, lightColor: '#F97316', darkColor: '#FB923C' },
   system: { Icon: PhiIcons.nav.settings, lightColor: '#8B5CF6', darkColor: '#A78BFA' }
 }
 

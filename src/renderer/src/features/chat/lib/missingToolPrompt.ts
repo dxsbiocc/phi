@@ -15,24 +15,26 @@ export type MissingToolPromptRequest = MissingToolPrompt & { requestId: string }
 export type MissingToolPromptChoice =
   | { kind: 'candidate'; path: string }
   | { kind: 'path'; path: string }
-  | { kind: 'install' }
+  | { kind: 'install'; location?: string }
   | { kind: 'cancel' }
 
 export type MissingToolPromptDraft = {
   requestId: string
   candidatePath: string | null
   path: string
+  installLocation: string
   reviewingInstall: boolean
 }
 
 export type MissingToolPromptDraftAction =
   | { type: 'select-candidate'; path: string }
   | { type: 'enter-path'; path: string }
+  | { type: 'enter-install-location'; location: string }
   | { type: 'review-install' }
   | { type: 'close-install' }
 
 export function createMissingToolPromptDraft(requestId: string): MissingToolPromptDraft {
-  return { requestId, candidatePath: null, path: '', reviewingInstall: false }
+  return { requestId, candidatePath: null, path: '', installLocation: '', reviewingInstall: false }
 }
 
 export function reduceMissingToolPromptDraft(
@@ -44,11 +46,23 @@ export function reduceMissingToolPromptDraft(
       return { ...draft, candidatePath: action.path, reviewingInstall: false }
     case 'enter-path':
       return { ...draft, path: action.path, reviewingInstall: false }
+    case 'enter-install-location':
+      return { ...draft, installLocation: action.location }
     case 'review-install':
       return { ...draft, reviewingInstall: true }
     case 'close-install':
       return { ...draft, reviewingInstall: false }
   }
+}
+
+export function isValidInstallLocation(value: string): boolean {
+  const trimmed = value.trim()
+  if (!trimmed) return true
+  return (
+    trimmed.length <= 4096 &&
+    !/[\r\n\0]/.test(trimmed) &&
+    (trimmed.startsWith('/') || trimmed.startsWith('~/'))
+  )
 }
 
 export function missingToolPromptDraftForRequest(
@@ -69,7 +83,10 @@ export function missingToolPromptResponse(
       : choice.kind === 'path'
         ? { action: 'path', path: choice.path }
         : choice.kind === 'install'
-          ? { action: 'install' }
+          ? {
+              action: 'install',
+              ...(choice.location?.trim() ? { location: choice.location.trim() } : {})
+            }
           : { action: 'cancel' }
   if (choice.kind === 'cancel') {
     return { requestId, answers: [], cancelled: true, missingToolChoice }

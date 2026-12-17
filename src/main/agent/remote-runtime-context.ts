@@ -1,9 +1,9 @@
 import type { RemoteRuntimePromptContext } from './main-system-prompt'
 import { currentRemoteMicromambaVersion } from './workspace-host/remote-micromamba-profile'
-import { remoteMicromambaPath } from '../../shared/remoteMicromambaTypes'
 import { getRemoteHostProfile, type RemoteHostProfile } from './remote-hosts'
 import { resolveRemoteRuntimeRoot } from './remote-runtime-root'
 import { readHostRuntimeRoot } from './remote-runtime-root-store'
+import { resolveRemoteMicromambaBin } from './remote-tool-resolution'
 import { readCapabilityProfile } from './workspace-host/capability-profile-store'
 
 type RemoteLocation = { hostProfileId: string; canonicalRoot: string; projectOverride?: string }
@@ -57,14 +57,18 @@ export function resolveRemoteRuntimePromptContext(
       )
     : 'not-installed'
   const micromambaVersion = (dependencies.readMicromambaVersion ?? currentRemoteMicromambaVersion)()
+  const micromambaPathLabel = resolveRemoteMicromambaBin({
+    hostProfileId: location.hostProfileId,
+    runtimeRoot: rootLabel,
+    micromambaVersion,
+    agentDir
+  })
   return {
     rootLabel,
     source: root.source,
     micromambaStatus,
     ripgrepStatus,
-    ...(micromambaVersion
-      ? { micromambaPathLabel: remoteMicromambaPath(rootLabel, micromambaVersion) }
-      : {})
+    ...(micromambaPathLabel ? { micromambaPathLabel } : {})
   }
 }
 

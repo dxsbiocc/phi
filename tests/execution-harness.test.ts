@@ -12,8 +12,7 @@ import {
 } from '../src/main/agent/engine/phi-extension'
 import {
   PollingCircuitBreaker,
-  isReadOnlyBashProbe,
-  preRoutedCapabilityBlockReason
+  isReadOnlyBashProbe
 } from '../src/main/agent/engine/phi-extension/lib/execution-harness'
 import { WriteLeaseStore } from '../src/main/agent/agents/write-leases'
 import {
@@ -368,27 +367,6 @@ test('harness caps deterministic length continuations and keeps user-cancelled a
   })
   assert.equal(capped.length, 0, 'must stop continuing after hitting the consecutive cap')
 
-  // Heuristic pre-routing gate is completely disabled
-  assert.equal(
-    preRoutedCapabilityBlockReason({
-      toolName: 'bash',
-      input: { command: 'python3 analyze.py' },
-      activeTools: new Set(['bash', 'capability_search']),
-      preRoutedCapabilities: [
-        {
-          type: 'skill',
-          id: 'scanpy',
-          title: 'Scanpy',
-          installed: true,
-          action: 'read skill://scanpy'
-        }
-      ],
-      discoveredCapabilities: false,
-      preCallGateBlockedInRun: false
-    }),
-    undefined
-  )
-
   // User-cancelled run must NOT record unexpected failure on aborted assistant message
   const deps = makePersistenceDeps()
   const cancelledRun = { ...makePersistenceRun(), cancelled: true }
@@ -410,6 +388,12 @@ test('harness caps deterministic length continuations and keeps user-cancelled a
 test('tool loop guard warns on repeat #2 of identical failing call and hard-blocks repeat #3+', async () => {
   const harness = await mountMainHarness()
   await harness.emit('before_agent_start', { prompt: '运行分析脚本', systemPrompt: [] })
+  // Complete one-time capability orientation before testing loop guard retries
+  await harness.emit('tool_call', {
+    toolCallId: 'orient-1',
+    toolName: 'capability_search',
+    input: { query: 'counts analysis' }
+  })
 
   // Attempt #1 fails: no loop warning yet
   const pre1 = (await harness.emit('tool_call', {
@@ -651,6 +635,11 @@ test('tool loop guard resets after intervening state-modifying fix, on call succ
   assert.equal(blockedBeforeReset?.block, true)
 
   await harness.emit('before_agent_start', { prompt: '下一轮请求', systemPrompt: [] })
+  await harness.emit('tool_call', {
+    toolCallId: 'orient-2',
+    toolName: 'capability_search',
+    input: { query: 'pytest qc' }
+  })
   assert.equal(
     (
       await harness.emit('tool_call', {

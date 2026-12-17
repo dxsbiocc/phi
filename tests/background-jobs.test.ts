@@ -1249,12 +1249,14 @@ test('categorizeBackgroundJobs groups by task type, sorts running -> error -> co
   setUiLanguage('en')
   assert.equal(backgroundJobCategoryTitle('subagents'), 'Subagents')
   assert.equal(backgroundJobCategoryTitle('workflows'), 'Workflows & Wrappers')
-  assert.equal(backgroundJobCategoryTitle('compute'), 'Shell & Notebook')
+  assert.equal(backgroundJobCategoryTitle('shell'), 'Bash & Scripts')
+  assert.equal(backgroundJobCategoryTitle('compute'), 'Notebook & Jupyter')
   assert.equal(backgroundJobCategoryTitle('system'), 'System & Updates')
   setUiLanguage('zh-CN')
   assert.equal(backgroundJobCategoryTitle('subagents'), '子智能体')
   assert.equal(backgroundJobCategoryTitle('workflows'), '流程与工具')
-  assert.equal(backgroundJobCategoryTitle('compute'), '命令与笔记本')
+  assert.equal(backgroundJobCategoryTitle('shell'), '后台命令与脚本')
+  assert.equal(backgroundJobCategoryTitle('compute'), '笔记本与 Jupyter')
   assert.equal(backgroundJobCategoryTitle('system'), '系统与环境')
 
   // Distinct visual state attributes render on BackgroundJobRow
@@ -1335,11 +1337,15 @@ test('categorizeBackgroundJobs separates cancelled count on flat jobs', () => {
   assert.equal(workflows.cancelledCount, 1)
   assert.equal(workflows.defaultExpanded, false)
 
-  const compute = sections.find((section) => section.id === 'compute')
-  assert.ok(compute)
-  assert.equal(compute.completedCount, 0)
-  assert.equal(compute.cancelledCount, 1)
-  assert.equal(compute.defaultExpanded, false)
+  const shell = sections.find((section) => section.id === 'shell')
+  assert.ok(shell)
+  assert.equal(shell.completedCount, 0)
+  assert.equal(shell.cancelledCount, 1)
+  assert.equal(shell.defaultExpanded, false)
+  assert.equal(
+    sections.find((section) => section.id === 'compute'),
+    undefined
+  )
 })
 
 test('persisted MCP install history preserves MCP operation and detail label', () => {
@@ -1703,6 +1709,149 @@ test('job group header is taller than job rows, shows total count next to title,
     assert.match(enMarkup, /aria-label="1 failed"/)
     assert.match(enMarkup, /aria-label="2 done"/)
     assert.match(enMarkup, /aria-label="1 cancelled"/)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
+})
+
+test('BackgroundJobDetail renders shell title by script/command name, scrolls command horizontally, and shows only output in activity', () => {
+  try {
+    setUiLanguage('zh-CN')
+    const longCommand = 'for f in data/fastq/*/*.fastq.gz; do gzip -t "$f"; done'
+    const [shellItem] = selectBackgroundJobs([], [], {}, [
+      {
+        agentSessionId: 'agent-1',
+        jobId: 'bg_1',
+        sessionId: 'sess-1',
+        sessionPath: 'phi-session:sess-1',
+        sessionTitle: '新对话',
+        command: longCommand,
+        state: 'running',
+        startedAt: '2026-12-16T07:20:51.000Z'
+      }
+    ]).active
+    assert.ok(shellItem)
+    const markup = render(
+      createElement(BackgroundJobDetail, {
+        item: shellItem,
+        nowMs: Date.parse('2026-12-16T07:21:20.000Z'),
+        busy: false,
+        onBack: () => undefined,
+        onStop: () => undefined,
+        onOpenSession: () => undefined
+      })
+    )
+    const occurrences = markup.split('data/fastq/*/*.fastq.gz').length - 1
+    assert.equal(occurrences, 1, `Expected shell command once in detail view, got ${occurrences}`)
+    assert.match(markup, />Shell 脚本</)
+    assert.doesNotMatch(markup, /运行后台命令/)
+    assert.doesNotMatch(markup, /开始运行/)
+    assert.match(markup, /overflow-x:auto/)
+    assert.match(markup, /white-space:pre/)
+
+    const [pyItem] = selectBackgroundJobs([], [], {}, [
+      {
+        agentSessionId: 'agent-1',
+        jobId: 'bg_2',
+        sessionId: 'sess-1',
+        sessionPath: 'phi-session:sess-1',
+        sessionTitle: '新对话',
+        command: '/cluster/facility/yzhang/miniconda3/bin/python3 /work/run_py_pipeline.py',
+        state: 'running',
+        startedAt: '2026-12-16T07:20:51.000Z',
+        output: 'Epoch 1/10 loss=0.42\nEpoch 2/10 loss=0.31'
+      }
+    ]).active
+    assert.ok(pyItem)
+    const pyMarkup = render(
+      createElement(BackgroundJobDetail, {
+        item: pyItem,
+        nowMs: Date.parse('2026-12-16T07:21:20.000Z'),
+        busy: false,
+        onBack: () => undefined,
+        onStop: () => undefined,
+        onOpenSession: () => undefined
+      })
+    )
+    assert.match(pyMarkup, /python3 · run_py_pipeline\.py/)
+    assert.match(pyMarkup, /Epoch 1\/10 loss=0\.42/)
+    assert.doesNotMatch(pyMarkup, /开始运行/)
+
+    const [clusterItem] = selectBackgroundJobs([], [], {}, [
+      {
+        agentSessionId: 'agent-1',
+        jobId: 'cluster:slurm:220961',
+        sessionId: 'sess-1',
+        sessionPath: 'phi-session:sess-1',
+        sessionTitle: '新对话',
+        command: 'sbatch --parsable /work/submit_slurm.sh',
+        state: 'running',
+        startedAt: '2026-12-16T07:20:51.000Z'
+      }
+    ]).active
+    assert.ok(clusterItem)
+    const clusterMarkup = render(
+      createElement(BackgroundJobDetail, {
+        item: clusterItem,
+        nowMs: Date.parse('2026-12-16T07:21:20.000Z'),
+        busy: false,
+        onBack: () => undefined,
+        onStop: () => undefined,
+        onOpenSession: () => undefined
+      })
+    )
+    assert.match(clusterMarkup, /SLURM #220961 · submit_slurm\.sh/)
+    assert.doesNotMatch(clusterMarkup, /运行后台命令/)
+    assert.equal(clusterMarkup.split('sbatch --parsable /work/submit_slurm.sh').length - 1, 1)
+
+    // Preamble stripping, combined short flags, wrapper value flags, and scheduler value flags.
+    const edgeCases: Array<{ command: string; jobId?: string; expected: string }> = [
+      {
+        command: 'cd /work/proj && python3 -u train.py --epochs 10',
+        expected: 'python3 · train.py'
+      },
+      {
+        command: 'set -euo pipefail\nmkdir -p logs\n/opt/conda/bin/STAR --genomeDir /ref',
+        expected: 'STAR'
+      },
+      {
+        command: 'timeout -s KILL 30 stdbuf -o L python3 -W ignore run.py',
+        expected: 'python3 · run.py'
+      },
+      { command: 'bash -lc "while true; do sleep 1; done"', expected: 'bash -c' },
+      {
+        command: 'cd /work && sbatch -p gpu -c 4 --time 1:00:00 /work/submit_slurm.sh',
+        jobId: 'cluster:slurm:9981',
+        expected: 'SLURM #9981 · submit_slurm.sh'
+      }
+    ]
+    for (const tc of edgeCases) {
+      const [item] = selectBackgroundJobs([], [], {}, [
+        {
+          agentSessionId: 'agent-1',
+          jobId: tc.jobId ?? 'bg_edge',
+          sessionId: 'sess-1',
+          sessionPath: 'phi-session:sess-1',
+          sessionTitle: '新对话',
+          command: tc.command,
+          state: 'running',
+          startedAt: '2026-12-16T07:20:51.000Z'
+        }
+      ]).active
+      assert.ok(item)
+      const rowMarkup = render(
+        createElement(BackgroundJobRow, {
+          item,
+          busy: false,
+          onOpen: () => undefined,
+          onStop: () => undefined
+        })
+      )
+      assert.ok(
+        rowMarkup.includes(tc.expected),
+        `Expected list row for "${tc.command}" to include "${tc.expected}", got: ${rowMarkup}`
+      )
+    }
   } finally {
     setUiLanguage('zh-CN')
   }

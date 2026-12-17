@@ -476,6 +476,7 @@ export interface SessionResourceReloadInput {
       title: string
       summary: string
       packageId?: string
+      tools?: readonly string[]
     }>
     installedPluginIds?: readonly string[]
     catalogPackages: ReadonlyArray<{
@@ -483,6 +484,9 @@ export interface SessionResourceReloadInput {
       title: string
       summary: string
       kind?: string
+      tags?: readonly string[]
+      aliases?: readonly string[]
+      tools?: readonly string[]
     }>
   }
 }

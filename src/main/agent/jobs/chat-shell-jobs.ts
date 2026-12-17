@@ -21,7 +21,8 @@ const MAX_RUN_MS = 24 * 60 * 60 * 1000
 export type ChatShellOrigin = {
   sessionPath: string
   sessionTitle: string
-  run: (command: string, signal: AbortSignal) => Promise<CommandResult>
+  run: (command: string, signal: AbortSignal, jobId?: string) => Promise<CommandResult>
+  cleanup?: (jobId: string) => Promise<void>
 }
 
 interface ChatShellJobsOptions {
@@ -33,6 +34,7 @@ interface ChatShellJobsOptions {
 
 interface ActiveJob {
   job: BackgroundShellJob
+  origin: ChatShellOrigin
   controller: AbortController
   command: string
   done: Promise<void>
@@ -93,7 +95,7 @@ export class ChatShellJobs {
     const done = Promise.resolve()
       .then(() => this.run(job, origin, command, controller.signal))
       .catch(this.options.onError)
-    this.active.set(job.jobId, { job, controller, command, done })
+    this.active.set(job.jobId, { job, origin, controller, command, done })
     return job
   }
 
@@ -115,6 +117,7 @@ export class ChatShellJobs {
     if (active.job.agentSessionId !== agentSessionId) throw new Error('Shell job owner mismatch')
     active.controller.abort()
     await active.done
+    await active.origin.cleanup?.(jobId).catch(() => undefined)
     return true
   }
 
@@ -123,6 +126,9 @@ export class ChatShellJobs {
     const activeJobs = [...this.active.values()]
     for (const active of activeJobs) active.controller.abort()
     await Promise.allSettled(activeJobs.map(({ done }) => done))
+    await Promise.allSettled(
+      activeJobs.map((active) => active.origin.cleanup?.(active.job.jobId) ?? Promise.resolve())
+    )
   }
 
   private async run(
@@ -137,7 +143,7 @@ export class ChatShellJobs {
     let failure: string | undefined
     try {
       signal.throwIfAborted()
-      result = await origin.run(command, signal)
+      result = await origin.run(command, signal, job.jobId)
     } catch (error) {
       if (!signal.aborted) failure = errorMessage(error)
     }

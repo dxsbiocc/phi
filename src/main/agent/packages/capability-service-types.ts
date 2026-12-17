@@ -36,6 +36,7 @@ export interface CapabilityCandidate {
   installed: boolean
   enabled: boolean
   size: number
+  tools?: readonly string[]
   authRequired?: CapabilityAuthKind
   authenticated?: boolean
   nextAction?: CapabilityNextAction

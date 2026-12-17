@@ -7,40 +7,60 @@ import { resolveRemoteWorkspaceHostBinding } from '../remote-workspace-boundary'
 import { findPhiSessionById, type PhiSessionManifest } from '../session/session-store'
 import { phiOnlySessionPath } from '../session/sessions'
 import { createLocalExecution } from '../workspace-host/local-exec'
+import {
+  PHI_OWNER_AGENT_RUN_ENV,
+  PHI_OWNER_SESSION_ENV,
+  ensureContainerOwnershipShimDir
+} from '../engine/phi-extension'
+import { terminateOwnedBackgroundProcesses } from '../engine/in-process/process-cleanup'
 import { CHAT_SHELL_MAX_OUTPUT_BYTES, type ChatShellOrigin } from './chat-shell-jobs'
 
 const BASH = ['/bin/bash', '--noprofile', '--norc', '-c'] as const
 const SHELL_ENV_KEYS = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'USER', 'LOGNAME'] as const
 
-function shellEnvironment(): NodeJS.ProcessEnv {
+function shellEnvironment(sessionId: string, jobId?: string): NodeJS.ProcessEnv {
   const environment: NodeJS.ProcessEnv = { PATH: '/usr/local/bin:/usr/bin:/bin' }
   for (const key of SHELL_ENV_KEYS) {
     const value = process.env[key]
     if (value !== undefined) environment[key] = value
   }
+  const shimDir = ensureContainerOwnershipShimDir()
+  if (shimDir) {
+    const currentPath = environment.PATH ?? '/usr/local/bin:/usr/bin:/bin'
+    if (!currentPath.split(':').includes(shimDir)) {
+      environment.PATH = `${shimDir}:${currentPath}`
+    }
+  }
+  environment[PHI_OWNER_SESSION_ENV] = sessionId
+  if (jobId) environment[PHI_OWNER_AGENT_RUN_ENV] = jobId
   return environment
 }
 
-function shellTarget(session: PhiSessionManifest): ChatShellOrigin['run'] {
+function shellTarget(session: PhiSessionManifest): Pick<ChatShellOrigin, 'run' | 'cleanup'> {
   const { sessionId } = session
   const project = session.projectId ? getProject(session.projectId) : undefined
   if (hasRemoteSessionOrigin(session) || project?.location.kind === 'ssh') {
     if (!session.projectId) throw new Error('The SSH project is unavailable')
     const identity = { sessionId, projectId: session.projectId }
     const binding = resolveRemoteWorkspaceHostBinding(identity)
-    return async (command, signal) => {
-      const { remoteWorkspaceHosts } = await import('../workspace-host/remote-registry')
-      return remoteWorkspaceHosts.runSessionCommand(
-        identity,
-        binding.cacheKey,
-        [...BASH, command],
-        {
-          maxOutputBytes: CHAT_SHELL_MAX_OUTPUT_BYTES,
-          // The job's AbortSignal enforces its own deadline across connection and execution.
-          timeoutMs: 24 * 60 * 60 * 1000,
-          signal
-        }
-      )
+    return {
+      run: async (command, signal, jobId) => {
+        const { remoteWorkspaceHosts } = await import('../workspace-host/remote-registry')
+        const prefix = jobId
+          ? `export ${PHI_OWNER_SESSION_ENV}='${sessionId.replaceAll("'", "'\\''")}' ${PHI_OWNER_AGENT_RUN_ENV}='${jobId.replaceAll("'", "'\\''")}'; `
+          : `export ${PHI_OWNER_SESSION_ENV}='${sessionId.replaceAll("'", "'\\''")}'; `
+        return remoteWorkspaceHosts.runSessionCommand(
+          identity,
+          binding.cacheKey,
+          [...BASH, `${prefix}${command}`],
+          {
+            maxOutputBytes: CHAT_SHELL_MAX_OUTPUT_BYTES,
+            // The job's AbortSignal enforces its own deadline across connection and execution.
+            timeoutMs: 24 * 60 * 60 * 1000,
+            signal
+          }
+        )
+      }
     }
   }
 
@@ -71,22 +91,30 @@ function shellTarget(session: PhiSessionManifest): ChatShellOrigin['run'] {
       throw new Error('The local project directory changed')
   }
   checkLocalOrigin()
-  const execution = createLocalExecution(cwd, shellEnvironment())
-  return (command, signal) =>
-    execution.run([...BASH, command], {
-      cwd,
-      beforeExec: checkLocalOrigin,
-      maxOutputBytes: CHAT_SHELL_MAX_OUTPUT_BYTES,
-      signal
-    })
+  return {
+    run: (command, signal, jobId) =>
+      createLocalExecution(cwd, shellEnvironment(sessionId, jobId)).run([...BASH, command], {
+        cwd,
+        beforeExec: checkLocalOrigin,
+        maxOutputBytes: CHAT_SHELL_MAX_OUTPUT_BYTES,
+        signal
+      }),
+    cleanup: async (jobId) => {
+      await terminateOwnedBackgroundProcesses({ sessionId, agentRunId: jobId }).catch(
+        () => undefined
+      )
+    }
+  }
 }
 
 export function resolveChatShellOrigin(sessionId: string): ChatShellOrigin {
   const session = findPhiSessionById(sessionId)
   if (!session) throw new Error('The conversation is unavailable')
+  const target = shellTarget(session)
   return {
     sessionPath: phiOnlySessionPath(sessionId),
     sessionTitle: messageContentTitleText(session.title) || 'Chat',
-    run: shellTarget(session)
+    run: target.run,
+    ...(target.cleanup ? { cleanup: target.cleanup } : {})
   }
 }

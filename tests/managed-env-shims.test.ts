@@ -275,9 +275,14 @@ test('POSIX shim avoids trailing colon on empty base PATH and ownership header s
   )
   const first = fakeBash.execute('tc-a', { command: 'python3 -V' })
   assert.equal(stripLeadingBashOwnershipHeaders(first), 'python3 -V')
-  // Passing a cloned string (no WeakMap hit) stays byte-identical.
-  const second = fakeBash.execute('tc-b', { command: String(first) })
+  // Passing a cloned string with the same toolCallId (no WeakMap hit) stays byte-identical.
+  const second = fakeBash.execute('tc-a', { command: String(first) })
   assert.equal(second, first)
+  // Passing a cloned string with a new toolCallId replaces the tag without duplicating headers.
+  const third = fakeBash.execute('tc-b', { command: String(first) })
+  assert.equal(stripLeadingBashOwnershipHeaders(third), 'python3 -V')
+  assert.match(third, /export PHI_OWNER_TOOL_CALL_ID='tc-b'/)
+  assert.doesNotMatch(third, /export PHI_OWNER_TOOL_CALL_ID='tc-a'/)
 })
 
 test('ManagedEnvShimController supports P1a external conda/CUDA bindings with per-ecosystem LD_LIBRARY_PATH isolation, fallback, recovery, and phi:python@1 overrides', (t) => {

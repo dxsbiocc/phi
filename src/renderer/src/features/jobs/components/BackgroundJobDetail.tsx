@@ -28,6 +28,9 @@ import { NotebookJobPreview } from './NotebookJobPreview'
 
 /** The detail page stands alone, so its heading names the operation too: "安装插件 · Visualization". */
 function detailHeading(item: UnifiedBackgroundJob): string {
+  if (item.kind === 'shell' || (item.kind === 'history' && item.snapshot.sourceKind === 'shell')) {
+    return jobTitle(item)
+  }
   return `${jobOperation(item)} · ${jobTitle(item)}`
 }
 

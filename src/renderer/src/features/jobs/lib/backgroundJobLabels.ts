@@ -1,5 +1,6 @@
 import { getUiLocale } from '../../../lib/i18n'
 import { jobsCopy } from './jobsCopy'
+import { shellCommandSummary } from './shellCommandSummary'
 import { resourceUi } from '../../../lib/resourceUi'
 import { connectorJobCopy } from './connectorJobCopy'
 import { sanitizeAgentTaskText } from '../../../../../shared/agentTaskText'
@@ -36,7 +37,13 @@ export const JOB_TONE_COLOR: Record<JobTone, string> = {
   neutral: 'text.disabled'
 }
 
-export type JobDetailField = { label: string; value: string; mono?: boolean; scroll?: boolean }
+export type JobDetailField = {
+  label: string
+  value: string
+  mono?: boolean
+  scroll?: boolean
+  scrollX?: boolean
+}
 
 export { sanitizeAgentTaskText }
 
@@ -300,7 +307,9 @@ export function jobTitle(item: UnifiedBackgroundJob): string {
   if (item.kind === 'plugin') return pluginTitle(item.install)
   if (item.kind === 'uninstall') return item.uninstall.title
   if (item.kind === 'agent') return item.run.agentName
-  if (item.kind === 'shell') return item.run.command
+  if (item.kind === 'shell') {
+    return shellCommandSummary(item.run.command, item.run.jobId, jobsCopy.shellScript)
+  }
   return (
     item.run.workflow?.step ||
     item.run.runName ||
@@ -700,7 +709,7 @@ export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobD
       case 'shell':
         return [
           { label: jobsCopy.conversation, value: item.run.sessionTitle },
-          { label: jobsCopy.command, value: item.run.command, mono: true },
+          { label: jobsCopy.command, value: item.run.command, mono: true, scrollX: true },
           { label: jobsCopy.started, value: timeLabel(item.run.startedAt) },
           {
             label: jobsCopy.duration,
