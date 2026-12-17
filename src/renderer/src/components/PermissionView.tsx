@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { describeApprovalSandboxScope } from '../features/chat/lib/approvalSandboxScope'
 import { chatCopy } from '../features/chat/lib/chatCopy'
 import { settingsUi } from '../features/settings/lib/settingsUi'
@@ -16,6 +16,7 @@ import {
   ToggleButton,
   ToggleButtonGroup,
   Tooltip,
+  type TooltipProps,
   Typography
 } from '@mui/material'
 import {
@@ -114,6 +115,104 @@ const PERMISSION_MODE_DETAILS = {
   }
 } satisfies Record<PermissionMode, { label: string; description: string }>
 
+const SCROLL_TOOLTIP_ENTER_DELAY_MS = 550
+const SCROLL_TOOLTIP_NEXT_DELAY_MS = 350
+const SCROLL_TOOLTIP_COOLDOWN_MS = 250
+
+const scrollDismissListeners = new Set<() => void>()
+let lastScrollTimestamp = 0
+let isScrollListenerAttached = false
+
+function handleGlobalScrollActivity(): void {
+  lastScrollTimestamp = Date.now()
+  for (const dismiss of scrollDismissListeners) {
+    dismiss()
+  }
+}
+
+function subscribeScrollDismiss(dismiss: () => void): () => void {
+  scrollDismissListeners.add(dismiss)
+  if (!isScrollListenerAttached && typeof window !== 'undefined') {
+    window.addEventListener('scroll', handleGlobalScrollActivity, { capture: true, passive: true })
+    window.addEventListener('wheel', handleGlobalScrollActivity, { capture: true, passive: true })
+    isScrollListenerAttached = true
+  }
+  return () => {
+    scrollDismissListeners.delete(dismiss)
+    if (
+      scrollDismissListeners.size === 0 &&
+      isScrollListenerAttached &&
+      typeof window !== 'undefined'
+    ) {
+      window.removeEventListener('scroll', handleGlobalScrollActivity, true)
+      window.removeEventListener('wheel', handleGlobalScrollActivity, true)
+      isScrollListenerAttached = false
+    }
+  }
+}
+
+const SCROLL_SAFE_POPPER_SLOT_PROPS: TooltipProps['slotProps'] = {
+  popper: {
+    modifiers: [
+      { name: 'hide', enabled: true },
+      {
+        name: 'preventOverflow',
+        options: {
+          boundary: 'clippingParents',
+          altAxis: true,
+          tether: false
+        }
+      }
+    ],
+    sx: {
+      '&[data-popper-reference-hidden]': {
+        visibility: 'hidden',
+        pointerEvents: 'none'
+      }
+    }
+  },
+  transition: {
+    timeout: { enter: 120, exit: 0 }
+  }
+}
+
+function ScrollSafeTooltip({
+  onlyWhenTruncated = false,
+  enterDelay = SCROLL_TOOLTIP_ENTER_DELAY_MS,
+  enterNextDelay = SCROLL_TOOLTIP_NEXT_DELAY_MS,
+  leaveDelay = 0,
+  ...props
+}: Omit<TooltipProps, 'open' | 'onOpen' | 'onClose'> & {
+  onlyWhenTruncated?: boolean
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+
+  useEffect(() => {
+    return subscribeScrollDismiss(() => setOpen(false))
+  }, [])
+
+  return (
+    <Tooltip
+      {...props}
+      open={open}
+      disableInteractive
+      enterDelay={enterDelay}
+      enterNextDelay={enterNextDelay}
+      leaveDelay={leaveDelay}
+      slotProps={SCROLL_SAFE_POPPER_SLOT_PROPS}
+      onOpen={(event) => {
+        if (Date.now() - lastScrollTimestamp < SCROLL_TOOLTIP_COOLDOWN_MS) return
+        if (onlyWhenTruncated) {
+          const target = event.currentTarget as HTMLElement | null
+          if (target && target.scrollWidth <= target.clientWidth + 1) return
+        }
+        setOpen(true)
+      }}
+      onClose={() => setOpen(false)}
+    />
+  )
+}
+
 function permissionColor(mode: PermissionMode): 'success' | 'warning' | 'error' {
   if (mode === 'ask') return 'success'
   if (mode === 'full') return 'error'
@@ -151,34 +250,34 @@ function PermissionModeToggle({
       }}
     >
       <ToggleButton value="ask">
-        <Tooltip title={PERMISSION_MODE_DETAILS.ask.description} enterDelay={400}>
+        <ScrollSafeTooltip title={PERMISSION_MODE_DETAILS.ask.description}>
           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
             <AskPermissionIcon sx={{ fontSize: 15 }} />
             <Typography component="span" variant="caption" sx={{ fontWeight: 600 }} noWrap>
               {settingsUi.ask}
             </Typography>
           </Stack>
-        </Tooltip>
+        </ScrollSafeTooltip>
       </ToggleButton>
       <ToggleButton value="auto">
-        <Tooltip title={PERMISSION_MODE_DETAILS.auto.description} enterDelay={400}>
+        <ScrollSafeTooltip title={PERMISSION_MODE_DETAILS.auto.description}>
           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
             <AutoPermissionIcon sx={{ fontSize: 15 }} />
             <Typography component="span" variant="caption" sx={{ fontWeight: 600 }} noWrap>
               {settingsUi.auto}
             </Typography>
           </Stack>
-        </Tooltip>
+        </ScrollSafeTooltip>
       </ToggleButton>
       <ToggleButton value="full" sx={{ color: 'error.main' }}>
-        <Tooltip title={PERMISSION_MODE_DETAILS.full.description} enterDelay={400}>
+        <ScrollSafeTooltip title={PERMISSION_MODE_DETAILS.full.description}>
           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
             <FullPermissionIcon sx={{ fontSize: 15 }} />
             <Typography component="span" variant="caption" sx={{ fontWeight: 600 }} noWrap>
               {settingsUi.fullAccess}
             </Typography>
           </Stack>
-        </Tooltip>
+        </ScrollSafeTooltip>
       </ToggleButton>
     </ToggleButtonGroup>
   )
@@ -248,7 +347,7 @@ function SecurityRuleEditor({
             }
           }}
         />
-        <Tooltip title={settingsUi.addSecurityRule}>
+        <ScrollSafeTooltip title={settingsUi.addSecurityRule}>
           <span>
             <IconButton
               size="small"
@@ -267,7 +366,7 @@ function SecurityRuleEditor({
               <AddIcon fontSize="small" />
             </IconButton>
           </span>
-        </Tooltip>
+        </ScrollSafeTooltip>
       </Stack>
       {rules.length > 0 ? (
         <Stack direction="row" spacing={0.75} sx={{ mt: 1.25, flexWrap: 'wrap', rowGap: 0.75 }}>
@@ -464,7 +563,9 @@ export function PermissionSettingsSection({
                 {settingsUi.deny}
               </Button>
               {pendingOutsideDirectory && (
-                <Tooltip title={chatCopy.allowDirectoryInSessionHint(pendingOutsideDirectory)}>
+                <ScrollSafeTooltip
+                  title={chatCopy.allowDirectoryInSessionHint(pendingOutsideDirectory)}
+                >
                   <Button
                     variant="outlined"
                     onClick={() =>
@@ -475,7 +576,7 @@ export function PermissionSettingsSection({
                   >
                     {chatCopy.allowDirectoryInSession}
                   </Button>
-                </Tooltip>
+                </ScrollSafeTooltip>
               )}
               <Button
                 variant="contained"
@@ -614,7 +715,7 @@ export function PermissionSettingsSection({
               </Typography>
             </Box>
             {projects.length > 0 ? (
-              <Tooltip
+              <ScrollSafeTooltip
                 title={
                   nonAskProjects.length > 0
                     ? settingsUi.batchDowngradeToAskTooltip(nonAskProjects.length)
@@ -638,7 +739,7 @@ export function PermissionSettingsSection({
                     {settingsUi.batchDowngradeToAsk}
                   </Button>
                 </span>
-              </Tooltip>
+              </ScrollSafeTooltip>
             ) : null}
           </Stack>
 
@@ -741,7 +842,11 @@ export function PermissionSettingsSection({
                       <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
                         {project.name}
                       </Typography>
-                      <Tooltip title={project.workingDirectory} placement="bottom-start">
+                      <ScrollSafeTooltip
+                        onlyWhenTruncated
+                        title={project.workingDirectory}
+                        placement="bottom-start"
+                      >
                         <Typography
                           variant="caption"
                           component="div"
@@ -754,7 +859,7 @@ export function PermissionSettingsSection({
                         >
                           {project.workingDirectory}
                         </Typography>
-                      </Tooltip>
+                      </ScrollSafeTooltip>
                     </Box>
                   </Stack>
 
