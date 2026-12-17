@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import Box from '@mui/material/Box'
-import Button from '@mui/material/Button'
 import Chip from '@mui/material/Chip'
 import CircularProgress from '@mui/material/CircularProgress'
+import IconButton from '@mui/material/IconButton'
 import Paper from '@mui/material/Paper'
 import Stack from '@mui/material/Stack'
 import TextField from '@mui/material/TextField'
+import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 
 import type {
@@ -18,7 +19,47 @@ import {
 } from '../../../../../shared/sharedReferenceTypes'
 import { errorMessage } from '../../../../../shared/errorCodes'
 import type { SnackbarSeverity } from '../../../components/AppSnackbarCard'
+import { PhiIcons } from '../../../icons'
 import { useUiLanguage } from '../../../lib/i18n'
+
+function StorageIconAction({
+  label,
+  disabled,
+  onClick,
+  color = 'default',
+  icon,
+  dataAction
+}: {
+  label: string
+  disabled?: boolean
+  onClick: () => void
+  color?: 'default' | 'primary'
+  icon: ReactNode
+  dataAction?: string
+}): React.JSX.Element {
+  return (
+    <Tooltip title={label}>
+      <span style={{ display: 'inline-flex', flexShrink: 0 }}>
+        <IconButton
+          size="small"
+          color={color}
+          aria-label={label}
+          disabled={disabled}
+          data-phi-storage-action={dataAction}
+          onClick={onClick}
+          sx={{
+            width: 40,
+            height: 40,
+            flexShrink: 0,
+            color: color === 'primary' ? 'primary.main' : 'text.secondary'
+          }}
+        >
+          {icon}
+        </IconButton>
+      </span>
+    </Tooltip>
+  )
+}
 
 export interface EnvironmentStorageSectionProps {
   onStorageChanged?: () => void
@@ -262,22 +303,30 @@ export function EnvironmentStorageSection({
                 : 'Customize the writable runtime root or add shared read-only environment roots for automatic reuse.'}
             </Typography>
           </Box>
-          <Button
-            size="small"
-            variant="outlined"
+          <StorageIconAction
+            label={isZh ? '探测已有环境' : 'Detect Existing Envs'}
             disabled={probing || loading}
+            dataAction="probe-existing"
             onClick={() => void probeStorage()}
-            startIcon={probing ? <CircularProgress size={14} color="inherit" /> : undefined}
-          >
-            {isZh ? '探测已有环境' : 'Detect Existing Envs'}
-          </Button>
+            icon={
+              probing ? (
+                <CircularProgress size={16} color="inherit" />
+              ) : (
+                <PhiIcons.action.search size={18} aria-hidden />
+              )
+            }
+          />
         </Stack>
 
         <Stack spacing={1}>
           <Typography variant="body2" sx={{ fontWeight: 500 }}>
             {isZh ? '主环境安装路径（可写）' : 'Primary Runtime Root (Writable)'}
           </Typography>
-          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+          <Stack
+            direction={{ xs: 'column', sm: 'row' }}
+            spacing={1}
+            sx={{ alignItems: 'flex-start' }}
+          >
             <TextField
               size="small"
               fullWidth
@@ -293,25 +342,21 @@ export function EnvironmentStorageSection({
                   : undefined
               }
             />
-            <Button
-              size="small"
-              variant="outlined"
+            <StorageIconAction
+              label={isZh ? '选择目录' : 'Browse'}
               disabled={loading || saving}
+              dataAction="browse-primary-root"
               onClick={() => void pickPrimaryRoot()}
-              sx={{ height: 40, flexShrink: 0 }}
-            >
-              {isZh ? '选择目录' : 'Browse'}
-            </Button>
+              icon={<PhiIcons.entity.folder size={18} aria-hidden />}
+            />
             {config?.configuredRuntimeRoot ? (
-              <Button
-                size="small"
-                variant="text"
+              <StorageIconAction
+                label={isZh ? '恢复默认' : 'Reset'}
                 disabled={loading || saving}
+                dataAction="reset-primary-root"
                 onClick={() => void resetRuntimeRoot()}
-                sx={{ height: 40, flexShrink: 0 }}
-              >
-                {isZh ? '恢复默认' : 'Reset'}
-              </Button>
+                icon={<PhiIcons.action.refresh size={18} aria-hidden />}
+              />
             ) : null}
           </Stack>
         </Stack>
@@ -337,24 +382,20 @@ export function EnvironmentStorageSection({
               }
               disabled={loading || saving}
             />
-            <Button
-              size="small"
-              variant="outlined"
+            <StorageIconAction
+              label={isZh ? '添加路径' : 'Add'}
               disabled={loading || saving || !newSharedRoot.trim()}
+              dataAction="add-shared-root"
               onClick={addTypedSharedRoot}
-              sx={{ height: 40, flexShrink: 0 }}
-            >
-              {isZh ? '添加路径' : 'Add'}
-            </Button>
-            <Button
-              size="small"
-              variant="outlined"
+              icon={<PhiIcons.action.add size={18} aria-hidden />}
+            />
+            <StorageIconAction
+              label={isZh ? '选择目录' : 'Browse'}
               disabled={loading || saving}
+              dataAction="browse-shared-root"
               onClick={() => void pickSharedRoot()}
-              sx={{ height: 40, flexShrink: 0 }}
-            >
-              {isZh ? '选择目录' : 'Browse'}
-            </Button>
+              icon={<PhiIcons.entity.folder size={18} aria-hidden />}
+            />
           </Stack>
 
           {sharedRootsDraft.length > 0 ? (
@@ -409,40 +450,41 @@ export function EnvironmentStorageSection({
                     : `Local directory for reusing reference genomes and indexes across projects (default ${defaultReferenceRoot})`
                 }
               />
-              <Button
-                size="small"
-                variant="outlined"
+              <StorageIconAction
+                label={isZh ? '选择目录' : 'Browse'}
                 disabled={loading || saving}
+                dataAction="browse-reference-root"
                 onClick={() => void pickReferenceRoot()}
-                sx={{ height: 40, flexShrink: 0 }}
-              >
-                {isZh ? '选择目录' : 'Browse'}
-              </Button>
+                icon={<PhiIcons.entity.folder size={18} aria-hidden />}
+              />
               {savedReferenceRoot && savedReferenceRoot !== defaultReferenceRoot ? (
-                <Button
-                  size="small"
-                  variant="text"
+                <StorageIconAction
+                  label={isZh ? '恢复默认' : 'Reset'}
                   disabled={loading || saving}
+                  dataAction="reset-reference-root"
                   onClick={() => void resetReferenceRoot()}
-                  sx={{ height: 40, flexShrink: 0 }}
-                >
-                  {isZh ? '恢复默认' : 'Reset'}
-                </Button>
+                  icon={<PhiIcons.action.refresh size={18} aria-hidden />}
+                />
               ) : null}
             </Stack>
           </Stack>
         ) : null}
 
         <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
-          <Button
-            size="small"
-            variant="contained"
+          <StorageIconAction
+            label={isZh ? '保存路径配置' : 'Save Storage Settings'}
+            color="primary"
             disabled={loading || saving || !dirty}
+            dataAction="save-storage-settings"
             onClick={() => void save()}
-            startIcon={saving ? <CircularProgress size={14} color="inherit" /> : undefined}
-          >
-            {isZh ? '保存路径配置' : 'Save Storage Settings'}
-          </Button>
+            icon={
+              saving ? (
+                <CircularProgress size={16} color="inherit" />
+              ) : (
+                <PhiIcons.action.save size={18} aria-hidden />
+              )
+            }
+          />
         </Stack>
 
         {probeResult ? (
