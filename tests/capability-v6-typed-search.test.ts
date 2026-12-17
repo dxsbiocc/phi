@@ -10,7 +10,10 @@ import {
   inferModuleFamilyAndOperation,
   inferWrapperKind
 } from '../src/main/agent/packages/capability-index-store'
-import { createSearchV6SessionState } from '../src/main/agent/packages/capability-search-v6-state'
+import {
+  createSearchV6SessionState,
+  formatCapabilitySearchResultForModel
+} from '../src/main/agent/packages/capability-search-v6-state'
 import { createCapabilityService } from '../src/main/agent/packages/capability-service'
 import type { LocalRegistry, RegistryPackageEntry } from '../src/main/agent/packages/installer-types'
 import { rankWrapperEntries } from '../src/main/agent/wrappers/composition/search'
@@ -632,4 +635,40 @@ test('round-4 audit: familyId-only browse without query and native Windows L1 wr
     false,
     'broad search on native Windows must filter out incompatible wrappers'
   )
+})
+
+test('strict 2-step names-only Turn 1 and direct-name Turn 2 detail contract', async () => {
+  const svc = createTestService()
+  const sid = 'Sess-MixedCase-V6'
+
+  // 1. Standard Turn 1 returns ONLY compact kind:shortName strings (zero summary/UUID/detailRef)
+  const listRes = await svc.search({ runtimeSessionId: sid, type: 'wrapper', query: 'samtools sort' }, CTX)
+  const listParsed = JSON.parse(formatCapabilitySearchResultForModel(listRes))
+  assert.ok(Array.isArray(listParsed.candidates) && listParsed.candidates.length > 0)
+  assert.equal(listParsed.candidates[0], 'module:samtools-sort')
+  assert.ok(listParsed.candidates.every((item: unknown) => typeof item === 'string'))
+  assert.equal(JSON.stringify(listParsed).includes('module-nf-core-'), false)
+  assert.equal(JSON.stringify(listParsed).includes('candidateId'), false)
+  assert.equal(JSON.stringify(listParsed).includes('detailRef'), false)
+
+  // 2. Family overview returns { family, candidates: ['module:<family>-<op>', ...] } with NO nextCursor
+  const famRes = await svc.search({ runtimeSessionId: sid, type: 'wrapper', query: 'samtools', limit: 2 }, CTX)
+  const famParsed = JSON.parse(formatCapabilitySearchResultForModel(famRes))
+  assert.equal(famParsed.family, 'samtools')
+  assert.equal(famParsed.nextCursor, undefined)
+  assert.ok(famParsed.candidates.includes('module:samtools-sort'))
+  assert.ok(famParsed.candidates.includes('module:samtools-flagstat'))
+
+  // 3. Turn 2 detail accepts kind:name, bare shortName, slash form, and legacy detailRef even with mixed-case sessionId
+  for (const ref of ['module:samtools-sort', 'samtools-sort', 'module:samtools/sort']) {
+    const dRes = await svc.search({ runtimeSessionId: sid, detail: ref }, CTX)
+    const dParsed = JSON.parse(formatCapabilitySearchResultForModel(dRes))
+    assert.equal(dParsed.name, 'samtools-sort')
+    assert.equal(dParsed.kind, 'module')
+    assert.ok(typeof dParsed.description === 'string' && dParsed.description.length > 0)
+    assert.ok(typeof dParsed.invoke === 'string' && dParsed.invoke.includes('nf-core/modules/samtools-sort'))
+    assert.ok(typeof dParsed.candidateId === 'string' && dParsed.candidateId.length > 0)
+    assert.equal(dParsed.candidates, undefined)
+    assert.equal(dParsed.errors, undefined)
+  }
 })

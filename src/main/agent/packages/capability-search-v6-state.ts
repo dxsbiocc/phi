@@ -76,15 +76,11 @@ function buildInvokeGuidance(candidate: CapabilityCandidate, canonicalWrapperId?
     : `Install via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }) to enable this plugin.`
 }
 
-function clampOneLine(text: string, max = 120): string {
-  const clean = text.replace(/\s+/g, ' ').trim()
-  return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean
-}
-
 /**
  * Compact model-facing JSON formatter for `capability_search`:
- * - Turn 1 list: up to 10 short-name candidates (`samtools-sort`, `bowtie-align`, no `module-nf-core-` prefix), minimal fields.
- * - Turn 2 detail: ONLY `{ name, kind, description, invoke, candidateId?, tools? }` without envelope clutter.
+ * - Turn 1 list: up to 10 names ONLY (`"module:samtools-sort"`, `"subworkflow:bam-stats-samtools"`, etc.) — zero summary/UUID/detailRef bloat.
+ * - Family browse: `{ family, candidates: ["module:<family>-<op>", ...] }` ONLY — exact detail-ready names, no `nextCursor`.
+ * - Turn 2 detail: `{ name, kind, description, invoke, candidateId?, tools? }` ONLY.
  */
 export function formatCapabilitySearchResultForModel(raw: unknown): string {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return JSON.stringify(raw)
@@ -104,34 +100,31 @@ export function formatCapabilitySearchResultForModel(raw: unknown): string {
     }
     return JSON.stringify(out)
   }
+  const ov = res.familyOverview as { familyId?: string; totalVisible?: number; operations?: string[] } | undefined
+  if (ov && typeof ov.familyId === 'string' && Array.isArray(ov.operations) && ov.operations.length > 0) {
+    const fam = ov.familyId
+    const out: Record<string, unknown> = {
+      family: fam,
+      candidates: ov.operations.map((op) => `module:${fam}-${op}`),
+      ...(typeof res.notice === 'string' && res.notice ? { notice: res.notice } : {}),
+      ...(Array.isArray(res.errors) && res.errors.length > 0 ? { errors: res.errors } : {})
+    }
+    return JSON.stringify(out)
+  }
   const rawCandidates = Array.isArray(res.candidates) ? res.candidates : []
   const candidates = rawCandidates.map((item) => {
-    if (!item || typeof item !== 'object') return item
+    if (typeof item === 'string') return item
+    if (!item || typeof item !== 'object') return String(item)
     const c = item as Record<string, unknown>
     const type = typeof c.type === 'string' ? c.type : 'wrapper'
     const id = typeof c.id === 'string' ? c.id : ''
-    const status = typeof c.nextAction === 'string' ? c.nextAction : c.installed ? 'ready' : 'install'
-    return {
-      name: formatShortCapabilityName(type, id),
-      kind: typeof c.wrapperKind === 'string' ? c.wrapperKind : type,
-      summary: clampOneLine(typeof c.summary === 'string' ? c.summary : '', 120),
-      status,
-      ...(typeof c.stageNote === 'string' ? { stageNote: c.stageNote } : {}),
-      ...(typeof c.detailRef === 'string' ? { detailRef: c.detailRef } : {}),
-      ...(typeof c.candidateId === 'string' ? { candidateId: c.candidateId } : {}),
-      ...(c.invokeHint !== undefined ? { invokeHint: c.invokeHint } : {}),
-      ...(Array.isArray(c.activeTools) && c.activeTools.length > 0 ? { activeTools: c.activeTools } : {}),
-      ...(Array.isArray(c.deferredTools) && c.deferredTools.length > 0 ? { deferredTools: c.deferredTools } : {})
-    }
+    const kind = typeof c.wrapperKind === 'string' ? c.wrapperKind : type
+    return `${kind}:${formatShortCapabilityName(type, id)}`
   })
-  const ov = res.familyOverview as { familyId?: string; totalVisible?: number; operations?: string[] } | undefined
-  const overviewCoversAll =
-    ov !== undefined && Array.isArray(ov.operations) && typeof ov.totalVisible === 'number' && ov.operations.length >= ov.totalVisible
   const out: Record<string, unknown> = {
     candidates,
-    ...(ov ? { familyOverview: { family: ov.familyId, total: ov.totalVisible, operations: ov.operations } } : {}),
     ...(typeof res.didYouMeanFamily === 'string' ? { didYouMeanFamily: res.didYouMeanFamily } : {}),
-    ...(typeof res.nextCursor === 'string' && !overviewCoversAll ? { nextCursor: res.nextCursor } : {}),
+    ...(typeof res.nextCursor === 'string' ? { nextCursor: res.nextCursor } : {}),
     ...(typeof res.notice === 'string' && res.notice ? { notice: res.notice } : {}),
     ...(Array.isArray(res.errors) && res.errors.length > 0 ? { errors: res.errors } : {})
   }
@@ -139,17 +132,18 @@ export function formatCapabilitySearchResultForModel(raw: unknown): string {
 }
 
 /**
- * Enforces the v6 §6.1 4,000-character JSON-safe text budget on search candidates
- * without ever truncating JSON structure or dropping required identifiers.
+ * Enforces the v6 §6.1 4,000-character JSON-safe text budget on Turn-1 compact
+ * name-only search candidates without prematurely truncating a 10-item page.
  */
 export function fitCandidatesToTextBudget(
   candidates: readonly CapabilityCandidate[],
   maxChars: number = MAX_SEARCH_RESPONSE_CHARS
 ): CapabilityCandidate[] {
   const out: CapabilityCandidate[] = []
-  let used = 256 // reserve overhead for envelope fields
+  let used = 128 // reserve overhead for envelope fields
   for (const candidate of candidates) {
-    const cost = JSON.stringify(candidate).length + 2
+    const kind = candidate.wrapperKind ?? candidate.type
+    const cost = kind.length + formatShortCapabilityName(candidate.type, candidate.id).length + 6
     if (out.length > 0 && used + cost > maxChars) break
     out.push(candidate)
     used += cost
@@ -348,6 +342,7 @@ export function createSearchV6SessionState(generationProvider: () => string): Se
     string,
     { sessionId: string; createdAt: number; summary: CapabilityDetailSummary }
   >()
+  const detailAliases = new Map<string, string>()
   const cursors = new Map<
     string,
     { sessionId: string; createdAt: number; remaining: CapabilityCandidate[]; pageSize: number }
@@ -361,6 +356,9 @@ export function createSearchV6SessionState(generationProvider: () => string): Se
     for (const [k, v] of cursors) if (now - v.createdAt > ttl) cursors.delete(k)
     while (details.size > 512) details.delete(details.keys().next().value!)
     while (cursors.size > 128) cursors.delete(cursors.keys().next().value!)
+    for (const [aliasKey, targetKey] of detailAliases) {
+      if (!details.has(targetKey)) detailAliases.delete(aliasKey)
+    }
   }
 
   return {
@@ -405,16 +403,34 @@ export function createSearchV6SessionState(generationProvider: () => string): Se
           summary: `${summaryObj.summary.slice(0, nextLen).trimEnd()}…`
         }
       }
-      details.set(`${sessionId}\0${ref}`, {
+      const primaryKey = `${sessionId}\0${ref}`
+      details.set(primaryKey, {
         sessionId,
         createdAt: Date.now(),
         summary: summaryObj
       })
+      const kind = candidate.wrapperKind ?? candidate.type
+      const putAlias = (alias: string, overwrite = true): void => {
+        const key = `${sessionId}\0${alias.toLowerCase()}`
+        if (overwrite || !detailAliases.has(key)) detailAliases.set(key, primaryKey)
+      }
+      putAlias(`${kind}:${shortName}`)
+      putAlias(`${candidate.type}:${shortName}`)
+      putAlias(candidate.id)
+      if (canonicalWrapperId) putAlias(canonicalWrapperId)
+      putAlias(shortName, false)
       return ref
     },
     getDetail(sessionId, detailRef) {
       prune()
-      return details.get(`${sessionId}\0${detailRef}`)?.summary
+      const trimmed = detailRef.trim()
+      const direct = details.get(`${sessionId}\0${trimmed}`)
+      if (direct) return direct.summary
+      const lower = trimmed.toLowerCase()
+      const targetKey =
+        detailAliases.get(`${sessionId}\0${lower}`) ??
+        detailAliases.get(`${sessionId}\0${lower.replace(/\//g, '-')}`)
+      return targetKey ? details.get(targetKey)?.summary : undefined
     },
     createCursor(sessionId, remaining, pageSize) {
       prune()

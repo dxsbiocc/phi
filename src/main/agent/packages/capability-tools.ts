@@ -45,13 +45,13 @@ export function buildCapabilityTools(
   const pendingRefreshByCandidateId = new Map<string, unknown>()
   const searchProperties = {
     query: { type: 'string', minLength: 1, maxLength: 500 },
-    limit: { type: 'integer', minimum: 1, maximum: 20 }
+    limit: { type: 'integer', minimum: 1, maximum: 10 }
   }
   return [
     tool(
       'capability_search',
       '查找应用模块',
-      'Search Phi wrappers, MCP connectors, skills, and plugins. Usually 1-2 calls total: Call 1 returns up to 10 compact candidates (short names like samtools-sort, bowtie-align) so you can pick the right tool directly; if not in the first 10, page with cursor="<nextCursor>". Call 2 (optional): detail="<detailRef>" returns ONLY the tool description and exact invocation method. Never fire parallel hedging searches or repeatedly re-search subcommands—if a tool family (e.g. samtools) is found or installed, unlisted subcommands can be run or wrapped directly in its environment. Set includeExternal=true only when official catalogs have no suitable skill.',
+      'Search Phi wrappers, MCP connectors, skills, and plugins in a strict 2-step flow. Call 1 returns up to 10 tool names only (e.g. "module:samtools-sort", "subworkflow:bam-stats-samtools", "workflow:scrnaseq"); if not in the first 10, page with cursor="<nextCursor>". Call 2: pass the chosen name directly to detail (e.g. detail="module:samtools-sort") to get its description, invocation method, and candidateId. STOP as soon as detail confirms a matching capability (or a family overview already lists the operations)—immediately answer or call capability_install; NEVER run extra exploratory searches, parallel hedging searches, or fetch detail for every item in a list/overview. If a tool family (e.g. samtools) is found or installed, unlisted subcommands can be run or wrapped directly in its environment without re-searching. Set includeExternal=true only when official catalogs have no suitable skill.',
       CAPABILITY_HOST_METHODS.search,
       [],
       {
@@ -87,7 +87,7 @@ export function buildCapabilityTools(
           minLength: 1,
           maxLength: 200,
           description:
-            'Read-only detailRef from Call 1 (mutually exclusive with query/cursor). Returns only the full description and invocation method.'
+            'Tool name from Call 1 (e.g. "module:samtools-sort", "subworkflow:bam-stats-samtools", or "samtools-sort") to fetch its full description, invocation method, and candidateId (mutually exclusive with query/cursor).'
         },
         cursor: {
           type: 'string',

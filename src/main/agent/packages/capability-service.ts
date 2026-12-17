@@ -407,7 +407,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     const selected: TypedUnifiedSelectionItem[] = (
       typedOutcome?.selected ??
       selectUnifiedEntries({ preferred, localByKey, regIndex, localIndex, query: input.query, limit: input.limit + 20, officialMatches: official.matches })
-    ).slice(0, Math.max(input.limit * 3, 24))
+    ).slice(0, Math.max(input.limit * 3, typedOutcome?.familyOverview ? 120 : 24))
     const allCandidates = await Promise.all(
       selected.map(async ({ registry, entry, suite, local, wrapperKind, familyId, stageNote }) => {
         let built: CapabilityCandidate
