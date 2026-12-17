@@ -22,8 +22,14 @@ import {
   DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT,
   DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED,
   DEFAULT_PREVENT_SLEEP_DURING_RUNS,
+  DEFAULT_PROJECT_PERMISSION_MODE,
   DEFAULT_SHOW_COMPATIBLE_AGENTS
 } from '../../shared/appSettingsTypes'
+import {
+  isValidGlobalSecurityPolicy,
+  normalizeGlobalSecurityPolicy,
+  type ToolPermissionMode
+} from '../../shared/tool-policy'
 import {
   isAppUpdateSourceMode,
   normalizeAppUpdateCustomMirrorUrl,
@@ -84,6 +90,14 @@ function fileOpenConversationLayout(value: unknown): PhiAppSettings['fileOpenCon
   return value === 'sidebar' || value === 'tab' ? value : DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT
 }
 
+function isPermissionModeValue(value: unknown): value is ToolPermissionMode {
+  return value === 'ask' || value === 'auto' || value === 'full'
+}
+
+function normalizeProjectPermissionMode(value: unknown): ToolPermissionMode {
+  return isPermissionModeValue(value) ? value : DEFAULT_PROJECT_PERMISSION_MODE
+}
+
 function hasOwnSetting(raw: Record<string, unknown>, key: keyof PhiAppSettingsPatch): boolean {
   return Object.prototype.hasOwnProperty.call(raw, key)
 }
@@ -108,6 +122,8 @@ function appSettingsFromRaw(raw: Record<string, unknown>, agentDir: string): Phi
     ),
     showCompatibleAgents: booleanSetting(raw.showCompatibleAgents, DEFAULT_SHOW_COMPATIBLE_AGENTS),
     fileOpenConversationLayout: fileOpenConversationLayout(raw.fileOpenConversationLayout),
+    defaultProjectPermissionMode: normalizeProjectPermissionMode(raw.defaultProjectPermissionMode),
+    globalSecurityPolicy: normalizeGlobalSecurityPolicy(raw.globalSecurityPolicy),
     appUpdateSource: normalizeAppUpdateSourceMode(raw.appUpdateSource, DEFAULT_APP_UPDATE_SOURCE),
     appUpdateCustomMirrorUrl:
       typeof raw.appUpdateCustomMirrorUrl === 'string'
@@ -242,6 +258,20 @@ export function updateAppSettings(patch: unknown, agentDir = getPhiAgentDir()): 
       throw new Error('打开文件时的对话布局设置无效')
     }
     nextRaw.fileOpenConversationLayout = patch.fileOpenConversationLayout
+  }
+
+  if (hasOwnSetting(patch, 'defaultProjectPermissionMode')) {
+    if (!isPermissionModeValue(patch.defaultProjectPermissionMode)) {
+      throw new Error('默认项目安全策略设置无效')
+    }
+    nextRaw.defaultProjectPermissionMode = patch.defaultProjectPermissionMode
+  }
+
+  if (hasOwnSetting(patch, 'globalSecurityPolicy')) {
+    if (!isValidGlobalSecurityPolicy(patch.globalSecurityPolicy)) {
+      throw new Error('全局安全规则配置无效')
+    }
+    nextRaw.globalSecurityPolicy = normalizeGlobalSecurityPolicy(patch.globalSecurityPolicy)
   }
 
   if (hasOwnSetting(patch, 'appUpdateSource')) {

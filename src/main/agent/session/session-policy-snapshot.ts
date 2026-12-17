@@ -1,10 +1,12 @@
 import {
   BUILTIN_READ_ONLY_TOOL_CLASSIFICATIONS,
+  hasGlobalSecurityRules,
   type OutsideProjectGrant,
   type ToolClassification,
   type ToolPermissionMode,
   type ToolPolicySnapshot
 } from '../../../shared/tool-policy'
+import { readAppSettings } from '../app-settings'
 import { getPhiEngine } from '../engine/in-process-engine'
 import { sharedDesktopMcpApprovalGate } from '../engine/kernel-host/desktop-mcp-approval-gate'
 import { SessionRoutingEngine } from '../engine/session-routing-engine'
@@ -260,6 +262,7 @@ export function buildSessionToolPolicySnapshot(input: {
     effectivePhiSessionId
   )
   const failClosed = params.policySnapshot?.failClosedUnknownTools
+  const globalRules = params.policySnapshot?.globalRules ?? readAppSettings().globalSecurityPolicy
   const version = peekVersion
     ? Math.max(1, currentPolicySnapshotVersion(versionKey))
     : nextPolicySnapshotVersion(versionKey)
@@ -269,7 +272,8 @@ export function buildSessionToolPolicySnapshot(input: {
     ...(projectRoot ? { projectRoot } : {}),
     toolClassifications,
     ...(failClosed?.length ? { failClosedUnknownTools: [...failClosed] } : {}),
-    ...(outsideProjectGrants.length > 0 ? { outsideProjectGrants } : {})
+    ...(outsideProjectGrants.length > 0 ? { outsideProjectGrants } : {}),
+    ...(hasGlobalSecurityRules(globalRules) ? { globalRules } : {})
   }
 }
 
@@ -342,6 +346,20 @@ export async function pushProjectToolPolicy(projectId: string, projectCwd?: stri
       }
       return Boolean(projectCwd && target.params.cwd === projectCwd)
     },
+    (target) =>
+      buildSessionToolPolicySnapshot({
+        logicalSessionId: target.logicalSessionId,
+        kernelSessionId: target.kernelSessionId,
+        params: target.params
+      })
+  )
+}
+
+export async function pushAllSessionsToolPolicy(): Promise<void> {
+  const engine = getPhiEngine()
+  if (!(engine instanceof SessionRoutingEngine)) return
+  await engine.pushToolPolicyForMatchingSessions(
+    () => true,
     (target) =>
       buildSessionToolPolicySnapshot({
         logicalSessionId: target.logicalSessionId,

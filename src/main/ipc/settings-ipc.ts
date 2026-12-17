@@ -1,9 +1,11 @@
 import type { IpcMain } from 'electron'
 
 import { IPC } from '../../shared/ipcChannels'
+import { isRecord } from '../../shared/guards'
 import { readAppSettings, updateAppSettings } from '../agent/app-settings'
 import { getModelAvailability, setModelEnabled } from '../agent/model-management'
 import { getPhiEngine } from '../agent/engine/in-process-engine'
+import { pushAllSessionsToolPolicy } from '../agent/session/session-policy-snapshot'
 
 export interface SettingsIpcOptions {
   ipcMain: Pick<IpcMain, 'handle'>
@@ -21,6 +23,9 @@ export function registerSettingsIpc(options: SettingsIpcOptions): void {
   ipcMain.handle(IPC.settings.update, async (_, patch: unknown) => {
     const settings = updateAppSettings(patch, AGENT_DIR)
     syncPreventSleepBlocker()
+    if (isRecord(patch) && Object.prototype.hasOwnProperty.call(patch, 'globalSecurityPolicy')) {
+      void pushAllSessionsToolPolicy().catch(() => undefined)
+    }
     return settings
   })
   ipcMain.handle(IPC.settings.webSearchGet, async () =>

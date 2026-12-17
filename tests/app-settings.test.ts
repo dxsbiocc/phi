@@ -6,8 +6,10 @@ import test, { beforeEach, afterEach } from 'node:test'
 
 import {
   DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT,
+  DEFAULT_GLOBAL_SECURITY_POLICY,
   DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED,
-  DEFAULT_PREVENT_SLEEP_DURING_RUNS
+  DEFAULT_PREVENT_SLEEP_DURING_RUNS,
+  DEFAULT_PROJECT_PERMISSION_MODE
 } from '../src/shared/appSettingsTypes'
 import {
   getAppSettingsPath,
@@ -45,7 +47,9 @@ test('app settings provide general preference defaults', () => {
       fileOpenConversationLayout: DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT,
       appUpdateSource: 'auto',
       appUpdateCustomMirrorUrl: '',
-      modelAvailability: { disabledProviders: [], disabledModels: [] }
+      modelAvailability: { disabledProviders: [], disabledModels: [] },
+      defaultProjectPermissionMode: DEFAULT_PROJECT_PERMISSION_MODE,
+      globalSecurityPolicy: DEFAULT_GLOBAL_SECURITY_POLICY
     })
   })
 })
@@ -81,7 +85,9 @@ test('app settings update general preferences while preserving unknown fields', 
       fileOpenConversationLayout: 'tab',
       appUpdateSource: 'auto',
       appUpdateCustomMirrorUrl: '',
-      modelAvailability: { disabledProviders: [], disabledModels: [] }
+      modelAvailability: { disabledProviders: [], disabledModels: [] },
+      defaultProjectPermissionMode: DEFAULT_PROJECT_PERMISSION_MODE,
+      globalSecurityPolicy: DEFAULT_GLOBAL_SECURITY_POLICY
     })
     assert.deepEqual(raw.custom, { keep: true })
     assert.equal(raw.noProjectTaskFolder, noProjectTaskFolder)

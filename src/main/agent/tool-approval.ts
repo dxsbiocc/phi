@@ -5,10 +5,12 @@ import { BrowserWindow } from 'electron'
 import {
   BUILTIN_READ_ONLY_TOOL_CLASSIFICATIONS,
   decideToolPolicy,
+  hasGlobalSecurityRules,
   type ToolClassification,
   type ToolPolicySnapshot
 } from '../../shared/tool-policy'
 import { writeAppLog } from './app-logger'
+import { readAppSettings } from './app-settings'
 import {
   stripLeadingBashOwnershipHeaders,
   stripLeadingPowershellOwnershipHeaders
@@ -715,6 +717,7 @@ function evaluateLegacyLocalPolicy(input: {
     ...(classified ? { [event.toolName]: classified } : {})
   }
   const grantDirs = sessionId ? sessionOutsideProjectGrants.list(sessionId) : []
+  const globalRules = readAppSettings().globalSecurityPolicy
   const snapshot: ToolPolicySnapshot = {
     version: 1,
     permissionMode: shouldGate && !shouldGate() ? 'auto' : 'ask',
@@ -728,7 +731,8 @@ function evaluateLegacyLocalPolicy(input: {
             readOnly: true as const
           }))
         }
-      : {})
+      : {}),
+    ...(hasGlobalSecurityRules(globalRules) ? { globalRules } : {})
   }
   const decision = decideToolPolicy(snapshot, {
     toolName: event.toolName,

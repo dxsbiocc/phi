@@ -413,7 +413,7 @@ test('general settings shows current-session compaction controls', () => {
   assert.match(markup, /aria-label="压缩当前会话上下文"/)
 })
 
-test('settings dialog renders project permission controls without hiding defaults', () => {
+test('settings dialog renders global security policy center and compact project audit controls', () => {
   const project: Project = {
     id: 'project-1',
     name: 'test',
@@ -438,12 +438,14 @@ test('settings dialog renders project permission controls without hiding default
     models: [model]
   })
 
+  assert.match(markup, /新建项目默认策略/)
+  assert.match(markup, /全局安全规则/)
   assert.match(markup, /项目权限/)
-  assert.match(markup, /安全策略/)
-  assert.match(markup, /默认模型/)
-  assert.match(markup, /思考等级/)
-  assert.match(markup, /放宽项目工具限制/)
+  assert.match(markup, /全部设为询问/)
   assert.match(markup, /\/Users\/example\/Downloads\/Work\/App\/Phi/)
+  assert.doesNotMatch(markup, /当前没有待审批操作/)
+  assert.doesNotMatch(markup, /默认模型/)
+  assert.doesNotMatch(markup, /思考等级/)
 })
 
 test('memory settings list each project with lesson recording tied to project memory', () => {

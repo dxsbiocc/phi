@@ -22,7 +22,10 @@ import {
 } from '@mui/material'
 import { PhiIcons } from '../icons'
 import type { ModelOption, PhiAppSettingsPatch, ProviderAuthStatus } from '../types'
-import type { FileOpenConversationLayout } from '../../../shared/appSettingsTypes'
+import type {
+  FileOpenConversationLayout,
+  GlobalSecurityPolicy
+} from '../../../shared/appSettingsTypes'
 import type { SavedCustomProviderConfig } from '../../../shared/customProviderTypes'
 import type {
   PermissionMode,
@@ -469,6 +472,8 @@ type SettingsDialogProps = {
   nextActionSuggestionsEnabled: boolean
   showCompatibleAgents?: boolean
   fileOpenConversationLayout: FileOpenConversationLayout
+  defaultProjectPermissionMode?: PermissionMode
+  globalSecurityPolicy?: GlobalSecurityPolicy
   isSavingAppSettings: boolean
   onUpdateAppSettings: (patch: PhiAppSettingsPatch) => void
   onPickNoProjectTaskFolder: () => void
@@ -516,6 +521,8 @@ function SettingsDialog({
   nextActionSuggestionsEnabled,
   showCompatibleAgents = false,
   fileOpenConversationLayout,
+  defaultProjectPermissionMode,
+  globalSecurityPolicy,
   isSavingAppSettings,
   onUpdateAppSettings,
   onPickNoProjectTaskFolder,
@@ -689,6 +696,10 @@ function SettingsDialog({
               onUpdateProjectDefaults={onUpdateProjectDefaults}
               onOpenApprovalSession={onOpenApprovalSession}
               onRespondApproval={onRespondApproval}
+              defaultProjectPermissionMode={defaultProjectPermissionMode}
+              globalSecurityPolicy={globalSecurityPolicy}
+              isSavingAppSettings={isSavingAppSettings}
+              onUpdateAppSettings={onUpdateAppSettings}
             />
           )}
           {category === 'memory' && (

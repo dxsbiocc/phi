@@ -1,3 +1,8 @@
+import {
+  evaluateGlobalCommandAllowlist,
+  evaluateGlobalDenyAndProtectedPathRules,
+  isValidGlobalSecurityPolicy
+} from './global-rules'
 import { isValidOutsideProjectGrant, matchesOutsideProjectGrants } from './outside-project'
 import { isValidRiskAssessment, type RiskAssessment } from './risk'
 import type {
@@ -108,7 +113,11 @@ export function isValidToolPolicySnapshot(snapshot: unknown): snapshot is ToolPo
   if (!isPlainObject(snapshot.toolClassifications)) return false
   if (snapshot.projectRoot !== undefined && typeof snapshot.projectRoot !== 'string') return false
   if (!isOptionalStringArray(snapshot.failClosedUnknownTools)) return false
-  return isOptionalGrantArray(snapshot.outsideProjectGrants)
+  if (!isOptionalGrantArray(snapshot.outsideProjectGrants)) return false
+  if (snapshot.globalRules !== undefined && !isValidGlobalSecurityPolicy(snapshot.globalRules)) {
+    return false
+  }
+  return true
 }
 
 function lookupClassification(
@@ -229,6 +238,9 @@ function decideWithRisk(
     return { action: 'allow', reason: `permission_mode_${snapshot.permissionMode}` }
   }
 
+  const allowlisted = evaluateGlobalCommandAllowlist(snapshot, call)
+  if (allowlisted) return allowlisted
+
   if (isRisky) {
     return {
       action: 'ask',
@@ -282,6 +294,12 @@ export function decideToolPolicy(
     }
   }
 
+  // 2.5. Global security policy: command denylist and protected sensitive paths.
+  const globalRuleDecision = evaluateGlobalDenyAndProtectedPathRules(snapshot, call)
+  if (globalRuleDecision) {
+    return globalRuleDecision
+  }
+
   // 3. Plan-mode allowed draft writes (`local://` and `xd://propose`), strictly gated on planModeActive.
   if (
     call.planModeActive === true &&
@@ -319,6 +337,9 @@ export function decideToolPolicy(
   if (snapshot.permissionMode !== 'ask') {
     return { action: 'allow', reason: `permission_mode_${snapshot.permissionMode}` }
   }
+
+  const allowlisted = evaluateGlobalCommandAllowlist(snapshot, call)
+  if (allowlisted) return allowlisted
 
   if (isRisky) {
     return {

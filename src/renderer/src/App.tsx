@@ -662,6 +662,8 @@ function App(): React.JSX.Element {
     nextActionSuggestionsEnabled,
     showCompatibleAgents,
     fileOpenConversationLayout,
+    defaultProjectPermissionMode,
+    globalSecurityPolicy,
     isSavingAppSettings,
     onUpdateAppSettings,
     onPickNoProjectTaskFolder
@@ -5211,6 +5213,8 @@ function App(): React.JSX.Element {
           nextActionSuggestionsEnabled={nextActionSuggestionsEnabled}
           showCompatibleAgents={showCompatibleAgents}
           fileOpenConversationLayout={fileOpenConversationLayout}
+          defaultProjectPermissionMode={defaultProjectPermissionMode}
+          globalSecurityPolicy={globalSecurityPolicy}
           isSavingAppSettings={isSavingAppSettings}
           onUpdateAppSettings={onUpdateAppSettings}
           onPickNoProjectTaskFolder={onPickNoProjectTaskFolder}

@@ -1,3 +1,4 @@
+import type { GlobalSecurityPolicy } from './global-rules'
 import type { RiskAssessment } from './risk'
 
 export type ToolPermissionMode = 'ask' | 'auto' | 'full'
@@ -17,6 +18,7 @@ export interface ToolPolicySnapshot {
   readonly toolClassifications: Readonly<Record<string, ToolClassification>>
   readonly failClosedUnknownTools?: readonly string[]
   readonly outsideProjectGrants?: readonly OutsideProjectGrant[]
+  readonly globalRules?: GlobalSecurityPolicy
 }
 
 export interface ToolPolicyCall {
