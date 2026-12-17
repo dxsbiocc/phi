@@ -222,9 +222,9 @@ function RuntimeSidebarSection({
         expandIcon={<PhiIcons.action.expand sx={{ fontSize: 18 }} />}
         data-phi-runtime-summary="true"
         sx={{
+          width: 'calc(100% - 12px)',
           mx: 0.75,
-          px: 0.25,
-          pr: 1,
+          px: 0.75,
           py: 0,
           height: 64,
           borderRadius: 1.5,
@@ -281,7 +281,7 @@ function RuntimeSidebarSection({
           ...runtimeSidebarHoverActionSx,
           position: 'absolute',
           top: 18,
-          right: 21,
+          right: 34,
           zIndex: 1
         }}
       >

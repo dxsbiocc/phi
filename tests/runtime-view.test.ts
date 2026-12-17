@@ -312,7 +312,7 @@ test('each Jupyter service expands its notebooks from an Accordion header', () =
   )
 })
 
-test('Jupyter Accordion keeps a borderless fixed header in both expansion states', () => {
+test('Jupyter Accordion keeps a borderless fixed header aligned within the service divider', () => {
   const source = readFileSync(
     resolve(process.cwd(), 'src/renderer/src/features/runtime/RuntimeView.tsx'),
     'utf8'
@@ -322,6 +322,9 @@ test('Jupyter Accordion keeps a borderless fixed header in both expansion states
   assert.match(source, /'&\.Mui-expanded': \{ m: '0 !important' \}/)
   assert.match(source, /height: 64/)
   assert.match(source, /'&\.Mui-expanded': \{ minHeight: 64 \}/)
+  assert.match(source, /width: 'calc\(100% - 12px\)'/)
+  assert.match(source, /mx: 0\.75,\s*px: 0\.75/)
+  assert.match(source, /right: 34/)
   assert.doesNotMatch(source, /scrollbarGutter/)
 })
 
