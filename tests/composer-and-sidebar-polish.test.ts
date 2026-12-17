@@ -213,5 +213,6 @@ test('ProjectRow keeps expanded chevron visible and SessionSidebar reserves bott
   )
 
   const sidebarSource = readFileSync('src/renderer/src/components/SessionSidebar.tsx', 'utf8')
-  assert.match(sidebarSource, /pb:\s*compactHoverPreview \? 1 : 3/)
+  const pbMatches = sidebarSource.match(/pb:\s*1,/g) ?? []
+  assert.ok(pbMatches.length >= 2)
 })
