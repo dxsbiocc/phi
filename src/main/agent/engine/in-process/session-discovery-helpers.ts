@@ -13,6 +13,7 @@ import {
   type KnownDirectCapability,
   type PhiExtensionEnvironmentBinding
 } from '../phi-extension'
+import { buildDiscoveryDeliveryDedupKey } from '../phi-extension/lib/capability-discovery'
 import {
   parseMcpToolName,
   type CapabilityMcpToolSummary,
@@ -23,7 +24,10 @@ import {
   buildCapabilityCatalogSnapshot,
   type CapabilityCatalogSnapshot
 } from './capability-prerouter'
-import type { SessionResourceSnapshot } from './session-resource-input'
+import {
+  resolveSessionExecutionProfile,
+  type SessionResourceSnapshot
+} from './session-resource-input'
 import { stringValue, isRecord } from './common'
 
 export function extractInstalledPluginIdsFromInstallResult(result: unknown): string[] {
@@ -41,6 +45,8 @@ export function extractInstalledPluginIdsFromInstallResult(result: unknown): str
   }
   return [...ids].sort()
 }
+
+const DIRECT_CATALOG_TYPES = new Set(['wrapper', 'skill', 'mcp'])
 
 export function collectKnownDirectCapabilities(options: {
   readonly snapshot: SessionResourceSnapshot
@@ -63,24 +69,20 @@ export function collectKnownDirectCapabilities(options: {
       ...(w.packageId ? { packageId: w.packageId } : {})
     })
   }
-  // Plugins are bundles (providing agents/skills/wrappers/MCPs) rather than single
-  // directly-executable tools that emit `kind: 'plugin'` execution receipts, so keep
-  // them in `<phi_task_candidates>` discovery but exclude them from hard direct-intent
-  // completion constraints to avoid unsatisfiable completion blocks (e.g. "run single-cell").
+  // Plugins are bundles rather than single directly-executable tools that emit `kind: 'plugin'`
+  // receipts, so exclude them from hard direct-intent completion constraints.
   for (const pkg of options.snapshot.capabilityCatalog?.catalogPackages ?? []) {
-    if (pkg.type === 'wrapper' || pkg.type === 'skill' || pkg.type === 'mcp') {
-      pushUnique({
-        kind: pkg.type,
-        id: pkg.id,
-        source: 'official_package',
-        packageId: pkg.id
-      })
-    }
+    if (!DIRECT_CATALOG_TYPES.has(pkg.type)) continue
+    pushUnique({
+      kind: pkg.type as 'wrapper' | 'skill' | 'mcp',
+      id: pkg.id,
+      source: 'official_package',
+      packageId: pkg.id
+    })
   }
   for (const skillName of options.skillNames ?? []) {
-    if (skillName.trim()) {
-      pushUnique({ kind: 'skill', id: skillName.trim() })
-    }
+    const trimmed = skillName.trim()
+    if (trimmed) pushUnique({ kind: 'skill', id: trimmed })
   }
   for (const m of options.mcpSummaries) {
     const parsed = parseMcpToolName(m.name)
@@ -100,6 +102,7 @@ export function buildMainDiscoveryContext(options: {
   readonly hasActivePlanExecution: boolean
   readonly snapshot: SessionResourceSnapshot
   readonly permissionVersion: number
+  readonly wslAvailable?: boolean
   readonly environmentBinding?: PhiExtensionEnvironmentBinding
   readonly customToolNames: readonly string[]
   readonly sessionToolNames: readonly string[]
@@ -153,6 +156,7 @@ export function buildMainDiscoveryContext(options: {
     permissionVersion: options.permissionVersion,
     envFingerprint: options.environmentBinding?.ref ?? 'unbound',
     egressAuthorized: options.record.mcpEgressAuthorized === true,
+    ...(options.wslAvailable ? { wslAvailable: true } : {}),
     registeredTools: [...new Set([...options.customToolNames, ...options.sessionToolNames])],
     ...(workspaceFileExtensions.length > 0 ? { workspaceFileExtensions } : {}),
     ...(forbiddenIds.length > 0 ? { forbiddenIds } : {}),
@@ -312,6 +316,38 @@ export function createPlanStepDiscoveryState(options: {
   }
 }
 
+function buildPlanStepDiscoveryContext(params: {
+  cwd: string
+  prompt: string
+  executionHost: 'local' | 'ssh'
+  wslAvailable: boolean
+  capabilityCatalog: CapabilityCatalogSnapshot | undefined
+  getEgressAuthorized?: () => boolean
+  getRegisteredTools: () => readonly string[]
+  getEnvironmentRef: () => string | undefined
+  getForbiddenIds?: () => readonly string[]
+}): DiscoveryContext {
+  const forbiddenIds = params.getForbiddenIds?.()
+  const egressAuthorized = params.getEgressAuthorized?.()
+  const workspaceFileExtensions = scanWorkspaceFileExtensions(params.cwd)
+  return {
+    projectId: params.cwd,
+    taskGoal: params.prompt,
+    role: 'PlanStep',
+    mode: 'plan_execute',
+    executionHost: params.executionHost,
+    ...(egressAuthorized !== undefined ? { egressAuthorized } : {}),
+    ...(params.wslAvailable ? { wslAvailable: true } : {}),
+    platform: process.platform,
+    catalogGeneration: params.capabilityCatalog?.generation ?? 'default',
+    permissionVersion: 1,
+    envFingerprint: params.getEnvironmentRef() ?? 'unbound',
+    registeredTools: [...params.getRegisteredTools()],
+    ...(workspaceFileExtensions.length > 0 ? { workspaceFileExtensions } : {}),
+    ...(forbiddenIds && forbiddenIds.length > 0 ? { forbiddenIds } : {})
+  }
+}
+
 export function createPlanStepDiscoveryExtension(options: {
   readonly cwd: string
   readonly executionHost?: 'local' | 'ssh'
@@ -327,6 +363,12 @@ export function createPlanStepDiscoveryExtension(options: {
   let lastContextKey = ''
   const recommendedKeys = new Set<string>()
   const discoveryMode = options.mode === 'shadow' ? 'shadow' : 'inject'
+  const executionHost = options.executionHost ?? 'local'
+  const wslAvailable =
+    resolveSessionExecutionProfile({
+      isSshHost: executionHost === 'ssh',
+      workMode: 'plan_execute'
+    }).hostKind === 'wsl2'
 
   return (pi) => {
     pi.on('before_agent_start', (event) => {
@@ -334,43 +376,28 @@ export function createPlanStepDiscoveryExtension(options: {
       const capabilityCatalog = options.getCapabilityCatalog()
       const skills = options.getSkills()
       const mcpTools = options.getMcpTools?.()
-      if (
-        !capabilityCatalog &&
-        (!skills || skills.length === 0) &&
-        (!mcpTools || mcpTools.length === 0)
-      ) {
-        return undefined
-      }
+      const hasAnySource =
+        Boolean(capabilityCatalog) || Boolean(skills?.length) || Boolean(mcpTools?.length)
+      if (!hasAnySource) return undefined
 
-      const forbiddenIds = options.getForbiddenIds?.()
-      const egressAuthorized = options.getEgressAuthorized?.()
-      const executionHost = options.executionHost ?? 'local'
-      const workspaceFileExtensions = scanWorkspaceFileExtensions(options.cwd)
-      const context: DiscoveryContext = {
-        projectId: options.cwd,
-        taskGoal: event.prompt,
-        role: 'PlanStep',
-        mode: 'plan_execute',
+      const context = buildPlanStepDiscoveryContext({
+        cwd: options.cwd,
+        prompt: event.prompt,
         executionHost,
-        ...(egressAuthorized !== undefined ? { egressAuthorized } : {}),
-        platform: process.platform,
-        catalogGeneration: capabilityCatalog?.generation ?? 'default',
-        permissionVersion: 1,
-        envFingerprint: options.getEnvironmentRef() ?? 'unbound',
-        registeredTools: [...options.getRegisteredTools()],
-        ...(workspaceFileExtensions.length > 0 ? { workspaceFileExtensions } : {}),
-        ...(forbiddenIds && forbiddenIds.length > 0 ? { forbiddenIds } : {})
-      }
+        wslAvailable,
+        capabilityCatalog,
+        getEgressAuthorized: options.getEgressAuthorized,
+        getRegisteredTools: options.getRegisteredTools,
+        getEnvironmentRef: options.getEnvironmentRef,
+        getForbiddenIds: options.getForbiddenIds
+      })
       const contextKey = buildDiscoveryContextKey(context)
       if (contextKey !== lastContextKey) {
         recommendedKeys.clear()
         lastContextKey = contextKey
       }
       const catalogEntries = toCatalogEntriesFromSnapshot(
-        {
-          personaMarkdown: '',
-          ...(capabilityCatalog ? { capabilityCatalog } : {})
-        },
+        { personaMarkdown: '', ...(capabilityCatalog ? { capabilityCatalog } : {}) },
         mcpTools,
         skills
       )
@@ -389,11 +416,15 @@ export function createPlanStepDiscoveryExtension(options: {
           : undefined
       }
       for (const item of delivery.delivered) {
-        recommendedKeys.add(item.canonicalKey)
+        recommendedKeys.add(
+          buildDiscoveryDeliveryDedupKey(
+            item.canonicalKey,
+            context,
+            item.contractVerificationPending ? 'pending' : 'verified'
+          )
+        )
       }
-      return {
-        systemPrompt: [...stripped, delivery.injectedBlock]
-      }
+      return { systemPrompt: [...stripped, delivery.injectedBlock] }
     })
   }
 }

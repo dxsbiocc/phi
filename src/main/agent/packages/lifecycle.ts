@@ -23,6 +23,7 @@ import {
   removeMcpPackageConfig,
   writeMcpConfig
 } from '../mcp/package-config'
+import { refreshCapabilityIndexInstalledSegment } from './capability-index-store'
 import {
   describeMcpPackageEnvironment,
   type McpEnvironmentRecord
@@ -97,11 +98,10 @@ export async function installPackages(
       const staged = stages[index]
       options.beforeCommit?.()
       if (staged.entry.type === 'wrapper') {
-        const wrappers: StagedPackage[] = []
-        while (stages[index]?.entry.type === 'wrapper') {
-          wrappers.push(stages[index])
-          index += 1
-        }
+        let end = index
+        while (stages[end]?.entry.type === 'wrapper') end += 1
+        const wrappers = stages.slice(index, end)
+        index = end
         installStagedWrapperPackages(wrappers, agentDir, retireWrapperPackageIds)
         retireWrapperPackageIds = undefined
         installedNow.push(...wrappers.map((item) => ({ type: item.entry.type, id: item.entry.id })))
@@ -122,6 +122,7 @@ export async function installPackages(
       options.beforeCommit?.()
     }
     promoteRootToUser(plan.root, agentDir)
+    refreshCapabilityIndexInstalledSegment(agentDir)
     return listInstalledPackages({ agentDir })
   } catch (error) {
     for (const item of installedNow.reverse()) {
@@ -174,6 +175,7 @@ export function uninstallPackage(
   }
   removeInstalledPackage(type, id, { ...options, agentDir })
   collectOrphanDependencies({ ...options, agentDir })
+  refreshCapabilityIndexInstalledSegment(agentDir)
   return listInstalledPackages({ agentDir })
 }
 

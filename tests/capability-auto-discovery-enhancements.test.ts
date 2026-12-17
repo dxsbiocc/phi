@@ -4,10 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import {
-  buildActionableCapabilityPrelude,
-  CAPABILITY_PRELUDE_CUSTOM_TYPE
-} from '../src/main/agent/engine/phi-extension/lib/capability-discovery'
 import { buildCatalogBm25Index } from '../src/main/agent/engine/phi-extension/lib/capability-bm25'
 import {
   discoverTaskCapabilities,
@@ -756,13 +752,15 @@ test('Contextual capability prelude emits for installable MCP/Plugin and suppres
     },
     mode: 'inject'
   })
-  const prelude = buildActionableCapabilityPrelude(installableDelivery.delivered, catalog)
-  assert.ok(prelude, 'expected contextual prelude for installable clinical-trials MCP')
-  assert.match(prelude, /<phi_capability_prelude>/)
-  assert.match(prelude, /official:mcp:clinical-trials/)
-  assert.match(prelude, /capability_install/)
+  assert.ok(
+    installableDelivery.injectedBlock,
+    'expected <phi_task_candidates> for installable clinical-trials MCP'
+  )
+  assert.match(installableDelivery.injectedBlock, /<phi_task_candidates/)
+  assert.match(installableDelivery.injectedBlock, /official:mcp:clinical-trials/)
+  assert.match(installableDelivery.injectedBlock, /capability_install/)
 
-  // 2. When a higher-ranked callable MCP covers the task, lower-ranked installable MCPs are suppressed
+  // 2. When a higher-ranked callable MCP covers the task, it ranks #1 directly in <phi_task_candidates>
   const callableDelivery = discoverTaskCapabilities({
     catalog: [
       catalog[1]!,
@@ -791,9 +789,6 @@ test('Contextual capability prelude emits for installable MCP/Plugin and suppres
   })
   assert.equal(callableDelivery.delivered[0]?.capability.id, 'omics-sniffer')
   assert.equal(callableDelivery.delivered[0]?.availability, 'callable')
-  const suppressedPrelude = buildActionableCapabilityPrelude(callableDelivery.delivered, catalog)
-  assert.equal(suppressedPrelude, undefined)
-  assert.equal(CAPABILITY_PRELUDE_CUSTOM_TYPE, 'phi-capability-prelude')
 })
 
 test('Discovery ranking: BM25F ranks 10x workflow and SingleCell specialist in top-2 without magic bonuses, and exact tool declarations resolve STARsolo to #1', () => {

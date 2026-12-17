@@ -1641,6 +1641,7 @@ test('Adversarial Round 4: win shim eol=, env -S, purpose-clause prohibitions, p
     },
     title: 'Trimmomatic',
     summary: 'FASTQ adapter trimming',
+    wrapperKind: 'module',
     generation: 'g1',
     executionLocality: 'worker_local',
     installed: false
@@ -2112,6 +2113,7 @@ test('Full-Branch Audit Rounds 1-3 regressions: negation, shell/eval forbidden, 
         ref: { kind: 'wrapper', id: 'multiqc', source: 'official_package' },
         title: 'MultiQC',
         summary: '质控汇总报告',
+        wrapperKind: 'module',
         generation: 'g1',
         executionLocality: 'worker_local',
         installed: true

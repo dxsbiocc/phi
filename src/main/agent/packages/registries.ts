@@ -8,6 +8,7 @@ import { readGithubSources, type GithubSourceRecord } from './github-source-stor
 import type { LocalRegistry, RegistryTrustTier } from './installer-types'
 import { errorMessage, isRecord } from './installer-utils'
 import { readRegistry } from './registry'
+import { invalidateCapabilityIndex } from './capability-index-store'
 import { OFFICIAL_REGISTRY_ID } from './official-registry'
 import { syncPreferredOfficialRegistry } from './official-website-registry'
 
@@ -296,6 +297,7 @@ export function addKnownRegistry(
     addedAt
   }
   writeKnownRegistries({ version: 1, registries: [...state.registries, entry] }, options.agentDir)
+  invalidateCapabilityIndex(options.agentDir)
   return entry
 }
 
@@ -311,6 +313,7 @@ export function removeKnownRegistry(
   const registries = state.registries.filter((entry) => entry.id !== id)
   if (registries.length === state.registries.length) return false
   writeKnownRegistries({ version: 1, registries }, options.agentDir)
+  invalidateCapabilityIndex(options.agentDir)
   return true
 }
 
@@ -457,28 +460,28 @@ function writeKnownRegistries(state: KnownRegistriesState, agentDir = getPhiAgen
   }
 }
 
+function isKnownRegistryEntry(
+  entry: unknown,
+  ids: ReadonlySet<string>,
+  paths: ReadonlySet<string>
+): entry is { id: string; kind: 'directory'; path: string; addedAt: string } {
+  if (!isRecord(entry) || !hasExactKeys(entry, ['id', 'kind', 'path', 'addedAt'])) return false
+  if (typeof entry.id !== 'string' || !/^[a-f0-9]{16}$/.test(entry.id)) return false
+  if (entry.kind !== 'directory' || typeof entry.path !== 'string' || !isAbsolute(entry.path)) {
+    return false
+  }
+  if (entry.id !== registryIdForPath(entry.path)) return false
+  if (typeof entry.addedAt !== 'string' || !isIsoTimestamp(entry.addedAt)) return false
+  return !ids.has(entry.id) && !paths.has(entry.path)
+}
+
 function isKnownRegistriesState(value: unknown): value is KnownRegistriesState {
   if (!isRecord(value) || !hasExactKeys(value, ['version', 'registries'])) return false
   if (value.version !== 1 || !Array.isArray(value.registries)) return false
   const ids = new Set<string>()
   const paths = new Set<string>()
   for (const entry of value.registries) {
-    if (
-      !isRecord(entry) ||
-      !hasExactKeys(entry, ['id', 'kind', 'path', 'addedAt']) ||
-      typeof entry.id !== 'string' ||
-      !/^[a-f0-9]{16}$/.test(entry.id) ||
-      entry.kind !== 'directory' ||
-      typeof entry.path !== 'string' ||
-      !isAbsolute(entry.path) ||
-      entry.id !== registryIdForPath(entry.path) ||
-      typeof entry.addedAt !== 'string' ||
-      !isIsoTimestamp(entry.addedAt) ||
-      ids.has(entry.id) ||
-      paths.has(entry.path)
-    ) {
-      return false
-    }
+    if (!isKnownRegistryEntry(entry, ids, paths)) return false
     ids.add(entry.id)
     paths.add(entry.path)
   }
@@ -490,45 +493,26 @@ function hasExactKeys(value: Record<string, unknown>, expected: readonly string[
   return keys.length === expected.length && expected.every((key) => keys.includes(key))
 }
 
+function calendarDaysInMonth(year: number, month: number): number {
+  if (month === 2) return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28
+  return [4, 6, 9, 11].includes(month) ? 30 : 31
+}
+
 function isIsoTimestamp(value: string): boolean {
   const match =
     /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(?:Z|[+-](\d{2}):(\d{2}))$/.exec(
       value
     )
   if (!match || !Number.isFinite(Date.parse(value))) return false
-  const [
-    ,
-    yearText,
-    monthText,
-    dayText,
-    hourText,
-    minuteText,
-    secondText,
-    zoneHourText,
-    zoneMinuteText
-  ] = match
-  const year = Number(yearText)
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText, zoneH, zoneM] = match
   const month = Number(monthText)
   const day = Number(dayText)
-  const daysInMonth =
-    month === 2
-      ? year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
-        ? 29
-        : 28
-      : [4, 6, 9, 11].includes(month)
-        ? 30
-        : 31
-  return (
-    month >= 1 &&
-    month <= 12 &&
-    day >= 1 &&
-    day <= daysInMonth &&
-    Number(hourText) <= 23 &&
-    Number(minuteText) <= 59 &&
-    Number(secondText) <= 59 &&
-    (zoneHourText === undefined || Number(zoneHourText) <= 23) &&
-    (zoneMinuteText === undefined || Number(zoneMinuteText) <= 59)
-  )
+  const daysInMonth = calendarDaysInMonth(Number(yearText), month)
+  const validDate = month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth
+  const validTime = Number(hourText) <= 23 && Number(minuteText) <= 59 && Number(secondText) <= 59
+  const validZone =
+    (zoneH === undefined || Number(zoneH) <= 23) && (zoneM === undefined || Number(zoneM) <= 59)
+  return validDate && validTime && validZone
 }
 
 function emptyKnownRegistries(): KnownRegistriesState {

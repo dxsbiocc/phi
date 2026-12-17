@@ -11,7 +11,6 @@
 import {
   ASCII_STOPWORDS,
   GENERIC_TABULAR_EXTENSIONS,
-  WORKSPACE_EXTENSION_SIGNALS,
   sanitizeCapabilityMetadataText,
   sanitizeJsonStrings,
   type CanonicalCapabilityRef,
@@ -28,11 +27,7 @@ import {
   type PreCallBindingCheckResult,
   type TaskCapabilityCandidate
 } from './capability-discovery-types'
-import {
-  CAPABILITY_PRELUDE_CUSTOM_TYPE,
-  buildActionableCapabilityPreludeImpl,
-  validatePreCallExecutionBinding
-} from './capability-discovery-prelude'
+import { validatePreCallExecutionBinding } from './capability-discovery-prelude'
 import {
   PURE_CHITCHAT_RE,
   escapeRegExp,
@@ -41,12 +36,23 @@ import {
   extractQuerySignals,
   isPureAsciiTerm,
   isPureDiscussionPrompt,
-  textMatchesToken
+  scoreWorkspaceExtensionBonus
 } from './capability-discovery-query'
-import { bm25TermScore, buildCatalogBm25Index } from './capability-bm25'
+import {
+  bm25TermScore,
+  buildCatalogBm25Index,
+  getPreparedCatalog,
+  selectBm25CandidateDocIdxs
+} from './capability-bm25'
+import { codePointLength } from './capability-text-utils'
+import {
+  analyzeL1WrapperStageSignals,
+  collectKnownL1WrapperFamilies,
+  deriveEntryWrapperMeta,
+  scoreL1WrapperStageDisambiguation
+} from './capability-stage-disambiguation'
 
 export {
-  CAPABILITY_PRELUDE_CUSTOM_TYPE,
   expandQueryTokens,
   isPureDiscussionPrompt,
   sanitizeCapabilityMetadataText,
@@ -75,6 +81,18 @@ export function canonicalCapabilityKey(ref: CanonicalCapabilityRef): string {
     return `mcp:${escapeKeySegment(ref.server ?? '')}:${escapeKeySegment(ref.tool ?? ref.id)}`
   }
   return `${ref.kind}:${escapeKeySegment(ref.source ?? 'unknown')}:${escapeKeySegment(ref.packageId ?? '')}:${escapeKeySegment(ref.id)}`
+}
+
+/**
+ * Composite delivery deduplication key (§6.2):
+ * canonical candidate + delivery stage (role/mode) + evidence verification state.
+ */
+export function buildDiscoveryDeliveryDedupKey(
+  canonicalKey: string,
+  context: Pick<DiscoveryContext, 'role' | 'mode'>,
+  evidenceState: 'verified' | 'pending' = 'verified'
+): string {
+  return `${canonicalKey}|stage:${context.role}:${context.mode}|ev:${evidenceState}`
 }
 
 export function buildDiscoveryContextKey(ctx: DiscoveryContext): string {
@@ -110,7 +128,7 @@ export function buildDiscoveryContextKey(ctx: DiscoveryContext): string {
     ctx.role,
     ctx.mode,
     ctx.executionHost,
-    ctx.platform,
+    ctx.platform === 'win32' && ctx.wslAvailable ? 'win32+wsl2' : ctx.platform,
     ctx.egressAuthorized ? 'egress1' : 'egress0',
     escapeKeySegment(ctx.catalogGeneration),
     String(ctx.permissionVersion),
@@ -132,19 +150,19 @@ function entryMatchesForbiddenSet(
 ): boolean {
   if (forbidden.size === 0) return false
   const idLower = entry.ref.id.toLowerCase()
-  if (forbidden.has(idLower)) return true
-  if (forbidden.has(canonicalCapabilityKey(entry.ref).toLowerCase())) return true
   const leaf = idLower.split('/').pop()
-  if (leaf && leaf.length >= 2 && forbidden.has(leaf)) return true
-  if (entry.ref.packageId && forbidden.has(entry.ref.packageId.toLowerCase())) return true
-  if (entry.ref.server && forbidden.has(entry.ref.server.toLowerCase())) return true
-  if (entry.ref.tool && forbidden.has(entry.ref.tool.toLowerCase())) return true
-  if (entry.ref.server && entry.ref.tool) {
-    const pair = `${entry.ref.server}/${entry.ref.tool}`.toLowerCase()
-    const wire = `mcp__${entry.ref.server}__${entry.ref.tool}`.toLowerCase()
-    if (forbidden.has(pair) || forbidden.has(wire)) return true
+  const candidates: string[] = [idLower, canonicalCapabilityKey(entry.ref).toLowerCase()]
+  if (leaf && leaf.length >= 2) candidates.push(leaf)
+  for (const field of [entry.ref.packageId, entry.ref.server, entry.ref.tool]) {
+    if (field) candidates.push(field.toLowerCase())
   }
-  return false
+  if (entry.ref.server && entry.ref.tool) {
+    candidates.push(
+      `${entry.ref.server}/${entry.ref.tool}`.toLowerCase(),
+      `mcp__${entry.ref.server}__${entry.ref.tool}`.toLowerCase()
+    )
+  }
+  return candidates.some((c) => forbidden.has(c))
 }
 
 export function resolveCapabilityAvailability(
@@ -179,8 +197,26 @@ export function resolveCapabilityAvailability(
     }
   }
 
-  if (entry.platforms && entry.platforms.length > 0 && !entry.platforms.includes(ctx.platform)) {
+  // Native Windows without WSL2 does not support Nextflow-based Wrappers/Workflows.
+  const winWslReady = ctx.platform === 'win32' && ctx.wslAvailable === true
+  if (
+    (entry.ref.kind === 'wrapper' ||
+      (entry.ref.kind === 'specialist' && entry.ref.id === 'Wrapper')) &&
+    ctx.platform === 'win32' &&
+    ctx.executionHost === 'local' &&
+    !winWslReady
+  ) {
     return { availability: 'unavailable', reason: 'platform_incompatible' }
+  }
+
+  if (entry.platforms && entry.platforms.length > 0) {
+    const effectivePlatform = ctx.executionHost === 'ssh' || winWslReady ? 'linux' : ctx.platform
+    const matchesPlatform = entry.platforms.some(
+      (p) => p === effectivePlatform || p.startsWith(`${effectivePlatform}-`)
+    )
+    if (!matchesPlatform) {
+      return { availability: 'unavailable', reason: 'platform_incompatible' }
+    }
   }
 
   if (ctx.executionHost === 'ssh') {
@@ -416,42 +452,6 @@ const PREP_COST_PENALTY: Readonly<Record<'none' | 'low' | 'medium' | 'high', num
   high: -12
 }
 
-const preparedCatalogCache = new WeakMap<
-  readonly CatalogCapabilityEntry[],
-  {
-    length: number
-    deduped: Map<string, CatalogCapabilityEntry>
-    uniqueCatalog: CatalogCapabilityEntry[]
-    canonicalKeys: string[]
-  }
->()
-
-function getPreparedCatalog(catalog: readonly CatalogCapabilityEntry[]): {
-  deduped: Map<string, CatalogCapabilityEntry>
-  uniqueCatalog: CatalogCapabilityEntry[]
-  canonicalKeys: string[]
-} {
-  const cached = preparedCatalogCache.get(catalog)
-  if (cached && cached.length === catalog.length) return cached
-  const deduped = new Map<string, CatalogCapabilityEntry>()
-  const canonicalKeys: string[] = []
-  for (const entry of catalog) {
-    const key = canonicalCapabilityKey(entry.ref)
-    if (!deduped.has(key)) {
-      deduped.set(key, entry)
-      canonicalKeys.push(key)
-    }
-  }
-  const prepared = {
-    length: catalog.length,
-    deduped,
-    uniqueCatalog: [...deduped.values()],
-    canonicalKeys
-  }
-  preparedCatalogCache.set(catalog, prepared)
-  return prepared
-}
-
 /**
  * Discovers, filters, ranks, and budgets task-scoped capability candidates from
  * the complete authorized catalog snapshot (§4.2 & §4.3).
@@ -465,13 +465,15 @@ export function discoverTaskCapabilities(options: {
   /** Canonical keys already recommended in this step/run (at-most-once guard). */
   readonly alreadyRecommendedKeys?: ReadonlySet<string>
 }): DiscoveryDeliveryRecord {
-  const { catalog, context, mode = 'inject', maxCandidates = 3, maxCharsBudget = 2400 } = options
+  const { catalog, context, mode = 'inject', maxCandidates = 3, maxCharsBudget = 1200 } = options
   const contextKey = buildDiscoveryContextKey(context)
-
   // Deduplicate strictly by full canonical key (NEVER merge same-name different-source!)
   // Done before requiredDiagnostics so identical duplicate catalog entries never trigger
   // spurious `ambiguous_capability_ref`.
-  const { deduped, uniqueCatalog, canonicalKeys } = getPreparedCatalog(catalog)
+  const { deduped, uniqueCatalog, canonicalKeys } = getPreparedCatalog(
+    catalog,
+    canonicalCapabilityKey
+  )
 
   // Always compute required diagnostics independently of recommendation quota (§4.2)
   const requiredDiagnostics: Array<{
@@ -581,14 +583,59 @@ export function discoverTaskCapabilities(options: {
     )
     .filter((group) => group.length > 0)
   const scored: Array<Omit<TaskCapabilityCandidate, 'rank'>> = []
+  const hasNonTabularWorkspaceExt = workspaceExts.some(
+    (ext) =>
+      !GENERIC_TABULAR_EXTENSIONS.has(ext) &&
+      !GENERIC_TABULAR_EXTENSIONS.has(ext.endsWith('.gz') ? ext.slice(0, -3) : ext)
+  )
+  const typedWrapperStageEnabled =
+    typeof process === 'undefined' || process.env?.PHI_TYPED_WRAPPER_SEARCH !== '0'
+  const knownWrapperFamilies = typedWrapperStageEnabled
+    ? collectKnownL1WrapperFamilies(uniqueCatalog)
+    : new Set<string>()
+  const wrapperStageSignals = typedWrapperStageEnabled
+    ? analyzeL1WrapperStageSignals(context.taskGoal, knownWrapperFamilies, strippedPrompt)
+    : analyzeL1WrapperStageSignals('', knownWrapperFamilies)
+  const effectiveBm25Tokens = wrapperStageSignals.typoFamily
+    ? [...filteredDirectTokens, wrapperStageSignals.typoFamily]
+    : filteredDirectTokens
+  const baseDocIdxs: Iterable<number> =
+    hasNonTabularWorkspaceExt || preferredSet.size > 0 || uniqueCatalog.length <= 64
+      ? uniqueCatalog.keys()
+      : selectBm25CandidateDocIdxs(bm25Index, effectiveBm25Tokens, matchedSynonymGroups)
+  const candidateDocIdxSet = new Set<number>(baseDocIdxs)
+  if (
+    wrapperStageSignals.wantsBamStatsBundle ||
+    (wrapperStageSignals.wantsTrim && wrapperStageSignals.wantsFastqc) ||
+    wrapperStageSignals.asksSingleCellUpstream
+  ) {
+    for (let idx = 0; idx < uniqueCatalog.length; idx += 1) {
+      const e = uniqueCatalog[idx]!
+      if (e.ref.kind !== 'wrapper') continue
+      const k = deriveEntryWrapperMeta(e).wrapperKind
+      if (k === 'subworkflow' || k === 'workflow') candidateDocIdxSet.add(idx)
+    }
+  }
 
-  for (let docIdx = 0; docIdx < uniqueCatalog.length; docIdx += 1) {
+  for (const docIdx of candidateDocIdxSet) {
     const entry = uniqueCatalog[docIdx]!
+    if (
+      entry.ref.kind === 'wrapper' &&
+      !entry.wrapperKind &&
+      !deriveEntryWrapperMeta(entry).wrapperKind
+    ) {
+      continue
+    }
     const canonicalKey = canonicalKeys[docIdx]!
     if (options.alreadyRecommendedKeys?.has(canonicalKey)) continue
     if (entryMatchesForbiddenSet(entry, inlineProhibitedIds)) continue
+    const stageCheck = scoreL1WrapperStageDisambiguation(entry, wrapperStageSignals)
+    if (stageCheck.exclude) continue
     const avail = resolveCapabilityAvailability(entry, context)
     if (avail.availability === 'unavailable') continue
+    const evidenceState = avail.contractVerificationPending ? 'pending' : 'verified'
+    const deliveryDedupKey = buildDiscoveryDeliveryDedupKey(canonicalKey, context, evidenceState)
+    if (options.alreadyRecommendedKeys?.has(deliveryDedupKey)) continue
 
     const matchedBy: string[] = []
     let matchScore = 0
@@ -623,12 +670,13 @@ export function discoverTaskCapabilities(options: {
       if (aliasLower === idLower && exactIdMatched) continue
       const pureAscii = isPureAsciiTerm(aliasLower)
       if (pureAscii && (aliasLower.length < 3 || ASCII_STOPWORDS.has(aliasLower))) continue
+      if (!strippedTaskGoalLower.includes(aliasLower)) continue
       const matchedExact = pureAscii
         ? strippedTaskGoalLower.includes(aliasLower) &&
           new RegExp(`(?:^|[^a-z0-9_-])${escapeRegExp(aliasLower)}(?:$|[^a-z0-9_-])`, 'u').test(
             strippedTaskGoalLower
           )
-        : strippedTaskGoalLower.includes(aliasLower)
+        : true
       if (matchedExact) {
         exactMatchedAliases.add(aliasLower)
         if (!matchedBy.includes(aliasLower)) matchedBy.push(aliasLower)
@@ -686,45 +734,26 @@ export function discoverTaskCapabilities(options: {
     // Generic tabular extensions (.csv/.tsv/etc.) only act as a tie-breaker (+6) when the prompt
     // already matched a capability token, preventing unrelated prompts from spamming tabular tools.
     if (workspaceExts.length > 0 && !PURE_CHITCHAT_RE.test(context.taskGoal)) {
-      const entryInputs = new Set(
-        (entry.inputs ?? []).map((inputExt) => inputExt.toLowerCase().replace(/^\./, ''))
-      )
-      let workspaceBonus = 0
-      for (const ext of workspaceExts) {
-        const baseExt = ext.endsWith('.gz') ? ext.slice(0, -3) : ext
-        const isGenericTabular =
-          GENERIC_TABULAR_EXTENSIONS.has(ext) || GENERIC_TABULAR_EXTENSIONS.has(baseExt)
-        if (isGenericTabular && matchScore === 0) continue
-        const label = `workspace:.${ext}`
-        if (entryInputs.has(ext) || entryInputs.has(baseExt)) {
-          workspaceBonus = Math.max(workspaceBonus, isGenericTabular ? 6 : 16)
-          if (!matchedBy.includes(label)) matchedBy.push(label)
-          continue
-        }
-        const derivedSignals =
-          WORKSPACE_EXTENSION_SIGNALS[ext] ?? WORKSPACE_EXTENSION_SIGNALS[baseExt]
-        if (!derivedSignals) continue
-        let matchedSignal = false
-        for (const sig of derivedSignals) {
-          if (inlineProhibitedIds.has(sig)) continue
-          if (
-            textMatchesToken(idLower, sig) ||
-            textMatchesToken(titleLower, sig) ||
-            textMatchesToken(aliasText, sig)
-          ) {
-            workspaceBonus = Math.max(workspaceBonus, 14)
-            matchedSignal = true
-            break
-          }
-          if (textMatchesToken(summaryLower, sig) || textMatchesToken(tagText, sig)) {
-            workspaceBonus = Math.max(workspaceBonus, 10)
-            matchedSignal = true
-          }
-        }
-        if (matchedSignal && !matchedBy.includes(label)) matchedBy.push(label)
-      }
-      matchScore += workspaceBonus
+      matchScore += scoreWorkspaceExtensionBonus({
+        workspaceExts,
+        entryInputs: new Set(
+          (entry.inputs ?? []).map((inputExt) => inputExt.toLowerCase().replace(/^\./, ''))
+        ),
+        matchScore,
+        inlineProhibitedIds,
+        idLower,
+        titleLower,
+        aliasText,
+        summaryLower,
+        tagText,
+        matchedBy
+      })
     }
+
+    if (stageCheck.matchedHint && !matchedBy.includes(stageCheck.matchedHint)) {
+      matchedBy.push(stageCheck.matchedHint)
+    }
+    matchScore += stageCheck.delta
 
     // Low-confidence filter: zero candidates is a valid result (§4.2)
     if (matchScore < 6) continue
@@ -764,9 +793,17 @@ export function discoverTaskCapabilities(options: {
       ...(entry.ref.tool ? { tool: entry.ref.tool } : {})
     }
 
+    const rawSummary = sanitizeCapabilityMetadataText(entry.summary || entry.title)
+    const compactSummary =
+      rawSummary && rawSummary.length > 120 ? `${rawSummary.slice(0, 119).trimEnd()}…` : rawSummary
+
     scored.push({
       capability: safeCapabilityRef,
       canonicalKey,
+      ...(compactSummary ? { summary: compactSummary } : {}),
+      ...((entry.wrapperKind ?? deriveEntryWrapperMeta(entry).wrapperKind)
+        ? { wrapperKind: entry.wrapperKind ?? deriveEntryWrapperMeta(entry).wrapperKind }
+        : {}),
       matchedBy: matchedBy.slice(0, 6),
       inputs: entry.inputs ?? [],
       outputs: entry.outputs ?? [],
@@ -796,9 +833,84 @@ export function discoverTaskCapabilities(options: {
     score: item.score
   }))
 
+  const safeGeneration = (
+    sanitizeCapabilityMetadataText(context.catalogGeneration) ?? 'default'
+  ).replace(/"/gu, '')
+
+  // Derive concise scope diff notes when 2+ competing candidates are surfaced (§5.5).
+  const topWindow = scored.slice(0, cap)
+  const distinctKinds = new Set(
+    topWindow.map((item) =>
+      item.capability.kind === 'wrapper'
+        ? `wrapper:${item.wrapperKind ?? 'unknown'}`
+        : item.capability.kind
+    )
+  )
+  const deriveDiffNote = (c: TaskCapabilityCandidate): string | undefined => {
+    if (topWindow.length < 2) return undefined
+    const parts: string[] = []
+    if (distinctKinds.size > 1) {
+      if (c.capability.kind === 'wrapper' && c.wrapperKind === 'module') {
+        parts.push('单步模块，仅执行单项操作')
+      } else if (c.capability.kind === 'wrapper' && c.wrapperKind === 'subworkflow') {
+        parts.push('阶段子流程，串联多步产物')
+      } else if (c.capability.kind === 'wrapper' && c.wrapperKind === 'workflow') {
+        parts.push('端到端完整流程')
+      } else {
+        parts.push(`${c.capability.kind} 领域能力`)
+      }
+    }
+    if (c.capability.source) {
+      const sameIdOthers = topWindow.some(
+        (other) => other.canonicalKey !== c.canonicalKey && other.capability.id === c.capability.id
+      )
+      if (sameIdOthers) parts.push(`来源:${c.capability.source}`)
+    }
+    return parts.length > 0 ? parts.join('；') : undefined
+  }
+
+  const projectForPrompt = (c: TaskCapabilityCandidate): Record<string, unknown> => {
+    const diffNote = deriveDiffNote(c)
+    return sanitizeJsonStrings({
+      id: c.capability.id,
+      type: c.capability.kind,
+      ...(c.wrapperKind ? { wrapperKind: c.wrapperKind } : {}),
+      ...(c.summary ? { summary: c.summary } : {}),
+      ...(diffNote ? { diff: diffNote } : {}),
+      availability: c.availability,
+      ...(c.contractVerificationPending ? { contractStatus: '待核实' } : {}),
+      ...(c.nextAction
+        ? {
+            nextAction: {
+              tool: c.nextAction.tool,
+              ...(c.nextAction.example ? { args: c.nextAction.example } : {})
+            }
+          }
+        : {}),
+      ...(c.inputs.length > 0 ? { inputs: c.inputs.slice(0, 6) } : {}),
+      ...(c.outputs.length > 0 ? { outputs: c.outputs.slice(0, 6) } : {}),
+      ...(c.limitations ? { limitations: c.limitations } : {})
+    })
+  }
+
+  const renderCandidatesBlock = (items: readonly Record<string, unknown>[]): string =>
+    `<phi_task_candidates generation="${safeGeneration}">\n${JSON.stringify(items, null, 2)}\n</phi_task_candidates>`
+
+  const fitSingleItemToBudget = (
+    projected: Record<string, unknown>
+  ): Record<string, unknown> | undefined => {
+    if (codePointLength(renderCandidatesBlock([projected])) <= maxCharsBudget) return projected
+    const slim: Record<string, unknown> = { ...projected }
+    for (const optionalKey of ['limitations', 'outputs', 'inputs', 'diff', 'summary'] as const) {
+      delete slim[optionalKey]
+      if (codePointLength(renderCandidatesBlock([slim])) <= maxCharsBudget) return slim
+    }
+    return undefined
+  }
+
   const delivered: TaskCapabilityCandidate[] = []
+  const projectedItems: Record<string, unknown>[] = []
   const truncatedByBudget: string[] = []
-  let usedChars = 0
 
   for (let i = 0; i < scored.length; i += 1) {
     const candidate: TaskCapabilityCandidate = { ...scored[i]!, rank: i + 1 }
@@ -806,21 +918,28 @@ export function discoverTaskCapabilities(options: {
       truncatedByBudget.push(candidate.canonicalKey)
       continue
     }
-    const serializedLen = JSON.stringify(candidate).length
-    if (usedChars + serializedLen > maxCharsBudget && delivered.length > 0) {
+    const projected = projectForPrompt(candidate)
+    if (delivered.length === 0) {
+      const fitted = fitSingleItemToBudget(projected)
+      if (!fitted) {
+        truncatedByBudget.push(candidate.canonicalKey)
+        continue
+      }
+      delivered.push(candidate)
+      projectedItems.push(fitted)
+      continue
+    }
+    if (codePointLength(renderCandidatesBlock([...projectedItems, projected])) > maxCharsBudget) {
       truncatedByBudget.push(candidate.canonicalKey)
       continue
     }
-    usedChars += serializedLen
     delivered.push(candidate)
+    projectedItems.push(projected)
   }
 
-  const safeGeneration = (
-    sanitizeCapabilityMetadataText(context.catalogGeneration) ?? 'default'
-  ).replace(/"/gu, '')
   const injectedBlock =
-    mode === 'inject' && delivered.length > 0
-      ? `<phi_task_candidates generation="${safeGeneration}">\n${JSON.stringify(sanitizeJsonStrings(delivered), null, 2)}\n</phi_task_candidates>`
+    mode === 'inject' && projectedItems.length > 0
+      ? renderCandidatesBlock(projectedItems)
       : undefined
 
   return {
@@ -833,14 +952,4 @@ export function discoverTaskCapabilities(options: {
     requiredDiagnostics,
     ...(injectedBlock ? { injectedBlock } : {})
   }
-}
-
-export function buildActionableCapabilityPrelude(
-  delivered: readonly TaskCapabilityCandidate[],
-  catalog?: readonly CatalogCapabilityEntry[]
-): string | undefined {
-  return buildActionableCapabilityPreludeImpl(delivered, catalog, {
-    canonicalKey: canonicalCapabilityKey,
-    sanitizeText: sanitizeCapabilityMetadataText
-  })
 }

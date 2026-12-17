@@ -2,7 +2,8 @@ import { realpathSync } from 'node:fs'
 import type { ExtensionFactory, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import {
   buildPhiRemoteProjectSystemPrompt,
-  filterPersonaContextFile
+  filterPersonaContextFile,
+  renderDelegationProtocolModule
 } from '../lib/phi-main-system-prompt'
 import type { PhiWorkMode } from '../host'
 import { loadRpcPromptPolicy } from '../lib/rpc-prompt-policy-reader'
@@ -10,106 +11,21 @@ import type { RpcRuntimeConfig } from '../lib/rpc-runtime-config'
 import { rpcWorkModePrompt } from '../lib/rpc-plan-prompt'
 import {
   parseMcpToolName,
+  projectCatalogPackagesForGroupedBlock,
   renderCapabilitiesBlock,
+  renderGroupedCapabilitiesBlock,
   type CapabilityMcpToolSummary
 } from '../lib/capabilities-block'
+import { resolveExecutionProfile } from '../lib/execution-profile'
 import {
   buildDiscoveryContextKey,
+  buildDiscoveryDeliveryDedupKey,
   discoverTaskCapabilities,
   type CatalogCapabilityEntry,
   type DiscoveryContext
 } from '../lib/capability-discovery'
+import { buildRemoteCatalogEntriesFromProjection } from '../lib/catalog-projection'
 import { scanWorkspaceFileExtensions } from '../lib/workspace-data-signals'
-import type { RpcPromptCapabilities } from '../lib/rpc-prompt-policy'
-
-function buildRemoteCatalogEntries(
-  capabilities: RpcPromptCapabilities | undefined,
-  remoteMcpTools: readonly CapabilityMcpToolSummary[],
-  generation: string
-): CatalogCapabilityEntry[] {
-  const entries: CatalogCapabilityEntry[] = []
-  const installedWrapperIds = new Set<string>()
-  const installedSkillIds = new Set<string>()
-  const connectedMcpServers = new Set<string>()
-  const normMcpAlias = (value: string): string => value.trim().toLowerCase().replaceAll('_', '-')
-
-  for (const w of capabilities?.wrappers ?? []) {
-    installedWrapperIds.add(w.id)
-    entries.push({
-      ref: { kind: 'wrapper', source: 'official_package', id: w.id },
-      title: w.title,
-      summary: w.summary,
-      ...(w.tools && w.tools.length > 0 ? { aliases: w.tools } : {}),
-      generation,
-      executionLocality: 'target_bound',
-      installed: true,
-      active: true
-    })
-  }
-  for (const s of capabilities?.skills ?? []) {
-    if (s.hide === true) continue
-    installedSkillIds.add(s.name)
-    entries.push({
-      ref: { kind: 'skill', source: 'plugin', id: s.name },
-      title: s.name,
-      summary: s.description,
-      generation,
-      executionLocality: 'remote_worker_supported',
-      installed: true,
-      active: true,
-      guidanceOnly: true
-    })
-  }
-  for (const sp of capabilities?.specialists ?? []) {
-    if (sp.name === 'General') continue
-    entries.push({
-      ref: { kind: 'specialist', source: 'plugin', id: sp.name },
-      title: sp.name,
-      summary: sp.description ?? sp.delegation,
-      generation,
-      executionLocality: 'remote_worker_supported',
-      installed: true,
-      active: true
-    })
-  }
-  for (const mcp of remoteMcpTools) {
-    const server = mcp.server ?? mcp.name
-    const tool = mcp.tool ?? mcp.name
-    connectedMcpServers.add(normMcpAlias(server))
-    entries.push({
-      ref: { kind: 'mcp', source: 'plugin', id: `${server}/${tool}`, server, tool },
-      title: `${server}/${tool}`,
-      generation,
-      executionLocality: 'remote_worker_supported',
-      installed: true,
-      connected: true,
-      active: mcp.active
-    })
-  }
-  for (const pkg of capabilities?.catalogPackages ?? []) {
-    if (pkg.type === 'wrapper' && installedWrapperIds.has(pkg.id)) continue
-    if (pkg.type === 'skill' && installedSkillIds.has(pkg.id)) continue
-    if (pkg.type === 'mcp' && connectedMcpServers.has(normMcpAlias(pkg.id))) continue
-    const mergedAliases = [...(pkg.aliases ?? []), ...(pkg.tools ?? [])]
-    entries.push({
-      ref: { kind: pkg.type, source: 'official_package', packageId: pkg.id, id: pkg.id },
-      title: pkg.title,
-      summary: pkg.summary,
-      ...(pkg.tags && pkg.tags.length > 0 ? { tags: pkg.tags } : {}),
-      ...(mergedAliases.length > 0 ? { aliases: mergedAliases } : {}),
-      generation,
-      executionLocality:
-        pkg.type === 'wrapper'
-          ? 'target_bound'
-          : pkg.type === 'mcp'
-            ? 'desktop_host_bound'
-            : 'remote_worker_supported',
-      installed: pkg.installed === true,
-      active: pkg.installed === true
-    })
-  }
-  return entries
-}
 
 /** The one trusted main-prompt transform. Persona/context never enables a tool or child. */
 export function createRpcPromptExtension(
@@ -148,33 +64,18 @@ export function createRpcPromptExtension(
       api = pi
       let lastDiscoveryContextKey = ''
       const recommendedKeys = new Set<string>()
+      let cachedRenderKey = ''
+      let cachedPrefixBlocks: readonly string[] = []
+      let cachedAgentsProtocolBlock = ''
+      let cachedCapabilitiesBlock = ''
+      let cachedWorkModePrompt: string | undefined
+      let cachedRemoteCatalogEntries: CatalogCapabilityEntry[] = []
       pi.on('before_agent_start', async (event, ctx) => {
         if (ctx.agent.kind !== 'main') return
         current(ctx)
         const session = pi.pi.AgentRegistry.global().get(ctx.agent.id)!.session!
-        const files = policy.personaPath
-          ? filterPersonaContextFile({ agentsFiles: [...policy.contextFiles] }, policy.personaPath)
-              .agentsFiles
-          : [...policy.contextFiles]
         const activeToolNames = pi.getActiveTools()
-        const tools = activeToolNames.map((name) => session.getToolByName(name))
-        if (tools.some((tool) => !tool)) throw new Error('Phi prompt tool metadata is unavailable')
-        // Explicit empty skills/custom/append sources prevent foreign disk discovery;
-        // trusted skills remain described by the already-installed Phi host tools.
-        const built = await pi.pi.buildSystemPrompt({
-          cwd: runtime.projectRoot,
-          tools: tools.filter((tool) => tool !== undefined),
-          skills: [],
-          contextFiles: files,
-          customPrompt: '',
-          appendPrompt: '',
-          includeWorkspaceTree: false
-        })
-        current(ctx)
-        if (pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session !== session)
-          throw new Error('Phi prompt session changed during preparation')
         const effectiveWorkMode = options?.getActiveWorkMode?.() ?? policy.workMode
-        const workModePrompt = rpcWorkModePrompt(effectiveWorkMode, activeToolNames, hostTools)
         const activeToolSet = new Set(activeToolNames)
         const toMcpSummary = (name: string, active: boolean): CapabilityMcpToolSummary => {
           const { server, tool } = parseMcpToolName(name, session.getToolByName(name)?.label)
@@ -188,21 +89,89 @@ export function createRpcPromptExtension(
             .filter((name) => name.startsWith('mcp__') && !activeToolSet.has(name))
             .map((name) => toMcpSummary(name, false))
         ]
-        const capabilitiesBlock = renderCapabilitiesBlock({
-          mcpTools: remoteMcpTools,
-          unavailableMcpServers: policy.capabilities?.unavailableMcpServers,
-          wrappers: policy.capabilities?.wrappers,
-          skills: policy.capabilities?.skills,
-          specialists: policy.capabilities?.specialists
-        })
+        const renderKey = `${policy.nonce}|${policy.generation}|${effectiveWorkMode ?? ''}|${[...activeToolNames].sort().join(',')}|${[...(runtime.hiddenTools ?? [])].sort().join(',')}`
+        if (renderKey !== cachedRenderKey) {
+          const files = policy.personaPath
+            ? filterPersonaContextFile(
+                { agentsFiles: [...policy.contextFiles] },
+                policy.personaPath
+              ).agentsFiles
+            : [...policy.contextFiles]
+          const tools = activeToolNames.map((name) => session.getToolByName(name))
+          if (tools.some((tool) => !tool))
+            throw new Error('Phi prompt tool metadata is unavailable')
+          // Explicit empty skills/custom/append sources prevent foreign disk discovery;
+          // trusted skills remain described by the already-installed Phi host tools.
+          const built = await pi.pi.buildSystemPrompt({
+            cwd: runtime.projectRoot,
+            tools: tools.filter((tool) => tool !== undefined),
+            skills: [],
+            contextFiles: files,
+            customPrompt: '',
+            appendPrompt: '',
+            includeWorkspaceTree: false
+          })
+          current(ctx)
+          if (pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session !== session)
+            throw new Error('Phi prompt session changed during preparation')
+          cachedPrefixBlocks = buildPhiRemoteProjectSystemPrompt(
+            built.systemPrompt,
+            runtime.projectRoot,
+            runtime.projectRoot,
+            {
+              personaMarkdown: policy.personaMarkdown,
+              runtime: policy.runtime,
+              memoryBlock: policy.memoryBlock,
+              recoverySummary: policy.recoverySummary,
+              activeTools: activeToolSet
+            }
+          )
+          const hasSpecialists = (policy.capabilities?.specialists?.length ?? 0) > 0
+          cachedAgentsProtocolBlock = hasSpecialists
+            ? `<phi_agents>\n${renderDelegationProtocolModule({ wrapperSupported: true })}\n</phi_agents>`
+            : ''
+          const useGroupedLayout = process.env.PHI_GROUPED_CAPABILITIES !== '0'
+          const remoteWrappers = policy.capabilities?.wrappers ?? []
+          cachedCapabilitiesBlock = useGroupedLayout
+            ? renderGroupedCapabilitiesBlock({
+                executionProfile: resolveExecutionProfile({
+                  platform: 'linux',
+                  hostKind: 'ssh',
+                  activeTools: activeToolSet
+                }),
+                installedPlugins: policy.capabilities?.specialists,
+                installedSkills: policy.capabilities?.skills,
+                mcpTools: remoteMcpTools,
+                unavailableMcpServers: policy.capabilities?.unavailableMcpServers,
+                installedWorkflows: remoteWrappers.filter(
+                  (w) =>
+                    w.wrapperKind === 'workflow' ||
+                    w.id.startsWith('workflow-') ||
+                    w.id.includes('/workflows/')
+                ),
+                ...projectCatalogPackagesForGroupedBlock(policy.capabilities?.catalogPackages)
+              })
+            : renderCapabilitiesBlock({
+                mcpTools: remoteMcpTools,
+                unavailableMcpServers: policy.capabilities?.unavailableMcpServers,
+                wrappers: remoteWrappers,
+                skills: policy.capabilities?.skills,
+                specialists: policy.capabilities?.specialists
+              })
+          cachedWorkModePrompt = rpcWorkModePrompt(effectiveWorkMode, activeToolNames, hostTools)
+          cachedRemoteCatalogEntries = buildRemoteCatalogEntriesFromProjection(
+            policy.capabilities,
+            remoteMcpTools,
+            policy.nonce
+          )
+          cachedRenderKey = renderKey
+        }
+        const capabilitiesBlock = cachedCapabilitiesBlock
+        const workModePrompt = cachedWorkModePrompt
         let taskCandidatesBlock: string | undefined
         if (typeof event.prompt === 'string' && event.prompt.trim()) {
           const generation = policy.nonce
-          const catalogEntries = buildRemoteCatalogEntries(
-            policy.capabilities,
-            remoteMcpTools,
-            generation
-          )
+          const catalogEntries = cachedRemoteCatalogEntries
           if (catalogEntries.length > 0) {
             const workspaceFileExtensions = scanWorkspaceFileExtensions(runtime.projectRoot)
             const discoveryMode: DiscoveryContext['mode'] =
@@ -222,6 +191,7 @@ export function createRpcPromptExtension(
               permissionVersion: 1,
               envFingerprint: policy.runtime?.rootLabel ?? 'remote',
               registeredTools: activeToolNames,
+              ...(policy.egressAuthorized === true ? { egressAuthorized: true } : {}),
               ...(workspaceFileExtensions.length > 0 ? { workspaceFileExtensions } : {})
             }
             const nextKey = buildDiscoveryContextKey(discoveryContext)
@@ -237,26 +207,22 @@ export function createRpcPromptExtension(
             })
             if (delivery.injectedBlock) {
               taskCandidatesBlock = delivery.injectedBlock
-              for (const item of delivery.delivered) {
-                recommendedKeys.add(item.canonicalKey)
-              }
+              delivery.delivered.forEach((item) => {
+                recommendedKeys.add(
+                  buildDiscoveryDeliveryDedupKey(
+                    item.canonicalKey,
+                    discoveryContext,
+                    item.contractVerificationPending ? 'pending' : 'verified'
+                  )
+                )
+              })
             }
           }
         }
         return {
           systemPrompt: [
-            ...buildPhiRemoteProjectSystemPrompt(
-              built.systemPrompt,
-              runtime.projectRoot,
-              runtime.projectRoot,
-              {
-                personaMarkdown: policy.personaMarkdown,
-                runtime: policy.runtime,
-                memoryBlock: policy.memoryBlock,
-                recoverySummary: policy.recoverySummary,
-                activeTools: activeToolSet
-              }
-            ),
+            ...cachedPrefixBlocks,
+            ...(cachedAgentsProtocolBlock ? [cachedAgentsProtocolBlock] : []),
             ...(capabilitiesBlock ? [capabilitiesBlock] : []),
             ...(taskCandidatesBlock ? [taskCandidatesBlock] : []),
             ...(workModePrompt ? [workModePrompt] : [])

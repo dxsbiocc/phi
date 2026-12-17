@@ -6,7 +6,8 @@ import { createInterface } from 'node:readline'
 import { KernelProtocolCore, type FrameTransport } from '../src/kernel/protocol'
 import {
   createAppKernelSessionLaunchers,
-  createSharedConnectLease
+  createSharedConnectLease,
+  remoteCapabilityRollbackEnvironment
 } from '../src/main/agent/app-kernel-session-launchers'
 import {
   reattachRemoteKernel,
@@ -14,6 +15,7 @@ import {
   type LaunchRemoteKernelOptions,
   type ReattachRemoteKernelOptions
 } from '../src/main/agent/engine/kernel-client/remote'
+import { kernelSocketIdentity } from '../src/main/agent/engine/kernel-client/remote/launcher'
 import { KernelClientError } from '../src/main/agent/engine/kernel-client'
 import { KernelSessionFactory } from '../src/main/agent/engine/kernel-session-factory'
 import type {
@@ -131,6 +133,7 @@ function createLauncherHarness(options?: {
   let proxyClosedCount = 0
   let sessionClosedCount = 0
   const launchHellos: Array<LaunchRemoteKernelOptions['hello']> = []
+  const launchOptions: LaunchRemoteKernelOptions[] = []
   const reattachOptions: ReattachRemoteKernelOptions[] = []
 
   const sshProject = {
@@ -218,6 +221,7 @@ function createLauncherHarness(options?: {
       launchRemoteKernel: async (opts) => {
         launchCalls += 1
         launchHellos.push(opts.hello)
+        launchOptions.push(opts)
         return fakeLaunchedRemote(`kernel-full-${launchCalls}`)
       },
       reattachRemoteKernel: async (opts) => {
@@ -240,6 +244,7 @@ function createLauncherHarness(options?: {
       proxyClosedCount,
       sessionClosedCount,
       launchHellos,
+      launchOptions,
       reattachOptions
     })
   }
@@ -1128,4 +1133,102 @@ test('createSharedConnectLease replaces a dead underlying session even while ano
 
   await execLease2.close()
   assert.deepEqual(closedIds, [1, 2])
+})
+
+test('remoteCapabilityRollbackEnvironment forwards explicit 0/1 capability rollback flags to SSH kernel launch and reattach', async () => {
+  assert.deepEqual(
+    remoteCapabilityRollbackEnvironment({
+      PHI_UNIFIED_INDEX: '0',
+      PHI_GROUPED_CAPABILITIES: '0',
+      PHI_TYPED_WRAPPER_SEARCH: '1',
+      PHI_UNRELATED_SECRET: 'secret',
+      HOME: '/tmp/home'
+    }),
+    {
+      PHI_UNIFIED_INDEX: '0',
+      PHI_GROUPED_CAPABILITIES: '0',
+      PHI_TYPED_WRAPPER_SEARCH: '1'
+    }
+  )
+  assert.deepEqual(
+    remoteCapabilityRollbackEnvironment({
+      PHI_UNIFIED_INDEX: 'invalid\nvalue',
+      PHI_GROUPED_CAPABILITIES: '',
+      PHI_TYPED_WRAPPER_SEARCH: 'true'
+    }),
+    {}
+  )
+
+  const sampleDeploy = { phiVersion: '0.2.13', kernelSha256: 'a'.repeat(64) }
+  const defaultIdentity = kernelSocketIdentity(sampleDeploy, {
+    home: '/srv/home',
+    agentDir: '/srv/agent'
+  })
+  assert.equal(
+    kernelSocketIdentity(sampleDeploy, {
+      home: '/srv/home',
+      agentDir: '/srv/agent',
+      environment: { PHI_KERNEL_ADOPT_ROOTS: '/srv/runtime' }
+    }),
+    defaultIdentity,
+    'unrelated env vars must not alter kernelSocketIdentity'
+  )
+  assert.notEqual(
+    kernelSocketIdentity(sampleDeploy, {
+      home: '/srv/home',
+      agentDir: '/srv/agent',
+      environment: { PHI_GROUPED_CAPABILITIES: '0' }
+    }),
+    defaultIdentity,
+    'explicit rollback flags must isolate kernelSocketIdentity to avoid attaching to stale kernel'
+  )
+
+  const prevUnified = process.env.PHI_UNIFIED_INDEX
+  const prevGrouped = process.env.PHI_GROUPED_CAPABILITIES
+  const prevTyped = process.env.PHI_TYPED_WRAPPER_SEARCH
+  process.env.PHI_UNIFIED_INDEX = '0'
+  process.env.PHI_GROUPED_CAPABILITIES = '0'
+  process.env.PHI_TYPED_WRAPPER_SEARCH = '0'
+
+  try {
+    const harness = createLauncherHarness()
+    const params = fakeRemoteParams()
+    const ctx = {
+      afterSeq: 0,
+      hostCapabilities: ['desktop.openPath'],
+      configureClient: () => undefined
+    }
+
+    const first = await harness.launchers.launchRemote(params, ctx, new AbortController().signal)
+    await first.close()
+    const second = await harness.launchers.launchRemote(
+      params,
+      { ...ctx, afterSeq: 5 },
+      new AbortController().signal
+    )
+    await second.close()
+    await harness.launchers.close()
+
+    assert.equal(harness.stats().launchOptions.length, 1)
+    assert.deepEqual(harness.stats().launchOptions[0]?.environment, {
+      PHI_UNIFIED_INDEX: '0',
+      PHI_GROUPED_CAPABILITIES: '0',
+      PHI_TYPED_WRAPPER_SEARCH: '0',
+      PHI_KERNEL_ADOPT_ROOTS: '/srv/phi-runtime'
+    })
+    assert.equal(harness.stats().reattachOptions.length, 1)
+    assert.deepEqual(harness.stats().reattachOptions[0]?.environment, {
+      PHI_UNIFIED_INDEX: '0',
+      PHI_GROUPED_CAPABILITIES: '0',
+      PHI_TYPED_WRAPPER_SEARCH: '0',
+      PHI_KERNEL_ADOPT_ROOTS: '/srv/phi-runtime'
+    })
+  } finally {
+    if (prevUnified === undefined) delete process.env.PHI_UNIFIED_INDEX
+    else process.env.PHI_UNIFIED_INDEX = prevUnified
+    if (prevGrouped === undefined) delete process.env.PHI_GROUPED_CAPABILITIES
+    else process.env.PHI_GROUPED_CAPABILITIES = prevGrouped
+    if (prevTyped === undefined) delete process.env.PHI_TYPED_WRAPPER_SEARCH
+    else process.env.PHI_TYPED_WRAPPER_SEARCH = prevTyped
+  }
 })

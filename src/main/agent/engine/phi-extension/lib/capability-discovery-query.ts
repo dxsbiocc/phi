@@ -5,7 +5,13 @@
  * Pure TypeScript module inside `phi-extension/lib`: zero disk/network I/O.
  */
 
-import { ASCII_STOPWORDS, CJK_STOP_BIGRAMS, SYNONYM_GROUPS } from './capability-discovery-types'
+import {
+  ASCII_STOPWORDS,
+  CJK_STOP_BIGRAMS,
+  GENERIC_TABULAR_EXTENSIONS,
+  SYNONYM_GROUPS,
+  WORKSPACE_EXTENSION_SIGNALS
+} from './capability-discovery-types'
 
 export const PURE_CHITCHAT_RE =
   /^\s*(?:hi|hello|hey|thanks|thank you|ok|okay|ping|test|你好|您好|谢谢|感谢|好的|收到|测试)[!！。.?？\s]*$/iu
@@ -176,10 +182,11 @@ export function extractQuerySignals(prompt: string): {
   for (const group of SYNONYM_GROUPS) {
     const matched = group.some((term) => {
       if (direct.has(term)) return true
+      if (!lower.includes(term)) return false
       if (isPureAsciiTerm(term)) {
         return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(term)}(?:$|[^a-z0-9])`, 'u').test(lower)
       }
-      return lower.includes(term)
+      return true
     })
     if (matched) {
       matchedSynonymGroups.push(group)
@@ -196,4 +203,67 @@ export function expandQueryTokens(prompt: string): string[] {
     for (const term of group) tokens.add(term)
   }
   return [...tokens]
+}
+
+function scoreDerivedWorkspaceSignals(
+  derivedSignals: readonly string[],
+  params: {
+    inlineProhibitedIds: ReadonlySet<string>
+    idLower: string
+    titleLower: string
+    aliasText: string
+    summaryLower: string
+    tagText: string
+  }
+): number {
+  let best = 0
+  for (const sig of derivedSignals) {
+    if (params.inlineProhibitedIds.has(sig)) continue
+    if (
+      textMatchesToken(params.idLower, sig) ||
+      textMatchesToken(params.titleLower, sig) ||
+      textMatchesToken(params.aliasText, sig)
+    ) {
+      return 14
+    }
+    if (textMatchesToken(params.summaryLower, sig) || textMatchesToken(params.tagText, sig)) {
+      best = Math.max(best, 10)
+    }
+  }
+  return best
+}
+
+export function scoreWorkspaceExtensionBonus(params: {
+  workspaceExts: readonly string[]
+  entryInputs: ReadonlySet<string>
+  matchScore: number
+  inlineProhibitedIds: ReadonlySet<string>
+  idLower: string
+  titleLower: string
+  aliasText: string
+  summaryLower: string
+  tagText: string
+  matchedBy: string[]
+}): number {
+  let workspaceBonus = 0
+  for (const ext of params.workspaceExts) {
+    const baseExt = ext.endsWith('.gz') ? ext.slice(0, -3) : ext
+    const isGenericTabular =
+      GENERIC_TABULAR_EXTENSIONS.has(ext) || GENERIC_TABULAR_EXTENSIONS.has(baseExt)
+    if (isGenericTabular && params.matchScore === 0) continue
+    const label = `workspace:.${ext}`
+    if (params.entryInputs.has(ext) || params.entryInputs.has(baseExt)) {
+      workspaceBonus = Math.max(workspaceBonus, isGenericTabular ? 6 : 16)
+      if (!params.matchedBy.includes(label)) params.matchedBy.push(label)
+      continue
+    }
+    const derivedSignals = WORKSPACE_EXTENSION_SIGNALS[ext] ?? WORKSPACE_EXTENSION_SIGNALS[baseExt]
+    if (!derivedSignals) continue
+    const signalBonus = scoreDerivedWorkspaceSignals(derivedSignals, params)
+    if (signalBonus > 0) {
+      workspaceBonus = Math.max(workspaceBonus, signalBonus)
+      if (!params.matchedBy.includes(label)) params.matchedBy.push(label)
+    }
+  }
+  return workspaceBonus
 }

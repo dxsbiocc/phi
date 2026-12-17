@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs'
 
 import type { EnvironmentBuilds } from '../content/environment-builds'
+import { ownsRemoteRuntimeSession } from '../engine/in-process-engine'
+import { resolveSessionExecutionProfile } from '../engine/in-process/session-resource-input'
 import type { PhiHostRequestContext } from '../engine/types'
+import { isRemoteProjectAnchorPath } from '../remote-project-anchor'
 import type { McpAuthChoice, McpAuthPrompt } from '../../../shared/agentInteractionTypes'
 import { mcpOAuthAuthorizationOrigin } from '../mcp-connectors'
 import {
@@ -77,6 +80,14 @@ export interface AppCapabilityWiringOptions {
   searchOfficialCatalog?: typeof searchOfficialCatalog
   listLocalInstalledCapabilities?: CapabilityServiceDependencies['listLocalInstalledCapabilities']
   officialSearchTimeoutMs?: number
+}
+
+function apiKeyConnectorUrl(id: string): string {
+  try {
+    return apiKeyConnector(id).url
+  } catch {
+    return ''
+  }
 }
 
 function tryApiKeyConnector(id: string, url: string): ApiKeyConnectorConfig | undefined {
@@ -386,6 +397,15 @@ export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): 
     agentDir: options.agentDir,
     appVersion: options.appVersion,
     loadRegistries: options.loadPackageRegistries,
+    resolveCwd: (runtimeSessionId, context) => resolveRunCwd(options, runtimeSessionId, context),
+    cacheLocalByGeneration: options.listLocalInstalledCapabilities === undefined,
+    resolveExecutionProfile: (runtimeSessionId, context) => {
+      const cwd = resolveRunCwd(options, runtimeSessionId, context)
+      const isSshHost =
+        ownsRemoteRuntimeSession(runtimeSessionId) ||
+        Boolean(cwd && isRemoteProjectAnchorPath(cwd, options.agentDir))
+      return resolveSessionExecutionProfile({ isSshHost })
+    },
     listLocalInstalledCapabilities:
       options.listLocalInstalledCapabilities ??
       ((params, context) =>
@@ -402,6 +422,24 @@ export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): 
     resolveWrapperSuite: ({ suite }, signal) =>
       resolveOfficialWrapperSuiteIds(suite, options.officialRegistryFetch, signal),
     inspectMcpAuth: (params) => inspectConnectorAuthStatus(params, options, checkApiKeyVerified),
+    checkIndexMcpAuth: async ({ id, authKind, authUrl, installed }) => {
+      if (authKind === 'api-key') {
+        const effectiveUrl = authUrl ?? apiKeyConnectorUrl(id)
+        const apiKey = tryApiKeyConnector(id, effectiveUrl)
+        if (!apiKey) return { authRequired: 'api-key', authenticated: false }
+        const authenticated = installed
+          ? await checkApiKeyVerified(id).catch(() => false)
+          : featuredMcpApiKeyStatus(id, options.agentDir)
+        return { authRequired: 'api-key', authenticated }
+      }
+      if (authUrl) {
+        const origin = mcpOAuthAuthorizationOrigin(id, authUrl)
+        if (!origin) return { authRequired: 'oauth', authenticated: false }
+        const authenticated = await options.featuredAuthStatus(id, authUrl).catch(() => false)
+        return { authRequired: 'oauth', authenticated }
+      }
+      return { authRequired: 'oauth', authenticated: false }
+    },
     confirm: (request, context) =>
       options.confirmAgentModuleInstallation(
         request.runtimeSessionId,

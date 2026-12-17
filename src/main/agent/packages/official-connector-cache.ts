@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join, relative, resolve } from 'node:path'
 
 import { getPhiAgentDir } from '../runtime-paths'
+import { invalidateCapabilityIndex } from './capability-index-store'
 import type { LocalRegistry } from './installer-types'
 import { isRecord, sha256 } from './installer-utils'
 import { readRegistryManifestAsset } from './manifest-assets'
@@ -154,6 +155,7 @@ export function publishOfficialConnectorRegistry(
   } finally {
     rmSync(temporary, { force: true })
   }
+  invalidateCapabilityIndex(agentDir)
   return verified
 }
 

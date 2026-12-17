@@ -172,6 +172,8 @@ const executionLocalitySchema = z.enum([
   'remote_worker_supported'
 ])
 
+const wrapperKindSchema = z.enum(['module', 'subworkflow', 'workflow'])
+
 export const capabilityCatalogSnapshotSchema = z
   .object({
     generation: z.string().min(1).max(4096).optional(),
@@ -183,6 +185,13 @@ export const capabilityCatalogSnapshotSchema = z
             title: z.string().min(1).max(256),
             summary: z.string().max(1024),
             packageId: z.string().min(1).max(256).optional(),
+            wrapperKind: wrapperKindSchema.optional(),
+            familyId: z.string().min(1).max(128).optional(),
+            primaryTool: z.string().min(1).max(128).optional(),
+            operation: z.string().min(1).max(128).optional(),
+            stage: z.string().min(1).max(64).optional(),
+            requiredSteps: z.array(z.string().min(1).max(128)).max(48).optional(),
+            includedTools: z.array(z.string().min(1).max(64)).max(32).optional(),
             tags: z.array(z.string().min(1).max(256)).max(32).optional(),
             tools: z.array(z.string().min(1).max(128)).max(32).optional(),
             version: z.string().min(1).max(64).optional(),
@@ -204,7 +213,17 @@ export const capabilityCatalogSnapshotSchema = z
             id: z.string().min(1).max(256),
             title: z.string().min(1).max(256),
             summary: z.string().max(1024),
+            installed: z.boolean().optional(),
+            authRequired: z.boolean().optional(),
+            entry: z.string().min(1).max(128).optional(),
             category: z.string().min(1).max(128).optional(),
+            wrapperKind: wrapperKindSchema.optional(),
+            familyId: z.string().min(1).max(128).optional(),
+            primaryTool: z.string().min(1).max(128).optional(),
+            operation: z.string().min(1).max(128).optional(),
+            stage: z.string().min(1).max(64).optional(),
+            requiredSteps: z.array(z.string().min(1).max(128)).max(48).optional(),
+            includedTools: z.array(z.string().min(1).max(64)).max(32).optional(),
             version: z.string().min(1).max(64).optional(),
             source: z.string().min(1).max(64).optional(),
             tags: z.array(z.string().min(1).max(256)).max(32).optional(),

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
+import { normalizeServerAlias as normalizeMcpServerKey } from '../engine/phi-extension/lib/capability-text-utils'
 import type { PhiHostRequestContext, PhiTool, PhiToolResult } from '../engine/types'
 import {
   listWrapperCompositionCatalog,
@@ -8,6 +9,10 @@ import {
 
 import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
+import {
+  formatCanonicalWrapperId,
+  formatCapabilitySearchResultForModel
+} from './capability-search-state'
 export const CAPABILITY_HOST_METHODS = {
   search: 'capabilities.search',
   install: 'capabilities.install',
@@ -47,30 +52,73 @@ export function buildCapabilityTools(
     limit: { type: 'integer', minimum: 1, maximum: 20 }
   }
   return [
-    tool(
-      'capability_search',
-      '查找应用模块',
-      'Search Phi wrappers, MCP connectors, skills, and plugins in official and verified catalogs. Reports install/enable/auth status and nextAction. Read-only; returns candidateId values for capability_install. Set includeExternal=true only when official catalogs have no suitable skill (asks explicit user approval before querying external registries).',
-      CAPABILITY_HOST_METHODS.search,
-      ['query'],
-      {
+    tool({
+      name: 'capability_search',
+      label: '查找应用模块',
+      description:
+        'Search Phi wrappers, MCP connectors, skills, and plugins. Turn 1 returns up to limit candidates (default 10, max 20, <= 4,000 chars): standard wrapper modules list compact tool name + status + detailRef (plus competing diff on scope collision), while subworkflows/workflows/custom wrappers, plugins, skills, and MCP include concise summary, status, detailRef, and candidateId when installable/enableable; paginate with cursor="<nextCursor>" if needed. Turn 2: pass detail="<detailRef>" or detail="<kind:name>" (e.g. "module:samtools-sort") to progressively load full version, source, useWhen/avoidWhen, inputs/outputs, requiredSteps/optionalSteps, executionLocality, and invocation guidance (<= 2,000 chars). STOP as soon as a matching capability is confirmed—immediately answer or call capability_install; NEVER run redundant exploratory searches. Set includeExternal=true only when official catalogs have no suitable skill.',
+      method: CAPABILITY_HOST_METHODS.search,
+      required: [],
+      properties: {
         ...searchProperties,
         type: { type: 'string', enum: ['wrapper', 'mcp', 'connector', 'skill', 'plugin'] },
+        wrapperKind: {
+          type: 'string',
+          enum: ['module', 'subworkflow', 'workflow'],
+          description:
+            'Optional: narrow wrapper search when the user explicitly requests module, subworkflow, or workflow (type=wrapper only). Omit when unsure so one search shows all matching kinds.'
+        },
+        familyId: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 80,
+          description:
+            'Optional: restrict to single-step module operations inside one tool family (e.g. "samtools"). Omit when looking for multi-step subworkflows or workflows.'
+        },
+        inputs: {
+          type: 'array',
+          items: { type: 'string', minLength: 1, maxLength: 120 },
+          maxItems: 10,
+          description:
+            'Available input types/states (e.g. ["sorted BAM", "index"]) for subworkflow stage disambiguation.'
+        },
+        outputs: {
+          type: 'array',
+          items: { type: 'string', minLength: 1, maxLength: 120 },
+          maxItems: 10,
+          description:
+            'Requested target deliverables (e.g. ["stats", "flagstat", "idxstats"]) for subworkflow stage disambiguation.'
+        },
+        detail: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description:
+            'Read-only detailRef (cap:<indexGeneration>:<type>:<id>) or candidate name (e.g. "module:samtools-sort") to fetch full metadata, constraints, inputs/outputs, invocation method, and candidateId. Pass detail alone—omit query, cursor, and filter parameters.'
+        },
+        cursor: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description:
+            'Opaque pagination cursor returned by a prior capability_search. Pass cursor alone—omit query, detail, and filter parameters.'
+        },
         includeExternal: {
           type: 'boolean',
           description:
             'When true (for skills), also search external skill registries after checking official catalogs (requires user confirmation).'
         }
       },
-      'essential'
-    ),
-    tool(
-      'capability_install',
-      '请求安装模块',
-      'Install, enable, or authenticate a candidate from capability_search or an official:<type>:<id> candidateId from <phi_task_candidates>. Explain why the task needs it. Always asks user approval (or inline OAuth/API key for MCP); respect any denial or cancellation.',
-      CAPABILITY_HOST_METHODS.install,
-      ['candidateId', 'reason'],
-      {
+      loadMode: 'essential'
+    }),
+    tool({
+      name: 'capability_install',
+      label: '请求安装模块',
+      description:
+        'Install, enable, or authenticate a candidate from capability_search or an official:<type>:<id> candidateId from <phi_task_candidates>. Explain why the task needs it. Always asks user approval (or inline OAuth/API key for MCP); respect any denial or cancellation.',
+      method: CAPABILITY_HOST_METHODS.install,
+      required: ['candidateId', 'reason'],
+      properties: {
         candidateId: { type: 'string', minLength: 1, maxLength: 200 },
         reason: { type: 'string', minLength: 1, maxLength: 500 },
         refreshOnly: {
@@ -79,21 +127,172 @@ export function buildCapabilityTools(
             'Idempotently retry session hot-refresh for an already-installed candidate without re-downloading or re-installing.'
         }
       },
-      'essential',
-      'exclusive'
-    )
+      loadMode: 'essential',
+      concurrency: 'exclusive'
+    })
   ]
 
-  function tool(
+  async function runRefreshOnlyInstall(
+    candidateId: string,
+    cachedPendingRefresh: unknown,
+    signal?: AbortSignal
+  ): Promise<PhiToolResult> {
+    if (!candidateId) return failure('refreshOnly 需要有效的 candidateId。')
+    if (!cachedPendingRefresh) {
+      return failure(
+        `未找到候选 "${candidateId}" 的待刷新安装记录；请先通过 capability_search 确认安装状态后再决定是否安装。`
+      )
+    }
+    if (!options.onInstalled) {
+      return failure(
+        '模块已安装，当前会话待刷新，但未提供热刷新回调。请重新打开当前会话后使用新模块。',
+        cachedPendingRefresh
+      )
+    }
+    try {
+      await options.onInstalled(cachedPendingRefresh, signal)
+      if (signal?.aborted) {
+        return failure('操作已取消，请通过模块搜索确认当前安装状态。', cachedPendingRefresh)
+      }
+      pendingRefreshByCandidateId.delete(candidateId)
+      const enriched = isRecord(cachedPendingRefresh)
+        ? enrichInstalledWrapperReceipt(cachedPendingRefresh, {
+            refreshCache: false,
+            invokeMode: options.wrapperInvokeMode
+          })
+        : cachedPendingRefresh
+      const finalPayload = isRecord(enriched)
+        ? { ...enriched, status: 'refreshed', idempotentRefresh: true }
+        : { status: 'refreshed', idempotentRefresh: true, candidateId }
+      return {
+        content: [{ type: 'text', text: JSON.stringify(finalPayload) }],
+        details: finalPayload
+      }
+    } catch (error) {
+      pendingRefreshByCandidateId.set(candidateId, cachedPendingRefresh)
+      const pendingDetails = {
+        ...(isRecord(cachedPendingRefresh) ? cachedPendingRefresh : {}),
+        status: 'installed_pending_refresh',
+        requiresSessionRefresh: true,
+        retryRefreshWith: { candidateId, refreshOnly: true }
+      }
+      return failure(
+        `已安装，当前会话待刷新：${message(error)}。可使用 refreshOnly=true 幂等重试刷新而无需重新安装。`,
+        pendingDetails
+      )
+    }
+  }
+
+  async function runPostInstallRefresh(
+    result: Record<string, unknown>,
+    candidateId: string,
+    signal?: AbortSignal
+  ): Promise<PhiToolResult | undefined> {
+    if (!options.onInstalled) {
+      const receipt = {
+        ...enrichInstalledWrapperReceipt(result, {
+          refreshCache: true,
+          invokeMode: options.wrapperInvokeMode
+        }),
+        status: 'installed_pending_refresh',
+        requiresSessionRefresh: true,
+        notice: '已安装，当前会话待刷新。请重新打开当前会话后使用新模块。'
+      }
+      return {
+        content: [{ type: 'text', text: JSON.stringify(receipt) }],
+        details: receipt
+      }
+    }
+    try {
+      await options.onInstalled(result, signal)
+      if (candidateId) pendingRefreshByCandidateId.delete(candidateId)
+      return undefined
+    } catch (error) {
+      if (candidateId) pendingRefreshByCandidateId.set(candidateId, result)
+      const pendingDetails = {
+        ...(isRecord(result) ? result : {}),
+        status: 'installed_pending_refresh',
+        requiresSessionRefresh: true,
+        retryRefreshWith: { candidateId, refreshOnly: true }
+      }
+      return failure(
+        `已安装，当前会话待刷新：${message(error)}。可使用 refreshOnly=true 幂等重试刷新而无需重新安装。`,
+        pendingDetails
+      )
+    }
+  }
+
+  function buildForwardedRequest(
     name: string,
-    label: string,
-    description: string,
     method: string,
-    required: string[],
-    properties: Record<string, unknown>,
-    loadMode: PhiTool['loadMode'],
+    params: Record<string, unknown>,
+    identity: { runtimeSessionId: string; toolCallId: string; requestId: string }
+  ): { resolvedMethod: string; forwardedParams: Record<string, unknown> } {
+    const isExternalSkillSearch =
+      name === 'capability_search' &&
+      params.includeExternal === true &&
+      (params.type === undefined || params.type === 'skill')
+    if (isExternalSkillSearch) {
+      return {
+        resolvedMethod: CAPABILITY_HOST_METHODS.findSkills,
+        forwardedParams: {
+          query: params.query,
+          ...(params.limit !== undefined ? { limit: params.limit } : {}),
+          ...identity
+        }
+      }
+    }
+    const rest = { ...params }
+    delete rest.includeExternal
+    delete rest.refreshOnly
+    return {
+      resolvedMethod: method,
+      forwardedParams: {
+        ...rest,
+        ...(rest.type === 'connector' ? { type: 'mcp' } : {}),
+        ...identity
+      }
+    }
+  }
+
+  function formatToolResponse(name: string, result: unknown): PhiToolResult {
+    const searchEnriched =
+      name === 'capability_search'
+        ? applyWrapperInvokeModeToDetail(
+            options.inspectMcpRuntime
+              ? enrichMcpSearchCandidates(result, options.inspectMcpRuntime())
+              : result,
+            options.wrapperInvokeMode
+          )
+        : result
+    const payload = isInstalled(result)
+      ? enrichInstalledWrapperReceipt(result, {
+          refreshCache: false,
+          invokeMode: options.wrapperInvokeMode
+        })
+      : searchEnriched
+    const text =
+      name === 'capability_search'
+        ? formatCapabilitySearchResultForModel(payload)
+        : JSON.stringify(payload)
+    return {
+      content: [{ type: 'text', text }],
+      details: payload,
+      ...(isRecord(result) && result.ok === false ? { isError: true } : {})
+    }
+  }
+
+  function tool(spec: {
+    name: string
+    label: string
+    description: string
+    method: string
+    required: string[]
+    properties: Record<string, unknown>
+    loadMode: PhiTool['loadMode']
     concurrency?: PhiTool['concurrency']
-  ): PhiTool {
+  }): PhiTool {
+    const { name, label, description, method, required, properties, loadMode, concurrency } = spec
     return {
       name,
       label,
@@ -130,123 +329,22 @@ export function buildCapabilityTools(
             name === 'capability_install' &&
             (params.refreshOnly === true || cachedPendingRefresh !== undefined)
           ) {
-            if (!candidateId) {
-              return failure('refreshOnly 需要有效的 candidateId。')
-            }
-            if (!cachedPendingRefresh) {
-              return failure(
-                `未找到候选 "${candidateId}" 的待刷新安装记录；请先通过 capability_search 确认安装状态后再决定是否安装。`
-              )
-            }
-            if (!options.onInstalled) {
-              return failure(
-                '模块已安装，当前会话待刷新，但未提供热刷新回调。请重新打开当前会话后使用新模块。',
-                cachedPendingRefresh
-              )
-            }
-            try {
-              await options.onInstalled(cachedPendingRefresh, signal)
-              if (signal?.aborted) {
-                return failure('操作已取消，请通过模块搜索确认当前安装状态。', cachedPendingRefresh)
-              }
-              pendingRefreshByCandidateId.delete(candidateId)
-              const enriched = isRecord(cachedPendingRefresh)
-                ? enrichInstalledWrapperReceipt(cachedPendingRefresh, {
-                    refreshCache: false,
-                    invokeMode: options.wrapperInvokeMode
-                  })
-                : cachedPendingRefresh
-              const finalPayload = isRecord(enriched)
-                ? { ...enriched, status: 'refreshed', idempotentRefresh: true }
-                : { status: 'refreshed', idempotentRefresh: true, candidateId }
-              return {
-                content: [{ type: 'text', text: JSON.stringify(finalPayload) }],
-                details: finalPayload
-              }
-            } catch (error) {
-              pendingRefreshByCandidateId.set(candidateId, cachedPendingRefresh)
-              const pendingDetails = {
-                ...(isRecord(cachedPendingRefresh) ? cachedPendingRefresh : {}),
-                status: 'installed_pending_refresh',
-                requiresSessionRefresh: true,
-                retryRefreshWith: { candidateId, refreshOnly: true }
-              }
-              return failure(
-                `已安装，当前会话待刷新：${message(error)}。可使用 refreshOnly=true 幂等重试刷新而无需重新安装。`,
-                pendingDetails
-              )
-            }
+            return await runRefreshOnlyInstall(candidateId, cachedPendingRefresh, signal)
           }
-          const isExternalSkillSearch =
-            name === 'capability_search' &&
-            params.includeExternal === true &&
-            (params.type === undefined || params.type === 'skill')
-          const resolvedMethod = isExternalSkillSearch ? CAPABILITY_HOST_METHODS.findSkills : method
-          const forwardedParams = isExternalSkillSearch
-            ? {
-                query: params.query,
-                ...(params.limit !== undefined ? { limit: params.limit } : {}),
-                ...identity
-              }
-            : (() => {
-                const rest = { ...params }
-                delete rest.includeExternal
-                delete rest.refreshOnly
-                return {
-                  ...rest,
-                  ...(rest.type === 'connector' ? { type: 'mcp' } : {}),
-                  ...identity
-                }
-              })()
+          const { resolvedMethod, forwardedParams } = buildForwardedRequest(
+            name,
+            method,
+            params,
+            identity
+          )
           result = await request(resolvedMethod, forwardedParams, context)
           if (signal?.aborted)
             return failure('操作已取消，请通过模块搜索确认当前安装状态。', result)
           if (isInstalled(result)) {
-            if (!options.onInstalled) {
-              const receipt = {
-                ...enrichInstalledWrapperReceipt(result, {
-                  refreshCache: true,
-                  invokeMode: options.wrapperInvokeMode
-                }),
-                status: 'installed_pending_refresh',
-                requiresSessionRefresh: true,
-                notice: '已安装，当前会话待刷新。请重新打开当前会话后使用新模块。'
-              }
-              return {
-                content: [{ type: 'text', text: JSON.stringify(receipt) }],
-                details: receipt
-              }
-            }
-            try {
-              await options.onInstalled(result, signal)
-              if (candidateId) pendingRefreshByCandidateId.delete(candidateId)
-            } catch (error) {
-              if (candidateId) pendingRefreshByCandidateId.set(candidateId, result)
-              const pendingDetails = {
-                ...(isRecord(result) ? result : {}),
-                status: 'installed_pending_refresh',
-                requiresSessionRefresh: true,
-                retryRefreshWith: { candidateId, refreshOnly: true }
-              }
-              return failure(
-                `已安装，当前会话待刷新：${message(error)}。可使用 refreshOnly=true 幂等重试刷新而无需重新安装。`,
-                pendingDetails
-              )
-            }
+            const refreshResult = await runPostInstallRefresh(result, candidateId, signal)
+            if (refreshResult) return refreshResult
           }
-          const payload = isInstalled(result)
-            ? enrichInstalledWrapperReceipt(result, {
-                refreshCache: false,
-                invokeMode: options.wrapperInvokeMode
-              })
-            : name === 'capability_search' && options.inspectMcpRuntime
-              ? enrichMcpSearchCandidates(result, options.inspectMcpRuntime())
-              : result
-          return {
-            content: [{ type: 'text', text: JSON.stringify(payload) }],
-            details: payload,
-            ...(isRecord(result) && result.ok === false ? { isError: true } : {})
-          }
+          return formatToolResponse(name, result)
         } catch (error) {
           return failure(message(error), result)
         } finally {
@@ -263,23 +361,14 @@ export interface WrapperInvokeHint {
   nextStep: string
 }
 
-const CANONICAL_WRAPPER_ID_RE =
-  /^[a-z][a-z0-9-]*\/(?:modules|subworkflows|workflows)\/[a-z][a-z0-9-]*$/
-const WRAPPER_PACKAGE_ID_RE =
-  /^(module|subworkflow|workflow)-(nf-core|local|[a-z][a-z0-9]*)-([a-z0-9][a-z0-9-]*)$/
-const WRAPPER_KIND_PLURAL: Record<string, string> = {
-  module: 'modules',
-  subworkflow: 'subworkflows',
-  workflow: 'workflows'
-}
-
 export function resolveCanonicalWrapperId(
   packageOrWrapperId: string,
   options?: { refreshCache?: boolean }
 ): string | undefined {
   const trimmed = packageOrWrapperId.trim()
   if (!trimmed) return undefined
-  if (CANONICAL_WRAPPER_ID_RE.test(trimmed)) return trimmed
+  const canonical = formatCanonicalWrapperId(trimmed)
+  if (canonical === trimmed) return trimmed
   try {
     if (options?.refreshCache !== false) resetWrapperCompositionCatalogCache()
     const matches = listWrapperCompositionCatalog().filter((entry) => entry.packageId === trimmed)
@@ -287,11 +376,7 @@ export function resolveCanonicalWrapperId(
   } catch {
     // Catalog inspection is best-effort; fall back to deterministic package ID mapping.
   }
-  const match = WRAPPER_PACKAGE_ID_RE.exec(trimmed)
-  if (!match) return undefined
-  const [, kind, provider, name] = match
-  const plural = WRAPPER_KIND_PLURAL[kind]
-  return plural ? `${provider}/${plural}/${name}` : undefined
+  return canonical
 }
 
 function enrichInstalledWrapperReceipt(
@@ -321,13 +406,26 @@ function enrichInstalledWrapperReceipt(
   return { ...result, invokeHint }
 }
 
-function normalizeMcpServerKey(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_]+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_+|_+$/g, '')
+function applyWrapperInvokeModeToDetail(
+  result: unknown,
+  invokeMode?: 'delegate' | 'direct'
+): unknown {
+  if (invokeMode !== 'direct' || !isRecord(result) || !isRecord(result.detail)) return result
+  const d = result.detail
+  if (d.type !== 'wrapper' || typeof d.id !== 'string') return result
+  const target =
+    (typeof d.canonicalWrapperId === 'string' && d.canonicalWrapperId) ||
+    resolveCanonicalWrapperId(d.id, { refreshCache: false }) ||
+    d.id
+  const familyHint =
+    d.installed !== true && typeof d.familyId === 'string' && d.familyId
+      ? ` Once ${d.familyId} is installed, other ${d.familyId} subcommands can be wrapped or run directly in the environment without re-searching.`
+      : ''
+  const invoke =
+    d.installed === true
+      ? `Call wrapper_inspect for "${target}" then wrapper_run.`
+      : `Install via capability_install({ candidateId: "${String(d.candidateId ?? '')}", reason: "..." }), then call wrapper_inspect for "${target}" and wrapper_run.${familyHint}`
+  return { ...result, detail: { ...d, invoke } }
 }
 
 function matchMcpSummariesForServer(
@@ -433,14 +531,37 @@ function enrichMcpSearchCandidates(
     unavailableServers: readonly string[]
   }
 ): unknown {
-  if (!isRecord(result) || !Array.isArray(result.candidates)) return result
+  if (!isRecord(result)) return result
   let changed = false
-  const candidates = result.candidates.map((candidate) => {
-    const next = enrichSingleMcpCandidate(candidate, runtime)
-    if (next.changed) changed = true
-    return next.value
-  })
-  return changed ? { ...result, candidates } : result
+  let nextDetail = result.detail
+  if (isRecord(result.detail)) {
+    const enriched = enrichSingleMcpCandidate(result.detail, runtime)
+    if (enriched.changed && isRecord(enriched.value)) {
+      changed = true
+      const ev = enriched.value
+      const invokeHint = isRecord(ev.invokeHint) ? ev.invokeHint : undefined
+      const liveTools = [
+        ...(Array.isArray(ev.activeTools) ? ev.activeTools : []),
+        ...(Array.isArray(ev.deferredTools) ? ev.deferredTools : [])
+      ].slice(0, 16)
+      nextDetail = {
+        ...ev,
+        ...(typeof invokeHint?.nextStep === 'string' ? { invoke: invokeHint.nextStep } : {}),
+        ...(liveTools.length > 0 ? { tools: liveTools } : {})
+      }
+    }
+  }
+  let candidates = result.candidates
+  if (Array.isArray(result.candidates)) {
+    candidates = result.candidates.map((candidate) => {
+      const next = enrichSingleMcpCandidate(candidate, runtime)
+      if (next.changed) changed = true
+      return next.value
+    })
+  }
+  return changed
+    ? { ...result, ...(nextDetail !== undefined ? { detail: nextDetail } : {}), candidates }
+    : result
 }
 
 function isInstalled(value: unknown): value is Record<string, unknown> {

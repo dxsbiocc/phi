@@ -11,6 +11,7 @@ import {
 import { join, relative, resolve } from 'node:path'
 
 import { getPhiAgentDir } from '../runtime-paths'
+import { invalidateCapabilityIndex } from './capability-index-store'
 import type { LocalRegistry, RegistryPackageEntry } from './installer-types'
 import { isRecord, sha256 } from './installer-utils'
 import { OFFICIAL_REGISTRY_ID } from './official-registry'
@@ -122,6 +123,7 @@ export function publishOfficialWebsiteRegistry(
   } catch {
     // Cleanup is best effort and must not reverse an already durable publication.
   }
+  invalidateCapabilityIndex(agentDir)
   return verified
 }
 

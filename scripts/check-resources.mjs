@@ -50,6 +50,7 @@ const PHI_RESOURCE_ROOTS = [
   'resources/agents',
   'resources/icons',
   'resources/palettes',
+  'resources/prompts',
   'resources/remote-helper',
   'resources/runtime',
   'resources/skills/create-wrapper',
@@ -247,6 +248,14 @@ function main() {
     )
     process.exit(1)
   }
+  execFileSync(
+    process.execPath,
+    [path.join(repoRoot, 'scripts', 'build-main-prompts.mjs'), '--check'],
+    {
+      cwd: repoRoot,
+      stdio: 'inherit'
+    }
+  )
   let paths
   try {
     paths = listUntrackedResourcePaths()

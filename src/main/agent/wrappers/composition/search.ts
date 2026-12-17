@@ -43,10 +43,14 @@ function isInflectionOf(word: string, stem: string): boolean {
 }
 
 function words(text: string): string[] {
-  return text
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean)
+  const lower = text.toLowerCase()
+  const tokens: string[] = []
+  const re = /[a-z0-9]+|[\u3400-\u9fff\uf900-\ufaff]+/gu
+  let match: RegExpExecArray | null
+  while ((match = re.exec(lower)) !== null) {
+    tokens.push(match[0])
+  }
+  return tokens
 }
 
 interface Haystack {
@@ -80,19 +84,55 @@ function contains(target: Haystack, word: string): boolean {
   )
 }
 
+import { ZH_ENTRIES } from '../../packages/capability-matcher-concepts'
+
+const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/u
+
+function addConceptTerms(expanded: Set<string>, enList: readonly string[]): void {
+  for (const en of enList) {
+    const cleaned = en.trim().toLowerCase()
+    if (!cleaned) continue
+    expanded.add(cleaned)
+    for (const part of words(cleaned)) {
+      if (part.length >= 2) expanded.add(part)
+    }
+  }
+}
+
+function expandSearchTermsForWord(word: string): string[] {
+  if (!CJK_RE.test(word)) return [word]
+  const expanded = new Set<string>([word])
+  for (const { phrase, concept } of ZH_ENTRIES) {
+    if (word.includes(phrase)) addConceptTerms(expanded, concept.en)
+  }
+  return [...expanded]
+}
+
 function wordScore(primary: Haystack, summary: Haystack, word: string): number {
-  if (contains(primary, word)) return PRIMARY_WEIGHT
-  if (contains(summary, word)) return SUMMARY_WEIGHT
-  return 0
+  const candidates = expandSearchTermsForWord(word)
+  let best = 0
+  for (const term of candidates) {
+    if (contains(primary, term)) return PRIMARY_WEIGHT
+    if (contains(summary, term)) best = Math.max(best, SUMMARY_WEIGHT)
+  }
+  return best
 }
 
 export function rankWrapperEntries<T extends SearchableWrapper>(
   entries: readonly T[],
   query: string
 ): WrapperSearchOutcome<T> {
-  const queryWords = [...new Set(words(query))]
-  if (queryWords.length === 0)
-    return { entries: [...entries], matchedAll: true, unmatchedWords: [] }
+  const trimmed = query.trim()
+  if (!trimmed) return { entries: [...entries], matchedAll: true, unmatchedWords: [] }
+  const queryWords = [...new Set(words(trimmed))]
+  if (queryWords.length === 0) {
+    // Queries containing only punctuation/separators (e.g. " - / ") behave like an empty browse query,
+    // whereas non-ASCII linguistic queries that produced no ASCII/CJK tokens must never degrade to listing all wrappers.
+    if (!/[\p{L}\p{N}]/u.test(trimmed)) {
+      return { entries: [...entries], matchedAll: true, unmatchedWords: [] }
+    }
+    return { entries: [], matchedAll: false, unmatchedWords: [trimmed] }
+  }
 
   const scored = entries.map((entry, order) => {
     const primary = haystack(`${entry.manifest.id} ${entry.manifest.name}`)
@@ -123,7 +163,7 @@ export function rankWrapperEntries<T extends SearchableWrapper>(
   )
   return {
     entries: partial.map((item) => item.entry),
-    matchedAll: partial.length === 0,
+    matchedAll: false,
     unmatchedWords
   }
 }

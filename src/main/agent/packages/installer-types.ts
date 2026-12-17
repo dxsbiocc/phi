@@ -55,6 +55,27 @@ export interface RegistryPackageEntry {
   manifestAsset?: RegistryManifestAsset
   /** Release notes parsed from the package CHANGELOG.md, newest first. */
   changelog?: PackageChangelogEntry[]
+  /** Optional lightweight routing metadata populated by registry builder for Capability Index. */
+  entry?: string
+  wrapperKind?: 'module' | 'subworkflow' | 'workflow'
+  familyId?: string
+  primaryTool?: string
+  operation?: string
+  stage?: string
+  requiredSteps?: string[]
+  optionalSteps?: string[]
+  includedTools?: string[]
+  inputs?: string[]
+  outputs?: string[]
+  aliases?: string[]
+  tags?: string[]
+  tools?: string[]
+  useWhen?: string[]
+  avoidWhen?: string[]
+  attachTo?: string[]
+  platforms?: string[]
+  executionLocality?: string
+  authRequired?: boolean
 }
 
 export interface LocalRegistry {

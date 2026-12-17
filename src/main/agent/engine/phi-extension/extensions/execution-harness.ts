@@ -68,6 +68,8 @@ export interface ExecutionHarnessOptions {
     sessionRunId: string
     intents: readonly PlanMethodIntent[]
   }) => void
+  /** Whether local Wrapper pipelines are supported on this host (false on Windows Native). */
+  wrapperSupported?: boolean
   /** Optional resolver mapping a declared script tool name to its owning skill ID. */
   resolveScriptToolSkill?: (toolName: string) => string | undefined
   /** Optional step identifier when the harness is attached to a plan step execution. */
@@ -128,6 +130,7 @@ function isMainAgentContext(ctx: unknown): boolean {
 class HarnessTracker {
   private toolCallsInRun = 0
   private toolCallsInTurn = 0
+  private turnSeq = 0
   private waitToolCalledInCurrentTurn = false
   private lastToolTurnHadWaitTool = false
   private backgroundStartedInCurrentTurn = false
@@ -157,6 +160,7 @@ class HarnessTracker {
     intents: readonly PlanMethodIntent[]
   }) => void
   private readonly resolveScriptToolSkill?: (toolName: string) => string | undefined
+  private readonly wrapperSupported?: boolean
   private readonly getStepId?: (ctx?: unknown) => string | undefined
   private readonly getPlanRunId?: (ctx?: unknown) => string | undefined
   private readonly sharedEvidenceStore?: ExecutionEvidenceStore
@@ -176,6 +180,7 @@ class HarnessTracker {
     this.onVerificationSummary = options.onVerificationSummary
     this.onDirectContextChanged = options.onDirectContextChanged
     this.resolveScriptToolSkill = options.resolveScriptToolSkill
+    this.wrapperSupported = options.wrapperSupported
     this.getStepId = options.getStepId
     this.getPlanRunId = options.getPlanRunId
     this.sharedEvidenceStore = options.evidenceStore
@@ -201,37 +206,41 @@ class HarnessTracker {
     }
   }
 
+  private refreshDirectIntentsForPrompt(prompt: unknown): void {
+    if (typeof prompt !== 'string' || !this.extractDirectIntents) {
+      this.extractedDirectIntents = []
+      this.extractedDirectConflicts = []
+      return
+    }
+    try {
+      const extracted = this.extractDirectIntents(prompt, this.currentSessionRunId)
+      if (Array.isArray(extracted)) {
+        this.extractedDirectIntents = extracted
+        this.extractedDirectConflicts = []
+      } else if (extracted && typeof extracted === 'object') {
+        const structured = extracted as {
+          readonly intents: readonly PlanMethodIntent[]
+          readonly conflicts?: readonly string[]
+        }
+        this.extractedDirectIntents = structured.intents ?? []
+        this.extractedDirectConflicts = structured.conflicts ?? []
+      } else {
+        this.extractedDirectIntents = []
+        this.extractedDirectConflicts = []
+      }
+    } catch {
+      this.extractedDirectIntents = []
+      this.extractedDirectConflicts = []
+    }
+  }
+
   onBeforeAgentStart(prompt: unknown): { systemPrompt?: string } | undefined {
     const kind = classifyBeforeAgentStartPrompt(prompt)
     if (kind === 'user_prompt') {
       this.resetRun()
       this.runSequence += 1
       this.currentSessionRunId = `direct_${this.runSequence}`
-      if (typeof prompt === 'string' && this.extractDirectIntents) {
-        try {
-          const extracted = this.extractDirectIntents(prompt, this.currentSessionRunId)
-          if (Array.isArray(extracted)) {
-            this.extractedDirectIntents = extracted
-            this.extractedDirectConflicts = []
-          } else if (extracted && typeof extracted === 'object') {
-            const structured = extracted as {
-              readonly intents: readonly PlanMethodIntent[]
-              readonly conflicts?: readonly string[]
-            }
-            this.extractedDirectIntents = structured.intents ?? []
-            this.extractedDirectConflicts = structured.conflicts ?? []
-          } else {
-            this.extractedDirectIntents = []
-            this.extractedDirectConflicts = []
-          }
-        } catch {
-          this.extractedDirectIntents = []
-          this.extractedDirectConflicts = []
-        }
-      } else {
-        this.extractedDirectIntents = []
-        this.extractedDirectConflicts = []
-      }
+      this.refreshDirectIntentsForPrompt(prompt)
       this.onDirectContextChanged?.({
         sessionRunId: this.currentSessionRunId,
         intents: this.extractedDirectIntents
@@ -304,6 +313,7 @@ class HarnessTracker {
   }
 
   startTurn(): void {
+    this.turnSeq += 1
     this.toolCallsInTurn = 0
     this.waitToolCalledInCurrentTurn = false
     this.backgroundStartedInCurrentTurn = false
@@ -391,7 +401,9 @@ class HarnessTracker {
       args: effectiveArgs,
       activeTools,
       planModeActive: this.isPlanModeActive?.(ctx) === true,
-      isOfficialScriptTool: Boolean(this.resolveScriptToolSkill?.(effectiveToolName))
+      isOfficialScriptTool: Boolean(this.resolveScriptToolSkill?.(effectiveToolName)),
+      turnKey: this.turnSeq,
+      wrapperSupported: this.wrapperSupported
     })
     if (orientationBlock) {
       this.loopGuard.markCallBlocked(event.toolCallId)
@@ -524,6 +536,67 @@ class HarnessTracker {
     return outcome.guidance ? { additionalContext: outcome.guidance } : undefined
   }
 
+  private evaluateMethodConstraintsOnStop(
+    ctx: unknown,
+    withinContinuationBudget: boolean
+  ): SessionStopEventResult | undefined {
+    if (
+      withinContinuationBudget &&
+      this.extractedDirectConflicts.length > 0 &&
+      this.toolCallsInRun === 0
+    ) {
+      this.consecutiveContinuations += 1
+      this.totalContinuations += 1
+      const conflictList = this.extractedDirectConflicts.map((c) => `- ${c}`).join('\n')
+      this.extractedDirectConflicts = []
+      return {
+        continue: true,
+        additionalContext: `<phi_execution_harness>\nMethod constraint conflict or ambiguity detected (§3.1):\n${conflictList}\nClarify with the user before executing conflicting or ambiguous capabilities.\n</phi_execution_harness>`
+      }
+    }
+    const intents = this.resolveActiveMethodIntents(ctx)
+    if (intents.length === 0) return undefined
+    const strictDirectScope = this.extractedDirectIntents.length > 0
+    const relevantExecutions = this.evidenceStore
+      .listExecutions()
+      .filter((rec) =>
+        strictDirectScope
+          ? rec.sessionRunId === this.currentSessionRunId
+          : !rec.sessionRunId || rec.sessionRunId === this.currentSessionRunId
+      )
+    const verdict = verifyMethodConstraintsForCompletion({
+      intents,
+      executions: relevantExecutions
+    })
+    if (!verdict.canComplete && withinContinuationBudget) {
+      this.consecutiveContinuations += 1
+      this.totalContinuations += 1
+      return {
+        continue: true,
+        additionalContext:
+          `<phi_execution_harness>\nMethod constraint verification blocked completion:\n` +
+          verdict.violations.map((r) => `- ${r}`).join('\n') +
+          `\nSatisfy the required method constraints with verified tool execution (or report the exact blocker) before finishing.\n</phi_execution_harness>`
+      }
+    }
+    // Always persist verification summary on final stop (including canComplete: false
+    // when continuation budget is exhausted) so failed verifications are never dropped (§3.1).
+    if (this.onVerificationSummary) {
+      try {
+        this.onVerificationSummary(
+          buildDirectVerificationSummary({
+            sessionRunId: this.currentSessionRunId,
+            intents,
+            executions: relevantExecutions
+          })
+        )
+      } catch {
+        // Fault-isolated persistence
+      }
+    }
+    return undefined
+  }
+
   onSessionStop(event: SessionStopEvent, ctx?: unknown): SessionStopEventResult | undefined {
     const extracted = extractMessageText(event.last_assistant_message)
     const incompleteTodos = this.resolveIncompleteTodos(ctx)
@@ -545,74 +618,18 @@ class HarnessTracker {
     if (!decision.continue) {
       const stopReasonAllowsGuard =
         extracted.stopReason === undefined || extracted.stopReason === 'stop'
-      if (
+      const canRunConstraintGuard =
         !event.signal?.aborted &&
         stopReasonAllowsGuard &&
         !extracted.hasToolCalls &&
         !this.isAwaitingUserOrBackground() &&
         !this.hasActiveBackgroundRuns(ctx) &&
         this.isPlanModeActive?.(ctx) !== true
-      ) {
-        const withinContinuationBudget =
-          this.consecutiveContinuations < MAX_CONSECUTIVE_HARNESS_CONTINUATIONS &&
-          this.totalContinuations < MAX_PROMPT_HARNESS_CONTINUATIONS
-        if (
-          withinContinuationBudget &&
-          this.extractedDirectConflicts.length > 0 &&
-          this.toolCallsInRun === 0
-        ) {
-          this.consecutiveContinuations += 1
-          this.totalContinuations += 1
-          const conflictList = this.extractedDirectConflicts.map((c) => `- ${c}`).join('\n')
-          this.extractedDirectConflicts = []
-          return {
-            continue: true,
-            additionalContext: `<phi_execution_harness>\nMethod constraint conflict or ambiguity detected (§3.1):\n${conflictList}\nClarify with the user before executing conflicting or ambiguous capabilities.\n</phi_execution_harness>`
-          }
-        }
-        const intents = this.resolveActiveMethodIntents(ctx)
-        if (intents.length > 0) {
-          const strictDirectScope = this.extractedDirectIntents.length > 0
-          const relevantExecutions = this.evidenceStore
-            .listExecutions()
-            .filter((rec) =>
-              strictDirectScope
-                ? rec.sessionRunId === this.currentSessionRunId
-                : !rec.sessionRunId || rec.sessionRunId === this.currentSessionRunId
-            )
-          const verdict = verifyMethodConstraintsForCompletion({
-            intents,
-            executions: relevantExecutions
-          })
-          if (!verdict.canComplete && withinContinuationBudget) {
-            this.consecutiveContinuations += 1
-            this.totalContinuations += 1
-            return {
-              continue: true,
-              additionalContext:
-                `<phi_execution_harness>\nMethod constraint verification blocked completion:\n` +
-                verdict.violations.map((r) => `- ${r}`).join('\n') +
-                `\nSatisfy the required method constraints with verified tool execution (or report the exact blocker) before finishing.\n</phi_execution_harness>`
-            }
-          }
-          // Always persist verification summary on final stop (including canComplete: false
-          // when continuation budget is exhausted) so failed verifications are never dropped (§3.1).
-          if (this.onVerificationSummary) {
-            try {
-              this.onVerificationSummary(
-                buildDirectVerificationSummary({
-                  sessionRunId: this.currentSessionRunId,
-                  intents,
-                  executions: relevantExecutions
-                })
-              )
-            } catch {
-              // Fault-isolated persistence
-            }
-          }
-        }
-      }
-      return undefined
+      if (!canRunConstraintGuard) return undefined
+      const withinContinuationBudget =
+        this.consecutiveContinuations < MAX_CONSECUTIVE_HARNESS_CONTINUATIONS &&
+        this.totalContinuations < MAX_PROMPT_HARNESS_CONTINUATIONS
+      return this.evaluateMethodConstraintsOnStop(ctx, withinContinuationBudget)
     }
     this.consecutiveContinuations += 1
     this.totalContinuations += 1

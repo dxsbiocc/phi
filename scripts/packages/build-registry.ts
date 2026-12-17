@@ -52,8 +52,12 @@ import {
   type UnattributedWrapperInclude,
   type WrapperPackageKind
 } from '../../src/main/agent/wrappers/packages/builder'
+import {
+  extractUseAvoidClauses,
+  type ExtractedWrapperRoutingMetadata
+} from '../../src/main/agent/wrappers/packages/routing-metadata'
 
-export interface RegistryIndexEntry {
+export interface RegistryIndexEntry extends ExtractedWrapperRoutingMetadata {
   id: string
   type: PackageType
   version: string
@@ -66,6 +70,14 @@ export interface RegistryIndexEntry {
   dependsOn: PackageDependency[]
   requires?: PackageRequirements
   category?: string
+  entry?: string
+  attachTo?: string[]
+  aliases?: string[]
+  useWhen?: string[]
+  avoidWhen?: string[]
+  authRequired?: boolean
+  authKind?: 'oauth' | 'api-key'
+  authUrl?: string
   preview?: string
   iconAsset?: RegistryIconAsset
   manifestAsset?: RegistryManifestAsset
@@ -480,6 +492,7 @@ function writePackage(source: PackageSource, outDir: string): RegistryIndexEntry
   if (source.manifest.minAppVersion) entry.minAppVersion = source.manifest.minAppVersion
   if (source.manifest.requires) entry.requires = source.manifest.requires
   if (source.category) entry.category = source.category
+  enrichNonWrapperRoutingMetadata(entry, source)
   const changelogFile = source.files.get('CHANGELOG.md')
   if (changelogFile) {
     const changelog = parseChangelogSections(
@@ -503,6 +516,69 @@ function writePackage(source: PackageSource, outDir: string): RegistryIndexEntry
     )
   }
   return entry
+}
+
+function enrichNonWrapperRoutingMetadata(entry: RegistryIndexEntry, source: PackageSource): void {
+  const clauses = extractUseAvoidClauses(entry.summary)
+  if (clauses.useWhen) entry.useWhen = clauses.useWhen
+  if (clauses.avoidWhen) entry.avoidWhen = clauses.avoidWhen
+
+  if (source.manifest.type === 'plugin') {
+    const firstAgent = source.manifest.components?.agents?.[0]
+    if (firstAgent) {
+      const agentName = basename(firstAgent).replace(/\.md$/i, '').trim()
+      if (agentName) entry.entry = agentName
+    }
+    const aliases = new Set<string>()
+    if (source.manifest.toolPrefix) aliases.add(source.manifest.toolPrefix)
+    for (const sk of source.manifest.components?.skills ?? []) {
+      const skName = basename(sk).trim()
+      if (skName) aliases.add(skName)
+    }
+    if (aliases.size > 0) entry.aliases = [...aliases]
+    return
+  }
+
+  if (source.manifest.type === 'skill') {
+    const skillBuf = source.files.get('SKILL.md')
+    if (!skillBuf) return
+    const parsed = parseSkillFile(skillBuf.toString('utf8'))
+    if (!parsed.ok) return
+    const phi = isRecord(parsed.frontmatter.phi) ? parsed.frontmatter.phi : undefined
+    if (phi && Array.isArray(phi.attachTo)) {
+      const attachTo = phi.attachTo
+        .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        .map((x) => x.trim())
+      if (attachTo.length > 0) entry.attachTo = attachTo
+    }
+    if (phi && typeof phi.toolPrefix === 'string' && phi.toolPrefix.trim()) {
+      entry.aliases = [phi.toolPrefix.trim()]
+    }
+    const meta = isRecord(parsed.frontmatter.metadata) ? parsed.frontmatter.metadata : undefined
+    if (meta && Array.isArray(meta.tags)) {
+      const tags = meta.tags
+        .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        .map((x) => x.trim())
+      if (tags.length > 0) entry.tags = tags
+    }
+    return
+  }
+
+  if (source.manifest.type === 'mcp') {
+    const conn = source.manifest.connector
+    if (!conn) return
+    if (conn.category && !entry.category) entry.category = conn.category
+    if (conn.transport === 'http' && conn.auth === 'oauth') {
+      entry.authRequired = true
+      entry.authKind = 'oauth'
+      if (conn.url.startsWith('https://')) entry.authUrl = conn.url
+    } else if (conn.transport === 'http' && conn.auth === 'header') {
+      entry.authRequired = true
+      entry.authKind = 'api-key'
+    } else {
+      entry.authRequired = false
+    }
+  }
 }
 
 function rejectUntrackedResources(repoRoot: string): void {

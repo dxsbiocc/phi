@@ -1,6 +1,12 @@
 import type { PhiExtensionEnvironmentBinding } from '../phi-extension'
+import {
+  resolveExecutionProfile,
+  type ExecutionProfile,
+  type ExecutionWorkMode
+} from '../phi-extension/lib/execution-profile'
 import type { MCPServerConfig } from '../mcp/omp-mcp'
 import type { PhiAgentDefinition } from '../../agents/definition'
+import { probeWsl } from '../../envs/wsl'
 import type {
   CapabilityCatalogSnapshot,
   PrerouterCatalogPackage,
@@ -81,10 +87,18 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
     }
     const tags = nonEmptyStrings(item.tags)
     const tools = nonEmptyStrings(item.tools)
+    const requiredSteps = nonEmptyStrings(item.requiredSteps)
+    const includedTools = nonEmptyStrings(item.includedTools)
     const platforms = nonEmptyStrings(item.platforms)
     const inputs = nonEmptyStrings(item.inputs)
     const outputs = nonEmptyStrings(item.outputs)
     const executionLocality = validExecutionLocality(item.executionLocality)
+    const wrapperKind =
+      item.wrapperKind === 'module' ||
+      item.wrapperKind === 'subworkflow' ||
+      item.wrapperKind === 'workflow'
+        ? item.wrapperKind
+        : undefined
     installedWrappers.push({
       id: item.id,
       title: item.title,
@@ -92,6 +106,17 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
       ...(typeof item.packageId === 'string' && item.packageId
         ? { packageId: item.packageId }
         : {}),
+      ...(wrapperKind ? { wrapperKind } : {}),
+      ...(typeof item.familyId === 'string' && item.familyId ? { familyId: item.familyId } : {}),
+      ...(typeof item.primaryTool === 'string' && item.primaryTool
+        ? { primaryTool: item.primaryTool }
+        : {}),
+      ...(typeof item.operation === 'string' && item.operation
+        ? { operation: item.operation }
+        : {}),
+      ...(typeof item.stage === 'string' && item.stage ? { stage: item.stage } : {}),
+      ...(requiredSteps ? { requiredSteps } : {}),
+      ...(includedTools ? { includedTools } : {}),
       ...(tags ? { tags } : {}),
       ...(tools ? { tools } : {}),
       ...(typeof item.version === 'string' && item.version ? { version: item.version } : {}),
@@ -119,16 +144,36 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
     const tags = nonEmptyStrings(item.tags)
     const aliases = nonEmptyStrings(item.aliases)
     const tools = nonEmptyStrings(item.tools)
+    const requiredSteps = nonEmptyStrings(item.requiredSteps)
+    const includedTools = nonEmptyStrings(item.includedTools)
     const platforms = nonEmptyStrings(item.platforms)
     const inputs = nonEmptyStrings(item.inputs)
     const outputs = nonEmptyStrings(item.outputs)
     const executionLocality = validExecutionLocality(item.executionLocality)
+    const wrapperKind =
+      item.wrapperKind === 'module' ||
+      item.wrapperKind === 'subworkflow' ||
+      item.wrapperKind === 'workflow'
+        ? item.wrapperKind
+        : undefined
     catalogPackages.push({
       type: item.type,
       id: item.id,
       title: item.title,
       summary: item.summary,
+      ...(typeof item.entry === 'string' && item.entry ? { entry: item.entry } : {}),
       ...(typeof item.category === 'string' && item.category ? { category: item.category } : {}),
+      ...(wrapperKind ? { wrapperKind } : {}),
+      ...(typeof item.familyId === 'string' && item.familyId ? { familyId: item.familyId } : {}),
+      ...(typeof item.primaryTool === 'string' && item.primaryTool
+        ? { primaryTool: item.primaryTool }
+        : {}),
+      ...(typeof item.operation === 'string' && item.operation
+        ? { operation: item.operation }
+        : {}),
+      ...(typeof item.stage === 'string' && item.stage ? { stage: item.stage } : {}),
+      ...(requiredSteps ? { requiredSteps } : {}),
+      ...(includedTools ? { includedTools } : {}),
       ...(typeof item.version === 'string' && item.version ? { version: item.version } : {}),
       ...(typeof item.source === 'string' && item.source ? { source: item.source } : {}),
       ...(tags ? { tags } : {}),
@@ -137,7 +182,9 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
       ...(platforms ? { platforms } : {}),
       ...(executionLocality ? { executionLocality } : {}),
       ...(inputs ? { inputs } : {}),
-      ...(outputs ? { outputs } : {})
+      ...(outputs ? { outputs } : {}),
+      ...(item.installed === true ? { installed: true } : {}),
+      ...(typeof item.authRequired === 'boolean' ? { authRequired: item.authRequired } : {})
     })
   }
   const installedPluginIds = nonEmptyStrings(value.installedPluginIds)
@@ -282,4 +329,24 @@ export async function bindSessionEnvironment(
     variables,
     ...(input.pluginId ? { pluginId: input.pluginId } : {})
   }
+}
+
+export function resolveSessionExecutionProfile(input: {
+  isSshHost: boolean
+  workMode?: ExecutionWorkMode
+}): ExecutionProfile {
+  let wslEnabled = false
+  if (!input.isSshHost && process.platform === 'win32') {
+    try {
+      wslEnabled = probeWsl().status === 'ready'
+    } catch {
+      wslEnabled = false
+    }
+  }
+  return resolveExecutionProfile({
+    platform: input.isSshHost ? 'linux' : process.platform,
+    ...(input.isSshHost ? { hostKind: 'ssh' as const } : { wslEnabled }),
+    role: 'main',
+    workMode: input.workMode ?? 'auto'
+  })
 }

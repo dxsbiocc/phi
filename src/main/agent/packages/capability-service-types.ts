@@ -24,6 +24,8 @@ export interface CapabilityAuthReceipt {
 
 export type CapabilityNextAction = 'ready' | 'install' | 'enable' | 'authenticate'
 
+export type CapabilityWrapperKind = 'module' | 'subworkflow' | 'workflow'
+
 export interface CapabilityCandidate {
   candidateId: string
   type: PackageType
@@ -37,8 +39,56 @@ export interface CapabilityCandidate {
   enabled: boolean
   size: number
   tools?: readonly string[]
+  wrapperKind?: CapabilityWrapperKind
+  familyId?: string
+  stage?: string
+  useWhen?: readonly string[]
+  avoidWhen?: readonly string[]
+  inputs?: readonly string[]
+  outputs?: readonly string[]
+  requiredSteps?: readonly string[]
+  optionalSteps?: readonly string[]
+  platforms?: readonly string[]
+  executionLocality?: string
+  diff?: string
+  detailRef?: string
   authRequired?: CapabilityAuthKind
   authenticated?: boolean
+  nextAction?: CapabilityNextAction
+}
+
+export interface CapabilityFamilyOverview {
+  familyId: string
+  totalVisible: number
+  operations: string[]
+}
+
+export interface CapabilityDetailSummary {
+  detailRef: string
+  candidateId?: string
+  type: PackageType
+  id: string
+  shortName?: string
+  title: string
+  summary: string
+  version: string
+  source: string
+  installed: boolean
+  enabled: boolean
+  wrapperKind?: CapabilityWrapperKind
+  familyId?: string
+  stage?: string
+  canonicalWrapperId?: string
+  useWhen?: readonly string[]
+  avoidWhen?: readonly string[]
+  inputs?: readonly string[]
+  outputs?: readonly string[]
+  requiredSteps?: readonly string[]
+  optionalSteps?: readonly string[]
+  platforms?: readonly string[]
+  executionLocality?: string
+  invoke?: string
+  tools?: readonly string[]
   nextAction?: CapabilityNextAction
 }
 
@@ -48,6 +98,10 @@ export interface CapabilitySearchResult {
   officialAvailable: boolean
   canFindExternal: boolean
   notice?: string
+  familyOverview?: CapabilityFamilyOverview
+  didYouMeanFamily?: string
+  nextCursor?: string
+  detail?: CapabilityDetailSummary
 }
 
 export interface CapabilityApprovalPackage {
@@ -152,6 +206,25 @@ export interface CapabilityServiceDependencies {
   officialSearchTimeoutMs?: number
   /** Optional non-blocking diagnostics collector for capability search telemetry. */
   diagnostics?: CapabilityDiagnosticsCollector
+  /** Optional execution profile for platform/host compatibility filtering (e.g. native Windows). */
+  executionProfile?: {
+    readonly platform: string
+    readonly hostKind: string
+    readonly wrapperSupported: boolean
+    readonly activeTools?: ReadonlySet<string>
+  }
+  /** Per-request execution profile resolver so local Windows/WSL2 and SSH sessions share one service accurately. */
+  resolveExecutionProfile?: (
+    runtimeSessionId: string,
+    context: PhiHostRequestContext
+  ) =>
+    | {
+        readonly platform: string
+        readonly hostKind: string
+        readonly wrapperSupported: boolean
+        readonly activeTools?: ReadonlySet<string>
+      }
+    | undefined
   assertCurrent?: (context: PhiHostRequestContext) => void
   searchOfficial?: (
     query: string,
@@ -171,6 +244,17 @@ export interface CapabilityServiceDependencies {
     },
     signal?: AbortSignal
   ) => Promise<readonly string[] | undefined>
+  /** Optional session cwd resolver for project-scoped CapabilityIndexStore projection. */
+  resolveCwd?: (runtimeSessionId: string, context: PhiHostRequestContext) => string | undefined
+  /** Fast in-memory MCP auth checker for CapabilityIndexStore candidates (avoids disk manifest reads on search). */
+  checkIndexMcpAuth?: (
+    params: { id: string; authKind: CapabilityAuthKind; authUrl?: string; installed: boolean },
+    signal?: AbortSignal
+  ) => Promise<{ authRequired?: CapabilityAuthKind; authenticated?: boolean } | undefined>
+  /** Cache local capability enumeration by `CapabilityIndexStore` generation when using default disk scanner. */
+  cacheLocalByGeneration?: boolean
+  /** Set false to bypass unified on-disk CapabilityIndexStore in isolated synthetic tests. */
+  useUnifiedIndex?: boolean
   inspectMcpAuth?: (
     params: {
       registry: LocalRegistry

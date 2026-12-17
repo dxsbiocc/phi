@@ -288,13 +288,11 @@ if (!bunRuntime) {
     )
     const preludeMsg = entry.result.session.agent.state.messages.find(
       (m) => (m as { customType?: string }).customType === 'phi-capability-prelude'
-    ) as { content?: string; display?: boolean } | undefined
-    assert.ok(
-      preludeMsg &&
-        preludeMsg.display === false &&
-        typeof preludeMsg.content === 'string' &&
-        preludeMsg.content.includes('spatial-transcriptomics'),
-      'production-default Main session must inject hidden phi-capability-prelude for installable catalog capabilities'
+    )
+    assert.equal(
+      preludeMsg,
+      undefined,
+      '§5.5: production-default Main session must NOT emit duplicate hidden phi-capability-prelude message'
     )
 
     assert.ok(capturedPrompts.length >= 1, 'LLM streamFn must be invoked')

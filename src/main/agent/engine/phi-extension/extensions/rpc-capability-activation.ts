@@ -6,6 +6,7 @@ import {
   MAX_ACTIVE_NATIVE_MCP,
   parseMcpToolName
 } from '../lib/capabilities-block'
+import { normalizeServerAlias, stableCompare } from '../lib/capability-text-utils'
 import type { RpcRuntimeConfig } from '../lib/rpc-runtime-config'
 
 export function hasDeferredRpcMcpTools(runtime: RpcRuntimeConfig): boolean {
@@ -36,19 +37,6 @@ export interface RpcCapabilityActivateDetails {
   notFound: string[]
   deferredDueToCap?: string[]
   note?: string
-}
-
-function stableCompare(a: string, b: string): number {
-  return a.localeCompare(b, 'en')
-}
-
-function normalizeServerAlias(server: string): string {
-  return server
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_]+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_+|_+$/g, '')
 }
 
 function addIndexedValue(index: Map<string, Set<string>>, key: string, value: string): void {
@@ -96,7 +84,7 @@ export function createRpcCapabilityActivationExtension(options: {
       name: CAPABILITY_ACTIVATE_TOOL_NAME,
       label: 'Activate connected capability tools',
       description:
-        'Promote deferred connected MCP tools (marked `[activate]` in `<phi_capabilities>`) into top-level native tools so you can call them directly with typed JSON arguments on the next turn. Tools already marked `[native]` can be called directly without activating. Pass `tools` (tool names) and/or `servers` (server names).',
+        'Promote deferred connected MCP tools (listed under `[MCP · activate via capability_activate]`, marked `(+more via capability_activate)`, or `[activate]` in `<phi_capabilities>`) into top-level native tools so you can call them directly with typed JSON arguments on the next turn. Tools already available as native tools can be called directly without activating. Pass `tools` (tool names) and/or `servers` (server names).',
       loadMode: 'essential',
       concurrency: 'exclusive',
       approval: 'read',
@@ -204,12 +192,12 @@ export function createRpcCapabilityActivationExtension(options: {
             const server = rawServer.trim()
             if (!server) continue
             const serverTools = byServer.get(server) ?? byServer.get(normalizeServerAlias(server))
-            if (serverTools && serverTools.size > 0) {
-              for (const toolName of serverTools) {
-                if (!explicitMatched.has(toolName)) serverMatched.add(toolName)
-              }
-            } else {
+            if (!serverTools || serverTools.size === 0) {
               notFound.push(server)
+              continue
+            }
+            for (const toolName of serverTools) {
+              if (!explicitMatched.has(toolName)) serverMatched.add(toolName)
             }
           }
 

@@ -304,7 +304,7 @@ test('specialist loop guard state is strictly isolated across concurrent special
   const blockedA = await specialistA.emitToolCall({ toolCallId: 'a-3', ...failingCall })
   assert.equal(blockedA?.block, true)
 
-  // Specialist B and the main harness (after orientation) are completely unaffected
+  // Specialist B and the main harness (after orientation) are completely unaffected by Specialist A's loop guard
   assert.equal(await specialistB.emitToolCall({ toolCallId: 'b-1', ...failingCall }), undefined)
   assert.equal(
     await mainHarness.emitToolCall({

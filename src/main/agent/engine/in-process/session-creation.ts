@@ -103,6 +103,7 @@ import { buildCapabilityCatalogSnapshot } from './capability-prerouter'
 import { createCapabilityActivationController } from './capability-activation'
 import {
   bindSessionEnvironment,
+  resolveSessionExecutionProfile,
   sessionCapabilityCatalog,
   sessionContextFiles,
   sessionMcpServers
@@ -248,6 +249,7 @@ async function createSessionBody(input: {
       ? record.workMode
       : 'direct'
   const isSshHost = record.executionHost === 'ssh' || record.remoteProject != null
+  const executionProfile = resolveSessionExecutionProfile({ isSshHost, workMode })
   const phiAgents = Array.isArray(record.phiAgents)
     ? record.phiAgents.filter(isPhiAgentDefinition)
     : !noTools
@@ -479,38 +481,13 @@ async function createSessionBody(input: {
     sessionRunId: string
     intents: readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
   } = { sessionRunId: 'direct_0', intents: [] }
+  const getLiveSessionToolNames = (): string[] =>
+    parentRef.current?.session.getEnabledToolNames?.() ??
+    parentRef.current?.session.getActiveToolNames?.() ??
+    []
   const extensionFactories = noTools
     ? [createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent)]
     : [
-        createLiveResourcePromptExtension({
-          snapshot: resourceSnapshot,
-          loader: () => sessionResourceLoader.current,
-          includeSkills: true,
-          listMcpSummaries: () => capabilityController.listMcpSummaries(),
-          listUnavailableMcpServers: () => capabilityController.listUnavailableMcpServers(),
-          getRevision: () => capabilityController.getRevision(),
-          dynamicDiscovery: {
-            mode: record.dynamicDiscoveryMode === 'shadow' ? 'shadow' : 'inject',
-            getContext: (prompt) =>
-              buildMainDiscoveryContext({
-                record,
-                cwd,
-                prompt,
-                workMode,
-                isPlanReview: parentRef.current?.session.getPlanModeState()?.enabled === true,
-                hasActivePlanExecution: Boolean(sessions.get(sessionId)?.planStepsProposal),
-                snapshot: resourceSnapshot,
-                permissionVersion: capabilityController.getRevision(),
-                environmentBinding: liveEnvironmentBinding,
-                customToolNames: customToolsRef.current.map((tool) => tool.name),
-                sessionToolNames:
-                  parentRef.current?.session.getEnabledToolNames?.() ??
-                  parentRef.current?.session.getActiveToolNames?.() ??
-                  [],
-                activeIntents: directContextRef.intents
-              })
-          }
-        }),
         ...createMainSessionExtensions(extensionConfig, extensionHost, {
           executionHarness: {
             writeLeases: agentRuns.writeLeases,
@@ -537,7 +514,8 @@ async function createSessionBody(input: {
             onVerificationSummary: (summary) => {
               sessionManager.appendCustomEntry('phi_direct_method_verification', summary)
             },
-            resolveScriptToolSkill: (toolName) => resolveScriptToolSkillRef.current?.(toolName)
+            resolveScriptToolSkill: (toolName) => resolveScriptToolSkillRef.current?.(toolName),
+            wrapperSupported: executionProfile.wrapperSupported
           },
           todoCompat: {
             getTodoPhases: () => parentRef.current?.session.getTodoPhases(),
@@ -547,9 +525,36 @@ async function createSessionBody(input: {
             }
           }
         }),
-        createPlanStepsExtension(extensionHost, {
-          availableAgents: phiAgents.map((agent) => agent.name)
+        createLiveResourcePromptExtension({
+          snapshot: resourceSnapshot,
+          loader: () => sessionResourceLoader.current,
+          includeSkills: true,
+          executionProfile,
+          getActiveTools: () => new Set(getLiveSessionToolNames()),
+          listMcpSummaries: () => capabilityController.listMcpSummaries(),
+          listUnavailableMcpServers: () => capabilityController.listUnavailableMcpServers(),
+          getRevision: () => capabilityController.getRevision(),
+          dynamicDiscovery: {
+            mode: record.dynamicDiscoveryMode === 'shadow' ? 'shadow' : 'inject',
+            getContext: (prompt) =>
+              buildMainDiscoveryContext({
+                record,
+                cwd,
+                prompt,
+                workMode,
+                isPlanReview: parentRef.current?.session.getPlanModeState()?.enabled === true,
+                hasActivePlanExecution: Boolean(sessions.get(sessionId)?.planStepsProposal),
+                snapshot: resourceSnapshot,
+                permissionVersion: capabilityController.getRevision(),
+                wslAvailable: executionProfile.hostKind === 'wsl2',
+                environmentBinding: liveEnvironmentBinding,
+                customToolNames: customToolsRef.current.map((tool) => tool.name),
+                sessionToolNames: getLiveSessionToolNames(),
+                activeIntents: directContextRef.intents
+              })
+          }
         }),
+        createPlanStepsExtension(extensionHost, { availableAgents: phiAgents.map((a) => a.name) }),
         createPlanStepRetryExtension(extensionHost),
         createCheckEnvironmentExtension(extensionHost, { cwd }),
         createResearchReadExtension(agentRuns),
@@ -714,12 +719,10 @@ async function createSessionBody(input: {
     const mcpTools = leasedDiscovery?.tools
     const leasedErrors: unknown = leasedDiscovery?.errors
     if (leasedErrors instanceof Map) {
-      for (const serverName of leasedErrors.keys()) {
-        if (typeof serverName === 'string') initialUnavailableMcpServers.push(serverName)
-      }
-    } else if (isRecord(leasedErrors)) {
+      for (const k of leasedErrors.keys())
+        if (typeof k === 'string') initialUnavailableMcpServers.push(k)
+    } else if (isRecord(leasedErrors))
       initialUnavailableMcpServers.push(...Object.keys(leasedErrors))
-    }
     if (mcpTools) capabilityController.setInitialLeasedMcp(mcpTools)
     if (!noTools && desktopMcpBinding) {
       const desktopMcp = await loadDesktopMcpHostTools({
@@ -784,6 +787,7 @@ async function createSessionBody(input: {
             return [
               ...buildPhiMainSystemPrompt(defaultPrompt, {
                 workMode: effectiveWorkMode,
+                executionProfile,
                 allowMemoryUrl: Boolean(memoryTarget && !desktopServices),
                 ...(managedShimController
                   ? { runtimeEnvironmentsBlock: managedShimController.formatPromptBlock() }
@@ -799,7 +803,8 @@ async function createSessionBody(input: {
                 ? [
                     liveResourceBlock(resources, resourceSnapshot, true, {
                       mcpTools: capabilityController.listMcpSummaries(),
-                      unavailableMcpServers: capabilityController.listUnavailableMcpServers()
+                      unavailableMcpServers: capabilityController.listUnavailableMcpServers(),
+                      executionProfile
                     })
                   ]
                 : [])

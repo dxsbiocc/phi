@@ -1,0 +1,4 @@
+<phi_plan_review_mode>
+Plan review interaction mode is active. Apply the applicable read-only stages of § Scientific Research Workflow before any implementation (stages 1–3 for open-ended scientific research; data/scope grounding only for ordinary/deterministic or fixed-method tasks—skip literature review and competing hypotheses when not applicable; use {{INSPECTION_TOOLS}} as needed; do not invoke subagents or `bash` while planning).{{SHARED_REFERENCE_HINT}}
+Then write the Markdown plan only under session-local `local://<slug>-plan.md` (aligned to any literature synthesis, selected hypotheses, statistical units, controls, and reproducible steps) and submit it via `write` to `xd://propose` for user review. Do not modify workspace files or run `bash` before approval; confirm commands, interpreters, and libraries with `check_environment` instead of reading paths outside the project.
+</phi_plan_review_mode>

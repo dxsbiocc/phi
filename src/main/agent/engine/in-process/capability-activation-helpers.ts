@@ -6,6 +6,11 @@ import {
   type CapabilityMcpToolSummary
 } from '../phi-extension/lib/capabilities-block'
 import type { CapabilityDiagnosticsCollector } from '../phi-extension/lib/capability-diagnostics'
+import {
+  normalizeServerAlias,
+  stableCompare,
+  stableJson
+} from '../phi-extension/lib/capability-text-utils'
 import type { DesktopMcpHostTools } from './desktop-mcp-host-tools'
 import { isRecord } from './common'
 
@@ -155,18 +160,7 @@ export function filterPlanRestoredTools(
   return tools.filter((name) => !name.startsWith('mcp__') || liveActiveMcp.has(name))
 }
 
-export function stableCompare(a: string, b: string): number {
-  return a.localeCompare(b, 'en')
-}
-
-export function stableJson(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value)
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, entryValue]) => entryValue !== undefined)
-    .sort(([a], [b]) => stableCompare(a, b))
-  return `{${entries.map(([key, entryValue]) => `${JSON.stringify(key)}:${stableJson(entryValue)}`).join(',')}}`
-}
+export { normalizeServerAlias, stableCompare, stableJson }
 
 export function desktopToolSchemaFingerprint(tool: PhiTool): string {
   return stableJson({
@@ -174,15 +168,6 @@ export function desktopToolSchemaFingerprint(tool: PhiTool): string {
     description: tool.description,
     parameters: tool.parameters
   })
-}
-
-export function normalizeServerAlias(server: string): string {
-  return server
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_]+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_+|_+$/g, '')
 }
 
 export function resolveMcpToolIdentity(tool: {
@@ -220,14 +205,15 @@ export function sameLeasedSelection(
   return true
 }
 
-export function resolveRequestedMcpToolNames(
+function indexMcpToolsForActivation(
   desktopTools: ReadonlyMap<string, PhiTool>,
-  leasedTools: ReadonlyMap<string, CustomTool>,
-  request: {
-    tools?: readonly string[]
-    servers?: readonly string[]
-  }
-): { explicitMatched: string[]; serverMatched: string[]; notFound: string[] } {
+  leasedTools: ReadonlyMap<string, CustomTool>
+): {
+  available: Set<string>
+  byServer: Map<string, Set<string>>
+  byShortName: Map<string, Set<string>>
+  byAlias: Map<string, Set<string>>
+} {
   const available = new Set<string>([...desktopTools.keys(), ...leasedTools.keys()])
   const byServer = new Map<string, Set<string>>()
   const byShortName = new Map<string, Set<string>>()
@@ -246,15 +232,26 @@ export function resolveRequestedMcpToolNames(
     const sanitizedServer = normalizeServerAlias(identity.server)
     if (sanitizedServer && sanitizedServer !== identity.server) {
       addIndexedValue(byServer, sanitizedServer, name)
-    }
-
-    addIndexedValue(byShortName, identity.tool, name)
-
-    addIndexedValue(byAlias, `mcp__${identity.server}__${identity.tool}`, name)
-    if (sanitizedServer && sanitizedServer !== identity.server) {
       addIndexedValue(byAlias, `mcp__${sanitizedServer}__${identity.tool}`, name)
     }
+    addIndexedValue(byShortName, identity.tool, name)
+    addIndexedValue(byAlias, `mcp__${identity.server}__${identity.tool}`, name)
   }
+  return { available, byServer, byShortName, byAlias }
+}
+
+export function resolveRequestedMcpToolNames(
+  desktopTools: ReadonlyMap<string, PhiTool>,
+  leasedTools: ReadonlyMap<string, CustomTool>,
+  request: {
+    tools?: readonly string[]
+    servers?: readonly string[]
+  }
+): { explicitMatched: string[]; serverMatched: string[]; notFound: string[] } {
+  const { available, byServer, byShortName, byAlias } = indexMcpToolsForActivation(
+    desktopTools,
+    leasedTools
+  )
 
   const explicitMatched = new Set<string>()
   const serverMatched = new Set<string>()
@@ -286,12 +283,12 @@ export function resolveRequestedMcpToolNames(
     const server = rawServer.trim()
     if (!server) continue
     const serverTools = byServer.get(server) ?? byServer.get(normalizeServerAlias(server))
-    if (serverTools && serverTools.size > 0) {
-      for (const toolName of serverTools) {
-        if (!explicitMatched.has(toolName)) serverMatched.add(toolName)
-      }
-    } else {
+    if (!serverTools || serverTools.size === 0) {
       notFound.push(server)
+      continue
+    }
+    for (const toolName of serverTools) {
+      if (!explicitMatched.has(toolName)) serverMatched.add(toolName)
     }
   }
 
@@ -338,7 +335,7 @@ export function buildCapabilityActivateTool(params: {
     name: CAPABILITY_ACTIVATE_TOOL_NAME,
     label: '激活已连接能力工具',
     description:
-      'Promote deferred connected MCP tools (marked `[activate]` in `<phi_capabilities>`) into top-level native tools, or connect and activate configured `[unavailable]` MCP servers on demand so you can call them directly with typed JSON arguments on the next turn. Tools already marked `[native]` can be called directly without activating. Pass `tools` (tool names) and/or `servers` (server names).',
+      'Promote deferred connected MCP tools (listed under `[MCP · activate via capability_activate]`, marked `(+more via capability_activate)`, or `[activate]` in `<phi_capabilities>`) into top-level native tools, or connect and activate configured `[unavailable]` MCP servers on demand so you can call them directly with typed JSON arguments on the next turn. Tools already available as native tools can be called directly without activating. Pass `tools` (tool names) and/or `servers` (server names).',
     site: 'runtime',
     loadMode: 'essential',
     approval: 'read',
