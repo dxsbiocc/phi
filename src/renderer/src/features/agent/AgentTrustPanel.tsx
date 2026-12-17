@@ -5,6 +5,7 @@ import { useState } from 'react'
 
 import { errorMessage } from '../../../../shared/errorCodes'
 import type { PromptAgentSummary } from '../../types'
+import { summarizeAgentDiagnostics } from './lib/agentDiagnostics'
 import { mutateRemoteAgentTrust } from './lib/remoteAgentTrust'
 import { resourceTrustCopy } from '../../lib/resourceUi'
 
@@ -39,47 +40,69 @@ function statusLabel(
   return undefined
 }
 
+const COMPACT_CHIP_SX = { height: 22, '& .MuiChip-label': { px: 0.875 } } as const
+
+function statusChipColor(resource: RemoteTrustResource): 'success' | 'default' {
+  return resource.trustState === 'trusted' && resource.available !== false ? 'success' : 'default'
+}
+
 export function RemoteProjectTrustStatus({
   resource,
   language = getUiLanguage(),
   sourceLabel = language === 'en' ? resourceTrustCopy.remoteProject : agentCopy.serverProject,
-  compact = false
+  compact = false,
+  hideDiagnostics = false
 }: {
   resource: RemoteTrustResource
   language?: 'en' | 'zh-CN'
   sourceLabel?: string
   compact?: boolean
+  hideDiagnostics?: boolean
 }): React.JSX.Element | null {
   useUiLanguage()
   const label = statusLabel(resource, language)
-  if (!label && !resource.diagnostics?.length) return null
+  const diagnostics = hideDiagnostics
+    ? []
+    : summarizeAgentDiagnostics(resource.diagnostics, language)
+  if (!label && diagnostics.length === 0) return null
+  const diagnosticTooltip = resource.diagnostics?.join('\n')
   return (
-    <Stack spacing={0.25} sx={{ minWidth: 0, mt: compact ? 0.25 : 0.5 }}>
-      <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+    <Stack
+      spacing={0.25}
+      sx={{
+        minWidth: 0,
+        flexShrink: compact ? 0 : undefined,
+        mt: compact ? 0 : 0.5
+      }}
+    >
+      <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
         {sourceLabel ? (
-          <Typography component="span" variant="caption" color="text.secondary">
+          <Typography component="span" variant="caption" color="text.secondary" noWrap>
             {sourceLabel}
           </Typography>
         ) : null}
-        {label && (
+        {label ? (
           <Chip
             size="small"
             label={label}
-            color={
-              resource.trustState === 'trusted' && resource.available !== false
-                ? 'success'
-                : 'default'
-            }
+            color={statusChipColor(resource)}
+            sx={compact ? COMPACT_CHIP_SX : undefined}
           />
-        )}
+        ) : null}
       </Stack>
-      {resource.diagnostics?.map((message) => (
+      {diagnostics.map((message) => (
         <Typography
           key={message}
           component="span"
           variant="caption"
           color="text.secondary"
-          sx={{ display: 'block', whiteSpace: compact ? 'nowrap' : 'normal', overflow: 'hidden' }}
+          title={diagnosticTooltip}
+          sx={{
+            display: 'block',
+            whiteSpace: compact ? 'nowrap' : 'normal',
+            overflow: 'hidden',
+            textOverflow: compact ? 'ellipsis' : undefined
+          }}
         >
           {message}
         </Typography>
@@ -90,10 +113,12 @@ export function RemoteProjectTrustStatus({
 
 export function PromptAgentStatus({
   agent,
-  compact = false
+  compact = false,
+  hideDiagnostics = false
 }: {
   agent: RemoteTrustResource & Pick<PromptAgentSummary, 'scope'>
   compact?: boolean
+  hideDiagnostics?: boolean
 }): React.JSX.Element | null {
   useUiLanguage()
   if (agent.scope !== 'remote-project' && !statusLabel(agent) && !agent.diagnostics?.length)
@@ -103,6 +128,7 @@ export function PromptAgentStatus({
       resource={agent}
       sourceLabel={agent.scope === 'remote-project' ? agentCopy.serverProject : ''}
       compact={compact}
+      hideDiagnostics={hideDiagnostics}
     />
   )
 }

@@ -292,7 +292,7 @@ function SessionSidebar({
           overflowY: 'auto',
           pl: compactHoverPreview ? 1 : 0.5,
           pr: compactHoverPreview ? 1 : 1.5,
-          pb: compactHoverPreview ? 0.5 : undefined,
+          pb: compactHoverPreview ? 1 : 3,
           backgroundColor: 'transparent !important'
         }}
         disablePadding

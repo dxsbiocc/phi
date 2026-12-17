@@ -173,6 +173,10 @@ import {
   remoteWorkspaceUri
 } from '../../shared/remoteWorkspacePath'
 import { RemoteProjectFileContext } from './lib/remoteProjectFileContext'
+import {
+  normalizeRemoteInputDirectoryListing,
+  resolveRemoteInputDirectoryPath
+} from './lib/remoteInputDirectory'
 import { RemoteConnectionNotice } from './features/project/components/RemoteConnectionNotice'
 import { useRemoteConnectionRetry } from './features/project/hooks/useRemoteConnectionRetry'
 import { shouldRetryRemoteReads } from './features/project/lib/remoteConnectionUi'
@@ -2283,6 +2287,30 @@ function App(): React.JSX.Element {
     (path: string) => rendererApi.listDirectory(path),
     [rendererApi]
   )
+  const onListChatInputDirectory = useCallback(
+    async (path: string) => {
+      const state = useSessionStore.getState()
+      if (state.activeProjectLocation?.kind !== 'ssh') {
+        return rendererApi.listDirectory(path)
+      }
+      const scope = getActiveRemoteProject()
+      if (!scope) {
+        throw new Error(appCopy.remoteFilesUnavailable)
+      }
+      const remotePath = resolveRemoteInputDirectoryPath(
+        path,
+        state.activeDisplayCwd,
+        scope.canonicalRoot
+      )
+      const listing = await rendererApi.listRemoteWorkspaceDirectory({
+        sessionId: scope.sessionId,
+        projectId: scope.projectId,
+        path: remotePath
+      })
+      return normalizeRemoteInputDirectoryListing(listing, scope.hostAlias, scope.canonicalRoot)
+    },
+    [getActiveRemoteProject, rendererApi]
+  )
 
   const selectedPrompts = activePrompts.filter(
     (item) => item.providerId === providerDialogProviderId
@@ -4137,12 +4165,10 @@ function App(): React.JSX.Element {
             }
             onOpenInputAddMenu={onOpenInputAddMenu}
             onRefreshPromptAgents={refreshPromptAgents}
-            onPickInputFiles={onPickInputFiles}
+            onPickInputFiles={activeProjectLocation?.kind === 'ssh' ? undefined : onPickInputFiles}
             onGetPathForInputFile={rendererApi.getPathForFile}
             onInputFilesDropped={rendererApi.onInputFilesDropped}
-            onListInputDirectory={
-              activeProjectLocation?.kind === 'ssh' ? undefined : onListInputDirectory
-            }
+            onListInputDirectory={onListChatInputDirectory}
             onChatSubmit={onChatSubmit}
             planRunPanel={
               <Suspense fallback={null}>

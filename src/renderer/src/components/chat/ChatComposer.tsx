@@ -358,6 +358,22 @@ export function ChatComposer({
           resources={resources}
           cwd={cwd}
           onPickFiles={onPickFiles}
+          onTriggerFileMention={
+            !onPickFiles && onListInputDirectory
+              ? () => {
+                  const editor = inputRef.current
+                  if (!editor) return
+                  const start = editor.selectionStart
+                  const end = editor.selectionEnd
+                  const needsSpace = start > 0 && !/\s/.test(editor.value[start - 1] ?? '')
+                  const insert = needsSpace ? ' @' : '@'
+                  editor.replaceRange(start, end, insert)
+                  const cursor = start + insert.length
+                  editor.setSelectionRange(cursor, cursor)
+                  editor.focus({ preventScroll: true })
+                }
+              : undefined
+          }
           onInsertReference={interactions.insertReference}
           onTrustChanged={onRefreshPromptAgents}
           onClose={addMenu.close}
