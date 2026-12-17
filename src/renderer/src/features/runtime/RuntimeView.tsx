@@ -186,13 +186,7 @@ function RuntimeSidebarSection({
     server?.runtimeKind === 'ssh' && onOpenStartLog && startLogCwds?.includes(server.projectCwd)
   )
   const serverPort = groupKind === 'ssh' ? server?.remotePort : server?.port
-  const title = `${groupLabel}${
-    serverPort !== undefined
-      ? ` · ${serverPort}`
-      : groupKind === 'ssh'
-        ? ` · ${runtimeUi.portPending}`
-        : ''
-  }`
+  const title = serverPort !== undefined ? `${groupLabel} · ${serverPort}` : groupLabel
 
   return (
     <Accordion
@@ -266,10 +260,8 @@ function RuntimeSidebarSection({
               />
             </Stack>
           }
-          secondary={fileName(projectCwd)}
           slotProps={{
-            primary: { component: 'div' },
-            secondary: { component: 'div', sx: { fontSize: '0.8rem' } }
+            primary: { component: 'div' }
           }}
         />
       </AccordionSummary>
@@ -460,11 +452,13 @@ function RuntimeSidebarSection({
                     </Box>
                     <ListItemText
                       primary={notebookName}
-                      secondary={
-                        sessionIsCurrent
-                          ? kernelLabel(session)
-                          : `${kernelLabel(session)} · ${runtimeUi.switchProjectToOpenNotebook}`
-                      }
+                      secondary={[
+                        session.projectCwd ? fileName(session.projectCwd) : '',
+                        kernelLabel(session),
+                        sessionIsCurrent ? '' : runtimeUi.switchProjectToOpenNotebook
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                       slotProps={{
                         primary: {
                           noWrap: true,

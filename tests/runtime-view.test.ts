@@ -195,9 +195,9 @@ test('runtime sidebar shows the Jupyter Accordion before Notebook Kernels', () =
   assert.match(markup, /本地 · 31888/)
   assert.doesNotMatch(markup, /端口 31888/)
   assert.match(markup, /r_analysis\.ipynb/)
-  assert.match(markup, />R</)
+  assert.match(markup, />research · R</)
   assert.match(markup, /eda\.ipynb/)
-  assert.match(markup, /Python 3/)
+  assert.match(markup, /research · Python 3/)
   assert.match(markup, /idle\.ipynb/)
   assert.doesNotMatch(markup, /正在执行/)
   assert.doesNotMatch(markup, /已连接/)
@@ -250,8 +250,9 @@ test('stopped remote Jupyter remains visible beside a running local server', () 
   const gpuSection = markup.split('data-phi-runtime-sidebar-server-cwd="/remote/research"')[1] ?? ''
 
   assert.equal((markup.match(/data-phi-runtime-sidebar-server="true"/g) ?? []).length, 2)
-  assert.ok(markup.includes('>GPU · 端口待分配</span>'))
-  assert.match(markup, /GPU · 端口待分配/)
+  assert.ok(markup.includes('>GPU</span>'))
+  assert.doesNotMatch(markup, /端口待分配/)
+  assert.doesNotMatch(gpuSection, />research</)
   assert.doesNotMatch(markup, /GPU · Jupyter/)
   assert.match(gpuSection, /aria-label="启动 Jupyter server"/)
 })
@@ -311,8 +312,9 @@ test('runtime sidebar merges multiple remote projects on the same SSH host into 
   assert.equal((markup.match(/data-phi-runtime-service-divider="true"/g) ?? []).length, 2)
   assert.match(markup, /data-phi-runtime-server-badge="local"/)
   assert.equal((markup.match(/data-phi-runtime-server-badge="ssh"/g) ?? []).length, 2)
-  assert.match(markup, />GP<\/span>/)
-  assert.match(markup, />CP<\/span>/)
+  assert.equal((markup.match(/data-phi-runtime-server-badge="ssh"[^>]*><svg /g) ?? []).length, 2)
+  assert.doesNotMatch(markup, />GP<\/span>/)
+  assert.doesNotMatch(markup, />CP<\/span>/)
 })
 
 test('shared SSH server marks only notebooks in the current project as directly closeable', () => {
@@ -354,7 +356,9 @@ test('shared SSH server marks only notebooks in the current project as directly 
 
   assert.equal((markup.match(/data-phi-runtime-sidebar-server="true"/g) ?? []).length, 1)
   assert.match(markup, /a\.ipynb/)
+  assert.match(markup, /first · python3 · 切换到此项目后打开/)
   assert.match(markup, /b\.ipynb/)
+  assert.match(markup, /second · python3/)
   assert.equal((markup.match(/data-phi-runtime-sidebar-kernel-close="true"/g) ?? []).length, 1)
   assert.match(markup, /aria-label="关闭 b\.ipynb kernel"/)
   assert.doesNotMatch(markup, /aria-label="关闭 a\.ipynb kernel"/)
@@ -380,12 +384,11 @@ test('each Jupyter service expands its notebooks from an Accordion header', () =
   assert.equal((markup.match(/data-phi-runtime-accordion="true"/g) ?? []).length, 2)
   assert.match(markup, />Jupyter<\/h2>/)
   assert.match(markup, />本地 · 31888<\/span>/)
-  assert.match(markup, />GPU · 端口待分配<\/span>/)
+  assert.match(markup, />GPU<\/span>/)
+  assert.doesNotMatch(markup, /端口待分配/)
   assert.equal((markup.match(/data-phi-runtime-service-divider="true"/g) ?? []).length, 1)
   assert.equal((markup.match(/aria-expanded="true"/g) ?? []).length, 2)
-  assert.ok(
-    markup.indexOf('>GPU · 端口待分配</span>') < markup.indexOf('data-phi-runtime-start-log')
-  )
+  assert.ok(markup.indexOf('>GPU</span>') < markup.indexOf('data-phi-runtime-start-log'))
 })
 
 test('Jupyter Accordion keeps a borderless fixed header aligned within the service divider', () => {
@@ -548,8 +551,8 @@ test('remote runtime keeps disconnected guidance in a tooltip without expanded s
     }
   })
 
-  assert.match(markup, /cluster-login/)
-  assert.match(markup, /cluster-login · 端口待分配/)
+  assert.ok(markup.includes('>cluster-login</span>'))
+  assert.doesNotMatch(markup, /端口待分配/)
   assert.match(markup, /title="连接已断开；重新连接后 kernel 将重启，内存状态会丢失。"/)
   assert.doesNotMatch(markup, /登录节点/)
   assert.doesNotMatch(markup, /PID 2026|Port 31888/)
@@ -642,6 +645,7 @@ test('runtime sidebar renders the empty Notebook list inline', () => {
   })
 
   assert.match(markup, />本地 · 31888<\/span>/)
+  assert.doesNotMatch(markup, />research</)
   assert.match(markup, />Notebook<\/span>/)
   assert.match(markup, /data-phi-runtime-sidebar-empty-kernels="true"/)
   assert.match(markup, /当前项目没有已连接的 Notebook/)
