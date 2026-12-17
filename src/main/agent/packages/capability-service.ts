@@ -241,14 +241,12 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       })
       if (!bestItem) return undefined
       const { installed, installedByKey } = getInstalledLive()
-      const candidate = await materializeCandidate(
-        sessionId,
-        bestItem,
+      const candidate = await materializeCandidate(sessionId, bestItem, {
         installed,
         installedByKey,
         context,
         cwd
-      )
+      })
       return searchState.getDetail(sessionId, candidate.detailRef!)
     }
 
@@ -266,14 +264,12 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     if (!bestItem) return undefined
     const installed = listInstalled()
     const installedByKey = new Map(installed.map((item) => [`${item.type}:${item.id}`, item]))
-    const candidate = await materializeCandidate(
-      sessionId,
-      bestItem,
+    const candidate = await materializeCandidate(sessionId, bestItem, {
       installed,
       installedByKey,
       context,
       cwd
-    )
+    })
     return searchState.getDetail(sessionId, candidate.detailRef!)
   }
 
@@ -340,14 +336,12 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       : Math.max(input.limit * 2, 20)
     const selected = outcome.selected.slice(0, maxMaterialize)
     const { installed, installedByKey } = getInstalledLive()
-    const allCandidates = await materializeCandidatesFast(
-      input.runtimeSessionId,
-      selected,
+    const allCandidates = await materializeCandidatesFast(input.runtimeSessionId, selected, {
       installed,
       installedByKey,
       context,
       cwd
-    )
+    })
     const canInstall =
       !executionProfile?.activeTools || executionProfile.activeTools.has('capability_install')
     const errors =
@@ -566,7 +560,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     ).slice(0, Math.max(input.limit * 3, typedOutcome?.familyOverview ? 120 : 24))
     const allCandidates = await Promise.all(
       selected.map((item) =>
-        materializeCandidate(input.runtimeSessionId, item, installed, installedByKey, context)
+        materializeCandidate(input.runtimeSessionId, item, { installed, installedByKey, context })
       )
     )
     const canInstall = !profile?.activeTools || profile.activeTools.has('capability_install')

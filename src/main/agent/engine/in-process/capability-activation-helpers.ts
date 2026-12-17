@@ -205,14 +205,15 @@ export function sameLeasedSelection(
   return true
 }
 
-export function resolveRequestedMcpToolNames(
+function indexMcpToolsForActivation(
   desktopTools: ReadonlyMap<string, PhiTool>,
-  leasedTools: ReadonlyMap<string, CustomTool>,
-  request: {
-    tools?: readonly string[]
-    servers?: readonly string[]
-  }
-): { explicitMatched: string[]; serverMatched: string[]; notFound: string[] } {
+  leasedTools: ReadonlyMap<string, CustomTool>
+): {
+  available: Set<string>
+  byServer: Map<string, Set<string>>
+  byShortName: Map<string, Set<string>>
+  byAlias: Map<string, Set<string>>
+} {
   const available = new Set<string>([...desktopTools.keys(), ...leasedTools.keys()])
   const byServer = new Map<string, Set<string>>()
   const byShortName = new Map<string, Set<string>>()
@@ -231,15 +232,26 @@ export function resolveRequestedMcpToolNames(
     const sanitizedServer = normalizeServerAlias(identity.server)
     if (sanitizedServer && sanitizedServer !== identity.server) {
       addIndexedValue(byServer, sanitizedServer, name)
-    }
-
-    addIndexedValue(byShortName, identity.tool, name)
-
-    addIndexedValue(byAlias, `mcp__${identity.server}__${identity.tool}`, name)
-    if (sanitizedServer && sanitizedServer !== identity.server) {
       addIndexedValue(byAlias, `mcp__${sanitizedServer}__${identity.tool}`, name)
     }
+    addIndexedValue(byShortName, identity.tool, name)
+    addIndexedValue(byAlias, `mcp__${identity.server}__${identity.tool}`, name)
   }
+  return { available, byServer, byShortName, byAlias }
+}
+
+export function resolveRequestedMcpToolNames(
+  desktopTools: ReadonlyMap<string, PhiTool>,
+  leasedTools: ReadonlyMap<string, CustomTool>,
+  request: {
+    tools?: readonly string[]
+    servers?: readonly string[]
+  }
+): { explicitMatched: string[]; serverMatched: string[]; notFound: string[] } {
+  const { available, byServer, byShortName, byAlias } = indexMcpToolsForActivation(
+    desktopTools,
+    leasedTools
+  )
 
   const explicitMatched = new Set<string>()
   const serverMatched = new Set<string>()

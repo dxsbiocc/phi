@@ -332,6 +332,18 @@ function summarizeMcpTelemetry(
   }
 }
 
+function isWorkflowWrapperEntry(w: { wrapperKind?: string; id: string }): boolean {
+  return (
+    w.wrapperKind === 'workflow' || w.id.startsWith('workflow-') || w.id.includes('/workflows/')
+  )
+}
+
+function shouldUseGroupedCapabilitiesLayout(options: LiveResourceBlockOptions): boolean {
+  if (process.env.PHI_GROUPED_CAPABILITIES === '0') return false
+  if (options.capabilitiesLayout === 'grouped') return true
+  return options.capabilitiesLayout !== 'legacy' && options.executionProfile !== undefined
+}
+
 function buildLiveResourceBlockWithStats(
   loader: DefaultResourceLoader,
   snapshot: SessionResourceSnapshot,
@@ -350,15 +362,13 @@ function buildLiveResourceBlockWithStats(
   const delegatableSpecialistNames = new Set(specialists.map((agent) => agent.name))
   const skills = (includeSkills ? (snapshot.skills ?? []) : []).flatMap((skill) => {
     const summary = toSkillSummary(skill)
-    if (!summary) return []
-    if (specialistOwnersForMain(summary, delegatableSpecialistNames).length > 0) return []
+    if (!summary || specialistOwnersForMain(summary, delegatableSpecialistNames).length > 0) {
+      return []
+    }
     return [summary]
   })
   const wrappers = snapshot.capabilityCatalog?.installedWrappers ?? []
-  const useGroupedLayout =
-    process.env.PHI_GROUPED_CAPABILITIES !== '0' &&
-    (options.capabilitiesLayout === 'grouped' ||
-      (options.capabilitiesLayout !== 'legacy' && options.executionProfile !== undefined))
+  const useGroupedLayout = shouldUseGroupedCapabilitiesLayout(options)
   const capabilitiesBlock = useGroupedLayout
     ? renderGroupedCapabilitiesBlock({
         executionProfile: options.executionProfile,
@@ -366,12 +376,7 @@ function buildLiveResourceBlockWithStats(
         installedSkills: skills,
         mcpTools: options.mcpTools,
         unavailableMcpServers: options.unavailableMcpServers,
-        installedWorkflows: wrappers.filter(
-          (w) =>
-            w.wrapperKind === 'workflow' ||
-            w.id.startsWith('workflow-') ||
-            w.id.includes('/workflows/')
-        ),
+        installedWorkflows: wrappers.filter(isWorkflowWrapperEntry),
         ...projectCatalogPackagesForGroupedBlock(snapshot.capabilityCatalog?.catalogPackages)
       })
     : renderCapabilitiesBlock({

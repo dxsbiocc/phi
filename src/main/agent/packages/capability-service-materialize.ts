@@ -13,22 +13,23 @@ import type { CapabilityCandidate, CapabilityServiceDependencies } from './capab
 import type { InstalledPackage } from './installer-types'
 import { extractWrapperMeta } from './wrapper-typed-search'
 
+export interface MaterializeContext {
+  readonly installed: InstalledPackage[]
+  readonly installedByKey: ReadonlyMap<string, InstalledPackage>
+  readonly context: PhiHostRequestContext
+  readonly cwd?: string
+}
+
 export interface CandidateMaterializer {
   materializeCandidate(
     sessionId: string,
     item: TypedUnifiedSelectionItem,
-    installed: InstalledPackage[],
-    installedByKey: ReadonlyMap<string, InstalledPackage>,
-    context: PhiHostRequestContext,
-    cwd?: string
+    ctx: MaterializeContext
   ): Promise<CapabilityCandidate>
   materializeCandidatesFast(
     sessionId: string,
     items: readonly TypedUnifiedSelectionItem[],
-    installed: InstalledPackage[],
-    installedByKey: ReadonlyMap<string, InstalledPackage>,
-    context: PhiHostRequestContext,
-    cwd?: string
+    ctx: MaterializeContext
   ): Promise<CapabilityCandidate[]>
 }
 
@@ -104,11 +105,9 @@ export function createCandidateMaterializer(params: {
   async function materializeCandidate(
     sessionId: string,
     item: TypedUnifiedSelectionItem,
-    installed: InstalledPackage[],
-    installedByKey: ReadonlyMap<string, InstalledPackage>,
-    context: PhiHostRequestContext,
-    cwd?: string
+    ctx: MaterializeContext
   ): Promise<CapabilityCandidate> {
+    const { installed, installedByKey, context, cwd } = ctx
     const syncBuilt = tryMaterializeCandidateSync(sessionId, item, installed, installedByKey, cwd)
     if (syncBuilt) return syncBuilt
     const { registry, entry, indexEntry, suite, wrapperKind, familyId } = item
@@ -157,11 +156,9 @@ export function createCandidateMaterializer(params: {
   async function materializeCandidatesFast(
     sessionId: string,
     items: readonly TypedUnifiedSelectionItem[],
-    installed: InstalledPackage[],
-    installedByKey: ReadonlyMap<string, InstalledPackage>,
-    context: PhiHostRequestContext,
-    cwd?: string
+    ctx: MaterializeContext
   ): Promise<CapabilityCandidate[]> {
+    const { installed, installedByKey, cwd } = ctx
     const out = new Array<CapabilityCandidate>(items.length)
     let pendingAsync: Array<Promise<void>> | undefined
     for (let i = 0; i < items.length; i += 1) {
@@ -177,11 +174,9 @@ export function createCandidateMaterializer(params: {
       } else {
         pendingAsync ??= []
         pendingAsync.push(
-          materializeCandidate(sessionId, items[i]!, installed, installedByKey, context, cwd).then(
-            (resolved) => {
-              out[i] = resolved
-            }
-          )
+          materializeCandidate(sessionId, items[i]!, ctx).then((resolved) => {
+            out[i] = resolved
+          })
         )
       }
     }

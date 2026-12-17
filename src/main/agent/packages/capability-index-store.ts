@@ -391,6 +391,41 @@ function sanitizePersistedEntry(raw: unknown): CapabilityIndexEntry | undefined 
   return out as unknown as CapabilityIndexEntry
 }
 
+function parsePersistedMetadataEnvelope(metaRaw: unknown):
+  | {
+      indexGeneration: string
+      sourceFingerprint: string
+      status: 'complete' | 'incomplete'
+      builtAt: string
+      catalogFingerprint?: string
+      warnings?: string[]
+    }
+  | undefined {
+  if (
+    !isRecord(metaRaw) ||
+    metaRaw.schemaVersion !== CAPABILITY_INDEX_SCHEMA_VERSION ||
+    typeof metaRaw.indexGeneration !== 'string' ||
+    !metaRaw.indexGeneration ||
+    typeof metaRaw.sourceFingerprint !== 'string' ||
+    !metaRaw.sourceFingerprint ||
+    (metaRaw.status !== 'complete' && metaRaw.status !== 'incomplete')
+  ) {
+    return undefined
+  }
+  return {
+    indexGeneration: metaRaw.indexGeneration,
+    sourceFingerprint: metaRaw.sourceFingerprint,
+    status: metaRaw.status,
+    builtAt: typeof metaRaw.builtAt === 'string' ? metaRaw.builtAt : new Date(0).toISOString(),
+    ...(typeof metaRaw.catalogFingerprint === 'string' && metaRaw.catalogFingerprint
+      ? { catalogFingerprint: metaRaw.catalogFingerprint }
+      : {}),
+    ...(Array.isArray(metaRaw.warnings)
+      ? { warnings: metaRaw.warnings.filter((w): w is string => typeof w === 'string') }
+      : {})
+  }
+}
+
 export function readPersistedCapabilityIndex(
   agentDir = getPhiAgentDir()
 ): { metadata: CapabilityIndexMetadata; entries: readonly CapabilityIndexEntry[] } | undefined {
@@ -402,24 +437,14 @@ export function readPersistedCapabilityIndex(
     if (lstatSync(metaPath).size > MAX_METADATA_FILE_BYTES) return undefined
     if (lstatSync(indexPath).size > MAX_INDEX_FILE_BYTES) return undefined
 
-    const metaRaw: unknown = JSON.parse(readFileSync(metaPath, 'utf8'))
-    if (
-      !isRecord(metaRaw) ||
-      metaRaw.schemaVersion !== CAPABILITY_INDEX_SCHEMA_VERSION ||
-      typeof metaRaw.indexGeneration !== 'string' ||
-      !metaRaw.indexGeneration ||
-      typeof metaRaw.sourceFingerprint !== 'string' ||
-      !metaRaw.sourceFingerprint ||
-      (metaRaw.status !== 'complete' && metaRaw.status !== 'incomplete')
-    ) {
-      return undefined
-    }
+    const parsedMeta = parsePersistedMetadataEnvelope(JSON.parse(readFileSync(metaPath, 'utf8')))
+    if (!parsedMeta) return undefined
 
     const indexRaw: unknown = JSON.parse(readFileSync(indexPath, 'utf8'))
     if (
       !isRecord(indexRaw) ||
       indexRaw.schemaVersion !== CAPABILITY_INDEX_SCHEMA_VERSION ||
-      indexRaw.indexGeneration !== metaRaw.indexGeneration ||
+      indexRaw.indexGeneration !== parsedMeta.indexGeneration ||
       !Array.isArray(indexRaw.entries)
     ) {
       return undefined
@@ -433,17 +458,8 @@ export function readPersistedCapabilityIndex(
 
     const metadata: CapabilityIndexMetadata = {
       schemaVersion: CAPABILITY_INDEX_SCHEMA_VERSION,
-      indexGeneration: metaRaw.indexGeneration,
-      builtAt: typeof metaRaw.builtAt === 'string' ? metaRaw.builtAt : new Date(0).toISOString(),
-      status: metaRaw.status,
-      sourceFingerprint: metaRaw.sourceFingerprint,
-      ...(typeof metaRaw.catalogFingerprint === 'string' && metaRaw.catalogFingerprint
-        ? { catalogFingerprint: metaRaw.catalogFingerprint }
-        : {}),
-      counts: computeCounts(entries),
-      ...(Array.isArray(metaRaw.warnings)
-        ? { warnings: metaRaw.warnings.filter((w): w is string => typeof w === 'string') }
-        : {})
+      ...parsedMeta,
+      counts: computeCounts(entries)
     }
     return { metadata, entries }
   } catch {

@@ -493,45 +493,26 @@ function hasExactKeys(value: Record<string, unknown>, expected: readonly string[
   return keys.length === expected.length && expected.every((key) => keys.includes(key))
 }
 
+function calendarDaysInMonth(year: number, month: number): number {
+  if (month === 2) return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28
+  return [4, 6, 9, 11].includes(month) ? 30 : 31
+}
+
 function isIsoTimestamp(value: string): boolean {
   const match =
     /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(?:Z|[+-](\d{2}):(\d{2}))$/.exec(
       value
     )
   if (!match || !Number.isFinite(Date.parse(value))) return false
-  const [
-    ,
-    yearText,
-    monthText,
-    dayText,
-    hourText,
-    minuteText,
-    secondText,
-    zoneHourText,
-    zoneMinuteText
-  ] = match
-  const year = Number(yearText)
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText, zoneH, zoneM] = match
   const month = Number(monthText)
   const day = Number(dayText)
-  const daysInMonth =
-    month === 2
-      ? year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
-        ? 29
-        : 28
-      : [4, 6, 9, 11].includes(month)
-        ? 30
-        : 31
-  return (
-    month >= 1 &&
-    month <= 12 &&
-    day >= 1 &&
-    day <= daysInMonth &&
-    Number(hourText) <= 23 &&
-    Number(minuteText) <= 59 &&
-    Number(secondText) <= 59 &&
-    (zoneHourText === undefined || Number(zoneHourText) <= 23) &&
-    (zoneMinuteText === undefined || Number(zoneMinuteText) <= 59)
-  )
+  const daysInMonth = calendarDaysInMonth(Number(yearText), month)
+  const validDate = month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth
+  const validTime = Number(hourText) <= 23 && Number(minuteText) <= 59 && Number(secondText) <= 59
+  const validZone =
+    (zoneH === undefined || Number(zoneH) <= 23) && (zoneM === undefined || Number(zoneM) <= 59)
+  return validDate && validTime && validZone
 }
 
 function emptyKnownRegistries(): KnownRegistriesState {
