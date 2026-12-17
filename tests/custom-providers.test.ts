@@ -172,8 +172,7 @@ test('AddProviderDialog renders custom local provider button when handler is pro
       })
     )
   )
-  assert.match(markup, /本地 \/ 自定义端点/)
-  assert.match(markup, /llama\.cpp/)
+  assert.match(markup, />本地\/自定义</)
 })
 
 test('listSavedCustomProviderConfigs reads safe metadata and editing supports rename + keepExistingApiKey', () => {

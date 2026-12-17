@@ -27,6 +27,25 @@ import { providerManagementUi as copy } from '../lib/providerManagementUi'
 import { availabilityTarget, type AvailabilityState } from '../lib/modelAvailabilityController'
 import { ProviderModelList } from './ProviderModelList'
 
+const providerCardHoverActionsSx = {
+  alignItems: 'center',
+  opacity: 0,
+  pointerEvents: 'none',
+  transition: (theme: {
+    transitions: {
+      create: (prop: string, options: { duration: number }) => string
+      duration: { shortest: number }
+    }
+  }) =>
+    theme.transitions.create('opacity', {
+      duration: theme.transitions.duration.shortest
+    }),
+  '@media (hover: none)': {
+    opacity: 1,
+    pointerEvents: 'auto'
+  }
+} as const
+
 function ProviderActionButtons({
   provider,
   state,
@@ -51,40 +70,55 @@ function ProviderActionButtons({
   const EditIcon = PhiIcons.action.edit
   const removeLabel = customConfig ? settingsUi.removeProvider : settingsUi.logOut
   return (
-    <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
+    <Stack
+      direction="row"
+      spacing={0.5}
+      sx={{
+        alignItems: 'center',
+        justifyContent: { xs: 'flex-end', sm: 'flex-start' },
+        flexShrink: 0
+      }}
+    >
+      <Stack
+        direction="row"
+        spacing={0.5}
+        data-phi-provider-card-actions="true"
+        sx={providerCardHoverActionsSx}
+      >
+        {customConfig && onEditCustomProvider ? (
+          <Tooltip title={settingsUi.editProvider}>
+            <IconButton
+              size="small"
+              aria-label={settingsUi.editProvider}
+              onClick={() => onEditCustomProvider(customConfig)}
+              sx={{ width: 34, height: 34 }}
+            >
+              <EditIcon size={16} aria-hidden />
+            </IconButton>
+          </Tooltip>
+        ) : null}
+        <Tooltip title={removeLabel}>
+          <IconButton
+            size="small"
+            color="error"
+            aria-label={removeLabel}
+            onClick={() => onLogout(provider.providerId)}
+            sx={{ width: 34, height: 34 }}
+          >
+            {customConfig ? (
+              <DeleteIcon size={16} aria-hidden />
+            ) : (
+              <LogoutIcon size={16} aria-hidden />
+            )}
+          </IconButton>
+        </Tooltip>
+      </Stack>
       <Switch
         checked={enabled}
         disabled={!state.snapshot || state.loading || state.pending.includes(target)}
         slotProps={{ input: { 'aria-label': copy.providerSwitch(provider.name) } }}
         onChange={(_, next) => onChange({ providerId: provider.providerId, enabled: next })}
       />
-      {customConfig && onEditCustomProvider ? (
-        <Tooltip title={settingsUi.editProvider}>
-          <IconButton
-            size="small"
-            aria-label={settingsUi.editProvider}
-            onClick={() => onEditCustomProvider(customConfig)}
-            sx={{ width: 34, height: 34 }}
-          >
-            <EditIcon size={16} aria-hidden />
-          </IconButton>
-        </Tooltip>
-      ) : null}
-      <Tooltip title={removeLabel}>
-        <IconButton
-          size="small"
-          color="error"
-          aria-label={removeLabel}
-          onClick={() => onLogout(provider.providerId)}
-          sx={{ width: 34, height: 34 }}
-        >
-          {customConfig ? (
-            <DeleteIcon size={16} aria-hidden />
-          ) : (
-            <LogoutIcon size={16} aria-hidden />
-          )}
-        </IconButton>
-      </Tooltip>
     </Stack>
   )
 }
@@ -162,7 +196,19 @@ export function ProviderCard(props: ProviderCardProps): React.JSX.Element {
   return (
     <Paper
       variant="outlined"
-      sx={{ px: 1.5, py: 1.25, borderRadius: 1, width: '100%', minWidth: 0, overflow: 'hidden' }}
+      sx={{
+        px: 1.5,
+        py: 1.25,
+        borderRadius: 1,
+        width: '100%',
+        minWidth: 0,
+        overflow: 'hidden',
+        '&:hover [data-phi-provider-card-actions="true"], &:focus-within [data-phi-provider-card-actions="true"]':
+          {
+            opacity: 1,
+            pointerEvents: 'auto'
+          }
+      }}
     >
       <ProviderHeader {...props} />
       {!enabled && (
