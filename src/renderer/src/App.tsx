@@ -4463,7 +4463,11 @@ function App(): React.JSX.Element {
       onOpenPersonaSetup={() =>
         openLocalTrustedOverlay('onboarding', () => setShowOnboarding(true))
       }
-      onDismissPersonaSetup={() => void onSkipOnboarding()}
+      onDismissPersonaSetup={() =>
+        void onSkipOnboarding().catch(() => {
+          setNeedsPersonaSetup(false)
+        })
+      }
     />
   )
 

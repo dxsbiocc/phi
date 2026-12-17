@@ -203,18 +203,6 @@ test('remoteDoctor deduplicates concurrent probes, joins via waitForPendingRemot
       }
     }
 
-    const silentProbe = remoteDoctor(
-      host.id,
-      undefined,
-      { scope: 'connection' },
-      {
-        agentDir,
-        userInitiated: false,
-        connectImpl: connectImpl as never,
-        micromambaProfile: async () => undefined,
-        now: () => new Date('2026-12-17T02:00:00.000Z')
-      }
-    )
     const userProbe = remoteDoctor(
       host.id,
       undefined,
@@ -227,10 +215,22 @@ test('remoteDoctor deduplicates concurrent probes, joins via waitForPendingRemot
         now: () => new Date('2026-12-17T02:00:00.000Z')
       }
     )
+    const silentProbe = remoteDoctor(
+      host.id,
+      undefined,
+      { scope: 'connection' },
+      {
+        agentDir,
+        userInitiated: false,
+        connectImpl: connectImpl as never,
+        micromambaProfile: async () => undefined,
+        now: () => new Date('2026-12-17T02:00:00.000Z')
+      }
+    )
     const joined = waitForPendingRemoteDoctor(host.id, agentDir)
 
     gate.resolve()
-    const [first, second, waited] = await Promise.all([silentProbe, userProbe, joined])
+    const [first, second, waited] = await Promise.all([userProbe, silentProbe, joined])
     assert.equal(connectCalls, 1)
     assert.deepEqual(second, first)
     assert.deepEqual(waited, first)
@@ -240,6 +240,45 @@ test('remoteDoctor deduplicates concurrent probes, joins via waitForPendingRemot
       checkedAt: '2026-12-17T02:00:00.000Z'
     })
     assert.equal(await waitForPendingRemoteDoctor(host.id, agentDir), null)
+
+    const secondGate = deferred<void>()
+    let secondConnectCalls = 0
+    const gatedConnect = async (): Promise<{
+      exec: (cmd: string) => Promise<{ code: number; stdout: string; stderr: string }>
+      close: () => Promise<void>
+    }> => {
+      secondConnectCalls += 1
+      await secondGate.promise
+      return {
+        exec: async () => ({ code: 0, stdout: '/home/u/.phi/runtime\\n', stderr: '' }),
+        close: async () => undefined
+      }
+    }
+    const silentFirst = remoteDoctor(
+      host.id,
+      undefined,
+      { scope: 'connection' },
+      {
+        agentDir,
+        userInitiated: false,
+        connectImpl: gatedConnect as never,
+        micromambaProfile: async () => undefined
+      }
+    )
+    const userOverride = remoteDoctor(
+      host.id,
+      undefined,
+      { scope: 'connection' },
+      {
+        agentDir,
+        userInitiated: true,
+        connectImpl: gatedConnect as never,
+        micromambaProfile: async () => undefined
+      }
+    )
+    secondGate.resolve()
+    await Promise.all([silentFirst, userOverride])
+    assert.equal(secondConnectCalls, 2)
   } finally {
     rmSync(agentDir, { recursive: true, force: true })
   }

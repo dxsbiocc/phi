@@ -159,9 +159,13 @@ export function createBackgroundEnvironment({
 
   const waitUntilReady = async (): Promise<void> => {
     if (disposed || existsSync(getEnvironmentPath(agentDir))) return
+    if (inFlightGet) {
+      await inFlightGet.catch(() => undefined)
+      return
+    }
     if (pendingCount > 0) {
       await queue
-      return
+      if (disposed || existsSync(getEnvironmentPath(agentDir))) return
     }
     try {
       await get()

@@ -204,7 +204,12 @@ async function commandCheck(
 
 const inFlightRemoteDoctors = new Map<
   string,
-  { hostProfileId: string; agentDir: string; promise: Promise<RemoteDoctorReport> }
+  {
+    hostProfileId: string
+    agentDir: string
+    userInitiated: boolean
+    promise: Promise<RemoteDoctorReport>
+  }
 >()
 
 function sshAvailabilityStatusFromReport(result: RemoteDoctorReport): SshHostAvailabilityStatus {
@@ -258,14 +263,15 @@ export async function remoteDoctor(
 ): Promise<RemoteDoctorReport> {
   const agentDir = dependencies.agentDir ?? getPhiAgentDir()
   const selected = normalizedOptions(options)
+  const userInitiated = dependencies.userInitiated === true
   const dedupeKey = JSON.stringify([agentDir, hostProfileId, remotePath ?? null, selected])
   if (dependencies.skipInFlightDedupe !== true) {
     const existing = inFlightRemoteDoctors.get(dedupeKey)
-    if (existing) return existing.promise
+    if (existing && (!userInitiated || existing.userInitiated)) return existing.promise
   }
   const task = runRemoteDoctor(hostProfileId, remotePath, selected, agentDir, dependencies)
   if (dependencies.skipInFlightDedupe === true) return task
-  inFlightRemoteDoctors.set(dedupeKey, { hostProfileId, agentDir, promise: task })
+  inFlightRemoteDoctors.set(dedupeKey, { hostProfileId, agentDir, userInitiated, promise: task })
   try {
     return await task
   } finally {
