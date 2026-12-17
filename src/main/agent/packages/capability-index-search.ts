@@ -67,6 +67,63 @@ export interface PreindexedWrapperCatalog<TCore> {
   readonly knownFamilies: ReadonlySet<string>
 }
 
+function buildPreindexedEntry<TCore>(raw: {
+  key: string
+  core: TCore
+  id: string
+  title: string
+  summary: string
+  category?: string
+  wrapperKind?: WrapperKind
+  familyId?: string
+  operation?: string
+  tools?: readonly string[]
+  requiredSteps?: readonly string[]
+  includedTools?: readonly string[]
+  inputs?: readonly string[]
+  outputs?: readonly string[]
+}): PreindexedWrapperEntry<TCore> | undefined {
+  const tools = raw.tools ?? []
+  const meta = extractWrapperMeta({
+    id: raw.id,
+    title: raw.title,
+    category: raw.category,
+    tools,
+    wrapperKind: raw.wrapperKind
+  })
+  if (!meta.wrapperKind) return undefined
+  const familyId = raw.familyId ?? meta.familyId
+  const operation = raw.operation ?? meta.operation
+  const flags = precomputeWrapperFlags({
+    id: raw.id,
+    title: raw.title,
+    summary: raw.summary,
+    wrapperKind: meta.wrapperKind,
+    familyId,
+    operation,
+    tools,
+    requiredSteps: raw.requiredSteps,
+    includedTools: raw.includedTools,
+    inputs: raw.inputs,
+    outputs: raw.outputs
+  })
+  return {
+    key: raw.key,
+    core: raw.core,
+    id: raw.id,
+    title: raw.title,
+    summary: raw.summary,
+    tools,
+    wrapperKind: meta.wrapperKind,
+    ...(familyId ? { familyId } : {}),
+    ...(operation ? { operation } : {}),
+    ...(raw.requiredSteps ? { requiredSteps: raw.requiredSteps } : {}),
+    ...(raw.includedTools ? { includedTools: raw.includedTools } : {}),
+    ...(raw.outputs ? { outputs: raw.outputs } : {}),
+    flags
+  }
+}
+
 export function buildPreindexedWrapperCatalog<TCore>(
   items: Iterable<{
     key: string
@@ -96,57 +153,17 @@ export function buildPreindexedWrapperCatalog<TCore>(
   const knownFamilies = new Set<string>()
 
   for (const raw of items) {
-    const tools = raw.tools ?? []
-    const meta = extractWrapperMeta({
-      id: raw.id,
-      title: raw.title,
-      category: raw.category,
-      tools,
-      wrapperKind: raw.wrapperKind
-    })
-    if (!meta.wrapperKind) {
-      // Fail-closed (§3.2): unknown or conflicting wrapperKind is excluded from active recommendations.
-      continue
-    }
-    const familyId = raw.familyId ?? meta.familyId
-    const operation = raw.operation ?? meta.operation
-    const flags = precomputeWrapperFlags({
-      id: raw.id,
-      title: raw.title,
-      summary: raw.summary,
-      wrapperKind: meta.wrapperKind,
-      familyId,
-      operation,
-      tools,
-      requiredSteps: raw.requiredSteps,
-      includedTools: raw.includedTools,
-      inputs: raw.inputs,
-      outputs: raw.outputs
-    })
-    const entry: PreindexedWrapperEntry<TCore> = {
-      key: raw.key,
-      core: raw.core,
-      id: raw.id,
-      title: raw.title,
-      summary: raw.summary,
-      tools,
-      wrapperKind: meta.wrapperKind,
-      ...(familyId ? { familyId } : {}),
-      ...(operation ? { operation } : {}),
-      ...(raw.requiredSteps ? { requiredSteps: raw.requiredSteps } : {}),
-      ...(raw.includedTools ? { includedTools: raw.includedTools } : {}),
-      ...(raw.outputs ? { outputs: raw.outputs } : {}),
-      flags
-    }
+    const entry = buildPreindexedEntry(raw)
+    if (!entry) continue
     entries.push(entry)
     byKey.set(raw.key, entry)
-    byKind.get(meta.wrapperKind)!.push(entry)
-    if (meta.wrapperKind === 'module' && flags.familyLower) {
-      knownFamilies.add(flags.familyLower)
-      let famList = byFamily.get(flags.familyLower)
+    byKind.get(entry.wrapperKind)!.push(entry)
+    if (entry.wrapperKind === 'module' && entry.flags.familyLower) {
+      knownFamilies.add(entry.flags.familyLower)
+      let famList = byFamily.get(entry.flags.familyLower)
       if (!famList) {
         famList = []
-        byFamily.set(flags.familyLower, famList)
+        byFamily.set(entry.flags.familyLower, famList)
       }
       famList.push(entry)
     }

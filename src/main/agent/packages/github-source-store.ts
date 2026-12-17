@@ -132,9 +132,10 @@ function isGithubSourcesState(value: unknown, agentDir: string): value is Github
   return true
 }
 
-function hasValidGithubSourceTimestampsAndSha(
-  value: Record<string, unknown>
-): value is Record<string, unknown> & {
+function hasValidGithubSourceTimestampsAndSha(value: Record<string, unknown>): value is Record<
+  string,
+  unknown
+> & {
   sha: string
   registryPath: string
   addedAt: string

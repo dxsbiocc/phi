@@ -164,6 +164,86 @@ function hashCatalogPackagesArray(
   return digest
 }
 
+function feedSkillsFingerprint(
+  hasher: ReturnType<typeof createFingerprintHasher>,
+  skills: readonly unknown[]
+): void {
+  hasher.feedNumber(skills.length)
+  for (const rawSkill of skills) {
+    if (!rawSkill || typeof rawSkill !== 'object') {
+      hasher.feedNumber(0)
+      continue
+    }
+    const skill = rawSkill as {
+      name?: unknown
+      description?: unknown
+      hide?: unknown
+      attachTo?: unknown
+    }
+    hasher.feedNumber(1)
+    hasher.feedString(typeof skill.name === 'string' ? skill.name : '')
+    hasher.feedString(typeof skill.description === 'string' ? skill.description : '')
+    hasher.feedNumber(skill.hide === true ? 1 : 0)
+    const attachTo = Array.isArray(skill.attachTo)
+      ? skill.attachTo.filter((item): item is string => typeof item === 'string').join(',')
+      : ''
+    hasher.feedString(attachTo)
+  }
+}
+
+function feedCatalogFingerprint(
+  hasher: ReturnType<typeof createFingerprintHasher>,
+  catalog: SessionResourceSnapshot['capabilityCatalog']
+): void {
+  hasher.feedString(catalog?.generation ?? '')
+  const installedPluginIds = [...(catalog?.installedPluginIds ?? [])].sort(stableCompare)
+  hasher.feedNumber(installedPluginIds.length)
+  for (const pluginId of installedPluginIds) hasher.feedString(pluginId)
+  const wrappers = catalog?.installedWrappers ?? []
+  hasher.feedNumber(wrappers.length)
+  for (const wrapper of wrappers) {
+    hasher.feedString(wrapper.id)
+    for (const field of [
+      wrapper.title,
+      wrapper.summary,
+      wrapper.wrapperKind,
+      wrapper.stage,
+      wrapper.version,
+      wrapper.executionLocality
+    ]) {
+      hasher.feedString(field ?? '')
+    }
+    hasher.feedString((wrapper.tags ?? []).join(','))
+    hasher.feedString((wrapper.tools ?? []).join(','))
+  }
+  hasher.feedString(hashCatalogPackagesArray(catalog?.catalogPackages ?? []))
+}
+
+function feedMcpFingerprint(
+  hasher: ReturnType<typeof createFingerprintHasher>,
+  unavailableMcpServers: readonly string[] | undefined,
+  mcpTools: readonly CapabilityMcpToolSummary[] | undefined
+): void {
+  const sortedUnavailable = [
+    ...new Set(
+      (unavailableMcpServers ?? [])
+        .map((server) => server.trim())
+        .filter((server) => server.length > 0)
+    )
+  ].sort(stableCompare)
+  hasher.feedNumber(sortedUnavailable.length)
+  for (const server of sortedUnavailable) hasher.feedString(server)
+  if (mcpTools === undefined) return
+  const sortedMcp = [...mcpTools].sort((a, b) => stableCompare(a.name, b.name))
+  hasher.feedNumber(sortedMcp.length)
+  for (const tool of sortedMcp) {
+    hasher.feedString(tool.name)
+    hasher.feedNumber(tool.active ? 1 : 0)
+    hasher.feedString(tool.server ?? '')
+    hasher.feedString(tool.tool ?? '')
+  }
+}
+
 function computeLiveResourceFingerprint(input: {
   revision: number
   includeSkills: boolean
@@ -199,28 +279,7 @@ function computeLiveResourceFingerprint(input: {
     hasher.feedString(file.content)
   }
 
-  const skills = input.includeSkills ? (input.snapshot.skills ?? []) : []
-  hasher.feedNumber(skills.length)
-  for (const rawSkill of skills) {
-    if (!rawSkill || typeof rawSkill !== 'object') {
-      hasher.feedNumber(0)
-      continue
-    }
-    const skill = rawSkill as {
-      name?: unknown
-      description?: unknown
-      hide?: unknown
-      attachTo?: unknown
-    }
-    hasher.feedNumber(1)
-    hasher.feedString(typeof skill.name === 'string' ? skill.name : '')
-    hasher.feedString(typeof skill.description === 'string' ? skill.description : '')
-    hasher.feedNumber(skill.hide === true ? 1 : 0)
-    const attachTo = Array.isArray(skill.attachTo)
-      ? skill.attachTo.filter((item): item is string => typeof item === 'string').join(',')
-      : ''
-    hasher.feedString(attachTo)
-  }
+  feedSkillsFingerprint(hasher, input.includeSkills ? (input.snapshot.skills ?? []) : [])
 
   const phiAgents = input.snapshot.phiAgents ?? []
   hasher.feedNumber(phiAgents.length)
@@ -231,51 +290,8 @@ function computeLiveResourceFingerprint(input: {
     hasher.feedString(agent.invocation ?? '')
   }
 
-  const catalog = input.snapshot.capabilityCatalog
-  hasher.feedString(catalog?.generation ?? '')
-  const installedPluginIds = [...(catalog?.installedPluginIds ?? [])].sort(stableCompare)
-  hasher.feedNumber(installedPluginIds.length)
-  for (const pluginId of installedPluginIds) {
-    hasher.feedString(pluginId)
-  }
-  const wrappers = catalog?.installedWrappers ?? []
-  hasher.feedNumber(wrappers.length)
-  for (const wrapper of wrappers) {
-    hasher.feedString(wrapper.id)
-    hasher.feedString(wrapper.title ?? '')
-    hasher.feedString(wrapper.summary ?? '')
-    hasher.feedString(wrapper.wrapperKind ?? '')
-    hasher.feedString(wrapper.stage ?? '')
-    hasher.feedString(wrapper.version ?? '')
-    hasher.feedString(wrapper.executionLocality ?? '')
-    hasher.feedString((wrapper.tags ?? []).join(','))
-    hasher.feedString((wrapper.tools ?? []).join(','))
-  }
-  const catalogPackages = catalog?.catalogPackages ?? []
-  hasher.feedString(hashCatalogPackagesArray(catalogPackages))
-
-  const sortedUnavailable = [
-    ...new Set(
-      (input.unavailableMcpServers ?? [])
-        .map((server) => server.trim())
-        .filter((server) => server.length > 0)
-    )
-  ].sort(stableCompare)
-  hasher.feedNumber(sortedUnavailable.length)
-  for (const server of sortedUnavailable) {
-    hasher.feedString(server)
-  }
-
-  if (input.mcpTools !== undefined) {
-    const sortedMcp = [...input.mcpTools].sort((a, b) => stableCompare(a.name, b.name))
-    hasher.feedNumber(sortedMcp.length)
-    for (const tool of sortedMcp) {
-      hasher.feedString(tool.name)
-      hasher.feedNumber(tool.active ? 1 : 0)
-      hasher.feedString(tool.server ?? '')
-      hasher.feedString(tool.tool ?? '')
-    }
-  }
+  feedCatalogFingerprint(hasher, input.snapshot.capabilityCatalog)
+  feedMcpFingerprint(hasher, input.unavailableMcpServers, input.mcpTools)
 
   return hasher.digest()
 }

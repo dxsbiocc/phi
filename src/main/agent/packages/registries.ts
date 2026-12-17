@@ -460,28 +460,28 @@ function writeKnownRegistries(state: KnownRegistriesState, agentDir = getPhiAgen
   }
 }
 
+function isKnownRegistryEntry(
+  entry: unknown,
+  ids: ReadonlySet<string>,
+  paths: ReadonlySet<string>
+): entry is { id: string; kind: 'directory'; path: string; addedAt: string } {
+  if (!isRecord(entry) || !hasExactKeys(entry, ['id', 'kind', 'path', 'addedAt'])) return false
+  if (typeof entry.id !== 'string' || !/^[a-f0-9]{16}$/.test(entry.id)) return false
+  if (entry.kind !== 'directory' || typeof entry.path !== 'string' || !isAbsolute(entry.path)) {
+    return false
+  }
+  if (entry.id !== registryIdForPath(entry.path)) return false
+  if (typeof entry.addedAt !== 'string' || !isIsoTimestamp(entry.addedAt)) return false
+  return !ids.has(entry.id) && !paths.has(entry.path)
+}
+
 function isKnownRegistriesState(value: unknown): value is KnownRegistriesState {
   if (!isRecord(value) || !hasExactKeys(value, ['version', 'registries'])) return false
   if (value.version !== 1 || !Array.isArray(value.registries)) return false
   const ids = new Set<string>()
   const paths = new Set<string>()
   for (const entry of value.registries) {
-    if (
-      !isRecord(entry) ||
-      !hasExactKeys(entry, ['id', 'kind', 'path', 'addedAt']) ||
-      typeof entry.id !== 'string' ||
-      !/^[a-f0-9]{16}$/.test(entry.id) ||
-      entry.kind !== 'directory' ||
-      typeof entry.path !== 'string' ||
-      !isAbsolute(entry.path) ||
-      entry.id !== registryIdForPath(entry.path) ||
-      typeof entry.addedAt !== 'string' ||
-      !isIsoTimestamp(entry.addedAt) ||
-      ids.has(entry.id) ||
-      paths.has(entry.path)
-    ) {
-      return false
-    }
+    if (!isKnownRegistryEntry(entry, ids, paths)) return false
     ids.add(entry.id)
     paths.add(entry.path)
   }

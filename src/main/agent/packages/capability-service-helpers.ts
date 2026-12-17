@@ -152,6 +152,40 @@ export function createCandidateMemoryStore(
     return cached
   }
 
+  function copyCandidateRoutingFields(entry: {
+    tools?: readonly string[]
+    wrapperKind?: CapabilityCandidate['wrapperKind']
+    familyId?: string
+    stage?: string
+    useWhen?: readonly string[]
+    avoidWhen?: readonly string[]
+    inputs?: readonly string[]
+    outputs?: readonly string[]
+    requiredSteps?: readonly string[]
+    optionalSteps?: readonly string[]
+    platforms?: readonly string[]
+    executionLocality?: string
+  }): Partial<CapabilityCandidate> {
+    const out: Record<string, unknown> = {}
+    for (const key of ['wrapperKind', 'familyId', 'stage', 'executionLocality'] as const) {
+      if (entry[key]) out[key] = entry[key]
+    }
+    for (const key of [
+      'tools',
+      'useWhen',
+      'avoidWhen',
+      'inputs',
+      'outputs',
+      'requiredSteps',
+      'optionalSteps',
+      'platforms'
+    ] as const) {
+      const arr = entry[key]
+      if (arr && arr.length > 0) out[key] = [...arr]
+    }
+    return out as Partial<CapabilityCandidate>
+  }
+
   const localKey = (sessionId: string, candidateId: string): string =>
     `${sessionId}\0${candidateId}`
 
@@ -187,26 +221,7 @@ export function createCandidateMemoryStore(
         installed: current !== undefined,
         enabled: current !== undefined && packageEnabled(current, deps.agentDir),
         size: entry.size,
-        ...(entry.tools && entry.tools.length > 0 ? { tools: [...entry.tools] } : {}),
-        ...(entry.wrapperKind ? { wrapperKind: entry.wrapperKind } : {}),
-        ...(entry.familyId ? { familyId: entry.familyId } : {}),
-        ...(entry.stage ? { stage: entry.stage } : {}),
-        ...(entry.useWhen && entry.useWhen.length > 0 ? { useWhen: [...entry.useWhen] } : {}),
-        ...(entry.avoidWhen && entry.avoidWhen.length > 0
-          ? { avoidWhen: [...entry.avoidWhen] }
-          : {}),
-        ...(entry.inputs && entry.inputs.length > 0 ? { inputs: [...entry.inputs] } : {}),
-        ...(entry.outputs && entry.outputs.length > 0 ? { outputs: [...entry.outputs] } : {}),
-        ...(entry.requiredSteps && entry.requiredSteps.length > 0
-          ? { requiredSteps: [...entry.requiredSteps] }
-          : {}),
-        ...(entry.optionalSteps && entry.optionalSteps.length > 0
-          ? { optionalSteps: [...entry.optionalSteps] }
-          : {}),
-        ...(entry.platforms && entry.platforms.length > 0
-          ? { platforms: [...entry.platforms] }
-          : {}),
-        ...(entry.executionLocality ? { executionLocality: entry.executionLocality } : {})
+        ...copyCandidateRoutingFields(entry)
       }
     },
     rememberDeferredIndex(sessionId, entry, installedByKey, suite) {
@@ -240,26 +255,7 @@ export function createCandidateMemoryStore(
         enabled:
           current !== undefined ? packageEnabled(current, deps.agentDir) : entry.installed === true,
         size: entry.size ?? 0,
-        ...(entry.tools && entry.tools.length > 0 ? { tools: [...entry.tools] } : {}),
-        ...(entry.wrapperKind ? { wrapperKind: entry.wrapperKind } : {}),
-        ...(entry.familyId ? { familyId: entry.familyId } : {}),
-        ...(entry.stage ? { stage: entry.stage } : {}),
-        ...(entry.useWhen && entry.useWhen.length > 0 ? { useWhen: [...entry.useWhen] } : {}),
-        ...(entry.avoidWhen && entry.avoidWhen.length > 0
-          ? { avoidWhen: [...entry.avoidWhen] }
-          : {}),
-        ...(entry.inputs && entry.inputs.length > 0 ? { inputs: [...entry.inputs] } : {}),
-        ...(entry.outputs && entry.outputs.length > 0 ? { outputs: [...entry.outputs] } : {}),
-        ...(entry.requiredSteps && entry.requiredSteps.length > 0
-          ? { requiredSteps: [...entry.requiredSteps] }
-          : {}),
-        ...(entry.optionalSteps && entry.optionalSteps.length > 0
-          ? { optionalSteps: [...entry.optionalSteps] }
-          : {}),
-        ...(entry.platforms && entry.platforms.length > 0
-          ? { platforms: [...entry.platforms] }
-          : {}),
-        ...(entry.executionLocality ? { executionLocality: entry.executionLocality } : {})
+        ...copyCandidateRoutingFields(entry)
       }
     },
     rememberLocal(sessionId, localEntry, cwd) {

@@ -66,6 +66,44 @@ export interface CapabilityCatalogSnapshot {
 const MAX_SNAPSHOT_WRAPPERS = 512
 const MAX_SNAPSHOT_PACKAGES = 4096
 
+const SNAPSHOT_OPTIONAL_KEYS = [
+  'packageId',
+  'entry',
+  'category',
+  'wrapperKind',
+  'familyId',
+  'primaryTool',
+  'operation',
+  'stage',
+  'requiredSteps',
+  'includedTools',
+  'version',
+  'source',
+  'tags',
+  'aliases',
+  'tools',
+  'platforms',
+  'executionLocality',
+  'inputs',
+  'outputs'
+] as const
+
+function copySnapshotFields(
+  entry: Record<string, unknown>,
+  keys: readonly string[]
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const key of keys) {
+    if (entry[key]) out[key] = entry[key]
+  }
+  return out
+}
+
+const WRAPPER_SNAPSHOT_KEYS = SNAPSHOT_OPTIONAL_KEYS.filter(
+  (k) => k !== 'entry' && k !== 'category' && k !== 'aliases'
+)
+const CATALOG_SNAPSHOT_KEYS = SNAPSHOT_OPTIONAL_KEYS.filter((k) => k !== 'packageId')
+
 /**
  * Build a compact, JSON-serializable snapshot of installed wrappers, enabled
  * installed plugins, and cached official catalogs by projecting from the
@@ -95,23 +133,8 @@ export function buildCapabilityCatalogSnapshot(
         id: entry.id,
         title: entry.name,
         summary: entry.summary,
-        ...(entry.packageId ? { packageId: entry.packageId } : {}),
-        ...(entry.wrapperKind ? { wrapperKind: entry.wrapperKind } : {}),
-        ...(entry.familyId ? { familyId: entry.familyId } : {}),
-        ...(entry.primaryTool ? { primaryTool: entry.primaryTool } : {}),
-        ...(entry.operation ? { operation: entry.operation } : {}),
-        ...(entry.stage ? { stage: entry.stage } : {}),
-        ...(entry.requiredSteps ? { requiredSteps: entry.requiredSteps } : {}),
-        ...(entry.includedTools ? { includedTools: entry.includedTools } : {}),
-        ...(entry.tags ? { tags: entry.tags } : {}),
-        ...(entry.tools ? { tools: entry.tools } : {}),
-        ...(entry.version ? { version: entry.version } : {}),
-        ...(entry.source ? { source: entry.source } : {}),
-        ...(entry.platforms ? { platforms: entry.platforms } : {}),
-        ...(entry.executionLocality ? { executionLocality: entry.executionLocality } : {}),
-        ...(entry.inputs ? { inputs: entry.inputs } : {}),
-        ...(entry.outputs ? { outputs: entry.outputs } : {})
-      })
+        ...copySnapshotFields(entry as unknown as Record<string, unknown>, WRAPPER_SNAPSHOT_KEYS)
+      } as PrerouterInstalledWrapper)
       continue
     }
 
@@ -136,25 +159,8 @@ export function buildCapabilityCatalogSnapshot(
         summary: entry.summary,
         ...(entry.installed ? { installed: true } : {}),
         ...(entry.authRequired !== undefined ? { authRequired: entry.authRequired } : {}),
-        ...(entry.entry ? { entry: entry.entry } : {}),
-        ...(entry.category ? { category: entry.category } : {}),
-        ...(entry.wrapperKind ? { wrapperKind: entry.wrapperKind } : {}),
-        ...(entry.familyId ? { familyId: entry.familyId } : {}),
-        ...(entry.primaryTool ? { primaryTool: entry.primaryTool } : {}),
-        ...(entry.operation ? { operation: entry.operation } : {}),
-        ...(entry.stage ? { stage: entry.stage } : {}),
-        ...(entry.requiredSteps ? { requiredSteps: entry.requiredSteps } : {}),
-        ...(entry.includedTools ? { includedTools: entry.includedTools } : {}),
-        ...(entry.version ? { version: entry.version } : {}),
-        ...(entry.source ? { source: entry.source } : {}),
-        ...(entry.tags ? { tags: entry.tags } : {}),
-        ...(entry.aliases ? { aliases: entry.aliases } : {}),
-        ...(entry.tools ? { tools: entry.tools } : {}),
-        ...(entry.platforms ? { platforms: entry.platforms } : {}),
-        ...(entry.executionLocality ? { executionLocality: entry.executionLocality } : {}),
-        ...(entry.inputs ? { inputs: entry.inputs } : {}),
-        ...(entry.outputs ? { outputs: entry.outputs } : {})
-      })
+        ...copySnapshotFields(entry as unknown as Record<string, unknown>, CATALOG_SNAPSHOT_KEYS)
+      } as PrerouterCatalogPackage)
     }
   }
 

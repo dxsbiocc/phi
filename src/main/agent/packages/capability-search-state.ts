@@ -185,20 +185,20 @@ function buildItemScopeDiffNote(
   const type = typeof item.type === 'string' ? item.type : 'wrapper'
   const id = typeof item.id === 'string' ? item.id : ''
   const kind = typeof item.wrapperKind === 'string' ? item.wrapperKind : type
-  const short = formatShortCapabilityName(type, id).toLowerCase()
-  const isCollision = (shortCounts.get(short) ?? 0) > 1
+  const isCollision = (shortCounts.get(formatShortCapabilityName(type, id).toLowerCase()) ?? 0) > 1
   if (!isCollision && !flags.hasMixedWrapperKinds && !flags.hasSubworkflows) return undefined
   if (kind === 'module') return '单项 module（仅执行单步操作，不附带额外前置或后置步骤）'
   if (kind === 'workflow') return '完整端到端 workflow（覆盖全流程，仅在需要完整流程时选用）'
-  if (kind === 'subworkflow') {
-    const steps = stringArraySlice(item.requiredSteps, 4)
-    const outputs = stringArraySlice(item.outputs, 4)
-    const parts: string[] = ['阶段 subworkflow']
-    if (steps.length > 0) parts.push(`必经步骤: ${steps.join(' -> ')}`)
-    else if (outputs.length > 0) parts.push(`产物: ${outputs.join(', ')}`)
-    return parts.join('；')
-  }
-  return isCollision ? `类型: ${kind}` : undefined
+  if (kind !== 'subworkflow') return isCollision ? `类型: ${kind}` : undefined
+  const steps = stringArraySlice(item.requiredSteps, 4)
+  const outputs = stringArraySlice(item.outputs, 4)
+  const detail =
+    steps.length > 0
+      ? `；必经步骤: ${steps.join(' -> ')}`
+      : outputs.length > 0
+        ? `；产物: ${outputs.join(', ')}`
+        : ''
+  return `阶段 subworkflow${detail}`
 }
 
 function deriveScopeDiffNotes(
@@ -225,6 +225,22 @@ function deriveScopeDiffNotes(
   return items.map((item) => buildItemScopeDiffNote(item, shortCounts, flags))
 }
 
+function readInvokeHintNextStep(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const nextStep = (value as Record<string, unknown>).nextStep
+  return typeof nextStep === 'string' ? clampCodePoints(nextStep, 140) : undefined
+}
+
+function isLocalCustomWrapperCandidate(type: string, id: string, source: unknown): boolean {
+  if (type !== 'wrapper') return false
+  return (
+    id.startsWith('local/') ||
+    id.startsWith('module-local-') ||
+    source === 'local_custom' ||
+    source === 'local'
+  )
+}
+
 function projectCandidateForModel(
   c: Record<string, unknown>,
   diffNote?: string
@@ -234,53 +250,35 @@ function projectCandidateForModel(
   const kind = typeof c.wrapperKind === 'string' ? c.wrapperKind : type
   const shortName = formatShortCapabilityName(type, id)
   const rawSummary = typeof c.summary === 'string' ? c.summary.trim() : ''
-  const isLocalCustomWrapper =
-    type === 'wrapper' &&
-    (id.startsWith('local/') ||
-      id.startsWith('module-local-') ||
-      c.source === 'local_custom' ||
-      c.source === 'local')
-  // Progressive Turn-1 disclosure:
-  // - Standard official wrapper modules: names-only (LLM knows standard bioinfo tools; diff shown on scope collision).
-  // - Subworkflows, workflows, custom/local wrappers, plugins, skills, MCP: include brief summary so LLM can disambiguate.
-  const includeSummary = type !== 'wrapper' || kind !== 'module' || isLocalCustomWrapper
+  const includeSummary =
+    type !== 'wrapper' || kind !== 'module' || isLocalCustomWrapperCandidate(type, id, c.source)
   const summary = includeSummary ? clampCodePoints(rawSummary, 120) : ''
   const installed = c.installed === true
   const enabled = c.enabled === true
   const nextAction = typeof c.nextAction === 'string' ? c.nextAction : undefined
-  const detailRef = typeof c.detailRef === 'string' ? c.detailRef : undefined
-  const runtimeStatus = typeof c.runtimeStatus === 'string' ? c.runtimeStatus : undefined
-  const invokeHintNextStep =
-    c.invokeHint &&
-    typeof c.invokeHint === 'object' &&
-    !Array.isArray(c.invokeHint) &&
-    typeof (c.invokeHint as Record<string, unknown>).nextStep === 'string'
-      ? clampCodePoints((c.invokeHint as Record<string, unknown>).nextStep as string, 140)
-      : undefined
   const canInstallOrEnable =
+    !installed ||
+    !enabled ||
     nextAction === 'install' ||
     nextAction === 'enable' ||
-    nextAction === 'authenticate' ||
-    !installed ||
-    !enabled
-  const candidateId =
-    canInstallOrEnable && typeof c.candidateId === 'string' && c.candidateId
-      ? c.candidateId
-      : undefined
-
-  return {
+    nextAction === 'authenticate'
+  const out: Record<string, unknown> = {
     name: `${kind}:${shortName}`,
     kind,
-    ...(summary ? { summary } : {}),
-    ...(diffNote ? { diff: clampCodePoints(diffNote, 90) } : {}),
     installed,
-    enabled,
-    ...(runtimeStatus ? { runtimeStatus } : {}),
-    ...(nextAction ? { nextAction } : {}),
-    ...(invokeHintNextStep ? { invokeHint: invokeHintNextStep } : {}),
-    ...(detailRef ? { detailRef } : {}),
-    ...(candidateId ? { candidateId } : {})
+    enabled
   }
+  if (summary) out.summary = summary
+  if (diffNote) out.diff = clampCodePoints(diffNote, 90)
+  if (typeof c.runtimeStatus === 'string') out.runtimeStatus = c.runtimeStatus
+  if (nextAction) out.nextAction = nextAction
+  const invokeHintNextStep = readInvokeHintNextStep(c.invokeHint)
+  if (invokeHintNextStep) out.invokeHint = invokeHintNextStep
+  if (typeof c.detailRef === 'string') out.detailRef = c.detailRef
+  if (canInstallOrEnable && typeof c.candidateId === 'string' && c.candidateId) {
+    out.candidateId = c.candidateId
+  }
+  return out
 }
 
 function serializeWithinDetailBudget(obj: Record<string, unknown>): string {

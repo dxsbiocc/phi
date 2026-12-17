@@ -274,6 +274,23 @@ function findSingleTypoFamily(
   return undefined
 }
 
+function collectL1OpHints(
+  asciiWords: readonly string[],
+  q: string,
+  activeFamily: string | undefined,
+  typoFamily: string | undefined
+): string[] {
+  const opHints: string[] = []
+  for (const w of asciiWords) {
+    if (w === activeFamily || (w === asciiWords[0] && typoFamily)) continue
+    if (!NON_OP_WORDS.has(w) && w.length >= 2) opHints.push(w)
+  }
+  for (const [re, hint] of ZH_OP_HINTS) {
+    if (re.test(q) && !opHints.includes(hint)) opHints.push(hint)
+  }
+  return opHints
+}
+
 export function analyzeL1WrapperStageSignals(
   rawTaskGoal: string,
   knownFamilies: ReadonlySet<string>,
@@ -297,26 +314,15 @@ export function analyzeL1WrapperStageSignals(
   } = shared
 
   const asciiWords = q.match(/[a-z0-9]+(?:-[a-z0-9]+)*/g) ?? []
-  let detectedFamily: string | undefined
-  for (const w of asciiWords) {
-    if (knownFamilies.has(w) && (!detectedFamily || w.length > detectedFamily.length)) {
-      detectedFamily = w
-    }
-  }
+  const detectedFamily = asciiWords.reduce<string | undefined>(
+    (best, w) => (knownFamilies.has(w) && (!best || w.length > best.length) ? w : best),
+    undefined
+  )
   const typoFamily =
     !detectedFamily && asciiWords.length > 0
       ? findSingleTypoFamily(asciiWords, knownFamilies)
       : undefined
-
-  const activeFamily = detectedFamily ?? typoFamily
-  const opHints: string[] = []
-  for (const w of asciiWords) {
-    if (w === activeFamily || (w === asciiWords[0] && typoFamily)) continue
-    if (!NON_OP_WORDS.has(w) && w.length >= 2) opHints.push(w)
-  }
-  for (const [re, hint] of ZH_OP_HINTS) {
-    if (re.test(q) && !opHints.includes(hint)) opHints.push(hint)
-  }
+  const opHints = collectL1OpHints(asciiWords, q, detectedFamily ?? typoFamily, typoFamily)
 
   return {
     prohibitResort,

@@ -305,96 +305,90 @@ function computeIndexGeneration(
   return hash.digest('hex').slice(0, 16)
 }
 
+const PERSISTED_LIST_LIMITS: ReadonlyArray<readonly [keyof CapabilityIndexEntry, number, number]> =
+  [
+    ['requiredSteps', 48, 128],
+    ['optionalSteps', 32, 128],
+    ['includedTools', 32, 64],
+    ['useWhen', 3, 240],
+    ['avoidWhen', 3, 240],
+    ['attachTo', 16, 64],
+    ['platforms', 16, 32],
+    ['aliases', 32, 128],
+    ['tags', 32, 256],
+    ['tools', 32, 128],
+    ['inputs', 64, 256],
+    ['outputs', 64, 256]
+  ]
+
+function applyPersistedOptionalFields(
+  raw: Record<string, unknown>,
+  out: Record<string, unknown>,
+  wrapperKind: WrapperKind | undefined
+): void {
+  const scalarSpecs: Array<[string, number]> = [
+    ['version', 64],
+    ['entry', 128],
+    ['packageId', 256],
+    ['category', 64],
+    ['familyId', 128],
+    ['operation', 128],
+    ['stage', 64]
+  ]
+  for (const [key, maxLen] of scalarSpecs) {
+    const val = clampText(raw[key], maxLen)
+    if (val) out[key] = val
+  }
+  const primaryTool =
+    clampText(raw.primaryTool, 128) ||
+    (wrapperKind === 'module' && typeof out.familyId === 'string' ? out.familyId : undefined)
+  if (primaryTool) out.primaryTool = primaryTool
+  const executionLocality = validLocality(raw.executionLocality)
+  if (executionLocality) out.executionLocality = executionLocality
+  for (const [key, maxItems, maxLen] of PERSISTED_LIST_LIMITS) {
+    const list = clampStringList(raw[key], maxItems, maxLen)
+    if (list) out[key] = list
+  }
+  const authKind = validAuthKind(raw.authKind)
+  if (authKind) out.authKind = authKind
+  if (authKind === 'oauth' && typeof raw.authUrl === 'string' && /^https:\/\//i.test(raw.authUrl)) {
+    const url = clampText(raw.authUrl, 256)
+    if (url) out.authUrl = url
+  }
+  if (typeof raw.authRequired === 'boolean') out.authRequired = raw.authRequired
+  else if (authKind !== undefined) out.authRequired = true
+}
+
 function sanitizePersistedEntry(raw: unknown): CapabilityIndexEntry | undefined {
   if (!isRecord(raw)) return undefined
   const typeRaw = clampText(raw.type, 32)
   if (!VALID_INDEX_TYPES.has(typeRaw)) return undefined
   const id = clampText(raw.id, 256)
   if (!id) return undefined
-  const name = clampText(raw.name ?? id, 256) || id
-  const summary = clampText(raw.summary, 512)
   const source = clampText(raw.source, 64) || 'official_package'
   const trust = validTrust(raw.trust) ?? (source === 'official_package' ? 'official' : undefined)
-  const size =
-    typeof raw.size === 'number' && Number.isFinite(raw.size) && raw.size >= 0
-      ? Math.trunc(raw.size)
-      : undefined
-  const version = clampText(raw.version, 64) || undefined
-  const installed = typeof raw.installed === 'boolean' ? raw.installed : false
-  const inCatalog = raw.inCatalog === true ? true : undefined
-  const entry = clampText(raw.entry, 128) || undefined
   const packageId = clampText(raw.packageId, 256) || undefined
   const category = clampText(raw.category, 64) || undefined
   const wrapperKind =
     typeRaw === 'wrapper'
       ? inferWrapperKind({ id: packageId ?? id, category, wrapperKind: raw.wrapperKind })
       : undefined
-  const familyId = clampText(raw.familyId, 128) || undefined
-  const primaryTool =
-    clampText(raw.primaryTool, 128) || (wrapperKind === 'module' ? familyId : undefined)
-  const operation = clampText(raw.operation, 128) || undefined
-  const stage = clampText(raw.stage, 64) || undefined
-  const requiredSteps = clampStringList(raw.requiredSteps, 48, 128)
-  const optionalSteps = clampStringList(raw.optionalSteps, 32, 128)
-  const includedTools = clampStringList(raw.includedTools, 32, 64)
-  const useWhen = clampStringList(raw.useWhen, 3, 240)
-  const avoidWhen = clampStringList(raw.avoidWhen, 3, 240)
-  const attachTo = clampStringList(raw.attachTo, 16, 64)
-  const platforms = clampStringList(raw.platforms, 16, 32)
-  const executionLocality = validLocality(raw.executionLocality)
-  const aliases = clampStringList(raw.aliases, 32, 128)
-  const tags = clampStringList(raw.tags, 32, 256)
-  const tools = clampStringList(raw.tools, 32, 128)
-  const inputs = clampStringList(raw.inputs, 64, 256)
-  const outputs = clampStringList(raw.outputs, 64, 256)
-  const authKind = validAuthKind(raw.authKind)
-  const authUrl =
-    authKind === 'oauth' && typeof raw.authUrl === 'string' && /^https:\/\//i.test(raw.authUrl)
-      ? clampText(raw.authUrl, 256)
-      : undefined
-  const authRequired =
-    typeof raw.authRequired === 'boolean'
-      ? raw.authRequired
-      : authKind !== undefined
-        ? true
-        : undefined
-
-  return {
+  const out: Record<string, unknown> = {
     id,
     type: typeRaw as CapabilityIndexType,
-    name,
-    summary,
+    name: clampText(raw.name ?? id, 256) || id,
+    summary: clampText(raw.summary, 512),
     source,
-    ...(trust ? { trust } : {}),
-    ...(size !== undefined ? { size } : {}),
-    ...(version ? { version } : {}),
-    ...(installed !== undefined ? { installed } : {}),
-    ...(inCatalog ? { inCatalog: true } : {}),
-    ...(entry ? { entry } : {}),
-    ...(packageId ? { packageId } : {}),
-    ...(category ? { category } : {}),
-    ...(wrapperKind ? { wrapperKind } : {}),
-    ...(familyId ? { familyId } : {}),
-    ...(primaryTool ? { primaryTool } : {}),
-    ...(operation ? { operation } : {}),
-    ...(stage ? { stage } : {}),
-    ...(requiredSteps ? { requiredSteps } : {}),
-    ...(optionalSteps ? { optionalSteps } : {}),
-    ...(includedTools ? { includedTools } : {}),
-    ...(useWhen ? { useWhen } : {}),
-    ...(avoidWhen ? { avoidWhen } : {}),
-    ...(attachTo ? { attachTo } : {}),
-    ...(platforms ? { platforms } : {}),
-    ...(executionLocality ? { executionLocality } : {}),
-    ...(aliases ? { aliases } : {}),
-    ...(tags ? { tags } : {}),
-    ...(tools ? { tools } : {}),
-    ...(inputs ? { inputs } : {}),
-    ...(outputs ? { outputs } : {}),
-    ...(authRequired !== undefined ? { authRequired } : {}),
-    ...(authKind ? { authKind } : {}),
-    ...(authUrl ? { authUrl } : {})
+    installed: typeof raw.installed === 'boolean' ? raw.installed : false
   }
+  if (trust) out.trust = trust
+  if (typeof raw.size === 'number' && Number.isFinite(raw.size) && raw.size >= 0) {
+    out.size = Math.trunc(raw.size)
+  }
+  if (raw.inCatalog === true) out.inCatalog = true
+  if (wrapperKind) out.wrapperKind = wrapperKind
+  applyPersistedOptionalFields(raw, out, wrapperKind)
+  return out as unknown as CapabilityIndexEntry
 }
 
 export function readPersistedCapabilityIndex(
@@ -872,25 +866,35 @@ export function loadOrBuildCapabilityIndex(
   return { metadata, entries, fromMemoryCache, fromDiskCache }
 }
 
+function resolveReusableCatalogEntries(
+  resolvedAgentDir: string,
+  currentCatalogFingerprint: string
+): readonly CapabilityIndexEntry[] | undefined {
+  const existingBucket = memoryCache.get(resolvedAgentDir)
+  if (existingBucket) {
+    return existingBucket.metadata.status === 'complete' &&
+      existingBucket.catalogFingerprint === currentCatalogFingerprint
+      ? existingBucket.catalogEntries
+      : undefined
+  }
+  const persisted = readPersistedCapabilityIndex(resolvedAgentDir)
+  if (
+    !persisted ||
+    persisted.metadata.status !== 'complete' ||
+    persisted.metadata.catalogFingerprint !== currentCatalogFingerprint
+  ) {
+    return undefined
+  }
+  return extractCatalogEntriesFromPersisted(persisted.entries)
+}
+
 export function refreshCapabilityIndexInstalledSegment(agentDir = getPhiAgentDir()): void {
   const resolvedAgentDir = resolve(agentDir)
   for (const key of [...cwdMemoryCache.keys()]) {
     if (key.startsWith(`${resolvedAgentDir}\0`)) cwdMemoryCache.delete(key)
   }
   const currentCatalogFingerprint = computeCatalogSourceFingerprint(resolvedAgentDir)
-  const existingBucket = memoryCache.get(resolvedAgentDir)
-  const persisted = existingBucket ? undefined : readPersistedCapabilityIndex(resolvedAgentDir)
-  const priorCatalogFingerprint =
-    existingBucket?.catalogFingerprint ?? persisted?.metadata.catalogFingerprint
-  const priorComplete =
-    existingBucket !== undefined
-      ? existingBucket.metadata.status === 'complete'
-      : persisted?.metadata.status === 'complete'
-  const existing =
-    priorComplete && priorCatalogFingerprint === currentCatalogFingerprint
-      ? (existingBucket?.catalogEntries ??
-        (persisted ? extractCatalogEntriesFromPersisted(persisted.entries) : undefined))
-      : undefined
+  const existing = resolveReusableCatalogEntries(resolvedAgentDir, currentCatalogFingerprint)
   if (!existing) {
     // Catalog changed or prior snapshot was incomplete/missing: force a clean full rebuild
     // rather than stamping a new fingerprint onto stale catalog entries.

@@ -52,13 +52,14 @@ export function buildCapabilityTools(
     limit: { type: 'integer', minimum: 1, maximum: 20 }
   }
   return [
-    tool(
-      'capability_search',
-      '查找应用模块',
-      'Search Phi wrappers, MCP connectors, skills, and plugins. Turn 1 returns up to limit candidates (default 10, max 20, <= 4,000 chars): standard wrapper modules list compact tool name + status + detailRef (plus competing diff on scope collision), while subworkflows/workflows/custom wrappers, plugins, skills, and MCP include concise summary, status, detailRef, and candidateId when installable/enableable; paginate with cursor="<nextCursor>" if needed. Turn 2: pass detail="<detailRef>" or detail="<kind:name>" (e.g. "module:samtools-sort") to progressively load full version, source, useWhen/avoidWhen, inputs/outputs, requiredSteps/optionalSteps, executionLocality, and invocation guidance (<= 2,000 chars). STOP as soon as a matching capability is confirmed—immediately answer or call capability_install; NEVER run redundant exploratory searches. Set includeExternal=true only when official catalogs have no suitable skill.',
-      CAPABILITY_HOST_METHODS.search,
-      [],
-      {
+    tool({
+      name: 'capability_search',
+      label: '查找应用模块',
+      description:
+        'Search Phi wrappers, MCP connectors, skills, and plugins. Turn 1 returns up to limit candidates (default 10, max 20, <= 4,000 chars): standard wrapper modules list compact tool name + status + detailRef (plus competing diff on scope collision), while subworkflows/workflows/custom wrappers, plugins, skills, and MCP include concise summary, status, detailRef, and candidateId when installable/enableable; paginate with cursor="<nextCursor>" if needed. Turn 2: pass detail="<detailRef>" or detail="<kind:name>" (e.g. "module:samtools-sort") to progressively load full version, source, useWhen/avoidWhen, inputs/outputs, requiredSteps/optionalSteps, executionLocality, and invocation guidance (<= 2,000 chars). STOP as soon as a matching capability is confirmed—immediately answer or call capability_install; NEVER run redundant exploratory searches. Set includeExternal=true only when official catalogs have no suitable skill.',
+      method: CAPABILITY_HOST_METHODS.search,
+      required: [],
+      properties: {
         ...searchProperties,
         type: { type: 'string', enum: ['wrapper', 'mcp', 'connector', 'skill', 'plugin'] },
         wrapperKind: {
@@ -108,15 +109,16 @@ export function buildCapabilityTools(
             'When true (for skills), also search external skill registries after checking official catalogs (requires user confirmation).'
         }
       },
-      'essential'
-    ),
-    tool(
-      'capability_install',
-      '请求安装模块',
-      'Install, enable, or authenticate a candidate from capability_search or an official:<type>:<id> candidateId from <phi_task_candidates>. Explain why the task needs it. Always asks user approval (or inline OAuth/API key for MCP); respect any denial or cancellation.',
-      CAPABILITY_HOST_METHODS.install,
-      ['candidateId', 'reason'],
-      {
+      loadMode: 'essential'
+    }),
+    tool({
+      name: 'capability_install',
+      label: '请求安装模块',
+      description:
+        'Install, enable, or authenticate a candidate from capability_search or an official:<type>:<id> candidateId from <phi_task_candidates>. Explain why the task needs it. Always asks user approval (or inline OAuth/API key for MCP); respect any denial or cancellation.',
+      method: CAPABILITY_HOST_METHODS.install,
+      required: ['candidateId', 'reason'],
+      properties: {
         candidateId: { type: 'string', minLength: 1, maxLength: 200 },
         reason: { type: 'string', minLength: 1, maxLength: 500 },
         refreshOnly: {
@@ -125,9 +127,9 @@ export function buildCapabilityTools(
             'Idempotently retry session hot-refresh for an already-installed candidate without re-downloading or re-installing.'
         }
       },
-      'essential',
-      'exclusive'
-    )
+      loadMode: 'essential',
+      concurrency: 'exclusive'
+    })
   ]
 
   async function runRefreshOnlyInstall(
@@ -280,16 +282,17 @@ export function buildCapabilityTools(
     }
   }
 
-  function tool(
-    name: string,
-    label: string,
-    description: string,
-    method: string,
-    required: string[],
-    properties: Record<string, unknown>,
-    loadMode: PhiTool['loadMode'],
+  function tool(spec: {
+    name: string
+    label: string
+    description: string
+    method: string
+    required: string[]
+    properties: Record<string, unknown>
+    loadMode: PhiTool['loadMode']
     concurrency?: PhiTool['concurrency']
-  ): PhiTool {
+  }): PhiTool {
+    const { name, label, description, method, required, properties, loadMode, concurrency } = spec
     return {
       name,
       label,
