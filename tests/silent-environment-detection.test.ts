@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import type { RemoteDoctorReport } from '../src/shared/remoteDoctorTypes'
+import type { SshHostAvailabilityRecord } from '../src/shared/sshHostAvailability'
+import { createCheckedRemoteProject } from '../src/main/agent/remote-project-create'
+import {
+  remoteDoctorTargetKey,
+  remoteHostCheckPresentation,
+  remoteHostDoctorTarget
+} from '../src/renderer/src/features/wrapper/lib/remoteDoctorUi'
+import { remoteHostProbeTargets } from '../src/renderer/src/features/wrapper/lib/remoteHostRows'
+import {
+  createRemoteHostProbeStore,
+  type RemoteHostProbeApi
+} from '../src/renderer/src/features/wrapper/lib/remoteHostProbeStore'
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+const okReport = (hostProfileId: string): RemoteDoctorReport => ({
+  hostProfileId,
+  checkedAt: '2026-12-17T00:00:00.000Z',
+  ok: true,
+  readiness: 'verified',
+  checks: [{ id: 'ssh', status: 'ok', message: 'Non-interactive SSH connection succeeded' }]
+})
+
+test('remoteDoctorTargetKey ignores userInitiated so silent probes match UI lookups', () => {
+  const manual = remoteHostDoctorTarget('ssh-config:gpu', 'gpu')
+  const [silent] = remoteHostProbeTargets([], [{ alias: 'gpu', identityFiles: [] }])
+  assert.equal(silent.options?.userInitiated, false)
+  assert.equal(remoteDoctorTargetKey(silent), remoteDoctorTargetKey(manual))
+
+  const key = remoteDoctorTargetKey(manual)
+  const presentation = remoteHostCheckPresentation(
+    { phase: 'done', key: remoteDoctorTargetKey(silent), report: okReport('ssh-config:gpu') },
+    key
+  )
+  assert.equal(presentation.tone, 'success')
+})
+
+test('remoteHostProbeStore silently probes only uncached SSH hosts on startup and shares live state with Settings', async () => {
+  const pendingGpu = deferred<RemoteDoctorReport>()
+  const doctorCalls: Array<{ hostProfileId: string; userInitiated?: boolean }> = []
+  const savedRecords: SshHostAvailabilityRecord[] = []
+
+  const api: RemoteHostProbeApi = {
+    listRemoteHosts: async () => [{ id: 'host-cached', label: 'Cached', hostAlias: 'cached-hpc' }],
+    listOpenSshHosts: async () => [{ alias: 'gpu', identityFiles: [] }],
+    listSshHostAvailability: async () => [
+      {
+        hostId: 'host-cached',
+        status: 'available',
+        checkedAt: '2026-12-16T00:00:00.000Z'
+      }
+    ],
+    saveSshHostAvailability: async (input) => {
+      savedRecords.push(input)
+      return savedRecords
+    },
+    remoteDoctor: async (hostProfileId, _remotePath, options) => {
+      doctorCalls.push({ hostProfileId, userInitiated: options?.userInitiated })
+      return pendingGpu.promise
+    }
+  }
+
+  const store = createRemoteHostProbeStore(() => api)
+  try {
+    await store.startSilentBackgroundProbe()
+    await Promise.resolve()
+
+    // Cached host is hydrated immediately and NOT re-probed; uncached host probes silently.
+    assert.deepEqual(doctorCalls, [{ hostProfileId: 'ssh-config:gpu', userInitiated: false }])
+    assert.equal(store.getSnapshot().savedAvailability['host-cached'], 'available')
+    assert.equal(store.getSnapshot().hostDoctorStates['ssh-config:gpu']?.phase, 'running')
+
+    // Opening Settings → Remote mid-probe sees the live running state and does not trigger duplicates.
+    store.ensureSilentProbe(
+      [{ id: 'host-cached', label: 'Cached', hostAlias: 'cached-hpc' }],
+      [{ alias: 'gpu', identityFiles: [] }]
+    )
+    assert.equal(doctorCalls.length, 1)
+
+    pendingGpu.resolve(okReport('ssh-config:gpu'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    assert.equal(store.getSnapshot().hostDoctorStates['ssh-config:gpu']?.phase, 'done')
+    assert.equal(store.getSnapshot().savedAvailability['ssh-config:gpu'], 'available')
+    assert.equal(savedRecords.length, 1)
+    assert.equal(savedRecords[0]?.hostId, 'ssh-config:gpu')
+    assert.equal(savedRecords[0]?.status, 'available')
+
+    // Explicit Refresh in Settings re-probes all hosts.
+    store.probeAllHosts(
+      [{ id: 'host-cached', label: 'Cached', hostAlias: 'cached-hpc' }],
+      [{ alias: 'gpu', identityFiles: [] }]
+    )
+    await Promise.resolve()
+    assert.equal(doctorCalls.length, 3)
+  } finally {
+    store.dispose()
+  }
+})
+
+test('remoteHostProbeStore startup probe swallows API errors silently without throwing', async () => {
+  const api: RemoteHostProbeApi = {
+    listRemoteHosts: async () => {
+      throw new Error('ssh config unreadable')
+    },
+    listOpenSshHosts: async () => {
+      throw new Error('ssh config unreadable')
+    },
+    listSshHostAvailability: async () => {
+      throw new Error('availability unreadable')
+    },
+    saveSshHostAvailability: async () => [],
+    remoteDoctor: async (hostId) => okReport(hostId)
+  }
+  const store = createRemoteHostProbeStore(() => api)
+  try {
+    await assert.doesNotReject(() => store.startSilentBackgroundProbe())
+    assert.deepEqual(store.getSnapshot().hostDoctorStates, {})
+  } finally {
+    store.dispose()
+  }
+})
+
+test('createCheckedRemoteProject records host availability after verified workspace check', async () => {
+  const saved: SshHostAvailabilityRecord[] = []
+  const project = await createCheckedRemoteProject(
+    {
+      name: 'remote-proj',
+      hostProfileId: 'ssh-config:gpu',
+      remoteRoot: '/work/proj',
+      permissionMode: 'ask'
+    },
+    {
+      doctorImpl: async () => ({
+        hostProfileId: 'ssh-config:gpu',
+        checkedAt: '2026-12-17T01:00:00.000Z',
+        ok: true,
+        checks: [
+          { id: 'ssh', status: 'ok', message: 'ok' },
+          { id: 'sftp', status: 'ok', message: 'ok' },
+          { id: 'path', status: 'ok', message: 'ok' },
+          { id: 'path_read', status: 'ok', message: 'ok' },
+          { id: 'path_write', status: 'ok', message: 'ok' },
+          { id: 'shell', status: 'ok', message: 'ok' }
+        ]
+      }),
+      saveAvailabilityImpl: (record) => {
+        saved.push(record)
+        return saved
+      },
+      createImpl: (input) =>
+        ({
+          id: 'proj-1',
+          name: input.name,
+          workingDirectory: input.remoteRoot,
+          permissionMode: input.permissionMode
+        }) as ReturnType<typeof createCheckedRemoteProject> extends Promise<infer T> ? T : never
+    }
+  )
+
+  assert.equal(project.id, 'proj-1')
+  assert.deepEqual(saved, [
+    {
+      hostId: 'ssh-config:gpu',
+      status: 'available',
+      checkedAt: '2026-12-17T01:00:00.000Z'
+    }
+  ])
+})

@@ -60,6 +60,7 @@ import { useWorkspaceTabNavigation } from './features/workspace/hooks/useWorkspa
 import { useAppDialogs } from './lib/app-shell/useAppDialogs'
 import { useAppSettings } from './lib/app-shell/useAppSettings'
 import { useEnvironmentSettings } from './lib/app-shell/useEnvironmentSettings'
+import { remoteHostProbeStore } from './features/wrapper/lib/remoteHostProbeStore'
 import { usePanelRequests } from './lib/app-shell/usePanelRequests'
 import { useAppCommands } from './lib/app-shell/useAppCommands'
 import { useAppBootstrap } from './lib/app-shell/useAppBootstrap'
@@ -672,6 +673,9 @@ function App(): React.JSX.Element {
     onSetEnvironmentToolPath,
     onDismissEnvironmentSummary
   } = useEnvironmentSettings(rendererApi, setShowEnvironmentSummary, showSnackbarError)
+  useEffect(() => {
+    void remoteHostProbeStore.startSilentBackgroundProbe()
+  }, [])
 
   const {
     providerStatuses,
@@ -1655,6 +1659,7 @@ function App(): React.JSX.Element {
   const onCreateRemoteProject = async (input: RemoteProjectCreateInput): Promise<void> => {
     const knownIds = new Set(projectsRef.current.map((project) => project.id))
     const created = await rendererApi.createRemoteProject(input)
+    remoteHostProbeStore.recordAvailability(input.hostProfileId, 'available')
     await refreshProjects()
     const targetProject =
       (created?.id
