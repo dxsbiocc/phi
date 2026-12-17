@@ -106,6 +106,61 @@ export interface GroupedCapabilitiesBlockInput {
   readonly maxChars?: number
 }
 
+export interface ProjectableCatalogPackage {
+  readonly type: string
+  readonly id: string
+  readonly title?: string
+  readonly summary?: string
+  readonly entry?: string
+  readonly category?: string
+  readonly wrapperKind?: string
+  readonly platforms?: readonly string[]
+  readonly executionLocality?: string
+}
+
+export function projectCatalogPackagesForGroupedBlock(
+  catalogPackages: readonly ProjectableCatalogPackage[] | undefined
+): Pick<
+  GroupedCapabilitiesBlockInput,
+  | 'installablePlugins'
+  | 'installableSkills'
+  | 'mcpServerSummaries'
+  | 'installableMcp'
+  | 'installableWorkflows'
+> {
+  const pkgs = catalogPackages ?? []
+  const toItem = (pkg: ProjectableCatalogPackage): CapabilityCatalogSummaryItem => ({
+    id: pkg.id,
+    ...(pkg.title ? { name: pkg.title } : {}),
+    ...(pkg.summary ? { summary: pkg.summary } : {}),
+    ...(pkg.entry ? { entry: pkg.entry } : {}),
+    ...(pkg.platforms ? { platforms: pkg.platforms } : {}),
+    ...(pkg.executionLocality ? { executionLocality: pkg.executionLocality } : {})
+  })
+  const mcpServerSummaries: Record<string, string> = {}
+  for (const pkg of pkgs) {
+    if (pkg.type === 'mcp' && pkg.summary) {
+      mcpServerSummaries[pkg.id] = pkg.summary
+    }
+  }
+  return {
+    installablePlugins: pkgs.filter((pkg) => pkg.type === 'plugin').map(toItem),
+    installableSkills: pkgs.filter((pkg) => pkg.type === 'skill').map(toItem),
+    mcpServerSummaries,
+    installableMcp: pkgs.filter((pkg) => pkg.type === 'mcp').map(toItem),
+    installableWorkflows: pkgs
+      .filter(
+        (pkg) =>
+          pkg.type === 'wrapper' &&
+          (pkg.wrapperKind === 'workflow' ||
+            pkg.category === 'workflows' ||
+            pkg.id.startsWith('workflow-') ||
+            pkg.id.includes('/workflows/'))
+      )
+      .map(toItem)
+  }
+}
+
 export function parseMcpToolName(
   fullName: string,
   label?: string

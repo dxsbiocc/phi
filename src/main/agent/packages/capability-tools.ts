@@ -279,14 +279,21 @@ export function buildCapabilityTools(
               )
             }
           }
+          const searchEnriched =
+            name === 'capability_search'
+              ? applyWrapperInvokeModeToDetail(
+                  options.inspectMcpRuntime
+                    ? enrichMcpSearchCandidates(result, options.inspectMcpRuntime())
+                    : result,
+                  options.wrapperInvokeMode
+                )
+              : result
           const payload = isInstalled(result)
             ? enrichInstalledWrapperReceipt(result, {
                 refreshCache: false,
                 invokeMode: options.wrapperInvokeMode
               })
-            : name === 'capability_search' && options.inspectMcpRuntime
-              ? enrichMcpSearchCandidates(result, options.inspectMcpRuntime())
-              : result
+            : searchEnriched
           const text =
             name === 'capability_search'
               ? formatCapabilitySearchResultForModel(payload)
@@ -355,6 +362,28 @@ function enrichInstalledWrapperReceipt(
           : 'Delegate execution to the `Wrapper` tool (`wrapper_search`, `wrapper_inspect`, then `wrapper_run`). Pass `resources` (`cpus`, `memory`, `time`) to `wrapper_run` to override default limits instead of calling `nextflow run` via `bash`.'
       }
   return { ...result, invokeHint }
+}
+
+function applyWrapperInvokeModeToDetail(
+  result: unknown,
+  invokeMode?: 'delegate' | 'direct'
+): unknown {
+  if (invokeMode !== 'direct' || !isRecord(result) || !isRecord(result.detail)) return result
+  const d = result.detail
+  if (d.type !== 'wrapper' || typeof d.id !== 'string') return result
+  const target =
+    (typeof d.canonicalWrapperId === 'string' && d.canonicalWrapperId) ||
+    resolveCanonicalWrapperId(d.id, { refreshCache: false }) ||
+    d.id
+  const familyHint =
+    d.installed !== true && typeof d.familyId === 'string' && d.familyId
+      ? ` Once ${d.familyId} is installed, other ${d.familyId} subcommands can be wrapped or run directly in the environment without re-searching.`
+      : ''
+  const invoke =
+    d.installed === true
+      ? `Call wrapper_inspect for "${target}" then wrapper_run.`
+      : `Install via capability_install({ candidateId: "${String(d.candidateId ?? '')}", reason: "..." }), then call wrapper_inspect for "${target}" and wrapper_run.${familyHint}`
+  return { ...result, detail: { ...d, invoke } }
 }
 
 function normalizeMcpServerKey(value: string): string {

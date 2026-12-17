@@ -504,6 +504,7 @@ async function createSessionBody(input: {
                 hasActivePlanExecution: Boolean(sessions.get(sessionId)?.planStepsProposal),
                 snapshot: resourceSnapshot,
                 permissionVersion: capabilityController.getRevision(),
+                wslAvailable: executionProfile.hostKind === 'wsl2',
                 environmentBinding: liveEnvironmentBinding,
                 customToolNames: customToolsRef.current.map((tool) => tool.name),
                 sessionToolNames:

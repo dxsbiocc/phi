@@ -6,9 +6,9 @@ import { buildAgentLeaderPrompt } from '../../agents/leader-prompt'
 import { supportsDelegationTool } from './session-agent-tools'
 import {
   parseMcpToolName,
+  projectCatalogPackagesForGroupedBlock,
   renderCapabilitiesBlock,
   renderGroupedCapabilitiesBlock,
-  type CapabilityCatalogSummaryItem,
   type CapabilityMcpToolSummary,
   type CapabilitySkillSummary
 } from '../phi-extension/lib/capabilities-block'
@@ -309,55 +309,20 @@ function buildLiveResourceBlockWithStats(
     (options.capabilitiesLayout === 'grouped' ||
       (options.capabilitiesLayout !== 'legacy' && options.executionProfile !== undefined))
   const capabilitiesBlock = useGroupedLayout
-    ? (() => {
-        const catalogPackages = snapshot.capabilityCatalog?.catalogPackages ?? []
-        const toCatalogItem = (
-          pkg: (typeof catalogPackages)[number]
-        ): CapabilityCatalogSummaryItem => ({
-          id: pkg.id,
-          name: pkg.title,
-          summary: pkg.summary,
-          ...(pkg.platforms ? { platforms: pkg.platforms } : {}),
-          ...(pkg.executionLocality ? { executionLocality: pkg.executionLocality } : {})
-        })
-        const mcpServerSummaries: Record<string, string> = {}
-        for (const pkg of catalogPackages) {
-          if (pkg.type === 'mcp' && pkg.summary) {
-            mcpServerSummaries[pkg.id] = pkg.summary
-          }
-        }
-        return renderGroupedCapabilitiesBlock({
-          executionProfile: options.executionProfile,
-          installedPlugins: specialists,
-          installablePlugins: catalogPackages
-            .filter((pkg) => pkg.type === 'plugin')
-            .map(toCatalogItem),
-          installedSkills: skills,
-          installableSkills: catalogPackages
-            .filter((pkg) => pkg.type === 'skill')
-            .map(toCatalogItem),
-          mcpTools: options.mcpTools,
-          mcpServerSummaries,
-          unavailableMcpServers: options.unavailableMcpServers,
-          installableMcp: catalogPackages.filter((pkg) => pkg.type === 'mcp').map(toCatalogItem),
-          installedWorkflows: wrappers.filter(
-            (w) =>
-              w.wrapperKind === 'workflow' ||
-              w.id.startsWith('workflow-') ||
-              w.id.includes('/workflows/')
-          ),
-          installableWorkflows: catalogPackages
-            .filter(
-              (pkg) =>
-                pkg.type === 'wrapper' &&
-                (pkg.wrapperKind === 'workflow' ||
-                  pkg.category === 'workflows' ||
-                  pkg.id.startsWith('workflow-') ||
-                  pkg.id.includes('/workflows/'))
-            )
-            .map(toCatalogItem)
-        })
-      })()
+    ? renderGroupedCapabilitiesBlock({
+        executionProfile: options.executionProfile,
+        installedPlugins: specialists,
+        installedSkills: skills,
+        mcpTools: options.mcpTools,
+        unavailableMcpServers: options.unavailableMcpServers,
+        installedWorkflows: wrappers.filter(
+          (w) =>
+            w.wrapperKind === 'workflow' ||
+            w.id.startsWith('workflow-') ||
+            w.id.includes('/workflows/')
+        ),
+        ...projectCatalogPackagesForGroupedBlock(snapshot.capabilityCatalog?.catalogPackages)
+      })
     : renderCapabilitiesBlock({
         mcpTools: options.mcpTools,
         unavailableMcpServers: options.unavailableMcpServers,

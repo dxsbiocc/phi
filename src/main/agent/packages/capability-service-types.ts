@@ -42,7 +42,6 @@ export interface CapabilityCandidate {
   wrapperKind?: CapabilityWrapperKind
   familyId?: string
   detailRef?: string
-  stageNote?: string
   authRequired?: CapabilityAuthKind
   authenticated?: boolean
   nextAction?: CapabilityNextAction
@@ -194,6 +193,17 @@ export interface CapabilityServiceDependencies {
     readonly hostKind: string
     readonly wrapperSupported: boolean
   }
+  /** Per-request execution profile resolver so local Windows/WSL2 and SSH sessions share one service accurately. */
+  resolveExecutionProfile?: (
+    runtimeSessionId: string,
+    context: PhiHostRequestContext
+  ) =>
+    | {
+        readonly platform: string
+        readonly hostKind: string
+        readonly wrapperSupported: boolean
+      }
+    | undefined
   assertCurrent?: (context: PhiHostRequestContext) => void
   searchOfficial?: (
     query: string,

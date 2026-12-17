@@ -10,9 +10,7 @@
 
 import {
   ASCII_STOPWORDS,
-  CJK_STOP_BIGRAMS,
   GENERIC_TABULAR_EXTENSIONS,
-  SYNONYM_GROUPS,
   WORKSPACE_EXTENSION_SIGNALS,
   sanitizeCapabilityMetadataText,
   sanitizeJsonStrings,
@@ -35,7 +33,17 @@ import {
   buildActionableCapabilityPreludeImpl,
   validatePreCallExecutionBinding
 } from './capability-discovery-prelude'
-import { bm25TermScore, buildCatalogBm25Index, getDedupedCatalog, selectBm25CandidateDocIdxs } from './capability-bm25'
+import {
+  bm25TermScore,
+  buildCatalogBm25Index,
+  escapeRegExp,
+  extractProhibitedTargets,
+  extractQuerySignals,
+  getDedupedCatalog,
+  isPureAsciiTerm,
+  selectBm25CandidateDocIdxs,
+  textMatchesToken
+} from './capability-bm25'
 
 export {
   CAPABILITY_PRELUDE_CUSTOM_TYPE,
@@ -61,96 +69,6 @@ const PURE_CHITCHAT_RE =
 
 const PURE_DISCUSSION_RE =
   /(?:有什么区别|有何区别|的区别是什么|是什么原理|怎么理解|对比一下概念|\bwhat(?:'s| is) the difference between\b|\bcompare the concept\b)/iu
-
-const PROHIBITION_TRIGGER_RE =
-  /(?:(?:不要(?:使用|用|运行|调用)|禁止(?:使用|用|运行|调用)|别用)\s*((?:(?!\.(?:\s|$))[^!?;；。，,\n])+)|(?:do\s+not\s+use|don't\s+use|never\s+use|avoid\s+using)\s+((?:(?!\.(?:\s|$))[^!?;；。\n])+))/giu
-
-function cleanProhibitedToken(raw: string): string | undefined {
-  const withoutParens = raw.replace(/\s*\([^)]*\)?$/gu, '')
-  const trimmed = withoutParens
-    .trim()
-    .replace(/^[\s"'`“”‘’()[\]{}<>]+/u, '')
-    .replace(/[\s"'`“”‘’()[\]{}<>.,!?;:]+$/u, '')
-  if (!trimmed) return undefined
-  // Strip trailing CJK prose/verb suffix attached to an ASCII tool ID (e.g. "fastqc进行质控" or "fastqc 来做质控")
-  const asciiPrefix = /^([a-z0-9][a-z0-9_.:/-]*)\s*[\u4e00-\u9fff]/iu.exec(trimmed)
-  if (asciiPrefix && asciiPrefix[1]) {
-    return asciiPrefix[1].toLowerCase()
-  }
-  return trimmed.toLowerCase()
-}
-
-const EN_PURPOSE_TAIL_RE = /\s+(?:to|for|on|in|with|as|when|while|because|since|instead)\b.*$/iu
-
-function extractProhibitedTargets(prompt: string): {
-  prohibitedIds: Set<string>
-  strippedPrompt: string
-} {
-  const prohibitedIds = new Set<string>()
-  const strippedPrompt = prompt.replace(
-    PROHIBITION_TRIGGER_RE,
-    (_full, zhClause: string | undefined, enClause: string | undefined) => {
-      const clause = zhClause ?? enClause ?? ''
-      if (enClause !== undefined) {
-        // For English clauses, stop before a comma introducing a new action verb/clause
-        // (e.g. "Do not use fastqc, run bowtie2"), while keeping comma-separated tool lists
-        // (e.g. "Do not use fastqc, trimmomatic, or cutadapt"), and preserve trailing
-        // prepositional/purpose tails (e.g. "to check quality", "for RNA-seq") in strippedPrompt.
-        const commaParts = clause.split(',')
-        const keptParts: string[] = []
-        const remainderParts: string[] = []
-        let stopped = false
-        for (let i = 0; i < commaParts.length; i += 1) {
-          const part = commaParts[i]!
-          if (stopped) {
-            remainderParts.push(part)
-            continue
-          }
-          if (i === 0) {
-            keptParts.push(part)
-            continue
-          }
-          const trimmedPart = part.trim()
-          const wordCount = trimmedPart.split(/\s+/u).filter(Boolean).length
-          if (
-            /^(?:only|please|instead|just|run|use|inspect|check|execute)\b/iu.test(trimmedPart) ||
-            wordCount > 3
-          ) {
-            stopped = true
-            remainderParts.push(part)
-          } else {
-            keptParts.push(part)
-          }
-        }
-        const rawTargetSegment = keptParts.join(',')
-        const purposeMatch = EN_PURPOSE_TAIL_RE.exec(rawTargetSegment)
-        const targetSegment = purposeMatch
-          ? rawTargetSegment.slice(0, purposeMatch.index)
-          : rawTargetSegment
-        const preservedTail = [
-          ...(purposeMatch ? [purposeMatch[0]] : []),
-          ...(remainderParts.length > 0 ? [remainderParts.join(',')] : [])
-        ].join(' ')
-        for (const piece of targetSegment.split(/\s*(?:,|、|\band\b|\bor\b)\s*/iu)) {
-          const cleaned = cleanProhibitedToken(piece)
-          if (cleaned) prohibitedIds.add(cleaned)
-        }
-        return preservedTail ? ` ${preservedTail} ` : ' '
-      }
-      const zhPurposeMatch = /(?:来|用于|进行|做|执行|分析|检查|跑)[\s\S]*$/u.exec(clause)
-      const zhTargetSegment = zhPurposeMatch ? clause.slice(0, zhPurposeMatch.index) : clause
-      for (const piece of zhTargetSegment.split(/\s*(?:、|和|或|与|及|\band\b|\bor\b)\s*/iu)) {
-        const cleaned = cleanProhibitedToken(piece)
-        if (cleaned) prohibitedIds.add(cleaned)
-      }
-      const zhPreserved = zhPurposeMatch
-        ? zhPurposeMatch[0].replace(/^(?:来做|来进行|来执行|来|用于|进行|做|执行)+/u, '').trim()
-        : ''
-      return zhPreserved ? ` ${zhPreserved} ` : ' '
-    }
-  )
-  return { prohibitedIds, strippedPrompt }
-}
 
 function escapeKeySegment(value: string): string {
   return value.replace(/%/gu, '%25').replace(/:/gu, '%3A').replace(/\|/gu, '%7C')
@@ -196,7 +114,7 @@ export function buildDiscoveryContextKey(ctx: DiscoveryContext): string {
     ctx.role,
     ctx.mode,
     ctx.executionHost,
-    ctx.platform,
+    ctx.platform === 'win32' && ctx.wslAvailable ? 'win32+wsl2' : ctx.platform,
     ctx.egressAuthorized ? 'egress1' : 'egress0',
     escapeKeySegment(ctx.catalogGeneration),
     String(ctx.permissionVersion),
@@ -214,89 +132,6 @@ export function buildDiscoveryContextKey(ctx: DiscoveryContext): string {
 
 export function isPureDiscussionPrompt(prompt: string): boolean {
   return PURE_DISCUSSION_RE.test(prompt)
-}
-
-function isPureAsciiTerm(term: string): boolean {
-  return /^[a-z0-9_./\s-]+$/u.test(term)
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
-}
-
-function isAsciiAlnumCode(code: number): boolean {
-  return (code >= 48 && code <= 57) || (code >= 97 && code <= 122)
-}
-
-function textMatchesToken(haystack: string, tok: string): boolean {
-  if (!haystack || !tok) return false
-  let asciiAlnum = true
-  for (let i = 0; i < tok.length; i += 1) {
-    if (!isAsciiAlnumCode(tok.charCodeAt(i))) {
-      asciiAlnum = false
-      break
-    }
-  }
-  if (!asciiAlnum) return haystack.includes(tok)
-  let pos = haystack.indexOf(tok)
-  while (pos !== -1) {
-    const beforeOk = pos === 0 || !isAsciiAlnumCode(haystack.charCodeAt(pos - 1))
-    const end = pos + tok.length
-    const afterOk = end === haystack.length || !isAsciiAlnumCode(haystack.charCodeAt(end))
-    if (beforeOk && afterOk) return true
-    pos = haystack.indexOf(tok, pos + 1)
-  }
-  return false
-}
-
-function extractQuerySignals(prompt: string): {
-  directTokens: string[]
-  compoundSegments: Map<string, readonly string[]>
-  matchedSynonymGroups: readonly (readonly string[])[]
-} {
-  const { strippedPrompt } = extractProhibitedTargets(prompt)
-  const lower = strippedPrompt.toLowerCase()
-  const direct = new Set<string>()
-  const compoundSegments = new Map<string, readonly string[]>()
-
-  // ASCII words and path/id segments
-  for (const match of lower.matchAll(/[a-z0-9][a-z0-9_./-]{1,}/gu)) {
-    const token = match[0]
-    if (!ASCII_STOPWORDS.has(token)) direct.add(token)
-    const segs = token
-      .split(/[/_.-]+/u)
-      .filter((seg) => seg.length >= 2 && !ASCII_STOPWORDS.has(seg))
-    if (segs.length > 1) {
-      compoundSegments.set(token, segs)
-      for (const seg of segs) direct.add(seg)
-    }
-  }
-  // CJK 2-grams and full phrases
-  for (const match of lower.matchAll(/[\u4e00-\u9fff]{2,}/gu)) {
-    const phrase = match[0]
-    if (!CJK_STOP_BIGRAMS.has(phrase)) direct.add(phrase)
-    for (let i = 0; i < phrase.length - 1; i += 1) {
-      const bigram = phrase.slice(i, i + 2)
-      if (!CJK_STOP_BIGRAMS.has(bigram)) direct.add(bigram)
-    }
-  }
-
-  const matchedSynonymGroups: (readonly string[])[] = []
-  for (const group of SYNONYM_GROUPS) {
-    const matched = group.some((term) => {
-      if (direct.has(term)) return true
-      if (!lower.includes(term)) return false
-      if (isPureAsciiTerm(term)) {
-        return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(term)}(?:$|[^a-z0-9])`, 'u').test(lower)
-      }
-      return true
-    })
-    if (matched) {
-      matchedSynonymGroups.push(group)
-    }
-  }
-
-  return { directTokens: [...direct], compoundSegments, matchedSynonymGroups }
 }
 
 export function expandQueryTokens(prompt: string): string[] {
@@ -362,12 +197,18 @@ export function resolveCapabilityAvailability(
   }
 
   // Native Windows without WSL2 does not support Nextflow-based Wrappers/Workflows.
-  if (entry.ref.kind === 'wrapper' && ctx.platform === 'win32' && ctx.executionHost === 'local') {
+  const winWslReady = ctx.platform === 'win32' && ctx.wslAvailable === true
+  if (
+    entry.ref.kind === 'wrapper' &&
+    ctx.platform === 'win32' &&
+    ctx.executionHost === 'local' &&
+    !winWslReady
+  ) {
     return { availability: 'unavailable', reason: 'platform_incompatible' }
   }
 
   if (entry.platforms && entry.platforms.length > 0) {
-    const effectivePlatform = ctx.executionHost === 'ssh' ? 'linux' : ctx.platform
+    const effectivePlatform = ctx.executionHost === 'ssh' || winWslReady ? 'linux' : ctx.platform
     const matchesPlatform = entry.platforms.some(
       (p) => p === effectivePlatform || p.startsWith(`${effectivePlatform}-`)
     )
@@ -717,8 +558,15 @@ export function discoverTaskCapabilities(options: {
   const preferredSet = new Set((context.preferredIds ?? []).map((id) => id.toLowerCase()))
   const bm25Index = buildCatalogBm25Index(uniqueCatalog, catalog)
   const scored: Array<Omit<TaskCapabilityCandidate, 'rank'>> = []
-  const hasNonTabularWorkspaceExt = workspaceExts.some((ext) => !GENERIC_TABULAR_EXTENSIONS.has(ext) && !GENERIC_TABULAR_EXTENSIONS.has(ext.endsWith('.gz') ? ext.slice(0, -3) : ext))
-  const candidateDocIdxs: Iterable<number> = hasNonTabularWorkspaceExt || preferredSet.size > 0 || uniqueCatalog.length <= 64 ? uniqueCatalog.keys() : selectBm25CandidateDocIdxs(bm25Index, filteredDirectTokens, matchedSynonymGroups)
+  const hasNonTabularWorkspaceExt = workspaceExts.some(
+    (ext) =>
+      !GENERIC_TABULAR_EXTENSIONS.has(ext) &&
+      !GENERIC_TABULAR_EXTENSIONS.has(ext.endsWith('.gz') ? ext.slice(0, -3) : ext)
+  )
+  const candidateDocIdxs: Iterable<number> =
+    hasNonTabularWorkspaceExt || preferredSet.size > 0 || uniqueCatalog.length <= 64
+      ? uniqueCatalog.keys()
+      : selectBm25CandidateDocIdxs(bm25Index, filteredDirectTokens, matchedSynonymGroups)
 
   for (const docIdx of candidateDocIdxs) {
     const entry = uniqueCatalog[docIdx]!
@@ -739,8 +587,7 @@ export function discoverTaskCapabilities(options: {
     // 1. Deterministic structured exact matches (exact capability ID or declared tool/alias).
     // Broad single-word plugin IDs (e.g. `genomics` matching "10x Genomics") are scored by
     // BM25F's 3x ID field weight instead of receiving an unconditional +60 override.
-    const isSpecificExactId =
-      entry.ref.kind !== 'plugin' || /[/._-]/u.test(idLower)
+    const isSpecificExactId = entry.ref.kind !== 'plugin' || /[/._-]/u.test(idLower)
     let exactIdMatched = false
     if (
       isSpecificExactId &&

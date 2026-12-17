@@ -31,6 +31,7 @@ import {
   loadOrBuildCapabilityIndex,
   readPersistedCapabilityIndex
 } from '../src/main/agent/packages/capability-index-store'
+import { formatCapabilitySearchResultForModel } from '../src/main/agent/packages/capability-search-state'
 import { createCapabilityService } from '../src/main/agent/packages/capability-service'
 import type {
   LocalRegistry,
@@ -488,12 +489,17 @@ async function main(): Promise<void> {
       },
       {
         name: '§4.3 家族概览 samtools',
-        params: { runtimeSessionId: 'bench-capability', type: 'wrapper', query: 'samtools', limit: 8 },
+        params: {
+          runtimeSessionId: 'bench-capability',
+          type: 'wrapper',
+          query: 'samtools',
+          limit: 8
+        },
         check: (r) => ({
           ok:
             r.familyOverview?.familyId === 'samtools' &&
             (r.familyOverview?.totalVisible ?? 0) >= 30 &&
-            Boolean(r.nextCursor),
+            r.nextCursor === undefined,
           note: `family=${r.familyOverview?.familyId}, total=${r.familyOverview?.totalVisible}, hasCursor=${Boolean(r.nextCursor)}`
         })
       },
@@ -610,7 +616,11 @@ async function main(): Promise<void> {
       },
       {
         name: '对抗: 显式 sambamba flagstat 不被覆盖',
-        params: { runtimeSessionId: 'bench-capability', type: 'wrapper', query: 'sambamba flagstat' },
+        params: {
+          runtimeSessionId: 'bench-capability',
+          type: 'wrapper',
+          query: 'sambamba flagstat'
+        },
         check: (r) => ({
           ok: r.candidates[0]?.id === 'module-nf-core-sambamba-flagstat',
           note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
@@ -721,9 +731,9 @@ async function main(): Promise<void> {
       latencies.push(ms)
       const { ok, note } = c.check(res)
       if (ok) passed += 1
-      const serializedBytes = Buffer.byteLength(JSON.stringify(res), 'utf8')
+      const modelBytes = Buffer.byteLength(formatCapabilitySearchResultForModel(res), 'utf8')
       console.log(
-        `[${ok ? 'PASS' : 'FAIL'}] ${c.name.padEnd(40)} | ${ms.toFixed(1)}ms | ${serializedBytes} B | ${note}`
+        `[${ok ? 'PASS' : 'FAIL'}] ${c.name.padEnd(40)} | ${ms.toFixed(1)}ms | model=${modelBytes} B | ${note}`
       )
     }
 

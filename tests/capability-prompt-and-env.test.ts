@@ -22,7 +22,11 @@ function makeSpecialist(name: string, description: string): PhiAgentDefinition {
   return {
     name,
     description,
-    source: 'plugin',
+    tools: ['read', 'bash'],
+    skills: [],
+    visibility: 'entry',
+    warnings: [],
+    source: 'phi',
     filePath: `/plugins/${name}/agent.md`,
     systemPrompt: `You are ${name}.`,
     delegation: `Delegate ${name} tasks.`

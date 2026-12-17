@@ -10,6 +10,7 @@ import type { RpcRuntimeConfig } from '../lib/rpc-runtime-config'
 import { rpcWorkModePrompt } from '../lib/rpc-plan-prompt'
 import {
   parseMcpToolName,
+  projectCatalogPackagesForGroupedBlock,
   renderGroupedCapabilitiesBlock,
   type CapabilityMcpToolSummary
 } from '../lib/capabilities-block'
@@ -215,7 +216,8 @@ export function createRpcPromptExtension(
             installedSkills: policy.capabilities?.skills,
             mcpTools: remoteMcpTools,
             unavailableMcpServers: policy.capabilities?.unavailableMcpServers,
-            installedWorkflows: policy.capabilities?.wrappers
+            installedWorkflows: policy.capabilities?.wrappers,
+            ...projectCatalogPackagesForGroupedBlock(policy.capabilities?.catalogPackages)
           })
           cachedWorkModePrompt = rpcWorkModePrompt(effectiveWorkMode, activeToolNames, hostTools)
           cachedRenderKey = renderKey

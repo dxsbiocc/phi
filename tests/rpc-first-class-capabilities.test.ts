@@ -620,17 +620,7 @@ test('createRpcExecutionAuthorityExtension admits capability_activate only when 
   const expectedRosterHash = executionRoster(roster).hash
 
   async function makeFixture(allowCapabilityActivate: boolean): Promise<{
-    hooks: Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>
-    command: ((args: string, ctx: unknown) => Promise<void>) | undefined
-    ctx: {
-      cwd: string
-      agent: { kind: string; depth: number }
-      sessionManager: { getSessionId: () => string }
-      isIdle: () => boolean
-      abort: () => undefined
-      ui: { notify: (msg: string) => number }
-    }
-    control: (seq: number, action: RpcExecutionControl['action'], runId: string) => string
+    call: (toolCallId: string, input: unknown) => Promise<unknown>
     notifications: string[]
   }> {
     const notifications: string[] = []

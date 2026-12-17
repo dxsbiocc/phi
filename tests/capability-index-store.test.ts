@@ -12,9 +12,7 @@ import {
   inferWrapperKind,
   invalidateCapabilityIndex,
   loadOrBuildCapabilityIndex,
-  readPersistedCapabilityIndex,
-  removeCapabilityIndexEntries,
-  upsertCapabilityIndexEntries
+  readPersistedCapabilityIndex
 } from '../src/main/agent/packages/capability-index-store'
 
 function writeOfficialWebsiteRegistryFixture(
@@ -150,7 +148,7 @@ test('CapabilityIndexStore persists lightweight index, hydrates on restart, and 
   }
 })
 
-test('CapabilityIndexStore supports incremental upsert/remove and preserves compound module families', () => {
+test('CapabilityIndexStore preserves compound module families and projects snapshot cleanly after invalidation', () => {
   assert.equal(
     inferWrapperKind({ id: 'module-nf-core-bowtie2-align', category: 'modules' }),
     'module'
@@ -182,38 +180,23 @@ test('CapabilityIndexStore supports incremental upsert/remove and preserves comp
     primaryTool: 'fastqc'
   })
 
-  const agentDir = mkdtempSync(join(tmpdir(), 'phi-cap-index-inc-'))
+  const agentDir = mkdtempSync(join(tmpdir(), 'phi-cap-index-snap-'))
   try {
-    const initial = loadOrBuildCapabilityIndex(agentDir)
-    assert.equal(initial.entries.length, 0)
-
-    const afterUpsert = upsertCapabilityIndexEntries(agentDir, [
+    writeOfficialWebsiteRegistryFixture(agentDir, '3'.repeat(64), [
       {
-        id: 'samtools-sort',
         type: 'wrapper',
-        name: 'samtools sort',
-        summary: 'Sort BAM by coordinate',
-        source: 'official_package',
-        installed: true,
-        wrapperKind: 'module',
-        familyId: 'samtools',
-        primaryTool: 'samtools',
-        operation: 'sort'
+        id: 'module-nf-core-cellranger-arc-mkfastq',
+        title: 'cellranger-arc mkfastq',
+        summary: 'Demultiplex 10x Multiome BCLs',
+        category: 'modules',
+        version: '1.0.0'
       }
     ])
-    assert.equal(afterUpsert.entries.length, 1)
-    assert.equal(afterUpsert.metadata.counts.module, 1)
-
     const snap = buildCapabilityCatalogSnapshot(agentDir)
-    assert.equal(snap.installedWrappers.length, 1)
-    assert.equal(snap.installedWrappers[0].id, 'samtools-sort')
-    assert.equal(snap.installedWrappers[0].wrapperKind, 'module')
-    assert.equal(snap.installedWrappers[0].familyId, 'samtools')
-
-    const afterRemove = removeCapabilityIndexEntries(agentDir, [
-      { id: 'samtools-sort', type: 'wrapper', source: 'official_package', installed: true }
-    ])
-    assert.equal(afterRemove.entries.length, 0)
+    assert.equal(snap.catalogPackages.length, 1)
+    assert.equal(snap.catalogPackages[0]?.id, 'module-nf-core-cellranger-arc-mkfastq')
+    assert.equal(snap.catalogPackages[0]?.wrapperKind, 'module')
+    assert.equal(snap.catalogPackages[0]?.familyId, 'cellranger-arc')
   } finally {
     invalidateCapabilityIndex(agentDir)
     rmSync(agentDir, { recursive: true, force: true })

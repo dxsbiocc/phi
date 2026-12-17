@@ -1,25 +1,22 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
-import semver from 'semver'
-
-import { isEnabled, setEnabled } from '../enablement'
 import {
   getDefaultCapabilityDiagnostics,
   nowHighResMs,
   recordCapabilityDiagnostic
 } from '../engine/phi-extension/lib/capability-diagnostics'
 import type { PhiHostRequestContext } from '../engine/types'
-import { isMcpConnectorUserDisabled, setMcpConnectorEnabled } from '../mcp-connectors'
-import { setMcpPackageConfigEnabled } from '../mcp/package-config'
-import { setPluginEnabled } from '../plugins/loader'
 import { resetWrapperCompositionCatalogCache } from '../wrappers/composition/discovery'
 import { invalidateCapabilityIndex } from './capability-index-store'
 import {
   createCapabilitySearchSessionState,
-  extractWrapperMeta,
   fitCandidatesToTextBudget,
   parseCapabilitySearchInput,
+  scoreDirectDetailTarget
+} from './capability-search-state'
+import {
+  extractWrapperMeta,
   selectTypedWrapperEntries,
   type TypedUnifiedSelectionItem
 } from './wrapper-typed-search'
@@ -38,10 +35,18 @@ import {
 } from './capability-search-selection'
 import {
   approvalDecision,
+  approvalPackages,
   cancelled,
+  computeNextAction,
+  enablePackage,
+  installInput,
   isAuthOnlyMcpInstall,
+  packageEnabled,
+  parseLocalCandidateId,
+  parseOfficialCandidateId,
   planFingerprint,
-  relevantPackageKeys
+  relevantPackageKeys,
+  sourceLabel
 } from './capability-service-helpers'
 import { prepareContentPackageInstall } from './content-source'
 import { listInstalledPackages } from './installed'
@@ -53,7 +58,6 @@ import type {
   PackageRequest,
   RegistryPackageEntry
 } from './installer-types'
-import { isRecord } from './installer-utils'
 import {
   deduplicateLocalCapabilities,
   localCapabilitiesFingerprint
@@ -64,7 +68,6 @@ import { runPackageMutation } from './mutation-queue'
 import { planInstallMany } from './planning'
 import { resolveWrapperSuiteEntries } from './wrapper-suite-resolution'
 import type {
-  CapabilityApprovalPackage,
   CapabilityApprovalRequest,
   CapabilityCandidate,
   CapabilityInstallResult,
@@ -92,11 +95,9 @@ export type {
   RememberExternalCapabilitiesParams
 } from './capability-service-types'
 
-const PACKAGE_TYPES = ['wrapper', 'skill', 'plugin', 'mcp'] as const
 const MAX_CANDIDATES = 256
 const CANDIDATE_LIFETIME_MS = 30 * 60_000
 const DEFAULT_OFFICIAL_SEARCH_TIMEOUT_MS = 2_000
-const silentLogger = { info: (): void => undefined, warn: (): void => undefined }
 
 type OfficialSearchResult = Awaited<
   ReturnType<NonNullable<CapabilityServiceDependencies['searchOfficial']>>
@@ -355,6 +356,145 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     return index
   }
 
+  function effectiveProfile(
+    sessionId: string,
+    context: PhiHostRequestContext
+  ): CapabilityServiceDependencies['executionProfile'] {
+    return deps.resolveExecutionProfile?.(sessionId, context) ?? deps.executionProfile
+  }
+
+  async function materializeCandidate(
+    sessionId: string,
+    item: TypedUnifiedSelectionItem,
+    installed: InstalledPackage[],
+    installedByKey: ReadonlyMap<string, InstalledPackage>,
+    context: PhiHostRequestContext
+  ): Promise<CapabilityCandidate> {
+    const { registry, entry, suite, local, wrapperKind, familyId } = item
+    let built: CapabilityCandidate
+    if (registry && entry) {
+      const base = remember(sessionId, registry, entry, installed, undefined, suite, installedByKey)
+      const shadowed = local
+        ? {
+            ...base,
+            title:
+              local.title.trim().length > 0 &&
+              (local.type !== 'mcp' || !local.fallbackSummary || local.title !== local.id)
+                ? local.title
+                : base.title,
+            summary:
+              !local.fallbackSummary && local.summary.trim().length > 0
+                ? local.summary
+                : base.summary,
+            installed: true,
+            enabled: local.enabled,
+            ...(local.tools && local.tools.length > 0 ? { tools: [...local.tools] } : {})
+          }
+        : base
+      if (entry.type !== 'mcp' || !deps.inspectMcpAuth) {
+        built = { ...shadowed, nextAction: computeNextAction(shadowed) }
+      } else {
+        const current = installedByKey.get(`${entry.type}:${entry.id}`)
+        const auth = await deps
+          .inspectMcpAuth({ registry, entry, installed: current }, context.signal)
+          .catch(() => undefined)
+        const candidate = auth ? { ...shadowed, ...auth } : shadowed
+        built = { ...candidate, nextAction: computeNextAction(candidate) }
+      }
+    } else {
+      built = rememberLocal(sessionId, local!)
+    }
+    const wMeta =
+      built.type === 'wrapper' && !wrapperKind
+        ? extractWrapperMeta({ id: built.id, title: built.title, tools: built.tools })
+        : undefined
+    const resolvedKind = wrapperKind ?? wMeta?.wrapperKind
+    const resolvedFamily = familyId ?? wMeta?.familyId
+    const enriched: CapabilityCandidate = {
+      ...built,
+      ...(resolvedKind ? { wrapperKind: resolvedKind } : {}),
+      ...(resolvedFamily ? { familyId: resolvedFamily } : {})
+    }
+    return { ...enriched, detailRef: searchState.rememberDetail(sessionId, enriched) }
+  }
+
+  async function resolveUncachedDetail(
+    sessionId: string,
+    rawTarget: string,
+    context: PhiHostRequestContext
+  ): Promise<CapabilitySearchResult['detail']> {
+    if (rawTarget.startsWith('cap:')) return undefined
+    const profile = effectiveProfile(sessionId, context)
+    const [loaded, localCapabilities] = await Promise.all([
+      deps.loadRegistries(),
+      runLocalCapabilities({ runtimeSessionId: sessionId }, context)
+    ])
+    assertCurrent(context)
+    const preferred = collectPreferredRegistryEntries(loaded.registries)
+    const localByKey = deduplicateLocalCapabilities(localCapabilities)
+    if (profile?.wrapperSupported === false) {
+      for (const [k, v] of preferred) if (v.entry.type === 'wrapper') preferred.delete(k)
+      for (const [k, v] of localByKey) if (v.type === 'wrapper') localByKey.delete(k)
+    }
+    let bestRank = 0
+    let bestItem: TypedUnifiedSelectionItem | undefined
+    const seenKeys = new Set<string>()
+    for (const [key, { registry, entry }] of preferred) {
+      seenKeys.add(key)
+      const local = localByKey.get(key)
+      const wMeta =
+        entry.type === 'wrapper'
+          ? extractWrapperMeta({ id: entry.id, title: entry.title, category: entry.category })
+          : undefined
+      const rank = scoreDirectDetailTarget(rawTarget, {
+        type: entry.type,
+        id: entry.id,
+        wrapperKind: wMeta?.wrapperKind
+      })
+      if (rank > bestRank) {
+        bestRank = rank
+        bestItem = {
+          registry,
+          entry,
+          ...(local ? { local } : {}),
+          ...(wMeta?.wrapperKind ? { wrapperKind: wMeta.wrapperKind } : {}),
+          ...(wMeta?.familyId ? { familyId: wMeta.familyId } : {})
+        }
+      }
+    }
+    for (const [key, local] of localByKey) {
+      if (seenKeys.has(key)) continue
+      const wMeta =
+        local.type === 'wrapper'
+          ? extractWrapperMeta({ id: local.id, title: local.title, tools: local.tools })
+          : undefined
+      const rank = scoreDirectDetailTarget(rawTarget, {
+        type: local.type,
+        id: local.id,
+        wrapperKind: wMeta?.wrapperKind
+      })
+      if (rank > bestRank) {
+        bestRank = rank
+        bestItem = {
+          local,
+          ...(wMeta?.wrapperKind ? { wrapperKind: wMeta.wrapperKind } : {}),
+          ...(wMeta?.familyId ? { familyId: wMeta.familyId } : {})
+        }
+      }
+    }
+    if (!bestItem) return undefined
+    const installed = listInstalled()
+    const installedByKey = new Map(installed.map((item) => [`${item.type}:${item.id}`, item]))
+    const candidate = await materializeCandidate(
+      sessionId,
+      bestItem,
+      installed,
+      installedByKey,
+      context
+    )
+    return searchState.getDetail(sessionId, candidate.detailRef!)
+  }
+
   async function search(
     params: unknown,
     context: PhiHostRequestContext
@@ -362,21 +502,42 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     const input = searchInput(params)
     assertCurrent(context)
     if (input.mode === 'detail') {
-      const detail = searchState.getDetail(input.runtimeSessionId, input.detailRef!)
-      if (!detail) throw new Error('未找到对应的能力详情，请先通过 capability_search 获取候选名称后再查 detail')
+      const detail =
+        searchState.getDetail(input.runtimeSessionId, input.detailRef!) ??
+        (await resolveUncachedDetail(input.runtimeSessionId, input.detailRef!, context))
+      if (!detail)
+        throw new Error(
+          '未找到对应的能力详情，请先通过 capability_search 获取候选名称后再查 detail'
+        )
       return { candidates: [], errors: [], officialAvailable: true, canFindExternal: false, detail }
     }
     if (input.mode === 'cursor') {
       const page = searchState.consumeCursor(input.runtimeSessionId, input.cursor!)
       if (!page) throw new Error('分页游标已失效或不存在，请重新发起 capability_search')
-      return { candidates: page.candidates, errors: [], officialAvailable: true, canFindExternal: false, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) }
+      return {
+        candidates: page.candidates,
+        errors: [],
+        officialAvailable: true,
+        canFindExternal: false,
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {})
+      }
     }
-    if (deps.executionProfile?.wrapperSupported === false && input.type === 'wrapper') {
-      return { candidates: [], errors: [], officialAvailable: true, canFindExternal: false, notice: '当前为 Windows 原生环境，不支持 Nextflow Wrapper；请启用 WSL2 或连接 Linux SSH 主机。' }
+    const profile = effectiveProfile(input.runtimeSessionId, context)
+    if (profile?.wrapperSupported === false && input.type === 'wrapper') {
+      return {
+        candidates: [],
+        errors: [],
+        officialAvailable: true,
+        canFindExternal: false,
+        notice:
+          '当前为 Windows 原生环境，不支持 Nextflow Wrapper；请启用 WSL2 或连接 Linux SSH 主机。'
+      }
     }
     const startedAt = nowHighResMs()
     const [officialOutcome, loaded, localCapabilities] = await Promise.all([
-      runOfficialSearch(input, context), deps.loadRegistries(input.type), runLocalCapabilities(input, context)
+      runOfficialSearch(input, context),
+      deps.loadRegistries(input.type),
+      runLocalCapabilities(input, context)
     ])
     const official = officialOutcome.result
     assertCurrent(context)
@@ -385,12 +546,14 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     const cacheKey = input.type ?? '*'
     const preferred = collectPreferredRegistryEntries(loaded.registries, input.type)
     const localByKey = deduplicateLocalCapabilities(localCapabilities, input.type)
-    if (deps.executionProfile?.wrapperSupported === false) {
+    if (profile?.wrapperSupported === false) {
       for (const [k, v] of preferred) if (v.entry.type === 'wrapper') preferred.delete(k)
       for (const [k, v] of localByKey) if (v.type === 'wrapper') localByKey.delete(k)
     }
     const regIndex = getCachedIndex(
-      registryIndexCache, cacheKey, registryGenerationFingerprint(loaded.registries, preferred),
+      registryIndexCache,
+      cacheKey,
+      registryGenerationFingerprint(loaded.registries, preferred),
       () => [...preferred.values()].map(({ registry, entry }) => ({ ...entry, registry, entry }))
     )
     const localList = [...localByKey.values()]
@@ -405,53 +568,41 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         : undefined
     const typedOutcome =
       input.type === 'wrapper' && process.env.PHI_TYPED_WRAPPER_SEARCH !== '0'
-        ? selectTypedWrapperEntries({ preferred, localByKey, regIndex, localIndex, officialMatches: official.matches, input })
+        ? selectTypedWrapperEntries({
+            preferred,
+            localByKey,
+            regIndex,
+            localIndex,
+            officialMatches: official.matches,
+            input
+          })
         : undefined
     const selected: TypedUnifiedSelectionItem[] = (
       typedOutcome?.selected ??
-      selectUnifiedEntries({ preferred, localByKey, regIndex, localIndex, query: input.query, limit: input.limit + 20, officialMatches: official.matches })
+      selectUnifiedEntries({
+        preferred,
+        localByKey,
+        regIndex,
+        localIndex,
+        query: input.query,
+        limit: input.limit + 20,
+        officialMatches: official.matches
+      })
     ).slice(0, Math.max(input.limit * 3, typedOutcome?.familyOverview ? 120 : 24))
     const allCandidates = await Promise.all(
-      selected.map(async ({ registry, entry, suite, local, wrapperKind, familyId, stageNote }) => {
-        let built: CapabilityCandidate
-        if (registry && entry) {
-          const base = remember(input.runtimeSessionId, registry, entry, installed, undefined, suite, installedByKey)
-          const shadowed = local
-            ? {
-                ...base,
-                title: local.title.trim().length > 0 && (local.type !== 'mcp' || !local.fallbackSummary || local.title !== local.id) ? local.title : base.title,
-                summary: !local.fallbackSummary && local.summary.trim().length > 0 ? local.summary : base.summary,
-                installed: true,
-                enabled: local.enabled,
-                ...(local.tools && local.tools.length > 0 ? { tools: [...local.tools] } : {})
-              }
-            : base
-          if (entry.type !== 'mcp' || !deps.inspectMcpAuth) {
-            built = { ...shadowed, nextAction: computeNextAction(shadowed) }
-          } else {
-            const current = installed.find((item) => item.type === entry.type && item.id === entry.id)
-            const auth = await deps.inspectMcpAuth({ registry, entry, installed: current }, context.signal).catch(() => undefined)
-            const candidate = auth ? { ...shadowed, ...auth } : shadowed
-            built = { ...candidate, nextAction: computeNextAction(candidate) }
-          }
-        } else {
-          built = rememberLocal(input.runtimeSessionId, local!)
-        }
-        const wMeta = built.type === 'wrapper' && !wrapperKind ? extractWrapperMeta({ id: built.id, title: built.title, tools: built.tools }) : undefined
-        const resolvedKind = wrapperKind ?? wMeta?.wrapperKind
-        const resolvedFamily = familyId ?? wMeta?.familyId
-        const enriched: CapabilityCandidate = {
-          ...built,
-          ...(resolvedKind ? { wrapperKind: resolvedKind } : {}),
-          ...(resolvedFamily ? { familyId: resolvedFamily } : {}),
-          ...(stageNote ? { stageNote } : {})
-        }
-        return { ...enriched, detailRef: searchState.rememberDetail(input.runtimeSessionId, enriched) }
-      })
+      selected.map((item) =>
+        materializeCandidate(input.runtimeSessionId, item, installed, installedByKey, context)
+      )
     )
     const candidates = fitCandidatesToTextBudget(allCandidates.slice(0, input.limit))
-    const remainingCandidates = allCandidates.slice(candidates.length)
-    const nextCursor = remainingCandidates.length > 0 ? searchState.createCursor(input.runtimeSessionId, remainingCandidates, input.limit) : undefined
+    const coveredCount = typedOutcome?.familyOverview
+      ? Math.max(candidates.length, typedOutcome.familyOverview.operations.length)
+      : candidates.length
+    const remainingCandidates = allCandidates.slice(coveredCount)
+    const nextCursor =
+      remainingCandidates.length > 0
+        ? searchState.createCursor(input.runtimeSessionId, remainingCandidates, input.limit)
+        : undefined
     assertCurrent(context)
     const localHitCount = selected.filter((item) => item.local !== undefined).length
     const catalogHitCount = selected.filter(
@@ -482,7 +633,9 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         !errors.some((error) => /Phi Packages|Phi 官网|official|官方/i.test(error)),
       ...(official.notice ? { notice: official.notice } : {}),
       ...(typedOutcome?.familyOverview ? { familyOverview: typedOutcome.familyOverview } : {}),
-      ...(typedOutcome?.didYouMeanFamily ? { didYouMeanFamily: typedOutcome.didYouMeanFamily } : {}),
+      ...(typedOutcome?.didYouMeanFamily
+        ? { didYouMeanFamily: typedOutcome.didYouMeanFamily }
+        : {}),
       ...(nextCursor ? { nextCursor } : {})
     }
   }
@@ -838,163 +991,3 @@ async function prepareApprovedContent(
 }
 
 const searchInput = parseCapabilitySearchInput
-
-function installInput(params: unknown): {
-  runtimeSessionId: string
-  candidateId: string
-  reason: string
-} {
-  if (
-    !isRecord(params) ||
-    Object.keys(params).some(
-      (key) =>
-        !['runtimeSessionId', 'candidateId', 'reason', 'toolCallId', 'requestId'].includes(key)
-    ) ||
-    !validSession(params.runtimeSessionId) ||
-    typeof params.candidateId !== 'string' ||
-    typeof params.reason !== 'string' ||
-    !params.reason.trim() ||
-    params.reason.length > 2000
-  ) {
-    throw new Error('安装参数无效；只能使用搜索返回的候选标识并说明原因')
-  }
-  return {
-    runtimeSessionId: params.runtimeSessionId,
-    candidateId: params.candidateId,
-    reason: params.reason.trim()
-  }
-}
-
-function validSession(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 256
-}
-
-function parseLocalCandidateId(candidateId: string): { type: PackageType; id: string } | undefined {
-  if (!candidateId.startsWith('local:')) return undefined
-  const rest = candidateId.slice('local:'.length)
-  const sep = rest.indexOf(':')
-  if (sep <= 0 || sep === rest.length - 1) return undefined
-  const type = rest.slice(0, sep)
-  const id = rest.slice(sep + 1)
-  if (!PACKAGE_TYPES.includes(type as PackageType) || !id) return undefined
-  return { type: type as PackageType, id }
-}
-
-function parseOfficialCandidateId(
-  candidateId: string
-): { type: PackageType; id: string } | undefined {
-  if (!candidateId.startsWith('official:')) return undefined
-  const rest = candidateId.slice('official:'.length)
-  const sep = rest.indexOf(':')
-  if (sep <= 0 || sep === rest.length - 1) return undefined
-  const type = rest.slice(0, sep)
-  const id = rest.slice(sep + 1)
-  if (!PACKAGE_TYPES.includes(type as PackageType) || !id) return undefined
-  return { type: type as PackageType, id }
-}
-
-function computeNextAction(
-  candidate: Pick<CapabilityCandidate, 'installed' | 'enabled' | 'authRequired' | 'authenticated'>
-): NonNullable<CapabilityCandidate['nextAction']> {
-  if (!candidate.installed) return 'install'
-  if (!candidate.enabled) return 'enable'
-  if (candidate.authRequired && candidate.authenticated === false) return 'authenticate'
-  return 'ready'
-}
-
-function sourceLabel(registry: LocalRegistry): string {
-  return (
-    registry.label ??
-    (registry.trust === 'official'
-      ? 'Phi Packages'
-      : registry.source?.kind === 'github'
-        ? registry.source.repo
-        : registry.source?.kind === 'team'
-          ? `来自 ${registry.source.teamName} 团队`
-          : registry.id)
-  )
-}
-
-function packageEnabled(item: InstalledPackage, agentDir: string): boolean {
-  if (item.type === 'mcp' && isMcpConnectorUserDisabled(item.id, agentDir)) return false
-  return (
-    item.enabled !== false &&
-    isEnabled(
-      { key: `${item.type}:${item.id}`, source: 'installed-package' },
-      { agentDir, logger: silentLogger }
-    )
-  )
-}
-
-function enablePackage(item: InstalledPackage, options: InstallerOptions): void {
-  if (item.type === 'plugin') {
-    const result = setPluginEnabled(item.id, true, options)
-    if (!result.ok) throw new Error(result.errors.map((problem) => problem.message).join('; '))
-  } else {
-    setEnabled(`${item.type}:${item.id}`, true, {
-      agentDir: options.agentDir,
-      logger: silentLogger
-    })
-    if (item.type === 'mcp') {
-      setMcpConnectorEnabled(item.id, true, undefined, options.agentDir)
-      setMcpPackageConfigEnabled(item.id, true, options.agentDir)
-    }
-  }
-}
-
-function approvalPackages(
-  plan: InstallPlan,
-  roots: readonly RegistryPackageEntry[],
-  installed: InstalledPackage[]
-): CapabilityApprovalPackage[] {
-  const selected = new Map(plan.packages.map((entry) => [`${entry.type}:${entry.id}`, entry]))
-  const result = new Map<string, CapabilityApprovalPackage>()
-  function visit(entry: RegistryPackageEntry): void {
-    const key = `${entry.type}:${entry.id}`
-    if (result.has(key)) return
-    const already = installed.find(
-      (item) => item.type === entry.type && item.id === entry.id && item.version === entry.version
-    )
-    result.set(key, {
-      type: entry.type,
-      id: entry.id,
-      version: entry.version,
-      title: entry.title,
-      source: already?.registry ?? sourceLabel(plan.registry),
-      trust: already?.trust ?? plan.registry.trust,
-      size: already ? 0 : entry.size,
-      alreadyInstalled: Boolean(already)
-    })
-    for (const dependency of entry.dependsOn) {
-      const planned = selected.get(`${dependency.type}:${dependency.id}`)
-      const present = installed.find(
-        (item) =>
-          item.type === dependency.type &&
-          item.id === dependency.id &&
-          semver.satisfies(item.version, dependency.version)
-      )
-      const child =
-        planned ??
-        plan.registry.packages.find(
-          (item) =>
-            item.type === dependency.type &&
-            item.id === dependency.id &&
-            item.version === present?.version
-        )
-      if (child) visit(child)
-      else if (present)
-        result.set(`${present.type}:${present.id}`, {
-          type: present.type,
-          id: present.id,
-          version: present.version,
-          title: present.title,
-          source: present.registry,
-          trust: present.trust,
-          size: 0,
-          alreadyInstalled: true
-        })
-    }
-  }
-  for (const root of roots) visit(root)
-  return [...result.values()]
-}

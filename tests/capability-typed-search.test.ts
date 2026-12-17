@@ -47,6 +47,9 @@ function makeWrapperEntry(
 
 const CONTROL_GROUP_REGISTRY: LocalRegistry = {
   id: 'phi-packages',
+  dir: '/tmp/phi-typed-search-registry',
+  schemaVersion: 1,
+  generatedAt: '2026-04-20T00:00:00Z',
   kind: 'official',
   trust: 'official',
   packages: [
@@ -149,7 +152,7 @@ function createTestService(): CapabilityService {
     appVersion: '1.0.0',
     listInstalled: () => [],
     loadRegistries: async () => ({ registries: [CONTROL_GROUP_REGISTRY], errors: [] }),
-    approve: async () => true
+    confirm: async () => true
   })
 }
 
@@ -197,20 +200,28 @@ test('v6 §4.2 Module Family->Operation lookup, family browse, typo guard, and c
     'must never cross-family substitute bcftools-sort for samtols sort'
   )
 
-  // 3. Family browse `samtools` returns familyOverview + pagination cursor
+  // 3. Family browse `samtools` returns complete familyOverview directly without dead nextCursor
   const browseRes = await svc.search(
     { runtimeSessionId: 'sess-v6', type: 'wrapper', query: 'samtools', limit: 2 },
     CTX
   )
   assert.equal(browseRes.familyOverview?.familyId, 'samtools')
   assert.equal(browseRes.familyOverview?.totalVisible, 4)
-  assert.equal(browseRes.candidates.length, 2)
-  assert.ok(browseRes.nextCursor, 'family browse with limit < total must return nextCursor')
+  assert.equal(browseRes.nextCursor, undefined)
 
-  // 4. Cursor pagination returns next page without duplicates
-  const page2 = await svc.search({ runtimeSessionId: 'sess-v6', cursor: browseRes.nextCursor }, CTX)
-  assert.equal(page2.candidates.length, 2)
-  const page1Ids = new Set(browseRes.candidates.map((c) => c.id))
+  // 4. Standard multi-hit search with limit < total returns cursor pagination without duplicates
+  const alignPage1 = await svc.search(
+    { runtimeSessionId: 'sess-v6', type: 'wrapper', query: 'align', limit: 2 },
+    CTX
+  )
+  assert.equal(alignPage1.candidates.length, 2)
+  assert.ok(alignPage1.nextCursor, 'multi-hit search with limit < total must return nextCursor')
+  const page2 = await svc.search(
+    { runtimeSessionId: 'sess-v6', cursor: alignPage1.nextCursor },
+    CTX
+  )
+  assert.ok(page2.candidates.length >= 1)
+  const page1Ids = new Set(alignPage1.candidates.map((c) => c.id))
   for (const c of page2.candidates) {
     assert.equal(page1Ids.has(c.id), false, 'cursor page 2 must not repeat page 1 items')
   }
@@ -439,9 +450,11 @@ test('v6 §5.5 L1 <phi_task_candidates> delivers concise summary directly', () =
 test('capability-matcher: compound joining (ATAC-seq -> atacseq) and Chinese domain concepts', async () => {
   const registry: LocalRegistry = {
     id: 'phi-packages',
+    dir: '/tmp/phi-matcher-registry',
+    schemaVersion: 1,
+    generatedAt: '2026-04-20T00:00:00Z',
     kind: 'official',
-    version: 1,
-    updatedAt: '2026-04-20T00:00:00Z',
+    trust: 'official',
     packages: [
       makeWrapperEntry(
         'workflow-nf-core-atacseq',
@@ -502,7 +515,7 @@ test('capability-matcher: compound joining (ATAC-seq -> atacseq) and Chinese dom
     appVersion: '1.0.0',
     listInstalled: () => [],
     loadRegistries: async () => ({ registries: [registry], errors: [] }),
-    approve: async () => true
+    confirm: async () => true
   })
 
   const atacRes = await svc.search(
@@ -540,6 +553,7 @@ test('adversarial audit: slash-delimited wrapper IDs, single-use cursor, and 200
     title: 'Huge MCP',
     summary: 'A'.repeat(1900),
     source: 'official',
+    trust: 'official',
     installed: true,
     enabled: true,
     size: 0,
@@ -561,6 +575,7 @@ test('adversarial audit: slash-delimited wrapper IDs, single-use cursor, and 200
         title: 'w1',
         summary: 's',
         source: 'official',
+        trust: 'official',
         installed: false,
         enabled: false,
         size: 0
@@ -626,13 +641,27 @@ test('round-4 audit: familyId-only browse without query and native Windows L1 wr
     'SSH host must evaluate linux-targeted capabilities as compatible even from win32 client'
   )
 
+  const wslDelivery = discoverTaskCapabilities({
+    catalog: [{ ...catalog[0]!, platforms: ['linux'] }],
+    context: { ...winCtx, wslAvailable: true, envFingerprint: 'win-wsl2' },
+    mode: 'inject'
+  })
+  assert.equal(
+    wslDelivery.delivered.length,
+    1,
+    'Windows with WSL2 enabled must keep linux-targeted Nextflow wrappers available in L1'
+  )
+
   const winSvc = createCapabilityService({
     agentDir: '/tmp/phi-v6-win-native-nonexistent',
     appVersion: '1.0.0',
     listInstalled: () => [],
     loadRegistries: async () => ({ registries: [CONTROL_GROUP_REGISTRY], errors: [] }),
-    approve: async () => true,
-    executionProfile: { platform: 'win32', hostKind: 'local', wrapperSupported: false }
+    confirm: async () => true,
+    resolveExecutionProfile: (sid) =>
+      sid === 'sess-ssh'
+        ? { platform: 'linux', hostKind: 'ssh', wrapperSupported: true }
+        : { platform: 'win32', hostKind: 'local', wrapperSupported: false }
   })
   const winWrapRes = await winSvc.search(
     { runtimeSessionId: 'sess-win', type: 'wrapper', query: 'samtools sort' },
@@ -649,6 +678,15 @@ test('round-4 audit: familyId-only browse without query and native Windows L1 wr
     winBroadRes.candidates.some((c) => c.type === 'wrapper'),
     false,
     'broad search on native Windows must filter out incompatible wrappers'
+  )
+  const sshFromWinRes = await winSvc.search(
+    { runtimeSessionId: 'sess-ssh', type: 'wrapper', query: 'samtools sort' },
+    { originSessionId: 'sess-ssh', toolCallId: 'tc-ssh' }
+  )
+  assert.equal(
+    sshFromWinRes.candidates[0]?.id,
+    'module-nf-core-samtools-sort',
+    'per-session executionProfile must allow SSH remote wrappers even on a Windows client'
   )
 })
 
@@ -699,6 +737,9 @@ test('strict 2-step names-only Turn 1 and direct-name Turn 2 detail contract', a
 test('long English 10x single-cell workflow query never false-locks onto singlem family typo', async () => {
   const registry: LocalRegistry = {
     id: 'phi-packages',
+    dir: '/tmp/phi-singlecell-registry',
+    schemaVersion: 1,
+    generatedAt: '2026-04-20T00:00:00Z',
     kind: 'official',
     trust: 'official',
     packages: [
@@ -727,7 +768,7 @@ test('long English 10x single-cell workflow query never false-locks onto singlem
     appVersion: '1.0.0',
     listInstalled: () => [],
     loadRegistries: async () => ({ registries: [registry], errors: [] }),
-    approve: async () => true
+    confirm: async () => true
   })
   const res = await svc.search(
     {
@@ -797,11 +838,44 @@ test('Turn 2 detail enriches live MCP runtime active tools and familyOverview ne
       })
     }
   )
+  const dummyCtx = {
+    cwd: '/tmp',
+    recentUserImages: () => [],
+    currentUserTurn: () => ({ toolCallIds: new Set<string>() }),
+    containsUserQuestion: () => false
+  }
   const searchTool = tools.find((t) => t.name === 'capability_search')!
-  const out = await searchTool.execute('tc-1', { detail: 'mcp:pubmed' }, undefined, undefined)
+  const out = await searchTool.execute('tc-1', { detail: 'mcp:pubmed' }, undefined, dummyCtx)
   const text = out.content[0]?.type === 'text' ? out.content[0].text : ''
   const parsed = JSON.parse(text)
   assert.equal(parsed.name, 'pubmed')
   assert.match(parsed.invoke, /already active in this session/i)
   assert.deepEqual(parsed.tools, ['mcp__pubmed__search_articles'])
+
+  // Direct 1-step uncached detail lookup (without prior Turn 1 query) + PlanStep direct invoke mode
+  const freshSvc = createTestService()
+  const uncachedDetail = await freshSvc.search(
+    { runtimeSessionId: 'sess-uncached-direct', detail: 'module:samtools-sort' },
+    { originSessionId: 'sess-uncached-direct', toolCallId: 'tc-u1' }
+  )
+  assert.equal(uncachedDetail.detail?.id, 'module-nf-core-samtools-sort')
+  assert.ok(uncachedDetail.detail?.candidateId)
+
+  const directTools = buildCapabilityTools(
+    async (_method, params) =>
+      freshSvc.search(params, { originSessionId: 'sess-planstep', toolCallId: 'tc-ps' }),
+    { runtimeSessionId: 'sess-planstep', wrapperInvokeMode: 'direct' }
+  )
+  const directSearch = directTools.find((t) => t.name === 'capability_search')!
+  const directOut = await directSearch.execute(
+    'tc-ps',
+    { detail: 'module:samtools-sort' },
+    undefined,
+    dummyCtx
+  )
+  const directParsed = JSON.parse(
+    directOut.content[0]?.type === 'text' ? directOut.content[0].text : '{}'
+  )
+  assert.match(directParsed.invoke, /wrapper_inspect/)
+  assert.equal(/Wrapper \("/.test(directParsed.invoke), false)
 })

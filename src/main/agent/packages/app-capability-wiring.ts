@@ -1,7 +1,11 @@
 import { readFileSync } from 'node:fs'
 
 import type { EnvironmentBuilds } from '../content/environment-builds'
+import { ownsRemoteRuntimeSession } from '../engine/in-process-engine'
+import { resolveExecutionProfile } from '../engine/phi-extension/lib/execution-profile'
 import type { PhiHostRequestContext } from '../engine/types'
+import { probeWsl } from '../envs/wsl'
+import { isRemoteProjectAnchorPath } from '../remote-project-anchor'
 import type { McpAuthChoice, McpAuthPrompt } from '../../../shared/agentInteractionTypes'
 import { mcpOAuthAuthorizationOrigin } from '../mcp-connectors'
 import {
@@ -386,6 +390,22 @@ export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): 
     agentDir: options.agentDir,
     appVersion: options.appVersion,
     loadRegistries: options.loadPackageRegistries,
+    resolveExecutionProfile: (runtimeSessionId, context) => {
+      const cwd = resolveRunCwd(options, runtimeSessionId, context)
+      const isSsh =
+        ownsRemoteRuntimeSession(runtimeSessionId) ||
+        Boolean(cwd && isRemoteProjectAnchorPath(cwd, options.agentDir))
+      if (isSsh) return resolveExecutionProfile({ platform: 'linux', hostKind: 'ssh' })
+      let wslEnabled = false
+      if (process.platform === 'win32') {
+        try {
+          wslEnabled = probeWsl().status === 'ready'
+        } catch {
+          wslEnabled = false
+        }
+      }
+      return resolveExecutionProfile({ platform: process.platform, wslEnabled })
+    },
     listLocalInstalledCapabilities:
       options.listLocalInstalledCapabilities ??
       ((params, context) =>

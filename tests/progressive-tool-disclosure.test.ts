@@ -284,7 +284,8 @@ test('demoted tools preserve parameter schemas, approval modes, and execution be
     },
     { runtimeSessionId: 'sess-exec' }
   )
-  assert.deepEqual(capSearch.parameters.required, ['query'])
+  assert.deepEqual(capSearch.parameters.required, [])
+  assert.ok('detail' in (capSearch.parameters.properties as Record<string, unknown>))
   assert.deepEqual(capInstall.parameters.required, ['candidateId', 'reason'])
   const searchRes = await capSearch.execute(
     'c-1',

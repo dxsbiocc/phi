@@ -1,8 +1,4 @@
-import {
-  HARMLESS_REDIRECT_RE,
-  SHELL_MUTATION_RE,
-  isReadOnlyBashProbe
-} from './polling-breaker'
+import { HARMLESS_REDIRECT_RE, SHELL_MUTATION_RE, isReadOnlyBashProbe } from './polling-breaker'
 
 export type CapabilityOrientationState = 'pending' | 'prompted' | 'oriented'
 
@@ -48,7 +44,16 @@ const EXTRA_READONLY_SHELL_BINARIES = new Set(
   ).split(' ')
 )
 
-const READONLY_SHELL_FLOW_KEYWORDS = new Set(['do', 'done', 'then', 'else', 'elif', 'fi', 'if', '!'])
+const READONLY_SHELL_FLOW_KEYWORDS = new Set([
+  'do',
+  'done',
+  'then',
+  'else',
+  'elif',
+  'fi',
+  'if',
+  '!'
+])
 
 const READONLY_SHELL_PREFIX_WRAPPERS = new Set(['timeout', 'nice', 'ionice', 'env'])
 
@@ -105,14 +110,25 @@ export function isReadOnlyShellInspection(toolName: string, args: unknown): bool
     if (idx >= tokens.length) continue
     // `for var in ...` loop header is purely shell iteration syntax
     if (tokens[idx] === 'for' && tokens[idx + 2] === 'in') continue
-    while (idx < tokens.length && READONLY_SHELL_PREFIX_WRAPPERS.has(tokens[idx].replace(/^.*\//, ''))) {
+    while (
+      idx < tokens.length &&
+      READONLY_SHELL_PREFIX_WRAPPERS.has(tokens[idx].replace(/^.*\//, ''))
+    ) {
       const wrapper = tokens[idx].replace(/^.*\//, '')
       idx += 1
       while (idx < tokens.length && tokens[idx].startsWith('-')) idx += 1
-      if (wrapper === 'timeout' && idx < tokens.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[idx])) {
+      if (
+        wrapper === 'timeout' &&
+        idx < tokens.length &&
+        /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[idx])
+      ) {
         idx += 1
       }
-      while (wrapper === 'env' && idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) {
+      while (
+        wrapper === 'env' &&
+        idx < tokens.length &&
+        /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])
+      ) {
         idx += 1
       }
     }
@@ -219,8 +235,8 @@ export class CapabilityOrientationGate {
       block: true,
       reason:
         `Capability-first check (one-time for this request): Before writing a script or running custom compute via \`${input.toolName}\`, verify whether an official Phi capability already fits this task. ` +
-        'Check `<phi_capabilities>` (installed Wrappers with `[tools: ...]`, Skills, MCPs, Specialists) and call `capability_search` for the task or target tool/method. ' +
-        'If an installed or official Wrapper, Skill, MCP, or Specialist applies, prefer it (`Wrapper` / `read skill://...` / `capability_install` / specialist delegation) over ad-hoc scripts or direct `bash`/`docker`/`nextflow` runs. ' +
+        'Check `<phi_task_candidates>` and `<phi_capabilities>` (Plugins, Skills, MCP servers, and Workflows) or call `capability_search` for the task or target tool/method. ' +
+        'If an installed or official Wrapper, Skill, MCP, or Plugin specialist applies, prefer it (`Wrapper` / `read skill://...` / `capability_install` / specialist delegation) over ad-hoc scripts or direct `bash`/`docker`/`nextflow` runs. ' +
         'If you confirm no official capability fits, retry this call directly — it will not be blocked again for this request.'
     }
   }

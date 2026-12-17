@@ -70,6 +70,8 @@ export interface DiscoveryContext {
   readonly requiredRefs?: readonly CanonicalCapabilityRef[]
   readonly preferredIds?: readonly string[]
   readonly egressAuthorized?: boolean
+  /** True on Windows when WSL2 is ready so local Nextflow wrappers remain available. */
+  readonly wslAvailable?: boolean
   readonly registeredTools?: readonly string[]
 }
 

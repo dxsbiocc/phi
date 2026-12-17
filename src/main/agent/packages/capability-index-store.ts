@@ -157,11 +157,7 @@ function clampText(value: unknown, maxChars: number): string {
   return normalized.length <= maxChars ? normalized : normalized.slice(0, maxChars)
 }
 
-function clampStringList(
-  value: unknown,
-  maxItems: number,
-  maxChars: number
-): string[] | undefined {
+function clampStringList(value: unknown, maxItems: number, maxChars: number): string[] | undefined {
   if (!Array.isArray(value)) return undefined
   const seen = new Set<string>()
   const out: string[] = []
@@ -310,7 +306,9 @@ export function computeGlobalSourceFingerprint(agentDir: string): string {
     parts.push('web:')
   }
   try {
-    parts.push(`conn:${readRegistryPointerGeneration(officialConnectorRegistryDirectory(resolved))}`)
+    parts.push(
+      `conn:${readRegistryPointerGeneration(officialConnectorRegistryDirectory(resolved))}`
+    )
   } catch {
     parts.push('conn:')
   }
@@ -621,7 +619,8 @@ function sanitizePersistedEntry(raw: unknown): CapabilityIndexEntry | undefined 
       ? inferWrapperKind({ id: packageId ?? id, category, wrapperKind: raw.wrapperKind })
       : undefined
   const familyId = clampText(raw.familyId, 128) || undefined
-  const primaryTool = clampText(raw.primaryTool, 128) || (wrapperKind === 'module' ? familyId : undefined)
+  const primaryTool =
+    clampText(raw.primaryTool, 128) || (wrapperKind === 'module' ? familyId : undefined)
   const operation = clampText(raw.operation, 128) || undefined
   const attachTo = clampStringList(raw.attachTo, 16, 64)
   const platforms = clampStringList(raw.platforms, 16, 32)
@@ -743,7 +742,10 @@ function persistCapabilityIndex(
     const dir = capabilityIndexDirectory(agentDir)
     mkdirSync(dir, { recursive: true })
     const compactEntries = entries.map((e) => ({
-      id: e.id, type: e.type, name: e.name, summary: clampText(e.summary, 160),
+      id: e.id,
+      type: e.type,
+      name: e.name,
+      summary: clampText(e.summary, 160),
       ...(e.source && e.source !== 'official_package' ? { source: e.source } : {}),
       ...(e.installed ? { installed: true } : {}),
       ...(e.version ? { version: e.version } : {}),
@@ -764,7 +766,15 @@ function persistCapabilityIndex(
       ...(e.wrapperKind !== 'module' && e.outputs ? { outputs: e.outputs.slice(0, 8) } : {}),
       ...(e.authRequired !== undefined ? { authRequired: e.authRequired } : {})
     }))
-    writeAtomicJson(join(dir, 'index.json'), { schemaVersion: CAPABILITY_INDEX_SCHEMA_VERSION, indexGeneration: metadata.indexGeneration, entries: compactEntries }, true)
+    writeAtomicJson(
+      join(dir, 'index.json'),
+      {
+        schemaVersion: CAPABILITY_INDEX_SCHEMA_VERSION,
+        indexGeneration: metadata.indexGeneration,
+        entries: compactEntries
+      },
+      true
+    )
     writeAtomicJson(join(dir, 'metadata.json'), metadata, false)
   } catch {
     // Disk persistence is best-effort; in-memory index remains authoritative.
@@ -919,68 +929,6 @@ export function loadOrBuildCapabilityIndex(
     fromMemoryCache,
     fromDiskCache
   }
-}
-
-/**
- * Incrementally upsert entries into the global Capability Index (e.g. after
- * install or upgrade) and atomically persist without rescanning all sources.
- */
-export function upsertCapabilityIndexEntries(
-  agentDir: string,
-  updates: readonly CapabilityIndexEntry[]
-): CapabilityIndexSnapshot {
-  const resolvedAgentDir = resolve(agentDir)
-  const base = loadOrBuildCapabilityIndex(resolvedAgentDir)
-  const merged = new Map<string, CapabilityIndexEntry>()
-  for (const entry of base.entries) merged.set(capabilityIndexEntryKey(entry), entry)
-  for (const update of updates) {
-    const sanitized = sanitizePersistedEntry(update)
-    if (sanitized) merged.set(capabilityIndexEntryKey(sanitized), sanitized)
-  }
-  const sourceFingerprint = computeGlobalSourceFingerprint(resolvedAgentDir)
-  const entries = [...merged.values()].sort(
-    (a, b) =>
-      a.type.localeCompare(b.type, 'en') ||
-      Number(Boolean(b.installed)) - Number(Boolean(a.installed)) ||
-      a.id.localeCompare(b.id, 'en')
-  )
-  const metadata: CapabilityIndexMetadata = {
-    schemaVersion: CAPABILITY_INDEX_SCHEMA_VERSION,
-    indexGeneration: computeIndexGeneration(sourceFingerprint, entries),
-    builtAt: new Date().toISOString(),
-    status: base.metadata.status,
-    sourceFingerprint,
-    counts: computeCounts(entries)
-  }
-  persistCapabilityIndex(resolvedAgentDir, metadata, entries)
-  memoryCache.set(resolvedAgentDir, { sourceFingerprint, metadata, entries })
-  return { metadata, entries, fromMemoryCache: false, fromDiskCache: false }
-}
-
-/**
- * Incrementally remove entries by key from the global Capability Index
- * (e.g. after uninstall) and atomically persist.
- */
-export function removeCapabilityIndexEntries(
-  agentDir: string,
-  keys: readonly Pick<CapabilityIndexEntry, 'type' | 'id' | 'source' | 'installed'>[]
-): CapabilityIndexSnapshot {
-  const resolvedAgentDir = resolve(agentDir)
-  const base = loadOrBuildCapabilityIndex(resolvedAgentDir)
-  const removeSet = new Set(keys.map(capabilityIndexEntryKey))
-  const entries = base.entries.filter((entry) => !removeSet.has(capabilityIndexEntryKey(entry)))
-  const sourceFingerprint = computeGlobalSourceFingerprint(resolvedAgentDir)
-  const metadata: CapabilityIndexMetadata = {
-    schemaVersion: CAPABILITY_INDEX_SCHEMA_VERSION,
-    indexGeneration: computeIndexGeneration(sourceFingerprint, entries),
-    builtAt: new Date().toISOString(),
-    status: base.metadata.status,
-    sourceFingerprint,
-    counts: computeCounts(entries)
-  }
-  persistCapabilityIndex(resolvedAgentDir, metadata, entries)
-  memoryCache.set(resolvedAgentDir, { sourceFingerprint, metadata, entries })
-  return { metadata, entries, fromMemoryCache: false, fromDiskCache: false }
 }
 
 /** Invalidate the in-memory Capability Index for `agentDir` (or all dirs when omitted). */

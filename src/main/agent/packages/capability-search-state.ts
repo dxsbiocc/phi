@@ -21,7 +21,7 @@ export function buildDetailRef(generation: string, type: string, id: string): st
 const CANONICAL_WRAPPER_RE =
   /^[a-z][a-z0-9-]*\/(?:modules|subworkflows|workflows)\/[a-z0-9][a-z0-9/_-]*$/
 const PACKAGE_WRAPPER_RE =
-  /^(module|subworkflow|workflow)-(nf-core|local|[a-z][a-z0-9]*)-([a-z0-9][a-z0-9-]*)$/
+  /^(module|subworkflow|workflow)-(nf-core|local|[a-z][a-z0-9]*)-([a-z0-9][a-z0-9_-]*)$/
 const KIND_PLURAL: Record<string, string> = {
   module: 'modules',
   subworkflow: 'subworkflows',
@@ -47,6 +47,37 @@ export function formatShortCapabilityName(type: string, id: string): string {
   const slash = /^[a-z][a-z0-9-]*\/(?:modules|subworkflows|workflows)\/(.+)$/.exec(trimmed)
   if (slash) return slash[1]!.replace(/\//g, '-')
   return trimmed
+}
+
+/** Scores direct 1-step `detail` target matching (3 = exact kind/ID match, 2 = bare shortName match, 0 = none). */
+export function scoreDirectDetailTarget(
+  rawTarget: string,
+  candidate: { type: string; id: string; wrapperKind?: string }
+): number {
+  const q = rawTarget.trim().toLowerCase()
+  if (!q) return 0
+  const qHyphen = q.replace(/\//g, '-')
+  const typeLower = candidate.type.toLowerCase()
+  const idLower = candidate.id.trim().toLowerCase()
+  const shortName = formatShortCapabilityName(candidate.type, candidate.id).toLowerCase()
+  const kind = (candidate.wrapperKind ?? candidate.type).toLowerCase()
+  const canonical =
+    candidate.type === 'wrapper' ? formatCanonicalWrapperId(candidate.id)?.toLowerCase() : undefined
+  if (
+    q === idLower ||
+    (canonical !== undefined && q === canonical) ||
+    q === `${kind}:${shortName}` ||
+    qHyphen === `${kind}:${shortName}` ||
+    q === `${typeLower}:${shortName}` ||
+    qHyphen === `${typeLower}:${shortName}` ||
+    q === `${typeLower}:${idLower}`
+  ) {
+    return 3
+  }
+  if (q === shortName || qHyphen === shortName) {
+    return 2
+  }
+  return 0
 }
 
 function buildInvokeGuidance(candidate: CapabilityCandidate, canonicalWrapperId?: string): string {
@@ -351,7 +382,9 @@ export interface CapabilitySearchSessionState {
   ): { candidates: CapabilityCandidate[]; nextCursor?: string } | undefined
 }
 
-export function createCapabilitySearchSessionState(generationProvider: () => string): CapabilitySearchSessionState {
+export function createCapabilitySearchSessionState(
+  generationProvider: () => string
+): CapabilitySearchSessionState {
   const details = new Map<
     string,
     { sessionId: string; createdAt: number; summary: CapabilityDetailSummary }

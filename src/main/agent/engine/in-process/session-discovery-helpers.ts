@@ -18,6 +18,7 @@ import {
   type CapabilityMcpToolSummary,
   type CapabilitySkillSummary
 } from '../phi-extension/lib/capabilities-block'
+import { probeWsl } from '../../envs/wsl'
 import { toCatalogEntriesFromSnapshot } from './live-resource-prompt'
 import {
   buildCapabilityCatalogSnapshot,
@@ -100,6 +101,7 @@ export function buildMainDiscoveryContext(options: {
   readonly hasActivePlanExecution: boolean
   readonly snapshot: SessionResourceSnapshot
   readonly permissionVersion: number
+  readonly wslAvailable?: boolean
   readonly environmentBinding?: PhiExtensionEnvironmentBinding
   readonly customToolNames: readonly string[]
   readonly sessionToolNames: readonly string[]
@@ -153,6 +155,7 @@ export function buildMainDiscoveryContext(options: {
     permissionVersion: options.permissionVersion,
     envFingerprint: options.environmentBinding?.ref ?? 'unbound',
     egressAuthorized: options.record.mcpEgressAuthorized === true,
+    ...(options.wslAvailable ? { wslAvailable: true } : {}),
     registeredTools: [...new Set([...options.customToolNames, ...options.sessionToolNames])],
     ...(workspaceFileExtensions.length > 0 ? { workspaceFileExtensions } : {}),
     ...(forbiddenIds.length > 0 ? { forbiddenIds } : {}),
@@ -345,6 +348,14 @@ export function createPlanStepDiscoveryExtension(options: {
       const forbiddenIds = options.getForbiddenIds?.()
       const egressAuthorized = options.getEgressAuthorized?.()
       const executionHost = options.executionHost ?? 'local'
+      let wslAvailable = false
+      if (executionHost === 'local' && process.platform === 'win32') {
+        try {
+          wslAvailable = probeWsl().status === 'ready'
+        } catch {
+          wslAvailable = false
+        }
+      }
       const workspaceFileExtensions = scanWorkspaceFileExtensions(options.cwd)
       const context: DiscoveryContext = {
         projectId: options.cwd,
@@ -353,6 +364,7 @@ export function createPlanStepDiscoveryExtension(options: {
         mode: 'plan_execute',
         executionHost,
         ...(egressAuthorized !== undefined ? { egressAuthorized } : {}),
+        ...(wslAvailable ? { wslAvailable: true } : {}),
         platform: process.platform,
         catalogGeneration: capabilityCatalog?.generation ?? 'default',
         permissionVersion: 1,

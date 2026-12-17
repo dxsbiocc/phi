@@ -22,17 +22,6 @@ import type { CapabilityFamilyOverview, LocalInstalledCapability } from './capab
 import type { ParsedCapabilitySearchInput } from './capability-search-state'
 import type { LocalRegistry, RegistryPackageEntry } from './installer-types'
 import type { PackageType } from './manifest'
-export {
-  buildDetailRef,
-  createCapabilitySearchSessionState,
-  fitCandidatesToTextBudget,
-  MAX_DETAIL_SUMMARY_CHARS,
-  MAX_SEARCH_RESPONSE_CHARS,
-  parseCapabilitySearchInput,
-  WRAPPER_KINDS,
-  type ParsedCapabilitySearchInput,
-  type CapabilitySearchSessionState
-} from './capability-search-state'
 
 /** Shared operation verbs that can never independently prove a tool family. */
 const SHARED_OPERATION_WORDS = new Set([
@@ -93,7 +82,6 @@ export interface WrapperTypedSearchOutcome<T> {
     item: T
     wrapperKind: WrapperKind
     familyId?: string
-    stageNote?: string
   }>
   readonly familyOverview?: CapabilityFamilyOverview
   readonly didYouMeanFamily?: string
@@ -547,7 +535,6 @@ export function rankTypedWrappers<T>(
   const scored: Array<{
     entry: TypedWrapperItem<T>
     score: number
-    stageNote?: string
   }> = []
 
   const qNorm = params.query.trim().toLowerCase()
@@ -591,7 +578,6 @@ export function rankTypedWrappers<T>(
     }
 
     let score = w.baseScore
-    let stageNote: string | undefined
 
     // Exact package ID match gets top priority.
     if (w.id.toLowerCase() === qNorm) {
@@ -685,10 +671,8 @@ export function rankTypedWrappers<T>(
       const hasSort = /(?:^|[-_/])sort(?:[-_/]|$)/i.test(w.id)
       if (signals.hasSortedBam && hasStats && !hasSort) {
         score += 140
-        stageNote = '已排序/索引 BAM 直接补齐统计，不重复排序'
       } else if (signals.wantsSort && hasSort && hasStats) {
         score += 140
-        stageNote = '覆盖排序、建索引与统计的完整阶段'
       }
       // Penalize unrequested extra stages (e.g. UMI deduplication / markdup).
       const asksDedupOrUmi = /(?:dedup|markdup|umi|umicollapse|去重)/iu.test(params.query)
@@ -704,7 +688,6 @@ export function rankTypedWrappers<T>(
         itemIncludesStep(w, /\bfastqc\b/i)
       ) {
         score += 140
-        stageNote = '覆盖剪切与剪切后 FastQC 质控阶段'
       }
     }
 
@@ -737,13 +720,12 @@ export function rankTypedWrappers<T>(
         score += covered * 35
         if (covered === params.outputs.length) {
           score += 50
-          stageNote = stageNote ?? `完整覆盖请求的 ${covered} 项产物`
         }
       }
     }
 
     if (score <= 0 && !explicitFamily && !didYouMeanFamily) continue
-    scored.push({ entry: w, score, ...(stageNote ? { stageNote } : {}) })
+    scored.push({ entry: w, score })
   }
 
   scored.sort((a, b) => b.score - a.score || a.entry.id.localeCompare(b.entry.id, 'en'))
@@ -752,8 +734,7 @@ export function rankTypedWrappers<T>(
     ranked: scored.map((s) => ({
       item: s.entry.item,
       wrapperKind: s.entry.wrapperKind,
-      ...(s.entry.familyId ? { familyId: s.entry.familyId } : {}),
-      ...(s.stageNote ? { stageNote: s.stageNote } : {})
+      ...(s.entry.familyId ? { familyId: s.entry.familyId } : {})
     })),
     ...(didYouMeanFamily ? { didYouMeanFamily } : {}),
     totalMatched: scored.length
@@ -763,7 +744,6 @@ export function rankTypedWrappers<T>(
 export interface TypedUnifiedSelectionItem extends UnifiedSelectionItem {
   wrapperKind?: WrapperKind
   familyId?: string
-  stageNote?: string
 }
 
 interface CachedRegistryWrapperEntry {
@@ -960,8 +940,7 @@ export function selectTypedWrapperEntries(params: {
     selected: outcome.ranked.map((r) => ({
       ...r.item,
       wrapperKind: r.wrapperKind,
-      ...(r.familyId ? { familyId: r.familyId } : {}),
-      ...(r.stageNote ? { stageNote: r.stageNote } : {})
+      ...(r.familyId ? { familyId: r.familyId } : {})
     })),
     ...(outcome.familyOverview ? { familyOverview: outcome.familyOverview } : {}),
     ...(outcome.didYouMeanFamily ? { didYouMeanFamily: outcome.didYouMeanFamily } : {})
