@@ -245,19 +245,23 @@ test('extension environments and installed environments list expose manual delet
   assert.match(installedMarkup, /data-phi-installed-environment-row="phi-python-0123456789ab"/)
   assert.match(installedMarkup, /data-phi-installed-environment-row="old-plugin-0123456789ab"/)
   assert.match(installedMarkup, /data-phi-installed-environment-row="skill-demo-qc-0123456789ab"/)
-  assert.match(installedMarkup, />构建</)
+  assert.match(installedMarkup, /role="button"/)
+  assert.match(installedMarkup, /aria-label="构建"/)
   assert.match(installedMarkup, /aria-label="查看估算并构建"/)
-  assert.match(installedMarkup, /data-phi-installed-environment-delete="phi-python-0123456789ab"/)
+  assert.doesNotMatch(
+    installedMarkup,
+    /data-phi-installed-environment-delete="phi-python-0123456789ab"/
+  )
   assert.match(installedMarkup, /data-phi-installed-environment-delete="old-plugin-0123456789ab"/)
   assert.doesNotMatch(
     installedMarkup,
     /data-phi-installed-environment-delete="skill-demo-qc-0123456789ab"/
   )
-  assert.match(installedMarkup, /完整性检查/)
-  assert.match(installedMarkup, />清理缓存</)
-  assert.match(installedMarkup, /aria-label="清理已下载的安装包缓存以释放磁盘空间"/)
-  assert.match(installedMarkup, />清理闲置</)
-  assert.match(installedMarkup, /aria-label="清理未引用环境和可清理日志"/)
+  assert.doesNotMatch(installedMarkup, />完整性检查</)
+  assert.match(installedMarkup, /aria-label="清理缓存"/)
+  assert.match(installedMarkup, /清理已下载的安装包缓存以释放磁盘空间/)
+  assert.match(installedMarkup, /aria-label="清理闲置"/)
+  assert.match(installedMarkup, /清理未引用环境和可清理日志/)
   assert.match(installedMarkup, /存在异常/)
   assert.match(installedMarkup, /missing lockfile/)
 })
