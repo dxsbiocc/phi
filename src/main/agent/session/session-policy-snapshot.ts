@@ -241,6 +241,15 @@ function collectToolClassifications(input: {
   }
 }
 
+function resolveSnapshotGlobalRules(
+  explicit: GlobalSecurityPolicy | undefined,
+  fallback: GlobalSecurityPolicy | undefined
+): GlobalSecurityPolicy | undefined {
+  const live = explicit ?? readAppSettings().globalSecurityPolicy
+  if (explicit !== undefined) return live
+  return hasGlobalSecurityRules(live) ? live : fallback
+}
+
 export function buildSessionToolPolicySnapshot(input: {
   readonly logicalSessionId: string
   readonly kernelSessionId?: string
@@ -264,13 +273,10 @@ export function buildSessionToolPolicySnapshot(input: {
     effectivePhiSessionId
   )
   const failClosed = params.policySnapshot?.failClosedUnknownTools
-  const liveGlobalRules = input.globalRules ?? readAppSettings().globalSecurityPolicy
-  const globalRules =
-    input.globalRules !== undefined
-      ? liveGlobalRules
-      : hasGlobalSecurityRules(liveGlobalRules)
-        ? liveGlobalRules
-        : params.policySnapshot?.globalRules
+  const globalRules = resolveSnapshotGlobalRules(
+    input.globalRules,
+    params.policySnapshot?.globalRules
+  )
   const version = peekVersion
     ? Math.max(1, currentPolicySnapshotVersion(versionKey))
     : nextPolicySnapshotVersion(versionKey)

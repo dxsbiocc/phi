@@ -249,6 +249,21 @@ function InstalledRowActions({
   )
 }
 
+const CLICKABLE_ENV_ROW_SX = {
+  cursor: 'pointer',
+  transition: (theme: {
+    transitions: {
+      create: (props: string[], opts: { duration: number }) => string
+      duration: { shortest: number }
+    }
+  }) =>
+    theme.transitions.create(['border-color', 'background-color'], {
+      duration: theme.transitions.duration.shortest
+    }),
+  '&:hover': { borderColor: 'primary.main', bgcolor: 'action.hover' },
+  '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2 }
+} as const
+
 function InstalledEnvironmentRow({
   environment,
   busy,
@@ -289,28 +304,7 @@ function InstalledEnvironmentRow({
             }
           : undefined
       }
-      sx={{
-        p: 1.5,
-        borderRadius: 2,
-        ...(clickable
-          ? {
-              cursor: 'pointer',
-              transition: (theme) =>
-                theme.transitions.create(['border-color', 'background-color'], {
-                  duration: theme.transitions.duration.shortest
-                }),
-              '&:hover': {
-                borderColor: 'primary.main',
-                bgcolor: 'action.hover'
-              },
-              '&:focus-visible': {
-                outline: '2px solid',
-                outlineColor: 'primary.main',
-                outlineOffset: 2
-              }
-            }
-          : {})
-      }}
+      sx={{ p: 1.5, borderRadius: 2, ...(clickable ? CLICKABLE_ENV_ROW_SX : {}) }}
     >
       <Stack
         direction="row"
@@ -332,6 +326,60 @@ function InstalledEnvironmentRow({
         </Alert>
       ) : null}
     </Paper>
+  )
+}
+
+function InstalledSectionActions({
+  loading,
+  trimmingCache,
+  onClean,
+  onTrimCache
+}: {
+  loading: boolean
+  trimmingCache: boolean
+  onClean: () => void
+  onTrimCache: () => void
+}): React.JSX.Element {
+  return (
+    <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
+      <Tooltip
+        title={`${environmentUi.trimCache}：${environmentUi.trimCacheTooltip}`}
+        enterDelay={300}
+      >
+        <span style={{ display: 'inline-flex' }}>
+          <IconButton
+            size="small"
+            aria-label={environmentUi.trimCache}
+            disabled={loading || trimmingCache}
+            onClick={onTrimCache}
+            sx={{ width: 36, height: 36, color: 'text.secondary' }}
+          >
+            {trimmingCache ? (
+              <CircularProgress size={16} color="inherit" />
+            ) : (
+              <PhiIcons.action.compact size={18} aria-hidden />
+            )}
+          </IconButton>
+        </span>
+      </Tooltip>
+      <Tooltip
+        title={`${environmentUi.cleanUpUnused}：${environmentUi.cleanUpTooltip}`}
+        enterDelay={300}
+      >
+        <span style={{ display: 'inline-flex' }}>
+          <IconButton
+            size="small"
+            color="warning"
+            aria-label={environmentUi.cleanUpUnused}
+            disabled={loading}
+            onClick={onClean}
+            sx={{ width: 36, height: 36 }}
+          >
+            <PhiIcons.action.delete size={18} aria-hidden />
+          </IconButton>
+        </span>
+      </Tooltip>
+    </Stack>
   )
 }
 
@@ -379,45 +427,12 @@ function InstalledSectionToolbar({
           {environmentUi.installedEnvironmentsDescription}
         </Typography>
       </Box>
-      <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
-        <Tooltip
-          title={`${environmentUi.trimCache}：${environmentUi.trimCacheTooltip}`}
-          enterDelay={300}
-        >
-          <span style={{ display: 'inline-flex' }}>
-            <IconButton
-              size="small"
-              aria-label={environmentUi.trimCache}
-              disabled={loading || trimmingCache}
-              onClick={onTrimCache}
-              sx={{ width: 36, height: 36, color: 'text.secondary' }}
-            >
-              {trimmingCache ? (
-                <CircularProgress size={16} color="inherit" />
-              ) : (
-                <PhiIcons.action.compact size={18} aria-hidden />
-              )}
-            </IconButton>
-          </span>
-        </Tooltip>
-        <Tooltip
-          title={`${environmentUi.cleanUpUnused}：${environmentUi.cleanUpTooltip}`}
-          enterDelay={300}
-        >
-          <span style={{ display: 'inline-flex' }}>
-            <IconButton
-              size="small"
-              color="warning"
-              aria-label={environmentUi.cleanUpUnused}
-              disabled={loading}
-              onClick={onClean}
-              sx={{ width: 36, height: 36 }}
-            >
-              <PhiIcons.action.delete size={18} aria-hidden />
-            </IconButton>
-          </span>
-        </Tooltip>
-      </Stack>
+      <InstalledSectionActions
+        loading={loading}
+        trimmingCache={trimmingCache}
+        onClean={onClean}
+        onTrimCache={onTrimCache}
+      />
     </Stack>
   )
 }

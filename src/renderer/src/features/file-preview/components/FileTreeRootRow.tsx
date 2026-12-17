@@ -12,6 +12,25 @@ import { FileTreeLoadingIndicator } from './FileTreeStatusRows'
 const CollapseIcon = PhiIcons.action.expand
 const ExpandIcon = PhiIcons.action.back
 
+const ROOT_ROW_BASE_SX = {
+  width: '100%',
+  maxWidth: '100%',
+  minWidth: 0,
+  boxSizing: 'border-box',
+  minHeight: 34,
+  px: 1,
+  py: 0.45,
+  border: 0,
+  borderRadius: 1,
+  display: 'flex',
+  alignItems: 'center',
+  gap: 0.75,
+  font: 'inherit',
+  textAlign: 'left',
+  cursor: 'pointer',
+  '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: -2 }
+} as const
+
 export function FileTreeRootRow({
   rootPath,
   rootName,
@@ -52,31 +71,12 @@ export function FileTreeRootRow({
       aria-busy={isLoading || undefined}
       onClick={onToggle}
       sx={{
-        width: '100%',
-        maxWidth: '100%',
-        minWidth: 0,
-        boxSizing: 'border-box',
-        minHeight: 34,
-        px: 1,
-        py: 0.45,
-        border: 0,
-        borderRadius: 1,
+        ...ROOT_ROW_BASE_SX,
         bgcolor: (theme) => fileTreeRowBgColor(theme, presentation.visualState),
         boxShadow: (theme) => fileTreeRowBoxShadow(theme, presentation.visualState),
         color: presentation.textColor,
-        display: 'flex',
-        alignItems: 'center',
-        gap: 0.75,
-        font: 'inherit',
-        textAlign: 'left',
-        cursor: 'pointer',
         '&:hover': {
           bgcolor: (theme) => fileTreeRowHoverBgColor(theme, presentation.visualState)
-        },
-        '&:focus-visible': {
-          outline: '2px solid',
-          outlineColor: 'primary.main',
-          outlineOffset: -2
         }
       }}
     >

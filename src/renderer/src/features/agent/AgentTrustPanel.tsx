@@ -18,26 +18,32 @@ function statusLabel(
   resource: RemoteTrustResource,
   language: 'en' | 'zh-CN' = getUiLanguage()
 ): string | undefined {
-  if (language === 'en') {
-    if (resource.trustState === 'pending') return resourceTrustCopy.pending
-    if (resource.trustState === 'changed') return resourceTrustCopy.changed
-    if (resource.trustState === 'trusted')
-      return resource.available === false
-        ? resourceTrustCopy.unavailable
-        : resourceTrustCopy.trusted
-    if (resource.trustState === 'invalid') return resourceTrustCopy.invalid
-    if (resource.available === false) return resourceTrustCopy.unavailable
-    if (resource.diagnostics?.length) return resourceTrustCopy.degraded
-    return undefined
+  const copy =
+    language === 'en'
+      ? {
+          pending: resourceTrustCopy.pending,
+          changed: resourceTrustCopy.changed,
+          trusted: resourceTrustCopy.trusted,
+          invalid: resourceTrustCopy.invalid,
+          unavailable: resourceTrustCopy.unavailable,
+          degraded: resourceTrustCopy.degraded
+        }
+      : {
+          pending: agentCopy.untrusted,
+          changed: agentCopy.contentChanged,
+          trusted: agentCopy.trusted,
+          invalid: agentCopy.invalid,
+          unavailable: agentCopy.unavailable,
+          degraded: agentCopy.degraded
+        }
+  if (resource.trustState === 'pending') return copy.pending
+  if (resource.trustState === 'changed') return copy.changed
+  if (resource.trustState === 'trusted') {
+    return resource.available === false ? copy.unavailable : copy.trusted
   }
-  if (resource.trustState === 'pending') return agentCopy.untrusted
-  if (resource.trustState === 'changed') return agentCopy.contentChanged
-  if (resource.trustState === 'trusted')
-    return resource.available === false ? agentCopy.unavailable : agentCopy.trusted
-  if (resource.trustState === 'invalid') return agentCopy.invalid
-  if (resource.available === false) return agentCopy.unavailable
-  if (resource.diagnostics?.length) return agentCopy.degraded
-  return undefined
+  if (resource.trustState === 'invalid') return copy.invalid
+  if (resource.available === false) return copy.unavailable
+  return resource.diagnostics?.length ? copy.degraded : undefined
 }
 
 const COMPACT_CHIP_SX = { height: 22, '& .MuiChip-label': { px: 0.875 } } as const

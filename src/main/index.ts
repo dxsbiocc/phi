@@ -3705,11 +3705,7 @@ function registerProjectAndAnalysisIpc(): void {
     }
   }
   registerProjectsIpc(projectsIpcOptions)
-  registerMemoryIpc({
-    ipcMain,
-    workspace: { agentDir: AGENT_DIR },
-    projects: { requireProject }
-  })
+  registerMemoryIpc({ ipcMain, workspace: { agentDir: AGENT_DIR }, projects: { requireProject } })
   registerProjectsRemoteHostsIpc(projectsIpcOptions)
   registerRemoteIpc({ ipcMain })
   registerProjectsSessionsIpc(projectsIpcOptions)

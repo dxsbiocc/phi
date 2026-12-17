@@ -1852,6 +1852,7 @@ async function harness(
     './agent/environment/background': {
       createBackgroundEnvironment: () => ({
         get: async () => (options.environmentGet ? options.environmentGet() : {}),
+        waitUntilReady: async () => undefined,
         redetect: async () => ({}),
         dismissSummary: async () => ({}),
         setToolPath: async (id: string, path: string | null) => {
