@@ -420,3 +420,51 @@ test('disposing one project backend leaves the other registration intact', async
   assert.equal(runtime.remoteNotebookSessionIds.has('project-a'), false)
   assert.equal(runtime.remoteNotebookSessionIds.get('project-b'), 'session-b')
 })
+
+test('projects on the same SSH host share one host runtime and dispose it only after the last project closes', async () => {
+  const created: FakeBackend[] = []
+  let disposeAllCalls = 0
+  const promotedCwds: string[] = []
+  const sharedRuntime = {
+    disposeAll: async () => {
+      disposeAllCalls += 1
+    }
+  }
+  const sharedController = {
+    setProjectCwd: (cwd: string) => {
+      promotedCwds.push(cwd)
+    }
+  }
+  const sharedSessions = {}
+  const runtime = createRuntime(
+    createServices(created, {
+      createRemoteAnalysisNotebookBackend: ((options) => {
+        const backend = fakeBackend(options) as FakeBackend & {
+          runtime: typeof sharedRuntime
+          controller: typeof sharedController
+          sessions: typeof sharedSessions
+        }
+        backend.runtime = sharedRuntime
+        backend.controller = sharedController
+        backend.sessions = sharedSessions
+        created.push(backend)
+        return backend as unknown as RemoteAnalysisNotebookBackend
+      }) as RemoteNotebookRuntimeServices['createRemoteAnalysisNotebookBackend']
+    })
+  )
+
+  runtime.remoteNotebookBackend(remoteProject('project-a'), 'session-a')
+  runtime.remoteNotebookBackend(remoteProject('project-b'), 'session-b')
+
+  assert.equal(created[0].options.sharedHost, true)
+  assert.equal(created[0].options.serverRootDir, '/')
+  assert.equal(typeof created[1].options.sharedHost, 'object')
+  assert.equal((created[1].options.sharedHost as { runtime: unknown }).runtime, sharedRuntime)
+
+  await runtime.disposeRemoteNotebookBackend('project-a')
+  assert.equal(disposeAllCalls, 0)
+  assert.deepEqual(promotedCwds, ['/canonical/project-b'])
+
+  await runtime.disposeRemoteNotebookBackend('project-b')
+  assert.equal(disposeAllCalls, 1)
+})

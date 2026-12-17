@@ -44,6 +44,8 @@ export interface RemoteKernelspecAdapterOptions {
   openWorkspace: OpenRemoteRuntimeWorkspace
   environmentsDir?: string
   allowUserPrefixes?: boolean
+  /** Optional Jupyter Server root directory (e.g. '/' for a host-shared server). */
+  serverRootDir?: string
   /** The Jupyter path saved in the host's remote settings; tried before PATH. */
   configuredJupyterPath?: () => string | undefined
   /** Pauses startup so the main process can ask how to recover from a missing Jupyter. */
@@ -171,7 +173,7 @@ export class RemoteKernelspecAdapter {
       })
       return {
         kernels,
-        launch: remoteJupyterLaunch(workspace, jupyterPath),
+        launch: remoteJupyterLaunch(workspace, jupyterPath, this.options.serverRootDir),
         source: 'managed'
       }
     } finally {
@@ -200,7 +202,7 @@ export class RemoteKernelspecAdapter {
       if (this.options.allowUserPrefixes !== true) await removeUserSpecs(workspace)
       return {
         kernels: existingDiagnostics(existing),
-        launch: remoteJupyterLaunch(workspace, existing.jupyter),
+        launch: remoteJupyterLaunch(workspace, existing.jupyter, this.options.serverRootDir),
         source: 'existing'
       }
     } finally {
@@ -399,7 +401,8 @@ export function parseDetectedRemoteJupyter(stdout: string): ExistingRemoteJupyte
 
 function remoteJupyterLaunch(
   workspace: RemoteRuntimeWorkspace,
-  jupyter: string
+  jupyter: string,
+  serverRootDir?: string
 ): RemoteJupyterLaunchCommand {
   const root = posix.join(workspace.runtimeRoot, 'jupyter')
   return {
@@ -407,9 +410,10 @@ function remoteJupyterLaunch(
     args: [
       'server',
       `--KernelSpecManager.kernel_dirs=${posix.join(root, 'kernels')}`,
-      '--KernelSpecManager.ensure_native_kernel=False'
+      '--KernelSpecManager.ensure_native_kernel=False',
+      ...(serverRootDir ? [`--ServerApp.root_dir=${serverRootDir}`] : [])
     ],
-    cwd: workspace.projectRoot,
+    cwd: serverRootDir ?? workspace.projectRoot,
     env: {
       IPYTHONDIR: posix.join(root, 'ipython'),
       JUPYTER_CONFIG_DIR: posix.join(root, 'config'),

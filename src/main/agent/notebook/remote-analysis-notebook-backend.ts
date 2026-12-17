@@ -70,6 +70,7 @@ export class RemoteNotebookRuntimeController {
   private waiters = 0
   private lastError?: string
   private agentInitiatedStart = false
+  private activeProjectCwd: string
 
   constructor(
     private readonly options: {
@@ -79,16 +80,22 @@ export class RemoteNotebookRuntimeController {
       /** Starts the background-job record of one startup attempt. */
       beginJob?: () => RemoteJupyterStartJobHandle | undefined
     }
-  ) {}
+  ) {
+    this.activeProjectCwd = options.projectCwd
+  }
 
   private job?: RemoteJupyterStartJobHandle
 
+  setProjectCwd(projectCwd: string): void {
+    this.activeProjectCwd = projectCwd
+  }
+
   status(): RemoteNotebookServerStatus {
-    const current = this.options.runtime.status(this.options.projectCwd)
+    const current = this.options.runtime.status(this.activeProjectCwd)
     const state = this.lastError ? 'error' : current.state
     const { message, messageCode } = this.statusMessage(current, state)
     return {
-      projectCwd: this.options.projectCwd,
+      projectCwd: this.activeProjectCwd,
       runtimeKind: 'ssh',
       serverLabel: this.options.serverLabel,
       state,
@@ -126,7 +133,7 @@ export class RemoteNotebookRuntimeController {
         params: { serverLabel: this.options.serverLabel }
       })
       const pending = this.options.runtime
-        .start(this.options.projectCwd, undefined, promptRuntimeSessionId)
+        .start(this.activeProjectCwd, undefined, promptRuntimeSessionId)
         .then(
           () => job?.succeed(),
           (error) => {
@@ -154,7 +161,7 @@ export class RemoteNotebookRuntimeController {
     const pending = this.starting
     this.agentInitiatedStart = false
     if (pending) this.job?.cancel()
-    await this.options.runtime.stop(this.options.projectCwd, options)
+    await this.options.runtime.stop(this.activeProjectCwd, options)
     await pending
     this.lastError = undefined
     return this.status()
@@ -285,10 +292,20 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
+export interface SharedRemoteHostRuntime {
+  runtime: RemoteJupyterRuntimeBackend
+  controller: RemoteNotebookRuntimeController
+  sessions: AnalysisNotebookSessionRegistry
+}
+
 type RemoteBackendOptions = {
   projectCwd: string
   projectName: string
   serverLabel: string
+  hostProfileId?: string
+  /** Share one Jupyter Server per SSH host (`true` creates the host server; passing a bundle attaches to it). */
+  sharedHost?: boolean | SharedRemoteHostRuntime
+  serverRootDir?: string
   runtimeSessionId: string
   micromambaVersion: string
   projectHost: WorkspaceHost
@@ -325,55 +342,30 @@ export function createRemoteAnalysisNotebookBackend(
 export class RemoteAnalysisNotebookBackend {
   readonly projectCwd: string
   readonly projectName: string
+  readonly hostProfileId?: string
   readonly workspace: NotebookWorkspace
   readonly runtime: RemoteJupyterRuntimeBackend
   readonly sessions: AnalysisNotebookSessionRegistry
   readonly tools: AnalysisNotebookToolExecutor
   readonly controller: RemoteNotebookRuntimeController
+  private readonly ownsRuntime: boolean
   private readonly watches = new Map<string, NotebookWorkspaceWatchSubscription>()
   private currentJob?: RemoteJupyterStartJobHandle
 
   constructor(private readonly options: RemoteBackendOptions) {
     this.projectCwd = options.projectCwd
     this.projectName = options.projectName
+    this.hostProfileId = options.hostProfileId
+    this.ownsRuntime = !options.sharedHost
     this.workspace = createNotebookWorkspace({
       projectCwd: options.projectCwd,
       host: options.projectHost
     })
-    const kernelspecs = this.createKernelspecs(options)
-    this.runtime = new RemoteJupyterRuntimeBackend({
-      kernelspecs,
-      runtimeSessionId: options.runtimeSessionId,
-      onProgress: (text, metadata) => this.currentJob?.step(text, metadata),
-      createSupervisor: (launch) =>
-        new RemoteJupyterServerSupervisor({
-          connection: options.connection,
-          launch,
-          // Server output is the only place a failing launch explains itself.
-          onLog: (line) => this.currentJob?.output(line),
-          onStateChange: (status) => this.currentJob?.state(status.state, status.message),
-          ...(options.resourcePolicy ? { resourcePolicy: options.resourcePolicy } : {})
-        })
-    })
-    const startJobs = options.startJobs
-    this.controller = new RemoteNotebookRuntimeController({
-      projectCwd: options.projectCwd,
-      serverLabel: options.serverLabel,
-      runtime: this.runtime,
-      ...(startJobs
-        ? {
-            beginJob: () => {
-              this.currentJob = startJobs.begin({
-                projectId: options.projectId ?? options.projectCwd,
-                projectName: options.projectName,
-                serverLabel: options.serverLabel
-              })
-              return this.currentJob
-            }
-          }
-        : {})
-    })
-    this.sessions = new AnalysisNotebookSessionRegistry({ runtimeBackend: this.runtime })
+    const hostRuntime =
+      typeof options.sharedHost === 'object' ? options.sharedHost : this.createHostRuntime(options)
+    this.runtime = hostRuntime.runtime
+    this.controller = hostRuntime.controller
+    this.sessions = hostRuntime.sessions
     this.tools = this.createToolExecutor(options)
   }
 
@@ -426,14 +418,61 @@ export class RemoteAnalysisNotebookBackend {
     ])
     this.watches.clear()
     try {
-      await this.runtime.releaseProject?.(this.projectCwd)
-      await this.sessions.closeProject(this.projectCwd)
+      if (this.ownsRuntime) {
+        await this.runtime.releaseProject?.(this.projectCwd)
+        await this.sessions.closeProject(this.projectCwd)
+      }
     } finally {
       await this.options.projectHost.close?.()
     }
   }
 
-  private createKernelspecs(options: RemoteBackendOptions): RemoteKernelspecAdapter {
+  private createHostRuntime(options: RemoteBackendOptions): SharedRemoteHostRuntime {
+    const isSharedHost = options.sharedHost === true
+    const serverRootDir = options.serverRootDir ?? (isSharedHost ? '/' : undefined)
+    const kernelspecs = this.createKernelspecs(options, serverRootDir)
+    const runtime = new RemoteJupyterRuntimeBackend({
+      kernelspecs,
+      runtimeSessionId: options.runtimeSessionId,
+      ...(isSharedHost ? { sharedHost: true } : {}),
+      ...(serverRootDir ? { rootDir: serverRootDir } : {}),
+      onProgress: (text, metadata) => this.currentJob?.step(text, metadata),
+      createSupervisor: (launch) =>
+        new RemoteJupyterServerSupervisor({
+          connection: options.connection,
+          launch,
+          // Server output is the only place a failing launch explains itself.
+          onLog: (line) => this.currentJob?.output(line),
+          onStateChange: (status) => this.currentJob?.state(status.state, status.message),
+          ...(options.resourcePolicy ? { resourcePolicy: options.resourcePolicy } : {})
+        })
+    })
+    const startJobs = options.startJobs
+    const controller = new RemoteNotebookRuntimeController({
+      projectCwd: options.projectCwd,
+      serverLabel: options.serverLabel,
+      runtime,
+      ...(startJobs
+        ? {
+            beginJob: () => {
+              this.currentJob = startJobs.begin({
+                projectId: options.projectId ?? options.projectCwd,
+                projectName: options.projectName,
+                serverLabel: options.serverLabel
+              })
+              return this.currentJob
+            }
+          }
+        : {})
+    })
+    const sessions = new AnalysisNotebookSessionRegistry({ runtimeBackend: runtime })
+    return { runtime, controller, sessions }
+  }
+
+  private createKernelspecs(
+    options: RemoteBackendOptions,
+    serverRootDir?: string
+  ): RemoteKernelspecAdapter {
     const environments = new RemoteEnvironmentService({
       openWorkspace: options.openWorkspace,
       micromambaVersion: options.micromambaVersion,
@@ -445,6 +484,7 @@ export class RemoteAnalysisNotebookBackend {
     return new RemoteKernelspecAdapter({
       environments,
       openWorkspace: options.openWorkspace,
+      ...(serverRootDir ? { serverRootDir } : {}),
       ...(options.configuredJupyterPath
         ? { configuredJupyterPath: options.configuredJupyterPath }
         : {}),

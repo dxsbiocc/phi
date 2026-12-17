@@ -237,16 +237,48 @@ function registerNotebookRemovalIpc(options: AnalysisIpcOptions): void {
   )
 }
 
+function remoteSessionSummary(
+  backend: RemoteAnalysisNotebookBackend
+): ReturnType<AnalysisNotebookSessionRegistry['projectSummary']> {
+  return typeof backend.sessions.allSummary === 'function'
+    ? backend.sessions.allSummary()
+    : backend.sessions.projectSummary(backend.projectCwd)
+}
+
+async function closeRemoteSessions(
+  backend: RemoteAnalysisNotebookBackend,
+  cwd: string
+): Promise<void> {
+  if (typeof backend.sessions.closeAll === 'function') {
+    await backend.sessions.closeAll()
+    return
+  }
+  await backend.sessions.closeProject(cwd)
+}
+
+function findActiveRemoteBackend(
+  options: AnalysisIpcOptions,
+  cwd: string
+): RemoteAnalysisNotebookBackend | undefined {
+  return options.notebooks
+    .activeRemoteNotebookBackends()
+    .find((backend) => backend.projectCwd === cwd || backend.controller.status().projectCwd === cwd)
+}
+
 function registerJupyterIpc(options: AnalysisIpcOptions): void {
   options.ipcMain.handle(IPC.analysis.listJupyterRuntimeStatuses, async () => {
     const local = options.jupyter.serverRegistry.activeStatuses().map((server) => ({
       server,
       notebooks: options.jupyter.localSessions.projectSummary(server.projectCwd)
     }))
-    const remote = options.notebooks.activeRemoteNotebookBackends().map((backend) => ({
-      server: backend.controller.status(),
-      notebooks: backend.sessions.projectSummary(backend.projectCwd)
-    }))
+    const seenHosts = new Set<string>()
+    const remote = options.notebooks.activeRemoteNotebookBackends().flatMap((backend) => {
+      const server = backend.controller.status()
+      const hostKey = backend.hostProfileId ?? server.serverLabel ?? backend.projectCwd
+      if (seenHosts.has(hostKey)) return []
+      seenHosts.add(hostKey)
+      return [{ server, notebooks: remoteSessionSummary(backend) }]
+    })
     return [...local, ...remote]
   })
   options.ipcMain.handle(IPC.analysis.listKernels, async (_, cwd?: string) => {
@@ -279,13 +311,13 @@ function registerJupyterIpc(options: AnalysisIpcOptions): void {
       server:
         remote?.controller.status() ??
         options.jupyter.serverRegistry.status(workspace.workingDirectory),
-      notebooks: sessions.projectSummary(workspace.workingDirectory)
+      notebooks: remote
+        ? remoteSessionSummary(remote)
+        : sessions.projectSummary(workspace.workingDirectory)
     }
   })
   options.ipcMain.handle(IPC.analysis.startJupyter, async (_, cwd: string) => {
-    const activeRemote = options.notebooks
-      .activeRemoteNotebookBackends()
-      .find((backend) => backend.projectCwd === cwd)
+    const activeRemote = findActiveRemoteBackend(options, cwd)
     if (activeRemote) return activeRemote.controller.start()
     if (
       options.jupyter.serverRegistry.activeStatuses().some((server) => server.projectCwd === cwd)
@@ -304,11 +336,9 @@ function registerJupyterIpc(options: AnalysisIpcOptions): void {
   options.ipcMain.handle(
     IPC.analysis.stopJupyter,
     async (_, cwd: string, handlerOptions?: { abandonUnconfirmed?: boolean }) => {
-      const activeRemote = options.notebooks
-        .activeRemoteNotebookBackends()
-        .find((backend) => backend.projectCwd === cwd)
+      const activeRemote = findActiveRemoteBackend(options, cwd)
       if (activeRemote) {
-        await activeRemote.sessions.closeProject(cwd)
+        await closeRemoteSessions(activeRemote, cwd)
         return activeRemote.controller.stop({
           abandonUnconfirmed: handlerOptions?.abandonUnconfirmed === true
         })
@@ -326,14 +356,15 @@ function registerJupyterIpc(options: AnalysisIpcOptions): void {
       }
       const remote = options.notebooks.operations.remoteBackendFor(workspace)
       const sessions = options.notebooks.operations.sessions(workspace)
-      await sessions.closeProject(workspace.workingDirectory)
       if (remote) {
+        await closeRemoteSessions(remote, workspace.workingDirectory)
         const status = await remote.controller.stop({
           abandonUnconfirmed: handlerOptions?.abandonUnconfirmed === true
         })
-        await sessions.closeProject(workspace.workingDirectory)
+        await closeRemoteSessions(remote, workspace.workingDirectory)
         return status
       }
+      await sessions.closeProject(workspace.workingDirectory)
       options.jupyter.fileWatcher.unwatchProject(workspace.workingDirectory)
       return options.jupyter.serverRegistry.stop(workspace.workingDirectory)
     }

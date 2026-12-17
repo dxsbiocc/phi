@@ -142,6 +142,7 @@ function RuntimeKernelIcon({
 function RuntimeSidebarSection({
   projectCwd,
   runtimeStatus,
+  currentCanonicalCwd,
   groupLabel,
   groupKind,
   isCurrent = true,
@@ -394,12 +395,20 @@ function RuntimeSidebarSection({
               notebookSessions.map((session) => {
                 const notebookName = fileName(session.notebookPath)
                 const kernelIconKind = runtimeKernelIconKind(session)
+                const sessionIsCurrent =
+                  isCurrent &&
+                  (groupKind !== 'ssh' ||
+                    !currentCanonicalCwd ||
+                    session.projectCwd === currentCanonicalCwd ||
+                    session.projectCwd === projectCwd)
                 return (
                   <ListItemButton
                     key={`${session.projectCwd}:${session.notebookPath}`}
                     data-phi-runtime-sidebar-kernel="true"
-                    disabled={!isCurrent}
-                    onClick={isCurrent ? () => onOpenNotebook?.(session.notebookPath) : undefined}
+                    disabled={!sessionIsCurrent}
+                    onClick={
+                      sessionIsCurrent ? () => onOpenNotebook?.(session.notebookPath) : undefined
+                    }
                     sx={{
                       alignItems: 'flex-start',
                       mx: 0.75,
@@ -452,7 +461,7 @@ function RuntimeSidebarSection({
                     <ListItemText
                       primary={notebookName}
                       secondary={
-                        isCurrent
+                        sessionIsCurrent
                           ? kernelLabel(session)
                           : `${kernelLabel(session)} · ${runtimeUi.switchProjectToOpenNotebook}`
                       }
@@ -472,7 +481,7 @@ function RuntimeSidebarSection({
                         }
                       }}
                     />
-                    {isCurrent ? (
+                    {sessionIsCurrent ? (
                       <Stack
                         className="runtime-sidebar-row-actions"
                         direction="row"

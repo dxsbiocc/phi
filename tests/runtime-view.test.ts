@@ -242,8 +242,12 @@ test('stopped remote Jupyter remains visible beside a running local server', () 
   assert.match(gpuSection, /aria-label="启动 Jupyter server"/)
 })
 
-test('runtime sidebar groups local Jupyter and remote projects by server', () => {
-  const remote = (cwd: string, host: string): AnalysisJupyterRuntimeStatus => ({
+test('runtime sidebar merges multiple remote projects on the same SSH host into one server', () => {
+  const remote = (
+    cwd: string,
+    host: string,
+    session?: AnalysisJupyterRuntimeStatus['notebooks']['sessions'][number]
+  ): AnalysisJupyterRuntimeStatus => ({
     server: {
       projectCwd: cwd,
       runtimeKind: 'ssh',
@@ -251,12 +255,24 @@ test('runtime sidebar groups local Jupyter and remote projects by server', () =>
       state: 'ready',
       hasEndpoint: true
     },
-    notebooks: { activeSessionCount: 0, busySessionCount: 0, sessions: [] }
+    notebooks: {
+      activeSessionCount: session ? 1 : 0,
+      busySessionCount: 0,
+      sessions: session ? [session] : []
+    }
   })
   const markup = renderRuntimeSidebar(runtimeStatus, {
     additionalRuntimeStatuses: [
-      remote('/remote/first', 'GPU'),
-      remote('/remote/second', 'GPU'),
+      remote('/remote/first', 'GPU', {
+        projectCwd: '/remote/first',
+        notebookPath: '/remote/first/a.ipynb',
+        state: 'idle'
+      }),
+      remote('/remote/second', 'GPU', {
+        projectCwd: '/remote/second',
+        notebookPath: '/remote/second/b.ipynb',
+        state: 'idle'
+      }),
       remote('/remote/third', 'CPU')
     ]
   })
@@ -275,13 +291,59 @@ test('runtime sidebar groups local Jupyter and remote projects by server', () =>
     markup
       .split('data-phi-runtime-group-label="GPU"')[1]
       ?.split('data-phi-runtime-group-label="CPU"')[0] ?? ''
-  assert.match(gpuGroup, /data-phi-runtime-sidebar-server-cwd="\/remote\/first"/)
-  assert.match(gpuGroup, /data-phi-runtime-sidebar-server-cwd="\/remote\/second"/)
-  assert.equal((markup.match(/data-phi-runtime-service-divider="true"/g) ?? []).length, 3)
+  assert.equal((gpuGroup.match(/data-phi-runtime-sidebar-server="true"/g) ?? []).length, 1)
+  assert.match(gpuGroup, /a\.ipynb/)
+  assert.match(gpuGroup, /b\.ipynb/)
+  assert.equal((markup.match(/data-phi-runtime-service-divider="true"/g) ?? []).length, 2)
   assert.match(markup, /data-phi-runtime-server-badge="local"/)
-  assert.equal((markup.match(/data-phi-runtime-server-badge="ssh"/g) ?? []).length, 3)
+  assert.equal((markup.match(/data-phi-runtime-server-badge="ssh"/g) ?? []).length, 2)
   assert.match(markup, />GP<\/span>/)
   assert.match(markup, />CP<\/span>/)
+})
+
+test('shared SSH server marks only notebooks in the current project as directly closeable', () => {
+  const sharedGpu: AnalysisJupyterRuntimeStatus = {
+    server: {
+      projectCwd: '/remote/first',
+      runtimeKind: 'ssh',
+      serverLabel: 'GPU',
+      state: 'ready',
+      hasEndpoint: true,
+      remotePort: 28888
+    },
+    notebooks: {
+      activeSessionCount: 2,
+      busySessionCount: 0,
+      sessions: [
+        {
+          projectCwd: '/remote/first',
+          notebookPath: '/remote/first/a.ipynb',
+          kernelName: 'python3',
+          state: 'idle'
+        },
+        {
+          projectCwd: '/remote/second',
+          notebookPath: '/remote/second/b.ipynb',
+          kernelName: 'python3',
+          state: 'idle'
+        }
+      ]
+    }
+  }
+  const markup = renderRuntimeSidebar(sharedGpu, {
+    projectCwd: '/local/anchor-second',
+    currentRuntimeKind: 'ssh',
+    currentServerLabel: 'GPU',
+    currentCanonicalCwd: '/remote/second',
+    additionalRuntimeStatuses: [sharedGpu]
+  })
+
+  assert.equal((markup.match(/data-phi-runtime-sidebar-server="true"/g) ?? []).length, 1)
+  assert.match(markup, /a\.ipynb/)
+  assert.match(markup, /b\.ipynb/)
+  assert.equal((markup.match(/data-phi-runtime-sidebar-kernel-close="true"/g) ?? []).length, 1)
+  assert.match(markup, /aria-label="关闭 b\.ipynb kernel"/)
+  assert.doesNotMatch(markup, /aria-label="关闭 a\.ipynb kernel"/)
 })
 
 test('each Jupyter service expands its notebooks from an Accordion header', () => {

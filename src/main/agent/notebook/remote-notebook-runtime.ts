@@ -76,11 +76,20 @@ export interface RemoteNotebookRuntime {
   disposeRemoteNotebookBackends: () => Promise<void>
 }
 
+interface RemoteHostServerEntry {
+  hostProfileId: string
+  primaryBackend: RemoteAnalysisNotebookBackend
+  projectIds: Set<string>
+  projects: Map<string, { project: Project; canonicalRoot: string }>
+}
+
 interface RemoteNotebookRuntimeState {
   deps: RemoteNotebookRuntimeDeps
   services: RemoteNotebookRuntimeServices
   remoteNotebookBackends: Map<string, RemoteAnalysisNotebookBackend>
   remoteNotebookSessionIds: Map<string, string>
+  remoteHostServers: Map<string, RemoteHostServerEntry>
+  projectHostProfileIds: Map<string, string>
 }
 
 function remoteNotebookTarget(
@@ -103,12 +112,34 @@ function remoteNotebookTarget(
   }
 }
 
+function resolveHostActiveTarget(
+  state: RemoteNotebookRuntimeState,
+  hostProfileId: string,
+  preferredProject: Project
+): RemoteRuntimeTarget | null {
+  const preferredSessionId = state.remoteNotebookSessionIds.get(preferredProject.id)
+  if (preferredSessionId) {
+    return remoteNotebookTarget(state, preferredProject, preferredSessionId)
+  }
+  const host = state.remoteHostServers.get(hostProfileId)
+  if (!host) return null
+  for (const [candidateId, entry] of host.projects) {
+    const candidateSessionId = state.remoteNotebookSessionIds.get(candidateId)
+    if (candidateSessionId) {
+      return remoteNotebookTarget(state, entry.project, candidateSessionId)
+    }
+  }
+  return null
+}
+
 function createRemoteNotebookBackend(
   state: RemoteNotebookRuntimeState,
   project: Project,
   sessionId: string
 ): RemoteAnalysisNotebookBackend {
   const target = remoteNotebookTarget(state, project, sessionId)
+  if (project.location.kind !== 'ssh') throw new Error('远程 Notebook 项目位置无效')
+  const hostProfileId = project.location.hostProfileId
   const binding = state.services.resolveRemoteWorkspaceHostBinding({
     sessionId,
     projectId: project.id
@@ -117,10 +148,23 @@ function createRemoteNotebookBackend(
     sessionId,
     projectId: project.id
   })
-  return state.services.createRemoteAnalysisNotebookBackend({
+  const existingHost = state.remoteHostServers.get(hostProfileId)
+  const existingPrimary = existingHost?.primaryBackend
+  const sharedHost =
+    existingPrimary?.runtime && existingPrimary.controller && existingPrimary.sessions
+      ? {
+          runtime: existingPrimary.runtime,
+          controller: existingPrimary.controller,
+          sessions: existingPrimary.sessions
+        }
+      : true
+  const backend = state.services.createRemoteAnalysisNotebookBackend({
     projectCwd: binding.canonicalRoot,
     projectName: project.name,
     serverLabel: authorized.hostAlias,
+    hostProfileId,
+    sharedHost,
+    serverRootDir: '/',
     runtimeSessionId: target.runtimeSessionId,
     micromambaVersion: state.services.remoteMicromambaManifestVersion(),
     projectHostConfig: binding.config,
@@ -128,26 +172,18 @@ function createRemoteNotebookBackend(
       if (runtimeSessionId !== target.runtimeSessionId) {
         throw new Error('远程 Notebook runtime 身份无效；没有回退到本机执行。')
       }
-      const activeSessionId = state.remoteNotebookSessionIds.get(project.id)
-      if (!activeSessionId) {
+      const activeTarget = resolveHostActiveTarget(state, hostProfileId, project)
+      if (!activeTarget) {
         throw new Error('远程 Notebook 会话已释放；没有回退到本机执行。')
       }
-      return state.services.openRemoteRuntimeWorkspace(
-        remoteNotebookTarget(state, project, activeSessionId),
-        signal
-      )
+      return state.services.openRemoteRuntimeWorkspace(activeTarget, signal)
     },
     connection: authorized.connection,
     projectId: project.id,
     startJobs: state.deps.startJobs,
     // Read at each start, so a path saved in remote settings applies without reopening.
     configuredJupyterPath: () =>
-      project.location.kind === 'ssh'
-        ? state.services.readHostRemoteEnvironmentPaths(
-            project.location.hostProfileId,
-            state.deps.agentDir
-          ).jupyter
-        : undefined,
+      state.services.readHostRemoteEnvironmentPaths(hostProfileId, state.deps.agentDir).jupyter,
     ...(state.deps.resolveMissingJupyter
       ? { resolveMissingJupyter: state.deps.resolveMissingJupyter }
       : {}),
@@ -157,6 +193,19 @@ function createRemoteNotebookBackend(
     notebookExecutor: state.deps.notebookExecutor,
     onDraftChanged: state.deps.onDraftChanged
   })
+  state.projectHostProfileIds.set(project.id, hostProfileId)
+  if (existingHost) {
+    existingHost.projectIds.add(project.id)
+    existingHost.projects.set(project.id, { project, canonicalRoot: binding.canonicalRoot })
+  } else {
+    state.remoteHostServers.set(hostProfileId, {
+      hostProfileId,
+      primaryBackend: backend,
+      projectIds: new Set([project.id]),
+      projects: new Map([[project.id, { project, canonicalRoot: binding.canonicalRoot }]])
+    })
+  }
+  return backend
 }
 
 function remoteNotebookBackend(
@@ -205,9 +254,33 @@ async function resolveRemoteNotebookToolBackend(
 
 async function disposeRemoteNotebookBackends(state: RemoteNotebookRuntimeState): Promise<void> {
   const backends = [...state.remoteNotebookBackends.values()]
+  const hosts = [...state.remoteHostServers.values()]
   state.remoteNotebookBackends.clear()
   state.remoteNotebookSessionIds.clear()
+  state.remoteHostServers.clear()
+  state.projectHostProfileIds.clear()
   await Promise.all(backends.map((backend) => backend.dispose()))
+  await Promise.all(hosts.map((host) => host.primaryBackend.runtime?.disposeAll?.()))
+}
+
+async function releaseHostReference(
+  state: RemoteNotebookRuntimeState,
+  projectId: string
+): Promise<void> {
+  const hostProfileId = state.projectHostProfileIds.get(projectId)
+  state.projectHostProfileIds.delete(projectId)
+  if (!hostProfileId) return
+  const host = state.remoteHostServers.get(hostProfileId)
+  if (!host) return
+  host.projectIds.delete(projectId)
+  host.projects.delete(projectId)
+  if (host.projectIds.size === 0) {
+    state.remoteHostServers.delete(hostProfileId)
+    await host.primaryBackend.runtime?.disposeAll?.()
+    return
+  }
+  const next = host.projects.values().next().value
+  if (next) host.primaryBackend.controller?.setProjectCwd?.(next.canonicalRoot)
 }
 
 export function createRemoteNotebookRuntime(
@@ -217,12 +290,18 @@ export function createRemoteNotebookRuntime(
     deps,
     services: deps.services ?? defaultServices,
     remoteNotebookBackends: new Map(),
-    remoteNotebookSessionIds: new Map()
+    remoteNotebookSessionIds: new Map(),
+    remoteHostServers: new Map(),
+    projectHostProfileIds: new Map()
   }
-  const { disposeRemoteNotebookBackend } = createRemoteNotebookBackendDisposal({
+  const baseDisposal = createRemoteNotebookBackendDisposal({
     remoteNotebookBackends: state.remoteNotebookBackends,
     remoteNotebookSessionIds: state.remoteNotebookSessionIds
   })
+  const disposeRemoteNotebookBackend = async (projectId: string): Promise<void> => {
+    await baseDisposal.disposeRemoteNotebookBackend(projectId)
+    await releaseHostReference(state, projectId)
+  }
   const backendFor: RemoteNotebookRuntime['remoteNotebookBackend'] = (project, sessionId) =>
     remoteNotebookBackend(state, project, sessionId)
 
