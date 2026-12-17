@@ -1,5 +1,5 @@
 /**
- * v6 Capability Search Input Parsing, Text Budgeting & Session State (§6.1).
+ * Capability Search Input Parsing, Text Budgeting & Session State.
  *
  * Extracted from `wrapper-typed-search.ts` to keep wrapper ranking and
  * request/session state management cleanly separated under the 1,000-line ceiling.
@@ -146,7 +146,7 @@ export function formatCapabilitySearchResultForModel(raw: unknown): string {
 }
 
 /**
- * Enforces the v6 §6.1 4,000-character JSON-safe text budget on Turn-1 compact
+ * Enforces the 4,000-character JSON-safe text budget on Turn-1 compact
  * name-only search candidates without prematurely truncating a 10-item page.
  */
 export function fitCandidatesToTextBudget(

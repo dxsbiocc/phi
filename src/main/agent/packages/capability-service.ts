@@ -128,7 +128,7 @@ interface RememberedLocalCandidate {
 export function createCapabilityService(deps: CapabilityServiceDependencies): CapabilityService {
   const remembered = new Map<string, RememberedCandidate>()
   const rememberedLocal = new Map<string, RememberedLocalCandidate>()
-  const searchState = createCapabilitySearchSessionState(() => 'v6')
+  const searchState = createCapabilitySearchSessionState(() => '1')
   const registryIndexCache = new Map<string, CachedSearchIndex<IndexedRegistryEntry>>()
   const localIndexCache = new Map<string, CachedSearchIndex<LocalInstalledCapability>>()
   const registrySnapshots = new WeakMap<

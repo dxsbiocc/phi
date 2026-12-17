@@ -1,6 +1,6 @@
 /**
  * Pure runtime execution environment profile shared by local Main, SSH RPC Main,
- * and subagent prompt/capability projection (v6 §5.3).
+ * and subagent prompt/capability projection.
  *
  * Kept inside `phi-extension/lib` with zero Node/Electron imports.
  */
@@ -39,7 +39,7 @@ export function resolveExecutionProfile(input: {
   const platform = normalizeExecutionPlatform(input.platform)
   const hostKind: ExecutionHostKind =
     input.hostKind ?? (platform === 'win32' && input.wslEnabled ? 'wsl2' : 'local')
-  // Native Windows without WSL2 does not support Nextflow-based Wrappers/Workflows (v6 §5.3).
+  // Native Windows without WSL2 does not support Nextflow-based Wrappers/Workflows.
   const wrapperSupported = !(platform === 'win32' && hostKind === 'local')
   return {
     platform,

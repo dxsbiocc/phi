@@ -1,5 +1,5 @@
 /**
- * v6 Typed Wrapper Search & Disambiguation (§4.2, §4.3, §6.1).
+ * Typed Wrapper Search & Disambiguation.
  *
  * Implements:
  * - Module two-level Family -> Operation lookup (preserving compound families like
@@ -34,7 +34,7 @@ export {
   type CapabilitySearchSessionState
 } from './capability-search-state'
 
-/** Shared operation verbs that can never independently prove a tool family (v6 §4.2). */
+/** Shared operation verbs that can never independently prove a tool family. */
 const SHARED_OPERATION_WORDS = new Set([
   'sort',
   'count',
@@ -496,7 +496,7 @@ export function rankTypedWrappers<T>(
       (w) => w.wrapperKind === 'module' && w.familyId?.toLowerCase() === explicitFamily
     )
   } else if (didYouMeanFamily) {
-    // Hard guard (v6 §4.2): never cross-family substitute on a family typo (`samtols sort` -> `samtools` only).
+    // Hard guard: never cross-family substitute on a family typo (`samtols sort` -> `samtools` only).
     pool = pool.filter(
       (w) => w.wrapperKind === 'module' && w.familyId?.toLowerCase() === didYouMeanFamily
     )
@@ -543,7 +543,7 @@ export function rankTypedWrappers<T>(
     }
   }
 
-  // Step 3: Score & filter candidates with stage disambiguation (v6 §4.2 + §4.3).
+  // Step 3: Score & filter candidates with stage disambiguation.
   const scored: Array<{
     entry: TypedWrapperItem<T>
     score: number
@@ -558,7 +558,7 @@ export function rankTypedWrappers<T>(
   }))
 
   for (const w of pool) {
-    // Hard exclusions for explicit prohibitions / already-satisfied prerequisites (v6 §4.3 step 1-2).
+    // Hard exclusions for explicit prohibitions / already-satisfied prerequisites.
     if (prohibitedPatterns.length > 0) {
       const familyLower = w.familyId?.toLowerCase()
       const hitsProhibited = prohibitedPatterns.some(
@@ -641,7 +641,7 @@ export function rankTypedWrappers<T>(
       }
     }
 
-    // Single-step preference: prefer module when user requests only one step (v6 §4.3 step 4).
+    // Single-step preference: prefer module when user requests only one step.
     const wantsOnlySingleStep =
       signals.singleStepOnly ||
       (signals.multiOutputCount === 1 && !signals.wantsStats && !signals.wantsTrim) ||
@@ -690,7 +690,7 @@ export function rankTypedWrappers<T>(
         score += 140
         stageNote = '覆盖排序、建索引与统计的完整阶段'
       }
-      // Penalize unrequested extra stages (e.g. UMI deduplication / markdup) per v6 §4.3 step 4.
+      // Penalize unrequested extra stages (e.g. UMI deduplication / markdup).
       const asksDedupOrUmi = /(?:dedup|markdup|umi|umicollapse|去重)/iu.test(params.query)
       if (!asksDedupOrUmi && /(?:dedup|markdup|umicollapse|umi)/i.test(w.id)) {
         score -= 60

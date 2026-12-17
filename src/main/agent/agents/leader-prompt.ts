@@ -9,7 +9,7 @@ export interface BuildAgentLeaderPromptOptions {
   /**
    * When true, omit the duplicate `Available agents:` roster because
    * `<phi_capabilities>` already serves as the single authoritative capability
-   * directory (v6 §5.2).
+   * directory.
    */
   readonly omitAgentList?: boolean
 }

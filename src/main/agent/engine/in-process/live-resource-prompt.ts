@@ -369,8 +369,8 @@ function buildLiveResourceBlockWithStats(
   const context = loader
     .getAgentsFiles()
     .agentsFiles.map((file) => `--- ${file.path} ---\n${file.content}`)
-  // In v6 grouped layout, specialists are listed once in <phi_capabilities>;
-  // <phi_agents> carries protocol rules only (v6 §5.2). Legacy layout retains full rollback parity.
+  // In grouped layout, specialists are listed once in <phi_capabilities>;
+  // <phi_agents> carries protocol rules only. Legacy layout retains full rollback parity.
   const agentLeaderPrompt = buildAgentLeaderPrompt(snapshot.phiAgents ?? [], {
     omitAgentList: useGroupedLayout && specialists.length > 0
   })

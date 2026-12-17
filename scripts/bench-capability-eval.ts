@@ -1,13 +1,13 @@
 /**
- * Real-catalog v6 Prompt Bytes & Retrieval Evaluation Script.
+ * Real-catalog Prompt Bytes & Retrieval Evaluation Script.
  *
  * Scans the real local `phi-packages` repository (plugins, skills, connectors,
  * modules, subworkflows, workflows) and measures:
  *   1. CapabilityIndexStore size & cold/warm/hot latency
- *   2. Main system prompt + liveResourceBlock UTF-8 bytes (Legacy v5 vs v6 Grouped
+ *   2. Main system prompt + liveResourceBlock UTF-8 bytes (Legacy vs Grouped
  *      on macOS/Linux local, Windows native without WSL2, and SSH remote)
  *   3. Real-catalog typed wrapper & capability retrieval accuracy + latency
- *      across all v6 §4.2, §4.3, §6.1 control-group scenarios.
+ *      across all control-group scenarios.
  */
 
 import {
@@ -216,7 +216,7 @@ async function main(): Promise<void> {
   )
 
   // === 2. CapabilityIndexStore 体积与冷/温/热耗时 ===
-  const tempAgentDir = mkdtempSync(join(tmpdir(), 'phi-v6-eval-'))
+  const tempAgentDir = mkdtempSync(join(tmpdir(), 'phi-capability-eval-'))
   try {
     const cacheDir = join(tempAgentDir, 'cache')
     const websiteRoot = join(cacheDir, 'registries', 'phi-packages-website')
@@ -263,7 +263,7 @@ async function main(): Promise<void> {
       `加载耗时: 冷构建=${tColdMs.toFixed(1)}ms (fromDisk=${coldSnap.fromDiskCache}) | 温磁盘加载=${tWarmMs.toFixed(1)}ms (fromDisk=${warmSnap.fromDiskCache}) | 热内存命中=${tHotMs.toFixed(3)}ms (fromMemory=${hotSnap.fromMemoryCache})`
     )
 
-    // === 3. 系统提示词字节数对比 (Legacy v5 vs v6 Grouped 跨平台) ===
+    // === 3. 系统提示词字节数对比 (Legacy vs Grouped 跨平台) ===
     const installedPlugins = packages.filter((p) => p.type === 'plugin').slice(0, 6)
     const specialists = installedPlugins.map((p) => ({
       name: p.title.replace(/[^a-zA-Z0-9]/g, '') || p.id,
@@ -367,9 +367,9 @@ async function main(): Promise<void> {
       }
     }
 
-    const legacyM = measureScenario('Legacy v5 (macOS/Linux)', 'legacy')
-    const v6Mac = measureScenario(
-      'v6 Grouped (macOS local)',
+    const legacyM = measureScenario('Legacy (macOS/Linux)', 'legacy')
+    const groupedMac = measureScenario(
+      'Grouped (macOS local)',
       'grouped',
       resolveExecutionProfile({
         platform: 'darwin',
@@ -378,8 +378,8 @@ async function main(): Promise<void> {
         workMode: 'direct'
       })
     )
-    const v6Win = measureScenario(
-      'v6 Grouped (Windows native, no WSL2)',
+    const groupedWin = measureScenario(
+      'Grouped (Windows native, no WSL2)',
       'grouped',
       resolveExecutionProfile({
         platform: 'win32',
@@ -388,8 +388,8 @@ async function main(): Promise<void> {
         workMode: 'direct'
       })
     )
-    const v6Ssh = measureScenario(
-      'v6 Grouped (SSH remote)',
+    const groupedSsh = measureScenario(
+      'Grouped (SSH remote)',
       'grouped',
       resolveExecutionProfile({
         platform: 'linux',
@@ -402,7 +402,7 @@ async function main(): Promise<void> {
     console.log(
       '\n=== 3. 系统提示词字节数与去重对比 (6 installed plugins, 8 skills, 4 MCP/28 tools, 3 workflows + full installable domain/workflow catalog) ==='
     )
-    for (const row of [legacyM, v6Mac, v6Win, v6Ssh]) {
+    for (const row of [legacyM, groupedMac, groupedWin, groupedSsh]) {
       const deltaPct = (((row.totalBytes - legacyM.totalBytes) / legacyM.totalBytes) * 100).toFixed(
         1
       )
@@ -411,7 +411,7 @@ async function main(): Promise<void> {
       )
     }
 
-    // === 4. 全量真实目录检索评测 (v6 §4.2, §4.3, §6.1) ===
+    // === 4. 全量真实目录检索评测 ===
     const registry: LocalRegistry = {
       id: 'phi-packages',
       dir: tempAgentDir,
@@ -428,7 +428,7 @@ async function main(): Promise<void> {
       loadRegistries: async () => ({ registries: [registry], errors: [] }),
       confirm: async () => true
     })
-    const ctx = { originSessionId: 'bench-v6', toolCallId: 'tc-bench' }
+    const ctx = { originSessionId: 'bench-capability', toolCallId: 'tc-bench' }
 
     interface EvalCase {
       name: string
@@ -440,7 +440,7 @@ async function main(): Promise<void> {
       {
         name: '§4.3 只排序 BAM (samtools sort)',
         params: {
-          runtimeSessionId: 'bench-v6',
+          runtimeSessionId: 'bench-capability',
           type: 'wrapper',
           query: '用 samtools，只排序这个 BAM'
         },
@@ -452,7 +452,7 @@ async function main(): Promise<void> {
       {
         name: '§4.3 排序+建索引+三份统计',
         params: {
-          runtimeSessionId: 'bench-v6',
+          runtimeSessionId: 'bench-capability',
           type: 'wrapper',
           query: '这个 BAM 要排序、建索引并出 stats、flagstat、idxstats'
         },
@@ -464,7 +464,7 @@ async function main(): Promise<void> {
       {
         name: '§4.3 已排序/索引 BAM 只补三份统计',
         params: {
-          runtimeSessionId: 'bench-v6',
+          runtimeSessionId: 'bench-capability',
           type: 'wrapper',
           wrapperKind: 'subworkflow',
           query: '已有排序和索引，只补三份统计',
@@ -480,7 +480,7 @@ async function main(): Promise<void> {
       },
       {
         name: '§4.3 只补 flagstat',
-        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: '只补 flagstat' },
+        params: { runtimeSessionId: 'bench-capability', type: 'wrapper', query: '只补 flagstat' },
         check: (r) => ({
           ok: r.candidates[0]?.id === 'module-nf-core-samtools-flagstat',
           note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
@@ -488,7 +488,7 @@ async function main(): Promise<void> {
       },
       {
         name: '§4.3 家族概览 samtools',
-        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: 'samtools', limit: 8 },
+        params: { runtimeSessionId: 'bench-capability', type: 'wrapper', query: 'samtools', limit: 8 },
         check: (r) => ({
           ok:
             r.familyOverview?.familyId === 'samtools' &&
@@ -499,7 +499,7 @@ async function main(): Promise<void> {
       },
       {
         name: '§4.2 拼写纠错 samtols sort (禁跨族)',
-        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: 'samtols sort' },
+        params: { runtimeSessionId: 'bench-capability', type: 'wrapper', query: 'samtols sort' },
         check: (r) => ({
           ok:
             r.didYouMeanFamily === 'samtools' &&
@@ -511,7 +511,7 @@ async function main(): Promise<void> {
       {
         name: '§4.3 只出 FastQC 不做剪切',
         params: {
-          runtimeSessionId: 'bench-v6',
+          runtimeSessionId: 'bench-capability',
           type: 'wrapper',
           query: '只出 FastQC 报告，不做剪切'
         },
@@ -525,7 +525,7 @@ async function main(): Promise<void> {
       {
         name: '§4.3 fastp 剪切 + FastQC',
         params: {
-          runtimeSessionId: 'bench-v6',
+          runtimeSessionId: 'bench-capability',
           type: 'wrapper',
           query: '需要 fastp 剪切和剪切后的 FastQC 报告'
         },
@@ -536,7 +536,7 @@ async function main(): Promise<void> {
       },
       {
         name: '§4.2 复合家族 bowtie2 align',
-        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: 'bowtie2 align' },
+        params: { runtimeSessionId: 'bench-capability', type: 'wrapper', query: 'bowtie2 align' },
         check: (r) => ({
           ok: r.candidates[0]?.id === 'module-nf-core-bowtie2-align',
           note: `top1=${r.candidates[0]?.id ?? 'NONE'} (family=${r.candidates[0]?.familyId})`
@@ -545,7 +545,7 @@ async function main(): Promise<void> {
       {
         name: '§4.3 同标题异类型 mafft-align (module)',
         params: {
-          runtimeSessionId: 'bench-v6',
+          runtimeSessionId: 'bench-capability',
           type: 'wrapper',
           wrapperKind: 'module',
           query: 'mafft align'
@@ -558,7 +558,7 @@ async function main(): Promise<void> {
       {
         name: '§4.3 同标题异类型 mafft-align (subworkflow)',
         params: {
-          runtimeSessionId: 'bench-v6',
+          runtimeSessionId: 'bench-capability',
           type: 'wrapper',
           wrapperKind: 'subworkflow',
           query: 'mafft align'
@@ -570,7 +570,7 @@ async function main(): Promise<void> {
       },
       {
         name: '§6.1 领域插件中文搜索 "单细胞"',
-        params: { runtimeSessionId: 'bench-v6', type: 'plugin', query: '单细胞' },
+        params: { runtimeSessionId: 'bench-capability', type: 'plugin', query: '单细胞' },
         check: (r) => ({
           ok: r.candidates.some((c) => c.id === 'single-cell'),
           note: `top3=${r.candidates
@@ -582,7 +582,7 @@ async function main(): Promise<void> {
       {
         name: '§6.1 Workflow 精准查找 rnaseq',
         params: {
-          runtimeSessionId: 'bench-v6',
+          runtimeSessionId: 'bench-capability',
           type: 'wrapper',
           wrapperKind: 'workflow',
           query: 'rnaseq'
@@ -594,7 +594,7 @@ async function main(): Promise<void> {
       },
       {
         name: '对抗: bowtie align 不误中 bowtie2',
-        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: 'bowtie align' },
+        params: { runtimeSessionId: 'bench-capability', type: 'wrapper', query: 'bowtie align' },
         check: (r) => ({
           ok: r.candidates[0]?.id === 'module-nf-core-bowtie-align',
           note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
@@ -602,7 +602,7 @@ async function main(): Promise<void> {
       },
       {
         name: '对抗: bcftools sort 不误中 samtools',
-        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: 'bcftools sort' },
+        params: { runtimeSessionId: 'bench-capability', type: 'wrapper', query: 'bcftools sort' },
         check: (r) => ({
           ok: r.candidates[0]?.id === 'module-nf-core-bcftools-sort',
           note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
@@ -610,7 +610,7 @@ async function main(): Promise<void> {
       },
       {
         name: '对抗: 显式 sambamba flagstat 不被覆盖',
-        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: 'sambamba flagstat' },
+        params: { runtimeSessionId: 'bench-capability', type: 'wrapper', query: 'sambamba flagstat' },
         check: (r) => ({
           ok: r.candidates[0]?.id === 'module-nf-core-sambamba-flagstat',
           note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
@@ -619,7 +619,7 @@ async function main(): Promise<void> {
       {
         name: '对抗: 不要用 fastp，只要 fastqc',
         params: {
-          runtimeSessionId: 'bench-v6',
+          runtimeSessionId: 'bench-capability',
           type: 'wrapper',
           query: '不要用 fastp，只要 fastqc'
         },
@@ -633,7 +633,7 @@ async function main(): Promise<void> {
       {
         name: '对抗: familyId=samtools 操作拼错 flgasat',
         params: {
-          runtimeSessionId: 'bench-v6',
+          runtimeSessionId: 'bench-capability',
           type: 'wrapper',
           wrapperKind: 'module',
           familyId: 'samtools',
@@ -647,7 +647,7 @@ async function main(): Promise<void> {
       {
         name: '对抗: familyId=samtools 无关操作不退回首项',
         params: {
-          runtimeSessionId: 'bench-v6',
+          runtimeSessionId: 'bench-capability',
           type: 'wrapper',
           wrapperKind: 'module',
           familyId: 'samtools',
@@ -661,7 +661,7 @@ async function main(): Promise<void> {
       {
         name: '对抗: 中文混排 10x 单细胞上游 workflow',
         params: {
-          runtimeSessionId: 'bench-v6',
+          runtimeSessionId: 'bench-capability',
           type: 'wrapper',
           wrapperKind: 'workflow',
           query: '对10x单细胞fastq做上游比对和定量'
@@ -674,7 +674,7 @@ async function main(): Promise<void> {
       {
         name: '对抗: 用 samtools 处理一下 BAM (家族概览)',
         params: {
-          runtimeSessionId: 'bench-v6',
+          runtimeSessionId: 'bench-capability',
           type: 'wrapper',
           query: '用 samtools 处理一下 BAM'
         },
@@ -687,7 +687,7 @@ async function main(): Promise<void> {
       },
       {
         name: '对抗: bwa mem 精准定位',
-        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: 'bwa mem' },
+        params: { runtimeSessionId: 'bench-capability', type: 'wrapper', query: 'bwa mem' },
         check: (r) => ({
           ok: r.candidates[0]?.id === 'module-nf-core-bwa-mem',
           note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
@@ -695,7 +695,7 @@ async function main(): Promise<void> {
       },
       {
         name: '对抗: macs2 callpeak 精准定位',
-        params: { runtimeSessionId: 'bench-v6', type: 'wrapper', query: 'macs2 callpeak' },
+        params: { runtimeSessionId: 'bench-capability', type: 'wrapper', query: 'macs2 callpeak' },
         check: (r) => ({
           ok: r.candidates[0]?.id === 'module-nf-core-macs2-callpeak',
           note: `top1=${r.candidates[0]?.id ?? 'NONE'}`
@@ -703,7 +703,7 @@ async function main(): Promise<void> {
       },
       {
         name: '对抗: 中文文献检索 MCP (pubmed)',
-        params: { runtimeSessionId: 'bench-v6', type: 'mcp', query: '文献检索 PubMed' },
+        params: { runtimeSessionId: 'bench-capability', type: 'mcp', query: '文献检索 PubMed' },
         check: (r) => ({
           ok: r.candidates[0]?.id === 'pubmed',
           note: `top1=${r.candidates[0]?.id ?? 'NONE'}`

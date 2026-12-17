@@ -40,7 +40,7 @@ export interface CapabilityMcpToolSummary {
   readonly server?: string
   /** Explicit MCP short tool name (when known from `mcpToolName` or `label`). */
   readonly tool?: string
-  /** Optional server-level summary for v6 grouped L0 rendering. */
+  /** Optional server-level summary for grouped L0 rendering. */
   readonly serverSummary?: string
   /** Explicit execution locality (e.g. `desktop_host_bound` for stdio vs `desktop_remote_safe`). */
   readonly executionLocality?: string
@@ -321,7 +321,7 @@ function formatGroupedLine(label: string, summary: string | undefined): string {
 }
 
 /**
- * Renders the v6 grouped, environment-projected L0 `<phi_capabilities>` block:
+ * Renders the grouped, environment-projected L0 `<phi_capabilities>` block:
  * - Groups by capability type × runtime availability (`[Plugins · installed]`,
  *   `[Plugins · installable]`, `[Skills · installed]`, `[MCP · available]`,
  *   `[Workflows · installable]`, etc.).
@@ -505,7 +505,7 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     })
   }
 
-  // 6. Workflows (omitted completely when executionProfile.wrapperSupported === false, v6 §5.3)
+  // 6. Workflows (omitted completely when executionProfile.wrapperSupported === false)
   if (!profile || profile.wrapperSupported) {
     const installedWorkflows = new Map<string, CapabilityWrapperSummary>()
     for (const wf of input.installedWorkflows ?? []) {
@@ -562,7 +562,7 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
 
   // Enforce an independent cap on foldable (installable) sections so omitting
   // `[Workflows]` on Windows Native never causes other installable sections to
-  // reverse-expand and bloat L0 beyond macOS/Linux (v6 §5.3–5.4).
+  // reverse-expand and bloat L0 beyond macOS/Linux.
   const maxInstallableBytes = Math.min(1800, Math.floor(maxChars * 0.45))
   const foldableBytes = (): number =>
     sections.reduce(
@@ -578,7 +578,7 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
   if (utf8ByteLength(output) <= maxChars) return output
 
   // Overall budget overflow: fold remaining foldable sections from lowest priority up
-  // while preserving installed entries and exact counts (v6 §5.4).
+  // while preserving installed entries and exact counts.
   for (let i = sections.length - 1; i >= 0 && utf8ByteLength(output) > maxChars; i -= 1) {
     if (!sections[i].foldable) continue
     renderedSections[i] = foldSectionText(sections[i])

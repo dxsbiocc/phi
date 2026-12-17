@@ -1,7 +1,7 @@
 /**
- * Reusable Live LLM End-to-End Routing Evaluation Script (v6).
+ * Reusable Live LLM End-to-End Routing Evaluation Script.
  *
- * Evaluates a real LLM against the exact v6 Main system prompt (`buildPhiMainSystemPrompt` +
+ * Evaluates a real LLM against the exact Main system prompt (`buildPhiMainSystemPrompt` +
  * `liveResourceBlock` in `grouped` layout) and the real 2,290-package `phi-packages` catalog
  * across all 24 control-group + adversarial scenarios (plus anti-redundancy checks).
  *
@@ -758,7 +758,7 @@ function countDuplicateSearches(toolCalls: readonly ToolCallTrace[]): number {
 async function main(): Promise<void> {
   const opts = parseCliArgs(process.argv.slice(2))
   const packages = loadRealCatalog(PHI_PACKAGES_ROOT)
-  const tempAgentDir = mkdtempSync(join(tmpdir(), 'phi-v6-live-eval-'))
+  const tempAgentDir = mkdtempSync(join(tmpdir(), 'phi-capability-live-eval-'))
 
   try {
     // Prepare real CapabilityIndexStore + system prompt identical to Phi runtime
@@ -921,7 +921,7 @@ async function main(): Promise<void> {
     if (opts.limit) cases = cases.slice(0, opts.limit)
 
     console.log(
-      `=== Phi v6 Live LLM Routing Eval ===\nmode=${opts.dryRun ? 'DRY-RUN' : 'LIVE'} | provider=${opts.provider} | model=${opts.model} | env=${opts.env} | catalog=${packages.length} pkgs | prompt=${Buffer.byteLength(systemPrompt, 'utf8')} B | cases=${cases.length}\n`
+      `=== Phi Live LLM Routing Eval ===\nmode=${opts.dryRun ? 'DRY-RUN' : 'LIVE'} | provider=${opts.provider} | model=${opts.model} | env=${opts.env} | catalog=${packages.length} pkgs | prompt=${Buffer.byteLength(systemPrompt, 'utf8')} B | cases=${cases.length}\n`
     )
 
     const apiKey =

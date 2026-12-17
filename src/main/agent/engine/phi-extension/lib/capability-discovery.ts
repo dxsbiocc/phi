@@ -361,7 +361,7 @@ export function resolveCapabilityAvailability(
     }
   }
 
-  // Native Windows without WSL2 does not support Nextflow-based Wrappers/Workflows (v6 §5.3).
+  // Native Windows without WSL2 does not support Nextflow-based Wrappers/Workflows.
   if (entry.ref.kind === 'wrapper' && ctx.platform === 'win32' && ctx.executionHost === 'local') {
     return { availability: 'unavailable', reason: 'platform_incompatible' }
   }

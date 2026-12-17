@@ -96,7 +96,7 @@ export function buildCapabilityCatalogSnapshot(
     }
 
     if (entry.type === 'plugin' && entry.installed) {
-      // Dynamic enablement is evaluated at runtime, never stored in index.json (v6 §3.3).
+      // Dynamic enablement is evaluated at runtime, never stored in index.json.
       const enabled = isEnabled(
         { key: `plugin:${entry.id}`, source: 'plugin' },
         { agentDir, ...(cwd ? { projectDir: cwd } : {}), logger: silentLogger }

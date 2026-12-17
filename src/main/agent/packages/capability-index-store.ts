@@ -39,7 +39,7 @@ const VALID_LOCALITIES = new Set([
 
 /**
  * Multi-token tool families that must not be split at the first hyphen when
- * deriving `familyId` / `primaryTool` from module IDs (v6 §4.2).
+ * deriving `familyId` / `primaryTool` from module IDs.
  */
 const COMPOUND_TOOL_FAMILIES = [
   'cellranger-arc',
@@ -63,7 +63,7 @@ export type WrapperKind = 'module' | 'subworkflow' | 'workflow'
  * Static / quasi-static lightweight capability metadata stored in
  * `<agentDir>/cache/capabilities/index.json`.
  *
- * By contract (v6 §3.3):
+ * By contract:
  * - NEVER stores API keys, tokens, or auth credentials.
  * - NEVER stores volatile session state (`enabled`, `connected`, `authenticated`, `active`).
  */
@@ -181,7 +181,7 @@ function validLocality(value: unknown): string | undefined {
 
 /**
  * Derive wrapper granularity (`module | subworkflow | workflow`) strictly from
- * explicit metadata, registry category, or canonical ID prefix (v6 §3.1).
+ * explicit metadata, registry category, or canonical ID prefix.
  */
 export function inferWrapperKind(input: {
   id: string
