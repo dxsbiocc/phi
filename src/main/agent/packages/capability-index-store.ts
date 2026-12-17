@@ -152,9 +152,11 @@ export function capabilityIndexDirectory(agentDir = getPhiAgentDir()): string {
 }
 
 export function capabilityIndexEntryKey(
-  entry: Pick<CapabilityIndexEntry, 'type' | 'id' | 'source' | 'installed'>
+  entry: Pick<CapabilityIndexEntry, 'type' | 'id' | 'source' | 'version' | 'installed'>
 ): string {
-  return `${entry.type}:${entry.id}:${entry.installed ? 'installed' : 'catalog'}`
+  const source = entry.source || 'official_package'
+  const version = entry.version ?? ''
+  return `${source}:${entry.type}:${entry.id}:${version}:${entry.installed ? 'installed' : 'catalog'}`
 }
 
 function readRegistryPointerGeneration(cacheRoot: string): string {

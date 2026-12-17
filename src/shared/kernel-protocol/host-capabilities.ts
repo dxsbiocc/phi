@@ -1183,11 +1183,27 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
   'capabilities.search': {
     params: capabilityIdentitySchema
       .extend({
-        query: nonEmptyStringSchema.max(500),
+        query: nonEmptyStringSchema.max(500).optional(),
         limit: z.number().int().min(1).max(20).optional(),
-        type: z.enum(['wrapper', 'mcp', 'skill', 'plugin']).optional()
+        type: z.enum(['wrapper', 'mcp', 'skill', 'plugin']).optional(),
+        wrapperKind: z.enum(['module', 'subworkflow', 'workflow']).optional(),
+        familyId: nonEmptyStringSchema.max(80).optional(),
+        inputs: z.array(nonEmptyStringSchema.max(120)).max(10).optional(),
+        outputs: z.array(nonEmptyStringSchema.max(120)).max(10).optional(),
+        detail: nonEmptyStringSchema.max(200).optional(),
+        cursor: nonEmptyStringSchema.max(200).optional()
       })
-      .strict(),
+      .strict()
+      .refine(
+        (value) =>
+          value.query !== undefined ||
+          value.detail !== undefined ||
+          value.cursor !== undefined ||
+          value.familyId !== undefined,
+        {
+          message: 'capabilities.search requires at least one of query, detail, cursor, or familyId'
+        }
+      ),
     result: jsonObjectSchema,
     ...service(NETWORK_SERVICE_TIMEOUT_MS, true)
   },

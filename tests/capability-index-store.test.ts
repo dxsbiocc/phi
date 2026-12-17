@@ -16,10 +16,12 @@ import { stringify as stringifyYaml } from 'yaml'
 
 import { setEnabled } from '../src/main/agent/enablement'
 import { buildCapabilityCatalogSnapshot } from '../src/main/agent/engine/in-process/capability-prerouter'
+import { MAIN_PROMPT_MODULES } from '../src/main/agent/engine/phi-extension/lib/generated-main-prompts'
 import { createDeterministicTarGz } from '../src/main/agent/packages/archive'
 import {
   CAPABILITY_INDEX_SCHEMA_VERSION,
   capabilityIndexDirectory,
+  capabilityIndexEntryKey,
   inferModuleFamilyAndOperation,
   inferWrapperKind,
   invalidateCapabilityIndex,
@@ -29,6 +31,7 @@ import {
 import { createCapabilityService } from '../src/main/agent/packages/capability-service'
 import { readRegistry, uninstallPackage } from '../src/main/agent/packages/installer'
 import { sha256 } from '../src/main/agent/packages/installer-utils'
+import { KERNEL_HOST_CAPABILITY_REGISTRY } from '../src/shared/kernel-protocol/host-capabilities'
 
 function writeOfficialWebsiteRegistryFixture(
   agentDir: string,
@@ -499,3 +502,88 @@ test(
     }
   }
 )
+
+test('§3.2 source+id+version dedup key, §6.1 SSH host-bridge capabilities.search schema, and §5.1 main prompt alignment', () => {
+  // 1. §3.2 capabilityIndexEntryKey preserves same-name different-source and different-version candidates
+  const officialV1 = capabilityIndexEntryKey({
+    type: 'wrapper',
+    id: 'module-nf-core-samtools-sort',
+    source: 'official_package',
+    version: '1.0.0',
+    installed: false
+  })
+  const customV1 = capabilityIndexEntryKey({
+    type: 'wrapper',
+    id: 'module-nf-core-samtools-sort',
+    source: 'lab-registry',
+    version: '1.0.0',
+    installed: false
+  })
+  const officialV2 = capabilityIndexEntryKey({
+    type: 'wrapper',
+    id: 'module-nf-core-samtools-sort',
+    source: 'official_package',
+    version: '2.0.0',
+    installed: false
+  })
+  assert.notEqual(officialV1, customV1, 'same-name different-source entries must not collide')
+  assert.notEqual(officialV1, officialV2, 'same-name different-version entries must not collide')
+
+  // 2. §6.1 SSH host-bridge capabilities.search schema accepts typed/stage/detail/cursor calls and enforces strict bounds
+  const schema = KERNEL_HOST_CAPABILITY_REGISTRY['capabilities.search'].params
+  const identity = {
+    runtimeSessionId: 'sess-ssh-1',
+    toolCallId: 'tc-1',
+    requestId: 'req-1'
+  }
+  assert.equal(
+    schema.safeParse({
+      ...identity,
+      type: 'wrapper',
+      wrapperKind: 'subworkflow',
+      query: '已有排序和索引，只补三份统计',
+      inputs: ['sorted BAM', 'index'],
+      outputs: ['stats', 'flagstat', 'idxstats'],
+      limit: 8
+    }).success,
+    true
+  )
+  assert.equal(
+    schema.safeParse({ ...identity, detail: 'cap:gen123:wrapper:module-nf-core-samtools-sort' })
+      .success,
+    true
+  )
+  assert.equal(schema.safeParse({ ...identity, cursor: 'opaque-cursor-1' }).success, true)
+  assert.equal(
+    schema.safeParse({ ...identity, type: 'wrapper', familyId: 'samtools' }).success,
+    true
+  )
+  assert.equal(
+    schema.safeParse(identity).success,
+    false,
+    'must reject search missing query/detail/cursor/familyId'
+  )
+  assert.equal(
+    schema.safeParse({ ...identity, query: 'rna', forgedField: true }).success,
+    false,
+    'must preserve strict protocol boundary against unknown keys'
+  )
+
+  // 3. §5.1 & §6.1 Main prompt 02-capability-routing matches tool contract and contains no hardcoded package names
+  const routingPrompt = MAIN_PROMPT_MODULES['02-capability-routing']
+  assert.equal(routingPrompt.includes('10 tool names only'), false)
+  assert.equal(routingPrompt.includes('default 8, max 20'), true)
+  for (const forbidden of [
+    'samtools-sort',
+    'bam-stats-samtools',
+    'scrnaseq',
+    'samtools',
+    'bowtie'
+  ]) {
+    assert.equal(
+      routingPrompt.includes(forbidden),
+      false,
+      `02-capability-routing.md must not hardcode concrete package/tool name ${forbidden}`
+    )
+  }
+})
