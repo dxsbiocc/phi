@@ -13,11 +13,15 @@ import { useState } from 'react'
 
 import type { AgentUserInteractionResponse } from '../../../types'
 import { useUiLanguage } from '../../../lib/i18n'
+import { PhiIcons } from '../../../icons'
+import { LabeledIconButton } from '../../../components/LabeledIconButton'
+import { chatCopy } from '../lib/chatCopy'
 import {
   isValidInstallLocation,
   missingToolPromptDraftForRequest,
   missingToolPromptResponse,
   reduceMissingToolPromptDraft,
+  resolveMissingToolStepSelection,
   type MissingToolId,
   type MissingToolPromptChoice,
   type MissingToolPromptDraft,
@@ -33,6 +37,7 @@ type MissingToolPromptCardProps = {
     response: AgentUserInteractionResponse,
     cancelled?: boolean
   ) => void
+  initialDraft?: MissingToolPromptDraft | null
 }
 
 const INSTALLABLE_TOOLS = new Set<MissingToolId>(['nextflow', 'java', 'jupyter', 'micromamba'])
@@ -53,17 +58,84 @@ function SummaryRow({ label, value }: { label: string; value: string }): React.J
   )
 }
 
-// One card owns the mutually exclusive candidate, manual-path, and reviewed-install states.
+function OptionRow({
+  selected,
+  ariaLabel,
+  primary,
+  secondary,
+  monospace = false,
+  onSelect
+}: {
+  selected: boolean
+  ariaLabel: string
+  primary: string
+  secondary: string
+  monospace?: boolean
+  onSelect: () => void
+}): React.JSX.Element {
+  return (
+    <Box
+      sx={{
+        border: '1px solid',
+        borderColor: selected ? 'primary.main' : 'divider',
+        borderRadius: 1.25,
+        bgcolor: selected ? 'action.selected' : 'background.paper',
+        px: 0.75,
+        py: 0.25
+      }}
+    >
+      <FormControlLabel
+        control={
+          <Radio
+            size="small"
+            checked={selected}
+            onChange={onSelect}
+            slotProps={{ input: { 'aria-label': ariaLabel } }}
+          />
+        }
+        label={
+          <Box sx={{ minWidth: 0, py: 0.35 }}>
+            <Typography
+              variant="body2"
+              sx={{
+                fontWeight: monospace ? 500 : 700,
+                lineHeight: 1.35,
+                ...(monospace ? { fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' } : {})
+              }}
+            >
+              {primary}
+            </Typography>
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ display: 'block', lineHeight: 1.35, mt: 0.15 }}
+            >
+              {secondary}
+            </Typography>
+          </Box>
+        }
+        sx={{ alignItems: 'flex-start', m: 0, width: '100%' }}
+      />
+    </Box>
+  )
+}
+
+/**
+ * Two-step missing-tool prompt sharing UserInteractionPanel's compact card chrome:
+ * Step 1: pick a detected candidate, choose "Install a new environment", or enter a custom path.
+ * Step 2 (only when "Install a new environment" is chosen): review install summary & optional location.
+ */
 // eslint-disable-next-line max-lines-per-function
 export function MissingToolPromptCard({
   request,
-  onRespond
+  onRespond,
+  initialDraft = null
 }: MissingToolPromptCardProps): React.JSX.Element {
   useUiLanguage()
-  const [savedDraft, setSavedDraft] = useState<MissingToolPromptDraft | null>(null)
+  const [savedDraft, setSavedDraft] = useState<MissingToolPromptDraft | null>(initialDraft)
   const draft = missingToolPromptDraftForRequest(request.requestId, savedDraft)
   const install = INSTALLABLE_TOOLS.has(request.tool.id) ? request.install : undefined
-  const enteredPath = draft.path.trim()
+  const selection = resolveMissingToolStepSelection(draft, request.candidates, Boolean(install))
   const trimmedInstallLocation = draft.installLocation.trim()
   const invalidInstallLocation = !isValidInstallLocation(draft.installLocation)
 
@@ -80,6 +152,15 @@ export function MissingToolPromptCard({
     onRespond(request.requestId, response, choice.kind === 'cancel')
   }
 
+  const submitStepOne = (): void => {
+    if (!selection) return
+    if (selection.kind === 'install') {
+      updateDraft({ type: 'review-install' })
+      return
+    }
+    respond(selection)
+  }
+
   return (
     <Paper
       variant="outlined"
@@ -90,206 +171,175 @@ export function MissingToolPromptCard({
         width: '100%',
         mb: 1,
         borderRadius: 2,
-        p: 1.5,
-        borderColor: 'warning.main',
-        bgcolor: 'background.paper'
+        p: 1.25,
+        borderColor: 'divider',
+        bgcolor: 'background.paper',
+        boxShadow: 'none',
+        maxHeight: 'min(52vh, 460px)',
+        overflowY: 'auto'
       }}
     >
-      <Stack spacing={1.5}>
-        <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+      <Stack spacing={1.25}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
           <Box sx={{ flex: 1, minWidth: 0 }}>
             <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-              {missingToolPromptCopy.requiredToolNotFound}
+              {draft.reviewingInstall && install
+                ? `${missingToolPromptCopy.installANewEnvironment} · ${request.tool.label}`
+                : missingToolPromptCopy.requiredToolNotFoundValue(request.tool.label)}
             </Typography>
+          </Box>
+          <LabeledIconButton
+            label={missingToolPromptCopy.cancel}
+            size="small"
+            onClick={() => respond({ kind: 'cancel' })}
+          >
+            <PhiIcons.action.close size={16} aria-hidden />
+          </LabeledIconButton>
+        </Box>
+
+        {!draft.reviewingInstall || !install ? (
+          <Stack spacing={0.75}>
             <Typography variant="body2" color="text.secondary">
               {missingToolPromptCopy.phiNeedsThisToolBeforeThePausedActionCanContinue}
             </Typography>
-          </Box>
-          <Button color="inherit" size="small" onClick={() => respond({ kind: 'cancel' })}>
-            {missingToolPromptCopy.cancel}
-          </Button>
-        </Box>
+            {request.rejectedPath ? (
+              <Alert severity="warning" variant="outlined" sx={{ py: 0 }}>
+                {missingToolPromptCopy.pathNotAccepted(request.rejectedPath.path)}{' '}
+                {missingToolPromptCopy.rejectReason[request.rejectedPath.reason]}
+              </Alert>
+            ) : null}
 
-        <SummaryRow label={missingToolPromptCopy.requiredTool} value={request.tool.label} />
-
-        {!draft.reviewingInstall ? (
-          <>
-            <Stack spacing={0.75}>
-              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
-                {missingToolPromptCopy.foundCandidates}
-              </Typography>
-              {request.candidates.length === 0 ? (
-                <Typography variant="body2" color="text.secondary">
-                  {missingToolPromptCopy.noCandidatesFound}
-                </Typography>
-              ) : (
-                request.candidates.map((candidate) => (
-                  <Box
+            {request.candidates.length > 0 || install ? (
+              <Stack spacing={0.5}>
+                {request.candidates.map((candidate) => (
+                  <OptionRow
                     key={`${candidate.source}:${candidate.path}`}
-                    sx={{
-                      border: '1px solid',
-                      borderColor:
-                        draft.candidatePath === candidate.path ? 'primary.main' : 'divider',
-                      borderRadius: 1.25,
-                      bgcolor:
-                        draft.candidatePath === candidate.path
-                          ? 'action.selected'
-                          : 'background.paper',
-                      px: 0.75,
-                      py: 0.25
-                    }}
-                  >
-                    <FormControlLabel
-                      control={
-                        <Radio
-                          size="small"
-                          checked={draft.candidatePath === candidate.path}
-                          onChange={() =>
-                            updateDraft({ type: 'select-candidate', path: candidate.path })
-                          }
-                          slotProps={{
-                            input: {
-                              'aria-label': `${missingToolPromptCopy.chooseCandidate}: ${candidate.path}`
-                            }
-                          }}
-                        />
-                      }
-                      label={
-                        <Box sx={{ minWidth: 0, py: 0.35 }}>
-                          <Typography
-                            variant="body2"
-                            sx={{ fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }}
-                          >
-                            {candidate.path}
-                          </Typography>
-                          <Typography variant="caption" color="text.secondary">
-                            {missingToolPromptCopy.source[candidate.source]}
-                            {candidate.version ? ` · ${candidate.version}` : ''}
-                          </Typography>
-                        </Box>
-                      }
-                      sx={{ alignItems: 'flex-start', m: 0, width: '100%' }}
-                    />
-                  </Box>
-                ))
-              )}
-              <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <Button
-                  size="small"
-                  variant="contained"
-                  disabled={!draft.candidatePath}
-                  onClick={() =>
-                    draft.candidatePath && respond({ kind: 'candidate', path: draft.candidatePath })
-                  }
-                >
-                  {missingToolPromptCopy.useSelectedCandidate}
-                </Button>
-              </Box>
-            </Stack>
-
-            <Stack spacing={0.75}>
-              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
-                {missingToolPromptCopy.enterAPath}
-              </Typography>
-              {request.rejectedPath ? (
-                <Alert severity="warning" variant="outlined" sx={{ py: 0 }}>
-                  {missingToolPromptCopy.pathNotAccepted(request.rejectedPath.path)}{' '}
-                  {missingToolPromptCopy.rejectReason[request.rejectedPath.reason]}
-                </Alert>
-              ) : null}
-              <TextField
-                fullWidth
-                size="small"
-                label={missingToolPromptCopy.environmentFolderOrAbsoluteExecutablePath}
-                helperText={missingToolPromptCopy.pathHelp}
-                value={draft.path}
-                onChange={(event) => updateDraft({ type: 'enter-path', path: event.target.value })}
-              />
-              <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <Button
-                  size="small"
-                  variant="contained"
-                  disabled={!enteredPath}
-                  onClick={() => respond({ kind: 'path', path: enteredPath })}
-                >
-                  {missingToolPromptCopy.useThisPath}
-                </Button>
-              </Box>
-            </Stack>
-          </>
-        ) : null}
-
-        {install ? (
-          <Box
-            sx={{
-              border: '1px solid',
-              borderColor: draft.reviewingInstall ? 'warning.main' : 'divider',
-              borderRadius: 1.25,
-              p: 1.25
-            }}
-          >
-            <Stack spacing={0.75}>
-              <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                {missingToolPromptCopy.installANewEnvironment}
-              </Typography>
+                    selected={selection?.kind === 'candidate' && selection.path === candidate.path}
+                    ariaLabel={`${missingToolPromptCopy.chooseCandidate}: ${candidate.path}`}
+                    primary={candidate.path}
+                    secondary={`${missingToolPromptCopy.source[candidate.source]}${candidate.version ? ` · ${candidate.version}` : ''}`}
+                    monospace
+                    onSelect={() => updateDraft({ type: 'select-candidate', path: candidate.path })}
+                  />
+                ))}
+                {install ? (
+                  <OptionRow
+                    selected={selection?.kind === 'install'}
+                    ariaLabel={missingToolPromptCopy.installANewEnvironment}
+                    primary={missingToolPromptCopy.installANewEnvironment}
+                    secondary={`${install.environment} · ${install.approximateSize}`}
+                    onSelect={() => updateDraft({ type: 'select-install' })}
+                  />
+                ) : null}
+              </Stack>
+            ) : (
               <Typography variant="caption" color="text.secondary">
-                {missingToolPromptCopy.installIsNeverAutomatic}
+                {missingToolPromptCopy.noCandidatesFound}
               </Typography>
-              <SummaryRow label={missingToolPromptCopy.environment} value={install.environment} />
-              <SummaryRow label={missingToolPromptCopy.what} value={install.packages.join(', ')} />
-              <SummaryRow label={missingToolPromptCopy.where} value={install.location} />
-              <SummaryRow
-                label={missingToolPromptCopy.approximateSize}
-                value={install.approximateSize}
-              />
-              {draft.reviewingInstall ? (
-                <TextField
-                  size="small"
-                  fullWidth
-                  label={missingToolPromptCopy.customInstallLocationLabel}
-                  placeholder={install.location}
-                  value={draft.installLocation}
-                  error={invalidInstallLocation}
-                  helperText={
-                    invalidInstallLocation
-                      ? missingToolPromptCopy.customInstallLocationError
-                      : undefined
-                  }
-                  onChange={(event) =>
-                    updateDraft({ type: 'enter-install-location', location: event.target.value })
-                  }
+            )}
+
+            <TextField
+              fullWidth
+              size="small"
+              label={missingToolPromptCopy.enterAPath}
+              placeholder={missingToolPromptCopy.environmentFolderOrAbsoluteExecutablePath}
+              value={draft.path}
+              onChange={(event) => updateDraft({ type: 'enter-path', path: event.target.value })}
+            />
+
+            <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1, pt: 0.25 }}>
+              <Button color="inherit" size="small" onClick={() => respond({ kind: 'cancel' })}>
+                {missingToolPromptCopy.cancel}
+              </Button>
+              <Button
+                size="small"
+                variant="contained"
+                disabled={!selection}
+                onClick={submitStepOne}
+              >
+                {selection?.kind === 'install' ? chatCopy.next : chatCopy.submit}
+              </Button>
+            </Box>
+          </Stack>
+        ) : (
+          <Stack spacing={1}>
+            <Typography variant="caption" color="text.secondary">
+              {missingToolPromptCopy.installIsNeverAutomatic}
+            </Typography>
+            <Box
+              sx={{
+                border: '1px solid',
+                borderColor: 'divider',
+                borderRadius: 1.25,
+                p: 1
+              }}
+            >
+              <Stack spacing={0.5}>
+                <SummaryRow label={missingToolPromptCopy.environment} value={install.environment} />
+                <SummaryRow
+                  label={missingToolPromptCopy.what}
+                  value={install.packages.join(', ')}
                 />
-              ) : null}
-              <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1 }}>
-                {draft.reviewingInstall ? (
-                  <>
-                    <Button size="small" onClick={() => updateDraft({ type: 'close-install' })}>
-                      {missingToolPromptCopy.back}
-                    </Button>
-                    <Button
-                      size="small"
-                      variant="contained"
-                      color="warning"
-                      disabled={invalidInstallLocation}
-                      onClick={() =>
-                        respond({
-                          kind: 'install',
-                          ...(trimmedInstallLocation ? { location: trimmedInstallLocation } : {})
-                        })
-                      }
-                    >
-                      {missingToolPromptCopy.confirmInstallation}
-                    </Button>
-                  </>
-                ) : (
-                  <Button size="small" onClick={() => updateDraft({ type: 'review-install' })}>
-                    {missingToolPromptCopy.reviewInstallation}
-                  </Button>
-                )}
+                <SummaryRow label={missingToolPromptCopy.where} value={install.location} />
+                <SummaryRow
+                  label={missingToolPromptCopy.approximateSize}
+                  value={install.approximateSize}
+                />
+              </Stack>
+            </Box>
+            <TextField
+              size="small"
+              fullWidth
+              label={missingToolPromptCopy.customInstallLocationLabel}
+              placeholder={install.location}
+              value={draft.installLocation}
+              error={invalidInstallLocation}
+              helperText={
+                invalidInstallLocation
+                  ? missingToolPromptCopy.customInstallLocationError
+                  : undefined
+              }
+              onChange={(event) =>
+                updateDraft({ type: 'enter-install-location', location: event.target.value })
+              }
+            />
+            <Box
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 1,
+                pt: 0.25
+              }}
+            >
+              <Button
+                size="small"
+                color="inherit"
+                onClick={() => updateDraft({ type: 'close-install' })}
+              >
+                {chatCopy.previous}
+              </Button>
+              <Box sx={{ display: 'flex', gap: 1 }}>
+                <Button color="inherit" size="small" onClick={() => respond({ kind: 'cancel' })}>
+                  {missingToolPromptCopy.cancel}
+                </Button>
+                <Button
+                  size="small"
+                  variant="contained"
+                  disabled={invalidInstallLocation}
+                  onClick={() =>
+                    respond({
+                      kind: 'install',
+                      ...(trimmedInstallLocation ? { location: trimmedInstallLocation } : {})
+                    })
+                  }
+                >
+                  {missingToolPromptCopy.confirmInstallation}
+                </Button>
               </Box>
-            </Stack>
-          </Box>
-        ) : null}
+            </Box>
+          </Stack>
+        )}
       </Stack>
     </Paper>
   )

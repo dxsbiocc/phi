@@ -39,13 +39,17 @@ const nextflowRequest: MissingToolPromptRequest = {
   }
 }
 
-function render(request: MissingToolPromptRequest): string {
+function render(
+  request: MissingToolPromptRequest,
+  initialDraft?: ReturnType<typeof createMissingToolPromptDraft> | null
+): string {
   return renderToStaticMarkup(
     createElement(
       ThemeProvider,
       { theme: createTheme() },
       createElement(MissingToolPromptCard, {
         request,
+        initialDraft,
         onRespond: () => undefined
       })
     )
@@ -54,7 +58,7 @@ function render(request: MissingToolPromptRequest): string {
 
 test.afterEach(() => setUiLanguage('en'))
 
-test('missing-tool chat card renders candidates, path entry, install summary, and cancel in English', () => {
+test('missing-tool step 1 renders compact candidates, install option, and path entry without dumping install details', () => {
   setUiLanguage('en')
   const markup = render(nextflowRequest)
 
@@ -65,29 +69,40 @@ test('missing-tool chat card renders candidates, path entry, install summary, an
   assert.match(markup, /Enter a path/)
   assert.match(markup, /Environment folder or absolute executable path/)
   assert.match(markup, /Install a new environment/)
-  assert.match(markup, /What/)
-  assert.match(markup, /nextflow, openjdk &gt;=17/)
-  assert.match(markup, /Where/)
-  assert.ok(markup.includes('/data/lab/.phi/runtime/envs/phi-nextflow'))
-  assert.match(markup, /Approximate size/)
-  assert.match(markup, /650 MB/)
+  assert.match(markup, /phi-nextflow · 650 MB/)
+  assert.doesNotMatch(markup, /nextflow, openjdk &gt;=17/)
   assert.match(markup, />Cancel</)
 })
 
-test('missing-tool chat card localizes its controls and source labels in Simplified Chinese', () => {
-  setUiLanguage('zh-CN')
-  const markup = render(nextflowRequest)
+test('missing-tool step 2 shows full install summary and custom location input in English and Chinese', () => {
+  const reviewDraft = reduceMissingToolPromptDraft(
+    createMissingToolPromptDraft(nextflowRequest.requestId),
+    { type: 'review-install' }
+  )
 
-  assert.match(markup, /aria-label="缺少必需工具：Nextflow"/)
-  assert.match(markup, /找到的候选路径/)
-  assert.match(markup, /Conda 环境/)
-  assert.match(markup, /输入路径/)
-  assert.match(markup, /环境目录或可执行文件的绝对路径/)
-  assert.match(markup, /安装新环境/)
-  assert.match(markup, /安装内容/)
-  assert.match(markup, /安装位置/)
-  assert.match(markup, /预计大小/)
-  assert.match(markup, />取消</)
+  setUiLanguage('en')
+  const enMarkup = render(nextflowRequest, reviewDraft)
+  assert.match(enMarkup, /Install a new environment/)
+  assert.match(enMarkup, /What/)
+  assert.match(enMarkup, /nextflow, openjdk &gt;=17/)
+  assert.match(enMarkup, /Where/)
+  assert.ok(enMarkup.includes('/data/lab/.phi/runtime/envs/phi-nextflow'))
+  assert.match(enMarkup, /Approximate size/)
+  assert.match(enMarkup, /650 MB/)
+
+  setUiLanguage('zh-CN')
+  const zhStep1 = render(nextflowRequest)
+  assert.match(zhStep1, /aria-label="缺少必需工具：Nextflow"/)
+  assert.match(zhStep1, /Conda 环境/)
+  assert.match(zhStep1, /输入路径/)
+  assert.match(zhStep1, /环境目录或可执行文件的绝对路径/)
+  assert.match(zhStep1, /安装新环境/)
+  assert.match(zhStep1, />取消</)
+
+  const zhStep2 = render(nextflowRequest, reviewDraft)
+  assert.match(zhStep2, /安装内容/)
+  assert.match(zhStep2, /安装位置/)
+  assert.match(zhStep2, /预计大小/)
 })
 
 test('a rejected path is shown with its reason when Phi asks again', () => {
