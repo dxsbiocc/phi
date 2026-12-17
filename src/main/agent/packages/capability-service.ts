@@ -508,7 +508,11 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
           category: v.entry.category,
           ...(rawWk !== undefined ? { wrapperKind: rawWk as WrapperKind } : {})
         })
-        if (!meta.wrapperKind) {
+        const hasDeclaredKindOrCategory =
+          (typeof rawWk === 'string' && rawWk.trim().length > 0) ||
+          (rawWk !== undefined && typeof rawWk !== 'string') ||
+          (typeof v.entry.category === 'string' && v.entry.category.trim().length > 0)
+        if (!meta.wrapperKind && hasDeclaredKindOrCategory) {
           preferred.delete(k)
           continue
         }

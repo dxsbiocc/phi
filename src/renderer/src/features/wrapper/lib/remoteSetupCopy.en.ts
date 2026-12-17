@@ -92,6 +92,11 @@ export const remoteSetupEnglish = {
   sshPartial: 'SSH connected; some checks need attention',
   checkCompletedWithWarnings: 'Check completed with warnings',
   checkPassed: 'Check passed',
+  readinessVerified: 'Verified',
+  readinessDeferred: 'Deferred / Warnings',
+  readinessBlocked: 'Blocked',
+  deferredNotice:
+    'Some checks were skipped or deferred to compute nodes / launch setup and have not been verified yet.',
   checkedAtPrefix: 'Checked at: ',
   runtimeRootCheck: 'Runtime Root Check',
   editServer: 'Edit server',
@@ -121,33 +126,19 @@ export const remoteSetupEnglish = {
   cancel: 'Cancel',
   continuePasswordless: 'Continue key-based login setup',
   saveChanges: 'Save changes',
-  managedByPhi: 'Managed by Phi',
-  jupyterDetection:
-    'Detect existing Jupyter on the server (PATH or conda), then use Phi management if none is found',
-  installedInRuntimeRoot: 'Installed by Phi in the runtime directory',
-  detectFromServerPath: 'Detect automatically from the server PATH',
   dockerPathError: 'The Docker path must point to an executable named docker',
   singularityPathError: 'The path must point to an executable named singularity or apptainer',
   environmentSettings: 'Environment Settings',
   environmentOverrideHelp:
     'Leave blank for Phi management. Only explicitly entered paths override the defaults.',
   defaultRuntimeEnvironment: 'Default runtime environment',
-  defaultRuntimeRoot: 'Default: ~/.phi/runtime',
   sharedEnvRootsLabel: 'Shared read-only environment search roots',
   sharedEnvRootsPlaceholder: '/shared/phi-runtime or lab shared environment directory',
-  sharedEnvRootsHelp:
-    'Optional absolute paths on this server. Matching environments in these directories are reused read-only before building new ones.',
   addSharedEnvRoot: 'Add path',
-  sharedEnvRootsEmpty: 'No shared environment directories configured.',
   sharedRefRootLabel: 'Shared reference library path (writable)',
   sharedRefRootPlaceholder: '/data/phi-resources',
-  sharedRefRootHelp:
-    'Optional absolute directory on this server for storing reusable reference genomes and indexes.',
   readOnlyRefRootsLabel: 'External read-only reference directories (optional)',
   readOnlyRefRootsPlaceholder: '/shared/igenomes or /refdata',
-  readOnlyRefRootsHelp:
-    'Optional existing reference directories on this server. Phi indexes them read-only and never writes to them.',
-  readOnlyRefRootsEmpty: 'No external read-only reference directories configured.',
   environmentSettingsSaved: 'Server environment settings saved.',
   autoDetect: 'Auto-detect',
   phiManaged: 'Phi-managed',
@@ -393,7 +384,6 @@ export const remoteSetupEnglish = {
   auxiliaryCapabilities: (reasons: readonly string[]) =>
     `Auxiliary capabilities: ${reasons.join('; ') || 'Partially unavailable'}`,
   toolPath: (label: string) => `${label} path`,
-  defaultValue: (value: string) => `Default: ${value}`,
   configureHost: (label: string) => `Configure ${label}`,
   retestFailedHost: (label: string) => `Connection failed, retest ${label}`,
   testingHost: (label: string) => `Testing ${label}`,

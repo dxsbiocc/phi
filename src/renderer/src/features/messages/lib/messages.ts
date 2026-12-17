@@ -9,6 +9,7 @@ import { messagesCopy } from './messagesCopy'
 
 export type MessageKind = 'package-update' | 'app-update' | 'system-notice'
 export type SystemNoticeSeverity = 'error' | 'warning' | 'info' | 'success'
+export type MessageTab = 'all' | 'unread' | 'read'
 
 export interface SystemNoticeItem {
   id: string
@@ -71,6 +72,50 @@ export function orderMessagesByReadState(
     group.push(message)
   }
   return [...unread, ...read]
+}
+
+export function filterMessagesByTab(
+  messages: readonly Message[],
+  readIds: ReadonlySet<string>,
+  tab: MessageTab
+): Message[] {
+  if (tab === 'unread') {
+    return messages.filter((message) => !readIds.has(message.id))
+  }
+  if (tab === 'read') {
+    return messages.filter((message) => readIds.has(message.id))
+  }
+  return [...messages]
+}
+
+const PACKAGE_ICON_COLORS: Record<PackageManagerType, string> = {
+  plugin: '#3B8A56',
+  skill: '#3B7BB8',
+  wrapper: '#009B7D',
+  mcp: '#3574B0'
+}
+
+const NOTICE_ICON_COLORS: Record<SystemNoticeSeverity, string> = {
+  error: '#D12929',
+  warning: '#C27400',
+  info: '#2563EB',
+  success: '#16834A'
+}
+
+const APP_UPDATE_COLOR = '#7353CC'
+
+export function messageAccentColor(
+  kind: MessageKind,
+  packageType?: PackageManagerType,
+  noticeSeverity?: SystemNoticeSeverity
+): string {
+  if (kind === 'system-notice') {
+    return NOTICE_ICON_COLORS[noticeSeverity ?? 'info']
+  }
+  if (kind === 'package-update') {
+    return PACKAGE_ICON_COLORS[packageType ?? 'skill']
+  }
+  return APP_UPDATE_COLOR
 }
 
 function appUpdateStatusLabel(

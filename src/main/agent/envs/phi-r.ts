@@ -398,9 +398,19 @@ async function ensurePhiREnvironmentImpl(options: EnsurePhiROptions): Promise<En
   const lockDigest = createHash('sha256').update(JSON.stringify(platformLock)).digest('hex')
   if (existsSync(markerPath) && existsSync(rHome) && existsSync(libPath)) {
     try {
-      const marker = JSON.parse(await readFile(markerPath, 'utf8')) as { lockDigest?: string }
+      const marker = JSON.parse(await readFile(markerPath, 'utf8')) as {
+        lockDigest?: string
+        rHome?: string
+      }
       if (marker.lockDigest === lockDigest) {
         await relocatePortableRHome(rHome, options.platform)
+        if (marker.rHome !== rHome) {
+          await writeFile(
+            markerPath,
+            JSON.stringify({ ...marker, rHome }, null, 2) + '\n',
+            'utf8'
+          ).catch(() => undefined)
+        }
         emit({ phase: 'done', percent: 100, message: `R ${options.lock.r} environment ready` })
         return {
           envId: options.envId,
@@ -537,7 +547,7 @@ async function ensurePhiREnvironmentImpl(options: EnsurePhiROptions): Promise<En
     await writeFile(
       join(stagingEnv, '.phi-r-ready.json'),
       JSON.stringify(
-        { lockDigest, r: options.lock.r, bioconductor: options.lock.bioconductor },
+        { lockDigest, r: options.lock.r, bioconductor: options.lock.bioconductor, rHome },
         null,
         2
       ) + '\n',

@@ -154,9 +154,9 @@ export async function ensureMicromambaPath(options: EnsureMicromambaOptions = {}
   const task = (async () => {
     const urls = options.artifact?.urls ?? defaultMicromambaUrls(platform, version)
     const sha256 = options.artifact?.sha256 ?? PINNED_MICROMAMBA_SHA256[platform]?.[version] ?? ''
-    if (!sha256) {
+    if (!sha256.trim()) {
       throw new Error(
-        `no pinned sha256 configured for micromamba ${version} on ${platform}; provide artifact metadata or upload to ${PHI_ARTIFACTS_BASE_URL}/tools/micromamba/${version}/`
+        `No pinned micromamba SHA-256 checksum is configured for ${platform}@${version}; provide artifact.sha256, upload to ${PHI_ARTIFACTS_BASE_URL}/tools/micromamba/${version}/, or configure an explicit micromamba binary path.`
       )
     }
 

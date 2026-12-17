@@ -617,11 +617,11 @@ const CONTAINER_RUN_VALUE_FLAGS = new Set(
   )
 )
 const APPTAINER_VALUE_FLAGS = new Set(
-  '-B --bind --pwd --env --env-file -H --home -W --workdir --overlay -S --scratch --mount'.split(' ')
+  '-B --bind --pwd --env --env-file -H --home -W --workdir --overlay -S --scratch --mount'.split(
+    ' '
+  )
 )
-const CONDA_RUN_VALUE_FLAGS = new Set(
-  '-p --prefix -n --name -r --root-prefix --cwd'.split(' ')
-)
+const CONDA_RUN_VALUE_FLAGS = new Set('-p --prefix -n --name -r --root-prefix --cwd'.split(' '))
 
 function skipFlagsUntilPositional(
   tokens: readonly ParsedBashToken[],
@@ -693,11 +693,7 @@ function extractSegmentCommandTerms(
       idx = advancePastWrapper(tokens, lower, idx)
       continue
     }
-    if (
-      CONTAINER_RUN_BINS.has(lower) ||
-      APPTAINER_BINS.has(lower) ||
-      CONDA_RUN_BINS.has(lower)
-    ) {
+    if (CONTAINER_RUN_BINS.has(lower) || APPTAINER_BINS.has(lower) || CONDA_RUN_BINS.has(lower)) {
       const innerIdx = advancePastContainerOrEnvRunner(tokens, lower, idx)
       if (innerIdx !== undefined) {
         idx = innerIdx

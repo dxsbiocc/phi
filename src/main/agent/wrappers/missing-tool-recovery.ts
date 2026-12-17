@@ -14,7 +14,7 @@ export interface MissingToolCandidate {
   version?: string
 }
 
-export type WrapperRecoverableTool = 'nextflow' | 'docker' | 'singularity'
+export type WrapperRecoverableTool = 'nextflow' | 'micromamba' | 'docker' | 'singularity'
 
 export interface RemoteWrapperToolRecoveryInput {
   runtimeSessionId: string
@@ -22,6 +22,7 @@ export interface RemoteWrapperToolRecoveryInput {
   profile: RemoteContainerRuntime
   report: RemoteDoctorReport
   installLocation: string
+  micromambaInstallLocation?: string
 }
 
 export interface RemoteWrapperToolRecoveryDependencies {
@@ -32,7 +33,8 @@ export interface RemoteWrapperToolRecoveryDependencies {
     path: string
   ): Promise<{ ok: true; path: string } | { ok: false; error: MissingToolRejectReason }>
   save(tool: WrapperRecoverableTool, path: string): Promise<void>
-  installNextflow(): Promise<string>
+  installNextflow(location?: string): Promise<string>
+  installMicromamba?(location?: string): Promise<string>
   rerun(): Promise<RemoteDoctorReport>
 }
 
@@ -58,7 +60,14 @@ function requiredTool(
     return { id: 'nextflow', promptId: 'nextflow', label: 'Nextflow', installable: true }
   }
   if (!failed(report, 'runtime')) return undefined
-  if (profile === 'conda') return undefined
+  if (profile === 'conda') {
+    return {
+      id: 'micromamba',
+      promptId: 'micromamba',
+      label: 'Conda / micromamba',
+      installable: true
+    }
+  }
   if (profile === 'docker') {
     return { id: 'docker', promptId: 'docker', label: 'Docker', installable: false }
   }
@@ -73,20 +82,29 @@ function requiredTool(
 function promptRequest(
   input: RemoteWrapperToolRecoveryInput,
   tool: RequiredTool,
-  candidates: MissingToolCandidate[]
+  candidates: MissingToolCandidate[],
+  canInstall: boolean
 ): MissingToolPrompt {
   return {
     runtimeSessionId: input.runtimeSessionId,
     tool: { id: tool.promptId, label: tool.label },
     candidates,
-    ...(tool.installable
+    ...(canInstall
       ? {
-          install: {
-            environment: 'phi-nextflow',
-            location: input.installLocation,
-            packages: ['nextflow', 'openjdk>=17'],
-            approximateSize: 'about 350 MiB download'
-          }
+          install:
+            tool.id === 'micromamba'
+              ? {
+                  environment: 'phi-micromamba',
+                  location: input.micromambaInstallLocation ?? input.installLocation,
+                  packages: ['micromamba'],
+                  approximateSize: 'about 12 MiB download'
+                }
+              : {
+                  environment: 'phi-nextflow',
+                  location: input.installLocation,
+                  packages: ['nextflow', 'openjdk>=17'],
+                  approximateSize: 'about 350 MiB download'
+                }
         }
       : {})
   }
@@ -97,6 +115,25 @@ function declined(tool: RequiredTool): RemoteWrapperToolRecoveryResult {
     status: 'blocked',
     error: `${tool.label} is missing and the user declined to choose or install it.`
   }
+}
+
+function canInstallTool(
+  tool: RequiredTool,
+  dependencies: RemoteWrapperToolRecoveryDependencies
+): boolean {
+  if (!tool.installable) return false
+  return tool.id === 'micromamba' ? Boolean(dependencies.installMicromamba) : true
+}
+
+function installSelectedTool(
+  tool: RequiredTool,
+  location: string | undefined,
+  dependencies: RemoteWrapperToolRecoveryDependencies
+): Promise<string> | undefined {
+  if (!canInstallTool(tool, dependencies)) return undefined
+  return tool.id === 'micromamba'
+    ? dependencies.installMicromamba?.(location)
+    : dependencies.installNextflow(location)
 }
 
 const MAX_PROMPTS = 3
@@ -112,15 +149,16 @@ export async function recoverRemoteWrapperTools(
     if (!tool) return { status: 'ready', report: current }
     const candidates = await dependencies.search(tool.id).catch(() => [])
     const choice = await dependencies.prompt({
-      ...promptRequest(input, tool, candidates),
+      ...promptRequest(input, tool, candidates, canInstallTool(tool, dependencies)),
       ...(rejectedPath ? { rejectedPath } : {})
     })
     rejectedPath = undefined
     if (choice.action === 'cancel') return declined(tool)
     let path: string
     if (choice.action === 'install') {
-      if (!tool.installable) return declined(tool)
-      path = await dependencies.installNextflow()
+      const installPromise = installSelectedTool(tool, choice.location, dependencies)
+      if (!installPromise) return declined(tool)
+      path = await installPromise
     } else {
       const validation = await dependencies.validate(tool.id, choice.path)
       if (!validation.ok) {

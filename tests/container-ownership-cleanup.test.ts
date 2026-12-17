@@ -1,30 +1,62 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
+import nodeTest from 'node:test'
+import { fileURLToPath } from 'node:url'
 
-import { createSession } from '../src/main/agent/engine/in-process/session-creation'
-import {
-  abortSession,
-  cancelSessionShellJob,
-  disposeSession,
-  listSessionShellJobs
-} from '../src/main/agent/engine/in-process/session-runtime'
-import { sessions } from '../src/main/agent/engine/in-process/state'
-import {
-  terminateOwnedBackgroundProcesses,
-  terminateOwnedContainers
-} from '../src/main/agent/engine/in-process/process-cleanup'
-import {
+import { resolveBunExecutable } from '../src/main/agent/engine/bun-executable'
+
+const bunRuntime = 'Bun' in globalThis
+if (!bunRuntime) {
+  nodeTest('container ownership cleanup suite (via Bun runtime)', () => {
+    const result = spawnSync(resolveBunExecutable(), ['test', fileURLToPath(import.meta.url)], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      timeout: 180_000
+    })
+    assert.equal(
+      result.status,
+      0,
+      `Bun test failed (status=${result.status}):\nSTDOUT:\n${result.stdout}\nSTDERR:\n${result.stderr}`
+    )
+  })
+}
+const test: typeof nodeTest = bunRuntime
+  ? nodeTest
+  : ((() => undefined) as unknown as typeof nodeTest)
+
+const { createSession } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/session-creation')
+  : ({} as typeof import('../src/main/agent/engine/in-process/session-creation'))
+const { abortSession, cancelSessionShellJob, disposeSession, listSessionShellJobs } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/session-runtime')
+  : ({} as typeof import('../src/main/agent/engine/in-process/session-runtime'))
+const { sessions } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/state')
+  : ({} as typeof import('../src/main/agent/engine/in-process/state'))
+const { terminateOwnedBackgroundProcesses, terminateOwnedContainers } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/process-cleanup')
+  : ({} as typeof import('../src/main/agent/engine/in-process/process-cleanup'))
+const {
   PHI_CONTAINER_AGENT_RUN_LABEL,
   PHI_CONTAINER_SESSION_LABEL,
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
   ensureContainerOwnershipShimDir
-} from '../src/main/agent/engine/phi-extension'
+} = bunRuntime
+  ? await import('../src/main/agent/engine/phi-extension')
+  : ({} as typeof import('../src/main/agent/engine/phi-extension'))
 
 function createFakeDockerRuntime(rootDir: string): {
   binDir: string
@@ -384,39 +416,42 @@ test('integration: createSession -> bash async nested script calling docker run 
   }
 })
 
-test('detached container surfaces while another async bash job is running, while foreground container is deduplicated by toolCallId', { skip: process.platform === 'win32' }, async () => {
-  const root = mkdtempSync(join(tmpdir(), 'phi-detached-ctr-'))
-  const binDir = join(root, 'bin')
-  mkdirSync(binDir, { recursive: true })
-  const sessionId = `sess-det-${Date.now()}`
-  try {
-    const { listOrphanedSessionShellJobs } = await import(
-      '../src/main/agent/engine/in-process/orphaned-shell-jobs'
-    )
-    writeFileSync(
-      join(binDir, 'docker'),
-      [
-        '#!/bin/sh',
-        'printf "ctr1111\\tbusybox\\t\\"sleep 60\\"\\tcall-tracked\\n"',
-        'printf "ctr2222\\tnginx\\t\\"nginx -g daemon off\\"\\tcall-detached\\n"'
-      ].join('\n') + '\n',
-      { mode: 0o755 }
-    )
-    const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` }
-    const jobs = await listOrphanedSessionShellJobs({
-      sessionId,
-      isStreaming: false,
-      trackedPids: [999999],
-      trackedToolCallIds: new Set(['call-tracked']),
-      containerRuntimeBins: ['docker'],
-      env
-    })
-    assert.deepEqual(
-      jobs.map((j) => j.jobId),
-      ['container:docker:ctr2222'],
-      'detached container must appear while tracked foreground container is deduplicated'
-    )
-  } finally {
-    rmSync(root, { recursive: true, force: true })
+test(
+  'detached container surfaces while another async bash job is running, while foreground container is deduplicated by toolCallId',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'phi-detached-ctr-'))
+    const binDir = join(root, 'bin')
+    mkdirSync(binDir, { recursive: true })
+    const sessionId = `sess-det-${Date.now()}`
+    try {
+      const { listOrphanedSessionShellJobs } =
+        await import('../src/main/agent/engine/in-process/orphaned-shell-jobs')
+      writeFileSync(
+        join(binDir, 'docker'),
+        [
+          '#!/bin/sh',
+          'printf "ctr1111\\tbusybox\\t\\"sleep 60\\"\\tcall-tracked\\n"',
+          'printf "ctr2222\\tnginx\\t\\"nginx -g daemon off\\"\\tcall-detached\\n"'
+        ].join('\n') + '\n',
+        { mode: 0o755 }
+      )
+      const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` }
+      const jobs = await listOrphanedSessionShellJobs({
+        sessionId,
+        isStreaming: false,
+        trackedPids: [999999],
+        trackedToolCallIds: new Set(['call-tracked']),
+        containerRuntimeBins: ['docker'],
+        env
+      })
+      assert.deepEqual(
+        jobs.map((j) => j.jobId),
+        ['container:docker:ctr2222'],
+        'detached container must appear while tracked foreground container is deduplicated'
+      )
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   }
-})
+)

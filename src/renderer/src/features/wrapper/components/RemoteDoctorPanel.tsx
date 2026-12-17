@@ -123,15 +123,34 @@ export function RemoteDoctorPanel({
   )
   const runtimeRootError = Boolean(rootCheck?.hardErrors.length || cachedRoot?.hasHardError)
   const hasWarning =
+    report.readiness === 'deferred' ||
     report.checks.some((check) => check.status === 'warning') ||
     runtimeRootUnchecked ||
     cachedRootIssue ||
     Boolean(rootCheck && (rootCheck.status !== 'checked' || rootCheck.warnings.length > 0))
+  const effectiveReadiness: 'verified' | 'deferred' | 'blocked' =
+    !sshOk || !report.ok || runtimeRootError || report.readiness === 'blocked'
+      ? 'blocked'
+      : hasWarning
+        ? 'deferred'
+        : 'verified'
+  const readinessChipColor: 'success' | 'warning' | 'error' =
+    effectiveReadiness === 'verified'
+      ? 'success'
+      : effectiveReadiness === 'deferred'
+        ? 'warning'
+        : 'error'
+  const readinessChipLabel =
+    effectiveReadiness === 'verified'
+      ? remoteSetupCopy.readinessVerified
+      : effectiveReadiness === 'deferred'
+        ? remoteSetupCopy.readinessDeferred
+        : remoteSetupCopy.readinessBlocked
   const summary = !sshOk
     ? remoteSetupCopy.sshFailed
-    : !report.ok || runtimeRootError
+    : effectiveReadiness === 'blocked'
       ? remoteSetupCopy.sshPartial
-      : hasWarning
+      : effectiveReadiness === 'deferred'
         ? remoteSetupCopy.checkCompletedWithWarnings
         : remoteSetupCopy.checkPassed
   const checkedAt = new Date(report.checkedAt)
@@ -142,6 +161,7 @@ export function RemoteDoctorPanel({
         <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
           {summary}
         </Typography>
+        <Chip size="small" color={readinessChipColor} label={readinessChipLabel} />
         <Typography variant="caption" color="text.secondary">
           {remoteSetupCopy.checkedAtPrefix}
           {Number.isNaN(checkedAt.getTime())
@@ -154,6 +174,11 @@ export function RemoteDoctorPanel({
           </Button>
         ) : null}
       </Stack>
+      {effectiveReadiness === 'deferred' ? (
+        <Alert severity="warning" sx={{ mt: 1, py: 0.25 }}>
+          {remoteSetupCopy.deferredNotice}
+        </Alert>
+      ) : null}
       <Divider sx={{ my: 1 }} />
       {report.capabilityProfile && (
         <>

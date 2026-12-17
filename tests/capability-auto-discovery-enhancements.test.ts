@@ -808,7 +808,14 @@ test('Discovery ranking: BM25F ranks 10x workflow and SingleCell specialist in t
       counts: { type: 'directory', path: 'counts', primary: true }
     }
   })
-  assert.deepEqual(extractedTools, ['alevin', 'cellranger', 'kallisto', 'simpleaf', 'star', 'starsolo'])
+  assert.deepEqual(extractedTools, [
+    'alevin',
+    'cellranger',
+    'kallisto',
+    'simpleaf',
+    'star',
+    'starsolo'
+  ])
 
   const parsedCatalog = sessionCapabilityCatalog({
     generation: 'g1',
@@ -878,7 +885,8 @@ test('Discovery ranking: BM25F ranks 10x workflow and SingleCell specialist in t
       phiAgents: [
         {
           name: 'SingleCell',
-          description: 'Single-cell RNA-seq analysis specialist for 10x datasets and cell-cycle/pathway scoring',
+          description:
+            'Single-cell RNA-seq analysis specialist for 10x datasets and cell-cycle/pathway scoring',
           pluginId: 'single-cell',
           invocation: 'tool'
         } as never
@@ -906,7 +914,10 @@ test('Discovery ranking: BM25F ranks 10x workflow and SingleCell specialist in t
     mode: 'inject'
   })
   const genericTop2 = genericDelivery.delivered.slice(0, 2).map((item) => item.capability.id)
-  assert.ok(genericTop2.includes('nf-core/workflows/scrnaseq'), `expected workflow in top-2, got ${genericTop2}`)
+  assert.ok(
+    genericTop2.includes('nf-core/workflows/scrnaseq'),
+    `expected workflow in top-2, got ${genericTop2}`
+  )
   assert.ok(genericTop2.includes('SingleCell'), `expected SingleCell in top-2, got ${genericTop2}`)
 
   // 4. Concrete tool mention ("STARsolo") resolves nf-core/workflows/scrnaseq to #1 deterministically
@@ -1062,9 +1073,8 @@ test('Adversarial: BM25 cache hits on stable catalog reference, invalidates on m
 })
 
 test('extractWrapperManifestTools reads sibling nextflow_schema.json enums and tool *_options sections', async () => {
-  const { extractWrapperManifestTools } = await import(
-    '../src/main/agent/wrappers/composition/manifest'
-  )
+  const { extractWrapperManifestTools } =
+    await import('../src/main/agent/wrappers/composition/manifest')
   const dir = mkdtempSync(join(tmpdir(), 'phi-nf-schema-'))
   try {
     writeFileSync(

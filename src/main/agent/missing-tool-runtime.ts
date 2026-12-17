@@ -11,7 +11,9 @@ import type { ResolveMissingRemoteJupyter } from './notebook/remote-kernelspec-a
 import type { Project } from './projects'
 import { remoteDoctor } from './remote-doctor'
 import { readHostRemoteEnvironmentPaths } from './remote-environment-store'
+import { installRemoteMicromambaForHost } from './remote-micromamba-settings'
 import { installRemoteNextflow } from './remote-nextflow-install'
+import { resolveRemoteRuntimeRoot } from './remote-runtime-root'
 import { saveRemoteEnvironmentSetting } from './remote-runtime-root-settings'
 import { readHostRuntimeRoot } from './remote-runtime-root-store'
 import type { RemoteSshSession } from './wrappers/remote-ssh-session'
@@ -42,6 +44,7 @@ type RuntimeRootResolution = { configured: string }
 
 export interface MissingToolRuntimeDependencies {
   agentDir: string
+  installRemoteMicromamba?: typeof installRemoteMicromambaForHost
   prompt(
     input: MissingToolPrompt,
     options?: { signal?: AbortSignal }
@@ -86,8 +89,10 @@ function candidateSource(
   return 'common'
 }
 
-function toolNames(tool: 'nextflow' | 'docker' | 'singularity'): string[] {
-  return tool === 'singularity' ? ['singularity', 'apptainer'] : [tool]
+function toolNames(tool: 'nextflow' | 'micromamba' | 'docker' | 'singularity'): string[] {
+  if (tool === 'singularity') return ['singularity', 'apptainer']
+  if (tool === 'micromamba') return ['micromamba', 'mamba', 'conda']
+  return [tool]
 }
 
 function promptCandidates(
@@ -281,7 +286,7 @@ async function hasSupportedRemoteJava(
 }
 
 async function validateRemoteToolChoice(
-  tool: 'nextflow' | 'docker' | 'singularity',
+  tool: 'nextflow' | 'micromamba' | 'docker' | 'singularity',
   enteredPath: string,
   cwd: string,
   execution: ReturnType<typeof remoteSessionMissingToolExecution>,
@@ -656,7 +661,8 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
             runtime: input.profile,
             ...(runtimeRootOverride ? { runtimeRootOverride } : {}),
             ...(hpc.nextflowBin ? { nextflowBin: hpc.nextflowBin } : {}),
-            ...(hpc.containerRuntimeBin ? { containerRuntimeBin: hpc.containerRuntimeBin } : {})
+            ...(hpc.containerRuntimeBin ? { containerRuntimeBin: hpc.containerRuntimeBin } : {}),
+            ...(hpc.micromambaBin ? { micromambaBin: hpc.micromambaBin } : {})
           },
           {
             agentDir: deps.agentDir,
@@ -669,6 +675,12 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
     let report = await runDoctor()
     signal?.throwIfAborted()
     if (input.runtimeSessionId) {
+      const recommendedRuntimeRoot =
+        report.runtimeRootCheck?.expandedPath ??
+        resolveRemoteRuntimeRoot({
+          projectOverride: remoteConnection?.runtimeRoot,
+          hostOverride: readHostRuntimeRoot(hostProfileId, deps.agentDir)
+        }).configured
       const runtimeRoot = report.runtimeRootCheck?.expandedPath
       const recovery = await recoverRemoteWrapperTools(
         {
@@ -676,7 +688,8 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
           hostProfileId,
           profile: input.profile as RemoteContainerRuntime,
           report,
-          installLocation: runtimeRoot ? `${runtimeRoot}/envs` : '~/.phi/runtime/envs'
+          installLocation: `${recommendedRuntimeRoot}/envs`,
+          micromambaInstallLocation: recommendedRuntimeRoot
         },
         {
           search: async (tool) => {
@@ -717,36 +730,69 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
             ),
           save: async (tool, path) => {
             signal?.throwIfAborted()
-            const paths = readHostRemoteEnvironmentPaths(hostProfileId, deps.agentDir)
-            const runtimeRootSetting = readHostRuntimeRoot(hostProfileId, deps.agentDir)
-            saveRemoteEnvironmentSetting(
-              hostProfileId,
-              {
-                ...(runtimeRootSetting ? { runtimeRoot: runtimeRootSetting } : {}),
-                toolPaths: { ...paths, [tool]: path }
-              },
-              deps.agentDir
-            )
+            const shouldPersistToolPath = tool !== 'micromamba' || /(?:^|\/)micromamba$/.test(path)
+            if (shouldPersistToolPath) {
+              const paths = readHostRemoteEnvironmentPaths(hostProfileId, deps.agentDir)
+              const runtimeRootSetting = readHostRuntimeRoot(hostProfileId, deps.agentDir)
+              saveRemoteEnvironmentSetting(
+                hostProfileId,
+                {
+                  ...(runtimeRootSetting ? { runtimeRoot: runtimeRootSetting } : {}),
+                  toolPaths: { ...paths, [tool]: path }
+                },
+                deps.agentDir
+              )
+            }
             const hpc = input.resolved.target.hpc ?? { scheduler: 'local' as const }
             input.resolved.target.hpc = {
               ...hpc,
-              ...(tool === 'nextflow' ? { nextflowBin: path } : { containerRuntimeBin: path })
+              ...(tool === 'nextflow'
+                ? { nextflowBin: path }
+                : tool === 'micromamba'
+                  ? { micromambaBin: path }
+                  : { containerRuntimeBin: path })
             }
           },
-          installNextflow: async () => {
+          installNextflow: async (customLocation?: string) => {
             signal?.throwIfAborted()
-            if (!runtimeRoot) {
+            const baseRuntimeRoot = runtimeRoot || recommendedRuntimeRoot
+            if (!baseRuntimeRoot) {
               throw new Error('The remote Phi runtime root could not be resolved for installation.')
             }
+            const envParentDir = customLocation?.trim() || undefined
             const installed = await withAbortableRemoteConnect(baseConnect, signal, (connectImpl) =>
               installRemoteNextflow(hostProfileId, {
                 agentDir: deps.agentDir,
                 connectImpl,
-                resolveRuntimeRoot: async () => runtimeRoot
+                resolveRuntimeRoot: async () => baseRuntimeRoot,
+                ...(envParentDir ? { envParentDir } : {})
               })
             )
             signal?.throwIfAborted()
             return installed.path
+          },
+          installMicromamba: async (customLocation?: string) => {
+            signal?.throwIfAborted()
+            const targetRuntimeRoot = customLocation?.trim() || recommendedRuntimeRoot
+            const installMamba = deps.installRemoteMicromamba ?? installRemoteMicromambaForHost
+            const installed = await withAbortableRemoteConnect(baseConnect, signal, (connect) =>
+              installMamba(
+                hostProfileId,
+                {
+                  runtimeRoot: targetRuntimeRoot,
+                  ...(signal ? { signal } : {})
+                },
+                { agentDir: deps.agentDir, connect }
+              )
+            )
+            signal?.throwIfAborted()
+            if (
+              (installed.status === 'installed' || installed.status === 'already-installed') &&
+              installed.installPath
+            ) {
+              return installed.installPath
+            }
+            throw new Error(installed.message || 'Failed to install remote micromamba.')
           },
           rerun: runDoctor
         }

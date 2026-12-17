@@ -4,6 +4,7 @@ import { buildResourceConfig, type WrapperRunResources } from './resources'
 import { LOG_STDERR, LOG_STDOUT } from '../executor-remote'
 import { formatNextflowMemoryCap } from '../local-preflight'
 import { shellQuote } from '../remote-ssh-session'
+import { shellPathDirExpr, shellPathExpr } from '../../remote-tool-resolution'
 
 /**
  * Pure builders for running a composition wrapper on an HPC login host: where
@@ -63,6 +64,9 @@ function groovyString(value: string): string {
 }
 
 export const REMOTE_HOST_RESOURCES_PREFIX = 'PHI_REMOTE_HOST_RESOURCES='
+export const REMOTE_CONDA_TOOL_PREFIX = 'PHI_REMOTE_CONDA_TOOL='
+
+export type RemoteCondaTool = 'conda' | 'mamba' | 'micromamba'
 
 export interface RemoteHostResources {
   cpuCount: number
@@ -72,6 +76,11 @@ export interface RemoteHostResources {
 export interface RemoteAutoResourceLimits {
   cpus: number
   memory: string
+}
+
+export interface RemoteCondaConfigOptions {
+  useMicromamba?: boolean
+  cacheDir?: string
 }
 
 export interface RemoteNextflowConfigOptions {
@@ -92,6 +101,11 @@ export interface RemoteNextflowConfigOptions {
    * applied when the caller did not pass explicit per-run `resources`.
    */
   autoResourceLimits?: RemoteAutoResourceLimits
+  /**
+   * Conda/micromamba directives for remote `-profile conda` runs (for example enabling
+   * `conda.useMicromamba = true` when the host has micromamba instead of conda/mamba).
+   */
+  remoteCondaConfig?: RemoteCondaConfigOptions
 }
 
 /** Parses the piggybacked `PHI_REMOTE_HOST_RESOURCES=<cpus> <memAvailableKb>` line from preflight stdout. */
@@ -116,11 +130,28 @@ export function parseRemotePreflightHostResources(stdout: string): RemoteHostRes
   return undefined
 }
 
+/** Parses the piggybacked `PHI_REMOTE_CONDA_TOOL=<conda|mamba|micromamba>` line from preflight stdout. */
+export function parseRemotePreflightCondaTool(stdout: string): RemoteCondaTool | undefined {
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line.startsWith(REMOTE_CONDA_TOOL_PREFIX)) continue
+    const tool = line.slice(REMOTE_CONDA_TOOL_PREFIX.length).trim()
+    if (tool === 'conda' || tool === 'mamba' || tool === 'micromamba') return tool
+  }
+  return undefined
+}
+
 /** Strips internal machine-readable probe lines from preflight stdout before displaying logs. */
 export function stripRemotePreflightMachineLines(stdout: string): string {
   return stdout
     .split(/\r?\n/)
-    .filter((line) => !line.trimStart().startsWith(REMOTE_HOST_RESOURCES_PREFIX))
+    .filter((line) => {
+      const trimmed = line.trimStart()
+      return (
+        !trimmed.startsWith(REMOTE_HOST_RESOURCES_PREFIX) &&
+        !trimmed.startsWith(REMOTE_CONDA_TOOL_PREFIX)
+      )
+    })
     .join('\n')
     .trimEnd()
 }
@@ -247,6 +278,12 @@ export function buildRemoteNextflowConfig(
   if (hpc.singularityCacheDir) {
     lines.push(`singularity.cacheDir = ${groovyString(hpc.singularityCacheDir)}`)
   }
+  if (options?.remoteCondaConfig?.useMicromamba) {
+    lines.push('conda.useMicromamba = true')
+  }
+  if (options?.remoteCondaConfig?.cacheDir) {
+    lines.push(`conda.cacheDir = ${groovyString(options.remoteCondaConfig.cacheDir)}`)
+  }
   const siteConfig = hpc.nextflowConfig?.trim()
     ? `// Site settings from the connection.\n${hpc.nextflowConfig.trim()}\n`
     : ''
@@ -273,10 +310,17 @@ const LOGIN_ENVIRONMENT = [
 function toolPathExports(hpc: RemoteHpcSettings | undefined, profile: string): string[] {
   const bins = [
     hpc?.nextflowBin,
-    profile === 'docker' ? hpc?.containerRuntimeBin : undefined
-  ].filter((bin): bin is string => Boolean(bin?.startsWith('/')))
-  const dirs = [...new Set(bins.map((bin) => bin.slice(0, bin.lastIndexOf('/')) || '/'))]
-  return dirs.reverse().map((dir) => `export PATH=${shellQuote(dir)}:"$PATH"`)
+    profile === 'docker' || profile === 'singularity' ? hpc?.containerRuntimeBin : undefined,
+    profile === 'conda' ? hpc?.micromambaBin : undefined
+  ]
+  const dirs = [
+    ...new Set(
+      bins
+        .map((bin) => (bin ? shellPathDirExpr(bin) : undefined))
+        .filter((dir): dir is string => Boolean(dir))
+    )
+  ]
+  return dirs.reverse().map((dirExpr) => `export PATH=${dirExpr}:"$PATH"`)
 }
 
 /**
@@ -294,20 +338,20 @@ export function buildRemoteLaunchScript(input: {
     .map((line) => line.trim())
     .filter(Boolean)
   const nextflow = [
-    hpc?.nextflowBin || 'nextflow',
-    'run',
-    'wrapper/main.nf',
-    '-params-file',
-    layout.paramsFile,
-    '-profile',
-    profile,
-    '-c',
-    layout.configFile,
-    '-w',
-    layout.workDir
-  ]
-    .map(shellQuote)
-    .join(' ')
+    shellPathExpr(hpc?.nextflowBin || 'nextflow'),
+    ...[
+      'run',
+      'wrapper/main.nf',
+      '-params-file',
+      layout.paramsFile,
+      '-profile',
+      profile,
+      '-c',
+      layout.configFile,
+      '-w',
+      layout.workDir
+    ].map(shellQuote)
+  ].join(' ')
   return buildRemoteConfiguredLaunchScript({
     runDir: layout.runDir,
     commands: [`cd ${shellQuote(layout.componentDir)}`, nextflow],
@@ -411,9 +455,9 @@ function nextflowVersionCheck(nextflow: string): string[] {
   const marker = '__NF_VERSION__'
   const [before, after] = nextflowTooOldMessage(marker, '服务器上').split(marker)
   return [
-    `if command -v ${shellQuote(nextflow)} >/dev/null 2>&1; then`,
+    `if command -v ${shellPathExpr(nextflow)} >/dev/null 2>&1; then`,
     '  nf_limit=""; command -v timeout >/dev/null 2>&1 && nf_limit="timeout 120"',
-    `  nf_version=$(NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false $nf_limit ${shellQuote(nextflow)} -version 2>/dev/null | sed -n 's/.*version \\([0-9][0-9]*\\.[0-9][0-9]*\\.[0-9][0-9]*\\).*/\\1/p' | head -n 1) || true`,
+    `  nf_version=$(NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false $nf_limit ${shellPathExpr(nextflow)} -version 2>/dev/null | sed -n 's/.*version \\([0-9][0-9]*\\.[0-9][0-9]*\\.[0-9][0-9]*\\).*/\\1/p' | head -n 1) || true`,
     `  if [ -n "$nf_version" ] && [ "$(printf '%s\\n%s\\n' ${min} "$nf_version" | sort -V | head -n 1)" != ${min} ]; then`,
     `    echo ${shellQuote(before)}"$nf_version"${shellQuote(after)} >&2`,
     '    exit 1',
@@ -451,7 +495,7 @@ export function buildRemotePreflightScript(input: {
           'fi'
         ]
       : []),
-    `if ! command -v ${shellQuote(nextflow)} >/dev/null 2>&1; then`,
+    `if ! command -v ${shellPathExpr(nextflow)} >/dev/null 2>&1; then`,
     batchHead
       ? `  echo ${shellQuote('WARN: 登录节点未找到 Nextflow；请确认 sbatch 计算节点的启动命令会提供它。')}`
       : `  echo ${shellQuote(`Nextflow was not found on the host ("${nextflow}"). Set the Nextflow path in the connection settings, or add a setup command such as "module load nextflow".`)} >&2`,
@@ -482,7 +526,13 @@ export function buildRemotePreflightScript(input: {
     }
   }
   if (wanted.length > 0) {
-    const anyPresent = wanted.map((tool) => `command -v ${tool} >/dev/null 2>&1`).join(' || ')
+    const anyPresent = wanted
+      .map((tool) =>
+        /^[A-Za-z0-9._-]+$/.test(tool)
+          ? `command -v ${tool} >/dev/null 2>&1`
+          : `command -v ${shellPathExpr(tool)} >/dev/null 2>&1`
+      )
+      .join(' || ')
     lines.push(
       `if ! { ${anyPresent}; }; then`,
       hpc?.scheduler === 'slurm'
@@ -491,6 +541,9 @@ export function buildRemotePreflightScript(input: {
       ...(hpc?.scheduler === 'slurm' ? [] : ['  exit 1']),
       'fi'
     )
+  }
+  if (profile === 'conda') {
+    lines.push(...remoteCondaToolProbeLines(hpc))
   }
   if (hpc?.scheduler === 'slurm' && hpc.controller !== 'sbatch') {
     lines.push(
@@ -501,6 +554,21 @@ export function buildRemotePreflightScript(input: {
     lines.push(...remoteHostResourcesProbeLines())
   }
   return `${lines.join('\n')}\n`
+}
+
+function remoteCondaToolProbeLines(hpc: RemoteHpcSettings | undefined): string[] {
+  const micromambaCheck = hpc?.micromambaBin
+    ? `command -v ${shellPathExpr(hpc.micromambaBin)} >/dev/null 2>&1 || command -v micromamba >/dev/null 2>&1`
+    : 'command -v micromamba >/dev/null 2>&1'
+  return [
+    'if command -v conda >/dev/null 2>&1; then',
+    `  printf '${REMOTE_CONDA_TOOL_PREFIX}conda\\n'`,
+    'elif command -v mamba >/dev/null 2>&1; then',
+    `  printf '${REMOTE_CONDA_TOOL_PREFIX}mamba\\n'`,
+    `elif ${micromambaCheck}; then`,
+    `  printf '${REMOTE_CONDA_TOOL_PREFIX}micromamba\\n'`,
+    'fi'
+  ]
 }
 
 function remoteHostResourcesProbeLines(): string[] {
@@ -521,16 +589,23 @@ export function remotePreflightRequirements(
   hpc: RemoteHpcSettings | undefined,
   profile: string
 ): { nextflow: string; requiresSbatch: boolean; runtimeCandidates: string[] } {
+  const condaCandidates = [
+    'conda',
+    'mamba',
+    ...(hpc?.micromambaBin ? [hpc.micromambaBin] : []),
+    'micromamba'
+  ]
+  const uniqueCondaCandidates = [...new Set(condaCandidates)]
   const runtimeTool: Record<string, string[]> = {
     singularity: ['singularity', 'apptainer'],
     docker: ['docker'],
-    conda: ['conda', 'mamba']
+    conda: uniqueCondaCandidates
   }
   return {
     nextflow: hpc?.nextflowBin || 'nextflow',
     requiresSbatch: hpc?.scheduler === 'slurm' || hpc?.controller === 'sbatch',
     runtimeCandidates:
-      profile === 'docker' && hpc?.containerRuntimeBin
+      (profile === 'docker' || profile === 'singularity') && hpc?.containerRuntimeBin
         ? [hpc.containerRuntimeBin]
         : (runtimeTool[profile] ?? [])
   }

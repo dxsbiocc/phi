@@ -30,15 +30,20 @@ import {
 } from './capability-discovery-types'
 import { validatePreCallExecutionBinding } from './capability-discovery-prelude'
 import {
-  bm25TermScore,
-  buildCatalogBm25Index,
+  PURE_CHITCHAT_RE,
   escapeRegExp,
+  expandQueryTokens,
   extractProhibitedTargets,
   extractQuerySignals,
-  getDedupedCatalog,
   isPureAsciiTerm,
-  selectBm25CandidateDocIdxs,
+  isPureDiscussionPrompt,
   textMatchesToken
+} from './capability-discovery-query'
+import {
+  bm25TermScore,
+  buildCatalogBm25Index,
+  getPreparedCatalog,
+  selectBm25CandidateDocIdxs
 } from './capability-bm25'
 import { codePointLength } from './capability-text-utils'
 import {
@@ -49,6 +54,8 @@ import {
 } from './capability-stage-disambiguation'
 
 export {
+  expandQueryTokens,
+  isPureDiscussionPrompt,
   sanitizeCapabilityMetadataText,
   validatePreCallExecutionBinding,
   type CanonicalCapabilityRef,
@@ -65,12 +72,6 @@ export {
   type PreCallBindingCheckResult,
   type TaskCapabilityCandidate
 }
-
-const PURE_CHITCHAT_RE =
-  /^\s*(?:hi|hello|hey|thanks|thank you|ok|okay|ping|test|你好|您好|谢谢|感谢|好的|收到|测试)[!！。.?？\s]*$/iu
-
-const PURE_DISCUSSION_RE =
-  /(?:有什么区别|有何区别|的区别是什么|是什么原理|怎么理解|对比一下概念|\bwhat(?:'s| is) the difference between\b|\bcompare the concept\b)/iu
 
 function escapeKeySegment(value: string): string {
   return value.replace(/%/gu, '%25').replace(/:/gu, '%3A').replace(/\|/gu, '%7C')
@@ -142,19 +143,6 @@ export function buildDiscoveryContextKey(ctx: DiscoveryContext): string {
     escapeKeySegment(workspaceExts),
     escapeKeySegment(normalizedGoal)
   ].join('|')
-}
-
-export function isPureDiscussionPrompt(prompt: string): boolean {
-  return PURE_DISCUSSION_RE.test(prompt)
-}
-
-export function expandQueryTokens(prompt: string): string[] {
-  const { directTokens, matchedSynonymGroups } = extractQuerySignals(prompt)
-  const tokens = new Set<string>(directTokens)
-  for (const group of matchedSynonymGroups) {
-    for (const term of group) tokens.add(term)
-  }
-  return [...tokens]
 }
 
 function entryMatchesForbiddenSet(
@@ -480,7 +468,13 @@ export function discoverTaskCapabilities(options: {
 }): DiscoveryDeliveryRecord {
   const { catalog, context, mode = 'inject', maxCandidates = 3, maxCharsBudget = 1200 } = options
   const contextKey = buildDiscoveryContextKey(context)
-  const { deduped, uniqueCatalog } = getDedupedCatalog(catalog, canonicalCapabilityKey)
+  // Deduplicate strictly by full canonical key (NEVER merge same-name different-source!)
+  // Done before requiredDiagnostics so identical duplicate catalog entries never trigger
+  // spurious `ambiguous_capability_ref`.
+  const { deduped, uniqueCatalog, canonicalKeys } = getPreparedCatalog(
+    catalog,
+    canonicalCapabilityKey
+  )
 
   // Always compute required diagnostics independently of recommendation quota (§4.2)
   const requiredDiagnostics: Array<{
@@ -572,6 +566,23 @@ export function discoverTaskCapabilities(options: {
   const directTokenSet = new Set(filteredDirectTokens)
   const preferredSet = new Set((context.preferredIds ?? []).map((id) => id.toLowerCase()))
   const bm25Index = buildCatalogBm25Index(uniqueCatalog, catalog)
+  const activeCompoundTokens = filteredDirectTokens.filter(
+    (tok) => compoundSegments.has(tok) && bm25Index.postings.has(tok)
+  )
+  const activeDirectTokens = filteredDirectTokens.filter(
+    (tok) => !compoundSegments.has(tok) && bm25Index.postings.has(tok)
+  )
+  const activeSynonymGroups = matchedSynonymGroups
+    .map((group) =>
+      group.filter(
+        (tok) =>
+          tok.length >= 2 &&
+          !directTokenSet.has(tok) &&
+          !inlineProhibitedIds.has(tok.toLowerCase()) &&
+          bm25Index.postings.has(tok)
+      )
+    )
+    .filter((group) => group.length > 0)
   const scored: Array<Omit<TaskCapabilityCandidate, 'rank'>> = []
   const hasNonTabularWorkspaceExt = workspaceExts.some(
     (ext) =>
@@ -616,7 +627,7 @@ export function discoverTaskCapabilities(options: {
     ) {
       continue
     }
-    const canonicalKey = canonicalCapabilityKey(entry.ref)
+    const canonicalKey = canonicalKeys[docIdx]!
     if (options.alreadyRecommendedKeys?.has(canonicalKey)) continue
     if (entryMatchesForbiddenSet(entry, inlineProhibitedIds)) continue
     const stageCheck = scoreL1WrapperStageDisambiguation(entry, wrapperStageSignals)
@@ -662,7 +673,8 @@ export function discoverTaskCapabilities(options: {
       if (pureAscii && (aliasLower.length < 3 || ASCII_STOPWORDS.has(aliasLower))) continue
       if (!strippedTaskGoalLower.includes(aliasLower)) continue
       const matchedExact = pureAscii
-        ? new RegExp(`(?:^|[^a-z0-9_-])${escapeRegExp(aliasLower)}(?:$|[^a-z0-9_-])`, 'u').test(
+        ? strippedTaskGoalLower.includes(aliasLower) &&
+          new RegExp(`(?:^|[^a-z0-9_-])${escapeRegExp(aliasLower)}(?:$|[^a-z0-9_-])`, 'u').test(
             strippedTaskGoalLower
           )
         : true
@@ -684,8 +696,7 @@ export function discoverTaskCapabilities(options: {
     }
 
     const coveredSubsegments = new Set<string>()
-    for (const tok of filteredDirectTokens) {
-      if (!compoundSegments.has(tok)) continue
+    for (const tok of activeCompoundTokens) {
       const pts = scoreToken(tok)
       if (pts > 0) {
         matchScore += pts
@@ -694,8 +705,8 @@ export function discoverTaskCapabilities(options: {
       }
     }
 
-    for (const tok of filteredDirectTokens) {
-      if (compoundSegments.has(tok) || coveredSubsegments.has(tok)) continue
+    for (const tok of activeDirectTokens) {
+      if (coveredSubsegments.has(tok)) continue
       const pts = scoreToken(tok)
       if (pts > 0) {
         matchScore += pts
@@ -704,11 +715,10 @@ export function discoverTaskCapabilities(options: {
     }
 
     // Score each matched synonym concept at most once (best BM25 term in the group).
-    for (const group of matchedSynonymGroups) {
+    for (const group of activeSynonymGroups) {
       let bestPts = 0
       let bestTok: string | undefined
       for (const tok of group) {
-        if (directTokenSet.has(tok) || inlineProhibitedIds.has(tok.toLowerCase())) continue
         const pts = scoreToken(tok)
         if (pts > bestPts) {
           bestPts = pts

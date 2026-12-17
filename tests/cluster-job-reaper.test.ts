@@ -1,20 +1,48 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
+import nodeTest from 'node:test'
+import { fileURLToPath } from 'node:url'
 
-import { createSession } from '../src/main/agent/engine/in-process/session-creation'
-import {
-  abortSession,
-  cancelSessionShellJob,
-  disposeSession,
-  listSessionShellJobs
-} from '../src/main/agent/engine/in-process/session-runtime'
-import { sessions } from '../src/main/agent/engine/in-process/state'
-import { readSessionClusterLedger } from '../src/main/agent/engine/in-process/cluster-job-reaper'
-import { PHI_CLUSTER_LEDGER_DIR_ENV } from '../src/main/agent/engine/phi-extension'
+import { resolveBunExecutable } from '../src/main/agent/engine/bun-executable'
+
+const bunRuntime = 'Bun' in globalThis
+if (!bunRuntime) {
+  nodeTest('cluster job reaper suite (via Bun runtime)', () => {
+    const result = spawnSync(resolveBunExecutable(), ['test', fileURLToPath(import.meta.url)], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      timeout: 180_000
+    })
+    assert.equal(
+      result.status,
+      0,
+      `Bun test failed (status=${result.status}):\nSTDOUT:\n${result.stdout}\nSTDERR:\n${result.stderr}`
+    )
+  })
+}
+const test: typeof nodeTest = bunRuntime
+  ? nodeTest
+  : ((() => undefined) as unknown as typeof nodeTest)
+
+const { createSession } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/session-creation')
+  : ({} as typeof import('../src/main/agent/engine/in-process/session-creation'))
+const { abortSession, cancelSessionShellJob, disposeSession, listSessionShellJobs } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/session-runtime')
+  : ({} as typeof import('../src/main/agent/engine/in-process/session-runtime'))
+const { sessions } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/state')
+  : ({} as typeof import('../src/main/agent/engine/in-process/state'))
+const { readSessionClusterLedger } = bunRuntime
+  ? await import('../src/main/agent/engine/in-process/cluster-job-reaper')
+  : ({} as typeof import('../src/main/agent/engine/in-process/cluster-job-reaper'))
+const { PHI_CLUSTER_LEDGER_DIR_ENV } = bunRuntime
+  ? await import('../src/main/agent/engine/phi-extension')
+  : ({} as typeof import('../src/main/agent/engine/phi-extension'))
 
 interface FakeClusterState {
   nextId: number
@@ -261,9 +289,8 @@ test(
     const ledgerFile = join(ledgerDir, `${sessionId}.tsv`)
 
     try {
-      const { listOwnedClusterJobs } = await import(
-        '../src/main/agent/engine/in-process/cluster-job-reaper'
-      )
+      const { listOwnedClusterJobs } =
+        await import('../src/main/agent/engine/in-process/cluster-job-reaper')
 
       // 1) Transient squeue failure (e.g. controller timeout) must NOT prune the ledger!
       writeFileSync(
@@ -271,11 +298,9 @@ test(
         '#!/bin/sh\necho "slurm_load_jobs error: Socket timed out" >&2\nexit 1\n',
         { mode: 0o755 }
       )
-      writeFileSync(
-        ledgerFile,
-        `slurm\t220001\t\ttc-1\t${Date.now()}\tsbatch run.sh\n`,
-        { mode: 0o600 }
-      )
+      writeFileSync(ledgerFile, `slurm\t220001\t\ttc-1\t${Date.now()}\tsbatch run.sh\n`, {
+        mode: 0o600
+      })
       const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` }
       const duringOutage = await listOwnedClusterJobs({ sessionId, ledgerDir, env })
       assert.equal(duringOutage.length, 0)

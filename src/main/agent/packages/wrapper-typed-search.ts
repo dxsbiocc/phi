@@ -11,7 +11,7 @@
  * - Family overview metadata & precomputed wrapper flags for zero-regex hot-path scoring.
  */
 
-import { extractProhibitedTargets } from '../engine/phi-extension/lib/capability-bm25'
+import { extractProhibitedTargets } from '../engine/phi-extension/lib/capability-discovery-query'
 import { extractSharedStageIntent } from '../engine/phi-extension/lib/capability-stage-disambiguation'
 import { damerauLevenshtein as levenshtein } from '../engine/phi-extension/lib/capability-text-utils'
 import {

@@ -1,7 +1,7 @@
 import type { PlanReplanParallelImpact, PlanSpec } from './planRunTypes'
 
 export type MissingToolId =
-  'nextflow' | 'java' | 'jupyter' | 'docker' | 'singularity' | 'apptainer' | 'podman'
+  'nextflow' | 'java' | 'jupyter' | 'micromamba' | 'docker' | 'singularity' | 'apptainer' | 'podman'
 
 export type MissingToolCandidateSource =
   'saved' | 'path' | 'conda' | 'micromamba' | 'phi' | 'common'
@@ -35,7 +35,7 @@ export type MissingToolRejectReason =
 export type MissingToolChoice =
   | { action: 'candidate'; path: string }
   | { action: 'path'; path: string }
-  | { action: 'install' }
+  | { action: 'install'; location?: string }
   | { action: 'cancel' }
 
 export type McpAuthPrompt =
