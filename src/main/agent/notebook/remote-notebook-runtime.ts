@@ -261,7 +261,10 @@ async function disposeRemoteNotebookBackends(state: RemoteNotebookRuntimeState):
   state.projectHostProfileIds.clear()
   const backendResults = await Promise.allSettled(backends.map((backend) => backend.dispose()))
   const hostResults = await Promise.allSettled(
-    hosts.map((host) => host.primaryBackend.runtime?.disposeAll?.())
+    hosts.map(async (host) => {
+      await host.primaryBackend.sessions?.closeAll?.()
+      await host.primaryBackend.runtime?.disposeAll?.()
+    })
   )
   const failed = [...backendResults, ...hostResults].find(
     (result): result is PromiseRejectedResult => result.status === 'rejected'
@@ -282,6 +285,7 @@ async function releaseHostReference(
   host.projects.delete(projectId)
   if (host.projectIds.size === 0) {
     state.remoteHostServers.delete(hostProfileId)
+    await host.primaryBackend.sessions?.closeAll?.()
     await host.primaryBackend.runtime?.disposeAll?.()
     return
   }

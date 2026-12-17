@@ -182,6 +182,14 @@ export function createRemoteHostProbeStore(
       api.listSshHostAvailability()
     ])
       .then(([profiles, discovered, saved]) => {
+        if (
+          profiles.status === 'rejected' &&
+          discovered.status === 'rejected' &&
+          saved.status === 'rejected'
+        ) {
+          startupProbePromise = null
+          return
+        }
         if (saved.status === 'fulfilled') hydrateAvailability(saved.value)
         const nextHosts = profiles.status === 'fulfilled' ? profiles.value : []
         const nextDiscovered = discovered.status === 'fulfilled' ? discovered.value : []
@@ -190,6 +198,7 @@ export function createRemoteHostProbeStore(
         }
       })
       .catch(() => {
+        startupProbePromise = null
         // Silent background detection never interrupts startup with a toast.
       })
     return startupProbePromise

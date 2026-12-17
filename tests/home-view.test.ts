@@ -548,8 +548,9 @@ test('Home composer shares file drop target, @ file menu, file reference cards, 
   )
   assert.match(
     appSource,
-    /onListInputDirectory=\{\s*activeProjectLocation\?\.kind === 'ssh' \? undefined : onListInputDirectory\s*\}/
+    /onPickInputFiles=\{activeProjectLocation\?\.kind === 'ssh' \? undefined : onPickInputFiles\}/
   )
+  assert.match(appSource, /onListInputDirectory=\{onListChatInputDirectory\}/)
 })
 
 test('HomeView renders a lightweight dismissible persona setup hint instead of auto-opening onboarding on launch', () => {

@@ -260,9 +260,11 @@ function findActiveRemoteBackend(
   options: AnalysisIpcOptions,
   cwd: string
 ): RemoteAnalysisNotebookBackend | undefined {
-  return options.notebooks
-    .activeRemoteNotebookBackends()
-    .find((backend) => backend.projectCwd === cwd || backend.controller.status().projectCwd === cwd)
+  const activeBackends = options.notebooks.activeRemoteNotebookBackends()
+  return (
+    activeBackends.find((backend) => backend.projectCwd === cwd) ??
+    activeBackends.find((backend) => backend.controller.status().projectCwd === cwd)
+  )
 }
 
 function registerJupyterIpc(options: AnalysisIpcOptions): void {

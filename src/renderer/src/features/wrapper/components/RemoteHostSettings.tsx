@@ -147,7 +147,6 @@ export function RemoteHostSettingsSection({
         ...(rawPort ? { port: Number(rawPort) } : {}),
         ...(hostDraft.identityFile.trim() ? { identityFile: hostDraft.identityFile.trim() } : {})
       }
-      if (hostDraft.id) remoteHostProbeStore.invalidateHost(hostDraft.id)
       if (hostDraft.source === 'ssh-config') {
         await window.api.saveOpenSshHost({
           ...(hostDraft.id ? { originalAlias: hostDraft.hostAlias } : {}),
@@ -155,6 +154,7 @@ export function RemoteHostSettingsSection({
           hostname: hostDraft.hostname,
           ...connectionFields
         })
+        if (hostDraft.id) remoteHostProbeStore.invalidateHost(hostDraft.id)
         await reloadOpenSshHosts(false)
       } else {
         const profile = await window.api.saveRemoteHost({
@@ -163,6 +163,7 @@ export function RemoteHostSettingsSection({
           hostAlias: hostDraft.hostAlias,
           ...connectionFields
         })
+        if (hostDraft.id) remoteHostProbeStore.invalidateHost(hostDraft.id)
         setHosts((previous) => [...previous.filter((item) => item.id !== profile.id), profile])
         remoteHostProbeStore.ensureSilentProbe([profile], [])
       }
@@ -211,10 +212,12 @@ export function RemoteHostSettingsSection({
         savedProfile!
       ])
       remoteHostProbeStore.invalidateHost(host.id)
+      remoteHostProbeStore.ensureSilentProbe([savedProfile!], [])
       onNotify?.('success', remoteSetupCopy.environmentSettingsSaved)
     } catch (error) {
       if (savedProfile) {
         remoteHostProbeStore.invalidateHost(host.id)
+        remoteHostProbeStore.ensureSilentProbe([savedProfile], [])
       }
       const msg = errorMessage(error)
       if (onNotify) onNotify('error', msg)
