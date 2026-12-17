@@ -305,7 +305,7 @@ function buildLiveResourceBlockWithStats(
   })
   const wrappers = snapshot.capabilityCatalog?.installedWrappers ?? []
   const useGroupedLayout =
-    process.env.PHI_V6_GROUPED_CAPABILITIES !== '0' &&
+    process.env.PHI_GROUPED_CAPABILITIES !== '0' &&
     (options.capabilitiesLayout === 'grouped' ||
       (options.capabilitiesLayout !== 'legacy' && options.executionProfile !== undefined))
   const capabilitiesBlock = useGroupedLayout

@@ -19,20 +19,20 @@ import {
 import { searchCapabilityIndex, type CapabilitySearchIndex } from './capability-matcher'
 import type { IndexedRegistryEntry, UnifiedSelectionItem } from './capability-search-selection'
 import type { CapabilityFamilyOverview, LocalInstalledCapability } from './capability-service-types'
-import type { ParsedCapabilitySearchInput } from './capability-search-v6-state'
+import type { ParsedCapabilitySearchInput } from './capability-search-state'
 import type { LocalRegistry, RegistryPackageEntry } from './installer-types'
 import type { PackageType } from './manifest'
 export {
   buildDetailRef,
-  createSearchV6SessionState,
+  createCapabilitySearchSessionState,
   fitCandidatesToTextBudget,
   MAX_DETAIL_SUMMARY_CHARS,
   MAX_SEARCH_RESPONSE_CHARS,
   parseCapabilitySearchInput,
   WRAPPER_KINDS,
   type ParsedCapabilitySearchInput,
-  type SearchV6SessionState
-} from './capability-search-v6-state'
+  type CapabilitySearchSessionState
+} from './capability-search-state'
 
 /** Shared operation verbs that can never independently prove a tool family (v6 §4.2). */
 const SHARED_OPERATION_WORDS = new Set([

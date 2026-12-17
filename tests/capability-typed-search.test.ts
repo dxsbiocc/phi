@@ -11,9 +11,9 @@ import {
   inferWrapperKind
 } from '../src/main/agent/packages/capability-index-store'
 import {
-  createSearchV6SessionState,
+  createCapabilitySearchSessionState,
   formatCapabilitySearchResultForModel
-} from '../src/main/agent/packages/capability-search-v6-state'
+} from '../src/main/agent/packages/capability-search-state'
 import {
   createCapabilityService,
   type CapabilityService
@@ -530,7 +530,7 @@ test('adversarial audit: slash-delimited wrapper IDs, single-use cursor, and 200
   assert.equal(fam.familyId, 'samtools')
   assert.equal(fam.operation, 'sort')
 
-  const state = createSearchV6SessionState(() => 'v6')
+  const state = createCapabilitySearchSessionState(() => 'v6')
   const hugeTools = Array.from({ length: 80 }, (_, i) => `tool_name_with_long_suffix_${i}`)
   const ref = state.rememberDetail('s1', {
     candidateId: 'c1',

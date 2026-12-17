@@ -7,15 +7,15 @@
  *
  * Usage:
  *   # Dry-run (no API key needed; verifies prompt, tool schemas, and local search wiring)
- *   node --import ./scripts/test-loader.mjs scripts/eval-capability-v6-live-llm.ts --dry-run
+ *   node --import ./scripts/test-loader.mjs scripts/eval-capability-live-llm.ts --dry-run
  *
  *   # OpenAI-compatible (OpenAI, OpenRouter, DeepSeek, Qwen, Gemini OpenAI-compat, vLLM)
  *   OPENAI_API_KEY=sk-... EVAL_MODEL=gpt-4.1-mini \
- *     node --import ./scripts/test-loader.mjs scripts/eval-capability-v6-live-llm.ts
+ *     node --import ./scripts/test-loader.mjs scripts/eval-capability-live-llm.ts
  *
  *   # Anthropic Messages API
  *   ANTHROPIC_API_KEY=sk-ant-... EVAL_MODEL=claude-sonnet-4-20250514 \
- *     node --import ./scripts/test-loader.mjs scripts/eval-capability-v6-live-llm.ts --provider=anthropic
+ *     node --import ./scripts/test-loader.mjs scripts/eval-capability-live-llm.ts --provider=anthropic
  *
  * Optional flags:
  *   --provider=auto|openai|anthropic
@@ -47,7 +47,7 @@ import { liveResourceBlock } from '../src/main/agent/engine/in-process/live-reso
 import { resolveExecutionProfile } from '../src/main/agent/engine/phi-extension/lib/execution-profile'
 import { buildPhiMainSystemPrompt } from '../src/main/agent/engine/phi-extension/lib/phi-main-system-prompt'
 import { loadOrBuildCapabilityIndex } from '../src/main/agent/packages/capability-index-store'
-import { formatCapabilitySearchResultForModel } from '../src/main/agent/packages/capability-search-v6-state'
+import { formatCapabilitySearchResultForModel } from '../src/main/agent/packages/capability-search-state'
 import { createCapabilityService } from '../src/main/agent/packages/capability-service'
 import { buildCapabilityTools } from '../src/main/agent/packages/capability-tools'
 import type {

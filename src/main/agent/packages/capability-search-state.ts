@@ -337,7 +337,7 @@ export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySea
   }
 }
 
-export interface SearchV6SessionState {
+export interface CapabilitySearchSessionState {
   rememberDetail(sessionId: string, candidate: CapabilityCandidate): string
   getDetail(sessionId: string, detailRef: string): CapabilityDetailSummary | undefined
   createCursor(
@@ -351,7 +351,7 @@ export interface SearchV6SessionState {
   ): { candidates: CapabilityCandidate[]; nextCursor?: string } | undefined
 }
 
-export function createSearchV6SessionState(generationProvider: () => string): SearchV6SessionState {
+export function createCapabilitySearchSessionState(generationProvider: () => string): CapabilitySearchSessionState {
   const details = new Map<
     string,
     { sessionId: string; createdAt: number; summary: CapabilityDetailSummary }

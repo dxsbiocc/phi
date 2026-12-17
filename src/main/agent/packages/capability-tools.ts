@@ -11,7 +11,7 @@ import { errorMessage } from '../../../shared/errorCodes'
 import {
   formatCanonicalWrapperId,
   formatCapabilitySearchResultForModel
-} from './capability-search-v6-state'
+} from './capability-search-state'
 export const CAPABILITY_HOST_METHODS = {
   search: 'capabilities.search',
   install: 'capabilities.install',

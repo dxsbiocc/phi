@@ -16,7 +16,7 @@ import { setPluginEnabled } from '../plugins/loader'
 import { resetWrapperCompositionCatalogCache } from '../wrappers/composition/discovery'
 import { invalidateCapabilityIndex } from './capability-index-store'
 import {
-  createSearchV6SessionState,
+  createCapabilitySearchSessionState,
   extractWrapperMeta,
   fitCandidatesToTextBudget,
   parseCapabilitySearchInput,
@@ -128,7 +128,7 @@ interface RememberedLocalCandidate {
 export function createCapabilityService(deps: CapabilityServiceDependencies): CapabilityService {
   const remembered = new Map<string, RememberedCandidate>()
   const rememberedLocal = new Map<string, RememberedLocalCandidate>()
-  const v6SearchState = createSearchV6SessionState(() => 'v6')
+  const searchState = createCapabilitySearchSessionState(() => 'v6')
   const registryIndexCache = new Map<string, CachedSearchIndex<IndexedRegistryEntry>>()
   const localIndexCache = new Map<string, CachedSearchIndex<LocalInstalledCapability>>()
   const registrySnapshots = new WeakMap<
@@ -362,12 +362,12 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     const input = searchInput(params)
     assertCurrent(context)
     if (input.mode === 'detail') {
-      const detail = v6SearchState.getDetail(input.runtimeSessionId, input.detailRef!)
+      const detail = searchState.getDetail(input.runtimeSessionId, input.detailRef!)
       if (!detail) throw new Error('未找到对应的能力详情，请先通过 capability_search 获取候选名称后再查 detail')
       return { candidates: [], errors: [], officialAvailable: true, canFindExternal: false, detail }
     }
     if (input.mode === 'cursor') {
-      const page = v6SearchState.consumeCursor(input.runtimeSessionId, input.cursor!)
+      const page = searchState.consumeCursor(input.runtimeSessionId, input.cursor!)
       if (!page) throw new Error('分页游标已失效或不存在，请重新发起 capability_search')
       return { candidates: page.candidates, errors: [], officialAvailable: true, canFindExternal: false, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) }
     }
@@ -404,7 +404,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
           )
         : undefined
     const typedOutcome =
-      input.type === 'wrapper' && process.env.PHI_V6_TYPED_SEARCH !== '0'
+      input.type === 'wrapper' && process.env.PHI_TYPED_WRAPPER_SEARCH !== '0'
         ? selectTypedWrapperEntries({ preferred, localByKey, regIndex, localIndex, officialMatches: official.matches, input })
         : undefined
     const selected: TypedUnifiedSelectionItem[] = (
@@ -446,12 +446,12 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
           ...(resolvedFamily ? { familyId: resolvedFamily } : {}),
           ...(stageNote ? { stageNote } : {})
         }
-        return { ...enriched, detailRef: v6SearchState.rememberDetail(input.runtimeSessionId, enriched) }
+        return { ...enriched, detailRef: searchState.rememberDetail(input.runtimeSessionId, enriched) }
       })
     )
     const candidates = fitCandidatesToTextBudget(allCandidates.slice(0, input.limit))
     const remainingCandidates = allCandidates.slice(candidates.length)
-    const nextCursor = remainingCandidates.length > 0 ? v6SearchState.createCursor(input.runtimeSessionId, remainingCandidates, input.limit) : undefined
+    const nextCursor = remainingCandidates.length > 0 ? searchState.createCursor(input.runtimeSessionId, remainingCandidates, input.limit) : undefined
     assertCurrent(context)
     const localHitCount = selected.filter((item) => item.local !== undefined).length
     const catalogHitCount = selected.filter(
