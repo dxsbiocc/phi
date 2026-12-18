@@ -109,6 +109,26 @@ const CATALOG_SNAPSHOT_KEYS = SNAPSHOT_OPTIONAL_KEYS.filter((k) => k !== 'packag
  * installed plugins, and cached official catalogs by projecting from the
  * unified Capability Index (`<agentDir>/cache/capabilities/`).
  */
+function appendSnapshotCatalogEntry(
+  entry: ReturnType<typeof loadOrBuildCapabilityIndex>['entries'][number],
+  catalogPackages: PrerouterCatalogPackage[],
+  seenCatalogKeys: Set<string>
+): void {
+  if (catalogPackages.length >= MAX_SNAPSHOT_PACKAGES) return
+  const key = `${entry.source ?? 'official_package'}:${entry.type}:${entry.id}`
+  if (seenCatalogKeys.has(key)) return
+  seenCatalogKeys.add(key)
+  catalogPackages.push({
+    type: entry.type,
+    id: entry.id,
+    title: entry.name,
+    summary: entry.summary,
+    ...(entry.installed ? { installed: true } : {}),
+    ...(entry.authRequired !== undefined ? { authRequired: entry.authRequired } : {}),
+    ...copySnapshotFields(entry as unknown as Record<string, unknown>, CATALOG_SNAPSHOT_KEYS)
+  } as PrerouterCatalogPackage)
+}
+
 export function buildCapabilityCatalogSnapshot(
   agentDir: string,
   cwd?: string
@@ -148,19 +168,7 @@ export function buildCapabilityCatalogSnapshot(
     }
 
     if (!entry.installed || entry.type === 'mcp') {
-      if (catalogPackages.length >= MAX_SNAPSHOT_PACKAGES) continue
-      const key = `${entry.source ?? 'official_package'}:${entry.type}:${entry.id}`
-      if (seenCatalogKeys.has(key)) continue
-      seenCatalogKeys.add(key)
-      catalogPackages.push({
-        type: entry.type,
-        id: entry.id,
-        title: entry.name,
-        summary: entry.summary,
-        ...(entry.installed ? { installed: true } : {}),
-        ...(entry.authRequired !== undefined ? { authRequired: entry.authRequired } : {}),
-        ...copySnapshotFields(entry as unknown as Record<string, unknown>, CATALOG_SNAPSHOT_KEYS)
-      } as PrerouterCatalogPackage)
+      appendSnapshotCatalogEntry(entry, catalogPackages, seenCatalogKeys)
     }
   }
 
@@ -177,4 +185,18 @@ export function buildCapabilityCatalogSnapshot(
     ...(installedPluginIds.length > 0 ? { installedPluginIds } : {}),
     catalogPackages
   }
+}
+
+export function resolveOrientationActiveTools(
+  toolNames: readonly string[],
+  desktopHostCapabilities: unknown
+): Set<string> {
+  const names = new Set(toolNames)
+  if (
+    Array.isArray(desktopHostCapabilities) &&
+    !desktopHostCapabilities.includes('capabilities.search')
+  ) {
+    names.delete('capability_search')
+  }
+  return names
 }

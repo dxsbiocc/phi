@@ -299,7 +299,7 @@ import {
   BackgroundAgentApprovalTracker,
   createBackgroundApprovalRunOriginResolver
 } from './agent/agents/background-approval'
-import { approvalDisplayCwd } from './agent/session/approval-display-cwd'
+import { approvalDisplayCwd, pickApprovalEventMetadata } from './agent/session/approval-display-cwd'
 import {
   createSessionCreationApprovalDependencies,
   createSessionCreationExtensionFactories,
@@ -945,13 +945,7 @@ const {
     request: requestRuntimeToolApproval,
     getActiveWindow,
     markNeedsApproval: (sessionId, requestId, request) =>
-      runnerRegistry.markNeedsApproval(sessionId, requestId, {
-        toolName: request.toolName,
-        summary: request.summary,
-        ...(request.runId ? { runId: request.runId } : {}),
-        ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
-        ...(request.capabilityInstall ? { capabilityInstall: request.capabilityInstall } : {})
-      }),
+      runnerRegistry.markNeedsApproval(sessionId, requestId, pickApprovalEventMetadata(request)),
     markApproved: (sessionId, requestId) =>
       runnerRegistry.markApprovalApproved(sessionId, requestId),
     markDenied: (sessionId, requestId) => runnerRegistry.markApprovalDenied(sessionId, requestId),

@@ -13,6 +13,11 @@ import {
   type KnownDirectCapability,
   type PhiExtensionEnvironmentBinding
 } from '../phi-extension'
+import {
+  filterReadOnlyPlanningToolNames,
+  type PlanningCustomToolDescriptor
+} from '../phi-extension/lib/plan-mode'
+import { isPureReadOnlyScriptToolSchema } from '../../content/script-tools'
 import { buildDiscoveryDeliveryDedupKey } from '../phi-extension/lib/capability-discovery'
 import {
   parseMcpToolName,
@@ -48,6 +53,20 @@ export function extractInstalledPluginIdsFromInstallResult(result: unknown): str
 
 const DIRECT_CATALOG_TYPES = new Set(['wrapper', 'skill', 'mcp'])
 
+function addWrapperCapabilities(
+  wrappers: readonly { id: string; source?: string; packageId?: string }[],
+  pushUnique: (cap: KnownDirectCapability) => void
+): void {
+  for (const w of wrappers) {
+    pushUnique({
+      kind: 'wrapper',
+      id: w.id,
+      ...(w.source ? { source: w.source as KnownDirectCapability['source'] } : {}),
+      ...(w.packageId ? { packageId: w.packageId } : {})
+    })
+  }
+}
+
 export function collectKnownDirectCapabilities(options: {
   readonly snapshot: SessionResourceSnapshot
   readonly mcpSummaries: readonly CapabilityMcpToolSummary[]
@@ -61,14 +80,7 @@ export function collectKnownDirectCapabilities(options: {
     seenKeys.add(key)
     caps.push(cap)
   }
-  for (const w of options.snapshot.capabilityCatalog?.installedWrappers ?? []) {
-    pushUnique({
-      kind: 'wrapper',
-      id: w.id,
-      ...(w.source ? { source: w.source as KnownDirectCapability['source'] } : {}),
-      ...(w.packageId ? { packageId: w.packageId } : {})
-    })
-  }
+  addWrapperCapabilities(options.snapshot.capabilityCatalog?.installedWrappers ?? [], pushUnique)
   // Plugins are bundles rather than single directly-executable tools that emit `kind: 'plugin'`
   // receipts, so exclude them from hard direct-intent completion constraints.
   for (const pkg of options.snapshot.capabilityCatalog?.catalogPackages ?? []) {
@@ -348,6 +360,22 @@ function buildPlanStepDiscoveryContext(params: {
   }
 }
 
+function recordDeliveredKeys(
+  recommendedKeys: Set<string>,
+  delivered: ReturnType<typeof discoverTaskCapabilities>['delivered'],
+  context: DiscoveryContext
+): void {
+  for (const item of delivered) {
+    recommendedKeys.add(
+      buildDiscoveryDeliveryDedupKey(
+        item.canonicalKey,
+        context,
+        item.contractVerificationPending ? 'pending' : 'verified'
+      )
+    )
+  }
+}
+
 export function createPlanStepDiscoveryExtension(options: {
   readonly cwd: string
   readonly executionHost?: 'local' | 'ssh'
@@ -376,9 +404,7 @@ export function createPlanStepDiscoveryExtension(options: {
       const capabilityCatalog = options.getCapabilityCatalog()
       const skills = options.getSkills()
       const mcpTools = options.getMcpTools?.()
-      const hasAnySource =
-        Boolean(capabilityCatalog) || Boolean(skills?.length) || Boolean(mcpTools?.length)
-      if (!hasAnySource) return undefined
+      if (!capabilityCatalog && !skills?.length && !mcpTools?.length) return undefined
 
       const context = buildPlanStepDiscoveryContext({
         cwd: options.cwd,
@@ -415,16 +441,30 @@ export function createPlanStepDiscoveryExtension(options: {
           ? { systemPrompt: stripped }
           : undefined
       }
-      for (const item of delivery.delivered) {
-        recommendedKeys.add(
-          buildDiscoveryDeliveryDedupKey(
-            item.canonicalKey,
-            context,
-            item.contractVerificationPending ? 'pending' : 'verified'
-          )
-        )
-      }
+      recordDeliveredKeys(recommendedKeys, delivery.delivered, context)
       return { systemPrompt: [...stripped, delivery.injectedBlock] }
     })
   }
+}
+
+export function syncReadOnlyToolNames(
+  target: Set<string>,
+  customTools: readonly PlanningCustomToolDescriptor[],
+  agents: readonly { name: string }[]
+): void {
+  target.clear()
+  for (const name of filterReadOnlyPlanningToolNames(
+    customTools,
+    agents,
+    isPureReadOnlyScriptToolSchema
+  )) {
+    target.add(name)
+  }
+}
+
+export function collectLeasedMcpUnavailableNames(leasedErrors: unknown): string[] {
+  if (leasedErrors instanceof Map) {
+    return [...leasedErrors.keys()].filter((k): k is string => typeof k === 'string')
+  }
+  return isRecord(leasedErrors) ? Object.keys(leasedErrors) : []
 }

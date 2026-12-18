@@ -114,10 +114,7 @@ test('Bug 1B: BackgroundJobGroup keeps non-shrinking compact headers and bounded
 
 test('Bug 2: SourceTextEditor gives .cm-gutters an opaque paper background instead of transparent', () => {
   const source = readFileSync(
-    join(
-      process.cwd(),
-      'src/renderer/src/features/file-preview/components/SourceTextEditor.tsx'
-    ),
+    join(process.cwd(), 'src/renderer/src/features/file-preview/components/SourceTextEditor.tsx'),
     'utf-8'
   )
   const gutterBlock = source.match(/'\.cm-gutters'\s*:\s*\{[^}]*\}/s)?.[0]
@@ -148,10 +145,7 @@ test('Bug 3: FileTreeErrorRow renders an actionable retry button, ProjectFileTre
   assert.match(enHtml, />Retry</)
 
   const treeSource = readFileSync(
-    join(
-      process.cwd(),
-      'src/renderer/src/features/file-preview/components/ProjectFileTree.tsx'
-    ),
+    join(process.cwd(), 'src/renderer/src/features/file-preview/components/ProjectFileTree.tsx'),
     'utf-8'
   )
   assert.match(treeSource, /if \(path !== rootPath\) loadDirectory\(path\)/)

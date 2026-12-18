@@ -34,9 +34,7 @@ export interface SessionRunContext {
   signal: AbortSignal
 }
 
-export type RecordedRunFailure =
-  | string
-  | { readonly message: string; readonly errorCode?: string }
+export type RecordedRunFailure = string | { readonly message: string; readonly errorCode?: string }
 
 export interface StartSessionRunInput {
   sessionId: string

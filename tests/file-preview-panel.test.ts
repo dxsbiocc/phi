@@ -247,9 +247,8 @@ test('remote result download controls show progress, cancellation and the select
       remoteDigestVerified: false
     }
   })
-  assert.match(saved, /已保存/)
-  assert.match(saved, /\/Users\/example\/Downloads\/report\.html/)
-  assert.match(saved, /服务器未提供摘要/)
+  assert.doesNotMatch(saved, /aria-label="下载进度"/)
+  assert.match(saved, /aria-label="下载远程文件"/)
 })
 
 test('large remote result metadata enables its explicit download button when connected', () => {

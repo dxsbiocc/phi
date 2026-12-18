@@ -38,42 +38,39 @@ export function InlineLinkMenu({
   }
 
   return (
-      <Menu
-        id={id}
-        data-phi-inline-link-menu={kind}
-        open={position !== null}
-        onClose={onClose}
-        anchorReference="anchorPosition"
-        anchorPosition={position ?? undefined}
-        slotProps={{
-          list: {
-            dense: true,
-            'aria-label':
-              kind === 'file'
-                ? markdownCopy.fileLinkActions
-                : kind === 'web'
-                  ? markdownCopy.webLinkActions
-                  : markdownCopy.resourceActions
-          },
-          paper: {
-            elevation: 0,
-            sx: {
-              minWidth: 176,
-              borderRadius: 1.5,
-              boxShadow: (theme) => theme.customShadows?.dropdown ?? theme.shadows[4]
-            }
+    <Menu
+      id={id}
+      data-phi-inline-link-menu={kind}
+      open={position !== null}
+      onClose={onClose}
+      anchorReference="anchorPosition"
+      anchorPosition={position ?? undefined}
+      slotProps={{
+        list: {
+          dense: true,
+          'aria-label':
+            kind === 'file'
+              ? markdownCopy.fileLinkActions
+              : kind === 'web'
+                ? markdownCopy.webLinkActions
+                : markdownCopy.resourceActions
+        },
+        paper: {
+          elevation: 0,
+          sx: {
+            minWidth: 176,
+            borderRadius: 1.5,
+            boxShadow: (theme) => theme.customShadows?.dropdown ?? theme.shadows[4]
           }
-        }}
-      >
-        {actions.map((action) => (
-          <MenuItem key={action.id} disabled={action.disabled} onClick={() => run(action)}>
-            <ListItemIcon sx={{ minWidth: 28 }}>{action.icon}</ListItemIcon>
-            <ListItemText
-              primary={action.label}
-              slotProps={{ primary: { sx: { fontSize: 14 } } }}
-            />
-          </MenuItem>
-        ))}
+        }
+      }}
+    >
+      {actions.map((action) => (
+        <MenuItem key={action.id} disabled={action.disabled} onClick={() => run(action)}>
+          <ListItemIcon sx={{ minWidth: 28 }}>{action.icon}</ListItemIcon>
+          <ListItemText primary={action.label} slotProps={{ primary: { sx: { fontSize: 14 } } }} />
+        </MenuItem>
+      ))}
     </Menu>
   )
 }

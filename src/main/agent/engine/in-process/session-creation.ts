@@ -56,7 +56,6 @@ import { translateOmpEvent } from '../events'
 import { createCursorStreamRecoveryExtension } from '../phi-extension/extensions/cursor-stream-recovery'
 import { getSessionPolicySnapshot } from './tool-policy-store'
 import {
-  filterReadOnlyPlanningToolNames,
   isBlockedPlanningCustomTool,
   type PlanningCustomToolDescriptor
 } from '../phi-extension/lib/plan-mode'
@@ -81,7 +80,6 @@ import {
 } from './session-factory'
 import { autoCompactionOverrides, enterSessionPlanMode } from './session-runtime'
 import { sessions } from './state'
-import { isPureReadOnlyScriptToolSchema } from '../../content/script-tools'
 import { createSessionToolRegistry } from './tool-registry'
 import {
   clearSessionDeclaredToolClassifications,
@@ -96,10 +94,15 @@ import { createResearchReadExtension } from './research-read-extension'
 import {
   buildMainDiscoveryContext,
   collectKnownDirectCapabilities,
-  filterDesktopMcpToolsForHost
+  collectLeasedMcpUnavailableNames,
+  filterDesktopMcpToolsForHost,
+  syncReadOnlyToolNames
 } from './session-discovery-helpers'
 import { createLiveResourcePromptExtension, liveResourceBlock } from './live-resource-prompt'
-import { buildCapabilityCatalogSnapshot } from './capability-prerouter'
+import {
+  buildCapabilityCatalogSnapshot,
+  resolveOrientationActiveTools
+} from './capability-prerouter'
 import { createCapabilityActivationController } from './capability-activation'
 import {
   bindSessionEnvironment,
@@ -116,21 +119,6 @@ type McpRefreshSession = Pick<
   CreateAgentSessionResult['session'],
   'refreshMCPTools' | 'setPendingMCPDiscovery'
 >
-
-function syncReadOnlyToolNames(
-  target: Set<string>,
-  customTools: readonly PlanningCustomToolDescriptor[],
-  agents: readonly { name: string }[]
-): void {
-  target.clear()
-  for (const name of filterReadOnlyPlanningToolNames(
-    customTools,
-    agents,
-    isPureReadOnlyScriptToolSchema
-  )) {
-    target.add(name)
-  }
-}
 
 /** Make a live MCP schema refresh part of next-turn prompt admission. */
 export function scheduleMcpToolRefresh(
@@ -516,7 +504,11 @@ async function createSessionBody(input: {
             },
             resolveScriptToolSkill: (toolName) => resolveScriptToolSkillRef.current?.(toolName),
             wrapperSupported: executionProfile.wrapperSupported,
-            getActiveTools: () => new Set(getLiveSessionToolNames())
+            getActiveTools: () =>
+              resolveOrientationActiveTools(
+                getLiveSessionToolNames(),
+                record.desktopHostCapabilities
+              )
           },
           todoCompat: {
             getTodoPhases: () => parentRef.current?.session.getTodoPhases(),
@@ -719,11 +711,7 @@ async function createSessionBody(input: {
     const leasedDiscovery = leasedMcp ? await leasedMcp.manager.discoverAndConnect() : undefined
     const mcpTools = leasedDiscovery?.tools
     const leasedErrors: unknown = leasedDiscovery?.errors
-    if (leasedErrors instanceof Map) {
-      for (const k of leasedErrors.keys())
-        if (typeof k === 'string') initialUnavailableMcpServers.push(k)
-    } else if (isRecord(leasedErrors))
-      initialUnavailableMcpServers.push(...Object.keys(leasedErrors))
+    initialUnavailableMcpServers.push(...collectLeasedMcpUnavailableNames(leasedErrors))
     if (mcpTools) capabilityController.setInitialLeasedMcp(mcpTools)
     if (!noTools && desktopMcpBinding) {
       const desktopMcp = await loadDesktopMcpHostTools({

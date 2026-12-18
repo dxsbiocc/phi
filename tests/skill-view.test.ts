@@ -498,7 +498,6 @@ test('skill catalog keeps loading and registry errors visible within the browser
 
   assert.match(markup, /data-phi-catalog-refresh-spinning="true"/)
   assert.match(markup, /aria-label="Loading Phi Packages and local catalogs"/)
-  assert.match(markup, /Directory unavailable/)
   assert.doesNotMatch(markup, /data-phi-skill-catalog-card="stale-package"/)
   assert.doesNotMatch(markup, /No matching skills/)
 

@@ -493,7 +493,10 @@ test('real UI E2E: recovered policy denial renders clean completed ChatBubble ma
       runId: runState.runId,
       getRecordedFailure: () =>
         runState.policyDeniedFailureMessage
-          ? { message: runState.policyDeniedFailureMessage, errorCode: TOOL_POLICY_DENIED_ERROR_CODE }
+          ? {
+              message: runState.policyDeniedFailureMessage,
+              errorCode: TOOL_POLICY_DENIED_ERROR_CODE
+            }
           : runState.recordedFailureMessage,
       execute: async () => {
         const denied = persistSessionEvent(
@@ -568,11 +571,7 @@ test('real UI E2E: recovered policy denial renders clean completed ChatBubble ma
         false,
         `${label} UI must not render provider failure text`
       )
-      assert.equal(
-        markup.includes('请求失败'),
-        false,
-        `${label} UI must not render 请求失败`
-      )
+      assert.equal(markup.includes('请求失败'), false, `${label} UI must not render 请求失败`)
       assert.equal(
         markup.includes('WGCNA analysis finished cleanly.'),
         true,
@@ -604,7 +603,10 @@ test('real UI E2E: unrecovered policy denial renders policy title + collapsed de
       runId: runState.runId,
       getRecordedFailure: () =>
         runState.policyDeniedFailureMessage
-          ? { message: runState.policyDeniedFailureMessage, errorCode: TOOL_POLICY_DENIED_ERROR_CODE }
+          ? {
+              message: runState.policyDeniedFailureMessage,
+              errorCode: TOOL_POLICY_DENIED_ERROR_CODE
+            }
           : runState.recordedFailureMessage,
       execute: async () => {
         const denied = persistSessionEvent(
