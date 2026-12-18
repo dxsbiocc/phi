@@ -126,9 +126,7 @@ export function OverlayScroll({
     resizeObserver.observe(scroller)
     syncObservedChildren()
     const mutationObserver =
-      typeof MutationObserver === 'undefined'
-        ? null
-        : new MutationObserver(syncObservedChildren)
+      typeof MutationObserver === 'undefined' ? null : new MutationObserver(syncObservedChildren)
     mutationObserver?.observe(scroller, { childList: true })
     return () => {
       mutationObserver?.disconnect()
