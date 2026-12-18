@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { getSessionHasBackgroundActivity } from '../../features/jobs/hooks/useBackgroundJobsData'
 import { isSessionAgentEventHistoryComplete, useSessionStore } from '../../stores/sessionStore'
 import type { RendererApi } from '../../types'
 import { replaceAgentEventMessages, updateAgentEventMessages } from '../agentEventReducer'
+import { sessionAgentEventStateHasLiveWork } from '../sessionAgentEventCache'
 import {
   createSessionHistoryPager,
   type HistorySelection,
@@ -50,10 +50,10 @@ export function useSessionHistoryPaging(
               (includeBlockers &&
                 (isSending() ||
                   Boolean(current.pendingApproval || current.pendingUserInteraction) ||
-                  getSessionHasBackgroundActivity({
-                    phiSessionId: current.activePhiSessionId,
-                    path: current.activeSessionPath
-                  })))
+                  sessionAgentEventStateHasLiveWork(
+                    current.agentEventState,
+                    !current.activeSessionRuntimeState.lastRunOutcome
+                  )))
           }
         },
         readPage: (request) => api.getSessionHistoryPage(request),

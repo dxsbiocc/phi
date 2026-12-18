@@ -31,7 +31,10 @@ export const providerErrorCopy = defineCopy(
     olderKernelBusyBody:
       'After an update, the previous version on the server is still running a task in this chat. It stops within 10 minutes after that task ends; send the message again then.',
     otherKernelBody:
-      'Another Phi on this server is using this chat, for example Phi on another computer. Close it there, or wait a few minutes and try again.'
+      'Another Phi on this server is using this chat, for example Phi on another computer. Close it there, or wait a few minutes and try again.',
+    kernelRestartedTitle: 'Execution kernel restarted',
+    kernelRestartedBody:
+      'The Phi kernel process restarted during this run (for example, due to server memory pressure / OOM or an unexpected exit), so the in-flight result could not be confirmed. Check server resources or recent outputs and retry.'
   },
   {
     requestFailed: '请求失败',
@@ -59,6 +62,9 @@ export const providerErrorCopy = defineCopy(
     olderKernelBusyBody:
       '更新后，服务器上的旧版本还在为此会话执行任务。该任务结束后 10 分钟内它会退出，届时重新发送即可。',
     otherKernelBody:
-      '服务器上另一个 Phi（例如另一台电脑上的 Phi）正在使用此会话。请在那边关闭，或等几分钟后重试。'
+      '服务器上另一个 Phi（例如另一台电脑上的 Phi）正在使用此会话。请在那边关闭，或等几分钟后重试。',
+    kernelRestartedTitle: '执行内核已重启',
+    kernelRestartedBody:
+      '本次运行期间 Phi 内核进程发生重启（常见原因为服务器内存不足 / OOM 或进程异常退出），原任务结果无法确认。请检查服务器资源或已有输出后重试。'
   }
 )

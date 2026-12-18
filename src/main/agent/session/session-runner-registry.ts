@@ -488,8 +488,7 @@ export class SessionRunnerRegistry {
   private drainQueue(): void {
     while (this.activeRuns.size < this.maxActiveRuns && this.queuedRuns.size > 0) {
       const nextEntry = this.queuedRuns.entries().next().value as
-        | [string, QueuedSessionRun]
-        | undefined
+        [string, QueuedSessionRun] | undefined
       if (!nextEntry) break
       const [sessionId, queued] = nextEntry
       this.queuedRuns.delete(sessionId)

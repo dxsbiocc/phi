@@ -51,7 +51,9 @@ function createFakeKernelClient(): KernelSessionClient {
   } as unknown as KernelSessionClient
 }
 
-function createFakeSshSession(onExec: (cmd: string) => Promise<{ code: number; stdout: string; stderr: string }>): RemoteSshSession {
+function createFakeSshSession(
+  onExec: (cmd: string) => Promise<{ code: number; stdout: string; stderr: string }>
+): RemoteSshSession {
   return {
     exec: onExec,
     readTextFile: async () => '',
@@ -154,7 +156,7 @@ test('KernelSessionFactory cancels pending idle host close when a new session at
     }
   })
 
-  const makeParams = (id: string) => ({
+  const makeParams = (id: string): PhiSessionCreateParams => ({
     sessionId: `logical-${id}`,
     cwd: `/data/${id}`,
     agentDir: '/tmp/agent',

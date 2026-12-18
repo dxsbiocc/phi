@@ -99,6 +99,23 @@ function kernelLockDisplay(rawMessage: string): ProviderErrorDisplay | undefined
   }
 }
 
+function kernelRestartedDisplay(rawMessage: string): ProviderErrorDisplay | undefined {
+  if (
+    !/Kernel instance changed from .+ to .+; in-flight run outcome is unconfirmed\./i.test(
+      rawMessage
+    )
+  ) {
+    return undefined
+  }
+  return {
+    title: providerErrorCopy.kernelRestartedTitle,
+    description: providerErrorCopy.kernelRestartedBody,
+    rawMessage,
+    showRawMessage: true,
+    action: null
+  }
+}
+
 export function getProviderErrorDisplay(message: string): ProviderErrorDisplay {
   const rawMessage = redactProviderErrorMessage(message.trim() || providerErrorCopy.requestFailed)
 
@@ -114,6 +131,9 @@ export function getProviderErrorDisplay(message: string): ProviderErrorDisplay {
 
   const kernelLock = kernelLockDisplay(rawMessage)
   if (kernelLock) return kernelLock
+
+  const kernelRestarted = kernelRestartedDisplay(rawMessage)
+  if (kernelRestarted) return kernelRestarted
 
   if (
     /ERROR_RATE_LIMITED_CHANGEABLE/i.test(rawMessage) &&

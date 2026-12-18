@@ -15,8 +15,12 @@ export interface SettingsIpcOptions {
 }
 
 export function registerSettingsIpc(options: SettingsIpcOptions): void {
-  const { ipcMain, agentDir: AGENT_DIR, syncPreventSleepBlocker, onMaxConcurrentRunsChanged } =
-    options
+  const {
+    ipcMain,
+    agentDir: AGENT_DIR,
+    syncPreventSleepBlocker,
+    onMaxConcurrentRunsChanged
+  } = options
   ipcMain.handle(IPC.settings.get, async () => readAppSettings(AGENT_DIR))
   ipcMain.handle(IPC.models.availability, async () => getModelAvailability(AGENT_DIR))
   ipcMain.handle(IPC.models.setEnabled, async (_, change: unknown) =>

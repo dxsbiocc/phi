@@ -203,14 +203,10 @@ test('session directory listing cache eliminates repeated readdirSync and filter
 
     let readdirCalls = 0
     const originalReaddirSync = fs.readdirSync
-    const spy = mock.method(
-      fs,
-      'readdirSync',
-      (...args: Parameters<typeof fs.readdirSync>) => {
-        readdirCalls += 1
-        return originalReaddirSync(...args)
-      }
-    )
+    const spy = mock.method(fs, 'readdirSync', (...args: Parameters<typeof fs.readdirSync>) => {
+      readdirCalls += 1
+      return originalReaddirSync(...args)
+    })
     syncBuiltinESMExports()
     try {
       for (let i = 0; i < 10; i += 1) {

@@ -149,10 +149,13 @@ export class SessionIdleReaper<TSessionResult> {
 
   scheduleSweep(delayMs = 50): void {
     if (this.disposed || this.scheduledSweepTimer !== null) return
-    this.scheduledSweepTimer = this.timer.setTimeout(() => {
-      this.scheduledSweepTimer = null
-      void this.sweep()
-    }, Math.max(0, delayMs))
+    this.scheduledSweepTimer = this.timer.setTimeout(
+      () => {
+        this.scheduledSweepTimer = null
+        void this.sweep()
+      },
+      Math.max(0, delayMs)
+    )
   }
 
   countMountedSessions(): number {
@@ -274,8 +277,10 @@ export class SessionIdleReaper<TSessionResult> {
     // Least recently used first.
     eligibleIdle.sort((a, b) => a.lastUsedAt - b.lastUsedAt)
 
-    const toReap: Array<{ candidate: IdleCandidate<TSessionResult>; reason: SessionIdleReapReason }> =
-      []
+    const toReap: Array<{
+      candidate: IdleCandidate<TSessionResult>
+      reason: SessionIdleReapReason
+    }> = []
     const ttlExpired = new Set<string>()
     for (const candidate of eligibleIdle) {
       if (now - candidate.lastUsedAt >= this.idleTtlMs) {

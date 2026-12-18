@@ -391,13 +391,7 @@ type SessionStoreState = {
 }
 
 /** The app shell observes the message-derived title and empty state, not stream deltas or sidebar refresh versions. */
-export function selectSessionShellState({
-  agentEventState,
-  projectSessionRefreshKey: _projectSessionRefreshKey,
-  projectSessionRefreshVersions: _projectSessionRefreshVersions,
-  projectSessionRefreshSequence: _projectSessionRefreshSequence,
-  ...shellState
-}: SessionStoreState): Omit<
+export function selectSessionShellState(state: SessionStoreState): Omit<
   SessionStoreState,
   | 'agentEventState'
   | 'projectSessionRefreshKey'
@@ -407,6 +401,16 @@ export function selectSessionShellState({
   hasMessages: boolean
   messageTitle: string | null
 } {
+  const {
+    agentEventState,
+    projectSessionRefreshKey,
+    projectSessionRefreshVersions,
+    projectSessionRefreshSequence,
+    ...shellState
+  } = state
+  void projectSessionRefreshKey
+  void projectSessionRefreshVersions
+  void projectSessionRefreshSequence
   const transcript = agentEventTranscript(agentEventState)
   return {
     ...shellState,

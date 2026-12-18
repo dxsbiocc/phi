@@ -105,7 +105,6 @@ import {
   useBackgroundJobRetention,
   useJupyterStartupOverview,
   useSessionHasBackgroundActivity,
-  getSessionHasBackgroundActivity,
   refreshBackgroundJobs,
   clearCompletedBackgroundJobs
 } from './features/jobs/hooks/useBackgroundJobsData'
@@ -1356,7 +1355,6 @@ function App(): React.JSX.Element {
           if (
             cacheChanged ||
             pendingInteraction ||
-            getSessionHasBackgroundActivity(result) ||
             !adoptPagedHistory(result, result.messages, page)
           ) {
             retainIncompleteHistory(result)
@@ -2782,11 +2780,10 @@ function App(): React.JSX.Element {
     runtime: activeSessionRuntimeState,
     blocked:
       isSessionChanging ||
-      historyPagingStatus?.mode === 'paged' ||
+      (historyPagingStatus?.mode === 'paged' && !historyPagingStatus.dirty) ||
       historyPagingStatus?.error === true ||
       currentSessionIsBusy ||
       currentSessionIsCompacting ||
-      activeSessionHasBackgroundActivity ||
       Boolean(pendingApproval || pendingUserInteraction),
     isSendingRef,
     isBusyRef: currentSessionIsBusyRef,
@@ -2973,7 +2970,6 @@ function App(): React.JSX.Element {
       currentSessionIsBusy ||
       currentSessionIsCompacting ||
       isSessionChanging ||
-      activeSessionHasBackgroundActivity ||
       pendingApproval ||
       pendingUserInteraction ||
       (!historyPagingStatus.dirty && queuedPromptsPaused) ||
@@ -2983,7 +2979,6 @@ function App(): React.JSX.Element {
     void ensureCompleteHistory(historyPagingStatus.selection)
   }, [
     activeQueuedPrompts.length,
-    activeSessionHasBackgroundActivity,
     currentSessionIsBusy,
     currentSessionIsCompacting,
     ensureCompleteHistory,
@@ -4129,7 +4124,6 @@ function App(): React.JSX.Element {
                       isSessionChanging ||
                       currentSessionIsBusy ||
                       currentSessionIsCompacting ||
-                      activeSessionHasBackgroundActivity ||
                       Boolean(pendingApproval || pendingUserInteraction),
                     blockedOlder: isSessionChanging,
                     onLoadOlder: () => {

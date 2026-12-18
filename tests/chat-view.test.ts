@@ -2261,6 +2261,46 @@ test('finished background jobs render as one clickable line without the stored d
   assert.doesNotMatch(markup, /\/data\/qc|wrun_abc/)
 })
 
+test('cancelled background job notice uses neutral color instead of success green', () => {
+  const markup = renderChat([
+    {
+      id: 'wrapper-done',
+      role: 'warning',
+      content: 'Wrapper 运行已完成',
+      backgroundJobNotice: { state: 'completed' }
+    },
+    {
+      id: 'wrapper-cancelled',
+      role: 'warning',
+      content: 'Wrapper 运行已取消',
+      backgroundJobNotice: { state: 'cancelled' }
+    },
+    {
+      id: 'wrapper-failed',
+      role: 'warning',
+      content: 'Wrapper 运行失败',
+      backgroundJobNotice: { state: 'failed' }
+    }
+  ])
+
+  assert.match(
+    markup,
+    /<button[^>]*MuiButton-colorPrimary[^>]*>Wrapper 运行已完成 · 查看后台任务<\/button>/
+  )
+  assert.match(
+    markup,
+    /<button[^>]*MuiButton-colorInherit[^>]*>Wrapper 运行已取消 · 查看后台任务<\/button>/
+  )
+  assert.doesNotMatch(
+    markup,
+    /<button[^>]*MuiButton-colorPrimary[^>]*>Wrapper 运行已取消 · 查看后台任务<\/button>/
+  )
+  assert.match(
+    markup,
+    /<button[^>]*MuiButton-colorError[^>]*>Wrapper 运行失败 · 查看后台任务<\/button>/
+  )
+})
+
 test('chat timeline shows successful compaction as one concise status row', () => {
   const markup = renderChat([
     {

@@ -108,3 +108,22 @@ test('provider error redaction removes common inline secrets', () => {
     'failed api_key=[redacted] Bearer [redacted] [redacted]'
   )
 })
+
+test('kernel instance change surfaces clear restart guidance in zh-CN and en while keeping raw details', () => {
+  const raw =
+    '[PHI_KERNEL:INTERNAL] Kernel instance changed from c5090c46-02b6-4ebc-963c-c89954968299 to 7441b97b-444a-4549-ac62-ad1bb6f122c1; in-flight run outcome is unconfirmed.'
+
+  const zh = getProviderErrorDisplay(raw)
+  assert.equal(zh.title, '执行内核已重启')
+  assert.match(zh.description, /OOM/)
+  assert.equal(zh.showRawMessage, true)
+  assert.equal(zh.rawMessage, raw)
+  assert.equal(zh.action, null)
+
+  setUiLanguage('en')
+  const en = getProviderErrorDisplay(raw)
+  assert.equal(en.title, 'Execution kernel restarted')
+  assert.match(en.description, /OOM/)
+  assert.equal(en.showRawMessage, true)
+  assert.equal(en.rawMessage, raw)
+})

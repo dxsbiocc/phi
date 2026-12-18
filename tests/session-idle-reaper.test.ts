@@ -94,7 +94,7 @@ test('LRU eviction caps idle mounted sessions to default limit (5) and supports 
 test('TTL eviction reaps idle sessions past idleTtlMs while preserving the focused session', async () => {
   let clock = 10_000
   const lifecycles = new SessionLifecycleRegistry<FakeRemoteKernelHandle>((k) => k)
-  let activeKey = 'proj-active'
+  const activeKey = 'proj-active'
   const disposedIds: string[] = []
 
   const reaper = createSessionIdleReaper<FakeRemoteKernelHandle>({
@@ -138,7 +138,7 @@ test('TTL eviction reaps idle sessions past idleTtlMs while preserving the focus
 test('active prompts, background jobs, connecting sessions, and TOCTOU races are never evicted', async () => {
   let clock = 1_000
   const lifecycles = new SessionLifecycleRegistry<FakeRemoteKernelHandle>((k) => k)
-  let activeKey = 'proj-focus'
+  const activeKey = 'proj-focus'
   const syncBusy = new Set<string>(['proj-running'])
   const backgroundBusy = new Set<string>(['proj-bg-job'])
   const disposedIds: string[] = []
@@ -246,7 +246,10 @@ test('20-project concurrent GPU stress test keeps mounted handles strictly bound
   assert.ok(maxMountedObserved <= 10, `expected <= 10 mounted, got ${maxMountedObserved}`)
   assert.equal(reaper.countMountedSessions(), 10)
   for (const key of running) {
-    assert.ok(lifecycles.forKey(key).currentRecord !== null, `${key} must stay mounted while running`)
+    assert.ok(
+      lifecycles.forKey(key).currentRecord !== null,
+      `${key} must stay mounted while running`
+    )
   }
 
   // Once the 4 GPU runs finish, next sweep trims total mounted down to 1 focused + 5 idle = 6

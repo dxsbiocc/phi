@@ -204,12 +204,17 @@ export const ChatBubble = memo(function ChatBubble({
       )
     }
     if (message.backgroundJobNotice) {
+      const state = message.backgroundJobNotice.state
       return (
         <Button
           size="small"
-          color={message.backgroundJobNotice.state === 'failed' ? 'error' : 'primary'}
+          color={state === 'failed' ? 'error' : state === 'cancelled' ? 'inherit' : 'primary'}
           onClick={onOpenBackgroundJobs}
-          sx={{ alignSelf: 'flex-start', textTransform: 'none' }}
+          sx={{
+            alignSelf: 'flex-start',
+            textTransform: 'none',
+            ...(state === 'cancelled' ? { color: 'text.secondary' } : {})
+          }}
         >
           {`${message.content.split('\n', 1)[0]} ${chatCopy.viewBackgroundJobs}`}
         </Button>

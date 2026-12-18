@@ -377,3 +377,23 @@ test('a discarded idle authority read rearms once for a newer terminal snapshot,
   assert.equal(reads, 1)
   stop()
 })
+
+test('a stale running ordinary tool in an idle partial cache does not block authority history restore', () => {
+  const staleRunningTool: ChatItem = {
+    id: 'tool-stale-1',
+    role: 'tool',
+    toolName: 'bash',
+    argsPreview: 'ls',
+    argsJson: '{"command":"ls"}',
+    output: '',
+    status: 'running'
+  }
+  const staleState = createAgentEventReducerState([staleRunningTool])
+  assert.equal(
+    shouldRestoreCachedSessionHistory(staleState, {
+      ...defaults,
+      persistedRuntime: { status: 'idle', unreadKind: null, lastRunOutcome: 'completed' }
+    }),
+    false
+  )
+})

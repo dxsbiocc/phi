@@ -1,5 +1,4 @@
 import { useEffect } from 'react'
-import { getSessionHasBackgroundActivity } from '../../features/jobs/hooks/useBackgroundJobsData'
 import {
   isSessionAgentEventHistoryComplete,
   sessionAgentEventStates,
@@ -56,7 +55,6 @@ export function useRestoreIncompleteSessionHistory(input: {
         current.pendingUserInteraction ||
         isSessionAgentEventHistoryComplete(key) ||
         sessionAgentEventStates.get(key) !== current.agentEventState ||
-        getSessionHasBackgroundActivity({ phiSessionId, path }) ||
         shouldRestoreCachedSessionHistory(current.agentEventState, {
           historyComplete: false,
           persistedRuntime: runtime,
