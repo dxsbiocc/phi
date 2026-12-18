@@ -94,7 +94,7 @@ export function SkillDetailBody({
         <Typography variant="h6" sx={{ fontWeight: 700, mb: 1 }}>
           {resourceUi.description}
         </Typography>
-        <Typography variant="body1" sx={{ maxWidth: 720 }}>
+        <Typography variant="body1" sx={{ textAlign: 'justify', textJustify: 'inter-character' }}>
           {description || skillCopy.noDescription}
         </Typography>
 

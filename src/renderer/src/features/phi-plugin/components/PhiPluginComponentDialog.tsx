@@ -89,7 +89,14 @@ export function PhiPluginComponentDialog({
       <DialogContent>
         <Stack spacing={2.5} sx={{ pt: 1 }}>
           <DetailField label={resourceUi.description}>
-            <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>
+            <Typography
+              variant="body2"
+              sx={{
+                whiteSpace: 'pre-wrap',
+                textAlign: 'justify',
+                textJustify: 'inter-character'
+              }}
+            >
               {component.description || pluginCopy.noDescription}
             </Typography>
           </DetailField>
