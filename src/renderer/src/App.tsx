@@ -76,6 +76,8 @@ import {
 } from './lib/app-shell/useSessionHistoryPaging'
 import { sameHistorySelection } from './lib/app-shell/sessionHistoryPaging'
 import { useWorkspaceSidebar } from './lib/app-shell/useWorkspaceSidebar'
+import { useWorkspaceSidebarPreview } from './lib/app-shell/useWorkspaceSidebarPreview'
+import type { WorkspaceSidebarPreviewTarget } from './lib/workspaceSidebarPreviewMachine'
 import { useChatRunControl } from './features/chat/hooks/useChatRunControl'
 import { useChatShellRun } from './features/chat/hooks/useChatShellRun'
 import { useSessionEventBridge } from './features/chat/hooks/useSessionEventBridge'
@@ -191,10 +193,6 @@ import { readableErrorMessage } from './lib/sessionNotifications'
 import { localizeKernelError } from './features/chat/lib/kernelErrorCopy'
 import { sessionDraftKey, updateSessionDraft } from './lib/sessionDrafts'
 import { sendHomePrompt } from './features/home/lib/homePromptSend'
-import {
-  isPointerWithinWorkspaceSidebarPreview,
-  isWorkspaceSidebarPreviewDialogActive
-} from './lib/workspaceSidebarPreviewPointer'
 import { sessionBeaconKind } from './lib/sessionBeacon'
 import { workspaceConversationTitle } from './lib/sessionTitles'
 import {
@@ -472,8 +470,6 @@ function App(): React.JSX.Element {
     setSidebarWidth,
     workspaceSidebarMode,
     setWorkspaceSidebarMode,
-    workspaceSidebarPreview,
-    setWorkspaceSidebarPreview,
     sessionTabWasOpened,
     setSessionTabWasOpened,
     closedWorkspaceSessionTabKeys,
@@ -484,7 +480,6 @@ function App(): React.JSX.Element {
     requestScrollToProject,
     clearScrollToProjectTarget
   } = useWorkspaceSidebar()
-  const workspaceSidebarPreviewCloseTimer = useRef<number | null>(null)
   const [chatScrollPositionStore] = useState(() => new Map<string, number>())
   const [tabViewStateStore] = useState(() => new TabViewStateStore())
   const [notebookViewStateStore] = useState<NotebookViewStateStore>(() => new Map())
@@ -3054,70 +3049,32 @@ function App(): React.JSX.Element {
     showOnboarding ||
     exportTarget
   )
-  if (isWorkspaceSidebarPreviewBlocked && workspaceSidebarPreview !== null) {
-    setWorkspaceSidebarPreview(null)
-  }
   const shouldUseWorkspaceSidebarPreview = useCallback(
     (mode: WorkspaceSidebarMode): boolean =>
       !isWorkspaceSidebarPreviewBlocked && !isWorkspaceSidebarModeExpanded(mode),
     [isWorkspaceSidebarModeExpanded, isWorkspaceSidebarPreviewBlocked]
   )
-  const visibleWorkspaceSidebarPreview =
-    workspaceSidebarPreview && shouldUseWorkspaceSidebarPreview(workspaceSidebarPreview.mode)
-      ? workspaceSidebarPreview
-      : null
-  const workspaceSidebarPreviewMode = visibleWorkspaceSidebarPreview?.mode ?? 'conversations'
-  const isWorkspaceSidebarPreviewOpen = visibleWorkspaceSidebarPreview !== null
-  const clearWorkspaceSidebarPreviewCloseTimer = useCallback((): void => {
-    if (workspaceSidebarPreviewCloseTimer.current === null) return
-    window.clearTimeout(workspaceSidebarPreviewCloseTimer.current)
-    workspaceSidebarPreviewCloseTimer.current = null
-  }, [])
+  const workspaceSidebarPreviewController = useWorkspaceSidebarPreview({
+    isBlocked: isWorkspaceSidebarPreviewBlocked,
+    isSidebarOpen,
+    workspaceSidebarMode,
+    shouldUsePreview: shouldUseWorkspaceSidebarPreview
+  })
+  const {
+    hardDismiss: hardDismissWorkspaceSidebarPreview,
+    openImmediate: openImmediateWorkspaceSidebarPreview
+  } = workspaceSidebarPreviewController
   const closeWorkspaceSidebarPreview = useCallback(
-    (delayMs = 0, expectedPreview?: typeof workspaceSidebarPreview): void => {
-      // A completed navigation must not cancel a newer preview's leave timer.
-      // Opening any new preview already clears timers from its predecessor.
-      if (!expectedPreview || delayMs > 0) clearWorkspaceSidebarPreviewCloseTimer()
-      if (delayMs <= 0) {
-        setWorkspaceSidebarPreview((current) =>
-          expectedPreview && current !== expectedPreview ? current : null
-        )
-        return
-      }
-      workspaceSidebarPreviewCloseTimer.current = window.setTimeout(() => {
-        workspaceSidebarPreviewCloseTimer.current = null
-        if (isWorkspaceSidebarPreviewDialogActive() || isPointerWithinWorkspaceSidebarPreview())
-          return
-        setWorkspaceSidebarPreview(null)
-      }, delayMs)
+    (expectedTarget?: WorkspaceSidebarPreviewTarget | null): void => {
+      hardDismissWorkspaceSidebarPreview(expectedTarget)
     },
-    [clearWorkspaceSidebarPreviewCloseTimer, setWorkspaceSidebarPreview]
+    [hardDismissWorkspaceSidebarPreview]
   )
   const openWorkspaceSidebarPreview = useCallback(
     (mode: WorkspaceSidebarMode, anchorEl: HTMLElement): void => {
-      if (!shouldUseWorkspaceSidebarPreview(mode)) {
-        closeWorkspaceSidebarPreview()
-        return
-      }
-      clearWorkspaceSidebarPreviewCloseTimer()
-      setWorkspaceSidebarPreview({ mode, anchorEl })
+      openImmediateWorkspaceSidebarPreview(mode, anchorEl, 'explicit')
     },
-    [
-      clearWorkspaceSidebarPreviewCloseTimer,
-      closeWorkspaceSidebarPreview,
-      shouldUseWorkspaceSidebarPreview,
-      setWorkspaceSidebarPreview
-    ]
-  )
-  const scheduleWorkspaceSidebarPreviewClose = useCallback((): void => {
-    closeWorkspaceSidebarPreview(350)
-  }, [closeWorkspaceSidebarPreview])
-
-  useEffect(
-    () => () => {
-      clearWorkspaceSidebarPreviewCloseTimer()
-    },
-    [clearWorkspaceSidebarPreviewCloseTimer]
+    [openImmediateWorkspaceSidebarPreview]
   )
 
   const activeWorkspaceFileTab =
@@ -4632,21 +4589,21 @@ function App(): React.JSX.Element {
     )
 
   const onWorkspaceSidebarPreviewNavigate = useCallback((): void => {
-    const dismiss =
-      workspaceSidebarPreviewMode === 'conversations' || workspaceSidebarPreviewMode === 'projects'
-    if (dismiss) closeWorkspaceSidebarPreview(0, visibleWorkspaceSidebarPreview)
-    else clearWorkspaceSidebarPreviewCloseTimer()
+    const previewMode = workspaceSidebarPreviewController.mode
+    const dismiss = previewMode === 'conversations' || previewMode === 'projects'
+    if (dismiss) {
+      workspaceSidebarPreviewController.hardDismiss(workspaceSidebarPreviewController.activeTarget)
+    } else {
+      workspaceSidebarPreviewController.cancelSoftClose()
+    }
     if (!isSidebarOpen) setIsSidebarOpen(false)
     else if (!dismiss) setWorkspaceSidebarMode(workspaceSidebarMode)
   }, [
-    clearWorkspaceSidebarPreviewCloseTimer,
-    closeWorkspaceSidebarPreview,
     isSidebarOpen,
-    workspaceSidebarMode,
-    workspaceSidebarPreviewMode,
-    visibleWorkspaceSidebarPreview,
     setIsSidebarOpen,
-    setWorkspaceSidebarMode
+    setWorkspaceSidebarMode,
+    workspaceSidebarMode,
+    workspaceSidebarPreviewController
   ])
 
   const runtimeCanonicalCwd =
@@ -4886,8 +4843,7 @@ function App(): React.JSX.Element {
         <AppActivityBar
           isWorkspaceSidebarModeExpanded={isWorkspaceSidebarModeExpanded}
           shouldUseWorkspaceSidebarPreview={shouldUseWorkspaceSidebarPreview}
-          openWorkspaceSidebarPreview={openWorkspaceSidebarPreview}
-          scheduleWorkspaceSidebarPreviewClose={scheduleWorkspaceSidebarPreviewClose}
+          preview={workspaceSidebarPreviewController}
           onSelectWorkspaceView={onSelectWorkspaceView}
           onSelectWorkspaceSidebarMode={onSelectWorkspaceSidebarMode}
           refreshAnalysisJupyterRuntimeStatus={refreshAnalysisJupyterRuntimeStatus}
@@ -4896,13 +4852,8 @@ function App(): React.JSX.Element {
           refreshMcpServers={refreshMcpServersForNavigation}
           refreshWrappers={refreshWrappersForNavigation}
           setIsSettingsOpen={setSettingsOpenWithBrowserGate}
-          isWorkspaceSidebarPreviewOpen={isWorkspaceSidebarPreviewOpen}
           isWorkspaceSidebarPreviewBlocked={isWorkspaceSidebarPreviewBlocked}
-          visibleWorkspaceSidebarPreview={visibleWorkspaceSidebarPreview}
-          workspaceSidebarPreviewMode={workspaceSidebarPreviewMode}
           workspaceSidebarPreviewWidth={workspaceSidebarPreviewWidth}
-          clearWorkspaceSidebarPreviewCloseTimer={clearWorkspaceSidebarPreviewCloseTimer}
-          closeWorkspaceSidebarPreview={closeWorkspaceSidebarPreview}
           sidebarProps={workspaceSidebarProps}
           onPreviewNavigate={onWorkspaceSidebarPreviewNavigate}
         />

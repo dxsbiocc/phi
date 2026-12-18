@@ -1,15 +1,6 @@
 import { navigationCopy } from './lib/navigationCopy'
 import { useUiLanguage } from './lib/i18n'
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type FocusEvent,
-  type MouseEvent
-} from 'react'
+import { memo, useCallback, useEffect, useRef, type FocusEvent, type MouseEvent } from 'react'
 import { Box, Fade, IconButton, Paper, Popper, Tooltip, useMediaQuery } from '@mui/material'
 import type { SxProps, Theme } from '@mui/material/styles'
 import type { IconType } from 'react-icons'
@@ -25,17 +16,18 @@ import {
 } from 'react-icons/go'
 import AppWorkspaceSidebar, { type WorkspaceSidebarDataProps } from './AppWorkspaceSidebar'
 import { PhiIcons } from './icons'
+import type { WorkspaceSidebarPreviewController } from './lib/app-shell/useWorkspaceSidebarPreview'
+import { WORKSPACE_SIDEBAR_PREVIEW_OPEN_DELAY_MS } from './lib/workspaceSidebarPreviewMachine'
 import type { WorkspaceSidebarMode } from './lib/workspaceSidebar'
 import { resourceUi } from './lib/resourceUi'
 import {
-  hasVisibleWorkspaceSidebarDialog,
   isPointerWithinWorkspaceSidebarPreview,
   setWorkspaceSidebarPointerPosition,
   trackWorkspaceSidebarPointer
 } from './lib/workspaceSidebarPreviewPointer'
 
 const activityBarWidth = 48
-const activityBarHoverPreviewDelayMs = 700
+const activityBarHoverPreviewDelayMs = WORKSPACE_SIDEBAR_PREVIEW_OPEN_DELAY_MS
 const macTitlebarHeight = 44
 const macContentTopGap = 8
 const isMac = typeof window !== 'undefined' && window.platform === 'darwin'
@@ -149,28 +141,23 @@ const NavMcpIcon = createActivityBarReactIcon(GoWorkflow)
 const NavWrappersIcon = createActivityBarReactIcon(GoContainer)
 const NavSettingsIcon = createActivityBarReactIcon(GoGear)
 
-function useHoverPreviewTimer(): {
-  clear: () => void
-  schedule: (callback: () => void) => void
-} {
-  const timerRef = useRef<number | null>(null)
-  const clear = useCallback((): void => {
-    if (timerRef.current === null) return
-    window.clearTimeout(timerRef.current)
-    timerRef.current = null
-  }, [])
-  const schedule = useCallback(
-    (callback: () => void): void => {
-      clear()
-      timerRef.current = window.setTimeout(() => {
-        timerRef.current = null
-        callback()
-      }, activityBarHoverPreviewDelayMs)
-    },
-    [clear]
-  )
-  useEffect(() => clear, [clear])
-  return { clear, schedule }
+function isFocusVisibleTarget(element: HTMLElement): boolean {
+  if (typeof element.matches !== 'function') return false
+  try {
+    return element.matches(':focus-visible')
+  } catch {
+    return false
+  }
+}
+
+function isFocusWithinWorkspaceSidebarPreview(): boolean {
+  if (typeof document === 'undefined') return false
+  const active = document.activeElement
+  if (!(active instanceof Node)) return false
+  const region =
+    document.querySelector('[data-phi-workspace-sidebar-preview-region]') ??
+    document.getElementById('workspace-sidebar-preview')
+  return Boolean(region?.contains(active))
 }
 
 function WorkspaceSidebarNavButton({
@@ -179,8 +166,9 @@ function WorkspaceSidebarNavButton({
   icon: Icon,
   active,
   useContentPreview,
-  onPreviewOpen,
-  onPreviewClose,
+  onPreviewPointerEnter,
+  onPreviewPointerLeave,
+  onPreviewKeyboardOpen,
   onPreviewBlur,
   onClick,
   previewOpen,
@@ -191,15 +179,15 @@ function WorkspaceSidebarNavButton({
   icon: typeof NavChatIcon
   active: boolean
   useContentPreview: boolean
-  onPreviewOpen: (mode: WorkspaceSidebarMode, anchorEl: HTMLElement) => void
-  onPreviewClose: (event: MouseEvent<HTMLElement>) => void
-  onPreviewBlur: () => void
+  onPreviewPointerEnter: (mode: WorkspaceSidebarMode, anchorEl: HTMLElement) => void
+  onPreviewPointerLeave: (mode: WorkspaceSidebarMode, event: MouseEvent<HTMLElement>) => void
+  onPreviewKeyboardOpen: (mode: WorkspaceSidebarMode, anchorEl: HTMLElement) => void
+  onPreviewBlur: (event: FocusEvent<HTMLElement>) => void
   onClick: (event: MouseEvent<HTMLButtonElement>) => void
   previewOpen: boolean
   onFocusPreview: () => void
 }): React.JSX.Element {
   useUiLanguage()
-  const hoverPreviewTimer = useHoverPreviewTimer()
   const button = (
     <IconButton
       size="small"
@@ -209,25 +197,27 @@ function WorkspaceSidebarNavButton({
       onKeyDown={(event) => {
         if (event.key !== 'ArrowRight' || !useContentPreview) return
         event.preventDefault()
-        onPreviewOpen(mode, event.currentTarget)
+        onPreviewKeyboardOpen(mode, event.currentTarget)
         onFocusPreview()
       }}
       color={active ? 'primary' : 'default'}
       sx={activityBarButtonSx(active)}
       onMouseEnter={(event) => {
         if (!useContentPreview) return
-        const anchor = event.currentTarget
-        hoverPreviewTimer.schedule(() => onPreviewOpen(mode, anchor))
+        onPreviewPointerEnter(mode, event.currentTarget)
       }}
       onMouseLeave={(event) => {
-        hoverPreviewTimer.clear()
-        if (useContentPreview) onPreviewClose(event)
+        onPreviewPointerLeave(mode, event)
       }}
       onFocus={(event) => {
-        if (useContentPreview) onPreviewOpen(mode, event.currentTarget)
+        if (!useContentPreview || !isFocusVisibleTarget(event.currentTarget)) return
+        onPreviewKeyboardOpen(mode, event.currentTarget)
       }}
       onBlur={useContentPreview ? onPreviewBlur : undefined}
-      onClick={onClick}
+      onClick={(event) => {
+        if (event.detail > 0) event.currentTarget.blur()
+        onClick(event)
+      }}
     >
       <Icon fontSize="small" />
     </IconButton>
@@ -252,8 +242,6 @@ function WorkspaceSidebarNavButton({
 export type AppActivityBarProps = {
   isWorkspaceSidebarModeExpanded: (mode: WorkspaceSidebarMode) => boolean
   shouldUseWorkspaceSidebarPreview: (mode: WorkspaceSidebarMode) => boolean
-  openWorkspaceSidebarPreview: (mode: WorkspaceSidebarMode, anchorEl: HTMLElement) => void
-  scheduleWorkspaceSidebarPreviewClose: () => void
   onSelectWorkspaceView: (view: 'chat' | 'projects', anchorEl: HTMLElement) => void
   onSelectWorkspaceSidebarMode: (mode: WorkspaceSidebarMode) => void
   refreshAnalysisJupyterRuntimeStatus: () => Promise<void>
@@ -263,19 +251,9 @@ export type AppActivityBarProps = {
   refreshWrappers: () => Promise<void>
   setIsSettingsOpen: (open: boolean) => void
 
-  isWorkspaceSidebarPreviewOpen: boolean
+  preview: WorkspaceSidebarPreviewController
   isWorkspaceSidebarPreviewBlocked?: boolean
-  visibleWorkspaceSidebarPreview: {
-    mode: WorkspaceSidebarMode
-    anchorEl: HTMLElement
-  } | null
-  workspaceSidebarPreviewMode: WorkspaceSidebarMode
   workspaceSidebarPreviewWidth: number
-  clearWorkspaceSidebarPreviewCloseTimer: () => void
-  closeWorkspaceSidebarPreview: (
-    delayMs?: number,
-    expectedPreview?: AppActivityBarProps['visibleWorkspaceSidebarPreview']
-  ) => void
 
   sidebarProps: WorkspaceSidebarDataProps
   onPreviewNavigate: () => void
@@ -284,8 +262,6 @@ export type AppActivityBarProps = {
 function AppActivityBarImpl({
   isWorkspaceSidebarModeExpanded,
   shouldUseWorkspaceSidebarPreview,
-  openWorkspaceSidebarPreview,
-  scheduleWorkspaceSidebarPreviewClose,
   onSelectWorkspaceView,
   onSelectWorkspaceSidebarMode,
   refreshAnalysisJupyterRuntimeStatus,
@@ -294,55 +270,45 @@ function AppActivityBarImpl({
   refreshMcpServers,
   refreshWrappers,
   setIsSettingsOpen,
-  isWorkspaceSidebarPreviewOpen,
+  preview,
   isWorkspaceSidebarPreviewBlocked = false,
-  visibleWorkspaceSidebarPreview,
-  workspaceSidebarPreviewMode,
   workspaceSidebarPreviewWidth,
-  clearWorkspaceSidebarPreviewCloseTimer,
-  closeWorkspaceSidebarPreview,
   sidebarProps,
   onPreviewNavigate
 }: AppActivityBarProps): React.JSX.Element {
   useUiLanguage()
   const reduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
-  const [retainedPreview, setRetainedPreview] = useState(visibleWorkspaceSidebarPreview)
-  if (
-    visibleWorkspaceSidebarPreview &&
-    (retainedPreview?.mode !== visibleWorkspaceSidebarPreview.mode ||
-      retainedPreview?.anchorEl !== visibleWorkspaceSidebarPreview.anchorEl)
-  ) {
-    setRetainedPreview(visibleWorkspaceSidebarPreview)
-  }
-  const displayedPreview = visibleWorkspaceSidebarPreview ?? retainedPreview
-  const displayedPreviewMode = displayedPreview?.mode ?? workspaceSidebarPreviewMode
-  const currentPreviewRef = useRef(displayedPreview)
-  const dialogOwnerPreviewRef = useRef<AppActivityBarProps['visibleWorkspaceSidebarPreview']>(null)
-  const [previewDialogHidden, setPreviewDialogHidden] = useState(false)
-  const [previewDialogActive, setPreviewDialogActive] = useState(false)
-  useLayoutEffect(() => {
-    currentPreviewRef.current = displayedPreview
-  }, [displayedPreview])
-  const previewInteractionLockedRef = useRef(false)
-  const [previewInteractionLocked, setPreviewInteractionLocked] = useState(false)
-  const previewSurfaceActiveRef = useRef(false)
+  const {
+    isOpen: isWorkspaceSidebarPreviewOpen,
+    activeTarget,
+    displayedTarget,
+    mode: workspaceSidebarPreviewMode,
+    interactionLocked: previewInteractionLocked,
+    dialogActive: previewDialogActive,
+    dialogHidden: previewDialogHidden,
+    pointerEnterButton,
+    pointerLeaveButton,
+    openImmediate,
+    pointerEnterSurface,
+    requestSoftClose,
+    cancelSoftClose,
+    setInteractionLocked,
+    setDialogActive,
+    hardDismiss,
+    notifyExitComplete
+  } = preview
+
+  const displayedPreviewMode = displayedTarget?.mode ?? workspaceSidebarPreviewMode
   const previewPointerInsideRef = useRef(false)
+  const skipPreviewFocusRef = useRef(false)
+  const refreshInFlightRef = useRef(new Set<WorkspaceSidebarMode>())
+
   useEffect(() => {
-    if (isWorkspaceSidebarPreviewOpen) return
-    previewPointerInsideRef.current = false
-    previewSurfaceActiveRef.current = false
-  }, [isWorkspaceSidebarPreviewOpen])
-  const requestWorkspaceSidebarPreviewClose = useCallback((): void => {
-    if (
-      previewInteractionLockedRef.current ||
-      previewSurfaceActiveRef.current ||
-      isPointerWithinWorkspaceSidebarPreview()
-    ) {
-      clearWorkspaceSidebarPreviewCloseTimer()
-      return
+    if (!isWorkspaceSidebarPreviewOpen) {
+      previewPointerInsideRef.current = false
     }
-    scheduleWorkspaceSidebarPreviewClose()
-  }, [clearWorkspaceSidebarPreviewCloseTimer, scheduleWorkspaceSidebarPreviewClose])
+  }, [isWorkspaceSidebarPreviewOpen])
+
   useEffect(
     () =>
       trackWorkspaceSidebarPointer(() => {
@@ -350,125 +316,124 @@ function AppActivityBarImpl({
         const wasInside = previewPointerInsideRef.current
         previewPointerInsideRef.current = inside
         if (inside) {
-          previewSurfaceActiveRef.current = true
-          clearWorkspaceSidebarPreviewCloseTimer()
-        } else if (wasInside) {
-          previewSurfaceActiveRef.current = false
-          requestWorkspaceSidebarPreviewClose()
+          cancelSoftClose()
+        } else if (wasInside && !isFocusWithinWorkspaceSidebarPreview()) {
+          requestSoftClose(false)
         }
       }),
-    [clearWorkspaceSidebarPreviewCloseTimer, requestWorkspaceSidebarPreviewClose]
+    [cancelSoftClose, requestSoftClose]
   )
-  const handleWorkspaceSidebarPreviewInteractionChange = useCallback(
-    (active: boolean): void => {
-      previewInteractionLockedRef.current = active
-      setPreviewInteractionLocked(active)
-      if (active) {
-        clearWorkspaceSidebarPreviewCloseTimer()
-      } else if (!previewSurfaceActiveRef.current) {
-        scheduleWorkspaceSidebarPreviewClose()
-      }
+
+  const refreshersRef = useRef<Partial<Record<WorkspaceSidebarMode, () => Promise<void>>>>({})
+  useEffect(() => {
+    refreshersRef.current = {
+      runtime: refreshAnalysisJupyterRuntimeStatus,
+      plugins: refreshPhiPlugins,
+      skills: refreshSkills,
+      mcp: refreshMcpServers,
+      wrappers: refreshWrappers
+    }
+  }, [
+    refreshAnalysisJupyterRuntimeStatus,
+    refreshPhiPlugins,
+    refreshSkills,
+    refreshMcpServers,
+    refreshWrappers
+  ])
+
+  const openMode = activeTarget?.mode ?? null
+  useEffect(() => {
+    if (!openMode) return
+    const refresh = refreshersRef.current[openMode]
+    if (!refresh || refreshInFlightRef.current.has(openMode)) return
+    refreshInFlightRef.current.add(openMode)
+    void refresh()
+      .catch(() => undefined)
+      .finally(() => refreshInFlightRef.current.delete(openMode))
+  }, [openMode])
+
+  const handlePreviewKeyboardOpen = useCallback(
+    (mode: WorkspaceSidebarMode, anchorEl: HTMLElement): void => {
+      if (skipPreviewFocusRef.current) return
+      openImmediate(mode, anchorEl, 'keyboard')
     },
-    [clearWorkspaceSidebarPreviewCloseTimer, scheduleWorkspaceSidebarPreviewClose]
+    [openImmediate]
   )
-  const handleWorkspaceSidebarPreviewDialogChange = useCallback(
-    (active: boolean): void => {
-      setPreviewDialogActive(active)
-      handleWorkspaceSidebarPreviewInteractionChange(active)
-      if (active) {
-        dialogOwnerPreviewRef.current ??= currentPreviewRef.current
-        setPreviewDialogHidden(true)
-        clearWorkspaceSidebarPreviewCloseTimer()
-      } else {
-        const owner = dialogOwnerPreviewRef.current
-        dialogOwnerPreviewRef.current = null
-        previewSurfaceActiveRef.current = false
-        if (owner) closeWorkspaceSidebarPreview(0, owner)
-      }
+
+  const handleButtonPointerLeave = useCallback(
+    (mode: WorkspaceSidebarMode, event: MouseEvent<HTMLElement>): void => {
+      setWorkspaceSidebarPointerPosition({ x: event.clientX, y: event.clientY })
+      previewPointerInsideRef.current = isPointerWithinWorkspaceSidebarPreview()
+      pointerLeaveButton(mode)
     },
-    [
-      clearWorkspaceSidebarPreviewCloseTimer,
-      closeWorkspaceSidebarPreview,
-      handleWorkspaceSidebarPreviewInteractionChange
-    ]
+    [pointerLeaveButton]
   )
+
+  const handleButtonBlur = useCallback(
+    (event: FocusEvent<HTMLElement>): void => {
+      const nextFocused = event.relatedTarget
+      const region =
+        document.querySelector('[data-phi-workspace-sidebar-preview-region]') ??
+        document.getElementById('workspace-sidebar-preview')
+      if (nextFocused instanceof Node && region?.contains(nextFocused)) {
+        cancelSoftClose()
+        return
+      }
+      requestSoftClose()
+    },
+    [cancelSoftClose, requestSoftClose]
+  )
+
   const handleWorkspaceSidebarPreviewEnter = useCallback((): void => {
     const inside = isPointerWithinWorkspaceSidebarPreview()
     previewPointerInsideRef.current = inside
-    previewSurfaceActiveRef.current = inside
     if (!inside) return
-    clearWorkspaceSidebarPreviewCloseTimer()
-    if (!isWorkspaceSidebarPreviewOpen && displayedPreview) {
-      openWorkspaceSidebarPreview(displayedPreview.mode, displayedPreview.anchorEl)
-    }
-  }, [
-    clearWorkspaceSidebarPreviewCloseTimer,
-    displayedPreview,
-    isWorkspaceSidebarPreviewOpen,
-    openWorkspaceSidebarPreview
-  ])
+    pointerEnterSurface()
+  }, [pointerEnterSurface])
+
   const handleWorkspaceSidebarPreviewFocus = useCallback(
     (event: FocusEvent<HTMLElement>): void => {
       if (!event.currentTarget.contains(event.target)) return
-      previewSurfaceActiveRef.current = true
-      clearWorkspaceSidebarPreviewCloseTimer()
+      cancelSoftClose()
     },
-    [clearWorkspaceSidebarPreviewCloseTimer]
+    [cancelSoftClose]
   )
+
   const handleWorkspaceSidebarPreviewLeave = useCallback(
     (event: MouseEvent<HTMLElement>): void => {
       setWorkspaceSidebarPointerPosition({ x: event.clientX, y: event.clientY })
       const inside = isPointerWithinWorkspaceSidebarPreview()
       previewPointerInsideRef.current = inside
-      previewSurfaceActiveRef.current = inside
-      if (!inside) requestWorkspaceSidebarPreviewClose()
+      if (!inside) requestSoftClose(false)
     },
-    [requestWorkspaceSidebarPreviewClose]
+    [requestSoftClose]
   )
+
   const handleWorkspaceSidebarPreviewBlur = useCallback(
     (event: FocusEvent<HTMLElement>): void => {
       const nextFocusedElement = event.relatedTarget
       if (nextFocusedElement instanceof Node && event.currentTarget.contains(nextFocusedElement)) {
         return
       }
-      previewSurfaceActiveRef.current = isPointerWithinWorkspaceSidebarPreview()
-      if (!previewSurfaceActiveRef.current) requestWorkspaceSidebarPreviewClose()
+      const inside = isPointerWithinWorkspaceSidebarPreview()
+      if (!inside) requestSoftClose(false)
     },
-    [requestWorkspaceSidebarPreviewClose]
+    [requestSoftClose]
   )
-  const skipPreviewFocusRef = useRef(false)
-  const refreshInFlightRef = useRef(new Set<WorkspaceSidebarMode>())
-  const previewRefreshers: Partial<Record<WorkspaceSidebarMode, () => Promise<void>>> = {
-    runtime: refreshAnalysisJupyterRuntimeStatus,
-    plugins: refreshPhiPlugins,
-    skills: refreshSkills,
-    mcp: refreshMcpServers,
-    wrappers: refreshWrappers
-  }
-  const refreshForMode = (mode: WorkspaceSidebarMode): (() => Promise<void>) | undefined =>
-    previewRefreshers[mode]
-  const handlePreviewOpen = (mode: WorkspaceSidebarMode, anchorEl: HTMLElement): void => {
-    if (skipPreviewFocusRef.current || previewDialogActive || hasVisibleWorkspaceSidebarDialog())
-      return
-    setPreviewDialogHidden(false)
-    openWorkspaceSidebarPreview(mode, anchorEl)
-    const refresh = refreshForMode(mode)
-    if (!refresh || refreshInFlightRef.current.has(mode)) return
-    refreshInFlightRef.current.add(mode)
-    void refresh()
-      .catch(() => undefined)
-      .finally(() => refreshInFlightRef.current.delete(mode))
-  }
-  const focusPreview = (): void => {
+
+  const focusPreview = useCallback((): void => {
     window.requestAnimationFrame(() => {
-      const preview = document.getElementById('workspace-sidebar-preview')
-      const first = preview?.querySelector<HTMLElement>(
+      const previewEl = document.getElementById('workspace-sidebar-preview')
+      const first = previewEl?.querySelector<HTMLElement>(
         'input:not([disabled]), button:not([disabled]), [tabindex="0"]'
       )
-      const target = first ?? preview
+      const target = first ?? previewEl
       target?.focus()
     })
-  }
+  }, [])
+
+  const closeWorkspaceSidebarPreview = hardDismiss
+
   const navigationItems = [
     { mode: 'conversations', label: navigationCopy.conversation2, icon: NavChatIcon },
     { mode: 'projects', label: navigationCopy.project, icon: NavProjectsIcon },
@@ -513,9 +478,10 @@ function AppActivityBarImpl({
             active={isWorkspaceSidebarModeExpanded(mode)}
             useContentPreview={shouldUseWorkspaceSidebarPreview(mode)}
             previewOpen={isWorkspaceSidebarPreviewOpen && workspaceSidebarPreviewMode === mode}
-            onPreviewOpen={handlePreviewOpen}
-            onPreviewClose={handleWorkspaceSidebarPreviewLeave}
-            onPreviewBlur={requestWorkspaceSidebarPreviewClose}
+            onPreviewPointerEnter={pointerEnterButton}
+            onPreviewPointerLeave={handleButtonPointerLeave}
+            onPreviewKeyboardOpen={handlePreviewKeyboardOpen}
+            onPreviewBlur={handleButtonBlur}
             onFocusPreview={focusPreview}
             onClick={(event) => {
               closeWorkspaceSidebarPreview()
@@ -546,7 +512,7 @@ function AppActivityBarImpl({
 
       <Popper
         open={isWorkspaceSidebarPreviewOpen}
-        anchorEl={displayedPreview?.anchorEl ?? null}
+        anchorEl={displayedTarget?.anchorEl ?? null}
         transition
         placement="right-start"
         modifiers={[
@@ -594,8 +560,7 @@ function AppActivityBarImpl({
               easing={{ enter: 'ease-out', exit: 'ease-in' }}
               onExited={() => {
                 TransitionProps?.onExited?.()
-                if (!isWorkspaceSidebarPreviewOpen) setRetainedPreview(null)
-                setPreviewDialogHidden(false)
+                notifyExitComplete()
               }}
             >
               <Paper
@@ -608,7 +573,7 @@ function AppActivityBarImpl({
                     return
                   event.preventDefault()
                   closeWorkspaceSidebarPreview()
-                  const anchor = displayedPreview?.anchorEl
+                  const anchor = displayedTarget?.anchorEl
                   if (anchor?.isConnected && document.activeElement !== anchor) {
                     skipPreviewFocusRef.current = true
                     anchor.focus({ preventScroll: true })
@@ -653,8 +618,8 @@ function AppActivityBarImpl({
                   onStartSidebarResize={() => undefined}
                   workspaceSidebarMode={displayedPreviewMode}
                   compactHoverPreview
-                  onPreviewInteractionChange={handleWorkspaceSidebarPreviewInteractionChange}
-                  onPreviewDialogChange={handleWorkspaceSidebarPreviewDialogChange}
+                  onPreviewInteractionChange={setInteractionLocked}
+                  onPreviewDialogChange={setDialogActive}
                   onPreviewNavigate={onPreviewNavigate}
                 />
               </Paper>
@@ -675,12 +640,8 @@ function appActivityBarPropsEqual(prev: AppActivityBarProps, next: AppActivityBa
     prev.isWorkspaceSidebarModeExpanded === next.isWorkspaceSidebarModeExpanded &&
     prev.shouldUseWorkspaceSidebarPreview === next.shouldUseWorkspaceSidebarPreview &&
     prev.onSelectWorkspaceView === next.onSelectWorkspaceView &&
-    prev.isWorkspaceSidebarPreviewOpen === next.isWorkspaceSidebarPreviewOpen &&
+    prev.preview.state === next.preview.state &&
     prev.isWorkspaceSidebarPreviewBlocked === next.isWorkspaceSidebarPreviewBlocked &&
-    prev.visibleWorkspaceSidebarPreview?.mode === next.visibleWorkspaceSidebarPreview?.mode &&
-    prev.visibleWorkspaceSidebarPreview?.anchorEl ===
-      next.visibleWorkspaceSidebarPreview?.anchorEl &&
-    prev.workspaceSidebarPreviewMode === next.workspaceSidebarPreviewMode &&
     prev.workspaceSidebarPreviewWidth === next.workspaceSidebarPreviewWidth &&
     prev.sidebarProps === next.sidebarProps &&
     prev.onPreviewNavigate === next.onPreviewNavigate

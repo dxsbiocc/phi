@@ -21,7 +21,6 @@ test('the navigation sidebar starts closed on the conversations mode', () => {
   const state = capture((sidebar) => ({
     open: sidebar.isSidebarOpen,
     mode: sidebar.workspaceSidebarMode,
-    preview: sidebar.workspaceSidebarPreview,
     sessionTabOpened: sidebar.sessionTabWasOpened,
     closedTabKeys: [...sidebar.closedWorkspaceSessionTabKeys],
     widthIsPositive: sidebar.sidebarWidth > 0
@@ -29,7 +28,6 @@ test('the navigation sidebar starts closed on the conversations mode', () => {
 
   assert.equal(state.open, false)
   assert.equal(state.mode, 'conversations')
-  assert.equal(state.preview, null)
   assert.equal(state.sessionTabOpened, false)
   assert.deepEqual(state.closedTabKeys, [])
   assert.equal(state.widthIsPositive, true)
@@ -40,7 +38,6 @@ test('the hook returns setters for every value it owns', () => {
     open: typeof sidebar.setIsSidebarOpen,
     width: typeof sidebar.setSidebarWidth,
     mode: typeof sidebar.setWorkspaceSidebarMode,
-    preview: typeof sidebar.setWorkspaceSidebarPreview,
     sessionTab: typeof sidebar.setSessionTabWasOpened,
     closedKeys: typeof sidebar.setClosedWorkspaceSessionTabKeys
   }))
@@ -49,7 +46,6 @@ test('the hook returns setters for every value it owns', () => {
     open: 'function',
     width: 'function',
     mode: 'function',
-    preview: 'function',
     sessionTab: 'function',
     closedKeys: 'function'
   })

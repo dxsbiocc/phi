@@ -3,19 +3,16 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import test from 'node:test'
 
-test('workspace hover preview stays open while nested project actions are open', () => {
+test('workspace hover preview wires state-machine interaction, dialog, and focus-visible guards', () => {
   const activityBarSource = readFileSync(
     resolve(process.cwd(), 'src/renderer/src/AppActivityBar.tsx'),
     'utf8'
   )
 
-  assert.match(activityBarSource, /previewInteractionLockedRef/)
-  assert.match(activityBarSource, /previewSurfaceActiveRef/)
-  assert.match(activityBarSource, /requestWorkspaceSidebarPreviewClose/)
-  assert.match(
-    activityBarSource,
-    /onPreviewInteractionChange=\{handleWorkspaceSidebarPreviewInteractionChange\}/
-  )
+  assert.match(activityBarSource, /preview: WorkspaceSidebarPreviewController/)
+  assert.match(activityBarSource, /onPreviewInteractionChange=\{setInteractionLocked\}/)
+  assert.match(activityBarSource, /onPreviewDialogChange=\{setDialogActive\}/)
+  assert.match(activityBarSource, /isFocusVisibleTarget\(event\.currentTarget\)/)
 })
 
 test('workspace activity buttons apply selected theme color to every icon implementation', () => {

@@ -43,14 +43,20 @@ function navigate(
 } {
   // Opening a resource may expand its sidebar before the preview callback runs.
   const result = { closes: 0, clears: 0, open: true, sidebarMode: mode }
+  const activeTarget = { mode, anchorEl: {} }
   const invoke = runInNewContext(`${callback}\nonWorkspaceSidebarPreviewNavigate`, {
     useCallback: (action: () => void) => action,
-    workspaceSidebarPreviewMode: mode,
-    visibleWorkspaceSidebarPreview: { mode },
+    workspaceSidebarPreviewController: {
+      mode,
+      activeTarget,
+      hardDismiss: (expected: unknown) => {
+        assert.equal(expected, activeTarget)
+        result.closes++
+      },
+      cancelSoftClose: () => result.clears++
+    },
     workspaceSidebarMode: 'conversations',
     isSidebarOpen: sidebarOpen,
-    closeWorkspaceSidebarPreview: () => result.closes++,
-    clearWorkspaceSidebarPreviewCloseTimer: () => result.clears++,
     setIsSidebarOpen: (open: boolean) => {
       result.open = open
     },
@@ -98,34 +104,33 @@ function blurPreview(
   focusStaysInside = false
 ): {
   closes: number
-  active: boolean
 } {
   class PreviewNode {}
-  const surface = { current: true }
   let closes = 0
   const invoke = runInNewContext(`${blurCallback}\nhandleWorkspaceSidebarPreviewBlur`, {
     useCallback: (action: unknown) => action,
     Node: PreviewNode,
-    previewPointerInsideRef: { current: pointerInside },
     isPointerWithinWorkspaceSidebarPreview: () => pointerInside,
-    previewSurfaceActiveRef: surface,
-    requestWorkspaceSidebarPreviewClose: () => closes++
+    requestSoftClose: (inside: boolean) => {
+      assert.equal(inside, false)
+      closes++
+    }
   }) as (event: unknown) => void
   invoke({
     relatedTarget: focusStaysInside ? new PreviewNode() : null,
     currentTarget: { contains: () => focusStaysInside }
   })
-  return { closes, active: surface.current }
+  return { closes }
 }
 
 test('focus transfer to an opened detail keeps a preview open while the pointer is inside', () => {
-  assert.deepEqual(blurPreview(true), { closes: 0, active: true })
+  assert.deepEqual(blurPreview(true), { closes: 0 })
 })
 
 test('keyboard focus leaving a preview closes it when the pointer is outside', () => {
-  assert.deepEqual(blurPreview(false), { closes: 1, active: false })
+  assert.deepEqual(blurPreview(false), { closes: 1 })
 })
 
 test('focus moving between preview controls does not close the panel', () => {
-  assert.deepEqual(blurPreview(false, true), { closes: 0, active: true })
+  assert.deepEqual(blurPreview(false, true), { closes: 0 })
 })

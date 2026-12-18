@@ -186,14 +186,14 @@ function activityButton(): (props: Record<string, unknown>) => ReactElement<{
     (node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && node.name?.text === 'WorkspaceSidebarNavButton'
   )
-  const hoverTimerDeclaration = syntax.statements.find(
+  const focusVisibleDeclaration = syntax.statements.find(
     (node): node is ts.FunctionDeclaration =>
-      ts.isFunctionDeclaration(node) && node.name?.text === 'useHoverPreviewTimer'
+      ts.isFunctionDeclaration(node) && node.name?.text === 'isFocusVisibleTarget'
   )
   assert.ok(declaration)
-  assert.ok(hoverTimerDeclaration)
+  assert.ok(focusVisibleDeclaration)
   const code = ts.transpileModule(
-    `${hoverTimerDeclaration.getText(syntax)}\n${declaration.getText(syntax)}\nWorkspaceSidebarNavButton`,
+    `${focusVisibleDeclaration.getText(syntax)}\n${declaration.getText(syntax)}\nWorkspaceSidebarNavButton`,
     {
       compilerOptions: {
         target: ts.ScriptTarget.ES2022,
@@ -210,13 +210,6 @@ function activityButton(): (props: Record<string, unknown>) => ReactElement<{
     },
     useUiLanguage: getUiLanguage,
     activityBarHoverPreviewDelayMs: 700,
-    useCallback: (callback: unknown) => callback,
-    useRef: (value: unknown) => ({ current: value }),
-    useEffect: () => undefined,
-    window: {
-      setTimeout: (callback: () => void, delay?: number) => setTimeout(callback, delay),
-      clearTimeout
-    },
     IconButton: 'button',
     Tooltip: 'tooltip',
     activityBarButtonSx: () => ({})
@@ -231,8 +224,10 @@ test('content preview and selected navigation keep the same wrapper and button s
     label: '技能',
     icon: 'span',
     active: false,
-    onPreviewOpen: () => undefined,
-    onPreviewClose: () => undefined,
+    onPreviewPointerEnter: () => undefined,
+    onPreviewPointerLeave: () => undefined,
+    onPreviewKeyboardOpen: () => undefined,
+    onPreviewBlur: () => undefined,
     onClick: () => undefined,
     previewOpen: true,
     onFocusPreview: () => undefined
@@ -258,7 +253,7 @@ test('inactive navigation without a content preview still describes its action',
   assert.equal(inactive.props.disableHoverListener, false)
 })
 
-test('docked conversation content does not select or suppress the conversation-list entry', async () => {
+test('docked conversation content delegates pointer arming, focus-visible gating, and pointer-click blur', () => {
   const active = workspaceSidebarModeIsExpanded({
     activeView: 'analysis',
     isSidebarOpen: true,
@@ -266,34 +261,60 @@ test('docked conversation content does not select or suppress the conversation-l
     mode: 'conversations'
   })
   assert.equal(active, false)
-  const opened: string[] = []
+  const armed: string[] = []
+  const keyboardOpened: string[] = []
   let focused = 0
   let prevented = 0
+  let blurred = 0
+  let clicked = 0
   const button = activityButton()({
     mode: 'conversations',
     label: '对话',
     active,
     useContentPreview: !active,
-    onPreviewOpen: (mode: string) => opened.push(mode),
+    onPreviewPointerEnter: (mode: string) => armed.push(mode),
+    onPreviewPointerLeave: () => undefined,
+    onPreviewKeyboardOpen: (mode: string) => keyboardOpened.push(mode),
+    onPreviewBlur: () => undefined,
+    onClick: () => clicked++,
     onFocusPreview: () => focused++
   }).props.children as ReactElement<{
     onMouseEnter: (event: unknown) => void
     onFocus: (event: unknown) => void
     onKeyDown: (event: unknown) => void
+    onClick: (event: unknown) => void
   }>
+
+  // Pointer enter arms through controller rather than opening immediately
   button.props.onMouseEnter({ currentTarget: {} })
-  assert.deepEqual(opened, [])
-  button.props.onFocus({ currentTarget: {} })
+  assert.deepEqual(armed, ['conversations'])
+  assert.deepEqual(keyboardOpened, [])
+
+  // Programmatic or mouse focus without :focus-visible does NOT open preview
+  button.props.onFocus({ currentTarget: { matches: () => false } })
+  assert.deepEqual(keyboardOpened, [])
+
+  // Keyboard focus (:focus-visible) opens preview immediately
+  button.props.onFocus({ currentTarget: { matches: (sel: string) => sel === ':focus-visible' } })
+  assert.deepEqual(keyboardOpened, ['conversations'])
+
+  // ArrowRight opens and moves focus into preview
   button.props.onKeyDown({
     key: 'ArrowRight',
     currentTarget: {},
     preventDefault: () => prevented++
   })
-  assert.deepEqual(opened, ['conversations', 'conversations'])
-  await new Promise((resolve) => setTimeout(resolve, 700))
-  assert.deepEqual(opened, ['conversations', 'conversations', 'conversations'])
+  assert.deepEqual(keyboardOpened, ['conversations', 'conversations'])
   assert.equal(focused, 1)
   assert.equal(prevented, 1)
+
+  // Pointer click (detail > 0) blurs the button so focus cannot stick on the rail
+  button.props.onClick({
+    detail: 1,
+    currentTarget: { blur: () => blurred++ }
+  })
+  assert.equal(blurred, 1)
+  assert.equal(clicked, 1)
 })
 
 for (const [activeView, workspaceSidebarMode, view, dockedPreview] of [
