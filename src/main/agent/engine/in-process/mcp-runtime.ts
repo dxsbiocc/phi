@@ -357,6 +357,13 @@ async function connectConfiguredMcpServer(
   try {
     lease = await acquireManagedLease(session.agentDir, marker, existing)
     if (session.disposing) return false
+    // OMP's connectServers skips names already in #connections; forceFresh must tear down
+    // any live connection first so updated config/env/auth takes effect without a stale reuse.
+    if (forceFresh && session.result.mcpManager?.getConnection(name)) {
+      await drainAndDisconnectServer(session, name, manager)
+      session.ownedStdioTransports?.delete(name)
+      if (session.disposing) return false
+    }
     const connected = await manager.connectServers({ [name]: config }, {}, undefined, 15_000)
     if (session.disposing) {
       await manager.disconnectServer(name)

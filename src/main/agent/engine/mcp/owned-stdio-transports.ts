@@ -75,7 +75,11 @@ function installHooks(): void {
     const originalStart = tunnel.start
     const hadOwnStart = Object.hasOwn(tunnel, 'start')
     tunnel.start = function (onData, onClose) {
-      return originalStart.call(this, (chunk) => owners.run(alsOwner, () => onData(chunk)), onClose)
+      return originalStart.call(
+        this,
+        (chunk) => owners.run(alsOwner, () => onData(chunk)),
+        typeof onClose === 'function' ? () => owners.run(alsOwner, () => onClose()) : onClose
+      )
     }
     try {
       return attach.call(this, tunnel)

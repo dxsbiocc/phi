@@ -149,6 +149,8 @@ function assertCurrent(scope: Scope): void {
 }
 function retire(scope: Scope): void {
   scopeIdleReaper.clear(scope.id)
+  scope.watcher?.close()
+  scope.watcher = undefined
   if (scope.watcherPoll) {
     clearInterval(scope.watcherPoll)
     scope.watcherPoll = undefined

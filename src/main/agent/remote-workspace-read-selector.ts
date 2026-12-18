@@ -270,7 +270,7 @@ export async function readRemoteTextWindow(
       if (discardingLine) {
         const newline = decoded.indexOf('\n', cursor)
         if (newline < 0) break
-        if (selector?.tail !== undefined && !finishLine(discardedTailPrefix, true)) break scan
+        if (selector?.tail !== undefined && !finishLine(discardedTailPrefix, true, true)) break scan
         if (selector?.tail === undefined) {
           lineNumber += 1
           if (lineNumber > maxLine) {
