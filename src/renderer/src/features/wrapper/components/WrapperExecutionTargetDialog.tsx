@@ -102,23 +102,63 @@ interface DialogPartProps {
   actions: WrapperExecutionTargetDialogActions
 }
 
+function RemoteProjectSummary({ model, actions }: DialogPartProps): React.JSX.Element {
+  useUiLanguage()
+  const hostUnavailable = !model.loading && !model.boundHostAvailable
+  return (
+    <Stack spacing={1}>
+      <Box
+        sx={{
+          px: 1.5,
+          py: 1,
+          borderRadius: 1.5,
+          border: 1,
+          borderColor: hostUnavailable ? 'error.main' : 'divider',
+          bgcolor: 'action.hover'
+        }}
+      >
+        <Stack spacing={0.5}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'baseline', flexWrap: 'wrap' }}>
+            <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
+              {remoteSetupCopy.sshServer}
+            </Typography>
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>
+              {model.remoteHostLabel}
+            </Typography>
+          </Stack>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'baseline', flexWrap: 'wrap' }}>
+            <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
+              {remoteSetupCopy.serverWorkingDirectory}
+            </Typography>
+            <Typography
+              variant="caption"
+              sx={{ fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }}
+            >
+              {model.remoteRoot}
+            </Typography>
+          </Stack>
+        </Stack>
+      </Box>
+      {hostUnavailable && (
+        <Alert
+          severity="error"
+          action={
+            actions.openRemoteSettings ? (
+              <Button size="small" color="inherit" onClick={actions.openRemoteSettings}>
+                {remoteSetupCopy.addSshServer}
+              </Button>
+            ) : undefined
+          }
+        >
+          {remoteSetupCopy.boundServerUnavailable}
+        </Alert>
+      )}
+    </Stack>
+  )
+}
+
 function RemoteHostField({ model, actions }: DialogPartProps): React.JSX.Element {
   useUiLanguage()
-  if (model.isRemoteProject) {
-    return (
-      <TextField
-        size="small"
-        fullWidth
-        label={remoteSetupCopy.sshServer}
-        value={model.remoteHostLabel}
-        slotProps={{ input: { readOnly: true } }}
-        error={!model.loading && !model.boundHostAvailable}
-        helperText={
-          !model.loading && !model.boundHostAvailable ? remoteSetupCopy.boundServerUnavailable : ''
-        }
-      />
-    )
-  }
   return (
     <TextField
       select
@@ -154,16 +194,9 @@ function RemoteRootField({ model, actions }: DialogPartProps): React.JSX.Element
       fullWidth
       label={remoteSetupCopy.serverWorkingDirectory}
       value={model.remoteRoot}
-      onChange={
-        model.isRemoteProject ? undefined : (event) => actions.setRemoteRoot(event.target.value)
-      }
+      onChange={(event) => actions.setRemoteRoot(event.target.value)}
       placeholder="/data/lab/project"
-      helperText={
-        model.isRemoteProject
-          ? remoteSetupCopy.boundDirectoryHelp
-          : remoteSetupCopy.wrapperOutputDirectoryHelp
-      }
-      slotProps={model.isRemoteProject ? { input: { readOnly: true } } : undefined}
+      helperText={remoteSetupCopy.wrapperOutputDirectoryHelp}
       sx={{ '& input': { fontFamily: 'var(--font-mono)' } }}
     />
   )
@@ -189,6 +222,7 @@ function RuntimeRootField({ model, actions }: DialogPartProps): React.JSX.Elemen
 
 function RuntimeFields({ model, actions }: DialogPartProps): React.JSX.Element {
   useUiLanguage()
+  const expandAdvanced = Boolean(model.runtimeRootValueError || model.runtimeRootHardBlocked)
   return (
     <>
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
@@ -224,12 +258,20 @@ function RuntimeFields({ model, actions }: DialogPartProps): React.JSX.Element {
           <MenuItem value="docker">Docker</MenuItem>
         </TextField>
       </Stack>
-      <Accordion variant="outlined" disableGutters>
+      <Accordion
+        variant="outlined"
+        disableGutters
+        defaultExpanded={expandAdvanced}
+        key={expandAdvanced ? 'advanced-error' : 'advanced-default'}
+      >
         <AccordionSummary expandIcon={<ExpandIcon fontSize="small" />}>
           <Typography variant="body2">{remoteSetupCopy.moreRunSettings}</Typography>
         </AccordionSummary>
         <AccordionDetails>
-          <WrapperHpcSettingsFields value={model.hpc} onChange={actions.setHpc} advancedOnly />
+          <Stack spacing={2}>
+            <RuntimeRootField model={model} actions={actions} />
+            <WrapperHpcSettingsFields value={model.hpc} onChange={actions.setHpc} advancedOnly />
+          </Stack>
         </AccordionDetails>
       </Accordion>
     </>
@@ -313,23 +355,29 @@ function EnvironmentSection({ model, actions }: DialogPartProps): React.JSX.Elem
 function DialogBody(props: DialogPartProps): React.JSX.Element {
   useUiLanguage()
   const { model, actions } = props
-  const missingHost = model.isRemoteProject ? !model.boundHostAvailable : model.hosts.length === 0
   return (
     <Stack spacing={2} sx={{ pt: 0.5 }}>
-      <Typography variant="body2" color="text.secondary">
-        {model.isRemoteProject
-          ? remoteSetupCopy.remoteWrapperBindingHelp
-          : remoteSetupCopy.localRemoteWrapperHelp}
-      </Typography>
-      <SavedConnectionField {...props} />
-      <RemoteHostField {...props} />
-      {!model.loading && missingHost && actions.openRemoteSettings && (
-        <Button size="small" onClick={actions.openRemoteSettings} sx={{ alignSelf: 'flex-start' }}>
-          {remoteSetupCopy.addSshServer}
-        </Button>
+      {model.isRemoteProject ? (
+        <RemoteProjectSummary {...props} />
+      ) : (
+        <>
+          <Typography variant="body2" color="text.secondary">
+            {remoteSetupCopy.localRemoteWrapperHelp}
+          </Typography>
+          <SavedConnectionField {...props} />
+          <RemoteHostField {...props} />
+          {!model.loading && model.hosts.length === 0 && actions.openRemoteSettings && (
+            <Button
+              size="small"
+              onClick={actions.openRemoteSettings}
+              sx={{ alignSelf: 'flex-start' }}
+            >
+              {remoteSetupCopy.addSshServer}
+            </Button>
+          )}
+          <RemoteRootField {...props} />
+        </>
       )}
-      <RemoteRootField {...props} />
-      <RuntimeRootField {...props} />
       <RuntimeFields {...props} />
       <InputPathMapping {...props} />
       <EnvironmentSection {...props} />

@@ -31,24 +31,26 @@ export function WrapperHpcSettingsFields({
           </Typography>
         </Box>
       )}
-      <TextField
-        select
-        size="small"
-        fullWidth
-        label={remoteSetupCopy.nextflowControllerLocation}
-        value={value.controller}
-        onChange={(event) =>
-          onChange({ ...value, controller: event.target.value as HpcDraft['controller'] })
-        }
-        helperText={
-          value.controller === 'login'
-            ? remoteSetupCopy.loginControllerHelp
-            : remoteSetupCopy.slurmControllerHelp
-        }
-      >
-        <MenuItem value="login">{remoteSetupCopy.loginNodeBackground}</MenuItem>
-        {slurm && <MenuItem value="sbatch">{remoteSetupCopy.submitAsSlurmJob}</MenuItem>}
-      </TextField>
+      {slurm && (
+        <TextField
+          select
+          size="small"
+          fullWidth
+          label={remoteSetupCopy.nextflowControllerLocation}
+          value={value.controller}
+          onChange={(event) =>
+            onChange({ ...value, controller: event.target.value as HpcDraft['controller'] })
+          }
+          helperText={
+            value.controller === 'login'
+              ? remoteSetupCopy.loginControllerHelp
+              : remoteSetupCopy.slurmControllerHelp
+          }
+        >
+          <MenuItem value="login">{remoteSetupCopy.loginNodeBackground}</MenuItem>
+          <MenuItem value="sbatch">{remoteSetupCopy.submitAsSlurmJob}</MenuItem>
+        </TextField>
+      )}
       {value.controller === 'sbatch' && (
         <TextField
           size="small"
@@ -132,15 +134,17 @@ export function WrapperHpcSettingsFields({
           </Stack>
         </>
       )}
-      <TextField
-        size="small"
-        fullWidth
-        label={remoteSetupCopy.singularityCacheDirectory}
-        value={value.singularityCacheDir}
-        onChange={(event) => onChange({ ...value, singularityCacheDir: event.target.value })}
-        placeholder="/shared/lab/singularity"
-        sx={monoInput}
-      />
+      {value.runtime === 'singularity' && (
+        <TextField
+          size="small"
+          fullWidth
+          label={remoteSetupCopy.singularityCacheDirectory}
+          value={value.singularityCacheDir}
+          onChange={(event) => onChange({ ...value, singularityCacheDir: event.target.value })}
+          placeholder="/shared/lab/singularity"
+          sx={monoInput}
+        />
+      )}
       <TextField
         size="small"
         fullWidth
