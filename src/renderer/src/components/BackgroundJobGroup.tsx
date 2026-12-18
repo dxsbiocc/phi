@@ -1,4 +1,4 @@
-import { Box, ButtonBase, Collapse, Stack, Typography } from '@mui/material'
+import { Box, ButtonBase, Collapse, Stack, Tooltip, Typography } from '@mui/material'
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 
 import { PhiIcons } from '../icons'
@@ -87,7 +87,7 @@ const GROUP_SUMMARY_WRAP_SX = {
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'flex-end',
-  minWidth: 0
+  flexShrink: 0
 } as const
 
 export interface BackgroundJobGroupProps {
@@ -95,6 +95,7 @@ export interface BackgroundJobGroupProps {
   title: string
   icon?: React.ReactNode
   count?: number
+  countTooltip?: string
   summary?: React.ReactNode
   divider?: boolean
   expanded: boolean
@@ -102,6 +103,34 @@ export interface BackgroundJobGroupProps {
   onToggle: () => void
   action?: React.ReactNode
   children: React.ReactNode
+}
+
+function GroupTotalBadge({
+  count,
+  tooltip
+}: {
+  count: number
+  tooltip?: string
+}): React.JSX.Element {
+  const badge = (
+    <Box
+      component="span"
+      data-phi-job-group-total={count}
+      aria-label={tooltip || undefined}
+      sx={GROUP_TOTAL_PILL_SX}
+    >
+      <Box component="span" sx={PILL_DIGIT_SX}>
+        {count}
+      </Box>
+    </Box>
+  )
+  return tooltip ? (
+    <Tooltip title={tooltip} placement="top">
+      {badge}
+    </Tooltip>
+  ) : (
+    badge
+  )
 }
 
 /**
@@ -115,6 +144,7 @@ export function BackgroundJobGroup({
   title,
   icon,
   count,
+  countTooltip,
   summary,
   divider = false,
   expanded,
@@ -160,20 +190,10 @@ export function BackgroundJobGroup({
               >
                 {title}
               </Typography>
-              {count !== undefined && (
-                <Box component="span" data-phi-job-group-total={count} sx={GROUP_TOTAL_PILL_SX}>
-                  <Box component="span" sx={PILL_DIGIT_SX}>
-                    {count}
-                  </Box>
-                </Box>
-              )}
+              {count !== undefined && <GroupTotalBadge count={count} tooltip={countTooltip} />}
             </Stack>
           </Stack>
-          <Stack
-            direction="row"
-            spacing={0.65}
-            sx={{ alignItems: 'center', flexShrink: 0, maxWidth: '50%' }}
-          >
+          <Stack direction="row" spacing={0.65} sx={{ alignItems: 'center', flexShrink: 0 }}>
             {summary && <Box sx={GROUP_SUMMARY_WRAP_SX}>{summary}</Box>}
             <Box
               component="span"

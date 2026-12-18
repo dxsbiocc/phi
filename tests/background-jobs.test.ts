@@ -38,6 +38,7 @@ import { ArrivalCard } from '../src/renderer/src/features/jobs/components/Backgr
 import { newlyObservedJobs } from '../src/renderer/src/features/jobs/hooks/useBackgroundJobArrivals'
 import { jobsCopy } from '../src/renderer/src/features/jobs/lib/jobsCopy'
 import {
+  backgroundJobCategoryBreakdown,
   backgroundJobCategoryTitle,
   categorizeBackgroundJobs
 } from '../src/renderer/src/features/jobs/lib/backgroundJobCategories'
@@ -1633,8 +1634,19 @@ test('detail view uses locale-aware label widths and cancelled status for cancel
   }
 })
 
-test('job group header is taller than job rows, shows total count next to title, and renders icon-only status pills', () => {
+test('job group header shows total breakdown in tooltip and only renders running/error pills inline', () => {
   try {
+    const mixedSection = {
+      id: 'system' as const,
+      items: [],
+      includeAppUpdate: false,
+      totalCount: 5,
+      runningCount: 1,
+      errorCount: 1,
+      completedCount: 2,
+      cancelledCount: 1,
+      defaultExpanded: true
+    }
     setUiLanguage('zh-CN')
     const markup = render(
       createElement(
@@ -1644,21 +1656,10 @@ test('job group header is taller than job rows, shows total count next to title,
           title: '系统与环境',
           icon: createElement(CategoryGroupIcon, { categoryId: 'system' }),
           count: 5,
+          countTooltip: backgroundJobCategoryBreakdown(mixedSection),
           expanded: true,
           onToggle: () => undefined,
-          summary: createElement(CategorySummaryBadges, {
-            section: {
-              id: 'system',
-              items: [],
-              includeAppUpdate: false,
-              totalCount: 5,
-              runningCount: 1,
-              errorCount: 1,
-              completedCount: 2,
-              cancelledCount: 1,
-              defaultExpanded: true
-            }
-          })
+          summary: createElement(CategorySummaryBadges, { section: mixedSection })
         },
         'rows'
       )
@@ -1666,18 +1667,24 @@ test('job group header is taller than job rows, shows total count next to title,
     assert.match(markup, /min-height:44px/)
     assert.match(markup, /data-phi-job-group-icon="system"/)
     assert.match(markup, /data-phi-job-group-total="5"[\s\S]*?>5</)
+    assert.match(markup, /aria-label="1 运行中 · 1 失败 · 2 完成 · 1 已取消"/)
     assert.match(markup, /data-phi-job-group-status="running"/)
     assert.match(markup, /data-phi-job-group-status="error"/)
-    assert.match(markup, /data-phi-job-group-status="completed"/)
-    assert.match(markup, /data-phi-job-group-status="cancelled"/)
+    assert.doesNotMatch(markup, /data-phi-job-group-status="completed"/)
+    assert.doesNotMatch(markup, /data-phi-job-group-status="cancelled"/)
     assert.match(markup, /aria-label="1 运行中"/)
     assert.match(markup, /aria-label="1 失败"/)
-    assert.match(markup, /aria-label="2 完成"/)
-    assert.match(markup, /aria-label="1 已取消"/)
     assert.doesNotMatch(markup, />1 失败</)
-    assert.doesNotMatch(markup, />2 完成</)
+
+    const finishedOnlyMarkup = render(
+      createElement(CategorySummaryBadges, {
+        section: { ...mixedSection, runningCount: 0, errorCount: 0 }
+      })
+    )
+    assert.equal(finishedOnlyMarkup, '')
 
     setUiLanguage('en')
+    const enSection = { ...mixedSection, id: 'workflows' as const, defaultExpanded: false }
     const enMarkup = render(
       createElement(
         BackgroundJobGroup,
@@ -1685,30 +1692,20 @@ test('job group header is taller than job rows, shows total count next to title,
           id: 'workflows',
           title: 'Workflows & Wrappers',
           count: 5,
+          countTooltip: backgroundJobCategoryBreakdown(enSection),
           expanded: false,
           onToggle: () => undefined,
-          summary: createElement(CategorySummaryBadges, {
-            section: {
-              id: 'workflows',
-              items: [],
-              includeAppUpdate: false,
-              totalCount: 5,
-              runningCount: 1,
-              errorCount: 1,
-              completedCount: 2,
-              cancelledCount: 1,
-              defaultExpanded: false
-            }
-          })
+          summary: createElement(CategorySummaryBadges, { section: enSection })
         },
         'rows'
       )
     )
     assert.match(enMarkup, /title="Workflows &amp; Wrappers"/)
+    assert.match(enMarkup, /aria-label="1 running · 1 failed · 2 done · 1 cancelled"/)
     assert.match(enMarkup, /aria-label="1 running"/)
     assert.match(enMarkup, /aria-label="1 failed"/)
-    assert.match(enMarkup, /aria-label="2 done"/)
-    assert.match(enMarkup, /aria-label="1 cancelled"/)
+    assert.doesNotMatch(enMarkup, /data-phi-job-group-status="completed"/)
+    assert.doesNotMatch(enMarkup, /data-phi-job-group-status="cancelled"/)
   } finally {
     setUiLanguage('zh-CN')
   }

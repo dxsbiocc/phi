@@ -43,6 +43,19 @@ export function backgroundJobCategoryTitle(id: BackgroundJobCategoryId): string 
   }
 }
 
+export function backgroundJobCategoryBreakdown(section: BackgroundJobCategorySection): string {
+  const parts: string[] = []
+  if (section.runningCount > 0) parts.push(jobsCopy.categoryRunningCount(section.runningCount))
+  if (section.errorCount > 0) parts.push(jobsCopy.categoryFailedCount(section.errorCount))
+  if (section.completedCount > 0) {
+    parts.push(jobsCopy.categoryCompletedCount(section.completedCount))
+  }
+  if (section.cancelledCount > 0) {
+    parts.push(jobsCopy.categoryCancelledCount(section.cancelledCount))
+  }
+  return parts.join(' · ')
+}
+
 export function jobKindToCategory(kind: LiveBackgroundJob['kind']): BackgroundJobCategoryId {
   switch (kind) {
     case 'agent':

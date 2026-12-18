@@ -21,6 +21,7 @@ import { BackgroundJobRow } from './components/BackgroundJobRow'
 import { useBackgroundJobsData } from './hooks/useBackgroundJobsData'
 import type { UnifiedBackgroundJob } from './lib/backgroundJobs'
 import {
+  backgroundJobCategoryBreakdown,
   backgroundJobCategoryTitle,
   categorizeBackgroundJobs,
   type BackgroundJobCategoryId,
@@ -33,8 +34,6 @@ import {
 } from './lib/requestedBackgroundJob'
 
 const ErrorBadgeIcon = PhiIcons.state.blocked
-const DoneBadgeIcon = PhiIcons.state.done
-const CancelledBadgeIcon = PhiIcons.state.abandoned
 
 const CATEGORY_ICON_CONFIG: Record<
   BackgroundJobCategoryId,
@@ -79,7 +78,7 @@ export function CategoryGroupIcon({
   )
 }
 
-type StatusPillTone = 'running' | 'error' | 'completed' | 'cancelled'
+type StatusPillTone = 'running' | 'error'
 
 const STATUS_PILL_BASE_SX = {
   display: 'inline-flex',
@@ -89,6 +88,7 @@ const STATUS_PILL_BASE_SX = {
   height: 20,
   px: 0.6,
   borderRadius: 999,
+  flexShrink: 0,
   fontSize: '0.72rem',
   fontWeight: 600,
   lineHeight: 1,
@@ -120,21 +120,9 @@ function statusPillColors(theme: Theme, tone: StatusPillTone): { color: string; 
       bgcolor: alpha(theme.palette.primary.main, tintAlpha)
     }
   }
-  if (tone === 'error') {
-    return {
-      color: theme.palette.error.main,
-      bgcolor: alpha(theme.palette.error.main, tintAlpha)
-    }
-  }
-  if (tone === 'completed') {
-    return {
-      color: theme.palette.success.main,
-      bgcolor: alpha(theme.palette.success.main, tintAlpha)
-    }
-  }
   return {
-    color: theme.palette.text.secondary,
-    bgcolor: alpha(theme.palette.text.primary, isDark ? 0.12 : 0.07)
+    color: theme.palette.error.main,
+    bgcolor: alpha(theme.palette.error.main, tintAlpha)
   }
 }
 
@@ -180,23 +168,18 @@ export function CategorySummaryBadges({
   section: BackgroundJobCategorySection
 }): React.JSX.Element | null {
   useUiLanguage()
-  if (
-    section.runningCount === 0 &&
-    section.errorCount === 0 &&
-    section.completedCount === 0 &&
-    section.cancelledCount === 0
-  ) {
+  if (section.runningCount === 0 && section.errorCount === 0) {
     return null
   }
   return (
     <Box
       sx={{
         display: 'inline-flex',
-        flexWrap: 'wrap',
+        flexWrap: 'nowrap',
         alignItems: 'center',
         justifyContent: 'flex-end',
-        columnGap: 0.4,
-        rowGap: 0.4
+        gap: 0.4,
+        flexShrink: 0
       }}
     >
       {section.runningCount > 0 && (
@@ -230,22 +213,6 @@ export function CategorySummaryBadges({
           count={section.errorCount}
           label={jobsCopy.categoryFailedCount(section.errorCount)}
           icon={<ErrorBadgeIcon size={12} aria-hidden />}
-        />
-      )}
-      {section.completedCount > 0 && (
-        <StatusCountPill
-          tone="completed"
-          count={section.completedCount}
-          label={jobsCopy.categoryCompletedCount(section.completedCount)}
-          icon={<DoneBadgeIcon size={12} aria-hidden />}
-        />
-      )}
-      {section.cancelledCount > 0 && (
-        <StatusCountPill
-          tone="cancelled"
-          count={section.cancelledCount}
-          label={jobsCopy.categoryCancelledCount(section.cancelledCount)}
-          icon={<CancelledBadgeIcon size={12} aria-hidden />}
         />
       )}
     </Box>
@@ -588,6 +555,7 @@ export function BackgroundJobsPanel({
                     title={backgroundJobCategoryTitle(section.id)}
                     icon={<CategoryGroupIcon categoryId={section.id} />}
                     count={section.totalCount}
+                    countTooltip={backgroundJobCategoryBreakdown(section)}
                     divider={index > 0}
                     expanded={expanded}
                     summary={<CategorySummaryBadges section={section} />}
