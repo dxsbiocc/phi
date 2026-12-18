@@ -237,8 +237,8 @@ export class CapabilityOrientationGate {
         ? '(Plugins, Skills, MCP servers, and Workflows)'
         : '(Plugins, Skills, and MCP servers)'
       const preferenceLine = wrapperSupported
-        ? 'If an installed or official Wrapper, Skill, MCP, or Plugin specialist applies, prefer it (`Wrapper` / `read skill://...` / `capability_install` / specialist delegation) over ad-hoc scripts or direct `bash`/`docker`/`nextflow` runs. '
-        : 'If an installed or official Skill, MCP, or Plugin specialist applies, prefer it (`read skill://...` / `capability_install` / specialist delegation) over ad-hoc scripts or direct shell runs. '
+        ? 'If an installed or installable official Plugin, Wrapper, Skill, or MCP fits this domain, call `capability_install` (which hot-loads into this session on user approval) or use `Wrapper` / `read skill://...` / specialist delegation BEFORE falling back to `env_request` or ad-hoc scripts/`bash`/`docker`/`nextflow` runs. '
+        : 'If an installed or installable official Plugin, Skill, or MCP fits this domain, call `capability_install` (which hot-loads into this session on user approval) or use `read skill://...` / specialist delegation BEFORE falling back to `env_request` or ad-hoc scripts/shell runs. '
       return (
         `Capability-first check (one-time for this request): Before writing a script or running custom compute via \`${input.toolName}\`, verify whether an official Phi capability already fits this task. ` +
         `Check \`<phi_task_candidates>\` and \`<phi_capabilities>\` ${capabilitiesList} or call \`capability_search\` for the task or target tool/method. ` +

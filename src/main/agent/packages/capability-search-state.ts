@@ -252,7 +252,7 @@ function projectCandidateForModel(
   const rawSummary = typeof c.summary === 'string' ? c.summary.trim() : ''
   const includeSummary =
     type !== 'wrapper' || kind !== 'module' || isLocalCustomWrapperCandidate(type, id, c.source)
-  const summary = includeSummary ? clampCodePoints(rawSummary, 120) : ''
+  const summary = includeSummary ? clampCodePoints(rawSummary, 220) : ''
   const installed = c.installed === true
   const enabled = c.enabled === true
   const nextAction = typeof c.nextAction === 'string' ? c.nextAction : undefined
