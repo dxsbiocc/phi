@@ -1037,7 +1037,7 @@ async function harness(
   const noop = (): undefined => undefined
   let phiSessionCounter = 0
   class RunnerRegistry {
-    readonly maxActiveRuns: number
+    maxActiveRuns: number
     readonly onSessionEvent?: (sessionId: string, event: Record<string, unknown>) => void
     runs = new Map<
       string,
@@ -1059,6 +1059,18 @@ async function harness(
     ) {
       this.maxActiveRuns = registryOptions.maxActiveRuns ?? 4
       this.onSessionEvent = registryOptions.onSessionEvent
+    }
+    get activeCount(): number {
+      return this.runs.size
+    }
+    get queuedCount(): number {
+      return 0
+    }
+    getMaxActiveRuns(): number {
+      return this.maxActiveRuns
+    }
+    setMaxActiveRuns(limit: number): void {
+      this.maxActiveRuns = limit
     }
     startRun(input: {
       sessionId: string
@@ -4940,6 +4952,7 @@ async function harness(
     './session-runtime/session-resolution',
     './session-runtime/session-cleanup',
     './session-runtime/session-invalidation-guards',
+    './session-runtime/session-idle-reaper',
     './session-runtime/session-switching',
     './session-runtime/session-control-target',
     './session-runtime/prompt-run-stop',
