@@ -43,10 +43,12 @@ export class SessionAgentEventCache extends Map<string, AgentEventReducerState> 
 }
 
 const backgroundWorkByState = new WeakMap<AgentEventReducerState, boolean>()
+const foregroundWorkByState = new WeakMap<AgentEventReducerState, boolean>()
 const estimatedBytesByState = new WeakMap<AgentEventReducerState, number>()
 // Content-only updates share an immutable prefix. Cache its independent facts,
 // not the derived full compatibility array from any one tail snapshot.
 const backgroundWorkByHistory = new WeakMap<readonly ChatItem[], boolean>()
+const foregroundWorkByHistory = new WeakMap<readonly ChatItem[], boolean>()
 const estimatedBytesByHistory = new WeakMap<readonly ChatItem[], number>()
 
 function hasPendingBackgroundRows(items: readonly ChatItem[]): boolean {
@@ -71,6 +73,27 @@ function historyHasPendingBackgroundRows(history: readonly ChatItem[]): boolean 
   return live
 }
 
+function hasRunningForegroundRows(items: readonly ChatItem[]): boolean {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]
+    if (
+      (item.role === 'tool' && item.status === 'running') ||
+      (item.role === 'wrapper_plan' && item.status === 'running')
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function historyHasRunningForegroundRows(history: readonly ChatItem[]): boolean {
+  const cached = foregroundWorkByHistory.get(history)
+  if (cached !== undefined) return cached
+  const running = hasRunningForegroundRows(history)
+  foregroundWorkByHistory.set(history, running)
+  return running
+}
+
 /** A child agent or shell job can outlive its parent chat's foreground run. */
 export function sessionAgentEventStateHasLiveWork(
   state: AgentEventReducerState,
@@ -87,6 +110,24 @@ export function sessionAgentEventStateHasLiveWork(
     : hasPendingBackgroundRows(source.tail) || historyHasPendingBackgroundRows(source.history)
   backgroundWorkByState.set(state, live)
   return live
+}
+
+/** Ordinary tool calls, wrapper plans, and streaming blocks belong to the foreground run. */
+export function sessionAgentEventStateHasForegroundWork(
+  state: AgentEventReducerState,
+  includeStreamingBlocks = true
+): boolean {
+  if (includeStreamingBlocks && (state.textBlockIds.size > 0 || state.thinkingBlockIds.size > 0)) {
+    return true
+  }
+  const cached = foregroundWorkByState.get(state)
+  if (cached !== undefined) return cached
+  const source = agentEventTranscript(state)
+  const running = Array.isArray(source)
+    ? hasRunningForegroundRows(source)
+    : hasRunningForegroundRows(source.tail) || historyHasRunningForegroundRows(source.history)
+  foregroundWorkByState.set(state, running)
+  return running
 }
 
 /**

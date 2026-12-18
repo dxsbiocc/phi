@@ -71,7 +71,9 @@ import { usePanelRequests } from './lib/app-shell/usePanelRequests'
 import { useAppCommands } from './lib/app-shell/useAppCommands'
 import { useAppBootstrap } from './lib/app-shell/useAppBootstrap'
 import { useRunningJupyterRuntimes } from './lib/app-shell/useRunningJupyterRuntimes'
+import { agentEventTranscript, replaceAgentEventMessages } from './lib/agentEventReducer'
 import {
+  cachedSessionHistoryHasStaleForegroundWork,
   shouldRestoreCachedSessionHistory,
   type IncompleteSessionHistorySnapshot
 } from './lib/app-shell/sessionHistoryRestore'
@@ -1332,6 +1334,26 @@ function App(): React.JSX.Element {
           visible.pendingApproval || visible.pendingUserInteraction
         )
         const completeHistory = isSessionAgentEventHistoryComplete(targetStateKey)
+        const hasStaleForeground =
+          Boolean(cachedState) &&
+          cachedSessionHistoryHasStaleForegroundWork(cachedState!, {
+            persistedRuntime: result,
+            liveRuntime,
+            pendingInteraction
+          })
+        const seedEmptyTranscriptFromReply = (): void => {
+          if (!Array.isArray(result.messages) || result.messages.length === 0) return
+          if (agentEventTranscript(useSessionStore.getState().agentEventState).length > 0) return
+          useSessionStore
+            .getState()
+            .setVisibleAgentEventState(
+              (prev) =>
+                agentEventTranscript(prev).length === 0
+                  ? replaceAgentEventMessages(prev, chatItemsFromSessionMessages(result.messages))
+                  : prev,
+              { historyComplete: false }
+            )
+        }
         if (
           cachedState &&
           shouldRestoreCachedSessionHistory(cachedState, {
@@ -1342,31 +1364,43 @@ function App(): React.JSX.Element {
           })
         ) {
           const restoredState = restoreCachedRemoteRunStopNotices(cachedState, result.messages)
-          if (restoredState !== cachedState)
+          if (hasStaleForeground && completeHistory) {
+            cacheSessionAgentEventState(targetStateKey, restoredState, { historyComplete: false })
+          } else if (restoredState !== cachedState) {
             cacheSessionAgentEventState(targetStateKey, restoredState)
+          }
           setAgentEventState(restoredState)
-          if (!completeHistory) {
+          if (!completeHistory || hasStaleForeground) {
             retainIncompleteHistory(result)
           }
-        } else if (page) {
-          // Page metadata is never a completeness marker. A changed live cache
-          // or a pending interaction requires the existing authoritative recovery
-          // path instead of discarding unseen events from the switch interval.
-          if (
-            cacheChanged ||
-            pendingInteraction ||
-            !adoptPagedHistory(result, result.messages, page)
-          ) {
+        } else {
+          if (cachedState && completeHistory) {
+            // Clear the stale completeness marker before paging/retention checks
+            // so adoptPagedHistory and retainIncompleteHistory can reconcile.
+            cacheSessionAgentEventState(targetStateKey, cachedState, { historyComplete: false })
+          }
+          if (page) {
+            // Page metadata is never a completeness marker. A changed live cache
+            // or a pending interaction requires the existing authoritative recovery
+            // path instead of discarding unseen events from the switch interval.
+            if (
+              cacheChanged ||
+              pendingInteraction ||
+              !adoptPagedHistory(result, result.messages, page)
+            ) {
+              seedEmptyTranscriptFromReply()
+              retainIncompleteHistory(result)
+            } else {
+              chatScrollPositionStore.delete(targetStateKey)
+            }
+          } else if (pagedKey === targetStateKey && cacheChanged) {
+            // Even a full reply can be older than a terminal event that changed the
+            // target cache during the asynchronous select. Restore once settled.
+            seedEmptyTranscriptFromReply()
             retainIncompleteHistory(result)
           } else {
-            chatScrollPositionStore.delete(targetStateKey)
+            replaceMessages(chatItemsFromSessionMessages(result.messages))
           }
-        } else if (pagedKey === targetStateKey && cacheChanged) {
-          // Even a full reply can be older than a terminal event that changed the
-          // target cache during the asynchronous select. Restore once settled.
-          retainIncompleteHistory(result)
-        } else {
-          replaceMessages(chatItemsFromSessionMessages(result.messages))
         }
         void refreshCurrentModelControls(request)
         void refreshSessions()

@@ -1,8 +1,34 @@
 import { agentEventTranscript, type AgentEventReducerState } from '../agentEventReducer'
-import { sessionAgentEventStateHasLiveWork } from '../sessionAgentEventCache'
+import {
+  sessionAgentEventStateHasForegroundWork,
+  sessionAgentEventStateHasLiveWork
+} from '../sessionAgentEventCache'
 import { sessionRuntimeStateIsBusy } from '../sessionRuntimeState'
 import { chatItemsFromSessionMessages } from '../chatItems'
 import type { ChatItem, CurrentSession, SessionRuntimeState } from '../../types'
+
+/** When persisted and live foreground runtimes are both idle, any still-running
+ * foreground tool/plan or terminal unclosed stream in cache is stale. */
+export function cachedSessionHistoryHasStaleForegroundWork(
+  state: AgentEventReducerState,
+  input: {
+    persistedRuntime: SessionRuntimeState
+    liveRuntime?: SessionRuntimeState | null
+    pendingInteraction: boolean
+  }
+): boolean {
+  if (
+    input.pendingInteraction ||
+    sessionRuntimeStateIsBusy(input.persistedRuntime) ||
+    sessionRuntimeStateIsBusy(input.liveRuntime)
+  ) {
+    return false
+  }
+  return sessionAgentEventStateHasForegroundWork(
+    state,
+    Boolean(input.persistedRuntime.lastRunOutcome || input.liveRuntime?.lastRunOutcome)
+  )
+}
 
 /** An idle, partial cache must not replace complete persisted history. A live partial
  * transcript has no shared event watermark with storage, so retain it rather than
@@ -17,7 +43,12 @@ export function shouldRestoreCachedSessionHistory(
   }
 ): boolean {
   if (agentEventTranscript(state).length === 0) return false
-  if (input.historyComplete) return true
+  if (input.historyComplete) {
+    if (!cachedSessionHistoryHasStaleForegroundWork(state, input)) return true
+    // Protect live background child/shell rows even when a foreground tool row
+    // went stale; the caller downgrades completeness so authority reconciles once idle.
+    return sessionAgentEventStateHasLiveWork(state, false)
+  }
   if (
     input.pendingInteraction ||
     sessionRuntimeStateIsBusy(input.persistedRuntime) ||

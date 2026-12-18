@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createAgentEventReducerState } from '../src/renderer/src/lib/agentEventReducer'
 import {
+  cachedSessionHistoryHasStaleForegroundWork,
   shouldRestoreCachedSessionHistory,
   restoreIncompleteSessionHistoryIfIdle,
   deferIncompleteSessionHistoryRestore,
@@ -396,4 +397,54 @@ test('a stale running ordinary tool in an idle partial cache does not block auth
     }),
     false
   )
+})
+
+test('a stale historyComplete cache with running foreground tool or terminal open stream is rejected when idle', () => {
+  const idleCompleted = {
+    ...defaults,
+    historyComplete: true,
+    persistedRuntime: { status: 'idle', unreadKind: null, lastRunOutcome: 'completed' as const }
+  }
+  const staleRunningTool: ChatItem = {
+    id: 'tool-stale-complete',
+    role: 'tool',
+    toolName: 'bash',
+    argsPreview: 'ls',
+    argsJson: '{"command":"ls"}',
+    output: '',
+    status: 'running'
+  }
+  const staleToolState = createAgentEventReducerState([staleRunningTool])
+  assert.equal(cachedSessionHistoryHasStaleForegroundWork(staleToolState, idleCompleted), true)
+  assert.equal(shouldRestoreCachedSessionHistory(staleToolState, idleCompleted), false)
+  // When foreground is genuinely running, the complete cache is still restored.
+  assert.equal(
+    shouldRestoreCachedSessionHistory(staleToolState, {
+      ...idleCompleted,
+      persistedRuntime: { status: 'running', unreadKind: null }
+    }),
+    true
+  )
+
+  const staleStreamingState = createAgentEventReducerState([
+    { id: 'assistant-stale', role: 'assistant', content: 'partial' }
+  ])
+  staleStreamingState.textBlockIds.set(0, 'assistant-stale')
+  assert.equal(cachedSessionHistoryHasStaleForegroundWork(staleStreamingState, idleCompleted), true)
+  assert.equal(shouldRestoreCachedSessionHistory(staleStreamingState, idleCompleted), false)
+
+  // If a live background shell job coexists with a stale foreground tool,
+  // protect the live background row while flagging stale foreground work so
+  // the caller downgrades historyComplete and reconciles once background settles.
+  const mixedState = createAgentEventReducerState([
+    staleRunningTool,
+    {
+      id: 'shell-live',
+      role: 'warning',
+      content: 'sleep 30',
+      shellJob: { jobId: 'job-1', command: 'sleep 30', state: 'running', output: '' }
+    }
+  ])
+  assert.equal(cachedSessionHistoryHasStaleForegroundWork(mixedState, idleCompleted), true)
+  assert.equal(shouldRestoreCachedSessionHistory(mixedState, idleCompleted), true)
 })
