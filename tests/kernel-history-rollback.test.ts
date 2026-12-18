@@ -27,8 +27,8 @@ import type { PhiSessionManifest } from '../src/main/agent/session/session-store
 
 const NOW = new Date('2026-10-26T01:02:03.456Z')
 const COMPATIBILITY = {
-  kernelSdkVersion: '18.10.3',
-  oldAppSdkVersion: '18.10.3',
+  kernelSdkVersion: '19.7.1',
+  oldAppSdkVersion: '19.7.1',
   oldAppJournalVersion: 3
 } as const
 
@@ -214,7 +214,7 @@ test('incompatible rollback leaves ownership read-only and changes neither journ
     const owner = await readKernelOwner(fixture.phiDirectory)
     assert.equal(owner?.readOnly, true)
     assert.equal(owner?.reason, result.reason)
-    assert.match(owner?.reason ?? '', /SDK 18\.10\.3 does not match old app SDK 17\.0\.0/)
+    assert.match(owner?.reason ?? '', /SDK 19\.7\.1 does not match old app SDK 17\.0\.0/)
     assert.deepEqual(readFileSync(fixture.originalJournal), fixture.originalBytes)
     assert.deepEqual(
       readFileSync(join(fixture.phiDirectory, 'manifest.json')),

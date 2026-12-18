@@ -148,17 +148,25 @@ function execSchedulerCli(
   env?: NodeJS.ProcessEnv
 ): Promise<SchedulerCliResult> {
   return new Promise((resolve) => {
-    execFile(
-      binary,
-      [...args],
-      { maxBuffer: 512 * 1024, timeout: timeoutMs, encoding: 'utf8', env: containerCliEnv(env) },
-      (error, stdout, stderr) =>
-        resolve({
-          ok: !error,
-          stdout: typeof stdout === 'string' ? stdout : '',
-          stderr: typeof stderr === 'string' ? stderr : ''
-        })
-    )
+    try {
+      execFile(
+        binary,
+        [...args],
+        { maxBuffer: 512 * 1024, timeout: timeoutMs, encoding: 'utf8', env: containerCliEnv(env) },
+        (error, stdout, stderr) =>
+          resolve({
+            ok: !error,
+            stdout: typeof stdout === 'string' ? stdout : '',
+            stderr: typeof stderr === 'string' ? stderr : ''
+          })
+      )
+    } catch (error) {
+      resolve({
+        ok: false,
+        stdout: '',
+        stderr: error instanceof Error ? error.message : String(error)
+      })
+    }
   })
 }
 

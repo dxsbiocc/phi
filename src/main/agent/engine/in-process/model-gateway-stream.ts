@@ -528,6 +528,11 @@ class BoundedGatewayStream {
     }
     this.pendingText = this.pendingText.slice(boundary + 2)
     this.pendingBytes -= frameBytes
+    const nonEmptyLines = frame.split('\n').filter((line) => line.length > 0)
+    if (nonEmptyLines.length > 0 && nonEmptyLines.every((line) => line.startsWith(':'))) {
+      if (this.seenDone) throw new Error('Invalid model stream')
+      return true
+    }
     const lines = frame.split('\n').filter((line) => line.startsWith('data:'))
     if (lines.length !== 1 || this.seenDone) throw new Error('Invalid model stream')
     const payload = lines[0].slice(5).trimStart()

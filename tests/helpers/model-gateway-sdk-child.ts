@@ -153,6 +153,11 @@ function instrumentStorage(): void {
     stats.invalidationCalls++
     return invalidate(...args)
   }
+  const rotate = limits.rotate.bind(limits)
+  limits.rotate = (...args) => {
+    stats.invalidationCalls++
+    return rotate(...args)
+  }
 }
 instrumentStorage()
 const observedSignals = new WeakSet<AbortSignal>()

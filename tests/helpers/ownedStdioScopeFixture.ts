@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { connectToServer, disconnectServer } from '@oh-my-pi/pi-coding-agent/mcp/client'
-import { StdioTransport } from '@oh-my-pi/pi-coding-agent/mcp/transports/stdio'
+import { spawnManagedChild } from '@oh-my-pi/pi-coding-agent/daemon/children'
+import {
+  buildServerSpec,
+  connectToServer,
+  disconnectServer
+} from '@oh-my-pi/pi-coding-agent/mcp/client'
+import { StdioUpstream } from '@oh-my-pi/pi-coding-agent/mcp/host/stdio-upstream'
 import { OwnedStdioTransportScope } from '../../src/main/agent/engine/mcp/owned-stdio-transports'
 
 const [root, node, server] = process.argv.slice(2)
@@ -26,12 +31,14 @@ function alive(name: string): boolean {
 
 const first = new OwnedStdioTransportScope()
 const second = new OwnedStdioTransportScope()
-const unowned = new StdioTransport(config('unowned'))
-await unowned.connect()
-assert.equal(unowned.close, StdioTransport.prototype.close, 'unowned close must remain unchanged')
+const unownedSpec = buildServerSpec(config('unowned'))
+if (unownedSpec.transport !== 'stdio') throw new Error('expected stdio spec')
+const unowned = new StdioUpstream(unownedSpec)
+await unowned.connect(spawnManagedChild)
+assert.equal(unowned.close, StdioUpstream.prototype.close, 'unowned close must remain unchanged')
 const [a, b] = await Promise.all([
-  first.run(() => connectToServer('first', config('first'))),
-  second.run(() => connectToServer('second', config('second')))
+  first.run(() => connectToServer('first', config('first'), { live: true })),
+  second.run(() => connectToServer('second', config('second'), { live: true }))
 ])
 await Promise.all([disconnectServer(a), first.drain(), first.drain()])
 assert.equal(alive('first'), false)
@@ -53,13 +60,13 @@ await assert.rejects(
 )
 assert.equal(existsSync(join(root, 'late.json')), false)
 const unsupportedScope = new OwnedStdioTransportScope()
-const currentConnect = StdioTransport.prototype.connect
-StdioTransport.prototype.connect = async () => undefined
+const currentConnect = StdioUpstream.prototype.connect
+StdioUpstream.prototype.connect = async () => undefined
 assert.throws(
   () => unsupportedScope.run(() => connectToServer('unsupported', config('unsupported'))),
   /Unsupported MCP SDK/
 )
-StdioTransport.prototype.connect = currentConnect
+StdioUpstream.prototype.connect = currentConnect
 assert.equal(existsSync(join(root, 'unsupported.json')), false)
 process.stdout.write(
   JSON.stringify({ isolated: true, concurrentCloseAwaited: true, lateSpawnPrevented: true })

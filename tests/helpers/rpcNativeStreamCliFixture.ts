@@ -80,7 +80,6 @@ export async function startNativeStreamCli(
       '--no-prewalk',
       '--no-lsp',
       '--no-pty',
-      '--no-tools',
       '--model',
       'anthropic/' + NATIVE_CLI_MODELS[0],
       '--trusted-extension',

@@ -36,7 +36,13 @@ export interface VendorSnapshot {
 
 export async function startVendorFixture(): Promise<{
   create(kind: VendorKind): Promise<ModelGatewayLease>
-  turn(kind: VendorKind, hop: boolean, context: unknown, cancel?: boolean): Promise<VendorTurn>
+  turn(
+    kind: VendorKind,
+    hop: boolean,
+    context: unknown,
+    cancel?: boolean,
+    freshState?: boolean
+  ): Promise<VendorTurn>
   enqueue(...replies: VendorReply[]): void
   provider: Awaited<ReturnType<typeof startVendorProvider>>
   snapshot(): Promise<VendorSnapshot>
@@ -59,6 +65,7 @@ export async function startVendorFixture(): Promise<{
       cwd,
       env: {
         PATH: process.env.PATH,
+        NODE_ENV: 'test',
         HOME: home,
         USERPROFILE: home,
         TMPDIR: join(root, 'tmp'),
@@ -190,7 +197,8 @@ export async function startVendorFixture(): Promise<{
   }
   return {
     create: (kind) => command('create', { kind }),
-    turn: (kind, hop, context, cancel) => command('turn', { kind, hop, context, cancel }),
+    turn: (kind, hop, context, cancel, freshState) =>
+      command('turn', { kind, hop, context, cancel, freshState }),
     enqueue: (...replies) => provider.enqueue(...replies),
     provider,
     snapshot: () => command('snapshot'),

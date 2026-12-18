@@ -228,7 +228,7 @@ const methodParams = {
 const methodResults = {
   'kernel.hello': {
     protocol: PHI_KERNEL_PROTOCOL_VERSION,
-    kernel: { version: '0.1.0', ompVersion: '18.10.3' },
+    kernel: { version: '0.1.0', ompVersion: '19.7.1' },
     kernelInstanceId: 'kernel-1',
     controllerGeneration: 2,
     capabilities: ['session.prompt'],

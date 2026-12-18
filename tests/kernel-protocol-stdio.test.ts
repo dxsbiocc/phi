@@ -209,7 +209,7 @@ test('the headless Bun entry negotiates, exposes worker capabilities, and exits 
     ])
     assert.equal(greetingResult.controllerGeneration, 1)
     assert.equal(greetingResult.lastSeq, 0)
-    assert.deepEqual(greetingResult.kernel, { version: APP_VERSION, ompVersion: '18.10.3' })
+    assert.deepEqual(greetingResult.kernel, { version: APP_VERSION, ompVersion: '19.7.1' })
 
     const exitStarted = Date.now()
     child.stdin.end()

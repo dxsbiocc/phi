@@ -190,6 +190,7 @@ test(
           'write',
           'edit',
           'bash',
+          'report_issue',
           ...Array.from({ length: 20 }, (_, i) => `wire_cli_host_${i}`)
         ].sort()
       )

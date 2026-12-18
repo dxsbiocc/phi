@@ -1,5 +1,6 @@
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { gunzipSync, zstdDecompressSync } from 'node:zlib'
 
 export const VENDOR_REFS = {
   anthropicKey: { provider: 'anthropic', id: 'claude-sonnet-4-6' },
@@ -252,13 +253,23 @@ export async function startVendorProvider(): Promise<{
         response.writeHead(404).end('Unexpected private vendor endpoint')
         return
       }
-      request.setEncoding('utf8')
-      let raw = ''
+      const chunks: Buffer[] = []
+      let totalBytes = 0
       for await (const chunk of request) {
-        raw += chunk
-        if (Buffer.byteLength(raw) > 4 * 1024 * 1024) throw new Error('Oversized private request')
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        totalBytes += buf.byteLength
+        if (totalBytes > 4 * 1024 * 1024) throw new Error('Oversized private request')
+        chunks.push(buf)
       }
-      const body = JSON.parse(raw) as Record<string, unknown>
+      const rawBuffer = Buffer.concat(chunks)
+      const encoding = String(request.headers['content-encoding'] ?? '').toLowerCase()
+      const decodedBuffer =
+        encoding === 'gzip'
+          ? gunzipSync(rawBuffer)
+          : encoding === 'zstd'
+            ? zstdDecompressSync(rawBuffer)
+            : rawBuffer
+      const body = JSON.parse(decodedBuffer.toString('utf8')) as Record<string, unknown>
       requests.push({ path: request.url!, headers: { ...request.headers }, body })
       const reply = replies.shift() ?? { text: 'Next turn received' }
       if (reply.status) {

@@ -21,11 +21,16 @@ const initial = {
   ]
 }
 function canonical(value: Record<string, unknown>): Record<string, unknown> {
-  const result = { ...value }
+  const result = structuredClone(value)
   // Wall-clock latency naturally differs across the two physical transports.
   delete result.timestamp
   delete result.duration
   delete result.ttft
+  if (Array.isArray(result.content)) {
+    for (const block of result.content) {
+      if (block && typeof block === 'object') delete (block as Record<string, unknown>).duration
+    }
+  }
   return result
 }
 function vendorBody(value: Record<string, unknown>, kind: VendorKind): Record<string, unknown> {
@@ -147,9 +152,14 @@ for (const kind of ['anthropicKey', 'anthropicOAuth', 'responses', 'codex'] as c
       assert.deepEqual(vendorBody(requests[3].body, kind), vendorBody(requests[2].body, kind))
       const replay = JSON.stringify(requests[3].body)
       assert.ok(replay.includes('ordinary fixture result'))
-      assert.ok(
-        replay.includes(kind.startsWith('anthropic') ? secrets.thinking : secrets.encrypted)
-      )
+      if (kind.startsWith('anthropic')) {
+        assert.deepEqual(requests[3].body.thread, {
+          type: 'continue',
+          previous_message_id: 'msg_parity'
+        })
+      } else {
+        assert.ok(replay.includes(secrets.encrypted))
+      }
       assert.ok(replay.includes('call_parity'))
       for (const request of requests) {
         if (kind === 'anthropicKey') {
@@ -172,8 +182,8 @@ for (const kind of ['anthropicKey', 'anthropicOAuth', 'responses', 'codex'] as c
             payload['https://api.openai.com/auth'].chatgpt_account_id,
             'synthetic-codex-account'
           )
-          assert.equal(request.headers.session_id, lease.leaseId)
-          assert.equal(request.headers.conversation_id, lease.leaseId)
+          assert.equal(request.headers['session-id'], lease.leaseId)
+          assert.equal(request.headers['x-client-request-id'], lease.leaseId)
           assert.equal(request.headers.accept, 'text/event-stream')
           assert.equal(request.body.store, false)
         }
@@ -251,7 +261,9 @@ for (const kind of ['anthropicKey', 'responses', 'codex'] as const) {
       const f = await startVendorFixture()
       t.after(() => f.close())
       await f.create(kind)
-      f.enqueue({ status: 400 })
+      // OMP 19.7.1 Anthropic message-threads retries once unthreaded after an unexplained 400.
+      if (kind === 'anthropicKey') f.enqueue({ status: 400 }, { status: 400 })
+      else f.enqueue({ status: 400 })
       const turn = await f.turn(kind, true, initial)
       assert.equal(turn.message.stopReason, 'error', JSON.stringify(turn))
       const output = JSON.stringify(turn)
@@ -265,7 +277,7 @@ for (const kind of ['anthropicKey', 'responses', 'codex'] as const) {
         assert.equal(output.includes(secret), false)
       assert.equal(turn.message.errorMessage, 'Model request failed')
       assertNativePrivacy(await f.snapshot())
-      assert.equal(f.provider.requests.length, 1)
+      assert.equal(f.provider.requests.length, kind === 'anthropicKey' ? 2 : 1)
       assert.equal(f.stderr(), '')
     }
   )
@@ -283,7 +295,7 @@ for (const kind of ['anthropicKey', 'anthropicOAuth'] as const) {
       const first = await f.turn(kind, false, initial)
       const context = followup(first)
       f.enqueue({ text: 'Authenticated followup' }, { text: 'Authenticated followup' })
-      await f.turn(kind, false, context)
+      await f.turn(kind, false, context, false, true)
       const next = await f.turn(kind, true, context)
       assert.equal(next.message.stopReason, 'stop')
       assert.ok(JSON.stringify(next.message.content).includes('Authenticated followup'))

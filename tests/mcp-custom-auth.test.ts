@@ -52,6 +52,7 @@ function actualSdkOAuthFlow(): unknown {
   return loadSource('node_modules/@oh-my-pi/pi-coding-agent/src/mcp/oauth-flow.ts', (specifier) => {
     if (specifier === '@oh-my-pi/pi-ai/oauth/callback-server')
       return { OAuthCallbackFlow: CallbackFlow }
+    if (specifier === '@oh-my-pi/pi-utils') return { wrapFetchForExtraCa: (fn: unknown) => fn }
     if (specifier === '@oh-my-pi/pi-utils/dirs') return { getActiveProfile: () => undefined }
     if (specifier === './oauth-discovery') return { buildWellKnownUrls: () => [] }
     throw new Error(`Unexpected SDK dependency: ${specifier}`)

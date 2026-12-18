@@ -21,7 +21,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     kind: 'response', id: request.id, ok: true,
     result: {
       protocol: { major: 1, minor: 0 },
-      kernel: { version: '0.1.0', ompVersion: '18.10.3' },
+      kernel: { version: '0.1.0', ompVersion: '19.7.1' },
       kernelInstanceId: 'offline-package', controllerGeneration: 1,
       capabilities: [], lastSeq: 0, runtime: { home: '/tmp/home', agentDir: '/tmp/agent' }
     }
@@ -38,8 +38,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     join(root, 'manifest.json'),
     JSON.stringify({
       phiVersion,
-      ompVersion: '18.10.3',
-      nativeVersion: '18.10.3',
+      ompVersion: '19.7.1',
+      nativeVersion: '19.7.1',
       bunVersion: '1.3.3',
       target: 'darwin-arm64',
       files: [

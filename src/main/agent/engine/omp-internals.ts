@@ -29,7 +29,8 @@ import {
 import {
   DEFAULT_COMPACTION_METHOD_ORDER as OMP_DEFAULT_COMPACTION_METHOD_ORDER,
   resolveCompactionMethodOrder as ompResolveCompactionMethodOrder
-} from '@oh-my-pi/pi-coding-agent/session/compaction-methods'
+} from '@oh-my-pi/pi-coding-agent/session/compaction/registry'
+import type { CompactionMethod as OmpCompactionMethod } from '@oh-my-pi/pi-coding-agent/session/compaction'
 import { cfgTaskMaxRecursionDepth as ompTaskMaxRecursionDepth } from '@oh-my-pi/pi-coding-agent/task/settings'
 import { getAgentDbPath as ompGetAgentDbPath, logger as ompLogger } from '@oh-my-pi/pi-utils'
 
@@ -164,8 +165,6 @@ export function readPlanFile(
   return ompReadPlanFile(planFilePath, options)
 }
 
-type OmpCompactionMethod = (typeof OMP_DEFAULT_COMPACTION_METHOD_ORDER)[number]
-
 export const DEFAULT_COMPACTION_METHOD_ORDER: readonly PhiCompactionMethod[] =
   OMP_DEFAULT_COMPACTION_METHOD_ORDER
 
@@ -183,7 +182,7 @@ export interface PhiModel {
   provider: string
   name: string
   reasoning: boolean
-  input: Array<'text' | 'image'>
+  input: Array<'text' | 'image' | 'audio'>
   thinking?: { efforts: readonly string[] }
 }
 

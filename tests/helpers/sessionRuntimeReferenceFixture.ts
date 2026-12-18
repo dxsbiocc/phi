@@ -23,7 +23,7 @@ export function remoteReference(sessionId: string): RemoteOmpRuntimeRef {
     durableSessionKey: remoteOmpDurableSessionKey(remoteReferenceScope, sessionId),
     ompSessionId: 'omp-session-1',
     journalBasename: '2026-10-13_omp-session-1.jsonl',
-    ompVersion: '18.10.3',
+    ompVersion: '19.7.1',
     checkpoint: { leafId: 'entry-1', verifiedAt: '2026-10-13T08:00:00.000Z' }
   }
 }

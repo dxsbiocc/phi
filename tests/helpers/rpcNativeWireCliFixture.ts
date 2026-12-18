@@ -66,7 +66,7 @@ export async function nativeWireCli(
   await writeFile(
     join(root, 'agent/config.yml'),
     JSON.stringify({
-      tools: { xdev: false, speculativeExecution: { enabled: true } },
+      tools: { commands: false, xdev: false, speculativeExecution: { enabled: true } },
       compaction: { enabled: false },
       memory: { enabled: false },
       mcp: { enableProjectConfig: false },

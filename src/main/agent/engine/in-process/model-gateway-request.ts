@@ -258,27 +258,46 @@ const numeric: Record<string, readonly [number, number, boolean?]> = {
   frequencyPenalty: [-2, 2],
   repetitionPenalty: [0, 100],
   maxTokens: [1, 10_000_000, true],
+  maxHttpAttempts: [1, 100, true],
   maxRetryDelayMs: [0, 86_400_000, true],
   streamFirstEventTimeoutMs: [0, 86_400_000, true],
   streamIdleTimeoutMs: [0, 86_400_000, true]
 }
 const booleans = new Set([
+  'prewarm',
   'statefulResponses',
   'storeResponses',
   'disableReasoning',
   'forceReasoningOff',
   'hideThinkingSummary',
+  'thinkingProgressUpdates',
+  'omitDemotedReasoning',
+  'codexAccessPrograms',
+  'anthropicCacheKeepalive',
+  'streamFunctionCallArguments',
   'preferWebsockets',
   'acceptEmptyResponse'
 ])
 const enums: Record<string, readonly string[]> = {
   reasoning: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+  reasoningSummary: ['auto', 'concise', 'detailed'],
+  anthropicPrefixMismatchBehavior: ['drop_block', 'error'],
   cacheRetention: ['none', 'short', 'long'],
   initiatorOverride: ['user', 'agent'],
   serviceTier: ['auto', 'default', 'flex', 'scale', 'priority', 'ultrafast'],
   kimiApiFormat: ['openai', 'anthropic'],
   syntheticApiFormat: ['openai', 'anthropic']
 }
+const openAiResponseIncludes = new Set([
+  'file_search_call.results',
+  'web_search_call.results',
+  'web_search_call.action.sources',
+  'message.input_image.image_url',
+  'computer_call_output.output.image_url',
+  'code_interpreter_call.outputs',
+  'reasoning.encrypted_content',
+  'message.output_text.logprobs'
+])
 const strings = new Set([
   'cachedContent',
   'userProfileId',
@@ -345,6 +364,24 @@ const structuredOptionValidators: Record<string, (item: unknown) => void> = {
   stopSequences(item) {
     if (!Array.isArray(item) || item.length > 64 || item.some((part) => !text(part, 4096))) reject()
   },
+  include(item) {
+    if (
+      !Array.isArray(item) ||
+      item.length > 16 ||
+      item.some((part) => typeof part !== 'string' || !openAiResponseIncludes.has(part))
+    )
+      reject()
+  },
+  taskBudget(item) {
+    if (!record(item)) reject()
+    keys(item, ['type', 'total', 'remaining'])
+    if (
+      item.type !== 'tokens' ||
+      !number(item.total, 0, Number.MAX_SAFE_INTEGER, true) ||
+      (item.remaining !== undefined && !number(item.remaining, 0, Number.MAX_SAFE_INTEGER, true))
+    )
+      reject()
+  },
   thinkingBudgets(item) {
     if (
       !record(item) ||
@@ -368,7 +405,7 @@ const structuredOptionValidators: Record<string, (item: unknown) => void> = {
   },
   loopGuard(item) {
     if (!record(item)) reject()
-    keys(item, ['enabled', 'checkAssistantContent'])
+    keys(item, ['enabled', 'checkAssistantContent', 'exactOnly', 'toolCallReminder'])
     if (Object.values(item).some((part) => typeof part !== 'boolean')) reject()
   },
   promptCache(item) {
@@ -376,9 +413,9 @@ const structuredOptionValidators: Record<string, (item: unknown) => void> = {
     keys(item, ['mode', 'ttl', 'breakpoint'])
     if (
       !['implicit', 'explicit'].includes(String(item.mode)) ||
-      (item.ttl !== undefined && item.ttl !== '30m') ||
+      (item.ttl !== undefined && !['30m', '12h'].includes(String(item.ttl))) ||
       (item.breakpoint !== undefined &&
-        !['latest-stable-message', 'none'].includes(String(item.breakpoint)))
+        !['message-boundaries', 'latest-stable-message', 'none'].includes(String(item.breakpoint)))
     )
       reject()
   },

@@ -50,6 +50,21 @@ function cloneCredential<T extends AuthCredential>(credential: T): T {
   return { ...credential }
 }
 
+function toRemoteSnapshotCredential(
+  credential: AuthCredential
+): AuthCredentialSnapshotEntry['credential'] {
+  if (credential.type !== 'oauth') return cloneCredential(credential)
+  const rest = { ...credential }
+  delete rest.kiroClientSecret
+  delete rest.dpopKey
+  return {
+    ...rest,
+    refresh: REMOTE_REFRESH_SENTINEL,
+    kiroClientSecret: undefined,
+    dpopKey: undefined
+  }
+}
+
 function cloneStored(row: StoredAuthCredential): StoredAuthCredential {
   return { ...row, credential: cloneCredential(row.credential) }
 }
@@ -158,10 +173,7 @@ export class MemoryAuthCredentialStore implements AuthCredentialStore {
       .map((row) => ({
         id: row.id,
         provider: row.provider,
-        credential:
-          row.credential.type === 'oauth'
-            ? { ...row.credential, refresh: REMOTE_REFRESH_SENTINEL }
-            : cloneCredential(row.credential),
+        credential: toRemoteSnapshotCredential(row.credential),
         identityKey: null
       }))
     this.replaceSnapshot([...retained, ...entries])
@@ -191,10 +203,7 @@ export class MemoryAuthCredentialStore implements AuthCredentialStore {
     return this.listAuthCredentials().map((row) => ({
       id: row.id,
       provider: row.provider,
-      credential:
-        row.credential.type === 'oauth'
-          ? { ...row.credential, refresh: REMOTE_REFRESH_SENTINEL }
-          : cloneCredential(row.credential),
+      credential: toRemoteSnapshotCredential(row.credential),
       identityKey: null
     }))
   }

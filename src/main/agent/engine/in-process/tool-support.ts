@@ -27,7 +27,7 @@ export function serializeSessionState(result: CreateAgentSessionResult): unknown
     manager && typeof manager.hasPendingDeliveries === 'function' && manager.hasPendingDeliveries()
   )
   const hasPendingAsyncWork =
-    Boolean(session.hasPendingAsyncWork?.()) || hasRunningJobs || hasPendingDeliveries
+    Boolean(session.hasWakeAfterTurn?.()) || hasRunningJobs || hasPendingDeliveries
   return {
     sessionFile: session.sessionFile,
     messages: session.messages,

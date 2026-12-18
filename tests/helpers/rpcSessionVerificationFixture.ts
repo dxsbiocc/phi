@@ -234,7 +234,7 @@ export async function createSessionVerificationFixture(
       return {
         kind: 'remote-omp',
         version: 1,
-        ompVersion: '18.10.3',
+        ompVersion: '19.7.1',
         hostProfileId: 'fixture-host',
         bindingHash: 'a'.repeat(64),
         projectId: 'project',

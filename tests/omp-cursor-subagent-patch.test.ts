@@ -22,8 +22,8 @@ it('keeps the OMP patch that runs Cursor Task through the task tool', () => {
   assert.ok(pkg.patchedDependencies?.[`@oh-my-pi/pi-coding-agent@${version}`])
 
   const provider = source(AI)
-  assert.match(provider, /execHandlers\?\.subagent && requestContextTools\.some/)
-  assert.match(provider, /execHandlers\?\.subagentAwait && requestContextTools\.some/)
+  assert.match(provider, /execHandlers\?\.subagent && (?:ctx\.)?requestContextTools\.some/)
+  assert.match(provider, /execHandlers\?\.subagentAwait && (?:ctx\.)?requestContextTools\.some/)
   const bridge = source(AGENT)
   assert.match(bridge, /executeTool\(this\.options, "task", call\.toolCallId, call\.args\)/)
   assert.match(bridge, /CURSOR_TASK_WAIT_ATTEMPTS/)

@@ -3,8 +3,7 @@ import http2, { type ServerHttp2Stream } from 'node:http2'
 import { createHash, createHmac } from 'node:crypto'
 import { createCursorH2Bridge, type CursorH2Bridge } from '../../src/main/agent/cursor-h2-bridge'
 
-export type CloudCategory =
-  'google' | 'gemini' | 'antigravity' | 'bedrock' | 'vertex' | 'cursor' | 'registered'
+export type CloudCategory = 'google' | 'bedrock' | 'vertex' | 'cursor' | 'registered'
 export interface CloudReply {
   text?: string
   tool?: boolean
@@ -21,8 +20,6 @@ export interface CloudRequest {
 }
 export const CLOUD_SECRETS = {
   google: 'private-google-key-fixture',
-  gemini: 'private-gemini-access-fixture',
-  antigravity: 'private-antigravity-access-fixture',
   cursor: 'private-cursor-access-fixture',
   registered: 'private-extension-key-fixture',
   awsId: 'AKIAPHI00000000000000',
@@ -35,8 +32,6 @@ export const CLOUD_SECRETS = {
 } as const
 export const CLOUD_REFS = {
   google: { provider: 'google', id: 'phi-google' },
-  gemini: { provider: 'google-gemini-cli', id: 'phi-gemini' },
-  antigravity: { provider: 'google-antigravity', id: 'phi-antigravity' },
   bedrock: { provider: 'amazon-bedrock', id: 'anthropic.claude-phi-v1' },
   vertex: { provider: 'google-vertex', id: 'phi-vertex' },
   cursor: { provider: 'cursor', id: 'phi-cursor' },

@@ -324,7 +324,7 @@ test(
       targetManifest.ompVersion,
       packageVersion(path.join(repoRoot, 'node_modules/@oh-my-pi/pi-coding-agent/package.json'))
     )
-    assert.equal(targetManifest.nativeVersion, '18.10.3')
+    assert.equal(targetManifest.nativeVersion, '19.7.1')
     assert.ok(!('builtAt' in targetManifest), 'per-target manifest must not contain a timestamp')
     assert.equal(Number.isNaN(Date.parse(buildManifest.builtAt)), false)
     assert.ok(buildManifest.buildDurationMs >= 0)

@@ -478,7 +478,7 @@ test('P0 #3: disconnect while approval pending -> Deny -> mode switches to auto 
 
   const core = new KernelProtocolCore({
     kernelVersion: '1.0.0',
-    ompVersion: '18.10.3',
+    ompVersion: '19.7.1',
     kernelInstanceId,
     disconnectPolicy: 'wait-for-reconnect',
     runtimeIdentity: { home: homedir(), agentDir },
@@ -815,7 +815,7 @@ test('P0 #4: cold-attach / reopen delivers pending approval.requested exactly on
   // Use tiny replayCapacity=2 so approval.requested can even be evicted from global replay buffer!
   const core = new KernelProtocolCore({
     kernelVersion: '1.0.0',
-    ompVersion: '18.10.3',
+    ompVersion: '19.7.1',
     kernelInstanceId,
     replayCapacity: 2,
     disconnectPolicy: 'wait-for-reconnect',

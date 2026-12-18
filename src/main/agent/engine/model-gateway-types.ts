@@ -7,7 +7,7 @@ export interface ModelGatewayModelRef {
 export interface SafeModelDescriptor extends ModelGatewayModelRef {
   readonly name: string
   readonly reasoning: boolean
-  readonly input: readonly ('text' | 'image')[]
+  readonly input: readonly ('text' | 'image' | 'audio')[]
   readonly contextWindow: number | null
   readonly maxTokens: number | null
   readonly cost?: {
@@ -108,9 +108,9 @@ export function parseModelGatewayLease(
       typeof model.reasoning !== 'boolean' ||
       !Array.isArray(model.input) ||
       !model.input.length ||
-      model.input.length > 2 ||
+      model.input.length > 3 ||
       new Set(model.input).size !== model.input.length ||
-      model.input.some((input) => input !== 'text' && input !== 'image')
+      model.input.some((input) => input !== 'text' && input !== 'image' && input !== 'audio')
     )
       throw new Error('Invalid model gateway model capabilities')
     let cost: SafeModelDescriptor['cost']

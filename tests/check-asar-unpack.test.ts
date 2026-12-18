@@ -799,7 +799,7 @@ test('worker package assets include files electron-builder strips from node_modu
   const assets = collectOmpWorkerPackageAssets(repoRoot)
   for (const expected of [
     'node_modules/@oh-my-pi/pi-coding-agent/CHANGELOG.md',
-    'node_modules/@oh-my-pi/pi-coding-agent/src/tools/computer/declarations.d.ts'
+    'node_modules/@oh-my-pi/pi-coding-agent/LICENSE'
   ]) {
     assert.ok(assets.includes(expected), `${expected} missing from worker assets`)
   }

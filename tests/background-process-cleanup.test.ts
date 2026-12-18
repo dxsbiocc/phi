@@ -656,11 +656,10 @@ test('integration: createSession disables native service launch, exposes clean b
       /Service launch is disabled/u
     )
 
-    // 2. Async bash job appears in listSessionShellJobs with clean command and is killed by abortSession.
+    // 2. Background bash job (&) appears in listSessionShellJobs with clean command and is killed by abortSession.
     const pidFile1 = join(dir, 'pid1.txt')
     await bashTool.execute('tc-bg-1', {
-      command: `/bin/bash -c 'echo $$ > ${pidFile1}; sleep 30'`,
-      async: true
+      command: `/bin/bash -c 'echo $$ > ${pidFile1}; sleep 30' &`
     })
     const deadline1 = Date.now() + 5000
     while (Date.now() < deadline1) {
@@ -703,8 +702,7 @@ test('integration: createSession disables native service launch, exposes clean b
     // 3. Individual shellJobs.cancel also kills the tracked child process.
     const pidFile2 = join(dir, 'pid2.txt')
     await bashTool.execute('tc-bg-2', {
-      command: `/bin/bash -c 'echo $$ > ${pidFile2}; sleep 30'`,
-      async: true
+      command: `/bin/bash -c 'echo $$ > ${pidFile2}; sleep 30' &`
     })
     const deadline2 = Date.now() + 5000
     while (Date.now() < deadline2) {

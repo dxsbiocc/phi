@@ -36,7 +36,7 @@ function largeFixture(): { value: Record<string, unknown>; frames: Record<string
   return { value, frames: chunks(Buffer.from(JSON.stringify(value))) }
 }
 
-test('wire limits match locked OMP 18.10.3 and commands use bounded UTF-8 JSONL', () => {
+test('wire limits match locked OMP 19.7.1 and commands use bounded UTF-8 JSONL', () => {
   assert.equal(MAX_RPC_FRAME_BYTES, 1048576)
   assert.equal(MAX_RPC_REASSEMBLED_BYTES, 67108864)
   assert.equal(RPC_CHUNK_PAYLOAD_BYTES, 262144)

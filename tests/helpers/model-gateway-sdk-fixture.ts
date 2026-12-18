@@ -137,6 +137,7 @@ export async function startModelGatewaySdkFixture(
         XDG_CONFIG_HOME: join(home, '.config'),
         XDG_CACHE_HOME: join(home, '.cache'),
         XDG_DATA_HOME: join(home, '.local/share'),
+        NODE_ENV: 'test',
         PI_CODING_AGENT_DIR: agentDir,
         PHI_LOCAL_SDK_FIXTURE: 'gateway',
         PHI_GATEWAY_FIXTURE_ROOT: root,

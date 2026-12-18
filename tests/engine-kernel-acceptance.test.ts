@@ -298,7 +298,7 @@ test(
         tool: {
           name: 'bash',
           id: 'a12-async-bash',
-          args: { command: 'sleep 30', async: true }
+          args: { command: 'sleep 30 &' }
         }
       },
       { text: 'Background shell started.' }

@@ -1,5 +1,6 @@
 import type { ExtensionContext, ExtensionFactory, AgentSession } from '@oh-my-pi/pi-coding-agent'
 import type { StreamFn } from '@oh-my-pi/pi-agent-core'
+import { asLocalAgentSession } from '../lib/common'
 import {
   createNativeStreamIntegrityAdapter,
   validateNativeStreamScope,
@@ -37,7 +38,7 @@ export function createRpcNativeStreamExtension(
   const session = (ctx: ExtensionContext): AgentSession => {
     integrity(api && !disposed && !scope.signal?.aborted)
     const ref = api.pi.AgentRegistry.global().get(ctx.agent.id)
-    const current = ref?.session
+    const current = asLocalAgentSession(ref?.session)
     integrity(
       ref?.kind === ctx.agent.kind &&
         current &&

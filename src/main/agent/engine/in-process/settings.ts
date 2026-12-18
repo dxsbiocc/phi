@@ -8,13 +8,12 @@ import { cfgPythonInterpreter } from '@oh-my-pi/pi-coding-agent/eval/settings'
 import {
   cfgExtensionHandlersToolCallTimeoutMs,
   cfgExtensions,
-  cfgSkillsEnableAgentsUser,
-  cfgSkillsEnableClaudeUser,
-  cfgSkillsEnableCodexUser
+  cfgSkillsEnableAgentsUser
 } from '@oh-my-pi/pi-coding-agent/extensibility/settings'
 import { sessions } from './state'
 import {
   cfgMcpEnableProjectConfig,
+  cfgMcpEvalNamespaces,
   cfgMcpNotifications
 } from '@oh-my-pi/pi-coding-agent/mcp/settings'
 import { cfgMemoryBackend } from '@oh-my-pi/pi-coding-agent/memory-backend/settings'
@@ -28,7 +27,11 @@ import {
   cfgCompactionThresholdTokens
 } from '@oh-my-pi/pi-coding-agent/session/context-settings'
 import { cfgPersonality, cfgRetryFallbackChains } from '@oh-my-pi/pi-coding-agent/session/settings'
-import { cfgLaunchEnabled, cfgTodoEager } from '@oh-my-pi/pi-coding-agent/tools/settings'
+import {
+  cfgLaunchEnabled,
+  cfgTodoEager,
+  cfgToolsCommands
+} from '@oh-my-pi/pi-coding-agent/tools/settings'
 import { isRegisteredSearchEngine } from '@oh-my-pi/pi-coding-agent/web/search/provider'
 import {
   cfgSearxngBasicPassword,
@@ -244,13 +247,11 @@ export function allowApprovalWaits(settings: Settings): void {
 }
 
 /**
- * OMP can live-scan ~/.agents, ~/.claude, and ~/.codex skills. Phi keeps those
- * off; users copy selected skills in through the Settings import flow instead.
+ * OMP can live-scan ~/.agents skills. Phi keeps that off; users copy selected
+ * skills in through the Settings import flow instead.
  */
 export function applyForeignHomeSkillsPolicy(settings: Settings): void {
   cfgSkillsEnableAgentsUser.override(settings, false)
-  cfgSkillsEnableClaudeUser.override(settings, false)
-  cfgSkillsEnableCodexUser.override(settings, false)
 }
 
 /** Re-apply the foreign home skill gate and refresh every live session for `agentDir`. */
@@ -279,12 +280,23 @@ export function disableNativeServiceLaunch(settings: Settings): void {
   cfgLaunchEnabled.override(settings, false)
 }
 
+/**
+ * Phi manages MCP and deferred capability discovery via CapabilityActivationController;
+ * OMP's `tools.commands` and `mcp.evalNamespaces` divert MCP tools into bash/eval surfaces
+ * instead of top-level `mcp__*` tool calling.
+ */
+export function disableMcpSurfaceRedirection(settings: Settings): void {
+  cfgToolsCommands.override(settings, false)
+  cfgMcpEvalNamespaces.override(settings, false)
+}
+
 export function applyPhiSessionSettingDefaults(settings: Settings): void {
   disableSpeculativeCompactionDeferral(settings)
   allowApprovalWaits(settings)
   applyForeignHomeSkillsPolicy(settings)
   disableNativeTaskTool(settings)
   disableNativeServiceLaunch(settings)
+  disableMcpSurfaceRedirection(settings)
   disableBundledSdkPersonality(settings)
 }
 

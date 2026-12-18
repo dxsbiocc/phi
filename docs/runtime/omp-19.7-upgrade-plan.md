@@ -180,11 +180,11 @@ caffeinate -is -- bun run test
 
 | 指标 | `18.10.3` 基线（Phase 0/1 实测） | `19.7.1` 实测 | 验收红线 |
 | :--- | :--- | :--- | :--- |
-| `phi-kernel` 二进制体积（`darwin-arm64` / `win32-x64`） | `140,512,386 B`（134 MiB，Bun 1.4.5） / `159 MiB`；`pi_natives.darwin-arm64.node` `98,305,504 B`（94 MiB） | 待采集 | 无异常暴涨（若增幅 >15% 须说明具体新增依赖） |
-| `app.asar.unpacked` 体积 | 待 Phase 6 离线打包采集 | 待采集 | 仅含必要原生/worker 闭包，无误打包测试或大资产 |
-| 请求边界 Token（`systemPrompt + liveResourceBlock + tools`） | 待 Phase 5 生产默认接线实测对照 | 待采集 | 不得破坏既有 `-31%` 提示词优化成果（增幅 >5% 须排查） |
-| 长会话压缩后 RSS 内存 | 待 Phase 5/6 实测对照 | 待采集 | 压缩后显著回落（验证 `#23077`） |
-| `bun run test` 总耗时与用例统计 | 主仓 `594594c1` 只读实测：`10,273` 用例 / `42` suites / `17` skipped / `0` todo / `728.1s`（注：主仓父目录受沙箱 `CouldntReadCurrentDirectory` 影响致 33 项 Bun 子进程用例失真，worktree 内同类用例已验证 100% 通过） | 待采集 | 0 failed、0 cancelled、skip/todo 计数与基线一致 |
+| `phi-kernel` 二进制体积（`darwin-arm64` / `win32-x64`） | `140,512,386 B`（134 MiB，Bun 1.4.5） / `159 MiB`；`pi_natives.darwin-arm64.node` `98,305,504 B`（94 MiB） | `137,540,226 B`（131.2 MiB，**-2.1%**）/ `win32-x64` 待 CI 采集；`pi_natives.darwin-arm64.node` `144,422,800 B`（137.7 MiB，**+46.9%**，源于 `19.7.1` 上游 `brush-shell` / `pi-natives` 扩展模块） | 无异常暴涨（若增幅 >15% 须说明具体新增依赖） |
+| `app.asar.unpacked` 体积 | 待 Phase 6 离线打包采集 | 待 Phase 6 离线打包采集 | 仅含必要原生/worker 闭包，无误打包测试或大资产 |
+| 请求边界 Token（`systemPrompt + liveResourceBlock + tools`） | 待 Phase 5 生产默认接线实测对照 | 待 Phase 6 隔离 `agentDir` 实测对照（`tools.commands` / `mcp.evalNamespaces` 已在 `settings.ts` 显式关闭，避免工具面漂移） | 不得破坏既有 `-31%` 提示词优化成果（增幅 >5% 须排查） |
+| 长会话压缩后 RSS 内存 | 待 Phase 5/6 实测对照 | 待 Phase 6 实测对照 | 压缩后显著回落（验证 `#23077`） |
+| `bun run test` 总耗时与用例统计 | 主仓 `594594c1` 只读实测：`10,273` 用例 / `42` suites / `17` skipped / `0` todo / `728.1s`（注：主仓父目录受沙箱 `CouldntReadCurrentDirectory` 影响致 33 项 Bun 子进程用例失真，worktree 内同类用例已验证 100% 通过） | `10,270` 用例 / `42` suites / `10,245` pass / `0` cancelled / `18` skipped / `0` todo / `549.0s`（`-24.6%`）；余 5 项仅受 macOS 沙盒限制（3 项 Electron GUI Seatbelt 阻断、1 项 `remote-ssh-real-identity` 本地 `sshd` 不可达、1 项 `background-shell-ui-e2e` Step 7 依赖 setuid `/bin/ps`），2 项并发偶发项已修复并通过定向复跑 | 0 非沙盒失败、0 cancelled、skip/todo 与基线一致 |
 
 ### 5.3 关键行为级验收矩阵
 

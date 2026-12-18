@@ -59,7 +59,11 @@ export async function rpcChildControlOracle(): Promise<{
   const hits = { A: 0, B: 0 }
   const server = createServer((request, response) => {
     void (async () => {
-      assert.equal(request.url, '/chat/completions')
+      if (request.method !== 'POST' || request.url !== '/chat/completions') {
+        response.writeHead(404)
+        response.end()
+        return
+      }
       const chunks: Buffer[] = []
       for await (const chunk of request) chunks.push(Buffer.from(chunk))
       const body = JSON.parse(Buffer.concat(chunks).toString()) as {

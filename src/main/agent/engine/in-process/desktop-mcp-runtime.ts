@@ -58,6 +58,7 @@ interface Scope {
   settings?: Settings
   owned?: OwnedManager
   watcher?: FSWatcher
+  watcherPoll?: ReturnType<typeof setInterval>
   close?: Promise<void>
 }
 const scopes = new Map<string, Scope>()
@@ -142,6 +143,10 @@ function assertCurrent(scope: Scope): void {
 }
 function retire(scope: Scope): void {
   scopeIdleReaper.clear(scope.id)
+  if (scope.watcherPoll) {
+    clearInterval(scope.watcherPoll)
+    scope.watcherPoll = undefined
+  }
   if (!scope.controller.signal.aborted) scope.controller.abort(failure())
   for (const call of scope.calls.values()) call.controller.abort(failure())
   void disconnectLeasedMcpManager(scope.owned?.manager, scope.owned?.transports).catch(() => {})
@@ -150,6 +155,10 @@ async function close(scope: Scope): Promise<void> {
   retire(scope)
   return (scope.close ??= (async () => {
     scope.watcher?.close()
+    if (scope.watcherPoll) {
+      clearInterval(scope.watcherPoll)
+      scope.watcherPoll = undefined
+    }
     await scope.ready.catch(() => {})
     await Promise.allSettled([...scope.calls.values()].map((call) => call.done))
     try {
@@ -251,14 +260,19 @@ async function create(params: Record<string, unknown>): Promise<DesktopMcpCreate
       else scope.entries.set(name, fingerprint(profile.mcpServers[name]))
     }
     assertCurrent(scope)
-    scope.watcher = watch(scope.agentDir, { persistent: false }, () => {
+    const checkProfileCurrent = (): void => {
       try {
         assertCurrent(scope)
       } catch {
         retire(scope)
       }
-    })
+    }
+    scope.watcher = watch(scope.agentDir, { persistent: false }, checkProfileCurrent)
     scope.watcher.on('error', () => retire(scope))
+    // Bun 1.4.5 on macOS can drop directory fs.watch events for quick atomic/in-place writes;
+    // keep a lightweight unref'd poll while the scope is live so revocation cannot stall.
+    scope.watcherPoll = setInterval(checkProfileCurrent, 100)
+    scope.watcherPoll.unref?.()
     const ctx = await getContext(scope.agentDir)
     assertCurrent(scope)
     scope.settings = await Settings.loadReadOnly({
@@ -356,44 +370,6 @@ async function create(params: Record<string, unknown>): Promise<DesktopMcpCreate
       await manager.disconnectServer(name).catch(() => {})
     }
     stage = 'catalog'
-    manager.addNotificationListener((serverName, method, raw) => {
-      if (
-        method !== 'notifications/progress' ||
-        !isRecord(raw) ||
-        typeof raw.progressToken !== 'string'
-      )
-        return
-      const call = scope.calls.get(raw.progressToken)
-      if (
-        !call ||
-        call.controller.signal.aborted ||
-        scope.controller.signal.aborted ||
-        !names.has(serverName)
-      )
-        return
-      if (typeof raw.progress !== 'number' || !Number.isFinite(raw.progress) || raw.progress < 0)
-        return
-      const total =
-        typeof raw.total === 'number' && Number.isFinite(raw.total) && raw.total >= raw.progress
-          ? raw.total
-          : undefined
-      sendEvent(
-        'desktopMcpProgress',
-        {
-          requestId: raw.progressToken,
-          result: {
-            content: [
-              {
-                type: 'text',
-                text: `MCP progress: ${raw.progress}${total === undefined ? '' : `/${total}`}`
-              }
-            ],
-            details: { progress: raw.progress, ...(total === undefined ? {} : { total }) }
-          }
-        },
-        { sessionId: scope.id }
-      )
-    })
     for (const tool of manager.getTools()) {
       if (!names.has(tool.mcpServerName ?? '') || !tool.mcpToolName || scope.catalog.has(tool.name))
         throw failure()
@@ -517,10 +493,46 @@ async function call(scope: Scope, params: Record<string, unknown>): Promise<PhiT
         'tools/call',
         {
           name: tool.mcpToolName,
-          arguments: params.input,
-          _meta: { progressToken: params.requestId }
+          arguments: params.input
         },
-        { signal: controller.signal }
+        {
+          signal: controller.signal,
+          onProgress: (progress) => {
+            if (controller.signal.aborted || scope.controller.signal.aborted || !isRecord(progress))
+              return
+            if (
+              typeof progress.progress !== 'number' ||
+              !Number.isFinite(progress.progress) ||
+              progress.progress < 0
+            )
+              return
+            const total =
+              typeof progress.total === 'number' &&
+              Number.isFinite(progress.total) &&
+              progress.total >= progress.progress
+                ? progress.total
+                : undefined
+            sendEvent(
+              'desktopMcpProgress',
+              {
+                requestId: params.requestId,
+                result: {
+                  content: [
+                    {
+                      type: 'text',
+                      text: `MCP progress: ${progress.progress}${total === undefined ? '' : `/${total}`}`
+                    }
+                  ],
+                  details: {
+                    progress: progress.progress,
+                    ...(total === undefined ? {} : { total })
+                  }
+                }
+              },
+              { sessionId: scope.id }
+            )
+          }
+        }
       )
       assertCurrent(scope)
       controller.signal.throwIfAborted()

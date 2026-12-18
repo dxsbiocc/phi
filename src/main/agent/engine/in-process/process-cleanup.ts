@@ -9,6 +9,7 @@ import {
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
   extractBashOwnerToolCallId,
+  lookupBackgroundJobToolCallId,
   stripLeadingBashOwnershipHeaders,
   unwrapBoundBashCommand,
   unwrapOsSandboxBashCommand
@@ -211,17 +212,30 @@ function normalizeExtraPids(pids: readonly number[] | undefined): number[] {
   return [...unique]
 }
 
-export function collectAsyncJobPids(job: unknown): number[] {
-  if (!job || typeof job !== 'object') return []
-  const processInfo = (job as { process?: { pids?: () => unknown } }).process
-  if (!processInfo || typeof processInfo.pids !== 'function') return []
+function readHeldProcessPids(pidsFn: (() => unknown) | undefined): number[] {
+  if (typeof pidsFn !== 'function') return []
   try {
-    const raw = processInfo.pids()
-    if (!Array.isArray(raw)) return []
-    return normalizeExtraPids(raw.filter((pid): pid is number => typeof pid === 'number'))
+    const raw = pidsFn()
+    return Array.isArray(raw) ? raw.filter((pid): pid is number => typeof pid === 'number') : []
   } catch {
     return []
   }
+}
+
+export function collectAsyncJobPids(job: unknown): number[] {
+  if (!job || typeof job !== 'object') return []
+  const record = job as {
+    pid?: unknown
+    process?: { pids?: () => unknown; adoptablePid?: unknown; pid?: unknown }
+  }
+  const pids: number[] = []
+  if (typeof record.pid === 'number') pids.push(record.pid)
+  const processInfo = record.process
+  if (!processInfo) return normalizeExtraPids(pids)
+  if (typeof processInfo.adoptablePid === 'number') pids.push(processInfo.adoptablePid)
+  if (typeof processInfo.pid === 'number') pids.push(processInfo.pid)
+  pids.push(...readHeldProcessPids(processInfo.pids))
+  return normalizeExtraPids(pids)
 }
 
 export function collectRunningAsyncJobPids(manager: unknown): number[] {
@@ -638,10 +652,17 @@ export async function snapshotRunningAsyncJobPids(
 }
 
 export function extractAsyncJobToolCallId(
-  job: { process?: { command?: string } } | undefined
+  job: { id?: string; process?: { command?: string } } | undefined,
+  sessionId?: string
 ): string | undefined {
   const raw = job?.process?.command
-  return typeof raw === 'string' && raw.length > 0 ? extractBashOwnerToolCallId(raw) : undefined
+  const fromCommand =
+    typeof raw === 'string' && raw.length > 0 ? extractBashOwnerToolCallId(raw) : undefined
+  if (fromCommand) return fromCommand
+  if (sessionId && typeof job?.id === 'string' && job.id.length > 0) {
+    return lookupBackgroundJobToolCallId(sessionId, job.id)
+  }
+  return undefined
 }
 
 export async function cleanupCancelledShellJob(options: {
@@ -740,18 +761,22 @@ function execContainerCli(
   env?: NodeJS.ProcessEnv
 ): Promise<string | undefined> {
   return new Promise((resolve) => {
-    execFile(
-      binary,
-      [...args],
-      { maxBuffer: 1024 * 1024, timeout: timeoutMs, encoding: 'utf8', env: containerCliEnv(env) },
-      (error, stdout) => {
-        if (error) {
-          resolve(undefined)
-          return
+    try {
+      execFile(
+        binary,
+        [...args],
+        { maxBuffer: 1024 * 1024, timeout: timeoutMs, encoding: 'utf8', env: containerCliEnv(env) },
+        (error, stdout) => {
+          if (error) {
+            resolve(undefined)
+            return
+          }
+          resolve(stdout)
         }
-        resolve(stdout)
-      }
-    )
+      )
+    } catch {
+      resolve(undefined)
+    }
   })
 }
 

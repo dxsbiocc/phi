@@ -66,7 +66,7 @@ const OMP_PACKAGE = join(repoRoot, 'node_modules', '@oh-my-pi', 'pi-coding-agent
 const NATIVE_PACKAGE = join(repoRoot, 'node_modules', '@oh-my-pi', 'pi-natives', 'package.json')
 const RUNTIME_MANIFEST = join(repoRoot, 'resources', 'runtime', 'manifest.json')
 
-const NATIVE_VERSION = '18.10.3'
+const NATIVE_VERSION = '19.7.1'
 const CROSS_BUILD_CHILD_ENV = 'PHI_KERNEL_CROSS_BUILD_CHILD'
 
 const TARGETS: Readonly<Record<KernelBuildTarget, TargetDefinition>> = {
@@ -92,10 +92,10 @@ const TARGETS: Readonly<Record<KernelBuildTarget, TargetDefinition>> = {
     executableName: 'phi-kernel',
     download: {
       tarball:
-        'https://registry.npmjs.org/@oh-my-pi/pi-natives-linux-x64/-/pi-natives-linux-x64-18.10.3.tgz',
+        'https://registry.npmjs.org/@oh-my-pi/pi-natives-linux-x64/-/pi-natives-linux-x64-19.7.1.tgz',
       integrity:
-        'sha512-cRoSyXfUwvMe8yBu3w2nW03GriZD+Oc31TvJmeHmCYTAAqaiP3OtGBxCKwUTWQjg7G8vw8h56ftyH62fdcPguA==',
-      folder: 'pi-natives-linux-x64-18.10.3'
+        'sha512-ujJaKdHWjVKPuNUhQXje7sKg44oKe9EN7RpumBM+hXNf0B8SDwkeITl3FsdpKhQzxobc0isugMHuiTSljCltfA==',
+      folder: 'pi-natives-linux-x64-19.7.1'
     }
   },
   'win32-x64': {
@@ -108,10 +108,10 @@ const TARGETS: Readonly<Record<KernelBuildTarget, TargetDefinition>> = {
     executableName: 'phi-kernel.exe',
     download: {
       tarball:
-        'https://registry.npmjs.org/@oh-my-pi/pi-natives-win32-x64/-/pi-natives-win32-x64-18.10.3.tgz',
+        'https://registry.npmjs.org/@oh-my-pi/pi-natives-win32-x64/-/pi-natives-win32-x64-19.7.1.tgz',
       integrity:
-        'sha512-CNY8oVniS0Nbr86rZMBY5RUBqo40rVBdyfnazGsuYNFqNE2XzXzwJD05g0sw+hACqm8fNc9MFWoBgNf2fLCdKg==',
-      folder: 'pi-natives-win32-x64-18.10.3'
+        'sha512-oeYTh7AYVIn3z/nOYM3Z78p8hvDH84Ns0DWnqJQObZ0/9jPqu4e2NKzfNyFV4LYTJKkxYEjak/Fn/PVKnk0ZfQ==',
+      folder: 'pi-natives-win32-x64-19.7.1'
     }
   }
 }

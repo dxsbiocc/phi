@@ -60,11 +60,16 @@ import {
   type PlanningCustomToolDescriptor
 } from '../phi-extension/lib/plan-mode'
 import { registerSessionClusterReaper } from './cluster-job-reaper'
-import { isRecord, stringValue } from './common'
+import { isRecord, stringValue, toOmpTodoPhases } from './common'
 import { createInProcessExtensionHost, phiExtensionAgents } from './extension-host'
 import { requestHost, sendEvent } from './ipc'
 import { assertInProcessLocalProject } from './local-project-boundary'
-import { disconnectLeasedMcpManager, leasedProfileMcpManager } from './mcp-profile'
+import {
+  disconnectLeasedMcpManager,
+  discoverLeasedMcpTools,
+  leasedProfileMcpManager,
+  syncLeasedMcpOnSession
+} from './mcp-profile'
 import { loadWorkerMcpRuntime } from './worker-subsystems'
 import {
   contextForModelAccess,
@@ -94,7 +99,6 @@ import { createResearchReadExtension } from './research-read-extension'
 import {
   buildMainDiscoveryContext,
   collectKnownDirectCapabilities,
-  collectLeasedMcpUnavailableNames,
   filterDesktopMcpToolsForHost,
   syncReadOnlyToolNames
 } from './session-discovery-helpers'
@@ -480,7 +484,7 @@ async function createSessionBody(input: {
           executionHarness: {
             writeLeases: agentRuns.writeLeases,
             isPlanModeActive: () => parentRef.current?.session.getPlanModeState()?.enabled === true,
-            hasPendingAsyncWork: () => parentRef.current?.session.hasPendingAsyncWork() === true,
+            hasPendingAsyncWork: () => parentRef.current?.session.hasWakeAfterTurn() === true,
             getTodoPhases: () => parentRef.current?.session.getTodoPhases(),
             evidenceStore: directEvidenceStore,
             extractDirectIntents: (prompt, sessionRunId) =>
@@ -512,7 +516,8 @@ async function createSessionBody(input: {
           },
           todoCompat: {
             getTodoPhases: () => parentRef.current?.session.getTodoPhases(),
-            setTodoPhases: (phases) => parentRef.current?.session.setTodoPhases(phases),
+            setTodoPhases: (phases) =>
+              parentRef.current?.session.setTodoPhases(toOmpTodoPhases(phases)),
             persistTodoPhases: (phases) => {
               sessionManager.appendCustomEntry('user_todo_edit', { phases })
             }
@@ -705,13 +710,10 @@ async function createSessionBody(input: {
   let stopNativeTaskRunNotices: (() => void) | undefined
   let stopModelAccessSync: (() => void) | undefined
   try {
-    const initialUnavailableMcpServers: string[] = [
-      ...(leasedMcp?.skipped.map((entry) => entry.name) ?? [])
-    ]
-    const leasedDiscovery = leasedMcp ? await leasedMcp.manager.discoverAndConnect() : undefined
-    const mcpTools = leasedDiscovery?.tools
-    const leasedErrors: unknown = leasedDiscovery?.errors
-    initialUnavailableMcpServers.push(...collectLeasedMcpUnavailableNames(leasedErrors))
+    const { mcpTools, initialUnavailableMcpServers } = await discoverLeasedMcpTools(
+      leasedMcp,
+      Boolean(mcpServers)
+    )
     if (mcpTools) capabilityController.setInitialLeasedMcp(mcpTools)
     if (!noTools && desktopMcpBinding) {
       const desktopMcp = await loadDesktopMcpHostTools({
@@ -892,9 +894,11 @@ async function createSessionBody(input: {
     }
     installAutoWorkModeBatchGuard(result.session.agent, workMode === 'auto')
     if (leasedMcp) {
-      await result.session.refreshMCPTools(capabilityController.getInitialActiveLeasedTools())
-      leasedMcp.manager.setOnToolsChanged((tools) =>
-        capabilityController.syncLeasedMcp(tools).then(() => undefined)
+      await syncLeasedMcpOnSession(
+        leasedMcp.manager,
+        mcpTools?.length ?? 0,
+        capabilityController,
+        (tools) => result.session.refreshMCPTools(tools)
       )
     }
 

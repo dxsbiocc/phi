@@ -8,6 +8,7 @@ import type {
   ExtensionContext,
   SessionManager
 } from '@oh-my-pi/pi-coding-agent'
+import { asLocalAgentSession } from '../lib/common'
 import { proveSavedSession } from '../lib/rpc-session-proof'
 import {
   assertVerificationActive,
@@ -136,7 +137,7 @@ export function registerRpcSessionVerification(
   } => {
     assertVerificationActive(capability)
     const ref = pi.pi.AgentRegistry.global().get(ctx.agent.id)
-    const session = ref?.session
+    const session = asLocalAgentSession(ref?.session)
     // A local slash command itself is an admitted submission. The launcher gate
     // and Node get_state check exclude other submissions and scheduled goals.
     if (
@@ -151,7 +152,7 @@ export function registerRpcSessionVerification(
       session.isStreaming ||
       session.isCompacting ||
       session.queuedMessageCount !== 0 ||
-      session.hasPendingAsyncWork()
+      session.hasWakeAfterTurn()
     )
       verificationFailure('SESSION_BUSY')
     return {

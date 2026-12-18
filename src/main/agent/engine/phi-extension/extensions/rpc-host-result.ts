@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs'
 import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
+import { asLocalAgentSession } from '../lib/common'
 import { consumeHostResultFile } from '../lib/rpc-host-result-file'
 import {
   HOST_RESULT_FAILURE,
@@ -70,7 +71,7 @@ export function createRpcHostResultExtension(
         if (calls.size >= 64) return { block: true, reason: HOST_RESULT_FAILURE }
         const key = JSON.stringify([ready.runId, event.toolCallId])
         if (calls.has(key)) return { block: true, reason: HOST_RESULT_FAILURE }
-        const session = pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session
+        const session = asLocalAgentSession(pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session)
         const tool = session?.getToolByName(event.toolName)
         if (!session || session.sessionManager !== ctx.sessionManager || !tool)
           return { block: true, reason: HOST_RESULT_FAILURE }

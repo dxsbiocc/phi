@@ -81,18 +81,6 @@ await writeFile(
         baseUrl: `${base}/google/v1beta`,
         models: [model(refs.google.id)]
       },
-      'google-gemini-cli': {
-        auth: 'oauth',
-        api: 'google-gemini-cli',
-        baseUrl: `${base}/gemini`,
-        models: [model(refs.gemini.id)]
-      },
-      'google-antigravity': {
-        auth: 'oauth',
-        api: 'google-gemini-cli',
-        baseUrl: `${base}/antigravity`,
-        models: [model(refs.antigravity.id)]
-      },
       'amazon-bedrock': {
         auth: 'oauth',
         api: 'bedrock-converse-stream',
@@ -111,14 +99,6 @@ await writeFile(
 )
 const storage = await AuthStorage.create(join(agentDir, 'auth.db'))
 await storage.credentials.set('google', { type: 'api_key', key: secrets.google })
-for (const category of ['gemini', 'antigravity'] as const)
-  await storage.credentials.set(refs[category].provider, {
-    type: 'oauth',
-    access: secrets[category],
-    refresh: `private-${category}-refresh`,
-    expires: Date.now() + 3600000,
-    projectId: `private-${category}-project`
-  })
 await storage.credentials.set('cursor', { type: 'api_key', key: secrets.cursor })
 await storage.credentials.set('phi-extension', { type: 'api_key', key: secrets.registered })
 const registry = new ModelRegistry(storage, join(agentDir, 'models.yml'))

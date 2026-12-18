@@ -802,6 +802,33 @@ function rewriteExtensionPowershellInput(
   )
 }
 
+const backgroundJobToolCalls = new Map<string, string>()
+
+export function lookupBackgroundJobToolCallId(
+  sessionId: string,
+  jobId: string
+): string | undefined {
+  return backgroundJobToolCalls.get(`${sessionId}:${jobId}`)
+}
+
+function recordBashBackgroundJobToolCall(
+  sessionId: string,
+  toolCallId: string | undefined,
+  resolved: unknown
+): void {
+  const safeCallId = normalizeToolCallToken(toolCallId)
+  if (!safeCallId || !isRecord(resolved)) return
+  const details = resolved.details
+  if (!isRecord(details) || !Array.isArray(details.backgroundJobs)) return
+  for (const job of details.backgroundJobs) {
+    if (!isRecord(job) || typeof job.id !== 'string' || job.id.length === 0) continue
+    backgroundJobToolCalls.set(`${sessionId}:${job.id}`, safeCallId)
+    if (backgroundJobToolCalls.size <= 2000) continue
+    const oldest = backgroundJobToolCalls.keys().next().value
+    if (oldest) backgroundJobToolCalls.delete(oldest)
+  }
+}
+
 function rewriteToolInputForExecution(
   toolName: OwnershipToolName,
   args: unknown,
@@ -870,7 +897,13 @@ export function installProcessOwnershipToolWrapper(
           state.options
         )
         const result = originalExecute(toolCallId, sandboxed.args, signal, onUpdate, context)
+        const recordBgJobs = (resolved: unknown): void => {
+          if (toolName === 'bash') {
+            recordBashBackgroundJobToolCall(state.owner.sessionId, toolCallId, resolved)
+          }
+        }
         const settle = (resolved: unknown): unknown => {
+          recordBgJobs(resolved)
           try {
             const isErr =
               resolved &&
@@ -886,14 +919,15 @@ export function installProcessOwnershipToolWrapper(
           result !== null &&
           (typeof result === 'object' || typeof result === 'function') &&
           typeof (result as PromiseLike<unknown>).then === 'function'
-        const wrapped = lease
-          ? isThenable
-            ? (result as PromiseLike<unknown>).then(settle, (err) => {
-                lease.release()
-                throw err
-              })
-            : settle(result)
-          : result
+        const wrapped =
+          lease || toolName === 'bash'
+            ? isThenable
+              ? (result as PromiseLike<unknown>).then(settle, (err) => {
+                  lease?.release()
+                  throw err
+                })
+              : settle(result)
+            : result
         return sandboxed.sandboxApplied ? attachSandboxDenialDiagnostics(wrapped) : wrapped
       } catch (err) {
         lease?.release()

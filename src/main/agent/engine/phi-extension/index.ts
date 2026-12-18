@@ -106,6 +106,7 @@ export {
   createProcessOwnershipExtension,
   installOsSandboxToolWrapper,
   installProcessOwnershipToolWrapper,
+  lookupBackgroundJobToolCallId,
   rewriteBashWithOwnership,
   rewriteEvalWithOwnership,
   rewritePowershellWithOwnership,

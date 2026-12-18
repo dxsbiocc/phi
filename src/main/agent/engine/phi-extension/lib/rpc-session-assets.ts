@@ -102,6 +102,7 @@ export interface SessionShakeReference {
   readonly region: number
   readonly tokens: number
   readonly toolName: string
+  readonly spill?: boolean
 }
 
 /** Match only explicitly referenced SDK region headers, retaining a bounded line prefix. */
@@ -235,6 +236,73 @@ export interface SessionAssetReferences {
   readonly hydration: readonly string[]
   readonly shake?: readonly SessionShakeReference[]
 }
+
+function parseShakeDeltaReplacement(
+  text: string
+): { tokens: number; artifactId: string; region: number } | null {
+  const fallback =
+    /^\[shaken ~(0|[1-9][0-9]{0,15}) tokens\]$/u.exec(text) ??
+    /(?:^|\n)\[… [1-9][0-9]* lines? compacted \(~(0|[1-9][0-9]{0,15}) tokens\)\]$/u.exec(text)
+  if (fallback) {
+    if (!Number.isSafeInteger(Number(fallback[1]))) verificationFailure('FILE_INVALID')
+    return null
+  }
+  const match =
+    /^\[shaken ~(0|[1-9][0-9]{0,15}) tokens — recover: local:\/\/(0|[1-9][0-9]{0,15})\.log \(region ([1-9][0-9]{0,15})\)\]$/u.exec(
+      text
+    ) ??
+    /(?:^|\n)\[… [1-9][0-9]* lines? compacted \(~(0|[1-9][0-9]{0,15}) tokens\) — recover: local:\/\/(0|[1-9][0-9]{0,15})\.log \(region ([1-9][0-9]{0,15})\)\]$/u.exec(
+      text
+    )
+  if (!match || !Number.isSafeInteger(Number(match[1])) || !Number.isSafeInteger(Number(match[3])))
+    verificationFailure('FILE_INVALID')
+  return { tokens: Number(match[1]), artifactId: match[2], region: Number(match[3]) }
+}
+
+interface ShakeDeltaCollectorContext {
+  readonly toolResultById: ReadonlyMap<string, Record<string, unknown>>
+  readonly capability: SessionVerificationCapability
+  readonly maxNodes: number
+  readonly nodes: { count: number }
+  readonly artifact: (value: unknown) => void
+  readonly shake: SessionShakeReference[]
+}
+
+function collectShakeDeltaEntry(
+  entry: Record<string, unknown>,
+  ctx: ShakeDeltaCollectorContext
+): void {
+  if (
+    !verificationRecord(entry.data) ||
+    !Number.isSafeInteger(entry.data.at) ||
+    (entry.data.at as number) < 0 ||
+    !Array.isArray(entry.data.ops)
+  )
+    verificationFailure('FILE_INVALID')
+  for (const op of entry.data.ops) {
+    assertVerificationActive(ctx.capability)
+    if (++ctx.nodes.count > ctx.maxNodes) verificationFailure('VERIFICATION_LIMIT')
+    if (!verificationRecord(op)) verificationFailure('FILE_INVALID')
+    if (op.kind !== 'toolResult') continue
+    if (typeof op.entryId !== 'string' || typeof op.replacement !== 'string')
+      verificationFailure('FILE_INVALID')
+    const target = ctx.toolResultById.get(op.entryId)
+    if (!target || !verificationText(target.toolName, 1024)) verificationFailure('FILE_INVALID')
+    const parsed = parseShakeDeltaReplacement(op.replacement)
+    if (!parsed) continue
+    ctx.artifact(parsed.artifactId)
+    ctx.shake.push(
+      Object.freeze({
+        artifactId: parsed.artifactId,
+        tokens: parsed.tokens,
+        region: parsed.region,
+        toolName: target.toolName,
+        spill: true
+      })
+    )
+  }
+}
+
 /** Only actual persistence carriers confer dependency authority, never free-form prose. */
 export function collectSessionAssetReferences(
   entries: readonly unknown[],
@@ -246,8 +314,8 @@ export function collectSessionAssetReferences(
   const hydration = new Set<string>()
   const shake: SessionShakeReference[] = []
   const stack: Array<{ value: unknown; key?: string }> = [{ value: entries }]
-  let nodes = 0,
-    references = 0
+  const nodeCounter = { count: 0 }
+  let references = 0
   const blob = (value: unknown, url = false): void => {
     if (typeof value !== 'string' || !value.startsWith('blob:')) return
     if (!/^blob:sha256:[0-9a-f]{64}$/u.test(value)) verificationFailure('FILE_INVALID')
@@ -273,19 +341,31 @@ export function collectSessionAssetReferences(
     if (!match) verificationFailure('FILE_INVALID')
     artifact(match[1])
   }
-  // SDK applyShakeRegion stamps this flag only on the real message; nested
-  // role-shaped custom/user objects and ordinary URI prose grant no authority.
+  // SDK shake persistence uses either append-only custom 'shake-delta-v1' entries
+  // (referencing spill files local://<id>.log) or legacy in-place prunedAt toolResult
+  // messages (artifact://<id>). Ordinary URI prose and nested objects grant no authority.
+  const toolResultById = new Map<string, Record<string, unknown>>()
+  const shakeDeltaCtx: ShakeDeltaCollectorContext = {
+    toolResultById,
+    capability,
+    maxNodes: budgets.nodes,
+    nodes: nodeCounter,
+    artifact,
+    shake
+  }
   for (const entry of entries) {
     assertVerificationActive(capability)
-    if (++nodes > budgets.nodes) verificationFailure('VERIFICATION_LIMIT')
-    if (
-      !verificationRecord(entry) ||
-      entry.type !== 'message' ||
-      !verificationRecord(entry.message)
-    )
+    if (++nodeCounter.count > budgets.nodes) verificationFailure('VERIFICATION_LIMIT')
+    if (!verificationRecord(entry)) continue
+    if (entry.type === 'custom' && entry.customType === 'shake-delta-v1') {
+      collectShakeDeltaEntry(entry, shakeDeltaCtx)
       continue
+    }
+    if (entry.type !== 'message' || !verificationRecord(entry.message)) continue
     const message = entry.message
-    if (message.role !== 'toolResult' || !Object.hasOwn(message, 'prunedAt')) continue
+    if (message.role !== 'toolResult') continue
+    if (typeof entry.id === 'string') toolResultById.set(entry.id, message)
+    if (!Object.hasOwn(message, 'prunedAt')) continue
     if (typeof message.content === 'string' && message.content.startsWith('[shaken'))
       verificationFailure('FILE_INVALID')
     if (!Array.isArray(message.content)) continue
@@ -331,10 +411,10 @@ export function collectSessionAssetReferences(
   }
   while (stack.length) {
     assertVerificationActive(capability)
-    if (++nodes > budgets.nodes) verificationFailure('VERIFICATION_LIMIT')
+    if (++nodeCounter.count > budgets.nodes) verificationFailure('VERIFICATION_LIMIT')
     const { value, key } = stack.pop()!
     if (Array.isArray(value)) {
-      if (nodes + stack.length + value.length > budgets.nodes)
+      if (nodeCounter.count + stack.length + value.length > budgets.nodes)
         verificationFailure('VERIFICATION_LIMIT')
       for (const child of value) stack.push({ value: child, key })
       continue
@@ -361,7 +441,8 @@ export function collectSessionAssetReferences(
         artifactUri(value.source.value)
     }
     for (const [childKey, child] of Object.entries(value)) {
-      if (nodes + stack.length >= budgets.nodes) verificationFailure('VERIFICATION_LIMIT')
+      if (nodeCounter.count + stack.length >= budgets.nodes)
+        verificationFailure('VERIFICATION_LIMIT')
       stack.push({ value: child, key: childKey })
     }
   }
@@ -371,6 +452,80 @@ export function collectSessionAssetReferences(
     hydration: Object.freeze([...hydration].sort()),
     ...(shake.length ? { shake: Object.freeze(shake) } : {})
   })
+}
+
+async function indexArtifactDirectory(
+  directory: string,
+  capability: SessionVerificationCapability,
+  requirePresent: boolean
+): Promise<{ files: string[]; byId: Map<string, string[]> }> {
+  let files: string[] = []
+  try {
+    if (!privateStat(await lstat(directory), true) || (await realpath(directory)) !== directory)
+      verificationFailure('FILE_INVALID')
+    files = await boundedNames(directory, capability)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (requirePresent) verificationFailure('ASSET_MISSING')
+      return { files: [], byId: new Map() }
+    }
+    verificationFailure('FILE_INVALID')
+  }
+  if (files.length > (capability.budgets ?? SESSION_VERIFICATION_DEFAULT_BUDGETS).references)
+    verificationFailure('VERIFICATION_LIMIT')
+  const byId = new Map<string, string[]>()
+  for (const name of files) {
+    const id = /^([0-9]+)\./u.exec(name)?.[1]
+    if (id === undefined) continue
+    const matches = byId.get(id) ?? []
+    matches.push(name)
+    byId.set(id, matches)
+  }
+  return { files, byId }
+}
+
+interface ArtifactLocationInput {
+  readonly id: string
+  readonly shakeRegions: readonly SessionShakeReference[] | undefined
+  readonly directory: string
+  readonly byId: ReadonlyMap<string, string[]>
+  readonly localDirectory: string
+  readonly localById: ReadonlyMap<string, string[]>
+}
+
+function resolveArtifactLocation(input: ArtifactLocationInput): {
+  assetDir: string
+  name: string
+  relName: string
+} {
+  const { id, shakeRegions, directory, byId, localDirectory, localById } = input
+  if (shakeRegions) {
+    const hasSpill = shakeRegions.some((region) => region.spill)
+    const hasLegacy = shakeRegions.some((region) => !region.spill)
+    if (hasSpill && hasLegacy) verificationFailure('FILE_INVALID')
+    const matches = (hasSpill ? localById.get(id) : byId.get(id)) ?? []
+    if (!matches.length) verificationFailure('ASSET_MISSING')
+    if (matches.length !== 1) verificationFailure('FILE_INVALID')
+    const expectedName = hasSpill ? id + '.log' : id + '.shake.log'
+    if (matches[0] !== expectedName) verificationFailure('FILE_INVALID')
+    return {
+      assetDir: hasSpill ? localDirectory : directory,
+      name: matches[0],
+      relName: hasSpill ? 'local/' + matches[0] : matches[0]
+    }
+  }
+  const rootMatches = byId.get(id) ?? []
+  const localMatches = localById.get(id) ?? []
+  if (rootMatches.length && localMatches.length) verificationFailure('FILE_INVALID')
+  const useLocal = localMatches.length > 0
+  const matches = useLocal ? localMatches : rootMatches
+  if (!matches.length) verificationFailure('ASSET_MISSING')
+  if (matches.length !== 1) verificationFailure('FILE_INVALID')
+  return {
+    assetDir: useLocal ? localDirectory : directory,
+    name: matches[0],
+    relName: useLocal ? 'local/' + matches[0] : matches[0]
+  }
 }
 
 /** Artifacts are pinned to this journal; another registry session cannot satisfy a missing id. */
@@ -417,37 +572,29 @@ export async function verifySessionAssets(
       shakeById.set(region.artifactId, regions)
     }
     const directory = journalPath.slice(0, -'.jsonl'.length)
-    let files: string[]
-    try {
-      if (!privateStat(await lstat(directory), true) || (await realpath(directory)) !== directory)
-        verificationFailure('FILE_INVALID')
-      files = await boundedNames(directory, capability)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') verificationFailure('ASSET_MISSING')
-      verificationFailure('FILE_INVALID')
-    }
-    if (files.length > (capability.budgets ?? SESSION_VERIFICATION_DEFAULT_BUDGETS).references)
-      verificationFailure('VERIFICATION_LIMIT')
-    const byId = new Map<string, string[]>()
-    for (const name of files) {
-      const id = /^([0-9]+)\./u.exec(name)?.[1]
-      if (id === undefined) continue
-      const matches = byId.get(id) ?? []
-      matches.push(name)
-      byId.set(id, matches)
-    }
+    const { files, byId } = await indexArtifactDirectory(directory, capability, true)
+    const hasSpillRef = refs.shake?.some((region) => region.spill) ?? false
+    const localDirectory = posix.join(directory, 'local')
+    const localById =
+      hasSpillRef || files.includes('local')
+        ? (await indexArtifactDirectory(localDirectory, capability, hasSpillRef)).byId
+        : new Map<string, string[]>()
     for (const id of refs.artifacts) {
-      const matches = byId.get(id) ?? []
-      if (!matches.length) verificationFailure('ASSET_MISSING')
-      if (matches.length !== 1) verificationFailure('FILE_INVALID')
       const shakeRegions = shakeById.get(id)
-      if (shakeRegions && matches[0] !== id + '.shake.log') verificationFailure('FILE_INVALID')
-      const file = await hashPrivateFile(posix.join(directory, matches[0]), capability, {
+      const resolved = resolveArtifactLocation({
+        id,
+        shakeRegions,
+        directory,
+        byId,
+        localDirectory,
+        localById
+      })
+      const file = await hashPrivateFile(posix.join(resolved.assetDir, resolved.name), capability, {
         missingAsset: true,
         ...(shakeRegions ? { shakeRegions } : {})
       })
-      inventory.update(JSON.stringify(['artifact', id, matches[0], file.digest]))
-      revision.update(JSON.stringify(['artifact', id, matches[0], file]))
+      inventory.update(JSON.stringify(['artifact', id, resolved.relName, file.digest]))
+      revision.update(JSON.stringify(['artifact', id, resolved.relName, file]))
     }
   }
   assertVerificationActive(capability)

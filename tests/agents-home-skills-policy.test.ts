@@ -6,8 +6,6 @@ test('Phi hard-disables foreign home skill discovery and wires the OMP overrides
   const settings = readFileSync('src/main/agent/engine/in-process/settings.ts', 'utf8')
   assert.match(settings, /export function applyForeignHomeSkillsPolicy/)
   assert.match(settings, /cfgSkillsEnableAgentsUser\.override\(settings, false\)/)
-  assert.match(settings, /cfgSkillsEnableClaudeUser\.override\(settings, false\)/)
-  assert.match(settings, /cfgSkillsEnableCodexUser\.override\(settings, false\)/)
   assert.doesNotMatch(settings, /enableAgentsHomeSkills/)
 
   assert.match(

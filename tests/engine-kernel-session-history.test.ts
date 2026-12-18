@@ -103,7 +103,7 @@ test('RPC-era remote history adopts through the routed desktop factory and publi
     durableSessionKey: remoteOmpDurableSessionKey(scope, phi.sessionId),
     ompSessionId: 'omp-session',
     journalBasename: 'session.jsonl',
-    ompVersion: '18.10.3'
+    ompVersion: '19.7.1'
   }
   writeManifestFile(phi.dir, { ...phi.manifest, runtimeRef })
 
@@ -113,7 +113,7 @@ test('RPC-era remote history adopts through the routed desktop factory and publi
       client,
       greeting: {
         protocol: { major: 1, minor: 0 },
-        kernel: { version: 'test', ompVersion: '18.10.3' },
+        kernel: { version: 'test', ompVersion: '19.7.1' },
         kernelInstanceId: 'remote-kernel',
         controllerGeneration: 1,
         capabilities: [],

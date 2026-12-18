@@ -94,3 +94,30 @@ export function toJsonSafe(value: unknown): unknown {
     })
   )
 }
+
+export function toOmpTodoPhases(
+  phases: Array<{
+    name: string
+    tasks: Array<{
+      content: string
+      status: 'pending' | 'in_progress' | 'completed' | 'abandoned' | 'blocked'
+      blocker?: string
+    }>
+  }>
+): Array<{
+  name: string
+  tasks: Array<{
+    content: string
+    status: 'pending' | 'in_progress' | 'completed' | 'abandoned'
+    details?: string
+  }>
+}> {
+  return phases.map((phase) => ({
+    name: phase.name,
+    tasks: phase.tasks.map((task) => ({
+      content: task.content,
+      status: task.status === 'blocked' ? 'pending' : task.status,
+      ...(task.blocker ? { details: `Blocked: ${task.blocker}` } : {})
+    }))
+  }))
+}

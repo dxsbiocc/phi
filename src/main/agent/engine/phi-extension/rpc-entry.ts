@@ -1,6 +1,7 @@
 import { closeSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs'
 import { extname, resolve } from 'node:path'
-import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
+import type { AgentSession, ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
+import { asLocalAgentSession } from './lib/common'
 import { AgentLifecycleManager } from '@oh-my-pi/pi-coding-agent/registry/agent-lifecycle'
 
 import { createProjectToolBoundaryExtension } from './extensions/project-boundary'
@@ -308,15 +309,13 @@ const rpcExtension: ExtensionFactory = async (pi) => {
     }
   })
 
-  type LiveRpcSession = NonNullable<
-    ReturnType<ReturnType<typeof pi.pi.AgentRegistry.global>['get']>
-  >['session']
+  type LiveRpcSession = AgentSession
   const resolveLiveSession = (ctx: unknown): LiveRpcSession | undefined => {
     if (!ctx || typeof ctx !== 'object') return undefined
     const record = ctx as { agent?: { id?: string; kind?: string }; sessionManager?: unknown }
     if (typeof record.agent?.id !== 'string') return undefined
     const ref = pi.pi.AgentRegistry.global().get(record.agent.id)
-    const current = ref?.session
+    const current = asLocalAgentSession(ref?.session)
     return ref?.kind === record.agent.kind && current?.sessionManager === record.sessionManager
       ? current
       : undefined
@@ -364,7 +363,7 @@ const rpcExtension: ExtensionFactory = async (pi) => {
         resolveLiveSession(ctx)?.getPlanModeState?.()?.enabled === true
       )
     },
-    hasPendingAsyncWork: (ctx) => resolveLiveSession(ctx)?.hasPendingAsyncWork?.() === true,
+    hasPendingAsyncWork: (ctx) => resolveLiveSession(ctx)?.hasWakeAfterTurn?.() === true,
     getTodoPhases: (ctx) => resolveLiveSession(ctx)?.getTodoPhases?.()
   })(pi)
   await createContextImagePruningExtension()(pi)
@@ -406,7 +405,7 @@ const rpcExtension: ExtensionFactory = async (pi) => {
       const root = (): RpcChildRootScope | undefined => {
         if (ownedGeneration.controller.signal.aborted) return undefined
         const ref = pi.pi.AgentRegistry.global().get('Main')
-        const session = ref?.session
+        const session = asLocalAgentSession(ref?.session)
         if (
           ref?.kind !== 'main' ||
           !session?.sessionFile ||
@@ -660,7 +659,17 @@ const rpcExtension: ExtensionFactory = async (pi) => {
     // session todo mutations only occur for admitted calls.
     await createTodoCompatExtension({
       getTodoPhases: (ctx) => resolveLiveSession(ctx)?.getTodoPhases?.(),
-      setTodoPhases: (phases, ctx) => resolveLiveSession(ctx)?.setTodoPhases?.(phases),
+      setTodoPhases: (phases, ctx) =>
+        resolveLiveSession(ctx)?.setTodoPhases?.(
+          phases.map((phase) => ({
+            name: phase.name,
+            tasks: phase.tasks.map((task) => ({
+              content: task.content,
+              status: task.status === 'blocked' ? 'pending' : task.status,
+              ...(task.blocker ? { details: `Blocked: ${task.blocker}` } : {})
+            }))
+          }))
+        ),
       persistTodoPhases: (phases, ctx) => {
         resolveLiveSession(ctx)?.sessionManager?.appendCustomEntry?.('user_todo_edit', { phases })
       }

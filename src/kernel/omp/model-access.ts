@@ -12,7 +12,7 @@ export type {
   Model,
   OAuthCredential,
   OAuthCredentials,
-  OAuthProvider,
+  OAuthProviderId,
   OAuthRefreshReason,
   ResolvedApiKey,
   ObservedUsageEntry,

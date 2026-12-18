@@ -79,27 +79,31 @@ export default function fixture(pi: ExtensionAPI): void {
       await manager.ensureOnDisk()
       const result = await session.shake('elide', { config: DEFAULT_SHAKE_CONFIG })
       await session.flushToDisk()
-      const messages = manager
+      const deltaEntry = manager
         .getEntries()
-        .flatMap((entry) =>
-          entry.type === 'message' && entry.message.role === 'toolResult' ? [entry.message] : []
-        )
-      if (
-        result.toolResultsDropped !== 2 ||
-        !result.artifactId ||
-        messages.some((message) => message.prunedAt === undefined)
-      )
-        throw new Error('Actual default-shake did not rewrite both real tool results')
+        .find((entry) => entry.type === 'custom' && entry.customType === 'shake-delta-v1')
+      const ops =
+        deltaEntry &&
+        deltaEntry.type === 'custom' &&
+        deltaEntry.data &&
+        typeof deltaEntry.data === 'object' &&
+        Array.isArray((deltaEntry.data as { ops?: unknown }).ops)
+          ? (deltaEntry.data as { ops: Array<Record<string, unknown>> }).ops.filter(
+              (op) => op.kind === 'toolResult'
+            )
+          : []
+      if (result.toolResultsDropped !== 2 || !result.artifactId || ops.length !== 2)
+        throw new Error('Actual default-shake did not record both real tool results')
       ctx.ui.notify(
         JSON.stringify({
           type: 'shake_created',
           id: manager.getSessionId(),
           path: manager.getSessionFile(),
           artifactId: result.artifactId,
-          markers: messages.map((message) => ({
-            toolName: message.toolName,
-            prunedAt: message.prunedAt,
-            content: message.content
+          markers: ops.map((op) => ({
+            entryId: op.entryId,
+            toolCallId: op.toolCallId,
+            replacement: op.replacement
           })),
           protectTokens: DEFAULT_SHAKE_CONFIG.protectTokens,
           minSavings: DEFAULT_SHAKE_CONFIG.minSavings

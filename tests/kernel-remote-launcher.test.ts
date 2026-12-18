@@ -35,7 +35,7 @@ import { shellQuote, type RemoteStdioProcess } from '../src/main/agent/wrappers/
 test('attached kernel identity rejects a stale HOME or agentDir', () => {
   const greeting = {
     protocol: { major: 1, minor: 0 },
-    kernel: { version: '0.1.0', ompVersion: '18.10.3' },
+    kernel: { version: '0.1.0', ompVersion: '19.7.1' },
     kernelInstanceId: 'stale-kernel',
     controllerGeneration: 1,
     capabilities: [],
@@ -97,8 +97,8 @@ async function createBuildFixture(): Promise<{
     await writeFile(join(directory, name), content)
   const manifest: KernelBuildManifest = {
     phiVersion: '0.1.0',
-    ompVersion: '18.10.3',
-    nativeVersion: '18.10.3',
+    ompVersion: '19.7.1',
+    nativeVersion: '19.7.1',
     bunVersion: '1.3.3',
     target: 'linux-x64',
     files: [
@@ -589,7 +589,7 @@ class LoopbackKernelProcess implements RemoteStdioProcess {
   constructor(
     core = new KernelProtocolCore({
       kernelVersion: 'test-kernel',
-      ompVersion: '18.10.3',
+      ompVersion: '19.7.1',
       kernelInstanceId: 'remote-test-kernel'
     })
   ) {
@@ -861,7 +861,7 @@ test('reattach takes over, replays available events, and reports replay gaps', a
   }
   const core = new KernelProtocolCore({
     kernelVersion: 'test-kernel',
-    ompVersion: '18.10.3',
+    ompVersion: '19.7.1',
     kernelInstanceId: 'stable-remote-kernel',
     replayCapacity: 1,
     handlers: {
@@ -944,7 +944,7 @@ test('reattach takes over, replays available events, and reports replay gaps', a
   assert.equal(opens, 3)
   const replacementCore = new KernelProtocolCore({
     kernelVersion: 'test-kernel',
-    ompVersion: '18.10.3',
+    ompVersion: '19.7.1',
     kernelInstanceId: 'replacement-remote-kernel',
     handlers: {
       'events.subscribe': () => ({ subscribed: true, lastSeq: 0 })
@@ -1102,7 +1102,7 @@ test('hanging modelAccess.configure rejects within helloTimeoutMs and closes tra
   host.markerVariant = 'modern'
   const core = new KernelProtocolCore({
     kernelVersion: 'test-kernel',
-    ompVersion: '18.10.3',
+    ompVersion: '19.7.1',
     kernelInstanceId: 'hanging-model-access-kernel',
     handlers: {
       'modelAccess.configure': () => new Promise(() => undefined)
@@ -1172,7 +1172,7 @@ test('caller AbortSignal aborts hanging modelAccess.configure and cleans up tran
   })
   const core = new KernelProtocolCore({
     kernelVersion: 'test-kernel',
-    ompVersion: '18.10.3',
+    ompVersion: '19.7.1',
     kernelInstanceId: 'abortable-model-access-kernel',
     handlers: {
       'modelAccess.configure': () => {
@@ -1242,7 +1242,7 @@ test('successful remote kernel launch clears its startup timeout timer cleanly',
   host.markerVariant = 'modern'
   const core = new KernelProtocolCore({
     kernelVersion: 'test-kernel',
-    ompVersion: '18.10.3',
+    ompVersion: '19.7.1',
     kernelInstanceId: 'clean-timer-remote-kernel',
     handlers: {
       'modelAccess.configure': () => ({ configured: true })
@@ -1385,7 +1385,7 @@ test('startup timeout budget uses monotonic performance.now and ignores Date.now
   host.markerVariant = 'modern'
   const core = new KernelProtocolCore({
     kernelVersion: 'test-kernel',
-    ompVersion: '18.10.3',
+    ompVersion: '19.7.1',
     kernelInstanceId: 'monotonic-budget-remote-kernel',
     handlers: {
       'modelAccess.configure': () => ({ configured: true })
