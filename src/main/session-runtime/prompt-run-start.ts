@@ -3,6 +3,7 @@ import type {
   RuntimeAgentSession
 } from '../agent/runtime/runtime-adapter'
 import {
+  isOpaqueExecutionTool,
   recordRunArtifactPaths,
   type FinalDeliverableCandidate
 } from '../agent/deliverables/run-artifact-ledger'
@@ -33,6 +34,10 @@ export interface PromptRunState {
   finalDeliverablePaths?: string[]
   finalDeliverableCandidates?: FinalDeliverableCandidate[]
   producedArtifactPaths?: Set<string>
+  opaqueExecution?: {
+    startedAtMs?: number
+    completed?: boolean
+  }
   workspaceRoots?: readonly string[]
   toolCallArgsForLedger?: Map<string, { toolName: string; args: unknown }>
   priorPresentedDeliverables?: ReadonlySet<string>
@@ -87,6 +92,7 @@ export interface PromptRunStartDeps {
 
 interface SessionTurnArtifactScope {
   ledger: Set<string>
+  opaqueExecution: { startedAtMs?: number; completed?: boolean }
   workspaceRoots: readonly string[]
   pendingChildCalls: Map<string, { toolName: string; args: unknown }>
 }
@@ -121,6 +127,7 @@ function resolveTurnArtifactScope(
     const mergedRoots = [...new Set([...existing.workspaceRoots, ...workspaceRoots])]
     const updated: SessionTurnArtifactScope = {
       ledger: existing.ledger,
+      opaqueExecution: existing.opaqueExecution,
       workspaceRoots: mergedRoots,
       pendingChildCalls: existing.pendingChildCalls
     }
@@ -129,6 +136,7 @@ function resolveTurnArtifactScope(
   }
   const fresh: SessionTurnArtifactScope = {
     ledger: new Set<string>(),
+    opaqueExecution: {},
     workspaceRoots,
     pendingChildCalls: new Map()
   }
@@ -145,10 +153,11 @@ function recordChildTranscriptArtifactEvent(
   if (!toolCallId) return
   const mapKey = `${childRunKey}\0${toolCallId}`
   if (event.type === 'tool_execution_start') {
-    scope.pendingChildCalls.set(mapKey, {
-      toolName: typeof event.toolName === 'string' ? event.toolName : '',
-      args: event.args
-    })
+    const toolName = typeof event.toolName === 'string' ? event.toolName : ''
+    scope.pendingChildCalls.set(mapKey, { toolName, args: event.args })
+    if (isOpaqueExecutionTool(toolName)) {
+      scope.opaqueExecution.startedAtMs ??= Date.now()
+    }
     return
   }
   if (event.type !== 'tool_execution_end') return
@@ -156,6 +165,10 @@ function recordChildTranscriptArtifactEvent(
   scope.pendingChildCalls.delete(mapKey)
   if (event.isError === true) return
   const toolName = saved?.toolName || (typeof event.toolName === 'string' ? event.toolName : '')
+  if (isOpaqueExecutionTool(toolName)) {
+    scope.opaqueExecution.startedAtMs ??= Date.now()
+    scope.opaqueExecution.completed = true
+  }
   recordRunArtifactPaths(scope.ledger, toolName, saved?.args, undefined, scope.workspaceRoots)
 }
 
@@ -188,6 +201,7 @@ function allocatePromptRun(
     sessionGeneration: admission.runSessionGeneration,
     cancelled: false,
     producedArtifactPaths: artifactScope.ledger,
+    opaqueExecution: artifactScope.opaqueExecution,
     workspaceRoots: artifactScope.workspaceRoots,
     ...(admission.input.priorPresentedDeliverables
       ? { priorPresentedDeliverables: new Set(admission.input.priorPresentedDeliverables) }
@@ -293,16 +307,14 @@ function observeHostAgentEvent(
   if (
     event.type === 'agent_execution_completed' &&
     event.isError !== true &&
-    event.cancelled !== true &&
-    typeof event.finalReport === 'string'
+    event.cancelled !== true
   ) {
-    recordReport(phiSessionId, event.finalReport)
+    recordReport(phiSessionId, typeof event.finalReport === 'string' ? event.finalReport : '')
   } else if (
     (event.type === 'agent_run_finished' || event.type === 'agent_run_finished_host') &&
-    event.state === 'done' &&
-    typeof event.report === 'string'
+    event.state === 'done'
   ) {
-    recordReport(phiSessionId, event.report)
+    recordReport(phiSessionId, typeof event.report === 'string' ? event.report : '')
   }
 }
 
@@ -357,7 +369,10 @@ export function createPromptRunStart(deps: PromptRunStartDeps): PromptRunStart {
   const scopes = new Map<string, SessionTurnArtifactScope>()
   const recordAgentReportArtifacts = (phiSessionId: string, reportText: string): void => {
     const scope = scopes.get(phiSessionId)
-    if (!scope || !reportText) return
+    if (!scope) return
+    scope.opaqueExecution.startedAtMs ??= Date.now()
+    scope.opaqueExecution.completed = true
+    if (!reportText) return
     recordRunArtifactPaths(scope.ledger, 'agent', undefined, reportText, scope.workspaceRoots)
   }
   return {

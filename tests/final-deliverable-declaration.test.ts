@@ -848,3 +848,447 @@ test('run-artifact ledger normalizes Windows drive-letter paths and file:///C:/ 
   )
   assert.equal(normalizeCandidatePath('D:\\Other\\outside.pdf', roots), undefined)
 })
+
+test('bash-generated deliverable with inline 输出文件 label, bold/CJK bare filenames, and mtime-verified prose fallback filters out read-only inputs', async () => {
+  const { mkdtempSync, rmSync, utimesSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { validatePresentedFiles } = await import('../src/main/agent/deliverables/present-files')
+  const { createDeliverablesPresentation } =
+    await import('../src/main/agent/host-requests/deliverables-presentation')
+
+  const workspaceDir = mkdtempSync(join(tmpdir(), 'phi-bash-deliverables-'))
+  try {
+    // Pre-existing read-only inputs backdated well before the run
+    const oldTime = new Date(Date.now() - 120_000)
+    const taskJson = join(workspaceDir, 'task.json')
+    const inputCsv = join(workspaceDir, 'input_data.csv')
+    writeFileSync(taskJson, '{"expected_output":"gam_performance.csv"}\n')
+    writeFileSync(inputCsv, 'Age,BMI\n30,22\n')
+    utimesSync(taskJson, oldTime, oldTime)
+    utimesSync(inputCsv, oldTime, oldTime)
+
+    const makeDeps = (): SessionEventPersistenceDeps => ({
+      storage: {
+        appendSessionEvent: (_sid, event) =>
+          ({ id: 'evt-b1', seq: 1, createdAt: '2026-12-18T00:00:00Z', ...event }) as never,
+        persistToolOutput: (_sid, input) => ({
+          outputPreview: input.output,
+          outputBytes: Buffer.byteLength(input.output),
+          truncated: false
+        }),
+        toolOutputInlineLimit: 4096
+      },
+      shared: {
+        createdAtFromSummary: () => ({}),
+        extractAssistantText: () => '',
+        persistSdkCompactionNotice: () => null,
+        persistSdkShakeEvent: () => null,
+        redactStructuredValue: (v) => v
+      }
+    })
+
+    const makeRun = (runId: string): SessionEventPersistenceRun => ({
+      phiSessionId: 'session-bash-1',
+      runId,
+      thinkingBlocks: new Map(),
+      thinkingBlockStartedAtMs: new Map(),
+      compactionReasons: new Map(),
+      agentToolCallIds: new Set(),
+      sdkToolCallIds: new Set(),
+      browserSdkToolCallIds: new Set(),
+      persistedToolCallIds: new Set(),
+      pendingProviderToolCalls: new Map()
+    })
+
+    // Case 1: Exact screenshot reproduction — bash creates gam_performance.csv, no present_files, no HTML comment,
+    // inline `输出文件：gam_performance.csv` line + prose mention
+    const run1 = makeRun('run-bash-inline')
+    const deps = makeDeps()
+    persistSessionEvent(
+      run1,
+      {
+        type: 'tool_execution_start',
+        toolCallId: 'b-1',
+        toolName: 'bash',
+        args: { command: 'python3 fit.py' }
+      } as never,
+      deps
+    )
+    writeFileSync(join(workspaceDir, 'gam_performance.csv'), 'Metric,Value\nR2,0.891761\n')
+    persistSessionEvent(
+      run1,
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'b-1',
+        toolName: 'bash',
+        isError: false,
+        result: { content: [{ type: 'text', text: 'Done' }] }
+      } as never,
+      deps
+    )
+    persistSessionEvent(
+      run1,
+      {
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          stopReason: 'stop',
+          content: [
+            {
+              type: 'text',
+              text: [
+                '已完成 GAM 拟合与评估，并生成 gam_performance.csv 。',
+                '输出文件：gam_performance.csv （列：`Metric`, `Value`）。'
+              ].join('\n')
+            }
+          ]
+        }
+      } as never,
+      deps
+    )
+    assert.deepEqual(run1.finalDeliverableCandidates, [{ path: 'gam_performance.csv' }])
+
+    // Case 2: Pure prose without ANY deliverable label/heading (plus bold & CJK-adjacent bare filenames),
+    // mentioning BOTH old read-only inputs (`task.json`, `input_data.csv`) AND newly created `gam_performance.csv`
+    const run2 = makeRun('run-bash-prose')
+    persistSessionEvent(
+      run2,
+      {
+        type: 'tool_execution_start',
+        toolCallId: 'b-2',
+        toolName: 'bash',
+        args: { command: 'python3 fit.py' }
+      } as never,
+      deps
+    )
+    writeFileSync(join(workspaceDir, 'gam_performance.csv'), 'Metric,Value\nR2,0.891761\n')
+    persistSessionEvent(
+      run2,
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'b-2',
+        toolName: 'bash',
+        isError: false,
+        result: { content: [{ type: 'text', text: 'Done' }] }
+      } as never,
+      deps
+    )
+    persistSessionEvent(
+      run2,
+      {
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          stopReason: 'stop',
+          content: [
+            {
+              type: 'text',
+              text: '已读取 **task.json** 与 input_data.csv，完成拟合后已生成gam_performance.csv。'
+            }
+          ]
+        }
+      } as never,
+      deps
+    )
+    assert.deepEqual(run2.finalDeliverableCandidates, [
+      { path: 'task.json', requireModifiedSinceRun: true },
+      { path: 'input_data.csv', requireModifiedSinceRun: true },
+      { path: 'gam_performance.csv', requireModifiedSinceRun: true }
+    ])
+
+    const emittedEvents: Array<Record<string, unknown>> = []
+    const promptRun = {
+      phiSessionId: 'session-bash-1',
+      runId: 'run-bash-prose',
+      cwd: workspaceDir,
+      cancelled: false,
+      opaqueExecution: run2.opaqueExecution
+    }
+    const presentation = createDeliverablesPresentation({
+      agentDir: '/tmp/phi-agent',
+      fields: {
+        optionalStringField: (rec, key) =>
+          typeof rec[key] === 'string' ? (rec[key] as string) : undefined
+      },
+      runs: { findByRuntimeSessionId: () => promptRun },
+      sessions: { findById: () => ({ cwd: workspaceDir }) },
+      projects: { getById: () => undefined },
+      remote: {
+        isProjectAnchorPath: () => false,
+        ownsRuntimeSession: () => false,
+        bindingKey: () => ''
+      },
+      files: {
+        validateLocal: validatePresentedFiles,
+        validateRemote: async () => ({ files: [], rejected: [] }),
+        statSize: () => 0
+      },
+      timeline: {
+        append: (_sid, event) => {
+          emittedEvents.push(event)
+          return event
+        },
+        broadcast: () => undefined
+      }
+    })
+
+    const batch = await presentation.finalizePromptDeliverables(
+      promptRun,
+      'rt-bash-prose',
+      run2.finalDeliverableCandidates!,
+      new AbortController().signal
+    )
+    assert.equal(emittedEvents.length, 1)
+    assert.deepEqual(
+      batch?.files.map((f) => f.displayPath),
+      ['gam_performance.csv']
+    )
+    assert.equal(batch?.rejected.length, 2)
+    assert.ok(batch?.rejected.every((r) => /not modified during this run/i.test(r.reason)))
+
+    // Case 3: Read-only run (only `read`, no bash/opaque execution) must NOT present mentioned inputs
+    const run3 = makeRun('run-readonly')
+    persistSessionEvent(
+      run3,
+      {
+        type: 'tool_execution_start',
+        toolCallId: 'r-1',
+        toolName: 'read',
+        args: { path: 'task.json' }
+      } as never,
+      deps
+    )
+    persistSessionEvent(
+      run3,
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'r-1',
+        toolName: 'read',
+        isError: false,
+        result: { content: [{ type: 'text', text: '{}' }] }
+      } as never,
+      deps
+    )
+    persistSessionEvent(
+      run3,
+      {
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          stopReason: 'stop',
+          content: [{ type: 'text', text: 'Reviewed `task.json` and `input_data.csv`.' }]
+        }
+      } as never,
+      deps
+    )
+    assert.equal(run3.finalDeliverableCandidates, undefined)
+  } finally {
+    rmSync(workspaceDir, { recursive: true, force: true })
+  }
+})
+
+test('adversarial regression: bold-colon headings/labels, explicit section suppression, provider toolCall start timing, and ./path dedup', async () => {
+  const { mkdtempSync, rmSync, writeFileSync, utimesSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { extractFinalReplyDeliverableItems } =
+    await import('../src/main/agent/deliverables/run-artifact-ledger')
+  const { validatePresentedFiles } = await import('../src/main/agent/deliverables/present-files')
+  const { createDeliverablesPresentation } =
+    await import('../src/main/agent/host-requests/deliverables-presentation')
+
+  // 1. Bold-colon inline label (`**输出文件：**` and `**Deliverables:**`) + suppression of unverified prose mentions
+  const zhBoldInline = extractFinalReplyDeliverableItems(
+    [
+      '已读取 task.json 并缓存了中间结果 tmp_stage.csv。',
+      '**输出文件：** gam_performance.csv （列：Metric, Value）。'
+    ].join('\n'),
+    new Set(),
+    undefined,
+    { includeUnverifiedMentions: true }
+  )
+  assert.deepEqual(zhBoldInline, [{ path: 'gam_performance.csv' }])
+
+  const enBoldHeading = extractFinalReplyDeliverableItems(
+    [
+      'Processed input_data.csv and wrote scratch tmp_cache.csv.',
+      '**Deliverables:**',
+      '- `final_report.pdf` — Executive summary',
+      '**Next Steps:**',
+      '- Review `task.json`.'
+    ].join('\n'),
+    new Set(),
+    undefined,
+    { includeUnverifiedMentions: true }
+  )
+  assert.deepEqual(enBoldHeading, [{ path: 'final_report.pdf', description: 'Executive summary' }])
+
+  const enBoldInline = extractFinalReplyDeliverableItems(
+    '**Deliverables:** `summary.csv`',
+    new Set(),
+    undefined,
+    { includeUnverifiedMentions: true }
+  )
+  assert.deepEqual(enBoldInline, [{ path: 'summary.csv' }])
+
+  // 2. Provider toolCall (e.g. cursor-agent `terminal` without `createdAt`) captures startedAtMs at toolCall start
+  const deps: SessionEventPersistenceDeps = {
+    storage: {
+      appendSessionEvent: (_sessionId, event) =>
+        ({ ...event, eventId: 'evt-1', seq: 1, createdAt: new Date().toISOString() }) as never,
+      persistToolOutput: (_sessionId, input) => ({
+        outputPreview: input.output,
+        outputBytes: Buffer.byteLength(input.output),
+        truncated: false
+      }),
+      toolOutputInlineLimit: 4096
+    },
+    shared: {
+      createdAtFromSummary: () => ({}),
+      extractAssistantText: () => '',
+      persistSdkCompactionNotice: () => null,
+      persistSdkShakeEvent: () => null,
+      redactStructuredValue: (v) => v
+    }
+  }
+  const providerRun: SessionEventPersistenceRun = {
+    phiSessionId: 'session-adv',
+    runId: 'run-provider-terminal',
+    thinkingBlocks: new Map(),
+    thinkingBlockStartedAtMs: new Map(),
+    compactionReasons: new Map(),
+    agentToolCallIds: new Set(),
+    sdkToolCallIds: new Set(),
+    browserSdkToolCallIds: new Set(),
+    persistedToolCallIds: new Set(),
+    pendingProviderToolCalls: new Map()
+  }
+  const startTs = Date.now() - 5_000
+  persistSessionEvent(
+    providerRun,
+    {
+      type: 'message_end',
+      createdAt: new Date(startTs).toISOString(),
+      message: {
+        role: 'assistant',
+        stopReason: 'toolUse',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'call-term-1',
+            name: 'terminal',
+            arguments: { command: 'python run.py' }
+          }
+        ]
+      }
+    } as never,
+    deps
+  )
+  assert.equal(providerRun.opaqueExecution?.startedAtMs, startTs)
+  persistSessionEvent(
+    providerRun,
+    {
+      type: 'message_end',
+      message: {
+        role: 'toolResult',
+        toolCallId: 'call-term-1',
+        isError: false,
+        content: [{ type: 'text', text: 'ok' }]
+      }
+    } as never,
+    deps
+  )
+  assert.equal(providerRun.opaqueExecution?.completed, true)
+  assert.equal(providerRun.opaqueExecution?.startedAtMs, startTs)
+
+  // 3. finalizePromptDeliverables deduplicates `./path` vs `path` (trusted wins) & ignores invalid startedAtMs
+  const workspaceDir = mkdtempSync(join(tmpdir(), 'phi-adv-dedup-'))
+  try {
+    const oldFile = join(workspaceDir, 'gam_performance.csv')
+    writeFileSync(oldFile, 'Metric,Value\nR2,0.9\n')
+    const oldTime = new Date(Date.now() - 60_000)
+    utimesSync(oldFile, oldTime, oldTime)
+
+    // Invalid (NaN) startedAtMs must reject unverified candidates rather than bypassing mtime checks
+    const invalidRun = {
+      phiSessionId: 'session-adv',
+      runId: 'run-invalid-ts',
+      cwd: workspaceDir,
+      cancelled: false,
+      opaqueExecution: { startedAtMs: Number.NaN, completed: true }
+    }
+    const emitted: unknown[] = []
+    const presentation = createDeliverablesPresentation({
+      agentDir: join(workspaceDir, '.phi-agent'),
+      fields: { optionalStringField: () => undefined },
+      runs: {
+        findByRuntimeSessionId: (id) => (id === 'rt-invalid' ? invalidRun : dedupRun)
+      },
+      sessions: { findById: () => ({ cwd: workspaceDir }) },
+      projects: { getById: () => undefined },
+      remote: {
+        isProjectAnchorPath: () => false,
+        ownsRuntimeSession: () => false,
+        bindingKey: () => ''
+      },
+      files: {
+        validateLocal: validatePresentedFiles,
+        validateRemote: async () => ({ files: [], rejected: [] }),
+        statSize: () => 0
+      },
+      timeline: {
+        append: (_sid, event) => {
+          emitted.push(event)
+          return event
+        },
+        broadcast: () => undefined
+      }
+    })
+    const invalidBatch = await presentation.finalizePromptDeliverables(
+      invalidRun,
+      'rt-invalid',
+      [{ path: 'gam_performance.csv', requireModifiedSinceRun: true }],
+      new AbortController().signal
+    )
+    assert.equal(invalidBatch, undefined)
+    assert.equal(emitted.length, 0)
+
+    // Dedup `./gam_performance.csv` (unverified) + `gam_performance.csv` (trusted with description)
+    const dedupRun = {
+      phiSessionId: 'session-adv',
+      runId: 'run-dedup',
+      cwd: workspaceDir,
+      cancelled: false,
+      opaqueExecution: { startedAtMs: Date.now(), completed: true }
+    }
+    const dedupBatch = await presentation.finalizePromptDeliverables(
+      dedupRun,
+      'rt-dedup',
+      [
+        { path: './gam_performance.csv', requireModifiedSinceRun: true },
+        { path: 'gam_performance.csv', description: 'GAM metrics' }
+      ],
+      new AbortController().signal
+    )
+    assert.equal(dedupBatch?.files.length, 1)
+    assert.equal(dedupBatch?.files[0]?.displayPath, 'gam_performance.csv')
+    assert.equal(dedupBatch?.files[0]?.description, 'GAM metrics')
+    assert.equal(dedupBatch?.rejected.length, 0)
+
+    // Direct validatePresentedFiles with NaN/<=0 sinceMs fails closed
+    const nanCheck = await validatePresentedFiles(
+      workspaceDir,
+      [{ path: 'gam_performance.csv' }],
+      undefined,
+      undefined,
+      { requireModifiedSinceMsByPath: new Map([['gam_performance.csv', Number.NaN]]) }
+    )
+    assert.equal(nanCheck.files.length, 0)
+    assert.deepEqual(nanCheck.rejected, [
+      { path: 'gam_performance.csv', reason: 'File was not modified during this run' }
+    ])
+  } finally {
+    rmSync(workspaceDir, { recursive: true, force: true })
+  }
+})

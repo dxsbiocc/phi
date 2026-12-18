@@ -26,6 +26,7 @@ type Candidate = {
 
 export interface RemotePresentFilesDependencies extends RemoteWorkspaceBoundaryDependencies {
   signal?: AbortSignal
+  requireModifiedSinceMsByPath?: ReadonlyMap<string, number>
 }
 
 // One fixed command checks the saved project root, then only the declared paths.
@@ -41,10 +42,16 @@ my ($remote, $root, $alias, @paths) = map { decode_base64($_) } @ARGV;
 sub root_ok { return chdir($remote) && (getcwd() // '') eq $root; }
 sub project_path { my ($base, $rel) = @_; return ($base eq '/' ? '' : $base) . '/' . $rel; }
 root_ok() or exit 30;
+my $now = time();
 for my $entry (@paths) {
   my $via = substr($entry, 0, 1, '');
-  my $candidate = project_path($via eq 'A' ? $alias : $root, $entry);
-  my $expected = project_path($root, $entry);
+  my ($mode, $rel) = split(/:/, $entry, 2);
+  my $max_age;
+  if ($mode eq 'N') { $max_age = undef; }
+  elsif ($mode =~ /^M(\\d+)$/) { $max_age = int($1); }
+  else { print "unmodified\\n"; next; }
+  my $candidate = project_path($via eq 'A' ? $alias : $root, $rel);
+  my $expected = project_path($root, $rel);
   my $real = realpath($candidate);
   if (!defined($real)) { print "missing\\n"; next; }
   if ($real ne $expected) { print "unsafe\\n"; next; }
@@ -58,6 +65,7 @@ for my $entry (@paths) {
   my @info = stat($fh);
   close($fh);
   if (!@info || ($info[2] & S_IFMT) != S_IFREG || $before[0] != $info[0] || $before[1] != $info[1] || (getcwd() // '') ne $parent) { print "unsafe\\n"; next; }
+  if (defined($max_age) && $info[9] < ($now - $max_age)) { print "unmodified\\n"; next; }
   print "ok\\t", $info[7], "\\n";
 }
 root_ok() or exit 30;
@@ -67,27 +75,44 @@ const REJECTION_REASONS = {
   missing: 'File does not exist or cannot be resolved',
   unsafe: 'File must be a regular non-symlink inside the current workspace',
   not_regular: 'Not a regular file',
-  unavailable: 'File metadata is unavailable'
+  unavailable: 'File metadata is unavailable',
+  unmodified: 'File was not modified during this run'
 } as const
 
 function encodeArgument(value: string): string {
   return shellQuote(Buffer.from(value, 'utf8').toString('base64'))
 }
 
-function buildInspectCommand(
-  remoteRoot: string,
-  canonicalRoot: string,
-  aliasRoot: string,
+function buildInspectCommand(params: {
+  remoteRoot: string
+  canonicalRoot: string
+  aliasRoot: string
   candidates: readonly Candidate[]
-): string {
+  requireModifiedSinceMsByPath?: ReadonlyMap<string, number>
+  nowMs?: number
+}): string {
+  const {
+    remoteRoot,
+    canonicalRoot,
+    aliasRoot,
+    candidates,
+    requireModifiedSinceMsByPath,
+    nowMs = Date.now()
+  } = params
   return [
     'perl -e',
     shellQuote(INSPECT_SCRIPT),
     '--',
     ...[remoteRoot, canonicalRoot, aliasRoot].map(encodeArgument),
-    ...candidates.map(({ viaAlias, relativePath }) =>
-      encodeArgument(`${viaAlias ? 'A' : 'C'}${relativePath}`)
-    )
+    ...candidates.map(({ viaAlias, relativePath, path }) => {
+      const sinceMs = requireModifiedSinceMsByPath?.get(path)
+      let mode = 'N'
+      if (sinceMs !== undefined) {
+        const valid = Number.isFinite(sinceMs) && sinceMs > 0 && Number.isFinite(nowMs)
+        mode = valid ? `M${Math.ceil(Math.max(0, (nowMs - sinceMs) / 1000)) + 2}` : 'X'
+      }
+      return encodeArgument(`${viaAlias ? 'A' : 'C'}${mode}:${relativePath}`)
+    })
   ].join(' ')
 }
 
@@ -219,7 +244,6 @@ export async function validateRemotePresentedFiles(
   const aliasRoot = posix.normalize(remoteRoot).replace(/\/+$/, '') || '/'
   const candidates = collectCandidates(requested, remoteRoot, canonicalRoot, aliasRoot, rejected)
   if (!candidates.length) return { files: [], rejected }
-  const command = buildInspectCommand(remoteRoot, canonicalRoot, aliasRoot, candidates)
   const session = dependencies.connectHost
     ? await dependencies.connectHost({
         ...identity,
@@ -231,6 +255,15 @@ export async function validateRemotePresentedFiles(
   try {
     dependencies.onConnected?.(session)
     assertCurrent()
+    // Build the command after SSH acquisition so mtime age budgets reflect
+    // post-connect wall-clock time rather than SSH handshake latency.
+    const command = buildInspectCommand({
+      remoteRoot,
+      canonicalRoot,
+      aliasRoot,
+      candidates,
+      requireModifiedSinceMsByPath: dependencies.requireModifiedSinceMsByPath
+    })
     results = await inspectBatch(session, command, candidates.length, signal)
   } finally {
     await session.close()

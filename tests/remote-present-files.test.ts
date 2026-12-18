@@ -387,3 +387,98 @@ test(
     assert.equal(env.closes(), 2)
   }
 )
+
+test(
+  'remote batch enforces per-path mtime filtering using elapsed duration without clock skew',
+  { skip: !canRunPerl },
+  async (t) => {
+    const { utimesSync } = await import('node:fs')
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'phi-present-mtime-')))
+    t.after(() => rmSync(base, { recursive: true, force: true }))
+    const root = join(base, 'project')
+    mkdirSync(root)
+    const oldInput = join(root, 'task.json')
+    const newOutput = join(root, 'gam_performance.csv')
+    const trustedOld = join(root, 'trusted_report.md')
+    writeFileSync(oldInput, '{"input":true}')
+    writeFileSync(trustedOld, '# Trusted\n')
+    const oldTime = new Date(Date.now() - 120_000)
+    utimesSync(oldInput, oldTime, oldTime)
+    utimesSync(trustedOld, oldTime, oldTime)
+    const runStartMs = Date.now()
+    writeFileSync(newOutput, 'Metric,Value\nR2,0.89\n')
+
+    const env = fixture(
+      t,
+      async (command) => {
+        const raw = spawnSync('sh', ['-c', command], { encoding: 'utf8', timeout: 10_000 })
+        return result(raw.stdout, { code: raw.status, signal: raw.signal, stderr: raw.stderr })
+      },
+      root,
+      root
+    )
+    const batch = await validateRemotePresentedFiles(
+      identity,
+      [{ path: 'task.json' }, { path: 'gam_performance.csv' }, { path: 'trusted_report.md' }],
+      {
+        ...env.dependencies,
+        requireModifiedSinceMsByPath: new Map([
+          ['task.json', runStartMs],
+          ['gam_performance.csv', runStartMs]
+        ])
+      }
+    )
+    assert.deepEqual(
+      batch.files.map((f) => f.displayPath),
+      ['gam_performance.csv', 'trusted_report.md']
+    )
+    assert.deepEqual(batch.rejected, [
+      { path: 'task.json', reason: 'File was not modified during this run' }
+    ])
+    assert.equal(env.commands.length, 1)
+  }
+)
+
+test(
+  'remote batch fails closed on non-finite sinceMs and preserves filenames containing colons',
+  { skip: !canRunPerl },
+  async (t) => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'phi-present-colon-')))
+    t.after(() => rmSync(base, { recursive: true, force: true }))
+    const root = join(base, 'project')
+    mkdirSync(root)
+    const colonFile = join(root, 'run_12:30.csv')
+    const nanTarget = join(root, 'nan_target.csv')
+    const runStartMs = Date.now()
+    writeFileSync(colonFile, 'a,b\n1,2\n')
+    writeFileSync(nanTarget, 'a,b\n3,4\n')
+
+    const env = fixture(
+      t,
+      async (command) => {
+        const raw = spawnSync('sh', ['-c', command], { encoding: 'utf8', timeout: 10_000 })
+        return result(raw.stdout, { code: raw.status, signal: raw.signal, stderr: raw.stderr })
+      },
+      root,
+      root
+    )
+    const batch = await validateRemotePresentedFiles(
+      identity,
+      [{ path: 'run_12:30.csv' }, { path: 'nan_target.csv' }],
+      {
+        ...env.dependencies,
+        requireModifiedSinceMsByPath: new Map([
+          ['run_12:30.csv', runStartMs],
+          ['nan_target.csv', Number.NaN]
+        ])
+      }
+    )
+    assert.deepEqual(
+      batch.files.map((f) => f.displayPath),
+      ['run_12:30.csv']
+    )
+    assert.deepEqual(batch.rejected, [
+      { path: 'nan_target.csv', reason: 'File was not modified during this run' }
+    ])
+  }
+)

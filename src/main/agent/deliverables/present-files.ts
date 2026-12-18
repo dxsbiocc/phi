@@ -25,14 +25,34 @@ function invalidFilePath(path: string): string | undefined {
   return undefined
 }
 
+export interface ValidatePresentedFilesOptions {
+  readonly requireModifiedSinceMsByPath?: ReadonlyMap<string, number>
+}
+
+function isModifiedSince(mtimeMs: number, sinceMs: number): boolean {
+  if (!Number.isFinite(mtimeMs) || !Number.isFinite(sinceMs) || sinceMs <= 0) return false
+  // Coarse 1-second filesystems truncate sub-second precision (mtimeMs % 1000 === 0).
+  const adjustedSinceMs = sinceMs - 50
+  const threshold =
+    mtimeMs % 1000 === 0 ? Math.floor(adjustedSinceMs / 1000) * 1000 : adjustedSinceMs
+  return mtimeMs >= threshold
+}
+
 async function inspectFile(
   root: string,
   target: string,
-  item: PresentedFileDeclaration
+  item: PresentedFileDeclaration,
+  requireModifiedSinceMs?: number
 ): Promise<PresentedFile> {
   const info = await lstat(target)
   if (!info.isFile() || info.isSymbolicLink()) throw new Error('Not a regular file')
   if (!Number.isSafeInteger(info.size) || info.size < 0) throw new Error('Invalid file size')
+  if (
+    requireModifiedSinceMs !== undefined &&
+    !isModifiedSince(info.mtimeMs, requireModifiedSinceMs)
+  ) {
+    throw new Error('File was not modified during this run')
+  }
   const path = await realpath(target)
   if (!inside(root, path)) throw new Error('Outside the current workspace')
   return {
@@ -87,7 +107,8 @@ export async function validatePresentedFiles(
   cwd: string,
   value: unknown,
   signal?: AbortSignal,
-  expectedRoot?: string
+  expectedRoot?: string,
+  options?: ValidatePresentedFilesOptions
 ): Promise<PresentedFilesBatchResult> {
   signal?.throwIfAborted()
   const { requested, rejected } = parsePresentedFileDeclarations(value)
@@ -102,9 +123,12 @@ export async function validatePresentedFiles(
   signal?.throwIfAborted()
 
   const candidates = localCandidates(workspacePath, root, requested, rejected)
+  const modifiedSinceByPath = options?.requireModifiedSinceMsByPath
 
   const inspected = await Promise.allSettled(
-    candidates.map(({ target, item }) => inspectFile(root, target, item))
+    candidates.map(({ target, item }) =>
+      inspectFile(root, target, item, modifiedSinceByPath?.get(item.path))
+    )
   )
   signal?.throwIfAborted()
   // A relocated or retargeted workspace invalidates the entire batch, not one candidate.
