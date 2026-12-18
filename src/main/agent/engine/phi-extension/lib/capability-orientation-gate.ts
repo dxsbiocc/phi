@@ -4,6 +4,7 @@ import { splitShellPipelines } from './shell-command-parse'
 export type CapabilityOrientationState = 'pending' | 'prompted' | 'oriented'
 
 export interface CapabilityOrientationInput {
+  readonly toolCallId?: string
   readonly toolName: string
   readonly args: unknown
   readonly activeTools: ReadonlySet<string>
@@ -173,37 +174,190 @@ export function isCodeExecutionOrScriptWriteBoundary(toolName: string, args: unk
   return false
 }
 
+export interface MatchedInstallableCapability {
+  readonly name: string
+  readonly candidateId: string
+}
+
+const MAX_SILENT_SAFETY_VALVE_TURNS = 3
+
+function extractInstallableOfficialPlugins(resultText: string): MatchedInstallableCapability[] {
+  const trimmed = resultText.trim()
+  if (!trimmed.startsWith('{')) return []
+  try {
+    const parsed = JSON.parse(trimmed) as { candidates?: unknown }
+    if (!Array.isArray(parsed.candidates)) return []
+    const matched: MatchedInstallableCapability[] = []
+    for (const item of parsed.candidates) {
+      if (!item || typeof item !== 'object') continue
+      const record = item as Record<string, unknown>
+      const kind = typeof record.kind === 'string' ? record.kind : ''
+      const name = typeof record.name === 'string' ? record.name : ''
+      const candidateId = typeof record.candidateId === 'string' ? record.candidateId : ''
+      const installed = record.installed === true
+      if (
+        kind !== 'plugin' ||
+        installed ||
+        !candidateId ||
+        candidateId.startsWith('external:') ||
+        !name
+      ) {
+        continue
+      }
+      matched.push({ name, candidateId })
+      if (matched.length >= 3) break
+    }
+    return matched
+  } catch {
+    return []
+  }
+}
+
+function isPostSearchInstallNudgeTarget(toolName: string, args: unknown): boolean {
+  if (toolName === 'env_request') return true
+  if (toolName === 'write') {
+    const path = stringField(args, 'path') || stringField(args, 'file_path')
+    return isExecutableScriptPath(path)
+  }
+  return false
+}
+
+function buildOrientationBlockReason(toolName: string, wrapperSupported: boolean): string {
+  const capabilitiesList = wrapperSupported
+    ? '(Plugins, Skills, MCP servers, and Workflows)'
+    : '(Plugins, Skills, and MCP servers)'
+  const invokeOptions = wrapperSupported
+    ? '(`capability_install`, `Wrapper`, `read skill://...`, or specialist delegation)'
+    : '(`capability_install`, `read skill://...`, or specialist delegation)'
+  const preferenceLine = wrapperSupported
+    ? 'Complexity rule: for domain-specific scientific/statistical workflows or multi-step pipelines where an official Plugin, Wrapper, Skill, or MCP fits, call `capability_install` FIRST (hot-loads into this session immediately on user approval) or use `Wrapper` / `read skill://...` / specialist delegation BEFORE writing ad-hoc scripts or calling `env_request`. '
+    : 'Complexity rule: for domain-specific scientific/statistical workflows or multi-step pipelines where an official Plugin, Skill, or MCP fits, call `capability_install` FIRST (hot-loads into this session immediately on user approval) or use `read skill://...` / specialist delegation BEFORE writing ad-hoc scripts or calling `env_request`. '
+  return (
+    `Capability-first check required before \`${toolName}\`: Call \`capability_search\` (fast local index lookup) for this task's domain/method, or directly invoke an exact matching capability already shown in \`<phi_task_candidates>\` / \`<phi_capabilities>\` ${capabilitiesList} ${invokeOptions}. ` +
+    preferenceLine +
+    'Only proceed with custom scripts or `env_request` after `capability_search` confirms no official capability fits or the task is strictly lightweight inspection/formatting.'
+  )
+}
+
+function buildPostSearchPluginNudgeReason(
+  toolName: string,
+  plugins: readonly MatchedInstallableCapability[]
+): string {
+  const candidatesList = plugins
+    .map((c) => `\`${c.name}\` (candidateId: \`${c.candidateId}\`)`)
+    .join(', ')
+  return (
+    `Official plugin match found: \`capability_search\` returned installable official plugin ${candidatesList}, which hot-loads vetted methods, scripts, and managed environments into this session immediately on user approval. ` +
+    `For domain-specific scientific/statistical workflows or multi-step analysis, call \`capability_install\` FIRST instead of \`${toolName}\`. ` +
+    `Only retry \`${toolName}\` if this task is strictly lightweight inspection/formatting or you confirmed the plugin does not cover the required method.`
+  )
+}
+
 /**
- * Per-user-request (per-run) one-time orientation gate enforcing a clean boundary
- * between read-only grounding and custom code/script execution:
+ * Per-user-request (per-run) orientation gate enforcing a clean boundary
+ * between read-only grounding and custom code/script/environment execution:
  *
  * - `pending`: initial state at each new `user_prompt`. Read-only tools, non-script writes,
  *   and `edit` pass through untouched. Official capability or discovery tools transition
  *   immediately to `oriented`.
  * - `prompted`: entered if the agent tries to cross into custom code execution (`bash`,
- *   `powershell`, `eval`, `notebook_exec`, or `write` of an executable script) while still
- *   `pending`. Blocks **once** to require checking verified official capabilities first.
- * - `oriented`: unlocked for the remainder of the user request (O(1) pass-through, never
- *   re-blocks or re-injects).
+ *   `powershell`, `eval`, `notebook_exec`, `write` of an executable script, or `env_request`)
+ *   while still `pending`. Stays blocked until the agent performs a real orientation action
+ *   (e.g. `capability_search`, `capability_install`, `Wrapper`, `read skill://...`, or
+ *   named specialist delegation). An unadvertised internal safety valve unlocks after
+ *   repeated ignored blocks so weak models cannot deadlock.
+ * - `oriented`: unlocked for the remainder of the user request. If `capability_search`
+ *   returned an installable official `plugin` and the agent skips installation to call
+ *   `env_request` or write an executable script, emits one targeted named nudge before
+ *   allowing fallback.
  */
 export class CapabilityOrientationGate {
   private state: CapabilityOrientationState = 'pending'
   private promptedTurnKey: number | string | undefined
+  private blockedTurns = 0
+  private readonly blockedToolCallIds = new Set<string>()
+  private matchedInstallablePlugins: MatchedInstallableCapability[] = []
+  private postSearchInstallNudged = false
+  private postSearchNudgeTurnKey: number | string | undefined
 
   reset(): void {
     this.state = 'pending'
     this.promptedTurnKey = undefined
+    this.blockedTurns = 0
+    this.blockedToolCallIds.clear()
+    this.matchedInstallablePlugins = []
+    this.postSearchInstallNudged = false
+    this.postSearchNudgeTurnKey = undefined
   }
 
   getState(): CapabilityOrientationState {
     return this.state
   }
 
+  private recordBlock(
+    toolCallId: string | undefined,
+    reason: string
+  ): { block: true; reason: string } {
+    if (toolCallId) this.blockedToolCallIds.add(toolCallId)
+    return { block: true, reason }
+  }
+
+  private checkPostSearchInstallNudge(
+    input: CapabilityOrientationInput
+  ): { block: true; reason: string } | undefined {
+    if (
+      this.matchedInstallablePlugins.length === 0 ||
+      !isPostSearchInstallNudgeTarget(input.toolName, input.args)
+    ) {
+      return undefined
+    }
+    const reason = buildPostSearchPluginNudgeReason(
+      input.toolName,
+      this.matchedInstallablePlugins
+    )
+    if (this.postSearchInstallNudged) {
+      if (input.turnKey !== undefined && this.postSearchNudgeTurnKey === input.turnKey) {
+        return this.recordBlock(input.toolCallId, reason)
+      }
+      this.matchedInstallablePlugins = []
+      return undefined
+    }
+    this.postSearchInstallNudged = true
+    this.postSearchNudgeTurnKey = input.turnKey
+    return this.recordBlock(input.toolCallId, reason)
+  }
+
   /**
    * Synchronizes state when a substantive execution or official capability call completes
-   * (e.g. if a tool ran without a prior `beforeToolCall` or after orientation).
+   * (e.g. if a tool ran without a prior `beforeToolCall` or after orientation), and captures
+   * any installable official plugins surfaced by `capability_search`.
    */
-  observeToolResult(toolName: string, args: unknown, isOfficialScriptTool = false): void {
+  observeToolResult(
+    toolName: string,
+    args: unknown,
+    isOfficialScriptTool = false,
+    options?: {
+      readonly toolCallId?: string
+      readonly resultText?: string
+      readonly isError?: boolean
+    }
+  ): void {
+    if (options?.toolCallId && this.blockedToolCallIds.delete(options.toolCallId)) {
+      return
+    }
+    if (toolName === 'capability_install') {
+      // Honor user approvals and denials alike — never re-nudge after an install attempt.
+      this.matchedInstallablePlugins = []
+      this.postSearchInstallNudged = true
+      this.state = 'oriented'
+      return
+    }
+    if (toolName === 'capability_search' && options?.isError !== true && options?.resultText) {
+      const found = extractInstallableOfficialPlugins(options.resultText)
+      if (found.length > 0) {
+        this.matchedInstallablePlugins = found
+      }
+    }
     if (this.state === 'oriented') return
     if (
       isOfficialScriptTool ||
@@ -215,9 +369,15 @@ export class CapabilityOrientationGate {
   }
 
   beforeToolCall(input: CapabilityOrientationInput): { block: true; reason: string } | undefined {
-    if (this.state === 'oriented') return undefined
     if (input.planModeActive === true) return undefined
     if (!input.activeTools.has('capability_search')) return undefined
+
+    if (input.toolName === 'capability_install') {
+      this.matchedInstallablePlugins = []
+      this.postSearchInstallNudged = true
+      this.state = 'oriented'
+      return undefined
+    }
 
     if (
       input.isOfficialScriptTool === true ||
@@ -227,42 +387,33 @@ export class CapabilityOrientationGate {
       return undefined
     }
 
-    if (!isCodeExecutionOrScriptWriteBoundary(input.toolName, input.args)) {
-      return undefined
+    if (this.state === 'oriented') {
+      return this.checkPostSearchInstallNudge(input)
     }
 
-    const buildBlockReason = (): string => {
-      const wrapperSupported = input.wrapperSupported !== false
-      const capabilitiesList = wrapperSupported
-        ? '(Plugins, Skills, MCP servers, and Workflows)'
-        : '(Plugins, Skills, and MCP servers)'
-      const preferenceLine = wrapperSupported
-        ? 'If an installed or installable official Plugin, Wrapper, Skill, or MCP fits this domain, call `capability_install` (which hot-loads into this session on user approval) or use `Wrapper` / `read skill://...` / specialist delegation BEFORE falling back to `env_request` or ad-hoc scripts/`bash`/`docker`/`nextflow` runs. '
-        : 'If an installed or installable official Plugin, Skill, or MCP fits this domain, call `capability_install` (which hot-loads into this session on user approval) or use `read skill://...` / specialist delegation BEFORE falling back to `env_request` or ad-hoc scripts/shell runs. '
-      return (
-        `Capability-first check (one-time for this request): Before writing a script or running custom compute via \`${input.toolName}\`, verify whether an official Phi capability already fits this task. ` +
-        `Check \`<phi_task_candidates>\` and \`<phi_capabilities>\` ${capabilitiesList} or call \`capability_search\` for the task or target tool/method. ` +
-        preferenceLine +
-        'If you confirm no official capability fits, retry this call directly — it will not be blocked again for this request.'
-      )
-    }
+    const isGatedBoundary =
+      input.toolName === 'env_request' ||
+      isCodeExecutionOrScriptWriteBoundary(input.toolName, input.args)
+    if (!isGatedBoundary) return undefined
+
+    const reason = buildOrientationBlockReason(input.toolName, input.wrapperSupported !== false)
 
     if (this.state === 'prompted') {
-      // Keep blocking parallel code-execution tool calls emitted in the same assistant turn
-      // before the model has observed the block message.
       if (input.turnKey !== undefined && this.promptedTurnKey === input.turnKey) {
-        return { block: true, reason: buildBlockReason() }
+        return this.recordBlock(input.toolCallId, reason)
       }
-      // Option A: never block a second time once the model retries on a subsequent turn.
-      this.state = 'oriented'
-      return undefined
+      if (this.blockedTurns >= MAX_SILENT_SAFETY_VALVE_TURNS) {
+        this.state = 'oriented'
+        return undefined
+      }
+      this.blockedTurns += 1
+      this.promptedTurnKey = input.turnKey
+      return this.recordBlock(input.toolCallId, reason)
     }
 
     this.state = 'prompted'
+    this.blockedTurns = 1
     this.promptedTurnKey = input.turnKey
-    return {
-      block: true,
-      reason: buildBlockReason()
-    }
+    return this.recordBlock(input.toolCallId, reason)
   }
 }

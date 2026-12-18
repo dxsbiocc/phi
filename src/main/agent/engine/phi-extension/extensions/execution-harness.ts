@@ -399,6 +399,7 @@ class HarnessTracker {
       return { block: true, reason: loopReason }
     }
     const orientationBlock = this.capabilityOrientationGate.beforeToolCall({
+      toolCallId: event.toolCallId,
       toolName: effectiveToolName,
       args: effectiveArgs,
       activeTools,
@@ -463,7 +464,8 @@ class HarnessTracker {
     this.capabilityOrientationGate.observeToolResult(
       effectiveToolName,
       effectiveArgs,
-      Boolean(this.resolveScriptToolSkill?.(effectiveToolName))
+      Boolean(this.resolveScriptToolSkill?.(effectiveToolName)),
+      { toolCallId: event.toolCallId, resultText, isError: event.isError }
     )
     const details = (event as { details?: unknown }).details
     const isBackground = isBackgroundToolInvocation(

@@ -1022,19 +1022,25 @@ if (!bunRuntime) {
         }
       }
       turnCount += 1
-      const isBashTurn = turnCount === 1 || turnCount === 2
+      const toolCallForTurn =
+        turnCount === 1 || turnCount === 2 || turnCount === 4
+          ? {
+              type: 'toolCall',
+              id: `call_bash_${turnCount}`,
+              name: 'bash',
+              arguments: { command: 'python3 -c "print(42)"' }
+            }
+          : turnCount === 3
+            ? {
+                type: 'toolCall',
+                id: 'call_search_3',
+                name: 'capability_search',
+                arguments: { query: 'mendelian randomization' }
+              }
+            : null
       const message = {
         role: 'assistant',
-        content: isBashTurn
-          ? [
-              {
-                type: 'toolCall',
-                id: `call_bash_${turnCount}`,
-                name: 'bash',
-                arguments: { command: 'python3 -c "print(42)"' }
-              }
-            ]
-          : [{ type: 'text', text: 'Done.' }],
+        content: toolCallForTurn ? [toolCallForTurn] : [{ type: 'text', text: 'Done.' }],
         api: 'openai-completions',
         provider: 'test-provider',
         model: 'test-model',
@@ -1046,13 +1052,13 @@ if (!bunRuntime) {
           totalTokens: 15,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
         },
-        stopReason: isBashTurn ? 'toolUse' : 'stop',
+        stopReason: toolCallForTurn ? 'toolUse' : 'stop',
         timestamp: Date.now()
       }
       return {
         async *[Symbol.asyncIterator]() {
           yield { type: 'start', partial: message }
-          yield { type: 'done', reason: isBashTurn ? 'toolUse' : 'stop', message }
+          yield { type: 'done', reason: toolCallForTurn ? 'toolUse' : 'stop', message }
         },
         result: async () => message
       }
@@ -1078,15 +1084,20 @@ if (!bunRuntime) {
       false,
       'generic task.json instruction prompt must not match noise wrappers'
     )
-    assert.ok(
-      observedToolResults.some((text) =>
-        text.includes('Capability-first check (one-time for this request)')
-      ),
-      `production-default Main session must fire CapabilityOrientationGate on first unoriented bash execution; observed tool results: ${JSON.stringify(observedToolResults)}`
+    const gateBlockResults = observedToolResults.filter((text) =>
+      text.includes('Capability-first check required before `bash`')
     )
     assert.ok(
-      turnCount >= 3,
-      `expected retry turn after one-time orientation block, got turnCount=${turnCount}`
+      gateBlockResults.length >= 2,
+      `production-default Main session must block BOTH first unoriented bash AND naive retry until capability_search; observed tool results: ${JSON.stringify(observedToolResults)}`
+    )
+    assert.ok(
+      observedToolResults.some((text) => text.includes('42')),
+      `after capability_search orientation, subsequent bash call must execute normally; observed tool results: ${JSON.stringify(observedToolResults)}`
+    )
+    assert.ok(
+      turnCount >= 5,
+      `expected 5 turns (block -> retry block -> capability_search -> bash -> done), got turnCount=${turnCount}`
     )
   })
 }
