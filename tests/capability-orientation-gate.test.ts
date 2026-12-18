@@ -100,7 +100,7 @@ describe('CapabilityOrientationGate', () => {
     assert.equal(isCodeExecutionOrScriptWriteBoundary('bash', { command: 'ls -la data/' }), false)
   })
 
-  it('blocks once on first execution/script boundary (Option A) and unlocks on retry without looping', () => {
+  it('blocks unoriented execution/script/env_request retries until real orientation (with unadvertised safety valve)', () => {
     const gate = new CapabilityOrientationGate()
     assert.equal(gate.getState(), 'pending')
 
@@ -109,7 +109,8 @@ describe('CapabilityOrientationGate', () => {
       gate.beforeToolCall({
         toolName: 'bash',
         args: { command: 'ls -la data/fastq' },
-        activeTools: FULL_ACTIVE_TOOLS
+        activeTools: FULL_ACTIVE_TOOLS,
+        turnKey: 1
       }),
       undefined
     )
@@ -117,29 +118,52 @@ describe('CapabilityOrientationGate', () => {
       gate.beforeToolCall({
         toolName: 'write',
         args: { path: 'samplesheet.csv', content: 'sample,fastq_1\n' },
-        activeTools: FULL_ACTIVE_TOOLS
+        activeTools: FULL_ACTIVE_TOOLS,
+        turnKey: 1
       }),
       undefined
     )
     assert.equal(gate.getState(), 'pending')
 
-    // First attempt to write an executable script is blocked once
+    // First attempt to write an executable script is blocked with no retry loophole
     const firstBlock = gate.beforeToolCall({
       toolName: 'write',
       args: { path: 'scripts/run_starsolo_sample.sh', content: '#!/bin/bash\nSTAR ...' },
-      activeTools: FULL_ACTIVE_TOOLS
+      activeTools: FULL_ACTIVE_TOOLS,
+      turnKey: 1
     })
     assert.ok(firstBlock?.block)
     assert.match(firstBlock.reason, /capability_search/)
+    assert.equal(firstBlock.reason.includes('retry this call directly'), false)
     assert.equal(gate.getState(), 'prompted')
 
-    // Option A: retrying directly unlocks to oriented and never blocks again
-    const retry = gate.beforeToolCall({
+    // Retrying on turn 2 and turn 3 stays blocked instead of bypassing
+    const retryTurn2 = gate.beforeToolCall({
       toolName: 'write',
       args: { path: 'scripts/run_starsolo_sample.sh', content: '#!/bin/bash\nSTAR ...' },
-      activeTools: FULL_ACTIVE_TOOLS
+      activeTools: FULL_ACTIVE_TOOLS,
+      turnKey: 2
     })
-    assert.equal(retry, undefined)
+    assert.equal(retryTurn2?.block, true)
+    assert.equal(gate.getState(), 'prompted')
+
+    const retryTurn3 = gate.beforeToolCall({
+      toolName: 'env_request',
+      args: { packages: ['TwoSampleMR'] },
+      activeTools: FULL_ACTIVE_TOOLS,
+      turnKey: 3
+    })
+    assert.equal(retryTurn3?.block, true)
+    assert.equal(gate.getState(), 'prompted')
+
+    // Unadvertised safety valve unlocks on the 4th ignored turn so weak models cannot deadlock
+    const safetyValveTurn4 = gate.beforeToolCall({
+      toolName: 'write',
+      args: { path: 'scripts/run_starsolo_sample.sh', content: '#!/bin/bash\nSTAR ...' },
+      activeTools: FULL_ACTIVE_TOOLS,
+      turnKey: 4
+    })
+    assert.equal(safetyValveTurn4, undefined)
     assert.equal(gate.getState(), 'oriented')
 
     // Subsequent eval / bash / notebook_exec calls pass with zero overhead
@@ -147,7 +171,122 @@ describe('CapabilityOrientationGate', () => {
       gate.beforeToolCall({
         toolName: 'eval',
         args: { code: 'print(1)' },
-        activeTools: FULL_ACTIVE_TOOLS
+        activeTools: FULL_ACTIVE_TOOLS,
+        turnKey: 5
+      }),
+      undefined
+    )
+  })
+
+  it('nudges once on env_request or script write when capability_search returned an installable official plugin', () => {
+    const gate = new CapabilityOrientationGate()
+
+    // Agent calls capability_search and receives an installable official plugin
+    assert.equal(
+      gate.beforeToolCall({
+        toolName: 'capability_search',
+        args: { query: 'mendelian randomization' },
+        activeTools: FULL_ACTIVE_TOOLS,
+        turnKey: 1
+      }),
+      undefined
+    )
+    assert.equal(gate.getState(), 'oriented')
+    gate.observeToolResult('capability_search', { query: 'mendelian randomization' }, false, {
+      resultText: JSON.stringify({
+        candidates: [
+          {
+            name: 'plugin:mendelian-randomization',
+            kind: 'plugin',
+            installed: false,
+            enabled: false,
+            candidateId: 'official:plugin:mendelian-randomization'
+          }
+        ]
+      })
+    })
+
+    // Lightweight bash / eval is NOT re-blocked
+    assert.equal(
+      gate.beforeToolCall({
+        toolName: 'bash',
+        args: { command: 'python3 -c "print(1)"' },
+        activeTools: FULL_ACTIVE_TOOLS,
+        turnKey: 2
+      }),
+      undefined
+    )
+
+    // Skipping plugin install to call env_request triggers a one-time targeted nudge naming the plugin
+    const nudge = gate.beforeToolCall({
+      toolName: 'env_request',
+      args: { packages: ['TwoSampleMR'] },
+      activeTools: FULL_ACTIVE_TOOLS,
+      turnKey: 3
+    })
+    assert.equal(nudge?.block, true)
+    assert.match(nudge?.reason ?? '', /plugin:mendelian-randomization/)
+    assert.match(nudge?.reason ?? '', /official:plugin:mendelian-randomization/)
+
+    // Parallel script write in the same turn stays blocked
+    const parallelNudge = gate.beforeToolCall({
+      toolName: 'write',
+      args: { path: 'run_mr.R', content: 'library(TwoSampleMR)' },
+      activeTools: FULL_ACTIVE_TOOLS,
+      turnKey: 3
+    })
+    assert.equal(parallelNudge?.block, true)
+
+    // Next turn retry unlocks cleanly (never loops)
+    assert.equal(
+      gate.beforeToolCall({
+        toolName: 'env_request',
+        args: { packages: ['TwoSampleMR'] },
+        activeTools: FULL_ACTIVE_TOOLS,
+        turnKey: 4
+      }),
+      undefined
+    )
+
+    // If agent calls capability_install (even if user denies it), never nudge again
+    const gate2 = new CapabilityOrientationGate()
+    gate2.beforeToolCall({
+      toolName: 'capability_search',
+      args: { query: 'spatial' },
+      activeTools: FULL_ACTIVE_TOOLS,
+      turnKey: 1
+    })
+    gate2.observeToolResult('capability_search', { query: 'spatial' }, false, {
+      resultText: JSON.stringify({
+        candidates: [
+          {
+            name: 'plugin:spatial-transcriptomics',
+            kind: 'plugin',
+            installed: false,
+            enabled: false,
+            candidateId: '9c79027c-cfe3-443c-a3c5-95467354fc5e'
+          }
+        ]
+      })
+    })
+    gate2.beforeToolCall({
+      toolName: 'capability_install',
+      args: { candidateId: 'official:plugin:spatial-transcriptomics', reason: 'spatial analysis' },
+      activeTools: FULL_ACTIVE_TOOLS,
+      turnKey: 2
+    })
+    gate2.observeToolResult(
+      'capability_install',
+      { candidateId: 'official:plugin:spatial-transcriptomics' },
+      false,
+      { isError: true, resultText: 'User denied installation' }
+    )
+    assert.equal(
+      gate2.beforeToolCall({
+        toolName: 'write',
+        args: { path: 'analyze.py', content: 'import scanpy' },
+        activeTools: FULL_ACTIVE_TOOLS,
+        turnKey: 3
       }),
       undefined
     )
@@ -310,7 +449,7 @@ describe('CapabilityOrientationGate', () => {
     assert.equal(blockParallel?.block, true)
     assert.equal(gate.getState(), 'prompted')
 
-    // Retry on the NEXT assistant turn (turnKey: 2) unlocks cleanly
+    // Retry on turn 2 without orienting stays blocked (no retry-to-bypass loophole)
     const retryNextTurn = gate.beforeToolCall({
       toolName: 'bash',
       args: { command: 'python3 step1.py' },
@@ -318,7 +457,20 @@ describe('CapabilityOrientationGate', () => {
       turnKey: 2,
       wrapperSupported: false
     })
-    assert.equal(retryNextTurn, undefined)
+    assert.equal(retryNextTurn?.block, true)
+    assert.equal(gate.getState(), 'prompted')
+
+    // Calling capability_search on turn 3 unlocks cleanly
+    assert.equal(
+      gate.beforeToolCall({
+        toolName: 'capability_search',
+        args: { query: 'step1' },
+        activeTools: FULL_ACTIVE_TOOLS,
+        turnKey: 3,
+        wrapperSupported: false
+      }),
+      undefined
+    )
     assert.equal(gate.getState(), 'oriented')
   })
 })

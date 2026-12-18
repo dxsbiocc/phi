@@ -490,7 +490,29 @@ export function formatCapabilitySearchResultForModel(raw: unknown): string {
     kept.push(item)
     usedLen += itemLen
   }
-  return JSON.stringify({ ...envelopeBase, candidates: kept })
+  const hasInstallableOfficialDomainCapability = kept.some((item) => {
+    if (!item || typeof item !== 'object') return false
+    const rec = item as Record<string, unknown>
+    const kind = typeof rec.kind === 'string' ? rec.kind : ''
+    const candidateId = typeof rec.candidateId === 'string' ? rec.candidateId : ''
+    return (
+      rec.installed !== true &&
+      candidateId.length > 0 &&
+      !candidateId.startsWith('external:') &&
+      (kind === 'plugin' || kind === 'skill' || kind === 'workflow')
+    )
+  })
+  const installNextStep = hasInstallableOfficialDomainCapability
+    ? 'For domain-specific or multi-step analysis, call capability_install(candidateId, reason) FIRST (hot-loads immediately on user approval) rather than writing ad-hoc scripts or calling env_request; skip only for trivial data inspection/formatting or if none match.'
+    : undefined
+  const finalEnvelope: Record<string, unknown> = { ...envelopeBase, candidates: kept }
+  if (installNextStep) {
+    const withHint = JSON.stringify({ ...finalEnvelope, nextStep: installNextStep })
+    if (codePointLength(withHint) <= MAX_SEARCH_RESPONSE_CHARS) {
+      return withHint
+    }
+  }
+  return JSON.stringify(finalEnvelope)
 }
 
 /**
