@@ -1,5 +1,6 @@
 import type { Project, ProjectRemoteConnection } from '../projects'
 import type { RemoteHpcSettings } from '../../../shared/wrapperRemoteTypes'
+import { readHostPreferredWrapperRuntime } from '../remote-environment-store'
 import { getRemoteHostProfile, remoteConnectionConfigForProfile } from '../remote-hosts'
 import { resolveRemoteHpcToolPaths } from '../remote-tool-resolution'
 import { getPhiAgentDir } from '../runtime-paths'
@@ -23,7 +24,12 @@ function withHostEnvironmentPaths(
   hostProfileId: string,
   agentDir: string
 ): RemoteHpcSettings | undefined {
-  return resolveRemoteHpcToolPaths(hpc, hostProfileId, agentDir)
+  if (!hpc) return undefined
+  const preferredRuntime = hpc.runtime
+    ? undefined
+    : readHostPreferredWrapperRuntime(hostProfileId, agentDir)
+  const effectiveHpc = preferredRuntime ? { ...hpc, runtime: preferredRuntime } : hpc
+  return resolveRemoteHpcToolPaths(effectiveHpc, hostProfileId, agentDir)
 }
 
 /** Resolve a project binding to the OpenSSH host alias owned by Phi. */

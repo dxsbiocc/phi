@@ -1,0 +1,156 @@
+import type {
+  RemoteHostCapability,
+  RemoteHostCapabilityProfile
+} from '../../../shared/remoteDoctorTypes'
+import type { RemoteContainerRuntime } from '../../../shared/wrapperRemoteTypes'
+import { selectedRuntimeCapability } from '../workspace-host/capability-doctor'
+
+export interface RemoteRuntimeSummary {
+  singularity: RemoteHostCapability | undefined
+  docker: RemoteHostCapability | undefined
+  conda: RemoteHostCapability | undefined
+  availableRuntimes: RemoteContainerRuntime[]
+}
+
+const RUNTIME_UNAVAILABLE_LOG_PATTERN =
+  /The cluster check failed|singularity\s*\/\s*apptainer|nextflow.*not found|micromamba.*not found|docker.*not found/i
+
+const RUNTIME_FAILURE_LOG_PATTERN =
+  /The cluster check failed|singularity\s*\/\s*apptainer|Unable to find image|Error response from daemon|registry-1\.docker\.io|context deadline exceeded|manifest unknown|Command exit status:\s*125|nextflow.*not found|micromamba.*not found|docker.*not found/i
+
+function formatCapabilityLine(
+  label: string,
+  capability: RemoteHostCapability | undefined,
+  options: { installableNote?: string; knownUnavailable?: boolean } = {}
+): string {
+  if (capability?.state === 'available') {
+    const detail = capability.version ? ` (${capability.version})` : ''
+    return `- ${label}: available${detail}`
+  }
+  if (capability?.state === 'degraded') {
+    const reason = capability.reason ? ` (${capability.reason})` : ''
+    return `- ${label}: uncertain${reason}`
+  }
+  if (!capability && !options.knownUnavailable) {
+    return `- ${label}: not detected${options.installableNote ? ` — ${options.installableNote}` : ''}`
+  }
+  return `- ${label}: unavailable${options.installableNote ? ` — ${options.installableNote}` : ''}`
+}
+
+export function summarizeRemoteRuntimeCapabilities(
+  profile: RemoteHostCapabilityProfile | undefined
+): RemoteRuntimeSummary {
+  const singularity = profile ? selectedRuntimeCapability(profile, 'singularity') : undefined
+  const docker = profile ? selectedRuntimeCapability(profile, 'docker') : undefined
+  const conda = profile ? selectedRuntimeCapability(profile, 'conda') : undefined
+  const availableRuntimes: RemoteContainerRuntime[] = []
+  if (singularity?.state === 'available') availableRuntimes.push('singularity')
+  if (docker?.state === 'available') availableRuntimes.push('docker')
+  if (conda?.state === 'available') availableRuntimes.push('conda')
+  return { singularity, docker, conda, availableRuntimes }
+}
+
+export function formatRuntimeSelectionGuidance(input: {
+  hostAlias: string
+  requestedProfile?: RemoteContainerRuntime
+  profileExplicit: boolean
+  capabilityProfile?: RemoteHostCapabilityProfile
+}): string {
+  const summary = summarizeRemoteRuntimeCapabilities(input.capabilityProfile)
+  const headline =
+    input.profileExplicit && input.requestedProfile
+      ? `Selected Wrapper runtime "${input.requestedProfile}" is unavailable on server ${input.hostAlias}.`
+      : `No available default Wrapper runtime is configured for server ${input.hostAlias}.`
+
+  const lines = [
+    headline,
+    'Detected runtime capabilities on this server:',
+    formatCapabilityLine('singularity (Singularity / Apptainer)', summary.singularity, {
+      knownUnavailable: input.requestedProfile === 'singularity'
+    }),
+    formatCapabilityLine('docker (Docker)', summary.docker, {
+      knownUnavailable: input.requestedProfile === 'docker'
+    }),
+    formatCapabilityLine('conda (Conda / Mamba / Micromamba)', summary.conda, {
+      knownUnavailable: input.requestedProfile === 'conda',
+      installableNote:
+        'Phi can prompt to install managed micromamba to the recommended default directory or a custom path'
+    }),
+    '',
+    `[Agent action required] Ask the user which container or virtual environment (\`docker\`, \`singularity\`, or \`conda\`) they want to use on ${input.hostAlias}, then retry \`wrapper_run\` with their chosen \`profile\`. Once confirmed, Phi will save that choice as the default for ${input.hostAlias} and prompt to install or locate any missing tool (such as Nextflow or micromamba).`
+  ]
+  return lines.join('\n')
+}
+
+export function isRuntimeUnavailableFailureLog(logTail: string): boolean {
+  return RUNTIME_UNAVAILABLE_LOG_PATTERN.test(logTail)
+}
+
+export function isContainerOrEnvironmentFailureLog(logTail: string): boolean {
+  return RUNTIME_FAILURE_LOG_PATTERN.test(logTail)
+}
+
+export function formatAsyncWrapperRecoveryGuidance(input: {
+  profile: string
+  logTail: string
+  host?: string
+}): string | undefined {
+  if (!isContainerOrEnvironmentFailureLog(input.logTail)) return undefined
+  const where = input.host ? ` on ${input.host}` : ''
+  if (input.profile !== 'conda') {
+    return `[Agent recovery guidance] This run failed due to a container runtime or image pull issue (profile "${input.profile}"${where}). Do not blindly retry the same failing profile; ask the user whether to switch to \`profile: "conda"\` (or configure a working container mirror/cache) and re-run with their choice.`
+  }
+  return `[Agent recovery guidance] This run failed due to an environment or tool issue (profile "${input.profile}"${where}). Inspect the error above, verify available tools or ask the user how to proceed before retrying.`
+}
+
+const MAX_DIAGNOSTIC_CHARS = 600
+
+function trimDiagnostic(text: string, maxChars: number): string {
+  const clean = text.trim()
+  if (clean.length <= maxChars) return clean
+  return `${clean.slice(0, maxChars - 1).trimEnd()}…`
+}
+
+/**
+ * Extracts a concise, user-readable failure reason from `nextflow.log` so the
+ * Background Jobs detail panel shows why a Wrapper failed instead of only `exit -1`.
+ */
+export function extractWrapperFailureDiagnostic(
+  logTail: string | undefined,
+  maxChars = MAX_DIAGNOSTIC_CHARS
+): string | undefined {
+  if (!logTail) return undefined
+  const normalized = logTail.replace(/\r\n/g, '\n').trim()
+  if (!normalized) return undefined
+
+  const commandErrorMatch =
+    /Command error:\s*\n([\s\S]*?)(?:\n\s*\nWork dir:|\n\s*Tip:|\n\s*-- Check|$)/i.exec(normalized)
+  if (commandErrorMatch?.[1]?.trim()) {
+    const errorLines = commandErrorMatch[1]
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !/^Run 'docker run --help'/i.test(line))
+    if (errorLines.length > 0) return trimDiagnostic(errorLines.join('\n'), maxChars)
+  }
+
+  const nextflowErrorIndex = normalized.lastIndexOf('ERROR ~')
+  if (nextflowErrorIndex >= 0) {
+    const lines = normalized
+      .slice(nextflowErrorIndex)
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(
+        (line) =>
+          line.length > 0 && !/^Tip:/i.test(line) && !/^-- Check '\.nextflow\.log'/i.test(line)
+      )
+      .slice(0, 6)
+    if (lines.length > 0) return trimDiagnostic(lines.join('\n'), maxChars)
+  }
+
+  const tailLines = normalized
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(-4)
+  return tailLines.length > 0 ? trimDiagnostic(tailLines.join('\n'), maxChars) : undefined
+}

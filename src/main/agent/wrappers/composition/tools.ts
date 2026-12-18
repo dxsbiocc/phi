@@ -40,7 +40,14 @@ export function withAgentEnvironmentRecoveryGuidance(
   error: string,
   context: { profile?: string; target?: string } = {}
 ): string {
-  if (!ENVIRONMENT_ERROR_PATTERN.test(error) || USER_DECLINED_PATTERN.test(error)) return error
+  if (
+    !ENVIRONMENT_ERROR_PATTERN.test(error) ||
+    USER_DECLINED_PATTERN.test(error) ||
+    error.includes('[Agent action required]') ||
+    error.includes('[Agent recovery guidance]')
+  ) {
+    return error
+  }
   const guidance =
     context.profile !== 'conda' && /\b(singularity|apptainer|docker)\b/i.test(error)
       ? 'Try inspecting available container modules/binaries on the host (e.g. `module avail`, `which apptainer singularity docker`), or retry `wrapper_run` with `profile: "conda"` so Phi can use or automatically install managed `micromamba`.'

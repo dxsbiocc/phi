@@ -2,9 +2,19 @@ import { appendFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { Project } from '../../projects'
+import {
+  readHostPreferredWrapperRuntime,
+  saveHostPreferredWrapperRuntime
+} from '../../remote-environment-store'
+import { resolveRemoteHpcToolPaths } from '../../remote-tool-resolution'
 import { getPhiAgentDir } from '../../runtime-paths'
+import { invalidateCapabilityProfilesForHost } from '../../workspace-host/capability-profile-store'
 import { wrapperTreeDir } from '../../packages/wrapper-tree'
 import type { ResolvedRemoteTarget } from '../remote-connection-resolver'
+import {
+  isContainerOrEnvironmentFailureLog,
+  isRuntimeUnavailableFailureLog
+} from '../remote-runtime-guidance'
 import { chooseWrapperTarget, type WrapperTargetDoctorSnapshot } from '../target-policy'
 import { captureLocalRuntimeProvenance } from '../runtime-provenance'
 import * as wrapperStore from '../store'
@@ -26,7 +36,10 @@ import {
   type WrapperProcess,
   type WrapperRunResult
 } from './executor'
-import { DEFAULT_REMOTE_RUNTIME } from '../../../../shared/wrapperRemoteTypes'
+import {
+  DEFAULT_REMOTE_RUNTIME,
+  type RemoteContainerRuntime
+} from '../../../../shared/wrapperRemoteTypes'
 import {
   TERMINAL_RUN_STATES,
   type CancelJobResult,
@@ -88,6 +101,7 @@ export interface WrapperJobManagerOptions {
     project: Project
     resolved: ResolvedRemoteTarget
     profile: WrapperExecutionProfile
+    profileExplicit?: boolean
     runtimeSessionId?: string
     signal?: AbortSignal
   }) => Promise<WrapperTargetDoctorSnapshot | { blocked: string }>
@@ -327,6 +341,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     }
     const remote = resolved !== undefined
     let environmentWarnings: string[] = []
+    const profileExplicit = Boolean(input.profile || resolved?.target.hpc?.runtime)
     const profile =
       input.profile ??
       (resolved ? (resolved.target.hpc?.runtime ?? DEFAULT_REMOTE_RUNTIME) : 'docker')
@@ -334,6 +349,23 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
       return {
         ok: false,
         error: `Invalid profile: ${profile}. Must be one of ${WRAPPER_EXECUTION_PROFILES.join(', ')}.`
+      }
+    }
+    const agentDir = this.agentDir()
+    if (resolved && resolved.target.hpc?.runtime !== profile) {
+      const currentHpc = resolved.target.hpc ?? { scheduler: 'local' as const }
+      const switchingRuntime = Boolean(currentHpc.runtime && currentHpc.runtime !== profile)
+      const nextHpc = {
+        ...currentHpc,
+        runtime: profile as RemoteContainerRuntime,
+        ...(switchingRuntime ? { containerRuntimeBin: undefined } : {})
+      }
+      resolved = {
+        ...resolved,
+        target: {
+          ...resolved.target,
+          hpc: resolveRemoteHpcToolPaths(nextHpc, resolved.hostProfileId, agentDir)
+        }
       }
     }
     const envCheckScope = jobHelpers.jobEnvironmentCheckScope(input.originSessionId, control)
@@ -351,6 +383,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
         resolved,
         explicitTarget: input.target,
         profile: profile as WrapperExecutionProfile,
+        profileExplicit,
         remote,
         envCheckScope,
         control,
@@ -360,7 +393,6 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
       environmentWarnings = evaluated.environmentWarnings
       targetReason = evaluated.targetReason
     }
-    const agentDir = this.agentDir()
     const sharedReadRoots = sharedAssets.resolveSharedReadRootsForRun({
       remote,
       hostProfileId: resolved?.hostProfileId,
@@ -532,6 +564,13 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     } catch (error) {
       launchFailed = true
       const output = errorMessage(error)
+      if (resolved && isContainerOrEnvironmentFailureLog(output)) {
+        try {
+          invalidateCapabilityProfilesForHost(resolved.target.connection.host, agentDir)
+        } catch {
+          // Best-effort cache invalidation.
+        }
+      }
       runRecord.finishCompositionRun({
         run,
         entry,
@@ -544,6 +583,17 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
       })
       this.emit(run.runId)
       return { ok: false, error: `Could not start Nextflow: ${output}` }
+    }
+    if (resolved && input.profile) {
+      try {
+        saveHostPreferredWrapperRuntime(
+          resolved.hostProfileId,
+          profile as RemoteContainerRuntime,
+          agentDir
+        )
+      } catch {
+        // Persisting the host's preferred runtime is best-effort and must not block the run.
+      }
     }
 
     const started = this.trackJob({
@@ -752,6 +802,31 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
       logPath: job.logPath,
       resultSharedAssets: result.sharedAssets
     })
+    const finalOutput = result.output || job.tracker.tail()
+    if (
+      job.remote &&
+      outcome === 'failed' &&
+      job.run.remote?.host &&
+      isContainerOrEnvironmentFailureLog(finalOutput)
+    ) {
+      const agentDir = this.agentDir()
+      try {
+        invalidateCapabilityProfilesForHost(job.run.remote.host, agentDir)
+      } catch {
+        // Best-effort cache invalidation.
+      }
+      if (
+        job.run.remote.hostProfileId &&
+        isRuntimeUnavailableFailureLog(finalOutput) &&
+        readHostPreferredWrapperRuntime(job.run.remote.hostProfileId, agentDir) === job.run.profile
+      ) {
+        try {
+          saveHostPreferredWrapperRuntime(job.run.remote.hostProfileId, null, agentDir)
+        } catch {
+          // Best-effort preference cleanup.
+        }
+      }
+    }
     try {
       runRecord.finishCompositionRun({
         run: job.run,
@@ -759,7 +834,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
         params: job.params,
         outcome,
         exitCode: result.exitCode,
-        output: result.output || job.tracker.tail(),
+        output: finalOutput,
         missingOutputs: allMissing,
         progress: job.tracker.snapshot(),
         ...(researchQc ? { researchQc } : {}),

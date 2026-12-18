@@ -21,6 +21,7 @@ import { connectRemoteSshSession } from './wrappers/remote-ssh-session'
 import type { WrapperExecutionProfile } from './wrappers/composition/executor'
 import type { WrapperTargetDoctorSnapshot } from './wrappers/target-policy'
 import type { ResolvedRemoteTarget } from './wrappers/remote-connection-resolver'
+import { formatRuntimeSelectionGuidance } from './wrappers/remote-runtime-guidance'
 import {
   recoverRemoteWrapperTools,
   type MissingToolCandidate as WrapperMissingToolCandidate
@@ -630,6 +631,7 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
     project: Project
     resolved: ResolvedRemoteTarget
     profile: WrapperExecutionProfile
+    profileExplicit?: boolean
     runtimeSessionId?: string
     signal?: AbortSignal
   }): Promise<WrapperTargetDoctorSnapshot | { blocked: string }> {
@@ -675,6 +677,19 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
     }
     let report = await runDoctor()
     signal?.throwIfAborted()
+    const runtimeUnavailable = report.checks.some(
+      (check) => check.id === 'runtime' && check.status === 'error'
+    )
+    if (runtimeUnavailable && input.profileExplicit === false) {
+      return {
+        blocked: formatRuntimeSelectionGuidance({
+          hostAlias: input.resolved.target.connection.host,
+          requestedProfile: input.profile as RemoteContainerRuntime,
+          profileExplicit: false,
+          capabilityProfile: report.capabilityProfile
+        })
+      }
+    }
     if (input.runtimeSessionId) {
       const recommendedRuntimeRoot =
         report.runtimeRootCheck?.expandedPath ??
@@ -795,6 +810,13 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
             }
             throw new Error(installed.message || 'Failed to install remote micromamba.')
           },
+          onUnavailableRuntime: (tool, currentReport) =>
+            formatRuntimeSelectionGuidance({
+              hostAlias: input.resolved.target.connection.host,
+              requestedProfile: tool,
+              profileExplicit: true,
+              capabilityProfile: currentReport.capabilityProfile
+            }),
           rerun: runDoctor
         }
       )

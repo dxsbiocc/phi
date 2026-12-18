@@ -26,6 +26,7 @@ import type { WrapperRunResources } from './resources'
 import type { WrapperCompositionEntry } from './discovery'
 import type { RemoteJobSnapshot } from './remote-job'
 import { resolveRemoteOutputRoot } from '../remote-result-paths'
+import { extractWrapperFailureDiagnostic } from '../remote-runtime-guidance'
 import { inspectOutputPaths } from './validate'
 import { declaresResearchQc } from './research-qc'
 import type { WrapperRunSharedAssetsSummary } from '../../../../shared/sharedReferenceTypes'
@@ -289,6 +290,8 @@ export function finishCompositionRun(input: {
   const sharedAssets = nonEmptySharedAssets(input.sharedAssets)
   // A QC-gated run's report is the verified summary; its raw log is not persisted as the report.
   const logTail = run.researchQcExpected || input.researchQc ? '' : input.output
+  const launchDiagnostic =
+    outcome === 'failed' && logTail ? extractWrapperFailureDiagnostic(logTail) : undefined
 
   writeRunFile(run.runId, agentDir, 'outputs.json', outputs)
   if (!run.remote && outcome === 'completed') {
@@ -329,6 +332,7 @@ export function finishCompositionRun(input: {
     exitCode: input.exitCode,
     outputs,
     missingOutputs: input.missingOutputs,
+    ...(launchDiagnostic ? { launchDiagnostic } : {}),
     ...(input.researchQc ? { researchQc: input.researchQc } : {}),
     ...(sharedAssets ? { sharedAssets } : {}),
     ...(input.progress ? { progress: input.progress } : {})

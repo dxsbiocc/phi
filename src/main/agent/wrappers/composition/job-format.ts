@@ -1,4 +1,5 @@
 import { TERMINAL_RUN_STATES, type WrapperJobStatus, type WrapperJobSummary } from './job-types'
+import { formatAsyncWrapperRecoveryGuidance } from '../remote-runtime-guidance'
 import { isResearchQcGated, researchQcSummaryLine } from '../../../../shared/wrapperResearchQcTypes'
 
 const LOG_TAIL_IN_REPORT = 1500
@@ -86,6 +87,14 @@ export function formatJobStatus(status: WrapperJobStatus): string {
       'Log tail:',
       tail.length > LOG_TAIL_IN_REPORT ? `…${tail.slice(-LOG_TAIL_IN_REPORT)}` : tail
     )
+    if (status.state === 'failed') {
+      const guidance = formatAsyncWrapperRecoveryGuidance({
+        profile: status.profile,
+        logTail: tail,
+        host: status.remote?.host
+      })
+      if (guidance) lines.push(guidance)
+    }
   }
   return lines.join('\n')
 }

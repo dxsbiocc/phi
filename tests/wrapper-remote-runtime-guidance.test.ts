@@ -1,0 +1,328 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import {
+  readHostPreferredWrapperRuntime,
+  readHostRemoteEnvironmentPaths,
+  saveHostPreferredWrapperRuntime,
+  saveHostRemoteEnvironmentPaths
+} from '../src/main/agent/remote-environment-store'
+import { saveRemoteHostProfile } from '../src/main/agent/remote-hosts'
+import type { Project } from '../src/main/agent/projects'
+import { resolveProjectRemoteTarget } from '../src/main/agent/wrappers/remote-connection-resolver'
+import {
+  extractWrapperFailureDiagnostic,
+  formatAsyncWrapperRecoveryGuidance,
+  formatRuntimeSelectionGuidance,
+  isContainerOrEnvironmentFailureLog,
+  isRuntimeUnavailableFailureLog
+} from '../src/main/agent/wrappers/remote-runtime-guidance'
+import { recoverRemoteWrapperTools } from '../src/main/agent/wrappers/missing-tool-recovery'
+import { formatJobStatus } from '../src/main/agent/wrappers/composition/job-format'
+import { withAgentEnvironmentRecoveryGuidance } from '../src/main/agent/wrappers/composition/tools'
+import {
+  finishCompositionRun,
+  startCompositionRun
+} from '../src/main/agent/wrappers/composition/run-record'
+import { readWrapperRun } from '../src/main/agent/wrappers/store'
+import type { RemoteDoctorReport } from '../src/shared/remoteDoctorTypes'
+import type { WrapperCompositionEntry } from '../src/main/agent/wrappers/composition/discovery'
+
+test('host preferred wrapper runtime persists alongside tool paths and is inherited by resolver', () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'phi-preferred-runtime-'))
+  try {
+    const agentDir = join(workDir, 'agent')
+    const host = saveRemoteHostProfile(
+      { label: 'GPU Server', hostAlias: 'GPU' },
+      agentDir,
+      join(workDir, 'empty-ssh-config')
+    )
+    saveHostRemoteEnvironmentPaths(host.id, { nextflow: '/opt/nf/bin/nextflow' }, agentDir)
+    assert.equal(readHostPreferredWrapperRuntime(host.id, agentDir), undefined)
+
+    saveHostPreferredWrapperRuntime(host.id, 'conda', agentDir)
+    assert.equal(readHostPreferredWrapperRuntime(host.id, agentDir), 'conda')
+    assert.deepEqual(readHostRemoteEnvironmentPaths(host.id, agentDir), {
+      nextflow: '/opt/nf/bin/nextflow'
+    })
+
+    const sshProject = {
+      id: 'proj-gpu',
+      name: 'GPU Project',
+      location: {
+        kind: 'ssh',
+        hostProfileId: host.id,
+        remoteRoot: '/data/proj',
+        canonicalRoot: '/data/proj'
+      },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z'
+    } as unknown as Project
+
+    const resolved = resolveProjectRemoteTarget(sshProject, undefined, agentDir)
+    assert.ok(!('reason' in resolved))
+    assert.equal(resolved.target.hpc?.runtime, 'conda')
+    assert.equal(resolved.target.hpc?.nextflowBin, '/opt/nf/bin/nextflow')
+  } finally {
+    rmSync(workDir, { recursive: true, force: true })
+  }
+})
+
+test('recoverRemoteWrapperTools returns runtime selection guidance when container runtime has 0 candidates, but still prompts for micromamba install', async () => {
+  const missingSingularity: RemoteDoctorReport = {
+    hostProfileId: 'host-gpu',
+    checkedAt: '2026-12-18T00:00:00.000Z',
+    ok: false,
+    checks: [
+      { id: 'nextflow', status: 'ok', message: 'Nextflow found' },
+      { id: 'java', status: 'ok', message: 'Java found' },
+      { id: 'runtime', status: 'error', message: 'singularity not found' }
+    ]
+  }
+  let prompted = false
+  const blocked = await recoverRemoteWrapperTools(
+    {
+      runtimeSessionId: 'rt-1',
+      hostProfileId: 'host-gpu',
+      profile: 'singularity',
+      report: missingSingularity,
+      installLocation: '/data/.phi/runtime/envs',
+      micromambaInstallLocation: '/data/.phi/runtime'
+    },
+    {
+      search: async () => [],
+      prompt: async () => {
+        prompted = true
+        return { action: 'cancel' }
+      },
+      validate: async () => ({ ok: false, error: 'invalid-path' }),
+      save: async () => undefined,
+      installNextflow: async () => '/unused',
+      onUnavailableRuntime: (tool, report) =>
+        formatRuntimeSelectionGuidance({
+          hostAlias: 'GPU',
+          requestedProfile: tool,
+          profileExplicit: true,
+          capabilityProfile: report.capabilityProfile
+        }),
+      rerun: async () => missingSingularity
+    }
+  )
+  assert.equal(prompted, false)
+  assert.equal(blocked.status, 'blocked')
+  if (blocked.status === 'blocked') {
+    assert.match(
+      blocked.error,
+      /Selected Wrapper runtime "singularity" is unavailable on server GPU/
+    )
+    assert.match(blocked.error, /\[Agent action required\]/)
+  }
+
+  // Selecting conda when micromamba is missing still opens MissingToolPrompt with default install path.
+  const missingConda: RemoteDoctorReport = {
+    ...missingSingularity,
+    checks: [
+      { id: 'nextflow', status: 'ok', message: 'Nextflow found' },
+      { id: 'java', status: 'ok', message: 'Java found' },
+      { id: 'runtime', status: 'error', message: 'micromamba not found' }
+    ]
+  }
+  const ready: RemoteDoctorReport = {
+    ...missingSingularity,
+    ok: true,
+    checks: [
+      { id: 'nextflow', status: 'ok', message: 'Nextflow found' },
+      { id: 'java', status: 'ok', message: 'Java found' },
+      { id: 'runtime', status: 'ok', message: 'micromamba found' }
+    ]
+  }
+  let installPromptLocation: string | undefined
+  const condaRecovered = await recoverRemoteWrapperTools(
+    {
+      runtimeSessionId: 'rt-2',
+      hostProfileId: 'host-gpu',
+      profile: 'conda',
+      report: missingConda,
+      installLocation: '/data/.phi/runtime/envs',
+      micromambaInstallLocation: '/data/.phi/runtime'
+    },
+    {
+      search: async () => [],
+      prompt: async (request) => {
+        assert.equal(request.tool.id, 'micromamba')
+        installPromptLocation = request.install?.location
+        return { action: 'install', location: '/custom/phi-runtime' }
+      },
+      validate: async () => ({ ok: false, error: 'invalid-path' }),
+      save: async () => undefined,
+      installNextflow: async () => '/unused',
+      installMicromamba: async (location) => `${location}/bin/micromamba`,
+      rerun: async () => ready
+    }
+  )
+  assert.equal(installPromptLocation, '/data/.phi/runtime')
+  assert.equal(condaRecovered.status, 'ready')
+})
+
+test('extractWrapperFailureDiagnostic and formatJobStatus surface Docker pull timeout and recovery guidance', () => {
+  const dockerTimeoutLog = [
+    "ERROR ~ Error executing process > 'DIANN (sample1)'",
+    '',
+    'Caused by:',
+    '  Process `DIANN (sample1)` terminated with an error exit status (125)',
+    '',
+    'Command error:',
+    "  Unable to find image 'biocontainers/diann:v1.8.1_cv1' locally",
+    '  docker: Error response from daemon: Get "https://registry-1.docker.io/v2/": context deadline exceeded.',
+    "  Run 'docker run --help' for more information",
+    '',
+    'Work dir:',
+    '  /data2/work/ab/cd1234'
+  ].join('\n')
+
+  assert.equal(isContainerOrEnvironmentFailureLog(dockerTimeoutLog), true)
+  const diagnostic = extractWrapperFailureDiagnostic(dockerTimeoutLog)
+  assert.ok(diagnostic)
+  assert.match(diagnostic, /Unable to find image 'biocontainers\/diann:v1\.8\.1_cv1'/)
+  assert.match(diagnostic, /context deadline exceeded/)
+  assert.doesNotMatch(diagnostic, /Run 'docker run --help'/)
+
+  const guidance = formatAsyncWrapperRecoveryGuidance({
+    profile: 'docker',
+    logTail: dockerTimeoutLog,
+    host: 'GPU'
+  })
+  assert.ok(guidance)
+  assert.match(guidance, /profile: "conda"/)
+
+  const formatted = formatJobStatus({
+    runId: 'wrun_test_1',
+    wrapperId: 'nf-core/modules/diann',
+    state: 'failed',
+    exitCode: 1,
+    profile: 'docker',
+    outDir: '/data2/out',
+    elapsedSeconds: 35,
+    progress: { started: 1, completed: 0, total: 1 },
+    logTail: dockerTimeoutLog,
+    remote: { host: 'GPU', runDir: '/data2/runs/wrun_test_1', executor: 'remote-background' }
+  })
+  assert.match(formatted, /\[Agent recovery guidance\]/)
+
+  // Unrelated script error should not emit container recovery guidance.
+  assert.equal(
+    formatAsyncWrapperRecoveryGuidance({
+      profile: 'docker',
+      logTail: 'ValueError: column sample_id not found in metadata.csv',
+      host: 'GPU'
+    }),
+    undefined
+  )
+})
+
+test('finishCompositionRun persists launchDiagnostic on failed runs for Background Jobs detail UI', () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'phi-run-diagnostic-'))
+  try {
+    const agentDir = join(workDir, 'agent')
+    const entry = {
+      wrapperDir: workDir,
+      componentDir: workDir,
+      manifest: {
+        id: 'nf-core/modules/comet',
+        name: 'comet',
+        description: 'Comet search',
+        inputs: {},
+        outputs: {}
+      }
+    } as unknown as WrapperCompositionEntry
+
+    const run = startCompositionRun({
+      entry,
+      params: { outdir: 'results' },
+      profile: 'singularity',
+      agentDir
+    })
+    finishCompositionRun({
+      run,
+      entry,
+      params: { outdir: 'results' },
+      outcome: 'failed',
+      exitCode: -1,
+      output:
+        'The cluster check failed on GPU: singularity / apptainer 在主机上不可用，无法直接运行所选 singularity profile。',
+      missingOutputs: [],
+      agentDir
+    })
+
+    const saved = readWrapperRun(run.runId, agentDir)
+    assert.ok(saved)
+    assert.equal(saved.state, 'failed')
+    assert.match(saved.launchDiagnostic ?? '', /singularity \/ apptainer 在主机上不可用/)
+  } finally {
+    rmSync(workDir, { recursive: true, force: true })
+  }
+})
+
+test('adversarial regressions: inherited preferred runtime resolves tool paths, guidance is not duplicated, and unprobed states are distinguished', () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'phi-adv-reg-'))
+  try {
+    const agentDir = join(workDir, 'agent')
+    const host = saveRemoteHostProfile(
+      { label: 'GPU Server', hostAlias: 'GPU' },
+      agentDir,
+      join(workDir, 'empty-ssh-config')
+    )
+    saveHostRemoteEnvironmentPaths(host.id, { docker: '/usr/local/bin/docker' }, agentDir)
+    saveHostPreferredWrapperRuntime(host.id, 'docker', agentDir)
+    const sshProject = {
+      id: 'proj-gpu-docker',
+      name: 'GPU Docker',
+      location: {
+        kind: 'ssh',
+        hostProfileId: host.id,
+        remoteRoot: '/data/proj',
+        canonicalRoot: '/data/proj'
+      },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z'
+    } as unknown as Project
+    const resolved = resolveProjectRemoteTarget(sshProject, undefined, agentDir)
+    assert.ok(!('reason' in resolved))
+    assert.equal(resolved.target.hpc?.runtime, 'docker')
+    assert.equal(resolved.target.hpc?.containerRuntimeBin, '/usr/local/bin/docker')
+
+    const guidance = formatRuntimeSelectionGuidance({
+      hostAlias: 'GPU',
+      requestedProfile: 'singularity',
+      profileExplicit: false
+    })
+    assert.match(guidance, /singularity \(Singularity \/ Apptainer\): unavailable/)
+    assert.match(guidance, /docker \(Docker\): not detected/)
+    assert.match(guidance, /conda \(Conda \/ Mamba \/ Micromamba\): not detected/)
+
+    // withAgentEnvironmentRecoveryGuidance must not append conflicting retry advice.
+    assert.equal(
+      withAgentEnvironmentRecoveryGuidance(guidance, { profile: 'singularity' }),
+      guidance
+    )
+
+    // Distinguish permanent runtime-missing failure from transient Docker Hub pull timeout.
+    assert.equal(
+      isRuntimeUnavailableFailureLog(
+        'The cluster check failed on GPU: singularity / apptainer 在主机上不可用'
+      ),
+      true
+    )
+    assert.equal(
+      isRuntimeUnavailableFailureLog(
+        'Get "https://registry-1.docker.io/v2/": context deadline exceeded'
+      ),
+      false
+    )
+  } finally {
+    rmSync(workDir, { recursive: true, force: true })
+  }
+})

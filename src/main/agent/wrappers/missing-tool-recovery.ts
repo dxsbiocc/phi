@@ -35,6 +35,10 @@ export interface RemoteWrapperToolRecoveryDependencies {
   save(tool: WrapperRecoverableTool, path: string): Promise<void>
   installNextflow(location?: string): Promise<string>
   installMicromamba?(location?: string): Promise<string>
+  onUnavailableRuntime?: (
+    tool: 'docker' | 'singularity',
+    report: RemoteDoctorReport
+  ) => string | undefined
   rerun(): Promise<RemoteDoctorReport>
 }
 
@@ -148,8 +152,18 @@ export async function recoverRemoteWrapperTools(
     const tool = requiredTool(current, input.profile)
     if (!tool) return { status: 'ready', report: current }
     const candidates = await dependencies.search(tool.id).catch(() => [])
+    const installable = canInstallTool(tool, dependencies)
+    if (
+      !installable &&
+      candidates.length === 0 &&
+      (tool.id === 'docker' || tool.id === 'singularity') &&
+      dependencies.onUnavailableRuntime
+    ) {
+      const guidance = dependencies.onUnavailableRuntime(tool.id, current)
+      if (guidance) return { status: 'blocked', error: guidance }
+    }
     const choice = await dependencies.prompt({
-      ...promptRequest(input, tool, candidates, canInstallTool(tool, dependencies)),
+      ...promptRequest(input, tool, candidates, installable),
       ...(rejectedPath ? { rejectedPath } : {})
     })
     rejectedPath = undefined
