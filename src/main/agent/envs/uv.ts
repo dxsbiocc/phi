@@ -196,6 +196,21 @@ export interface UvLockRootMetadata {
   normalizedLockText: string
 }
 
+const DEFAULT_UV_PYTHON_VERSION = '3.14'
+
+/**
+ * Extracts the target `major.minor` Python version from a `uv.lock` header's
+ * `requires-python` declaration (e.g. `"==3.14.*"` or `">=3.14,<3.15"` -> `"3.14"`).
+ */
+export function resolvePythonVersionFromLock(lockText: string): string | undefined {
+  const firstPkg = lockText.search(/^\[\[package\]\]\s*$/m)
+  const headerText = firstPkg >= 0 ? lockText.slice(0, firstPkg) : lockText
+  const reqMatch = headerText.match(/^\s*requires-python\s*=\s*"([^"]+)"/m)
+  if (!reqMatch) return undefined
+  const versionMatch = reqMatch[1].match(/(?:==|>=|~=|===)\s*(\d+\.\d+)/)
+  return versionMatch?.[1]
+}
+
 /**
  * Extracts the virtual/editable root package metadata from a uv.lock file so
  * `uv export --frozen` can recover when `pyproject.toml` is missing or its
@@ -288,15 +303,15 @@ async function swapStagingEnv(stagingEnv: string, envDir: string): Promise<void>
 
 async function ensureUvEnvironmentImpl(options: EnsureUvOptions): Promise<EnsureUvResult> {
   const emit = options.onProgress ?? (() => undefined)
-  const pythonVersion = options.pythonVersion ?? '3.12'
   const lockPath = join(options.specDir, 'uv.lock')
   if (!existsSync(lockPath)) {
     throw new Error(`missing uv.lock at ${lockPath}`)
   }
 
-  const lockDigest = createHash('sha256')
-    .update(await readFile(lockPath))
-    .digest('hex')
+  const lockText = await readFile(lockPath, 'utf8')
+  const pythonVersion =
+    options.pythonVersion ?? resolvePythonVersionFromLock(lockText) ?? DEFAULT_UV_PYTHON_VERSION
+  const lockDigest = createHash('sha256').update(lockText).digest('hex')
   const envDir = join(options.root, 'envs', options.envId)
   const venvDir = join(envDir, 'venv')
   const markerPath = join(envDir, '.phi-uv-ready.json')
@@ -342,7 +357,6 @@ async function ensureUvEnvironmentImpl(options: EnsureUvOptions): Promise<Ensure
       await runUv(exportArgs, { cwd: options.specDir, env: toolEnv })
     } catch (exportErr) {
       if (!isUvExportRootMismatchError(exportErr)) throw exportErr
-      const lockText = await readFile(lockPath, 'utf8')
       const rootMeta = parseUvLockRootMetadata(lockText)
       if (!rootMeta) throw exportErr
       const exportSpecDir = join(stagingEnv, 'export-spec')

@@ -1,0 +1,5 @@
+{
+  "platform": "darwin-x64",
+  "modules": [],
+  "reason": "Intel macOS (darwin-x64) is not supported for Python 3.14 uv environments (upstream scientific wheels dropped macosx_x86_64)"
+}

@@ -128,9 +128,14 @@ test('ensureModernBackendEnvironment broadcasts error state to top-bar broadcast
 
 test('phi:base@1 resolves cleanly for both modern uv dispatch and legacy describeEnvironment fallback', () => {
   const baseDir = join(process.cwd(), 'resources', 'runtime', 'environments', 'phi-base')
-  for (const platform of ['win32-x64', 'darwin-arm64', 'darwin-x64', 'linux-x64'] as const) {
+  for (const platform of ['win32-x64', 'darwin-arm64', 'linux-x64'] as const) {
     const resolved = detectEnvironmentBackend(baseDir, platform)
     assert.equal(resolved.backend, 'uv')
+  }
+  const intelMac = detectEnvironmentBackend(baseDir, 'darwin-x64')
+  assert.equal(intelMac.backend, 'unavailable')
+  if (intelMac.backend === 'unavailable') {
+    assert.equal(intelMac.record.platform, 'darwin-x64')
   }
   const legacyDesc = describeEnvironment('phi:base@1', { platform: 'darwin-arm64' })
   assert.equal(legacyDesc.ref, 'phi:base@1')

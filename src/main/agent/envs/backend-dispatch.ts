@@ -40,7 +40,7 @@ function unavailableCandidates(platform: PhiPlatform): string[] {
 /**
  * Resolves which environment backend should materialize `specDir` on `platform`:
  * 1. Explicit `<platform>.unavailable.json` -> unavailable (with reason & alternative)
- * 2. `uv.lock` -> uv (all 4 platforms)
+ * 2. `uv.lock` -> uv (supported platforms; e.g. darwin-x64 may be gated by step 1)
  * 3. `r.lock.json` on Windows/macOS -> phi-r (preferred pre-locked path)
  * 4. `r.yaml` on Windows/macOS -> phi-r (spec fallback when r.lock.json is absent)
  * 5. Otherwise -> legacy conda backend (Linux R always uses conda)

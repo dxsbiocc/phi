@@ -10,6 +10,7 @@ import {
   buildUvToolEnv,
   ensureUvEnvironment,
   parseUvLockRootMetadata,
+  resolvePythonVersionFromLock,
   venvPythonPath,
   type UvProgressEvent
 } from '../src/main/agent/envs/uv'
@@ -79,6 +80,7 @@ test('ensureUvEnvironment enforces --require-hashes --only-binary :all:, support
     assert.equal(res1.created, true)
     assert.equal(calls.length, 3)
     assert.equal(calls[0][0], 'venv')
+    assert.equal(calls[0][calls[0].indexOf('--python') + 1], '3.14')
     assert.ok(calls[0].includes('--managed-python'))
     assert.ok(calls[0].includes('--relocatable'))
     assert.equal(calls[1][0], 'export')
@@ -189,4 +191,16 @@ test('ensureUvEnvironment recovers when uv export panics with could not find roo
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('resolvePythonVersionFromLock extracts Python minor version from uv.lock requires-python', () => {
+  assert.equal(
+    resolvePythonVersionFromLock('version = 1\nrequires-python = "==3.14.*"\n\n[[package]]\n'),
+    '3.14'
+  )
+  assert.equal(
+    resolvePythonVersionFromLock('version = 1\nrequires-python = ">=3.12,<3.13"\n\n[[package]]\n'),
+    '3.12'
+  )
+  assert.equal(resolvePythonVersionFromLock('version = 1\n\n[[package]]\n'), undefined)
 })
