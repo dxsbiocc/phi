@@ -198,7 +198,7 @@ function checkedSnapshot(value: unknown): JobHistorySnapshot | undefined {
   }
 }
 
-/** Only display metadata is retained: never commands, task prompts, logs, errors or configs. */
+/** Only display metadata is retained: safe command summaries, never raw args, prompts, logs, errors or configs. */
 function snapshotOf(item: LiveBackgroundJob): JobHistorySnapshot | undefined {
   if (item.active) return undefined
   const status = jobStatus(item)
@@ -218,7 +218,7 @@ function snapshotOf(item: LiveBackgroundJob): JobHistorySnapshot | undefined {
     key: item.key,
     sourceKind: item.kind,
     timestamp: item.timestamp,
-    title: item.kind === 'shell' ? jobsCopy.backgroundCommand : jobTitle(item),
+    title: jobTitle(item),
     source: jobSource(item) || (item.kind === 'agent' ? 'Agent' : jobsCopy.backgroundCommand),
     status,
     fields,

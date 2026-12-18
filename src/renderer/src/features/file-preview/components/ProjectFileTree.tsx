@@ -237,13 +237,20 @@ export function ProjectFileTree({
     [onListDirectory, treeScope]
   )
 
+  const retryDirectory = useCallback(
+    (path: string): void => {
+      setDirectories((prev) => ({ ...prev, [path]: { status: 'loading' } }))
+      if (path !== rootPath) loadDirectory(path)
+    },
+    [loadDirectory, rootPath]
+  )
+
   const ensureDirectoryLoaded = useCallback(
     (path: string): void => {
       if (directories[path]) return
-      setDirectories((prev) => ({ ...prev, [path]: { status: 'loading' } }))
-      loadDirectory(path)
+      retryDirectory(path)
     },
-    [directories, loadDirectory]
+    [directories, retryDirectory]
   )
 
   const rootStatus = directories[rootPath]?.status
@@ -295,9 +302,12 @@ export function ProjectFileTree({
         }
         return next
       })
-      if (!isExpanded) ensureDirectoryLoaded(path)
+      if (!isExpanded) {
+        if (directories[path]?.status === 'error') retryDirectory(path)
+        else ensureDirectoryLoaded(path)
+      }
     },
-    [ensureDirectoryLoaded, expandedPaths]
+    [directories, ensureDirectoryLoaded, expandedPaths, retryDirectory]
   )
 
   const actions = useFileTreeActions({
@@ -595,7 +605,13 @@ export function ProjectFileTree({
     (row: FileTreeRowDescriptor): ReactNode => {
       switch (row.kind) {
         case 'error':
-          return <FileTreeErrorRow path={row.path} message={row.message} />
+          return (
+            <FileTreeErrorRow
+              path={row.path}
+              message={row.message}
+              onRetry={() => retryDirectory(row.path)}
+            />
+          )
         case 'empty':
           return <FileTreeEmptyRow path={row.path} depth={row.depth} isEmpty={row.isEmpty} />
         case 'truncated':
@@ -654,6 +670,7 @@ export function ProjectFileTree({
       onOpenFile,
       onDropLocalPaths,
       onSelectDirectory,
+      retryDirectory,
       rootPath,
       toggleDirectory
     ]

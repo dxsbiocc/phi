@@ -3,6 +3,7 @@ import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 
 import { PhiIcons } from '../icons'
 import { workspacePanelText } from '../layout'
+import { OverlayScroll } from './OverlayScroll'
 
 const ChevronIcon = PhiIcons.action.expand
 
@@ -11,6 +12,7 @@ const GROUP_HEADER_SX = {
   width: '100%',
   minWidth: 0,
   minHeight: 60,
+  flexShrink: 0,
   boxSizing: 'border-box'
 } as const
 
@@ -62,12 +64,34 @@ const PILL_DIGIT_SX = {
 } as const
 
 const GROUP_CONTENT_SX: SxProps<Theme> = (theme) => ({
+  flex: '0 1 auto',
   pt: 0.5,
   pb: 1,
   px: 1,
   borderTop: 1,
   borderColor: alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.08 : 0.06)
 })
+
+const GROUP_COLLAPSE_BASE_SX = {
+  display: 'flex',
+  flexDirection: 'column',
+  minHeight: 0,
+  overflow: 'hidden',
+  '& .MuiCollapse-wrapper': {
+    display: 'flex',
+    flexDirection: 'column',
+    minHeight: 0,
+    flex: '0 1 auto',
+    overflow: 'hidden'
+  },
+  '& .MuiCollapse-wrapperInner': {
+    display: 'flex',
+    flexDirection: 'column',
+    minHeight: 0,
+    flex: '0 1 auto',
+    overflow: 'hidden'
+  }
+} as const
 
 const GROUP_CHEVRON_SX = {
   display: 'inline-flex',
@@ -99,8 +123,9 @@ export interface BackgroundJobGroupProps {
 }
 
 /**
- * A titled, collapsible accordion section of a side-panel list. Background Jobs
- * and Messages share it; the data attribute keeps the jobs list addressable.
+ * A titled, collapsible accordion section of a side-panel list. Each expanded
+ * section constrains itself inside the parent viewport and scrolls internally
+ * so sibling headers never get pushed off-screen.
  */
 export function BackgroundJobGroup({
   id,
@@ -118,7 +143,15 @@ export function BackgroundJobGroup({
   return (
     <Box
       data-phi-background-job-group={id}
-      sx={{ minWidth: 0, ...(divider ? { borderTop: 1, borderColor: 'divider' } : null) }}
+      sx={{
+        minWidth: 0,
+        minHeight: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        flex: expanded ? '0 1 auto' : '0 0 auto',
+        overflow: 'hidden',
+        ...(divider ? { borderTop: 1, borderColor: 'divider' } : null)
+      }}
     >
       <Stack direction="row" spacing={0.5} sx={GROUP_HEADER_SX}>
         <ButtonBase
@@ -173,8 +206,18 @@ export function BackgroundJobGroup({
         </ButtonBase>
         {action}
       </Stack>
-      <Collapse in={expanded} id={contentId}>
-        <Box sx={GROUP_CONTENT_SX}>{children}</Box>
+      <Collapse
+        in={expanded}
+        id={contentId}
+        sx={{ ...GROUP_COLLAPSE_BASE_SX, flex: expanded ? '0 1 auto' : '0 0 auto' }}
+      >
+        <OverlayScroll
+          data-phi-background-job-group-scroll={id}
+          sx={{ flex: '0 1 auto', minHeight: 0 }}
+          contentSx={GROUP_CONTENT_SX}
+        >
+          {children}
+        </OverlayScroll>
       </Collapse>
     </Box>
   )

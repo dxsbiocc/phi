@@ -9,18 +9,18 @@ import type {
 import { readAppUiLanguage } from './app-settings'
 import { getRemoteHostProfile, remoteConnectionConfigForProfile } from './remote-hosts'
 import {
-  connectRemoteSshSession,
   shellQuote,
   type RemoteConnectionConfig,
   type RemoteSshSession
 } from './wrappers/remote-ssh-session'
+import { connectSharedSshSession } from './wrappers/shared-ssh-connection'
 
 const PROTOCOL = 'phi-directory-list-v1'
 const CREATE_PROTOCOL = 'phi-directory-create-v1'
 const MAX_ENTRIES = 1_000
 const MAX_PATH_BYTES = 4_096
 const MAX_OUTPUT_BYTES = 1024 * 1024
-const LIST_TIMEOUT_MS = 5_000
+const LIST_TIMEOUT_MS = 15_000
 
 export interface RemoteDirectoryBrowserDependencies {
   agentDir?: string
@@ -183,12 +183,14 @@ export async function listRemoteProjectDirectories(
     dependencies.sshConfigPath
   )
   if (!profile) throw new Error('SSH 服务器档案不存在或不可用')
-  const connect = dependencies.connectImpl ?? connectRemoteSshSession
-  const session = await connect({
+  const config: RemoteConnectionConfig = {
     ...remoteConnectionConfigForProfile(profile),
-    readyTimeoutMs: 10_000,
+    readyTimeoutMs: 15_000,
     execTimeoutMs: LIST_TIMEOUT_MS
-  })
+  }
+  const session = dependencies.connectImpl
+    ? await dependencies.connectImpl(config)
+    : await connectSharedSshSession(config)
   try {
     const command = buildRemoteDirectoryListCommand(request.path)
     const result = session.execBounded
@@ -296,12 +298,14 @@ export async function createRemoteProjectDirectory(
       isZh ? 'SSH 服务器档案不存在或不可用' : 'SSH server profile was not found or is unavailable.'
     )
   }
-  const connect = dependencies.connectImpl ?? connectRemoteSshSession
-  const session = await connect({
+  const config: RemoteConnectionConfig = {
     ...remoteConnectionConfigForProfile(profile),
-    readyTimeoutMs: 10_000,
+    readyTimeoutMs: 15_000,
     execTimeoutMs: LIST_TIMEOUT_MS
-  })
+  }
+  const session = dependencies.connectImpl
+    ? await dependencies.connectImpl(config)
+    : await connectSharedSshSession(config)
   try {
     const command = buildRemoteDirectoryCreateCommand(request.parentPath, request.name)
     const result = session.execBounded

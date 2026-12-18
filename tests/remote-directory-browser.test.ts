@@ -278,7 +278,7 @@ test('transport bounds output and rejects truncated output before parsing', asyn
     const session = await sample.connectImpl()
     session.execBounded = async (_, options): Promise<RemoteExecBoundedResult> => {
       assert.equal(options.maxOutputBytes, 1024 * 1024)
-      assert.equal(options.timeoutMs, 5000)
+      assert.equal(options.timeoutMs, 15_000)
       return { ...success('partial'), stdoutTruncated: true, stderrTruncated: false }
     }
     await assert.rejects(

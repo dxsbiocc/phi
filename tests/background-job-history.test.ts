@@ -65,7 +65,7 @@ function terminalJobs(): LiveBackgroundJob[] {
     sessionPath: 'phi-session:session-1',
     sessionTitle: 'Sample analysis',
     state: 'failed',
-    command: 'PRIVATE_COMMAND_TOKEN',
+    command: 'colabfold_batch --token PRIVATE_COMMAND_TOKEN --input /secret/fasta',
     output: 'PRIVATE_SHELL_LOG',
     startedAt: start,
     completedAt: end
@@ -228,7 +228,10 @@ test('terminal metadata from all seven sources survives a real storage round-tri
     new Set(restored.recent.map((item) => item.kind === 'history' && item.snapshot.sourceKind)),
     new Set(['agent', 'shell', 'wrapper', 'environment', 'connector', 'upload', 'jupyter'])
   )
-  assert.equal(jobTitle(restored.recent.find((item) => item.key.startsWith('shell:'))!), '后台命令')
+  assert.equal(
+    jobTitle(restored.recent.find((item) => item.key.startsWith('shell:'))!),
+    'colabfold_batch'
+  )
 })
 
 test('a new renderer origin merges durable task history with its own local records', () => {
@@ -627,7 +630,7 @@ test('new background export metadata uses localized titles and redaction markers
     history.observe([...live.recent, ...terminalJobs().filter((item) => item.kind === 'shell')])
     assert.doesNotMatch(storage.value!, /private-title-token|private-bearer-value|PRIVATE_/)
     assert.ok(storage.value!.includes(language === 'en' ? '[redacted]' : '[已隐藏]'))
-    assert.ok(storage.value!.includes(language === 'en' ? 'Background command' : '后台命令'))
+    assert.ok(storage.value!.includes('colabfold_batch'))
   }
   setUiLanguage('zh-CN')
 })

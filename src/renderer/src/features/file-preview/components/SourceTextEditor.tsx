@@ -160,9 +160,10 @@ export function SourceTextEditor(props: SourceTextEditorProps): React.JSX.Elemen
           '.cm-content': { padding: '12px 0', caretColor: theme.palette.text.primary },
           '.cm-line': { padding: '0 16px' },
           '.cm-gutters': {
-            backgroundColor: 'transparent',
+            backgroundColor: theme.palette.background.paper,
             color: theme.palette.text.disabled,
-            border: 'none'
+            border: 'none',
+            borderRight: `1px solid ${alpha(theme.palette.divider, 0.7)}`
           },
           '.cm-lineNumbers .cm-gutterElement': { padding: '0 8px 0 12px', minWidth: '36px' },
           '.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground':

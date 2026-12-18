@@ -1,6 +1,6 @@
 import { filePreviewCopy } from '../lib/filePreviewUiCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { Alert, Box, CircularProgress, Typography } from '@mui/material'
+import { Alert, Box, Button, CircularProgress, Typography } from '@mui/material'
 
 export function FileTreeLoadingIndicator({ label }: { label: string }): React.JSX.Element {
   useUiLanguage()
@@ -17,10 +17,12 @@ export function FileTreeLoadingIndicator({ label }: { label: string }): React.JS
 
 export function FileTreeErrorRow({
   path,
-  message
+  message,
+  onRetry
 }: {
   path: string
   message: string
+  onRetry?: () => void
 }): React.JSX.Element {
   useUiLanguage()
   return (
@@ -28,8 +30,21 @@ export function FileTreeErrorRow({
       <Alert
         severity="error"
         variant="outlined"
+        action={
+          onRetry ? (
+            <Button
+              size="small"
+              color="inherit"
+              onClick={onRetry}
+              sx={{ minWidth: 0, px: 0.75, py: 0.25, fontSize: '0.75rem', whiteSpace: 'nowrap' }}
+            >
+              {filePreviewCopy.retry}
+            </Button>
+          ) : undefined
+        }
         sx={{
           minWidth: 0,
+          alignItems: 'center',
           '& .MuiAlert-message': {
             minWidth: 0,
             overflowWrap: 'anywhere',
