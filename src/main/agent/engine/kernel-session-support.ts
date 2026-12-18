@@ -383,6 +383,8 @@ export interface KernelSessionFactoryOptions {
   readonly reconnectBackoffMs?: readonly number[]
   readonly snapshotBusyRetryBackoffMs?: readonly number[]
   readonly earlyCompletionLimit?: number
+  /** Closes an execution host (including SSH reverse tunnels and gateway lease) after it has 0 live sessions for this long. */
+  readonly idleHostTtlMs?: number
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
   readonly onBindingRegistered?: (binding: {
     readonly hostKey: string

@@ -12,6 +12,9 @@ import {
 // sshd allows 10 sessions per connection by default, and each command or stdio channel takes one.
 const MAX_STDIO_PER_CONNECTION = 3
 export const MAX_COMMANDS_PER_CONNECTION = 6
+// Interactive flows (e.g. remote directory browser / project creation) may open at most one
+// overflow ControlMaster when the primary connection's command slots are saturated by active runs.
+const MAX_COMMAND_OVERFLOW_CONNECTIONS = 2
 // A shared connection serves callers with different limits, so it uses the longest any of them sets.
 const READY_TIMEOUT_MS = 20_000
 const EXEC_TIMEOUT_MS = 30_000
@@ -22,6 +25,12 @@ type ConnectSsh = (config: RemoteConnectionConfig) => Promise<RemoteSshSession>
 export interface SharedSshSessionOptions {
   /** Maximum time a command may wait for a shared command slot before failing pre-dispatch. */
   readonly queueTimeoutMs?: number
+  /**
+   * When true and all existing connections for this server have saturated command slots,
+   * open an overflow ControlMaster (up to MAX_COMMAND_OVERFLOW_CONNECTIONS) so interactive
+   * operations like project creation do not starve behind busy background tasks.
+   */
+  readonly allowCommandOverflow?: boolean
 }
 
 interface QueueEntry {
@@ -34,6 +43,7 @@ interface SharedConnection {
   stdioChannels: number
   commands: number
   retired: boolean
+  inFlightAlive?: Promise<boolean>
   readonly waiting: Set<QueueEntry>
 }
 
@@ -175,12 +185,33 @@ function selectReusableConnection(
   hasRoom: (shared: SharedConnection) => boolean,
   reservation?: SlotReservation
 ): SharedConnection | undefined {
+  let best: SharedConnection | undefined
   for (const shared of connectionsByServer.get(key) ?? []) {
     if (shared.retired || !hasRoom(shared)) continue
-    reservation?.reserve(shared)
-    return shared
+    if (!best || shared.commands + shared.waiting.size < best.commands + best.waiting.size) {
+      best = shared
+    }
+  }
+  if (best) {
+    reservation?.reserve(best)
+    return best
   }
   return undefined
+}
+
+function checkSharedConnectionAlive(candidate: SharedConnection): Promise<boolean> {
+  if (candidate.retired) return Promise.resolve(false)
+  if (candidate.inFlightAlive) return candidate.inFlightAlive
+  const probe = candidate.session
+    .then((session) => session.isAlive?.() ?? true)
+    .catch(() => false)
+    .finally(() => {
+      if (candidate.inFlightAlive === probe) {
+        candidate.inFlightAlive = undefined
+      }
+    })
+  candidate.inFlightAlive = probe
+  return probe
 }
 
 /** A connection whose master died can't recover, so it leaves the pool and the caller gets a new one. */
@@ -194,9 +225,7 @@ async function acquire(
   for (;;) {
     const candidate = selectReusableConnection(key, hasRoom, reservation)
     if (!candidate) break
-    const alive = await candidate.session
-      .then((session) => session.isAlive?.() ?? true)
-      .catch(() => false)
+    const alive = await checkSharedConnectionAlive(candidate)
     if (alive && !candidate.retired) return candidate
     reservation?.release(candidate)
     if (!alive) retire(key, candidate, config.host, 'not_answering')
@@ -528,7 +557,18 @@ export async function connectSharedSshSession(
   options?: SharedSshSessionOptions
 ): Promise<RemoteSshSession> {
   const key = serverKey(config)
-  const primary = await acquire(key, config, connect, () => true)
+  const allowCommandOverflow = options?.allowCommandOverflow === true
+  const hasCommandRoom = (candidate: SharedConnection): boolean => {
+    if (!allowCommandOverflow) return true
+    if (candidate.commands < MAX_COMMANDS_PER_CONNECTION && candidate.waiting.size === 0) {
+      return true
+    }
+    const activePoolSize = (connectionsByServer.get(key) ?? []).filter(
+      (entry) => !entry.retired
+    ).length
+    return activePoolSize >= MAX_COMMAND_OVERFLOW_CONNECTIONS
+  }
+  const primary = await acquire(key, config, connect, hasCommandRoom)
   const session = await primary.session
   const cleanups = new Set<() => Promise<void>>()
   const closeController = new AbortController()

@@ -190,7 +190,7 @@ export async function listRemoteProjectDirectories(
   }
   const session = dependencies.connectImpl
     ? await dependencies.connectImpl(config)
-    : await connectSharedSshSession(config)
+    : await connectSharedSshSession(config, undefined, { allowCommandOverflow: true })
   try {
     const command = buildRemoteDirectoryListCommand(request.path)
     const result = session.execBounded
@@ -305,7 +305,7 @@ export async function createRemoteProjectDirectory(
   }
   const session = dependencies.connectImpl
     ? await dependencies.connectImpl(config)
-    : await connectSharedSshSession(config)
+    : await connectSharedSshSession(config, undefined, { allowCommandOverflow: true })
   try {
     const command = buildRemoteDirectoryCreateCommand(request.parentPath, request.name)
     const result = session.execBounded

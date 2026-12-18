@@ -397,12 +397,23 @@ export async function withAuthorizedRemoteWorkspacePath<T>(
         projectId: request.projectId,
         execTimeoutMs: dependencies.execTimeoutMs ?? 10_000
       })
-    : await (dependencies.connectImpl ?? connectSharedSshSession)({
-        ...remoteConnectionConfigForProfile(profile),
-        readyTimeoutMs: 20_000,
-        execTimeoutMs: dependencies.execTimeoutMs ?? 10_000,
-        ...(dependencies.userInitiated ? { userInitiated: true } : {})
-      })
+    : dependencies.connectImpl
+      ? await dependencies.connectImpl({
+          ...remoteConnectionConfigForProfile(profile),
+          readyTimeoutMs: 20_000,
+          execTimeoutMs: dependencies.execTimeoutMs ?? 10_000,
+          ...(dependencies.userInitiated ? { userInitiated: true } : {})
+        })
+      : await connectSharedSshSession(
+          {
+            ...remoteConnectionConfigForProfile(profile),
+            readyTimeoutMs: 20_000,
+            execTimeoutMs: dependencies.execTimeoutMs ?? 10_000,
+            ...(dependencies.userInitiated ? { userInitiated: true } : {})
+          },
+          undefined,
+          dependencies.userInitiated ? { allowCommandOverflow: true } : undefined
+        )
   try {
     dependencies.onConnected?.(session)
     let path: string

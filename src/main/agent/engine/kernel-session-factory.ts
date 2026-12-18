@@ -89,6 +89,7 @@ export type {
 } from './kernel-session-support'
 
 const MAX_EARLY_EVENT_SESSIONS = 64
+export const DEFAULT_IDLE_HOST_TTL_MS = 5 * 60 * 1000
 
 type HostBindingLifecycleObserver = {
   onBindingRegistered?: (binding: {
@@ -129,8 +130,46 @@ export class KernelSessionFactory implements RoutedSessionFactory {
       payload?: Record<string, JsonValue>
     }>
   >()
+  private readonly idleHostTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly idleHostTtlMs: number
 
-  constructor(private readonly options: KernelSessionFactoryOptions) {}
+  constructor(private readonly options: KernelSessionFactoryOptions) {
+    const rawTtl = options.idleHostTtlMs
+    this.idleHostTtlMs =
+      rawTtl === undefined
+        ? DEFAULT_IDLE_HOST_TTL_MS
+        : Number.isFinite(rawTtl) && rawTtl > 0
+          ? Math.floor(rawTtl)
+          : 0
+  }
+
+  activeHostCount(): number {
+    return this.hosts.size
+  }
+
+  private cancelIdleHostClose(hostKey: string): void {
+    const timer = this.idleHostTimers.get(hostKey)
+    if (!timer) return
+    clearTimeout(timer)
+    this.idleHostTimers.delete(hostKey)
+  }
+
+  private scheduleIdleHostClose(hostKey: string): void {
+    if (this.idleHostTtlMs <= 0) return
+    if (this.idleHostTimers.has(hostKey)) return
+    if (this.hasLiveSessions(hostKey) || this.pendingByHost.has(hostKey)) return
+    const timer = setTimeout(() => {
+      this.idleHostTimers.delete(hostKey)
+      if (this.hasLiveSessions(hostKey) || this.pendingByHost.has(hostKey)) return
+      const host = this.hosts.get(hostKey)
+      if (!host) return
+      this.hosts.delete(hostKey)
+      this.clearEarlyEventsForHost(hostKey)
+      void host.close().catch(() => undefined)
+    }, this.idleHostTtlMs)
+    timer.unref?.()
+    this.idleHostTimers.set(hostKey, timer)
+  }
 
   rpcTimeoutMs(method: string): number | undefined {
     return kernelRpcTimeoutMs(method, this.options.rpcTimeouts)
@@ -170,6 +209,21 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     const { reference } = source
     const sourceParams = this.forkSourceParams(source, params.path)
     const host = this.hostFor(sourceParams)
+    try {
+      return await this.runHistoryForkOnHost(params, reference, sourceParams, host)
+    } finally {
+      if (!this.hasLiveSessions(host.key) && !this.pendingByHost.has(host.key)) {
+        this.scheduleIdleHostClose(host.key)
+      }
+    }
+  }
+
+  private async runHistoryForkOnHost(
+    params: PhiHistoryForkParams,
+    reference: KernelRuntimeRef,
+    sourceParams: PhiSessionCreateParams,
+    host: KernelExecutionHost
+  ): Promise<PhiHistoryForkResult> {
     const client = await host.client(sourceParams, new AbortController().signal)
     if (
       (host.currentConnection()?.greeting.protocol.minor ?? 0) < SESSION_FORK_CUT_PROTOCOL_MINOR
@@ -836,6 +890,10 @@ export class KernelSessionFactory implements RoutedSessionFactory {
   }
 
   async stop(): Promise<void> {
+    for (const timer of this.idleHostTimers.values()) {
+      clearTimeout(timer)
+    }
+    this.idleHostTimers.clear()
     await Promise.allSettled([...this.hosts.values()].map((host) => host.close()))
     this.hosts.clear()
     this.earlyEvents.clear()
@@ -843,6 +901,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
   }
 
   private notifyBindingRegistered(binding: SessionBinding): void {
+    this.cancelIdleHostClose(binding.hostKey)
     const info = {
       hostKey: binding.hostKey,
       kernelSessionId: binding.kernelSessionId,
@@ -872,6 +931,9 @@ export class KernelSessionFactory implements RoutedSessionFactory {
       }
       this.options.onBindingRemoved?.(info)
       this.hostBindingObservers.get(binding.hostKey)?.onBindingRemoved?.(info)
+      if (!this.hasLiveSessions(binding.hostKey) && !this.pendingByHost.has(binding.hostKey)) {
+        this.scheduleIdleHostClose(binding.hostKey)
+      }
     }
   }
 
@@ -982,6 +1044,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
   private hostFor(params: PhiSessionCreateParams): KernelExecutionHost {
     const remote = params.remoteProject
     const key = remote ? `ssh:${remote.location.hostProfileId}` : `local:${params.agentDir}`
+    this.cancelIdleHostClose(key)
     const existing = this.hosts.get(key)
     if (existing) return existing
     const launcher = remote ? this.options.launchRemote : this.options.launchLocal

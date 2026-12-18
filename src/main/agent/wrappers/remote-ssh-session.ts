@@ -739,7 +739,7 @@ export async function connectRemoteSshSession(
           spawnImpl,
           'ssh',
           buildControlArgs(host, controlPath, 'check', config),
-          2_000,
+          5_000,
           MAX_CONTROL_OUTPUT_BYTES
         ).catch(() => null)
         return check?.code === 0
