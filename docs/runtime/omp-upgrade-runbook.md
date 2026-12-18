@@ -1,6 +1,6 @@
 # OMP 升级操作手册
 
-更新日期：2026-10-16。适用于 Phi 桌面 SDK、原生模块及远程 OMP 运行时的同步升级。
+更新日期：2026-12-18。适用于 Phi 桌面 SDK、原生模块及远程 OMP 运行时的同步升级。
 
 本手册对应 OMP 计划的 T17／阶段 5。升级应保持 [internal beta 的本地会话可靠性、审批和可恢复历史](../roadmap/internal-beta-implementation.md)，不附带新 UI、公共分发或无关迁移。
 
@@ -252,3 +252,52 @@ T10b 最终自动化补证（`e4447c5d`）：全套串行 4930 项，4905 通过
 可信环境 channel 保序、Notebook starting 准入与 bounded child publication 分别按 `81ab246c`／`ed7cd6a6`／`d7730679` 保留相关回归和独立审查；coherent 固定版本 `db18ec7c` 已本地合入 main，保留其他工作、未推送。publisher 的 9→3 夹具回归之后，同源实机阶段诊断已确认 3 个 metadata 命令及 4 次上传全完成（5.554 秒），真实 RPC ready/attestation 到达而 attach 在后续确认超时，0 ordinary prompt；这仍不签整体启动或原 child-enabled R8 已通过。原 R8 初始 attach 50.982 秒超时、node3 extension 原 900 秒超时及探针/根回收、services 第四轮环境拒绝的通用 delivery error 继续按原场景和期限诊断，不放宽断言或重建已有 T12–T15。标准全量尚未执行，后续结果必须绑定其真实固定候选。
 
 本地压缩使用明确 synthetic usage；上传续传只证明受控 caller abort；GUI139 的 Cursor 短轮不证明独立 API key/OAuth 路径，中文 paste/实拖动/collapse/正常 quit 不证明 full IME、有效 draft/解释或崩溃清理。原始 receipt 与阶段性账本当前在 gitignored `.omx/`，不是随仓库分发的长期附件。上述修复可作为有独立验证的 T16 增量交付，任务继续；T11 opaque、默认 OFF、完整双主机 R8 与 T18 稳定周期门不变。
+
+## 10. OMP 19.7.1 + Bun 1.4.5 升级记录（2026-12-18）
+
+本次升级在隔离工作树分支 `chore/upgrade-omp-19-7`（基线 `main` `594594c1`）完成，尚未合入 `main`。完整升级计划与 Spike 发现见 [OMP 19.7.1 升级计划](./omp-19.7-upgrade-plan.md)。
+
+### 提交链与依赖变更
+
+- **提交记录**：`5e575150`（升级计划与基线/Spike）→ `de39dba9`（捆绑 Bun `1.3.14` → `1.4.5`）→ `92d89a16`（`@oh-my-pi/*` 全部 18 个包精确升级至 `19.7.1` 及内核/MCP/后台作业适配）。
+- **Patches 更新**：移除旧 `18.10.3` 补丁，重生成 `patches/@oh-my-pi%2Fpi-ai@19.7.1.patch`（3 文件：`cursor.ts`、`types.ts`、`event-stream.ts`）与 `patches/@oh-my-pi%2Fpi-coding-agent@19.7.1.patch`（9 文件：`job-control.ts`、`cursor.ts`、`session-id.ts`、`agent-protocol.ts`、`registry-helpers.ts`、`messaging.ts`、`agent-registry.ts`、`eval-runner.ts`、`output-manager.ts`）。
+- **引擎边界白名单（`scripts/engine-boundary-allowlist.json`）**：移除 `src/main/agent/engine/in-process/subagents.ts` 旧路径；将 `owned-stdio-transports.ts`（`mcp/transports/stdio` → `mcp/host/stdio-upstream`）、`tests/helpers/ownedStdioScopeFixture.ts`（增 `daemon/children`）及 `omp-internals.ts`（`session/compaction-methods` → `session/compaction` + `session/compaction/registry`）迁移至 `19.7.1` 模块路径。白名单总计 `48` 个文件（`3761` 扫描文件，`84` kernel 文件）。
+
+### 关键运行时适配
+
+- **Settings 工具路由**：`settings.ts` 显式关闭 `tools.commands` 与 `mcp.evalNamespaces`，避免 OMP `19.7.1` 将 `mcp__*` 工具改路由至 bash CLI 命令或 eval 命名空间。
+- **MCP stdio 与桌面运行时**：`configured-stdio-tools.ts` 启用 `live: true`；`mcp-profile.ts` / `mcp-runtime.ts` 将 `startupTimeoutMs` 设为 `15_000`；显式重新启用改为调用 `reconnectServer(name, { manual: true })` 绕过 `McpStore` 30 天缓存；`OwnedStdioTransportScope` 补充 spawn-spec 回退与重启后 `pending` 连接跟踪；`desktop-mcp-runtime.ts` 接入 `onProgress` 回调并增加 100ms `unref()` `watcherPoll` 以规避 Bun `1.4.5` macOS `fs.watch` 漏报覆盖写。
+- **Bash 后台作业与 `EPERM` 防护**：因上游移除 `async: true`，后台化改由 `&` 触发，`process-ownership.ts` 建立 `details.backgroundJobs` → `toolCallId` 映射，`process-cleanup.ts` 支持 `process.adoptablePid` 与映射查询；`orphaned-shell-jobs.ts`、`process-cleanup.ts`、`cluster-job-reaper.ts` 对 `execFile` 包裹同步 `try/catch` 以兼容 Bun `1.4.5` 同步抛出 `EPERM`。
+- **Kernel 退出时序**：`src/kernel/main.ts` 将 `HOST_EXIT_CLEANUP_TIMEOUT_MS` 由 `1000ms` 降至 `600ms`（严格小于 `LOCAL_KERNEL_CLOSE_PHASE_MS = 900ms`），确保中止原生 bash 后 `stdin-eof` 阶段干净退出。
+
+### 自动化门禁与体积实测（基线 `92d89a16`）
+
+| 检查项 | 结果 | 关键数据 |
+| --- | --- | --- |
+| 类型检查 | 通过（退出码 0） | `bun run typecheck` + `tsc --noEmit -p tests/engine-contract/tsconfig.json` |
+| Lint 与边界 | 通过（退出码 0） | 0 错误、`1760/1760` 警告；`src/main/index.ts` `3982/3985` 行、`session-creation.ts` `998` 行、`process-ownership.ts` `1000` 行；`src/` 与 `scripts/` 零版本后缀 |
+| 应用与内核构建 | 通过（退出码 0） | `bun run build` `16.87s`；`build:kernel --target darwin-arm64` `887ms`（`ompVersion: 19.7.1`、`nativeVersion: 19.7.1`、`bunVersion: 1.4.5`） |
+| `darwin-arm64` 体积 | 已核对 | `phi-kernel` `137,540,226 B`（131.2 MiB，较 `18.10.3` 134 MiB **-2.1%**）；`pi_natives.darwin-arm64.node` `144,422,800 B`（137.7 MiB，较 `18.10.3` 94 MiB **+46.9%**，源于上游 `brush-shell`/`pi-natives` 新增模块）；`win32-x64` 待 CI |
+| 全量测试（Run #2） | 见下方边界说明 | `caffeinate -is -- bun run test`：`10,270` 项 / `42` 套件 / `10,245` 通过 / `7` 失败 / `0` 取消 / `18` 跳过 / `0` todo / `549.0s`（较基线 `728.1s` **-24.6%**） |
+
+### 失败项归因与沙箱边界
+
+全量测试 Run #2（日志 `/tmp/phi-omp-19-7-full-test-run2.log`）中的 7 项失败分为两类：
+
+1. **已修复并通过定向复验的 2 项负载偶发失败**：`tests/engine-model-gateway-cloud-parity.test.ts` 定向 `11/11` 通过；`tests/mcp-stdio-tools.test.ts` 定向 `22/22` 通过，其中 `persistent worker sessions retain managed MCP leases` 连续 `3/3` 通过。
+2. **5 项 macOS Seatbelt 沙箱环境阻塞（非升级回归，须在宿主机沙箱外复跑确认）**：
+   - `tests/notebook-editor-retention.test.ts`（Seatbelt 阻断 `Electron.app`）
+   - `tests/notebook-markdown-editor-interactions.test.ts`（Seatbelt 阻断 `Electron.app`）
+   - `tests/runtime-sidebar-hover.test.ts`（Seatbelt 阻断 `Electron.app`）
+   - `tests/remote-ssh-real-identity.test.ts`（沙箱内本机 `sshd` 不可达）
+   - `tests/background-shell-ui-e2e.test.ts` Step 7（setuid `/bin/ps` 被 Seatbelt 阻断；Steps 1–6 通过）
+
+### 阶段 6 人工与实机检查状态
+
+以下项目均尚未执行，状态统一记为**待验证**，不得由上述自动化门禁推定通过：
+
+- 离线 `Phi.app` 打包、`app.asar.unpacked` 体积复核与 `smoke:terminal-packaged`：待验证
+- 隔离 `agentDir` 下真实 Provider 对话及 `18.10.3` 旧会话恢复：待验证
+- 请求边界 token 计数与压缩后 RSS 内存对比：待验证
+- 真实 Linux 主机 SSH 远程部署与端到端回归：待验证
+- `win32-x64` kernel 产物体积与冒烟核查（CI）：待验证
