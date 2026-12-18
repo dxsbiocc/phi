@@ -1,18 +1,18 @@
 import { createHash } from 'node:crypto'
-import { watch, type FSWatcher } from 'node:fs'
+import { statSync, watch, type FSWatcher } from 'node:fs'
 import { Settings } from '@oh-my-pi/pi-coding-agent'
 import type { PhiToolResult } from '../types'
 import type { DesktopMcpToolMetadata } from '../rpc/desktop-mcp-types'
 import { rpcIdentifier, rpcToolCallId } from '../rpc/control-frame'
 import { webSearchPath } from '../rpc/desktop-websearch-protocol'
 import { remoteMcpInputUsesLocalProject } from '../phi-extension/lib/remote-mcp'
-import { isMcpConnectorUserDisabled } from '../../mcp-connectors'
+import { readDisabledMcpServerNames } from '../../mcp-connectors'
 import {
   API_KEY_CONNECTOR_IDS,
   featuredApiKeyMcpConfig,
   isFeaturedMcpApiKeyInstalled
 } from '../../mcp-key-credentials'
-import { readMcpConfig } from '../../mcp/package-config'
+import { mcpConfigPath, readMcpConfig } from '../../mcp/package-config'
 import { remoteProjectMcpRuntimeServersValue } from '../../mcp/remote-project-mcp-runtime'
 import { leasedProfileMcpManager, disconnectLeasedMcpManager } from './mcp-profile'
 import { getContext } from './runtime-context'
@@ -59,6 +59,7 @@ interface Scope {
   owned?: OwnedManager
   watcher?: FSWatcher
   watcherPoll?: ReturnType<typeof setInterval>
+  lastConfigStat?: string
   close?: Promise<void>
 }
 const scopes = new Map<string, Scope>()
@@ -130,15 +131,20 @@ function credentialSecrets(scope: Scope, ctx: Awaited<ReturnType<typeof getConte
     }
   }
 }
+function mcpConfigStatSignature(agentDir: string): string {
+  try {
+    const st = statSync(mcpConfigPath(agentDir), { bigint: true })
+    return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'missing' : 'error'
+  }
+}
 function assertCurrent(scope: Scope): void {
   if (scope.controller.signal.aborted || scopes.get(scope.id) !== scope) throw failure()
   const profile = readMcpConfig(scope.agentDir)
+  const disabled = new Set(readDisabledMcpServerNames(scope.agentDir))
   for (const [name, digest] of scope.entries) {
-    if (
-      isMcpConnectorUserDisabled(name, scope.agentDir) ||
-      fingerprint(profile.mcpServers?.[name]) !== digest
-    )
-      throw failure()
+    if (disabled.has(name) || fingerprint(profile.mcpServers?.[name]) !== digest) throw failure()
   }
 }
 function retire(scope: Scope): void {
@@ -260,7 +266,9 @@ async function create(params: Record<string, unknown>): Promise<DesktopMcpCreate
       else scope.entries.set(name, fingerprint(profile.mcpServers[name]))
     }
     assertCurrent(scope)
+    scope.lastConfigStat = mcpConfigStatSignature(scope.agentDir)
     const checkProfileCurrent = (): void => {
+      scope.lastConfigStat = mcpConfigStatSignature(scope.agentDir)
       try {
         assertCurrent(scope)
       } catch {
@@ -270,8 +278,12 @@ async function create(params: Record<string, unknown>): Promise<DesktopMcpCreate
     scope.watcher = watch(scope.agentDir, { persistent: false }, checkProfileCurrent)
     scope.watcher.on('error', () => retire(scope))
     // Bun 1.4.5 on macOS can drop directory fs.watch events for quick atomic/in-place writes;
-    // keep a lightweight unref'd poll while the scope is live so revocation cannot stall.
-    scope.watcherPoll = setInterval(checkProfileCurrent, 100)
+    // gate the fallback poll on nanosecond stat metadata so idle scopes do zero disk reads.
+    scope.watcherPoll = setInterval(() => {
+      const nextStat = mcpConfigStatSignature(scope.agentDir)
+      if (nextStat === scope.lastConfigStat) return
+      checkProfileCurrent()
+    }, 250)
     scope.watcherPoll.unref?.()
     const ctx = await getContext(scope.agentDir)
     assertCurrent(scope)

@@ -151,6 +151,7 @@
     {
       "file": "src/main/agent/engine/mcp/owned-stdio-transports.ts",
       "specifiers": [
+        "@oh-my-pi/pi-coding-agent/mcp/host/endpoint",
         "@oh-my-pi/pi-coding-agent/mcp/host/stdio-upstream"
       ],
       "purpose": "Long-term MCP boundary for tracking Phi-owned stdio transports",

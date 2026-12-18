@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { VERSION } from '@oh-my-pi/pi-coding-agent'
+import { McpEndpoint } from '@oh-my-pi/pi-coding-agent/mcp/host/endpoint'
 import { StdioUpstream } from '@oh-my-pi/pi-coding-agent/mcp/host/stdio-upstream'
 import { PINNED_OMP_VERSION } from '../omp-version'
 
@@ -10,40 +11,43 @@ interface OwnedChild {
 }
 
 type StdioConnectFn = StdioUpstream['connect']
+type EndpointAttachFn = McpEndpoint['attach']
+type SpawnFn = Parameters<StdioConnectFn>[0]
 
 const owners = new AsyncLocalStorage<OwnedStdioTransportScope>()
-const scopesBySpawnKey = new Map<string, Set<OwnedStdioTransportScope>>()
-// Revalidated against 19.7.1: StdioUpstream connect/close and ManagedChild spawn ownership.
+const ownerBySpawnFn = new WeakMap<SpawnFn, OwnedStdioTransportScope | 'shared'>()
+// Revalidated against 19.7.1: StdioUpstream connect/close, McpEndpoint attach, and ManagedChild spawn ownership.
 const CLEANUP_TIMEOUT_MS = 10_000
 let hooksInstalled = false
 let connectHook: StdioConnectFn | undefined
-
-function spawnKey(command: string, args: readonly string[] = []): string {
-  return JSON.stringify([command, ...args])
-}
-
-function findScopeForSpawnSpec(spec: unknown): OwnedStdioTransportScope | undefined {
-  if (!spec || typeof spec !== 'object') return undefined
-  const command = Reflect.get(spec, 'application') ?? Reflect.get(spec, 'command')
-  const args = Reflect.get(spec, 'args')
-  if (typeof command !== 'string') return undefined
-  const key = spawnKey(command, Array.isArray(args) ? (args as string[]) : [])
-  const matches = scopesBySpawnKey.get(key)
-  if (!matches || matches.size === 0) return undefined
-  let fallback: OwnedStdioTransportScope | undefined
-  for (const candidate of matches) {
-    if (!candidate.stopping) fallback = candidate
-  }
-  return fallback
-}
+let attachHook: EndpointAttachFn | undefined
 
 function unsupported(): Error {
   return new Error('Unsupported MCP SDK stdio cleanup API; Phi cannot safely lease this transport')
 }
 
+function recordSpawnOwner(spawn: SpawnFn, owner: OwnedStdioTransportScope): void {
+  const existing = ownerBySpawnFn.get(spawn)
+  if (!existing) {
+    ownerBySpawnFn.set(spawn, owner)
+  } else if (existing !== owner) {
+    ownerBySpawnFn.set(spawn, 'shared')
+  }
+}
+
+function resolveSpawnOwner(spawn: SpawnFn): OwnedStdioTransportScope | undefined {
+  const recorded = ownerBySpawnFn.get(spawn)
+  return recorded && recorded !== 'shared' ? recorded : undefined
+}
+
 function installHooks(): void {
   if (hooksInstalled) {
-    if (StdioUpstream.prototype.connect !== connectHook) throw unsupported()
+    if (
+      StdioUpstream.prototype.connect !== connectHook ||
+      McpEndpoint.prototype.attach !== attachHook
+    ) {
+      throw unsupported()
+    }
     return
   }
   if (VERSION !== PINNED_OMP_VERSION)
@@ -52,43 +56,71 @@ function installHooks(): void {
     )
   const connect = StdioUpstream.prototype.connect
   const close = StdioUpstream.prototype.close
-  if (typeof connect !== 'function' || typeof close !== 'function') throw unsupported()
+  const attach = McpEndpoint.prototype.attach
+  if (
+    typeof connect !== 'function' ||
+    typeof close !== 'function' ||
+    typeof attach !== 'function'
+  ) {
+    throw unsupported()
+  }
+
+  // Propagate the attaching session's OwnedStdioTransportScope across its McpEndpoint
+  // tunnel callbacks so lazy first starts and explicit restarts keep exact per-session ownership.
+  McpEndpoint.prototype.attach = function (tunnel): void {
+    const alsOwner = owners.getStore()
+    if (!alsOwner || !tunnel || typeof tunnel.start !== 'function') {
+      return attach.call(this, tunnel)
+    }
+    const originalStart = tunnel.start
+    const hadOwnStart = Object.hasOwn(tunnel, 'start')
+    tunnel.start = function (onData, onClose) {
+      return originalStart.call(this, (chunk) => owners.run(alsOwner, () => onData(chunk)), onClose)
+    }
+    try {
+      return attach.call(this, tunnel)
+    } finally {
+      if (hadOwnStart) tunnel.start = originalStart
+      else delete (tunnel as { start?: unknown }).start
+    }
+  }
+
   StdioUpstream.prototype.connect = function (spawn, signal): Promise<void> {
     const alsOwner = owners.getStore()
-    if (alsOwner?.stopping) {
+    if (alsOwner && typeof spawn === 'function') {
+      recordSpawnOwner(spawn, alsOwner)
+    }
+    const owner = alsOwner ?? (typeof spawn === 'function' ? resolveSpawnOwner(spawn) : undefined)
+    if (!owner) return connect.call(this, spawn, signal)
+    if (owner.stopping) {
       return Promise.reject(new Error('Owned MCP stdio connection is closing'))
     }
-    if (!alsOwner && scopesBySpawnKey.size === 0) return connect.call(this, spawn, signal)
     if (typeof spawn !== 'function') {
-      return alsOwner ? Promise.reject(unsupported()) : connect.call(this, spawn, signal)
+      return Promise.reject(unsupported())
     }
-    if (alsOwner) alsOwner.captureTransport(this)
-    const pendingRef: { value?: Promise<void> } = {}
+    owner.captureTransport(this)
     const wrappedSpawn: typeof spawn = (spec) => {
-      const owner = alsOwner ?? findScopeForSpawnSpec(spec)
-      if (owner) {
-        if (owner.stopping) throw new Error('Owned MCP stdio connection is closing')
-        owner.captureTransport(this)
-        if (!alsOwner && pendingRef.value) owner.captureConnect(pendingRef.value)
-      }
+      if (owner.stopping) throw new Error('Owned MCP stdio connection is closing')
       const child = spawn(spec)
-      if (owner) owner.captureChild(child)
+      owner.captureChild(child)
       return child
     }
     const pending = connect.call(this, wrappedSpawn, signal)
-    pendingRef.value = pending
-    if (alsOwner) alsOwner.captureConnect(pending)
+    owner.captureConnect(pending)
     return pending
   }
+
   connectHook = StdioUpstream.prototype.connect
+  attachHook = McpEndpoint.prototype.attach
   hooksInstalled = true
 }
 
 /**
  * The SDK returns timeout failures before its background close completes. Capture at its
  * public connect seam, before spawn/initialize, so failed handshakes retain ownership too.
- * Async-local ownership leaves unrelated SDK transports and subprocesses unchanged, with a
- * spawn-spec fallback for McpEndpoint restarts that cross native exit callbacks.
+ * Async-local ownership is propagated across each attached McpEndpoint tunnel and keyed by
+ * per-endpoint spawn closure identity, leaving unrelated SDK transports and concurrent
+ * sessions using the same command+args completely isolated.
  */
 export class OwnedStdioTransportScope {
   stopping = false
@@ -96,33 +128,11 @@ export class OwnedStdioTransportScope {
   private readonly connecting = new Set<Promise<void>>()
   private readonly children = new Set<OwnedChild>()
   private readonly exited = new WeakSet<OwnedChild>()
-  private readonly spawnKeys = new Set<string>()
   private complete?: Promise<void>
   private unsupportedChild = false
 
   constructor() {
     installHooks()
-  }
-
-  registerSpawn(command: string, args?: readonly string[]): void {
-    const key = spawnKey(command, args)
-    this.spawnKeys.add(key)
-    let set = scopesBySpawnKey.get(key)
-    if (!set) {
-      set = new Set()
-      scopesBySpawnKey.set(key, set)
-    }
-    set.add(this)
-  }
-
-  private unregisterSpawns(): void {
-    for (const key of this.spawnKeys) {
-      const set = scopesBySpawnKey.get(key)
-      if (!set) continue
-      set.delete(this)
-      if (set.size === 0) scopesBySpawnKey.delete(key)
-    }
-    this.spawnKeys.clear()
   }
 
   run<T>(operation: () => Promise<T>): Promise<T> {
@@ -190,7 +200,6 @@ export class OwnedStdioTransportScope {
   /** A rejected drain leaves the caller's lease held; it must never report safe release. */
   async drain(): Promise<void> {
     this.stopping = true
-    this.unregisterSpawns()
     this.complete ??= this.finish()
     let timer: ReturnType<typeof setTimeout> | undefined
     try {

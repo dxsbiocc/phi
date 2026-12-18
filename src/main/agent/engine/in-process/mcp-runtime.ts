@@ -315,14 +315,20 @@ async function reconnectMcpServerFresh(
 ): Promise<{ disposed: boolean; errorDetail?: string }> {
   const fullManager = session.result.mcpManager
   if (!fullManager) return { disposed: false }
+  // Only force a manual restart when connectServers served a cached McpStore snapshot
+  // without starting a live upstream; avoid killing and respawning a freshly started server.
+  if (fullManager.getServerRuntime(name)?.state === 'running') return { disposed: false }
   const reconnected = await fullManager.reconnectServer(name, { manual: true })
   if (session.disposing) {
     await manager.disconnectServer(name)
     return { disposed: true }
   }
-  return reconnected
-    ? { disposed: false }
-    : { disposed: false, errorDetail: `Failed to reconnect MCP server "${name}"` }
+  if (reconnected) return { disposed: false }
+  const detail = fullManager.describeServer(name)?.error
+  return {
+    disposed: false,
+    errorDetail: detail || `Failed to reconnect MCP server "${name}"`
+  }
 }
 
 async function connectConfiguredMcpServer(

@@ -249,9 +249,6 @@ export function trackOwnedStdioTransports(
           scope = new OwnedStdioTransportScope()
           scopes.set(name, scope)
         }
-        if (typeof config.command === 'string') {
-          scope.registerSpawn(config.command, Array.isArray(config.args) ? config.args : undefined)
-        }
         return scope.run(single)
       })
     )

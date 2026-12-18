@@ -1,6 +1,11 @@
 import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 
 import type { PhiExtensionHost } from '../host'
+import {
+  clearSessionBackgroundJobToolCalls,
+  lookupBackgroundJobToolCallId,
+  recordBashBackgroundJobToolCall
+} from '../lib/background-job-tool-calls'
 import { ensureContainerOwnershipShimDir } from '../lib/container-ownership-shims'
 import { isRecord } from '../lib/common'
 import { rewriteBoundBashInput, type EnvironmentBinding } from '../lib/environment'
@@ -45,7 +50,9 @@ export {
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
   PHI_OWNER_TOOL_CALL_ENV,
+  clearSessionBackgroundJobToolCalls,
   installOsSandboxToolWrapper,
+  lookupBackgroundJobToolCallId,
   type OsSandboxToolWrapperOptions,
   type ProcessOwnershipToolSession
 }
@@ -802,33 +809,6 @@ function rewriteExtensionPowershellInput(
   )
 }
 
-const backgroundJobToolCalls = new Map<string, string>()
-
-export function lookupBackgroundJobToolCallId(
-  sessionId: string,
-  jobId: string
-): string | undefined {
-  return backgroundJobToolCalls.get(`${sessionId}:${jobId}`)
-}
-
-function recordBashBackgroundJobToolCall(
-  sessionId: string,
-  toolCallId: string | undefined,
-  resolved: unknown
-): void {
-  const safeCallId = normalizeToolCallToken(toolCallId)
-  if (!safeCallId || !isRecord(resolved)) return
-  const details = resolved.details
-  if (!isRecord(details) || !Array.isArray(details.backgroundJobs)) return
-  for (const job of details.backgroundJobs) {
-    if (!isRecord(job) || typeof job.id !== 'string' || job.id.length === 0) continue
-    backgroundJobToolCalls.set(`${sessionId}:${job.id}`, safeCallId)
-    if (backgroundJobToolCalls.size <= 2000) continue
-    const oldest = backgroundJobToolCalls.keys().next().value
-    if (oldest) backgroundJobToolCalls.delete(oldest)
-  }
-}
-
 function rewriteToolInputForExecution(
   toolName: OwnershipToolName,
   args: unknown,
@@ -899,7 +879,11 @@ export function installProcessOwnershipToolWrapper(
         const result = originalExecute(toolCallId, sandboxed.args, signal, onUpdate, context)
         const recordBgJobs = (resolved: unknown): void => {
           if (toolName === 'bash') {
-            recordBashBackgroundJobToolCall(state.owner.sessionId, toolCallId, resolved)
+            recordBashBackgroundJobToolCall(
+              state.owner.sessionId,
+              normalizeToolCallToken(toolCallId),
+              resolved
+            )
           }
         }
         const settle = (resolved: unknown): unknown => {

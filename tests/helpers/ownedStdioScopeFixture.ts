@@ -19,14 +19,19 @@ function config(name: string): { type: 'stdio'; command: string; args: string[];
     timeout: 5000
   }
 }
-function alive(name: string): boolean {
-  const record = JSON.parse(readFileSync(join(root, `${name}.json`), 'utf8')) as { pid: number }
+function pidAlive(pid: number): boolean {
   try {
-    process.kill(record.pid, 0)
+    process.kill(pid, 0)
     return true
   } catch {
     return false
   }
+}
+function readPid(name: string): number {
+  return (JSON.parse(readFileSync(join(root, `${name}.json`), 'utf8')) as { pid: number }).pid
+}
+function alive(name: string): boolean {
+  return pidAlive(readPid(name))
 }
 
 const first = new OwnedStdioTransportScope()
@@ -47,6 +52,35 @@ assert.equal(alive('unowned'), true)
 await disconnectServer(b)
 await second.drain()
 await unowned.close()
+
+// Regression: identical command+args across two scopes and an unowned transport must stay isolated.
+const sharedCfg = config('shared')
+const sharedUnowned = await connectToServer('shared-unowned', sharedCfg, { live: true })
+const sharedUnownedPid = readPid('shared')
+const sameFirst = new OwnedStdioTransportScope()
+const sameSecond = new OwnedStdioTransportScope()
+await sameFirst.run(() => connectToServer('shared-a', sharedCfg, { live: true }))
+const sharedAPid = readPid('shared')
+await sameSecond.run(() => connectToServer('shared-b', sharedCfg, { live: true }))
+const sharedBPid = readPid('shared')
+assert.notEqual(sharedAPid, sharedBPid)
+assert.notEqual(sharedAPid, sharedUnownedPid)
+assert.notEqual(sharedBPid, sharedUnownedPid)
+assert.equal(pidAlive(sharedAPid), true)
+assert.equal(pidAlive(sharedBPid), true)
+assert.equal(pidAlive(sharedUnownedPid), true)
+await sameFirst.drain()
+assert.equal(pidAlive(sharedAPid), false)
+assert.equal(pidAlive(sharedBPid), true)
+assert.equal(pidAlive(sharedUnownedPid), true)
+await sameSecond.drain()
+assert.equal(pidAlive(sharedBPid), false)
+assert.equal(pidAlive(sharedUnownedPid), true)
+await disconnectServer(sharedUnowned)
+for (let i = 0; i < 40 && pidAlive(sharedUnownedPid); i += 1) {
+  await Bun.sleep(25)
+}
+assert.equal(pidAlive(sharedUnownedPid), false)
 
 const cancelled = new OwnedStdioTransportScope()
 const pending = cancelled.run(() => connectToServer('cancelled', config('cancelled')))
