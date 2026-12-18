@@ -1,15 +1,7 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { pluginCopy } from '../lib/pluginCopy'
-import {
-  Box,
-  Button,
-  Chip,
-  CircularProgress,
-  Stack,
-  Tooltip,
-  Typography
-} from '@mui/material'
+import { Box, Button, Chip, CircularProgress, Stack, Tooltip, Typography } from '@mui/material'
 
 import type { ManagedEnvironmentState } from '../../../../../shared/environmentTypes'
 import type { PhiPluginEnvironmentStatus } from '../hooks/usePhiPlugins'

@@ -317,20 +317,25 @@ export function buildCapabilityTools(
         }
         signal?.addEventListener('abort', cancel, { once: true })
         let result: unknown
+        const tryRefreshOnly = async (): Promise<ReturnType<typeof failure> | undefined> => {
+          if (name !== 'capability_install') return undefined
+          const candidateId =
+            typeof params.candidateId === 'string' ? params.candidateId.trim() : ''
+          const cachedPendingRefresh = candidateId
+            ? pendingRefreshByCandidateId.get(candidateId)
+            : undefined
+          if (params.refreshOnly === true || cachedPendingRefresh !== undefined) {
+            return await runRefreshOnlyInstall(candidateId, cachedPendingRefresh, signal)
+          }
+          return undefined
+        }
         try {
+          const refreshOnlyResult = await tryRefreshOnly()
+          if (refreshOnlyResult) return refreshOnlyResult
           const candidateId =
             name === 'capability_install' && typeof params.candidateId === 'string'
               ? params.candidateId.trim()
               : ''
-          const cachedPendingRefresh = candidateId
-            ? pendingRefreshByCandidateId.get(candidateId)
-            : undefined
-          if (
-            name === 'capability_install' &&
-            (params.refreshOnly === true || cachedPendingRefresh !== undefined)
-          ) {
-            return await runRefreshOnlyInstall(candidateId, cachedPendingRefresh, signal)
-          }
           const { resolvedMethod, forwardedParams } = buildForwardedRequest(
             name,
             method,

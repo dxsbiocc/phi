@@ -151,6 +151,14 @@ export function hookHarness<State>(
         }
       }
       if (specifier === '../lib/phiPlugins') return phiPluginsLib
+      if (specifier.endsWith('/appSnackbar')) {
+        return {
+          showAppSnackbar: () => undefined,
+          useAppSnackbarMessage: () => undefined,
+          clearPendingAppSnackbars: () => undefined,
+          registerAppSnackbarHandler: () => () => undefined
+        }
+      }
       throw new Error(`Unexpected runtime import: ${specifier}`)
     },
     window: {

@@ -83,6 +83,59 @@ export function isExecutableScriptPath(filePath: string): boolean {
   return EXECUTABLE_SCRIPT_EXT_RE.test(base) || EXECUTABLE_SCRIPT_BASENAME_RE.test(base)
 }
 
+function skipLeadingShellSyntax(tokens: readonly string[]): number {
+  let idx = 0
+  while (idx < tokens.length) {
+    const tok = tokens[idx]
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok) || READONLY_SHELL_FLOW_KEYWORDS.has(tok)) {
+      idx += 1
+      continue
+    }
+    break
+  }
+  return idx
+}
+
+function skipReadOnlyPrefixWrappers(tokens: readonly string[], startIdx: number): number {
+  let idx = startIdx
+  while (
+    idx < tokens.length &&
+    READONLY_SHELL_PREFIX_WRAPPERS.has(tokens[idx].replace(/^.*\//, ''))
+  ) {
+    const wrapper = tokens[idx].replace(/^.*\//, '')
+    idx += 1
+    while (idx < tokens.length && tokens[idx].startsWith('-')) idx += 1
+    if (
+      wrapper === 'timeout' &&
+      idx < tokens.length &&
+      /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[idx])
+    ) {
+      idx += 1
+    }
+    while (
+      wrapper === 'env' &&
+      idx < tokens.length &&
+      /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])
+    ) {
+      idx += 1
+    }
+  }
+  return idx
+}
+
+function isReadOnlyShellSegment(segment: string): boolean {
+  const tokens = segment.split(/\s+/u).filter(Boolean)
+  let idx = skipLeadingShellSyntax(tokens)
+  if (idx >= tokens.length) return true
+  if (tokens[idx] === 'for' && tokens[idx + 2] === 'in') return true
+  idx = skipReadOnlyPrefixWrappers(tokens, idx)
+  if (idx >= tokens.length) return true
+  const binary = (tokens[idx] ?? '').replace(/^.*\//, '')
+  if (!binary) return true
+  if (binary === 'command') return /^-[vV]$/.test(tokens[idx + 1] ?? '')
+  return EXTRA_READONLY_SHELL_BINARIES.has(binary)
+}
+
 export function isReadOnlyShellInspection(toolName: string, args: unknown): boolean {
   if (toolName === 'bash' && isReadOnlyBashProbe(toolName, args)) return true
   if (!SHELL_EXECUTION_TOOLS.has(toolName)) return false
@@ -97,58 +150,7 @@ export function isReadOnlyShellInspection(toolName: string, args: unknown): bool
     .flat()
     .map((part) => part.trim())
     .filter(Boolean)
-  if (segments.length === 0) return true
-  for (const segment of segments) {
-    const tokens = segment.split(/\s+/u).filter(Boolean)
-    let idx = 0
-    while (idx < tokens.length) {
-      const tok = tokens[idx]
-      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
-        idx += 1
-        continue
-      }
-      if (READONLY_SHELL_FLOW_KEYWORDS.has(tok)) {
-        idx += 1
-        continue
-      }
-      break
-    }
-    if (idx >= tokens.length) continue
-    // `for var in ...` loop header is purely shell iteration syntax
-    if (tokens[idx] === 'for' && tokens[idx + 2] === 'in') continue
-    while (
-      idx < tokens.length &&
-      READONLY_SHELL_PREFIX_WRAPPERS.has(tokens[idx].replace(/^.*\//, ''))
-    ) {
-      const wrapper = tokens[idx].replace(/^.*\//, '')
-      idx += 1
-      while (idx < tokens.length && tokens[idx].startsWith('-')) idx += 1
-      if (
-        wrapper === 'timeout' &&
-        idx < tokens.length &&
-        /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[idx])
-      ) {
-        idx += 1
-      }
-      while (
-        wrapper === 'env' &&
-        idx < tokens.length &&
-        /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])
-      ) {
-        idx += 1
-      }
-    }
-    if (idx >= tokens.length) continue
-    const binary = (tokens[idx] ?? '').replace(/^.*\//, '')
-    if (!binary) continue
-    if (binary === 'command') {
-      const nextFlag = tokens[idx + 1] ?? ''
-      if (!/^-[vV]$/.test(nextFlag)) return false
-      continue
-    }
-    if (!EXTRA_READONLY_SHELL_BINARIES.has(binary)) return false
-  }
-  return true
+  return segments.every(isReadOnlyShellSegment)
 }
 
 export function isCapabilityDiscoveryOrOfficialTool(toolName: string, args: unknown): boolean {
@@ -181,6 +183,16 @@ export interface MatchedInstallableCapability {
 
 const MAX_SILENT_SAFETY_VALVE_TURNS = 3
 
+function toInstallableOfficialPlugin(item: unknown): MatchedInstallableCapability | undefined {
+  if (!item || typeof item !== 'object') return undefined
+  const record = item as Record<string, unknown>
+  if (record.kind !== 'plugin' || record.installed === true) return undefined
+  const name = typeof record.name === 'string' ? record.name : ''
+  const candidateId = typeof record.candidateId === 'string' ? record.candidateId : ''
+  if (!name || !candidateId || candidateId.startsWith('external:')) return undefined
+  return { name, candidateId }
+}
+
 function extractInstallableOfficialPlugins(resultText: string): MatchedInstallableCapability[] {
   const trimmed = resultText.trim()
   if (!trimmed.startsWith('{')) return []
@@ -189,22 +201,9 @@ function extractInstallableOfficialPlugins(resultText: string): MatchedInstallab
     if (!Array.isArray(parsed.candidates)) return []
     const matched: MatchedInstallableCapability[] = []
     for (const item of parsed.candidates) {
-      if (!item || typeof item !== 'object') continue
-      const record = item as Record<string, unknown>
-      const kind = typeof record.kind === 'string' ? record.kind : ''
-      const name = typeof record.name === 'string' ? record.name : ''
-      const candidateId = typeof record.candidateId === 'string' ? record.candidateId : ''
-      const installed = record.installed === true
-      if (
-        kind !== 'plugin' ||
-        installed ||
-        !candidateId ||
-        candidateId.startsWith('external:') ||
-        !name
-      ) {
-        continue
-      }
-      matched.push({ name, candidateId })
+      const candidate = toInstallableOfficialPlugin(item)
+      if (!candidate) continue
+      matched.push(candidate)
       if (matched.length >= 3) break
     }
     return matched
@@ -294,6 +293,17 @@ export class CapabilityOrientationGate {
     return this.state
   }
 
+  private recordSearchMatches(options?: {
+    readonly resultText?: string
+    readonly isError?: boolean
+  }): void {
+    if (options?.isError === true || !options?.resultText) return
+    const found = extractInstallableOfficialPlugins(options.resultText)
+    if (found.length > 0) {
+      this.matchedInstallablePlugins = found
+    }
+  }
+
   private recordBlock(
     toolCallId: string | undefined,
     reason: string
@@ -311,10 +321,7 @@ export class CapabilityOrientationGate {
     ) {
       return undefined
     }
-    const reason = buildPostSearchPluginNudgeReason(
-      input.toolName,
-      this.matchedInstallablePlugins
-    )
+    const reason = buildPostSearchPluginNudgeReason(input.toolName, this.matchedInstallablePlugins)
     if (this.postSearchInstallNudged) {
       if (input.turnKey !== undefined && this.postSearchNudgeTurnKey === input.turnKey) {
         return this.recordBlock(input.toolCallId, reason)
@@ -352,11 +359,8 @@ export class CapabilityOrientationGate {
       this.state = 'oriented'
       return
     }
-    if (toolName === 'capability_search' && options?.isError !== true && options?.resultText) {
-      const found = extractInstallableOfficialPlugins(options.resultText)
-      if (found.length > 0) {
-        this.matchedInstallablePlugins = found
-      }
+    if (toolName === 'capability_search') {
+      this.recordSearchMatches(options)
     }
     if (this.state === 'oriented') return
     if (

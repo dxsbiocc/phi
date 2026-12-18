@@ -38,7 +38,10 @@ test('only AppDialogs.tsx renders a top-centered MUI Snackbar with modal-safe zI
   assert.deepEqual(snackbarFiles, ['AppDialogs.tsx'])
 
   const appDialogsSource = readFileSync(path.join(rendererRoot, 'AppDialogs.tsx'), 'utf8')
-  assert.match(appDialogsSource, /anchorOrigin=\{\{\s*vertical:\s*'top',\s*horizontal:\s*'center'\s*\}\}/)
+  assert.match(
+    appDialogsSource,
+    /anchorOrigin=\{\{\s*vertical:\s*'top',\s*horizontal:\s*'center'\s*\}\}/
+  )
   assert.match(appDialogsSource, /theme\.zIndex\.modal\s*\+\s*100/)
   assert.match(appDialogsSource, /isProviderDialogOpen/)
   assert.match(appDialogsSource, /isNewProjectDialogOpen/)

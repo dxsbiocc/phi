@@ -39,6 +39,49 @@ function cleanProhibitedToken(raw: string): string | undefined {
   return trimmed.toLowerCase()
 }
 
+function stripEnglishProhibitionClause(clause: string, prohibitedIds: Set<string>): string {
+  const commaParts = clause.split(',')
+  const keptParts: string[] = []
+  const remainderParts: string[] = []
+  let stopped = false
+  for (let i = 0; i < commaParts.length; i += 1) {
+    const part = commaParts[i]!
+    if (stopped) {
+      remainderParts.push(part)
+      continue
+    }
+    if (i === 0) {
+      keptParts.push(part)
+      continue
+    }
+    const trimmedPart = part.trim()
+    const wordCount = trimmedPart.split(/\s+/u).filter(Boolean).length
+    if (
+      /^(?:only|please|instead|just|run|use|inspect|check|execute)\b/iu.test(trimmedPart) ||
+      wordCount > 3
+    ) {
+      stopped = true
+      remainderParts.push(part)
+    } else {
+      keptParts.push(part)
+    }
+  }
+  const rawTargetSegment = keptParts.join(',')
+  const purposeMatch = EN_PURPOSE_TAIL_RE.exec(rawTargetSegment)
+  const targetSegment = purposeMatch
+    ? rawTargetSegment.slice(0, purposeMatch.index)
+    : rawTargetSegment
+  const preservedTail = [
+    ...(purposeMatch ? [purposeMatch[0]] : []),
+    ...(remainderParts.length > 0 ? [remainderParts.join(',')] : [])
+  ].join(' ')
+  for (const piece of targetSegment.split(/\s*(?:,|、|\band\b|\bor\b)\s*/iu)) {
+    const cleaned = cleanProhibitedToken(piece)
+    if (cleaned) prohibitedIds.add(cleaned)
+  }
+  return preservedTail ? ` ${preservedTail} ` : ' '
+}
+
 export function extractProhibitedTargets(prompt: string): {
   prohibitedIds: Set<string>
   strippedPrompt: string
@@ -49,50 +92,7 @@ export function extractProhibitedTargets(prompt: string): {
     (_full, zhClause: string | undefined, enClause: string | undefined) => {
       const clause = zhClause ?? enClause ?? ''
       if (enClause !== undefined) {
-        // For English clauses, stop before a comma introducing a new action verb/clause
-        // (e.g. "Do not use fastqc, run bowtie2"), while keeping comma-separated tool lists
-        // (e.g. "Do not use fastqc, trimmomatic, or cutadapt"), and preserve trailing
-        // prepositional/purpose tails (e.g. "to check quality", "for RNA-seq") in strippedPrompt.
-        const commaParts = clause.split(',')
-        const keptParts: string[] = []
-        const remainderParts: string[] = []
-        let stopped = false
-        for (let i = 0; i < commaParts.length; i += 1) {
-          const part = commaParts[i]!
-          if (stopped) {
-            remainderParts.push(part)
-            continue
-          }
-          if (i === 0) {
-            keptParts.push(part)
-            continue
-          }
-          const trimmedPart = part.trim()
-          const wordCount = trimmedPart.split(/\s+/u).filter(Boolean).length
-          if (
-            /^(?:only|please|instead|just|run|use|inspect|check|execute)\b/iu.test(trimmedPart) ||
-            wordCount > 3
-          ) {
-            stopped = true
-            remainderParts.push(part)
-          } else {
-            keptParts.push(part)
-          }
-        }
-        const rawTargetSegment = keptParts.join(',')
-        const purposeMatch = EN_PURPOSE_TAIL_RE.exec(rawTargetSegment)
-        const targetSegment = purposeMatch
-          ? rawTargetSegment.slice(0, purposeMatch.index)
-          : rawTargetSegment
-        const preservedTail = [
-          ...(purposeMatch ? [purposeMatch[0]] : []),
-          ...(remainderParts.length > 0 ? [remainderParts.join(',')] : [])
-        ].join(' ')
-        for (const piece of targetSegment.split(/\s*(?:,|、|\band\b|\bor\b)\s*/iu)) {
-          const cleaned = cleanProhibitedToken(piece)
-          if (cleaned) prohibitedIds.add(cleaned)
-        }
-        return preservedTail ? ` ${preservedTail} ` : ' '
+        return stripEnglishProhibitionClause(clause, prohibitedIds)
       }
       const zhPurposeMatch = /(?:来|用于|进行|做|执行|分析|检查|跑)[\s\S]*$/u.exec(clause)
       const zhTargetSegment = zhPurposeMatch ? clause.slice(0, zhPurposeMatch.index) : clause

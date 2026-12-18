@@ -154,7 +154,6 @@ function DestructiveActionDialog({
   )
 }
 
-
 export function EnvironmentSettingsPanel({
   snapshot,
   loading,
@@ -384,7 +383,6 @@ export function EnvironmentSettingsPanel({
       setActionWorking(false)
     }
   }
-
 
   if (selectedEnvironment) {
     return (

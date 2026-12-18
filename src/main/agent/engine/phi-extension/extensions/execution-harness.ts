@@ -398,19 +398,21 @@ class HarnessTracker {
     if (loopReason) {
       return { block: true, reason: loopReason }
     }
-    const orientationBlock = this.capabilityOrientationGate.beforeToolCall({
-      toolCallId: event.toolCallId,
-      toolName: effectiveToolName,
-      args: effectiveArgs,
-      activeTools,
-      planModeActive: this.isPlanModeActive?.(ctx) === true,
-      isOfficialScriptTool: Boolean(this.resolveScriptToolSkill?.(effectiveToolName)),
-      turnKey: this.turnSeq,
-      wrapperSupported: this.wrapperSupported
-    })
-    if (orientationBlock) {
-      this.loopGuard.markCallBlocked(event.toolCallId)
-      return orientationBlock
+    if (this.runSequence > 0) {
+      const orientationBlock = this.capabilityOrientationGate.beforeToolCall({
+        toolCallId: event.toolCallId,
+        toolName: effectiveToolName,
+        args: effectiveArgs,
+        activeTools,
+        planModeActive: this.isPlanModeActive?.(ctx) === true,
+        isOfficialScriptTool: Boolean(this.resolveScriptToolSkill?.(effectiveToolName)),
+        turnKey: this.turnSeq,
+        wrapperSupported: this.wrapperSupported
+      })
+      if (orientationBlock) {
+        this.loopGuard.markCallBlocked(event.toolCallId)
+        return orientationBlock
+      }
     }
     return undefined
   }
@@ -452,6 +454,41 @@ class HarnessTracker {
     })
   }
 
+  private recordToolResultReceipt(
+    event: ToolResultEvent,
+    effectiveToolName: string,
+    effectiveArgs: unknown,
+    resultText: string,
+    details: unknown,
+    ctx?: unknown
+  ): void {
+    const receipt = extractToolResultReceipt({
+      rawToolName: event.toolName,
+      rawArgs: event.input,
+      effectiveToolName,
+      effectiveArgs,
+      toolCallId: event.toolCallId,
+      fallbackSeq: this.toolCallsInRun,
+      resultText,
+      details,
+      isError: event.isError,
+      planRunId: this.getPlanRunId?.(ctx),
+      stepId: this.getStepId?.(ctx),
+      ...(this.resolveScriptToolSkill
+        ? { resolveScriptToolSkill: this.resolveScriptToolSkill }
+        : {}),
+      findByWrapperRunId: (runId) =>
+        this.evidenceStore.listExecutions().find((rec) => rec.wrapperRunId === runId)
+    })
+    if (receipt) {
+      this.evidenceStore.ingestReceipt(
+        receipt.planRunId || receipt.sessionRunId
+          ? receipt
+          : { ...receipt, sessionRunId: this.currentSessionRunId }
+      )
+    }
+  }
+
   onToolResult(
     event: ToolResultEvent,
     activeTools: ReadonlySet<string>,
@@ -490,31 +527,7 @@ class HarnessTracker {
         this.incompleteTodos = incomplete
       }
     }
-    const receipt = extractToolResultReceipt({
-      rawToolName: event.toolName,
-      rawArgs: event.input,
-      effectiveToolName,
-      effectiveArgs,
-      toolCallId: event.toolCallId,
-      fallbackSeq: this.toolCallsInRun,
-      resultText,
-      details,
-      isError: event.isError,
-      planRunId: this.getPlanRunId?.(ctx),
-      stepId: this.getStepId?.(ctx),
-      ...(this.resolveScriptToolSkill
-        ? { resolveScriptToolSkill: this.resolveScriptToolSkill }
-        : {}),
-      findByWrapperRunId: (runId) =>
-        this.evidenceStore.listExecutions().find((rec) => rec.wrapperRunId === runId)
-    })
-    if (receipt) {
-      this.evidenceStore.ingestReceipt(
-        receipt.planRunId || receipt.sessionRunId
-          ? receipt
-          : { ...receipt, sessionRunId: this.currentSessionRunId }
-      )
-    }
+    this.recordToolResultReceipt(event, effectiveToolName, effectiveArgs, resultText, details, ctx)
     const loopNotice = this.loopGuard.recordToolResult({
       toolCallId: event.toolCallId,
       toolName: event.toolName,

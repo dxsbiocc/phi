@@ -176,6 +176,13 @@ function stringArraySlice(value: unknown, max: number): string[] {
     : []
 }
 
+function formatSubworkflowDiffDetail(item: Record<string, unknown>): string {
+  const steps = stringArraySlice(item.requiredSteps, 4)
+  if (steps.length > 0) return `；必经步骤: ${steps.join(' -> ')}`
+  const outputs = stringArraySlice(item.outputs, 4)
+  return outputs.length > 0 ? `；产物: ${outputs.join(', ')}` : ''
+}
+
 function buildItemScopeDiffNote(
   item: Record<string, unknown>,
   shortCounts: ReadonlyMap<string, number>,
@@ -190,15 +197,7 @@ function buildItemScopeDiffNote(
   if (kind === 'module') return '单项 module（仅执行单步操作，不附带额外前置或后置步骤）'
   if (kind === 'workflow') return '完整端到端 workflow（覆盖全流程，仅在需要完整流程时选用）'
   if (kind !== 'subworkflow') return isCollision ? `类型: ${kind}` : undefined
-  const steps = stringArraySlice(item.requiredSteps, 4)
-  const outputs = stringArraySlice(item.outputs, 4)
-  const detail =
-    steps.length > 0
-      ? `；必经步骤: ${steps.join(' -> ')}`
-      : outputs.length > 0
-        ? `；产物: ${outputs.join(', ')}`
-        : ''
-  return `阶段 subworkflow${detail}`
+  return `阶段 subworkflow${formatSubworkflowDiffDetail(item)}`
 }
 
 function deriveScopeDiffNotes(
