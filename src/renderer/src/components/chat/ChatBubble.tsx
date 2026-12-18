@@ -128,18 +128,21 @@ export const ChatBubble = memo(function ChatBubble({
   }
 
   if (message.role === 'error') {
-    const display = getProviderErrorDisplay(message.content)
     if (message.noticeKind) {
       return (
         <NoticeRow
           level="error"
           title={chatEventCopy.noticeTitle[message.noticeKind] ?? chatEventCopy.noticeTitle.error}
+          detail={
+            message.noticeKind === 'tool_policy_denied' ? firstLine(message.content) : undefined
+          }
           onContentResize={onContentResize}
         >
           <NoticeBody text={message.content} />
         </NoticeRow>
       )
     }
+    const display = getProviderErrorDisplay(message.content)
     // Without the raw provider text, the description is the useful hint (e.g. "recharge").
     const detail = display.showRawMessage
       ? firstLine(display.rawMessage)

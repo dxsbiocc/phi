@@ -34,13 +34,17 @@ export interface SessionRunContext {
   signal: AbortSignal
 }
 
+export type RecordedRunFailure =
+  | string
+  | { readonly message: string; readonly errorCode?: string }
+
 export interface StartSessionRunInput {
   sessionId: string
   runId: string
   loadedSkills?: readonly string[]
   researchPauses?: readonly ResearchPauseIdentity[]
   execute: (context: SessionRunContext) => Promise<void>
-  getRecordedFailure?: () => string | null | undefined
+  getRecordedFailure?: () => RecordedRunFailure | null | undefined
   wasInterrupted?: () => boolean
 }
 
@@ -237,10 +241,16 @@ export class SessionRunnerRegistry {
     const interrupted = !run.signal.aborted && input.wasInterrupted?.() === true
     const recordedFailure =
       run.signal.aborted || interrupted ? undefined : input.getRecordedFailure?.()
-    if (recordedFailure) {
+    const recordedFailureMessage =
+      typeof recordedFailure === 'string' ? recordedFailure : recordedFailure?.message
+    const recordedFailureCode =
+      typeof recordedFailure === 'object' && recordedFailure !== null
+        ? recordedFailure.errorCode
+        : undefined
+    if (recordedFailureMessage) {
       const failedAtMs = Date.now()
       const failedAt = new Date(failedAtMs).toISOString()
-      const errorText = redactedErrorMessage(recordedFailure)
+      const errorText = redactedErrorMessage(recordedFailureMessage)
       const durationMs = runDurationMs(run, failedAtMs)
       run.outcome = 'failed'
       const terminalEvent = this.appendEvent(
@@ -250,7 +260,8 @@ export class SessionRunnerRegistry {
           runId: input.runId,
           createdAt: failedAt,
           durationMs,
-          errorMessage: errorText
+          errorMessage: errorText,
+          ...(recordedFailureCode ? { errorCode: recordedFailureCode } : {})
         },
         {
           status: 'failed',

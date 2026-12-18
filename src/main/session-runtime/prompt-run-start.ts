@@ -23,6 +23,7 @@ export interface PromptRunState {
   interrupted?: boolean
   recordedFailureMessage?: string
   policyDeniedFailureMessage?: string
+  policyDeniedRecoveryStage?: 'denied_in_current_turn' | 'awaiting_recovery_tool'
   persistedPolicyDenialIds?: Set<string>
   stoppingPermanentProviderError?: boolean
   closingDeliverableSnapshot?: {

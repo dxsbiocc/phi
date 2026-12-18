@@ -13,6 +13,7 @@ import {
   skippedMcpNoticeFromEvent
 } from '../../../../../shared/mcpSkippedServers'
 import { readRemoteSkillSyncNotice } from '../../../../../shared/remoteSkillSyncNotice'
+import { TOOL_POLICY_DENIED_ERROR_CODE } from '../../../../../shared/errorCodes'
 import { isRecord } from '../../../../../shared/guards'
 import { planCopy } from '../../plan/lib/planCopy'
 import { planRunSnapshotFromUnknown } from '../../plan/lib/planRunView'
@@ -203,9 +204,11 @@ export function chatItemFromPhiTimelineEvent(event: {
   }
   if (event.type === 'run_failed') {
     const error = typeof event.errorMessage === 'string' ? event.errorMessage.trim() : ''
+    const isToolPolicyDenied = event.errorCode === TOOL_POLICY_DENIED_ERROR_CODE
     return {
       id,
       role: 'error',
+      ...(isToolPolicyDenied ? { noticeKind: 'tool_policy_denied' as const } : {}),
       get content() {
         return (
           remoteOmpFailureMessage(event.errorCode, event.errorDetail) ??

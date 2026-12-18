@@ -23,6 +23,7 @@ export const chatEventCopy = defineCopy(
     noticeTitle: {
       run_interrupted: 'Run interrupted',
       remote_run_stopped: 'Previous remote run stopped',
+      tool_policy_denied: 'Action blocked by security policy',
       mcp_servers_skipped: 'Some connectors are unavailable',
       remote_skill_sync_failed: 'Some remote Skills were not synced',
       context_maintenance: 'Context maintenance notice',
@@ -94,6 +95,7 @@ export const chatEventCopy = defineCopy(
     noticeTitle: {
       run_interrupted: '运行已中断',
       remote_run_stopped: '已停止上一次远端运行',
+      tool_policy_denied: '操作被安全策略拦截',
       mcp_servers_skipped: '部分连接器未启用',
       remote_skill_sync_failed: '部分远端 Skill 未同步',
       context_maintenance: '上下文整理提示',

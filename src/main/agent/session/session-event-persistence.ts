@@ -55,6 +55,8 @@ export interface SessionEventPersistenceRun {
   cancelled?: boolean
   recordedFailureMessage?: string
   policyDeniedFailureMessage?: string
+  /** Tracks whether a post-denial turn has started so only a subsequent successful tool recovers the run. */
+  policyDeniedRecoveryStage?: 'denied_in_current_turn' | 'awaiting_recovery_tool'
   persistedPolicyDenialIds?: Set<string>
   stoppingPermanentProviderError?: boolean
   closingDeliverableSnapshot?: {
@@ -205,17 +207,20 @@ function persistToolPolicyDeniedEvent(
   if (nonEmptyString(summary.agentRunId)) {
     return withRunId(run, { ...summary, reason: redactedReason })
   }
-  run.policyDeniedFailureMessage ??= redactedReason
-  run.recordedFailureMessage = run.policyDeniedFailureMessage
-  clearFinalDeliverables(run)
   const approvalId = nonEmptyString(summary.approvalId)
   const toolCallId = nonEmptyString(summary.toolCallId)
   const dedupeKey = approvalId ?? toolCallId
+  if (!claimPolicyDenialDedupeKey(run, dedupeKey)) {
+    return withRunId(run, { ...summary, reason: redactedReason })
+  }
+  run.policyDeniedFailureMessage = redactedReason
+  run.recordedFailureMessage = run.policyDeniedFailureMessage
+  run.policyDeniedRecoveryStage = 'denied_in_current_turn'
+  clearFinalDeliverables(run)
   const effectiveApprovalId = approvalId ?? (toolCallId ? `policy-deny:${toolCallId}` : undefined)
   if (
-    !claimPolicyDenialDedupeKey(run, dedupeKey) ||
-    (effectiveApprovalId &&
-      !claimApprovalDeniedPersistence(run.phiSessionId, run.runId, effectiveApprovalId))
+    effectiveApprovalId &&
+    !claimApprovalDeniedPersistence(run.phiSessionId, run.runId, effectiveApprovalId)
   ) {
     return withRunId(run, { ...summary, reason: redactedReason })
   }
@@ -456,6 +461,12 @@ function persistAssistantMessageEnd(
     persistAssistantContentInOrder(run, summary, deps)
     reconcileSettledAssistantFailure(run, assistantMessage.api, assistantMessage.stopReason)
     if (
+      assistantMessage.stopReason === 'toolUse' &&
+      run.policyDeniedRecoveryStage === 'denied_in_current_turn'
+    ) {
+      run.policyDeniedRecoveryStage = 'awaiting_recovery_tool'
+    }
+    if (
       !run.cancelled &&
       !run.recordedFailureMessage &&
       !run.policyDeniedFailureMessage &&
@@ -565,6 +576,9 @@ function persistToolResultMessage(
     })
   }
   const toolOutputText = extractToolText(result.content)
+  if (result.isError !== true) {
+    markPolicyDenialRecovered(run)
+  }
   recordProviderToolResultArtifacts(run, pending, toolOutputText, result.isError === true)
   const persisted = deps.storage.persistToolOutput(run.phiSessionId, {
     runId: run.runId,
@@ -677,6 +691,9 @@ function persistBackgroundDelegationEnd(
   // The agent carries on after this tool call returns. Its card stays running; its steps
   // and its end reach the card later, from the agent worker (see agent/agents/run-host.ts).
   run.agentToolCallIds.delete(summary.toolCallId as string)
+  if (!summary.isError) {
+    markPolicyDenialRecovered(run)
+  }
   const event = {
     type: 'agent_execution_background',
     runId: run.runId,
@@ -735,6 +752,7 @@ function persistCompletedDelegationEnd(
   run.agentToolCallIds.delete(toolCallId)
   run.toolCallArgsForLedger?.delete(toolCallId)
   if (!summary.isError) {
+    markPolicyDenialRecovered(run)
     run.producedArtifactPaths ??= new Set()
     recordRunArtifactPaths(
       run.producedArtifactPaths,
@@ -772,6 +790,7 @@ function persistToolExecutionEnd(
   const savedCall = run.toolCallArgsForLedger?.get(summary.toolCallId)
   run.toolCallArgsForLedger?.delete(summary.toolCallId)
   if (!summary.isError) {
+    markPolicyDenialRecovered(run)
     run.producedArtifactPaths ??= new Set()
     const resolvedToolName =
       savedCall?.toolName || (typeof summary.toolName === 'string' ? summary.toolName : '')
@@ -841,6 +860,24 @@ const orderedHandlers: EventHandler[] = [
   persistToolExecutionEnd
 ]
 
+function markPolicyDenialRecovered(run: SessionEventPersistenceRun): void {
+  if (run.policyDeniedRecoveryStage !== 'awaiting_recovery_tool') return
+  if (run.recordedFailureMessage === run.policyDeniedFailureMessage) {
+    delete run.recordedFailureMessage
+  }
+  delete run.policyDeniedFailureMessage
+  delete run.policyDeniedRecoveryStage
+}
+
+function startsNewAssistantTurn(summary: PhiAgentEvent): boolean {
+  if (summary.type === 'turn_start') return true
+  if (summary.type !== 'message_start') return false
+  const message = summary.message
+  const role =
+    message && typeof message === 'object' ? (message as { role?: unknown }).role : undefined
+  return role === 'assistant'
+}
+
 function startsNewTurnOrAssistantStep(summary: PhiAgentEvent): boolean {
   if (summary.type === 'turn_start' || summary.type === 'tool_execution_start') return true
   if (summary.type !== 'message_start') return false
@@ -855,6 +892,12 @@ export function persistSessionEvent(
   summary: PhiAgentEvent,
   deps: SessionEventPersistenceDeps
 ): Record<string, unknown> {
+  if (
+    run.policyDeniedRecoveryStage === 'denied_in_current_turn' &&
+    startsNewAssistantTurn(summary)
+  ) {
+    run.policyDeniedRecoveryStage = 'awaiting_recovery_tool'
+  }
   // No stale declaration may survive an additional turn, tool execution, or new assistant reply,
   // while preserving post-assistant buffered toolResult/context drains (e.g. cursor-agent).
   if (startsNewTurnOrAssistantStep(summary)) {

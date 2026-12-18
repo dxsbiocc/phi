@@ -7,6 +7,7 @@ import {
   finishWorkspaceChangeCapture
 } from '../agent/session/workspace-changes'
 import { persistWorkspaceDiff } from '../agent/session/workspace-diffs'
+import { TOOL_POLICY_DENIED_ERROR_CODE } from '../../shared/errorCodes'
 import type { WorkspaceChangeSummary } from '../../shared/workspaceChangeTypes'
 import type {
   AdmittedPromptRun,
@@ -158,11 +159,16 @@ async function runQueuedPrompt(
     ...(context.input.researchPauses?.length
       ? { researchPauses: context.input.researchPauses }
       : {}),
-    getRecordedFailure: () =>
-      context.promptRun.cancelled || context.promptRun.interrupted
-        ? undefined
-        : (context.promptRun.policyDeniedFailureMessage ??
-          context.promptRun.recordedFailureMessage),
+    getRecordedFailure: () => {
+      if (context.promptRun.cancelled || context.promptRun.interrupted) return undefined
+      if (context.promptRun.policyDeniedFailureMessage) {
+        return {
+          message: context.promptRun.policyDeniedFailureMessage,
+          errorCode: TOOL_POLICY_DENIED_ERROR_CODE
+        }
+      }
+      return context.promptRun.recordedFailureMessage
+    },
     wasInterrupted: () => Boolean(context.promptRun.cancelled || context.promptRun.interrupted),
     execute: ({ signal }) =>
       deps.execution.execute(context, signal, (result) => {

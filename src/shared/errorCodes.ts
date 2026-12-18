@@ -5,6 +5,7 @@
  */
 
 export const LEGACY_REMOTE_SESSION_PROMPT_ERROR_CODE = 'LEGACY_REMOTE_SESSION_READ_ONLY' as const
+export const TOOL_POLICY_DENIED_ERROR_CODE = 'TOOL_POLICY_DENIED' as const
 
 export const ERROR_CODES = {
   /** The transport is confirmed dead: the project goes offline and hosts are released. */
@@ -15,6 +16,8 @@ export const ERROR_CODES = {
   PROVIDER_ERROR: { retryable: false },
   /** The user denied an approval. Not counted as a failure. */
   APPROVAL_DENIED: { retryable: false },
+  /** A tool call was blocked by security policy and the run did not recover. */
+  [TOOL_POLICY_DENIED_ERROR_CODE]: { retryable: false },
   /** The user or the app aborted the work. Not counted as a failure. */
   ABORTED: { retryable: false },
   /** Domain errors are shown to the user and never touch the connection. */
