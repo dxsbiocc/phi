@@ -63,6 +63,7 @@ test('ensureUvEnvironment enforces --require-hashes --only-binary :all:, support
       if (args[0] === 'venv') {
         const venvTarget = args[args.length - 1]
         await mkdir(join(venvTarget, 'bin'), { recursive: true })
+        await writeFile(join(venvTarget, 'bin', 'python'), '#!/bin/sh\n', 'utf8')
       }
       return ''
     }
@@ -85,6 +86,7 @@ test('ensureUvEnvironment enforces --require-hashes --only-binary :all:, support
     assert.ok(calls[0].includes('--relocatable'))
     assert.equal(calls[1][0], 'export')
     assert.ok(calls[1].includes('--frozen'))
+    assert.ok(calls[1].includes('--emit-find-links'))
     assert.equal(calls[2][0], 'pip')
     assert.ok(calls[2].includes('--require-hashes'))
     assert.ok(calls[2].includes('--only-binary'))
@@ -102,6 +104,18 @@ test('ensureUvEnvironment enforces --require-hashes --only-binary :all:, support
     })
     assert.equal(res2.created, false)
     assert.equal(calls.length, 3)
+
+    // Removing the venv python binary invalidates the fast path and triggers rebuild
+    rmSync(res2.pythonPath, { force: true })
+    const res3 = await ensureUvEnvironment({
+      root,
+      envId: 'clinical',
+      specDir,
+      platform: 'darwin-arm64',
+      runUv: fakeRunUv
+    })
+    assert.equal(res3.created, true)
+    assert.equal(calls.length, 6)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

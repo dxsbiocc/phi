@@ -165,9 +165,10 @@ export async function ensureUvEnvironment(options: EnsureUvOptions): Promise<Ens
 async function isUvEnvironmentReady(
   markerPath: string,
   venvDir: string,
+  pythonPath: string,
   lockDigest: string
 ): Promise<boolean> {
-  if (!existsSync(markerPath) || !existsSync(venvDir)) return false
+  if (!existsSync(markerPath) || !existsSync(venvDir) || !existsSync(pythonPath)) return false
   try {
     const marker = JSON.parse(await readFile(markerPath, 'utf8')) as { lockDigest?: string }
     return marker.lockDigest === lockDigest
@@ -319,7 +320,7 @@ async function ensureUvEnvironmentImpl(options: EnsureUvOptions): Promise<Ensure
   const isolatedEnv = buildIsolatedPythonEnv(venvDir)
 
   // Fast path: already materialized for this lock digest
-  if (await isUvEnvironmentReady(markerPath, venvDir, lockDigest)) {
+  if (await isUvEnvironmentReady(markerPath, venvDir, pythonPath, lockDigest)) {
     emit({ phase: 'done', percent: 100, message: `Python ${pythonVersion} environment ready` })
     return { envId: options.envId, venvDir, pythonPath, env: isolatedEnv, created: false }
   }
@@ -350,6 +351,7 @@ async function ensureUvEnvironmentImpl(options: EnsureUvOptions): Promise<Ensure
       '--frozen',
       '--no-emit-project',
       '--no-header',
+      '--emit-find-links',
       '--output-file',
       exportedReq
     ]
