@@ -149,13 +149,11 @@ test('actual download callback clears cancellation and localizes failures withou
     }
     error = new Error('服务器原始错误: EIO')
     await invoke('ssh://cluster/work/result.txt')
-    assert.deepEqual(JSON.parse(JSON.stringify(states.at(-1))), {
-      status: 'error',
-      sourcePath: 'ssh://cluster/work/result.txt',
-      message: '服务器原始错误: EIO'
-    })
+    assert.equal(states.at(-1), null)
+    const notice = notices.pop()
+    assert.equal(notice?.error, error)
     assert.equal(
-      notices.pop()?.fallback,
+      notice?.fallback,
       language === 'en' ? 'Remote file download failed' : '远程文件下载失败'
     )
   }
