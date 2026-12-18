@@ -1663,7 +1663,7 @@ test('job group header is taller than job rows, shows total count next to title,
         'rows'
       )
     )
-    assert.match(markup, /min-height:60px/)
+    assert.match(markup, /min-height:44px/)
     assert.match(markup, /data-phi-job-group-icon="system"/)
     assert.match(markup, /data-phi-job-group-total="5"[\s\S]*?>5</)
     assert.match(markup, /data-phi-job-group-status="running"/)

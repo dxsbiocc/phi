@@ -9,10 +9,12 @@ import { afterEach, test } from 'node:test'
 import type { BackgroundShellJob } from '../src/shared/backgroundJobTypes'
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 import { BackgroundJobGroup } from '../src/renderer/src/components/BackgroundJobGroup'
+import { BackgroundJobRow } from '../src/renderer/src/features/jobs/components/BackgroundJobRow'
 import { BackgroundJobHistory } from '../src/renderer/src/features/jobs/lib/backgroundJobHistory'
 import { selectBackgroundJobs } from '../src/renderer/src/features/jobs/lib/backgroundJobs'
 import { jobTitle } from '../src/renderer/src/features/jobs/lib/backgroundJobLabels'
 import { FileTreeErrorRow } from '../src/renderer/src/features/file-preview/components/FileTreeStatusRows'
+import UserInteractionPanel from '../src/renderer/src/components/UserInteractionPanel'
 
 afterEach(() => setUiLanguage('zh-CN'))
 
@@ -82,7 +84,7 @@ test('Bug 1A: finished shell jobs retain safe command/script summary titles in h
   assert.equal(titlesByKey.get('shell:rt-1:cluster:slurm:9102'), 'SLURM #9102 · submit_fold.sh')
 })
 
-test('Bug 1B: BackgroundJobGroup embeds an internal OverlayScroll container with flex: 0 1 auto for bounded per-group scrolling', () => {
+test('Bug 1B: BackgroundJobGroup keeps non-shrinking compact headers and bounded per-group scroll without compressing siblings', () => {
   const html = render(
     createElement(
       BackgroundJobGroup,
@@ -99,7 +101,15 @@ test('Bug 1B: BackgroundJobGroup embeds an internal OverlayScroll container with
   assert.match(html, /data-phi-background-job-group="shell"/)
   assert.match(html, /data-phi-background-job-group-scroll="shell"/)
   assert.match(html, /data-phi-overlay-scroll="true"/)
-  assert.match(html, /flex:0 1 auto;padding-top:4px/)
+  assert.match(html, /max-height:220px/)
+  assert.match(html, /min-height:44px/)
+
+  const source = readFileSync(
+    join(process.cwd(), 'src/renderer/src/components/BackgroundJobGroup.tsx'),
+    'utf-8'
+  )
+  assert.match(source, /flexShrink:\s*0/)
+  assert.doesNotMatch(source, /flex:\s*expanded\s*\?\s*'0 1 auto'/)
 })
 
 test('Bug 2: SourceTextEditor gives .cm-gutters an opaque paper background instead of transparent', () => {
@@ -151,4 +161,72 @@ test('Bug 3: FileTreeErrorRow renders an actionable retry button, ProjectFileTre
     'utf-8'
   )
   assert.match(browserSource, /connectSharedSshSession/)
+})
+
+test('Bug 4: compact BackgroundJobRow renders 32px height and preserves subtitle in title tooltip', () => {
+  const [item] = selectBackgroundJobs(
+    [
+      {
+        agentSessionId: 'rt-1',
+        agentRunId: 'agent-1',
+        sessionId: 's-1',
+        sessionPath: 'phi-session:s-1',
+        sessionTitle: 'Audit',
+        agentName: 'ScientificAudit',
+        task: 'Verify differential expression table',
+        state: 'done',
+        background: true,
+        startedAt: '2026-12-17T10:00:00.000Z',
+        completedAt: '2026-12-17T10:01:00.000Z'
+      }
+    ],
+    []
+  ).recent
+  assert.ok(item)
+  const html = render(
+    createElement(BackgroundJobRow, {
+      item,
+      busy: false,
+      compact: true,
+      onOpen: () => undefined,
+      onStop: () => undefined
+    })
+  )
+  assert.match(html, /height:32px/)
+  assert.match(html, /title="ScientificAudit · Verify differential expression table"/)
+})
+
+test('Bug 5: UserInteractionPanel custom input uses placeholder without floating label and clears option selection conflict', () => {
+  setUiLanguage('zh-CN')
+  const html = render(
+    createElement(UserInteractionPanel, {
+      request: {
+        requestId: 'req-custom-1',
+        questions: [
+          {
+            header: '环境',
+            question: '是否安装依赖包？',
+            multiSelect: false,
+            options: [
+              { label: '添加', description: '求解并安装这些包' },
+              { label: '取消', description: '不添加这些包' }
+            ]
+          }
+        ]
+      },
+      onRespond: () => undefined
+    })
+  )
+  assert.match(html, /placeholder="自定义答案"/)
+  assert.match(html, /aria-label="自定义答案"/)
+  assert.match(html, /min-height:48px/)
+  assert.doesNotMatch(html, /<label[^>]*>自定义答案<\/label>/)
+
+  const source = readFileSync(
+    join(process.cwd(), 'src/renderer/src/components/UserInteractionPanel.tsx'),
+    'utf-8'
+  )
+  assert.match(source, /const hasCustomAnswer = customValue\.trim\(\)\.length > 0/)
+  assert.match(source, /!hasCustomAnswer &&/)
+  assert.match(source, /const hadCustom = Boolean\(trimmedOrUndefined/)
 })

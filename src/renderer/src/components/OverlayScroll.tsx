@@ -2,6 +2,7 @@ import { Box, type BoxProps, type SxProps, type Theme } from '@mui/material'
 import { useEffect, useLayoutEffect, useRef } from 'react'
 
 const overlayScrollContentSx = {
+  boxSizing: 'border-box',
   minWidth: 0,
   minHeight: 0,
   flex: 1,
@@ -101,14 +102,38 @@ export function OverlayScroll({
   useEffect(() => {
     const scroller = scrollerRef.current
     if (!scroller || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => {
+    const sync = (): void => {
       const thumb = thumbRef.current
       if (thumb) placeOverlayThumb(scroller, thumb, false)
-    })
-    observer.observe(scroller)
-    const content = scroller.firstElementChild
-    if (content) observer.observe(content)
-    return () => observer.disconnect()
+    }
+    const resizeObserver = new ResizeObserver(sync)
+    const observed = new Set<Element>()
+    const syncObservedChildren = (): void => {
+      for (const el of observed) {
+        if (el.parentElement !== scroller) {
+          resizeObserver.unobserve(el)
+          observed.delete(el)
+        }
+      }
+      for (const child of Array.from(scroller.children)) {
+        if (!observed.has(child)) {
+          resizeObserver.observe(child)
+          observed.add(child)
+        }
+      }
+      sync()
+    }
+    resizeObserver.observe(scroller)
+    syncObservedChildren()
+    const mutationObserver =
+      typeof MutationObserver === 'undefined'
+        ? null
+        : new MutationObserver(syncObservedChildren)
+    mutationObserver?.observe(scroller, { childList: true })
+    return () => {
+      mutationObserver?.disconnect()
+      resizeObserver.disconnect()
+    }
   }, [scrollKey])
 
   return (

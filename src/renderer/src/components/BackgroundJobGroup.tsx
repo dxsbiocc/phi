@@ -7,11 +7,14 @@ import { OverlayScroll } from './OverlayScroll'
 
 const ChevronIcon = PhiIcons.action.expand
 
+const GROUP_HEADER_HEIGHT = 44
+const DEFAULT_BODY_MAX_HEIGHT = 220
+
 const GROUP_HEADER_SX = {
   alignItems: 'center',
   width: '100%',
   minWidth: 0,
-  minHeight: 60,
+  minHeight: GROUP_HEADER_HEIGHT,
   flexShrink: 0,
   boxSizing: 'border-box'
 } as const
@@ -19,12 +22,12 @@ const GROUP_HEADER_SX = {
 const GROUP_TOGGLE_SX = {
   flex: 1,
   minWidth: 0,
-  minHeight: 60,
+  minHeight: GROUP_HEADER_HEIGHT,
   alignSelf: 'stretch',
   justifyContent: 'space-between',
   gap: 1,
-  px: 1.5,
-  py: 1,
+  px: 1.25,
+  py: 0.625,
   fontFamily: 'inherit',
   textAlign: 'left',
   transition: 'background-color 150ms ease',
@@ -64,34 +67,12 @@ const PILL_DIGIT_SX = {
 } as const
 
 const GROUP_CONTENT_SX: SxProps<Theme> = (theme) => ({
-  flex: '0 1 auto',
-  pt: 0.5,
-  pb: 1,
-  px: 1,
+  pt: 0.25,
+  pb: 0.5,
+  px: 0.75,
   borderTop: 1,
   borderColor: alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.08 : 0.06)
 })
-
-const GROUP_COLLAPSE_BASE_SX = {
-  display: 'flex',
-  flexDirection: 'column',
-  minHeight: 0,
-  overflow: 'hidden',
-  '& .MuiCollapse-wrapper': {
-    display: 'flex',
-    flexDirection: 'column',
-    minHeight: 0,
-    flex: '0 1 auto',
-    overflow: 'hidden'
-  },
-  '& .MuiCollapse-wrapperInner': {
-    display: 'flex',
-    flexDirection: 'column',
-    minHeight: 0,
-    flex: '0 1 auto',
-    overflow: 'hidden'
-  }
-} as const
 
 const GROUP_CHEVRON_SX = {
   display: 'inline-flex',
@@ -117,15 +98,17 @@ export interface BackgroundJobGroupProps {
   summary?: React.ReactNode
   divider?: boolean
   expanded: boolean
+  bodyMaxHeight?: number
   onToggle: () => void
   action?: React.ReactNode
   children: React.ReactNode
 }
 
 /**
- * A titled, collapsible accordion section of a side-panel list. Each expanded
- * section constrains itself inside the parent viewport and scrolls internally
- * so sibling headers never get pushed off-screen.
+ * A titled, collapsible accordion section of a side-panel list. Each group
+ * keeps its full header height (flexShrink: 0) and caps its own expanded body
+ * with internal scrolling so expanding a group never compresses or overlaps
+ * sibling groups.
  */
 export function BackgroundJobGroup({
   id,
@@ -135,6 +118,7 @@ export function BackgroundJobGroup({
   summary,
   divider = false,
   expanded,
+  bodyMaxHeight = DEFAULT_BODY_MAX_HEIGHT,
   onToggle,
   action,
   children
@@ -145,11 +129,7 @@ export function BackgroundJobGroup({
       data-phi-background-job-group={id}
       sx={{
         minWidth: 0,
-        minHeight: 0,
-        display: 'flex',
-        flexDirection: 'column',
-        flex: expanded ? '0 1 auto' : '0 0 auto',
-        overflow: 'hidden',
+        flexShrink: 0,
         ...(divider ? { borderTop: 1, borderColor: 'divider' } : null)
       }}
     >
@@ -206,14 +186,10 @@ export function BackgroundJobGroup({
         </ButtonBase>
         {action}
       </Stack>
-      <Collapse
-        in={expanded}
-        id={contentId}
-        sx={{ ...GROUP_COLLAPSE_BASE_SX, flex: expanded ? '0 1 auto' : '0 0 auto' }}
-      >
+      <Collapse in={expanded} id={contentId} timeout={{ enter: 180, exit: 120 }}>
         <OverlayScroll
           data-phi-background-job-group-scroll={id}
-          sx={{ flex: '0 1 auto', minHeight: 0 }}
+          sx={{ maxHeight: bodyMaxHeight }}
           contentSx={GROUP_CONTENT_SX}
         >
           {children}

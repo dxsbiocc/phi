@@ -1,5 +1,6 @@
 import type { BackgroundAgentJob } from '../../../../shared/backgroundJobTypes'
 import { jobsCopy } from './lib/jobsCopy'
+import { OverlayScroll } from '../../components/OverlayScroll'
 import { useUiLanguage } from '../../lib/i18n'
 import { AnimatedList, AnimatedListItem } from './components/AnimatedList'
 import { Box, Tooltip, Typography } from '@mui/material'
@@ -64,16 +65,16 @@ export function CategoryGroupIcon({
           display: 'inline-flex',
           alignItems: 'center',
           justifyContent: 'center',
-          width: 36,
-          height: 36,
-          borderRadius: '10px',
+          width: 28,
+          height: 28,
+          borderRadius: '8px',
           flexShrink: 0,
           color: tint,
           bgcolor: alpha(tint, isDark ? 0.18 : 0.11)
         }
       }}
     >
-      <Icon size={18} />
+      <Icon size={15} />
     </Box>
   )
 }
@@ -484,6 +485,7 @@ export function BackgroundJobsPanel({
       <BackgroundJobRow
         item={item}
         busy={busyKeys.has(item.key)}
+        compact
         onOpen={(job) => setSelectedKey(job.key)}
         onStop={stopJob}
         {...(canRetry(item) ? { onRetry: retryJob } : {})}
@@ -546,18 +548,10 @@ export function BackgroundJobsPanel({
           {...(onOpenSetupTerminal ? { onOpenSetupTerminal } : {})}
         />
       ) : (
-        <Box
+        <OverlayScroll
           data-phi-background-jobs-groups="true"
-          sx={{
-            flex: 1,
-            minHeight: 0,
-            minWidth: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            overflow: 'hidden',
-            pt: 1.5,
-            pb: 1
-          }}
+          sx={{ flex: 1 }}
+          contentSx={{ pt: 1, pb: 1 }}
         >
           <PinnedAppUpdateSlot
             loaded={loaded}
@@ -584,16 +578,7 @@ export function BackgroundJobsPanel({
             </Typography>
           )}
           {loaded && sections.length > 0 && (
-            <Box
-              sx={{
-                flex: 1,
-                minHeight: 0,
-                minWidth: 0,
-                display: 'flex',
-                flexDirection: 'column',
-                overflow: 'hidden'
-              }}
-            >
+            <Box sx={{ minWidth: 0, display: 'flex', flexDirection: 'column' }}>
               {sections.map((section, index) => {
                 const expanded = expandedOverrides[section.id] ?? section.defaultExpanded
                 return (
@@ -630,7 +615,7 @@ export function BackgroundJobsPanel({
               })}
             </Box>
           )}
-        </Box>
+        </OverlayScroll>
       )}
     </Box>
   )

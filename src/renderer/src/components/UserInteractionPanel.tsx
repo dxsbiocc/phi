@@ -73,6 +73,7 @@ function selectedPreviews(
 ): string[] {
   const question = request.questions[questionIndex]
   if (!question) return []
+  if (trimmedOrUndefined(draft.customByQuestion[questionIndex])) return []
   const selectedLabels = question.multiSelect
     ? (draft.multiByQuestion[questionIndex] ?? [])
     : [draft.selectedByQuestion[questionIndex]].filter((label): label is string => Boolean(label))
@@ -158,6 +159,7 @@ function UserInteractionPanel({
   const isFirstQuestion = activeQuestionIndex === 0
   const isLastQuestion = activeQuestionIndex === request.questions.length - 1
   const customValue = draft.customByQuestion[activeQuestionIndex] ?? ''
+  const hasCustomAnswer = customValue.trim().length > 0
   const previews = selectedPreviews(request, draft, activeQuestionIndex)
 
   const updateDraft = (updater: (draft: DraftState) => DraftState): void => {
@@ -179,7 +181,8 @@ function UserInteractionPanel({
   }
   const toggleMultiSelection = (questionIndex: number, label: string): void => {
     updateDraft((current) => {
-      const selected = current.multiByQuestion[questionIndex] ?? []
+      const hadCustom = Boolean(trimmedOrUndefined(current.customByQuestion[questionIndex]))
+      const selected = hadCustom ? [] : (current.multiByQuestion[questionIndex] ?? [])
       const nextSelected = selected.includes(label)
         ? selected.filter((item) => item !== label)
         : [...selected, label]
@@ -253,9 +256,11 @@ function UserInteractionPanel({
           </Typography>
           <Stack spacing={0.5}>
             {activeQuestion.options.map((option) => {
-              const selected = activeQuestion.multiSelect
-                ? (draft.multiByQuestion[activeQuestionIndex] ?? []).includes(option.label)
-                : draft.selectedByQuestion[activeQuestionIndex] === option.label
+              const selected =
+                !hasCustomAnswer &&
+                (activeQuestion.multiSelect
+                  ? (draft.multiByQuestion[activeQuestionIndex] ?? []).includes(option.label)
+                  : draft.selectedByQuestion[activeQuestionIndex] === option.label)
               return (
                 <Box
                   key={option.label}
@@ -314,10 +319,41 @@ function UserInteractionPanel({
           ))}
           <TextField
             fullWidth
-            size="small"
-            label={chatCopy.customAnswer}
+            placeholder={chatCopy.customAnswer}
             value={customValue}
             onChange={(event) => setCustomAnswer(activeQuestionIndex, event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
+              event.preventDefault()
+              if (isLastQuestion) {
+                submit()
+              } else {
+                setActiveQuestion(activeQuestionIndex + 1)
+              }
+            }}
+            slotProps={{
+              htmlInput: {
+                'aria-label': chatCopy.customAnswer
+              }
+            }}
+            sx={{
+              '& .MuiOutlinedInput-root': {
+                borderRadius: 1.25,
+                minHeight: 48,
+                ...(hasCustomAnswer
+                  ? {
+                      bgcolor: 'action.selected',
+                      '& .MuiOutlinedInput-notchedOutline, &:hover .MuiOutlinedInput-notchedOutline': {
+                        borderColor: 'primary.main'
+                      }
+                    }
+                  : null)
+              },
+              '& .MuiOutlinedInput-input': {
+                py: 1.5,
+                fontSize: '0.875rem'
+              }
+            }}
           />
         </Stack>
 

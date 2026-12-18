@@ -17,6 +17,7 @@ const UNREAD_DOT_SX = {
 
 function SidePanelCardTitleRow({
   title,
+  tooltipTitle,
   titleSx,
   centeredStatus,
   status,
@@ -24,6 +25,7 @@ function SidePanelCardTitleRow({
   statusColor
 }: {
   title: string
+  tooltipTitle: string
   titleSx: { fontWeight: number }
   centeredStatus: boolean
   status?: string
@@ -36,7 +38,7 @@ function SidePanelCardTitleRow({
         variant="body2"
         noWrap
         sx={[{ minWidth: 0, fontSize: '0.82rem', lineHeight: 1.22 }, titleSx]}
-        title={title}
+        title={tooltipTitle}
       >
         {title}
       </Typography>
@@ -48,7 +50,7 @@ function SidePanelCardTitleRow({
         variant="body2"
         noWrap
         sx={[{ minWidth: 0, flex: 1, fontSize: '0.82rem', lineHeight: 1.22 }, titleSx]}
-        title={title}
+        title={tooltipTitle}
       >
         {title}
       </Typography>
@@ -135,7 +137,9 @@ export function SidePanelCard({
   const centeredStatus = statusPlacement === 'center' || trailing !== undefined
   const hasReadState = unread !== undefined
   const titleSx = hasReadState && !unread ? { fontWeight: 500 } : { fontWeight: 600 }
-  const hasSubtitle = !compact && subtitle.trim().length > 0
+  const trimmedSubtitle = subtitle.trim()
+  const hasSubtitle = !compact && trimmedSubtitle.length > 0
+  const tooltipTitle = compact && trimmedSubtitle ? `${title} · ${trimmedSubtitle}` : title
   const extraSx = Array.isArray(sx) ? sx : sx ? [sx] : []
   return (
     <Box {...boxProps} sx={[cardSx(compact), hasReadState ? { pl: 2.25 } : {}, ...extraSx]}>
@@ -154,6 +158,7 @@ export function SidePanelCard({
         <Box sx={{ minWidth: 0, flex: 1, pr: reserveActionSpace ? 3.5 : 0 }}>
           <SidePanelCardTitleRow
             title={title}
+            tooltipTitle={tooltipTitle}
             titleSx={titleSx}
             centeredStatus={centeredStatus}
             status={status}
