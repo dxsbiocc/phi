@@ -131,7 +131,11 @@ export function WrapperDetailBody({
             {wrapperCopy.about}
           </Typography>
           {moduleDetails.meta.description && (
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+            <Typography
+              variant="body2"
+              color="text.secondary"
+              sx={{ mb: 1.5, textAlign: 'justify', textJustify: 'inter-character' }}
+            >
               {moduleDetails.meta.description}
             </Typography>
           )}
@@ -148,7 +152,11 @@ export function WrapperDetailBody({
                 {tool.name}
               </Typography>
               {tool.description && (
-                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>
+                <Typography
+                  variant="body2"
+                  color="text.secondary"
+                  sx={{ mt: 0.25, textAlign: 'justify', textJustify: 'inter-character' }}
+                >
                   {tool.description}
                 </Typography>
               )}

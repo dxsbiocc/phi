@@ -662,7 +662,16 @@ function MarkdownContentImpl({
         const content = colors.length > 0 ? omitHexColorNodes(children) : children
         return (
           <MarkdownBlockTextContext.Provider value={textFromNode(content)}>
-            <Typography variant="body1" sx={{ my: 1, fontSize: 'inherit', lineHeight: 'inherit' }}>
+            <Typography
+              variant="body1"
+              sx={{
+                my: 1,
+                fontSize: 'inherit',
+                lineHeight: 'inherit',
+                textAlign: 'justify',
+                textJustify: 'inter-character'
+              }}
+            >
               {renderInline(content)}
               {colors.length > 0 && renderPaletteLine(colors)}
             </Typography>
@@ -713,7 +722,15 @@ function MarkdownContentImpl({
         const content = colors.length > 0 ? omitHexColorNodes(children) : children
         return (
           <MarkdownBlockTextContext.Provider value={textFromNode(content)}>
-            <Typography component="li" sx={{ fontSize: 'inherit', lineHeight: 'inherit' }}>
+            <Typography
+              component="li"
+              sx={{
+                fontSize: 'inherit',
+                lineHeight: 'inherit',
+                textAlign: 'justify',
+                textJustify: 'inter-character'
+              }}
+            >
               {renderInline(content)}
               {colors.length > 0 && renderPaletteLine(colors)}
             </Typography>

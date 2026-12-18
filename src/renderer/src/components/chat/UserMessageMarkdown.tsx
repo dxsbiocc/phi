@@ -59,7 +59,14 @@ const STATIC_COMPONENTS: Components = {
   p: ({ children }) => (
     <Typography
       variant="body1"
-      sx={{ mt: 0, mb: 0.75, fontSize: 'inherit', lineHeight: 'inherit' }}
+      sx={{
+        mt: 0,
+        mb: 0.75,
+        fontSize: 'inherit',
+        lineHeight: 'inherit',
+        textAlign: 'justify',
+        textJustify: 'inter-character'
+      }}
     >
       {children}
     </Typography>
@@ -126,7 +133,12 @@ const STATIC_COMPONENTS: Components = {
     <Typography
       component="li"
       className={className}
-      sx={{ fontSize: 'inherit', lineHeight: 'inherit' }}
+      sx={{
+        fontSize: 'inherit',
+        lineHeight: 'inherit',
+        textAlign: 'justify',
+        textJustify: 'inter-character'
+      }}
     >
       {children}
     </Typography>

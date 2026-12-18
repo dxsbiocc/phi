@@ -163,7 +163,9 @@ export function ThinkingBlock({
                     whiteSpace: 'pre-wrap',
                     overflowWrap: 'anywhere',
                     fontStyle: 'italic',
-                    color: 'text.secondary'
+                    color: 'text.secondary',
+                    textAlign: 'justify',
+                    textJustify: 'inter-character'
                   }}
                 >
                   {segment.text}
