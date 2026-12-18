@@ -9,10 +9,7 @@ import {
 import type { AgentExecutionItem } from './lib/agentExecutionTypes'
 import { appCopy } from './lib/appCopy'
 import { registerAppSnackbarHandler } from './lib/appSnackbar'
-import {
-  installRendererPerfDiagnostics,
-  recordAppShellRender
-} from './lib/rendererPerfDiagnostics'
+import { installRendererPerfDiagnostics, recordAppShellRender } from './lib/rendererPerfDiagnostics'
 import { lookupProjectIdForSession } from './lib/projectSessionRefresh'
 import {
   browserPresentationSessionId,

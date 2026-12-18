@@ -262,79 +262,90 @@ export class SessionRunnerRegistry {
     }
   }
 
+  private recordRecordedRunFailure(
+    input: StartSessionRunInput,
+    run: MutableSessionRun,
+    recordedFailureMessage: string,
+    recordedFailureCode?: string
+  ): StoredSessionEvent {
+    const failedAtMs = Date.now()
+    const failedAt = new Date(failedAtMs).toISOString()
+    const errorText = redactedErrorMessage(recordedFailureMessage)
+    const durationMs = runDurationMs(run, failedAtMs)
+    run.outcome = 'failed'
+    const terminalEvent = this.appendEvent(
+      input.sessionId,
+      {
+        type: 'run_failed',
+        runId: input.runId,
+        createdAt: failedAt,
+        durationMs,
+        errorMessage: errorText,
+        ...(recordedFailureCode ? { errorCode: recordedFailureCode } : {})
+      },
+      {
+        status: 'failed',
+        currentRunId: undefined,
+        currentRunStartedAt: undefined,
+        unreadKind: 'failed',
+        lastRunOutcome: run.outcome
+      }
+    )
+    writeAppLog({
+      level: 'error',
+      event: 'run_failed',
+      sessionId: input.sessionId,
+      runId: input.runId,
+      metadata: this.runFailureLogMetadata(input.sessionId, errorText, durationMs)
+    })
+    return terminalEvent
+  }
+
+  private extractRecordedFailure(
+    input: StartSessionRunInput,
+    run: MutableSessionRun,
+    interrupted: boolean
+  ): { message: string; errorCode?: string } | null {
+    if (run.signal.aborted || interrupted) return null
+    const recorded = input.getRecordedFailure?.()
+    if (!recorded) return null
+    if (typeof recorded === 'string') return { message: recorded }
+    return recorded.message ? { message: recorded.message, errorCode: recorded.errorCode } : null
+  }
+
   private settleRunSuccess(
     input: StartSessionRunInput,
     run: MutableSessionRun
   ): StoredSessionEvent {
     this.flushDeploymentProgress(run)
     const interrupted = !run.signal.aborted && input.wasInterrupted?.() === true
-    const recordedFailure =
-      run.signal.aborted || interrupted ? undefined : input.getRecordedFailure?.()
-    const recordedFailureMessage =
-      typeof recordedFailure === 'string' ? recordedFailure : recordedFailure?.message
-    const recordedFailureCode =
-      typeof recordedFailure === 'object' && recordedFailure !== null
-        ? recordedFailure.errorCode
-        : undefined
-    if (recordedFailureMessage) {
-      const failedAtMs = Date.now()
-      const failedAt = new Date(failedAtMs).toISOString()
-      const errorText = redactedErrorMessage(recordedFailureMessage)
-      const durationMs = runDurationMs(run, failedAtMs)
-      run.outcome = 'failed'
-      const terminalEvent = this.appendEvent(
-        input.sessionId,
-        {
-          type: 'run_failed',
-          runId: input.runId,
-          createdAt: failedAt,
-          durationMs,
-          errorMessage: errorText,
-          ...(recordedFailureCode ? { errorCode: recordedFailureCode } : {})
-        },
-        {
-          status: 'failed',
-          currentRunId: undefined,
-          currentRunStartedAt: undefined,
-          unreadKind: 'failed',
-          lastRunOutcome: run.outcome
-        }
-      )
-      writeAppLog({
-        level: 'error',
-        event: 'run_failed',
-        sessionId: input.sessionId,
-        runId: input.runId,
-        metadata: this.runFailureLogMetadata(input.sessionId, errorText, durationMs)
-      })
-      return terminalEvent
+    const failure = this.extractRecordedFailure(input, run, interrupted)
+    if (failure) {
+      return this.recordRecordedRunFailure(input, run, failure.message, failure.errorCode)
     }
 
     const completedAtMs = Date.now()
     const completedAt = new Date(completedAtMs).toISOString()
     run.outcome = run.signal.aborted ? 'stopped' : interrupted ? 'interrupted' : 'completed'
-    const isInterrupted = run.outcome === 'stopped' || run.outcome === 'interrupted'
+    const isCompleted = run.outcome === 'completed'
+    const eventType = isCompleted ? 'run_completed' : 'run_interrupted'
     const terminalEvent = this.appendEvent(
       input.sessionId,
       {
-        type: isInterrupted ? 'run_interrupted' : 'run_completed',
+        type: eventType,
         runId: input.runId,
         createdAt: completedAt,
         durationMs: runDurationMs(run, completedAtMs)
       },
       {
-        status: run.outcome === 'completed' ? 'completed_unread' : 'idle',
+        status: isCompleted ? 'completed_unread' : 'idle',
         currentRunId: undefined,
         currentRunStartedAt: undefined,
-        unreadKind: run.outcome === 'completed' ? 'completed' : null,
+        unreadKind: isCompleted ? 'completed' : null,
         lastRunOutcome: run.outcome
       }
     )
-    writeAppLog({
-      event: isInterrupted ? 'run_interrupted' : 'run_completed',
-      sessionId: input.sessionId,
-      runId: input.runId
-    })
+    writeAppLog({ event: eventType, sessionId: input.sessionId, runId: input.runId })
     return terminalEvent
   }
 

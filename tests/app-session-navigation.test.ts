@@ -155,8 +155,8 @@ function harness(): {
       state.drafts = update(state.drafts)
     },
     openSessionTab,
-    setProjectSessionRefreshKey: (update: (key: number) => number) => {
-      state.refresh = update(state.refresh)
+    bumpProjectSessionRefresh: () => {
+      state.refresh += 1
     }
   })
   return { create, pending, state }

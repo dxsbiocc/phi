@@ -203,29 +203,22 @@ export function writeLastSelectedModel(
   writeRawSettings({ ...raw, lastSelectedModel: model }, agentDir)
 }
 
-export function updateAppSettings(patch: unknown, agentDir = getPhiAgentDir()): PhiAppSettings {
-  if (!isRecord(patch)) {
-    throw new Error('设置更新内容无效')
-  }
-
-  const raw = readRawSettings(agentDir, { strict: true })
-  const nextRaw = { ...raw }
-
+function applyAppearanceAndWorkspacePatch(
+  patch: Record<string, unknown>,
+  nextRaw: Record<string, unknown>
+): void {
   if (hasOwnSetting(patch, 'uiLanguage')) {
     if (!isUiLanguage(patch.uiLanguage)) throw new Error('Unsupported interface language')
     nextRaw.uiLanguage = patch.uiLanguage
   }
-
   if (hasOwnSetting(patch, 'themePalette')) {
     if (!isThemePaletteId(patch.themePalette)) throw new Error('Unsupported theme palette')
     nextRaw.themePalette = patch.themePalette
   }
-
   if (hasOwnSetting(patch, 'themeMode')) {
     if (!isThemeMode(patch.themeMode)) throw new Error('Unsupported theme mode')
     nextRaw.themeMode = patch.themeMode
   }
-
   if (hasOwnSetting(patch, 'noProjectTaskFolder')) {
     if (typeof patch.noProjectTaskFolder !== 'string') {
       throw new Error('无项目任务文件夹必须是路径字符串')
@@ -238,14 +231,23 @@ export function updateAppSettings(patch: unknown, agentDir = getPhiAgentDir()): 
     mkdirSync(normalized, { recursive: true })
     nextRaw.noProjectTaskFolder = normalized
   }
+}
 
-  if (hasOwnSetting(patch, 'preventSleepDuringRuns')) {
-    if (typeof patch.preventSleepDuringRuns !== 'boolean') {
-      throw new Error('运行时防休眠设置必须是布尔值')
-    }
-    nextRaw.preventSleepDuringRuns = patch.preventSleepDuringRuns
+function applyBooleanAndConcurrencyPatch(
+  patch: Record<string, unknown>,
+  nextRaw: Record<string, unknown>
+): void {
+  const booleanFields: ReadonlyArray<[keyof PhiAppSettingsPatch, string]> = [
+    ['preventSleepDuringRuns', '运行时防休眠设置必须是布尔值'],
+    ['allowExternalFileRead', '项目外文件读取设置必须是布尔值'],
+    ['nextActionSuggestionsEnabled', '提示词建议设置必须是布尔值'],
+    ['showCompatibleAgents', '外部兼容智能体设置必须是布尔值']
+  ]
+  for (const [key, errorText] of booleanFields) {
+    if (!hasOwnSetting(patch, key)) continue
+    if (typeof patch[key] !== 'boolean') throw new Error(errorText)
+    nextRaw[key] = patch[key]
   }
-
   if (hasOwnSetting(patch, 'maxConcurrentRuns')) {
     if (!isValidMaxConcurrentRuns(patch.maxConcurrentRuns)) {
       throw new Error(
@@ -254,28 +256,12 @@ export function updateAppSettings(patch: unknown, agentDir = getPhiAgentDir()): 
     }
     nextRaw.maxConcurrentRuns = patch.maxConcurrentRuns
   }
+}
 
-  if (hasOwnSetting(patch, 'allowExternalFileRead')) {
-    if (typeof patch.allowExternalFileRead !== 'boolean') {
-      throw new Error('项目外文件读取设置必须是布尔值')
-    }
-    nextRaw.allowExternalFileRead = patch.allowExternalFileRead
-  }
-
-  if (hasOwnSetting(patch, 'nextActionSuggestionsEnabled')) {
-    if (typeof patch.nextActionSuggestionsEnabled !== 'boolean') {
-      throw new Error('提示词建议设置必须是布尔值')
-    }
-    nextRaw.nextActionSuggestionsEnabled = patch.nextActionSuggestionsEnabled
-  }
-
-  if (hasOwnSetting(patch, 'showCompatibleAgents')) {
-    if (typeof patch.showCompatibleAgents !== 'boolean') {
-      throw new Error('外部兼容智能体设置必须是布尔值')
-    }
-    nextRaw.showCompatibleAgents = patch.showCompatibleAgents
-  }
-
+function applyPolicyAndUpdatePatch(
+  patch: Record<string, unknown>,
+  nextRaw: Record<string, unknown>
+): void {
   if (hasOwnSetting(patch, 'fileOpenConversationLayout')) {
     if (
       patch.fileOpenConversationLayout !== 'sidebar' &&
@@ -285,28 +271,24 @@ export function updateAppSettings(patch: unknown, agentDir = getPhiAgentDir()): 
     }
     nextRaw.fileOpenConversationLayout = patch.fileOpenConversationLayout
   }
-
   if (hasOwnSetting(patch, 'defaultProjectPermissionMode')) {
     if (!isPermissionModeValue(patch.defaultProjectPermissionMode)) {
       throw new Error('默认项目安全策略设置无效')
     }
     nextRaw.defaultProjectPermissionMode = patch.defaultProjectPermissionMode
   }
-
   if (hasOwnSetting(patch, 'globalSecurityPolicy')) {
     if (!isValidGlobalSecurityPolicy(patch.globalSecurityPolicy)) {
       throw new Error('全局安全规则配置无效')
     }
     nextRaw.globalSecurityPolicy = normalizeGlobalSecurityPolicy(patch.globalSecurityPolicy)
   }
-
   if (hasOwnSetting(patch, 'appUpdateSource')) {
     if (!isAppUpdateSourceMode(patch.appUpdateSource)) {
       throw new Error('应用更新源设置无效')
     }
     nextRaw.appUpdateSource = patch.appUpdateSource
   }
-
   if (hasOwnSetting(patch, 'appUpdateCustomMirrorUrl')) {
     if (typeof patch.appUpdateCustomMirrorUrl !== 'string') {
       throw new Error('自定义镜像地址必须是字符串')
@@ -317,6 +299,18 @@ export function updateAppSettings(patch: unknown, agentDir = getPhiAgentDir()): 
     }
     nextRaw.appUpdateCustomMirrorUrl = normalizedMirror
   }
+}
+
+export function updateAppSettings(patch: unknown, agentDir = getPhiAgentDir()): PhiAppSettings {
+  if (!isRecord(patch)) {
+    throw new Error('设置更新内容无效')
+  }
+
+  const raw = readRawSettings(agentDir, { strict: true })
+  const nextRaw = { ...raw }
+  applyAppearanceAndWorkspacePatch(patch, nextRaw)
+  applyBooleanAndConcurrencyPatch(patch, nextRaw)
+  applyPolicyAndUpdatePatch(patch, nextRaw)
 
   const settings = appSettingsFromRaw(nextRaw, agentDir)
   writeRawSettings(nextRaw, agentDir)

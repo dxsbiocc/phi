@@ -216,16 +216,18 @@ export class SessionIdleReaper<TSessionResult> {
     return false
   }
 
-  private async performSweep(): Promise<number> {
-    if (this.disposed || this.deps.isCleanupStarted?.() === true) return 0
-    const now = this.now()
+  private isStopped(): boolean {
+    return this.disposed || this.deps.isCleanupStarted?.() === true
+  }
+
+  private collectSyncIdleCandidates(now: number): {
+    mountedBefore: number
+    candidates: IdleCandidate<TSessionResult>[]
+  } {
     const activeCanonicalKey = this.deps.canonicalizeKey(this.deps.getActiveSessionKey())
-    const entries = this.deps.lifecycles.entries()
-
     let mountedBefore = 0
-    const initialCandidates: IdleCandidate<TSessionResult>[] = []
-
-    for (const [sessionKey, lifecycle] of entries) {
+    const candidates: IdleCandidate<TSessionResult>[] = []
+    for (const [sessionKey, lifecycle] of this.deps.lifecycles.entries()) {
       const record = lifecycle.currentRecord
       if (!record) {
         this.lastUsedAtByKey.delete(sessionKey)
@@ -236,47 +238,24 @@ export class SessionIdleReaper<TSessionResult> {
         this.lastUsedAtByKey.set(sessionKey, now)
         continue
       }
-      // Never evict a session that is still connecting/initializing.
       if (lifecycle.currentResolvedResult() === undefined) continue
-
       const lastUsedAt = this.lastUsedAtByKey.get(sessionKey) ?? now
-      if (!this.lastUsedAtByKey.has(sessionKey)) {
-        this.lastUsedAtByKey.set(sessionKey, lastUsedAt)
-      }
-
+      if (!this.lastUsedAtByKey.has(sessionKey)) this.lastUsedAtByKey.set(sessionKey, lastUsedAt)
       const phiSessionId = this.deps.phiSessionIdForKey(sessionKey)
       if (this.deps.hasSyncInFlightWork(sessionKey, phiSessionId)) {
         this.lastUsedAtByKey.set(sessionKey, now)
         continue
       }
-
-      initialCandidates.push({
-        sessionKey,
-        phiSessionId,
-        lifecycle,
-        record,
-        lastUsedAt
-      })
+      candidates.push({ sessionKey, phiSessionId, lifecycle, record, lastUsedAt })
     }
+    return { mountedBefore, candidates }
+  }
 
-    if (initialCandidates.length === 0) return 0
-
-    // Probe async busy state only for candidates that could be reaped by TTL or LRU.
-    const eligibleIdle: IdleCandidate<TSessionResult>[] = []
-    for (const candidate of initialCandidates) {
-      if (this.disposed || this.deps.isCleanupStarted?.() === true) return 0
-      if (await this.isSessionBusy(candidate.sessionKey, candidate.phiSessionId)) {
-        this.lastUsedAtByKey.set(candidate.sessionKey, this.now())
-        continue
-      }
-      eligibleIdle.push(candidate)
-    }
-
-    if (eligibleIdle.length === 0) return 0
-
-    // Least recently used first.
+  private selectCandidatesToReap(
+    eligibleIdle: IdleCandidate<TSessionResult>[],
+    now: number
+  ): Array<{ candidate: IdleCandidate<TSessionResult>; reason: SessionIdleReapReason }> {
     eligibleIdle.sort((a, b) => a.lastUsedAt - b.lastUsedAt)
-
     const toReap: Array<{
       candidate: IdleCandidate<TSessionResult>
       reason: SessionIdleReapReason
@@ -288,59 +267,73 @@ export class SessionIdleReaper<TSessionResult> {
         toReap.push({ candidate, reason: 'ttl' })
       }
     }
-
-    const remainingAfterTtl = eligibleIdle.filter((c) => !ttlExpired.has(c.sessionKey))
-    const lruOverflow = Math.max(0, remainingAfterTtl.length - this.maxIdleSessions)
+    const remaining = eligibleIdle.filter((c) => !ttlExpired.has(c.sessionKey))
+    const lruOverflow = Math.max(0, remaining.length - this.maxIdleSessions)
     for (let i = 0; i < lruOverflow; i += 1) {
-      const candidate = remainingAfterTtl[i]
-      if (candidate) {
-        toReap.push({ candidate, reason: 'lru' })
-      }
+      const candidate = remaining[i]
+      if (candidate) toReap.push({ candidate, reason: 'lru' })
     }
+    return toReap
+  }
 
-    if (toReap.length === 0) return 0
+  private async reapCandidate(
+    candidate: IdleCandidate<TSessionResult>,
+    reason: SessionIdleReapReason,
+    mountedBefore: number
+  ): Promise<boolean> {
+    if (this.deps.canonicalizeKey(this.deps.getActiveSessionKey()) === candidate.sessionKey) {
+      return false
+    }
+    if (!candidate.lifecycle.isCurrent(candidate.record)) return false
+    if (this.deps.hasSyncInFlightWork(candidate.sessionKey, candidate.phiSessionId)) {
+      this.lastUsedAtByKey.set(candidate.sessionKey, this.now())
+      return false
+    }
+    const previous = candidate.lifecycle.advance()
+    this.lastUsedAtByKey.delete(candidate.sessionKey)
+    if (!previous) return false
+    try {
+      await this.deps.cleanupSessionRecord(previous, { cancelApprovals: false, abort: false })
+    } catch {
+      // Cleanup errors are already logged by cleanupSessionRecord; keep sweeping.
+    }
+    this.totalReaped += 1
+    if (reason === 'lru') this.reapedByLru += 1
+    else this.reapedByTtl += 1
+    this.deps.onReaped?.({
+      sessionKey: candidate.sessionKey,
+      phiSessionId: candidate.phiSessionId,
+      reason,
+      idleMs: Math.max(0, this.now() - candidate.lastUsedAt),
+      mountedBefore,
+      maxIdleSessions: this.maxIdleSessions,
+      idleTtlMs: this.idleTtlMs
+    })
+    return true
+  }
 
-    let reapedCount = 0
-    for (const { candidate, reason } of toReap) {
-      if (this.disposed || this.deps.isCleanupStarted?.() === true) break
-      // Synchronous TOCTOU guard right before advancing the lifecycle.
-      const currentActive = this.deps.canonicalizeKey(this.deps.getActiveSessionKey())
-      if (currentActive === candidate.sessionKey) continue
-      if (!candidate.lifecycle.isCurrent(candidate.record)) continue
-      if (this.deps.hasSyncInFlightWork(candidate.sessionKey, candidate.phiSessionId)) {
+  private async performSweep(): Promise<number> {
+    if (this.isStopped()) return 0
+    const now = this.now()
+    const { mountedBefore, candidates } = this.collectSyncIdleCandidates(now)
+    if (candidates.length === 0) return 0
+
+    const eligibleIdle: IdleCandidate<TSessionResult>[] = []
+    for (const candidate of candidates) {
+      if (this.isStopped()) return 0
+      if (await this.isSessionBusy(candidate.sessionKey, candidate.phiSessionId)) {
         this.lastUsedAtByKey.set(candidate.sessionKey, this.now())
         continue
       }
-
-      const previous = candidate.lifecycle.advance()
-      this.lastUsedAtByKey.delete(candidate.sessionKey)
-      if (!previous) continue
-
-      try {
-        await this.deps.cleanupSessionRecord(previous, {
-          cancelApprovals: false,
-          abort: false
-        })
-      } catch {
-        // Cleanup errors are already logged by cleanupSessionRecord; keep sweeping.
-      }
-
-      reapedCount += 1
-      this.totalReaped += 1
-      if (reason === 'lru') this.reapedByLru += 1
-      else this.reapedByTtl += 1
-
-      this.deps.onReaped?.({
-        sessionKey: candidate.sessionKey,
-        phiSessionId: candidate.phiSessionId,
-        reason,
-        idleMs: Math.max(0, this.now() - candidate.lastUsedAt),
-        mountedBefore,
-        maxIdleSessions: this.maxIdleSessions,
-        idleTtlMs: this.idleTtlMs
-      })
+      eligibleIdle.push(candidate)
     }
+    if (eligibleIdle.length === 0) return 0
 
+    let reapedCount = 0
+    for (const { candidate, reason } of this.selectCandidatesToReap(eligibleIdle, now)) {
+      if (this.isStopped()) break
+      if (await this.reapCandidate(candidate, reason, mountedBefore)) reapedCount += 1
+    }
     return reapedCount
   }
 }

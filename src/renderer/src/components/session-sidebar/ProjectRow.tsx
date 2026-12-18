@@ -115,7 +115,8 @@ function ProjectRowImpl({
   recordProjectRowRender()
   useUiLanguage()
   const storeRefreshKey = useSessionStore(
-    (state) => state.projectSessionRefreshKey + (state.projectSessionRefreshVersions[project.id] ?? 0)
+    (state) =>
+      state.projectSessionRefreshKey + (state.projectSessionRefreshVersions[project.id] ?? 0)
   )
   const effectiveRefreshKey = refreshKey + storeRefreshKey
   const sessionBackgroundActivity = useSessionBackgroundActivity()

@@ -133,9 +133,9 @@ test('legacy runtime matches and explicit canonical session are unioned with one
       )
       assert.equal(spy.mock.callCount(), 1)
       assert.equal(readPhiTimelineMessages(runtime, '/workspace', first).length, 2)
-      assert.equal(spy.mock.callCount(), 2)
+      assert.equal(spy.mock.callCount(), 1)
       assert.deepEqual(readPhiTimelineMessages('/missing', '/workspace'), [])
-      assert.equal(spy.mock.callCount(), 3)
+      assert.equal(spy.mock.callCount(), 1)
     } finally {
       spy.mock.restore()
       syncBuiltinESMExports()

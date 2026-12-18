@@ -475,7 +475,7 @@ test('all live elapsed timers in renderer use shared useWallClockNow instead of 
     'src/renderer/src/components/chat/ChatProcessingGroup.tsx',
     'src/renderer/src/features/jobs/components/ConnectorJobDetailDialog.tsx',
     'src/renderer/src/components/SessionSidebar.tsx',
-    'src/renderer/src/components/session-sidebar/ProjectRow.tsx'
+    'src/renderer/src/components/session-sidebar/SessionRow.tsx'
   ]
   for (const file of files) {
     const source = readFileSync(resolve(file), 'utf8')

@@ -116,6 +116,31 @@ function kernelRestartedDisplay(rawMessage: string): ProviderErrorDisplay | unde
   }
 }
 
+function cursorErrorDisplay(rawMessage: string): ProviderErrorDisplay | undefined {
+  if (
+    /ERROR_RATE_LIMITED_CHANGEABLE/i.test(rawMessage) &&
+    /["']?isRetryable["']?\s*[:=]\s*false/i.test(rawMessage)
+  ) {
+    return {
+      title: providerErrorCopy.cursorLimitTitle,
+      description: providerErrorCopy.cursorLimitBody,
+      rawMessage,
+      showRawMessage: false,
+      action: null
+    }
+  }
+  if (/Cursor run transport could not negotiate HTTP\/2|h2 is not supported/i.test(rawMessage)) {
+    return {
+      title: providerErrorCopy.cursorTransportTitle,
+      description: providerErrorCopy.cursorTransportBody,
+      rawMessage,
+      showRawMessage: false,
+      action: null
+    }
+  }
+  return undefined
+}
+
 export function getProviderErrorDisplay(message: string): ProviderErrorDisplay {
   const rawMessage = redactProviderErrorMessage(message.trim() || providerErrorCopy.requestFailed)
 
@@ -129,24 +154,11 @@ export function getProviderErrorDisplay(message: string): ProviderErrorDisplay {
     }
   }
 
-  const kernelLock = kernelLockDisplay(rawMessage)
-  if (kernelLock) return kernelLock
-
-  const kernelRestarted = kernelRestartedDisplay(rawMessage)
-  if (kernelRestarted) return kernelRestarted
-
-  if (
-    /ERROR_RATE_LIMITED_CHANGEABLE/i.test(rawMessage) &&
-    /["']?isRetryable["']?\s*[:=]\s*false/i.test(rawMessage)
-  ) {
-    return {
-      title: providerErrorCopy.cursorLimitTitle,
-      description: providerErrorCopy.cursorLimitBody,
-      rawMessage,
-      showRawMessage: false,
-      action: null
-    }
-  }
+  const kernelDisplay =
+    kernelLockDisplay(rawMessage) ??
+    kernelRestartedDisplay(rawMessage) ??
+    cursorErrorDisplay(rawMessage)
+  if (kernelDisplay) return kernelDisplay
 
   if (isProviderBillingError(rawMessage)) {
     return {
@@ -176,16 +188,6 @@ export function getProviderErrorDisplay(message: string): ProviderErrorDisplay {
       showRawMessage: true,
       action: 'providerSettings',
       actionLabel: providerErrorCopy.configureProvider
-    }
-  }
-
-  if (/Cursor run transport could not negotiate HTTP\/2|h2 is not supported/i.test(rawMessage)) {
-    return {
-      title: providerErrorCopy.cursorTransportTitle,
-      description: providerErrorCopy.cursorTransportBody,
-      rawMessage,
-      showRawMessage: false,
-      action: null
     }
   }
 

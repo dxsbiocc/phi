@@ -313,6 +313,26 @@ function applyKeyedSessionEventBatch(
   return { runtimeStateChanged, shouldRefreshProjects }
 }
 
+function resolveCanonicalEventStateKey(
+  event: AgentEventSummary,
+  belongsToActiveSession: boolean,
+  activeSessionIdentity: ReturnType<typeof activeSessionIdentityFrom>
+): string | null {
+  const eventStateKey = sessionStateKeyFromAgentEvent(event)
+  if (
+    eventStateKey &&
+    !event.phiSessionId &&
+    belongsToActiveSession &&
+    activeSessionIdentity.phiSessionId
+  ) {
+    // A legacy path-keyed event for the already selected Phi session must edit the
+    // same canonical cache entry; otherwise the next Phi-keyed delta would resume
+    // an older transcript and silently discard the legacy update.
+    return sessionStateKey(activeSessionIdentity)
+  }
+  return eventStateKey
+}
+
 export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEventSummary): void {
   const state = deps.store.getState()
   const activeSessionIdentity = activeSessionIdentityFrom(state)
@@ -335,18 +355,11 @@ export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEvent
   )
   const belongsToActiveSession =
     materializesActiveFreshSession || agentEventBelongsToActiveSession(event, activeSessionIdentity)
-  let eventStateKey = sessionStateKeyFromAgentEvent(event)
-  if (
-    eventStateKey &&
-    !event.phiSessionId &&
-    belongsToActiveSession &&
-    activeSessionIdentity.phiSessionId
-  ) {
-    // A legacy path-keyed event for the already selected Phi session must edit the
-    // same canonical cache entry; otherwise the next Phi-keyed delta would resume
-    // an older transcript and silently discard the legacy update.
-    eventStateKey = sessionStateKey(activeSessionIdentity)
-  }
+  const eventStateKey = resolveCanonicalEventStateKey(
+    event,
+    belongsToActiveSession,
+    activeSessionIdentity
+  )
   if (!eventStateKey) {
     if (belongsToActiveSession) {
       state.setVisibleAgentEventState((prev) => reduceAgentEventState(prev, event))
@@ -437,14 +450,13 @@ export function handleAgentEventBatch(
     if (outcome.runtimeStateChanged) {
       anyRuntimeStateChanged = true
       const sample = sessionEvents[0]
-      if (sample) {
-        for (const id of resolveProjectIdsForSession(
-          { phiSessionId: sample.phiSessionId, sessionPath: sample.sessionPath, cwd: sample.cwd },
-          deps.projectsRef.current
-        )) {
-          changedProjectIds.add(id)
-        }
-      }
+      const matchedIds = sample
+        ? resolveProjectIdsForSession(
+            { phiSessionId: sample.phiSessionId, sessionPath: sample.sessionPath, cwd: sample.cwd },
+            deps.projectsRef.current
+          )
+        : []
+      matchedIds.forEach((id) => changedProjectIds.add(id))
     }
     if (outcome.shouldRefreshProjects) shouldRefreshProjects = true
   }

@@ -100,6 +100,38 @@ export function sessionRuntimeStatesEqual(
   )
 }
 
+const RUNNING_RESUME_EVENTS = new Set([
+  'approval_approved',
+  'approval_denied',
+  'run_resumed',
+  'input_answered',
+  'input_cancelled'
+])
+
+const WAIT_EVENT_STATES: Record<
+  string,
+  { status: SessionRuntimeState['status']; unreadKind: SessionRuntimeState['unreadKind'] }
+> = {
+  approval_requested: { status: 'needs_approval', unreadKind: 'approval' },
+  input_requested: { status: 'needs_input', unreadKind: 'input' }
+}
+
+const TERMINAL_EVENT_STATES: Record<
+  string,
+  {
+    status: SessionRuntimeState['status']
+    unreadKind: SessionRuntimeState['unreadKind']
+    lastRunOutcome: SessionRuntimeState['lastRunOutcome']
+  }
+> = {
+  run_failed: { status: 'failed', unreadKind: 'failed', lastRunOutcome: 'failed' },
+  run_completed: {
+    status: 'completed_unread',
+    unreadKind: 'completed',
+    lastRunOutcome: 'completed'
+  }
+}
+
 export function reduceSessionRuntimeState(
   previous: SessionRuntimeState,
   event: AgentEventSummary
@@ -117,31 +149,12 @@ export function reduceSessionRuntimeState(
     }
   }
 
-  if (event.type === 'approval_requested') {
-    return {
-      ...previous,
-      status: 'needs_approval',
-      unreadKind: 'approval',
-      currentRunId: runId,
-      lastActivityAt: timestamp
-    }
+  const waitState = WAIT_EVENT_STATES[event.type]
+  if (waitState) {
+    return { ...previous, ...waitState, currentRunId: runId, lastActivityAt: timestamp }
   }
 
-  if (event.type === 'input_requested') {
-    return {
-      ...previous,
-      status: 'needs_input',
-      unreadKind: 'input',
-      currentRunId: runId,
-      lastActivityAt: timestamp
-    }
-  }
-
-  if (
-    event.type === 'approval_approved' ||
-    event.type === 'approval_denied' ||
-    event.type === 'run_resumed'
-  ) {
+  if (RUNNING_RESUME_EVENTS.has(event.type)) {
     return {
       ...previous,
       status: 'running',
@@ -151,23 +164,9 @@ export function reduceSessionRuntimeState(
     }
   }
 
-  if (event.type === 'input_answered' || event.type === 'input_cancelled') {
-    return {
-      ...previous,
-      status: 'running',
-      unreadKind: null,
-      currentRunId: runId,
-      lastActivityAt: timestamp
-    }
-  }
-
-  if (event.type === 'run_failed') {
-    return {
-      status: 'failed',
-      unreadKind: 'failed',
-      lastRunOutcome: 'failed',
-      lastActivityAt: timestamp
-    }
+  const terminalState = TERMINAL_EVENT_STATES[event.type]
+  if (terminalState) {
+    return { ...terminalState, lastActivityAt: timestamp }
   }
 
   if (event.type === 'run_interrupted' || event.type === 'approval_cancelled') {
@@ -175,15 +174,6 @@ export function reduceSessionRuntimeState(
       status: 'idle',
       unreadKind: null,
       lastRunOutcome: event.type === 'run_interrupted' ? 'interrupted' : previous.lastRunOutcome,
-      lastActivityAt: timestamp
-    }
-  }
-
-  if (event.type === 'run_completed') {
-    return {
-      status: 'completed_unread',
-      unreadKind: 'completed',
-      lastRunOutcome: 'completed',
       lastActivityAt: timestamp
     }
   }

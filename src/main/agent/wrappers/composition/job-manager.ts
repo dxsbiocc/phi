@@ -19,6 +19,7 @@ import { captureLocalRuntimeProvenance } from '../runtime-provenance'
 import * as wrapperStore from '../store'
 import type { WrapperRun } from '../types'
 import * as jobHelpers from './job-helpers'
+import * as jobRuntimeHelpers from './job-runtime-helpers'
 import {
   findWrapperCompositionEntry,
   readWrapperCompositionDag,
@@ -351,7 +352,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
       }
     }
     const agentDir = this.agentDir()
-    resolved = jobHelpers.applyRemoteRuntimeProfile(
+    resolved = jobRuntimeHelpers.applyRemoteRuntimeProfile(
       resolved,
       profile as WrapperExecutionProfile,
       agentDir
@@ -898,7 +899,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
   }
 
   async list(limit = 10, ownsRun?: (runId: string) => boolean): Promise<WrapperJobSummary[]> {
-    return jobHelpers.buildWrapperJobSummaries(
+    return jobRuntimeHelpers.buildWrapperJobSummaries(
       wrapperStore.listWrapperRuns(this.agentDir()),
       (runId) => this.live.get(runId)?.run,
       storedStatus.elapsedSeconds,
@@ -973,16 +974,13 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     jobHelpers.assertJobControlActive(control)
     const job = this.live.get(runId)
     if (!job) return this.noteReported(this.statusSync(runId))
-    const outcome = await jobHelpers.raceJobWaitWithTimeout(job.finished, timeoutMs, control)
+    const outcome = await jobRuntimeHelpers.raceJobWaitWithTimeout(job.finished, timeoutMs, control)
     return this.noteReported(outcome === 'timeout' ? this.statusSync(runId) : outcome)
   }
 
-  /**
-   * App is quitting: detach remote watchers without signalling their jobs;
-   * stop only local child processes before the main process exits.
-   */
+  /** App quit: detach remote watchers, cancel local children only. */
   shutdown(): void {
-    jobHelpers.shutdownLiveWrapperJobs(this.live, (job) => {
+    jobRuntimeHelpers.shutdownLiveWrapperJobs(this.live, (job) => {
       runRecord.finishCompositionRun({
         run: job.run,
         entry: job.entry,
