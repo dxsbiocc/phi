@@ -343,9 +343,10 @@ function UserInteractionPanel({
                 ...(hasCustomAnswer
                   ? {
                       bgcolor: 'action.selected',
-                      '& .MuiOutlinedInput-notchedOutline, &:hover .MuiOutlinedInput-notchedOutline': {
-                        borderColor: 'primary.main'
-                      }
+                      '& .MuiOutlinedInput-notchedOutline, &:hover .MuiOutlinedInput-notchedOutline':
+                        {
+                          borderColor: 'primary.main'
+                        }
                     }
                   : null)
               },
