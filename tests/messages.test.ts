@@ -580,4 +580,10 @@ test('messages panel uses full-width tabs, single-line truncation, no redundant 
   assert.doesNotMatch(feed, /bgcolor:\s*'background\.paper'/)
   assert.match(feed, /data-phi-message-action=\{read \? 'mark-unread' : 'mark-read'\}/)
   assert.match(feed, /data-phi-message-action="delete"/)
+  assert.doesNotMatch(feed, /&:focus-within\s+\.phi-message-row-actions/)
+  assert.match(
+    feed,
+    /&:hover \.phi-message-row-actions,\s*&:focus-visible \.phi-message-row-actions,\s*&:has\(:focus-visible\) \.phi-message-row-actions/
+  )
+  assert.match(feed, /if \(event\.detail > 0\) event\.currentTarget\.blur\(\)/)
 })

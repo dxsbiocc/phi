@@ -30,9 +30,10 @@ const MESSAGE_ROW_SX = {
   cursor: 'pointer',
   transition: 'background-color 140ms ease',
   '&:hover': { bgcolor: 'action.hover' },
-  '&:hover .phi-message-row-actions, &:focus-within .phi-message-row-actions': {
-    display: 'inline-flex'
-  },
+  '&:hover .phi-message-row-actions, &:focus-visible .phi-message-row-actions, &:has(:focus-visible) .phi-message-row-actions':
+    {
+      display: 'inline-flex'
+    },
   '&:focus-visible': {
     outline: '2px solid',
     outlineColor: 'primary.main',
@@ -178,6 +179,7 @@ function MessageRowActions({
           data-phi-message-action={read ? 'mark-unread' : 'mark-read'}
           onClick={(event) => {
             event.stopPropagation()
+            if (event.detail > 0) event.currentTarget.blur()
             if (read) {
               onMarkUnread(messageId)
             } else {
@@ -197,6 +199,7 @@ function MessageRowActions({
           data-phi-message-action="delete"
           onClick={(event) => {
             event.stopPropagation()
+            if (event.detail > 0) event.currentTarget.blur()
             onRemoveMessage(messageId)
           }}
           sx={ROW_DELETE_BUTTON_SX}
@@ -237,7 +240,10 @@ function MessageItemRow({
       aria-label={read ? openLabel : `${messagesCopy.unreadMessage} · ${openLabel}`}
       data-phi-message={message.id}
       data-phi-message-read={read}
-      onClick={() => onOpenMessage(message)}
+      onClick={(event) => {
+        if (event.detail > 0) event.currentTarget.blur()
+        onOpenMessage(message)
+      }}
       onKeyDown={(event) => {
         if (event.currentTarget !== event.target) return
         if (event.key === 'Enter' || event.key === ' ') {
