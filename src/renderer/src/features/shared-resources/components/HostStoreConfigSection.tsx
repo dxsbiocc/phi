@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import {
   Alert,
   Box,
@@ -54,6 +55,8 @@ export interface HostStoreConfigSectionProps {
   probeError: string | null
   saveError: string | null
   saveNotice: string | null
+  onClearSaveError?: () => void
+  onClearSaveNotice?: () => void
   dirty: boolean
   onDraftChange: (updater: (prev: HostStoreConfigDraft) => HostStoreConfigDraft) => void
   onProbe: () => void
@@ -530,6 +533,8 @@ function ConfigSectionHeader(props: { dirty: boolean; confirmedAt?: string }): R
 export function HostStoreConfigSection(props: HostStoreConfigSectionProps): React.JSX.Element {
   useUiLanguage()
   const { snapshot, draft, saving, saveError, saveNotice } = props
+  useAppSnackbarMessage(saveError, 'error', props.onClearSaveError)
+  useAppSnackbarMessage(saveNotice, 'success', props.onClearSaveNotice)
   const saveIcon = saving ? (
     <CircularProgress size={14} color="inherit" />
   ) : (
@@ -560,16 +565,6 @@ export function HostStoreConfigSection(props: HostStoreConfigSectionProps): Reac
             }))
           }
         />
-        {saveError ? (
-          <Alert severity="error" variant="outlined">
-            {saveError}
-          </Alert>
-        ) : null}
-        {saveNotice ? (
-          <Alert severity="success" variant="outlined">
-            {saveNotice}
-          </Alert>
-        ) : null}
         <Box>
           <Button variant="contained" disabled={saving} onClick={props.onSave} startIcon={saveIcon}>
             {saving ? sharedResourcesCopy.savingConfig : sharedResourcesCopy.saveConfig}

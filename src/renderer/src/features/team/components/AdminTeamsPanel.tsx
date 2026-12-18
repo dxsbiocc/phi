@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Alert, Button, Paper, Stack, Typography } from '@mui/material'
+import { Button, Paper, Stack, Typography } from '@mui/material'
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import type {
   TeamAdminMember,
   TeamAdminModelInput,
@@ -120,10 +121,11 @@ export function AdminTeamsPanel(): React.JSX.Element {
   }
 
   const error = teamErrorText(controller.errorCode)
+  useAppSnackbarMessage(error && !backupKind ? error : null, 'error', controller.clearError)
+  useAppSnackbarMessage(notice ? teamCopy[notice] : null, 'success', () => setNotice(null))
+
   return (
     <Stack spacing={2}>
-      {error && !backupKind ? <Alert severity="error">{error}</Alert> : null}
-      {notice ? <Alert severity="success">{teamCopy[notice]}</Alert> : null}
       <AdminTeamList
         teams={controller.teams}
         selectedTeamId={controller.detail?.teamId ?? null}

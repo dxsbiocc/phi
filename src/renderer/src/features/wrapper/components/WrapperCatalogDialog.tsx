@@ -1,4 +1,5 @@
 import { useUiLanguage } from '../../../lib/i18n'
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { resourceUi, resourceCategoryLabel, resourceSourceLabel } from '../../../lib/resourceUi'
 import { localizeWrapperMessage, wrapperCopy } from '../lib/wrapperCopy'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -360,6 +361,16 @@ export function WrapperCatalogDialog({
     setResetEpoch((value) => value + 1)
   }
 
+  const catalogAlertError = error ?? (!onNotify ? removal.error : null)
+  useAppSnackbarMessage(
+    catalogAlertError ? localizeWrapperMessage(catalogAlertError) : null,
+    'error',
+    () => {
+      if (error) setError(null)
+      else removal.clearError()
+    }
+  )
+
   return (
     <Dialog
       open={open}
@@ -466,11 +477,6 @@ export function WrapperCatalogDialog({
           <Alert severity="info" variant="outlined" sx={{ mb: 2 }}>
             {wrapperCopy.websiteCatalogUnavailable}
           </Alert>
-          {(error ?? (!onNotify ? removal.error : null)) ? (
-            <Alert severity="error" sx={{ mb: 2 }} onClose={error ? undefined : removal.clearError}>
-              {localizeWrapperMessage(error ?? removal.error ?? '')}
-            </Alert>
-          ) : null}
           {sourceNotice ? (
             <Alert severity="info" sx={{ mb: 2 }}>
               {sourceNotice}

@@ -13,7 +13,6 @@ import {
   ListItemText,
   Menu,
   MenuItem,
-  Snackbar,
   TextField,
   Typography
 } from '@mui/material'
@@ -34,8 +33,6 @@ export type FileTreeActionMenuProps = {
   error: string
   onCloseDialog: () => void
   onSubmit: () => void
-  notice: string
-  onCloseNotice: () => void
 }
 
 export function FileTreeActionMenu({
@@ -49,9 +46,7 @@ export function FileTreeActionMenu({
   busy,
   error,
   onCloseDialog,
-  onSubmit,
-  notice,
-  onCloseNotice
+  onSubmit
 }: FileTreeActionMenuProps): React.JSX.Element {
   useUiLanguage()
   const actionDetails = {
@@ -149,11 +144,6 @@ export function FileTreeActionMenu({
           </Button>
         </DialogActions>
       </ConfirmationDialog>
-      <Snackbar open={Boolean(notice)} autoHideDuration={6000} onClose={onCloseNotice}>
-        <Alert severity="error" onClose={onCloseNotice}>
-          {notice}
-        </Alert>
-      </Snackbar>
     </>
   )
 }

@@ -1,4 +1,5 @@
 import { filePreviewCopy } from '../lib/filePreviewUiCopy'
+import { showAppSnackbar } from '../../../lib/appSnackbar'
 import {
   useEffect,
   useLayoutEffect,
@@ -97,13 +98,11 @@ export function useFileTreeActions({
   const [newName, setNewName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   const visibleMenu = menu?.scope === actionScope ? menu : null
   const visibleDialog = dialog?.scope === actionScope ? dialog : null
   const targetPath = visibleMenu?.entry.path ?? visibleDialog?.entry.path ?? null
 
   const openMenu = (entry: FileTreeEntry, position: FileTreeMenuTarget['position']): void => {
-    setNotice('')
     setMenu({ entry, position, scope: actionScope })
   }
 
@@ -124,7 +123,10 @@ export function useFileTreeActions({
       if (action === 'copy') await navigator.clipboard.writeText(fileTreeDisplayPath(entry))
     } catch (cause) {
       if (currentScope.current === actionScope) {
-        setNotice(cause instanceof Error ? cause.message : filePreviewCopy.actionFailed)
+        showAppSnackbar(
+          cause instanceof Error ? cause.message : filePreviewCopy.actionFailed,
+          'error'
+        )
       }
     }
   }
@@ -197,9 +199,7 @@ export function useFileTreeActions({
       },
       onSubmit: (): void => {
         void submit()
-      },
-      notice,
-      onCloseNotice: (): void => setNotice('')
+      }
     }
   }
 }

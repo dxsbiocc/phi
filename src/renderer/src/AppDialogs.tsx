@@ -390,12 +390,27 @@ export default function AppDialogs({
         }}
         anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
         sx={{
-          top: isSettingsOpen ? 24 : isChatWorkspaceView ? `${macTitlebarHeight + 12}px` : 16,
-          left: isSettingsOpen
-            ? 0
-            : isChatWorkspaceView
-              ? `${activityBarWidth + (isSidebarOpen ? sidebarWidth + 1 : 0)}px`
-              : 0,
+          zIndex: (theme) => Math.max(theme.zIndex.snackbar, theme.zIndex.modal + 100),
+          top:
+            isSettingsOpen ||
+            showEnvironmentSummary ||
+            showOnboarding ||
+            isProviderDialogOpen ||
+            isNewProjectDialogOpen
+              ? 24
+              : isChatWorkspaceView
+                ? `${macTitlebarHeight + 12}px`
+                : 16,
+          left:
+            isSettingsOpen ||
+            showEnvironmentSummary ||
+            showOnboarding ||
+            isProviderDialogOpen ||
+            isNewProjectDialogOpen
+              ? 0
+              : isChatWorkspaceView
+                ? `${activityBarWidth + (isSidebarOpen ? sidebarWidth + 1 : 0)}px`
+                : 0,
           right: 0,
           transform: 'none',
           justifyContent: 'center',

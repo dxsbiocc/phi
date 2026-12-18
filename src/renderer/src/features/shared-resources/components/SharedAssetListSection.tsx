@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import {
   Alert,
   Box,
@@ -34,6 +35,8 @@ export interface SharedAssetListSectionProps {
   deletingAssetId: string | null
   deleteError: string | null
   deleteNotice: string | null
+  onClearDeleteError?: () => void
+  onClearDeleteNotice?: () => void
   onDeleteAsset: (asset: SharedResourceAssetView) => Promise<void>
 }
 
@@ -316,6 +319,8 @@ export function SharedAssetListSection({
   deletingAssetId,
   deleteError,
   deleteNotice,
+  onClearDeleteError,
+  onClearDeleteNotice,
   onDeleteAsset
 }: SharedAssetListSectionProps): React.JSX.Element {
   useUiLanguage()
@@ -344,6 +349,9 @@ export function SharedAssetListSection({
       : ''
   }`
 
+  useAppSnackbarMessage(deleteError, 'error', onClearDeleteError)
+  useAppSnackbarMessage(deleteNotice, 'success', onClearDeleteNotice)
+
   return (
     <Paper variant="outlined" sx={{ borderRadius: 1.5, overflow: 'hidden' }}>
       <Stack spacing={2} sx={{ p: 2.5 }}>
@@ -362,16 +370,6 @@ export function SharedAssetListSection({
           onSelectKind={setSelectedKind}
           onQueryChange={setQuery}
         />
-        {deleteError ? (
-          <Alert severity="error" variant="outlined">
-            {deleteError}
-          </Alert>
-        ) : null}
-        {deleteNotice ? (
-          <Alert severity="success" variant="outlined">
-            {deleteNotice}
-          </Alert>
-        ) : null}
       </Stack>
       <Divider />
       <SharedAssetListBody

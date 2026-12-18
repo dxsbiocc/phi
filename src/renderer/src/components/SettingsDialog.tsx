@@ -1,9 +1,10 @@
 import { settingsUi } from '../features/settings/lib/settingsUi'
+import { errorMessage } from '../../../shared/errorCodes'
+import { showAppSnackbar } from '../lib/appSnackbar'
 import { useUiLanguage } from '../lib/i18n'
 import { useState } from 'react'
 import {
   alpha,
-  Alert,
   Box,
   Button,
   Dialog,
@@ -179,13 +180,14 @@ function PersonaSection({
   useUiLanguage()
   const [markdown, setMarkdown] = useState(personaMarkdown ?? '')
   const [isSaving, setIsSaving] = useState(false)
-  const [saved, setSaved] = useState(false)
 
   const handleSave = async (): Promise<void> => {
     setIsSaving(true)
     try {
       await onSavePersonaMarkdown(markdown)
-      setSaved(true)
+      showAppSnackbar(settingsUi.saved, 'success')
+    } catch (cause) {
+      showAppSnackbar(errorMessage(cause), 'error')
     } finally {
       setIsSaving(false)
     }
@@ -203,7 +205,6 @@ function PersonaSection({
       <TextField
         value={markdown}
         onChange={(event) => {
-          setSaved(false)
           setMarkdown(event.target.value)
         }}
         fullWidth
@@ -212,8 +213,6 @@ function PersonaSection({
         placeholder={settingsUi.assistantPersonalityToneResponsePreferences}
         sx={{ '& textarea': { fontFamily: 'var(--font-mono)', fontSize: '0.9rem' } }}
       />
-
-      {saved ? <Alert severity="success">{settingsUi.saved}</Alert> : null}
 
       <Box>
         <Button variant="contained" disabled={isSaving} onClick={handleSave} sx={{ minHeight: 44 }}>

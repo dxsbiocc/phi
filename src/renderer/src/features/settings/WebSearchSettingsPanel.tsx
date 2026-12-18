@@ -1,4 +1,5 @@
 import { settingsUi } from './lib/settingsUi'
+import { showAppSnackbar } from '../../lib/appSnackbar'
 import { useUiLanguage } from '../../lib/i18n'
 import { useEffect, useState } from 'react'
 import {
@@ -53,7 +54,6 @@ export function WebSearchSettingsEditor({
   )
   const [instanceDialogOpen, setInstanceDialogOpen] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const defaultIds = settings.providers.map((provider) => provider.id)
   const hasChanges =
     enabledIds.join('\0') !== settings.orderedEnabledIds.join('\0') ||
@@ -61,7 +61,6 @@ export function WebSearchSettingsEditor({
 
   function toggleProvider(id: string): void {
     onDirty?.()
-    setError(null)
     setEnabledIds((current) =>
       current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
     )
@@ -88,7 +87,6 @@ export function WebSearchSettingsEditor({
 
   async function save(): Promise<void> {
     setSaving(true)
-    setError(null)
     try {
       await onSave({
         orderedEnabledIds: enabledIds,
@@ -96,7 +94,7 @@ export function WebSearchSettingsEditor({
         searxngEngines: engines
       })
     } catch (cause) {
-      setError(errorMessage(cause))
+      showAppSnackbar(errorMessage(cause), 'error')
     } finally {
       setSaving(false)
     }
@@ -259,8 +257,6 @@ export function WebSearchSettingsEditor({
           onSave={saveInstance}
         />
       )}
-
-      {error && <Alert severity="error">{error}</Alert>}
     </Stack>
   )
 }
@@ -275,17 +271,19 @@ export function WebSearchSettingsPanel({
   const [revision, setRevision] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [saved, setSaved] = useState(false)
 
   async function load(): Promise<void> {
     setLoading(true)
     setError(null)
-    setSaved(false)
     try {
       setSettings(await window.api.getWebSearchSettings())
       setRevision((current) => current + 1)
     } catch (cause) {
-      setError(errorMessage(cause))
+      const message = errorMessage(cause)
+      setError(message)
+      if (settings) {
+        showAppSnackbar(`${settingsUi.refreshFailed}${message}`, 'error')
+      }
     } finally {
       setLoading(false)
     }
@@ -313,7 +311,7 @@ export function WebSearchSettingsPanel({
     const next = await window.api.updateWebSearchSettings(patch)
     setSettings(next)
     setRevision((current) => current + 1)
-    setSaved(true)
+    showAppSnackbar(settingsUi.searchSettingsSavedTheyWillApplyToFuture, 'success')
   }
 
   if (loading) {
@@ -347,20 +345,11 @@ export function WebSearchSettingsPanel({
 
   return (
     <Stack spacing={1.5}>
-      {saved && (
-        <Alert severity="success">{settingsUi.searchSettingsSavedTheyWillApplyToFuture}</Alert>
-      )}
-      {error && (
-        <Alert severity="error">
-          {settingsUi.refreshFailed}
-          {error}
-        </Alert>
-      )}
       <WebSearchSettingsEditor
         key={revision}
         settings={settings}
         onSave={save}
-        onDirty={() => setSaved(false)}
+        onDirty={() => undefined}
         onRefresh={() => void load()}
         onSetApiKey={window.api.setWebSearchApiKey}
         onClearApiKey={window.api.clearWebSearchApiKey}

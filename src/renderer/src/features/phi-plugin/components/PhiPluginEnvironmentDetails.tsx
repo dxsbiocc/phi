@@ -1,7 +1,7 @@
 import { useUiLanguage } from '../../../lib/i18n'
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { pluginCopy } from '../lib/pluginCopy'
 import {
-  Alert,
   Box,
   Button,
   Chip,
@@ -279,14 +279,10 @@ function EnvironmentCard(props: EnvironmentCardProps): React.JSX.Element {
 
 function EnvironmentDetailsContent(props: PhiPluginEnvironmentDetailsProps): React.JSX.Element {
   useUiLanguage()
+  useAppSnackbarMessage(props.actionError, 'error', props.onDismissError)
 
   return (
     <Box sx={{ minWidth: 0 }}>
-      {props.actionError ? (
-        <Alert severity="error" variant="outlined" onClose={props.onDismissError} sx={{ mb: 1.25 }}>
-          {props.actionError}
-        </Alert>
-      ) : null}
       {props.environments.length > 0 ? (
         <Stack spacing={1}>
           {props.environments.map((environment) => (

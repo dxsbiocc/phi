@@ -4,6 +4,8 @@ import type { AnalysisWorkspaceFileTab } from './features/analysis/AnalysisView'
 import type { FilePreviewPanelState } from './features/file-preview/FilePreviewPanel'
 import type { FileDownloadState } from './features/file-preview/lib/filePreviewState'
 import { filePreviewCopy } from './features/file-preview/lib/filePreviewUiCopy'
+import { showAppSnackbar } from './lib/appSnackbar'
+import { formatBytes } from './lib/toolOutputPresentation'
 import {
   absoluteWorkspacePath,
   fileNameFromPath,
@@ -504,23 +506,15 @@ export function useWorkspaceFileTabs({
             ? await rendererApi.downloadRemoteWorkspaceFile({ ...route.request, requestId })
             : await rendererApi.downloadWrapperResult({ ...route.request, requestId })
         if (activeDownloadIdRef.current !== requestId) return
-        setFileDownload(
-          result.status === 'cancelled'
-            ? null
-            : {
-                status: 'saved',
-                sourcePath: uri,
-                path: result.path,
-                bytes: result.bytes,
-                remoteDigestVerified: result.remoteDigestVerified
-              }
-        )
+        setFileDownload(null)
+        if (result.status !== 'cancelled') {
+          const savedMessage = `${filePreviewCopy.savedDownload(formatBytes(result.bytes), result.path)}${result.remoteDigestVerified === false ? filePreviewCopy.missingDigest : ''}`
+          showAppSnackbar(savedMessage, 'success')
+        }
       } catch (error) {
         if (activeDownloadIdRef.current !== requestId) return
-        const message = readableErrorMessage(error, filePreviewCopy.remoteDownloadFailed)
-        if (isWorkspaceFileDownloadCancellation(error)) setFileDownload(null)
-        else {
-          setFileDownload({ status: 'error', sourcePath: uri, message })
+        setFileDownload(null)
+        if (!isWorkspaceFileDownloadCancellation(error)) {
           showSnackbarError(error, filePreviewCopy.remoteDownloadFailed)
         }
       } finally {

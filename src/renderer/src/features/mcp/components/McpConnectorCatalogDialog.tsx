@@ -1,4 +1,5 @@
 import { useUiLanguage } from '../../../lib/i18n'
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { resourceUi } from '../../../lib/resourceUi'
 import { resourceCategoryLabel } from '../../../lib/resourceUi'
 import { connectorCopy } from '../lib/connectorCopy'
@@ -697,6 +698,11 @@ export function McpConnectorCatalogDialog({
       />
     )
   }
+  useAppSnackbarMessage(
+    error && !(page === 'detail' && group === CUSTOM_CONNECTOR_GROUP) ? error : null,
+    'error',
+    () => setError(null)
+  )
   return (
     <Dialog
       open={open}
@@ -861,11 +867,6 @@ export function McpConnectorCatalogDialog({
               </Typography>
             )}
           </>
-        )}
-        {error && !(page === 'detail' && group === CUSTOM_CONNECTOR_GROUP) && (
-          <Alert severity="error" sx={{ mt: 3 }} onClose={() => setError(null)}>
-            {error}
-          </Alert>
         )}
       </CatalogBrowseLayout>
       <McpCatalogAuxiliaryDialogs

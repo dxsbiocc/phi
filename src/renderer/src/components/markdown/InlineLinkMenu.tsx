@@ -1,7 +1,8 @@
 import { markdownCopy } from './markdownUiCopy'
+import { showAppSnackbar } from '../../lib/appSnackbar'
 import { useUiLanguage } from '../../lib/i18n'
-import { useState, type ReactNode } from 'react'
-import { ListItemIcon, ListItemText, Menu, MenuItem, Portal, Snackbar } from '@mui/material'
+import type { ReactNode } from 'react'
+import { ListItemIcon, ListItemText, Menu, MenuItem } from '@mui/material'
 
 export type InlineLinkMenuAction = {
   id: string
@@ -25,11 +26,10 @@ export function InlineLinkMenu({
   onClose: () => void
 }): React.JSX.Element {
   useUiLanguage()
-  const [error, setError] = useState<string | null>(null)
   const run = (action: InlineLinkMenuAction): void => {
     if (position === null) return
     onClose()
-    const report = (): void => setError(markdownCopy.actionFailed(action.label))
+    const report = (): void => showAppSnackbar(markdownCopy.actionFailed(action.label), 'error')
     try {
       void Promise.resolve(action.onSelect()).catch(report)
     } catch {
@@ -38,7 +38,6 @@ export function InlineLinkMenu({
   }
 
   return (
-    <>
       <Menu
         id={id}
         data-phi-inline-link-menu={kind}
@@ -75,12 +74,6 @@ export function InlineLinkMenu({
             />
           </MenuItem>
         ))}
-      </Menu>
-      {error !== null ? (
-        <Portal>
-          <Snackbar open message={error} autoHideDuration={4000} onClose={() => setError(null)} />
-        </Portal>
-      ) : null}
-    </>
+    </Menu>
   )
 }

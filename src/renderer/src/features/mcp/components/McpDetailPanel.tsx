@@ -1,8 +1,9 @@
 import { useUiLanguage } from '../../../lib/i18n'
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { resourceUi } from '../../../lib/resourceUi'
 import { connectorCopy } from '../lib/connectorCopy'
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Box, Button, Chip, Divider, Stack, Typography } from '@mui/material'
+import { Box, Button, Chip, Divider, Stack, Typography } from '@mui/material'
 import type { FeaturedMcpConnector } from '../../../../../shared/mcpConnectorCatalog'
 import { errorMessage as sharedErrorMessage } from '../../../../../shared/errorCodes'
 import { PhiIcons } from '../../../icons'
@@ -105,6 +106,7 @@ export function McpDetailPanel({
   const toolsLoading = canReadTools && toolNames === null && toolsError === null
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  useAppSnackbarMessage(error, 'error', () => setError(null))
   const [pendingRemove, setPendingRemove] = useState<McpRemoveConfirmTarget | null>(null)
   const [apiKeyDialogOpen, setApiKeyDialogOpen] = useState(false)
   const [apiKeyInput, setApiKeyInput] = useState('')
@@ -375,11 +377,6 @@ export function McpDetailPanel({
           {remoteProjectServer ? (
             <RemoteProjectMcpTrustPanel server={remoteProjectServer} onChanged={onRefreshServers} />
           ) : null}
-          {error && (
-            <Alert severity="error" sx={{ mt: 3 }}>
-              {error}
-            </Alert>
-          )}
         </Box>
       ) : (
         <Stack spacing={1} sx={{ height: '100%', alignItems: 'center', justifyContent: 'center' }}>

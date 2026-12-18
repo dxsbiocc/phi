@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
-import { Alert, Button, Paper, Stack, Typography } from '@mui/material'
+import { Button, Paper, Stack, Typography } from '@mui/material'
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import type {
   TeamSourceInput,
   TeamSourcePreview,
@@ -79,6 +80,13 @@ export function MemberTeamsPanel({
   }
 
   const error = teamErrorText(controller.errorCode)
+  useAppSnackbarMessage(
+    error && !addOpen && !backupKind ? error : null,
+    'error',
+    controller.clearError
+  )
+  useAppSnackbarMessage(notice ? teamCopy[notice] : null, 'success', () => setNotice(null))
+
   return (
     <Stack spacing={2}>
       <Stack
@@ -96,8 +104,6 @@ export function MemberTeamsPanel({
           {teamCopy.addTeam}
         </Button>
       </Stack>
-      {error && !addOpen && !backupKind ? <Alert severity="error">{error}</Alert> : null}
-      {notice ? <Alert severity="success">{teamCopy[notice]}</Alert> : null}
       <MemberIdentityCard
         recipient={controller.publicKey}
         errorCode={!controller.publicKey ? controller.errorCode : null}

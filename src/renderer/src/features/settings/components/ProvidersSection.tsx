@@ -6,6 +6,7 @@ import { errorMessage } from '../../../../../shared/errorCodes'
 import type { ProviderAuthStatus } from '../../../types'
 import { LabeledIconButton } from '../../../components/LabeledIconButton'
 import { PhiIcons } from '../../../icons'
+import { showAppSnackbar } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
 import { settingsUi } from '../lib/settingsUi'
 import { providerManagementUi as copy } from '../lib/providerManagementUi'
@@ -120,7 +121,6 @@ export function ProvidersSection({
 }: ProvidersSectionProps): React.JSX.Element {
   useUiLanguage()
   const { state, controller } = useModelAvailability(JSON.stringify(providers))
-  const [refreshError, setRefreshError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const refreshRevision = useRef(0)
   useEffect(
@@ -133,13 +133,14 @@ export function ProvidersSection({
   const isLoading = refreshing || state.loading
   async function refresh(): Promise<void> {
     const revision = ++refreshRevision.current
-    setRefreshError(null)
     setRefreshing(true)
     try {
       await onRefresh()
       await controller.refresh()
     } catch (cause) {
-      if (refreshRevision.current === revision) setRefreshError(errorMessage(cause))
+      if (refreshRevision.current === revision) {
+        showAppSnackbar(`${copy.authFailed}: ${errorMessage(cause)}`, 'error')
+      }
     } finally {
       if (refreshRevision.current === revision) setRefreshing(false)
     }
@@ -151,11 +152,6 @@ export function ProvidersSection({
         onRefresh={() => void refresh()}
         onOpenAddProvider={onOpenAddProvider}
       />
-      {refreshError && (
-        <Alert severity="error">
-          {copy.authFailed}: {refreshError}
-        </Alert>
-      )}
       {state.loadError && (
         <Alert
           severity="error"

@@ -373,6 +373,10 @@ function useSharedResourcesController(
   probeStorage: () => Promise<void>
   saveConfig: () => Promise<void>
   deleteAsset: (asset: SharedResourceAssetView) => Promise<void>
+  clearSaveError: () => void
+  clearSaveNotice: () => void
+  clearDeleteError: () => void
+  clearDeleteNotice: () => void
 } {
   const [state, setState] = useState<PanelState>(() => createInitialPanelState(fixedHostId))
   const mountedRef = useRef(true)
@@ -468,7 +472,11 @@ function useSharedResourcesController(
     deleteAsset: (asset) =>
       selectedHost
         ? runDeleteSharedAsset(selectedHost, asset, patch, inspectHost)
-        : Promise.resolve()
+        : Promise.resolve(),
+    clearSaveError: () => patch({ saveError: null }),
+    clearSaveNotice: () => patch({ saveNotice: null }),
+    clearDeleteError: () => patch({ deleteError: null }),
+    clearDeleteNotice: () => patch({ deleteNotice: null })
   }
 }
 
@@ -511,6 +519,8 @@ function PanelHostBody({
         probeError={resolveText(state.probeError)}
         saveError={resolveText(state.saveError)}
         saveNotice={resolveText(state.saveNotice)}
+        onClearSaveError={controller.clearSaveError}
+        onClearSaveNotice={controller.clearSaveNotice}
         dirty={isHostStoreDraftDirty(state.draft, savedConfig)}
         onDraftChange={controller.updateDraft}
         onProbe={() => void controller.probeStorage()}
@@ -524,6 +534,8 @@ function PanelHostBody({
         deletingAssetId={state.deletingAssetId}
         deleteError={resolveText(state.deleteError)}
         deleteNotice={resolveText(state.deleteNotice)}
+        onClearDeleteError={controller.clearDeleteError}
+        onClearDeleteNotice={controller.clearDeleteNotice}
         onDeleteAsset={controller.deleteAsset}
       />
     </Stack>

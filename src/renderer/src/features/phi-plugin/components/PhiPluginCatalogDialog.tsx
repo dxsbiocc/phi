@@ -1,5 +1,6 @@
 import { getUiLocale } from '../../../lib/i18n'
 import { useUiLanguage } from '../../../lib/i18n'
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { resourceUi, resourceCategoryLabel, resourceSourceLabel } from '../../../lib/resourceUi'
 import { pluginCopy } from '../lib/pluginCopy'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -390,6 +391,9 @@ export function PhiPluginCatalogContent({
     setPage('list')
   }
 
+  useAppSnackbarMessage(showingDetail ? null : error, 'error', () => onClearError())
+  useAppSnackbarMessage(showingDetail ? null : notice, 'success', () => onClearNotice())
+
   return (
     <CatalogBrowseLayout
       title={resourceUi.plugins}
@@ -452,16 +456,6 @@ export function PhiPluginCatalogContent({
         </Box>
       ) : (
         <>
-          {error ? (
-            <Alert severity="error" sx={{ mb: 2 }} onClose={() => onClearError()}>
-              {error}
-            </Alert>
-          ) : null}
-          {notice ? (
-            <Alert severity="success" sx={{ mb: 2 }} onClose={() => onClearNotice()}>
-              {notice}
-            </Alert>
-          ) : null}
           {sourceNotice ? (
             <Alert severity="info" sx={{ mb: 2 }}>
               {sourceNotice}

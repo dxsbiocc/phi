@@ -1,4 +1,5 @@
 import { getUiLocale, useUiLanguage } from '../../../lib/i18n'
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { resourceUi } from '../../../lib/resourceUi'
 import { pluginCopy } from '../lib/pluginCopy'
 import { VisualizationPanel } from '../../visualization/VisualizationPanel'
@@ -259,6 +260,9 @@ export function PhiPluginDetail({
     }
   }
 
+  useAppSnackbarMessage(error, 'error', onClearError)
+  useAppSnackbarMessage(notice, 'success', onClearNotice)
+
   return (
     <Box
       component="main"
@@ -286,17 +290,6 @@ export function PhiPluginDetail({
         }}
       >
         <Stack spacing={2.5}>
-          {error ? (
-            <Alert severity="error" variant="outlined" onClose={onClearError}>
-              {error}
-            </Alert>
-          ) : null}
-          {notice ? (
-            <Alert severity="success" variant="outlined" onClose={onClearNotice}>
-              {notice}
-            </Alert>
-          ) : null}
-
           {plugin ? (
             <>
               <Box>

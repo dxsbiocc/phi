@@ -8,6 +8,7 @@ import {
 } from './features/workspace/lib/subagentTabs'
 import type { AgentExecutionItem } from './lib/agentExecutionTypes'
 import { appCopy } from './lib/appCopy'
+import { registerAppSnackbarHandler } from './lib/appSnackbar'
 import {
   browserPresentationSessionId,
   HUMAN_BROWSER_SESSION_GENERATION
@@ -626,6 +627,7 @@ function App(): React.JSX.Element {
   const dismissSnackbar = useCallback((): void => {
     setSnackbarNotice(null)
   }, [])
+  useLayoutEffect(() => registerAppSnackbarHandler(showSnackbar), [showSnackbar])
   useEnvironmentBuildNotices(showSnackbar)
   const mcpConnectorDialogCloserRef = useRef<(() => void) | null>(null)
   const registerMcpConnectorDialogCloser = useCallback((close: () => void): (() => void) => {

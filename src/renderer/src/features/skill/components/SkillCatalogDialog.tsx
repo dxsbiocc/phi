@@ -1,4 +1,5 @@
 import { useUiLanguage } from '../../../lib/i18n'
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { skillCopy } from '../lib/skillCopy'
 import { resourceUi, resourceSourceLabel, websiteSourceLabel } from '../../../lib/resourceUi'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
@@ -429,6 +430,11 @@ export function SkillCatalogDialog({
     ? registryPackageForOfficialSkill(websiteDetailItem, packages)
     : undefined
 
+  useAppSnackbarMessage(error, 'error', () => {
+    setActionError(null)
+    removal.clearError()
+  })
+
   return (
     <Dialog
       open={open}
@@ -509,18 +515,6 @@ export function SkillCatalogDialog({
             />
           }
         >
-          {error ? (
-            <Alert
-              severity="error"
-              sx={{ mb: 2 }}
-              onClose={() => {
-                setActionError(null)
-                removal.clearError()
-              }}
-            >
-              {error}
-            </Alert>
-          ) : null}
           {websiteUnavailable ? (
             <Alert severity="info" sx={{ mb: 2 }}>
               {skillCopy.websiteUnavailableFallback}

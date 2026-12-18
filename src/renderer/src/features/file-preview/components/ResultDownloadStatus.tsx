@@ -1,6 +1,6 @@
 import { filePreviewCopy } from '../lib/filePreviewUiCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { Alert, Box, Button, LinearProgress, Typography } from '@mui/material'
+import { Box, Button, LinearProgress, Typography } from '@mui/material'
 
 import { formatBytes } from '../../../lib/toolOutputPresentation'
 import type { FileDownloadState } from '../lib/filePreviewState'
@@ -13,22 +13,7 @@ export function ResultDownloadStatus({
   onCancel?: () => void
 }): React.JSX.Element | null {
   useUiLanguage()
-  if (!state) return null
-  if (state.status === 'saved') {
-    return (
-      <Alert severity="success" sx={{ mx: 1.5, mt: 1 }}>
-        {filePreviewCopy.savedDownload(formatBytes(state.bytes), state.path)}
-        {state.remoteDigestVerified === false ? filePreviewCopy.missingDigest : ''}
-      </Alert>
-    )
-  }
-  if (state.status === 'error') {
-    return (
-      <Alert severity="error" sx={{ mx: 1.5, mt: 1 }}>
-        {state.message}
-      </Alert>
-    )
-  }
+  if (!state || state.status !== 'running') return null
   const encodedName = state.sourcePath.split('/').at(-1) ?? filePreviewCopy.file
   let fileName = encodedName
   try {

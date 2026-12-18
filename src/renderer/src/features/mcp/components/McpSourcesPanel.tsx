@@ -1,4 +1,5 @@
 import { useUiLanguage } from '../../../lib/i18n'
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { resourceUi } from '../../../lib/resourceUi'
 import { connectorCopy } from '../lib/connectorCopy'
 import { useCallback, useEffect, useState } from 'react'
@@ -132,14 +133,15 @@ export function McpSourcesPanel({
     }
   }
 
+  useAppSnackbarMessage(error, 'error', () => setError(null))
+  useAppSnackbarMessage(notice, 'info', () => setNotice(null))
+
   return (
     <>
       <Dialog open={open} onClose={busy ? undefined : onClose} maxWidth="sm" fullWidth>
         <DialogTitle>{connectorCopy.manageSources}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ pt: 1 }}>
-            {error && <Alert severity="error">{error}</Alert>}
-            {notice && <Alert severity="info">{notice}</Alert>}
             {sources.length === 0 ? (
               <Typography color="text.secondary">{connectorCopy.noGithubSources}</Typography>
             ) : (

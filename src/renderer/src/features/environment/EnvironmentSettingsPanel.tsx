@@ -1,5 +1,5 @@
 import { environmentUi } from './lib/environmentUi'
-import { archiveSystemNoticeMessage } from '../messages/hooks/useMessages'
+import { showAppSnackbar } from '../../lib/appSnackbar'
 import { getUiLocale, useUiLanguage } from '../../lib/i18n'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Alert from '@mui/material/Alert'
@@ -12,7 +12,6 @@ import DialogContent from '@mui/material/DialogContent'
 import DialogContentText from '@mui/material/DialogContentText'
 import DialogTitle from '@mui/material/DialogTitle'
 import IconButton from '@mui/material/IconButton'
-import Snackbar from '@mui/material/Snackbar'
 import Stack from '@mui/material/Stack'
 import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
@@ -24,11 +23,7 @@ import type {
   ManagedEnvironmentEntry
 } from '../../../../shared/environmentTypes'
 import { errorMessage } from '../../../../shared/errorCodes'
-import AppSnackbarCard, {
-  type SnackbarNotice,
-  type SnackbarSeverity
-} from '../../components/AppSnackbarCard'
-import { snackbarAutoHideDuration } from '../../lib/snackbarDuration'
+import type { SnackbarSeverity } from '../../components/AppSnackbarCard'
 import { PhiIcons } from '../../icons'
 import { EnvironmentBuildConfirmDialog } from '../../components/EnvironmentBuildConfirmDialog'
 import { ConfirmationDialog } from '../../components/ConfirmationDialog'
@@ -159,7 +154,6 @@ function DestructiveActionDialog({
   )
 }
 
-const EMPTY_FALLBACK_NOTICE: SnackbarNotice = { id: 0, severity: 'info', message: '' }
 
 export function EnvironmentSettingsPanel({
   snapshot,
@@ -180,7 +174,6 @@ export function EnvironmentSettingsPanel({
   ])
   const [managedLoading, setManagedLoading] = useState(() => !cachedManaged)
   const [managedError, setManagedError] = useState<(() => string) | null>(null)
-  const [fallbackNotice, setFallbackNotice] = useState<SnackbarNotice | null>(null)
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
   const [actionWorking, setActionWorking] = useState(false)
   const [busyEnvId, setBusyEnvId] = useState<string | null>(null)
@@ -191,32 +184,15 @@ export function EnvironmentSettingsPanel({
   )
   const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<string | null>(null)
 
-  const fallbackNoticeRef = useRef<SnackbarNotice | null>(null)
-  const fallbackSeqRef = useRef(0)
-
-  const archiveFallbackNotice = useCallback((notice: SnackbarNotice | null): void => {
-    if (!notice?.message) return
-    archiveSystemNoticeMessage({
-      id: `toast:env-fallback:${notice.id}`,
-      severity: notice.severity,
-      message: notice.message,
-      markAsRead: notice.severity !== 'error' && notice.severity !== 'warning'
-    })
-  }, [])
-
   const notify = useCallback(
     (severity: SnackbarSeverity, message: string): void => {
       if (onNotify) {
         onNotify(severity, message)
         return
       }
-      fallbackSeqRef.current += 1
-      const next: SnackbarNotice = { id: fallbackSeqRef.current, severity, message }
-      fallbackNoticeRef.current = next
-      archiveFallbackNotice(next)
-      setFallbackNotice(next)
+      showAppSnackbar(message, severity)
     },
-    [archiveFallbackNotice, onNotify]
+    [onNotify]
   )
 
   const loadManaged = useCallback(
@@ -409,28 +385,6 @@ export function EnvironmentSettingsPanel({
     }
   }
 
-  const dismissFallbackNotice = useCallback((): void => {
-    fallbackNoticeRef.current = null
-    setFallbackNotice(null)
-  }, [])
-
-  const fallbackSnackbar = onNotify ? null : (
-    <Snackbar
-      key={fallbackNotice?.id}
-      open={Boolean(fallbackNotice)}
-      autoHideDuration={snackbarAutoHideDuration(fallbackNotice)}
-      onClose={(_, reason) => {
-        if (reason === 'clickaway') return
-        dismissFallbackNotice()
-      }}
-      anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
-    >
-      <AppSnackbarCard
-        notice={fallbackNotice ?? EMPTY_FALLBACK_NOTICE}
-        onClose={dismissFallbackNotice}
-      />
-    </Snackbar>
-  )
 
   if (selectedEnvironment) {
     return (
@@ -462,7 +416,6 @@ export function EnvironmentSettingsPanel({
           onClose={() => setPendingAction(null)}
           onConfirm={() => void confirmAction()}
         />
-        {fallbackSnackbar}
       </Stack>
     )
   }
@@ -569,7 +522,6 @@ export function EnvironmentSettingsPanel({
         onClose={() => setPendingAction(null)}
         onConfirm={() => void confirmAction()}
       />
-      {fallbackSnackbar}
     </Stack>
   )
 }

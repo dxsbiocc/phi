@@ -1,4 +1,5 @@
 import { useUiLanguage } from '../../../lib/i18n'
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { wrapperCopy } from '../lib/wrapperCopy'
 import { resourceUi } from '../../../lib/resourceUi'
 import {
@@ -10,7 +11,7 @@ import {
   useState,
   type RefObject
 } from 'react'
-import { Alert, Box, CircularProgress, List, Typography } from '@mui/material'
+import { Box, CircularProgress, List, Typography } from '@mui/material'
 import type { WrapperCompositionCatalogItem } from '../../../../../shared/wrapperCompositionManifestTypes'
 import { CatalogSidebar } from '../../../components/CatalogSidebar'
 import { CatalogResourceRow } from '../../../components/CatalogResourceRow'
@@ -451,6 +452,8 @@ export function WrapperSidebar({
     [removal]
   )
 
+  useAppSnackbarMessage(!onNotify ? removal.error : null, 'error', removal.clearError)
+
   return (
     <CatalogSidebar
       title={resourceUi.wrappers}
@@ -465,11 +468,6 @@ export function WrapperSidebar({
       )}
       action={<DiscoverButton expanded={catalogOpen} onClick={openCatalog} />}
     >
-      {removal.error && !onNotify ? (
-        <Alert severity="error" onClose={removal.clearError} sx={{ mx: 1, mb: 1 }}>
-          {removal.error}
-        </Alert>
-      ) : null}
       <List
         ref={listRef}
         disablePadding
