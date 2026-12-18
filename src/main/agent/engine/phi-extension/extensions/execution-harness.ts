@@ -78,6 +78,8 @@ export interface ExecutionHarnessOptions {
   getPlanRunId?: (ctx?: unknown) => string | undefined
   /** Shared execution evidence store; when omitted, an internal per-run store is used. */
   evidenceStore?: ExecutionEvidenceStore
+  /** Live active-tool provider for in-process sessions where `pi.getActiveTools()` is not bound. */
+  getActiveTools?: () => ReadonlySet<string> | readonly string[]
 }
 
 function extractMessageText(message: unknown): {
@@ -643,6 +645,14 @@ export function createExecutionHarnessExtension(
   return (pi) => {
     const tracker = new HarnessTracker(options)
     const activeToolSet = (): ReadonlySet<string> => {
+      if (options.getActiveTools) {
+        try {
+          const tools = options.getActiveTools()
+          return tools instanceof Set ? tools : new Set(tools)
+        } catch {
+          // Fall through to pi.getActiveTools()
+        }
+      }
       try {
         return new Set(pi.getActiveTools?.() ?? [])
       } catch {

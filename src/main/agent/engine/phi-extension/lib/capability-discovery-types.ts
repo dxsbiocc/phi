@@ -335,7 +335,25 @@ export const ASCII_STOPWORDS = new Set([
   'inputs',
   'summary',
   'report',
-  'core'
+  'core',
+  'task',
+  'tasks',
+  'complete',
+  'completed',
+  'completing',
+  'define',
+  'defines',
+  'defined',
+  'treat',
+  'path',
+  'paths',
+  'write',
+  'read',
+  'named',
+  'expected',
+  'deliverable',
+  'deliverables',
+  'json'
 ])
 
 export const CJK_STOP_BIGRAMS = new Set([

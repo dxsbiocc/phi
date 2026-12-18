@@ -418,12 +418,17 @@ export function renderCapabilitiesBlock(input: CapabilitiesBlockInput): string {
 interface GroupedSection {
   readonly header: string
   readonly lines: readonly string[]
+  readonly compactNames?: readonly string[]
   readonly foldable: boolean
   readonly searchType: 'plugin' | 'skill' | 'mcp' | 'wrapper'
 }
 
+function sanitizeGroupedLabel(label: string): string {
+  return sanitizeCapabilityMetadataText(label) ?? label.replace(/[<>]/gu, '').trim()
+}
+
 function formatGroupedLine(label: string, summary: string | undefined): string {
-  const safeLabel = sanitizeCapabilityMetadataText(label) ?? label.replace(/[<>]/gu, '').trim()
+  const safeLabel = sanitizeGroupedLabel(label)
   const clamped = truncateSummary(summary, MAX_GROUPED_SUMMARY_CHARS)
   return clamped ? `${safeLabel} — ${clamped}` : safeLabel
 }
@@ -479,6 +484,7 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     sections.push({
       header: '[Plugins · installable]',
       lines: sorted.map(([label, pkg]) => formatGroupedLine(label, pkg.summary)),
+      compactNames: sorted.map(([label]) => sanitizeGroupedLabel(label)),
       foldable: true,
       searchType: 'plugin'
     })
@@ -521,6 +527,7 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     sections.push({
       header: '[Skills · installable]',
       lines: sorted.map((pkg) => formatGroupedLine(pkg.id, pkg.summary || pkg.name)),
+      compactNames: sorted.map((pkg) => sanitizeGroupedLabel(pkg.id)),
       foldable: true,
       searchType: 'skill'
     })
@@ -640,6 +647,7 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     sections.push({
       header: '[MCP · auth_required]',
       lines: sorted.map((pkg) => formatGroupedLine(pkg.id, pkg.summary || pkg.name)),
+      compactNames: sorted.map((pkg) => sanitizeGroupedLabel(pkg.id)),
       foldable: true,
       searchType: 'mcp'
     })
@@ -649,6 +657,7 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     sections.push({
       header: '[MCP · installable]',
       lines: sorted.map((pkg) => formatGroupedLine(pkg.id, pkg.summary || pkg.name)),
+      compactNames: sorted.map((pkg) => sanitizeGroupedLabel(pkg.id)),
       foldable: true,
       searchType: 'mcp'
     })
@@ -703,6 +712,7 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
       sections.push({
         header: '[Workflows · installable]',
         lines: sorted.map((wf) => formatGroupedLine(wf.name || wf.id, wf.summary)),
+        compactNames: sorted.map((wf) => sanitizeGroupedLabel(wf.name || wf.id)),
         foldable: true,
         searchType: 'wrapper'
       })
@@ -712,6 +722,10 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
   if (sections.length === 0) return ''
 
   const renderSectionText = (s: GroupedSection): string => `${s.header}\n${s.lines.join('\n')}`
+  const compactSectionText = (s: GroupedSection): string =>
+    s.compactNames && s.compactNames.length > 0
+      ? `${s.header}\n${s.compactNames.join(', ')} (use \`capability_search({"type":"${s.searchType}","query":"<name>"})\`)`
+      : `${s.header}\n(+${s.lines.length} installable; use \`capability_search({"type":"${s.searchType}","query":"<keywords>"})\`)`
   const foldSectionText = (s: GroupedSection): string =>
     `${s.header}\n(+${s.lines.length} installable; use \`capability_search({"type":"${s.searchType}","query":"<keywords>"})\`)`
   const renderedSections = sections.map(renderSectionText)
@@ -724,6 +738,9 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
   //    Windows Native never causes domain groups to reverse-expand beyond macOS/Linux.
   // 2. `[Workflows · installable]` has its own compact cap so large MCP/Plugin catalogs
   //    never crowd out the ~13-item Workflows directory.
+  // 3. Degrade in two stages (`full -> compactNames -> (+N installable)`) so models still
+  //    see the catalog's installable names (e.g. `protein-design`, `mendelian-randomization`)
+  //    within budget instead of collapsing everything to blind counts.
   const domainFoldOrder = sections
     .map((s, idx) => ({ s, idx }))
     .filter(({ s }) => s.foldable && s.searchType !== 'wrapper')
@@ -734,28 +751,37 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     .filter(({ s }) => s.foldable && s.searchType === 'wrapper')
     .map(({ idx }) => idx)
 
-  const maxDomainInstallableBytes = Math.min(1500, Math.floor(maxChars * 0.38))
-  const domainFoldableBytes = (): number =>
-    domainFoldOrder.reduce((sum, idx) => sum + utf8ByteLength(renderedSections[idx]), 0)
-  for (const idx of domainFoldOrder) {
-    if (domainFoldableBytes() <= maxDomainInstallableBytes) break
-    renderedSections[idx] = foldSectionText(sections[idx])
+  const enforceGroupBudget = (order: readonly number[], budgetBytes: number): void => {
+    const groupBytes = (): number =>
+      order.reduce((sum, idx) => sum + utf8ByteLength(renderedSections[idx]), 0)
+    for (const idx of order) {
+      if (groupBytes() <= budgetBytes) return
+      renderedSections[idx] = compactSectionText(sections[idx])
+    }
+    for (const idx of order) {
+      if (groupBytes() <= budgetBytes) return
+      renderedSections[idx] = foldSectionText(sections[idx])
+    }
   }
 
-  const maxWorkflowInstallableBytes = Math.min(900, Math.floor(maxChars * 0.25))
-  const workflowFoldableBytes = (): number =>
-    workflowFoldOrder.reduce((sum, idx) => sum + utf8ByteLength(renderedSections[idx]), 0)
-  for (const idx of workflowFoldOrder) {
-    if (workflowFoldableBytes() <= maxWorkflowInstallableBytes) break
-    renderedSections[idx] = foldSectionText(sections[idx])
-  }
+  enforceGroupBudget(domainFoldOrder, Math.min(1500, Math.floor(maxChars * 0.38)))
+  enforceGroupBudget(workflowFoldOrder, Math.min(900, Math.floor(maxChars * 0.25)))
 
   let output = joinAll(renderedSections)
   if (utf8ByteLength(output) <= maxChars) return output
 
-  // Overall budget overflow: fold remaining foldable sections (domain first, workflow last)
-  // while preserving installed entries and exact counts.
-  for (const idx of [...domainFoldOrder, ...workflowFoldOrder]) {
+  // Overall budget overflow: compact first, then fold remaining foldable sections
+  // (domain first, workflow last) while preserving installed entries and exact counts.
+  const overflowOrder = [...domainFoldOrder, ...workflowFoldOrder]
+  for (const idx of overflowOrder) {
+    if (utf8ByteLength(output) <= maxChars) return output
+    const compacted = compactSectionText(sections[idx])
+    if (utf8ByteLength(compacted) < utf8ByteLength(renderedSections[idx])) {
+      renderedSections[idx] = compacted
+      output = joinAll(renderedSections)
+    }
+  }
+  for (const idx of overflowOrder) {
     if (utf8ByteLength(output) <= maxChars) break
     renderedSections[idx] = foldSectionText(sections[idx])
     output = joinAll(renderedSections)

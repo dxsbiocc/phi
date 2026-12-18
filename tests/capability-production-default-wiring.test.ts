@@ -903,6 +903,192 @@ if (!bunRuntime) {
       'after mid-session plugin install, single-cell-suite must be deduplicated out of installable candidates'
     )
   })
+
+  test('production-default Main session fires CapabilityOrientationGate, preserves compact L0 plugin names, and suppresses task.json L1 noise', async (t) => {
+    const workDir = mkdtempSync(join(tmpdir(), 'phi-prod-gate-main-'))
+    const agentDir = mkdtempSync(join(tmpdir(), 'phi-prod-gate-agent-'))
+    const sessionId = `prod-gate-main-${Date.now()}`
+    t.after(async () => {
+      const entry = sessions.get(sessionId)
+      await entry?.result.session.dispose().catch(() => undefined)
+      sessions.delete(sessionId)
+      rmSync(workDir, { recursive: true, force: true })
+      rmSync(agentDir, { recursive: true, force: true })
+    })
+
+    const installablePlugins = [
+      {
+        type: 'plugin',
+        id: 'protein-design',
+        title: 'Protein Design',
+        summary: 'Protein structure prediction, AlphaFold2, binder design, and PDB analysis',
+        executionLocality: 'worker_local'
+      },
+      {
+        type: 'plugin',
+        id: 'mendelian-randomization',
+        title: 'Mendelian Randomization',
+        summary: 'Causal inference with GWAS summary statistics, IVW, and MR-Egger sensitivity',
+        executionLocality: 'worker_local'
+      },
+      ...Array.from({ length: 19 }, (_, idx) => ({
+        type: 'plugin',
+        id: `domain-plugin-${String(idx).padStart(2, '0')}`,
+        title: `Domain Plugin ${String(idx).padStart(2, '0')}`,
+        summary: 'Specialized biomedical domain analysis suite for scientific workflows',
+        executionLocality: 'worker_local'
+      }))
+    ]
+    const installableSkills = Array.from({ length: 15 }, (_, idx) => ({
+      type: 'skill',
+      id: `scientific-skill-${String(idx).padStart(2, '0')}`,
+      title: `Scientific Skill ${idx}`,
+      summary: 'Reusable scientific workflow guidance skill for analysis and review',
+      executionLocality: 'worker_local'
+    }))
+    const installableMcp = Array.from({ length: 15 }, (_, idx) => ({
+      type: 'mcp',
+      id: `bio-mcp-${String(idx).padStart(2, '0')}`,
+      title: `Bio MCP ${idx}`,
+      summary: 'External biomedical database connector for structured queries',
+      executionLocality: 'desktop_remote_safe'
+    }))
+    const noiseWrappers = [
+      {
+        type: 'wrapper',
+        id: 'module-nf-core-ampcombi2-complete',
+        title: 'ampcombi2/complete',
+        summary: 'Complete AMPcombi2 antimicrobial peptide summary table from task directory',
+        wrapperKind: 'module',
+        executionLocality: 'worker_local'
+      },
+      {
+        type: 'wrapper',
+        id: 'module-nf-core-untar',
+        title: 'untar',
+        summary: 'Extract files from a tar archive into a directory.',
+        wrapperKind: 'module',
+        executionLocality: 'worker_local'
+      }
+    ]
+    writeCachedOfficialRegistry(agentDir, [
+      ...installablePlugins,
+      ...installableSkills,
+      ...installableMcp,
+      ...noiseWrappers
+    ])
+
+    const { modelAccess } = await createMinimalModelAccess(agentDir)
+    await createSession(
+      {
+        sessionId,
+        cwd: workDir,
+        agentDir,
+        model: { provider: 'test-provider', id: 'test-model' },
+        permissionMode: 'full'
+      },
+      { modelAccess }
+    )
+
+    const entry = sessions.get(sessionId)
+    assert.ok(entry, 'session must be registered in sessions map')
+
+    const capturedPrompts: string[] = []
+    const observedToolResults: string[] = []
+    let turnCount = 0
+    entry.result.session.agent.streamFn = ((
+      _model: unknown,
+      context: {
+        systemPrompt?: string | string[]
+        messages?: Array<{ role?: string; content?: unknown }>
+      }
+    ) => {
+      const promptText = Array.isArray(context.systemPrompt)
+        ? context.systemPrompt.join('\n\n')
+        : String(context.systemPrompt ?? '')
+      capturedPrompts.push(promptText)
+      for (const msg of context.messages ?? []) {
+        if (msg.role === 'toolResult') {
+          const text = Array.isArray(msg.content)
+            ? msg.content
+                .map((p: unknown) =>
+                  p && typeof p === 'object' && 'text' in p
+                    ? String((p as { text?: unknown }).text ?? '')
+                    : ''
+                )
+                .join('\n')
+            : String(msg.content ?? '')
+          observedToolResults.push(text)
+        }
+      }
+      turnCount += 1
+      const isBashTurn = turnCount === 1 || turnCount === 2
+      const message = {
+        role: 'assistant',
+        content: isBashTurn
+          ? [
+              {
+                type: 'toolCall',
+                id: `call_bash_${turnCount}`,
+                name: 'bash',
+                arguments: { command: 'python3 -c "print(42)"' }
+              }
+            ]
+          : [{ type: 'text', text: 'Done.' }],
+        api: 'openai-completions',
+        provider: 'test-provider',
+        model: 'test-model',
+        usage: {
+          input: 10,
+          output: 5,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 15,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+        },
+        stopReason: isBashTurn ? 'toolUse' : 'stop',
+        timestamp: Date.now()
+      }
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield { type: 'start', partial: message }
+          yield { type: 'done', reason: isBashTurn ? 'toolUse' : 'stop', message }
+        },
+        result: async () => message
+      }
+    }) as never
+
+    await entry.result.session.prompt(
+      'Read task.json and complete the task it defines: treat the paths in input_files as your only inputs, do the analysis, and write the deliverable named in expected_output into this directory.'
+    )
+
+    const firstPrompt = capturedPrompts[0] ?? ''
+    assert.ok(
+      firstPrompt.includes('Protein Design') && firstPrompt.includes('Mendelian Randomization'),
+      `L0 <phi_capabilities> must preserve compact installable plugin names instead of blind (+N installable); got:\n${firstPrompt.slice(firstPrompt.indexOf('<phi_capabilities>'), firstPrompt.indexOf('</phi_capabilities>') + 20)}`
+    )
+    assert.equal(
+      firstPrompt.includes('<phi_task_candidates>\n'),
+      false,
+      'generic task.json instruction prompt must not inject noisy L1 <phi_task_candidates> block'
+    )
+    assert.equal(
+      firstPrompt.includes('module-nf-core-ampcombi2-complete') ||
+        firstPrompt.includes('module-nf-core-untar'),
+      false,
+      'generic task.json instruction prompt must not match noise wrappers'
+    )
+    assert.ok(
+      observedToolResults.some((text) =>
+        text.includes('Capability-first check (one-time for this request)')
+      ),
+      `production-default Main session must fire CapabilityOrientationGate on first unoriented bash execution; observed tool results: ${JSON.stringify(observedToolResults)}`
+    )
+    assert.ok(
+      turnCount >= 3,
+      `expected retry turn after one-time orientation block, got turnCount=${turnCount}`
+    )
+  })
 }
 
 test('plugin catalog entries are preserved by toCatalogEntriesFromSnapshot and discoverTaskCapabilities', () => {
