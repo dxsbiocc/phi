@@ -1187,14 +1187,24 @@ test('host tool approval records approved, denied, and cancelled decisions in or
   }
 })
 
-test('agent module installation asserts currency before and after its approval round-trip', async () => {
+test('agent module installation asserts currency, forwards metadata, and omits cwd', async () => {
   const fixture = confirmationFixture()
+  let capturedRequest: Parameters<HostConfirmationDeps['approvals']['request']>[0] | undefined
+  fixture.deps.approvals.request = async (request) => {
+    capturedRequest = request
+    fixture.calls.push('await-approval')
+    return 'approved'
+  }
   const approved = await createHostConfirmations(fixture.deps).confirmAgentModuleInstallation(
     'runtime-1',
-    'Install analysis module',
-    { toolCallId: 'call-1', signal: new AbortController().signal }
+    'Install Plugin: mendelian-randomization @ 1.0.0',
+    { toolCallId: 'call-1', signal: new AbortController().signal },
+    { kind: 'plugin', action: 'install' }
   )
   assert.equal(approved, true)
+  assert.equal(capturedRequest?.toolName, 'capability_install')
+  assert.equal(capturedRequest?.cwd, undefined)
+  assert.deepEqual(capturedRequest?.capabilityInstall, { kind: 'plugin', action: 'install' })
   assert.deepEqual(fixture.calls, [
     'assert-current',
     'requested',
@@ -1249,4 +1259,53 @@ test('remote Jupyter confirmation requires its session and rechecks cancellation
     ),
     false
   )
+})
+
+test('host tool approval uses remoteRoot for SSH projects and forwards capabilityInstall to background approvals', async () => {
+  const sshFixture = confirmationFixture()
+  sshFixture.run.cwd = '/tmp/custom-agent/remote-project-anchors/proj-1'
+  sshFixture.deps.projects.getById = () => ({
+    name: 'Cluster',
+    location: {
+      kind: 'ssh',
+      hostProfileId: 'host-1',
+      remoteRoot: '/cluster/work/proj-1',
+      canonicalRoot: '/cluster/work/proj-1'
+    }
+  })
+  let capturedSshRequest: Parameters<HostConfirmationDeps['approvals']['request']>[0] | undefined
+  sshFixture.deps.approvals.request = async (request) => {
+    capturedSshRequest = request
+    return 'approved'
+  }
+  await createHostConfirmations(sshFixture.deps).confirmHostToolApproval(
+    'runtime-1',
+    'remote_jupyter_start',
+    'Start Jupyter',
+    { toolCallId: 'call-ssh', signal: new AbortController().signal }
+  )
+  assert.equal(capturedSshRequest?.cwd, '/cluster/work/proj-1')
+
+  const bgFixture = confirmationFixture()
+  bgFixture.setRun(null)
+  bgFixture.deps.runs.findDetachedByRuntimeSessionId = () => ({
+    ...bgFixture.run,
+    detached: true
+  })
+  const bgRecorded: unknown[] = []
+  bgFixture.deps.approvals.backgroundApprovals = {
+    requested: (req) => bgRecorded.push(req),
+    resolved: () => undefined
+  }
+  await createHostConfirmations(bgFixture.deps).confirmAgentModuleInstallation(
+    'runtime-1',
+    'Install Wrapper: nf-core/fastqc @ 1.0.0',
+    { toolCallId: 'call-bg', agentRunId: 'agent-run-1', signal: new AbortController().signal },
+    { kind: 'wrapper', action: 'install' }
+  )
+  assert.equal(bgRecorded.length, 1)
+  assert.deepEqual((bgRecorded[0] as { capabilityInstall?: unknown }).capabilityInstall, {
+    kind: 'wrapper',
+    action: 'install'
+  })
 })

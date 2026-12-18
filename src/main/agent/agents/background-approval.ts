@@ -1,3 +1,4 @@
+import type { ToolApprovalCapabilityMetadata } from '../../../shared/capabilityApproval'
 import type {
   PhiSessionManifest,
   SessionEventInput,
@@ -14,6 +15,7 @@ export interface BackgroundApprovalRequest {
   toolName: string
   summary: string
   cwd: string
+  capabilityInstall?: ToolApprovalCapabilityMetadata
 }
 
 export interface BackgroundApprovalDependencies {
@@ -104,7 +106,8 @@ export class BackgroundAgentApprovalTracker {
     })
     this.emit(request, 'approval_requested', {
       toolName: request.toolName,
-      summary: request.summary
+      summary: request.summary,
+      ...(request.capabilityInstall ? { capabilityInstall: request.capabilityInstall } : {})
     })
     this.dependencies.updateManifest(request.sessionId, {
       status: 'needs_approval',

@@ -95,6 +95,11 @@ export interface SessionModeRendererApi {
   ) => Promise<CurrentSession>
 }
 
+export interface ToolApprovalCapabilityMetadata {
+  kind: 'plugin' | 'wrapper' | 'mcp' | 'skill' | 'external_skill'
+  action: 'install' | 'enable'
+}
+
 export interface ToolApprovalRequest {
   requestId: string
   agentRunId?: string
@@ -106,6 +111,7 @@ export interface ToolApprovalRequest {
   projectName?: string
   toolName: string
   summary: string
+  capabilityInstall?: ToolApprovalCapabilityMetadata
   browser?: {
     origin: string
     action: 'click' | 'typeText' | 'scroll' | 'keypress'

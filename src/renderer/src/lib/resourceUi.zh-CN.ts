@@ -1,3 +1,9 @@
+import {
+  formatCapabilityInstallTitle,
+  type ToolApprovalCapabilityAction,
+  type ToolApprovalCapabilityKind
+} from '../../../shared/capabilityApproval'
+
 export const resourceUiZh = {
   plugins: '插件',
   plugin: '插件',
@@ -70,6 +76,10 @@ export const resourceCatalogZh = {
   restartBackend: 'Phi 后台仍在运行旧版本，请完整退出并重新启动 Phi 后加载官方软件源。',
   permissionApproval: '安装批准',
   capabilityInstall: '安装功能模块',
+  capabilityInstallTitle: (
+    kind: ToolApprovalCapabilityKind,
+    action: ToolApprovalCapabilityAction
+  ) => formatCapabilityInstallTitle({ kind, action }, 'zh-CN'),
   externalSkillSearch: '搜索外部技能（第三方未验证）',
   openSession: '打开对话',
   reject: '拒绝',

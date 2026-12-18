@@ -1,10 +1,12 @@
 import type { BrowserWindow } from 'electron'
 
+import type { ProjectLocation } from '../../../shared/projectLocation'
 import type { PhiHostRequestContext } from '../engine/types'
 import type { ConfirmBuildRequest } from '../content/skill-host'
 import { BUILD_NOW } from '../content/environment-build-prompt'
 import { ADD_PACKAGES, type EnvironmentRequestConfirm } from '../content/env-request'
-import type { ToolApprovalRequest } from '../tool-approval'
+import { isRemoteProjectAnchorPath } from '../remote-project-anchor'
+import type { ToolApprovalCapabilityMetadata, ToolApprovalRequest } from '../tool-approval'
 
 export interface HostConfirmationPromptRun {
   phiSessionId: string
@@ -17,6 +19,7 @@ export interface HostConfirmationPromptRun {
 
 interface ConfirmationProject {
   name?: string
+  location?: ProjectLocation
 }
 
 type ApprovalDecision = 'approved' | 'denied' | 'cancelled'
@@ -62,6 +65,7 @@ export interface HostConfirmationDeps {
         toolName: string
         summary: string
         cwd: string
+        capabilityInstall?: ToolApprovalCapabilityMetadata
       }): void
       resolved(approvalId: string, decision: ApprovalDecision): void | Promise<void>
     }
@@ -77,13 +81,30 @@ interface ApprovalContext {
   signal: AbortSignal
 }
 
-function approvalContext(
-  runtimeSessionId: string,
+interface HostToolApprovalInput {
+  runtimeSessionId: string
+  toolName: string
+  summary: string
+  context: PhiHostRequestContext
+  capabilityInstall?: ToolApprovalCapabilityMetadata
+}
+
+function resolveHostApprovalCwd(
   toolName: string,
-  summary: string,
-  context: PhiHostRequestContext,
+  runCwd: string,
+  location?: ProjectLocation
+): string | undefined {
+  if (toolName === 'capability_install' || toolName === 'find_skills') return undefined
+  if (location?.kind === 'ssh') return location.remoteRoot
+  if (isRemoteProjectAnchorPath(runCwd)) return undefined
+  return runCwd
+}
+
+function approvalContext(
+  input: HostToolApprovalInput,
   deps: HostConfirmationDeps
 ): ApprovalContext | null {
+  const { runtimeSessionId, toolName, summary, context, capabilityInstall } = input
   const run =
     deps.runs.findByRuntimeSessionId(runtimeSessionId) ??
     (context.agentRunId
@@ -93,6 +114,7 @@ function approvalContext(
   const project = run.projectId
     ? deps.projects.getById(run.projectId)
     : deps.projects.getByCwd(run.cwd)
+  const displayCwd = resolveHostApprovalCwd(toolName, run.cwd, project?.location)
   return {
     run,
     signal: context.signal,
@@ -102,11 +124,12 @@ function approvalContext(
       sessionPath: deps.runs.sessionPath(run.phiSessionId),
       sessionGeneration: run.sessionGeneration,
       runId: run.runId,
-      cwd: run.cwd,
+      ...(displayCwd ? { cwd: displayCwd } : {}),
       ...(project?.name ? { projectName: project.name } : {}),
       toolCallId: context.toolCallId,
       toolName,
-      summary
+      summary,
+      ...(capabilityInstall ? { capabilityInstall } : {})
     }
   }
 }
@@ -176,13 +199,11 @@ async function confirmEnvironmentRequest(
 }
 
 async function confirmHostToolApproval(
-  runtimeSessionId: string,
-  toolName: string,
-  summary: string,
-  context: PhiHostRequestContext,
+  input: HostToolApprovalInput,
   deps: HostConfirmationDeps
 ): Promise<boolean> {
-  const approval = approvalContext(runtimeSessionId, toolName, summary, context, deps)
+  const { toolName, summary, context } = input
+  const approval = approvalContext(input, deps)
   if (!approval) return false
   const background =
     approval.run.detached && context.agentRunId ? deps.approvals.backgroundApprovals : undefined
@@ -193,7 +214,10 @@ async function confirmHostToolApproval(
       approvalId: approval.request.requestId,
       toolName,
       summary,
-      cwd: approval.run.cwd
+      cwd: approval.run.cwd,
+      ...(approval.request.capabilityInstall
+        ? { capabilityInstall: approval.request.capabilityInstall }
+        : {})
     })
   } else {
     deps.approvals.markNeedsApproval(
@@ -221,14 +245,18 @@ async function confirmAgentModuleInstallation(
   runtimeSessionId: string,
   summary: string,
   context: PhiHostRequestContext,
-  deps: HostConfirmationDeps
+  deps: HostConfirmationDeps,
+  capabilityInstall?: ToolApprovalCapabilityMetadata
 ): Promise<boolean> {
   deps.capability.assertCurrent(context)
   const approved = await confirmHostToolApproval(
-    runtimeSessionId,
-    'capability_install',
-    summary,
-    context,
+    {
+      runtimeSessionId,
+      toolName: 'capability_install',
+      summary,
+      context,
+      ...(capabilityInstall ? { capabilityInstall } : {})
+    },
     deps
   )
   deps.capability.assertCurrent(context)
@@ -243,10 +271,7 @@ async function confirmExternalSkillSearch(
 ): Promise<boolean> {
   deps.capability.assertCurrent(context)
   const approved = await confirmHostToolApproval(
-    runtimeSessionId,
-    'find_skills',
-    summary,
-    context,
+    { runtimeSessionId, toolName: 'find_skills', summary, context },
     deps
   )
   deps.capability.assertCurrent(context)
@@ -262,10 +287,12 @@ async function approveRemoteJupyterStart(
   const manifest = deps.sessions.findById(identity.sessionId)
   if (!manifest) throw new Error('远程 Jupyter 启动审批所属会话不可用')
   const approved = await confirmHostToolApproval(
-    identity.runtimeSessionId,
-    'remote_jupyter_start',
-    `启动远程 Jupyter（会占用服务器资源）\n服务器：${info.serverLabel}\n项目：${info.projectName}`,
-    context,
+    {
+      runtimeSessionId: identity.runtimeSessionId,
+      toolName: 'remote_jupyter_start',
+      summary: `启动远程 Jupyter（会占用服务器资源）\n服务器：${info.serverLabel}\n项目：${info.projectName}`,
+      context
+    },
     deps
   )
   context.signal?.throwIfAborted()
@@ -278,7 +305,8 @@ export function createHostConfirmations(deps: HostConfirmationDeps): {
   confirmAgentModuleInstallation(
     runtimeSessionId: string,
     summary: string,
-    context: PhiHostRequestContext
+    context: PhiHostRequestContext,
+    capabilityInstall?: ToolApprovalCapabilityMetadata
   ): Promise<boolean>
   confirmExternalSkillSearch(
     runtimeSessionId: string,
@@ -300,13 +328,13 @@ export function createHostConfirmations(deps: HostConfirmationDeps): {
   return {
     confirmEnvironmentBuild: (request) => confirmEnvironmentBuild(request, deps),
     confirmEnvironmentRequest: (request) => confirmEnvironmentRequest(request, deps),
-    confirmAgentModuleInstallation: (runtimeSessionId, summary, context) =>
-      confirmAgentModuleInstallation(runtimeSessionId, summary, context, deps),
+    confirmAgentModuleInstallation: (runtimeSessionId, summary, context, capabilityInstall) =>
+      confirmAgentModuleInstallation(runtimeSessionId, summary, context, deps, capabilityInstall),
     confirmExternalSkillSearch: (runtimeSessionId, summary, context) =>
       confirmExternalSkillSearch(runtimeSessionId, summary, context, deps),
     approveRemoteJupyterStart: (identity, info, context) =>
       approveRemoteJupyterStart(identity, info, context, deps),
     confirmHostToolApproval: (runtimeSessionId, toolName, summary, context) =>
-      confirmHostToolApproval(runtimeSessionId, toolName, summary, context, deps)
+      confirmHostToolApproval({ runtimeSessionId, toolName, summary, context }, deps)
   }
 }

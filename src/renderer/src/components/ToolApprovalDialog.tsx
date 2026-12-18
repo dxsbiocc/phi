@@ -2,8 +2,34 @@ import { describeApprovalSandboxScope } from '../features/chat/lib/approvalSandb
 import { chatCopy } from '../features/chat/lib/chatCopy'
 import { useUiLanguage } from '../lib/i18n'
 import { Box, Button, Paper, Stack, Tooltip, Typography } from '@mui/material'
+import {
+  inferCapabilityInstallMetadata,
+  isToolApprovalCapabilityMetadata
+} from '../../../shared/capabilityApproval'
 import type { ToolApprovalRequest, ToolApprovalResponseOptions } from '../types'
 import { resourceCatalogCopy } from '../lib/resourceUi'
+
+const REMOTE_PROJECT_ANCHOR_RE = /(?:^|[/\\])remote-project-anchors(?:[/\\]|$)/i
+
+function resolveToolApprovalTitle(request: ToolApprovalRequest): string {
+  if (request.toolName === 'capability_install') {
+    const meta = isToolApprovalCapabilityMetadata(request.capabilityInstall)
+      ? request.capabilityInstall
+      : inferCapabilityInstallMetadata(request.summary)
+    if (meta) return resourceCatalogCopy.capabilityInstallTitle(meta.kind, meta.action)
+    return resourceCatalogCopy.capabilityInstall
+  }
+  return TOOL_LABELS[request.toolName] ?? request.toolName
+}
+
+function visibleApprovalCwd(
+  request: ToolApprovalRequest,
+  resourceApproval: boolean
+): string | undefined {
+  if (resourceApproval || !request.cwd) return undefined
+  if (REMOTE_PROJECT_ANCHOR_RE.test(request.cwd)) return undefined
+  return request.cwd
+}
 
 const TOOL_LABELS: Record<string, string> = {
   get bash() {
@@ -98,6 +124,8 @@ function ToolApprovalDialog({ request, onRespond }: ToolApprovalDialogProps): Re
   }
   const resourceApproval =
     request.toolName === 'capability_install' || request.toolName === 'find_skills'
+  const title = resolveToolApprovalTitle(request)
+  const visibleCwd = visibleApprovalCwd(request, resourceApproval)
   const outsideDirectory =
     request.outsideProject?.readOnly && request.outsideProject.directory
       ? request.outsideProject.directory
@@ -147,32 +175,34 @@ function ToolApprovalDialog({ request, onRespond }: ToolApprovalDialogProps): Re
       <Stack spacing={1.25}>
         <Box>
           <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-            {TOOL_LABELS[request.toolName] ?? request.toolName}
+            {title}
           </Typography>
-          <Stack direction="row" spacing={1} sx={{ mt: 0.25, flexWrap: 'wrap' }}>
-            {request.projectName && (
-              <Typography variant="caption" color="text.secondary">
-                {request.projectName}
-              </Typography>
-            )}
-            {request.cwd && (
-              <Typography
-                variant="caption"
-                color="text.secondary"
-                sx={{
-                  fontFamily: 'var(--font-mono)',
-                  minWidth: 0,
-                  maxWidth: '100%',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap'
-                }}
-                title={request.cwd}
-              >
-                {request.cwd}
-              </Typography>
-            )}
-          </Stack>
+          {(request.projectName || visibleCwd) && (
+            <Stack direction="row" spacing={1} sx={{ mt: 0.25, flexWrap: 'wrap' }}>
+              {request.projectName && (
+                <Typography variant="caption" color="text.secondary">
+                  {request.projectName}
+                </Typography>
+              )}
+              {visibleCwd && (
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{
+                    fontFamily: 'var(--font-mono)',
+                    minWidth: 0,
+                    maxWidth: '100%',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap'
+                  }}
+                  title={visibleCwd}
+                >
+                  {visibleCwd}
+                </Typography>
+              )}
+            </Stack>
+          )}
         </Box>
         <Typography
           variant="body2"

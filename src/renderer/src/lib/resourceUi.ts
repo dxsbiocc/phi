@@ -1,3 +1,8 @@
+import {
+  formatCapabilityInstallTitle,
+  type ToolApprovalCapabilityAction,
+  type ToolApprovalCapabilityKind
+} from '../../../shared/capabilityApproval'
 import { defineCopy, getUiLanguage } from './i18n'
 import {
   resourceActionsZh,
@@ -87,6 +92,10 @@ export const resourceCatalogCopy = defineCopy(
       'Phi is running an older backend. Quit and restart Phi to load official sources.',
     permissionApproval: 'Installation approval',
     capabilityInstall: 'Install capability',
+    capabilityInstallTitle: (
+      kind: ToolApprovalCapabilityKind,
+      action: ToolApprovalCapabilityAction
+    ) => formatCapabilityInstallTitle({ kind, action }, 'en'),
     externalSkillSearch: 'Search external skills (unverified)',
     openSession: 'Open chat',
     reject: 'Deny',

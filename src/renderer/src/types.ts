@@ -199,6 +199,7 @@ export type {
   SessionStatus,
   SessionSummary,
   SessionSwitchResult,
+  ToolApprovalCapabilityMetadata,
   UnreadKind
 } from './lib/sessionTypes'
 

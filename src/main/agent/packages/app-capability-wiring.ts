@@ -43,6 +43,7 @@ import { searchOfficialCatalog, wrapperPackageIds } from './official-catalog-api
 import { getOfficialWebsiteWrapperTools } from './official-website-catalog'
 import type { LoadedKnownRegistries } from './registries'
 import type { PluginInstallJobs } from '../plugins/plugin-install-jobs'
+import type { ToolApprovalCapabilityMetadata } from '../tool-approval'
 
 export interface AppCapabilityWiringOptions {
   agentDir: string
@@ -59,7 +60,8 @@ export interface AppCapabilityWiringOptions {
   confirmAgentModuleInstallation: (
     runtimeSessionId: string,
     summary: string,
-    context: PhiHostRequestContext
+    context: PhiHostRequestContext,
+    capabilityInstall?: ToolApprovalCapabilityMetadata
   ) => Promise<boolean>
   confirmExternalSkillSearch?: (
     runtimeSessionId: string,
@@ -444,7 +446,8 @@ export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): 
       options.confirmAgentModuleInstallation(
         request.runtimeSessionId,
         capabilityApprovalSummary(request),
-        context
+        context,
+        { kind: request.root.type, action: request.action }
       ),
     prepare: (registry, request, _options, signal) =>
       prepareInstall(registry, request, {
@@ -478,7 +481,10 @@ export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): 
         }
       : {}),
     confirm: (request, context) =>
-      options.confirmAgentModuleInstallation(request.runtimeSessionId, request.question, context),
+      options.confirmAgentModuleInstallation(request.runtimeSessionId, request.question, context, {
+        kind: 'external_skill',
+        action: 'install'
+      }),
     assertCurrent
   })
 

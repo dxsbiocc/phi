@@ -3,7 +3,7 @@ import { Box } from '@mui/material'
 
 import type { ChatMessage } from '../../../types'
 import type { ChatContentResizeHandler } from '../../../components/chat/useCollapseResizeNotifier'
-import { APPROVAL_STATUS_LABELS } from '../lib/approvalTimeline'
+import { APPROVAL_STATUS_LABELS, formatApprovalToolLabel } from '../lib/approvalTimeline'
 import { ApprovalDetails } from './ApprovalDetails'
 
 export function ApprovalTimelineCard({
@@ -28,7 +28,7 @@ export function ApprovalTimelineCard({
       <ApprovalDetails
         summary={approval.summary}
         status={approval.status}
-        label={`${APPROVAL_STATUS_LABELS[approval.status]} · ${approval.toolName}`}
+        label={`${APPROVAL_STATUS_LABELS[approval.status]} · ${formatApprovalToolLabel(approval)}`}
         onContentResize={onContentResize}
       />
     </Box>

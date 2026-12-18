@@ -308,6 +308,7 @@ type RestoredSessionMessage = {
   phiSessionId?: string
   sessionId?: string
   summary?: string
+  capabilityInstall?: unknown
   state?: unknown
   shellJob?: unknown
   userMessageId?: string

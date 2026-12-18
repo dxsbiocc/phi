@@ -41,6 +41,10 @@ export interface ToolApprovalResponseOptions {
   alwaysAllowInSession?: boolean
 }
 
+import type { ToolApprovalCapabilityMetadata } from '../../shared/capabilityApproval'
+
+export type { ToolApprovalCapabilityMetadata }
+
 export interface ToolApprovalRequest {
   requestId: string
   toolCallId?: string
@@ -55,6 +59,7 @@ export interface ToolApprovalRequest {
   toolName: string
   command?: string
   summary: string
+  capabilityInstall?: ToolApprovalCapabilityMetadata
   policyVersion?: number
   policyReason?: string
   policyEnforcedByKernel?: boolean

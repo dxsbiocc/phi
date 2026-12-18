@@ -461,6 +461,10 @@ type ToolApprovalRequest = {
   projectName?: string
   toolName: string
   summary: string
+  capabilityInstall?: {
+    kind: 'plugin' | 'wrapper' | 'mcp' | 'skill' | 'external_skill'
+    action: 'install' | 'enable'
+  }
   policyReason?: string
   outsideProject?: {
     path: string

@@ -1,4 +1,5 @@
 import type { AssistantRetryRecovery } from '../../../../../shared/assistantRetryRecoveryTypes'
+import type { ToolApprovalCapabilityMetadata } from '../../../../../shared/capabilityApproval'
 
 export interface AgentMessage {
   role?: string
@@ -39,6 +40,7 @@ export interface AgentEventSummary {
   durationMs?: number
   approvalId?: string
   summary?: string
+  capabilityInstall?: ToolApprovalCapabilityMetadata
   shortSummary?: string
   sessionGeneration?: number
   sessionPath?: string | null

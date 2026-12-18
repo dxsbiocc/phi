@@ -1,5 +1,10 @@
 import type { AgentRunFinishedEvent } from '../shared/agentRunNotice'
 import { greekSymbolForRunName } from '../shared/agentAvatar'
+import {
+  formatCapabilityApprovalLabel,
+  isToolApprovalCapabilityMetadata,
+  type ToolApprovalCapabilityMetadata
+} from '../shared/capabilityApproval'
 import { normalizeUiLanguage, type UiLanguage } from '../shared/uiLanguage'
 import { formatWrapperRunDuration, type WrapperRunFinishedEvent } from '../shared/wrapperRunNotice'
 import type { PhiSessionManifest, StoredSessionEvent } from './agent/session/session-store'
@@ -79,9 +84,13 @@ function resolveSessionScope(
 function formatApprovalAction(
   toolName: string | undefined,
   summary: string | undefined,
-  language: UiLanguage
+  language: UiLanguage,
+  capabilityInstall?: ToolApprovalCapabilityMetadata
 ): string {
-  const cleanTool = preview(toolName, 40)
+  const capabilityLabel = toolName
+    ? formatCapabilityApprovalLabel(toolName, summary, language, capabilityInstall)
+    : undefined
+  const cleanTool = preview(capabilityLabel ?? toolName, 40)
   const cleanSummary = preview(summary, ACTION_PREVIEW_LIMIT)
   if (cleanTool && cleanSummary) {
     if (cleanSummary.toLowerCase().startsWith(cleanTool.toLowerCase())) return cleanSummary
@@ -119,10 +128,14 @@ function formatApprovalNotification(
   ctx: SessionScope,
   language: UiLanguage
 ): DesktopNotificationPayload {
+  const capabilityInstall = isToolApprovalCapabilityMetadata(record.capabilityInstall)
+    ? record.capabilityInstall
+    : undefined
   const actionLine = formatApprovalAction(
     optionalString(record, 'toolName'),
     optionalString(record, 'summary'),
-    language
+    language,
+    capabilityInstall
   )
   const lines = ctx.secondaryTitle ? [actionLine, ctx.secondaryTitle] : [actionLine]
   return {

@@ -239,3 +239,54 @@ test('denied approval with raw RiskReasonCode renders localized explanation whil
   )
   assert.match(detailedMarkup, /Protected path write: \/Users\/me\/\.phi\/x/)
 })
+
+test('capability_install timeline card displays localized module-specific titles and preserves metadata on out-of-order replay', () => {
+  const capRequested: AgentEventSummary = {
+    source: 'phi',
+    type: 'approval_requested',
+    eventId: 'cap-req-1',
+    phiSessionId: 'session-1',
+    runId: 'run-1',
+    approvalId: 'cap-approval-1',
+    toolCallId: 'cap-tool-1',
+    toolName: 'capability_install',
+    summary: 'Install Plugin: mendelian-randomization @ 1.0.0',
+    capabilityInstall: { kind: 'plugin', action: 'install' },
+    createdAt: '2026-10-15T01:00:00Z'
+  }
+  const capApproved: AgentEventSummary = {
+    source: 'phi',
+    type: 'approval_approved',
+    eventId: 'cap-appr-1',
+    phiSessionId: 'session-1',
+    runId: 'run-1',
+    approvalId: 'cap-approval-1',
+    toolCallId: 'cap-tool-1',
+    createdAt: '2026-10-15T01:00:05Z'
+  }
+
+  setUiLanguage('zh-CN')
+  const message = live([capApproved, capRequested])[0]
+  assert.deepEqual(message.approval?.capabilityInstall, { kind: 'plugin', action: 'install' })
+  const zhMarkup = renderToStaticMarkup(
+    createElement(ChatBubble, {
+      message,
+      onGoSettings: () => undefined,
+      onOpenBackgroundJobs: () => undefined
+    })
+  )
+  assert.match(zhMarkup, /已批准 · 安装插件/)
+  assert.doesNotMatch(zhMarkup, /capability_install/)
+
+  setUiLanguage('en')
+  const enMarkup = renderToStaticMarkup(
+    createElement(ChatBubble, {
+      message,
+      onGoSettings: () => undefined,
+      onOpenBackgroundJobs: () => undefined
+    })
+  )
+  assert.match(enMarkup, /Approved · Install Plugin/)
+  assert.doesNotMatch(enMarkup, /capability_install/)
+  setUiLanguage('zh-CN')
+})

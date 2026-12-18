@@ -311,3 +311,45 @@ test('dependency failures inside notification lookup never throw into session se
     )
   })
 })
+
+test('approval_requested notifications format capability_install and find_skills with module-specific labels', () => {
+  const h = createHarness({ language: 'zh-CN' })
+  h.controller.notifySessionEvent(
+    'session-1',
+    event('approval_requested', {
+      approvalId: 'appr-cap-1',
+      toolName: 'capability_install',
+      summary: 'Install Plugin: mendelian-randomization @ 1.0.0',
+      capabilityInstall: { kind: 'plugin', action: 'install' }
+    })
+  )
+  assert.equal(h.notifications.length, 1)
+  assert.match(h.notifications[0].body, /^安装插件: Install Plugin: mendelian-randomization/)
+  assert.doesNotMatch(h.notifications[0].body, /capability_install/)
+
+  h.setLanguage('en')
+  h.controller.notifySessionEvent(
+    'session-1',
+    event('approval_requested', {
+      approvalId: 'appr-cap-2',
+      toolName: 'capability_install',
+      summary: 'Enable Skill: scanpy @ 1.0.0',
+      capabilityInstall: { kind: 'skill', action: 'enable' }
+    })
+  )
+  assert.equal(h.notifications.length, 2)
+  assert.match(h.notifications[1].body, /^Enable Skill: scanpy @ 1\.0\.0/)
+  assert.doesNotMatch(h.notifications[1].body, /capability_install/)
+
+  h.controller.notifySessionEvent(
+    'session-1',
+    event('approval_requested', {
+      approvalId: 'appr-find-1',
+      toolName: 'find_skills',
+      summary: 'search query: scanpy'
+    })
+  )
+  assert.equal(h.notifications.length, 3)
+  assert.match(h.notifications[2].body, /^Search external skills \(unverified\): search query/)
+  assert.doesNotMatch(h.notifications[2].body, /find_skills/)
+})

@@ -299,6 +299,7 @@ import {
   BackgroundAgentApprovalTracker,
   createBackgroundApprovalRunOriginResolver
 } from './agent/agents/background-approval'
+import { approvalDisplayCwd } from './agent/session/approval-display-cwd'
 import {
   createSessionCreationApprovalDependencies,
   createSessionCreationExtensionFactories,
@@ -572,7 +573,7 @@ async function requestBrowserActionApproval(
       sessionPath: phiOnlySessionPath(run.phiSessionId),
       sessionGeneration: run.sessionGeneration,
       runId: run.runId,
-      cwd: run.cwd,
+      cwd: approvalDisplayCwd(run.cwd, project?.location),
       ...(project?.name ? { projectName: project.name } : {})
     },
     toolCallId: prompt.toolCallId,
@@ -944,7 +945,13 @@ const {
     request: requestRuntimeToolApproval,
     getActiveWindow,
     markNeedsApproval: (sessionId, requestId, request) =>
-      runnerRegistry.markNeedsApproval(sessionId, requestId, request),
+      runnerRegistry.markNeedsApproval(sessionId, requestId, {
+        toolName: request.toolName,
+        summary: request.summary,
+        ...(request.runId ? { runId: request.runId } : {}),
+        ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
+        ...(request.capabilityInstall ? { capabilityInstall: request.capabilityInstall } : {})
+      }),
     markApproved: (sessionId, requestId) =>
       runnerRegistry.markApprovalApproved(sessionId, requestId),
     markDenied: (sessionId, requestId) => runnerRegistry.markApprovalDenied(sessionId, requestId),

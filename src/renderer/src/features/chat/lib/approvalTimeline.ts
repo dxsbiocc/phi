@@ -1,3 +1,9 @@
+import {
+  formatCapabilityApprovalLabel,
+  isToolApprovalCapabilityMetadata,
+  type ToolApprovalCapabilityMetadata
+} from '../../../../../shared/capabilityApproval'
+import { getUiLanguage } from '../../../lib/i18n'
 import { chatCopy } from './chatCopy'
 import type { ChatItem, ChatMessage } from '../../../types'
 
@@ -8,6 +14,7 @@ export type ApprovalDetails = {
   toolCallId?: string
   toolName: string
   summary: string
+  capabilityInstall?: ToolApprovalCapabilityMetadata
 }
 
 type ApprovalEvent = {
@@ -20,6 +27,7 @@ type ApprovalEvent = {
   toolCallId?: string
   toolName?: unknown
   summary?: unknown
+  capabilityInstall?: unknown
   createdAt?: string
 }
 
@@ -63,8 +71,21 @@ export function approvalSummaryPreview(summary: string): string {
   return line.length > 110 ? `${line.slice(0, 110)}…` : line
 }
 
+export function formatApprovalToolLabel(
+  approval: Pick<ApprovalDetails, 'toolName' | 'summary' | 'capabilityInstall'>
+): string {
+  return (
+    formatCapabilityApprovalLabel(
+      approval.toolName,
+      approval.summary,
+      getUiLanguage(),
+      approval.capabilityInstall
+    ) ?? approval.toolName
+  )
+}
+
 function approvalContent(approval: ApprovalDetails): string {
-  return `${APPROVAL_STATUS_LABELS[approval.status]} ${approval.toolName}`
+  return `${APPROVAL_STATUS_LABELS[approval.status]} ${formatApprovalToolLabel(approval)}`
 }
 
 export function approvalItemFromEvent(event: ApprovalEvent): ChatMessage | null {
@@ -83,6 +104,9 @@ export function approvalItemFromEvent(event: ApprovalEvent): ChatMessage | null 
     }
   }
   const sessionId = event.phiSessionId || event.sessionId
+  const capabilityInstall = isToolApprovalCapabilityMetadata(event.capabilityInstall)
+    ? event.capabilityInstall
+    : undefined
   const approval: ApprovalDetails = {
     status,
     ...(event.approvalId ? { approvalId: event.approvalId } : {}),
@@ -90,7 +114,8 @@ export function approvalItemFromEvent(event: ApprovalEvent): ChatMessage | null 
     ...(event.toolCallId ? { toolCallId: event.toolCallId } : {}),
     toolName:
       typeof event.toolName === 'string' && event.toolName ? event.toolName : chatCopy.toolCall,
-    summary: typeof event.summary === 'string' ? event.summary : ''
+    summary: typeof event.summary === 'string' ? event.summary : '',
+    ...(capabilityInstall ? { capabilityInstall } : {})
   }
   return {
     id,
@@ -148,6 +173,7 @@ export function applyApprovalTimelineEvent(items: ChatItem[], event: ApprovalEve
   const next = incoming.approval
   // A terminal decision is final. Late/replayed requests only supply missing metadata.
   const status = previous.status === 'pending' ? next.status : previous.status
+  const capabilityInstall = previous.capabilityInstall ?? next.capabilityInstall
   const approval: ApprovalDetails = {
     ...next,
     ...previous,
@@ -157,7 +183,8 @@ export function applyApprovalTimelineEvent(items: ChatItem[], event: ApprovalEve
     toolName: ['工具调用', 'Tool call'].includes(previous.toolName)
       ? next.toolName
       : previous.toolName,
-    summary: previous.summary || next.summary
+    summary: previous.summary || next.summary,
+    ...(capabilityInstall ? { capabilityInstall } : {})
   }
   items[index] = {
     ...current,
