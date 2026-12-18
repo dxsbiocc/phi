@@ -7808,6 +7808,7 @@ const expectedStartupRegistrationOrder = [
   'window:toggle-fullscreen',
   'window:get-fullscreen',
   'window:renderer-ready',
+  'window:record-perf-snapshot',
   'menu-bar:consume-action',
   'files:reveal',
   'files:openPath',
