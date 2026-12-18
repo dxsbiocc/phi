@@ -38,9 +38,9 @@ test('Bun fetch supports the packaged macOS arm64, Linux x64, and Windows x64 ta
 test('Bun manifest pins the verified Linux x64 archive and executable', () => {
   const manifest = JSON.parse(readFileSync('resources/runtime/manifest.json', 'utf8'))
   assert.deepEqual(lookupBunPlatform(manifest, 'linux-x64'), {
-    url: 'https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-linux-x64.zip',
-    sha256: '951ee2aee855f08595aeec6225226a298d3fea83a3dcd6465c09cbccdf7e848f',
-    executableSha256: '9fd36f87e4b90b07632b987a2e4ec81ca15a62c81bf983190cea6d715be2ad74',
+    url: 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip',
+    sha256: '94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb',
+    executableSha256: 'f05d28a3862f4b84395c7fa32480b835dd47482e80b7e7a49a115227f0c06083',
     archivePath: 'bun-linux-x64/bun',
     mirrorPrefixes: ['https://gh-proxy.com/', 'https://ghfast.top/']
   })
@@ -49,16 +49,16 @@ test('Bun manifest pins the verified Linux x64 archive and executable', () => {
 test('Bun manifest pins the verified Windows x64 archive and executable', () => {
   const manifest = JSON.parse(readFileSync('resources/runtime/manifest.json', 'utf8'))
   assert.deepEqual(lookupBunPlatform(manifest, 'win32-x64'), {
-    url: 'https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-windows-x64.zip',
-    sha256: '0a0620930b6675d7ba440e81f4e0e00d3cfbe096c4b140d3fff02205e9e18922',
-    executableSha256: '0187f68d843f825a72ada4a7eca60db896ed753759a7f8252edcd31ac1bf1b9c',
+    url: 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-windows-x64.zip',
+    sha256: '815ab45ec7f549abf87e6869584b506eab088e24225683957b7e150b47d6de30',
+    executableSha256: 'e06ad0864463c68892ae71a2a64af7eae1585cac5dd9b80bc042f45605587cb1',
     archivePath: 'bun-windows-x64/bun.exe',
     mirrorPrefixes: ['https://gh-proxy.com/', 'https://ghfast.top/']
   })
   assert.deepEqual(bunDownloadUrls(lookupBunPlatform(manifest, 'win32-x64')!), [
-    'https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-windows-x64.zip',
-    'https://gh-proxy.com/https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-windows-x64.zip',
-    'https://ghfast.top/https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-windows-x64.zip'
+    'https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-windows-x64.zip',
+    'https://gh-proxy.com/https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-windows-x64.zip',
+    'https://ghfast.top/https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-windows-x64.zip'
   ])
 })
 
@@ -91,14 +91,14 @@ test('Linux Bun fetch verifies and extracts an injected local archive without ne
   const runtimeDir = join(root, 'runtime')
   try {
     mkdirSync(archiveDir, { recursive: true })
-    writeFileSync(sourceExecutable, '#!/bin/sh\necho 1.3.14\n')
+    writeFileSync(sourceExecutable, '#!/bin/sh\necho 1.4.5\n')
     execFileSync('zip', ['-q', '-r', archive, 'bun-linux-x64'], { cwd: archiveRoot })
     const url = 'https://example.test/bun-linux-x64.zip'
     const downloads: string[] = []
     const target = fetchBunPlatform(
       {
         bun: {
-          version: '1.3.14',
+          version: '1.4.5',
           platforms: {
             'linux-x64': {
               url,
@@ -144,7 +144,7 @@ test('Windows Bun fetch verifies and extracts an injected local archive without 
     const target = fetchBunPlatform(
       {
         bun: {
-          version: '1.3.14',
+          version: '1.4.5',
           platforms: {
             'win32-x64': {
               url,
@@ -191,7 +191,7 @@ test('Bun fetch falls through GitHub to the next mirror prefix', () => {
     const target = fetchBunPlatform(
       {
         bun: {
-          version: '1.3.14',
+          version: '1.4.5',
           platforms: {
             'win32-x64': {
               url: primary,
