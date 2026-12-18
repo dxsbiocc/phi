@@ -42,6 +42,7 @@ test('app settings provide general preference defaults', () => {
       noProjectTaskFolder: join(agentDir, 'workspace'),
       allowExternalFileRead: false,
       preventSleepDuringRuns: DEFAULT_PREVENT_SLEEP_DURING_RUNS,
+      maxConcurrentRuns: 6,
       nextActionSuggestionsEnabled: DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED,
       showCompatibleAgents: false,
       fileOpenConversationLayout: DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT,
@@ -80,6 +81,7 @@ test('app settings update general preferences while preserving unknown fields', 
       noProjectTaskFolder,
       allowExternalFileRead: true,
       preventSleepDuringRuns: true,
+      maxConcurrentRuns: 6,
       nextActionSuggestionsEnabled: false,
       showCompatibleAgents: true,
       fileOpenConversationLayout: 'tab',
@@ -296,5 +298,30 @@ test('app update source and custom mirror URL persist, normalize, and reject uns
     )
     assert.equal(cleared.appUpdateSource, 'official-mirror')
     assert.equal(cleared.appUpdateCustomMirrorUrl, '')
+  })
+})
+
+test('maxConcurrentRuns defaults to 6, persists valid values, and rejects out-of-range inputs', () => {
+  withTempAgentDir((agentDir) => {
+    assert.equal(readAppSettings(agentDir).maxConcurrentRuns, 6)
+
+    const lowered = updateAppSettings({ maxConcurrentRuns: 4 }, agentDir)
+    assert.equal(lowered.maxConcurrentRuns, 4)
+    assert.equal(readAppSettings(agentDir).maxConcurrentRuns, 4)
+
+    const raised = updateAppSettings({ maxConcurrentRuns: 16 }, agentDir)
+    assert.equal(raised.maxConcurrentRuns, 16)
+    assert.equal(readAppSettings(agentDir).maxConcurrentRuns, 16)
+
+    for (const invalid of [0, -1, 17, 4.5, '4', null]) {
+      assert.throws(
+        () => updateAppSettings({ maxConcurrentRuns: invalid }, agentDir),
+        /同时运行的对话上限必须是/
+      )
+    }
+
+    const path = getAppSettingsPath(agentDir)
+    writeFileSync(path, JSON.stringify({ maxConcurrentRuns: 999 }))
+    assert.equal(readAppSettings(agentDir).maxConcurrentRuns, 6)
   })
 })

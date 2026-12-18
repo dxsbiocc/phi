@@ -20,10 +20,13 @@ import {
   DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL,
   DEFAULT_APP_UPDATE_SOURCE,
   DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT,
+  DEFAULT_MAX_CONCURRENT_RUNS,
   DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED,
   DEFAULT_PREVENT_SLEEP_DURING_RUNS,
   DEFAULT_PROJECT_PERMISSION_MODE,
-  DEFAULT_SHOW_COMPATIBLE_AGENTS
+  DEFAULT_SHOW_COMPATIBLE_AGENTS,
+  MAX_MAX_CONCURRENT_RUNS,
+  MIN_MAX_CONCURRENT_RUNS
 } from '../../shared/appSettingsTypes'
 import {
   isValidGlobalSecurityPolicy,
@@ -86,6 +89,19 @@ function booleanSetting(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback
 }
 
+function isValidMaxConcurrentRuns(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MIN_MAX_CONCURRENT_RUNS &&
+    value <= MAX_MAX_CONCURRENT_RUNS
+  )
+}
+
+function normalizeMaxConcurrentRuns(value: unknown): number {
+  return isValidMaxConcurrentRuns(value) ? value : DEFAULT_MAX_CONCURRENT_RUNS
+}
+
 function fileOpenConversationLayout(value: unknown): PhiAppSettings['fileOpenConversationLayout'] {
   return value === 'sidebar' || value === 'tab' ? value : DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT
 }
@@ -116,6 +132,7 @@ function appSettingsFromRaw(raw: Record<string, unknown>, agentDir: string): Phi
       raw.preventSleepDuringRuns,
       DEFAULT_PREVENT_SLEEP_DURING_RUNS
     ),
+    maxConcurrentRuns: normalizeMaxConcurrentRuns(raw.maxConcurrentRuns),
     nextActionSuggestionsEnabled: booleanSetting(
       raw.nextActionSuggestionsEnabled,
       DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED
@@ -227,6 +244,15 @@ export function updateAppSettings(patch: unknown, agentDir = getPhiAgentDir()): 
       throw new Error('运行时防休眠设置必须是布尔值')
     }
     nextRaw.preventSleepDuringRuns = patch.preventSleepDuringRuns
+  }
+
+  if (hasOwnSetting(patch, 'maxConcurrentRuns')) {
+    if (!isValidMaxConcurrentRuns(patch.maxConcurrentRuns)) {
+      throw new Error(
+        `同时运行的对话上限必须是 ${MIN_MAX_CONCURRENT_RUNS} 到 ${MAX_MAX_CONCURRENT_RUNS} 之间的整数`
+      )
+    }
+    nextRaw.maxConcurrentRuns = patch.maxConcurrentRuns
   }
 
   if (hasOwnSetting(patch, 'allowExternalFileRead')) {

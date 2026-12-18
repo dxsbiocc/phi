@@ -422,6 +422,7 @@ export const IPC = {
     fullscreenChanged: 'window:fullscreen-changed',
     getFullscreen: 'window:get-fullscreen',
     minimize: 'window:minimize',
+    recordPerfSnapshot: 'window:record-perf-snapshot',
     rendererReady: 'window:renderer-ready',
     toggleFullscreen: 'window:toggle-fullscreen'
   },

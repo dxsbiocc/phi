@@ -28,6 +28,11 @@ import { sessionDraftKey } from '../lib/sessionDrafts'
 import { orderSessionsForDisplay } from '../lib/sessionOrder'
 import { sessionTitleFromTranscript } from '../lib/sessionTitles'
 import { getRendererApi } from '../lib/rendererApi'
+import { lookupProjectIdForSession, registerSessionProject } from '../lib/projectSessionRefresh'
+import {
+  recordProjectRefreshBump,
+  registerRendererPerfLiveStateProvider
+} from '../lib/rendererPerfDiagnostics'
 import { messageContentTitleText } from '../../../shared/sessionTitle'
 import type {
   AgentEventSummary,
@@ -260,7 +265,10 @@ export function cacheSessionAgentEventState(
   sessionEventListeners.get(key)?.forEach((listener) => listener())
 }
 
-let sessionRefreshTimer: number | null = null
+let sessionRefreshTimer: ReturnType<typeof globalThis.setTimeout> | null = null
+let pendingScheduledRefreshAll = false
+let pendingScheduledRefreshOrdinary = false
+const pendingScheduledProjectRefreshIds = new Set<string>()
 let activeSessionRefresh: Promise<void> | null = null
 let trailingSessionRefresh: Promise<void> | null = null
 const activeSessionAcknowledgementRequests = new Set<string>()
@@ -321,6 +329,8 @@ type SessionStoreState = {
   currentPermissionMode: PermissionMode
   currentWorkMode: WorkMode
   projectSessionRefreshKey: number
+  projectSessionRefreshVersions: Record<string, number>
+  projectSessionRefreshSequence: number
   agentEventState: AgentEventReducerState
   pendingApproval: ToolApprovalRequest | null
   pendingUserInteraction: AgentUserInteractionRequest | null
@@ -335,6 +345,7 @@ type SessionStoreState = {
   setIsSessionChanging: (value: boolean) => void
   setCurrentPermissionMode: (mode: PermissionMode) => void
   setProjectSessionRefreshKey: (updater: number | ((prev: number) => number)) => void
+  bumpProjectSessionRefresh: (projectIds?: string | readonly string[] | null) => void
   setPendingApproval: (approval: ToolApprovalRequest | null) => void
   setPendingUserInteraction: (request: AgentUserInteractionRequest | null) => void
   setAgentEventState: (state: AgentEventReducerState) => void
@@ -368,7 +379,7 @@ type SessionStoreState = {
   refreshSessions: () => Promise<void>
   acknowledgeActiveSession: (options?: { force?: boolean }) => Promise<boolean>
   startFreshChat: () => void
-  scheduleSessionRefresh: () => void
+  scheduleSessionRefresh: (projectIds?: string | readonly string[] | null) => void
   cancelScheduledSessionRefresh: () => void
   onRenameSession: (path: string, name: string) => Promise<void>
   onRespondToolApproval: (requestId: string, approved: boolean) => Promise<void>
@@ -379,11 +390,20 @@ type SessionStoreState = {
   ) => Promise<void>
 }
 
-/** The app shell observes the message-derived title and empty state, not stream deltas. */
+/** The app shell observes the message-derived title and empty state, not stream deltas or sidebar refresh versions. */
 export function selectSessionShellState({
   agentEventState,
+  projectSessionRefreshKey: _projectSessionRefreshKey,
+  projectSessionRefreshVersions: _projectSessionRefreshVersions,
+  projectSessionRefreshSequence: _projectSessionRefreshSequence,
   ...shellState
-}: SessionStoreState): Omit<SessionStoreState, 'agentEventState'> & {
+}: SessionStoreState): Omit<
+  SessionStoreState,
+  | 'agentEventState'
+  | 'projectSessionRefreshKey'
+  | 'projectSessionRefreshVersions'
+  | 'projectSessionRefreshSequence'
+> & {
   hasMessages: boolean
   messageTitle: string | null
 } {
@@ -419,6 +439,8 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   currentPermissionMode: 'auto',
   currentWorkMode: 'auto',
   projectSessionRefreshKey: 0,
+  projectSessionRefreshVersions: {},
+  projectSessionRefreshSequence: 0,
   agentEventState: createAgentEventReducerState(),
   pendingApproval: null,
   pendingUserInteraction: null,
@@ -435,11 +457,46 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   setActiveSessionGeneration: (generation) => set({ activeSessionGeneration: generation }),
   setIsSessionChanging: (value) => set({ isSessionChanging: value }),
   setCurrentPermissionMode: (mode) => set({ currentPermissionMode: mode }),
-  setProjectSessionRefreshKey: (updater) =>
+  setProjectSessionRefreshKey: (updater) => {
+    recordProjectRefreshBump('global')
     set((state) => ({
       projectSessionRefreshKey:
-        typeof updater === 'function' ? updater(state.projectSessionRefreshKey) : updater
-    })),
+        typeof updater === 'function' ? updater(state.projectSessionRefreshKey) : updater,
+      projectSessionRefreshSequence: state.projectSessionRefreshSequence + 1
+    }))
+  },
+  bumpProjectSessionRefresh: (projectIds) => {
+    if (projectIds === undefined || projectIds === null) {
+      recordProjectRefreshBump('global')
+      set((state) => ({
+        projectSessionRefreshKey: state.projectSessionRefreshKey + 1,
+        projectSessionRefreshSequence: state.projectSessionRefreshSequence + 1
+      }))
+      return
+    }
+    const rawIds = typeof projectIds === 'string' ? [projectIds] : projectIds
+    const uniqueIds: string[] = []
+    for (const id of rawIds) {
+      if (typeof id === 'string' && id.length > 0 && !uniqueIds.includes(id)) {
+        uniqueIds.push(id)
+      }
+    }
+    if (uniqueIds.length === 0) {
+      recordProjectRefreshBump('skipped')
+      return
+    }
+    recordProjectRefreshBump('targeted', uniqueIds.length)
+    set((state) => {
+      const nextVersions = { ...state.projectSessionRefreshVersions }
+      for (const id of uniqueIds) {
+        nextVersions[id] = (nextVersions[id] ?? 0) + 1
+      }
+      return {
+        projectSessionRefreshVersions: nextVersions,
+        projectSessionRefreshSequence: state.projectSessionRefreshSequence + 1
+      }
+    })
+  },
   setPendingApproval: (approval) => set({ pendingApproval: approval }),
   setPendingUserInteraction: (request) => {
     set({ pendingUserInteraction: request })
@@ -640,6 +697,10 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
       })
     }
 
+    registerSessionProject(
+      { phiSessionId: currentPhiSessionId, sessionPath: current.path },
+      current.projectId
+    )
     set({
       activeSessionGeneration: current.sessionGeneration,
       activeSessionPath: current.path,
@@ -774,6 +835,17 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
           ? liveRuntime
           : sessionRuntimeStateFrom(acknowledged)
       latest.storeSessionRuntimeState(stateKey, nextRuntimeState)
+      const acknowledgedProjectId =
+        (activeStillMatches ? latest.activeProjectId : null) ??
+        lookupProjectIdForSession({
+          phiSessionId: acknowledgedIdentity.phiSessionId,
+          sessionPath: acknowledgedIdentity.path
+        })
+      if (acknowledgedProjectId) {
+        recordProjectRefreshBump('targeted', 1)
+      } else {
+        recordProjectRefreshBump('global')
+      }
       set((current) => ({
         sessions: current.sessions.map((session) =>
           sameSessionIdentity(session, acknowledgedIdentity)
@@ -783,7 +855,19 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
         activeSessionRuntimeState: activeStillMatches
           ? nextRuntimeState
           : current.activeSessionRuntimeState,
-        projectSessionRefreshKey: current.projectSessionRefreshKey + 1
+        ...(acknowledgedProjectId
+          ? {
+              projectSessionRefreshVersions: {
+                ...current.projectSessionRefreshVersions,
+                [acknowledgedProjectId]:
+                  (current.projectSessionRefreshVersions[acknowledgedProjectId] ?? 0) + 1
+              },
+              projectSessionRefreshSequence: current.projectSessionRefreshSequence + 1
+            }
+          : {
+              projectSessionRefreshKey: current.projectSessionRefreshKey + 1,
+              projectSessionRefreshSequence: current.projectSessionRefreshSequence + 1
+            })
       }))
 
       return true
@@ -796,22 +880,55 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     get().replaceMessages([])
   },
 
-  scheduleSessionRefresh: () => {
+  scheduleSessionRefresh: (projectIds) => {
+    if (projectIds === undefined || projectIds === null) {
+      pendingScheduledRefreshAll = true
+      pendingScheduledRefreshOrdinary = true
+    } else if (typeof projectIds === 'string') {
+      if (projectIds.length > 0) pendingScheduledProjectRefreshIds.add(projectIds)
+      else pendingScheduledRefreshOrdinary = true
+    } else if (projectIds.length === 0) {
+      pendingScheduledRefreshOrdinary = true
+    } else {
+      for (const id of projectIds) {
+        if (typeof id === 'string' && id.length > 0) {
+          pendingScheduledProjectRefreshIds.add(id)
+        }
+      }
+    }
     if (sessionRefreshTimer !== null) return
-    sessionRefreshTimer = window.setTimeout(() => {
+    sessionRefreshTimer = globalThis.setTimeout(() => {
       sessionRefreshTimer = null
-      // A transient IPC failure must not become an unhandled rejection. Future
-      // invalidations still request a fresh snapshot.
-      void get()
-        .refreshSessions()
-        .catch(() => undefined)
-      get().setProjectSessionRefreshKey((key) => key + 1)
+      const refreshAll = pendingScheduledRefreshAll
+      const refreshOrdinary = pendingScheduledRefreshOrdinary
+      const targetIds = refreshAll ? null : Array.from(pendingScheduledProjectRefreshIds)
+      pendingScheduledRefreshAll = false
+      pendingScheduledRefreshOrdinary = false
+      pendingScheduledProjectRefreshIds.clear()
+      // Only fetch the ordinary (non-project) session list when an ordinary
+      // chat changed or a global refresh was requested. Project-scoped events
+      // only invalidate their owning ProjectRow(s).
+      if (refreshOrdinary) {
+        // A transient IPC failure must not become an unhandled rejection. Future
+        // invalidations still request a fresh snapshot.
+        void get()
+          .refreshSessions()
+          .catch(() => undefined)
+      }
+      if (refreshAll) {
+        get().bumpProjectSessionRefresh()
+      } else if (targetIds && targetIds.length > 0) {
+        get().bumpProjectSessionRefresh(targetIds)
+      }
     }, 900)
   },
 
   cancelScheduledSessionRefresh: () => {
+    pendingScheduledRefreshAll = false
+    pendingScheduledRefreshOrdinary = false
+    pendingScheduledProjectRefreshIds.clear()
     if (sessionRefreshTimer !== null) {
-      window.clearTimeout(sessionRefreshTimer)
+      globalThis.clearTimeout(sessionRefreshTimer)
       sessionRefreshTimer = null
     }
   },
@@ -820,7 +937,8 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     const rendererApi = getRendererApi()
     await rendererApi.renameSession(path, name)
     await get().refreshSessions()
-    get().setProjectSessionRefreshKey((key) => key + 1)
+    const targetProjectId = lookupProjectIdForSession({ sessionPath: path })
+    get().bumpProjectSessionRefresh(targetProjectId ?? undefined)
   },
 
   onRespondToolApproval: async (requestId, approved) => {
@@ -830,7 +948,8 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     set({ pendingApproval: (activeKey && pendingApprovalsBySession.get(activeKey)) || null })
     await rendererApi.respondToolApproval(requestId, approved)
     await get().refreshSessions()
-    get().setProjectSessionRefreshKey((key) => key + 1)
+    const activeProjectId = get().activeProjectId
+    get().bumpProjectSessionRefresh(activeProjectId ?? undefined)
   },
 
   onRespondAgentUserInteraction: async (requestId, response, cancelled = false) => {
@@ -843,8 +962,14 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     set({ pendingUserInteraction: null })
     await rendererApi.respondAgentUserInteraction(requestId, response, cancelled)
     await get().refreshSessions()
-    get().setProjectSessionRefreshKey((key) => key + 1)
+    const activeProjectId = get().activeProjectId
+    get().bumpProjectSessionRefresh(activeProjectId ?? undefined)
   }
+}))
+
+registerRendererPerfLiveStateProvider(() => ({
+  cachedSessionAgentStates: sessionAgentEventStates.size,
+  cachedSessionRuntimeStates: sessionRuntimeStates.size
 }))
 
 // Includes direct identity patches from streamed events (fresh -> materialized).

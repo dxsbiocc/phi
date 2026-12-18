@@ -16,6 +16,7 @@ import {
   findPhiSessionById,
   findPhiSessionByRuntimePath,
   listPhiSessions,
+  listPhiSessionsForCwd,
   sessionDisplayTitleFromManifest,
   updateSessionManifest,
   type LastRunOutcome,
@@ -240,7 +241,7 @@ export function mergePhiSessionState(
 export async function listSessions(cwd: string = WORKSPACE_DIR): Promise<SessionSummary[]> {
   ensureDirExists(cwd)
   const infos = await listRuntimeSessions(cwd)
-  return mergePhiSessionState(infos, listPhiSessions(), cwd)
+  return mergePhiSessionState(infos, listPhiSessionsForCwd(cwd), cwd)
 }
 
 export function acknowledgeSession(path: string, cwd: string): SessionSummary | null {

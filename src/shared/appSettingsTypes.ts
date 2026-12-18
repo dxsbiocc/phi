@@ -19,6 +19,7 @@ export interface PhiAppSettings {
   noProjectTaskFolder: string
   allowExternalFileRead: boolean
   preventSleepDuringRuns: boolean
+  maxConcurrentRuns: number
   nextActionSuggestionsEnabled: boolean
   showCompatibleAgents: boolean
   fileOpenConversationLayout: FileOpenConversationLayout
@@ -36,6 +37,7 @@ export type PhiAppSettingsPatch = {
   noProjectTaskFolder?: string
   allowExternalFileRead?: boolean
   preventSleepDuringRuns?: boolean
+  maxConcurrentRuns?: number
   nextActionSuggestionsEnabled?: boolean
   showCompatibleAgents?: boolean
   fileOpenConversationLayout?: FileOpenConversationLayout
@@ -47,6 +49,10 @@ export type PhiAppSettingsPatch = {
 
 export const DEFAULT_ALLOW_EXTERNAL_FILE_READ = false
 export const DEFAULT_PREVENT_SLEEP_DURING_RUNS = false
+export const DEFAULT_MAX_CONCURRENT_RUNS = 6
+export const MIN_MAX_CONCURRENT_RUNS = 1
+export const MAX_MAX_CONCURRENT_RUNS = 16
+export const MAX_CONCURRENT_RUNS_PRESETS = [1, 2, 3, 4, 6, 8, 12, 16] as const
 export const DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED = true
 export const DEFAULT_SHOW_COMPATIBLE_AGENTS = false
 export const DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT: FileOpenConversationLayout = 'sidebar'

@@ -87,6 +87,7 @@ export type AppDialogsProps = {
   noProjectTaskFolder: string
   allowExternalFileRead: boolean
   preventSleepDuringRuns: boolean
+  maxConcurrentRuns: number
   nextActionSuggestionsEnabled: boolean
   showCompatibleAgents: boolean
   fileOpenConversationLayout: FileOpenConversationLayout
@@ -172,6 +173,7 @@ export default function AppDialogs({
   noProjectTaskFolder,
   allowExternalFileRead,
   preventSleepDuringRuns,
+  maxConcurrentRuns,
   nextActionSuggestionsEnabled,
   showCompatibleAgents,
   fileOpenConversationLayout,
@@ -278,6 +280,7 @@ export default function AppDialogs({
             noProjectTaskFolder={noProjectTaskFolder}
             allowExternalFileRead={allowExternalFileRead}
             preventSleepDuringRuns={preventSleepDuringRuns}
+            maxConcurrentRuns={maxConcurrentRuns}
             nextActionSuggestionsEnabled={nextActionSuggestionsEnabled}
             showCompatibleAgents={showCompatibleAgents}
             fileOpenConversationLayout={fileOpenConversationLayout}

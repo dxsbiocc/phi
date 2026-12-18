@@ -10,6 +10,11 @@ import type { AgentExecutionItem } from './lib/agentExecutionTypes'
 import { appCopy } from './lib/appCopy'
 import { registerAppSnackbarHandler } from './lib/appSnackbar'
 import {
+  installRendererPerfDiagnostics,
+  recordAppShellRender
+} from './lib/rendererPerfDiagnostics'
+import { lookupProjectIdForSession } from './lib/projectSessionRefresh'
+import {
   browserPresentationSessionId,
   HUMAN_BROWSER_SESSION_GENERATION
 } from '../../shared/browserSessionScope'
@@ -333,6 +338,10 @@ const maxNavigationPaneWidth = 520
 let nextSnackbarSeq = 0
 
 function App(): React.JSX.Element {
+  recordAppShellRender()
+  useEffect(() => {
+    installRendererPerfDiagnostics()
+  }, [])
   const uiLanguage = useUiLanguage()
   useBackgroundJobRetention()
   const jupyterStartupOverview = useJupyterStartupOverview()
@@ -370,8 +379,7 @@ function App(): React.JSX.Element {
     activeLegacyRemoteSession,
     activeSessionGeneration,
     activeChatScrollResetKey,
-    projectSessionRefreshKey,
-    setProjectSessionRefreshKey,
+    bumpProjectSessionRefresh,
     currentPermissionMode,
     currentWorkMode,
     isSessionChanging,
@@ -417,7 +425,8 @@ function App(): React.JSX.Element {
       setPendingApproval((activeKey && pendingApprovalsBySession.get(activeKey)) || null)
       await getRendererApi().respondToolApproval(requestId, approved, options)
       await refreshSessions()
-      useSessionStore.getState().setProjectSessionRefreshKey((key) => key + 1)
+      const currentProjectId = useSessionStore.getState().activeProjectId
+      useSessionStore.getState().bumpProjectSessionRefresh(currentProjectId ?? undefined)
     },
     [onRespondToolApproval, refreshSessions, setPendingApproval]
   )
@@ -656,6 +665,7 @@ function App(): React.JSX.Element {
     noProjectTaskFolder,
     allowExternalFileRead,
     preventSleepDuringRuns,
+    maxConcurrentRuns,
     nextActionSuggestionsEnabled,
     showCompatibleAgents,
     fileOpenConversationLayout,
@@ -1230,7 +1240,7 @@ function App(): React.JSX.Element {
           setDraftInputs((previous) => updateSessionDraft(previous, createdDraftKey, initialInput))
         }
         openSessionTab(current.path, current.sessionGeneration)
-        if (project) setProjectSessionRefreshKey((key) => key + 1)
+        if (project) bumpProjectSessionRefresh(project.id)
         return current
       } finally {
         if (request === sessionRequestRef.current) {
@@ -1248,7 +1258,7 @@ function App(): React.JSX.Element {
       setIsSessionChanging,
       setDraftInputs,
       startFreshChat,
-      setProjectSessionRefreshKey,
+      bumpProjectSessionRefresh,
       setWorkspaceSidebarMode
     ]
   )
@@ -1426,7 +1436,8 @@ function App(): React.JSX.Element {
         }
       }
       await refreshSessions()
-      setProjectSessionRefreshKey((key) => key + 1)
+      const deletedProjectId = lookupProjectIdForSession({ sessionPath: path })
+      bumpProjectSessionRefresh(deletedProjectId ?? undefined)
     },
     [
       rendererApi,
@@ -1438,7 +1449,7 @@ function App(): React.JSX.Element {
       refreshSessions,
       showSnackbar,
       showSnackbarError,
-      setProjectSessionRefreshKey,
+      bumpProjectSessionRefresh,
       setSessionTabWasOpened
     ]
   )
@@ -1868,9 +1879,15 @@ function App(): React.JSX.Element {
       applyCurrentSession(current, undefined, {
         onCwdChanged: resetAnalysisJupyterRuntimeForCwdChange
       })
-      setProjectSessionRefreshKey((key) => key + 1)
+      const targetProjectId =
+        current.projectId ??
+        lookupProjectIdForSession({
+          phiSessionId: current.phiSessionId,
+          sessionPath: current.path
+        })
+      bumpProjectSessionRefresh(targetProjectId ?? undefined)
     },
-    [applyCurrentSession, resetAnalysisJupyterRuntimeForCwdChange, setProjectSessionRefreshKey]
+    [applyCurrentSession, resetAnalysisJupyterRuntimeForCwdChange, bumpProjectSessionRefresh]
   )
   const onModeError = useCallback(
     (error: unknown) => showSnackbarError(error, appCopy.permissionsFailed),
@@ -4387,7 +4404,6 @@ function App(): React.JSX.Element {
       sessions={sessions}
       sessionsLoading={isLoadingHomeSessions}
       projects={projects}
-      projectSessionRefreshKey={projectSessionRefreshKey}
       onFetchProjectSessions={fetchHomeProjectSessions}
       resources={homeResources}
       wrapperRuns={wrapperRuns}
@@ -4704,7 +4720,6 @@ function App(): React.JSX.Element {
       activeCwd: activeCwd,
       activeProjectId: activeProjectId,
       projects: projects,
-      projectSessionRefreshKey: projectSessionRefreshKey,
       projectExpansionOverrides: projectExpansionOverrides,
       onChangeProjectExpansionOverrides: setProjectExpansionOverrides,
       scrollToProjectTarget: scrollToProjectTarget,
@@ -4792,7 +4807,6 @@ function App(): React.JSX.Element {
       activeCwd,
       activeProjectId,
       projects,
-      projectSessionRefreshKey,
       projectExpansionOverrides,
       setProjectExpansionOverrides,
       scrollToProjectTarget,
@@ -5121,10 +5135,9 @@ function App(): React.JSX.Element {
         {isSessionSearchOpen && (
           <Suspense fallback={null}>
             <SessionSearchPanel
-              key={JSON.stringify([
-                projectSessionRefreshKey,
+              key={JSON.stringify(
                 projects.map((project) => [project.id, project.name, project.workingDirectory])
-              ])}
+              )}
               onClose={() => setSessionSearchOpenWithBrowserGate(false)}
               sessions={sessions}
               projects={projects}
@@ -5163,6 +5176,7 @@ function App(): React.JSX.Element {
           noProjectTaskFolder={noProjectTaskFolder}
           allowExternalFileRead={allowExternalFileRead}
           preventSleepDuringRuns={preventSleepDuringRuns}
+          maxConcurrentRuns={maxConcurrentRuns}
           nextActionSuggestionsEnabled={nextActionSuggestionsEnabled}
           showCompatibleAgents={showCompatibleAgents}
           fileOpenConversationLayout={fileOpenConversationLayout}

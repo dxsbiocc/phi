@@ -136,7 +136,7 @@ export type AppWorkspaceSidebarProps = {
   activeCwd: string
   activeProjectId: string | null
   projects: Project[]
-  projectSessionRefreshKey: number
+  projectSessionRefreshKey?: number
   projectExpansionOverrides: ProjectExpansionOverrides
   onChangeProjectExpansionOverrides: Dispatch<SetStateAction<ProjectExpansionOverrides>>
   scrollToProjectTarget: ProjectSidebarScrollTarget | null
@@ -255,7 +255,7 @@ function AppWorkspaceSidebarImpl({
   activeCwd,
   activeProjectId,
   projects,
-  projectSessionRefreshKey,
+  projectSessionRefreshKey = 0,
   projectExpansionOverrides,
   onChangeProjectExpansionOverrides,
   scrollToProjectTarget,

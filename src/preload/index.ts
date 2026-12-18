@@ -898,6 +898,14 @@ type RendererAuthApi = PreloadApiBase & {
   sshBootstrap: SshBootstrapRendererBridge
   teamPack: TeamPackRendererApi
   readyWindow: (background: string) => Promise<void>
+  recordPerfSnapshot: (snapshot: Record<string, unknown>) => Promise<{
+    sessionLifecycles: number
+    mountedSessions: number
+    reapedIdleSessions: number
+    activePromptRuns: number
+    rssMb: number
+    heapUsedMb: number
+  } | null>
   closeWindow: () => Promise<void>
   minimizeWindow: () => Promise<void>
   toggleWindowFullscreen: () => Promise<void>
@@ -1552,6 +1560,8 @@ const api: RendererAuthApi = {
   teamPack: teamPackApi,
   readyWindow: (background: string): Promise<void> =>
     ipcRenderer.invoke(IPC.window.rendererReady, background),
+  recordPerfSnapshot: (snapshot: Record<string, unknown>) =>
+    ipcRenderer.invoke(IPC.window.recordPerfSnapshot, snapshot),
   closeWindow: (): Promise<void> => ipcRenderer.invoke(IPC.window.close),
   minimizeWindow: (): Promise<void> => ipcRenderer.invoke(IPC.window.minimize),
   toggleWindowFullscreen: (): Promise<void> => ipcRenderer.invoke(IPC.window.toggleFullscreen),

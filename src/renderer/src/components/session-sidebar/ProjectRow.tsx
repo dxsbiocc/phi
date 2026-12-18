@@ -23,7 +23,9 @@ import {
 } from '../../lib/sessionSidebarShared'
 import { useSessionBackgroundActivity } from '../../features/jobs/hooks/useBackgroundJobsData'
 import { withSessionBackgroundActivity } from '../../features/jobs/lib/sessionBackgroundActivity'
-import { useWallClockNow } from '../../lib/wallClockTicker'
+import { registerProjectSessions } from '../../lib/projectSessionRefresh'
+import { recordProjectRowRender } from '../../lib/rendererPerfDiagnostics'
+import { useSessionStore } from '../../stores/sessionStore'
 import type { Project, SessionRuntimeState, SessionSummary } from '../../types'
 import { loadProjectSessionsCached, shouldPrefetchProjectSessions } from './projectSessionLoading'
 import { ProjectHoverCard } from './ProjectHoverCard'
@@ -53,7 +55,7 @@ const projectMenuItemSx = {
 type ProjectRowProps = {
   project: Project
   expanded: boolean
-  refreshKey: number
+  refreshKey?: number
   searchSessions?: SessionSummary[]
   onToggleExpanded: () => void
   activeSessionPath: string | null
@@ -94,7 +96,7 @@ function projectRowPropsMatch(left: ProjectRowProps, right: ProjectRowProps): bo
 function ProjectRowImpl({
   project,
   expanded,
-  refreshKey,
+  refreshKey = 0,
   searchSessions,
   onToggleExpanded,
   activeSessionPath,
@@ -110,7 +112,12 @@ function ProjectRowImpl({
   compactHoverPreview = false,
   onPreviewInteractionChange
 }: ProjectRowProps): React.JSX.Element {
+  recordProjectRowRender()
   useUiLanguage()
+  const storeRefreshKey = useSessionStore(
+    (state) => state.projectSessionRefreshKey + (state.projectSessionRefreshVersions[project.id] ?? 0)
+  )
+  const effectiveRefreshKey = refreshKey + storeRefreshKey
   const sessionBackgroundActivity = useSessionBackgroundActivity()
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null)
   // A failed read is not an empty project; keep it distinct so it can be retried.
@@ -137,11 +144,12 @@ function ProjectRowImpl({
   useEffect(() => {
     if (!shouldPrefetchProjectSessions(expanded, searchSessions !== undefined)) return
     let cancelled = false
-    void loadProjectSessionsCached(project.id, refreshKey, () =>
+    void loadProjectSessionsCached(project.id, effectiveRefreshKey, () =>
       onFetchSessions(project.workingDirectory, project.id)
     ).then(
       (nextSessions) => {
         if (cancelled) return
+        registerProjectSessions(project.id, nextSessions)
         setLoadFailed(false)
         setSessions(orderSessionsForDisplay(nextSessions))
       },
@@ -155,28 +163,14 @@ function ProjectRowImpl({
       cancelled = true
     }
   }, [
+    effectiveRefreshKey,
     expanded,
     onFetchSessions,
     project.id,
     project.workingDirectory,
-    refreshKey,
     retryNonce,
     searchSessions
   ])
-
-  // This project's own ticking clock for live elapsed-time display, gated on
-  // whether any of ITS sessions are actually active — separate from
-  // SessionSidebar's own timer (which only covers the top-level conversation
-  // list), since project sessions live in this component's own fetched
-  // `sessions` state and aren't visible to the parent.
-  const hasActiveAttention = orderedSessions.some(
-    (session) =>
-      session.status === 'running' ||
-      session.status === 'needs_approval' ||
-      session.status === 'needs_input' ||
-      Boolean(session.backgroundRunning && session.backgroundStartedAt)
-  )
-  const nowMs = useWallClockNow(hasActiveAttention)
 
   const handleToggle = async (): Promise<void> => {
     onToggleExpanded()
@@ -456,7 +450,6 @@ function ProjectRowImpl({
                 session={session}
                 isActive={session.path === activeSessionPath}
                 indent
-                nowMs={nowMs}
                 compactHoverPreview={compactHoverPreview}
                 onPreviewInteractionChange={onPreviewInteractionChange}
                 onSelect={() => onSelectSession(session.path, project.id)}

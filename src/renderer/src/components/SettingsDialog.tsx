@@ -14,8 +14,10 @@ import {
   IconButton,
   ListItemButton,
   ListItemText,
+  MenuItem,
   Radio,
   RadioGroup,
+  Select,
   Stack,
   Switch,
   TextField,
@@ -23,9 +25,11 @@ import {
 } from '@mui/material'
 import { PhiIcons } from '../icons'
 import type { ModelOption, PhiAppSettingsPatch, ProviderAuthStatus } from '../types'
-import type {
-  FileOpenConversationLayout,
-  GlobalSecurityPolicy
+import {
+  DEFAULT_MAX_CONCURRENT_RUNS,
+  MAX_CONCURRENT_RUNS_PRESETS,
+  type FileOpenConversationLayout,
+  type GlobalSecurityPolicy
 } from '../../../shared/appSettingsTypes'
 import type { SavedCustomProviderConfig } from '../../../shared/customProviderTypes'
 import type {
@@ -227,6 +231,7 @@ function GeneralSection({
   noProjectTaskFolder,
   allowExternalFileRead,
   preventSleepDuringRuns,
+  maxConcurrentRuns,
   nextActionSuggestionsEnabled,
   showCompatibleAgents,
   fileOpenConversationLayout,
@@ -242,6 +247,7 @@ function GeneralSection({
   noProjectTaskFolder: string
   allowExternalFileRead: boolean
   preventSleepDuringRuns: boolean
+  maxConcurrentRuns: number
   nextActionSuggestionsEnabled: boolean
   showCompatibleAgents: boolean
   fileOpenConversationLayout: FileOpenConversationLayout
@@ -386,6 +392,39 @@ function GeneralSection({
       </Box>
 
       <Box>
+        <FormControl disabled={isSavingAppSettings} size="small" sx={{ minWidth: 200 }}>
+          <FormLabel id="max-concurrent-runs-label" sx={{ mb: 0.75 }}>
+            {settingsUi.maxConcurrentRuns}
+          </FormLabel>
+          <Select
+            labelId="max-concurrent-runs-label"
+            value={maxConcurrentRuns}
+            onChange={(event) => {
+              const nextValue = Number(event.target.value)
+              if (Number.isInteger(nextValue)) {
+                onUpdateAppSettings({ maxConcurrentRuns: nextValue })
+              }
+            }}
+            sx={{ maxWidth: 220 }}
+          >
+            {(MAX_CONCURRENT_RUNS_PRESETS.includes(
+              maxConcurrentRuns as (typeof MAX_CONCURRENT_RUNS_PRESETS)[number]
+            )
+              ? MAX_CONCURRENT_RUNS_PRESETS
+              : [...MAX_CONCURRENT_RUNS_PRESETS, maxConcurrentRuns].sort((a, b) => a - b)
+            ).map((count) => (
+              <MenuItem key={count} value={count}>
+                {settingsUi.maxConcurrentRunsOption(count)}
+              </MenuItem>
+            ))}
+          </Select>
+          <Typography variant="caption" color="text.secondary" sx={{ mt: 0.75 }}>
+            {settingsUi.maxConcurrentRunsHint}
+          </Typography>
+        </FormControl>
+      </Box>
+
+      <Box>
         <FormControlLabel
           disabled={isSavingAppSettings}
           control={
@@ -468,6 +507,7 @@ type SettingsDialogProps = {
   noProjectTaskFolder: string
   allowExternalFileRead: boolean
   preventSleepDuringRuns: boolean
+  maxConcurrentRuns?: number
   nextActionSuggestionsEnabled: boolean
   showCompatibleAgents?: boolean
   fileOpenConversationLayout: FileOpenConversationLayout
@@ -517,6 +557,7 @@ function SettingsDialog({
   noProjectTaskFolder,
   allowExternalFileRead,
   preventSleepDuringRuns,
+  maxConcurrentRuns = DEFAULT_MAX_CONCURRENT_RUNS,
   nextActionSuggestionsEnabled,
   showCompatibleAgents = false,
   fileOpenConversationLayout,
@@ -644,6 +685,7 @@ function SettingsDialog({
               noProjectTaskFolder={noProjectTaskFolder}
               allowExternalFileRead={allowExternalFileRead}
               preventSleepDuringRuns={preventSleepDuringRuns}
+              maxConcurrentRuns={maxConcurrentRuns}
               nextActionSuggestionsEnabled={nextActionSuggestionsEnabled}
               showCompatibleAgents={showCompatibleAgents}
               fileOpenConversationLayout={fileOpenConversationLayout}

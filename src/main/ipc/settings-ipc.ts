@@ -11,10 +11,12 @@ export interface SettingsIpcOptions {
   ipcMain: Pick<IpcMain, 'handle'>
   agentDir: string
   syncPreventSleepBlocker: () => void
+  onMaxConcurrentRunsChanged?: (limit: number) => void
 }
 
 export function registerSettingsIpc(options: SettingsIpcOptions): void {
-  const { ipcMain, agentDir: AGENT_DIR, syncPreventSleepBlocker } = options
+  const { ipcMain, agentDir: AGENT_DIR, syncPreventSleepBlocker, onMaxConcurrentRunsChanged } =
+    options
   ipcMain.handle(IPC.settings.get, async () => readAppSettings(AGENT_DIR))
   ipcMain.handle(IPC.models.availability, async () => getModelAvailability(AGENT_DIR))
   ipcMain.handle(IPC.models.setEnabled, async (_, change: unknown) =>
@@ -23,6 +25,7 @@ export function registerSettingsIpc(options: SettingsIpcOptions): void {
   ipcMain.handle(IPC.settings.update, async (_, patch: unknown) => {
     const settings = updateAppSettings(patch, AGENT_DIR)
     syncPreventSleepBlocker()
+    onMaxConcurrentRunsChanged?.(settings.maxConcurrentRuns)
     if (isRecord(patch) && Object.prototype.hasOwnProperty.call(patch, 'globalSecurityPolicy')) {
       void pushAllSessionsToolPolicy(settings.globalSecurityPolicy).catch(() => undefined)
     }

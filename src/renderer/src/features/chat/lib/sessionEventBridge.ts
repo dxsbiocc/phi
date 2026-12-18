@@ -10,6 +10,8 @@ import {
   agentEventMaterializesActiveFreshSession
 } from '../../../lib/agentEventRouting'
 import { shouldRefreshProjectGitStatusForAgentEvent } from '../../../lib/projectGitRefresh'
+import { resolveProjectIdsForSession } from '../../../lib/projectSessionRefresh'
+import { recordAgentEventProcessing } from '../../../lib/rendererPerfDiagnostics'
 import {
   idleSessionRuntimeState,
   reduceSessionRuntimeState
@@ -79,12 +81,13 @@ export type SessionEventStoreState = {
   setPendingUserInteraction: (request: AgentUserInteractionRequest | null) => void
   storeSessionRuntimeState: (key: string, nextState: SessionRuntimeState) => boolean
   setProjectSessionRefreshKey: (updater: (previous: number) => number) => void
+  bumpProjectSessionRefresh?: (projectIds?: string | readonly string[] | null) => void
   applyCurrentSession: (
     current: CurrentSession,
     options?: { resetSending?: boolean },
     callbacks?: { onCwdChanged?: () => void; onResetSending?: () => void }
   ) => void
-  scheduleSessionRefresh: () => void
+  scheduleSessionRefresh: (projectIds?: string | readonly string[] | null) => void
   cancelScheduledSessionRefresh: () => void
 }
 
@@ -138,6 +141,23 @@ type ActiveSessionIdentity = {
   path: string | null
   cwd: string
   sessionGeneration: number
+}
+
+function perfNowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
+}
+
+function bumpProjectRefresh(
+  state: SessionEventStoreState,
+  projectIds: readonly string[] | undefined
+): void {
+  if (state.bumpProjectSessionRefresh) {
+    state.bumpProjectSessionRefresh(projectIds)
+    return
+  }
+  state.setProjectSessionRefreshKey((key) => key + 1)
 }
 
 function activeSessionIdentityFrom(state: SessionEventStoreState): ActiveSessionIdentity {
@@ -264,11 +284,18 @@ function applyKeyedSessionEventBatch(
   }
 
   const runtimeStateChanged = state.storeSessionRuntimeState(eventStateKey, nextRuntimeState)
+  const reduceStartMs = perfNowMs()
   const baseState =
     sessionAgentEventStates.get(eventStateKey) ??
     (belongsToActiveSession ? state.agentEventState : createAgentEventReducerState())
   const nextState = reduceAgentEventBatch(baseState, sessionEvents)
   cacheChangedAgentEventState(eventStateKey, nextState, baseState, state, belongsToActiveSession)
+  recordAgentEventProcessing({
+    mode: 'batch',
+    eventCount: sessionEvents.length,
+    belongsToActiveSession,
+    durationMs: perfNowMs() - reduceStartMs
+  })
 
   if (belongsToActiveSession) {
     const patch = buildActiveSessionKeyPatch(
@@ -289,7 +316,17 @@ function applyKeyedSessionEventBatch(
 export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEventSummary): void {
   const state = deps.store.getState()
   const activeSessionIdentity = activeSessionIdentityFrom(state)
-  if (shouldRefreshSessionSummary(event, activeSessionIdentity)) state.scheduleSessionRefresh()
+  const targetProjectIds = resolveProjectIdsForSession(
+    {
+      phiSessionId: event.phiSessionId,
+      sessionPath: event.sessionPath,
+      cwd: event.cwd
+    },
+    deps.projectsRef.current
+  )
+  if (shouldRefreshSessionSummary(event, activeSessionIdentity)) {
+    state.scheduleSessionRefresh(targetProjectIds)
+  }
 
   const materializesActiveFreshSession = agentEventMaterializesActiveFreshSession(
     event,
@@ -322,11 +359,18 @@ export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEvent
     event
   )
   const runtimeStateChanged = state.storeSessionRuntimeState(eventStateKey, nextRuntimeState)
+  const reduceStartMs = perfNowMs()
   const baseState =
     sessionAgentEventStates.get(eventStateKey) ??
     (belongsToActiveSession ? state.agentEventState : createAgentEventReducerState())
   const nextState = reduceAgentEventState(baseState, event)
   cacheChangedAgentEventState(eventStateKey, nextState, baseState, state, belongsToActiveSession)
+  recordAgentEventProcessing({
+    mode: 'single',
+    eventCount: 1,
+    belongsToActiveSession,
+    durationMs: perfNowMs() - reduceStartMs
+  })
   if (belongsToActiveSession) {
     const patch = buildActiveSessionKeyPatch(
       state,
@@ -339,7 +383,7 @@ export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEvent
     if (nextState !== state.agentEventState) state.setAgentEventState(nextState)
     state.setActiveSessionRuntimeState(nextRuntimeState)
   }
-  if (runtimeStateChanged) state.setProjectSessionRefreshKey((key) => key + 1)
+  if (runtimeStateChanged) bumpProjectRefresh(state, targetProjectIds)
   if (shouldRefreshProjectGitStatusForAgentEvent(event, deps.projectsRef.current)) {
     void deps.refreshProjects()
   }
@@ -363,12 +407,25 @@ export function handleAgentEventBatch(
 
   const state = deps.store.getState()
   const activeIdentity = activeSessionIdentityFrom(state)
-  if (events.some((event) => shouldRefreshSessionSummary(event, activeIdentity))) {
-    state.scheduleSessionRefresh()
+  const summaryProjectIds = new Set<string>()
+  let needsSummaryRefresh = false
+  for (const event of events) {
+    if (!shouldRefreshSessionSummary(event, activeIdentity)) continue
+    needsSummaryRefresh = true
+    for (const id of resolveProjectIdsForSession(
+      { phiSessionId: event.phiSessionId, sessionPath: event.sessionPath, cwd: event.cwd },
+      deps.projectsRef.current
+    )) {
+      summaryProjectIds.add(id)
+    }
+  }
+  if (needsSummaryRefresh) {
+    state.scheduleSessionRefresh(Array.from(summaryProjectIds))
   }
 
   let anyRuntimeStateChanged = false
   let shouldRefreshProjects = false
+  const changedProjectIds = new Set<string>()
   for (const [eventStateKey, sessionEvents] of batches) {
     const outcome = applyKeyedSessionEventBatch(
       deps,
@@ -377,11 +434,22 @@ export function handleAgentEventBatch(
       eventStateKey,
       sessionEvents
     )
-    if (outcome.runtimeStateChanged) anyRuntimeStateChanged = true
+    if (outcome.runtimeStateChanged) {
+      anyRuntimeStateChanged = true
+      const sample = sessionEvents[0]
+      if (sample) {
+        for (const id of resolveProjectIdsForSession(
+          { phiSessionId: sample.phiSessionId, sessionPath: sample.sessionPath, cwd: sample.cwd },
+          deps.projectsRef.current
+        )) {
+          changedProjectIds.add(id)
+        }
+      }
+    }
     if (outcome.shouldRefreshProjects) shouldRefreshProjects = true
   }
 
-  if (anyRuntimeStateChanged) state.setProjectSessionRefreshKey((key) => key + 1)
+  if (anyRuntimeStateChanged) bumpProjectRefresh(state, Array.from(changedProjectIds))
   if (shouldRefreshProjects) void deps.refreshProjects()
 }
 
@@ -429,8 +497,16 @@ export function handleToolApprovalRequest(
       } else {
         state.setPendingApproval(event)
       }
-      state.setProjectSessionRefreshKey((key) => key + 1)
-      state.scheduleSessionRefresh()
+      const approvalProjectIds = resolveProjectIdsForSession(
+        {
+          phiSessionId: event.sessionId,
+          sessionPath: event.sessionPath,
+          cwd: event.cwd
+        },
+        deps.projectsRef.current
+      )
+      bumpProjectRefresh(state, approvalProjectIds)
+      state.scheduleSessionRefresh(approvalProjectIds)
     }
   })
 }
@@ -489,8 +565,16 @@ export function handleAgentUserInteractionRequest(
       } else {
         state.setPendingUserInteraction(event)
       }
-      state.setProjectSessionRefreshKey((key) => key + 1)
-      state.scheduleSessionRefresh()
+      const interactionProjectIds = resolveProjectIdsForSession(
+        {
+          phiSessionId: event.sessionId,
+          sessionPath: event.sessionPath,
+          cwd: event.cwd
+        },
+        deps.projectsRef.current
+      )
+      bumpProjectRefresh(state, interactionProjectIds)
+      state.scheduleSessionRefresh(interactionProjectIds)
     }
   })
 }
@@ -517,7 +601,16 @@ export function handleSessionChanged(deps: SessionEventBridgeDeps, session: Curr
   state.applyCurrentSession(session, undefined, {
     onCwdChanged: deps.resetJupyterRuntimeForCwdChange
   })
-  state.setProjectSessionRefreshKey((key) => key + 1)
+  const changedProjectIds = resolveProjectIdsForSession(
+    {
+      projectId: session.projectId,
+      phiSessionId: session.phiSessionId,
+      sessionPath: session.path,
+      cwd: session.cwd
+    },
+    deps.projectsRef.current
+  )
+  bumpProjectRefresh(state, changedProjectIds)
   // Git status refreshes only on project enter/switch (App cwd effect), run completion and
   // manual refresh; metadata updates must not rerun git.
 }

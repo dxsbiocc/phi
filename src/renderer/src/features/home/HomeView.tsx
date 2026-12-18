@@ -19,6 +19,7 @@ import {
 } from './components/HomePrompt'
 import { useSessionBackgroundActivity } from '../jobs/hooks/useBackgroundJobsData'
 import { withSessionBackgroundActivity } from '../jobs/lib/sessionBackgroundActivity'
+import { useSessionStore } from '../../stores/sessionStore'
 import { useHomeActivity } from './hooks/useHomeActivity'
 import type { HomeProjectSelection } from './hooks/useHomePrompt'
 import {
@@ -32,7 +33,7 @@ interface HomeViewProps {
   sessions: SessionSummary[]
   sessionsLoading: boolean
   projects: Project[]
-  projectSessionRefreshKey: number
+  projectSessionRefreshKey?: number
   onFetchProjectSessions: (project: Project) => Promise<SessionSummary[]>
   resources: HomeResourceCounts
   wrapperRuns: WrapperRun[]
@@ -59,7 +60,7 @@ export function HomeView({
   sessions,
   sessionsLoading,
   projects,
-  projectSessionRefreshKey,
+  projectSessionRefreshKey = 0,
   onFetchProjectSessions,
   resources,
   wrapperRuns,
@@ -86,7 +87,9 @@ export function HomeView({
   const muiTheme = useTheme()
   const darkTheme = muiTheme.palette.mode === 'dark'
   const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
-  const projectScopeKey = `${projectSessionRefreshKey}|${projects.map((project) => project.id).join('|')}`
+  const storeRefreshSequence = useSessionStore((state) => state.projectSessionRefreshSequence)
+  const effectiveRefreshKey = projectSessionRefreshKey + storeRefreshSequence
+  const projectScopeKey = `${effectiveRefreshKey}|${projects.map((project) => project.id).join('|')}`
   const [projectResult, setProjectResult] = useState<{
     key: string
     work: HomeRecentWorkItem[]
@@ -129,7 +132,7 @@ export function HomeView({
     }
   }, [onFetchProjectSessions, projectScopeKey, projects])
 
-  const refreshKey = `${projectSessionRefreshKey}|${sessions
+  const refreshKey = `${effectiveRefreshKey}|${sessions
     .map(
       (session) =>
         `${session.phiSessionId ?? session.path}:${session.lastActivityAt ?? session.modified}`

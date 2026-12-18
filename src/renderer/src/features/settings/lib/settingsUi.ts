@@ -178,6 +178,10 @@ export const settingsUi = defineCopy(
     preventSleepWhileTasksRun: 'Prevent sleep while tasks run',
     keepTheSystemAwakeOnlyWhileSessionsRun:
       'Keep the system awake only while sessions run or wait for approval or input.',
+    maxConcurrentRuns: 'Max concurrent sessions',
+    maxConcurrentRunsHint:
+      'Extra tasks queue automatically and start as slots free up. Changes apply immediately; use 2–4 on shared servers or raise on larger machines.',
+    maxConcurrentRunsOption: (count: number) => `${count} concurrent`,
     promptSuggestions: 'Prompt suggestions',
     allowTheAssistantToSuggestANextStep:
       'Allow the assistant to suggest a next step you can use to continue.',
@@ -534,6 +538,10 @@ export const settingsUi = defineCopy(
       '仅用于文件悬停预览；不会授予写入、执行或删除权限。默认关闭。',
     preventSleepWhileTasksRun: '运行任务时防止系统休眠',
     keepTheSystemAwakeOnlyWhileSessionsRun: '仅在有会话运行、等待审批或等待输入时保持唤醒。',
+    maxConcurrentRuns: '最大并发运行会话数',
+    maxConcurrentRunsHint:
+      '超出上限的新任务会自动排队，等有空位后依次执行；调整后立即生效。共享服务器建议设为 2–4，高性能服务器可调高。',
+    maxConcurrentRunsOption: (count: number) => `${count} 个并发`,
     promptSuggestions: '提示词建议',
     allowTheAssistantToSuggestANextStep: '允许助手在合适时给出一句可直接继续的下一步建议。',
     showCompatibleAgents: '显示外部兼容智能体',

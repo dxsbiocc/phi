@@ -401,6 +401,7 @@ import { createSessionOrigins } from './session-runtime/session-origins'
 import { createSessionResolution, rejectsRoutedChange } from './session-runtime/session-resolution'
 import { createCurrentSessionPayload } from './session-runtime/current-session-payload'
 import { createSessionSwitching } from './session-runtime/session-switching'
+import { createSessionIdleReaper } from './session-runtime/session-idle-reaper'
 import {
   createSessionInvalidationControls,
   createSessionWaitCanceller
@@ -851,12 +852,15 @@ const backgroundAgentApprovals = new BackgroundAgentApprovalTracker({
   onChange: notifySessionChanged
 })
 const runnerRegistry = new SessionRunnerRegistry({
+  maxActiveRuns: readAppSettings(AGENT_DIR).maxConcurrentRuns,
+  maxQueuedRuns: 32,
   onSessionEvent: (sessionId, event) => {
     broadcastSessionTimelineEvent(sessionId, event)
     desktopNotifications.notifySessionEvent(sessionId, event)
   },
   onRunSettled: (sessionId) => {
     backgroundAgentApprovals.afterParentRunSettled(sessionId)
+    idleSessionReaper.scheduleSweep()
   }
 })
 const desktopNotifications = createDesktopNotificationController({
@@ -1018,6 +1022,53 @@ const { getSessionControllerKey, abortAndDisposeSession, cleanupSessionRecord } 
       }
     }
   })
+const hasActiveBackgroundSessionWork = async (phiSessionId: string): Promise<boolean> =>
+  Boolean(
+    planWorkActivity.current &&
+    ((await planWorkActivity.current.hasActivePlanWork(phiSessionId)) ||
+      (await planWorkActivity.current.hasActiveAgentRuns(phiSessionId)))
+  )
+
+const sessionInvalidationControls = createSessionInvalidationControls({
+  agentDir: AGENT_DIR,
+  getBundledAgentsDir,
+  hasActivePromptRun: (key) => Boolean(promptRuns.activeRun(key)),
+  hasActivePromptRunForPhi: (id) => promptRuns.activeRuns().some((r) => r.phiSessionId === id),
+  hasActiveRunnerRun: (id) => Boolean(runnerRegistry.getActiveRun(id)),
+  hasManualCompaction: (id) => promptRuns.manualCompactionIds.has(id),
+  hasPendingBackgroundApproval: (id) => backgroundAgentApprovals.hasPending(id),
+  hasActiveShellJob: (id) => backgroundJobOperations.hasActiveShellJob?.(id) === true,
+  hasActiveWrapperJob: (id) =>
+    wrapperJobs.hasActiveForOrigin?.(
+      (originId) => sessionOrigins.resolveRecoverableJobOrigin(originId)?.phiSessionId === id
+    ) === true,
+  hasPendingWakeup: (id) => continuationScheduler.hasPendingForSession?.(id) === true,
+  resolveSessionCandidate: (key) => lifecycles.forKey(key).currentResolvedResult?.(),
+  getEngineSessions: () => getPhiEngine().sessions,
+  notifyResourcesChanged: () => sendToAllWindows(IPC.packages.resourcesChanged)
+})
+
+const idleSessionReaper = createSessionIdleReaper({
+  lifecycles,
+  canonicalizeKey: (key) => sessionKeys.canonicalize(key),
+  phiSessionIdForKey: (key) => sessionKeys.phiSessionIdFor(key),
+  getActiveSessionKey: () => sessionState.sessionKey,
+  hasSyncInFlightWork: sessionInvalidationControls.hasSyncInFlightWork,
+  hasInFlightWork: sessionInvalidationControls.hasInFlightWork,
+  hasActiveBackgroundWork: hasActiveBackgroundSessionWork,
+  isCleanupStarted: () => runtime.window.cleanupStarted,
+  cleanupSessionRecord,
+  onReaped: ({ sessionKey, phiSessionId, reason, idleMs, mountedBefore }) => {
+    writeAppLog({
+      level: 'info',
+      event: 'idle_session_reaped',
+      sessionId: phiSessionId,
+      metadata: { sessionKey, reason, idleMs, mountedBefore }
+    })
+  }
+})
+idleSessionReaper.start()
+
 const {
   createPhiManagedSession,
   createRemoteManagedSession,
@@ -1026,7 +1077,7 @@ const {
   flushPendingInvalidation,
   clearPendingInvalidation,
   clearPendingInvalidations,
-  disposeAndSwitchSession
+  disposeAndSwitchSession: rawDisposeAndSwitchSession
 } = createSessionSwitching({
   state: {
     sessionState,
@@ -1050,30 +1101,8 @@ const {
     cancelBrowserRun,
     cleanupBrowserRunTabs,
     cancelPendingRunWaits: (scope) => cancelPendingRunWaits(scope),
-    hasActiveBackgroundWork: async (phiSessionId) =>
-      Boolean(
-        planWorkActivity.current &&
-        ((await planWorkActivity.current.hasActivePlanWork(phiSessionId)) ||
-          (await planWorkActivity.current.hasActiveAgentRuns(phiSessionId)))
-      ),
-    ...createSessionInvalidationControls({
-      agentDir: AGENT_DIR,
-      getBundledAgentsDir,
-      hasActivePromptRun: (key) => Boolean(promptRuns.activeRun(key)),
-      hasActivePromptRunForPhi: (id) => promptRuns.activeRuns().some((r) => r.phiSessionId === id),
-      hasActiveRunnerRun: (id) => Boolean(runnerRegistry.getActiveRun(id)),
-      hasManualCompaction: (id) => promptRuns.manualCompactionIds.has(id),
-      hasPendingBackgroundApproval: (id) => backgroundAgentApprovals.hasPending(id),
-      hasActiveShellJob: (id) => backgroundJobOperations.hasActiveShellJob?.(id) === true,
-      hasActiveWrapperJob: (id) =>
-        wrapperJobs.hasActiveForOrigin?.(
-          (originId) => sessionOrigins.resolveRecoverableJobOrigin(originId)?.phiSessionId === id
-        ) === true,
-      hasPendingWakeup: (id) => continuationScheduler.hasPendingForSession?.(id) === true,
-      resolveSessionCandidate: (key) => lifecycles.forKey(key).currentResolvedResult?.(),
-      getEngineSessions: () => getPhiEngine().sessions,
-      notifyResourcesChanged: () => sendToAllWindows(IPC.packages.resourcesChanged)
-    }),
+    hasActiveBackgroundWork: hasActiveBackgroundSessionWork,
+    ...sessionInvalidationControls,
     isCleanupStarted: () => runtime.window.cleanupStarted,
     cleanupSessionRecord
   },
@@ -1082,6 +1111,23 @@ const {
   },
   events: { notifySessionChanged, writeAppLog }
 })
+
+const disposeAndSwitchSession: typeof rawDisposeAndSwitchSession = async (
+  path,
+  cwd,
+  permissionMode,
+  options
+) => {
+  const previousKey = sessionState.sessionKey
+  if (previousKey) {
+    idleSessionReaper.touch(previousKey, { scheduleSweepIfOverCapacity: false })
+  }
+  const result = await rawDisposeAndSwitchSession(path, cwd, permissionMode, options)
+  if (sessionState.sessionKey) {
+    idleSessionReaper.touch(sessionState.sessionKey)
+  }
+  return result
+}
 installAppRemoteSessionRouting({
   startupDiagnostics: ({ phiSessionId, status, totalMs, steps }) => {
     if (status === 'ready' && process.env.PHI_REMOTE_STARTUP_DIAGNOSTICS !== '1') return
@@ -2302,7 +2348,7 @@ const { subscribeToCreatedSession } = createCreatedSessionEvents({
     logUnexpectedError
   }
 })
-const { getAgentSession } = createAgentSessionCreation({
+const { getAgentSession: rawGetAgentSession } = createAgentSessionCreation({
   workspace: {
     agentDir: AGENT_DIR,
     getPersonaMarkdown,
@@ -2363,6 +2409,10 @@ const { getAgentSession } = createAgentSessionCreation({
     logUnexpectedError
   }
 })
+const getAgentSession: typeof rawGetAgentSession = (key, snapshot, control) => {
+  idleSessionReaper.touch(key ?? sessionState.sessionKey)
+  return rawGetAgentSession(key, snapshot, control)
+}
 
 const promptRunExecutionDeps: PromptRunExecutionDeps<PromptRunContext> = {
   lifecycle: { getPromptGeneration: promptRuns.generationFor.bind(promptRuns) },
@@ -2876,6 +2926,7 @@ function cleanupMainWindowRuntime(): Promise<void> {
         safeCleanupStep('remote_upload_cleanup_failed', () => remoteProjectUploads.dispose()),
         safeCleanupStep('chat_shell_cleanup_failed', backgroundJobOperations.dispose),
         safeCleanupStep('agent_session_cleanup_failed', async () => {
+          idleSessionReaper.dispose()
           try {
             await invalidateAgentSession()
           } finally {
@@ -3247,7 +3298,30 @@ function registerWindowAndFileIpc(): FilesIpcOptions {
     ipcMain,
     getActiveWindow,
     requireMainWindowRenderer,
-    getWindowStartup: (window) => mainWindowStartups.get(window)
+    getWindowStartup: (window) => mainWindowStartups.get(window),
+    recordPerfSnapshot: (snapshot) => {
+      const mem = process.memoryUsage()
+      const reaperStats = idleSessionReaper.stats()
+      const mainStats = {
+        sessionLifecycles: lifecycles.entries().length,
+        mountedSessions: reaperStats.mountedSessions,
+        reapedIdleSessions: reaperStats.totalReaped,
+        activePromptRuns: promptRuns.activeRuns().length,
+        activeRunnerRuns: runnerRegistry.activeCount,
+        queuedRunnerRuns: runnerRegistry.queuedCount,
+        rssMb: Math.round((mem.rss / (1024 * 1024)) * 100) / 100,
+        heapUsedMb: Math.round((mem.heapUsed / (1024 * 1024)) * 100) / 100
+      }
+      writeAppLog({
+        level: 'info',
+        event: 'renderer_perf_snapshot',
+        metadata: {
+          renderer: snapshot,
+          main: mainStats
+        }
+      })
+      return mainStats
+    }
   })
   registerMenuBarIpc({
     ipcMain,
@@ -3462,7 +3536,8 @@ function registerApplicationAndModelIpc(): void {
   registerSettingsIpc({
     ipcMain,
     agentDir: AGENT_DIR,
-    syncPreventSleepBlocker
+    syncPreventSleepBlocker,
+    onMaxConcurrentRunsChanged: (limit) => runnerRegistry.setMaxActiveRuns(limit)
   })
 
   registerEnvironmentIpc({

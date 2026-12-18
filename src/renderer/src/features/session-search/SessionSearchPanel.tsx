@@ -14,6 +14,7 @@ import {
 import { GoSearch } from 'react-icons/go'
 import type { Project, SessionSummary } from '../../types'
 import { sessionTitle } from '../../lib/sessionSidebarShared'
+import { useSessionStore } from '../../stores/sessionStore'
 import { loadProjectSessionsForSearch } from './lib/projectSessionSearch'
 import { buildSessionSearchResults } from './lib/sessionSearchResults'
 
@@ -45,6 +46,9 @@ export function SessionSearchPanel({
   onSelectSession
 }: SessionSearchPanelProps): React.JSX.Element {
   useUiLanguage()
+  const projectSessionRefreshSequence = useSessionStore(
+    (state) => state.projectSessionRefreshSequence
+  )
   const [query, setQuery] = useState('')
   // No default selection: nothing is highlighted until the user arrows into
   // the list or hovers an entry. Enter only opens an explicit selection.
@@ -78,7 +82,7 @@ export function SessionSearchPanel({
     return () => {
       active = false
     }
-  }, [projects, onFetchProjectSessions])
+  }, [projects, onFetchProjectSessions, projectSessionRefreshSequence])
 
   const results = useMemo(
     () =>

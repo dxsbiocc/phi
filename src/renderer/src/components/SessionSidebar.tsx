@@ -52,7 +52,7 @@ type SessionSidebarProps = {
   activeCwd: string
   activeProjectId?: string | null
   projects: Project[]
-  projectSessionRefreshKey: number
+  projectSessionRefreshKey?: number
   projectExpansionOverrides?: ProjectExpansionOverrides
   onChangeProjectExpansionOverrides?: Dispatch<SetStateAction<ProjectExpansionOverrides>>
   scrollToProjectTarget?: ProjectSidebarScrollTarget | null
@@ -89,7 +89,7 @@ function SessionSidebar({
   activeCwd,
   activeProjectId = null,
   projects,
-  projectSessionRefreshKey,
+  projectSessionRefreshKey = 0,
   projectExpansionOverrides: controlledProjectExpansionOverrides,
   onChangeProjectExpansionOverrides,
   scrollToProjectTarget = null,

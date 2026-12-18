@@ -563,6 +563,14 @@ export interface RendererApi
   browser: BrowserRendererBridge
   terminal: TerminalRendererBridge
   readyWindow: (background: string) => Promise<void>
+  recordPerfSnapshot?: (snapshot: Record<string, unknown>) => Promise<{
+    sessionLifecycles: number
+    mountedSessions: number
+    reapedIdleSessions: number
+    activePromptRuns: number
+    rssMb: number
+    heapUsedMb: number
+  } | null>
   closeWindow: () => Promise<void>
   minimizeWindow: () => Promise<void>
   toggleWindowFullscreen: () => Promise<void>

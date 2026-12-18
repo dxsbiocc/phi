@@ -25,12 +25,14 @@ import { messageContentTitleText } from '../../../shared/sessionTitle'
 import type { WorkMode } from '../../../shared/sessionMode'
 import { getPhiAgentDir } from '../runtime-paths'
 import {
-  clearSessionManifestCache,
+  clearSessionManifestCache as clearManifestFileCache,
   invalidateManifestFileCache,
   prepareManifestWrite,
   readManifestFileEntry,
+  readManifestFileIfMatches,
   writeManifestFile
 } from './manifest-file'
+import { manifestStatEquals, statManifestFile, type ManifestStatStamp } from './manifest-cache'
 import {
   appendIndexedSessionEvent,
   invalidateSessionActivityFile,
@@ -55,7 +57,42 @@ import {
   type RuntimeRecoveryDiagnostic
 } from './runtime-reference'
 
-export { clearSessionManifestCache }
+let cachedSessionDirList: {
+  dir: string
+  stat: ManifestStatStamp
+  sessionIds: readonly string[]
+} | null = null
+
+function invalidateSessionDirListCache(): void {
+  cachedSessionDirList = null
+}
+
+function listSessionDirIds(sessionsDir: string): readonly string[] {
+  let dirStat: ManifestStatStamp
+  try {
+    dirStat = statManifestFile(sessionsDir)
+  } catch {
+    cachedSessionDirList = null
+    return []
+  }
+  if (
+    cachedSessionDirList &&
+    cachedSessionDirList.dir === sessionsDir &&
+    manifestStatEquals(cachedSessionDirList.stat, dirStat)
+  ) {
+    return cachedSessionDirList.sessionIds
+  }
+  const sessionIds = readdirSync(sessionsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+  cachedSessionDirList = { dir: sessionsDir, stat: dirStat, sessionIds }
+  return sessionIds
+}
+
+export function clearSessionManifestCache(): void {
+  clearManifestFileCache()
+  invalidateSessionDirListCache()
+}
 export { toolResultDetailsForSession } from './tool-result-details'
 
 export type SessionKind = 'ordinary' | 'project'
@@ -273,6 +310,7 @@ export function createPhiSession(input: CreatePhiSessionInput): PhiSessionRecord
   ensureDir(join(dir, ARTIFACTS_DIR))
   writeManifest(manifest)
   writeFileSync(join(dir, MESSAGES_FILE), '', { flag: 'wx', encoding: 'utf-8' })
+  invalidateSessionDirListCache()
 
   return { sessionId, dir, manifest }
 }
@@ -873,34 +911,69 @@ export function recoverInterruptedPhiSessions(): PhiSessionManifest[] {
 
 export function listPhiSessions(): PhiSessionManifest[] {
   const sessionsDir = getPhiSessionsDir()
-  if (!existsSync(sessionsDir)) return []
+  const sessionIds = listSessionDirIds(sessionsDir)
+  if (sessionIds.length === 0) return []
 
-  return readdirSync(sessionsDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => {
-      try {
-        return readManifest(entry.name)
-      } catch {
-        return null
-      }
-    })
-    .filter((manifest): manifest is PhiSessionManifest => manifest !== null)
-    .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))
+  const manifests: PhiSessionManifest[] = []
+  for (const sessionId of sessionIds) {
+    try {
+      manifests.push(readManifest(sessionId))
+    } catch {
+      // Skip malformed or concurrently removed session directories.
+    }
+  }
+  return manifests.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))
+}
+
+export function listPhiSessionsForCwd(cwd: string): PhiSessionManifest[] {
+  const sessionsDir = getPhiSessionsDir()
+  const sessionIds = listSessionDirIds(sessionsDir)
+  if (sessionIds.length === 0) return []
+
+  const manifests: PhiSessionManifest[] = []
+  for (const sessionId of sessionIds) {
+    try {
+      const matched = readManifestFileIfMatches(
+        getManifestPath(sessionId),
+        sessionId,
+        (manifest) => manifest.cwd === cwd
+      )
+      if (matched) manifests.push(matched)
+    } catch {
+      // Skip malformed or concurrently removed session directories.
+    }
+  }
+  return manifests.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))
 }
 
 export function findPhiSessionByRuntimePath(
   runtimeSessionPath: string,
   cwd?: string
 ): PhiSessionManifest | null {
-  return (
-    listPhiSessions().find(
-      (manifest) =>
-        !manifest.runtimeRef &&
-        !manifest.runtimeRecoveryError &&
-        manifest.runtimeSessionPath === runtimeSessionPath &&
-        (cwd === undefined || manifest.cwd === cwd)
-    ) ?? null
-  )
+  const sessionsDir = getPhiSessionsDir()
+  const sessionIds = listSessionDirIds(sessionsDir)
+  if (sessionIds.length === 0) return null
+
+  const matches: PhiSessionManifest[] = []
+  for (const sessionId of sessionIds) {
+    try {
+      const matched = readManifestFileIfMatches(
+        getManifestPath(sessionId),
+        sessionId,
+        (manifest) =>
+          !manifest.runtimeRef &&
+          !manifest.runtimeRecoveryError &&
+          manifest.runtimeSessionPath === runtimeSessionPath &&
+          (cwd === undefined || manifest.cwd === cwd)
+      )
+      if (matched) matches.push(matched)
+    } catch {
+      // Skip malformed or concurrently removed session directories.
+    }
+  }
+  if (matches.length === 0) return null
+  matches.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))
+  return matches[0] ?? null
 }
 
 export function findPhiSessionById(
@@ -926,5 +999,6 @@ export function deletePhiSession(sessionId: string): void {
   } finally {
     invalidateManifestFileCache(join(dir, MANIFEST_FILE))
     invalidateSessionActivityFile(join(dir, MESSAGES_FILE))
+    invalidateSessionDirListCache()
   }
 }

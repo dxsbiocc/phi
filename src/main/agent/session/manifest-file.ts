@@ -152,6 +152,40 @@ export function readManifestFile(path: string, sessionId: string): PhiSessionMan
   return readManifestFileEntry(path, sessionId).manifest
 }
 
+/**
+ * Reads a stat-validated manifest and clones it only when `predicate` matches,
+ * avoiding O(N) structuredClone overhead when listing sessions for a single cwd.
+ */
+export function readManifestFileIfMatches(
+  path: string,
+  sessionId: string,
+  predicate: (manifest: Readonly<PhiSessionManifest>) => boolean
+): PhiSessionManifest | null {
+  let stat: ManifestStatStamp
+  try {
+    stat = statManifestFile(path)
+  } catch (error) {
+    manifestCache.delete(path)
+    throw error
+  }
+  const cached = manifestCache.getIfFresh(path, stat)
+  if (cached) {
+    if (cached.manifest.schemaVersion !== 1 || cached.manifest.sessionId !== sessionId) {
+      throw new Error('Invalid session manifest identity')
+    }
+    return predicate(cached.manifest) ? cloneManifest(cached.manifest) : null
+  }
+  try {
+    const rawJson = readFileSync(path, 'utf8')
+    const parsed = parseManifestJson(rawJson, sessionId)
+    manifestCache.set(path, { stat, rawJson, manifest: parsed })
+    return predicate(parsed) ? cloneManifest(parsed) : null
+  } catch (error) {
+    manifestCache.delete(path)
+    throw error
+  }
+}
+
 export function prepareManifestWrite(manifest: PhiSessionManifest): PreparedManifestWrite {
   const parsedRuntimeRef = manifest.runtimeRef
     ? parseRuntimeReference(manifest.runtimeRef, manifest.sessionId)

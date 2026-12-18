@@ -1,5 +1,6 @@
 import { navigationCopy } from '../../lib/navigationCopy'
 import { getUiLocale, useUiLanguage } from '../../lib/i18n'
+import { useWallClockNow } from '../../lib/wallClockTicker'
 import { memo, useEffect, useState } from 'react'
 import {
   Box,
@@ -152,12 +153,26 @@ function sessionStatusText(session: SessionSummary, nowMs: number): string | nul
   return status
 }
 
+function SessionHoverStatusText({
+  session,
+  nowMs
+}: {
+  session: SessionSummary
+  nowMs?: number
+}): React.JSX.Element | null {
+  const usesLiveClock = nowMs === undefined && sessionUsesLiveElapsedTime(session)
+  const liveNowMs = useWallClockNow(usesLiveClock)
+  const text = sessionStatusText(session, nowMs ?? liveNowMs)
+  if (!text) return null
+  return <Box sx={{ mt: 0.5, color: sessionStatusColor(session) }}>{text}</Box>
+}
+
 type SessionRowProps = {
   session: SessionSummary
   runtimeState?: SessionRuntimeState | null
   isActive: boolean
   indent?: boolean
-  nowMs: number
+  nowMs?: number
   onSelect: () => void
   onRename: (name: string) => void | Promise<void>
   onDelete: () => void
@@ -266,7 +281,6 @@ export const SessionRow = memo(function SessionRow({
   const [editingName, setEditingName] = useState('')
   const displaySession = mergedSessionForDisplay({ session, runtimeState })
   const fullTitle = editableSessionTitle(displaySession)
-  const statusText = sessionStatusText(displaySession, nowMs)
   const hasAttentionWeight = Boolean(
     displaySession.status === 'needs_approval' ||
     displaySession.status === 'needs_input' ||
@@ -349,11 +363,7 @@ export const SessionRow = memo(function SessionRow({
                     {navigationCopy.created}
                     {formatDateTime(displaySession.created)}
                   </Box>
-                  {statusText && (
-                    <Box sx={{ mt: 0.5, color: sessionStatusColor(displaySession) }}>
-                      {statusText}
-                    </Box>
-                  )}
+                  <SessionHoverStatusText session={displaySession} nowMs={nowMs} />
                 </Box>
               </Box>
             )
