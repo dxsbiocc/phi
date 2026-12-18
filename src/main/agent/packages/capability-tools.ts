@@ -115,7 +115,7 @@ export function buildCapabilityTools(
       name: 'capability_install',
       label: '请求安装模块',
       description:
-        'Install, enable, or authenticate a candidate from capability_search or an official:<type>:<id> candidateId from <phi_task_candidates>. Explain why the task needs it. Always asks user approval (or inline OAuth/API key for MCP); respect any denial or cancellation.',
+        'Install, enable, or authenticate a candidate from capability_search or an official:<type>:<id> candidateId from <phi_task_candidates>. Official plugins, skills, wrappers, and MCPs hot-load into the current session immediately upon user approval (no restart needed in normal cases). Call this BEFORE falling back to env_request or ad-hoc scripts whenever a matching official capability exists. Explain why the task needs it; always asks user approval (or inline OAuth/API key for MCP) and respect any denial or cancellation.',
       method: CAPABILITY_HOST_METHODS.install,
       required: ['candidateId', 'reason'],
       properties: {
