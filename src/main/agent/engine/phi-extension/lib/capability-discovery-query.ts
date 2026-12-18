@@ -158,11 +158,12 @@ export function extractQuerySignals(prompt: string): {
 
   // ASCII words and path/id segments
   for (const match of lower.matchAll(/[a-z0-9][a-z0-9_./-]{1,}/gu)) {
-    const token = match[0]
+    const token = match[0].replace(/[./-]+$/u, '')
+    if (token.length < 2) continue
+    const rawSegs = token.split(/[/_.-]+/u).filter((seg) => seg.length > 0)
+    const segs = rawSegs.filter((seg) => seg.length >= 2 && !ASCII_STOPWORDS.has(seg))
+    if (rawSegs.length > 1 && segs.length === 0) continue
     if (!ASCII_STOPWORDS.has(token)) direct.add(token)
-    const segs = token
-      .split(/[/_.-]+/u)
-      .filter((seg) => seg.length >= 2 && !ASCII_STOPWORDS.has(seg))
     if (segs.length > 1) {
       compoundSegments.set(token, segs)
       for (const seg of segs) direct.add(seg)

@@ -515,7 +515,8 @@ async function createSessionBody(input: {
               sessionManager.appendCustomEntry('phi_direct_method_verification', summary)
             },
             resolveScriptToolSkill: (toolName) => resolveScriptToolSkillRef.current?.(toolName),
-            wrapperSupported: executionProfile.wrapperSupported
+            wrapperSupported: executionProfile.wrapperSupported,
+            getActiveTools: () => new Set(getLiveSessionToolNames())
           },
           todoCompat: {
             getTodoPhases: () => parentRef.current?.session.getTodoPhases(),
