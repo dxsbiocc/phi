@@ -5047,6 +5047,7 @@ async function harness(
     '../shared/kernel-protocol/plan-schemas',
     '../shared/kernel-protocol/research-question',
     '../shared/kernel-protocol/plan-deliverables',
+    '../shared/capabilityApproval',
     '../shared/remoteEnvironmentTypes',
     '../shared/sharedReferenceTypes',
     '../shared/uiLanguage'
