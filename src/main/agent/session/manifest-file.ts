@@ -1,10 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PhiSessionManifest } from './session-store'
 import { sanitizeContextUsageSnapshot } from '../../../shared/contextUsageTypes'
 import { fieldsFromMode, modeFromFields } from '../../../shared/sessionMode'
-import { SessionManifestCache, statManifestFile, type ManifestStatStamp } from './manifest-cache'
+import {
+  manifestStatEquals,
+  SessionManifestCache,
+  statManifestFile,
+  type ManifestStatStamp
+} from './manifest-cache'
 import {
   assertRuntimeReferenceProject,
   assertKernelRuntimeReferenceProject,
@@ -291,8 +296,41 @@ export function invalidateManifestFileCache(manifestPath: string): void {
   manifestCache.delete(manifestPath)
 }
 
+let cachedSessionDirList: {
+  dir: string
+  stat: ManifestStatStamp
+  sessionIds: readonly string[]
+} | null = null
+
+export function invalidateSessionDirListCache(): void {
+  cachedSessionDirList = null
+}
+
+export function listSessionDirIds(sessionsDir: string): readonly string[] {
+  let dirStat: ManifestStatStamp
+  try {
+    dirStat = statManifestFile(sessionsDir)
+  } catch {
+    cachedSessionDirList = null
+    return []
+  }
+  if (
+    cachedSessionDirList &&
+    cachedSessionDirList.dir === sessionsDir &&
+    manifestStatEquals(cachedSessionDirList.stat, dirStat)
+  ) {
+    return cachedSessionDirList.sessionIds
+  }
+  const sessionIds = readdirSync(sessionsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+  cachedSessionDirList = { dir: sessionsDir, stat: dirStat, sessionIds }
+  return sessionIds
+}
+
 export function clearSessionManifestCache(): void {
   manifestCache.clear()
+  invalidateSessionDirListCache()
 }
 
 export function getSessionManifestCacheSize(): number {

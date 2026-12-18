@@ -20,11 +20,7 @@ import { registerWorkspaceFileIpc } from './workspace-file-ipc'
 import { registerAnalysisIpc } from './ipc/analysis-ipc'
 import { registerGithubSourceIpc } from './ipc/github-sources-ipc'
 import { closeTeamPackDesktop, startTeamPackDesktop } from './team-pack-desktop'
-import {
-  registerPackageCatalogIpc,
-  registerPackageOperationsIpc,
-  registerResourceCatalogIpc
-} from './ipc/packages-ipc'
+import { registerPackageCatalogIpc, registerPackageOperationsIpc } from './ipc/packages-ipc'
 import { registerPhiPluginIpc } from './ipc/phi-plugins-ipc'
 import { registerSkillsIpc } from './ipc/skills-ipc'
 import { registerMcpIpc, type PendingCustomMcpAuthorization } from './ipc/mcp-ipc'
@@ -57,17 +53,12 @@ import { registerModelsIpc } from './ipc/models-ipc'
 import { registerThinkingIpc } from './ipc/thinking-ipc'
 import { registerToolIpc } from './ipc/tool-ipc'
 import { registerSessionsIpc } from './ipc/sessions-ipc'
-import { registerSystemIpc } from './ipc/system-ipc'
-import { registerWindowIpc } from './ipc/window-ipc'
-import { registerMenuBarIpc } from './ipc/menu-bar-ipc'
+import { registerAllWindowAndFileIpc } from './ipc/window-file-ipc'
 import {
   registerFileBrowsingIpc,
-  registerFileOpenIpc,
-  registerFilePickerIpc,
   registerFilePreviewIpc,
   type FilesIpcOptions
 } from './ipc/files-ipc'
-import { registerWebLinkIpc } from './ipc/web-link-ipc'
 import { registerRemoteJupyterJobsIpc } from './ipc/remote-jupyter-jobs-ipc'
 import { registerMoleculesIpc } from './ipc/molecules-ipc'
 import { registerWorkspaceChangesIpc } from './ipc/workspace-changes-ipc'
@@ -104,7 +95,6 @@ import {
 } from 'electron'
 import {
   BrowserIpcCoordinator,
-  registerBrowserRendererIpc,
   routeBrowserAppShellWindowOpen,
   type BrowserIpcSession
 } from './browser/browser-ipc'
@@ -117,7 +107,7 @@ import {
   BrowserToolHostCoordinator,
   createBrowserChildDispatchControl
 } from './agent/browser/browser-tool-host'
-import { TerminalIpcCoordinator, registerTerminalRendererIpc } from './terminal/terminal-ipc'
+import { TerminalIpcCoordinator } from './terminal/terminal-ipc'
 import { TerminalDraftService } from './terminal/terminal-command-draft'
 import { buildTerminalDraftSessionFactory } from './terminal/terminal-draft-session'
 import { TerminalManager } from './terminal/terminal-manager'
@@ -167,10 +157,6 @@ import {
   type ModelSelection
 } from './agent/projects'
 import { getRemoteHostProfile, remoteConnectionConfigForProfile } from './agent/remote-hosts'
-import { createDefaultSshBootstrapCoordinator } from './agent/ssh-bootstrap/default-coordinator'
-import { registerSshBootstrapIpc } from './agent/ssh-bootstrap/ipc'
-import { registerRemoteMicromambaIpc } from './agent/remote-micromamba-ipc'
-import { registerRemoteRipgrepIpc } from './agent/remote-ripgrep-ipc'
 import { remoteMicromambaManifestVersion } from './agent/remote-micromamba-artifact'
 import { readHostRemoteEnvironmentPaths } from './agent/remote-environment-store'
 import {
@@ -365,9 +351,6 @@ import {
   executePromptRun as executePromptRunWithDeps,
   type PromptRunExecutionDeps
 } from './agent/session/prompt-run-execution'
-import { createLocalFileAccessControl } from './local-file-access-control'
-import { createLocalFileIcons } from './local-file-icons'
-import { createLocalFilePreviews } from './local-file-previews'
 import {
   createDesktopNotificationController,
   createDesktopNotificationPresenter
@@ -401,7 +384,11 @@ import { createSessionOrigins } from './session-runtime/session-origins'
 import { createSessionResolution, rejectsRoutedChange } from './session-runtime/session-resolution'
 import { createCurrentSessionPayload } from './session-runtime/current-session-payload'
 import { createSessionSwitching } from './session-runtime/session-switching'
-import { createSessionIdleReaper } from './session-runtime/session-idle-reaper'
+import {
+  createMainPerfSnapshotRecorder,
+  createSessionIdleReaper,
+  wrapSessionSwitchWithIdleReaper
+} from './session-runtime/session-idle-reaper'
 import {
   createSessionInvalidationControls,
   createSessionWaitCanceller
@@ -1058,14 +1045,13 @@ const idleSessionReaper = createSessionIdleReaper({
   hasActiveBackgroundWork: hasActiveBackgroundSessionWork,
   isCleanupStarted: () => runtime.window.cleanupStarted,
   cleanupSessionRecord,
-  onReaped: ({ sessionKey, phiSessionId, reason, idleMs, mountedBefore }) => {
+  onReaped: ({ sessionKey, phiSessionId, reason, idleMs, mountedBefore }) =>
     writeAppLog({
       level: 'info',
       event: 'idle_session_reaped',
       sessionId: phiSessionId,
       metadata: { sessionKey, reason, idleMs, mountedBefore }
     })
-  }
 })
 idleSessionReaper.start()
 
@@ -1112,22 +1098,11 @@ const {
   events: { notifySessionChanged, writeAppLog }
 })
 
-const disposeAndSwitchSession: typeof rawDisposeAndSwitchSession = async (
-  path,
-  cwd,
-  permissionMode,
-  options
-) => {
-  const previousKey = sessionState.sessionKey
-  if (previousKey) {
-    idleSessionReaper.touch(previousKey, { scheduleSweepIfOverCapacity: false })
-  }
-  const result = await rawDisposeAndSwitchSession(path, cwd, permissionMode, options)
-  if (sessionState.sessionKey) {
-    idleSessionReaper.touch(sessionState.sessionKey)
-  }
-  return result
-}
+const disposeAndSwitchSession = wrapSessionSwitchWithIdleReaper(
+  idleSessionReaper,
+  () => sessionState.sessionKey,
+  rawDisposeAndSwitchSession
+)
 installAppRemoteSessionRouting({
   startupDiagnostics: ({ phiSessionId, status, totalMs, steps }) => {
     if (status === 'ready' && process.env.PHI_REMOTE_STARTUP_DIAGNOSTICS !== '1') return
@@ -3272,92 +3247,40 @@ function recoverStartupState(): void {
 }
 
 function configureStartupWindowDefaults(): void {
-  // Set app user model id for windows
   electronApp.setAppUserModelId(APP_ID)
-
-  // Default open or close DevTools by F12 in development
-  // and ignore CommandOrControl + R in production.
-  // see https://github.com/alex8088/electron-toolkit/tree/master/packages/utils
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window)
   })
 }
 
 function registerWindowAndFileIpc(): FilesIpcOptions {
-  registerSystemIpc({ ipcMain })
-  registerBrowserRendererIpc(ipcMain, browserIpcCoordinator)
-  registerTerminalRendererIpc(ipcMain, terminalIpcCoordinator)
-  registerSshBootstrapIpc(
+  return registerAllWindowAndFileIpc({
     ipcMain,
-    () => runtime.window.mainWindow?.webContents ?? null,
-    createDefaultSshBootstrapCoordinator()
-  )
-  registerRemoteMicromambaIpc(ipcMain)
-  registerRemoteRipgrepIpc(ipcMain)
-  registerWindowIpc({
-    ipcMain,
-    getActiveWindow,
-    requireMainWindowRenderer,
-    getWindowStartup: (window) => mainWindowStartups.get(window),
-    recordPerfSnapshot: (snapshot) => {
-      const mem = process.memoryUsage()
-      const reaperStats = idleSessionReaper.stats()
-      const mainStats = {
-        sessionLifecycles: lifecycles.entries().length,
-        mountedSessions: reaperStats.mountedSessions,
-        reapedIdleSessions: reaperStats.totalReaped,
-        activePromptRuns: promptRuns.activeRuns().length,
-        activeRunnerRuns: runnerRegistry.activeCount,
-        queuedRunnerRuns: runnerRegistry.queuedCount,
-        rssMb: Math.round((mem.rss / (1024 * 1024)) * 100) / 100,
-        heapUsedMb: Math.round((mem.heapUsed / (1024 * 1024)) * 100) / 100
-      }
-      writeAppLog({
-        level: 'info',
-        event: 'renderer_perf_snapshot',
-        metadata: {
-          renderer: snapshot,
-          main: mainStats
-        }
-      })
-      return mainStats
-    }
-  })
-  registerMenuBarIpc({
-    ipcMain,
-    requireMainWindowRenderer,
-    consumePendingAction: () => runtime.window.consumeMenuBarAction()
-  })
-  const localFileAccess = createLocalFileAccessControl({
-    agentDir: AGENT_DIR,
-    getCurrentCwd: () => sessionState.cwd
-  })
-  const filesIpcOptions: FilesIpcOptions = {
-    ipcMain,
+    app,
     dialog,
     shell,
     agentDir: AGENT_DIR,
-    getCurrentCwd: () => sessionState.cwd,
+    browserIpcCoordinator,
+    terminalIpcCoordinator,
+    getMainWindowWebContents: () => runtime.window.mainWindow?.webContents ?? null,
     getActiveWindow,
+    requireMainWindowRenderer,
+    getWindowStartup: (window) => mainWindowStartups.get(window),
+    recordPerfSnapshot: createMainPerfSnapshotRecorder({
+      getSessionLifecyclesCount: () => lifecycles.entries().length,
+      getIdleReaperStats: () => idleSessionReaper.stats(),
+      getActivePromptRunsCount: () => promptRuns.activeRuns().length,
+      getActiveRunnerRunsCount: () => runnerRegistry.activeCount,
+      getQueuedRunnerRunsCount: () => runnerRegistry.queuedCount,
+      writeLog: writeAppLog
+    }),
+    consumeMenuBarAction: () => runtime.window.consumeMenuBarAction(),
+    getCurrentCwd: () => sessionState.cwd,
     getUiLanguage: () => readAppSettings().uiLanguage,
-    access: localFileAccess,
-    previews: createLocalFilePreviews(localFileAccess),
-    icons: createLocalFileIcons({
-      access: localFileAccess,
-      getMacLaunchServicesHandlers: () => runtime.caches.macLaunchServicesHandlers,
-      setMacLaunchServicesHandlers: (handlers) =>
-        runtime.caches.setMacLaunchServicesHandlers(handlers),
-      getFileIcon: (path) => app.getFileIcon(path, { size: 'normal' })
-    })
-  }
-  registerFileOpenIpc(filesIpcOptions)
-  registerResourceCatalogIpc(ipcMain)
-  registerWebLinkIpc({
-    ipcMain,
-    requireMainWindowRenderer
+    getMacLaunchServicesHandlers: () => runtime.caches.macLaunchServicesHandlers,
+    setMacLaunchServicesHandlers: (handlers) =>
+      runtime.caches.setMacLaunchServicesHandlers(handlers)
   })
-  registerFilePickerIpc(filesIpcOptions)
-  return filesIpcOptions
 }
 
 function registerRemoteFileAndWrapperIpc(

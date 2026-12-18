@@ -350,3 +350,61 @@ export function createSessionIdleReaper<TSessionResult>(
 ): SessionIdleReaper<TSessionResult> {
   return new SessionIdleReaper(deps)
 }
+
+export function createMainPerfSnapshotRecorder(deps: {
+  getSessionLifecyclesCount: () => number
+  getIdleReaperStats: () => Pick<SessionIdleReaperStats, 'mountedSessions' | 'totalReaped'>
+  getActivePromptRunsCount: () => number
+  getActiveRunnerRunsCount: () => number
+  getQueuedRunnerRunsCount: () => number
+  writeLog: (entry: {
+    level: 'info'
+    event: 'renderer_perf_snapshot'
+    metadata: Record<string, unknown>
+  }) => void
+}): (snapshot: Record<string, unknown>) => {
+  sessionLifecycles: number
+  mountedSessions: number
+  reapedIdleSessions: number
+  activePromptRuns: number
+  activeRunnerRuns: number
+  queuedRunnerRuns: number
+  rssMb: number
+  heapUsedMb: number
+} {
+  return (snapshot) => {
+    const mem = process.memoryUsage()
+    const reaperStats = deps.getIdleReaperStats()
+    const mainStats = {
+      sessionLifecycles: deps.getSessionLifecyclesCount(),
+      mountedSessions: reaperStats.mountedSessions,
+      reapedIdleSessions: reaperStats.totalReaped,
+      activePromptRuns: deps.getActivePromptRunsCount(),
+      activeRunnerRuns: deps.getActiveRunnerRunsCount(),
+      queuedRunnerRuns: deps.getQueuedRunnerRunsCount(),
+      rssMb: Math.round((mem.rss / (1024 * 1024)) * 100) / 100,
+      heapUsedMb: Math.round((mem.heapUsed / (1024 * 1024)) * 100) / 100
+    }
+    deps.writeLog({
+      level: 'info',
+      event: 'renderer_perf_snapshot',
+      metadata: { renderer: snapshot, main: mainStats }
+    })
+    return mainStats
+  }
+}
+
+export function wrapSessionSwitchWithIdleReaper<TArgs extends unknown[], TResult>(
+  reaper: Pick<SessionIdleReaper<unknown>, 'touch'>,
+  getSessionKey: () => string | null,
+  switchFn: (...args: TArgs) => Promise<TResult>
+): (...args: TArgs) => Promise<TResult> {
+  return async (...args) => {
+    const previousKey = getSessionKey()
+    if (previousKey) reaper.touch(previousKey, { scheduleSweepIfOverCapacity: false })
+    const result = await switchFn(...args)
+    const nextKey = getSessionKey()
+    if (nextKey) reaper.touch(nextKey)
+    return result
+  }
+}

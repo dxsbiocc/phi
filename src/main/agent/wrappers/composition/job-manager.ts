@@ -6,7 +6,6 @@ import {
   readHostPreferredWrapperRuntime,
   saveHostPreferredWrapperRuntime
 } from '../../remote-environment-store'
-import { resolveRemoteHpcToolPaths } from '../../remote-tool-resolution'
 import { getPhiAgentDir } from '../../runtime-paths'
 import { invalidateCapabilityProfilesForHost } from '../../workspace-host/capability-profile-store'
 import { wrapperTreeDir } from '../../packages/wrapper-tree'
@@ -352,22 +351,11 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
       }
     }
     const agentDir = this.agentDir()
-    if (resolved && resolved.target.hpc?.runtime !== profile) {
-      const currentHpc = resolved.target.hpc ?? { scheduler: 'local' as const }
-      const switchingRuntime = Boolean(currentHpc.runtime && currentHpc.runtime !== profile)
-      const nextHpc = {
-        ...currentHpc,
-        runtime: profile as RemoteContainerRuntime,
-        ...(switchingRuntime ? { containerRuntimeBin: undefined } : {})
-      }
-      resolved = {
-        ...resolved,
-        target: {
-          ...resolved.target,
-          hpc: resolveRemoteHpcToolPaths(nextHpc, resolved.hostProfileId, agentDir)
-        }
-      }
-    }
+    resolved = jobHelpers.applyRemoteRuntimeProfile(
+      resolved,
+      profile as WrapperExecutionProfile,
+      agentDir
+    )
     const envCheckScope = jobHelpers.jobEnvironmentCheckScope(input.originSessionId, control)
     if (!resolved && this.checkLocalEnvironment) {
       const checked = await this.checkLocalEnvironment({
@@ -910,21 +898,13 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
   }
 
   async list(limit = 10, ownsRun?: (runId: string) => boolean): Promise<WrapperJobSummary[]> {
-    const runs = wrapperStore
-      .listWrapperRuns(this.agentDir())
-      .filter((run) => run.origin === 'composition' && (!ownsRun || ownsRun(run.runId)))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, Math.max(1, limit))
-    return runs.map((stored) => {
-      const run = this.live.get(stored.runId)?.run ?? stored
-      return {
-        runId: run.runId,
-        wrapperId: run.wrapper.canonicalId,
-        state: run.state,
-        ...(run.startedAt ? { startedAt: run.startedAt } : {}),
-        elapsedSeconds: storedStatus.elapsedSeconds(run)
-      }
-    })
+    return jobHelpers.buildWrapperJobSummaries(
+      wrapperStore.listWrapperRuns(this.agentDir()),
+      (runId) => this.live.get(runId)?.run,
+      storedStatus.elapsedSeconds,
+      limit,
+      ownsRun
+    )
   }
 
   async cancel(runId: string, control?: WrapperJobControl): Promise<CancelJobResult> {
@@ -979,9 +959,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     const cancelledRunIds = await this.cancelMatching((run) => {
       const sessionOk = scope.matchesOriginSession
         ? Boolean(run.originSessionId && scope.matchesOriginSession(run.originSessionId))
-        : origin
-          ? run.originSessionId === origin
-          : true
+        : !origin || run.originSessionId === origin
       return sessionOk && (!agentRunId || run.originAgentRunId === agentRunId)
     })
     return { cancelledRunIds }
@@ -995,26 +973,8 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     jobHelpers.assertJobControlActive(control)
     const job = this.live.get(runId)
     if (!job) return this.noteReported(this.statusSync(runId))
-
-    let timer: NodeJS.Timeout | undefined
-    const timeout = new Promise<'timeout'>((resolve) => {
-      timer = setTimeout(() => resolve('timeout'), Math.max(0, timeoutMs))
-    })
-    let rejectAbort: ((error: unknown) => void) | undefined
-    const onAbort = (): void => rejectAbort?.(control?.signal?.reason)
-    const aborted = new Promise<never>((_resolve, reject) => {
-      rejectAbort = reject
-    })
-    control?.signal?.addEventListener('abort', onAbort, { once: true })
-    if (control?.signal?.aborted) onAbort()
-    try {
-      const outcome = await Promise.race([job.finished, timeout, aborted])
-      jobHelpers.assertJobControlActive(control)
-      return this.noteReported(outcome === 'timeout' ? this.statusSync(runId) : outcome)
-    } finally {
-      if (timer) clearTimeout(timer)
-      control?.signal?.removeEventListener('abort', onAbort)
-    }
+    const outcome = await jobHelpers.raceJobWaitWithTimeout(job.finished, timeoutMs, control)
+    return this.noteReported(outcome === 'timeout' ? this.statusSync(runId) : outcome)
   }
 
   /**
@@ -1022,34 +982,19 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
    * stop only local child processes before the main process exits.
    */
   shutdown(): void {
-    for (const job of [...this.live.values()]) {
-      if (job.finalized) continue
-      job.finalized = true
-      if (job.remote && job.proc.detach) {
-        // A remote run outlives the app: stop watching it, leave it running, and keep its
-        // record as it is so the next start reattaches (see adoptRemoteRuns).
-        job.proc.detach()
-        this.live.delete(job.run.runId)
-        continue
-      }
-      job.proc.cancel()
-      try {
-        runRecord.finishCompositionRun({
-          run: job.run,
-          entry: job.entry,
-          params: job.params,
-          outcome: 'cancelled',
-          exitCode: -1,
-          output: job.tracker.tail(),
-          missingOutputs: [],
-          progress: job.tracker.snapshot(),
-          agentDir: this.agentDir()
-        })
-      } catch {
-        // Best effort: startup reconciliation marks anything left over as lost.
-      }
-      this.live.delete(job.run.runId)
-    }
+    jobHelpers.shutdownLiveWrapperJobs(this.live, (job) => {
+      runRecord.finishCompositionRun({
+        run: job.run,
+        entry: job.entry,
+        params: job.params,
+        outcome: 'cancelled',
+        exitCode: -1,
+        output: job.tracker.tail(),
+        missingOutputs: [],
+        progress: job.tracker.snapshot(),
+        agentDir: this.agentDir()
+      })
+    })
     killAllWrapperProcesses()
   }
 }

@@ -25,14 +25,15 @@ import { messageContentTitleText } from '../../../shared/sessionTitle'
 import type { WorkMode } from '../../../shared/sessionMode'
 import { getPhiAgentDir } from '../runtime-paths'
 import {
-  clearSessionManifestCache as clearManifestFileCache,
+  clearSessionManifestCache,
   invalidateManifestFileCache,
+  invalidateSessionDirListCache,
+  listSessionDirIds,
   prepareManifestWrite,
   readManifestFileEntry,
   readManifestFileIfMatches,
   writeManifestFile
 } from './manifest-file'
-import { manifestStatEquals, statManifestFile, type ManifestStatStamp } from './manifest-cache'
 import {
   appendIndexedSessionEvent,
   invalidateSessionActivityFile,
@@ -57,42 +58,7 @@ import {
   type RuntimeRecoveryDiagnostic
 } from './runtime-reference'
 
-let cachedSessionDirList: {
-  dir: string
-  stat: ManifestStatStamp
-  sessionIds: readonly string[]
-} | null = null
-
-function invalidateSessionDirListCache(): void {
-  cachedSessionDirList = null
-}
-
-function listSessionDirIds(sessionsDir: string): readonly string[] {
-  let dirStat: ManifestStatStamp
-  try {
-    dirStat = statManifestFile(sessionsDir)
-  } catch {
-    cachedSessionDirList = null
-    return []
-  }
-  if (
-    cachedSessionDirList &&
-    cachedSessionDirList.dir === sessionsDir &&
-    manifestStatEquals(cachedSessionDirList.stat, dirStat)
-  ) {
-    return cachedSessionDirList.sessionIds
-  }
-  const sessionIds = readdirSync(sessionsDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-  cachedSessionDirList = { dir: sessionsDir, stat: dirStat, sessionIds }
-  return sessionIds
-}
-
-export function clearSessionManifestCache(): void {
-  clearManifestFileCache()
-  invalidateSessionDirListCache()
-}
+export { clearSessionManifestCache }
 export { toolResultDetailsForSession } from './tool-result-details'
 
 export type SessionKind = 'ordinary' | 'project'

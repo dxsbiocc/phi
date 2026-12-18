@@ -48,12 +48,19 @@ import {
   resolvePolicySnapshotForKernel
 } from './kernel-session-policy'
 import {
+  IdleHostCloser,
+  bufferHostEarlyEvent,
+  clearHostEarlyEvents,
+  createKernelHostForParams,
+  openPersistentKernelSession,
+  resolveKernelHistoryOpen
+} from './kernel-host-idle'
+import {
   KernelEngineError,
   assertKernelConnectionIdentity,
   buildKernelRuntimeReference,
   createSessionBinding,
   directKernelSessionFromParams,
-  enqueueEarlySessionEvent,
   engineError,
   errorFrom,
   kernelForkSourceParams,
@@ -64,7 +71,6 @@ import {
   rewriteLegacyHostParams,
   runtimeReferenceMatchesConnection,
   sessionCreateParams,
-  sessionOpenParams,
   sessionResources,
   stateFromKernel,
   stringValue,
@@ -130,45 +136,24 @@ export class KernelSessionFactory implements RoutedSessionFactory {
       payload?: Record<string, JsonValue>
     }>
   >()
-  private readonly idleHostTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  private readonly idleHostTtlMs: number
+  private readonly idleHostCloser: IdleHostCloser
 
   constructor(private readonly options: KernelSessionFactoryOptions) {
-    const rawTtl = options.idleHostTtlMs
-    this.idleHostTtlMs =
-      rawTtl === undefined
-        ? DEFAULT_IDLE_HOST_TTL_MS
-        : Number.isFinite(rawTtl) && rawTtl > 0
-          ? Math.floor(rawTtl)
-          : 0
+    this.idleHostCloser = new IdleHostCloser(
+      options.idleHostTtlMs,
+      (hostKey) => !this.hasLiveSessions(hostKey) && !this.pendingByHost.has(hostKey),
+      (hostKey) => {
+        const host = this.hosts.get(hostKey)
+        if (!host) return
+        this.hosts.delete(hostKey)
+        clearHostEarlyEvents(this.earlyEvents, hostKey)
+        void host.close().catch(() => undefined)
+      }
+    )
   }
 
   activeHostCount(): number {
     return this.hosts.size
-  }
-
-  private cancelIdleHostClose(hostKey: string): void {
-    const timer = this.idleHostTimers.get(hostKey)
-    if (!timer) return
-    clearTimeout(timer)
-    this.idleHostTimers.delete(hostKey)
-  }
-
-  private scheduleIdleHostClose(hostKey: string): void {
-    if (this.idleHostTtlMs <= 0) return
-    if (this.idleHostTimers.has(hostKey)) return
-    if (this.hasLiveSessions(hostKey) || this.pendingByHost.has(hostKey)) return
-    const timer = setTimeout(() => {
-      this.idleHostTimers.delete(hostKey)
-      if (this.hasLiveSessions(hostKey) || this.pendingByHost.has(hostKey)) return
-      const host = this.hosts.get(hostKey)
-      if (!host) return
-      this.hosts.delete(hostKey)
-      this.clearEarlyEventsForHost(hostKey)
-      void host.close().catch(() => undefined)
-    }, this.idleHostTtlMs)
-    timer.unref?.()
-    this.idleHostTimers.set(hostKey, timer)
   }
 
   rpcTimeoutMs(method: string): number | undefined {
@@ -184,23 +169,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     path: string
     cwd?: string
   }): Promise<{ cwd?: string; sessionFile?: string } | undefined> {
-    const prefix = 'phi-session:'
-    if (!params.path.startsWith(prefix)) return undefined
-    const phiSessionId = params.path.slice(prefix.length)
-    const manifest = findPhiSessionById(phiSessionId)
-    if (!manifest) return undefined
-    const remote = manifest.projectLocation?.kind === 'ssh'
-    if (remote && !manifest.kernelRuntimeRef && !manifest.runtimeRef) {
-      throw new KernelEngineError(
-        'CAPABILITY_UNAVAILABLE',
-        'Legacy SSH sessions remain read-only.',
-        {
-          reason: 'legacy_ssh_read_only',
-          action: 'reopen'
-        }
-      )
-    }
-    return { cwd: manifest.cwd, sessionFile: params.path }
+    return resolveKernelHistoryOpen(params.path, findPhiSessionById)
   }
 
   async historyFork(params: PhiHistoryForkParams): Promise<PhiHistoryForkResult | undefined> {
@@ -212,9 +181,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     try {
       return await this.runHistoryForkOnHost(params, reference, sourceParams, host)
     } finally {
-      if (!this.hasLiveSessions(host.key) && !this.pendingByHost.has(host.key)) {
-        this.scheduleIdleHostClose(host.key)
-      }
+      this.idleHostCloser.schedule(host.key)
     }
   }
 
@@ -253,7 +220,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
         )
       } finally {
         this.pendingByHost.delete(host.key)
-        this.clearEarlyEventsForHost(host.key)
+        clearHostEarlyEvents(this.earlyEvents, host.key)
       }
     })
     const forkedSessionId = stringValue(result?.sessionId)
@@ -614,7 +581,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
         }
       } finally {
         this.pendingByHost.delete(host.key)
-        this.clearEarlyEventsForHost(host.key)
+        clearHostEarlyEvents(this.earlyEvents, host.key)
       }
     })
     const kernelSessionId = provisional.kernelSessionId
@@ -796,24 +763,20 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     return reference.kernelSessionId
   }
 
-  private async openKernelSession(
+  private openKernelSession(
     client: KernelSessionClient,
     sessionId: string,
     resources: JsonValue,
     signal?: AbortSignal,
     policySnapshot?: ToolPolicySnapshot
   ): Promise<void> {
-    const opened = record(
-      await client.request(
-        'session.open',
-        sessionOpenParams(sessionId, resources, policySnapshot),
-        {},
-        this.requestOptions('session.open', signal)
-      )
+    return openPersistentKernelSession(
+      client,
+      sessionId,
+      resources,
+      this.requestOptions('session.open', signal),
+      policySnapshot
     )
-    if (stringValue(opened?.sessionId) !== sessionId) {
-      throw new TypeError('Kernel opened a different persistent session.')
-    }
   }
 
   private async adoptHistory(
@@ -890,10 +853,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
   }
 
   async stop(): Promise<void> {
-    for (const timer of this.idleHostTimers.values()) {
-      clearTimeout(timer)
-    }
-    this.idleHostTimers.clear()
+    this.idleHostCloser.clearAll()
     await Promise.allSettled([...this.hosts.values()].map((host) => host.close()))
     this.hosts.clear()
     this.earlyEvents.clear()
@@ -901,7 +861,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
   }
 
   private notifyBindingRegistered(binding: SessionBinding): void {
-    this.cancelIdleHostClose(binding.hostKey)
+    this.idleHostCloser.cancel(binding.hostKey)
     const info = {
       hostKey: binding.hostKey,
       kernelSessionId: binding.kernelSessionId,
@@ -931,9 +891,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
       }
       this.options.onBindingRemoved?.(info)
       this.hostBindingObservers.get(binding.hostKey)?.onBindingRemoved?.(info)
-      if (!this.hasLiveSessions(binding.hostKey) && !this.pendingByHost.has(binding.hostKey)) {
-        this.scheduleIdleHostClose(binding.hostKey)
-      }
+      this.idleHostCloser.schedule(binding.hostKey)
     }
   }
 
@@ -1002,14 +960,6 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     assertKernelConnectionIdentity(params, connection)
   }
 
-  private clearEarlyEventsForHost(hostKey: string): void {
-    for (const [sessionId, entries] of this.earlyEvents) {
-      const remaining = entries.filter((entry) => entry.host.key !== hostKey)
-      if (remaining.length === 0) this.earlyEvents.delete(sessionId)
-      else if (remaining.length !== entries.length) this.earlyEvents.set(sessionId, remaining)
-    }
-  }
-
   projectEvent(
     host: KernelExecutionHost,
     event: KernelEventFrame,
@@ -1019,16 +969,12 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     const binding = this.bindingsByKernel.get(event.sessionId)
     if (!binding) {
       if (!this.pendingByHost.has(host.key)) return
-      if (
-        !this.earlyEvents.has(event.sessionId) &&
-        this.earlyEvents.size >= MAX_EARLY_EVENT_SESSIONS
-      ) {
-        const oldest = this.earlyEvents.keys().next().value
-        if (oldest !== undefined) this.earlyEvents.delete(oldest)
-      }
-      const pending = this.earlyEvents.get(event.sessionId) ?? []
-      enqueueEarlySessionEvent(pending, { host, event, ...(payload ? { payload } : {}) })
-      this.earlyEvents.set(event.sessionId, pending)
+      bufferHostEarlyEvent(
+        this.earlyEvents,
+        event.sessionId,
+        { host, event, ...(payload ? { payload } : {}) },
+        MAX_EARLY_EVENT_SESSIONS
+      )
       return
     }
     if (binding.hostKey !== host.key || binding.disposed) return
@@ -1042,22 +988,12 @@ export class KernelSessionFactory implements RoutedSessionFactory {
   }
 
   private hostFor(params: PhiSessionCreateParams): KernelExecutionHost {
-    const remote = params.remoteProject
-    const key = remote ? `ssh:${remote.location.hostProfileId}` : `local:${params.agentDir}`
-    this.cancelIdleHostClose(key)
-    const existing = this.hosts.get(key)
-    if (existing) return existing
-    const launcher = remote ? this.options.launchRemote : this.options.launchLocal
-    if (!launcher)
-      throw new Error(`Kernel launcher is unavailable for ${remote ? 'remote' : 'local'}.`)
-    const host = new KernelExecutionHost(key, this, launcher, {
-      reconnectMaxAttempts: this.options.reconnectMaxAttempts,
-      reconnectBackoffMs: this.options.reconnectBackoffMs,
-      sleep: this.options.sleep,
-      rpcTimeouts: this.options.rpcTimeouts,
-      earlyCompletionLimit: this.options.earlyCompletionLimit
-    })
-    this.hosts.set(key, host)
-    return host
+    return createKernelHostForParams(
+      params,
+      this.hosts,
+      (key) => this.idleHostCloser.cancel(key),
+      this,
+      this.options
+    )
   }
 }
