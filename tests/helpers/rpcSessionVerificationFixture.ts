@@ -196,8 +196,9 @@ export async function createSessionVerificationFixture(
     await connection.start()
   } catch (error) {
     await transport?.close()
-    if (options.isolatedProject) await rm(projectRoot, { recursive: true, force: true })
-    await rm(root, { recursive: true, force: true })
+    if (options.isolatedProject)
+      await rm(projectRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     throw new Error(stderr, { cause: error })
   }
   const fixtureCommand = async (command: string): Promise<Record<string, unknown> | undefined> => {
@@ -261,8 +262,9 @@ export async function createSessionVerificationFixture(
         try {
           await transport?.close()
         } finally {
-          if (options.isolatedProject) await rm(projectRoot, { recursive: true, force: true })
-          await rm(root, { recursive: true, force: true })
+          if (options.isolatedProject)
+            await rm(projectRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+          await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         }
       }
     }

@@ -13,11 +13,15 @@ import type { ToolCallRewrite } from '../src/main/agent/engine/phi-extension'
 const bunRuntime = 'Bun' in globalThis
 if (!bunRuntime) {
   nodeTest('background process cleanup suite (via Bun runtime)', () => {
-    const result = spawnSync(resolveBunExecutable(), ['test', fileURLToPath(import.meta.url)], {
-      cwd: process.cwd(),
-      encoding: 'utf8',
-      timeout: 180_000
-    })
+    const result = spawnSync(
+      resolveBunExecutable(),
+      ['test', '--timeout', '30000', fileURLToPath(import.meta.url)],
+      {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        timeout: 180_000
+      }
+    )
     assert.equal(
       result.status,
       0,

@@ -53,12 +53,13 @@ function makeTreeWritable(targetPath) {
 }
 
 function removeReportDir(directory) {
+  const options = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }
   try {
-    rmSync(directory, { recursive: true, force: true })
+    rmSync(directory, options)
   } catch (error) {
     if (error?.code !== 'EACCES' && error?.code !== 'EPERM') throw error
     makeTreeWritable(directory)
-    rmSync(directory, { recursive: true, force: true })
+    rmSync(directory, options)
   }
 }
 
