@@ -487,6 +487,8 @@ async function createSessionBody(input: {
             isPlanModeActive: () => parentRef.current?.session.getPlanModeState()?.enabled === true,
             hasPendingAsyncWork: () => parentRef.current?.session.hasPendingAsyncWork() === true,
             getTodoPhases: () => parentRef.current?.session.getTodoPhases(),
+            getActivePlanSummary: () =>
+              dependencies.kernelServices?.plans?.getUnfinishedPlanSummary?.(sessionId),
             evidenceStore: directEvidenceStore,
             extractDirectIntents: (prompt, sessionRunId) =>
               extractDirectMethodIntents({

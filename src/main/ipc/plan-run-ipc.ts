@@ -7,7 +7,8 @@ import type {
   PlanRunIdInput,
   PlanRunReplanCancelInput,
   PlanRunSessionInput,
-  PlanRunStepInput
+  PlanRunStepInput,
+  PlanRunTimelineSnapshot
 } from '../../shared/planRunTypes'
 
 export interface PlanRunIpcOptions {
@@ -15,6 +16,10 @@ export interface PlanRunIpcOptions {
   kernelPlanRuns(phiSessionId: string): RoutedPlanRunOperations | undefined
   /** Loads the open conversation's kernel session when it has an unfinished plan run. */
   loadPlanSession?(phiSessionId: string): Promise<boolean>
+  /** Explicitly connects the open conversation's kernel session when the user clicks a plan action. */
+  ensurePlanSessionLoaded?(phiSessionId: string): Promise<boolean>
+  /** Reads the desktop-cached unfinished plan snapshot while a remote/reaped kernel is unloaded. */
+  readCachedPlanSnapshots?(phiSessionId: string): PlanRunTimelineSnapshot[]
   /** Cancels side-effect jobs (e.g. live wrapper runs) owned by this Phi session when its plan stops. */
   onStopPlan?(phiSessionId: string): Promise<void>
   /** Reads optional failure diagnosis / user guidance from the parent conversation before retrying a paused step. */
@@ -28,13 +33,17 @@ const INVALID_REQUEST = '计划运行请求无效'
 const KERNEL_PLAN_NOT_LOADED = '内核计划会话当前未加载，请先打开该会话再重试'
 const REPLAN_CANCEL_BUSY = '对话仍在处理，请等它停下后再重试取消'
 
-function loadedKernelPlanRuns(
+async function ensureLoadedKernelPlanRuns(
   options: PlanRunIpcOptions,
   phiSessionId: string
-): RoutedPlanRunOperations {
-  const operations = options.kernelPlanRuns(phiSessionId)
-  if (!operations) throw new Error(KERNEL_PLAN_NOT_LOADED)
-  return operations
+): Promise<RoutedPlanRunOperations> {
+  const loaded = options.kernelPlanRuns(phiSessionId)
+  if (loaded) return loaded
+  if (options.ensurePlanSessionLoaded && (await options.ensurePlanSessionLoaded(phiSessionId))) {
+    const connected = options.kernelPlanRuns(phiSessionId)
+    if (connected) return connected
+  }
+  throw new Error(KERNEL_PLAN_NOT_LOADED)
 }
 
 function hasControlCharacter(value: string): boolean {
@@ -115,7 +124,9 @@ export function registerPlanRunIpc(options: PlanRunIpcOptions): void {
   }
   ipcMain.handle(IPC.planRuns.list, async (_event, ...args: unknown[]) => {
     const input = readSessionInput(args)
-    return (await readablePlanRuns(input.phiSessionId))?.list() ?? []
+    const live = await readablePlanRuns(input.phiSessionId)
+    if (live) return live.list()
+    return options.readCachedPlanSnapshots?.(input.phiSessionId) ?? []
   })
   ipcMain.handle(IPC.planRuns.get, async (_event, ...args: unknown[]) => {
     const input = readRunInput(args)
@@ -142,40 +153,39 @@ export function registerPlanRunIpc(options: PlanRunIpcOptions): void {
   // Kernel mapping: stop/retry/skip call the matching coordinator mutations.
   ipcMain.handle(IPC.planRuns.stop, async (_event, ...args: unknown[]) => {
     const input = readRunInput(args)
-    const stopPromise = loadedKernelPlanRuns(options, input.phiSessionId).stop(input.runId)
+    const operations = await ensureLoadedKernelPlanRuns(options, input.phiSessionId)
+    const stopPromise = operations.stop(input.runId)
     const cleanupPromise = Promise.resolve()
       .then(() => options.onStopPlan?.(input.phiSessionId))
       .catch(() => undefined)
     const [result] = await Promise.all([stopPromise, cleanupPromise])
     return result
   })
-  ipcMain.handle(IPC.planRuns.retryStep, (_event, ...args: unknown[]) => {
+  ipcMain.handle(IPC.planRuns.retryStep, async (_event, ...args: unknown[]) => {
     const input = readStepInput(args)
     const guidance = options.readRetryGuidance?.(input.phiSessionId, input.runId, input.stepId)
-    return loadedKernelPlanRuns(options, input.phiSessionId).retryStep(
-      input.runId,
-      input.stepId,
-      guidance
-    )
+    const operations = await ensureLoadedKernelPlanRuns(options, input.phiSessionId)
+    return operations.retryStep(input.runId, input.stepId, guidance)
   })
-  ipcMain.handle(IPC.planRuns.skipStep, (_event, ...args: unknown[]) => {
+  ipcMain.handle(IPC.planRuns.skipStep, async (_event, ...args: unknown[]) => {
     const input = readStepInput(args)
-    return loadedKernelPlanRuns(options, input.phiSessionId).skipStep(input.runId, input.stepId)
+    const operations = await ensureLoadedKernelPlanRuns(options, input.phiSessionId)
+    return operations.skipStep(input.runId, input.stepId)
   })
 
   // Kernel mapping: requestReplan maps to planRuns.replan on the coordinator.
-  ipcMain.handle(IPC.planRuns.requestReplan, (_event, ...args: unknown[]) => {
+  ipcMain.handle(IPC.planRuns.requestReplan, async (_event, ...args: unknown[]) => {
     const input = readRunInput(args)
-    return loadedKernelPlanRuns(options, input.phiSessionId).requestReplan(input.runId)
+    const operations = await ensureLoadedKernelPlanRuns(options, input.phiSessionId)
+    return operations.requestReplan(input.runId)
   })
 
   // Kernel mapping: session.plan.cancel with the replan request id; it refuses while the
   // conversation turn is still running, so the renderer keeps its retry affordance.
   ipcMain.handle(IPC.planRuns.cancelReplan, async (_event, ...args: unknown[]) => {
     const input = readReplanCancelInput(args)
-    const cleared = await loadedKernelPlanRuns(options, input.phiSessionId).cancelReplan(
-      input.requestId
-    )
+    const operations = await ensureLoadedKernelPlanRuns(options, input.phiSessionId)
+    const cleared = await operations.cancelReplan(input.requestId)
     if (!cleared) throw new Error(REPLAN_CANCEL_BUSY)
   })
 }

@@ -234,10 +234,15 @@ import { createMissingToolRuntime } from './agent/missing-tool-runtime'
 import { createDesktopDeliverables } from './agent/host-requests/desktop-deliverables'
 import { createDetachedHostRunResolver } from './agent/host-requests/detached-host-run'
 import { createHostConfirmations } from './agent/host-requests/host-confirmations'
-import { kernelPlanRunRouting, wirePlanExecution } from './agent/plan/plan-execution-wiring'
+import { hasUnfinishedKernelPlan, kernelPlanRunRouting, wirePlanExecution } from './agent/plan/plan-execution-wiring'
 import type { WorkModeActivity } from './agent/plan/work-mode-control'
 import { registerPlanRunIpc } from './ipc/plan-run-ipc'
 import { extractRetryGuidanceFromEvents } from './agent/plan/retry-guidance'
+import {
+  clearDesktopPlanSnapshot,
+  readDesktopPlanSnapshot,
+  saveDesktopPlanSnapshot
+} from './agent/plan/persistence/desktop-plan-snapshot-cache'
 import { createLocalPlanSessionLoader } from './agent/plan/plan-session-loader'
 import {
   createInMemoryRuntimeSessionManager,
@@ -2082,6 +2087,7 @@ function hasAgentRunBeenReported(phiSessionId: string, agentRunId: string): bool
 /** Persist the completed kernel plan card once, then start the normal automatic continuation. */
 function handleKernelPlanRunFinished(phiSessionId: string, event: PlanRunFinishedEvent): void {
   activePlanContinuationGate.recordPlanFinished(phiSessionId, event.runId)
+  clearDesktopPlanSnapshot(phiSessionId, event.runId)
   if (event.state.status === 'stopped') continuationScheduler.clearQueued(phiSessionId)
   kernelPlanRunCompletion.handleFinished(phiSessionId, event)
 }
@@ -2092,7 +2098,10 @@ function handleResearchPlanUpdate(
   pause?: ResearchPlanPausedEvent,
   snapshot?: PlanRunTimelineSnapshot
 ): void {
-  if (snapshot) activePlanContinuationGate.recordPlanUpdate(phiSessionId, snapshot)
+  if (snapshot) {
+    activePlanContinuationGate.recordPlanUpdate(phiSessionId, snapshot)
+    saveDesktopPlanSnapshot(phiSessionId, snapshot)
+  }
   // If an answer was already supplied or the plan was stopped while this chat was busy,
   // drop that pending question before it reaches the next conversation turn.
   continuationScheduler.pruneQueued(
@@ -2410,7 +2419,10 @@ const promptRunExecutionDeps: PromptRunExecutionDeps<PromptRunContext> = {
         context.stableSessionPath,
         sessionKeys.sameCanonical.bind(sessionKeys)
       )
-    }
+    },
+    hasUnfinishedPlan: (id) =>
+      activePlanContinuationGate.hasUnfinishedPlan(id) ||
+      hasUnfinishedKernelPlan(getPhiEngine(), id)
   },
   models: { selectableRuntimeModels },
   finalizeDeliverables: desktopDeliverables.finalizeDeliverables,
@@ -3442,7 +3454,17 @@ function registerPlanRunIpcWithRestartRecovery(): void {
         const { sessionKey, sessionPath: path, cwd, permissionMode } = sessionState
         await getAgentSession(sessionKey, { path, cwd, permissionMode })
       }
-    })
+    }),
+    readCachedPlanSnapshots: (id) => {
+      const cached = readDesktopPlanSnapshot(id)
+      return cached ? [cached] : []
+    },
+    ensurePlanSessionLoaded: async (id) => {
+      if (getCurrentSessionPayload().phiSessionId !== id) return false
+      const { sessionKey, sessionPath: path, cwd, permissionMode } = sessionState
+      await getAgentSession(sessionKey, { path, cwd, permissionMode })
+      return true
+    }
   })
 }
 

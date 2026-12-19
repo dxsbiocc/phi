@@ -27,6 +27,7 @@ export interface KernelPlanRuntime {
   cancelled(sessionId: string, replanRequestId?: string): void
   hasActiveWork?(sessionId: string): boolean
   hasUnfinishedPlan?(sessionId: string): boolean
+  getUnfinishedPlanSummary?(sessionId: string): string | undefined
   get?(sessionId: string, runId: string): Promise<PlanRunState | null>
   validateReplanProposal?(
     sessionId: string,

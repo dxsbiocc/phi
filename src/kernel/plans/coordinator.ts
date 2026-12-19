@@ -286,6 +286,10 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
     return this.service.hasUnfinishedPlan(sessionId)
   }
 
+  getUnfinishedPlanSummary(sessionId: string): string | undefined {
+    return this.service.getUnfinishedPlanSummary?.(sessionId)
+  }
+
   validateReplanProposal(
     sessionId: string,
     replanRequestId: string,

@@ -38,6 +38,7 @@ export interface PromptRunExecutionState {
 export interface PromptRunExecutionContext {
   input: {
     images?: Array<{ data: string; mimeType: string }>
+    automatic?: boolean
     planMode?: boolean
     planExecute?: boolean
   }
@@ -72,6 +73,7 @@ export interface PromptRunExecutionDeps<TContext extends PromptRunExecutionConte
     abortSessionWithoutCancellingApprovals(session: RuntimeAgentSession): Promise<void>
     linkRuntimeSessionPath(context: TContext, session: RuntimeAgentSession): void
     recordMaterialization(context: TContext): void
+    hasUnfinishedPlan?(phiSessionId: string): boolean | Promise<boolean>
   }
   models: {
     selectableRuntimeModels(runtime: ModelRuntime): RuntimeModel[]
@@ -292,8 +294,18 @@ async function configurePromptRunSession<TContext extends PromptRunExecutionCont
 ): Promise<void> {
   const { context, deps, signal, session, automaticCandidates } = execution
   await deps.session.applyNextRunConfiguration(session, context.runSessionKey, context.runSnapshot)
-  const planMode = planModeRequest(session.runtimeSessionId, context.workMode)
-  if (planMode) await getPhiEngine().sessions.enterPlanMode(planMode)
+  const candidatePlanMode = planModeRequest(session.runtimeSessionId, context.workMode, {
+    automatic: context.input.automatic === true
+  })
+  if (candidatePlanMode) {
+    const hasUnfinishedPlan =
+      (await deps.session.hasUnfinishedPlan?.(context.phiSessionId)) === true
+    const planMode = planModeRequest(session.runtimeSessionId, context.workMode, {
+      automatic: context.input.automatic === true,
+      hasUnfinishedPlan
+    })
+    if (planMode) await getPhiEngine().sessions.enterPlanMode(planMode)
+  }
   if (needsAutomaticPromptImageModel(execution)) {
     const compatible = (await automaticCandidates())[0]
     if (signal.aborted || context.promptRun.cancelled) return

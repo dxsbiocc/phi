@@ -51,6 +51,8 @@ export interface ExecutionHarnessOptions {
   hasPendingAsyncWork?: (ctx?: unknown) => boolean
   /** Live reader for canonical session todo phases (falls back to tool_result mirror when undefined). */
   getTodoPhases?: (ctx?: unknown) => unknown
+  /** Live reader for an active/paused plan run summary so the main agent knows how to continue. */
+  getActivePlanSummary?: (ctx?: unknown) => string | undefined
   /** Active method constraints for Direct/Auto completion verification (§3.4). */
   getMethodIntents?: (ctx?: unknown) => readonly PlanMethodIntent[] | undefined
   /** Optional extractor for Direct/Auto user prompts keyed by sessionRunId (§3.1). */
@@ -80,6 +82,55 @@ export interface ExecutionHarnessOptions {
   evidenceStore?: ExecutionEvidenceStore
   /** Live active-tool provider for in-process sessions where `pi.getActiveTools()` is not bound. */
   getActiveTools?: () => ReadonlySet<string> | readonly string[]
+}
+
+const ACTIVE_TODO_STATE_TAG = '<phi_active_todo_state>'
+const ACTIVE_PLAN_STATE_TAG = '<phi_active_plan_state>'
+const MAX_PROMPT_TODO_ITEMS = 10
+
+function formatActiveTodoStateBlock(phases: unknown): string | undefined {
+  if (!Array.isArray(phases) || phases.length === 0) return undefined
+  const lines: string[] = []
+  let totalOpen = 0
+  let totalCompleted = 0
+  for (const phase of phases) {
+    if (!phase || typeof phase !== 'object') continue
+    const record = phase as { name?: unknown; tasks?: unknown }
+    const phaseName = typeof record.name === 'string' && record.name.trim() ? record.name.trim() : ''
+    const tasks = Array.isArray(record.tasks) ? record.tasks : []
+    for (const task of tasks) {
+      if (!task || typeof task !== 'object') continue
+      const item = task as { content?: unknown; status?: unknown }
+      const status = typeof item.status === 'string' ? item.status.trim() : ''
+      const content = typeof item.content === 'string' ? item.content.trim() : ''
+      if (!content) continue
+      if (status === 'completed' || status === 'abandoned') {
+        totalCompleted += 1
+        continue
+      }
+      if (status === 'in_progress' || status === 'pending') {
+        totalOpen += 1
+        if (lines.length < MAX_PROMPT_TODO_ITEMS) {
+          lines.push(`- [${status}]${phaseName ? ` (${phaseName})` : ''} ${content}`)
+        }
+      }
+    }
+  }
+  if (totalOpen === 0) return undefined
+  const overflow =
+    totalOpen > lines.length ? [`- ... and ${totalOpen - lines.length} more open item(s)`] : []
+  return [
+    ACTIVE_TODO_STATE_TAG,
+    `This session has an active todo checklist (${totalCompleted} done, ${totalOpen} open):`,
+    ...lines,
+    ...overflow,
+    'If the user is continuing or resuming this task, proceed from the open items above and keep the `todo` tool updated (`start` / `done` / `drop`) as progress is made. If the user is asking an unrelated quick question, answer directly without modifying `todo`.',
+    '</phi_active_todo_state>'
+  ].join('\n')
+}
+
+function isContinuityStateBlock(part: string): boolean {
+  return part.includes(ACTIVE_TODO_STATE_TAG) || part.includes(ACTIVE_PLAN_STATE_TAG)
 }
 
 function extractMessageText(message: unknown): {
@@ -148,6 +199,7 @@ class HarnessTracker {
   private readonly isPlanModeActive?: (ctx?: unknown) => boolean
   private readonly hasPendingAsyncWork?: (ctx?: unknown) => boolean
   private readonly getTodoPhases?: (ctx?: unknown) => unknown
+  private readonly getActivePlanSummary?: (ctx?: unknown) => string | undefined
   private readonly getMethodIntents?: (ctx?: unknown) => readonly PlanMethodIntent[] | undefined
   private readonly extractDirectIntents?: (
     prompt: string,
@@ -177,6 +229,7 @@ class HarnessTracker {
     this.isPlanModeActive = options.isPlanModeActive
     this.hasPendingAsyncWork = options.hasPendingAsyncWork
     this.getTodoPhases = options.getTodoPhases
+    this.getActivePlanSummary = options.getActivePlanSummary
     this.getMethodIntents = options.getMethodIntents
     this.extractDirectIntents = options.extractDirectIntents
     this.onVerificationSummary = options.onVerificationSummary
@@ -256,6 +309,31 @@ class HarnessTracker {
     }
     this.startTurn()
     return undefined
+  }
+
+  buildContinuitySystemPrompt(
+    rawSystemPrompt: unknown,
+    ctx?: unknown
+  ): { systemPrompt: string[] } | undefined {
+    if (!Array.isArray(rawSystemPrompt)) return undefined
+    const existing = rawSystemPrompt.filter((part): part is string => typeof part === 'string')
+    const stripped = existing.filter((part) => !isContinuityStateBlock(part))
+    const hadStale = stripped.length !== existing.length
+
+    let activeBlock: string | undefined
+    if (this.isPlanModeActive?.(ctx) !== true) {
+      const planSummary = this.getActivePlanSummary?.(ctx)?.trim()
+      if (planSummary) {
+        activeBlock = `${ACTIVE_PLAN_STATE_TAG}\n${planSummary}\n</phi_active_plan_state>`
+      } else if (this.getTodoPhases) {
+        activeBlock = formatActiveTodoStateBlock(this.getTodoPhases(ctx))
+      }
+    }
+
+    if (!activeBlock) {
+      return hadStale ? { systemPrompt: stripped } : undefined
+    }
+    return { systemPrompt: [...stripped, activeBlock] }
   }
 
   private resolveActiveMethodIntents(ctx?: unknown): readonly PlanMethodIntent[] {
@@ -676,10 +754,10 @@ export function createExecutionHarnessExtension(
     }
 
     pi.on('before_agent_start', (event, ctx) => {
-      if (isMainAgentContext(ctx)) {
-        tracker.onBeforeAgentStart((event as { prompt?: unknown } | undefined)?.prompt)
-      }
-      return undefined
+      if (!isMainAgentContext(ctx)) return undefined
+      const payload = event as { prompt?: unknown; systemPrompt?: unknown } | undefined
+      tracker.onBeforeAgentStart(payload?.prompt)
+      return tracker.buildContinuitySystemPrompt(payload?.systemPrompt, ctx)
     })
     pi.on('turn_start', (_event, ctx) => {
       if (isMainAgentContext(ctx)) tracker.startTurn()

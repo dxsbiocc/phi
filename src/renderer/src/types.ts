@@ -619,7 +619,10 @@ export interface RendererApi
     cb: (progress: WrapperResultDownloadProgress) => void
   ) => () => void
   renderMoleculeSvg: (value: string, width: number, height: number) => Promise<string>
-  sendPrompt: (text: string, target?: PromptTarget) => Promise<PromptResult | null>
+  sendPrompt: (
+    text: string,
+    target?: Omit<PromptTarget, 'sessionGeneration'> & { sessionGeneration?: number }
+  ) => Promise<PromptResult | null>
   startShellJob: Window['api']['startShellJob']
   readPromptImage: (ref: StoredPromptImage) => Promise<PromptImageInput>
   readWorkspaceDiff: (ref: WorkspaceDiffReference) => Promise<string>

@@ -712,6 +712,12 @@ export async function enterSessionPlanMode(params: unknown): Promise<{ enabled: 
       'Wait for the current conversation turn or plan review to finish before replanning.'
     )
   }
+  const hasUnfinishedPlan =
+    (entry?.kernelPlanRuntime?.hasUnfinishedPlan?.(runtimeSessionId) ??
+      entry?.kernelPlanRuntime?.hasActiveWork?.(runtimeSessionId)) === true
+  if (!replanRequestId && hasUnfinishedPlan) {
+    throw new Error('An active or paused plan already exists; use replan to propose changes.')
+  }
   const sessionManager = session.sessionManager
   const localProtocolOptions = {
     getArtifactsDir: () => sessionManager.getArtifactsDir(),

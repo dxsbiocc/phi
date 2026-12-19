@@ -101,6 +101,21 @@ export function kernelPlanRunRouting(engine: () => PhiEngine): {
   }
 }
 
+export async function hasUnfinishedKernelPlan(
+  engine: PhiEngine,
+  phiSessionId: string
+): Promise<boolean> {
+  const planRuns = routedPlanRunsForPhiSession(engine, phiSessionId)
+  if (!planRuns) return false
+  try {
+    return (await planRuns.list()).some(
+      (run) => run.status !== 'completed' && run.status !== 'stopped'
+    )
+  } catch {
+    return false
+  }
+}
+
 function hasActivePlanWork(state: PlanRunState): boolean {
   return (
     state.status === 'running' ||
