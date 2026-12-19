@@ -294,6 +294,7 @@ function autoApproveMatchingOutsideProjectPendings(sessionId: string, responder:
 function isExplicitPathString(value: string): boolean {
   return (
     value.length > 0 &&
+    !value.includes('\0') &&
     !value.includes('\n') &&
     !value.includes('\r') &&
     (value.startsWith('/') || value.startsWith('~/') || value.startsWith('~\\') || /^[A-Za-z]:[\\/]/.test(value))
@@ -308,13 +309,13 @@ const REUSABLE_EXTERNAL_WRITE_POLICY_REASONS: ReadonlySet<string> = new Set([
 function externalFileWriteTarget(request: Readonly<ToolApprovalRequest>): string | undefined {
   if (!isOutsideProjectFileWriteTool(request.toolName)) return undefined
   if (
-    request.policyReason !== undefined &&
+    !request.policyReason ||
     !REUSABLE_EXTERNAL_WRITE_POLICY_REASONS.has(request.policyReason)
   ) {
     return undefined
   }
-  const outsidePath =
-    request.outsideProject?.readOnly !== true ? request.outsideProject?.path : undefined
+  if (request.outsideProject?.readOnly === true) return undefined
+  const outsidePath = request.outsideProject?.path
   if (outsidePath && isExplicitPathString(outsidePath.trim())) return outsidePath.trim()
   if (request.policyReason === 'external_user_write' && isExplicitPathString(request.summary.trim())) {
     return request.summary.trim()

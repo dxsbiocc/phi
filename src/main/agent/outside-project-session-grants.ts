@@ -8,6 +8,7 @@ import { resolveInsideProject } from './engine/phi-extension/lib/project-path'
 import { extractReferencedFilePaths } from '../../shared/inputFileReferences'
 import {
   READ_ONLY_OUTSIDE_PROJECT_TOOLS,
+  expandHomePrefix,
   isBlockedDirectoryScope,
   isPathCoveredByOutsideDirectoryGrant as isPathCoveredByOutsideDirectoryGrantPure,
   isReadOnlyOutsideProjectTool,
@@ -251,11 +252,17 @@ export class SessionOutsideProjectGrantStore {
     homeDir?: string
   ): boolean {
     if (!sessionId || !isOutsideProjectFileWriteTool(toolName)) return false
-    const dirs = this.writeGrants.get(sessionId)
-    if (!dirs || dirs.size === 0) return false
-    const matchOptions: OutsideProjectGrantMatchOptions = { cwd, homeDir, toolName }
-    for (const dir of dirs) {
-      if (isPathCoveredByOutsideDirectoryGrant(outsidePath, dir, matchOptions)) {
+    const grantedPaths = this.writeGrants.get(sessionId)
+    if (!grantedPaths || grantedPaths.size === 0) return false
+    const resolvedHome = homeDir ?? homedir()
+    const resolved = resolveStaticOutsidePath(outsidePath.trim(), cwd, resolvedHome)
+    if (!resolved || resolved.globTruncated) return false
+    for (const grantedPath of grantedPaths) {
+      const grant = normalizeGrantedDirectory(grantedPath, resolvedHome)
+      if (!grant || grant.style !== resolved.style) continue
+      if (grant.style === 'posix') {
+        if (resolved.normalized === grant.normalized) return true
+      } else if (resolved.normalized.toLowerCase() === grant.normalized.toLowerCase()) {
         return true
       }
     }
@@ -313,28 +320,26 @@ export function grantReferencedFilesReadAccess(input: {
   const filePaths = extractReferencedFilePaths(message)
   if (filePaths.length === 0) return []
   const home = homeDir ?? homedir()
+  const resolvedAgentDir = agentDir ?? (process.env.PI_CODING_AGENT_DIR || undefined)
   const existing = new Set(sharedSessionOutsideProjectGrants.list(sessionId))
   const granted: string[] = []
 
   for (const filePath of filePaths) {
-    if (isProtectedReadPath(cwd, filePath, agentDir, home)) continue
+    const expandedPath = expandHomePrefix(filePath, home)
+    if (isProtectedReadPath(cwd, expandedPath, resolvedAgentDir, home)) continue
     try {
-      if (resolveInsideProject(cwd, filePath, 'Referenced file').ok) continue
+      if (resolveInsideProject(cwd, expandedPath, 'Referenced file').ok) continue
     } catch {
       continue
     }
     // Grant exact file path by default so dragging a single file never widens to its parent folder.
     // Only grant a directory scope when the user explicitly attached an existing directory.
-    let targetScope = filePath
-    const expandedForStat =
-      filePath.startsWith('~/') || filePath.startsWith('~\\')
-        ? `${home}${filePath.slice(1)}`
-        : filePath
+    let targetScope = expandedPath
     try {
-      if (statSync(expandedForStat).isDirectory()) {
-        const directory = inferOutsideProjectDirectoryScope(expandedForStat, { cwd, homeDir: home })
+      if (statSync(expandedPath).isDirectory()) {
+        const directory = inferOutsideProjectDirectoryScope(expandedPath, { cwd, homeDir: home })
         if (!directory) continue
-        if (isProtectedReadPath(cwd, directory, agentDir, home)) continue
+        if (isProtectedReadPath(cwd, directory, resolvedAgentDir, home)) continue
         targetScope = directory
       }
     } catch {
