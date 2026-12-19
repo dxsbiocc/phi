@@ -44,6 +44,14 @@ function backgroundShellJob(
   if (!manifest) return []
   const startedAtIso = new Date(startedAt).toISOString()
   const output = options.optionalStringField(value, 'output')?.slice(-160)
+  const rawDescription = options
+    .optionalStringField(value, 'description')
+    ?.replace(/\s+/g, ' ')
+    .trim()
+  const description =
+    rawDescription && rawDescription.length > 160
+      ? Array.from(rawDescription).slice(0, 160).join('')
+      : rawDescription || undefined
   return [
     {
       agentSessionId,
@@ -52,6 +60,7 @@ function backgroundShellJob(
       sessionPath: phiOnlySessionPath(origin.phiSessionId),
       sessionTitle: messageContentTitleText(manifest.title) || '新对话',
       command: command.slice(0, 300),
+      ...(description ? { description } : {}),
       state: state as BackgroundShellJob['state'],
       startedAt: startedAtIso,
       ...(state !== 'queued' && state !== 'running' ? { completedAt: startedAtIso } : {}),

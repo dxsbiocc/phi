@@ -14,6 +14,7 @@ import type { McpConnectorSetupProgress } from '../../../../../shared/mcpConnect
 import type { RemoteJupyterStartJob } from '../../../../../shared/remoteJupyterJobTypes'
 import type { NotebookAiGenerationJob } from '../../../../../shared/notebookAiJobTypes'
 import type { PluginInstallJob } from '../../../../../shared/pluginInstallJobTypes'
+import type { OlderKernelWaitJob } from '../../../../../shared/olderKernelWaitJobTypes'
 import type { ResourceUninstallJob } from '../../../../../shared/resourceUninstallJobTypes'
 import { canCancelBackgroundRun, resolveWrapperCancelTarget } from '../../wrapper/lib/wrapperView'
 import type { RetainedBackgroundJob } from './backgroundJobHistory'
@@ -64,6 +65,13 @@ export type LiveBackgroundJob =
       active: boolean
       timestamp: string
       uninstall: ResourceUninstallJob
+    }
+  | {
+      kind: 'older-kernel-wait'
+      key: string
+      active: boolean
+      timestamp: string
+      wait: OlderKernelWaitJob
     }
 
 export type UnifiedBackgroundJob = LiveBackgroundJob | RetainedBackgroundJob
@@ -240,7 +248,8 @@ export function selectBackgroundJobs(
   jupyterJobs: readonly RemoteJupyterStartJob[] = [],
   notebookAiJobs: readonly NotebookAiGenerationJob[] = [],
   pluginInstalls: readonly PluginInstallJob[] = [],
-  resourceUninstalls: readonly ResourceUninstallJob[] = []
+  resourceUninstalls: readonly ResourceUninstallJob[] = [],
+  olderKernelWaits: readonly OlderKernelWaitJob[] = []
 ): { active: LiveBackgroundJob[]; recent: LiveBackgroundJob[] } {
   const maxRecent = query.maxRecent ?? 50
   const items: LiveBackgroundJob[] = [
@@ -318,6 +327,13 @@ export function selectBackgroundJobs(
       active: uninstall.state === 'running',
       timestamp: uninstall.finishedAt ?? uninstall.startedAt,
       uninstall
+    })),
+    ...olderKernelWaits.map((wait): LiveBackgroundJob => ({
+      kind: 'older-kernel-wait',
+      key: `older-kernel-wait:${wait.sessionId}`,
+      active: wait.state === 'waiting' || wait.state === 'resuming',
+      timestamp: wait.finishedAt ?? wait.startedAt,
+      wait
     }))
   ]
   const newestFirst = (left: UnifiedBackgroundJob, right: UnifiedBackgroundJob): number =>
@@ -350,7 +366,9 @@ function belongsInFinishedTray(item: LiveBackgroundJob, query: BackgroundJobQuer
                 ? item.install.finishedAt
                 : item.kind === 'uninstall'
                   ? item.uninstall.finishedAt
-                  : item.run.completedAt
+                  : item.kind === 'older-kernel-wait'
+                    ? item.wait.finishedAt
+                    : item.run.completedAt
   return Boolean(endedAt && endedAt >= query.finishedAfter)
 }
 

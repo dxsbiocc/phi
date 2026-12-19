@@ -13,7 +13,11 @@ import {
   skippedMcpNoticeFromEvent
 } from '../../../../../shared/mcpSkippedServers'
 import { readRemoteSkillSyncNotice } from '../../../../../shared/remoteSkillSyncNotice'
-import { TOOL_POLICY_DENIED_ERROR_CODE } from '../../../../../shared/errorCodes'
+import {
+  OLDER_KERNEL_BUSY_ERROR_CODE,
+  TOOL_POLICY_DENIED_ERROR_CODE,
+  type OlderKernelBusyErrorDetail
+} from '../../../../../shared/errorCodes'
 import { isRecord } from '../../../../../shared/guards'
 import { planCopy } from '../../plan/lib/planCopy'
 import { planRunSnapshotFromUnknown } from '../../plan/lib/planRunView'
@@ -27,6 +31,37 @@ function createdAtField(createdAt?: string): { createdAt: string } | Record<stri
 }
 function runIdField(runId?: unknown): { runId: string } | Record<string, never> {
   return typeof runId === 'string' && runId ? { runId } : {}
+}
+
+function parseOlderKernelBusyDetail(
+  errorCode: unknown,
+  errorDetail: unknown
+): OlderKernelBusyErrorDetail | undefined {
+  if (errorCode !== OLDER_KERNEL_BUSY_ERROR_CODE || !isRecord(errorDetail)) return undefined
+  if (errorDetail.reason !== 'older_kernel_busy') return undefined
+  const { holderPid, holderStartedAt, otherLockedSessions, canTakeover, kernelSessionId } =
+    errorDetail
+  if (
+    typeof holderPid !== 'number' ||
+    !Number.isInteger(holderPid) ||
+    holderPid <= 0 ||
+    typeof holderStartedAt !== 'string' ||
+    holderStartedAt.length === 0 ||
+    typeof otherLockedSessions !== 'number' ||
+    !Number.isInteger(otherLockedSessions) ||
+    otherLockedSessions < 0 ||
+    typeof canTakeover !== 'boolean'
+  ) {
+    return undefined
+  }
+  return {
+    reason: 'older_kernel_busy',
+    holderPid,
+    holderStartedAt,
+    otherLockedSessions,
+    canTakeover,
+    ...(typeof kernelSessionId === 'string' && kernelSessionId ? { kernelSessionId } : {})
+  }
 }
 
 function genericNoticeItem(
@@ -205,10 +240,12 @@ export function chatItemFromPhiTimelineEvent(event: {
   if (event.type === 'run_failed') {
     const error = typeof event.errorMessage === 'string' ? event.errorMessage.trim() : ''
     const isToolPolicyDenied = event.errorCode === TOOL_POLICY_DENIED_ERROR_CODE
+    const olderKernelBusy = parseOlderKernelBusyDetail(event.errorCode, event.errorDetail)
     return {
       id,
       role: 'error',
       ...(isToolPolicyDenied ? { noticeKind: 'tool_policy_denied' as const } : {}),
+      ...(olderKernelBusy ? { olderKernelBusy } : {}),
       get content() {
         return (
           remoteOmpFailureMessage(event.errorCode, event.errorDetail) ??
@@ -431,4 +468,35 @@ export function chatItemFromPhiTimelineEvent(event: {
     }
   }
   return null
+}
+
+export function resolveOlderKernelRowMeta<TImages = unknown>(
+  getSingleItem: (index: number) =>
+    | {
+        role: string
+        id: string
+        content?: string
+        images?: TImages
+      }
+    | undefined,
+  index: number,
+  total: number
+): { retryTarget?: { id: string; content: string; images?: TImages }; superseded: boolean } {
+  let retryTarget: { id: string; content: string; images?: TImages } | undefined
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const prev = getSingleItem(i)
+    if (prev?.role === 'user') {
+      retryTarget = { id: prev.id, content: prev.content ?? '', images: prev.images }
+      break
+    }
+  }
+  let superseded = false
+  for (let i = index + 1; i < total; i += 1) {
+    const next = getSingleItem(i)
+    if (next && (next.role === 'user' || next.role === 'assistant')) {
+      superseded = true
+      break
+    }
+  }
+  return { retryTarget, superseded }
 }

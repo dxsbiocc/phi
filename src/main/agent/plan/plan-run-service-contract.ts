@@ -120,6 +120,7 @@ export interface PlanRunService {
   ): Promise<PlanRunState>
   hasActiveWork(phiSessionId: string): boolean
   hasUnfinishedPlan(phiSessionId: string): boolean
+  getUnfinishedPlanSummary?(phiSessionId: string): string | undefined
   list(phiSessionId: string): Promise<PlanRunState[]>
   get(phiSessionId: string, runId: string): Promise<PlanRunState | null>
   pause(phiSessionId: string, runId: string): Promise<PlanRunState>

@@ -71,6 +71,7 @@ export function jobKindToCategory(kind: LiveBackgroundJob['kind']): BackgroundJo
     case 'plugin':
     case 'connector':
     case 'uninstall':
+    case 'older-kernel-wait':
     case 'upload':
       return 'system'
   }

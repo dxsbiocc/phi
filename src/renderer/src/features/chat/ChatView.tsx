@@ -27,6 +27,7 @@ import { type LocalPathKind } from '../../components/MarkdownContent'
 import ToolApprovalDialog from '../../components/ToolApprovalDialog'
 import UserInteractionPanel from '../../components/UserInteractionPanel'
 import ChatMessageList from '../../components/chat/ChatMessageList'
+import type { OlderKernelResumePromptParams } from './components/OlderKernelBusyCard'
 import type { TabViewStateStore } from '../../lib/tabViewState'
 import { ResourceMentionsProvider } from '../../components/ResourceMention'
 import type { ChatResourceMention } from '../../lib/chatResourceMentions'
@@ -104,6 +105,8 @@ type ViewProps = {
   onSelectThinkingLevel: (level: ThinkingLevel) => void | Promise<void>
   onInputChange: (value: string) => void
   onRetryUserMessage?: (message: UserMessageRetryTarget) => Promise<void> | void
+  onResumeOlderKernelPrompt?: (params: OlderKernelResumePromptParams) => Promise<boolean> | void
+  sessionTitle?: string
   onForkUserMessage?: (messageId: string) => Promise<void> | void
   onOpenInputAddMenu?: () => void
   onRefreshPromptAgents?: () => Promise<void>
@@ -201,6 +204,8 @@ function ChatView({
   onSelectThinkingLevel,
   onInputChange,
   onRetryUserMessage,
+  onResumeOlderKernelPrompt,
+  sessionTitle,
   onForkUserMessage,
   onOpenInputAddMenu,
   onRefreshPromptAgents,
@@ -418,6 +423,16 @@ function ChatView({
               onRetryUserMessage={retryUserMessage}
               onForkUserMessage={onForkUserMessage}
               cwd={cwd}
+              olderKernelSession={
+                contextUsageTarget?.phiSessionId
+                  ? {
+                      sessionId: contextUsageTarget.phiSessionId,
+                      sessionPath: contextUsageTarget.sessionPath,
+                      sessionTitle,
+                      onResumePrompt: onResumeOlderKernelPrompt
+                    }
+                  : undefined
+              }
               openPlanReviewId={
                 pendingUserInteraction?.planReview ? pendingUserInteraction.requestId : null
               }

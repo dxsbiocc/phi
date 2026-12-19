@@ -23,7 +23,8 @@ const KINDS = new Set([
   'jupyter',
   'notebook-ai',
   'plugin',
-  'uninstall'
+  'uninstall',
+  'older-kernel-wait'
 ])
 const DETAIL_LABELS = new Set([
   '对话',
@@ -51,6 +52,8 @@ const DETAIL_LABELS = new Set([
   '资源',
   '版本',
   '操作',
+  '旧内核 PID',
+  '轮询次数',
   '失败原因',
   'Conversation',
   'Status',
@@ -74,6 +77,8 @@ const DETAIL_LABELS = new Set([
   'Resource',
   'Version',
   'Action',
+  'Older kernel PID',
+  'Polls',
   'Failure'
 ])
 
@@ -224,7 +229,9 @@ function snapshotOf(item: LiveBackgroundJob): JobHistorySnapshot | undefined {
     fields,
     ...(item.kind === 'agent' || item.kind === 'shell'
       ? { sessionPath: item.run.sessionPath }
-      : {}),
+      : item.kind === 'older-kernel-wait' && item.wait.sessionPath
+        ? { sessionPath: item.wait.sessionPath }
+        : {}),
     ...(item.kind === 'wrapper' ? { wrapperId: item.run.wrapper.canonicalId } : {})
   })
 }

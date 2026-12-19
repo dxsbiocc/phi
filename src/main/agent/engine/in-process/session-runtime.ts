@@ -53,6 +53,7 @@ import { clearSessionBackgroundJobToolCalls } from '../phi-extension/extensions/
 import { snapshotRunningAsyncJobPids, terminateOwnedBackgroundProcesses } from './process-cleanup'
 import { releaseSessionClusterReaper } from './cluster-job-reaper'
 import { cancelShellJobForSession, listShellJobsForSession } from './orphaned-shell-jobs'
+import { clearShellJobDescriptions } from './shell-job-descriptions'
 import { promptWithAutomaticModelFallback } from '../../session/automatic-model-fallback'
 
 export function getSession(sessionId: unknown): CreateAgentSessionResult {
@@ -713,6 +714,12 @@ export async function enterSessionPlanMode(params: unknown): Promise<{ enabled: 
       'Wait for the current conversation turn or plan review to finish before replanning.'
     )
   }
+  const hasUnfinishedPlan =
+    (entry?.kernelPlanRuntime?.hasUnfinishedPlan?.(runtimeSessionId) ??
+      entry?.kernelPlanRuntime?.hasActiveWork?.(runtimeSessionId)) === true
+  if (!replanRequestId && hasUnfinishedPlan) {
+    throw new Error('An active or paused plan already exists; use replan to propose changes.')
+  }
   const sessionManager = session.sessionManager
   const localProtocolOptions = {
     getArtifactsDir: () => sessionManager.getArtifactsDir(),
@@ -937,6 +944,7 @@ export async function disposeSession(params: unknown): Promise<void> {
   const entry = sessions.get(sessionId)
   const extraPids = await snapshotRunningAsyncJobPids(entry?.result?.session?.asyncJobManager)
   clearSessionPolicySnapshot(sessionId)
+  clearShellJobDescriptions(sessionId)
   stopSessionOwnedWork(sessionId, entry)
   sessions.delete(sessionId)
   mcpUsageCache.delete(result.session)

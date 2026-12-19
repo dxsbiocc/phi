@@ -57,8 +57,10 @@ export function validateWorkModeUpdate(
 
 export function planModeRequest(
   sessionId: string,
-  workMode: SessionModeFields['workMode']
+  workMode: SessionModeFields['workMode'],
+  options?: { automatic?: boolean; hasUnfinishedPlan?: boolean }
 ): { sessionId: string; execute?: true } | undefined {
+  if (options?.automatic || options?.hasUnfinishedPlan) return undefined
   if (workMode === 'plan') return { sessionId }
   if (workMode === 'plan_execute') return { sessionId, execute: true }
   return undefined

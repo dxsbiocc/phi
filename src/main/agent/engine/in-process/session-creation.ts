@@ -122,6 +122,7 @@ import {
 import { loadDesktopMcpHostTools } from './desktop-mcp-host-tools'
 import type { KernelRuntimeServices } from './kernel-services'
 import { subscribeToNativeTaskRunNotices } from './agent-run-notices'
+import { recordShellJobDescriptionFromEvent } from './shell-job-descriptions'
 
 type McpRefreshSession = Pick<
   CreateAgentSessionResult['session'],
@@ -491,6 +492,8 @@ async function createSessionBody(input: {
             isPlanModeActive: () => parentRef.current?.session.getPlanModeState()?.enabled === true,
             hasPendingAsyncWork: () => sessionHasPendingAsyncWork(parentRef.current?.session),
             getTodoPhases: () => parentRef.current?.session.getTodoPhases(),
+            getActivePlanSummary: () =>
+              dependencies.kernelServices?.plans?.getUnfinishedPlanSummary?.(sessionId),
             evidenceStore: directEvidenceStore,
             extractDirectIntents: (prompt, sessionRunId) =>
               extractDirectMethodIntents({
@@ -928,6 +931,7 @@ async function createSessionBody(input: {
     })
 
     result.session.subscribe((event) => {
+      recordShellJobDescriptionFromEvent(sessionId, event)
       sendEvent('sessionEvent', translateOmpEvent(event, result.session), { sessionId })
       if (event.type !== 'message_update') {
         sendEvent('sessionState', serializeSessionState(result), { sessionId })

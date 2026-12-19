@@ -529,7 +529,7 @@ export function createMainSessionExtensions(
 export function createSpecialistExtensions(
   config: PhiExtensionConfig,
   host: PhiExtensionHost,
-  guardOptions?: SpecialistExecutionGuardOptions
+  guardOptions?: SpecialistExecutionGuardOptions & { skipPlanReviewGuard?: boolean }
 ): ExtensionFactory[] {
   // A specialist is a child of its project-bound conversation, so it gets the
   // same boundary; the child run id routes approvals back to that conversation.
@@ -553,7 +553,7 @@ export function createSpecialistExtensions(
       agentDir: config.agentDir,
       onHardDeny: onProtectedHomeHardDeny
     }),
-    createPlanReviewToolGuardExtension(host),
+    ...(guardOptions?.skipPlanReviewGuard ? [] : [createPlanReviewToolGuardExtension(host)]),
     createContextImagePruningExtension(),
     createSpecialistExecutionGuardExtension({
       cwd: config.cwd,

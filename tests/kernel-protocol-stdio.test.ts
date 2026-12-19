@@ -170,6 +170,8 @@ test('the headless Bun entry negotiates, exposes worker capabilities, and exits 
     assert.deepEqual(greetingResult.capabilities, [
       'session.create',
       'session.open',
+      'session.takeoverOlderBuild',
+      'session.probeOlderBuildLock',
       'sessions.list',
       'session.prompt',
       'session.followUp',

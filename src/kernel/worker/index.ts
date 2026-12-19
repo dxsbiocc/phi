@@ -8,6 +8,8 @@ import {
   type SessionOpenParams,
   type SessionPolicyParams,
   type SessionPolicySetParams,
+  type SessionProbeOlderBuildLockParams,
+  type SessionTakeoverOlderBuildParams,
   type ToolPolicySnapshotDto
 } from '../../shared/kernel-protocol'
 import { makeProtocolError, writerBusyProtocolError } from '../protocol/errors'
@@ -16,10 +18,17 @@ import type { KernelMethodHandlers, KernelProtocolCore, RunCompletionStatus } fr
 import {
   KernelSessionRepository,
   SessionWriterBusyError,
+  kernelSessionPaths,
   type AcquireProcessLockGuard,
   type DuplicateRun,
   type PersistentSession
 } from '../sessions'
+import { hostname } from 'node:os'
+import {
+  countSiblingLocksForHolder,
+  probeOlderBuildLock,
+  takeoverFromOlderBuild
+} from '../sessions/superseded-writer'
 import { createHistoryHandlers } from './history-handlers'
 import { createResourceHandlers } from './resource-handlers'
 import { createSessionForkHandlers } from './session-fork-handlers'
@@ -709,6 +718,56 @@ export function createWorkerKernelAdapter(
           }
           throw error
         }
+      })
+    },
+    'session.takeoverOlderBuild'(params, callContext) {
+      return withAdmission(async () => {
+        if (!callContext.trusted) {
+          throw makeProtocolError(
+            'CAPABILITY_UNAVAILABLE',
+            'Taking over an older kernel requires a trusted host connection.',
+            { reason: 'trusted_host_required' }
+          )
+        }
+        const { sessionId, expectedPid, expectedStartedAt, force } =
+          params as SessionTakeoverOlderBuildParams
+        const lockPath = kernelSessionPaths(options.agentDir, sessionId).lock
+        const outcome = await takeoverFromOlderBuild(lockPath, {
+          pid: expectedPid,
+          startedAt: expectedStartedAt,
+          force
+        })
+        return {
+          outcome,
+          ...(outcome === 'terminated' ? { terminatedPid: expectedPid } : {})
+        } as JsonValue
+      })
+    },
+    'session.probeOlderBuildLock'(params, callContext) {
+      return withAdmission(async () => {
+        if (!callContext.trusted) {
+          throw makeProtocolError(
+            'CAPABILITY_UNAVAILABLE',
+            'Probing an older kernel lock requires a trusted host connection.',
+            { reason: 'trusted_host_required' }
+          )
+        }
+        const { sessionId, expectedPid, expectedStartedAt } =
+          params as SessionProbeOlderBuildLockParams
+        const lockPath = kernelSessionPaths(options.agentDir, sessionId).lock
+        const probeStatus = await probeOlderBuildLock(lockPath, {
+          pid: expectedPid,
+          startedAt: expectedStartedAt
+        })
+        if (probeStatus === 'busy') {
+          const otherLockedSessions = await countSiblingLocksForHolder(lockPath, {
+            pid: expectedPid,
+            startedAt: expectedStartedAt,
+            hostname: hostname()
+          })
+          return { status: 'still_busy', otherLockedSessions } as JsonValue
+        }
+        return { status: probeStatus } as JsonValue
       })
     },
     'sessions.list'() {

@@ -26,10 +26,22 @@ const DARWIN_UNVERIFIED_SELF_PREFIX = 'darwin:unverified-self:'
 
 type DarwinProcessStartProbe = (pid: number) => Promise<string>
 
+export interface OlderKernelBusyInfo {
+  readonly holderPid: number
+  readonly holderStartedAt: string
+  readonly otherLockedSessions: number
+}
+
 export class SessionWriterBusyError extends Error {
-  constructor(message = 'Another kernel owns this session.') {
+  readonly olderKernelBusy?: OlderKernelBusyInfo
+
+  constructor(
+    message = 'Another kernel owns this session.',
+    olderKernelBusy?: OlderKernelBusyInfo
+  ) {
     super(message)
     this.name = 'SessionWriterBusyError'
+    this.olderKernelBusy = olderKernelBusy
   }
 }
 
@@ -154,7 +166,9 @@ function parseLockBody(value: string): SessionWriterLockBody | undefined {
   }
 }
 
-async function readLockBody(path: string): Promise<SessionWriterLockBody | undefined> {
+export async function readSessionWriterLockBody(
+  path: string
+): Promise<SessionWriterLockBody | undefined> {
   try {
     const content = await readFile(path, 'utf8')
     return Buffer.byteLength(content) <= MAX_LOCK_BYTES ? parseLockBody(content) : undefined
@@ -166,11 +180,13 @@ async function readLockBody(path: string): Promise<SessionWriterLockBody | undef
 
 /** The process that holds a session lock on this host, when the lock names one. */
 export async function sessionWriterLockHolder(path: string): Promise<number | undefined> {
-  const body = await readLockBody(path).catch(() => undefined)
+  const body = await readSessionWriterLockBody(path).catch(() => undefined)
   return body && body.hostname === hostname() && body.pid !== process.pid ? body.pid : undefined
 }
 
-async function holderIsProvablyDead(body: SessionWriterLockBody): Promise<boolean> {
+export async function isWriterLockHolderProvablyDead(
+  body: SessionWriterLockBody
+): Promise<boolean> {
   if (body.hostname !== hostname()) return false
   if (body.startedAt.startsWith(DARWIN_UNVERIFIED_SELF_PREFIX)) {
     // Without a verified start timestamp, a different token cannot prove PID reuse. Only
@@ -323,14 +339,14 @@ export async function acquireSessionWriterLock(options: {
         })
       }
 
-      const incumbent = await readLockBody(options.path)
+      const incumbent = await readSessionWriterLockBody(options.path)
       if (!incumbent && lockFileDisappeared(options.path)) continue
       if (!incumbent) {
         // An incomplete lock is fail-closed unless it disappeared during the read.
         await clearQuarantine()
         throw new SessionWriterBusyError('The session writer lock cannot be verified.')
       }
-      if (!(await holderIsProvablyDead(incumbent))) {
+      if (!(await isWriterLockHolderProvablyDead(incumbent))) {
         await clearQuarantine()
         throw new SessionWriterBusyError()
       }

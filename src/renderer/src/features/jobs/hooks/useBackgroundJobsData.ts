@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
+import type { OlderKernelWaitJob } from '../../../../../shared/olderKernelWaitJobTypes'
 import type { PluginInstallJob } from '../../../../../shared/pluginInstallJobTypes'
 import type {
   ResourceUninstallJob,
@@ -21,6 +22,10 @@ export type { BackgroundJobsData, BackgroundJobsStoreOptions } from '../lib/back
 let shared: BackgroundJobsStore | undefined
 function jobsStore(): BackgroundJobsStore {
   return (shared ??= new BackgroundJobsStore())
+}
+
+export function getSharedBackgroundJobsStore(): BackgroundJobsStore {
+  return jobsStore()
 }
 
 type JupyterStartupOverview = {
@@ -306,6 +311,17 @@ export function useBackgroundJobArrivalsData(): Pick<BackgroundJobsSnapshot, 'lo
     currentBackgroundJobArrivalsData,
     currentBackgroundJobArrivalsData
   )
+}
+
+export function useOlderKernelWaitJob(
+  sessionId: string | undefined
+): OlderKernelWaitJob | undefined {
+  const store = jobsStore()
+  const getJob = useCallback((): OlderKernelWaitJob | undefined => {
+    if (!sessionId) return undefined
+    return store.getSnapshot().data.olderKernelWaitJobs.find((item) => item.sessionId === sessionId)
+  }, [store, sessionId])
+  return useSyncExternalStore(store.subscribe, getJob, getJob)
 }
 
 export function useBackgroundJobsData(): BackgroundJobsSnapshot & {

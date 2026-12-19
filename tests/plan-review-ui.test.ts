@@ -385,6 +385,23 @@ test('plan review panel and history card prevent horizontal overflow and bound i
   assert.doesNotMatch(allPanelCss, /margin-left:-/)
   assert.doesNotMatch(allPanelCss, /margin-right:-/)
 
+  // Overview metadata sections stay expanded inside a bounded scroll container above steps
+  const overviewScrollIdx = panelMarkup.indexOf('data-phi-plan-overview-scroll="true"')
+  const stepsListIdx = panelMarkup.indexOf('data-phi-plan-steps="true"')
+  assert.ok(
+    overviewScrollIdx >= 0 && stepsListIdx > overviewScrollIdx,
+    'Expected overview scroll container to render above the plan steps list'
+  )
+  const overviewScrollCss = cssForTag(
+    panelMarkup,
+    /<div[^>]*data-phi-plan-overview-scroll="true"[^>]*>/
+  )
+  assert.match(overviewScrollCss, /max-height:min\(24vh,\s*180px\)/)
+  assert.match(overviewScrollCss, /overflow-y:auto/)
+  assert.match(overviewScrollCss, /overflow-x:hidden/)
+  assert.doesNotMatch(overviewScrollCss, /overscroll-behavior-y:contain/)
+  assert.match(overviewScrollCss, /min-width:0/)
+
   // Summary stays pinned before the bounded inner scroll container inside <details>
   const detailsBlock = panelMarkup.match(
     /<details[^>]*data-phi-plan-step-details="inspect"[^>]*>([\s\S]*?)<\/details>/

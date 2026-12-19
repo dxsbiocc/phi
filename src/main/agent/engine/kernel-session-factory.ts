@@ -9,6 +9,16 @@ import {
 } from '../../../shared/kernel-protocol'
 import type { ToolPolicySnapshot } from '../../../shared/tool-policy'
 import type {
+  OlderKernelProbeRequest,
+  OlderKernelProbeResult,
+  OlderKernelTakeoverRequest,
+  OlderKernelTakeoverResult
+} from '../../../shared/olderKernelWaitJobTypes'
+import {
+  createOlderBuildController,
+  rethrowOlderKernelBusyError
+} from './kernel-older-build-control'
+import type {
   PhiHostRequestHandler,
   PhiHistoryForkParams,
   PhiHistoryForkResult,
@@ -20,12 +30,7 @@ import type {
   RoutedSessionFactory,
   RoutedSessionSink
 } from './session-routing-engine'
-import { readAndPlanKernelHistory } from './kernel-history'
-import {
-  findPhiSessionById,
-  getSessionDir,
-  recordKernelRuntimeReference
-} from '../session/session-store'
+import { findPhiSessionById, recordKernelRuntimeReference } from '../session/session-store'
 import type { PhiSessionManifest } from '../session/session-store'
 import type { KernelRuntimeRef } from '../session/runtime-reference'
 import { KernelRoutedSessionDriver } from './kernel-routed-session-driver'
@@ -33,11 +38,7 @@ import { KernelExecutionHost } from './kernel-execution-host'
 import { type KernelRequestOptions } from './kernel-client'
 import { projectKernelEvent } from './kernel-event-projection'
 import { discoverLocalEnabledSkillNames } from '../remote-kernel-skills'
-import {
-  kernelHistoryAdoptionRequest,
-  publishKernelHistoryAdoption,
-  verifiedKernelAdoption
-} from './kernel-session-history'
+import { adoptKernelSessionHistory } from './kernel-session-history'
 import {
   reopenHostSessionsForFactory,
   type ReopenHostSessionsOptions
@@ -201,7 +202,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
         { reason: 'kernel_fork_cut_protocol_upgrade_required', action: 'reopen' }
       )
     }
-    await this.openKernelSession(client, reference.kernelSessionId, {})
+    await this.openKernelSession(host, client, reference.kernelSessionId, {})
     // The fork's runtime is created before the desktop knows its id. Its host requests (skill
     // tools, environments) must still resolve to the source's project, as a new session's do.
     const result = await this.withHostCreation(host.key, async () => {
@@ -680,7 +681,14 @@ export class KernelSessionFactory implements RoutedSessionFactory {
 
     const direct = directKernelSessionFromParams(params, host.currentConnection())
     if (direct) {
-      await this.openKernelSession(client, direct.sessionId, resources, signal, policySnapshot)
+      await this.openKernelSession(
+        host,
+        client,
+        direct.sessionId,
+        resources,
+        signal,
+        policySnapshot
+      )
       return { ...direct, wasOpened: true, initialPolicySnapshot: policySnapshot }
     }
 
@@ -734,6 +742,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     if (!reference) return undefined
     if (this.runtimeReferenceMatches(params, host, reference)) {
       await this.openKernelSession(
+        host,
         client,
         reference.kernelSessionId,
         resources,
@@ -747,6 +756,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     if (params.remoteProject || reference.host.kind !== 'local') return undefined
     try {
       await this.openKernelSession(
+        host,
         client,
         reference.kernelSessionId,
         resources,
@@ -754,6 +764,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
         policySnapshot
       )
     } catch (error) {
+      if (error instanceof KernelEngineError && error.code === 'SESSION_BUSY') throw error
       throw new KernelEngineError(
         'CAPABILITY_UNAVAILABLE',
         `The conversation's kernel history was not found in the current data directory (it was recorded under ${reference.host.agentDir}). ${errorFrom(error).message} [reason:kernel_history_missing] [recorded:${encodeURIComponent(reference.host.agentDir)}]`,
@@ -763,73 +774,63 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     return reference.kernelSessionId
   }
 
-  private openKernelSession(
+  private async openKernelSession(
+    host: KernelExecutionHost,
     client: KernelSessionClient,
     sessionId: string,
     resources: JsonValue,
     signal?: AbortSignal,
     policySnapshot?: ToolPolicySnapshot
   ): Promise<void> {
-    return openPersistentKernelSession(
-      client,
-      sessionId,
-      resources,
-      this.requestOptions('session.open', signal),
-      policySnapshot
-    )
+    try {
+      const opts = this.requestOptions('session.open', signal)
+      await openPersistentKernelSession(client, sessionId, resources, opts, policySnapshot)
+    } catch (error) {
+      rethrowOlderKernelBusyError(host, sessionId, error)
+    }
   }
 
-  private async adoptHistory(
+  private olderBuildControl(): ReturnType<typeof createOlderBuildController> {
+    return createOlderBuildController({
+      hosts: this.hosts,
+      localAgentDir: this.options.localAgentDir,
+      currentLocalReference: (id, ref) =>
+        this.currentLocalReference(id, ref) as LocalKernelRuntimeRef,
+      hostFor: (params) => this.hostFor(params),
+      cancelIdleClose: (key) => this.idleHostCloser.cancel(key),
+      scheduleIdleClose: (key) => this.idleHostCloser.schedule(key),
+      requestOptions: (method) => this.requestOptions(method)
+    })
+  }
+
+  takeoverOlderBuild(request: OlderKernelTakeoverRequest): Promise<OlderKernelTakeoverResult> {
+    return this.olderBuildControl().takeover(request)
+  }
+
+  probeOlderBuildLock(request: OlderKernelProbeRequest): Promise<OlderKernelProbeResult> {
+    return this.olderBuildControl().probe(request)
+  }
+
+  private adoptHistory(
     params: PhiSessionCreateParams & { phiSessionId: string },
     host: KernelExecutionHost,
     client: KernelSessionClient,
     options: {
       readonly resources: JsonValue
       readonly manifest: PhiSessionManifest
-      readonly policySnapshot?: import('../../../shared/tool-policy').ToolPolicySnapshot
+      readonly policySnapshot?: ToolPolicySnapshot
       readonly signal?: AbortSignal
     }
   ): Promise<string> {
-    const { resources, manifest, policySnapshot, signal } = options
-    const plan = params.remoteProject
-      ? await host.currentConnection()?.planHistory?.(params)
-      : await readAndPlanKernelHistory({
-          phiSessionDirectory: getSessionDir(params.phiSessionId),
-          phiSessionId: params.phiSessionId
-        })
-    if (!plan) {
-      throw new KernelEngineError(
-        'CAPABILITY_UNAVAILABLE',
-        'Remote RPC-era history needs ownership verification before kernel adoption.',
-        { reason: 'remote_history_probe_required', action: 'reopen' }
-      )
-    }
-    if (plan.action === 'read-only') {
-      throw new KernelEngineError('CAPABILITY_UNAVAILABLE', plan.reason, {
-        reason: 'history_read_only',
-        action: 'reopen'
-      })
-    }
-    const { adoptedId, sourceSha256 } = verifiedKernelAdoption(
-      await client.request(
-        'session.adopt',
-        kernelHistoryAdoptionRequest(params, manifest, plan),
-        {},
-        this.requestOptions('session.adopt', signal)
-      )
-    )
-    await this.openKernelSession(client, adoptedId, resources, signal, policySnapshot)
-    const connection = host.currentConnection()
-    const runtimeAgentDir = connection?.greeting.runtime.agentDir
-    if (!runtimeAgentDir) throw new Error('Kernel adoption runtime identity is incomplete.')
-    await publishKernelHistoryAdoption({
+    return adoptKernelSessionHistory({
       params,
-      plan,
-      adoptedId,
-      runtimeAgentDir,
-      sourceSha256
+      host,
+      client,
+      ...options,
+      requestOptions: (method, signal) => this.requestOptions(method, signal),
+      openKernelSession: (h, c, id, res, sig, pol) =>
+        this.openKernelSession(h, c, id, res, sig, pol)
     })
-    return adoptedId
   }
 
   private runtimeReferenceMatches(
@@ -969,22 +970,13 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     const binding = this.bindingsByKernel.get(event.sessionId)
     if (!binding) {
       if (!this.pendingByHost.has(host.key)) return
-      bufferHostEarlyEvent(
-        this.earlyEvents,
-        event.sessionId,
-        { host, event, ...(payload ? { payload } : {}) },
-        MAX_EARLY_EVENT_SESSIONS
-      )
+      const entry = { host, event, ...(payload ? { payload } : {}) }
+      bufferHostEarlyEvent(this.earlyEvents, event.sessionId, entry, MAX_EARLY_EVENT_SESSIONS)
       return
     }
     if (binding.hostKey !== host.key || binding.disposed) return
-    projectKernelEvent(
-      binding,
-      event,
-      payload,
-      this.options.onPlanRunFinished,
-      this.options.onResearchPlanUpdate
-    )
+    const { onPlanRunFinished, onResearchPlanUpdate } = this.options
+    projectKernelEvent(binding, event, payload, onPlanRunFinished, onResearchPlanUpdate)
   }
 
   private hostFor(params: PhiSessionCreateParams): KernelExecutionHost {

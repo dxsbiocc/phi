@@ -20,6 +20,10 @@ import { ThinkingBlock } from './ThinkingBlock'
 import type { ChatContentResizeHandler } from './useCollapseResizeNotifier'
 import { ApprovalTimelineCard } from '../../features/chat/components/ApprovalTimelineCard'
 import { ChatShellJobCard } from '../../features/chat/components/ChatShellJobCard'
+import {
+  OlderKernelBusyCard,
+  type OlderKernelBusyContext
+} from '../../features/chat/components/OlderKernelBusyCard'
 
 function firstLine(text: string): string {
   return text.trim().split('\n', 1)[0] ?? ''
@@ -52,6 +56,7 @@ export type ChatBubbleProps = {
   isAssistantStreaming?: boolean
   showAssistantActions?: boolean
   cwd?: string
+  olderKernelContext?: OlderKernelBusyContext
 }
 
 // `message` keeps a stable object reference across reducer updates for every
@@ -72,7 +77,11 @@ function chatBubblePropsEqual(prev: ChatBubbleProps, next: ChatBubbleProps): boo
     prev.isAssistantStreaming === next.isAssistantStreaming &&
     prev.showAssistantActions === next.showAssistantActions &&
     prev.onOpenBackgroundJobs === next.onOpenBackgroundJobs &&
-    prev.onOpenWebUrl === next.onOpenWebUrl
+    prev.onOpenWebUrl === next.onOpenWebUrl &&
+    prev.olderKernelContext?.sessionId === next.olderKernelContext?.sessionId &&
+    prev.olderKernelContext?.retryTarget?.id === next.olderKernelContext?.retryTarget?.id &&
+    prev.olderKernelContext?.superseded === next.olderKernelContext?.superseded &&
+    prev.olderKernelContext?.onResumePrompt === next.olderKernelContext?.onResumePrompt
   )
 }
 
@@ -91,7 +100,8 @@ export const ChatBubble = memo(function ChatBubble({
   isThinkingRunning = false,
   isAssistantStreaming = false,
   showAssistantActions = true,
-  cwd = ''
+  cwd = '',
+  olderKernelContext
 }: ChatBubbleProps): ReactNode {
   useUiLanguage()
   if (message.approval) {
@@ -128,6 +138,16 @@ export const ChatBubble = memo(function ChatBubble({
   }
 
   if (message.role === 'error') {
+    if (message.olderKernelBusy) {
+      return (
+        <OlderKernelBusyCard
+          messageText={message.content}
+          detail={message.olderKernelBusy}
+          context={olderKernelContext}
+          onOpenBackgroundJobs={onOpenBackgroundJobs}
+        />
+      )
+    }
     if (message.noticeKind) {
       return (
         <NoticeRow

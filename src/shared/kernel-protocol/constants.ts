@@ -35,6 +35,8 @@ export const KERNEL_V1_METHODS = [
   'kernel.hello',
   'session.create',
   'session.open',
+  'session.takeoverOlderBuild',
+  'session.probeOlderBuildLock',
   'session.adopt',
   'sessions.list',
   'session.prompt',

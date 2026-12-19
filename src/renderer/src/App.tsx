@@ -2865,6 +2865,57 @@ function App(): React.JSX.Element {
     },
     [queuePromptText, rendererApi, sendPromptText, showSnackbarError]
   )
+  const onResumeOlderKernelPrompt = useCallback(
+    async (params: {
+      sessionId: string
+      sessionPath: string | null
+      cwd?: string
+      message: UserMessageRetryTarget
+    }): Promise<boolean> => {
+      const text = params.message.content.trim()
+      let images: PromptImageInput[]
+      try {
+        images = await Promise.all(
+          (params.message.images ?? []).map((image) =>
+            'data' in image ? Promise.resolve(image) : rendererApi.readPromptImage(image)
+          )
+        )
+      } catch (error) {
+        showSnackbarError(error, appCopy.retryImageFailed)
+        return false
+      }
+      if (!text && images.length === 0) return false
+      const state = useSessionStore.getState()
+      const isViewingTargetSession = state.activePhiSessionId === params.sessionId
+      if (isViewingTargetSession) {
+        const target: PromptTarget = {
+          path: params.sessionPath,
+          phiSessionId: params.sessionId,
+          cwd: params.cwd ?? state.activeCwd,
+          sessionGeneration: state.activeSessionGeneration
+        }
+        const sendOptions: SendPromptOptions = {
+          appendUserMessage: false,
+          retryUserMessageId: params.message.id,
+          suppressUserMessageEvent: true,
+          images
+        }
+        return await sendPromptText(text, target, sendOptions)
+      }
+      // User switched to another session while background polling ran: resume the original
+      // session silently in the main process without hijacking the active composer or tab.
+      const result = await rendererApi.sendPrompt(text, {
+        path: params.sessionPath,
+        phiSessionId: params.sessionId,
+        cwd: params.cwd ?? '',
+        ...(images.length ? { images } : {}),
+        suppressUserMessageEvent: true,
+        retryUserMessageId: params.message.id
+      })
+      return Boolean(result)
+    },
+    [rendererApi, sendPromptText, showSnackbarError]
+  )
   const onSendQueuedPrompt = useCallback(
     async (id: string): Promise<void> => {
       if (
@@ -4204,6 +4255,8 @@ function App(): React.JSX.Element {
             onSelectThinkingLevel={onSelectThinkingLevel}
             onInputChange={setActiveInput}
             onRetryUserMessage={onRetryUserMessage}
+            onResumeOlderKernelPrompt={onResumeOlderKernelPrompt}
+            sessionTitle={activeSessionName ?? undefined}
             onForkUserMessage={
               currentSessionIsBusy || currentSessionIsCompacting || !activePhiSessionId
                 ? undefined

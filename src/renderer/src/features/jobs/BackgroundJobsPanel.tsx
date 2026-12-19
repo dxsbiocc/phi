@@ -20,6 +20,7 @@ import { BackgroundJobDetail } from './components/BackgroundJobDetail'
 import { BackgroundJobRow } from './components/BackgroundJobRow'
 import { useBackgroundJobsData } from './hooks/useBackgroundJobsData'
 import type { UnifiedBackgroundJob } from './lib/backgroundJobs'
+import { cancelOlderKernelWaitJob } from './lib/olderKernelWaitRunner'
 import {
   backgroundJobCategoryBreakdown,
   backgroundJobCategoryTitle,
@@ -424,6 +425,9 @@ export function BackgroundJobsPanel({
           return api.cancelEnvironmentBuild(item.build.envId)
         case 'connector':
           return api.cancelLocalConnectorAdd(item.setup.id)
+        case 'older-kernel-wait':
+          cancelOlderKernelWaitJob(item.wait.sessionId)
+          return Promise.resolve()
         case 'jupyter':
         case 'notebook-ai':
         case 'plugin':

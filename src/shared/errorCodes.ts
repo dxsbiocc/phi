@@ -6,6 +6,7 @@
 
 export const LEGACY_REMOTE_SESSION_PROMPT_ERROR_CODE = 'LEGACY_REMOTE_SESSION_READ_ONLY' as const
 export const TOOL_POLICY_DENIED_ERROR_CODE = 'TOOL_POLICY_DENIED' as const
+export const OLDER_KERNEL_BUSY_ERROR_CODE = 'OLDER_KERNEL_BUSY' as const
 
 export const ERROR_CODES = {
   /** The transport is confirmed dead: the project goes offline and hosts are released. */
@@ -26,6 +27,8 @@ export const ERROR_CODES = {
   DOMAIN_CONFLICT: { retryable: false },
   /** A pre-RPC SSH history is readable but can never accept another prompt. */
   [LEGACY_REMOTE_SESSION_PROMPT_ERROR_CODE]: { retryable: false },
+  /** An older Phi kernel build still holds the session writer lock. */
+  [OLDER_KERNEL_BUSY_ERROR_CODE]: { retryable: true },
   /** Remote OMP acquisition failed; users may retry manually or preseed the pinned runtime. */
   REMOTE_OMP_DOWNLOAD_FAILED: { retryable: false },
   REMOTE_OMP_HASH_MISMATCH: { retryable: false },
@@ -45,6 +48,16 @@ export interface RemoteOmpFailureDetail {
   httpStatus?: number
   stallMs?: number
   attempts?: number
+}
+
+/** Sanitized, serializable context for older-kernel session lock contention. */
+export interface OlderKernelBusyErrorDetail {
+  reason: 'older_kernel_busy'
+  holderPid: number
+  holderStartedAt: string
+  otherLockedSessions: number
+  canTakeover: boolean
+  kernelSessionId?: string
 }
 
 /** The serializable shape that crosses IPC. */

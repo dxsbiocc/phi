@@ -33,6 +33,7 @@ export type BackgroundShellJob = {
   sessionPath: string
   sessionTitle: string
   command: string
+  description?: string
   state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
   startedAt: string
   completedAt?: string

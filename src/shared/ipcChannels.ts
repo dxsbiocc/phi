@@ -6,12 +6,14 @@ export const IPC = {
     interactionRequested: 'agent:interaction-request',
     interactionResponse: 'agent:interaction-response',
     openSubagentTranscript: 'agent:openSubagentTranscript',
+    probeOlderKernelLock: 'agent:probeOlderKernelLock',
     prompt: 'agent:prompt',
     readPromptImage: 'agent:readPromptImage',
     steerRun: 'agent:steerRun',
     stop: 'agent:stop',
     stopRun: 'agent:stopRun',
-    subagentEvent: 'agent:subagentEvent'
+    subagentEvent: 'agent:subagentEvent',
+    takeoverOlderKernel: 'agent:takeoverOlderKernel'
   },
   agents: {
     list: 'agents:list',

@@ -8,7 +8,8 @@ import type {
   PlanRunState,
   PlanSpec
 } from '../../../shared/planRunTypes'
-import { isResearchPause, PLAN_MAX_REPLANS, PLAN_SPEC_VERSION } from '../../../shared/planRunTypes'
+import { PLAN_MAX_REPLANS, PLAN_SPEC_VERSION } from '../../../shared/planRunTypes'
+import { summarizeUnfinishedPlan } from './plan-summary'
 import type { ScientificAuditPacket } from '../../../shared/scientificAuditTypes'
 import { agentRunCompletions, type AgentRunCompletion } from './execution/agent-run-completions'
 import { completionOutcome, createEngineStepRunner } from './execution/engine-step-runner'
@@ -314,6 +315,10 @@ class PlanRunServiceImplementation<
     return this.store
       .list(phiSessionId)
       .some((state) => state.status === 'running' || state.status === 'paused')
+  }
+
+  getUnfinishedPlanSummary(phiSessionId: string): string | undefined {
+    return summarizeUnfinishedPlan(this.store.list(phiSessionId), (id) => this.executor.get(id))
   }
 
   async list(phiSessionId: string): Promise<PlanRunState[]> {
@@ -744,8 +749,9 @@ class PlanRunServiceImplementation<
       : this.store.listUnfinished(phiSessionId)
     for (const saved of savedStates) {
       const state = this.executor.get(saved.id) ?? saved
-      if (isResearchPause(state)) emitTimeline(this.deps, 'plan_run_updated', state)
-      else if (
+      if (state.status !== 'completed' && state.status !== 'stopped') {
+        emitTimeline(this.deps, 'plan_run_updated', state)
+      } else if (
         includeCompletedDeliveries &&
         state.status === 'completed' &&
         state.spec.deliverables?.length

@@ -272,6 +272,7 @@ export interface ChatMessage {
   shellJob?: import('./features/chat/lib/chatShellTimeline').ChatShellJob
   /** Stable identifier of an app-generated notice; the title is localized from it at render time. */
   noticeKind?: ChatNoticeKind
+  olderKernelBusy?: import('../../shared/errorCodes').OlderKernelBusyErrorDetail
   contextCompaction?: ContextCompactionDetails
   approval?: import('./features/chat/lib/approvalTimeline').ApprovalDetails
   images?: Array<PromptImageInput | StoredPromptImage>
@@ -618,7 +619,10 @@ export interface RendererApi
     cb: (progress: WrapperResultDownloadProgress) => void
   ) => () => void
   renderMoleculeSvg: (value: string, width: number, height: number) => Promise<string>
-  sendPrompt: (text: string, target?: PromptTarget) => Promise<PromptResult | null>
+  sendPrompt: (
+    text: string,
+    target?: Omit<PromptTarget, 'sessionGeneration'> & { sessionGeneration?: number }
+  ) => Promise<PromptResult | null>
   startShellJob: Window['api']['startShellJob']
   readPromptImage: (ref: StoredPromptImage) => Promise<PromptImageInput>
   readWorkspaceDiff: (ref: WorkspaceDiffReference) => Promise<string>
