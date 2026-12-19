@@ -6,6 +6,12 @@ import { SessionRoutingEngine } from './session-routing-engine'
 import type { RoutedSessionFactory } from './session-routing-engine'
 import type { PhiEngine, ResolvedRuntimeCompactionPolicy } from './types'
 import type { AutoCompactionOverrides } from '../../../shared/contextUsageTypes'
+import type {
+  OlderKernelProbeRequest,
+  OlderKernelProbeResult,
+  OlderKernelTakeoverRequest,
+  OlderKernelTakeoverResult
+} from '../../../shared/olderKernelWaitJobTypes'
 import { assertInProcessLocalProject } from './in-process/local-project-boundary'
 import { hasOwnedBackgroundProcesses } from './in-process/process-cleanup'
 import { KernelSessionFactory, type KernelSessionFactoryOptions } from './kernel-session-factory'
@@ -223,6 +229,20 @@ export function readRpcCompactionPolicy(
 
 export function ownsRemoteRuntimeSession(sessionId: string): boolean {
   return engine?.owns(sessionId) ?? false
+}
+
+export async function takeoverOlderKernelBuild(
+  request: OlderKernelTakeoverRequest
+): Promise<OlderKernelTakeoverResult> {
+  if (!kernelFactory) throw new Error('The Phi kernel session factory is unavailable.')
+  return kernelFactory.takeoverOlderBuild(request)
+}
+
+export async function probeOlderKernelBuildLock(
+  request: OlderKernelProbeRequest
+): Promise<OlderKernelProbeResult> {
+  if (!kernelFactory) throw new Error('The Phi kernel session factory is unavailable.')
+  return kernelFactory.probeOlderBuildLock(request)
 }
 
 export function getPhiEngine(): PhiEngine {
