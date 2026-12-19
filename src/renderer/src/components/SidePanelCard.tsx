@@ -25,7 +25,7 @@ function SidePanelCardTitleRow({
   statusColor
 }: {
   title: string
-  tooltipTitle: string
+  tooltipTitle?: string
   titleSx: { fontWeight: number }
   centeredStatus: boolean
   status?: string
@@ -83,6 +83,7 @@ type SidePanelCardProps = Omit<BoxProps, 'children'> & {
   unreadLabel?: string
   compact?: boolean
   reserveActionSpace?: boolean
+  disableTitleTooltip?: boolean
   footer?: ReactNode
   actions?: ReactNode
 }
@@ -129,6 +130,7 @@ export function SidePanelCard({
   unreadLabel,
   compact = false,
   reserveActionSpace = false,
+  disableTitleTooltip = false,
   footer,
   actions,
   sx,
@@ -139,7 +141,11 @@ export function SidePanelCard({
   const titleSx = hasReadState && !unread ? { fontWeight: 500 } : { fontWeight: 600 }
   const trimmedSubtitle = subtitle.trim()
   const hasSubtitle = !compact && trimmedSubtitle.length > 0
-  const tooltipTitle = compact && trimmedSubtitle ? `${title} · ${trimmedSubtitle}` : title
+  const tooltipTitle = disableTitleTooltip
+    ? undefined
+    : compact && trimmedSubtitle
+      ? `${title} · ${trimmedSubtitle}`
+      : title
   const extraSx = Array.isArray(sx) ? sx : sx ? [sx] : []
   return (
     <Box {...boxProps} sx={[cardSx(compact), hasReadState ? { pl: 2.25 } : {}, ...extraSx]}>
@@ -170,7 +176,7 @@ export function SidePanelCard({
               variant="caption"
               color="text.secondary"
               component="div"
-              title={subtitle}
+              title={disableTitleTooltip ? undefined : subtitle}
               noWrap
               sx={{ fontSize: '0.7rem', lineHeight: 1.2 }}
             >

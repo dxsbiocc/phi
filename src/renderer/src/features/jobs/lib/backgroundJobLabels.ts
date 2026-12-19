@@ -309,7 +309,10 @@ export function jobTitle(item: UnifiedBackgroundJob): string {
   if (item.kind === 'older-kernel-wait') return item.wait.sessionTitle || '等待旧内核退出'
   if (item.kind === 'agent') return item.run.agentName
   if (item.kind === 'shell') {
-    return shellCommandSummary(item.run.command, item.run.jobId, jobsCopy.shellScript)
+    return (
+      item.run.description?.trim() ||
+      shellCommandSummary(item.run.command, item.run.jobId, jobsCopy.shellScript)
+    )
   }
   return (
     item.run.workflow?.step ||

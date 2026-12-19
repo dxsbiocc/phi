@@ -29,12 +29,14 @@ import {
   snapshotProcessTreePids,
   terminateTrackedProcessTrees
 } from './process-cleanup'
+import { getShellJobDescription } from './shell-job-descriptions'
 
 export interface OrphanedShellJobRecord {
   agentSessionId: string
   jobId: string
   state: 'queued' | 'running'
   command: string
+  description?: string
   startedAt: number
 }
 
@@ -42,10 +44,12 @@ interface OwnedProcessCandidate {
   pid: number
   ppid: number
   command: string
+  toolCallId?: string
 }
 
 const PROC_JOB_PREFIX = 'proc:'
 const CONTAINER_JOB_RE = /^container:(docker|podman):([A-Za-z0-9_.-]{4,128})$/
+const MAC_PS_TOOL_CALL_RE = /(?:^|\s)PHI_OWNER_TOOL_CALL_ID=([A-Za-z0-9._:-]{1,128})(?:\s|$)/
 const CONTAINER_PS_TIMEOUT_MS = 2_000
 const CONTAINER_STOP_TIMEOUT_MS = 6_000
 const CONTAINER_RM_TIMEOUT_MS = 4_000
@@ -131,7 +135,12 @@ async function discoverLinuxOrphans(
       if (callId && trackedToolCallIds.has(callId)) continue
       const cmdRaw = await readFile(`/proc/${pid}/cmdline`).catch(() => Buffer.alloc(0))
       const cmd = cmdRaw.toString('utf8').split('\0').filter(Boolean).join(' ').trim()
-      matched.set(pid, { pid, ppid, command: cleanCommandLine(cmd || `pid ${pid}`) })
+      matched.set(pid, {
+        pid,
+        ppid,
+        command: cleanCommandLine(cmd || `pid ${pid}`),
+        ...(callId ? { toolCallId: callId } : {})
+      })
     } catch {
       // Process exited or unreadable.
     }
@@ -167,10 +176,12 @@ async function discoverMacOrphans(
       }
     }
     if (coveredByTrackedCall) continue
+    const callIdMatch = MAC_PS_TOOL_CALL_RE.exec(entry.command)
     matched.set(entry.pid, {
       pid: entry.pid,
       ppid: entry.ppid,
-      command: cleanCommandLine(entry.command, true)
+      command: cleanCommandLine(entry.command, true),
+      ...(callIdMatch?.[1] ? { toolCallId: callIdMatch[1] } : {})
     })
   }
   return collapseToRootCandidates(matched, parentByPid)
@@ -246,11 +257,13 @@ async function listDetachedSessionContainers(
         if (callId && trackedToolCallIds.has(callId)) continue
         const jobId = `container:${bin}:${id}`
         const summary = [bin, 'run', image, cmd].filter(Boolean).join(' ').slice(0, 300)
+        const description = callId ? getShellJobDescription(sessionId, callId) : undefined
         records.push({
           agentSessionId: sessionId,
           jobId,
           state: 'running',
           command: summary,
+          ...(description ? { description } : {}),
           startedAt: stableStartedAt(`${sessionId}:${jobId}`)
         })
       }
@@ -286,11 +299,15 @@ export async function listOrphanedSessionShellJobs(options: {
   ])
   const procRecords: OrphanedShellJobRecord[] = orphans.map((proc) => {
     const jobId = `${PROC_JOB_PREFIX}${proc.pid}`
+    const description = proc.toolCallId
+      ? getShellJobDescription(options.sessionId, proc.toolCallId)
+      : undefined
     return {
       agentSessionId: options.sessionId,
       jobId,
       state: 'running',
       command: proc.command,
+      ...(description ? { description } : {}),
       startedAt: stableStartedAt(`${options.sessionId}:${jobId}`)
     }
   })
@@ -379,12 +396,17 @@ export async function listShellJobsForSession(options: {
     ? options.manager.getAllJobs().flatMap((job) => {
         if (job.type !== 'bash') return []
         const output = (job.errorText || job.resultText || '').trim()
+        const toolCallId = extractAsyncJobToolCallId(job)
+        const description = toolCallId
+          ? getShellJobDescription(options.sessionId, toolCallId)
+          : undefined
         return [
           {
             agentSessionId: options.sessionId,
             jobId: job.id,
             state: job.queued && job.status === 'running' ? 'queued' : job.status,
             command: displayShellJobCommand(job),
+            ...(description ? { description } : {}),
             startedAt: job.startTime,
             ...(output ? { output: output.slice(-400) } : {})
           }

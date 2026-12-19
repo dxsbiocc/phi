@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { jobsCopy } from '../lib/jobsCopy'
 import { useUiLanguage } from '../../../lib/i18n'
 import { alpha, Box, IconButton, LinearProgress, Tooltip } from '@mui/material'
@@ -138,7 +139,8 @@ function JobRowTrailing({
   canStop,
   busy,
   onStop,
-  onRetry
+  onRetry,
+  onHoverChange
 }: {
   item: UnifiedBackgroundJob
   visualState: BackgroundJobVisualState
@@ -150,9 +152,14 @@ function JobRowTrailing({
   busy: boolean
   onStop: (item: UnifiedBackgroundJob) => void
   onRetry?: (item: UnifiedBackgroundJob) => void
+  onHoverChange?: (active: boolean) => void
 }): React.JSX.Element {
   return (
     <Box
+      onMouseEnter={onHoverChange ? () => onHoverChange(true) : undefined}
+      onMouseLeave={onHoverChange ? () => onHoverChange(false) : undefined}
+      onFocus={onHoverChange ? () => onHoverChange(true) : undefined}
+      onBlur={onHoverChange ? () => onHoverChange(false) : undefined}
       sx={{
         position: 'relative',
         width: trailingSize,
@@ -246,6 +253,7 @@ export function BackgroundJobRow({
   onRetry?: (item: UnifiedBackgroundJob) => void
 }): React.JSX.Element {
   useUiLanguage()
+  const [suppressCommandTooltip, setSuppressCommandTooltip] = useState(false)
   const title = jobTitle(item)
   const status = jobStatus(item)
   const subtitle = jobSubtitle(item)
@@ -259,6 +267,8 @@ export function BackgroundJobRow({
   const statusColor = visualState === 'running' ? 'primary.main' : JOB_TONE_COLOR[status.tone]
   const trailingSize = compact ? 22 : 24
 
+  const shellCommandTooltip = item.kind === 'shell' ? item.run.command.trim() : ''
+
   const trailing = (
     <JobRowTrailing
       item={item}
@@ -271,10 +281,11 @@ export function BackgroundJobRow({
       busy={busy}
       onStop={onStop}
       onRetry={onRetry}
+      onHoverChange={shellCommandTooltip ? setSuppressCommandTooltip : undefined}
     />
   )
 
-  return (
+  const card = (
     <SidePanelCard
       role="button"
       tabIndex={0}
@@ -301,9 +312,56 @@ export function BackgroundJobRow({
       title={title}
       subtitle={subtitle}
       compact={compact}
+      disableTitleTooltip={Boolean(shellCommandTooltip)}
       trailing={trailing}
       sx={[jobRowStateSx(visualState), ...(hasHoverAction ? [JOB_ROW_HOVER_SX] : [])]}
       footer={<JobRowProgressFooter item={item} percent={percent} />}
     />
+  )
+
+  if (!shellCommandTooltip) return card
+
+  return (
+    <Tooltip
+      open={suppressCommandTooltip ? false : undefined}
+      title={
+        <Box
+          component="code"
+          sx={{
+            display: 'block',
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+            fontSize: '0.74rem',
+            lineHeight: 1.45,
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-word'
+          }}
+        >
+          {shellCommandTooltip}
+        </Box>
+      }
+      placement="left"
+      enterDelay={350}
+      enterNextDelay={150}
+      slotProps={{
+        tooltip: {
+          sx: (theme) => ({
+            maxWidth: 440,
+            px: 1.25,
+            py: 0.9,
+            borderRadius: 1.5,
+            border: 1,
+            borderColor: theme.palette.mode === 'dark' ? alpha('#FFFFFF', 0.14) : 'divider',
+            bgcolor: theme.palette.mode === 'dark' ? '#1E1F22' : 'background.paper',
+            color: theme.palette.mode === 'dark' ? '#F3F4F6' : 'text.primary',
+            boxShadow:
+              theme.palette.mode === 'dark'
+                ? '0 8px 24px rgba(0, 0, 0, 0.45)'
+                : '0 8px 24px rgba(15, 23, 42, 0.14)'
+          })
+        }
+      }}
+    >
+      <Box sx={{ minWidth: 0 }}>{card}</Box>
+    </Tooltip>
   )
 }

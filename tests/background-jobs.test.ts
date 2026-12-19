@@ -48,10 +48,16 @@ import {
   jobDetailFields,
   jobOperation,
   jobSubtitle,
+  jobTitle,
   remoteJupyterEntryLabel,
   remoteJupyterPhaseLabel,
   sanitizeAgentTaskText
 } from '../src/renderer/src/features/jobs/lib/backgroundJobLabels'
+import {
+  clearShellJobDescriptions,
+  getShellJobDescription,
+  recordShellJobDescription
+} from '../src/main/agent/engine/in-process/shell-job-descriptions'
 import type { RemoteJupyterStartJob } from '../src/shared/remoteJupyterJobTypes'
 import {
   canStopUnifiedWrapperRun,
@@ -1852,4 +1858,87 @@ test('BackgroundJobDetail renders shell title by script/command name, scrolls co
   } finally {
     setUiLanguage('zh-CN')
   }
+})
+
+test('shell job description cache normalizes, truncates, caps entries, and clears per session', () => {
+  const sessionA = 'shell-desc-test-a'
+  const sessionB = 'shell-desc-test-b'
+  clearShellJobDescriptions(sessionA)
+  clearShellJobDescriptions(sessionB)
+
+  recordShellJobDescription(sessionA, 'call-1', '  Run   full\nTypeScript   typecheck  ')
+  assert.equal(getShellJobDescription(sessionA, 'call-1'), 'Run full TypeScript typecheck')
+  assert.equal(getShellJobDescription(sessionB, 'call-1'), undefined)
+
+  // Blank intent is ignored.
+  recordShellJobDescription(sessionA, 'call-blank', '   \n\t  ')
+  assert.equal(getShellJobDescription(sessionA, 'call-blank'), undefined)
+
+  // Long intent is truncated by Unicode code points without splitting surrogate pairs.
+  const longIntent = 'x'.repeat(220)
+  recordShellJobDescription(sessionA, 'call-long', longIntent)
+  assert.equal(getShellJobDescription(sessionA, 'call-long')?.length, 160)
+  const emojiBoundary = 'a'.repeat(159) + '🚀tail'
+  recordShellJobDescription(sessionA, 'call-emoji', emojiBoundary)
+  assert.equal(getShellJobDescription(sessionA, 'call-emoji'), 'a'.repeat(159) + '🚀')
+
+  // Bounded LRU cache refreshes recency on lookup so polled active jobs are not evicted.
+  recordShellJobDescription(sessionB, 'call-0', 'Long running job')
+  for (let i = 1; i <= 199; i += 1) {
+    recordShellJobDescription(sessionB, `call-${i}`, `Step ${i}`)
+  }
+  assert.equal(getShellJobDescription(sessionB, 'call-0'), 'Long running job')
+  recordShellJobDescription(sessionB, 'call-200', 'Step 200')
+  assert.equal(getShellJobDescription(sessionB, 'call-0'), 'Long running job')
+  assert.equal(getShellJobDescription(sessionB, 'call-1'), undefined)
+  assert.equal(getShellJobDescription(sessionB, 'call-200'), 'Step 200')
+
+  clearShellJobDescriptions(sessionA)
+  clearShellJobDescriptions(sessionB)
+  assert.equal(getShellJobDescription(sessionA, 'call-1'), undefined)
+  assert.equal(getShellJobDescription(sessionB, 'call-204'), undefined)
+})
+
+test('background shell row prefers description as title and suppresses native title tooltip when command tooltip wraps it', () => {
+  const [described] = selectBackgroundJobs([], [], {}, [
+    {
+      agentSessionId: 'agent-1',
+      jobId: 'bg_desc',
+      sessionId: 'sess-1',
+      sessionPath: 'phi-session:sess-1',
+      sessionTitle: '新对话',
+      command: 'bun run e2e:gui -- --app dist/mac-arm64/Phi.app --dry-run',
+      description: 'Run packaged Electron GUI E2E dry-run',
+      state: 'running',
+      startedAt: '2026-12-16T07:20:51.000Z'
+    }
+  ]).active
+  assert.ok(described)
+  assert.equal(jobTitle(described), 'Run packaged Electron GUI E2E dry-run')
+
+  const describedMarkup = render(
+    createElement(BackgroundJobRow, {
+      item: described,
+      busy: false,
+      onOpen: () => undefined,
+      onStop: () => undefined
+    })
+  )
+  assert.match(describedMarkup, /Run packaged Electron GUI E2E dry-run/)
+  assert.doesNotMatch(describedMarkup, /title="Run packaged Electron GUI E2E dry-run"/)
+
+  const [undescribed] = selectBackgroundJobs([], [], {}, [
+    {
+      agentSessionId: 'agent-1',
+      jobId: 'bg_fallback',
+      sessionId: 'sess-1',
+      sessionPath: 'phi-session:sess-1',
+      sessionTitle: '新对话',
+      command: 'python3 train.py --epochs 10',
+      state: 'running',
+      startedAt: '2026-12-16T07:20:51.000Z'
+    }
+  ]).active
+  assert.ok(undescribed)
+  assert.equal(jobTitle(undescribed), 'python3 · train.py')
 })

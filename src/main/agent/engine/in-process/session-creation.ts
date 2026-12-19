@@ -118,6 +118,7 @@ import {
 import { loadDesktopMcpHostTools } from './desktop-mcp-host-tools'
 import type { KernelRuntimeServices } from './kernel-services'
 import { subscribeToNativeTaskRunNotices } from './agent-run-notices'
+import { recordShellJobDescription } from './shell-job-descriptions'
 
 type McpRefreshSession = Pick<
   CreateAgentSessionResult['session'],
@@ -929,6 +930,14 @@ async function createSessionBody(input: {
     })
 
     result.session.subscribe((event) => {
+      if (
+        event.type === 'tool_execution_start' &&
+        event.toolName === 'bash' &&
+        typeof event.toolCallId === 'string' &&
+        typeof event.intent === 'string'
+      ) {
+        recordShellJobDescription(sessionId, event.toolCallId, event.intent)
+      }
       sendEvent('sessionEvent', translateOmpEvent(event, result.session), { sessionId })
       if (event.type !== 'message_update') {
         sendEvent('sessionState', serializeSessionState(result), { sessionId })
