@@ -14,7 +14,8 @@ import { sessions } from './state'
 import {
   cfgMcpEnableProjectConfig,
   cfgMcpEvalNamespaces,
-  cfgMcpNotifications
+  cfgMcpNotifications,
+  cfgMcpShared
 } from '@oh-my-pi/pi-coding-agent/mcp/settings'
 import { cfgMemoryBackend } from '@oh-my-pi/pi-coding-agent/memory-backend/settings'
 import {
@@ -283,11 +284,13 @@ export function disableNativeServiceLaunch(settings: Settings): void {
 /**
  * Phi manages MCP and deferred capability discovery via CapabilityActivationController;
  * OMP's `tools.commands` and `mcp.evalNamespaces` divert MCP tools into bash/eval surfaces
- * instead of top-level `mcp__*` tool calling.
+ * instead of top-level `mcp__*` tool calling, and `mcp.shared` spawns stdio servers inside
+ * OMP's shared daemon outside Phi's `OwnedStdioTransportScope` and managed environment leases.
  */
 export function disableMcpSurfaceRedirection(settings: Settings): void {
   cfgToolsCommands.override(settings, false)
   cfgMcpEvalNamespaces.override(settings, false)
+  cfgMcpShared.override(settings, false)
 }
 
 export function applyPhiSessionSettingDefaults(settings: Settings): void {

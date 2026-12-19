@@ -238,6 +238,61 @@ const SANDBOX_ENV_SYNC_DENY_CASE_PATTERN = [
   'BUN_*'
 ].join('|')
 
+function skipCommentLine(command: string, index: number): number | undefined {
+  const prev = index > 0 ? command[index - 1]! : '\n'
+  if (!/[\s;&|]/.test(prev)) return undefined
+  const nl = command.indexOf('\n', index)
+  return nl === -1 ? command.length : nl
+}
+
+function advanceShellScanner(
+  command: string,
+  index: number,
+  state: { quote: '' | "'" | '"'; escaped: boolean; lastSignificant: number }
+): number {
+  const ch = command[index]!
+  if (state.escaped) {
+    state.escaped = false
+    state.lastSignificant = index
+    return index
+  }
+  if (state.quote) {
+    if (ch === '\\' && state.quote === '"') state.escaped = true
+    else if (ch === state.quote) state.quote = ''
+    return index
+  }
+  if (ch === '\\') {
+    state.escaped = true
+    state.lastSignificant = index
+    return index
+  }
+  if (ch === "'" || ch === '"') {
+    state.quote = ch
+    return index
+  }
+  if (ch === '#') {
+    const next = skipCommentLine(command, index)
+    if (next !== undefined) return next
+  }
+  if (!/\s/.test(ch)) state.lastSignificant = index
+  return index
+}
+
+function findTrailingBackgroundAmpersand(command: string): number | undefined {
+  const state: { quote: '' | "'" | '"'; escaped: boolean; lastSignificant: number } = {
+    quote: '',
+    escaped: false,
+    lastSignificant: -1
+  }
+  for (let i = 0; i < command.length; i += 1) {
+    i = advanceShellScanner(command, i, state)
+  }
+  const idx = state.lastSignificant
+  if (state.quote || state.escaped || idx < 0 || command[idx] !== '&') return undefined
+  const prev = idx > 0 ? command[idx - 1]! : ''
+  return prev === '&' || prev === '|' || prev === '>' || prev === '<' ? undefined : idx
+}
+
 /**
  * Wraps a POSIX sandbox invocation (`sandbox-exec` or `bwrap`) so the command
  * runs inside the kernel sandbox while safely propagating non-reserved user
@@ -249,6 +304,21 @@ export function wrapPosixSandboxCommand(
   command: string,
   backend: 'seatbelt' | 'bwrap'
 ): WrappedSandboxCommand {
+  // Keep a top-level trailing `&` outside the sandbox wrapper so OMP's native shell
+  // tracks the sandboxed child in `asyncJobManager` instead of leaving an orphan.
+  // Backgrounded jobs run in a subshell and cannot mutate outer shell exports.
+  const bgIndex = findTrailingBackgroundAmpersand(command)
+  if (bgIndex !== undefined) {
+    const body = command.slice(0, bgIndex).trimEnd()
+    if (body.length > 0) {
+      const innerCommand = [buildScientificCacheRedirectPrelude(), body].join('\n')
+      return {
+        command: `${sandboxCommandPrefix} ${posixShellQuote(innerCommand)} &`,
+        backend
+      }
+    }
+  }
+
   const innerCommand = [
     '__phi_sb_ef="${__PHI_SB_ENV_FILE:-}"',
     'unset __PHI_SB_ENV_FILE',
