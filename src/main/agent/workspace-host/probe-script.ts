@@ -1,3 +1,5 @@
+import { CLUSTER_FAST_PROBE_SNIPPET, CLUSTER_SLOW_PROBE_SNIPPET } from './cluster-probe'
+
 export const FAST_PROBE_START_SENTINEL = '__PHI_CAPABILITY_PROBE_V2_FAST_BEGIN__'
 export const FAST_PROBE_END_SENTINEL = '__PHI_CAPABILITY_PROBE_V2_FAST_END__'
 export const SLOW_PROBE_START_SENTINEL = '__PHI_CAPABILITY_PROBE_V2_SLOW_BEGIN__'
@@ -74,6 +76,8 @@ case "$phi_space" in
   ''|*[!0-9]*) phi_emit storage.available_kib unknown ;;
   *) phi_emit storage.available_kib "$phi_space" ;;
 esac
+
+${CLUSTER_FAST_PROBE_SNIPPET}
 
 phi_emit probe.fast_complete 1
 printf '%s\\n' '${FAST_PROBE_END_SENTINEL}'
@@ -175,6 +179,8 @@ case "$phi_fs" in
   *) phi_emit storage.shared unknown ;;
 esac
 
+${CLUSTER_SLOW_PROBE_SNIPPET}
+
 if test -n "$phi_tmp_dir"; then
   phi_tool git git git --version >"$phi_tmp_dir/git.rows" &
   if test -x "$HOME/.local/bin/nextflow"; then
@@ -190,8 +196,9 @@ if test -n "$phi_tmp_dir"; then
   phi_tool container.apptainer apptainer apptainer --version >"$phi_tmp_dir/apptainer.rows" &
   phi_tool container.podman podman podman --version >"$phi_tmp_dir/podman.rows" &
   phi_module >"$phi_tmp_dir/module.rows" &
+  phi_probe_cluster >"$phi_tmp_dir/cluster.rows" &
   wait
-  for phi_rows in git nextflow java conda sbatch docker singularity apptainer podman module; do
+  for phi_rows in git nextflow java conda sbatch docker singularity apptainer podman module cluster; do
     if test -f "$phi_tmp_dir/$phi_rows.rows"; then
       cat "$phi_tmp_dir/$phi_rows.rows"
     fi
@@ -200,6 +207,7 @@ else
   for phi_key in git nextflow java conda sbatch container.docker container.singularity container.apptainer container.podman module; do
     phi_emit "tool.$phi_key.available" unknown
   done
+  phi_probe_cluster
 fi
 
 phi_emit probe.slow_complete 1

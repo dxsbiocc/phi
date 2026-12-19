@@ -86,6 +86,86 @@ function formatRemoteToolItem(tool: RemoteHostRuntimeToolStatus): string {
   return `${tool.label}=ready`
 }
 
+function formatRemoteClusterLines(
+  c: NonNullable<EnvironmentDiagnosticRemoteHostProbe['cluster']>
+): string[] {
+  const lines: string[] = []
+  const roleLabel =
+    c.environmentRole === 'hpc-login'
+      ? 'HPC 登录节点'
+      : c.environmentRole === 'hpc-compute'
+        ? `HPC 计算节点${c.insideJob ? `（${c.insideJob.scheduler} job ${c.insideJob.jobId}）` : ''}`
+        : c.environmentRole === 'workstation'
+          ? '独立服务器/工作站'
+          : '未知'
+  const detected = Object.entries(c.schedulers)
+    .filter(([, cap]) => cap.state !== 'unavailable')
+    .map(([kind, cap]) => `${kind}=${cap.state}${cap.version ? `(${cap.version})` : ''}`)
+  lines.push(
+    `集群与调度环境：角色=${roleLabel}，检测到调度器=${detected.length > 0 ? detected.join('，') : '无'}` +
+      (c.recommendedScheduler ? `，推荐调度器=${c.recommendedScheduler}` : '') +
+      (c.recommendedController ? `，推荐控制节点=${c.recommendedController}` : '') +
+      (c.recommendedRuntime ? `，推荐运行时=${c.recommendedRuntime}` : '')
+  )
+  if (c.recommendedControllerReason) {
+    lines.push(`控制节点建议理由：${c.recommendedControllerReason}`)
+  }
+  if (c.queues && c.queues.length > 0) {
+    const queueText = c.queues
+      .map((q) => {
+        const meta = [
+          q.isDefault ? '默认' : '',
+          q.maxCpus ? `${q.maxCpus}c` : '',
+          q.maxMemoryMiB ? `${Math.round(q.maxMemoryMiB / 1024)}GiB` : '',
+          q.timeLimit ?? ''
+        ]
+          .filter(Boolean)
+          .join('/')
+        return meta ? `${q.name}(${meta})` : q.name
+      })
+      .join('，')
+    lines.push(`可用队列/分区：${queueText}`)
+  }
+  return lines
+}
+
+function formatRemoteHardwareLine(
+  remote: EnvironmentDiagnosticRemoteHostProbe
+): string | undefined {
+  const parts: string[] = []
+  if (remote.cpuCount !== undefined) parts.push(`${remote.cpuCount} 核 CPU`)
+  if (remote.totalMemoryBytes !== undefined) {
+    const availText =
+      remote.availableMemoryBytes !== undefined
+        ? `（当前可用 ${formatBytesGiB(remote.availableMemoryBytes)}）`
+        : ''
+    parts.push(`内存 ${formatBytesGiB(remote.totalMemoryBytes)}${availText}`)
+  } else if (remote.availableMemoryBytes !== undefined) {
+    parts.push(`当前可用内存 ${formatBytesGiB(remote.availableMemoryBytes)}`)
+  }
+  return parts.length > 0 ? `远程硬件：${parts.join('，')}` : undefined
+}
+
+function formatRemoteManagedEnvLines(
+  remote: EnvironmentDiagnosticRemoteHostProbe,
+  runtimeRoot: string | undefined
+): string[] {
+  if (remote.managedEnvironments.length === 0) {
+    const envDirHint = runtimeRoot
+      ? `（目录 ${runtimeRoot}/envs；如需额外包请调用 env_request）`
+      : ''
+    return [`远程受管理环境：无${envDirHint}`]
+  }
+  const lines = [`远程受管理环境（${remote.managedEnvironments.length}）：`]
+  for (const env of remote.managedEnvironments) {
+    const label =
+      env.ref && !env.ref.includes(env.name) ? `${env.ref} (${env.name})` : (env.ref ?? env.name)
+    const interpreters = env.interpreters.length > 0 ? ` [${env.interpreters.join(', ')}]` : ''
+    lines.push(`- ${label}: ${env.path}${interpreters}`)
+  }
+  return lines
+}
+
 function formatRemoteHostReportSummary(
   report: EnvironmentDiagnosticReport,
   remote: EnvironmentDiagnosticRemoteHostProbe
@@ -99,12 +179,8 @@ function formatRemoteHostReportSummary(
 
   if (remote.probeError) {
     lines.push(`远程主机探测失败：${remote.probeError}（请检查 SSH 连接状态或稍后重试）`)
-    if (remote.workspacePath) {
-      lines.push(`远程工作区：${remote.workspacePath}`)
-    }
-    if (runtimeRoot) {
-      lines.push(`远程运行时目录：${runtimeRoot}`)
-    }
+    if (remote.workspacePath) lines.push(`远程工作区：${remote.workspacePath}`)
+    if (runtimeRoot) lines.push(`远程运行时目录：${runtimeRoot}`)
     lines.push(
       `桌面控制端：${report.platform.os}/${report.platform.arch}（仅本地控制平面，已省略桌面本机指标与受管理环境）`
     )
@@ -114,56 +190,22 @@ function formatRemoteHostReportSummary(
   if (remote.os || remote.arch) {
     lines.push(`远程平台：${[remote.os, remote.arch].filter(Boolean).join('/')}`)
   }
-
-  const hardwareParts: string[] = []
-  if (remote.cpuCount !== undefined) {
-    hardwareParts.push(`${remote.cpuCount} 核 CPU`)
-  }
-  if (remote.totalMemoryBytes !== undefined) {
-    const availText =
-      remote.availableMemoryBytes !== undefined
-        ? `（当前可用 ${formatBytesGiB(remote.availableMemoryBytes)}）`
-        : ''
-    hardwareParts.push(`内存 ${formatBytesGiB(remote.totalMemoryBytes)}${availText}`)
-  } else if (remote.availableMemoryBytes !== undefined) {
-    hardwareParts.push(`当前可用内存 ${formatBytesGiB(remote.availableMemoryBytes)}`)
-  }
-  if (hardwareParts.length > 0) {
-    lines.push(`远程硬件：${hardwareParts.join('，')}`)
-  }
-
+  const hardwareLine = formatRemoteHardwareLine(remote)
+  if (hardwareLine) lines.push(hardwareLine)
   if (remote.workspacePath) {
     const diskText = remote.workspaceDisk
       ? `（所在盘可用 ${formatBytesGiB(remote.workspaceDisk.freeBytes)} / 共 ${formatBytesGiB(remote.workspaceDisk.totalBytes)}）`
       : ''
     lines.push(`远程工作区：${remote.workspacePath}${diskText}`)
   }
-
-  if (runtimeRoot) {
-    lines.push(`远程运行时目录：${runtimeRoot}`)
-  }
-
+  if (runtimeRoot) lines.push(`远程运行时目录：${runtimeRoot}`)
   if (remote.tools.length > 0) {
     lines.push(
       `远程运行时工具：${remote.tools.map((tool) => formatRemoteToolItem(tool)).join('，')}`
     )
   }
-
-  if (remote.managedEnvironments.length > 0) {
-    lines.push(`远程受管理环境（${remote.managedEnvironments.length}）：`)
-    for (const env of remote.managedEnvironments) {
-      const label =
-        env.ref && !env.ref.includes(env.name) ? `${env.ref} (${env.name})` : (env.ref ?? env.name)
-      const interpreters = env.interpreters.length > 0 ? ` [${env.interpreters.join(', ')}]` : ''
-      lines.push(`- ${label}: ${env.path}${interpreters}`)
-    }
-  } else {
-    const envDirHint = runtimeRoot
-      ? `（目录 ${runtimeRoot}/envs；如需额外包请调用 env_request）`
-      : ''
-    lines.push(`远程受管理环境：无${envDirHint}`)
-  }
-
+  if (remote.cluster) lines.push(...formatRemoteClusterLines(remote.cluster))
+  lines.push(...formatRemoteManagedEnvLines(remote, runtimeRoot))
   lines.push(
     `桌面控制端：${report.platform.os}/${report.platform.arch}（仅本地控制平面，计算与受管理环境均在上方远程 SSH 主机执行）`
   )

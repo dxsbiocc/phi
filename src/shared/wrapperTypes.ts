@@ -3,6 +3,7 @@ import type { WrapperManifestInput, WrapperManifestStep } from './wrapperManifes
 import type { ProjectLocation } from './projectLocation'
 import type { WrapperRunSharedAssetsSummary } from './sharedReferenceTypes'
 import type { WrapperResearchQc } from './wrapperResearchQcTypes'
+import type { RemoteController, RemoteScheduler } from './wrapperRemoteTypes'
 
 // Phi Wrapper core types.
 //
@@ -175,8 +176,8 @@ export interface WrapperRunPlan {
     hostAlias?: string
     connectionId?: string
     remoteRoot?: string
-    scheduler?: 'local' | 'slurm'
-    controller?: 'login' | 'sbatch'
+    scheduler?: RemoteScheduler
+    controller?: RemoteController
     runtime?: 'singularity' | 'conda' | 'docker'
     environmentCheckPending?: boolean
   }

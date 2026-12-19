@@ -82,6 +82,10 @@ import { autoCompactionOverrides, enterSessionPlanMode } from './session-runtime
 import { sessions } from './state'
 import { createSessionToolRegistry } from './tool-registry'
 import {
+  formatMainClusterPromptOption,
+  resolveSessionClusterExecutionEnv
+} from './cluster-env-helper'
+import {
   clearSessionDeclaredToolClassifications,
   clearSessionPolicySnapshot,
   installInheritedPolicySnapshot,
@@ -238,6 +242,7 @@ async function createSessionBody(input: {
       : 'direct'
   const isSshHost = record.executionHost === 'ssh' || record.remoteProject != null
   const executionProfile = resolveSessionExecutionProfile({ isSshHost, workMode })
+  const clusterExecutionEnv = resolveSessionClusterExecutionEnv({ record, agentDir, isSshHost })
   const phiAgents = Array.isArray(record.phiAgents)
     ? record.phiAgents.filter(isPhiAgentDefinition)
     : !noTools
@@ -572,6 +577,7 @@ async function createSessionBody(input: {
     agentRuns,
     phiAgents,
     capabilityController,
+    ...(clusterExecutionEnv ? { clusterExecutionEnv } : {}),
     directRunContext: () => ({
       sessionRunId: directContextRef.sessionRunId,
       intents: directContextRef.intents,
@@ -777,6 +783,7 @@ async function createSessionBody(input: {
               ...buildPhiMainSystemPrompt(defaultPrompt, {
                 workMode: effectiveWorkMode,
                 executionProfile,
+                ...formatMainClusterPromptOption(clusterExecutionEnv),
                 allowMemoryUrl: Boolean(memoryTarget && !desktopServices),
                 ...(managedShimController
                   ? { runtimeEnvironmentsBlock: managedShimController.formatPromptBlock() }

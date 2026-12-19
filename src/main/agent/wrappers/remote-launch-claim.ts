@@ -42,7 +42,7 @@ export async function observeRemoteLaunch(
     }
   }
   if (receipt !== undefined) {
-    if (kind === 'sbatch' && /^[1-9][0-9]*$/.test(receipt.trim())) {
+    if (kind === 'sbatch' && /^[A-Za-z0-9._-]{1,128}$/.test(receipt.trim())) {
       return { kind: 'started', jobId: receipt.trim() }
     }
     if (kind === 'detached') {
@@ -66,7 +66,10 @@ export async function observeRemoteLaunch(
   if (claimed) return { kind: 'unknown', reason: '远程已有启动声明，但尚未找到启动回执' }
   if (
     (await session.exists(`${remoteRunDir}/launch.sh`)) ||
-    (await session.exists(`${remoteRunDir}/job.sbatch`))
+    (await session.exists(`${remoteRunDir}/job.sbatch`)) ||
+    (await session.exists(`${remoteRunDir}/job.pbs`)) ||
+    (await session.exists(`${remoteRunDir}/job.lsf`)) ||
+    (await session.exists(`${remoteRunDir}/job.sge`))
   ) {
     return { kind: 'unknown', reason: '远程目录含旧启动文件，无法证明作业未启动' }
   }

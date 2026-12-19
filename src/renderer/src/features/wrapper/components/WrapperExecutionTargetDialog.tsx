@@ -26,6 +26,7 @@ import type { RemoteDoctorUiState } from '../lib/remoteDoctorUi'
 import { RemoteDependencyActions } from './RemoteDependencyActions'
 import { RemoteDoctorPanel } from './RemoteDoctorPanel'
 import { RemoteRuntimeRootControl } from './RemoteRuntimeRootControl'
+import { isBatchController } from '../../../../../shared/wrapperRemoteTypes'
 import { WrapperHpcSettingsFields } from './WrapperHpcSettingsFields'
 
 const ExpandIcon = PhiIcons.action.expand
@@ -232,15 +233,28 @@ function RuntimeFields({ model, actions }: DialogPartProps): React.JSX.Element {
           fullWidth
           label={remoteSetupCopy.scheduler}
           value={model.hpc.scheduler}
-          onChange={(event) =>
+          onChange={(event) => {
+            const nextScheduler = event.target.value as HpcDraft['scheduler']
+            const nextController: HpcDraft['controller'] =
+              nextScheduler === 'local'
+                ? 'login'
+                : isBatchController(model.hpc.controller)
+                  ? nextScheduler === 'slurm'
+                    ? 'sbatch'
+                    : 'batch'
+                  : model.hpc.controller
             actions.setHpc({
               ...model.hpc,
-              scheduler: event.target.value as HpcDraft['scheduler'],
-              ...(event.target.value === 'local' ? { controller: 'login' as const } : {})
+              scheduler: nextScheduler,
+              controller: nextController
             })
-          }
+          }}
         >
           <MenuItem value="slurm">{remoteSetupCopy.slurmCluster}</MenuItem>
+          <MenuItem value="pbspro">PBS Pro / OpenPBS</MenuItem>
+          <MenuItem value="pbs">PBS / Torque</MenuItem>
+          <MenuItem value="lsf">IBM Spectrum LSF</MenuItem>
+          <MenuItem value="sge">Sun Grid Engine (SGE)</MenuItem>
           <MenuItem value="local">{remoteSetupCopy.runDirectlyOnServer}</MenuItem>
         </TextField>
         <TextField
@@ -270,7 +284,22 @@ function RuntimeFields({ model, actions }: DialogPartProps): React.JSX.Element {
         <AccordionDetails>
           <Stack spacing={2}>
             <RuntimeRootField model={model} actions={actions} />
-            <WrapperHpcSettingsFields value={model.hpc} onChange={actions.setHpc} advancedOnly />
+            <WrapperHpcSettingsFields
+              value={model.hpc}
+              onChange={actions.setHpc}
+              advancedOnly
+              recommendedController={
+                'report' in model.environmentState
+                  ? model.environmentState.report?.capabilityProfile?.cluster?.recommendedController
+                  : undefined
+              }
+              recommendedControllerReason={
+                'report' in model.environmentState
+                  ? model.environmentState.report?.capabilityProfile?.cluster
+                      ?.recommendedControllerReason
+                  : undefined
+              }
+            />
           </Stack>
         </AccordionDetails>
       </Accordion>

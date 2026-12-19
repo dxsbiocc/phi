@@ -1,5 +1,11 @@
 import { errorMessage } from '../../../shared/errorCodes'
+import type { RemoteHostClusterCapabilities } from '../../../shared/remoteDoctorTypes'
 import { DEFAULT_REMOTE_RUNTIME_ROOT } from '../remote-runtime-root'
+import {
+  CLUSTER_FAST_PROBE_SNIPPET,
+  CLUSTER_SLOW_PROBE_SNIPPET,
+  parseClusterCapabilities
+} from '../workspace-host/cluster-probe'
 import {
   shellQuote,
   type RemoteConnectionConfig,
@@ -62,6 +68,7 @@ export interface EnvironmentDiagnosticRemoteHostProbe {
   workspaceDisk?: { path: string; freeBytes: number; totalBytes: number }
   tools: RemoteHostRuntimeToolStatus[]
   managedEnvironments: RemoteHostManagedEnvironmentEntry[]
+  cluster?: RemoteHostClusterCapabilities
   probeError?: string
   probedAt: string
   cached?: boolean
@@ -117,6 +124,16 @@ function cloneProbe(
       ...env,
       interpreters: [...env.interpreters]
     })),
+    ...(probe.cluster
+      ? {
+          cluster: {
+            ...probe.cluster,
+            ...(probe.cluster.insideJob ? { insideJob: { ...probe.cluster.insideJob } } : {}),
+            schedulers: { ...probe.cluster.schedulers },
+            ...(probe.cluster.queues ? { queues: probe.cluster.queues.map((q) => ({ ...q })) } : {})
+          }
+        }
+      : {}),
     cached
   }
 }
@@ -175,6 +192,10 @@ export function buildRemoteHostProbeScript(input: {
 
   return [
     `printf '%s\\n' ${shellQuote(REMOTE_DIAGNOSE_BEGIN_SENTINEL)}`,
+    'phi_emit() { printf \'%s=%s\\n\' "$1" "$2"; }',
+    'phi_tmp_dir="${TMPDIR:-/tmp}/.phi-remote-diag-$$"',
+    'if ! mkdir "$phi_tmp_dir" 2>/dev/null; then phi_tmp_dir=""; fi',
+    'trap \'if [ -n "$phi_tmp_dir" ]; then rm -rf "$phi_tmp_dir" 2>/dev/null || true; fi\' 0 1 2 3 15',
     `printf 'OS=%s\\n' "$(uname -s 2>/dev/null || true)"`,
     `printf 'ARCH=%s\\n' "$(uname -m 2>/dev/null || true)"`,
     `phi_cpus=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || true)`,
@@ -282,6 +303,15 @@ export function buildRemoteHostProbeScript(input: {
     '    [ "$phi_env_count" -ge 64 ] && break',
     '  done',
     'fi',
+    'phi_fs_target="${phi_ws:-$HOME}"',
+    'phi_fs=$(stat -f -c %T "$phi_fs_target" 2>/dev/null || stat -f %T "$phi_fs_target" 2>/dev/null || true)',
+    'case "$phi_fs" in',
+    '  nfs*|NFS*|cifs*|smb*|afs*|lustre*|gpfs*|panfs*|ceph*|fuse.sshfs*) phi_emit storage.shared 1 ;;',
+    '  ext*|xfs*|btrfs*|tmpfs*|overlay*|apfs*|ufs*) phi_emit storage.shared 0 ;;',
+    'esac',
+    CLUSTER_FAST_PROBE_SNIPPET,
+    CLUSTER_SLOW_PROBE_SNIPPET,
+    'phi_probe_cluster',
     `printf '%s\\n' ${shellQuote(REMOTE_DIAGNOSE_END_SENTINEL)}`
   ].join('\n')
 }
@@ -367,6 +397,123 @@ function parseEnvRow(value: string): RemoteHostManagedEnvironmentEntry | undefin
   }
 }
 
+function parseRemoteDiagnoseCluster(
+  clusterRows: ReadonlyMap<string, string>,
+  toolMap: ReadonlyMap<RemoteHostRuntimeToolId, RemoteHostRuntimeToolStatus>
+): RemoteHostClusterCapabilities | undefined {
+  if (![...clusterRows.keys()].some((k) => k.startsWith('cluster.'))) return undefined
+  const toolCap = (id: RemoteHostRuntimeToolId): { readonly state: 'available' | 'unavailable' } =>
+    toolMap.get(id)?.status === 'ready' ? { state: 'available' } : { state: 'unavailable' }
+  const sharedVal = clusterRows.get('storage.shared')
+  const condaReady =
+    toolMap.get('conda')?.status === 'ready' ||
+    toolMap.get('mamba')?.status === 'ready' ||
+    toolMap.get('micromamba')?.status === 'ready'
+  return parseClusterCapabilities(clusterRows, {
+    slowComplete: true,
+    sharedFileSystem:
+      sharedVal === '1'
+        ? { state: 'available' }
+        : sharedVal === '0'
+          ? { state: 'unavailable' }
+          : undefined,
+    containerRuntimes: {
+      docker: toolCap('docker'),
+      singularity: toolCap('singularity'),
+      apptainer: toolCap('apptainer')
+    },
+    condaCapability: { state: condaReady ? 'available' : 'unavailable' }
+  })
+}
+
+interface ParsedProbeBody {
+  os?: string
+  arch?: string
+  cpuCount?: number
+  memTotalKb?: number
+  memAvailableKb?: number
+  memFreeKb?: number
+  wsDiskTotalKb?: number
+  wsDiskAvailKb?: number
+  resolvedRuntimeRoot?: string
+  toolMap: Map<RemoteHostRuntimeToolId, RemoteHostRuntimeToolStatus>
+  managedEnvironments: RemoteHostManagedEnvironmentEntry[]
+  clusterRows: Map<string, string>
+}
+
+const NUMERIC_PROBE_FIELDS: Readonly<
+  Record<
+    string,
+    {
+      field:
+        | 'cpuCount'
+        | 'memTotalKb'
+        | 'memAvailableKb'
+        | 'memFreeKb'
+        | 'wsDiskTotalKb'
+        | 'wsDiskAvailKb'
+      allowZero: boolean
+    }
+  >
+> = {
+  CPU_COUNT: { field: 'cpuCount', allowZero: false },
+  MEM_MemTotal_KB: { field: 'memTotalKb', allowZero: false },
+  MEM_MemAvailable_KB: { field: 'memAvailableKb', allowZero: true },
+  MEM_MemFree_KB: { field: 'memFreeKb', allowZero: true },
+  WS_DISK_TOTAL_KB: { field: 'wsDiskTotalKb', allowZero: false },
+  WS_DISK_AVAIL_KB: { field: 'wsDiskAvailKb', allowZero: true }
+}
+
+function applyProbeBodyLine(acc: ParsedProbeBody, rawLine: string): void {
+  const eqIndex = rawLine.indexOf('=')
+  if (eqIndex <= 0) return
+  const key = rawLine.slice(0, eqIndex).trim()
+  const value = rawLine.slice(eqIndex + 1)
+  const numeric = NUMERIC_PROBE_FIELDS[key]
+  if (numeric) {
+    acc[numeric.field] = parseIntField(value, numeric.allowZero)
+    return
+  }
+  if (key === 'OS') acc.os = value.trim() || acc.os
+  else if (key === 'ARCH') acc.arch = value.trim() || acc.arch
+  else if (key === 'RUNTIME_ROOT') acc.resolvedRuntimeRoot = value.trim() || acc.resolvedRuntimeRoot
+  else if (key === 'TOOL') {
+    const tool = parseToolRow(value)
+    if (tool) acc.toolMap.set(tool.id, tool)
+  } else if (key === 'ENV') {
+    const env = parseEnvRow(value)
+    if (env) acc.managedEnvironments.push(env)
+  } else if (key.startsWith('cluster.') || key === 'storage.shared') {
+    acc.clusterRows.set(key, value.trim())
+  }
+}
+
+function buildProbeMetrics(
+  acc: ParsedProbeBody,
+  workspacePath: string | undefined
+): Partial<EnvironmentDiagnosticRemoteHostProbe> {
+  const totalMemoryBytes = acc.memTotalKb !== undefined ? acc.memTotalKb * 1024 : undefined
+  const effectiveAvailKb = acc.memAvailableKb ?? acc.memFreeKb
+  const availableMemoryBytes = effectiveAvailKb !== undefined ? effectiveAvailKb * 1024 : undefined
+  const workspaceDisk =
+    workspacePath && acc.wsDiskTotalKb !== undefined && acc.wsDiskAvailKb !== undefined
+      ? {
+          path: workspacePath,
+          freeBytes: acc.wsDiskAvailKb * 1024,
+          totalBytes: acc.wsDiskTotalKb * 1024
+        }
+      : undefined
+  return {
+    ...(acc.resolvedRuntimeRoot ? { resolvedRuntimeRoot: acc.resolvedRuntimeRoot } : {}),
+    ...(acc.os ? { os: acc.os } : {}),
+    ...(acc.arch ? { arch: acc.arch } : {}),
+    ...(acc.cpuCount !== undefined ? { cpuCount: acc.cpuCount } : {}),
+    ...(totalMemoryBytes !== undefined ? { totalMemoryBytes } : {}),
+    ...(availableMemoryBytes !== undefined ? { availableMemoryBytes } : {}),
+    ...(workspaceDisk ? { workspaceDisk } : {})
+  }
+}
+
 export function parseRemoteHostProbeOutput(
   stdout: string,
   target: RemoteHostProbeIdentity,
@@ -374,84 +521,34 @@ export function parseRemoteHostProbeOutput(
 ): EnvironmentDiagnosticRemoteHostProbe {
   const lines = stdout.split(/\r?\n/)
   const beginIndex = lines.findIndex((line) => line.trim() === REMOTE_DIAGNOSE_BEGIN_SENTINEL)
-  const endIndex =
-    beginIndex >= 0
-      ? lines.findIndex(
-          (line, idx) => idx > beginIndex && line.trim() === REMOTE_DIAGNOSE_END_SENTINEL
-        )
-      : -1
-
   if (beginIndex < 0) {
     return buildProbeErrorResult(target, 'Remote probe output missing sentinel header', probedAt)
   }
-
+  const endIndex = lines.findIndex(
+    (line, idx) => idx > beginIndex && line.trim() === REMOTE_DIAGNOSE_END_SENTINEL
+  )
   const bodyLines =
     endIndex > beginIndex ? lines.slice(beginIndex + 1, endIndex) : lines.slice(beginIndex + 1)
 
-  let os: string | undefined
-  let arch: string | undefined
-  let cpuCount: number | undefined
-  let memTotalKb: number | undefined
-  let memAvailableKb: number | undefined
-  let memFreeKb: number | undefined
-  let wsDiskTotalKb: number | undefined
-  let wsDiskAvailKb: number | undefined
-  let resolvedRuntimeRoot: string | undefined
-
-  const toolMap = new Map<RemoteHostRuntimeToolId, RemoteHostRuntimeToolStatus>()
-  const managedEnvironments: RemoteHostManagedEnvironmentEntry[] = []
-
-  for (const rawLine of bodyLines) {
-    const eqIndex = rawLine.indexOf('=')
-    if (eqIndex <= 0) continue
-    const key = rawLine.slice(0, eqIndex).trim()
-    const value = rawLine.slice(eqIndex + 1)
-
-    if (key === 'OS') os = value.trim() || os
-    else if (key === 'ARCH') arch = value.trim() || arch
-    else if (key === 'CPU_COUNT') cpuCount = parseIntField(value, false)
-    else if (key === 'MEM_MemTotal_KB') memTotalKb = parseIntField(value, false)
-    else if (key === 'MEM_MemAvailable_KB') memAvailableKb = parseIntField(value, true)
-    else if (key === 'MEM_MemFree_KB') memFreeKb = parseIntField(value, true)
-    else if (key === 'WS_DISK_TOTAL_KB') wsDiskTotalKb = parseIntField(value, false)
-    else if (key === 'WS_DISK_AVAIL_KB') wsDiskAvailKb = parseIntField(value, true)
-    else if (key === 'RUNTIME_ROOT') resolvedRuntimeRoot = value.trim() || resolvedRuntimeRoot
-    else if (key === 'TOOL') {
-      const tool = parseToolRow(value)
-      if (tool) toolMap.set(tool.id, tool)
-    } else if (key === 'ENV') {
-      const env = parseEnvRow(value)
-      if (env) managedEnvironments.push(env)
-    }
+  const acc: ParsedProbeBody = {
+    toolMap: new Map(),
+    managedEnvironments: [],
+    clusterRows: new Map()
   }
+  for (const rawLine of bodyLines) applyProbeBodyLine(acc, rawLine)
 
   const tools = TOOL_ORDER.flatMap((id) => {
-    const entry = toolMap.get(id)
+    const entry = acc.toolMap.get(id)
     return entry ? [entry] : []
   })
-  const totalMemoryBytes = memTotalKb !== undefined ? memTotalKb * 1024 : undefined
-  const effectiveAvailKb = memAvailableKb ?? memFreeKb
-  const availableMemoryBytes = effectiveAvailKb !== undefined ? effectiveAvailKb * 1024 : undefined
-  const workspaceDisk =
-    target.workspacePath && wsDiskTotalKb !== undefined && wsDiskAvailKb !== undefined
-      ? {
-          path: target.workspacePath,
-          freeBytes: wsDiskAvailKb * 1024,
-          totalBytes: wsDiskTotalKb * 1024
-        }
-      : undefined
+  const cluster = parseRemoteDiagnoseCluster(acc.clusterRows, acc.toolMap)
 
   return {
     ...baseProbeFields(target, probedAt),
-    ...(resolvedRuntimeRoot ? { resolvedRuntimeRoot } : {}),
-    ...(os ? { os } : {}),
-    ...(arch ? { arch } : {}),
-    ...(cpuCount !== undefined ? { cpuCount } : {}),
-    ...(totalMemoryBytes !== undefined ? { totalMemoryBytes } : {}),
-    ...(availableMemoryBytes !== undefined ? { availableMemoryBytes } : {}),
-    ...(workspaceDisk ? { workspaceDisk } : {}),
+    ...buildProbeMetrics(acc, target.workspacePath),
     tools,
-    managedEnvironments
+    managedEnvironments: acc.managedEnvironments,
+    ...(cluster ? { cluster } : {})
   }
 }
 

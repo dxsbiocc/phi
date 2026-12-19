@@ -1,4 +1,11 @@
+import type { RemoteHostCapabilityProfile } from '../../shared/remoteDoctorTypes'
+import type { RemoteHpcSettings } from '../../shared/wrapperRemoteTypes'
 import type { RemoteRuntimePromptContext } from './main-system-prompt'
+import { resolveSavedHpcSettings } from './engine/in-process/cluster-env-helper'
+import {
+  buildClusterExecutionEnvContext,
+  formatClusterExecutionEnvBlock
+} from './engine/phi-extension/lib/cluster-execution-env'
 import { currentRemoteMicromambaVersion } from './workspace-host/remote-micromamba-profile'
 import { getRemoteHostProfile, type RemoteHostProfile } from './remote-hosts'
 import { resolveRemoteRuntimeRoot } from './remote-runtime-root'
@@ -6,7 +13,12 @@ import { readHostRuntimeRoot } from './remote-runtime-root-store'
 import { resolveRemoteMicromambaBin } from './remote-tool-resolution'
 import { readCapabilityProfile } from './workspace-host/capability-profile-store'
 
-type RemoteLocation = { hostProfileId: string; canonicalRoot: string; projectOverride?: string }
+type RemoteLocation = {
+  hostProfileId: string
+  canonicalRoot: string
+  projectOverride?: string
+  hpcSettings?: RemoteHpcSettings
+}
 
 type Dependencies = {
   getHostProfile?: (id: string, agentDir: string) => RemoteHostProfile | undefined
@@ -41,20 +53,22 @@ export function resolveRemoteRuntimePromptContext(
     ...(location.projectOverride ? { projectOverride: location.projectOverride } : {}),
     hostOverride
   })
-  const micromambaStatus = profile
-    ? (dependencies.readMicromambaStatus ?? cachedMicromambaStatus)(
-        profile.hostAlias,
-        location.canonicalRoot,
-        agentDir
+  const cachedProfile = profile
+    ? readCapabilityProfile(
+        { hostAlias: profile.hostAlias, projectRoot: location.canonicalRoot },
+        { agentDir }
       )
+    : undefined
+  const micromambaStatus = profile
+    ? dependencies.readMicromambaStatus
+      ? dependencies.readMicromambaStatus(profile.hostAlias, location.canonicalRoot, agentDir)
+      : micromambaStatusFromProfile(cachedProfile)
     : 'unchecked'
   const rootLabel = remoteRuntimeRootLabel(root.configured)
   const ripgrepStatus = profile
-    ? (dependencies.readRipgrepStatus ?? cachedRipgrepStatus)(
-        profile.hostAlias,
-        location.canonicalRoot,
-        agentDir
-      )
+    ? dependencies.readRipgrepStatus
+      ? dependencies.readRipgrepStatus(profile.hostAlias, location.canonicalRoot, agentDir)
+      : ripgrepStatusFromProfile(cachedProfile)
     : 'not-installed'
   const micromambaVersion = (dependencies.readMicromambaVersion ?? currentRemoteMicromambaVersion)()
   const micromambaPathLabel = resolveRemoteMicromambaBin({
@@ -63,22 +77,34 @@ export function resolveRemoteRuntimePromptContext(
     micromambaVersion,
     agentDir
   })
+  const hpcSettings =
+    location.hpcSettings ??
+    resolveSavedHpcSettings(undefined, location.hostProfileId, location.canonicalRoot)
+  const clusterContext =
+    cachedProfile || hpcSettings
+      ? buildClusterExecutionEnvContext({
+          target: 'remote',
+          ...(cachedProfile ? { capabilityProfile: cachedProfile } : {}),
+          ...(hpcSettings ? { hpcSettings } : {})
+        })
+      : undefined
+  const clusterExecutionEnvBlock = clusterContext
+    ? formatClusterExecutionEnvBlock(clusterContext, 'main')
+    : undefined
   return {
     rootLabel,
     source: root.source,
     micromambaStatus,
     ripgrepStatus,
-    ...(micromambaPathLabel ? { micromambaPathLabel } : {})
+    ...(micromambaPathLabel ? { micromambaPathLabel } : {}),
+    ...(clusterExecutionEnvBlock ? { clusterExecutionEnvBlock } : {})
   }
 }
 
-function cachedRipgrepStatus(
-  hostAlias: string,
-  projectRoot: string,
-  agentDir: string
+function ripgrepStatusFromProfile(
+  profile: RemoteHostCapabilityProfile | undefined
 ): RemoteRuntimePromptContext['ripgrepStatus'] {
-  const status = readCapabilityProfile({ hostAlias, projectRoot }, { agentDir })?.runtimeRoot
-    ?.ripgrep?.status
+  const status = profile?.runtimeRoot?.ripgrep?.status
   return status === 'system' || status === 'managed' ? status : 'not-installed'
 }
 
@@ -88,13 +114,10 @@ export function remoteRuntimeRootLabel(
   return configured.startsWith('~/') ? (configured as `~/${string}`) : '$PHI_REMOTE_RUNTIME_ROOT'
 }
 
-function cachedMicromambaStatus(
-  hostAlias: string,
-  projectRoot: string,
-  agentDir: string
+function micromambaStatusFromProfile(
+  profile: RemoteHostCapabilityProfile | undefined
 ): RemoteRuntimePromptContext['micromambaStatus'] {
-  const status = readCapabilityProfile({ hostAlias, projectRoot }, { agentDir })?.runtimeRoot
-    ?.micromamba?.status
+  const status = profile?.runtimeRoot?.micromamba?.status
   if (
     status === 'installed' ||
     status === 'not-installed' ||

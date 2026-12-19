@@ -5,7 +5,7 @@ import {
   type RemoteSshSession
 } from './remote-ssh-session'
 import type { WrapperRun, WrapperRunPlan } from './types'
-import type { RemoteHpcSettings } from '../../../shared/wrapperRemoteTypes'
+import type { ClusterSchedulerKind, RemoteHpcSettings } from '../../../shared/wrapperRemoteTypes'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   claimRemoteLaunch,
@@ -45,8 +45,10 @@ export interface RemoteJobHandle {
   remoteRunDir: string
   /** PID of the detached process — set by the `detached_ssh` controller (SshExecRunner). */
   pid?: number
-  /** Scheduler job id — set by scheduler controllers (e.g. SbatchRunner). Exactly one of pid/jobId is set. */
+  /** Scheduler job id — set by scheduler controllers (e.g. SbatchRunner / PBS / LSF / SGE). Exactly one of pid/jobId is set. */
   jobId?: string
+  /** Cluster scheduler that owns `jobId` (defaults to `slurm` when omitted for legacy handles). */
+  scheduler?: ClusterSchedulerKind
 }
 
 export type RemoteRunOutcome = 'running' | 'completed' | 'failed' | 'lost'

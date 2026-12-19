@@ -432,7 +432,8 @@ function validateRpcRuntimeField(runtime: unknown): void {
           'source',
           'micromambaStatus',
           'ripgrepStatus',
-          'micromambaPathLabel'
+          'micromambaPathLabel',
+          'clusterExecutionEnvBlock'
         ].includes(key)
     ) ||
     !text(runtime.rootLabel, 4096) ||
@@ -441,7 +442,9 @@ function validateRpcRuntimeField(runtime: unknown): void {
       String(runtime.micromambaStatus)
     ) ||
     !['system', 'managed', 'not-installed'].includes(String(runtime.ripgrepStatus)) ||
-    (runtime.micromambaPathLabel !== undefined && !text(runtime.micromambaPathLabel, 4096))
+    (runtime.micromambaPathLabel !== undefined && !text(runtime.micromambaPathLabel, 4096)) ||
+    (runtime.clusterExecutionEnvBlock !== undefined &&
+      !text(runtime.clusterExecutionEnvBlock, 4096))
   ) {
     throw new Error('Invalid trusted remote runtime prompt')
   }

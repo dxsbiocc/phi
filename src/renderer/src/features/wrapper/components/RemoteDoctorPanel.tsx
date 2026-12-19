@@ -51,6 +51,42 @@ const CHECK_LABELS: Record<string, string> = {
   get slurm_cancel() {
     return remoteSetupCopy.slurmCancel
   },
+  get pbspro_submit() {
+    return remoteSetupCopy.pbsSubmit
+  },
+  get pbspro_status() {
+    return remoteSetupCopy.pbsStatus
+  },
+  get pbspro_cancel() {
+    return remoteSetupCopy.pbsCancel
+  },
+  get pbs_submit() {
+    return remoteSetupCopy.pbsSubmit
+  },
+  get pbs_status() {
+    return remoteSetupCopy.pbsStatus
+  },
+  get pbs_cancel() {
+    return remoteSetupCopy.pbsCancel
+  },
+  get lsf_submit() {
+    return remoteSetupCopy.lsfSubmit
+  },
+  get lsf_status() {
+    return remoteSetupCopy.lsfStatus
+  },
+  get lsf_cancel() {
+    return remoteSetupCopy.lsfCancel
+  },
+  get sge_submit() {
+    return remoteSetupCopy.sgeSubmit
+  },
+  get sge_status() {
+    return remoteSetupCopy.sgeStatus
+  },
+  get sge_cancel() {
+    return remoteSetupCopy.sgeCancel
+  },
   get runtime() {
     return remoteSetupCopy.containerOrCondaRuntime
   }

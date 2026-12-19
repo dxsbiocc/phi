@@ -2,7 +2,7 @@ import { join, relative, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { createHash } from 'node:crypto'
 
-import type { RemoteHpcSettings } from '../../../../shared/wrapperRemoteTypes'
+import { isBatchController, type RemoteHpcSettings } from '../../../../shared/wrapperRemoteTypes'
 import { joinRemote, type ConnectImpl, type RemoteRunStatus } from '../executor-remote'
 import {
   connectRemoteSshSession,
@@ -249,7 +249,7 @@ const resolveRemoteParams = (
 
 const LAUNCH_META_FILE = 'launch-meta.json'
 const launchKind = (target: RemoteTarget): RemoteLaunchKind =>
-  target.hpc?.controller === 'sbatch' ? 'sbatch' : 'detached'
+  isBatchController(target.hpc?.controller) ? 'sbatch' : 'detached'
 
 const snapshotForObservation = (
   runId: string,

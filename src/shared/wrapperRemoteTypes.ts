@@ -4,15 +4,46 @@
  * edits it. Holds no secrets.
  */
 
+/** Supported HPC job schedulers mapped to Nextflow native `process.executor`. */
+export type ClusterSchedulerKind = 'slurm' | 'pbspro' | 'pbs' | 'lsf' | 'sge'
+
+/** All remote execution schedulers: direct on host (`local`) or a cluster scheduler. */
+export type RemoteScheduler = 'local' | ClusterSchedulerKind
+
+/** Runtime-detected role of a host environment. */
+export type HostEnvironmentRole = 'hpc-login' | 'hpc-compute' | 'workstation' | 'unknown'
+
+export const CLUSTER_SCHEDULER_KINDS: readonly ClusterSchedulerKind[] = [
+  'slurm',
+  'pbspro',
+  'pbs',
+  'lsf',
+  'sge'
+] as const
+
+export const REMOTE_SCHEDULER_KINDS: readonly RemoteScheduler[] = [
+  'local',
+  ...CLUSTER_SCHEDULER_KINDS
+] as const
+
+export function isClusterSchedulerKind(value: unknown): value is ClusterSchedulerKind {
+  return typeof value === 'string' && (CLUSTER_SCHEDULER_KINDS as readonly string[]).includes(value)
+}
+
+export function isRemoteScheduler(value: unknown): value is RemoteScheduler {
+  return value === 'local' || isClusterSchedulerKind(value)
+}
+
 /** The `-profile` used on the cluster; each wrapper's nextflow.config defines all three. */
 export type RemoteContainerRuntime = 'singularity' | 'conda' | 'docker'
 
 export interface RemoteHpcSettings {
   /**
-   * `slurm`: Nextflow, running on the login node, submits every process to Slurm.
+   * Cluster scheduler (`slurm`, `pbspro`, `pbs`, `lsf`, `sge`): Nextflow submits every process
+   * through that native Nextflow executor.
    * `local`: processes run on the host Nextflow itself runs on (a single big node).
    */
-  scheduler: 'slurm' | 'local'
+  scheduler: RemoteScheduler
   /**
    * Where the Nextflow head process runs. `login` (default): started on the login node and left
    * running there. `sbatch`: submitted as a Slurm job of its own, for sites that do not allow
@@ -52,6 +83,10 @@ export interface RemoteHpcSettings {
   nextflowConfig?: string
 }
 
-export type RemoteController = 'login' | 'sbatch'
+export type RemoteController = 'login' | 'sbatch' | 'batch'
+
+export function isBatchController(controller: RemoteController | undefined): boolean {
+  return controller === 'batch' || controller === 'sbatch'
+}
 
 export const DEFAULT_REMOTE_RUNTIME: RemoteContainerRuntime = 'singularity'

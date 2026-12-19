@@ -1,4 +1,5 @@
 import type { RemoteRuntimeRootCapabilityProfile } from '../../../shared/remoteRuntimeRootTypes'
+import type { RemoteHostClusterCapabilities } from '../../../shared/remoteDoctorTypes'
 import type { RemoteUploadFileOptions } from '../transfer/remote-upload-types'
 import type {
   RemoteHelperInstallation,
@@ -169,6 +170,7 @@ export interface HostCapabilityProfile {
   probe?: HostCapability
   prerequisites?: HostPrerequisiteCapabilities
   storage?: HostStorageCapabilities
+  cluster?: RemoteHostClusterCapabilities
   runtimeRoot?: RemoteRuntimeRootCapabilityProfile
   toolchain: {
     git: HostCapability

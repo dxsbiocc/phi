@@ -27,7 +27,10 @@ test('only bundled Wrapper is enabled for an SSH project with a remote-safe tool
   assert.match(definition.systemPrompt, /selected SSH host/)
   assert.match(definition.systemPrompt, /wrapper_run for remote submission/)
   assert.match(definition.systemPrompt, /Explicit target: local is rejected/)
-  assert.match(definition.systemPrompt, /Never launch Nextflow or Slurm through Bash/)
+  assert.match(
+    definition.systemPrompt,
+    /Never launch Nextflow or cluster submission commands \(sbatch\/qsub\/bsub\) through Bash/
+  )
   assert.match(definition.systemPrompt, /contract fits[\s\S]*blocked/i)
   assert.match(definition.systemPrompt, /Fail fast[\s\S]*failed.*blocked/i)
   assert.match(definition.systemPrompt, /Never probe outside-project host paths/i)

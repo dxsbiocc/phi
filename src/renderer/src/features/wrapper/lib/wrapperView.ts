@@ -55,12 +55,23 @@ export function wrapperPlanTargetLines(plan: WrapperRunPlan, run?: WrapperRun): 
   ]
   if (remote) {
     lines.push(wrapperCopy.serverDirectory(selected?.remoteRoot ?? wrapperCopy.unbound))
+    const schedulerLabels: Record<string, string> = {
+      slurm: 'Slurm',
+      pbspro: 'PBS Pro',
+      pbs: 'PBS / Torque',
+      lsf: 'LSF',
+      sge: 'SGE'
+    }
     lines.push(
-      wrapperCopy.scheduler(selected?.scheduler === 'slurm' ? 'Slurm' : wrapperCopy.directServer)
+      wrapperCopy.scheduler(
+        (selected?.scheduler && schedulerLabels[selected.scheduler]) || wrapperCopy.directServer
+      )
     )
     lines.push(
       wrapperCopy.nextflowController(
-        selected?.controller === 'sbatch' ? wrapperCopy.sbatchJob : wrapperCopy.loginNode
+        selected?.controller === 'sbatch' || selected?.controller === 'batch'
+          ? wrapperCopy.sbatchJob
+          : wrapperCopy.loginNode
       )
     )
     lines.push(wrapperCopy.containerEnvironment(selected?.runtime ?? wrapperCopy.unspecified))

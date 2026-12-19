@@ -40,7 +40,8 @@ import { errorMessage } from '../../../shared/errorCodes'
 
 export type { EnvironmentBlockerCode, EnvironmentIssueGuidance, EnvironmentRemediationOption }
 
-export type EnvironmentDiagnoseTopic = 'all' | 'nextflow' | 'wsl' | 'managed' | 'remote'
+export type EnvironmentDiagnoseTopic =
+  'all' | 'nextflow' | 'wsl' | 'managed' | 'remote' | 'scheduler'
 
 export interface EnvironmentDiagnosticRemoteHost {
   id: string
@@ -409,7 +410,11 @@ export async function diagnoseLocalEnvironment(
       : []
 
   const remoteProfiles =
-    topic === 'all' || topic === 'remote' || topic === 'nextflow' || topic === 'wsl'
+    topic === 'all' ||
+    topic === 'remote' ||
+    topic === 'scheduler' ||
+    topic === 'nextflow' ||
+    topic === 'wsl'
       ? (options.listRemoteHosts ?? (() => listAvailableRemoteHostProfiles(agentDir)))()
       : []
   const remoteHosts: EnvironmentDiagnosticRemoteHost[] = remoteProfiles.map((host) => ({
