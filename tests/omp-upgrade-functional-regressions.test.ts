@@ -18,6 +18,8 @@ import {
   installProcessOwnershipToolWrapper,
   lookupBackgroundJobToolCallId
 } from '../src/main/agent/engine/phi-extension/extensions/process-ownership'
+import { unwrapOsSandboxBashCommand } from '../src/main/agent/engine/phi-extension/lib/process-ownership-headers'
+import { displayShellJobCommand } from '../src/main/agent/engine/in-process/process-cleanup'
 import { persistSessionEvent } from '../src/main/agent/session/session-event-persistence'
 import { shouldRefreshContextUsageForEvent } from '../src/renderer/src/features/chat/hooks/useContextUsage'
 import {
@@ -270,4 +272,31 @@ test('installProcessOwnershipToolWrapper records bash background job toolCallId 
   } finally {
     clearSessionBackgroundJobToolCalls(sessionId)
   }
+})
+
+test('unwrapOsSandboxBashCommand and displayShellJobCommand strip single-quoted bwrap and sandbox-exec background wrappers', () => {
+  const bwrapQuoted =
+    `'bwrap' '--bind-try' '/tmp' '/tmp' '--die-with-parent' -- /bin/bash -c ` +
+    `'__phi_sb_tmp="\${TMPDIR:-/tmp}"\nunset __phi_sb_tmp __phi_sb_cache\n` +
+    `export PHI_OWNER_SESSION_ID='\\''sess-1'\\''\nexport PHI_OWNER_TOOL_CALL_ID='\\''tc-1'\\''\n` +
+    `/bin/bash -c '\\''echo hi; sleep 30'\\''' &`
+  assert.ok(
+    unwrapOsSandboxBashCommand(bwrapQuoted).includes("export PHI_OWNER_SESSION_ID='sess-1'")
+  )
+  assert.equal(
+    displayShellJobCommand({ process: { command: bwrapQuoted } }),
+    "/bin/bash -c 'echo hi; sleep 30'"
+  )
+
+  const bwrapUnquoted =
+    `/usr/bin/bwrap --bind-try /tmp /tmp -- /bin/bash -c ` +
+    `'unset __phi_sb_tmp __phi_sb_cache\nexport PHI_OWNER_SESSION_ID='\\''sess-2'\\''\npython3 run.py' &`
+  assert.ok(unwrapOsSandboxBashCommand(bwrapUnquoted).includes('python3 run.py'))
+  assert.equal(displayShellJobCommand({ process: { command: bwrapUnquoted } }), 'python3 run.py')
+
+  const seatbelt =
+    `/usr/bin/sandbox-exec -p '(version 1)' /bin/bash -c ` +
+    `'unset __phi_sb_tmp __phi_sb_cache\nexport PHI_OWNER_SESSION_ID='\\''sess-3'\\''\nsleep 30' &`
+  assert.ok(unwrapOsSandboxBashCommand(seatbelt).includes('sleep 30'))
+  assert.equal(displayShellJobCommand({ process: { command: seatbelt } }), 'sleep 30')
 })

@@ -5,7 +5,7 @@ export const PHI_OWNER_TOOL_CALL_ENV = 'PHI_OWNER_TOOL_CALL_ID'
 const OS_SANDBOX_BODY_RE =
   /^__phi_sb_run\(\) \{[\s\S]*?unset __phi_sb_tmp __phi_sb_cache\n([\s\S]*?)\n__phi_sb_rc=\$\?/
 const OS_SANDBOX_BG_BODY_RE =
-  /^(?:\/usr\/bin\/sandbox-exec|\/usr\/bin\/bwrap|bwrap)\b[\s\S]*?\/bin\/bash -c '([\s\S]*?unset __phi_sb_tmp __phi_sb_cache\n([\s\S]*?))'\s*(?:&)?$/
+  /^'?(?:\/usr\/bin\/sandbox-exec|\/usr\/bin\/bwrap|bwrap)'?(?:\s|$)[\s\S]*?\/bin\/bash -c '([\s\S]*?unset __phi_sb_tmp __phi_sb_cache\n([\s\S]*?))'\s*&?$/
 
 export function unwrapOsSandboxBashCommand(command: string): string {
   const match = OS_SANDBOX_BODY_RE.exec(command)
