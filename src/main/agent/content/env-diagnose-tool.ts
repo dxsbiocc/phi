@@ -19,16 +19,23 @@ import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
 
 export const PHI_ENV_DIAGNOSE_DESCRIPTION =
-  'Read-only diagnostic of Phi runtime environments on the active execution target (local machine or connected remote SSH host): OS/arch, CPU/memory/disk resources, WSL2 readiness on Windows, container and workflow runtimes (Nextflow, Docker, Singularity/Apptainer, micromamba, conda/mamba), existing managed environments, configured remote SSH/HPC hosts, and actionable remediation steps.'
+  'Read-only diagnostic of Phi runtime environments on the active execution target (local machine or connected remote SSH/HPC host): OS/arch, CPU/memory/disk resources, HPC node role and detected job schedulers/queues (Slurm, PBSPro/Torque, LSF, SGE), WSL2 readiness on Windows, container and workflow runtimes (Nextflow, Docker, Singularity/Apptainer, micromamba, conda/mamba), existing managed environments, configured remote SSH/HPC hosts, and actionable remediation steps.'
 
-const TOPICS: readonly EnvironmentDiagnoseTopic[] = ['all', 'nextflow', 'wsl', 'managed', 'remote']
+const TOPICS: readonly EnvironmentDiagnoseTopic[] = [
+  'all',
+  'nextflow',
+  'wsl',
+  'managed',
+  'remote',
+  'scheduler'
+]
 
 const PROPERTIES = {
   topic: {
     type: 'string',
     enum: [...TOPICS],
     description:
-      'Optional diagnostic scope: "all" (default), "nextflow", "wsl", "managed", or "remote".'
+      'Optional diagnostic scope: "all" (default), "nextflow", "wsl", "managed", "remote", or "scheduler".'
   },
   ref: {
     type: 'string',

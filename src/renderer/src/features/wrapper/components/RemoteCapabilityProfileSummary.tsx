@@ -281,7 +281,35 @@ export function RemoteCapabilityProfileSummary({
         <GoCpu size={17} aria-hidden="true" />
         <Typography variant="subtitle2">{remoteSetupCopy.capabilityProfile}</Typography>
         <Chip size="small" variant="outlined" label={platformLabel(profile)} />
+        {profile.cluster?.environmentRole && profile.cluster.environmentRole !== 'unknown' && (
+          <Chip
+            size="small"
+            variant="outlined"
+            label={
+              profile.cluster.primaryScheduler
+                ? `${profile.cluster.environmentRole} · ${profile.cluster.primaryScheduler}`
+                : profile.cluster.environmentRole
+            }
+          />
+        )}
       </Stack>
+      {profile.cluster?.queues && profile.cluster.queues.length > 0 && (
+        <Typography variant="caption" color="text.secondary">
+          {remoteSetupCopy.queuesPrefix}
+          {profile.cluster.queues
+            .map((q) => (q.isDefault ? `${q.name}*` : q.name))
+            .join(', ')}
+        </Typography>
+      )}
+      {profile.cluster?.recommendedController && (
+        <Typography variant="caption" color="text.secondary">
+          {remoteSetupCopy.recommendedControllerPrefix}
+          {profile.cluster.recommendedController}
+          {profile.cluster.recommendedControllerReason
+            ? ` — ${profile.cluster.recommendedControllerReason}`
+            : ''}
+        </Typography>
+      )}
       <Typography variant="caption" color="text.secondary">
         {remoteSetupCopy.availableToolsPrefix}
         {tools.available.join(', ') || remoteSetupCopy.noneFound}

@@ -69,6 +69,7 @@ import {
 import type { SessionResourceSnapshot } from './session-resource-input'
 import type { CapabilityActivationController } from './capability-activation'
 import type { ChildMcpProxyCandidate } from './child-mcp-proxy'
+import type { ClusterExecutionEnvContext } from '../phi-extension/lib/cluster-execution-env'
 
 export { shouldRegisterEnvBuildTool }
 
@@ -96,6 +97,7 @@ export async function createSessionToolRegistry(deps: {
   phiAgents: PhiAgentDefinition[]
   onAgentsChanged?: () => void
   capabilityController?: CapabilityActivationController
+  clusterExecutionEnv?: ClusterExecutionEnvContext
   onPlanStepToolReceipt?: (receipt: ToolExecutionReceipt) => void
   directRunContext?: () =>
     | {
@@ -337,6 +339,7 @@ export async function createSessionToolRegistry(deps: {
           enableToolApproval: Boolean(record.enableToolApproval),
           projectBound: Boolean(record.projectBound),
           ...(executionHost === 'ssh' ? { executionHost } : {}),
+          ...(deps.clusterExecutionEnv ? { clusterExecutionEnv: deps.clusterExecutionEnv } : {}),
           ...(runId ? { agentRunId: runId } : {}),
           writeLeases: agentRuns.writeLeases,
           ...(signal ? { signal } : {}),

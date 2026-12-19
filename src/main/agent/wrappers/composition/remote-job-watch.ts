@@ -19,6 +19,7 @@ import { inspectOutputPaths, missingPrimaryOutputs, type PrimaryOutputRecord } f
 import { getPhiAgentDir } from '../../runtime-paths'
 import * as sharedAssets from './shared-assets'
 import { errorMessage } from '../../../../shared/errorCodes'
+import { isClusterSchedulerKind } from '../../../../shared/wrapperRemoteTypes'
 import type { CommonRemoteJobOptions, RemoteJobSnapshot, RemoteTarget } from './remote-job'
 
 const DEFAULT_POLL_MS = 5000
@@ -332,7 +333,8 @@ export async function watchRemoteJob(
     runId: snapshot.runId,
     remoteRunDir: snapshot.remoteRunDir,
     pid: snapshot.pid,
-    ...(snapshot.jobId !== undefined ? { jobId: snapshot.jobId } : {})
+    ...(snapshot.jobId !== undefined ? { jobId: snapshot.jobId } : {}),
+    ...(isClusterSchedulerKind(target.hpc?.scheduler) ? { scheduler: target.hpc.scheduler } : {})
   }
   const state: WatchRuntimeState = {
     session: initial,

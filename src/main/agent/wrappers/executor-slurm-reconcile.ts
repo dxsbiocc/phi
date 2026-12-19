@@ -157,7 +157,9 @@ async function reconcileOneRun(
       // Both controllers verify the run ID and receipt before signalling; Slurm cleanup still
       // runs when the controller already ended, covering a crash between head cancel and sweep.
       const cancellation = await cancelRemoteController(probe, handle, undefined, {
-        cleanupSlurmJobs: run.executor === 'slurm-controller' || run.executor === 'slurm',
+        cleanupSlurmJobs:
+          (run.executor === 'slurm-controller' || run.executor === 'slurm') &&
+          (remote.hpc?.scheduler === undefined || remote.hpc.scheduler === 'slurm'),
         previouslyRequested: true
       })
       if (cancellation.kind === 'unknown') {

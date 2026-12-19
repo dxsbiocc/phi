@@ -4,6 +4,8 @@ import type { ProjectLocation } from '../../../shared/projectLocation'
 import type { RemoteDoctorReport } from '../../../shared/remoteDoctorTypes'
 import {
   DEFAULT_REMOTE_RUNTIME,
+  isBatchController,
+  isClusterSchedulerKind,
   type RemoteContainerRuntime,
   type RemoteController,
   type RemoteHpcSettings
@@ -94,8 +96,8 @@ function remoteProfileMatches(
   runtime: RemoteContainerRuntime
 ): boolean {
   if (profile.executor !== 'remote') return false
-  const scheduler = hpc.scheduler === 'slurm' ? 'slurm' : 'none'
-  const controller = hpc.controller === 'sbatch' ? 'sbatch' : 'detached_ssh'
+  const scheduler = isClusterSchedulerKind(hpc.scheduler) ? 'slurm' : 'none'
+  const controller = isBatchController(hpc.controller) ? 'sbatch' : 'detached_ssh'
   return (
     (profile.scheduler ?? 'none') === scheduler &&
     (profile.controller ?? 'detached_ssh') === controller &&
@@ -104,16 +106,18 @@ function remoteProfileMatches(
 }
 
 function remoteExecutor(hpc: RemoteHpcSettings): Exclude<WrapperExecutor, 'local'> {
-  if (hpc.controller === 'sbatch') return 'slurm-controller'
-  return hpc.scheduler === 'slurm' ? 'slurm' : 'remote-background'
+  if (isBatchController(hpc.controller)) return 'slurm-controller'
+  return isClusterSchedulerKind(hpc.scheduler) ? 'slurm' : 'remote-background'
 }
 
 function requiredDoctorChecks(hpc: RemoteHpcSettings, deferTools = false): string[] {
   const checks = ['ssh', 'sftp', 'path', 'path_read', 'path_write', 'shell']
   if (deferTools) return checks
-  if (hpc.controller !== 'sbatch') checks.push('nextflow', 'java')
+  if (!isBatchController(hpc.controller)) checks.push('nextflow', 'java')
   if (hpc.scheduler === 'slurm') {
     checks.push('slurm_submit', 'slurm_status', 'slurm_detail', 'slurm_cancel')
+  } else if (isClusterSchedulerKind(hpc.scheduler)) {
+    checks.push(`${hpc.scheduler}_submit`, `${hpc.scheduler}_status`, `${hpc.scheduler}_cancel`)
   } else {
     checks.push('runtime')
   }
@@ -196,7 +200,8 @@ export function chooseWrapperTarget(input: WrapperTargetPolicyInput): WrapperTar
       remote.workspaceRoot !== undefined &&
       remote.workspaceRoot !== remoteRoot) ||
     !hpc ||
-    (hpc.controller === 'sbatch' && hpc.scheduler !== 'slurm')
+    (hpc.controller === 'sbatch' && hpc.scheduler !== 'slurm') ||
+    (hpc.controller === 'batch' && hpc.scheduler === 'local')
   ) {
     return blocked(
       'remote_configuration_invalid',

@@ -1,6 +1,10 @@
 import { errorMessage } from '../../../../shared/errorCodes'
 import type { WrapperManifestEngineProfile } from '../../../../shared/wrapperManifestTypes'
-import type { RemoteHpcSettings } from '../../../../shared/wrapperRemoteTypes'
+import {
+  isBatchController,
+  isClusterSchedulerKind,
+  type RemoteHpcSettings
+} from '../../../../shared/wrapperRemoteTypes'
 import { KernelClientError } from '../../engine/kernel-client'
 import { abortErrorFromSignal } from '../../host-requests/missing-tool-prompt'
 import type { Project } from '../../projects'
@@ -22,10 +26,10 @@ import type * as sharedAssets from './shared-assets'
 import { validateWrapperParams } from './validate'
 import type { captureLocalRuntimeProvenance } from '../runtime-provenance'
 
-/** The head process as a Slurm job is `slurm-controller`; on the login node it is `slurm` or `remote-background`. */
+/** The head process as a cluster batch job is `slurm-controller`; on the login node it is `slurm` (cluster) or `remote-background`. */
 export function remoteExecutorName(hpc: RemoteHpcSettings | undefined): WrapperExecutor {
-  if (hpc?.controller === 'sbatch') return 'slurm-controller'
-  return hpc?.scheduler === 'slurm' ? 'slurm' : 'remote-background'
+  if (isBatchController(hpc?.controller)) return 'slurm-controller'
+  return isClusterSchedulerKind(hpc?.scheduler) ? 'slurm' : 'remote-background'
 }
 
 export function compositionProfiles(
@@ -37,9 +41,10 @@ export function compositionProfiles(
     executor: remote ? 'remote' : 'local',
     ...(remote
       ? {
-          scheduler: hpc?.scheduler === 'slurm' ? ('slurm' as const) : ('none' as const),
-          controller:
-            hpc?.controller === 'sbatch' ? ('sbatch' as const) : ('detached_ssh' as const),
+          scheduler: isClusterSchedulerKind(hpc?.scheduler) ? ('slurm' as const) : ('none' as const),
+          controller: isBatchController(hpc?.controller)
+            ? ('sbatch' as const)
+            : ('detached_ssh' as const),
           containerRuntime: runtime
         }
       : {})

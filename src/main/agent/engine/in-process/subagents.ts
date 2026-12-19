@@ -53,6 +53,10 @@ import { PlanHostBlockedError, type PlanCapabilityBlock } from '../../agents/pla
 import { installSpecialistToolCallExtensions } from './specialist-tool-call-extensions'
 import { AGENT_REPORT_PROTOCOL } from '../../agents/report'
 import { buildPhiSpecialistSystemPrompt, filterPersonaContextFile } from '../../main-system-prompt'
+import {
+  formatClusterExecutionEnvBlock,
+  type ClusterExecutionEnvContext
+} from '../phi-extension/lib/cluster-execution-env'
 import { buildEnvBuildTool, shouldRegisterEnvBuildTool } from '../../content/env-build-tool'
 import { buildEnvDiagnoseTool } from '../../content/env-diagnose-tool'
 import { buildEnvRequestTool } from '../../content/env-request-tool'
@@ -183,6 +187,7 @@ export async function createPhiAgentSession(
     enableToolApproval: boolean
     projectBound: boolean
     executionHost?: 'local' | 'ssh'
+    clusterExecutionEnv?: ClusterExecutionEnvContext
     agentRunId?: string
     writeLeases?: WriteLeaseStore
     signal?: AbortSignal
@@ -781,6 +786,15 @@ export async function createPhiAgentSession(
       if (deps.planStep === true) throw new PlanHostBlockedError('model_unavailable')
       throw new Error('No enabled model available for this specialist')
     }
+    const clusterSurface =
+      runtimeDefinition.name === 'Wrapper'
+        ? 'wrapper'
+        : isPlanStep
+          ? 'plan-step'
+          : 'general'
+    const clusterExecutionEnvBlock = deps.clusterExecutionEnv
+      ? formatClusterExecutionEnvBlock(deps.clusterExecutionEnv, clusterSurface)
+      : undefined
     const thinkingLevel = specialistThinkingLevel(runtimeDefinition, parentSession?.thinkingLevel)
     const result = await createAgentSession({
       agentId: `phi-agent-${sessionId}-${randomUUID()}`,
@@ -802,6 +816,7 @@ export async function createPhiAgentSession(
             ? `${runtimeDefinition.systemPrompt}\n\n# Isolated Audit Scratch Directory\nYour isolated writable scratch directory for verification scripts and recomputed outputs is \`${auditScratchDir}\` (\`$PHI_AUDIT_SCRATCH_DIR\`). You may write and execute Python/R/shell verification scripts there to empirically verify numbers, statistics, and binary files (.h5ad, .rds, .bam, .parquet). Never modify, overwrite, or delete any file in the project workspace (\`${sessionCwd}\`).`
             : runtimeDefinition.systemPrompt,
           {
+            ...(clusterExecutionEnvBlock ? { clusterExecutionEnvBlock } : {}),
             ...(runtimeDefinition.invocation === 'host'
               ? {}
               : { reportProtocol: AGENT_REPORT_PROTOCOL })

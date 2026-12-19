@@ -1,3 +1,4 @@
+import { parseClusterCapabilities } from './cluster-probe'
 import type {
   HostCapability,
   HostCapabilityProfile,
@@ -301,6 +302,16 @@ function baseProfile(block: ProbeBlock): ProbedHostCapabilityProfile {
   const { rows } = block
   const helperMissing = (): HostCapability => unavailable(HELPER_MISSING)
   const detectedPlatform = platform(rows)
+  const detectedStorage = storage(block)
+  const detectedToolchain = toolchain(block)
+  const cluster = parseClusterCapabilities(rows, {
+    slowComplete: block.slowStatus === 'complete',
+    sbatchCapability: detectedToolchain.sbatch,
+    moduleCapability: detectedToolchain.module,
+    sharedFileSystem: detectedStorage.sharedFileSystem,
+    containerRuntimes: detectedToolchain.containerRuntimes,
+    condaCapability: detectedToolchain.conda
+  })
   return {
     profileVersion: HOST_CAPABILITY_PROFILE_VERSION,
     platform: detectedPlatform,
@@ -319,8 +330,9 @@ function baseProfile(block: ProbeBlock): ProbedHostCapabilityProfile {
       tar: prerequisite(rows, 'tar'),
       sha256sum: prerequisite(rows, 'sha256sum')
     },
-    storage: storage(block),
-    toolchain: toolchain(block)
+    storage: detectedStorage,
+    cluster,
+    toolchain: detectedToolchain
   }
 }
 

@@ -569,7 +569,9 @@ async function dispatchRemoteCancel(
       remoteRunDir: snapshot.remoteRunDir,
       ...(slurmHead ? { jobId: observed.jobId } : { pid: observed.pid })
     }
-    const cleanupSlurmJobs = run.executor === 'slurm-controller' || run.executor === 'slurm'
+    const cleanupSlurmJobs =
+      (run.executor === 'slurm-controller' || run.executor === 'slurm') &&
+      (remote.hpc?.scheduler === undefined || remote.hpc.scheduler === 'slurm')
     const result = await cancelRemoteController(session, handle, undefined, { cleanupSlurmJobs })
     if (result.kind === 'unknown') {
       throw new Error(

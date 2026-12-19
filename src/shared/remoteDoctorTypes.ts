@@ -1,4 +1,10 @@
-import type { RemoteContainerRuntime, RemoteController } from './wrapperRemoteTypes'
+import type {
+  ClusterSchedulerKind,
+  HostEnvironmentRole,
+  RemoteContainerRuntime,
+  RemoteController,
+  RemoteScheduler
+} from './wrapperRemoteTypes'
 import type {
   RemoteRuntimeRootCapabilityProfile,
   RemoteRuntimeRootCheckResult,
@@ -9,7 +15,7 @@ export interface RemoteDoctorOptions {
   /** Automatic probes stay non-interactive. A manual test omits this and may prompt. */
   userInitiated?: boolean
   scope?: 'connection' | 'workspace' | 'full'
-  scheduler?: 'local' | 'slurm'
+  scheduler?: RemoteScheduler
   controller?: RemoteController
   runtime?: RemoteContainerRuntime
   nextflowBin?: string
@@ -38,6 +44,31 @@ export interface RemoteHostCapability {
   state: RemoteHostCapabilityState
   reason?: string
   version?: string
+}
+
+export interface RemoteHostClusterQueueSummary {
+  name: string
+  isDefault?: boolean
+  maxCpus?: number
+  maxMemoryMiB?: number
+  timeLimit?: string
+}
+
+export interface RemoteHostClusterCapabilities {
+  environmentRole: HostEnvironmentRole
+  insideJob?: {
+    scheduler: ClusterSchedulerKind
+    jobId: string
+  }
+  primaryScheduler?: ClusterSchedulerKind
+  schedulers: Record<ClusterSchedulerKind, RemoteHostCapability>
+  queues?: readonly RemoteHostClusterQueueSummary[]
+  defaultQueue?: string
+  loginMemoryLimitMiB?: number
+  recommendedRuntime?: 'apptainer' | 'singularity' | 'conda' | 'docker'
+  recommendedScheduler?: RemoteScheduler
+  recommendedController?: 'login' | 'batch'
+  recommendedControllerReason?: string
 }
 
 export interface RemoteHostCapabilityProfile {
@@ -72,6 +103,7 @@ export interface RemoteHostCapabilityProfile {
     availableSpace?: RemoteHostCapability
     sharedFileSystem: RemoteHostCapability
   }
+  cluster?: RemoteHostClusterCapabilities
   runtimeRoot?: RemoteRuntimeRootCapabilityProfile
   toolchain: {
     git: RemoteHostCapability

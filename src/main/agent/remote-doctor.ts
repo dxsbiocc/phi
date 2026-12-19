@@ -13,7 +13,7 @@ import { resolveRemoteHpcToolPaths } from './remote-tool-resolution'
 import { getPhiAgentDir } from './runtime-paths'
 import { saveSshHostAvailability } from './ssh-host-availability'
 import type { SshHostAvailabilityStatus } from '../../shared/sshHostAvailability'
-import { DEFAULT_REMOTE_RUNTIME } from '../../shared/wrapperRemoteTypes'
+import { DEFAULT_REMOTE_RUNTIME, isRemoteScheduler } from '../../shared/wrapperRemoteTypes'
 import {
   getCapabilityProfile,
   saveCapabilityProfile
@@ -93,10 +93,10 @@ function normalizedOptions(input: unknown): RemoteDoctorOptions {
     ...(value.scope === 'connection' || value.scope === 'workspace' || value.scope === 'full'
       ? { scope: value.scope }
       : {}),
-    ...(value.scheduler === 'local' || value.scheduler === 'slurm'
-      ? { scheduler: value.scheduler }
-      : {}),
-    ...(value.controller === 'login' || value.controller === 'sbatch'
+    ...(isRemoteScheduler(value.scheduler) ? { scheduler: value.scheduler } : {}),
+    ...(value.controller === 'login' ||
+    value.controller === 'sbatch' ||
+    value.controller === 'batch'
       ? { controller: value.controller }
       : {}),
     ...(value.runtime === 'singularity' || value.runtime === 'conda' || value.runtime === 'docker'

@@ -1,8 +1,10 @@
 import { remoteSetupCopy } from './remoteSetupCopy'
-import type {
-  RemoteContainerRuntime,
-  RemoteController,
-  RemoteHpcSettings
+import {
+  isBatchController,
+  type RemoteContainerRuntime,
+  type RemoteController,
+  type RemoteHpcSettings,
+  type RemoteScheduler
 } from '../../../../../shared/wrapperRemoteTypes'
 
 /**
@@ -14,7 +16,7 @@ export interface HpcDraft {
   controller: RemoteController
   /** Extra sbatch flags for the head job (only used when it is a Slurm job). */
   controllerOptions: string
-  scheduler: 'slurm' | 'local'
+  scheduler: RemoteScheduler
   runtime: RemoteContainerRuntime
   queue: string
   account: string
@@ -67,24 +69,29 @@ function present(value: string): string | undefined {
 }
 
 export function hpcSettingsFromDraft(draft: HpcDraft): RemoteHpcSettings {
-  const slurm = draft.scheduler === 'slurm'
+  const isCluster = draft.scheduler !== 'local'
   const queueSize = Number(draft.queueSize)
   const setupCommands = draft.setupText
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
-  const headOptions = draft.controller === 'sbatch' ? present(draft.controllerOptions) : undefined
+  const controller: RemoteController = !isCluster
+    ? 'login'
+    : draft.scheduler !== 'slurm' && draft.controller === 'sbatch'
+      ? 'batch'
+      : draft.controller
+  const headOptions = isBatchController(controller) ? present(draft.controllerOptions) : undefined
   return {
     scheduler: draft.scheduler,
     runtime: draft.runtime,
-    controller: draft.controller,
+    controller,
     ...(headOptions ? { controllerOptions: headOptions } : {}),
-    ...(slurm && present(draft.queue) ? { queue: present(draft.queue) } : {}),
-    ...(slurm && present(draft.account) ? { account: present(draft.account) } : {}),
-    ...(slurm && present(draft.clusterOptions)
+    ...(isCluster && present(draft.queue) ? { queue: present(draft.queue) } : {}),
+    ...(isCluster && present(draft.account) ? { account: present(draft.account) } : {}),
+    ...(isCluster && present(draft.clusterOptions)
       ? { clusterOptions: present(draft.clusterOptions) }
       : {}),
-    ...(slurm && Number.isInteger(queueSize) && queueSize > 0 ? { queueSize } : {}),
+    ...(isCluster && Number.isInteger(queueSize) && queueSize > 0 ? { queueSize } : {}),
     ...(present(draft.singularityCacheDir)
       ? { singularityCacheDir: present(draft.singularityCacheDir) }
       : {}),
@@ -96,14 +103,17 @@ export function hpcSettingsFromDraft(draft: HpcDraft): RemoteHpcSettings {
 
 /** The first problem with the draft, in the words shown to the user, or null. */
 export function hpcDraftError(draft: HpcDraft): string | null {
-  if (draft.scheduler === 'local' && draft.controller === 'sbatch') {
+  if (draft.scheduler === 'local' && isBatchController(draft.controller)) {
+    return remoteSetupCopy.directControllerError
+  }
+  if (draft.scheduler !== 'slurm' && draft.controller === 'sbatch') {
     return remoteSetupCopy.directControllerError
   }
   if (draft.queueSize.trim()) {
     const size = Number(draft.queueSize)
     if (!Number.isInteger(size) || size <= 0) return remoteSetupCopy.queueSizeError
   }
-  if (draft.controller === 'sbatch' && present(draft.controllerOptions)) {
+  if (isBatchController(draft.controller) && present(draft.controllerOptions)) {
     if (!draft.controllerOptions.trim().startsWith('-')) {
       return remoteSetupCopy.controllerOptionsError
     }

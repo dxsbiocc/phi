@@ -149,6 +149,46 @@ function formatRemoteHostReportSummary(
     )
   }
 
+  if (remote.cluster) {
+    const c = remote.cluster
+    const roleLabel =
+      c.environmentRole === 'hpc-login'
+        ? 'HPC 登录节点'
+        : c.environmentRole === 'hpc-compute'
+          ? `HPC 计算节点${c.insideJob ? `（${c.insideJob.scheduler} job ${c.insideJob.jobId}）` : ''}`
+          : c.environmentRole === 'workstation'
+            ? '独立服务器/工作站'
+            : '未知'
+    const detected = Object.entries(c.schedulers)
+      .filter(([, cap]) => cap.state !== 'unavailable')
+      .map(([kind, cap]) => `${kind}=${cap.state}${cap.version ? `(${cap.version})` : ''}`)
+    lines.push(
+      `集群与调度环境：角色=${roleLabel}，检测到调度器=${detected.length > 0 ? detected.join('，') : '无'}` +
+        (c.recommendedScheduler ? `，推荐调度器=${c.recommendedScheduler}` : '') +
+        (c.recommendedController ? `，推荐控制节点=${c.recommendedController}` : '') +
+        (c.recommendedRuntime ? `，推荐运行时=${c.recommendedRuntime}` : '')
+    )
+    if (c.recommendedControllerReason) {
+      lines.push(`控制节点建议理由：${c.recommendedControllerReason}`)
+    }
+    if (c.queues && c.queues.length > 0) {
+      const queueText = c.queues
+        .map((q) => {
+          const meta = [
+            q.isDefault ? '默认' : '',
+            q.maxCpus ? `${q.maxCpus}c` : '',
+            q.maxMemoryMiB ? `${Math.round(q.maxMemoryMiB / 1024)}GiB` : '',
+            q.timeLimit ?? ''
+          ]
+            .filter(Boolean)
+            .join('/')
+          return meta ? `${q.name}(${meta})` : q.name
+        })
+        .join('，')
+      lines.push(`可用队列/分区：${queueText}`)
+    }
+  }
+
   if (remote.managedEnvironments.length > 0) {
     lines.push(`远程受管理环境（${remote.managedEnvironments.length}）：`)
     for (const env of remote.managedEnvironments) {

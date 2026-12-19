@@ -1,5 +1,11 @@
 import { errorMessage } from '../../../shared/errorCodes'
+import type { RemoteHostClusterCapabilities } from '../../../shared/remoteDoctorTypes'
 import { DEFAULT_REMOTE_RUNTIME_ROOT } from '../remote-runtime-root'
+import {
+  CLUSTER_FAST_PROBE_SNIPPET,
+  CLUSTER_SLOW_PROBE_SNIPPET,
+  parseClusterCapabilities
+} from '../workspace-host/cluster-probe'
 import {
   shellQuote,
   type RemoteConnectionConfig,
@@ -62,6 +68,7 @@ export interface EnvironmentDiagnosticRemoteHostProbe {
   workspaceDisk?: { path: string; freeBytes: number; totalBytes: number }
   tools: RemoteHostRuntimeToolStatus[]
   managedEnvironments: RemoteHostManagedEnvironmentEntry[]
+  cluster?: RemoteHostClusterCapabilities
   probeError?: string
   probedAt: string
   cached?: boolean
@@ -117,6 +124,18 @@ function cloneProbe(
       ...env,
       interpreters: [...env.interpreters]
     })),
+    ...(probe.cluster
+      ? {
+          cluster: {
+            ...probe.cluster,
+            ...(probe.cluster.insideJob ? { insideJob: { ...probe.cluster.insideJob } } : {}),
+            schedulers: { ...probe.cluster.schedulers },
+            ...(probe.cluster.queues
+              ? { queues: probe.cluster.queues.map((q) => ({ ...q })) }
+              : {})
+          }
+        }
+      : {}),
     cached
   }
 }
@@ -175,6 +194,10 @@ export function buildRemoteHostProbeScript(input: {
 
   return [
     `printf '%s\\n' ${shellQuote(REMOTE_DIAGNOSE_BEGIN_SENTINEL)}`,
+    'phi_emit() { printf \'%s=%s\\n\' "$1" "$2"; }',
+    'phi_tmp_dir="${TMPDIR:-/tmp}/.phi-remote-diag-$$"',
+    'if ! mkdir "$phi_tmp_dir" 2>/dev/null; then phi_tmp_dir=""; fi',
+    'trap \'if [ -n "$phi_tmp_dir" ]; then rm -rf "$phi_tmp_dir" 2>/dev/null || true; fi\' 0 1 2 3 15',
     `printf 'OS=%s\\n' "$(uname -s 2>/dev/null || true)"`,
     `printf 'ARCH=%s\\n' "$(uname -m 2>/dev/null || true)"`,
     `phi_cpus=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || true)`,
@@ -282,6 +305,15 @@ export function buildRemoteHostProbeScript(input: {
     '    [ "$phi_env_count" -ge 64 ] && break',
     '  done',
     'fi',
+    'phi_fs_target="${phi_ws:-$HOME}"',
+    'phi_fs=$(stat -f -c %T "$phi_fs_target" 2>/dev/null || stat -f %T "$phi_fs_target" 2>/dev/null || true)',
+    'case "$phi_fs" in',
+    '  nfs*|NFS*|cifs*|smb*|afs*|lustre*|gpfs*|panfs*|ceph*|fuse.sshfs*) phi_emit storage.shared 1 ;;',
+    '  ext*|xfs*|btrfs*|tmpfs*|overlay*|apfs*|ufs*) phi_emit storage.shared 0 ;;',
+    'esac',
+    CLUSTER_FAST_PROBE_SNIPPET,
+    CLUSTER_SLOW_PROBE_SNIPPET,
+    'phi_probe_cluster',
     `printf '%s\\n' ${shellQuote(REMOTE_DIAGNOSE_END_SENTINEL)}`
   ].join('\n')
 }
@@ -400,6 +432,7 @@ export function parseRemoteHostProbeOutput(
 
   const toolMap = new Map<RemoteHostRuntimeToolId, RemoteHostRuntimeToolStatus>()
   const managedEnvironments: RemoteHostManagedEnvironmentEntry[] = []
+  const clusterRows = new Map<string, string>()
 
   for (const rawLine of bodyLines) {
     const eqIndex = rawLine.indexOf('=')
@@ -422,6 +455,8 @@ export function parseRemoteHostProbeOutput(
     } else if (key === 'ENV') {
       const env = parseEnvRow(value)
       if (env) managedEnvironments.push(env)
+    } else if (key.startsWith('cluster.') || key === 'storage.shared') {
+      clusterRows.set(key, value.trim())
     }
   }
 
@@ -429,6 +464,34 @@ export function parseRemoteHostProbeOutput(
     const entry = toolMap.get(id)
     return entry ? [entry] : []
   })
+  const hasClusterSignal = [...clusterRows.keys()].some((k) => k.startsWith('cluster.'))
+  const toolCap = (id: RemoteHostRuntimeToolId) =>
+    toolMap.get(id)?.status === 'ready'
+      ? ({ state: 'available' } as const)
+      : ({ state: 'unavailable' } as const)
+  const sharedVal = clusterRows.get('storage.shared')
+  const cluster = hasClusterSignal
+    ? parseClusterCapabilities(clusterRows, {
+        slowComplete: true,
+        sharedFileSystem:
+          sharedVal === '1'
+            ? { state: 'available' }
+            : sharedVal === '0'
+              ? { state: 'unavailable' }
+              : undefined,
+        containerRuntimes: {
+          docker: toolCap('docker'),
+          singularity: toolCap('singularity'),
+          apptainer: toolCap('apptainer')
+        },
+        condaCapability:
+          toolMap.get('conda')?.status === 'ready' ||
+          toolMap.get('mamba')?.status === 'ready' ||
+          toolMap.get('micromamba')?.status === 'ready'
+            ? { state: 'available' }
+            : { state: 'unavailable' }
+      })
+    : undefined
   const totalMemoryBytes = memTotalKb !== undefined ? memTotalKb * 1024 : undefined
   const effectiveAvailKb = memAvailableKb ?? memFreeKb
   const availableMemoryBytes = effectiveAvailKb !== undefined ? effectiveAvailKb * 1024 : undefined
@@ -451,7 +514,8 @@ export function parseRemoteHostProbeOutput(
     ...(availableMemoryBytes !== undefined ? { availableMemoryBytes } : {}),
     ...(workspaceDisk ? { workspaceDisk } : {}),
     tools,
-    managedEnvironments
+    managedEnvironments,
+    ...(cluster ? { cluster } : {})
   }
 }
 

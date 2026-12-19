@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 
+import { detectLocalClusterCapabilities } from './cluster-probe'
 import { createLocalExecution } from './local-exec'
 import { createLocalFileSystem } from './local-fs'
 import type {
@@ -11,11 +12,15 @@ import type {
   WorkspaceWatch
 } from './types'
 
-function localTool(names: readonly string[]): HostCapability {
+function hasLocalCommand(name: string): boolean {
   const finder = process.platform === 'win32' ? 'where.exe' : 'which'
+  const result = spawnSync(finder, [name], { stdio: 'ignore', timeout: 1000 })
+  return result.status === 0
+}
+
+function localTool(names: readonly string[]): HostCapability {
   for (const name of names) {
-    const result = spawnSync(finder, [name], { stdio: 'ignore', timeout: 1000 })
-    if (result.status === 0) return { state: 'available' }
+    if (hasLocalCommand(name)) return { state: 'available' }
   }
   return { state: 'unavailable', reason: `${names.join(' or ')} was not found` }
 }
@@ -46,6 +51,7 @@ export class LocalHost implements WorkspaceHost {
       pty: unavailable(),
       watch: unavailable(),
       forwardPort: unavailable(),
+      cluster: detectLocalClusterCapabilities(hasLocalCommand),
       toolchain: {
         git: localTool(['git']),
         nextflow: localTool(['nextflow']),

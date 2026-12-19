@@ -215,6 +215,7 @@ export type RemoteRuntimePromptContext = {
   micromambaStatus: 'installed' | 'not-installed' | 'outdated' | 'unusable' | 'unchecked'
   ripgrepStatus: 'system' | 'managed' | 'not-installed'
   micromambaPathLabel?: string
+  clusterExecutionEnvBlock?: string
 }
 
 type PersonaContextFiles = {
@@ -355,6 +356,7 @@ export function buildPhiMainSystemPrompt(
     allowMemoryUrl?: boolean
     activeTools?: ReadonlySet<string>
     runtimeEnvironmentsBlock?: string
+    clusterExecutionEnvBlock?: string
     executionProfile?: Pick<ExecutionProfile, 'platform' | 'hostKind' | 'wrapperSupported'>
   } = {}
 ): string[] {
@@ -363,6 +365,7 @@ export function buildPhiMainSystemPrompt(
     .filter(Boolean)
   const persona = options.personaMarkdown?.trim()
   const envBlock = options.runtimeEnvironmentsBlock?.trim()
+  const clusterBlock = options.clusterExecutionEnvBlock?.trim()
   const envPolicyBlock = options.executionProfile
     ? MAIN_PROMPT_MODULES[selectEnvironmentPromptModuleKey(options.executionProfile)]
     : undefined
@@ -372,6 +375,7 @@ export function buildPhiMainSystemPrompt(
     buildPhiCoreRole(options.activeTools, wrapperSupported),
     ...workModePromptBlocks(options.workMode, options.activeTools),
     ...(envPolicyBlock ? [envPolicyBlock] : []),
+    ...(clusterBlock ? [clusterBlock] : []),
     ...(envBlock ? [envBlock] : []),
     ...(persona ? [renderPromptModule('role/user-persona', { PERSONA_MARKDOWN: persona })] : []),
     ...runtimePrompt,
@@ -385,13 +389,15 @@ export function buildPhiMainSystemPrompt(
 export function buildPhiSpecialistSystemPrompt(
   defaultPrompt: string[],
   specialistPrompt: string,
-  options: { reportProtocol?: string } = {}
+  options: { reportProtocol?: string; clusterExecutionEnvBlock?: string } = {}
 ): string[] {
   const runtimePrompt = defaultPrompt
     .map((block) => sanitizeRuntimePromptBlock(block))
     .filter(Boolean)
+  const clusterBlock = options.clusterExecutionEnvBlock?.trim()
   return [
     `${MAIN_PROMPT_MODULES['role/specialist-preamble']}\n\n${specialistPrompt.trim()}`,
+    ...(clusterBlock ? [clusterBlock] : []),
     ...(options.reportProtocol ? [options.reportProtocol] : []),
     ...runtimePrompt
   ]
@@ -418,7 +424,13 @@ export function buildPhiRemoteProjectSystemPrompt(
   return [
     ...buildPhiMainSystemPrompt(
       defaultPrompt.map((block) => block.replaceAll(anchorCwd, remoteRoot)),
-      { ...options, executionProfile: remoteProfile }
+      {
+        ...options,
+        executionProfile: remoteProfile,
+        ...(options.runtime?.clusterExecutionEnvBlock
+          ? { clusterExecutionEnvBlock: options.runtime.clusterExecutionEnvBlock }
+          : {})
+      }
     ),
     renderPromptModule('env/remote-ssh-workspace', {
       REMOTE_ROOT_JSON: JSON.stringify(remoteRoot),
