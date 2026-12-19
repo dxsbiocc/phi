@@ -1,6 +1,6 @@
 import { chatCopy } from '../../features/chat/lib/chatCopy'
 import { chatEventCopy } from '../../features/chat/lib/chatEventCopy'
-import { useUiLanguage } from '../../lib/i18n'
+import { getUiLanguage, useUiLanguage } from '../../lib/i18n'
 import { Box, Button, Typography } from '@mui/material'
 import { memo, type ReactNode } from 'react'
 import { splitPhiProtocolSegments } from '../../lib/phiProtocolTags'
@@ -85,6 +85,33 @@ function chatBubblePropsEqual(prev: ChatBubbleProps, next: ChatBubbleProps): boo
   )
 }
 
+function formatCompactionTimeoutDuration(ms: number): string {
+  const isZh = getUiLanguage() === 'zh-CN'
+  if (ms >= 60_000) {
+    const minutes = Math.round(ms / 60_000)
+    return isZh ? `${minutes} 分钟` : `${minutes}m`
+  }
+  const seconds = Math.max(1, Math.round(ms / 1000))
+  return isZh ? `${seconds} 秒` : `${seconds}s`
+}
+
+function formatCompactionFailureDetail(raw: string): { summary: string; hasExtraDetail: boolean } {
+  const timeoutMatch = /timed out after (\d+)ms/i.exec(raw)
+  if (timeoutMatch) {
+    const ms = Number(timeoutMatch[1])
+    return {
+      summary: chatCopy.compactionTimeoutSummary(formatCompactionTimeoutDuration(ms)),
+      hasExtraDetail: true
+    }
+  }
+  const stripped = raw.replace(/^\[[A-Z0-9_:-]+\]\s*/, '').trim()
+  const singleLine = firstLine(stripped)
+  return {
+    summary: singleLine || firstLine(raw),
+    hasExtraDetail: stripped.length === 0 || stripped.includes('\n') || stripped !== raw
+  }
+}
+
 export const ChatBubble = memo(function ChatBubble({
   message,
   userMessageState,
@@ -115,6 +142,45 @@ export const ChatBubble = memo(function ChatBubble({
 
   if (message.contextCompaction) {
     const failed = message.role === 'error'
+    if (failed) {
+      const detailMatch = message.content.match(/^(?:上下文压缩失败|Context compaction failed)\s*[：:]\s*([\s\S]+)$/)
+      const rawDetail = detailMatch?.[1]?.trim() || ''
+      if (rawDetail) {
+        const { summary, hasExtraDetail } = formatCompactionFailureDetail(rawDetail)
+        if (hasExtraDetail) {
+          return (
+            <NoticeRow
+              level="error"
+              title={chatCopy.contextCompactionFailed}
+              detail={summary}
+              onContentResize={onContentResize}
+            >
+              <NoticeBody text={rawDetail} />
+            </NoticeRow>
+          )
+        }
+        const Icon = PhiIcons.state.blocked
+        return (
+          <Box
+            role="alert"
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 0.75,
+              minWidth: 0,
+              px: 0.5,
+              py: 0.5,
+              color: 'error.main'
+            }}
+          >
+            <Icon aria-hidden sx={{ fontSize: 16, flexShrink: 0 }} />
+            <Typography component="span" variant="body2" noWrap>
+              {chatEventCopy.compactionFailure(summary)}
+            </Typography>
+          </Box>
+        )
+      }
+    }
     const Icon = failed ? PhiIcons.state.blocked : PhiIcons.action.refresh
     return (
       <Box

@@ -1987,6 +1987,7 @@ function App(): React.JSX.Element {
     activeQueuedPrompts,
     queuePromptText,
     removeQueuedPrompt,
+    clearQueuedPrompts,
     restoreQueuedPrompt,
     dequeueQueuedPrompt,
     moveQueuedPromptsToSession,
@@ -4336,6 +4337,7 @@ function App(): React.JSX.Element {
             onSendQueuedPrompt={onSendQueuedPrompt}
             onEditQueuedPrompt={onEditQueuedPrompt}
             onRemoveQueuedPrompt={removeQueuedPrompt}
+            onClearQueuedPrompts={clearQueuedPrompts}
             onOpenLocalPath={onOpenLocalPath}
             onOpenWebUrl={onOpenWebUrl}
             onJumpToNotebookCell={onJumpToAnalysisNotebookCell}

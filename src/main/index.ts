@@ -3172,6 +3172,9 @@ function openStartupSplash(): ReturnType<typeof createStartupSplashWindow> {
   )
 }
 
+declare const __PHI_BUILD_COMMIT__: string | undefined
+declare const __PHI_BUILD_TIME__: string | undefined
+
 function runStartupMaintenance(): void {
   const removedLogs = cleanupOldLogs()
   try {
@@ -3183,7 +3186,19 @@ function runStartupMaintenance(): void {
       metadata: { error: errorMessage(error) }
     })
   }
-  writeAppLog({ event: 'app_started', metadata: { removedOldLogs: removedLogs } })
+  const buildCommit =
+    typeof __PHI_BUILD_COMMIT__ === 'string' ? __PHI_BUILD_COMMIT__ : 'unknown'
+  const buildTime = typeof __PHI_BUILD_TIME__ === 'string' ? __PHI_BUILD_TIME__ : 'unknown'
+  writeAppLog({
+    event: 'app_started',
+    metadata: {
+      removedOldLogs: removedLogs,
+      version: app.getVersion(),
+      commit: buildCommit,
+      buildTime,
+      packaged: app.isPackaged
+    }
+  })
   logServerConnections()
   migrateEnablementFromHistory(['create-wrapper'], { agentDir: AGENT_DIR })
   void warmOfficialRegistryCachesInBackground(AGENT_DIR)

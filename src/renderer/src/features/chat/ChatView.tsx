@@ -3,7 +3,7 @@ import { useUiLanguage } from '../../lib/i18n'
 import { useSessionStore } from '../../stores/sessionStore'
 import { agentEventTranscript } from '../../lib/agentEventReducer'
 import type { ChatHistoryPagingControls } from './lib/historyPagingUi'
-import { Box, IconButton, Paper, Stack, Typography } from '@mui/material'
+import { Box, Button, CircularProgress, IconButton, Paper, Stack, Typography } from '@mui/material'
 import {
   useMemo,
   useCallback,
@@ -153,6 +153,7 @@ type ViewProps = {
   /** Returns the original text after App removes the prompt and restores its images. */
   onEditQueuedPrompt?: (id: string) => string | undefined
   onRemoveQueuedPrompt?: (id: string) => void
+  onClearQueuedPrompts?: () => void
   onOpenLocalPath?: (path: string, pathKind: LocalPathKind) => void
   onOpenWebUrl?: (url: string) => void
   onJumpToNotebookCell?: (target: NotebookCellJumpTarget) => void
@@ -238,6 +239,7 @@ function ChatView({
   onSendQueuedPrompt,
   onEditQueuedPrompt,
   onRemoveQueuedPrompt,
+  onClearQueuedPrompts,
   onOpenLocalPath,
   onOpenWebUrl,
   onJumpToNotebookCell,
@@ -485,6 +487,25 @@ function ChatView({
               request={pendingUserInteraction}
               onRespond={onRespondUserInteraction}
             />
+            {contextCompacting ? (
+              <Box
+                role="status"
+                aria-live="polite"
+                sx={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 0.75,
+                  px: 1,
+                  pb: 0.75,
+                  color: 'text.secondary'
+                }}
+              >
+                <CircularProgress size={14} aria-hidden />
+                <Typography component="span" variant="body2">
+                  {chatCopy.compacting}
+                </Typography>
+              </Box>
+            ) : null}
             {queuedPrompts.length > 0 && (
               <Paper
                 variant="outlined"
@@ -492,11 +513,31 @@ function ChatView({
                 sx={{ width: '100%', mb: 1, borderRadius: 2, p: 1.25 }}
               >
                 <Stack spacing={0.75}>
-                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
-                    {queuedPromptsPaused
-                      ? chatCopy.valuePausedResumesAfterANewMessageIsSent(queuedPrompts.length)
-                      : chatCopy.valueQueued(queuedPrompts.length)}
-                  </Typography>
+                  <Box
+                    sx={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 1
+                    }}
+                  >
+                    <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
+                      {queuedPromptsPaused
+                        ? chatCopy.valuePausedResumesAfterANewMessageIsSent(queuedPrompts.length)
+                        : chatCopy.valueQueued(queuedPrompts.length)}
+                    </Typography>
+                    {onClearQueuedPrompts ? (
+                      <Button
+                        size="small"
+                        variant="text"
+                        color="inherit"
+                        onClick={onClearQueuedPrompts}
+                        sx={{ minWidth: 0, px: 0.75, py: 0.25, color: 'text.secondary' }}
+                      >
+                        {chatCopy.clearQueue}
+                      </Button>
+                    ) : null}
+                  </Box>
                   {queuedPrompts.map((item) => (
                     <Box
                       key={item.id}
