@@ -21,23 +21,21 @@ interface SplitFileReferencesResult {
   body: string
 }
 
+function skipBlankLines(lines: string[], startIndex: number): number {
+  let index = startIndex
+  while (index < lines.length && lines[index]?.trim() === '') index += 1
+  return index
+}
+
 function splitLeadingFileReferences(rawInput: string): SplitFileReferencesResult | null {
   const lines = rawInput.split(/\r?\n/)
-  let lineIndex = 0
-
-  while (lineIndex < lines.length && lines[lineIndex]?.trim() === '') {
-    lineIndex += 1
-  }
+  let lineIndex = skipBlankLines(lines, 0)
 
   const firstLine = lines[lineIndex]
-  if (firstLine === undefined) {
-    return null
-  }
+  if (firstLine === undefined) return null
 
   const headerMatch = FILE_REFERENCE_HEADER_RE.exec(firstLine)
-  if (!headerMatch) {
-    return null
-  }
+  if (!headerMatch) return null
 
   const hasInlineRefs = Boolean(headerMatch[1]?.trim())
   lineIndex += 1
@@ -48,18 +46,11 @@ function splitLeadingFileReferences(rawInput: string): SplitFileReferencesResult
     lineIndex += 1
   }
 
-  if (!hasInlineRefs && bulletCount === 0) {
-    return null
-  }
+  if (!hasInlineRefs && bulletCount === 0) return null
 
   const headerEndLine = lineIndex
-  while (lineIndex < lines.length && lines[lineIndex]?.trim() === '') {
-    lineIndex += 1
-  }
-
-  if (lineIndex >= lines.length) {
-    return null
-  }
+  lineIndex = skipBlankLines(lines, lineIndex)
+  if (lineIndex >= lines.length) return null
 
   const headerBlock = lines.slice(0, headerEndLine).join('\n').trim()
   const body = lines.slice(lineIndex).join('\n')
