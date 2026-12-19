@@ -40,7 +40,8 @@ import { errorMessage } from '../../../shared/errorCodes'
 
 export type { EnvironmentBlockerCode, EnvironmentIssueGuidance, EnvironmentRemediationOption }
 
-export type EnvironmentDiagnoseTopic = 'all' | 'nextflow' | 'wsl' | 'managed' | 'remote' | 'scheduler'
+export type EnvironmentDiagnoseTopic =
+  'all' | 'nextflow' | 'wsl' | 'managed' | 'remote' | 'scheduler'
 
 export interface EnvironmentDiagnosticRemoteHost {
   id: string

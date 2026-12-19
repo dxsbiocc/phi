@@ -130,9 +130,7 @@ function cloneProbe(
             ...probe.cluster,
             ...(probe.cluster.insideJob ? { insideJob: { ...probe.cluster.insideJob } } : {}),
             schedulers: { ...probe.cluster.schedulers },
-            ...(probe.cluster.queues
-              ? { queues: probe.cluster.queues.map((q) => ({ ...q })) }
-              : {})
+            ...(probe.cluster.queues ? { queues: probe.cluster.queues.map((q) => ({ ...q })) } : {})
           }
         }
       : {}),
@@ -465,10 +463,10 @@ export function parseRemoteHostProbeOutput(
     return entry ? [entry] : []
   })
   const hasClusterSignal = [...clusterRows.keys()].some((k) => k.startsWith('cluster.'))
-  const toolCap = (id: RemoteHostRuntimeToolId) =>
-    toolMap.get(id)?.status === 'ready'
-      ? ({ state: 'available' } as const)
-      : ({ state: 'unavailable' } as const)
+  const toolCap = (
+    id: RemoteHostRuntimeToolId
+  ): { readonly state: 'available' | 'unavailable' } =>
+    toolMap.get(id)?.status === 'ready' ? { state: 'available' } : { state: 'unavailable' }
   const sharedVal = clusterRows.get('storage.shared')
   const cluster = hasClusterSignal
     ? parseClusterCapabilities(clusterRows, {

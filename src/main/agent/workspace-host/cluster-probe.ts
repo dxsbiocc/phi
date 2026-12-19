@@ -246,7 +246,8 @@ function parseQueues(
     for (let i = 0; i < MAX_QUEUES; i++) {
       const raw = rows.get(`${prefix}${i}`)
       if (!raw) continue
-      const [rawName = '', rawDefault = '0', rawCpus = '', rawMem = '', rawTime = ''] = raw.split('|')
+      const [rawName = '', rawDefault = '0', rawCpus = '', rawMem = '', rawTime = ''] =
+        raw.split('|')
       const name = rawName.trim()
       if (!name || seen.has(name)) continue
       seen.add(name)
@@ -389,7 +390,8 @@ function deriveRecommendedController(input: {
   if (input.environmentRole === 'hpc-compute') {
     return {
       controller: 'login',
-      reason: 'Already inside a compute-node allocation; run the Nextflow controller directly in this job.'
+      reason:
+        'Already inside a compute-node allocation; run the Nextflow controller directly in this job.'
     }
   }
   if (input.loginMemoryLimitMiB !== undefined && input.loginMemoryLimitMiB <= 4096) {

@@ -130,7 +130,9 @@ export function formatClusterExecutionEnvBlock(
     attrs.push(`detected_scheduler="${context.detectedScheduler}"`)
   }
   if (context.insideJob) {
-    attrs.push(`inside_job="${context.insideJob.scheduler}:${sanitizeAttr(context.insideJob.jobId)}"`)
+    attrs.push(
+      `inside_job="${context.insideJob.scheduler}:${sanitizeAttr(context.insideJob.jobId)}"`
+    )
   }
   if (context.configuredScheduler) {
     attrs.push(`configured_scheduler="${context.configuredScheduler}"`)

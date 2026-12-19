@@ -263,7 +263,11 @@ test('production-default wiring injects <phi_execution_env> into Main, Remote RP
         ]
       )
     )
-    saveCapabilityProfile({ hostAlias: 'hpc-cluster', projectRoot: '/scratch/lab/proj' }, probed, tempDir)
+    saveCapabilityProfile(
+      { hostAlias: 'hpc-cluster', projectRoot: '/scratch/lab/proj' },
+      probed,
+      tempDir
+    )
 
     // 1. Main session (remote SSH with local-configured scheduler on HPC login node)
     const remoteContext = buildClusterExecutionEnvContext({
@@ -275,7 +279,10 @@ test('production-default wiring injects <phi_execution_env> into Main, Remote RP
     const mainPrompt = buildPhiMainSystemPrompt(['base runtime'], {
       clusterExecutionEnvBlock: formatClusterExecutionEnvBlock(remoteContext, 'main')
     }).join('\n\n')
-    assert.match(mainPrompt, /<phi_execution_env [^>]*target="remote"[^>]*role="hpc-login"[^>]*detected_scheduler="slurm"/)
+    assert.match(
+      mainPrompt,
+      /<phi_execution_env [^>]*target="remote"[^>]*role="hpc-login"[^>]*detected_scheduler="slurm"/
+    )
     assert.match(mainPrompt, /Do not run heavy CPU\/memory computation directly in shell/)
 
     // 2. Remote RPC Main session (resolveRemoteRuntimePromptContext -> rpcPromptPolicy -> buildPhiRemoteProjectSystemPrompt)
@@ -283,7 +290,12 @@ test('production-default wiring injects <phi_execution_env> into Main, Remote RP
       {
         hostProfileId: 'host-hpc',
         canonicalRoot: '/scratch/lab/proj',
-        hpcSettings: { scheduler: 'slurm', controller: 'login', runtime: 'singularity', queue: 'cpu' }
+        hpcSettings: {
+          scheduler: 'slurm',
+          controller: 'login',
+          runtime: 'singularity',
+          queue: 'cpu'
+        }
       },
       tempDir,
       {
@@ -315,7 +327,10 @@ test('production-default wiring injects <phi_execution_env> into Main, Remote RP
       '/scratch/lab/proj',
       { runtime: validatedPolicy.runtime }
     ).join('\n\n')
-    assert.match(remoteMainPrompt, /<phi_execution_env [^>]*detected_scheduler="slurm"[^>]*configured_scheduler="slurm"/)
+    assert.match(
+      remoteMainPrompt,
+      /<phi_execution_env [^>]*detected_scheduler="slurm"[^>]*configured_scheduler="slurm"/
+    )
 
     // 3. Wrapper subagent (remote loadRemoteWrapperAgent + local Wrapper.md)
     const remoteWrapper = loadRemoteWrapperAgent(join(process.cwd(), 'resources', 'agents'))
@@ -323,9 +338,15 @@ test('production-default wiring injects <phi_execution_env> into Main, Remote RP
     const wrapperPrompt = buildPhiSpecialistSystemPrompt(['base'], remoteWrapper.systemPrompt, {
       clusterExecutionEnvBlock: formatClusterExecutionEnvBlock(remoteContext, 'wrapper')
     }).join('\n\n')
-    assert.match(wrapperPrompt, /<phi_execution_env [^>]*detected_scheduler="slurm"[^>]*configured_scheduler="local"/)
+    assert.match(
+      wrapperPrompt,
+      /<phi_execution_env [^>]*detected_scheduler="slurm"[^>]*configured_scheduler="local"/
+    )
     assert.match(wrapperPrompt, /Do not hard-block lightweight test runs, but warn the caller/)
-    const localWrapperMd = readFileSync(join(process.cwd(), 'resources', 'agents', 'Wrapper.md'), 'utf8')
+    const localWrapperMd = readFileSync(
+      join(process.cwd(), 'resources', 'agents', 'Wrapper.md'),
+      'utf8'
+    )
     assert.match(localWrapperMd, /<phi_execution_env>/)
 
     // 4. General & PlanStep subagents
@@ -459,8 +480,14 @@ test('multi-scheduler batch controller generates native PBS/LSF/SGE scripts and 
   assert.match(sge.script, /#\$ -A acc1/)
 
   assert.equal(parseBatchControllerJobId('pbspro', '12345.pbs-server\n'), '12345.pbs-server')
-  assert.equal(parseBatchControllerJobId('lsf', 'Job <98765> is submitted to queue <normal>.\n'), '98765')
-  assert.equal(parseBatchControllerJobId('sge', 'Your job 54321 ("phi-run_42") has been submitted\n'), '54321')
+  assert.equal(
+    parseBatchControllerJobId('lsf', 'Job <98765> is submitted to queue <normal>.\n'),
+    '98765'
+  )
+  assert.equal(
+    parseBatchControllerJobId('sge', 'Your job 54321 ("phi-run_42") has been submitted\n'),
+    '54321'
+  )
 
   assert.throws(
     () => controllerFor({ scheduler: 'local', controller: 'batch' }),
@@ -485,7 +512,8 @@ test('regression: non-Slurm batch controller uses batch executor, SGE qstat -j, 
   const fakeSession = {
     exec: async (command: string) => {
       commands.push(command)
-      if (command.startsWith('qstat -j ')) return { code: 0, stdout: 'job_number: 54321\n', stderr: '' }
+      if (command.startsWith('qstat -j '))
+        return { code: 0, stdout: 'job_number: 54321\n', stderr: '' }
       if (command.startsWith('qstat -f ')) {
         return { code: 0, stdout: 'Job Id: 12345.pbs\n    job_state = R\n', stderr: '' }
       }
@@ -555,7 +583,10 @@ test('regression: CLUSTER_SLOW_PROBE_SNIPPET ignores slurm-torque qsub and slurm
     }
     writeExe('sbatch', '#!/bin/sh\necho "slurm 17.11.9-2"\n')
     writeExe('sinfo', '#!/bin/sh\necho "cpu*|up|48|515177|infinite"\n')
-    writeExe('qsub', '#!/usr/bin/perl -w\n# qsub - submit a batch job in familar pbs/Grid Engine format.\n')
+    writeExe(
+      'qsub',
+      '#!/usr/bin/perl -w\n# qsub - submit a batch job in familar pbs/Grid Engine format.\n'
+    )
     writeExe('bsub', '#!/usr/bin/perl -w\n# bsub - submit jobs in familar openlava format.\n')
 
     const script = [

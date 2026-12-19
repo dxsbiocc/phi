@@ -10,12 +10,17 @@ import { readCapabilityProfile } from '../../workspace-host/capability-profile-s
 import { detectLocalClusterCapabilities } from '../../workspace-host/cluster-probe'
 import {
   buildClusterExecutionEnvContext,
+  formatClusterExecutionEnvBlock,
   type ClusterExecutionEnvContext
 } from '../phi-extension/lib/cluster-execution-env'
 
 const LOCAL_CLUSTER_CACHE_TTL_MS = 30_000
 let localClusterCache:
-  | { readonly key: string; readonly expiresAt: number; readonly value: RemoteHostClusterCapabilities }
+  | {
+      readonly key: string
+      readonly expiresAt: number
+      readonly value: RemoteHostClusterCapabilities
+    }
   | undefined
 
 function createPathCommandChecker(pathEnv: string | undefined): (name: string) => boolean {
@@ -45,7 +50,10 @@ function localClusterCacheKey(env: NodeJS.ProcessEnv): string {
   ].join('\0')
 }
 
-function readStringField(record: Record<string, unknown>, keys: readonly string[]): string | undefined {
+function readStringField(
+  record: Record<string, unknown>,
+  keys: readonly string[]
+): string | undefined {
   for (const key of keys) {
     const value = record[key]
     if (typeof value === 'string' && value.trim().length > 0) return value.trim()
@@ -104,10 +112,7 @@ export function resolveSessionClusterExecutionEnv(input: {
     const profile = hostProfileId ? getRemoteHostProfile(hostProfileId, agentDir) : undefined
     const capabilityProfile =
       profile && projectRoot
-        ? readCapabilityProfile(
-            { hostAlias: profile.hostAlias, projectRoot },
-            { agentDir }
-          )
+        ? readCapabilityProfile({ hostAlias: profile.hostAlias, projectRoot }, { agentDir })
         : undefined
     const hpcSettings = resolveSavedHpcSettings(projectId, hostProfileId, projectRoot)
     return buildClusterExecutionEnvContext({
@@ -146,4 +151,22 @@ export function resolveSessionClusterExecutionEnv(input: {
     target: 'local',
     cluster: localCluster
   })
+}
+
+export function formatMainClusterPromptOption(context: ClusterExecutionEnvContext | undefined): {
+  clusterExecutionEnvBlock?: string
+} {
+  return context
+    ? { clusterExecutionEnvBlock: formatClusterExecutionEnvBlock(context, 'main') }
+    : {}
+}
+
+export function formatSpecialistClusterPromptOption(
+  context: ClusterExecutionEnvContext | undefined,
+  agentName: string,
+  isPlanStep: boolean
+): { clusterExecutionEnvBlock?: string } {
+  if (!context) return {}
+  const surface = agentName === 'Wrapper' ? 'wrapper' : isPlanStep ? 'plan-step' : 'general'
+  return { clusterExecutionEnvBlock: formatClusterExecutionEnvBlock(context, surface) }
 }

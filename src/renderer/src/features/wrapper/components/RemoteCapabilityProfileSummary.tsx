@@ -296,9 +296,7 @@ export function RemoteCapabilityProfileSummary({
       {profile.cluster?.queues && profile.cluster.queues.length > 0 && (
         <Typography variant="caption" color="text.secondary">
           {remoteSetupCopy.queuesPrefix}
-          {profile.cluster.queues
-            .map((q) => (q.isDefault ? `${q.name}*` : q.name))
-            .join(', ')}
+          {profile.cluster.queues.map((q) => (q.isDefault ? `${q.name}*` : q.name)).join(', ')}
         </Typography>
       )}
       {profile.cluster?.recommendedController && (

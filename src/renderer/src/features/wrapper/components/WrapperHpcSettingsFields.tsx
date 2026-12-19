@@ -78,7 +78,9 @@ export function WrapperHpcSettingsFields({
         <TextField
           size="small"
           fullWidth
-          label={slurm ? remoteSetupCopy.controllerSbatchOptions : remoteSetupCopy.controllerBatchOptions}
+          label={
+            slurm ? remoteSetupCopy.controllerSbatchOptions : remoteSetupCopy.controllerBatchOptions
+          }
           value={value.controllerOptions}
           onChange={(event) => onChange({ ...value, controllerOptions: event.target.value })}
           placeholder={slurm ? '--time=7-00:00:00 --mem=8G' : '-l walltime=48:00:00'}
@@ -163,7 +165,9 @@ export function WrapperHpcSettingsFields({
             <TextField
               size="small"
               fullWidth
-              label={slurm ? remoteSetupCopy.extraSbatchOptions : remoteSetupCopy.extraClusterOptions}
+              label={
+                slurm ? remoteSetupCopy.extraSbatchOptions : remoteSetupCopy.extraClusterOptions
+              }
               value={value.clusterOptions}
               onChange={(event) => onChange({ ...value, clusterOptions: event.target.value })}
               placeholder="--qos=normal"

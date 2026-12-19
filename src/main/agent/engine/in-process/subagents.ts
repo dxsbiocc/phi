@@ -53,10 +53,8 @@ import { PlanHostBlockedError, type PlanCapabilityBlock } from '../../agents/pla
 import { installSpecialistToolCallExtensions } from './specialist-tool-call-extensions'
 import { AGENT_REPORT_PROTOCOL } from '../../agents/report'
 import { buildPhiSpecialistSystemPrompt, filterPersonaContextFile } from '../../main-system-prompt'
-import {
-  formatClusterExecutionEnvBlock,
-  type ClusterExecutionEnvContext
-} from '../phi-extension/lib/cluster-execution-env'
+import type { ClusterExecutionEnvContext } from '../phi-extension/lib/cluster-execution-env'
+import { formatSpecialistClusterPromptOption } from './cluster-env-helper'
 import { buildEnvBuildTool, shouldRegisterEnvBuildTool } from '../../content/env-build-tool'
 import { buildEnvDiagnoseTool } from '../../content/env-diagnose-tool'
 import { buildEnvRequestTool } from '../../content/env-request-tool'
@@ -294,6 +292,7 @@ export async function createPhiAgentSession(
   const isOsSandboxFilesystemActive = (): boolean =>
     osSandbox?.enforcesFilesystemBoundary === true &&
     getSessionPolicySnapshot(sessionId)?.permissionMode !== 'full'
+  const lockedInPlanModeAtStart = !isPlanStep && deps.parent()?.session.getPlanModeState()?.enabled === true
   const extensionHost = createInProcessExtensionHost({
     cwd: sessionCwd,
     agentDir: deps.agentDir,
@@ -319,12 +318,10 @@ export async function createPhiAgentSession(
       if (override) pendingSandboxOverrides.record(request.toolCallId, override)
     },
     ...(auditScratchDir ? { extraAllowedWriteRoots: [auditScratchDir] } : {}),
-    planModeActive: () => deps.parent()?.session.getPlanModeState()?.enabled === true,
+    planModeActive: () => lockedInPlanModeAtStart,
     environmentBinding: () => liveBinding
   })
-  // Guards and approval run via tool_call hooks against the clean model input;
-  // process ownership, active environmentBinding, and audit scratch env are
-  // applied non-mutatingly at tool execution time via installProcessOwnershipToolWrapper.
+  // Guards and approval run via tool_call hooks; ownership/env are applied at execution time.
   let lastPlanCapabilityBlock: PlanCapabilityBlock | undefined
   let unresolvedLoopBlock: PlanCapabilityBlock | undefined
   const planStepReceiptExtension = buildSubagentPlanStepReceiptExtension(deps)
@@ -344,6 +341,7 @@ export async function createPhiAgentSession(
     : undefined
   const toolCallFactories = [
     ...createSpecialistExtensions(extensionConfig, extensionHost, {
+      ...(isPlanStep ? { skipPlanReviewGuard: true } : {}),
       ...(deps.writeLeases ? { writeLeases: deps.writeLeases } : {}),
       ...(deps.planStep === true
         ? {
@@ -786,15 +784,6 @@ export async function createPhiAgentSession(
       if (deps.planStep === true) throw new PlanHostBlockedError('model_unavailable')
       throw new Error('No enabled model available for this specialist')
     }
-    const clusterSurface =
-      runtimeDefinition.name === 'Wrapper'
-        ? 'wrapper'
-        : isPlanStep
-          ? 'plan-step'
-          : 'general'
-    const clusterExecutionEnvBlock = deps.clusterExecutionEnv
-      ? formatClusterExecutionEnvBlock(deps.clusterExecutionEnv, clusterSurface)
-      : undefined
     const thinkingLevel = specialistThinkingLevel(runtimeDefinition, parentSession?.thinkingLevel)
     const result = await createAgentSession({
       agentId: `phi-agent-${sessionId}-${randomUUID()}`,
@@ -816,7 +805,11 @@ export async function createPhiAgentSession(
             ? `${runtimeDefinition.systemPrompt}\n\n# Isolated Audit Scratch Directory\nYour isolated writable scratch directory for verification scripts and recomputed outputs is \`${auditScratchDir}\` (\`$PHI_AUDIT_SCRATCH_DIR\`). You may write and execute Python/R/shell verification scripts there to empirically verify numbers, statistics, and binary files (.h5ad, .rds, .bam, .parquet). Never modify, overwrite, or delete any file in the project workspace (\`${sessionCwd}\`).`
             : runtimeDefinition.systemPrompt,
           {
-            ...(clusterExecutionEnvBlock ? { clusterExecutionEnvBlock } : {}),
+            ...formatSpecialistClusterPromptOption(
+              deps.clusterExecutionEnv,
+              runtimeDefinition.name,
+              isPlanStep
+            ),
             ...(runtimeDefinition.invocation === 'host'
               ? {}
               : { reportProtocol: AGENT_REPORT_PROTOCOL })

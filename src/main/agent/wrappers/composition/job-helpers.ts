@@ -41,7 +41,9 @@ export function compositionProfiles(
     executor: remote ? 'remote' : 'local',
     ...(remote
       ? {
-          scheduler: isClusterSchedulerKind(hpc?.scheduler) ? ('slurm' as const) : ('none' as const),
+          scheduler: isClusterSchedulerKind(hpc?.scheduler)
+            ? ('slurm' as const)
+            : ('none' as const),
           controller: isBatchController(hpc?.controller)
             ? ('sbatch' as const)
             : ('detached_ssh' as const),

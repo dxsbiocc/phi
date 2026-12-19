@@ -212,7 +212,9 @@ function createBatchController(scheduler: ClusterSchedulerKind): RunController {
       const result = await session.exec(submitCommandFor(scheduler, scriptPath))
       if (result.code !== 0) {
         const prefix =
-          scheduler === 'slurm' ? 'sbatch refused the job' : `${scheduler} refused the controller job`
+          scheduler === 'slurm'
+            ? 'sbatch refused the job'
+            : `${scheduler} refused the controller job`
         const reason = `${prefix}: ${(result.stderr || result.stdout).trim()}`
         await session.writeTextFile(
           joinRemote(layout.runDir, REMOTE_LAUNCH_ERROR_FILE),

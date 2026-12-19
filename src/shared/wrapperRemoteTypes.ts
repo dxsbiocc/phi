@@ -27,10 +27,7 @@ export const REMOTE_SCHEDULER_KINDS: readonly RemoteScheduler[] = [
 ] as const
 
 export function isClusterSchedulerKind(value: unknown): value is ClusterSchedulerKind {
-  return (
-    typeof value === 'string' &&
-    (CLUSTER_SCHEDULER_KINDS as readonly string[]).includes(value)
-  )
+  return typeof value === 'string' && (CLUSTER_SCHEDULER_KINDS as readonly string[]).includes(value)
 }
 
 export function isRemoteScheduler(value: unknown): value is RemoteScheduler {

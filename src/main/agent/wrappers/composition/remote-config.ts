@@ -186,10 +186,7 @@ function hasExplicitRunResources(resources: WrapperRunResources | undefined): bo
   )
 }
 
-export function schedulerAccountOption(
-  scheduler: ClusterSchedulerKind,
-  account: string
-): string {
+export function schedulerAccountOption(scheduler: ClusterSchedulerKind, account: string): string {
   const trimmed = account.trim()
   if (!trimmed) return ''
   if (scheduler === 'slurm') return `--account=${trimmed}`
@@ -197,7 +194,9 @@ export function schedulerAccountOption(
   return `-A ${trimmed}`
 }
 
-export function schedulerRequiredCommands(scheduler: RemoteScheduler | undefined): readonly string[] {
+export function schedulerRequiredCommands(
+  scheduler: RemoteScheduler | undefined
+): readonly string[] {
   if (!scheduler || scheduler === 'local') return []
   if (scheduler === 'slurm') return ['sbatch', 'squeue', 'scontrol', 'scancel']
   if (scheduler === 'lsf') return ['bsub', 'bjobs', 'bkill']
