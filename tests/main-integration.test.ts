@@ -5018,6 +5018,7 @@ async function harness(
     './agent/session/manifest-cache',
     './agent/session/message-text',
     './agent/session/phi-timeline-messages',
+    './agent/session/private-recovery-file',
     './agent/session/session-event-log',
     './agent/session/session-history-page',
     './agent/session/session-path',
