@@ -110,17 +110,32 @@ function redact(scope: Scope, value: unknown, safeResultKeys = false): unknown {
     const output: Record<string, unknown> = Object.create(null)
     for (const { key, item, redactedKey } of entries) {
       const base = unsafe.has(redactedKey) ? `[${redactedKey}]` : redactedKey
-      let name = base
-      if (base !== key) {
-        let suffix = 2
-        while (reserved.has(name) || Object.hasOwn(output, name)) name = `${base} (${suffix++})`
-      }
+      const name = uniqueRedactedKey(base, key, reserved, output)
       output[name] = redact(scope, item, safeResultKeys)
     }
     return output
   }
   return value
 }
+function uniqueRedactedKey(
+  base: string,
+  originalKey: string,
+  reserved: ReadonlySet<string>,
+  output: Record<string, unknown>
+): string {
+  if (base === originalKey) return base
+  let name = base
+  let suffix = 2
+  while (reserved.has(name) || Object.hasOwn(output, name)) name = `${base} (${suffix++})`
+  return name
+}
+
+function rememberSensitiveEnv(scope: Scope, env: Record<string, unknown> | undefined): void {
+  for (const [key, value] of Object.entries(env ?? {})) {
+    if (/KEY|TOKEN|PASSWORD|SECRET|AUTH/i.test(key)) remember(scope, value)
+  }
+}
+
 function credentialSecrets(scope: Scope, ctx: Awaited<ReturnType<typeof getContext>>): void {
   for (const { credential } of ctx.authStorage.credentials.list()) {
     if (credential.type === 'api_key') remember(scope, credential.key)
@@ -360,8 +375,7 @@ async function create(params: Record<string, unknown>): Promise<DesktopMcpCreate
         configs[name] = { ...config, headerPolicy: 'origin-locked' as const }
       } else {
         configs[name] = config
-        for (const [key, value] of Object.entries(config.env ?? {}))
-          if (/KEY|TOKEN|PASSWORD|SECRET|AUTH/i.test(key)) remember(scope, value)
+        rememberSensitiveEnv(scope, config.env)
       }
     }
     credentialSecrets(scope, ctx)

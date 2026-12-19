@@ -493,38 +493,46 @@ interface ArtifactLocationInput {
   readonly localById: ReadonlyMap<string, string[]>
 }
 
+function singleArtifactMatch(matches: readonly string[] | undefined): string {
+  if (!matches?.length) verificationFailure('ASSET_MISSING')
+  if (matches.length !== 1) verificationFailure('FILE_INVALID')
+  return matches[0]
+}
+
+function resolveShakeArtifactLocation(
+  input: ArtifactLocationInput,
+  shakeRegions: readonly SessionShakeReference[]
+): { assetDir: string; name: string; relName: string } {
+  const { id, directory, byId, localDirectory, localById } = input
+  const hasSpill = shakeRegions.some((region) => region.spill)
+  const hasLegacy = shakeRegions.some((region) => !region.spill)
+  if (hasSpill && hasLegacy) verificationFailure('FILE_INVALID')
+  const name = singleArtifactMatch(hasSpill ? localById.get(id) : byId.get(id))
+  const expectedName = hasSpill ? id + '.log' : id + '.shake.log'
+  if (name !== expectedName) verificationFailure('FILE_INVALID')
+  return {
+    assetDir: hasSpill ? localDirectory : directory,
+    name,
+    relName: hasSpill ? 'local/' + name : name
+  }
+}
+
 function resolveArtifactLocation(input: ArtifactLocationInput): {
   assetDir: string
   name: string
   relName: string
 } {
   const { id, shakeRegions, directory, byId, localDirectory, localById } = input
-  if (shakeRegions) {
-    const hasSpill = shakeRegions.some((region) => region.spill)
-    const hasLegacy = shakeRegions.some((region) => !region.spill)
-    if (hasSpill && hasLegacy) verificationFailure('FILE_INVALID')
-    const matches = (hasSpill ? localById.get(id) : byId.get(id)) ?? []
-    if (!matches.length) verificationFailure('ASSET_MISSING')
-    if (matches.length !== 1) verificationFailure('FILE_INVALID')
-    const expectedName = hasSpill ? id + '.log' : id + '.shake.log'
-    if (matches[0] !== expectedName) verificationFailure('FILE_INVALID')
-    return {
-      assetDir: hasSpill ? localDirectory : directory,
-      name: matches[0],
-      relName: hasSpill ? 'local/' + matches[0] : matches[0]
-    }
-  }
+  if (shakeRegions) return resolveShakeArtifactLocation(input, shakeRegions)
   const rootMatches = byId.get(id) ?? []
   const localMatches = localById.get(id) ?? []
   if (rootMatches.length && localMatches.length) verificationFailure('FILE_INVALID')
   const useLocal = localMatches.length > 0
-  const matches = useLocal ? localMatches : rootMatches
-  if (!matches.length) verificationFailure('ASSET_MISSING')
-  if (matches.length !== 1) verificationFailure('FILE_INVALID')
+  const name = singleArtifactMatch(useLocal ? localMatches : rootMatches)
   return {
     assetDir: useLocal ? localDirectory : directory,
-    name: matches[0],
-    relName: useLocal ? 'local/' + matches[0] : matches[0]
+    name,
+    relName: useLocal ? 'local/' + name : name
   }
 }
 
