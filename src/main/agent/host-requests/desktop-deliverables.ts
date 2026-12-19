@@ -31,6 +31,14 @@ interface DesktopDeliverablesOptions {
   sendPlanReceipt: (event: Record<string, unknown>) => void
 }
 
+type DeliverableCandidateInput =
+  | string
+  | {
+      readonly path: string
+      readonly description?: string
+      readonly requireModifiedSinceRun?: boolean
+    }
+
 type DesktopDeliverables = Pick<
   ReturnType<typeof createDeliverablesPresentation<StoredSessionEvent>>,
   'handlePresentFilesRequest' | 'presentScriptArtifacts'
@@ -43,7 +51,7 @@ type DesktopDeliverables = Pick<
   finalizeDeliverables(
     context: { promptRun: DeliverablesPromptRun & { session?: { runtimeSessionId: string } } },
     signal: AbortSignal,
-    candidates: readonly (string | { readonly path: string; readonly description?: string })[]
+    candidates: readonly DeliverableCandidateInput[]
   ): Promise<void>
 }
 
@@ -85,8 +93,14 @@ export function createDesktopDeliverables(
     },
     files: {
       validateLocal: validatePresentedFiles,
-      validateRemote: (identity, value, signal) =>
-        validateRemotePresentedFiles(identity, value, { connectHost: options.connectHost, signal }),
+      validateRemote: (identity, value, signal, validationOptions) =>
+        validateRemotePresentedFiles(identity, value, {
+          connectHost: options.connectHost,
+          signal,
+          ...(validationOptions?.requireModifiedSinceMsByPath
+            ? { requireModifiedSinceMsByPath: validationOptions.requireModifiedSinceMsByPath }
+            : {})
+        }),
       statSize: (path) => statSync(path).size
     },
     timeline: {
@@ -120,7 +134,7 @@ export function createDesktopDeliverables(
     async finalizeDeliverables(
       context: { promptRun: DeliverablesPromptRun & { session?: { runtimeSessionId: string } } },
       signal: AbortSignal,
-      candidates: readonly (string | { readonly path: string; readonly description?: string })[]
+      candidates: readonly DeliverableCandidateInput[]
     ): Promise<void> {
       const { promptRun } = context
       const runtimeSessionId = promptRun.session?.runtimeSessionId
@@ -131,11 +145,14 @@ export function createDesktopDeliverables(
         candidates,
         signal
       )
+      const unexpectedRejections =
+        result?.rejected.filter((item) => item.reason !== 'File was not modified during this run')
+          .length ?? 0
       reportRejections(
         'prompt_deliverables_rejected',
         promptRun.phiSessionId,
         promptRun.runId,
-        result?.rejected.length ?? 0
+        unexpectedRejections
       )
     }
   }

@@ -1,5 +1,6 @@
 import { isRecord } from '../../../shared/guards'
 import { isStreamedErrorText } from '../../../shared/streamErrorText'
+import { isOpaqueExecutionTool } from '../deliverables/run-artifact-ledger'
 import type {
   SessionEventPersistenceDeps,
   SessionEventPersistenceRun
@@ -163,6 +164,37 @@ interface AssistantContentPart {
   endedAtMs: number
 }
 
+function recordPendingProviderToolCall(
+  run: SessionEventPersistenceRun,
+  summary: Record<string, unknown>,
+  part: Record<string, unknown>,
+  endedAtMs: number,
+  deps: SessionEventPersistenceDeps
+): void {
+  if (typeof part.id !== 'string') return
+  const toolName = typeof part.name === 'string' ? part.name : 'tool'
+  const persistedArgs = toolArgsForPersistence(toolName, part.arguments)
+  if (isOpaqueExecutionTool(toolName)) {
+    run.opaqueExecution ??= {}
+    run.opaqueExecution.startedAtMs ??= endedAtMs
+  }
+  run.pendingProviderToolCalls.set(part.id, {
+    toolName,
+    args: persistedArgs,
+    ...deps.shared.createdAtFromSummary(summary)
+  })
+  if (run.persistedToolCallIds.has(part.id)) return
+  run.persistedToolCallIds.add(part.id)
+  deps.storage.appendSessionEvent(run.phiSessionId, {
+    type: 'tool_call_started',
+    runId: run.runId,
+    toolCallId: part.id,
+    toolName,
+    args: persistedArgs,
+    ...deps.shared.createdAtFromSummary(summary)
+  })
+}
+
 function persistAssistantContentPart(
   run: SessionEventPersistenceRun,
   summary: Record<string, unknown>,
@@ -200,24 +232,9 @@ function persistAssistantContentPart(
     })
     return true
   }
-  if (part.type !== 'toolCall' || typeof part.id !== 'string') return false
-  const toolName = typeof part.name === 'string' ? part.name : 'tool'
-  const persistedArgs = toolArgsForPersistence(toolName, part.arguments)
-  run.pendingProviderToolCalls.set(part.id, {
-    toolName,
-    args: persistedArgs,
-    ...deps.shared.createdAtFromSummary(summary)
-  })
-  if (run.persistedToolCallIds.has(part.id)) return false
-  run.persistedToolCallIds.add(part.id)
-  deps.storage.appendSessionEvent(run.phiSessionId, {
-    type: 'tool_call_started',
-    runId: run.runId,
-    toolCallId: part.id,
-    toolName,
-    args: persistedArgs,
-    ...deps.shared.createdAtFromSummary(summary)
-  })
+  if (part.type === 'toolCall') {
+    recordPendingProviderToolCall(run, summary, part, endedAtMs, deps)
+  }
   return false
 }
 

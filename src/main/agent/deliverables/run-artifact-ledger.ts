@@ -7,6 +7,7 @@ import { isRecord } from '../../../shared/guards'
 export interface FinalDeliverableCandidate {
   readonly path: string
   readonly description?: string
+  readonly requireModifiedSinceRun?: boolean
 }
 
 const MAX_DELIVERABLE_DESCRIPTION_CHARS = 160
@@ -28,6 +29,26 @@ const WRITE_TOOL_NAMES = new Set([
   'notebook_delete_cell',
   'notebook_run_all',
   'notebook_run_cell'
+])
+
+const OPAQUE_EXECUTION_TOOL_NAMES = new Set([
+  'bash',
+  'shell',
+  'sh',
+  'exec',
+  'eval',
+  'terminal',
+  'run_command',
+  'execute_command',
+  'run_terminal_cmd',
+  'python',
+  'r',
+  'rscript',
+  'skill_run',
+  'notebook_exec',
+  'notebook_run_all',
+  'notebook_run_cell',
+  'wrapper'
 ])
 
 const EXCLUDED_SEGMENTS = new Set([
@@ -62,24 +83,41 @@ const DELIVERABLE_EXTENSIONS = new Set([
   '.zip',
   '.gz',
   '.tar',
+  '.parquet',
   '.bed',
   '.gff',
   '.gtf',
   '.vcf',
   '.bam',
+  '.bw',
+  '.bigwig',
+  '.fasta',
+  '.fa',
+  '.pdb',
+  '.cif',
+  '.h5',
+  '.hdf5',
   '.h5ad',
   '.rds',
   '.rdata'
 ])
 
 const PHI_AGENT_RESULT_RE = /<phi_agent_result>\s*([\s\S]*?)\s*<\/phi_agent_result>/giu
-const DELIVERABLES_SECTION_HEADING_RE =
-  /^(?:#{1,4}\s*)?(?:\*{1,2})?(?:final\s+)?(?:deliverables?|key\s+outputs?|output\s+files?|generated\s+files?|交付文件|交付物|最终交付|输出结果|生成文件)(?:\*{1,2})?\s*[:：]?\s*$/iu
+const DELIVERABLES_LABEL_GROUP =
+  '(?:final\\s+)?(?:deliverables?|key\\s+outputs?|output\\s+files?|result\\s+files?|generated\\s+files?|交付文件|交付物|最终交付|输出文件|输出结果|结果文件|产物文件|导出文件|生成文件)'
+const DELIVERABLES_SECTION_HEADING_RE = new RegExp(
+  `^(?:#{1,4}\\s*)?(?:\\*{1,2})?${DELIVERABLES_LABEL_GROUP}\\s*[:：]?(?:\\*{1,2})?\\s*[:：]?\\s*$`,
+  'iu'
+)
+const INLINE_DELIVERABLES_LABEL_RE = new RegExp(
+  `^(?:\\s*(?:[-*•+]|\\d+[.)])\\s+)?(?:#{1,4}\\s*)?(?:\\*{1,2})?${DELIVERABLES_LABEL_GROUP}(?:(?:\\*{1,2})?\\s*[:：]|[:：]\\s*\\*{1,2})\\s*\\S`,
+  'iu'
+)
 const OTHER_SECTION_HEADING_RE = /^(?:#{1,4}\s+\S|(?:\*{2})[^*\r\n]+(?:\*{2})\s*[:：]?\s*$)/u
 const LIST_ITEM_PREFIX_RE = /^\s*(?:[-*•+]|\d+[.)])\s+(.+)$/u
 const LINE_ANCHOR_SUFFIX_RE = /(?:#L?\d+(?:[-:]L?\d+)?|:\d+(?:[-:]\d+)?)$/i
 const LINE_TOKEN_RE =
-  /\[([^\]]*)\]\(([^)\s]+)\)|`([^`\r\n]{1,512})`|((?:\.\/)?(?:[\w.-]+\/)*[\w.-]+\.(?:md|pdf|png|svg|jpe?g|webp|tsv|csv|xlsx?|docx|pptx|html?|ipynb|json|txt|zip|gz|tar|bed|gff|gtf|vcf|bam|h5ad|rds|rdata))/giu
+  /\[([^\]]*)\]\(([^)\s]+)\)|`([^`\r\n]{1,512})`|((?:\.\/)?(?:[\w.-]+\/)*[\w.-]+\.(?:md|pdf|png|svg|jpe?g|webp|tsv|csv|xlsx?|docx|pptx|html?|ipynb|json|txt|zip|gz|tar|parquet|bed|gff|gtf|vcf|bam|bw|bigwig|fasta|fa|pdb|cif|h5|hdf5|h5ad|rds|rdata))/giu
 
 function stripFencedCodeBlocks(text: string): string {
   const kept: string[] = []
@@ -110,6 +148,19 @@ function stripFencedCodeBlocks(text: string): string {
 function isWriteLikeTool(toolName: string): boolean {
   const lower = toolName.trim().toLowerCase()
   return WRITE_TOOL_NAMES.has(lower) || lower.startsWith('notebook_')
+}
+
+/**
+ * Tools that execute external processes, scripts, or delegated work capable of
+ * creating/modifying workspace files without declaring output paths in tool args.
+ */
+export function isOpaqueExecutionTool(toolName: string): boolean {
+  const lower = toolName.trim().toLowerCase()
+  return (
+    OPAQUE_EXECUTION_TOOL_NAMES.has(lower) ||
+    lower.startsWith('wrapper_') ||
+    lower.startsWith('agent_')
+  )
 }
 
 function hasAllowedRelativeSegments(posixPath: string): boolean {
@@ -313,7 +364,7 @@ function candidateFromLineToken(
   if (!rawCandidate) return undefined
   if (tokenMatch[4] && tokenMatch.index > 0) {
     const prevChar = scanTarget[tokenMatch.index - 1]
-    if (!/[\s([{"'：:，,;；]/u.test(prevChar)) return undefined
+    if (!/[\s([{"'：:，,;；*|—–\p{Script=Han}]/u.test(prevChar)) return undefined
   }
   const normalized = normalizeCandidatePath(rawCandidate, workspaceRoots)
   return normalized && hasDeliverableExtension(normalized) ? normalized : undefined
@@ -386,10 +437,17 @@ function extractOrderedMentions(
       inDeliverablesSection = true
       continue
     }
-    if (inDeliverablesSection && OTHER_SECTION_HEADING_RE.test(trimmed)) {
+    const inlineDeliverableLine = INLINE_DELIVERABLES_LABEL_RE.test(rawLine)
+    if (!inlineDeliverableLine && inDeliverablesSection && OTHER_SECTION_HEADING_RE.test(trimmed)) {
       inDeliverablesSection = false
     }
-    scanMentionsOnLine(rawLine, inDeliverablesSection, mentions, byKey, workspaceRoots)
+    scanMentionsOnLine(
+      rawLine,
+      inDeliverablesSection || inlineDeliverableLine,
+      mentions,
+      byKey,
+      workspaceRoots
+    )
   }
   return mentions
 }
@@ -420,45 +478,87 @@ export function resolveExplicitDeliverablePath(
   return resolveUniqueProducedPath(normalized, [...producedPaths]) ?? normalized
 }
 
+export interface ExtractFinalReplyDeliverablesOptions {
+  /**
+   * When true (an opaque execution tool like bash/Wrapper/subagent completed during the run),
+   * deliverable-extension mentions outside the explicit write ledger or Deliverables sections
+   * are emitted with `requireModifiedSinceRun: true` so host filesystem validation can verify
+   * they were actually created/modified during this run while filtering out read-only inputs.
+   */
+  readonly includeUnverifiedMentions?: boolean
+}
+
+function partitionDeliverableCandidates(
+  mentions: readonly ExtractedMention[],
+  producedList: readonly string[],
+  includeUnverified: boolean
+): {
+  trusted: Array<{ order: number; candidate: FinalDeliverableCandidate }>
+  unverified: Array<{ order: number; candidate: FinalDeliverableCandidate }>
+} {
+  const trusted: Array<{ order: number; candidate: FinalDeliverableCandidate }> = []
+  const unverified: Array<{ order: number; candidate: FinalDeliverableCandidate }> = []
+  const seen = new Set<string>()
+
+  for (const [order, mention] of mentions.entries()) {
+    const matchedInLedger =
+      producedList.length > 0 ? resolveUniqueProducedPath(mention.path, producedList) : undefined
+    const trustedPath =
+      matchedInLedger ?? (mention.inDeliverablesSection ? mention.path : undefined)
+    const targetPath = trustedPath ?? (includeUnverified ? mention.path : undefined)
+    if (!targetPath) continue
+    const key = targetPath.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    const candidate: FinalDeliverableCandidate = {
+      path: targetPath,
+      ...(mention.description ? { description: mention.description } : {}),
+      ...(trustedPath ? {} : { requireModifiedSinceRun: true })
+    }
+    ;(trustedPath ? trusted : unverified).push({ order, candidate })
+  }
+  return { trusted, unverified }
+}
+
 /**
  * Aligns explicit deliverable references in the closing assistant reply against
- * the run-scoped produced-artifact ledger (`W_run`) and explicit `Deliverables:`
- * list sections, preserving document order, descriptions, and unique subdirectory
- * case-insensitive basename disambiguation.
+ * the run-scoped produced-artifact ledger (`W_run`), explicit `Deliverables:` /
+ * inline output-file declarations, and (when opaque execution occurred) mtime-verified
+ * closing-reply mentions, preserving document order, descriptions, and unique
+ * subdirectory case-insensitive basename disambiguation.
  */
 export function extractFinalReplyDeliverableItems(
   replyText: string,
   producedPaths: ReadonlySet<string>,
-  workspaceRoots?: readonly string[]
+  workspaceRoots?: readonly string[],
+  options?: ExtractFinalReplyDeliverablesOptions
 ): FinalDeliverableCandidate[] {
   if (!replyText) return []
   const mentions = extractOrderedMentions(replyText, workspaceRoots)
   if (mentions.length === 0) return []
-  const producedList = [...producedPaths]
-  const resolved: FinalDeliverableCandidate[] = []
-  const seen = new Set<string>()
-
-  for (const mention of mentions) {
-    const matchedInLedger =
-      producedList.length > 0 ? resolveUniqueProducedPath(mention.path, producedList) : undefined
-    const targetPath = matchedInLedger ?? (mention.inDeliverablesSection ? mention.path : undefined)
-    if (!targetPath || seen.has(targetPath)) continue
-    seen.add(targetPath)
-    resolved.push({
-      path: targetPath,
-      ...(mention.description ? { description: mention.description } : {})
-    })
-    if (resolved.length >= MAX_DELIVERABLE_CANDIDATES) break
-  }
-  return resolved
+  const hasExplicitDeliverablesSection = mentions.some((mention) => mention.inDeliverablesSection)
+  const includeUnverified =
+    options?.includeUnverifiedMentions === true && !hasExplicitDeliverablesSection
+  const { trusted, unverified } = partitionDeliverableCandidates(
+    mentions,
+    [...producedPaths],
+    includeUnverified
+  )
+  const keptTrusted = trusted.slice(0, MAX_DELIVERABLE_CANDIDATES)
+  const remainingSlots = MAX_DELIVERABLE_CANDIDATES - keptTrusted.length
+  const keptUnverified = remainingSlots > 0 ? unverified.slice(0, remainingSlots) : []
+  return [...keptTrusted, ...keptUnverified]
+    .sort((a, b) => a.order - b.order)
+    .map((entry) => entry.candidate)
 }
 
 export function extractFinalReplyDeliverableCandidates(
   replyText: string,
   producedPaths: ReadonlySet<string>,
-  workspaceRoots?: readonly string[]
+  workspaceRoots?: readonly string[],
+  options?: ExtractFinalReplyDeliverablesOptions
 ): string[] {
-  return extractFinalReplyDeliverableItems(replyText, producedPaths, workspaceRoots).map(
+  return extractFinalReplyDeliverableItems(replyText, producedPaths, workspaceRoots, options).map(
     (item) => item.path
   )
 }

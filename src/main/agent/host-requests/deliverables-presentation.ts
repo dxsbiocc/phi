@@ -13,6 +13,10 @@ export interface DeliverablesPromptRun {
   projectId?: string
   cancelled: boolean
   priorPresentedDeliverables?: ReadonlySet<string>
+  opaqueExecution?: {
+    startedAtMs?: number
+    completed?: boolean
+  }
 }
 
 interface ProjectLocation {
@@ -47,6 +51,10 @@ interface RemotePresentationIdentity {
   projectId: string
 }
 
+export interface DeliverablesValidationOptions {
+  readonly requireModifiedSinceMsByPath?: ReadonlyMap<string, number>
+}
+
 export interface DeliverablesPresentationDeps<StoredEvent> {
   agentDir: string
   fields: {
@@ -71,12 +79,14 @@ export interface DeliverablesPresentationDeps<StoredEvent> {
       cwd: string,
       value: unknown,
       signal?: AbortSignal,
-      expectedRoot?: string
+      expectedRoot?: string,
+      options?: DeliverablesValidationOptions
     ): Promise<PresentedFilesBatchResult>
     validateRemote(
       identity: RemotePresentationIdentity,
       value: unknown,
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      options?: DeliverablesValidationOptions
     ): Promise<PresentedFilesBatchResult>
     statSize(path: string): number
   }
@@ -205,6 +215,73 @@ function assertDeliveryStillCurrent<StoredEvent>(
   }
 }
 
+type DeliverableCandidateInput =
+  | string
+  | {
+      readonly path: string
+      readonly description?: string
+      readonly requireModifiedSinceRun?: boolean
+    }
+
+interface PendingDeliverableEntry {
+  readonly path: string
+  description?: string
+  requireModifiedSinceRun?: boolean
+}
+
+function validOpaqueStartedAtMs(run: DeliverablesPromptRun): number | undefined {
+  const raw = run.opaqueExecution?.startedAtMs
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : undefined
+}
+
+function mergePendingDeliverable(
+  pendingByNormalized: Map<string, PendingDeliverableEntry>,
+  normalized: string,
+  entry: PendingDeliverableEntry
+): void {
+  const existing = pendingByNormalized.get(normalized)
+  if (!existing) {
+    pendingByNormalized.set(normalized, { ...entry })
+    return
+  }
+  if (!entry.requireModifiedSinceRun && existing.requireModifiedSinceRun) {
+    existing.requireModifiedSinceRun = false
+  }
+  if (!existing.description && entry.description) {
+    existing.description = entry.description
+  }
+}
+
+function collectPendingDeliverables(
+  candidates: readonly DeliverableCandidateInput[],
+  delivered: ReadonlySet<string> | undefined,
+  priorPresented: ReadonlySet<string> | undefined,
+  opaqueStartedAtMs: number | undefined
+): PendingDeliverableEntry[] {
+  const pendingByNormalized = new Map<string, PendingDeliverableEntry>()
+  for (const rawEntry of candidates) {
+    const entry = typeof rawEntry === 'string' ? { path: rawEntry } : rawEntry
+    if (entry.requireModifiedSinceRun && opaqueStartedAtMs === undefined) continue
+    const normalized = entry.path.replace(/^\.\//, '')
+    if (delivered?.has(entry.path) || delivered?.has(normalized) || priorPresented?.has(normalized))
+      continue
+    mergePendingDeliverable(pendingByNormalized, normalized, entry)
+  }
+  return [...pendingByNormalized.values()]
+}
+
+function buildRequireModifiedSinceMap(
+  pending: readonly PendingDeliverableEntry[],
+  opaqueStartedAtMs: number | undefined
+): Map<string, number> | undefined {
+  if (opaqueStartedAtMs === undefined) return undefined
+  const map = new Map<string, number>()
+  for (const entry of pending) {
+    if (entry.requireModifiedSinceRun) map.set(entry.path, opaqueStartedAtMs)
+  }
+  return map.size > 0 ? map : undefined
+}
+
 /** One host service owns only run-scoped successful delivery receipts. */
 class DeliverablesPresentation<StoredEvent> {
   // An active prompt owns its receipts. Weak keys avoid retaining finished runs or scanning history.
@@ -254,21 +331,31 @@ class DeliverablesPresentation<StoredEvent> {
     presentation: PresentableRun,
     value: unknown,
     assertCurrent: () => void,
-    signal?: AbortSignal,
-    alreadyPresented?: ReadonlySet<string>
+    options?: {
+      signal?: AbortSignal
+      alreadyPresented?: ReadonlySet<string>
+      validationOptions?: DeliverablesValidationOptions
+    }
   ): Promise<PresentedFilesBatchResult> {
     const { run, remote, toolCallId } = presentation
+    const signal = options?.signal
     signal?.throwIfAborted()
     const result = remote
-      ? await this.deps.files.validateRemote(remote, value, signal)
-      : await this.deps.files.validateLocal(run.cwd, value, signal, presentation.expectedRoot)
+      ? await this.deps.files.validateRemote(remote, value, signal, options?.validationOptions)
+      : await this.deps.files.validateLocal(
+          run.cwd,
+          value,
+          signal,
+          presentation.expectedRoot,
+          options?.validationOptions
+        )
     signal?.throwIfAborted()
     assertCurrent()
     this.recordPresentedFiles(
       run,
       toolCallId,
-      alreadyPresented
-        ? result.files.filter((file) => !alreadyPresented.has(file.displayPath))
+      options?.alreadyPresented
+        ? result.files.filter((file) => !options.alreadyPresented!.has(file.displayPath))
         : result.files
     )
     return result
@@ -292,30 +379,26 @@ class DeliverablesPresentation<StoredEvent> {
       presentation,
       request.files,
       () => assertDeliveryStillCurrent(runtimeSessionId, presentation, binding, this.deps),
-      context?.signal
+      { signal: context?.signal }
     )
   }
 
   readonly finalizePromptDeliverables = async (
     run: DeliverablesPromptRun,
     runtimeSessionId: string,
-    candidates: readonly (string | { readonly path: string; readonly description?: string })[],
+    candidates: readonly DeliverableCandidateInput[],
     signal: AbortSignal
   ): Promise<PresentedFilesBatchResult | undefined> => {
     if (!candidates.length || signal.aborted || run.cancelled) return
-    const delivered = this.receipts.get(run)
-    const normalizedEntries = candidates.map((entry) =>
-      typeof entry === 'string' ? { path: entry } : entry
+    const opaqueStartedAtMs = validOpaqueStartedAtMs(run)
+    const pending = collectPendingDeliverables(
+      candidates,
+      this.receipts.get(run),
+      run.priorPresentedDeliverables,
+      opaqueStartedAtMs
     )
-    const pending = normalizedEntries.filter(({ path }) => {
-      const normalized = path.replace(/^\.\//, '')
-      return (
-        !delivered?.has(path) &&
-        !delivered?.has(normalized) &&
-        !run.priorPresentedDeliverables?.has(normalized)
-      )
-    })
     if (!pending.length) return
+    const requireModifiedSinceMsByPath = buildRequireModifiedSinceMap(pending, opaqueStartedAtMs)
     const presentation = presentableRun(runtimeSessionId, 'auto-deliverables', this.deps)
     if (presentation.run !== run) throw new Error('Deliverable run changed before inspection')
     const binding = presentation.remote
@@ -328,7 +411,12 @@ class DeliverablesPresentation<StoredEvent> {
         ...(description ? { description } : {})
       })),
       () => assertDeliveryStillCurrent(runtimeSessionId, presentation, binding, this.deps),
-      signal
+      {
+        signal,
+        ...(requireModifiedSinceMsByPath
+          ? { validationOptions: { requireModifiedSinceMsByPath } }
+          : {})
+      }
     )
   }
 
@@ -379,8 +467,7 @@ class DeliverablesPresentation<StoredEvent> {
           throw new Error('Deliverable plan/project binding changed during inspection')
         }
       },
-      undefined,
-      prior
+      { alreadyPresented: prior }
     )
   }
 

@@ -7,6 +7,7 @@ import {
 } from '../deliverables/final-declaration'
 import {
   extractFinalReplyDeliverableItems,
+  isOpaqueExecutionTool,
   recordRunArtifactPaths,
   resolveExplicitDeliverablePath,
   type FinalDeliverableCandidate
@@ -66,6 +67,10 @@ export interface SessionEventPersistenceRun {
   finalDeliverablePaths?: string[]
   finalDeliverableCandidates?: FinalDeliverableCandidate[]
   producedArtifactPaths?: Set<string>
+  opaqueExecution?: {
+    startedAtMs?: number
+    completed?: boolean
+  }
   workspaceRoots?: readonly string[]
   toolCallArgsForLedger?: Map<string, { toolName: string; args: unknown }>
   thinkingBlocks: Map<number, string>
@@ -413,7 +418,8 @@ function recomputeFinalDeliverables(run: SessionEventPersistenceRun): void {
   const ledgerItems = extractFinalReplyDeliverableItems(
     snapshot.replyText,
     producedSet,
-    run.workspaceRoots
+    run.workspaceRoots,
+    { includeUnverifiedMentions: Boolean(run.opaqueExecution?.completed) }
   )
   if (explicitPaths.length > 0) {
     const descByPath = new Map(
@@ -523,13 +529,42 @@ function persistAssistantMessageEvent(
   return persistAssistantMessageEnd(run, summary, deps)
 }
 
+function markOpaqueExecutionStarted(
+  run: SessionEventPersistenceRun,
+  toolName: string,
+  isAgent = false
+): void {
+  if (!isAgent && !isOpaqueExecutionTool(toolName)) return
+  run.opaqueExecution ??= {}
+  run.opaqueExecution.startedAtMs ??= Date.now()
+}
+
+function markOpaqueExecutionCompleted(
+  run: SessionEventPersistenceRun,
+  toolName: string,
+  isAgent = false,
+  fallbackStartedAtMs?: number
+): void {
+  if (!isAgent && !isOpaqueExecutionTool(toolName)) return
+  run.opaqueExecution ??= {}
+  run.opaqueExecution.startedAtMs ??= fallbackStartedAtMs ?? Date.now()
+  run.opaqueExecution.completed = true
+}
+
 function recordProviderToolResultArtifacts(
   run: SessionEventPersistenceRun,
-  pending: { toolName: string; args: unknown },
+  pending: { toolName: string; args: unknown; createdAt?: string },
   toolOutputText: string,
   isError: boolean
 ): void {
   if (isError) return
+  const parsedStart = pending.createdAt ? Date.parse(pending.createdAt) : Number.NaN
+  markOpaqueExecutionCompleted(
+    run,
+    pending.toolName,
+    false,
+    Number.isFinite(parsedStart) ? parsedStart : undefined
+  )
   run.producedArtifactPaths ??= new Set()
   recordRunArtifactPaths(
     run.producedArtifactPaths,
@@ -617,13 +652,16 @@ function persistToolExecutionStart(
   run.sdkToolCallIds.add(summary.toolCallId)
   // Once claimed by SDK tool execution, persistToolResultMessage never reads pendingProviderToolCalls.
   run.pendingProviderToolCalls.delete(summary.toolCallId)
+  const startedToolName = typeof summary.toolName === 'string' ? summary.toolName : ''
   run.toolCallArgsForLedger ??= new Map()
   run.toolCallArgsForLedger.set(summary.toolCallId, {
-    toolName: typeof summary.toolName === 'string' ? summary.toolName : '',
+    toolName: startedToolName,
     args: summary.args
   })
+  const isAgentStart = isAgentDelegationStart(summary)
+  markOpaqueExecutionStarted(run, startedToolName, isAgentStart)
   if (summary.toolName === 'browser') run.browserSdkToolCallIds.add(summary.toolCallId)
-  if (isAgentDelegationStart(summary)) {
+  if (isAgentStart) {
     run.agentToolCallIds.add(summary.toolCallId)
     const task = agentTaskFromArgs(summary.args) ?? ''
     const event = {
@@ -753,10 +791,12 @@ function persistCompletedDelegationEnd(
   run.toolCallArgsForLedger?.delete(toolCallId)
   if (!summary.isError) {
     markPolicyDenialRecovered(run)
+    const agentToolName = typeof summary.toolName === 'string' ? summary.toolName : ''
+    markOpaqueExecutionCompleted(run, agentToolName, true)
     run.producedArtifactPaths ??= new Set()
     recordRunArtifactPaths(
       run.producedArtifactPaths,
-      typeof summary.toolName === 'string' ? summary.toolName : '',
+      agentToolName,
       undefined,
       output,
       run.workspaceRoots
@@ -794,6 +834,7 @@ function persistToolExecutionEnd(
     run.producedArtifactPaths ??= new Set()
     const resolvedToolName =
       savedCall?.toolName || (typeof summary.toolName === 'string' ? summary.toolName : '')
+    markOpaqueExecutionCompleted(run, resolvedToolName)
     recordRunArtifactPaths(
       run.producedArtifactPaths,
       resolvedToolName,

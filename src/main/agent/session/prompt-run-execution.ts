@@ -30,7 +30,11 @@ export interface PromptRunExecutionState {
     readonly replyText: string
   }
   finalDeliverablePaths?: string[]
-  finalDeliverableCandidates?: Array<{ readonly path: string; readonly description?: string }>
+  finalDeliverableCandidates?: Array<{
+    readonly path: string
+    readonly description?: string
+    readonly requireModifiedSinceRun?: boolean
+  }>
   sessionPath?: string | null
   session?: RuntimeAgentSession
 }
@@ -83,7 +87,14 @@ export interface PromptRunExecutionDeps<TContext extends PromptRunExecutionConte
   finalizeDeliverables?(
     context: TContext,
     signal: AbortSignal,
-    candidates: readonly (string | { readonly path: string; readonly description?: string })[]
+    candidates: readonly (
+      | string
+      | {
+          readonly path: string
+          readonly description?: string
+          readonly requireModifiedSinceRun?: boolean
+        }
+    )[]
   ): Promise<void> | void
 }
 
