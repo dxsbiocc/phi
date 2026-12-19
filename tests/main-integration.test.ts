@@ -4993,6 +4993,7 @@ async function harness(
     './agent/plan/retry-guidance',
     './agent/plan/plan-execution-wiring',
     './agent/plan/plan-ipc-wiring',
+    './agent/plan/persistence/desktop-plan-snapshot-cache',
     './agent/plan/plan-review-host-service',
     './agent/plan/plan-session-loader',
     './agent/plan/work-mode-control',

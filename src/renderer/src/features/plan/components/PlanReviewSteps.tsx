@@ -230,6 +230,70 @@ function PlanMethodIntentsSection({
   )
 }
 
+function PlanReviewStepMeta({
+  step,
+  dependencies,
+  legacy
+}: {
+  step: PlanStep
+  dependencies: string[]
+  legacy: boolean
+}): React.JSX.Element {
+  return (
+    <Stack
+      direction="row"
+      spacing={0.75}
+      useFlexGap
+      sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}
+    >
+      {legacy ? (
+        <Typography variant="caption" color="text.secondary" data-phi-legacy-plan-step={step.id}>
+          {planCopy.legacyStepCapabilities(legacyPlanStepCapabilities(step))}
+        </Typography>
+      ) : null}
+      {dependencies.length > 0 ? (
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
+        >
+          {planCopy.dependencies(dependencies.join(', '))}
+        </Typography>
+      ) : null}
+      {step.hypothesisIds?.length ? (
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          data-phi-plan-step-hypotheses={step.id}
+          sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
+        >
+          {planCopy.testsHypotheses(step.hypothesisIds.join(', '))}
+        </Typography>
+      ) : null}
+      {step.route ? (
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          data-phi-plan-step-route={step.id}
+          sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
+        >
+          {planCopy.stepRoute(formatStepRoute(step.route))}
+        </Typography>
+      ) : null}
+      {step.guidanceSkills?.length ? (
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          data-phi-plan-step-guidance-skills={step.id}
+          sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
+        >
+          {planCopy.stepGuidanceSkills(step.guidanceSkills.join(', '))}
+        </Typography>
+      ) : null}
+    </Stack>
+  )
+}
+
 function PlanReviewStep({
   step,
   index,
@@ -261,61 +325,7 @@ function PlanReviewStep({
         titleEnd={<PlanStepAgentBadge agent={step.agent} />}
         meta={
           hasMeta ? (
-            <Stack
-              direction="row"
-              spacing={0.75}
-              useFlexGap
-              sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}
-            >
-              {legacy ? (
-                <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  data-phi-legacy-plan-step={step.id}
-                >
-                  {planCopy.legacyStepCapabilities(legacyPlanStepCapabilities(step))}
-                </Typography>
-              ) : null}
-              {dependencies.length > 0 ? (
-                <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
-                >
-                  {planCopy.dependencies(dependencies.join(', '))}
-                </Typography>
-              ) : null}
-              {step.hypothesisIds?.length ? (
-                <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  data-phi-plan-step-hypotheses={step.id}
-                  sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
-                >
-                  {planCopy.testsHypotheses(step.hypothesisIds.join(', '))}
-                </Typography>
-              ) : null}
-              {step.route ? (
-                <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  data-phi-plan-step-route={step.id}
-                  sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
-                >
-                  {planCopy.stepRoute(formatStepRoute(step.route))}
-                </Typography>
-              ) : null}
-              {step.guidanceSkills?.length ? (
-                <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  data-phi-plan-step-guidance-skills={step.id}
-                  sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
-                >
-                  {planCopy.stepGuidanceSkills(step.guidanceSkills.join(', '))}
-                </Typography>
-              ) : null}
-            </Stack>
+            <PlanReviewStepMeta step={step} dependencies={dependencies} legacy={legacy} />
           ) : undefined
         }
       >
@@ -484,13 +494,78 @@ export type PlanReviewStepsProps = {
   previousMethodIntents?: readonly PlanMethodIntent[]
 }
 
-export function PlanReviewSteps({
+function PlanReviewOverview({
   plan,
-  previousMethodIntents
-}: PlanReviewStepsProps): React.JSX.Element {
-  useUiLanguage()
-  const stepNumbers = new Map(plan.steps.map((step, index) => [step.id, index + 1]))
-  const hasOverview = Boolean(
+  previousMethodIntents,
+  stepNumbers
+}: {
+  plan: PlanReviewStepsProps['plan']
+  previousMethodIntents: PlanReviewStepsProps['previousMethodIntents']
+  stepNumbers: ReadonlyMap<string, number>
+}): React.JSX.Element {
+  return (
+    <Box
+      data-phi-plan-overview-scroll
+      sx={{
+        mb: 1.25,
+        pb: plan.steps.length > 0 ? 1 : 0,
+        borderBottom: plan.steps.length > 0 ? '1px solid' : 'none',
+        borderColor: 'divider',
+        maxHeight: 'min(24vh, 180px)',
+        overflowY: 'auto',
+        overflowX: 'hidden',
+        pr: 0.5,
+        minWidth: 0
+      }}
+    >
+      {plan.researchQuestion ? (
+        <Typography
+          variant="body2"
+          component="p"
+          sx={{ mb: 1, whiteSpace: 'pre-wrap', minWidth: 0, overflowWrap: 'anywhere' }}
+        >
+          <strong>{planCopy.researchQuestion}</strong> {plan.researchQuestion}
+        </Typography>
+      ) : null}
+      {plan.literatureReview ? (
+        <PlanLiteratureReviewSection review={plan.literatureReview} />
+      ) : null}
+      {plan.hypotheses?.length ? <PlanHypothesesSection hypotheses={plan.hypotheses} /> : null}
+      {plan.methodIntents?.length ? (
+        <PlanMethodIntentsSection intents={plan.methodIntents} stepNumbers={stepNumbers} />
+      ) : null}
+      {previousMethodIntents ? (
+        <PlanMethodIntentDiffSection
+          previous={previousMethodIntents}
+          next={plan.methodIntents ?? []}
+          stepNumbers={stepNumbers}
+        />
+      ) : null}
+      {plan.deliverables?.length ? (
+        <Box sx={{ mb: 0.25, minWidth: 0 }}>
+          <Typography variant="caption" sx={{ fontWeight: 700 }}>
+            {planCopy.finalDeliverables}
+          </Typography>
+          <Box
+            component="ul"
+            data-phi-plan-deliverables
+            sx={{ m: 0, pl: 2, typography: 'body2', overflowWrap: 'anywhere' }}
+          >
+            {plan.deliverables.map((path) => (
+              <li key={path}>{path}</li>
+            ))}
+          </Box>
+        </Box>
+      ) : null}
+    </Box>
+  )
+}
+
+function hasPlanOverview(
+  plan: PlanReviewStepsProps['plan'],
+  previousMethodIntents: PlanReviewStepsProps['previousMethodIntents']
+): boolean {
+  return Boolean(
     plan.researchQuestion ||
     plan.literatureReview ||
     plan.hypotheses?.length ||
@@ -498,63 +573,23 @@ export function PlanReviewSteps({
     previousMethodIntents?.length ||
     plan.deliverables?.length
   )
+}
+
+export function PlanReviewSteps({
+  plan,
+  previousMethodIntents
+}: PlanReviewStepsProps): React.JSX.Element {
+  useUiLanguage()
+  const stepNumbers = new Map(plan.steps.map((step, index) => [step.id, index + 1]))
+  const showOverview = hasPlanOverview(plan, previousMethodIntents)
   return (
     <Box sx={{ minWidth: 0 }}>
-      {hasOverview ? (
-        <Box
-          data-phi-plan-overview-scroll
-          sx={{
-            mb: 1.25,
-            pb: plan.steps.length > 0 ? 1 : 0,
-            borderBottom: plan.steps.length > 0 ? '1px solid' : 'none',
-            borderColor: 'divider',
-            maxHeight: 'min(24vh, 180px)',
-            overflowY: 'auto',
-            overflowX: 'hidden',
-            pr: 0.5,
-            minWidth: 0
-          }}
-        >
-          {plan.researchQuestion ? (
-            <Typography
-              variant="body2"
-              component="p"
-              sx={{ mb: 1, whiteSpace: 'pre-wrap', minWidth: 0, overflowWrap: 'anywhere' }}
-            >
-              <strong>{planCopy.researchQuestion}</strong> {plan.researchQuestion}
-            </Typography>
-          ) : null}
-          {plan.literatureReview ? (
-            <PlanLiteratureReviewSection review={plan.literatureReview} />
-          ) : null}
-          {plan.hypotheses?.length ? <PlanHypothesesSection hypotheses={plan.hypotheses} /> : null}
-          {plan.methodIntents?.length ? (
-            <PlanMethodIntentsSection intents={plan.methodIntents} stepNumbers={stepNumbers} />
-          ) : null}
-          {previousMethodIntents ? (
-            <PlanMethodIntentDiffSection
-              previous={previousMethodIntents}
-              next={plan.methodIntents ?? []}
-              stepNumbers={stepNumbers}
-            />
-          ) : null}
-          {plan.deliverables?.length ? (
-            <Box sx={{ mb: 0.25, minWidth: 0 }}>
-              <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                {planCopy.finalDeliverables}
-              </Typography>
-              <Box
-                component="ul"
-                data-phi-plan-deliverables
-                sx={{ m: 0, pl: 2, typography: 'body2', overflowWrap: 'anywhere' }}
-              >
-                {plan.deliverables.map((path) => (
-                  <li key={path}>{path}</li>
-                ))}
-              </Box>
-            </Box>
-          ) : null}
-        </Box>
+      {showOverview ? (
+        <PlanReviewOverview
+          plan={plan}
+          previousMethodIntents={previousMethodIntents}
+          stepNumbers={stepNumbers}
+        />
       ) : null}
       <Box component="ol" data-phi-plan-steps sx={{ m: 0, p: 0, listStyle: 'none', minWidth: 0 }}>
         {plan.steps.map((step, index) => (

@@ -123,6 +123,16 @@ async function resolveOlderBuildControlClient(
   return { host, connection, kernelSessionId }
 }
 
+export function createOlderBuildController(deps: OlderBuildControlHostDeps): {
+  takeover: (request: OlderKernelTakeoverRequest) => Promise<OlderKernelTakeoverResult>
+  probe: (request: OlderKernelProbeRequest) => Promise<OlderKernelProbeResult>
+} {
+  return {
+    takeover: (request) => takeoverOlderBuildForFactory(deps, request),
+    probe: (request) => probeOlderBuildLockForFactory(deps, request)
+  }
+}
+
 export async function takeoverOlderBuildForFactory(
   deps: OlderBuildControlHostDeps,
   request: OlderKernelTakeoverRequest

@@ -15,10 +15,8 @@ import type {
   OlderKernelTakeoverResult
 } from '../../../shared/olderKernelWaitJobTypes'
 import {
-  probeOlderBuildLockForFactory,
-  rethrowOlderKernelBusyError,
-  takeoverOlderBuildForFactory,
-  type OlderBuildControlHostDeps
+  createOlderBuildController,
+  rethrowOlderKernelBusyError
 } from './kernel-older-build-control'
 import type {
   PhiHostRequestHandler,
@@ -32,10 +30,7 @@ import type {
   RoutedSessionFactory,
   RoutedSessionSink
 } from './session-routing-engine'
-import {
-  findPhiSessionById,
-  recordKernelRuntimeReference
-} from '../session/session-store'
+import { findPhiSessionById, recordKernelRuntimeReference } from '../session/session-store'
 import type { PhiSessionManifest } from '../session/session-store'
 import type { KernelRuntimeRef } from '../session/runtime-reference'
 import { KernelRoutedSessionDriver } from './kernel-routed-session-driver'
@@ -686,7 +681,14 @@ export class KernelSessionFactory implements RoutedSessionFactory {
 
     const direct = directKernelSessionFromParams(params, host.currentConnection())
     if (direct) {
-      await this.openKernelSession(host, client, direct.sessionId, resources, signal, policySnapshot)
+      await this.openKernelSession(
+        host,
+        client,
+        direct.sessionId,
+        resources,
+        signal,
+        policySnapshot
+      )
       return { ...direct, wasOpened: true, initialPolicySnapshot: policySnapshot }
     }
 
@@ -781,30 +783,32 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     policySnapshot?: ToolPolicySnapshot
   ): Promise<void> {
     try {
-      await openPersistentKernelSession(client, sessionId, resources, this.requestOptions('session.open', signal), policySnapshot)
+      const opts = this.requestOptions('session.open', signal)
+      await openPersistentKernelSession(client, sessionId, resources, opts, policySnapshot)
     } catch (error) {
       rethrowOlderKernelBusyError(host, sessionId, error)
     }
   }
 
-  private olderBuildControlDeps(): OlderBuildControlHostDeps {
-    return {
+  private olderBuildControl(): ReturnType<typeof createOlderBuildController> {
+    return createOlderBuildController({
       hosts: this.hosts,
       localAgentDir: this.options.localAgentDir,
-      currentLocalReference: (id, ref) => this.currentLocalReference(id, ref) as LocalKernelRuntimeRef,
+      currentLocalReference: (id, ref) =>
+        this.currentLocalReference(id, ref) as LocalKernelRuntimeRef,
       hostFor: (params) => this.hostFor(params),
       cancelIdleClose: (key) => this.idleHostCloser.cancel(key),
       scheduleIdleClose: (key) => this.idleHostCloser.schedule(key),
       requestOptions: (method) => this.requestOptions(method)
-    }
+    })
   }
 
   takeoverOlderBuild(request: OlderKernelTakeoverRequest): Promise<OlderKernelTakeoverResult> {
-    return takeoverOlderBuildForFactory(this.olderBuildControlDeps(), request)
+    return this.olderBuildControl().takeover(request)
   }
 
   probeOlderBuildLock(request: OlderKernelProbeRequest): Promise<OlderKernelProbeResult> {
-    return probeOlderBuildLockForFactory(this.olderBuildControlDeps(), request)
+    return this.olderBuildControl().probe(request)
   }
 
   private adoptHistory(
@@ -824,7 +828,8 @@ export class KernelSessionFactory implements RoutedSessionFactory {
       client,
       ...options,
       requestOptions: (method, signal) => this.requestOptions(method, signal),
-      openKernelSession: (h, c, id, res, sig, pol) => this.openKernelSession(h, c, id, res, sig, pol)
+      openKernelSession: (h, c, id, res, sig, pol) =>
+        this.openKernelSession(h, c, id, res, sig, pol)
     })
   }
 
@@ -965,22 +970,13 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     const binding = this.bindingsByKernel.get(event.sessionId)
     if (!binding) {
       if (!this.pendingByHost.has(host.key)) return
-      bufferHostEarlyEvent(
-        this.earlyEvents,
-        event.sessionId,
-        { host, event, ...(payload ? { payload } : {}) },
-        MAX_EARLY_EVENT_SESSIONS
-      )
+      const entry = { host, event, ...(payload ? { payload } : {}) }
+      bufferHostEarlyEvent(this.earlyEvents, event.sessionId, entry, MAX_EARLY_EVENT_SESSIONS)
       return
     }
     if (binding.hostKey !== host.key || binding.disposed) return
-    projectKernelEvent(
-      binding,
-      event,
-      payload,
-      this.options.onPlanRunFinished,
-      this.options.onResearchPlanUpdate
-    )
+    const { onPlanRunFinished, onResearchPlanUpdate } = this.options
+    projectKernelEvent(binding, event, payload, onPlanRunFinished, onResearchPlanUpdate)
   }
 
   private hostFor(params: PhiSessionCreateParams): KernelExecutionHost {

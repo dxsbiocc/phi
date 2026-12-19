@@ -145,61 +145,109 @@ function parseGeneratedNotebookJsonCells(
   return []
 }
 
+function tryParseJsonCandidate(raw: string): unknown {
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+}
+
+function advanceStringScan(
+  state: { inString: boolean; quote: string; escaping: boolean },
+  char: string
+): boolean {
+  if (state.inString) {
+    if (state.escaping) state.escaping = false
+    else if (char === '\\') state.escaping = true
+    else if (char === state.quote) {
+      state.inString = false
+      state.quote = ''
+    }
+    return true
+  }
+  if (char === '"' || char === "'") {
+    state.inString = true
+    state.quote = char
+    return true
+  }
+  return false
+}
+
 function parsePartialGeneratedNotebookJsonCells(
   assistantText: string,
   defaultLanguage: string
 ): AnalysisNotebookGeneratedCell[] {
   const cellsStart = /["']cells["']\s*:\s*\[/.exec(assistantText)
   if (!cellsStart) return []
-
   const arrayStart = assistantText.indexOf('[', cellsStart.index)
   if (arrayStart < 0) return []
-
   const rawCells: unknown[] = []
   let objectStart = -1
   let objectDepth = 0
-  let inString = false
-  let quote = ''
-  let escaping = false
-
+  const scan = { inString: false, quote: '', escaping: false }
   for (let index = arrayStart + 1; index < assistantText.length; index += 1) {
     const char = assistantText[index]
-    if (inString) {
-      if (escaping) {
-        escaping = false
-      } else if (char === '\\') {
-        escaping = true
-      } else if (char === quote) {
-        inString = false
-        quote = ''
-      }
-      continue
-    }
-
-    if (char === '"' || char === "'") {
-      inString = true
-      quote = char
-      continue
-    }
+    if (advanceStringScan(scan, char)) continue
     if (char === '{') {
       if (objectDepth === 0) objectStart = index
       objectDepth += 1
       continue
     }
     if (char !== '}') continue
-
     objectDepth -= 1
-    if (objectDepth === 0 && objectStart >= 0) {
-      try {
-        rawCells.push(JSON.parse(assistantText.slice(objectStart, index + 1)))
-      } catch {
-        // Ignore this candidate; it may be a non-JSON object or still incomplete.
-      }
-      objectStart = -1
-    }
+    if (objectDepth !== 0 || objectStart < 0) continue
+    const parsed = tryParseJsonCandidate(assistantText.slice(objectStart, index + 1))
+    if (parsed !== undefined) rawCells.push(parsed)
+    objectStart = -1
   }
-
   return rawCells.length > 0 ? normalizeGeneratedNotebookCells(rawCells, defaultLanguage) : []
+}
+
+const STRUCTURED_NESTED_KEYS = ['content', 'delta', 'data', 'value', 'result', 'message'] as const
+
+function parseTypedNotebookRecord(
+  type: string,
+  record: Record<string, unknown>,
+  defaultLanguage: string,
+  options: NotebookGenerationParseOptions
+): AnalysisNotebookGeneratedCell[] | undefined {
+  if (type === 'text' || type === 'output_text' || type === 'input_text') return []
+  if (NOTEBOOK_CELLS_COMPLETION_DATA_TYPES.has(type)) {
+    return cellsFromParsedNotebookGeneration(
+      record.data ?? record.value ?? record.content ?? record,
+      defaultLanguage,
+      options
+    )
+  }
+  if (CELL_COMPLETION_DATA_TYPES.has(type)) {
+    return normalizeGeneratedNotebookCells(
+      [record.data ?? record.value ?? record],
+      defaultLanguage,
+      options
+    )
+  }
+  return undefined
+}
+
+function parseStructuredNotebookRecord(
+  record: Record<string, unknown>,
+  defaultLanguage: string,
+  options: NotebookGenerationParseOptions
+): AnalysisNotebookGeneratedCell[] {
+  if (isNonCompletionContent(record)) return []
+  const type = stringField(record.type)
+  if (type) {
+    const typed = parseTypedNotebookRecord(type, record, defaultLanguage, options)
+    if (typed) return typed
+  }
+  const direct = cellsFromParsedNotebookGeneration(record, defaultLanguage, options)
+  if (direct.length > 0) return direct
+  for (const key of STRUCTURED_NESTED_KEYS) {
+    const nested = parseStructuredNotebookCompletion(record[key], defaultLanguage, options)
+    if (nested.length > 0) return nested
+  }
+  return []
 }
 
 function parseStructuredNotebookCompletion(
@@ -208,51 +256,20 @@ function parseStructuredNotebookCompletion(
   options: NotebookGenerationParseOptions = {}
 ): AnalysisNotebookGeneratedCell[] {
   if (!completion || typeof completion === 'string') return []
-
   if (Array.isArray(completion)) {
     if (completion.every((item) => typeof item === 'string')) return []
     const directCells = normalizeGeneratedNotebookCells(completion, defaultLanguage, options)
     if (directCells.length > 0) return directCells
-    const cells = completion.flatMap((item) =>
+    return completion.flatMap((item) =>
       parseStructuredNotebookCompletion(item, defaultLanguage, options)
     )
-    return cells.length > 0 ? cells : []
   }
-
   if (typeof completion !== 'object') return []
-  const record = completion as Record<string, unknown>
-  if (isNonCompletionContent(record)) return []
-  const type = stringField(record.type)
-  if (type === 'text' || type === 'output_text' || type === 'input_text') return []
-  if (type && NOTEBOOK_CELLS_COMPLETION_DATA_TYPES.has(type)) {
-    return cellsFromParsedNotebookGeneration(
-      record.data ?? record.value ?? record.content ?? record,
-      defaultLanguage,
-      options
-    )
-  }
-  if (type && CELL_COMPLETION_DATA_TYPES.has(type)) {
-    return normalizeGeneratedNotebookCells(
-      [record.data ?? record.value ?? record],
-      defaultLanguage,
-      options
-    )
-  }
-
-  const cells = cellsFromParsedNotebookGeneration(record, defaultLanguage, options)
-  if (cells.length > 0) return cells
-
-  const contentCells = parseStructuredNotebookCompletion(record.content, defaultLanguage, options)
-  if (contentCells.length > 0) return contentCells
-  const deltaCells = parseStructuredNotebookCompletion(record.delta, defaultLanguage, options)
-  if (deltaCells.length > 0) return deltaCells
-  const dataCells = parseStructuredNotebookCompletion(record.data, defaultLanguage, options)
-  if (dataCells.length > 0) return dataCells
-  const valueCells = parseStructuredNotebookCompletion(record.value, defaultLanguage, options)
-  if (valueCells.length > 0) return valueCells
-  const resultCells = parseStructuredNotebookCompletion(record.result, defaultLanguage, options)
-  if (resultCells.length > 0) return resultCells
-  return parseStructuredNotebookCompletion(record.message, defaultLanguage, options)
+  return parseStructuredNotebookRecord(
+    completion as Record<string, unknown>,
+    defaultLanguage,
+    options
+  )
 }
 
 function cellsFromParsedNotebookGeneration(
@@ -278,38 +295,33 @@ function cellsFromParsedNotebookGeneration(
   return []
 }
 
+const TEXT_COMPLETION_TYPES = new Set([undefined, 'text', 'output_text', 'input_text', 'markdown'])
+const COMPLETION_TEXT_NESTED_KEYS = [
+  'content',
+  'delta',
+  'data',
+  'value',
+  'result',
+  'output',
+  'outputs',
+  'message'
+] as const
+
 function completionText(completion: unknown): string {
   if (typeof completion === 'string') return completion
   if (!completion || typeof completion !== 'object') return ''
-  if (Array.isArray(completion)) {
-    return completion.map(completionText).join('')
-  }
-
+  if (Array.isArray(completion)) return completion.map(completionText).join('')
   const record = completion as Record<string, unknown>
   if (isNonCompletionContent(record)) return ''
   const type = stringField(record.type)
-  if (
-    (type === undefined ||
-      type === 'text' ||
-      type === 'output_text' ||
-      type === 'input_text' ||
-      type === 'markdown') &&
-    typeof record.text === 'string'
-  ) {
-    return record.text
-  }
+  if (TEXT_COMPLETION_TYPES.has(type) && typeof record.text === 'string') return record.text
   if (type === undefined && typeof record.output_text === 'string') return record.output_text
   if (typeof record.content === 'string') return record.content
-  return (
-    completionText(record.content) ||
-    completionText(record.delta) ||
-    completionText(record.data) ||
-    completionText(record.value) ||
-    completionText(record.result) ||
-    completionText(record.output) ||
-    completionText(record.outputs) ||
-    completionText(record.message)
-  )
+  for (const key of COMPLETION_TEXT_NESTED_KEYS) {
+    const nested = completionText(record[key])
+    if (nested) return nested
+  }
+  return ''
 }
 
 function isNonCompletionContent(record: Record<string, unknown>): boolean {
@@ -331,35 +343,40 @@ function normalizeGeneratedNotebookCells(
   )
 }
 
+function rawNotebookCellMeta(
+  record: Record<string, unknown>,
+  defaultLanguage: string
+): { rawCellType: string | undefined; rawSource: string; language: string } | null {
+  const marimoCode = sourceField(record.code)
+  const ipynbSource =
+    stringField(record.cell_type) !== undefined ? sourceField(record.source) : undefined
+  const internalSource =
+    stringField(record.cellType) !== undefined ? sourceField(record.source) : undefined
+  const rawSource = marimoCode ?? ipynbSource ?? internalSource
+  if (rawSource === undefined) return null
+  const language = normalizeNotebookGenerationLanguage(
+    stringField(record.language) ?? stringField(record.lang) ?? defaultLanguage
+  )
+  const rawCellType =
+    (internalSource !== undefined ? stringField(record.cellType) : undefined) ??
+    (ipynbSource !== undefined ? stringField(record.cell_type) : undefined) ??
+    stringField(record.type) ??
+    stringField(record.kind)
+  return { rawCellType, rawSource, language }
+}
+
 function normalizeGeneratedNotebookCell(
   input: unknown,
   defaultLanguage: string
 ): AnalysisNotebookGeneratedCell | null {
   if (!input || typeof input !== 'object') return null
-  const record = input as Record<string, unknown>
-  const hasMarimoCode = sourceField(record.code) !== undefined
-  const hasIpynbSource =
-    stringField(record.cell_type) !== undefined && sourceField(record.source) !== undefined
-  const hasInternalSource =
-    stringField(record.cellType) !== undefined && sourceField(record.source) !== undefined
-  if (!hasMarimoCode && !hasIpynbSource && !hasInternalSource) return null
-
-  const rawLanguage = stringField(record.language) ?? stringField(record.lang) ?? defaultLanguage
-  const language = normalizeNotebookGenerationLanguage(rawLanguage)
-  const rawCellType =
-    (hasInternalSource ? stringField(record.cellType) : undefined) ??
-    (hasIpynbSource ? stringField(record.cell_type) : undefined) ??
-    stringField(record.type) ??
-    stringField(record.kind)
-  const cellType = normalizeGeneratedCellType(rawCellType, language)
-  const rawSource = hasMarimoCode
-    ? (sourceField(record.code) ?? '')
-    : (sourceField(record.source) ?? '')
-  if (cellType === 'code' && containsMixedMarkdownFence(rawSource)) return null
-  const source = cleanGeneratedCellSource(rawSource, cellType)
-  if (!source.trim()) return null
-  if (looksLikeIncompleteGeneratedCellSource(source, cellType)) return null
-  return cellType === 'code' ? { cellType, source, language } : { cellType, source }
+  const meta = rawNotebookCellMeta(input as Record<string, unknown>, defaultLanguage)
+  if (!meta) return null
+  const cellType = normalizeGeneratedCellType(meta.rawCellType, meta.language)
+  if (cellType === 'code' && containsMixedMarkdownFence(meta.rawSource)) return null
+  const source = cleanGeneratedCellSource(meta.rawSource, cellType)
+  if (!source.trim() || looksLikeIncompleteGeneratedCellSource(source, cellType)) return null
+  return cellType === 'code' ? { cellType, source, language: meta.language } : { cellType, source }
 }
 
 function normalizeGeneratedNotebookCellWithNestedContent(
@@ -414,6 +431,26 @@ function looksLikeIncompleteGeneratedCellSource(
   return false
 }
 
+function appendFencedCell(
+  cells: AnalysisNotebookGeneratedCell[],
+  infoString: string,
+  body: string,
+  defaultLanguage: string
+): boolean {
+  const language = normalizeNotebookGenerationLanguage(infoString.trim() || defaultLanguage)
+  if (language.startsWith('json') || NOTEBOOK_CELLS_COMPLETION_DATA_TYPES.has(language)) {
+    return false
+  }
+  const cellType = markdownLanguages.has(language) ? 'markdown' : 'code'
+  pushGeneratedNotebookCell(
+    cells,
+    cellType,
+    cleanGeneratedCellSource(body.trimEnd(), cellType),
+    language
+  )
+  return true
+}
+
 function parseFencedNotebookCells(
   assistantText: string,
   defaultLanguage: string,
@@ -427,29 +464,15 @@ function parseFencedNotebookCells(
 
   while ((match = fencePattern.exec(trimmed))) {
     if (trimmed.slice(lastIndex, match.index).trim()) return []
-
-    const language = normalizeNotebookGenerationLanguage(match[1].trim() || defaultLanguage)
-    if (language.startsWith('json') || NOTEBOOK_CELLS_COMPLETION_DATA_TYPES.has(language)) {
-      return []
-    }
-    const cellType = markdownLanguages.has(language) ? 'markdown' : 'code'
-    const source = cleanGeneratedCellSource(match[2].trimEnd(), cellType)
-    pushGeneratedNotebookCell(cells, cellType, source, language)
+    if (!appendFencedCell(cells, match[1], match[2], defaultLanguage)) return []
     lastIndex = fencePattern.lastIndex
   }
 
   const trailing = trimmed.slice(lastIndex).trim()
-  if (options.allowOpenFence) {
-    const openFence = cells.length === 0 ? trimmed.match(/^```([^\n`]*)\n([\s\S]*)$/) : null
+  if (options.allowOpenFence && cells.length === 0) {
+    const openFence = trimmed.match(/^```([^\n`]*)\n([\s\S]*)$/)
     if (openFence) {
-      const language = normalizeNotebookGenerationLanguage(openFence[1].trim() || defaultLanguage)
-      if (language.startsWith('json') || NOTEBOOK_CELLS_COMPLETION_DATA_TYPES.has(language)) {
-        return []
-      }
-      const cellType = markdownLanguages.has(language) ? 'markdown' : 'code'
-      const source = cleanGeneratedCellSource(openFence[2].trimEnd(), cellType)
-      pushGeneratedNotebookCell(cells, cellType, source, language)
-      return cells
+      return appendFencedCell(cells, openFence[1], openFence[2], defaultLanguage) ? cells : []
     }
   }
   return trailing ? [] : cells
@@ -514,32 +537,34 @@ function looksLikeRawNotebookCode(source: string, defaultLanguage: string): bool
   return codeLineCount >= Math.max(1, Math.ceil(lines.length / 3)) && proseLineCount <= 1
 }
 
+const R_CODE_PATTERNS = [
+  /^\w[\w.]*\s*(?:<-|=)\s*\S/,
+  /(?:%>%|\|>|\$|::)/,
+  /^\w[\w.]*\s*\([^)]*\)/,
+  /^(?:library|require|if|for|while|function)\b/
+]
+
+const PYTHON_CODE_PATTERNS = [
+  /^(?:import\s+\w[\w.]*|from\s+[\w.]+\s+import\s+\S)/,
+  /^(?:async\s+)?def\s+\w+\s*\(.*\)\s*(?:->\s*.+)?\s*:/,
+  /^class\s+\w+\s*(?:\(.*\))?\s*:/,
+  /^(?:async\s+)?for\s+.+\s+in\s+.+:/,
+  /^(?:(?:async\s+)?with|while|if|elif)\s+.+:/,
+  /^(?:else|try|finally)\s*:/,
+  /^except(?:\s+.+)?\s*:/,
+  /^(?:return|raise|assert)(?:\s|$)/,
+  /^\w[\w.]*\s*(?:=|\+=|-=|\*=|\/=|:=)\s*\S/,
+  /^(?:\w+\.)*\w+\s*\([^)]*\)/,
+  /^\w[\w.]*\[[^\]]+\]\s*(?:=|\+=|-=|\*=|\/=)\s*\S/
+]
+
 function looksLikeCodeLine(line: string, language: string): boolean {
   if (!line || /^#/.test(line)) return false
-  if (language === 'r') {
-    return (
-      /^\w[\w.]*\s*(?:<-|=)\s*\S/.test(line) ||
-      /(?:%>%|\|>|\$|::)/.test(line) ||
-      /^\w[\w.]*\s*\([^)]*\)/.test(line) ||
-      /^(?:library|require|if|for|while|function)\b/.test(line)
-    )
-  }
+  if (language === 'r') return R_CODE_PATTERNS.some((pattern) => pattern.test(line))
   if (language === 'sql') {
     return /^(?:select|with|insert|update|delete|create|alter|drop)\b/i.test(line)
   }
-  return (
-    /^(?:import\s+\w[\w.]*|from\s+[\w.]+\s+import\s+\S)/.test(line) ||
-    /^(?:async\s+)?def\s+\w+\s*\(.*\)\s*(?:->\s*.+)?\s*:/.test(line) ||
-    /^class\s+\w+\s*(?:\(.*\))?\s*:/.test(line) ||
-    /^(?:async\s+)?for\s+.+\s+in\s+.+:/.test(line) ||
-    /^(?:(?:async\s+)?with|while|if|elif)\s+.+:/.test(line) ||
-    /^(?:else|try|finally)\s*:/.test(line) ||
-    /^except(?:\s+.+)?\s*:/.test(line) ||
-    /^(?:return|raise|assert)(?:\s|$)/.test(line) ||
-    /^\w[\w.]*\s*(?:=|\+=|-=|\*=|\/=|:=)\s*\S/.test(line) ||
-    /^(?:\w+\.)*\w+\s*\([^)]*\)/.test(line) ||
-    /^\w[\w.]*\[[^\]]+\]\s*(?:=|\+=|-=|\*=|\/=)\s*\S/.test(line)
-  )
+  return PYTHON_CODE_PATTERNS.some((pattern) => pattern.test(line))
 }
 
 function looksLikePlainProseLine(line: string, language: string): boolean {

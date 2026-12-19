@@ -25,6 +25,13 @@ const PENDING_AGENT_START_UNNAMED_TTL_MS = 10_000
 const UNNAMED_PENDING_AGENT_KEY = '__unnamed__'
 const MAX_WRAPPER_DELTA_BATCH = 64
 const EMPTY_ACTIVE_PLAN_RUNS: ReadonlyMap<string, ActivePlanRunRecord> = new Map()
+const AGENT_JOB_EVENT_TYPES = new Set([
+  'agent_execution_started',
+  'agent_execution_background',
+  'agent_execution_completed',
+  'plan_run_updated',
+  'plan_run_finished'
+])
 
 type JobLists = { active: UnifiedBackgroundJob[]; recent: UnifiedBackgroundJob[] }
 export type BackgroundJobsSnapshot = {
@@ -274,6 +281,16 @@ export class BackgroundJobsStore {
     }
   }
 
+  private shouldPollSource(source: PollSource, api: Window['api'], reconcile: boolean): boolean {
+    if (this.flights.has(source) && !reconcile) return false
+    return (
+      reconcile ||
+      this.failedSources.has(source) ||
+      needsFastPoll(source, api, this.state.data) ||
+      (source === 'agentJobs' && this.hasPendingAgentStarts())
+    )
+  }
+
   private poll(): void {
     const api = this.getApi()
     if (typeof api?.listAgentJobs !== 'function') return
@@ -285,16 +302,7 @@ export class BackgroundJobsStore {
     if (!this.historyReady) void this.hydrateHistory()
     const reconcile = this.reconciliationDue()
     for (const source of POLL_SOURCES) {
-      // An ordinary timer never queues another read behind a slow network request.
-      if (this.flights.has(source) && !reconcile) continue
-      if (
-        reconcile ||
-        this.failedSources.has(source) ||
-        needsFastPoll(source, api, this.state.data) ||
-        (source === 'agentJobs' && this.hasPendingAgentStarts())
-      ) {
-        void this.requestSource(source)
-      }
+      if (this.shouldPollSource(source, api, reconcile)) void this.requestSource(source)
     }
   }
 
@@ -540,65 +548,64 @@ export class BackgroundJobsStore {
     for (const listener of this.listeners) listener()
   }
 
+  private isAgentJobEvent(event: AgentEventSummary): boolean {
+    return AGENT_JOB_EVENT_TYPES.has(event.type)
+  }
+
+  private isShellJobEvent(event: AgentEventSummary): boolean {
+    if (event.type === 'shell_job_started' || event.type === 'shell_job_finished') return true
+    if (event.type === 'tool_execution_end') {
+      const toolName = (event as { toolName?: unknown }).toolName
+      return toolName === 'bash' || toolName === 'powershell' || toolName === 'wait'
+    }
+    return (
+      event.type === 'agent_end' &&
+      this.state.data.shellJobs.some((job) => job.state === 'queued' || job.state === 'running')
+    )
+  }
+
+  private isStepTracked(event: AgentEventSummary): boolean {
+    const stepRunId =
+      typeof (event as { agentRunId?: unknown }).agentRunId === 'string'
+        ? (event as { agentRunId: string }).agentRunId
+        : undefined
+    const stepToolCallId =
+      typeof (event as { toolCallId?: unknown }).toolCallId === 'string'
+        ? (event as { toolCallId: string }).toolCallId
+        : undefined
+    return this.state.data.agentJobs.some(
+      (job) =>
+        (job.state === 'queued' || job.state === 'running') &&
+        (stepRunId
+          ? job.agentRunId === stepRunId
+          : stepToolCallId
+            ? job.toolCallId === stepToolCallId
+            : true)
+    )
+  }
+
   private handleAgentEvent(event: AgentEventSummary): void {
     const nextPlanRuns = applyPlanRunEventToActiveMap(this.state.activePlanRuns, event)
     if (nextPlanRuns !== this.state.activePlanRuns) {
       this.state = { ...this.state, activePlanRuns: nextPlanRuns }
       this.emit()
     }
+    const rawToolCallId = (event as { toolCallId?: unknown }).toolCallId
     const eventToolCallId =
-      typeof (event as { toolCallId?: unknown }).toolCallId === 'string' &&
-      (event as { toolCallId: string }).toolCallId.trim().length > 0
-        ? (event as { toolCallId: string }).toolCallId
+      typeof rawToolCallId === 'string' && rawToolCallId.trim().length > 0
+        ? rawToolCallId
         : undefined
-    if (
-      event.type === 'agent_execution_started' ||
-      event.type === 'agent_execution_background' ||
-      event.type === 'agent_execution_completed' ||
-      event.type === 'plan_run_updated' ||
-      event.type === 'plan_run_finished'
-    ) {
+    if (this.isAgentJobEvent(event)) {
       if (event.type === 'agent_execution_started') {
-        // Bridge the race where agent_execution_started fires before registry.start() finishes.
         this.pendingAgentStarts.set(eventToolCallId ?? UNNAMED_PENDING_AGENT_KEY, this.ticker.now())
       } else if (event.type === 'agent_execution_completed') {
         this.pendingAgentStarts.delete(eventToolCallId ?? UNNAMED_PENDING_AGENT_KEY)
       }
       this.invalidate('agentJobs')
       void this.requestSource('agentJobs')
-    } else if (event.type === 'agent_execution_step') {
-      const stepRunId =
-        typeof (event as { agentRunId?: unknown }).agentRunId === 'string'
-          ? (event as { agentRunId: string }).agentRunId
-          : undefined
-      const stepToolCallId =
-        typeof (event as { toolCallId?: unknown }).toolCallId === 'string'
-          ? (event as { toolCallId: string }).toolCallId
-          : undefined
-      const alreadyTracked = this.state.data.agentJobs.some(
-        (job) =>
-          (job.state === 'queued' || job.state === 'running') &&
-          (stepRunId
-            ? job.agentRunId === stepRunId
-            : stepToolCallId
-              ? job.toolCallId === stepToolCallId
-              : true)
-      )
-      if (!alreadyTracked) {
-        // Request a refresh without bumping sourceRevisions so rapid step events
-        // cannot discard an in-flight listAgentJobs() snapshot and livelock.
-        void this.requestSource('agentJobs')
-      }
-    } else if (
-      event.type === 'shell_job_started' ||
-      event.type === 'shell_job_finished' ||
-      (event.type === 'tool_execution_end' &&
-        ((event as { toolName?: unknown }).toolName === 'bash' ||
-          (event as { toolName?: unknown }).toolName === 'powershell' ||
-          (event as { toolName?: unknown }).toolName === 'wait')) ||
-      (event.type === 'agent_end' &&
-        this.state.data.shellJobs.some((job) => job.state === 'queued' || job.state === 'running'))
-    ) {
+    } else if (event.type === 'agent_execution_step' && !this.isStepTracked(event)) {
+      void this.requestSource('agentJobs')
+    } else if (this.isShellJobEvent(event)) {
       this.invalidate('shellJobs')
       void this.requestSource('shellJobs')
     }
