@@ -45,6 +45,7 @@ export function createMenuBarController(
         ? {
             open: '打开 Phi',
             chat: '新建对话',
+            updates: '检查更新…',
             settings: '设置…',
             hide: '隐藏窗口',
             quit: '退出 Phi'
@@ -52,6 +53,7 @@ export function createMenuBarController(
         : {
             open: 'Open Phi',
             chat: 'New chat',
+            updates: 'Check for updates…',
             settings: 'Settings…',
             hide: 'Hide window',
             quit: 'Quit Phi'
@@ -60,6 +62,7 @@ export function createMenuBarController(
       options.buildMenu([
         { label: copy.open, click: options.openWindow },
         { label: copy.chat, click: () => options.queueAction('new-chat') },
+        { label: copy.updates, click: () => options.queueAction('check-updates') },
         { label: copy.settings, click: () => options.queueAction('open-settings') },
         { type: 'separator' },
         {

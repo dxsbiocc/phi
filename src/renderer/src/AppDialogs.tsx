@@ -101,6 +101,7 @@ export type AppDialogsProps = {
   contextCompacting: boolean
   compactDisabled: boolean
   onCompactContext: () => void
+  updateCheckRequestId?: number
   environmentSnapshot: EnvironmentSnapshot | null
   isLoadingEnvironment: boolean
   isRedetectingEnvironment: boolean
@@ -187,6 +188,7 @@ export default function AppDialogs({
   contextCompacting,
   compactDisabled,
   onCompactContext,
+  updateCheckRequestId,
   environmentSnapshot,
   isLoadingEnvironment,
   isRedetectingEnvironment,
@@ -294,6 +296,7 @@ export default function AppDialogs({
             contextCompacting={contextCompacting}
             compactDisabled={compactDisabled}
             onCompactContext={onCompactContext}
+            updateCheckRequestId={updateCheckRequestId}
             environmentSnapshot={environmentSnapshot}
             isLoadingEnvironment={isLoadingEnvironment}
             isRedetectingEnvironment={isRedetectingEnvironment}

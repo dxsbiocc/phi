@@ -1773,6 +1773,8 @@ function App(): React.JSX.Element {
     })
   }, [navigateToView, onSelectSession, rendererApi, setIsSettingsOpen])
 
+  const [updateCheckRequestId, setUpdateCheckRequestId] = useState(0)
+
   const openSettings = useCallback(
     (category?: SettingsCategory): void => {
       if (category) {
@@ -1782,6 +1784,11 @@ function App(): React.JSX.Element {
     },
     [setSettingsOpenWithBrowserGate, setSettingsCategory]
   )
+
+  const onCheckForUpdates = useCallback((): void => {
+    setUpdateCheckRequestId((current) => current + 1)
+    openSettings('general')
+  }, [openSettings])
 
   const onGoProviderSettings = useCallback((): void => {
     openSettings('providers')
@@ -1803,7 +1810,8 @@ function App(): React.JSX.Element {
     setIsNewProjectDialogOpen,
     navigateToView,
     onNewChat,
-    openSettings
+    openSettings,
+    onCheckForUpdates
   })
 
   useSessionEventBridge({
@@ -5276,6 +5284,7 @@ function App(): React.JSX.Element {
           contextCompacting={currentSessionIsCompacting}
           compactDisabled={compactContextDisabled}
           onCompactContext={handleCompactCurrentContext}
+          updateCheckRequestId={updateCheckRequestId}
           environmentSnapshot={environmentSnapshot}
           isLoadingEnvironment={isLoadingEnvironment}
           isRedetectingEnvironment={isRedetectingEnvironment}

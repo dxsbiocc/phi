@@ -4,6 +4,7 @@ import { IPC } from '../../shared/ipcChannels'
 import { isRecord } from '../../shared/guards'
 import { readAppSettings, updateAppSettings } from '../agent/app-settings'
 import { getModelAvailability, setModelEnabled } from '../agent/model-management'
+import type { UiLanguage } from '../../shared/uiLanguage'
 import { getPhiEngine } from '../agent/engine/in-process-engine'
 import { pushAllSessionsToolPolicy } from '../agent/session/session-policy-snapshot'
 
@@ -12,6 +13,7 @@ export interface SettingsIpcOptions {
   agentDir: string
   syncPreventSleepBlocker: () => void
   onMaxConcurrentRunsChanged?: (limit: number) => void
+  onUiLanguageChanged?: (language: UiLanguage) => void
 }
 
 export function registerSettingsIpc(options: SettingsIpcOptions): void {
@@ -19,7 +21,8 @@ export function registerSettingsIpc(options: SettingsIpcOptions): void {
     ipcMain,
     agentDir: AGENT_DIR,
     syncPreventSleepBlocker,
-    onMaxConcurrentRunsChanged
+    onMaxConcurrentRunsChanged,
+    onUiLanguageChanged
   } = options
   ipcMain.handle(IPC.settings.get, async () => readAppSettings(AGENT_DIR))
   ipcMain.handle(IPC.models.availability, async () => getModelAvailability(AGENT_DIR))
@@ -32,6 +35,9 @@ export function registerSettingsIpc(options: SettingsIpcOptions): void {
     onMaxConcurrentRunsChanged?.(settings.maxConcurrentRuns)
     if (isRecord(patch) && Object.prototype.hasOwnProperty.call(patch, 'globalSecurityPolicy')) {
       void pushAllSessionsToolPolicy(settings.globalSecurityPolicy).catch(() => undefined)
+    }
+    if (isRecord(patch) && Object.prototype.hasOwnProperty.call(patch, 'uiLanguage')) {
+      onUiLanguageChanged?.(settings.uiLanguage)
     }
     return settings
   })

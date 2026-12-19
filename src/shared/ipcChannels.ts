@@ -169,6 +169,7 @@ export const IPC = {
     snapshot: 'memory:snapshot'
   },
   menuBar: {
+    action: 'menu-bar:action',
     consumeAction: 'menu-bar:consume-action'
   },
   models: {

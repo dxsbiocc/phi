@@ -67,13 +67,14 @@ test('macOS menu bar provides focused app actions without hijacking primary clic
   )
   assert.deepEqual(
     clickable.map((item) => item.label),
-    ['Open Phi', 'New chat', 'Settings…', 'Hide window', 'Quit Phi']
+    ['Open Phi', 'New chat', 'Check for updates…', 'Settings…', 'Hide window', 'Quit Phi']
   )
   clickable.find((item) => item.label === 'New chat')?.click()
+  clickable.find((item) => item.label === 'Check for updates…')?.click()
   clickable.find((item) => item.label === 'Settings…')?.click()
   clickable.find((item) => item.label === 'Hide window')?.click()
   clickable.find((item) => item.label === 'Quit Phi')?.click()
-  assert.deepEqual(actions, ['new-chat', 'open-settings'])
+  assert.deepEqual(actions, ['new-chat', 'check-updates', 'open-settings'])
   assert.deepEqual(events, ['open', 'hide', 'quit'])
 
   controller.destroy()

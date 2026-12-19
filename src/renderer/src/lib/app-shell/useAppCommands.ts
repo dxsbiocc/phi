@@ -12,7 +12,7 @@ import type { RendererApi } from '../../types'
  * to compare, which matters because they deliberately overlap.
  */
 export type AppCommandDeps = {
-  rendererApi: Pick<RendererApi, 'consumeMenuBarAction'>
+  rendererApi: Pick<RendererApi, 'consumeMenuBarAction' | 'onMenuBarAction'>
   activeView: string
   isSettingsOpen: boolean
   isProviderDialogOpen: boolean
@@ -23,6 +23,7 @@ export type AppCommandDeps = {
   navigateToView: (view: 'chat') => void
   onNewChat: () => Promise<void> | void
   openSettings: () => void
+  onCheckForUpdates?: () => void
 }
 
 type ShortcutContext = Pick<
@@ -83,7 +84,8 @@ export function useAppCommands(deps: AppCommandDeps): void {
     setIsNewProjectDialogOpen,
     navigateToView,
     onNewChat,
-    openSettings
+    openSettings,
+    onCheckForUpdates
   } = deps
 
   useEffect(() => {
@@ -127,6 +129,8 @@ export function useAppCommands(deps: AppCommandDeps): void {
           await onNewChat()
         } else if (action === 'open-settings') {
           openSettings()
+        } else if (action === 'check-updates') {
+          onCheckForUpdates?.()
         }
       } catch {
         // The main process may be shutting down while a focus event is being handled.
@@ -139,10 +143,12 @@ export function useAppCommands(deps: AppCommandDeps): void {
     }
 
     window.addEventListener('focus', onWindowFocus)
+    const unsubscribeMenuBar = rendererApi.onMenuBarAction?.(onWindowFocus)
     void consumeMenuBarAction()
     return () => {
       active = false
       window.removeEventListener('focus', onWindowFocus)
+      unsubscribeMenuBar?.()
     }
-  }, [navigateToView, onNewChat, openSettings, rendererApi])
+  }, [navigateToView, onCheckForUpdates, onNewChat, openSettings, rendererApi])
 }

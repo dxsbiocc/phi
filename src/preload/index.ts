@@ -918,6 +918,7 @@ type RendererAuthApi = PreloadApiBase & {
   getWindowFullscreen: () => Promise<boolean>
   onWindowFullscreenChanged: (cb: (fullscreen: boolean) => void) => Unsubscribe
   consumeMenuBarAction: () => Promise<MenuBarAction | null>
+  onMenuBarAction: (cb: () => void) => Unsubscribe
   revealPath: (path: string) => Promise<void>
   openPath: (path: string) => Promise<void>
   getFileIcon: (path: string) => Promise<string | null>
@@ -1588,6 +1589,18 @@ const api: RendererAuthApi = {
   },
   consumeMenuBarAction: (): Promise<MenuBarAction | null> =>
     ipcRenderer.invoke(IPC.menuBar.consumeAction),
+  onMenuBarAction: (cb: () => void): Unsubscribe => {
+    const handler = (): void => {
+      cb()
+    }
+    let subscribed = true
+    ipcRenderer.on(IPC.menuBar.action, handler)
+    return () => {
+      if (!subscribed) return
+      subscribed = false
+      ipcRenderer.removeListener(IPC.menuBar.action, handler)
+    }
+  },
   revealPath: (path: string): Promise<void> => ipcRenderer.invoke(IPC.files.reveal, path),
   openPath: (path: string): Promise<void> => ipcRenderer.invoke(IPC.files.openPath, path),
   getFileIcon: (path: string): Promise<string | null> =>

@@ -242,7 +242,8 @@ function GeneralSection({
   autoCompactionDisabled,
   contextCompacting,
   compactDisabled,
-  onCompactContext
+  onCompactContext,
+  updateCheckRequestId
 }: {
   noProjectTaskFolder: string
   allowExternalFileRead: boolean
@@ -259,6 +260,7 @@ function GeneralSection({
   contextCompacting?: boolean
   compactDisabled?: boolean
   onCompactContext?: () => void
+  updateCheckRequestId?: number
 }): React.JSX.Element {
   useUiLanguage()
   return (
@@ -470,7 +472,7 @@ function GeneralSection({
         onCompact={onCompactContext}
       />
 
-      <AppUpdateSection />
+      <AppUpdateSection autoCheckRequestId={updateCheckRequestId} />
     </Stack>
   )
 }
@@ -521,6 +523,7 @@ type SettingsDialogProps = {
   contextCompacting?: boolean
   compactDisabled?: boolean
   onCompactContext?: () => void
+  updateCheckRequestId?: number
   environmentSnapshot: EnvironmentSnapshot | null
   isLoadingEnvironment: boolean
   isRedetectingEnvironment: boolean
@@ -571,6 +574,7 @@ function SettingsDialog({
   contextCompacting,
   compactDisabled,
   onCompactContext,
+  updateCheckRequestId,
   environmentSnapshot,
   isLoadingEnvironment,
   isRedetectingEnvironment,
@@ -697,6 +701,7 @@ function SettingsDialog({
               contextCompacting={contextCompacting}
               compactDisabled={compactDisabled}
               onCompactContext={onCompactContext}
+              updateCheckRequestId={updateCheckRequestId}
             />
           )}
           {category === 'environment' && (

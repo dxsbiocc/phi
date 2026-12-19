@@ -77,6 +77,10 @@ import {
 import { nativeUiCopy } from './native-ui-copy'
 import { createStartupSplashWindow, dismissStartupSplashWindow } from './startup-splash'
 import { createMacMenuBar } from './menu-bar'
+import {
+  installApplicationMenu,
+  type ApplicationMenuController
+} from './application-menu'
 import type { MenuBarAction } from '../shared/menuBarTypes'
 import type { IpcMainInvokeEvent } from 'electron'
 import { createHash } from 'node:crypto'
@@ -455,9 +459,15 @@ function showMainWindowFromMenuBar(): void {
   mainWindowRetention.reveal(window)
 }
 
+let applicationMenu: ApplicationMenuController | null = null
+
 function queueMenuBarAction(action: MenuBarAction): void {
   runtime.window.queueMenuBarAction(action)
   showMainWindowFromMenuBar()
+  const window = runtime.window.mainWindow
+  if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+    window.webContents.send(IPC.menuBar.action)
+  }
 }
 
 function hideMainWindowFromMenuBar(): void {
@@ -3145,6 +3155,12 @@ function prepareStartupInterface(): void {
   }
   installNotebookOutputProtocol()
   applyDockIcon()
+  applicationMenu = installApplicationMenu({
+    isDev: is.dev,
+    appName: APP_NAME,
+    getUiLanguage: () => readAppSettings().uiLanguage,
+    queueAction: queueMenuBarAction
+  })
   runtime.window.setMenuBarController(
     createMacMenuBar({
       getUiLanguage: () => readAppSettings().uiLanguage,
@@ -3463,7 +3479,8 @@ function registerApplicationAndModelIpc(): void {
     ipcMain,
     agentDir: AGENT_DIR,
     syncPreventSleepBlocker,
-    onMaxConcurrentRunsChanged: (limit) => runnerRegistry.setMaxActiveRuns(limit)
+    onMaxConcurrentRunsChanged: (limit) => runnerRegistry.setMaxActiveRuns(limit),
+    onUiLanguageChanged: () => applicationMenu?.rebuild()
   })
 
   registerEnvironmentIpc({

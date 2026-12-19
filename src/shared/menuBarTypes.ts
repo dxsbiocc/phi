@@ -1,1 +1,1 @@
-export type MenuBarAction = 'new-chat' | 'open-settings'
+export type MenuBarAction = 'new-chat' | 'open-settings' | 'check-updates'

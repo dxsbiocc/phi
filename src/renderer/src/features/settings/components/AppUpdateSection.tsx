@@ -12,7 +12,7 @@ import {
   TextField,
   Typography
 } from '@mui/material'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import {
   DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL,
@@ -299,14 +299,18 @@ export function AppUpdateSection({
   initialResult = null,
   downloadStateOverride,
   initialUpdateSource = DEFAULT_APP_UPDATE_SOURCE,
-  initialCustomMirrorUrl = DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL
+  initialCustomMirrorUrl = DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL,
+  autoCheckRequestId = 0
 }: {
   initialResult?: AppUpdateCheck | null
   downloadStateOverride?: AppUpdateDownloadState
   initialUpdateSource?: AppUpdateSourceMode
   initialCustomMirrorUrl?: string
+  autoCheckRequestId?: number
 }): React.JSX.Element {
   useUiLanguage()
+  const sectionRef = useRef<HTMLDivElement | null>(null)
+  const handledAutoCheckIdRef = useRef(0)
   const {
     downloadState: liveState,
     startDownload,
@@ -403,10 +407,20 @@ export function AppUpdateSection({
     }
   }
 
+  useEffect(() => {
+    if (!autoCheckRequestId || handledAutoCheckIdRef.current === autoCheckRequestId) return
+    handledAutoCheckIdRef.current = autoCheckRequestId
+    sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    if (!checking) {
+      void check()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoCheckRequestId])
+
   const hasDownloadState = hasApplicableDownloadState(downloadState, result)
 
   return (
-    <Box data-phi-app-update-section>
+    <Box ref={sectionRef} data-phi-app-update-section>
       <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
         {settingsUi.versionAndUpdates}
       </Typography>
