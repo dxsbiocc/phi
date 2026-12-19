@@ -21,6 +21,7 @@ import {
   describeOutsideProjectApproval,
   hasSessionOutsideProjectGrant,
   inferOutsideProjectDirectoryScope,
+  isReusableExternalFileWriteAllowed,
   listSessionOutsideProjectGrants,
   notifyOutsideProjectGrantChanged,
   onSessionOutsideProjectGrantChanged,
@@ -33,6 +34,7 @@ import {
 export {
   clearSessionOutsideProjectGrants,
   hasSessionOutsideProjectGrant,
+  isReusableExternalFileWriteAllowed,
   listSessionOutsideProjectGrants,
   onSessionOutsideProjectGrantChanged,
   waitForOutsideProjectGrantSync
@@ -610,9 +612,7 @@ export async function requestRuntimeToolApproval(
     )
   )
     return 'approved'
-  const writeTarget = resolveReusableExternalFileWriteTarget(request)
-  if (writeTarget && sessionOutsideProjectGrants.isWriteAllowed(request.sessionId, request.toolName, writeTarget, request.cwd))
-    return 'approved'
+  if (isReusableExternalFileWriteAllowed(request)) return 'approved'
   const decision = await waitForApproval(normalizeRuntimeRequest(request), getWindow(), [signal])
   if (decision.approved) {
     await waitForOutsideProjectGrantSync(request.sessionId)

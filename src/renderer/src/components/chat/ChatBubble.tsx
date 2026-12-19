@@ -143,7 +143,9 @@ export const ChatBubble = memo(function ChatBubble({
   if (message.contextCompaction) {
     const failed = message.role === 'error'
     if (failed) {
-      const detailMatch = message.content.match(/^(?:上下文压缩失败|Context compaction failed)\s*[：:]\s*([\s\S]+)$/)
+      const detailMatch = message.content.match(
+        /^(?:上下文压缩失败|Context compaction failed)\s*[：:]\s*([\s\S]+)$/
+      )
       const rawDetail = detailMatch?.[1]?.trim() || ''
       if (rawDetail) {
         const { summary, hasExtraDetail } = formatCompactionFailureDetail(rawDetail)

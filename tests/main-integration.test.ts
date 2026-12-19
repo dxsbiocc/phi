@@ -5038,6 +5038,7 @@ async function harness(
     './agent/deliverables/run-artifact-ledger',
     './agent/engine/kernel-host/desktop-mcp-approval-gate',
     './agent/envs/storage-config',
+    './agent/engine/phi-extension/lib/trust-zones',
     './agent/outside-project-session-grants',
     './agent/remote-workspace-tool-input',
     './agent/session/session-event-payload-projection',

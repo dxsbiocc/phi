@@ -206,40 +206,56 @@ export function saveCustomProviderConfig(
   providers[normalized.providerId] = buildProviderYamlEntry(normalized, effectiveApiKey)
   writeModelsYaml({ ...doc, providers }, agentDir)
 
+  syncCustomProviderDisplayName(previousId, normalized.providerId, normalized.displayName, agentDir)
+  updateRemovedLocalProviderTombstones(previousId, normalized.providerId, agentDir)
+  return normalized
+}
+
+function syncCustomProviderDisplayName(
+  previousId: string | undefined,
+  nextId: string,
+  displayName: string | undefined,
+  agentDir: string
+): void {
   const meta = readCustomProviderMeta(agentDir)
   let metaChanged = false
-  if (previousId && previousId !== normalized.providerId && Object.hasOwn(meta, previousId)) {
+  if (previousId && previousId !== nextId && Object.hasOwn(meta, previousId)) {
     delete meta[previousId]
     metaChanged = true
   }
-  if (normalized.displayName) {
-    if (meta[normalized.providerId]?.displayName !== normalized.displayName) {
-      meta[normalized.providerId] = { displayName: normalized.displayName }
+  if (displayName) {
+    if (meta[nextId]?.displayName !== displayName) {
+      meta[nextId] = { displayName }
       metaChanged = true
     }
-  } else if (Object.hasOwn(meta, normalized.providerId)) {
-    delete meta[normalized.providerId]
+  } else if (Object.hasOwn(meta, nextId)) {
+    delete meta[nextId]
     metaChanged = true
   }
   if (metaChanged) {
     writeCustomProviderMeta(meta, agentDir)
   }
+}
 
+function updateRemovedLocalProviderTombstones(
+  previousId: string | undefined,
+  nextId: string,
+  agentDir: string
+): void {
   const removed = listRemovedLocalProviders(agentDir)
   let removedChanged = false
-  if (previousId && previousId !== normalized.providerId && defaultLocalProviderConfig(previousId)) {
+  if (previousId && previousId !== nextId && defaultLocalProviderConfig(previousId)) {
     if (!removed.has(previousId)) {
       removed.add(previousId)
       removedChanged = true
     }
   }
-  if (removed.delete(normalized.providerId)) {
+  if (removed.delete(nextId)) {
     removedChanged = true
   }
   if (removedChanged) {
     writeRemovedLocalProviders(removed, agentDir)
   }
-  return normalized
 }
 
 const VALID_APIS = new Set<CustomProviderApi>([

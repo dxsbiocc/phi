@@ -110,3 +110,11 @@ export function getBuildIdentity(): { commit: string; buildTime: string } {
     buildTime: typeof __PHI_BUILD_TIME__ === 'string' ? __PHI_BUILD_TIME__ : 'unknown'
   }
 }
+
+export function logAppStarted(removedOldLogs: number, version: string, packaged: boolean): void {
+  const { commit, buildTime } = getBuildIdentity()
+  writeAppLog({
+    event: 'app_started',
+    metadata: { removedOldLogs, version, commit, buildTime, packaged }
+  })
+}

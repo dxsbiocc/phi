@@ -308,6 +308,35 @@ export function hasSessionOutsideProjectGrant(
   return sharedSessionOutsideProjectGrants.isAllowed(sessionId, toolName, outsidePath, cwd)
 }
 
+function resolveReferencedReadScope(
+  filePath: string,
+  cwd: string,
+  resolvedAgentDir: string | undefined,
+  home: string
+): string | undefined {
+  const expandedPath = expandHomePrefix(filePath, home)
+  if (isProtectedReadPath(cwd, expandedPath, resolvedAgentDir, home)) return undefined
+  try {
+    if (resolveInsideProject(cwd, expandedPath, 'Referenced file').ok) return undefined
+  } catch {
+    return undefined
+  }
+  // Grant exact file path by default so dragging a single file never widens to its parent folder.
+  // Only grant a directory scope when the user explicitly attached an existing directory.
+  try {
+    if (statSync(expandedPath).isDirectory()) {
+      const directory = inferOutsideProjectDirectoryScope(expandedPath, { cwd, homeDir: home })
+      if (!directory || isProtectedReadPath(cwd, directory, resolvedAgentDir, home)) {
+        return undefined
+      }
+      return directory
+    }
+  } catch {
+    // Missing or unreadable path: keep exact file scope only.
+  }
+  return expandedPath
+}
+
 export function grantReferencedFilesReadAccess(input: {
   readonly sessionId: string
   readonly message: string
@@ -325,26 +354,8 @@ export function grantReferencedFilesReadAccess(input: {
   const granted: string[] = []
 
   for (const filePath of filePaths) {
-    const expandedPath = expandHomePrefix(filePath, home)
-    if (isProtectedReadPath(cwd, expandedPath, resolvedAgentDir, home)) continue
-    try {
-      if (resolveInsideProject(cwd, expandedPath, 'Referenced file').ok) continue
-    } catch {
-      continue
-    }
-    // Grant exact file path by default so dragging a single file never widens to its parent folder.
-    // Only grant a directory scope when the user explicitly attached an existing directory.
-    let targetScope = expandedPath
-    try {
-      if (statSync(expandedPath).isDirectory()) {
-        const directory = inferOutsideProjectDirectoryScope(expandedPath, { cwd, homeDir: home })
-        if (!directory) continue
-        if (isProtectedReadPath(cwd, directory, resolvedAgentDir, home)) continue
-        targetScope = directory
-      }
-    } catch {
-      // Missing or unreadable path: keep exact file scope only.
-    }
+    const targetScope = resolveReferencedReadScope(filePath, cwd, resolvedAgentDir, home)
+    if (!targetScope) continue
     const normalized = normalizeGrantedDirectory(targetScope, home)
     if (!normalized || existing.has(normalized.normalized)) continue
     sharedSessionOutsideProjectGrants.grant(sessionId, normalized.normalized, {
@@ -384,6 +395,16 @@ function isExplicitPathString(value: string): boolean {
   )
 }
 
+function explicitExternalWriteCandidate(
+  request: Readonly<ExternalFileWriteApprovalCandidate>
+): string | undefined {
+  const outsidePath = request.outsideProject?.path?.trim()
+  if (outsidePath && isExplicitPathString(outsidePath)) return outsidePath
+  if (request.policyReason !== 'external_user_write') return undefined
+  const summaryPath = request.summary.trim()
+  return isExplicitPathString(summaryPath) ? summaryPath : undefined
+}
+
 export function resolveReusableExternalFileWriteTarget(
   request: Readonly<ExternalFileWriteApprovalCandidate>
 ): string | undefined {
@@ -392,17 +413,26 @@ export function resolveReusableExternalFileWriteTarget(
     return undefined
   }
   if (request.outsideProject?.readOnly === true) return undefined
-  const outsidePath = request.outsideProject?.path?.trim()
-  const candidate =
-    outsidePath && isExplicitPathString(outsidePath)
-      ? outsidePath
-      : request.policyReason === 'external_user_write' &&
-          isExplicitPathString(request.summary.trim())
-        ? request.summary.trim()
-        : undefined
+  const candidate = explicitExternalWriteCandidate(request)
   if (!candidate) return undefined
   const agentDir = process.env.PI_CODING_AGENT_DIR || undefined
   return isProtectedWritePath(request.cwd ?? '', candidate, agentDir) ? undefined : candidate
+}
+
+export function isReusableExternalFileWriteAllowed(
+  request: Readonly<ExternalFileWriteApprovalCandidate & { sessionId?: string }>
+): boolean {
+  if (!request.sessionId) return false
+  const writeTarget = resolveReusableExternalFileWriteTarget(request)
+  return Boolean(
+    writeTarget &&
+    sharedSessionOutsideProjectGrants.isWriteAllowed(
+      request.sessionId,
+      request.toolName,
+      writeTarget,
+      request.cwd
+    )
+  )
 }
 
 export function onSessionOutsideProjectGrantChanged(

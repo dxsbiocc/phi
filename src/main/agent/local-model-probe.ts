@@ -138,6 +138,17 @@ function shouldProbeTarget(
   return true
 }
 
+function collectCoveredLoopbackOrigins(
+  saved: ReadonlyMap<string, { baseUrl: string }>
+): Set<string> {
+  const covered = new Set<string>()
+  for (const config of saved.values()) {
+    const origin = loopbackOriginKey(config.baseUrl)
+    if (origin) covered.add(origin)
+  }
+  return covered
+}
+
 export async function probeRunningLocalModelServers(options?: {
   agentDir?: string
   fetch?: typeof globalThis.fetch
@@ -152,11 +163,7 @@ export async function probeRunningLocalModelServers(options?: {
   const timeoutMs = options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS
   const targets = options?.targets ?? DEFAULT_LOCAL_MODEL_PROBE_TARGETS
   const saved = listSavedCustomProviderConfigs(agentDir)
-  const coveredLoopbackOrigins = new Set<string>()
-  for (const config of saved.values()) {
-    const origin = loopbackOriginKey(config.baseUrl)
-    if (origin) coveredLoopbackOrigins.add(origin)
-  }
+  const coveredLoopbackOrigins = collectCoveredLoopbackOrigins(saved)
   const removed = options?.includeRemoved ? new Set<string>() : listRemovedLocalProviders(agentDir)
   const candidates = targets.filter((target) =>
     shouldProbeTarget(target, saved, removed, coveredLoopbackOrigins)

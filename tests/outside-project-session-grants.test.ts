@@ -670,9 +670,8 @@ test('grantReferencedFilesReadAccess grants exact file paths and only widens whe
 })
 
 test('requestRuntimeToolApproval reuses explicit session write grant for file edits without widening shell or other dirs', async () => {
-  const { requestRuntimeToolApproval, resolveToolApproval } = await import(
-    '../src/main/agent/tool-approval'
-  )
+  const { requestRuntimeToolApproval, resolveToolApproval } =
+    await import('../src/main/agent/tool-approval')
   const sessionId = 'write-grant-reuse-session'
   clearSessionOutsideProjectGrants(sessionId)
   try {
@@ -807,12 +806,21 @@ test('requestRuntimeToolApproval reuses explicit session write grant for file ed
 
 test('normalizeGrantedDirectory collapses dot-dot traversal before checking blocked roots', async () => {
   const { normalizeGrantedDirectory } = await import('../src/shared/tool-policy')
-  assert.equal(normalizeGrantedDirectory('/Users/alice/Downloads/safe/../..', '/Users/alice'), undefined)
-  assert.equal(normalizeGrantedDirectory('/Users/alice/Downloads/safe/../../../../etc/passwd', '/Users/alice'), undefined)
-  assert.deepEqual(normalizeGrantedDirectory('/Users/alice/Downloads/safe/../sub/file.csv', '/Users/alice'), {
-    style: 'posix',
-    normalized: '/Users/alice/Downloads/sub/file.csv'
-  })
+  assert.equal(
+    normalizeGrantedDirectory('/Users/alice/Downloads/safe/../..', '/Users/alice'),
+    undefined
+  )
+  assert.equal(
+    normalizeGrantedDirectory('/Users/alice/Downloads/safe/../../../../etc/passwd', '/Users/alice'),
+    undefined
+  )
+  assert.deepEqual(
+    normalizeGrantedDirectory('/Users/alice/Downloads/safe/../sub/file.csv', '/Users/alice'),
+    {
+      style: 'posix',
+      normalized: '/Users/alice/Downloads/sub/file.csv'
+    }
+  )
 })
 
 test('SessionOutsideProjectGrantStore.isWriteAllowed enforces exact normalized path equality without prefix widening', () => {
@@ -847,9 +855,8 @@ test('SessionOutsideProjectGrantStore.isWriteAllowed enforces exact normalized p
 })
 
 test('requestRuntimeToolApproval fails closed when policyReason is omitted', async () => {
-  const { requestRuntimeToolApproval, resolveToolApproval } = await import(
-    '../src/main/agent/tool-approval'
-  )
+  const { requestRuntimeToolApproval, resolveToolApproval } =
+    await import('../src/main/agent/tool-approval')
   const sessionId = 'write-grant-undefined-reason'
   clearSessionOutsideProjectGrants(sessionId)
   try {
@@ -969,9 +976,8 @@ test('grantReferencedFilesReadAccess expands tilde paths before checking project
 })
 
 test('requestRuntimeToolApproval never falls back to summary when outsideProject.readOnly is true', async () => {
-  const { requestRuntimeToolApproval, resolveToolApproval } = await import(
-    '../src/main/agent/tool-approval'
-  )
+  const { requestRuntimeToolApproval, resolveToolApproval } =
+    await import('../src/main/agent/tool-approval')
   const sessionId = 'write-grant-readonly-guard'
   clearSessionOutsideProjectGrants(sessionId)
   try {

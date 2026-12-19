@@ -6,7 +6,12 @@ import { normalizePath, type Plugin } from 'vite'
 
 function resolveBuildCommit(): string {
   try {
-    return execSync('git rev-parse --short HEAD', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || 'unknown'
+    return (
+      execSync('git rev-parse --short HEAD', {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore']
+      }).trim() || 'unknown'
+    )
   } catch {
     return 'unknown'
   }

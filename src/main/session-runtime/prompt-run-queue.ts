@@ -139,6 +139,18 @@ async function resolveLoadedSkillsForPrompt(
   return loadedSkills
 }
 
+async function syncReferencedFileReadGrants(context: PromptRunContext): Promise<void> {
+  if (context.input.automatic || context.project?.location?.kind === 'ssh') return
+  const grantedDirs = grantReferencedFilesReadAccess({
+    sessionId: context.phiSessionId,
+    message: context.normalizedText,
+    cwd: context.runSnapshot.cwd
+  })
+  if (grantedDirs.length > 0) {
+    await notifyOutsideProjectGrantChanged(context.phiSessionId)
+  }
+}
+
 async function runQueuedPrompt(
   deps: PromptRunQueueDeps,
   context: PromptRunContext
@@ -154,16 +166,7 @@ async function runQueuedPrompt(
       ? null
       : await beginWorkspaceChangeCapture(context.runSnapshot.cwd)
 
-  if (!context.input.automatic && context.project?.location?.kind !== 'ssh') {
-    const grantedDirs = grantReferencedFilesReadAccess({
-      sessionId: context.phiSessionId,
-      message: context.normalizedText,
-      cwd: context.runSnapshot.cwd
-    })
-    if (grantedDirs.length > 0) {
-      await notifyOutsideProjectGrantChanged(context.phiSessionId)
-    }
-  }
+  await syncReferencedFileReadGrants(context)
 
   const loadedSkills = await resolveLoadedSkillsForPrompt(deps, context)
 

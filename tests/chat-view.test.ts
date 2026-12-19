@@ -2341,7 +2341,8 @@ test('chat timeline reports failed compaction cleanly and summarizes timeouts wi
     {
       id: 'compact-3',
       role: 'error',
-      content: "上下文压缩失败：[PHI_KERNEL:INTERNAL] Kernel RPC 'session.compact' timed out after 300000ms.",
+      content:
+        "上下文压缩失败：[PHI_KERNEL:INTERNAL] Kernel RPC 'session.compact' timed out after 300000ms.",
       contextCompaction: { action: 'manual', summary: '内部摘要' }
     }
   ])

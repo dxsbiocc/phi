@@ -365,12 +365,8 @@ test('default workspace for ~/.phi lives outside protected control plane', () =>
       'protected'
     )
     assert.equal(
-      protectedHomeWriteDecision(
-        'bash',
-        { command: 'touch ~/.phi/auth.json' },
-        workspace,
-        agentDir
-      ).allowed,
+      protectedHomeWriteDecision('bash', { command: 'touch ~/.phi/auth.json' }, workspace, agentDir)
+        .allowed,
       false
     )
   } finally {
