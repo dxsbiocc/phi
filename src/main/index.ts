@@ -317,7 +317,7 @@ import { agentRunCompletions } from './agent/plan/execution/agent-run-completion
 import { connectRemoteSshSession } from './agent/wrappers/remote-ssh-session'
 import { onWrapperRunWritten, readWrapperRun } from './agent/wrappers/store'
 import { createBackgroundJobOperations } from './agent/jobs/background-job-operations'
-import { cleanupOldLogs, writeAppLog } from './agent/app-logger'
+import { cleanupOldLogs, getBuildIdentity, writeAppLog } from './agent/app-logger'
 import { logProjectConnectionState, logServerConnections } from './agent/connection-logging'
 import {
   configureSystemUiLanguage,
@@ -3172,9 +3172,6 @@ function openStartupSplash(): ReturnType<typeof createStartupSplashWindow> {
   )
 }
 
-declare const __PHI_BUILD_COMMIT__: string | undefined
-declare const __PHI_BUILD_TIME__: string | undefined
-
 function runStartupMaintenance(): void {
   const removedLogs = cleanupOldLogs()
   try {
@@ -3186,19 +3183,8 @@ function runStartupMaintenance(): void {
       metadata: { error: errorMessage(error) }
     })
   }
-  const buildCommit =
-    typeof __PHI_BUILD_COMMIT__ === 'string' ? __PHI_BUILD_COMMIT__ : 'unknown'
-  const buildTime = typeof __PHI_BUILD_TIME__ === 'string' ? __PHI_BUILD_TIME__ : 'unknown'
-  writeAppLog({
-    event: 'app_started',
-    metadata: {
-      removedOldLogs: removedLogs,
-      version: app.getVersion(),
-      commit: buildCommit,
-      buildTime,
-      packaged: app.isPackaged
-    }
-  })
+  const { commit, buildTime } = getBuildIdentity()
+  writeAppLog({ event: 'app_started', metadata: { removedOldLogs: removedLogs, version: app.getVersion(), commit, buildTime, packaged: app.isPackaged } })
   logServerConnections()
   migrateEnablementFromHistory(['create-wrapper'], { agentDir: AGENT_DIR })
   void warmOfficialRegistryCachesInBackground(AGENT_DIR)

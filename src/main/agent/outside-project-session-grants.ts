@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { posix, win32 } from 'node:path'
 
 import { writeAppLog } from './app-logger'
-import { isProtectedReadPath } from './engine/phi-extension/lib/trust-zones'
+import { isProtectedReadPath, isProtectedWritePath } from './engine/phi-extension/lib/trust-zones'
 import { resolveInsideProject } from './engine/phi-extension/lib/project-path'
 import { extractReferencedFilePaths } from '../../shared/inputFileReferences'
 import {
@@ -356,6 +356,53 @@ export function grantReferencedFilesReadAccess(input: {
   }
 
   return granted
+}
+
+export interface ExternalFileWriteApprovalCandidate {
+  toolName: string
+  policyReason?: string
+  summary: string
+  cwd?: string
+  outsideProject?: { path?: string; readOnly?: boolean }
+}
+
+const REUSABLE_EXTERNAL_WRITE_POLICY_REASONS: ReadonlySet<string> = new Set([
+  'external_user_write',
+  'outside_project'
+])
+
+function isExplicitPathString(value: string): boolean {
+  return (
+    value.length > 0 &&
+    !value.includes('\0') &&
+    !value.includes('\n') &&
+    !value.includes('\r') &&
+    (value.startsWith('/') ||
+      value.startsWith('~/') ||
+      value.startsWith('~\\') ||
+      /^[A-Za-z]:[\\/]/.test(value))
+  )
+}
+
+export function resolveReusableExternalFileWriteTarget(
+  request: Readonly<ExternalFileWriteApprovalCandidate>
+): string | undefined {
+  if (!isOutsideProjectFileWriteTool(request.toolName)) return undefined
+  if (!request.policyReason || !REUSABLE_EXTERNAL_WRITE_POLICY_REASONS.has(request.policyReason)) {
+    return undefined
+  }
+  if (request.outsideProject?.readOnly === true) return undefined
+  const outsidePath = request.outsideProject?.path?.trim()
+  const candidate =
+    outsidePath && isExplicitPathString(outsidePath)
+      ? outsidePath
+      : request.policyReason === 'external_user_write' &&
+          isExplicitPathString(request.summary.trim())
+        ? request.summary.trim()
+        : undefined
+  if (!candidate) return undefined
+  const agentDir = process.env.PI_CODING_AGENT_DIR || undefined
+  return isProtectedWritePath(request.cwd ?? '', candidate, agentDir) ? undefined : candidate
 }
 
 export function onSessionOutsideProjectGrantChanged(

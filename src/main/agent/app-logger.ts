@@ -100,3 +100,13 @@ export function cleanupOldLogs(now = new Date()): number {
   }
   return removed
 }
+
+declare const __PHI_BUILD_COMMIT__: string | undefined
+declare const __PHI_BUILD_TIME__: string | undefined
+
+export function getBuildIdentity(): { commit: string; buildTime: string } {
+  return {
+    commit: typeof __PHI_BUILD_COMMIT__ === 'string' ? __PHI_BUILD_COMMIT__ : 'unknown',
+    buildTime: typeof __PHI_BUILD_TIME__ === 'string' ? __PHI_BUILD_TIME__ : 'unknown'
+  }
+}

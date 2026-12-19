@@ -21,15 +21,14 @@ import {
   describeOutsideProjectApproval,
   hasSessionOutsideProjectGrant,
   inferOutsideProjectDirectoryScope,
-  isOutsideProjectFileWriteTool,
   listSessionOutsideProjectGrants,
   notifyOutsideProjectGrantChanged,
   onSessionOutsideProjectGrantChanged,
+  resolveReusableExternalFileWriteTarget,
   sharedSessionOutsideProjectGrants,
   waitForOutsideProjectGrantSync,
   type OutsideProjectApprovalMetadata
 } from './outside-project-session-grants'
-import { isProtectedWritePath } from './engine/phi-extension/lib/trust-zones'
 
 export {
   clearSessionOutsideProjectGrants,
@@ -291,46 +290,6 @@ function autoApproveMatchingOutsideProjectPendings(sessionId: string, responder:
   }
 }
 
-function isExplicitPathString(value: string): boolean {
-  return (
-    value.length > 0 &&
-    !value.includes('\0') &&
-    !value.includes('\n') &&
-    !value.includes('\r') &&
-    (value.startsWith('/') || value.startsWith('~/') || value.startsWith('~\\') || /^[A-Za-z]:[\\/]/.test(value))
-  )
-}
-
-const REUSABLE_EXTERNAL_WRITE_POLICY_REASONS: ReadonlySet<string> = new Set([
-  'external_user_write',
-  'outside_project'
-])
-
-function externalFileWriteTarget(request: Readonly<ToolApprovalRequest>): string | undefined {
-  if (!isOutsideProjectFileWriteTool(request.toolName)) return undefined
-  if (
-    !request.policyReason ||
-    !REUSABLE_EXTERNAL_WRITE_POLICY_REASONS.has(request.policyReason)
-  ) {
-    return undefined
-  }
-  if (request.outsideProject?.readOnly === true) return undefined
-  const outsidePath = request.outsideProject?.path
-  if (outsidePath && isExplicitPathString(outsidePath.trim())) return outsidePath.trim()
-  if (request.policyReason === 'external_user_write' && isExplicitPathString(request.summary.trim())) {
-    return request.summary.trim()
-  }
-  return undefined
-}
-
-function isProtectedExternalWriteTarget(
-  request: Readonly<ToolApprovalRequest>,
-  targetPath: string
-): boolean {
-  const agentDir = process.env.PI_CODING_AGENT_DIR || undefined
-  return isProtectedWritePath(request.cwd ?? '', targetPath, agentDir)
-}
-
 function grantSessionOutsideDirectoryIfRequested(
   request: ToolApprovalRequest,
   approved: boolean,
@@ -345,8 +304,8 @@ function grantSessionOutsideDirectoryIfRequested(
     sessionOutsideProjectGrants.grant(request.sessionId, request.outsideProject.directory)
     return request.sessionId
   }
-  const writeTarget = externalFileWriteTarget(request)
-  if (writeTarget && !isProtectedExternalWriteTarget(request, writeTarget)) {
+  const writeTarget = resolveReusableExternalFileWriteTarget(request)
+  if (writeTarget) {
     // Grant exact file path only so approving one file edit never widens to its parent folder.
     sessionOutsideProjectGrants.grantWrite(request.sessionId, writeTarget, { cwd: request.cwd })
   }
@@ -651,17 +610,8 @@ export async function requestRuntimeToolApproval(
     )
   )
     return 'approved'
-  const writeTarget = externalFileWriteTarget(request)
-  if (
-    writeTarget &&
-    !isProtectedExternalWriteTarget(request, writeTarget) &&
-    sessionOutsideProjectGrants.isWriteAllowed(
-      request.sessionId,
-      request.toolName,
-      writeTarget,
-      request.cwd
-    )
-  )
+  const writeTarget = resolveReusableExternalFileWriteTarget(request)
+  if (writeTarget && sessionOutsideProjectGrants.isWriteAllowed(request.sessionId, request.toolName, writeTarget, request.cwd))
     return 'approved'
   const decision = await waitForApproval(normalizeRuntimeRequest(request), getWindow(), [signal])
   if (decision.approved) {
