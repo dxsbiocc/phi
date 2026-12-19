@@ -490,45 +490,70 @@ export function PlanReviewSteps({
 }: PlanReviewStepsProps): React.JSX.Element {
   useUiLanguage()
   const stepNumbers = new Map(plan.steps.map((step, index) => [step.id, index + 1]))
+  const hasOverview = Boolean(
+    plan.researchQuestion ||
+      plan.literatureReview ||
+      plan.hypotheses?.length ||
+      plan.methodIntents?.length ||
+      previousMethodIntents?.length ||
+      plan.deliverables?.length
+  )
   return (
     <Box sx={{ minWidth: 0 }}>
-      {plan.researchQuestion ? (
-        <Typography
-          variant="body2"
-          component="p"
-          sx={{ mb: 1, whiteSpace: 'pre-wrap', minWidth: 0, overflowWrap: 'anywhere' }}
+      {hasOverview ? (
+        <Box
+          data-phi-plan-overview-scroll
+          sx={{
+            mb: 1.25,
+            pb: plan.steps.length > 0 ? 1 : 0,
+            borderBottom: plan.steps.length > 0 ? '1px solid' : 'none',
+            borderColor: 'divider',
+            maxHeight: 'min(24vh, 180px)',
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            pr: 0.5,
+            minWidth: 0
+          }}
         >
-          <strong>{planCopy.researchQuestion}</strong> {plan.researchQuestion}
-        </Typography>
-      ) : null}
-      {plan.literatureReview ? (
-        <PlanLiteratureReviewSection review={plan.literatureReview} />
-      ) : null}
-      {plan.hypotheses?.length ? <PlanHypothesesSection hypotheses={plan.hypotheses} /> : null}
-      {plan.methodIntents?.length ? (
-        <PlanMethodIntentsSection intents={plan.methodIntents} stepNumbers={stepNumbers} />
-      ) : null}
-      {previousMethodIntents ? (
-        <PlanMethodIntentDiffSection
-          previous={previousMethodIntents}
-          next={plan.methodIntents ?? []}
-          stepNumbers={stepNumbers}
-        />
-      ) : null}
-      {plan.deliverables?.length ? (
-        <Box sx={{ mb: 1, minWidth: 0 }}>
-          <Typography variant="caption" sx={{ fontWeight: 700 }}>
-            {planCopy.finalDeliverables}
-          </Typography>
-          <Box
-            component="ul"
-            data-phi-plan-deliverables
-            sx={{ m: 0, pl: 2, typography: 'body2', overflowWrap: 'anywhere' }}
-          >
-            {plan.deliverables.map((path) => (
-              <li key={path}>{path}</li>
-            ))}
-          </Box>
+          {plan.researchQuestion ? (
+            <Typography
+              variant="body2"
+              component="p"
+              sx={{ mb: 1, whiteSpace: 'pre-wrap', minWidth: 0, overflowWrap: 'anywhere' }}
+            >
+              <strong>{planCopy.researchQuestion}</strong> {plan.researchQuestion}
+            </Typography>
+          ) : null}
+          {plan.literatureReview ? (
+            <PlanLiteratureReviewSection review={plan.literatureReview} />
+          ) : null}
+          {plan.hypotheses?.length ? <PlanHypothesesSection hypotheses={plan.hypotheses} /> : null}
+          {plan.methodIntents?.length ? (
+            <PlanMethodIntentsSection intents={plan.methodIntents} stepNumbers={stepNumbers} />
+          ) : null}
+          {previousMethodIntents ? (
+            <PlanMethodIntentDiffSection
+              previous={previousMethodIntents}
+              next={plan.methodIntents ?? []}
+              stepNumbers={stepNumbers}
+            />
+          ) : null}
+          {plan.deliverables?.length ? (
+            <Box sx={{ mb: 0.25, minWidth: 0 }}>
+              <Typography variant="caption" sx={{ fontWeight: 700 }}>
+                {planCopy.finalDeliverables}
+              </Typography>
+              <Box
+                component="ul"
+                data-phi-plan-deliverables
+                sx={{ m: 0, pl: 2, typography: 'body2', overflowWrap: 'anywhere' }}
+              >
+                {plan.deliverables.map((path) => (
+                  <li key={path}>{path}</li>
+                ))}
+              </Box>
+            </Box>
+          ) : null}
         </Box>
       ) : null}
       <Box component="ol" data-phi-plan-steps sx={{ m: 0, p: 0, listStyle: 'none', minWidth: 0 }}>
