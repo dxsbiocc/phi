@@ -7857,6 +7857,8 @@ const expectedStartupRegistrationOrder = [
   'agent:stop',
   'agent:steerRun',
   'agent:stopRun',
+  'agent:takeoverOlderKernel',
+  'agent:probeOlderKernelLock',
   'agent:openSubagentTranscript',
   'agent:closeSubagentTranscript',
   'planRuns:list',
