@@ -4597,6 +4597,9 @@ async function harness(
       LOG_RETENTION_DAYS: 14,
       cleanupOldLogs: () => 0,
       getPhiLogDir: () => '/tmp/phi/logs',
+      logAppStarted: (removedOldLogs: number, version: string, packaged: boolean) => {
+        appLogs.push({ event: 'app_started', metadata: { removedOldLogs, version, packaged } })
+      },
       writeAppLog: (entry: Record<string, unknown>) => {
         appLogs.push(entry)
       }
@@ -5039,6 +5042,8 @@ async function harness(
     './agent/engine/kernel-host/desktop-mcp-approval-gate',
     './agent/envs/storage-config',
     './agent/engine/phi-extension/lib/trust-zones',
+    './agent/engine/phi-extension/lib/eval-boundary',
+    './agent/engine/phi-extension/lib/project-path',
     './agent/outside-project-session-grants',
     './agent/remote-workspace-tool-input',
     './agent/session/session-event-payload-projection',
@@ -5067,6 +5072,7 @@ async function harness(
     '../shared/capabilityApproval',
     '../shared/remoteEnvironmentTypes',
     '../shared/sharedReferenceTypes',
+    '../shared/inputFileReferences',
     '../shared/uiLanguage'
   ])
   const mockProcess = {
