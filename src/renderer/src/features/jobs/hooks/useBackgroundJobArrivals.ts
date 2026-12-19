@@ -44,6 +44,11 @@ export function backgroundJobPhase(
   if (item.kind === 'job' && item.job.kind === 'uninstall' && !item.job.active) {
     return item.job.uninstall.state === 'succeeded' ? 'completed' : 'failed'
   }
+  if (item.kind === 'job' && item.job.kind === 'older-kernel-wait' && !item.job.active) {
+    if (item.job.wait.state === 'succeeded') return 'completed'
+    if (item.job.wait.state === 'failed') return 'failed'
+    return 'running'
+  }
   return 'running'
 }
 

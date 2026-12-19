@@ -13,12 +13,17 @@ import { writeAppLog } from '../app-logger'
 import type { ResearchPauseIdentity } from '../../../shared/planRunTypes'
 import { redactSensitiveText } from '../redaction'
 import {
+  OLDER_KERNEL_BUSY_ERROR_CODE,
   errorCodeOf,
   errorMessage,
   isRetryable,
+  type OlderKernelBusyErrorDetail,
   type RemoteOmpFailureDetail
 } from '../../../shared/errorCodes'
-import { remoteOmpFailureDetailForPersistence } from './session-event-payload-projection'
+import {
+  olderKernelBusyDetailForPersistence,
+  remoteOmpFailureDetailForPersistence
+} from './session-event-payload-projection'
 import { claimApprovalDeniedPersistence } from './session-event-persistence'
 import {
   clearPendingRemoteAutoPlanAfterTurn,
@@ -92,8 +97,16 @@ function redactedErrorMessage(error: unknown): string {
 function failureFields(error: unknown): {
   errorCode?: string
   retryable?: boolean
-  errorDetail?: RemoteOmpFailureDetail
+  errorDetail?: RemoteOmpFailureDetail | OlderKernelBusyErrorDetail
 } {
+  const olderKernelBusy = olderKernelBusyDetailForPersistence(error)
+  if (olderKernelBusy) {
+    return {
+      errorCode: OLDER_KERNEL_BUSY_ERROR_CODE,
+      retryable: true,
+      errorDetail: olderKernelBusy
+    }
+  }
   const errorCode = errorCodeOf(error)
   if (errorCode === 'UNKNOWN') return {}
   const candidate =

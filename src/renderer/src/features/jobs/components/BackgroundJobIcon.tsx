@@ -20,7 +20,8 @@ const iconColors: Record<JobKind, string> = {
   jupyter: '#FFF1E5',
   'notebook-ai': '#FFF1E5',
   plugin: '#4C8F5B',
-  uninstall: '#00A98A'
+  uninstall: '#00A98A',
+  'older-kernel-wait': '#8B5CF6'
 }
 
 function JobSymbol({
@@ -53,6 +54,8 @@ function JobSymbol({
       if (jobKey?.startsWith('uninstall:skill:')) return <PhiIcons.entity.skill size={iconSize} />
       if (jobKey?.startsWith('uninstall:connector:')) return <PhiIcons.entity.mcp size={iconSize} />
       return <PhiIcons.entity.wrapper size={iconSize} />
+    case 'older-kernel-wait':
+      return <PhiIcons.nav.settings size={iconSize} />
   }
 }
 

@@ -306,6 +306,7 @@ export function jobTitle(item: UnifiedBackgroundJob): string {
   if (item.kind === 'notebook-ai') return item.job.notebookName
   if (item.kind === 'plugin') return pluginTitle(item.install)
   if (item.kind === 'uninstall') return item.uninstall.title
+  if (item.kind === 'older-kernel-wait') return item.wait.sessionTitle || '等待旧内核退出'
   if (item.kind === 'agent') return item.run.agentName
   if (item.kind === 'shell') {
     return shellCommandSummary(item.run.command, item.run.jobId, jobsCopy.shellScript)
@@ -337,6 +338,7 @@ export function jobSource(item: UnifiedBackgroundJob): string {
     if (item.uninstall.targetKind === 'connector') return resourceUi.connector
     return 'Wrapper'
   }
+  if (item.kind === 'older-kernel-wait') return '内核接管'
   return item.run.sessionTitle
 }
 
@@ -351,7 +353,8 @@ const OPERATION_LABELS: Record<
   connector: () => jobsCopy.operationSetUpConnector,
   upload: () => jobsCopy.operationUploadFiles,
   jupyter: () => jobsCopy.operationStartJupyter,
-  'notebook-ai': () => jobsCopy.operationGenerateNotebookCode
+  'notebook-ai': () => jobsCopy.operationGenerateNotebookCode,
+  'older-kernel-wait': () => '等待旧内核释放会话锁'
 }
 
 /** Saved plugin jobs keep the action as a detail field ("操作: 升级"), in either UI language. */
@@ -507,6 +510,25 @@ export function jobDetail(item: UnifiedBackgroundJob, nowMs: number): string {
       .filter(Boolean)
       .join(' · ')
   }
+  if (item.kind === 'older-kernel-wait') {
+    const { wait } = item
+    return [
+      `PID ${wait.holderPid}`,
+      wait.pollCount > 0 ? `已轮询 ${wait.pollCount} 次` : undefined,
+      wait.state === 'waiting'
+        ? '后台轮询中'
+        : wait.state === 'resuming'
+          ? '正在恢复任务'
+          : wait.state === 'succeeded'
+            ? '已自动恢复'
+            : wait.state === 'cancelled'
+              ? jobsCopy.cancelled
+              : jobsCopy.failed,
+      wait.state === 'failed' ? wait.error : undefined
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
   if (item.kind === 'notebook-ai') {
     return [
       NOTEBOOK_AI_PHASE_LABELS[item.job.phase],
@@ -602,6 +624,10 @@ export function jobStatus(item: UnifiedBackgroundJob): { label: string; tone: Jo
       return item.uninstall.state === 'succeeded'
         ? done(jobsCopy.completed)
         : failed(jobsCopy.failed)
+    case 'older-kernel-wait':
+      if (item.wait.state === 'succeeded') return done(jobsCopy.completed)
+      if (item.wait.state === 'cancelled') return { label: jobsCopy.cancelled, tone: 'neutral' }
+      return failed(jobsCopy.failed)
   }
 }
 
@@ -623,6 +649,7 @@ export function stopTooltip(item: UnifiedBackgroundJob): string {
   if (item.kind === 'upload') return jobsCopy.cancelUpload
   if (item.kind === 'agent') return jobsCopy.stopThisAgent
   if (item.kind === 'shell') return jobsCopy.stopThisBackgroundCommand
+  if (item.kind === 'older-kernel-wait') return '取消后台等待'
   return jobsCopy.cancelThisWrapperRun
 }
 
@@ -813,6 +840,21 @@ export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobD
             label: jobsCopy.duration,
             value: elapsed(item.job.startedAt, item.job.finishedAt, nowMs)
           }
+        ]
+      case 'older-kernel-wait':
+        return [
+          { label: jobsCopy.conversation, value: item.wait.sessionTitle || item.wait.sessionId },
+          { label: '旧内核 PID', value: String(item.wait.holderPid) },
+          { label: '轮询次数', value: String(item.wait.pollCount) },
+          { label: jobsCopy.started, value: timeLabel(item.wait.startedAt) },
+          {
+            label: jobsCopy.duration,
+            value: elapsed(item.wait.startedAt, item.wait.finishedAt, nowMs)
+          },
+          item.wait.finishedAt
+            ? { label: jobsCopy.finished, value: timeLabel(item.wait.finishedAt) }
+            : undefined,
+          item.wait.error ? { label: jobsCopy.pluginFailureLabel, value: item.wait.error } : undefined
         ]
       case 'connector':
         return []

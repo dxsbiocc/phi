@@ -1,5 +1,6 @@
 import { jobsCopy } from './jobsCopy'
 
+import type { OlderKernelWaitJob } from '../../../../../shared/olderKernelWaitJobTypes'
 import type { ResourceUninstallJob } from '../../../../../shared/resourceUninstallJobTypes'
 import { sharedWallClockTicker, type WallClockTicker } from '../../../lib/wallClockTicker'
 import type { AgentEventSummary } from '../../../types'
@@ -45,7 +46,8 @@ const EMPTY: BackgroundJobsData = {
   jupyterJobs: [],
   notebookAiJobs: [],
   pluginInstallJobs: [],
-  resourceUninstallJobs: []
+  resourceUninstallJobs: [],
+  olderKernelWaitJobs: []
 }
 
 function upsertBy<T>(current: T[], next: T, same: (item: T) => boolean): T[] {
@@ -82,7 +84,8 @@ function liveJobs(data: BackgroundJobsData): ReturnType<typeof selectBackgroundJ
     data.jupyterJobs,
     data.notebookAiJobs,
     data.pluginInstallJobs,
-    data.resourceUninstallJobs
+    data.resourceUninstallJobs,
+    data.olderKernelWaitJobs
   )
 }
 
@@ -208,6 +211,28 @@ export class BackgroundJobsStore {
     this.publish({
       ...this.state.data,
       resourceUninstallJobs: capped
+    })
+  }
+
+  upsertOlderKernelWaitJob = (job: OlderKernelWaitJob): void => {
+    const next = upsertBy(
+      this.state.data.olderKernelWaitJobs,
+      job,
+      (item) => item.sessionId === job.sessionId
+    )
+    const finished = next.filter((item) => item.state !== 'waiting' && item.state !== 'resuming')
+    const capped =
+      finished.length > 50
+        ? next.filter(
+            (item) =>
+              item.state === 'waiting' ||
+              item.state === 'resuming' ||
+              !finished.slice(50).includes(item)
+          )
+        : next
+    this.publish({
+      ...this.state.data,
+      olderKernelWaitJobs: capped
     })
   }
 

@@ -1,8 +1,16 @@
 import { join } from 'node:path'
 
 import type { JsonValue } from '../../../shared/kernel-protocol'
+import type { ToolPolicySnapshot } from '../../../shared/tool-policy'
 import { getSessionDir, type PhiSessionManifest } from '../session/session-store'
-import { recordKernelHistoryAdoption, type KernelHistoryPlan } from './kernel-history'
+import type { KernelRequestOptions } from './kernel-client'
+import type { KernelExecutionHost } from './kernel-execution-host'
+import {
+  readAndPlanKernelHistory,
+  recordKernelHistoryAdoption,
+  type KernelHistoryPlan
+} from './kernel-history'
+import { KernelEngineError, type KernelSessionClient } from './kernel-session-support'
 import type { PhiSessionCreateParams } from './types'
 
 export function kernelHistoryAdoptionRequest(
@@ -61,4 +69,58 @@ export async function publishKernelHistoryAdoption(input: {
     runtimeRoot: runtimeAgentDir,
     sourceSha256
   })
+}
+
+export async function adoptKernelSessionHistory(input: {
+  readonly params: PhiSessionCreateParams & { phiSessionId: string }
+  readonly host: KernelExecutionHost
+  readonly client: KernelSessionClient
+  readonly resources: JsonValue
+  readonly manifest: PhiSessionManifest
+  readonly policySnapshot?: ToolPolicySnapshot
+  readonly signal?: AbortSignal
+  readonly requestOptions: (method: string, signal?: AbortSignal) => KernelRequestOptions | undefined
+  readonly openKernelSession: (
+    host: KernelExecutionHost,
+    client: KernelSessionClient,
+    sessionId: string,
+    resources: JsonValue,
+    signal?: AbortSignal,
+    policySnapshot?: ToolPolicySnapshot
+  ) => Promise<void>
+}): Promise<string> {
+  const { params, host, client, resources, manifest, policySnapshot, signal } = input
+  const plan = params.remoteProject
+    ? await host.currentConnection()?.planHistory?.(params)
+    : await readAndPlanKernelHistory({
+        phiSessionDirectory: getSessionDir(params.phiSessionId),
+        phiSessionId: params.phiSessionId
+      })
+  if (!plan) {
+    throw new KernelEngineError(
+      'CAPABILITY_UNAVAILABLE',
+      'Remote RPC-era history needs ownership verification before kernel adoption.',
+      { reason: 'remote_history_probe_required', action: 'reopen' }
+    )
+  }
+  if (plan.action === 'read-only') {
+    throw new KernelEngineError('CAPABILITY_UNAVAILABLE', plan.reason, {
+      reason: 'history_read_only',
+      action: 'reopen'
+    })
+  }
+  const { adoptedId, sourceSha256 } = verifiedKernelAdoption(
+    await client.request(
+      'session.adopt',
+      kernelHistoryAdoptionRequest(params, manifest, plan),
+      {},
+      input.requestOptions('session.adopt', signal)
+    )
+  )
+  await input.openKernelSession(host, client, adoptedId, resources, signal, policySnapshot)
+  const connection = host.currentConnection()
+  const runtimeAgentDir = connection?.greeting.runtime.agentDir
+  if (!runtimeAgentDir) throw new Error('Kernel adoption runtime identity is incomplete.')
+  await publishKernelHistoryAdoption({ params, plan, adoptedId, runtimeAgentDir, sourceSha256 })
+  return adoptedId
 }

@@ -72,6 +72,12 @@ import type {
   StartChatShellJobRequest
 } from '../shared/backgroundJobTypes'
 import type {
+  OlderKernelProbeRequest,
+  OlderKernelProbeResult,
+  OlderKernelTakeoverRequest,
+  OlderKernelTakeoverResult
+} from '../shared/olderKernelWaitJobTypes'
+import type {
   AutoCompactionSettingsPatch,
   CurrentAutoCompactionSettings,
   CurrentContextUsage,
@@ -1265,6 +1271,8 @@ type RendererAuthApi = PreloadApiBase & {
   ) => Promise<void>
   /** Cancel a running agent shown on a delegation card. */
   stopAgentRun: (agentSessionId: string, agentRunId: string) => Promise<void>
+  takeoverOlderKernel: (request: OlderKernelTakeoverRequest) => Promise<OlderKernelTakeoverResult>
+  probeOlderKernelLock: (request: OlderKernelProbeRequest) => Promise<OlderKernelProbeResult>
   openSubagentTranscript: (
     parentSessionId: string,
     childRunKey: string
@@ -2140,6 +2148,12 @@ const api: RendererAuthApi = {
     ipcRenderer.invoke(IPC.agent.steerRun, agentSessionId, agentRunId, message, toolCallId),
   stopAgentRun: (agentSessionId: string, agentRunId: string): Promise<void> =>
     ipcRenderer.invoke(IPC.agent.stopRun, agentSessionId, agentRunId),
+  takeoverOlderKernel: (
+    request: OlderKernelTakeoverRequest
+  ): Promise<OlderKernelTakeoverResult> =>
+    ipcRenderer.invoke(IPC.agent.takeoverOlderKernel, request),
+  probeOlderKernelLock: (request: OlderKernelProbeRequest): Promise<OlderKernelProbeResult> =>
+    ipcRenderer.invoke(IPC.agent.probeOlderKernelLock, request),
   openSubagentTranscript: (
     parentSessionId: string,
     childRunKey: string

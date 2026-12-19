@@ -78,6 +78,8 @@ import ChatStatusDock from './ChatStatusDock'
 import { ChatVirtualRowShell } from './ChatVirtualRowShell'
 import { type UserMessageRetryTarget } from './ChatUserMessage'
 import { type ChatContentResizeOptions } from './useCollapseResizeNotifier'
+import { type OlderKernelBusyContext } from '../../features/chat/components/OlderKernelBusyCard'
+import { resolveOlderKernelRowMeta } from '../../features/chat/lib/chatTimelineNotices'
 
 const JumpToLatestIcon = PhiIcons.action.expand
 
@@ -102,6 +104,7 @@ export type ChatMessageListProps = {
   onOpenWebUrl?: (url: string) => void
   onJumpToNotebookCell?: (target: NotebookCellJumpTarget) => void
   cwd?: string
+  olderKernelSession?: Omit<OlderKernelBusyContext, 'cwd' | 'retryTarget'>
   /** Review id of the confirmation currently open above the composer. */
   openPlanReviewId?: string | null
   loadPlanRun?: (runId: string) => Promise<PlanRunState | null>
@@ -117,6 +120,8 @@ type PlanTranscriptItem = Extract<ChatItem, { role: 'plan_review' | 'plan_run' }
 function isPlanTranscriptItem(item: ChatItem): item is PlanTranscriptItem {
   return item.role === 'plan_review' || item.role === 'plan_run'
 }
+
+
 
 /** Plan review and finished plan-run records render as their own cards in the transcript. */
 function PlanTranscriptCard({
@@ -178,6 +183,7 @@ const ChatMessageList = memo(function ChatMessageList({
   onOpenWebUrl,
   onJumpToNotebookCell,
   cwd = '',
+  olderKernelSession,
   openPlanReviewId = null,
   loadPlanRun,
   onAuditPlanRun,
@@ -753,6 +759,21 @@ const ChatMessageList = memo(function ChatMessageList({
             onOpenStepSession={handleOpenPlanStepSession}
           />
         )
+      const olderKernelContext: OlderKernelBusyContext | undefined =
+        group.item.role === 'error' && group.item.olderKernelBusy && olderKernelSession
+          ? {
+              ...olderKernelSession,
+              cwd,
+              ...resolveOlderKernelRowMeta(
+                (i) => {
+                  const g = projectedRenderGroupAt(projection, i)
+                  return g.kind === 'single' ? g.item : undefined
+                },
+                absoluteIndex,
+                virtualItems.length
+              )
+            }
+          : undefined
       return (
         <ChatBubble
           message={group.item}
@@ -776,6 +797,7 @@ const ChatMessageList = memo(function ChatMessageList({
           onOpenWebUrl={onOpenWebUrl}
           onContentResize={onMessagesContentResize}
           cwd={cwd}
+          olderKernelContext={olderKernelContext}
         />
       )
     },
@@ -805,7 +827,9 @@ const ChatMessageList = memo(function ChatMessageList({
       assistantForkAnchors,
       userMessageStates,
       isGenerating,
-      virtualItems.length
+      virtualItems.length,
+      projection,
+      olderKernelSession
     ]
   )
 

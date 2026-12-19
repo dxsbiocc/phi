@@ -7,6 +7,7 @@ import type { McpConnectorSetupProgress } from '../../../../../shared/mcpConnect
 import type { RemoteJupyterStartJob } from '../../../../../shared/remoteJupyterJobTypes'
 import type { NotebookAiGenerationJob } from '../../../../../shared/notebookAiJobTypes'
 import type { PluginInstallJob } from '../../../../../shared/pluginInstallJobTypes'
+import type { OlderKernelWaitJob } from '../../../../../shared/olderKernelWaitJobTypes'
 import type { ResourceUninstallJob } from '../../../../../shared/resourceUninstallJobTypes'
 import type { RemoteProjectUploadJob } from '../../../../../shared/remoteProjectUploadTypes'
 import type { WrapperRun } from '../../../../../shared/wrapperTypes'
@@ -22,9 +23,13 @@ export type BackgroundJobsData = {
   notebookAiJobs: NotebookAiGenerationJob[]
   pluginInstallJobs: PluginInstallJob[]
   resourceUninstallJobs: ResourceUninstallJob[]
+  olderKernelWaitJobs: OlderKernelWaitJob[]
 }
 
-export type PollSource = Exclude<keyof BackgroundJobsData, 'resourceUninstallJobs'>
+export type PollSource = Exclude<
+  keyof BackgroundJobsData,
+  'resourceUninstallJobs' | 'olderKernelWaitJobs'
+>
 export const SOURCE_READERS: {
   [K in PollSource]: (api: Window['api']) => Promise<BackgroundJobsData[K]>
 } = {

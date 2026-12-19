@@ -199,6 +199,7 @@ export async function startKernelSocket(
     allowedSourceRoots: readAdoptSourceRoots()
   })
   const graceRef: { value?: KernelGracePeriod } = {}
+  const listenerRef: { value?: KernelSocketListener } = {}
   let shutdownStarted = false
   const core = new KernelProtocolCore({
     kernelVersion: readKernelVersion(),
@@ -222,7 +223,7 @@ export async function startKernelSocket(
     timeout.unref()
     try {
       try {
-        await listener?.close({ removeToken: true })
+        await listenerRef.value?.close({ removeToken: true })
       } catch (error) {
         writeErrorDiagnostic('Kernel socket cleanup failed.', error)
       }
@@ -247,8 +248,6 @@ export async function startKernelSocket(
     }
   })
   graceRef.value = grace
-  releaseWhenSuperseded(grace, core, shutdownAfterGrace)
-
   const unbindWorker = worker.bind(core)
   let workerUnbound = false
   const ensureWorkerUnbound = (): void => {
@@ -256,13 +255,17 @@ export async function startKernelSocket(
     workerUnbound = true
     unbindWorker()
   }
-  const listener: KernelSocketListener = await listenOnKernelSocket({
+  listenerRef.value = await listenOnKernelSocket({
     socketPath,
     tokenFilePath,
     onTransport: (transport) => core.attachTransport(transport, { trusted: true })
   }).catch((error: unknown) => {
     ensureWorkerUnbound()
     throw error
+  })
+  releaseWhenSuperseded(grace, core, shutdownAfterGrace)
+  process.once('SIGTERM', () => {
+    void shutdownAfterGrace()
   })
   grace.startDisconnected()
 }

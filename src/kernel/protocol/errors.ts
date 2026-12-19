@@ -168,10 +168,42 @@ const exactPlanActionErrors: Readonly<
 }
 
 export function writerBusyProtocolError(error: Error): ProtocolError {
+  const olderBusy =
+    'olderKernelBusy' in error &&
+    error.olderKernelBusy !== null &&
+    typeof error.olderKernelBusy === 'object'
+      ? (error.olderKernelBusy as {
+          reason?: unknown
+          holderPid?: unknown
+          holderStartedAt?: unknown
+          otherLockedSessions?: unknown
+        })
+      : undefined
   const reason: WriterBusyReason =
-    error.message === WRITER_BUSY_MESSAGES.older_kernel_busy
+    error.message === WRITER_BUSY_MESSAGES.older_kernel_busy ||
+    olderBusy?.reason === 'older_kernel_busy'
       ? 'older_kernel_busy'
       : 'other_kernel_owner'
+  if (
+    reason === 'older_kernel_busy' &&
+    typeof olderBusy?.holderPid === 'number' &&
+    Number.isSafeInteger(olderBusy.holderPid) &&
+    olderBusy.holderPid > 0 &&
+    typeof olderBusy.holderStartedAt === 'string' &&
+    olderBusy.holderStartedAt.length > 0
+  ) {
+    return makeProtocolError('SESSION_BUSY', WRITER_BUSY_MESSAGES[reason], {
+      reason,
+      holderPid: olderBusy.holderPid,
+      holderStartedAt: olderBusy.holderStartedAt,
+      otherLockedSessions:
+        typeof olderBusy.otherLockedSessions === 'number' &&
+        Number.isSafeInteger(olderBusy.otherLockedSessions) &&
+        olderBusy.otherLockedSessions >= 0
+          ? olderBusy.otherLockedSessions
+          : 0
+    })
+  }
   return makeProtocolError('SESSION_BUSY', WRITER_BUSY_MESSAGES[reason], { reason })
 }
 

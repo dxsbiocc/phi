@@ -478,6 +478,60 @@ function uninstallActivity(
   return entries
 }
 
+function olderKernelWaitActivity(
+  item: Extract<UnifiedBackgroundJob, { kind: 'older-kernel-wait' }>
+): JobActivityEntry[] {
+  const { wait } = item
+  const entries: JobActivityEntry[] = [
+    {
+      id: 'older-kernel-wait:start',
+      at: wait.startedAt,
+      kind: 'step',
+      text: `等待旧内核 (PID ${wait.holderPid}) 释放会话锁`,
+      status: wait.state === 'waiting' ? 'running' : 'completed'
+    }
+  ]
+  if (wait.pollCount > 0) {
+    entries.push({
+      id: 'older-kernel-wait:poll',
+      at: wait.lastPolledAt,
+      kind: 'step',
+      text:
+        wait.state === 'resuming'
+          ? `第 ${wait.pollCount} 次轮询检测到锁已释放，正在自动恢复任务`
+          : `已后台轮询 ${wait.pollCount} 次`,
+      status: wait.state === 'resuming' ? 'running' : 'completed'
+    })
+  }
+  if (wait.error) {
+    entries.push({
+      id: 'older-kernel-wait:error',
+      at: wait.finishedAt,
+      kind: 'error',
+      text: wait.error,
+      status: 'failed',
+      mono: true
+    })
+  } else if (wait.state === 'cancelled' && wait.finishedAt) {
+    entries.push({
+      id: 'older-kernel-wait:cancelled',
+      at: wait.finishedAt,
+      kind: 'step',
+      text: jobsCopy.cancelled,
+      status: 'cancelled'
+    })
+  } else if (wait.state === 'succeeded' && wait.finishedAt) {
+    entries.push({
+      id: 'older-kernel-wait:done',
+      at: wait.finishedAt,
+      kind: 'step',
+      text: '锁已释放并已自动恢复任务',
+      status: 'completed'
+    })
+  }
+  return entries
+}
+
 export function jobActivityEntries(item: UnifiedBackgroundJob): JobActivityEntry[] {
   switch (item.kind) {
     case 'notebook-ai':
@@ -498,6 +552,8 @@ export function jobActivityEntries(item: UnifiedBackgroundJob): JobActivityEntry
       return pluginActivity(item)
     case 'uninstall':
       return uninstallActivity(item)
+    case 'older-kernel-wait':
+      return olderKernelWaitActivity(item)
     case 'history':
       return [
         {

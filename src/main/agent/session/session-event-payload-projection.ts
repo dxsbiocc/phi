@@ -1,6 +1,10 @@
 import { isRecord } from '../../../shared/guards'
 import { agentDisplayNameFromCall, isAgentToolName } from '../../../shared/agentDisplayName'
-import type { RemoteOmpFailureCause, RemoteOmpFailureDetail } from '../../../shared/errorCodes'
+import type {
+  OlderKernelBusyErrorDetail,
+  RemoteOmpFailureCause,
+  RemoteOmpFailureDetail
+} from '../../../shared/errorCodes'
 import type { SessionEventPersistenceRun } from './session-event-persistence'
 
 export { agentDisplayNameFromCall, isAgentToolName }
@@ -43,6 +47,40 @@ export function remoteOmpFailureDetailForPersistence(
     ...(httpStatus !== undefined ? { httpStatus } : {}),
     ...(stallMs !== undefined ? { stallMs } : {}),
     ...(attempts !== undefined ? { attempts } : {})
+  }
+}
+
+/** Keep only bounded, serializable older-kernel lock metadata before persistence and IPC. */
+export function olderKernelBusyDetailForPersistence(
+  error: unknown
+): OlderKernelBusyErrorDetail | undefined {
+  if (!isRecord(error)) return undefined
+  if (error.code !== 'SESSION_BUSY') return undefined
+  const detail = isRecord(error.detail) ? error.detail : undefined
+  if (!detail || detail.reason !== 'older_kernel_busy') return undefined
+  const holderPid = boundedInteger(detail.holderPid, 1, 2_147_483_647)
+  const holderStartedAt =
+    typeof detail.holderStartedAt === 'string' &&
+    detail.holderStartedAt.length > 0 &&
+    detail.holderStartedAt.length <= 256
+      ? detail.holderStartedAt
+      : undefined
+  if (holderPid === undefined || !holderStartedAt) return undefined
+  const otherLockedSessions = boundedInteger(detail.otherLockedSessions, 0, 10_000) ?? 0
+  const canTakeover = detail.canTakeover === true
+  const kernelSessionId =
+    typeof detail.kernelSessionId === 'string' &&
+    detail.kernelSessionId.length > 0 &&
+    detail.kernelSessionId.length <= 256
+      ? detail.kernelSessionId
+      : undefined
+  return {
+    reason: 'older_kernel_busy',
+    holderPid,
+    holderStartedAt,
+    otherLockedSessions,
+    canTakeover,
+    ...(kernelSessionId ? { kernelSessionId } : {})
   }
 }
 

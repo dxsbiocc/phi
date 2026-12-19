@@ -2,6 +2,12 @@ import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from 'electron'
 
 import { IPC } from '../../shared/ipcChannels'
 import type { AgentUserInteractionResponse } from '../../shared/agentInteractionTypes'
+import type {
+  OlderKernelProbeRequest,
+  OlderKernelProbeResult,
+  OlderKernelTakeoverRequest,
+  OlderKernelTakeoverResult
+} from '../../shared/olderKernelWaitJobTypes'
 import type { PromptImageInput } from '../../shared/promptImageTypes'
 import type { PermissionMode } from '../agent/projects'
 import {
@@ -9,6 +15,10 @@ import {
   recordAgentSteer,
   requestAgentRunControl
 } from '../agent/agents/agent-run-control-request'
+import {
+  probeOlderKernelBuildLock,
+  takeoverOlderKernelBuild
+} from '../agent/engine/in-process-engine'
 import { stopActivePrompt, type ActivePromptStopOptions } from '../agent/session/active-prompt-stop'
 import { readPromptImage, validatePromptImages } from '../agent/session/prompt-images'
 import type { PromptTargetInput } from '../agent/session/prompt-target-control'
@@ -50,6 +60,10 @@ export interface AgentIpcOptions {
   agentRuns: {
     control: Parameters<typeof requestAgentRunControl>[0]
     persistence: Parameters<typeof recordAgentSteer>[0]
+  }
+  olderKernel?: {
+    takeover: (request: OlderKernelTakeoverRequest) => Promise<OlderKernelTakeoverResult>
+    probe: (request: OlderKernelProbeRequest) => Promise<OlderKernelProbeResult>
   }
 }
 
@@ -151,6 +165,59 @@ export function registerAgentRunControlIpc(options: AgentIpcOptions): void {
       agentRunId
     )
   })
+
+  ipcMain.handle(IPC.agent.takeoverOlderKernel, async (_, raw: unknown) => {
+    const request = parseOlderKernelTakeoverRequest(raw)
+    return (options.olderKernel?.takeover ?? takeoverOlderKernelBuild)(request)
+  })
+
+  ipcMain.handle(IPC.agent.probeOlderKernelLock, async (_, raw: unknown) => {
+    const request = parseOlderKernelProbeRequest(raw)
+    return (options.olderKernel?.probe ?? probeOlderKernelBuildLock)(request)
+  })
+}
+
+function parseOlderKernelProbeRequest(raw: unknown): OlderKernelProbeRequest {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Invalid older-kernel request')
+  }
+  const input = raw as Record<string, unknown>
+  const phiSessionId =
+    typeof input.phiSessionId === 'string' && input.phiSessionId.trim().length <= 256
+      ? input.phiSessionId.trim()
+      : ''
+  const expectedPid =
+    typeof input.expectedPid === 'number' &&
+    Number.isSafeInteger(input.expectedPid) &&
+    input.expectedPid >= 1 &&
+    input.expectedPid <= 2_147_483_647
+      ? input.expectedPid
+      : 0
+  const expectedStartedAt =
+    typeof input.expectedStartedAt === 'string' && input.expectedStartedAt.trim().length <= 256
+      ? input.expectedStartedAt.trim()
+      : ''
+  const kernelSessionId =
+    typeof input.kernelSessionId === 'string' &&
+    input.kernelSessionId.trim().length > 0 &&
+    input.kernelSessionId.trim().length <= 256
+      ? input.kernelSessionId.trim()
+      : undefined
+  if (!phiSessionId || !expectedPid || !expectedStartedAt) {
+    throw new Error('Missing required older-kernel parameters')
+  }
+  return {
+    phiSessionId,
+    expectedPid,
+    expectedStartedAt,
+    ...(kernelSessionId ? { kernelSessionId } : {})
+  }
+}
+
+function parseOlderKernelTakeoverRequest(raw: unknown): OlderKernelTakeoverRequest {
+  const base = parseOlderKernelProbeRequest(raw)
+  const force = (raw as Record<string, unknown>).force === true
+  return force ? { ...base, force: true } : base
 }
 
 export function registerAgentInteractionIpc(options: AgentInteractionIpcOptions): void {

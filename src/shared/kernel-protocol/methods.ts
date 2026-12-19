@@ -350,6 +350,42 @@ export const sessionOpenParamsSchema = z
   .strict()
 export const sessionOpenResultSchema = sessionCreateResultSchema
 
+export const sessionTakeoverOlderBuildParamsSchema = z
+  .object({
+    sessionId: nonEmptyIdSchema,
+    expectedPid: z.number().int().positive(),
+    expectedStartedAt: z.string().min(1).max(256),
+    force: z.boolean().optional()
+  })
+  .strict()
+export const sessionTakeoverOlderBuildResultSchema = z
+  .object({
+    outcome: z.enum([
+      'terminated',
+      'already_released',
+      'holder_changed',
+      'not_older_build',
+      'still_running',
+      'permission_denied'
+    ]),
+    terminatedPid: z.number().int().positive().optional()
+  })
+  .strict()
+
+export const sessionProbeOlderBuildLockParamsSchema = z
+  .object({
+    sessionId: nonEmptyIdSchema,
+    expectedPid: z.number().int().positive(),
+    expectedStartedAt: z.string().min(1).max(256)
+  })
+  .strict()
+export const sessionProbeOlderBuildLockResultSchema = z
+  .object({
+    status: z.enum(['still_busy', 'released', 'holder_changed']),
+    otherLockedSessions: z.number().int().nonnegative().optional()
+  })
+  .strict()
+
 export const sessionPolicySetParamsSchema = z
   .object({
     snapshot: toolPolicySnapshotSchema
@@ -882,6 +918,18 @@ export type SessionPolicyParams = z.infer<typeof sessionPolicyParamsSchema>
 export type SessionCreateResult = z.infer<typeof sessionCreateResultSchema>
 export type SessionOpenParams = z.infer<typeof sessionOpenParamsSchema>
 export type SessionOpenResult = z.infer<typeof sessionOpenResultSchema>
+export type SessionTakeoverOlderBuildParams = z.infer<
+  typeof sessionTakeoverOlderBuildParamsSchema
+>
+export type SessionTakeoverOlderBuildResult = z.infer<
+  typeof sessionTakeoverOlderBuildResultSchema
+>
+export type SessionProbeOlderBuildLockParams = z.infer<
+  typeof sessionProbeOlderBuildLockParamsSchema
+>
+export type SessionProbeOlderBuildLockResult = z.infer<
+  typeof sessionProbeOlderBuildLockResultSchema
+>
 export type SessionLastRun = z.infer<typeof sessionLastRunSchema>
 export type SessionSummary = z.infer<typeof sessionSummarySchema>
 export type CorruptSessionSummary = z.infer<typeof corruptSessionSummarySchema>
@@ -947,6 +995,8 @@ export const kernelMethodParamsSchemas = {
   'kernel.hello': kernelHelloParamsSchema,
   'session.create': sessionCreateParamsSchema,
   'session.open': sessionOpenParamsSchema,
+  'session.takeoverOlderBuild': sessionTakeoverOlderBuildParamsSchema,
+  'session.probeOlderBuildLock': sessionProbeOlderBuildLockParamsSchema,
   'session.adopt': sessionAdoptParamsSchema,
   'sessions.list': sessionsListParamsSchema,
   'session.prompt': sessionPromptParamsSchema,
@@ -991,6 +1041,8 @@ export const kernelMethodResultSchemas = {
   'kernel.hello': kernelHelloResultSchema,
   'session.create': sessionCreateResultSchema,
   'session.open': sessionOpenResultSchema,
+  'session.takeoverOlderBuild': sessionTakeoverOlderBuildResultSchema,
+  'session.probeOlderBuildLock': sessionProbeOlderBuildLockResultSchema,
   'session.adopt': sessionAdoptResultSchema,
   'sessions.list': sessionsListResultSchema,
   'session.prompt': sessionPromptResultSchema,

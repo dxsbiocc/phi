@@ -272,6 +272,7 @@ export interface ChatMessage {
   shellJob?: import('./features/chat/lib/chatShellTimeline').ChatShellJob
   /** Stable identifier of an app-generated notice; the title is localized from it at render time. */
   noticeKind?: ChatNoticeKind
+  olderKernelBusy?: import('../../shared/errorCodes').OlderKernelBusyErrorDetail
   contextCompaction?: ContextCompactionDetails
   approval?: import('./features/chat/lib/approvalTimeline').ApprovalDetails
   images?: Array<PromptImageInput | StoredPromptImage>
