@@ -1395,7 +1395,9 @@ declare global {
         toolCallId?: string
       ) => Promise<void>
       stopAgentRun: (agentSessionId: string, agentRunId: string) => Promise<void>
-      takeoverOlderKernel: (request: OlderKernelTakeoverRequest) => Promise<OlderKernelTakeoverResult>
+      takeoverOlderKernel: (
+        request: OlderKernelTakeoverRequest
+      ) => Promise<OlderKernelTakeoverResult>
       probeOlderKernelLock: (request: OlderKernelProbeRequest) => Promise<OlderKernelProbeResult>
       openSubagentTranscript: (
         parentSessionId: string,

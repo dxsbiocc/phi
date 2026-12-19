@@ -57,7 +57,9 @@ test('startOlderKernelWaitJob polls in background, updates BackgroundJobsStore, 
   assert.ok(finalJob.finishedAt)
   assert.equal(isOlderKernelWaitActive('sess-wait-1'), false)
 
-  const stored = store.getSnapshot().data.olderKernelWaitJobs.find((j) => j.sessionId === 'sess-wait-1')
+  const stored = store
+    .getSnapshot()
+    .data.olderKernelWaitJobs.find((j) => j.sessionId === 'sess-wait-1')
   assert.equal(stored?.state, 'succeeded')
   assert.equal(stored?.pollCount, 3)
 })
@@ -96,7 +98,9 @@ test('cancelOlderKernelWaitJob immediately stops active polling and marks job ca
   assert.equal(resumedCount, 0)
   assert.ok(polls <= 1)
 
-  const stored = store.getSnapshot().data.olderKernelWaitJobs.find((j) => j.sessionId === 'sess-cancel-1')
+  const stored = store
+    .getSnapshot()
+    .data.olderKernelWaitJobs.find((j) => j.sessionId === 'sess-cancel-1')
   assert.equal(stored?.state, 'cancelled')
 })
 

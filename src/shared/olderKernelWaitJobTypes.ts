@@ -1,9 +1,4 @@
-export type OlderKernelWaitJobState =
-  | 'waiting'
-  | 'resuming'
-  | 'succeeded'
-  | 'cancelled'
-  | 'failed'
+export type OlderKernelWaitJobState = 'waiting' | 'resuming' | 'succeeded' | 'cancelled' | 'failed'
 
 export interface OlderKernelWaitJob {
   id: string

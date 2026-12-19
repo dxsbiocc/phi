@@ -48,7 +48,9 @@ async function procExecutable(pid: number): Promise<string | undefined> {
   return readlink(`/proc/${pid}/exe`).catch(() => undefined)
 }
 
-function isSameHostOtherProcess(body: SessionWriterLockBody | undefined): body is SessionWriterLockBody {
+function isSameHostOtherProcess(
+  body: SessionWriterLockBody | undefined
+): body is SessionWriterLockBody {
   return Boolean(body && body.hostname === hostname() && body.pid !== process.pid)
 }
 
@@ -177,10 +179,7 @@ export async function probeOlderBuildLock(
     return 'holder_changed'
   }
   try {
-    ;(options.signal ?? ((pid) => process.kill(pid, SUPERSEDE_SIGNAL)))(
-      body.pid,
-      SUPERSEDE_SIGNAL
-    )
+    ;(options.signal ?? ((pid) => process.kill(pid, SUPERSEDE_SIGNAL)))(body.pid, SUPERSEDE_SIGNAL)
   } catch (error) {
     const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
     if (code === 'ESRCH') return 'released'
@@ -193,6 +192,62 @@ export async function probeOlderBuildLock(
  * SIGKILL when `force: true`), waiting until the lock disappears or the holder is provably dead.
  * Concurrent requests for the same `(pid, startedAt, force)` are coalesced.
  */
+async function waitForTakeoverRelease(
+  path: string,
+  expected: { readonly pid: number; readonly startedAt: string },
+  checkDead: (body: SessionWriterLockBody) => Promise<boolean>,
+  options: SupersedeOptions
+): Promise<OlderBuildTakeoverStatus> {
+  const deadline = Date.now() + (options.waitMs ?? TAKEOVER_WAIT_MS)
+  while (Date.now() < deadline) {
+    await delay(options.pollMs ?? POLL_MS)
+    const current = await readSessionWriterLockBody(path).catch(() => undefined)
+    if (!current || (await checkDead(current))) return 'terminated'
+    if (current.pid !== expected.pid || current.startedAt !== expected.startedAt) {
+      return 'holder_changed'
+    }
+  }
+  return 'still_running'
+}
+
+function sendTakeoverSignal(
+  pid: number,
+  force: boolean,
+  options: SupersedeOptions
+): OlderBuildTakeoverStatus | undefined {
+  const sig: NodeJS.Signals = force ? 'SIGKILL' : 'SIGTERM'
+  try {
+    ;(options.signal ?? ((targetPid, signal) => process.kill(targetPid, signal)))(pid, sig)
+    return undefined
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+    if (code === 'ESRCH') return 'already_released'
+    if (code === 'EPERM') return 'permission_denied'
+    throw error
+  }
+}
+
+async function runTakeoverOnce(
+  path: string,
+  expected: { readonly pid: number; readonly startedAt: string; readonly force?: boolean },
+  options: SupersedeOptions
+): Promise<OlderBuildTakeoverStatus> {
+  const checkDead = options.isHolderDead ?? isWriterLockHolderProvablyDead
+  const body = await readSessionWriterLockBody(path).catch(() => undefined)
+  if (!body || (await checkDead(body))) return 'already_released'
+  if (
+    !isSameHostOtherProcess(body) ||
+    body.pid !== expected.pid ||
+    body.startedAt !== expected.startedAt
+  ) {
+    return 'holder_changed'
+  }
+  if (!(await isOlderBuildExecutable(body.pid, options))) return 'not_older_build'
+  const signalFailure = sendTakeoverSignal(body.pid, expected.force === true, options)
+  if (signalFailure) return signalFailure
+  return waitForTakeoverRelease(path, expected, checkDead, options)
+}
+
 export async function takeoverFromOlderBuild(
   path: string,
   expected: { readonly pid: number; readonly startedAt: string; readonly force?: boolean },
@@ -201,45 +256,7 @@ export async function takeoverFromOlderBuild(
   const dedupeKey = `${expected.pid}:${expected.startedAt}:${expected.force === true ? 'kill' : 'term'}`
   const existing = inFlightTakeovers.get(dedupeKey)
   if (existing) return existing
-
-  const run = (async (): Promise<OlderBuildTakeoverStatus> => {
-    const checkDead = options.isHolderDead ?? isWriterLockHolderProvablyDead
-    const body = await readSessionWriterLockBody(path).catch(() => undefined)
-    if (!body) return 'already_released'
-    if (await checkDead(body)) return 'already_released'
-    if (
-      !isSameHostOtherProcess(body) ||
-      body.pid !== expected.pid ||
-      body.startedAt !== expected.startedAt
-    ) {
-      return 'holder_changed'
-    }
-    if (!(await isOlderBuildExecutable(body.pid, options))) {
-      return 'not_older_build'
-    }
-
-    const sig: NodeJS.Signals = expected.force === true ? 'SIGKILL' : 'SIGTERM'
-    try {
-      ;(options.signal ?? ((pid, signal) => process.kill(pid, signal)))(body.pid, sig)
-    } catch (error) {
-      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
-      if (code === 'ESRCH') return 'already_released'
-      if (code === 'EPERM') return 'permission_denied'
-      throw error
-    }
-
-    const deadline = Date.now() + (options.waitMs ?? TAKEOVER_WAIT_MS)
-    while (Date.now() < deadline) {
-      await delay(options.pollMs ?? POLL_MS)
-      const current = await readSessionWriterLockBody(path).catch(() => undefined)
-      if (!current) return 'terminated'
-      if (await checkDead(current)) return 'terminated'
-      if (current.pid !== expected.pid || current.startedAt !== expected.startedAt) {
-        return 'holder_changed'
-      }
-    }
-    return 'still_running'
-  })()
+  const run = runTakeoverOnce(path, expected, options)
 
   inFlightTakeovers.set(dedupeKey, run)
   try {

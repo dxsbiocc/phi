@@ -187,6 +187,17 @@ const methodParams = {
   'session.setThinkingLevel': { level: 'max' },
   'session.contextUsage': {},
   'session.compact': {},
+  'session.takeoverOlderBuild': {
+    sessionId: 'session-1',
+    expectedPid: 4242,
+    expectedStartedAt: '2026-12-19T00:00:00.000Z',
+    force: false
+  },
+  'session.probeOlderBuildLock': {
+    sessionId: 'session-1',
+    expectedPid: 4242,
+    expectedStartedAt: '2026-12-19T00:00:00.000Z'
+  },
   'session.getAutoCompaction': {},
   'session.setAutoCompaction': { enabled: true, thresholdPercent: 80 },
   'memory.read': {},
@@ -342,6 +353,14 @@ const methodResults = {
     enabled: true,
     thresholdPercent: 80,
     thresholdTokens: 25_600
+  },
+  'session.takeoverOlderBuild': {
+    outcome: 'terminated',
+    terminatedPid: 4242
+  },
+  'session.probeOlderBuildLock': {
+    status: 'still_busy',
+    otherLockedSessions: 1
   },
   'session.setAutoCompaction': {
     enabled: true,

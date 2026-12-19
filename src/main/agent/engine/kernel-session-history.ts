@@ -79,7 +79,10 @@ export async function adoptKernelSessionHistory(input: {
   readonly manifest: PhiSessionManifest
   readonly policySnapshot?: ToolPolicySnapshot
   readonly signal?: AbortSignal
-  readonly requestOptions: (method: string, signal?: AbortSignal) => KernelRequestOptions | undefined
+  readonly requestOptions: (
+    method: string,
+    signal?: AbortSignal
+  ) => KernelRequestOptions | undefined
   readonly openKernelSession: (
     host: KernelExecutionHost,
     client: KernelSessionClient,

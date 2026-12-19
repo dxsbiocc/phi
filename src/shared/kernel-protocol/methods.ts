@@ -918,12 +918,8 @@ export type SessionPolicyParams = z.infer<typeof sessionPolicyParamsSchema>
 export type SessionCreateResult = z.infer<typeof sessionCreateResultSchema>
 export type SessionOpenParams = z.infer<typeof sessionOpenParamsSchema>
 export type SessionOpenResult = z.infer<typeof sessionOpenResultSchema>
-export type SessionTakeoverOlderBuildParams = z.infer<
-  typeof sessionTakeoverOlderBuildParamsSchema
->
-export type SessionTakeoverOlderBuildResult = z.infer<
-  typeof sessionTakeoverOlderBuildResultSchema
->
+export type SessionTakeoverOlderBuildParams = z.infer<typeof sessionTakeoverOlderBuildParamsSchema>
+export type SessionTakeoverOlderBuildResult = z.infer<typeof sessionTakeoverOlderBuildResultSchema>
 export type SessionProbeOlderBuildLockParams = z.infer<
   typeof sessionProbeOlderBuildLockParamsSchema
 >

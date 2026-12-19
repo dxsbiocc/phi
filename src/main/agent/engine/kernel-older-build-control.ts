@@ -55,6 +55,20 @@ export function rethrowOlderKernelBusyError(
   throw error
 }
 
+function resolveHostKey(
+  manifest: ReturnType<typeof findPhiSessionById>,
+  reference: NonNullable<ReturnType<typeof findPhiSessionById>>['kernelRuntimeRef'],
+  deps: OlderBuildControlHostDeps
+): string | undefined {
+  if (reference?.host.kind === 'ssh') return `ssh:${reference.host.hostProfileId}`
+  if (manifest?.projectLocation?.kind === 'ssh')
+    return `ssh:${manifest.projectLocation.hostProfileId}`
+  const agentDir =
+    deps.localAgentDir?.() ??
+    (reference?.host.kind === 'local' ? reference.host.agentDir : undefined)
+  return agentDir ? `local:${agentDir}` : undefined
+}
+
 async function resolveOlderBuildControlClient(
   deps: OlderBuildControlHostDeps,
   request: {
@@ -72,17 +86,7 @@ async function resolveOlderBuildControlClient(
   if (!kernelSessionId) {
     throw new KernelEngineError('SESSION_NOT_FOUND', '无法定位该会话的内核标识。')
   }
-  const hostKey =
-    reference?.host.kind === 'ssh'
-      ? `ssh:${reference.host.hostProfileId}`
-      : manifest?.projectLocation?.kind === 'ssh'
-        ? `ssh:${manifest.projectLocation.hostProfileId}`
-        : (() => {
-            const agentDir =
-              deps.localAgentDir?.() ??
-              (reference?.host.kind === 'local' ? reference.host.agentDir : undefined)
-            return agentDir ? `local:${agentDir}` : undefined
-          })()
+  const hostKey = resolveHostKey(manifest, reference, deps)
   if (!hostKey) {
     throw new KernelEngineError('CAPABILITY_UNAVAILABLE', '无法定位该会话对应的内核主机。')
   }

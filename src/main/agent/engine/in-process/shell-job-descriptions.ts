@@ -39,10 +39,7 @@ export function recordShellJobDescription(
   }
 }
 
-export function getShellJobDescription(
-  sessionId: string,
-  toolCallId: string
-): string | undefined {
+export function getShellJobDescription(sessionId: string, toolCallId: string): string | undefined {
   const map = descriptionsBySession.get(sessionId)
   if (!map) return undefined
   const value = map.get(toolCallId)

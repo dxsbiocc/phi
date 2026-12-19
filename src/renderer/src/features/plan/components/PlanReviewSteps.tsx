@@ -492,11 +492,11 @@ export function PlanReviewSteps({
   const stepNumbers = new Map(plan.steps.map((step, index) => [step.id, index + 1]))
   const hasOverview = Boolean(
     plan.researchQuestion ||
-      plan.literatureReview ||
-      plan.hypotheses?.length ||
-      plan.methodIntents?.length ||
-      previousMethodIntents?.length ||
-      plan.deliverables?.length
+    plan.literatureReview ||
+    plan.hypotheses?.length ||
+    plan.methodIntents?.length ||
+    previousMethodIntents?.length ||
+    plan.deliverables?.length
   )
   return (
     <Box sx={{ minWidth: 0 }}>

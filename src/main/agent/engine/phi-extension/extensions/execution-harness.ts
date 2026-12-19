@@ -96,7 +96,8 @@ function formatActiveTodoStateBlock(phases: unknown): string | undefined {
   for (const phase of phases) {
     if (!phase || typeof phase !== 'object') continue
     const record = phase as { name?: unknown; tasks?: unknown }
-    const phaseName = typeof record.name === 'string' && record.name.trim() ? record.name.trim() : ''
+    const phaseName =
+      typeof record.name === 'string' && record.name.trim() ? record.name.trim() : ''
     const tasks = Array.isArray(record.tasks) ? record.tasks : []
     for (const task of tasks) {
       if (!task || typeof task !== 'object') continue

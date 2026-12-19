@@ -297,52 +297,84 @@ function historyTitle(snapshot: JobHistorySnapshot): string {
     : historyPluginTitle(snapshot.key, snapshot.title)
 }
 
-export function jobTitle(item: UnifiedBackgroundJob): string {
-  if (item.kind === 'history') return historyTitle(item.snapshot)
-  if (item.kind === 'connector') return item.setup.title ?? item.setup.id
-  if (item.kind === 'environment') return item.build.ref
-  if (item.kind === 'upload') return uploadTitle(item.upload)
-  if (item.kind === 'jupyter') return item.job.projectName
-  if (item.kind === 'notebook-ai') return item.job.notebookName
-  if (item.kind === 'plugin') return pluginTitle(item.install)
-  if (item.kind === 'uninstall') return item.uninstall.title
-  if (item.kind === 'older-kernel-wait') return item.wait.sessionTitle || '等待旧内核退出'
-  if (item.kind === 'agent') return item.run.agentName
-  if (item.kind === 'shell') {
+const JOB_TITLE_BY_KIND: Record<
+  UnifiedBackgroundJob['kind'],
+  (item: UnifiedBackgroundJob) => string
+> = {
+  history: (item) =>
+    historyTitle((item as Extract<UnifiedBackgroundJob, { kind: 'history' }>).snapshot),
+  connector: (item) => {
+    const { setup } = item as Extract<UnifiedBackgroundJob, { kind: 'connector' }>
+    return setup.title ?? setup.id
+  },
+  environment: (item) => (item as Extract<UnifiedBackgroundJob, { kind: 'environment' }>).build.ref,
+  upload: (item) => uploadTitle((item as Extract<UnifiedBackgroundJob, { kind: 'upload' }>).upload),
+  jupyter: (item) => (item as Extract<UnifiedBackgroundJob, { kind: 'jupyter' }>).job.projectName,
+  'notebook-ai': (item) =>
+    (item as Extract<UnifiedBackgroundJob, { kind: 'notebook-ai' }>).job.notebookName,
+  plugin: (item) =>
+    pluginTitle((item as Extract<UnifiedBackgroundJob, { kind: 'plugin' }>).install),
+  uninstall: (item) =>
+    (item as Extract<UnifiedBackgroundJob, { kind: 'uninstall' }>).uninstall.title,
+  'older-kernel-wait': (item) =>
+    (item as Extract<UnifiedBackgroundJob, { kind: 'older-kernel-wait' }>).wait.sessionTitle ||
+    '等待旧内核退出',
+  agent: (item) => (item as Extract<UnifiedBackgroundJob, { kind: 'agent' }>).run.agentName,
+  shell: (item) => {
+    const { run } = item as Extract<UnifiedBackgroundJob, { kind: 'shell' }>
     return (
-      item.run.description?.trim() ||
-      shellCommandSummary(item.run.command, item.run.jobId, jobsCopy.shellScript)
+      run.description?.trim() || shellCommandSummary(run.command, run.jobId, jobsCopy.shellScript)
     )
+  },
+  wrapper: (item) => {
+    const { run } = item as Extract<UnifiedBackgroundJob, { kind: 'wrapper' }>
+    return run.workflow?.step || run.runName || run.wrapper.shortId || run.wrapper.canonicalId
   }
-  return (
-    item.run.workflow?.step ||
-    item.run.runName ||
-    item.run.wrapper.shortId ||
-    item.run.wrapper.canonicalId
-  )
+}
+
+export function jobTitle(item: UnifiedBackgroundJob): string {
+  return JOB_TITLE_BY_KIND[item.kind](item)
+}
+
+function pluginPackageSource(packageType: string | undefined): string {
+  if (packageType === 'mcp') return 'MCP'
+  if (packageType === 'wrapper') return 'Wrapper'
+  if (packageType === 'skill') return jobsCopy.skill
+  return jobsCopy.plugin
+}
+
+function uninstallTargetSource(targetKind: string | undefined): string {
+  if (targetKind === 'skill') return jobsCopy.skill
+  if (targetKind === 'connector') return resourceUi.connector
+  return 'Wrapper'
+}
+
+const JOB_SOURCE_BY_KIND: Record<
+  UnifiedBackgroundJob['kind'],
+  (item: UnifiedBackgroundJob) => string
+> = {
+  history: (item) => (item as Extract<UnifiedBackgroundJob, { kind: 'history' }>).snapshot.source,
+  connector: () => resourceUi.connector,
+  environment: () => jobsCopy.environment,
+  upload: () => jobsCopy.upload,
+  wrapper: () => 'Wrapper',
+  jupyter: () => jobsCopy.remoteJupyter,
+  'notebook-ai': () => 'Notebook AI',
+  plugin: (item) =>
+    pluginPackageSource(
+      (item as Extract<UnifiedBackgroundJob, { kind: 'plugin' }>).install.packageType
+    ),
+  uninstall: (item) =>
+    uninstallTargetSource(
+      (item as Extract<UnifiedBackgroundJob, { kind: 'uninstall' }>).uninstall.targetKind
+    ),
+  'older-kernel-wait': () => '内核接管',
+  agent: (item) => (item as Extract<UnifiedBackgroundJob, { kind: 'agent' }>).run.sessionTitle,
+  shell: (item) => (item as Extract<UnifiedBackgroundJob, { kind: 'shell' }>).run.sessionTitle
 }
 
 export function jobSource(item: UnifiedBackgroundJob): string {
-  if (item.kind === 'history') return item.snapshot.source
-  if (item.kind === 'connector') return resourceUi.connector
-  if (item.kind === 'environment') return jobsCopy.environment
-  if (item.kind === 'upload') return jobsCopy.upload
-  if (item.kind === 'wrapper') return 'Wrapper'
-  if (item.kind === 'jupyter') return jobsCopy.remoteJupyter
-  if (item.kind === 'notebook-ai') return 'Notebook AI'
-  if (item.kind === 'plugin') {
-    if (item.install.packageType === 'mcp') return 'MCP'
-    if (item.install.packageType === 'wrapper') return 'Wrapper'
-    if (item.install.packageType === 'skill') return jobsCopy.skill
-    return jobsCopy.plugin
-  }
-  if (item.kind === 'uninstall') {
-    if (item.uninstall.targetKind === 'skill') return jobsCopy.skill
-    if (item.uninstall.targetKind === 'connector') return resourceUi.connector
-    return 'Wrapper'
-  }
-  if (item.kind === 'older-kernel-wait') return '内核接管'
-  return item.run.sessionTitle
+  return JOB_SOURCE_BY_KIND[item.kind](item)
 }
 
 const OPERATION_LABELS: Record<
@@ -426,30 +458,46 @@ export function jobOperation(item: UnifiedBackgroundJob): string {
   return pluginOperation(upgraded ? 'upgrade' : 'install', packageType)
 }
 
+function historyOperationTarget(
+  snapshot: Extract<UnifiedBackgroundJob, { kind: 'history' }>['snapshot']
+): string | undefined {
+  if (snapshot.sourceKind === 'plugin' || snapshot.sourceKind === 'uninstall') {
+    return historyField(snapshot, VERSION_FIELD_LABELS)
+  }
+  if (snapshot.sourceKind === 'agent') {
+    return sanitizeAgentTaskText(historyField(snapshot, TASK_FIELD_LABELS) ?? '') || undefined
+  }
+  return undefined
+}
+
+const OPERATION_TARGET_BY_KIND: Partial<
+  Record<UnifiedBackgroundJob['kind'], (item: UnifiedBackgroundJob) => string | undefined>
+> = {
+  history: (item) =>
+    historyOperationTarget((item as Extract<UnifiedBackgroundJob, { kind: 'history' }>).snapshot),
+  plugin: (item) =>
+    (item as Extract<UnifiedBackgroundJob, { kind: 'plugin' }>).install.version || undefined,
+  uninstall: (item) => {
+    const { uninstall } = item as Extract<UnifiedBackgroundJob, { kind: 'uninstall' }>
+    return uninstall.version || uninstall.detail || undefined
+  },
+  agent: (item) =>
+    sanitizeAgentTaskText((item as Extract<UnifiedBackgroundJob, { kind: 'agent' }>).run.task) ||
+    undefined,
+  wrapper: (item) => {
+    const wfName = (item as Extract<UnifiedBackgroundJob, { kind: 'wrapper' }>).run.workflow?.name
+    return wfName && wfName !== jobTitle(item) ? wfName : undefined
+  },
+  upload: (item) =>
+    (item as Extract<UnifiedBackgroundJob, { kind: 'upload' }>).upload.destinationDirectory ||
+    jobsCopy.projectRoot,
+  jupyter: (item) =>
+    (item as Extract<UnifiedBackgroundJob, { kind: 'jupyter' }>).job.serverLabel || undefined
+}
+
 /** The object the operation acted on, when the title does not already name it. */
 function operationTarget(item: UnifiedBackgroundJob): string | undefined {
-  if (item.kind === 'history') {
-    if (item.snapshot.sourceKind === 'plugin' || item.snapshot.sourceKind === 'uninstall') {
-      return historyField(item.snapshot, VERSION_FIELD_LABELS)
-    }
-    if (item.snapshot.sourceKind === 'agent') {
-      return (
-        sanitizeAgentTaskText(historyField(item.snapshot, TASK_FIELD_LABELS) ?? '') || undefined
-      )
-    }
-    return undefined
-  }
-  if (item.kind === 'plugin') return item.install.version || undefined
-  if (item.kind === 'uninstall') return item.uninstall.version || item.uninstall.detail || undefined
-  if (item.kind === 'agent') return sanitizeAgentTaskText(item.run.task) || undefined
-  if (item.kind === 'wrapper') {
-    const title = jobTitle(item)
-    if (item.run.workflow?.name && item.run.workflow.name !== title) return item.run.workflow.name
-    return undefined
-  }
-  if (item.kind === 'upload') return item.upload.destinationDirectory || jobsCopy.projectRoot
-  if (item.kind === 'jupyter') return item.job.serverLabel || undefined
-  return undefined
+  return OPERATION_TARGET_BY_KIND[item.kind]?.(item)
 }
 
 /** Kinds whose category or title already names the action, so a fixed verb prefix is redundant. */
@@ -857,7 +905,9 @@ export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobD
           item.wait.finishedAt
             ? { label: jobsCopy.finished, value: timeLabel(item.wait.finishedAt) }
             : undefined,
-          item.wait.error ? { label: jobsCopy.pluginFailureLabel, value: item.wait.error } : undefined
+          item.wait.error
+            ? { label: jobsCopy.pluginFailureLabel, value: item.wait.error }
+            : undefined
         ]
       case 'connector':
         return []

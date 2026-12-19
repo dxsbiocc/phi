@@ -313,7 +313,9 @@ export function useBackgroundJobArrivalsData(): Pick<BackgroundJobsSnapshot, 'lo
   )
 }
 
-export function useOlderKernelWaitJob(sessionId: string | undefined): OlderKernelWaitJob | undefined {
+export function useOlderKernelWaitJob(
+  sessionId: string | undefined
+): OlderKernelWaitJob | undefined {
   const store = jobsStore()
   const getJob = useCallback((): OlderKernelWaitJob | undefined => {
     if (!sessionId) return undefined

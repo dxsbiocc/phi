@@ -60,10 +60,9 @@ test('before_agent_start injects active todo state on continue after restart and
   const beforeStart = handlers.get('before_agent_start')!
 
   // Simulate user typing "继续" after abnormal termination / kernel restart
-  const first = beforeStart(
-    { prompt: '继续', systemPrompt: ['BASE_SYSTEM'] },
-    mainCtx
-  ) as { systemPrompt: string[] }
+  const first = beforeStart({ prompt: '继续', systemPrompt: ['BASE_SYSTEM'] }, mainCtx) as {
+    systemPrompt: string[]
+  }
   assert.ok(Array.isArray(first?.systemPrompt))
   assert.equal(first.systemPrompt.length, 2)
   assert.match(first.systemPrompt[1], /<phi_active_todo_state>/)
@@ -72,10 +71,9 @@ test('before_agent_start injects active todo state on continue after restart and
   assert.match(first.systemPrompt[1], /Run STARsolo quantification/)
 
   // Calling again deduplicates prior <phi_active_todo_state> instead of stacking
-  const second = beforeStart(
-    { prompt: '继续', systemPrompt: first.systemPrompt },
-    mainCtx
-  ) as { systemPrompt: string[] }
+  const second = beforeStart({ prompt: '继续', systemPrompt: first.systemPrompt }, mainCtx) as {
+    systemPrompt: string[]
+  }
   assert.equal(second.systemPrompt.length, 2)
 
   // Once all tasks are completed, stale block is stripped cleanly
@@ -105,10 +103,9 @@ test('before_agent_start injects active plan summary over todo state and suppres
   })
   const beforeStart = handlers.get('before_agent_start')!
 
-  const active = beforeStart(
-    { prompt: '继续', systemPrompt: ['BASE_SYSTEM'] },
-    mainCtx
-  ) as { systemPrompt: string[] }
+  const active = beforeStart({ prompt: '继续', systemPrompt: ['BASE_SYSTEM'] }, mainCtx) as {
+    systemPrompt: string[]
+  }
   assert.equal(active.systemPrompt.length, 2)
   assert.match(active.systemPrompt[1], /<phi_active_plan_state>/)
   assert.match(active.systemPrompt[1], /runId=plan-1/)

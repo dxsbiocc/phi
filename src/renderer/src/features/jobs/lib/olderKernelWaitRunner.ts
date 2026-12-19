@@ -73,33 +73,148 @@ export function cancelOlderKernelWaitJob(sessionId: string): boolean {
   return true
 }
 
+function defaultProbe(req: OlderKernelProbeRequest): Promise<OlderKernelProbeResult> {
+  if (typeof window === 'undefined' || typeof window.api?.probeOlderKernelLock !== 'function') {
+    return Promise.reject(new Error('probeOlderKernelLock IPC unavailable'))
+  }
+  return window.api.probeOlderKernelLock(req)
+}
+
+async function runResumeAfterRelease(
+  onReleased: () => Promise<void> | void,
+  signal: AbortSignal,
+  updateJob: (patch: Partial<OlderKernelWaitJob>) => OlderKernelWaitJob,
+  fallback: OlderKernelWaitJob
+): Promise<OlderKernelWaitJob> {
+  try {
+    await onReleased()
+    if (signal.aborted) return fallback
+    return updateJob({ state: 'succeeded', finishedAt: new Date().toISOString() })
+  } catch (err) {
+    if (signal.aborted) return fallback
+    return updateJob({
+      state: 'failed',
+      finishedAt: new Date().toISOString(),
+      error: errorMessage(err) || '自动恢复任务失败'
+    })
+  }
+}
+
+async function probeOnce(
+  probe: ProbeFn,
+  params: StartOlderKernelWaitParams
+): Promise<{ result?: OlderKernelProbeResult; error?: unknown }> {
+  try {
+    const result = await probe({
+      phiSessionId: params.sessionId,
+      expectedPid: params.holderPid,
+      expectedStartedAt: params.holderStartedAt,
+      kernelSessionId: params.kernelSessionId
+    })
+    return { result }
+  } catch (error) {
+    return { error }
+  }
+}
+
+function handleProbeFailure(
+  consecutiveErrors: number,
+  pollCount: number,
+  now: string,
+  error: unknown,
+  updateJob: (patch: Partial<OlderKernelWaitJob>) => OlderKernelWaitJob
+): OlderKernelWaitJob | undefined {
+  if (consecutiveErrors < MAX_CONSECUTIVE_ERRORS) {
+    updateJob({ pollCount, lastPolledAt: now })
+    return undefined
+  }
+  return updateJob({
+    state: 'failed',
+    lastPolledAt: now,
+    finishedAt: now,
+    error: errorMessage(error) || '轮询旧内核状态失败'
+  })
+}
+
+async function pollOlderKernelUntilReleased(
+  entry: ActiveWaitEntry,
+  params: StartOlderKernelWaitParams,
+  probe: ProbeFn,
+  updateJob: (patch: Partial<OlderKernelWaitJob>) => OlderKernelWaitJob
+): Promise<OlderKernelWaitJob> {
+  const { token } = entry
+  try {
+    return await runPollLoop(entry, params, probe, updateJob)
+  } finally {
+    if (activeWaits.get(params.sessionId)?.token === token) {
+      activeWaits.delete(params.sessionId)
+    }
+  }
+}
+
+async function runPollLoop(
+  entry: ActiveWaitEntry,
+  params: StartOlderKernelWaitParams,
+  probe: ProbeFn,
+  updateJob: (patch: Partial<OlderKernelWaitJob>) => OlderKernelWaitJob
+): Promise<OlderKernelWaitJob> {
+  const { controller } = entry
+  let consecutiveErrors = 0
+  let delayMs = params.firstPollDelayMs ?? DEFAULT_FIRST_POLL_MS
+  const pollIntervalMs = params.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
+  while (!controller.signal.aborted) {
+    const waited = await abortableDelay(delayMs, controller.signal)
+    if (!waited || controller.signal.aborted) break
+    delayMs = pollIntervalMs
+    const attempt = await probeOnce(probe, params)
+    if (controller.signal.aborted) break
+    const now = new Date().toISOString()
+    const pollCount = entry.job.pollCount + 1
+    if (!attempt.result) {
+      consecutiveErrors += 1
+      const failedJob = handleProbeFailure(
+        consecutiveErrors,
+        pollCount,
+        now,
+        attempt.error,
+        updateJob
+      )
+      if (failedJob) return failedJob
+      continue
+    }
+    consecutiveErrors = 0
+    if (attempt.result.status === 'still_busy') {
+      const otherLockedSessions =
+        typeof attempt.result.otherLockedSessions === 'number'
+          ? attempt.result.otherLockedSessions
+          : entry.job.otherLockedSessions
+      updateJob({ pollCount, lastPolledAt: now, otherLockedSessions })
+      continue
+    }
+    updateJob({ pollCount, lastPolledAt: now, state: 'resuming' })
+    return runResumeAfterRelease(params.onReleased, controller.signal, updateJob, entry.job)
+  }
+  return entry.job
+}
+
 /**
  * Starts a background polling task that periodically probes the older kernel's
  * writer lock (nudging it with SIGWINCH via the main-process RPC) and
  * automatically invokes `onReleased` once the lock is released.
  */
-export function startOlderKernelWaitJob(params: StartOlderKernelWaitParams): Promise<OlderKernelWaitJob> {
+export function startOlderKernelWaitJob(
+  params: StartOlderKernelWaitParams
+): Promise<OlderKernelWaitJob> {
   const store = params.store ?? getSharedBackgroundJobsStore()
-  const probe: ProbeFn =
-    params.probe ??
-    ((req) => {
-      if (typeof window === 'undefined' || typeof window.api?.probeOlderKernelLock !== 'function') {
-        return Promise.reject(new Error('probeOlderKernelLock IPC unavailable'))
-      }
-      return window.api.probeOlderKernelLock(req)
-    })
-
-  // Replace any prior wait for the same session cleanly.
+  const probe = params.probe ?? defaultProbe
   const prior = activeWaits.get(params.sessionId)
   if (prior) {
     activeWaits.delete(params.sessionId)
     prior.controller.abort()
   }
-
   waitTokenSequence += 1
   const token = waitTokenSequence
   const controller = new AbortController()
-  const startedAt = new Date().toISOString()
   const entry: ActiveWaitEntry = {
     controller,
     token,
@@ -115,101 +230,15 @@ export function startOlderKernelWaitJob(params: StartOlderKernelWaitParams): Pro
       kernelSessionId: params.kernelSessionId,
       state: 'waiting',
       pollCount: 0,
-      startedAt
+      startedAt: new Date().toISOString()
     }
   }
   activeWaits.set(params.sessionId, entry)
   store.upsertOlderKernelWaitJob(entry.job)
-
-  const firstPollDelayMs = params.firstPollDelayMs ?? DEFAULT_FIRST_POLL_MS
-  const pollIntervalMs = params.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
-
   const updateJob = (patch: Partial<OlderKernelWaitJob>): OlderKernelWaitJob => {
     entry.job = { ...entry.job, ...patch }
     store.upsertOlderKernelWaitJob(entry.job)
     return entry.job
   }
-
-  return (async (): Promise<OlderKernelWaitJob> => {
-    let consecutiveErrors = 0
-    try {
-      let delayMs = firstPollDelayMs
-      while (!controller.signal.aborted) {
-        const waited = await abortableDelay(delayMs, controller.signal)
-        if (!waited || controller.signal.aborted) break
-        delayMs = pollIntervalMs
-
-        let result: OlderKernelProbeResult
-        try {
-          result = await probe({
-            phiSessionId: params.sessionId,
-            expectedPid: params.holderPid,
-            expectedStartedAt: params.holderStartedAt,
-            kernelSessionId: params.kernelSessionId
-          })
-          consecutiveErrors = 0
-        } catch (err) {
-          if (controller.signal.aborted) break
-          consecutiveErrors += 1
-          const lastPolledAt = new Date().toISOString()
-          if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
-            return updateJob({
-              state: 'failed',
-              lastPolledAt,
-              finishedAt: lastPolledAt,
-              error: errorMessage(err) || '轮询旧内核状态失败'
-            })
-          }
-          updateJob({
-            pollCount: entry.job.pollCount + 1,
-            lastPolledAt
-          })
-          continue
-        }
-
-        if (controller.signal.aborted) break
-        const now = new Date().toISOString()
-        const pollCount = entry.job.pollCount + 1
-
-        if (result.status === 'still_busy') {
-          updateJob({
-            pollCount,
-            lastPolledAt: now,
-            otherLockedSessions:
-              typeof result.otherLockedSessions === 'number'
-                ? result.otherLockedSessions
-                : entry.job.otherLockedSessions
-          })
-          continue
-        }
-
-        // Lock released or holder changed: auto-resume the failed prompt.
-        updateJob({
-          pollCount,
-          lastPolledAt: now,
-          state: 'resuming'
-        })
-        try {
-          await params.onReleased()
-          if (controller.signal.aborted) break
-          return updateJob({
-            state: 'succeeded',
-            finishedAt: new Date().toISOString()
-          })
-        } catch (err) {
-          if (controller.signal.aborted) break
-          return updateJob({
-            state: 'failed',
-            finishedAt: new Date().toISOString(),
-            error: errorMessage(err) || '自动恢复任务失败'
-          })
-        }
-      }
-      return entry.job
-    } finally {
-      if (activeWaits.get(params.sessionId)?.token === token) {
-        activeWaits.delete(params.sessionId)
-      }
-    }
-  })()
+  return pollOlderKernelUntilReleased(entry, params, probe, updateJob)
 }

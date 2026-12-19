@@ -44,7 +44,10 @@ function backgroundShellJob(
   if (!manifest) return []
   const startedAtIso = new Date(startedAt).toISOString()
   const output = options.optionalStringField(value, 'output')?.slice(-160)
-  const rawDescription = options.optionalStringField(value, 'description')?.replace(/\s+/g, ' ').trim()
+  const rawDescription = options
+    .optionalStringField(value, 'description')
+    ?.replace(/\s+/g, ' ')
+    .trim()
   const description =
     rawDescription && rawDescription.length > 160
       ? Array.from(rawDescription).slice(0, 160).join('')

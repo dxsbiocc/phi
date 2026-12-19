@@ -211,89 +211,90 @@ test(
   async () => {
     const { executePromptRun } = promptRunExecutionModule!
     const enteredCalls: Array<{ sessionId: string; execute?: boolean }> = []
-  const engine = getPhiEngine()
-  const originalEnterPlanMode = engine.sessions.enterPlanMode
-  engine.sessions.enterPlanMode = async (params) => {
-    enteredCalls.push(params)
-    return { enabled: true }
-  }
-
-  const runPrompt = async (options: {
-    automatic?: boolean
-    hasUnfinishedPlan: boolean
-  }): Promise<void> => {
-    const controller = new AbortController()
-    let prompted = false
-    const fakeSession = {
-      runtimeSessionId: 'rt-plan-1',
-      model: { provider: 'openai', id: 'gpt-4o', name: 'GPT-4o', supportsImages: true },
-      messages: [],
-      getContextUsage: () => undefined,
-      prompt: async () => {
-        prompted = true
-      }
+    const engine = getPhiEngine()
+    const originalEnterPlanMode = engine.sessions.enterPlanMode
+    engine.sessions.enterPlanMode = async (params) => {
+      enteredCalls.push(params)
+      return { enabled: true }
     }
-    await executePromptRun(
-      {
-        input: {
-          ...(options.automatic ? { automatic: true } : {})
-        },
-        normalizedText: options.automatic ? '<phi_research_plan_paused>...' : 'Run analysis',
-        runSessionKey: 'phi:sess-1',
-        runLifecycle: { isCurrentGeneration: () => true },
-        runSnapshot: { path: undefined, cwd: '/tmp/proj', permissionMode: 'auto' },
-        automaticModelSelection: false,
-        phiSessionId: 'sess-1',
-        stableSessionPath: 'phi://sess-1',
-        runId: 'run-1',
-        workMode: 'plan_execute',
-        promptRun: {
+
+    const runPrompt = async (options: {
+      automatic?: boolean
+      hasUnfinishedPlan: boolean
+    }): Promise<void> => {
+      const controller = new AbortController()
+      let prompted = false
+      const fakeSession = {
+        runtimeSessionId: 'rt-plan-1',
+        model: { provider: 'openai', id: 'gpt-4o', name: 'GPT-4o', supportsImages: true },
+        messages: [],
+        getContextUsage: () => undefined,
+        prompt: async () => {
+          prompted = true
+        }
+      }
+      await executePromptRun(
+        {
+          input: {
+            ...(options.automatic ? { automatic: true } : {})
+          },
+          normalizedText: options.automatic ? '<phi_research_plan_paused>...' : 'Run analysis',
+          runSessionKey: 'phi:sess-1',
+          runLifecycle: { isCurrentGeneration: () => true },
+          runSnapshot: { path: undefined, cwd: '/tmp/proj', permissionMode: 'auto' },
+          automaticModelSelection: false,
+          phiSessionId: 'sess-1',
+          stableSessionPath: 'phi://sess-1',
           runId: 'run-1',
-          generation: 1,
-          sessionGeneration: 1,
-          cancelled: false
-        }
-      },
-      {
-        lifecycle: { getPromptGeneration: () => 1 },
-        session: {
-          getAgentSession: async () => ({ session: fakeSession as never }),
-          applyNextRunConfiguration: async () => {},
-          abortSession: async () => {},
-          abortSessionWithoutCancellingApprovals: async () => {},
-          linkRuntimeSessionPath: () => {},
-          recordMaterialization: () => {},
-          hasUnfinishedPlan: async () => options.hasUnfinishedPlan
+          workMode: 'plan_execute',
+          promptRun: {
+            runId: 'run-1',
+            generation: 1,
+            sessionGeneration: 1,
+            cancelled: false
+          }
         },
-        models: { selectableRuntimeModels: () => [] },
-        timeline: {
-          broadcastSessionTimelineEvent: () => {},
-          logUnexpectedError: () => {}
-        }
-      },
-      controller.signal,
-      () => {}
-    )
-    assert.equal(prompted, true)
+        {
+          lifecycle: { getPromptGeneration: () => 1 },
+          session: {
+            getAgentSession: async () => ({ session: fakeSession as never }),
+            applyNextRunConfiguration: async () => {},
+            abortSession: async () => {},
+            abortSessionWithoutCancellingApprovals: async () => {},
+            linkRuntimeSessionPath: () => {},
+            recordMaterialization: () => {},
+            hasUnfinishedPlan: async () => options.hasUnfinishedPlan
+          },
+          models: { selectableRuntimeModels: () => [] },
+          timeline: {
+            broadcastSessionTimelineEvent: () => {},
+            logUnexpectedError: () => {}
+          }
+        },
+        controller.signal,
+        () => {}
+      )
+      assert.equal(prompted, true)
+    }
+
+    try {
+      // 1. Automatic pause-diagnosis wake-up must NOT call enterPlanMode.
+      await runPrompt({ automatic: true, hasUnfinishedPlan: true })
+      assert.equal(enteredCalls.length, 0)
+
+      // 2. Automatic continuation even after plan finished must NOT call enterPlanMode.
+      await runPrompt({ automatic: true, hasUnfinishedPlan: false })
+      assert.equal(enteredCalls.length, 0)
+
+      // 3. Regular user message while plan is unfinished must NOT call enterPlanMode.
+      await runPrompt({ automatic: false, hasUnfinishedPlan: true })
+      assert.equal(enteredCalls.length, 0)
+
+      // 4. Fresh user turn with no unfinished plan MUST call enterPlanMode.
+      await runPrompt({ automatic: false, hasUnfinishedPlan: false })
+      assert.deepEqual(enteredCalls, [{ sessionId: 'rt-plan-1', execute: true }])
+    } finally {
+      engine.sessions.enterPlanMode = originalEnterPlanMode
+    }
   }
-
-  try {
-    // 1. Automatic pause-diagnosis wake-up must NOT call enterPlanMode.
-    await runPrompt({ automatic: true, hasUnfinishedPlan: true })
-    assert.equal(enteredCalls.length, 0)
-
-    // 2. Automatic continuation even after plan finished must NOT call enterPlanMode.
-    await runPrompt({ automatic: true, hasUnfinishedPlan: false })
-    assert.equal(enteredCalls.length, 0)
-
-    // 3. Regular user message while plan is unfinished must NOT call enterPlanMode.
-    await runPrompt({ automatic: false, hasUnfinishedPlan: true })
-    assert.equal(enteredCalls.length, 0)
-
-    // 4. Fresh user turn with no unfinished plan MUST call enterPlanMode.
-    await runPrompt({ automatic: false, hasUnfinishedPlan: false })
-    assert.deepEqual(enteredCalls, [{ sessionId: 'rt-plan-1', execute: true }])
-  } finally {
-    engine.sessions.enterPlanMode = originalEnterPlanMode
-  }
-})
+)

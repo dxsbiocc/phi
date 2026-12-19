@@ -2148,9 +2148,7 @@ const api: RendererAuthApi = {
     ipcRenderer.invoke(IPC.agent.steerRun, agentSessionId, agentRunId, message, toolCallId),
   stopAgentRun: (agentSessionId: string, agentRunId: string): Promise<void> =>
     ipcRenderer.invoke(IPC.agent.stopRun, agentSessionId, agentRunId),
-  takeoverOlderKernel: (
-    request: OlderKernelTakeoverRequest
-  ): Promise<OlderKernelTakeoverResult> =>
+  takeoverOlderKernel: (request: OlderKernelTakeoverRequest): Promise<OlderKernelTakeoverResult> =>
     ipcRenderer.invoke(IPC.agent.takeoverOlderKernel, request),
   probeOlderKernelLock: (request: OlderKernelProbeRequest): Promise<OlderKernelProbeResult> =>
     ipcRenderer.invoke(IPC.agent.probeOlderKernelLock, request),

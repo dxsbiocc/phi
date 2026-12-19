@@ -48,39 +48,205 @@ function outcomeHint(outcome: OlderKernelTakeoverOutcome): string {
   }
 }
 
-export function OlderKernelBusyCard({
-  messageText,
-  detail,
-  context,
-  onOpenBackgroundJobs
+function takeoverFeedback(
+  outcome: OlderKernelTakeoverOutcome,
+  hasResumeTarget: boolean
+): { phase: TakeoverPhase; tone: 'info' | 'warning' | 'error'; message: string } {
+  if (outcome === 'still_running') {
+    return { phase: 'needs_force', tone: 'warning', message: outcomeHint(outcome) }
+  }
+  if (outcome === 'not_older_build' || outcome === 'permission_denied') {
+    return { phase: 'idle', tone: 'error', message: outcomeHint(outcome) }
+  }
+  return {
+    phase: 'resolved',
+    tone: outcome === 'holder_changed' ? 'warning' : 'info',
+    message: hasResumeTarget ? outcomeHint(outcome) : '旧内核已释放会话锁，现在可以重新发送消息。'
+  }
+}
+
+function isReleasedOutcome(outcome: OlderKernelTakeoverOutcome): boolean {
+  return outcome === 'terminated' || outcome === 'already_released' || outcome === 'holder_changed'
+}
+
+function WaitingActions({
+  pollCount,
+  isResuming,
+  canTakeover,
+  phase,
+  onOpenBackgroundJobs,
+  onCancelWait,
+  onTakeover
 }: {
-  messageText: string
-  detail: OlderKernelBusyErrorDetail
-  context?: OlderKernelBusyContext
+  pollCount: number
+  isResuming: boolean
+  canTakeover: boolean
+  phase: TakeoverPhase
   onOpenBackgroundJobs: () => void
+  onCancelWait: () => void
+  onTakeover: (force: boolean) => void
 }): ReactNode {
-  const sessionId = context?.sessionId
-  const waitJob = useOlderKernelWaitJob(sessionId)
-  const [phase, setPhase] = useState<TakeoverPhase>('idle')
-  const [feedback, setFeedback] = useState<string | null>(null)
-  const [feedbackTone, setFeedbackTone] = useState<'info' | 'warning' | 'error'>('info')
+  const statusText = isResuming
+    ? '检测到旧内核已释放锁，正在自动恢复任务…'
+    : pollCount > 0
+      ? `后台自动轮询中（已检查 ${pollCount} 次），锁释放后将自动继续…`
+      : '已启动后台轮询任务，锁释放后将自动继续…'
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, pt: 0.25 }}>
+      <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>
+        <CircularProgress size={13} thickness={5} />
+        <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+          {statusText}
+        </Typography>
+      </Box>
+      <Button
+        size="small"
+        variant="text"
+        onClick={onOpenBackgroundJobs}
+        sx={{ minHeight: 26, py: 0, px: 0.75, textTransform: 'none' }}
+      >
+        查看后台任务
+      </Button>
+      <Button
+        size="small"
+        variant="outlined"
+        color="inherit"
+        onClick={onCancelWait}
+        sx={{ minHeight: 26, py: 0, px: 1, textTransform: 'none' }}
+      >
+        取消等待
+      </Button>
+      {canTakeover ? (
+        <Button
+          size="small"
+          variant="outlined"
+          color="error"
+          disabled={phase === 'terminating'}
+          onClick={() => onTakeover(phase === 'needs_force')}
+          sx={{ minHeight: 26, py: 0, px: 1, textTransform: 'none' }}
+        >
+          {phase === 'needs_force' ? '强制结束旧内核' : '改用终止旧内核'}
+        </Button>
+      ) : null}
+    </Box>
+  )
+}
 
-  const isWaiting = waitJob?.state === 'waiting' || waitJob?.state === 'resuming'
-  const isReadOnlyHistorical = Boolean(context?.superseded && !isWaiting)
-  const effectiveOtherSessions =
-    typeof waitJob?.otherLockedSessions === 'number'
-      ? waitJob.otherLockedSessions
-      : detail.otherLockedSessions
+function IdleActions({
+  canTakeover,
+  hasSession,
+  phase,
+  onTakeover,
+  onStartWait
+}: {
+  canTakeover: boolean
+  hasSession: boolean
+  phase: TakeoverPhase
+  onTakeover: (force: boolean) => void
+  onStartWait: () => void
+}): ReactNode {
+  const busy = phase === 'terminating' || phase === 'resolved'
+  const takeoverLabel =
+    phase === 'terminating'
+      ? '正在终止旧内核…'
+      : phase === 'needs_force'
+        ? '强制结束旧内核 (SIGKILL)'
+        : '终止旧内核并接管'
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, pt: 0.25 }}>
+      {canTakeover ? (
+        <Button
+          size="small"
+          variant={phase === 'needs_force' ? 'contained' : 'outlined'}
+          color="error"
+          disabled={busy}
+          onClick={() => onTakeover(phase === 'needs_force')}
+          startIcon={
+            phase === 'terminating' ? <CircularProgress size={12} color="inherit" /> : undefined
+          }
+          sx={{ minHeight: 28, py: 0, px: 1.25, textTransform: 'none' }}
+        >
+          {takeoverLabel}
+        </Button>
+      ) : null}
+      {hasSession ? (
+        <Button
+          size="small"
+          variant="outlined"
+          color="primary"
+          disabled={busy}
+          onClick={onStartWait}
+          sx={{ minHeight: 28, py: 0, px: 1.25, textTransform: 'none' }}
+        >
+          继续等待（后台轮询）
+        </Button>
+      ) : null}
+    </Box>
+  )
+}
 
-  const triggerResume = async (): Promise<boolean> => {
-    if (!context?.retryTarget || !context.onResumePrompt) return true
-    const resumed = await context.onResumePrompt({
+function FeedbackLine({
+  feedback,
+  tone,
+  failedWaitError
+}: {
+  feedback: string | null
+  tone: 'info' | 'warning' | 'error'
+  failedWaitError?: string
+}): ReactNode {
+  if (feedback) {
+    const color =
+      tone === 'error' ? 'error.main' : tone === 'warning' ? 'warning.main' : 'text.secondary'
+    return (
+      <Typography variant="caption" sx={{ color }}>
+        {feedback}
+      </Typography>
+    )
+  }
+  if (!failedWaitError) return null
+  return (
+    <Typography variant="caption" sx={{ color: 'error.main' }}>
+      {`后台轮询失败：${failedWaitError}`}
+    </Typography>
+  )
+}
+
+function resumeFromContext(context?: OlderKernelBusyContext): Promise<boolean> {
+  if (!context?.retryTarget || !context.onResumePrompt) return Promise.resolve(true)
+  return Promise.resolve(
+    context.onResumePrompt({
       sessionId: context.sessionId,
       sessionPath: context.sessionPath,
       cwd: context.cwd,
       message: context.retryTarget
     })
-    return resumed !== false
+  ).then((resumed) => resumed !== false)
+}
+
+function useTakeoverController(
+  detail: OlderKernelBusyErrorDetail,
+  context?: OlderKernelBusyContext
+): {
+  phase: TakeoverPhase
+  feedback: string | null
+  feedbackTone: 'info' | 'warning' | 'error'
+  handleTakeover: (force: boolean) => Promise<void>
+  handleStartWait: () => void
+  handleCancelWait: () => void
+} {
+  const sessionId = context?.sessionId
+  const [phase, setPhase] = useState<TakeoverPhase>('idle')
+  const [feedback, setFeedback] = useState<string | null>(null)
+  const [feedbackTone, setFeedbackTone] = useState<'info' | 'warning' | 'error'>('info')
+
+  const applyFeedback = (
+    nextPhase: TakeoverPhase,
+    tone: 'info' | 'warning' | 'error',
+    message: string
+  ): void => {
+    setPhase(nextPhase)
+    setFeedbackTone(tone)
+    setFeedback(message)
   }
 
   const handleTakeover = async (force: boolean): Promise<void> => {
@@ -96,79 +262,137 @@ export function OlderKernelBusyCard({
         force,
         kernelSessionId: detail.kernelSessionId
       })
-      if (
-        result.outcome === 'terminated' ||
-        result.outcome === 'already_released' ||
-        result.outcome === 'holder_changed'
-      ) {
-        const resumed = await triggerResume()
-        if (!resumed) {
-          setPhase('idle')
-          setFeedbackTone('warning')
-          setFeedback('旧内核锁已释放，但自动重试未触发，请手动重新发送消息。')
-          return
-        }
-        setPhase('resolved')
-        setFeedbackTone(result.outcome === 'holder_changed' ? 'warning' : 'info')
-        setFeedback(
-          context?.retryTarget && context.onResumePrompt
-            ? outcomeHint(result.outcome)
-            : '旧内核已释放会话锁，现在可以重新发送消息。'
-        )
+      if (isReleasedOutcome(result.outcome) && !(await resumeFromContext(context))) {
+        applyFeedback('idle', 'warning', '旧内核锁已释放，但自动重试未触发，请手动重新发送消息。')
         return
       }
-      if (result.outcome === 'still_running') {
-        setPhase('needs_force')
-        setFeedbackTone('warning')
-        setFeedback(outcomeHint(result.outcome))
-        return
-      }
-      setPhase('idle')
-      setFeedbackTone('error')
-      setFeedback(outcomeHint(result.outcome))
+      const next = takeoverFeedback(
+        result.outcome,
+        Boolean(context?.retryTarget && context.onResumePrompt)
+      )
+      applyFeedback(next.phase, next.tone, next.message)
     } catch (err) {
-      setPhase('idle')
-      setFeedbackTone('error')
-      setFeedback(errorMessage(err) || '终止旧内核失败')
+      applyFeedback('idle', 'error', errorMessage(err) || '终止旧内核失败')
     }
   }
 
   const handleStartWait = (): void => {
     if (!sessionId) return
     setFeedback(null)
-    const capturedContext = context
     void startOlderKernelWaitJob({
       sessionId,
-      sessionPath: capturedContext?.sessionPath ?? null,
-      sessionTitle: capturedContext?.sessionTitle,
+      sessionPath: context?.sessionPath ?? null,
+      sessionTitle: context?.sessionTitle,
       holderPid: detail.holderPid,
       holderStartedAt: detail.holderStartedAt,
       otherLockedSessions: detail.otherLockedSessions,
       kernelSessionId: detail.kernelSessionId,
       onReleased: async () => {
-        if (capturedContext?.retryTarget && capturedContext.onResumePrompt) {
-          const resumed = await capturedContext.onResumePrompt({
-            sessionId: capturedContext.sessionId,
-            sessionPath: capturedContext.sessionPath,
-            cwd: capturedContext.cwd,
-            message: capturedContext.retryTarget
-          })
-          if (resumed === false) {
-            throw new Error('锁已释放，但未能自动恢复原消息，请返回该会话手动重试。')
-          }
+        if (!(await resumeFromContext(context))) {
+          throw new Error('锁已释放，但未能自动恢复原消息，请返回该会话手动重试。')
         }
       }
     })
   }
 
   const handleCancelWait = (): void => {
-    if (!sessionId) return
-    cancelOlderKernelWaitJob(sessionId)
+    if (sessionId) cancelOlderKernelWaitJob(sessionId)
   }
 
-  const ErrorIcon = PhiIcons.state.blocked
-  const WarningIcon = PhiIcons.state.warning
+  return { phase, feedback, feedbackTone, handleTakeover, handleStartWait, handleCancelWait }
+}
 
+function SiblingSessionWarning({
+  holderPid,
+  count
+}: {
+  holderPid: number
+  count: number
+}): ReactNode {
+  if (count <= 0) return null
+  const WarningIcon = PhiIcons.state.warning
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.75, pl: 0.25 }}>
+      <WarningIcon
+        aria-hidden
+        sx={{ fontSize: 15, flexShrink: 0, color: 'warning.main', mt: '2px' }}
+      />
+      <Typography variant="caption" sx={{ color: 'warning.main' }}>
+        {`该旧内核进程 (PID ${holderPid}) 同时还占用着另外 ${count} 个会话，终止将会中断它们的运行。`}
+      </Typography>
+    </Box>
+  )
+}
+
+function CardActions({
+  isReadOnlyHistorical,
+  isWaiting,
+  waitJob,
+  canTakeover,
+  hasSession,
+  phase,
+  onOpenBackgroundJobs,
+  onCancelWait,
+  onTakeover,
+  onStartWait
+}: {
+  isReadOnlyHistorical: boolean
+  isWaiting: boolean
+  waitJob: ReturnType<typeof useOlderKernelWaitJob>
+  canTakeover: boolean
+  hasSession: boolean
+  phase: TakeoverPhase
+  onOpenBackgroundJobs: () => void
+  onCancelWait: () => void
+  onTakeover: (force: boolean) => void
+  onStartWait: () => void
+}): ReactNode {
+  if (isReadOnlyHistorical) return null
+  if (isWaiting && waitJob) {
+    return (
+      <WaitingActions
+        pollCount={waitJob.pollCount}
+        isResuming={waitJob.state === 'resuming'}
+        canTakeover={canTakeover}
+        phase={phase}
+        onOpenBackgroundJobs={onOpenBackgroundJobs}
+        onCancelWait={onCancelWait}
+        onTakeover={onTakeover}
+      />
+    )
+  }
+  return (
+    <IdleActions
+      canTakeover={canTakeover}
+      hasSession={hasSession}
+      phase={phase}
+      onTakeover={onTakeover}
+      onStartWait={onStartWait}
+    />
+  )
+}
+
+export function OlderKernelBusyCard({
+  messageText,
+  detail,
+  context,
+  onOpenBackgroundJobs
+}: {
+  messageText: string
+  detail: OlderKernelBusyErrorDetail
+  context?: OlderKernelBusyContext
+  onOpenBackgroundJobs: () => void
+}): ReactNode {
+  const sessionId = context?.sessionId
+  const waitJob = useOlderKernelWaitJob(sessionId)
+  const ctrl = useTakeoverController(detail, context)
+  const isWaiting = waitJob?.state === 'waiting' || waitJob?.state === 'resuming'
+  const isReadOnlyHistorical = Boolean(context?.superseded && !isWaiting)
+  const otherCount =
+    typeof waitJob?.otherLockedSessions === 'number'
+      ? waitJob.otherLockedSessions
+      : detail.otherLockedSessions
+  const ErrorIcon = PhiIcons.state.blocked
   return (
     <Box
       data-phi-older-kernel-busy-card="true"
@@ -198,124 +422,26 @@ export function OlderKernelBusyCard({
           {messageText}
         </Typography>
       </Box>
-
-      {!isReadOnlyHistorical && effectiveOtherSessions > 0 ? (
-        <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.75, pl: 0.25 }}>
-          <WarningIcon
-            aria-hidden
-            sx={{ fontSize: 15, flexShrink: 0, color: 'warning.main', mt: '2px' }}
-          />
-          <Typography variant="caption" sx={{ color: 'warning.main' }}>
-            {`该旧内核进程 (PID ${detail.holderPid}) 同时还占用着另外 ${effectiveOtherSessions} 个会话，终止将会中断它们的运行。`}
-          </Typography>
-        </Box>
-      ) : null}
-
-      {isReadOnlyHistorical ? null : isWaiting && waitJob ? (
-        <Box
-          sx={{
-            display: 'flex',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: 1,
-            pt: 0.25
-          }}
-        >
-          <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>
-            <CircularProgress size={13} thickness={5} />
-            <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-              {waitJob.state === 'resuming'
-                ? '检测到旧内核已释放锁，正在自动恢复任务…'
-                : waitJob.pollCount > 0
-                  ? `后台自动轮询中（已检查 ${waitJob.pollCount} 次），锁释放后将自动继续…`
-                  : '已启动后台轮询任务，锁释放后将自动继续…'}
-            </Typography>
-          </Box>
-          <Button
-            size="small"
-            variant="text"
-            onClick={onOpenBackgroundJobs}
-            sx={{ minHeight: 26, py: 0, px: 0.75, textTransform: 'none' }}
-          >
-            查看后台任务
-          </Button>
-          <Button
-            size="small"
-            variant="outlined"
-            color="inherit"
-            onClick={handleCancelWait}
-            sx={{ minHeight: 26, py: 0, px: 1, textTransform: 'none' }}
-          >
-            取消等待
-          </Button>
-          {detail.canTakeover && sessionId ? (
-            <Button
-              size="small"
-              variant="outlined"
-              color="error"
-              disabled={phase === 'terminating'}
-              onClick={() => void handleTakeover(phase === 'needs_force')}
-              sx={{ minHeight: 26, py: 0, px: 1, textTransform: 'none' }}
-            >
-              {phase === 'needs_force' ? '强制结束旧内核' : '改用终止旧内核'}
-            </Button>
-          ) : null}
-        </Box>
-      ) : (
-        <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, pt: 0.25 }}>
-          {detail.canTakeover && sessionId ? (
-            <Button
-              size="small"
-              variant={phase === 'needs_force' ? 'contained' : 'outlined'}
-              color="error"
-              disabled={phase === 'terminating' || phase === 'resolved'}
-              onClick={() => void handleTakeover(phase === 'needs_force')}
-              startIcon={
-                phase === 'terminating' ? <CircularProgress size={12} color="inherit" /> : undefined
-              }
-              sx={{ minHeight: 28, py: 0, px: 1.25, textTransform: 'none' }}
-            >
-              {phase === 'terminating'
-                ? '正在终止旧内核…'
-                : phase === 'needs_force'
-                  ? '强制结束旧内核 (SIGKILL)'
-                  : '终止旧内核并接管'}
-            </Button>
-          ) : null}
-          {sessionId ? (
-            <Button
-              size="small"
-              variant="outlined"
-              color="primary"
-              disabled={phase === 'terminating' || phase === 'resolved'}
-              onClick={handleStartWait}
-              sx={{ minHeight: 28, py: 0, px: 1.25, textTransform: 'none' }}
-            >
-              继续等待（后台轮询）
-            </Button>
-          ) : null}
-        </Box>
+      {isReadOnlyHistorical ? null : (
+        <SiblingSessionWarning holderPid={detail.holderPid} count={otherCount} />
       )}
-
-      {feedback ? (
-        <Typography
-          variant="caption"
-          sx={{
-            color:
-              feedbackTone === 'error'
-                ? 'error.main'
-                : feedbackTone === 'warning'
-                  ? 'warning.main'
-                  : 'text.secondary'
-          }}
-        >
-          {feedback}
-        </Typography>
-      ) : waitJob?.state === 'failed' && waitJob.error ? (
-        <Typography variant="caption" sx={{ color: 'error.main' }}>
-          {`后台轮询失败：${waitJob.error}`}
-        </Typography>
-      ) : null}
+      <CardActions
+        isReadOnlyHistorical={isReadOnlyHistorical}
+        isWaiting={isWaiting}
+        waitJob={waitJob}
+        canTakeover={Boolean(detail.canTakeover && sessionId)}
+        hasSession={Boolean(sessionId)}
+        phase={ctrl.phase}
+        onOpenBackgroundJobs={onOpenBackgroundJobs}
+        onCancelWait={ctrl.handleCancelWait}
+        onTakeover={(force) => void ctrl.handleTakeover(force)}
+        onStartWait={ctrl.handleStartWait}
+      />
+      <FeedbackLine
+        feedback={ctrl.feedback}
+        tone={ctrl.feedbackTone}
+        failedWaitError={waitJob?.state === 'failed' ? waitJob.error : undefined}
+      />
     </Box>
   )
 }

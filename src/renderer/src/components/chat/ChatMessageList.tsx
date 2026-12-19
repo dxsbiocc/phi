@@ -121,8 +121,6 @@ function isPlanTranscriptItem(item: ChatItem): item is PlanTranscriptItem {
   return item.role === 'plan_review' || item.role === 'plan_run'
 }
 
-
-
 /** Plan review and finished plan-run records render as their own cards in the transcript. */
 function PlanTranscriptCard({
   item,
