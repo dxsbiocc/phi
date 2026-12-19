@@ -292,7 +292,8 @@ export async function createPhiAgentSession(
   const isOsSandboxFilesystemActive = (): boolean =>
     osSandbox?.enforcesFilesystemBoundary === true &&
     getSessionPolicySnapshot(sessionId)?.permissionMode !== 'full'
-  const lockedInPlanModeAtStart = !isPlanStep && deps.parent()?.session.getPlanModeState()?.enabled === true
+  const lockedInPlanModeAtStart =
+    !isPlanStep && deps.parent()?.session.getPlanModeState?.()?.enabled === true
   const extensionHost = createInProcessExtensionHost({
     cwd: sessionCwd,
     agentDir: deps.agentDir,
