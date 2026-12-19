@@ -85,10 +85,7 @@ const TARGETS: Readonly<Record<KernelBuildTarget, TargetDefinition>> = {
     arch: 'x64',
     bunTarget: 'bun-linux-x64-baseline',
     packageName: '@oh-my-pi/pi-natives-linux-x64',
-    nativeFiles: [
-      { name: 'pi_natives.linux-x64-modern.node', variant: 'modern' },
-      { name: 'pi_natives.linux-x64-baseline.node', variant: 'baseline' }
-    ],
+    nativeFiles: [{ name: 'pi_natives.linux-x64.node' }],
     executableName: 'phi-kernel',
     download: {
       tarball:
@@ -104,7 +101,7 @@ const TARGETS: Readonly<Record<KernelBuildTarget, TargetDefinition>> = {
     arch: 'x64',
     bunTarget: 'bun-windows-x64-baseline',
     packageName: '@oh-my-pi/pi-natives-win32-x64',
-    nativeFiles: [{ name: 'pi_natives.win32-x64-baseline.node', variant: 'baseline' }],
+    nativeFiles: [{ name: 'pi_natives.win32-x64.node' }],
     executableName: 'phi-kernel.exe',
     download: {
       tarball:

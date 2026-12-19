@@ -96,6 +96,37 @@ function manifestFile(value: unknown, index: number): LocalKernelPackageFile {
   }
 }
 
+function hasValidNativeLayout(
+  target: LocalKernelPackageTarget,
+  fileCount: number,
+  natives: readonly LocalKernelPackageFile[]
+): boolean {
+  const isUnified =
+    fileCount === 2 &&
+    natives.length === 1 &&
+    natives[0].variant === undefined &&
+    natives[0].name.endsWith('.node')
+  if (isUnified) return true
+  if (target === 'win32-x64') {
+    return (
+      fileCount === 2 &&
+      natives.length === 1 &&
+      natives[0].variant === 'baseline' &&
+      natives[0].name.endsWith('.node')
+    )
+  }
+  if (target === 'linux-x64') {
+    const variants = natives.map((file) => file.variant).sort()
+    return (
+      fileCount === 3 &&
+      natives.every((file) => file.name.endsWith('.node')) &&
+      variants[0] === 'baseline' &&
+      variants[1] === 'modern'
+    )
+  }
+  return false
+}
+
 function validateFiles(
   target: LocalKernelPackageTarget,
   files: readonly LocalKernelPackageFile[]
@@ -109,28 +140,12 @@ function validateFiles(
   if (kernels.length !== 1 || kernels[0].name !== executable) {
     throw new LocalKernelPackageError(`Packaged kernel manifest must contain one ${executable}.`)
   }
-  if (target === 'darwin-arm64' || target === 'win32-x64') {
-    if (
-      files.length !== 2 ||
-      natives.length !== 1 ||
-      (target === 'darwin-arm64' && natives[0].variant !== undefined) ||
-      (target === 'win32-x64' && natives[0].variant !== 'baseline') ||
-      !natives[0].name.endsWith('.node')
-    ) {
-      throw new LocalKernelPackageError(`${target} packaged kernel must contain one native addon.`)
-    }
-  } else {
-    const variants = natives.map((file) => file.variant).sort()
-    if (
-      files.length !== 3 ||
-      natives.some((file) => !file.name.endsWith('.node')) ||
-      variants[0] !== 'baseline' ||
-      variants[1] !== 'modern'
-    ) {
-      throw new LocalKernelPackageError(
-        'linux-x64 packaged kernel must contain modern and baseline native addons.'
-      )
-    }
+  if (!hasValidNativeLayout(target, files.length, natives)) {
+    throw new LocalKernelPackageError(
+      target === 'linux-x64'
+        ? 'linux-x64 packaged kernel must contain a unified native addon or modern and baseline native addons.'
+        : `${target} packaged kernel must contain one native addon.`
+    )
   }
   return kernels[0]
 }
