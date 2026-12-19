@@ -55,11 +55,7 @@ export function WrapperIdentity({
         >
           {manifest.id}
         </Typography>
-        <Typography
-          variant="body2"
-          color="text.secondary"
-          sx={{ mt: 1, textAlign: 'justify', textJustify: 'inter-character' }}
-        >
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
           {manifest.summary}
         </Typography>
         <Stack direction="row" spacing={1} sx={{ mt: 1.5, flexWrap: 'wrap', rowGap: 1 }}>
@@ -84,11 +80,7 @@ function ParamLine({
   useUiLanguage()
   const constraint = wrapperParamConstraint(param)
   return (
-    <Typography
-      variant="body2"
-      color="text.secondary"
-      sx={{ textAlign: 'justify', textJustify: 'inter-character' }}
-    >
+    <Typography variant="body2" color="text.secondary">
       {name} ({param.type}
       {param.required ? wrapperCopy.requiredSuffix : ''})
       {param.description ? ` — ${param.description}` : ''}

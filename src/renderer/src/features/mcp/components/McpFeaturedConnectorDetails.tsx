@@ -242,9 +242,7 @@ export function McpFeaturedConnectorDetails({
           <Box
             sx={{
               px: '2.5em',
-              color: 'text.secondary',
-              textAlign: 'justify',
-              textJustify: 'inter-character'
+              color: 'text.secondary'
             }}
           >
             <MarkdownContent text={connector.overview} />

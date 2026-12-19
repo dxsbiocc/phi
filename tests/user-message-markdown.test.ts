@@ -139,3 +139,17 @@ test('user messages strip unsafe or relative links, preserve task list classes, 
   assert.match(markup, /data-phi-markdown-code-language="plain"/)
   assert.match(markup, /plain fenced line/)
 })
+
+test('user messages stay left-aligned without inter-character justification on long paths', () => {
+  const markup = renderUserMessage(
+    [
+      'DATA (already computed):',
+      '',
+      '- Merged table: /Users/example/.phi/workspace/results/biomnibench_public50_vs_official.csv'
+    ].join('\n')
+  )
+
+  assert.match(markup, /text-align:left/)
+  assert.doesNotMatch(markup, /text-align:justify/)
+  assert.doesNotMatch(markup, /text-justify:inter-character/)
+})
