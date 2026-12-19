@@ -8,6 +8,10 @@ import {
 } from '../agent/session/workspace-changes'
 import { persistWorkspaceDiff } from '../agent/session/workspace-diffs'
 import { TOOL_POLICY_DENIED_ERROR_CODE } from '../../shared/errorCodes'
+import {
+  grantReferencedFilesReadAccess,
+  notifyOutsideProjectGrantChanged
+} from '../agent/outside-project-session-grants'
 import type { WorkspaceChangeSummary } from '../../shared/workspaceChangeTypes'
 import type {
   AdmittedPromptRun,
@@ -149,6 +153,17 @@ async function runQueuedPrompt(
     context.project?.location?.kind === 'ssh'
       ? null
       : await beginWorkspaceChangeCapture(context.runSnapshot.cwd)
+
+  if (!context.input.automatic && context.project?.location?.kind !== 'ssh') {
+    const grantedDirs = grantReferencedFilesReadAccess({
+      sessionId: context.phiSessionId,
+      message: context.normalizedText,
+      cwd: context.runSnapshot.cwd
+    })
+    if (grantedDirs.length > 0) {
+      await notifyOutsideProjectGrantChanged(context.phiSessionId)
+    }
+  }
 
   const loadedSkills = await resolveLoadedSkillsForPrompt(deps, context)
 

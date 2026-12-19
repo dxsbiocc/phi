@@ -3,6 +3,9 @@ import { homedir } from 'node:os'
 import { posix, win32 } from 'node:path'
 
 import { writeAppLog } from './app-logger'
+import { isProtectedReadPath } from './engine/phi-extension/lib/trust-zones'
+import { resolveInsideProject } from './engine/phi-extension/lib/project-path'
+import { extractReferencedFilePaths } from '../../shared/inputFileReferences'
 import {
   READ_ONLY_OUTSIDE_PROJECT_TOOLS,
   isBlockedDirectoryScope,
@@ -48,6 +51,16 @@ export function describeOutsideProjectApproval(
 
 const MAX_GRANT_SESSIONS = 64
 const MAX_GRANT_DIRS_PER_SESSION = 32
+
+export const OUTSIDE_PROJECT_FILE_WRITE_TOOLS: ReadonlySet<string> = new Set([
+  'write',
+  'edit',
+  'ast_edit'
+])
+
+export function isOutsideProjectFileWriteTool(toolName: string): boolean {
+  return OUTSIDE_PROJECT_FILE_WRITE_TOOLS.has(toolName)
+}
 
 const EXTENSIONLESS_FILENAMES = new Set([
   'Makefile',
@@ -163,32 +176,52 @@ export function isPathCoveredByOutsideDirectoryGrant(
  */
 export class SessionOutsideProjectGrantStore {
   private readonly grants = new Map<string, Set<string>>()
+  private readonly writeGrants = new Map<string, Set<string>>()
 
-  grant(sessionId: string, directory: string, options?: OutsideProjectGrantMatchOptions): void {
-    if (!sessionId) return
+  private addDirectoryGrant(
+    store: Map<string, Set<string>>,
+    sessionId: string,
+    directory: string,
+    options?: OutsideProjectGrantMatchOptions
+  ): boolean {
+    if (!sessionId) return false
     const normalized = normalizeGrantedDirectory(directory, options?.homeDir ?? homedir())
-    if (!normalized) return
+    if (!normalized) return false
 
-    let dirs = this.grants.get(sessionId)
+    let dirs = store.get(sessionId)
     if (dirs) {
       // Refresh LRU position for this session.
-      this.grants.delete(sessionId)
+      store.delete(sessionId)
     } else {
       dirs = new Set<string>()
-      if (this.grants.size >= MAX_GRANT_SESSIONS) {
-        const oldestSession = this.grants.keys().next().value
-        if (oldestSession !== undefined) this.grants.delete(oldestSession)
+      if (store.size >= MAX_GRANT_SESSIONS) {
+        const oldestSession = store.keys().next().value
+        if (oldestSession !== undefined) store.delete(oldestSession)
       }
     }
-    this.grants.set(sessionId, dirs)
+    store.set(sessionId, dirs)
 
-    if (dirs.has(normalized.normalized)) {
+    const existed = dirs.has(normalized.normalized)
+    if (existed) {
       dirs.delete(normalized.normalized)
     } else if (dirs.size >= MAX_GRANT_DIRS_PER_SESSION) {
       const oldestDir = dirs.values().next().value
       if (oldestDir !== undefined) dirs.delete(oldestDir)
     }
     dirs.add(normalized.normalized)
+    return !existed
+  }
+
+  grant(sessionId: string, directory: string, options?: OutsideProjectGrantMatchOptions): void {
+    this.addDirectoryGrant(this.grants, sessionId, directory, options)
+  }
+
+  grantWrite(
+    sessionId: string,
+    directory: string,
+    options?: OutsideProjectGrantMatchOptions
+  ): boolean {
+    return this.addDirectoryGrant(this.writeGrants, sessionId, directory, options)
   }
 
   isAllowed(
@@ -210,12 +243,36 @@ export class SessionOutsideProjectGrantStore {
     return false
   }
 
+  isWriteAllowed(
+    sessionId: string,
+    toolName: string,
+    outsidePath: string,
+    cwd?: string,
+    homeDir?: string
+  ): boolean {
+    if (!sessionId || !isOutsideProjectFileWriteTool(toolName)) return false
+    const dirs = this.writeGrants.get(sessionId)
+    if (!dirs || dirs.size === 0) return false
+    const matchOptions: OutsideProjectGrantMatchOptions = { cwd, homeDir, toolName }
+    for (const dir of dirs) {
+      if (isPathCoveredByOutsideDirectoryGrant(outsidePath, dir, matchOptions)) {
+        return true
+      }
+    }
+    return false
+  }
+
   clearSession(sessionId: string): void {
     this.grants.delete(sessionId)
+    this.writeGrants.delete(sessionId)
   }
 
   list(sessionId: string): string[] {
     return [...(this.grants.get(sessionId) ?? [])]
+  }
+
+  listWrite(sessionId: string): string[] {
+    return [...(this.writeGrants.get(sessionId) ?? [])]
   }
 }
 
@@ -242,6 +299,58 @@ export function hasSessionOutsideProjectGrant(
   cwd?: string
 ): boolean {
   return sharedSessionOutsideProjectGrants.isAllowed(sessionId, toolName, outsidePath, cwd)
+}
+
+export function grantReferencedFilesReadAccess(input: {
+  readonly sessionId: string
+  readonly message: string
+  readonly cwd: string
+  readonly agentDir?: string
+  readonly homeDir?: string
+}): string[] {
+  const { sessionId, message, cwd, agentDir, homeDir } = input
+  if (!sessionId || !cwd || !message) return []
+  const filePaths = extractReferencedFilePaths(message)
+  if (filePaths.length === 0) return []
+  const home = homeDir ?? homedir()
+  const existing = new Set(sharedSessionOutsideProjectGrants.list(sessionId))
+  const granted: string[] = []
+
+  for (const filePath of filePaths) {
+    if (isProtectedReadPath(cwd, filePath, agentDir, home)) continue
+    try {
+      if (resolveInsideProject(cwd, filePath, 'Referenced file').ok) continue
+    } catch {
+      continue
+    }
+    // Grant exact file path by default so dragging a single file never widens to its parent folder.
+    // Only grant a directory scope when the user explicitly attached an existing directory.
+    let targetScope = filePath
+    const expandedForStat =
+      filePath.startsWith('~/') || filePath.startsWith('~\\')
+        ? `${home}${filePath.slice(1)}`
+        : filePath
+    try {
+      if (statSync(expandedForStat).isDirectory()) {
+        const directory = inferOutsideProjectDirectoryScope(expandedForStat, { cwd, homeDir: home })
+        if (!directory) continue
+        if (isProtectedReadPath(cwd, directory, agentDir, home)) continue
+        targetScope = directory
+      }
+    } catch {
+      // Missing or unreadable path: keep exact file scope only.
+    }
+    const normalized = normalizeGrantedDirectory(targetScope, home)
+    if (!normalized || existing.has(normalized.normalized)) continue
+    sharedSessionOutsideProjectGrants.grant(sessionId, normalized.normalized, {
+      cwd,
+      homeDir: home
+    })
+    existing.add(normalized.normalized)
+    granted.push(normalized.normalized)
+  }
+
+  return granted
 }
 
 export function onSessionOutsideProjectGrantChanged(

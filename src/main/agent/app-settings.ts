@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 import type { PhiAppSettings, PhiAppSettingsPatch } from '../../shared/appSettingsTypes'
 import { readModelAvailability } from './model-availability'
+import { getDefaultPhiWorkspaceDir } from './runtime-paths'
 import {
   DEFAULT_UI_LANGUAGE,
   isUiLanguage,
@@ -75,7 +76,7 @@ export function configureSystemUiLanguage(preferredLanguages: readonly string[])
 }
 
 function defaultNoProjectTaskFolder(agentDir: string): string {
-  return join(agentDir, 'workspace')
+  return getDefaultPhiWorkspaceDir(agentDir)
 }
 
 function normalizeNoProjectTaskFolder(value: unknown, agentDir: string): string {

@@ -344,14 +344,16 @@ export function normalizeGrantedDirectory(
   if (expanded.includes('\0')) return undefined
 
   if (expanded.startsWith('/')) {
-    const normalized = stripTrailingSeparatorsPosix(expanded)
-    if (isBlockedDirectoryScope(normalized, 'posix', homeDir)) return undefined
-    return { style: 'posix', normalized }
+    const resolved = resolvePosixStaticPath(expanded)
+    if (!resolved.normalized || resolved.globTruncated) return undefined
+    if (isBlockedDirectoryScope(resolved.normalized, 'posix', homeDir)) return undefined
+    return { style: 'posix', normalized: resolved.normalized }
   }
   if (WINDOWS_DRIVE_RE.test(expanded)) {
-    const normalized = stripTrailingSeparatorsWin32(expanded)
-    if (isBlockedDirectoryScope(normalized, 'win32', homeDir)) return undefined
-    return { style: 'win32', normalized }
+    const resolved = resolveWin32StaticPath(expanded.replace(/\//g, '\\'))
+    if (!resolved || resolved.globTruncated) return undefined
+    if (isBlockedDirectoryScope(resolved.normalized, 'win32', homeDir)) return undefined
+    return { style: 'win32', normalized: resolved.normalized }
   }
   return undefined
 }
