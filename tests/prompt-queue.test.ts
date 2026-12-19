@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
   appendQueuedPrompt,
+  clearQueuedPrompts,
   dropQueuedPrompt,
   restoreQueuedPrompt,
   retargetQueuedPrompts,
@@ -172,4 +173,80 @@ test('retarget is a no-op when the provisional session never queued anything', (
     }),
     queue
   )
+})
+
+test('append deduplicates repeated retry prompts for the same retryUserMessageId', () => {
+  const retryOne = prompt('retry-1', { sendOptions: { retryUserMessageId: 'user-msg-42' } })
+  const retryDup = prompt('retry-2', { sendOptions: { retryUserMessageId: 'user-msg-42' } })
+  const retryOther = prompt('retry-3', { sendOptions: { retryUserMessageId: 'user-msg-99' } })
+  const regular = prompt('normal-1')
+
+  const afterFirst = appendQueuedPrompt({}, 'alpha', retryOne)
+  assert.equal(appendQueuedPrompt(afterFirst, 'alpha', retryDup), afterFirst)
+
+  const afterOther = appendQueuedPrompt(afterFirst, 'alpha', retryOther)
+  const afterRegular = appendQueuedPrompt(afterOther, 'alpha', regular)
+  assert.deepEqual(
+    afterRegular.alpha.map((item) => item.id),
+    ['retry-1', 'retry-3', 'normal-1']
+  )
+})
+
+test('clearQueuedPrompts empties only the targeted session queue', () => {
+  const queue: QueuedPromptsBySession = {
+    alpha: [prompt('one'), prompt('two')],
+    beta: [prompt('beta-1')]
+  }
+  const next = clearQueuedPrompts(queue, 'alpha')
+  assert.equal(next.alpha, undefined)
+  assert.deepEqual(
+    next.beta.map((item) => item.id),
+    ['beta-1']
+  )
+  assert.equal(clearQueuedPrompts(next, 'alpha'), next)
+})
+
+test('retargetQueuedPrompts deduplicates retry prompts already queued on target session', () => {
+  const provisional = {
+    path: null,
+    phiSessionId: undefined,
+    cwd: '/work',
+    sessionGeneration: 0
+  }
+  const queue: QueuedPromptsBySession = {
+    'fresh-chat': [
+      prompt('r-dup', {
+        target: provisional,
+        sendOptions: { retryUserMessageId: 'msg-1' }
+      }),
+      prompt('r-new', {
+        target: provisional,
+        sendOptions: { retryUserMessageId: 'msg-2' }
+      })
+    ],
+    'real-session': [prompt('r-existing', { sendOptions: { retryUserMessageId: 'msg-1' } })]
+  }
+  const next = retargetQueuedPrompts(queue, 'fresh-chat', 'real-session', {
+    path: '/real.jsonl',
+    phiSessionId: 'real',
+    cwd: '/work',
+    sessionGeneration: 2
+  })
+  assert.deepEqual(
+    next['real-session'].map((item) => item.id),
+    ['r-existing', 'r-new']
+  )
+})
+
+test('restoreQueuedPrompt does not duplicate an existing retryUserMessageId', () => {
+  const queue: QueuedPromptsBySession = {
+    alpha: [prompt('r-current', { sendOptions: { retryUserMessageId: 'msg-42' } })]
+  }
+  const restored = restoreQueuedPrompt(
+    queue,
+    'alpha',
+    prompt('r-old', { sendOptions: { retryUserMessageId: 'msg-42' } }),
+    0
+  )
+  assert.equal(restored, queue)
 })

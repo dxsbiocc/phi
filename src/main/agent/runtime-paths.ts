@@ -16,8 +16,16 @@ export function getPhiAgentDir(): string {
   return process.env[RUNTIME_AGENT_DIR_ENV] || getDefaultPhiAgentDir()
 }
 
+export function getDefaultPhiWorkspaceDir(agentDir = getPhiAgentDir(), home = homedir()): string {
+  // Keep the default user-writable workspace physically outside the protected `~/.phi` control dir.
+  if (resolve(agentDir) === resolve(join(home, PHI_PROJECT_CONFIG_DIR_NAME))) {
+    return join(home, 'Phi', 'workspace')
+  }
+  return join(agentDir, 'workspace')
+}
+
 export function getPhiWorkspaceDir(): string {
-  return join(getPhiAgentDir(), 'workspace')
+  return getDefaultPhiWorkspaceDir(getPhiAgentDir())
 }
 
 export function getPhiProjectDir(cwd: string): string {

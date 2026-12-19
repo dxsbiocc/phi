@@ -11,6 +11,7 @@ import {
   isCompactionNoOpError
 } from '../../../shared/errorCodes'
 import { IPC } from '../../../shared/ipcChannels'
+import { writeAppLog } from '../app-logger'
 import type { PermissionMode } from '../projects'
 import { readRpcCompactionPolicy } from '../engine/in-process-engine'
 import {
@@ -359,18 +360,37 @@ export async function compactCurrentSession(
         return false
       }
     }
+    const startedAt = Date.now()
+    writeAppLog({
+      level: 'info',
+      event: 'manual_compaction_started',
+      sessionId: phiSessionId
+    })
     try {
       captured.acceptManual()
       result = await session.compact(control)
       control.assertCurrent()
     } catch (error) {
       const failureMessage = errorMessage(error)
+      const durationMs = Date.now() - startedAt
       if (isCompactionNoOpError(error)) {
+        writeAppLog({
+          level: 'info',
+          event: 'manual_compaction_skipped',
+          sessionId: phiSessionId,
+          metadata: { durationMs, reason: 'not_needed' }
+        })
         void captureAndPersistSessionContextUsage(phiSessionId, session, {
           shouldPersist: isStillCurrent
         })
         throw new Error(COMPACTION_NOT_NEEDED_MESSAGE)
       }
+      writeAppLog({
+        level: 'warn',
+        event: 'manual_compaction_failed',
+        sessionId: phiSessionId,
+        metadata: { durationMs, reason: failureMessage.slice(0, 500) }
+      })
       try {
         broadcast(
           appendSessionEvent(phiSessionId, {
@@ -385,6 +405,17 @@ export async function compactCurrentSession(
       }
       throw error
     }
+
+    writeAppLog({
+      level: 'info',
+      event: 'manual_compaction_completed',
+      sessionId: phiSessionId,
+      metadata: {
+        durationMs: Date.now() - startedAt,
+        tokensBefore: result.tokensBefore,
+        ...(result.tokensAfter === undefined ? {} : { tokensAfter: result.tokensAfter })
+      }
+    })
 
     await captureAndPersistSessionContextUsage(phiSessionId, session, {
       shouldPersist: isStillCurrent

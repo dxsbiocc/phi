@@ -872,5 +872,19 @@ test('markdown rendering drops raw html', () => {
   assert.doesNotMatch(markup, /<script/)
 })
 
+test('markdown paragraphs and list items stay left-aligned without inter-character justification', () => {
+  const markup = renderMarkdown(
+    [
+      'DATA (already computed):',
+      '',
+      '- Merged table: /Users/example/.phi/workspace/results/biomnibench_public50_vs_official.csv'
+    ].join('\n')
+  )
+
+  assert.match(markup, /text-align:left/)
+  assert.doesNotMatch(markup, /text-align:justify/)
+  assert.doesNotMatch(markup, /text-justify:inter-character/)
+})
+
 // Legacy assertions exercise the Chinese interface explicitly.
 beforeEach(() => setUiLanguage('zh-CN'))

@@ -464,3 +464,72 @@ test('saveCustomProviderConfig supports multiple models, display names, reasonin
   assert.equal(removeCustomProviderConfig('company-claude', tempDir), true)
   assert.equal(fs.existsSync(getCustomProviderMetaPath(tempDir)), false)
 })
+
+test('renaming a built-in local provider tombstones the old ID and prevents probe duplication', async () => {
+  saveCustomProviderConfig(
+    {
+      providerId: 'llama.cpp',
+      baseUrl: 'http://127.0.0.1:8080/v1',
+      api: 'openai-completions',
+      discoveryType: 'llama.cpp'
+    },
+    tempDir
+  )
+
+  // Rename llama.cpp -> Qwen4-35B on localhost:8080 (different loopback spelling, same port).
+  saveCustomProviderConfig(
+    {
+      providerId: 'Qwen4-35B',
+      previousProviderId: 'llama.cpp',
+      baseUrl: 'http://localhost:8080/v1',
+      api: 'openai-completions',
+      modelId: 'qwen4-35b-a3b-iq3_xxs'
+    },
+    tempDir
+  )
+
+  assert.equal(listSavedCustomProviderConfigs(tempDir).has('llama.cpp'), false)
+  assert.equal(listSavedCustomProviderConfigs(tempDir).has('Qwen4-35B'), true)
+  assert.equal(listRemovedLocalProviders(tempDir).has('llama.cpp'), true)
+
+  const mockFetch = (async (input: RequestInfo | URL) => {
+    if (String(input).includes(':8080/')) {
+      return new Response(JSON.stringify({ data: [{ id: 'qwen4-35b-a3b-iq3_xxs' }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    }
+    throw new Error('ECONNREFUSED')
+  }) as typeof globalThis.fetch
+
+  // Neither startup probe nor explicit refresh (includeRemoved: true) may recreate llama.cpp.
+  const addedDefault = await probeRunningLocalModelServers({
+    agentDir: tempDir,
+    fetch: mockFetch,
+    timeoutMs: 200
+  })
+  const addedOnRefresh = await probeRunningLocalModelServers({
+    agentDir: tempDir,
+    includeRemoved: true,
+    fetch: mockFetch,
+    timeoutMs: 200
+  })
+  assert.deepEqual(addedDefault, [])
+  assert.deepEqual(addedOnRefresh, [])
+  assert.equal(listSavedCustomProviderConfigs(tempDir).has('llama.cpp'), false)
+
+  // Renaming back to llama.cpp clears the tombstone cleanly.
+  saveCustomProviderConfig(
+    {
+      providerId: 'llama.cpp',
+      previousProviderId: 'Qwen4-35B',
+      baseUrl: 'http://localhost:8080/v1',
+      api: 'openai-completions',
+      modelId: 'qwen4-35b-a3b-iq3_xxs'
+    },
+    tempDir
+  )
+  assert.equal(listSavedCustomProviderConfigs(tempDir).has('Qwen4-35B'), false)
+  assert.equal(listSavedCustomProviderConfigs(tempDir).has('llama.cpp'), true)
+  assert.equal(listRemovedLocalProviders(tempDir).has('llama.cpp'), false)
+})

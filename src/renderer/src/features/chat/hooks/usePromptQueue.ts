@@ -1,8 +1,9 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 
 import type { PromptTarget } from '../../../lib/sessionTypes'
 import {
   appendQueuedPrompt,
+  clearQueuedPrompts as clearQueuedPromptsForKey,
   dropQueuedPrompt,
   restoreQueuedPrompt as restoreQueuedPromptAtIndex,
   retargetQueuedPrompts,
@@ -27,6 +28,7 @@ export type PromptQueue = {
   activeQueuedPrompts: QueuedPrompt[]
   queuePromptText: (text: string, target: PromptTarget, sendOptions?: SendPromptOptions) => void
   removeQueuedPrompt: (id: string) => void
+  clearQueuedPrompts: () => void
   restoreQueuedPrompt: (prompt: QueuedPrompt, index: number) => void
   /** Removes the head prompt only if it is still `id`; the drain races the session. */
   dequeueQueuedPrompt: (id: string) => void
@@ -38,6 +40,7 @@ export function usePromptQueue(
   setActiveInput: (value: string) => void
 ): PromptQueue {
   const [queuedPromptsBySession, setQueuedPromptsBySession] = useState<QueuedPromptsBySession>({})
+  const nextQueuedIdRef = useRef(0)
 
   const activeQueuedPrompts = useMemo(
     () => queuedPromptsBySession[activeDraftKey] ?? [],
@@ -50,6 +53,10 @@ export function usePromptQueue(
     },
     [activeDraftKey]
   )
+
+  const clearQueuedPrompts = useCallback((): void => {
+    setQueuedPromptsBySession((queue) => clearQueuedPromptsForKey(queue, activeDraftKey))
+  }, [activeDraftKey])
 
   const restoreQueuedPrompt = useCallback(
     (prompt: QueuedPrompt, index: number): void => {
@@ -69,15 +76,20 @@ export function usePromptQueue(
 
   const queuePromptText = useCallback(
     (text: string, target: PromptTarget, sendOptions?: SendPromptOptions): void => {
+      const sequence = nextQueuedIdRef.current
+      nextQueuedIdRef.current = sequence + 1
       setQueuedPromptsBySession((queue) =>
         appendQueuedPrompt(queue, activeDraftKey, {
-          id: `queued-${Date.now()}-${(queue[activeDraftKey] ?? []).length}`,
+          id: `queued-${Date.now()}-${sequence}`,
           text,
           target,
           sendOptions
         })
       )
-      setActiveInput('')
+      // Retrying a past message must never wipe an unrelated draft sitting in the composer.
+      if (!sendOptions?.retryUserMessageId) {
+        setActiveInput('')
+      }
     },
     [activeDraftKey, setActiveInput]
   )
@@ -95,6 +107,7 @@ export function usePromptQueue(
     activeQueuedPrompts,
     queuePromptText,
     removeQueuedPrompt,
+    clearQueuedPrompts,
     restoreQueuedPrompt,
     dequeueQueuedPrompt,
     moveQueuedPromptsToSession

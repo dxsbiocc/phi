@@ -355,11 +355,7 @@ function CatalogPreviewHeader({
 export function PluginSummary({ text }: { text: string }): React.JSX.Element | null {
   if (!text) return null
   return (
-    <Typography
-      variant="body1"
-      color="text.secondary"
-      sx={{ mt: 2, px: 1.5, textAlign: 'justify' }}
-    >
+    <Typography variant="body1" color="text.secondary" sx={{ mt: 2, px: 1.5 }}>
       {text}
     </Typography>
   )

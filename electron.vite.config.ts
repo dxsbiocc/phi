@@ -1,7 +1,21 @@
+import { execSync } from 'node:child_process'
 import { resolve } from 'path'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import { normalizePath, type Plugin } from 'vite'
+
+function resolveBuildCommit(): string {
+  try {
+    return (
+      execSync('git rev-parse --short HEAD', {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore']
+      }).trim() || 'unknown'
+    )
+  } catch {
+    return 'unknown'
+  }
+}
 
 const mainBootstrap = normalizePath(resolve('src/main/bootstrap.ts'))
 
@@ -206,6 +220,10 @@ const stripLegacyKatexFonts: Plugin = {
 
 export default defineConfig({
   main: {
+    define: {
+      __PHI_BUILD_COMMIT__: JSON.stringify(resolveBuildCommit()),
+      __PHI_BUILD_TIME__: JSON.stringify(new Date().toISOString())
+    },
     build: {
       minify: 'esbuild',
       rollupOptions: {

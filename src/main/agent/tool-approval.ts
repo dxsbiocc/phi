@@ -21,9 +21,11 @@ import {
   describeOutsideProjectApproval,
   hasSessionOutsideProjectGrant,
   inferOutsideProjectDirectoryScope,
+  isReusableExternalFileWriteAllowed,
   listSessionOutsideProjectGrants,
   notifyOutsideProjectGrantChanged,
   onSessionOutsideProjectGrantChanged,
+  resolveReusableExternalFileWriteTarget,
   sharedSessionOutsideProjectGrants,
   waitForOutsideProjectGrantSync,
   type OutsideProjectApprovalMetadata
@@ -32,6 +34,7 @@ import {
 export {
   clearSessionOutsideProjectGrants,
   hasSessionOutsideProjectGrant,
+  isReusableExternalFileWriteAllowed,
   listSessionOutsideProjectGrants,
   onSessionOutsideProjectGrantChanged,
   waitForOutsideProjectGrantSync
@@ -294,11 +297,21 @@ function grantSessionOutsideDirectoryIfRequested(
   approved: boolean,
   options: ToolApprovalResponseOptions | undefined
 ): string | undefined {
-  if (!approved || options?.alwaysAllowInSession !== true) return undefined
-  if (!request.sessionId || !request.outsideProject?.readOnly || !request.outsideProject.directory)
-    return undefined
-  sessionOutsideProjectGrants.grant(request.sessionId, request.outsideProject.directory)
-  return request.sessionId
+  if (!approved || !request.sessionId) return undefined
+  if (
+    options?.alwaysAllowInSession === true &&
+    request.outsideProject?.readOnly &&
+    request.outsideProject.directory
+  ) {
+    sessionOutsideProjectGrants.grant(request.sessionId, request.outsideProject.directory)
+    return request.sessionId
+  }
+  const writeTarget = resolveReusableExternalFileWriteTarget(request)
+  if (writeTarget) {
+    // Grant exact file path only so approving one file edit never widens to its parent folder.
+    sessionOutsideProjectGrants.grantWrite(request.sessionId, writeTarget, { cwd: request.cwd })
+  }
+  return undefined
 }
 
 export function resolveToolApproval(
@@ -599,6 +612,7 @@ export async function requestRuntimeToolApproval(
     )
   )
     return 'approved'
+  if (isReusableExternalFileWriteAllowed(request)) return 'approved'
   const decision = await waitForApproval(normalizeRuntimeRequest(request), getWindow(), [signal])
   if (decision.approved) {
     await waitForOutsideProjectGrantSync(request.sessionId)

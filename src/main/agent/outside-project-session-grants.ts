@@ -3,8 +3,12 @@ import { homedir } from 'node:os'
 import { posix, win32 } from 'node:path'
 
 import { writeAppLog } from './app-logger'
+import { isProtectedReadPath, isProtectedWritePath } from './engine/phi-extension/lib/trust-zones'
+import { resolveInsideProject } from './engine/phi-extension/lib/project-path'
+import { extractReferencedFilePaths } from '../../shared/inputFileReferences'
 import {
   READ_ONLY_OUTSIDE_PROJECT_TOOLS,
+  expandHomePrefix,
   isBlockedDirectoryScope,
   isPathCoveredByOutsideDirectoryGrant as isPathCoveredByOutsideDirectoryGrantPure,
   isReadOnlyOutsideProjectTool,
@@ -48,6 +52,16 @@ export function describeOutsideProjectApproval(
 
 const MAX_GRANT_SESSIONS = 64
 const MAX_GRANT_DIRS_PER_SESSION = 32
+
+export const OUTSIDE_PROJECT_FILE_WRITE_TOOLS: ReadonlySet<string> = new Set([
+  'write',
+  'edit',
+  'ast_edit'
+])
+
+export function isOutsideProjectFileWriteTool(toolName: string): boolean {
+  return OUTSIDE_PROJECT_FILE_WRITE_TOOLS.has(toolName)
+}
 
 const EXTENSIONLESS_FILENAMES = new Set([
   'Makefile',
@@ -163,32 +177,52 @@ export function isPathCoveredByOutsideDirectoryGrant(
  */
 export class SessionOutsideProjectGrantStore {
   private readonly grants = new Map<string, Set<string>>()
+  private readonly writeGrants = new Map<string, Set<string>>()
 
-  grant(sessionId: string, directory: string, options?: OutsideProjectGrantMatchOptions): void {
-    if (!sessionId) return
+  private addDirectoryGrant(
+    store: Map<string, Set<string>>,
+    sessionId: string,
+    directory: string,
+    options?: OutsideProjectGrantMatchOptions
+  ): boolean {
+    if (!sessionId) return false
     const normalized = normalizeGrantedDirectory(directory, options?.homeDir ?? homedir())
-    if (!normalized) return
+    if (!normalized) return false
 
-    let dirs = this.grants.get(sessionId)
+    let dirs = store.get(sessionId)
     if (dirs) {
       // Refresh LRU position for this session.
-      this.grants.delete(sessionId)
+      store.delete(sessionId)
     } else {
       dirs = new Set<string>()
-      if (this.grants.size >= MAX_GRANT_SESSIONS) {
-        const oldestSession = this.grants.keys().next().value
-        if (oldestSession !== undefined) this.grants.delete(oldestSession)
+      if (store.size >= MAX_GRANT_SESSIONS) {
+        const oldestSession = store.keys().next().value
+        if (oldestSession !== undefined) store.delete(oldestSession)
       }
     }
-    this.grants.set(sessionId, dirs)
+    store.set(sessionId, dirs)
 
-    if (dirs.has(normalized.normalized)) {
+    const existed = dirs.has(normalized.normalized)
+    if (existed) {
       dirs.delete(normalized.normalized)
     } else if (dirs.size >= MAX_GRANT_DIRS_PER_SESSION) {
       const oldestDir = dirs.values().next().value
       if (oldestDir !== undefined) dirs.delete(oldestDir)
     }
     dirs.add(normalized.normalized)
+    return !existed
+  }
+
+  grant(sessionId: string, directory: string, options?: OutsideProjectGrantMatchOptions): void {
+    this.addDirectoryGrant(this.grants, sessionId, directory, options)
+  }
+
+  grantWrite(
+    sessionId: string,
+    directory: string,
+    options?: OutsideProjectGrantMatchOptions
+  ): boolean {
+    return this.addDirectoryGrant(this.writeGrants, sessionId, directory, options)
   }
 
   isAllowed(
@@ -210,12 +244,42 @@ export class SessionOutsideProjectGrantStore {
     return false
   }
 
+  isWriteAllowed(
+    sessionId: string,
+    toolName: string,
+    outsidePath: string,
+    cwd?: string,
+    homeDir?: string
+  ): boolean {
+    if (!sessionId || !isOutsideProjectFileWriteTool(toolName)) return false
+    const grantedPaths = this.writeGrants.get(sessionId)
+    if (!grantedPaths || grantedPaths.size === 0) return false
+    const resolvedHome = homeDir ?? homedir()
+    const resolved = resolveStaticOutsidePath(outsidePath.trim(), cwd, resolvedHome)
+    if (!resolved || resolved.globTruncated) return false
+    for (const grantedPath of grantedPaths) {
+      const grant = normalizeGrantedDirectory(grantedPath, resolvedHome)
+      if (!grant || grant.style !== resolved.style) continue
+      if (grant.style === 'posix') {
+        if (resolved.normalized === grant.normalized) return true
+      } else if (resolved.normalized.toLowerCase() === grant.normalized.toLowerCase()) {
+        return true
+      }
+    }
+    return false
+  }
+
   clearSession(sessionId: string): void {
     this.grants.delete(sessionId)
+    this.writeGrants.delete(sessionId)
   }
 
   list(sessionId: string): string[] {
     return [...(this.grants.get(sessionId) ?? [])]
+  }
+
+  listWrite(sessionId: string): string[] {
+    return [...(this.writeGrants.get(sessionId) ?? [])]
   }
 }
 
@@ -242,6 +306,133 @@ export function hasSessionOutsideProjectGrant(
   cwd?: string
 ): boolean {
   return sharedSessionOutsideProjectGrants.isAllowed(sessionId, toolName, outsidePath, cwd)
+}
+
+function resolveReferencedReadScope(
+  filePath: string,
+  cwd: string,
+  resolvedAgentDir: string | undefined,
+  home: string
+): string | undefined {
+  const expandedPath = expandHomePrefix(filePath, home)
+  if (isProtectedReadPath(cwd, expandedPath, resolvedAgentDir, home)) return undefined
+  try {
+    if (resolveInsideProject(cwd, expandedPath, 'Referenced file').ok) return undefined
+  } catch {
+    return undefined
+  }
+  // Grant exact file path by default so dragging a single file never widens to its parent folder.
+  // Only grant a directory scope when the user explicitly attached an existing directory.
+  try {
+    if (statSync(expandedPath).isDirectory()) {
+      const directory = inferOutsideProjectDirectoryScope(expandedPath, { cwd, homeDir: home })
+      if (!directory || isProtectedReadPath(cwd, directory, resolvedAgentDir, home)) {
+        return undefined
+      }
+      return directory
+    }
+  } catch {
+    // Missing or unreadable path: keep exact file scope only.
+  }
+  return expandedPath
+}
+
+export function grantReferencedFilesReadAccess(input: {
+  readonly sessionId: string
+  readonly message: string
+  readonly cwd: string
+  readonly agentDir?: string
+  readonly homeDir?: string
+}): string[] {
+  const { sessionId, message, cwd, agentDir, homeDir } = input
+  if (!sessionId || !cwd || !message) return []
+  const filePaths = extractReferencedFilePaths(message)
+  if (filePaths.length === 0) return []
+  const home = homeDir ?? homedir()
+  const resolvedAgentDir = agentDir ?? (process.env.PI_CODING_AGENT_DIR || undefined)
+  const existing = new Set(sharedSessionOutsideProjectGrants.list(sessionId))
+  const granted: string[] = []
+
+  for (const filePath of filePaths) {
+    const targetScope = resolveReferencedReadScope(filePath, cwd, resolvedAgentDir, home)
+    if (!targetScope) continue
+    const normalized = normalizeGrantedDirectory(targetScope, home)
+    if (!normalized || existing.has(normalized.normalized)) continue
+    sharedSessionOutsideProjectGrants.grant(sessionId, normalized.normalized, {
+      cwd,
+      homeDir: home
+    })
+    existing.add(normalized.normalized)
+    granted.push(normalized.normalized)
+  }
+
+  return granted
+}
+
+export interface ExternalFileWriteApprovalCandidate {
+  toolName: string
+  policyReason?: string
+  summary: string
+  cwd?: string
+  outsideProject?: { path?: string; readOnly?: boolean }
+}
+
+const REUSABLE_EXTERNAL_WRITE_POLICY_REASONS: ReadonlySet<string> = new Set([
+  'external_user_write',
+  'outside_project'
+])
+
+function isExplicitPathString(value: string): boolean {
+  return (
+    value.length > 0 &&
+    !value.includes('\0') &&
+    !value.includes('\n') &&
+    !value.includes('\r') &&
+    (value.startsWith('/') ||
+      value.startsWith('~/') ||
+      value.startsWith('~\\') ||
+      /^[A-Za-z]:[\\/]/.test(value))
+  )
+}
+
+function explicitExternalWriteCandidate(
+  request: Readonly<ExternalFileWriteApprovalCandidate>
+): string | undefined {
+  const outsidePath = request.outsideProject?.path?.trim()
+  if (outsidePath && isExplicitPathString(outsidePath)) return outsidePath
+  if (request.policyReason !== 'external_user_write') return undefined
+  const summaryPath = request.summary.trim()
+  return isExplicitPathString(summaryPath) ? summaryPath : undefined
+}
+
+export function resolveReusableExternalFileWriteTarget(
+  request: Readonly<ExternalFileWriteApprovalCandidate>
+): string | undefined {
+  if (!isOutsideProjectFileWriteTool(request.toolName)) return undefined
+  if (!request.policyReason || !REUSABLE_EXTERNAL_WRITE_POLICY_REASONS.has(request.policyReason)) {
+    return undefined
+  }
+  if (request.outsideProject?.readOnly === true) return undefined
+  const candidate = explicitExternalWriteCandidate(request)
+  if (!candidate) return undefined
+  const agentDir = process.env.PI_CODING_AGENT_DIR || undefined
+  return isProtectedWritePath(request.cwd ?? '', candidate, agentDir) ? undefined : candidate
+}
+
+export function isReusableExternalFileWriteAllowed(
+  request: Readonly<ExternalFileWriteApprovalCandidate & { sessionId?: string }>
+): boolean {
+  if (!request.sessionId) return false
+  const writeTarget = resolveReusableExternalFileWriteTarget(request)
+  return Boolean(
+    writeTarget &&
+    sharedSessionOutsideProjectGrants.isWriteAllowed(
+      request.sessionId,
+      request.toolName,
+      writeTarget,
+      request.cwd
+    )
+  )
 }
 
 export function onSessionOutsideProjectGrantChanged(

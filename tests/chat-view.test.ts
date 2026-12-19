@@ -2324,19 +2324,48 @@ test('chat timeline shows successful compaction as one concise status row', () =
   assert.doesNotMatch(markup, /较早内容|可见历史|简短摘要|完整摘要保留所有关键决策/)
 })
 
-test('chat timeline reports failed compaction in a concise error row', () => {
-  const markup = renderChat([
+test('chat timeline reports failed compaction cleanly and summarizes timeouts without leaking summary', () => {
+  const simpleMarkup = renderChat([
     {
       id: 'compact-2',
       role: 'error',
-      content: '上下文压缩失败：provider rejected summary',
+      content: '上下文压缩失败：已取消',
+      contextCompaction: { action: 'handoff', summary: '内部摘要' }
+    }
+  ])
+  assert.match(simpleMarkup, /role="alert"[^>]*>/)
+  assert.match(simpleMarkup, /上下文压缩失败：已取消/)
+  assert.doesNotMatch(simpleMarkup, /MuiAlert|内部摘要/)
+
+  const timeoutMarkup = renderChat([
+    {
+      id: 'compact-3',
+      role: 'error',
+      content:
+        "上下文压缩失败：[PHI_KERNEL:INTERNAL] Kernel RPC 'session.compact' timed out after 300000ms.",
       contextCompaction: { action: 'manual', summary: '内部摘要' }
     }
   ])
+  assert.match(timeoutMarkup, /错误：/)
+  assert.match(timeoutMarkup, /超时（超过 5 分钟未响应）/)
+  assert.doesNotMatch(timeoutMarkup, /内部摘要/)
 
-  assert.match(markup, /role="alert"[^>]*>/)
-  assert.match(markup, />上下文压缩失败<\/span>/)
-  assert.doesNotMatch(markup, /MuiAlert|<details|手动压缩|provider rejected summary|内部摘要/)
+  const shortTimeoutMarkup = renderChat([
+    {
+      id: 'compact-4',
+      role: 'error',
+      content: '上下文压缩失败：Request timed out after 30000ms',
+      contextCompaction: { action: 'manual', summary: '内部摘要' }
+    }
+  ])
+  assert.match(shortTimeoutMarkup, /超时（超过 30 秒未响应）/)
+})
+
+test('chat view shows an in-progress status row when contextCompacting is true', () => {
+  const markup = renderChat([], { contextCompacting: true })
+
+  assert.match(markup, /role="status"[^>]*aria-live="polite"/)
+  assert.match(markup, /正在压缩…/)
 })
 
 test('chat view does not reuse the previous user action when the assistant only reports completion', () => {

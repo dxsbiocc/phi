@@ -45,7 +45,21 @@ export function appendQueuedPrompt(
   prompt: QueuedPrompt
 ): QueuedPromptsBySession {
   const current = queue[key] ?? []
+  const retryId = prompt.sendOptions?.retryUserMessageId
+  if (retryId && current.some((item) => item.sendOptions?.retryUserMessageId === retryId)) {
+    return queue
+  }
   return { ...queue, [key]: [...current, prompt] }
+}
+
+export function clearQueuedPrompts(
+  queue: QueuedPromptsBySession,
+  key: string
+): QueuedPromptsBySession {
+  if (!queue[key]?.length) return queue
+  const updated = { ...queue }
+  delete updated[key]
+  return updated
 }
 
 export function dropQueuedPrompt(
@@ -71,6 +85,10 @@ export function restoreQueuedPrompt(
 ): QueuedPromptsBySession {
   const current = queue[key] ?? []
   if (current.some((item) => item.id === prompt.id)) return queue
+  const retryId = prompt.sendOptions?.retryUserMessageId
+  if (retryId && current.some((item) => item.sendOptions?.retryUserMessageId === retryId)) {
+    return queue
+  }
   const insertionIndex = Math.max(0, Math.min(index, current.length))
   return {
     ...queue,
@@ -116,9 +134,21 @@ export function retargetQueuedPrompts(
   if (current.length === 0) return queue
   const updated = { ...queue }
   delete updated[fromKey]
-  updated[toKey] = [
-    ...(updated[toKey] ?? []),
-    ...current.map((item) => ({ ...item, target: { ...item.target, ...target } }))
-  ]
+  const existing = updated[toKey] ?? []
+  const seenRetryIds = new Set(
+    existing
+      .map((item) => item.sendOptions?.retryUserMessageId)
+      .filter((id): id is string => Boolean(id))
+  )
+  const merged = [...existing]
+  for (const item of current) {
+    const retryId = item.sendOptions?.retryUserMessageId
+    if (retryId) {
+      if (seenRetryIds.has(retryId)) continue
+      seenRetryIds.add(retryId)
+    }
+    merged.push({ ...item, target: { ...item.target, ...target } })
+  }
+  updated[toKey] = merged
   return updated
 }

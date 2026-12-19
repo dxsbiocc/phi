@@ -317,7 +317,7 @@ import { agentRunCompletions } from './agent/plan/execution/agent-run-completion
 import { connectRemoteSshSession } from './agent/wrappers/remote-ssh-session'
 import { onWrapperRunWritten, readWrapperRun } from './agent/wrappers/store'
 import { createBackgroundJobOperations } from './agent/jobs/background-job-operations'
-import { cleanupOldLogs, writeAppLog } from './agent/app-logger'
+import { cleanupOldLogs, logAppStarted, writeAppLog } from './agent/app-logger'
 import { logProjectConnectionState, logServerConnections } from './agent/connection-logging'
 import {
   configureSystemUiLanguage,
@@ -3183,7 +3183,7 @@ function runStartupMaintenance(): void {
       metadata: { error: errorMessage(error) }
     })
   }
-  writeAppLog({ event: 'app_started', metadata: { removedOldLogs: removedLogs } })
+  logAppStarted(removedLogs, app.getVersion(), app.isPackaged)
   logServerConnections()
   migrateEnablementFromHistory(['create-wrapper'], { agentDir: AGENT_DIR })
   void warmOfficialRegistryCachesInBackground(AGENT_DIR)

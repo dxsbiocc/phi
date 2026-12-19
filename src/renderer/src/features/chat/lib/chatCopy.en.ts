@@ -18,6 +18,7 @@ export const chatEnglish = {
   editQueuedMessage: 'Edit queued message',
   clearComposerToEditQueuedMessage: 'Clear the composer to edit this queued message',
   removeQueuedMessage: 'Remove queued message',
+  clearQueue: 'Clear all',
   messageInput: 'Message input',
   sendMessage: 'Send message',
   stopGenerating: 'Stop generating',
@@ -198,6 +199,8 @@ export const chatEnglish = {
   valueViewDetails: (value0: string | number) => `${value0}, view details`,
   runningAgents: 'Running agents',
   contextCompactionFailed: 'Context compaction failed',
+  compactionTimeoutSummary: (duration: string) =>
+    `Timed out after ${duration} with no response. Please retry or switch to a faster model.`,
   contextCompacted: 'Context compacted',
   originalError: 'Original error:',
   viewBackgroundJobs: '· View background jobs',

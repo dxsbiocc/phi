@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { beforeEach, afterEach } from 'node:test'
@@ -20,6 +20,11 @@ import {
   updateAppSettings,
   writeLastSelectedModel
 } from '../src/main/agent/app-settings'
+import { getDefaultPhiWorkspaceDir } from '../src/main/agent/runtime-paths'
+import {
+  classifyPathTrustZone,
+  protectedHomeWriteDecision
+} from '../src/main/agent/engine/phi-extension/lib/project-boundary'
 
 beforeEach(() => configureSystemUiLanguage([]))
 afterEach(() => configureSystemUiLanguage([]))
@@ -324,4 +329,47 @@ test('maxConcurrentRuns defaults to 6, persists valid values, and rejects out-of
     writeFileSync(path, JSON.stringify({ maxConcurrentRuns: 999 }))
     assert.equal(readAppSettings(agentDir).maxConcurrentRuns, 6)
   })
+})
+
+test('default workspace for ~/.phi lives outside protected control plane', () => {
+  const home = mkdtempSync(join(tmpdir(), 'phi-default-home-'))
+  try {
+    const agentDir = join(home, '.phi')
+    const workspace = getDefaultPhiWorkspaceDir(agentDir, home)
+    mkdirSync(agentDir, { recursive: true })
+    mkdirSync(workspace, { recursive: true })
+
+    assert.equal(workspace, join(home, 'Phi', 'workspace'))
+
+    const target = join(workspace, 'results', 'biomnibench_grok46fast')
+    assert.equal(
+      classifyPathTrustZone(target, { cwd: workspace, agentDir, homeDir: home }, 'write'),
+      'project'
+    )
+    assert.equal(
+      classifyPathTrustZone(target, { cwd: workspace, agentDir, homeDir: home }, 'read'),
+      'project'
+    )
+    assert.deepEqual(
+      protectedHomeWriteDecision('bash', { command: `mkdir -p "${target}"` }, workspace, agentDir),
+      { allowed: true }
+    )
+
+    // Control plane paths inside ~/.phi remain strictly protected.
+    assert.equal(
+      classifyPathTrustZone(
+        join(agentDir, 'auth.json'),
+        { cwd: workspace, agentDir, homeDir: home },
+        'write'
+      ),
+      'protected'
+    )
+    assert.equal(
+      protectedHomeWriteDecision('bash', { command: 'touch ~/.phi/auth.json' }, workspace, agentDir)
+        .allowed,
+      false
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })

@@ -21,6 +21,7 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   editQueuedMessage: '编辑排队消息',
   clearComposerToEditQueuedMessage: '请先清空输入框，再编辑这条排队消息',
   removeQueuedMessage: '移除排队消息',
+  clearQueue: '清空队列',
   messageInput: '消息输入框',
   sendMessage: '发送消息',
   stopGenerating: '停止生成',
@@ -190,6 +191,8 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   valueViewDetails: (value0: string | number) => `${value0}，查看详情`,
   runningAgents: '运行中的 Agent',
   contextCompactionFailed: '上下文压缩失败',
+  compactionTimeoutSummary: (duration: string) =>
+    `超时（超过 ${duration}未响应），请重试或切换更快的模型`,
   contextCompacted: '上下文已压缩',
   originalError: '原始错误：',
   viewBackgroundJobs: '· 查看后台任务',

@@ -1,14 +1,21 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { registerHooks } from 'node:module'
 import { afterEach, test } from 'node:test'
 
 import {
+  clearSessionOutsideProjectGrants,
+  grantReferencedFilesReadAccess,
   inferOutsideProjectDirectoryScope,
   isPathCoveredByOutsideDirectoryGrant,
   isReadOnlyOutsideProjectTool,
+  listSessionOutsideProjectGrants,
   SessionOutsideProjectGrantStore
 } from '../src/main/agent/outside-project-session-grants'
+import { extractReferencedFilePaths } from '../src/shared/inputFileReferences'
 import { registerToolIpc } from '../src/main/ipc/tool-ipc'
 import { IPC } from '../src/shared/ipcChannels'
 
@@ -605,4 +612,418 @@ test('registerToolIpc preserves 2-arg compatibility and validates alwaysAllowInS
     ['req-3', true, fakeSender],
     ['req-4', true, fakeSender]
   ])
+})
+
+test('extractReferencedFilePaths parses Chinese/English headers and rejects URLs and relative paths', () => {
+  assert.deepEqual(
+    extractReferencedFilePaths(
+      '引用文件：`/Users/me/data/scores.csv`、`/Users/me/data/map.csv`、`https://example.com/a.csv`、`relative/file.csv`\n请分析'
+    ),
+    ['/Users/me/data/scores.csv', '/Users/me/data/map.csv']
+  )
+  assert.deepEqual(
+    extractReferencedFilePaths(
+      'Referenced files:\n- `/data/a.tsv`\n- `~/notes/b.md`\n- `/data/a.tsv`\n\nSummarize'
+    ),
+    ['/data/a.tsv', '~/notes/b.md']
+  )
+  assert.deepEqual(extractReferencedFilePaths('普通消息 `/data/not-header.csv`'), [])
+})
+
+test('grantReferencedFilesReadAccess grants exact file paths and only widens when a directory is attached', () => {
+  const sessionId = 'ref-grant-session'
+  const tempRoot = mkdtempSync(join(tmpdir(), 'phi-ref-grants-'))
+  clearSessionOutsideProjectGrants(sessionId)
+  try {
+    const homeDir = realpathSync(tempRoot)
+    const cwd = join(homeDir, 'Phi', 'workspace')
+    const externalDir = join(homeDir, 'Downloads', 'benchmark')
+    const attachedDir = join(homeDir, 'Downloads', 'notes')
+    const scoresFile = join(externalDir, 'scores.csv')
+    mkdirSync(cwd, { recursive: true })
+    mkdirSync(externalDir, { recursive: true })
+    mkdirSync(attachedDir, { recursive: true })
+    mkdirSync(join(homeDir, '.ssh'), { recursive: true })
+    mkdirSync(join(homeDir, '.phi'), { recursive: true })
+
+    const granted = grantReferencedFilesReadAccess({
+      sessionId,
+      cwd,
+      agentDir: join(homeDir, '.phi'),
+      homeDir,
+      message: [
+        '引用文件：',
+        `- \`${scoresFile}\``,
+        `- \`${attachedDir}\``,
+        `- \`${join(cwd, 'local.csv')}\``,
+        `- \`${join(homeDir, '.ssh', 'id_rsa')}\``,
+        `- \`${join(homeDir, '.phi', 'auth.json')}\``
+      ].join('\n')
+    })
+
+    assert.deepEqual(granted, [scoresFile, attachedDir])
+    assert.deepEqual(listSessionOutsideProjectGrants(sessionId), [scoresFile, attachedDir])
+  } finally {
+    clearSessionOutsideProjectGrants(sessionId)
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('requestRuntimeToolApproval reuses explicit session write grant for file edits without widening shell or other dirs', async () => {
+  const { requestRuntimeToolApproval, resolveToolApproval } =
+    await import('../src/main/agent/tool-approval')
+  const sessionId = 'write-grant-reuse-session'
+  clearSessionOutsideProjectGrants(sessionId)
+  try {
+    const window = new FakeWindow()
+    const abort = new AbortController()
+    const cwd = '/Users/example/Phi/workspace'
+    const externalDir = '/Users/example/Downloads/benchmark/out'
+    const scriptPath = `${externalDir}/plot.py`
+
+    const firstWrite = requestRuntimeToolApproval(
+      {
+        requestId: 'wg-1',
+        toolCallId: 'tc-1',
+        sessionId,
+        runId: 'run-1',
+        cwd,
+        toolName: 'write',
+        summary: scriptPath,
+        policyReason: 'external_user_write',
+        outsideProject: { path: scriptPath, readOnly: false }
+      },
+      abort.signal,
+      () => window as unknown as import('electron').BrowserWindow
+    )
+
+    assert.equal(window.webContents.sent.length, 1)
+    assert.equal(resolveToolApproval('wg-1', true, window.webContents), true)
+    assert.equal(await firstWrite, 'approved')
+
+    // Subsequent edit on the exact same external directory auto-approves without prompting again.
+    const secondEdit = await requestRuntimeToolApproval(
+      {
+        requestId: 'wg-2',
+        toolCallId: 'tc-2',
+        sessionId,
+        runId: 'run-1',
+        cwd,
+        toolName: 'edit',
+        summary: scriptPath,
+        policyReason: 'external_user_write',
+        outsideProject: { path: scriptPath, readOnly: false }
+      },
+      abort.signal,
+      () => window as unknown as import('electron').BrowserWindow
+    )
+    assert.equal(secondEdit, 'approved')
+    assert.equal(window.webContents.sent.length, 1)
+
+    // Sibling file in the same directory MUST still prompt (no parent-dir widening).
+    const siblingPending = requestRuntimeToolApproval(
+      {
+        requestId: 'wg-sibling',
+        toolCallId: 'tc-sibling',
+        sessionId,
+        runId: 'run-1',
+        cwd,
+        toolName: 'edit',
+        summary: `${externalDir}/raw_data.csv`,
+        policyReason: 'external_user_write',
+        outsideProject: { path: `${externalDir}/raw_data.csv`, readOnly: false }
+      },
+      abort.signal,
+      () => window as unknown as import('electron').BrowserWindow
+    )
+    assert.equal(window.webContents.sent.length, 2)
+    assert.equal(resolveToolApproval('wg-sibling', false, window.webContents), true)
+    assert.equal(await siblingPending, 'denied')
+
+    // Shell commands remain strictly one-shot and MUST still prompt.
+    const bashPending = requestRuntimeToolApproval(
+      {
+        requestId: 'wg-bash',
+        toolCallId: 'tc-3',
+        sessionId,
+        runId: 'run-1',
+        cwd,
+        toolName: 'bash',
+        summary: `rm -rf "${externalDir}"`,
+        policyReason: 'external_user_write',
+        outsideProject: { path: externalDir, readOnly: false }
+      },
+      abort.signal,
+      () => window as unknown as import('electron').BrowserWindow
+    )
+    assert.equal(window.webContents.sent.length, 3)
+    assert.equal(resolveToolApproval('wg-bash', false, window.webContents), true)
+    assert.equal(await bashPending, 'denied')
+
+    // Different directory MUST still prompt.
+    const otherPending = requestRuntimeToolApproval(
+      {
+        requestId: 'wg-other',
+        toolCallId: 'tc-4',
+        sessionId,
+        runId: 'run-1',
+        cwd,
+        toolName: 'edit',
+        summary: '/Users/example/Downloads/other/file.py',
+        policyReason: 'external_user_write',
+        outsideProject: { path: '/Users/example/Downloads/other/file.py', readOnly: false }
+      },
+      abort.signal,
+      () => window as unknown as import('electron').BrowserWindow
+    )
+    assert.equal(window.webContents.sent.length, 4)
+    assert.equal(resolveToolApproval('wg-other', false, window.webContents), true)
+    assert.equal(await otherPending, 'denied')
+
+    // Higher-risk policyReason on the exact same previously granted path MUST still prompt.
+    const escalatedPending = requestRuntimeToolApproval(
+      {
+        requestId: 'wg-escalated',
+        toolCallId: 'tc-5',
+        sessionId,
+        runId: 'run-1',
+        cwd,
+        toolName: 'edit',
+        summary: scriptPath,
+        policyReason: 'raw_data_destructive_op',
+        outsideProject: { path: scriptPath, readOnly: false }
+      },
+      abort.signal,
+      () => window as unknown as import('electron').BrowserWindow
+    )
+    assert.equal(window.webContents.sent.length, 5)
+    assert.equal(resolveToolApproval('wg-escalated', false, window.webContents), true)
+    assert.equal(await escalatedPending, 'denied')
+  } finally {
+    clearSessionOutsideProjectGrants(sessionId)
+  }
+})
+
+test('normalizeGrantedDirectory collapses dot-dot traversal before checking blocked roots', async () => {
+  const { normalizeGrantedDirectory } = await import('../src/shared/tool-policy')
+  assert.equal(
+    normalizeGrantedDirectory('/Users/alice/Downloads/safe/../..', '/Users/alice'),
+    undefined
+  )
+  assert.equal(
+    normalizeGrantedDirectory('/Users/alice/Downloads/safe/../../../../etc/passwd', '/Users/alice'),
+    undefined
+  )
+  assert.deepEqual(
+    normalizeGrantedDirectory('/Users/alice/Downloads/safe/../sub/file.csv', '/Users/alice'),
+    {
+      style: 'posix',
+      normalized: '/Users/alice/Downloads/sub/file.csv'
+    }
+  )
+})
+
+test('SessionOutsideProjectGrantStore.isWriteAllowed enforces exact normalized path equality without prefix widening', () => {
+  const store = new SessionOutsideProjectGrantStore()
+  const sessionId = 'exact-write-only'
+  const cwd = '/Users/alice/Phi/workspace'
+  const homeDir = '/Users/alice'
+
+  assert.equal(store.grantWrite(sessionId, '/Users/alice/Downloads/out', { cwd, homeDir }), true)
+  assert.equal(
+    store.isWriteAllowed(sessionId, 'write', '/Users/alice/Downloads/out', cwd, homeDir),
+    true
+  )
+  assert.equal(
+    store.isWriteAllowed(sessionId, 'edit', '/Users/alice/Downloads/out/../out', cwd, homeDir),
+    true
+  )
+  // Descendant files MUST NOT be covered by a write grant for the parent path.
+  assert.equal(
+    store.isWriteAllowed(sessionId, 'write', '/Users/alice/Downloads/out/evil.sh', cwd, homeDir),
+    false
+  )
+  assert.equal(
+    store.isWriteAllowed(sessionId, 'edit', '/Users/alice/Downloads/out/nested/a.py', cwd, homeDir),
+    false
+  )
+  // Glob-truncated paths MUST NOT match.
+  assert.equal(
+    store.isWriteAllowed(sessionId, 'write', '/Users/alice/Downloads/out/*', cwd, homeDir),
+    false
+  )
+})
+
+test('requestRuntimeToolApproval fails closed when policyReason is omitted', async () => {
+  const { requestRuntimeToolApproval, resolveToolApproval } =
+    await import('../src/main/agent/tool-approval')
+  const sessionId = 'write-grant-undefined-reason'
+  clearSessionOutsideProjectGrants(sessionId)
+  try {
+    const window = new FakeWindow()
+    const abort = new AbortController()
+    const cwd = '/Users/example/Phi/workspace'
+    const scriptPath = '/Users/example/Downloads/benchmark/out/plot.py'
+
+    const first = requestRuntimeToolApproval(
+      {
+        requestId: 'wg-undef-1',
+        toolCallId: 'tc-u1',
+        sessionId,
+        runId: 'run-1',
+        cwd,
+        toolName: 'write',
+        summary: scriptPath,
+        outsideProject: { path: scriptPath, readOnly: false }
+      },
+      abort.signal,
+      () => window as unknown as import('electron').BrowserWindow
+    )
+    assert.equal(window.webContents.sent.length, 1)
+    assert.equal(resolveToolApproval('wg-undef-1', true, window.webContents), true)
+    assert.equal(await first, 'approved')
+
+    // A second request with omitted policyReason MUST still prompt (no silent grant reuse).
+    const second = requestRuntimeToolApproval(
+      {
+        requestId: 'wg-undef-2',
+        toolCallId: 'tc-u2',
+        sessionId,
+        runId: 'run-1',
+        cwd,
+        toolName: 'edit',
+        summary: scriptPath,
+        outsideProject: { path: scriptPath, readOnly: false }
+      },
+      abort.signal,
+      () => window as unknown as import('electron').BrowserWindow
+    )
+    assert.equal(window.webContents.sent.length, 2)
+    assert.equal(resolveToolApproval('wg-undef-2', false, window.webContents), true)
+    assert.equal(await second, 'denied')
+  } finally {
+    clearSessionOutsideProjectGrants(sessionId)
+  }
+})
+
+test('grantReferencedFilesReadAccess respects PI_CODING_AGENT_DIR when agentDir is omitted', () => {
+  const sessionId = 'ref-grant-custom-agent-dir'
+  const tempRoot = mkdtempSync(join(tmpdir(), 'phi-ref-agentdir-'))
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  clearSessionOutsideProjectGrants(sessionId)
+  try {
+    const homeDir = realpathSync(tempRoot)
+    const customAgentDir = join(homeDir, 'custom-phi-config')
+    const cwd = join(homeDir, 'Phi', 'workspace')
+    const externalFile = join(homeDir, 'Downloads', 'data.csv')
+    mkdirSync(customAgentDir, { recursive: true })
+    mkdirSync(cwd, { recursive: true })
+    mkdirSync(join(homeDir, 'Downloads'), { recursive: true })
+    process.env.PI_CODING_AGENT_DIR = customAgentDir
+
+    const granted = grantReferencedFilesReadAccess({
+      sessionId,
+      cwd,
+      homeDir,
+      message: [
+        '引用文件：',
+        `- \`${join(customAgentDir, 'auth.json')}\``,
+        `- \`${externalFile}\``
+      ].join('\n')
+    })
+
+    assert.deepEqual(granted, [externalFile])
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    clearSessionOutsideProjectGrants(sessionId)
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('grantReferencedFilesReadAccess expands tilde paths before checking project boundary', () => {
+  const sessionId = 'ref-grant-tilde-expansion'
+  const tempRoot = mkdtempSync(join(tmpdir(), 'phi-ref-tilde-'))
+  clearSessionOutsideProjectGrants(sessionId)
+  try {
+    const homeDir = realpathSync(tempRoot)
+    const cwd = join(homeDir, 'Phi', 'workspace')
+    const externalDir = join(homeDir, 'Downloads', 'benchmark')
+    const externalFile = join(externalDir, 'scores.csv')
+    mkdirSync(cwd, { recursive: true })
+    mkdirSync(externalDir, { recursive: true })
+
+    const granted = grantReferencedFilesReadAccess({
+      sessionId,
+      cwd,
+      agentDir: join(homeDir, '.phi'),
+      homeDir,
+      message: [
+        'Referenced files:',
+        '- `~/Downloads/benchmark/scores.csv`',
+        '- `~/Phi/workspace/local.csv`',
+        '- `~/.ssh/id_rsa`'
+      ].join('\n')
+    })
+
+    // External `~/...` file MUST be granted (not misclassified as relative inside `cwd`).
+    // In-project `~/Phi/workspace/local.csv` and protected `~/.ssh/id_rsa` MUST stay skipped.
+    assert.deepEqual(granted, [externalFile])
+  } finally {
+    clearSessionOutsideProjectGrants(sessionId)
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('requestRuntimeToolApproval never falls back to summary when outsideProject.readOnly is true', async () => {
+  const { requestRuntimeToolApproval, resolveToolApproval } =
+    await import('../src/main/agent/tool-approval')
+  const sessionId = 'write-grant-readonly-guard'
+  clearSessionOutsideProjectGrants(sessionId)
+  try {
+    const window = new FakeWindow()
+    const abort = new AbortController()
+    const cwd = '/Users/example/Phi/workspace'
+    const targetPath = '/Users/example/Downloads/benchmark/out/plot.py'
+
+    const first = requestRuntimeToolApproval(
+      {
+        requestId: 'wg-ro-1',
+        toolCallId: 'tc-ro1',
+        sessionId,
+        runId: 'run-1',
+        cwd,
+        toolName: 'edit',
+        summary: targetPath,
+        policyReason: 'external_user_write',
+        outsideProject: { path: targetPath, readOnly: true }
+      },
+      abort.signal,
+      () => window as unknown as import('electron').BrowserWindow
+    )
+    assert.equal(window.webContents.sent.length, 1)
+    assert.equal(resolveToolApproval('wg-ro-1', true, window.webContents), true)
+    assert.equal(await first, 'approved')
+
+    const second = requestRuntimeToolApproval(
+      {
+        requestId: 'wg-ro-2',
+        toolCallId: 'tc-ro2',
+        sessionId,
+        runId: 'run-1',
+        cwd,
+        toolName: 'edit',
+        summary: targetPath,
+        policyReason: 'external_user_write',
+        outsideProject: { path: targetPath, readOnly: true }
+      },
+      abort.signal,
+      () => window as unknown as import('electron').BrowserWindow
+    )
+    assert.equal(window.webContents.sent.length, 2)
+    assert.equal(resolveToolApproval('wg-ro-2', false, window.webContents), true)
+    assert.equal(await second, 'denied')
+  } finally {
+    clearSessionOutsideProjectGrants(sessionId)
+  }
 })

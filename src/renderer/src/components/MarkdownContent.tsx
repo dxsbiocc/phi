@@ -667,9 +667,7 @@ function MarkdownContentImpl({
               sx={{
                 my: 1,
                 fontSize: 'inherit',
-                lineHeight: 'inherit',
-                textAlign: 'justify',
-                textJustify: 'inter-character'
+                lineHeight: 'inherit'
               }}
             >
               {renderInline(content)}
@@ -726,9 +724,7 @@ function MarkdownContentImpl({
               component="li"
               sx={{
                 fontSize: 'inherit',
-                lineHeight: 'inherit',
-                textAlign: 'justify',
-                textJustify: 'inter-character'
+                lineHeight: 'inherit'
               }}
             >
               {renderInline(content)}
@@ -917,6 +913,7 @@ function MarkdownContentImpl({
         lineHeight: 1.7,
         minWidth: 0,
         maxWidth: '100%',
+        textAlign: inline ? undefined : 'left',
         overflowWrap: 'anywhere',
         wordBreak: 'break-word',
         '& > :first-of-type': { mt: 0 },

@@ -35,6 +35,7 @@ const containerSx = {
   lineHeight: 1.6,
   minWidth: 0,
   maxWidth: '100%',
+  textAlign: 'left',
   overflowWrap: 'anywhere',
   wordBreak: 'break-word',
   '& > :not(style) ~ p': { mt: 0.75 },
@@ -63,9 +64,7 @@ const STATIC_COMPONENTS: Components = {
         mt: 0,
         mb: 0.75,
         fontSize: 'inherit',
-        lineHeight: 'inherit',
-        textAlign: 'justify',
-        textJustify: 'inter-character'
+        lineHeight: 'inherit'
       }}
     >
       {children}
@@ -135,9 +134,7 @@ const STATIC_COMPONENTS: Components = {
       className={className}
       sx={{
         fontSize: 'inherit',
-        lineHeight: 'inherit',
-        textAlign: 'justify',
-        textJustify: 'inter-character'
+        lineHeight: 'inherit'
       }}
     >
       {children}
