@@ -175,16 +175,16 @@ test('saved dotted Phi tool names use underscore names on the provider wire', ()
 
 test('native wire options match pinned server allowlist except its already discarded incoming headers', async () => {
   const source = await readFile(
-    join(process.cwd(), 'node_modules/@oh-my-pi/pi-ai/src/providers/pi-native-server.ts'),
+    join(process.cwd(), 'node_modules/@oh-my-pi/pi-ai/src/auth-gateway/caller-options.ts'),
     'utf8'
   )
-  const list = /const ALLOWED_OPTION_KEYS:[\s\S]*?new Set\(\[([\s\S]*?)\] as const/u.exec(
-    source
-  )?.[1]
-  assert.ok(list)
-  const expected = [...list.matchAll(/"([A-Za-z][A-Za-z0-9]*)"/gu)]
-    .map((match) => match[1])
-    .filter((key) => key !== 'headers')
+  const tiers = /const OPTION_TIERS = \{([\s\S]*?)\} as const satisfies/u.exec(source)?.[1]
+  assert.ok(tiers)
+  const expected = [
+    ...tiers.matchAll(/^\s*([A-Za-z][A-Za-z0-9]*):\s*"(client|gateway|server)",/gmu)
+  ]
+    .filter(([, key, tier]) => tier !== 'server' && key !== 'headers')
+    .map(([, key]) => key)
   assert.deepEqual([...NATIVE_OPTION_WIRE_KEYS], expected)
   const legal = Object.fromEntries(expected.map((key) => [key, { preserved: key }]))
   const options = {

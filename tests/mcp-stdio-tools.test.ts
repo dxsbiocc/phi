@@ -690,9 +690,18 @@ for (const mode of ['timeout', 'init-error', 'list-timeout', 'list-error']) {
         )
         assert.deepEqual(
           snapshot(snapshotPath).methods,
-          mode === 'timeout' || mode === 'init-error'
+          mode === 'timeout'
             ? ['initialize']
-            : ['initialize', 'notifications/initialized', 'tools/list']
+            : mode === 'init-error'
+              ? ['initialize', 'server/discover', 'notifications/cancelled']
+              : mode === 'list-timeout'
+                ? [
+                    'initialize',
+                    'notifications/initialized',
+                    'tools/list',
+                    'notifications/cancelled'
+                  ]
+                : ['initialize', 'notifications/initialized', 'tools/list']
         )
       })
     }

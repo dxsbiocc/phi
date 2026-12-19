@@ -48,7 +48,7 @@ test('Linux packaging workflow is manual, least-privilege, and uploads checked x
       'actions/upload-artifact@v4.6.2'
     ]
   )
-  assert.equal(byUse('oven-sh/setup-bun@').with?.['bun-version'], '1.3.14')
+  assert.equal(byUse('oven-sh/setup-bun@').with?.['bun-version'], '1.4.5')
   assert.equal(byUse('actions/setup-node@').with?.['node-version'], '22.15.0')
   assert.equal(named('Install dependencies').run, 'bun install --frozen-lockfile')
   assert.equal(named('Typecheck').run, 'bun run typecheck')

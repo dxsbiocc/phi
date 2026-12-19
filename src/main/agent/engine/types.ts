@@ -39,7 +39,8 @@ export type PhiToolSite = 'host' | 'runtime'
 export type PhiToolApproval = 'read' | 'write' | 'exec'
 export type PhiToolLoadMode = 'essential' | 'discoverable'
 
-export type PhiCompactionMethod = 'remote' | 'snapcompact' | 'handoff' | 'soft' | 'shake'
+export type PhiCompactionMethod =
+  'remote' | 'snapcompact' | 'handoff' | 'soft' | 'spotlight' | 'shake' | 'smolscan'
 
 export interface PhiCompactionSettings {
   enabled: boolean
@@ -119,7 +120,10 @@ export interface PhiSettings {
 }
 
 export type PhiToolContent =
-  { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
+  | { type: 'text'; text: string }
+  | { type: 'image'; data: string; mimeType: string }
+  | { type: 'audio'; data: string; mimeType: string }
+  | { type: 'video'; videoId: string; sourcePath: string; mimeType: string }
 
 export interface PhiToolResult<TDetails = unknown> {
   content: PhiToolContent[]

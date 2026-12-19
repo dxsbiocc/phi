@@ -2,7 +2,7 @@ import {
   AuthStorage,
   getOAuthApiKey,
   type AuthApiKeyOptions,
-  type OAuthProvider,
+  type OAuthProviderId,
   type ResolvedApiKey
 } from '../omp/model-access'
 
@@ -59,7 +59,7 @@ async function oauthResolution(
       (candidate) => candidate.id === access.credentialId && candidate.credential.type === 'oauth'
     )
   if (row?.credential.type !== 'oauth') return undefined
-  const resolved = await getOAuthApiKey(provider as OAuthProvider, {
+  const resolved = await getOAuthApiKey(provider as OAuthProviderId, {
     [provider]: row.credential
   })
   if (!resolved) return undefined
@@ -133,7 +133,7 @@ function storedKeyOverrides(
       (row) => row.credential.type === 'oauth' && row.credential.expires > Date.now()
     )
     if (oauth?.credential.type === 'oauth') {
-      return (await getOAuthApiKey(provider as OAuthProvider, { [provider]: oauth.credential }))
+      return (await getOAuthApiKey(provider as OAuthProviderId, { [provider]: oauth.credential }))
         ?.apiKey
     }
     return apiKeyResolution(rows)?.apiKey

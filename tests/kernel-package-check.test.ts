@@ -20,8 +20,8 @@ function buildFixture(root: string): string {
     join(directory, 'manifest.json'),
     JSON.stringify({
       phiVersion: '0.1.0',
-      ompVersion: '18.10.3',
-      nativeVersion: '18.10.3',
+      ompVersion: '19.7.1',
+      nativeVersion: '19.7.1',
       bunVersion: '1.3.3',
       target: 'darwin-arm64',
       files: [

@@ -15,7 +15,15 @@ const SETTINGS_MODULE_URL = pathToFileURL(
 const PHI_SETTINGS_MODULE_URL = pathToFileURL(
   join(process.cwd(), 'src/main/agent/engine/in-process/settings.ts')
 ).href
-const DEFAULT_METHOD_ORDER = ['remote', 'snapcompact', 'handoff', 'shake', 'soft']
+const DEFAULT_METHOD_ORDER = [
+  'remote',
+  'snapcompact',
+  'handoff',
+  'spotlight',
+  'shake',
+  'smolscan',
+  'soft'
+]
 
 function temporarySettingsDirectory(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix))

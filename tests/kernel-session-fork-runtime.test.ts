@@ -112,7 +112,7 @@ it('persistent session fork copies full history into the requested journal witho
       path: targetPath
     })
     assert.equal(fork.getSessionFile(), targetPath)
-    assert.deepEqual(fork.getBranch(), sourceBefore)
+    assert.deepEqual(fork.getBranch(), JSON.parse(JSON.stringify(sourceBefore)))
     assert.deepEqual(source.getBranch(), sourceBefore)
     assert.deepEqual(readFileSync(sourcePath), sourceBytes)
 

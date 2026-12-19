@@ -150,16 +150,20 @@ export function registerRpcChildNativeTools(
     const native = nativeTool(tool.name)
     if (!native || native.name !== tool.name)
       throw new Error('RPC child native scheduling implementation is absent')
-    const concurrency = native.concurrency
+    const concurrency = (native as { concurrency?: unknown }).concurrency
     const description = `Phi controlled native ${tool.name}. ${tool.description}`
     installed.set(tool.name, description)
-    // Pinned registerTool's structural adapter forwards this public AgentTool metadata.
-    const definition: ToolDefinition & Pick<typeof native, 'concurrency'> = {
+    // Pinned registerTool's structural adapter forwards optional concurrency metadata if present.
+    const definition: ToolDefinition & { concurrency?: unknown } = {
       name: tool.name,
       label: tool.name,
       description,
       parameters: tool.parameters,
-      concurrency: typeof concurrency === 'function' ? concurrency.bind(native) : concurrency,
+      ...(concurrency !== undefined
+        ? {
+            concurrency: typeof concurrency === 'function' ? concurrency.bind(native) : concurrency
+          }
+        : {}),
       loadMode: 'essential',
       // The unconditional private authority exchange below owns approval, including read calls.
       approval: 'read',

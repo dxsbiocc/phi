@@ -165,7 +165,13 @@ try {
       const request = JSON.parse(line) as {
         id: string
         method: string
-        params: { kind: VendorKind; hop?: boolean; context?: Context; cancel?: boolean }
+        params: {
+          kind: VendorKind
+          hop?: boolean
+          context?: Context
+          cancel?: boolean
+          freshState?: boolean
+        }
       }
       id = request.id
       let result: unknown
@@ -188,7 +194,7 @@ try {
         leases.set(kind, lease)
         result = lease
       } else if (request.method === 'turn') {
-        const { kind, hop, cancel } = request.params
+        const { kind, hop, cancel, freshState } = request.params
         const ref = refs[kind]
         const original = registry.find(ref.provider, ref.id)
         const lease = leases.get(kind)
@@ -215,9 +221,9 @@ try {
           maxTokens: 1024,
           maxRetryDelayMs: 0,
           preferWebsockets: false,
-          providerSessionState: states.get(kind) ?? new Map()
+          providerSessionState: freshState ? new Map() : (states.get(kind) ?? new Map())
         }
-        states.set(kind, options.providerSessionState!)
+        if (!freshState) states.set(kind, options.providerSessionState!)
         if (hop)
           options.fetch = async (url, init) => {
             const body = String(init?.body ?? '')

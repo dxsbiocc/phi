@@ -20,7 +20,9 @@ import { StdioFrameTransport } from './transports/stdio'
 import { createWorkerKernelAdapter } from './worker'
 import { KERNEL_STDIO_FRAMES_ENV, type KernelHostCapabilityResult } from '../shared/kernel-protocol'
 
-const HOST_EXIT_CLEANUP_TIMEOUT_MS = 1_000
+// Must stay strictly below LOCAL_KERNEL_CLOSE_PHASE_MS (900ms) in kernel-client/stdio.ts
+// so stdin-EOF shutdown completes cleanly before the host escalates to SIGTERM.
+const HOST_EXIT_CLEANUP_TIMEOUT_MS = 600
 
 type PackageMetadata = {
   version?: unknown

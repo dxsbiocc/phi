@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs'
 import type { ExtensionFactory, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
+import { asLocalAgentSession } from '../lib/common'
 import {
   buildPhiRemoteProjectSystemPrompt,
   filterPersonaContextFile,
@@ -49,7 +50,7 @@ export function createRpcPromptExtension(
       !installed ||
       ctx.agent.kind !== 'main' ||
       ref?.kind !== 'main' ||
-      ref.session?.sessionManager !== ctx.sessionManager ||
+      asLocalAgentSession(ref.session)?.sessionManager !== ctx.sessionManager ||
       realpathSync(ctx.cwd) !== runtime.projectRoot ||
       loadRpcPromptPolicy(runtime) === undefined
     )
@@ -73,7 +74,9 @@ export function createRpcPromptExtension(
       pi.on('before_agent_start', async (event, ctx) => {
         if (ctx.agent.kind !== 'main') return
         current(ctx)
-        const session = pi.pi.AgentRegistry.global().get(ctx.agent.id)!.session!
+        const session = asLocalAgentSession(
+          pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session
+        )!
         const activeToolNames = pi.getActiveTools()
         const effectiveWorkMode = options?.getActiveWorkMode?.() ?? policy.workMode
         const activeToolSet = new Set(activeToolNames)

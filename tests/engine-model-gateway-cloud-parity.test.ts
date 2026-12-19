@@ -27,27 +27,19 @@ function semantic(
   message: CloudMessage
 ): Pick<CloudMessage, 'content' | 'stopReason' | 'provider' | 'model'> {
   return {
-    content: message.content,
+    content: message.content.map((block) => {
+      if (block.type !== 'thinking' || !('duration' in block)) return block
+      const copy = { ...(block as Record<string, unknown>) }
+      delete copy.duration
+      return copy as (typeof message.content)[number]
+    }),
     stopReason: message.stopReason,
     provider: message.provider,
     model: message.model
   }
 }
-function vendorBody(
-  value: Record<string, unknown>,
-  category: CloudCategory
-): Record<string, unknown> {
-  const result = structuredClone(value)
-  if (category === 'antigravity') {
-    delete result.requestId
-    if (result.request && typeof result.request === 'object') {
-      const request = result.request as Record<string, unknown>
-      delete request.sessionId
-      if (request.labels && typeof request.labels === 'object')
-        delete (request.labels as Record<string, unknown>).trajectory_id
-    }
-  }
-  return result
+function vendorBody(value: Record<string, unknown>): Record<string, unknown> {
+  return structuredClone(value)
 }
 function noSecrets(value: unknown): void {
   const text = JSON.stringify(value) ?? ''
@@ -65,14 +57,7 @@ async function until(predicate: () => boolean | Promise<boolean>): Promise<void>
     await delay(10)
   }
 }
-for (const category of [
-  'google',
-  'gemini',
-  'antigravity',
-  'bedrock',
-  'vertex',
-  'registered'
-] as const) {
+for (const category of ['google', 'bedrock', 'vertex', 'registered'] as const) {
   test(
     `actual ${category} desktop SDK and native gateway preserve signed thinking/tools/history`,
     { timeout: 30000 },
@@ -140,9 +125,9 @@ for (const category of [
         (request) => !request.path.includes('/oauth2.googleapis.com/token')
       )
       assert.deepEqual(
-        vendorBody(inference[0].body, category),
-        vendorBody(inference[1].body, category),
-        'Native hop must preserve actual first vendor request, apart from owned per-session Antigravity identity'
+        vendorBody(inference[0].body),
+        vendorBody(inference[1].body),
+        'Native hop must preserve actual first vendor request'
       )
       assert.ok(
         requests.some((request) => JSON.stringify(request.body).includes('private ordinary result'))
@@ -150,36 +135,6 @@ for (const category of [
       if (category === 'google')
         for (const request of requests)
           assert.equal(request.headers['x-goog-api-key'], secrets.google)
-      if (category === 'gemini' || category === 'antigravity')
-        for (const request of requests) {
-          assert.equal(request.headers.authorization, `Bearer ${secrets[category]}`)
-          assert.equal(request.body.project, `private-${category}-project`)
-        }
-      if (category === 'antigravity') {
-        const trajectory = (index: number): unknown =>
-          (
-            (inference[index].body.request as Record<string, unknown>).labels as Record<
-              string,
-              unknown
-            >
-          ).trajectory_id
-        assert.match(String(trajectory(1)), /^[a-f0-9-]{36}$/)
-        assert.notEqual(
-          trajectory(0),
-          trajectory(1),
-          'Desktop comparison and owned gateway lease have separate trajectories'
-        )
-        assert.equal(
-          trajectory(1),
-          trajectory(3),
-          'Native tool turn retains its leased provider state'
-        )
-        assert.equal(
-          trajectory(1),
-          trajectory(4),
-          'Native replay retains its leased provider state'
-        )
-      }
       if (category === 'bedrock') {
         const mapped = snapshot.mappedRequests.filter((request) =>
           request.url.startsWith('https://bedrock-runtime.')
@@ -212,7 +167,7 @@ for (const category of [
         for (const request of requests.filter((request) => !request.path.includes('/oauth2.'))) {
           assert.match(
             request.path,
-            /us-central1-aiplatform\.googleapis\.com\/v1\/projects\/private-vertex-project\/locations\/us-central1/
+            /us-central1-aiplatform\.googleapis\.com\/v1(?:beta1)?\/projects\/private-vertex-project\/locations\/us-central1/
           )
           assert.equal(request.headers.authorization, `Bearer ${secrets.adcAccess}`)
           assert.equal(request.headers['x-goog-api-key'], undefined)
@@ -228,15 +183,7 @@ for (const category of [
     }
   )
 }
-for (const category of [
-  'google',
-  'gemini',
-  'antigravity',
-  'bedrock',
-  'vertex',
-  'registered',
-  'cursor'
-] as CloudCategory[]) {
+for (const category of ['google', 'bedrock', 'vertex', 'registered', 'cursor'] as CloudCategory[]) {
   test(
     `actual ${category} native cancel physically ends only its owned cloud request`,
     { timeout: 30000 },
@@ -338,13 +285,18 @@ test(
           Buffer.from('inspect')
         )
       )
-      const result = Buffer.from(String(request.body.mcpResultBase64), 'base64').toString('utf8')
-      assert.match(result, /external|client/i)
-      assert.doesNotMatch(result, /not found|not available/i)
     }
-    // Locked Cursor's turnEnded maps to stop even when its unresolved tool block
-    // asks an external executor to run it. Preserve actual desktop SDK behavior.
-    assert.equal(native.message.stopReason, 'stop')
+    // Direct SDK call (without providerSessionState) answers the MCP exec frame
+    // with the external-client handoff payload. Native gateway keeps the H2 run
+    // parked in relay mode (CursorParkedRun) and holds the exec frame unanswered
+    // until the follow-up turn supplies the tool result.
+    const directResult = Buffer.from(String(requests[0].body.mcpResultBase64), 'base64').toString(
+      'utf8'
+    )
+    assert.match(directResult, /external|client/i)
+    assert.doesNotMatch(directResult, /not found|not available/i)
+    assert.equal(requests[1].body.mcpResultBase64, undefined)
+    assert.equal(native.message.stopReason, 'toolUse')
     noSecrets(native)
     assert.equal(f.stderr(), '')
   }

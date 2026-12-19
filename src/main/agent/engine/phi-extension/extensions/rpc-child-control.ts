@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs'
 import { setTimeout as yieldForJob } from 'node:timers/promises'
 import type { AgentSession, ExtensionContext, ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 import type { AgentLifecycleManager } from '@oh-my-pi/pi-coding-agent/registry/agent-lifecycle'
+import { asLocalAgentSession } from '../lib/common'
 import type { RpcChildRuntimeConfig } from '../lib/rpc-child-config'
 import {
   sameRpcChildRoot,
@@ -100,18 +101,19 @@ export function createRpcChildControlExtension(options: {
         const root = options.root()
         const registry = pi.pi.AgentRegistry.global()
         const parent = registry.get(ctx.agent.id)
+        const parentSession = asLocalAgentSession(parent?.session)
         const child = registry.get(request.scope.nativeAgentId)
-        const session = child?.session
+        const session = asLocalAgentSession(child?.session)
         if (
           !root ||
           !sameRpcChildRoot(request.scope, root) ||
           ctx.agent.kind !== 'main' ||
           ctx.agent.id !== root.rootAgentId ||
           parent?.kind !== 'main' ||
-          !parent.session ||
-          parent.session.sessionManager !== ctx.sessionManager ||
-          parent.session.sessionId !== root.rootOmpSessionId ||
-          parent.session.sessionFile !== root.rootSessionFile ||
+          !parentSession ||
+          parentSession.sessionManager !== ctx.sessionManager ||
+          parentSession.sessionId !== root.rootOmpSessionId ||
+          parentSession.sessionFile !== root.rootSessionFile ||
           realpathSync(ctx.cwd) !== root.cwd ||
           child?.kind !== 'sub' ||
           child.parentId !== root.rootAgentId ||
@@ -135,13 +137,15 @@ export function createRpcChildControlExtension(options: {
             options.signal.throwIfAborted()
             options.assertPublication()
             const current = options.root()
+            const liveParentSession = asLocalAgentSession(parent.session)
             if (
               !current ||
               !sameRpcChildRoot(request.scope, current) ||
               registry.get(ctx.agent.id) !== parent ||
-              parent.session?.sessionManager !== ctx.sessionManager ||
-              parent.session.sessionId !== request.scope.rootOmpSessionId ||
-              parent.session.sessionFile !== request.scope.rootSessionFile ||
+              !liveParentSession ||
+              liveParentSession.sessionManager !== ctx.sessionManager ||
+              liveParentSession.sessionId !== request.scope.rootOmpSessionId ||
+              liveParentSession.sessionFile !== request.scope.rootSessionFile ||
               realpathSync(ctx.cwd) !== request.scope.cwd
             )
               throw new Error('Phi queued child root changed')

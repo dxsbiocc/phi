@@ -49,6 +49,7 @@ import { WorkerAgentSession, mcpUsageCache, sessions, type SessionEntry } from '
 import { clearSessionPolicySnapshot } from './tool-policy-store'
 import { cancelPendingToolApprovals, serializeSessionState } from './tool-support'
 import { injectNativeToolAbortSignal } from './native-tool-abort'
+import { clearSessionBackgroundJobToolCalls } from '../phi-extension/extensions/process-ownership'
 import { snapshotRunningAsyncJobPids, terminateOwnedBackgroundProcesses } from './process-cleanup'
 import { releaseSessionClusterReaper } from './cluster-job-reaper'
 import { cancelShellJobForSession, listShellJobsForSession } from './orphaned-shell-jobs'
@@ -944,6 +945,7 @@ export async function disposeSession(params: unknown): Promise<void> {
   } finally {
     mcpUsageCache.delete(result.session)
     await terminateOwnedBackgroundProcesses({ sessionId, extraPids }).catch(() => undefined)
+    clearSessionBackgroundJobToolCalls(sessionId)
     releaseSessionClusterReaper(sessionId)
     await releaseSessionResources(entry)
   }

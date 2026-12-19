@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs'
 import type { AgentSession, ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
+import { asLocalAgentSession } from '../lib/common'
 import { approvalIdentifier } from '../lib/rpc-approval-protocol'
 import { sameRpcChildRoot, type RpcChildRootScope } from '../lib/rpc-child-protocol'
 import type { RpcTaskParentRun } from './rpc-task-admission'
@@ -82,13 +83,18 @@ export function nativeRefMatchesChild(
     ref.kind === 'sub' &&
     ref.parentId === root.rootAgentId &&
     ref.status === 'running' &&
-    ref.session !== null &&
-    typeof ref.sessionFile === 'string' &&
-    ref.sessionFile.length > 0 &&
-    (!child || ref.sessionFile === child.file) &&
-    ref.session.sessionFile === ref.sessionFile &&
-    ref.session.sessionId === ref.session.sessionManager.getSessionId() &&
-    ref.session.sessionManager.getHeader()?.parentSession === root.rootSessionFile
+    (() => {
+      const live = asLocalAgentSession(ref.session)
+      return (
+        live !== undefined &&
+        typeof ref.sessionFile === 'string' &&
+        ref.sessionFile.length > 0 &&
+        (!child || ref.sessionFile === child.file) &&
+        live.sessionFile === ref.sessionFile &&
+        live.sessionId === live.sessionManager.getSessionId() &&
+        live.sessionManager.getHeader()?.parentSession === root.rootSessionFile
+      )
+    })()
   )
 }
 
@@ -127,11 +133,11 @@ export function lifecycleMatchesTask(
     parent.run.signal === launch.run.signal &&
     parent.session === session &&
     parent.agents.includes(String(event.agent)) &&
-    !!ref.session &&
     ref.kind === 'sub' &&
     ref.parentId === parent.root.rootAgentId &&
     ref.sessionFile === event.sessionFile &&
-    ref.session.sessionManager.getHeader()?.parentSession === parent.root.rootSessionFile
+    asLocalAgentSession(ref.session)?.sessionManager.getHeader()?.parentSession ===
+      parent.root.rootSessionFile
   )
 }
 

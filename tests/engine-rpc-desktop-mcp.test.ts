@@ -165,9 +165,16 @@ test(
     const a = await f.adapter()
     await assert.rejects(invoke(a, f.resourceCwd), /failed/)
     assert.equal(f.requests.filter((request) => request.method === 'tools/call').length, 0)
+    const initCountBeforeStop = f.requests.filter(
+      (request) => request.method === 'initialize'
+    ).length
+    assert.ok(initCountBeforeStop >= 1)
     await f.bridge.stop()
     await assert.rejects(invoke(a, 'after worker loss'))
-    assert.equal(f.requests.filter((request) => request.method === 'initialize').length, 1)
+    assert.equal(
+      f.requests.filter((request) => request.method === 'initialize').length,
+      initCountBeforeStop
+    )
   }
 )
 

@@ -1,18 +1,18 @@
 import { createHash } from 'node:crypto'
-import { watch, type FSWatcher } from 'node:fs'
+import { statSync, watch, type FSWatcher } from 'node:fs'
 import { Settings } from '@oh-my-pi/pi-coding-agent'
 import type { PhiToolResult } from '../types'
 import type { DesktopMcpToolMetadata } from '../rpc/desktop-mcp-types'
 import { rpcIdentifier, rpcToolCallId } from '../rpc/control-frame'
 import { webSearchPath } from '../rpc/desktop-websearch-protocol'
 import { remoteMcpInputUsesLocalProject } from '../phi-extension/lib/remote-mcp'
-import { isMcpConnectorUserDisabled } from '../../mcp-connectors'
+import { readDisabledMcpServerNames } from '../../mcp-connectors'
 import {
   API_KEY_CONNECTOR_IDS,
   featuredApiKeyMcpConfig,
   isFeaturedMcpApiKeyInstalled
 } from '../../mcp-key-credentials'
-import { readMcpConfig } from '../../mcp/package-config'
+import { mcpConfigPath, readMcpConfig } from '../../mcp/package-config'
 import { remoteProjectMcpRuntimeServersValue } from '../../mcp/remote-project-mcp-runtime'
 import { leasedProfileMcpManager, disconnectLeasedMcpManager } from './mcp-profile'
 import { getContext } from './runtime-context'
@@ -58,6 +58,8 @@ interface Scope {
   settings?: Settings
   owned?: OwnedManager
   watcher?: FSWatcher
+  watcherPoll?: ReturnType<typeof setInterval>
+  lastConfigStat?: string
   close?: Promise<void>
 }
 const scopes = new Map<string, Scope>()
@@ -108,17 +110,32 @@ function redact(scope: Scope, value: unknown, safeResultKeys = false): unknown {
     const output: Record<string, unknown> = Object.create(null)
     for (const { key, item, redactedKey } of entries) {
       const base = unsafe.has(redactedKey) ? `[${redactedKey}]` : redactedKey
-      let name = base
-      if (base !== key) {
-        let suffix = 2
-        while (reserved.has(name) || Object.hasOwn(output, name)) name = `${base} (${suffix++})`
-      }
+      const name = uniqueRedactedKey(base, key, reserved, output)
       output[name] = redact(scope, item, safeResultKeys)
     }
     return output
   }
   return value
 }
+function uniqueRedactedKey(
+  base: string,
+  originalKey: string,
+  reserved: ReadonlySet<string>,
+  output: Record<string, unknown>
+): string {
+  if (base === originalKey) return base
+  let name = base
+  let suffix = 2
+  while (reserved.has(name) || Object.hasOwn(output, name)) name = `${base} (${suffix++})`
+  return name
+}
+
+function rememberSensitiveEnv(scope: Scope, env: Record<string, unknown> | undefined): void {
+  for (const [key, value] of Object.entries(env ?? {})) {
+    if (/KEY|TOKEN|PASSWORD|SECRET|AUTH/i.test(key)) remember(scope, value)
+  }
+}
+
 function credentialSecrets(scope: Scope, ctx: Awaited<ReturnType<typeof getContext>>): void {
   for (const { credential } of ctx.authStorage.credentials.list()) {
     if (credential.type === 'api_key') remember(scope, credential.key)
@@ -129,19 +146,30 @@ function credentialSecrets(scope: Scope, ctx: Awaited<ReturnType<typeof getConte
     }
   }
 }
+function mcpConfigStatSignature(agentDir: string): string {
+  try {
+    const st = statSync(mcpConfigPath(agentDir), { bigint: true })
+    return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'missing' : 'error'
+  }
+}
 function assertCurrent(scope: Scope): void {
   if (scope.controller.signal.aborted || scopes.get(scope.id) !== scope) throw failure()
   const profile = readMcpConfig(scope.agentDir)
+  const disabled = new Set(readDisabledMcpServerNames(scope.agentDir))
   for (const [name, digest] of scope.entries) {
-    if (
-      isMcpConnectorUserDisabled(name, scope.agentDir) ||
-      fingerprint(profile.mcpServers?.[name]) !== digest
-    )
-      throw failure()
+    if (disabled.has(name) || fingerprint(profile.mcpServers?.[name]) !== digest) throw failure()
   }
 }
 function retire(scope: Scope): void {
   scopeIdleReaper.clear(scope.id)
+  scope.watcher?.close()
+  scope.watcher = undefined
+  if (scope.watcherPoll) {
+    clearInterval(scope.watcherPoll)
+    scope.watcherPoll = undefined
+  }
   if (!scope.controller.signal.aborted) scope.controller.abort(failure())
   for (const call of scope.calls.values()) call.controller.abort(failure())
   void disconnectLeasedMcpManager(scope.owned?.manager, scope.owned?.transports).catch(() => {})
@@ -150,6 +178,10 @@ async function close(scope: Scope): Promise<void> {
   retire(scope)
   return (scope.close ??= (async () => {
     scope.watcher?.close()
+    if (scope.watcherPoll) {
+      clearInterval(scope.watcherPoll)
+      scope.watcherPoll = undefined
+    }
     await scope.ready.catch(() => {})
     await Promise.allSettled([...scope.calls.values()].map((call) => call.done))
     try {
@@ -251,14 +283,25 @@ async function create(params: Record<string, unknown>): Promise<DesktopMcpCreate
       else scope.entries.set(name, fingerprint(profile.mcpServers[name]))
     }
     assertCurrent(scope)
-    scope.watcher = watch(scope.agentDir, { persistent: false }, () => {
+    scope.lastConfigStat = mcpConfigStatSignature(scope.agentDir)
+    const checkProfileCurrent = (): void => {
+      scope.lastConfigStat = mcpConfigStatSignature(scope.agentDir)
       try {
         assertCurrent(scope)
       } catch {
         retire(scope)
       }
-    })
+    }
+    scope.watcher = watch(scope.agentDir, { persistent: false }, checkProfileCurrent)
     scope.watcher.on('error', () => retire(scope))
+    // Bun 1.4.5 on macOS can drop directory fs.watch events for quick atomic/in-place writes;
+    // gate the fallback poll on nanosecond stat metadata so idle scopes do zero disk reads.
+    scope.watcherPoll = setInterval(() => {
+      const nextStat = mcpConfigStatSignature(scope.agentDir)
+      if (nextStat === scope.lastConfigStat) return
+      checkProfileCurrent()
+    }, 250)
+    scope.watcherPoll.unref?.()
     const ctx = await getContext(scope.agentDir)
     assertCurrent(scope)
     scope.settings = await Settings.loadReadOnly({
@@ -332,8 +375,7 @@ async function create(params: Record<string, unknown>): Promise<DesktopMcpCreate
         configs[name] = { ...config, headerPolicy: 'origin-locked' as const }
       } else {
         configs[name] = config
-        for (const [key, value] of Object.entries(config.env ?? {}))
-          if (/KEY|TOKEN|PASSWORD|SECRET|AUTH/i.test(key)) remember(scope, value)
+        rememberSensitiveEnv(scope, config.env)
       }
     }
     credentialSecrets(scope, ctx)
@@ -356,44 +398,6 @@ async function create(params: Record<string, unknown>): Promise<DesktopMcpCreate
       await manager.disconnectServer(name).catch(() => {})
     }
     stage = 'catalog'
-    manager.addNotificationListener((serverName, method, raw) => {
-      if (
-        method !== 'notifications/progress' ||
-        !isRecord(raw) ||
-        typeof raw.progressToken !== 'string'
-      )
-        return
-      const call = scope.calls.get(raw.progressToken)
-      if (
-        !call ||
-        call.controller.signal.aborted ||
-        scope.controller.signal.aborted ||
-        !names.has(serverName)
-      )
-        return
-      if (typeof raw.progress !== 'number' || !Number.isFinite(raw.progress) || raw.progress < 0)
-        return
-      const total =
-        typeof raw.total === 'number' && Number.isFinite(raw.total) && raw.total >= raw.progress
-          ? raw.total
-          : undefined
-      sendEvent(
-        'desktopMcpProgress',
-        {
-          requestId: raw.progressToken,
-          result: {
-            content: [
-              {
-                type: 'text',
-                text: `MCP progress: ${raw.progress}${total === undefined ? '' : `/${total}`}`
-              }
-            ],
-            details: { progress: raw.progress, ...(total === undefined ? {} : { total }) }
-          }
-        },
-        { sessionId: scope.id }
-      )
-    })
     for (const tool of manager.getTools()) {
       if (!names.has(tool.mcpServerName ?? '') || !tool.mcpToolName || scope.catalog.has(tool.name))
         throw failure()
@@ -517,10 +521,46 @@ async function call(scope: Scope, params: Record<string, unknown>): Promise<PhiT
         'tools/call',
         {
           name: tool.mcpToolName,
-          arguments: params.input,
-          _meta: { progressToken: params.requestId }
+          arguments: params.input
         },
-        { signal: controller.signal }
+        {
+          signal: controller.signal,
+          onProgress: (progress) => {
+            if (controller.signal.aborted || scope.controller.signal.aborted || !isRecord(progress))
+              return
+            if (
+              typeof progress.progress !== 'number' ||
+              !Number.isFinite(progress.progress) ||
+              progress.progress < 0
+            )
+              return
+            const total =
+              typeof progress.total === 'number' &&
+              Number.isFinite(progress.total) &&
+              progress.total >= progress.progress
+                ? progress.total
+                : undefined
+            sendEvent(
+              'desktopMcpProgress',
+              {
+                requestId: params.requestId,
+                result: {
+                  content: [
+                    {
+                      type: 'text',
+                      text: `MCP progress: ${progress.progress}${total === undefined ? '' : `/${total}`}`
+                    }
+                  ],
+                  details: {
+                    progress: progress.progress,
+                    ...(total === undefined ? {} : { total })
+                  }
+                }
+              },
+              { sessionId: scope.id }
+            )
+          }
+        }
       )
       assertCurrent(scope)
       controller.signal.throwIfAborted()

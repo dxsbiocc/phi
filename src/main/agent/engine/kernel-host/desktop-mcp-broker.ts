@@ -125,7 +125,11 @@ function sessionId(context: KernelHostRequestContext): string {
 
 function jsonToolResult(result: PhiToolResult): KernelHostCapabilityResult<'mcp.desktop.call'> {
   return {
-    content: result.content.map((part) => ({ ...part })),
+    content: result.content.map((part) => {
+      if (part.type === 'text' || part.type === 'image') return { ...part }
+      if (part.type === 'audio') return { type: 'text' as const, text: `[audio: ${part.mimeType}]` }
+      return { type: 'text' as const, text: `[video: ${part.sourcePath}]` }
+    }),
     ...(result.details === undefined ? {} : { details: result.details as JsonValue }),
     ...(result.isError === undefined ? {} : { isError: result.isError })
   }

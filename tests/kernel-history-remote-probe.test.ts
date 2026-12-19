@@ -16,7 +16,7 @@ const reference: RemoteOmpRuntimeRef = {
   durableSessionKey: `${'b'.repeat(64)}/phi-1`,
   ompSessionId: 'omp-1',
   journalBasename: 'session.jsonl',
-  ompVersion: '18.10.3'
+  ompVersion: '19.7.1'
 }
 
 const manifest = {

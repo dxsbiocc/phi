@@ -126,7 +126,8 @@ export type PhiKnownAssistantMessageEvent = PhiAssistantEventFields &
 export type PhiAssistantMessageEvent =
   PhiKnownAssistantMessageEvent | (PhiEventFields & { type: string })
 
-export type PhiCompactionAction = 'context-full' | 'remote' | 'handoff' | 'shake' | 'snapcompact'
+export type PhiCompactionAction =
+  'context-full' | 'remote' | 'handoff' | 'shake' | 'spotlight' | 'smolscan' | 'snapcompact'
 export interface PhiCompactionResult {
   summary: string
   shortSummary?: string
@@ -145,6 +146,12 @@ export type PhiKnownAgentEvent = PhiEventFields &
         isTerminal?: boolean
         telemetry?: unknown
         coverage?: unknown
+      }
+    | {
+        type: 'agent_pause'
+        messages: PhiEventMessage[]
+        yielded: boolean
+        awaiting: boolean
       }
     | { type: 'turn_start' }
     | { type: 'turn_end'; message: PhiEventMessage; toolResults: PhiToolResultMessage[] }
@@ -197,6 +204,18 @@ export type PhiKnownAgentEvent = PhiEventFields &
         tokensAfter?: number
       }
     | {
+        type: 'manual_compaction_start'
+        mode?: string
+      }
+    | {
+        type: 'manual_compaction_end'
+        result?: PhiCompactionResult
+        aborted: boolean
+        skipped?: boolean
+        errorMessage?: string
+        tokensAfter?: number
+      }
+    | {
         type: 'auto_retry_start'
         attempt: number
         maxAttempts: number
@@ -233,6 +252,8 @@ export type PhiKnownAgentEvent = PhiEventFields &
     | { type: 'config_warnings_changed' }
     | { type: 'advisor_cost_changed' }
     | { type: 'advisor_yielded' }
+    | { type: 'advisor_catchup_start'; advisors: string[] }
+    | { type: 'advisor_catchup_end' }
     | { type: 'ttsr_triggered'; rules: unknown[] }
     | {
         type: 'todo_reminder'
@@ -249,9 +270,9 @@ export type PhiKnownAgentEvent = PhiEventFields &
     | { type: 'notice'; level: 'info' | 'warning' | 'error'; message: string; source?: string }
     | {
         type: 'thinking_level_changed'
-        thinkingLevel: ThinkingLevel | 'off' | 'inherit' | undefined
-        configured?: ThinkingLevel | 'auto' | 'off' | 'inherit'
-        resolved?: ThinkingLevel
+        thinkingLevel: ThinkingLevel | 'persistent' | 'off' | 'inherit' | undefined
+        configured?: ThinkingLevel | 'persistent' | 'auto' | 'off' | 'inherit'
+        resolved?: ThinkingLevel | 'persistent'
       }
     | { type: 'goal_updated'; goal: unknown; state?: unknown }
   )

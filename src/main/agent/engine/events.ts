@@ -116,8 +116,16 @@ function oneOf(value: unknown, choices: readonly string[]): boolean {
   return typeof value === 'string' && choices.includes(value)
 }
 
-const compactionActions = ['context-full', 'remote', 'handoff', 'shake', 'snapcompact']
-const thinkingLevels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+const compactionActions = [
+  'context-full',
+  'remote',
+  'handoff',
+  'shake',
+  'spotlight',
+  'smolscan',
+  'snapcompact'
+]
+const thinkingLevels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'persistent']
 
 function isMessage(value: unknown): boolean {
   return isObject(value) && typeof value.role === 'string'
@@ -127,8 +135,12 @@ function isToolContent(value: unknown): boolean {
   return (
     isObject(value) &&
     ((value.type === 'text' && typeof value.text === 'string') ||
-      (value.type === 'image' &&
+      ((value.type === 'image' || value.type === 'audio') &&
         typeof value.data === 'string' &&
+        typeof value.mimeType === 'string') ||
+      (value.type === 'video' &&
+        typeof value.videoId === 'string' &&
+        typeof value.sourcePath === 'string' &&
         typeof value.mimeType === 'string'))
   )
 }
@@ -193,6 +205,13 @@ export function isPhiEventType<T extends PhiKnownAgentEvent['type']>(
         event.messages.every(isMessage) &&
         optionalBoolean(event.isTerminal)
       )
+    case 'agent_pause':
+      return (
+        Array.isArray(event.messages) &&
+        event.messages.every(isMessage) &&
+        typeof event.yielded === 'boolean' &&
+        typeof event.awaiting === 'boolean'
+      )
     case 'turn_end':
       return (
         isMessage(event.message) &&
@@ -235,6 +254,16 @@ export function isPhiEventType<T extends PhiKnownAgentEvent['type']>(
         oneOf(event.action, compactionActions) &&
         typeof event.aborted === 'boolean' &&
         typeof event.willRetry === 'boolean' &&
+        isCompactionResult(event.result) &&
+        optionalString(event.errorMessage) &&
+        optionalBoolean(event.skipped) &&
+        optionalNumber(event.tokensAfter)
+      )
+    case 'manual_compaction_start':
+      return optionalString(event.mode)
+    case 'manual_compaction_end':
+      return (
+        typeof event.aborted === 'boolean' &&
         isCompactionResult(event.result) &&
         optionalString(event.errorMessage) &&
         optionalBoolean(event.skipped) &&
@@ -312,6 +341,10 @@ export function isPhiEventType<T extends PhiKnownAgentEvent['type']>(
           oneOf(event.configured, [...thinkingLevels, 'off', 'inherit', 'auto'])) &&
         (event.resolved === undefined || oneOf(event.resolved, thinkingLevels))
       )
+    case 'advisor_catchup_start':
+      return (
+        Array.isArray(event.advisors) && event.advisors.every((item) => typeof item === 'string')
+      )
     case 'goal_updated':
       return 'goal' in event
     default:
@@ -331,6 +364,11 @@ export function translateOmpEvent(
 ): PhiAgentEvent {
   switch (event.type) {
     case 'agent_end':
+      return {
+        ...event,
+        messages: event.messages.map(translateMessage)
+      } satisfies PhiKnownAgentEvent
+    case 'agent_pause':
       return {
         ...event,
         messages: event.messages.map(translateMessage)
@@ -363,6 +401,14 @@ export function translateOmpEvent(
         tokensAfter === undefined ? { ...event } : { ...event, tokensAfter }
       ) satisfies PhiKnownAgentEvent
     }
+    case 'manual_compaction_end': {
+      const tokensAfter =
+        !event.aborted && !event.skipped ? compactedTokensAfter(session) : undefined
+      return (
+        tokensAfter === undefined ? { ...event } : { ...event, tokensAfter }
+      ) satisfies PhiKnownAgentEvent
+    }
+    case 'manual_compaction_start':
     case 'agent_start':
     case 'turn_start':
     case 'tool_execution_start':
@@ -381,6 +427,8 @@ export function translateOmpEvent(
     case 'config_warnings_changed':
     case 'advisor_cost_changed':
     case 'advisor_yielded':
+    case 'advisor_catchup_start':
+    case 'advisor_catchup_end':
     case 'ttsr_triggered':
     case 'todo_reminder':
     case 'todo_auto_clear':

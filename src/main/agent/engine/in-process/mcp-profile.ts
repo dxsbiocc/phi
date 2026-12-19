@@ -236,7 +236,13 @@ export function trackOwnedStdioTransports(
     const results = await Promise.all(
       Object.entries(args[0]).map(([name, config]) => {
         const single = (): ReturnType<MCPManager['connectServers']> =>
-          connect({ [name]: config }, args[1][name] ? { [name]: args[1][name] } : {}, args[2])
+          connect(
+            { [name]: config },
+            args[1][name] ? { [name]: args[1][name] } : {},
+            args[2],
+            args[3],
+            args[4]
+          )
         if (config.type !== 'stdio') return single()
         let scope = scopes.get(name)
         if (!scope) {
@@ -260,6 +266,66 @@ export function trackOwnedStdioTransports(
     return scope ? scope.run(() => reconnect(...args)) : reconnect(...args)
   }
   return scopes
+}
+
+export async function discoverLeasedMcpTools(
+  leasedMcp:
+    | {
+        manager: MCPManager
+        skipped: ReadonlyArray<{ name: string }>
+      }
+    | undefined,
+  hasExplicitServers: boolean
+): Promise<{
+  mcpTools: ReturnType<MCPManager['getTools']> | undefined
+  initialUnavailableMcpServers: string[]
+}> {
+  const initialUnavailableMcpServers = [...(leasedMcp?.skipped.map((entry) => entry.name) ?? [])]
+  if (!leasedMcp) return { mcpTools: undefined, initialUnavailableMcpServers }
+  const leasedDiscovery = await leasedMcp.manager.discoverAndConnect(
+    hasExplicitServers ? { startupTimeoutMs: 15_000 } : undefined
+  )
+  const leasedErrors: unknown = leasedDiscovery?.errors
+  if (leasedErrors instanceof Map) {
+    for (const key of leasedErrors.keys()) {
+      if (typeof key === 'string') initialUnavailableMcpServers.push(key)
+    }
+  } else if (leasedErrors && typeof leasedErrors === 'object') {
+    initialUnavailableMcpServers.push(...Object.keys(leasedErrors))
+  }
+  return { mcpTools: leasedDiscovery?.tools, initialUnavailableMcpServers }
+}
+
+function leasedToolNameListChanged(
+  initialTools: ReturnType<MCPManager['getTools']> | undefined,
+  currentTools: ReturnType<MCPManager['getTools']>
+): boolean {
+  const initialNames = initialTools?.map((tool) => tool.name) ?? []
+  if (initialNames.length !== currentTools.length) return true
+  for (let index = 0; index < currentTools.length; index += 1) {
+    if (initialNames[index] !== currentTools[index]?.name) return true
+  }
+  return false
+}
+
+export async function syncLeasedMcpOnSession(
+  manager: MCPManager,
+  initialTools: ReturnType<MCPManager['getTools']> | undefined,
+  capabilityController: {
+    setInitialLeasedMcp(tools: ReturnType<MCPManager['getTools']>): void
+    syncLeasedMcp(tools: ReturnType<MCPManager['getTools']>): Promise<unknown>
+    getInitialActiveLeasedTools(): ReturnType<MCPManager['getTools']>
+  },
+  refreshMCPTools: (tools: ReturnType<MCPManager['getTools']>) => Promise<void>
+): Promise<void> {
+  const currentTools = manager.getTools()
+  if (leasedToolNameListChanged(initialTools, currentTools)) {
+    capabilityController.setInitialLeasedMcp(currentTools)
+  }
+  manager.setOnToolsChanged((tools) =>
+    capabilityController.syncLeasedMcp(tools).then(() => undefined)
+  )
+  await refreshMCPTools(capabilityController.getInitialActiveLeasedTools())
 }
 
 export async function disconnectLeasedMcpManager(

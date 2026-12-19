@@ -312,8 +312,7 @@ test(
         { mode: 0o755 }
       )
       await bashTool.execute('tc-1', {
-        command: `sh ${workerScript}`,
-        async: true
+        command: `/bin/sh ${workerScript} &`
       })
       const waitForPid = async (file: string): Promise<number | undefined> => {
         const deadline = Date.now() + 5000
@@ -425,8 +424,7 @@ test(
         mode: 0o755
       })
       await bashTool.execute('tc-2', {
-        command: `sh ${scriptPath}`,
-        async: true
+        command: `sh ${scriptPath} &`
       })
       const dockerDeadline = Date.now() + 5000
       while (Date.now() < dockerDeadline) {

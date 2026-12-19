@@ -25,6 +25,16 @@ const code =
   (error: unknown) =>
     error instanceof SessionVerificationError && error.code === expected
 
+async function resolveArtifactDir(journalPath: string): Promise<{ dir: string; names: string[] }> {
+  const sessionDir = journalPath.slice(0, -6)
+  const entries = await readdir(sessionDir, { withFileTypes: true })
+  if (entries.length === 1 && entries[0].isDirectory() && entries[0].name === 'local') {
+    const localDir = join(sessionDir, 'local')
+    return { dir: localDir, names: await readdir(localDir) }
+  }
+  return { dir: sessionDir, names: entries.map((entry) => entry.name) }
+}
+
 test('actual local slash command counts as its own admitted submission while outside state is settled', async (t) => {
   const fixture = await createSessionVerificationFixture()
   t.after(() => fixture.close())
@@ -97,9 +107,8 @@ test('artifact proof is structured, session-pinned, exact and accepts legal capp
   t.after(() => fixture.close())
   for (const kind of ['artifact', 'artifact-column', 'artifact-source']) {
     const created = (await fixture.fixtureCommand(kind))!
-    const ref = fixture.reference(created),
-      dir = (created.path as string).slice(0, -6)
-    const names = await readdir(dir)
+    const ref = fixture.reference(created)
+    const { dir, names } = await resolveArtifactDir(created.path as string)
     assert.equal(names.length, 1)
     const path = join(dir, names[0]),
       bytes = await readFile(path)
@@ -333,8 +342,7 @@ test('artifact content replacement after saved proof faults attachment and canno
     ref = fixture.reference(created),
     verifier = fixture.verifier
   await verifier.verifySavedState(ref, signal())
-  const dir = (created.path as string).slice(0, -6),
-    names = await readdir(dir)
+  const { dir, names } = await resolveArtifactDir(created.path as string)
   await writeFile(join(dir, names[0]), 'different artifact content', { mode: 0o600 })
   await fixture.connection.request({ type: 'switch_session', sessionPath: created.path })
   await assert.rejects(
@@ -416,8 +424,7 @@ test('actual native Bash spill metadata is verified with its real session artifa
   }
   const proof = await fixture.verifier.verifyAttachment(target, signal())
   assert.ok(proof.artifactCount > 0)
-  const dir = (live.path as string).slice(0, -6),
-    names = await readdir(dir)
+  const { dir, names } = await resolveArtifactDir(live.path as string)
   assert.ok(names.length > 0)
   await unlink(join(dir, names[0]))
   await assert.rejects(fixture.verifier.verifyAttachment(target, signal()), code('ASSET_MISSING'))
@@ -427,9 +434,9 @@ test('actual native Bash spill metadata is verified with its real session artifa
 test('artifact symlink and hardlink cannot borrow another session or external file authority', async (t) => {
   const fixture = await createSessionVerificationFixture()
   t.after(() => fixture.close())
-  const created = (await fixture.fixtureCommand('artifact'))!,
-    dir = (created.path as string).slice(0, -6)
-  const name = (await readdir(dir))[0],
+  const created = (await fixture.fixtureCommand('artifact'))!
+  const { dir, names } = await resolveArtifactDir(created.path as string)
+  const name = names[0],
     path = join(dir, name),
     bytes = await readFile(path),
     external = join(fixture.root, 'other-artifact')

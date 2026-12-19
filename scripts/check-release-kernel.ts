@@ -78,19 +78,18 @@ async function waitForClose(closed: Promise<void>, timeoutMs: number): Promise<b
  */
 async function assertHostsBroker(executable: string, home: string): Promise<void> {
   const { IpcConnection, ipcEndpoint } = await import('@oh-my-pi/pi-natives')
-  const endpoint = ipcEndpoint(home, 'broker')
-  await writeFile(join(home, 'broker.token'), `${randomBytes(32).toString('hex')}\n`, {
+  const endpoint = ipcEndpoint(home, 'daemon')
+  await writeFile(join(home, 'token'), `${randomBytes(32).toString('hex')}\n`, {
     mode: 0o600
   })
-  const child = spawn(executable, ['__omp_worker_daemon_broker'], {
+  const child = spawn(executable, ['__omp_worker_daemon'], {
     cwd: home,
     env: {
       ...stripBunBeBunEnv(process.env),
       HOME: home,
       USERPROFILE: home,
       PI_CODING_AGENT_DIR: join(home, '.phi'),
-      OMP_DAEMON_PROJECT_DIR: home,
-      OMP_DAEMON_RUNTIME_DIR: home
+      OMP_DAEMON_DIR: home
     },
     stdio: ['ignore', 'ignore', 'pipe'],
     windowsHide: true

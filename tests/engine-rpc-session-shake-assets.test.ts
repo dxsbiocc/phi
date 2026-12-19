@@ -20,12 +20,12 @@ test('actual SDK default-shake artifact deletion is a saved-state failure', asyn
   assert.equal(created.protectTokens, 16000)
   assert.equal(created.minSavings, 4000)
   const raw = await readFile(created.path as string, 'utf8')
-  assert.match(raw, /"prunedAt":[0-9]+/)
-  assert.match(raw, /\[shaken ~[0-9]+ tokens — recover: artifact:\/\/[0-9]+ \(region 1\)\]/)
-  const directory = (created.path as string).slice(0, -6)
+  assert.match(raw, /"customType":"shake-delta-v1"/)
+  assert.match(raw, /\[shaken ~[0-9]+ tokens — recover: local:\/\/[0-9]+\.log \(region 1\)\]/)
+  const directory = join((created.path as string).slice(0, -6), 'local')
   const names = await readdir(directory)
-  assert.ok(names.includes(String(created.artifactId) + '.shake.log'))
-  const artifact = join(directory, String(created.artifactId) + '.shake.log')
+  assert.ok(names.includes(String(created.artifactId) + '.log'))
+  const artifact = join(directory, String(created.artifactId) + '.log')
   assert.match(
     await readFile(artifact, 'utf8'),
     /^### region 1 \(shake_fixture, ~[0-9]+ tok\)\n\nfirst durable shake region exact line/m
@@ -68,22 +68,22 @@ test('ordinary URI prose, unmarked exact text and user text do not confer shake 
   const created = await fixture.create(),
     path = created.path as string,
     original = await readFile(path, 'utf8')
-  await unlink(join(path.slice(0, -6), String(created.artifactId) + '.shake.log'))
-  for (const mode of ['no-flag', 'user-role', 'prose']) {
-    const entries = original
+  await unlink(join(path.slice(0, -6), 'local', String(created.artifactId) + '.log'))
+  for (const mode of ['no-delta', 'user-role', 'prose']) {
+    let entries = original
       .trimEnd()
       .split('\n')
       .map((line) => JSON.parse(line))
+    entries = entries.filter((entry) => entry.customType !== 'shake-delta-v1')
     for (const entry of entries) {
       const message = entry.message
       if (message?.role !== 'toolResult') continue
-      if (mode === 'no-flag') delete message.prunedAt
       if (mode === 'user-role') message.role = 'user'
       if (mode === 'prose')
         message.content = [
           {
             type: 'text',
-            text: 'This natural explanation mentions artifact://999 and blob:sha256:fake.'
+            text: 'This natural explanation mentions local://999.log, artifact://999 and blob:sha256:fake.'
           }
         ]
     }
@@ -108,33 +108,35 @@ test('marked malformed grammar, invalid flags and invalid actual region metadata
     'tokens-mismatch',
     'tool-mismatch',
     'bad-uri',
-    'invalid-flag',
-    'negative-flag',
-    'string-content',
-    'extra-text'
+    'invalid-at',
+    'negative-at',
+    'non-string-replacement',
+    'unknown-entry'
   ]) {
     const entries = original
       .trimEnd()
       .split('\n')
       .map((line) => JSON.parse(line))
-    const message = entries.find((entry) => entry.message?.role === 'toolResult').message
-    const text = message.content[0].text as string
-    if (mode === 'region-zero') message.content[0].text = text.replace('(region 1)', '(region 0)')
-    if (mode === 'region-missing') message.content[0].text = text.replace('(region 1)', '(region )')
-    if (mode === 'region-unknown')
-      message.content[0].text = text.replace('(region 1)', '(region 999)')
+    const deltaEntry = entries.find((entry) => entry.customType === 'shake-delta-v1')
+    const op = deltaEntry.data.ops.find(
+      (item: Record<string, unknown>) => item.kind === 'toolResult'
+    )
+    const message = entries.find((entry) => entry.id === op.entryId).message
+    const text = op.replacement as string
+    if (mode === 'region-zero') op.replacement = text.replace('(region 1)', '(region 0)')
+    if (mode === 'region-missing') op.replacement = text.replace('(region 1)', '(region )')
+    if (mode === 'region-unknown') op.replacement = text.replace('(region 1)', '(region 999)')
     if (mode === 'tokens-mismatch')
-      message.content[0].text = text.replace(
+      op.replacement = text.replace(
         /~([0-9]+) tokens/,
         (_match: string, tokens: string) => '~' + (Number(tokens) + 1) + ' tokens'
       )
     if (mode === 'tool-mismatch') message.toolName = 'different_tool'
-    if (mode === 'bad-uri') message.content[0].text = text.replace('artifact://', 'artifact://../')
-    if (mode === 'invalid-flag') message.prunedAt = 'not-a-timestamp'
-    if (mode === 'negative-flag') message.prunedAt = -1
-    if (mode === 'string-content') message.content = text
-    if (mode === 'extra-text')
-      message.content.push({ type: 'text', text: 'extra malformed machine text' })
+    if (mode === 'bad-uri') op.replacement = text.replace('local://', 'local://../')
+    if (mode === 'invalid-at') deltaEntry.data.at = 'not-a-timestamp'
+    if (mode === 'negative-at') deltaEntry.data.at = -1
+    if (mode === 'non-string-replacement') op.replacement = [text]
+    if (mode === 'unknown-entry') op.entryId = 'missing-entry-id'
     const changed = entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n'
     await writeFile(path, changed, { mode: 0o600 })
     await assert.rejects(
@@ -155,10 +157,13 @@ test('same artifact id in another actual SDK session cannot satisfy a missing sh
   assert.notEqual(first.path, second.path)
   const secondArtifact = join(
     (second.path as string).slice(0, -6),
-    String(second.artifactId) + '.shake.log'
+    'local',
+    String(second.artifactId) + '.log'
   )
   assert.match(await readFile(secondArtifact, 'utf8'), /### region 1/)
-  await unlink(join((first.path as string).slice(0, -6), String(first.artifactId) + '.shake.log'))
+  await unlink(
+    join((first.path as string).slice(0, -6), 'local', String(first.artifactId) + '.log')
+  )
   await assert.rejects(
     fixture.verifier.verifySavedState(fixture.reference(first), signal()),
     code('ASSET_MISSING')
@@ -171,7 +176,8 @@ test('shake region headers require the exact SDK container and blank-line bounda
   const created = await fixture.create(),
     artifact = join(
       (created.path as string).slice(0, -6),
-      String(created.artifactId) + '.shake.log'
+      'local',
+      String(created.artifactId) + '.log'
     )
   const original = await readFile(artifact, 'utf8')
   for (const invalid of [
@@ -192,7 +198,7 @@ test('actual shake artifact requires the exact private regular file and canonica
   t.after(() => fixture.close())
   const created = await fixture.create(),
     path = created.path as string,
-    artifact = join(path.slice(0, -6), String(created.artifactId) + '.shake.log')
+    artifact = join(path.slice(0, -6), 'local', String(created.artifactId) + '.log')
   const bytes = await readFile(artifact),
     external = join(fixture.root, 'external-shake')
   await writeFile(external, bytes, { mode: 0o600 })
@@ -210,7 +216,7 @@ test('actual shake artifact requires the exact private regular file and canonica
   )
   await unlink(artifact)
   await writeFile(artifact, bytes, { mode: 0o600 })
-  await rename(artifact, artifact.replace('.shake.log', '.other.log'))
+  await rename(artifact, artifact.replace('.log', '.other.log'))
   await assert.rejects(
     fixture.verifier.verifySavedState(fixture.reference(created), signal()),
     code('FILE_INVALID')
@@ -222,7 +228,7 @@ test('after-proof shake content replacement breaks attachment baseline; pre-proo
   t.after(() => fixture.close())
   const created = await fixture.create(),
     path = created.path as string,
-    artifact = join(path.slice(0, -6), String(created.artifactId) + '.shake.log')
+    artifact = join(path.slice(0, -6), 'local', String(created.artifactId) + '.log')
   const original = await readFile(artifact, 'utf8')
   // Pinned SDK does not persist an expected content hash. Exact headers and a
   // legal body changed before the first proof cannot be authenticated as old bytes.
@@ -276,7 +282,8 @@ test('actual default-shake long artifact lines and headers split across hash chu
   const created = await fixture.create('long-line'),
     artifact = join(
       (created.path as string).slice(0, -6),
-      String(created.artifactId) + '.shake.log'
+      'local',
+      String(created.artifactId) + '.log'
     )
   const bytes = await readFile(artifact),
     second = bytes.indexOf(Buffer.from('### region 2'))

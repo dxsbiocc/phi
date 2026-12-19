@@ -201,7 +201,9 @@ export type LiveMcpManager = {
   disconnectServer(name: string): Promise<void>
   connectServers(
     configs: Record<string, Record<string, unknown>>,
-    sources: Record<string, unknown>
+    sources: Record<string, unknown>,
+    onProgress?: unknown,
+    startupTimeoutMs?: number
   ): Promise<unknown>
   getTools(): ReturnType<MCPManager['getTools']>
 }
@@ -306,6 +308,29 @@ function resolveManagedMarker(
   return marker
 }
 
+async function reconnectMcpServerFresh(
+  session: SessionEntry,
+  name: string,
+  manager: LiveMcpManager
+): Promise<{ disposed: boolean; errorDetail?: string }> {
+  const fullManager = session.result.mcpManager
+  if (!fullManager) return { disposed: false }
+  // Only force a manual restart when connectServers served a cached McpStore snapshot
+  // without starting a live upstream; avoid killing and respawning a freshly started server.
+  if (fullManager.getServerRuntime(name)?.state === 'running') return { disposed: false }
+  const reconnected = await fullManager.reconnectServer(name, { manual: true })
+  if (session.disposing) {
+    await manager.disconnectServer(name)
+    return { disposed: true }
+  }
+  if (reconnected) return { disposed: false }
+  const detail = fullManager.describeServer(name)?.error
+  return {
+    disposed: false,
+    errorDetail: detail || `Failed to reconnect MCP server "${name}"`
+  }
+}
+
 async function connectConfiguredMcpServer(
   session: SessionEntry,
   name: string,
@@ -313,11 +338,12 @@ async function connectConfiguredMcpServer(
     entry: Record<string, unknown>
     config: Record<string, unknown>
     updateUnavailable?: boolean
+    forceFresh?: boolean
     errorOut?: { message?: string }
   },
   manager: LiveMcpManager
 ): Promise<boolean> {
-  const { entry, config, updateUnavailable = true, errorOut } = spec
+  const { entry, config, updateUnavailable = true, forceFresh = false, errorOut } = spec
   const markUnavailable = (failed: boolean): void => {
     if (updateUnavailable && !session.disposing) {
       updateUnavailableMcpServer(session.capabilityController, name, failed)
@@ -331,12 +357,26 @@ async function connectConfiguredMcpServer(
   try {
     lease = await acquireManagedLease(session.agentDir, marker, existing)
     if (session.disposing) return false
-    const connected = await manager.connectServers({ [name]: config }, {})
+    // OMP's connectServers skips names already in #connections; forceFresh must tear down
+    // any live connection first so updated config/env/auth takes effect without a stale reuse.
+    if (forceFresh && session.result.mcpManager?.getConnection(name)) {
+      await drainAndDisconnectServer(session, name, manager)
+      session.ownedStdioTransports?.delete(name)
+      if (session.disposing) return false
+    }
+    const connected = await manager.connectServers({ [name]: config }, {}, undefined, 15_000)
     if (session.disposing) {
       await manager.disconnectServer(name)
       return false
     }
-    const errorDetail = connectResultError(connected, name)
+    let errorDetail = connectResultError(connected, name)
+    // Explicit connector re-enable must establish a fresh live upstream rather than
+    // serving a cached McpStore snapshot without starting the server.
+    if (errorDetail === undefined && forceFresh) {
+      const refresh = await reconnectMcpServerFresh(session, name, manager)
+      if (refresh.disposed) return false
+      errorDetail = refresh.errorDetail
+    }
     const failed = errorDetail !== undefined
     if (failed && errorOut) errorOut.message = errorDetail
     markUnavailable(failed)
@@ -372,7 +412,12 @@ async function enableConnectorForSession(
     throw new Error(`${name}：${prepared.reason}`)
   }
   if (!prepared.config) return true
-  return connectConfiguredMcpServer(session, name, { entry, config: prepared.config }, manager)
+  return connectConfiguredMcpServer(
+    session,
+    name,
+    { entry, config: prepared.config, forceFresh: true },
+    manager
+  )
 }
 
 function resolveConfiguredServerName(
@@ -462,7 +507,13 @@ async function connectConfiguredEntryOnDemand(
     const connected = await connectConfiguredMcpServer(
       session,
       name,
-      { entry, config: prepared.config, updateUnavailable: false, errorOut },
+      {
+        entry,
+        config: prepared.config,
+        updateUnavailable: false,
+        forceFresh: !managerHasToolsForServer(manager.getTools(), name),
+        errorOut
+      },
       manager
     )
     if (!connected && !session.disposing) {

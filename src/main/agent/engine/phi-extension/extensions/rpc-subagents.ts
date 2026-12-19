@@ -9,6 +9,7 @@ import {
   type RpcChildResourceCatalog,
   type RpcChildEnvironmentResource
 } from '../lib/rpc-child-resources'
+import { asLocalAgentSession } from '../lib/common'
 import { readRpcChildSkill } from '../lib/rpc-child-config'
 import {
   registerRpcChildHostTools,
@@ -122,13 +123,10 @@ export function createRpcSubagentsExtension(options: RpcSubagentsOptions): {
   let api: Parameters<ExtensionFactory>[0] | undefined
   const actualSession = (ctx: ExtensionContext): AgentSession => {
     const ref = api?.pi.AgentRegistry.global().get(ctx.agent.id)
-    if (
-      !ref?.session ||
-      ref.session.sessionManager !== ctx.sessionManager ||
-      ref.kind !== ctx.agent.kind
-    )
+    const session = asLocalAgentSession(ref?.session)
+    if (!session || session.sessionManager !== ctx.sessionManager || ref?.kind !== ctx.agent.kind)
       throw new Error('RPC child registry identity mismatch')
-    return ref.session
+    return session
   }
   const readiness = (): RpcChildReadiness => {
     const ready = options.readiness()
@@ -138,12 +136,13 @@ export function createRpcSubagentsExtension(options: RpcSubagentsOptions): {
     if (JSON.stringify(ready.identity).includes(ready.capability))
       throw new Error('RPC child key overlaps public identity')
     const root = api?.pi.AgentRegistry.global().get(ready.identity.rootAgentId)
+    const rootSession = asLocalAgentSession(root?.session)
     if (
-      !root?.session ||
-      root.kind !== 'main' ||
-      root.session.sessionId !== ready.identity.rootOmpSessionId ||
-      root.session.sessionFile !== ready.identity.rootSessionFile ||
-      realpathSync(root.session.sessionManager.getCwd()) !== ready.identity.cwd
+      !rootSession ||
+      root?.kind !== 'main' ||
+      rootSession.sessionId !== ready.identity.rootOmpSessionId ||
+      rootSession.sessionFile !== ready.identity.rootSessionFile ||
+      realpathSync(rootSession.sessionManager.getCwd()) !== ready.identity.cwd
     )
       throw new Error('RPC child root registry binding mismatch')
     return ready
@@ -366,7 +365,7 @@ export function createRpcSubagentsExtension(options: RpcSubagentsOptions): {
       if (ctx.agent.kind !== 'sub') return
       const previous = states.get(ctx.sessionManager)
       if (previous) revoke(previous)
-      const session = pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session
+      const session = asLocalAgentSession(pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session)
       if (!session) {
         ctx.abort()
         throw new Error('Phi child actual session is unavailable')
@@ -632,7 +631,7 @@ export function createRpcSubagentsExtension(options: RpcSubagentsOptions): {
           JSON.stringify(child.session.getEnabledToolNames().sort()) !==
           JSON.stringify([...names].sort())
         )
-          await child.session.setActiveToolPresentation(names, [], true, activationSignal)
+          await child.session.setActiveToolPresentation(names, [], activationSignal)
         const enabled = child.session.getEnabledToolNames().sort()
         if (JSON.stringify(enabled) !== JSON.stringify([...names].sort()))
           throw new Error('RPC child full actual roster differs')

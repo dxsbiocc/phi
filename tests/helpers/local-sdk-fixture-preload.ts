@@ -6,6 +6,7 @@ if (!process.env.PHI_LOCAL_SDK_FIXTURE || !process.env.PI_CODING_AGENT_DIR) {
 
 // Bun preloads this before the SDK imports. Only an explicitly configured
 // loopback fixture transport may delegate; no external catalogue or login traffic.
+process.env.NODE_ENV ??= 'test'
 const gateway = process.env.PHI_LOCAL_SDK_FIXTURE === 'gateway'
 export const fixtureNetwork = createLocalSdkFixtureNetwork(globalThis.fetch, gateway)
 if (gateway) {

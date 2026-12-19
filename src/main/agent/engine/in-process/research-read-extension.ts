@@ -3,6 +3,7 @@ import { basename, isAbsolute, matchesGlob, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tokenizeShellSegments } from '@oh-my-pi/pi-coding-agent/tools/shell-tokenize'
 import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
+import { asLocalAgentSession } from '../phi-extension/lib/common'
 
 import { isPathInsideRoot } from '../../local-file-access'
 import { isRecord } from '../../../../shared/guards'
@@ -198,7 +199,7 @@ export function createResearchReadExtension(registry: AgentRunRegistry): Extensi
         shell.directory
       )
       if (!notice) return
-      const session = pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session
+      const session = asLocalAgentSession(pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session)
       const tool = session?.getToolByName(event.toolName)
       if (!session || session.sessionManager !== ctx.sessionManager || !tool)
         return { block: true, reason: notice }

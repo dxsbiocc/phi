@@ -1,4 +1,3 @@
-import { cfgBashAutoBackgroundEnabled } from '@oh-my-pi/pi-coding-agent/exec/settings'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { SessionManager, Settings, type CreateAgentSessionResult } from '@oh-my-pi/pi-coding-agent'
@@ -380,8 +379,6 @@ export async function createPhiAgentSession(
       )
   }
   const settings = (await Settings.init({ cwd: sessionCwd, agentDir })).overlay()
-  // Keep persistent shell exports; explicit async remains available.
-  cfgBashAutoBackgroundEnabled.override(settings, false)
   disableSpeculativeCompactionDeferral(settings)
   allowApprovalWaits(settings)
   applyForeignHomeSkillsPolicy(settings)

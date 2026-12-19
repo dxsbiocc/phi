@@ -133,6 +133,8 @@ const FORWARDED_SESSION_EVENT_TYPES = new Set<string>([
   'tool_execution_end',
   'auto_compaction_start',
   'auto_compaction_end',
+  'manual_compaction_start',
+  'manual_compaction_end',
   'auto_retry_start',
   'auto_retry_end',
   'turn_start',

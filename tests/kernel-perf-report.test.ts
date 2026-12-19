@@ -48,7 +48,7 @@ test('performance report renders nearest-rank percentiles and explicit missing e
     target: 'local',
     measuredAt: '2026-10-27T00:00:00.000Z',
     machine: { os: 'darwin', arch: 'arm64', node: 'v24', bun: '1.3.3' },
-    versions: { phi: '0.1.0', omp: '18.10.3', native: '18.10.3' },
+    versions: { phi: '0.1.0', omp: '19.7.1', native: '19.7.1' },
     project: { files: 3000, skills: true, stdioMcpPerSession: true },
     ready: null,
     workloads: [],

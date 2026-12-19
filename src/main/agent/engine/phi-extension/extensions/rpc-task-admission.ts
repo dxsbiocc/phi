@@ -1,6 +1,7 @@
 import { assertRpcChildTaskCapacity } from '../lib/rpc-task-capacity'
 import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
+import { asLocalAgentSession } from '../lib/common'
 import { approvalIdentifier, createApprovalEnvelope } from '../lib/rpc-approval-protocol'
 import type { AgentSession, ExtensionContext, ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 import {
@@ -242,10 +243,11 @@ export function createRpcTaskAdmissionExtension(options: RpcTaskAdmissionOptions
     options.signal.throwIfAborted()
     const root = options.root()
     const ref = api?.pi.AgentRegistry.global().get(ctx.agent.id)
-    const session = ref?.session
+    const session = asLocalAgentSession(ref?.session)
     if (
       disposed ||
       !root ||
+      !ref ||
       !session ||
       ref.kind !== 'main' ||
       ctx.agent.kind !== 'main' ||

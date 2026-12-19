@@ -10,7 +10,7 @@ import {
 import { isAbsolute, resolve } from 'node:path'
 
 export const RPC_BOOTSTRAP_CONFIG_ENV = 'PHI_RPC_CONFIG'
-export const RPC_BOOTSTRAP_OMP_VERSION = '18.10.3'
+export const RPC_BOOTSTRAP_OMP_VERSION = '19.7.1'
 export const RPC_BOOTSTRAP_COMMAND = 'phi-rpc-attest'
 export const RPC_BOOTSTRAP_DESCRIPTION = 'Phi RPC bootstrap attestation v1'
 

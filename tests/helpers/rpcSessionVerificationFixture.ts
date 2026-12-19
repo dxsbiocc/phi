@@ -196,8 +196,9 @@ export async function createSessionVerificationFixture(
     await connection.start()
   } catch (error) {
     await transport?.close()
-    if (options.isolatedProject) await rm(projectRoot, { recursive: true, force: true })
-    await rm(root, { recursive: true, force: true })
+    if (options.isolatedProject)
+      await rm(projectRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     throw new Error(stderr, { cause: error })
   }
   const fixtureCommand = async (command: string): Promise<Record<string, unknown> | undefined> => {
@@ -234,7 +235,7 @@ export async function createSessionVerificationFixture(
       return {
         kind: 'remote-omp',
         version: 1,
-        ompVersion: '18.10.3',
+        ompVersion: '19.7.1',
         hostProfileId: 'fixture-host',
         bindingHash: 'a'.repeat(64),
         projectId: 'project',
@@ -261,8 +262,9 @@ export async function createSessionVerificationFixture(
         try {
           await transport?.close()
         } finally {
-          if (options.isolatedProject) await rm(projectRoot, { recursive: true, force: true })
-          await rm(root, { recursive: true, force: true })
+          if (options.isolatedProject)
+            await rm(projectRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+          await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         }
       }
     }

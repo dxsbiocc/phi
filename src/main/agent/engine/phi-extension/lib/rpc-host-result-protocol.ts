@@ -258,7 +258,9 @@ export function hostResultPlaceholder(nullDetails = false): HostResultPayload {
     isError: true
   }
 }
-export function isHostResultPlaceholder(content: HostResultPayload['content']): boolean {
+export function isHostResultPlaceholder(
+  content: ReadonlyArray<{ type: string; text?: string }>
+): boolean {
   return (
     content.length === 1 && content[0].type === 'text' && content[0].text === HOST_RESULT_FAILURE
   )
@@ -269,10 +271,12 @@ export function hostProgressPlaceholder(sequence: number): HostResultPayload {
   if (!Number.isSafeInteger(sequence) || sequence < 1) throw new Error('Invalid progress sequence')
   return { content: [{ type: 'text', text: HOST_PROGRESS_PREFIX + sequence }] }
 }
-export function hostProgressSequence(content: HostResultPayload['content']): number | undefined {
+export function hostProgressSequence(
+  content: ReadonlyArray<{ type: string; text?: string }>
+): number | undefined {
   if (content.length !== 1 || content[0].type !== 'text') return undefined
   const text = content[0].text
-  if (!text.startsWith(HOST_PROGRESS_PREFIX)) return undefined
+  if (typeof text !== 'string' || !text.startsWith(HOST_PROGRESS_PREFIX)) return undefined
   const sequence = Number(text.slice(HOST_PROGRESS_PREFIX.length))
   if (!Number.isSafeInteger(sequence) || sequence < 1 || text !== HOST_PROGRESS_PREFIX + sequence)
     throw new Error('Invalid progress sequence')

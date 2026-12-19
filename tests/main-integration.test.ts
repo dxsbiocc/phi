@@ -16241,7 +16241,7 @@ function savedRemoteReference(phiSessionId: string): runtimeReference.RemoteOmpR
     durableSessionKey: runtimeReference.remoteOmpDurableSessionKey(scope, phiSessionId),
     ompSessionId: 'saved-omp',
     journalBasename: 'saved.jsonl',
-    ompVersion: '18.10.3'
+    ompVersion: '19.7.1'
   }
 }
 

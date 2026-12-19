@@ -68,6 +68,26 @@ function parseFile(value: unknown, index: number): KernelBuildManifestFile {
   }
 }
 
+function resolveLinuxNatives(
+  files: readonly KernelBuildManifestFile[]
+): { modern: KernelBuildManifestFile; baseline: KernelBuildManifestFile } | undefined {
+  const natives = files.filter((file) => file.role === 'native')
+  if (
+    files.length === 2 &&
+    natives.length === 1 &&
+    natives[0].variant === undefined &&
+    natives[0].name.endsWith('.node')
+  ) {
+    return { modern: natives[0], baseline: natives[0] }
+  }
+  const modern = natives.filter((file) => file.variant === 'modern')
+  const baseline = natives.filter((file) => file.variant === 'baseline')
+  if (files.length === 3 && modern.length === 1 && baseline.length === 1) {
+    return { modern: modern[0], baseline: baseline[0] }
+  }
+  return undefined
+}
+
 export async function readKernelBuild(directory: string): Promise<ResolvedKernelBuild> {
   let parsed: unknown
   try {
@@ -94,12 +114,11 @@ export async function readKernelBuild(directory: string): Promise<ResolvedKernel
     )
   }
   const kernels = files.filter((file) => file.role === 'kernel')
-  const modern = files.filter((file) => file.role === 'native' && file.variant === 'modern')
-  const baseline = files.filter((file) => file.role === 'native' && file.variant === 'baseline')
-  if (kernels.length !== 1 || modern.length !== 1 || baseline.length !== 1 || files.length !== 3) {
+  const resolvedNatives = resolveLinuxNatives(files)
+  if (kernels.length !== 1 || !resolvedNatives) {
     throw new RemoteKernelError(
       'INVALID_MANIFEST',
-      'linux-x64 kernel manifest must contain one kernel and modern/baseline native files.'
+      'linux-x64 kernel manifest must contain one kernel and either a unified native file or modern/baseline native files.'
     )
   }
   const manifest: KernelBuildManifest = {
@@ -114,7 +133,7 @@ export async function readKernelBuild(directory: string): Promise<ResolvedKernel
     directory,
     manifest,
     kernel: kernels[0],
-    natives: { modern: modern[0], baseline: baseline[0] }
+    natives: resolvedNatives
   }
 }
 

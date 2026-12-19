@@ -7,6 +7,7 @@ import {
   parseMcpToolName
 } from '../lib/capabilities-block'
 import { normalizeServerAlias, stableCompare } from '../lib/capability-text-utils'
+import { asLocalAgentSession } from '../lib/common'
 import type { RpcRuntimeConfig } from '../lib/rpc-runtime-config'
 
 export function hasDeferredRpcMcpTools(runtime: RpcRuntimeConfig): boolean {
@@ -144,7 +145,9 @@ export function createRpcCapabilityActivationExtension(options: {
         return runSerialized(async () => {
           assertAuthority()
 
-          const session = pi.pi?.AgentRegistry?.global?.()?.get?.(ctx.agent.id)?.session
+          const session = asLocalAgentSession(
+            pi.pi?.AgentRegistry?.global?.()?.get?.(ctx.agent.id)?.session
+          )
           const byServer = new Map<string, Set<string>>()
           const byShortName = new Map<string, Set<string>>()
           const byAlias = new Map<string, Set<string>>()

@@ -75,8 +75,9 @@ type MCPConfigLoader = (
 
 /** Runtime-compatible MCP manager kept behind Phi's MCP boundary module. */
 export class MCPManager extends OmpMCPManager {
-  constructor(cwd: string, toolCache: null = null, loadConfigs?: MCPConfigLoader) {
-    super(cwd, toolCache, loadConfigs)
+  constructor(cwd: string, _toolCache: null = null, loadConfigs?: MCPConfigLoader) {
+    super(cwd, loadConfigs)
+    void _toolCache
   }
 }
 

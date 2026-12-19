@@ -9,7 +9,7 @@ import {
 import { ScriptToolDescriptor } from '../../content/skill-tool-types'
 import { createHostJobClient } from '../../wrappers/composition/job-host-client'
 import { buildWrapperCompositionTools } from '../../wrappers/composition/tools'
-import { isRecord } from './common'
+import { isRecord, sessionHasPendingAsyncWork } from './common'
 import { requestHost } from './ipc'
 import { serializeModel } from './runtime-context'
 import { sessions } from './state'
@@ -19,15 +19,7 @@ import { errorMessage } from '../../../../shared/errorCodes'
 
 export function serializeSessionState(result: CreateAgentSessionResult): unknown {
   const session = result.session
-  const manager = session.asyncJobManager
-  const hasRunningJobs = Boolean(
-    manager && typeof manager.getRunningJobs === 'function' && manager.getRunningJobs().length > 0
-  )
-  const hasPendingDeliveries = Boolean(
-    manager && typeof manager.hasPendingDeliveries === 'function' && manager.hasPendingDeliveries()
-  )
-  const hasPendingAsyncWork =
-    Boolean(session.hasPendingAsyncWork?.()) || hasRunningJobs || hasPendingDeliveries
+  const hasPendingAsyncWork = sessionHasPendingAsyncWork(session)
   return {
     sessionFile: session.sessionFile,
     messages: session.messages,

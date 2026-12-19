@@ -94,3 +94,60 @@ export function toJsonSafe(value: unknown): unknown {
     })
   )
 }
+
+export function sessionHasPendingAsyncWork(
+  session:
+    | {
+        asyncJobManager?: {
+          getRunningJobs?: () => readonly unknown[]
+          hasPendingDeliveries?: () => boolean
+        }
+        hasWakeAfterTurn?: () => boolean
+      }
+    | undefined
+): boolean {
+  if (!session) return false
+  const manager = session.asyncJobManager
+  if (
+    manager &&
+    typeof manager.getRunningJobs === 'function' &&
+    manager.getRunningJobs().length > 0
+  )
+    return true
+  if (
+    manager &&
+    typeof manager.hasPendingDeliveries === 'function' &&
+    manager.hasPendingDeliveries()
+  )
+    return true
+  return session.hasWakeAfterTurn?.() === true
+}
+
+export function toOmpTodoPhases(
+  phases: Array<{
+    name: string
+    tasks: Array<{
+      content: string
+      status: 'pending' | 'in_progress' | 'completed' | 'abandoned' | 'blocked'
+      blocker?: string
+    }>
+  }>
+): Array<{
+  name: string
+  tasks: Array<{
+    content: string
+    status: 'pending' | 'in_progress' | 'completed' | 'abandoned'
+    details?: string
+  }>
+}> {
+  return phases.map((phase) => ({
+    name: phase.name,
+    tasks: phase.tasks.map((task) => ({
+      content: task.content,
+      status: task.status === 'blocked' ? 'pending' : task.status,
+      ...(task.status === 'blocked'
+        ? { details: task.blocker ? `Blocked: ${task.blocker}` : 'Blocked' }
+        : {})
+    }))
+  }))
+}

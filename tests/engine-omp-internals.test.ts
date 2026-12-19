@@ -44,7 +44,7 @@ import {
 import {
   DEFAULT_COMPACTION_METHOD_ORDER as OMP_DEFAULT_COMPACTION_METHOD_ORDER,
   resolveCompactionMethodOrder as ompResolveCompactionMethodOrder
-} from '@oh-my-pi/pi-coding-agent/session/compaction-methods'
+} from '@oh-my-pi/pi-coding-agent/session/compaction/registry'
 import { SEARCH_PROVIDER_LABELS } from '@oh-my-pi/pi-coding-agent/web/search/types'
 import { cfgMemoryBackend } from '@oh-my-pi/pi-coding-agent/memory-backend/settings'
 import { getAgentDbPath as ompGetAgentDbPath } from '@oh-my-pi/pi-utils'
@@ -155,7 +155,7 @@ assert.deepEqual(
 )
 const memorySettings = await Settings.loadIsolated({ cwd: wrappedCwd, agentDir })
 cfgMemoryBackend.override(memorySettings, 'local')
-const memoryBlock = await buildMemoryToolDeveloperInstructions(agentDir, memorySettings)
+const memoryBlock = await buildMemoryToolDeveloperInstructions(agentDir, wrappedCwd, memorySettings)
 assert.match(memoryBlock ?? '', /Store results under results\\//)
 
 const wrappedDbPath = join(root, 'wrapped.db')

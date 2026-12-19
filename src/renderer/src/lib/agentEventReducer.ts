@@ -698,7 +698,7 @@ function reduceAgentEvent(
     return finish()
   }
 
-  if (event.type === 'auto_compaction_end') {
+  if (event.type === 'auto_compaction_end' || event.type === 'manual_compaction_end') {
     if (event.skipped) {
       return finish()
     }
@@ -711,7 +711,14 @@ function reduceAgentEvent(
           ? chatEventCopy.compactionFailure(event.errorMessage ?? chatCopy.cancelled)
           : chatEventCopy.contextCompacted
       },
-      contextCompaction: { action: typeof event.action === 'string' ? event.action : 'unknown' },
+      contextCompaction: {
+        action:
+          typeof event.action === 'string'
+            ? event.action
+            : event.type === 'manual_compaction_end'
+              ? 'manual'
+              : 'unknown'
+      },
       ...createdAtField(event.createdAt)
     })
     nextId += 1

@@ -192,33 +192,37 @@ export async function readRemoteTextWindow(
   let stoppedByBudget = false
   let stoppedByRange = false
   let stoppedEarlyByRange = false
-  let endedWithNewline = false
 
-  const renderLine = (line: string): string => {
+  const renderLine = (line: string, hasNewline = false): string => {
     const text = selector?.raw || !line.endsWith('\r') ? line : line.slice(0, -1)
-    return selector?.raw ? text : `${lineNumber}|${text}`
+    return selector?.raw ? `${text}${hasNewline ? '\n' : ''}` : `${lineNumber}|${text}`
   }
 
-  const keepLine = (line: string, forcedTruncation = false): boolean => {
+  const keepLine = (line: string, forcedTruncation = false, hasNewline = false): boolean => {
     if (selector?.tail !== undefined) {
       const raw = selector.raw || !line.endsWith('\r') ? line : line.slice(0, -1)
       const bounded = boundedLine(raw, tailLineBytes)
       tailLines.push({
-        text: selector.raw ? bounded : `${lineNumber}|${bounded}`,
+        text: selector.raw ? `${bounded}${hasNewline ? '\n' : ''}` : `${lineNumber}|${bounded}`,
         truncated: forcedTruncation || bounded !== raw
       })
       if (tailLines.length > tailCapacity) tailLines.shift()
       return true
     }
     if (!selectedBy(displaySelector, lineNumber)) return true
-    const rendered = renderLine(line)
-    const bytes = Buffer.byteLength(rendered, 'utf8') + (selected.length > 0 ? 1 : 0)
+    const rendered = renderLine(line, hasNewline)
+    const separatorBytes = selector?.raw ? 0 : selected.length > 0 ? 1 : 0
+    const bytes = Buffer.byteLength(rendered, 'utf8') + separatorBytes
     if (selectedCount >= lineLimit || selectedBytes + bytes > REMOTE_AGENT_TEXT_MAX_BYTES) {
       if (selectedCount === 0) selected.push(boundedLine(rendered, REMOTE_AGENT_TEXT_MAX_BYTES))
       stoppedByBudget = true
       return false
     }
-    if (previousSelectedLine !== undefined && lineNumber > previousSelectedLine + 1) {
+    if (
+      !selector?.raw &&
+      previousSelectedLine !== undefined &&
+      lineNumber > previousSelectedLine + 1
+    ) {
       selected.push('…')
     }
     selected.push(rendered)
@@ -228,8 +232,8 @@ export async function readRemoteTextWindow(
     return true
   }
 
-  const finishLine = (line: string, forcedTruncation = false): boolean => {
-    if (!keepLine(line, forcedTruncation)) return false
+  const finishLine = (line: string, forcedTruncation = false, hasNewline = false): boolean => {
+    if (!keepLine(line, forcedTruncation, hasNewline)) return false
     lineNumber += 1
     if (lineNumber > maxLine && selector?.tail === undefined) {
       stoppedByRange = true
@@ -260,14 +264,13 @@ export async function readRemoteTextWindow(
     } catch {
       return { content: '', truncated: false, binary: true }
     }
-    endedWithNewline = decoded.endsWith('\n')
 
     let cursor = 0
     while (cursor < decoded.length) {
       if (discardingLine) {
         const newline = decoded.indexOf('\n', cursor)
         if (newline < 0) break
-        if (selector?.tail !== undefined && !finishLine(discardedTailPrefix, true)) break scan
+        if (selector?.tail !== undefined && !finishLine(discardedTailPrefix, true, true)) break scan
         if (selector?.tail === undefined) {
           lineNumber += 1
           if (lineNumber > maxLine) {
@@ -288,7 +291,7 @@ export async function readRemoteTextWindow(
       if (newline >= 0) {
         const line = pending + decoded.slice(cursor, newline)
         pending = ''
-        if (!finishLine(line)) break scan
+        if (!finishLine(line, false, true)) break scan
         cursor = newline + 1
         continue
       }
@@ -317,8 +320,6 @@ export async function readRemoteTextWindow(
       if (selector?.tail !== undefined) finishLine(discardedTailPrefix, true)
     } else if (pending.length > 0) {
       finishLine(pending)
-    } else if (selector?.raw && endedWithNewline) {
-      finishLine('')
     }
   }
 
@@ -336,11 +337,14 @@ export async function readRemoteTextWindow(
       : []
   const singleRange = !selector?.ranges || selector.ranges.length === 1
   const needsContinuation =
-    selector?.tail === undefined && singleRange && (stoppedByBudget || stoppedByRange)
+    !selector?.raw &&
+    selector?.tail === undefined &&
+    singleRange &&
+    (stoppedByBudget || stoppedByRange)
   const nextLine = Number.isFinite(maxLine) ? maxLine + 1 : lineNumber
   const continuation = needsContinuation
     ? offset >= snapshot.size && Number.isFinite(maxLine)
-      ? `[${Math.max(0, totalLines - maxLine)} more lines in file. Use :${nextLine} to continue]`
+      ? `[${Math.max(0, totalLines - maxLine)} more lines in file. Use :${nextLine}- to continue]`
       : `[More lines in file (${snapshot.size} bytes total; not scanned to EOF). Use :${nextLine} to continue]`
     : undefined
   const tailNotice = tailTruncated
@@ -348,7 +352,8 @@ export async function readRemoteTextWindow(
     : undefined
   const truncated =
     stoppedByBudget || offset < snapshot.size || Boolean(continuation) || tailTruncated
-  const sections = [lines.join('\n'), ...notices, continuation, tailNotice].filter(
+  const bodyText = selector?.raw ? lines.join('') : lines.join('\n')
+  const sections = [bodyText, ...notices, continuation, tailNotice].filter(
     (value): value is string => Boolean(value)
   )
   return {

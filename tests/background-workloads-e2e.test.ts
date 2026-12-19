@@ -197,8 +197,7 @@ test(
           ].join('\n')
         )
         await bashTool.execute('tc-py-script', {
-          command: `python3 ${pyScript}`,
-          async: true
+          command: `python3 ${pyScript} &`
         })
         const pyParent = await waitForPid(pyParentFile)
         const pyChild = await waitForPid(pyChildFile)
@@ -240,8 +239,7 @@ test(
           ].join('\n')
         )
         await bashTool.execute('tc-r-script', {
-          command: `Rscript ${rScript}`,
-          async: true
+          command: `Rscript ${rScript} &`
         })
         const rPid = await waitForPid(rPidFile)
         pidsToCleanup.push(rPid)
@@ -274,18 +272,16 @@ test(
       if (hasBinary('python3')) {
         await bashTool.execute('tc-inline-py', {
           command: [
-            "python3 - <<'EOF'",
+            "python3 - <<'EOF' &",
             'import os, time',
             `open(${JSON.stringify(inlinePidFile)}, "w").write(str(os.getpid()))`,
             'time.sleep(60)',
             'EOF'
-          ].join('\n'),
-          async: true
+          ].join('\n')
         })
       }
       await bashTool.execute('tc-curl-dl', {
-        command: `curl -sS -o ${downloadOut} ${downloadServer.url} & echo $! > ${curlPidFile}; wait`,
-        async: true
+        command: `(curl -sS -o ${downloadOut} ${downloadServer.url} & echo $! > ${curlPidFile}; wait) &`
       })
 
       const inlinePid = hasBinary('python3') ? await waitForPid(inlinePidFile) : undefined

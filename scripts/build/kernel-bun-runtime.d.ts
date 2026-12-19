@@ -56,4 +56,5 @@ declare namespace Bun {
   }>
 
   function sleep(milliseconds: number): Promise<void>
+  function resolveSync(specifier: string, root: string): string
 }

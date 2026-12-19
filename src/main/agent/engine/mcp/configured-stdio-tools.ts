@@ -186,10 +186,11 @@ export async function listConfiguredStdioMcpTools(
         signal: controller.signal
       })
     }
-    connection = await transports.run(() =>
-      connectToServer(name, config, { signal: controller.signal })
-    )
-    tools = (await listTools(connection, { signal: controller.signal })).map((tool) => tool.name)
+    const discovered = await transports.run(async () => {
+      connection = await connectToServer(name, config, { signal: controller.signal, live: true })
+      return (await listTools(connection, { signal: controller.signal })).map((tool) => tool.name)
+    })
+    tools = discovered
   } catch (error) {
     failed = true
     failure =

@@ -1,7 +1,7 @@
 import type { SimpleStreamOptions, Tool } from '@oh-my-pi/pi-ai'
 import { integrity, NATIVE_EVENT_BYTES, object } from './rpc-native-sse'
 
-// Pinned18.10.3 Tool contract, not AgentTool / wrapped execution state.
+// Pinned 19.7.1 Tool contract, not AgentTool / wrapped execution state.
 const toolFields = {
   name: true,
   description: true,
@@ -15,9 +15,10 @@ const toolFields = {
 } satisfies Record<keyof Tool, true>
 export const NATIVE_TOOL_WIRE_KEYS = Object.freeze(Object.keys(toolFields))
 
-// pi-native-server.ts ALLOWED_OPTION_KEYS. Incoming headers are deliberately
-// ignored by Phi's existing gateway authority policy; never serialize secrets
-// from that local bag just to have the desktop immediately discard them.
+// auth-gateway/caller-options.ts WIRE_OPTION_KEYS. Incoming headers are
+// deliberately ignored by Phi's existing gateway authority policy; never
+// serialize secrets from that local bag just to have the desktop immediately
+// discard them.
 export const NATIVE_OPTION_WIRE_KEYS = Object.freeze([
   'temperature',
   'topP',
@@ -28,37 +29,48 @@ export const NATIVE_OPTION_WIRE_KEYS = Object.freeze([
   'repetitionPenalty',
   'stopSequences',
   'maxTokens',
-  'cacheRetention',
-  'cachedContent',
-  'userProfileId',
-  'initiatorOverride',
-  'maxRetryDelayMs',
-  'metadata',
-  'sessionId',
-  'promptCacheKey',
-  'promptCache',
-  'statefulResponses',
-  'storeResponses',
-  'streamFirstEventTimeoutMs',
-  'streamIdleTimeoutMs',
+  'prewarm',
   'reasoning',
   'disableReasoning',
   'forceReasoningOff',
   'hideThinkingSummary',
+  'reasoningSummary',
+  'thinkingProgressUpdates',
   'thinkingBudgets',
   'toolChoice',
+  'taskBudget',
+  'include',
+  'anthropicCompaction',
+  'anthropicPrefixMismatchBehavior',
+  'sessionId',
+  'promptCacheKey',
+  'promptCache',
+  'statefulResponses',
+  'acceptEmptyResponse',
+  'loopGuard',
+  'omitDemotedReasoning',
+  'userProfileId',
+  'initiatorOverride',
+  'metadata',
+  'requestMetadata',
   'serviceTier',
+  'openrouterVariant',
+  'codexAccessPrograms',
+  'cacheRetention',
+  'anthropicCacheKeepalive',
+  'storeResponses',
+  'cachedContent',
   'guardrailIdentifier',
   'guardrailVersion',
   'guardrailTrace',
-  'requestMetadata',
   'kimiApiFormat',
   'syntheticApiFormat',
   'preferWebsockets',
-  'openrouterVariant',
-  'loopGuard',
-  'acceptEmptyResponse',
-  'anthropicCompaction'
+  'streamFunctionCallArguments',
+  'maxHttpAttempts',
+  'maxRetryDelayMs',
+  'streamFirstEventTimeoutMs',
+  'streamIdleTimeoutMs'
 ] as const satisfies readonly (keyof SimpleStreamOptions)[])
 
 // Saved sessions may still contain the old names. Keep their tool history

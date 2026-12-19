@@ -1,6 +1,11 @@
 import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 
 import type { PhiExtensionHost } from '../host'
+import {
+  clearSessionBackgroundJobToolCalls,
+  lookupBackgroundJobToolCallId,
+  recordBashBackgroundJobToolCall
+} from '../lib/background-job-tool-calls'
 import { ensureContainerOwnershipShimDir } from '../lib/container-ownership-shims'
 import { isRecord } from '../lib/common'
 import { rewriteBoundBashInput, type EnvironmentBinding } from '../lib/environment'
@@ -45,7 +50,9 @@ export {
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
   PHI_OWNER_TOOL_CALL_ENV,
+  clearSessionBackgroundJobToolCalls,
   installOsSandboxToolWrapper,
+  lookupBackgroundJobToolCallId,
   type OsSandboxToolWrapperOptions,
   type ProcessOwnershipToolSession
 }
@@ -869,8 +876,25 @@ export function installProcessOwnershipToolWrapper(
           rewritten ?? args,
           state.options
         )
-        const result = originalExecute(toolCallId, sandboxed.args, signal, onUpdate, context)
+        const recordBgJobs = (resolved: unknown): void => {
+          if (toolName === 'bash') {
+            recordBashBackgroundJobToolCall(
+              state.owner.sessionId,
+              normalizeToolCallToken(toolCallId),
+              resolved
+            )
+          }
+        }
+        const wrappedOnUpdate =
+          toolName === 'bash'
+            ? (update: unknown) => {
+                recordBgJobs(update)
+                return typeof onUpdate === 'function' ? onUpdate(update) : undefined
+              }
+            : onUpdate
+        const result = originalExecute(toolCallId, sandboxed.args, signal, wrappedOnUpdate, context)
         const settle = (resolved: unknown): unknown => {
+          recordBgJobs(resolved)
           try {
             const isErr =
               resolved &&
@@ -886,14 +910,15 @@ export function installProcessOwnershipToolWrapper(
           result !== null &&
           (typeof result === 'object' || typeof result === 'function') &&
           typeof (result as PromiseLike<unknown>).then === 'function'
-        const wrapped = lease
-          ? isThenable
-            ? (result as PromiseLike<unknown>).then(settle, (err) => {
-                lease.release()
-                throw err
-              })
-            : settle(result)
-          : result
+        const wrapped =
+          lease || toolName === 'bash'
+            ? isThenable
+              ? (result as PromiseLike<unknown>).then(settle, (err) => {
+                  lease?.release()
+                  throw err
+                })
+              : settle(result)
+            : result
         return sandboxed.sandboxApplied ? attachSandboxDenialDiagnostics(wrapped) : wrapped
       } catch (err) {
         lease?.release()

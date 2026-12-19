@@ -2,7 +2,9 @@
   "entries": [
     {
       "file": "scripts/check-release-kernel.ts",
-      "specifiers": ["@oh-my-pi/pi-natives"],
+      "specifiers": [
+        "@oh-my-pi/pi-natives"
+      ],
       "purpose": "Connect to the packaged OMP broker through its native Unix socket or Windows named pipe during release smoke checks",
       "plan": "keep"
     },
@@ -17,43 +19,58 @@
     },
     {
       "file": "scripts/terminal-host-smoke.ts",
-      "specifiers": ["@oh-my-pi/pi-natives"],
+      "specifiers": [
+        "@oh-my-pi/pi-natives"
+      ],
       "purpose": "Native Process API for terminal host smoke checks",
       "plan": "keep"
     },
     {
       "file": "scripts/terminal-pty-spike.ts",
-      "specifiers": ["@oh-my-pi/pi-natives"],
+      "specifiers": [
+        "@oh-my-pi/pi-natives"
+      ],
       "purpose": "Native Process and PtySession APIs for the terminal feasibility spike",
       "plan": "keep"
     },
     {
       "file": "scripts/terminal-pty-spike/helpers.ts",
-      "specifiers": ["@oh-my-pi/pi-natives"],
+      "specifiers": [
+        "@oh-my-pi/pi-natives"
+      ],
       "purpose": "Native Process and PtySession APIs for terminal spike helpers",
       "plan": "keep"
     },
     {
       "file": "scripts/terminal-stress-smoke.ts",
-      "specifiers": ["@oh-my-pi/pi-natives"],
+      "specifiers": [
+        "@oh-my-pi/pi-natives"
+      ],
       "purpose": "Native Process API for terminal stress checks",
       "plan": "keep"
     },
     {
       "file": "src/kernel/omp/compiled-entry.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent/cli", "@oh-my-pi/pi-utils/worker-host"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent/cli",
+        "@oh-my-pi/pi-utils/worker-host"
+      ],
       "purpose": "Dispatch the brokers and workers OMP starts by re-entering the compiled kernel",
       "plan": "keep"
     },
     {
       "file": "src/kernel/omp/version.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent/package.json"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent/package.json"
+      ],
       "purpose": "Read the installed pinned OMP version without importing the SDK runtime",
       "plan": "keep"
     },
     {
       "file": "src/main/agent/engine/in-process/research-read-extension.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent/tools/shell-tokenize"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent/tools/shell-tokenize"
+      ],
       "purpose": "Recognize quoted shell preview arguments and command segments using the same pinned lexer as the native Bash tool before publishing a research artifact preview.",
       "plan": "keep"
     },
@@ -76,14 +93,10 @@
       "plan": "keep"
     },
     {
-      "file": "src/main/agent/engine/in-process/subagents.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent/exec/settings"],
-      "purpose": "Keep specialist ordinary Bash calls on the persistent foreground path after OMP 18.10 per-session async manager changes",
-      "plan": "keep"
-    },
-    {
       "file": "src/main/agent/engine/phi-extension/lib/check-environment.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent/exec/bash-executor"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent/exec/bash-executor"
+      ],
       "purpose": "Read the shell environment through the same rc snapshot and direnv path that plan-step bash uses, so check_environment sees what the steps will see",
       "plan": "keep"
     },
@@ -99,7 +112,10 @@
     },
     {
       "file": "src/main/agent/engine/mcp/configured-stdio-tools.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent/mcp/client", "@oh-my-pi/pi-coding-agent/mcp/types"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent/mcp/client",
+        "@oh-my-pi/pi-coding-agent/mcp/types"
+      ],
       "purpose": "Long-term MCP boundary for configured stdio connection APIs and configuration types",
       "plan": "keep"
     },
@@ -116,7 +132,9 @@
     },
     {
       "file": "src/main/agent/engine/mcp/oauth.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent/mcp/oauth-flow"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent/mcp/oauth-flow"
+      ],
       "purpose": "Long-term MCP boundary for OAuth credential ID mapping",
       "plan": "keep"
     },
@@ -132,13 +150,18 @@
     },
     {
       "file": "src/main/agent/engine/mcp/owned-stdio-transports.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent/mcp/transports/stdio"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent/mcp/host/endpoint",
+        "@oh-my-pi/pi-coding-agent/mcp/host/stdio-upstream"
+      ],
       "purpose": "Long-term MCP boundary for tracking Phi-owned stdio transports",
       "plan": "keep"
     },
     {
       "file": "src/main/agent/engine/mcp/types.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent/mcp/types"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent/mcp/types"
+      ],
       "purpose": "Long-term MCP boundary for compile-time validation of Phi-owned MCP configuration types",
       "plan": "keep"
     },
@@ -154,7 +177,8 @@
         "@oh-my-pi/pi-coding-agent/memories/storage",
         "@oh-my-pi/pi-coding-agent/plan-mode/approved-plan",
         "@oh-my-pi/pi-coding-agent/plan-mode/plan-files",
-        "@oh-my-pi/pi-coding-agent/session/compaction-methods",
+        "@oh-my-pi/pi-coding-agent/session/compaction",
+        "@oh-my-pi/pi-coding-agent/session/compaction/registry",
         "@oh-my-pi/pi-coding-agent/task/settings",
         "@oh-my-pi/pi-utils"
       ],
@@ -163,13 +187,17 @@
     },
     {
       "file": "src/main/agent/engine/omp-cursor-wire.ts",
-      "specifiers": ["@oh-my-pi/pi-catalog/wire/cursor"],
+      "specifiers": [
+        "@oh-my-pi/pi-catalog/wire/cursor"
+      ],
       "purpose": "Cursor Connect host and Run path for the desktop scoped H2 gateway, kept out of omp-internals.ts so Node-run gateway tests do not load catalog JSON imports",
       "plan": "keep"
     },
     {
       "file": "src/main/agent/engine/omp-web-search.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent/web/search/types"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent/web/search/types"
+      ],
       "purpose": "Web search provider choices kept apart from omp-internals.ts so Node-run settings code does not load OMP modules that need JSON import attributes",
       "plan": "keep"
     },
@@ -184,25 +212,33 @@
     },
     {
       "file": "src/main/terminal/terminal-supervisor.ts",
-      "specifiers": ["@oh-my-pi/pi-natives"],
+      "specifiers": [
+        "@oh-my-pi/pi-natives"
+      ],
       "purpose": "Native Process APIs for terminal worker supervision and termination",
       "plan": "keep"
     },
     {
       "file": "src/main/terminal/terminal-worker.ts",
-      "specifiers": ["@oh-my-pi/pi-natives"],
+      "specifiers": [
+        "@oh-my-pi/pi-natives"
+      ],
       "purpose": "Native PtySession API for terminal worker execution",
       "plan": "keep"
     },
     {
       "file": "tests/fixtures/rpc-native-stream-pre-wire-projection/lib/rpc-native-repair.ts",
-      "specifiers": ["@oh-my-pi/pi-ai"],
+      "specifiers": [
+        "@oh-my-pi/pi-ai"
+      ],
       "purpose": "Frozen pre-native-wire-projection negative-control fixture; preserves the exact historical adapter dependency graph without a Git-history or developer-local baseline",
       "plan": "keep"
     },
     {
       "file": "tests/fixtures/rpc-native-stream-pre-wire-projection/lib/rpc-native-sse.ts",
-      "specifiers": ["@oh-my-pi/pi-ai"],
+      "specifiers": [
+        "@oh-my-pi/pi-ai"
+      ],
       "purpose": "Frozen pre-native-wire-projection negative-control fixture; preserves the exact historical adapter dependency graph without a Git-history or developer-local baseline",
       "plan": "keep"
     },
@@ -219,8 +255,9 @@
     {
       "file": "tests/helpers/ownedStdioScopeFixture.ts",
       "specifiers": [
+        "@oh-my-pi/pi-coding-agent/daemon/children",
         "@oh-my-pi/pi-coding-agent/mcp/client",
-        "@oh-my-pi/pi-coding-agent/mcp/transports/stdio"
+        "@oh-my-pi/pi-coding-agent/mcp/host/stdio-upstream"
       ],
       "purpose": "MCP client and StdioTransport APIs for owned transport test fixtures; replaced by T7 engine contract tests or R9 cleanup",
       "plan": "remove"
@@ -245,19 +282,27 @@
     },
     {
       "file": "tests/helpers/local-sdk-fixture-context.ts",
-      "specifiers": ["@oh-my-pi/pi-ai", "@oh-my-pi/pi-coding-agent"],
+      "specifiers": [
+        "@oh-my-pi/pi-ai",
+        "@oh-my-pi/pi-coding-agent"
+      ],
       "purpose": "Real SDK auth and model registry for static-model SDK fixtures; explicit test-only catalogue and credential usage transport rejection",
       "plan": "keep"
     },
     {
       "file": "tests/helpers/model-gateway-sdk-child.ts",
-      "specifiers": ["@oh-my-pi/pi-ai"],
+      "specifiers": [
+        "@oh-my-pi/pi-ai"
+      ],
       "purpose": "T11 private Bun SDK oracle uses real credential store replacement with shared isolated AuthStorage and ModelRegistry for synthetic loopback parity",
       "plan": "keep"
     },
     {
       "file": "tests/helpers/model-gateway-vendor-child.ts",
-      "specifiers": ["@oh-my-pi/pi-ai", "@oh-my-pi/pi-coding-agent"],
+      "specifiers": [
+        "@oh-my-pi/pi-ai",
+        "@oh-my-pi/pi-coding-agent"
+      ],
       "purpose": "T11b private real-SDK provider native-hop parity oracle with synthetic credentials and loopback transport only; no production SDK import outside engine",
       "plan": "keep"
     },
@@ -273,13 +318,17 @@
     },
     {
       "file": "src/main/agent/engine/phi-extension/lib/rpc-native-stream-adapter.ts",
-      "specifiers": ["@oh-my-pi/pi-ai/utils/event-stream"],
+      "specifiers": [
+        "@oh-my-pi/pi-ai/utils/event-stream"
+      ],
       "purpose": "Pinned OMP 18.10.3 compiled extension host supplies its canonical event-stream class for selective lossless native gateway adaptation; this single public runtime subpath is verified by actual private CLI oracle",
       "plan": "keep"
     },
     {
       "file": "tests/helpers/rpcNativeStreamCli.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent"
+      ],
       "purpose": "T11b test-only ExtensionFactory type for actual private CLI native stream installer and lifecycle oracle through the public host registry",
       "plan": "keep"
     },
@@ -295,31 +344,42 @@
     },
     {
       "file": "tests/helpers/rpcNativeWireCli.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent"
+      ],
       "purpose": "T11c private actual CLI ExtensionFactory type for native wire DTO projection; real SDK tools/speculative execution remain local while synthetic loopback captures the official transport surface",
       "plan": "keep"
     },
     {
       "file": "src/main/agent/engine/phi-extension/extensions/rpc-subagents.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent/internal-urls"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent/internal-urls"
+      ],
       "purpose": "R6a native child authority uses the exact shared host InternalUrlRouter export; verified against pinned source and the official18.10.3 macOS single-file runtime in an isolated no-node_modules private extension tree",
       "plan": "keep"
     },
     {
       "file": "src/main/agent/engine/phi-extension/extensions/rpc-task-definition-verifier.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent/task", "@oh-my-pi/pi-coding-agent/task/agents"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent/task",
+        "@oh-my-pi/pi-coding-agent/task/agents"
+      ],
       "purpose": "Pinned OMP 18.10.3 dispatch guard uses OMP's own public discovery selection and parser so the checked AgentDefinition is the source/content record native TaskTool will run; verified by actual compiled-CLI shadow and negative-control tests",
       "plan": "keep"
     },
     {
       "file": "src/main/agent/engine/phi-extension/rpc-entry.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent/registry/agent-lifecycle"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle"
+      ],
       "purpose": "T11 pinned 18.10.3 canonical public lifecycle release for an authenticated owned Cursor continuation excluded by the RPC live-ref guard; exact module/global identity verified on the official compiled Linux runtime. Revalidate queued cancellation and reference CAS on every SDK upgrade.",
       "plan": "keep"
     },
     {
       "file": "src/main/agent/engine/phi-extension/extensions/rpc-child-control.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent/registry/agent-lifecycle"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle"
+      ],
       "purpose": "Erased public lifecycle type for the pinned owned queued-cancellation adapter; runtime mutation remains behind the canonical release plus real session.abort and exact reference checks.",
       "plan": "keep"
     },
@@ -334,25 +394,36 @@
     },
     {
       "file": "tests/mcp-profile-missing-env.test.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent"
+      ],
       "purpose": "Bun-only regression oracle: real Settings and AuthStorage for leasedProfileMcpManager with a managed MCP whose environment was never built; no production SDK import outside the engine",
       "plan": "keep"
     },
     {
       "file": "tests/helpers/rpcSessionVerificationExtension.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent", "@oh-my-pi/pi-agent-core/compaction"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent",
+        "@oh-my-pi/pi-agent-core/compaction"
+      ],
       "purpose": "R7 private actual CLI oracle uses ExtensionFactory types and the public pinned compaction preserve-data serializer to prove production verification against SDK-created native compaction journals",
       "plan": "keep"
     },
     {
       "file": "tests/helpers/rpcSessionShakeExtension.ts",
-      "specifiers": ["@oh-my-pi/pi-coding-agent", "@oh-my-pi/pi-agent-core/compaction"],
+      "specifiers": [
+        "@oh-my-pi/pi-coding-agent",
+        "@oh-my-pi/pi-agent-core/compaction"
+      ],
       "purpose": "R7 private actual CLI oracle uses ExtensionAPI types and public DEFAULT_SHAKE_CONFIG to create genuine SDK-pruned messages and shake artifacts for strict restoration validation",
       "plan": "keep"
     },
     {
       "file": "src/main/agent/engine/in-process/pi-native-compact-wire.ts",
-      "specifiers": ["@oh-my-pi/pi-ai/utils/block-symbols", "@oh-my-pi/pi-utils/json-parse"],
+      "specifiers": [
+        "@oh-my-pi/pi-ai/utils/block-symbols",
+        "@oh-my-pi/pi-utils/json-parse"
+      ],
       "purpose": "Compact-v1 pi-native wire reconstruction uses the exact kStreamingPartialJson symbol carrier expected by agent-loop.ts and pure-JS throttled/repaired streaming JSON parsing without pulling Bun-only package barrels into Node test imports",
       "plan": "keep"
     },

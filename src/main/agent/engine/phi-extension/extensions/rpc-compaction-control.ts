@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AgentSession, ExtensionContext, ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
+import { asLocalAgentSession } from '../lib/common'
 import type { RpcRuntimeConfig } from '../lib/rpc-runtime-config'
 import {
   compactionPolicy,
@@ -52,7 +53,7 @@ export function createRpcCompactionExtension(
   const actual = (ctx: ExtensionContext): AgentSession => {
     signal.throwIfAborted()
     const ref = api?.pi.AgentRegistry.global().get(ctx.agent.id),
-      session = ref?.session
+      session = asLocalAgentSession(ref?.session)
     if (
       ref?.kind !== 'main' ||
       ctx.agent.kind !== 'main' ||

@@ -703,9 +703,9 @@ export const kernelModelDescriptorSchema = modelSelectorSchema.extend({
   name: z.string().min(1),
   reasoning: z.boolean(),
   input: z
-    .array(z.enum(['text', 'image']))
+    .array(z.enum(['text', 'image', 'audio']))
     .min(1)
-    .max(2),
+    .max(3),
   contextWindow: z.number().int().positive().nullable(),
   maxTokens: z.number().int().positive().nullable(),
   cost: z
@@ -924,7 +924,7 @@ export type ModelAccessConfigureParams = Readonly<{
   bearerToken: string
   models: readonly Readonly<
     Omit<KernelModelDescriptor, 'input' | 'cost'> & {
-      input: readonly ('text' | 'image')[]
+      input: readonly ('text' | 'image' | 'audio')[]
       cost?: Readonly<NonNullable<KernelModelDescriptor['cost']>>
     }
   >[]

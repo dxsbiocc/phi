@@ -32,7 +32,7 @@ import { warmExecutable } from './helpers/firstExec'
 
 const PACKAGE = 'phi-published-js-fixture'
 const VERSION = '1.0.0'
-const BUN_VERSION = '1.3.14'
+const BUN_VERSION = '1.4.5'
 const SHA = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex')
 const SRI = (bytes: Buffer): string =>
   `sha512-${createHash('sha512').update(bytes).digest('base64')}`
@@ -195,7 +195,7 @@ function fixture(
     assert.equal(
       execFileSync(bun, ['--version'], { encoding: 'utf8' }).trim(),
       BUN_VERSION,
-      'cache ABI fixture requires the pinned Bun 1.3.14'
+      'cache ABI fixture requires the pinned Bun 1.4.5'
     )
     mkdirSync(join(prefix, 'bin'), { recursive: true })
     copyFileSync(bun, join(prefix, 'bin', 'bun'))

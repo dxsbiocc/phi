@@ -53,7 +53,6 @@ export async function createSessionShakeFixture(): Promise<
           '--no-extensions',
           '--no-skills',
           '--no-rules',
-          '--no-tools',
           '--no-title',
           '--no-prewalk',
           '--no-lsp',

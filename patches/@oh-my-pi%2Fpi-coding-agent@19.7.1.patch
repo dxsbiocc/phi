@@ -1,0 +1,328 @@
+diff --git a/src/async/job-control.ts b/src/async/job-control.ts
+index a64fbd3..a47153c 100644
+--- a/src/async/job-control.ts
++++ b/src/async/job-control.ts
+@@ -131,6 +131,7 @@ export function runningAgentsOutsideJobs(session: ToolSession): AgentActivitySna
+ 	for (const ref of registry.list()) {
+ 		if (ref.kind !== "sub" || ref.status !== "running") continue;
+ 		if (ref.id === selfId || covered.has(ref.id)) continue;
++		if (selfId && !registry.inSameSession(selfId, ref.id)) continue;
+ 		const acceptedAt = staleAccepted.has(ref.id) ? ref.lifecycle?.acceptedAt : undefined;
+ 		out.push({
+ 			id: ref.id,
+diff --git a/src/cursor.ts b/src/cursor.ts
+index 3811cc7..53b7927 100644
+--- a/src/cursor.ts
++++ b/src/cursor.ts
+@@ -728,6 +728,9 @@ function buildTodoSyncResult(
+ 	};
+ }
+ 
++/** Phi: each `wait` is capped by its own safety timeout. */
++const CURSOR_TASK_WAIT_ATTEMPTS = 60;
++
+ export class CursorExecHandlers implements ICursorExecHandlers {
+ 	constructor(private options: CursorExecBridgeOptions) {}
+ 
+@@ -919,6 +922,33 @@ export class CursorExecHandlers implements ICursorExecHandlers {
+ 		return bridgeContext.attach(createToolResultMessage(toolCallId, toolName, result, isError));
+ 	}
+ 
++	/** Phi: Cursor's built-in Task goes through the same tool a model-issued `task` call uses. */
++	async subagent(call: Parameters<NonNullable<ICursorExecHandlers["subagent"]>>[0]) {
++		const spawned = await executeTool(this.options, "task", call.toolCallId, call.args);
++		const text = spawned.content.map(block => (block.type === "text" ? block.text : "")).join("");
++		const job = /^Spawned agent `([^`]+)`/.exec(text)?.[1];
++		if (spawned.isError || !job) return spawned;
++		// Cursor's Task is synchronous: the model ends its turn if it gets back a
++		// job id, so answer with the settled result. `wait` also returns for other
++		// jobs and for messages, so keep going until this job is in the output.
++		const settled: string[] = [];
++		for (let attempt = 0; attempt < CURSOR_TASK_WAIT_ATTEMPTS; attempt++) {
++			const waited = await executeTool(this.options, "wait", `${call.toolCallId}-wait-${attempt}`, {
++				i: "Waiting for the delegated subagent",
++			});
++			const output = waited.content.map(block => (block.type === "text" ? block.text : "")).join("");
++			settled.push(output);
++			if (waited.isError || output.includes(`### ${job} `)) {
++				return { ...spawned, content: [{ type: "text" as const, text: settled.join("\n\n") }], isError: waited.isError };
++			}
++		}
++		return spawned;
++	}
++
++	async subagentAwait(call: Parameters<NonNullable<ICursorExecHandlers["subagentAwait"]>>[0]) {
++		return await executeTool(this.options, "wait", call.toolCallId, call.args);
++	}
++
+ 	async diagnostics(args: Parameters<NonNullable<ICursorExecHandlers["diagnostics"]>>[0]) {
+ 		const toolCallId = decodeToolCallId(args.toolCallId);
+ 		const toolResultMessage = await executeTool(this.options, "lsp", toolCallId, {
+diff --git a/src/eval/session-id.ts b/src/eval/session-id.ts
+index d339b6a..7160da4 100644
+--- a/src/eval/session-id.ts
++++ b/src/eval/session-id.ts
+@@ -1,8 +1,11 @@
+ import type { ToolSession } from "../tools";
+ 
+-export type EvalSessionSource = Pick<ToolSession, "cwd" | "getSessionFile">;
++export type EvalSessionSource = Pick<ToolSession, "cwd" | "getSessionFile" | "getSessionId">;
+ 
+ export function defaultEvalSessionId(session: EvalSessionSource): string {
+ 	const sessionFile = session.getSessionFile?.() ?? undefined;
+-	return sessionFile ? `session:${sessionFile}:cwd:${session.cwd}` : `cwd:${session.cwd}`;
++	if (sessionFile) return `session:${sessionFile}:cwd:${session.cwd}`;
++	// Phi: two in-memory sessions can share one project cwd in the same kernel.
++	const sessionId = session.getSessionId?.() ?? undefined;
++	return sessionId ? `session-id:${sessionId}:cwd:${session.cwd}` : `cwd:${session.cwd}`;
+ }
+diff --git a/src/internal-urls/agent-protocol.ts b/src/internal-urls/agent-protocol.ts
+index 041878a..99a96ed 100644
+--- a/src/internal-urls/agent-protocol.ts
++++ b/src/internal-urls/agent-protocol.ts
+@@ -769,7 +769,14 @@ export class AgentProtocolHandler implements ProtocolHandler {
+ 			? await ensurePersistedRoster(registry, context.sessionFile, storage)
+ 			: undefined;
+ 		const preferredDir = root?.slice(0, -6);
+-		if (!storage) return { dirs: artifactsDirsFromRegistry({ preferredDir }), root };
++		if (!storage) {
++			return {
++				dirs: artifactsDirsFromRegistry(
++					root ? { preferredDir, rootSessionFile: root } : { preferredDir },
++				),
++				root,
++			};
++		}
+ 		const dirs = new Set<string>();
+ 		if (preferredDir) dirs.add(preferredDir);
+ 		for (const ref of registry.list()) {
+diff --git a/src/internal-urls/registry-helpers.ts b/src/internal-urls/registry-helpers.ts
+index 2d97e73..888ea24 100644
+--- a/src/internal-urls/registry-helpers.ts
++++ b/src/internal-urls/registry-helpers.ts
+@@ -8,7 +8,7 @@ import * as fs from "node:fs/promises";
+ import * as path from "node:path";
+ import { isEnoent } from "@oh-my-pi/pi-utils";
+ import { type AgentRef, AgentRegistry, agentTranscriptStorage } from "../registry/agent-registry";
+-import { ensurePersistedRoster, isSessionTreeRef } from "../registry/persisted-agents";
++import { ensurePersistedRoster, isSessionTreeRef, sessionFileBelongsToRoot } from "../registry/persisted-agents";
+ import { CHANGE_JOURNAL_FILE } from "../session/artifacts-dir-entries";
+ import { customSessionStorage, type SessionStorage } from "../session/session-storage";
+ import { listSubSessionFiles } from "../session/sub-sessions";
+@@ -51,6 +51,7 @@ export function resetRegisteredArtifactDirsForTests(): void {
+ export function artifactsDirsFromRegistry(options?: {
+ 	preferredDir?: string;
+ 	diskTranscriptsOnly?: boolean;
++	rootSessionFile?: string;
+ }): string[] {
+ 	const dirs: string[] = [];
+ 	const addDir = (dir: string | null | undefined) => {
+@@ -60,10 +61,20 @@ export function artifactsDirsFromRegistry(options?: {
+ 	if (options?.preferredDir) addDir(options.preferredDir);
+ 	for (const ref of AgentRegistry.global().list()) {
+ 		if (options?.diskTranscriptsOnly && agentTranscriptStorage(ref)) continue;
++		// Phi: a kernel process hosts many roots; model-facing scans may only use
++		// refs whose transcript belongs to the caller's root.
++		if (
++			options?.rootSessionFile &&
++			(!ref.sessionFile || !sessionFileBelongsToRoot(ref.sessionFile, options.rootSessionFile))
++		)
++			continue;
+ 		addDir(ref.session?.sessionManager?.getArtifactsDir());
+ 		if (ref.sessionFile) addDir(ref.sessionFile.slice(0, -6));
+ 	}
+-	for (const dir of extraArtifactsDirs) addDir(dir);
++	for (const dir of extraArtifactsDirs) {
++		if (options?.rootSessionFile) continue;
++		addDir(dir);
++	}
+ 	return dirs;
+ }
+ 
+@@ -97,8 +108,8 @@ export async function sessionFilesFromDisk(
+ 	preferredDir?: string,
+ 	options?: { preserveDuplicates?: boolean },
+ ): Promise<Map<string, string> | Map<string, string[]>> {
+-	const dirs = artifactsDirsFromRegistry({ diskTranscriptsOnly: true });
+-	if (preferredDir) dirs.unshift(preferredDir);
++	// Phi: a caller-provided root is an isolation boundary, not merely a search preference.
++	const dirs = preferredDir ? [preferredDir] : artifactsDirsFromRegistry({ diskTranscriptsOnly: true });
+ 	const listings = new Map<string, Promise<Dirent[] | null>>();
+ 	const list = (dir: string, depth: number): Promise<Dirent[] | null> => {
+ 		let listing = listings.get(dir);
+@@ -186,7 +197,10 @@ export function isTranscriptRefInScope(
+ 	root: string | undefined,
+ 	storage: SessionStorage | undefined,
+ ): boolean {
+-	return agentTranscriptStorage(ref) === storage && (!storage || (root !== undefined && isSessionTreeRef(ref, root)));
++	if (agentTranscriptStorage(ref) !== storage) return false;
++	if (storage) return root !== undefined && isSessionTreeRef(ref, root);
++	// Phi: transcripts of other sessions in this process are not readable here.
++	return !root || Boolean(ref.sessionFile && sessionFileBelongsToRoot(ref.sessionFile, root));
+ }
+ 
+ /** Directory entries of `dir`, or null when it is missing or not a directory. */
+diff --git a/src/irc/messaging.ts b/src/irc/messaging.ts
+index 7c5917e..32efae9 100644
+--- a/src/irc/messaging.ts
++++ b/src/irc/messaging.ts
+@@ -49,6 +49,10 @@ export async function executeSend(
+ 	if (to === senderId)
+ 		return coordinationErrorResult("Cannot send a message to yourself.", { op: "send", from: senderId, to });
+ 	const isBroadcast = to === "all";
++	// Phi: other sessions in this process are not peers.
++	if (!isBroadcast && registry.get(to) && registry.get(senderId) && !registry.inSameSession(senderId, to)) {
++		return coordinationErrorResult(`Unknown agent "${to}".`, { op: "send", from: senderId, to });
++	}
+ 	// A subagent's broadcast wakes every live peer for news that is almost never
+ 	// theirs; it messages the one agent that can answer instead.
+ 	if (isBroadcast && registry.get(senderId)?.kind !== "main")
+diff --git a/src/registry/agent-registry.ts b/src/registry/agent-registry.ts
+index 59922fb..9adc50c 100644
+--- a/src/registry/agent-registry.ts
++++ b/src/registry/agent-registry.ts
+@@ -9,6 +9,7 @@
+  * revival) and are only removed on explicit release/teardown.
+  */
+ 
++import * as path from "node:path";
+ import { logger } from "@oh-my-pi/pi-utils";
+ import type { MCPToolGrant } from "../mcp/manager";
+ import { type AgentSessionHandle, isLocalAgentSession } from "../session/agent-session-handle";
+@@ -234,6 +235,8 @@ export interface AgentRegistryApi {
+ 	list(): readonly AgentRef[];
+ 	/** Every alive non-advisor agent except `id`. */
+ 	listVisibleTo(id: string): AgentRef[];
++	/** Phi: whether two registered agents belong to the same root session. */
++	inSameSession(firstId: string, secondId: string): boolean;
+ 	/** Whether a ref's claimed running state is corroborated by its attached live session's open run. */
+ 	isRunning(ref: AgentRef): boolean;
+ 	/** Mirror a session's run-state notifications into ref `id`; returns the unsubscribe function. */
+@@ -587,10 +590,47 @@ export class AgentRegistry implements AgentRegistryApi {
+ 	 */
+ 	listVisibleTo(id: string): AgentRef[] {
+ 		return this.list().filter(
+-			ref => ref.id !== id && ref.kind !== "advisor" && (ref.status === "running" || ref.status === "idle"),
++			ref =>
++				ref.id !== id &&
++				ref.kind !== "advisor" &&
++				(ref.status === "running" || ref.status === "idle") &&
++				this.inSameSession(id, ref.id),
+ 		);
+ 	}
+ 
++	/**
++	 * Phi: one kernel process hosts many sessions, so a flat namespace would let
++	 * them reach each other. A main agent and the children stored under its
++	 * session file form one session; an agent that belongs to no main agent stands alone.
++	 */
++	inSameSession(firstId: string, secondId: string): boolean {
++		return this.#sessionOwner(firstId) === this.#sessionOwner(secondId);
++	}
++
++	#sessionOwner(id: string): string {
++		// Walk parentId links first so in-memory/ephemeral sessions without sessionFile stay grouped.
++		const seen = new Set<string>();
++		let currentId: string | undefined = id;
++		while (currentId && !seen.has(currentId)) {
++			seen.add(currentId);
++			const ref = this.#refs.get(currentId);
++			if (!ref) break;
++			if (ref.kind === "main") return ref.id;
++			if (!ref.parentId) break;
++			currentId = ref.parentId;
++		}
++		const file = this.#refs.get(id)?.sessionFile;
++		if (!file) return currentId ?? id;
++		const resolvedFile = path.resolve(file);
++		for (const ref of this.#refs.values()) {
++			if (ref.kind !== "main" || !ref.sessionFile) continue;
++			const resolvedRoot = path.resolve(ref.sessionFile);
++			const prefix = `${resolvedRoot.replace(/\.jsonl$/, "")}${path.sep}`;
++			if (resolvedFile === resolvedRoot || resolvedFile.startsWith(prefix)) return ref.id;
++		}
++		return currentId ?? id;
++	}
++
+ 	/**
+ 	 * Whether a ref's claimed running state is corroborated by its attached live session:
+ 	 * its run is open, streaming or paused until a job, child or peer message resumes it.
+diff --git a/src/session/eval-runner.ts b/src/session/eval-runner.ts
+index 430a041..202d7cc 100644
+--- a/src/session/eval-runner.ts
++++ b/src/session/eval-runner.ts
+@@ -167,6 +167,7 @@ export class EvalRunner {
+ 		return defaultEvalSessionId({
+ 			cwd: this.#host.sessionManager.getCwd(),
+ 			getSessionFile: () => this.#host.sessionManager.getSessionFile() ?? null,
++			getSessionId: () => this.#host.sessionManager.getSessionId?.() ?? null,
+ 		});
+ 	}
+ 
+diff --git a/src/task/output-manager.ts b/src/task/output-manager.ts
+index f57fb84..719b9b9 100644
+--- a/src/task/output-manager.ts
++++ b/src/task/output-manager.ts
+@@ -14,6 +14,7 @@
+ import * as fs from "node:fs/promises";
+ import * as path from "node:path";
+ import { isWindowsReservedBasename } from "@oh-my-pi/pi-utils";
++import { AgentRegistry } from "../registry/agent-registry";
+ import { ADVISOR_TRANSCRIPT_STEM, JSONL_SUFFIX } from "../advisor/transcript-names";
+ import type { Settings } from "../config/settings";
+ import { RESERVED_AGENT_IDS } from "../session/artifacts-dir-entries";
+@@ -132,12 +133,13 @@ export class AgentOutputManager {
+ 	 */
+ 	#allocateUnique(id: string): string {
+ 		let candidate = id;
++		// Phi: the agent registry is per process, and one process hosts many sessions.
++		const inUse = (name: string): boolean =>
++			this.#taken.has(name.toLowerCase()) ||
++			(!this.#parentPrefix && isWindowsReservedBasename(name)) ||
++			AgentRegistry.global().get(this.#parentPrefix ? `${this.#parentPrefix}.${name}` : name) !== undefined;
+ 		// Windows cannot create `CON.jsonl` or `CON/`; a prefixed id `<parent>.<name>` is never a device name.
+-		for (
+-			let n = 2;
+-			this.#taken.has(candidate.toLowerCase()) || (!this.#parentPrefix && isWindowsReservedBasename(candidate));
+-			n++
+-		) {
++		for (let n = 2; inUse(candidate); n++) {
+ 			candidate = `${id}-${n}`;
+ 		}
+ 		this.#taken.add(candidate.toLowerCase());
+diff --git a/src/thread/services/agents-protocol.ts b/src/thread/services/agents-protocol.ts
+index 635bad1..8f5acdb 100644
+--- a/src/thread/services/agents-protocol.ts
++++ b/src/thread/services/agents-protocol.ts
+@@ -52,6 +52,7 @@ export type AgentRegistryProtocol = {
+ 	get: RpcMethod<[id: string], AgentRef | undefined>;
+ 	list: RpcMethod<[], readonly AgentRef[]>;
+ 	listVisibleTo: RpcMethod<[id: string], AgentRef[]>;
++	inSameSession: RpcMethod<[firstId: string, secondId: string], boolean>;
+ 	isRunning: RpcMethod<[ref: AgentRef], boolean>;
+ 	/** One forwarding subscription per worker; returns a sync unsubscribe. */
+ 	subscribe: RpcMethod<[listener: RegistryListener], () => void>;
+diff --git a/src/thread/services/agents-remote.ts b/src/thread/services/agents-remote.ts
+index f970cb8..32540f5 100644
+--- a/src/thread/services/agents-remote.ts
++++ b/src/thread/services/agents-remote.ts
+@@ -95,6 +95,7 @@ export class RemoteAgentRegistry
+ 		get: "callSync",
+ 		list: "callSync",
+ 		listVisibleTo: "callSync",
++		inSameSession: "callSync",
+ 		isRunning: "callSync",
+ 	})
+ 	implements AgentRegistryApi
+diff --git a/src/thread/services/agents.ts b/src/thread/services/agents.ts
+index b00b323..62431b9 100644
+--- a/src/thread/services/agents.ts
++++ b/src/thread/services/agents.ts
+@@ -322,6 +322,7 @@ function serveRegistry(bridge: MainSessionBridge): RpcServe<AgentRegistry, Agent
+ 		get: (registry, id) => registry.get(id),
+ 		list: registry => registry.list(),
+ 		listVisibleTo: (registry, id) => registry.listVisibleTo(id),
++		inSameSession: (registry, firstId, secondId) => registry.inSameSession(firstId, secondId),
+ 		isRunning: (registry, ref) => registry.isRunning(ref),
+ 		subscribe: (registry, listener: RegistryListener) =>
+ 			bridge.forward(listener, forward => registry.onChange(forward)),

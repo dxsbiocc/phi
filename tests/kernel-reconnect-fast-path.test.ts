@@ -37,7 +37,7 @@ const helperMarker = {
 function fakeLaunchedRemote(id: string): LaunchedRemoteKernel {
   const greeting: KernelHelloResult = {
     protocol: { major: 1, minor: 2 },
-    kernel: { version: '0.2.13', ompVersion: '18.10.3' },
+    kernel: { version: '0.2.13', ompVersion: '19.7.1' },
     kernelInstanceId: id,
     controllerGeneration: 1,
     capabilities: [],
@@ -346,7 +346,7 @@ test('reattachRemoteKernel with skipSubscribe: true skips redundant events.subsc
   let subscribeCalls = 0
   const core = new KernelProtocolCore({
     kernelVersion: '0.2.13',
-    ompVersion: '18.10.3',
+    ompVersion: '19.7.1',
     kernelInstanceId: 'stable-kernel',
     disconnectPolicy: 'wait-for-reconnect',
     handlers: {
@@ -466,7 +466,7 @@ test('KernelSessionFactory.reopenHostSessions skips session.open and syncSession
         client,
         greeting: {
           protocol: { major: 1, minor: 2 },
-          kernel: { version: '0.2.13', ompVersion: '18.10.3' },
+          kernel: { version: '0.2.13', ompVersion: '19.7.1' },
           kernelInstanceId: instanceId,
           controllerGeneration: launchIndex,
           capabilities: [],
@@ -586,7 +586,7 @@ test('KernelSessionFactory.reopenHostSessions retries SESSION_BUSY with bounded 
         client,
         greeting: {
           protocol: { major: 1, minor: 2 },
-          kernel: { version: '0.2.13', ompVersion: '18.10.3' },
+          kernel: { version: '0.2.13', ompVersion: '19.7.1' },
           kernelInstanceId: 'kernel-busy-1',
           controllerGeneration: launchIndex,
           capabilities: [],
@@ -706,7 +706,7 @@ test('KernelSessionFactory.reopenHostSessions aborts SESSION_BUSY retry sleep im
         client,
         greeting: {
           protocol: { major: 1, minor: 2 },
-          kernel: { version: '0.2.13', ompVersion: '18.10.3' },
+          kernel: { version: '0.2.13', ompVersion: '19.7.1' },
           kernelInstanceId: 'kernel-busy-abort',
           controllerGeneration: launchIndex,
           capabilities: [],
@@ -820,7 +820,7 @@ test('memory session lost on reconnect settles unknown without calling session.o
         client,
         greeting: {
           protocol: { major: 1, minor: 3 },
-          kernel: { version: '0.2.13', ompVersion: '18.10.3' },
+          kernel: { version: '0.2.13', ompVersion: '19.7.1' },
           kernelInstanceId: instanceId,
           controllerGeneration: launchIndex,
           capabilities: [],

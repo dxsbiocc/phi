@@ -146,7 +146,7 @@ test('A19 desktop route adopts all current history shapes, preserves originals a
       client,
       greeting: {
         protocol: { major: 1, minor: 0 },
-        kernel: { version: '0.1.0', ompVersion: '18.10.3' },
+        kernel: { version: '0.1.0', ompVersion: '19.7.1' },
         kernelInstanceId: 'candidate-history-kernel',
         controllerGeneration: 1,
         capabilities: ['session.adopt'],
@@ -263,7 +263,7 @@ test('A19 desktop route maps all RPC-era samples to adoption or reasoned read-on
       client,
       greeting: {
         protocol: { major: 1, minor: 0 },
-        kernel: { version: '0.1.0', ompVersion: '18.10.3' },
+        kernel: { version: '0.1.0', ompVersion: '19.7.1' },
         kernelInstanceId: 'candidate-remote-history',
         controllerGeneration: 1,
         capabilities: ['session.adopt'],
@@ -306,7 +306,7 @@ test('A19 desktop route maps all RPC-era samples to adoption or reasoned read-on
       durableSessionKey: remoteOmpDurableSessionKey(scope, phi.sessionId),
       ompSessionId: `omp-${kind}`,
       journalBasename: `${kind}.jsonl`,
-      ompVersion: '18.10.3'
+      ompVersion: '19.7.1'
     }
     if (kind === 'recovery-error') {
       const manifest = {

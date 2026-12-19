@@ -94,7 +94,7 @@ async function fixture(
       durableSessionKey: remoteOmpDurableSessionKey(scope, session.sessionId),
       ompSessionId: 'omp-delete-1',
       journalBasename: 'omp-delete-1.jsonl',
-      ompVersion: '18.10.3',
+      ompVersion: '19.7.1',
       checkpoint: { leafId: 'entry-1', verifiedAt: '2026-10-21T00:00:00.000Z' }
     })
     await run({ sessionId: session.sessionId, project, binding })

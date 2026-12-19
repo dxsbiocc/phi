@@ -58,11 +58,11 @@ function cacheTagHash(value: string): string {
   return multiplyFold(seed ^ BigInt(bytes.length), SECRETS[4]).toString(16)
 }
 
-/** Default-registry cache-v1 layout, tested only against the exact pinned Bun 1.3.14 runtime. */
+/** Default-registry cache-v1 layout, tested only against the exact pinned Bun 1.4.5 runtime. */
 export function bunCachePackagePath(name: string, version: string, bunVersion: string): string {
-  if (bunVersion !== '1.3.14')
+  if (bunVersion !== '1.4.5')
     throw new Error(
-      `Bun application: offline cache ABI is unsupported for Bun ${bunVersion}; requires managed Bun 1.3.14`
+      `Bun application: offline cache ABI is unsupported for Bun ${bunVersion}; requires managed Bun 1.4.5`
     )
   const parsed = parse(version)
   if (!parsed) throw new Error('Bun application: invalid locked package version')

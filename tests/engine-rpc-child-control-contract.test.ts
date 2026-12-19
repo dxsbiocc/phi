@@ -16,8 +16,8 @@ test(
     assert.equal(main.isStreaming, false)
     assert.equal(
       main.hasPendingAsyncWork,
-      false,
-      'owned acknowledgements suppress automatic wake without stopping children'
+      true,
+      'running subagent children remain wake sources in OMP 19.7 even when job completion delivery is suppressed'
     )
     const running = await f.list()
     assert.deepEqual(running.map((child) => child.id).sort(), ['control-a', 'control-b'])

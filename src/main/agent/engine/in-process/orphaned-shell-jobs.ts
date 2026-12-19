@@ -205,12 +205,16 @@ function execContainerCli(
   env?: NodeJS.ProcessEnv
 ): Promise<string | undefined> {
   return new Promise((resolve) => {
-    execFile(
-      binary,
-      [...args],
-      { maxBuffer: 512 * 1024, timeout: timeoutMs, encoding: 'utf8', env: containerCliEnv(env) },
-      (error, stdout) => resolve(error ? undefined : stdout)
-    )
+    try {
+      execFile(
+        binary,
+        [...args],
+        { maxBuffer: 512 * 1024, timeout: timeoutMs, encoding: 'utf8', env: containerCliEnv(env) },
+        (error, stdout) => resolve(error ? undefined : stdout)
+      )
+    } catch {
+      resolve(undefined)
+    }
   })
 }
 
@@ -394,7 +398,7 @@ export async function listShellJobsForSession(options: {
   const runningJobs = options.manager?.getRunningJobs?.() ?? []
   const trackedToolCallIds = new Set<string>()
   for (const job of runningJobs) {
-    const callId = extractAsyncJobToolCallId(job)
+    const callId = extractAsyncJobToolCallId(job, options.sessionId)
     if (callId) trackedToolCallIds.add(callId)
   }
   const orphans = await listOrphanedSessionShellJobs({
@@ -425,7 +429,7 @@ export async function cancelShellJobForSession(options: {
     await cleanupCancelledShellJob({
       sessionId: options.sessionId,
       pids,
-      toolCallId: extractAsyncJobToolCallId(job),
+      toolCallId: extractAsyncJobToolCallId(job, options.sessionId),
       noOtherRunningJobs: (options.manager.getRunningJobs?.() ?? []).length === 0,
       isStreaming: options.isStreaming
     })

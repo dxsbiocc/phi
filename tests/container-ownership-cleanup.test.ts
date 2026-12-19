@@ -332,8 +332,7 @@ test('integration: createSession -> bash async nested script calling docker run 
       execute: (id: string, args: Record<string, unknown>) => Promise<unknown>
     }
     await bashTool.execute('tc-docker-bg', {
-      command: `sh ${scriptPath}`,
-      async: true
+      command: `sh ${scriptPath} &`
     })
 
     const deadline = Date.now() + 5000
@@ -370,8 +369,7 @@ test('integration: createSession -> bash async nested script calling docker run 
     // Launch a SECOND concurrent async bash job calling docker run in the same session,
     // then cancel ONLY the first job -> only container #1 should stop/remove, container #2 stays alive!
     await bashTool.execute('tc-docker-bg-2', {
-      command: `sh ${scriptPath}`,
-      async: true
+      command: `sh ${scriptPath} &`
     })
     const deadline2 = Date.now() + 5000
     while (Date.now() < deadline2) {
