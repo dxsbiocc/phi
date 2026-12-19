@@ -99,6 +99,59 @@ async function readExitCodeStatus(
  * when the job died without recording one (time limit, out of memory, cancelled) does the
  * scheduler's state decide.
  */
+const LSF_ACTIVE_STATES = new Set(['PEND', 'RUN', 'PROV', 'PSUSP', 'USUSP', 'SSUSP'])
+
+async function readLsfJobStatus(
+  session: RemoteSshSession,
+  jobId: string,
+  remoteRunDir: string
+): Promise<RemoteRunStatus> {
+  const query = await session.exec(`bjobs -noheader -o stat ${shellQuote(jobId)} 2>/dev/null`)
+  const stat = query.stdout.trim().split(/\s+/)[0]?.toUpperCase()
+  if (query.code === 0 && stat && LSF_ACTIVE_STATES.has(stat)) return { outcome: 'running' }
+  const exit = await readExitCodeStatus(session, remoteRunDir)
+  if (exit) return exit
+  if (stat === 'DONE') return { outcome: 'completed', exitCode: 0 }
+  if (stat === 'EXIT') return { outcome: 'failed', detail: 'EXIT' }
+  return { outcome: 'lost', detail: stat || 'LSF job no longer visible' }
+}
+
+async function readSgeJobStatus(
+  session: RemoteSshSession,
+  jobId: string,
+  remoteRunDir: string
+): Promise<RemoteRunStatus> {
+  // SGE requires `qstat -j <jobId>` (bare `qstat <jobId>` is invalid in Grid Engine).
+  const query = await session.exec(`qstat -j ${shellQuote(jobId)} >/dev/null 2>&1`)
+  if (query.code === 0) return { outcome: 'running' }
+  return (
+    (await readExitCodeStatus(session, remoteRunDir)) ?? {
+      outcome: 'lost',
+      detail: `sge job ${jobId} exited without exit_code`
+    }
+  )
+}
+
+async function readPbsJobStatus(
+  session: RemoteSshSession,
+  scheduler: 'pbspro' | 'pbs',
+  jobId: string,
+  remoteRunDir: string
+): Promise<RemoteRunStatus> {
+  // pbspro | pbs: prefer `qstat -f` job_state parsing to avoid false positives on job/user names.
+  const query = await session.exec(`qstat -f ${shellQuote(jobId)} 2>/dev/null`)
+  if (query.code === 0 && query.stdout.trim().length > 0) {
+    const state = /^\s*job_state\s*=\s*([A-Z])/m.exec(query.stdout)?.[1]
+    if (!state || (state !== 'C' && state !== 'F')) return { outcome: 'running' }
+  }
+  return (
+    (await readExitCodeStatus(session, remoteRunDir)) ?? {
+      outcome: 'lost',
+      detail: `${scheduler} job ${jobId} exited without exit_code`
+    }
+  )
+}
+
 async function readBatchJobStatus(
   session: RemoteSshSession,
   scheduler: ClusterSchedulerKind,
@@ -109,52 +162,13 @@ async function readBatchJobStatus(
     if (slurm.outcome === 'running') return slurm
     return (await readExitCodeStatus(session, handle.remoteRunDir)) ?? slurm
   }
-
   const jobId = handle.jobId
   if (!jobId || !SAFE_CLUSTER_JOB_ID_RE.test(jobId)) {
     return { outcome: 'lost', detail: `invalid ${scheduler} job id` }
   }
-
-  if (scheduler === 'lsf') {
-    const query = await session.exec(`bjobs -noheader -o stat ${shellQuote(jobId)} 2>/dev/null`)
-    const stat = query.stdout.trim().split(/\s+/)[0]?.toUpperCase()
-    if (
-      query.code === 0 &&
-      (stat === 'PEND' ||
-        stat === 'RUN' ||
-        stat === 'PROV' ||
-        stat === 'PSUSP' ||
-        stat === 'USUSP' ||
-        stat === 'SSUSP')
-    ) {
-      return { outcome: 'running' }
-    }
-    const exit = await readExitCodeStatus(session, handle.remoteRunDir)
-    if (exit) return exit
-    if (stat === 'DONE') return { outcome: 'completed', exitCode: 0 }
-    if (stat === 'EXIT') return { outcome: 'failed', detail: 'EXIT' }
-    return { outcome: 'lost', detail: stat || 'LSF job no longer visible' }
-  }
-
-  if (scheduler === 'sge') {
-    // SGE requires `qstat -j <jobId>` (bare `qstat <jobId>` is invalid in Grid Engine).
-    const query = await session.exec(`qstat -j ${shellQuote(jobId)} >/dev/null 2>&1`)
-    if (query.code === 0) return { outcome: 'running' }
-    const exit = await readExitCodeStatus(session, handle.remoteRunDir)
-    if (exit) return exit
-    return { outcome: 'lost', detail: `sge job ${jobId} exited without exit_code` }
-  }
-
-  // pbspro | pbs: prefer `qstat -f` job_state parsing to avoid false positives on job/user names.
-  const query = await session.exec(`qstat -f ${shellQuote(jobId)} 2>/dev/null`)
-  if (query.code === 0 && query.stdout.trim().length > 0) {
-    const stateMatch = /^\s*job_state\s*=\s*([A-Z])/m.exec(query.stdout)
-    const state = stateMatch?.[1]
-    if (!state || (state !== 'C' && state !== 'F')) return { outcome: 'running' }
-  }
-  const exit = await readExitCodeStatus(session, handle.remoteRunDir)
-  if (exit) return exit
-  return { outcome: 'lost', detail: `${scheduler} job ${jobId} exited without exit_code` }
+  if (scheduler === 'lsf') return readLsfJobStatus(session, jobId, handle.remoteRunDir)
+  if (scheduler === 'sge') return readSgeJobStatus(session, jobId, handle.remoteRunDir)
+  return readPbsJobStatus(session, scheduler, jobId, handle.remoteRunDir)
 }
 
 async function signalBatchJob(

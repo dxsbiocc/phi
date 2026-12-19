@@ -83,51 +83,60 @@ async function bounded<T>(operation: Promise<T>, timeoutMs: number): Promise<T> 
   }
 }
 
+function optionalBinPath(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 && trimmed.length <= 512 ? trimmed : undefined
+}
+
+function normalizedRootOverride(
+  raw: unknown
+): RemoteDoctorOptions['runtimeRootOverride'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const rec = raw as Record<string, unknown>
+  if (rec.source !== 'host' && rec.source !== 'project') return undefined
+  return {
+    source: rec.source,
+    ...(typeof rec.configured === 'string' ? { configured: rec.configured } : {})
+  }
+}
+
+const VALID_SCOPES = new Set(['connection', 'workspace', 'full'])
+const VALID_CONTROLLERS = new Set(['login', 'sbatch', 'batch'])
+const VALID_RUNTIMES = new Set(['singularity', 'conda', 'docker'])
+
+function optionalEnum<T extends string>(
+  value: unknown,
+  allowed: ReadonlySet<string>
+): T | undefined {
+  return typeof value === 'string' && allowed.has(value) ? (value as T) : undefined
+}
+
 function normalizedOptions(input: unknown): RemoteDoctorOptions {
   const value = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
-  const rootOverride =
-    value.runtimeRootOverride && typeof value.runtimeRootOverride === 'object'
-      ? (value.runtimeRootOverride as Record<string, unknown>)
-      : undefined
+  const nextflowBin = optionalBinPath(value.nextflowBin)
+  const containerRuntimeBin = optionalBinPath(value.containerRuntimeBin)
+  const micromambaBin = optionalBinPath(value.micromambaBin)
+  const runtimeRootOverride = normalizedRootOverride(value.runtimeRootOverride)
+  const scope = optionalEnum<NonNullable<RemoteDoctorOptions['scope']>>(value.scope, VALID_SCOPES)
+  const controller = optionalEnum<NonNullable<RemoteDoctorOptions['controller']>>(
+    value.controller,
+    VALID_CONTROLLERS
+  )
+  const runtime = optionalEnum<NonNullable<RemoteDoctorOptions['runtime']>>(
+    value.runtime,
+    VALID_RUNTIMES
+  )
   return {
-    ...(value.scope === 'connection' || value.scope === 'workspace' || value.scope === 'full'
-      ? { scope: value.scope }
-      : {}),
+    ...(scope ? { scope } : {}),
     ...(isRemoteScheduler(value.scheduler) ? { scheduler: value.scheduler } : {}),
-    ...(value.controller === 'login' ||
-    value.controller === 'sbatch' ||
-    value.controller === 'batch'
-      ? { controller: value.controller }
-      : {}),
-    ...(value.runtime === 'singularity' || value.runtime === 'conda' || value.runtime === 'docker'
-      ? { runtime: value.runtime }
-      : {}),
-    ...(typeof value.nextflowBin === 'string' &&
-    value.nextflowBin.trim().length > 0 &&
-    value.nextflowBin.trim().length <= 512
-      ? { nextflowBin: value.nextflowBin.trim() }
-      : {}),
-    ...(typeof value.containerRuntimeBin === 'string' &&
-    value.containerRuntimeBin.trim().length > 0 &&
-    value.containerRuntimeBin.trim().length <= 512
-      ? { containerRuntimeBin: value.containerRuntimeBin.trim() }
-      : {}),
-    ...(typeof value.micromambaBin === 'string' &&
-    value.micromambaBin.trim().length > 0 &&
-    value.micromambaBin.trim().length <= 512
-      ? { micromambaBin: value.micromambaBin.trim() }
-      : {}),
+    ...(controller ? { controller } : {}),
+    ...(runtime ? { runtime } : {}),
+    ...(nextflowBin ? { nextflowBin } : {}),
+    ...(containerRuntimeBin ? { containerRuntimeBin } : {}),
+    ...(micromambaBin ? { micromambaBin } : {}),
     ...(value.refreshCapabilities === true ? { refreshCapabilities: true } : {}),
-    ...(rootOverride && (rootOverride.source === 'host' || rootOverride.source === 'project')
-      ? {
-          runtimeRootOverride: {
-            source: rootOverride.source,
-            ...(typeof rootOverride.configured === 'string'
-              ? { configured: rootOverride.configured }
-              : {})
-          }
-        }
-      : {})
+    ...(runtimeRootOverride ? { runtimeRootOverride } : {})
   }
 }
 

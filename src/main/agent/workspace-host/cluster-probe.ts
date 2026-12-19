@@ -233,6 +233,22 @@ function parseInsideJob(
   return { scheduler: rawScheduler, jobId }
 }
 
+function parseQueueRow(raw: string): RemoteHostClusterQueueSummary | undefined {
+  const [rawName = '', rawDefault = '0', rawCpus = '', rawMem = '', rawTime = ''] = raw.split('|')
+  const name = rawName.trim()
+  if (!name) return undefined
+  const maxCpus = parsePositiveInt(rawCpus.trim())
+  const maxMemoryMiB = parsePositiveInt(rawMem.trim())
+  const timeLimit = rawTime.trim() || undefined
+  return {
+    name,
+    ...(rawDefault.trim() === '1' ? { isDefault: true } : {}),
+    ...(maxCpus !== undefined ? { maxCpus } : {}),
+    ...(maxMemoryMiB !== undefined ? { maxMemoryMiB } : {}),
+    ...(timeLimit ? { timeLimit } : {})
+  }
+}
+
 function parseQueues(
   rows: ReadonlyMap<string, string>,
   primaryScheduler?: ClusterSchedulerKind
@@ -245,22 +261,10 @@ function parseQueues(
   for (const prefix of prefixes) {
     for (let i = 0; i < MAX_QUEUES; i++) {
       const raw = rows.get(`${prefix}${i}`)
-      if (!raw) continue
-      const [rawName = '', rawDefault = '0', rawCpus = '', rawMem = '', rawTime = ''] =
-        raw.split('|')
-      const name = rawName.trim()
-      if (!name || seen.has(name)) continue
-      seen.add(name)
-      const maxCpus = parsePositiveInt(rawCpus.trim())
-      const maxMemoryMiB = parsePositiveInt(rawMem.trim())
-      const timeLimit = rawTime.trim() || undefined
-      queues.push({
-        name,
-        ...(rawDefault.trim() === '1' ? { isDefault: true } : {}),
-        ...(maxCpus !== undefined ? { maxCpus } : {}),
-        ...(maxMemoryMiB !== undefined ? { maxMemoryMiB } : {}),
-        ...(timeLimit ? { timeLimit } : {})
-      })
+      const parsed = raw ? parseQueueRow(raw) : undefined
+      if (!parsed || seen.has(parsed.name)) continue
+      seen.add(parsed.name)
+      queues.push(parsed)
     }
     if (queues.length > 0) break
   }
@@ -464,25 +468,31 @@ export function parseClusterCapabilities(
   }
 }
 
+function populateLocalInsideJob(rows: Map<string, string>, env: NodeJS.ProcessEnv): void {
+  const candidates: Array<readonly [ClusterSchedulerKind, string | undefined]> = [
+    ['slurm', env.SLURM_JOB_ID],
+    ['pbs', env.PBS_JOBID],
+    ['lsf', env.LSB_JOBID],
+    ['sge', env.SGE_ROOT ? env.JOB_ID : undefined]
+  ]
+  const active = candidates.find((entry) => Boolean(entry[1]))
+  if (active && active[1]) {
+    rows.set('cluster.inside_job.scheduler', active[0])
+    rows.set('cluster.inside_job.id', active[1])
+  }
+}
+
+function localCmdCapability(present: boolean): RemoteHostCapability {
+  return { state: present ? 'available' : 'unavailable' }
+}
+
 /** Fast local-host cluster detection using env vars and PATH lookup (no slow cluster RPC). */
 export function detectLocalClusterCapabilities(
   hasCommand: (name: string) => boolean,
   env: NodeJS.ProcessEnv = process.env
 ): RemoteHostClusterCapabilities {
   const rows = new Map<string, string>()
-  if (env.SLURM_JOB_ID) {
-    rows.set('cluster.inside_job.scheduler', 'slurm')
-    rows.set('cluster.inside_job.id', env.SLURM_JOB_ID)
-  } else if (env.PBS_JOBID) {
-    rows.set('cluster.inside_job.scheduler', 'pbs')
-    rows.set('cluster.inside_job.id', env.PBS_JOBID)
-  } else if (env.LSB_JOBID) {
-    rows.set('cluster.inside_job.scheduler', 'lsf')
-    rows.set('cluster.inside_job.id', env.LSB_JOBID)
-  } else if (env.SGE_ROOT && env.JOB_ID) {
-    rows.set('cluster.inside_job.scheduler', 'sge')
-    rows.set('cluster.inside_job.id', env.JOB_ID)
-  }
+  populateLocalInsideJob(rows, env)
 
   const hasSbatch = hasCommand('sbatch')
   rows.set('cluster.scheduler.slurm.available', hasSbatch ? '1' : '0')
@@ -494,15 +504,12 @@ export function detectLocalClusterCapabilities(
 
   return parseClusterCapabilities(rows, {
     slowComplete: true,
-    moduleCapability: hasCommand('modulecmd') ? { state: 'available' } : { state: 'unavailable' },
+    moduleCapability: localCmdCapability(hasCommand('modulecmd')),
     containerRuntimes: {
-      docker: hasCommand('docker') ? { state: 'available' } : { state: 'unavailable' },
-      singularity: hasCommand('singularity') ? { state: 'available' } : { state: 'unavailable' },
-      apptainer: hasCommand('apptainer') ? { state: 'available' } : { state: 'unavailable' }
+      docker: localCmdCapability(hasCommand('docker')),
+      singularity: localCmdCapability(hasCommand('singularity')),
+      apptainer: localCmdCapability(hasCommand('apptainer'))
     },
-    condaCapability:
-      hasCommand('conda') || hasCommand('micromamba')
-        ? { state: 'available' }
-        : { state: 'unavailable' }
+    condaCapability: localCmdCapability(hasCommand('conda') || hasCommand('micromamba'))
   })
 }

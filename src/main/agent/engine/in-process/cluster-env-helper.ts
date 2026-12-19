@@ -87,6 +87,60 @@ export function resolveSavedHpcSettings(
   return undefined
 }
 
+function resolveSshClusterEnv(
+  record: Record<string, unknown>,
+  agentDir: string
+): ClusterExecutionEnvContext | undefined {
+  const remoteProject = isRecord(record.remoteProject) ? record.remoteProject : undefined
+  const projectId =
+    (remoteProject ? readStringField(remoteProject, ['projectId']) : undefined) ??
+    readStringField(record, ['projectId'])
+  const hostProfileId =
+    (remoteProject
+      ? readStringField(remoteProject, ['hostProfileId', 'remoteHostProfileId'])
+      : undefined) ?? readStringField(record, ['hostProfileId', 'remoteHostProfileId'])
+  const projectRoot =
+    (remoteProject
+      ? readStringField(remoteProject, ['canonicalRoot', 'remoteRoot', 'projectRoot', 'cwd'])
+      : undefined) ?? readStringField(record, ['remoteRoot', 'projectRoot'])
+  const profile = hostProfileId ? getRemoteHostProfile(hostProfileId, agentDir) : undefined
+  const capabilityProfile =
+    profile && projectRoot
+      ? readCapabilityProfile({ hostAlias: profile.hostAlias, projectRoot }, { agentDir })
+      : undefined
+  const hpcSettings = resolveSavedHpcSettings(projectId, hostProfileId, projectRoot)
+  return buildClusterExecutionEnvContext({
+    target: 'remote',
+    ...(capabilityProfile ? { capabilityProfile } : {}),
+    ...(hpcSettings ? { hpcSettings } : {})
+  })
+}
+
+function resolveLocalClusterEnv(
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  customHasCommand?: (name: string) => boolean
+): ClusterExecutionEnvContext | undefined {
+  if (platform === 'win32') return undefined
+  if (!customHasCommand && platform === process.platform) {
+    const key = localClusterCacheKey(env)
+    const now = Date.now()
+    if (localClusterCache && localClusterCache.key === key && localClusterCache.expiresAt > now) {
+      return buildClusterExecutionEnvContext({ target: 'local', cluster: localClusterCache.value })
+    }
+    const checker = platform === 'linux' ? createPathCommandChecker(env.PATH) : () => false
+    const localCluster = detectLocalClusterCapabilities(checker, env)
+    localClusterCache = { key, expiresAt: now + LOCAL_CLUSTER_CACHE_TTL_MS, value: localCluster }
+    return buildClusterExecutionEnvContext({ target: 'local', cluster: localCluster })
+  }
+  const hasCommand =
+    customHasCommand ?? (platform === 'linux' ? createPathCommandChecker(env.PATH) : () => false)
+  return buildClusterExecutionEnvContext({
+    target: 'local',
+    cluster: detectLocalClusterCapabilities(hasCommand, env)
+  })
+}
+
 export function resolveSessionClusterExecutionEnv(input: {
   record: Record<string, unknown>
   agentDir: string
@@ -95,62 +149,12 @@ export function resolveSessionClusterExecutionEnv(input: {
   env?: NodeJS.ProcessEnv
   hasCommand?: (name: string) => boolean
 }): ClusterExecutionEnvContext | undefined {
-  const { record, agentDir, isSshHost } = input
-  if (isSshHost) {
-    const remoteProject = isRecord(record.remoteProject) ? record.remoteProject : undefined
-    const projectId =
-      (remoteProject ? readStringField(remoteProject, ['projectId']) : undefined) ??
-      readStringField(record, ['projectId'])
-    const hostProfileId =
-      (remoteProject
-        ? readStringField(remoteProject, ['hostProfileId', 'remoteHostProfileId'])
-        : undefined) ?? readStringField(record, ['hostProfileId', 'remoteHostProfileId'])
-    const projectRoot =
-      (remoteProject
-        ? readStringField(remoteProject, ['canonicalRoot', 'remoteRoot', 'projectRoot', 'cwd'])
-        : undefined) ?? readStringField(record, ['remoteRoot', 'projectRoot'])
-    const profile = hostProfileId ? getRemoteHostProfile(hostProfileId, agentDir) : undefined
-    const capabilityProfile =
-      profile && projectRoot
-        ? readCapabilityProfile({ hostAlias: profile.hostAlias, projectRoot }, { agentDir })
-        : undefined
-    const hpcSettings = resolveSavedHpcSettings(projectId, hostProfileId, projectRoot)
-    return buildClusterExecutionEnvContext({
-      target: 'remote',
-      ...(capabilityProfile ? { capabilityProfile } : {}),
-      ...(hpcSettings ? { hpcSettings } : {})
-    })
-  }
-
-  const platform = input.platform ?? process.platform
-  if (platform === 'win32') return undefined
-  const env = input.env ?? process.env
-  const useDefaultCache = !input.hasCommand && platform === process.platform
-  if (useDefaultCache) {
-    const key = localClusterCacheKey(env)
-    const now = Date.now()
-    if (localClusterCache && localClusterCache.key === key && localClusterCache.expiresAt > now) {
-      return buildClusterExecutionEnvContext({
-        target: 'local',
-        cluster: localClusterCache.value
-      })
-    }
-    const checker = platform === 'linux' ? createPathCommandChecker(env.PATH) : () => false
-    const localCluster = detectLocalClusterCapabilities(checker, env)
-    localClusterCache = { key, expiresAt: now + LOCAL_CLUSTER_CACHE_TTL_MS, value: localCluster }
-    return buildClusterExecutionEnvContext({
-      target: 'local',
-      cluster: localCluster
-    })
-  }
-
-  const hasCommand =
-    input.hasCommand ?? (platform === 'linux' ? createPathCommandChecker(env.PATH) : () => false)
-  const localCluster = detectLocalClusterCapabilities(hasCommand, env)
-  return buildClusterExecutionEnvContext({
-    target: 'local',
-    cluster: localCluster
-  })
+  if (input.isSshHost) return resolveSshClusterEnv(input.record, input.agentDir)
+  return resolveLocalClusterEnv(
+    input.platform ?? process.platform,
+    input.env ?? process.env,
+    input.hasCommand
+  )
 }
 
 export function formatMainClusterPromptOption(context: ClusterExecutionEnvContext | undefined): {

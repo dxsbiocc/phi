@@ -13,6 +13,189 @@ interface Props {
   recommendedControllerReason?: string
 }
 
+function HpcControllerFields({
+  value,
+  onChange,
+  recommendedController,
+  recommendedControllerReason,
+  monoInput
+}: {
+  value: HpcDraft
+  onChange: (next: HpcDraft) => void
+  recommendedController?: 'login' | 'batch'
+  recommendedControllerReason?: string
+  monoInput: Record<string, unknown>
+}): React.JSX.Element | null {
+  const slurm = value.scheduler === 'slurm'
+  const isCluster = value.scheduler !== 'local'
+  if (!isCluster) return null
+  const batchControllerValue: HpcDraft['controller'] = slurm ? 'sbatch' : 'batch'
+  const normalizedController: HpcDraft['controller'] = isBatchController(value.controller)
+    ? batchControllerValue
+    : 'login'
+  const batchLabel = slurm
+    ? remoteSetupCopy.submitAsSlurmJob
+    : remoteSetupCopy.submitAsClusterBatchJob(value.scheduler.toUpperCase())
+  const controllerHelp =
+    recommendedControllerReason ??
+    (normalizedController === 'login'
+      ? remoteSetupCopy.loginControllerHelp
+      : slurm
+        ? remoteSetupCopy.slurmControllerHelp
+        : remoteSetupCopy.clusterControllerHelp)
+  return (
+    <>
+      <TextField
+        select
+        size="small"
+        fullWidth
+        label={remoteSetupCopy.nextflowControllerLocation}
+        value={normalizedController}
+        onChange={(event) =>
+          onChange({ ...value, controller: event.target.value as HpcDraft['controller'] })
+        }
+        helperText={controllerHelp}
+      >
+        <MenuItem value="login">
+          {remoteSetupCopy.loginNodeBackground}
+          {recommendedController === 'login' ? remoteSetupCopy.recommendedSuffix : ''}
+        </MenuItem>
+        <MenuItem value={batchControllerValue}>
+          {batchLabel}
+          {recommendedController === 'batch' ? remoteSetupCopy.recommendedSuffix : ''}
+        </MenuItem>
+      </TextField>
+      {isBatchController(value.controller) && (
+        <TextField
+          size="small"
+          fullWidth
+          label={
+            slurm ? remoteSetupCopy.controllerSbatchOptions : remoteSetupCopy.controllerBatchOptions
+          }
+          value={value.controllerOptions}
+          onChange={(event) => onChange({ ...value, controllerOptions: event.target.value })}
+          placeholder={slurm ? '--time=7-00:00:00 --mem=8G' : '-l walltime=48:00:00'}
+          sx={monoInput}
+        />
+      )}
+    </>
+  )
+}
+
+function HpcSchedulerRuntimeRow({
+  value,
+  onChange
+}: {
+  value: HpcDraft
+  onChange: (next: HpcDraft) => void
+}): React.JSX.Element {
+  const slurm = value.scheduler === 'slurm'
+  const isCluster = value.scheduler !== 'local'
+  const tasksHelp = slurm
+    ? remoteSetupCopy.slurmTasksHelp
+    : isCluster
+      ? remoteSetupCopy.clusterTasksHelp
+      : remoteSetupCopy.directTasksHelp
+  return (
+    <Stack direction="row" spacing={1.5}>
+      <TextField
+        select
+        size="small"
+        fullWidth
+        label={remoteSetupCopy.scheduler}
+        value={value.scheduler}
+        onChange={(event) => {
+          const nextScheduler = event.target.value as HpcDraft['scheduler']
+          const nextController: HpcDraft['controller'] =
+            nextScheduler === 'local'
+              ? 'login'
+              : isBatchController(value.controller)
+                ? nextScheduler === 'slurm'
+                  ? 'sbatch'
+                  : 'batch'
+                : value.controller
+          onChange({ ...value, scheduler: nextScheduler, controller: nextController })
+        }}
+        helperText={tasksHelp}
+      >
+        <MenuItem value="slurm">{remoteSetupCopy.slurmCluster}</MenuItem>
+        <MenuItem value="pbspro">{remoteSetupCopy.pbsProCluster}</MenuItem>
+        <MenuItem value="pbs">{remoteSetupCopy.pbsTorqueCluster}</MenuItem>
+        <MenuItem value="lsf">{remoteSetupCopy.lsfCluster}</MenuItem>
+        <MenuItem value="sge">{remoteSetupCopy.sgeCluster}</MenuItem>
+        <MenuItem value="local">{remoteSetupCopy.runDirectlyOnHost}</MenuItem>
+      </TextField>
+      <TextField
+        select
+        size="small"
+        fullWidth
+        label={remoteSetupCopy.softwareEnvironment}
+        value={value.runtime}
+        onChange={(event) =>
+          onChange({ ...value, runtime: event.target.value as HpcDraft['runtime'] })
+        }
+      >
+        <MenuItem value="singularity">Singularity / Apptainer</MenuItem>
+        <MenuItem value="conda">Conda</MenuItem>
+        <MenuItem value="docker">Docker</MenuItem>
+      </TextField>
+    </Stack>
+  )
+}
+
+function HpcClusterQueueFields({
+  value,
+  onChange,
+  monoInput
+}: {
+  value: HpcDraft
+  onChange: (next: HpcDraft) => void
+  monoInput: Record<string, unknown>
+}): React.JSX.Element | null {
+  if (value.scheduler === 'local') return null
+  const slurm = value.scheduler === 'slurm'
+  return (
+    <>
+      <Stack direction="row" spacing={1.5}>
+        <TextField
+          size="small"
+          fullWidth
+          label={remoteSetupCopy.queuePartition}
+          value={value.queue}
+          onChange={(event) => onChange({ ...value, queue: event.target.value })}
+          placeholder={remoteSetupCopy.defaultQueueHelp}
+        />
+        <TextField
+          size="small"
+          fullWidth
+          label={remoteSetupCopy.account}
+          value={value.account}
+          onChange={(event) => onChange({ ...value, account: event.target.value })}
+        />
+      </Stack>
+      <Stack direction="row" spacing={1.5}>
+        <TextField
+          size="small"
+          fullWidth
+          label={slurm ? remoteSetupCopy.extraSbatchOptions : remoteSetupCopy.extraClusterOptions}
+          value={value.clusterOptions}
+          onChange={(event) => onChange({ ...value, clusterOptions: event.target.value })}
+          placeholder="--qos=normal"
+          sx={monoInput}
+        />
+        <TextField
+          size="small"
+          label={remoteSetupCopy.maxQueuedJobs}
+          value={value.queueSize}
+          onChange={(event) => onChange({ ...value, queueSize: event.target.value })}
+          placeholder={remoteSetupCopy.unlimited}
+          sx={{ minWidth: 150 }}
+        />
+      </Stack>
+    </>
+  )
+}
+
 /** Site-specific scheduler, controller and runtime settings for one project binding. */
 export function WrapperHpcSettingsFields({
   value,
@@ -22,12 +205,6 @@ export function WrapperHpcSettingsFields({
   recommendedControllerReason
 }: Props): React.JSX.Element {
   useUiLanguage()
-  const slurm = value.scheduler === 'slurm'
-  const isCluster = value.scheduler !== 'local'
-  const batchControllerValue: HpcDraft['controller'] = slurm ? 'sbatch' : 'batch'
-  const normalizedController: HpcDraft['controller'] = isBatchController(value.controller)
-    ? batchControllerValue
-    : 'login'
   const monoInput = {
     '& input, & textarea': { fontFamily: 'var(--font-mono)', fontSize: '0.8rem' }
   }
@@ -41,149 +218,15 @@ export function WrapperHpcSettingsFields({
           </Typography>
         </Box>
       )}
-      {isCluster && (
-        <TextField
-          select
-          size="small"
-          fullWidth
-          label={remoteSetupCopy.nextflowControllerLocation}
-          value={normalizedController}
-          onChange={(event) =>
-            onChange({ ...value, controller: event.target.value as HpcDraft['controller'] })
-          }
-          helperText={
-            recommendedControllerReason ??
-            (normalizedController === 'login'
-              ? remoteSetupCopy.loginControllerHelp
-              : slurm
-                ? remoteSetupCopy.slurmControllerHelp
-                : remoteSetupCopy.clusterControllerHelp)
-          }
-        >
-          <MenuItem value="login">
-            {recommendedController === 'login'
-              ? `${remoteSetupCopy.loginNodeBackground}${remoteSetupCopy.recommendedSuffix}`
-              : remoteSetupCopy.loginNodeBackground}
-          </MenuItem>
-          <MenuItem value={batchControllerValue}>
-            {recommendedController === 'batch'
-              ? `${slurm ? remoteSetupCopy.submitAsSlurmJob : remoteSetupCopy.submitAsClusterBatchJob(value.scheduler.toUpperCase())}${remoteSetupCopy.recommendedSuffix}`
-              : slurm
-                ? remoteSetupCopy.submitAsSlurmJob
-                : remoteSetupCopy.submitAsClusterBatchJob(value.scheduler.toUpperCase())}
-          </MenuItem>
-        </TextField>
-      )}
-      {isCluster && isBatchController(value.controller) && (
-        <TextField
-          size="small"
-          fullWidth
-          label={
-            slurm ? remoteSetupCopy.controllerSbatchOptions : remoteSetupCopy.controllerBatchOptions
-          }
-          value={value.controllerOptions}
-          onChange={(event) => onChange({ ...value, controllerOptions: event.target.value })}
-          placeholder={slurm ? '--time=7-00:00:00 --mem=8G' : '-l walltime=48:00:00'}
-          sx={monoInput}
-        />
-      )}
-      {!advancedOnly && (
-        <Stack direction="row" spacing={1.5}>
-          <TextField
-            select
-            size="small"
-            fullWidth
-            label={remoteSetupCopy.scheduler}
-            value={value.scheduler}
-            onChange={(event) => {
-              const nextScheduler = event.target.value as HpcDraft['scheduler']
-              const nextController: HpcDraft['controller'] =
-                nextScheduler === 'local'
-                  ? 'login'
-                  : isBatchController(value.controller)
-                    ? nextScheduler === 'slurm'
-                      ? 'sbatch'
-                      : 'batch'
-                    : value.controller
-              onChange({
-                ...value,
-                scheduler: nextScheduler,
-                controller: nextController
-              })
-            }}
-            helperText={
-              slurm
-                ? remoteSetupCopy.slurmTasksHelp
-                : isCluster
-                  ? remoteSetupCopy.clusterTasksHelp
-                  : remoteSetupCopy.directTasksHelp
-            }
-          >
-            <MenuItem value="slurm">{remoteSetupCopy.slurmCluster}</MenuItem>
-            <MenuItem value="pbspro">{remoteSetupCopy.pbsProCluster}</MenuItem>
-            <MenuItem value="pbs">{remoteSetupCopy.pbsTorqueCluster}</MenuItem>
-            <MenuItem value="lsf">{remoteSetupCopy.lsfCluster}</MenuItem>
-            <MenuItem value="sge">{remoteSetupCopy.sgeCluster}</MenuItem>
-            <MenuItem value="local">{remoteSetupCopy.runDirectlyOnHost}</MenuItem>
-          </TextField>
-          <TextField
-            select
-            size="small"
-            fullWidth
-            label={remoteSetupCopy.softwareEnvironment}
-            value={value.runtime}
-            onChange={(event) =>
-              onChange({ ...value, runtime: event.target.value as HpcDraft['runtime'] })
-            }
-          >
-            <MenuItem value="singularity">Singularity / Apptainer</MenuItem>
-            <MenuItem value="conda">Conda</MenuItem>
-            <MenuItem value="docker">Docker</MenuItem>
-          </TextField>
-        </Stack>
-      )}
-      {isCluster && (
-        <>
-          <Stack direction="row" spacing={1.5}>
-            <TextField
-              size="small"
-              fullWidth
-              label={remoteSetupCopy.queuePartition}
-              value={value.queue}
-              onChange={(event) => onChange({ ...value, queue: event.target.value })}
-              placeholder={remoteSetupCopy.defaultQueueHelp}
-            />
-            <TextField
-              size="small"
-              fullWidth
-              label={remoteSetupCopy.account}
-              value={value.account}
-              onChange={(event) => onChange({ ...value, account: event.target.value })}
-            />
-          </Stack>
-          <Stack direction="row" spacing={1.5}>
-            <TextField
-              size="small"
-              fullWidth
-              label={
-                slurm ? remoteSetupCopy.extraSbatchOptions : remoteSetupCopy.extraClusterOptions
-              }
-              value={value.clusterOptions}
-              onChange={(event) => onChange({ ...value, clusterOptions: event.target.value })}
-              placeholder="--qos=normal"
-              sx={monoInput}
-            />
-            <TextField
-              size="small"
-              label={remoteSetupCopy.maxQueuedJobs}
-              value={value.queueSize}
-              onChange={(event) => onChange({ ...value, queueSize: event.target.value })}
-              placeholder={remoteSetupCopy.unlimited}
-              sx={{ minWidth: 150 }}
-            />
-          </Stack>
-        </>
-      )}
+      <HpcControllerFields
+        value={value}
+        onChange={onChange}
+        recommendedController={recommendedController}
+        recommendedControllerReason={recommendedControllerReason}
+        monoInput={monoInput}
+      />
+      {!advancedOnly && <HpcSchedulerRuntimeRow value={value} onChange={onChange} />}
+      <HpcClusterQueueFields value={value} onChange={onChange} monoInput={monoInput} />
       {value.runtime === 'singularity' && (
         <TextField
           size="small"

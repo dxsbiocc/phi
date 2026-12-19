@@ -68,9 +68,22 @@ function present(value: string): string | undefined {
   return trimmed ? trimmed : undefined
 }
 
+function clusterDraftFields(draft: HpcDraft): Partial<RemoteHpcSettings> {
+  if (draft.scheduler === 'local') return {}
+  const queueSize = Number(draft.queueSize)
+  const queue = present(draft.queue)
+  const account = present(draft.account)
+  const clusterOptions = present(draft.clusterOptions)
+  return {
+    ...(queue ? { queue } : {}),
+    ...(account ? { account } : {}),
+    ...(clusterOptions ? { clusterOptions } : {}),
+    ...(Number.isInteger(queueSize) && queueSize > 0 ? { queueSize } : {})
+  }
+}
+
 export function hpcSettingsFromDraft(draft: HpcDraft): RemoteHpcSettings {
   const isCluster = draft.scheduler !== 'local'
-  const queueSize = Number(draft.queueSize)
   const setupCommands = draft.setupText
     .split('\n')
     .map((line) => line.trim())
@@ -81,23 +94,19 @@ export function hpcSettingsFromDraft(draft: HpcDraft): RemoteHpcSettings {
       ? 'batch'
       : draft.controller
   const headOptions = isBatchController(controller) ? present(draft.controllerOptions) : undefined
+  const singularityCacheDir = present(draft.singularityCacheDir)
+  const nextflowBin = present(draft.nextflowBin)
+  const nextflowConfig = present(draft.nextflowConfig)
   return {
     scheduler: draft.scheduler,
     runtime: draft.runtime,
     controller,
     ...(headOptions ? { controllerOptions: headOptions } : {}),
-    ...(isCluster && present(draft.queue) ? { queue: present(draft.queue) } : {}),
-    ...(isCluster && present(draft.account) ? { account: present(draft.account) } : {}),
-    ...(isCluster && present(draft.clusterOptions)
-      ? { clusterOptions: present(draft.clusterOptions) }
-      : {}),
-    ...(isCluster && Number.isInteger(queueSize) && queueSize > 0 ? { queueSize } : {}),
-    ...(present(draft.singularityCacheDir)
-      ? { singularityCacheDir: present(draft.singularityCacheDir) }
-      : {}),
-    ...(present(draft.nextflowBin) ? { nextflowBin: present(draft.nextflowBin) } : {}),
+    ...clusterDraftFields(draft),
+    ...(singularityCacheDir ? { singularityCacheDir } : {}),
+    ...(nextflowBin ? { nextflowBin } : {}),
     ...(setupCommands.length > 0 ? { setupCommands } : {}),
-    ...(draft.nextflowConfig.trim() ? { nextflowConfig: draft.nextflowConfig.trim() } : {})
+    ...(nextflowConfig ? { nextflowConfig } : {})
   }
 }
 
