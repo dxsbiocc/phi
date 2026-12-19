@@ -105,10 +105,10 @@ function PlanRunHeader({
   onStop: () => void
 }): React.JSX.Element {
   const progress = planRunProgress(run)
-  // An unconfirmed launch may still have a live agent: every control waits for it to resolve.
-  const controlsHidden = run.steps.some(
-    (step) => step.status === 'unknown' || step.status === 'launching'
-  )
+  // Run-level controls only exist for live runs, and wait for unconfirmed launches to resolve.
+  const controlsHidden =
+    (run.status !== 'running' && run.status !== 'paused') ||
+    run.steps.some((step) => step.status === 'unknown' || step.status === 'launching')
   const subtitleParts = [
     ...(run.roundIndex !== undefined ? [planCopy.roundBadge(run.roundIndex)] : []),
     planCopy.progress(progress.completed, progress.total),

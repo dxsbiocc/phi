@@ -344,6 +344,26 @@ function PlanTimelineHeaderIcon({
   )
 }
 
+const HEADER_TRAILING_HOVER_SX = {
+  '& [data-phi-plan-header-actions="true"]': {
+    opacity: 0,
+    pointerEvents: 'none',
+    transition: 'opacity 120ms ease',
+    '@media (prefers-reduced-motion: reduce)': { transition: 'none' }
+  },
+  '&:hover [data-phi-plan-header-actions="true"], & [data-phi-plan-header-actions="true"]:has(:focus-visible)':
+    {
+      opacity: 1,
+      pointerEvents: 'auto'
+    },
+  '@media (hover: none)': {
+    '& [data-phi-plan-header-actions="true"]': {
+      opacity: 1,
+      pointerEvents: 'auto'
+    }
+  }
+} as const
+
 export function PlanTimelineHeader({
   tone,
   title,
@@ -377,7 +397,8 @@ export function PlanTimelineHeader({
         bgcolor: expanded ? 'action.hover' : 'transparent',
         borderBottom: expanded ? 1 : 0,
         borderColor: 'divider',
-        '&:hover': onToggle ? { bgcolor: 'action.hover' } : undefined
+        '&:hover': onToggle ? { bgcolor: 'action.hover' } : undefined,
+        ...(trailing ? HEADER_TRAILING_HOVER_SX : null)
       }}
     >
       <PlanTimelineHeaderIcon tone={tone} icon={icon} />
@@ -392,7 +413,11 @@ export function PlanTimelineHeader({
         ) : null}
       </Box>
       {trailing ? (
-        <Box onClick={(event) => event.stopPropagation()} sx={{ display: 'flex', flexShrink: 0 }}>
+        <Box
+          data-phi-plan-header-actions="true"
+          onClick={(event) => event.stopPropagation()}
+          sx={{ display: 'flex', flexShrink: 0 }}
+        >
           {trailing}
         </Box>
       ) : null}

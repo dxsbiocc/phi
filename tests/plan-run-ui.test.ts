@@ -805,3 +805,53 @@ test('legacy unfinished plan can only be stopped after reconciliation', () => {
   )
   assert.doesNotMatch(unresolved, /aria-label="Stop plan"/)
 })
+
+test('plan header pause and stop actions reveal on header hover without sticking on toggle focus', () => {
+  setUiLanguage('zh-CN')
+  const running = {
+    ...run,
+    status: 'running' as const,
+    pause: undefined,
+    steps: run.steps.map((step) =>
+      step.id === 'write' ? { ...step, status: 'running' as const } : step
+    )
+  }
+  const markup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(PlanRunPanel, {
+        controller: { ...controller(), run: running },
+        cwd: '/workspace'
+      })
+    )
+  )
+  assert.match(markup, /data-phi-plan-header-actions="true"/)
+  assert.match(markup, /aria-label="暂停"/)
+  assert.match(markup, /aria-label="停止整个计划"/)
+  // Assert on the compiled Emotion CSS: hidden by default, revealed on header :hover
+  // or actions-scoped :has(:focus-visible), and never header-wide :focus-within.
+  assert.match(markup, /\[data-phi-plan-header-actions="true"\]\{opacity:0;pointer-events:none;/)
+  assert.match(
+    markup,
+    /:hover \[data-phi-plan-header-actions="true"\],\.[^{]+ \[data-phi-plan-header-actions="true"\]:has\(:focus-visible\)\{opacity:1;pointer-events:auto;\}/
+  )
+  assert.doesNotMatch(markup, /:focus-within \[data-phi-plan-header-actions="true"\]/)
+
+  // Completed/stopped archived records must not mount an empty header actions box.
+  const completedRecord = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(PlanRunRecord, {
+        run: {
+          ...run,
+          status: 'completed',
+          pause: undefined,
+          steps: run.steps.map((step) => ({ ...step, status: 'done' as const }))
+        }
+      })
+    )
+  )
+  assert.doesNotMatch(completedRecord, /data-phi-plan-header-actions="true"/)
+})
