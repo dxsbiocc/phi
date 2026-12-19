@@ -95,6 +95,34 @@ export function toJsonSafe(value: unknown): unknown {
   )
 }
 
+export function sessionHasPendingAsyncWork(
+  session:
+    | {
+        asyncJobManager?: {
+          getRunningJobs?: () => readonly unknown[]
+          hasPendingDeliveries?: () => boolean
+        }
+        hasWakeAfterTurn?: () => boolean
+      }
+    | undefined
+): boolean {
+  if (!session) return false
+  const manager = session.asyncJobManager
+  if (
+    manager &&
+    typeof manager.getRunningJobs === 'function' &&
+    manager.getRunningJobs().length > 0
+  )
+    return true
+  if (
+    manager &&
+    typeof manager.hasPendingDeliveries === 'function' &&
+    manager.hasPendingDeliveries()
+  )
+    return true
+  return session.hasWakeAfterTurn?.() === true
+}
+
 export function toOmpTodoPhases(
   phases: Array<{
     name: string
@@ -117,7 +145,9 @@ export function toOmpTodoPhases(
     tasks: phase.tasks.map((task) => ({
       content: task.content,
       status: task.status === 'blocked' ? 'pending' : task.status,
-      ...(task.blocker ? { details: `Blocked: ${task.blocker}` } : {})
+      ...(task.status === 'blocked'
+        ? { details: task.blocker ? `Blocked: ${task.blocker}` : 'Blocked' }
+        : {})
     }))
   }))
 }

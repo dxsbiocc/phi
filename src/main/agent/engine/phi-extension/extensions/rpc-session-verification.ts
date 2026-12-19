@@ -8,7 +8,7 @@ import type {
   ExtensionContext,
   SessionManager
 } from '@oh-my-pi/pi-coding-agent'
-import { asLocalAgentSession } from '../lib/common'
+import { asLocalAgentSession, sessionHasPendingAsyncWork } from '../lib/common'
 import { proveSavedSession } from '../lib/rpc-session-proof'
 import {
   assertVerificationActive,
@@ -152,7 +152,7 @@ export function registerRpcSessionVerification(
       session.isStreaming ||
       session.isCompacting ||
       session.queuedMessageCount !== 0 ||
-      session.hasWakeAfterTurn()
+      sessionHasPendingAsyncWork(session)
     )
       verificationFailure('SESSION_BUSY')
     return {

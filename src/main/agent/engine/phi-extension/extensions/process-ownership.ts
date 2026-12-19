@@ -876,7 +876,6 @@ export function installProcessOwnershipToolWrapper(
           rewritten ?? args,
           state.options
         )
-        const result = originalExecute(toolCallId, sandboxed.args, signal, onUpdate, context)
         const recordBgJobs = (resolved: unknown): void => {
           if (toolName === 'bash') {
             recordBashBackgroundJobToolCall(
@@ -886,6 +885,14 @@ export function installProcessOwnershipToolWrapper(
             )
           }
         }
+        const wrappedOnUpdate =
+          toolName === 'bash'
+            ? (update: unknown) => {
+                recordBgJobs(update)
+                return typeof onUpdate === 'function' ? onUpdate(update) : undefined
+              }
+            : onUpdate
+        const result = originalExecute(toolCallId, sandboxed.args, signal, wrappedOnUpdate, context)
         const settle = (resolved: unknown): unknown => {
           recordBgJobs(resolved)
           try {

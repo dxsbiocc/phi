@@ -507,7 +507,13 @@ async function connectConfiguredEntryOnDemand(
     const connected = await connectConfiguredMcpServer(
       session,
       name,
-      { entry, config: prepared.config, updateUnavailable: false, errorOut },
+      {
+        entry,
+        config: prepared.config,
+        updateUnavailable: false,
+        forceFresh: !managerHasToolsForServer(manager.getTools(), name),
+        errorOut
+      },
       manager
     )
     if (!connected && !session.disposing) {

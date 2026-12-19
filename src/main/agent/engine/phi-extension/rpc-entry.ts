@@ -1,7 +1,7 @@
 import { closeSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs'
 import { extname, resolve } from 'node:path'
 import type { AgentSession, ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
-import { asLocalAgentSession } from './lib/common'
+import { asLocalAgentSession, sessionHasPendingAsyncWork } from './lib/common'
 import { AgentLifecycleManager } from '@oh-my-pi/pi-coding-agent/registry/agent-lifecycle'
 
 import { createProjectToolBoundaryExtension } from './extensions/project-boundary'
@@ -363,7 +363,7 @@ const rpcExtension: ExtensionFactory = async (pi) => {
         resolveLiveSession(ctx)?.getPlanModeState?.()?.enabled === true
       )
     },
-    hasPendingAsyncWork: (ctx) => resolveLiveSession(ctx)?.hasWakeAfterTurn?.() === true,
+    hasPendingAsyncWork: (ctx) => sessionHasPendingAsyncWork(resolveLiveSession(ctx)),
     getTodoPhases: (ctx) => resolveLiveSession(ctx)?.getTodoPhases?.()
   })(pi)
   await createContextImagePruningExtension()(pi)
@@ -666,7 +666,9 @@ const rpcExtension: ExtensionFactory = async (pi) => {
             tasks: phase.tasks.map((task) => ({
               content: task.content,
               status: task.status === 'blocked' ? 'pending' : task.status,
-              ...(task.blocker ? { details: `Blocked: ${task.blocker}` } : {})
+              ...(task.status === 'blocked'
+                ? { details: task.blocker ? `Blocked: ${task.blocker}` : 'Blocked' }
+                : {})
             }))
           }))
         ),

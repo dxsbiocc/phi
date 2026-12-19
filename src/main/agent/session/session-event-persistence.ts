@@ -241,7 +241,14 @@ function isCursorStreamEndError(message: string | undefined): boolean {
   )
 }
 
-type CompactionEndEvent = Extract<PhiAgentEvent, { type: 'auto_compaction_end' }>
+type CompactionEndEvent = Extract<
+  PhiAgentEvent,
+  { type: 'auto_compaction_end' | 'manual_compaction_end' }
+>
+
+function compactionEndAction(summary: CompactionEndEvent): string {
+  return summary.type === 'auto_compaction_end' ? summary.action : 'manual'
+}
 
 function compactionResultFields(result: CompactionEndEvent['result']): Record<string, unknown> {
   return {
@@ -266,7 +273,7 @@ function persistFailedCompaction(
   const stored = deps.storage.appendSessionEvent(run.phiSessionId, {
     type: 'context_compaction_failed',
     runId: run.runId,
-    action: summary.action,
+    action: compactionEndAction(summary),
     ...deps.shared.createdAtFromSummary(summary),
     ...(reason ? { reason } : {}),
     errorMessage: typeof summary.errorMessage === 'string' ? summary.errorMessage : '已取消'
@@ -283,7 +290,7 @@ function persistCompletedCompaction(
   const stored = deps.storage.appendSessionEvent(run.phiSessionId, {
     type: 'context_compacted',
     runId: run.runId,
-    action: summary.action,
+    action: compactionEndAction(summary),
     ...deps.shared.createdAtFromSummary(summary),
     ...(reason ? { reason } : {}),
     ...compactionResultFields(summary.result),
@@ -297,9 +304,10 @@ function persistCompactionEnd(
   summary: CompactionEndEvent,
   deps: SessionEventPersistenceDeps
 ): Record<string, unknown> {
-  const reason = run.compactionReasons.get(summary.action)
-  run.compactionReasons.delete(summary.action)
-  if (summary.action === 'shake') {
+  const action = compactionEndAction(summary)
+  const reason = run.compactionReasons.get(action)
+  run.compactionReasons.delete(action)
+  if (summary.type === 'auto_compaction_end' && summary.action === 'shake') {
     return (
       deps.shared.persistSdkShakeEvent(run.phiSessionId, run.runId, summary, reason) ??
       withRunId(run, summary)
@@ -337,7 +345,16 @@ function persistCompactionEvent(
       run.compactionReasons.set(summary.action, summary.reason)
     return withRunId(run, summary)
   }
-  if (!isPhiEventType(summary, 'auto_compaction_end')) return undefined
+  if (summary.type === 'manual_compaction_start') {
+    if (typeof summary.mode === 'string' && summary.mode.length > 0)
+      run.compactionReasons.set('manual', summary.mode)
+    return withRunId(run, summary)
+  }
+  if (
+    !isPhiEventType(summary, 'auto_compaction_end') &&
+    !isPhiEventType(summary, 'manual_compaction_end')
+  )
+    return undefined
   return persistCompactionEnd(run, summary, deps)
 }
 
@@ -905,7 +922,9 @@ export function persistSessionEvent(
   }
   if (summary.type === 'message_update') return persistAssistantMessageUpdate(run, summary)
   if (
-    (summary.type === 'turn_end' || summary.type === 'agent_end') &&
+    (summary.type === 'turn_end' ||
+      summary.type === 'agent_end' ||
+      summary.type === 'agent_pause') &&
     run.closingDeliverableSnapshot
   ) {
     recomputeFinalDeliverables(run)

@@ -274,7 +274,9 @@ class CreatedSessionEventsService<
       typeof session.getContextUsage !== 'function' ||
       (summary.type !== 'turn_end' &&
         summary.type !== 'agent_end' &&
-        summary.type !== 'auto_compaction_end')
+        summary.type !== 'agent_pause' &&
+        summary.type !== 'auto_compaction_end' &&
+        summary.type !== 'manual_compaction_end')
     ) {
       return
     }

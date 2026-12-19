@@ -130,6 +130,23 @@ function parseTodoEntry(
   }
 }
 
+function parseExistingTaskStatus(rawTask: Record<string, unknown>): {
+  status: TodoCompatStatus
+  blocker?: string
+} {
+  const status = normalizeTodoStatus(rawTask.status)
+  if (status === 'blocked') {
+    const blocker = normalizeBlockerText(rawTask.blocker)
+    return blocker ? { status, blocker } : { status }
+  }
+  if (status !== 'pending' || typeof rawTask.details !== 'string') return { status }
+  const trimmedDetails = rawTask.details.trim()
+  if (trimmedDetails === 'Blocked') return { status: 'blocked' }
+  if (!trimmedDetails.startsWith('Blocked:')) return { status }
+  const blocker = normalizeBlockerText(trimmedDetails.slice('Blocked:'.length))
+  return blocker ? { status: 'blocked', blocker } : { status: 'blocked' }
+}
+
 function cloneExistingPhases(raw: unknown): TodoCompatPhase[] {
   if (!Array.isArray(raw)) return []
   const phases: TodoCompatPhase[] = []
@@ -141,8 +158,7 @@ function cloneExistingPhases(raw: unknown): TodoCompatPhase[] {
       const content = rawTask.content.trim()
       if (!content) continue
       const id = optionalTrimmedString(rawTask.id)
-      const status = normalizeTodoStatus(rawTask.status)
-      const blocker = status === 'blocked' ? normalizeBlockerText(rawTask.blocker) : undefined
+      const { status, blocker } = parseExistingTaskStatus(rawTask)
       tasks.push({
         ...(id ? { id } : {}),
         content,

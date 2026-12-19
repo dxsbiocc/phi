@@ -16,8 +16,36 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 /** Narrow a same-thread AgentSessionHandle from AgentRegistry to its live AgentSession. */
 export function asLocalAgentSession(session: unknown): AgentSession | undefined {
   if (!isRecord(session)) return undefined
-  const key = session.instanceKey
-  return typeof key !== 'string' || key.startsWith('main:')
-    ? (session as unknown as AgentSession)
-    : undefined
+  // RemoteAgentSession and PeerAgentSession carry `home: ThreadId` for cross-thread proxies;
+  // concrete AgentSession instances on either main or worker threads never define `home`.
+  if (typeof session.home === 'string') return undefined
+  return session as unknown as AgentSession
+}
+
+export function sessionHasPendingAsyncWork(
+  session:
+    | {
+        asyncJobManager?: {
+          getRunningJobs?: () => readonly unknown[]
+          hasPendingDeliveries?: () => boolean
+        }
+        hasWakeAfterTurn?: () => boolean
+      }
+    | undefined
+): boolean {
+  if (!session) return false
+  const manager = session.asyncJobManager
+  if (
+    manager &&
+    typeof manager.getRunningJobs === 'function' &&
+    manager.getRunningJobs().length > 0
+  )
+    return true
+  if (
+    manager &&
+    typeof manager.hasPendingDeliveries === 'function' &&
+    manager.hasPendingDeliveries()
+  )
+    return true
+  return session.hasWakeAfterTurn?.() === true
 }

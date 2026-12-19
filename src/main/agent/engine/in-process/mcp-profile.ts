@@ -296,9 +296,21 @@ export async function discoverLeasedMcpTools(
   return { mcpTools: leasedDiscovery?.tools, initialUnavailableMcpServers }
 }
 
+function leasedToolNameListChanged(
+  initialTools: ReturnType<MCPManager['getTools']> | undefined,
+  currentTools: ReturnType<MCPManager['getTools']>
+): boolean {
+  const initialNames = initialTools?.map((tool) => tool.name) ?? []
+  if (initialNames.length !== currentTools.length) return true
+  for (let index = 0; index < currentTools.length; index += 1) {
+    if (initialNames[index] !== currentTools[index]?.name) return true
+  }
+  return false
+}
+
 export async function syncLeasedMcpOnSession(
   manager: MCPManager,
-  initialToolCount: number,
+  initialTools: ReturnType<MCPManager['getTools']> | undefined,
   capabilityController: {
     setInitialLeasedMcp(tools: ReturnType<MCPManager['getTools']>): void
     syncLeasedMcp(tools: ReturnType<MCPManager['getTools']>): Promise<unknown>
@@ -307,7 +319,9 @@ export async function syncLeasedMcpOnSession(
   refreshMCPTools: (tools: ReturnType<MCPManager['getTools']>) => Promise<void>
 ): Promise<void> {
   const currentTools = manager.getTools()
-  if (currentTools.length > initialToolCount) capabilityController.setInitialLeasedMcp(currentTools)
+  if (leasedToolNameListChanged(initialTools, currentTools)) {
+    capabilityController.setInitialLeasedMcp(currentTools)
+  }
   manager.setOnToolsChanged((tools) =>
     capabilityController.syncLeasedMcp(tools).then(() => undefined)
   )

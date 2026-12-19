@@ -60,7 +60,7 @@ import {
   type PlanningCustomToolDescriptor
 } from '../phi-extension/lib/plan-mode'
 import { registerSessionClusterReaper } from './cluster-job-reaper'
-import { isRecord, stringValue, toOmpTodoPhases } from './common'
+import { isRecord, sessionHasPendingAsyncWork, stringValue, toOmpTodoPhases } from './common'
 import { createInProcessExtensionHost, phiExtensionAgents } from './extension-host'
 import { requestHost, sendEvent } from './ipc'
 import { assertInProcessLocalProject } from './local-project-boundary'
@@ -484,7 +484,7 @@ async function createSessionBody(input: {
           executionHarness: {
             writeLeases: agentRuns.writeLeases,
             isPlanModeActive: () => parentRef.current?.session.getPlanModeState()?.enabled === true,
-            hasPendingAsyncWork: () => parentRef.current?.session.hasWakeAfterTurn() === true,
+            hasPendingAsyncWork: () => sessionHasPendingAsyncWork(parentRef.current?.session),
             getTodoPhases: () => parentRef.current?.session.getTodoPhases(),
             evidenceStore: directEvidenceStore,
             extractDirectIntents: (prompt, sessionRunId) =>
@@ -894,11 +894,8 @@ async function createSessionBody(input: {
     }
     installAutoWorkModeBatchGuard(result.session.agent, workMode === 'auto')
     if (leasedMcp) {
-      await syncLeasedMcpOnSession(
-        leasedMcp.manager,
-        mcpTools?.length ?? 0,
-        capabilityController,
-        (tools) => result.session.refreshMCPTools(tools)
+      await syncLeasedMcpOnSession(leasedMcp.manager, mcpTools, capabilityController, (tools) =>
+        result.session.refreshMCPTools(tools)
       )
     }
 

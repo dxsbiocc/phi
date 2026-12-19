@@ -32,7 +32,9 @@ const LIVE_REFRESH_EVENT_TYPES = new Set([
   'agent_run_finished',
   'context_shaken',
   'auto_compaction_end',
+  'manual_compaction_end',
   'context_compacted',
+  'agent_pause',
   'agent_end'
 ])
 
