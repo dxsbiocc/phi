@@ -234,16 +234,13 @@ import { createMissingToolRuntime } from './agent/missing-tool-runtime'
 import { createDesktopDeliverables } from './agent/host-requests/desktop-deliverables'
 import { createDetachedHostRunResolver } from './agent/host-requests/detached-host-run'
 import { createHostConfirmations } from './agent/host-requests/host-confirmations'
-import { hasUnfinishedKernelPlan, kernelPlanRunRouting, wirePlanExecution } from './agent/plan/plan-execution-wiring'
+import { hasUnfinishedKernelPlan, wirePlanExecution } from './agent/plan/plan-execution-wiring'
+import { registerDesktopPlanRunIpc } from './agent/plan/plan-ipc-wiring'
 import type { WorkModeActivity } from './agent/plan/work-mode-control'
-import { registerPlanRunIpc } from './ipc/plan-run-ipc'
-import { extractRetryGuidanceFromEvents } from './agent/plan/retry-guidance'
 import {
   clearDesktopPlanSnapshot,
-  readDesktopPlanSnapshot,
   saveDesktopPlanSnapshot
 } from './agent/plan/persistence/desktop-plan-snapshot-cache'
-import { createLocalPlanSessionLoader } from './agent/plan/plan-session-loader'
 import {
   createInMemoryRuntimeSessionManager,
   getBundledAgentsDir,
@@ -3437,33 +3434,17 @@ function registerAgentIpc(): void {
   registerWorkspaceChangesIpc({ ipcMain })
   registerAgentRunControlIpc(agentIpcOptions)
   registerSubagentTranscriptIpc({ ipcMain, store: subagentTranscriptStore })
-  registerPlanRunIpcWithRestartRecovery()
-}
-
-function registerPlanRunIpcWithRestartRecovery(): void {
-  registerPlanRunIpc({
+  registerDesktopPlanRunIpc({
     ipcMain,
-    ...kernelPlanRunRouting(getPhiEngine),
-    onStopPlan: (phiSessionId) => cancelSessionWrapperJobs(phiSessionId).catch(logUnexpectedError),
-    readRetryGuidance: (phiSessionId, runId, stepId) =>
-      extractRetryGuidanceFromEvents(readSessionEvents(phiSessionId), runId, stepId),
-    loadPlanSession: createLocalPlanSessionLoader({
-      currentPhiSessionId: () => getCurrentSessionPayload().phiSessionId,
-      kernelRuntimeRef: (phiSessionId) => findPhiSessionById(phiSessionId)?.kernelRuntimeRef,
-      loadCurrentSession: async () => {
-        const { sessionKey, sessionPath: path, cwd, permissionMode } = sessionState
-        await getAgentSession(sessionKey, { path, cwd, permissionMode })
-      }
-    }),
-    readCachedPlanSnapshots: (id) => {
-      const cached = readDesktopPlanSnapshot(id)
-      return cached ? [cached] : []
-    },
-    ensurePlanSessionLoaded: async (id) => {
-      if (getCurrentSessionPayload().phiSessionId !== id) return false
+    getPhiEngine,
+    cancelSessionWrapperJobs,
+    logUnexpectedError,
+    readSessionEvents,
+    getCurrentPhiSessionId: () => getCurrentSessionPayload().phiSessionId,
+    getKernelRuntimeRef: (phiSessionId) => findPhiSessionById(phiSessionId)?.kernelRuntimeRef,
+    loadCurrentSession: async () => {
       const { sessionKey, sessionPath: path, cwd, permissionMode } = sessionState
       await getAgentSession(sessionKey, { path, cwd, permissionMode })
-      return true
     }
   })
 }

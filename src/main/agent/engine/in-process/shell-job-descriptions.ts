@@ -53,6 +53,20 @@ export function getShellJobDescription(
   return value
 }
 
+export function recordShellJobDescriptionFromEvent(
+  sessionId: string,
+  event: { type?: unknown; toolName?: unknown; toolCallId?: unknown; intent?: unknown }
+): void {
+  if (
+    event.type === 'tool_execution_start' &&
+    event.toolName === 'bash' &&
+    typeof event.toolCallId === 'string' &&
+    typeof event.intent === 'string'
+  ) {
+    recordShellJobDescription(sessionId, event.toolCallId, event.intent)
+  }
+}
+
 export function clearShellJobDescriptions(sessionId: string): void {
   descriptionsBySession.delete(sessionId)
 }
