@@ -111,12 +111,31 @@ async function probeTarget(
   return undefined
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+
+function loopbackOriginKey(rawUrl: string): string | undefined {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined
+    const hostname = parsed.hostname.toLowerCase()
+    if (!LOOPBACK_HOSTS.has(hostname)) return undefined
+    const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80')
+    return `${parsed.protocol}//loopback:${port}`
+  } catch {
+    return undefined
+  }
+}
+
 function shouldProbeTarget(
   target: LocalModelProbeTarget,
   saved: ReadonlyMap<string, unknown>,
-  removed: ReadonlySet<string>
+  removed: ReadonlySet<string>,
+  coveredLoopbackOrigins: ReadonlySet<string>
 ): boolean {
-  return !saved.has(target.providerId) && !removed.has(target.providerId)
+  if (saved.has(target.providerId) || removed.has(target.providerId)) return false
+  const targetOrigin = loopbackOriginKey(target.baseUrl)
+  if (targetOrigin && coveredLoopbackOrigins.has(targetOrigin)) return false
+  return true
 }
 
 export async function probeRunningLocalModelServers(options?: {
@@ -133,8 +152,15 @@ export async function probeRunningLocalModelServers(options?: {
   const timeoutMs = options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS
   const targets = options?.targets ?? DEFAULT_LOCAL_MODEL_PROBE_TARGETS
   const saved = listSavedCustomProviderConfigs(agentDir)
+  const coveredLoopbackOrigins = new Set<string>()
+  for (const config of saved.values()) {
+    const origin = loopbackOriginKey(config.baseUrl)
+    if (origin) coveredLoopbackOrigins.add(origin)
+  }
   const removed = options?.includeRemoved ? new Set<string>() : listRemovedLocalProviders(agentDir)
-  const candidates = targets.filter((target) => shouldProbeTarget(target, saved, removed))
+  const candidates = targets.filter((target) =>
+    shouldProbeTarget(target, saved, removed, coveredLoopbackOrigins)
+  )
   if (candidates.length === 0) return []
 
   const results = await Promise.all(

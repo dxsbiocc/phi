@@ -226,7 +226,17 @@ export function saveCustomProviderConfig(
   }
 
   const removed = listRemovedLocalProviders(agentDir)
+  let removedChanged = false
+  if (previousId && previousId !== normalized.providerId && defaultLocalProviderConfig(previousId)) {
+    if (!removed.has(previousId)) {
+      removed.add(previousId)
+      removedChanged = true
+    }
+  }
   if (removed.delete(normalized.providerId)) {
+    removedChanged = true
+  }
+  if (removedChanged) {
     writeRemovedLocalProviders(removed, agentDir)
   }
   return normalized
