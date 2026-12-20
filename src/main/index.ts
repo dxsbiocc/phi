@@ -71,10 +71,7 @@ import {
 import { nativeUiCopy } from './native-ui-copy'
 import { createStartupSplashWindow, dismissStartupSplashWindow } from './startup-splash'
 import { createMacMenuBar } from './menu-bar'
-import {
-  installApplicationMenu,
-  type ApplicationMenuController
-} from './application-menu'
+import { installApplicationMenu, type ApplicationMenuController } from './application-menu'
 import type { MenuBarAction } from '../shared/menuBarTypes'
 import type { IpcMainInvokeEvent } from 'electron'
 import { createHash } from 'node:crypto'
@@ -1049,7 +1046,8 @@ const remoteResourceReconciler = createAppRemoteResourceReconciler({
     [...(lifecycles.entries?.() ?? [])].map(([sessionKey]) => sessionKey),
   hasActiveRuntimeSession: (key) =>
     Boolean(lifecycles.forKey(key).currentResolvedResult?.()?.session?.runtimeSessionId),
-  isSshPhiSession: (phiSessionId) => findPhiSessionById(phiSessionId)?.projectLocation?.kind === 'ssh',
+  isSshPhiSession: (phiSessionId) =>
+    findPhiSessionById(phiSessionId)?.projectLocation?.kind === 'ssh',
   hasActiveForegroundPrompt: sessionInvalidationControls.hasActiveForegroundPrompt,
   hasPendingBackgroundApproval: (id) => backgroundAgentApprovals.hasPending(id),
   reloadSessionResourcesInPlace: sessionInvalidationControls.reloadSessionResourcesInPlace,

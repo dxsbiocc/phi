@@ -17,38 +17,40 @@ function nonEmptyStringList(value: unknown): string[] | undefined {
     : undefined
 }
 
+function extractAgentsAckRecord(reloadAck: unknown): Record<string, unknown> | undefined {
+  if (!reloadAck || typeof reloadAck !== 'object' || Array.isArray(reloadAck)) return undefined
+  const agentsAck = (reloadAck as Record<string, unknown>).agents
+  if (!agentsAck || typeof agentsAck !== 'object' || Array.isArray(agentsAck)) return undefined
+  return agentsAck as Record<string, unknown>
+}
+
 export function parseRemoteAgentsReloadAck(
   reloadAck: unknown,
   initialRequiresSessionRefresh: boolean
 ): ParsedRemoteAgentsReloadAck {
-  let requiresSessionRefresh = initialRequiresSessionRefresh
-  let addedAgents: string[] | undefined
-  let updatedAgents: string[] | undefined
-  let removedAgents: string[] | undefined
-  let changedAgents: string[] | undefined
-
-  if (reloadAck && typeof reloadAck === 'object' && !Array.isArray(reloadAck)) {
-    const agentsAck = (reloadAck as Record<string, unknown>).agents
-    if (agentsAck && typeof agentsAck === 'object' && !Array.isArray(agentsAck)) {
-      const ackRecord = agentsAck as Record<string, unknown>
-      if (ackRecord.applied === false) {
-        requiresSessionRefresh = true
-        changedAgents = nonEmptyStringList(ackRecord.changed)
-      } else if (ackRecord.applied === true) {
-        addedAgents = nonEmptyStringList(ackRecord.added)
-        updatedAgents = nonEmptyStringList(ackRecord.updated)
-        removedAgents = nonEmptyStringList(ackRecord.removed)
-      }
+  const ackRecord = extractAgentsAckRecord(reloadAck)
+  if (!ackRecord) {
+    return { requiresSessionRefresh: initialRequiresSessionRefresh }
+  }
+  if (ackRecord.applied === false) {
+    const changedAgents = nonEmptyStringList(ackRecord.changed)
+    return {
+      requiresSessionRefresh: true,
+      ...(changedAgents && changedAgents.length > 0 ? { changedAgents } : {})
     }
   }
-
-  return {
-    ...(addedAgents && addedAgents.length > 0 ? { addedAgents } : {}),
-    ...(updatedAgents && updatedAgents.length > 0 ? { updatedAgents } : {}),
-    ...(removedAgents && removedAgents.length > 0 ? { removedAgents } : {}),
-    requiresSessionRefresh,
-    ...(changedAgents && changedAgents.length > 0 ? { changedAgents } : {})
+  if (ackRecord.applied === true) {
+    const addedAgents = nonEmptyStringList(ackRecord.added)
+    const updatedAgents = nonEmptyStringList(ackRecord.updated)
+    const removedAgents = nonEmptyStringList(ackRecord.removed)
+    return {
+      ...(addedAgents && addedAgents.length > 0 ? { addedAgents } : {}),
+      ...(updatedAgents && updatedAgents.length > 0 ? { updatedAgents } : {}),
+      ...(removedAgents && removedAgents.length > 0 ? { removedAgents } : {}),
+      requiresSessionRefresh: initialRequiresSessionRefresh
+    }
   }
+  return { requiresSessionRefresh: initialRequiresSessionRefresh }
 }
 
 export function collectFailedRemoteSkills(

@@ -990,7 +990,8 @@ async function createSessionBody(input: {
       await capabilityController.closeDesktopMcp().catch(() => undefined)
       await disconnectLeasedMcpManager(leasedMcp?.manager, leasedMcp?.transports)
       for (const lease of mcpLeases.values()) lease.release()
-      if (!created && preparedSessionManager) await preparedSessionManager.close().catch(() => undefined)
+      if (!created && preparedSessionManager)
+        await preparedSessionManager.close().catch(() => undefined)
     }
     throw error
   }

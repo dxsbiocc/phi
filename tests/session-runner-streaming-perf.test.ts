@@ -220,11 +220,7 @@ test('RemoteDeploymentProgressThrottle coalesces 100 uploading ticks to <=4Hz wh
   assert.equal(clock.activeTimers().length, 1)
   assert.equal(clock.activeTimers()[0].unreffed, true)
 
-  throttle.report(
-    key,
-    { phase: 'verifying', bytesTransferred: totalBytes, totalBytes },
-    emit
-  )
+  throttle.report(key, { phase: 'verifying', bytesTransferred: totalBytes, totalBytes }, emit)
   assert.equal(emitted.length, 7)
   assert.equal(emitted[6].phase, 'verifying')
   assert.equal(clock.activeTimers().length, 0)

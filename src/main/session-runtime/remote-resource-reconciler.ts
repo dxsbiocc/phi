@@ -288,7 +288,10 @@ export interface AppRemoteResourceReconcilerDeps {
   readonly listLifecycleSessionKeys: () => Iterable<string>
   readonly hasActiveRuntimeSession: (sessionKey: string) => boolean
   readonly isSshPhiSession: (phiSessionId: string) => boolean
-  readonly hasActiveForegroundPrompt: (sessionKey: string, phiSessionId: string | undefined) => boolean
+  readonly hasActiveForegroundPrompt: (
+    sessionKey: string,
+    phiSessionId: string | undefined
+  ) => boolean
   readonly hasPendingBackgroundApproval: (phiSessionId: string) => boolean
   readonly reloadSessionResourcesInPlace: (
     sessionKey: string,
