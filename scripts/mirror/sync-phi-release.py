@@ -28,7 +28,7 @@ FALLBACK_MAX_TIME = int(os.environ.get("PHI_MIRROR_FALLBACK_MAX_TIME", "1200")) 
 _env_mirror = os.environ.get("GH_MIRROR_PREFIX")
 MIRROR_PREFIXES = (
     [_env_mirror.rstrip("/") + "/"] if _env_mirror else
-    (["https://gh-proxy.com/", "https://ghfast.top/", ""] if _env_mirror is None else [""])
+    (["https://gh-proxy.com/", ""] if _env_mirror is None else [""])
 )
 
 
