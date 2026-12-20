@@ -3,10 +3,12 @@ import test from 'node:test'
 
 import {
   buildNotebookCustomTools,
+  formatNotebookToolResultText,
   NOTEBOOK_TOOL_DESCRIPTIONS,
   NOTEBOOK_TOOL_NAMES,
   type NotebookToolRequest
 } from '../src/main/agent/notebook/notebook-tools'
+import { outputSummary } from '../src/main/agent/notebook/notebook-tool-helpers'
 
 function fakeCtx(cwd: string): { cwd: string; recentUserImages: () => [] } {
   return { cwd, recentUserImages: () => [] }
@@ -156,5 +158,92 @@ test('remote notebook tools attach trusted routing identity outside model params
         projectId: 'project-1'
       }
     }
+  ])
+})
+
+test('formatNotebookToolResultText includes compact cell execution duration and preserves tail', () => {
+  const fastText = formatNotebookToolResultText({
+    kind: 'notebook_cell_executed',
+    summary: 'done',
+    cellId: 'c1',
+    cellNumber: 1,
+    saved: true,
+    execution: {
+      startedAt: '2026-12-20T10:00:00.000Z',
+      completedAt: '2026-12-20T10:00:00.450Z',
+      outputs: ['[image/png] <Figure size 640x480>']
+    },
+    kernelVariables: [{ name: 'df', datatype: 'DataFrame', shape: '100, 4' }]
+  })
+  assert.match(fastText, /Cell 1 \[id=c1, saved=true, 450ms\]/)
+  assert.match(fastText, /\[image\/png\] <Figure size 640x480>/)
+  assert.match(fastText, /\[Kernel Vars\] df: DataFrame\(100, 4\)/)
+
+  const slowText = formatNotebookToolResultText({
+    kind: 'notebook_cell_executed',
+    summary: 'done',
+    cellId: 'c2',
+    cellNumber: 2,
+    saved: true,
+    execution: {
+      startedAt: '2026-12-20T10:00:00.000Z',
+      completedAt: '2026-12-20T10:00:01.500Z',
+      outputs: []
+    }
+  })
+  assert.match(slowText, /Cell 2 \[id=c2, saved=true, 1\.5s\]/)
+
+  const invertedText = formatNotebookToolResultText({
+    kind: 'notebook_cell_executed',
+    summary: 'done',
+    cellId: 'c3',
+    cellNumber: 3,
+    execution: {
+      startedAt: '2026-12-20T10:00:05.000Z',
+      completedAt: '2026-12-20T10:00:01.000Z',
+      outputs: []
+    }
+  })
+  assert.match(invertedText, /Cell 3 \[id=c3\]/)
+})
+
+test('outputSummary tags rendered image MIME types alongside text/plain', () => {
+  const summaries = outputSummary({
+    id: 'plot-1',
+    cellType: 'code',
+    source: 'plt.plot([1, 2])',
+    executionCount: 1,
+    metadata: {},
+    outputs: [
+      {
+        outputType: 'display_data',
+        data: {
+          'image/png': 'iVBORw0KGgo=',
+          'text/plain': '<Figure size 640x480 with 1 Axes>'
+        },
+        metadata: {}
+      },
+      {
+        outputType: 'display_data',
+        data: { 'image/svg+xml': '<svg></svg>' },
+        metadata: {}
+      },
+      {
+        outputType: 'display_data',
+        data: { 'image/png': '   ', 'text/plain': 'fallback text' },
+        metadata: {}
+      },
+      {
+        outputType: 'display_data',
+        data: undefined as never,
+        metadata: {}
+      }
+    ]
+  })
+  assert.deepEqual(summaries, [
+    '[image/png] <Figure size 640x480 with 1 Axes>',
+    '[image/svg+xml]',
+    'fallback text',
+    'display_data'
   ])
 })

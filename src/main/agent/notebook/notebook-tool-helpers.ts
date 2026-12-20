@@ -87,6 +87,16 @@ function truncate(value: string, maxLength = 1200): string {
   return `${value.slice(0, maxLength - 1)}…`
 }
 
+const RICH_IMAGE_MIME_TYPES = ['image/png', 'image/svg+xml', 'image/jpeg'] as const
+
+function hasNonEmptyMimeValue(value: unknown): boolean {
+  if (typeof value === 'string') return value.trim().length > 0
+  if (Array.isArray(value)) {
+    return value.some((item) => typeof item === 'string' && item.trim().length > 0)
+  }
+  return false
+}
+
 export function outputSummary(cell: NotebookCell): string[] {
   return cell.outputs
     .map((output) => {
@@ -94,10 +104,20 @@ export function outputSummary(cell: NotebookCell): string[] {
       if (output.outputType === 'error') {
         return truncate(`${output.ename ?? 'Error'}: ${output.evalue ?? ''}`, 600)
       }
-      const data = output.data['text/plain']
-      if (typeof data === 'string') return truncate(data, 600)
-      if (Array.isArray(data))
-        return truncate(data.filter((item) => typeof item === 'string').join(''), 600)
+      const dataRecord =
+        output.data && typeof output.data === 'object' && !Array.isArray(output.data)
+          ? output.data
+          : {}
+      const imageMime = RICH_IMAGE_MIME_TYPES.find((mime) => hasNonEmptyMimeValue(dataRecord[mime]))
+      const data = dataRecord['text/plain']
+      const plainText =
+        typeof data === 'string'
+          ? truncate(data, 600)
+          : Array.isArray(data)
+            ? truncate(data.filter((item) => typeof item === 'string').join(''), 600)
+            : ''
+      if (imageMime) return plainText ? `[${imageMime}] ${plainText}` : `[${imageMime}]`
+      if (plainText) return plainText
       return output.outputType
     })
     .filter((text) => text.length > 0)

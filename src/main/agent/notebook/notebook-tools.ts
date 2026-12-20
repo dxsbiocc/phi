@@ -31,45 +31,42 @@ export const NOTEBOOK_TOOL_NAMES = [
 ] as const
 
 export const NOTEBOOK_TOOL_DESCRIPTIONS: ReadonlyMap<string, string> = new Map([
-  [
-    'notebook_list',
-    'List .ipynb notebooks in the current project or ordinary workspace. Use this before opening or modifying a notebook when the path is unknown.'
-  ],
+  ['notebook_list', 'List .ipynb notebooks in the workspace when the target path is unknown.'],
   [
     'notebook_create',
-    'Create a new .ipynb notebook inside the current project or ordinary workspace and open it into the live in-memory draft. Use this instead of writing raw .ipynb JSON with write or bash. Returns initial cell summaries with stable id values ready for editing or execution.'
+    'Targeted op: create an empty/initial .ipynb in the live draft (prefer notebook_exec for iterative analysis; never hand-write .ipynb JSON).'
   ],
   [
     'notebook_read',
-    'Read the current in-memory notebook draft for a workspace notebook. Opens the notebook into the live agent workspace on first use. Cell summaries use one-based cellNumber values for human-facing order; use the stable id field as cellId when editing, deleting, or running a cell.'
+    'Read the live in-memory notebook draft with one-based cellNumber and stable cellId values for inspecting or editing an existing .ipynb.'
   ],
   [
     'notebook_insert_cell',
-    'Insert a code, markdown, or raw cell into the live in-memory notebook draft. This does not save to disk until notebook_save is called.'
+    'Targeted op: insert a code/markdown/raw cell into the live draft (unsaved until notebook_save).'
   ],
   [
     'notebook_update_cell',
-    'Replace the source and optionally type of an existing cell in the live in-memory notebook draft. This does not save to disk until notebook_save is called.'
+    'Targeted op: replace source/type of an existing cell in the live draft (unsaved until notebook_save).'
   ],
   [
     'notebook_delete_cell',
-    'Delete a cell from the live in-memory notebook draft. This does not save to disk until notebook_save is called.'
+    'Targeted op: delete a cell from the live draft (unsaved until notebook_save).'
   ],
   [
     'notebook_run_cell',
-    'Run one existing code cell through the Phi app-managed Jupyter server for the current project or ordinary workspace and update the live in-memory notebook draft with execution count, outputs, and duration metadata. Do not assume localhost:8888 or ask the user to restart an external JupyterLab; the host app starts or attaches the correct workspace server.'
+    'Targeted op: execute one existing code cell by cellId on the Phi app-managed Jupyter server and update the live draft.'
   ],
   [
     'notebook_exec',
-    'Single-step notebook execution: auto-creates the .ipynb if missing, optionally prepends a Markdown heading cell, appends a new code cell (or replaces the last code cell in-place with mode="replace_last" when fixing an error), runs it in the Phi app-managed Jupyter kernel, auto-saves to disk by default, and returns outputs plus a compact snapshot of live kernel variables.'
+    'Primary iterative notebook tool: auto-creates the .ipynb if missing, optionally prepends a Markdown heading, appends a code cell (or replaces the last code cell with mode="replace_last" to fix errors), runs it in the persistent Phi app-managed Jupyter kernel, auto-saves by default, and returns outputs plus live kernel variables.'
   ],
   [
     'notebook_run_all',
-    'Run all code cells in a .ipynb notebook sequentially from top to bottom (or from startCellNumber) through the Phi app-managed Jupyter server to verify clean end-to-end reproducibility, auto-saving by default and returning per-cell outcomes plus a compact kernel variable snapshot.'
+    'Primary verification tool: run all code cells top-to-bottom (or from startCellNumber) in the Phi app-managed Jupyter server, auto-saving by default and returning per-cell outcomes plus live kernel variables.'
   ],
   [
     'notebook_save',
-    'Save the live in-memory notebook draft back to its .ipynb file. Use after notebook edits that should persist in the workspace.'
+    'Targeted op: persist the live in-memory notebook draft to its .ipynb file after manual cell edits.'
   ]
 ])
 
@@ -174,11 +171,27 @@ function collectExecutionTailLines(result: Record<string, unknown>): string[] {
   return tail
 }
 
+function formatExecutionDuration(execution: unknown): string | undefined {
+  if (!isRecord(execution)) return undefined
+  if (typeof execution.startedAt !== 'string' || typeof execution.completedAt !== 'string') {
+    return undefined
+  }
+  const startedMs = Date.parse(execution.startedAt)
+  const completedMs = Date.parse(execution.completedAt)
+  if (!Number.isFinite(startedMs) || !Number.isFinite(completedMs) || completedMs < startedMs) {
+    return undefined
+  }
+  const durationMs = Math.round(completedMs - startedMs)
+  return durationMs < 1000 ? `${durationMs}ms` : `${(durationMs / 1000).toFixed(1)}s`
+}
+
 function appendExecutedCellLines(lines: string[], result: Record<string, unknown>): void {
   if (typeof result.cellId === 'string') {
     const num = typeof result.cellNumber === 'number' ? result.cellNumber : '?'
     const savedNote = typeof result.saved === 'boolean' ? `, saved=${result.saved}` : ''
-    lines.push(`Cell ${num} [id=${result.cellId}${savedNote}]`)
+    const duration = formatExecutionDuration(result.execution)
+    const durationNote = duration ? `, ${duration}` : ''
+    lines.push(`Cell ${num} [id=${result.cellId}${savedNote}${durationNote}]`)
   }
   if (isRecord(result.execution)) {
     const outs = formatOutputLines(result.execution.outputs)

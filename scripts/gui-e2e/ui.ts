@@ -387,9 +387,13 @@ export async function clickLastFork(page: Page): Promise<void> {
   await page.waitForTimeout(250)
 }
 
-export async function clickApproval(page: Page, approved: boolean): Promise<string> {
+export async function clickApproval(
+  page: Page,
+  approved: boolean,
+  timeoutMs = 120_000
+): Promise<string> {
   const alert = page.locator('[data-testid="gui-e2e-tool-approval"], [role="alert"]').last()
-  await alert.waitFor({ state: 'visible', timeout: 30_000 })
+  await alert.waitFor({ state: 'visible', timeout: timeoutMs })
   const summary = (await alert.innerText()).slice(0, 500)
   const testId = approved ? 'gui-e2e-approval-approve' : 'gui-e2e-approval-deny'
   const stable = alert.locator(`[data-testid="${testId}"]`)
@@ -460,7 +464,11 @@ export async function probeDryRunSelectors(page: Page): Promise<DryRunProbe[]> {
     ['home prompt', '[data-phi-home-prompt="true"]', true],
     ['composer editor', '[data-phi-composer-editor="codemirror"]', true],
     ['send action', '[data-phi-composer-action="send"]', true],
-    ['model selector', '[data-phi-model-thinking="true"]', true],
+    [
+      'model selector',
+      '[data-phi-model-thinking="true"], [data-phi-model-unconfigured="true"]',
+      true
+    ],
     ['permission mode trigger', PERMISSION_MODE_TRIGGER, true],
     ['work mode trigger', WORK_MODE_TRIGGER, true],
     ['project row', PROJECT_ROW, false],
@@ -474,7 +482,17 @@ export async function probeDryRunSelectors(page: Page): Promise<DryRunProbe[]> {
   ]
   const results: DryRunProbe[] = []
   for (const [name, selector, required] of probes) {
-    const found = (await page.locator(selector).count()) > 0
+    let found = (await page.locator(selector).count()) > 0
+    if (!found && required) {
+      found = await page
+        .locator(selector)
+        .first()
+        .waitFor({ state: 'attached', timeout: 5_000 })
+        .then(
+          () => true,
+          () => false
+        )
+    }
     results.push({ name, selector, state: found ? 'found' : required ? 'missing' : 'dynamic' })
   }
   return results

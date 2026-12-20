@@ -439,8 +439,8 @@ test('Phi core role encodes scientific rigor pillars, notebook contract, and cle
   assert.match(rendered, /notebook_\*/)
   assert.match(rendered, /localhost:8888/)
   assert.match(rendered, /## Choosing between notebook cells and scripts/)
-  assert.match(rendered, /hidden state/)
-  assert.match(rendered, /Switch methods mid-task/)
+  assert.match(rendered, /default to `notebook_exec`/)
+  assert.match(rendered, /Switch mid-task/)
   assert.match(rendered, /## Choosing how to approach a task: act, track, or plan/)
   assert.match(
     rendered,
