@@ -591,6 +591,8 @@ function buildRemoteKernelConnection(input: {
             ) as unknown as JsonValue)
           : undefined
       let addedAgents: string[] | undefined
+      let updatedAgents: string[] | undefined
+      let removedAgents: string[] | undefined
       let requiresSessionRefresh = agentRescanFailed
       let changedAgents: string[] | undefined
       if (!noSkills || reloadedAgents !== undefined || capabilityCatalog !== undefined) {
@@ -612,17 +614,19 @@ function buildRemoteKernelConnection(input: {
           const agentsAck = (reloadAck as Record<string, unknown>).agents
           if (agentsAck && typeof agentsAck === 'object' && !Array.isArray(agentsAck)) {
             const ackRecord = agentsAck as Record<string, unknown>
+            const stringList = (value: unknown): string[] | undefined =>
+              Array.isArray(value)
+                ? value.filter(
+                    (name): name is string => typeof name === 'string' && name.length > 0
+                  )
+                : undefined
             if (ackRecord.applied === false) {
               requiresSessionRefresh = true
-              if (Array.isArray(ackRecord.changed)) {
-                changedAgents = ackRecord.changed.filter(
-                  (name): name is string => typeof name === 'string' && name.length > 0
-                )
-              }
-            } else if (ackRecord.applied === true && Array.isArray(ackRecord.added)) {
-              addedAgents = ackRecord.added.filter(
-                (name): name is string => typeof name === 'string' && name.length > 0
-              )
+              changedAgents = stringList(ackRecord.changed)
+            } else if (ackRecord.applied === true) {
+              addedAgents = stringList(ackRecord.added)
+              updatedAgents = stringList(ackRecord.updated)
+              removedAgents = stringList(ackRecord.removed)
             }
           }
         }
@@ -642,8 +646,10 @@ function buildRemoteKernelConnection(input: {
       }))
       return {
         enabledSkillNames: staged.skillNames,
-        ...(failedSkills && failedSkills.length > 0 ? { failedSkills } : {}),
+        ...(failedSkills.length > 0 ? { failedSkills } : {}),
         ...(addedAgents && addedAgents.length > 0 ? { addedAgents } : {}),
+        ...(updatedAgents && updatedAgents.length > 0 ? { updatedAgents } : {}),
+        ...(removedAgents && removedAgents.length > 0 ? { removedAgents } : {}),
         ...(requiresSessionRefresh
           ? {
               requiresSessionRefresh: true,

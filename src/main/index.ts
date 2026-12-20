@@ -399,6 +399,7 @@ import {
   createSessionInvalidationControls,
   createSessionWaitCanceller
 } from './session-runtime/session-invalidation-guards'
+import { createRemoteResourceReconciler } from './session-runtime/remote-resource-reconciler'
 import { createSessionCleanup } from './session-runtime/session-cleanup'
 import { createCreatedSessionEvents } from './session-runtime/created-session-events'
 import { createAgentSessionCreation } from './session-runtime/agent-session-creation'
@@ -1047,6 +1048,64 @@ const sessionInvalidationControls = createSessionInvalidationControls({
   notifyResourcesChanged: () => sendToAllWindows(IPC.packages.resourcesChanged)
 })
 
+const resolveLiveRemoteSession = (
+  sessionKey: string
+): { readonly sessionKey: string; readonly phiSessionId?: string } | undefined => {
+  const resolved = lifecycles.forKey(sessionKey).currentResolvedResult?.()
+  if (!resolved?.session?.runtimeSessionId) return undefined
+  const phiSessionId = sessionKeys.phiSessionIdFor(sessionKey)
+  if (!phiSessionId) return undefined
+  const manifest = findPhiSessionById(phiSessionId)
+  if (manifest?.projectLocation?.kind !== 'ssh') return undefined
+  return { sessionKey, phiSessionId }
+}
+
+const remoteResourceReconciler = createRemoteResourceReconciler({
+  canonicalizeKey: (key) => sessionKeys.canonicalize(key),
+  listActiveRemoteSessions: () => {
+    const targets: Array<{ readonly sessionKey: string; readonly phiSessionId?: string }> = []
+    const seen = new Set<string>()
+    for (const [sessionKey] of lifecycles.entries?.() ?? []) {
+      const canonical = sessionKeys.canonicalize(sessionKey)
+      if (seen.has(canonical)) continue
+      seen.add(canonical)
+      const target = resolveLiveRemoteSession(sessionKey)
+      if (target) targets.push(target)
+    }
+    return targets
+  },
+  resolveRemoteSession: resolveLiveRemoteSession,
+  isSessionBusy: (sessionKey, phiSessionId) =>
+    sessionInvalidationControls.hasActiveForegroundPrompt(sessionKey, phiSessionId) ||
+    Boolean(phiSessionId && backgroundAgentApprovals.hasPending(phiSessionId)),
+  reloadSessionResourcesInPlace: sessionInvalidationControls.reloadSessionResourcesInPlace,
+  onSessionSynced: (target) => {
+    if (target.phiSessionId) loadedSkillNamesBySession.delete(target.phiSessionId)
+  },
+  onSessionNeedsRefresh: (_target, _epoch, reason) => {
+    if (reason === 'requires_session_refresh') {
+      sessionInvalidationControls.notifyPendingRefresh({ inPlaceReloaded: false })
+    }
+  },
+  onLog: (event, metadata, sessionId) => {
+    writeAppLog({
+      level: event.endsWith('_failed') ? 'warn' : 'info',
+      event,
+      ...(sessionId ? { sessionId } : {}),
+      metadata
+    })
+  }
+})
+
+const notifyResourcesChanged = (): void => {
+  sendToAllWindows(IPC.packages.resourcesChanged)
+}
+
+const invalidateResourceSessions = (): Promise<void> => {
+  remoteResourceReconciler.notifyResourceChange()
+  return invalidateAgentSession({ preferRemoteInPlace: true })
+}
+
 const idleSessionReaper = createSessionIdleReaper({
   lifecycles,
   canonicalizeKey: (key) => sessionKeys.canonicalize(key),
@@ -1101,6 +1160,9 @@ const {
     cancelPendingRunWaits: (scope) => cancelPendingRunWaits(scope),
     hasActiveBackgroundWork: hasActiveBackgroundSessionWork,
     ...sessionInvalidationControls,
+    reconcileRemoteSession: (sessionKey) =>
+      remoteResourceReconciler.scheduleSessionReconcile(sessionKey),
+    evictRemoteSession: (sessionKey) => remoteResourceReconciler.evictSession(sessionKey),
     isCleanupStarted: () => runtime.window.cleanupStarted,
     cleanupSessionRecord
   },
@@ -2450,8 +2512,10 @@ const { submitPromptRun } = createPromptRunQueue({
     generationFor: (sessionKey) => promptRuns.generationFor(sessionKey),
     setQueue: (sessionKey, queue) => promptRuns.setQueue(sessionKey, queue),
     beginSubmission: (sessionKey) => promptRuns.beginPromptSubmission(sessionKey),
-    endSubmission: (sessionKey, submission) =>
+    endSubmission: (sessionKey, submission) => {
       promptRuns.endPromptSubmission(sessionKey, submission)
+      remoteResourceReconciler.onSessionIdle(sessionKey)
+    }
   },
   execution: {
     runner: runnerRegistry,
@@ -2459,7 +2523,10 @@ const { submitPromptRun } = createPromptRunQueue({
       executePromptRunWithDeps(context, promptRunExecutionDeps, signal, setResult)
   },
   invalidation: {
-    flushPending: (sessionKey) => flushPendingInvalidation(sessionKey)
+    flushPending: async (sessionKey) => {
+      await flushPendingInvalidation(sessionKey)
+      await remoteResourceReconciler.ensureSyncedBeforePrompt(sessionKey)
+    }
   },
   skills: {
     get: (phiSessionId) => loadedSkillNamesBySession.get(phiSessionId),
@@ -2921,6 +2988,7 @@ function cleanupMainWindowRuntime(): Promise<void> {
         safeCleanupStep('chat_shell_cleanup_failed', backgroundJobOperations.dispose),
         safeCleanupStep('agent_session_cleanup_failed', async () => {
           idleSessionReaper.dispose()
+          remoteResourceReconciler.dispose()
           try {
             await invalidateAgentSession()
           } finally {
@@ -3768,7 +3836,11 @@ function registerPluginAndPackageIpc(): void {
   registerPluginInstallJobsIpc({ ipcMain, pluginInstallJobs })
   registerPhiPluginIpc({
     ipcMain,
-    lifecycle: { invalidateAgentSession, logUnexpectedError },
+    lifecycle: {
+      invalidateAgentSession: invalidateResourceSessions,
+      notifyResourcesChanged,
+      logUnexpectedError
+    },
     workspace: { agentDir: AGENT_DIR },
     plugins: { installedPluginNamespace, environmentBuilds, installJobs: pluginInstallJobs },
     windows: { getActiveWindow }
@@ -3777,8 +3849,8 @@ function registerPluginAndPackageIpc(): void {
     ipcMain,
     lifecycle: {
       getAppVersion: () => app.getVersion(),
-      invalidateAgentSession,
-      notifyResourcesChanged: () => sendToAllWindows(IPC.packages.resourcesChanged)
+      invalidateAgentSession: invalidateResourceSessions,
+      notifyResourcesChanged
     },
     workspace: { agentDir: AGENT_DIR },
     windows: { getActiveWindow },
@@ -3818,9 +3890,10 @@ function registerSkillAgentAndMcpIpc(
   registerSkillsIpc({
     ipcMain,
     lifecycle: {
-      invalidateAgentSession,
+      invalidateAgentSession: invalidateResourceSessions,
+      invalidateMcpSession: () => invalidateAgentSession(),
       getAppVersion: () => app.getVersion(),
-      notifyResourcesChanged: () => sendToAllWindows(IPC.packages.resourcesChanged)
+      notifyResourcesChanged
     },
     workspace: {
       agentDir: AGENT_DIR,
@@ -3833,7 +3906,7 @@ function registerSkillAgentAndMcpIpc(
   })
   registerAgentsIpc({
     ipcMain,
-    lifecycle: { invalidateAgentSession },
+    lifecycle: { invalidateAgentSession: invalidateResourceSessions },
     workspace: {
       agentDir: AGENT_DIR,
       bundledDir: getBundledAgentsDir(),

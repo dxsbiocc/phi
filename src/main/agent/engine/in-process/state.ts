@@ -57,10 +57,11 @@ export type SessionEntry = {
   resourceLoader?: DefaultResourceLoader
   resourceSnapshot?: SessionResourceSnapshot
   applyResourceReload?: (params: unknown) => void
+  reloadScriptTools?: () => Promise<void>
   reloadAgents?: (
     definitions: PhiAgentDefinition[]
   ) => Promise<
-    | { applied: true; added: string[] }
+    | { applied: true; added: string[]; updated?: string[]; removed?: string[] }
     | { applied: false; reason: 'requires_session_refresh'; changed: string[] }
   >
   remoteMcpAccess?: RemoteMcpAccess

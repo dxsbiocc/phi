@@ -688,6 +688,7 @@ async function createSessionBody(input: {
     agentRunners,
     stopAgentRunNotices,
     reloadAgents,
+    reloadScriptTools,
     applyResourceReload
   } = registry
   capabilityRegistrarRef.current = capabilityRegistrar
@@ -947,6 +948,7 @@ async function createSessionBody(input: {
       agentRunners,
       readOnlyToolNames,
       reloadAgents,
+      reloadScriptTools,
       applyResourceReload,
       stopAgentRunNotices,
       stopNativeTaskRunNotices,

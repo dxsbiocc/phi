@@ -13,6 +13,8 @@ export interface RemoteSessionSyncSummary {
   readonly enabledSkillNames: string[]
   readonly failedSkills?: readonly RemoteSessionSyncFailure[]
   readonly addedAgents?: readonly string[]
+  readonly updatedAgents?: readonly string[]
+  readonly removedAgents?: readonly string[]
   readonly requiresSessionRefresh?: boolean
   readonly changedAgents?: readonly string[]
 }

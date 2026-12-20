@@ -43,6 +43,7 @@ export interface SkillsIpcOptions {
   ipcMain: Pick<IpcMain, 'handle'>
   lifecycle: {
     invalidateAgentSession: () => Promise<void>
+    invalidateMcpSession?: () => Promise<void>
     getAppVersion: () => string
     notifyResourcesChanged?: () => void
   }
@@ -118,6 +119,12 @@ function registerEnablementIpc(context: SkillsIpcOptions): void {
       setEnabled(item, value, { agentDir: AGENT_DIR, ...options })
     }
     if (item.startsWith('wrapper:')) resetWrapperCompositionCatalogCache()
+    if (item.startsWith('mcp:')) {
+      await (context.lifecycle.invalidateMcpSession ?? context.lifecycle.invalidateAgentSession)()
+    } else {
+      await context.lifecycle.invalidateAgentSession()
+    }
+    context.lifecycle.notifyResourcesChanged?.()
     return getEnablementSnapshot({ agentDir: AGENT_DIR, ...options })
   })
 }
@@ -151,14 +158,24 @@ function registerSkillResourcesIpc(context: SkillsIpcOptions): void {
       if (isRemoteResourceScope(cwd)) {
         throw new Error('Skills are not available for this remote project')
       }
-      return setSkillDisabled(filePath, Boolean(disabled), cwd ?? context.workspace.getCurrentCwd())
+      const updated = setSkillDisabled(
+        filePath,
+        Boolean(disabled),
+        cwd ?? context.workspace.getCurrentCwd()
+      )
+      await invalidateAgentSession()
+      context.lifecycle.notifyResourcesChanged?.()
+      return updated
     }
   )
   ipcMain.handle(IPC.skills.delete, async (_, filePath: string, cwd?: string) => {
     if (isRemoteResourceScope(cwd)) {
       throw new Error('Skills are not available for this remote project')
     }
-    return deleteSkill(filePath, cwd ?? context.workspace.getCurrentCwd())
+    const deleted = deleteSkill(filePath, cwd ?? context.workspace.getCurrentCwd())
+    await invalidateAgentSession()
+    context.lifecycle.notifyResourcesChanged?.()
+    return deleted
   })
   ipcMain.handle(IPC.skills.trustRemoteProject, async (_, input: unknown) => {
     const request = checkedRemoteSkillTrustMutation(input)

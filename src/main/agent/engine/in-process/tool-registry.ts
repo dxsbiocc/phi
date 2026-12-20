@@ -127,11 +127,12 @@ export async function createSessionToolRegistry(deps: {
   agentRunners: ReadonlyMap<string, AgentRunFn>
   stopAgentRunNotices: () => void
   applyResourceReload(params: unknown): void
+  reloadScriptTools(): Promise<void>
   resolveScriptToolSkill(toolName: string): string | undefined
   reloadAgents(
     definitions: PhiAgentDefinition[]
   ): Promise<
-    | { applied: true; added: string[] }
+    | { applied: true; added: string[]; updated?: string[]; removed?: string[] }
     | { applied: false; reason: 'requires_session_refresh'; changed: string[] }
   >
 }> {
@@ -459,6 +460,8 @@ export async function createSessionToolRegistry(deps: {
     registry: agentRuns,
     toolOptions: { cwd, ...(executionHost === 'ssh' ? { remote: true } : {}) }
   })
+  capabilityRegistrar.claimOwned(agentTools.map((tool) => tool.name))
+  const retiredAgentTools = new Set<string>()
   // A background run outlives the tool call that started it, so its end is reported to the
   // main process, which owns the conversation: it notes it in the timeline and can wake the
   // main agent. A run whose report the agent already collected is reported as such, so it
@@ -675,7 +678,26 @@ export async function createSessionToolRegistry(deps: {
         : {})
     }),
     ...(capabilityController ? [capabilityController.buildActivateTool()] : []),
-    ...buildResourceTools(requestHost, { runtimeSessionId: sessionId }),
+    ...buildResourceTools(requestHost, { runtimeSessionId: sessionId })
+  )
+  const initialMainScriptDescriptors = mainSkillTools
+    ? mainSkillTools.filter((tool) => tool.attachTo.includes('main'))
+    : []
+  const initialMainScriptTools =
+    initialMainScriptDescriptors.length > 0
+      ? buildScriptTools(initialMainScriptDescriptors, requestHost, {
+          runtimeSessionId: sessionId,
+          ...(deps.resolveEcosystemEnvironment
+            ? { resolveEcosystemEnvironment: deps.resolveEcosystemEnvironment }
+            : {})
+        })
+      : []
+  const ownedMainScriptToolSpecs = new Map<string, string>(
+    initialMainScriptDescriptors.map((descriptor) => [descriptor.name, JSON.stringify(descriptor)])
+  )
+  capabilityRegistrar.claimOwned([...ownedMainScriptToolSpecs.keys()])
+  let hasSkillRunTool = Boolean(mainSkillTools)
+  customTools.push(
     ...(mainSkillTools
       ? [
           buildSkillRunTool(requestHost, {
@@ -685,64 +707,131 @@ export async function createSessionToolRegistry(deps: {
               ? { resolveEcosystemEnvironment: deps.resolveEcosystemEnvironment }
               : {})
           }),
-          ...buildScriptTools(
-            mainSkillTools.filter((tool) => tool.attachTo.includes('main')),
-            requestHost,
-            {
-              runtimeSessionId: sessionId,
-              ...(deps.resolveEcosystemEnvironment
-                ? { resolveEcosystemEnvironment: deps.resolveEcosystemEnvironment }
-                : {})
-            }
-          )
+          ...initialMainScriptTools
         ]
       : []),
     browserCustomTool
   )
 
+  const upsertCustomTools = (
+    tools: readonly PhiTool[],
+    removeNames?: ReadonlySet<string>
+  ): void => {
+    const replacedNames = new Set(tools.map((tool) => tool.name))
+    for (let i = customTools.length - 1; i >= 0; i -= 1) {
+      const existingName = customTools[i]?.name
+      if (existingName && (replacedNames.has(existingName) || removeNames?.has(existingName))) {
+        customTools.splice(i, 1)
+      }
+    }
+    customTools.push(...tools)
+  }
+
+  const reloadScriptTools = async (): Promise<void> => {
+    if (!parentRef.current?.session) return
+    const nextAll = await loadSkillScriptTools(cwd, undefined, sessionId)
+    if (nextAll === undefined) return
+    skillTools = nextAll
+    resourceSnapshot.skillScriptToolsAvailable = true
+    const nextMainDescriptors = filterMainScriptTools(nextAll, liveSkills.allowedSkills).filter(
+      (tool) => tool.attachTo.includes('main')
+    )
+    const nextMainSpecs = new Map<string, string>(
+      nextMainDescriptors.map((descriptor) => [descriptor.name, JSON.stringify(descriptor)])
+    )
+    const toRetire = [...ownedMainScriptToolSpecs.keys()].filter((name) => !nextMainSpecs.has(name))
+    if (toRetire.length > 0) {
+      await capabilityRegistrar.retire(toRetire)
+      for (const name of toRetire) ownedMainScriptToolSpecs.delete(name)
+      upsertCustomTools([], new Set(toRetire))
+    }
+    const changedDescriptors = nextMainDescriptors.filter(
+      (descriptor) =>
+        ownedMainScriptToolSpecs.get(descriptor.name) !== nextMainSpecs.get(descriptor.name)
+    )
+    const nextScriptTools =
+      changedDescriptors.length > 0
+        ? buildScriptTools(changedDescriptors, requestHost, {
+            runtimeSessionId: sessionId,
+            ...(deps.resolveEcosystemEnvironment
+              ? { resolveEcosystemEnvironment: deps.resolveEcosystemEnvironment }
+              : {})
+          })
+        : []
+    const shouldAddSkillRun =
+      !hasSkillRunTool && (liveSkills.allowedSkills.length > 0 || nextMainDescriptors.length > 0)
+    const toolsToRegister: PhiTool[] = [
+      ...(shouldAddSkillRun
+        ? [
+            buildSkillRunTool(requestHost, {
+              runtimeSessionId: sessionId,
+              allowedSkills: liveSkills.allowedSkills,
+              ...(deps.resolveEcosystemEnvironment
+                ? { resolveEcosystemEnvironment: deps.resolveEcosystemEnvironment }
+                : {})
+            })
+          ]
+        : []),
+      ...nextScriptTools
+    ]
+    if (toolsToRegister.length === 0) return
+    const registered = new Set(
+      await capabilityRegistrar.register(toolsToRegister, undefined, { replaceOwned: true })
+    )
+    const acceptedTools = toolsToRegister.filter((tool) => registered.has(tool.name))
+    if (acceptedTools.length > 0) {
+      for (const descriptor of changedDescriptors) {
+        const spec = nextMainSpecs.get(descriptor.name)
+        if (registered.has(descriptor.name) && spec !== undefined) {
+          ownedMainScriptToolSpecs.set(descriptor.name, spec)
+        }
+      }
+      if (!hasSkillRunTool && registered.has('skill_run')) hasSkillRunTool = true
+      upsertCustomTools(acceptedTools)
+      recordSessionDeclaredToolClassifications(sessionId, acceptedTools)
+    }
+  }
+
+  let hasDelegationRunTools = phiAgents.some(supportsDelegationTool)
+
   const reloadAgents = async (
     definitions: PhiAgentDefinition[]
   ): Promise<
-    | { applied: true; added: string[] }
+    | { applied: true; added: string[]; updated?: string[]; removed?: string[] }
     | { applied: false; reason: 'requires_session_refresh'; changed: string[] }
   > => {
-    if (inactiveAgents.size > 0) {
-      return {
-        applied: false,
-        reason: 'requires_session_refresh',
-        changed: [...inactiveAgents].sort()
-      }
-    }
     const current = new Map(phiAgents.map((definition) => [definition.name, definition]))
     const next = new Map(definitions.map((definition) => [definition.name, definition]))
-    const changed = [
-      ...phiAgents.flatMap((definition) => {
-        const candidate = next.get(definition.name)
-        return !candidate || JSON.stringify(candidate) !== JSON.stringify(definition)
-          ? [definition.name]
-          : []
-      })
-    ]
-    if (changed.length > 0) {
-      for (const name of changed) {
-        inactiveAgents.add(name)
-        agentRunners.delete(name)
+    const additions = definitions.filter((definition) => !current.has(definition.name))
+    const updates = definitions.filter((definition) => {
+      const prev = current.get(definition.name)
+      return prev !== undefined && JSON.stringify(prev) !== JSON.stringify(definition)
+    })
+    const removals = phiAgents.filter((definition) => !next.has(definition.name))
+    if (additions.length === 0 && updates.length === 0 && removals.length === 0) {
+      if (inactiveAgents.size > 0) {
+        return {
+          applied: false,
+          reason: 'requires_session_refresh',
+          changed: [...inactiveAgents].sort()
+        }
       }
-      return {
-        applied: false,
-        reason: 'requires_session_refresh',
-        changed: [...new Set(changed)].sort()
-      }
+      return { applied: true, added: [] }
     }
 
-    const additions = definitions.filter((definition) => !current.has(definition.name))
-    if (additions.length === 0) return { applied: true, added: [] }
     const session = parentRef.current?.session
-    const existing = new Set(session?.getAllToolInfos().map((tool) => tool.name) ?? [])
-    const conflicts = additions
-      .filter(supportsDelegationTool)
+    const existingToolNames = new Set(session?.getAllToolInfos().map((tool) => tool.name) ?? [])
+    const newDelegatables = [
+      ...additions.filter(supportsDelegationTool),
+      ...updates.filter(
+        (definition) =>
+          supportsDelegationTool(definition) &&
+          !supportsDelegationTool(current.get(definition.name)!)
+      )
+    ]
+    const conflicts = newDelegatables
       .map((definition) => definition.name)
-      .filter((name) => existing.has(name))
+      .filter((name) => existingToolNames.has(name) && !retiredAgentTools.has(name))
     if (conflicts.length > 0) {
       return {
         applied: false,
@@ -751,35 +840,131 @@ export async function createSessionToolRegistry(deps: {
       }
     }
 
-    for (const definition of additions) runnerFor(definition)
-    const addedTools = buildSessionAgentDelegationTools({
-      definitions: additions,
+    const retireNames = [
+      ...removals.filter(supportsDelegationTool).map((definition) => definition.name),
+      ...updates
+        .filter(
+          (definition) =>
+            !supportsDelegationTool(definition) &&
+            supportsDelegationTool(current.get(definition.name)!)
+        )
+        .map((definition) => definition.name)
+    ]
+
+    const previousRunners = new Map(agentRunners)
+    const previousInactiveAgents = new Set(inactiveAgents)
+    const updatedNamesSet = new Set(updates.map((definition) => definition.name))
+    const previousUpdatedTools = customTools.filter((tool) => updatedNamesSet.has(tool.name))
+    const mutations = [...additions, ...updates]
+    for (const definition of updates) {
+      agentRunners.delete(definition.name)
+      inactiveAgents.delete(definition.name)
+    }
+    for (const definition of additions) {
+      inactiveAgents.delete(definition.name)
+    }
+    for (const definition of mutations) runnerFor(definition)
+
+    const willIncludeRunTools = !hasDelegationRunTools && mutations.some(supportsDelegationTool)
+    const nextDelegationTools = buildSessionAgentDelegationTools({
+      definitions: mutations,
       runnerFor,
       registry: agentRuns,
       toolOptions: { cwd, ...(executionHost === 'ssh' ? { remote: true } : {}) },
-      includeRunTools: !phiAgents.some(supportsDelegationTool)
+      includeRunTools: willIncludeRunTools
     })
-    const registered = new Set(await capabilityRegistrar.register(addedTools))
-    const accepted = additions.filter(
-      (definition) => definition.invocation === 'host' || registered.has(definition.name)
-    )
-    const rejected = additions.filter((definition) => !accepted.includes(definition))
-    if (rejected.length > 0) {
-      for (const definition of additions) {
-        inactiveAgents.add(definition.name)
-        agentRunners.delete(definition.name)
+
+    const rollbackAgentReload = async (
+      registeredNames: ReadonlySet<string>,
+      rejectedToMarkInactive?: readonly PhiAgentDefinition[]
+    ): Promise<void> => {
+      const orphanAddedNames = additions
+        .filter((definition) => registeredNames.has(definition.name))
+        .map((definition) => definition.name)
+      if (orphanAddedNames.length > 0) {
+        await capabilityRegistrar.retire(orphanAddedNames).catch(() => undefined)
       }
+      const overwrittenUpdates = previousUpdatedTools.filter((tool) =>
+        registeredNames.has(tool.name)
+      )
+      if (overwrittenUpdates.length > 0) {
+        await capabilityRegistrar
+          .register(overwrittenUpdates, undefined, { replaceOwned: true })
+          .catch(() => undefined)
+      }
+      agentRunners.clear()
+      for (const [name, fn] of previousRunners.entries()) agentRunners.set(name, fn)
+      inactiveAgents.clear()
+      for (const name of previousInactiveAgents) inactiveAgents.add(name)
+      for (const definition of rejectedToMarkInactive ?? []) inactiveAgents.add(definition.name)
+    }
+
+    let registeredInThisCall = new Set<string>()
+    try {
+      registeredInThisCall =
+        nextDelegationTools.length > 0
+          ? new Set(
+              await capabilityRegistrar.register(nextDelegationTools, undefined, {
+                replaceOwned: true
+              })
+            )
+          : new Set<string>()
+      const acceptedMutations = mutations.filter(
+        (definition) =>
+          definition.invocation === 'host' || registeredInThisCall.has(definition.name)
+      )
+      const rejectedMutations = mutations.filter(
+        (definition) => !acceptedMutations.includes(definition)
+      )
+      if (rejectedMutations.length > 0) {
+        await rollbackAgentReload(registeredInThisCall, rejectedMutations)
+        return {
+          applied: false,
+          reason: 'requires_session_refresh',
+          changed: rejectedMutations.map((definition) => definition.name).sort()
+        }
+      }
+
+      if (retireNames.length > 0) {
+        await capabilityRegistrar.retire(retireNames)
+        for (const name of retireNames) retiredAgentTools.add(name)
+      }
+      for (const definition of mutations) {
+        if (supportsDelegationTool(definition)) retiredAgentTools.delete(definition.name)
+      }
+      for (const definition of removals) {
+        agentRunners.delete(definition.name)
+        inactiveAgents.delete(definition.name)
+      }
+      if (willIncludeRunTools) hasDelegationRunTools = true
+
+      upsertCustomTools(nextDelegationTools, new Set(retireNames))
+      if (nextDelegationTools.length > 0) {
+        recordSessionDeclaredToolClassifications(sessionId, nextDelegationTools)
+      }
+      phiAgents.splice(0, phiAgents.length, ...definitions)
+      onAgentsChanged?.()
+      const addedNames = additions.map((definition) => definition.name).sort()
+      const updatedNames = updates.map((definition) => definition.name).sort()
+      const removedNames = removals.map((definition) => definition.name).sort()
+      return {
+        applied: true,
+        added: addedNames,
+        ...(updatedNames.length > 0 ? { updated: updatedNames } : {}),
+        ...(removedNames.length > 0 ? { removed: removedNames } : {})
+      }
+    } catch {
+      await rollbackAgentReload(registeredInThisCall)
+      const failedNames = [
+        ...mutations.map((definition) => definition.name),
+        ...removals.map((definition) => definition.name)
+      ]
       return {
         applied: false,
         reason: 'requires_session_refresh',
-        changed: rejected.map((definition) => definition.name).sort()
+        changed: [...new Set(failedNames)].sort()
       }
     }
-    customTools.push(...addedTools)
-    recordSessionDeclaredToolClassifications(sessionId, addedTools)
-    phiAgents.push(...accepted)
-    onAgentsChanged?.()
-    return { applied: true, added: accepted.map((definition) => definition.name).sort() }
   }
 
   return {
@@ -789,6 +974,7 @@ export async function createSessionToolRegistry(deps: {
     agentRunners,
     stopAgentRunNotices,
     reloadAgents,
+    reloadScriptTools,
     applyResourceReload,
     resolveScriptToolSkill: (toolName: string): string | undefined =>
       skillTools?.find((tool) => tool.name === toolName)?.skill
