@@ -481,7 +481,15 @@ async function openRemoteKernelClient(
   } catch (error) {
     throw new RemoteKernelError('LAUNCH_FAILED', options.openFailureMessage, { cause: error })
   }
-  const transport = new RemoteKernelTransport(channel, options.onDiagnostic)
+  const startupDiagnostics: string[] = []
+  const transport = new RemoteKernelTransport(channel, (text) => {
+    options.onDiagnostic?.(text)
+    for (const raw of text.split(/\r?\n/u)) {
+      const line = raw.trim()
+      if (!line || line.startsWith('PHI_HELPER_ATTACH_STATUS=')) continue
+      if (startupDiagnostics.push(line) > 5) startupDiagnostics.shift()
+    }
+  })
   const client = new KernelProtocolClient(transport)
   const budget = createStartupBudget(options.helloTimeoutMs, options.signal)
   try {
@@ -506,9 +514,12 @@ async function openRemoteKernelClient(
   } catch (error) {
     await client.close().catch(() => undefined)
     const reason = error instanceof Error ? error.message : String(error)
-    throw new RemoteKernelError('LAUNCH_FAILED', `${options.helloFailureMessage} ${reason}`, {
-      cause: error
-    })
+    const tail = startupDiagnostics.join(' | ').slice(-300)
+    throw new RemoteKernelError(
+      'LAUNCH_FAILED',
+      `${options.helloFailureMessage} ${reason}${tail ? ` (${tail})` : ''}`,
+      { cause: error }
+    )
   } finally {
     budget.dispose()
   }

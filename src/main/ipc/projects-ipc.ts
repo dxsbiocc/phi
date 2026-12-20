@@ -373,11 +373,10 @@ export function registerProjectsSessionsIpc(options: ProjectsIpcOptions): void {
   ipcMain.handle(IPC.projects.sessionsById, async (_, projectId: string) => {
     const project = getProject(projectId)
     if (!project) throw new Error('项目不存在')
-    const cwd =
-      project.location.kind === 'ssh'
-        ? ensureRemoteProjectAnchor(project.id)
-        : project.workingDirectory
-    return listSessions(cwd)
+    if (project.location.kind === 'ssh') {
+      return listSessions(ensureRemoteProjectAnchor(project.id), { skipRuntimeSessions: true })
+    }
+    return listSessions(project.workingDirectory)
   })
   ipcMain.handle(IPC.projects.newRemoteSession, async (_, projectId: string) => {
     const session = createRemoteManagedSession(projectId)

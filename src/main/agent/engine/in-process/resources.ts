@@ -205,6 +205,13 @@ export async function reloadResources(params: unknown): Promise<unknown> {
     entry.applyResourceReload?.(record)
     await entry.resourceLoader.reload()
     await entry.result.session.refreshSkills()
+    if (
+      Object.hasOwn(record, 'additionalSkillFiles') ||
+      Object.hasOwn(record, 'noSkills') ||
+      Object.hasOwn(record, 'capabilityCatalog')
+    ) {
+      await entry.reloadScriptTools?.()
+    }
     entry.capabilityController?.markChanged()
     return {
       ...(serializeResources(

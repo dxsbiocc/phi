@@ -104,7 +104,6 @@ async function builtTargets(repoRoot: string, phiVersion: string): Promise<unkno
       files: verified.manifest.files.map((file) => ({
         name: file.name,
         role: file.role,
-        ...(file.variant ? { variant: file.variant } : {}),
         sha256: file.sha256,
         size: file.size
       }))

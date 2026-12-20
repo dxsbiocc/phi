@@ -132,22 +132,23 @@ function isEmptyUnnamedSession(info: SessionInfo, manifest?: PhiSessionManifest)
   return !manifest || isEmptyUnnamedManifest(manifest)
 }
 
+function requiresRuntimeSessionEntry(manifest: PhiSessionManifest): boolean {
+  return (
+    Boolean(manifest.runtimeSessionPath) && !manifest.runtimeRef && !manifest.runtimeRecoveryError
+  )
+}
+
 function runtimeManifestGroups(
   manifests: PhiSessionManifest[],
   cwd: string
 ): Map<string, PhiSessionManifest[]> {
   const groups = new Map<string, PhiSessionManifest[]>()
   for (const manifest of manifests) {
-    if (
-      manifest.cwd !== cwd ||
-      !manifest.runtimeSessionPath ||
-      manifest.runtimeRef ||
-      manifest.runtimeRecoveryError
-    )
-      continue
-    const group = groups.get(manifest.runtimeSessionPath) ?? []
+    if (manifest.cwd !== cwd || !requiresRuntimeSessionEntry(manifest)) continue
+    const runtimeSessionPath = manifest.runtimeSessionPath!
+    const group = groups.get(runtimeSessionPath) ?? []
     group.push(manifest)
-    groups.set(manifest.runtimeSessionPath, group)
+    groups.set(runtimeSessionPath, group)
   }
   return groups
 }
@@ -227,7 +228,7 @@ export function mergePhiSessionState(
     .filter(
       (manifest) =>
         manifest.cwd === cwd &&
-        (!manifest.runtimeSessionPath || manifest.runtimeRef || manifest.runtimeRecoveryError) &&
+        !requiresRuntimeSessionEntry(manifest) &&
         !runtimeManifestIds.has(manifest.sessionId) &&
         !isEmptyUnnamedManifest(manifest)
     )
@@ -238,10 +239,16 @@ export function mergePhiSessionState(
   )
 }
 
-export async function listSessions(cwd: string = WORKSPACE_DIR): Promise<SessionSummary[]> {
+export async function listSessions(
+  cwd: string = WORKSPACE_DIR,
+  options?: { readonly skipRuntimeSessions?: boolean }
+): Promise<SessionSummary[]> {
   ensureDirExists(cwd)
-  const infos = await listRuntimeSessions(cwd)
-  return mergePhiSessionState(infos, listPhiSessionsForCwd(cwd), cwd)
+  const phiManifests = listPhiSessionsForCwd(cwd)
+  const needsRuntimeScan =
+    !options?.skipRuntimeSessions || phiManifests.some(requiresRuntimeSessionEntry)
+  const infos = needsRuntimeScan ? await listRuntimeSessions(cwd) : []
+  return mergePhiSessionState(infos, phiManifests, cwd)
 }
 
 export function acknowledgeSession(path: string, cwd: string): SessionSummary | null {

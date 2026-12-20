@@ -85,6 +85,10 @@ export interface SessionSwitchingDeps<TSessionResult, TPromptRun extends Switchi
       sessionKey: string,
       phiSessionId: string | undefined
     ) => Promise<{ appliedInPlace: boolean; requiresSessionRefresh?: boolean }>
+    /** Schedules monotonic-epoch in-place reconciliation for live remote SSH sessions. */
+    reconcileRemoteSession?: (sessionKey: string) => boolean
+    /** Evicts per-session remote reconciler state when a session is torn down. */
+    evictRemoteSession?: (sessionKey: string) => void
     /** Called when an invalidation stays deferred so pending refreshes remain visible/logged. */
     notifyPendingRefresh?: (details: {
       sessionKey: string
@@ -127,7 +131,7 @@ export interface SessionSwitching<TSessionResult> {
     permissionMode: PermissionMode
   }
   getCurrentResolvedSession: () => Promise<TSessionResult | null>
-  invalidateAgentSession: () => Promise<void>
+  invalidateAgentSession: (options?: { readonly preferRemoteInPlace?: boolean }) => Promise<void>
   /** Applies a deferred invalidation, or returns undefined when there is nothing to replay. */
   flushPendingInvalidation: (sessionKey?: string) => Promise<void> | void
   clearPendingInvalidation: (phiSessionId: string | undefined) => void
@@ -385,6 +389,7 @@ export function createSessionSwitching<TSessionResult, TPromptRun extends Switch
     }
     const lifecycle = deps.state.lifecycles.forKey(sessionKey)
     const previous = lifecycle.advance()
+    deps.invalidation.evictRemoteSession?.(sessionKey)
     deps.state.promptRuns.advanceGeneration(sessionKey)
     if (options.abort) {
       const activePromptRun = deps.state.promptRuns.activeRun(sessionKey)
@@ -478,7 +483,8 @@ export function createSessionSwitching<TSessionResult, TPromptRun extends Switch
     sessionKey: string,
     canonicalCurrentKey: string,
     epoch: number,
-    previousOp: SessionOp | undefined
+    previousOp: SessionOp | undefined,
+    preferRemoteInPlace: boolean
   ): Promise<void> => {
     if (previousOp) {
       await previousOp.promise.catch(() => undefined)
@@ -493,6 +499,9 @@ export function createSessionSwitching<TSessionResult, TPromptRun extends Switch
     if (!lifecycle.currentRecord && !activeRun && !hasLoadedSkills && !hasPending) {
       return
     }
+    if (preferRemoteInPlace && deps.invalidation.reconcileRemoteSession?.(sessionKey)) {
+      return
+    }
     // Non-current sessions stay untouched and mark stale lazily until their own next prompt;
     // idle current sessions retire cleanly without abort semantics when no work/async job runs.
     const isCurrentSession = canonicalKey === canonicalCurrentKey
@@ -505,7 +514,9 @@ export function createSessionSwitching<TSessionResult, TPromptRun extends Switch
     await applyInvalidation(sessionKey, { abort: false, deferEpoch: epoch })
   }
 
-  const invalidateAgentSession = async (): Promise<void> => {
+  const invalidateAgentSession = async (options?: {
+    readonly preferRemoteInPlace?: boolean
+  }): Promise<void> => {
     const isShutdown = deps.invalidation.isCleanupStarted?.() === true
     const targets = candidateInvalidationKeys()
     if (isShutdown) {
@@ -514,6 +525,7 @@ export function createSessionSwitching<TSessionResult, TPromptRun extends Switch
       }
       return
     }
+    const preferRemoteInPlace = options?.preferRemoteInPlace === true
     const canonicalCurrentKey = deps.state.sessionKeys.canonicalize(
       deps.state.sessionState.sessionKey
     )
@@ -525,7 +537,14 @@ export function createSessionSwitching<TSessionResult, TPromptRun extends Switch
       return enqueueSessionOp(
         opLookupKeys(phiSessionId, invalidationKey, canonicalKey),
         'invalidate',
-        (previous) => runSessionInvalidationTarget(sessionKey, canonicalCurrentKey, epoch, previous)
+        (previous) =>
+          runSessionInvalidationTarget(
+            sessionKey,
+            canonicalCurrentKey,
+            epoch,
+            previous,
+            preferRemoteInPlace
+          )
       ).promise
     })
     await Promise.all(operations)

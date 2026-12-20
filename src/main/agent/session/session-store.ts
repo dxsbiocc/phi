@@ -29,6 +29,7 @@ import {
   invalidateManifestFileCache,
   invalidateSessionDirListCache,
   listSessionDirIds,
+  listSessionIdsForCwd,
   prepareManifestWrite,
   readManifestFileEntry,
   readManifestFileIfMatches,
@@ -893,7 +894,7 @@ export function listPhiSessions(): PhiSessionManifest[] {
 
 export function listPhiSessionsForCwd(cwd: string): PhiSessionManifest[] {
   const sessionsDir = getPhiSessionsDir()
-  const sessionIds = listSessionDirIds(sessionsDir)
+  const sessionIds = listSessionIdsForCwd(sessionsDir, cwd)
   if (sessionIds.length === 0) return []
 
   const manifests: PhiSessionManifest[] = []
@@ -917,7 +918,8 @@ export function findPhiSessionByRuntimePath(
   cwd?: string
 ): PhiSessionManifest | null {
   const sessionsDir = getPhiSessionsDir()
-  const sessionIds = listSessionDirIds(sessionsDir)
+  const sessionIds =
+    cwd !== undefined ? listSessionIdsForCwd(sessionsDir, cwd) : listSessionDirIds(sessionsDir)
   if (sessionIds.length === 0) return null
 
   const matches: PhiSessionManifest[] = []

@@ -18,20 +18,15 @@ import { migrateStartupPluginEnablement as migratePluginEnablement } from './sta
 import { warmOfficialRegistryCachesInBackground } from './agent/packages/startup-registry-warmup'
 import { registerWorkspaceFileIpc } from './workspace-file-ipc'
 import { registerAnalysisIpc } from './ipc/analysis-ipc'
-import { registerGithubSourceIpc } from './ipc/github-sources-ipc'
-import { closeTeamPackDesktop, startTeamPackDesktop } from './team-pack-desktop'
-import { registerPackageCatalogIpc, registerPackageOperationsIpc } from './ipc/packages-ipc'
-import { registerPhiPluginIpc } from './ipc/phi-plugins-ipc'
-import { registerSkillsIpc } from './ipc/skills-ipc'
-import { registerMcpIpc, type PendingCustomMcpAuthorization } from './ipc/mcp-ipc'
-import { registerEnvironmentBuildsIpc } from './ipc/environment-builds-ipc'
-import { registerPluginInstallJobsIpc } from './ipc/plugin-install-jobs-ipc'
-import { registerJobsIpc } from './ipc/jobs-ipc'
 import {
-  registerWrapperInputUploadIpc,
-  registerWrapperPlanIpc,
-  registerWrapperRunIpc
-} from './ipc/wrappers-ipc'
+  registerCapabilityResourceIpc,
+  registerPluginAndPackageIpc as wirePluginAndPackageIpc
+} from './ipc/plugin-and-package-ipc'
+import { closeTeamPackDesktop, startTeamPackDesktop } from './team-pack-desktop'
+import type { PendingCustomMcpAuthorization } from './ipc/mcp-ipc'
+import { registerEnvironmentBuildsIpc } from './ipc/environment-builds-ipc'
+import { registerJobsIpc } from './ipc/jobs-ipc'
+import { registerWrapperInputUploadIpc, registerWrapperRunIpc } from './ipc/wrappers-ipc'
 import { registerWrapperResultsIpc, type WrapperResultDownloads } from './ipc/wrapper-results-ipc'
 import {
   registerRemoteProjectUploadControlIpc,
@@ -48,7 +43,6 @@ import {
   registerSubagentTranscriptIpc,
   type AgentIpcOptions
 } from './ipc/agent-ipc'
-import { registerAgentsIpc } from './ipc/agents-ipc'
 import { registerModelsIpc } from './ipc/models-ipc'
 import { registerThinkingIpc } from './ipc/thinking-ipc'
 import { registerToolIpc } from './ipc/tool-ipc'
@@ -77,10 +71,7 @@ import {
 import { nativeUiCopy } from './native-ui-copy'
 import { createStartupSplashWindow, dismissStartupSplashWindow } from './startup-splash'
 import { createMacMenuBar } from './menu-bar'
-import {
-  installApplicationMenu,
-  type ApplicationMenuController
-} from './application-menu'
+import { installApplicationMenu, type ApplicationMenuController } from './application-menu'
 import type { MenuBarAction } from '../shared/menuBarTypes'
 import type { IpcMainInvokeEvent } from 'electron'
 import { createHash } from 'node:crypto'
@@ -399,6 +390,7 @@ import {
   createSessionInvalidationControls,
   createSessionWaitCanceller
 } from './session-runtime/session-invalidation-guards'
+import { createAppRemoteResourceReconciler } from './session-runtime/remote-resource-reconciler'
 import { createSessionCleanup } from './session-runtime/session-cleanup'
 import { createCreatedSessionEvents } from './session-runtime/created-session-events'
 import { createAgentSessionCreation } from './session-runtime/agent-session-creation'
@@ -1047,6 +1039,33 @@ const sessionInvalidationControls = createSessionInvalidationControls({
   notifyResourcesChanged: () => sendToAllWindows(IPC.packages.resourcesChanged)
 })
 
+const remoteResourceReconciler = createAppRemoteResourceReconciler({
+  canonicalizeKey: (key) => sessionKeys.canonicalize(key),
+  phiSessionIdForKey: (key) => sessionKeys.phiSessionIdFor(key),
+  listLifecycleSessionKeys: () =>
+    [...(lifecycles.entries?.() ?? [])].map(([sessionKey]) => sessionKey),
+  hasActiveRuntimeSession: (key) =>
+    Boolean(lifecycles.forKey(key).currentResolvedResult?.()?.session?.runtimeSessionId),
+  isSshPhiSession: (phiSessionId) =>
+    findPhiSessionById(phiSessionId)?.projectLocation?.kind === 'ssh',
+  hasActiveForegroundPrompt: sessionInvalidationControls.hasActiveForegroundPrompt,
+  hasPendingBackgroundApproval: (id) => backgroundAgentApprovals.hasPending(id),
+  reloadSessionResourcesInPlace: sessionInvalidationControls.reloadSessionResourcesInPlace,
+  onClearLoadedSkills: (id) => loadedSkillNamesBySession.delete(id),
+  notifyPendingRefresh: () =>
+    sessionInvalidationControls.notifyPendingRefresh({ inPlaceReloaded: false }),
+  writeLog: writeAppLog
+})
+
+const notifyResourcesChanged = (): void => {
+  sendToAllWindows(IPC.packages.resourcesChanged)
+}
+
+const invalidateResourceSessions = (): Promise<void> => {
+  remoteResourceReconciler.notifyResourceChange()
+  return invalidateAgentSession({ preferRemoteInPlace: true })
+}
+
 const idleSessionReaper = createSessionIdleReaper({
   lifecycles,
   canonicalizeKey: (key) => sessionKeys.canonicalize(key),
@@ -1101,6 +1120,9 @@ const {
     cancelPendingRunWaits: (scope) => cancelPendingRunWaits(scope),
     hasActiveBackgroundWork: hasActiveBackgroundSessionWork,
     ...sessionInvalidationControls,
+    reconcileRemoteSession: (sessionKey) =>
+      remoteResourceReconciler.scheduleSessionReconcile(sessionKey),
+    evictRemoteSession: (sessionKey) => remoteResourceReconciler.evictSession(sessionKey),
     isCleanupStarted: () => runtime.window.cleanupStarted,
     cleanupSessionRecord
   },
@@ -2450,8 +2472,10 @@ const { submitPromptRun } = createPromptRunQueue({
     generationFor: (sessionKey) => promptRuns.generationFor(sessionKey),
     setQueue: (sessionKey, queue) => promptRuns.setQueue(sessionKey, queue),
     beginSubmission: (sessionKey) => promptRuns.beginPromptSubmission(sessionKey),
-    endSubmission: (sessionKey, submission) =>
+    endSubmission: (sessionKey, submission) => {
       promptRuns.endPromptSubmission(sessionKey, submission)
+      remoteResourceReconciler.onSessionIdle(sessionKey)
+    }
   },
   execution: {
     runner: runnerRegistry,
@@ -2459,7 +2483,10 @@ const { submitPromptRun } = createPromptRunQueue({
       executePromptRunWithDeps(context, promptRunExecutionDeps, signal, setResult)
   },
   invalidation: {
-    flushPending: (sessionKey) => flushPendingInvalidation(sessionKey)
+    flushPending: async (sessionKey) => {
+      await flushPendingInvalidation(sessionKey)
+      await remoteResourceReconciler.ensureSyncedBeforePrompt(sessionKey)
+    }
   },
   skills: {
     get: (phiSessionId) => loadedSkillNamesBySession.get(phiSessionId),
@@ -2921,6 +2948,7 @@ function cleanupMainWindowRuntime(): Promise<void> {
         safeCleanupStep('chat_shell_cleanup_failed', backgroundJobOperations.dispose),
         safeCleanupStep('agent_session_cleanup_failed', async () => {
           idleSessionReaper.dispose()
+          remoteResourceReconciler.dispose()
           try {
             await invalidateAgentSession()
           } finally {
@@ -3765,108 +3793,60 @@ function registerProjectAndAnalysisIpc(): void {
 }
 
 function registerPluginAndPackageIpc(): void {
-  registerPluginInstallJobsIpc({ ipcMain, pluginInstallJobs })
-  registerPhiPluginIpc({
+  wirePluginAndPackageIpc({
     ipcMain,
-    lifecycle: { invalidateAgentSession, logUnexpectedError },
-    workspace: { agentDir: AGENT_DIR },
-    plugins: { installedPluginNamespace, environmentBuilds, installJobs: pluginInstallJobs },
-    windows: { getActiveWindow }
-  })
-  const packagesIpcOptions = {
-    ipcMain,
+    pluginInstallJobs,
     lifecycle: {
       getAppVersion: () => app.getVersion(),
-      invalidateAgentSession,
-      notifyResourcesChanged: () => sendToAllWindows(IPC.packages.resourcesChanged)
+      invalidateAgentSession: invalidateResourceSessions,
+      notifyResourcesChanged,
+      logUnexpectedError
     },
     workspace: { agentDir: AGENT_DIR },
     windows: { getActiveWindow },
     plugins: { installedPluginNamespace, environmentBuilds, installJobs: pluginInstallJobs },
-    packages: {
-      officialContentSourceOptions,
-      knownContentSourceOptions,
-      loadPackageRegistries
-    },
+    packages: { officialContentSourceOptions, knownContentSourceOptions, loadPackageRegistries },
+    sources: { officialRegistryFetch },
     updates: {
       refreshCachedPackageUpdates,
       packageUpdateViews,
-      replaceCachedPackageUpdates: (updates) => runtime.caches.replaceCachedPackageUpdates(updates)
-    }
-  }
-  registerPackageCatalogIpc(packagesIpcOptions)
-  registerGithubSourceIpc({
-    ipcMain,
-    workspace: { agentDir: AGENT_DIR },
-    sources: { officialRegistryFetch },
-    updates: {
+      replaceCachedPackageUpdates: (updates) => runtime.caches.replaceCachedPackageUpdates(updates),
       clearCachedPackageUpdates: () => runtime.caches.clearCachedPackageUpdates(),
-      sendNoAvailableUpdates: () => {
-        const mainWindow = runtime.window.mainWindow
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send(IPC.packages.updatesAvailable, [])
-        }
-      }
+      getMainWindow: () => runtime.window.mainWindow
     }
   })
-  registerPackageOperationsIpc(packagesIpcOptions)
 }
 
 function registerSkillAgentAndMcpIpc(
   wrappersIpcOptions: ReturnType<typeof registerRemoteFileAndWrapperIpc>
 ): void {
-  registerSkillsIpc({
-    ipcMain,
-    lifecycle: {
-      invalidateAgentSession,
-      getAppVersion: () => app.getVersion(),
-      notifyResourcesChanged: () => sendToAllWindows(IPC.packages.resourcesChanged)
-    },
-    workspace: {
-      agentDir: AGENT_DIR,
-      getCurrentCwd: () => sessionState.cwd,
-      isRemoteResourceScope,
-      remoteSkillProjectContext,
-      listRemoteProjectSkills
-    },
-    plugins: { installedPluginNamespace }
-  })
-  registerAgentsIpc({
-    ipcMain,
-    lifecycle: { invalidateAgentSession },
-    workspace: {
-      agentDir: AGENT_DIR,
-      bundledDir: getBundledAgentsDir(),
-      getCurrentCwd: () => sessionState.cwd,
-      currentRemoteAnalysisProject,
-      isRemoteResourceScope
-    }
-  })
-  registerMcpIpc({
+  registerCapabilityResourceIpc({
     ipcMain,
     lifecycle: {
       getAppVersion: () => app.getVersion(),
+      invalidateResourceSessions,
       invalidateAgentSession,
+      notifyResourcesChanged,
       sendToAllWindows
     },
     workspace: {
       agentDir: AGENT_DIR,
+      bundledDir: getBundledAgentsDir(),
       getCurrentCwd: () => sessionState.cwd,
       isRemoteResourceScope,
-      resolveRemoteProjectContext: remoteSkillProjectContext
+      remoteSkillProjectContext,
+      listRemoteProjectSkills,
+      currentRemoteAnalysisProject
     },
-    packages: {
-      loadPackageRegistries,
-      officialContentSourceOptions,
-      environmentBuilds
-    },
+    plugins: { installedPluginNamespace },
+    packages: { loadPackageRegistries, officialContentSourceOptions, environmentBuilds },
     customAuthorization: {
       pending: pendingCustomMcpAuthorizations,
       parseUrl: customMcpAuthUrl,
       configDigest: customMcpConfigDigest
-    }
+    },
+    wrappersIpcOptions
   })
-  registerWrapperPlanIpc(wrappersIpcOptions)
 }
 
 function registerWrapperJobsAndPersonaIpc(

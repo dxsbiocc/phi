@@ -412,7 +412,9 @@ export function AppUpdateSection({
     handledAutoCheckIdRef.current = autoCheckRequestId
     sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     if (!checking) {
-      void check()
+      queueMicrotask(() => {
+        void check()
+      })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoCheckRequestId])

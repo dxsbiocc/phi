@@ -671,7 +671,14 @@ export const resourcesReloadResultSchema = z
     appendSystemPrompt: z.array(z.string()).optional(),
     agents: z
       .union([
-        z.object({ applied: z.literal(true), added: z.array(z.string()) }).strict(),
+        z
+          .object({
+            applied: z.literal(true),
+            added: z.array(z.string()),
+            updated: z.array(z.string()).optional(),
+            removed: z.array(z.string()).optional()
+          })
+          .strict(),
         z
           .object({
             applied: z.literal(false),

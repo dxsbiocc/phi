@@ -260,7 +260,13 @@ export async function refreshInstalledCapabilities(
   deps: CapabilityRefreshDependencies,
   signal?: AbortSignal
 ): Promise<void> {
-  if (!isRecord(result) || result.ok !== true || result.installed !== true) return
+  if (
+    !isRecord(result) ||
+    result.ok !== true ||
+    (result.installed !== true && result.reconciled !== true)
+  ) {
+    return
+  }
   signal?.throwIfAborted()
   try {
     await deps.reloadResources()

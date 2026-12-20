@@ -759,14 +759,34 @@ test('eval suite: main and remote system prompts prune inactive tool clauses acc
   assert.match(prunedMain, /§ Phi Role[\s\S]*File handoff[\s\S]*§ Tool Contract/)
   assert.doesNotMatch(prunedMain, /read xd:\/\/<name>/)
   assert.match(fullMain, /notebook_\*/)
-  assert.match(fullMain, /Choosing between notebook cells and scripts[\s\S]*default to scripts/)
+  assert.match(
+    fullMain,
+    /Choosing between notebook cells and scripts[\s\S]*do not cold-start Jupyter[\s\S]*default to `notebook_exec`[\s\S]*mode="replace_last"/i
+  )
+  assert.match(
+    fullMain,
+    /If non-exploratory custom code is still genuinely unclear, default to scripts\./
+  )
 
   const selectiveMain = buildPhiMainSystemPrompt([], {
     activeTools: new Set(['bash', 'present_files', 'notebook_read'])
   }).join('\n\n')
   assert.match(selectiveMain, /present_files/)
   assert.match(selectiveMain, /notebook_\*/)
-  assert.doesNotMatch(selectiveMain, /render_blocks|phi_decide|download_file/)
+  assert.doesNotMatch(
+    selectiveMain,
+    /render_blocks|phi_decide|download_file|Choosing between notebook cells and scripts/
+  )
+
+  const runCellOnlyMain = buildPhiMainSystemPrompt([], {
+    activeTools: new Set(['bash', 'notebook_run_cell'])
+  }).join('\n\n')
+  assert.doesNotMatch(runCellOnlyMain, /Choosing between notebook cells and scripts/)
+
+  const execNotebookMain = buildPhiMainSystemPrompt([], {
+    activeTools: new Set(['bash', 'notebook_exec'])
+  }).join('\n\n')
+  assert.match(execNotebookMain, /Choosing between notebook cells and scripts/)
 
   const fullRemote = buildPhiRemoteProjectSystemPrompt([], '/local/anchor', '/hpc/study').join(
     '\n\n'

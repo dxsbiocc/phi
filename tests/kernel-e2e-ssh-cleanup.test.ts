@@ -77,8 +77,7 @@ function launch(close: () => Promise<void>): LaunchedRemoteKernel {
       nativePath: '/srv/phi runtime/kernel/pi-natives.node',
       homePath: '/srv/home',
       agentDir: '/srv/agent',
-      profile: { os: 'linux', arch: 'x64', libc: 'glibc', variant: 'baseline' },
-      variant: 'baseline',
+      profile: { os: 'linux', arch: 'x64', libc: 'glibc' },
       reused: false,
       remoteCommandCount: 0
     },

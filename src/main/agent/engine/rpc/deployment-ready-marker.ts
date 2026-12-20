@@ -23,7 +23,6 @@ export interface PhiKernelReadyMarkerIdentity {
   readonly phiVersion: string
   readonly kernelSha256: string
   readonly nativeSha256: string
-  readonly variant: 'modern' | 'baseline'
 }
 
 export type DeploymentReadyMarkerIdentity =
@@ -52,8 +51,7 @@ export function phiExtensionReadyMarkerIdentity(
 export function phiKernelReadyMarkerIdentity(
   phiVersion: string,
   kernelSha256: string,
-  nativeSha256: string,
-  variant: 'modern' | 'baseline'
+  nativeSha256: string
 ): PhiKernelReadyMarkerIdentity {
   if (
     !phiVersion ||
@@ -70,8 +68,7 @@ export function phiKernelReadyMarkerIdentity(
     kind: 'phi-kernel',
     phiVersion,
     kernelSha256,
-    nativeSha256,
-    variant
+    nativeSha256
   }
 }
 

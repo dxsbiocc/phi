@@ -453,7 +453,10 @@ export class ScenarioClient {
   readonly events: KernelEventFrame[] = []
   private readonly stopEvents: () => void
 
-  constructor(readonly client: KernelProtocolClient) {
+  constructor(
+    readonly client: KernelProtocolClient,
+    private readonly executionHost: 'local' | 'ssh' = 'local'
+  ) {
     this.stopEvents = client.onEvent((event) => {
       this.events.push(event)
       if (event.type !== 'run.completed') return
@@ -503,6 +506,7 @@ export class ScenarioClient {
             noPromptTemplates: true,
             noThemes: true
           },
+          ...(this.executionHost === 'ssh' ? { executionHost: 'ssh' } : {}),
           ...(options.phiAgents ? { phiAgents: options.phiAgents } : {})
         }),
         'session.create'

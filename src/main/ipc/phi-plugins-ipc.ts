@@ -34,6 +34,7 @@ export interface PhiPluginIpcOptions {
   ipcMain: Pick<IpcMain, 'handle'>
   lifecycle: {
     invalidateAgentSession: () => Promise<void>
+    notifyResourcesChanged?: () => void
     logUnexpectedError: (error: unknown) => void
   }
   workspace: {
@@ -218,6 +219,7 @@ function registerPhiPluginInstallIpc(context: PhiPluginIpcContext): void {
         if (result.ok) {
           job.succeed()
           await invalidateAgentSession()
+          options.lifecycle.notifyResourcesChanged?.()
         } else {
           job.fail(action === 'upgrade' ? 'upgrade-failed' : 'install-failed')
           writeAppLog({
@@ -279,6 +281,7 @@ async function executeTrackedPluginUninstall(
     if (result.ok) {
       job?.succeed()
       await options.lifecycle.invalidateAgentSession()
+      options.lifecycle.notifyResourcesChanged?.()
     } else {
       job?.fail('uninstall-failed')
     }
@@ -306,6 +309,10 @@ function registerPhiPluginStateIpc(context: PhiPluginIpcContext): void {
         agentDir: AGENT_DIR,
         names: await installedPluginNamespace()
       })
+      if (result.ok) {
+        await options.lifecycle.invalidateAgentSession()
+        options.lifecycle.notifyResourcesChanged?.()
+      }
       return phiPluginMutation(result)
     } catch (error) {
       logUnexpectedError(error)

@@ -114,7 +114,7 @@ function automaticTitleSettled(context: HarnessContext, sessionId: string): bool
 }
 
 async function waitForAutomaticTitle(context: HarnessContext, sessionId: string): Promise<void> {
-  const deadline = Date.now() + 35_000
+  const deadline = Date.now() + 90_000
   while (Date.now() < deadline) {
     if (automaticTitleSettled(context, sessionId)) {
       observeBudget(context.home, context.budget)

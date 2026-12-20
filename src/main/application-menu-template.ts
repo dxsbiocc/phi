@@ -11,7 +11,7 @@ export interface BuildApplicationMenuTemplateOptions {
   queueAction: (action: MenuBarAction) => void
 }
 
-function menuCopy(language: UiLanguage, appName: string) {
+function menuCopy(language: UiLanguage, appName: string): Record<string, string> {
   if (normalizeUiLanguage(language) === 'zh-CN') {
     return {
       about: `关于 ${appName}`,

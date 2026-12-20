@@ -68,12 +68,7 @@ import { readDirectSkills } from '../../runtime/direct-skills'
 import { specialistSkillFiles } from './specialist-skills'
 import { ScriptToolDescriptor } from '../../content/skill-tool-types'
 import { filterEnabledMainSkills, selectDeclaredSpecialistSkills } from '../../enablement'
-import {
-  coreBundledSkillFiles,
-  createCapabilityToolRegistrar,
-  installedCapabilitySkillFiles,
-  isInstalledCapabilitySkillFile
-} from './capability-refresh'
+import { createCapabilityToolRegistrar, isInstalledCapabilitySkillFile } from './capability-refresh'
 import { RuntimeContext, isRecord } from './common'
 import { createInProcessExtensionHost } from './extension-host'
 import { requestHost } from './ipc'
@@ -181,6 +176,7 @@ export async function createPhiAgentSession(
     agentDir: string
     ctx: RuntimeContext
     resourceOptions: unknown
+    getResourceOptions?: () => unknown
     enableToolApproval: boolean
     projectBound: boolean
     executionHost?: 'local' | 'ssh'
@@ -395,6 +391,7 @@ export async function createPhiAgentSession(
             : []
         })
       : undefined
+  const initialDynamicSkillPaths = new Set(baseLoaderOptions?.additionalSkillPaths ?? [])
   const loader = baseLoaderOptions
     ? new DefaultResourceLoader({
         ...baseLoaderOptions,
@@ -406,14 +403,14 @@ export async function createPhiAgentSession(
               skillsOverride: (base) => {
                 const resolved = baseLoaderOptions.skillsOverride?.(base) ?? base
                 if (baseLoaderOptions.noSkills) return resolved
-                const installed = readDirectSkills([
-                  ...installedCapabilitySkillFiles(agentDir, sessionCwd),
-                  ...coreBundledSkillFiles()
-                ])
+                const latestOptions = deps.getResourceOptions?.() ?? deps.resourceOptions
+                const dynamicFiles = specialistSkillFiles(latestOptions, agentDir, sessionCwd)
+                const installed = readDirectSkills(dynamicFiles)
                 const installedPaths = new Set(installed.map((skill) => skill.filePath))
                 const available = resolved.skills.filter(
                   (skill) =>
                     !isInstalledCapabilitySkillFile(skill.filePath, agentDir) &&
+                    !initialDynamicSkillPaths.has(skill.filePath) &&
                     !installedPaths.has(skill.filePath)
                 )
                 return { ...resolved, skills: [...available, ...installed] }
@@ -479,7 +476,7 @@ export async function createPhiAgentSession(
           if (
             !isRecord(installResult) ||
             installResult.ok !== true ||
-            installResult.installed !== true
+            (installResult.installed !== true && installResult.reconciled !== true)
           ) {
             return
           }

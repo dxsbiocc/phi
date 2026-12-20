@@ -87,7 +87,6 @@ interface E2eReport {
     arch: string
     libc?: string
     glibcVersion?: string
-    variant?: string
   }
   versions: {
     phi: string
@@ -534,7 +533,7 @@ async function runScenario(options: KernelE2eCliOptions): Promise<E2eReport> {
         files!.writeAgentConfig(provider!.url, token)
       )
     }
-    scenario = new ScenarioClient(launch.client)
+    scenario = new ScenarioClient(launch.client, options.target)
     await step('event subscription established', () =>
       bounded(launch.client.subscribe(0), 'event subscription')
     )
@@ -688,7 +687,7 @@ async function runScenario(options: KernelE2eCliOptions): Promise<E2eReport> {
         initialTunnel: tunnel!,
         client: scenario,
         createClient(client) {
-          const created = new ScenarioClient(client)
+          const created = new ScenarioClient(client, options.target)
           client.registerHostHandler('settings.nextActionSuggestionsEnabled', () => false)
           client.registerHostHandler('skills.scriptTools', () => ({ tools: [] }))
           return created
@@ -714,7 +713,7 @@ async function runScenario(options: KernelE2eCliOptions): Promise<E2eReport> {
         launch: remoteLaunch!,
         client: scenario,
         createClient(client) {
-          const created = new ScenarioClient(client)
+          const created = new ScenarioClient(client, options.target)
           client.registerHostHandler('settings.nextActionSuggestionsEnabled', () => false)
           client.registerHostHandler('skills.scriptTools', () => ({ tools: [] }))
           return created

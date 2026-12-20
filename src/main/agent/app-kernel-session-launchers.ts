@@ -38,6 +38,10 @@ import {
 import type { RemoteReverseTunnel } from './wrappers/remote-ssh-session'
 import { probeRemoteKernelHistory, readAndPlanKernelHistory } from './engine/kernel-history'
 import { getSessionDir } from './session/session-store'
+import {
+  collectFailedRemoteSkills,
+  parseRemoteAgentsReloadAck
+} from './app-kernel-remote-resource-sync'
 import { AppKernelDesktopServices } from './app-kernel-desktop-services'
 import { isModelEnabled, readModelAvailability } from './model-availability'
 import { PHI_RESOURCES_PATH_ENV, stripBunBeBunEnv } from '../../shared/compiled-worker-selectors'
@@ -563,6 +567,7 @@ function buildRemoteKernelConnection(input: {
         signal: syncSignal
       })
       let reloadedAgents: JsonValue | undefined
+      let agentRescanFailed = false
       if (syncOptions?.reloadAgents && !noTools) {
         try {
           const scan = await loadRemoteAgentCatalog({
@@ -575,6 +580,7 @@ function buildRemoteKernelConnection(input: {
           reloadedAgents = jsonSafeResourceSnapshot(scan.agents) as unknown as JsonValue
         } catch (error) {
           syncSignal.throwIfAborted()
+          agentRescanFailed = true
           writeAppLog({
             level: 'warn',
             event: 'remote_kernel_agent_rescan_failed',
@@ -588,8 +594,9 @@ function buildRemoteKernelConnection(input: {
               buildCapabilityCatalogSnapshot(candidate.agentDir)
             ) as unknown as JsonValue)
           : undefined
+      let reloadAck: unknown
       if (!noSkills || reloadedAgents !== undefined || capabilityCatalog !== undefined) {
-        await input.launched.client.request(
+        reloadAck = await input.launched.client.request(
           'resources.reload',
           {
             cwd: remote.location.canonicalRoot,
@@ -606,7 +613,21 @@ function buildRemoteKernelConnection(input: {
       }
       syncSignal.throwIfAborted()
       input.notifySkillSync(candidate, remote.phiSessionId, staged.syncNotice)
-      return { enabledSkillNames: staged.skillNames }
+      const parsedAck = parseRemoteAgentsReloadAck(reloadAck, agentRescanFailed)
+      const failedSkills = collectFailedRemoteSkills(staged.syncNotice)
+      return {
+        enabledSkillNames: staged.skillNames,
+        ...(failedSkills.length > 0 ? { failedSkills } : {}),
+        ...(parsedAck.addedAgents ? { addedAgents: parsedAck.addedAgents } : {}),
+        ...(parsedAck.updatedAgents ? { updatedAgents: parsedAck.updatedAgents } : {}),
+        ...(parsedAck.removedAgents ? { removedAgents: parsedAck.removedAgents } : {}),
+        ...(parsedAck.requiresSessionRefresh
+          ? {
+              requiresSessionRefresh: true,
+              ...(parsedAck.changedAgents ? { changedAgents: parsedAck.changedAgents } : {})
+            }
+          : {})
+      }
     },
     close
   }

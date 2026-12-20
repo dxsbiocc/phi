@@ -55,6 +55,11 @@ function hasActiveNotebookTool(activeTools: ReadonlySet<string> | undefined): bo
   return false
 }
 
+function hasActiveNotebookExecutionTool(activeTools: ReadonlySet<string> | undefined): boolean {
+  if (activeTools === undefined) return true
+  return activeTools.has('notebook_exec')
+}
+
 function buildCapabilityWorkflowSection(
   activeTools?: ReadonlySet<string>,
   wrapperSupported = true
@@ -142,11 +147,12 @@ function buildDeliveryAndToolSection(activeTools?: ReadonlySet<string>): string 
     )
   }
   const hasNotebook = hasActiveNotebookTool(activeTools)
+  const hasNotebookExec = hasActiveNotebookExecutionTool(activeTools)
   return renderPromptModule('06-delivery-and-tool-contract', {
     DELIVERY_CARDS_LINE:
       deliveryParts.length > 0 ? `\n- Delivery cards & blocks: ${deliveryParts.join(' ')}` : '',
     NOTEBOOK_TOOL_SENTENCE: hasNotebook ? ` ${MAIN_PROMPT_MODULES['fragments/notebook-tool']}` : '',
-    NOTEBOOK_VS_SCRIPT_BLOCK: hasNotebook
+    NOTEBOOK_VS_SCRIPT_BLOCK: hasNotebookExec
       ? `\n\n${MAIN_PROMPT_MODULES['fragments/notebook-vs-script']}`
       : ''
   })

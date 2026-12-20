@@ -13,6 +13,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 import { launchLocalKernel } from '../src/main/agent/engine/kernel-client/local'
 import {
+  readKernelBuild,
+  verifyKernelBuildFile
+} from '../src/main/agent/engine/kernel-client/remote/artifact'
+import {
   localKernelExecutableName,
   verifyLocalKernelPackage,
   type LocalKernelPackageTarget
@@ -52,11 +56,17 @@ export async function checkReleaseKernels(options: {
   const found = await readdir(root)
   for (const target of options.targets) {
     if (!found.includes(target)) throw new Error(`Package has no ${target} kernel in ${root}.`)
+    const directory = join(root, target)
     await verifyLocalKernelPackage({
-      directory: join(root, target),
+      directory,
       target,
       phiVersion: options.phiVersion
     })
+    if (target === 'linux-x64') {
+      const remoteBuild = await readKernelBuild(directory)
+      await verifyKernelBuildFile(remoteBuild, remoteBuild.kernel)
+      await verifyKernelBuildFile(remoteBuild, remoteBuild.native)
+    }
   }
 }
 

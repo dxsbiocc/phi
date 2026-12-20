@@ -203,8 +203,9 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
         new AbortController().signal,
         { reloadAgents: true }
       )
-      if (synced?.enabledSkillNames) this.binding.enabledSkillNames = synced.enabledSkillNames
-      return { appliedInPlace: true }
+      if (synced?.enabledSkillNames) this.binding.enabledSkillNames = [...synced.enabledSkillNames]
+      const requiresSessionRefresh = synced?.requiresSessionRefresh === true
+      return { appliedInPlace: !requiresSessionRefresh, requiresSessionRefresh }
     }
     const raw = record(
       await this.request('resources.reload', this.buildInPlaceReloadPayload(input))

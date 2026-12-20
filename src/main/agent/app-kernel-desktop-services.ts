@@ -71,6 +71,7 @@ class DesktopSessionResolver {
       kernelSessionId,
       runtimeSessionId: value.logicalSessionId,
       cwd: value.params.remoteProject?.location.canonicalRoot ?? value.params.cwd,
+      ...(value.params.agentDir ? { agentDir: value.params.agentDir } : {}),
       executionHost: value.params.remoteProject ? 'ssh' : 'local',
       ...(value.params.remoteProject
         ? {
@@ -337,12 +338,18 @@ export class AppKernelDesktopServices {
             ) as Promise<{ summary: string; details: Record<string, unknown> }>),
       memory: new ConnectionMemoryService(this.bridge, resolver, this.scopes),
       hostRequestLedger: this.hostRequestLedger,
-      onCapabilitiesInstalled: async (binding, _result, signal) => {
-        if (binding.executionHost === 'ssh') {
+      onCapabilitiesInstalled: async (binding, result, signal) => {
+        const shouldResetMcp =
+          binding.executionHost === 'ssh' &&
+          result &&
+          typeof result === 'object' &&
+          ((result as Record<string, unknown>).installed === true ||
+            (result as { root?: { type?: unknown } }).root?.type === 'mcp')
+        if (shouldResetMcp) {
           await mcpRef.current?.closeSession(binding.kernelSessionId)
           await this.evictDesktopMcpResources(binding.kernelSessionId)
         }
-        await context.syncSessionResources?.(binding.kernelSessionId, signal, {
+        return await context.syncSessionResources?.(binding.kernelSessionId, signal, {
           reloadAgents: binding.executionHost === 'ssh'
         })
       }

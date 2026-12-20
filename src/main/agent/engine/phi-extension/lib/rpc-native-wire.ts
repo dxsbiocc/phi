@@ -97,8 +97,16 @@ function currentToolName(name: string): string {
 
 function currentMessageToolNames(message: unknown): unknown {
   if (!object(message)) return message
-  if (message.role === 'toolResult' && typeof message.toolName === 'string') {
-    return { ...message, toolName: currentToolName(message.toolName) }
+  if (message.role === 'toolResult') {
+    // Strip local UI/persistence `details` (e.g. OMP 19.7.1 bash `details.trace`,
+    // which can carry >100k AST/replay JSON nodes across a few commands) before
+    // crossing the SSH tunnel and model gateway. LLM providers consume `content`.
+    const sanitized = Object.hasOwn(message, 'details')
+      ? Object.fromEntries(Object.entries(message).filter(([key]) => key !== 'details'))
+      : message
+    return typeof sanitized.toolName === 'string'
+      ? { ...sanitized, toolName: currentToolName(sanitized.toolName) }
+      : sanitized
   }
   if (message.role !== 'assistant') return message
   const sanitized = Object.hasOwn(message, 'fallbackCreditHandle')
@@ -154,6 +162,20 @@ function tools(value: unknown): unknown[] {
   })
 }
 
+function projectToolChoice(choice: unknown): unknown {
+  if (!object(choice)) return choice
+  if (typeof choice.name === 'string') {
+    return { ...choice, name: currentToolName(choice.name) }
+  }
+  if (object(choice.function) && typeof choice.function.name === 'string') {
+    return {
+      ...choice,
+      function: { ...choice.function, name: currentToolName(choice.function.name) }
+    }
+  }
+  return choice
+}
+
 /** Project only the already serialized native request, never the SDK's live objects. */
 export function projectNativeWireBody(body: unknown, modelId: string): string {
   integrity(typeof body === 'string' && Buffer.byteLength(body) <= NATIVE_EVENT_BYTES)
@@ -179,16 +201,8 @@ export function projectNativeWireBody(body: unknown, modelId: string): string {
     if (value.context[key] !== undefined) context[key] = tools(value.context[key])
   integrity(value.options === undefined || object(value.options))
   const options = pick(value.options ?? {}, NATIVE_OPTION_WIRE_KEYS)
-  if (object(options.toolChoice)) {
-    const choice = options.toolChoice
-    if (typeof choice.name === 'string') {
-      options.toolChoice = { ...choice, name: currentToolName(choice.name) }
-    } else if (object(choice.function) && typeof choice.function.name === 'string') {
-      options.toolChoice = {
-        ...choice,
-        function: { ...choice.function, name: currentToolName(choice.function.name) }
-      }
-    }
+  if (options.toolChoice !== undefined) {
+    options.toolChoice = projectToolChoice(options.toolChoice)
   }
   const projected = JSON.stringify({ modelId, context, options, stream: true })
   integrity(Buffer.byteLength(projected) <= NATIVE_EVENT_BYTES)

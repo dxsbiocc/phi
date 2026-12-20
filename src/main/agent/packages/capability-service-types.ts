@@ -142,6 +142,7 @@ export type CapabilityInstallResult =
       installed: false
       status: 'already_ready'
       message: string
+      root?: { type: PackageType; id: string; version?: string }
     }
   | {
       ok: false
