@@ -20,7 +20,7 @@ import { registerWorkspaceFileIpc } from './workspace-file-ipc'
 import { registerAnalysisIpc } from './ipc/analysis-ipc'
 import {
   registerCapabilityResourceIpc,
-  registerPluginAndPackageIpc
+  registerPluginAndPackageIpc as wirePluginAndPackageIpc
 } from './ipc/plugin-and-package-ipc'
 import { closeTeamPackDesktop, startTeamPackDesktop } from './team-pack-desktop'
 import type { PendingCustomMcpAuthorization } from './ipc/mcp-ipc'
@@ -3792,8 +3792,8 @@ function registerProjectAndAnalysisIpc(): void {
   })
 }
 
-function registerAppPluginAndPackageIpc(): void {
-  registerPluginAndPackageIpc({
+function registerPluginAndPackageIpc(): void {
+  wirePluginAndPackageIpc({
     ipcMain,
     pluginInstallJobs,
     lifecycle: {
@@ -3925,7 +3925,7 @@ export const startup = app.whenReady().then(async () => {
   registerApplicationAndModelIpc()
   registerSessionIpc()
   registerProjectAndAnalysisIpc()
-  registerAppPluginAndPackageIpc()
+  registerPluginAndPackageIpc()
   startTeamPackDesktop({ requireMainWindowRenderer, getActiveWindow, sendToAllWindows })
   registerSkillAgentAndMcpIpc(wrappersIpcOptions)
   registerWrapperJobsAndPersonaIpc(wrappersIpcOptions)
