@@ -36,7 +36,13 @@ import {
 import { stringValue, isRecord } from './common'
 
 export function extractInstalledPluginIdsFromInstallResult(result: unknown): string[] {
-  if (!isRecord(result) || result.ok !== true || result.installed !== true) return []
+  if (
+    !isRecord(result) ||
+    result.ok !== true ||
+    (result.installed !== true && result.reconciled !== true)
+  ) {
+    return []
+  }
   const ids = new Set<string>()
   const collect = (item: unknown): void => {
     if (!isRecord(item)) return

@@ -4,6 +4,10 @@ import type {
   KernelHostCapabilityName,
   KernelHostCapabilityResult
 } from '../../../../shared/kernel-protocol'
+import {
+  projectInstallResultForKernel,
+  type RemoteSessionSyncSummary
+} from '../../packages/capability-install-receipt'
 import type { HostServiceRegistry } from '../host-service-registry'
 import type { PhiHostRequestContext } from '../types'
 import {
@@ -133,19 +137,34 @@ function registerCapabilityServices(
         invokeCancelOnAbort(options.services, 'capabilities.cancel', cancelIdentity, scope.legacy),
         () => options.services.invoke(method, trusted, scope.legacy)
       )) as KernelHostCapabilityResult<Name>
-      if (
-        method === 'capabilities.install' &&
-        options.onCapabilitiesInstalled &&
-        result &&
-        typeof result === 'object' &&
-        result.ok === true &&
-        result.installed === true
-      ) {
-        await options.onCapabilitiesInstalled(
-          scope.binding,
-          result as KernelHostCapabilityResult<'capabilities.install'>,
-          context.signal
-        )
+      if (method === 'capabilities.install' && result && typeof result === 'object') {
+        const record = result as Record<string, unknown>
+        const shouldReconcile =
+          record.ok === true &&
+          (record.installed === true ||
+            (scope.binding.executionHost === 'ssh' && record.status === 'already_ready'))
+        let sync: RemoteSessionSyncSummary | undefined
+        if (shouldReconcile && options.onCapabilitiesInstalled) {
+          const outcome = await options.onCapabilitiesInstalled(
+            scope.binding,
+            result as KernelHostCapabilityResult<'capabilities.install'>,
+            context.signal
+          )
+          if (
+            outcome &&
+            typeof outcome === 'object' &&
+            Array.isArray((outcome as Partial<RemoteSessionSyncSummary>).enabledSkillNames)
+          ) {
+            sync = outcome
+          }
+        }
+        if (record.ok === true) {
+          return projectInstallResultForKernel(record, {
+            agentDir: scope.binding.agentDir,
+            executionHost: scope.binding.executionHost,
+            ...(sync ? { sync } : {})
+          }) as KernelHostCapabilityResult<Name>
+        }
       }
       return result
     })

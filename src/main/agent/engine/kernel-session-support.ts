@@ -14,6 +14,7 @@ import {
   type KernelV1Method,
   type ProtocolErrorCode
 } from '../../../shared/kernel-protocol'
+import type { RemoteSessionSyncSummary } from '../packages/capability-install-receipt'
 import type { ToolPolicySnapshot } from '../../../shared/tool-policy'
 import type {
   PhiHostRequestHandler,
@@ -347,7 +348,7 @@ export interface KernelSessionConnection {
     params: PhiSessionCreateParams,
     signal: AbortSignal,
     options?: { reloadAgents?: boolean }
-  ): Promise<{ enabledSkillNames?: string[] }>
+  ): Promise<RemoteSessionSyncSummary>
   close(): Promise<void>
 }
 
@@ -421,7 +422,7 @@ export interface KernelSessionFactoryOptions {
         kernelSessionId: string,
         signal: AbortSignal,
         options?: { reloadAgents?: boolean }
-      ): Promise<void>
+      ): Promise<RemoteSessionSyncSummary | undefined>
       observeHostBindings?(observer: {
         onBindingRegistered?: (binding: {
           readonly hostKey: string

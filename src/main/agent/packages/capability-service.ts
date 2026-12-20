@@ -725,6 +725,11 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         ok: true,
         installed: false,
         status: 'already_ready',
+        root: {
+          type: existingRoot.type,
+          id: existingRoot.id,
+          version: existingRoot.version
+        },
         message: `能力 ${existingRoot.type}:${existingRoot.id} 已安装并启用，无需重复安装，请直接使用。`
       }
     }

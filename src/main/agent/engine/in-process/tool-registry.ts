@@ -336,6 +336,7 @@ export async function createSessionToolRegistry(deps: {
           agentDir,
           ctx,
           resourceOptions: sessionResourceOptions,
+          getResourceOptions: () => sessionResourceOptions,
           enableToolApproval: Boolean(record.enableToolApproval),
           projectBound: Boolean(record.projectBound),
           ...(executionHost === 'ssh' ? { executionHost } : {}),

@@ -265,7 +265,7 @@ export function buildCapabilityTools(
             options.wrapperInvokeMode
           )
         : result
-    const payload = isInstalled(result)
+    const payload = needsPostInstallRefresh(result)
       ? enrichInstalledWrapperReceipt(result, {
           refreshCache: false,
           invokeMode: options.wrapperInvokeMode
@@ -345,7 +345,7 @@ export function buildCapabilityTools(
           result = await request(resolvedMethod, forwardedParams, context)
           if (signal?.aborted)
             return failure('操作已取消，请通过模块搜索确认当前安装状态。', result)
-          if (isInstalled(result)) {
+          if (needsPostInstallRefresh(result)) {
             const refreshResult = await runPostInstallRefresh(result, candidateId, signal)
             if (refreshResult) return refreshResult
           }
@@ -569,8 +569,10 @@ function enrichMcpSearchCandidates(
     : result
 }
 
-function isInstalled(value: unknown): value is Record<string, unknown> {
-  return isRecord(value) && value.ok === true && value.installed === true
+function needsPostInstallRefresh(value: unknown): value is Record<string, unknown> {
+  return (
+    isRecord(value) && value.ok === true && (value.installed === true || value.reconciled === true)
+  )
 }
 
 function message(error: unknown): string {

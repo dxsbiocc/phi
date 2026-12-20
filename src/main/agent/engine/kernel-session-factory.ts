@@ -411,18 +411,21 @@ export class KernelSessionFactory implements RoutedSessionFactory {
           },
           syncSessionResources: async (kernelSessionId, signal, options) => {
             const binding = this.bindingsByKernel.get(kernelSessionId)
-            if (!binding || binding.hostKey !== hostKey || binding.disposed) return
+            if (!binding || binding.hostKey !== hostKey || binding.disposed) return undefined
             const host = this.hosts.get(hostKey)
             const synced = await host
               ?.currentConnection()
               ?.syncSessionResources?.(kernelSessionId, binding.params, signal, options)
             binding.enabledSkillNames =
-              synced?.enabledSkillNames ??
-              discoverLocalEnabledSkillNames(
-                binding.params.cwd,
-                binding.params.agentDir,
-                binding.params.resourceOptions?.noSkills === true || Boolean(binding.params.noTools)
-              )
+              synced?.enabledSkillNames != null
+                ? [...synced.enabledSkillNames]
+                : discoverLocalEnabledSkillNames(
+                    binding.params.cwd,
+                    binding.params.agentDir,
+                    binding.params.resourceOptions?.noSkills === true ||
+                      Boolean(binding.params.noTools)
+                  )
+            return synced
           },
           observeHostBindings: (observer) => {
             this.hostBindingObservers.set(hostKey, observer)

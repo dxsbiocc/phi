@@ -17,6 +17,7 @@ import {
   type PaletteUse
 } from '../../palettes/tools'
 import { getBundledPalettesDir } from '../../runtime/runtime-adapter'
+import type { RemoteSessionSyncSummary } from '../../packages/capability-install-receipt'
 import type { HostServiceRegistry } from '../host-service-registry'
 import {
   KernelClientError,
@@ -60,6 +61,8 @@ export interface KernelDesktopServiceBinding {
   readonly runtimeSessionId: string
   /** Canonical cwd on the execution host. */
   readonly cwd: string
+  /** Desktop-side Phi agentDir (Control Plane), used for metadata inspection only. */
+  readonly agentDir?: string
   readonly executionHost: 'local' | 'ssh'
   readonly remoteProject?: { readonly sessionId: string; readonly projectId: string }
 }
@@ -120,7 +123,11 @@ export interface KernelDesktopServicesBrokerOptions {
     binding: KernelDesktopServiceBinding,
     result: KernelHostCapabilityResult<'capabilities.install'>,
     signal: AbortSignal
-  ): void | Promise<void>
+  ):
+    | void
+    | RemoteSessionSyncSummary
+    | undefined
+    | Promise<void | RemoteSessionSyncSummary | undefined>
 }
 
 type ServiceContext = {

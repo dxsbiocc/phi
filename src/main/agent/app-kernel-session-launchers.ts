@@ -563,6 +563,7 @@ function buildRemoteKernelConnection(input: {
         signal: syncSignal
       })
       let reloadedAgents: JsonValue | undefined
+      let agentRescanFailed = false
       if (syncOptions?.reloadAgents && !noTools) {
         try {
           const scan = await loadRemoteAgentCatalog({
@@ -575,6 +576,7 @@ function buildRemoteKernelConnection(input: {
           reloadedAgents = jsonSafeResourceSnapshot(scan.agents) as unknown as JsonValue
         } catch (error) {
           syncSignal.throwIfAborted()
+          agentRescanFailed = true
           writeAppLog({
             level: 'warn',
             event: 'remote_kernel_agent_rescan_failed',
@@ -588,8 +590,11 @@ function buildRemoteKernelConnection(input: {
               buildCapabilityCatalogSnapshot(candidate.agentDir)
             ) as unknown as JsonValue)
           : undefined
+      let addedAgents: string[] | undefined
+      let requiresSessionRefresh = agentRescanFailed
+      let changedAgents: string[] | undefined
       if (!noSkills || reloadedAgents !== undefined || capabilityCatalog !== undefined) {
-        await input.launched.client.request(
+        const reloadAck = await input.launched.client.request(
           'resources.reload',
           {
             cwd: remote.location.canonicalRoot,
@@ -603,10 +608,49 @@ function buildRemoteKernelConnection(input: {
             signal: syncSignal
           }
         )
+        if (reloadAck && typeof reloadAck === 'object' && !Array.isArray(reloadAck)) {
+          const agentsAck = (reloadAck as Record<string, unknown>).agents
+          if (agentsAck && typeof agentsAck === 'object' && !Array.isArray(agentsAck)) {
+            const ackRecord = agentsAck as Record<string, unknown>
+            if (ackRecord.applied === false) {
+              requiresSessionRefresh = true
+              if (Array.isArray(ackRecord.changed)) {
+                changedAgents = ackRecord.changed.filter(
+                  (name): name is string => typeof name === 'string' && name.length > 0
+                )
+              }
+            } else if (ackRecord.applied === true && Array.isArray(ackRecord.added)) {
+              addedAgents = ackRecord.added.filter(
+                (name): name is string => typeof name === 'string' && name.length > 0
+              )
+            }
+          }
+        }
       }
       syncSignal.throwIfAborted()
       input.notifySkillSync(candidate, remote.phiSessionId, staged.syncNotice)
-      return { enabledSkillNames: staged.skillNames }
+      const failedByName = new Map<string, string>()
+      for (const detail of staged.syncNotice?.failureDetails ?? []) {
+        failedByName.set(detail.name, detail.reason)
+      }
+      for (const name of staged.syncNotice?.failedSkillNames ?? []) {
+        if (!failedByName.has(name)) failedByName.set(name, 'sync_failed')
+      }
+      const failedSkills = [...failedByName.entries()].map(([name, reason]) => ({
+        name,
+        reason
+      }))
+      return {
+        enabledSkillNames: staged.skillNames,
+        ...(failedSkills && failedSkills.length > 0 ? { failedSkills } : {}),
+        ...(addedAgents && addedAgents.length > 0 ? { addedAgents } : {}),
+        ...(requiresSessionRefresh
+          ? {
+              requiresSessionRefresh: true,
+              ...(changedAgents && changedAgents.length > 0 ? { changedAgents } : {})
+            }
+          : {})
+      }
     },
     close
   }

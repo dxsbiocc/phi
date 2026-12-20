@@ -324,6 +324,10 @@ export function createCandidateMemoryStore(
           ok: true,
           installed: false,
           status: 'already_ready',
+          root: {
+            type: resolvedLocal.type,
+            id: resolvedLocal.id
+          },
           message: `本地能力 ${resolvedLocal.type}:${resolvedLocal.id} 已就绪，无需重复安装，请直接按其原生协议使用。`
         }
       }
