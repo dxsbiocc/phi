@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { mock } from 'node:test'
 
+import { listSessions } from '../src/main/agent/session/sessions'
 import { SessionRunnerRegistry } from '../src/main/agent/session/session-runner-registry'
 import {
   clearSessionManifestCache,
@@ -281,5 +282,106 @@ test('SessionRunnerRegistry.setMaxActiveRuns drains queued runs immediately when
     gates.get('s4')?.()
     await Promise.all([run3.done, run4.done])
     assert.equal(registry.activeCount, 0)
+  })
+})
+
+test('listPhiSessionsForCwd uses cwd index to avoid O(projects * totalSessions) statSync scans', async () => {
+  await withPhiDir(() => {
+    const projectCount = 20
+    const sessionsPerProject = 5
+    for (let p = 0; p < projectCount; p += 1) {
+      for (let s = 0; s < sessionsPerProject; s += 1) {
+        createTestSession(`/workspace/proj-${p}`)
+      }
+    }
+
+    // Prime the cwd index once.
+    assert.equal(listPhiSessionsForCwd('/workspace/proj-0').length, sessionsPerProject)
+
+    let statCalls = 0
+    const originalStatSync = fs.statSync
+    const spy = mock.method(fs, 'statSync', (...args: Parameters<typeof fs.statSync>) => {
+      statCalls += 1
+      return originalStatSync(...args)
+    })
+    syncBuiltinESMExports()
+    try {
+      for (let p = 0; p < projectCount; p += 1) {
+        assert.equal(listPhiSessionsForCwd(`/workspace/proj-${p}`).length, sessionsPerProject)
+      }
+      // Without cwd index: 20 * (1 dir + 100 manifests) = 2020 statSync calls.
+      // With cwd index: 20 * (1 dir + 5 manifests) = 120 statSync calls.
+      assert.ok(statCalls <= 140, `Expected <=140 statSync calls, got ${statCalls}`)
+    } finally {
+      spy.mock.restore()
+      syncBuiltinESMExports()
+    }
+  })
+})
+
+test('listPhiSessionsForCwd prunes cwd index when a manifest file is removed externally', async () => {
+  await withPhiDir(() => {
+    const kept = createPhiSession({
+      kind: 'project',
+      cwd: '/workspace/proj-prune',
+      permissionMode: 'auto'
+    })
+    const removed = createPhiSession({
+      kind: 'project',
+      cwd: '/workspace/proj-prune',
+      permissionMode: 'auto'
+    })
+
+    assert.equal(listPhiSessionsForCwd('/workspace/proj-prune').length, 2)
+
+    // Remove only manifest.json (parent sessions/ dir stat does not change).
+    rmSync(join(removed.dir, 'manifest.json'))
+
+    // First call detects the missing manifest and prunes removed.sessionId from cachedCwdIndex.
+    const afterDelete = listPhiSessionsForCwd('/workspace/proj-prune')
+    assert.deepEqual(
+      afterDelete.map((m) => m.sessionId),
+      [kept.sessionId]
+    )
+
+    // Subsequent call should only stat sessions/ + kept's manifest, never removed again.
+    const stattedPaths: string[] = []
+    const originalStatSync = fs.statSync
+    const spy = mock.method(fs, 'statSync', (...args: Parameters<typeof fs.statSync>) => {
+      stattedPaths.push(String(args[0]))
+      return originalStatSync(...args)
+    })
+    syncBuiltinESMExports()
+    try {
+      const secondRead = listPhiSessionsForCwd('/workspace/proj-prune')
+      assert.deepEqual(
+        secondRead.map((m) => m.sessionId),
+        [kept.sessionId]
+      )
+      assert.equal(
+        stattedPaths.some((p) => p.includes(removed.sessionId)),
+        false
+      )
+    } finally {
+      spy.mock.restore()
+      syncBuiltinESMExports()
+    }
+  })
+})
+
+test('listSessions with skipRuntimeSessions returns phi-managed sessions without scanning runtime', async () => {
+  await withPhiDir(async (phiDir) => {
+    const projectDir = join(phiDir, 'remote-anchor')
+    const session = createPhiSession({
+      kind: 'project',
+      cwd: projectDir,
+      permissionMode: 'auto',
+      title: 'SSH session'
+    })
+
+    const summaries = await listSessions(projectDir, { skipRuntimeSessions: true })
+    assert.equal(summaries.length, 1)
+    assert.equal(summaries[0]?.phiSessionId, session.sessionId)
+    assert.equal(summaries[0]?.name, 'SSH session')
   })
 })

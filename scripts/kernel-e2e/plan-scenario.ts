@@ -66,9 +66,9 @@ function replacementPlan(): PlanSpec {
       ...current.steps,
       {
         id: 'verify-result',
-        title: 'Verify result without rewriting',
-        instructions: 'Verify the completed read evidence and report the outcome.',
-        acceptance: 'The result is verified.',
+        title: 'Summarize completed reads without rewriting',
+        instructions: 'Summarize the completed read inputs and report the outcome.',
+        acceptance: 'The summary is reported.',
         dependsOn: ['read-a', 'read-b'],
         agent: 'PlanInspect'
       }

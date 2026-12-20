@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import type { PhiSessionManifest } from './session-store'
 import { sanitizeContextUsageSnapshot } from '../../../shared/contextUsageTypes'
 import { fieldsFromMode, modeFromFields } from '../../../shared/sessionMode'
@@ -124,15 +124,18 @@ function parseManifestJson(rawJson: string, sessionId: string): ReadManifest {
   return manifest
 }
 
-export function readManifestFileEntry(
+function loadValidatedManifestEntry(
   path: string,
   sessionId: string
-): { manifest: PhiSessionManifest; rawJson: string } {
+): { readonly rawJson: string; readonly manifest: ReadManifest } {
   let stat: ManifestStatStamp
   try {
     stat = statManifestFile(path)
   } catch (error) {
     manifestCache.delete(path)
+    if (isInCachedCwdIndexDir(path)) {
+      unindexSessionCwd(cachedCwdIndex!, sessionId)
+    }
     throw error
   }
   const cached = manifestCache.getIfFresh(path, stat)
@@ -140,17 +143,32 @@ export function readManifestFileEntry(
     if (cached.manifest.schemaVersion !== 1 || cached.manifest.sessionId !== sessionId) {
       throw new Error('Invalid session manifest identity')
     }
-    return { manifest: cloneManifest(cached.manifest), rawJson: cached.rawJson }
+    return cached
   }
   try {
     const rawJson = readFileSync(path, 'utf8')
     const parsed = parseManifestJson(rawJson, sessionId)
-    manifestCache.set(path, { stat, rawJson, manifest: parsed })
-    return { manifest: cloneManifest(parsed), rawJson }
+    const entry = { stat, rawJson, manifest: parsed }
+    manifestCache.set(path, entry)
+    if (isInCachedCwdIndexDir(path)) {
+      indexSessionCwd(cachedCwdIndex!, sessionId, parsed.cwd)
+    }
+    return entry
   } catch (error) {
     manifestCache.delete(path)
+    if (isInCachedCwdIndexDir(path)) {
+      unindexSessionCwd(cachedCwdIndex!, sessionId)
+    }
     throw error
   }
+}
+
+export function readManifestFileEntry(
+  path: string,
+  sessionId: string
+): { manifest: PhiSessionManifest; rawJson: string } {
+  const entry = loadValidatedManifestEntry(path, sessionId)
+  return { manifest: cloneManifest(entry.manifest), rawJson: entry.rawJson }
 }
 
 export function readManifestFile(path: string, sessionId: string): PhiSessionManifest {
@@ -166,29 +184,8 @@ export function readManifestFileIfMatches(
   sessionId: string,
   predicate: (manifest: Readonly<PhiSessionManifest>) => boolean
 ): PhiSessionManifest | null {
-  let stat: ManifestStatStamp
-  try {
-    stat = statManifestFile(path)
-  } catch (error) {
-    manifestCache.delete(path)
-    throw error
-  }
-  const cached = manifestCache.getIfFresh(path, stat)
-  if (cached) {
-    if (cached.manifest.schemaVersion !== 1 || cached.manifest.sessionId !== sessionId) {
-      throw new Error('Invalid session manifest identity')
-    }
-    return predicate(cached.manifest) ? cloneManifest(cached.manifest) : null
-  }
-  try {
-    const rawJson = readFileSync(path, 'utf8')
-    const parsed = parseManifestJson(rawJson, sessionId)
-    manifestCache.set(path, { stat, rawJson, manifest: parsed })
-    return predicate(parsed) ? cloneManifest(parsed) : null
-  } catch (error) {
-    manifestCache.delete(path)
-    throw error
-  }
+  const entry = loadValidatedManifestEntry(path, sessionId)
+  return predicate(entry.manifest) ? cloneManifest(entry.manifest) : null
 }
 
 export function prepareManifestWrite(manifest: PhiSessionManifest): PreparedManifestWrite {
@@ -261,14 +258,23 @@ function cacheWrittenManifest(
 ): void {
   if (manifest.schemaVersion !== 1 || typeof manifest.sessionId !== 'string') {
     manifestCache.delete(manifestPath)
+    if (isInCachedCwdIndexDir(manifestPath)) {
+      cachedCwdIndex = null
+    }
     return
   }
   try {
     const stat = statManifestFile(manifestPath)
     const cachedManifest = buildCachedManifest(manifest.sessionId, prepared)
     manifestCache.set(manifestPath, { stat, rawJson: prepared.rawJson, manifest: cachedManifest })
+    if (isInCachedCwdIndexDir(manifestPath)) {
+      indexSessionCwd(cachedCwdIndex!, manifest.sessionId, cachedManifest.cwd)
+    }
   } catch {
     manifestCache.delete(manifestPath)
+    if (isInCachedCwdIndexDir(manifestPath)) {
+      cachedCwdIndex = null
+    }
   }
 }
 
@@ -294,6 +300,9 @@ export function writeManifestFile(directory: string, manifest: PhiSessionManifes
 
 export function invalidateManifestFileCache(manifestPath: string): void {
   manifestCache.delete(manifestPath)
+  if (isInCachedCwdIndexDir(manifestPath)) {
+    cachedCwdIndex = null
+  }
 }
 
 let cachedSessionDirList: {
@@ -302,30 +311,109 @@ let cachedSessionDirList: {
   sessionIds: readonly string[]
 } | null = null
 
+interface SessionCwdIndex {
+  readonly dir: string
+  readonly stat: ManifestStatStamp
+  readonly cwdBySessionId: Map<string, string>
+  readonly sessionIdsByCwd: Map<string, Set<string>>
+}
+
+let cachedCwdIndex: SessionCwdIndex | null = null
+
+function isInCachedCwdIndexDir(manifestPath: string): boolean {
+  return cachedCwdIndex !== null && resolve(dirname(dirname(manifestPath))) === cachedCwdIndex.dir
+}
+
+function unindexSessionCwd(index: SessionCwdIndex, sessionId: string): void {
+  const previousCwd = index.cwdBySessionId.get(sessionId)
+  if (previousCwd === undefined) return
+  index.cwdBySessionId.delete(sessionId)
+  const previousBucket = index.sessionIdsByCwd.get(previousCwd)
+  previousBucket?.delete(sessionId)
+  if (previousBucket && previousBucket.size === 0) {
+    index.sessionIdsByCwd.delete(previousCwd)
+  }
+}
+
+function indexSessionCwd(index: SessionCwdIndex, sessionId: string, cwd: string): void {
+  const previousCwd = index.cwdBySessionId.get(sessionId)
+  if (previousCwd === cwd) return
+  if (previousCwd !== undefined) {
+    unindexSessionCwd(index, sessionId)
+  }
+  index.cwdBySessionId.set(sessionId, cwd)
+  let bucket = index.sessionIdsByCwd.get(cwd)
+  if (!bucket) {
+    bucket = new Set<string>()
+    index.sessionIdsByCwd.set(cwd, bucket)
+  }
+  bucket.add(sessionId)
+}
+
 export function invalidateSessionDirListCache(): void {
   cachedSessionDirList = null
+  cachedCwdIndex = null
 }
 
 export function listSessionDirIds(sessionsDir: string): readonly string[] {
+  const resolvedDir = resolve(sessionsDir)
   let dirStat: ManifestStatStamp
   try {
-    dirStat = statManifestFile(sessionsDir)
+    dirStat = statManifestFile(resolvedDir)
   } catch {
     cachedSessionDirList = null
+    cachedCwdIndex = null
     return []
   }
   if (
     cachedSessionDirList &&
-    cachedSessionDirList.dir === sessionsDir &&
+    cachedSessionDirList.dir === resolvedDir &&
     manifestStatEquals(cachedSessionDirList.stat, dirStat)
   ) {
     return cachedSessionDirList.sessionIds
   }
-  const sessionIds = readdirSync(sessionsDir, { withFileTypes: true })
+  const sessionIds = readdirSync(resolvedDir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
-  cachedSessionDirList = { dir: sessionsDir, stat: dirStat, sessionIds }
+  cachedSessionDirList = { dir: resolvedDir, stat: dirStat, sessionIds }
+  cachedCwdIndex = null
   return sessionIds
+}
+
+/**
+ * Returns only the session IDs belonging to `cwd` using a directory-stat-validated
+ * in-memory cwd index, avoiding O(projects * totalSessions) statSync scans at startup.
+ */
+export function listSessionIdsForCwd(sessionsDir: string, cwd: string): readonly string[] {
+  const resolvedDir = resolve(sessionsDir)
+  const sessionIds = listSessionDirIds(resolvedDir)
+  if (sessionIds.length === 0 || !cachedSessionDirList) return []
+  if (
+    !cachedCwdIndex ||
+    cachedCwdIndex.dir !== resolvedDir ||
+    !manifestStatEquals(cachedCwdIndex.stat, cachedSessionDirList.stat)
+  ) {
+    cachedCwdIndex = null
+    const nextIndex: SessionCwdIndex = {
+      dir: resolvedDir,
+      stat: cachedSessionDirList.stat,
+      cwdBySessionId: new Map<string, string>(),
+      sessionIdsByCwd: new Map<string, Set<string>>()
+    }
+    for (const sessionId of sessionIds) {
+      try {
+        readManifestFileIfMatches(join(resolvedDir, sessionId, 'manifest.json'), sessionId, (m) => {
+          indexSessionCwd(nextIndex, sessionId, m.cwd)
+          return false
+        })
+      } catch {
+        // Skip malformed or concurrently removed session directories.
+      }
+    }
+    cachedCwdIndex = nextIndex
+  }
+  const bucket = cachedCwdIndex.sessionIdsByCwd.get(cwd)
+  return bucket ? [...bucket] : []
 }
 
 export function clearSessionManifestCache(): void {
