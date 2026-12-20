@@ -367,21 +367,21 @@ test('A13 resource reload exposes an installed skill and adds agents live', asyn
     )
   )
   assert.deepEqual(refreshed.agents, {
-    applied: false,
-    reason: 'requires_session_refresh',
-    changed: ['Added']
+    applied: true,
+    added: [],
+    updated: ['Added']
   })
 
-  const blockedStart = fixture.provider.requests.length
+  const updatedStart = fixture.provider.requests.length
   fixture.provider.enqueue(
-    { tool: { name: 'Added', args: { task: 'Run after update.' }, id: 'added-stale' } },
-    { text: 'refresh required' }
+    { tool: { name: 'Added', args: { task: 'Run after update.' }, id: 'added-updated' } },
+    { text: 'live-updated child result' },
+    { text: 'updated specialist ran' }
   )
   await prompt(fixture, sessionId, 'Delegate after the agent changed.')
-  assert.match(
-    JSON.stringify(fixture.provider.requests.slice(blockedStart)),
-    /requires a session refresh/
-  )
+  const updatedTurn = JSON.stringify(fixture.provider.requests.slice(updatedStart))
+  assert.match(updatedTurn, /Updated specialist definition\./)
+  assert.match(updatedTurn, /live-updated child result/)
 })
 
 test('A13 real kernel calls desktop MCP through host progress and cancellation', async (t) => {

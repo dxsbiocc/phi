@@ -281,3 +281,73 @@ export function createRemoteResourceReconciler(
     }
   }
 }
+
+export interface AppRemoteResourceReconcilerDeps {
+  readonly canonicalizeKey: (sessionKey: string) => string
+  readonly phiSessionIdForKey: (sessionKey: string) => string | undefined
+  readonly listLifecycleSessionKeys: () => Iterable<string>
+  readonly hasActiveRuntimeSession: (sessionKey: string) => boolean
+  readonly isSshPhiSession: (phiSessionId: string) => boolean
+  readonly hasActiveForegroundPrompt: (sessionKey: string, phiSessionId: string | undefined) => boolean
+  readonly hasPendingBackgroundApproval: (phiSessionId: string) => boolean
+  readonly reloadSessionResourcesInPlace: (
+    sessionKey: string,
+    phiSessionId: string | undefined
+  ) => Promise<RemoteSessionReloadOutcome>
+  readonly onClearLoadedSkills: (phiSessionId: string) => void
+  readonly notifyPendingRefresh: () => void
+  readonly writeLog: (entry: {
+    readonly level: 'info' | 'warn'
+    readonly event: string
+    readonly sessionId?: string
+    readonly metadata: Record<string, unknown>
+  }) => void
+}
+
+export function createAppRemoteResourceReconciler(
+  deps: AppRemoteResourceReconcilerDeps
+): RemoteResourceReconciler {
+  const resolveLiveRemoteSession = (sessionKey: string): RemoteReconcileTarget | undefined => {
+    if (!deps.hasActiveRuntimeSession(sessionKey)) return undefined
+    const phiSessionId = deps.phiSessionIdForKey(sessionKey)
+    if (!phiSessionId || !deps.isSshPhiSession(phiSessionId)) return undefined
+    return { sessionKey, phiSessionId }
+  }
+
+  return createRemoteResourceReconciler({
+    canonicalizeKey: deps.canonicalizeKey,
+    listActiveRemoteSessions: () => {
+      const targets: RemoteReconcileTarget[] = []
+      const seen = new Set<string>()
+      for (const sessionKey of deps.listLifecycleSessionKeys()) {
+        const canonical = deps.canonicalizeKey(sessionKey)
+        if (seen.has(canonical)) continue
+        seen.add(canonical)
+        const target = resolveLiveRemoteSession(sessionKey)
+        if (target) targets.push(target)
+      }
+      return targets
+    },
+    resolveRemoteSession: resolveLiveRemoteSession,
+    isSessionBusy: (sessionKey, phiSessionId) =>
+      deps.hasActiveForegroundPrompt(sessionKey, phiSessionId) ||
+      Boolean(phiSessionId && deps.hasPendingBackgroundApproval(phiSessionId)),
+    reloadSessionResourcesInPlace: deps.reloadSessionResourcesInPlace,
+    onSessionSynced: (target) => {
+      if (target.phiSessionId) deps.onClearLoadedSkills(target.phiSessionId)
+    },
+    onSessionNeedsRefresh: (_target, _epoch, reason) => {
+      if (reason === 'requires_session_refresh') {
+        deps.notifyPendingRefresh()
+      }
+    },
+    onLog: (event, metadata, sessionId) => {
+      deps.writeLog({
+        level: event.endsWith('_failed') ? 'warn' : 'info',
+        event,
+        ...(sessionId ? { sessionId } : {}),
+        metadata
+      })
+    }
+  })
+}

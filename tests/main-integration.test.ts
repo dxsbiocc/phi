@@ -1792,6 +1792,9 @@ async function harness(
     './menu-bar': {
       createMacMenuBar: () => null
     },
+    './application-menu': {
+      installApplicationMenu: () => ({ rebuild: () => undefined })
+    },
     'node:crypto': { createHash, randomUUID },
     'node:path': path,
     semver: { gt: (left: string, right: string): boolean => left > right },
@@ -4955,6 +4958,7 @@ async function harness(
     './session-runtime/session-resolution',
     './session-runtime/session-cleanup',
     './session-runtime/session-invalidation-guards',
+    './session-runtime/remote-resource-reconciler',
     './session-runtime/session-idle-reaper',
     './session-runtime/session-switching',
     './session-runtime/session-control-target',

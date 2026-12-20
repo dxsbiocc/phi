@@ -975,10 +975,7 @@ async function createSessionBody(input: {
         ? { ownedMcpManager: leasedMcp.manager, ownedStdioTransports: leasedMcp.transports }
         : {})
     })
-    return {
-      sessionId,
-      state: serializeSessionState(result)
-    }
+    return { sessionId, state: serializeSessionState(result) }
   } catch (error) {
     clearSessionPolicySnapshot(sessionId)
     stopNativeTaskRunNotices?.()
@@ -993,9 +990,7 @@ async function createSessionBody(input: {
       await capabilityController.closeDesktopMcp().catch(() => undefined)
       await disconnectLeasedMcpManager(leasedMcp?.manager, leasedMcp?.transports)
       for (const lease of mcpLeases.values()) lease.release()
-      if (!created && preparedSessionManager) {
-        await preparedSessionManager.close().catch(() => undefined)
-      }
+      if (!created && preparedSessionManager) await preparedSessionManager.close().catch(() => undefined)
     }
     throw error
   }

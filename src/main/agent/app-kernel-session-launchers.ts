@@ -38,6 +38,10 @@ import {
 import type { RemoteReverseTunnel } from './wrappers/remote-ssh-session'
 import { probeRemoteKernelHistory, readAndPlanKernelHistory } from './engine/kernel-history'
 import { getSessionDir } from './session/session-store'
+import {
+  collectFailedRemoteSkills,
+  parseRemoteAgentsReloadAck
+} from './app-kernel-remote-resource-sync'
 import { AppKernelDesktopServices } from './app-kernel-desktop-services'
 import { isModelEnabled, readModelAvailability } from './model-availability'
 import { PHI_RESOURCES_PATH_ENV, stripBunBeBunEnv } from '../../shared/compiled-worker-selectors'
@@ -590,13 +594,9 @@ function buildRemoteKernelConnection(input: {
               buildCapabilityCatalogSnapshot(candidate.agentDir)
             ) as unknown as JsonValue)
           : undefined
-      let addedAgents: string[] | undefined
-      let updatedAgents: string[] | undefined
-      let removedAgents: string[] | undefined
-      let requiresSessionRefresh = agentRescanFailed
-      let changedAgents: string[] | undefined
+      let reloadAck: unknown
       if (!noSkills || reloadedAgents !== undefined || capabilityCatalog !== undefined) {
-        const reloadAck = await input.launched.client.request(
+        reloadAck = await input.launched.client.request(
           'resources.reload',
           {
             cwd: remote.location.canonicalRoot,
@@ -610,50 +610,21 @@ function buildRemoteKernelConnection(input: {
             signal: syncSignal
           }
         )
-        if (reloadAck && typeof reloadAck === 'object' && !Array.isArray(reloadAck)) {
-          const agentsAck = (reloadAck as Record<string, unknown>).agents
-          if (agentsAck && typeof agentsAck === 'object' && !Array.isArray(agentsAck)) {
-            const ackRecord = agentsAck as Record<string, unknown>
-            const stringList = (value: unknown): string[] | undefined =>
-              Array.isArray(value)
-                ? value.filter(
-                    (name): name is string => typeof name === 'string' && name.length > 0
-                  )
-                : undefined
-            if (ackRecord.applied === false) {
-              requiresSessionRefresh = true
-              changedAgents = stringList(ackRecord.changed)
-            } else if (ackRecord.applied === true) {
-              addedAgents = stringList(ackRecord.added)
-              updatedAgents = stringList(ackRecord.updated)
-              removedAgents = stringList(ackRecord.removed)
-            }
-          }
-        }
       }
       syncSignal.throwIfAborted()
       input.notifySkillSync(candidate, remote.phiSessionId, staged.syncNotice)
-      const failedByName = new Map<string, string>()
-      for (const detail of staged.syncNotice?.failureDetails ?? []) {
-        failedByName.set(detail.name, detail.reason)
-      }
-      for (const name of staged.syncNotice?.failedSkillNames ?? []) {
-        if (!failedByName.has(name)) failedByName.set(name, 'sync_failed')
-      }
-      const failedSkills = [...failedByName.entries()].map(([name, reason]) => ({
-        name,
-        reason
-      }))
+      const parsedAck = parseRemoteAgentsReloadAck(reloadAck, agentRescanFailed)
+      const failedSkills = collectFailedRemoteSkills(staged.syncNotice)
       return {
         enabledSkillNames: staged.skillNames,
         ...(failedSkills.length > 0 ? { failedSkills } : {}),
-        ...(addedAgents && addedAgents.length > 0 ? { addedAgents } : {}),
-        ...(updatedAgents && updatedAgents.length > 0 ? { updatedAgents } : {}),
-        ...(removedAgents && removedAgents.length > 0 ? { removedAgents } : {}),
-        ...(requiresSessionRefresh
+        ...(parsedAck.addedAgents ? { addedAgents: parsedAck.addedAgents } : {}),
+        ...(parsedAck.updatedAgents ? { updatedAgents: parsedAck.updatedAgents } : {}),
+        ...(parsedAck.removedAgents ? { removedAgents: parsedAck.removedAgents } : {}),
+        ...(parsedAck.requiresSessionRefresh
           ? {
               requiresSessionRefresh: true,
-              ...(changedAgents && changedAgents.length > 0 ? { changedAgents } : {})
+              ...(parsedAck.changedAgents ? { changedAgents: parsedAck.changedAgents } : {})
             }
           : {})
       }
