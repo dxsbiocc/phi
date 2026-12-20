@@ -8,16 +8,16 @@ import {
   writeDeploymentReadyMarkerCommand
 } from '../../rpc/deployment-ready-marker'
 import { deploymentShellFunctions } from '../../rpc/runtime-deployment/remote-commands'
-import type { KernelBuildManifestFile, RemoteKernelProfile, RemoteKernelVariant } from './types'
+import type { KernelBuildManifestFile, RemoteKernelProfile } from './types'
 
 export interface RemoteKernelPaths {
   readonly root: string
   readonly kernelRoot: string
   readonly directory: string
   readonly executable: string
-  readonly nativeByVariant: Readonly<Record<RemoteKernelVariant, string>>
+  readonly native: string
   readonly stagingKernel: string
-  readonly stagingNativeByVariant: Readonly<Record<RemoteKernelVariant, string>>
+  readonly stagingNative: string
   readonly readyMarker: string
   readonly home: string
   readonly agentDir: string
@@ -27,7 +27,7 @@ export function remoteKernelPaths(
   root: string,
   phiVersion: string,
   kernel: KernelBuildManifestFile,
-  natives: Readonly<Record<RemoteKernelVariant, KernelBuildManifestFile>>
+  native: KernelBuildManifestFile
 ): RemoteKernelPaths {
   const kernelRoot = posix.join(root, 'kernel')
   const directory = posix.join(kernelRoot, phiVersion, kernel.sha256)
@@ -36,18 +36,9 @@ export function remoteKernelPaths(
     kernelRoot,
     directory,
     executable: posix.join(directory, kernel.name),
-    nativeByVariant: {
-      modern: posix.join(directory, natives.modern.name),
-      baseline: posix.join(directory, natives.baseline.name)
-    },
+    native: posix.join(directory, native.name),
     stagingKernel: posix.join(directory, `.${kernel.name}.${kernel.sha256}.staging`),
-    stagingNativeByVariant: {
-      modern: posix.join(directory, `.${natives.modern.name}.${natives.modern.sha256}.staging`),
-      baseline: posix.join(
-        directory,
-        `.${natives.baseline.name}.${natives.baseline.sha256}.staging`
-      )
-    },
+    stagingNative: posix.join(directory, `.${native.name}.${native.sha256}.staging`),
     readyMarker: deploymentReadyMarkerPath(directory),
     home: posix.join(root, 'kernel-home'),
     agentDir: posix.join(root, 'kernel-home', 'agent')
@@ -75,10 +66,9 @@ export function probePrepareReuseCommand(
   paths: RemoteKernelPaths,
   phiVersion: string,
   kernel: KernelBuildManifestFile,
-  natives: Readonly<Record<RemoteKernelVariant, KernelBuildManifestFile>>
+  native: KernelBuildManifestFile
 ): string {
-  const largestNative = Math.max(natives.modern.size, natives.baseline.size)
-  const requiredKiB = Math.ceil(((kernel.size + largestNative) * 2 + 1024 * 1024) / 1024)
+  const requiredKiB = Math.ceil(((kernel.size + native.size) * 2 + 1024 * 1024) / 1024)
   return `${prefix(paths)}
 remote_os=$(uname -s 2>/dev/null || true)
 remote_arch=$(uname -m 2>/dev/null || true)
@@ -93,40 +83,22 @@ case "$glibc_info" in
     case "$ldd_info" in *GLIBC*|*glibc*|*GNU*) glibc_version=$(printf '%s' "$ldd_info" | awk '{print $NF}') ;; *) fail UNSUPPORTED_PLATFORM "Remote kernel requires glibc" ;; esac ;;
 esac
 ${GLIBC_MINIMUM_CHECK}
-if grep -Eiq '(^|[[:space:]])avx2([[:space:]]|$)' /proc/cpuinfo 2>/dev/null; then variant=modern; else variant=baseline; fi
 safe_dir ${shellQuote(paths.kernelRoot)}
 safe_dir ${shellQuote(posix.join(paths.kernelRoot, phiVersion))}
 safe_dir ${shellQuote(paths.directory)}
 safe_dir ${shellQuote(paths.home)}
 safe_dir ${shellQuote(paths.agentDir)}
 chmod 700 ${shellQuote(paths.kernelRoot)} ${shellQuote(posix.join(paths.kernelRoot, phiVersion))} ${shellQuote(paths.directory)} ${shellQuote(paths.home)} ${shellQuote(paths.agentDir)}
-case "$variant" in
-  modern)
-    expected_kernel=${shellQuote(paths.executable)}
-    expected_native=${shellQuote(paths.nativeByVariant.modern)} ;;
-  baseline)
-    expected_kernel=${shellQuote(paths.executable)}
-    expected_native=${shellQuote(paths.nativeByVariant.baseline)} ;;
-esac
-printf 'PHI_KERNEL_PROFILE:linux:x64:glibc:%s:%s\\n' "${'$'}{glibc_version:-unknown}" "$variant"
+printf 'PHI_KERNEL_PROFILE:linux:x64:glibc:%s\\n' "${'$'}{glibc_version:-unknown}"
 marker_status=
-if [ -f "$expected_kernel" ] && [ ! -L "$expected_kernel" ] && [ -x "$expected_kernel" ] && [ -f "$expected_native" ] && [ ! -L "$expected_native" ]; then
-  case "$variant" in
-    modern) marker_status=$(
+if [ -f ${shellQuote(paths.executable)} ] && [ ! -L ${shellQuote(paths.executable)} ] && [ -x ${shellQuote(paths.executable)} ] && [ -f ${shellQuote(paths.native)} ] && [ ! -L ${shellQuote(paths.native)} ]; then
+  marker_status=$(
 ${deploymentReadyMarkerCheckCommand(
   paths.readyMarker,
-  phiKernelReadyMarkerIdentity(phiVersion, kernel.sha256, natives.modern.sha256, 'modern'),
+  phiKernelReadyMarkerIdentity(phiVersion, kernel.sha256, native.sha256),
   'PHI_KERNEL_REUSABLE'
 )}
-    ) ;;
-    baseline) marker_status=$(
-${deploymentReadyMarkerCheckCommand(
-  paths.readyMarker,
-  phiKernelReadyMarkerIdentity(phiVersion, kernel.sha256, natives.baseline.sha256, 'baseline'),
-  'PHI_KERNEL_REUSABLE'
-)}
-    ) ;;
-  esac
+  )
 fi
 if [ "$marker_status" = PHI_KERNEL_REUSABLE ]; then printf 'PHI_KERNEL_REUSABLE\\n'; exit 0; fi
 rm -f -- ${shellQuote(paths.readyMarker)} || fail PERMISSION_DENIED "Cannot clear stale kernel ready marker"
@@ -141,29 +113,24 @@ export function activateKernelCommand(
   paths: RemoteKernelPaths,
   phiVersion: string,
   kernel: KernelBuildManifestFile,
-  selectedNative: KernelBuildManifestFile,
-  variant: RemoteKernelVariant
+  native: KernelBuildManifestFile
 ): string {
-  const nativeStaging = paths.stagingNativeByVariant[variant]
-  const nativePath = paths.nativeByVariant[variant]
-  const otherVariant = variant === 'modern' ? 'baseline' : 'modern'
   return `${prefix(paths)}
 [ -f ${shellQuote(paths.stagingKernel)} ] && [ ! -L ${shellQuote(paths.stagingKernel)} ] || fail HASH_MISMATCH "Uploaded kernel staging file is missing or not regular"
-[ -f ${shellQuote(nativeStaging)} ] && [ ! -L ${shellQuote(nativeStaging)} ] || fail HASH_MISMATCH "Uploaded native staging file is missing or not regular"
+[ -f ${shellQuote(paths.stagingNative)} ] && [ ! -L ${shellQuote(paths.stagingNative)} ] || fail HASH_MISMATCH "Uploaded native staging file is missing or not regular"
 actual_kernel=$(hash_file ${shellQuote(paths.stagingKernel)} | awk '{print $1}')
 [ "$actual_kernel" = ${shellQuote(kernel.sha256)} ] || fail HASH_MISMATCH "Uploaded kernel SHA256 does not match its manifest"
-actual_native=$(hash_file ${shellQuote(nativeStaging)} | awk '{print $1}')
-[ "$actual_native" = ${shellQuote(selectedNative.sha256)} ] || fail HASH_MISMATCH "Uploaded native SHA256 does not match its manifest"
+actual_native=$(hash_file ${shellQuote(paths.stagingNative)} | awk '{print $1}')
+[ "$actual_native" = ${shellQuote(native.sha256)} ] || fail HASH_MISMATCH "Uploaded native SHA256 does not match its manifest"
 chmod 700 ${shellQuote(paths.stagingKernel)}
-chmod 600 ${shellQuote(nativeStaging)}
+chmod 600 ${shellQuote(paths.stagingNative)}
 [ ! -L ${shellQuote(paths.executable)} ] && [ ! -d ${shellQuote(paths.executable)} ] || fail PERMISSION_DENIED "Kernel destination changed during deployment"
-[ ! -L ${shellQuote(nativePath)} ] && [ ! -d ${shellQuote(nativePath)} ] || fail PERMISSION_DENIED "Native destination changed during deployment"
+[ ! -L ${shellQuote(paths.native)} ] && [ ! -d ${shellQuote(paths.native)} ] || fail PERMISSION_DENIED "Native destination changed during deployment"
 mv -f -- ${shellQuote(paths.stagingKernel)} ${shellQuote(paths.executable)}
-mv -f -- ${shellQuote(nativeStaging)} ${shellQuote(nativePath)}
-rm -f -- ${shellQuote(paths.nativeByVariant[otherVariant])}
+mv -f -- ${shellQuote(paths.stagingNative)} ${shellQuote(paths.native)}
 ${writeDeploymentReadyMarkerCommand(
   paths.readyMarker,
-  phiKernelReadyMarkerIdentity(phiVersion, kernel.sha256, selectedNative.sha256, variant),
+  phiKernelReadyMarkerIdentity(phiVersion, kernel.sha256, native.sha256),
   'fail PERMISSION_DENIED'
 )}`
 }
@@ -174,33 +141,29 @@ ${writeDeploymentReadyMarkerCommand(
  */
 export function linkPreviousNativeCommand(
   paths: RemoteKernelPaths,
-  selectedNative: KernelBuildManifestFile,
-  variant: RemoteKernelVariant
+  native: KernelBuildManifestFile
 ): string {
-  const staging = shellQuote(paths.stagingNativeByVariant[variant])
+  const staging = shellQuote(paths.stagingNative)
   return `${prefix(paths)}
 [ ! -e ${staging} ] || exit 0
-for candidate in ${shellQuote(paths.kernelRoot)}/*/*/${shellQuote(selectedNative.name)}; do
+for candidate in ${shellQuote(paths.kernelRoot)}/*/*/${shellQuote(native.name)}; do
   [ "$(dirname -- "$candidate")" != ${shellQuote(paths.directory)} ] || continue
   [ -f "$candidate" ] && [ ! -L "$candidate" ] || continue
-  [ "$(wc -c < "$candidate" | tr -d ' ')" = ${selectedNative.size} ] || continue
-  [ "$(hash_file "$candidate" | awk '{print $1}')" = ${shellQuote(selectedNative.sha256)} ] || continue
+  [ "$(wc -c < "$candidate" | tr -d ' ')" = ${native.size} ] || continue
+  [ "$(hash_file "$candidate" | awk '{print $1}')" = ${shellQuote(native.sha256)} ] || continue
   ln -- "$candidate" ${staging} && exit 0
 done`
 }
 
-export function cleanupKernelStagingCommand(
-  paths: RemoteKernelPaths,
-  variant: RemoteKernelVariant
-): string {
-  return `rm -f -- ${shellQuote(paths.stagingKernel)} ${shellQuote(paths.stagingNativeByVariant[variant])} ${shellQuote(paths.readyMarker)}`
+export function cleanupKernelStagingCommand(paths: RemoteKernelPaths): string {
+  return `rm -f -- ${shellQuote(paths.stagingKernel)} ${shellQuote(paths.stagingNative)} ${shellQuote(paths.readyMarker)}`
 }
 
 export function parseKernelProbeOutput(output: string): {
   profile: RemoteKernelProfile
   reused: boolean
 } {
-  const match = output.match(/^PHI_KERNEL_PROFILE:linux:x64:glibc:([^:\r\n]+):(modern|baseline)$/m)
+  const match = output.match(/^PHI_KERNEL_PROFILE:linux:x64:glibc:([^:\r\n]+)$/m)
   if (
     !match ||
     (!output.includes('PHI_KERNEL_REUSABLE') && !output.includes('PHI_KERNEL_DEPLOY'))
@@ -212,8 +175,7 @@ export function parseKernelProbeOutput(output: string): {
       os: 'linux',
       arch: 'x64',
       libc: 'glibc',
-      ...(match[1] === 'unknown' ? {} : { glibcVersion: match[1] }),
-      variant: match[2] as RemoteKernelVariant
+      ...(match[1] === 'unknown' ? {} : { glibcVersion: match[1] })
     },
     reused: output.includes('PHI_KERNEL_REUSABLE')
   }

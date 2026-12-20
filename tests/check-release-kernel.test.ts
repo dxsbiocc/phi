@@ -92,6 +92,39 @@ test('a package missing a required kernel fails', async (t) => {
   )
 })
 
+test('checkReleaseKernels validates linux-x64 through both local package and remote deployment readers', async (t) => {
+  const { resources } = packagedKernel(t)
+  const linuxDir = join(resources, 'kernel', '0.1.0', 'linux-x64')
+  mkdirSync(linuxDir, { recursive: true })
+  const contents = {
+    'phi-kernel': 'linux kernel\n',
+    'pi_natives.linux-x64.node': 'linux native\n'
+  }
+  writeFileSync(join(linuxDir, 'phi-kernel'), contents['phi-kernel'], { mode: 0o700 })
+  writeFileSync(join(linuxDir, 'pi_natives.linux-x64.node'), contents['pi_natives.linux-x64.node'])
+  writeFileSync(
+    join(linuxDir, 'manifest.json'),
+    JSON.stringify({
+      phiVersion: '0.1.0',
+      ompVersion: '19.7.1',
+      nativeVersion: '19.7.1',
+      bunVersion: '1.4.5',
+      target: 'linux-x64',
+      files: Object.entries(contents).map(([name, content]) => ({
+        name,
+        role: name === 'phi-kernel' ? 'kernel' : 'native',
+        sha256: sha256(content),
+        size: Buffer.byteLength(content)
+      }))
+    })
+  )
+  await checkReleaseKernels({
+    resources,
+    phiVersion: '0.1.0',
+    targets: ['darwin-arm64', 'linux-x64']
+  })
+})
+
 test('assertHostsOmpWorker verifies selector, stripped BUN_BE_BUN, request framing, and graceful exit', async (t) => {
   const { dir, home, resources, scriptPath } = writeMockWorkerScript(
     t,

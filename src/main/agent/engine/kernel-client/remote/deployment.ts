@@ -126,11 +126,10 @@ function deploymentResult(
     kernelSha256: build.kernel.sha256,
     runtimeRoot: paths.root,
     executablePath: paths.executable,
-    nativePath: paths.nativeByVariant[profile.variant],
+    nativePath: paths.native,
     homePath: paths.home,
     agentDir: paths.agentDir,
     profile,
-    variant: profile.variant,
     reused,
     remoteCommandCount
   }
@@ -176,7 +175,6 @@ type KernelUpload = Readonly<{
 
 async function uploadKernelFiles(
   options: RemoteKernelDeploymentOptions,
-  profile: RemoteKernelProfile,
   uploads: readonly KernelUpload[],
   transfer: NonNullable<RemoteKernelDeploymentHost['transfer']>
 ): Promise<number> {
@@ -190,7 +188,6 @@ async function uploadKernelFiles(
     options.onProgress?.({
       phase: 'uploading',
       file: upload.role,
-      variant: profile.variant,
       bytesTransferred: Math.max(completedBytes, lastReportedBytes),
       totalBytes
     })
@@ -212,7 +209,6 @@ async function uploadKernelFiles(
         options.onProgress?.({
           phase: 'uploading',
           file: upload.role,
-          variant: profile.variant,
           bytesTransferred,
           totalBytes,
           transfer: event
@@ -228,7 +224,6 @@ async function uploadAndActivate(
   options: RemoteKernelDeploymentOptions,
   build: ResolvedKernelBuild,
   paths: RemoteKernelPaths,
-  profile: RemoteKernelProfile,
   count: { value: number }
 ): Promise<void> {
   const { runtimeHost: host, signal } = options
@@ -238,9 +233,8 @@ async function uploadAndActivate(
       'Runtime host has no streaming file transfer transport.'
     )
   }
-  const selectedNative = build.natives[profile.variant]
   const kernelLocal = await verifyKernelBuildFile(build, build.kernel)
-  const nativeLocal = await verifyKernelBuildFile(build, selectedNative)
+  const nativeLocal = await verifyKernelBuildFile(build, build.native)
   const uploads = [
     {
       role: 'kernel' as const,
@@ -252,9 +246,9 @@ async function uploadAndActivate(
     {
       role: 'native' as const,
       local: nativeLocal,
-      remote: paths.stagingNativeByVariant[profile.variant],
-      sha256: selectedNative.sha256,
-      size: selectedNative.size
+      remote: paths.stagingNative,
+      sha256: build.native.sha256,
+      size: build.native.size
     }
   ]
   try {
@@ -262,39 +256,28 @@ async function uploadAndActivate(
     await runRemoteCommand(
       host,
       paths,
-      linkPreviousNativeCommand(paths, selectedNative, profile.variant),
+      linkPreviousNativeCommand(paths, build.native),
       signal,
       count
     ).catch(() => signal?.throwIfAborted())
-    const totalBytes = await uploadKernelFiles(options, profile, uploads, host.transfer)
+    const totalBytes = await uploadKernelFiles(options, uploads, host.transfer)
     options.onProgress?.({
       phase: 'verifying',
-      variant: profile.variant,
       bytesTransferred: totalBytes,
       totalBytes
     })
     await runRemoteCommand(
       host,
       paths,
-      activateKernelCommand(
-        paths,
-        build.manifest.phiVersion,
-        build.kernel,
-        selectedNative,
-        profile.variant
-      ),
+      activateKernelCommand(paths, build.manifest.phiVersion, build.kernel, build.native),
       signal,
       count
     )
   } catch (error) {
     options.onProgress?.({ phase: 'failed' })
-    await runRemoteCommand(
-      host,
-      paths,
-      cleanupKernelStagingCommand(paths, profile.variant),
-      undefined,
-      count
-    ).catch(() => undefined)
+    await runRemoteCommand(host, paths, cleanupKernelStagingCommand(paths), undefined, count).catch(
+      () => undefined
+    )
     signal?.throwIfAborted()
     throw deploymentFailure(error)
   }
@@ -308,7 +291,7 @@ async function deploy(options: RemoteKernelDeploymentOptions): Promise<RemoteKer
     options.runtimeRoot,
     build.manifest.phiVersion,
     build.kernel,
-    build.natives
+    build.native
   )
   const count = { value: 0 }
   options.onProgress?.({ phase: 'checking' })
@@ -316,13 +299,13 @@ async function deploy(options: RemoteKernelDeploymentOptions): Promise<RemoteKer
     await runRemoteCommand(
       host,
       paths,
-      probePrepareReuseCommand(paths, build.manifest.phiVersion, build.kernel, build.natives),
+      probePrepareReuseCommand(paths, build.manifest.phiVersion, build.kernel, build.native),
       signal,
       count
     )
   )
-  if (!probe.reused) await uploadAndActivate(options, build, paths, probe.profile, count)
-  options.onProgress?.({ phase: 'ready', variant: probe.profile.variant })
+  if (!probe.reused) await uploadAndActivate(options, build, paths, count)
+  options.onProgress?.({ phase: 'ready' })
   return deploymentResult(build, paths, probe.profile, probe.reused, count.value)
 }
 

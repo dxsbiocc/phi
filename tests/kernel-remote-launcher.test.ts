@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -21,8 +21,7 @@ import {
   type KernelBuildManifest,
   type LaunchRemoteKernelOptions,
   type RemoteKernelDeploymentHost,
-  type RemoteKernelDeploymentProgress,
-  type RemoteKernelVariant
+  type RemoteKernelDeploymentProgress
 } from '../src/main/agent/engine/kernel-client/remote'
 import type { TransferEvent } from '../src/main/agent/transfer'
 import {
@@ -30,6 +29,7 @@ import {
   linkPreviousNativeCommand,
   remoteKernelPaths
 } from '../src/main/agent/engine/kernel-client/remote/commands'
+import { readKernelBuild } from '../src/main/agent/engine/kernel-client/remote/artifact'
 import { shellQuote, type RemoteStdioProcess } from '../src/main/agent/wrappers/remote-ssh-session'
 
 test('attached kernel identity rejects a stale HOME or agentDir', () => {
@@ -90,8 +90,7 @@ async function createBuildFixture(): Promise<{
   const directory = await mkdtemp(join(tmpdir(), 'phi-kernel-remote-build-'))
   const contents = {
     'phi-kernel': '#!/bin/sh\nprintf kernel\n',
-    'pi_natives.linux-x64-modern.node': 'modern native bytes\n',
-    'pi_natives.linux-x64-baseline.node': 'baseline native bytes\n'
+    'pi_natives.linux-x64.node': 'unified native bytes\n'
   }
   for (const [name, content] of Object.entries(contents))
     await writeFile(join(directory, name), content)
@@ -99,7 +98,7 @@ async function createBuildFixture(): Promise<{
     phiVersion: '0.1.0',
     ompVersion: '19.7.1',
     nativeVersion: '19.7.1',
-    bunVersion: '1.3.3',
+    bunVersion: '1.4.5',
     target: 'linux-x64',
     files: [
       {
@@ -109,18 +108,10 @@ async function createBuildFixture(): Promise<{
         size: Buffer.byteLength(contents['phi-kernel'])
       },
       {
-        name: 'pi_natives.linux-x64-modern.node',
+        name: 'pi_natives.linux-x64.node',
         role: 'native',
-        variant: 'modern',
-        sha256: sha256(contents['pi_natives.linux-x64-modern.node']),
-        size: Buffer.byteLength(contents['pi_natives.linux-x64-modern.node'])
-      },
-      {
-        name: 'pi_natives.linux-x64-baseline.node',
-        role: 'native',
-        variant: 'baseline',
-        sha256: sha256(contents['pi_natives.linux-x64-baseline.node']),
-        size: Buffer.byteLength(contents['pi_natives.linux-x64-baseline.node'])
+        sha256: sha256(contents['pi_natives.linux-x64.node']),
+        size: Buffer.byteLength(contents['pi_natives.linux-x64.node'])
       }
     ]
   }
@@ -169,8 +160,7 @@ type Upload = {
 class FakeDeploymentHost implements RemoteKernelDeploymentHost {
   readonly commands: string[] = []
   readonly uploads: Upload[] = []
-  variant: RemoteKernelVariant = 'modern'
-  markerVariant?: RemoteKernelVariant
+  ready = false
   remotePlatformFailure?: string
   activationHashMismatch = false
   uploadHashMismatch = false
@@ -197,10 +187,9 @@ class FakeDeploymentHost implements RemoteKernelDeploymentHost {
             truncated: false
           }
         }
-        const state =
-          this.markerVariant === this.variant ? 'PHI_KERNEL_REUSABLE' : 'PHI_KERNEL_DEPLOY'
+        const state = this.ready ? 'PHI_KERNEL_REUSABLE' : 'PHI_KERNEL_DEPLOY'
         return {
-          stdout: `PHI_KERNEL_PROFILE:linux:x64:glibc:2.17:${this.variant}\n${state}\n`,
+          stdout: `PHI_KERNEL_PROFILE:linux:x64:glibc:2.17\n${state}\n`,
           stderr: '',
           code: 0,
           signal: null,
@@ -209,7 +198,7 @@ class FakeDeploymentHost implements RemoteKernelDeploymentHost {
       }
       if (script.includes('actual_kernel=$(hash_file')) {
         if (this.activationHashMismatch) {
-          this.markerVariant = undefined
+          this.ready = false
           return {
             stdout: '',
             stderr: 'PHI_KERNEL:HASH_MISMATCH:Uploaded kernel SHA256 does not match its manifest\n',
@@ -218,9 +207,9 @@ class FakeDeploymentHost implements RemoteKernelDeploymentHost {
             truncated: false
           }
         }
-        this.markerVariant = this.variant
+        this.ready = true
       } else if (script.startsWith('rm -f --')) {
-        this.markerVariant = undefined
+        this.ready = false
       }
       return { stdout: '', stderr: '', code: 0, signal: null, truncated: false }
     }
@@ -287,7 +276,7 @@ class FakeDeploymentHost implements RemoteKernelDeploymentHost {
   }
 }
 
-test('deploys only the selected modern native, validates hashes, and publishes the marker last', async (t) => {
+test('deploys unified linux-x64 kernel and native, validates hashes, and publishes the marker last', async (t) => {
   const fixture = await createBuildFixture()
   t.after(fixture.cleanup)
   const host = new FakeDeploymentHost()
@@ -296,24 +285,23 @@ test('deploys only the selected modern native, validates hashes, and publishes t
     runtimeHost: host,
     runtimeRoot,
     buildDirectory: fixture.directory,
-    uploadOptions: { hostKey: 'modern-host' }
+    uploadOptions: { hostKey: 'linux-host' }
   })
 
   assert.equal(result.reused, false)
-  assert.equal(result.variant, 'modern')
   assert.equal(result.profile.glibcVersion, '2.17')
   assert.equal(result.remoteCommandCount, 3)
   assert.equal(
     result.executablePath,
     `${runtimeRoot}/kernel/0.1.0/${fixture.manifest.files[0].sha256}/phi-kernel`
   )
+  assert.equal(
+    result.nativePath,
+    `${runtimeRoot}/kernel/0.1.0/${fixture.manifest.files[0].sha256}/pi_natives.linux-x64.node`
+  )
   assert.equal(host.uploads.length, 2)
   assert.match(host.uploads[0].remotePath, /\.phi-kernel\.[a-f0-9]{64}\.staging$/)
-  assert.match(host.uploads[1].remotePath, /modern\.node\.[a-f0-9]{64}\.staging$/)
-  assert.equal(
-    host.uploads.some((upload) => upload.remotePath.includes('baseline')),
-    false
-  )
+  assert.match(host.uploads[1].remotePath, /\.pi_natives\.linux-x64\.node\.[a-f0-9]{64}\.staging$/)
   for (const upload of host.uploads) assert.match(upload.expectedSha256 ?? '', /^[a-f0-9]{64}$/)
   for (const upload of host.uploads) {
     assert.equal(upload.maxAttempts, 3)
@@ -324,7 +312,6 @@ test('deploys only the selected modern native, validates hashes, and publishes t
     assert.equal(syntax.status, 0, syntax.stderr)
   }
 
-  assert.match(host.commands[0], /grep -Eiq .*avx2.*\/proc\/cpuinfo/)
   assert.ok(host.commands[0].includes("[ \"$(pwd -P)\" = '/srv/phi user'\\''s runtime' ]"))
   const activate = host.commands[2]
   assert.ok(activate.indexOf('actual_kernel=') < activate.indexOf('mv -f --'))
@@ -353,20 +340,16 @@ test('a new kernel build links an unchanged native from an earlier build', async
   t.after(() => rm(root, { recursive: true, force: true }))
   const content = Buffer.from('native addon bytes')
   const native = {
-    name: 'pi_natives.linux-x64-modern.node',
+    name: 'pi_natives.linux-x64.node',
     role: 'native' as const,
-    variant: 'modern' as const,
     sha256: createHash('sha256').update(content).digest('hex'),
     size: content.length
   }
   const kernel = { name: 'phi-kernel', role: 'kernel' as const, sha256: 'b'.repeat(64), size: 1 }
-  const paths = remoteKernelPaths(root, '0.1.0', kernel, {
-    modern: native,
-    baseline: { ...native, name: 'baseline.node', variant: 'baseline' }
-  })
-  const staging = paths.stagingNativeByVariant.modern
+  const paths = remoteKernelPaths(root, '0.1.0', kernel, native)
+  const staging = paths.stagingNative
   const run = (): void => {
-    const done = spawnSync('/bin/sh', ['-c', linkPreviousNativeCommand(paths, native, 'modern')], {
+    const done = spawnSync('/bin/sh', ['-c', linkPreviousNativeCommand(paths, native)], {
       cwd: root,
       encoding: 'utf8'
     })
@@ -427,8 +410,7 @@ test('prepared deployment is reused in one command without local rehash or uploa
   const fixture = await createBuildFixture()
   t.after(fixture.cleanup)
   const host = new FakeDeploymentHost()
-  host.markerVariant = 'baseline'
-  host.variant = 'baseline'
+  host.ready = true
 
   const first = await ensureRemoteKernelDeployment({
     runtimeHost: host,
@@ -448,28 +430,6 @@ test('prepared deployment is reused in one command without local rehash or uploa
   assert.equal(second.reused, true)
   assert.equal(second.remoteCommandCount, 1)
   assert.equal(host.commands.length, 2)
-})
-
-test('CPU variant changes invalidate the marker and redeploy only the new native', async (t) => {
-  const fixture = await createBuildFixture()
-  t.after(fixture.cleanup)
-  const host = new FakeDeploymentHost()
-  await ensureRemoteKernelDeployment({
-    runtimeHost: host,
-    runtimeRoot: '/srv/phi-runtime',
-    buildDirectory: fixture.directory
-  })
-  host.variant = 'baseline'
-
-  const moved = await ensureRemoteKernelDeployment({
-    runtimeHost: host,
-    runtimeRoot: '/srv/phi-runtime',
-    buildDirectory: fixture.directory
-  })
-  assert.equal(moved.reused, false)
-  assert.equal(moved.variant, 'baseline')
-  assert.match(host.uploads.at(-1)?.remotePath ?? '', /baseline/)
-  assert.equal(host.uploads.length, 4)
 })
 
 test('capability and live-probe platform failures are typed and never upload', async (t) => {
@@ -524,7 +484,7 @@ test('remote activation hash mismatch is typed, clears staging, and never publis
       return true
     }
   )
-  assert.equal(host.markerVariant, undefined)
+  assert.equal(host.ready, false)
   assert.equal(host.commands.length, 4)
   assert.match(host.commands.at(-1) ?? '', /^rm -f --/)
   assert.equal(host.commands.at(-1)?.includes('.phi-ready.json'), true)
@@ -547,7 +507,7 @@ test('streaming upload hash mismatch is typed and never publishes a ready marker
       return true
     }
   )
-  assert.equal(host.markerVariant, undefined)
+  assert.equal(host.ready, false)
   assert.equal(host.commands.length, 3)
   assert.match(host.commands.at(-1) ?? '', /^rm -f --/)
   assert.equal(host.commands.at(-1)?.includes('.phi-ready.json'), true)
@@ -573,7 +533,7 @@ test('exhausted upload stalls stay machine-readable and never publish a ready ma
       return true
     }
   )
-  assert.equal(host.markerVariant, undefined)
+  assert.equal(host.ready, false)
   assert.match(host.commands.at(-1) ?? '', /^rm -f --/)
   assert.equal(progress.at(-1)?.phase, 'failed')
 })
@@ -636,7 +596,7 @@ test('remote launcher negotiates over SSH stdio with explicit isolated env and c
   const fixture = await createBuildFixture()
   t.after(fixture.cleanup)
   const host = new FakeDeploymentHost()
-  host.markerVariant = 'modern'
+  host.ready = true
   const commands: string[] = []
   let process: LoopbackKernelProcess | undefined
   const session: LaunchRemoteKernelOptions['session'] = {
@@ -719,7 +679,7 @@ test('remote launcher repairs a stale marker-backed helper through the existing 
   const fixture = await createBuildFixture()
   t.after(fixture.cleanup)
   const host = new FakeDeploymentHost()
-  host.markerVariant = 'modern'
+  host.ready = true
   host.helper = {
     ...helperInstallation,
     remotePath: '/srv/phi-helper/0.3.0/phi-helper',
@@ -758,7 +718,7 @@ test('remote launcher never falls back to executing the kernel without a helper 
   const fixture = await createBuildFixture()
   t.after(fixture.cleanup)
   const host = new FakeDeploymentHost()
-  host.markerVariant = 'modern'
+  host.ready = true
   host.helper = undefined
   host.repairedHelper = undefined
   let opens = 0
@@ -811,7 +771,7 @@ test('session-only prepared launch probes capabilities and stays at three remote
       controlCommands++
       assert.match(command, /remote_os=\$\(uname/)
       return {
-        stdout: 'PHI_KERNEL_PROFILE:linux:x64:glibc:2.17:modern\nPHI_KERNEL_REUSABLE\n',
+        stdout: 'PHI_KERNEL_PROFILE:linux:x64:glibc:2.17\nPHI_KERNEL_REUSABLE\n',
         stderr: '',
         code: 0,
         signal: null,
@@ -848,7 +808,7 @@ test('reattach takes over, replays available events, and reports replay gaps', a
   const fixture = await createBuildFixture()
   t.after(fixture.cleanup)
   const host = new FakeDeploymentHost()
-  host.markerVariant = 'modern'
+  host.ready = true
   const configurations: unknown[] = []
   const model = {
     provider: 'fixture',
@@ -1036,10 +996,8 @@ test('launch command rejects PI_NATIVES_DIR injection', async () => {
     profile: {
       os: 'linux' as const,
       arch: 'x64' as const,
-      libc: 'glibc' as const,
-      variant: 'baseline' as const
+      libc: 'glibc' as const
     },
-    variant: 'baseline' as const,
     reused: true,
     remoteCommandCount: 1
   }
@@ -1099,7 +1057,7 @@ test('hanging modelAccess.configure rejects within helloTimeoutMs and closes tra
   const fixture = await createBuildFixture()
   t.after(fixture.cleanup)
   const host = new FakeDeploymentHost()
-  host.markerVariant = 'modern'
+  host.ready = true
   const core = new KernelProtocolCore({
     kernelVersion: 'test-kernel',
     ompVersion: '19.7.1',
@@ -1165,7 +1123,7 @@ test('caller AbortSignal aborts hanging modelAccess.configure and cleans up tran
   const fixture = await createBuildFixture()
   t.after(fixture.cleanup)
   const host = new FakeDeploymentHost()
-  host.markerVariant = 'modern'
+  host.ready = true
   let configureStarted!: () => void
   const configureReached = new Promise<void>((resolve) => {
     configureStarted = resolve
@@ -1239,7 +1197,7 @@ test('successful remote kernel launch clears its startup timeout timer cleanly',
   const fixture = await createBuildFixture()
   t.after(fixture.cleanup)
   const host = new FakeDeploymentHost()
-  host.markerVariant = 'modern'
+  host.ready = true
   const core = new KernelProtocolCore({
     kernelVersion: 'test-kernel',
     ompVersion: '19.7.1',
@@ -1321,7 +1279,7 @@ test('aborting during openStdio handles pre-aborted attachStatus rejection witho
   const fixture = await createBuildFixture()
   t.after(fixture.cleanup)
   const host = new FakeDeploymentHost()
-  host.markerVariant = 'modern'
+  host.ready = true
 
   const unhandled: unknown[] = []
   const onUnhandled = (reason: unknown): void => {
@@ -1382,7 +1340,7 @@ test('startup timeout budget uses monotonic performance.now and ignores Date.now
   const fixture = await createBuildFixture()
   t.after(fixture.cleanup)
   const host = new FakeDeploymentHost()
-  host.markerVariant = 'modern'
+  host.ready = true
   const core = new KernelProtocolCore({
     kernelVersion: 'test-kernel',
     ompVersion: '19.7.1',
@@ -1446,4 +1404,132 @@ test('startup timeout budget uses monotonic performance.now and ignores Date.now
   } finally {
     await launched.close()
   }
+})
+
+test('readKernelBuild accepts unified linux-x64 native addon and rejects any variant field', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'phi-kernel-unified-build-'))
+  t.after(async () => {
+    await rm(directory, { recursive: true, force: true })
+  })
+  const kernelBytes = '#!/bin/sh\nprintf kernel\n'
+  const nativeBytes = 'unified native bytes\n'
+  await writeFile(join(directory, 'phi-kernel'), kernelBytes)
+  await writeFile(join(directory, 'pi_natives.linux-x64.node'), nativeBytes)
+  const manifest: KernelBuildManifest = {
+    phiVersion: '0.1.0',
+    ompVersion: '19.7.1',
+    nativeVersion: '19.7.1',
+    bunVersion: '1.4.5',
+    target: 'linux-x64',
+    files: [
+      {
+        name: 'phi-kernel',
+        role: 'kernel',
+        sha256: sha256(kernelBytes),
+        size: Buffer.byteLength(kernelBytes)
+      },
+      {
+        name: 'pi_natives.linux-x64.node',
+        role: 'native',
+        sha256: sha256(nativeBytes),
+        size: Buffer.byteLength(nativeBytes)
+      }
+    ]
+  }
+  await writeFile(join(directory, 'manifest.json'), JSON.stringify(manifest))
+
+  const build = await readKernelBuild(directory)
+  assert.equal(build.native.name, 'pi_natives.linux-x64.node')
+  assert.equal('variant' in build.native, false)
+
+  const badManifest = {
+    ...manifest,
+    files: [manifest.files[0], { ...manifest.files[1], variant: 'modern' }]
+  }
+  await writeFile(join(directory, 'manifest.json'), JSON.stringify(badManifest))
+  await assert.rejects(
+    () => readKernelBuild(directory),
+    (error: unknown) =>
+      error instanceof RemoteKernelError &&
+      error.code === 'INVALID_MANIFEST' &&
+      /Invalid packaged kernel variant/u.test(error.message)
+  )
+})
+
+test('ensureRemoteKernelDeployment executes real /bin/sh probe, activate, reuse, and missing-native self-heal end to end', async (t) => {
+  const fixture = await createBuildFixture()
+  t.after(fixture.cleanup)
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'phi-kernel-real-e2e-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const fakeBin = await realpath(await mkdtemp(join(tmpdir(), 'phi-kernel-fake-bin-')))
+  t.after(() => rm(fakeBin, { recursive: true, force: true }))
+
+  await writeFile(
+    join(fakeBin, 'uname'),
+    '#!/bin/sh\nif [ "$1" = "-m" ]; then printf x86_64; else printf Linux; fi\n',
+    { mode: 0o755 }
+  )
+  await writeFile(join(fakeBin, 'getconf'), '#!/bin/sh\nprintf "glibc 2.28\\n"\n', { mode: 0o755 })
+
+  let uploads = 0
+  const realShellHost: RemoteKernelDeploymentHost = {
+    capabilities: () => profile(),
+    exec: {
+      run: async (command, options) => {
+        const res = spawnSync('/bin/sh', ['-c', command[2] ?? ''], {
+          cwd: options.cwd,
+          env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? '/usr/bin:/bin'}` },
+          encoding: 'utf8'
+        })
+        return {
+          stdout: res.stdout ?? '',
+          stderr: res.stderr ?? '',
+          code: res.status ?? 1,
+          signal: res.signal ?? null,
+          truncated: false
+        }
+      }
+    },
+    transfer: {
+      uploadFile: async (localPath, remotePath) => {
+        uploads += 1
+        await copyFile(localPath, remotePath)
+      }
+    }
+  }
+
+  // 1. Fresh deploy executes real probe + link + upload + activate in /bin/sh.
+  const first = await ensureRemoteKernelDeployment({
+    runtimeHost: realShellHost,
+    runtimeRoot: root,
+    buildDirectory: fixture.directory
+  })
+  assert.equal(first.reused, false)
+  assert.equal(first.profile.glibcVersion, '2.28')
+  assert.equal(uploads, 2)
+  assert.equal(existsSync(first.executablePath), true)
+  assert.equal(existsSync(first.nativePath), true)
+  assert.equal((await stat(first.executablePath)).mode & 0o777, 0o700)
+  assert.equal((await stat(first.nativePath)).mode & 0o777, 0o600)
+
+  // 2. Second deploy reuses via real probe + ready marker check with zero uploads.
+  const second = await ensureRemoteKernelDeployment({
+    runtimeHost: realShellHost,
+    runtimeRoot: root,
+    buildDirectory: fixture.directory
+  })
+  assert.equal(second.reused, true)
+  assert.equal(second.remoteCommandCount, 1)
+  assert.equal(uploads, 2)
+
+  // 3. Removing the native addon invalidates reuse and self-heals on next deploy.
+  await rm(first.nativePath)
+  const third = await ensureRemoteKernelDeployment({
+    runtimeHost: realShellHost,
+    runtimeRoot: root,
+    buildDirectory: fixture.directory
+  })
+  assert.equal(third.reused, false)
+  assert.equal(uploads, 4)
+  assert.equal(existsSync(third.nativePath), true)
 })

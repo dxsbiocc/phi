@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {
+  readGatewayJson,
+  validateGatewayPayload
+} from '../src/main/agent/engine/in-process/model-gateway-request'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -234,4 +238,39 @@ test('invalid/mismatched/oversized native request fails before network without t
       .tools,
     many
   )
+})
+
+test('projectNativeWireBody strips heavy toolResult.details (e.g. bash ShellTrace) so gateway stays under node budget', async () => {
+  const heavyTrace = {
+    script: 'python3 cox_lasso_analysis.py',
+    units: [{ nodes: Array.from({ length: 60_000 }, (_, i) => ({ id: i, kind: 'cmd' })) }],
+    history: Array.from({ length: 60_000 }, (_, i) => ({ seq: i, state: 'done' }))
+  }
+  const wireMessages = [
+    { role: 'user', content: 'run analysis', timestamp: 1 },
+    {
+      role: 'toolResult',
+      toolCallId: 'call_bash_1',
+      toolName: 'bash',
+      content: [{ type: 'text', text: 'exit 0' }],
+      details: { exitCode: 0, trace: heavyTrace },
+      isError: false,
+      timestamp: 2
+    }
+  ]
+
+  const projected = projectNativeWireBody(body({ context: { messages: wireMessages } }), modelId)
+  const parsed = await readGatewayJson(
+    new Request('http://phi.gateway/v1/pi/stream', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: projected
+    }),
+    new AbortController().signal
+  )
+  const validated = validateGatewayPayload(parsed, 'session-bash-trace-test')
+  assert.equal(validated.context.messages.length, 2)
+  const toolResult = validated.context.messages[1] as unknown as Record<string, unknown>
+  assert.equal('details' in toolResult, false)
+  assert.equal(toolResult.toolName, 'bash')
 })

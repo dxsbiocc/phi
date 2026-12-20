@@ -5,7 +5,6 @@ export const DEFAULT_REMOTE_DEPLOYMENT_PROGRESS_INTERVAL_MS = 250
 export interface RemoteDeploymentProgressPayload {
   phase: RemoteKernelDeploymentProgress['phase']
   file?: RemoteKernelDeploymentProgress['file']
-  variant?: RemoteKernelDeploymentProgress['variant']
   bytesTransferred?: number
   totalBytes?: number
 }
@@ -31,7 +30,6 @@ function normalizeProgress(
   return {
     phase: progress.phase,
     ...(progress.file ? { file: progress.file } : {}),
-    ...(progress.variant ? { variant: progress.variant } : {}),
     ...(progress.bytesTransferred !== undefined
       ? { bytesTransferred: progress.bytesTransferred }
       : {}),
@@ -46,7 +44,6 @@ function sameProgress(
   return (
     left.phase === right.phase &&
     left.file === right.file &&
-    left.variant === right.variant &&
     left.bytesTransferred === right.bytesTransferred &&
     left.totalBytes === right.totalBytes
   )
@@ -56,12 +53,7 @@ function sameUploadingStream(
   left: RemoteDeploymentProgressPayload,
   right: RemoteDeploymentProgressPayload
 ): boolean {
-  return (
-    left.phase === 'uploading' &&
-    right.phase === 'uploading' &&
-    left.file === right.file &&
-    left.variant === right.variant
-  )
+  return left.phase === 'uploading' && right.phase === 'uploading' && left.file === right.file
 }
 
 function isUploadComplete(payload: RemoteDeploymentProgressPayload): boolean {

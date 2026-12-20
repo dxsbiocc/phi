@@ -20,7 +20,7 @@ type TargetDefinition = {
   arch: 'arm64' | 'x64'
   bunTarget: Bun.Build.CompileTarget
   packageName: string
-  nativeFiles: ReadonlyArray<{ name: string; variant?: 'modern' | 'baseline' }>
+  nativeFiles: ReadonlyArray<{ name: string }>
   download?: { tarball: string; integrity: string; folder: string }
   executableName: string
 }
@@ -28,7 +28,6 @@ type TargetDefinition = {
 type FileManifest = {
   name: string
   role: 'kernel' | 'native'
-  variant?: 'modern' | 'baseline'
   sha256: string
   size: number
 }
@@ -260,7 +259,9 @@ async function compileKernel(outfile: string, target: TargetDefinition): Promise
     // Intentionally omit Bun.build `files`: pi-natives' shipped embedded-addon.js
     // stays `null`, so the loader uses the version-checked sibling `.node` file.
     compile: {
-      ...(target.id === 'win32-x64' && onWindowsX64() ? {} : { target: target.bunTarget }),
+      ...(target.id === 'win32-x64' && hostBunPlatform() === 'win32-x64'
+        ? {}
+        : { target: target.bunTarget }),
       outfile,
       autoloadBunfig: false,
       autoloadDotenv: false,
@@ -275,15 +276,10 @@ async function compileKernel(outfile: string, target: TargetDefinition): Promise
   await chmod(outfile, 0o755)
 }
 
-async function fileManifest(
-  file: string,
-  role: FileManifest['role'],
-  variant?: FileManifest['variant']
-): Promise<FileManifest> {
+async function fileManifest(file: string, role: FileManifest['role']): Promise<FileManifest> {
   return {
     name: basename(file),
     role,
-    ...(variant ? { variant } : {}),
     sha256: await fileDigest(file, 'sha256'),
     size: (await stat(file)).size
   }
@@ -315,7 +311,7 @@ async function buildTarget(
       await assertNativeVersionStamp(source)
       const destination = join(stagingDirectory, native.name)
       await copyFile(source, destination)
-      files.push(await fileManifest(destination, 'native', native.variant))
+      files.push(await fileManifest(destination, 'native'))
     }
 
     const manifest: KernelTargetManifest = {
@@ -419,31 +415,49 @@ async function reexecWithWritableCrossBuildHome(selection: KernelBuildSelection)
   process.exit(await child.exited)
 }
 
-function onWindowsX64(): boolean {
-  return process.platform === 'win32' && process.arch === 'x64'
+function hostBunPlatform(): KernelBuildTarget | undefined {
+  if (process.platform === 'darwin' && process.arch === 'arm64') return 'darwin-arm64'
+  if (process.platform === 'linux' && process.arch === 'x64') return 'linux-x64'
+  if (process.platform === 'win32' && process.arch === 'x64') return 'win32-x64'
+  return undefined
 }
 
-async function reexecWithWindowsBaselineBun(selection: KernelBuildSelection): Promise<void> {
-  if (!onWindowsX64() || (selection !== 'win32-x64' && selection !== 'all')) return
+async function reexecWithPinnedBun(): Promise<void> {
+  const hostPlatform = hostBunPlatform()
+  if (!hostPlatform) return
 
-  // Bun 1.3.14's explicit baseline target takes the archive extraction path on Windows.
-  // Native compilation instead uses the running executable, so verify that it is baseline.
+  // Always compile kernels with the exact Bun binary pinned in resources/runtime/manifest.json
+  // (prevents subtle runtime incompatibilities such as Bun 1.3.x SQLite schema mismatches
+  // against oh-my-pi 19.7.1, as well as Windows baseline compiler drift).
   const manifest = (await Bun.file(RUNTIME_MANIFEST).json()) as {
     bun?: { platforms?: Record<string, { executableSha256?: string }> }
   }
-  const expected = manifest.bun?.platforms?.['win32-x64']?.executableSha256
+  const expected = manifest.bun?.platforms?.[hostPlatform]?.executableSha256
   if (!expected || !/^[0-9a-f]{64}$/.test(expected)) {
-    throw new Error('Phi has no pinned Windows x64 Bun executable checksum')
+    throw new Error(`Phi has no pinned ${hostPlatform} Bun executable checksum`)
   }
   if ((await fileDigest(process.execPath, 'sha256')) === expected) return
 
-  const fetch = Bun.spawn(
-    ['node', join(repoRoot, 'scripts', 'runtime', 'fetch-bun.mjs'), '--platform', 'win32-x64'],
-    { cwd: repoRoot, stdin: 'ignore', stdout: 'inherit', stderr: 'inherit' }
+  const pinnedExe = join(
+    repoRoot,
+    'resources',
+    'runtime',
+    'bun',
+    hostPlatform,
+    hostPlatform === 'win32-x64' ? 'bun.exe' : 'bun'
   )
-  if ((await fetch.exited) !== 0) throw new Error('Failed to prepare the Windows baseline compiler')
-  const baseline = join(repoRoot, 'resources', 'runtime', 'bun', 'win32-x64', 'bun.exe')
-  const child = Bun.spawn([baseline, import.meta.path, ...Bun.argv.slice(2)], {
+  const alreadyPinned =
+    (await Bun.file(pinnedExe).exists()) && (await fileDigest(pinnedExe, 'sha256')) === expected
+  if (!alreadyPinned) {
+    const fetch = Bun.spawn(
+      ['node', join(repoRoot, 'scripts', 'runtime', 'fetch-bun.mjs'), '--platform', hostPlatform],
+      { cwd: repoRoot, stdin: 'ignore', stdout: 'inherit', stderr: 'inherit' }
+    )
+    if ((await fetch.exited) !== 0) {
+      throw new Error(`Failed to prepare the pinned ${hostPlatform} Bun compiler`)
+    }
+  }
+  const child = Bun.spawn([pinnedExe, import.meta.path, ...Bun.argv.slice(2)], {
     cwd: repoRoot,
     stdin: 'ignore',
     stdout: 'inherit',
@@ -454,7 +468,7 @@ async function reexecWithWindowsBaselineBun(selection: KernelBuildSelection): Pr
 
 async function main(): Promise<void> {
   const selection = parseSelection(Bun.argv.slice(2))
-  await reexecWithWindowsBaselineBun(selection)
+  await reexecWithPinnedBun()
   await reexecWithWritableCrossBuildHome(selection)
   const manifest = await buildKernelPackage({
     selection,

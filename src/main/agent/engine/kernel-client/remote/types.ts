@@ -9,14 +9,11 @@ import type {
   RunCommandOptions
 } from '../../../workspace-host/types'
 
-export type RemoteKernelVariant = 'modern' | 'baseline'
-
 export interface RemoteKernelProfile {
   readonly os: 'linux'
   readonly arch: 'x64'
   readonly libc: 'glibc'
   readonly glibcVersion?: string
-  readonly variant: RemoteKernelVariant
 }
 
 /** The small WorkspaceHost surface needed by kernel deployment. */
@@ -72,7 +69,6 @@ export class RemoteKernelError extends Error {
 export interface KernelBuildManifestFile {
   readonly name: string
   readonly role: 'kernel' | 'native'
-  readonly variant?: RemoteKernelVariant
   readonly sha256: string
   readonly size: number
 }
@@ -89,7 +85,6 @@ export interface KernelBuildManifest {
 export interface RemoteKernelDeploymentProgress {
   readonly phase: 'checking' | 'uploading' | 'verifying' | 'ready' | 'failed'
   readonly file?: 'kernel' | 'native'
-  readonly variant?: RemoteKernelVariant
   /** Aggregate acknowledged bytes across the selected kernel and native artifacts. */
   readonly bytesTransferred?: number
   readonly totalBytes?: number
@@ -123,7 +118,6 @@ export interface RemoteKernelDeployment {
   readonly homePath: string
   readonly agentDir: string
   readonly profile: RemoteKernelProfile
-  readonly variant: RemoteKernelVariant
   readonly reused: boolean
   /** Logical remote exec commands; streaming uploads are reported separately by their transport. */
   readonly remoteCommandCount: number

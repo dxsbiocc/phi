@@ -87,7 +87,6 @@ interface E2eReport {
     arch: string
     libc?: string
     glibcVersion?: string
-    variant?: string
   }
   versions: {
     phi: string

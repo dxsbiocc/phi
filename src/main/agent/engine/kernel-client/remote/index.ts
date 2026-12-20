@@ -27,6 +27,5 @@ export type {
   RemoteKernelDeploymentOptions,
   RemoteKernelDeploymentProgress,
   RemoteKernelErrorCode,
-  RemoteKernelProfile,
-  RemoteKernelVariant
+  RemoteKernelProfile
 } from './types'

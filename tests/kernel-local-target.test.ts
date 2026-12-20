@@ -22,12 +22,12 @@ test('local kernel target includes Windows x64', () => {
   assert.equal(localKernelExecutableName('linux-x64'), 'phi-kernel')
 })
 
-test('Windows kernel package verifies one baseline native addon and an .exe', async () => {
+test('Windows kernel package verifies one unified native addon and an .exe', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'phi-win-kernel-'))
   try {
     const files = {
       'phi-kernel.exe': 'kernel\n',
-      'pi_natives.win32-x64-baseline.node': 'native\n'
+      'pi_natives.win32-x64.node': 'native\n'
     }
     for (const [name, content] of Object.entries(files)) {
       writeFileSync(join(directory, name), content, { mode: 0o700 })
@@ -43,7 +43,6 @@ test('Windows kernel package verifies one baseline native addon and an .exe', as
         files: Object.entries(files).map(([name, content]) => ({
           name,
           role: name.endsWith('.exe') ? 'kernel' : 'native',
-          ...(name.endsWith('.node') ? { variant: 'baseline' } : {}),
           sha256: sha256(content),
           size: Buffer.byteLength(content)
         }))

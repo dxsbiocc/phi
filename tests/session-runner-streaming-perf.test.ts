@@ -159,7 +159,6 @@ test('RemoteDeploymentProgressThrottle coalesces 100 uploading ticks to <=4Hz wh
       {
         phase: 'uploading',
         file: 'kernel',
-        variant: 'modern',
         bytesTransferred: step * 1024 * 1024,
         totalBytes
       },
@@ -183,7 +182,6 @@ test('RemoteDeploymentProgressThrottle coalesces 100 uploading ticks to <=4Hz wh
     {
       phase: 'uploading',
       file: 'kernel',
-      variant: 'modern',
       bytesTransferred: totalBytes,
       totalBytes
     },
@@ -198,7 +196,6 @@ test('RemoteDeploymentProgressThrottle coalesces 100 uploading ticks to <=4Hz wh
     {
       phase: 'uploading',
       file: 'native',
-      variant: 'modern',
       bytesTransferred: 1024,
       totalBytes: 10 * 1024 * 1024
     },
@@ -214,7 +211,6 @@ test('RemoteDeploymentProgressThrottle coalesces 100 uploading ticks to <=4Hz wh
     {
       phase: 'uploading',
       file: 'native',
-      variant: 'modern',
       bytesTransferred: 2048,
       totalBytes: 10 * 1024 * 1024
     },
@@ -226,7 +222,7 @@ test('RemoteDeploymentProgressThrottle coalesces 100 uploading ticks to <=4Hz wh
 
   throttle.report(
     key,
-    { phase: 'verifying', variant: 'modern', bytesTransferred: totalBytes, totalBytes },
+    { phase: 'verifying', bytesTransferred: totalBytes, totalBytes },
     emit
   )
   assert.equal(emitted.length, 7)
@@ -280,7 +276,6 @@ test('SessionRunnerRegistry coalesces rapid remote kernel upload bursts into min
         registry.reportRemoteKernelDeployment(sessionId, {
           phase: 'uploading',
           file: 'kernel',
-          variant: 'modern',
           bytesTransferred: Math.floor((totalBytes * pct) / 100),
           totalBytes
         })
@@ -288,11 +283,10 @@ test('SessionRunnerRegistry coalesces rapid remote kernel upload bursts into min
       // Phase transitions must never be delayed and must cancel stale intermediate upload ticks.
       registry.reportRemoteKernelDeployment(sessionId, {
         phase: 'verifying',
-        variant: 'modern',
         bytesTransferred: totalBytes,
         totalBytes
       })
-      registry.reportRemoteKernelDeployment(sessionId, { phase: 'ready', variant: 'modern' })
+      registry.reportRemoteKernelDeployment(sessionId, { phase: 'ready' })
 
       gate.resolve()
       await run.done

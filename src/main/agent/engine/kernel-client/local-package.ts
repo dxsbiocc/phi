@@ -19,10 +19,13 @@ export function localKernelExecutableName(target: LocalKernelPackageTarget): str
   return target === 'win32-x64' ? 'phi-kernel.exe' : 'phi-kernel'
 }
 
+export function localKernelNativeName(target: LocalKernelPackageTarget): string {
+  return `pi_natives.${target}.node`
+}
+
 export interface LocalKernelPackageFile {
   readonly name: string
   readonly role: 'kernel' | 'native'
-  readonly variant?: 'modern' | 'baseline'
   readonly sha256: string
   readonly size: number
 }
@@ -36,11 +39,16 @@ export interface LocalKernelPackageManifest {
   readonly files: readonly LocalKernelPackageFile[]
 }
 
-export interface VerifiedLocalKernelPackage {
+export interface ReadKernelManifestResult {
   readonly directory: string
-  readonly executable: string
   readonly manifestPath: string
   readonly manifest: LocalKernelPackageManifest
+  readonly kernel: LocalKernelPackageFile
+  readonly native: LocalKernelPackageFile
+}
+
+export interface VerifiedLocalKernelPackage extends ReadKernelManifestResult {
+  readonly executable: string
 }
 
 export class LocalKernelPackageError extends Error {
@@ -78,7 +86,7 @@ function manifestFile(value: unknown, index: number): LocalKernelPackageFile {
   if (raw.role !== 'kernel' && raw.role !== 'native') {
     throw new LocalKernelPackageError(`Invalid packaged kernel role for ${name}.`)
   }
-  if (raw.variant !== undefined && raw.variant !== 'modern' && raw.variant !== 'baseline') {
+  if (raw.variant !== undefined) {
     throw new LocalKernelPackageError(`Invalid packaged kernel variant for ${name}.`)
   }
   if (typeof raw.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(raw.sha256)) {
@@ -90,64 +98,31 @@ function manifestFile(value: unknown, index: number): LocalKernelPackageFile {
   return {
     name,
     role: raw.role,
-    ...(raw.variant ? { variant: raw.variant } : {}),
     sha256: raw.sha256,
     size: Number(raw.size)
   }
 }
 
-function hasValidNativeLayout(
-  target: LocalKernelPackageTarget,
-  fileCount: number,
-  natives: readonly LocalKernelPackageFile[]
-): boolean {
-  const isUnified =
-    fileCount === 2 &&
-    natives.length === 1 &&
-    natives[0].variant === undefined &&
-    natives[0].name.endsWith('.node')
-  if (isUnified) return true
-  if (target === 'win32-x64') {
-    return (
-      fileCount === 2 &&
-      natives.length === 1 &&
-      natives[0].variant === 'baseline' &&
-      natives[0].name.endsWith('.node')
-    )
-  }
-  if (target === 'linux-x64') {
-    const variants = natives.map((file) => file.variant).sort()
-    return (
-      fileCount === 3 &&
-      natives.every((file) => file.name.endsWith('.node')) &&
-      variants[0] === 'baseline' &&
-      variants[1] === 'modern'
-    )
-  }
-  return false
-}
-
 function validateFiles(
   target: LocalKernelPackageTarget,
   files: readonly LocalKernelPackageFile[]
-): LocalKernelPackageFile {
+): { kernel: LocalKernelPackageFile; native: LocalKernelPackageFile } {
   if (new Set(files.map((file) => file.name)).size !== files.length) {
     throw new LocalKernelPackageError('Packaged kernel manifest contains duplicate file names.')
   }
   const kernels = files.filter((file) => file.role === 'kernel')
   const natives = files.filter((file) => file.role === 'native')
   const executable = localKernelExecutableName(target)
+  const expectedNative = localKernelNativeName(target)
   if (kernels.length !== 1 || kernels[0].name !== executable) {
     throw new LocalKernelPackageError(`Packaged kernel manifest must contain one ${executable}.`)
   }
-  if (!hasValidNativeLayout(target, files.length, natives)) {
+  if (files.length !== 2 || natives.length !== 1 || natives[0].name !== expectedNative) {
     throw new LocalKernelPackageError(
-      target === 'linux-x64'
-        ? 'linux-x64 packaged kernel must contain a unified native addon or modern and baseline native addons.'
-        : `${target} packaged kernel must contain one native addon.`
+      `${target} packaged kernel must contain one ${expectedNative} native addon.`
     )
   }
-  return kernels[0]
+  return { kernel: kernels[0], native: natives[0] }
 }
 
 async function sha256(path: string): Promise<string> {
@@ -161,14 +136,20 @@ async function sha256(path: string): Promise<string> {
   return digest.digest('hex')
 }
 
-async function verifyFile(directory: string, file: LocalKernelPackageFile): Promise<string> {
+export async function verifyKernelArtifactFile(
+  directory: string,
+  file: LocalKernelPackageFile,
+  options?: { readonly requireExecutable?: boolean }
+): Promise<string> {
   const path = join(directory, file.name)
+  const requireExecutable = options?.requireExecutable ?? true
   try {
     const info = await lstat(path)
     if (!info.isFile() || info.isSymbolicLink() || info.size !== file.size) {
       throw new Error(`expected ${file.size} regular-file bytes, found ${info.size}`)
     }
     if (
+      requireExecutable &&
       file.role === 'kernel' &&
       process.platform !== 'win32' &&
       !file.name.endsWith('.exe') &&
@@ -187,11 +168,11 @@ async function verifyFile(directory: string, file: LocalKernelPackageFile): Prom
   return path
 }
 
-export async function verifyLocalKernelPackage(options: {
+export async function readKernelManifest(options: {
   readonly directory: string
   readonly target: LocalKernelPackageTarget
-  readonly phiVersion: string
-}): Promise<VerifiedLocalKernelPackage> {
+  readonly phiVersion?: string
+}): Promise<ReadKernelManifestResult> {
   const manifestPath = join(options.directory, 'manifest.json')
   let parsed: unknown
   try {
@@ -210,7 +191,7 @@ export async function verifyLocalKernelPackage(options: {
       `Packaged kernel target mismatch: expected ${options.target}.`
     )
   }
-  if (raw.phiVersion !== options.phiVersion) {
+  if (options.phiVersion !== undefined && raw.phiVersion !== options.phiVersion) {
     throw new LocalKernelPackageError(
       `Packaged kernel version mismatch: expected Phi ${options.phiVersion}, found ${String(raw.phiVersion)}.`
     )
@@ -223,12 +204,27 @@ export async function verifyLocalKernelPackage(options: {
     target: options.target,
     files: raw.files.map(manifestFile)
   }
-  const kernel = validateFiles(options.target, manifest.files)
-  const paths = await Promise.all(manifest.files.map((file) => verifyFile(options.directory, file)))
+  const { kernel, native } = validateFiles(options.target, manifest.files)
   return {
     directory: options.directory,
     manifestPath,
     manifest,
-    executable: paths[manifest.files.indexOf(kernel)]
+    kernel,
+    native
+  }
+}
+
+export async function verifyLocalKernelPackage(options: {
+  readonly directory: string
+  readonly target: LocalKernelPackageTarget
+  readonly phiVersion: string
+}): Promise<VerifiedLocalKernelPackage> {
+  const loaded = await readKernelManifest(options)
+  const paths = await Promise.all(
+    loaded.manifest.files.map((file) => verifyKernelArtifactFile(options.directory, file))
+  )
+  return {
+    ...loaded,
+    executable: paths[loaded.manifest.files.indexOf(loaded.kernel)]
   }
 }
