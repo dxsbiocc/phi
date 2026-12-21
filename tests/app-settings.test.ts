@@ -53,6 +53,7 @@ test('app settings provide general preference defaults', () => {
       fileOpenConversationLayout: DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT,
       appUpdateSource: 'auto',
       appUpdateCustomMirrorUrl: '',
+      wrapperMirrors: {},
       modelAvailability: { disabledProviders: [], disabledModels: [] },
       defaultProjectPermissionMode: DEFAULT_PROJECT_PERMISSION_MODE,
       globalSecurityPolicy: DEFAULT_GLOBAL_SECURITY_POLICY
@@ -92,6 +93,7 @@ test('app settings update general preferences while preserving unknown fields', 
       fileOpenConversationLayout: 'tab',
       appUpdateSource: 'auto',
       appUpdateCustomMirrorUrl: '',
+      wrapperMirrors: {},
       modelAvailability: { disabledProviders: [], disabledModels: [] },
       defaultProjectPermissionMode: DEFAULT_PROJECT_PERMISSION_MODE,
       globalSecurityPolicy: DEFAULT_GLOBAL_SECURITY_POLICY
