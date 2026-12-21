@@ -135,7 +135,9 @@ export function WrapperMirrorSettingsSection({
   onNotify?: (severity: SnackbarSeverity, message: string) => void
 }): React.JSX.Element {
   useUiLanguage()
-  const [loaded, setLoaded] = useState(() => typeof window.api?.getAppSettings !== 'function')
+  const [loaded, setLoaded] = useState(
+    () => typeof window === 'undefined' || typeof window.api?.getAppSettings !== 'function'
+  )
   const [saving, setSaving] = useState(false)
   const [initial, setInitial] = useState<WrapperMirrorSettings>({})
   const [dockerRegistry, setDockerRegistry] = useState('')
@@ -144,7 +146,7 @@ export function WrapperMirrorSettingsSection({
 
   useEffect(() => {
     let active = true
-    const api = window.api
+    const api = typeof window !== 'undefined' ? window.api : undefined
     if (typeof api?.getAppSettings !== 'function') return
     void api
       .getAppSettings()
@@ -186,7 +188,7 @@ export function WrapperMirrorSettingsSection({
       ...(quayNorm ? { quayRegistry: quayNorm } : {}),
       ...(condaNorm ? { condaMirrorBaseUrl: condaNorm } : {})
     }
-    const api = window.api
+    const api = typeof window !== 'undefined' ? window.api : undefined
     if (typeof api?.updateAppSettings !== 'function') return
     setSaving(true)
     try {

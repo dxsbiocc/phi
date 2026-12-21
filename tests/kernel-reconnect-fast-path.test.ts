@@ -492,6 +492,7 @@ test('KernelSessionFactory.reopenHostSessions skips session.open and syncSession
     { event: () => undefined, state: () => undefined }
   )
   assert.equal(syncCalls, 1, 'initial create syncs session resources once')
+  factory.hasActiveSessions = () => true
   calls.length = 0
 
   // 1. Same-instance reconnect: should run only session.snapshot (skipping session.open & syncSessionResources).
@@ -611,6 +612,7 @@ test('KernelSessionFactory.reopenHostSessions retries SESSION_BUSY with bounded 
     { event: () => undefined, state: () => undefined }
   )
   assert.equal(syncCalls, 1)
+  factory.hasActiveSessions = () => true
 
   // 1. Two transient SESSION_BUSY errors recover on the 3rd snapshot without session.open or syncSessionResources.
   calls.length = 0
@@ -727,6 +729,7 @@ test('KernelSessionFactory.reopenHostSessions aborts SESSION_BUSY retry sleep im
     new AbortController().signal,
     { event: () => undefined, state: () => undefined }
   )
+  factory.hasActiveSessions = () => true
   calls.length = 0
 
   // Trigger disconnect -> c2 hits SESSION_BUSY and enters the 10s retry sleep.
