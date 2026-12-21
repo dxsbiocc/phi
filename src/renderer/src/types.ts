@@ -5,6 +5,13 @@ import type {
 } from '../../shared/sessionHistoryTypes'
 import type { NotebookDocument } from '../../shared/notebookDocument'
 import type {
+  SearchIndexStatus,
+  SearchSessionsRequest,
+  SearchSessionsResponse,
+  WorkspaceFileSearchRequest,
+  WorkspaceFileSearchResponse
+} from '../../shared/searchTypes'
+import type {
   ModelAvailabilityChange,
   ModelAvailabilitySnapshot
 } from '../../shared/modelAvailabilityTypes'
@@ -684,6 +691,11 @@ export interface RendererApi
   skipOnboarding: () => Promise<void>
   completeOnboarding: (description: string) => Promise<string>
   listSessions: () => Promise<SessionSummary[]>
+  searchSessions?: (request: SearchSessionsRequest) => Promise<SearchSessionsResponse>
+  getSearchIndexStatus?: () => Promise<SearchIndexStatus>
+  searchWorkspaceFiles?: (
+    request: WorkspaceFileSearchRequest
+  ) => Promise<WorkspaceFileSearchResponse>
   getHomeActivity: () => Promise<HomeActivitySummary>
   getCurrentSession: () => Promise<CurrentSession>
   getCurrentContextUsage: () => Promise<CurrentContextUsage>

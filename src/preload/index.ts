@@ -79,6 +79,13 @@ import type {
   OlderKernelTakeoverResult
 } from '../shared/olderKernelWaitJobTypes'
 import type {
+  SearchIndexStatus,
+  SearchSessionsRequest,
+  SearchSessionsResponse,
+  WorkspaceFileSearchRequest,
+  WorkspaceFileSearchResponse
+} from '../shared/searchTypes'
+import type {
   AutoCompactionSettingsPatch,
   CurrentAutoCompactionSettings,
   CurrentContextUsage,
@@ -1050,6 +1057,11 @@ type RendererAuthApi = PreloadApiBase & {
   skipOnboarding: () => Promise<void>
   completeOnboarding: (description: string) => Promise<string>
   listSessions: () => Promise<SessionSummary[]>
+  searchSessions: (request: SearchSessionsRequest) => Promise<SearchSessionsResponse>
+  getSearchIndexStatus: () => Promise<SearchIndexStatus>
+  searchWorkspaceFiles: (
+    request: WorkspaceFileSearchRequest
+  ) => Promise<WorkspaceFileSearchResponse>
   getHomeActivity: () => Promise<HomeActivitySummary>
   getCurrentSession: () => Promise<CurrentSession>
   getCurrentContextUsage: () => Promise<CurrentContextUsage>
@@ -1859,6 +1871,12 @@ const api: RendererAuthApi = {
   completeOnboarding: (description: string): Promise<string> =>
     ipcRenderer.invoke(IPC.persona.completeOnboarding, description),
   listSessions: (): Promise<SessionSummary[]> => ipcRenderer.invoke(IPC.sessions.list),
+  searchSessions: (request: SearchSessionsRequest): Promise<SearchSessionsResponse> =>
+    ipcRenderer.invoke(IPC.search.query, request),
+  getSearchIndexStatus: (): Promise<SearchIndexStatus> => ipcRenderer.invoke(IPC.search.status),
+  searchWorkspaceFiles: (
+    request: WorkspaceFileSearchRequest
+  ): Promise<WorkspaceFileSearchResponse> => ipcRenderer.invoke(IPC.search.workspaceFiles, request),
   getHomeActivity: (): Promise<HomeActivitySummary> =>
     ipcRenderer.invoke(IPC.sessions.homeActivity),
   getCurrentSession: (): Promise<CurrentSession> => ipcRenderer.invoke(IPC.sessions.current),

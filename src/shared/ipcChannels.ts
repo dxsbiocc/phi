@@ -306,6 +306,11 @@ export const IPC = {
     saveHostConfig: 'resources:saveHostConfig',
     deleteAsset: 'resources:deleteAsset'
   },
+  search: {
+    query: 'search:query',
+    status: 'search:status',
+    workspaceFiles: 'search:workspaceFiles'
+  },
   sessions: {
     acknowledge: 'sessions:acknowledge',
     autoCompactionSettings: 'sessions:autoCompactionSettings',

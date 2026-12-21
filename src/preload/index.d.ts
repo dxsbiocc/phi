@@ -111,6 +111,13 @@ import type {
   ManualCompactionTarget
 } from '../shared/contextUsageTypes'
 import type { WorkspaceDiffReference } from '../shared/workspaceChangeTypes'
+import type {
+  SearchIndexStatus,
+  SearchSessionsRequest,
+  SearchSessionsResponse,
+  WorkspaceFileSearchRequest,
+  WorkspaceFileSearchResponse
+} from '../shared/searchTypes'
 import type { HomeActivitySummary } from '../shared/homeActivityTypes'
 import type {
   WrapperRetargetRequest,
@@ -1076,6 +1083,11 @@ declare global {
       skipOnboarding: () => Promise<void>
       completeOnboarding: (description: string) => Promise<string>
       listSessions: () => Promise<PreloadSessionSummary[]>
+      searchSessions: (request: SearchSessionsRequest) => Promise<SearchSessionsResponse>
+      getSearchIndexStatus: () => Promise<SearchIndexStatus>
+      searchWorkspaceFiles: (
+        request: WorkspaceFileSearchRequest
+      ) => Promise<WorkspaceFileSearchResponse>
       getHomeActivity: () => Promise<HomeActivitySummary>
       getCurrentSession: () => Promise<{
         path: string | null
