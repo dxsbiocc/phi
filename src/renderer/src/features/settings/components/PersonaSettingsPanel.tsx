@@ -194,7 +194,7 @@ export function PersonaSettingsPanel({
 
   const handleConfirmSavePreset = async (existingId?: string): Promise<void> => {
     const savePreset = rendererApi?.savePersonaPreset
-    const name = existingId ? activeSavedPreset?.name ?? '' : presetNameDraft.trim()
+    const name = existingId ? (activeSavedPreset?.name ?? '') : presetNameDraft.trim()
     if (!savePreset || !name || !trimmedMarkdown) return
     if (isOverHardLimit) {
       showAppSnackbar(settingsUi.personaTooLargeError, 'error')
@@ -344,11 +344,7 @@ export function PersonaSettingsPanel({
       </Stack>
 
       {/* AI draft generation / refinement bar */}
-      <Stack
-        direction={{ xs: 'column', sm: 'row' }}
-        spacing={1}
-        sx={{ alignItems: 'stretch' }}
-      >
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: 'stretch' }}>
         <TextField
           size="small"
           fullWidth
@@ -423,11 +419,7 @@ export function PersonaSettingsPanel({
         <Typography
           variant="caption"
           color={
-            isOverHardLimit
-              ? 'error.main'
-              : isOverRecommended
-                ? 'warning.main'
-                : 'text.secondary'
+            isOverHardLimit ? 'error.main' : isOverRecommended ? 'warning.main' : 'text.secondary'
           }
           sx={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}
         >
@@ -450,7 +442,11 @@ export function PersonaSettingsPanel({
             value={presetNameDraft}
             onChange={(event) => setPresetNameDraft(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing && presetNameDraft.trim()) {
+              if (
+                event.key === 'Enter' &&
+                !event.nativeEvent.isComposing &&
+                presetNameDraft.trim()
+              ) {
                 event.preventDefault()
                 void handleConfirmSavePreset()
               } else if (event.key === 'Escape') {

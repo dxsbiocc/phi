@@ -1883,8 +1883,7 @@ const api: RendererAuthApi = {
     ipcRenderer.invoke(IPC.persona.completeOnboarding, description),
   generatePersonaDraft: (input: GeneratePersonaDraftInput): Promise<string> =>
     ipcRenderer.invoke(IPC.persona.generateDraft, input),
-  getPersonaPresets: (): Promise<PersonaPresetsState> =>
-    ipcRenderer.invoke(IPC.persona.getPresets),
+  getPersonaPresets: (): Promise<PersonaPresetsState> => ipcRenderer.invoke(IPC.persona.getPresets),
   savePersonaPreset: (input: SavePersonaPresetInput): Promise<PersonaPresetActionResult> =>
     ipcRenderer.invoke(IPC.persona.savePreset, input),
   activatePersonaPreset: (presetId: string | null): Promise<PersonaPresetActionResult> =>

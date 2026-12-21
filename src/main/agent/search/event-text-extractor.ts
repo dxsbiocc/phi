@@ -12,7 +12,15 @@ export interface ExtractedSearchMessage {
 const MAX_CONTENT_CHARS = 8000
 const MAX_TOOL_SUMMARY_CHARS = 500
 const DATA_URI_RE = /data:[a-z0-9.+-]+\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/gi
-const TOOL_ARG_KEYS = ['path', 'file_path', 'filePath', 'target', 'command', 'query', 'url'] as const
+const TOOL_ARG_KEYS = [
+  'path',
+  'file_path',
+  'filePath',
+  'target',
+  'command',
+  'query',
+  'url'
+] as const
 const OBJECT_TEXT_KEYS = ['text', 'content', 'message', 'summary'] as const
 
 function sanitizeText(raw: string, maxLength = MAX_CONTENT_CHARS): string {

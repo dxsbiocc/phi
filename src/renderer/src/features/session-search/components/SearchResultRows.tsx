@@ -62,7 +62,9 @@ function SessionResultSection({
             data-phi-search-selected={isSelected ? 'true' : undefined}
             disabled={openingItem}
             onMouseEnter={() => onSelectIndex(rowIndex)}
-            onClick={() => onActivateRow({ kind: 'session', id: `session:${hit.sessionPath}`, hit })}
+            onClick={() =>
+              onActivateRow({ kind: 'session', id: `session:${hit.sessionPath}`, hit })
+            }
             sx={{
               borderRadius: 1.5,
               mx: 0.5,

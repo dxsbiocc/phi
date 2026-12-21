@@ -350,7 +350,7 @@ test('workspace file previews and chats can show the shared right side panel', (
   assert.match(panelHookSource, /beginSidePanelResize\(event, width, setWidth\)/)
   assert.match(
     panelHookSource,
-    /Math\.min\(maxWorkspaceSidePanelWidth, Math\.max\(minWorkspaceSidePanelWidth, startWidth - delta\)\)/
+    /Math\.min\(\s*maxWorkspaceSidePanelWidth,\s*Math\.max\(minWorkspaceSidePanelWidth, startWidth - \(clientX - startX\)\)\s*\)/
   )
   assert.doesNotMatch(appSource, /browserSidePanelWidth/)
   assert.doesNotMatch(

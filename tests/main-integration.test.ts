@@ -2340,7 +2340,8 @@ async function harness(
         personaMarkdown = value
       },
       getPersonaMarkdown: (): string => options.personaRead?.() ?? personaMarkdown,
-      fallbackMarkdownFromDescription: (description: string): string => `# Assistant\n\n${description}`,
+      fallbackMarkdownFromDescription: (description: string): string =>
+        `# Assistant\n\n${description}`,
       isOnboarded: (): boolean => true,
       skipOnboarding: (): void => undefined,
       getPersonaPresetsState: (): { activePresetId: string | null; presets: unknown[] } => ({
@@ -2380,7 +2381,12 @@ async function harness(
           totalHits: 0,
           indexStatus: { state: 'ready', indexedSessions: 0, totalSessions: 0, indexedEvents: 0 }
         }),
-        getStatus: () => ({ state: 'ready', indexedSessions: 0, totalSessions: 0, indexedEvents: 0 }),
+        getStatus: () => ({
+          state: 'ready',
+          indexedSessions: 0,
+          totalSessions: 0,
+          indexedEvents: 0
+        }),
         notifySessionChanged: (): void => undefined,
         notifySessionDeleted: (): void => undefined,
         startBackgroundReconcile: (): void => undefined,

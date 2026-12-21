@@ -114,7 +114,12 @@ export function useSearchJumpScroll({
     }
 
     onDisableStickToBottom()
-    scrollGroupIntoView(scrollContainer, match.groupKey, match.index, projection.virtualItems.length)
+    scrollGroupIntoView(
+      scrollContainer,
+      match.groupKey,
+      match.index,
+      projection.virtualItems.length
+    )
     setHighlightedEventId(match.groupKey)
     clearSearchJump()
 

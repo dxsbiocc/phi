@@ -339,7 +339,10 @@ export function SessionSearchPanel({
             color="text.secondary"
             sx={{ display: 'block', px: 1.5, pb: 0.75 }}
           >
-            {navigationCopy.indexingProgress(indexStatus.indexedSessions, indexStatus.totalSessions)}
+            {navigationCopy.indexingProgress(
+              indexStatus.indexedSessions,
+              indexStatus.totalSessions
+            )}
           </Typography>
         )}
         <List ref={resultListRef} dense disablePadding>

@@ -17,6 +17,7 @@ type ShortcutContext = Pick<
   | 'setIsNewProjectDialogOpen'
   | 'navigateToView'
   | 'onNewChat'
+  | 'onToggleSearch'
 >
 
 function harness(overrides: Partial<ShortcutContext> = {}): {
@@ -37,6 +38,9 @@ function harness(overrides: Partial<ShortcutContext> = {}): {
       navigateToView: (view) => calls.push(`view:${view}`),
       onNewChat: () => {
         calls.push('newChat')
+      },
+      onToggleSearch: () => {
+        calls.push('toggleSearch')
       },
       ...overrides
     }
@@ -89,26 +93,18 @@ test('close dialogs only acts when a dialog is actually open', () => {
   }
 })
 
-test('focus selects the composer in chat and a text field elsewhere', () => {
-  const focused: string[] = []
-  const selectors: string[] = []
-  Object.defineProperty(globalThis, 'document', {
-    configurable: true,
-    value: {
-      querySelector: (selector: string) => {
-        selectors.push(selector)
-        return { focus: (options: unknown) => focused.push(JSON.stringify(options)) }
-      }
-    }
-  })
-
+test('Cmd/Ctrl+K toggles the global search modal across views', () => {
   const chat = harness()
-  applyShortcut(keydown({ key: 'k', ctrlKey: true }).event, chat.context)
-  const settings = harness({ activeView: 'settings' })
-  applyShortcut(keydown({ key: 'k', ctrlKey: true }).event, settings.context)
+  const chatShortcut = keydown({ key: 'k', ctrlKey: true })
+  applyShortcut(chatShortcut.event, chat.context)
+  assert.equal(chatShortcut.prevented(), true)
+  assert.deepEqual(chat.calls, ['toggleSearch'])
 
-  assert.deepEqual(selectors, ['[data-phi-focus="chat-input"]', 'input[type="text"]'])
-  assert.deepEqual(focused, ['{"preventScroll":true}', '{"preventScroll":true}'])
+  const settings = harness({ activeView: 'settings' })
+  const settingsShortcut = keydown({ key: 'k', metaKey: true })
+  applyShortcut(settingsShortcut.event, settings.context)
+  assert.equal(settingsShortcut.prevented(), true)
+  assert.deepEqual(settings.calls, ['toggleSearch'])
 })
 
 test('modified or composing shortcuts are ignored', () => {

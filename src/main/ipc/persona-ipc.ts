@@ -1,10 +1,7 @@
 import type { IpcMain } from 'electron'
 
 import { IPC } from '../../shared/ipcChannels'
-import type {
-  GeneratePersonaDraftInput,
-  SavePersonaPresetInput
-} from '../../shared/personaTypes'
+import type { GeneratePersonaDraftInput, SavePersonaPresetInput } from '../../shared/personaTypes'
 import type { PersonaDraftOptions } from '../agent/persona-generation'
 import {
   activatePersonaPreset,

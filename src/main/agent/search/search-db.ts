@@ -123,8 +123,7 @@ export class SearchDatabase {
     `)
 
     const row = db.prepare(`SELECT value FROM search_meta WHERE key = 'schema_version'`).get() as
-      | { value?: string }
-      | undefined
+      { value?: string } | undefined
 
     if (row?.value && row.value !== SEARCH_SCHEMA_VERSION) {
       db.close()
@@ -343,7 +342,9 @@ export class SearchDatabase {
       params.push(options.roleFilter)
     }
     if (options.projectId) {
-      whereClauses.push(`session_id IN (SELECT session_id FROM indexed_sessions WHERE project_id = ?)`)
+      whereClauses.push(
+        `session_id IN (SELECT session_id FROM indexed_sessions WHERE project_id = ?)`
+      )
       params.push(options.projectId)
     }
 

@@ -155,8 +155,10 @@ export const settingsUi = defineCopy(
     assistantPersonalityToneResponsePreferences:
       '# Assistant\n\nPersonality: …\nTone: …\nResponse preferences: …',
     personaPresetsLabel: 'Quick presets',
-    personaAiCreatePlaceholder: 'Describe your ideal assistant in one sentence (e.g., concise, lead with conclusions)…',
-    personaAiRefinePlaceholder: 'Tell AI how to adjust this persona (e.g., more concise, add table preference)…',
+    personaAiCreatePlaceholder:
+      'Describe your ideal assistant in one sentence (e.g., concise, lead with conclusions)…',
+    personaAiRefinePlaceholder:
+      'Tell AI how to adjust this persona (e.g., more concise, add table preference)…',
     personaAiNoProviderPlaceholder: 'Configure a provider first to use AI generation',
     personaAiGenerateButton: 'Generate with AI',
     personaAiRefineButton: 'Refine with AI',

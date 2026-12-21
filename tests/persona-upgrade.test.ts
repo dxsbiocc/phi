@@ -174,7 +174,10 @@ test('production system prompts inject persona on local & remote main sessions a
   assert.match(remoteMain, /<phi_user_persona>/)
   assert.match(remoteMain, /Lead with intuition before equations\./)
 
-  const specialist = buildPhiSpecialistSystemPrompt(['runtime-block'], 'You are a stats specialist.').join('\n')
+  const specialist = buildPhiSpecialistSystemPrompt(
+    ['runtime-block'],
+    'You are a stats specialist.'
+  ).join('\n')
   assert.doesNotMatch(specialist, /<phi_user_persona>/)
 })
 
@@ -289,7 +292,12 @@ test('persona preset IPC handlers invalidate active session on save/activate', a
     assert.equal(invalidations, 4)
     await savePreset(
       {},
-      { id: second.state.activePresetId, name: 'Reviewer', markdown: '# Reviewer v2', activate: false }
+      {
+        id: second.state.activePresetId,
+        name: 'Reviewer',
+        markdown: '# Reviewer v2',
+        activate: false
+      }
     )
     assert.equal(invalidations, 5)
     assert.equal(getPersonaMarkdown().trim(), '# Reviewer v2')
@@ -310,7 +318,11 @@ test('persona preset IPC handlers invalidate active session on save/activate', a
       () =>
         generateDraft(
           {},
-          { description: 'refine', currentMarkdown: 'x'.repeat(MAX_PERSONA_BYTES + 1), mode: 'refine' }
+          {
+            description: 'refine',
+            currentMarkdown: 'x'.repeat(MAX_PERSONA_BYTES + 1),
+            mode: 'refine'
+          }
         ),
       /64 KB/
     )

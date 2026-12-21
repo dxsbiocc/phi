@@ -69,7 +69,10 @@ function buildFileHit(
     }
   }
 
-  const score = Math.max(scoreFieldMatch(name, parsed) * 3.0, scoreFieldMatch(relPath, parsed) * 1.5)
+  const score = Math.max(
+    scoreFieldMatch(name, parsed) * 3.0,
+    scoreFieldMatch(relPath, parsed) * 1.5
+  )
   if (score <= 0) return null
 
   return {

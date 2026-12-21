@@ -198,9 +198,7 @@ export function savePersonaPreset(
   const current = getPersonaPresetsState()
   const now = new Date().toISOString()
   const existingIndex =
-    typeof input?.id === 'string'
-      ? current.presets.findIndex((item) => item.id === input.id)
-      : -1
+    typeof input?.id === 'string' ? current.presets.findIndex((item) => item.id === input.id) : -1
 
   // Reject duplicate preset names (case-insensitive) across distinct presets.
   const normalizedName = name.toLowerCase()

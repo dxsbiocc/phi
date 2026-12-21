@@ -64,9 +64,7 @@ function resolveLiveProjectName(
   row: IndexedSessionRow,
   projectNameById: Map<string, string>
 ): string | null {
-  return row.projectId
-    ? (projectNameById.get(row.projectId) ?? row.projectName)
-    : row.projectName
+  return row.projectId ? (projectNameById.get(row.projectId) ?? row.projectName) : row.projectName
 }
 
 function filterCandidates(
@@ -164,7 +162,11 @@ function groupMessageMatches(
 
   const out = new Map<string, { best: MessageFtsMatchRow; bestScore: number; count: number }>()
   for (const [sessionId, entry] of grouped) {
-    out.set(sessionId, { best: entry.best, bestScore: entry.bestScore, count: entry.seenEventIds.size })
+    out.set(sessionId, {
+      best: entry.best,
+      bestScore: entry.bestScore,
+      count: entry.seenEventIds.size
+    })
   }
   return out
 }
@@ -183,7 +185,8 @@ function mergeFullTextMatches(
 
   const candidateById = new Map(candidates.map((row) => [row.sessionId, row]))
   const useProjectSubquery = scope === 'current_project' && Boolean(currentProjectId)
-  const restrictedIds = !useProjectSubquery && parsed.projectFilter ? [...candidateById.keys()] : null
+  const restrictedIds =
+    !useProjectSubquery && parsed.projectFilter ? [...candidateById.keys()] : null
 
   let messageMatches: MessageFtsMatchRow[] = []
   try {

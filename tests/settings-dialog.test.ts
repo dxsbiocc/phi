@@ -481,8 +481,9 @@ test('memory settings list each project with lesson recording tied to project me
   assert.match(markup, /不会写到服务器/)
   assert.match(markup, /Local on[\s\S]*本地项目/)
   assert.match(markup, /Remote off[\s\S]*远程项目/)
-  // Four switches: the first project has both on; the remote project's lesson switch is disabled.
-  assert.equal((markup.match(/type="checkbox"/g) ?? []).length, 4)
-  assert.equal((markup.match(/checked=""/g) ?? []).length, 2)
-  assert.equal((markup.match(/disabled=""/g) ?? []).length, 1)
+  // 2 global memory switches (both checked) + 1 select-all checkbox + 2 projects x (1 select checkbox + 2 switches).
+  // The first project has both switches on; 3 batch action buttons (with 0 selected) + remote lesson switch are disabled.
+  assert.equal((markup.match(/type="checkbox"/g) ?? []).length, 9)
+  assert.equal((markup.match(/checked=""/g) ?? []).length, 4)
+  assert.equal((markup.match(/disabled=""/g) ?? []).length, 4)
 })
