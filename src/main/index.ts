@@ -3864,16 +3864,12 @@ function registerWrapperJobsAndPersonaIpc(
     appName: APP_NAME,
     lifecycle: { invalidateAgentSession, logUnexpectedError },
     generation: {
-      generatePersonaMarkdown: (description, control) =>
+      generatePersonaMarkdown: (description, control, draftOptions) =>
         generatePersonaMarkdownForIpc(description, control, {
           getSelectedModel: () => sessionState.selectedModel,
           getNoProjectTaskFolder,
-          text: {
-            extractAssistantText: extractAssistantMessageText,
-            extractMessageText,
-            lastAssistantMessageFrom
-          }
-        })
+          text: { extractAssistantText: extractAssistantMessageText, extractMessageText, lastAssistantMessageFrom }
+        }, draftOptions)
     },
     rpc: {
       getCurrentSessionKey: () => sessionState.sessionKey,

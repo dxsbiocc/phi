@@ -4,6 +4,12 @@ import type {
 } from '../shared/modelAvailabilityTypes'
 import type { CustomProviderConfigInput } from '../shared/customProviderTypes'
 import type { ModelSelectionScope } from '../shared/modelSelectionScope'
+import type {
+  GeneratePersonaDraftInput,
+  PersonaPresetActionResult,
+  PersonaPresetsState,
+  SavePersonaPresetInput
+} from '../shared/personaTypes'
 import { IPC } from '../shared/ipcChannels'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { BrowserRendererBridge, BrowserRendererEventEnvelope } from '../shared/browserTypes'
@@ -1049,6 +1055,11 @@ type RendererAuthApi = PreloadApiBase & {
   setPersonaMarkdown: (markdown: string) => Promise<string>
   skipOnboarding: () => Promise<void>
   completeOnboarding: (description: string) => Promise<string>
+  generatePersonaDraft: (input: GeneratePersonaDraftInput) => Promise<string>
+  getPersonaPresets: () => Promise<PersonaPresetsState>
+  savePersonaPreset: (input: SavePersonaPresetInput) => Promise<PersonaPresetActionResult>
+  activatePersonaPreset: (presetId: string | null) => Promise<PersonaPresetActionResult>
+  deletePersonaPreset: (presetId: string) => Promise<PersonaPresetActionResult>
   listSessions: () => Promise<SessionSummary[]>
   getHomeActivity: () => Promise<HomeActivitySummary>
   getCurrentSession: () => Promise<CurrentSession>
@@ -1858,6 +1869,16 @@ const api: RendererAuthApi = {
   skipOnboarding: (): Promise<void> => ipcRenderer.invoke(IPC.persona.skip),
   completeOnboarding: (description: string): Promise<string> =>
     ipcRenderer.invoke(IPC.persona.completeOnboarding, description),
+  generatePersonaDraft: (input: GeneratePersonaDraftInput): Promise<string> =>
+    ipcRenderer.invoke(IPC.persona.generateDraft, input),
+  getPersonaPresets: (): Promise<PersonaPresetsState> =>
+    ipcRenderer.invoke(IPC.persona.getPresets),
+  savePersonaPreset: (input: SavePersonaPresetInput): Promise<PersonaPresetActionResult> =>
+    ipcRenderer.invoke(IPC.persona.savePreset, input),
+  activatePersonaPreset: (presetId: string | null): Promise<PersonaPresetActionResult> =>
+    ipcRenderer.invoke(IPC.persona.activatePreset, presetId),
+  deletePersonaPreset: (presetId: string): Promise<PersonaPresetActionResult> =>
+    ipcRenderer.invoke(IPC.persona.deletePreset, presetId),
   listSessions: (): Promise<SessionSummary[]> => ipcRenderer.invoke(IPC.sessions.list),
   getHomeActivity: (): Promise<HomeActivitySummary> =>
     ipcRenderer.invoke(IPC.sessions.homeActivity),

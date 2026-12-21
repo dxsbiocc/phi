@@ -14,6 +14,12 @@ import type {
 } from '../../shared/customProviderTypes'
 import type { ModelSelectionScope } from '../../shared/modelSelectionScope'
 import type {
+  GeneratePersonaDraftInput,
+  PersonaPresetActionResult,
+  PersonaPresetsState,
+  SavePersonaPresetInput
+} from '../../shared/personaTypes'
+import type {
   HostResourceStoreConfig,
   HostSharedResourceSnapshot,
   HostStorageProbeResult,
@@ -683,6 +689,11 @@ export interface RendererApi
   setPersonaMarkdown: (markdown: string) => Promise<string>
   skipOnboarding: () => Promise<void>
   completeOnboarding: (description: string) => Promise<string>
+  generatePersonaDraft?: (input: GeneratePersonaDraftInput) => Promise<string>
+  getPersonaPresets?: () => Promise<PersonaPresetsState>
+  savePersonaPreset?: (input: SavePersonaPresetInput) => Promise<PersonaPresetActionResult>
+  activatePersonaPreset?: (presetId: string | null) => Promise<PersonaPresetActionResult>
+  deletePersonaPreset?: (presetId: string) => Promise<PersonaPresetActionResult>
   listSessions: () => Promise<SessionSummary[]>
   getHomeActivity: () => Promise<HomeActivitySummary>
   getCurrentSession: () => Promise<CurrentSession>

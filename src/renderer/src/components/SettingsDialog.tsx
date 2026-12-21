@@ -1,8 +1,5 @@
 import { settingsUi } from '../features/settings/lib/settingsUi'
-import { errorMessage } from '../../../shared/errorCodes'
-import { showAppSnackbar } from '../lib/appSnackbar'
 import { useUiLanguage } from '../lib/i18n'
-import { useState } from 'react'
 import {
   alpha,
   Box,
@@ -20,7 +17,6 @@ import {
   Select,
   Stack,
   Switch,
-  TextField,
   Typography
 } from '@mui/material'
 import { PhiIcons } from '../icons'
@@ -44,6 +40,7 @@ import { accentAt } from '../theme'
 import type { ThemePaletteId } from '../themePalettes'
 import { RemoteHostSettingsSection } from '../features/wrapper/components/RemoteHostSettings'
 import { EnvironmentSettingsPanel } from '../features/environment/EnvironmentSettingsPanel'
+import { PersonaSettingsPanel } from '../features/settings/components/PersonaSettingsPanel'
 import { WebSearchSettingsPanel } from '../features/settings/WebSearchSettingsPanel'
 import { ProvidersSection } from '../features/settings/components/ProvidersSection'
 import { AppearanceSettingsSection } from '../features/settings/components/AppearanceSettingsSection'
@@ -171,59 +168,6 @@ function CategoryIcon({
     >
       {children}
     </Box>
-  )
-}
-
-function PersonaSection({
-  personaMarkdown,
-  onSavePersonaMarkdown
-}: {
-  personaMarkdown: string | null
-  onSavePersonaMarkdown: (markdown: string) => Promise<void>
-}): React.JSX.Element {
-  useUiLanguage()
-  const [markdown, setMarkdown] = useState(personaMarkdown ?? '')
-  const [isSaving, setIsSaving] = useState(false)
-
-  const handleSave = async (): Promise<void> => {
-    setIsSaving(true)
-    try {
-      await onSavePersonaMarkdown(markdown)
-      showAppSnackbar(settingsUi.saved, 'success')
-    } catch (cause) {
-      showAppSnackbar(errorMessage(cause), 'error')
-    } finally {
-      setIsSaving(false)
-    }
-  }
-
-  return (
-    <Stack spacing={2}>
-      <Box>
-        <Typography variant="h5">{settingsUi.assistant}</Typography>
-        <Typography variant="body2" color="text.secondary">
-          {settingsUi.describeYourAssistantSPersonalityToneAndResponse}
-        </Typography>
-      </Box>
-
-      <TextField
-        value={markdown}
-        onChange={(event) => {
-          setMarkdown(event.target.value)
-        }}
-        fullWidth
-        multiline
-        minRows={14}
-        placeholder={settingsUi.assistantPersonalityToneResponsePreferences}
-        sx={{ '& textarea': { fontFamily: 'var(--font-mono)', fontSize: '0.9rem' } }}
-      />
-
-      <Box>
-        <Button variant="contained" disabled={isSaving} onClick={handleSave} sx={{ minHeight: 44 }}>
-          {settingsUi.save}
-        </Button>
-      </Box>
-    </Stack>
   )
 }
 
@@ -483,6 +427,7 @@ type SettingsDialogProps = {
   providers: ProviderAuthStatus[]
   personaMarkdown: string | null
   onSavePersonaMarkdown: (markdown: string) => Promise<void>
+  onPersonaMarkdownChange?: (markdown: string) => void
   onRefresh: () => Promise<void>
   onOpenAddProvider: () => void
   onEditCustomProvider?: (config: SavedCustomProviderConfig) => void
@@ -548,6 +493,7 @@ function SettingsDialog({
   providers,
   personaMarkdown,
   onSavePersonaMarkdown,
+  onPersonaMarkdownChange,
   onRefresh,
   onOpenAddProvider,
   onEditCustomProvider,
@@ -723,9 +669,11 @@ function SettingsDialog({
             />
           )}
           {category === 'persona' && (
-            <PersonaSection
+            <PersonaSettingsPanel
               personaMarkdown={personaMarkdown}
+              hasConfiguredProvider={providers.some((provider) => provider.configured)}
               onSavePersonaMarkdown={onSavePersonaMarkdown}
+              onPersonaMarkdownChange={onPersonaMarkdownChange}
             />
           )}
           {category === 'providers' && (

@@ -1,13 +1,26 @@
 import type { IpcMain } from 'electron'
 
 import { IPC } from '../../shared/ipcChannels'
+import type {
+  GeneratePersonaDraftInput,
+  SavePersonaPresetInput
+} from '../../shared/personaTypes'
+import type { PersonaDraftOptions } from '../agent/persona-generation'
 import {
+  activatePersonaPreset,
+  deletePersonaPreset,
   fallbackMarkdownFromDescription,
   getPersonaMarkdown,
+  getPersonaPresetsState,
   isOnboarded,
+  MAX_PERSONA_BYTES,
+  MAX_PERSONA_DRAFT_DESCRIPTION_CHARS,
+  savePersonaPreset,
   setPersonaMarkdown,
   skipOnboarding
 } from '../agent/persona-manager'
+
+export type { GeneratePersonaDraftInput }
 
 type RpcConfigurationTarget = {
   resolved: () => Promise<unknown>
@@ -24,7 +37,8 @@ export interface PersonaIpcOptions {
   generation: {
     generatePersonaMarkdown: (
       description: string,
-      control?: { assertCurrent(): void }
+      control?: { assertCurrent(): void },
+      draftOptions?: PersonaDraftOptions
     ) => Promise<string>
   }
   rpc: {
@@ -62,6 +76,7 @@ export function registerPersonaIpc(options: PersonaIpcOptions): void {
   ipcMain.handle(IPC.persona.getAppName, async () => APP_NAME)
   ipcMain.handle(IPC.persona.isOnboarded, async () => isOnboarded())
   ipcMain.handle(IPC.persona.getMarkdown, async () => getPersonaMarkdown())
+  ipcMain.handle(IPC.persona.getPresets, async () => getPersonaPresetsState())
   ipcMain.handle(IPC.persona.setMarkdown, async (_, markdown: string) => {
     const target = captureCurrentRpcConfigurationTarget()
     if (target) await target.resolved()
@@ -70,6 +85,51 @@ export function registerPersonaIpc(options: PersonaIpcOptions): void {
     await invalidateAgentSession()
     return getPersonaMarkdown()
   })
+  ipcMain.handle(IPC.persona.savePreset, async (_, input: SavePersonaPresetInput) => {
+    const target = captureCurrentRpcConfigurationTarget()
+    if (target) await target.resolved()
+    target?.assertCurrent()
+    const { state, markdown, activePersonaUpdated } = savePersonaPreset(input)
+    if (activePersonaUpdated) {
+      await invalidateAgentSession()
+    }
+    return { state, markdown }
+  })
+  ipcMain.handle(IPC.persona.activatePreset, async (_, presetId: string | null) => {
+    const target = captureCurrentRpcConfigurationTarget()
+    if (target) await target.resolved()
+    target?.assertCurrent()
+    const result = activatePersonaPreset(presetId)
+    await invalidateAgentSession()
+    return result
+  })
+  ipcMain.handle(IPC.persona.deletePreset, async (_, presetId: string) => {
+    return deletePersonaPreset(presetId)
+  })
+  ipcMain.handle(
+    IPC.persona.generateDraft,
+    async (_, input: GeneratePersonaDraftInput): Promise<string> => {
+      const description = typeof input?.description === 'string' ? input.description.trim() : ''
+      if (!description) {
+        throw new Error('Description is required to generate a persona draft.')
+      }
+      if (description.length > MAX_PERSONA_DRAFT_DESCRIPTION_CHARS) {
+        throw new Error(
+          `Description must be at most ${MAX_PERSONA_DRAFT_DESCRIPTION_CHARS} characters.`
+        )
+      }
+      const currentMarkdown =
+        typeof input?.currentMarkdown === 'string' ? input.currentMarkdown : undefined
+      if (currentMarkdown && Buffer.byteLength(currentMarkdown, 'utf-8') > MAX_PERSONA_BYTES) {
+        throw new Error('Current persona exceeds the 64 KB limit.')
+      }
+      return generatePersonaMarkdown(description, undefined, {
+        currentMarkdown,
+        mode: input?.mode === 'refine' ? 'refine' : 'create',
+        language: input?.language === 'en' ? 'en' : 'zh-CN'
+      })
+    }
+  )
   ipcMain.handle(IPC.persona.skip, async () => {
     skipOnboarding()
   })

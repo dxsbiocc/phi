@@ -219,10 +219,15 @@ export const IPC = {
     stop: 'planRuns:stop'
   },
   persona: {
+    activatePreset: 'persona:activatePreset',
     completeOnboarding: 'persona:completeOnboarding',
+    deletePreset: 'persona:deletePreset',
+    generateDraft: 'persona:generateDraft',
     getAppName: 'persona:getAppName',
     getMarkdown: 'persona:getMarkdown',
+    getPresets: 'persona:getPresets',
     isOnboarded: 'persona:isOnboarded',
+    savePreset: 'persona:savePreset',
     setMarkdown: 'persona:setMarkdown',
     skip: 'persona:skip'
   },

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   type CreateAgentSessionResult,
@@ -277,7 +278,7 @@ export async function createSessionToolRegistry(deps: {
             const snapshot = resourceSnapshot.contextFiles
               ? { agentsFiles: resourceSnapshot.contextFiles.map((file) => ({ ...file })) }
               : base
-            return resourceSnapshot.personaMarkdown
+            return resourceSnapshot.personaMarkdown && !existsSync(join(agentDir, 'persona.md'))
               ? filterPersonaContextFile(snapshot, join(agentDir, 'AGENTS.md'))
               : snapshot
           },

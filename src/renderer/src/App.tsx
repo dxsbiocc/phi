@@ -5255,6 +5255,10 @@ function App(): React.JSX.Element {
           providerHints={providerHints}
           personaMarkdown={personaMarkdown}
           onSavePersonaMarkdown={onSavePersonaMarkdown}
+          onPersonaMarkdownChange={(next) => {
+            setPersonaMarkdownState(next)
+            setNeedsPersonaSetup(false)
+          }}
           refreshAuthStatuses={refreshAuthStatuses}
           openProviderDialog={openProviderDialog}
           logoutProvider={logoutProvider}

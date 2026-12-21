@@ -2,9 +2,16 @@ import type { ModelSelection } from './projects'
 import { getAuthManager } from './auth-manager'
 import type { PhiAgentEventSummary } from './engine/types'
 import { isPhiEventType, isPhiMessageUpdateSummary } from './engine/events'
-import { fallbackMarkdownFromDescription } from './persona-manager'
+import { fallbackMarkdownFromDescription, MAX_PERSONA_BYTES } from './persona-manager'
+import {
+  buildPersonaGenerationPrompt,
+  stripOuterMarkdownFence,
+  type PersonaDraftOptions
+} from './persona-prompt'
 import { createInMemoryRuntimeSessionManager } from './runtime/runtime-adapter'
 import { createAgentSession } from './session/session-manager'
+
+export { buildPersonaGenerationPrompt, stripOuterMarkdownFence, type PersonaDraftOptions }
 
 export interface PersonaGenerationText {
   extractAssistantText: (message: unknown) => string
@@ -89,7 +96,8 @@ export function assistantTextFromEventSummary(
 export async function generatePersonaMarkdown(
   description: string,
   control: { assertCurrent(): void } | undefined,
-  options: PersonaGenerationOptions
+  options: PersonaGenerationOptions,
+  draftOptions?: PersonaDraftOptions
 ): Promise<string> {
   control?.assertCurrent()
   const runtime = await getAuthManager().getRuntime()
@@ -115,24 +123,19 @@ export async function generatePersonaMarkdown(
 
   try {
     control?.assertCurrent()
-    await session.prompt(
-      [
-        '请根据下面用户对助手的描述，生成一份 Markdown 格式的智能体人设配置。',
-        '内容应涵盖：性格特征、说话风格/语气、回答偏好（如结构、详略程度等）。',
-        '只输出 Markdown 正文本身，不要包含任何解释、前后缀说明或代码块包裹符号。',
-        '',
-        '用户描述：',
-        description
-      ].join('\n')
-    )
+    await session.prompt(buildPersonaGenerationPrompt(description, draftOptions))
 
     control?.assertCurrent()
     const lastAssistantMessage = [...session.messages].reverse().find((message) => {
       const record = message as { role?: string }
       return record.role === 'assistant'
     })
-    const generated =
+    const rawGenerated =
       options.text.extractAssistantText(lastAssistantMessage).trim() || eventAssistantText.trim()
+    const generated = stripOuterMarkdownFence(rawGenerated)
+    if (Buffer.byteLength(generated, 'utf-8') > MAX_PERSONA_BYTES) {
+      return Buffer.from(generated, 'utf-8').subarray(0, MAX_PERSONA_BYTES).toString('utf-8').trim()
+    }
     return generated || fallbackMarkdownFromDescription(description)
   } finally {
     await session.dispose()
