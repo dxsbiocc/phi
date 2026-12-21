@@ -787,7 +787,16 @@ class ActiveRuntimeSessionManagerProxy extends RuntimeSessionManagerProxy {
   }
 }
 
-class RuntimeAgentSessionProxy implements RuntimeAgentSession {
+function isNonRecoverableInterruption(error: unknown): boolean {
+  let current: unknown = error
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth += 1) {
+    if ((current as { code?: unknown }).code === 'NOT_CONTROLLER') return true
+    current = (current as { cause?: unknown }).cause
+  }
+  return false
+}
+
+export class RuntimeAgentSessionProxy implements RuntimeAgentSession {
   readonly runtimeSessionId: string
   messages: unknown[] = []
   sessionFile?: string
@@ -798,6 +807,8 @@ class RuntimeAgentSessionProxy implements RuntimeAgentSession {
   private readonly approvalAbortController = new AbortController()
   private readonly toolApprovals: RuntimeToolApprovalCoordinator
   private recovery: Promise<void> | null = null
+  private recoveryController: AbortController | null = null
+  private disposed = false
   readonly sessionManager: RuntimeSessionManager
 
   constructor(
@@ -806,7 +817,10 @@ class RuntimeAgentSessionProxy implements RuntimeAgentSession {
     sessionManager: RuntimeSessionManager,
     state: WorkerSessionState,
     toolCallHandlers: ToolCallHandler[],
-    private readonly recreate?: (current: RuntimeAgentSessionProxy) => Promise<WorkerSessionState>
+    private readonly recreate?: (
+      current: RuntimeAgentSessionProxy,
+      control?: RuntimeSelectionControl
+    ) => Promise<WorkerSessionState>
   ) {
     this.runtimeSessionId = sessionId
     this.toolApprovals = new RuntimeToolApprovalCoordinator(
@@ -848,25 +862,58 @@ class RuntimeAgentSessionProxy implements RuntimeAgentSession {
    * resuming from the session file — instead of failing every later call with
    * "Unknown session".
    */
-  private async ensureLive(): Promise<void> {
+  private async ensureLive(options?: { allowExplicitRecovery?: boolean }): Promise<void> {
+    if (this.disposed) {
+      throw new RuntimeReferenceError('CANCELLED', '会话已关闭')
+    }
     if (!this.recreate || this.engine.sessions.has(this.sessionId)) return
+    const allowExplicitRecovery = options?.allowExplicitRecovery === true
     const interruption = this.engine.sessions.interruption?.(this.sessionId)
-    if (interruption) throw interruption
-    if (ownsRemoteRuntimeSession(this.sessionId))
+    if (interruption && (!allowExplicitRecovery || isNonRecoverableInterruption(interruption))) {
+      throw interruption
+    }
+    if (!allowExplicitRecovery && ownsRemoteRuntimeSession(this.sessionId))
       throw new RuntimeReferenceError(
         'REMOTE_OPERATION_REQUIRED',
         '远程运行已中断，需要显式恢复原会话'
       )
-    this.recovery ??= this.recreate(this)
-      .then((state) => applySessionState(this, state))
-      .finally(() => {
+    if (!this.recovery) {
+      const controller = new AbortController()
+      this.recoveryController = controller
+      const control: RuntimeSelectionControl = {
+        signal: controller.signal,
+        assertCurrent: () => {
+          if (this.disposed || controller.signal.aborted) {
+            throw (
+              controller.signal.reason ??
+              new RuntimeReferenceError('CANCELLED', '远程会话恢复已取消')
+            )
+          }
+        }
+      }
+      this.recovery = (async () => {
+        if (interruption) {
+          await this.engine.sessions.dispose({ sessionId: this.sessionId }).catch(() => undefined)
+        }
+        control.assertCurrent()
+        const state = await this.recreate!(this, control)
+        if (this.disposed || controller.signal.aborted) {
+          await this.engine.sessions.dispose({ sessionId: this.sessionId }).catch(() => undefined)
+          control.assertCurrent()
+        }
+        applySessionState(this, state)
+      })().finally(() => {
+        if (this.recoveryController === controller) {
+          this.recoveryController = null
+        }
         this.recovery = null
       })
+    }
     await this.recovery
   }
 
   async prompt(text: string, options?: RuntimePromptOptions): Promise<void> {
-    await this.ensureLive()
+    await this.ensureLive({ allowExplicitRecovery: true })
     options?.preflightResult?.(true)
     const state = await this.engine.sessions.prompt({
       sessionId: this.sessionId,
@@ -927,6 +974,7 @@ class RuntimeAgentSessionProxy implements RuntimeAgentSession {
 
   async abort(options?: { preserveApprovals?: boolean }): Promise<void> {
     if (!options?.preserveApprovals) this.toolApprovals.cancelInFlight('Session aborted')
+    this.recoveryController?.abort(new RuntimeReferenceError('CANCELLED', 'Session aborted'))
     // A session the worker no longer holds has nothing running to abort.
     if (
       this.recreate &&
@@ -938,6 +986,10 @@ class RuntimeAgentSessionProxy implements RuntimeAgentSession {
     applySessionState(this, state)
   }
   async dispose(): Promise<void> {
+    this.disposed = true
+    this.recoveryController?.abort(
+      new RuntimeReferenceError('CANCELLED', 'Runtime session disposed')
+    )
     agentRunCompletions.abandonSession(this.runtimeSessionId, 'Runtime session disposed')
     this.toolApprovals.dispose()
     this.approvalAbortController.abort()
@@ -1075,17 +1127,25 @@ export async function createRuntimeAgentSession(
   }
   // Same params with the session's current model/thinking level, reopening its file when
   // one exists so the conversation carries over into a replacement worker.
-  const recreate = async (current: RuntimeAgentSession): Promise<WorkerSessionState> => {
+  const recreate = async (
+    current: RuntimeAgentSession,
+    recoveryControl?: RuntimeSelectionControl
+  ): Promise<WorkerSessionState> => {
     const file = current.sessionFile
-    const resumable = sessionManager.kind !== 'memory' && file && existsSync(file)
-    const result = await engine.sessions.create({
-      ...createParams,
-      model: current.model ?? createParams.model,
-      thinkingLevel: current.thinkingLevel ?? createParams.thinkingLevel,
-      sessionManager: resumable
-        ? { kind: 'open', cwd: current.sessionManager.getCwd(), path: file }
-        : createParams.sessionManager
-    })
+    const isRemote = Boolean(createParams.remoteProject)
+    const resumable =
+      sessionManager.kind !== 'memory' && Boolean(file) && (isRemote || existsSync(file!))
+    const result = await engine.sessions.create(
+      {
+        ...createParams,
+        model: current.model ?? createParams.model,
+        thinkingLevel: current.thinkingLevel ?? createParams.thinkingLevel,
+        sessionManager: resumable
+          ? { kind: 'open', cwd: current.sessionManager.getCwd(), path: file! }
+          : createParams.sessionManager
+      },
+      recoveryControl
+    )
     return result.state
   }
   const session = new RuntimeAgentSessionProxy(
