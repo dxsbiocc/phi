@@ -64,6 +64,7 @@ interface RemoteHostDetailProps {
     resourceConfig?: HostResourceStoreConfig
   ) => void
   onDiscoverTools?: (host: RemoteHostProfile) => Promise<RemoteToolDiscoveryResult | undefined>
+  environmentResetKey?: number
 }
 
 function hostSummary(row: RemoteHostRow): string {
@@ -213,7 +214,8 @@ function RemoteHostDetail({
   onDelete,
   onTest,
   onEnvironmentSave,
-  onDiscoverTools
+  onDiscoverTools,
+  environmentResetKey = 0
 }: RemoteHostDetailProps & { savedStatus?: SshHostAvailabilityStatus }): React.JSX.Element {
   useUiLanguage()
   const host = row.saved
@@ -307,7 +309,7 @@ function RemoteHostDetail({
       {error && <Alert severity="error">{localizeRemoteSetupMessage(error)}</Alert>}
       {onEnvironmentSave && (
         <RemoteHostEnvironmentEditor
-          key={`${host.id}:${host.runtimeRoot ?? ''}:${JSON.stringify(host.sharedEnvRoots ?? [])}:${JSON.stringify(resourceConfig ?? {})}:${JSON.stringify(host.toolPaths ?? {})}`}
+          key={`${host.id}:${environmentResetKey}`}
           host={host}
           resourceConfig={resourceConfig}
           busy={busy || checking}
@@ -342,6 +344,7 @@ export function RemoteHostProfilesPanel({
   onTest,
   onEnvironmentSave,
   onDiscoverTools,
+  environmentResetKey = 0,
   initialSelectedHostAlias = null
 }: {
   hosts: RemoteHostProfile[]
@@ -366,6 +369,7 @@ export function RemoteHostProfilesPanel({
   onTest: (host: RemoteHostProfile) => void
   onEnvironmentSave?: RemoteHostDetailProps['onEnvironmentSave']
   onDiscoverTools?: RemoteHostDetailProps['onDiscoverTools']
+  environmentResetKey?: number
   initialSelectedHostAlias?: string | null
 }): React.JSX.Element {
   useUiLanguage()
@@ -391,6 +395,7 @@ export function RemoteHostProfilesPanel({
           onTest={onTest}
           onEnvironmentSave={onEnvironmentSave}
           onDiscoverTools={onDiscoverTools}
+          environmentResetKey={environmentResetKey}
         />
       ) : (
         <Stack spacing={2}>

@@ -1,11 +1,10 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { remoteSetupCopy } from '../lib/remoteSetupCopy'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Box,
   Button,
   ButtonBase,
-  Chip,
   Collapse,
   Divider,
   IconButton,
@@ -191,6 +190,15 @@ export function RemoteHostEnvironmentEditor({
   const [ambiguousCandidates, setAmbiguousCandidates] = useState<
     Partial<Record<RemoteEnvironmentToolId, string[]>>
   >({})
+  // Sync resourceConfig when it finishes loading asynchronously after mount, unless the user
+  // already started editing reference fields.
+  const hadResourceConfigRef = useRef(resourceConfig !== undefined)
+  useEffect(() => {
+    if (hadResourceConfigRef.current || resourceConfig === undefined) return
+    hadResourceConfigRef.current = true
+    setSharedRefRoot((current) => (current ? current : initialRefRoot))
+    setReadOnlyRefRoots((current) => (current.length > 0 ? current : initialReadOnlyRefRoots))
+  }, [resourceConfig, initialRefRoot, initialReadOnlyRefRoots])
   const pathErrors = (() => {
     const entries = TOOL_FIELDS.flatMap(({ id, label }) => {
       const value = toolPaths[id] ?? ''
@@ -224,7 +232,7 @@ export function RemoteHostEnvironmentEditor({
     (normalizedRuntimeRoot ?? '') !== (host.runtimeRoot ?? '') ||
     JSON.stringify(sharedEnvRoots) !== JSON.stringify(initialSharedEnvRoots) ||
     resourceConfigDirty ||
-    JSON.stringify(normalizedPaths) !== JSON.stringify(host.toolPaths ?? {})
+    JSON.stringify(normalizedPaths) !== JSON.stringify(trimmedToolPaths(host.toolPaths ?? {}))
   const hasOverrides = Boolean(
     host.runtimeRoot ||
     initialSharedEnvRoots.length > 0 ||
@@ -268,7 +276,15 @@ export function RemoteHostEnvironmentEditor({
     try {
       const result = await onDiscoverTools(host)
       if (!result) return
-      setToolPaths((current) => ({ ...result.saved, ...current, ...result.added }))
+      setToolPaths((current) => {
+        const next = { ...current }
+        for (const [id, path] of Object.entries(result.added) as Array<
+          [RemoteEnvironmentToolId, string]
+        >) {
+          if (!next[id]?.trim() && path) next[id] = path
+        }
+        return next
+      })
       setAmbiguousCandidates(result.ambiguous)
       if (Object.keys(result.added).length > 0 || Object.keys(result.ambiguous).length > 0) {
         setToolPathsExpanded(true)
@@ -279,6 +295,7 @@ export function RemoteHostEnvironmentEditor({
   }
 
   const save = (useDefaults = false): void => {
+    if (useDefaults) setAmbiguousCandidates({})
     const nextResourceConfig: HostResourceStoreConfig | undefined = useDefaults
       ? resourceConfig !== undefined
         ? { sharingMode: 'disabled', readOnlyRoots: [] }
@@ -515,25 +532,44 @@ export function RemoteHostEnvironmentEditor({
                         <Typography variant="caption" color="text.secondary">
                           {remoteSetupCopy.multipleCandidatesHint}
                         </Typography>
-                        <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
-                          {candidates.map((candidate) => (
-                            <Chip
-                              key={candidate}
-                              size="small"
-                              variant="outlined"
-                              label={candidate}
-                              onClick={() => {
-                                setToolPaths((current) => ({ ...current, [id]: candidate }))
-                                setAmbiguousCandidates((current) => {
-                                  const next = { ...current }
-                                  delete next[id]
-                                  return next
-                                })
-                              }}
-                              sx={{ fontFamily: 'var(--font-mono)', fontSize: 11.5 }}
-                            />
-                          ))}
-                        </Stack>
+                        <Paper variant="outlined" sx={{ borderRadius: 1, overflow: 'hidden' }}>
+                          <Stack divider={<Divider flexItem />}>
+                            {candidates.map((candidate) => (
+                              <ButtonBase
+                                key={candidate}
+                                type="button"
+                                onClick={() => {
+                                  setToolPaths((current) => ({ ...current, [id]: candidate }))
+                                  setAmbiguousCandidates((current) => {
+                                    const next = { ...current }
+                                    delete next[id]
+                                    return next
+                                  })
+                                }}
+                                sx={{
+                                  width: '100%',
+                                  px: 1,
+                                  py: 0.5,
+                                  justifyContent: 'flex-start',
+                                  textAlign: 'left',
+                                  '&:hover': { bgcolor: 'action.hover' }
+                                }}
+                              >
+                                <Typography
+                                  variant="caption"
+                                  sx={{
+                                    fontFamily: 'var(--font-mono)',
+                                    fontSize: 11.5,
+                                    wordBreak: 'break-all',
+                                    color: 'text.primary'
+                                  }}
+                                >
+                                  {candidate}
+                                </Typography>
+                              </ButtonBase>
+                            ))}
+                          </Stack>
+                        </Paper>
                       </Stack>
                     )}
                   </Stack>

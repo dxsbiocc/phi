@@ -22,6 +22,7 @@ import {
 } from './remote-runtime-root-store'
 import { normalizeRemoteRuntimeRoot } from './remote-runtime-root'
 import {
+  clearHostToolDiscoveryState,
   readHostRemoteEnvironmentPaths,
   saveHostRemoteEnvironmentPaths
 } from './remote-environment-store'
@@ -142,6 +143,7 @@ export function clearRemoteEnvironmentSetting(
   agentDir = getPhiAgentDir()
 ): void {
   saveHostRemoteEnvironmentPaths(hostProfileId, undefined, agentDir)
+  clearHostToolDiscoveryState(hostProfileId, agentDir)
 }
 
 export function clearRemoteMicromambaMirrorSetting(

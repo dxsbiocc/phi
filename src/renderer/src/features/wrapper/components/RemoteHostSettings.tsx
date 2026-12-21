@@ -51,6 +51,7 @@ export function RemoteHostSettingsSection({
   const [hostDialogOpen, setHostDialogOpen] = useState(false)
   const [hostBusy, setHostBusy] = useState(false)
   const [hostError, setHostError] = useState<string | null>(null)
+  const [environmentResetKey, setEnvironmentResetKey] = useState(0)
   const [bootstrapTarget, setBootstrapTarget] = useState<SshBootstrapTarget | null>(null)
   const [bootstrapResult, setBootstrapResult] = useState<SshBootstrapFinalResult | null>(null)
   const { hostDoctorStates, savedAvailability } = useRemoteHostProbeSnapshot()
@@ -214,6 +215,7 @@ export function RemoteHostSettingsSection({
         ...previous.filter((item) => item.id !== savedProfile!.id),
         savedProfile!
       ])
+      setEnvironmentResetKey((version) => version + 1)
       remoteHostProbeStore.invalidateHost(host.id)
       remoteHostProbeStore.ensureSilentProbe([savedProfile!], [])
       onNotify?.('success', remoteSetupCopy.environmentSettingsSaved)
@@ -333,6 +335,7 @@ export function RemoteHostSettingsSection({
           void saveEnvironment(host, input, resourceConfig)
         }
         onDiscoverTools={(host) => discoverTools(host)}
+        environmentResetKey={environmentResetKey}
       />
       {bootstrapTarget && (
         <RemoteHostPasswordBootstrapDialog

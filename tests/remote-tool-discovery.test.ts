@@ -6,6 +6,7 @@ import { afterEach, describe, it } from 'node:test'
 
 import { saveRemoteHostProfile } from '../src/main/agent/remote-hosts'
 import {
+  clearHostToolDiscoveryState,
   hasHostToolDiscoveryRun,
   readHostRemoteEnvironmentPaths,
   saveHostRemoteEnvironmentPaths
@@ -152,5 +153,68 @@ describe('discoverAndSaveRemoteHostTools', () => {
       singularity: '/data/apptainer-env/bin/apptainer',
       jupyter: '/usr/local/bin/jupyter'
     })
+
+    // Clearing discovery state allows automatic re-discovery when a host is recreated/repointed.
+    clearHostToolDiscoveryState(host.id, agentDir)
+    assert.equal(hasHostToolDiscoveryRun(host.id, agentDir), false)
+  })
+
+  it('does not mark probedAt when the remote execution liveness check fails', async () => {
+    const agentDir = makeTempAgentDir()
+    const host = saveRemoteHostProfile({ label: 'down', hostAlias: 'down-alias' }, agentDir)
+
+    await assert.rejects(
+      () =>
+        discoverAndSaveRemoteHostTools(host.id, {
+          agentDir,
+          execution: {
+            run: async () => ({
+              code: 255,
+              signal: null,
+              stdout: '',
+              stderr: 'Connection timed out',
+              truncated: false
+            })
+          },
+          discover: async () => []
+        }),
+      /Connection timed out/
+    )
+    assert.equal(hasHostToolDiscoveryRun(host.id, agentDir), false)
+  })
+
+  it('runs tool probes sequentially to stay below OpenSSH MaxSessions and coalesces concurrent runs', async () => {
+    const agentDir = makeTempAgentDir()
+    const host = saveRemoteHostProfile({ label: 'hpc', hostAlias: 'hpc-alias' }, agentDir)
+
+    let activeDiscoverCalls = 0
+    let maxConcurrentDiscoverCalls = 0
+    let totalDiscoverCalls = 0
+    const fakeExecution = {
+      run: async () => ({ code: 0, signal: null, stdout: '', stderr: '', truncated: false })
+    }
+    const discover = async ({ tool }: { tool: string }): Promise<MissingToolCandidate[]> => {
+      activeDiscoverCalls += 1
+      totalDiscoverCalls += 1
+      maxConcurrentDiscoverCalls = Math.max(maxConcurrentDiscoverCalls, activeDiscoverCalls)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      activeDiscoverCalls -= 1
+      return tool === 'docker' ? [{ path: '/usr/bin/docker', source: 'login-path' }] : []
+    }
+
+    const [first, second] = await Promise.all([
+      discoverAndSaveRemoteHostTools(host.id, { agentDir, execution: fakeExecution, discover }),
+      discoverAndSaveRemoteHostTools(host.id, {
+        agentDir,
+        force: true,
+        execution: fakeExecution,
+        discover
+      })
+    ])
+
+    assert.equal(maxConcurrentDiscoverCalls, 1)
+    assert.equal(totalDiscoverCalls, 5) // nextflow, jupyter, docker, singularity, apptainer — once
+    assert.deepEqual(first.added, { docker: '/usr/bin/docker' })
+    assert.deepEqual(second.added, { docker: '/usr/bin/docker' })
   })
 })

@@ -173,6 +173,18 @@ export function hasHostToolDiscoveryRun(
   return Boolean(readStore(agentDir).toolDiscoveryState[id]?.probedAt)
 }
 
+export function clearHostToolDiscoveryState(
+  hostProfileId: string,
+  agentDir = getPhiAgentDir()
+): void {
+  const id = checkedHostProfileId(hostProfileId)
+  const store = readStore(agentDir)
+  if (!store.toolDiscoveryState[id]) return
+  const toolDiscoveryState = { ...store.toolDiscoveryState }
+  delete toolDiscoveryState[id]
+  writeStore(agentDir, { ...store, toolDiscoveryState })
+}
+
 export function mergeAutoDetectedHostToolPaths(
   hostProfileId: string,
   detected: RemoteEnvironmentToolPaths,

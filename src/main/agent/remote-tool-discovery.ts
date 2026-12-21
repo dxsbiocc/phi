@@ -129,28 +129,35 @@ async function runHostDiscovery(
     const discover = options.discover ?? discoverMissingToolCandidates
     const cwd = options.cwd ?? '/'
 
-    const results = await Promise.all(
-      missingTools.map(async ({ id, executables }) => {
-        const groups = await Promise.all(
-          executables.map((executable) =>
-            discover({
-              tool: executable,
-              cwd,
-              execution,
-              ...(phiRuntimeRoots.length ? { phiRuntimeRoots } : {})
-            }).catch(() => [] as MissingToolCandidate[])
-          )
-        )
-        const choice = selectAutoDetectedCandidate(groups.flat())
-        return { id, ...choice }
-      })
-    )
+    // Verify the remote execution channel is alive before probing so transport/auth failures
+    // never get swallowed by discoverMissingToolCandidates and falsely mark probedAt.
+    const liveness = await execution.run(['sh', '-c', 'true'], {
+      cwd,
+      timeoutMs: 5_000,
+      maxOutputBytes: 256
+    })
+    if (liveness.code !== 0 || liveness.terminationReason) {
+      throw new Error(liveness.stderr.trim() || 'Remote host execution check failed')
+    }
 
+    // Run tools sequentially so each discoverMissingToolCandidates (which spawns up to 6
+    // internal SSH checks) stays safely below OpenSSH's default MaxSessions=10 limit.
     const detected: RemoteEnvironmentToolPaths = {}
     const ambiguous: Partial<Record<RemoteEnvironmentToolId, string[]>> = {}
-    for (const item of results) {
-      if (item.selected) detected[item.id] = item.selected
-      else if (item.ambiguous?.length) ambiguous[item.id] = item.ambiguous
+    for (const { id, executables } of missingTools) {
+      const candidates: MissingToolCandidate[] = []
+      for (const executable of executables) {
+        const found = await discover({
+          tool: executable,
+          cwd,
+          execution,
+          ...(phiRuntimeRoots.length ? { phiRuntimeRoots } : {})
+        })
+        candidates.push(...found)
+      }
+      const choice = selectAutoDetectedCandidate(candidates)
+      if (choice.selected) detected[id] = choice.selected
+      else if (choice.ambiguous?.length) ambiguous[id] = choice.ambiguous
     }
 
     const merged = mergeAutoDetectedHostToolPaths(hostProfileId, detected, agentDir)
@@ -176,7 +183,15 @@ export function discoverAndSaveRemoteHostTools(
   const agentDir = options.agentDir ?? getPhiAgentDir()
   const key = `${agentDir}:${hostProfileId}`
   const existing = inFlightByHost.get(key)
-  if (existing && !options.force) return existing
+  if (existing) {
+    if (!options.force) return existing
+    return existing
+      .catch(() => undefined)
+      .then((previous) => {
+        if (previous && !previous.skipped) return previous
+        return discoverAndSaveRemoteHostTools(hostProfileId, options)
+      })
+  }
   const promise = runHostDiscovery(hostProfileId, options).finally(() => {
     if (inFlightByHost.get(key) === promise) inFlightByHost.delete(key)
   })
