@@ -4156,6 +4156,10 @@ async function harness(
         }
       }
     },
+    './agent/remote-tool-discovery': {
+      discoverAndSaveRemoteHostTools: async () => undefined,
+      scheduleRemoteHostToolDiscovery: () => undefined
+    },
     './agent/remote-directory-browser': {
       listRemoteProjectDirectories: async (input: { hostProfileId: string; path: string }) => {
         remoteDirectoryCalls.push(input)
