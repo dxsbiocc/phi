@@ -31,7 +31,10 @@ import {
 
 import type { OpenSshHost, RemoteHostProfile } from '../../../types'
 import type { SshHostAvailabilityStatus } from '../../../../../shared/sshHostAvailability'
-import type { RemoteEnvironmentSettingInput } from '../../../../../shared/remoteEnvironmentTypes'
+import type {
+  RemoteEnvironmentSettingInput,
+  RemoteToolDiscoveryResult
+} from '../../../../../shared/remoteEnvironmentTypes'
 import type { HostResourceStoreConfig } from '../../../../../shared/sharedReferenceTypes'
 import {
   remoteDoctorTargetKey,
@@ -60,6 +63,7 @@ interface RemoteHostDetailProps {
     input: RemoteEnvironmentSettingInput,
     resourceConfig?: HostResourceStoreConfig
   ) => void
+  onDiscoverTools?: (host: RemoteHostProfile) => Promise<RemoteToolDiscoveryResult | undefined>
 }
 
 function hostSummary(row: RemoteHostRow): string {
@@ -208,7 +212,8 @@ function RemoteHostDetail({
   onEdit,
   onDelete,
   onTest,
-  onEnvironmentSave
+  onEnvironmentSave,
+  onDiscoverTools
 }: RemoteHostDetailProps & { savedStatus?: SshHostAvailabilityStatus }): React.JSX.Element {
   useUiLanguage()
   const host = row.saved
@@ -307,6 +312,7 @@ function RemoteHostDetail({
           resourceConfig={resourceConfig}
           busy={busy || checking}
           onSave={onEnvironmentSave}
+          onDiscoverTools={onDiscoverTools}
         />
       )}
     </Stack>
@@ -335,6 +341,7 @@ export function RemoteHostProfilesPanel({
   onDelete,
   onTest,
   onEnvironmentSave,
+  onDiscoverTools,
   initialSelectedHostAlias = null
 }: {
   hosts: RemoteHostProfile[]
@@ -358,6 +365,7 @@ export function RemoteHostProfilesPanel({
   onDelete: (id: string) => void
   onTest: (host: RemoteHostProfile) => void
   onEnvironmentSave?: RemoteHostDetailProps['onEnvironmentSave']
+  onDiscoverTools?: RemoteHostDetailProps['onDiscoverTools']
   initialSelectedHostAlias?: string | null
 }): React.JSX.Element {
   useUiLanguage()
@@ -382,6 +390,7 @@ export function RemoteHostProfilesPanel({
           onDelete={onDelete}
           onTest={onTest}
           onEnvironmentSave={onEnvironmentSave}
+          onDiscoverTools={onDiscoverTools}
         />
       ) : (
         <Stack spacing={2}>

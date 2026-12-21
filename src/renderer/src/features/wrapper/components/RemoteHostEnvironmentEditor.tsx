@@ -1,8 +1,21 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { remoteSetupCopy } from '../lib/remoteSetupCopy'
 import { useState } from 'react'
-import { Box, Button, Chip, Stack, TextField, Typography } from '@mui/material'
+import {
+  Box,
+  Button,
+  ButtonBase,
+  Chip,
+  Collapse,
+  Divider,
+  IconButton,
+  Paper,
+  Stack,
+  TextField,
+  Typography
+} from '@mui/material'
 
+import { PhiIcons } from '../../../icons'
 import type { RemoteHostProfile } from '../../../types'
 import type { HostResourceStoreConfig } from '../../../../../shared/sharedReferenceTypes'
 import {
@@ -10,7 +23,8 @@ import {
   remoteEnvironmentPathError,
   type RemoteEnvironmentSettingInput,
   type RemoteEnvironmentToolId,
-  type RemoteEnvironmentToolPaths
+  type RemoteEnvironmentToolPaths,
+  type RemoteToolDiscoveryResult
 } from '../../../../../shared/remoteEnvironmentTypes'
 import {
   normalizeRemoteRuntimeRootValue,
@@ -30,7 +44,7 @@ const TOOL_FIELDS: ReadonlyArray<{
 ]
 
 const PATH_INPUT_SLOT_PROPS = {
-  input: { sx: { fontFamily: 'var(--font-mono)', fontSize: 13 } },
+  input: { sx: { fontFamily: 'var(--font-mono)', fontSize: 13, height: 36 } },
   inputLabel: {
     shrink: true,
     sx: {
@@ -41,6 +55,65 @@ const PATH_INPUT_SLOT_PROPS = {
     }
   }
 } as const
+
+const ADD_PATH_BUTTON_SX = {
+  height: 36,
+  minHeight: 36,
+  px: 1.75,
+  flexShrink: 0
+} as const
+
+function PathListRows({
+  paths,
+  busy,
+  onRemove
+}: {
+  paths: readonly string[]
+  busy: boolean
+  onRemove: (path: string) => void
+}): React.JSX.Element | null {
+  if (paths.length === 0) return null
+  return (
+    <Paper variant="outlined" sx={{ borderRadius: 1.5, overflow: 'hidden' }}>
+      <Stack divider={<Divider flexItem />}>
+        {paths.map((root) => (
+          <Stack
+            key={root}
+            direction="row"
+            spacing={1}
+            sx={{
+              px: 1.5,
+              py: 0.625,
+              alignItems: 'center',
+              justifyContent: 'space-between'
+            }}
+          >
+            <Typography
+              variant="body2"
+              sx={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: 12.5,
+                wordBreak: 'break-all',
+                color: 'text.primary'
+              }}
+            >
+              {root}
+            </Typography>
+            <IconButton
+              size="small"
+              disabled={busy}
+              aria-label={`${remoteSetupCopy.removePath} ${root}`}
+              onClick={() => onRemove(root)}
+              sx={{ color: 'text.secondary', flexShrink: 0 }}
+            >
+              <PhiIcons.action.close size={14} aria-hidden />
+            </IconButton>
+          </Stack>
+        ))}
+      </Stack>
+    </Paper>
+  )
+}
 
 function toolPathError(value: string, label: string): string | null {
   const error = remoteEnvironmentPathError(value, label)
@@ -89,13 +162,15 @@ export interface RemoteHostEnvironmentEditorProps {
     input: RemoteEnvironmentSettingInput,
     resourceConfig?: HostResourceStoreConfig
   ) => void
+  onDiscoverTools?: (host: RemoteHostProfile) => Promise<RemoteToolDiscoveryResult | undefined>
 }
 
 export function RemoteHostEnvironmentEditor({
   host,
   resourceConfig,
   busy,
-  onSave
+  onSave,
+  onDiscoverTools
 }: RemoteHostEnvironmentEditorProps): React.JSX.Element {
   useUiLanguage()
   const initialSharedEnvRoots = (host.sharedEnvRoots ?? []).map(normalizeSharedEnvRoot)
@@ -111,6 +186,11 @@ export function RemoteHostEnvironmentEditor({
   const [readOnlyRefRoots, setReadOnlyRefRoots] = useState<string[]>(initialReadOnlyRefRoots)
   const [newReadOnlyRefRoot, setNewReadOnlyRefRoot] = useState('')
   const [toolPaths, setToolPaths] = useState<RemoteEnvironmentToolPaths>(host.toolPaths ?? {})
+  const [toolPathsExpanded, setToolPathsExpanded] = useState(false)
+  const [discoveringTools, setDiscoveringTools] = useState(false)
+  const [ambiguousCandidates, setAmbiguousCandidates] = useState<
+    Partial<Record<RemoteEnvironmentToolId, string[]>>
+  >({})
   const pathErrors = (() => {
     const entries = TOOL_FIELDS.flatMap(({ id, label }) => {
       const value = toolPaths[id] ?? ''
@@ -133,6 +213,10 @@ export function RemoteHostEnvironmentEditor({
     ? toolPathError(newReadOnlyRefRoot, remoteSetupCopy.readOnlyRefRootsLabel)
     : null
   const normalizedPaths = trimmedToolPaths(toolPaths)
+  const configuredToolCount = Object.keys(normalizedPaths).length
+  const hasToolPathErrors = Object.keys(pathErrors).length > 0
+  const hasAmbiguousCandidates = Object.keys(ambiguousCandidates).length > 0
+  const showToolPaths = toolPathsExpanded || hasToolPathErrors || hasAmbiguousCandidates
   const resourceConfigDirty =
     normalizedRefRoot !== initialRefRoot ||
     JSON.stringify(readOnlyRefRoots) !== JSON.stringify(initialReadOnlyRefRoots)
@@ -178,6 +262,22 @@ export function RemoteHostEnvironmentEditor({
     setReadOnlyRefRoots((current) => current.filter((item) => item !== target))
   }
 
+  const handleDiscoverTools = async (): Promise<void> => {
+    if (!onDiscoverTools || discoveringTools || busy) return
+    setDiscoveringTools(true)
+    try {
+      const result = await onDiscoverTools(host)
+      if (!result) return
+      setToolPaths((current) => ({ ...result.saved, ...current, ...result.added }))
+      setAmbiguousCandidates(result.ambiguous)
+      if (Object.keys(result.added).length > 0 || Object.keys(result.ambiguous).length > 0) {
+        setToolPathsExpanded(true)
+      }
+    } finally {
+      setDiscoveringTools(false)
+    }
+  }
+
   const save = (useDefaults = false): void => {
     const nextResourceConfig: HostResourceStoreConfig | undefined = useDefaults
       ? resourceConfig !== undefined
@@ -219,149 +319,230 @@ export function RemoteHostEnvironmentEditor({
         </Typography>
       </Box>
 
-      <TextField
-        fullWidth
-        size="small"
-        label={remoteSetupCopy.defaultRuntimeEnvironment}
-        value={runtimeRoot}
-        error={Boolean(runtimeError)}
-        disabled={busy}
-        placeholder="~/.phi/runtime"
-        helperText={runtimeError ?? undefined}
-        onChange={(event) => setRuntimeRoot(event.target.value)}
-        slotProps={PATH_INPUT_SLOT_PROPS}
-      />
+      <Stack spacing={1.75}>
+        <Typography variant="subtitle2" color="text.secondary" sx={{ fontWeight: 600 }}>
+          {remoteSetupCopy.runtimeSectionTitle}
+        </Typography>
 
-      <Stack spacing={1}>
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-          <TextField
-            fullWidth
-            size="small"
-            label={remoteSetupCopy.sharedEnvRootsLabel}
-            value={newSharedEnvRoot}
-            error={Boolean(sharedEnvRootInputError)}
-            disabled={busy}
-            placeholder={remoteSetupCopy.sharedEnvRootsPlaceholder}
-            helperText={sharedEnvRootInputError ?? undefined}
-            onChange={(event) => setNewSharedEnvRoot(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                addSharedEnvRoot()
-              }
-            }}
-            slotProps={PATH_INPUT_SLOT_PROPS}
-          />
-          <Button
-            size="small"
-            variant="outlined"
-            disabled={busy || !newSharedEnvRoot.trim() || Boolean(sharedEnvRootInputError)}
-            onClick={addSharedEnvRoot}
-            sx={{ height: 40, flexShrink: 0 }}
+        <TextField
+          fullWidth
+          size="small"
+          label={remoteSetupCopy.defaultRuntimeEnvironment}
+          value={runtimeRoot}
+          error={Boolean(runtimeError)}
+          disabled={busy}
+          placeholder="~/.phi/runtime"
+          helperText={runtimeError ?? undefined}
+          onChange={(event) => setRuntimeRoot(event.target.value)}
+          slotProps={PATH_INPUT_SLOT_PROPS}
+        />
+
+        <Stack spacing={1}>
+          <Stack
+            direction={{ xs: 'column', sm: 'row' }}
+            spacing={1}
+            sx={{ alignItems: { sm: 'flex-start' } }}
           >
-            {remoteSetupCopy.addSharedEnvRoot}
-          </Button>
-        </Stack>
-        {sharedEnvRoots.length > 0 && (
-          <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
-            {sharedEnvRoots.map((root) => (
-              <Chip
-                key={root}
-                size="small"
-                variant="outlined"
-                label={root}
-                onDelete={busy ? undefined : () => removeSharedEnvRoot(root)}
-                sx={{ fontFamily: 'var(--font-mono)' }}
-              />
-            ))}
+            <TextField
+              fullWidth
+              size="small"
+              label={remoteSetupCopy.sharedEnvRootsLabel}
+              value={newSharedEnvRoot}
+              error={Boolean(sharedEnvRootInputError)}
+              disabled={busy}
+              placeholder={remoteSetupCopy.sharedEnvRootsPlaceholder}
+              helperText={sharedEnvRootInputError ?? undefined}
+              onChange={(event) => setNewSharedEnvRoot(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  addSharedEnvRoot()
+                }
+              }}
+              slotProps={PATH_INPUT_SLOT_PROPS}
+            />
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={busy || !newSharedEnvRoot.trim() || Boolean(sharedEnvRootInputError)}
+              onClick={addSharedEnvRoot}
+              sx={ADD_PATH_BUTTON_SX}
+            >
+              {remoteSetupCopy.addSharedEnvRoot}
+            </Button>
           </Stack>
-        )}
+          <PathListRows paths={sharedEnvRoots} busy={busy} onRemove={removeSharedEnvRoot} />
+        </Stack>
       </Stack>
 
-      <TextField
-        fullWidth
-        size="small"
-        label={remoteSetupCopy.sharedRefRootLabel}
-        value={sharedRefRoot}
-        error={Boolean(sharedRefRootError)}
-        disabled={busy}
-        placeholder={remoteSetupCopy.sharedRefRootPlaceholder}
-        helperText={sharedRefRootError ?? undefined}
-        onChange={(event) => setSharedRefRoot(event.target.value)}
-        slotProps={PATH_INPUT_SLOT_PROPS}
-      />
+      <Stack spacing={1.75}>
+        <Typography variant="subtitle2" color="text.secondary" sx={{ fontWeight: 600 }}>
+          {remoteSetupCopy.referenceSectionTitle}
+        </Typography>
 
-      <Stack spacing={1}>
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-          <TextField
-            fullWidth
-            size="small"
-            label={remoteSetupCopy.readOnlyRefRootsLabel}
-            value={newReadOnlyRefRoot}
-            error={Boolean(readOnlyRefRootInputError)}
-            disabled={busy}
-            placeholder={remoteSetupCopy.readOnlyRefRootsPlaceholder}
-            helperText={readOnlyRefRootInputError ?? undefined}
-            onChange={(event) => setNewReadOnlyRefRoot(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                addReadOnlyRefRoot()
-              }
-            }}
-            slotProps={PATH_INPUT_SLOT_PROPS}
-          />
-          <Button
-            size="small"
-            variant="outlined"
-            disabled={busy || !newReadOnlyRefRoot.trim() || Boolean(readOnlyRefRootInputError)}
-            onClick={addReadOnlyRefRoot}
-            sx={{ height: 40, flexShrink: 0 }}
+        <TextField
+          fullWidth
+          size="small"
+          label={remoteSetupCopy.sharedRefRootLabel}
+          value={sharedRefRoot}
+          error={Boolean(sharedRefRootError)}
+          disabled={busy}
+          placeholder={remoteSetupCopy.sharedRefRootPlaceholder}
+          helperText={sharedRefRootError ?? undefined}
+          onChange={(event) => setSharedRefRoot(event.target.value)}
+          slotProps={PATH_INPUT_SLOT_PROPS}
+        />
+
+        <Stack spacing={1}>
+          <Stack
+            direction={{ xs: 'column', sm: 'row' }}
+            spacing={1}
+            sx={{ alignItems: { sm: 'flex-start' } }}
           >
-            {remoteSetupCopy.addSharedEnvRoot}
-          </Button>
-        </Stack>
-        {readOnlyRefRoots.length > 0 && (
-          <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
-            {readOnlyRefRoots.map((root) => (
-              <Chip
-                key={root}
-                size="small"
-                variant="outlined"
-                label={root}
-                onDelete={busy ? undefined : () => removeReadOnlyRefRoot(root)}
-                sx={{ fontFamily: 'var(--font-mono)' }}
-              />
-            ))}
+            <TextField
+              fullWidth
+              size="small"
+              label={remoteSetupCopy.readOnlyRefRootsLabel}
+              value={newReadOnlyRefRoot}
+              error={Boolean(readOnlyRefRootInputError)}
+              disabled={busy}
+              placeholder={remoteSetupCopy.readOnlyRefRootsPlaceholder}
+              helperText={readOnlyRefRootInputError ?? undefined}
+              onChange={(event) => setNewReadOnlyRefRoot(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  addReadOnlyRefRoot()
+                }
+              }}
+              slotProps={PATH_INPUT_SLOT_PROPS}
+            />
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={busy || !newReadOnlyRefRoot.trim() || Boolean(readOnlyRefRootInputError)}
+              onClick={addReadOnlyRefRoot}
+              sx={ADD_PATH_BUTTON_SX}
+            >
+              {remoteSetupCopy.addSharedEnvRoot}
+            </Button>
           </Stack>
-        )}
+          <PathListRows paths={readOnlyRefRoots} busy={busy} onRemove={removeReadOnlyRefRoot} />
+        </Stack>
       </Stack>
 
-      <Box
-        sx={{
-          display: 'grid',
-          gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' },
-          gap: 2
-        }}
-      >
-        {TOOL_FIELDS.map(({ id, label, autoDetect }) => (
-          <TextField
-            key={id}
-            fullWidth
-            size="small"
-            label={remoteSetupCopy.toolPath(label)}
-            value={toolPaths[id] ?? ''}
-            error={Boolean(pathErrors[id])}
-            disabled={busy}
-            placeholder={autoDetect ? remoteSetupCopy.autoDetect : remoteSetupCopy.phiManaged}
-            helperText={pathErrors[id]}
-            onChange={(event) =>
-              setToolPaths((current) => ({ ...current, [id]: event.target.value }))
-            }
-            slotProps={PATH_INPUT_SLOT_PROPS}
-          />
-        ))}
-      </Box>
+      <Paper variant="outlined" sx={{ borderRadius: 1.5, overflow: 'hidden' }}>
+        <ButtonBase
+          type="button"
+          aria-expanded={showToolPaths}
+          onClick={() => setToolPathsExpanded((open) => !open)}
+          sx={{
+            width: '100%',
+            px: 1.5,
+            py: 1.125,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            textAlign: 'left',
+            '&:hover': { bgcolor: 'action.hover' }
+          }}
+        >
+          <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+            {remoteSetupCopy.advancedToolPathsTitle}
+          </Typography>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+            <Typography
+              variant="caption"
+              color={configuredToolCount > 0 ? 'primary.main' : 'text.secondary'}
+              sx={{ fontWeight: configuredToolCount > 0 ? 600 : 400 }}
+            >
+              {configuredToolCount > 0
+                ? remoteSetupCopy.advancedToolPathsCustomSummary(configuredToolCount)
+                : remoteSetupCopy.advancedToolPathsDefaultSummary}
+            </Typography>
+            {showToolPaths ? (
+              <PhiIcons.action.collapse size={16} aria-hidden />
+            ) : (
+              <PhiIcons.action.expand size={16} aria-hidden />
+            )}
+          </Stack>
+        </ButtonBase>
+        <Collapse in={showToolPaths}>
+          <Divider />
+          <Stack spacing={1.5} sx={{ p: 1.5 }}>
+            {onDiscoverTools && (
+              <Stack direction="row" sx={{ justifyContent: 'flex-end' }}>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  disabled={busy || discoveringTools}
+                  startIcon={<PhiIcons.action.search size={14} aria-hidden />}
+                  onClick={() => void handleDiscoverTools()}
+                >
+                  {discoveringTools ? remoteSetupCopy.detectingTools : remoteSetupCopy.detectTools}
+                </Button>
+              </Stack>
+            )}
+            <Box
+              sx={{
+                display: 'grid',
+                gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' },
+                gap: 2
+              }}
+            >
+              {TOOL_FIELDS.map(({ id, label, autoDetect }) => {
+                const candidates = ambiguousCandidates[id]
+                return (
+                  <Stack key={id} spacing={0.75}>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      label={remoteSetupCopy.toolPath(label)}
+                      value={toolPaths[id] ?? ''}
+                      error={Boolean(pathErrors[id])}
+                      disabled={busy || discoveringTools}
+                      placeholder={
+                        autoDetect ? remoteSetupCopy.autoDetect : remoteSetupCopy.phiManaged
+                      }
+                      helperText={pathErrors[id]}
+                      onChange={(event) =>
+                        setToolPaths((current) => ({ ...current, [id]: event.target.value }))
+                      }
+                      slotProps={PATH_INPUT_SLOT_PROPS}
+                    />
+                    {candidates && candidates.length > 0 && (
+                      <Stack spacing={0.5}>
+                        <Typography variant="caption" color="text.secondary">
+                          {remoteSetupCopy.multipleCandidatesHint}
+                        </Typography>
+                        <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                          {candidates.map((candidate) => (
+                            <Chip
+                              key={candidate}
+                              size="small"
+                              variant="outlined"
+                              label={candidate}
+                              onClick={() => {
+                                setToolPaths((current) => ({ ...current, [id]: candidate }))
+                                setAmbiguousCandidates((current) => {
+                                  const next = { ...current }
+                                  delete next[id]
+                                  return next
+                                })
+                              }}
+                              sx={{ fontFamily: 'var(--font-mono)', fontSize: 11.5 }}
+                            />
+                          ))}
+                        </Stack>
+                      </Stack>
+                    )}
+                  </Stack>
+                )
+              })}
+            </Box>
+          </Stack>
+        </Collapse>
+      </Paper>
 
       <Stack direction="row" spacing={1}>
         <Button variant="contained" disabled={busy || invalid || !dirty} onClick={() => save()}>

@@ -31,6 +31,7 @@ interface RemoteEnvironmentStore {
   version: number
   entries: Readonly<Record<string, RemoteEnvironmentToolPaths>>
   preferredRuntimes: Readonly<Record<string, RemoteContainerRuntime>>
+  toolDiscoveryState: Readonly<Record<string, { probedAt: string }>>
 }
 
 function validHostProfileId(value: string): boolean {
@@ -44,11 +45,13 @@ function checkedHostProfileId(value: string): string {
 
 function readStore(agentDir: string): RemoteEnvironmentStore {
   const path = remoteEnvironmentStorePath(agentDir)
-  if (!existsSync(path)) return { version: STORE_VERSION, entries: {}, preferredRuntimes: {} }
+  if (!existsSync(path)) {
+    return { version: STORE_VERSION, entries: {}, preferredRuntimes: {}, toolDiscoveryState: {} }
+  }
   try {
     const document: unknown = JSON.parse(readFileSync(path, 'utf8'))
     if (!isRecord(document) || document.version !== STORE_VERSION || !isRecord(document.entries)) {
-      return { version: STORE_VERSION, entries: {}, preferredRuntimes: {} }
+      return { version: STORE_VERSION, entries: {}, preferredRuntimes: {}, toolDiscoveryState: {} }
     }
     const entries = Object.fromEntries(
       Object.entries(document.entries).flatMap(([id, value]) => {
@@ -69,9 +72,24 @@ function readStore(agentDir: string): RemoteEnvironmentStore {
           )
         )
       : {}
-    return { version: STORE_VERSION, entries, preferredRuntimes }
+    const toolDiscoveryState = isRecord(document.toolDiscoveryState)
+      ? Object.fromEntries(
+          Object.entries(document.toolDiscoveryState).flatMap(([id, value]) => {
+            if (
+              !validHostProfileId(id) ||
+              !isRecord(value) ||
+              typeof value.probedAt !== 'string' ||
+              !value.probedAt.trim()
+            ) {
+              return []
+            }
+            return [[id, { probedAt: value.probedAt }]]
+          })
+        )
+      : {}
+    return { version: STORE_VERSION, entries, preferredRuntimes, toolDiscoveryState }
   } catch {
-    return { version: STORE_VERSION, entries: {}, preferredRuntimes: {} }
+    return { version: STORE_VERSION, entries: {}, preferredRuntimes: {}, toolDiscoveryState: {} }
   }
 }
 
@@ -85,6 +103,9 @@ function writeStore(agentDir: string, store: RemoteEnvironmentStore): void {
       entries: store.entries,
       ...(Object.keys(store.preferredRuntimes).length
         ? { preferredRuntimes: store.preferredRuntimes }
+        : {}),
+      ...(Object.keys(store.toolDiscoveryState).length
+        ? { toolDiscoveryState: store.toolDiscoveryState }
         : {})
     }
     writeFileSync(temporary, `${JSON.stringify(document, null, 2)}\n`, {
@@ -142,4 +163,43 @@ export function saveHostPreferredWrapperRuntime(
   if (runtime && isRemoteContainerRuntime(runtime)) preferredRuntimes[id] = runtime
   else delete preferredRuntimes[id]
   writeStore(agentDir, { ...store, preferredRuntimes })
+}
+
+export function hasHostToolDiscoveryRun(
+  hostProfileId: string,
+  agentDir = getPhiAgentDir()
+): boolean {
+  const id = checkedHostProfileId(hostProfileId)
+  return Boolean(readStore(agentDir).toolDiscoveryState[id]?.probedAt)
+}
+
+export function mergeAutoDetectedHostToolPaths(
+  hostProfileId: string,
+  detected: RemoteEnvironmentToolPaths,
+  agentDir = getPhiAgentDir(),
+  probedAt = new Date().toISOString()
+): { saved: RemoteEnvironmentToolPaths; added: RemoteEnvironmentToolPaths } {
+  const id = checkedHostProfileId(hostProfileId)
+  const store = readStore(agentDir)
+  const existing = store.entries[id] ?? {}
+  const normalizedDetected = normalizeRemoteEnvironmentToolPaths(detected)
+  const added: RemoteEnvironmentToolPaths = {}
+  const merged: RemoteEnvironmentToolPaths = { ...existing }
+  for (const [key, value] of Object.entries(normalizedDetected) as Array<
+    [keyof RemoteEnvironmentToolPaths, string]
+  >) {
+    if (!existing[key] && value) {
+      merged[key] = value
+      added[key] = value
+    }
+  }
+  const entries = { ...store.entries }
+  if (Object.keys(merged).length) entries[id] = merged
+  else delete entries[id]
+  const toolDiscoveryState = {
+    ...store.toolDiscoveryState,
+    [id]: { probedAt }
+  }
+  writeStore(agentDir, { ...store, entries, toolDiscoveryState })
+  return { saved: merged, added }
 }

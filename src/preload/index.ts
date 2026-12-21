@@ -134,6 +134,7 @@ import type {
 import type { SshHostAvailabilityRecord } from '../shared/sshHostAvailability'
 import type {
   RemoteEnvironmentSettingInput,
+  RemoteToolDiscoveryResult,
   RemoteEnvironmentToolPaths
 } from '../shared/remoteEnvironmentTypes'
 import type {
@@ -1146,6 +1147,11 @@ type RendererAuthApi = PreloadApiBase & {
     hostProfileId: string,
     input: RemoteEnvironmentSettingInput
   ) => Promise<RemoteHostProfile>
+  discoverRemoteTools: (hostProfileId: string) => Promise<
+    RemoteToolDiscoveryResult & {
+      profile: RemoteHostProfile
+    }
+  >
   saveRemoteMicromambaMirror: (
     hostProfileId: string,
     downloadMirrorPrefix?: string
@@ -1981,6 +1987,10 @@ const api: RendererAuthApi = {
     input: RemoteEnvironmentSettingInput
   ): Promise<RemoteHostProfile> =>
     ipcRenderer.invoke(IPC.remote.saveEnvironment, hostProfileId, input),
+  discoverRemoteTools: (
+    hostProfileId: string
+  ): Promise<RemoteToolDiscoveryResult & { profile: RemoteHostProfile }> =>
+    ipcRenderer.invoke(IPC.remote.discoverTools, hostProfileId),
   saveRemoteMicromambaMirror: (
     hostProfileId: string,
     downloadMirrorPrefix?: string

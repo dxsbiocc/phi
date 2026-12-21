@@ -23,6 +23,7 @@ import { SshHost, SshHostClosedError } from './ssh-host'
 import type { SshHostConfig } from './ssh-host-context'
 import type { CommandResult, HostCommand, RunCommandOptions, WorkspaceHost } from './types'
 import { reportConnection } from '../connection-events'
+import { scheduleRemoteHostToolDiscovery } from '../remote-tool-discovery'
 
 export interface RemoteWorkspaceHostIdentity {
   sessionId: string
@@ -404,6 +405,13 @@ export class RemoteWorkspaceHostRegistry {
   private opened(binding: RemoteWorkspaceHostBinding): HostEntry {
     const entry = this.create(binding)
     reportConnection({ layer: 'workspace', change: 'opened', target: binding.cacheKey })
+    if (binding.hostProfileId && entry.host instanceof SshHost) {
+      scheduleRemoteHostToolDiscovery(binding.hostProfileId, {
+        agentDir: this.dependencies.agentDir,
+        cwd: binding.canonicalRoot,
+        execution: entry.host.exec
+      })
+    }
     return entry
   }
 

@@ -18,6 +18,13 @@ export interface RemoteEnvironmentSettingInput {
   toolPaths?: RemoteEnvironmentToolPaths
 }
 
+export interface RemoteToolDiscoveryResult {
+  added: RemoteEnvironmentToolPaths
+  saved: RemoteEnvironmentToolPaths
+  ambiguous: Partial<Record<RemoteEnvironmentToolId, string[]>>
+  skipped: boolean
+}
+
 export function remoteEnvironmentPathError(value: string, label = 'Path'): string | null {
   const path = value.trim()
   if (!path) return null

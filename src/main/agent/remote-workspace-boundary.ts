@@ -85,6 +85,7 @@ export interface RemoteWorkspaceBoundaryDependencies {
 export interface RemoteWorkspaceHostBinding {
   sessionId: string
   projectId: string
+  hostProfileId?: string
   hostAlias: string
   remoteRoot: string
   canonicalRoot: string
@@ -286,6 +287,7 @@ export function resolveRemoteWorkspaceHostBinding(
   return {
     sessionId: request.sessionId,
     projectId: request.projectId,
+    hostProfileId: profile.id,
     hostAlias: profile.hostAlias,
     remoteRoot: project.location.remoteRoot,
     canonicalRoot: project.location.canonicalRoot,

@@ -8,6 +8,7 @@ import {
 } from '../../shared/remoteEnvironmentTypes'
 import { IPC } from '../../shared/ipcChannels'
 import { remoteDoctor } from '../agent/remote-doctor'
+import { discoverAndSaveRemoteHostTools } from '../agent/remote-tool-discovery'
 import { listSshHostAvailability, saveSshHostAvailability } from '../agent/ssh-host-availability'
 import type { SshHostAvailabilityRecord } from '../../shared/sshHostAvailability'
 import { installRemoteNextflow } from '../agent/remote-nextflow-install'
@@ -132,6 +133,12 @@ export function registerRemoteIpc(options: RemoteIpcOptions): void {
       throw new Error('SSH 服务器档案 ID 无效')
     }
     return installRemoteNextflow(hostProfileId)
+  })
+  ipcMain.handle(IPC.remote.discoverTools, async (_, hostProfileId: unknown) => {
+    if (typeof hostProfileId !== 'string' || !hostProfileId.trim()) {
+      throw new Error('SSH 服务器档案 ID 无效')
+    }
+    return discoverAndSaveRemoteHostTools(hostProfileId, { force: true })
   })
   /* eslint-enable complexity */
 }

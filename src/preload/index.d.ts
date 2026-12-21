@@ -35,6 +35,7 @@ import type {
 import type { SshHostAvailabilityRecord } from '../shared/sshHostAvailability'
 import type {
   RemoteEnvironmentSettingInput,
+  RemoteToolDiscoveryResult,
   RemoteEnvironmentToolPaths
 } from '../shared/remoteEnvironmentTypes'
 import type {
@@ -1249,6 +1250,9 @@ declare global {
         hostProfileId: string,
         input: RemoteEnvironmentSettingInput
       ) => Promise<PreloadRemoteHostProfile>
+      discoverRemoteTools: (
+        hostProfileId: string
+      ) => Promise<RemoteToolDiscoveryResult & { profile: PreloadRemoteHostProfile }>
       saveRemoteMicromambaMirror: (
         hostProfileId: string,
         downloadMirrorPrefix?: string

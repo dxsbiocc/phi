@@ -10,6 +10,7 @@ import { selectedRemoteDoctorRuntimeRoot } from './remote-doctor-runtime-root'
 import { getRemoteHostProfile, remoteConnectionConfigForProfile } from './remote-hosts'
 import { readHostRuntimeRoot } from './remote-runtime-root-store'
 import { resolveRemoteHpcToolPaths } from './remote-tool-resolution'
+import { scheduleRemoteHostToolDiscovery } from './remote-tool-discovery'
 import { getPhiAgentDir } from './runtime-paths'
 import { saveSshHostAvailability } from './ssh-host-availability'
 import type { SshHostAvailabilityStatus } from '../../shared/sshHostAvailability'
@@ -336,6 +337,12 @@ async function runRemoteDoctor(params: {
     const result = report(hostProfileId, checks, now, capabilityProfile, runtimeRootCheck)
     if (dependencies.persistAvailability !== false && latestDoctorSeq.get(hostSeqKey) === seq) {
       recordRemoteDoctorAvailability(hostProfileId, result, agentDir)
+    }
+    if (
+      !dependencies.connectImpl &&
+      checks.some((check) => check.id === 'ssh' && check.status === 'ok')
+    ) {
+      scheduleRemoteHostToolDiscovery(hostProfileId, { agentDir })
     }
     return result
   }

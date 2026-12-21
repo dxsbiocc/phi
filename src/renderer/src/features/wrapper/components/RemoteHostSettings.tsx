@@ -5,7 +5,10 @@ import { useEffect, useState } from 'react'
 
 import type { OpenSshHost, RemoteHostProfile } from '../../../types'
 import type { SnackbarSeverity } from '../../../components/AppSnackbarCard'
-import type { RemoteEnvironmentSettingInput } from '../../../../../shared/remoteEnvironmentTypes'
+import type {
+  RemoteEnvironmentSettingInput,
+  RemoteToolDiscoveryResult
+} from '../../../../../shared/remoteEnvironmentTypes'
 import type { HostResourceStoreConfig } from '../../../../../shared/sharedReferenceTypes'
 import { errorMessage } from '../../../../../shared/errorCodes'
 import type {
@@ -227,6 +230,33 @@ export function RemoteHostSettingsSection({
     }
   }
 
+  async function discoverTools(
+    host: RemoteHostProfile
+  ): Promise<RemoteToolDiscoveryResult | undefined> {
+    if (typeof window.api.discoverRemoteTools !== 'function') return undefined
+    setHostError(null)
+    try {
+      const result = await window.api.discoverRemoteTools(host.id)
+      setHosts((previous) => [
+        ...previous.filter((item) => item.id !== result.profile.id),
+        result.profile
+      ])
+      const addedCount = Object.keys(result.added).length
+      onNotify?.(
+        'success',
+        addedCount > 0
+          ? remoteSetupCopy.toolsDetectedAdded(addedCount)
+          : remoteSetupCopy.toolsDetectedNone
+      )
+      return result
+    } catch (error) {
+      const msg = errorMessage(error)
+      if (onNotify) onNotify('error', msg)
+      else setHostError(msg)
+      return undefined
+    }
+  }
+
   function openEditHost(host: RemoteHostProfile): void {
     const configured = openSshHosts.find((item) => item.alias === host.hostAlias)
     setHostDraft({
@@ -302,6 +332,7 @@ export function RemoteHostSettingsSection({
         onEnvironmentSave={(host, input, resourceConfig) =>
           void saveEnvironment(host, input, resourceConfig)
         }
+        onDiscoverTools={(host) => discoverTools(host)}
       />
       {bootstrapTarget && (
         <RemoteHostPasswordBootstrapDialog

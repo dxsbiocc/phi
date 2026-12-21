@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import Box from '@mui/material/Box'
 import Chip from '@mui/material/Chip'
 import CircularProgress from '@mui/material/CircularProgress'
+import Divider from '@mui/material/Divider'
 import IconButton from '@mui/material/IconButton'
 import Paper from '@mui/material/Paper'
 import Stack from '@mui/material/Stack'
@@ -399,29 +400,71 @@ export function EnvironmentStorageSection({
           </Stack>
 
           {sharedRootsDraft.length > 0 ? (
-            <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', pt: 0.5 }}>
-              {sharedRootsDraft.map((root) => {
-                const summary = config?.sharedRootSummaries?.find((s) => s.path === root)
-                const suffix = summary
-                  ? summary.exists && summary.readable
-                    ? isZh
-                      ? `（${summary.phiEnvCount} 个可复用）`
-                      : ` (${summary.phiEnvCount} reusable)`
-                    : isZh
-                      ? '（不可读/不存在）'
-                      : ' (unreadable)'
-                  : ''
-                return (
-                  <Chip
-                    key={root}
-                    size="small"
-                    variant="outlined"
-                    label={`${root}${suffix}`}
-                    onDelete={() => removeSharedRoot(root)}
-                  />
-                )
-              })}
-            </Stack>
+            <Paper variant="outlined" sx={{ borderRadius: 1.5, overflow: 'hidden', mt: 0.5 }}>
+              <Stack divider={<Divider flexItem />}>
+                {sharedRootsDraft.map((root) => {
+                  const summary = config?.sharedRootSummaries?.find((s) => s.path === root)
+                  const statusText = summary
+                    ? summary.exists && summary.readable
+                      ? isZh
+                        ? `${summary.phiEnvCount} 个可复用`
+                        : `${summary.phiEnvCount} reusable`
+                      : isZh
+                        ? '不可读/不存在'
+                        : 'unreadable'
+                    : null
+                  const isUnreadable = Boolean(summary && (!summary.exists || !summary.readable))
+                  return (
+                    <Stack
+                      key={root}
+                      direction="row"
+                      spacing={1}
+                      sx={{
+                        px: 1.5,
+                        py: 0.625,
+                        alignItems: 'center',
+                        justifyContent: 'space-between'
+                      }}
+                    >
+                      <Stack
+                        direction="row"
+                        spacing={1}
+                        sx={{ alignItems: 'center', minWidth: 0, flexWrap: 'wrap' }}
+                      >
+                        <Typography
+                          variant="body2"
+                          sx={{
+                            fontFamily: 'var(--font-mono)',
+                            fontSize: 12.5,
+                            wordBreak: 'break-all'
+                          }}
+                        >
+                          {root}
+                        </Typography>
+                        {statusText ? (
+                          <Typography
+                            variant="caption"
+                            color={isUnreadable ? 'warning.main' : 'text.secondary'}
+                            sx={{ flexShrink: 0 }}
+                          >
+                            {statusText}
+                          </Typography>
+                        ) : null}
+                      </Stack>
+                      <IconButton
+                        size="small"
+                        disabled={loading || saving}
+                        aria-label={isZh ? `移除路径 ${root}` : `Remove path ${root}`}
+                        onClick={() => removeSharedRoot(root)}
+                        sx={{ color: 'text.secondary', flexShrink: 0 }}
+                      >
+                        <PhiIcons.action.close size={14} aria-hidden />
+                      </IconButton>
+                    </Stack>
+                  )
+                })}
+              </Stack>
+            </Paper>
           ) : (
             <Typography variant="caption" color="text.secondary">
               {isZh

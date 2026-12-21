@@ -264,6 +264,7 @@ export const IPC = {
     updateRemoteDefaults: 'projects:updateRemoteDefaults'
   },
   remote: {
+    discoverTools: 'remote:discoverTools',
     doctor: 'remote:doctor',
     listHostAvailability: 'remote:listHostAvailability',
     saveHostAvailability: 'remote:saveHostAvailability',
