@@ -4,10 +4,24 @@ import type { WrapperFlowGraph, WrapperFlowNode } from './wrapperFlow'
 
 /** Matches the rendered box in WrapperFlowDiagram closely enough for dagre
  * to space nodes sensibly — it only needs to avoid overlap, not be exact. */
-const NODE_HEIGHT = 52
-const MIN_NODE_WIDTH = 110
-const CHAR_WIDTH = 7.5
-const NODE_HORIZONTAL_PADDING = 28
+const NODE_HEIGHT = 48
+const WRAPPED_LINE_HEIGHT = 18
+const MIN_NODE_WIDTH = 124
+const MAX_NODE_WIDTH = 228
+const CHAR_WIDTH = 8.2
+const NODE_HORIZONTAL_PADDING = 36
+
+function estimateDagNodeSize(label: string): { width: number; height: number } {
+  const rawWidth = Math.max(MIN_NODE_WIDTH, label.length * CHAR_WIDTH + NODE_HORIZONTAL_PADDING)
+  if (rawWidth <= MAX_NODE_WIDTH) {
+    return { width: rawWidth, height: NODE_HEIGHT }
+  }
+  const lines = Math.ceil(rawWidth / MAX_NODE_WIDTH)
+  return {
+    width: MAX_NODE_WIDTH,
+    height: NODE_HEIGHT + Math.max(0, lines - 1) * WRAPPED_LINE_HEIGHT
+  }
+}
 
 interface RawNode {
   id: string
@@ -108,13 +122,13 @@ function layoutWithDagre(
   edgeKeys: Set<string>
 ): Map<string, { x: number; y: number }> {
   const graph = new dagre.graphlib.Graph()
-  graph.setGraph({ rankdir: 'LR', nodesep: 24, ranksep: 96 })
+  graph.setGraph({ rankdir: 'LR', nodesep: 24, ranksep: 68 })
   graph.setDefaultEdgeLabel(() => ({}))
 
   for (const id of processIds) {
     const label = nodes.get(id)?.label ?? id
-    const width = Math.max(MIN_NODE_WIDTH, label.length * CHAR_WIDTH + NODE_HORIZONTAL_PADDING)
-    graph.setNode(id, { width, height: NODE_HEIGHT })
+    const { width, height } = estimateDagNodeSize(label)
+    graph.setNode(id, { width, height })
   }
   for (const key of edgeKeys) {
     const [from, to] = key.split('->')
@@ -149,12 +163,37 @@ export function parseWrapperNextflowDag(source: string): WrapperFlowGraph | unde
   const edgeKeys = contractToProcessEdges(nodes, adjacency)
   const positions = layoutWithDagre(processIds, nodes, edgeKeys)
 
-  const flowNodes: WrapperFlowNode[] = processIds.map((id) => ({
-    id,
-    position: positions.get(id) ?? { x: 0, y: 0 },
-    data: { label: nodes.get(id)?.label ?? id, kind: 'step', state: 'pending' },
-    type: 'default'
-  }))
+  const inDegree = new Map<string, number>()
+  const outDegree = new Map<string, number>()
+  for (const id of processIds) {
+    inDegree.set(id, 0)
+    outDegree.set(id, 0)
+  }
+  for (const key of edgeKeys) {
+    const [from, to] = key.split('->')
+    outDegree.set(from, (outDegree.get(from) ?? 0) + 1)
+    inDegree.set(to, (inDegree.get(to) ?? 0) + 1)
+  }
+
+  const flowNodes: WrapperFlowNode[] = processIds.map((id) => {
+    const isEntry = (inDegree.get(id) ?? 0) === 0 && (outDegree.get(id) ?? 0) > 0
+    const isTerminal = (outDegree.get(id) ?? 0) === 0 && (inDegree.get(id) ?? 0) > 0
+    return {
+      id,
+      position: positions.get(id) ?? { x: 0, y: 0 },
+      data: {
+        label: nodes.get(id)?.label ?? id,
+        kind: 'step',
+        state: 'pending',
+        ...(isEntry
+          ? { dagRole: 'entry' as const }
+          : isTerminal
+            ? { dagRole: 'terminal' as const }
+            : {})
+      },
+      type: 'default'
+    }
+  })
 
   const edges: Edge[] = [...edgeKeys].map((key) => {
     const [from, to] = key.split('->')

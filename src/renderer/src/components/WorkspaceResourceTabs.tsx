@@ -86,7 +86,12 @@ export function WorkspaceResourceTabs({
         const contentKind = contentIconKinds[tab.kind]
         const title =
           tab.kind === 'plugins' && tab.itemId === 'installed' ? resourceUi.plugins : tab.title
-        const displayTitle = tab.kind === 'subagent' ? agentDisplayLabel(title) : title
+        const displayTitle =
+          tab.kind === 'subagent'
+            ? agentDisplayLabel(title)
+            : tab.kind === 'wrappers' && title.includes('/')
+              ? title.slice(title.lastIndexOf('/') + 1) || title
+              : title
         return (
           <Box
             key={tab.key}

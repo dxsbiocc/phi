@@ -9,6 +9,7 @@ import { parseWrapperCompositionId } from '../lib/wrapperView'
 
 export interface WrapperDetailData {
   graph: WrapperFlowGraph | undefined
+  isDag: boolean
   moduleDetails: WrapperModuleDetails | undefined
 }
 
@@ -45,23 +46,31 @@ export function useWrapperDetailData(
         ? buildWrapperParamsFlowGraph({
             name: manifest.name,
             inputLabels: inputParams.map(([key]) => key),
-            outputLabels: outputs.map(([key]) => key)
+            outputLabels: outputs.map(([key]) => key),
+            inputItems: inputParams.map(([key, param]) => ({
+              label: key,
+              paramKey: `input:${key}`,
+              paramType: param.type,
+              required: param.required
+            })),
+            outputItems: outputs.map(([key, output]) => ({
+              label: key,
+              paramKey: `output:${key}`,
+              paramType: output.type,
+              primary: output.primary
+            }))
           })
         : undefined,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Fallback input/output labels follow the UI language.
     [manifest, inputParams, outputs, language]
   )
-  // Only "workflows" (a complete multi-process pipeline) benefits from the
-  // real Nextflow DAG: it has no small enumerable params that represent its
-  // internal structure the way a module's do, so the params-graph above
-  // would just be a handful of top-level pipeline options, not a structure
-  // view at all. Keyed by the id the fetch was made for, so a still-in-flight
-  // fetch from a previously-manifest wrapper never applies once selection
-  // moves on (react-hooks/set-state-in-effect wants setState in the async
-  // callback, not synchronously at the top of the effect).
+  // Workflows and subworkflows render their concrete multi-process Nextflow DAG
+  // (from pre-generated dag.mmd or static DSL2 parsing), while modules show the
+  // clean declared I/O contract graph above.
+  const supportsDag = tier === 'workflows' || tier === 'subworkflows'
   const [dagResult, setDagResult] = useState<{ id: string; source: string | undefined }>()
   useEffect(() => {
-    if (hasFiles || !manifestId || tier !== 'workflows') return undefined
+    if (hasFiles || !manifestId || !supportsDag) return undefined
     let cancelled = false
     void window.api
       .getWrapperCompositionDag(manifestId)
@@ -74,21 +83,20 @@ export function useWrapperDetailData(
     return () => {
       cancelled = true
     }
-  }, [hasFiles, manifestId, tier])
+  }, [hasFiles, manifestId, supportsDag])
   const dagSource = prefetched
-    ? prefetched.dag
-    : tier === 'workflows' && dagResult && dagResult.id === manifestId
+    ? supportsDag
+      ? prefetched.dag
+      : undefined
+    : supportsDag && dagResult && dagResult.id === manifestId
       ? dagResult.source
       : undefined
-  // Nextflow's raw dag.mmd is mostly channel/value plumbing (`channel.empty`,
-  // merge points, …) — parseWrapperNextflowDag collapses all of that down to
-  // real processes and the direct dependencies between them. Falls back to
-  // the params-graph above if parsing finds no processes (e.g. dag.mmd
-  // failed to generate for this wrapper).
-  const graph = useMemo(
-    () => (dagSource ? parseWrapperNextflowDag(dagSource) : undefined) ?? paramsGraph,
-    [dagSource, paramsGraph]
+  const parsedDag = useMemo(
+    () => (dagSource ? parseWrapperNextflowDag(dagSource) : undefined),
+    [dagSource]
   )
+  const isDag = Boolean(parsedDag)
+  const graph = parsedDag ?? paramsGraph
   const [moduleDetailsResult, setModuleDetailsResult] = useState<{
     id: string
     details: WrapperModuleDetails | undefined
@@ -113,5 +121,5 @@ export function useWrapperDetailData(
     : moduleDetailsResult && moduleDetailsResult.id === manifestId
       ? moduleDetailsResult.details
       : undefined
-  return { graph, moduleDetails }
+  return { graph, isDag, moduleDetails }
 }

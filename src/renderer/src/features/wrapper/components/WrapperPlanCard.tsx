@@ -379,7 +379,7 @@ function WrapperPlanCardImpl({ item }: { item: WrapperPlanItem }): React.JSX.Ele
           <StatusMark tone={planStatusTone} />
         </Stack>
 
-        <WrapperFlowDiagram graph={graph} height={130} />
+        <WrapperFlowDiagram graph={graph} height={130} mode="runtime" />
 
         <WrapperPlanTargetSummary plan={plan} />
 

@@ -73,7 +73,7 @@ function summarize(
     const inDirectory = (directory: string) => (name: string) => files.read(`${directory}/${name}`)
     try {
       const manifest = parseWrapperCompositionManifest(files.read(path) ?? '')
-      const dag = readWrapperDag(inDirectory(wrapperDir))
+      const dag = readWrapperDag(inDirectory(wrapperDir), inDirectory(componentDir))
       const details = readModuleDetails(inDirectory(componentDir))
       wrappers.push({ ...manifest, ...(dag ? { dag } : {}), ...(details ? { details } : {}) })
     } catch {

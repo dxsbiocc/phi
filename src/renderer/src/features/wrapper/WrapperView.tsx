@@ -35,7 +35,7 @@ import {
 import type { LocalPathKind } from '../../components/MarkdownContent'
 import { WrapperRunResultActions } from './components/WrapperRunResultActions'
 import { WrapperExecutionTargetControl } from './components/WrapperExecutionTargetControl'
-import { WrapperPackageControl } from './components/WrapperPackageControl'
+import { WrapperPackageBadge, WrapperPackageToggle } from './components/WrapperPackageControl'
 import { useWrapperCatalog } from './hooks/useWrapperCatalog'
 import { WrapperSidebar } from './components/WrapperSidebar'
 export { WrapperSidebar, type WrapperSidebarProps } from './components/WrapperSidebar'
@@ -223,12 +223,18 @@ export function WrapperDetail({
               hideIcon={siblings.length > 1}
               graph={detailData.graph}
               moduleDetails={detailData.moduleDetails}
-              identityExtras={
-                <WrapperPackageControl
+              extraChips={<WrapperPackageBadge wrapper={selected} />}
+              headerAction={
+                <WrapperPackageToggle
                   wrapper={selected}
                   busy={packageEnablementBusy}
                   onSetEnabled={onSetPackageEnabled}
                 />
+              }
+              identityExtras={
+                selected.hiddenReason ? (
+                  <Alert severity="warning">{selected.hiddenReason}</Alert>
+                ) : null
               }
               afterIdentity={
                 project ? (

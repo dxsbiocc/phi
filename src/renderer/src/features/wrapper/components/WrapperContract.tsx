@@ -1,9 +1,13 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { wrapperCopy } from '../lib/wrapperCopy'
-import { Box, Chip, Stack, Typography } from '@mui/material'
+import { useMemo, useState } from 'react'
+import { Box, Button, Chip, InputBase, Stack, Typography } from '@mui/material'
+import { alpha, useTheme } from '@mui/material/styles'
+import { FiChevronDown, FiChevronUp, FiSearch } from 'react-icons/fi'
 
 import type {
   WrapperCompositionManifest,
+  WrapperCompositionOutput,
   WrapperCompositionParam
 } from '../../../../../shared/wrapperCompositionManifestTypes'
 import type { ResourceIconRef } from '../../../../../shared/resourceIconTypes'
@@ -14,6 +18,8 @@ import {
   wrapperTierLabel
 } from '../lib/wrapperView'
 import { WrapperResourceIcon } from './WrapperResourceIcon'
+
+const COLLAPSED_OPTIONS_LIMIT = 6
 
 /** The wrapper's identity block: icon, name, canonical id, summary and provider/tier chips. */
 export function WrapperIdentity({
@@ -40,105 +46,536 @@ export function WrapperIdentity({
   return (
     <Stack direction="row" spacing={2} sx={{ alignItems: 'flex-start' }}>
       {hideIcon ? null : (
-        <WrapperResourceIcon icon={icon} tier={tier} size={72} fallbackSize={30} borderRadius={2} />
+        <WrapperResourceIcon icon={icon} tier={tier} size={64} fallbackSize={28} borderRadius={2} />
       )}
       <Box sx={{ minWidth: 0, flex: 1 }}>
-        <Typography variant="h4" sx={{ fontWeight: 700, overflowWrap: 'anywhere' }}>
-          {manifest.name}
-        </Typography>
-        {/* The canonical id, not the display name above, is what actually
-            identifies this wrapper — keep it visible right next to the name. */}
-        <Typography
-          variant="caption"
-          color="text.secondary"
-          sx={{ fontFamily: 'var(--font-mono)', display: 'block' }}
+        <Stack
+          direction="row"
+          spacing={2}
+          sx={{ alignItems: 'flex-start', justifyContent: 'space-between' }}
         >
-          {manifest.id}
-        </Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-          {manifest.summary}
-        </Typography>
-        <Stack direction="row" spacing={1} sx={{ mt: 1.5, flexWrap: 'wrap', rowGap: 1 }}>
+          <Box sx={{ minWidth: 0, flex: 1 }}>
+            <Typography
+              variant="h4"
+              sx={{ fontWeight: 700, overflowWrap: 'anywhere', lineHeight: 1.2 }}
+            >
+              {manifest.name}
+            </Typography>
+            {/* The canonical id, not the display name above, is what actually
+                identifies this wrapper — keep it visible right next to the name. */}
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ fontFamily: 'var(--font-mono)', display: 'block', mt: 0.25 }}
+            >
+              {manifest.id}
+            </Typography>
+          </Box>
+          {headerAction ? <Box sx={{ flexShrink: 0, pt: 0.25 }}>{headerAction}</Box> : null}
+        </Stack>
+        {manifest.summary && (
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+            {manifest.summary}
+          </Typography>
+        )}
+        <Box
+          sx={{
+            mt: 1.25,
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            columnGap: 0.75,
+            rowGap: 0.75
+          }}
+        >
           <Chip size="small" color={wrapperProviderColor(provider)} label={provider} />
           <Chip size="small" variant="outlined" label={wrapperTierLabel(tier)} />
           {extraChips}
-        </Stack>
-        {children ? <Box sx={{ mt: 1.5 }}>{children}</Box> : null}
+        </Box>
+        {children ? <Box sx={{ mt: 1.25 }}>{children}</Box> : null}
       </Box>
-      {headerAction ? <Box sx={{ flexShrink: 0 }}>{headerAction}</Box> : null}
     </Stack>
   )
 }
 
-function ParamLine({
+function TypeBadge({ label }: { label: string }): React.JSX.Element {
+  const theme = useTheme()
+  const isDark = theme.palette.mode === 'dark'
+  return (
+    <Box
+      component="span"
+      sx={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        px: 0.75,
+        py: 0.15,
+        borderRadius: 0.75,
+        fontFamily: 'var(--font-mono)',
+        fontSize: '0.7rem',
+        lineHeight: 1.35,
+        color: 'text.secondary',
+        bgcolor: alpha(theme.palette.text.primary, isDark ? 0.1 : 0.055),
+        border: '1px solid',
+        borderColor: alpha(theme.palette.text.primary, isDark ? 0.12 : 0.08)
+      }}
+    >
+      {label}
+    </Box>
+  )
+}
+
+function AccentBadge({
+  label,
+  tone
+}: {
+  label: string
+  tone: 'error' | 'primary'
+}): React.JSX.Element {
+  const theme = useTheme()
+  const paletteColor = theme.palette[tone].main
+  const isDark = theme.palette.mode === 'dark'
+  return (
+    <Box
+      component="span"
+      sx={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        px: 0.75,
+        py: 0.15,
+        borderRadius: 0.75,
+        fontSize: '0.68rem',
+        fontWeight: 600,
+        lineHeight: 1.35,
+        color: paletteColor,
+        bgcolor: alpha(paletteColor, isDark ? 0.18 : 0.1)
+      }}
+    >
+      {label}
+    </Box>
+  )
+}
+
+function ParamRow({
   name,
-  param
+  param,
+  highlighted = false,
+  onMouseEnter,
+  onMouseLeave
 }: {
   name: string
   param: WrapperCompositionParam
+  highlighted?: boolean
+  onMouseEnter?: () => void
+  onMouseLeave?: () => void
 }): React.JSX.Element {
   useUiLanguage()
+  const theme = useTheme()
   const constraint = wrapperParamConstraint(param)
+  const isDark = theme.palette.mode === 'dark'
+
   return (
-    <Typography variant="body2" color="text.secondary">
-      {name} ({param.type}
-      {param.required ? wrapperCopy.requiredSuffix : ''})
-      {param.description ? ` — ${param.description}` : ''}
-      {constraint ? wrapperCopy.constraint(constraint) : ''}
-    </Typography>
+    <Box
+      data-phi-wrapper-param-row={name}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+      sx={{
+        px: 1.75,
+        py: 1.15,
+        display: { xs: 'flex', sm: 'grid' },
+        flexDirection: { xs: 'column' },
+        gridTemplateColumns: { sm: '240px minmax(0, 1fr)' },
+        alignItems: 'baseline',
+        columnGap: { sm: 2.5 },
+        rowGap: { xs: 0.5, sm: 0 },
+        bgcolor: highlighted
+          ? alpha(theme.palette.primary.main, isDark ? 0.14 : 0.07)
+          : 'transparent',
+        transition: 'background-color 140ms ease',
+        '&:hover': {
+          bgcolor: highlighted
+            ? alpha(theme.palette.primary.main, isDark ? 0.16 : 0.08)
+            : alpha(theme.palette.action.hover, isDark ? 0.5 : 0.65)
+        },
+        '&:not(:last-child)': {
+          borderBottom: '1px solid',
+          borderColor: 'divider'
+        }
+      }}
+    >
+      <Box
+        sx={{
+          display: 'flex',
+          flexDirection: 'row',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          columnGap: 0.75,
+          rowGap: 0.5,
+          minWidth: 0
+        }}
+      >
+        <Typography
+          component="span"
+          sx={{
+            fontFamily: 'var(--font-mono)',
+            fontSize: '0.8125rem',
+            fontWeight: 600,
+            color: highlighted ? 'primary.main' : 'text.primary',
+            wordBreak: 'break-word'
+          }}
+        >
+          {name}
+        </Typography>
+        <TypeBadge label={param.type} />
+        {param.required && <AccentBadge label={wrapperCopy.required} tone="error" />}
+      </Box>
+
+      <Box sx={{ minWidth: 0, flex: 1 }}>
+        {param.description ? (
+          <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.5 }}>
+            {param.description}
+          </Typography>
+        ) : !constraint ? (
+          <Typography variant="body2" color="text.disabled" sx={{ lineHeight: 1.5 }}>
+            —
+          </Typography>
+        ) : null}
+        {constraint && (
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{
+              display: 'block',
+              mt: param.description ? 0.35 : 0,
+              fontFamily: 'var(--font-mono)',
+              fontSize: '0.72rem'
+            }}
+          >
+            {constraint}
+          </Typography>
+        )}
+      </Box>
+    </Box>
+  )
+}
+
+function OutputRow({
+  name,
+  output,
+  highlighted = false,
+  onMouseEnter,
+  onMouseLeave
+}: {
+  name: string
+  output: WrapperCompositionOutput
+  highlighted?: boolean
+  onMouseEnter?: () => void
+  onMouseLeave?: () => void
+}): React.JSX.Element {
+  useUiLanguage()
+  const theme = useTheme()
+  const isDark = theme.palette.mode === 'dark'
+
+  return (
+    <Box
+      data-phi-wrapper-output-row={name}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+      sx={{
+        px: 1.75,
+        py: 1.15,
+        display: { xs: 'flex', sm: 'grid' },
+        flexDirection: { xs: 'column' },
+        gridTemplateColumns: { sm: '240px minmax(0, 1fr)' },
+        alignItems: 'baseline',
+        columnGap: { sm: 2.5 },
+        rowGap: { xs: 0.5, sm: 0 },
+        bgcolor: highlighted ? alpha(theme.palette.info.main, isDark ? 0.14 : 0.07) : 'transparent',
+        transition: 'background-color 140ms ease',
+        '&:hover': {
+          bgcolor: highlighted
+            ? alpha(theme.palette.info.main, isDark ? 0.16 : 0.08)
+            : alpha(theme.palette.action.hover, isDark ? 0.5 : 0.65)
+        },
+        '&:not(:last-child)': {
+          borderBottom: '1px solid',
+          borderColor: 'divider'
+        }
+      }}
+    >
+      <Box
+        sx={{
+          display: 'flex',
+          flexDirection: 'row',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          columnGap: 0.75,
+          rowGap: 0.5,
+          minWidth: 0
+        }}
+      >
+        <Typography
+          component="span"
+          sx={{
+            fontFamily: 'var(--font-mono)',
+            fontSize: '0.8125rem',
+            fontWeight: 600,
+            color: highlighted ? 'info.main' : 'text.primary',
+            wordBreak: 'break-word'
+          }}
+        >
+          {name}
+        </Typography>
+        <TypeBadge label={output.type} />
+        {output.primary && <AccentBadge label={wrapperCopy.primary} tone="primary" />}
+      </Box>
+
+      <Typography
+        variant="body2"
+        color="text.secondary"
+        sx={{
+          fontFamily: 'var(--font-mono)',
+          fontSize: '0.78rem',
+          minWidth: 0,
+          flex: 1,
+          overflowWrap: 'anywhere'
+        }}
+      >
+        {output.path}
+      </Typography>
+    </Box>
+  )
+}
+
+function SectionHeading({
+  title,
+  count,
+  extra
+}: {
+  title: string
+  count?: number
+  extra?: React.ReactNode
+}): React.JSX.Element {
+  return (
+    <Stack
+      direction="row"
+      spacing={1}
+      sx={{
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        mb: 1.25,
+        flexWrap: 'wrap',
+        rowGap: 1
+      }}
+    >
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+        <Typography variant="h6" sx={{ fontWeight: 700 }}>
+          {title}
+        </Typography>
+        {count !== undefined && count > 0 && (
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{
+              px: 0.75,
+              py: 0.15,
+              borderRadius: '999px',
+              bgcolor: 'action.hover',
+              fontVariantNumeric: 'tabular-nums',
+              fontWeight: 600
+            }}
+          >
+            {count}
+          </Typography>
+        )}
+      </Stack>
+      {extra}
+    </Stack>
   )
 }
 
 /** The wrapper's declared contract: inputs, options and outputs. */
 export function WrapperContractSections({
-  manifest
+  manifest,
+  highlightedParamKey = null,
+  onHoverParamKey
 }: {
   manifest: WrapperCompositionManifest
+  highlightedParamKey?: string | null
+  onHoverParamKey?: (paramKey: string | null) => void
 }): React.JSX.Element {
   useUiLanguage()
-  const params = Object.entries(manifest.params)
-  const inputs = params.filter(([, param]) => param.kind === 'input')
-  const options = params.filter(([, param]) => param.kind === 'option')
-  const outputs = Object.entries(manifest.outputs)
+  const [optionsQuery, setOptionsQuery] = useState('')
+  const [optionsExpanded, setOptionsExpanded] = useState(false)
+
+  const params = useMemo(() => Object.entries(manifest.params), [manifest.params])
+  const inputs = useMemo(() => params.filter(([, param]) => param.kind === 'input'), [params])
+  const options = useMemo(() => params.filter(([, param]) => param.kind === 'option'), [params])
+  const outputs = useMemo(() => Object.entries(manifest.outputs), [manifest.outputs])
+
+  const filteredOptions = useMemo(() => {
+    const q = optionsQuery.trim().toLowerCase()
+    if (!q) return options
+    return options.filter(
+      ([key, param]) =>
+        key.toLowerCase().includes(q) ||
+        param.type.toLowerCase().includes(q) ||
+        (param.description?.toLowerCase().includes(q) ?? false)
+    )
+  }, [options, optionsQuery])
+
+  const canCollapseOptions = options.length > COLLAPSED_OPTIONS_LIMIT && !optionsQuery.trim()
+  const visibleOptions =
+    canCollapseOptions && !optionsExpanded
+      ? filteredOptions.slice(0, COLLAPSED_OPTIONS_LIMIT)
+      : filteredOptions
+
   return (
     <>
-      <Typography variant="h6" sx={{ fontWeight: 700, mb: 1 }}>
-        {wrapperCopy.inputs}
-      </Typography>
+      <SectionHeading title={wrapperCopy.inputs} count={inputs.length} />
       {inputs.length === 0 ? (
         <Typography variant="body2" color="text.secondary">
           {wrapperCopy.none}
         </Typography>
       ) : (
-        inputs.map(([key, param]) => <ParamLine key={key} name={key} param={param} />)
+        <Box
+          sx={{
+            border: '1px solid',
+            borderColor: 'divider',
+            borderRadius: 1.5,
+            overflow: 'hidden',
+            bgcolor: 'background.paper'
+          }}
+        >
+          {inputs.map(([key, param]) => {
+            const scopedKey = `input:${key}`
+            return (
+              <ParamRow
+                key={key}
+                name={key}
+                param={param}
+                highlighted={highlightedParamKey === scopedKey}
+                onMouseEnter={onHoverParamKey ? () => onHoverParamKey(scopedKey) : undefined}
+                onMouseLeave={onHoverParamKey ? () => onHoverParamKey(null) : undefined}
+              />
+            )
+          })}
+        </Box>
       )}
 
       {options.length > 0 && (
-        <>
-          <Typography variant="h6" sx={{ fontWeight: 700, mt: 3, mb: 1 }}>
-            {wrapperCopy.options}
-          </Typography>
-          {options.map(([key, param]) => (
-            <ParamLine key={key} name={key} param={param} />
-          ))}
-        </>
+        <Box sx={{ mt: 3.5 }}>
+          <SectionHeading
+            title={wrapperCopy.options}
+            count={options.length}
+            extra={
+              options.length > COLLAPSED_OPTIONS_LIMIT ? (
+                <Box
+                  sx={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 0.75,
+                    px: 1,
+                    py: 0.3,
+                    borderRadius: 1,
+                    border: '1px solid',
+                    borderColor: 'divider',
+                    bgcolor: 'background.paper',
+                    width: { xs: '100%', sm: 210 }
+                  }}
+                >
+                  <FiSearch size={13} style={{ opacity: 0.55, flexShrink: 0 }} />
+                  <InputBase
+                    value={optionsQuery}
+                    onChange={(event) => setOptionsQuery(event.target.value)}
+                    placeholder={wrapperCopy.searchOptions}
+                    inputProps={{ 'aria-label': wrapperCopy.searchOptions }}
+                    sx={{ fontSize: '0.78rem', flex: 1, '& input': { p: 0 } }}
+                  />
+                </Box>
+              ) : null
+            }
+          />
+          {visibleOptions.length === 0 ? (
+            <Typography variant="body2" color="text.secondary">
+              {wrapperCopy.noMatchingOptions}
+            </Typography>
+          ) : (
+            <Box
+              sx={{
+                border: '1px solid',
+                borderColor: 'divider',
+                borderRadius: 1.5,
+                overflow: 'hidden',
+                bgcolor: 'background.paper'
+              }}
+            >
+              {visibleOptions.map(([key, param]) => (
+                <ParamRow key={key} name={key} param={param} />
+              ))}
+              {canCollapseOptions && (
+                <Box
+                  sx={{
+                    borderTop: '1px solid',
+                    borderColor: 'divider',
+                    px: 1.5,
+                    py: 0.5,
+                    display: 'flex',
+                    justifyContent: 'center',
+                    bgcolor: 'action.hover'
+                  }}
+                >
+                  <Button
+                    size="small"
+                    variant="text"
+                    onClick={() => setOptionsExpanded((prev) => !prev)}
+                    endIcon={
+                      optionsExpanded ? <FiChevronUp size={14} /> : <FiChevronDown size={14} />
+                    }
+                    sx={{ textTransform: 'none', fontSize: '0.78rem', fontWeight: 600 }}
+                  >
+                    {optionsExpanded
+                      ? wrapperCopy.collapseOptions
+                      : wrapperCopy.showAllOptions(options.length)}
+                  </Button>
+                </Box>
+              )}
+            </Box>
+          )}
+        </Box>
       )}
 
-      <Typography variant="h6" sx={{ fontWeight: 700, mt: 3, mb: 1 }}>
-        {wrapperCopy.outputs}
-      </Typography>
-      {outputs.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">
-          {wrapperCopy.none}
-        </Typography>
-      ) : (
-        outputs.map(([key, output]) => (
-          <Typography key={key} variant="body2" color="text.secondary">
-            {key} — {output.path}
-            {output.primary ? wrapperCopy.primarySuffix : ''}
+      <Box sx={{ mt: 3.5 }}>
+        <SectionHeading title={wrapperCopy.outputs} count={outputs.length} />
+        {outputs.length === 0 ? (
+          <Typography variant="body2" color="text.secondary">
+            {wrapperCopy.none}
           </Typography>
-        ))
-      )}
+        ) : (
+          <Box
+            sx={{
+              border: '1px solid',
+              borderColor: 'divider',
+              borderRadius: 1.5,
+              overflow: 'hidden',
+              bgcolor: 'background.paper'
+            }}
+          >
+            {outputs.map(([key, output]) => {
+              const scopedKey = `output:${key}`
+              return (
+                <OutputRow
+                  key={key}
+                  name={key}
+                  output={output}
+                  highlighted={highlightedParamKey === scopedKey}
+                  onMouseEnter={onHoverParamKey ? () => onHoverParamKey(scopedKey) : undefined}
+                  onMouseLeave={onHoverParamKey ? () => onHoverParamKey(null) : undefined}
+                />
+              )
+            })}
+          </Box>
+        )}
+      </Box>
     </>
   )
 }

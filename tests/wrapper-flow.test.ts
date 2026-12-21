@@ -93,3 +93,42 @@ test('buildWrapperParamsFlowGraph falls back to generic Inputs/Outputs labels wh
     ['Inputs', 'toy', 'Outputs']
   )
 })
+
+test('buildWrapperParamsFlowGraph vertically centers outputs relative to the wrapper node when counts differ', () => {
+  const graph = buildWrapperParamsFlowGraph({
+    name: 'nf-core/scrnaseq',
+    inputLabels: ['input', 'fasta', 'gtf', 'genome'],
+    outputLabels: ['results']
+  })
+  const wrapperNode = graph.nodes.find((node) => node.id === 'wrapper')!
+  const outputNode = graph.nodes.find((node) => node.id === 'out-0')!
+  assert.equal(outputNode.position.y, wrapperNode.position.y)
+})
+
+test('buildWrapperParamsFlowGraph namespaces identical input and output keys so hover linkage never collides', () => {
+  const graph = buildWrapperParamsFlowGraph({
+    name: 'fastp',
+    inputLabels: ['reads'],
+    outputLabels: ['reads', 'reports']
+  })
+  const inputNode = graph.nodes.find((node) => node.id === 'in-0')!
+  const outputNode = graph.nodes.find((node) => node.id === 'out-0')!
+  assert.equal(inputNode.data.paramKey, 'input:reads')
+  assert.equal(outputNode.data.paramKey, 'output:reads')
+  assert.notEqual(inputNode.data.paramKey, outputNode.data.paramKey)
+})
+
+test('buildWrapperParamsFlowGraph expands column spacing for long module names so nodes never overlap', () => {
+  const graph = buildWrapperParamsFlowGraph({
+    name: 'AnnData subset by barcodes',
+    inputLabels: ['anndata', 'barcodes'],
+    outputLabels: ['h5ad']
+  })
+  const wrapperNode = graph.nodes.find((node) => node.id === 'wrapper')!
+  const outputNode = graph.nodes.find((node) => node.id === 'out-0')!
+  const estimatedCenterWidth = Math.ceil('AnnData subset by barcodes'.length * 8.4 + 40)
+  assert.ok(
+    outputNode.position.x >= wrapperNode.position.x + estimatedCenterWidth + 48,
+    `expected output column (${outputNode.position.x}) to clear center node right edge (${wrapperNode.position.x + estimatedCenterWidth})`
+  )
+})

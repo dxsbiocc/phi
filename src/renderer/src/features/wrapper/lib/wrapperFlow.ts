@@ -28,6 +28,16 @@ export interface WrapperFlowNodeData extends Record<string, unknown> {
   kind: WrapperFlowNodeKind
   /** Only meaningful for `kind: "step"` nodes; `io` nodes are always `undefined`. */
   state?: WrapperStepState
+  /** Semantic DAG position for definition mode: entry (in-degree 0) or terminal (out-degree 0). */
+  dagRole?: 'entry' | 'terminal'
+  /** Optional schema type badge for I/O nodes (e.g., `csv`, `fasta`). */
+  paramType?: string
+  /** Optional required flag for input I/O nodes. */
+  required?: boolean
+  /** Optional primary flag for output I/O nodes. */
+  primary?: boolean
+  /** Original param/output key for hover linkage with contract rows. */
+  paramKey?: string
 }
 
 export type WrapperFlowNode = Node<WrapperFlowNodeData>
@@ -132,10 +142,34 @@ export function buildWrapperFlowGraph(
   return buildFallbackGraph(source)
 }
 
+export interface WrapperFlowIoItem {
+  label: string
+  paramKey?: string
+  paramType?: string
+  required?: boolean
+  primary?: boolean
+}
+
 export interface WrapperParamsFlowSource {
   name: string
   inputLabels: string[]
   outputLabels: string[]
+  inputItems?: WrapperFlowIoItem[]
+  outputItems?: WrapperFlowIoItem[]
+}
+
+const IO_COLUMN_GAP = 72
+const IO_ROW_HEIGHT = 74
+
+function estimateIoNodeWidth(item: WrapperFlowIoItem): number {
+  const labelWidth = item.label.length * 8.4
+  const typeWidth = item.paramType ? item.paramType.length * 7.2 + 22 : 0
+  const dotWidth = item.required ? 14 : 0
+  return Math.max(128, Math.ceil(labelWidth + typeWidth + dotWidth + 36))
+}
+
+function estimateCenterNodeWidth(label: string): number {
+  return Math.max(140, Math.ceil(label.length * 8.4 + 40))
 }
 
 /**
@@ -150,37 +184,68 @@ export interface WrapperParamsFlowSource {
  * someone what THIS WRAPPER actually takes.
  */
 export function buildWrapperParamsFlowGraph(source: WrapperParamsFlowSource): WrapperFlowGraph {
-  const inputs = source.inputLabels.length > 0 ? source.inputLabels : [wrapperCopy.inputs]
-  const outputs = source.outputLabels.length > 0 ? source.outputLabels : [wrapperCopy.outputs]
+  const inputs: WrapperFlowIoItem[] =
+    source.inputItems && source.inputItems.length > 0
+      ? source.inputItems
+      : source.inputLabels.length > 0
+        ? source.inputLabels.map((label) => ({ label, paramKey: `input:${label}` }))
+        : [{ label: wrapperCopy.inputs }]
+  const outputs: WrapperFlowIoItem[] =
+    source.outputItems && source.outputItems.length > 0
+      ? source.outputItems
+      : source.outputLabels.length > 0
+        ? source.outputLabels.map((label) => ({ label, paramKey: `output:${label}` }))
+        : [{ label: wrapperCopy.outputs }]
 
   const nodes: WrapperFlowNode[] = []
   const edges: Edge[] = []
 
-  inputs.forEach((label, index) => {
+  const maxInputWidth = Math.max(...inputs.map(estimateIoNodeWidth))
+  const wrapperWidth = estimateCenterNodeWidth(source.name)
+  const wrapperX = maxInputWidth + IO_COLUMN_GAP
+  const outputX = wrapperX + wrapperWidth + IO_COLUMN_GAP
+
+  const maxCount = Math.max(inputs.length, outputs.length)
+  const wrapperY = ((maxCount - 1) * IO_ROW_HEIGHT) / 2
+  const inputOffsetY = ((maxCount - inputs.length) * IO_ROW_HEIGHT) / 2
+  const outputOffsetY = ((maxCount - outputs.length) * IO_ROW_HEIGHT) / 2
+
+  inputs.forEach((item, index) => {
     const id = `in-${index}`
     nodes.push({
       id,
-      position: { x: 0, y: index * ROW_HEIGHT },
-      data: { label, kind: 'io' },
+      position: { x: 0, y: inputOffsetY + index * IO_ROW_HEIGHT },
+      data: {
+        label: item.label,
+        kind: 'io',
+        ...(item.paramKey ? { paramKey: item.paramKey } : {}),
+        ...(item.paramType ? { paramType: item.paramType } : {}),
+        ...(item.required ? { required: true } : {})
+      },
       type: 'input'
     })
     edges.push({ id: `${id}->wrapper`, source: id, target: 'wrapper' })
   })
 
-  const wrapperY = ((Math.max(inputs.length, outputs.length) - 1) * ROW_HEIGHT) / 2
   nodes.push({
     id: 'wrapper',
-    position: { x: COLUMN_WIDTH, y: wrapperY },
+    position: { x: wrapperX, y: wrapperY },
     data: { label: source.name, kind: 'step', state: 'pending' },
     type: 'default'
   })
 
-  outputs.forEach((label, index) => {
+  outputs.forEach((item, index) => {
     const id = `out-${index}`
     nodes.push({
       id,
-      position: { x: COLUMN_WIDTH * 2, y: index * ROW_HEIGHT },
-      data: { label, kind: 'io' },
+      position: { x: outputX, y: outputOffsetY + index * IO_ROW_HEIGHT },
+      data: {
+        label: item.label,
+        kind: 'io',
+        ...(item.paramKey ? { paramKey: item.paramKey } : {}),
+        ...(item.paramType ? { paramType: item.paramType } : {}),
+        ...(item.primary ? { primary: true } : {})
+      },
       type: 'output'
     })
     edges.push({ id: `wrapper->${id}`, source: 'wrapper', target: id })
