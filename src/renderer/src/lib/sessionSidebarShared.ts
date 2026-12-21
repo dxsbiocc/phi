@@ -11,6 +11,12 @@ export const restrictToVerticalAxis: Modifier = ({ transform }) => ({
 
 export const VERTICAL_AXIS_MODIFIERS: Modifier[] = [restrictToVerticalAxis]
 
+// Restrict dnd-kit auto-scroll to the vertical axis so dragging horizontally
+// across the narrow sidebar never triggers 200Hz horizontal scroll polling.
+export const SIDEBAR_AUTO_SCROLL_OPTIONS = {
+  threshold: { x: 0, y: 0.15 }
+} as const
+
 export const DRAG_DELETE_OUTSIDE_MARGIN_PX = 48
 
 export function isPointOutsideDragDeleteBounds(

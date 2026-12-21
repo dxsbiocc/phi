@@ -123,6 +123,7 @@ import type { LocalPathKind } from './components/MarkdownContent'
 import { usePhiPlugins, type PhiPluginDisplayItem } from './features/phi-plugin/hooks/usePhiPlugins'
 import { pluginCopy } from './features/phi-plugin/lib/pluginCopy'
 import { useWrapperCatalog } from './features/wrapper/hooks/useWrapperCatalog'
+import { startHorizontalResizeDrag } from './lib/horizontalResizeDrag'
 import { wrapperResultBelongsToProject } from './features/wrapper/lib/resultFiles'
 import { useSkillCatalog } from './features/skill/hooks/useSkillCatalog'
 import { useMcpServerCatalog } from './features/mcp/hooks/useMcpServerCatalog'
@@ -3829,31 +3830,24 @@ function App(): React.JSX.Element {
     [closeRemovedResourceTab, refreshMcpServers, showSnackbar]
   )
 
+  const sidebarResizeCancelRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => sidebarResizeCancelRef.current?.(), [])
+
   const onStartSidebarResize = useCallback(
     (event: MouseEvent<HTMLDivElement>): void => {
-      event.preventDefault()
-
-      const onMouseMove = (moveEvent: globalThis.MouseEvent): void => {
-        const nextWidth = Math.min(
-          maxNavigationPaneWidth,
-          Math.max(minNavigationPaneWidth, moveEvent.clientX - activityBarWidth)
-        )
-        setSidebarWidth(nextWidth)
-      }
-
-      const onMouseUp = (): void => {
-        document.removeEventListener('mousemove', onMouseMove)
-        document.removeEventListener('mouseup', onMouseUp)
-        document.body.style.cursor = ''
-        document.body.style.userSelect = ''
-      }
-
-      document.body.style.cursor = 'col-resize'
-      document.body.style.userSelect = 'none'
-      document.addEventListener('mousemove', onMouseMove)
-      document.addEventListener('mouseup', onMouseUp)
+      sidebarResizeCancelRef.current?.()
+      sidebarResizeCancelRef.current = startHorizontalResizeDrag({
+        event,
+        initialWidth: sidebarWidth,
+        computeWidth: (clientX) =>
+          Math.min(
+            maxNavigationPaneWidth,
+            Math.max(minNavigationPaneWidth, clientX - activityBarWidth)
+          ),
+        onWidthChange: setSidebarWidth
+      })
     },
-    [setSidebarWidth]
+    [setSidebarWidth, sidebarWidth]
   )
 
   const onSelectWorkspaceSidebarMode = useCallback(

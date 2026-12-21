@@ -24,7 +24,13 @@ export function useSidebarDragOutDelete(boundsRef: RefObject<HTMLElement | null>
     setDragDeleteId(null)
   }, [])
 
-  useEffect(() => stopTracking, [stopTracking])
+  useEffect(
+    () => () => {
+      cleanupRef.current?.()
+      cleanupRef.current = null
+    },
+    []
+  )
 
   const handleDragStart = useCallback(
     (event: DragStartEvent): void => {
@@ -36,21 +42,37 @@ export function useSidebarDragOutDelete(boundsRef: RefObject<HTMLElement | null>
 
       if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
 
-      const onPointerMove = (moveEvent: PointerEvent): void => {
-        const bounds = boundsRef.current?.getBoundingClientRect()
-        if (!bounds) return
-        const nextOutside = isPointOutsideDragDeleteBounds(
-          { x: moveEvent.clientX, y: moveEvent.clientY },
-          bounds
-        )
-        if (nextOutside === outsideRef.current) return
-        outsideRef.current = nextOutside
-        setDragDeleteId(nextOutside ? activeIdRef.current : null)
+      // Measure once at drag start instead of calling getBoundingClientRect()
+      // on every pointermove (which forces synchronous layout after transform
+      // writes and causes 60-120Hz layout thrashing).
+      const cachedBounds = boundsRef.current?.getBoundingClientRect() ?? null
+      const onPointerMove = cachedBounds
+        ? (moveEvent: PointerEvent): void => {
+            const nextOutside = isPointOutsideDragDeleteBounds(
+              { x: moveEvent.clientX, y: moveEvent.clientY },
+              cachedBounds
+            )
+            if (nextOutside === outsideRef.current) return
+            outsideRef.current = nextOutside
+            setDragDeleteId(nextOutside ? activeIdRef.current : null)
+          }
+        : null
+
+      // Ensure drag UI state (pointer-events suppression, floating overlay)
+      // never stays stuck if the window loses focus mid-drag.
+      const onWindowBlur = (): void => {
+        stopTracking()
       }
 
-      window.addEventListener('pointermove', onPointerMove, { passive: true })
+      if (onPointerMove) {
+        window.addEventListener('pointermove', onPointerMove, { passive: true })
+      }
+      window.addEventListener('blur', onWindowBlur)
       cleanupRef.current = () => {
-        window.removeEventListener('pointermove', onPointerMove)
+        if (onPointerMove) {
+          window.removeEventListener('pointermove', onPointerMove)
+        }
+        window.removeEventListener('blur', onWindowBlur)
       }
     },
     [boundsRef, stopTracking]

@@ -643,16 +643,28 @@ export default function NotebookCanvas({
       )
     }
 
+    let anchorRafId = 0
+    const scheduleFloatingActionAnchor = (): void => {
+      if (anchorRafId !== 0) return
+      anchorRafId = window.requestAnimationFrame(() => {
+        anchorRafId = 0
+        updateFloatingActionAnchor()
+      })
+    }
+
     updateFloatingActionAnchor()
     const canvas = notebookCanvasRef.current
     const resizeObserver =
-      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateFloatingActionAnchor)
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(scheduleFloatingActionAnchor)
     if (canvas) resizeObserver?.observe(canvas)
-    window.addEventListener('resize', updateFloatingActionAnchor)
+    window.addEventListener('resize', scheduleFloatingActionAnchor, { passive: true })
 
     return () => {
+      if (anchorRafId !== 0) window.cancelAnimationFrame(anchorRafId)
       resizeObserver?.disconnect()
-      window.removeEventListener('resize', updateFloatingActionAnchor)
+      window.removeEventListener('resize', scheduleFloatingActionAnchor)
     }
   }, [])
 

@@ -1,6 +1,15 @@
 import { analysisCopy } from './lib/analysisUiCopy'
 import { useUiLanguage } from '../../lib/i18n'
-import { useCallback, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode
+} from 'react'
+import { startHorizontalResizeDrag } from '../../lib/horizontalResizeDrag'
 import { Box } from '@mui/material'
 import { type Theme } from '@mui/material/styles'
 import { LeftRail, type LeftPanel } from './components/AnalysisLeftRail'
@@ -304,28 +313,19 @@ export default function AnalysisView({
     setSelectedNotebookPath(null)
     onCloseNotebook?.()
   }
+  const leftResizeCancelRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => leftResizeCancelRef.current?.(), [])
+
   const onStartLeftResize = useCallback(
     (event: MouseEvent<HTMLDivElement>): void => {
-      event.preventDefault()
-
-      const startX = event.clientX
-      const startWidth = leftWidth
-      const onMouseMove = (moveEvent: globalThis.MouseEvent): void => {
-        const delta = moveEvent.clientX - startX
-        setLeftWidth(Math.min(maxLeftRailWidth, Math.max(minLeftRailWidth, startWidth + delta)))
-      }
-
-      const onMouseUp = (): void => {
-        document.removeEventListener('mousemove', onMouseMove)
-        document.removeEventListener('mouseup', onMouseUp)
-        document.body.style.cursor = ''
-        document.body.style.userSelect = ''
-      }
-
-      document.body.style.cursor = 'col-resize'
-      document.body.style.userSelect = 'none'
-      document.addEventListener('mousemove', onMouseMove)
-      document.addEventListener('mouseup', onMouseUp)
+      leftResizeCancelRef.current?.()
+      leftResizeCancelRef.current = startHorizontalResizeDrag({
+        event,
+        initialWidth: leftWidth,
+        computeWidth: (clientX, startX) =>
+          Math.min(maxLeftRailWidth, Math.max(minLeftRailWidth, leftWidth + (clientX - startX))),
+        onWidthChange: setLeftWidth
+      })
     },
     [leftWidth]
   )

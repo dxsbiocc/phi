@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type MouseEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
+import { startHorizontalResizeDrag } from '../horizontalResizeDrag'
 
 import {
   closeWorkspaceSidePanelMode,
@@ -49,25 +50,17 @@ function beginSidePanelResize(
   event: MouseEvent<HTMLDivElement>,
   startWidth: number,
   applyWidth: (width: number) => void
-): void {
-  event.preventDefault()
-  const startX = event.clientX
-  const onMouseMove = (moveEvent: globalThis.MouseEvent): void => {
-    const delta = moveEvent.clientX - startX
-    applyWidth(
-      Math.min(maxWorkspaceSidePanelWidth, Math.max(minWorkspaceSidePanelWidth, startWidth - delta))
-    )
-  }
-  const onMouseUp = (): void => {
-    document.removeEventListener('mousemove', onMouseMove)
-    document.removeEventListener('mouseup', onMouseUp)
-    document.body.style.cursor = ''
-    document.body.style.userSelect = ''
-  }
-  document.body.style.cursor = 'col-resize'
-  document.body.style.userSelect = 'none'
-  document.addEventListener('mousemove', onMouseMove)
-  document.addEventListener('mouseup', onMouseUp)
+): () => void {
+  return startHorizontalResizeDrag({
+    event,
+    initialWidth: startWidth,
+    computeWidth: (clientX, startX) =>
+      Math.min(
+        maxWorkspaceSidePanelWidth,
+        Math.max(minWorkspaceSidePanelWidth, startWidth - (clientX - startX))
+      ),
+    onWidthChange: applyWidth
+  })
 }
 
 export type WorkspaceSidePanelController = {
@@ -104,9 +97,22 @@ export function useWorkspaceSidePanel(options: {
   const [treeRevision, setTreeRevision] = useState(0)
 
   useEffect(() => {
-    const onResize = (): void => setViewport(readViewportSize())
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
+    let rafId = 0
+    const onResize = (): void => {
+      if (rafId !== 0) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0
+        const next = readViewportSize()
+        setViewport((previous) =>
+          previous.width === next.width && previous.height === next.height ? previous : next
+        )
+      })
+    }
+    window.addEventListener('resize', onResize, { passive: true })
+    return () => {
+      if (rafId !== 0) window.cancelAnimationFrame(rafId)
+      window.removeEventListener('resize', onResize)
+    }
   }, [])
 
   const canSplit = viewport.width >= splitViewportWidth && viewport.height >= splitViewportHeight
@@ -156,8 +162,14 @@ export function useWorkspaceSidePanel(options: {
   const refreshTree = useCallback((): void => {
     setTreeRevision((value) => value + 1)
   }, [])
+  const resizeCancelRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => resizeCancelRef.current?.(), [])
+
   const startResize = useCallback(
-    (event: MouseEvent<HTMLDivElement>): void => beginSidePanelResize(event, width, setWidth),
+    (event: MouseEvent<HTMLDivElement>): void => {
+      resizeCancelRef.current?.()
+      resizeCancelRef.current = beginSidePanelResize(event, width, setWidth)
+    },
     [width]
   )
 

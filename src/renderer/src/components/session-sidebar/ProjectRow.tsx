@@ -4,6 +4,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type HTMLAttributes,
@@ -12,7 +13,6 @@ import {
 import {
   closestCenter,
   DndContext,
-  DragOverlay,
   PointerSensor,
   useSensor,
   useSensors,
@@ -41,6 +41,7 @@ import {
   plainSidebarRowSx,
   ROW_LABEL_FONT_SIZE,
   ROW_META_FONT_SIZE,
+  SIDEBAR_AUTO_SCROLL_OPTIONS,
   sessionTitle
 } from '../../lib/sessionSidebarShared'
 import { useSessionBackgroundActivity } from '../../features/jobs/hooks/useBackgroundJobsData'
@@ -53,7 +54,11 @@ import { loadProjectSessionsCached, shouldPrefetchProjectSessions } from './proj
 import { ProjectHoverCard } from './ProjectHoverCard'
 import { projectRowMetaLabel } from './projectHoverDetails'
 import { SessionRow } from './SessionRow'
-import { SidebarDragOverlayCard, SortableSessionRow } from './SortableSidebarRows'
+import {
+  SidebarDragOverlay,
+  SidebarDragOverlayCard,
+  SortableSessionRow
+} from './SortableSidebarRows'
 
 const AddCommentIcon = PhiIcons.action.addSession
 const ExpandMoreIcon = PhiIcons.action.expand
@@ -99,6 +104,7 @@ type ProjectRowProps = {
   onPreviewInteractionChange?: (active: boolean) => void
   dragHandleProps?: HTMLAttributes<HTMLElement>
   sidebarBoundsRef?: RefObject<HTMLElement | null>
+  suppressHover?: boolean
 }
 
 function projectRowPropsMatch(left: ProjectRowProps, right: ProjectRowProps): boolean {
@@ -116,7 +122,8 @@ function projectRowPropsMatch(left: ProjectRowProps, right: ProjectRowProps): bo
     left.onFetchSessions === right.onFetchSessions &&
     left.getSessionRuntimeState === right.getSessionRuntimeState &&
     left.dragHandleProps === right.dragHandleProps &&
-    left.sidebarBoundsRef === right.sidebarBoundsRef
+    left.sidebarBoundsRef === right.sidebarBoundsRef &&
+    left.suppressHover === right.suppressHover
   )
 }
 
@@ -139,7 +146,8 @@ function ProjectRowImpl({
   compactHoverPreview = false,
   onPreviewInteractionChange,
   dragHandleProps,
-  sidebarBoundsRef
+  sidebarBoundsRef,
+  suppressHover = false
 }: ProjectRowProps): React.JSX.Element {
   recordProjectRowRender()
   useUiLanguage()
@@ -160,25 +168,42 @@ function ProjectRowImpl({
   const isRemote = project.location?.kind === 'ssh'
   const rowMetaLabel = projectRowMetaLabel(project)
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }))
-  const sourceSessions = searchSessions ?? sessions ?? []
   const sessionsReady = searchSessions !== undefined || sessions !== null
-  const orderedSessions = orderSessionsForDisplay(
-    sourceSessions.map((session) =>
-      withSessionBackgroundActivity(
-        {
-          ...session,
-          ...getSessionRuntimeState?.(session.path, project.workingDirectory, session.phiSessionId)
-        },
-        sessionBackgroundActivity
+  const orderedSessions = useMemo(() => {
+    const sourceSessions = searchSessions ?? sessions ?? []
+    return orderSessionsForDisplay(
+      sourceSessions.map((session) =>
+        withSessionBackgroundActivity(
+          {
+            ...session,
+            ...getSessionRuntimeState?.(
+              session.path,
+              project.workingDirectory,
+              session.phiSessionId
+            )
+          },
+          sessionBackgroundActivity
+        )
       )
     )
-  )
+  }, [
+    getSessionRuntimeState,
+    project.workingDirectory,
+    searchSessions,
+    sessionBackgroundActivity,
+    sessions
+  ])
   const { pinnedSessions, unpinnedSessions, togglePinSession, reorderPinnedSessions } =
     usePinnedSessions(`project:${project.id}`, orderedSessions, {
       allowPrune: sessionsReady && !loadFailed && searchSessions === undefined
     })
+  const pinnedSessionIds = useMemo(
+    () => pinnedSessions.map((session) => sessionPinKey(session)),
+    [pinnedSessions]
+  )
   const canDragPinnedSessions =
     !compactHoverPreview && searchSessions === undefined && pinnedSessions.length > 0
+  const isPinnedDragging = pinnedDragOutDelete.activeDragId !== null
   const activeDraggedSession = pinnedDragOutDelete.activeDragId
     ? (pinnedSessions.find(
         (session) => sessionPinKey(session) === pinnedDragOutDelete.activeDragId
@@ -251,7 +276,7 @@ function ProjectRowImpl({
     <Box ref={fallbackBoundsRef}>
       <Tooltip
         describeChild
-        open={hoverDetailsOpen && menuAnchor === null}
+        open={hoverDetailsOpen && menuAnchor === null && !suppressHover}
         onOpen={() => setHoverDetailsOpen(true)}
         onClose={() => setHoverDetailsOpen(false)}
         placement="right"
@@ -498,7 +523,16 @@ function ProjectRowImpl({
       </Menu>
 
       {/* A small gap keeps the first session's fill from touching the project row. */}
-      <Collapse in={expanded} unmountOnExit sx={{ '& .MuiCollapse-wrapperInner': { pt: 0.75 } }}>
+      <Collapse
+        in={expanded}
+        unmountOnExit
+        sx={{
+          '& .MuiCollapse-wrapperInner': {
+            pt: 0.75,
+            pointerEvents: isPinnedDragging ? 'none' : undefined
+          }
+        }}
+      >
         {!sessionsReady && (
           <Typography
             variant="body2"
@@ -515,14 +549,12 @@ function ProjectRowImpl({
                 <DndContext
                   sensors={sensors}
                   collisionDetection={closestCenter}
+                  autoScroll={SIDEBAR_AUTO_SCROLL_OPTIONS}
                   onDragStart={pinnedDragOutDelete.handleDragStart}
                   onDragEnd={handlePinnedSessionDragEnd}
                   onDragCancel={pinnedDragOutDelete.handleDragCancel}
                 >
-                  <SortableContext
-                    items={pinnedSessions.map((session) => sessionPinKey(session))}
-                    strategy={verticalListSortingStrategy}
-                  >
+                  <SortableContext items={pinnedSessionIds} strategy={verticalListSortingStrategy}>
                     {pinnedSessions.map((session) => (
                       <SortableSessionRow
                         key={session.path}
@@ -542,7 +574,7 @@ function ProjectRowImpl({
                       />
                     ))}
                   </SortableContext>
-                  <DragOverlay dropAnimation={null} zIndex={1500}>
+                  <SidebarDragOverlay>
                     {activeDraggedSession ? (
                       <SidebarDragOverlayCard
                         kind="session"
@@ -552,7 +584,7 @@ function ProjectRowImpl({
                         }
                       />
                     ) : null}
-                  </DragOverlay>
+                  </SidebarDragOverlay>
                 </DndContext>
               ) : (
                 pinnedSessions.map((session) => (

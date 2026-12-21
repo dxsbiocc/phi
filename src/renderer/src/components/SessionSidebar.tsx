@@ -12,7 +12,6 @@ import {
 import {
   closestCenter,
   DndContext,
-  DragOverlay,
   PointerSensor,
   useSensor,
   useSensors,
@@ -27,11 +26,16 @@ import { ProjectRow } from './session-sidebar/ProjectRow'
 import { SessionDeleteDialogs } from './session-sidebar/SessionDeleteDialogs'
 import { SessionRow } from './session-sidebar/SessionRow'
 import {
+  SidebarDragOverlay,
   SidebarDragOverlayCard,
   SortableProjectRow,
   SortableSessionRow
 } from './session-sidebar/SortableSidebarRows'
-import { ROW_LABEL_FONT_SIZE, sessionTitle } from '../lib/sessionSidebarShared'
+import {
+  ROW_LABEL_FONT_SIZE,
+  SIDEBAR_AUTO_SCROLL_OPTIONS,
+  sessionTitle
+} from '../lib/sessionSidebarShared'
 import { orderSessionsForDisplay, sessionPinKey } from '../lib/sessionOrder'
 import { usePinnedSessions } from '../lib/usePinnedSessions'
 import { useSidebarDragOutDelete } from '../lib/useSidebarDragOutDelete'
@@ -152,26 +156,37 @@ function SessionSidebar({
     activeCwd,
     activeProjectId
   )
-  const orderedSessions = orderSessionsForDisplay(
-    sessions.map((session) =>
-      withSessionBackgroundActivity(
-        {
-          ...session,
-          ...getSessionRuntimeState?.(session.path, activeCwd, session.phiSessionId)
-        },
-        sessionBackgroundActivity
-      )
-    )
+  const orderedSessions = useMemo(
+    () =>
+      orderSessionsForDisplay(
+        sessions.map((session) =>
+          withSessionBackgroundActivity(
+            {
+              ...session,
+              ...getSessionRuntimeState?.(session.path, activeCwd, session.phiSessionId)
+            },
+            sessionBackgroundActivity
+          )
+        )
+      ),
+    [activeCwd, getSessionRuntimeState, sessionBackgroundActivity, sessions]
   )
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }))
   const { pinnedSessions, unpinnedSessions, togglePinSession, reorderPinnedSessions } =
     usePinnedSessions(CONVERSATION_PIN_SCOPE, orderedSessions, {
       allowPrune: sessions.length > 0
     })
+  const projectIds = useMemo(() => projects.map((project) => project.id), [projects])
+  const pinnedSessionIds = useMemo(
+    () => pinnedSessions.map((session) => sessionPinKey(session)),
+    [pinnedSessions]
+  )
   const canDragProjects = !compactHoverPreview && projects.length > 0 && Boolean(onReorderProjects)
   const canDragPinnedSessions = !compactHoverPreview && pinnedSessions.length > 0
   const projectDragOutDelete = useSidebarDragOutDelete(listRef)
   const pinnedSessionDragOutDelete = useSidebarDragOutDelete(listRef)
+  const isSidebarDragging =
+    projectDragOutDelete.activeDragId !== null || pinnedSessionDragOutDelete.activeDragId !== null
   const activeDraggedProject = projectDragOutDelete.activeDragId
     ? (projects.find((project) => project.id === projectDragOutDelete.activeDragId) ?? null)
     : null
@@ -372,6 +387,10 @@ function SessionSidebar({
           maxHeight: compactHoverPreview ? HOVER_PREVIEW_LIST_MAX_HEIGHT : undefined,
           overflowX: 'hidden',
           overflowY: 'auto',
+          // Disable pointer hit-testing on child rows during drag (not on the
+          // List itself) so wheel scrolling still works while :hover/Tooltips
+          // on underlying rows stay completely silent.
+          ...(isSidebarDragging && { '& > *': { pointerEvents: 'none' } }),
           pl: compactHoverPreview ? 1 : 0.5,
           pr: compactHoverPreview ? 1 : 1.5,
           pb: 1,
@@ -384,14 +403,12 @@ function SessionSidebar({
             <DndContext
               sensors={sensors}
               collisionDetection={closestCenter}
+              autoScroll={SIDEBAR_AUTO_SCROLL_OPTIONS}
               onDragStart={projectDragOutDelete.handleDragStart}
               onDragEnd={handleProjectDragEnd}
               onDragCancel={projectDragOutDelete.handleDragCancel}
             >
-              <SortableContext
-                items={projects.map((project) => project.id)}
-                strategy={verticalListSortingStrategy}
-              >
+              <SortableContext items={projectIds} strategy={verticalListSortingStrategy}>
                 {projects.map((project) => (
                   <SortableProjectRow
                     key={project.id}
@@ -420,7 +437,7 @@ function SessionSidebar({
                   />
                 ))}
               </SortableContext>
-              <DragOverlay dropAnimation={null} zIndex={1500}>
+              <SidebarDragOverlay>
                 {activeDraggedProject ? (
                   <SidebarDragOverlayCard
                     kind="project"
@@ -429,7 +446,7 @@ function SessionSidebar({
                     deleteArmed={projectDragOutDelete.dragDeleteId === activeDraggedProject.id}
                   />
                 ) : null}
-              </DragOverlay>
+              </SidebarDragOverlay>
             </DndContext>
           ) : (
             projects.map((project) => (
@@ -467,14 +484,12 @@ function SessionSidebar({
                 <DndContext
                   sensors={sensors}
                   collisionDetection={closestCenter}
+                  autoScroll={SIDEBAR_AUTO_SCROLL_OPTIONS}
                   onDragStart={pinnedSessionDragOutDelete.handleDragStart}
                   onDragEnd={handlePinnedSessionDragEnd}
                   onDragCancel={pinnedSessionDragOutDelete.handleDragCancel}
                 >
-                  <SortableContext
-                    items={pinnedSessions.map((session) => sessionPinKey(session))}
-                    strategy={verticalListSortingStrategy}
-                  >
+                  <SortableContext items={pinnedSessionIds} strategy={verticalListSortingStrategy}>
                     {pinnedSessions.map((session) => (
                       <SortableSessionRow
                         key={session.path}
@@ -496,7 +511,7 @@ function SessionSidebar({
                       />
                     ))}
                   </SortableContext>
-                  <DragOverlay dropAnimation={null} zIndex={1500}>
+                  <SidebarDragOverlay>
                     {activeDraggedSession ? (
                       <SidebarDragOverlayCard
                         kind="session"
@@ -507,7 +522,7 @@ function SessionSidebar({
                         }
                       />
                     ) : null}
-                  </DragOverlay>
+                  </SidebarDragOverlay>
                 </DndContext>
               ) : (
                 pinnedSessions.map((session) => (

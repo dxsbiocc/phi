@@ -51,6 +51,7 @@ interface AxisController {
   el: HTMLDivElement
   target: HTMLElement | null
   hideTimer: number
+  dragRafId: number
   hovering: boolean
   dragging: boolean
   dragStartPointer: number
@@ -201,10 +202,15 @@ function bindThumbInteractions(ctrl: AxisController): void {
     ctrl.el.setPointerCapture(event.pointerId)
   })
 
-  ctrl.el.addEventListener('pointermove', (event) => {
-    if (!ctrl.dragging || !ctrl.target || !ctrl.target.isConnected) return
+  let pendingDragPointer: number | null = null
+
+  const flushDrag = (): void => {
+    ctrl.dragRafId = 0
+    if (pendingDragPointer === null || !ctrl.dragging || !ctrl.target || !ctrl.target.isConnected) {
+      return
+    }
     const isVertical = ctrl.axis === 'vertical'
-    const delta = (isVertical ? event.clientY : event.clientX) - ctrl.dragStartPointer
+    const delta = pendingDragPointer - ctrl.dragStartPointer
     const nextScroll = Math.min(
       ctrl.dragMaxScroll,
       Math.max(0, ctrl.dragStartScroll + (delta / ctrl.dragScrollableTrack) * ctrl.dragMaxScroll)
@@ -215,9 +221,22 @@ function bindThumbInteractions(ctrl: AxisController): void {
       ctrl.target.scrollLeft = nextScroll
     }
     positionAxis(ctrl, ctrl.target)
+  }
+
+  ctrl.el.addEventListener('pointermove', (event) => {
+    if (!ctrl.dragging || !ctrl.target || !ctrl.target.isConnected) return
+    pendingDragPointer = ctrl.axis === 'vertical' ? event.clientY : event.clientX
+    if (ctrl.dragRafId === 0) {
+      ctrl.dragRafId = window.requestAnimationFrame(flushDrag)
+    }
   })
 
   const endDrag = (): void => {
+    if (ctrl.dragRafId !== 0) {
+      window.cancelAnimationFrame(ctrl.dragRafId)
+      flushDrag()
+    }
+    pendingDragPointer = null
     if (!ctrl.dragging) return
     ctrl.dragging = false
     if (!ctrl.hovering) {
@@ -235,6 +254,7 @@ export function initGlobalOverlayScrollbars(): () => void {
     el: createThumbElement('vertical'),
     target: null,
     hideTimer: 0,
+    dragRafId: 0,
     hovering: false,
     dragging: false,
     dragStartPointer: 0,
@@ -247,6 +267,7 @@ export function initGlobalOverlayScrollbars(): () => void {
     el: createThumbElement('horizontal'),
     target: null,
     hideTimer: 0,
+    dragRafId: 0,
     hovering: false,
     dragging: false,
     dragStartPointer: 0,
@@ -267,16 +288,14 @@ export function initGlobalOverlayScrollbars(): () => void {
     return true
   }
 
-  const onScroll = (event: Event): void => {
-    if (!ensureMounted()) return
-    const rawTarget = event.target
-    const el =
-      rawTarget instanceof HTMLElement
-        ? rawTarget
-        : rawTarget === document
-          ? document.documentElement
-          : null
-    if (!el || shouldSkipOverlayScrollbar(el)) return
+  let scrollRafId = 0
+  let pendingScrollTarget: HTMLElement | null = null
+
+  const flushScroll = (): void => {
+    scrollRafId = 0
+    const el = pendingScrollTarget
+    pendingScrollTarget = null
+    if (!el || !el.isConnected) return
 
     if (positionAxis(vertical, el)) {
       scheduleHide(vertical)
@@ -291,6 +310,23 @@ export function initGlobalOverlayScrollbars(): () => void {
     }
   }
 
+  const onScroll = (event: Event): void => {
+    if (!ensureMounted()) return
+    const rawTarget = event.target
+    const el =
+      rawTarget instanceof HTMLElement
+        ? rawTarget
+        : rawTarget === document
+          ? document.documentElement
+          : null
+    if (!el || shouldSkipOverlayScrollbar(el)) return
+
+    pendingScrollTarget = el
+    if (scrollRafId === 0) {
+      scrollRafId = window.requestAnimationFrame(flushScroll)
+    }
+  }
+
   const onResize = (): void => {
     hideAxis(vertical)
     hideAxis(horizontal)
@@ -300,6 +336,19 @@ export function initGlobalOverlayScrollbars(): () => void {
   window.addEventListener('resize', onResize, { passive: true })
 
   return () => {
+    if (scrollRafId !== 0) {
+      window.cancelAnimationFrame(scrollRafId)
+      scrollRafId = 0
+    }
+    if (vertical.dragRafId !== 0) {
+      window.cancelAnimationFrame(vertical.dragRafId)
+      vertical.dragRafId = 0
+    }
+    if (horizontal.dragRafId !== 0) {
+      window.cancelAnimationFrame(horizontal.dragRafId)
+      horizontal.dragRafId = 0
+    }
+    pendingScrollTarget = null
     window.removeEventListener('scroll', onScroll, { capture: true })
     window.removeEventListener('resize', onResize)
     hideAxis(vertical)
