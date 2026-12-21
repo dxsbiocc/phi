@@ -52,7 +52,10 @@ import {
   IdleHostCloser,
   bufferHostEarlyEvent,
   clearHostEarlyEvents,
+  collectRemoteProjectIds,
   createKernelHostForParams,
+  hasActiveHostSessions,
+  interruptHostBindings,
   openPersistentKernelSession,
   resolveKernelHistoryOpen
 } from './kernel-host-idle'
@@ -906,32 +909,12 @@ export class KernelSessionFactory implements RoutedSessionFactory {
   }
 
   hasActiveSessions(hostKey: string): boolean {
-    return [...this.bindingsByLogical.values()].some(
-      (binding) =>
-        binding.hostKey === hostKey &&
-        !binding.disposed &&
-        (binding.activeAgentRuns > 0 ||
-          binding.pendingHostRunId !== undefined ||
-          (binding.pendingApprovalIds?.size ?? 0) > 0)
-    )
-  }
-
-  private collectRemoteProjectIds(hostKey: string): string[] {
-    const projectIds = new Set<string>()
-    for (const binding of this.bindingsByLogical.values()) {
-      if (binding.hostKey !== hostKey || binding.disposed) continue
-      const projectId = binding.params.remoteProject?.projectId
-      if (projectId) projectIds.add(projectId)
-    }
-    return [...projectIds]
+    return hasActiveHostSessions(this.bindingsByLogical.values(), hostKey)
   }
 
   notifyHostDisconnected(hostKey: string, error?: Error): void {
-    this.options.onHostDisconnected?.({
-      hostKey,
-      projectIds: this.collectRemoteProjectIds(hostKey),
-      error
-    })
+    const projectIds = collectRemoteProjectIds(this.bindingsByLogical.values(), hostKey)
+    this.options.onHostDisconnected?.({ hostKey, projectIds, error })
   }
 
   resetHostStreamingAccumulators(hostKey: string): void {
@@ -941,14 +924,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
   }
 
   interruptHost(hostKey: string, error: Error): void {
-    const projectIds = this.collectRemoteProjectIds(hostKey)
-    for (const binding of this.bindingsByLogical.values()) {
-      if (binding.hostKey !== hostKey || binding.disposed) continue
-      binding.streamingAccumulator?.reset()
-      binding.pendingApprovalIds?.clear()
-      if (binding.onInterrupt) binding.onInterrupt(error)
-      else binding.sink.interrupted?.(error)
-    }
+    const projectIds = interruptHostBindings(this.bindingsByLogical.values(), hostKey, error)
     this.options.onHostDisconnected?.({ hostKey, projectIds, error })
     this.options.onDiagnostic?.(error)
   }

@@ -863,21 +863,12 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
   }
 
   private liveStatus(job: LiveJob): WrapperJobStatus {
-    return {
-      runId: job.run.runId,
-      wrapperId: job.run.wrapper.canonicalId,
-      state: job.run.state,
-      profile: job.run.profile,
-      ...(job.run.targetReason ? { targetReason: job.run.targetReason } : {}),
-      outDir: job.run.outDir,
-      startedAt: job.run.startedAt,
-      elapsedSeconds: Math.max(0, Math.round((Date.now() - job.startedMs) / 1000)),
-      progress: job.tracker.snapshot(),
-      logTail: isResearchQcGated(job.run) ? '' : job.tracker.tail(storedStatus.LOG_TAIL_CHARS),
-      ...(job.run.researchQc ? { researchQc: job.run.researchQc } : {}),
-      ...(job.run.researchQcExpected ? { researchQcExpected: true } : {}),
-      ...storedStatus.remoteField(job.run)
-    }
+    return jobRuntimeHelpers.buildLiveWrapperJobStatus(
+      job,
+      isResearchQcGated,
+      storedStatus.LOG_TAIL_CHARS,
+      storedStatus.remoteField
+    )
   }
 
   /** Live snapshot when the run is in flight, otherwise what is on disk. */
@@ -902,16 +893,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
   }
 
   hasActiveForOrigin(matchesOriginSession: (originSessionId: string) => boolean): boolean {
-    for (const job of this.live.values()) {
-      if (
-        !job.finalized &&
-        job.run.originSessionId &&
-        matchesOriginSession(job.run.originSessionId)
-      ) {
-        return true
-      }
-    }
-    return false
+    return jobRuntimeHelpers.hasActiveWrapperJobForOrigin(this.live.values(), matchesOriginSession)
   }
 
   private noteReported(status: WrapperJobStatus | undefined): WrapperJobStatus | undefined {
@@ -978,12 +960,9 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     const origin = scope.originSessionId?.trim()
     const agentRunId = scope.agentRunId?.trim()
     if (!scope.matchesOriginSession && !origin && !agentRunId) return { cancelledRunIds: [] }
-    const cancelledRunIds = await this.cancelMatching((run) => {
-      const sessionOk = scope.matchesOriginSession
-        ? Boolean(run.originSessionId && scope.matchesOriginSession(run.originSessionId))
-        : !origin || run.originSessionId === origin
-      return sessionOk && (!agentRunId || run.originAgentRunId === agentRunId)
-    })
+    const cancelledRunIds = await this.cancelMatching((run) =>
+      jobRuntimeHelpers.matchesWrapperCancelScope(run, origin, agentRunId, scope.matchesOriginSession)
+    )
     return { cancelledRunIds }
   }
 

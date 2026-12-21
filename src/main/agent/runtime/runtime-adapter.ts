@@ -21,14 +21,10 @@ import type {
 import { getPhiEngine, ownsRemoteRuntimeSession } from '../engine/in-process-engine'
 import type {
   PhiEngine,
-  PhiAgentEvent,
   ResourceDiagnostic,
-  RuntimeCredential,
   RuntimeModel,
   RuntimeSelectionControl,
   RuntimeAutoCompactionReceipt,
-  RuntimeProvider,
-  RuntimeProviderAuthStatus,
   RuntimeResourceBundle,
   Skill,
   ThinkingLevel,
@@ -74,120 +70,25 @@ export type {
 } from '../engine/types'
 export { listRuntimeSessions } from './runtime-session-list'
 
-export type AuthPrompt =
-  | {
-      type: 'text'
-      message: string
-      placeholder?: string
-      signal?: AbortSignal
-    }
-  | {
-      type: 'secret'
-      message: string
-      placeholder?: string
-      signal?: AbortSignal
-    }
-  | {
-      type: 'select'
-      message: string
-      options: ReadonlyArray<{ id: string; label: string; description?: string }>
-      signal?: AbortSignal
-    }
-  | {
-      type: 'manual_code'
-      message: string
-      placeholder?: string
-      signal?: AbortSignal
-    }
-
-export type AuthEvent =
-  | {
-      type: 'info'
-      message: string
-      links?: ReadonlyArray<{ url: string; label?: string }>
-    }
-  | {
-      type: 'auth_url'
-      url: string
-      instructions?: string
-    }
-  | {
-      type: 'device_code'
-      userCode: string
-      verificationUri: string
-      intervalSeconds?: number
-      expiresInSeconds?: number
-    }
-  | {
-      type: 'progress'
-      message: string
-    }
-
-export type AuthInteraction = {
-  attemptId?: string
-  signal?: AbortSignal
-  prompt(prompt: AuthPrompt): Promise<string>
-  notify(event: AuthEvent): void
-}
-
-export interface ModelRuntime {
-  getProviders(): RuntimeProvider[]
-  getModels(): RuntimeModel[]
-  getModel(providerId: string, modelId: string): RuntimeModel | undefined
-  getProviderAuthStatus(providerId: string): RuntimeProviderAuthStatus
-  listCredentials(): Promise<RuntimeCredential[]>
-  refresh?(): Promise<void>
-  login(providerId: string, type: 'api_key' | 'oauth', interaction: AuthInteraction): Promise<void>
-  logout(providerId: string): Promise<void>
-}
-
-export type AgentSessionEvent = PhiAgentEvent
-export type RuntimePromptOptions = {
-  preflightResult?: (accepted: boolean) => void
-  onCancelled?: () => void
-  hostRunId?: string
-  streamingBehavior?: 'followUp'
-  images?: Array<{ type: 'image'; data: string; mimeType: string }>
-  expandPromptTemplates?: boolean
-  synthetic?: boolean
-  userInitiated?: boolean
-  skipCompactionCheck?: boolean
-}
-type ToolCallEvent = {
-  type?: 'tool_call'
-  toolCallId?: string
-  toolName: string
-  input: Record<string, unknown>
-  agentRunId?: string
-  outsideProject?: string
-}
-
-type ToolCallContext = {
-  signal?: AbortSignal
-}
-
-type ToolCallHandler = (
-  event: ToolCallEvent,
-  context: ToolCallContext
-) => Promise<unknown> | unknown
-
-type ExtensionApiLike = {
-  on(eventName: string, handler: ToolCallHandler | ((...args: unknown[]) => unknown)): void
-}
-
-export type InlineExtension =
-  | {
-      name?: string
-      hidden?: boolean
-      factory(api: ExtensionApiLike): void | Promise<void>
-    }
-  | ((api: ExtensionApiLike) => void | Promise<void>)
-
-export type RuntimeSettingsManager = {
-  cwd?: string
-  agentDir?: string
-  projectTrusted?: boolean
-}
+import type {
+  AgentSessionEvent,
+  ExtensionApiLike,
+  InlineExtension,
+  ModelRuntime,
+  RuntimePromptOptions,
+  RuntimeSettingsManager,
+  ToolCallHandler
+} from './runtime-adapter-types'
+export type {
+  AgentSessionEvent,
+  AuthEvent,
+  AuthInteraction,
+  AuthPrompt,
+  InlineExtension,
+  ModelRuntime,
+  RuntimePromptOptions,
+  RuntimeSettingsManager
+} from './runtime-adapter-types'
 
 export type ResourceLoaderOptions = {
   cwd: string

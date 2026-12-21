@@ -206,3 +206,70 @@ export function shutdownLiveWrapperJobs<
     live.delete(job.run.runId)
   }
 }
+
+export function hasActiveWrapperJobForOrigin<
+  TJob extends { finalized: boolean; run: { originSessionId?: string } }
+>(jobs: Iterable<TJob>, matchesOriginSession: (originSessionId: string) => boolean): boolean {
+  for (const job of jobs) {
+    if (
+      !job.finalized &&
+      job.run.originSessionId &&
+      matchesOriginSession(job.run.originSessionId)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+export function matchesWrapperCancelScope(
+  run: { originSessionId?: string; originAgentRunId?: string },
+  origin: string | undefined,
+  agentRunId: string | undefined,
+  matchesOriginSession?: (originSessionId: string) => boolean
+): boolean {
+  const sessionOk = matchesOriginSession
+    ? Boolean(run.originSessionId && matchesOriginSession(run.originSessionId))
+    : !origin || run.originSessionId === origin
+  return sessionOk && (!agentRunId || run.originAgentRunId === agentRunId)
+}
+
+export function buildLiveWrapperJobStatus<
+  TRun extends {
+    runId: string
+    wrapper: { canonicalId: string }
+    state: string
+    profile: string
+    targetReason?: string
+    outDir: string
+    startedAt?: string
+    researchQc?: unknown
+    researchQcExpected?: boolean
+  },
+  TStatus
+>(
+  job: {
+    run: TRun
+    startedMs: number
+    tracker: { snapshot: () => unknown; tail: (maxChars?: number) => string }
+  },
+  isQcGated: (run: TRun) => boolean,
+  logTailChars: number,
+  remoteField: (run: TRun) => Record<string, unknown>
+): TStatus {
+  return {
+    runId: job.run.runId,
+    wrapperId: job.run.wrapper.canonicalId,
+    state: job.run.state,
+    profile: job.run.profile,
+    ...(job.run.targetReason ? { targetReason: job.run.targetReason } : {}),
+    outDir: job.run.outDir,
+    startedAt: job.run.startedAt,
+    elapsedSeconds: Math.max(0, Math.round((Date.now() - job.startedMs) / 1000)),
+    progress: job.tracker.snapshot(),
+    logTail: isQcGated(job.run) ? '' : job.tracker.tail(logTailChars),
+    ...(job.run.researchQc ? { researchQc: job.run.researchQc } : {}),
+    ...(job.run.researchQcExpected ? { researchQcExpected: true } : {}),
+    ...remoteField(job.run)
+  } as TStatus
+}

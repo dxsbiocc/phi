@@ -1156,11 +1156,8 @@ installAppRemoteSessionRouting({
   }),
   configuredRoot: (project) => projectRemoteRuntimeRoot(project).configured,
   onPlanRunFinished: handleKernelPlanRunFinished,
-  onHostDisconnected: ({ projectIds, error }) => {
-    for (const projectId of projectIds) {
-      remoteConnectionTracker.noteHostDisconnected(projectId, error)
-    }
-  },
+  onHostDisconnected: ({ projectIds, error }) =>
+    projectIds.forEach((id) => remoteConnectionTracker.noteHostDisconnected(id, error)),
   onResearchPlanUpdate: handleResearchPlanUpdate,
   loadDesktopTools: loadAppRemoteDesktopTools,
   onRemoteSkillSyncNotice: (sessionId, notice) =>

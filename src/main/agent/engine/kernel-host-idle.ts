@@ -9,7 +9,8 @@ import {
   sessionOpenParams,
   stringValue,
   type KernelSessionClient,
-  type KernelSessionFactoryOptions
+  type KernelSessionFactoryOptions,
+  type SessionBinding
 } from './kernel-session-support'
 
 export const DEFAULT_IDLE_HOST_TTL_MS = 5 * 60 * 1000
@@ -155,4 +156,53 @@ export function createKernelHostForParams(
   })
   hosts.set(key, host)
   return host
+}
+
+export function hasActiveHostSessions(
+  bindings: Iterable<SessionBinding>,
+  hostKey: string
+): boolean {
+  for (const binding of bindings) {
+    if (
+      binding.hostKey === hostKey &&
+      !binding.disposed &&
+      (binding.activeAgentRuns > 0 ||
+        binding.pendingHostRunId !== undefined ||
+        (binding.pendingApprovalIds?.size ?? 0) > 0)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+export function collectRemoteProjectIds(
+  bindings: Iterable<SessionBinding>,
+  hostKey: string
+): string[] {
+  const projectIds = new Set<string>()
+  for (const binding of bindings) {
+    if (binding.hostKey !== hostKey || binding.disposed) continue
+    const projectId = binding.params.remoteProject?.projectId
+    if (projectId) projectIds.add(projectId)
+  }
+  return [...projectIds]
+}
+
+export function interruptHostBindings(
+  bindings: Iterable<SessionBinding>,
+  hostKey: string,
+  error: Error
+): string[] {
+  const projectIds = new Set<string>()
+  for (const binding of bindings) {
+    if (binding.hostKey !== hostKey || binding.disposed) continue
+    const projectId = binding.params.remoteProject?.projectId
+    if (projectId) projectIds.add(projectId)
+    binding.streamingAccumulator?.reset()
+    binding.pendingApprovalIds?.clear()
+    if (binding.onInterrupt) binding.onInterrupt(error)
+    else binding.sink.interrupted?.(error)
+  }
+  return [...projectIds]
 }
