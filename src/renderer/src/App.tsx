@@ -1672,6 +1672,16 @@ function App(): React.JSX.Element {
     [createChatSession]
   )
 
+  const onPromoteMemoryToCapability = useCallback(
+    (project: Project, prompt: string): void => {
+      setIsSettingsOpen(false)
+      void createChatSession(project, prompt).catch((error: unknown) => {
+        showSnackbarError(error, appCopy.readChatFailed)
+      })
+    },
+    [createChatSession, showSnackbarError]
+  )
+
   const onCreateProject = async (
     name: string,
     workingDirectory: string,
@@ -5256,6 +5266,7 @@ function App(): React.JSX.Element {
           onUpdateProjectDefaults={onUpdateProjectDefaults}
           onProjectUpdated={onProjectUpdated}
           onProjectsUpdated={onProjectsUpdated}
+          onPromoteMemory={onPromoteMemoryToCapability}
           onOpenApprovalSession={onOpenApprovalSession}
           onRespondToolApproval={handleRespondToolApproval}
           themeMode={themeMode}

@@ -11,6 +11,7 @@ export const CORE_PLANNING_READ_ONLY_TOOLS = [
   'ask_user_question',
   'web_search',
   'capability_search',
+  'capability_validate',
   'find_skills',
   'check_environment',
   'inspect_dataset',

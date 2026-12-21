@@ -79,6 +79,7 @@ export type AppDialogsProps = {
   ) => void
   onProjectUpdated: (project: Project) => void
   onProjectsUpdated: (updated: readonly Project[]) => void
+  onPromoteMemory?: (project: Project, prompt: string) => void
   onOpenApprovalSession: (path: string) => void
   onRespondToolApproval: (requestId: string, approved: boolean) => Promise<void>
   themeMode: ThemeMode
@@ -169,6 +170,7 @@ export default function AppDialogs({
   onUpdateProjectDefaults,
   onProjectUpdated,
   onProjectsUpdated,
+  onPromoteMemory,
   onOpenApprovalSession,
   onRespondToolApproval,
   themeMode,
@@ -284,6 +286,7 @@ export default function AppDialogs({
             }}
             onProjectUpdated={onProjectUpdated}
             onProjectsUpdated={onProjectsUpdated}
+            onPromoteMemory={onPromoteMemory}
             onOpenApprovalSession={onOpenApprovalSession}
             onRespondApproval={onRespondToolApproval}
             noProjectTaskFolder={noProjectTaskFolder}

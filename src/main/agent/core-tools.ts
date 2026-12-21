@@ -10,6 +10,7 @@ export const CORE_TOOL_NAMES = [
   'bash',
   'capability_install',
   'capability_search',
+  'capability_validate',
   'download_file',
   'edit',
   'env_build',

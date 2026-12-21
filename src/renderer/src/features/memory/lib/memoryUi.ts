@@ -100,7 +100,10 @@ export const memoryUi = defineCopy(
     selectProjectAria: (name: string) => `Select ${name}`,
     pageRangeSummary: (start: number, end: number, total: number) =>
       `Showing ${start}–${end} of ${total}`,
-    backToMemoryList: 'Back to projects'
+    backToMemoryList: 'Back to projects',
+    promoteToCapability: 'Promote to Skill / Agent',
+    promoteToCapabilityTooltip:
+      'Open a project chat prefilled with /learn to promote this entry into a reusable Skill, Agent, Wrapper, or Plugin'
   },
   {
     lessonsCount: (count: number) => `agent 记录的经验（${count}）`,
@@ -171,6 +174,9 @@ export const memoryUi = defineCopy(
     selectProjectAria: (name: string) => `选择 ${name}`,
     pageRangeSummary: (start: number, end: number, total: number) =>
       `第 ${start}–${end} 项，共 ${total} 项`,
-    backToMemoryList: '返回项目列表'
+    backToMemoryList: '返回项目列表',
+    promoteToCapability: '提升为技能 / 智能体',
+    promoteToCapabilityTooltip:
+      '在项目对话中预填 /learn，将此条经验评估并提升为可复用的 Skill、Agent、Wrapper 或 Plugin'
   }
 )

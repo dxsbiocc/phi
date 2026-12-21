@@ -53,6 +53,9 @@ const PHI_RESOURCE_ROOTS = [
   'resources/prompts',
   'resources/remote-helper',
   'resources/runtime',
+  'resources/skills/create-agent',
+  'resources/skills/create-plugin',
+  'resources/skills/create-skill',
   'resources/skills/create-wrapper',
   'resources/skills/environment-setup',
   'resources/skills/learn'

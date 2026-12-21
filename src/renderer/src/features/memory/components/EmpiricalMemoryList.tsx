@@ -7,12 +7,14 @@ import { memoryUi } from '../lib/memoryUi'
 import { empiricalStatusChipColor, formatMemoryTimestamp } from '../lib/projectMemoryViewState'
 
 const DeleteIcon = PhiIcons.action.delete
+const PromoteIcon = PhiIcons.action.quick
 const WarningIcon = PhiIcons.state.warning
 
 type EmpiricalMemoryListProps = {
   entries: readonly EmpiricalMemoryEntry[]
   loading: boolean
   onDelete: (entry: EmpiricalMemoryEntry) => void
+  onPromote?: (entry: EmpiricalMemoryEntry) => void
 }
 
 function renderEvidencePaths(
@@ -56,7 +58,8 @@ function renderEvidencePaths(
 function renderEmpiricalEntry(
   entry: EmpiricalMemoryEntry,
   loading: boolean,
-  onDelete: (entry: EmpiricalMemoryEntry) => void
+  onDelete: (entry: EmpiricalMemoryEntry) => void,
+  onPromote?: (entry: EmpiricalMemoryEntry) => void
 ): React.JSX.Element {
   const stalePaths = entry.stalePaths ?? []
   const hasStale = stalePaths.length > 0
@@ -117,18 +120,34 @@ function renderEmpiricalEntry(
           )}
         </Stack>
 
-        <Tooltip title={memoryUi.deleteEmpiricalFinding}>
-          <span>
-            <IconButton
-              size="small"
-              aria-label={memoryUi.deleteEmpiricalFinding}
-              disabled={loading}
-              onClick={() => onDelete(entry)}
-            >
-              <DeleteIcon fontSize="small" />
-            </IconButton>
-          </span>
-        </Tooltip>
+        <Stack direction="row" spacing={0.25} sx={{ flexShrink: 0 }}>
+          {onPromote && (
+            <Tooltip title={memoryUi.promoteToCapabilityTooltip}>
+              <span>
+                <IconButton
+                  size="small"
+                  aria-label={memoryUi.promoteToCapability}
+                  disabled={loading}
+                  onClick={() => onPromote(entry)}
+                >
+                  <PromoteIcon fontSize="small" />
+                </IconButton>
+              </span>
+            </Tooltip>
+          )}
+          <Tooltip title={memoryUi.deleteEmpiricalFinding}>
+            <span>
+              <IconButton
+                size="small"
+                aria-label={memoryUi.deleteEmpiricalFinding}
+                disabled={loading}
+                onClick={() => onDelete(entry)}
+              >
+                <DeleteIcon fontSize="small" />
+              </IconButton>
+            </span>
+          </Tooltip>
+        </Stack>
       </Stack>
     </Box>
   )
@@ -137,7 +156,8 @@ function renderEmpiricalEntry(
 export function EmpiricalMemoryList({
   entries,
   loading,
-  onDelete
+  onDelete,
+  onPromote
 }: EmpiricalMemoryListProps): React.JSX.Element {
   useUiLanguage()
 
@@ -151,7 +171,7 @@ export function EmpiricalMemoryList({
 
   return (
     <Stack spacing={1}>
-      {entries.map((entry) => renderEmpiricalEntry(entry, loading, onDelete))}
+      {entries.map((entry) => renderEmpiricalEntry(entry, loading, onDelete, onPromote))}
     </Stack>
   )
 }

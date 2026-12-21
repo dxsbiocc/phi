@@ -126,15 +126,24 @@ export function createSessionCapabilityRefreshHandler(deps: {
           setSkillTools(refreshed)
           const enabled = filterMainScriptTools(refreshed, liveSkills.allowedSkills)
           const isRemoteRefresh = record.executionHost === 'ssh' || record.remoteProject != null
-          const discovered = isRemoteRefresh
+          const allDiscovered = isRemoteRefresh
             ? []
             : discoverPhiAgents({
                 cwd,
                 agentDir,
                 scope: 'local'
-              }).agents.filter(
-                (agent) => !phiAgents.some((existing) => existing.name === agent.name)
-              )
+              }).agents
+          let updatedExistingAgent = false
+          const discovered: PhiAgentDefinition[] = []
+          for (const agent of allDiscovered) {
+            const existingIndex = phiAgents.findIndex((existing) => existing.name === agent.name)
+            if (existingIndex === -1) {
+              discovered.push(agent)
+            } else if (agent.invocation !== 'host') {
+              phiAgents[existingIndex] = agent
+              updatedExistingAgent = true
+            }
+          }
           const hadDelegationTools = phiAgents.some(supportsDelegationTool)
           for (const definition of discovered) runnerFor(definition)
           const discoveredAgentTools = buildSessionAgentDelegationTools({
@@ -170,6 +179,9 @@ export function createSessionCapabilityRefreshHandler(deps: {
             if (!accepted.includes(agent)) agentRunners.delete(agent.name)
           }
           phiAgents.push(...accepted)
+          if (updatedExistingAgent && accepted.length === 0) {
+            onAgentsChanged?.()
+          }
           if (resourceSnapshot) {
             try {
               const prevCatalog = resourceSnapshot.capabilityCatalog

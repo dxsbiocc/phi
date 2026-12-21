@@ -39,6 +39,7 @@ type MemorySettingsPanelProps = {
   onUpdateAppSettings?: (patch: PhiAppSettingsPatch) => void
   onProjectUpdated: (project: Project) => void
   onProjectsUpdated?: (updated: readonly Project[]) => void
+  onPromoteMemory?: (project: Project, prompt: string) => void
 }
 
 export function MemorySettingsPanel({
@@ -48,7 +49,8 @@ export function MemorySettingsPanel({
   isSavingAppSettings = false,
   onUpdateAppSettings,
   onProjectUpdated,
-  onProjectsUpdated
+  onProjectsUpdated,
+  onPromoteMemory
 }: MemorySettingsPanelProps): React.JSX.Element {
   useUiLanguage()
   const [filter, setFilter] = useState<MemoryProjectFilter>('all')
@@ -173,6 +175,13 @@ export function MemorySettingsPanel({
         settings={projectMemorySettings(inspectedProject)}
         globalPaused={!projectMemoryEnabled}
         onSettingsSaved={onProjectUpdated}
+        onPromoteMemory={
+          onPromoteMemory
+            ? (prompt) => {
+                onPromoteMemory(inspectedProject, prompt)
+              }
+            : undefined
+        }
         onBack={() => setInspectedProjectId(null)}
       />
     )

@@ -689,6 +689,7 @@ const LEGACY_PHI_READ_ONLY_TOOL_CLASSIFICATIONS: Readonly<Record<string, ToolCla
     capability_activate: 'read',
     capability_install: 'read',
     capability_search: 'read',
+    capability_validate: 'read',
     check_environment: 'read',
     enter_plan_mode: 'read',
     env_build: 'read',

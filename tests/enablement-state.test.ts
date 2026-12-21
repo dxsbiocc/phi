@@ -66,8 +66,18 @@ test('source defaults keep only non-core bundled skills disabled', () => {
     const logger = createLogger()
     const options = { agentDir, logger }
 
-    assert.deepEqual(CORE_SKILL_NAMES, ['create-wrapper', 'environment-setup', 'learn'])
+    assert.deepEqual(CORE_SKILL_NAMES, [
+      'create-agent',
+      'create-plugin',
+      'create-skill',
+      'create-wrapper',
+      'environment-setup',
+      'learn'
+    ])
     assert.equal(isCoreSkill('create-wrapper'), true)
+    assert.equal(isCoreSkill('create-skill'), true)
+    assert.equal(isCoreSkill('create-agent'), true)
+    assert.equal(isCoreSkill('create-plugin'), true)
     assert.equal(isCoreSkill('learn'), true)
     assert.equal(isCoreSkill('nextflow'), false)
     assert.equal(isCoreSkill('scanpy'), false)

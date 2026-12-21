@@ -93,6 +93,7 @@ const PLAN_TOOLS = new Set([
   'ask_user_question',
   'web_search',
   'capability_search',
+  'capability_validate',
   'find_skills',
   'env_diagnose',
   'resource_search',

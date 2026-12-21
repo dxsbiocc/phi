@@ -31,6 +31,7 @@ import { buildEnvRequestTool } from '../../content/env-request-tool'
 import { buildEnvSetupWslTool } from '../../content/env-setup-wsl-tool'
 import { buildScriptTools, buildSkillRunTool } from '../../content/skill-tools'
 import { buildCapabilityTools } from '../../packages/capability-tools'
+import { buildCapabilityValidateTool } from '../../packages/capability-validate-tool'
 import { buildResourceTools } from '../../resources/resource-tools'
 import { readDirectSkills } from '../../runtime/direct-skills'
 import { filterEnabledMainSkills, filterMainScriptTools } from '../../enablement'
@@ -330,8 +331,10 @@ export async function createSessionToolRegistry(deps: {
       cwd,
       // What each delegation cost, for judging prompt and tool changes; see agents/usage.ts.
       onUsage: (record) => appendAgentUsageRecord(agentDir, { ...record, sessionId }),
-      createSession: ({ runId, signal, planStep, planRunId, stepId }) =>
-        createPhiAgentSession(definition, {
+      createSession: ({ runId, signal, planStep, planRunId, stepId }) => {
+        const latestDefinition =
+          phiAgents.find((agent) => agent.name === definition.name) ?? definition
+        return createPhiAgentSession(latestDefinition, {
           sessionId,
           cwd,
           agentDir,
@@ -441,6 +444,7 @@ export async function createSessionToolRegistry(deps: {
               : Promise.resolve(),
           parent: () => parentRef.current
         })
+      }
     })
     const runner: AgentRunFn = (request) => {
       if (inactiveAgents.has(definition.name)) {
@@ -676,6 +680,13 @@ export async function createSessionToolRegistry(deps: {
             })
           }
         : {})
+    }),
+    buildCapabilityValidateTool({
+      cwd,
+      executionHost,
+      onReload: async (signal) => {
+        await onParentCapabilitiesInstalledRef.current?.({ ok: true, reconciled: true }, signal)
+      }
     }),
     ...(capabilityController ? [capabilityController.buildActivateTool()] : []),
     ...buildResourceTools(requestHost, { runtimeSessionId: sessionId })
