@@ -7,6 +7,7 @@ import type {
 } from '../../../../shared/wrapperModuleDetailsTypes'
 
 import { isRecord } from '../../../../shared/guards'
+import { extractStaticNextflowDag } from './nextflow-static-dag'
 /** Reads one file of a wrapper's component by name; `undefined` when it does not exist. */
 export type ReadComponentFile = (name: string) => string | undefined
 
@@ -74,7 +75,15 @@ export function readModuleDetails(read: ReadComponentFile): WrapperModuleDetails
   return { meta, environment }
 }
 
-/** The pre-generated Mermaid DAG next to a wrapper's `wrapper.yaml`, when one exists. */
-export function readWrapperDag(read: ReadComponentFile): string | undefined {
-  return read(DAG_FILE)
+/**
+ * The pre-generated Mermaid DAG next to a wrapper's `wrapper.yaml`, when one exists,
+ * falling back to static Nextflow DSL2 parsing of the component's workflow files.
+ */
+export function readWrapperDag(
+  read: ReadComponentFile,
+  readComponentFile?: ReadComponentFile
+): string | undefined {
+  return (
+    read(DAG_FILE) ?? (readComponentFile ? extractStaticNextflowDag(readComponentFile) : undefined)
+  )
 }

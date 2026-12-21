@@ -1,7 +1,9 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { resourceUi } from '../../../lib/resourceUi'
 import { wrapperCopy } from '../lib/wrapperCopy'
-import { Alert, Chip, FormControlLabel, Stack, Switch, Typography } from '@mui/material'
+import { useState } from 'react'
+import { Alert, Chip, FormControlLabel, Stack, Switch, Tooltip, Typography } from '@mui/material'
+import { FiCheck, FiCopy } from 'react-icons/fi'
 
 import type { WrapperCompositionCatalogItem } from '../../../../../shared/wrapperCompositionManifestTypes'
 
@@ -9,6 +11,77 @@ export interface WrapperPackageControlProps {
   wrapper: WrapperCompositionCatalogItem
   busy?: boolean
   onSetEnabled?: (packageId: string, enabled: boolean) => void
+}
+
+/** Compact monospace package chip (click-to-copy) for the Header metadata row. */
+export function WrapperPackageBadge({
+  wrapper
+}: {
+  wrapper: WrapperCompositionCatalogItem
+}): React.JSX.Element {
+  useUiLanguage()
+  const [copied, setCopied] = useState(false)
+
+  if (!wrapper.packageId) {
+    return <Chip size="small" variant="outlined" label={wrapperCopy.userDefined} />
+  }
+
+  const packageId = wrapper.packageId
+  const handleCopy = (): void => {
+    void navigator.clipboard?.writeText(packageId).then(() => {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1500)
+    })
+  }
+
+  return (
+    <Tooltip title={copied ? wrapperCopy.copiedPackageId : wrapperCopy.copyPackageId}>
+      <Chip
+        size="small"
+        variant="outlined"
+        clickable
+        onClick={handleCopy}
+        label={wrapperCopy.packageLabel(packageId)}
+        icon={copied ? <FiCheck size={12} /> : <FiCopy size={12} />}
+        sx={{
+          fontFamily: 'var(--font-mono)',
+          '& .MuiChip-icon': { ml: 0.75, mr: -0.25, opacity: 0.7 }
+        }}
+      />
+    </Tooltip>
+  )
+}
+
+/** Top-right enablement switch for the Wrapper Header action slot. */
+export function WrapperPackageToggle({
+  wrapper,
+  busy = false,
+  onSetEnabled
+}: WrapperPackageControlProps): React.JSX.Element | null {
+  useUiLanguage()
+  if (!wrapper.packageId) return null
+
+  const packageId = wrapper.packageId
+  const enabled = wrapper.packageEnabled !== false
+  return (
+    <FormControlLabel
+      sx={{ m: 0 }}
+      control={
+        <Switch
+          size="small"
+          checked={enabled}
+          disabled={busy || !onSetEnabled}
+          onChange={(_event, checked) => onSetEnabled?.(packageId, checked)}
+          slotProps={{ input: { 'aria-label': wrapperCopy.enablePackage(packageId) } }}
+        />
+      }
+      label={
+        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 500 }}>
+          {enabled ? resourceUi.enabled : resourceUi.disabled}
+        </Typography>
+      }
+    />
+  )
 }
 
 /** Package ownership and enablement stay separate from the large wrapper detail view. */
@@ -22,34 +95,11 @@ export function WrapperPackageControl({
     return <Chip size="small" variant="outlined" label={wrapperCopy.userDefined} />
   }
 
-  const packageId = wrapper.packageId
-  const enabled = wrapper.packageEnabled !== false
   return (
     <Stack spacing={1.25}>
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-        <Chip
-          size="small"
-          variant="outlined"
-          label={wrapperCopy.packageLabel(packageId)}
-          sx={{ fontFamily: 'var(--font-mono)' }}
-        />
-        <FormControlLabel
-          sx={{ m: 0 }}
-          control={
-            <Switch
-              size="small"
-              checked={enabled}
-              disabled={busy || !onSetEnabled}
-              onChange={(_event, checked) => onSetEnabled?.(packageId, checked)}
-              slotProps={{ input: { 'aria-label': wrapperCopy.enablePackage(packageId) } }}
-            />
-          }
-          label={
-            <Typography variant="caption" color="text.secondary">
-              {enabled ? resourceUi.enabled : resourceUi.disabled}
-            </Typography>
-          }
-        />
+        <WrapperPackageBadge wrapper={wrapper} />
+        <WrapperPackageToggle wrapper={wrapper} busy={busy} onSetEnabled={onSetEnabled} />
       </Stack>
       {wrapper.hiddenReason ? <Alert severity="warning">{wrapper.hiddenReason}</Alert> : null}
     </Stack>

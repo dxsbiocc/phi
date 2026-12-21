@@ -1,6 +1,6 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { wrapperCopy } from '../lib/wrapperCopy'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Box, Chip, Divider, Link, Stack, Typography } from '@mui/material'
 import { type Theme } from '@mui/material/styles'
 
@@ -87,6 +87,17 @@ export function WrapperDetailBody({
   children?: React.ReactNode
 }): React.JSX.Element {
   useUiLanguage()
+  const [hoveredParamKey, setHoveredParamKey] = useState<string | null>(null)
+  const diagramHeight = useMemo(() => {
+    if (!graph) return 240
+    const stepCount = graph.nodes.filter((node) => node.data.kind === 'step').length
+    if (stepCount > 1) {
+      return stepCount > 14 ? 480 : 420
+    }
+    const inputCount = graph.nodes.filter((node) => node.type === 'input').length
+    const outputCount = graph.nodes.filter((node) => node.type === 'output').length
+    return Math.min(340, Math.max(220, Math.max(inputCount, outputCount) * 64 + 60))
+  }, [graph])
   return (
     <>
       <WrapperIdentity
@@ -100,29 +111,32 @@ export function WrapperDetailBody({
       </WrapperIdentity>
       {afterIdentity}
 
-      <Divider sx={{ my: 4 }} />
+      <Divider sx={{ my: 3.5 }} />
 
       <Typography variant="h6" sx={{ fontWeight: 700, mb: 1.5 }}>
         {wrapperCopy.structure}
       </Typography>
       {graph && (
-        // Keyed by wrapper id so switching wrappers remounts the whole
-        // ReactFlow instance instead of reusing it with a new `graph`
-        // prop — `fitView` only runs once on mount, so reusing the
-        // instance left the old pan/zoom transform in place for a
-        // completely different graph, which for a same-size-or-smaller
-        // one meant the new nodes could land entirely outside the
-        // visible viewport (an apparently blank diagram).
+        // Keyed by wrapper id + node count so switching wrappers or receiving
+        // an asynchronously loaded workflow DAG remounts ReactFlow and runs a
+        // fresh fitView cleanly.
         <WrapperFlowDiagram
-          key={manifest.id}
+          key={`${manifest.id}:${graph.nodes.length}`}
           graph={graph}
-          height={graph.nodes.length > 8 ? 480 : 180}
+          height={diagramHeight}
+          mode="definition"
+          highlightedParamKey={hoveredParamKey}
+          onHoverParamKey={setHoveredParamKey}
         />
       )}
 
-      <Divider sx={{ my: 4 }} />
+      <Divider sx={{ my: 3.5 }} />
 
-      <WrapperContractSections manifest={manifest} />
+      <WrapperContractSections
+        manifest={manifest}
+        highlightedParamKey={hoveredParamKey}
+        onHoverParamKey={setHoveredParamKey}
+      />
 
       {moduleDetails?.meta && (
         <>

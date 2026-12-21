@@ -388,7 +388,9 @@ export function readWrapperCompositionDag(
   options: WrapperCompositionDiscoveryOptions = {}
 ): string | undefined {
   const entry = findWrapperCompositionEntry(id, options)
-  return entry ? readWrapperDag(readFromDirectory(entry.wrapperDir)) : undefined
+  return entry
+    ? readWrapperDag(readFromDirectory(entry.wrapperDir), readFromDirectory(entry.componentDir))
+    : undefined
 }
 
 /** Reads component files from a directory on disk; a missing or unreadable file is `undefined`. */
