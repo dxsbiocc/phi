@@ -64,7 +64,9 @@ export default function WindowNavigationControls({
           <SidebarToggleIcon size={20.5} />
         </IconButton>
       </Tooltip>
-      <Tooltip title={windowUiCopy.searchChats}>
+      <Tooltip
+        title={`${windowUiCopy.searchChats} (${navigator.platform.toLowerCase().includes('mac') ? '⌘K' : 'Ctrl+K'})`}
+      >
         <IconButton
           size="small"
           aria-label={windowUiCopy.searchChats}

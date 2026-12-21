@@ -1825,6 +1825,7 @@ function App(): React.JSX.Element {
     setIsNewProjectDialogOpen,
     navigateToView,
     onNewChat,
+    onToggleSearch: () => setSessionSearchOpenWithBrowserGate(!isSessionSearchOpen),
     openSettings,
     onCheckForUpdates
   })
@@ -5239,8 +5240,13 @@ function App(): React.JSX.Element {
               onClose={() => setSessionSearchOpenWithBrowserGate(false)}
               sessions={sessions}
               projects={projects}
+              activeProjectId={activeProjectId}
+              activeCwd={activeCwd}
               onFetchProjectSessions={onFetchProjectSessions}
               onSelectSession={onOpenSessionFromSidebar}
+              onOpenWorkspaceFile={onOpenWorkspaceFileFromSidebar}
+              onNewConversation={onNewChatFromSidebar}
+              onOpenSettings={() => openSettings()}
             />
           </Suspense>
         )}

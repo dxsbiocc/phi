@@ -22,6 +22,7 @@ export type AppCommandDeps = {
   setIsNewProjectDialogOpen: (open: boolean) => void
   navigateToView: (view: 'chat') => void
   onNewChat: () => Promise<void> | void
+  onToggleSearch?: () => void
   openSettings: () => void
   onCheckForUpdates?: () => void
 }
@@ -37,6 +38,7 @@ type ShortcutContext = Pick<
   | 'setIsNewProjectDialogOpen'
   | 'navigateToView'
   | 'onNewChat'
+  | 'onToggleSearch'
 >
 
 function focusPrimaryInput(activeView: string): void {
@@ -53,6 +55,14 @@ export function applyShortcut(event: KeyboardEvent, context: ShortcutContext): v
     event.preventDefault()
     context.navigateToView('chat')
     void context.onNewChat()
+    return
+  }
+
+  if (action === 'open-search') {
+    if (context.onToggleSearch) {
+      event.preventDefault()
+      context.onToggleSearch()
+    }
     return
   }
 
@@ -84,6 +94,7 @@ export function useAppCommands(deps: AppCommandDeps): void {
     setIsNewProjectDialogOpen,
     navigateToView,
     onNewChat,
+    onToggleSearch,
     openSettings,
     onCheckForUpdates
   } = deps
@@ -99,7 +110,8 @@ export function useAppCommands(deps: AppCommandDeps): void {
         setIsSettingsOpen,
         setIsNewProjectDialogOpen,
         navigateToView,
-        onNewChat
+        onNewChat,
+        onToggleSearch
       })
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -111,6 +123,7 @@ export function useAppCommands(deps: AppCommandDeps): void {
     isSettingsOpen,
     navigateToView,
     onNewChat,
+    onToggleSearch,
     setIsNewProjectDialogOpen,
     setIsSettingsOpen
   ])

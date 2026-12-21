@@ -24,6 +24,7 @@ import type {
 import { messageContentTitleText } from '../../../shared/sessionTitle'
 import type { WorkMode } from '../../../shared/sessionMode'
 import { getPhiAgentDir } from '../runtime-paths'
+import { notifySearchSessionChanged, notifySearchSessionDeleted } from '../search/search-hooks'
 import {
   clearSessionManifestCache,
   invalidateManifestFileCache,
@@ -278,6 +279,7 @@ export function createPhiSession(input: CreatePhiSessionInput): PhiSessionRecord
   writeManifest(manifest)
   writeFileSync(join(dir, MESSAGES_FILE), '', { flag: 'wx', encoding: 'utf-8' })
   invalidateSessionDirListCache()
+  notifySearchSessionChanged(sessionId)
 
   return { sessionId, dir, manifest }
 }
@@ -407,6 +409,7 @@ export function updateSessionManifest(
   }
   const normalized = withoutUndefinedOptionalFields(updated)
   writeManifest(normalized)
+  notifySearchSessionChanged(sessionId)
   return normalized
 }
 
@@ -510,6 +513,7 @@ export function appendSessionEvent(
       lastActivityAt: eventTimestamp
     })
   )
+  notifySearchSessionChanged(sessionId)
 
   return stored
 }
@@ -968,5 +972,6 @@ export function deletePhiSession(sessionId: string): void {
     invalidateManifestFileCache(join(dir, MANIFEST_FILE))
     invalidateSessionActivityFile(join(dir, MESSAGES_FILE))
     invalidateSessionDirListCache()
+    notifySearchSessionDeleted(sessionId)
   }
 }

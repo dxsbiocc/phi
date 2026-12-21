@@ -102,7 +102,24 @@ export const navigationCopy = defineCopy(
     serverProfileOrConversationUnavailableRemoteFilesCannotCurrentlyBe:
       'Server profile or conversation unavailable. Remote files cannot currently be shown.',
     resizeSidebar: 'Resize sidebar',
-    folder: 'Folder'
+    folder: 'Folder',
+    searchAllPlaceholder: 'Search conversations, messages, @files, >commands…',
+    scopeAll: 'All',
+    scopeCurrentProject: 'Current project',
+    scopeTitleOnly: 'Titles only',
+    recentSearches: 'Recent searches',
+    workspaceFiles: 'Workspace files',
+    commands: 'Commands',
+    roleYou: 'You',
+    roleAi: 'AI',
+    roleTool: 'Tool',
+    extraMatches: (count: number) => `+${count} more`,
+    indexingProgress: (indexed: number, total: number) =>
+      `Indexing full-text search (${indexed}/${total})…`,
+    searchTips: '↑↓ navigate · Enter open · > commands · @ files · Esc close',
+    commandNewConversation: 'New conversation',
+    commandOpenSettings: 'Open settings',
+    commandSwitchLanguage: 'Switch interface language'
   },
   {
     unableToOpenConversation: '无法打开会话',
@@ -202,6 +219,23 @@ export const navigationCopy = defineCopy(
     serverProfileOrConversationUnavailableRemoteFilesCannotCurrentlyBe:
       '服务器档案或会话不可用，暂时无法显示远程文件。',
     resizeSidebar: '调整侧边栏宽度',
-    folder: '文件夹'
+    folder: '文件夹',
+    searchAllPlaceholder: '搜索会话、消息正文、@文件、>命令…',
+    scopeAll: '全部',
+    scopeCurrentProject: '当前项目',
+    scopeTitleOnly: '仅标题',
+    recentSearches: '最近搜索',
+    workspaceFiles: '工作区文件',
+    commands: '快捷命令',
+    roleYou: '你',
+    roleAi: 'AI',
+    roleTool: '工具',
+    extraMatches: (count: number) => `还有 ${count} 处命中`,
+    indexingProgress: (indexed: number, total: number) =>
+      `正在建立全文索引（${indexed}/${total}）…`,
+    searchTips: '↑↓ 选择 · Enter 打开 · > 命令 · @ 文件 · Esc 关闭',
+    commandNewConversation: '新建对话',
+    commandOpenSettings: '打开设置',
+    commandSwitchLanguage: '切换界面语言'
   }
 )

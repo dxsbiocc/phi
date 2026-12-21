@@ -76,6 +76,7 @@ import { ChatBubble } from './ChatBubble'
 import { ChatProcessingGroup } from './ChatProcessingGroup'
 import ChatStatusDock from './ChatStatusDock'
 import { ChatVirtualRowShell } from './ChatVirtualRowShell'
+import { useSearchJumpScroll } from '../../lib/useSearchJumpScroll'
 import { type UserMessageRetryTarget } from './ChatUserMessage'
 import { type ChatContentResizeOptions } from './useCollapseResizeNotifier'
 import { type OlderKernelBusyContext } from '../../features/chat/components/OlderKernelBusyCard'
@@ -246,6 +247,7 @@ const ChatMessageList = memo(function ChatMessageList({
   const rowHeightFrameRef = useRef<number | null>(null)
   const scrollResetKeyRef = useRef(scrollResetKey)
   const seenScrollResetKeyRef = useRef(scrollResetKey)
+  const highlightedGroupKey = useSearchJumpScroll({ scrollContainer, projection, onDisableStickToBottom: () => { stickToBottomRef.current = false; setIsStuckToBottom(false) }, historyPaging })
 
   useLayoutEffect(() => {
     scrollResetKeyRef.current = scrollResetKey
@@ -939,6 +941,7 @@ const ChatMessageList = memo(function ChatMessageList({
                 group={projectedRenderGroupAt(projection, index)}
                 index={index}
                 uiLanguage={uiLanguage}
+                highlighted={highlightedGroupKey === projectedRenderGroupAt(projection, index).key}
                 onMeasure={measureVirtualRow}
                 renderGroup={renderGroup}
               />

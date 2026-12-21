@@ -61,6 +61,7 @@ import {
 import type { CreateAgentSessionResult } from '../agent/runtime/runtime-adapter'
 import { nativeUiCopy } from '../native-ui-copy'
 import type { SessionPreferenceTable } from '../app-state/session-preferences'
+import { registerSearchIpc } from './search-ipc'
 
 interface CurrentSessionPayload {
   path: string | null
@@ -213,6 +214,7 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
   const status = options.status
   const getActiveWindow = options.windows.getActiveWindow
   const historyPager = new SessionHistoryPager()
+  registerSearchIpc({ ipcMain, getCurrentCwd: state.getCurrentCwd })
   registerLiveSessionIdentityResolver((logicalSessionId) => {
     const origin = identity.originForRuntimeSession?.(logicalSessionId)
     if (!origin?.sessionKey) return undefined

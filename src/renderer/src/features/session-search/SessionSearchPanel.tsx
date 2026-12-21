@@ -1,122 +1,228 @@
-import { navigationCopy } from '../../lib/navigationCopy'
-import { useUiLanguage } from '../../lib/i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Box,
+  Chip,
   Dialog,
   Divider,
   InputAdornment,
   List,
-  ListItemButton,
+  Stack,
   TextField,
   Typography
 } from '@mui/material'
 import { GoSearch } from 'react-icons/go'
+import type { SearchScope } from '../../../../shared/searchTypes'
+import { setUiLanguage, useUiLanguage } from '../../lib/i18n'
+import { navigationCopy } from '../../lib/navigationCopy'
+import { useSearchJumpStore } from '../../lib/searchJumpStore'
 import type { Project, SessionSummary } from '../../types'
-import { sessionTitle } from '../../lib/sessionSidebarShared'
-import { useSessionStore } from '../../stores/sessionStore'
-import { loadProjectSessionsForSearch } from './lib/projectSessionSearch'
-import { buildSessionSearchResults } from './lib/sessionSearchResults'
-
-const MAX_RECENT_RESULTS = 12
-const MAX_SEARCH_RESULTS = 50
-
-type ProjectSessionSnapshot = {
-  sessionsByProjectId: Record<string, SessionSummary[]>
-  pending: number
-  failed: number
-}
+import {
+  SearchResultRows,
+  type SearchDomainMode,
+  type UnifiedSearchRow
+} from './components/SearchResultRows'
+import { useSessionSearchData } from './hooks/useSessionSearchData'
+import {
+  filterPaletteCommands,
+  type MatchedPaletteCommand,
+  type PaletteCommandItem
+} from './lib/commandRegistry'
+import { readRecentSearchQueries, saveRecentSearchQuery } from './lib/recentSearchQueries'
 
 type SessionSearchPanelProps = {
   onClose: () => void
   sessions: SessionSummary[]
   projects: Project[]
+  activeProjectId?: string | null
+  activeCwd?: string
   onFetchProjectSessions: (
     workingDirectory: string,
     projectId?: string
   ) => Promise<SessionSummary[]>
   onSelectSession: (path: string) => Promise<void>
+  onOpenWorkspaceFile?: (path: string) => void | Promise<void>
+  onNewConversation?: () => void | Promise<void>
+  onOpenSettings?: () => void
+  commands?: PaletteCommandItem[]
+}
+
+function parseDomainPrefix(rawQuery: string): { mode: SearchDomainMode; innerQuery: string } {
+  const trimmed = rawQuery.trimStart()
+  if (trimmed.startsWith('>')) return { mode: 'commands', innerQuery: trimmed.slice(1).trimStart() }
+  if (trimmed.startsWith('@')) return { mode: 'files', innerQuery: trimmed.slice(1).trimStart() }
+  if (trimmed.startsWith('#')) return { mode: 'sessions', innerQuery: trimmed.slice(1).trimStart() }
+  return { mode: 'unified', innerQuery: rawQuery }
+}
+
+function buildDefaultCommands(
+  uiLanguage: string,
+  onNewConversation?: () => void | Promise<void>,
+  onOpenSettings?: () => void
+): PaletteCommandItem[] {
+  const items: PaletteCommandItem[] = []
+  if (onNewConversation) {
+    items.push({
+      id: 'new-conversation',
+      label: navigationCopy.commandNewConversation,
+      keywords: ['new', 'chat', 'session', 'conversation', '新建', '对话', '会话'],
+      shortcut: '⌘N',
+      run: onNewConversation
+    })
+  }
+  if (onOpenSettings) {
+    items.push({
+      id: 'open-settings',
+      label: navigationCopy.commandOpenSettings,
+      keywords: ['settings', 'preferences', 'config', '设置', '偏好'],
+      shortcut: '⌘,',
+      run: onOpenSettings
+    })
+  }
+  items.push({
+    id: 'switch-language',
+    label: navigationCopy.commandSwitchLanguage,
+    keywords: ['language', 'english', 'chinese', 'i18n', '语言', '中文', '英文'],
+    run: () => setUiLanguage(uiLanguage === 'zh-CN' ? 'en' : 'zh-CN')
+  })
+  return items
 }
 
 export function SessionSearchPanel({
   onClose,
   sessions,
   projects,
+  activeProjectId = null,
+  activeCwd = '',
   onFetchProjectSessions,
-  onSelectSession
+  onSelectSession,
+  onOpenWorkspaceFile,
+  onNewConversation,
+  onOpenSettings,
+  commands
 }: SessionSearchPanelProps): React.JSX.Element {
-  useUiLanguage()
-  const projectSessionRefreshSequence = useSessionStore(
-    (state) => state.projectSessionRefreshSequence
-  )
+  const uiLanguage = useUiLanguage()
+  const requestSearchJump = useSearchJumpStore((state) => state.requestSearchJump)
+  const clearSearchJump = useSearchJumpStore((state) => state.clearSearchJump)
+
   const [query, setQuery] = useState('')
-  // No default selection: nothing is highlighted until the user arrows into
-  // the list or hovers an entry. Enter only opens an explicit selection.
+  const [scope, setScope] = useState<SearchScope>('all')
+  const [isComposing, setIsComposing] = useState(false)
   const [selectedIndex, setSelectedIndex] = useState(-1)
-  const [snapshot, setSnapshot] = useState<ProjectSessionSnapshot>({
-    sessionsByProjectId: {},
-    pending: projects.length,
-    failed: 0
-  })
-  const [openingSession, setOpeningSession] = useState(false)
+  const [recentQueries, setRecentQueries] = useState<string[]>(() => readRecentSearchQueries())
+  const [openingItem, setOpeningItem] = useState(false)
   const [selectionError, setSelectionError] = useState<string | null>(null)
   const resultListRef = useRef<HTMLUListElement | null>(null)
+  const inputRef = useRef<HTMLInputElement | null>(null)
 
-  useEffect(() => {
-    let active = true
-    void loadProjectSessionsForSearch(
+  const { mode, innerQuery } = useMemo(() => parseDomainPrefix(query), [query])
+  const { sessionHits, fileHits, indexStatus, hasPendingFallback, hasUnavailableProjects } =
+    useSessionSearchData({
+      sessions,
       projects,
-      onFetchProjectSessions,
-      (projectId, result) => {
-        setSnapshot((previous) => ({
-          sessionsByProjectId:
-            'sessions' in result
-              ? { ...previous.sessionsByProjectId, [projectId]: result.sessions }
-              : previous.sessionsByProjectId,
-          pending: Math.max(0, previous.pending - 1),
-          failed: previous.failed + ('failed' in result ? 1 : 0)
-        }))
-      },
-      () => active
-    )
-    return () => {
-      active = false
-    }
-  }, [projects, onFetchProjectSessions, projectSessionRefreshSequence])
+      activeProjectId,
+      activeCwd,
+      mode,
+      innerQuery,
+      scope,
+      canOpenWorkspaceFile: Boolean(onOpenWorkspaceFile),
+      onFetchProjectSessions
+    })
 
-  const results = useMemo(
+  const resolvedCommands = useMemo(
     () =>
-      buildSessionSearchResults(
-        sessions,
-        projects,
-        snapshot.sessionsByProjectId,
-        query,
-        query.trim() ? MAX_SEARCH_RESULTS : MAX_RECENT_RESULTS
-      ),
-    [sessions, projects, snapshot.sessionsByProjectId, query]
+      commands && commands.length > 0
+        ? commands
+        : buildDefaultCommands(uiLanguage, onNewConversation, onOpenSettings),
+    [commands, onNewConversation, onOpenSettings, uiLanguage]
   )
+
+  const matchedCommands = useMemo<MatchedPaletteCommand[]>(() => {
+    if (resolvedCommands.length === 0) return []
+    if (mode === 'commands') return filterPaletteCommands(resolvedCommands, innerQuery)
+    if (mode === 'unified' && innerQuery.trim().length >= 2) {
+      return filterPaletteCommands(resolvedCommands, innerQuery).slice(0, 3)
+    }
+    return []
+  }, [innerQuery, mode, resolvedCommands])
+
+  const unifiedRows = useMemo<UnifiedSearchRow[]>(() => {
+    if (mode === 'commands') {
+      return matchedCommands.map((hit) => ({ kind: 'command', id: `cmd:${hit.command.id}`, hit }))
+    }
+    if (mode === 'files') {
+      return fileHits.map((hit) => ({ kind: 'file', id: `file:${hit.path}`, hit }))
+    }
+    const rows: UnifiedSearchRow[] = sessionHits.map((hit) => ({
+      kind: 'session',
+      id: `session:${hit.sessionPath}`,
+      hit
+    }))
+    if (mode === 'unified') {
+      for (const hit of fileHits) rows.push({ kind: 'file', id: `file:${hit.path}`, hit })
+      for (const hit of matchedCommands) {
+        rows.push({ kind: 'command', id: `cmd:${hit.command.id}`, hit })
+      }
+    }
+    return rows
+  }, [fileHits, matchedCommands, mode, sessionHits])
+
+  const effectiveSelectedIndex =
+    unifiedRows.length === 0
+      ? -1
+      : selectedIndex >= 0 && selectedIndex < unifiedRows.length
+        ? selectedIndex
+        : 0
 
   useEffect(() => {
     resultListRef.current
       ?.querySelector('[data-phi-search-selected="true"]')
       ?.scrollIntoView({ block: 'nearest' })
-  }, [selectedIndex, results])
+  }, [effectiveSelectedIndex, unifiedRows])
 
-  const selectSession = async (path: string): Promise<void> => {
-    if (openingSession) return
-    setOpeningSession(true)
+  const activateRow = async (row: UnifiedSearchRow): Promise<void> => {
+    if (openingItem) return
+    setOpeningItem(true)
     setSelectionError(null)
     try {
-      await onSelectSession(path)
-      onClose()
+      if (query.trim().length >= 2 && mode !== 'commands') {
+        setRecentQueries(saveRecentSearchQuery(query))
+      }
+      if (row.kind === 'session') {
+        if (row.hit.snippet?.eventId) {
+          requestSearchJump({
+            sessionPath: row.hit.sessionPath,
+            eventId: row.hit.snippet.eventId,
+            highlightQuery: innerQuery.trim()
+          })
+        }
+        await onSelectSession(row.hit.sessionPath)
+        onClose()
+      } else if (row.kind === 'file' && onOpenWorkspaceFile) {
+        await onOpenWorkspaceFile(row.hit.path)
+        onClose()
+      } else if (row.kind === 'command') {
+        await row.hit.command.run()
+        onClose()
+      }
     } catch (error) {
+      if (row.kind === 'session') clearSearchJump()
       setSelectionError(
         error instanceof Error ? error.message : navigationCopy.unableToOpenConversation
       )
     } finally {
-      setOpeningSession(false)
+      setOpeningItem(false)
     }
   }
+
+  const scopes: Array<{ value: SearchScope; label: string; disabled?: boolean }> = [
+    { value: 'all', label: navigationCopy.scopeAll },
+    {
+      value: 'current_project',
+      label: navigationCopy.scopeCurrentProject,
+      disabled: !activeProjectId
+    },
+    { value: 'title_only', label: navigationCopy.scopeTitleOnly }
+  ]
 
   return (
     <Dialog
@@ -128,43 +234,43 @@ export function SessionSearchPanel({
       data-phi-session-search-dialog="true"
       sx={{
         '& .MuiDialog-container': { alignItems: 'flex-start' },
-        '& .MuiDialog-paper': {
-          mt: 'min(10vh, 90px)',
-          mx: 2,
-          borderRadius: 3,
-          overflow: 'hidden'
-        }
+        '& .MuiDialog-paper': { mt: 'min(10vh, 90px)', mx: 2, borderRadius: 3, overflow: 'hidden' }
       }}
     >
-      <Box sx={{ px: 2.25, pt: 2, pb: 1.5 }}>
+      <Box sx={{ px: 2.25, pt: 2, pb: 1.25 }}>
         <TextField
+          inputRef={inputRef}
           autoFocus
           fullWidth
           variant="standard"
-          placeholder={navigationCopy.searchConversations}
+          placeholder={navigationCopy.searchAllPlaceholder}
           value={query}
+          onCompositionStart={() => setIsComposing(true)}
+          onCompositionEnd={() => setIsComposing(false)}
           onChange={(event) => {
             setQuery(event.target.value)
-            setSelectedIndex(-1)
+            setSelectedIndex(0)
             setSelectionError(null)
           }}
           onKeyDown={(event) => {
+            if (isComposing || event.nativeEvent.isComposing) return
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
               event.preventDefault()
               setSelectedIndex((index) => {
-                if (results.length === 0) return -1
-                if (index < 0) return event.key === 'ArrowDown' ? 0 : results.length - 1
+                if (unifiedRows.length === 0) return -1
+                const current = index >= 0 && index < unifiedRows.length ? index : 0
                 return (
-                  (index + (event.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length
+                  (current + (event.key === 'ArrowDown' ? 1 : -1) + unifiedRows.length) %
+                  unifiedRows.length
                 )
               })
             } else if (
               event.key === 'Enter' &&
-              selectedIndex >= 0 &&
-              selectedIndex < results.length
+              effectiveSelectedIndex >= 0 &&
+              effectiveSelectedIndex < unifiedRows.length
             ) {
               event.preventDefault()
-              void selectSession(results[selectedIndex].session.path)
+              void activateRow(unifiedRows[effectiveSelectedIndex])
             }
           }}
           slotProps={{
@@ -176,49 +282,87 @@ export function SessionSearchPanel({
                   <GoSearch size={20} />
                 </InputAdornment>
               ),
-              sx: { fontSize: '1.05rem' }
+              sx: { fontSize: '1.02rem' }
             }
           }}
         />
+        {mode !== 'commands' && mode !== 'files' && (
+          <Stack direction="row" spacing={0.75} sx={{ mt: 1 }}>
+            {scopes.map((item) => (
+              <Chip
+                key={item.value}
+                size="small"
+                label={item.label}
+                disabled={item.disabled}
+                color={scope === item.value ? 'primary' : 'default'}
+                variant={scope === item.value ? 'filled' : 'outlined'}
+                onClick={() => {
+                  setScope(item.value)
+                  setSelectedIndex(0)
+                  setSelectionError(null)
+                  inputRef.current?.focus()
+                }}
+                sx={{ height: 24, fontSize: '0.75rem' }}
+              />
+            ))}
+          </Stack>
+        )}
       </Box>
       <Divider />
       <Box sx={{ px: 1, py: 1, maxHeight: 'min(60vh, 520px)', overflowY: 'auto' }}>
-        <Typography variant="caption" color="text.secondary" sx={{ px: 1.5, fontWeight: 700 }}>
-          {query.trim() ? navigationCopy.conversation : navigationCopy.recentConversations}
-        </Typography>
-        <List ref={resultListRef} dense disablePadding sx={{ mt: 0.5 }}>
-          {results.map(({ session, projectName }, index) => (
-            <ListItemButton
-              key={session.path}
-              selected={index === selectedIndex}
-              data-phi-search-selected={index === selectedIndex ? 'true' : undefined}
-              disabled={openingSession}
-              onMouseEnter={() => setSelectedIndex(index)}
-              onClick={() => void selectSession(session.path)}
-              sx={{ borderRadius: 1.5, mx: 0.5, minHeight: 44, gap: 2 }}
-            >
-              <Typography noWrap sx={{ flex: 1, minWidth: 0, fontSize: '0.9rem' }}>
-                {sessionTitle(session)}
-              </Typography>
-              <Typography noWrap variant="caption" color="text.secondary" sx={{ maxWidth: 130 }}>
-                {projectName ?? navigationCopy.ordinaryConversation}
-              </Typography>
-            </ListItemButton>
-          ))}
+        {!query.trim() && recentQueries.length > 0 && (
+          <Box sx={{ px: 1.5, pb: 1 }}>
+            <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
+              {navigationCopy.recentSearches}
+            </Typography>
+            <Stack direction="row" spacing={0.75} useFlexGap sx={{ mt: 0.5, flexWrap: 'wrap' }}>
+              {recentQueries.map((recent) => (
+                <Chip
+                  key={recent}
+                  size="small"
+                  label={recent}
+                  variant="outlined"
+                  onClick={() => {
+                    setQuery(recent)
+                    setSelectedIndex(0)
+                    inputRef.current?.focus()
+                  }}
+                  sx={{ height: 22, fontSize: '0.74rem' }}
+                />
+              ))}
+            </Stack>
+          </Box>
+        )}
+        {indexStatus?.state === 'indexing' && (
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{ display: 'block', px: 1.5, pb: 0.75 }}
+          >
+            {navigationCopy.indexingProgress(indexStatus.indexedSessions, indexStatus.totalSessions)}
+          </Typography>
+        )}
+        <List ref={resultListRef} dense disablePadding>
+          <SearchResultRows
+            mode={mode}
+            innerQuery={innerQuery}
+            sessionHits={sessionHits}
+            fileHits={fileHits}
+            commandHits={matchedCommands}
+            selectedIndex={effectiveSelectedIndex}
+            openingItem={openingItem}
+            onSelectIndex={setSelectedIndex}
+            onActivateRow={(row) => void activateRow(row)}
+          />
         </List>
-        {results.length === 0 && (
+        {unifiedRows.length === 0 && (
           <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 2 }}>
-            {snapshot.pending > 0
+            {hasPendingFallback
               ? navigationCopy.findingProjectConversations
               : navigationCopy.noMatchingConversations}
           </Typography>
         )}
-        {snapshot.pending > 0 && results.length > 0 && (
-          <Typography variant="caption" color="text.secondary" sx={{ px: 1.5, py: 1 }}>
-            {navigationCopy.searchingOtherProjects}
-          </Typography>
-        )}
-        {snapshot.failed > 0 && (
+        {hasUnavailableProjects && (
           <Typography variant="caption" color="warning.main" sx={{ px: 1.5, py: 1 }}>
             {navigationCopy.someProjectsAreTemporarilyUnavailable}
           </Typography>
@@ -228,6 +372,12 @@ export function SessionSearchPanel({
             {selectionError}
           </Typography>
         )}
+      </Box>
+      <Divider />
+      <Box sx={{ px: 2, py: 0.85, bgcolor: 'action.hover' }}>
+        <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.72rem' }}>
+          {navigationCopy.searchTips}
+        </Typography>
       </Box>
     </Dialog>
   )

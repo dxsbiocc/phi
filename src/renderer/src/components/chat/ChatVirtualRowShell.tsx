@@ -25,6 +25,7 @@ type ChatVirtualRowShellProps = {
   group: RenderGroup
   index: number
   uiLanguage: UiLanguage
+  highlighted?: boolean
   onMeasure: (groupKey: string, element: HTMLDivElement | null) => void
   renderGroup: (group: RenderGroup, index: number) => ReactNode
 }
@@ -36,6 +37,7 @@ function chatVirtualRowShellPropsEqual(
   return (
     prev.index === next.index &&
     prev.uiLanguage === next.uiLanguage &&
+    prev.highlighted === next.highlighted &&
     prev.onMeasure === next.onMeasure &&
     prev.renderGroup === next.renderGroup &&
     sameRenderGroup(prev.group, next.group)
@@ -45,6 +47,7 @@ function chatVirtualRowShellPropsEqual(
 export const ChatVirtualRowShell = memo(function ChatVirtualRowShell({
   group,
   index,
+  highlighted = false,
   onMeasure,
   renderGroup
 }: ChatVirtualRowShellProps): ReactNode {
@@ -55,7 +58,22 @@ export const ChatVirtualRowShell = memo(function ChatVirtualRowShell({
   )
 
   return (
-    <Box ref={onRowRef} sx={index === 0 ? FIRST_VIRTUAL_ROW_SX : SUBSEQUENT_VIRTUAL_ROW_SX}>
+    <Box
+      ref={onRowRef}
+      data-phi-group-key={groupKey}
+      data-phi-search-highlighted={highlighted ? 'true' : undefined}
+      sx={{
+        ...(index === 0 ? FIRST_VIRTUAL_ROW_SX : SUBSEQUENT_VIRTUAL_ROW_SX),
+        ...(highlighted
+          ? {
+              borderRadius: 2,
+              boxShadow: '0 0 0 2px rgba(250, 204, 21, 0.75)',
+              bgcolor: 'rgba(250, 204, 21, 0.12)',
+              transition: 'background-color 0.4s ease, box-shadow 0.4s ease'
+            }
+          : {})
+      }}
+    >
       {renderGroup(group, index)}
     </Box>
   )
