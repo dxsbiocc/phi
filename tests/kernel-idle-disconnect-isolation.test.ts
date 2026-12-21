@@ -81,7 +81,7 @@ function createFakeClient(instanceId = 'inst-1'): {
   }
 }
 
-function remoteParams(sessionId: string, projectId: string) {
+function remoteParams(sessionId: string, projectId: string): PhiSessionCreateParams {
   return {
     sessionId,
     cwd: `/srv/work/${projectId}`,

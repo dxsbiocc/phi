@@ -64,25 +64,14 @@ describe('selectAutoDetectedCandidate', () => {
 describe('discoverAndSaveRemoteHostTools', () => {
   it('saves unambiguous discovered tools, preserves existing overrides, and skips repeat runs unless forced', async () => {
     const agentDir = makeTempAgentDir()
-    const host = saveRemoteHostProfile(
-      { label: 'cluster', hostAlias: 'cluster-alias' },
-      agentDir
-    )
-    saveHostRemoteEnvironmentPaths(
-      host.id,
-      { nextflow: '/custom/manual/nextflow' },
-      agentDir
-    )
+    const host = saveRemoteHostProfile({ label: 'cluster', hostAlias: 'cluster-alias' }, agentDir)
+    saveHostRemoteEnvironmentPaths(host.id, { nextflow: '/custom/manual/nextflow' }, agentDir)
 
     let discoverCalls = 0
     const fakeExecution = {
       run: async () => ({ code: 0, signal: null, stdout: '', stderr: '', truncated: false })
     }
-    const discover = async ({
-      tool
-    }: {
-      tool: string
-    }): Promise<MissingToolCandidate[]> => {
+    const discover = async ({ tool }: { tool: string }): Promise<MissingToolCandidate[]> => {
       discoverCalls += 1
       if (tool === 'apptainer') {
         return [{ path: '/data/apptainer-env/bin/apptainer', source: 'conda-env' }]
@@ -117,10 +106,7 @@ describe('discoverAndSaveRemoteHostTools', () => {
       singularity: '/data/apptainer-env/bin/apptainer'
     })
     assert.deepEqual(first.ambiguous, {
-      jupyter: [
-        '/data/miniconda3/envs/a/bin/jupyter',
-        '/data/miniconda3/envs/b/bin/jupyter'
-      ]
+      jupyter: ['/data/miniconda3/envs/a/bin/jupyter', '/data/miniconda3/envs/b/bin/jupyter']
     })
     assert.deepEqual(readHostRemoteEnvironmentPaths(host.id, agentDir), first.saved)
     const callsAfterFirst = discoverCalls
@@ -141,9 +127,7 @@ describe('discoverAndSaveRemoteHostTools', () => {
       force: true,
       execution: fakeExecution,
       discover: async ({ tool }) =>
-        tool === 'jupyter'
-          ? [{ path: '/usr/local/bin/jupyter', source: 'login-path' }]
-          : []
+        tool === 'jupyter' ? [{ path: '/usr/local/bin/jupyter', source: 'login-path' }] : []
     })
     assert.equal(third.skipped, false)
     assert.deepEqual(third.added, { jupyter: '/usr/local/bin/jupyter' })
