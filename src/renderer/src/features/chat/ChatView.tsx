@@ -9,6 +9,7 @@ import {
   useCallback,
   useLayoutEffect,
   useRef,
+  useState,
   type FormEvent,
   type ReactNode
 } from 'react'
@@ -46,6 +47,8 @@ import {
   suggestedNextActionPlaceholderFromMessages,
   suggestedNextActionToAccept
 } from '../../lib/suggestedNextAction'
+import { ProactiveLearnChip } from './components/ProactiveLearnChip'
+import { detectProactiveLearnSuggestion } from './lib/proactiveLearnSuggestion'
 import type { ChatTranscriptSource } from './lib/chatTranscriptSource'
 import type {
   AgentExecutionItem,
@@ -285,10 +288,23 @@ function ChatView({
   const promptHistoryCursorRef = useRef<number | null>(null)
   const promptHistoryDraftRef = useRef('')
   const promptHistoryKeyRef = useRef(promptHistoryKey)
+  const [dismissedLearnTurnKey, setDismissedLearnTurnKey] = useState<string | null>(null)
   const suggestedNextAction = useMemo(
     () => (!isGenerating ? suggestedNextActionPlaceholderFromMessages(messages) : null),
     [isGenerating, messages]
   )
+  const proactiveLearnSuggestion = useMemo(
+    () => (!isGenerating ? detectProactiveLearnSuggestion(messages) : null),
+    [isGenerating, messages]
+  )
+  const visibleLearnSuggestion =
+    proactiveLearnSuggestion &&
+    proactiveLearnSuggestion.turnKey !== dismissedLearnTurnKey &&
+    !input.trim() &&
+    images.length === 0 &&
+    !inputDisabled
+      ? proactiveLearnSuggestion
+      : null
   const defaultInputPlaceholder = compactComposerControls
     ? chatCopy.message
     : isGenerating && canQueue
@@ -609,6 +625,17 @@ function ChatView({
                   ))}
                 </Stack>
               </Paper>
+            )}
+            {visibleLearnSuggestion && (
+              <ProactiveLearnChip
+                suggestion={visibleLearnSuggestion}
+                onAccept={(prompt) => {
+                  setDismissedLearnTurnKey(visibleLearnSuggestion.turnKey)
+                  onInputChange(prompt)
+                  inputRef.current?.focus()
+                }}
+                onDismiss={(turnKey) => setDismissedLearnTurnKey(turnKey)}
+              />
             )}
             <ChatComposer
               inputRef={inputRef}
