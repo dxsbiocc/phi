@@ -105,6 +105,19 @@ test('buildWrapperParamsFlowGraph vertically centers outputs relative to the wra
   assert.equal(outputNode.position.y, wrapperNode.position.y)
 })
 
+test('buildWrapperParamsFlowGraph namespaces identical input and output keys so hover linkage never collides', () => {
+  const graph = buildWrapperParamsFlowGraph({
+    name: 'fastp',
+    inputLabels: ['reads'],
+    outputLabels: ['reads', 'reports']
+  })
+  const inputNode = graph.nodes.find((node) => node.id === 'in-0')!
+  const outputNode = graph.nodes.find((node) => node.id === 'out-0')!
+  assert.equal(inputNode.data.paramKey, 'input:reads')
+  assert.equal(outputNode.data.paramKey, 'output:reads')
+  assert.notEqual(inputNode.data.paramKey, outputNode.data.paramKey)
+})
+
 test('buildWrapperParamsFlowGraph expands column spacing for long module names so nodes never overlap', () => {
   const graph = buildWrapperParamsFlowGraph({
     name: 'AnnData subset by barcodes',

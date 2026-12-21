@@ -78,15 +78,20 @@ export function WrapperIdentity({
             {manifest.summary}
           </Typography>
         )}
-        <Stack
-          direction="row"
-          spacing={0.75}
-          sx={{ mt: 1.25, flexWrap: 'wrap', rowGap: 0.75, alignItems: 'center' }}
+        <Box
+          sx={{
+            mt: 1.25,
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            columnGap: 0.75,
+            rowGap: 0.75
+          }}
         >
           <Chip size="small" color={wrapperProviderColor(provider)} label={provider} />
           <Chip size="small" variant="outlined" label={wrapperTierLabel(tier)} />
           {extraChips}
-        </Stack>
+        </Box>
         {children ? <Box sx={{ mt: 1.25 }}>{children}</Box> : null}
       </Box>
     </Stack>
@@ -441,16 +446,19 @@ export function WrapperContractSections({
             bgcolor: 'background.paper'
           }}
         >
-          {inputs.map(([key, param]) => (
-            <ParamRow
-              key={key}
-              name={key}
-              param={param}
-              highlighted={highlightedParamKey === key}
-              onMouseEnter={onHoverParamKey ? () => onHoverParamKey(key) : undefined}
-              onMouseLeave={onHoverParamKey ? () => onHoverParamKey(null) : undefined}
-            />
-          ))}
+          {inputs.map(([key, param]) => {
+            const scopedKey = `input:${key}`
+            return (
+              <ParamRow
+                key={key}
+                name={key}
+                param={param}
+                highlighted={highlightedParamKey === scopedKey}
+                onMouseEnter={onHoverParamKey ? () => onHoverParamKey(scopedKey) : undefined}
+                onMouseLeave={onHoverParamKey ? () => onHoverParamKey(null) : undefined}
+              />
+            )
+          })}
         </Box>
       )}
 
@@ -552,16 +560,19 @@ export function WrapperContractSections({
               bgcolor: 'background.paper'
             }}
           >
-            {outputs.map(([key, output]) => (
-              <OutputRow
-                key={key}
-                name={key}
-                output={output}
-                highlighted={highlightedParamKey === key}
-                onMouseEnter={onHoverParamKey ? () => onHoverParamKey(key) : undefined}
-                onMouseLeave={onHoverParamKey ? () => onHoverParamKey(null) : undefined}
-              />
-            ))}
+            {outputs.map(([key, output]) => {
+              const scopedKey = `output:${key}`
+              return (
+                <OutputRow
+                  key={key}
+                  name={key}
+                  output={output}
+                  highlighted={highlightedParamKey === scopedKey}
+                  onMouseEnter={onHoverParamKey ? () => onHoverParamKey(scopedKey) : undefined}
+                  onMouseLeave={onHoverParamKey ? () => onHoverParamKey(null) : undefined}
+                />
+              )
+            })}
           </Box>
         )}
       </Box>

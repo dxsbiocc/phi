@@ -188,13 +188,13 @@ export function buildWrapperParamsFlowGraph(source: WrapperParamsFlowSource): Wr
     source.inputItems && source.inputItems.length > 0
       ? source.inputItems
       : source.inputLabels.length > 0
-        ? source.inputLabels.map((label) => ({ label, paramKey: label }))
+        ? source.inputLabels.map((label) => ({ label, paramKey: `input:${label}` }))
         : [{ label: wrapperCopy.inputs }]
   const outputs: WrapperFlowIoItem[] =
     source.outputItems && source.outputItems.length > 0
       ? source.outputItems
       : source.outputLabels.length > 0
-        ? source.outputLabels.map((label) => ({ label, paramKey: label }))
+        ? source.outputLabels.map((label) => ({ label, paramKey: `output:${label}` }))
         : [{ label: wrapperCopy.outputs }]
 
   const nodes: WrapperFlowNode[] = []

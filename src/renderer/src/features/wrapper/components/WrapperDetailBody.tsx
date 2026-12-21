@@ -87,17 +87,30 @@ export function WrapperDetailBody({
   children?: React.ReactNode
 }): React.JSX.Element {
   useUiLanguage()
-  const [hoveredParamKey, setHoveredParamKey] = useState<string | null>(null)
-  const diagramHeight = useMemo(() => {
-    if (!graph) return 240
+  const [hoveredParamState, setHoveredParamState] = useState<{
+    manifestId: string
+    key: string | null
+  }>({ manifestId: manifest.id, key: null })
+  const hoveredParamKey =
+    hoveredParamState.manifestId === manifest.id ? hoveredParamState.key : null
+  const setHoveredParamKey = (key: string | null): void => {
+    setHoveredParamState({ manifestId: manifest.id, key })
+  }
+  const { diagramHeight, diagramKey } = useMemo(() => {
+    if (!graph) return { diagramHeight: 240, diagramKey: manifest.id }
     const stepCount = graph.nodes.filter((node) => node.data.kind === 'step').length
-    if (stepCount > 1) {
-      return stepCount > 14 ? 480 : 420
+    const isMultiStep = stepCount > 1
+    const key = `${manifest.id}:${isMultiStep ? 'dag' : 'io'}:${graph.nodes.length}:${graph.edges.length}`
+    if (isMultiStep) {
+      return { diagramHeight: stepCount > 14 ? 480 : 420, diagramKey: key }
     }
     const inputCount = graph.nodes.filter((node) => node.type === 'input').length
     const outputCount = graph.nodes.filter((node) => node.type === 'output').length
-    return Math.min(340, Math.max(220, Math.max(inputCount, outputCount) * 64 + 60))
-  }, [graph])
+    return {
+      diagramHeight: Math.min(340, Math.max(220, Math.max(inputCount, outputCount) * 64 + 60)),
+      diagramKey: key
+    }
+  }, [graph, manifest.id])
   return (
     <>
       <WrapperIdentity
@@ -121,7 +134,7 @@ export function WrapperDetailBody({
         // an asynchronously loaded workflow DAG remounts ReactFlow and runs a
         // fresh fitView cleanly.
         <WrapperFlowDiagram
-          key={`${manifest.id}:${graph.nodes.length}`}
+          key={diagramKey}
           graph={graph}
           height={diagramHeight}
           mode="definition"
@@ -133,6 +146,7 @@ export function WrapperDetailBody({
       <Divider sx={{ my: 3.5 }} />
 
       <WrapperContractSections
+        key={manifest.id}
         manifest={manifest}
         highlightedParamKey={hoveredParamKey}
         onHoverParamKey={setHoveredParamKey}

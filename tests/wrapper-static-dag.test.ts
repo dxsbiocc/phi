@@ -103,3 +103,34 @@ test('extractStaticNextflowDag returns undefined for single-process modules', ()
   )
   assert.equal(mmd, undefined)
 })
+
+test('extractStaticNextflowDag tracks leading-dot multiline chains, escaped quotes, and direct call assignments', () => {
+  const mmd = extractStaticNextflowDag(
+    fileReader({
+      'main.nf': `
+        include { STEP_A } from './modules/a'
+        include { STEP_B } from './modules/b'
+        include { STEP_C } from './modules/c'
+
+        workflow {
+          def suffix = 'dir\\\\'
+          ch_a = STEP_A(params.input)
+          ch_a
+            .map { meta, x -> [meta, x, suffix] }
+            .filter { it != null }
+            .set { ch_filtered }
+          STEP_B(ch_filtered)
+          STEP_C(STEP_B.out.bam)
+        }
+      `
+    })
+  )
+  assert.ok(mmd)
+  const graph = parseWrapperNextflowDag(mmd)
+  assert.ok(graph)
+  const labelById = new Map(graph.nodes.map((n) => [n.id, n.data.label]))
+  const edges = graph.edges
+    .map((e) => `${labelById.get(e.source)}->${labelById.get(e.target)}`)
+    .sort()
+  assert.deepEqual(edges, ['STEP_A->STEP_B', 'STEP_B->STEP_C'])
+})

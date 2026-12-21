@@ -5,7 +5,7 @@ import type { WrapperFlowGraph, WrapperFlowNode } from './wrapperFlow'
 /** Matches the rendered box in WrapperFlowDiagram closely enough for dagre
  * to space nodes sensibly — it only needs to avoid overlap, not be exact. */
 const NODE_HEIGHT = 48
-const WRAPPED_NODE_HEIGHT = 64
+const WRAPPED_LINE_HEIGHT = 18
 const MIN_NODE_WIDTH = 124
 const MAX_NODE_WIDTH = 228
 const CHAR_WIDTH = 8.2
@@ -19,7 +19,7 @@ function estimateDagNodeSize(label: string): { width: number; height: number } {
   const lines = Math.ceil(rawWidth / MAX_NODE_WIDTH)
   return {
     width: MAX_NODE_WIDTH,
-    height: lines > 2 ? WRAPPED_NODE_HEIGHT + 14 : WRAPPED_NODE_HEIGHT
+    height: NODE_HEIGHT + Math.max(0, lines - 1) * WRAPPED_LINE_HEIGHT
   }
 }
 

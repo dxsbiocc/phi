@@ -1,7 +1,7 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { remoteSetupCopy } from '../lib/remoteSetupCopy'
 import { wrapperCopy } from '../lib/wrapperCopy'
-import { Box, Button, Stack, Typography } from '@mui/material'
+import { Box, Button, Typography } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
 
 import { PhiIcons } from '../../../icons'
@@ -139,11 +139,11 @@ function Trigger({
     )
   }
 
-  const hostBadge = isRemoteProject
+  const primaryBadge = isRemoteProject
     ? (project.remoteHostAlias ?? configuredLabel ?? remoteSetupCopy.remote)
-    : configuredLabel
-      ? remoteSetupCopy.serverTarget(configuredLabel)
-      : wrapperCopy.executionLocalDefault
+    : wrapperCopy.executionLocalDefault
+  const optionalRemoteBadge =
+    !isRemoteProject && configuredLabel ? remoteSetupCopy.serverTarget(configuredLabel) : null
   const scheduler = schedulerLabel(configured?.hpc?.scheduler)
   const runtime = runtimeLabel(configured?.hpc?.runtime)
 
@@ -165,17 +165,22 @@ function Trigger({
       }}
     >
       <Box sx={{ minWidth: 0, flex: 1 }}>
-        <Stack
-          direction="row"
-          spacing={0.75}
-          sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 0.5 }}
+        <Box
+          sx={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            columnGap: 0.75,
+            rowGap: 0.5
+          }}
         >
           <ServerIcon sx={{ fontSize: 16, color: 'primary.main', flexShrink: 0 }} />
           <StatusPill label={wrapperCopy.executionScopeProject} tone="primary" />
-          <StatusPill label={hostBadge} />
+          <StatusPill label={primaryBadge} />
+          {optionalRemoteBadge && <StatusPill label={optionalRemoteBadge} />}
           {scheduler && <StatusPill label={scheduler} />}
           {runtime && <StatusPill label={runtime} />}
-        </Stack>
+        </Box>
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.6 }}>
           {isRemoteProject
             ? remoteSetupCopy.remoteProjectExecutionHelp

@@ -49,13 +49,13 @@ export function useWrapperDetailData(
             outputLabels: outputs.map(([key]) => key),
             inputItems: inputParams.map(([key, param]) => ({
               label: key,
-              paramKey: key,
+              paramKey: `input:${key}`,
               paramType: param.type,
               required: param.required
             })),
             outputItems: outputs.map(([key, output]) => ({
               label: key,
-              paramKey: key,
+              paramKey: `output:${key}`,
               paramType: output.type,
               primary: output.primary
             }))

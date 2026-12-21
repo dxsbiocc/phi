@@ -1,7 +1,7 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { resourceUi } from '../../../lib/resourceUi'
 import { wrapperCopy } from '../lib/wrapperCopy'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Alert, Chip, FormControlLabel, Stack, Switch, Tooltip, Typography } from '@mui/material'
 import { FiCheck, FiCopy } from 'react-icons/fi'
 
@@ -20,18 +20,37 @@ export function WrapperPackageBadge({
   wrapper: WrapperCompositionCatalogItem
 }): React.JSX.Element {
   useUiLanguage()
-  const [copied, setCopied] = useState(false)
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const resetTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) {
+        window.clearTimeout(resetTimerRef.current)
+        resetTimerRef.current = null
+      }
+    }
+  }, [wrapper.packageId])
 
   if (!wrapper.packageId) {
     return <Chip size="small" variant="outlined" label={wrapperCopy.userDefined} />
   }
 
   const packageId = wrapper.packageId
+  const copied = copiedId === packageId
   const handleCopy = (): void => {
-    void navigator.clipboard?.writeText(packageId).then(() => {
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1500)
-    })
+    const write = navigator.clipboard?.writeText(packageId)
+    if (!write) return
+    void write
+      .then(() => {
+        setCopiedId(packageId)
+        if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current)
+        resetTimerRef.current = window.setTimeout(() => {
+          setCopiedId(null)
+          resetTimerRef.current = null
+        }, 1500)
+      })
+      .catch(() => undefined)
   }
 
   return (

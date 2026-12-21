@@ -13,6 +13,14 @@ interface ParsedInclude {
   source: string
 }
 
+function isEscaped(text: string, index: number): boolean {
+  let backslashes = 0
+  for (let pos = index - 1; pos >= 0 && text[pos] === '\\'; pos -= 1) {
+    backslashes += 1
+  }
+  return backslashes % 2 === 1
+}
+
 function stripNextflowComments(source: string): string {
   // Remove block comments and line comments while keeping string literals intact.
   let out = ''
@@ -38,8 +46,8 @@ function stripNextflowComments(source: string): string {
         continue
       }
     }
-    if (ch === "'" && !inDouble && source[i - 1] !== '\\') inSingle = !inSingle
-    else if (ch === '"' && !inSingle && source[i - 1] !== '\\') inDouble = !inDouble
+    if (ch === "'" && !inDouble && !isEscaped(source, i)) inSingle = !inSingle
+    else if (ch === '"' && !inSingle && !isEscaped(source, i)) inDouble = !inDouble
     out += ch
     i += 1
   }
@@ -85,8 +93,8 @@ function extractBalancedParen(text: string, openIndex: number): { content: strin
   let inDouble = false
   for (let i = openIndex; i < text.length; i += 1) {
     const ch = text[i]
-    if (ch === "'" && !inDouble && text[i - 1] !== '\\') inSingle = !inSingle
-    else if (ch === '"' && !inSingle && text[i - 1] !== '\\') inDouble = !inDouble
+    if (ch === "'" && !inDouble && !isEscaped(text, i)) inSingle = !inSingle
+    else if (ch === '"' && !inSingle && !isEscaped(text, i)) inDouble = !inDouble
     if (inSingle || inDouble) continue
     if (ch === '(') depth += 1
     else if (ch === ')') {
@@ -203,23 +211,27 @@ function extractDagFromSource(source: string): ExtractedDag | undefined {
       continue
     }
 
-    // 2. Collect a multi-line expression/assignment statement until balanced parens/braces.
+    // 2. Collect a multi-line expression/assignment/chained statement until balanced
+    //    parens/braces and no leading-dot continuation on the following line.
     let stmt = trimmed
     let parenBalance = (stmt.match(/\(/g)?.length ?? 0) - (stmt.match(/\)/g)?.length ?? 0)
     let braceBalance = (stmt.match(/\{/g)?.length ?? 0) - (stmt.match(/\}/g)?.length ?? 0)
     let cursor = idx
-    while (
-      cursor + 1 < lines.length &&
-      (parenBalance > 0 ||
+    while (cursor + 1 < lines.length) {
+      const nextTrimmed = lines[cursor + 1].trim()
+      const continuesChain = nextTrimmed.startsWith('.')
+      const continuesBalanced =
+        parenBalance > 0 ||
         (braceBalance > 0 &&
           (/\.(?:map|filter|mix|join|combine|branch|flatMap|groupTuple|set)\s*[({]/.test(stmt) ||
-            /^[a-zA-Z_][a-zA-Z0-9_]*\s*=/.test(stmt))))
-    ) {
+            /^[a-zA-Z_][a-zA-Z0-9_]*\s*=/.test(stmt)))
+      if (!continuesChain && !continuesBalanced) break
       cursor += 1
-      const nextLine = lines[cursor].trim()
-      stmt += '\n' + nextLine
-      parenBalance += (nextLine.match(/\(/g)?.length ?? 0) - (nextLine.match(/\)/g)?.length ?? 0)
-      braceBalance += (nextLine.match(/\{/g)?.length ?? 0) - (nextLine.match(/\}/g)?.length ?? 0)
+      stmt += '\n' + nextTrimmed
+      parenBalance +=
+        (nextTrimmed.match(/\(/g)?.length ?? 0) - (nextTrimmed.match(/\)/g)?.length ?? 0)
+      braceBalance +=
+        (nextTrimmed.match(/\{/g)?.length ?? 0) - (nextTrimmed.match(/\}/g)?.length ?? 0)
     }
 
     // Check assignment: `lhs = rhs` (excluding `==`, `!=`, `<=`, `>=`)
@@ -228,6 +240,11 @@ function extractDagFromSource(source: string): ExtractedDag | undefined {
       const lhs = assignMatch[1]
       const rhs = assignMatch[2]
       const producers = collectReferencedProducers(rhs, knownSteps, varProducers)
+      // Also capture direct call assignment like `ch_foo = STEP_A(x)`
+      const rhsCallMatch = /^([A-Z][A-Z0-9_]*)\s*\(/.exec(rhs.trim())
+      if (rhsCallMatch && knownSteps.has(rhsCallMatch[1])) {
+        producers.add(rhsCallMatch[1])
+      }
       if (producers.size > 0) {
         addVarProducers(varProducers, lhs, producers)
       }

@@ -338,9 +338,12 @@ export function WrapperFlowDiagram({
   const showChrome = mode === 'definition' && height >= 180
   const fitPadding = isMultiStepDag ? 0.16 : 0.22
 
-  // Resolve the active hovered node from either direct canvas hover or external param-row hover.
+  // Resolve the active hovered node from either direct canvas hover or external param-row hover,
+  // verifying it exists in the current graph so stale IDs never dim the entire diagram.
   const effectiveHoveredNodeId = useMemo(() => {
-    if (localHoveredNodeId) return localHoveredNodeId
+    if (localHoveredNodeId && graph.nodes.some((node) => node.id === localHoveredNodeId)) {
+      return localHoveredNodeId
+    }
     if (!highlightedParamKey) return null
     return graph.nodes.find((node) => node.data.paramKey === highlightedParamKey)?.id ?? null
   }, [localHoveredNodeId, highlightedParamKey, graph.nodes])
@@ -417,9 +420,13 @@ export function WrapperFlowDiagram({
 
   const isDark = theme.palette.mode === 'dark'
 
+  const isInteractiveCanvas = mode === 'definition'
+  const allowRuntimePan = graph.nodes.length > 8
+
   return (
     <Box
       data-phi-wrapper-flow-diagram={mode}
+      onMouseLeave={handleNodeMouseLeave}
       sx={{
         position: 'relative',
         height,
@@ -438,12 +445,16 @@ export function WrapperFlowDiagram({
           width: 'auto',
           boxShadow: 'none'
         },
-        '& .react-flow__pane': {
-          cursor: 'grab'
-        },
-        '& .react-flow__pane.dragging': {
-          cursor: 'grabbing'
-        }
+        ...(isInteractiveCanvas || allowRuntimePan
+          ? {
+              '& .react-flow__pane': {
+                cursor: 'grab'
+              },
+              '& .react-flow__pane.dragging': {
+                cursor: 'grabbing'
+              }
+            }
+          : {})
       }}
     >
       <DiagramInteractionContext.Provider value={interactionValue}>
@@ -459,10 +470,10 @@ export function WrapperFlowDiagram({
             nodesDraggable={false}
             nodesConnectable={false}
             elementsSelectable={false}
-            panOnDrag
-            zoomOnScroll
-            zoomOnPinch
-            zoomOnDoubleClick
+            panOnDrag={isInteractiveCanvas || allowRuntimePan}
+            zoomOnScroll={isInteractiveCanvas}
+            zoomOnPinch={isInteractiveCanvas || allowRuntimePan}
+            zoomOnDoubleClick={isInteractiveCanvas}
             onNodeMouseEnter={handleNodeMouseEnter}
             onNodeMouseLeave={handleNodeMouseLeave}
             proOptions={{ hideAttribution: true }}
