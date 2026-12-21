@@ -39,7 +39,8 @@ function installResizeDomHarness(): {
     configurable: true,
     value: {
       body: { style: bodyStyle },
-      addEventListener: (type: string, listener: EventListener) => add(docListeners, type, listener),
+      addEventListener: (type: string, listener: EventListener) =>
+        add(docListeners, type, listener),
       removeEventListener: (type: string, listener: EventListener) =>
         remove(docListeners, type, listener)
     }
@@ -48,7 +49,8 @@ function installResizeDomHarness(): {
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
     value: {
-      addEventListener: (type: string, listener: EventListener) => add(winListeners, type, listener),
+      addEventListener: (type: string, listener: EventListener) =>
+        add(winListeners, type, listener),
       removeEventListener: (type: string, listener: EventListener) =>
         remove(winListeners, type, listener),
       requestAnimationFrame: (cb: FrameRequestCallback): number => {

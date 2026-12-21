@@ -2333,11 +2333,63 @@ async function harness(
       })
     },
     './agent/persona-manager': {
+      MAX_PERSONA_BYTES: 64 * 1024,
+      MAX_PERSONA_DRAFT_DESCRIPTION_CHARS: 4000,
       setPersonaMarkdown: (value: string): void => {
         savedPersonas.push(value)
         personaMarkdown = value
       },
-      getPersonaMarkdown: (): string => options.personaRead?.() ?? personaMarkdown
+      getPersonaMarkdown: (): string => options.personaRead?.() ?? personaMarkdown,
+      fallbackMarkdownFromDescription: (description: string): string => `# Assistant\n\n${description}`,
+      isOnboarded: (): boolean => true,
+      skipOnboarding: (): void => undefined,
+      getPersonaPresetsState: (): { activePresetId: string | null; presets: unknown[] } => ({
+        activePresetId: null,
+        presets: []
+      }),
+      savePersonaPreset: (): {
+        preset: { id: string; name: string; markdown: string; updatedAt: number }
+        state: { activePresetId: string | null; presets: unknown[] }
+        activePersonaUpdated: boolean
+      } => ({
+        preset: { id: 'preset-1', name: 'Preset', markdown: personaMarkdown, updatedAt: 1 },
+        state: { activePresetId: null, presets: [] },
+        activePersonaUpdated: false
+      }),
+      activatePersonaPreset: (): {
+        markdown: string
+        state: { activePresetId: string | null; presets: unknown[] }
+      } => ({
+        markdown: personaMarkdown,
+        state: { activePresetId: null, presets: [] }
+      }),
+      deletePersonaPreset: (): { activePresetId: string | null; presets: unknown[] } => ({
+        activePresetId: null,
+        presets: []
+      })
+    },
+    './agent/search/search-hooks': {
+      registerSearchSessionHooks: (): void => undefined,
+      notifySearchSessionChanged: (): void => undefined,
+      notifySearchSessionDeleted: (): void => undefined
+    },
+    './agent/search/search-service': {
+      createSearchService: () => ({
+        querySessions: () => ({
+          hits: [],
+          totalHits: 0,
+          indexStatus: { state: 'ready', indexedSessions: 0, totalSessions: 0, indexedEvents: 0 }
+        }),
+        getStatus: () => ({ state: 'ready', indexedSessions: 0, totalSessions: 0, indexedEvents: 0 }),
+        notifySessionChanged: (): void => undefined,
+        notifySessionDeleted: (): void => undefined,
+        startBackgroundReconcile: (): void => undefined,
+        syncNow: (): void => undefined,
+        close: (): void => undefined
+      })
+    },
+    './agent/search/workspace-file-search': {
+      searchWorkspaceFiles: async () => ({ files: [], truncated: false })
     },
     './agent/session/sessions': {
       WORKSPACE_DIR: '/workspace',
@@ -5081,7 +5133,8 @@ async function harness(
     '../shared/remoteEnvironmentTypes',
     '../shared/sharedReferenceTypes',
     '../shared/inputFileReferences',
-    '../shared/uiLanguage'
+    '../shared/uiLanguage',
+    './agent/persona-prompt'
   ])
   const mockProcess = {
     platform: process.platform,
@@ -5090,7 +5143,8 @@ async function harness(
       PI_CODING_AGENT_DIR: '/isolated',
       ELECTRON_RENDERER_URL: 'https://phi.internal'
     },
-    versions: { node: '22.0.0', electron: '39.0.0' }
+    versions: { node: '22.0.0', electron: '39.0.0' },
+    once: (): void => undefined
   }
   const normalizeModuleKey = (specifier: string, importerPath: string): string => {
     if (!specifier.startsWith('.')) return specifier
@@ -7931,6 +7985,9 @@ const expectedStartupRegistrationOrder = [
   'models:selected',
   'thinking:select',
   'thinking:selected',
+  'search:query',
+  'search:status',
+  'search:workspaceFiles',
   'sessions:list',
   'sessions:homeActivity',
   'sessions:current',
@@ -8144,7 +8201,12 @@ const expectedStartupRegistrationOrder = [
   'persona:getAppName',
   'persona:isOnboarded',
   'persona:getMarkdown',
+  'persona:getPresets',
   'persona:setMarkdown',
+  'persona:savePreset',
+  'persona:activatePreset',
+  'persona:deletePreset',
+  'persona:generateDraft',
   'persona:skip',
   'persona:completeOnboarding'
 ]

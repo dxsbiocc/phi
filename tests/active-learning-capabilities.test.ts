@@ -248,16 +248,31 @@ test('capability_validate triggers onReload only on valid skill/agent when reloa
     })
 
     // reload=false -> does not call onReload
-    await tool.execute('call-1', { kind: 'skill', path: skillDir, reload: false })
+    await tool.execute(
+      'call-1',
+      { kind: 'skill', path: skillDir, reload: false },
+      undefined,
+      undefined
+    )
     assert.equal(reloadCount, 0)
 
     // reload=true & valid -> calls onReload
-    const res = await tool.execute('call-2', { kind: 'skill', path: skillDir, reload: true })
+    const res = await tool.execute(
+      'call-2',
+      { kind: 'skill', path: skillDir, reload: true },
+      undefined,
+      undefined
+    )
     assert.equal(reloadCount, 1)
     assert.equal((res.details as { reloaded?: boolean }).reloaded, true)
 
     // reload=true & invalid -> does not call onReload
-    await tool.execute('call-3', { kind: 'agent', path: join(root, 'missing.md'), reload: true })
+    await tool.execute(
+      'call-3',
+      { kind: 'agent', path: join(root, 'missing.md'), reload: true },
+      undefined,
+      undefined
+    )
     assert.equal(reloadCount, 1)
   })
 })

@@ -10,10 +10,12 @@ import {
 import { createPlanStepReceiptExtension } from './plan-step-receipts'
 import { requestHost } from './ipc'
 import { terminateOwnedBackgroundProcesses } from './process-cleanup'
+import { type PhiAgentDefinition } from '../../agents/definition'
 import { agentRunDisplayName, type AgentRunSnapshot } from '../../agents/registry'
 import { controlAgentRun } from '../../agents/run-control'
 import { isRecord, stringValue } from './common'
-import { sessions } from './state'
+import { runtimeThinkingLevel } from './runtime-context'
+import { sessions, type RuntimeThinkingLevel } from './state'
 import { cancelPendingToolApprovals } from './tool-support'
 
 export interface SubagentDirectRunContext {
@@ -200,4 +202,70 @@ export function attachSubagentAbortCleanup(
     signal.removeEventListener('abort', onAbort)
     await originalDispose()
   }
+}
+
+export function stringRecord(value: unknown): Record<string, string> | undefined {
+  if (!isRecord(value)) return undefined
+  const record: Record<string, string> = {}
+  for (const [key, item] of Object.entries(value)) {
+    if (typeof item !== 'string') return undefined
+    record[key] = item
+  }
+  return record
+}
+
+export async function bindSpecialistEnvironment(
+  definition: PhiAgentDefinition,
+  deps: {
+    sessionId: string
+    cwd: string
+    agentRunId?: string
+  }
+): Promise<{ ref: string; variables: Record<string, string>; pluginId?: string } | undefined> {
+  const ref = definition.environment
+  if (!ref) return undefined
+  const result = await requestHost(
+    'environments.bindSession',
+    {
+      runtimeSessionId: deps.sessionId,
+      ref,
+      agent: definition.name,
+      cwd: deps.cwd,
+      ...(definition.pluginId ? { pluginId: definition.pluginId } : {})
+    },
+    deps.agentRunId ? { agentRunId: deps.agentRunId } : undefined
+  )
+  if (!isRecord(result)) throw new Error('environments.bindSession returned an unexpected result')
+  if (isRecord(result.notReady)) {
+    const message = result.notReady.message
+    if (typeof message !== 'string' || message.length === 0) {
+      throw new Error('environments.bindSession returned an unexpected result')
+    }
+    throw new Error(message)
+  }
+  const boundRef = result.ref
+  const variables = stringRecord(result.variables)
+  if (typeof boundRef !== 'string' || boundRef.length === 0 || !variables) {
+    throw new Error('environments.bindSession returned an unexpected result')
+  }
+  return {
+    ref: boundRef,
+    variables,
+    ...(definition.pluginId ? { pluginId: definition.pluginId } : {})
+  }
+}
+
+export async function resolveSpecialistEnvironmentBinding(
+  definition: PhiAgentDefinition,
+  deps: { sessionId: string; cwd: string; agentRunId?: string },
+  parent?: PhiExtensionEnvironmentBinding
+): Promise<PhiExtensionEnvironmentBinding | undefined> {
+  return definition.environment ? bindSpecialistEnvironment(definition, deps) : parent
+}
+
+export function specialistThinkingLevel(
+  definition: PhiAgentDefinition,
+  parent?: RuntimeThinkingLevel
+): RuntimeThinkingLevel | undefined {
+  return definition.thinkingLevel ? runtimeThinkingLevel(definition.thinkingLevel) : parent
 }

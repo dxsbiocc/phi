@@ -21,8 +21,12 @@ import {
 } from '../phi-extension'
 import {
   attachSubagentAbortCleanup,
+  bindSpecialistEnvironment,
   buildSubagentPlanStepReceiptExtension,
   logAuditWorkspaceDrift,
+  resolveSpecialistEnvironmentBinding,
+  specialistThinkingLevel,
+  stringRecord,
   type SubagentDirectRunContext
 } from './subagent-env-helpers'
 import { applyCustomToolConcurrency, toOmpCustomTool } from '../tool-adapter'
@@ -85,9 +89,8 @@ import {
   disableSpeculativeCompactionDeferral,
   syncAutoCompactionPolicyForModel
 } from './settings'
-import { modelBySelector, runtimeThinkingLevel } from './runtime-context'
+import { modelBySelector } from './runtime-context'
 import { createAgentSession, DefaultResourceLoader } from './session-factory'
-import type { RuntimeThinkingLevel } from './state'
 import { createSessionModelAvailability } from './session-model-availability'
 import { injectNativeToolAbortSignal } from './native-tool-abort'
 import {
@@ -103,70 +106,11 @@ import type { CapabilityCatalogSnapshot } from './capability-prerouter'
 
 /** Builds an in-memory session for one scanned Phi agent, inheriting parent approval & model routing. */
 
-export async function bindSpecialistEnvironment(
-  definition: PhiAgentDefinition,
-  deps: {
-    sessionId: string
-    cwd: string
-    agentRunId?: string
-  }
-): Promise<{ ref: string; variables: Record<string, string>; pluginId?: string } | undefined> {
-  const ref = definition.environment
-  if (!ref) return undefined
-  const result = await requestHost(
-    'environments.bindSession',
-    {
-      runtimeSessionId: deps.sessionId,
-      ref,
-      agent: definition.name,
-      cwd: deps.cwd,
-      ...(definition.pluginId ? { pluginId: definition.pluginId } : {})
-    },
-    deps.agentRunId ? { agentRunId: deps.agentRunId } : undefined
-  )
-  if (!isRecord(result)) throw new Error('environments.bindSession returned an unexpected result')
-  if (isRecord(result.notReady)) {
-    const message = result.notReady.message
-    if (typeof message !== 'string' || message.length === 0) {
-      throw new Error('environments.bindSession returned an unexpected result')
-    }
-    throw new Error(message)
-  }
-  const boundRef = result.ref
-  const variables = stringRecord(result.variables)
-  if (typeof boundRef !== 'string' || boundRef.length === 0 || !variables) {
-    throw new Error('environments.bindSession returned an unexpected result')
-  }
-  return {
-    ref: boundRef,
-    variables,
-    ...(definition.pluginId ? { pluginId: definition.pluginId } : {})
-  }
-}
-
-export async function resolveSpecialistEnvironmentBinding(
-  definition: PhiAgentDefinition,
-  deps: { sessionId: string; cwd: string; agentRunId?: string },
-  parent?: PhiExtensionEnvironmentBinding
-): Promise<PhiExtensionEnvironmentBinding | undefined> {
-  return definition.environment ? bindSpecialistEnvironment(definition, deps) : parent
-}
-
-export function specialistThinkingLevel(
-  definition: PhiAgentDefinition,
-  parent?: RuntimeThinkingLevel
-): RuntimeThinkingLevel | undefined {
-  return definition.thinkingLevel ? runtimeThinkingLevel(definition.thinkingLevel) : parent
-}
-
-export function stringRecord(value: unknown): Record<string, string> | undefined {
-  if (!isRecord(value)) return undefined
-  const record: Record<string, string> = {}
-  for (const [key, item] of Object.entries(value)) {
-    if (typeof item !== 'string') return undefined
-    record[key] = item
-  }
-  return record
+export {
+  bindSpecialistEnvironment,
+  resolveSpecialistEnvironmentBinding,
+  specialistThinkingLevel,
+  stringRecord
 }
 
 export async function createPhiAgentSession(
@@ -504,7 +448,8 @@ export async function createPhiAgentSession(
                 refreshedSkillTools.filter(
                   (tool) =>
                     planStepAllowedSkills.includes(tool.skill) &&
-                    (tool.attachTo.includes(runtimeDefinition.name) || tool.attachTo.includes('main'))
+                    (tool.attachTo.includes(runtimeDefinition.name) ||
+                      tool.attachTo.includes('main'))
                 ),
                 requestHost,
                 skillHost
