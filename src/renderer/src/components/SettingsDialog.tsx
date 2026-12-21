@@ -501,6 +501,7 @@ type SettingsDialogProps = {
   ) => void
   onProjectUpdated: (project: Project) => void
   onProjectsUpdated?: (updated: readonly Project[]) => void
+  onPromoteMemory?: (project: Project, prompt: string) => void
   onOpenApprovalSession: (path: string) => void
   onRespondApproval: (
     requestId: string,
@@ -559,6 +560,7 @@ function SettingsDialog({
   onUpdateProjectDefaults,
   onProjectUpdated,
   onProjectsUpdated,
+  onPromoteMemory,
   onOpenApprovalSession,
   onRespondApproval,
   noProjectTaskFolder,
@@ -763,6 +765,7 @@ function SettingsDialog({
               onUpdateAppSettings={onUpdateAppSettings}
               onProjectUpdated={onProjectUpdated}
               onProjectsUpdated={onProjectsUpdated}
+              onPromoteMemory={onPromoteMemory}
             />
           )}
           {category === 'remote' && <RemoteHostSettingsSection onNotify={onNotify} />}

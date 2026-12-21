@@ -28,6 +28,7 @@ import { useUiLanguage } from '../../../lib/i18n'
 import type { Project } from '../../../lib/projectTypes'
 import { memoryUi } from '../lib/memoryUi'
 import { nextProjectMemorySettings } from '../lib/projectMemorySettings'
+import { buildPromoteMemoryPrompt } from '../lib/promoteMemoryPrompt'
 import {
   formatMemoryTimestamp,
   isProjectMemorySnapshotEmpty,
@@ -38,12 +39,14 @@ import { EmpiricalMemoryList } from './EmpiricalMemoryList'
 
 const BackArrowIcon = PhiIcons.action.arrowLeft
 const DeleteIcon = PhiIcons.action.delete
+const PromoteIcon = PhiIcons.action.quick
 
 type ProjectMemoryDetailViewProps = {
   project: Project
   settings: ProjectMemorySettings
   globalPaused?: boolean
   onSettingsSaved: (project: Project) => void
+  onPromoteMemory?: (prompt: string) => void
   onBack: () => void
 }
 
@@ -52,6 +55,7 @@ export function ProjectMemoryDetailView({
   settings,
   globalPaused = false,
   onSettingsSaved,
+  onPromoteMemory,
   onBack
 }: ProjectMemoryDetailViewProps): React.JSX.Element {
   useUiLanguage()
@@ -274,6 +278,20 @@ export function ProjectMemoryDetailView({
                     onDelete={(entry: EmpiricalMemoryEntry) => {
                       void run(() => window.api.deleteProjectMemoryEmpirical(project.id, entry.id))
                     }}
+                    onPromote={
+                      onPromoteMemory
+                        ? (entry: EmpiricalMemoryEntry) => {
+                            onPromoteMemory(
+                              buildPromoteMemoryPrompt({
+                                projectName: project.name,
+                                kind: 'empirical',
+                                text: entry.statement,
+                                evidencePaths: entry.evidencePaths
+                              })
+                            )
+                          }
+                        : undefined
+                    }
                   />
                 ) : snapshot.lessons.length === 0 ? (
                   <Typography variant="body2" color="text.secondary" sx={{ py: 0.5 }}>
@@ -291,26 +309,50 @@ export function ProjectMemoryDetailView({
                         <Typography variant="body2" sx={{ flex: 1, overflowWrap: 'anywhere' }}>
                           {lesson.text}
                         </Typography>
-                        <Tooltip title={memoryUi.deleteThisLesson}>
-                          <span>
-                            <IconButton
-                              size="small"
-                              aria-label={memoryUi.deleteThisLesson}
-                              disabled={loading}
-                              onClick={() => {
-                                void run(() =>
-                                  window.api.deleteProjectMemoryLesson(
-                                    project.id,
-                                    lesson.index,
-                                    lesson.text
+                        <Stack direction="row" spacing={0.25} sx={{ flexShrink: 0 }}>
+                          {onPromoteMemory && (
+                            <Tooltip title={memoryUi.promoteToCapabilityTooltip}>
+                              <span>
+                                <IconButton
+                                  size="small"
+                                  aria-label={memoryUi.promoteToCapability}
+                                  disabled={loading}
+                                  onClick={() => {
+                                    onPromoteMemory(
+                                      buildPromoteMemoryPrompt({
+                                        projectName: project.name,
+                                        kind: 'procedural',
+                                        text: lesson.text
+                                      })
+                                    )
+                                  }}
+                                >
+                                  <PromoteIcon fontSize="small" />
+                                </IconButton>
+                              </span>
+                            </Tooltip>
+                          )}
+                          <Tooltip title={memoryUi.deleteThisLesson}>
+                            <span>
+                              <IconButton
+                                size="small"
+                                aria-label={memoryUi.deleteThisLesson}
+                                disabled={loading}
+                                onClick={() => {
+                                  void run(() =>
+                                    window.api.deleteProjectMemoryLesson(
+                                      project.id,
+                                      lesson.index,
+                                      lesson.text
+                                    )
                                   )
-                                )
-                              }}
-                            >
-                              <DeleteIcon fontSize="small" />
-                            </IconButton>
-                          </span>
-                        </Tooltip>
+                                }}
+                              >
+                                <DeleteIcon fontSize="small" />
+                              </IconButton>
+                            </span>
+                          </Tooltip>
+                        </Stack>
                       </Stack>
                     ))}
                   </Stack>

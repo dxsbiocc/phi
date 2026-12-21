@@ -15,6 +15,7 @@ import {
 } from '../src/main/agent/packages/capability-validate-tool'
 import { allowScopedAgentTool } from '../src/main/agent/agents/tool-resolution'
 import { discoverPhiAgents } from '../src/main/agent/agents/discovery'
+import { buildPromoteMemoryPrompt } from '../src/renderer/src/features/memory/lib/promoteMemoryPrompt'
 import { expandLearnSlashCommand } from '../src/shared/learnSlashCommand'
 
 function withTempWorkspace(run: (root: string) => Promise<void> | void): Promise<void> | void {
@@ -277,4 +278,29 @@ test('capability_validate and upgraded /learn routing are wired in core registri
   assert.match(expanded.prompt, /\$create-wrapper/)
   assert.match(expanded.prompt, /\$create-plugin/)
   assert.match(expanded.prompt, /capability_validate/)
+})
+
+test('buildPromoteMemoryPrompt creates a /learn draft that expands cleanly into $learn', () => {
+  const proceduralPrompt = buildPromoteMemoryPrompt({
+    projectName: 'scRNA-demo',
+    kind: 'procedural',
+    text: 'Always strip Ensembl version suffixes before joining gene annotations.'
+  })
+  assert.match(proceduralPrompt, /^\/learn /)
+  assert.match(proceduralPrompt, /scRNA-demo/)
+  assert.match(proceduralPrompt, /Ensembl version suffixes/)
+
+  const expandedProcedural = expandLearnSlashCommand(proceduralPrompt)
+  assert.equal(expandedProcedural.matched, true)
+  assert.match(expandedProcedural.prompt, /^\$learn\n/)
+  assert.match(expandedProcedural.prompt, /Ensembl version suffixes/)
+
+  const empiricalPrompt = buildPromoteMemoryPrompt({
+    projectName: 'bulk-rnaseq',
+    kind: 'empirical',
+    text: 'Sample B3 is an outlier due to low library complexity.',
+    evidencePaths: ['results/qc.tsv', 'plots/pca.png']
+  })
+  assert.match(empiricalPrompt, /results\/qc\.tsv, plots\/pca\.png/)
+  assert.equal(expandLearnSlashCommand(empiricalPrompt).matched, true)
 })
