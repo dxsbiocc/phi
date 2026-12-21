@@ -17,7 +17,14 @@ import { getPhiAgentDir } from '../runtime-paths'
 
 import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
-export const CORE_SKILL_NAMES = ['create-wrapper', 'environment-setup', 'learn'] as const
+export const CORE_SKILL_NAMES = [
+  'create-agent',
+  'create-plugin',
+  'create-skill',
+  'create-wrapper',
+  'environment-setup',
+  'learn'
+] as const
 
 export type EnablementSource = SkillSourceCategory
 

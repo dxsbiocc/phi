@@ -68,6 +68,7 @@ const WRAPPER_TOOLS = new Set<string>(WRAPPER_COMPOSITION_TOOL_NAMES)
 const PLAN_STEP_CAPABILITY_TOOLS = new Set([
   'capability_search',
   'capability_install',
+  'capability_validate',
   'find_skills',
   'env_diagnose',
   'env_build'

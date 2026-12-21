@@ -31,6 +31,7 @@ import { buildEnvRequestTool } from '../../content/env-request-tool'
 import { buildEnvSetupWslTool } from '../../content/env-setup-wsl-tool'
 import { buildScriptTools, buildSkillRunTool } from '../../content/skill-tools'
 import { buildCapabilityTools } from '../../packages/capability-tools'
+import { buildCapabilityValidateTool } from '../../packages/capability-validate-tool'
 import { buildResourceTools } from '../../resources/resource-tools'
 import { readDirectSkills } from '../../runtime/direct-skills'
 import { filterEnabledMainSkills, filterMainScriptTools } from '../../enablement'
@@ -676,6 +677,12 @@ export async function createSessionToolRegistry(deps: {
             })
           }
         : {})
+    }),
+    buildCapabilityValidateTool({
+      cwd,
+      onReload: async (signal) => {
+        await onParentCapabilitiesInstalledRef.current?.({ ok: true, reconciled: true }, signal)
+      }
     }),
     ...(capabilityController ? [capabilityController.buildActivateTool()] : []),
     ...buildResourceTools(requestHost, { runtimeSessionId: sessionId })

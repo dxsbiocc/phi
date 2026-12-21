@@ -22,9 +22,13 @@ test('desktop packaging keeps the executable and engine while excluding installa
     'resources/icons/agent/gentle-fox.webp',
     'resources/icons/skill/petri-dish.webp',
     'resources/agents/Wrapper.md',
+    'resources/skills/create-agent/SKILL.md',
+    'resources/skills/create-plugin/SKILL.md',
+    'resources/skills/create-skill/SKILL.md',
     'resources/skills/create-wrapper/SKILL.md',
     'resources/skills/create-wrapper/references/guide.md',
-    'resources/skills/environment-setup/SKILL.md'
+    'resources/skills/environment-setup/SKILL.md',
+    'resources/skills/learn/SKILL.md'
   ]
   const excluded = [
     '.omx/omp-recovery/previous/Phi.app/Contents/Resources/app.asar',
