@@ -339,5 +339,21 @@ test('capability_validate expands ~ paths, guards SSH remote sessions, and caps 
     assert.equal(remoteDetails.ok, false)
     assert.match(remoteDetails.errors[0]?.message ?? '', /remote SSH workspace paths/)
     assert.equal(reloadCalled, false)
+
+    // SSH remote session blocks ~ path traversal outside ~/.phi
+    const traversalRes = await sshTool.execute(
+      'call-ssh-2',
+      { kind: 'agent', path: '~/.phi/../../etc/hosts', reload: false },
+      undefined,
+      { cwd: '/remote/server/project', recentUserImages: () => [] }
+    )
+    assert.equal((traversalRes.details as { ok: boolean }).ok, false)
+
+    // Non-SKILL.md file passed to kind='skill' returns clear contract error
+    const randomFile = join(root, 'notes.txt')
+    writeFileSync(randomFile, 'hello', 'utf8')
+    const wrongFileRes = validateCapabilityTarget({ kind: 'skill', path: randomFile, cwd: root })
+    assert.equal(wrongFileRes.ok, false)
+    assert.match(wrongFileRes.errors[0]?.message ?? '', /expects a skill directory or a SKILL\.md/)
   })
 })

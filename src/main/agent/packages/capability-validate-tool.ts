@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
 import { validateAgentFile } from '../agents/definition'
 import { validateSkill } from '../content/skill'
@@ -52,10 +52,21 @@ function mapIssues(
 
 function validateSkillTarget(targetPath: string): CapabilityValidationOutput {
   const stat = statSync(targetPath)
-  const skillDir =
-    stat.isFile() && basename(targetPath).toLowerCase() === 'skill.md'
-      ? dirname(targetPath)
-      : targetPath
+  if (stat.isFile() && basename(targetPath).toLowerCase() !== 'skill.md') {
+    return {
+      ok: false,
+      kind: 'skill',
+      resolvedPath: targetPath,
+      errors: [
+        {
+          path: targetPath,
+          message: 'Skill validation expects a skill directory or a SKILL.md file.'
+        }
+      ],
+      warnings: []
+    }
+  }
+  const skillDir = stat.isFile() ? dirname(targetPath) : targetPath
   const result = validateSkill(skillDir)
   return {
     ok: result.ok,
@@ -131,8 +142,21 @@ function validateAgentTarget(targetPath: string): CapabilityValidationOutput {
 
 function validatePluginTarget(targetPath: string): CapabilityValidationOutput {
   const stat = statSync(targetPath)
-  const pluginDir =
-    stat.isFile() && basename(targetPath) === 'phi-package.yaml' ? dirname(targetPath) : targetPath
+  if (stat.isFile() && basename(targetPath) !== 'phi-package.yaml') {
+    return {
+      ok: false,
+      kind: 'plugin',
+      resolvedPath: targetPath,
+      errors: [
+        {
+          path: targetPath,
+          message: 'Plugin validation expects a plugin directory or a phi-package.yaml file.'
+        }
+      ],
+      warnings: []
+    }
+  }
+  const pluginDir = stat.isFile() ? dirname(targetPath) : targetPath
   const result = validatePlugin(pluginDir)
   return {
     ok: result.ok,
@@ -236,9 +260,15 @@ function parseValidateInput(params: unknown): {
   return { kind, path: rawPath, reload: record.reload === true }
 }
 
-function isLocalHomePath(rawPath: string): boolean {
+function isLocalPhiHomePath(rawPath: string): boolean {
   const trimmed = rawPath.trim()
-  return trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\')
+  if (trimmed !== '~' && !trimmed.startsWith('~/') && !trimmed.startsWith('~\\')) {
+    return false
+  }
+  const resolvedTarget = resolve(expandHomePath(trimmed))
+  const phiHomeRoot = resolve(join(homedir(), '.phi'))
+  const rel = relative(phiHomeRoot, resolvedTarget)
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
 }
 
 function buildRemotePathError(
@@ -330,7 +360,7 @@ export function buildCapabilityValidateTool(options: {
       const { kind, path: rawPath, reload } = parseValidateInput(params)
       const isRemoteHost = options.executionHost === 'ssh'
 
-      if (isRemoteHost && !isLocalHomePath(rawPath)) {
+      if (isRemoteHost && !isLocalPhiHomePath(rawPath)) {
         const remoteError = buildRemotePathError(kind, rawPath)
         return {
           content: [{ type: 'text', text: formatValidationText(remoteError) }],

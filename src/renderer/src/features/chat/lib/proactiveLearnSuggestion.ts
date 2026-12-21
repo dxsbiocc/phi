@@ -1,3 +1,4 @@
+import { expandLearnSlashCommand } from '../../../../../shared/learnSlashCommand'
 import type { ChatItem, ToolCallItem } from '../../../types'
 import { reverseChatTranscriptItems, type ChatTranscriptSource } from './chatTranscriptSource'
 
@@ -21,11 +22,24 @@ const VERIFICATION_OR_MUTATION_TOOLS = new Set([
   'env_build',
   'env_request'
 ])
-const LEARN_INTENT_RE = /^\s*(?:\/learn|\$learn)\b/i
+const READ_ONLY_PREFIXED_TOOLS = new Set([
+  'wrapper_search',
+  'wrapper_inspect',
+  'wrapper_status',
+  'wrapper_wait',
+  'notebook_list',
+  'notebook_read'
+])
+const DOLLAR_LEARN_RE = /(?:^|\n)\s*\$learn\b/i
 
 function isVerificationOrMutationTool(toolName: string): boolean {
+  if (READ_ONLY_PREFIXED_TOOLS.has(toolName)) return false
   if (VERIFICATION_OR_MUTATION_TOOLS.has(toolName)) return true
   return toolName.startsWith('notebook_') || toolName.startsWith('wrapper_')
+}
+
+function isLearnIntent(userContent: string): boolean {
+  return expandLearnSlashCommand(userContent).matched || DOLLAR_LEARN_RE.test(userContent)
 }
 
 interface LatestTurnSlice {
@@ -102,7 +116,7 @@ export function detectProactiveLearnSuggestion(
 ): ProactiveLearnSuggestion | null {
   const latestTurn = extractLatestTurn(messages)
   if (!latestTurn || latestTurn.turnItems.length === 0) return null
-  if (LEARN_INTENT_RE.test(latestTurn.userContent)) return null
+  if (isLearnIntent(latestTurn.userContent)) return null
 
   const parts = collectCompletedTurnParts(latestTurn.turnItems)
   if (!parts) return null

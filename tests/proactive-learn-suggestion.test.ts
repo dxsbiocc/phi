@@ -112,4 +112,28 @@ test('detectProactiveLearnSuggestion suppresses when user already ran /learn or 
     ]),
     null
   )
+
+  // /learn with leading file references must also suppress
+  assert.equal(
+    detectProactiveLearnSuggestion([
+      userMsg('u3', '引用文件：`results/qc.tsv`\n/learn 总结排障'),
+      toolMsg('t1', 'bash', 'error'),
+      toolMsg('t2', 'edit', 'done'),
+      toolMsg('t3', 'bash', 'done'),
+      assistantMsg('a3', 'Distilled.')
+    ]),
+    null
+  )
+
+  // Read-only wrapper_search / notebook_read recovery must NOT trigger
+  assert.equal(
+    detectProactiveLearnSuggestion([
+      userMsg('u4', 'Find fastqc wrapper'),
+      toolMsg('t1', 'wrapper_search', 'error'),
+      toolMsg('t2', 'wrapper_search', 'done'),
+      toolMsg('t3', 'wrapper_inspect', 'done'),
+      assistantMsg('a4', 'Found fastqc wrapper.')
+    ]),
+    null
+  )
 })

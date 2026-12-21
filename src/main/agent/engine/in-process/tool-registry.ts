@@ -331,8 +331,10 @@ export async function createSessionToolRegistry(deps: {
       cwd,
       // What each delegation cost, for judging prompt and tool changes; see agents/usage.ts.
       onUsage: (record) => appendAgentUsageRecord(agentDir, { ...record, sessionId }),
-      createSession: ({ runId, signal, planStep, planRunId, stepId }) =>
-        createPhiAgentSession(definition, {
+      createSession: ({ runId, signal, planStep, planRunId, stepId }) => {
+        const latestDefinition =
+          phiAgents.find((agent) => agent.name === definition.name) ?? definition
+        return createPhiAgentSession(latestDefinition, {
           sessionId,
           cwd,
           agentDir,
@@ -442,6 +444,7 @@ export async function createSessionToolRegistry(deps: {
               : Promise.resolve(),
           parent: () => parentRef.current
         })
+      }
     })
     const runner: AgentRunFn = (request) => {
       if (inactiveAgents.has(definition.name)) {
