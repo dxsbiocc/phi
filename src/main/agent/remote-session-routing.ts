@@ -54,6 +54,7 @@ export interface AppRemoteSessionRoutingOptions {
   configuredRoot(project: Project): string
   onRemoteSkillSyncNotice?(phiSessionId: string, notice: RemoteSkillSyncNotice): void
   onPlanRunFinished?(phiSessionId: string, event: PlanRunFinishedEvent): void
+  onHostDisconnected?: import('./engine/kernel-session-support').KernelSessionFactoryOptions['onHostDisconnected']
   onResearchPlanUpdate?(
     phiSessionId: string,
     runId: string,
@@ -119,6 +120,7 @@ export function installAppRemoteSessionRouting(
     currentPolicyVersion: currentPolicySnapshotVersion,
     advancePolicyVersionFloor: advancePolicySnapshotVersionFloor,
     ...(options.onPlanRunFinished ? { onPlanRunFinished: options.onPlanRunFinished } : {}),
+    ...(options.onHostDisconnected ? { onHostDisconnected: options.onHostDisconnected } : {}),
     onResearchPlanUpdate: options.onResearchPlanUpdate,
     onDiagnostic: (error) =>
       options.startupDiagnostics?.({

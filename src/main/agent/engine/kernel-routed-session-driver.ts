@@ -137,7 +137,14 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
 
   async hasActiveAsyncWork(): Promise<boolean> {
     if (!this.isLive) return false
-    if (this.binding.activeAgentRuns > 0) return true
+    if (
+      this.binding.activeAgentRuns > 0 ||
+      this.binding.pendingHostRunId !== undefined ||
+      (this.binding.pendingApprovalIds?.size ?? 0) > 0
+    ) {
+      return true
+    }
+    if (!this.host.currentConnection()) return false
     try {
       const maxWaiterSeq = this.host.currentWaiterSeq()
       const rawSnapshot = await this.request('session.snapshot', {})
@@ -811,7 +818,7 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
       return { status: 'transient', reason: 'Kernel transport is not connected.' }
     }
     const timeoutMs = this.factory.rpcTimeoutMs('approval.respond')
-    return deliverApprovalResponseOnClient({
+    const outcome = await deliverApprovalResponseOnClient({
       client,
       kernelSessionId: this.binding.kernelSessionId,
       requestId,
@@ -821,6 +828,10 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
       onTimeout: () => this.host.reconnectOnWedged(client, 'approval_respond_timeout'),
       ...(timeoutMs !== undefined ? { rpcTimeouts: { controlMs: timeoutMs } } : {})
     })
+    if (outcome.status === 'confirmed' || outcome.status === 'terminal') {
+      this.binding.pendingApprovalIds?.delete(requestId)
+    }
+    return outcome
   }
 
   async abort(): Promise<WorkerSessionState> {

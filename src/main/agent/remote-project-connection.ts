@@ -229,4 +229,17 @@ export class RemoteProjectConnectionTracker {
       revision
     )
   }
+
+  noteHostDisconnected(projectId: string, error?: unknown): void {
+    if (!this.validProject(projectId)) return
+    const revision = this.nextRevision(projectId)
+    this.releaseHosts(projectId)
+    const classified = error ? classifyRemoteProjectConnectionError(error) : null
+    this.set(
+      projectId,
+      classified ??
+        connectionState('offline', 'SSH 连接已断开', '恢复网络后下次操作将自动重新连接。'),
+      revision
+    )
+  }
 }

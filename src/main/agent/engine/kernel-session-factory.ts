@@ -905,6 +905,35 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     )
   }
 
+  hasActiveSessions(hostKey: string): boolean {
+    return [...this.bindingsByLogical.values()].some(
+      (binding) =>
+        binding.hostKey === hostKey &&
+        !binding.disposed &&
+        (binding.activeAgentRuns > 0 ||
+          binding.pendingHostRunId !== undefined ||
+          (binding.pendingApprovalIds?.size ?? 0) > 0)
+    )
+  }
+
+  private collectRemoteProjectIds(hostKey: string): string[] {
+    const projectIds = new Set<string>()
+    for (const binding of this.bindingsByLogical.values()) {
+      if (binding.hostKey !== hostKey || binding.disposed) continue
+      const projectId = binding.params.remoteProject?.projectId
+      if (projectId) projectIds.add(projectId)
+    }
+    return [...projectIds]
+  }
+
+  notifyHostDisconnected(hostKey: string, error?: Error): void {
+    this.options.onHostDisconnected?.({
+      hostKey,
+      projectIds: this.collectRemoteProjectIds(hostKey),
+      error
+    })
+  }
+
   resetHostStreamingAccumulators(hostKey: string): void {
     for (const binding of this.bindingsByLogical.values()) {
       if (binding.hostKey === hostKey) binding.streamingAccumulator?.reset()
@@ -912,18 +941,15 @@ export class KernelSessionFactory implements RoutedSessionFactory {
   }
 
   interruptHost(hostKey: string, error: Error): void {
+    const projectIds = this.collectRemoteProjectIds(hostKey)
     for (const binding of this.bindingsByLogical.values()) {
       if (binding.hostKey !== hostKey || binding.disposed) continue
       binding.streamingAccumulator?.reset()
+      binding.pendingApprovalIds?.clear()
       if (binding.onInterrupt) binding.onInterrupt(error)
       else binding.sink.interrupted?.(error)
-      binding.sink.event({
-        type: 'notice',
-        level: 'error',
-        message: error.message,
-        source: 'kernel'
-      })
     }
+    this.options.onHostDisconnected?.({ hostKey, projectIds, error })
     this.options.onDiagnostic?.(error)
   }
 
@@ -945,12 +971,6 @@ export class KernelSessionFactory implements RoutedSessionFactory {
         if (binding.disposed) return
         if (binding.onInterrupt) binding.onInterrupt(error)
         else binding.sink.interrupted?.(error)
-        binding.sink.event({
-          type: 'notice',
-          level: 'error',
-          message: error.message,
-          source: 'kernel'
-        })
         binding.disposed = true
         this.removeBinding(binding)
       }

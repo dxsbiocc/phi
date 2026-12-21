@@ -34,7 +34,10 @@ export const providerErrorCopy = defineCopy(
       'Another Phi on this server is using this chat, for example Phi on another computer. Close it there, or wait a few minutes and try again.',
     kernelRestartedTitle: 'Execution kernel restarted',
     kernelRestartedBody:
-      'The Phi kernel process restarted during this run (for example, due to server memory pressure / OOM or an unexpected exit), so the in-flight result could not be confirmed. Check server resources or recent outputs and retry.'
+      'The Phi kernel process restarted during this run (for example, due to server memory pressure / OOM or an unexpected exit), so the in-flight result could not be confirmed. Check server resources or recent outputs and retry.',
+    remoteConnectionTitle: 'Remote server connection lost',
+    remoteConnectionBody:
+      'The SSH connection to the remote server was interrupted during this run, so the in-flight result could not be confirmed. Check your network and server connection, verify any recent outputs on the server, and retry.'
   },
   {
     requestFailed: '请求失败',
@@ -65,6 +68,9 @@ export const providerErrorCopy = defineCopy(
       '服务器上另一个 Phi（例如另一台电脑上的 Phi）正在使用此会话。请在那边关闭，或等几分钟后重试。',
     kernelRestartedTitle: '执行内核已重启',
     kernelRestartedBody:
-      '本次运行期间 Phi 内核进程发生重启（常见原因为服务器内存不足 / OOM 或进程异常退出），原任务结果无法确认。请检查服务器资源或已有输出后重试。'
+      '本次运行期间 Phi 内核进程发生重启（常见原因为服务器内存不足 / OOM 或进程异常退出），原任务结果无法确认。请检查服务器资源或已有输出后重试。',
+    remoteConnectionTitle: '远程服务器连接中断',
+    remoteConnectionBody:
+      '本次运行期间与远程服务器的 SSH 连接中断，任务结果无法确认。请检查网络和服务器连接，确认服务器上的最新输出后重试。'
   }
 )

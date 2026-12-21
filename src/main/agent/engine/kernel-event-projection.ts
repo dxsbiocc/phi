@@ -207,6 +207,7 @@ export function projectKernelEvent(
         }
       : undefined
     if (approval) {
+      binding.pendingApprovalIds?.add(approval.requestId)
       writeAppLog({
         event: 'approval_projected',
         sessionId: phiSessionIdForBinding(binding),
@@ -272,6 +273,10 @@ export function projectKernelEvent(
     'agentRun.reported': 'agent_run_reported',
     'interaction.cancelled': 'interaction_cancelled',
     'models.changed': 'model_changed'
+  }
+  if (event.type === 'interaction.cancelled' && payload) {
+    const cancelledId = stringValue(payload.id)
+    if (cancelledId) binding.pendingApprovalIds?.delete(cancelledId)
   }
   const type = mapped[event.type]
   if (type) {

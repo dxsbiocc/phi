@@ -141,6 +141,23 @@ function cursorErrorDisplay(rawMessage: string): ProviderErrorDisplay | undefine
   return undefined
 }
 
+function remoteConnectionDisplay(rawMessage: string): ProviderErrorDisplay | undefined {
+  if (
+    !/Kernel recovery failed:|SSH connection (?:failed|timed out)|SSH server is unreachable|SSH jump host or proxy connection failed|Non-interactive SSH authentication failed|The SSH host key|SSH 连接中断|TRANSPORT_LOST/i.test(
+      rawMessage
+    )
+  ) {
+    return undefined
+  }
+  return {
+    title: providerErrorCopy.remoteConnectionTitle,
+    description: providerErrorCopy.remoteConnectionBody,
+    rawMessage,
+    showRawMessage: true,
+    action: null
+  }
+}
+
 export function getProviderErrorDisplay(message: string): ProviderErrorDisplay {
   const rawMessage = redactProviderErrorMessage(message.trim() || providerErrorCopy.requestFailed)
 
@@ -157,6 +174,7 @@ export function getProviderErrorDisplay(message: string): ProviderErrorDisplay {
   const kernelDisplay =
     kernelLockDisplay(rawMessage) ??
     kernelRestartedDisplay(rawMessage) ??
+    remoteConnectionDisplay(rawMessage) ??
     cursorErrorDisplay(rawMessage)
   if (kernelDisplay) return kernelDisplay
 

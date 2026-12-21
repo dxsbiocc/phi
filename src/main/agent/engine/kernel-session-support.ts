@@ -370,6 +370,12 @@ export interface KernelSessionFactoryOptions {
   /** The app's current local agent directory; manifests may still record a moved one. */
   readonly localAgentDir?: () => string
   readonly onDiagnostic?: (error: Error) => void
+  /** Called when a host connection drops or fails recovery so project-level connection state can update without injecting chat notices. */
+  readonly onHostDisconnected?: (info: {
+    readonly hostKey: string
+    readonly projectIds: readonly string[]
+    readonly error?: Error
+  }) => void
   /** A kernel plan finished; the desktop persists its card and wakes the conversation. */
   readonly onPlanRunFinished?: (phiSessionId: string, event: PlanRunFinishedEvent) => void
   readonly onResearchPlanUpdate?: (
@@ -460,6 +466,7 @@ export type SessionBinding = {
   disposed: boolean
   activeAgentRuns: number
   readonly activeAgentRunOwners: Map<string, string>
+  readonly pendingApprovalIds?: Set<string>
   readonly runIdMap?: Map<string, string>
   pendingHostRunId?: string
   enabledSkillNames?: string[]
@@ -644,6 +651,7 @@ export function createSessionBinding(input: {
     disposed: false,
     activeAgentRuns: 0,
     activeAgentRunOwners: new Map(),
+    pendingApprovalIds: new Set(),
     runIdMap: new Map(),
     streamingAccumulator: new StreamingMessageAccumulator()
   }

@@ -586,6 +586,12 @@ export class KernelExecutionHost {
       this.settleAllWaiters({ status: 'unknown', detail: 'Kernel connection closed.' })
       return
     }
+    const hasActiveWork =
+      this.activeWaiters.size > 0 || (this.factory.hasActiveSessions?.(this.key) ?? true)
+    if (this.key.startsWith('ssh:') && !hasActiveWork) {
+      this.factory.notifyHostDisconnected?.(this.key)
+      return
+    }
     this.startRecovery(this.launchParams)
   }
 

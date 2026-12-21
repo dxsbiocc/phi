@@ -127,3 +127,22 @@ test('kernel instance change surfaces clear restart guidance in zh-CN and en whi
   assert.equal(en.showRawMessage, true)
   assert.equal(en.rawMessage, raw)
 })
+
+test('remote SSH and kernel recovery failures are classified as remote connection loss rather than model request failures', () => {
+  const raw =
+    'Kernel recovery failed: SSH connection failed. Use the same host alias in a terminal to check ~/.ssh/config and the connection status.'
+
+  const zh = getProviderErrorDisplay(raw)
+  assert.equal(zh.title, '远程服务器连接中断')
+  assert.match(zh.description, /SSH 连接中断/)
+  assert.equal(zh.showRawMessage, true)
+  assert.equal(zh.rawMessage, raw)
+  assert.equal(zh.action, null)
+
+  setUiLanguage('en')
+  const en = getProviderErrorDisplay(raw)
+  assert.equal(en.title, 'Remote server connection lost')
+  assert.match(en.description, /SSH connection/)
+  assert.equal(en.showRawMessage, true)
+  assert.equal(en.rawMessage, raw)
+})

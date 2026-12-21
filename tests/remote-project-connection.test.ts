@@ -294,3 +294,13 @@ test('project connection state preserves sanitized cooldown guidance', () => {
   assert.equal(state?.message, 'SSH 认证失败后处于冷却期，剩余约 8 分钟')
   assert.match(state?.suggestion ?? '', /测试连接可立即重试/)
 })
+
+test('noteHostDisconnected marks remote projects offline and releases cached hosts', () => {
+  const f = fixture()
+  f.tracker.noteHostDisconnected('project-a')
+  assert.equal(f.updates.at(-1)?.phase, 'offline')
+  assert.deepEqual(f.releasedProjects, ['project-a'])
+
+  f.tracker.noteHostDisconnected('non-existent-project')
+  assert.equal(f.updates.length, 1)
+})
