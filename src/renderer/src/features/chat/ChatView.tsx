@@ -297,9 +297,13 @@ function ChatView({
     () => (!isGenerating ? detectProactiveLearnSuggestion(messages) : null),
     [isGenerating, messages]
   )
+  const scopedLearnTurnKey = proactiveLearnSuggestion
+    ? `${scrollResetKey ?? ''}:${proactiveLearnSuggestion.turnKey}`
+    : null
   const visibleLearnSuggestion =
     proactiveLearnSuggestion &&
-    proactiveLearnSuggestion.turnKey !== dismissedLearnTurnKey &&
+    scopedLearnTurnKey !== dismissedLearnTurnKey &&
+    canSend &&
     !input.trim() &&
     images.length === 0 &&
     !inputDisabled
@@ -626,15 +630,15 @@ function ChatView({
                 </Stack>
               </Paper>
             )}
-            {visibleLearnSuggestion && (
+            {visibleLearnSuggestion && scopedLearnTurnKey && (
               <ProactiveLearnChip
                 suggestion={visibleLearnSuggestion}
                 onAccept={(prompt) => {
-                  setDismissedLearnTurnKey(visibleLearnSuggestion.turnKey)
+                  setDismissedLearnTurnKey(scopedLearnTurnKey)
                   onInputChange(prompt)
                   inputRef.current?.focus()
                 }}
-                onDismiss={(turnKey) => setDismissedLearnTurnKey(turnKey)}
+                onDismiss={() => setDismissedLearnTurnKey(scopedLearnTurnKey)}
               />
             )}
             <ChatComposer

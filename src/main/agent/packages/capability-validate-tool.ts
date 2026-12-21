@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { basename, dirname, isAbsolute, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 import { validateAgentFile } from '../agents/definition'
 import { validateSkill } from '../content/skill'
@@ -27,9 +28,20 @@ export interface CapabilityValidationOutput {
   readonly reloadError?: string
 }
 
-function resolveTargetPath(rawPath: string, cwd: string): string {
+const MAX_AGENT_FILE_BYTES = 512 * 1024
+
+export function expandHomePath(rawPath: string): string {
   const trimmed = rawPath.trim()
-  return isAbsolute(trimmed) ? resolve(trimmed) : resolve(cwd, trimmed)
+  if (trimmed === '~') return homedir()
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return join(homedir(), trimmed.slice(2))
+  }
+  return trimmed
+}
+
+function resolveTargetPath(rawPath: string, cwd: string): string {
+  const expanded = expandHomePath(rawPath)
+  return isAbsolute(expanded) ? resolve(expanded) : resolve(cwd, expanded)
 }
 
 function mapIssues(
@@ -65,7 +77,8 @@ function validateSkillTarget(targetPath: string): CapabilityValidationOutput {
 }
 
 function validateAgentTarget(targetPath: string): CapabilityValidationOutput {
-  if (!statSync(targetPath).isFile()) {
+  const stat = statSync(targetPath)
+  if (!stat.isFile()) {
     return {
       ok: false,
       kind: 'agent',
@@ -74,6 +87,20 @@ function validateAgentTarget(targetPath: string): CapabilityValidationOutput {
         {
           path: targetPath,
           message: 'Agent validation expects a Markdown agent file (e.g. .phi/agents/MyAgent.md).'
+        }
+      ],
+      warnings: []
+    }
+  }
+  if (stat.size > MAX_AGENT_FILE_BYTES) {
+    return {
+      ok: false,
+      kind: 'agent',
+      resolvedPath: targetPath,
+      errors: [
+        {
+          path: targetPath,
+          message: `Agent definition file exceeds maximum supported size (${MAX_AGENT_FILE_BYTES} bytes).`
         }
       ],
       warnings: []
@@ -148,9 +175,21 @@ export function validateCapabilityTarget(input: {
     }
   }
 
-  if (input.kind === 'skill') return validateSkillTarget(targetPath)
-  if (input.kind === 'agent') return validateAgentTarget(targetPath)
-  return validatePluginTarget(targetPath)
+  try {
+    if (input.kind === 'skill') return validateSkillTarget(targetPath)
+    if (input.kind === 'agent') return validateAgentTarget(targetPath)
+    return validatePluginTarget(targetPath)
+  } catch (error) {
+    return {
+      ok: false,
+      kind: input.kind,
+      resolvedPath: targetPath,
+      errors: [
+        { path: targetPath, message: `Unable to read capability target: ${errorMessage(error)}` }
+      ],
+      warnings: []
+    }
+  }
 }
 
 function formatValidationText(result: CapabilityValidationOutput): string {
@@ -175,7 +214,7 @@ function formatValidationText(result: CapabilityValidationOutput): string {
   if (result.reloaded) {
     lines.push('Session capabilities reloaded; newly authored skills/agents are now active.')
   } else if (result.reloadError) {
-    lines.push(`Validation passed, but session reload failed: ${result.reloadError}`)
+    lines.push(`Validation passed, but session reload did not run: ${result.reloadError}`)
   }
   return lines.join('\n')
 }
@@ -197,15 +236,67 @@ function parseValidateInput(params: unknown): {
   return { kind, path: rawPath, reload: record.reload === true }
 }
 
+function isLocalHomePath(rawPath: string): boolean {
+  const trimmed = rawPath.trim()
+  return trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\')
+}
+
+function buildRemotePathError(
+  kind: ValidatableCapabilityKind,
+  rawPath: string
+): CapabilityValidationOutput {
+  return {
+    ok: false,
+    kind,
+    resolvedPath: rawPath.trim(),
+    errors: [
+      {
+        path: rawPath.trim(),
+        message:
+          'capability_validate runs on the local desktop host and cannot inspect remote SSH workspace paths; pass a local ~/.phi/... path for user-global skills/agents.'
+      }
+    ],
+    warnings: []
+  }
+}
+
+async function applyOptionalReload(
+  output: CapabilityValidationOutput,
+  options: {
+    reload: boolean
+    isRemoteHost: boolean
+    onReload?: (signal?: AbortSignal) => Promise<void>
+    signal?: AbortSignal
+  }
+): Promise<CapabilityValidationOutput> {
+  if (!options.reload || !output.ok || output.kind === 'plugin') return output
+  if (options.isRemoteHost || !options.onReload) {
+    return {
+      ...output,
+      reloaded: false,
+      reloadError:
+        'Hot-reload is only supported in local sessions; start a new session to load changes.'
+    }
+  }
+  try {
+    await options.onReload(options.signal)
+    return { ...output, reloaded: true }
+  } catch (error) {
+    options.signal?.throwIfAborted()
+    return { ...output, reloaded: false, reloadError: errorMessage(error) }
+  }
+}
+
 export function buildCapabilityValidateTool(options: {
   cwd: string
+  executionHost?: 'local' | 'ssh'
   onReload?: (signal?: AbortSignal) => Promise<void>
 }): PhiTool {
   return {
     name: 'capability_validate',
     label: '校验能力定义',
     description:
-      'Validate an authored Phi skill directory (SKILL.md), agent definition (.md), or plugin directory (phi-package.yaml) against Phi runtime contracts. Always call this after authoring or editing a skill, agent, or plugin. Set reload=true after a valid skill or agent edit to hot-reload it into the active session.',
+      'Validate an authored Phi skill directory (SKILL.md), agent definition (.md), or plugin directory (phi-package.yaml) against Phi runtime contracts. Always call this after authoring or editing a skill, agent, or plugin. Supports ~ paths (e.g. ~/.phi/skills/<slug>). Set reload=true after a valid local skill or agent edit to hot-reload it into the active session.',
     site: 'runtime',
     approval: 'read',
     concurrency: 'shared',
@@ -225,30 +316,36 @@ export function buildCapabilityValidateTool(options: {
           minLength: 1,
           maxLength: 1000,
           description:
-            'Absolute or project-relative path to the skill directory (or SKILL.md), agent .md file, or plugin directory (or phi-package.yaml).'
+            'Absolute, home (~/.phi/...), or project-relative path to the skill directory (or SKILL.md), agent .md file, or plugin directory (or phi-package.yaml).'
         },
         reload: {
           type: 'boolean',
           description:
-            'When true and validation succeeds for a skill or agent, hot-reload session skills and agents immediately.'
+            'When true and validation succeeds for a local skill or agent, hot-reload session skills and agents immediately.'
         }
       }
     },
     async execute(_toolCallId, params, _onUpdate, ctx, signal): Promise<PhiToolResult> {
       signal?.throwIfAborted()
       const { kind, path: rawPath, reload } = parseValidateInput(params)
-      const baseCwd = typeof ctx?.cwd === 'string' && ctx.cwd.trim() ? ctx.cwd : options.cwd
-      let output = validateCapabilityTarget({ kind, path: rawPath, cwd: baseCwd })
+      const isRemoteHost = options.executionHost === 'ssh'
 
-      if (reload && output.ok && kind !== 'plugin' && options.onReload) {
-        try {
-          await options.onReload(signal)
-          output = { ...output, reloaded: true }
-        } catch (error) {
-          signal?.throwIfAborted()
-          output = { ...output, reloaded: false, reloadError: errorMessage(error) }
+      if (isRemoteHost && !isLocalHomePath(rawPath)) {
+        const remoteError = buildRemotePathError(kind, rawPath)
+        return {
+          content: [{ type: 'text', text: formatValidationText(remoteError) }],
+          details: remoteError
         }
       }
+
+      const baseCwd = typeof ctx?.cwd === 'string' && ctx.cwd.trim() ? ctx.cwd : options.cwd
+      const validated = validateCapabilityTarget({ kind, path: rawPath, cwd: baseCwd })
+      const output = await applyOptionalReload(validated, {
+        reload,
+        isRemoteHost,
+        onReload: options.onReload,
+        signal
+      })
 
       return {
         content: [{ type: 'text', text: formatValidationText(output) }],

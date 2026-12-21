@@ -62,6 +62,7 @@ import {
   buildCapabilityTools,
   type CapabilityMcpRuntimeSummary
 } from '../../packages/capability-tools'
+import { buildCapabilityValidateTool } from '../../packages/capability-validate-tool'
 import { parseMcpToolName } from '../phi-extension/lib/capabilities-block'
 import { buildResourceSearchTool, RESOURCE_SEARCH_TOOL_NAME } from '../../resources/resource-tools'
 import { readDirectSkills } from '../../runtime/direct-skills'
@@ -466,86 +467,95 @@ export async function createPhiAgentSession(
 
   const currentSkillTools = deps.getSkillTools ? deps.getSkillTools() : deps.skillTools
   const capabilityTools = isPlanStep
-    ? buildCapabilityTools(requestHost, {
-        runtimeSessionId: sessionId,
-        ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
-        wrapperInvokeMode: 'direct',
-        ...(deps.inspectMcpRuntime ? { inspectMcpRuntime: deps.inspectMcpRuntime } : {}),
-        onInstalled: async (installResult, installSignal) => {
-          await deps.onCapabilitiesInstalled?.(installResult, installSignal)
-          if (
-            !isRecord(installResult) ||
-            installResult.ok !== true ||
-            (installResult.installed !== true && installResult.reconciled !== true)
-          ) {
-            return
-          }
-          installSignal?.throwIfAborted()
-          if (loader) await loader.reload()
-          const nextAllowed = resolvePlanStepAllowedSkills()
-          planStepAllowedSkills.splice(0, planStepAllowedSkills.length, ...nextAllowed)
-          if (planStepDiscovery) {
-            if (loader) {
-              planStepDiscovery.skills = selectDeclaredSpecialistSkills(
-                loader.getSkills().skills,
-                planStepAllowedSkills
-              )
+    ? [
+        ...buildCapabilityTools(requestHost, {
+          runtimeSessionId: sessionId,
+          ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
+          wrapperInvokeMode: 'direct',
+          ...(deps.inspectMcpRuntime ? { inspectMcpRuntime: deps.inspectMcpRuntime } : {}),
+          onInstalled: async (installResult, installSignal) => {
+            await deps.onCapabilitiesInstalled?.(installResult, installSignal)
+            if (
+              !isRecord(installResult) ||
+              installResult.ok !== true ||
+              (installResult.installed !== true && installResult.reconciled !== true)
+            ) {
+              return
             }
-            planStepDiscovery.catalog =
-              deps.getCapabilityCatalog?.() ??
-              resolveCapabilityCatalogWithDiskFallback(undefined, agentDir, sessionCwd)
-          }
-          await childSessionRef.current?.refreshSkills()
-          if (canExecuteArbitraryTools && capabilityRegistrar) {
-            const refreshedSkillTools = deps.getSkillTools?.() ?? currentSkillTools ?? []
-            const nextScriptTools = buildScriptTools(
-              refreshedSkillTools.filter(
-                (tool) =>
-                  planStepAllowedSkills.includes(tool.skill) &&
-                  (tool.attachTo.includes(runtimeDefinition.name) || tool.attachTo.includes('main'))
-              ),
-              requestHost,
-              skillHost
-            )
-            const refreshedProxiedMcpTools = deps.childMcpProxyCandidates
-              ? buildControlledChildMcpTools(deps.childMcpProxyCandidates(), {
-                  roleName: runtimeDefinition.name,
-                  executionHost: deps.executionHost ?? 'local',
-                  egressAuthorized: deps.mcpEgressAuthorized === true,
-                  ...(deps.isMcpEgressAuthorized
-                    ? { isEgressAuthorized: deps.isMcpEgressAuthorized }
-                    : {}),
-                  ...(deps.isMcpToolActive ? { isToolActive: deps.isMcpToolActive } : {})
-                }).tools
-              : []
-            const registeredNames = await capabilityRegistrar.register(
-              [
-                buildSkillRunTool(
-                  requestHost,
-                  Object.create(skillHost, {
-                    allowedSkills: { value: planStepAllowedSkills, enumerable: true }
-                  })
+            installSignal?.throwIfAborted()
+            if (loader) await loader.reload()
+            const nextAllowed = resolvePlanStepAllowedSkills()
+            planStepAllowedSkills.splice(0, planStepAllowedSkills.length, ...nextAllowed)
+            if (planStepDiscovery) {
+              if (loader) {
+                planStepDiscovery.skills = selectDeclaredSpecialistSkills(
+                  loader.getSkills().skills,
+                  planStepAllowedSkills
+                )
+              }
+              planStepDiscovery.catalog =
+                deps.getCapabilityCatalog?.() ??
+                resolveCapabilityCatalogWithDiskFallback(undefined, agentDir, sessionCwd)
+            }
+            await childSessionRef.current?.refreshSkills()
+            if (canExecuteArbitraryTools && capabilityRegistrar) {
+              const refreshedSkillTools = deps.getSkillTools?.() ?? currentSkillTools ?? []
+              const nextScriptTools = buildScriptTools(
+                refreshedSkillTools.filter(
+                  (tool) =>
+                    planStepAllowedSkills.includes(tool.skill) &&
+                    (tool.attachTo.includes(runtimeDefinition.name) || tool.attachTo.includes('main'))
                 ),
+                requestHost,
+                skillHost
+              )
+              const refreshedProxiedMcpTools = deps.childMcpProxyCandidates
+                ? buildControlledChildMcpTools(deps.childMcpProxyCandidates(), {
+                    roleName: runtimeDefinition.name,
+                    executionHost: deps.executionHost ?? 'local',
+                    egressAuthorized: deps.mcpEgressAuthorized === true,
+                    ...(deps.isMcpEgressAuthorized
+                      ? { isEgressAuthorized: deps.isMcpEgressAuthorized }
+                      : {}),
+                    ...(deps.isMcpToolActive ? { isToolActive: deps.isMcpToolActive } : {})
+                  }).tools
+                : []
+              const registeredNames = await capabilityRegistrar.register(
+                [
+                  buildSkillRunTool(
+                    requestHost,
+                    Object.create(skillHost, {
+                      allowedSkills: { value: planStepAllowedSkills, enumerable: true }
+                    })
+                  ),
+                  ...nextScriptTools,
+                  ...refreshedProxiedMcpTools
+                ],
+                installSignal
+              )
+              if (planStepDiscovery) {
+                planStepDiscovery.tools = [
+                  ...new Set([...planStepDiscovery.tools, ...registeredNames])
+                ]
+                if (deps.childMcpProxyCandidates) {
+                  planStepDiscovery.mcpTools = refreshedProxiedMcpTools.map(toDiscoveryMcpSummary)
+                }
+              }
+              recordSessionDeclaredToolClassifications(sessionId, [
                 ...nextScriptTools,
                 ...refreshedProxiedMcpTools
-              ],
-              installSignal
-            )
-            if (planStepDiscovery) {
-              planStepDiscovery.tools = [
-                ...new Set([...planStepDiscovery.tools, ...registeredNames])
-              ]
-              if (deps.childMcpProxyCandidates) {
-                planStepDiscovery.mcpTools = refreshedProxiedMcpTools.map(toDiscoveryMcpSummary)
-              }
+              ])
             }
-            recordSessionDeclaredToolClassifications(sessionId, [
-              ...nextScriptTools,
-              ...refreshedProxiedMcpTools
-            ])
           }
-        }
-      })
+        }),
+        buildCapabilityValidateTool({
+          cwd: sessionCwd,
+          executionHost: deps.executionHost ?? 'local',
+          onReload: async (reloadSignal) => {
+            await deps.onCapabilitiesInstalled?.({ ok: true, reconciled: true }, reloadSignal)
+          }
+        })
+      ]
     : undefined
   const environmentTools = isPlanStep
     ? [

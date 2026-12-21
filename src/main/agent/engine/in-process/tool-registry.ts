@@ -680,6 +680,7 @@ export async function createSessionToolRegistry(deps: {
     }),
     buildCapabilityValidateTool({
       cwd,
+      executionHost,
       onReload: async (signal) => {
         await onParentCapabilitiesInstalledRef.current?.({ ok: true, reconciled: true }, signal)
       }

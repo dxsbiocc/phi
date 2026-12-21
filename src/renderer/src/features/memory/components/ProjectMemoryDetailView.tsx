@@ -125,6 +125,7 @@ export function ProjectMemoryDetailView({
   }
 
   const remote = project.location?.kind === 'ssh'
+  const canPromote = Boolean(onPromoteMemory) && project.pathAvailable !== false
   const empty = isProjectMemorySnapshotEmpty(snapshot)
   const activeTab = snapshot ? resolveMemoryLayerTab(selectedTab, snapshot) : 'empirical'
   const empiricalEntries = snapshot?.empirical ?? []
@@ -279,14 +280,15 @@ export function ProjectMemoryDetailView({
                       void run(() => window.api.deleteProjectMemoryEmpirical(project.id, entry.id))
                     }}
                     onPromote={
-                      onPromoteMemory
+                      canPromote && onPromoteMemory
                         ? (entry: EmpiricalMemoryEntry) => {
                             onPromoteMemory(
                               buildPromoteMemoryPrompt({
                                 projectName: project.name,
                                 kind: 'empirical',
                                 text: entry.statement,
-                                evidencePaths: entry.evidencePaths
+                                evidencePaths: entry.evidencePaths,
+                                stalePaths: entry.stalePaths
                               })
                             )
                           }
@@ -310,7 +312,7 @@ export function ProjectMemoryDetailView({
                           {lesson.text}
                         </Typography>
                         <Stack direction="row" spacing={0.25} sx={{ flexShrink: 0 }}>
-                          {onPromoteMemory && (
+                          {canPromote && onPromoteMemory && (
                             <Tooltip title={memoryUi.promoteToCapabilityTooltip}>
                               <span>
                                 <IconButton

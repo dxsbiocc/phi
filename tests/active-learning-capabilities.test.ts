@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 
@@ -11,6 +11,7 @@ import { coreBundledSkillFiles } from '../src/main/agent/engine/in-process/capab
 import { CORE_PLANNING_READ_ONLY_TOOLS } from '../src/main/agent/engine/phi-extension/lib/plan-mode'
 import {
   buildCapabilityValidateTool,
+  expandHomePath,
   validateCapabilityTarget
 } from '../src/main/agent/packages/capability-validate-tool'
 import { allowScopedAgentTool } from '../src/main/agent/agents/tool-resolution'
@@ -299,8 +300,44 @@ test('buildPromoteMemoryPrompt creates a /learn draft that expands cleanly into 
     projectName: 'bulk-rnaseq',
     kind: 'empirical',
     text: 'Sample B3 is an outlier due to low library complexity.',
-    evidencePaths: ['results/qc.tsv', 'plots/pca.png']
+    evidencePaths: ['results/qc.tsv', 'plots/pca.png'],
+    stalePaths: ['results/qc.tsv']
   })
   assert.match(empiricalPrompt, /results\/qc\.tsv, plots\/pca\.png/)
+  assert.match(empiricalPrompt, /已变更.*results\/qc\.tsv/)
   assert.equal(expandLearnSlashCommand(empiricalPrompt).matched, true)
+})
+
+test('capability_validate expands ~ paths, guards SSH remote sessions, and caps oversized agent files', async () => {
+  assert.equal(expandHomePath('~'), homedir())
+  assert.equal(expandHomePath('~/.phi/skills/foo'), join(homedir(), '.phi/skills/foo'))
+
+  await withTempWorkspace(async (root) => {
+    // Oversized agent file (> 512 KiB) is rejected cleanly without crashing
+    const hugeAgent = join(root, 'HugeAgent.md')
+    writeFileSync(hugeAgent, 'x'.repeat(600 * 1024), 'utf8')
+    const hugeResult = validateCapabilityTarget({ kind: 'agent', path: hugeAgent, cwd: root })
+    assert.equal(hugeResult.ok, false)
+    assert.match(hugeResult.errors[0]?.message ?? '', /maximum supported size/)
+
+    // SSH remote session rejects remote workspace relative paths honestly
+    let reloadCalled = false
+    const sshTool = buildCapabilityValidateTool({
+      cwd: '/remote/server/project',
+      executionHost: 'ssh',
+      onReload: async () => {
+        reloadCalled = true
+      }
+    })
+    const remoteRes = await sshTool.execute(
+      'call-ssh-1',
+      { kind: 'skill', path: '.phi/skills/demo', reload: true },
+      undefined,
+      { cwd: '/remote/server/project', recentUserImages: () => [] }
+    )
+    const remoteDetails = remoteRes.details as { ok: boolean; errors: Array<{ message: string }> }
+    assert.equal(remoteDetails.ok, false)
+    assert.match(remoteDetails.errors[0]?.message ?? '', /remote SSH workspace paths/)
+    assert.equal(reloadCalled, false)
+  })
 })
