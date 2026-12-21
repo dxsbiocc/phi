@@ -247,15 +247,7 @@ const ChatMessageList = memo(function ChatMessageList({
   const rowHeightFrameRef = useRef<number | null>(null)
   const scrollResetKeyRef = useRef(scrollResetKey)
   const seenScrollResetKeyRef = useRef(scrollResetKey)
-  const highlightedGroupKey = useSearchJumpScroll({
-    scrollContainer,
-    projection,
-    onDisableStickToBottom: () => {
-      stickToBottomRef.current = false
-      setIsStuckToBottom(false)
-    },
-    historyPaging
-  })
+  const highlightedGroupKey = useSearchJumpScroll({ scrollContainer, projection, onDisableStickToBottom: () => { stickToBottomRef.current = false; setIsStuckToBottom(false) }, historyPaging })
 
   useLayoutEffect(() => {
     scrollResetKeyRef.current = scrollResetKey
