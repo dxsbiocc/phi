@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
@@ -30,11 +30,11 @@ export interface CapabilityValidationOutput {
 
 const MAX_AGENT_FILE_BYTES = 512 * 1024
 
-export function expandHomePath(rawPath: string): string {
+export function expandHomePath(rawPath: string, homeDir = homedir()): string {
   const trimmed = rawPath.trim()
-  if (trimmed === '~') return homedir()
+  if (trimmed === '~') return homeDir
   if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
-    return join(homedir(), trimmed.slice(2))
+    return join(homeDir, trimmed.slice(2))
   }
   return trimmed
 }
@@ -260,15 +260,25 @@ function parseValidateInput(params: unknown): {
   return { kind, path: rawPath, reload: record.reload === true }
 }
 
-function isLocalPhiHomePath(rawPath: string): boolean {
+function isWithinRoot(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate)
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+export function isPathWithinPhiHome(rawPath: string, homeDir = homedir()): boolean {
   const trimmed = rawPath.trim()
   if (trimmed !== '~' && !trimmed.startsWith('~/') && !trimmed.startsWith('~\\')) {
     return false
   }
-  const resolvedTarget = resolve(expandHomePath(trimmed))
-  const phiHomeRoot = resolve(join(homedir(), '.phi'))
-  const rel = relative(phiHomeRoot, resolvedTarget)
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+  const resolvedTarget = resolve(expandHomePath(trimmed, homeDir))
+  const resolvedRoot = resolve(join(homeDir, '.phi'))
+  if (!isWithinRoot(resolvedRoot, resolvedTarget)) return false
+  if (!existsSync(resolvedTarget) || !existsSync(resolvedRoot)) return true
+  try {
+    return isWithinRoot(realpathSync(resolvedRoot), realpathSync(resolvedTarget))
+  } catch {
+    return false
+  }
 }
 
 function buildRemotePathError(
@@ -360,7 +370,7 @@ export function buildCapabilityValidateTool(options: {
       const { kind, path: rawPath, reload } = parseValidateInput(params)
       const isRemoteHost = options.executionHost === 'ssh'
 
-      if (isRemoteHost && !isLocalPhiHomePath(rawPath)) {
+      if (isRemoteHost && !isPathWithinPhiHome(rawPath)) {
         const remoteError = buildRemotePathError(kind, rawPath)
         return {
           content: [{ type: 'text', text: formatValidationText(remoteError) }],

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
@@ -12,6 +12,7 @@ import { CORE_PLANNING_READ_ONLY_TOOLS } from '../src/main/agent/engine/phi-exte
 import {
   buildCapabilityValidateTool,
   expandHomePath,
+  isPathWithinPhiHome,
   validateCapabilityTarget
 } from '../src/main/agent/packages/capability-validate-tool'
 import { allowScopedAgentTool } from '../src/main/agent/agents/tool-resolution'
@@ -355,5 +356,14 @@ test('capability_validate expands ~ paths, guards SSH remote sessions, and caps 
     const wrongFileRes = validateCapabilityTarget({ kind: 'skill', path: randomFile, cwd: root })
     assert.equal(wrongFileRes.ok, false)
     assert.match(wrongFileRes.errors[0]?.message ?? '', /expects a skill directory or a SKILL\.md/)
+
+    // Symlink inside ~/.phi escaping outside fails isPathWithinPhiHome via realpathSync
+    const fakePhiHome = join(root, '.phi')
+    const outsideFile = join(root, 'outside.md')
+    mkdirSync(fakePhiHome, { recursive: true })
+    writeFileSync(outsideFile, 'secret', 'utf8')
+    symlinkSync(outsideFile, join(fakePhiHome, 'escape.md'))
+    assert.equal(isPathWithinPhiHome('~/.phi/escape.md', root), false)
+    assert.equal(isPathWithinPhiHome('~/.phi/skills/qc-check', root), true)
   })
 })
