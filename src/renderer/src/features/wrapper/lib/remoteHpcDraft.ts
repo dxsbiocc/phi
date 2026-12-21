@@ -1,5 +1,10 @@
 import { remoteSetupCopy } from './remoteSetupCopy'
 import {
+  normalizeCondaMirrorBaseUrl,
+  normalizeRegistryMirrorHost,
+  type WrapperMirrorSettings
+} from '../../../../../shared/wrapperMirrorTypes'
+import {
   isBatchController,
   type RemoteContainerRuntime,
   type RemoteController,
@@ -28,6 +33,12 @@ export interface HpcDraft {
   setupText: string
   /** Nextflow config appended to every run on this connection. */
   nextflowConfig: string
+  /** Optional per-host Docker Hub mirror override (`''` = inherit global, `'direct'` = official). */
+  dockerRegistryMirror: string
+  /** Optional per-host Quay.io mirror override (`''` = inherit global, `'direct'` = official). */
+  quayRegistryMirror: string
+  /** Optional per-host Conda mirror base URL override (`''` = inherit global, `'direct'` = official). */
+  condaMirrorBaseUrl: string
 }
 
 export const EMPTY_HPC_DRAFT: HpcDraft = {
@@ -42,7 +53,10 @@ export const EMPTY_HPC_DRAFT: HpcDraft = {
   singularityCacheDir: '',
   nextflowBin: '',
   setupText: '',
-  nextflowConfig: ''
+  nextflowConfig: '',
+  dockerRegistryMirror: '',
+  quayRegistryMirror: '',
+  condaMirrorBaseUrl: ''
 }
 
 export function hpcDraftFromSettings(hpc: RemoteHpcSettings | undefined): HpcDraft {
@@ -59,7 +73,10 @@ export function hpcDraftFromSettings(hpc: RemoteHpcSettings | undefined): HpcDra
     singularityCacheDir: hpc.singularityCacheDir ?? '',
     nextflowBin: hpc.nextflowBin ?? '',
     setupText: (hpc.setupCommands ?? []).join('\n'),
-    nextflowConfig: hpc.nextflowConfig ?? ''
+    nextflowConfig: hpc.nextflowConfig ?? '',
+    dockerRegistryMirror: hpc.mirrors?.dockerRegistry ?? '',
+    quayRegistryMirror: hpc.mirrors?.quayRegistry ?? '',
+    condaMirrorBaseUrl: hpc.mirrors?.condaMirrorBaseUrl ?? ''
   }
 }
 
@@ -97,6 +114,18 @@ export function hpcSettingsFromDraft(draft: HpcDraft): RemoteHpcSettings {
   const singularityCacheDir = present(draft.singularityCacheDir)
   const nextflowBin = present(draft.nextflowBin)
   const nextflowConfig = present(draft.nextflowConfig)
+  const dockerRegistry = normalizeRegistryMirrorHost(draft.dockerRegistryMirror, {
+    allowDirect: true
+  })
+  const quayRegistry = normalizeRegistryMirrorHost(draft.quayRegistryMirror, { allowDirect: true })
+  const condaMirrorBaseUrl = normalizeCondaMirrorBaseUrl(draft.condaMirrorBaseUrl, {
+    allowDirect: true
+  })
+  const mirrors: WrapperMirrorSettings = {
+    ...(dockerRegistry ? { dockerRegistry } : {}),
+    ...(quayRegistry ? { quayRegistry } : {}),
+    ...(condaMirrorBaseUrl ? { condaMirrorBaseUrl } : {})
+  }
   return {
     scheduler: draft.scheduler,
     runtime: draft.runtime,
@@ -106,6 +135,7 @@ export function hpcSettingsFromDraft(draft: HpcDraft): RemoteHpcSettings {
     ...(singularityCacheDir ? { singularityCacheDir } : {}),
     ...(nextflowBin ? { nextflowBin } : {}),
     ...(setupCommands.length > 0 ? { setupCommands } : {}),
+    ...(Object.keys(mirrors).length > 0 ? { mirrors } : {}),
     ...(nextflowConfig ? { nextflowConfig } : {})
   }
 }
@@ -132,6 +162,15 @@ export function hpcDraftError(draft: HpcDraft): string | null {
   }
   if (present(draft.nextflowBin) && !draft.nextflowBin.trim().startsWith('/')) {
     return remoteSetupCopy.nextflowPathError
+  }
+  if (normalizeRegistryMirrorHost(draft.dockerRegistryMirror, { allowDirect: true }) === null) {
+    return remoteSetupCopy.containerMirrorError
+  }
+  if (normalizeRegistryMirrorHost(draft.quayRegistryMirror, { allowDirect: true }) === null) {
+    return remoteSetupCopy.containerMirrorError
+  }
+  if (normalizeCondaMirrorBaseUrl(draft.condaMirrorBaseUrl, { allowDirect: true }) === null) {
+    return remoteSetupCopy.condaMirrorError
   }
   return null
 }

@@ -328,6 +328,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     }
     const shouldResolveRemote = input.target === 'remote' || project?.location.kind === 'ssh'
     let resolved: ResolvedRemoteTarget | undefined
+    let windowsAutoRemoteReason: string | undefined
     if (shouldResolveRemote) {
       if (!this.resolveRemote) {
         return {
@@ -338,6 +339,23 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
       const target = this.resolveRemote({ originSessionId: input.originSessionId })
       if ('reason' in target) return { ok: false, error: target.reason }
       resolved = target
+    } else {
+      const inputParamKeys = Object.entries(entry.manifest.params)
+        .filter(([, spec]) => spec.kind === 'input')
+        .map(([key]) => key)
+      const winDecision = jobRuntimeHelpers.resolveWindowsLocalFallback({
+        explicitTarget: input.target,
+        overrides,
+        inputParamKeys,
+        originSessionId: input.originSessionId,
+        nextflowLaunch: this.nextflowLaunch,
+        resolveRemote: this.resolveRemote
+      })
+      if (winDecision.kind === 'blocked') return { ok: false, error: winDecision.error }
+      if (winDecision.kind === 'auto_remote') {
+        resolved = winDecision.resolved
+        windowsAutoRemoteReason = winDecision.reason
+      }
     }
     const remote = resolved !== undefined
     let environmentWarnings: string[] = []
@@ -370,7 +388,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
       const evaluated = await jobHelpers.evaluateProjectWrapperTarget({
         project,
         resolved,
-        explicitTarget: input.target,
+        explicitTarget: windowsAutoRemoteReason ? 'remote' : input.target,
         profile: profile as WrapperExecutionProfile,
         profileExplicit,
         remote,
@@ -380,7 +398,9 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
       })
       if (!evaluated.ok) return evaluated
       environmentWarnings = evaluated.environmentWarnings
-      targetReason = evaluated.targetReason
+      targetReason = windowsAutoRemoteReason ?? evaluated.targetReason
+    } else if (windowsAutoRemoteReason) {
+      targetReason = windowsAutoRemoteReason
     }
     const sharedReadRoots = sharedAssets.resolveSharedReadRootsForRun({
       remote,
@@ -545,6 +565,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
           })
         : startWrapperComposition(entry.wrapperDir, params, profile as WrapperExecutionProfile, {
             launch: jobHelpers.requireLaunch(launch),
+            agentDir,
             onOutput,
             killGraceMs: this.killGraceMs,
             ...(sharedReadRoots.length > 0 ? { readOnlyBindMounts: sharedReadRoots } : {}),

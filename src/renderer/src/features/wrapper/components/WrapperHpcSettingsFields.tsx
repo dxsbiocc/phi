@@ -1,7 +1,15 @@
+import { useState } from 'react'
 import { useUiLanguage } from '../../../lib/i18n'
 import { remoteSetupCopy } from '../lib/remoteSetupCopy'
 import { Box, MenuItem, Stack, TextField, Typography } from '@mui/material'
 
+import {
+  CONDA_MIRROR_PRESETS,
+  DOCKER_REGISTRY_MIRROR_PRESETS,
+  QUAY_REGISTRY_MIRROR_PRESETS,
+  WRAPPER_MIRROR_DIRECT,
+  type WrapperMirrorPreset
+} from '../../../../../shared/wrapperMirrorTypes'
 import { isBatchController } from '../../../../../shared/wrapperRemoteTypes'
 import type { HpcDraft } from '../lib/remoteHpcDraft'
 
@@ -196,6 +204,71 @@ function HpcClusterQueueFields({
   )
 }
 
+const REMOTE_MIRROR_CUSTOM = '__custom__'
+
+function RemoteMirrorOverrideField({
+  label,
+  value,
+  presets,
+  placeholder,
+  monoInput,
+  onChange
+}: {
+  label: string
+  value: string
+  presets: readonly WrapperMirrorPreset[]
+  placeholder: string
+  monoInput: Record<string, unknown>
+  onChange: (next: string) => void
+}): React.JSX.Element {
+  const trimmed = value.trim()
+  const isKnown =
+    !trimmed ||
+    trimmed === WRAPPER_MIRROR_DIRECT ||
+    presets.some((preset) => preset.value === trimmed)
+  const [customForValue, setCustomForValue] = useState<string | null>(null)
+  const isCustom = !isKnown || customForValue === trimmed
+  return (
+    <Stack spacing={1}>
+      <TextField
+        select
+        size="small"
+        fullWidth
+        label={label}
+        value={isCustom ? REMOTE_MIRROR_CUSTOM : trimmed}
+        onChange={(event) => {
+          const next = event.target.value
+          if (next === REMOTE_MIRROR_CUSTOM) {
+            setCustomForValue(trimmed)
+            return
+          }
+          setCustomForValue(null)
+          onChange(next)
+        }}
+      >
+        <MenuItem value="">{remoteSetupCopy.mirrorInheritGlobal}</MenuItem>
+        <MenuItem value={WRAPPER_MIRROR_DIRECT}>{remoteSetupCopy.mirrorDirectOfficial}</MenuItem>
+        {presets.map((preset) => (
+          <MenuItem key={preset.value} value={preset.value}>
+            {preset.label}
+          </MenuItem>
+        ))}
+        <MenuItem value={REMOTE_MIRROR_CUSTOM}>{remoteSetupCopy.mirrorCustomOption}</MenuItem>
+      </TextField>
+      {isCustom && (
+        <TextField
+          size="small"
+          fullWidth
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          placeholder={placeholder}
+          sx={monoInput}
+        />
+      )}
+    </Stack>
+  )
+}
+
 /** Site-specific scheduler, controller and runtime settings for one project binding. */
 export function WrapperHpcSettingsFields({
   value,
@@ -271,6 +344,38 @@ export function WrapperHpcSettingsFields({
         helperText={remoteSetupCopy.nextflowConfigurationHelp}
         sx={monoInput}
       />
+      <Stack spacing={1.25}>
+        <Box>
+          <Typography variant="subtitle2">{remoteSetupCopy.mirrorOverridesTitle}</Typography>
+          <Typography variant="caption" color="text.secondary">
+            {remoteSetupCopy.mirrorOverridesHelp}
+          </Typography>
+        </Box>
+        <RemoteMirrorOverrideField
+          label={remoteSetupCopy.dockerHubMirror}
+          value={value.dockerRegistryMirror}
+          presets={DOCKER_REGISTRY_MIRROR_PRESETS}
+          placeholder="docker.m.daocloud.io"
+          monoInput={monoInput}
+          onChange={(dockerRegistryMirror) => onChange({ ...value, dockerRegistryMirror })}
+        />
+        <RemoteMirrorOverrideField
+          label={remoteSetupCopy.quayMirror}
+          value={value.quayRegistryMirror}
+          presets={QUAY_REGISTRY_MIRROR_PRESETS}
+          placeholder="quay.m.daocloud.io"
+          monoInput={monoInput}
+          onChange={(quayRegistryMirror) => onChange({ ...value, quayRegistryMirror })}
+        />
+        <RemoteMirrorOverrideField
+          label={remoteSetupCopy.condaMirror}
+          value={value.condaMirrorBaseUrl}
+          presets={CONDA_MIRROR_PRESETS}
+          placeholder="https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud"
+          monoInput={monoInput}
+          onChange={(condaMirrorBaseUrl) => onChange({ ...value, condaMirrorBaseUrl })}
+        />
+      </Stack>
     </Stack>
   )
 }

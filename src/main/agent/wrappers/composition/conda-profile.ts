@@ -1,9 +1,14 @@
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { delimiter, dirname, join, posix } from 'node:path'
 
-import { ensureMambarc } from '../../envs'
+import { parse as parseYaml } from 'yaml'
+
+import { writeMambarc } from '../../envs'
 import { getMicromambaPath } from '../../envs/paths'
-import type { WslRuntime } from '../../envs/wsl'
+import { writeLinuxMambarc, type RuntimeSettings } from '../../envs/runtime'
+import { wslRuntimeDirectory, type WslRuntime } from '../../envs/wsl'
+import { isRecord } from '../../../../shared/guards'
+import { condaChannelMirrorsFromBaseUrl } from '../../../../shared/wrapperMirrorTypes'
 
 /**
  * `-profile conda` on the bundled micromamba (runtime foundation §5, step 5.2).
@@ -63,10 +68,34 @@ export function condaProfileSetup(
   }
 }
 
-/** Creates the cache directory and, when absent, Phi's default mambarc. */
-export function prepareCondaProfile(setup: CondaProfileSetup, runtimeRoot: string): void {
+function readExistingMambarcProxy(rcPath: string): RuntimeSettings['proxy'] | undefined {
+  if (!existsSync(rcPath)) return undefined
+  try {
+    const parsed: unknown = parseYaml(readFileSync(rcPath, 'utf8'))
+    if (!isRecord(parsed) || !isRecord(parsed.proxy_servers)) return undefined
+    const http =
+      typeof parsed.proxy_servers.http === 'string' ? parsed.proxy_servers.http : undefined
+    const https =
+      typeof parsed.proxy_servers.https === 'string' ? parsed.proxy_servers.https : undefined
+    return http || https ? { ...(http ? { http } : {}), ...(https ? { https } : {}) } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Creates the cache directory and updates Phi's mambarc while preserving any existing proxy settings. */
+export function prepareCondaProfile(
+  setup: CondaProfileSetup,
+  runtimeRoot: string,
+  condaMirrorBaseUrl?: string
+): void {
   mkdirSync(setup.cacheDir, { recursive: true })
-  ensureMambarc(runtimeRoot)
+  const channelMirrors = condaChannelMirrorsFromBaseUrl(condaMirrorBaseUrl)
+  const proxy = readExistingMambarcProxy(join(runtimeRoot, 'mambarc'))
+  writeMambarc(runtimeRoot, {
+    ...(channelMirrors ? { channelMirrors } : {}),
+    ...(proxy ? { proxy } : {})
+  })
 }
 
 /**
@@ -78,19 +107,30 @@ export function prepareNextflowProfile(
   runtimeRoot: string,
   env: Record<string, string>,
   micromamba?: string,
-  wsl?: WslRuntime
+  wsl?: WslRuntime,
+  condaMirrorBaseUrl?: string
 ): PreparedNextflowProfile {
   if (profile !== 'conda') return { env }
-  if (wsl) return prepareWslCondaProfile(wsl, env)
+  if (wsl) return prepareWslCondaProfile(wsl, env, condaMirrorBaseUrl)
   const setup = condaProfileSetup(runtimeRoot, micromamba)
-  prepareCondaProfile(setup, runtimeRoot)
+  prepareCondaProfile(setup, runtimeRoot, condaMirrorBaseUrl)
   return { env: withCondaProfileEnv(env, setup), config: setup.config }
 }
 
 function prepareWslCondaProfile(
   wsl: WslRuntime,
-  env: Record<string, string>
+  env: Record<string, string>,
+  condaMirrorBaseUrl?: string
 ): PreparedNextflowProfile {
+  const channelMirrors = condaChannelMirrorsFromBaseUrl(condaMirrorBaseUrl)
+  const wslDir = wslRuntimeDirectory(wsl)
+  if (existsSync(wslDir)) {
+    const proxy = readExistingMambarcProxy(join(wslDir, 'mambarc.linux-x64'))
+    writeLinuxMambarc(wslDir, wsl.linuxRoot, {
+      ...(channelMirrors ? { channelMirrors } : {}),
+      ...(proxy ? { proxy } : {})
+    })
+  }
   const cacheDir = posix.join(wsl.linuxRoot, NEXTFLOW_CONDA_CACHE_DIR)
   const setup = {
     config: renderCondaProfileConfig(cacheDir),

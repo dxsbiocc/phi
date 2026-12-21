@@ -12,7 +12,10 @@ import { getPhiAgentDir } from '../runtime-paths'
 import { emitLocalWrapperOutputSidecars } from '../scientific-context/producer'
 import { toWslPath, wslProcessEnvironment } from '../envs/wsl'
 import { findWrapperCatalogEntry } from './catalog'
+import { readWrapperMirrorSettings } from '../app-settings'
+import { resolveEffectiveWrapperMirrors } from '../../../shared/wrapperMirrorTypes'
 import { prepareNextflowProfile } from './composition/conda-profile'
+import { buildContainerMirrorNextflowConfig } from './composition/mirror-config'
 import { missingPrimaryOutputs } from './composition/validate'
 import {
   nextflowLaunchRecord,
@@ -250,6 +253,7 @@ export async function runLocalWrapperExecution(
   const absoluteOutDir = join(run.cwd, run.outDir)
   ensureDir(absoluteOutDir)
 
+  const mirrors = resolveEffectiveWrapperMirrors(readWrapperMirrorSettings(agentDir))
   let preparedProfile: ReturnType<typeof prepareNextflowProfile>
   try {
     preparedProfile = prepareNextflowProfile(
@@ -257,7 +261,8 @@ export async function runLocalWrapperExecution(
       launch.runtimeRoot,
       launch.env,
       options.micromambaPath,
-      wsl
+      wsl,
+      mirrors.condaMirrorBaseUrl
     )
   } catch (error) {
     const reason = errorMessage(error)
@@ -303,6 +308,17 @@ export async function runLocalWrapperExecution(
     const configPath = join(runDir, 'conda.config')
     writeFileSync(configPath, preparedProfile.config, 'utf-8')
     invocation.args.push('-c', configPath)
+  }
+
+  const mirrorConfig = buildContainerMirrorNextflowConfig({
+    profile: nextflowProfile,
+    mirrors,
+    wrapperMainNf: join(entry.installedPath, manifest.engine.entrypoint)
+  })
+  if (mirrorConfig) {
+    const mirrorConfigPath = join(runDir, 'mirrors.config')
+    writeFileSync(mirrorConfigPath, mirrorConfig, 'utf-8')
+    invocation.args.push('-c', mirrorConfigPath)
   }
 
   if (plan.localPreflight?.localCaps) {

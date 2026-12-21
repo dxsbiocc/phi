@@ -4,6 +4,8 @@
  * edits it. Holds no secrets.
  */
 
+import type { WrapperMirrorSettings } from './wrapperMirrorTypes'
+
 /** Supported HPC job schedulers mapped to Nextflow native `process.executor`. */
 export type ClusterSchedulerKind = 'slurm' | 'pbspro' | 'pbs' | 'lsf' | 'sge'
 
@@ -75,6 +77,11 @@ export interface RemoteHpcSettings {
   micromambaBin?: string
   /** Shell lines run before Nextflow starts, e.g. `module load nextflow java`. */
   setupCommands?: string[]
+  /**
+   * Optional per-host container registry and Conda channel mirror overrides.
+   * Empty/omitted fields inherit global defaults; `'direct'` disables an inherited mirror.
+   */
+  mirrors?: WrapperMirrorSettings
   /**
    * Nextflow config appended to every run on this connection, for what only this site
    * needs — e.g. `process.conda = '/shared/envs/rnaseq'` on a cluster whose compute

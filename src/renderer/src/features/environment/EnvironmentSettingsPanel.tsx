@@ -29,6 +29,7 @@ import { EnvironmentBuildConfirmDialog } from '../../components/EnvironmentBuild
 import { ConfirmationDialog } from '../../components/ConfirmationDialog'
 import { useSessionStore } from '../../stores/sessionStore'
 import { EnvironmentStorageSection } from './components/EnvironmentStorageSection'
+import { WrapperMirrorSettingsSection } from './components/WrapperMirrorSettingsSection'
 import { InstalledEnvironmentsSection } from './components/InstalledEnvironmentsSection'
 import { ManagedEnvironmentsSection } from './components/ManagedEnvironmentsSection'
 import { ManagedEnvironmentDetail } from './components/ManagedEnvironmentDetail'
@@ -477,6 +478,8 @@ export function EnvironmentSettingsPanel({
         onStorageChanged={() => void loadManaged({ force: true })}
         onNotify={notify}
       />
+
+      <WrapperMirrorSettingsSection onNotify={notify} />
 
       <ManagedEnvironmentsSection
         environments={managedEnvironments}

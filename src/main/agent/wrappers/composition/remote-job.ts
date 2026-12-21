@@ -26,6 +26,9 @@ import { ensureRemoteBundle } from './remote-bundle'
 import { collectWrapperSingularityImages, stageSingularityImages } from './remote-images'
 import type { WrapperRunResources } from './resources'
 import { controllerFor } from './remote-controller'
+import { readWrapperMirrorSettings } from '../../app-settings'
+import { resolveEffectiveWrapperMirrors } from '../../../../shared/wrapperMirrorTypes'
+import { renderRemoteCondarc, renderRemoteMambarc } from './mirror-config'
 import {
   buildRemoteLaunchScript,
   buildRemoteNextflowConfig,
@@ -708,12 +711,37 @@ async function writeLaunchFilesAndStart(
       JSON.stringify(meta)
     )
     await state.session.writeTextFile(layout.paramsFile, JSON.stringify(params, null, 2))
+    const effectiveMirrors = resolveEffectiveWrapperMirrors(
+      readWrapperMirrorSettings(options.agentDir ?? target.agentDir ?? getPhiAgentDir()),
+      target.hpc?.mirrors
+    )
+    let mambaRcFile: string | undefined
+    let condaRcFile: string | undefined
+    if (options.profile === 'conda' && effectiveMirrors.condaMirrorBaseUrl) {
+      mambaRcFile = joinRemote(layout.runDir, 'mambarc')
+      condaRcFile = joinRemote(layout.runDir, 'condarc')
+      await state.session.writeTextFile(
+        mambaRcFile,
+        renderRemoteMambarc(effectiveMirrors.condaMirrorBaseUrl)
+      )
+      await state.session.writeTextFile(
+        condaRcFile,
+        renderRemoteCondarc(effectiveMirrors.condaMirrorBaseUrl)
+      )
+    }
     const configOptions: RemoteNextflowConfigOptions = {
+      profile: options.profile,
       ...(options.profile === 'docker' ? { dockerBundleDir: layout.bundleDir } : {}),
       ...(options.readOnlyBindMounts?.length
         ? { readOnlyBindMounts: options.readOnlyBindMounts }
         : {}),
       ...(autoResourceLimits ? { autoResourceLimits } : {}),
+      ...(effectiveMirrors.dockerRegistry || effectiveMirrors.quayRegistry
+        ? {
+            mirrors: effectiveMirrors,
+            wrapperMainNf: join(entry.wrapperDir, 'main.nf')
+          }
+        : {}),
       ...(options.profile === 'conda' && condaTool === 'micromamba'
         ? {
             remoteCondaConfig: {
@@ -733,7 +761,13 @@ async function writeLaunchFilesAndStart(
     )
     await state.session.writeTextFile(
       joinRemote(layout.runDir, 'launch.sh'),
-      buildRemoteLaunchScript({ layout, profile: options.profile, hpc: target.hpc })
+      buildRemoteLaunchScript({
+        layout,
+        profile: options.profile,
+        hpc: target.hpc,
+        mambaRcFile,
+        condaRcFile
+      })
     )
     const started = await controller.start(state.session, {
       layout,

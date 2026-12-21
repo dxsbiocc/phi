@@ -40,6 +40,11 @@ import {
   normalizeAppUpdateSourceMode,
   type AppUpdateSourceMode
 } from '../../shared/appUpdateTypes'
+import {
+  normalizeWrapperMirrorSettings,
+  sanitizeWrapperMirrorSettings,
+  type WrapperMirrorSettings
+} from '../../shared/wrapperMirrorTypes'
 import { getPhiAgentDir } from './runtime-paths'
 import type { ModelSelection } from './session/session-store'
 
@@ -148,8 +153,18 @@ function appSettingsFromRaw(raw: Record<string, unknown>, agentDir: string): Phi
         ? (normalizeAppUpdateCustomMirrorUrl(raw.appUpdateCustomMirrorUrl) ??
           DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL)
         : DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL,
+    wrapperMirrors: sanitizeWrapperMirrorSettings(raw.wrapperMirrors, { allowDirect: false }),
     modelAvailability: readModelAvailability(agentDir)
   }
+}
+
+export function readWrapperMirrorSettings(agentDir = getPhiAgentDir()): WrapperMirrorSettings {
+  return sanitizeWrapperMirrorSettings(
+    readRawSettings(agentDir, { strict: false }).wrapperMirrors,
+    {
+      allowDirect: false
+    }
+  )
 }
 
 export function readAppSettings(agentDir = getPhiAgentDir()): PhiAppSettings {
@@ -299,6 +314,17 @@ function applyPolicyAndUpdatePatch(
       throw new Error('自定义镜像地址必须是有效的 https:// URL 且不能包含凭据、查询参数或锚点')
     }
     nextRaw.appUpdateCustomMirrorUrl = normalizedMirror
+  }
+  if (hasOwnSetting(patch, 'wrapperMirrors')) {
+    const normalizedMirrors = normalizeWrapperMirrorSettings(patch.wrapperMirrors, {
+      allowDirect: false
+    })
+    if (normalizedMirrors === null) {
+      throw new Error(
+        'Wrapper / Conda 镜像源配置无效：容器镜像源请填写有效域名，Conda 镜像源请填写有效的 http(s):// URL'
+      )
+    }
+    nextRaw.wrapperMirrors = normalizedMirrors
   }
 }
 

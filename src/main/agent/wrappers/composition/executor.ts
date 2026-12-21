@@ -6,7 +6,10 @@ import { dirname, join } from 'node:path'
 import type { WrapperRunSharedAssetsSummary } from '../../../../shared/sharedReferenceTypes'
 import type { WrapperOutputRecord } from '../types'
 import { toWslPath, wslProcessEnvironment, type ReadyWsl } from '../../envs/wsl'
+import { readWrapperMirrorSettings } from '../../app-settings'
+import { resolveEffectiveWrapperMirrors } from '../../../../shared/wrapperMirrorTypes'
 import { prepareNextflowProfile } from './conda-profile'
+import { buildContainerMirrorNextflowConfig } from './mirror-config'
 import { parseWrapperCompositionManifest } from './manifest'
 import {
   resolveNextflowLaunch,
@@ -69,6 +72,8 @@ export interface StartWrapperOptions extends RunWrapperOptions {
   readOnlyBindMounts?: readonly string[]
   /** The `nextflow` to spawn and its environment, from `resolveNextflowLaunch`. */
   launch: NextflowLaunch
+  /** Phi agent directory for reading global mirror settings; defaults to the active agent dir. */
+  agentDir?: string
 }
 
 export interface RunWrapperCompositionOptions extends RunWrapperOptions {
@@ -167,13 +172,15 @@ export function startWrapperComposition(
   const { launch } = options
   const wsl = launch.source === 'managed' ? launch.wsl : undefined
   if (wsl && profile !== 'conda') throw new Error(wslNextflowProfileError(profile))
+  const mirrors = resolveEffectiveWrapperMirrors(readWrapperMirrorSettings(options.agentDir))
   // Built before anything is written, so a missing micromamba throws with nothing to clean up.
   const preparedProfile = prepareNextflowProfile(
     profile,
     launch.runtimeRoot,
     launch.env,
     undefined,
-    wsl
+    wsl,
+    mirrors.condaMirrorBaseUrl
   )
   const defaultParams = JSON.parse(
     readFileSync(join(wrapperDir, 'params.json'), 'utf-8')
@@ -213,6 +220,16 @@ export function startWrapperComposition(
       `// Mount wrapper component directory and shared reference roots read-only inside Docker.\ndocker.runOptions = '${groovyLiteral}'\n`
     )
     args.push('-c', dockerConfigPath)
+  }
+  const mirrorConfig = buildContainerMirrorNextflowConfig({
+    profile,
+    mirrors,
+    wrapperMainNf: join(wrapperDir, 'main.nf')
+  })
+  if (mirrorConfig) {
+    const mirrorConfigPath = join(tmpDir, 'mirrors.config')
+    writeFileSync(mirrorConfigPath, mirrorConfig)
+    args.push('-c', mirrorConfigPath)
   }
   const resourceConfig = buildResourceConfig(options.resources)
   if (resourceConfig) {

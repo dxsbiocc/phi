@@ -368,6 +368,19 @@ export const remoteSetupEnglish = {
   singularityCacheError: 'The Singularity cache directory must be an absolute path on the cluster',
   nextflowPathError:
     'The Nextflow path must be an absolute path on the cluster (leave blank if available in PATH)',
+  containerMirrorError:
+    'Container mirror must be a valid hostname (e.g. docker.m.daocloud.io), direct, or blank',
+  condaMirrorError:
+    'Conda mirror must be a valid http(s):// base URL without credentials, direct, or blank',
+  mirrorOverridesTitle: 'Registry & Conda mirror overrides (optional)',
+  mirrorOverridesHelp:
+    'Leave blank to inherit global mirror settings, or choose Direct to bypass global mirrors on this server.',
+  mirrorInheritGlobal: 'Inherit global default',
+  mirrorDirectOfficial: 'Direct (official source)',
+  mirrorCustomOption: 'Custom…',
+  dockerHubMirror: 'Docker Hub mirror',
+  quayMirror: 'Quay.io mirror',
+  condaMirror: 'Conda channel mirror',
   runtimeRootControlCharacterError: 'The runtime root cannot contain NUL or newline characters',
   runtimeRootAbsolutePathError: 'The runtime root must be an absolute path or start with ~/',
   runtimeRootParentSegmentError: 'The runtime root cannot contain .. path segments',

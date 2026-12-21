@@ -5,6 +5,8 @@ import { getPhiAgentDir } from '../runtime-paths'
 import type { RemoteHpcSettings } from '../../../shared/wrapperRemoteTypes'
 import { remoteDoctor } from '../remote-doctor'
 import { findWrapperCatalogEntry } from './catalog'
+import { readWrapperMirrorSettings } from '../app-settings'
+import { resolveEffectiveWrapperMirrors } from '../../../shared/wrapperMirrorTypes'
 import {
   buildRemoteConfiguredLaunchScript,
   buildRemoteNextflowConfig
@@ -247,6 +249,10 @@ export async function runSlurmWrapperExecution(
     return failRun(provisioning, agentDir, `上传 wrapper 到远程失败: ${errorMessage(error)}`)
   }
 
+  const effectiveMirrors = resolveEffectiveWrapperMirrors(
+    readWrapperMirrorSettings(agentDir),
+    environment.hpc.mirrors
+  )
   const launch = buildRemoteNextflowLaunch(entry.manifest, plan, remoteWrapperDir, remoteOutDir)
   const launchSpec: RemoteLaunchSpec = {
     remoteRunDir,
@@ -256,7 +262,17 @@ export async function runSlurmWrapperExecution(
       setupCommands: environment.hpc.setupCommands
     }),
     paramsJson: launch.paramsJson,
-    nextflowConfig: buildRemoteNextflowConfig(environment.hpc),
+    nextflowConfig: buildRemoteNextflowConfig(
+      environment.hpc,
+      undefined,
+      effectiveMirrors.dockerRegistry || effectiveMirrors.quayRegistry
+        ? {
+            profile: run.profile,
+            mirrors: effectiveMirrors,
+            wrapperMainNf: join(entry.installedPath, entry.manifest.engine.entrypoint)
+          }
+        : undefined
+    ),
     hpc: environment.hpc
   }
 

@@ -1,5 +1,6 @@
 export type FileOpenConversationLayout = 'sidebar' | 'tab'
 import type { AppUpdateSourceMode } from './appUpdateTypes'
+import type { WrapperMirrorSettings } from './wrapperMirrorTypes'
 import type { UiLanguage } from './uiLanguage'
 import type { ModelAvailabilitySettings } from './modelAvailabilityTypes'
 import type { ThemeMode, ThemePaletteId } from './themePaletteTypes'
@@ -27,6 +28,7 @@ export interface PhiAppSettings {
   globalSecurityPolicy: GlobalSecurityPolicy
   appUpdateSource?: AppUpdateSourceMode
   appUpdateCustomMirrorUrl?: string
+  wrapperMirrors?: WrapperMirrorSettings
   modelAvailability?: ModelAvailabilitySettings
 }
 
@@ -45,6 +47,7 @@ export type PhiAppSettingsPatch = {
   globalSecurityPolicy?: GlobalSecurityPolicy
   appUpdateSource?: AppUpdateSourceMode
   appUpdateCustomMirrorUrl?: string
+  wrapperMirrors?: WrapperMirrorSettings
 }
 
 export const DEFAULT_ALLOW_EXTERNAL_FILE_READ = false

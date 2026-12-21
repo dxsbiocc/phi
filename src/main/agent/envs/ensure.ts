@@ -44,6 +44,8 @@ import { probeHostRequirements } from './host'
 import { acquireEnvironmentLock, type EnvironmentLock } from './lock'
 import { readEnvironmentIndex, updateEnvironmentEntry } from './index-store'
 import { hasLiveEnvironmentLeases } from './leases'
+import { readWrapperMirrorSettings } from '../app-settings'
+import { condaChannelMirrorsFromBaseUrl } from '../../../shared/wrapperMirrorTypes'
 import {
   ensureRuntimeLayout,
   prepareWslMicromambaRun,
@@ -242,7 +244,15 @@ function prepare(input: EnsureEnvironmentInput): PreparedEnvironment {
       input.hostPlatform
     )
   }
-  if (!usesNativeApplicationRuntime(input.spec)) writeMambarc(root, input.settings)
+  if (!usesNativeApplicationRuntime(input.spec)) {
+    const channelMirrors =
+      input.settings?.channelMirrors ??
+      condaChannelMirrorsFromBaseUrl(readWrapperMirrorSettings().condaMirrorBaseUrl)
+    const effectiveSettings = channelMirrors
+      ? { ...input.settings, channelMirrors }
+      : input.settings
+    writeMambarc(root, effectiveSettings)
+  }
   const parsedLock = parseExplicitLock(input.lockText, {
     allowEmpty: usesNativeApplicationRuntime(input.spec)
   })

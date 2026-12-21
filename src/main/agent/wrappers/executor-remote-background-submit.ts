@@ -5,6 +5,8 @@ import { getPhiAgentDir } from '../runtime-paths'
 import type { RemoteHpcSettings } from '../../../shared/wrapperRemoteTypes'
 import { remoteDoctor } from '../remote-doctor'
 import { findWrapperCatalogEntry } from './catalog'
+import { readWrapperMirrorSettings } from '../app-settings'
+import { resolveEffectiveWrapperMirrors } from '../../../shared/wrapperMirrorTypes'
 import {
   buildRemoteConfiguredLaunchScript,
   buildRemoteNextflowConfig,
@@ -220,10 +222,21 @@ export async function runRemoteBackgroundWrapperExecution(
     return failRun(provisioning, agentDir, `上传 wrapper 到远程失败: ${errorMessage(error)}`)
   }
 
+  const effectiveMirrors = resolveEffectiveWrapperMirrors(
+    readWrapperMirrorSettings(agentDir),
+    environment.hpc.mirrors
+  )
   const launch = buildRemoteNextflowLaunch(entry.manifest, plan, remoteWrapperDir, remoteOutDir)
   const remoteConfigOptions: RemoteNextflowConfigOptions = {
+    profile: run.profile,
     ...(run.profile === 'docker' ? { dockerBundleDir: remoteWrapperDir } : {}),
-    ...(autoResourceLimits ? { autoResourceLimits } : {})
+    ...(autoResourceLimits ? { autoResourceLimits } : {}),
+    ...(effectiveMirrors.dockerRegistry || effectiveMirrors.quayRegistry
+      ? {
+          mirrors: effectiveMirrors,
+          wrapperMainNf: join(entry.installedPath, entry.manifest.engine.entrypoint)
+        }
+      : {})
   }
   const launchSpec: RemoteLaunchSpec = {
     remoteRunDir,

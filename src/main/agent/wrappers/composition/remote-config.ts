@@ -5,6 +5,8 @@ import {
   type RemoteScheduler
 } from '../../../../shared/wrapperRemoteTypes'
 import { MIN_NEXTFLOW_VERSION, nextflowTooOldMessage } from './nextflow-version'
+import type { ResolvedWrapperMirrors } from '../../../../shared/wrapperMirrorTypes'
+import { buildContainerMirrorNextflowConfig } from './mirror-config'
 import { buildResourceConfig, type WrapperRunResources } from './resources'
 import { LOG_STDERR, LOG_STDOUT } from '../executor-remote'
 import { formatNextflowMemoryCap } from '../local-preflight'
@@ -111,6 +113,12 @@ export interface RemoteNextflowConfigOptions {
    * `conda.useMicromamba = true` when the host has micromamba instead of conda/mamba).
    */
   remoteCondaConfig?: RemoteCondaConfigOptions
+  /** Effective execution profile for container mirror config generation. */
+  profile?: string
+  /** Effective container/conda mirror settings resolved from global + per-host overrides. */
+  mirrors?: ResolvedWrapperMirrors
+  /** Local path to the wrapper's `main.nf` for rewriting explicit `quay.io`/`docker.io` refs. */
+  wrapperMainNf?: string
 }
 
 /** Parses the piggybacked `PHI_REMOTE_HOST_RESOURCES=<cpus> <memAvailableKb>` line from preflight stdout. */
@@ -318,11 +326,16 @@ export function buildRemoteNextflowConfig(
     ...clusterExecutorLines(hpc),
     ...remoteRuntimeCacheLines(hpc, options)
   ]
+  const mirrorConfig = buildContainerMirrorNextflowConfig({
+    profile: options?.profile ?? hpc.runtime ?? 'singularity',
+    mirrors: options?.mirrors,
+    wrapperMainNf: options?.wrapperMainNf
+  })
   const siteConfig = hpc.nextflowConfig?.trim()
     ? `// Site settings from the connection.\n${hpc.nextflowConfig.trim()}\n`
     : ''
   const resourceConfig = buildResourceConfig(resources)
-  return `${lines.join('\n')}\n${siteConfig}${resourceConfig}`
+  return `${lines.join('\n')}\n${mirrorConfig}${siteConfig}${resourceConfig}`
 }
 
 /**
@@ -366,9 +379,19 @@ export function buildRemoteLaunchScript(input: {
   layout: RemoteRunLayout
   profile: string
   hpc: RemoteHpcSettings | undefined
+  mambaRcFile?: string
+  condaRcFile?: string
 }): string {
-  const { layout, profile, hpc } = input
-  const setup = [...toolPathExports(hpc, profile), ...(hpc?.setupCommands ?? [])]
+  const { layout, profile, hpc, mambaRcFile, condaRcFile } = input
+  const condaMirrorExports = [
+    ...(mambaRcFile ? [`export MAMBARC=${shellQuote(mambaRcFile)}`] : []),
+    ...(condaRcFile ? [`export CONDARC=${shellQuote(condaRcFile)}`] : [])
+  ]
+  const setup = [
+    ...toolPathExports(hpc, profile),
+    ...condaMirrorExports,
+    ...(hpc?.setupCommands ?? [])
+  ]
     .map((line) => line.trim())
     .filter(Boolean)
   const nextflow = [
