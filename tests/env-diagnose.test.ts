@@ -9,6 +9,10 @@ import {
   buildEnvDiagnoseTool,
   handleEnvironmentDiagnoseRequest
 } from '../src/main/agent/content/env-diagnose-tool'
+import {
+  saveHostPreferredWrapperRuntime,
+  saveHostRemoteEnvironmentPaths
+} from '../src/main/agent/remote-environment-store'
 import { ensureEnvironmentReady } from '../src/main/agent/content/environment-gate'
 import { describeEnvironment } from '../src/main/agent/content/environment-refs'
 import {
@@ -837,6 +841,141 @@ test(
       assert.equal(parsed.managedEnvironments[0]?.ref, 'project:remote-deadbeef1234')
       assert.deepEqual(parsed.managedEnvironments[0]?.interpreters, ['python', 'R'])
     } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  }
+)
+
+test(
+  'env_diagnose reads saved remote-environment-paths.json and detects non-PATH nextflow/apptainer/docker + preferred runtime',
+  { skip: process.platform === 'win32' },
+  async () => {
+    clearRemoteDiagnoseCache()
+    const tmp = mkdtempSync(join(tmpdir(), 'phi-remote-diag-saved-'))
+    try {
+      const agentDir = join(tmp, 'agent')
+      const customBin = join(tmp, 'custom-tools')
+      mkdirSync(customBin, { recursive: true })
+      const nfBin = join(customBin, 'nextflow')
+      const apptainerBin = join(customBin, 'apptainer')
+      const dockerBin = join(customBin, 'docker')
+      writeFileSync(nfBin, '#!/bin/sh\necho "nextflow version 26.04.6.5920"\n')
+      chmodSync(nfBin, 0o755)
+      writeFileSync(apptainerBin, '#!/bin/sh\necho "apptainer version 1.3.5"\n')
+      chmodSync(apptainerBin, 0o755)
+      writeFileSync(dockerBin, '#!/bin/sh\necho "Docker version 28.1.1, build abc"\n')
+      chmodSync(dockerBin, 0o755)
+
+      saveHostRemoteEnvironmentPaths(
+        'ssh-config:GPU',
+        {
+          nextflow: nfBin,
+          singularity: apptainerBin,
+          docker: dockerBin
+        },
+        agentDir
+      )
+      saveHostPreferredWrapperRuntime('ssh-config:GPU', 'conda', agentDir)
+
+      const report = await handleEnvironmentDiagnoseRequest(
+        { topic: 'nextflow' },
+        {
+          agentDir,
+          remoteTarget: {
+            projectId: 'proj-gpu',
+            hostProfileId: 'ssh-config:GPU',
+            hostAlias: 'GPU',
+            hostLabel: 'GPU Server',
+            workspacePath: tmp,
+            connection: { host: 'GPU' }
+          },
+          remoteProbeOptions: {
+            bypassCache: true,
+            connectImpl: async () =>
+              makeFakeSshSession(async (command) => {
+                // Execute the real POSIX probe script with a minimal PATH that does NOT contain customBin.
+                const stdout = execFileSync('/bin/sh', ['-c', command], {
+                  encoding: 'utf-8',
+                  env: { HOME: tmp, PATH: '/usr/bin:/bin' }
+                })
+                return { stdout, stderr: '', code: 0, signal: null }
+              })
+          }
+        }
+      )
+
+      const parsedSchema =
+        KERNEL_HOST_CAPABILITY_REGISTRY['environments.diagnose'].result.safeParse(report)
+      assert.equal(parsedSchema.success, true)
+
+      const tools = Object.fromEntries((report.remoteHost?.tools ?? []).map((t) => [t.id, t]))
+      assert.equal(tools.nextflow?.status, 'ready')
+      assert.equal(tools.nextflow?.path, nfBin)
+      assert.equal(tools.nextflow?.version, '26.04.6.5920')
+      assert.equal(tools.apptainer?.status, 'ready')
+      assert.equal(tools.apptainer?.path, apptainerBin)
+      assert.equal(tools.apptainer?.version, '1.3.5')
+      assert.equal(tools.docker?.status, 'ready')
+      assert.equal(tools.docker?.path, dockerBin)
+      assert.equal(tools.docker?.version, '28.1.1')
+      assert.equal(report.remoteHost?.preferredWrapperRuntime, 'conda')
+
+      const summary = formatDiagnosticReportSummary(report)
+      assert.match(
+        summary,
+        new RegExp(
+          `Nextflow=ready\\(26\\.04\\.6\\.5920, ${nfBin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`
+        )
+      )
+      assert.match(summary, /Apptainer=ready\(1\.3\.5\)/u)
+      assert.match(summary, /Docker=ready\(28\.1\.1\)/u)
+      assert.match(summary, /Wrapper 默认运行时：conda/u)
+
+      // Adversarial: a saved directory path must NOT be misreported as an executable binary,
+      // and partial cluster.schedulers must pass strict kernel schema validation.
+      saveHostRemoteEnvironmentPaths('ssh-config:GPU', { nextflow: customBin }, agentDir)
+      const dirReport = await handleEnvironmentDiagnoseRequest(
+        { topic: 'nextflow' },
+        {
+          agentDir,
+          remoteTarget: {
+            projectId: 'proj-gpu',
+            hostProfileId: 'ssh-config:GPU',
+            hostAlias: 'GPU',
+            hostLabel: 'GPU Server',
+            workspacePath: tmp,
+            connection: { host: 'GPU' }
+          },
+          remoteProbeOptions: {
+            bypassCache: true,
+            connectImpl: async () =>
+              makeFakeSshSession(async (command) => {
+                const stdout = execFileSync('/bin/sh', ['-c', command], {
+                  encoding: 'utf-8',
+                  env: { HOME: tmp, PATH: '/usr/bin:/bin' }
+                })
+                return { stdout, stderr: '', code: 0, signal: null }
+              })
+          }
+        }
+      )
+      const dirNf = dirReport.remoteHost?.tools.find((t) => t.id === 'nextflow')
+      assert.equal(dirNf?.status, 'missing')
+      const partialClusterValid = KERNEL_HOST_CAPABILITY_REGISTRY[
+        'environments.diagnose'
+      ].result.safeParse({
+        ...dirReport,
+        remoteHost: {
+          ...dirReport.remoteHost!,
+          cluster: {
+            environmentRole: 'hpc-login',
+            schedulers: { slurm: { state: 'available', version: '23.11' } }
+          }
+        }
+      })
+      assert.equal(partialClusterValid.success, true)
+    } finally {
+      clearRemoteDiagnoseCache()
       rmSync(tmp, { recursive: true, force: true })
     }
   }

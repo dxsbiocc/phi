@@ -19,6 +19,7 @@ import {
 } from './job-types'
 import { rankWrapperEntries } from './search'
 import { parseWrapperWorkflow } from './workflow-identity'
+import { isContainerOrEnvironmentFailureLog } from '../remote-runtime-guidance'
 
 import { errorMessage } from '../../../../shared/errorCodes'
 import { isRecord } from '../../../../shared/guards'
@@ -201,28 +202,182 @@ function runIdParam(params: unknown): string | undefined {
     : undefined
 }
 
+const MAX_NON_ENV_PARAM_RETRIES = 2
+
+interface ObservedWrapperFailure {
+  runId: string
+  profile?: string
+  paramsFingerprint?: string
+  environmentFailure: boolean
+  hasFullStatus: boolean
+}
+
 interface WrapperDelegationGuardState {
   runIdToWrapperId: Map<string, string>
-  lastRunIdByWrapperId: Map<string, string>
-  failedRunsByWrapperId: Map<string, string>
+  runIdToProfile: Map<string, string>
+  runIdToParamsFingerprint: Map<string, string>
+  runIdsByWrapperId: Map<string, string[]>
+  terminalFullStatusRunIds: Set<string>
+  failuresByWrapperId: Map<string, ObservedWrapperFailure[]>
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(',')}]`
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b))
+  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(',')}}`
+}
+
+function wrapperParamsFingerprint(input: {
+  target?: 'local' | 'remote'
+  params: Record<string, unknown>
+  resources?: unknown
+}): string {
+  return canonicalJson({
+    target: input.target ?? null,
+    params: input.params,
+    resources: input.resources ?? null
+  })
 }
 
 function createWrapperDelegationGuardState(): WrapperDelegationGuardState {
   return {
     runIdToWrapperId: new Map(),
-    lastRunIdByWrapperId: new Map(),
-    failedRunsByWrapperId: new Map()
+    runIdToProfile: new Map(),
+    runIdToParamsFingerprint: new Map(),
+    runIdsByWrapperId: new Map(),
+    terminalFullStatusRunIds: new Set(),
+    failuresByWrapperId: new Map()
+  }
+}
+
+function upsertObservedFailure(
+  list: ObservedWrapperFailure[],
+  entry: ObservedWrapperFailure
+): void {
+  const existingIndex = list.findIndex((item) => item.runId === entry.runId)
+  if (existingIndex < 0) {
+    list.push(entry)
+    return
+  }
+  if (entry.hasFullStatus || !list[existingIndex].hasFullStatus) {
+    list[existingIndex] = entry
   }
 }
 
 function recordObservedWrapperFailure(
   guardState: WrapperDelegationGuardState | undefined,
   runId: string,
-  status: { state: string; wrapperId?: string }
+  status: { state: string; wrapperId?: string; profile?: string; logTail?: string }
 ): void {
-  if (!guardState || status.state !== 'failed') return
+  if (!guardState || !guardState.runIdToWrapperId.has(runId)) return
+  const hasFullStatus = typeof status.logTail === 'string'
+  if (hasFullStatus && TERMINAL_RUN_STATES.includes(status.state as never)) {
+    guardState.terminalFullStatusRunIds.add(runId)
+  }
+  if (status.state !== 'failed') return
   const wrapperId = status.wrapperId?.trim() || guardState.runIdToWrapperId.get(runId)
-  if (wrapperId) guardState.failedRunsByWrapperId.set(wrapperId, runId)
+  if (!wrapperId) return
+  const profile = status.profile?.trim() || guardState.runIdToProfile.get(runId)
+  const paramsFingerprint = guardState.runIdToParamsFingerprint.get(runId)
+  const environmentFailure = hasFullStatus && isContainerOrEnvironmentFailureLog(status.logTail!)
+  const list = guardState.failuresByWrapperId.get(wrapperId) ?? []
+  upsertObservedFailure(list, {
+    runId,
+    ...(profile ? { profile } : {}),
+    ...(paramsFingerprint ? { paramsFingerprint } : {}),
+    environmentFailure,
+    hasFullStatus
+  })
+  guardState.failuresByWrapperId.set(wrapperId, list)
+}
+
+async function refreshTrackedWrapperRuns(
+  guardState: WrapperDelegationGuardState | undefined,
+  jobs: WrapperJobClient,
+  wrapperId: string
+): Promise<void> {
+  if (!guardState || typeof jobs.status !== 'function') return
+  const trackedRunIds = guardState.runIdsByWrapperId.get(wrapperId)
+  if (!trackedRunIds || trackedRunIds.length === 0) return
+  for (const runId of trackedRunIds) {
+    if (guardState.terminalFullStatusRunIds.has(runId)) continue
+    const status = await jobs.status(runId)
+    if (status) recordObservedWrapperFailure(guardState, runId, status)
+  }
+}
+
+type WrapperRetryBlockReason = 'same_profile' | 'same_params' | 'retry_limit'
+
+function findBlockingWrapperFailure(
+  guardState: WrapperDelegationGuardState | undefined,
+  wrapperId: string,
+  requestedProfile: string | undefined,
+  currentParamsFingerprint: string
+):
+  | { failure: ObservedWrapperFailure; reason: WrapperRetryBlockReason; attempts: number }
+  | undefined {
+  const failures = guardState?.failuresByWrapperId.get(wrapperId)
+  if (!failures || failures.length === 0) return undefined
+
+  const envFailures = failures.filter((failure) => failure.environmentFailure)
+  const nonEnvFailures = failures.filter((failure) => !failure.environmentFailure)
+
+  if (envFailures.length > 0) {
+    if (!requestedProfile) {
+      return {
+        failure: envFailures[envFailures.length - 1],
+        reason: 'same_profile',
+        attempts: envFailures.length
+      }
+    }
+    const sameProfileFailure = envFailures.find((failure) => failure.profile === requestedProfile)
+    if (sameProfileFailure) {
+      return {
+        failure: sameProfileFailure,
+        reason: 'same_profile',
+        attempts: envFailures.length
+      }
+    }
+  }
+
+  if (nonEnvFailures.length > 0) {
+    if (nonEnvFailures.length > MAX_NON_ENV_PARAM_RETRIES) {
+      return {
+        failure: nonEnvFailures[nonEnvFailures.length - 1],
+        reason: 'retry_limit',
+        attempts: nonEnvFailures.length
+      }
+    }
+    const sameParamsFailure = nonEnvFailures.find(
+      (failure) =>
+        !failure.paramsFingerprint || failure.paramsFingerprint === currentParamsFingerprint
+    )
+    if (sameParamsFailure) {
+      return {
+        failure: sameParamsFailure,
+        reason: 'same_params',
+        attempts: nonEnvFailures.length
+      }
+    }
+  }
+
+  return undefined
+}
+
+function formatWrapperRetryBlockMessage(
+  id: string,
+  block: { failure: ObservedWrapperFailure; reason: WrapperRetryBlockReason; attempts: number }
+): string {
+  if (block.reason === 'same_profile') {
+    return `Wrapper ${id} already failed in this delegation (${block.failure.runId}) on profile "${block.failure.profile ?? 'default'}". Switch to a different available profile (e.g. "conda" or "docker") or stop and report the observed cause to the main agent as failed/blocked instead of retrying automatically.`
+  }
+  if (block.reason === 'same_params') {
+    return `Wrapper ${id} already failed in this delegation (${block.failure.runId}) with the same parameters. Modify the failing params/args/resources based on the observed error, or stop and report the observed cause to the main agent as failed/blocked instead of retrying automatically.`
+  }
+  return `Wrapper ${id} already failed in this delegation (${block.failure.runId}) after ${block.attempts} attempts. Stop and report the observed cause to the main agent as failed/blocked instead of retrying automatically.`
 }
 
 export interface WrapperTargetEgressCheckInput {
@@ -318,23 +473,11 @@ export function buildWrapperCompositionRunTool(
       const rawId = isRecord(params) && typeof params.id === 'string' ? params.id.trim() : undefined
       const id = rawId || undefined
       if (!id) return errorResult('Missing required parameter: id')
-      if (guardState && !guardState.failedRunsByWrapperId.has(id)) {
-        const previousRunId = guardState.lastRunIdByWrapperId.get(id)
-        if (previousRunId && typeof jobs.status === 'function') {
-          const previousStatus = await jobs.status(previousRunId)
-          if (previousStatus)
-            recordObservedWrapperFailure(guardState, previousRunId, previousStatus)
-        }
-      }
-      const failedRunId = guardState?.failedRunsByWrapperId.get(id)
-      if (failedRunId) {
-        return errorResult(
-          `Wrapper ${id} already failed in this delegation (${failedRunId}). Stop and report the observed cause to the main agent as failed/blocked instead of retrying automatically.`
-        )
-      }
-      const overrides = isRecord(params) && isRecord(params.params) ? params.params : {}
       const profile =
-        isRecord(params) && typeof params.profile === 'string' ? params.profile : undefined
+        isRecord(params) && typeof params.profile === 'string'
+          ? params.profile.trim() || undefined
+          : undefined
+      const overrides = isRecord(params) && isRecord(params.params) ? params.params : {}
       const rawTarget = isRecord(params) ? params.target : undefined
       if (rawTarget !== undefined && rawTarget !== 'remote' && rawTarget !== 'local') {
         return errorResult(
@@ -342,6 +485,13 @@ export function buildWrapperCompositionRunTool(
         )
       }
       const target: 'local' | 'remote' | undefined = rawTarget
+      const resources = isRecord(params) ? params.resources : undefined
+      const paramsFingerprint = wrapperParamsFingerprint({ target, params: overrides, resources })
+      await refreshTrackedWrapperRuns(guardState, jobs, id)
+      const blockingFailure = findBlockingWrapperFailure(guardState, id, profile, paramsFingerprint)
+      if (blockingFailure) {
+        return errorResult(formatWrapperRetryBlockMessage(id, blockingFailure))
+      }
 
       if (options?.verifyTargetEgress) {
         try {
@@ -366,7 +516,6 @@ export function buildWrapperCompositionRunTool(
 
       const continueWhenDone =
         isRecord(params) && params.continue_when_done === false ? false : undefined
-      const resources = isRecord(params) ? params.resources : undefined
       const workflow = isRecord(params) ? params.workflow : undefined
       const parsedWorkflow = workflow === undefined ? undefined : parseWrapperWorkflow(workflow)
       if (workflow !== undefined && !parsedWorkflow)
@@ -392,7 +541,14 @@ export function buildWrapperCompositionRunTool(
       }
       const { runId, outDir, remote } = started.status
       guardState?.runIdToWrapperId.set(runId, id)
-      guardState?.lastRunIdByWrapperId.set(id, runId)
+      const resolvedProfile = started.status.profile?.trim() || profile
+      if (resolvedProfile) guardState?.runIdToProfile.set(runId, resolvedProfile)
+      guardState?.runIdToParamsFingerprint.set(runId, paramsFingerprint)
+      if (guardState) {
+        const tracked = guardState.runIdsByWrapperId.get(id) ?? []
+        if (!tracked.includes(runId)) tracked.push(runId)
+        guardState.runIdsByWrapperId.set(id, tracked)
+      }
       if (TERMINAL_RUN_STATES.includes(started.status.state)) {
         recordObservedWrapperFailure(guardState, runId, started.status)
         return {

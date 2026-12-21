@@ -204,6 +204,9 @@ function formatRemoteHostReportSummary(
       `远程运行时工具：${remote.tools.map((tool) => formatRemoteToolItem(tool)).join('，')}`
     )
   }
+  if (remote.preferredWrapperRuntime) {
+    lines.push(`Wrapper 默认运行时：${remote.preferredWrapperRuntime}`)
+  }
   if (remote.cluster) lines.push(...formatRemoteClusterLines(remote.cluster))
   lines.push(...formatRemoteManagedEnvLines(remote, runtimeRoot))
   lines.push(

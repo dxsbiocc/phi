@@ -7,6 +7,11 @@ import {
   type EnvironmentDiagnosticRemoteHostProbe,
   type EnvironmentDiagnosticReport
 } from '../environment/diagnose'
+import type { RemoteContainerRuntime } from '../../../shared/wrapperRemoteTypes'
+import {
+  readHostPreferredWrapperRuntime,
+  readHostRemoteEnvironmentPaths
+} from '../remote-environment-store'
 import {
   probeRemoteHostEnvironment,
   type ProbeRemoteHostOptions,
@@ -148,7 +153,11 @@ async function runEnvDiagnose(
 export interface HandleEnvironmentDiagnoseRemoteTarget {
   projectId: string
   configuredRoot?: string
+  nextflowPath?: string
+  singularityPath?: string
+  dockerPath?: string
   micromambaPath?: string
+  preferredWrapperRuntime?: RemoteContainerRuntime
   hostProfileId?: string
   hostAlias?: string
   hostLabel?: string
@@ -198,18 +207,52 @@ function resolveRemoteDiagnoseSession(
   }
 }
 
+function readSavedRemoteHostConfig(
+  hostProfileId: string,
+  agentDir: string | undefined
+): {
+  nextflow?: string
+  singularity?: string
+  docker?: string
+  micromamba?: string
+  preferredWrapperRuntime?: RemoteContainerRuntime
+} {
+  try {
+    const savedPaths = readHostRemoteEnvironmentPaths(hostProfileId, agentDir)
+    const preferredWrapperRuntime = readHostPreferredWrapperRuntime(hostProfileId, agentDir)
+    return {
+      ...savedPaths,
+      ...(preferredWrapperRuntime ? { preferredWrapperRuntime } : {})
+    }
+  } catch {
+    return {}
+  }
+}
+
 function buildRemoteProbeTarget(
   target: HandleEnvironmentDiagnoseRemoteTarget | undefined,
-  cwd: string | undefined
+  cwd: string | undefined,
+  agentDir: string | undefined
 ): RemoteHostProbeTarget | undefined {
   if (!target?.hostProfileId) return undefined
+  const saved = readSavedRemoteHostConfig(target.hostProfileId, agentDir)
+  const workspacePath = target.workspacePath ?? cwd
+  const nextflowPath = target.nextflowPath ?? saved.nextflow
+  const singularityPath = target.singularityPath ?? saved.singularity
+  const dockerPath = target.dockerPath ?? saved.docker
+  const micromambaPath = target.micromambaPath ?? saved.micromamba
+  const preferredWrapperRuntime = target.preferredWrapperRuntime ?? saved.preferredWrapperRuntime
   return {
     hostProfileId: target.hostProfileId,
     hostAlias: target.hostAlias ?? target.hostLabel ?? target.hostProfileId,
     ...(target.hostLabel ? { hostLabel: target.hostLabel } : {}),
-    ...(target.workspacePath || cwd ? { workspacePath: target.workspacePath ?? cwd } : {}),
+    ...(workspacePath ? { workspacePath } : {}),
     ...(target.configuredRoot ? { configuredRuntimeRoot: target.configuredRoot } : {}),
-    ...(target.micromambaPath ? { micromambaPath: target.micromambaPath } : {}),
+    ...(nextflowPath ? { nextflowPath } : {}),
+    ...(singularityPath ? { singularityPath } : {}),
+    ...(dockerPath ? { dockerPath } : {}),
+    ...(micromambaPath ? { micromambaPath } : {}),
+    ...(preferredWrapperRuntime ? { preferredWrapperRuntime } : {}),
     ...(target.connection ? { connection: target.connection } : {})
   }
 }
@@ -227,7 +270,7 @@ export async function handleEnvironmentDiagnoseRequest(
   const { isRemoteSession, remoteSession } = resolveRemoteDiagnoseSession(input, overrides)
   const { remoteTarget, signal, probeRemoteHost, remoteProbeOptions, ...localOverrides } = overrides
   const probeTarget = !localOverrides.remoteHost
-    ? buildRemoteProbeTarget(remoteTarget, cwd)
+    ? buildRemoteProbeTarget(remoteTarget, cwd, localOverrides.agentDir)
     : undefined
 
   const runRemoteProbe = async (): Promise<EnvironmentDiagnosticRemoteHostProbe | undefined> => {

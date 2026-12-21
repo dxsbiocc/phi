@@ -328,6 +328,48 @@ const remoteHostManagedEnvironmentSchema = z
   })
   .strict()
 
+const clusterSchedulerKindSchema = z.enum(['slurm', 'pbspro', 'pbs', 'lsf', 'sge'])
+
+const remoteHostCapabilitySchema = z
+  .object({
+    state: z.enum(['available', 'degraded', 'unavailable']),
+    reason: z.string().optional(),
+    version: z.string().optional()
+  })
+  .strict()
+
+const remoteHostClusterQueueSummarySchema = z
+  .object({
+    name: z.string(),
+    isDefault: z.boolean().optional(),
+    maxCpus: z.number().optional(),
+    maxMemoryMiB: z.number().optional(),
+    timeLimit: z.string().optional()
+  })
+  .strict()
+
+const remoteHostClusterCapabilitiesSchema = z
+  .object({
+    environmentRole: z.enum(['hpc-login', 'hpc-compute', 'workstation', 'unknown']),
+    insideJob: z
+      .object({
+        scheduler: clusterSchedulerKindSchema,
+        jobId: z.string()
+      })
+      .strict()
+      .optional(),
+    primaryScheduler: clusterSchedulerKindSchema.optional(),
+    schedulers: z.partialRecord(clusterSchedulerKindSchema, remoteHostCapabilitySchema),
+    queues: z.array(remoteHostClusterQueueSummarySchema).optional(),
+    defaultQueue: z.string().optional(),
+    loginMemoryLimitMiB: z.number().optional(),
+    recommendedRuntime: z.enum(['apptainer', 'singularity', 'conda', 'docker']).optional(),
+    recommendedScheduler: z.enum(['local', 'slurm', 'pbspro', 'pbs', 'lsf', 'sge']).optional(),
+    recommendedController: z.enum(['login', 'batch']).optional(),
+    recommendedControllerReason: z.string().optional()
+  })
+  .strict()
+
 const environmentDiagnosticRemoteHostProbeSchema = z
   .object({
     hostProfileId: nonEmptyStringSchema,
@@ -343,7 +385,9 @@ const environmentDiagnosticRemoteHostProbeSchema = z
     availableMemoryBytes: z.number().optional(),
     workspaceDisk: hostDiskSpaceSchema.optional(),
     tools: z.array(remoteHostRuntimeToolStatusSchema),
+    preferredWrapperRuntime: z.enum(['singularity', 'docker', 'conda']).optional(),
     managedEnvironments: z.array(remoteHostManagedEnvironmentSchema),
+    cluster: remoteHostClusterCapabilitiesSchema.optional(),
     probeError: z.string().optional(),
     probedAt: nonEmptyStringSchema,
     cached: z.boolean().optional()

@@ -1,5 +1,6 @@
 import { errorMessage } from '../../../shared/errorCodes'
 import type { RemoteHostClusterCapabilities } from '../../../shared/remoteDoctorTypes'
+import type { RemoteContainerRuntime } from '../../../shared/wrapperRemoteTypes'
 import { DEFAULT_REMOTE_RUNTIME_ROOT } from '../remote-runtime-root'
 import {
   CLUSTER_FAST_PROBE_SNIPPET,
@@ -67,6 +68,7 @@ export interface EnvironmentDiagnosticRemoteHostProbe {
   availableMemoryBytes?: number
   workspaceDisk?: { path: string; freeBytes: number; totalBytes: number }
   tools: RemoteHostRuntimeToolStatus[]
+  preferredWrapperRuntime?: RemoteContainerRuntime
   managedEnvironments: RemoteHostManagedEnvironmentEntry[]
   cluster?: RemoteHostClusterCapabilities
   probeError?: string
@@ -80,7 +82,11 @@ export interface RemoteHostProbeTarget {
   hostLabel?: string
   workspacePath?: string
   configuredRuntimeRoot?: string
+  nextflowPath?: string
+  singularityPath?: string
+  dockerPath?: string
   micromambaPath?: string
+  preferredWrapperRuntime?: RemoteContainerRuntime
   connection?: RemoteConnectionConfig
 }
 
@@ -108,7 +114,11 @@ function remoteDiagnoseCacheKey(target: RemoteHostProbeTarget): string {
     target.hostProfileId,
     target.workspacePath ?? '',
     target.configuredRuntimeRoot ?? DEFAULT_REMOTE_RUNTIME_ROOT,
-    target.micromambaPath ?? ''
+    target.nextflowPath ?? '',
+    target.singularityPath ?? '',
+    target.dockerPath ?? '',
+    target.micromambaPath ?? '',
+    target.preferredWrapperRuntime ?? ''
   ])
 }
 
@@ -184,10 +194,16 @@ function safeShellPath(value: string | undefined): string {
 export function buildRemoteHostProbeScript(input: {
   workspacePath?: string
   configuredRuntimeRoot?: string
+  nextflowPath?: string
+  singularityPath?: string
+  dockerPath?: string
   micromambaPath?: string
 }): string {
   const workspacePath = safeShellPath(input.workspacePath)
   const runtimeRoot = safeShellPath(input.configuredRuntimeRoot) || DEFAULT_REMOTE_RUNTIME_ROOT
+  const nextflowPath = safeShellPath(input.nextflowPath)
+  const singularityPath = safeShellPath(input.singularityPath)
+  const dockerPath = safeShellPath(input.dockerPath)
   const micromambaPath = safeShellPath(input.micromambaPath)
 
   return [
@@ -248,26 +264,48 @@ export function buildRemoteHostProbeScript(input: {
     `    printf 'TOOL=%s\\t0\\t\\t\\n' "$phi_id"`,
     '  fi',
     '}',
-    'phi_nf=$(command -v nextflow 2>/dev/null || true)',
-    'if [ -z "$phi_nf" ] && [ -n "${HOME:-}" ] && [ -x "$HOME/.local/bin/nextflow" ]; then',
+    'phi_cfg_bin() {',
+    '  case "$1" in',
+    '    /*) [ -f "$1" ] && [ -x "$1" ] && printf \'%s\' "$1" ;;',
+    `    '~/'*) [ -n "\${HOME:-}" ] && [ -f "\${HOME}/\${1#\\~/}" ] && [ -x "\${HOME}/\${1#\\~/}" ] && printf '%s' "\${HOME}/\${1#\\~/}" ;;`,
+    '  esac',
+    '}',
+    `phi_nf=$(phi_cfg_bin ${shellQuote(nextflowPath)})`,
+    'if [ -z "$phi_nf" ]; then',
+    '  phi_nf=$(command -v nextflow 2>/dev/null || true)',
+    'fi',
+    'if [ -z "$phi_nf" ] && [ -n "${HOME:-}" ] && [ -f "$HOME/.local/bin/nextflow" ] && [ -x "$HOME/.local/bin/nextflow" ]; then',
     '  phi_nf="$HOME/.local/bin/nextflow"',
     'fi',
     'if [ -n "$phi_nf" ]; then',
-    '  phi_nf_ver=$(NXF_OFFLINE=true NXF_ANSI_LOG=false phi_ver 4 "$phi_nf" -version || true)',
+    '  phi_nf_path="$PATH"',
+    '  case "$phi_nf" in',
+    '    */*) phi_nf_dir=${phi_nf%/*}; [ -n "$phi_nf_dir" ] && phi_nf_path="$phi_nf_dir:$PATH" ;;',
+    '  esac',
+    '  phi_nf_ver=$(PATH="$phi_nf_path" NXF_OFFLINE=true NXF_ANSI_LOG=false phi_ver 4 "$phi_nf" -version || true)',
     `  printf 'TOOL=nextflow\\t1\\t%s\\t%s\\n' "$phi_nf" "$phi_nf_ver"`,
     'else',
     `  printf 'TOOL=nextflow\\t0\\t\\t\\n'`,
     'fi',
+    `phi_docker_cfg=$(phi_cfg_bin ${shellQuote(dockerPath)})`,
+    `phi_sing_cfg=$(phi_cfg_bin ${shellQuote(singularityPath)})`,
+    'phi_sing_is_apptainer=0',
+    'case "${phi_sing_cfg##*/}" in apptainer*) phi_sing_is_apptainer=1 ;; esac',
     'for phi_t in docker singularity apptainer conda mamba; do',
-    '  phi_p=$(command -v "$phi_t" 2>/dev/null || true)',
+    '  phi_p=""',
+    '  if [ "$phi_t" = "docker" ] && [ -n "$phi_docker_cfg" ]; then',
+    '    phi_p="$phi_docker_cfg"',
+    '  elif [ "$phi_t" = "apptainer" ] && [ -n "$phi_sing_cfg" ] && [ "$phi_sing_is_apptainer" -eq 1 ]; then',
+    '    phi_p="$phi_sing_cfg"',
+    '  elif [ "$phi_t" = "singularity" ] && [ -n "$phi_sing_cfg" ] && [ "$phi_sing_is_apptainer" -eq 0 ]; then',
+    '    phi_p="$phi_sing_cfg"',
+    '  fi',
+    '  if [ -z "$phi_p" ]; then',
+    '    phi_p=$(command -v "$phi_t" 2>/dev/null || true)',
+    '  fi',
     '  phi_check_tool "$phi_t" "$phi_p" --version',
     'done',
-    `phi_mm_cfg=${shellQuote(micromambaPath)}`,
-    'phi_mm=""',
-    'case "$phi_mm_cfg" in',
-    '  /*) [ -x "$phi_mm_cfg" ] && phi_mm="$phi_mm_cfg" ;;',
-    `  '~/'*) [ -n "\${HOME:-}" ] && [ -x "\${HOME}/\${phi_mm_cfg#\\~/}" ] && phi_mm="\${HOME}/\${phi_mm_cfg#\\~/}" ;;`,
-    'esac',
+    `phi_mm=$(phi_cfg_bin ${shellQuote(micromambaPath)})`,
     'if [ -z "$phi_mm" ] && [ -n "$phi_rt" ]; then',
     '  for phi_cand in "$phi_rt"/bin/micromamba-*/micromamba "$phi_rt"/bin/micromamba; do',
     '    if [ -x "$phi_cand" ]; then phi_mm="$phi_cand"; fi',
@@ -344,7 +382,12 @@ function isToolId(value: string): value is RemoteHostRuntimeToolId {
 
 type RemoteHostProbeIdentity = Pick<
   RemoteHostProbeTarget,
-  'hostProfileId' | 'hostAlias' | 'hostLabel' | 'workspacePath' | 'configuredRuntimeRoot'
+  | 'hostProfileId'
+  | 'hostAlias'
+  | 'hostLabel'
+  | 'workspacePath'
+  | 'configuredRuntimeRoot'
+  | 'preferredWrapperRuntime'
 >
 
 function baseProbeFields(
@@ -358,6 +401,9 @@ function baseProbeFields(
     ...(target.workspacePath ? { workspacePath: target.workspacePath } : {}),
     ...(target.configuredRuntimeRoot
       ? { configuredRuntimeRoot: target.configuredRuntimeRoot }
+      : {}),
+    ...(target.preferredWrapperRuntime
+      ? { preferredWrapperRuntime: target.preferredWrapperRuntime }
       : {}),
     probedAt
   }
@@ -666,6 +712,9 @@ export async function probeRemoteHostEnvironment(
     const script = buildRemoteHostProbeScript({
       workspacePath: target.workspacePath,
       configuredRuntimeRoot: target.configuredRuntimeRoot,
+      nextflowPath: target.nextflowPath,
+      singularityPath: target.singularityPath,
+      dockerPath: target.dockerPath,
       micromambaPath: target.micromambaPath
     })
     const command = `sh -c ${shellQuote(script)}`

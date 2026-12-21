@@ -1251,14 +1251,257 @@ test('per-delegation failed wrapper_run retry guard blocks automatic retry of a 
   assert.equal(directRetryC.isError, true)
   assert.match(text(directRetryC), /already failed in this delegation/)
 
-  // 4. A fresh delegation toolset starts with a clean state and may run wrapper A again
+  // 4. A fresh delegation toolset starts with a clean state and may run wrapper A again,
+  // even after inspecting a prior delegation's failed run via wrapper_status or wrapper_wait.
   const freshTools = Object.fromEntries(
     buildWrapperCompositionTools(fakeJobs as never).map((tool) => [tool.name, tool])
   )
+  const priorStatus = await executeTool(freshTools.wrapper_status, 'fresh-status-a', {
+    run_id: runIdA
+  })
+  assert.equal(priorStatus.isError, undefined)
+  assert.match(text(priorStatus), /failed/)
+  const priorWait = await executeTool(freshTools.wrapper_wait, 'fresh-wait-a', {
+    run_id: runIdA
+  })
+  assert.equal(priorWait.isError, undefined)
+  assert.match(text(priorWait), /failed/)
+
   const freshA = await executeTool(freshTools.wrapper_run, 'fresh-a', {
     id: 'nf-core/modules/fastqc'
   })
   assert.equal(freshA.isError, undefined)
+})
+
+test('wrapper delegation guard allows switching profile after container/environment failures but still blocks same-profile or non-environment retries', async () => {
+  let seq = 0
+  const started: Array<{ id: string; profile?: string }> = []
+  const statuses = new Map<string, WrapperJobStatus>()
+  const fakeJobs = {
+    async start(input: { id: string; profile?: string }) {
+      seq += 1
+      started.push({ id: input.id, profile: input.profile })
+      const runId = `wrun_env_${seq}`
+      const effectiveProfile = input.profile ?? 'singularity'
+      const status: WrapperJobStatus = {
+        runId,
+        wrapperId: input.id,
+        state: 'running',
+        profile: effectiveProfile,
+        outDir: `/tmp/${runId}`,
+        elapsedSeconds: 1,
+        progress: { started: 0, total: 1 },
+        logTail: ''
+      }
+      statuses.set(runId, status)
+      return { ok: true as const, status }
+    },
+    async status(runId: string) {
+      return statuses.get(runId)
+    },
+    async wait(runId: string) {
+      return statuses.get(runId)
+    },
+    async list() {
+      return [...statuses.values()].map((s) => ({
+        runId: s.runId,
+        wrapperId: s.wrapperId,
+        state: s.state,
+        elapsedSeconds: s.elapsedSeconds
+      }))
+    },
+    async cancel(runId: string) {
+      const st = statuses.get(runId)!
+      return { ok: true as const, status: { ...st, state: 'cancelled' as const } }
+    }
+  }
+
+  const tools = Object.fromEntries(
+    buildWrapperCompositionTools(fakeJobs as never).map((tool) => [tool.name, tool])
+  )
+
+  // 1. Default singularity profile fails preflight -> retrying default or singularity is blocked,
+  //    but switching to docker is allowed.
+  const run1 = await executeTool(tools.wrapper_run, 'env-1', { id: 'nf-core/modules/trinity' })
+  assert.equal(run1.isError, undefined)
+  const runId1 = (run1.details as { runId: string }).runId
+  statuses.set(runId1, {
+    ...statuses.get(runId1)!,
+    state: 'failed',
+    exitCode: -1,
+    logTail:
+      'The cluster check failed on GPU: singularity / apptainer 在主机上不可用，无法直接运行所选 singularity profile。'
+  })
+  await executeTool(tools.wrapper_wait, 'env-wait-1', { run_id: runId1 })
+
+  const retryDefault = await executeTool(tools.wrapper_run, 'env-2', {
+    id: 'nf-core/modules/trinity'
+  })
+  assert.equal(retryDefault.isError, true)
+  assert.match(text(retryDefault), /already failed in this delegation/)
+
+  const retrySame = await executeTool(tools.wrapper_run, 'env-3', {
+    id: 'nf-core/modules/trinity',
+    profile: 'singularity'
+  })
+  assert.equal(retrySame.isError, true)
+  assert.match(text(retrySame), /already failed in this delegation/)
+
+  const switchDocker = await executeTool(tools.wrapper_run, 'env-4', {
+    id: 'nf-core/modules/trinity',
+    profile: 'docker'
+  })
+  assert.equal(switchDocker.isError, undefined)
+  const runId2 = (switchDocker.details as { runId: string }).runId
+
+  // 2. Docker pull times out (exit 125) -> retrying docker is blocked, switching to conda is allowed.
+  statuses.set(runId2, {
+    ...statuses.get(runId2)!,
+    state: 'failed',
+    exitCode: 1,
+    logTail:
+      'Command exit status:\n  125\nCommand error:\n  Unable to find image \'biocontainers/trinity:2.8.5\' locally\n  docker: Error response from daemon: Get "https://registry-1.docker.io/v2/": context deadline exceeded'
+  })
+  await executeTool(tools.wrapper_wait, 'env-wait-2', { run_id: runId2 })
+
+  const retryDocker = await executeTool(tools.wrapper_run, 'env-5', {
+    id: 'nf-core/modules/trinity',
+    profile: 'docker'
+  })
+  assert.equal(retryDocker.isError, true)
+  assert.match(text(retryDocker), new RegExp(runId2))
+
+  const switchConda = await executeTool(tools.wrapper_run, 'env-6', {
+    id: 'nf-core/modules/trinity',
+    profile: 'conda'
+  })
+  assert.equal(switchConda.isError, undefined)
+  const runId3 = (switchConda.details as { runId: string }).runId
+
+  // 2b. Environment profile switches did NOT consume the 2 parameter-fix retries:
+  //     if conda now fails with a tool CLI error, fixing params is still allowed!
+  statuses.set(runId3, {
+    ...statuses.get(runId3)!,
+    state: 'failed',
+    exitCode: 1,
+    logTail: 'ERROR ~ Invalid --max_memory option'
+  })
+  await executeTool(tools.wrapper_wait, 'env-wait-3', { run_id: runId3 })
+
+  const trinityParamFix = await executeTool(tools.wrapper_run, 'env-7', {
+    id: 'nf-core/modules/trinity',
+    profile: 'conda',
+    params: { args: '--max_memory 8G' }
+  })
+  assert.equal(trinityParamFix.isError, undefined)
+
+  // 3. Non-environment tool failure: identical params (even on a different profile) are blocked,
+  //    but changing params/args allows up to 2 retries (3 total attempts), then blocks the 4th.
+  const nonEnvStart = await executeTool(tools.wrapper_run, 'nonenv-1', {
+    id: 'nf-core/modules/diann',
+    profile: 'docker',
+    params: { args: '--qvalue 0.01' }
+  })
+  assert.equal(nonEnvStart.isError, undefined)
+  const nonEnvRunId1 = (nonEnvStart.details as { runId: string }).runId
+  statuses.set(nonEnvRunId1, {
+    ...statuses.get(nonEnvRunId1)!,
+    state: 'failed',
+    exitCode: 1,
+    logTail: 'ERROR ~ Missing --fasta-search flag'
+  })
+  await executeTool(tools.wrapper_wait, 'nonenv-wait-1', { run_id: nonEnvRunId1 })
+
+  // Switching profile alone with identical params is blocked.
+  const nonEnvSameParams = await executeTool(tools.wrapper_run, 'nonenv-2', {
+    id: 'nf-core/modules/diann',
+    profile: 'conda',
+    params: { args: '--qvalue 0.01' }
+  })
+  assert.equal(nonEnvSameParams.isError, true)
+  assert.match(text(nonEnvSameParams), /already failed in this delegation[\s\S]*same parameters/i)
+
+  // Retry 1 with corrected params is allowed.
+  const nonEnvRetry1 = await executeTool(tools.wrapper_run, 'nonenv-3', {
+    id: 'nf-core/modules/diann',
+    profile: 'docker',
+    params: { args: '--fasta-search --qvalue 0.01' }
+  })
+  assert.equal(nonEnvRetry1.isError, undefined)
+  const nonEnvRunId2 = (nonEnvRetry1.details as { runId: string }).runId
+  statuses.set(nonEnvRunId2, {
+    ...statuses.get(nonEnvRunId2)!,
+    state: 'failed',
+    exitCode: 1,
+    logTail: 'ERROR ~ Missing --cut flag'
+  })
+  await executeTool(tools.wrapper_wait, 'nonenv-wait-2', { run_id: nonEnvRunId2 })
+
+  // Retry 2 with another parameter fix is allowed (3rd total attempt).
+  const nonEnvRetry2 = await executeTool(tools.wrapper_run, 'nonenv-4', {
+    id: 'nf-core/modules/diann',
+    profile: 'docker',
+    params: { args: '--fasta-search --cut K*,R* --qvalue 0.01' }
+  })
+  assert.equal(nonEnvRetry2.isError, undefined)
+  const nonEnvRunId3 = (nonEnvRetry2.details as { runId: string }).runId
+  statuses.set(nonEnvRunId3, {
+    ...statuses.get(nonEnvRunId3)!,
+    state: 'failed',
+    exitCode: 1,
+    logTail: 'ERROR ~ Still failing after 3 attempts'
+  })
+  await executeTool(tools.wrapper_wait, 'nonenv-wait-3', { run_id: nonEnvRunId3 })
+
+  // Attempt 4 is blocked even with new params (retry limit reached).
+  const nonEnvRetry3Blocked = await executeTool(tools.wrapper_run, 'nonenv-5', {
+    id: 'nf-core/modules/diann',
+    profile: 'docker',
+    params: { args: '--fasta-search --cut K*,R* --predictor --qvalue 0.01' }
+  })
+  assert.equal(nonEnvRetry3Blocked.isError, true)
+  assert.match(text(nonEnvRetry3Blocked), /already failed in this delegation[\s\S]*3 attempts/i)
+
+  // 4. Multi-run tracking: if an earlier run fails while a newer run is still running,
+  //    retrying the earlier run's params is still caught and blocked; whitespace around profile is trimmed.
+  const multi1 = await executeTool(tools.wrapper_run, 'multi-1', {
+    id: 'nf-core/modules/comet',
+    profile: 'docker',
+    params: { args: '--scan 1' }
+  })
+  assert.equal(multi1.isError, undefined)
+  const multiRunId1 = (multi1.details as { runId: string }).runId
+  const multi2 = await executeTool(tools.wrapper_run, 'multi-2', {
+    id: 'nf-core/modules/comet',
+    profile: 'docker',
+    params: { args: '--scan 2' }
+  })
+  assert.equal(multi2.isError, undefined)
+  statuses.set(multiRunId1, {
+    ...statuses.get(multiRunId1)!,
+    state: 'failed',
+    exitCode: 1,
+    logTail: 'ERROR ~ Invalid --scan 1'
+  })
+  const multiDup = await executeTool(tools.wrapper_run, 'multi-3', {
+    id: 'nf-core/modules/comet',
+    profile: ' docker ',
+    params: { args: '--scan 1' }
+  })
+  assert.equal(multiDup.isError, true)
+  assert.match(text(multiDup), new RegExp(multiRunId1))
+
+  assert.deepEqual(started, [
+    { id: 'nf-core/modules/trinity', profile: undefined },
+    { id: 'nf-core/modules/trinity', profile: 'docker' },
+    { id: 'nf-core/modules/trinity', profile: 'conda' },
+    { id: 'nf-core/modules/trinity', profile: 'conda' },
+    { id: 'nf-core/modules/diann', profile: 'docker' },
+    { id: 'nf-core/modules/diann', profile: 'docker' },
+    { id: 'nf-core/modules/diann', profile: 'docker' },
+    { id: 'nf-core/modules/comet', profile: 'docker' },
+    { id: 'nf-core/modules/comet', profile: 'docker' }
+  ])
 })
 
 test('start() captures runtime provenance before final assertJobControlActive and never launches a dangling job on abort', async () => {
