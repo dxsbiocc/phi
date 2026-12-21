@@ -17,7 +17,6 @@ import {
 } from '@mui/material'
 import {
   GoAlert,
-  GoAlertFill,
   GoArrowLeft,
   GoCheckCircle,
   GoChevronRight,
@@ -26,7 +25,8 @@ import {
   GoPlus,
   GoServer,
   GoSync,
-  GoTrash
+  GoTrash,
+  GoXCircle
 } from 'react-icons/go'
 
 import type { OpenSshHost, RemoteHostProfile } from '../../../types'
@@ -80,13 +80,25 @@ function savedConnectionStatus(status: SshHostAvailabilityStatus | undefined): {
   icon: React.JSX.Element
 } | null {
   if (status === 'available') {
-    return { label: remoteSetupCopy.connected, color: 'success', icon: <GoCheckCircle /> }
+    return {
+      label: remoteSetupCopy.connected,
+      color: 'success',
+      icon: <GoCheckCircle size={18} aria-hidden="true" />
+    }
   }
   if (status === 'attention') {
-    return { label: remoteSetupCopy.attentionRequired, color: 'warning', icon: <GoAlert /> }
+    return {
+      label: remoteSetupCopy.attentionRequired,
+      color: 'warning',
+      icon: <GoAlert size={18} aria-hidden="true" />
+    }
   }
   if (status === 'unavailable') {
-    return { label: remoteSetupCopy.connectionFailed, color: 'error', icon: <GoAlertFill /> }
+    return {
+      label: remoteSetupCopy.connectionFailed,
+      color: 'error',
+      icon: <GoXCircle size={18} aria-hidden="true" />
+    }
   }
   return null
 }
@@ -100,23 +112,94 @@ function connectionStatus(
   color: 'default' | 'success' | 'warning' | 'error'
   icon: React.JSX.Element
 } {
-  if (checking) return { label: remoteSetupCopy.checkingStatus, color: 'default', icon: <GoSync /> }
+  if (checking) {
+    return {
+      label: remoteSetupCopy.checkingStatus,
+      color: 'default',
+      icon: <CircularProgress size={16} thickness={5} color="inherit" aria-hidden="true" />
+    }
+  }
   if (check.tone === 'success') {
-    return { label: remoteSetupCopy.connected, color: 'success', icon: <GoCheckCircle /> }
+    return {
+      label: remoteSetupCopy.connected,
+      color: 'success',
+      icon: <GoCheckCircle size={18} aria-hidden="true" />
+    }
   }
   if (check.tone === 'warning') {
-    return { label: remoteSetupCopy.attentionRequired, color: 'warning', icon: <GoAlert /> }
+    return {
+      label: remoteSetupCopy.attentionRequired,
+      color: 'warning',
+      icon: <GoAlert size={18} aria-hidden="true" />
+    }
   }
   if (check.tone === 'error') {
-    return { label: remoteSetupCopy.connectionFailed, color: 'error', icon: <GoAlertFill /> }
+    return {
+      label: remoteSetupCopy.connectionFailed,
+      color: 'error',
+      icon: <GoXCircle size={18} aria-hidden="true" />
+    }
   }
   return (
     savedConnectionStatus(saved) ?? {
       label: remoteSetupCopy.notChecked,
       color: 'default',
-      icon: <GoPlug />
+      icon: <GoPlug size={17} aria-hidden="true" />
     }
   )
+}
+
+function statusIconColor(
+  color: 'default' | 'success' | 'warning' | 'error',
+  checking: boolean
+): string {
+  if (color === 'success') return 'success.main'
+  if (color === 'warning') return 'warning.main'
+  if (color === 'error') return 'error.main'
+  return checking ? 'text.secondary' : 'text.disabled'
+}
+
+const statusTooltipSlotProps = {
+  tooltip: { sx: { whiteSpace: 'pre-line' } }
+} as const
+
+function listStatusTooltip(
+  statusLabel: string,
+  check: ReturnType<typeof remoteHostCheckPresentation>,
+  checking: boolean
+): string {
+  if (checking) return remoteSetupCopy.testingConnection
+  if (check.tone === 'warning' || check.tone === 'error') {
+    const detail = localizeRemoteSetupMessage(check.message).trim()
+    return detail && detail !== statusLabel ? `${statusLabel}\n${detail}` : statusLabel
+  }
+  return statusLabel
+}
+
+function detailStatusTooltip(
+  status: ReturnType<typeof connectionStatus>,
+  check: ReturnType<typeof remoteHostCheckPresentation>,
+  checking: boolean
+): string {
+  if (checking) return remoteSetupCopy.testingConnection
+  if (check.tone !== 'idle') return localizeRemoteSetupMessage(check.message)
+  if (status.color !== 'default') {
+    return `${status.label} — ${remoteSetupCopy.testConnection}`
+  }
+  return remoteSetupCopy.testConnection
+}
+
+function detailStatusAriaLabel(
+  hostLabel: string,
+  status: ReturnType<typeof connectionStatus>,
+  checking: boolean
+): string {
+  if (checking) return remoteSetupCopy.testingHost(hostLabel)
+  if (status.color === 'error') return remoteSetupCopy.retestFailedHost(hostLabel)
+  if (status.color !== 'default') {
+    return `${status.label} — ${remoteSetupCopy.testHost(hostLabel)}`
+  }
+  return remoteSetupCopy.testHost(hostLabel)
 }
 
 function HostIdentity({ row }: { row: RemoteHostRow }): React.JSX.Element {
@@ -169,12 +252,9 @@ function RemoteHostListRow({
   useUiLanguage()
   const host = row.saved
   const key = remoteDoctorTargetKey(remoteHostDoctorTarget(host.id, host.hostAlias))
+  const check = remoteHostCheckPresentation(doctorState, key)
   const checking = doctorState.phase === 'running'
-  const status = connectionStatus(
-    remoteHostCheckPresentation(doctorState, key),
-    checking,
-    savedStatus
-  )
+  const status = connectionStatus(check, checking, savedStatus)
   return (
     <Paper
       variant="outlined"
@@ -189,12 +269,30 @@ function RemoteHostListRow({
           <HostIdentity row={row} />
         </Box>
         <Stack direction="row" spacing={0.75} sx={{ ml: 2, alignItems: 'center', flexShrink: 0 }}>
-          <Chip
-            size="small"
-            variant="outlined"
-            label={host.source === 'ssh-config' ? 'OpenSSH' : remoteSetupCopy.legacyPhiProfile}
-          />
-          <Chip size="small" variant="soft" color={status.color} label={status.label} />
+          {host.source !== 'ssh-config' && (
+            <Chip size="small" variant="outlined" label={remoteSetupCopy.legacyPhiProfile} />
+          )}
+          <Tooltip
+            title={listStatusTooltip(status.label, check, checking)}
+            slotProps={statusTooltipSlotProps}
+            arrow
+          >
+            <Box
+              component="span"
+              role="img"
+              aria-label={status.label}
+              sx={{
+                width: 24,
+                height: 24,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: statusIconColor(status.color, checking)
+              }}
+            >
+              {status.icon}
+            </Box>
+          </Tooltip>
           <GoChevronRight size={18} color="var(--mui-palette-action-active)" aria-hidden="true" />
         </Stack>
       </ListItemButton>
@@ -240,33 +338,25 @@ function RemoteHostDetail({
           <HostIdentity row={row} />
         </Box>
         <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
-          <Chip
-            size="small"
-            variant="outlined"
-            label={host.source === 'ssh-config' ? 'OpenSSH' : remoteSetupCopy.legacyPhiProfile}
-          />
-          <Chip size="small" variant="soft" color={status.color} label={status.label} />
+          {host.source !== 'ssh-config' && (
+            <Chip size="small" variant="outlined" label={remoteSetupCopy.legacyPhiProfile} />
+          )}
           <Tooltip
-            title={
-              check.tone === 'idle'
-                ? remoteSetupCopy.testConnection
-                : localizeRemoteSetupMessage(check.message)
-            }
+            title={detailStatusTooltip(status, check, checking)}
+            slotProps={statusTooltipSlotProps}
             arrow
           >
             <span>
               <IconButton
-                aria-label={
-                  check.tone === 'error'
-                    ? remoteSetupCopy.retestFailedHost(host.label)
-                    : checking
-                      ? remoteSetupCopy.testingHost(host.label)
-                      : remoteSetupCopy.testHost(host.label)
-                }
+                aria-label={detailStatusAriaLabel(host.label, status, checking)}
                 color={status.color}
                 disabled={busy || checking}
                 onClick={() => onTest(host)}
-                sx={{ width: 44, height: 44 }}
+                sx={{
+                  width: 44,
+                  height: 44,
+                  ...(checking ? { '&.Mui-disabled': { color: 'text.secondary' } } : {})
+                }}
               >
                 {status.icon}
               </IconButton>

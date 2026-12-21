@@ -403,6 +403,10 @@ test('server card lists discovered aliases and keeps configuration fields in the
   }
   assert.match(markup, />Add<\/button>/)
   assert.match(markup, /aria-label="Add server"/)
+  assert.doesNotMatch(markup, /OpenSSH/)
+  assert.match(markup, /Legacy Phi profile/)
+  assert.doesNotMatch(markup, />Not checked</)
+  assert.match(markup, /role="img"[^>]*aria-label="Not checked"/)
   assert.doesNotMatch(markup, /~\/\.phi\/runtime/)
   assert.doesNotMatch(markup, />Test connection<\/button>/)
   assert.match(markup, /aria-label="Configure gpu"/)
@@ -416,7 +420,8 @@ test('server card lists discovered aliases and keeps configuration fields in the
       }
     })
   )
-  assert.match(failedMarkup, /Connection failed/)
+  assert.match(failedMarkup, /role="img"[^>]*aria-label="Connection failed"/)
+  assert.doesNotMatch(failedMarkup, />Connection failed</)
   const labKey = remoteDoctorTargetKey(remoteHostDoctorTarget('host-1', 'lab-hpc'))
   const runningMarkup = render(
     createElement(RemoteHostProfilesPanel, {
@@ -424,15 +429,21 @@ test('server card lists discovered aliases and keeps configuration fields in the
       hostDoctorStates: { 'host-1': { phase: 'running', key: labKey } }
     })
   )
-  assert.match(runningMarkup, /Checking/)
+  assert.match(runningMarkup, /role="img"[^>]*aria-label="Checking"/)
+  assert.match(
+    runningMarkup,
+    /aria-hidden="true"[^>]*MuiCircularProgress-root|MuiCircularProgress-root[^>]*aria-hidden="true"/
+  )
+  assert.doesNotMatch(runningMarkup, />Checking</)
   const savedMarkup = render(
     createElement(RemoteHostProfilesPanel, {
       ...props,
       savedAvailability: { 'ssh-config:gpu': 'available', 'host-1': 'unavailable' }
     })
   )
-  assert.match(savedMarkup, /Connected/)
-  assert.match(savedMarkup, /Connection failed/)
+  assert.match(savedMarkup, /role="img"[^>]*aria-label="Connected"/)
+  assert.match(savedMarkup, /role="img"[^>]*aria-label="Connection failed"/)
+  assert.doesNotMatch(savedMarkup, />Connected<|>Connection failed</)
   assert.doesNotMatch(savedMarkup, /Not checked/)
   const dialogMarkup = render(
     createElement(RemoteHostDialog, {
@@ -526,6 +537,7 @@ test('server list navigates to a detail view with scoped actions', () => {
   const discoveredDetailMarkup = render(
     createElement(RemoteHostProfilesPanel, { ...props, initialSelectedHostAlias: 'gpu' })
   )
+  assert.doesNotMatch(discoveredDetailMarkup, /OpenSSH/)
   assert.match(discoveredDetailMarkup, /aria-label="Edit gpu"/)
   assert.match(discoveredDetailMarkup, /aria-label="Test gpu"/)
   assert.doesNotMatch(discoveredDetailMarkup, /aria-label="Delete gpu"/)
@@ -585,7 +597,8 @@ test('server detail keeps the connection status without exposing capability diag
       initialSelectedHostAlias: host.hostAlias
     })
   )
-  assert.match(markup, /Connected/)
+  assert.match(markup, /aria-label="Connected — Test Lab"/)
+  assert.doesNotMatch(markup, />Connected</)
   assert.doesNotMatch(markup, /Server Capability Profile|Linux · x86_64|Checked at/)
 })
 
