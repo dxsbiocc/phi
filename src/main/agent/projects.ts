@@ -1,4 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  writeFileSync
+} from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { basename, join, posix, resolve } from 'node:path'
@@ -13,6 +20,7 @@ import {
   normalizeProjectMemorySettings,
   type ProjectMemorySettings
 } from '../../shared/projectMemoryTypes'
+import { readAppSettings } from './app-settings'
 import { getRemoteHostProfile, remoteConnectionConfigForProfile } from './remote-hosts'
 import { normalizeRemoteRuntimeRoot } from './remote-runtime-root'
 import { getPhiAgentDir } from './runtime-paths'
@@ -93,6 +101,8 @@ export interface Project {
   remoteWorkspaceRoot?: string
   /** Absent means both memory switches are off. */
   memory?: ProjectMemorySettings
+  /** User-defined sidebar display order (ascending). Absent falls back to createdAt descending. */
+  sortOrder?: number
 }
 
 function getProjectsPath(): string {
@@ -178,7 +188,10 @@ function readProjects(): Project[] {
 
 function writeProjects(projects: Project[]): void {
   ensureDir()
-  writeFileSync(getProjectsPath(), JSON.stringify(projects, null, 2), 'utf-8')
+  const path = getProjectsPath()
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
+  writeFileSync(temporary, JSON.stringify(projects, null, 2), 'utf-8')
+  renameSync(temporary, path)
 }
 
 function gitOutput(cwd: string, args: string[]): string | null {
@@ -229,8 +242,35 @@ export function listLocalProjectAllowRoots(): string[] {
   return roots
 }
 
+function isFiniteSortOrder(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function sortStoredProjects(projects: readonly Project[]): Project[] {
+  return [...projects].sort((a, b) => {
+    const aOrder = isFiniteSortOrder(a.sortOrder) ? a.sortOrder : undefined
+    const bOrder = isFiniteSortOrder(b.sortOrder) ? b.sortOrder : undefined
+    if (aOrder !== undefined && bOrder !== undefined && aOrder !== bOrder) {
+      return aOrder - bOrder
+    }
+    if (aOrder !== undefined || bOrder !== undefined) {
+      return aOrder !== undefined ? -1 : 1
+    }
+    return b.createdAt.localeCompare(a.createdAt)
+  })
+}
+
+function nextPrependedSortOrder(projects: readonly Project[]): number | undefined {
+  let minOrder: number | undefined
+  for (const project of projects) {
+    if (!isFiniteSortOrder(project.sortOrder)) continue
+    minOrder = minOrder === undefined ? project.sortOrder : Math.min(minOrder, project.sortOrder)
+  }
+  return minOrder === undefined ? undefined : minOrder - 1
+}
+
 export function listProjects(): Project[] {
-  return readProjects()
+  return sortStoredProjects(readProjects())
     .map(normalizeProjectAvailability)
     .map((project) => ({
       ...project,
@@ -239,7 +279,32 @@ export function listProjects(): Project[] {
           ? readProjectGitStatus(project.workingDirectory)
           : undefined
     }))
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+}
+
+export function reorderProjects(orderedIds: readonly string[]): Project[] {
+  const existing = sortStoredProjects(readProjects())
+  if (existing.length <= 1) return listProjects()
+
+  const byId = new Map(existing.map((project) => [project.id, project]))
+  const seen = new Set<string>()
+  const reordered: Project[] = []
+
+  for (const id of orderedIds) {
+    if (seen.has(id)) continue
+    const project = byId.get(id)
+    if (!project) continue
+    seen.add(id)
+    reordered.push(project)
+  }
+
+  for (const project of existing) {
+    if (!seen.has(project.id)) {
+      reordered.push(project)
+    }
+  }
+
+  writeProjects(reordered.map((project, index) => ({ ...project, sortOrder: index })))
+  return listProjects()
 }
 
 export function getProject(id: string): Project | undefined {
@@ -320,6 +385,34 @@ export function updateProjectMemory(id: string, settings: unknown): Project {
   return normalizeProjectAvailability(project)
 }
 
+export function updateProjectsMemoryBatch(
+  projectIds: readonly string[],
+  patch: Partial<ProjectMemorySettings>
+): Project[] {
+  const targetIds = new Set(projectIds.filter((id) => typeof id === 'string' && id.trim()))
+  if (targetIds.size === 0) return []
+
+  const projects = readProjects()
+  const updated: Project[] = []
+  let changed = false
+  for (let index = 0; index < projects.length; index++) {
+    const existing = projects[index]
+    if (!targetIds.has(existing.id)) continue
+    const current = normalizeProjectMemorySettings(existing.memory)
+    const next = normalizeProjectMemorySettings({
+      ...current,
+      ...(typeof patch.enabled === 'boolean' ? { enabled: patch.enabled } : {}),
+      ...(typeof patch.learn === 'boolean' ? { learn: patch.learn } : {})
+    })
+    const nextProject = { ...existing, memory: next }
+    projects[index] = nextProject
+    updated.push(normalizeProjectAvailability(nextProject))
+    changed = true
+  }
+  if (changed) writeProjects(projects)
+  return updated
+}
+
 export function updateProjectDefaults(
   id: string,
   defaults: {
@@ -365,6 +458,7 @@ export function createProject(input: {
     throw new Error('项目已存在')
   }
 
+  const sortOrder = nextPrependedSortOrder(projects)
   const project: Project = {
     id: randomUUID(),
     name: input.name.trim() || basename(input.workingDirectory) || '未命名项目',
@@ -376,9 +470,13 @@ export function createProject(input: {
     workingDirectory: input.workingDirectory,
     workingDirectoryRealPath,
     permissionMode: input.permissionMode,
-    memory: { enabled: input.memoryEnabled ?? true, learn: false },
+    memory: {
+      enabled: input.memoryEnabled ?? readAppSettings().defaultProjectMemoryEnabled,
+      learn: false
+    },
     pathAvailable: true,
-    createdAt: new Date().toISOString()
+    createdAt: new Date().toISOString(),
+    ...(sortOrder !== undefined ? { sortOrder } : {})
   }
   projects.push(project)
   writeProjects(projects)
@@ -428,6 +526,7 @@ export async function createRemoteProject(
     throw new Error('该服务器上的项目目录已存在')
   }
 
+  const sortOrder = nextPrependedSortOrder(projects)
   const project: Project = {
     id: randomUUID(),
     name: input.name.trim() || posix.basename(canonicalRoot) || '未命名项目',
@@ -440,9 +539,13 @@ export async function createRemoteProject(
     workingDirectory: remoteRoot,
     workingDirectoryRealPath: canonicalRoot,
     permissionMode: input.permissionMode,
-    memory: { enabled: input.memoryEnabled ?? true, learn: false },
+    memory: {
+      enabled: input.memoryEnabled ?? readAppSettings().defaultProjectMemoryEnabled,
+      learn: false
+    },
     pathAvailable: true,
-    createdAt: new Date().toISOString()
+    createdAt: new Date().toISOString(),
+    ...(sortOrder !== undefined ? { sortOrder } : {})
   }
   projects.push(project)
   writeProjects(projects)

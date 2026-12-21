@@ -68,7 +68,39 @@ export const memoryUi = defineCopy(
     staleSourceTooltip: (paths: readonly string[]) =>
       `Bound evidence files changed or missing since recording: ${paths.join(', ')}. Re-verify this finding before relying on it.`,
     evidenceLabel: 'Evidence',
-    deleteEmpiricalFinding: 'Delete finding'
+    deleteEmpiricalFinding: 'Delete finding',
+    globalControlsTitle: 'Global memory policy',
+    globalEnableMemory: 'Enable project memory globally',
+    globalEnableMemoryHint:
+      'Turn off to pause memory injection and background summaries across all projects without changing individual project toggles. Applies to new sessions.',
+    globalPausedBanner:
+      'Project memory is paused globally. New sessions will not read or write project memory until re-enabled; each project keeps its saved toggle below.',
+    defaultNewProjectMemory: 'Enable memory by default for new projects',
+    defaultNewProjectMemoryHint:
+      'Controls the initial memory switch when creating new local or remote projects.',
+    enabledSummary: (enabled: number, total: number) => `${enabled} / ${total} enabled`,
+    searchProjectsPlaceholder: 'Search projects by name or path…',
+    filterAll: (count: number) => `All (${count})`,
+    filterEnabled: (count: number) => `Enabled (${count})`,
+    filterDisabled: (count: number) => `Disabled (${count})`,
+    filterLocal: (count: number) => `Local (${count})`,
+    filterRemote: (count: number) => `Remote (${count})`,
+    selectAllVisible: 'Select all shown',
+    selectedCount: (count: number) => `${count} selected`,
+    batchEnable: (count: number) => `Enable (${count})`,
+    batchDisable: (count: number) => `Disable (${count})`,
+    batchClear: (count: number) => `Clear memory (${count})`,
+    batchClearConfirm: (count: number) =>
+      `Clear stored memory for ${count} selected projects? Existing conversations will not be re-summarized.`,
+    batchClearedSuccess: (count: number) => `Cleared memory for ${count} projects.`,
+    batchClearPartialError: (cleared: number, failed: number) =>
+      `Cleared ${cleared} projects; ${failed} failed.`,
+    noMatchingProjects: 'No projects match the current filter.',
+    pausedGloballyChip: 'Paused globally',
+    selectProjectAria: (name: string) => `Select ${name}`,
+    pageRangeSummary: (start: number, end: number, total: number) =>
+      `Showing ${start}–${end} of ${total}`,
+    backToMemoryList: 'Back to projects'
   },
   {
     lessonsCount: (count: number) => `agent 记录的经验（${count}）`,
@@ -108,6 +140,37 @@ export const memoryUi = defineCopy(
     staleSourceTooltip: (paths: readonly string[]) =>
       `自记录以来，以下关联证据文件已变更或缺失：${paths.join('、')}。建议重新验证后再采信此发现。`,
     evidenceLabel: '证据文件',
-    deleteEmpiricalFinding: '删除发现'
+    deleteEmpiricalFinding: '删除发现',
+    globalControlsTitle: '全局记忆策略',
+    globalEnableMemory: '全局启用项目记忆',
+    globalEnableMemoryHint:
+      '关闭后可一键暂停所有项目的记忆注入与后台总结，同时保留各项目原有开关配置；对新会话生效。',
+    globalPausedBanner:
+      '项目记忆已全局暂停：之后的新会话不会读取或写入任何项目记忆，恢复开关即可还原下方各项目的配置。',
+    defaultNewProjectMemory: '新建项目默认开启记忆',
+    defaultNewProjectMemoryHint: '控制新建本地或远程项目时记忆开关的初始状态。',
+    enabledSummary: (enabled: number, total: number) => `已开启 ${enabled} / ${total}`,
+    searchProjectsPlaceholder: '按项目名称或路径筛选…',
+    filterAll: (count: number) => `全部（${count}）`,
+    filterEnabled: (count: number) => `已开启（${count}）`,
+    filterDisabled: (count: number) => `已关闭（${count}）`,
+    filterLocal: (count: number) => `本地（${count}）`,
+    filterRemote: (count: number) => `远程（${count}）`,
+    selectAllVisible: '全选当前列表',
+    selectedCount: (count: number) => `已选 ${count} 项`,
+    batchEnable: (count: number) => `批量开启（${count}）`,
+    batchDisable: (count: number) => `批量关闭（${count}）`,
+    batchClear: (count: number) => `批量清空（${count}）`,
+    batchClearConfirm: (count: number) =>
+      `确认清空已选 ${count} 个项目的历史记忆？已有对话不会再被重新总结。`,
+    batchClearedSuccess: (count: number) => `已清空 ${count} 个项目的历史记忆。`,
+    batchClearPartialError: (cleared: number, failed: number) =>
+      `已清空 ${cleared} 个项目，${failed} 个项目清空失败。`,
+    noMatchingProjects: '没有符合当前筛选条件的项目。',
+    pausedGloballyChip: '已全局暂停',
+    selectProjectAria: (name: string) => `选择 ${name}`,
+    pageRangeSummary: (start: number, end: number, total: number) =>
+      `第 ${start}–${end} 项，共 ${total} 项`,
+    backToMemoryList: '返回项目列表'
   }
 )

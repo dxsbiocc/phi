@@ -341,7 +341,7 @@ import {
   createAppRemoteSessionManager
 } from './agent/remote-session-routing'
 import { RemoteJupyterStartJobs } from './agent/notebook/remote-jupyter-start-jobs'
-import { normalizeProjectMemorySettings } from '../shared/projectMemoryTypes'
+import { resolveEffectiveProjectMemorySettings } from '../shared/projectMemoryTypes'
 import { type SessionSnapshot } from './agent/session/session-lifecycle'
 import { SessionRunnerRegistry } from './agent/session/session-runner-registry'
 import {
@@ -2318,7 +2318,8 @@ const sessionCreationContextDependencies = {
   findManifest: sessionResolution.findPhiManifestForSession,
   getProject,
   getProjectByCwd,
-  normalizeMemory: normalizeProjectMemorySettings,
+  normalizeMemory: (memory) =>
+    resolveEffectiveProjectMemorySettings(memory, readAppSettings().projectMemoryEnabled),
   remoteBinding: (input: { sessionId: string; projectId: string }) =>
     resolveRemoteWorkspaceHostBinding(input).cacheKey
 }

@@ -24,9 +24,11 @@ export type ProjectsState = {
   projectsRef: MutableRefObject<Project[]>
   /** Replaces one project after a settings panel saved it through its own IPC call. */
   onProjectUpdated: (project: Project) => void
+  onProjectsUpdated: (updated: readonly Project[]) => void
   updatingPermissionProjectId: string | null
   updatingRemoteProjectId: string | null
   refreshProjects: () => Promise<void>
+  onReorderProjects: (orderedIds: string[]) => Promise<void>
   onUpdateProjectPermissionMode: (
     projectId: string,
     permissionMode: PermissionMode
@@ -83,6 +85,40 @@ export function useProjects(
     projectsRef.current = list
     setProjects(list)
   }, [])
+
+  const onReorderProjects = useCallback(
+    async (orderedIds: string[]): Promise<void> => {
+      const previous = projectsRef.current
+      if (previous.length <= 1) return
+      const byId = new Map(previous.map((project) => [project.id, project]))
+      const seen = new Set<string>()
+      const optimistic: Project[] = []
+      for (const id of orderedIds) {
+        if (seen.has(id)) continue
+        const project = byId.get(id)
+        if (!project) continue
+        seen.add(id)
+        optimistic.push(project)
+      }
+      for (const project of previous) {
+        if (!seen.has(project.id)) optimistic.push(project)
+      }
+      const nextOptimistic = optimistic.map((project, index) => ({ ...project, sortOrder: index }))
+      projectsRef.current = nextOptimistic
+      setProjects(nextOptimistic)
+
+      try {
+        const persisted = await window.api.reorderProjects(orderedIds)
+        projectsRef.current = persisted
+        setProjects(persisted)
+      } catch (error) {
+        projectsRef.current = previous
+        setProjects(previous)
+        showSnackbarError(error, appCopy.reorderProjectsFailed)
+      }
+    },
+    [showSnackbarError]
+  )
 
   const onUpdateProjectPermissionMode = useCallback(
     async (projectId: string, permissionMode: PermissionMode): Promise<void> => {
@@ -168,14 +204,22 @@ export function useProjects(
     setProjects((prev) => prev.map((item) => (item.id === project.id ? project : item)))
   }, [])
 
+  const onProjectsUpdated = useCallback((updated: readonly Project[]): void => {
+    if (updated.length === 0) return
+    const byId = new Map(updated.map((project) => [project.id, project]))
+    setProjects((prev) => prev.map((item) => byId.get(item.id) ?? item))
+  }, [])
+
   return {
     projects,
     setProjects,
     onProjectUpdated,
+    onProjectsUpdated,
     projectsRef,
     updatingPermissionProjectId,
     updatingRemoteProjectId,
     refreshProjects,
+    onReorderProjects,
     onUpdateProjectPermissionMode,
     onUpdateProjectDefaults,
     onUpdateProjectRemoteConnection,

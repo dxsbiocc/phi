@@ -15,8 +15,10 @@ import {
   deleteProject,
   getProject,
   listProjects,
+  reorderProjects,
   updateProjectDefaults,
   updateProjectMemory,
+  updateProjectsMemoryBatch,
   updateProjectPermissionMode,
   updateProjectRemoteDefaults,
   type ModelSelection,
@@ -128,6 +130,13 @@ export function registerProjectsIpc(options: ProjectsIpcOptions): void {
   })
 
   ipcMain.handle(IPC.projects.list, async () => listProjects())
+  ipcMain.handle(IPC.projects.reorder, async (event, orderedIds: unknown) => {
+    requireMainWindowRenderer(event)
+    if (!Array.isArray(orderedIds) || !orderedIds.every((id) => typeof id === 'string')) {
+      throw new Error('无效的项目排序列表')
+    }
+    return reorderProjects(orderedIds)
+  })
   ipcMain.handle(IPC.projects.pickDirectory, async () => {
     const window = getActiveWindow()
     const dialogCopy = nativeUiCopy(readAppSettings().uiLanguage)
@@ -251,6 +260,43 @@ export function registerProjectsIpc(options: ProjectsIpcOptions): void {
       projectMemoryPolicyUpdates.delete(id)
     }
   })
+  ipcMain.handle(
+    IPC.projects.updateMemoryBatch,
+    async (_, ids: unknown, patch: unknown): Promise<Project[]> => {
+      if (!Array.isArray(ids)) throw new Error('项目列表无效')
+      const uniqueIds = [
+        ...new Set(ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))
+      ]
+      if (uniqueIds.length === 0) return []
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        throw new Error('项目记忆批量更新参数无效')
+      }
+      const record = patch as Record<string, unknown>
+      const normalizedPatch: { enabled?: boolean; learn?: boolean } = {}
+      if ('enabled' in record && record.enabled !== undefined) {
+        if (typeof record.enabled !== 'boolean') throw new Error('项目记忆开关必须是布尔值')
+        normalizedPatch.enabled = record.enabled
+      }
+      if ('learn' in record && record.learn !== undefined) {
+        if (typeof record.learn !== 'boolean') throw new Error('经验记录开关必须是布尔值')
+        normalizedPatch.learn = record.learn
+      }
+      if (normalizedPatch.enabled === undefined && normalizedPatch.learn === undefined) {
+        return []
+      }
+      for (const id of uniqueIds) {
+        if (projectMemoryPolicyUpdates.has(id)) {
+          throw new Error('部分项目记忆设置正在更新，请稍后重试')
+        }
+      }
+      for (const id of uniqueIds) projectMemoryPolicyUpdates.add(id)
+      try {
+        return updateProjectsMemoryBatch(uniqueIds, normalizedPatch)
+      } finally {
+        for (const id of uniqueIds) projectMemoryPolicyUpdates.delete(id)
+      }
+    }
+  )
 }
 
 // eslint-disable-next-line max-lines-per-function -- Preserves the contiguous remote-host handlers verbatim.

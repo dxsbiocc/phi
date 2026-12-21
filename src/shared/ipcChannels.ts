@@ -163,6 +163,7 @@ export const IPC = {
   },
   memory: {
     clear: 'memory:clear',
+    clearBatch: 'memory:clearBatch',
     deleteEmpirical: 'memory:deleteEmpirical',
     deleteLesson: 'memory:deleteLesson',
     saveEmpirical: 'memory:saveEmpirical',
@@ -252,6 +253,7 @@ export const IPC = {
     newSession: 'projects:newSession',
     pickDirectory: 'projects:pickDirectory',
     remoteConnectionChanged: 'projects:remoteConnectionChanged',
+    reorder: 'projects:reorder',
     retryRemoteConnection: 'projects:retryRemoteConnection',
     saveOpenSshHost: 'projects:saveOpenSshHost',
     saveRemoteHost: 'projects:saveRemoteHost',
@@ -259,6 +261,7 @@ export const IPC = {
     sessionsById: 'projects:sessionsById',
     updateDefaults: 'projects:updateDefaults',
     updateMemory: 'projects:updateMemory',
+    updateMemoryBatch: 'projects:updateMemoryBatch',
     updatePermissionMode: 'projects:updatePermissionMode',
     updateRemoteConnection: 'projects:updateRemoteConnection',
     updateRemoteDefaults: 'projects:updateRemoteDefaults'

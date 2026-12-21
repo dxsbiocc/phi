@@ -26,6 +26,7 @@ export interface Project {
   remoteWorkspaceRoot?: string
   memory?: ProjectMemorySettings
   createdAt: string
+  sortOrder?: number
 }
 
 export function projectLocationSummary(project: Project): string | null {

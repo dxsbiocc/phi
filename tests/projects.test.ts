@@ -11,6 +11,7 @@ import {
   getProjectByCwd,
   listProjects,
   readProjectGitStatus,
+  reorderProjects,
   updateProjectDefaults,
   updateProjectPermissionMode,
   updateProjectRemoteConnection,
@@ -388,5 +389,38 @@ test('listProjects includes lightweight git status without requiring git reposit
       branch: 'main',
       dirty: false
     })
+  })
+})
+
+test('reorderProjects persists manual order and prepends newly created projects', () => {
+  withPhiDir(({ root }) => {
+    const dirA = join(root, 'a')
+    const dirB = join(root, 'b')
+    const dirC = join(root, 'c')
+    const dirD = join(root, 'd')
+    mkdirSync(dirA)
+    mkdirSync(dirB)
+    mkdirSync(dirC)
+    mkdirSync(dirD)
+
+    const a = createProject({ name: 'A', workingDirectory: dirA, permissionMode: 'ask' })
+    const b = createProject({ name: 'B', workingDirectory: dirB, permissionMode: 'ask' })
+    const c = createProject({ name: 'C', workingDirectory: dirC, permissionMode: 'ask' })
+
+    const reordered = reorderProjects([a.id, 'unknown-id', c.id, a.id])
+    assert.deepEqual(
+      reordered.map((project) => project.id),
+      [a.id, c.id, b.id]
+    )
+    assert.deepEqual(
+      listProjects().map((project) => project.id),
+      [a.id, c.id, b.id]
+    )
+
+    const d = createProject({ name: 'D', workingDirectory: dirD, permissionMode: 'ask' })
+    assert.deepEqual(
+      listProjects().map((project) => project.id),
+      [d.id, a.id, c.id, b.id]
+    )
   })
 })

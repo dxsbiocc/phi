@@ -24,6 +24,8 @@ import {
   DEFAULT_MAX_CONCURRENT_RUNS,
   DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED,
   DEFAULT_PREVENT_SLEEP_DURING_RUNS,
+  DEFAULT_PROJECT_MEMORY_DEFAULT_ENABLED,
+  DEFAULT_PROJECT_MEMORY_ENABLED,
   DEFAULT_PROJECT_PERMISSION_MODE,
   DEFAULT_SHOW_COMPATIBLE_AGENTS,
   MAX_MAX_CONCURRENT_RUNS,
@@ -143,6 +145,11 @@ function appSettingsFromRaw(raw: Record<string, unknown>, agentDir: string): Phi
       raw.nextActionSuggestionsEnabled,
       DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED
     ),
+    projectMemoryEnabled: booleanSetting(raw.projectMemoryEnabled, DEFAULT_PROJECT_MEMORY_ENABLED),
+    defaultProjectMemoryEnabled: booleanSetting(
+      raw.defaultProjectMemoryEnabled,
+      DEFAULT_PROJECT_MEMORY_DEFAULT_ENABLED
+    ),
     showCompatibleAgents: booleanSetting(raw.showCompatibleAgents, DEFAULT_SHOW_COMPATIBLE_AGENTS),
     fileOpenConversationLayout: fileOpenConversationLayout(raw.fileOpenConversationLayout),
     defaultProjectPermissionMode: normalizeProjectPermissionMode(raw.defaultProjectPermissionMode),
@@ -257,6 +264,8 @@ function applyBooleanAndConcurrencyPatch(
     ['preventSleepDuringRuns', '运行时防休眠设置必须是布尔值'],
     ['allowExternalFileRead', '项目外文件读取设置必须是布尔值'],
     ['nextActionSuggestionsEnabled', '提示词建议设置必须是布尔值'],
+    ['projectMemoryEnabled', '全局项目记忆开关必须是布尔值'],
+    ['defaultProjectMemoryEnabled', '新建项目默认记忆设置必须是布尔值'],
     ['showCompatibleAgents', '外部兼容智能体设置必须是布尔值']
   ]
   for (const [key, errorText] of booleanFields) {

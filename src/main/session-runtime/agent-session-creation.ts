@@ -358,7 +358,7 @@ class AgentSessionCreationService<
                 : 'auto'
           })
         ).workMode,
-      memory: context.project?.memory,
+      memory: this.deps.context.normalizeMemory(context.project?.memory),
       remoteRuntimeRoot:
         context.remoteProject && context.project
           ? this.deps.runtime.projectRemoteRuntimeRoot(context.project)

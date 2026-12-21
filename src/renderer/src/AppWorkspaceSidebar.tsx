@@ -151,6 +151,7 @@ export type AppWorkspaceSidebarProps = {
   onExportSession: (session: SessionSummary) => void
   onStartProjectChat: (project: Project) => Promise<void>
   onDeleteProjectEntry: (project: Project) => Promise<void>
+  onReorderProjects: (orderedIds: string[]) => Promise<void>
   onRefreshProjects: () => Promise<void>
   onFetchProjectSessions: (
     workingDirectory: string,
@@ -270,6 +271,7 @@ function AppWorkspaceSidebarImpl({
   onExportSession,
   onStartProjectChat,
   onDeleteProjectEntry,
+  onReorderProjects,
   onRefreshProjects,
   onFetchProjectSessions,
   getSessionRuntimeState
@@ -558,6 +560,7 @@ function AppWorkspaceSidebarImpl({
         onDeleteProject={(project) => {
           void onDeleteProjectEntry(project)
         }}
+        onReorderProjects={onReorderProjects}
         onRefreshProjects={onRefreshProjects}
         onFetchProjectSessions={onFetchProjectSessions}
         getSessionRuntimeState={getSessionRuntimeState}

@@ -25,6 +25,7 @@ const english = {
   remoteSelectionRequiresIdleSession:
     'Wait for this remote chat to finish before changing its model or thinking level.',
   updateProjectModelFailed: 'Could not update the project default model',
+  reorderProjectsFailed: 'Could not save project order',
   updateRemoteConnectionFailed: 'Could not update the remote connection',
   updateRemoteDefaultsFailed: 'Could not update the remote execution defaults',
   unavailableModel: (name: string) => `${name} (unavailable)`,
@@ -121,6 +122,7 @@ const chinese: LocalizedCopy<typeof english> = {
   switchThinkingFailed: '切换思考等级失败',
   remoteSelectionRequiresIdleSession: '请等待此远程会话运行结束后再修改模型或思考等级。',
   updateProjectModelFailed: '更新项目默认模型失败',
+  reorderProjectsFailed: '保存项目排序失败',
   updateRemoteConnectionFailed: '更新远程连接失败',
   updateRemoteDefaultsFailed: '更新远程执行默认设置失败',
   unavailableModel: (name) => `${name}（不可用）`,

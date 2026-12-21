@@ -36,6 +36,7 @@ const FullPermissionIcon = PERMISSION_MODE_ICON_META.full.Icon
 type NewProjectDialogProps = {
   open: boolean
   defaultPermissionMode?: PermissionMode
+  defaultMemoryEnabled?: boolean
   onClose: () => void
   onPickDirectory: () => Promise<string | null>
   onCreate: (
@@ -51,6 +52,7 @@ type NewProjectDialogProps = {
 function NewProjectDialog({
   open,
   defaultPermissionMode = 'ask',
+  defaultMemoryEnabled = true,
   onClose,
   onPickDirectory,
   onCreate,
@@ -68,9 +70,10 @@ function NewProjectDialog({
   const [hostsError, setHostsError] = useState<string | null>(null)
   const [createError, setCreateError] = useState<string | null>(null)
   const [permissionModeOverride, setPermissionModeOverride] = useState<PermissionMode | null>(null)
-  const [memoryEnabled, setMemoryEnabled] = useState(true)
+  const [memoryEnabledOverride, setMemoryEnabledOverride] = useState<boolean | null>(null)
   const [isCreating, setIsCreating] = useState(false)
   const permissionMode = permissionModeOverride ?? defaultPermissionMode
+  const memoryEnabled = memoryEnabledOverride ?? defaultMemoryEnabled
 
   useEffect(() => {
     if (!open || locationMode !== 'ssh') return
@@ -101,7 +104,7 @@ function NewProjectDialog({
     setRemoteRoot('')
     setCreateError(null)
     setPermissionModeOverride(null)
-    setMemoryEnabled(true)
+    setMemoryEnabledOverride(null)
   }
 
   const handlePickDirectory = async (): Promise<void> => {
@@ -263,7 +266,7 @@ function NewProjectDialog({
                 <Switch
                   size="small"
                   checked={memoryEnabled}
-                  onChange={(_, checked) => setMemoryEnabled(checked)}
+                  onChange={(_, checked) => setMemoryEnabledOverride(checked)}
                 />
               }
               label={<Typography variant="body2">{projectCopy.projectMemory}</Typography>}

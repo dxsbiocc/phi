@@ -48,6 +48,7 @@ import type { AppUpdateCheck, AppUpdateDownloadState } from '../shared/appUpdate
 import type { EnvSetupState } from '../shared/envSetupTypes'
 import type {
   ProjectMemorySettings,
+  ProjectMemoryBatchClearResult,
   ProjectMemorySnapshot,
   SaveEmpiricalMemoryInput
 } from '../shared/projectMemoryTypes'
@@ -1088,6 +1089,7 @@ type RendererAuthApi = PreloadApiBase & {
   generateSessionTitle: (path: string) => Promise<string>
   exportSession: (sessionId: string) => Promise<SessionExportResult | null>
   listProjects: () => Promise<Project[]>
+  reorderProjects: (orderedIds: string[]) => Promise<Project[]>
   pickProjectDirectory: () => Promise<string | null>
   createProject: (
     name: string,
@@ -1112,6 +1114,10 @@ type RendererAuthApi = PreloadApiBase & {
     }
   ) => Promise<Project>
   updateProjectMemory: (id: string, settings: ProjectMemorySettings) => Promise<Project>
+  updateProjectsMemoryBatch: (
+    ids: string[],
+    patch: Partial<ProjectMemorySettings>
+  ) => Promise<Project[]>
   getProjectMemory: (id: string) => Promise<ProjectMemorySnapshot>
   deleteProjectMemoryLesson: (
     id: string,
@@ -1124,6 +1130,7 @@ type RendererAuthApi = PreloadApiBase & {
   ) => Promise<ProjectMemorySnapshot>
   deleteProjectMemoryEmpirical: (id: string, entryId: string) => Promise<ProjectMemorySnapshot>
   clearProjectMemory: (id: string) => Promise<ProjectMemorySnapshot>
+  clearProjectsMemoryBatch: (ids: string[]) => Promise<ProjectMemoryBatchClearResult>
   listRemoteHosts: () => Promise<RemoteHostProfile[]>
   listRemoteProjectDirectories: (
     request: RemoteDirectoryListRequest
@@ -1905,6 +1912,8 @@ const api: RendererAuthApi = {
   exportSession: (sessionId: string): Promise<SessionExportResult | null> =>
     ipcRenderer.invoke(IPC.sessions.export, sessionId),
   listProjects: (): Promise<Project[]> => ipcRenderer.invoke(IPC.projects.list),
+  reorderProjects: (orderedIds: string[]): Promise<Project[]> =>
+    ipcRenderer.invoke(IPC.projects.reorder, orderedIds),
   pickProjectDirectory: (): Promise<string | null> =>
     ipcRenderer.invoke(IPC.projects.pickDirectory),
   createProject: (
@@ -1939,6 +1948,10 @@ const api: RendererAuthApi = {
   ): Promise<Project> => ipcRenderer.invoke(IPC.projects.updateDefaults, id, defaults),
   updateProjectMemory: (id: string, settings: ProjectMemorySettings): Promise<Project> =>
     ipcRenderer.invoke(IPC.projects.updateMemory, id, settings),
+  updateProjectsMemoryBatch: (
+    ids: string[],
+    patch: Partial<ProjectMemorySettings>
+  ): Promise<Project[]> => ipcRenderer.invoke(IPC.projects.updateMemoryBatch, ids, patch),
   getProjectMemory: (id: string): Promise<ProjectMemorySnapshot> =>
     ipcRenderer.invoke(IPC.memory.snapshot, id),
   deleteProjectMemoryLesson: (
@@ -1954,6 +1967,8 @@ const api: RendererAuthApi = {
     ipcRenderer.invoke(IPC.memory.deleteEmpirical, id, entryId),
   clearProjectMemory: (id: string): Promise<ProjectMemorySnapshot> =>
     ipcRenderer.invoke(IPC.memory.clear, id),
+  clearProjectsMemoryBatch: (ids: string[]): Promise<ProjectMemoryBatchClearResult> =>
+    ipcRenderer.invoke(IPC.memory.clearBatch, ids),
   listRemoteHosts: (): Promise<RemoteHostProfile[]> =>
     ipcRenderer.invoke(IPC.projects.listRemoteHosts),
   listRemoteProjectDirectories: (

@@ -9,6 +9,8 @@ import {
   DEFAULT_GLOBAL_SECURITY_POLICY,
   DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED,
   DEFAULT_PREVENT_SLEEP_DURING_RUNS,
+  DEFAULT_PROJECT_MEMORY_DEFAULT_ENABLED,
+  DEFAULT_PROJECT_MEMORY_ENABLED,
   DEFAULT_PROJECT_PERMISSION_MODE
 } from '../src/shared/appSettingsTypes'
 import {
@@ -49,6 +51,8 @@ test('app settings provide general preference defaults', () => {
       preventSleepDuringRuns: DEFAULT_PREVENT_SLEEP_DURING_RUNS,
       maxConcurrentRuns: 6,
       nextActionSuggestionsEnabled: DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED,
+      projectMemoryEnabled: DEFAULT_PROJECT_MEMORY_ENABLED,
+      defaultProjectMemoryEnabled: DEFAULT_PROJECT_MEMORY_DEFAULT_ENABLED,
       showCompatibleAgents: false,
       fileOpenConversationLayout: DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT,
       appUpdateSource: 'auto',
@@ -89,6 +93,8 @@ test('app settings update general preferences while preserving unknown fields', 
       preventSleepDuringRuns: true,
       maxConcurrentRuns: 6,
       nextActionSuggestionsEnabled: false,
+      projectMemoryEnabled: DEFAULT_PROJECT_MEMORY_ENABLED,
+      defaultProjectMemoryEnabled: DEFAULT_PROJECT_MEMORY_DEFAULT_ENABLED,
       showCompatibleAgents: true,
       fileOpenConversationLayout: 'tab',
       appUpdateSource: 'auto',

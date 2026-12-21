@@ -60,3 +60,21 @@ export function normalizeProjectMemorySettings(value: unknown): ProjectMemorySet
   const enabled = record.enabled === true
   return { enabled, learn: enabled && record.learn === true }
 }
+
+/**
+ * Resolves the effective memory policy for a session by combining the global master switch
+ * with the project's own memory settings. When `globalEnabled` is false, memory is paused
+ * for all projects without mutating each project's stored preference.
+ */
+export function resolveEffectiveProjectMemorySettings(
+  projectMemory: unknown,
+  globalEnabled: boolean
+): ProjectMemorySettings {
+  if (!globalEnabled) return { enabled: false, learn: false }
+  return normalizeProjectMemorySettings(projectMemory)
+}
+
+export interface ProjectMemoryBatchClearResult {
+  cleared: string[]
+  failed: Array<{ id: string; error: string }>
+}

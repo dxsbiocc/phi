@@ -9,15 +9,32 @@ import {
   type Dispatch,
   type SetStateAction
 } from 'react'
-import { Box, Button, List, Stack } from '@mui/material'
+import {
+  closestCenter,
+  DndContext,
+  DragOverlay,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent
+} from '@dnd-kit/core'
+import { arrayMove, SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable'
+import { Box, Button, Divider, List, Stack } from '@mui/material'
 import { PhiIcons } from '../icons'
 import { resolveProjectExpandedIds, type ProjectExpansionOverrides } from '../lib/projectSidebar'
 import type { ProjectSidebarScrollTarget } from '../lib/app-shell/useWorkspaceSidebar'
 import { ProjectRow } from './session-sidebar/ProjectRow'
 import { SessionDeleteDialogs } from './session-sidebar/SessionDeleteDialogs'
 import { SessionRow } from './session-sidebar/SessionRow'
+import {
+  SidebarDragOverlayCard,
+  SortableProjectRow,
+  SortableSessionRow
+} from './session-sidebar/SortableSidebarRows'
 import { ROW_LABEL_FONT_SIZE, sessionTitle } from '../lib/sessionSidebarShared'
-import { orderSessionsForDisplay } from '../lib/sessionOrder'
+import { orderSessionsForDisplay, sessionPinKey } from '../lib/sessionOrder'
+import { usePinnedSessions } from '../lib/usePinnedSessions'
+import { useSidebarDragOutDelete } from '../lib/useSidebarDragOutDelete'
 import {
   createTrustedDialogRequestCoordinator,
   type TrustedOverlayRequest
@@ -34,6 +51,7 @@ const HOVER_PREVIEW_MAX_HEIGHT = 'min(420px, calc(100vh - 96px))'
 const HOVER_PREVIEW_LIST_MAX_HEIGHT = 'min(320px, calc(100vh - 176px))'
 const SESSION_DELETE_OVERLAY_KEY = 'session-delete'
 const PROJECT_DELETE_OVERLAY_KEY = 'project-delete'
+const CONVERSATION_PIN_SCOPE = 'conversation'
 
 // macOS's traffic-light window controls float over the top-left of the window
 // (see the frameless BrowserWindow setup in main/index.ts) — reserve room so
@@ -65,6 +83,7 @@ type SessionSidebarProps = {
   onExportSession: (session: SessionSummary) => void
   onStartProjectChat: (project: Project) => void
   onDeleteProject: (project: Project) => void
+  onReorderProjects?: (orderedIds: string[]) => void | Promise<void>
   onRefreshProjects?: () => void | Promise<void>
   onFetchProjectSessions: (
     workingDirectory: string,
@@ -102,6 +121,7 @@ function SessionSidebar({
   onExportSession,
   onStartProjectChat,
   onDeleteProject,
+  onReorderProjects,
   onRefreshProjects,
   onFetchProjectSessions,
   getSessionRuntimeState
@@ -142,6 +162,76 @@ function SessionSidebar({
         sessionBackgroundActivity
       )
     )
+  )
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }))
+  const { pinnedSessions, unpinnedSessions, togglePinSession, reorderPinnedSessions } =
+    usePinnedSessions(CONVERSATION_PIN_SCOPE, orderedSessions, {
+      allowPrune: sessions.length > 0
+    })
+  const canDragProjects = !compactHoverPreview && projects.length > 0 && Boolean(onReorderProjects)
+  const canDragPinnedSessions = !compactHoverPreview && pinnedSessions.length > 0
+  const projectDragOutDelete = useSidebarDragOutDelete(listRef)
+  const pinnedSessionDragOutDelete = useSidebarDragOutDelete(listRef)
+  const activeDraggedProject = projectDragOutDelete.activeDragId
+    ? (projects.find((project) => project.id === projectDragOutDelete.activeDragId) ?? null)
+    : null
+  const activeDraggedSession = pinnedSessionDragOutDelete.activeDragId
+    ? (pinnedSessions.find(
+        (session) => sessionPinKey(session) === pinnedSessionDragOutDelete.activeDragId
+      ) ?? null)
+    : null
+
+  const requestSessionDelete = useCallback(
+    (session: SessionSummary, projectId?: string): void => {
+      if (projectId) {
+        setProjectExpansionOverrides((previous) => ({ ...previous, [projectId]: true }))
+      }
+      trustedDialogs.request(SESSION_DELETE_OVERLAY_KEY, () => setDeleteTarget(session))
+    },
+    [setProjectExpansionOverrides, trustedDialogs]
+  )
+
+  const handleProjectDragEnd = useCallback(
+    (event: DragEndEvent): void => {
+      const droppedOutside = projectDragOutDelete.consumeDragEndOutside()
+      if (droppedOutside) {
+        const targetProject = projects.find((project) => project.id === String(event.active.id))
+        if (targetProject) {
+          trustedDialogs.request(PROJECT_DELETE_OVERLAY_KEY, () => {
+            setDeleteProjectTarget(targetProject)
+          })
+        }
+        return
+      }
+      if (!onReorderProjects) return
+      const { active, over } = event
+      if (!over || active.id === over.id) return
+      const currentIds = projects.map((project) => project.id)
+      const fromIndex = currentIds.indexOf(String(active.id))
+      const toIndex = currentIds.indexOf(String(over.id))
+      if (fromIndex < 0 || toIndex < 0) return
+      void onReorderProjects(arrayMove(currentIds, fromIndex, toIndex))
+    },
+    [onReorderProjects, projectDragOutDelete, projects, trustedDialogs]
+  )
+
+  const handlePinnedSessionDragEnd = useCallback(
+    (event: DragEndEvent): void => {
+      const droppedOutside = pinnedSessionDragOutDelete.consumeDragEndOutside()
+      if (droppedOutside) {
+        const targetSession = pinnedSessions.find(
+          (session) => sessionPinKey(session) === String(event.active.id)
+        )
+        if (targetSession) {
+          requestSessionDelete(targetSession)
+        }
+        return
+      }
+      const { active, over } = event
+      if (!over || active.id === over.id) return
+      reorderPinnedSessions(String(active.id), String(over.id))
+    },
+    [pinnedSessionDragOutDelete, pinnedSessions, reorderPinnedSessions, requestSessionDelete]
   )
   // Only covers the top-level `sessions` list (conversations mode) — project
   // sessions live in each ProjectRow's own fetched state and tick their own
@@ -191,15 +281,6 @@ function SessionSidebar({
     setProjectExpansionOverrides((prev) => ({ ...prev, [id]: !isExpanded }))
   }
 
-  const requestSessionDelete = useCallback(
-    (session: SessionSummary, projectId?: string): void => {
-      if (projectId) {
-        setProjectExpansionOverrides((previous) => ({ ...previous, [projectId]: true }))
-      }
-      trustedDialogs.request(SESSION_DELETE_OVERLAY_KEY, () => setDeleteTarget(session))
-    },
-    [setProjectExpansionOverrides, trustedDialogs]
-  )
   const selectProjectSession = useCallback(
     (path: string, projectId: string): void => {
       setProjectExpansionOverrides((previous) => ({ ...previous, [projectId]: true }))
@@ -289,6 +370,7 @@ function SessionSidebar({
           flex: compactHoverPreview ? '0 1 auto' : 1,
           minHeight: 0,
           maxHeight: compactHoverPreview ? HOVER_PREVIEW_LIST_MAX_HEIGHT : undefined,
+          overflowX: 'hidden',
           overflowY: 'auto',
           pl: compactHoverPreview ? 1 : 0.5,
           pr: compactHoverPreview ? 1 : 1.5,
@@ -298,35 +380,157 @@ function SessionSidebar({
         disablePadding
       >
         {isProjectsMode &&
-          projects.map((project) => (
-            <ProjectRow
-              key={project.id}
-              project={project}
-              expanded={expandedProjectIds.has(project.id)}
-              refreshKey={projectSessionRefreshKey}
-              onToggleExpanded={() => toggleProjectExpanded(project.id)}
-              activeSessionPath={activeSessionPath}
-              onStartChat={() => onStartProjectChat(project)}
-              onSelectSession={selectProjectSession}
-              onRenameSession={onRenameSession}
-              onDeleteSession={requestSessionDelete}
-              onExportSession={onExportSession}
-              onDeleteProject={() => {
-                trustedDialogs.request(PROJECT_DELETE_OVERLAY_KEY, () => {
-                  setDeleteProjectTarget(project)
-                })
-              }}
-              onRefreshGitStatus={onRefreshProjects}
-              onFetchSessions={onFetchProjectSessions}
-              getSessionRuntimeState={getSessionRuntimeState}
-              compactHoverPreview={compactHoverPreview}
-              onPreviewInteractionChange={onPreviewInteractionChange}
-            />
+          (canDragProjects ? (
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCenter}
+              onDragStart={projectDragOutDelete.handleDragStart}
+              onDragEnd={handleProjectDragEnd}
+              onDragCancel={projectDragOutDelete.handleDragCancel}
+            >
+              <SortableContext
+                items={projects.map((project) => project.id)}
+                strategy={verticalListSortingStrategy}
+              >
+                {projects.map((project) => (
+                  <SortableProjectRow
+                    key={project.id}
+                    project={project}
+                    deleteArmed={projectDragOutDelete.dragDeleteId === project.id}
+                    sidebarBoundsRef={listRef}
+                    expanded={expandedProjectIds.has(project.id)}
+                    refreshKey={projectSessionRefreshKey}
+                    onToggleExpanded={() => toggleProjectExpanded(project.id)}
+                    activeSessionPath={activeSessionPath}
+                    onStartChat={() => onStartProjectChat(project)}
+                    onSelectSession={selectProjectSession}
+                    onRenameSession={onRenameSession}
+                    onDeleteSession={requestSessionDelete}
+                    onExportSession={onExportSession}
+                    onDeleteProject={() => {
+                      trustedDialogs.request(PROJECT_DELETE_OVERLAY_KEY, () => {
+                        setDeleteProjectTarget(project)
+                      })
+                    }}
+                    onRefreshGitStatus={onRefreshProjects}
+                    onFetchSessions={onFetchProjectSessions}
+                    getSessionRuntimeState={getSessionRuntimeState}
+                    compactHoverPreview={compactHoverPreview}
+                    onPreviewInteractionChange={onPreviewInteractionChange}
+                  />
+                ))}
+              </SortableContext>
+              <DragOverlay dropAnimation={null} zIndex={1500}>
+                {activeDraggedProject ? (
+                  <SidebarDragOverlayCard
+                    kind="project"
+                    label={activeDraggedProject.name}
+                    isRemote={activeDraggedProject.location?.kind === 'ssh'}
+                    deleteArmed={projectDragOutDelete.dragDeleteId === activeDraggedProject.id}
+                  />
+                ) : null}
+              </DragOverlay>
+            </DndContext>
+          ) : (
+            projects.map((project) => (
+              <ProjectRow
+                key={project.id}
+                project={project}
+                sidebarBoundsRef={listRef}
+                expanded={expandedProjectIds.has(project.id)}
+                refreshKey={projectSessionRefreshKey}
+                onToggleExpanded={() => toggleProjectExpanded(project.id)}
+                activeSessionPath={activeSessionPath}
+                onStartChat={() => onStartProjectChat(project)}
+                onSelectSession={selectProjectSession}
+                onRenameSession={onRenameSession}
+                onDeleteSession={requestSessionDelete}
+                onExportSession={onExportSession}
+                onDeleteProject={() => {
+                  trustedDialogs.request(PROJECT_DELETE_OVERLAY_KEY, () => {
+                    setDeleteProjectTarget(project)
+                  })
+                }}
+                onRefreshGitStatus={onRefreshProjects}
+                onFetchSessions={onFetchProjectSessions}
+                getSessionRuntimeState={getSessionRuntimeState}
+                compactHoverPreview={compactHoverPreview}
+                onPreviewInteractionChange={onPreviewInteractionChange}
+              />
+            ))
           ))}
 
-        {isConversationsMode && orderedSessions.length > 0 && (
+        {isConversationsMode && (pinnedSessions.length > 0 || unpinnedSessions.length > 0) && (
           <>
-            {orderedSessions.map((session) => (
+            {pinnedSessions.length > 0 &&
+              (canDragPinnedSessions ? (
+                <DndContext
+                  sensors={sensors}
+                  collisionDetection={closestCenter}
+                  onDragStart={pinnedSessionDragOutDelete.handleDragStart}
+                  onDragEnd={handlePinnedSessionDragEnd}
+                  onDragCancel={pinnedSessionDragOutDelete.handleDragCancel}
+                >
+                  <SortableContext
+                    items={pinnedSessions.map((session) => sessionPinKey(session))}
+                    strategy={verticalListSortingStrategy}
+                  >
+                    {pinnedSessions.map((session) => (
+                      <SortableSessionRow
+                        key={session.path}
+                        sortId={sessionPinKey(session)}
+                        deleteArmed={
+                          pinnedSessionDragOutDelete.dragDeleteId === sessionPinKey(session)
+                        }
+                        session={session}
+                        isActive={session.path === activeSessionPath}
+                        isPinned
+                        nowMs={nowMs}
+                        compactHoverPreview={compactHoverPreview}
+                        onPreviewInteractionChange={onPreviewInteractionChange}
+                        onSelect={() => onSelectSession(session.path)}
+                        onRename={(name) => onRenameSession(session.path, name)}
+                        onDelete={() => requestSessionDelete(session)}
+                        onExport={() => onExportSession(session)}
+                        onTogglePin={() => togglePinSession(session)}
+                      />
+                    ))}
+                  </SortableContext>
+                  <DragOverlay dropAnimation={null} zIndex={1500}>
+                    {activeDraggedSession ? (
+                      <SidebarDragOverlayCard
+                        kind="session"
+                        label={sessionTitle(activeDraggedSession)}
+                        deleteArmed={
+                          pinnedSessionDragOutDelete.dragDeleteId ===
+                          sessionPinKey(activeDraggedSession)
+                        }
+                      />
+                    ) : null}
+                  </DragOverlay>
+                </DndContext>
+              ) : (
+                pinnedSessions.map((session) => (
+                  <SessionRow
+                    key={session.path}
+                    session={session}
+                    isActive={session.path === activeSessionPath}
+                    isPinned
+                    nowMs={nowMs}
+                    compactHoverPreview={compactHoverPreview}
+                    onPreviewInteractionChange={onPreviewInteractionChange}
+                    onSelect={() => onSelectSession(session.path)}
+                    onRename={(name) => onRenameSession(session.path, name)}
+                    onDelete={() => requestSessionDelete(session)}
+                    onExport={() => onExportSession(session)}
+                    onTogglePin={() => togglePinSession(session)}
+                  />
+                ))
+              ))}
+            {pinnedSessions.length > 0 && unpinnedSessions.length > 0 && (
+              <Divider sx={{ mx: 1, my: 0.5, opacity: 0.6 }} />
+            )}
+            {unpinnedSessions.map((session) => (
               <SessionRow
                 key={session.path}
                 session={session}
@@ -338,6 +542,7 @@ function SessionSidebar({
                 onRename={(name) => onRenameSession(session.path, name)}
                 onDelete={() => requestSessionDelete(session)}
                 onExport={() => onExportSession(session)}
+                onTogglePin={() => togglePinSession(session)}
               />
             ))}
           </>

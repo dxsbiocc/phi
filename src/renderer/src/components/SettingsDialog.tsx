@@ -500,6 +500,7 @@ type SettingsDialogProps = {
     }
   ) => void
   onProjectUpdated: (project: Project) => void
+  onProjectsUpdated?: (updated: readonly Project[]) => void
   onOpenApprovalSession: (path: string) => void
   onRespondApproval: (
     requestId: string,
@@ -511,6 +512,8 @@ type SettingsDialogProps = {
   preventSleepDuringRuns: boolean
   maxConcurrentRuns?: number
   nextActionSuggestionsEnabled: boolean
+  projectMemoryEnabled?: boolean
+  defaultProjectMemoryEnabled?: boolean
   showCompatibleAgents?: boolean
   fileOpenConversationLayout: FileOpenConversationLayout
   defaultProjectPermissionMode?: PermissionMode
@@ -555,6 +558,7 @@ function SettingsDialog({
   onUpdateProjectPermissionMode,
   onUpdateProjectDefaults,
   onProjectUpdated,
+  onProjectsUpdated,
   onOpenApprovalSession,
   onRespondApproval,
   noProjectTaskFolder,
@@ -562,6 +566,8 @@ function SettingsDialog({
   preventSleepDuringRuns,
   maxConcurrentRuns = DEFAULT_MAX_CONCURRENT_RUNS,
   nextActionSuggestionsEnabled,
+  projectMemoryEnabled = true,
+  defaultProjectMemoryEnabled = true,
   showCompatibleAgents = false,
   fileOpenConversationLayout,
   defaultProjectPermissionMode,
@@ -749,7 +755,15 @@ function SettingsDialog({
             />
           )}
           {category === 'memory' && (
-            <MemorySettingsPanel projects={projects} onProjectUpdated={onProjectUpdated} />
+            <MemorySettingsPanel
+              projects={projects}
+              projectMemoryEnabled={projectMemoryEnabled}
+              defaultProjectMemoryEnabled={defaultProjectMemoryEnabled}
+              isSavingAppSettings={isSavingAppSettings}
+              onUpdateAppSettings={onUpdateAppSettings}
+              onProjectUpdated={onProjectUpdated}
+              onProjectsUpdated={onProjectsUpdated}
+            />
           )}
           {category === 'remote' && <RemoteHostSettingsSection onNotify={onNotify} />}
           {category === 'appearance' && (

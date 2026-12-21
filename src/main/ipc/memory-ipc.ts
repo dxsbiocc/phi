@@ -1,6 +1,7 @@
 import type { IpcMain } from 'electron'
 
 import { IPC } from '../../shared/ipcChannels'
+import type { ProjectMemoryBatchClearResult } from '../../shared/projectMemoryTypes'
 import { getPhiEngine } from '../agent/engine/in-process-engine'
 import { createProjectMemoryAccess } from '../agent/memory/project-memory-access'
 import type { Project } from '../agent/projects'
@@ -54,4 +55,28 @@ export function registerMemoryIpc(options: MemoryIpcOptions): void {
     await getPhiEngine().memory.clear(projectMemoryTarget(project))
     return projectMemorySnapshot(id)
   })
+  ipcMain.handle(
+    IPC.memory.clearBatch,
+    async (_, ids: unknown): Promise<ProjectMemoryBatchClearResult> => {
+      if (!Array.isArray(ids)) throw new Error('项目列表无效')
+      const uniqueIds = [
+        ...new Set(ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))
+      ]
+      const cleared: string[] = []
+      const failed: Array<{ id: string; error: string }> = []
+      for (const id of uniqueIds) {
+        try {
+          const project = requireProject(id)
+          await getPhiEngine().memory.clear(projectMemoryTarget(project))
+          cleared.push(id)
+        } catch (error) {
+          failed.push({
+            id,
+            error: error instanceof Error ? error.message : String(error)
+          })
+        }
+      }
+      return { cleared, failed }
+    }
+  )
 }

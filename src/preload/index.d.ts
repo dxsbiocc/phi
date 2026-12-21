@@ -12,6 +12,7 @@ import type { AppUpdateCheck, AppUpdateDownloadState } from '../shared/appUpdate
 import type { EnvSetupState } from '../shared/envSetupTypes'
 import type {
   ProjectMemorySettings,
+  ProjectMemoryBatchClearResult,
   ProjectMemorySnapshot,
   SaveEmpiricalMemoryInput
 } from '../shared/projectMemoryTypes'
@@ -1185,6 +1186,7 @@ declare global {
       generateSessionTitle: (path: string) => Promise<string>
       exportSession: (sessionId: string) => Promise<SessionExportResult | null>
       listProjects: () => Promise<PreloadProject[]>
+      reorderProjects: (orderedIds: string[]) => Promise<PreloadProject[]>
       pickProjectDirectory: () => Promise<string | null>
       createProject: (
         name: string,
@@ -1212,6 +1214,10 @@ declare global {
         }
       ) => Promise<PreloadProject>
       updateProjectMemory: (id: string, settings: ProjectMemorySettings) => Promise<PreloadProject>
+      updateProjectsMemoryBatch: (
+        ids: string[],
+        patch: Partial<ProjectMemorySettings>
+      ) => Promise<PreloadProject[]>
       getProjectMemory: (id: string) => Promise<ProjectMemorySnapshot>
       deleteProjectMemoryLesson: (
         id: string,
@@ -1224,6 +1230,7 @@ declare global {
       ) => Promise<ProjectMemorySnapshot>
       deleteProjectMemoryEmpirical: (id: string, entryId: string) => Promise<ProjectMemorySnapshot>
       clearProjectMemory: (id: string) => Promise<ProjectMemorySnapshot>
+      clearProjectsMemoryBatch: (ids: string[]) => Promise<ProjectMemoryBatchClearResult>
       listRemoteHosts: () => Promise<PreloadRemoteHostProfile[]>
       listRemoteProjectDirectories: (
         request: RemoteDirectoryListRequest

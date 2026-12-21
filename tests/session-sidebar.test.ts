@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
 import SessionSidebar from '../src/renderer/src/components/SessionSidebar'
 import { SessionRow } from '../src/renderer/src/components/session-sidebar/SessionRow'
+import { SidebarDragOverlayCard } from '../src/renderer/src/components/session-sidebar/SortableSidebarRows'
 import {
   filterSessionSummaries,
   normalizeSessionQuery
@@ -31,9 +32,22 @@ import {
   withSessionBackgroundActivity,
   type ActivePlanRunRecord
 } from '../src/renderer/src/features/jobs/lib/sessionBackgroundActivity'
-import { editableSessionTitle, sessionTitle } from '../src/renderer/src/lib/sessionSidebarShared'
+import {
+  DRAG_DELETE_OUTSIDE_MARGIN_PX,
+  editableSessionTitle,
+  isPointOutsideDragDeleteBounds,
+  restrictToVerticalAxis,
+  sessionTitle
+} from '../src/renderer/src/lib/sessionSidebarShared'
 import { navigationCopy } from '../src/renderer/src/lib/navigationCopy'
-import { orderSessionsForDisplay } from '../src/renderer/src/lib/sessionOrder'
+import {
+  orderSessionsForDisplay,
+  partitionSessionsByPinned,
+  prunePinnedSessionKeys,
+  reorderPinnedSessionKeys,
+  sessionPinKey,
+  togglePinnedSessionKey
+} from '../src/renderer/src/lib/sessionOrder'
 import type { BackgroundAgentJob, BackgroundShellJob } from '../src/shared/backgroundJobTypes'
 import type { WrapperRun } from '../src/shared/wrapperTypes'
 import type { SessionRuntimeState, SessionSummary } from '../src/renderer/src/types'
@@ -876,4 +890,191 @@ test('deriveSessionBackgroundActivity combines PlanRun, background agents, shell
     state: { ...planState, status: 'completed', steps: [{ ...planState.steps[0], status: 'done' }] }
   })
   assert.equal(activePlanRuns.size, 0)
+})
+
+test('pinned sessions stay above recent conversations in manual order while unpinned sort by activity', () => {
+  const oldest = {
+    ...baseSession,
+    path: 'oldest',
+    phiSessionId: 'phi-oldest',
+    modified: '2026-09-01T00:00:00Z'
+  }
+  const middle = {
+    ...baseSession,
+    path: 'middle',
+    phiSessionId: 'phi-middle',
+    modified: '2026-09-10T00:00:00Z'
+  }
+  const latest = {
+    ...baseSession,
+    path: 'latest',
+    phiSessionId: 'phi-latest',
+    modified: '2026-10-05T00:00:00Z'
+  }
+
+  let pinnedKeys: string[] = []
+  pinnedKeys = togglePinnedSessionKey(pinnedKeys, sessionPinKey(oldest))
+  pinnedKeys = togglePinnedSessionKey(pinnedKeys, sessionPinKey(middle))
+  assert.deepEqual(pinnedKeys, ['phi-middle', 'phi-oldest'])
+
+  const partitioned = partitionSessionsByPinned([oldest, middle, latest], pinnedKeys)
+  assert.deepEqual(
+    partitioned.pinned.map((s) => s.path),
+    ['middle', 'oldest']
+  )
+  assert.deepEqual(
+    partitioned.unpinned.map((s) => s.path),
+    ['latest']
+  )
+
+  const reorderedKeys = reorderPinnedSessionKeys(pinnedKeys, 'phi-oldest', 'phi-middle')
+  assert.deepEqual(reorderedKeys, ['phi-oldest', 'phi-middle'])
+  assert.deepEqual(
+    partitionSessionsByPinned([oldest, middle, latest], reorderedKeys).pinned.map((s) => s.path),
+    ['oldest', 'middle']
+  )
+
+  const unpinnedKeys = togglePinnedSessionKey(reorderedKeys, 'phi-oldest')
+  assert.deepEqual(unpinnedKeys, ['phi-middle'])
+
+  const pruned = prunePinnedSessionKeys(
+    ['oldest', 'deleted-session', 'phi-middle'],
+    [oldest, middle]
+  )
+  assert.deepEqual(pruned, ['phi-oldest', 'phi-middle'])
+})
+
+test('SessionSidebar enables project drag wrappers only outside hover preview and shows pinned badge', () => {
+  const theme = createTheme()
+  const projects = [
+    {
+      id: 'proj-1',
+      name: 'Alpha',
+      location: { kind: 'local' as const, path: '/projects/alpha', realPath: '/projects/alpha' },
+      workingDirectory: '/projects/alpha',
+      permissionMode: 'ask' as const,
+      createdAt: '2026-09-01T00:00:00.000Z'
+    },
+    {
+      id: 'proj-2',
+      name: 'Beta',
+      location: { kind: 'local' as const, path: '/projects/beta', realPath: '/projects/beta' },
+      workingDirectory: '/projects/beta',
+      permissionMode: 'ask' as const,
+      createdAt: '2026-09-02T00:00:00.000Z'
+    }
+  ]
+
+  const sidebarHtml = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(SessionSidebar, {
+        mode: 'projects',
+        sessions: [],
+        activeSessionPath: null,
+        activeCwd: '/workspace',
+        projects,
+        onNewChat: () => undefined,
+        onNewProject: () => undefined,
+        onSelectSession: () => undefined,
+        onRenameSession: () => undefined,
+        onDeleteSession: () => undefined,
+        onExportSession: () => undefined,
+        onStartProjectChat: () => undefined,
+        onDeleteProject: () => undefined,
+        onReorderProjects: () => undefined,
+        onFetchProjectSessions: async () => []
+      })
+    )
+  )
+  assert.match(sidebarHtml, /data-phi-sortable-project="proj-1"/)
+  assert.match(sidebarHtml, /data-phi-sortable-project="proj-2"/)
+
+  const previewHtml = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(SessionSidebar, {
+        mode: 'projects',
+        compactHoverPreview: true,
+        sessions: [],
+        activeSessionPath: null,
+        activeCwd: '/workspace',
+        projects,
+        onNewChat: () => undefined,
+        onNewProject: () => undefined,
+        onSelectSession: () => undefined,
+        onRenameSession: () => undefined,
+        onDeleteSession: () => undefined,
+        onExportSession: () => undefined,
+        onStartProjectChat: () => undefined,
+        onDeleteProject: () => undefined,
+        onReorderProjects: () => undefined,
+        onFetchProjectSessions: async () => []
+      })
+    )
+  )
+  assert.doesNotMatch(previewHtml, /data-phi-sortable-project=/)
+
+  const pinnedRowHtml = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(SessionRow, {
+        session: baseSession,
+        isActive: false,
+        isPinned: true,
+        onSelect: () => undefined,
+        onRename: () => undefined,
+        onDelete: () => undefined,
+        onTogglePin: () => undefined
+      })
+    )
+  )
+  assert.match(pinnedRowHtml, /data-phi-session-pinned="true"/)
+
+  const locked = restrictToVerticalAxis({
+    transform: { x: 140, y: 36, scaleX: 1, scaleY: 1 }
+  } as Parameters<typeof restrictToVerticalAxis>[0])
+  assert.deepEqual(locked, { x: 0, y: 36, scaleX: 1, scaleY: 1 })
+
+  const bounds = { left: 40, right: 280, top: 80, bottom: 600 }
+  assert.equal(isPointOutsideDragDeleteBounds({ x: 160, y: 200 }, bounds), false)
+  assert.equal(
+    isPointOutsideDragDeleteBounds(
+      { x: bounds.right + DRAG_DELETE_OUTSIDE_MARGIN_PX, y: 200 },
+      bounds
+    ),
+    false
+  )
+  assert.equal(
+    isPointOutsideDragDeleteBounds(
+      { x: bounds.right + DRAG_DELETE_OUTSIDE_MARGIN_PX + 1, y: 200 },
+      bounds
+    ),
+    true
+  )
+  assert.equal(
+    isPointOutsideDragDeleteBounds(
+      { x: 160, y: bounds.bottom + DRAG_DELETE_OUTSIDE_MARGIN_PX + 1 },
+      bounds
+    ),
+    true
+  )
+
+  const overlayHtml = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(SidebarDragOverlayCard, {
+        kind: 'project',
+        label: 'Alpha',
+        deleteArmed: true
+      })
+    )
+  )
+  assert.match(overlayHtml, /data-phi-drag-overlay-card="project"/)
+  assert.match(overlayHtml, /data-phi-drag-delete-armed="true"/)
+  assert.match(overlayHtml, /松手删除/)
 })

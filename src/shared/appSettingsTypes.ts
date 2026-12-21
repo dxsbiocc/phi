@@ -22,6 +22,8 @@ export interface PhiAppSettings {
   preventSleepDuringRuns: boolean
   maxConcurrentRuns: number
   nextActionSuggestionsEnabled: boolean
+  projectMemoryEnabled: boolean
+  defaultProjectMemoryEnabled: boolean
   showCompatibleAgents: boolean
   fileOpenConversationLayout: FileOpenConversationLayout
   defaultProjectPermissionMode: ToolPermissionMode
@@ -41,6 +43,8 @@ export type PhiAppSettingsPatch = {
   preventSleepDuringRuns?: boolean
   maxConcurrentRuns?: number
   nextActionSuggestionsEnabled?: boolean
+  projectMemoryEnabled?: boolean
+  defaultProjectMemoryEnabled?: boolean
   showCompatibleAgents?: boolean
   fileOpenConversationLayout?: FileOpenConversationLayout
   defaultProjectPermissionMode?: ToolPermissionMode
@@ -57,6 +61,8 @@ export const MIN_MAX_CONCURRENT_RUNS = 1
 export const MAX_MAX_CONCURRENT_RUNS = 16
 export const MAX_CONCURRENT_RUNS_PRESETS = [1, 2, 3, 4, 6, 8, 12, 16] as const
 export const DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED = true
+export const DEFAULT_PROJECT_MEMORY_ENABLED = true
+export const DEFAULT_PROJECT_MEMORY_DEFAULT_ENABLED = true
 export const DEFAULT_SHOW_COMPATIBLE_AGENTS = false
 export const DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT: FileOpenConversationLayout = 'sidebar'
 export const DEFAULT_PROJECT_PERMISSION_MODE: ToolPermissionMode = 'ask'

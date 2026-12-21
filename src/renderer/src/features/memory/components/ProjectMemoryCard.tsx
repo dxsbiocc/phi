@@ -5,6 +5,7 @@ import {
   Alert,
   Box,
   Button,
+  Checkbox,
   Chip,
   CircularProgress,
   Collapse,
@@ -39,11 +40,17 @@ import { EmpiricalMemoryList } from './EmpiricalMemoryList'
 const DeleteIcon = PhiIcons.action.delete
 const ExpandIcon = PhiIcons.action.expand
 const CollapseIcon = PhiIcons.action.collapse
+const DetailChevronIcon = PhiIcons.action.back
 
 type ProjectMemoryCardProps = {
   project: Project
   settings: ProjectMemorySettings
   onSettingsSaved: (project: Project) => void
+  onInspect?: (project: Project) => void
+  selected?: boolean
+  onToggleSelect?: (projectId: string, selected: boolean) => void
+  globalPaused?: boolean
+  batchBusy?: boolean
 }
 
 type MemoryCardActions = {
@@ -309,54 +316,112 @@ function renderClearControls(state: MemoryCardActions): React.JSX.Element {
 export function ProjectMemoryCard({
   project,
   settings,
-  onSettingsSaved
+  onSettingsSaved,
+  onInspect,
+  selected = false,
+  onToggleSelect,
+  globalPaused = false,
+  batchBusy = false
 }: ProjectMemoryCardProps): React.JSX.Element {
   useUiLanguage()
   const state = useProjectMemoryCardState(project, settings, onSettingsSaved)
   const remote = project.location?.kind === 'ssh'
+  const controlsDisabled = state.saving || batchBusy
 
   return (
-    <Box sx={{ p: 2.5 }}>
-      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 1 }}>
-        <Typography variant="subtitle1" sx={{ fontWeight: 700, minWidth: 0 }}>
-          {project.name}
-        </Typography>
-        <Chip
-          size="small"
-          variant="outlined"
-          label={remote ? memoryUi.remoteProject : memoryUi.localProject}
-        />
-        <Box sx={{ flex: 1 }} />
-        <Button
-          size="small"
-          onClick={state.toggleExpanded}
-          endIcon={state.expanded ? <CollapseIcon /> : <ExpandIcon />}
-        >
-          {state.expanded ? memoryUi.collapse : memoryUi.viewMemory}
-        </Button>
-      </Stack>
+    <Box
+      sx={{
+        px: 2,
+        py: 1.5,
+        bgcolor: selected ? 'action.selected' : undefined,
+        opacity: globalPaused ? 0.78 : 1
+      }}
+    >
+      <Stack
+        direction="row"
+        spacing={1}
+        sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 0.75 }}
+      >
+        {onToggleSelect && (
+          <Checkbox
+            size="small"
+            checked={selected}
+            disabled={batchBusy}
+            slotProps={{ input: { 'aria-label': memoryUi.selectProjectAria(project.name) } }}
+            onChange={(_, checked) => onToggleSelect(project.id, checked)}
+            sx={{ p: 0.5, ml: -0.5 }}
+          />
+        )}
+        <Box sx={{ minWidth: 0, flex: '1 1 180px' }}>
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+            <Typography variant="subtitle2" sx={{ fontWeight: 700, minWidth: 0 }} noWrap>
+              {project.name}
+            </Typography>
+            <Chip
+              size="small"
+              variant="outlined"
+              label={remote ? memoryUi.remoteProject : memoryUi.localProject}
+              sx={{ height: 20, fontSize: '0.72rem' }}
+            />
+            {globalPaused && settings.enabled && (
+              <Chip
+                size="small"
+                color="warning"
+                variant="outlined"
+                label={memoryUi.pausedGloballyChip}
+                sx={{ height: 20, fontSize: '0.72rem' }}
+              />
+            )}
+          </Stack>
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            noWrap
+            sx={{ display: 'block', mt: 0.125 }}
+            title={project.workingDirectory}
+          >
+            {project.workingDirectory}
+          </Typography>
+        </Box>
 
-      <Stack direction={{ xs: 'column', md: 'row' }} spacing={{ xs: 0.5, md: 3 }} sx={{ mt: 1 }}>
-        <FormControlLabel
-          control={
-            <Switch
-              checked={settings.enabled}
-              disabled={state.saving}
-              onChange={(event) => void state.updateSettings('enabled', event.target.checked)}
-            />
-          }
-          label={memoryUi.projectMemory}
-        />
-        <FormControlLabel
-          control={
-            <Switch
-              checked={settings.learn}
-              disabled={state.saving || !settings.enabled}
-              onChange={(event) => void state.updateSettings('learn', event.target.checked)}
-            />
-          }
-          label={memoryUi.allowTheAgentToRecordLessons}
-        />
+        <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+          <FormControlLabel
+            sx={{ m: 0 }}
+            control={
+              <Switch
+                size="small"
+                checked={settings.enabled}
+                disabled={controlsDisabled}
+                onChange={(event) => void state.updateSettings('enabled', event.target.checked)}
+              />
+            }
+            label={<Typography variant="body2">{memoryUi.projectMemory}</Typography>}
+          />
+          <FormControlLabel
+            sx={{ m: 0 }}
+            control={
+              <Switch
+                size="small"
+                checked={settings.learn}
+                disabled={controlsDisabled || !settings.enabled}
+                onChange={(event) => void state.updateSettings('learn', event.target.checked)}
+              />
+            }
+            label={<Typography variant="body2">{memoryUi.allowTheAgentToRecordLessons}</Typography>}
+          />
+          <Button
+            size="small"
+            onClick={() => {
+              if (onInspect) onInspect(project)
+              else state.toggleExpanded()
+            }}
+            endIcon={
+              onInspect ? <DetailChevronIcon /> : state.expanded ? <CollapseIcon /> : <ExpandIcon />
+            }
+          >
+            {!onInspect && state.expanded ? memoryUi.collapse : memoryUi.viewMemory}
+          </Button>
+        </Stack>
       </Stack>
 
       {state.error && (
@@ -365,21 +430,23 @@ export function ProjectMemoryCard({
         </Alert>
       )}
 
-      <Collapse in={state.expanded} unmountOnExit>
-        <Box sx={{ mt: 1.5 }}>
-          {state.loading && state.snapshot === null ? (
-            <CircularProgress size={20} />
-          ) : state.empty ? (
-            <Typography variant="body2" color="text.secondary">
-              {memoryUi.noMemoryYetWhenEnabledPhiGeneratesA}
-            </Typography>
-          ) : state.snapshot ? (
-            renderMemoryLayers(state.snapshot, state)
-          ) : null}
+      {!onInspect && (
+        <Collapse in={state.expanded} unmountOnExit>
+          <Box sx={{ mt: 1.5, pl: onToggleSelect ? 4 : 0 }}>
+            {state.loading && state.snapshot === null ? (
+              <CircularProgress size={20} />
+            ) : state.empty ? (
+              <Typography variant="body2" color="text.secondary">
+                {memoryUi.noMemoryYetWhenEnabledPhiGeneratesA}
+              </Typography>
+            ) : state.snapshot ? (
+              renderMemoryLayers(state.snapshot, state)
+            ) : null}
 
-          {state.snapshot && !state.empty && renderClearControls(state)}
-        </Box>
-      </Collapse>
+            {state.snapshot && !state.empty && renderClearControls(state)}
+          </Box>
+        </Collapse>
+      )}
     </Box>
   )
 }

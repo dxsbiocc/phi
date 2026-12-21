@@ -44,6 +44,7 @@ import type { PhiAppSettings, PhiAppSettingsPatch } from '../../shared/appSettin
 import type { AppUpdateCheck, AppUpdateDownloadState } from '../../shared/appUpdateTypes'
 import type {
   ProjectMemorySettings,
+  ProjectMemoryBatchClearResult,
   ProjectMemorySnapshot,
   SaveEmpiricalMemoryInput
 } from '../../shared/projectMemoryTypes'
@@ -707,6 +708,7 @@ export interface RendererApi
   generateSessionTitle: (path: string) => Promise<string>
   exportSession: (sessionId: string) => Promise<SessionExportResult | null>
   listProjects: () => Promise<Project[]>
+  reorderProjects: (orderedIds: string[]) => Promise<Project[]>
   pickProjectDirectory: () => Promise<string | null>
   createProject: (
     name: string,
@@ -731,6 +733,10 @@ export interface RendererApi
     }
   ) => Promise<Project>
   updateProjectMemory: (id: string, settings: ProjectMemorySettings) => Promise<Project>
+  updateProjectsMemoryBatch: (
+    ids: string[],
+    patch: Partial<ProjectMemorySettings>
+  ) => Promise<Project[]>
   getProjectMemory: (id: string) => Promise<ProjectMemorySnapshot>
   deleteProjectMemoryLesson: (
     id: string,
@@ -743,6 +749,7 @@ export interface RendererApi
   ) => Promise<ProjectMemorySnapshot>
   deleteProjectMemoryEmpirical: (id: string, entryId: string) => Promise<ProjectMemorySnapshot>
   clearProjectMemory: (id: string) => Promise<ProjectMemorySnapshot>
+  clearProjectsMemoryBatch: (ids: string[]) => Promise<ProjectMemoryBatchClearResult>
   listRemoteHosts: () => Promise<RemoteHostProfile[]>
   listRemoteProjectDirectories: (
     request: RemoteDirectoryListRequest

@@ -78,6 +78,7 @@ export type AppDialogsProps = {
     }
   ) => void
   onProjectUpdated: (project: Project) => void
+  onProjectsUpdated: (updated: readonly Project[]) => void
   onOpenApprovalSession: (path: string) => void
   onRespondToolApproval: (requestId: string, approved: boolean) => Promise<void>
   themeMode: ThemeMode
@@ -89,6 +90,8 @@ export type AppDialogsProps = {
   preventSleepDuringRuns: boolean
   maxConcurrentRuns: number
   nextActionSuggestionsEnabled: boolean
+  projectMemoryEnabled: boolean
+  defaultProjectMemoryEnabled: boolean
   showCompatibleAgents: boolean
   fileOpenConversationLayout: FileOpenConversationLayout
   defaultProjectPermissionMode: PermissionMode
@@ -165,6 +168,7 @@ export default function AppDialogs({
   onUpdateProjectPermissionMode,
   onUpdateProjectDefaults,
   onProjectUpdated,
+  onProjectsUpdated,
   onOpenApprovalSession,
   onRespondToolApproval,
   themeMode,
@@ -176,6 +180,8 @@ export default function AppDialogs({
   preventSleepDuringRuns,
   maxConcurrentRuns,
   nextActionSuggestionsEnabled,
+  projectMemoryEnabled,
+  defaultProjectMemoryEnabled,
   showCompatibleAgents,
   fileOpenConversationLayout,
   defaultProjectPermissionMode,
@@ -277,6 +283,7 @@ export default function AppDialogs({
               void onUpdateProjectDefaults(projectId, defaults)
             }}
             onProjectUpdated={onProjectUpdated}
+            onProjectsUpdated={onProjectsUpdated}
             onOpenApprovalSession={onOpenApprovalSession}
             onRespondApproval={onRespondToolApproval}
             noProjectTaskFolder={noProjectTaskFolder}
@@ -284,6 +291,8 @@ export default function AppDialogs({
             preventSleepDuringRuns={preventSleepDuringRuns}
             maxConcurrentRuns={maxConcurrentRuns}
             nextActionSuggestionsEnabled={nextActionSuggestionsEnabled}
+            projectMemoryEnabled={projectMemoryEnabled}
+            defaultProjectMemoryEnabled={defaultProjectMemoryEnabled}
             showCompatibleAgents={showCompatibleAgents}
             fileOpenConversationLayout={fileOpenConversationLayout}
             defaultProjectPermissionMode={defaultProjectPermissionMode}
@@ -372,6 +381,7 @@ export default function AppDialogs({
           <NewProjectDialog
             open={isNewProjectDialogOpen}
             defaultPermissionMode={defaultProjectPermissionMode}
+            defaultMemoryEnabled={defaultProjectMemoryEnabled}
             onClose={() => setIsNewProjectDialogOpen(false)}
             onPickDirectory={() => rendererApi.pickProjectDirectory()}
             onCreate={onCreateProject}

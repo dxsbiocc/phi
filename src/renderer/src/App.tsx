@@ -665,6 +665,8 @@ function App(): React.JSX.Element {
     preventSleepDuringRuns,
     maxConcurrentRuns,
     nextActionSuggestionsEnabled,
+    projectMemoryEnabled,
+    defaultProjectMemoryEnabled,
     showCompatibleAgents,
     fileOpenConversationLayout,
     defaultProjectPermissionMode,
@@ -731,9 +733,11 @@ function App(): React.JSX.Element {
     updatingPermissionProjectId,
     updatingRemoteProjectId,
     refreshProjects,
+    onReorderProjects,
     onUpdateProjectPermissionMode,
     onUpdateProjectDefaults,
     onProjectUpdated,
+    onProjectsUpdated,
     onUpdateProjectRemoteConnection,
     onUpdateProjectRemoteDefaults
   } = useProjects(showSnackbarError)
@@ -4822,6 +4826,7 @@ function App(): React.JSX.Element {
       onExportSession: onExportSession,
       onStartProjectChat: onStartProjectChatFromSidebar,
       onDeleteProjectEntry: onDeleteProjectEntry,
+      onReorderProjects: onReorderProjects,
       onRefreshProjects: refreshProjects,
       onFetchProjectSessions: onFetchProjectSessions,
       getSessionRuntimeState: getSessionRuntimeState
@@ -4909,6 +4914,7 @@ function App(): React.JSX.Element {
       onExportSession,
       onStartProjectChatFromSidebar,
       onDeleteProjectEntry,
+      onReorderProjects,
       refreshProjects,
       onFetchProjectSessions,
       getSessionRuntimeState
@@ -5255,6 +5261,7 @@ function App(): React.JSX.Element {
           onUpdateProjectPermissionMode={onUpdateProjectPermissionMode}
           onUpdateProjectDefaults={onUpdateProjectDefaults}
           onProjectUpdated={onProjectUpdated}
+          onProjectsUpdated={onProjectsUpdated}
           onOpenApprovalSession={onOpenApprovalSession}
           onRespondToolApproval={handleRespondToolApproval}
           themeMode={themeMode}
@@ -5266,6 +5273,8 @@ function App(): React.JSX.Element {
           preventSleepDuringRuns={preventSleepDuringRuns}
           maxConcurrentRuns={maxConcurrentRuns}
           nextActionSuggestionsEnabled={nextActionSuggestionsEnabled}
+          projectMemoryEnabled={projectMemoryEnabled}
+          defaultProjectMemoryEnabled={defaultProjectMemoryEnabled}
           showCompatibleAgents={showCompatibleAgents}
           fileOpenConversationLayout={fileOpenConversationLayout}
           defaultProjectPermissionMode={defaultProjectPermissionMode}

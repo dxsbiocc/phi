@@ -13,7 +13,7 @@ import {
   Typography
 } from '@mui/material'
 import { alpha, type Theme } from '@mui/material/styles'
-import { GoDownload, GoKebabHorizontal, GoPencil, GoTrash } from 'react-icons/go'
+import { GoDownload, GoKebabHorizontal, GoPencil, GoPin, GoTrash } from 'react-icons/go'
 import { TbSparkles } from 'react-icons/tb'
 import { SessionRenamePanel } from '../../features/session-actions/SessionRenamePanel'
 import { SessionBeaconDot } from '../SessionBeaconDot'
@@ -171,12 +171,14 @@ type SessionRowProps = {
   session: SessionSummary
   runtimeState?: SessionRuntimeState | null
   isActive: boolean
+  isPinned?: boolean
   indent?: boolean
   nowMs?: number
   onSelect: () => void
   onRename: (name: string) => void | Promise<void>
   onDelete: () => void
   onExport?: () => void
+  onTogglePin?: () => void
   compactHoverPreview?: boolean
   onPreviewInteractionChange?: (active: boolean) => void
 }
@@ -234,7 +236,13 @@ function mergedSessionForDisplay({
 }
 
 function sessionRowPropsMatch(left: SessionRowProps, right: SessionRowProps): boolean {
-  if (left.isActive !== right.isActive || left.indent !== right.indent) return false
+  if (
+    left.isActive !== right.isActive ||
+    left.isPinned !== right.isPinned ||
+    left.indent !== right.indent
+  ) {
+    return false
+  }
   if (
     left.compactHoverPreview !== right.compactHoverPreview ||
     left.onPreviewInteractionChange !== right.onPreviewInteractionChange
@@ -247,7 +255,8 @@ function sessionRowPropsMatch(left: SessionRowProps, right: SessionRowProps): bo
     left.onSelect !== right.onSelect ||
     left.onRename !== right.onRename ||
     left.onDelete !== right.onDelete ||
-    left.onExport !== right.onExport
+    left.onExport !== right.onExport ||
+    left.onTogglePin !== right.onTogglePin
   )
     return false
 
@@ -264,12 +273,14 @@ export const SessionRow = memo(function SessionRow({
   session,
   runtimeState,
   isActive,
+  isPinned = false,
   indent,
   nowMs,
   onSelect,
   onRename,
   onDelete,
   onExport,
+  onTogglePin,
   compactHoverPreview = false,
   onPreviewInteractionChange
 }: SessionRowProps): React.JSX.Element {
@@ -468,6 +479,22 @@ export const SessionRow = memo(function SessionRow({
               >
                 {sessionTitle(displaySession)}
               </Typography>
+              {isPinned ? (
+                <Box
+                  component="span"
+                  data-phi-session-pinned="true"
+                  aria-label={navigationCopy.pinnedConversation}
+                  sx={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    flexShrink: 0,
+                    color: 'text.secondary',
+                    opacity: 0.72
+                  }}
+                >
+                  <GoPin aria-hidden size={13} />
+                </Box>
+              ) : null}
             </Box>
           </ListItemButton>
         </Tooltip>
@@ -529,6 +556,18 @@ export const SessionRow = memo(function SessionRow({
           compactHoverPreview ? { zIndex: (theme: Theme) => theme.zIndex.tooltip + 1 } : undefined
         }
       >
+        {onTogglePin ? (
+          <MenuItem
+            sx={sessionMenuItemSx}
+            onClick={() => {
+              closeMenu()
+              onTogglePin()
+            }}
+          >
+            <GoPin aria-hidden size={18} />
+            {isPinned ? navigationCopy.unpinConversation : navigationCopy.pinConversation}
+          </MenuItem>
+        ) : null}
         <MenuItem sx={sessionMenuItemSx} onClick={() => openRename()}>
           <GoPencil aria-hidden size={18} />
           {navigationCopy.rename}
