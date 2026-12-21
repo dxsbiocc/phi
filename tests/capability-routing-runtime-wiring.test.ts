@@ -522,3 +522,171 @@ test('regression: live-resource-prompt resets recommendedKeys when discovery con
     true
   )
 })
+
+test('live-resource-prompt silently refreshes <phi_task_candidates> on task.json read without blocking', () => {
+  const catalog = {
+    generation: 'gen-task-read',
+    installedWrappers: [],
+    catalogPackages: [
+      {
+        type: 'plugin' as const,
+        id: 'mendelian-randomization',
+        title: 'Mendelian Randomization Suite',
+        summary:
+          'Two-sample Mendelian Randomization IVW, weighted median, and MR-Egger sensitivity',
+        executionLocality: 'worker_local' as const
+      },
+      {
+        type: 'plugin' as const,
+        id: 'protein-design',
+        title: 'Protein Design',
+        summary:
+          'Chaperone-aligned protein and small-molecule binder design plugin powered by BioNeMo, ESMFold, RFdiffusion, ProteinMPNN, and AutoDock Vina for de novo design and validation.',
+        executionLocality: 'worker_local' as const
+      },
+      {
+        type: 'skill' as const,
+        id: 'research-provenance',
+        title: 'Research Provenance',
+        summary:
+          'Manage multi-step scientific investigation state, falsifiable hypothesis tracking, end-to-end data-to-claim lineage, cross-literature and cross-modality contradiction detection.',
+        executionLocality: 'worker_local' as const
+      },
+      {
+        type: 'plugin' as const,
+        id: 'metagenomics',
+        title: 'Metagenomics',
+        summary: 'Taxonomic profiling across age cohorts and shotgun microbiome assemblies.',
+        executionLocality: 'worker_local' as const
+      }
+    ]
+  }
+  const handlers = new Map<string, (ev: unknown) => unknown>()
+  const ext = createLiveResourcePromptExtension({
+    snapshot: { personaMarkdown: '', capabilityCatalog: catalog },
+    loader: () => ({ getAgentsFiles: () => ({ agentsFiles: [] }) }) as never,
+    includeSkills: false,
+    dynamicDiscovery: {
+      mode: 'inject',
+      getContext: (prompt) => ({
+        projectId: 'p1',
+        taskGoal: prompt,
+        role: 'main',
+        mode: 'direct',
+        executionHost: 'local',
+        platform: 'darwin',
+        catalogGeneration: 'gen-task-read',
+        permissionVersion: 1,
+        envFingerprint: 'unbound'
+      })
+    }
+  })
+  ext({
+    on: (ev: string, fn: (event: unknown) => unknown) => {
+      handlers.set(ev, fn)
+    }
+  } as never)
+
+  const beforeStart = handlers.get('before_agent_start')!
+  const onToolResult = handlers.get('tool_result')!
+  assert.ok(
+    onToolResult,
+    'inject mode must register tool_result handler for silent task-file discovery'
+  )
+
+  // Turn 1: generic "Read task.json" prompt produces no L1 candidates
+  const turn1 = beforeStart({
+    systemPrompt: ['base'],
+    prompt: 'Read task.json and complete the task it defines.'
+  }) as { systemPrompt: string[] }
+  assert.equal(
+    turn1.systemPrompt.some((b) => b.includes('<phi_task_candidates')),
+    false
+  )
+
+  // Reading an unrelated task.json (e.g. pygam GAM or sklearn stacked ensemble) returns undefined (zero noise)
+  const gamRead = onToolResult({
+    toolName: 'read',
+    isError: false,
+    input: { path: 'task.json' },
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify({
+          id: 'b-8-8',
+          question:
+            'Fit a Generalized Additive Model (GAM) using pygam to predict blood pressure from age, BMI, and exercise.'
+        })
+      }
+    ]
+  })
+  assert.equal(gamRead, undefined)
+
+  const stackingRead = onToolResult({
+    toolName: 'read',
+    isError: false,
+    input: { path: 'task.json' },
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify({
+          id: 'b-8-7',
+          question:
+            'Build a stacked ensemble model using sklearn LASSO, Random Forest, XGBoost, and Ridge regression with 5-fold cross-validation and MAE.'
+        })
+      }
+    ]
+  })
+  assert.equal(
+    stackingRead,
+    undefined,
+    'b-8-7 stacked ensemble task.json must NOT inject protein-design or research-provenance'
+  )
+
+  // Reading a matching task.json silently returns <phi_task_candidates> via additionalContext
+  const mrRead = onToolResult({
+    toolName: 'read',
+    isError: false,
+    input: { path: '/workspace/task.json' },
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify({
+          id: 'mr-1',
+          question: 'Run two-sample Mendelian Randomization using IVW and MR-Egger sensitivity.'
+        })
+      }
+    ]
+  }) as { additionalContext?: string } | undefined
+  assert.ok(
+    mrRead?.additionalContext?.includes('<phi_task_candidates') &&
+      mrRead.additionalContext.includes('mendelian-randomization'),
+    `expected silent <phi_task_candidates> for mendelian-randomization, got: ${JSON.stringify(mrRead)}`
+  )
+
+  // Re-reading the same task.json is deduplicated by recommendedKeys
+  const mrReRead = onToolResult({
+    toolName: 'read',
+    isError: false,
+    input: { path: '/workspace/task.json' },
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify({
+          id: 'mr-1',
+          question: 'Run two-sample Mendelian Randomization using IVW and MR-Egger sensitivity.'
+        })
+      }
+    ]
+  })
+  assert.equal(mrReRead, undefined)
+
+  // Reading regular non-task files never triggers discovery
+  const dataRead = onToolResult({
+    toolName: 'read',
+    isError: false,
+    input: { path: 'data/mendelian_randomization_gwas.csv' },
+    content: [{ type: 'text', text: 'Mendelian Randomization IVW MR-Egger' }]
+  })
+  assert.equal(dataRead, undefined)
+})

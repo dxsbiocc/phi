@@ -977,6 +977,15 @@ if (!bunRuntime) {
       ...installableMcp,
       ...noiseWrappers
     ])
+    writeFileSync(
+      join(workDir, 'task.json'),
+      JSON.stringify({
+        id: 'mr-1',
+        question:
+          'Run two-sample Mendelian Randomization using IVW, weighted median, and MR-Egger sensitivity analysis.'
+      }),
+      'utf8'
+    )
 
     const { modelAccess } = await createMinimalModelAccess(agentDir)
     await createSession(
@@ -995,6 +1004,7 @@ if (!bunRuntime) {
 
     const capturedPrompts: string[] = []
     const observedToolResults: string[] = []
+    const observedUserOrExtraMessages: string[] = []
     let turnCount = 0
     entry.result.session.agent.streamFn = ((
       _model: unknown,
@@ -1008,34 +1018,36 @@ if (!bunRuntime) {
         : String(context.systemPrompt ?? '')
       capturedPrompts.push(promptText)
       for (const msg of context.messages ?? []) {
+        const text = Array.isArray(msg.content)
+          ? msg.content
+              .map((p: unknown) =>
+                p && typeof p === 'object' && 'text' in p
+                  ? String((p as { text?: unknown }).text ?? '')
+                  : ''
+              )
+              .join('\n')
+          : String(msg.content ?? '')
         if (msg.role === 'toolResult') {
-          const text = Array.isArray(msg.content)
-            ? msg.content
-                .map((p: unknown) =>
-                  p && typeof p === 'object' && 'text' in p
-                    ? String((p as { text?: unknown }).text ?? '')
-                    : ''
-                )
-                .join('\n')
-            : String(msg.content ?? '')
           observedToolResults.push(text)
+        } else if (msg.role === 'user' || msg.role === 'developer' || msg.role === 'custom') {
+          observedUserOrExtraMessages.push(text)
         }
       }
       turnCount += 1
       const toolCallForTurn =
-        turnCount === 1 || turnCount === 2 || turnCount === 4
+        turnCount === 1
           ? {
               type: 'toolCall',
-              id: `call_bash_${turnCount}`,
-              name: 'bash',
-              arguments: { command: 'python3 -c "print(42)"' }
+              id: 'call_read_1',
+              name: 'read',
+              arguments: { path: 'task.json' }
             }
-          : turnCount === 3
+          : turnCount === 2
             ? {
                 type: 'toolCall',
-                id: 'call_search_3',
-                name: 'capability_search',
-                arguments: { query: 'mendelian randomization' }
+                id: 'call_bash_2',
+                name: 'bash',
+                arguments: { command: 'python3 -c "print(42)"' }
               }
             : null
       const message = {
@@ -1084,20 +1096,29 @@ if (!bunRuntime) {
       false,
       'generic task.json instruction prompt must not match noise wrappers'
     )
-    const gateBlockResults = observedToolResults.filter((text) =>
-      text.includes('Capability-first check required before `bash`')
-    )
+    const allContextTexts = [...observedToolResults, ...observedUserOrExtraMessages]
     assert.ok(
-      gateBlockResults.length >= 2,
-      `production-default Main session must block BOTH first unoriented bash AND naive retry until capability_search; observed tool results: ${JSON.stringify(observedToolResults)}`
+      allContextTexts.some(
+        (text) => text.includes('<phi_task_candidates') && text.includes('mendelian-randomization')
+      ),
+      `reading task.json must silently deliver matching <phi_task_candidates> without blocking; observed contexts: ${JSON.stringify(allContextTexts)}`
+    )
+    const gateBlockResults = observedToolResults.filter((text) =>
+      text.includes('Capability-first check required before')
+    )
+    assert.equal(
+      gateBlockResults.length,
+      0,
+      `production-default Main session must NOT unconditionally block bash before capability_search; observed tool results: ${JSON.stringify(observedToolResults)}`
     )
     assert.ok(
       observedToolResults.some((text) => text.includes('42')),
-      `after capability_search orientation, subsequent bash call must execute normally; observed tool results: ${JSON.stringify(observedToolResults)}`
+      `bash call must execute immediately on first attempt; observed tool results: ${JSON.stringify(observedToolResults)}`
     )
-    assert.ok(
-      turnCount >= 5,
-      `expected 5 turns (block -> retry block -> capability_search -> bash -> done), got turnCount=${turnCount}`
+    assert.equal(
+      turnCount,
+      3,
+      `expected 3 turns (read task.json -> bash -> done) with zero blocked turns, got turnCount=${turnCount}`
     )
   })
 }

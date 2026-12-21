@@ -440,6 +440,20 @@ export function analyzePreparedCapabilityMatch(
   }
 
   const plans = prepared.asciiPlans ?? prepared.asciiTokens.map(buildAsciiTokenPlan)
+  // Count root whitespace-separated non-generic query units so a single hyphenated term
+  // (e.g. "rna-seq" expanded into ["rna-seq", "rnaseq", "rna"]) is counted as 1 unit, not 3.
+  const rootAsciiWords = prepared.trimmed
+    .toLowerCase()
+    .split(/\s+/u)
+    .map((w) => w.replace(/^[^a-z0-9]+|[^a-z0-9]+$/gu, ''))
+    .filter(
+      (w) =>
+        w.length >= 2 &&
+        /^[a-z0-9]/u.test(w) &&
+        !HARD_STOP_WORDS.has(w) &&
+        !GENERIC_SUPPORT_WORDS.has(w)
+    )
+  const totalDistinctiveQueryUnits = prepared.cjkPhrases.length + rootAsciiWords.length
   for (let i = 0; i < plans.length; i += 1) {
     const plan = plans[i]!
     if (plan.isGeneric) {
@@ -455,6 +469,17 @@ export function analyzePreparedCapabilityMatch(
   }
 
   if (exactIdBonus === 0 && distinctiveMatchedUnits === 0) return ZERO_MATCH_DETAIL
+  // Reject incidental single-word prose-summary-only hits on multi-term queries
+  // (e.g. "cross" or "validation" matching unrelated plugins on a 10-word ML query).
+  if (
+    exactIdBonus === 0 &&
+    !matchedId &&
+    !matchedTitleOrMeta &&
+    totalDistinctiveQueryUnits >= 3 &&
+    distinctiveMatchedUnits === 1
+  ) {
+    return ZERO_MATCH_DETAIL
+  }
   const supportScore =
     distinctiveRawScore > 0
       ? Math.min(genericRawScore * 0.35, distinctiveRawScore * 0.5)

@@ -565,6 +565,13 @@ export function discoverTaskCapabilities(options: {
   const directTokenSet = new Set(filteredDirectTokens)
   const preferredSet = new Set((context.preferredIds ?? []).map((id) => id.toLowerCase()))
   const bm25Index = buildCatalogBm25Index(uniqueCatalog, catalog)
+  const compoundSubsegmentSet = new Set<string>()
+  for (const segs of compoundSegments.values()) {
+    for (const seg of segs) compoundSubsegmentSet.add(seg)
+  }
+  const queryUnitCount =
+    filteredDirectTokens.filter((tok) => !compoundSubsegmentSet.has(tok)).length +
+    matchedSynonymGroups.length
   const activeCompoundTokens = filteredDirectTokens.filter(
     (tok) => compoundSegments.has(tok) && bm25Index.postings.has(tok)
   )
@@ -733,8 +740,9 @@ export function discoverTaskCapabilities(options: {
     // Weak workspace data-fingerprint recall (capped at +16 so explicit prompt tokens always dominate).
     // Generic tabular extensions (.csv/.tsv/etc.) only act as a tie-breaker (+6) when the prompt
     // already matched a capability token, preventing unrelated prompts from spamming tabular tools.
+    let workspaceExtBonus = 0
     if (workspaceExts.length > 0 && !PURE_CHITCHAT_RE.test(context.taskGoal)) {
-      matchScore += scoreWorkspaceExtensionBonus({
+      workspaceExtBonus = scoreWorkspaceExtensionBonus({
         workspaceExts,
         entryInputs: new Set(
           (entry.inputs ?? []).map((inputExt) => inputExt.toLowerCase().replace(/^\./, ''))
@@ -748,6 +756,7 @@ export function discoverTaskCapabilities(options: {
         tagText,
         matchedBy
       })
+      matchScore += workspaceExtBonus
     }
 
     if (stageCheck.matchedHint && !matchedBy.includes(stageCheck.matchedHint)) {
@@ -755,8 +764,31 @@ export function discoverTaskCapabilities(options: {
     }
     matchScore += stageCheck.delta
 
-    // Low-confidence filter: zero candidates is a valid result (§4.2)
+    // Low-confidence filter: zero candidates is a valid result (§4.2).
+    // Also reject incidental single-word prose-summary-only hits on multi-term queries
+    // so L1 discovery stays aligned with L2 `capability_search` weak-hit filtering.
     if (matchScore < 6) continue
+    if (
+      !exactIdMatched &&
+      exactMatchedAliases.size === 0 &&
+      !stageCheck.matchedHint &&
+      workspaceExtBonus === 0 &&
+      queryUnitCount >= 3 &&
+      matchedBy.length === 1
+    ) {
+      const onlyHit = matchedBy[0]!.toLowerCase()
+      const hitRe = isPureAsciiTerm(onlyHit)
+        ? new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(onlyHit)}(?:$|[^a-z0-9])`, 'u')
+        : undefined
+      const matchesField = (field: string): boolean =>
+        hitRe ? hitRe.test(field) : field.includes(onlyHit)
+      const matchedStructured =
+        matchesField(idLower) ||
+        matchesField(titleLower) ||
+        matchesField(aliasText) ||
+        matchesField(tagText)
+      if (!matchedStructured) continue
+    }
 
     const prefBonus = preferredSet.has(idLower) ? 15 : 0
     const availBonus = AVAILABILITY_RANK_BONUS[avail.availability]

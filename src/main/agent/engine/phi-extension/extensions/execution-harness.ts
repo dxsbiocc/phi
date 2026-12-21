@@ -256,7 +256,8 @@ class HarnessTracker {
     this.totalContinuations = 0
     this.loopGuard.reset()
     this.pollingBreaker.reset()
-    this.capabilityOrientationGate.reset()
+    // CapabilityOrientationGate is session-scoped so retries, "continue", and follow-up
+    // debugging turns never re-nudge already-dismissed capabilities.
     if (!this.sharedEvidenceStore) {
       this.evidenceStore = new ExecutionEvidenceStore()
     }
@@ -485,7 +486,7 @@ class HarnessTracker {
         activeTools,
         planModeActive: this.isPlanModeActive?.(ctx) === true,
         isOfficialScriptTool: Boolean(this.resolveScriptToolSkill?.(effectiveToolName)),
-        turnKey: this.turnSeq,
+        turnKey: `${this.runSequence}:${this.turnSeq}`,
         wrapperSupported: this.wrapperSupported
       })
       if (orientationBlock) {
@@ -580,8 +581,7 @@ class HarnessTracker {
     this.capabilityOrientationGate.observeToolResult(
       effectiveToolName,
       effectiveArgs,
-      Boolean(this.resolveScriptToolSkill?.(effectiveToolName)),
-      { toolCallId: event.toolCallId, resultText, isError: event.isError }
+      Boolean(this.resolveScriptToolSkill?.(effectiveToolName))
     )
     const details = (event as { details?: unknown }).details
     const isBackground = isBackgroundToolInvocation(

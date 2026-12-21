@@ -37,7 +37,9 @@ export const GENERIC_SUPPORT_WORDS = new Set(
     'conversion report reports table tables matrix matrices parse parser name names list lists ' +
     'group groups control controls test tests study studies source sources model models score ' +
     'scores value values type types status summary update create build prepare preprocess ' +
-    'upgrade download annotation annotations general primary default'
+    'upgrade download annotation annotations general primary default cross validation validate ' +
+    'method methods feature features selection verify verification evaluate evaluation performance ' +
+    'metric metrics multi step'
   ).split(' ')
 )
 

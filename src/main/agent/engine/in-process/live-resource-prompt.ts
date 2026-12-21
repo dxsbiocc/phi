@@ -35,6 +35,9 @@ import {
 const LIVE_RESOURCE_PREFIX = '<phi_live_resource_snapshot>'
 const CAPABILITY_HINT_PREFIX = '<phi_capability_hint>'
 const TASK_CANDIDATES_PREFIX = '<phi_task_candidates'
+const TASK_SPEC_BASENAME_RE =
+  /^(?:task|prompt|instructions?|brief|spec|readme)\.(?:json|ya?ml|md|txt)$/i
+const MAX_TASK_SPEC_DISCOVERY_CHARS = 2_000
 const EMBEDDED_PHI_AGENTS_BLOCK = /<phi_agents>[\s\S]*?<\/phi_agents>\s*/g
 const EMBEDDED_CAPABILITY_HINT_BLOCK = /<phi_capability_hint>[\s\S]*?<\/phi_capability_hint>\s*/g
 const EMBEDDED_TASK_CANDIDATES_BLOCK =
@@ -662,6 +665,41 @@ export function toCatalogEntriesFromSnapshot(
 }
 
 /** Adds one replaceable, byte-stable resource block while preserving OMP's per-turn memory/policy prompt. */
+function extractReadPathFromInput(input: unknown): string {
+  if (!input || typeof input !== 'object') return ''
+  const record = input as Record<string, unknown>
+  const raw =
+    typeof record.path === 'string'
+      ? record.path
+      : typeof record.file_path === 'string'
+        ? record.file_path
+        : ''
+  return raw.trim()
+}
+
+function isTaskSpecReadPath(filePath: string): boolean {
+  if (!filePath || filePath.startsWith('skill://')) return false
+  // Strip optional line-range suffix like `task.json:1-40`
+  const withoutRange = filePath.replace(/:\d+(?:-\d+)?$/, '')
+  const base = withoutRange.split(/[\\/]/).pop() ?? ''
+  return TASK_SPEC_BASENAME_RE.test(base)
+}
+
+function extractToolResultText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter(
+      (part): part is { type: 'text'; text: string } =>
+        Boolean(part) &&
+        typeof part === 'object' &&
+        (part as { type?: unknown }).type === 'text' &&
+        typeof (part as { text?: unknown }).text === 'string'
+    )
+    .map((part) => part.text)
+    .join('\n')
+}
+
 export function createLiveResourcePromptExtension(options: {
   snapshot: SessionResourceSnapshot
   loader(): DefaultResourceLoader | undefined
@@ -693,6 +731,61 @@ export function createLiveResourcePromptExtension(options: {
   const diagnostics = options.diagnostics ?? getDefaultCapabilityDiagnostics()
 
   return (pi) => {
+    // Silent proactive L1 discovery refresh when the agent reads a task specification file
+    // (e.g. `task.json`, `instructions.md`) after a generic user prompt ("Read task.json...").
+    // Delivers high-confidence `<phi_task_candidates>` via `additionalContext` with zero
+    // blocked tool calls and zero extra LLM turns.
+    if (options.dynamicDiscovery && options.dynamicDiscovery.mode !== 'shadow') {
+      pi.on('tool_result', (event) => {
+        if (!options.dynamicDiscovery || options.dynamicDiscovery.mode === 'shadow')
+          return undefined
+        if (event.toolName !== 'read' || event.isError === true) return undefined
+        const readPath = extractReadPathFromInput(event.input)
+        if (!isTaskSpecReadPath(readPath)) return undefined
+        if (cachedCatalogEntries.length === 0) return undefined
+        const rawText = extractToolResultText(event.content).trim()
+        if (!rawText) return undefined
+        const boundedPrompt = rawText.slice(0, MAX_TASK_SPEC_DISCOVERY_CHARS)
+        const discoveryContext = options.dynamicDiscovery.getContext(boundedPrompt)
+        if (!discoveryContext) return undefined
+        const discStart = nowHighResMs()
+        const delivery = discoverTaskCapabilities({
+          catalog: cachedCatalogEntries,
+          context: discoveryContext,
+          mode: 'inject',
+          maxCandidates: options.dynamicDiscovery.maxCandidates,
+          alreadyRecommendedKeys: recommendedKeys
+        })
+        const discMs = Math.max(0, nowHighResMs() - discStart)
+        recordCapabilityDiagnostic(
+          {
+            kind: 'task_discovery',
+            contextKey: delivery.contextKey,
+            catalogGeneration: delivery.catalogGeneration,
+            mode: 'inject',
+            retrievedCount: delivery.retrieved.length,
+            deliveredCount: delivery.delivered.length,
+            truncatedCount: delivery.truncatedByBudget.length,
+            deliveredIds: delivery.delivered.map((d) => d.capability.id),
+            durationMs: discMs
+          },
+          diagnostics
+        )
+        options.dynamicDiscovery.onDelivery?.(delivery)
+        if (!delivery.injectedBlock) return undefined
+        delivery.delivered.forEach((item) => {
+          recommendedKeys.add(
+            buildDiscoveryDeliveryDedupKey(
+              item.canonicalKey,
+              discoveryContext,
+              item.contractVerificationPending ? 'pending' : 'verified'
+            )
+          )
+        })
+        return { additionalContext: delivery.injectedBlock }
+      })
+    }
+
     pi.on('before_agent_start', (event) => {
       const loader = options.loader()
       if (!loader) return undefined

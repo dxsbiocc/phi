@@ -7,6 +7,7 @@ import {
   isExecutableScriptPath,
   isReadOnlyShellInspection
 } from '../src/main/agent/engine/phi-extension/lib/capability-orientation-gate'
+import { isReadOnlyBashProbe } from '../src/main/agent/engine/phi-extension/lib/polling-breaker'
 import { createExecutionHarnessExtension } from '../src/main/agent/engine/phi-extension/extensions/execution-harness'
 
 const FULL_ACTIVE_TOOLS = new Set([
@@ -16,7 +17,9 @@ const FULL_ACTIVE_TOOLS = new Set([
   'bash',
   'eval',
   'notebook_exec',
+  'env_request',
   'capability_search',
+  'capability_install',
   'Wrapper',
   'Visualization',
   'General'
@@ -38,7 +41,7 @@ describe('CapabilityOrientationGate', () => {
     assert.equal(isExecutableScriptPath('notes.txt'), false)
   })
 
-  it('distinguishes read-only shell probes from mutating or compute commands', () => {
+  it('distinguishes read-only shell probes from mutating or compute commands (including quoted [S]TAR-avx2)', () => {
     assert.equal(isReadOnlyShellInspection('bash', { command: 'ls -la data/fastq' }), true)
     assert.equal(
       isReadOnlyShellInspection('bash', { command: 'zcat data/fastq/s1_R1.fastq.gz | head -n 8' }),
@@ -50,13 +53,38 @@ describe('CapabilityOrientationGate', () => {
       true
     )
     assert.equal(
+      isReadOnlyShellInspection('bash', { command: 'gzip -c -d sample.fastq.gz | head -4' }),
+      true
+    )
+    assert.equal(
+      isReadOnlyShellInspection('bash', {
+        command: 'nice -n 10 timeout -k 5 30 gzip --test sample.fastq.gz'
+      }),
+      true
+    )
+    // gzip -d mutates in-place; gzip -t is allowed for shell inspection but NOT bash probe (zcat not in PROBE_BASH_BINARIES)
+    assert.equal(isReadOnlyShellInspection('bash', { command: 'gzip -d sample.fastq.gz' }), false)
+    assert.equal(isReadOnlyBashProbe('bash', { command: 'gzip -t sample.fastq.gz' }), false)
+    assert.equal(
       isReadOnlyShellInspection('bash', {
         command:
           'for f in data/fastq/*/*.fastq.gz; do echo "== $f"; ls -l "$f" | awk \'{print $5}\'; timeout 30 gzip -t "$f" 2>&1 | head -2; echo "exit=$?"; done; which squeue sinfo sbatch 2>/dev/null; cat scripts/fastq_status.py | head -60'
       }),
       true
     )
+    // Regression from session 649c09e6: quoted `[S]TAR-avx2` must NOT false-match `\btar\b`
+    const statusCheckCommand =
+      "cd /data2/dengxsh/phi-study/Fig2/Fig2A; date; echo '--- STAR progress ---'; tail -2 results/upstream/starsolo/Adult/Adult.Log.progress.out 2>/dev/null; pgrep -af '[f]asterq-dump' | head -4; ps -eo pid,etime,pcpu,pmem,cmd | grep -E '[S]TAR-avx2' | head -4"
+    assert.equal(isReadOnlyShellInspection('bash', { command: statusCheckCommand }), true)
+    assert.equal(
+      isReadOnlyBashProbe('bash', {
+        command: "ps -eo pid,etime,cmd | grep -E '[S]TAR-avx2' | head -4"
+      }),
+      true
+    )
+    assert.equal(isReadOnlyBashProbe('bash', { command: 'echo "t=$(date)" && ls -lh data/' }), true)
 
+    // Real mutations and compute commands remain non-readonly
     assert.equal(
       isReadOnlyShellInspection('bash', { command: 'STAR --soloType CB_UMI_Simple' }),
       false
@@ -76,6 +104,27 @@ describe('CapabilityOrientationGate', () => {
       false
     )
     assert.equal(isReadOnlyShellInspection('bash', { command: 'mkdir -p results/starsolo' }), false)
+    assert.equal(
+      isReadOnlyShellInspection('bash', { command: "sed -i 's/a/b/g' analysis.py" }),
+      false
+    )
+    assert.equal(
+      isReadOnlyShellInspection('bash', { command: "sed --in-place=.bak 's/a/b/g' analysis.py" }),
+      false
+    )
+    assert.equal(
+      isReadOnlyShellInspection('bash', { command: 'curl --output=out.tsv https://example.org' }),
+      false
+    )
+    assert.equal(
+      isReadOnlyShellInspection('bash', { command: 'curl -oout.tsv https://example.org' }),
+      false
+    )
+    assert.equal(
+      isReadOnlyShellInspection('bash', { command: 'find tmp/ -name "*.tmp" -delete' }),
+      false
+    )
+    assert.equal(isReadOnlyShellInspection('bash', { command: 'echo $(rm -rf /tmp/foo)' }), false)
   })
 
   it('classifies eval, notebook_exec, non-readonly bash, and script writes as execution boundary', () => {
@@ -100,15 +149,23 @@ describe('CapabilityOrientationGate', () => {
     assert.equal(isCodeExecutionOrScriptWriteBoundary('bash', { command: 'ls -la data/' }), false)
   })
 
-  it('blocks unoriented execution/script/env_request retries until real orientation (with unadvertised safety valve)', () => {
+  it('never hard-blocks bash, eval, write, or env_request (before or after capability_search)', () => {
     const gate = new CapabilityOrientationGate()
     assert.equal(gate.getState(), 'pending')
 
-    // Read-only and non-script writes pass through without unlocking
     assert.equal(
       gate.beforeToolCall({
         toolName: 'bash',
-        args: { command: 'ls -la data/fastq' },
+        args: { command: 'python3 -c "import pygam; print(pygam.__version__)"' },
+        activeTools: FULL_ACTIVE_TOOLS,
+        turnKey: 1
+      }),
+      undefined
+    )
+    assert.equal(
+      gate.beforeToolCall({
+        toolName: 'eval',
+        args: { language: 'py', code: 'import pandas as pd; print(pd.__version__)' },
         activeTools: FULL_ACTIVE_TOOLS,
         turnKey: 1
       }),
@@ -117,227 +174,37 @@ describe('CapabilityOrientationGate', () => {
     assert.equal(
       gate.beforeToolCall({
         toolName: 'write',
-        args: { path: 'samplesheet.csv', content: 'sample,fastq_1\n' },
-        activeTools: FULL_ACTIVE_TOOLS,
-        turnKey: 1
-      }),
-      undefined
-    )
-    assert.equal(gate.getState(), 'pending')
-
-    // First attempt to write an executable script is blocked with no retry loophole
-    const firstBlock = gate.beforeToolCall({
-      toolName: 'write',
-      args: { path: 'scripts/run_starsolo_sample.sh', content: '#!/bin/bash\nSTAR ...' },
-      activeTools: FULL_ACTIVE_TOOLS,
-      turnKey: 1
-    })
-    assert.ok(firstBlock?.block)
-    assert.match(firstBlock.reason, /capability_search/)
-    assert.equal(firstBlock.reason.includes('retry this call directly'), false)
-    assert.equal(gate.getState(), 'prompted')
-
-    // Retrying on turn 2 and turn 3 stays blocked instead of bypassing
-    const retryTurn2 = gate.beforeToolCall({
-      toolName: 'write',
-      args: { path: 'scripts/run_starsolo_sample.sh', content: '#!/bin/bash\nSTAR ...' },
-      activeTools: FULL_ACTIVE_TOOLS,
-      turnKey: 2
-    })
-    assert.equal(retryTurn2?.block, true)
-    assert.equal(gate.getState(), 'prompted')
-
-    const retryTurn3 = gate.beforeToolCall({
-      toolName: 'env_request',
-      args: { packages: ['TwoSampleMR'] },
-      activeTools: FULL_ACTIVE_TOOLS,
-      turnKey: 3
-    })
-    assert.equal(retryTurn3?.block, true)
-    assert.equal(gate.getState(), 'prompted')
-
-    // Unadvertised safety valve unlocks on the 4th ignored turn so weak models cannot deadlock
-    const safetyValveTurn4 = gate.beforeToolCall({
-      toolName: 'write',
-      args: { path: 'scripts/run_starsolo_sample.sh', content: '#!/bin/bash\nSTAR ...' },
-      activeTools: FULL_ACTIVE_TOOLS,
-      turnKey: 4
-    })
-    assert.equal(safetyValveTurn4, undefined)
-    assert.equal(gate.getState(), 'oriented')
-
-    // Subsequent eval / bash / notebook_exec calls pass with zero overhead
-    assert.equal(
-      gate.beforeToolCall({
-        toolName: 'eval',
-        args: { code: 'print(1)' },
-        activeTools: FULL_ACTIVE_TOOLS,
-        turnKey: 5
-      }),
-      undefined
-    )
-  })
-
-  it('nudges once on env_request or script write when capability_search returned an installable official plugin', () => {
-    const gate = new CapabilityOrientationGate()
-
-    // Agent calls capability_search and receives an installable official plugin
-    assert.equal(
-      gate.beforeToolCall({
-        toolName: 'capability_search',
-        args: { query: 'mendelian randomization' },
-        activeTools: FULL_ACTIVE_TOOLS,
-        turnKey: 1
-      }),
-      undefined
-    )
-    assert.equal(gate.getState(), 'oriented')
-    gate.observeToolResult('capability_search', { query: 'mendelian randomization' }, false, {
-      resultText: JSON.stringify({
-        candidates: [
-          {
-            name: 'plugin:mendelian-randomization',
-            kind: 'plugin',
-            installed: false,
-            enabled: false,
-            candidateId: 'official:plugin:mendelian-randomization'
-          }
-        ]
-      })
-    })
-
-    // Lightweight bash / eval is NOT re-blocked
-    assert.equal(
-      gate.beforeToolCall({
-        toolName: 'bash',
-        args: { command: 'python3 -c "print(1)"' },
+        args: { path: 'run_gam.py', content: 'from pygam import LinearGAM' },
         activeTools: FULL_ACTIVE_TOOLS,
         turnKey: 2
       }),
       undefined
     )
 
-    // Skipping plugin install to call env_request triggers a one-time targeted nudge naming the plugin
-    const nudge = gate.beforeToolCall({
-      toolName: 'env_request',
-      args: { packages: ['TwoSampleMR'] },
-      activeTools: FULL_ACTIVE_TOOLS,
-      turnKey: 3
-    })
-    assert.equal(nudge?.block, true)
-    assert.match(nudge?.reason ?? '', /plugin:mendelian-randomization/)
-    assert.match(nudge?.reason ?? '', /official:plugin:mendelian-randomization/)
-
-    // Parallel script write in the same turn stays blocked
-    const parallelNudge = gate.beforeToolCall({
-      toolName: 'write',
-      args: { path: 'run_mr.R', content: 'library(TwoSampleMR)' },
-      activeTools: FULL_ACTIVE_TOOLS,
-      turnKey: 3
-    })
-    assert.equal(parallelNudge?.block, true)
-
-    // Next turn retry unlocks cleanly (never loops)
+    // Even after capability_search returns installable plugins, env_request is never hard-blocked
     assert.equal(
       gate.beforeToolCall({
-        toolName: 'env_request',
-        args: { packages: ['TwoSampleMR'] },
-        activeTools: FULL_ACTIVE_TOOLS,
-        turnKey: 4
-      }),
-      undefined
-    )
-
-    // If agent calls capability_install (even if user denies it), never nudge again
-    const gate2 = new CapabilityOrientationGate()
-    gate2.beforeToolCall({
-      toolName: 'capability_search',
-      args: { query: 'spatial' },
-      activeTools: FULL_ACTIVE_TOOLS,
-      turnKey: 1
-    })
-    gate2.observeToolResult('capability_search', { query: 'spatial' }, false, {
-      resultText: JSON.stringify({
-        candidates: [
-          {
-            name: 'plugin:spatial-transcriptomics',
-            kind: 'plugin',
-            installed: false,
-            enabled: false,
-            candidateId: '9c79027c-cfe3-443c-a3c5-95467354fc5e'
-          }
-        ]
-      })
-    })
-    gate2.beforeToolCall({
-      toolName: 'capability_install',
-      args: { candidateId: 'official:plugin:spatial-transcriptomics', reason: 'spatial analysis' },
-      activeTools: FULL_ACTIVE_TOOLS,
-      turnKey: 2
-    })
-    gate2.observeToolResult(
-      'capability_install',
-      { candidateId: 'official:plugin:spatial-transcriptomics' },
-      false,
-      { isError: true, resultText: 'User denied installation' }
-    )
-    assert.equal(
-      gate2.beforeToolCall({
-        toolName: 'write',
-        args: { path: 'analyze.py', content: 'import scanpy' },
+        toolName: 'capability_search',
+        args: { query: 'Cox regression survival' },
         activeTools: FULL_ACTIVE_TOOLS,
         turnKey: 3
       }),
       undefined
     )
-  })
-
-  it('unlocks immediately when agent checks official capabilities first', () => {
-    const cases: Array<{ toolName: string; args: unknown; isOfficialScriptTool?: boolean }> = [
-      { toolName: 'capability_search', args: { query: 'scrnaseq' } },
-      { toolName: 'Wrapper', args: { wrapper: 'nf-core/workflows/scrnaseq' } },
-      { toolName: 'read', args: { path: 'skill://single-cell-qc' } },
-      { toolName: 'Visualization', args: { prompt: 'plot UMAP' } },
-      { toolName: 'mcp__pubmed__search', args: { query: 'STARsolo' } },
-      { toolName: 'custom_skill_tool', args: {}, isOfficialScriptTool: true }
-    ]
-
-    for (const tc of cases) {
-      const gate = new CapabilityOrientationGate()
-      assert.equal(
-        gate.beforeToolCall({
-          toolName: tc.toolName,
-          args: tc.args,
-          activeTools: FULL_ACTIVE_TOOLS,
-          isOfficialScriptTool: tc.isOfficialScriptTool
-        }),
-        undefined
-      )
-      assert.equal(gate.getState(), 'oriented', `expected ${tc.toolName} to unlock gate`)
-      assert.equal(
-        gate.beforeToolCall({
-          toolName: 'bash',
-          args: { command: 'python3 postprocess.py' },
-          activeTools: FULL_ACTIVE_TOOLS
-        }),
-        undefined
-      )
-    }
-
-    // General subagent does NOT count as official specialized capability orientation
-    const generalGate = new CapabilityOrientationGate()
+    assert.equal(gate.getState(), 'oriented')
+    gate.observeToolResult('capability_search', { query: 'Cox regression survival' }, false)
     assert.equal(
-      generalGate.beforeToolCall({
-        toolName: 'General',
-        args: { prompt: 'do it' },
-        activeTools: FULL_ACTIVE_TOOLS
+      gate.beforeToolCall({
+        toolName: 'env_request',
+        args: { packages: ['lifelines'] },
+        activeTools: FULL_ACTIVE_TOOLS,
+        turnKey: 4
       }),
       undefined
     )
-    assert.equal(generalGate.getState(), 'pending')
   })
 
-  it('resets per user_prompt in createExecutionHarnessExtension but NOT on background wakeups or continuations', () => {
+  it('tracks session orientation across user_prompt retries without blocking', () => {
     type Handler = (event: unknown, ctx?: unknown) => unknown
     const handlers = new Map<string, Handler>()
     const pi = {
@@ -353,124 +220,31 @@ describe('CapabilityOrientationGate', () => {
     const beforeStart = handlers.get('before_agent_start')!
     const toolCall = handlers.get('tool_call')!
 
-    // User turn 1: starts pending -> first non-readonly bash blocked once
-    beforeStart({ prompt: '对 data/fastq 做 10x 单细胞定量' })
-    const blocked1 = toolCall({
-      toolCallId: 'c1',
-      toolName: 'bash',
-      input: { command: 'STAR --soloType CB_UMI_Simple' }
-    }) as { block?: boolean; reason?: string } | undefined
-    assert.equal(blocked1?.block, true)
-
-    // Agent calls capability_search -> unlocks
+    beforeStart({ prompt: 'Read task.json and complete the task' })
+    assert.equal(
+      toolCall({
+        toolCallId: 'c1',
+        toolName: 'bash',
+        input: { command: 'python3 -c "import pygam"' }
+      }),
+      undefined
+    )
+    beforeStart({ prompt: '继续' })
     assert.equal(
       toolCall({
         toolCallId: 'c2',
-        toolName: 'capability_search',
-        input: { query: 'STARsolo' }
+        toolName: 'bash',
+        input: { command: "sed -i 's/, n_batches=1//g' cox_lasso_analysis.py" }
       }),
       undefined
     )
-
-    // Background wakeup must NOT reset oriented state
-    beforeStart({ prompt: '<phi_wrapper_run_finished>done</phi_wrapper_run_finished>' })
     assert.equal(
       toolCall({
         toolCallId: 'c3',
-        toolName: 'eval',
-        input: { code: 'import scanpy' }
+        toolName: 'env_request',
+        input: { packages: ['xgboost', 'scikit-learn'] }
       }),
       undefined
     )
-
-    // Stop continuation must NOT reset oriented state
-    beforeStart({ prompt: '<phi_execution_harness>\nContinue.\n</phi_execution_harness>' })
-    assert.equal(
-      toolCall({
-        toolCallId: 'c4',
-        toolName: 'write',
-        input: { path: 'scripts/summary.py', content: 'print("ok")' }
-      }),
-      undefined
-    )
-
-    // User turn 2 (new user_prompt): resets to pending -> blocks once again before new script write
-    beforeStart({ prompt: '现在对表达矩阵做差异分析并画火山图' })
-    const blocked2 = toolCall({
-      toolCallId: 'c5',
-      toolName: 'write',
-      input: { path: 'scripts/volcano.R', content: 'library(ggplot2)' }
-    }) as { block?: boolean; reason?: string } | undefined
-    assert.equal(blocked2?.block, true)
-  })
-
-  it('stays inactive when capability_search is not an active tool or planModeActive is true', () => {
-    const gate = new CapabilityOrientationGate()
-    assert.equal(
-      gate.beforeToolCall({
-        toolName: 'bash',
-        args: { command: 'python3 run.py' },
-        activeTools: new Set(['bash', 'read', 'write'])
-      }),
-      undefined
-    )
-    assert.equal(
-      gate.beforeToolCall({
-        toolName: 'bash',
-        args: { command: 'python3 run.py' },
-        activeTools: FULL_ACTIVE_TOOLS,
-        planModeActive: true
-      }),
-      undefined
-    )
-  })
-
-  it('keeps blocking parallel code-execution calls within the same turn and omits Wrapper on Windows Native', () => {
-    const gate = new CapabilityOrientationGate()
-    const block1 = gate.beforeToolCall({
-      toolName: 'bash',
-      args: { command: 'python3 step1.py' },
-      activeTools: FULL_ACTIVE_TOOLS,
-      turnKey: 1,
-      wrapperSupported: false
-    })
-    assert.equal(block1?.block, true)
-    assert.equal(block1?.reason.includes('Wrapper'), false)
-    assert.equal(block1?.reason.includes('Workflows'), false)
-
-    // Parallel tool call in the SAME turn (turnKey: 1) must remain blocked
-    const blockParallel = gate.beforeToolCall({
-      toolName: 'bash',
-      args: { command: 'python3 step2.py' },
-      activeTools: FULL_ACTIVE_TOOLS,
-      turnKey: 1,
-      wrapperSupported: false
-    })
-    assert.equal(blockParallel?.block, true)
-    assert.equal(gate.getState(), 'prompted')
-
-    // Retry on turn 2 without orienting stays blocked (no retry-to-bypass loophole)
-    const retryNextTurn = gate.beforeToolCall({
-      toolName: 'bash',
-      args: { command: 'python3 step1.py' },
-      activeTools: FULL_ACTIVE_TOOLS,
-      turnKey: 2,
-      wrapperSupported: false
-    })
-    assert.equal(retryNextTurn?.block, true)
-    assert.equal(gate.getState(), 'prompted')
-
-    // Calling capability_search on turn 3 unlocks cleanly
-    assert.equal(
-      gate.beforeToolCall({
-        toolName: 'capability_search',
-        args: { query: 'step1' },
-        activeTools: FULL_ACTIVE_TOOLS,
-        turnKey: 3,
-        wrapperSupported: false
-      }),
-      undefined
-    )
-    assert.equal(gate.getState(), 'oriented')
   })
 })

@@ -353,7 +353,26 @@ export const ASCII_STOPWORDS = new Set([
   'expected',
   'deliverable',
   'deliverables',
-  'json'
+  'json',
+  'cross',
+  'validation',
+  'validate',
+  'method',
+  'methods',
+  'feature',
+  'features',
+  'selection',
+  'verify',
+  'verification',
+  'evaluate',
+  'evaluation',
+  'performance',
+  'metric',
+  'metrics',
+  'multi',
+  'step',
+  'model',
+  'models'
 ])
 
 export const CJK_STOP_BIGRAMS = new Set([

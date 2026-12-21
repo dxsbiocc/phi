@@ -861,3 +861,69 @@ test('BM25 inverted index recalls versioned tool prefix (e.g. fastp2 -> fastp) e
   const hits = searchCapabilityIndex(index, 'fastp2 trimming', 5)
   assert.equal(hits[0]?.entry.id, 'fastp')
 })
+
+test('multi-term ML/statistics queries do not false-match unrelated plugins on generic or single summary words (sessions 56078d28 and 5a5b0bd7)', () => {
+  const index = createCapabilitySearchIndex([
+    {
+      id: 'protein-design',
+      title: 'Protein Design',
+      summary:
+        'Chaperone-aligned protein and small-molecule binder design plugin powered by BioNeMo, ESMFold, RFdiffusion, ProteinMPNN, and AutoDock Vina for de novo design and validation.'
+    },
+    {
+      id: 'chromatin-profiling',
+      title: 'Chromatin Profiling',
+      summary:
+        'R/Bioconductor bulk ChIP-seq/CUT&Tag/CUT&RUN plugin: FRiP and replicate QC, ENCODE blacklist filtering, MACS2/SEACR peak calling, DiffBind differential binding, and cross-condition analysis.'
+    },
+    {
+      id: 'research-provenance',
+      title: 'Research Provenance',
+      summary:
+        'Manage multi-step scientific investigation state, falsifiable hypothesis tracking, end-to-end data-to-claim lineage, cross-literature and cross-modality contradiction detection.'
+    },
+    {
+      id: 'clinical',
+      title: 'Clinical Biostatistics',
+      summary:
+        'R clinical biostatistics plugin: PHI de-identification, KM/Cox PH survival analysis, competing risks, calibration, and ROC validation.'
+    }
+  ])
+
+  const mlHits = searchCapabilityIndex(
+    index,
+    'stacked ensemble model sklearn LASSO Random Forest XGBoost Ridge regression cross-validation MAE',
+    10
+  )
+  assert.deepEqual(
+    mlHits.map((h) => h.entry.id),
+    [],
+    'generic ML stacking query must not return unrelated bioinformatics plugins'
+  )
+
+  const coxHits = searchCapabilityIndex(
+    index,
+    'LASSO penalized Cox regression cross-validation survival feature selection lifelines glmnet',
+    10
+  )
+  assert.deepEqual(
+    coxHits.map((h) => h.entry.id),
+    ['clinical'],
+    'Cox survival query must return clinical only, not unrelated protein-design or chromatin-profiling'
+  )
+
+  // Single hyphenated query ("rna-seq") must count as 1 root unit, not 3 inflated sub-tokens,
+  // so summary-only synonym recall still works cleanly.
+  const hyphenIndex = createCapabilitySearchIndex([
+    {
+      id: 'expression-helper',
+      title: 'Expression Helper',
+      summary: 'Downstream transcriptome quantification and normalization helper'
+    }
+  ])
+  const rnaHits = searchCapabilityIndex(hyphenIndex, 'rna-seq', 5)
+  assert.deepEqual(
+    rnaHits.map((h) => h.entry.id),
+    ['expression-helper']
+  )
+})
