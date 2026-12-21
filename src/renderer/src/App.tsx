@@ -1825,6 +1825,7 @@ function App(): React.JSX.Element {
     setIsNewProjectDialogOpen,
     navigateToView,
     onNewChat,
+    onToggleSearch: () => setSessionSearchOpenWithBrowserGate(!isSessionSearchOpen),
     openSettings,
     onCheckForUpdates
   })

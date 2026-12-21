@@ -112,6 +112,7 @@ export function SessionSearchPanel({
   const [openingItem, setOpeningItem] = useState(false)
   const [selectionError, setSelectionError] = useState<string | null>(null)
   const resultListRef = useRef<HTMLUListElement | null>(null)
+  const inputRef = useRef<HTMLInputElement | null>(null)
 
   const { mode, innerQuery } = useMemo(() => parseDomainPrefix(query), [query])
   const { sessionHits, fileHits, indexStatus, hasPendingFallback, hasUnavailableProjects } =
@@ -165,11 +166,18 @@ export function SessionSearchPanel({
     return rows
   }, [fileHits, matchedCommands, mode, sessionHits])
 
+  const effectiveSelectedIndex =
+    unifiedRows.length === 0
+      ? -1
+      : selectedIndex >= 0 && selectedIndex < unifiedRows.length
+        ? selectedIndex
+        : 0
+
   useEffect(() => {
     resultListRef.current
       ?.querySelector('[data-phi-search-selected="true"]')
       ?.scrollIntoView({ block: 'nearest' })
-  }, [selectedIndex, unifiedRows])
+  }, [effectiveSelectedIndex, unifiedRows])
 
   const activateRow = async (row: UnifiedSearchRow): Promise<void> => {
     if (openingItem) return
@@ -231,6 +239,7 @@ export function SessionSearchPanel({
     >
       <Box sx={{ px: 2.25, pt: 2, pb: 1.25 }}>
         <TextField
+          inputRef={inputRef}
           autoFocus
           fullWidth
           variant="standard"
@@ -240,7 +249,7 @@ export function SessionSearchPanel({
           onCompositionEnd={() => setIsComposing(false)}
           onChange={(event) => {
             setQuery(event.target.value)
-            setSelectedIndex(-1)
+            setSelectedIndex(0)
             setSelectionError(null)
           }}
           onKeyDown={(event) => {
@@ -249,19 +258,19 @@ export function SessionSearchPanel({
               event.preventDefault()
               setSelectedIndex((index) => {
                 if (unifiedRows.length === 0) return -1
-                if (index < 0) return event.key === 'ArrowDown' ? 0 : unifiedRows.length - 1
+                const current = index >= 0 && index < unifiedRows.length ? index : 0
                 return (
-                  (index + (event.key === 'ArrowDown' ? 1 : -1) + unifiedRows.length) %
+                  (current + (event.key === 'ArrowDown' ? 1 : -1) + unifiedRows.length) %
                   unifiedRows.length
                 )
               })
             } else if (
               event.key === 'Enter' &&
-              selectedIndex >= 0 &&
-              selectedIndex < unifiedRows.length
+              effectiveSelectedIndex >= 0 &&
+              effectiveSelectedIndex < unifiedRows.length
             ) {
               event.preventDefault()
-              void activateRow(unifiedRows[selectedIndex])
+              void activateRow(unifiedRows[effectiveSelectedIndex])
             }
           }}
           slotProps={{
@@ -289,8 +298,9 @@ export function SessionSearchPanel({
                 variant={scope === item.value ? 'filled' : 'outlined'}
                 onClick={() => {
                   setScope(item.value)
-                  setSelectedIndex(-1)
+                  setSelectedIndex(0)
                   setSelectionError(null)
+                  inputRef.current?.focus()
                 }}
                 sx={{ height: 24, fontSize: '0.75rem' }}
               />
@@ -314,7 +324,8 @@ export function SessionSearchPanel({
                   variant="outlined"
                   onClick={() => {
                     setQuery(recent)
-                    setSelectedIndex(-1)
+                    setSelectedIndex(0)
+                    inputRef.current?.focus()
                   }}
                   sx={{ height: 22, fontSize: '0.74rem' }}
                 />
@@ -338,7 +349,7 @@ export function SessionSearchPanel({
             sessionHits={sessionHits}
             fileHits={fileHits}
             commandHits={matchedCommands}
-            selectedIndex={selectedIndex}
+            selectedIndex={effectiveSelectedIndex}
             openingItem={openingItem}
             onSelectIndex={setSelectedIndex}
             onActivateRow={(row) => void activateRow(row)}

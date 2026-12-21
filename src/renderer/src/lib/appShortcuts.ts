@@ -1,4 +1,4 @@
-export type AppShortcutAction = 'new-chat' | 'focus-primary-input' | 'close-dialogs'
+export type AppShortcutAction = 'new-chat' | 'open-search' | 'focus-primary-input' | 'close-dialogs'
 
 type ShortcutLikeEvent = {
   key: string
@@ -7,17 +7,12 @@ type ShortcutLikeEvent = {
   altKey?: boolean
   shiftKey?: boolean
   isComposing?: boolean
+  defaultPrevented?: boolean
   target?: EventTarget | null
 }
 
-function isEditableTarget(target: EventTarget | null | undefined): boolean {
-  if (typeof HTMLElement === 'undefined') return false
-  if (!(target instanceof HTMLElement)) return false
-  return Boolean(target.closest('input, textarea, select, [contenteditable="true"]'))
-}
-
 export function getAppShortcutAction(event: ShortcutLikeEvent): AppShortcutAction | null {
-  if (event.isComposing) return null
+  if (event.isComposing || event.defaultPrevented) return null
 
   if (event.key === 'Escape') return 'close-dialogs'
 
@@ -26,9 +21,7 @@ export function getAppShortcutAction(event: ShortcutLikeEvent): AppShortcutActio
 
   const key = event.key.toLowerCase()
   if (key === 'n' && !event.shiftKey) return 'new-chat'
-  if (key === 'k' && !event.shiftKey && !isEditableTarget(event.target)) {
-    return 'focus-primary-input'
-  }
+  if (key === 'k' && !event.shiftKey) return 'open-search'
 
   return null
 }
