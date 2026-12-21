@@ -3,6 +3,12 @@ import type {
   ModelAvailabilitySnapshot
 } from '../shared/modelAvailabilityTypes'
 import type { CustomProviderConfigInput } from '../shared/customProviderTypes'
+import type {
+  GeneratePersonaDraftInput,
+  PersonaPresetActionResult,
+  PersonaPresetsState,
+  SavePersonaPresetInput
+} from '../shared/personaTypes'
 // Imported (unlike the other ambient types in this file, which are
 // hand-duplicated) — see the matching comment in preload/index.ts.
 import type { WrapperCatalogEntry } from '../shared/wrapperCatalogTypes'
@@ -1082,6 +1088,11 @@ declare global {
       setPersonaMarkdown: (markdown: string) => Promise<string>
       skipOnboarding: () => Promise<void>
       completeOnboarding: (description: string) => Promise<string>
+      generatePersonaDraft: (input: GeneratePersonaDraftInput) => Promise<string>
+      getPersonaPresets: () => Promise<PersonaPresetsState>
+      savePersonaPreset: (input: SavePersonaPresetInput) => Promise<PersonaPresetActionResult>
+      activatePersonaPreset: (presetId: string | null) => Promise<PersonaPresetActionResult>
+      deletePersonaPreset: (presetId: string) => Promise<PersonaPresetActionResult>
       listSessions: () => Promise<PreloadSessionSummary[]>
       searchSessions: (request: SearchSessionsRequest) => Promise<SearchSessionsResponse>
       getSearchIndexStatus: () => Promise<SearchIndexStatus>

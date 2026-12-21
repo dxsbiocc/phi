@@ -62,6 +62,7 @@ export type AppDialogsProps = {
   providerHints: Record<string, string>
   personaMarkdown: string | null
   onSavePersonaMarkdown: (markdown: string) => Promise<void>
+  onPersonaMarkdownChange?: (markdown: string) => void
   refreshAuthStatuses: () => Promise<void>
   openProviderDialog: (providerId?: string | null) => void
   logoutProvider: (providerId: string) => Promise<void>
@@ -159,6 +160,7 @@ export default function AppDialogs({
   providerHints,
   personaMarkdown,
   onSavePersonaMarkdown,
+  onPersonaMarkdownChange,
   refreshAuthStatuses,
   openProviderDialog,
   logoutProvider,
@@ -264,6 +266,7 @@ export default function AppDialogs({
             providers={providerStatuses}
             personaMarkdown={personaMarkdown}
             onSavePersonaMarkdown={onSavePersonaMarkdown}
+            onPersonaMarkdownChange={onPersonaMarkdownChange}
             onRefresh={refreshAuthStatuses}
             onOpenAddProvider={() => {
               setEditingCustomProvider(null)
