@@ -84,12 +84,23 @@ export interface RemoteEnvironmentServiceOptions {
   writeProbeFailure?: RemoteWriteProbeFailure
 }
 
+interface SharedBuildConfirmation {
+  promise: Promise<boolean>
+  failedBuildError?: string
+}
+
+interface ActiveRemoteBuild {
+  promise: Promise<void>
+  error?: string
+  aborted?: boolean
+}
+
 export class RemoteEnvironmentService {
   private readonly runs = new Map<string, AbortController>()
   private readonly cancelled = new Set<string>()
   private readonly locks = new Map<string, Promise<void>>()
-  private readonly buildConfirmations = new Map<string, Promise<boolean>>()
-  private readonly activeBuilds = new Set<string>()
+  private readonly buildConfirmations = new Map<string, SharedBuildConfirmation>()
+  private readonly activeBuilds = new Map<string, ActiveRemoteBuild>()
 
   constructor(private readonly options: RemoteEnvironmentServiceOptions) {}
 
@@ -116,7 +127,7 @@ export class RemoteEnvironmentService {
       signal.throwIfAborted()
       if (!(await untilAbort(this.confirm(input), signal))) return { declined: true }
       return await this.withLock(
-        `${target.projectRoot}\0${input.environment}`,
+        this.projectLockKey(target, input.environment),
         signal,
         async () => {
           // Approval can outlast another request extending this alias.
@@ -202,7 +213,7 @@ export class RemoteEnvironmentService {
       expectedSourcePackages
     )
     const linkHostReadyAlias = async (): Promise<RemoteEnvironmentHandle> =>
-      this.withLock(`${target.projectRoot}\0${ref}`, signal, async () => {
+      this.withLock(this.projectLockKey(target, ref), signal, async () => {
         const current = await this.storedEnvironment(ref, target, signal)
         if (current && !ref.startsWith('plugin:')) {
           return toHandle(current)
@@ -216,22 +227,30 @@ export class RemoteEnvironmentService {
     if (await this.environmentReady(target, expectedRecord, signal)) {
       return { status: 'ready', handle: await linkHostReadyAlias() }
     }
-    const buildKey = `${target.runtimeRoot}\0${expectedRecord.envId}`
-    if (this.activeBuilds.has(buildKey)) {
-      await this.withLock(buildKey, signal, async () => undefined)
+    const buildKey = this.buildLockKey(target, expectedRecord.envId)
+    const activeBuild = this.activeBuilds.get(buildKey)
+    if (activeBuild) {
+      await untilAbort(activeBuild.promise, signal)
       if (await this.environmentReady(target, expectedRecord, signal)) {
         return { status: 'ready', handle: await linkHostReadyAlias() }
       }
-      return {
-        status: 'notReady',
-        message: `In-flight remote environment build for ${ref} did not complete.`
+      if (!activeBuild.aborted) {
+        return {
+          status: 'notReady',
+          message:
+            activeBuild.error ||
+            `In-flight remote environment build for ${ref} did not complete.`
+        }
       }
     }
     const question = `Prepare managed environment ${ref} on the remote host? (${reason})`
-    const confirmKey = `${runtimeSessionId}\0${expectedRecord.envId}`
-    let confirmation = this.buildConfirmations.get(confirmKey)
-    if (!confirmation) {
-      confirmation = (
+    const confirmKey = `${runtimeSessionId}\0${buildKey}`
+    let confirmationBatch = this.buildConfirmations.get(confirmKey)
+    if (!confirmationBatch) {
+      const batch: SharedBuildConfirmation = {
+        promise: Promise.resolve(false)
+      }
+      batch.promise = (
         this.options.confirmBuild
           ? this.options.confirmBuild({
               runtimeSessionId,
@@ -249,22 +268,23 @@ export class RemoteEnvironmentService {
               question
             })
       ).finally(() => {
-        if (this.buildConfirmations.get(confirmKey) === confirmation) {
+        if (this.buildConfirmations.get(confirmKey) === batch) {
           this.buildConfirmations.delete(confirmKey)
         }
       })
-      this.buildConfirmations.set(confirmKey, confirmation)
+      this.buildConfirmations.set(confirmKey, batch)
       // Prevent unhandled rejections if every caller aborts before confirmation settles.
-      void confirmation.catch(() => undefined)
+      void batch.promise.catch(() => undefined)
+      confirmationBatch = batch
     }
-    const confirmed = await untilAbort(confirmation, signal)
+    const confirmed = await untilAbort(confirmationBatch.promise, signal)
     if (!confirmed) {
       return {
         status: 'aborted',
         message: `用户取消了远程环境 ${ref} 的构建。`
       }
     }
-    const outcome = await this.withLock(`${target.projectRoot}\0${ref}`, signal, async () => {
+    const outcome = await this.withLock(this.projectLockKey(target, ref), signal, async () => {
       const current = await this.storedEnvironment(ref, target, signal)
       if (current && !ref.startsWith('plugin:')) {
         return {
@@ -274,7 +294,21 @@ export class RemoteEnvironmentService {
           added: current.added
         }
       }
-      return this.createOrReuse(target, buildInput, current, base, signal)
+      if (confirmationBatch.failedBuildError) {
+        return { error: confirmationBatch.failedBuildError }
+      }
+      try {
+        const result = await this.createOrReuse(target, buildInput, current, base, signal)
+        if ('error' in result && result.error && !signal.aborted) {
+          confirmationBatch.failedBuildError = result.error
+        }
+        return result
+      } catch (error) {
+        if (!signal.aborted) {
+          confirmationBatch.failedBuildError = errorText(error)
+        }
+        throw error
+      }
     })
     if ('error' in outcome && outcome.error) {
       return { status: 'notReady', message: outcome.error }
@@ -602,15 +636,28 @@ export class RemoteEnvironmentService {
     const sourcePackages = canonicalSourcePackages(base.sourcePackages)
     const record = environmentRecord(workspace, input, packages, channels, sourcePackages)
     let usedLocalCache = false
-    const buildKey = `${workspace.runtimeRoot}\0${record.envId}`
+    const buildKey = this.buildLockKey(workspace, record.envId)
     await this.withLock(buildKey, signal, async () => {
       const previousReady = previous?.envId === record.envId
       if (!previousReady && !(await this.environmentReady(workspace, record, signal))) {
-        this.activeBuilds.add(buildKey)
+        let resolveBuild = (): void => undefined
+        const activeBuild: ActiveRemoteBuild = {
+          promise: new Promise<void>((resolve) => {
+            resolveBuild = resolve
+          })
+        }
+        this.activeBuilds.set(buildKey, activeBuild)
         try {
           usedLocalCache = await this.createEnvironment(workspace, record, signal)
+        } catch (error) {
+          if (signal.aborted) activeBuild.aborted = true
+          else activeBuild.error = errorText(error)
+          throw error
         } finally {
-          this.activeBuilds.delete(buildKey)
+          if (this.activeBuilds.get(buildKey) === activeBuild) {
+            this.activeBuilds.delete(buildKey)
+          }
+          resolveBuild()
         }
       }
     })
@@ -690,7 +737,12 @@ export class RemoteEnvironmentService {
     try {
       const args = createArguments(record)
       prefixTouched = true
-      const result = await this.runCreate(workspace, binary, args, signal)
+      let result = await this.runCreate(workspace, binary, args, signal)
+      if (result.code !== 0 && !result.terminationReason && isStaleNonCondaPrefixFailure(result)) {
+        await this.cleanupFailedPrefix(workspace, record)
+        signal.throwIfAborted()
+        result = await this.runCreate(workspace, binary, args, signal)
+      }
       const usedLocalCache = await this.resolveCreateResult(
         workspace,
         binary,
@@ -857,6 +909,14 @@ export class RemoteEnvironmentService {
     await ensureEnvironmentAliases(workspace, aliases, signal)
   }
 
+  private projectLockKey(workspace: RemoteRuntimeWorkspace, ref: string): string {
+    return `${workspace.hostId ?? ''}\0${workspace.projectRoot}\0${ref}`
+  }
+
+  private buildLockKey(workspace: RemoteRuntimeWorkspace, envId: string): string {
+    return `${workspace.hostId ?? ''}\0${workspace.runtimeRoot}\0${envId}`
+  }
+
   private async withLock<T>(
     key: string,
     signal: AbortSignal,
@@ -963,6 +1023,11 @@ function throwForTermination(result: CommandResult): void {
 function isCondaConnectivityFailure(result: CommandResult): boolean {
   const detail = `${result.stderr}\n${result.stdout}`
   return /resolve host|network is unreachable|connection|repodata|timed? out|ssl/iu.test(detail)
+}
+
+function isStaleNonCondaPrefixFailure(result: CommandResult): boolean {
+  const detail = `${result.stderr}\n${result.stdout}`
+  return /non-conda folder exists at prefix/iu.test(detail)
 }
 
 function throwCondaConnectivityFailure(): never {

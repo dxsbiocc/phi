@@ -1454,3 +1454,215 @@ test('remote bindSession joins an already in-flight build for the same envId wit
     fixture.cleanup()
   }
 })
+
+test('remote bindSession scopes activeBuilds and locks by hostId when two hosts share runtimeRoot', async () => {
+  const fixtureA = createRemoteRuntimeFixture()
+  const fixtureB = createRemoteRuntimeFixture()
+  try {
+    for (const fixture of [fixtureA, fixtureB]) {
+      const mmPath = installFakeMicromamba(fixture)
+      const originalMm = readFileSync(mmPath, 'utf8')
+      writeFileSync(
+        mmPath,
+        originalMm.replace(
+          'mkdir -p "$prefix/conda-meta" "$prefix/bin"',
+          'sleep 0.3\n  mkdir -p "$prefix/conda-meta" "$prefix/bin"'
+        )
+      )
+      chmodSync(mmPath, 0o755)
+    }
+
+    let confirmCount = 0
+    const service = new RemoteEnvironmentService({
+      openWorkspace: async (runtimeSessionId) => {
+        const fixture = runtimeSessionId === 'runtime-a' ? fixtureA : fixtureB
+        // Simulate two distinct SSH hosts that happen to have the same runtimeRoot string.
+        // We override hostId while keeping each fixture's actual runtimeRoot for disk IO,
+        // and verify activeBuilds does NOT cross-contaminate when hostId differs.
+        return {
+          ...fixture.workspace,
+          hostId: runtimeSessionId === 'runtime-a' ? 'profile:gpu-a' : 'profile:gpu-b'
+        }
+      },
+      micromambaVersion: 'test',
+      confirm: async () => true,
+      confirmBuild: async () => {
+        confirmCount += 1
+        return true
+      },
+      resolveBaseEnvironment: async () => ({
+        packages: ['r-base=4.5'],
+        channels: ['conda-forge']
+      })
+    })
+
+    // Also verify identical runtimeRoot strings with different hostIds do not collide in buildLockKey.
+    const hostAWork = { ...fixtureA.workspace, hostId: 'profile:gpu-a' }
+    const hostBWork = { ...fixtureB.workspace, hostId: 'profile:gpu-b' }
+    assert.notEqual(
+      (service as unknown as { buildLockKey: (w: unknown, id: string) => string }).buildLockKey(
+        { ...hostAWork, runtimeRoot: '/home/ubuntu/.phi/remote-runtime' },
+        'env-1'
+      ),
+      (service as unknown as { buildLockKey: (w: unknown, id: string) => string }).buildLockKey(
+        { ...hostBWork, runtimeRoot: '/home/ubuntu/.phi/remote-runtime' },
+        'env-1'
+      )
+    )
+
+    const [resA, resB] = await Promise.all([
+      service.bindSession({
+        runtimeSessionId: 'runtime-a',
+        ref: 'plugin:bulk-rna-seq',
+        pluginId: 'bulk-rna-seq',
+        agent: 'BulkRnaSeq',
+        cwd: fixtureA.localAnchor
+      }),
+      service.bindSession({
+        runtimeSessionId: 'runtime-b',
+        ref: 'plugin:bulk-rna-seq',
+        pluginId: 'bulk-rna-seq',
+        agent: 'BulkRnaSeq',
+        cwd: fixtureB.localAnchor
+      })
+    ])
+    assert.equal(resA.ref, 'plugin:bulk-rna-seq')
+    assert.equal(resB.ref, 'plugin:bulk-rna-seq')
+    assert.equal(confirmCount, 2)
+  } finally {
+    fixtureA.cleanup()
+    fixtureB.cleanup()
+  }
+})
+
+test('concurrent bindSession callers sharing a confirmation or active build do not duplicate a failed build and receive root error', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    const mmPath = installFakeMicromamba(fixture)
+    const originalMm = readFileSync(mmPath, 'utf8')
+    writeFileSync(
+      mmPath,
+      originalMm.replace(
+        'mkdir -p "$prefix/conda-meta" "$prefix/bin"',
+        'sleep 0.35\n  echo "libmamba solver error: unsatisfiable spec" >&2\n  exit 1'
+      )
+    )
+    chmodSync(mmPath, 0o755)
+
+    let confirmCount = 0
+    const service = new RemoteEnvironmentService({
+      openWorkspace: async (runtimeSessionId) => ({
+        ...fixture.workspace,
+        hostId: 'profile:gpu-fail',
+        projectRoot:
+          runtimeSessionId === 'runtime-late-joiner'
+            ? `${fixture.workspace.projectRoot}-late`
+            : fixture.workspace.projectRoot
+      }),
+      micromambaVersion: 'test',
+      confirm: async () => true,
+      confirmBuild: async () => {
+        confirmCount += 1
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        return true
+      },
+      resolveBaseEnvironment: async () => ({
+        packages: ['r-base=4.5'],
+        channels: ['conda-forge']
+      })
+    })
+
+    // Two concurrent callers share the same confirmation batch.
+    const firstPromise = service.bindSession({
+      runtimeSessionId: 'runtime-1',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    const secondPromise = service.bindSession({
+      runtimeSessionId: 'runtime-1',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    // A third caller arrives mid-build and joins via activeBuilds.
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const thirdPromise = service.bindSession({
+      runtimeSessionId: 'runtime-late-joiner',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+
+    const [first, second, third] = await Promise.all([firstPromise, secondPromise, thirdPromise])
+    assert.equal(confirmCount, 1)
+    const createCalls = readFakeMicromambaInvocations(fixture).filter((inv) =>
+      inv.argv.includes('create')
+    )
+    assert.equal(createCalls.length, 1, 'failed build must not be duplicated by waiting callers')
+    for (const outcome of [first, second, third]) {
+      const notReady = outcome.notReady as { message?: string } | undefined
+      assert.ok(notReady, 'expected notReady outcome')
+      assert.match(notReady.message ?? '', /unsatisfiable spec/i)
+    }
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('remote bindSession self-heals a stale non-conda directory left at the target prefix', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    const mmPath = installFakeMicromamba(fixture)
+    const originalMm = readFileSync(mmPath, 'utf8')
+    writeFileSync(
+      mmPath,
+      originalMm.replace(
+        'mkdir -p "$prefix/conda-meta" "$prefix/bin"',
+        'if [ -d "$prefix" ] && [ ! -d "$prefix/conda-meta" ]; then\n    echo "critical libmamba Non-conda folder exists at prefix" >&2\n    exit 1\n  fi\n  mkdir -p "$prefix/conda-meta" "$prefix/bin"'
+      )
+    )
+    chmodSync(mmPath, 0o755)
+
+    // Pre-create an unmarked non-conda directory at the exact target envId prefix.
+    const envId = createHash('sha256')
+      .update(
+        JSON.stringify({
+          packages: ['r-base=4.5'],
+          channels: ['conda-forge', 'bioconda']
+        })
+      )
+      .digest('hex')
+    const stalePrefix = join(fixture.runtimeRoot, 'envs', envId)
+    mkdirSync(stalePrefix, { recursive: true })
+    writeFileSync(join(stalePrefix, 'leftover.tmp'), 'stale')
+
+    const service = new RemoteEnvironmentService({
+      openWorkspace: async () => fixture.workspace,
+      micromambaVersion: 'test',
+      confirm: async () => true,
+      confirmBuild: async () => true,
+      resolveBaseEnvironment: async () => ({
+        packages: ['r-base=4.5'],
+        channels: ['conda-forge']
+      })
+    })
+
+    const bound = await service.bindSession({
+      runtimeSessionId: 'runtime-1',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    assert.equal(bound.ref, 'plugin:bulk-rna-seq')
+    assert.equal(bound.envId, envId)
+    assert.equal(existsSync(join(stalePrefix, 'leftover.tmp')), false)
+    assert.equal(existsSync(join(stalePrefix, '.phi-remote-env.json')), true)
+  } finally {
+    fixture.cleanup()
+  }
+})

@@ -16,6 +16,8 @@ export interface RemoteRuntimeInputExec {
 export interface RemoteRuntimeWorkspace {
   projectHost: WorkspaceHost
   runtimeHost: WorkspaceHost
+  /** Stable host identifier (profile ID or SSH alias) to scope in-process build locks across hosts. */
+  hostId?: string
   /** Canonical absolute POSIX project directory on the server. */
   projectRoot: string
   /** Canonical absolute POSIX Phi runtime root on the server. */
