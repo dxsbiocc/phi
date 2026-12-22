@@ -93,6 +93,7 @@ interface SharedBuildConfirmation {
 
 interface ActiveRemoteBuild {
   promise: Promise<void>
+  succeeded?: boolean
   error?: string
   aborted?: boolean
 }
@@ -217,7 +218,7 @@ export class RemoteEnvironmentService {
     const linkHostReadyAlias = async (): Promise<RemoteEnvironmentHandle> =>
       this.withLock(this.projectLockKey(target, ref), signal, async () => {
         const current = await this.storedEnvironment(ref, target, signal)
-        if (current && !ref.startsWith('plugin:')) {
+        if (current && (!ref.startsWith('plugin:') || current.envId === expectedRecord.envId)) {
           return toHandle(current)
         }
         await this.writeAliases(target, ref, expectedRecord, signal)
@@ -652,44 +653,49 @@ export class RemoteEnvironmentService {
     const record = environmentRecord(workspace, input, packages, channels, sourcePackages)
     let usedLocalCache = false
     const buildKey = this.buildLockKey(workspace, record.envId)
-    let skipBuild = previous?.envId === record.envId
-    while (!skipBuild) {
+    let buildDone = previous?.envId === record.envId
+    while (!buildDone) {
+      signal.throwIfAborted()
       const inFlight = this.activeBuilds.get(buildKey)
-      if (!inFlight) break
-      await untilAbort(inFlight.promise, signal)
-      if (await this.environmentReady(workspace, record, signal)) {
-        skipBuild = true
-        break
-      }
-      if (!inFlight.aborted && inFlight.error) {
-        throw new Error(inFlight.error)
-      }
-    }
-    if (!skipBuild) {
-      await this.withLock(buildKey, signal, async () => {
-        const previousReady = previous?.envId === record.envId
-        if (!previousReady && !(await this.environmentReady(workspace, record, signal))) {
-          let resolveBuild = (): void => undefined
-          const activeBuild: ActiveRemoteBuild = {
-            promise: new Promise<void>((resolve) => {
-              resolveBuild = resolve
-            })
-          }
-          this.activeBuilds.set(buildKey, activeBuild)
-          try {
-            usedLocalCache = await this.createEnvironment(workspace, record, signal)
-          } catch (error) {
-            if (signal.aborted) activeBuild.aborted = true
-            else activeBuild.error = errorText(error)
-            throw error
-          } finally {
-            if (this.activeBuilds.get(buildKey) === activeBuild) {
-              this.activeBuilds.delete(buildKey)
-            }
-            resolveBuild()
-          }
+      if (inFlight) {
+        await untilAbort(inFlight.promise, signal)
+        if (inFlight.succeeded) {
+          buildDone = true
+          break
         }
-      })
+        if (!inFlight.aborted && inFlight.error) {
+          throw new Error(inFlight.error)
+        }
+        if (await this.environmentReady(workspace, record, signal)) {
+          buildDone = true
+          break
+        }
+        continue
+      }
+      // Register synchronously before any await so same-tick concurrent callers join this flight.
+      let resolveBuild = (): void => undefined
+      const activeBuild: ActiveRemoteBuild = {
+        promise: new Promise<void>((resolve) => {
+          resolveBuild = resolve
+        })
+      }
+      this.activeBuilds.set(buildKey, activeBuild)
+      try {
+        if (!(await this.environmentReady(workspace, record, signal))) {
+          usedLocalCache = await this.createEnvironment(workspace, record, signal)
+        }
+        activeBuild.succeeded = true
+        buildDone = true
+      } catch (error) {
+        if (signal.aborted) activeBuild.aborted = true
+        else activeBuild.error = errorText(error)
+        throw error
+      } finally {
+        if (this.activeBuilds.get(buildKey) === activeBuild) {
+          this.activeBuilds.delete(buildKey)
+        }
+        resolveBuild()
+      }
     }
     signal.throwIfAborted()
     await this.writeAliases(workspace, input.environment, record, signal)

@@ -235,7 +235,9 @@ function safeDirectoryLines(root: string, directory: string): string[] {
   for (const part of posix.relative(root, directory).split('/').filter(Boolean)) {
     current = posix.join(current, part)
     const path = shellQuote(current)
-    lines.push(`if [ ! -e ${path} ] && [ ! -L ${path} ]; then mkdir -m 700 ${path}; fi`)
+    lines.push(
+      `if [ ! -e ${path} ] && [ ! -L ${path} ]; then mkdir -m 700 ${path} || [ -d ${path} ]; fi`
+    )
     lines.push(`[ ! -L ${path} ] && [ -d ${path} ] || exit 42`)
   }
   return lines

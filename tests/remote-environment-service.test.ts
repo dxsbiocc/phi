@@ -1681,6 +1681,7 @@ test('cross-project concurrent callers with separate confirmations do not re-run
     )
     chmodSync(mmPath, 0o755)
 
+    let resolveFirstConfirm!: (ok: boolean) => void
     let resolveSecondConfirm!: (ok: boolean) => void
     let confirmIndex = 0
     const service = new RemoteEnvironmentService({
@@ -1696,7 +1697,11 @@ test('cross-project concurrent callers with separate confirmations do not re-run
       confirm: async () => true,
       confirmBuild: async () => {
         confirmIndex += 1
-        if (confirmIndex === 1) return true
+        if (confirmIndex === 1) {
+          return new Promise<boolean>((resolve) => {
+            resolveFirstConfirm = resolve
+          })
+        }
         return new Promise<boolean>((resolve) => {
           resolveSecondConfirm = resolve
         })
@@ -1722,8 +1727,10 @@ test('cross-project concurrent callers with separate confirmations do not re-run
       agent: 'BulkRnaSeq',
       cwd: fixture.localAnchor
     })
-    // Wait until Project 1 is mid-build, then approve Project 2 so it enters createOrReuse while proj1 is active.
+    // Wait until both confirmation dialogs are open, then approve BOTH in the exact same tick
+    // so both enter createOrReuse simultaneously.
     await new Promise((resolve) => setTimeout(resolve, 100))
+    resolveFirstConfirm(true)
     resolveSecondConfirm(true)
 
     const [res1, res2] = await Promise.all([proj1, proj2])
