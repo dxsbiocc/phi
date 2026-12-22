@@ -1285,6 +1285,7 @@ test('remote sourcePackages handles CRLF DESCRIPTION, unsets R_LIBS_USER, and pa
     exit 0
   fi
   if [ "$1" = "Rscript" ] && [ "$2" = "--vanilla" ] && [ "$3" = "-e" ]; then
+    printf 'VERIFY_LIB=%s\\n' "\${5:-}" >> "${installArgsLog}"
     cat "$prefix/.fake-r-lib/gelnet"
     exit 0
   fi
@@ -1337,10 +1338,56 @@ fi`
       const log = readFileSync(installArgsLog, 'utf8')
       assert.match(log, /^R_LIBS_USER= /u)
       assert.ok(log.includes(`--library=${bound.prefix}/lib/R/library`))
+      assert.ok(log.includes(`VERIFY_LIB=${bound.prefix}/lib/R/library`))
     } finally {
       if (prevRLibsUser === undefined) delete process.env.R_LIBS_USER
       else process.env.R_LIBS_USER = prevRLibsUser
     }
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('remote bindSession self-heals when an existing marker has malformed sourcePackages metadata', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    installFakeMicromamba(fixture)
+    const service = new RemoteEnvironmentService({
+      openWorkspace: async () => fixture.workspace,
+      micromambaVersion: 'test',
+      confirm: async () => true,
+      confirmBuild: async () => true,
+      resolveBaseEnvironment: async () => ({
+        packages: ['r-base=4.5'],
+        channels: ['conda-forge']
+      })
+    })
+    const initial = await service.bindSession({
+      runtimeSessionId: 'runtime-1',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    assert.ok(typeof initial.envId === 'string' && initial.envId.length === 64)
+
+    // Corrupt marker with non-array sourcePackages; must not throw TypeError and must rebuild.
+    const markerPath = join(fixture.runtimeRoot, 'envs', String(initial.envId), '.phi-remote-env.json')
+    const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as Record<string, unknown>
+    marker.sourcePackages = [{ name: 'gelnet' }]
+    writeFileSync(markerPath, `${JSON.stringify(marker)}\n`)
+
+    const healed = await service.bindSession({
+      runtimeSessionId: 'runtime-1',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    assert.equal(healed.ref, 'plugin:bulk-rna-seq')
+    assert.equal(healed.envId, initial.envId)
+    const repaired = JSON.parse(readFileSync(markerPath, 'utf8')) as Record<string, unknown>
+    assert.equal(repaired.sourcePackages, undefined)
   } finally {
     fixture.cleanup()
   }

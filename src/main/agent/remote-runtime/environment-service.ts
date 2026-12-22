@@ -49,7 +49,7 @@ const DEFAULT_TIMEOUT_MS = 10 * 60_000
 const DEFAULT_OUTPUT_BYTES = 1024 * 1024
 const WRITE_PROBE_TIMEOUT_MS = 10_000
 const WRITE_PROBE_OUTPUT_BYTES = 32 * 1024
-const CLEANUP_TIMEOUT_MS = 30_000
+const CLEANUP_TIMEOUT_MS = 10_000
 const SETTINGS_GUIDANCE =
   'Open Settings → Remote Hosts and select “Install micromamba”, or check the micromamba path and restore Phi-managed defaults before retrying. Phi did not fall back to creating the environment locally.'
 
@@ -236,6 +236,8 @@ export class RemoteEnvironmentService {
         }
       })
       this.buildConfirmations.set(confirmKey, confirmation)
+      // Prevent unhandled rejections if every caller aborts before confirmation settles.
+      void confirmation.catch(() => undefined)
     }
     const confirmed = await untilAbort(confirmation, signal)
     if (!confirmed) {
@@ -660,8 +662,10 @@ export class RemoteEnvironmentService {
       10,
       `Building remote environment ${envName} (${record.packages.length} conda packages)...`
     )
+    let prefixTouched = false
     try {
       const args = createArguments(record)
+      prefixTouched = true
       const result = await this.runCreate(workspace, binary, args, signal)
       const usedLocalCache = await this.resolveCreateResult(
         workspace,
@@ -695,11 +699,13 @@ export class RemoteEnvironmentService {
       publish('done', 100, `Remote environment ${envName} is ready`)
       return usedLocalCache
     } catch (error) {
-      await this.cleanupFailedPrefix(workspace, record)
       if (signal.aborted) {
         publish('idle', 0, '')
       } else {
         publish('error', 0, errorText(error))
+      }
+      if (prefixTouched) {
+        await this.cleanupFailedPrefix(workspace, record)
       }
       throw error
     }

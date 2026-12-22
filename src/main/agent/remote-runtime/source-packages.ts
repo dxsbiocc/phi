@@ -18,26 +18,45 @@ export interface InstallRemoteSourcePackagesOptions {
   onPackageStart?: (event: { pkg: SourcePackage; index: number; total: number }) => void
 }
 
+function parseSourcePackages(value: unknown): SourcePackage[] | undefined {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) return undefined
+  const parsed: SourcePackage[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return undefined
+    const record = item as Record<string, unknown>
+    if (
+      record.language !== 'r' ||
+      typeof record.name !== 'string' ||
+      (record.source !== 'cran' && record.source !== 'github') ||
+      typeof record.ref !== 'string' ||
+      typeof record.sha256 !== 'string' ||
+      (record.repo !== undefined && typeof record.repo !== 'string')
+    ) {
+      return undefined
+    }
+    parsed.push({
+      language: record.language,
+      name: record.name,
+      source: record.source,
+      ...(record.repo ? { repo: record.repo } : {}),
+      ref: record.ref,
+      sha256: record.sha256.toLowerCase()
+    })
+  }
+  return parsed
+}
+
 export function canonicalSourcePackages(
   packages: readonly SourcePackage[] | undefined
 ): SourcePackage[] {
-  if (!packages?.length) return []
-  return packages.map((pkg) => ({
-    language: pkg.language,
-    name: pkg.name,
-    source: pkg.source,
-    ...(pkg.repo ? { repo: pkg.repo } : {}),
-    ref: pkg.ref,
-    sha256: pkg.sha256.toLowerCase()
-  }))
+  return parseSourcePackages(packages) ?? []
 }
 
-export function sameSourcePackages(
-  left: readonly SourcePackage[] | undefined,
-  right: readonly SourcePackage[] | undefined
-): boolean {
-  const normalizedLeft = canonicalSourcePackages(left)
-  const normalizedRight = canonicalSourcePackages(right)
+export function sameSourcePackages(left: unknown, right: unknown): boolean {
+  const normalizedLeft = parseSourcePackages(left)
+  const normalizedRight = parseSourcePackages(right)
+  if (!normalizedLeft || !normalizedRight) return false
   if (normalizedLeft.length !== normalizedRight.length) return false
   return normalizedLeft.every((pkg, index) => {
     const other = normalizedRight[index]
@@ -113,6 +132,7 @@ export function buildRemoteSourcePackageInstallScript(options: {
   const sourcesDir = posix.join(runtimeRoot, 'sources')
   const cacheFile = posix.join(sourcesDir, pkg.sha256.toLowerCase())
   const rVersionExpr = `cat(as.character(packageVersion("${pkg.name}")))`
+  const rPrefixVersionExpr = `args <- commandArgs(trailingOnly=TRUE); cat(as.character(packageVersion("${pkg.name}", lib.loc=args[1])))`
 
   const downloadAttempts = urls
     .map(
@@ -161,7 +181,9 @@ export function buildRemoteSourcePackageInstallScript(options: {
     '    "$phi_mm" --rc-file /dev/null run -p "$phi_prefix" Rscript --vanilla -e \'args <- commandArgs(trailingOnly=TRUE); status <- download.file(args[1], args[2], mode="wb", quiet=TRUE); if (!identical(status, 0L)) quit(status=1)\' "$1" "$2"',
     '  fi',
     '}',
-    'if [ -f "$phi_cache_file" ]; then',
+    'if [ -L "$phi_cache_file" ]; then',
+    '  rm -f "$phi_cache_file"',
+    'elif [ -f "$phi_cache_file" ]; then',
     '  phi_cached_sha=$(phi_sha256 "$phi_cache_file" || true)',
     '  if [ "$phi_cached_sha" != "$phi_expected_sha" ]; then',
     '    rm -f "$phi_cache_file"',
@@ -204,10 +226,11 @@ export function buildRemoteSourcePackageInstallScript(options: {
     'phi_r_lib="$phi_prefix/lib/R/library"',
     'if [ -d "$phi_r_lib" ]; then',
     '  "$phi_mm" --rc-file /dev/null run -p "$phi_prefix" R CMD INSTALL --no-docs --no-html --no-multiarch "--library=$phi_r_lib" "$phi_pkg_dir"',
+    `  phi_installed_ver=$("$phi_mm" --rc-file /dev/null run -p "$phi_prefix" Rscript --vanilla -e ${shellQuote(rPrefixVersionExpr)} "$phi_r_lib" | tr -d '\\r\\n')`,
     'else',
     '  "$phi_mm" --rc-file /dev/null run -p "$phi_prefix" R CMD INSTALL --no-docs --no-html --no-multiarch "$phi_pkg_dir"',
+    `  phi_installed_ver=$("$phi_mm" --rc-file /dev/null run -p "$phi_prefix" Rscript --vanilla -e ${shellQuote(rVersionExpr)} | tr -d '\\r\\n')`,
     'fi',
-    `phi_installed_ver=$("$phi_mm" --rc-file /dev/null run -p "$phi_prefix" Rscript --vanilla -e ${shellQuote(rVersionExpr)} | tr -d '\\r\\n')`,
     'if [ -z "$phi_installed_ver" ]; then',
     '  echo "PHI_SRC_ERR: installed version is empty after R CMD INSTALL" >&2',
     '  exit 25',
