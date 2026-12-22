@@ -175,6 +175,8 @@ function runtimeHarness(): {
     ...notebookScopeSnapshots,
     ...notebookDocument,
     ...executionMetadata,
+    formatUserFacingError: (error: unknown, fallback: string) =>
+      error instanceof Error ? error.message : fallback,
     readableErrorMessage: (error: unknown, fallback: string) =>
       error instanceof Error ? error.message : fallback,
     window: browser,

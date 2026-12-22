@@ -314,7 +314,10 @@ function persistFailedCompaction(
     action: compactionEndAction(summary),
     ...deps.shared.createdAtFromSummary(summary),
     ...(reason ? { reason } : {}),
-    errorMessage: typeof summary.errorMessage === 'string' ? summary.errorMessage : '已取消'
+    errorMessage:
+      typeof summary.errorMessage === 'string'
+        ? redactSensitiveText(summary.errorMessage)
+        : '已取消'
   })
   return { source: 'phi', ...stored }
 }
@@ -476,6 +479,24 @@ function recomputeFinalDeliverables(run: SessionEventPersistenceRun): void {
   }
 }
 
+function sanitizeErrorAssistantMessage(
+  assistantMessage: Record<string, unknown>,
+  rawError: string | undefined,
+  redactedError: string,
+  parsedProviderError: ProviderErrorDetail | undefined,
+  providerError: ProviderErrorDetail | undefined
+): Record<string, unknown> | undefined {
+  const needsRedactedError = rawError !== undefined && redactedError !== rawError
+  const needsProviderError = Boolean(providerError && providerError !== parsedProviderError)
+  const hasClassificationMessage = 'errorClassificationMessage' in assistantMessage
+  if (!needsRedactedError && !needsProviderError && !hasClassificationMessage) return undefined
+  const sanitized = { ...assistantMessage }
+  delete sanitized.errorClassificationMessage
+  if (needsRedactedError) sanitized.errorMessage = redactedError
+  if (needsProviderError) sanitized.providerError = providerError
+  return sanitized
+}
+
 function persistAssistantMessageEnd(
   run: SessionEventPersistenceRun,
   summary: PhiAgentEvent,
@@ -510,13 +531,16 @@ function persistAssistantMessageEnd(
       ) {
         setRecordedFailure(run, errorMessage, providerError)
       }
-      if (providerError && providerError !== parsedProviderError) {
-        return withRunId(run, {
-          ...summary,
-          message: { ...assistantMessage, providerError }
-        })
-      }
-      return withRunId(run, summary)
+      const sanitizedMessage = sanitizeErrorAssistantMessage(
+        assistantMessage,
+        rawError,
+        errorMessage,
+        parsedProviderError,
+        providerError
+      )
+      return sanitizedMessage
+        ? withRunId(run, { ...summary, message: sanitizedMessage })
+        : withRunId(run, summary)
     }
     persistAssistantContentInOrder(run, summary, deps)
     reconcileSettledAssistantFailure(run, assistantMessage.api, assistantMessage.stopReason)

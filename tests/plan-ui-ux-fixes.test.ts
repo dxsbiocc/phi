@@ -307,6 +307,19 @@ test('formatPlanRunActionError strips Electron IPC and kernel prefixes and local
   )
   assert.equal(formatPlanRunActionError(ipcLimit), 'Plan replan limit has been reached.')
   assert.equal(formatPlanRunActionError(ipcCustom), 'Step output directory is missing.')
+
+  setUiLanguage('zh-CN')
+  const sqliteErr = formatPlanRunActionError(
+    new Error(
+      'Error invoking remote method \'planRuns:list\': SQLiteError: Database "/Users/me/.phi/agent.db": no such table: main.cache\n    at db.ts:12:3'
+    )
+  )
+  assert.doesNotMatch(sqliteErr, /SQLiteError|agent\.db|no such table|at db\.ts/)
+  assert.match(sqliteErr, /本地数据缓存/)
+
+  const secretErr = formatPlanRunActionError(new Error('Replan failed: access_token=tok_secret99999'))
+  assert.doesNotMatch(secretErr, /tok_secret99999/)
+  assert.match(secretErr, /\[redacted\]/)
 })
 
 test('PlanRunPanel disables expansion toggle for pending/launching/running steps and renders clean localized errors', () => {

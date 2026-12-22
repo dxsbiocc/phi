@@ -680,6 +680,8 @@ function reduceAgentEvent(
   if (timelineItem) {
     if (
       timelineItem.role === 'error' &&
+      !timelineItem.olderKernelBusy &&
+      !timelineItem.noticeKind &&
       findEquivalentErrorMessageIndex(next, timelineItem.content, {
         runId: timelineItem.runId
       }) >= 0

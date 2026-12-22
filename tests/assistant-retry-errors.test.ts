@@ -336,3 +336,25 @@ test('error deduplication merges partial providerError fields without dropping e
     model: 'deepseek-chat'
   })
 })
+
+test('error deduplication does not drop dedicated noticeKind or olderKernelBusy run_failed cards', () => {
+  let state = createAgentEventReducerState()
+  state = reduceAgentEventState(state, {
+    type: 'message_end',
+    runId: 'run-policy',
+    message: {
+      role: 'assistant',
+      stopReason: 'error',
+      errorMessage: 'Blocked by tool policy'
+    }
+  })
+  state = reduceAgentEventState(state, {
+    type: 'run_failed',
+    eventId: 'evt-policy-denied',
+    runId: 'run-policy',
+    errorCode: 'TOOL_POLICY_DENIED',
+    errorMessage: 'Blocked by tool policy'
+  })
+  const errors = errorMessages(state.messages)
+  assert.equal(errors.some((item) => item.noticeKind === 'tool_policy_denied'), true)
+})

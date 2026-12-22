@@ -249,3 +249,10 @@ test('getProviderErrorDisplay preserves provider metadata when upgrading unknown
   assert.match(display.title, /触发限流/)
   assert.match(display.technicalDetails ?? '', /Provider: deepseek · Model: deepseek-chat/)
 })
+
+test('classifyProviderError recognizes gateway 413 payload message without explicit status', () => {
+  const detail = classifyProviderError({
+    message: 'Model request exceeds its input limit'
+  })
+  assert.equal(detail?.kind, 'context_length')
+})

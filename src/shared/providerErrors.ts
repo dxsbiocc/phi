@@ -90,6 +90,7 @@ const CONTEXT_LENGTH_PATTERNS: readonly RegExp[] = [
   /too\s+many\s+tokens/i,
   /prompt\s+is\s+too\s+long/i,
   /input\s+is\s+too\s+long/i,
+  /exceeds\s+(?:its\s+|the\s+)?(?:input|context|token)\s+limit/i,
   /payload\s+too\s+large/i,
   /request\s+entity\s+too\s+large/i,
   /上下文.*(超长|过长|超出限制)/

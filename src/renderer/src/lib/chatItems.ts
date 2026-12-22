@@ -822,6 +822,8 @@ function appendGenericPhiTimelineItem(items: ChatItem[], message: RestoredSessio
   if (!item) return
   if (
     item.role === 'error' &&
+    !item.olderKernelBusy &&
+    !item.noticeKind &&
     mergeEquivalentErrorDetail(items, item.content, item.providerError, { runId: item.runId })
   ) {
     return

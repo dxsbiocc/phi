@@ -194,7 +194,7 @@ import {
 } from './lib/remoteUploadDestination'
 import type { RemoteProjectReachability } from '../../shared/projectLocation'
 import { chatItemsFromSessionMessages } from './lib/chatItems'
-import { readableErrorMessage } from './lib/sessionNotifications'
+import { formatUserFacingError } from './lib/userFacingError'
 import { localizeKernelError } from './features/chat/lib/kernelErrorCopy'
 import { sessionDraftKey, updateSessionDraft } from './lib/sessionDrafts'
 import { sendHomePrompt } from './features/home/lib/homePromptSend'
@@ -649,7 +649,7 @@ function App(): React.JSX.Element {
 
   const showSnackbarError = useCallback(
     (error: unknown, fallback: string): void => {
-      showSnackbar(readableErrorMessage(localizeKernelError(error), fallback), 'error')
+      showSnackbar(formatUserFacingError(localizeKernelError(error), fallback), 'error')
     },
     [showSnackbar]
   )

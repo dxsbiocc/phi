@@ -1027,3 +1027,56 @@ test('failureFields does not persist guessed providerError for uncoded errors wi
     httpStatus: 402
   })
 })
+
+test('persistAssistantMessageEnd redacts forwarded errorMessage and strips errorClassificationMessage', () => {
+  const f = harness()
+  const currentRun = run()
+
+  const forwarded = persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'error',
+        errorMessage: 'Auth failed with sk-secret1234567890abcd',
+        errorClassificationMessage: '401 Unauthorized',
+        provider: 'openai',
+        model: 'gpt-5'
+      }
+    }),
+    f.deps
+  ) as {
+    message?: {
+      errorMessage?: string
+      errorClassificationMessage?: unknown
+      providerError?: { kind: string }
+    }
+  }
+
+  assert.equal(forwarded.message?.errorMessage, currentRun.recordedFailureMessage)
+  assert.doesNotMatch(forwarded.message?.errorMessage ?? '', /sk-secret1234567890abcd/)
+  assert.equal('errorClassificationMessage' in (forwarded.message ?? {}), false)
+  assert.equal(forwarded.message?.providerError?.kind, 'authentication')
+})
+
+test('persistFailedCompaction redacts secrets in persisted errorMessage', () => {
+  const f = harness()
+  const currentRun = run()
+
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'auto_compaction_end',
+      action: 'handoff',
+      aborted: false,
+      willRetry: false,
+      errorMessage: 'Failed with Authorization: Bearer secret_token_1234567890'
+    }),
+    f.deps
+  )
+
+  const stored = f.appended.find(({ event }) => event.type === 'context_compaction_failed')
+  assert.ok(stored)
+  assert.doesNotMatch(String(stored.event.errorMessage ?? ''), /secret_token_1234567890/)
+})

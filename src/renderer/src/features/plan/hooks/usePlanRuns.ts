@@ -22,6 +22,7 @@ import {
 } from '../lib/planRunView'
 import { createPlanRunDetailsLoader } from '../lib/planRunDetailsLoader'
 import { planCopy } from '../lib/planCopy'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { planReplanRecoveryStore } from '../lib/planReplanRecoveryStore'
 import {
   deliverPlanReplanPrompt,
@@ -133,7 +134,7 @@ export function formatPlanRunActionError(error: unknown): string {
   ) {
     return planCopy.planErrorInternalFallback
   }
-  return cleaned
+  return formatUserFacingError(cleaned, planCopy.planErrorInternalFallback)
 }
 
 function eventBelongsToSession(event: AgentEventSummary, sessionId: string): boolean {
