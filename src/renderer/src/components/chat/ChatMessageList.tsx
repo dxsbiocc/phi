@@ -129,7 +129,12 @@ type PlanTranscriptCardProps = {
   onOpenStepSession?: (step: PlanRunTimelineStepSnapshot, details: PlanRunState | null) => void
 } & Pick<
   ChatMessageListProps,
-  'loadPlanRun' | 'onAuditPlanRun' | 'auditPlanRunDisabled' | 'onSteerNextRound' | 'steerDisabled' | 'onArchiveFindings'
+  | 'loadPlanRun'
+  | 'onAuditPlanRun'
+  | 'auditPlanRunDisabled'
+  | 'onSteerNextRound'
+  | 'steerDisabled'
+  | 'onArchiveFindings'
 >
 
 /** Plan review and finished plan-run records render as their own cards in the transcript. */
@@ -248,7 +253,15 @@ const ChatMessageList = memo(function ChatMessageList({
   const rowHeightFrameRef = useRef<number | null>(null)
   const scrollResetKeyRef = useRef(scrollResetKey)
   const seenScrollResetKeyRef = useRef(scrollResetKey)
-  const highlightedGroupKey = useSearchJumpScroll({ scrollContainer, projection, onDisableStickToBottom: () => { stickToBottomRef.current = false; setIsStuckToBottom(false) }, historyPaging })
+  const highlightedGroupKey = useSearchJumpScroll({
+    scrollContainer,
+    projection,
+    onDisableStickToBottom: () => {
+      stickToBottomRef.current = false
+      setIsStuckToBottom(false)
+    },
+    historyPaging
+  })
 
   useLayoutEffect(() => {
     scrollResetKeyRef.current = scrollResetKey
@@ -935,7 +948,9 @@ const ChatMessageList = memo(function ChatMessageList({
             }
           }}
         >
-          {virtualCells.beforeHeight > 0 && <Box aria-hidden="true" sx={{ height: virtualCells.beforeHeight }} />}
+          {virtualCells.beforeHeight > 0 && (
+            <Box aria-hidden="true" sx={{ height: virtualCells.beforeHeight }} />
+          )}
           <ExpandedStateProvider scopeKey={scrollResetKey} store={tabViewStateStore}>
             {virtualCells.items.map(({ item, index }) => (
               <ChatVirtualRowShell
@@ -949,9 +964,21 @@ const ChatMessageList = memo(function ChatMessageList({
               />
             ))}
           </ExpandedStateProvider>
-          {virtualCells.afterHeight > 0 && <Box aria-hidden="true" sx={{ height: virtualCells.afterHeight }} />}
+          {virtualCells.afterHeight > 0 && (
+            <Box aria-hidden="true" sx={{ height: virtualCells.afterHeight }} />
+          )}
           {queuedRun && activeProcessingIndex < 0 && (
-            <ChatProcessingGroup items={[]} isActive queued queuePosition={queuedRun.position} cwd={cwd} onGoSettings={onGoSettings} onOpenBackgroundJobs={onOpenBackgroundJobs} onOpenLocalPath={onOpenLocalPath} onOpenWebUrl={onOpenWebUrl} />
+            <ChatProcessingGroup
+              items={[]}
+              isActive
+              queued
+              queuePosition={queuedRun.position}
+              cwd={cwd}
+              onGoSettings={onGoSettings}
+              onOpenBackgroundJobs={onOpenBackgroundJobs}
+              onOpenLocalPath={onOpenLocalPath}
+              onOpenWebUrl={onOpenWebUrl}
+            />
           )}
         </Box>
       </Box>

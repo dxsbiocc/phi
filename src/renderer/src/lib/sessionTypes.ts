@@ -5,13 +5,7 @@ import type { SessionMode, WorkMode } from '../../../shared/sessionMode'
 import type { SessionHistoryCursor } from '../../../shared/sessionHistoryTypes'
 
 export type SessionStatus =
-  | 'idle'
-  | 'queued'
-  | 'running'
-  | 'needs_approval'
-  | 'needs_input'
-  | 'failed'
-  | 'completed_unread'
+  'idle' | 'queued' | 'running' | 'needs_approval' | 'needs_input' | 'failed' | 'completed_unread'
 export type UnreadKind = 'completed' | 'failed' | 'approval' | 'input'
 export type LastRunOutcome = 'completed' | 'failed' | 'interrupted' | 'stopped'
 

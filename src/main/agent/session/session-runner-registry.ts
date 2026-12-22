@@ -380,8 +380,7 @@ export class SessionRunnerRegistry {
     const isInterrupted = run.outcome === 'stopped' || run.outcome === 'interrupted'
     const durationMs = run.status === 'queued' ? 0 : runDurationMs(run, completedAtMs)
     const fields = failureFields(error)
-    const allowRecordedProviderError =
-      !fields.errorCode || fields.errorCode === 'PROVIDER_ERROR'
+    const allowRecordedProviderError = !fields.errorCode || fields.errorCode === 'PROVIDER_ERROR'
     const recorded =
       isInterrupted || !allowRecordedProviderError
         ? null

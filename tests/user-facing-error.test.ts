@@ -62,7 +62,10 @@ test('formatUserFacingError does not hijack non-provider app errors with provide
 
 test('formatUserFacingError translates low-level network and OS errors in zh-CN and en', () => {
   assert.match(formatUserFacingError(new Error('connect ECONNREFUSED 127.0.0.1:8080')), /无法连接/)
-  assert.match(formatUserFacingError(new Error('getaddrinfo ENOTFOUND api.example.com')), /无法解析/)
+  assert.match(
+    formatUserFacingError(new Error('getaddrinfo ENOTFOUND api.example.com')),
+    /无法解析/
+  )
   assert.match(formatUserFacingError(new Error('request timed out (ETIMEDOUT)')), /超时/)
   assert.match(formatUserFacingError(new Error('TypeError: fetch failed')), /网络/)
   assert.match(formatUserFacingError(new Error('EACCES: permission denied')), /权限/)
@@ -79,8 +82,14 @@ test('formatUserFacingError translates low-level network and OS errors in zh-CN 
   assert.match(formatUserFacingError(new Error('SQLITE_BUSY: database is locked')), /正忙/)
 
   setUiLanguage('en')
-  assert.match(formatUserFacingError(new Error('connect ECONNREFUSED 127.0.0.1:8080')), /Could not connect/)
-  assert.match(formatUserFacingError(new Error('ENOENT: no such file or directory')), /could not be found/)
+  assert.match(
+    formatUserFacingError(new Error('connect ECONNREFUSED 127.0.0.1:8080')),
+    /Could not connect/
+  )
+  assert.match(
+    formatUserFacingError(new Error('ENOENT: no such file or directory')),
+    /could not be found/
+  )
   assert.match(
     formatUserFacingError(
       new Error(
@@ -89,7 +98,10 @@ test('formatUserFacingError translates low-level network and OS errors in zh-CN 
     ),
     /Local data cache encountered an error/
   )
-  assert.match(formatUserFacingError(new Error('SQLITE_BUSY: database is locked')), /storage is busy/)
+  assert.match(
+    formatUserFacingError(new Error('SQLITE_BUSY: database is locked')),
+    /storage is busy/
+  )
 })
 
 test('formatUserFacingError redacts inline secrets from unmatched errors and uses fallback for empty inputs', () => {
@@ -138,7 +150,9 @@ test('formatUserFacingError strips stack traces, catches internal runtime crashe
 test('formatUserFacingError matches SQLiteError, AbortError, and Unexpected end of JSON input before stripping class prefixes', async () => {
   assert.match(
     formatUserFacingError(
-      new Error("Error invoking remote method 'models:availability': SQLiteError: unable to open database file")
+      new Error(
+        "Error invoking remote method 'models:availability': SQLiteError: unable to open database file"
+      )
     ),
     /本地数据缓存异常/
   )
@@ -151,9 +165,12 @@ test('formatUserFacingError matches SQLiteError, AbortError, and Unexpected end 
     /返回数据格式异常/
   )
 
-  const { classifyMcpAuthError } = await import('../src/renderer/src/features/chat/lib/mcpAuthPrompt')
+  const { classifyMcpAuthError } =
+    await import('../src/renderer/src/features/chat/lib/mcpAuthPrompt')
   const authErr = classifyMcpAuthError(
-    new Error('OAuth callback failed: access_token=ghp_supersecret12345\n    at callback (/app/auth.js:12:3)')
+    new Error(
+      'OAuth callback failed: access_token=ghp_supersecret12345\n    at callback (/app/auth.js:12:3)'
+    )
   )
   assert.equal(authErr.kind, 'message')
   if (authErr.kind === 'message') {
@@ -168,8 +185,7 @@ test('formatUserFacingError unwraps failed research handoff JSON and redacts inl
     originalQuestion: 'Read ./instruction.md\n\n### Standardized Execution Rules',
     status: 'failed',
     missingInputs: [],
-    answer:
-      'Environment binding failed: remote host rejected Bearer secret_token_1234567890'
+    answer: 'Environment binding failed: remote host rejected Bearer secret_token_1234567890'
   })
 
   const formatted = formatUserFacingError(new Error(handoffJson))

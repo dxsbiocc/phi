@@ -108,7 +108,10 @@ export function SearxngEnginePicker({
       setFromInstance(true)
       onConnectionChange?.(true)
     } catch (cause) {
-      showAppSnackbar(`${settingsUi.unableToLoadInstanceEngines}${formatUserFacingError(cause)}`, 'warning')
+      showAppSnackbar(
+        `${settingsUi.unableToLoadInstanceEngines}${formatUserFacingError(cause)}`,
+        'warning'
+      )
       setLoaded(SEARXNG_DEFAULT_ENGINES)
       setFromInstance(false)
       onConnectionChange?.(false)

@@ -317,7 +317,9 @@ test('formatPlanRunActionError strips Electron IPC and kernel prefixes and local
   assert.doesNotMatch(sqliteErr, /SQLiteError|agent\.db|no such table|at db\.ts/)
   assert.match(sqliteErr, /本地数据缓存/)
 
-  const secretErr = formatPlanRunActionError(new Error('Replan failed: access_token=tok_secret99999'))
+  const secretErr = formatPlanRunActionError(
+    new Error('Replan failed: access_token=tok_secret99999')
+  )
   assert.doesNotMatch(secretErr, /tok_secret99999/)
   assert.match(secretErr, /\[redacted\]/)
 })

@@ -1578,8 +1578,7 @@ test('buildAgentTool records delegated task in subagent transcript instead of ra
     const opened = store.openTranscript('parent-research', 'call-bulk-1', () => undefined)
     try {
       const userMsg = opened.events.find((event) => event.type === 'user_message') as
-        | { content?: string }
-        | undefined
+        { content?: string } | undefined
       assert.ok(userMsg)
       assert.equal(userMsg.content, delegatedBrief)
       assert.notEqual(userMsg.content, rawUserPrompt)
@@ -1605,26 +1604,22 @@ test('buildAgentTool records delegated task in subagent transcript instead of ra
         handoff: 'research'
       },
       async () => {
-        throw new Error('Environment binding failed: 用户取消了远程环境 plugin:bulk-rna-seq 的构建。')
+        throw new Error(
+          'Environment binding failed: 用户取消了远程环境 plugin:bulk-rna-seq 的构建。'
+        )
       },
       registry,
       { cwd: temp.dir }
     )
-    await failingTool.execute(
-      'call-bulk-fail',
-      { task: delegatedBrief },
-      undefined,
-      {
-        currentUserTurn: () => ({ request: rawUserPrompt, toolCallIds: new Set<string>() }),
-        containsUserQuestion: (quote: string) => rawUserPrompt.includes(quote),
-        recentUserImages: () => []
-      }
-    )
+    await failingTool.execute('call-bulk-fail', { task: delegatedBrief }, undefined, {
+      currentUserTurn: () => ({ request: rawUserPrompt, toolCallIds: new Set<string>() }),
+      containsUserQuestion: (quote: string) => rawUserPrompt.includes(quote),
+      recentUserImages: () => []
+    })
     const failedOpened = store.openTranscript('parent-research', 'call-bulk-fail', () => undefined)
     try {
       const failedEvent = failedOpened.events.find((event) => event.type === 'run_failed') as
-        | { errorMessage?: string }
-        | undefined
+        { errorMessage?: string } | undefined
       assert.ok(failedEvent?.errorMessage)
       assert.match(
         failedEvent.errorMessage,
@@ -1665,8 +1660,7 @@ test('buildAgentTool records delegated task in subagent transcript instead of ra
     )
     try {
       const providerFailed = providerOpened.events.find((event) => event.type === 'run_failed') as
-        | { errorMessage?: string; providerError?: Record<string, unknown> }
-        | undefined
+        { errorMessage?: string; providerError?: Record<string, unknown> } | undefined
       assert.deepEqual(providerFailed?.providerError, {
         kind: 'billing',
         provider: 'openai',

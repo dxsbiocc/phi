@@ -229,9 +229,8 @@ test('visually-hidden labels in NoticeRow and MarkdownSmilesTokenView use 1px si
 })
 
 test('remote runtime HTTP 403 run_failed stays a runtime_failure notice and is not hijacked as a model provider error', async () => {
-  const { chatItemFromPhiTimelineEvent } = await import(
-    '../src/renderer/src/features/chat/lib/chatTimelineNotices'
-  )
+  const { chatItemFromPhiTimelineEvent } =
+    await import('../src/renderer/src/features/chat/lib/chatTimelineNotices')
   setUiLanguage('zh-CN')
   const item = chatItemFromPhiTimelineEvent({
     type: 'run_failed',
@@ -284,9 +283,8 @@ test('context_maintenance_notice redacts inline secrets from historical noticeTe
 })
 
 test('equivalent error deduplication does not swallow a plain provider error into a noticeKind or olderKernelBusy card', async () => {
-  const { findEquivalentErrorMessageIndex, mergeEquivalentErrorDetail } = await import(
-    '../src/renderer/src/lib/chatErrorDeduplication'
-  )
+  const { findEquivalentErrorMessageIndex, mergeEquivalentErrorDetail } =
+    await import('../src/renderer/src/lib/chatErrorDeduplication')
   const items: ChatItem[] = [
     {
       id: 'notice-1',

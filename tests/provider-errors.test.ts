@@ -228,7 +228,10 @@ test('classifyProviderError requires HTTP context for numeric status codes and i
     classifyProviderError({ message: 'Request failed with status code 429' })?.kind,
     'rate_limit'
   )
-  assert.equal(classifyProviderError({ message: 'Upstream failure (503)' })?.kind, 'service_unavailable')
+  assert.equal(
+    classifyProviderError({ message: 'Upstream failure (503)' })?.kind,
+    'service_unavailable'
+  )
   assert.equal(classifyProviderError({ message: '401 Invalid token' })?.kind, 'authentication')
 })
 

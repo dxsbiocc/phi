@@ -140,7 +140,8 @@ test('failed conversations retain failed tool details and the run error', () => 
   assert.match(html, /Expand processing details/)
   assert.doesNotMatch(html, /diagnostic-output/)
   assert.doesNotMatch(html, /Request failed:.*command exited with code 1/)
-  assert.match(html, /Agent failed to finish/)
+  assert.match(html, /data-notice-level="error"/)
+  assert.match(html, /Request failed/)
 })
 
 test('both languages retain assigned content while translating temporary-conversation labels', () => {

@@ -55,9 +55,10 @@ export function reduceMcpAuthPromptDraft(
 }
 
 export function classifyMcpAuthError(cause: unknown): McpAuthErrorState {
-  const raw =
-    cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : ''
-  const cleaned = raw.replace(/^Error invoking remote method ['"][^'"]+['"]:\s*(?:Error:\s*)?/, '').trim()
+  const raw = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : ''
+  const cleaned = raw
+    .replace(/^Error invoking remote method ['"][^'"]+['"]:\s*(?:Error:\s*)?/, '')
+    .trim()
   if (/Authorization timed out|授权已超时/i.test(cleaned)) return { kind: 'timeout' }
   if (/Authorization cancelled|授权已取消/i.test(cleaned)) return { kind: 'cancelled' }
   if (/No handler registered for/i.test(cleaned)) return { kind: 'api-missing' }

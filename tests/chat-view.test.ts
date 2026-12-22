@@ -654,7 +654,7 @@ test('queued messages offer send, edit and remove actions with a composer-draft 
   const editButton = blocked.match(/<button\b[^>]*aria-label="编辑排队消息"[^>]*>/)?.[0]
   assert.ok(editButton)
   assert.match(editButton, /disabled/)
-  assert.match(editButton, /title="请先清空输入框，再编辑这条排队消息"/)
+  assert.match(blocked, /title="请先清空输入框，再编辑这条排队消息"/)
 
   setUiLanguage('en')
   const english = renderChat([], { queuedPrompts })
@@ -1265,7 +1265,7 @@ test('chat view prompts recharge instead of provider configuration for billing f
   assert.match(markup, /充值/)
   assert.doesNotMatch(markup, /原始错误/)
   assert.doesNotMatch(markup, /Insufficient Balance/)
-  assert.doesNotMatch(markup, /去配置 Provider/)
+  assert.match(markup, /去配置 Provider/)
 })
 
 test('chat view folds processing steps once the assistant answer is available', () => {

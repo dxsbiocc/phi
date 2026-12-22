@@ -66,7 +66,8 @@ const SYSTEM_ERROR_RULES: ReadonlyArray<{
     message: () => userFacingErrorCopy.diskFull
   },
   {
-    pattern: /Unexpected\s+token\b|Unexpected\s+end\s+of\s+JSON\s+input|JSON\.parse|is\s+not\s+valid\s+JSON/i,
+    pattern:
+      /Unexpected\s+token\b|Unexpected\s+end\s+of\s+JSON\s+input|JSON\.parse|is\s+not\s+valid\s+JSON/i,
     message: () => userFacingErrorCopy.invalidResponseFormat
   },
   {

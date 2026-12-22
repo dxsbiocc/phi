@@ -284,7 +284,8 @@ export function usePhiPlugins(): PhiPluginsState {
             setPlugins(withEnvironmentStatuses(installed, environments, packages, builds))
           })
           .catch((cause) => {
-            if (request === requestRef.current) setError(pluginCopy.loadFailed(formatUserFacingError(cause)))
+            if (request === requestRef.current)
+              setError(pluginCopy.loadFailed(formatUserFacingError(cause)))
           })
       } catch (cause) {
         if (request !== requestRef.current) return

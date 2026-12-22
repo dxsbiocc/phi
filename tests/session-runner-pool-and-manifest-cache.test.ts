@@ -389,8 +389,15 @@ test('listSessions with skipRuntimeSessions returns phi-managed sessions without
 
 test('queued runs report queued status, live positions, and transition to running on dequeue', async () => {
   await withPhiDir(async () => {
-    const emitted: Array<{ sessionId: string; type: string; queued?: unknown; queuePosition?: unknown }> = []
-    const queueSnapshots: Array<Array<{ sessionId: string; queuePosition: number; maxActiveRuns: number }>> = []
+    const emitted: Array<{
+      sessionId: string
+      type: string
+      queued?: unknown
+      queuePosition?: unknown
+    }> = []
+    const queueSnapshots: Array<
+      Array<{ sessionId: string; queuePosition: number; maxActiveRuns: number }>
+    > = []
     const registry = new SessionRunnerRegistry({
       maxActiveRuns: 1,
       maxQueuedRuns: 4,

@@ -58,6 +58,7 @@ function launchFixture(
         case 'electron':
           return {
             app: {
+              setName: () => undefined,
               setActivationPolicy: (policy: string) => calls.push(`policy ${policy}`),
               whenReady: () => readiness,
               getPreferredSystemLanguages: () => ['en-US'],
@@ -74,6 +75,10 @@ function launchFixture(
               }
             }
           }
+        case './agent-env':
+          return {}
+        case './runtime-channel':
+          return { configureMainProcessRuntimeChannel: () => ({ hasSingleInstanceLock: true }) }
         case './agent/app-logger':
           return { writeAppLog: (entry: unknown) => logs.push(JSON.stringify(entry)) }
         case './agent/app-settings':

@@ -238,7 +238,7 @@ test('the prompt cell renders AI failures like chat provider errors', () => {
   assert.doesNotMatch(markup, /data-phi-notebook-output-pre="true"/)
   assert.doesNotMatch(markup, /data-phi-notebook-output-kind="error"/)
   assert.doesNotMatch(markup, /data-phi-notebook-output-copy="true"/)
-  assert.match(markup, /data-notebook-cells-completion/)
+  assert.match(markup, /aria-expanded="false"/)
   assert.doesNotMatch(markup, /Error invoking remote method/)
   assert.doesNotMatch(markup, /analysis:generateNotebookCode/)
   assert.doesNotMatch(markup, /Agent 没/)

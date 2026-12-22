@@ -155,6 +155,7 @@ function harness(): {
       state.drafts = update(state.drafts)
     },
     openSessionTab,
+    acknowledgeVisibleActiveConversation: () => undefined,
     bumpProjectSessionRefresh: () => {
       state.refresh += 1
     }

@@ -6,6 +6,7 @@ import ts from 'typescript'
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 import { filePreviewCopy } from '../src/renderer/src/features/file-preview/lib/filePreviewUiCopy'
 import { readableErrorMessage } from '../src/renderer/src/lib/sessionNotifications'
+import { formatUserFacingError } from '../src/renderer/src/lib/userFacingError'
 import {
   isWorkspaceFileDownloadCancellation,
   remoteFileRequestForUri,
@@ -39,6 +40,7 @@ function callback(name: string, bindings: Record<string, unknown>): unknown {
   return runInNewContext(code, {
     filePreviewCopy,
     readableErrorMessage,
+    formatUserFacingError,
     workspaceFileRoute,
     isWorkspaceFileDownloadCancellation,
     ...bindings
@@ -92,7 +94,12 @@ test('the same preview callback resolves localized fallbacks at invocation and p
     error = new Error('服务器拒绝访问: EACCES')
     invoke('/project/unchanged_中文.txt')
     await new Promise<void>((resolve) => setImmediate(resolve))
-    assert.equal(state?.message, '服务器拒绝访问: EACCES')
+    assert.equal(
+      state?.message,
+      language === 'en'
+        ? 'Permission denied. Check file or folder permissions and try again.'
+        : '没有足够的访问权限，请检查文件或目录权限后重试。'
+    )
   }
 })
 

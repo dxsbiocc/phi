@@ -1,6 +1,7 @@
 import { chatCopy } from '../src/renderer/src/features/chat/lib/chatCopy'
 import { appCopy } from '../src/renderer/src/lib/appCopy'
 import { getUiLanguage, getUiLocale, setUiLanguage } from '../src/renderer/src/lib/i18n'
+import * as userFacingError from '../src/renderer/src/lib/userFacingError'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -122,6 +123,7 @@ function rendererHarness<State>(
     exports: module.exports,
     require(specifier: string): unknown {
       if (specifier.endsWith('/chatCopy')) return { chatCopy }
+      if (specifier.endsWith('/userFacingError')) return userFacingError
       if (specifier.endsWith('/appSnackbar')) {
         return {
           showAppSnackbar: (message: string, severity = 'error') => onSnackbar?.(message, severity),

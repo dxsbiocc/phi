@@ -356,5 +356,8 @@ test('error deduplication does not drop dedicated noticeKind or olderKernelBusy 
     errorMessage: 'Blocked by tool policy'
   })
   const errors = errorMessages(state.messages)
-  assert.equal(errors.some((item) => item.noticeKind === 'tool_policy_denied'), true)
+  assert.equal(
+    errors.some((item) => item.noticeKind === 'tool_policy_denied'),
+    true
+  )
 })

@@ -248,7 +248,15 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
         {status ? (
           <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
             {isQueuedActive ? (
-              <Box sx={{ width: 20, height: 20, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <Box
+                sx={{
+                  width: 20,
+                  height: 20,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center'
+                }}
+              >
                 <SessionBeaconDot kind="queued" sizePx={9} slot="chat-queued-beacon" />
               </Box>
             ) : isActive && isProcessingActive ? (

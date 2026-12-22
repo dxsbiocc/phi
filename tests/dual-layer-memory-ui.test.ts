@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import * as jsxRuntime from 'react/jsx-runtime'
 import ts from 'typescript'
 import { errorMessage } from '../src/shared/errorCodes'
+import * as userFacingError from '../src/renderer/src/lib/userFacingError'
 import {
   EMPIRICAL_MEMORY_KINDS,
   EMPIRICAL_MEMORY_STATUSES,
@@ -213,6 +214,7 @@ function cardHarness(
     exports: module.exports,
     require(specifier: string): unknown {
       if (specifier.endsWith('/shared/errorCodes')) return { errorMessage }
+      if (specifier.endsWith('/userFacingError')) return userFacingError
       if (specifier.endsWith('/appSnackbar')) return { showAppSnackbar: () => {} }
       if (specifier.endsWith('/memoryUi')) return { memoryUi }
       if (specifier.endsWith('/lib/i18n')) return { useUiLanguage: getUiLanguage, getUiLocale }

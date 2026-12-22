@@ -220,9 +220,12 @@ export function EnvironmentSettingsPanel({
         setManaged([...environments])
       } catch (cause) {
         if (request !== requestRef.current) return
-        const message = environmentUi.unableToLoadManagedEnvironmentsValue(formatUserFacingError(cause))
+        const message = environmentUi.unableToLoadManagedEnvironmentsValue(
+          formatUserFacingError(cause)
+        )
         setManagedError(
-          () => () => environmentUi.unableToLoadManagedEnvironmentsValue(formatUserFacingError(cause))
+          () => () =>
+            environmentUi.unableToLoadManagedEnvironmentsValue(formatUserFacingError(cause))
         )
         if (includeDynamic) notify('error', message)
       } finally {
@@ -317,7 +320,10 @@ export function EnvironmentSettingsPanel({
       notify('success', environmentUi.trimCacheComplete(formatEnvironmentSize(result.bytesFreed)))
       await loadManaged({ force: true, blocking: false })
     } catch (cause) {
-      notify('error', environmentUi.valueFailedValue(environmentUi.trimCache, formatUserFacingError(cause)))
+      notify(
+        'error',
+        environmentUi.valueFailedValue(environmentUi.trimCache, formatUserFacingError(cause))
+      )
     } finally {
       setTrimmingCache(false)
     }
