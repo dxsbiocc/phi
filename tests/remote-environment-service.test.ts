@@ -982,8 +982,11 @@ test('remote bindSession installs CRAN sourcePackages after micromamba create, r
     printf 'INSTALL %s %s\\n' "$pkg" "$ver" >> "${rLogPath}"
     exit 0
   fi
-  if [ "$1" = "Rscript" ] && [ "$2" = "-e" ]; then
-    pkg=$(printf '%s' "$3" | sed -n 's/.*packageVersion("\\([^"]*\\)").*/\\1/p')
+  if [ "$1" = "Rscript" ]; then
+    shift
+    while [ "$#" -gt 0 ] && [ "$1" != "-e" ]; do shift; done
+    [ "$1" = "-e" ]
+    pkg=$(printf '%s' "$2" | sed -n 's/.*packageVersion("\\([^"]*\\)").*/\\1/p')
     cat "$prefix/.fake-r-lib/$pkg"
     exit 0
   fi
@@ -1163,16 +1166,180 @@ test('remote bindSession does not write ready marker when a sourcePackage fails 
     const message = (bound.notReady as { message: string }).message
     assert.match(message, /source package gelnet: missing dependency Matrix/u)
 
-    // Ensure no ready marker was published for the failed environment.
+    // Ensure no ready marker was published and the partial prefix was cleaned up.
     const envsDir = join(fixture.runtimeRoot, 'envs')
     if (existsSync(envsDir)) {
       for (const entry of readdirSync(envsDir)) {
+        if (entry === 'aliases') continue
         assert.equal(
-          existsSync(join(envsDir, entry, '.phi-remote-env.json')),
+          existsSync(join(envsDir, entry)),
           false,
-          `failed build must not write marker for ${entry}`
+          `failed build must clean up partial prefix for ${entry}`
         )
       }
+    }
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('remote bindSession reuses an existing host-level envId across projects without re-confirming and deduplicates parallel confirmations', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    installFakeMicromamba(fixture)
+    let confirmCount = 0
+    let releaseConfirm: (() => void) | undefined
+    const confirmReady = new Promise<void>((resolve) => {
+      releaseConfirm = resolve
+    })
+    const service = new RemoteEnvironmentService({
+      openWorkspace: async (runtimeSessionId) => ({
+        ...fixture.workspace,
+        projectRoot:
+          runtimeSessionId === 'runtime-project-b'
+            ? `${fixture.workspace.projectRoot}-b`
+            : fixture.workspace.projectRoot
+      }),
+      micromambaVersion: 'test',
+      confirm: async () => true,
+      confirmBuild: async () => {
+        confirmCount += 1
+        await confirmReady
+        return true
+      },
+      resolveBaseEnvironment: async () => ({
+        packages: ['r-base=4.5'],
+        channels: ['conda-forge']
+      })
+    })
+
+    // Two parallel bindSession calls in the same session should only prompt once and build once.
+    const firstPromise = service.bindSession({
+      runtimeSessionId: 'runtime-project-a',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    const secondPromise = service.bindSession({
+      runtimeSessionId: 'runtime-project-a',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    releaseConfirm?.()
+    const [first, second] = await Promise.all([firstPromise, secondPromise])
+    assert.equal(first.ref, 'plugin:bulk-rna-seq')
+    assert.equal(second.envId, first.envId)
+    assert.equal(confirmCount, 1)
+
+    // A second project on the same remote host shares the built envId without prompting again.
+    const projectB = await service.bindSession({
+      runtimeSessionId: 'runtime-project-b',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    assert.equal(projectB.ref, 'plugin:bulk-rna-seq')
+    assert.equal(projectB.envId, first.envId)
+    assert.equal(confirmCount, 1)
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('remote sourcePackages handles CRLF DESCRIPTION, unsets R_LIBS_USER, and passes --library when prefix R lib exists', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    const stageDir = join(fixture.root, 'src-stage-crlf')
+    const pkgDir = join(stageDir, 'gelnet')
+    mkdirSync(pkgDir, { recursive: true })
+    writeFileSync(
+      join(pkgDir, 'DESCRIPTION'),
+      'Package: gelnet\r\nVersion: 1.2.2\r\nTitle: CRLF package\r\n'
+    )
+    const sourcesDir = join(fixture.runtimeRoot, 'sources')
+    mkdirSync(sourcesDir, { recursive: true })
+    const tmpArchive = join(stageDir, 'gelnet_1.2.2.tar.gz')
+    const tar = spawnSync('tar', ['-czf', tmpArchive, '-C', stageDir, 'gelnet'], {
+      encoding: 'utf8'
+    })
+    assert.equal(tar.status, 0, tar.stderr)
+    const sha256 = createHash('sha256').update(readFileSync(tmpArchive)).digest('hex')
+    copyFileSync(tmpArchive, join(sourcesDir, sha256))
+
+    const installArgsLog = join(fixture.root, 'install-args.log')
+    const mmPath = installFakeMicromamba(fixture)
+    const originalMm = readFileSync(mmPath, 'utf8')
+    const customRunHandler = `if [ "$command_name" = run ]; then
+  [ "$1" = -p ]
+  prefix="$2"
+  shift 2
+  if [ "$1" = "R" ] && [ "$2" = "CMD" ] && [ "$3" = "INSTALL" ]; then
+    printf 'R_LIBS_USER=%s ARGS=%s\\n' "\${R_LIBS_USER:-}" "$*" >> "${installArgsLog}"
+    mkdir -p "$prefix/.fake-r-lib"
+    printf '1.2.2' > "$prefix/.fake-r-lib/gelnet"
+    exit 0
+  fi
+  if [ "$1" = "Rscript" ] && [ "$2" = "--vanilla" ] && [ "$3" = "-e" ]; then
+    cat "$prefix/.fake-r-lib/gelnet"
+    exit 0
+  fi
+  exit 92
+fi`
+    writeFileSync(
+      mmPath,
+      originalMm
+        .replace(
+          'mkdir -p "$prefix/conda-meta" "$prefix/bin"',
+          'mkdir -p "$prefix/conda-meta" "$prefix/bin" "$prefix/lib/R/library"'
+        )
+        .replace(
+          'if [ "$command_name" = run ]; then\n  [ "$1" = -p ]\n  shift 2\n  exec "$@"\nfi',
+          customRunHandler
+        )
+    )
+    chmodSync(mmPath, 0o755)
+
+    const prevRLibsUser = process.env.R_LIBS_USER
+    process.env.R_LIBS_USER = '/host/polluted/R/library'
+    try {
+      const service = new RemoteEnvironmentService({
+        openWorkspace: async () => fixture.workspace,
+        micromambaVersion: 'test',
+        confirm: async () => true,
+        confirmBuild: async () => true,
+        resolveBaseEnvironment: async () => ({
+          packages: ['r-base=4.5'],
+          channels: ['conda-forge'],
+          sourcePackages: [
+            {
+              language: 'r',
+              name: 'gelnet',
+              source: 'cran',
+              ref: '1.2.2',
+              sha256
+            }
+          ]
+        })
+      })
+      const bound = await service.bindSession({
+        runtimeSessionId: 'runtime-1',
+        ref: 'plugin:bulk-rna-seq',
+        pluginId: 'bulk-rna-seq',
+        agent: 'BulkRnaSeq',
+        cwd: fixture.localAnchor
+      })
+      assert.equal(bound.ref, 'plugin:bulk-rna-seq')
+      const log = readFileSync(installArgsLog, 'utf8')
+      assert.match(log, /^R_LIBS_USER= /u)
+      assert.ok(log.includes(`--library=${bound.prefix}/lib/R/library`))
+    } finally {
+      if (prevRLibsUser === undefined) delete process.env.R_LIBS_USER
+      else process.env.R_LIBS_USER = prevRLibsUser
     }
   } finally {
     fixture.cleanup()

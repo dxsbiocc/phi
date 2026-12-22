@@ -43,11 +43,13 @@ import {
 } from './environment-transport'
 import { diagnoseRemoteCommandFailure, type RemoteWriteProbeFailure } from './write-diagnostics'
 
+import { shellQuote } from '../wrappers/remote-ssh-session'
 import { errorMessage } from '../../../shared/errorCodes'
 const DEFAULT_TIMEOUT_MS = 10 * 60_000
 const DEFAULT_OUTPUT_BYTES = 1024 * 1024
 const WRITE_PROBE_TIMEOUT_MS = 10_000
 const WRITE_PROBE_OUTPUT_BYTES = 32 * 1024
+const CLEANUP_TIMEOUT_MS = 30_000
 const SETTINGS_GUIDANCE =
   'Open Settings → Remote Hosts and select “Install micromamba”, or check the micromamba path and restore Phi-managed defaults before retrying. Phi did not fall back to creating the environment locally.'
 
@@ -86,6 +88,7 @@ export class RemoteEnvironmentService {
   private readonly runs = new Map<string, AbortController>()
   private readonly cancelled = new Set<string>()
   private readonly locks = new Map<string, Promise<void>>()
+  private readonly buildConfirmations = new Map<string, Promise<boolean>>()
 
   constructor(private readonly options: RemoteEnvironmentServiceOptions) {}
 
@@ -180,34 +183,61 @@ export class RemoteEnvironmentService {
       includeBioconda: platformOs !== 'win32' && platformOs !== 'windows',
       fallbackDefault: ['conda-forge']
     })
+    const expectedPackages = uniquePackages(base.packages)
+    const expectedSourcePackages = canonicalSourcePackages(base.sourcePackages)
     if (
       previous &&
-      sameStringArray(previous.packages, uniquePackages(base.packages)) &&
+      sameStringArray(previous.packages, expectedPackages) &&
       sameStringArray(previous.channels, expectedChannels) &&
-      sameSourcePackages(previous.sourcePackages, base.sourcePackages)
+      sameSourcePackages(previous.sourcePackages, expectedSourcePackages)
     ) {
       return { status: 'ready', handle: toHandle(previous) }
     }
-    const question = `Prepare managed environment ${ref} on the remote host? (${reason})`
-    const confirmed = await untilAbort(
-      this.options.confirmBuild
-        ? this.options.confirmBuild({
-            runtimeSessionId,
-            ref,
-            ...(agent ? { agent } : {}),
-            packages: [...base.packages],
-            reason,
-            question
-          })
-        : this.options.confirm({
-            runtimeSessionId,
-            packages: [...base.packages],
-            reason,
-            environment: ref,
-            question
-          }),
-      signal
+    const expectedRecord = environmentRecord(
+      target,
+      buildInput,
+      expectedPackages,
+      expectedChannels,
+      expectedSourcePackages
     )
+    // Content-addressed remote environments are shared across projects on the same host.
+    // If another project on this host already built the exact envId, link the project alias
+    // immediately without prompting the user to confirm a build that will not run.
+    if (await this.environmentReady(target, expectedRecord, signal)) {
+      await this.withLock(`${target.projectRoot}\0${ref}`, signal, async () => {
+        await this.writeAliases(target, ref, expectedRecord, signal)
+      })
+      return { status: 'ready', handle: toHandle({ ...expectedRecord, ref }) }
+    }
+    const question = `Prepare managed environment ${ref} on the remote host? (${reason})`
+    const confirmKey = `${runtimeSessionId}\0${expectedRecord.envId}`
+    let confirmation = this.buildConfirmations.get(confirmKey)
+    if (!confirmation) {
+      confirmation = (
+        this.options.confirmBuild
+          ? this.options.confirmBuild({
+              runtimeSessionId,
+              ref,
+              ...(agent ? { agent } : {}),
+              packages: [...base.packages],
+              reason,
+              question
+            })
+          : this.options.confirm({
+              runtimeSessionId,
+              packages: [...base.packages],
+              reason,
+              environment: ref,
+              question
+            })
+      ).finally(() => {
+        if (this.buildConfirmations.get(confirmKey) === confirmation) {
+          this.buildConfirmations.delete(confirmKey)
+        }
+      })
+      this.buildConfirmations.set(confirmKey, confirmation)
+    }
+    const confirmed = await untilAbort(confirmation, signal)
     if (!confirmed) {
       return {
         status: 'aborted',
@@ -665,12 +695,32 @@ export class RemoteEnvironmentService {
       publish('done', 100, `Remote environment ${envName} is ready`)
       return usedLocalCache
     } catch (error) {
+      await this.cleanupFailedPrefix(workspace, record)
       if (signal.aborted) {
         publish('idle', 0, '')
       } else {
         publish('error', 0, errorText(error))
       }
       throw error
+    }
+  }
+
+  private async cleanupFailedPrefix(
+    workspace: RemoteRuntimeWorkspace,
+    record: EnvironmentRecord
+  ): Promise<void> {
+    if (!safeId(record.envId)) return
+    const targetPrefix = posix.join(workspace.runtimeRoot, 'envs', record.envId)
+    try {
+      await workspace.execWithInput(
+        `rm -rf -- ${shellQuote(targetPrefix)}\n`,
+        {
+          timeoutMs: CLEANUP_TIMEOUT_MS,
+          maxOutputBytes: WRITE_PROBE_OUTPUT_BYTES
+        }
+      )
+    } catch {
+      // Best-effort cleanup of an unmarked partial prefix.
     }
   }
 

@@ -642,6 +642,8 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
       if (previousPendingUserInteraction && !pendingUserInteractionsBySession.has(nextStateKey)) {
         pendingUserInteractionsBySession.set(nextStateKey, previousPendingUserInteraction)
         pendingUserInteractionsBySession.delete(previousStateKey)
+        notifySessionEventListeners(previousStateKey)
+        notifySessionEventListeners(nextStateKey)
       }
       const previousRuntimeState = sessionRuntimeStates.get(previousStateKey)
       if (previousRuntimeState && !sessionRuntimeStates.has(nextStateKey)) {
@@ -963,14 +965,13 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
 
   onRespondAgentUserInteraction: async (requestId, response, cancelled = false) => {
     const rendererApi = getRendererApi()
-    const activeKey = get().activeAgentEventStateKey
     for (const [key, pending] of pendingUserInteractionsBySession.entries()) {
-      if (pending.requestId !== requestId && key !== activeKey) continue
+      if (pending.requestId !== requestId) continue
       pendingUserInteractionsBySession.delete(key)
       scheduleSessionAgentCachePrune(key)
       notifySessionEventListeners(key)
     }
-    if (get().pendingUserInteraction?.requestId === requestId || activeKey) {
+    if (get().pendingUserInteraction?.requestId === requestId) {
       set({ pendingUserInteraction: null })
     }
     await rendererApi.respondAgentUserInteraction(requestId, response, cancelled)
