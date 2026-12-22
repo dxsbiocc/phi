@@ -621,3 +621,49 @@ test('runner preserves recorded providerError on run_failed when execute throws 
     assert.deepEqual(failed?.providerError, recordedProviderError)
   })
 })
+
+test('runner does not attach stale recorded providerError when execute throws a coded non-provider error', async () => {
+  await withPhiDir(async () => {
+    const registry = new SessionRunnerRegistry()
+    const sessionId = createTestSession()
+    const runId = createRunId()
+    const run = registry.startRun({
+      sessionId,
+      runId,
+      getRecordedFailure: () => ({
+        message: '429 Too Many Requests',
+        providerError: { kind: 'rate_limit', provider: 'openai' }
+      }),
+      execute: async () => {
+        throw new RemoteKernelError(
+          'TRANSFER_STALLED',
+          'SSH transfer stream closed while writing',
+          { errorCode: 'REMOTE_KERNEL_UPLOAD_FAILED' }
+        )
+      }
+    })
+
+    await run.done
+
+    const failed = readSessionEvents(sessionId).find((event) => event.type === 'run_failed')
+    assert.equal(failed?.errorCode, 'REMOTE_KERNEL_UPLOAD_FAILED')
+    assert.equal(failed?.providerError, undefined)
+  })
+})
+
+test('failureFields merges partial providerError with top-level provider metadata', async () => {
+  const { failureFields } = await import('../src/main/agent/session/session-runner-helpers')
+  const error = Object.assign(new Error('402 Insufficient balance'), {
+    providerError: { kind: 'billing' },
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    errorStatus: 402
+  })
+  const fields = failureFields(error)
+  assert.deepEqual(fields.providerError, {
+    kind: 'billing',
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    httpStatus: 402
+  })
+})

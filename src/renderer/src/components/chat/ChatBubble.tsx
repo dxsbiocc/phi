@@ -223,7 +223,9 @@ export const ChatBubble = memo(function ChatBubble({
           level="error"
           title={chatEventCopy.noticeTitle[message.noticeKind] ?? chatEventCopy.noticeTitle.error}
           detail={
-            message.noticeKind === 'tool_policy_denied' ? firstLine(message.content) : undefined
+            message.noticeKind === 'tool_policy_denied' || message.noticeKind === 'runtime_failure'
+              ? firstLine(message.content)
+              : undefined
           }
           onContentResize={onContentResize}
         >

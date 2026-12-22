@@ -225,3 +225,27 @@ test('classifyProviderError avoids false positives on generic billing, provider,
   assert.equal(classifyProviderError({ message: 'Provider not configured' })?.kind, 'configuration')
   assert.equal(classifyProviderError({ message: 'Missing API key' })?.kind, 'configuration')
 })
+
+test('redactProviderErrorMessage redacts underscore-prefixed credential keys and Basic auth headers', async () => {
+  const { redactProviderErrorMessage } = await import('../src/renderer/src/lib/providerErrors')
+  const redacted = redactProviderErrorMessage(
+    'Failed: access_token=ghp_abc123456 client_secret="sec_987654321" openai_api_key=xyz_12345678 Authorization: Basic dXNlcjpwYXNzMTIz'
+  )
+  assert.doesNotMatch(redacted, /ghp_abc123456|sec_987654321|xyz_12345678|dXNlcjpwYXNzMTIz/)
+  assert.match(redacted, /access_token=\[redacted\]/)
+  assert.match(redacted, /client_secret="\[redacted\]"/)
+  assert.match(redacted, /openai_api_key=\[redacted\]/)
+  assert.match(redacted, /Basic \[redacted\]/)
+})
+
+test('getProviderErrorDisplay preserves provider metadata when upgrading unknown structured detail from text', () => {
+  setUiLanguage('zh-CN')
+  const display = getProviderErrorDisplay('HTTP 429 Too Many Requests', {
+    kind: 'unknown',
+    provider: 'deepseek',
+    model: 'deepseek-chat'
+  })
+  assert.match(display.title, /deepseek/)
+  assert.match(display.title, /触发限流/)
+  assert.match(display.technicalDetails ?? '', /Provider: deepseek · Model: deepseek-chat/)
+})

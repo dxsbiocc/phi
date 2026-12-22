@@ -62,6 +62,7 @@ function safeAssistant(value: unknown, identity?: GatewayModelIdentity): unknown
   if (!record(value)) return value
   const result = { ...value }
   const hasErrorSignal =
+    result.stopReason === 'error' ||
     result.errorMessage !== undefined ||
     result.errorClassificationMessage !== undefined ||
     result.errorStatus !== undefined
@@ -71,6 +72,15 @@ function safeAssistant(value: unknown, identity?: GatewayModelIdentity): unknown
   delete result.fallbackCreditHandle
   delete result.errorClassificationMessage
   delete result.providerError
+  if (
+    result.errorStatus !== undefined &&
+    (typeof result.errorStatus !== 'number' ||
+      !Number.isInteger(result.errorStatus) ||
+      result.errorStatus < 400 ||
+      result.errorStatus > 599)
+  ) {
+    delete result.errorStatus
+  }
   if (result.errorMessage !== undefined) result.errorMessage = 'Model request failed'
   if (providerError) result.providerError = providerError
   return result
@@ -202,7 +212,8 @@ function safeErrorEvent(
           : {}),
         ...(value.errorStatus !== undefined ? { errorStatus: value.errorStatus } : {}),
         ...(value.status !== undefined ? { status: value.status } : {}),
-        ...(value.statusCode !== undefined ? { statusCode: value.statusCode } : {})
+        ...(value.statusCode !== undefined ? { statusCode: value.statusCode } : {}),
+        ...(value.providerError !== undefined ? { providerError: value.providerError } : {})
       }
   const providerError = reason === 'aborted' ? undefined : classifyGatewayError(original, identity)
   const error = {

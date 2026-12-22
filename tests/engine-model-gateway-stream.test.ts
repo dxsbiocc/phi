@@ -679,3 +679,42 @@ test('safeAssistant sanitizes untrusted providerError even without errorMessage 
     httpStatus: 402
   })
 })
+
+test('safeAssistant strips forged non-integer errorStatus and safeErrorEvent preserves top-level providerError', async () => {
+  const result = await text(
+    boundedGatewayStream(
+      source([
+        frame({
+          type: 'start',
+          partial: {
+            errorStatus: 'forged-secret-sk-123456789'
+          }
+        }),
+        frame({
+          type: 'error',
+          reason: 'error',
+          providerError: { kind: 'billing', provider: 'deepseek', httpStatus: 402 }
+        }),
+        done
+      ]),
+      new AbortController(),
+      { provider: 'deepseek', id: 'deepseek-chat', api: 'openai-completions' },
+      () => undefined
+    )
+  )
+  assert.doesNotMatch(result, /forged-secret-sk-123456789/)
+  const frames = result
+    .trim()
+    .split('\n\n')
+    .filter((line) => line.startsWith('data: {'))
+    .map((line) => JSON.parse(line.slice(6)) as Record<string, unknown>)
+  const startPartial = frames[0].partial as Record<string, unknown>
+  assert.equal(startPartial.errorStatus, undefined)
+  const errorPayload = frames[1].error as { providerError?: Record<string, unknown> }
+  assert.deepEqual(errorPayload.providerError, {
+    kind: 'billing',
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    httpStatus: 402
+  })
+})

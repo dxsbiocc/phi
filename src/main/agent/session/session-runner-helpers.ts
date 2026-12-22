@@ -8,6 +8,7 @@ import {
 } from '../../../shared/errorCodes'
 import {
   classifyProviderError,
+  mergeProviderErrorDetails,
   parseProviderErrorDetail,
   type ProviderErrorDetail
 } from '../../../shared/providerErrors'
@@ -62,7 +63,6 @@ function providerErrorForPersistence(
   if (!error || typeof error !== 'object') return undefined
   const record = error as Record<string, unknown>
   const parsed = parseProviderErrorDetail(record.providerError)
-  if (parsed && parsed.kind !== 'unknown') return parsed
   if (requireProvenance && !hasProviderProvenance(record)) return parsed
   const status = record.errorStatus ?? record.status ?? record.statusCode
   const classified = classifyProviderError({
@@ -73,7 +73,8 @@ function providerErrorForPersistence(
     provider: record.provider,
     model: record.model
   })
-  return classified && classified.kind !== 'unknown' ? classified : parsed
+  const merged = mergeProviderErrorDetails(parsed, classified)
+  return merged && merged.kind !== 'unknown' ? merged : parsed
 }
 
 function remoteOmpFailureDetail(

@@ -265,6 +265,7 @@ export type ChatNoticeKind =
   | 'run_interrupted'
   | 'remote_run_stopped'
   | 'tool_policy_denied'
+  | 'runtime_failure'
   | 'mcp_servers_skipped'
   | 'remote_skill_sync_failed'
   | 'context_maintenance'

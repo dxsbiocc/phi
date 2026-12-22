@@ -146,8 +146,7 @@ function checkNativeDialogs() {
 const rawErrorMessageImportAllowlist = new Set([
   // Central user-facing error formatter that wraps and redacts shared/errorCodes.
   'src/renderer/src/lib/userFacingError.ts',
-  // Passes raw error strings into dedicated domain-specific localizers.
-  'src/renderer/src/features/environment/components/HostToolsSection.tsx',
+  // Passes raw error strings into a dedicated SSH remote-setup localizer.
   'src/renderer/src/features/wrapper/components/RemoteHostSettings.tsx'
 ])
 

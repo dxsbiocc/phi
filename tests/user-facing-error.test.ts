@@ -134,3 +134,31 @@ test('formatUserFacingError strips stack traces, catches internal runtime crashe
   assert.doesNotMatch(redactedLegacy, /sk-secret-1234567890/)
   assert.match(redactedLegacy, /\[redacted\]/)
 })
+
+test('formatUserFacingError matches SQLiteError, AbortError, and Unexpected end of JSON input before stripping class prefixes', async () => {
+  assert.match(
+    formatUserFacingError(
+      new Error("Error invoking remote method 'models:availability': SQLiteError: unable to open database file")
+    ),
+    /本地数据缓存异常/
+  )
+  assert.match(
+    formatUserFacingError(new Error('AbortError: This operation was aborted')),
+    /请求超时/
+  )
+  assert.match(
+    formatUserFacingError(new Error('SyntaxError: Unexpected end of JSON input')),
+    /返回数据格式异常/
+  )
+
+  const { classifyMcpAuthError } = await import('../src/renderer/src/features/chat/lib/mcpAuthPrompt')
+  const authErr = classifyMcpAuthError(
+    new Error('OAuth callback failed: access_token=ghp_supersecret12345\n    at callback (/app/auth.js:12:3)')
+  )
+  assert.equal(authErr.kind, 'message')
+  if (authErr.kind === 'message') {
+    assert.doesNotMatch(authErr.message, /ghp_supersecret12345/)
+    assert.doesNotMatch(authErr.message, /at callback/)
+    assert.match(authErr.message, /access_token=\[redacted\]/)
+  }
+})

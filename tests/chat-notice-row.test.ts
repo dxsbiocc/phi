@@ -227,3 +227,29 @@ test('visually-hidden labels in NoticeRow and MarkdownSmilesTokenView use 1px si
   assert.doesNotMatch(smilesClipRule, /width:100%/)
   assert.doesNotMatch(smilesClipRule, /height:100%/)
 })
+
+test('remote runtime HTTP 403 run_failed stays a runtime_failure notice and is not hijacked as a model provider error', async () => {
+  const { chatItemFromPhiTimelineEvent } = await import(
+    '../src/renderer/src/features/chat/lib/chatTimelineNotices'
+  )
+  setUiLanguage('zh-CN')
+  const item = chatItemFromPhiTimelineEvent({
+    type: 'run_failed',
+    eventId: 'evt-remote-omp-403',
+    runId: 'run-remote-omp-403',
+    errorCode: 'REMOTE_OMP_DOWNLOAD_FAILED',
+    errorDetail: { cause: 'http', httpStatus: 403, attempts: 3 },
+    errorMessage: 'HTTP 403 Forbidden',
+    providerError: { kind: 'rate_limit', provider: 'openai' }
+  })
+  assert.ok(item)
+  assert.equal(item.role, 'error')
+  assert.equal(item.noticeKind, 'runtime_failure')
+  assert.equal(item.providerError, undefined)
+
+  const html = renderToStaticMarkup(createElement(ChatBubble, { message: item }))
+  assert.match(html, /运行时错误/)
+  assert.match(html, /远程运行时下载失败（HTTP 403）/)
+  assert.match(html, /remote-omp-preseed\.md/)
+  assert.doesNotMatch(html, /打开模型设置|Provider 需要处理|请求过于频繁/)
+})

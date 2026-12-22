@@ -1,6 +1,7 @@
 import {
   classifyProviderError,
   isGenericProviderErrorMessage,
+  mergeProviderErrorDetails,
   parseProviderErrorDetail,
   type ProviderErrorDetail,
   type ProviderErrorKind
@@ -20,24 +21,26 @@ export interface ProviderErrorDisplay {
   actionLabel?: string
 }
 
-const SENSITIVE_ERROR_PATTERNS = [
-  /\borg-[A-Za-z0-9_-]+(?:<[^>\s]+>)?/g,
-  /\bak-[A-Za-z0-9_-]{8,}\b/g,
-  /\bsk-[A-Za-z0-9_-]{8,}\b/g,
-  /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi,
-  /\b(api[-_]?key|token|secret|password)(\s*[:=]\s*)(["']?)[^\s"',;)]+/gi
+const SENSITIVE_ERROR_PATTERNS: ReadonlyArray<{
+  readonly pattern: RegExp
+  readonly replacement: string
+}> = [
+  { pattern: /\borg-[A-Za-z0-9_-]+(?:<[^>\s]+>)?/g, replacement: '[redacted]' },
+  { pattern: /\bak-[A-Za-z0-9_-]{8,}\b/g, replacement: '[redacted]' },
+  { pattern: /\bsk-[A-Za-z0-9_-]{8,}\b/g, replacement: '[redacted]' },
+  { pattern: /\b((?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi, replacement: '$1[redacted]' },
+  {
+    pattern:
+      /\b([A-Za-z0-9_-]*(?:api[-_]?key|token|secret|password))(\s*[:=]\s*)(["']?)[^\s"',;)]+/gi,
+    replacement: '$1$2$3[redacted]'
+  }
 ]
 
 export function redactProviderErrorMessage(message: string): string {
-  return SENSITIVE_ERROR_PATTERNS.reduce((current, pattern) => {
-    if (pattern.source.includes('api')) {
-      return current.replace(pattern, '$1$2$3[redacted]')
-    }
-    if (pattern.source.includes('Bearer')) {
-      return current.replace(pattern, '$1[redacted]')
-    }
-    return current.replace(pattern, '[redacted]')
-  }, message)
+  return SENSITIVE_ERROR_PATTERNS.reduce(
+    (current, { pattern, replacement }) => current.replace(pattern, replacement),
+    message
+  )
 }
 
 export function isProviderBillingError(message: string): boolean {
@@ -234,6 +237,6 @@ export function getProviderErrorDisplay(
   }
 
   const classified = classifyProviderError({ message: rawMessage })
-  const mergedDetail = parsedStructured ?? classified
-  return displayForProviderErrorKind(classified?.kind ?? 'unknown', rawMessage, mergedDetail)
+  const mergedDetail = mergeProviderErrorDetails(parsedStructured, classified)
+  return displayForProviderErrorKind(mergedDetail?.kind ?? 'unknown', rawMessage, mergedDetail)
 }

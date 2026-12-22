@@ -243,11 +243,25 @@ export function chatItemFromPhiTimelineEvent(event: {
     const error = typeof event.errorMessage === 'string' ? event.errorMessage.trim() : ''
     const isToolPolicyDenied = event.errorCode === TOOL_POLICY_DENIED_ERROR_CODE
     const olderKernelBusy = parseOlderKernelBusyDetail(event.errorCode, event.errorDetail)
-    const providerError = parseProviderErrorDetail(event.providerError)
+    const isDedicatedRuntimeFailure =
+      !isToolPolicyDenied &&
+      !olderKernelBusy &&
+      (event.errorCode === 'REMOTE_OMP_DOWNLOAD_FAILED' ||
+        event.errorCode === 'REMOTE_OMP_HASH_MISMATCH' ||
+        event.errorCode === 'REMOTE_KERNEL_UPLOAD_FAILED' ||
+        Boolean(kernelErrorPresentationFromCode(event.errorCode)) ||
+        Boolean(localizeKernelHistoryMissingMessage(error)))
+    const providerError = isDedicatedRuntimeFailure
+      ? undefined
+      : parseProviderErrorDetail(event.providerError)
     return {
       id,
       role: 'error',
-      ...(isToolPolicyDenied ? { noticeKind: 'tool_policy_denied' as const } : {}),
+      ...(isToolPolicyDenied
+        ? { noticeKind: 'tool_policy_denied' as const }
+        : isDedicatedRuntimeFailure
+          ? { noticeKind: 'runtime_failure' as const }
+          : {}),
       ...(olderKernelBusy ? { olderKernelBusy } : {}),
       ...(providerError ? { providerError } : {}),
       get content() {

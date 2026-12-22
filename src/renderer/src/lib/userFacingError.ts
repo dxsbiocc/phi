@@ -10,9 +10,8 @@ import { getUiLanguage } from './i18n'
 import { getProviderErrorDisplay, redactProviderErrorMessage } from './providerErrors'
 import { userFacingErrorCopy } from './userFacingErrorCopy'
 
-const REMOTE_METHOD_ERROR_PREFIX =
-  /^Error invoking remote method ['"][^'"]+['"]:\s*(?:(?:[A-Za-z_$][\w$]*)?Error:\s*)?/u
-const ERROR_PREFIX = /^(?:[A-Za-z_$][\w$]*)?Error:\s*/u
+const REMOTE_METHOD_PREFIX = /^Error invoking remote method ['"][^'"]+['"]:\s*/u
+const ERROR_PREFIX = /^(?:(?:[A-Za-z_$][\w$]*)?Error:\s*)+/u
 const STACK_TRACE_TAIL = /\r?\n\s+at\s+[\s\S]*$/u
 
 const TRANSLATABLE_PROVIDER_KINDS = new Set<ProviderErrorKind>([
@@ -63,7 +62,7 @@ const SYSTEM_ERROR_RULES: ReadonlyArray<{
     message: () => userFacingErrorCopy.diskFull
   },
   {
-    pattern: /Unexpected\s+token\b|JSON\.parse|is\s+not\s+valid\s+JSON/i,
+    pattern: /Unexpected\s+token\b|Unexpected\s+end\s+of\s+JSON\s+input|JSON\.parse|is\s+not\s+valid\s+JSON/i,
     message: () => userFacingErrorCopy.invalidResponseFormat
   },
   {
@@ -72,7 +71,7 @@ const SYSTEM_ERROR_RULES: ReadonlyArray<{
   },
   {
     pattern:
-      /\bSQLiteError\b|\bSQLITE_[A-Z_]+\b|Database\s+"[^"]+"\s*:|no\s+such\s+(?:table|column)\s*:|database\s+disk\s+image\s+is\s+malformed|malformed\s+database\s+schema/i,
+      /\bSQLiteError\b|\bSQLITE_[A-Z_]+\b|Database\s+"[^"]+"\s*:|no\s+such\s+(?:table|column)\s*:|unable\s+to\s+open\s+database\s+file|database\s+disk\s+image\s+is\s+malformed|malformed\s+database\s+schema/i,
     message: () => userFacingErrorCopy.localDatabaseError
   }
 ]
@@ -84,13 +83,12 @@ function extractRawMessage(cause: unknown): string {
   return errorMessage(cause)
 }
 
-function stripTransportPrefixes(raw: string): string {
-  return raw
-    .trim()
-    .replace(STACK_TRACE_TAIL, '')
-    .replace(REMOTE_METHOD_ERROR_PREFIX, '')
-    .replace(ERROR_PREFIX, '')
-    .trim()
+function stripIpcAndStack(raw: string): string {
+  return raw.trim().replace(STACK_TRACE_TAIL, '').replace(REMOTE_METHOD_PREFIX, '').trim()
+}
+
+function stripErrorClassPrefixes(raw: string): string {
+  return raw.replace(ERROR_PREFIX, '').trim()
 }
 
 function structuredProviderErrorFromCause(cause: unknown): ProviderErrorDetail | undefined {
@@ -139,7 +137,8 @@ export function formatUserFacingError(
   options?: FormatUserFacingErrorOptions
 ): string {
   const defaultFallback = fallback?.trim() || userFacingErrorCopy.genericFallback
-  const cleaned = redactProviderErrorMessage(stripTransportPrefixes(extractRawMessage(cause)))
+  const diagnostic = redactProviderErrorMessage(stripIpcAndStack(extractRawMessage(cause)))
+  const cleaned = stripErrorClassPrefixes(diagnostic)
   if (!cleaned) return defaultFallback
 
   const structured = structuredProviderErrorFromCause(cause)
@@ -151,10 +150,10 @@ export function formatUserFacingError(
   if (providerGuidance) return providerGuidance
 
   for (const rule of SYSTEM_ERROR_RULES) {
-    if (rule.pattern.test(cleaned)) return rule.message()
+    if (rule.pattern.test(diagnostic)) return rule.message()
   }
 
-  if (INTERNAL_RUNTIME_ERROR_PATTERN.test(cleaned)) {
+  if (INTERNAL_RUNTIME_ERROR_PATTERN.test(diagnostic)) {
     return defaultFallback
   }
 
