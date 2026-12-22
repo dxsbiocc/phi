@@ -1375,6 +1375,16 @@ const remoteRuntimeController = new RemoteRuntimeController({
   micromambaVersion: remoteMicromambaManifestVersion(),
   resolveTarget: directRemoteRuntimeTarget,
   confirmEnvironment: (request) => confirmEnvironmentRequest(request),
+  confirmBuild: (request) =>
+    confirmEnvironmentBuild({
+      runtimeSessionId: request.runtimeSessionId,
+      ref: request.ref,
+      ...(request.agent ? { agent: request.agent } : { skill: request.ref }),
+      estimate: {
+        packages: request.packages.length,
+        cachedPackages: 0
+      }
+    }),
   resolveBaseEnvironment: (ref, pluginId, platform) =>
     resolveRemoteBaseEnvironment(ref, pluginId, AGENT_DIR, { platform }),
   listSkills: async (_runtimeSessionId, target) => {

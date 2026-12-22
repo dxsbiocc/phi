@@ -23,6 +23,7 @@ export interface RemoteRuntimeControllerOptions {
     target?: RemoteRuntimeTarget
   ) => Promise<readonly RemoteSkillSource[]>
   confirmEnvironment: (request: EnvironmentRequestConfirm) => Promise<boolean>
+  confirmBuild?: RemoteEnvironmentServiceOptions['confirmBuild']
   resolveBasePackages?: (ref: string, pluginId?: string) => Promise<readonly string[]>
   resolveBaseEnvironment?: RemoteEnvironmentServiceOptions['resolveBaseEnvironment']
   openWorkspace?: typeof openRemoteRuntimeWorkspace
@@ -65,6 +66,7 @@ export class RemoteRuntimeController {
       openWorkspace,
       micromambaVersion: options.micromambaVersion,
       confirm: options.confirmEnvironment,
+      ...(options.confirmBuild ? { confirmBuild: options.confirmBuild } : {}),
       ...(options.resolveBasePackages ? { resolveBasePackages: options.resolveBasePackages } : {}),
       ...(options.resolveBaseEnvironment
         ? { resolveBaseEnvironment: options.resolveBaseEnvironment }
@@ -151,7 +153,7 @@ export class RemoteRuntimeController {
     this.requireTarget(params)
     return control
       ? this.controls.run(this.snapshotControl(control), () =>
-          this.environments.bindSession(params)
+          this.environments.bindSession(params, control.signal)
         )
       : this.environments.bindSession(params)
   }

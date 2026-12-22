@@ -100,12 +100,13 @@ const MAX_HOST_DIAGNOSTIC_LENGTH = 320
 const RUNTIME_FAILURE_PREFIX = 'Runtime failure before a scientific answer could be returned: '
 
 const TRUSTED_HOST_DIAGNOSTIC_PREFIX_RE =
-  /^(?:Post-step verification failed:|Cross-step scientific incompatibility:|Preflight check error:|Phi loop guard blocked\b)/i
+  /^(?:Post-step verification failed:|Cross-step scientific incompatibility:|Preflight check error:|Environment binding failed:|Phi loop guard blocked\b)/i
 
 const OPERATIONAL_ERROR_PATTERNS: readonly RegExp[] = [
   /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|ECONNABORTED|EHOSTUNREACH|ENETUNREACH|ERR_SOCKET|fetch failed|socket hang up|network error|connection refused|connection reset|connect timeout|connection timed out|dns lookup failed|unable to connect|failed to fetch)\b/i,
   /\b(?:rate[- ]?limit(?:ed|ing)?|too many requests|quota(?: exceeded)?|insufficient_quota|overloaded|service unavailable|bad gateway|gateway timeout|unauthorized|authentication(?: failed| error)?|invalid[_ ]api[_ ]key|forbidden)\b/i,
   /\b(?:no enabled model|model not found|model unavailable|model is not available|context length(?: exceeded)?|maximum context length|timed out|timeout|aborted|agent stopped with a model error)\b/i,
+  /\b(?:remote environment\b[^\n]*\b(?:has not been created|is not ready)|environment\b[^\n]*\bis not ready|environments\.bindSession\b)/i,
   /(?:^|[\s([:])(?:http(?:\/[\d.]+)?|status(?:\s*code)?|api\s+error|provider\s+error|request\s+failed(?:\s+with(?:\s+status(?:\s*code)?)?)?|error)\s*[:=#(]?\s*(?:401|403|404|408|429|500|502|503|504)\b/i,
   /\b(?:401|403|404|408|429|500|502|503|504)\s*(?::|\b(?:unauthorized|forbidden|not\s+found|request\s+timeout|too\s+many\s+requests|internal\s+server\s+error|bad\s+gateway|service\s+unavailable|gateway\s+timeout|overloaded|error|rate\s+limit))/i,
   /\((?:401|403|404|408|429|500|502|503|504)\)/,

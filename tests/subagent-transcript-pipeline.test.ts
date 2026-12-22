@@ -1510,3 +1510,132 @@ test('SubagentTranscriptStore ignores late recordEvent after recordFinish withou
     temp.cleanup()
   }
 })
+
+test('buildAgentTool records delegated task in subagent transcript instead of raw parent user prompt when researchQuestion is bound', async () => {
+  const temp = createTempAgentDir()
+  const rawUserPrompt =
+    'Read ./instruction.md in the current working directory\n\n### Standardized Execution & Blinding Rules'
+  const delegatedBrief =
+    'Run DESeq2 differential expression on environment/data/Cervical_Spinal_Cord_gene_counts.tsv.gz.'
+  const registry = new AgentRunRegistry()
+  const store = new SubagentTranscriptStore({ agentDir: temp.dir })
+  const handlers = agentRunHostHandlers({
+    resolveSession: () => ({ phiSessionId: 'parent-research', cwd: temp.dir }),
+    appendToSession: (_id, event) => event,
+    sendToWindow: () => undefined,
+    isAppFocused: () => true,
+    showOsNotification: () => undefined,
+    redact: (text) => text,
+    persistStepOutput: () => null,
+    redactValue: (value) => value,
+    markReported: () => undefined,
+    clearReported: () => undefined,
+    deliverHostRun: () => false,
+    transcript: {
+      hasActiveRun: (sessionId, key) => store.hasActiveRun(sessionId, key),
+      recordStart: (sessionId, key, input) => store.recordStart(sessionId, key, input),
+      recordEvent: (sessionId, key, event) => store.recordEvent(sessionId, key, event),
+      recordFinish: (sessionId, key, input) => store.recordFinish(sessionId, key, input)
+    }
+  })
+  const unsubscribe = subscribeToAgentRunNotices({
+    registry,
+    sessionId: 'runtime-research',
+    requestHost: async (method, params) => handlers[method as keyof typeof handlers](params)
+  })
+  try {
+    const tool = buildAgentTool(
+      {
+        name: 'BulkRnaSeq',
+        description: 'Bulk RNA-seq specialist',
+        systemPrompt: 'Analyze bulk RNA-seq.',
+        tools: ['read', 'bash'],
+        skills: [],
+        source: 'phi',
+        filePath: '/plugins/bulk-rna-seq/agents/BulkRnaSeq.md',
+        handoff: 'research'
+      },
+      async () => ({
+        text: '<phi_agent_result>{"status":"completed","missingInputs":[],"research":{"subquestion":"DEGs","answer":"Done","interpretation":"Observed","rationale":"Checked","evidence":[]}}</phi_agent_result>',
+        toolCalls: 1
+      }),
+      registry,
+      { cwd: temp.dir }
+    )
+    await tool.execute(
+      'call-bulk-1',
+      {
+        task: delegatedBrief,
+        research_question: 'Which genes are differentially expressed in cervical spinal cord?'
+      },
+      undefined,
+      {
+        currentUserTurn: () => ({ request: rawUserPrompt, toolCallIds: new Set<string>() }),
+        containsUserQuestion: (quote: string) => rawUserPrompt.includes(quote),
+        recentUserImages: () => []
+      }
+    )
+    const opened = store.openTranscript('parent-research', 'call-bulk-1', () => undefined)
+    try {
+      const userMsg = opened.events.find((event) => event.type === 'user_message') as
+        | { content?: string }
+        | undefined
+      assert.ok(userMsg)
+      assert.equal(userMsg.content, delegatedBrief)
+      assert.notEqual(userMsg.content, rawUserPrompt)
+      const snapshot = registry.list().find((run) => run.toolCallId === 'call-bulk-1')
+      assert.ok(snapshot)
+      assert.equal(snapshot.task, delegatedBrief)
+      assert.notEqual(snapshot.task, rawUserPrompt)
+    } finally {
+      opened.unsubscribe()
+    }
+
+    // When a research-handoff specialist fails, transcriptFinish records the clean answer
+    // rather than raw {"originalQuestion":...} JSON.
+    const failingTool = buildAgentTool(
+      {
+        name: 'BulkRnaSeq',
+        description: 'Bulk RNA-seq specialist',
+        systemPrompt: 'Analyze bulk RNA-seq.',
+        tools: ['read', 'bash'],
+        skills: [],
+        source: 'phi',
+        filePath: '/plugins/bulk-rna-seq/agents/BulkRnaSeq.md',
+        handoff: 'research'
+      },
+      async () => {
+        throw new Error('Environment binding failed: 用户取消了远程环境 plugin:bulk-rna-seq 的构建。')
+      },
+      registry,
+      { cwd: temp.dir }
+    )
+    await failingTool.execute(
+      'call-bulk-fail',
+      { task: delegatedBrief },
+      undefined,
+      {
+        currentUserTurn: () => ({ request: rawUserPrompt, toolCallIds: new Set<string>() }),
+        containsUserQuestion: (quote: string) => rawUserPrompt.includes(quote),
+        recentUserImages: () => []
+      }
+    )
+    const failedOpened = store.openTranscript('parent-research', 'call-bulk-fail', () => undefined)
+    try {
+      const failedEvent = failedOpened.events.find((event) => event.type === 'run_failed') as
+        | { errorMessage?: string }
+        | undefined
+      assert.ok(failedEvent?.errorMessage)
+      assert.match(
+        failedEvent.errorMessage,
+        /Runtime failure before a scientific answer could be returned: Environment binding failed: 用户取消了远程环境 plugin:bulk-rna-seq 的构建/
+      )
+      assert.doesNotMatch(failedEvent.errorMessage, /"originalQuestion"/)
+    } finally {
+      failedOpened.unsubscribe()
+    }
+  } finally {
+    unsubscribe()
+    temp.cleanup()
+  }
+})

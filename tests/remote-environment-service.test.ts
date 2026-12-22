@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   chmodSync,
   copyFileSync,
@@ -13,8 +14,10 @@ import {
 import { join } from 'node:path'
 import test from 'node:test'
 
+import { setEnvSetupBroadcaster } from '../src/main/agent/envs/env-setup-events'
 import { resolveRemoteBaseEnvironment } from '../src/main/agent/remote-runtime/base-environment'
 import { RemoteEnvironmentService } from '../src/main/agent/remote-runtime/environment-service'
+import type { EnvSetupState } from '../src/shared/envSetupTypes'
 import { countWorkspaceHostOperations } from './helpers/countingWorkspaceHost'
 import {
   createRemoteRuntimeFixture,
@@ -290,13 +293,13 @@ test('remote env_request rejects unsupported bases and unbound plugins before ap
   try {
     installFakeMicromamba(fixture)
     const environmentsDir = join(fixture.root, 'environments')
-    cpSync(
-      join(process.cwd(), 'tests', 'fixtures', 'envs', 'r-source'),
-      join(environmentsDir, 'phi-r'),
-      {
-        recursive: true
-      }
+    const uvOnly = join(environmentsDir, 'phi-r')
+    mkdirSync(uvOnly, { recursive: true })
+    writeFileSync(
+      join(uvOnly, 'pyproject.toml'),
+      '[project]\nname = "phi-env-uv-only"\nversion = "0.1.0"\ndependencies = ["scanpy"]\n'
     )
+    writeFileSync(join(uvOnly, 'uv.lock'), 'version = 1\n')
     const pip = join(environmentsDir, 'phi-python')
     mkdirSync(join(pip, 'locks'), { recursive: true })
     writeFileSync(
@@ -336,9 +339,9 @@ test('remote env_request rejects unsupported bases and unbound plugins before ap
     assert.ok('error' in undeclaredPlugin)
     assert.match(undeclaredPlugin.error, /environment plugin:python is not available/u)
 
-    const sourceBase = await service.request(request({ environment: 'phi:r@1' }))
-    assert.ok('error' in sourceBase)
-    assert.match(sourceBase.error, /additional source packages/u)
+    const uvOnlyBase = await service.request(request({ environment: 'phi:r@1' }))
+    assert.ok('error' in uvOnlyBase)
+    assert.match(uvOnlyBase.error, /require a Linux conda environment\.yml|uv \(pyproject\.toml \/ uv\.lock\)/u)
 
     const pipBase = await service.request(request())
     assert.ok('error' in pipBase)
@@ -784,6 +787,393 @@ test('remote env_request normalizes allowlisted channel prefixes and rejects dis
       invocation.argv.slice(-4),
       ['python=3.12', 'six', 'openpyxl', 'bioconductor-deseq2', 'numpy>=1.26'].slice(-4)
     )
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('remote bindSession auto-builds a missing plugin: environment when pluginId is provided', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    installFakeMicromamba(fixture)
+    const confirmCalls: Array<{ environment: string; packages: readonly string[] }> = []
+    let allowConfirm = true
+    let openCount = 0
+    let pluginPackages = ['r-base=4.4', 'bioconductor-deseq2']
+    const service = new RemoteEnvironmentService({
+      micromambaVersion: 'test',
+      openWorkspace: async () => {
+        openCount += 1
+        return fixture.workspace
+      },
+      confirm: async (req) => {
+        confirmCalls.push({ environment: req.environment, packages: req.packages })
+        return allowConfirm
+      },
+      resolveBaseEnvironment: async (ref, pluginId) => {
+        assert.equal(ref, 'plugin:bulk-rna-seq')
+        assert.equal(pluginId, 'plugin:bulk-rna-seq')
+        return {
+          packages: pluginPackages,
+          channels: ['conda-forge', 'bioconda']
+        }
+      }
+    })
+
+    // Declining confirmation returns notReady with a diagnostic message instead of crashing.
+    allowConfirm = false
+    const declined = await service.bindSession({
+      runtimeSessionId: 'runtime-1',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'plugin:bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    assert.ok('notReady' in declined)
+    assert.equal(openCount, 1)
+    assert.match(
+      (declined.notReady as { message: string }).message,
+      /用户取消了远程环境 plugin:bulk-rna-seq 的构建/
+    )
+
+    // Approving confirmation builds and binds the plugin environment within one workspace open.
+    allowConfirm = true
+    const bound = await service.bindSession({
+      runtimeSessionId: 'runtime-1',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'plugin:bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    assert.equal(openCount, 2)
+    assert.equal(bound.ref, 'plugin:bulk-rna-seq')
+    assert.ok(typeof bound.envId === 'string' && bound.envId.length === 64)
+    assert.equal(
+      (bound.variables as Record<string, string>).CONDA_PREFIX,
+      join(fixture.runtimeRoot, 'envs', bound.envId as string)
+    )
+    assert.equal(confirmCalls.length, 2)
+
+    // Subsequent bindSession reuses the ready remote plugin environment without re-prompting.
+    const reused = await service.bindSession({
+      runtimeSessionId: 'runtime-1',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'plugin:bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    assert.equal(openCount, 3)
+    assert.equal(reused.envId, bound.envId)
+    assert.equal(confirmCalls.length, 2)
+
+    // Upgrading the plugin's package spec rebuilds and binds the updated environment instead of returning stale env.
+    pluginPackages = ['r-base=4.4', 'bioconductor-deseq2', 'bioconductor-edger']
+    const upgraded = await service.bindSession({
+      runtimeSessionId: 'runtime-1',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'plugin:bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    assert.equal(openCount, 4)
+    assert.equal(confirmCalls.length, 3)
+    assert.ok(typeof upgraded.envId === 'string' && upgraded.envId !== bound.envId)
+    assert.deepEqual(upgraded.packages, pluginPackages)
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('remote bindSession auto-builds missing phi: base environments and uses confirmBuild when provided', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    installFakeMicromamba(fixture)
+    const buildConfirms: Array<{ ref: string; agent?: string; packages: readonly string[] }> = []
+    let requestConfirmCount = 0
+    const service = new RemoteEnvironmentService({
+      micromambaVersion: 'test',
+      openWorkspace: async () => fixture.workspace,
+      confirm: async () => {
+        requestConfirmCount += 1
+        return true
+      },
+      confirmBuild: async (req) => {
+        buildConfirms.push({ ref: req.ref, agent: req.agent, packages: req.packages })
+        return true
+      },
+      resolveBaseEnvironment: async (ref, pluginId) => {
+        assert.equal(ref, 'phi:r@1')
+        assert.equal(pluginId, undefined)
+        return {
+          packages: ['r-base=4.4'],
+          channels: ['conda-forge']
+        }
+      }
+    })
+
+    const bound = await service.bindSession({
+      runtimeSessionId: 'runtime-1',
+      ref: 'phi:r@1',
+      agent: 'Statistics',
+      cwd: fixture.localAnchor
+    })
+    assert.equal(bound.ref, 'phi:r@1')
+    assert.ok(typeof bound.envId === 'string' && bound.envId.length === 64)
+    assert.equal(requestConfirmCount, 0)
+    assert.deepEqual(buildConfirms, [
+      { ref: 'phi:r@1', agent: 'Statistics', packages: ['r-base=4.4'] }
+    ])
+
+    // Subsequent bindSession reuses the ready phi: environment without re-prompting.
+    const reused = await service.bindSession({
+      runtimeSessionId: 'runtime-1',
+      ref: 'phi:r@1',
+      agent: 'Statistics',
+      cwd: fixture.localAnchor
+    })
+    assert.equal(reused.envId, bound.envId)
+    assert.equal(buildConfirms.length, 1)
+    assert.equal(requestConfirmCount, 0)
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('remote bindSession installs CRAN sourcePackages after micromamba create, reuses, and rebuilds on spec change', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    const createTarball = (pkgName: string, version: string): { sha256: string } => {
+      const stageDir = join(fixture.root, `src-stage-${pkgName}-${version}`)
+      const pkgDir = join(stageDir, pkgName)
+      mkdirSync(pkgDir, { recursive: true })
+      writeFileSync(
+        join(pkgDir, 'DESCRIPTION'),
+        `Package: ${pkgName}\nVersion: ${version}\nTitle: Test package\n`
+      )
+      const sourcesDir = join(fixture.runtimeRoot, 'sources')
+      mkdirSync(sourcesDir, { recursive: true })
+      const tmpArchive = join(stageDir, `${pkgName}_${version}.tar.gz`)
+      const tar = spawnSync('tar', ['-czf', tmpArchive, '-C', stageDir, pkgName], {
+        encoding: 'utf8'
+      })
+      assert.equal(tar.status, 0, tar.stderr)
+      const sha256 = createHash('sha256').update(readFileSync(tmpArchive)).digest('hex')
+      copyFileSync(tmpArchive, join(sourcesDir, sha256))
+      return { sha256 }
+    }
+
+    const v1 = createTarball('tidyestimate', '1.1.1')
+    const v2 = createTarball('tidyestimate', '1.1.2')
+
+    const rLogPath = join(fixture.root, 'fake-r-install.log')
+    const mmPath = installFakeMicromamba(fixture)
+    const originalMm = readFileSync(mmPath, 'utf8')
+    const customRunHandler = `if [ "$command_name" = run ]; then
+  [ "$1" = -p ]
+  prefix="$2"
+  shift 2
+  if [ "$1" = "R" ] && [ "$2" = "CMD" ] && [ "$3" = "INSTALL" ]; then
+    pkg_dir=""
+    for arg in "$@"; do pkg_dir="$arg"; done
+    ver=$(sed -n 's/^Version:[[:space:]]*//p' "$pkg_dir/DESCRIPTION" | head -n 1)
+    pkg=$(sed -n 's/^Package:[[:space:]]*//p' "$pkg_dir/DESCRIPTION" | head -n 1)
+    mkdir -p "$prefix/.fake-r-lib"
+    printf '%s' "$ver" > "$prefix/.fake-r-lib/$pkg"
+    printf 'INSTALL %s %s\\n' "$pkg" "$ver" >> "${rLogPath}"
+    exit 0
+  fi
+  if [ "$1" = "Rscript" ] && [ "$2" = "-e" ]; then
+    pkg=$(printf '%s' "$3" | sed -n 's/.*packageVersion("\\([^"]*\\)").*/\\1/p')
+    cat "$prefix/.fake-r-lib/$pkg"
+    exit 0
+  fi
+  exec "$@"
+fi`
+    writeFileSync(
+      mmPath,
+      originalMm.replace(
+        'if [ "$command_name" = run ]; then\n  [ "$1" = -p ]\n  shift 2\n  exec "$@"\nfi',
+        customRunHandler
+      )
+    )
+    chmodSync(mmPath, 0o755)
+
+    let activeVersion: 'v1' | 'v2' = 'v1'
+    const service = new RemoteEnvironmentService({
+      openWorkspace: async () => fixture.workspace,
+      micromambaVersion: 'test',
+      confirm: async () => true,
+      confirmBuild: async () => true,
+      resolveBaseEnvironment: async () => ({
+        packages: ['r-base=4.5'],
+        channels: ['conda-forge', 'bioconda'],
+        sourcePackages: [
+          {
+            language: 'r',
+            name: 'tidyestimate',
+            source: 'cran',
+            ref: activeVersion === 'v1' ? '1.1.1' : '1.1.2',
+            sha256: activeVersion === 'v1' ? v1.sha256 : v2.sha256
+          }
+        ]
+      })
+    })
+
+    const progressEvents: EnvSetupState[] = []
+    setEnvSetupBroadcaster((state) => progressEvents.push(state))
+    let bound1: Record<string, unknown>
+    try {
+      bound1 = await service.bindSession({
+        runtimeSessionId: 'runtime-1',
+        ref: 'plugin:bulk-rna-seq',
+        pluginId: 'bulk-rna-seq',
+        agent: 'BulkRnaSeq',
+        cwd: fixture.localAnchor
+      })
+    } finally {
+      setEnvSetupBroadcaster(undefined)
+    }
+    assert.equal(bound1.ref, 'plugin:bulk-rna-seq')
+    assert.ok(typeof bound1.envId === 'string' && bound1.envId.length === 64)
+    assert.equal(readFileSync(rLogPath, 'utf8').trim(), 'INSTALL tidyestimate 1.1.1')
+    assert.ok(
+      progressEvents.some(
+        (ev) =>
+          ev.stage === 'preparing' &&
+          ev.runtime === 'r' &&
+          ev.envName === 'plugin:bulk-rna-seq' &&
+          ev.message.includes('conda packages')
+      )
+    )
+    assert.ok(
+      progressEvents.some(
+        (ev) =>
+          ev.stage === 'preparing' &&
+          ev.runtime === 'r' &&
+          ev.message.includes('tidyestimate (1/1)')
+      )
+    )
+    assert.ok(
+      progressEvents.some(
+        (ev) => ev.stage === 'done' && ev.percent === 100 && ev.envName === 'plugin:bulk-rna-seq'
+      )
+    )
+
+    // Marker persists sourcePackages and describeReadyInWorkspace accepts the digest.
+    const markerPath = join(fixture.runtimeRoot, 'envs', String(bound1.envId), '.phi-remote-env.json')
+    const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as {
+      sourcePackages?: Array<{ name: string; ref: string; sha256: string }>
+    }
+    assert.equal(marker.sourcePackages?.[0]?.name, 'tidyestimate')
+    assert.equal(marker.sourcePackages?.[0]?.ref, '1.1.1')
+
+    const described = await service.describeReadyInWorkspace(
+      'plugin:bulk-rna-seq',
+      fixture.workspace
+    )
+    assert.equal(described?.environmentId, bound1.envId)
+
+    // Second bindSession with identical sourcePackages reuses without re-installing.
+    const boundReuse = await service.bindSession({
+      runtimeSessionId: 'runtime-1',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    assert.equal(boundReuse.envId, bound1.envId)
+    assert.equal(readFileSync(rLogPath, 'utf8').trim(), 'INSTALL tidyestimate 1.1.1')
+
+    // Upgrading sourcePackages triggers a rebuild with a new envId.
+    activeVersion = 'v2'
+    const bound2 = await service.bindSession({
+      runtimeSessionId: 'runtime-1',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    assert.ok(typeof bound2.envId === 'string' && bound2.envId.length === 64)
+    assert.notEqual(bound2.envId, bound1.envId)
+    assert.equal(
+      readFileSync(rLogPath, 'utf8').trim(),
+      'INSTALL tidyestimate 1.1.1\nINSTALL tidyestimate 1.1.2'
+    )
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('remote bindSession does not write ready marker when a sourcePackage fails R CMD INSTALL', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    const stageDir = join(fixture.root, 'src-stage-fail')
+    const pkgDir = join(stageDir, 'gelnet')
+    mkdirSync(pkgDir, { recursive: true })
+    writeFileSync(join(pkgDir, 'DESCRIPTION'), 'Package: gelnet\nVersion: 1.2.1\n')
+    const sourcesDir = join(fixture.runtimeRoot, 'sources')
+    mkdirSync(sourcesDir, { recursive: true })
+    const tmpArchive = join(stageDir, 'gelnet_1.2.1.tar.gz')
+    const tar = spawnSync('tar', ['-czf', tmpArchive, '-C', stageDir, 'gelnet'], {
+      encoding: 'utf8'
+    })
+    assert.equal(tar.status, 0, tar.stderr)
+    const sha256 = createHash('sha256').update(readFileSync(tmpArchive)).digest('hex')
+    copyFileSync(tmpArchive, join(sourcesDir, sha256))
+
+    const mmPath = installFakeMicromamba(fixture)
+    const originalMm = readFileSync(mmPath, 'utf8')
+    writeFileSync(
+      mmPath,
+      originalMm.replace(
+        'if [ "$command_name" = run ]; then\n  [ "$1" = -p ]\n  shift 2\n  exec "$@"\nfi',
+        'if [ "$command_name" = run ]; then\n  echo "ERROR: dependency \'Matrix\' is not available for package \'gelnet\'" >&2\n  exit 1\nfi'
+      )
+    )
+    chmodSync(mmPath, 0o755)
+
+    const service = new RemoteEnvironmentService({
+      openWorkspace: async () => fixture.workspace,
+      micromambaVersion: 'test',
+      confirm: async () => true,
+      confirmBuild: async () => true,
+      resolveBaseEnvironment: async () => ({
+        packages: ['r-base=4.5'],
+        channels: ['conda-forge'],
+        sourcePackages: [
+          {
+            language: 'r',
+            name: 'gelnet',
+            source: 'cran',
+            ref: '1.2.1',
+            sha256
+          }
+        ]
+      })
+    })
+
+    const bound = await service.bindSession({
+      runtimeSessionId: 'runtime-1',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    assert.ok(bound.notReady && typeof bound.notReady === 'object')
+    const message = (bound.notReady as { message: string }).message
+    assert.match(message, /source package gelnet: missing dependency Matrix/u)
+
+    // Ensure no ready marker was published for the failed environment.
+    const envsDir = join(fixture.runtimeRoot, 'envs')
+    if (existsSync(envsDir)) {
+      for (const entry of readdirSync(envsDir)) {
+        assert.equal(
+          existsSync(join(envsDir, entry, '.phi-remote-env.json')),
+          false,
+          `failed build must not write marker for ${entry}`
+        )
+      }
+    }
   } finally {
     fixture.cleanup()
   }

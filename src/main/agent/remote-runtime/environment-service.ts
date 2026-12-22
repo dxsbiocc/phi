@@ -7,7 +7,9 @@ import {
   type EnvRequestResult
 } from '../content/env-request'
 import type { EnvBuildRpcResult } from '../content/env-build-tool'
-import { resolveEnvRequestChannels } from '../envs'
+import { resolveEnvRequestChannels, type SourcePackage } from '../envs'
+import { broadcastEnvSetupState } from '../envs/env-setup-events'
+import type { EnvSetupRuntimeKind } from '../../../shared/envSetupTypes'
 import { remoteMicromambaPath } from '../../../shared/remoteMicromambaTypes'
 import { buildRemoteMicromambaHostCommand } from '../workspace-host/remote-micromamba-command'
 import type { CommandResult } from '../workspace-host/types'
@@ -20,8 +22,14 @@ import { untilAbort } from './abort-wait'
 import type { RpcAgentEnvironmentDescriptor } from '../engine/rpc/subagents/types'
 import {
   remoteBaseEnvironmentPlatform,
-  type RemoteBaseEnvironmentPlatform
+  type RemoteBaseEnvironmentPlatform,
+  type ResolvedRemoteBaseEnvironment
 } from './base-environment'
+import {
+  canonicalSourcePackages,
+  installRemoteSourcePackages,
+  sameSourcePackages
+} from './source-packages'
 import {
   assertRemoteBaseEnvironmentRef,
   validRemoteEnvironmentRequest,
@@ -46,18 +54,29 @@ const SETTINGS_GUIDANCE =
 interface EnvironmentRecord extends RemoteEnvironmentHandle {
   baseRef: string
   added: string[]
+  sourcePackages?: SourcePackage[]
+}
+
+export interface RemoteEnvironmentBuildConfirm {
+  runtimeSessionId: string
+  ref: string
+  agent?: string
+  packages: readonly string[]
+  reason: string
+  question: string
 }
 
 export interface RemoteEnvironmentServiceOptions {
   openWorkspace: OpenRemoteRuntimeWorkspace
   micromambaVersion: string
   confirm: (request: EnvironmentRequestConfirm) => Promise<boolean>
+  confirmBuild?: (request: RemoteEnvironmentBuildConfirm) => Promise<boolean>
   resolveBasePackages?: (ref: string, pluginId?: string) => Promise<readonly string[]>
   resolveBaseEnvironment?: (
     ref: string,
     pluginId: string | undefined,
     platform: RemoteBaseEnvironmentPlatform
-  ) => Promise<{ packages: readonly string[]; channels: readonly string[] }>
+  ) => Promise<ResolvedRemoteBaseEnvironment>
   timeoutMs?: number
   maxOutputBytes?: number
   writeProbeFailure?: RemoteWriteProbeFailure
@@ -118,6 +137,122 @@ export class RemoteEnvironmentService {
     }
   }
 
+  private async ensureInWorkspace(
+    target: RemoteRuntimeWorkspace,
+    input: {
+      requestId?: string
+      runtimeSessionId: string
+      ref: string
+      pluginId?: string
+      agent?: string
+      reason: string
+    },
+    signal: AbortSignal
+  ): Promise<
+    | { status: 'ready'; handle: RemoteEnvironmentHandle }
+    | { status: 'aborted' | 'notReady'; message: string }
+  > {
+    const { requestId, runtimeSessionId, ref, pluginId, agent, reason } = input
+    const previous = await this.storedEnvironment(ref, target, signal)
+    const toHandle = (env: EnvironmentRecord): RemoteEnvironmentHandle => ({
+      ref: env.ref,
+      envId: env.envId,
+      name: env.name,
+      prefix: posix.join(target.runtimeRoot, 'envs', env.envId),
+      packages: [...env.packages],
+      channels: [...env.channels]
+    })
+    if (previous && !ref.startsWith('plugin:')) {
+      return { status: 'ready', handle: toHandle(previous) }
+    }
+    const buildInput: ValidRemoteEnvironmentRequest = {
+      ...(requestId ? { requestId } : {}),
+      runtimeSessionId,
+      packages: [],
+      reason,
+      environment: ref,
+      ...(pluginId ? { pluginId } : {})
+    }
+    const base = await this.baseEnvironment(target, buildInput)
+    signal.throwIfAborted()
+    const platformOs = target.runtimeHost.capabilities().platform.os.toLowerCase()
+    const expectedChannels = resolveEnvRequestChannels(base.channels, {
+      includeBioconda: platformOs !== 'win32' && platformOs !== 'windows',
+      fallbackDefault: ['conda-forge']
+    })
+    if (
+      previous &&
+      sameStringArray(previous.packages, uniquePackages(base.packages)) &&
+      sameStringArray(previous.channels, expectedChannels) &&
+      sameSourcePackages(previous.sourcePackages, base.sourcePackages)
+    ) {
+      return { status: 'ready', handle: toHandle(previous) }
+    }
+    const question = `Prepare managed environment ${ref} on the remote host? (${reason})`
+    const confirmed = await untilAbort(
+      this.options.confirmBuild
+        ? this.options.confirmBuild({
+            runtimeSessionId,
+            ref,
+            ...(agent ? { agent } : {}),
+            packages: [...base.packages],
+            reason,
+            question
+          })
+        : this.options.confirm({
+            runtimeSessionId,
+            packages: [...base.packages],
+            reason,
+            environment: ref,
+            question
+          }),
+      signal
+    )
+    if (!confirmed) {
+      return {
+        status: 'aborted',
+        message: `用户取消了远程环境 ${ref} 的构建。`
+      }
+    }
+    const outcome = await this.withLock(`${target.projectRoot}\0${ref}`, signal, async () => {
+      const current = await this.storedEnvironment(ref, target, signal)
+      if (current && !ref.startsWith('plugin:')) {
+        return {
+          ref: current.ref,
+          envId: current.envId,
+          name: current.name,
+          added: current.added
+        }
+      }
+      return this.createOrReuse(target, buildInput, current, base, signal)
+    })
+    if ('error' in outcome && outcome.error) {
+      return { status: 'notReady', message: outcome.error }
+    }
+    if ('declined' in outcome && outcome.declined) {
+      return {
+        status: 'aborted',
+        message: `用户取消了远程环境 ${ref} 的构建。`
+      }
+    }
+    const readyHandle = await this.resolveInWorkspace(ref, target, signal)
+    if (readyHandle) return { status: 'ready', handle: readyHandle }
+    if ('envId' in outcome && outcome.envId) {
+      return {
+        status: 'ready',
+        handle: {
+          ref,
+          envId: outcome.envId,
+          name: outcome.name,
+          prefix: posix.join(target.runtimeRoot, 'envs', outcome.envId),
+          packages: uniquePackages(base.packages),
+          channels: expectedChannels
+        }
+      }
+    }
+    return { status: 'notReady', message: notReady(ref).message }
+  }
+
   async build(params: unknown, externalSignal?: AbortSignal): Promise<EnvBuildRpcResult> {
     const record =
       params && typeof params === 'object' && !Array.isArray(params)
@@ -162,86 +297,26 @@ export class RemoteEnvironmentService {
       signal.throwIfAborted()
       const target = await this.options.openWorkspace(runtimeSessionId, signal)
       workspace = target
-      const previous = await this.storedEnvironment(ref, target, signal)
-      if (previous && !ref.startsWith('plugin:')) {
-        return {
-          status: 'ready',
-          ref,
-          envId: previous.envId,
-          runtime: 'native',
-          message: `远程环境 ${ref} 已就绪（${previous.envId}）。`
-        }
-      }
-      const buildInput: ValidRemoteEnvironmentRequest = {
-        ...(requestId ? { requestId } : {}),
-        runtimeSessionId,
-        packages: [],
-        reason,
-        environment: ref,
-        ...(pluginId ? { pluginId } : {})
-      }
-      const base = await this.baseEnvironment(target, buildInput)
-      signal.throwIfAborted()
-      const platformOs = target.runtimeHost.capabilities().platform.os.toLowerCase()
-      const expectedChannels = resolveEnvRequestChannels(base.channels, {
-        includeBioconda: platformOs !== 'win32' && platformOs !== 'windows',
-        fallbackDefault: ['conda-forge']
-      })
-      if (
-        previous &&
-        sameStringArray(previous.packages, uniquePackages(base.packages)) &&
-        sameStringArray(previous.channels, expectedChannels)
-      ) {
-        return {
-          status: 'ready',
-          ref,
-          envId: previous.envId,
-          runtime: 'native',
-          message: `远程环境 ${ref} 已就绪（${previous.envId}）。`
-        }
-      }
-      const confirmed = await untilAbort(
-        this.options.confirm({
+      const result = await this.ensureInWorkspace(
+        target,
+        {
+          ...(requestId ? { requestId } : {}),
           runtimeSessionId,
-          packages: [...base.packages],
-          reason,
-          environment: ref,
-          question: `Prepare managed environment ${ref} on the remote host? (${reason})`
-        }),
+          ref,
+          ...(pluginId ? { pluginId } : {}),
+          reason
+        },
         signal
       )
-      if (!confirmed) {
+      if (result.status !== 'ready') {
         return {
-          status: 'aborted',
+          status: result.status,
           ref,
           runtime: 'native',
-          message: `用户取消了远程环境 ${ref} 的构建。`
+          message: result.message
         }
       }
-      const outcome = await this.withLock(`${target.projectRoot}\0${ref}`, signal, async () => {
-        const current = await this.storedEnvironment(ref, target, signal)
-        if (current && !ref.startsWith('plugin:')) {
-          return {
-            ref: current.ref,
-            envId: current.envId,
-            name: current.name,
-            added: current.added
-          }
-        }
-        return this.createOrReuse(target, buildInput, current, base, signal)
-      })
-      if ('error' in outcome && outcome.error) {
-        return { status: 'notReady', ref, runtime: 'native', message: outcome.error }
-      }
-      if ('declined' in outcome && outcome.declined) {
-        return {
-          status: 'aborted',
-          ref,
-          runtime: 'native',
-          message: `用户取消了远程环境 ${ref} 的构建。`
-        }
-      }
-      const envId = 'envId' in outcome ? outcome.envId : undefined
+      const { envId } = result.handle
       return {
         status: 'ready',
         ref,
@@ -279,25 +354,87 @@ export class RemoteEnvironmentService {
     else this.cancelled.add(requestId)
   }
 
-  async bindSession(params: unknown): Promise<Record<string, unknown>> {
+  async bindSession(
+    params: unknown,
+    externalSignal?: AbortSignal
+  ): Promise<Record<string, unknown>> {
     const record = requireRecord(params)
     const runtimeSessionId = requireText(record, 'runtimeSessionId')
     const ref = requireText(record, 'ref')
-    const workspace = await this.options.openWorkspace(runtimeSessionId)
+    const pluginId = optionalText(record.pluginId)?.trim() || undefined
+    const agent = optionalText(record.agent)?.trim() || undefined
+    const controller = new AbortController()
+    const onExternalAbort = (): void => controller.abort()
+    if (externalSignal) {
+      if (externalSignal.aborted) controller.abort()
+      else externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+    }
+    const canAutoBuild = ref.startsWith('phi:') || (ref.startsWith('plugin:') && Boolean(pluginId))
+    let workspace: RemoteRuntimeWorkspace | undefined
     try {
-      const handle = await this.resolveInWorkspace(ref, workspace)
+      const { signal } = controller
+      signal.throwIfAborted()
+      workspace = await this.options.openWorkspace(runtimeSessionId, signal)
+      // Remote specialists cannot run env_request before their session starts, and remote
+      // main sessions cannot request plugin: environments without plugin ownership.
+      // Match local bindAgentSession by validating and building base (phi:/plugin:)
+      // environments on demand within a single workspace lifecycle.
+      if (canAutoBuild) {
+        const result = await this.ensureInWorkspace(
+          workspace,
+          {
+            runtimeSessionId,
+            ref,
+            ...(pluginId ? { pluginId } : {}),
+            ...(agent ? { agent } : {}),
+            reason: agent
+              ? `Prepare managed environment ${ref} for ${agent}`
+              : `Prepare managed environment ${ref}`
+          },
+          signal
+        )
+        if (result.status !== 'ready') {
+          return {
+            notReady: {
+              ref,
+              envId: '',
+              message: result.message || notReady(ref).message
+            }
+          }
+        }
+        return {
+          ...result.handle,
+          variables: remoteEnvironmentVariables(result.handle.prefix)
+        }
+      }
+      const handle = await this.resolveInWorkspace(ref, workspace, signal)
       if (!handle) return { notReady: notReady(ref) }
       return { ...handle, variables: remoteEnvironmentVariables(handle.prefix) }
+    } catch (error) {
+      if (canAutoBuild) {
+        return {
+          notReady: {
+            ref,
+            envId: '',
+            message: controller.signal.aborted
+              ? `远程环境 ${ref} 的构建已中止。`
+              : errorText(error) || `远程环境 ${ref} 构建失败。`
+          }
+        }
+      }
+      throw error
     } finally {
-      await workspace.close?.().catch(() => undefined)
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort)
+      await workspace?.close?.().catch(() => undefined)
     }
   }
 
   async resolveInWorkspace(
     ref: string,
-    workspace: RemoteRuntimeWorkspace
+    workspace: RemoteRuntimeWorkspace,
+    signal?: AbortSignal
   ): Promise<RemoteEnvironmentHandle | undefined> {
-    const alias = await this.storedEnvironment(ref, workspace)
+    const alias = await this.storedEnvironment(ref, workspace, signal)
     if (!alias) return undefined
     return {
       ref: alias.ref,
@@ -321,9 +458,7 @@ export class RemoteEnvironmentService {
     const record = state.record
     // This is the existing requested package/channel constraint digest, not a
     // claim that a separate solved-lock file was persisted by this service.
-    const lockSha256 = digest(
-      JSON.stringify({ packages: [...record.packages].sort(), channels: record.channels })
-    )
+    const lockSha256 = environmentDigest(record.packages, record.channels, record.sourcePackages)
     if (record.envId !== lockSha256) return undefined
     signal?.throwIfAborted()
     const prefixPath = posix.join(workspace.runtimeRoot, 'envs', record.envId)
@@ -367,6 +502,7 @@ export class RemoteEnvironmentService {
     if (typeof alias.name !== 'string' || marker.envId !== alias.envId) return undefined
     if (!sameStringArray(marker.packages, alias.packages)) return undefined
     if (!sameStringArray(marker.channels, alias.channels)) return undefined
+    if (!sameSourcePackages(marker.sourcePackages, alias.sourcePackages)) return undefined
     return { record: alias, marker: state.marker }
   }
 
@@ -404,7 +540,7 @@ export class RemoteEnvironmentService {
     workspace: RemoteRuntimeWorkspace,
     input: ValidRemoteEnvironmentRequest,
     previous: EnvironmentRecord | undefined,
-    base: { packages: readonly string[]; channels: readonly string[] },
+    base: ResolvedRemoteBaseEnvironment,
     signal: AbortSignal
   ): Promise<EnvRequestResult> {
     const packages = uniquePackages([...base.packages, ...input.packages])
@@ -413,7 +549,8 @@ export class RemoteEnvironmentService {
       includeBioconda: platformOs !== 'win32' && platformOs !== 'windows',
       fallbackDefault: ['conda-forge']
     })
-    const record = environmentRecord(workspace, input, packages, channels)
+    const sourcePackages = canonicalSourcePackages(base.sourcePackages)
+    const record = environmentRecord(workspace, input, packages, channels, sourcePackages)
     let usedLocalCache = false
     await this.withLock(`${workspace.runtimeRoot}\0${record.envId}`, signal, async () => {
       const previousReady = previous?.envId === record.envId
@@ -435,7 +572,7 @@ export class RemoteEnvironmentService {
   private async baseEnvironment(
     workspace: RemoteRuntimeWorkspace,
     input: ValidRemoteEnvironmentRequest
-  ): Promise<{ packages: readonly string[]; channels: readonly string[] }> {
+  ): Promise<ResolvedRemoteBaseEnvironment> {
     assertRemoteBaseEnvironmentRef(input.environment, input.pluginId)
     if (this.options.resolveBaseEnvironment) {
       return this.options.resolveBaseEnvironment(
@@ -460,7 +597,8 @@ export class RemoteEnvironmentService {
     return (
       stored?.envId === record.envId &&
       sameStringArray(stored.packages, record.packages) &&
-      sameStringArray(stored.channels, record.channels)
+      sameStringArray(stored.channels, record.channels) &&
+      sameSourcePackages(stored.sourcePackages, record.sourcePackages)
     )
   }
 
@@ -469,6 +607,15 @@ export class RemoteEnvironmentService {
     record: EnvironmentRecord,
     signal: AbortSignal
   ): Promise<boolean> {
+    const runtime = inferRemoteRuntimeKind(record)
+    const envName = record.baseRef
+    const publish = (
+      stage: 'idle' | 'preparing' | 'done' | 'error',
+      percent: number,
+      message: string
+    ): void => {
+      broadcastEnvSetupState({ stage, envName, runtime, percent, message })
+    }
     const binary = this.micromambaPath(workspace)
     if (
       !workspace.micromambaPath &&
@@ -478,18 +625,53 @@ export class RemoteEnvironmentService {
         `No usable micromamba was found in the server runtime root. ${SETTINGS_GUIDANCE}`
       )
     }
-    const args = createArguments(record)
-    const result = await this.runCreate(workspace, binary, args, signal)
-    const usedLocalCache = await this.resolveCreateResult(
-      workspace,
-      binary,
-      createArguments(record, true),
-      result,
-      signal
+    publish(
+      'preparing',
+      10,
+      `Building remote environment ${envName} (${record.packages.length} conda packages)...`
     )
-    signal.throwIfAborted()
-    await publishEnvironmentMarker(workspace, record.envId, json(record), signal)
-    return usedLocalCache
+    try {
+      const args = createArguments(record)
+      const result = await this.runCreate(workspace, binary, args, signal)
+      const usedLocalCache = await this.resolveCreateResult(
+        workspace,
+        binary,
+        createArguments(record, true),
+        result,
+        signal,
+        () => publish('preparing', 35, `Retrying remote environment ${envName} from local cache...`)
+      )
+      signal.throwIfAborted()
+      if (record.sourcePackages?.length) {
+        await installRemoteSourcePackages(workspace, {
+          binary,
+          prefix: record.prefix,
+          sourcePackages: record.sourcePackages,
+          signal,
+          timeoutMs: this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+          maxOutputBytes: this.options.maxOutputBytes ?? DEFAULT_OUTPUT_BYTES,
+          onPackageStart: ({ pkg, index, total }) => {
+            const percent = Math.round(70 + (index / total) * 25)
+            publish(
+              'preparing',
+              percent,
+              `Installing remote R source package ${pkg.name} (${index + 1}/${total})...`
+            )
+          }
+        })
+        signal.throwIfAborted()
+      }
+      await publishEnvironmentMarker(workspace, record.envId, json(record), signal)
+      publish('done', 100, `Remote environment ${envName} is ready`)
+      return usedLocalCache
+    } catch (error) {
+      if (signal.aborted) {
+        publish('idle', 0, '')
+      } else {
+        publish('error', 0, errorText(error))
+      }
+      throw error
+    }
   }
 
   private runCreate(
@@ -514,11 +696,13 @@ export class RemoteEnvironmentService {
     binary: string,
     offlineArgs: readonly string[],
     result: CommandResult,
-    signal: AbortSignal
+    signal: AbortSignal,
+    onOfflineRetry?: () => void
   ): Promise<boolean> {
     throwForTermination(result)
     if (result.code === 0) return false
     if (isCondaConnectivityFailure(result)) {
+      onOfflineRetry?.()
       const offline = await this.runCreate(workspace, binary, offlineArgs, signal)
       throwForTermination(offline)
       if (offline.code === 0) return true
@@ -622,18 +806,47 @@ export class RemoteEnvironmentService {
   }
 }
 
-function environmentRecord(
-  workspace: RemoteRuntimeWorkspace,
-  input: ValidRemoteEnvironmentRequest,
-  packages: string[],
-  channels: string[]
-): EnvironmentRecord {
-  const envId = digest(
+function inferRemoteRuntimeKind(record: EnvironmentRecord): EnvSetupRuntimeKind {
+  if (
+    record.sourcePackages?.some((pkg) => pkg.language === 'r') ||
+    record.packages.some((pkg) => /^(?:r-base\b|r-|bioconductor-)/i.test(pkg))
+  ) {
+    return 'r'
+  }
+  return 'python'
+}
+
+function environmentDigest(
+  packages: readonly string[],
+  channels: readonly string[],
+  sourcePackages?: readonly SourcePackage[]
+): string {
+  const normalized = canonicalSourcePackages(sourcePackages)
+  if (normalized.length > 0) {
+    return digest(
+      JSON.stringify({
+        packages: [...packages].sort(),
+        channels,
+        sourcePackages: normalized
+      })
+    )
+  }
+  return digest(
     JSON.stringify({
       packages: [...packages].sort(),
       channels
     })
   )
+}
+
+function environmentRecord(
+  workspace: RemoteRuntimeWorkspace,
+  input: ValidRemoteEnvironmentRequest,
+  packages: string[],
+  channels: string[],
+  sourcePackages: SourcePackage[] = []
+): EnvironmentRecord {
+  const envId = environmentDigest(packages, channels, sourcePackages)
   const name = `remote-${envId.slice(0, 16)}`
   return {
     baseRef: input.environment,
@@ -643,7 +856,8 @@ function environmentRecord(
     prefix: posix.join(workspace.runtimeRoot, 'envs', envId),
     packages,
     channels,
-    added: [...input.packages]
+    added: [...input.packages],
+    ...(sourcePackages.length > 0 ? { sourcePackages } : {})
   }
 }
 

@@ -343,6 +343,7 @@ export function buildAgentTool(
           agent: name,
           ...(general ? { displayName } : {}),
           task: delegatedTask,
+          displayTask: task,
           ...(researchQuestion ? { researchQuestion } : {}),
           ...(explicitWritePaths.length > 0 ? { explicitWritePaths } : {}),
           ...(images.length > 0 ? { images } : {}),

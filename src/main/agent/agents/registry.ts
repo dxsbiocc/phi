@@ -141,6 +141,8 @@ export interface AgentLaunchInput {
   stepId?: string
   displayName?: string
   task: string
+  /** Clean delegated instruction for the child transcript UI (before execution-context wrapping or researchQuestion substitution). */
+  displayTask?: string
   /** Opt-in to a bounded scientific report for this caller-owned question. */
   researchQuestion?: string
   /** Optional exclusive output directories or file paths declared at dispatch time. */
@@ -281,9 +283,12 @@ function summarizePriorFailure(record: RunRecord, researchQuestion?: string): st
 }
 
 function taskForParent(input: AgentLaunchInput): string {
-  if (input.researchQuestion === undefined) return input.task
-  if (isResearchQuestion(input.researchQuestion)) return input.researchQuestion
-  throw new Error('A research handoff needs a concise, non-empty original research question.')
+  if (input.researchQuestion !== undefined && !isResearchQuestion(input.researchQuestion)) {
+    throw new Error('A research handoff needs a concise, non-empty original research question.')
+  }
+  const displayTask = input.displayTask?.trim()
+  if (displayTask) return displayTask
+  return input.researchQuestion ?? input.task
 }
 
 export class AgentRunRegistry {
@@ -803,7 +808,8 @@ export class AgentRunRegistry {
         ? this.priorFailureMemory(input.agent, record.snapshot.id, question)
         : ''
     const baseTask = failureMemory ? `${input.task}\n\n${failureMemory}` : input.task
-    this.notify((listener) => listener.onStart?.({ ...record.snapshot }, record.snapshot.task))
+    const transcriptTask = input.displayTask?.trim() || input.task
+    this.notify((listener) => listener.onStart?.({ ...record.snapshot }, transcriptTask))
     try {
       const result = await input.runner({
         task:

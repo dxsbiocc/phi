@@ -146,3 +146,26 @@ test('remote SSH and kernel recovery failures are classified as remote connectio
   assert.equal(en.showRawMessage, true)
   assert.equal(en.rawMessage, raw)
 })
+
+test('failed research handoff JSON is unwrapped and environment binding failures are classified cleanly', () => {
+  const handoffJson = JSON.stringify({
+    originalQuestion: 'Read ./instruction.md\n\n### Standardized Execution & Blinding Rules',
+    status: 'failed',
+    missingInputs: [],
+    answer:
+      'Runtime failure before a scientific answer could be returned: Environment binding failed: 用户取消了远程环境 plugin:bulk-rna-seq 的构建。'
+  })
+
+  const zh = getProviderErrorDisplay(handoffJson)
+  assert.equal(zh.title, '子智能体运行环境未就绪')
+  assert.match(zh.description, /托管环境/)
+  assert.doesNotMatch(zh.rawMessage, /"originalQuestion"/)
+  assert.match(zh.rawMessage, /Environment binding failed:/)
+  assert.equal(zh.action, null)
+
+  setUiLanguage('en')
+  const en = getProviderErrorDisplay(handoffJson)
+  assert.equal(en.title, 'Specialist environment not ready')
+  assert.match(en.description, /managed environment/)
+  assert.doesNotMatch(en.rawMessage, /"originalQuestion"/)
+})

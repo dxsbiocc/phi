@@ -158,8 +158,48 @@ function remoteConnectionDisplay(rawMessage: string): ProviderErrorDisplay | und
   }
 }
 
+function unwrapFailedResearchError(message: string): string {
+  const trimmed = message.trim()
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return trimmed
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      parsed.status === 'failed' &&
+      typeof parsed.originalQuestion === 'string' &&
+      typeof parsed.answer === 'string' &&
+      parsed.answer.trim()
+    ) {
+      return parsed.answer.trim()
+    }
+  } catch {
+    // Keep original error message when it is not a failed research handoff JSON.
+  }
+  return trimmed
+}
+
+function environmentBindingDisplay(rawMessage: string): ProviderErrorDisplay | null {
+  if (
+    !/\b(?:Environment binding failed:|Remote environment\b[^\n]*\b(?:has not been created|is not ready)|environments\.bindSession\b)/i.test(
+      rawMessage
+    )
+  ) {
+    return null
+  }
+  return {
+    title: providerErrorCopy.environmentBindingTitle,
+    description: providerErrorCopy.environmentBindingBody,
+    rawMessage,
+    showRawMessage: true,
+    action: null
+  }
+}
+
 export function getProviderErrorDisplay(message: string): ProviderErrorDisplay {
-  const rawMessage = redactProviderErrorMessage(message.trim() || providerErrorCopy.requestFailed)
+  const rawMessage = redactProviderErrorMessage(
+    unwrapFailedResearchError(message) || providerErrorCopy.requestFailed
+  )
 
   if (rawMessage.startsWith('AI 没有生成可插入内容')) {
     return {
@@ -172,6 +212,7 @@ export function getProviderErrorDisplay(message: string): ProviderErrorDisplay {
   }
 
   const kernelDisplay =
+    environmentBindingDisplay(rawMessage) ??
     kernelLockDisplay(rawMessage) ??
     kernelRestartedDisplay(rawMessage) ??
     remoteConnectionDisplay(rawMessage) ??

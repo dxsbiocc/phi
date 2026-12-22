@@ -4,7 +4,11 @@ import type { LocalPathKind } from '../../components/MarkdownContent'
 import { agentRunStatusText, isAgentRunGoneError } from '../../lib/agentExecutionControl'
 import { useUiLanguage } from '../../lib/i18n'
 import type { TabViewStateStore } from '../../lib/tabViewState'
-import type { AgentExecutionItem } from '../../types'
+import type {
+  AgentExecutionItem,
+  AgentUserInteractionRequest,
+  AgentUserInteractionResponse
+} from '../../types'
 import type { ChatTranscriptSource } from './lib/chatTranscriptSource'
 import ChatView from './ChatView'
 import { SavedFinalReportBlock } from './components/SavedFinalReportBlock'
@@ -29,6 +33,12 @@ export type SubagentSessionViewProps = {
   scrollResetKey?: string
   scrollPositionStore?: Map<string, number>
   tabViewStateStore?: TabViewStateStore
+  pendingUserInteraction?: AgentUserInteractionRequest | null
+  onRespondUserInteraction?: (
+    requestId: string,
+    response: AgentUserInteractionResponse,
+    cancelled?: boolean
+  ) => void
   onOpenLocalPath?: (path: string, pathKind: LocalPathKind) => void
 }
 
@@ -43,6 +53,8 @@ export default function SubagentSessionView({
   scrollResetKey,
   scrollPositionStore,
   tabViewStateStore,
+  pendingUserInteraction = null,
+  onRespondUserInteraction = unchanged,
   onOpenLocalPath
 }: SubagentSessionViewProps): React.JSX.Element {
   const language = useUiLanguage()
@@ -142,9 +154,9 @@ export default function SubagentSessionView({
         onGoSettings={unchanged}
         onOpenBackgroundJobs={unchanged}
         pendingApproval={null}
-        pendingUserInteraction={null}
+        pendingUserInteraction={pendingUserInteraction}
         onRespondApproval={unchanged}
-        onRespondUserInteraction={unchanged}
+        onRespondUserInteraction={onRespondUserInteraction}
         onOpenLocalPath={onOpenLocalPath}
         cwd={cwd}
         planRunPanel={

@@ -214,6 +214,14 @@ export function stringRecord(value: unknown): Record<string, string> | undefined
   return record
 }
 
+const ENVIRONMENT_BINDING_ERROR_PREFIX = 'Environment binding failed:'
+
+function environmentBindingError(message: string): Error {
+  const trimmed = message.trim()
+  if (/^Environment binding failed:/i.test(trimmed)) return new Error(trimmed)
+  return new Error(`${ENVIRONMENT_BINDING_ERROR_PREFIX} ${trimmed}`)
+}
+
 export async function bindSpecialistEnvironment(
   definition: PhiAgentDefinition,
   deps: {
@@ -235,18 +243,20 @@ export async function bindSpecialistEnvironment(
     },
     deps.agentRunId ? { agentRunId: deps.agentRunId } : undefined
   )
-  if (!isRecord(result)) throw new Error('environments.bindSession returned an unexpected result')
+  if (!isRecord(result)) {
+    throw environmentBindingError('environments.bindSession returned an unexpected result')
+  }
   if (isRecord(result.notReady)) {
     const message = result.notReady.message
     if (typeof message !== 'string' || message.length === 0) {
-      throw new Error('environments.bindSession returned an unexpected result')
+      throw environmentBindingError('environments.bindSession returned an unexpected result')
     }
-    throw new Error(message)
+    throw environmentBindingError(message)
   }
   const boundRef = result.ref
   const variables = stringRecord(result.variables)
   if (typeof boundRef !== 'string' || boundRef.length === 0 || !variables) {
-    throw new Error('environments.bindSession returned an unexpected result')
+    throw environmentBindingError('environments.bindSession returned an unexpected result')
   }
   return {
     ref: boundRef,

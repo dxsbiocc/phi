@@ -470,3 +470,36 @@ test('AgentRunRegistry attributes cancelled research handoffs by cancelActor wit
     'The specialist was cancelled before a scientific answer could be returned.'
   )
 })
+
+test('summarizeSpecialistRuntimeError and AgentRunRegistry surface remote/local environment binding errors', async () => {
+  const envErrors = [
+    'Environment binding failed: Remote env_request does not yet support base environments with pip dependencies.',
+    'Environment binding failed: 用户取消了远程环境 plugin:bulk-rna-seq 的构建。',
+    'Environment binding failed: Open Settings → Remote Hosts and select “Install micromamba”.',
+    'Remote environment plugin:bulk-rna-seq has not been created. Call env_request first.',
+    'environment plugin:bulk-rna-seq is not ready; aborted',
+    'environments.bindSession returned an unexpected result'
+  ]
+  for (const input of envErrors) {
+    const summary = summarizeSpecialistRuntimeError(input)
+    assert.ok(summary, `expected environment error to be recognized: ${input}`)
+    assert.equal(summarizeSpecialistRuntimeError(summary), summary)
+  }
+
+  const registry = new AgentRunRegistry()
+  const handle = registry.launch({
+    agent: 'BulkRnaSeq',
+    background: false,
+    researchQuestion: QUESTION,
+    task: 'Run DESeq2 on cervical spinal cord counts',
+    runner: async () => {
+      throw new Error(
+        'Environment binding failed: Remote env_request does not yet support base environments with pip dependencies.'
+      )
+    }
+  })
+  const snapshot = await handle.done
+  assert.equal(snapshot.state, 'error')
+  const parsed = JSON.parse(snapshot.error!) as { answer: string }
+  assert.match(parsed.answer, /Environment binding failed: Remote env_request does not yet support/)
+})

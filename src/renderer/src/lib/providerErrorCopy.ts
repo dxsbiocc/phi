@@ -37,7 +37,10 @@ export const providerErrorCopy = defineCopy(
       'The Phi kernel process restarted during this run (for example, due to server memory pressure / OOM or an unexpected exit), so the in-flight result could not be confirmed. Check server resources or recent outputs and retry.',
     remoteConnectionTitle: 'Remote server connection lost',
     remoteConnectionBody:
-      'The SSH connection to the remote server was interrupted during this run, so the in-flight result could not be confirmed. Check your network and server connection, verify any recent outputs on the server, and retry.'
+      'The SSH connection to the remote server was interrupted during this run, so the in-flight result could not be confirmed. Check your network and server connection, verify any recent outputs on the server, and retry.',
+    environmentBindingTitle: 'Specialist environment not ready',
+    environmentBindingBody:
+      'The specialist could not bind its required managed environment before starting. Review the details below, approve or prepare the environment, and try again.'
   },
   {
     requestFailed: '请求失败',
@@ -71,6 +74,9 @@ export const providerErrorCopy = defineCopy(
       '本次运行期间 Phi 内核进程发生重启（常见原因为服务器内存不足 / OOM 或进程异常退出），原任务结果无法确认。请检查服务器资源或已有输出后重试。',
     remoteConnectionTitle: '远程服务器连接中断',
     remoteConnectionBody:
-      '本次运行期间与远程服务器的 SSH 连接中断，任务结果无法确认。请检查网络和服务器连接，确认服务器上的最新输出后重试。'
+      '本次运行期间与远程服务器的 SSH 连接中断，任务结果无法确认。请检查网络和服务器连接，确认服务器上的最新输出后重试。',
+    environmentBindingTitle: '子智能体运行环境未就绪',
+    environmentBindingBody:
+      '子智能体启动前未能绑定所需的托管环境。请查看下方详情，确认或准备好对应环境后重试。'
   }
 )

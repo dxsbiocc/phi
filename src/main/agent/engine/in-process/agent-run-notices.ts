@@ -649,6 +649,28 @@ function buildSteeredNoticeParams(
   }
 }
 
+function transcriptErrorText(error: string | undefined): string | undefined {
+  if (!error) return undefined
+  const trimmed = error.trim()
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown
+      if (
+        isRecord(parsed) &&
+        parsed.status === 'failed' &&
+        typeof parsed.originalQuestion === 'string' &&
+        typeof parsed.answer === 'string' &&
+        parsed.answer.trim()
+      ) {
+        return parsed.answer.trim()
+      }
+    } catch {
+      // Not a structured failed research report; preserve raw error text.
+    }
+  }
+  return error
+}
+
 export function subscribeToAgentRunNotices(options: {
   registry: AgentRunRegistry
   sessionId: string
@@ -696,13 +718,14 @@ export function subscribeToAgentRunNotices(options: {
         typeof run.completedAt === 'number' && typeof run.startedAt === 'number'
           ? Math.max(0, run.completedAt - run.startedAt)
           : undefined
+      const transcriptError = transcriptErrorText(run.error)
       const transcriptFinished = transcriptQueue.enqueueRpc(run.id, () =>
         options.requestHost(AGENT_RUN_HOST_METHODS.transcriptFinish, {
           originSessionId: options.sessionId,
           childRunKey: childRunKeyFor(run),
           runId: run.id,
           state: run.state,
-          ...(run.error ? { error: run.error.slice(0, 64 * 1024) } : {}),
+          ...(transcriptError ? { error: transcriptError.slice(0, 64 * 1024) } : {}),
           ...(durationMs !== undefined ? { durationMs } : {}),
           ...(typeof run.completedAt === 'number'
             ? { createdAt: new Date(run.completedAt).toISOString() }

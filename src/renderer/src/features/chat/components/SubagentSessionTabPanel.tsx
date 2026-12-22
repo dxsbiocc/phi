@@ -5,7 +5,12 @@ import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { LocalPathKind } from '../../../components/MarkdownContent'
 import { isAgentExecutionTurnSettled } from '../../../lib/chatRenderGroups'
 import type { WorkspaceSubagentTab } from '../../../lib/workspaceResourceTabs'
-import { sessionAgentEventStates, subscribeSessionEvents } from '../../../stores/sessionStore'
+import {
+  pendingUserInteractionsBySession,
+  sessionAgentEventStates,
+  subscribeSessionEvents,
+  useSessionStore
+} from '../../../stores/sessionStore'
 import SubagentSessionView from '../SubagentSessionView'
 import { useSubagentTranscript } from '../hooks/useSubagentTranscript'
 import {
@@ -43,8 +48,18 @@ export function SubagentSessionTabPanel({
       ),
     [tab.parentStateKey, tab.itemId]
   )
+  const pendingInteractionSnapshot = useCallback(
+    () => pendingUserInteractionsBySession.get(tab.parentStateKey) ?? null,
+    [tab.parentStateKey]
+  )
   const liveItem = useSyncExternalStore(subscribe, itemSnapshot, itemSnapshot)
   const settled = useSyncExternalStore(subscribe, settledSnapshot, settledSnapshot)
+  const pendingUserInteraction = useSyncExternalStore(
+    subscribe,
+    pendingInteractionSnapshot,
+    pendingInteractionSnapshot
+  )
+  const onRespondUserInteraction = useSessionStore((state) => state.onRespondAgentUserInteraction)
   const item = useMemo(() => {
     if (
       liveItem !== tab.initialItem &&
@@ -85,6 +100,8 @@ export function SubagentSessionTabPanel({
           scrollResetKey={tab.key}
           scrollPositionStore={scrollPositionStore}
           tabViewStateStore={tabViewStateStore}
+          pendingUserInteraction={pendingUserInteraction}
+          onRespondUserInteraction={onRespondUserInteraction}
           onOpenLocalPath={onOpenLocalPath}
         />
       </ExpandedStateProvider>

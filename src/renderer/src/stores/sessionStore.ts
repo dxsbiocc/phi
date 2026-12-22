@@ -204,6 +204,11 @@ export function subscribeSessionEvents(key: string, listener: () => void): () =>
   }
 }
 
+export function notifySessionEventListeners(key?: string): void {
+  if (key !== undefined) sessionEventListeners.get(key)?.forEach((listener) => listener())
+  else for (const listeners of sessionEventListeners.values()) listeners.forEach((l) => l())
+}
+
 function isProtectedSessionAgentCacheKey(candidate: string): boolean {
   const runtime = sessionRuntimeStates.get(candidate)
   if (
@@ -959,11 +964,15 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   onRespondAgentUserInteraction: async (requestId, response, cancelled = false) => {
     const rendererApi = getRendererApi()
     const activeKey = get().activeAgentEventStateKey
-    if (activeKey) {
-      pendingUserInteractionsBySession.delete(activeKey)
-      scheduleSessionAgentCachePrune(activeKey)
+    for (const [key, pending] of pendingUserInteractionsBySession.entries()) {
+      if (pending.requestId !== requestId && key !== activeKey) continue
+      pendingUserInteractionsBySession.delete(key)
+      scheduleSessionAgentCachePrune(key)
+      notifySessionEventListeners(key)
     }
-    set({ pendingUserInteraction: null })
+    if (get().pendingUserInteraction?.requestId === requestId || activeKey) {
+      set({ pendingUserInteraction: null })
+    }
     await rendererApi.respondAgentUserInteraction(requestId, response, cancelled)
     await get().refreshSessions()
     const activeProjectId = get().activeProjectId

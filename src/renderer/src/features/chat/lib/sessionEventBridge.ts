@@ -20,6 +20,7 @@ import type { WorkspaceSidebarMode } from '../../../lib/workspaceSidebar'
 import {
   addPendingApproval,
   clearPendingApprovals,
+  notifySessionEventListeners,
   pendingApprovalsBySession,
   pendingUserInteractionsBySession,
   removePendingApproval,
@@ -565,6 +566,7 @@ export function handleAgentUserInteractionRequest(
       )
       if (interactionStateKey) {
         pendingUserInteractionsBySession.set(interactionStateKey, event)
+        notifySessionEventListeners(interactionStateKey)
         const nextRuntimeState = {
           ...(sessionRuntimeStates.get(interactionStateKey) ?? idleSessionRuntimeState()),
           status: 'needs_input' as const,
@@ -596,6 +598,7 @@ export function handleAgentUserInteractionRequest(
 export function handleAgentUserInteractionCancelled(deps: SessionEventBridgeDeps): void {
   deps.cancelTrustedOverlay('interaction')
   pendingUserInteractionsBySession.clear()
+  notifySessionEventListeners()
   const state = deps.store.getState()
   state.setPendingUserInteraction(null)
   state.scheduleSessionRefresh()
