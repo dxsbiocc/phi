@@ -632,3 +632,50 @@ test('gateway classifies top-level GatewayFailureFrame errorMessage when error o
   assert.equal(wireEvent.error.providerError?.kind, 'billing')
   assert.equal(wireEvent.error.providerError?.provider, 'deepseek')
 })
+
+test('safeAssistant sanitizes untrusted providerError even without errorMessage and enriches partial providerError', async () => {
+  const result = await text(
+    boundedGatewayStream(
+      source([
+        frame({
+          type: 'start',
+          partial: {
+            providerError: {
+              kind: 'billing',
+              provider: 'leaked secret with spaces sk-secret-99999999',
+              extra: 'smuggled-payload'
+            }
+          }
+        }),
+        frame({
+          type: 'done',
+          reason: 'stop',
+          message: {
+            errorMessage: '402 Insufficient balance',
+            errorStatus: 402,
+            providerError: { kind: 'billing' }
+          }
+        }),
+        done
+      ]),
+      new AbortController(),
+      { provider: 'deepseek', id: 'deepseek-chat', api: 'openai-completions' },
+      () => undefined
+    )
+  )
+  assert.doesNotMatch(result, /smuggled-payload|sk-secret-99999999|leaked secret/)
+  const frames = result
+    .trim()
+    .split('\n\n')
+    .filter((line) => line.startsWith('data: {'))
+    .map((line) => JSON.parse(line.slice(6)) as Record<string, unknown>)
+  const startPartial = frames[0].partial as { providerError?: Record<string, unknown> }
+  assert.deepEqual(startPartial.providerError, { kind: 'billing' })
+  const doneMessage = frames[1].message as { providerError?: Record<string, unknown> }
+  assert.deepEqual(doneMessage.providerError, {
+    kind: 'billing',
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    httpStatus: 402
+  })
+})

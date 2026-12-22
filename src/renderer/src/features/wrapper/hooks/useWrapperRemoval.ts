@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react'
 
 import type { SnackbarSeverity } from '../../../components/AppSnackbarCard'
 import type { WrapperRemovalPreview } from '../../../../../shared/packageManagerTypes'
-import { readableErrorMessage } from '../../../lib/sessionNotifications'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { runResourceUninstallInBackground } from '../../jobs/hooks/useBackgroundJobsData'
 import { wrapperCopy } from '../lib/wrapperCopy'
 import { useWrapperPackageRemoval } from './useWrapperPackageRemoval'
@@ -64,7 +64,7 @@ export function useWrapperRemoval(
       try {
         setPending(await window.api.previewWrapperRemoval(id))
       } catch (cause) {
-        reportError(readableErrorMessage(cause, wrapperCopy.removePackagePreviewFailed))
+        reportError(formatUserFacingError(cause, wrapperCopy.removePackagePreviewFailed))
       } finally {
         setPreviewingId(null)
       }
@@ -89,7 +89,7 @@ export function useWrapperRemoval(
         }
         setPendingSuite({ key, suite, previews })
       } catch (cause) {
-        reportError(readableErrorMessage(cause, wrapperCopy.removePackagePreviewFailed))
+        reportError(formatUserFacingError(cause, wrapperCopy.removePackagePreviewFailed))
       } finally {
         setPreviewingId(null)
       }

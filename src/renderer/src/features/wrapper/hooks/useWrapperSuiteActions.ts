@@ -4,7 +4,6 @@ import type { WrapperRemovalPreview } from '../../../../../shared/packageManager
 import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { SnackbarSeverity } from '../../../components/AppSnackbarCard'
 import type { BusyKeys } from '../../../components/catalog/useBusyKeys'
-import { readableErrorMessage } from '../../../lib/sessionNotifications'
 import { runResourceUninstallInBackground } from '../../jobs/hooks/useBackgroundJobsData'
 import type { OfficialWrapperToolChoice } from '../lib/officialWrapperCatalog'
 import { wrapperCopy } from '../lib/wrapperCopy'
@@ -175,7 +174,7 @@ export function useWrapperSuiteActions({
         }
         setPendingRemoval({ suite, choices: installed, previews })
       } catch (cause) {
-        onError(readableErrorMessage(cause, wrapperCopy.removePackagePreviewFailed))
+        onError(formatUserFacingError(cause, wrapperCopy.removePackagePreviewFailed))
       } finally {
         busy.finish(key)
       }

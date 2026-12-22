@@ -1,5 +1,6 @@
 import {
   classifyProviderError,
+  mergeProviderErrorDetails,
   parseProviderErrorDetail,
   type ProviderErrorDetail
 } from '../../../../shared/providerErrors'
@@ -46,8 +47,7 @@ function classifyGatewayError(
   identity?: GatewayModelIdentity
 ): ProviderErrorDetail | undefined {
   const existing = parseProviderErrorDetail(source.providerError)
-  if (existing && existing.kind !== 'unknown') return existing
-  return classifyProviderError({
+  const classified = classifyProviderError({
     message: source.errorMessage,
     classificationMessage: source.errorClassificationMessage,
     status: source.errorStatus ?? source.status ?? source.statusCode,
@@ -55,19 +55,22 @@ function classifyGatewayError(
     provider: identity?.provider ?? source.provider,
     model: identity?.id ?? source.model
   })
+  return mergeProviderErrorDetails(existing, classified)
 }
 
 function safeAssistant(value: unknown, identity?: GatewayModelIdentity): unknown {
   if (!record(value)) return value
   const result = { ...value }
-  const providerError =
+  const hasErrorSignal =
     result.errorMessage !== undefined ||
     result.errorClassificationMessage !== undefined ||
     result.errorStatus !== undefined
-      ? classifyGatewayError(result, identity)
-      : undefined
+  const providerError = hasErrorSignal
+    ? classifyGatewayError(result, identity)
+    : parseProviderErrorDetail(result.providerError)
   delete result.fallbackCreditHandle
   delete result.errorClassificationMessage
+  delete result.providerError
   if (result.errorMessage !== undefined) result.errorMessage = 'Model request failed'
   if (providerError) result.providerError = providerError
   return result

@@ -268,3 +268,71 @@ test('error deduplication upgrade preserves live localization getter on content'
     setUiLanguage('en')
   }
 })
+
+test('error deduplication merges partial providerError fields without dropping existing metadata', () => {
+  const restored = chatItemsFromSessionMessages([
+    {
+      source: 'phi',
+      type: 'run_failed',
+      eventId: 'evt-merge-1',
+      runId: 'run-merge',
+      errorMessage: 'Model request failed',
+      providerError: {
+        kind: 'billing',
+        provider: 'deepseek',
+        model: 'deepseek-chat'
+      }
+    },
+    {
+      source: 'phi',
+      type: 'run_failed',
+      eventId: 'evt-merge-2',
+      runId: 'run-merge',
+      errorMessage: 'Model request failed',
+      providerError: {
+        kind: 'billing',
+        httpStatus: 402
+      }
+    }
+  ])
+  const errors = errorMessages(restored)
+  assert.equal(errors.length, 1)
+  assert.deepEqual(errors[0]?.providerError, {
+    kind: 'billing',
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    httpStatus: 402
+  })
+
+  const upgradedFromUnknown = chatItemsFromSessionMessages([
+    {
+      source: 'phi',
+      type: 'run_failed',
+      eventId: 'evt-upg-1',
+      runId: 'run-upg',
+      errorMessage: 'Model request failed',
+      providerError: {
+        kind: 'unknown',
+        provider: 'deepseek',
+        model: 'deepseek-chat'
+      }
+    },
+    {
+      source: 'phi',
+      type: 'run_failed',
+      eventId: 'evt-upg-2',
+      runId: 'run-upg',
+      errorMessage: 'Model request failed',
+      providerError: {
+        kind: 'billing'
+      }
+    }
+  ])
+  const upgradedErrors = errorMessages(upgradedFromUnknown)
+  assert.equal(upgradedErrors.length, 1)
+  assert.deepEqual(upgradedErrors[0]?.providerError, {
+    kind: 'billing',
+    provider: 'deepseek',
+    model: 'deepseek-chat'
+  })
+})

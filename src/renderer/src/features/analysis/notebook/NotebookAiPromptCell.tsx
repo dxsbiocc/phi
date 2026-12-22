@@ -926,7 +926,7 @@ export default function NotebookAiPromptCell({
                 variant="body2"
                 sx={{
                   color: 'inherit',
-                  mb: errorDisplay.showRawMessage || showErrorSummary ? 0.75 : 0
+                  mb: errorDisplay.technicalDetails || showErrorSummary ? 0.75 : 0
                 }}
               >
                 {errorDisplay.description}
@@ -938,7 +938,7 @@ export default function NotebookAiPromptCell({
                 <Typography
                   data-phi-notebook-ai-error-summary="true"
                   variant="body2"
-                  sx={{ color: 'inherit', mt: errorDisplay.showRawMessage ? 0.75 : 0 }}
+                  sx={{ color: 'inherit', mt: errorDisplay.technicalDetails ? 0.75 : 0 }}
                 >
                   {error}
                 </Typography>

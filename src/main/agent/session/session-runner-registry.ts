@@ -10,7 +10,7 @@ import {
   type StoredSessionEvent
 } from './session-store'
 import { writeAppLog } from '../app-logger'
-import type { ProviderErrorDetail } from '../../../shared/providerErrors'
+import { mergeProviderErrorDetails, type ProviderErrorDetail } from '../../../shared/providerErrors'
 import type { ResearchPauseIdentity } from '../../../shared/planRunTypes'
 import { claimApprovalDeniedPersistence } from './session-event-persistence'
 import {
@@ -379,6 +379,9 @@ export class SessionRunnerRegistry {
     run.outcome = run.signal.aborted ? 'stopped' : interrupted ? 'interrupted' : 'failed'
     const isInterrupted = run.outcome === 'stopped' || run.outcome === 'interrupted'
     const durationMs = run.status === 'queued' ? 0 : runDurationMs(run, completedAtMs)
+    const fields = failureFields(error)
+    const recorded = isInterrupted ? null : this.extractRecordedFailure(input, run, false)
+    const providerError = mergeProviderErrorDetails(fields.providerError, recorded?.providerError)
     const terminalEvent = this.appendEvent(
       input.sessionId,
       {
@@ -387,7 +390,8 @@ export class SessionRunnerRegistry {
         createdAt: completedAt,
         durationMs,
         errorMessage: errorText,
-        ...failureFields(error)
+        ...fields,
+        ...(providerError ? { providerError } : {})
       },
       {
         status: run.outcome === 'failed' ? 'failed' : 'idle',

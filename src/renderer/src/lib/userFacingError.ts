@@ -13,6 +13,7 @@ import { userFacingErrorCopy } from './userFacingErrorCopy'
 const REMOTE_METHOD_ERROR_PREFIX =
   /^Error invoking remote method ['"][^'"]+['"]:\s*(?:(?:[A-Za-z_$][\w$]*)?Error:\s*)?/u
 const ERROR_PREFIX = /^(?:[A-Za-z_$][\w$]*)?Error:\s*/u
+const STACK_TRACE_TAIL = /\r?\n\s+at\s+[\s\S]*$/u
 
 const TRANSLATABLE_PROVIDER_KINDS = new Set<ProviderErrorKind>([
   'billing',
@@ -20,9 +21,14 @@ const TRANSLATABLE_PROVIDER_KINDS = new Set<ProviderErrorKind>([
   'cursor_transport',
   'rate_limit',
   'authentication',
+  'configuration',
   'context_length',
-  'service_unavailable'
+  'service_unavailable',
+  'network'
 ])
+
+const INTERNAL_RUNTIME_ERROR_PATTERN =
+  /\b(?:Cannot read properties of|Cannot set properties of|is not a function|is not defined|Maximum call stack size exceeded|Object has been destroyed|ERR_IPC_CHANNEL_CLOSED|EISDIR|ENOTDIR|EBUSY|EMFILE)\b/i
 
 const SYSTEM_ERROR_RULES: ReadonlyArray<{
   readonly pattern: RegExp
@@ -79,7 +85,12 @@ function extractRawMessage(cause: unknown): string {
 }
 
 function stripTransportPrefixes(raw: string): string {
-  return raw.trim().replace(REMOTE_METHOD_ERROR_PREFIX, '').replace(ERROR_PREFIX, '').trim()
+  return raw
+    .trim()
+    .replace(STACK_TRACE_TAIL, '')
+    .replace(REMOTE_METHOD_ERROR_PREFIX, '')
+    .replace(ERROR_PREFIX, '')
+    .trim()
 }
 
 function structuredProviderErrorFromCause(cause: unknown): ProviderErrorDetail | undefined {
@@ -87,10 +98,14 @@ function structuredProviderErrorFromCause(cause: unknown): ProviderErrorDetail |
   return parseProviderErrorDetail((cause as Record<string, unknown>).providerError)
 }
 
+function formatProviderDisplay(title: string, description: string): string {
+  const separator = getUiLanguage() === 'zh-CN' ? '：' : ': '
+  return `${title}${separator}${description}`
+}
+
 function formatStructuredProviderError(cleaned: string, structured: ProviderErrorDetail): string {
   const display = getProviderErrorDisplay(cleaned, structured)
-  const separator = getUiLanguage() === 'zh-CN' ? '：' : ': '
-  return `${display.title}${separator}${display.description}`
+  return formatProviderDisplay(display.title, display.description)
 }
 
 export interface FormatUserFacingErrorOptions {
@@ -107,7 +122,8 @@ function matchProviderGuidance(
   if (domain !== 'provider') return undefined
   const kind = classifyProviderError({ message: cleaned })?.kind
   if (kind && TRANSLATABLE_PROVIDER_KINDS.has(kind)) {
-    return getProviderErrorDisplay(cleaned).description
+    const display = getProviderErrorDisplay(cleaned)
+    return formatProviderDisplay(display.title, display.description)
   }
   return undefined
 }
@@ -136,6 +152,10 @@ export function formatUserFacingError(
 
   for (const rule of SYSTEM_ERROR_RULES) {
     if (rule.pattern.test(cleaned)) return rule.message()
+  }
+
+  if (INTERNAL_RUNTIME_ERROR_PATTERN.test(cleaned)) {
+    return defaultFallback
   }
 
   return cleaned

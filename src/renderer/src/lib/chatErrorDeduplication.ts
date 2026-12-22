@@ -1,7 +1,4 @@
-import {
-  isMoreSpecificProviderError,
-  type ProviderErrorDetail
-} from '../../../shared/providerErrors'
+import { mergeProviderErrorDetails, type ProviderErrorDetail } from '../../../shared/providerErrors'
 import type { ChatItem } from '../types'
 
 function normalizedErrorText(value: string): string {
@@ -47,26 +44,24 @@ export function mergeEquivalentErrorDetail(
   const existingIndex = findEquivalentErrorMessageIndex(items, content, options)
   if (existingIndex < 0) return false
   const existing = items[existingIndex]
-  if (
-    existing &&
-    existing.role === 'error' &&
-    incomingProviderError &&
-    isMoreSpecificProviderError(existing.providerError, incomingProviderError)
-  ) {
-    // Preserve property descriptors (such as `get content()` localization getters)
-    // while creating a new immutable object reference.
-    items[existingIndex] = Object.defineProperties(
-      {},
-      {
-        ...Object.getOwnPropertyDescriptors(existing),
-        providerError: {
-          value: incomingProviderError,
-          enumerable: true,
-          writable: true,
-          configurable: true
+  if (existing && existing.role === 'error' && incomingProviderError) {
+    const merged = mergeProviderErrorDetails(existing.providerError, incomingProviderError)
+    if (merged && merged !== existing.providerError) {
+      // Preserve property descriptors (such as `get content()` localization getters)
+      // while creating a new immutable object reference.
+      items[existingIndex] = Object.defineProperties(
+        {},
+        {
+          ...Object.getOwnPropertyDescriptors(existing),
+          providerError: {
+            value: merged,
+            enumerable: true,
+            writable: true,
+            configurable: true
+          }
         }
-      }
-    ) as ChatItem
+      ) as ChatItem
+    }
   }
   return true
 }

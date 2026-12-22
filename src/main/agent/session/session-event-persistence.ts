@@ -45,7 +45,7 @@ import {
 } from './session-event-payload-projection'
 import {
   classifyProviderError,
-  isMoreSpecificProviderError,
+  mergeProviderErrorDetails,
   parseProviderErrorDetail,
   type ProviderErrorDetail
 } from '../../../shared/providerErrors'
@@ -489,17 +489,15 @@ function persistAssistantMessageEnd(
       const rawError = typeof rawErrorValue === 'string' ? rawErrorValue : undefined
       const errorMessage = rawError !== undefined ? redactSensitiveText(rawError) : '请求失败'
       const parsedProviderError = parseProviderErrorDetail(assistantMessage.providerError)
-      const providerError =
-        parsedProviderError && parsedProviderError.kind !== 'unknown'
-          ? parsedProviderError
-          : (classifyProviderError({
-              message: rawError,
-              classificationMessage: assistantMessage.errorClassificationMessage,
-              status: assistantMessage.errorStatus,
-              api: assistantMessage.api,
-              provider: assistantMessage.provider,
-              model: assistantMessage.model
-            }) ?? parsedProviderError)
+      const classifiedProviderError = classifyProviderError({
+        message: rawError,
+        classificationMessage: assistantMessage.errorClassificationMessage,
+        status: assistantMessage.errorStatus,
+        api: assistantMessage.api,
+        provider: assistantMessage.provider,
+        model: assistantMessage.model
+      })
+      const providerError = mergeProviderErrorDetails(parsedProviderError, classifiedProviderError)
       persistCompletedThinkingBlocks(run, summary, deps)
       persistStreamedTextBeforeError(run, summary, deps, rawError)
       const cursorStreamFailure =
@@ -512,7 +510,7 @@ function persistAssistantMessageEnd(
       ) {
         setRecordedFailure(run, errorMessage, providerError)
       }
-      if (providerError && isMoreSpecificProviderError(parsedProviderError, providerError)) {
+      if (providerError && providerError !== parsedProviderError) {
         return withRunId(run, {
           ...summary,
           message: { ...assistantMessage, providerError }

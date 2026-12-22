@@ -589,3 +589,35 @@ test('runner records run_interrupted instead of run_failed when an interrupted r
     assert.equal(manifest.lastRunOutcome, 'interrupted')
   })
 })
+
+test('runner preserves recorded providerError on run_failed when execute throws a generic error', async () => {
+  await withPhiDir(async () => {
+    const registry = new SessionRunnerRegistry()
+    const sessionId = createTestSession()
+    const runId = createRunId()
+    const recordedProviderError = {
+      kind: 'billing' as const,
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+      httpStatus: 402
+    }
+    const run = registry.startRun({
+      sessionId,
+      runId,
+      getRecordedFailure: () => ({
+        message: 'Model request failed',
+        providerError: recordedProviderError
+      }),
+      execute: async () => {
+        throw new Error('Model request failed')
+      }
+    })
+
+    await run.done
+
+    assert.equal(run.outcome, 'failed')
+    const events = readSessionEvents(sessionId)
+    const failed = events.find((event) => event.type === 'run_failed')
+    assert.deepEqual(failed?.providerError, recordedProviderError)
+  })
+})

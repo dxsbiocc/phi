@@ -188,6 +188,52 @@ export function isMoreSpecificProviderError(
   )
 }
 
+function combineProviderErrorMetadata(
+  kind: ProviderErrorKind,
+  primary: ProviderErrorDetail,
+  secondary: ProviderErrorDetail
+): ProviderErrorDetail {
+  const provider = primary.provider ?? secondary.provider
+  const model = primary.model ?? secondary.model
+  const httpStatus = primary.httpStatus ?? secondary.httpStatus
+  return {
+    kind,
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
+    ...(httpStatus !== undefined ? { httpStatus } : {})
+  }
+}
+
+function sameProviderErrorDetail(a: ProviderErrorDetail, b: ProviderErrorDetail): boolean {
+  return (
+    a.kind === b.kind &&
+    a.provider === b.provider &&
+    a.model === b.model &&
+    a.httpStatus === b.httpStatus
+  )
+}
+
+/**
+ * Merge two `ProviderErrorDetail` objects without losing already-known metadata.
+ * Upgrades `unknown` to a concrete `kind`, and fills in missing `provider`,
+ * `model`, or `httpStatus` fields when both sides agree (or one side is `unknown`).
+ */
+export function mergeProviderErrorDetails(
+  existing: ProviderErrorDetail | undefined,
+  incoming: ProviderErrorDetail | undefined
+): ProviderErrorDetail | undefined {
+  if (!existing) return incoming
+  if (!incoming) return existing
+  if (existing.kind === 'unknown' && incoming.kind !== 'unknown') {
+    return combineProviderErrorMetadata(incoming.kind, incoming, existing)
+  }
+  if (existing.kind === incoming.kind || incoming.kind === 'unknown') {
+    const merged = combineProviderErrorMetadata(existing.kind, existing, incoming)
+    return sameProviderErrorDetail(existing, merged) ? existing : merged
+  }
+  return existing
+}
+
 export function parseProviderErrorDetail(value: unknown): ProviderErrorDetail | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const record = value as Record<string, unknown>

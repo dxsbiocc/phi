@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test, { afterEach, beforeEach } from 'node:test'
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 import { formatUserFacingError } from '../src/renderer/src/lib/userFacingError'
+import { readableErrorMessage } from '../src/renderer/src/lib/sessionNotifications'
 
 beforeEach(() => setUiLanguage('zh-CN'))
 afterEach(() => setUiLanguage('en'))
@@ -98,4 +99,38 @@ test('formatUserFacingError redacts inline secrets from unmatched errors and use
 
   assert.equal(formatUserFacingError('', '自定义兜底'), '自定义兜底')
   assert.equal(formatUserFacingError(undefined), '操作失败，请稍后重试。')
+})
+
+test('formatUserFacingError strips stack traces, catches internal runtime crashes, and translates configuration/network in provider domain', () => {
+  const stackCrash = new Error(
+    "TypeError: Cannot read properties of undefined (reading 'foo')\n    at load (/Users/dengxsh/app/index.js:42:10)"
+  )
+  assert.equal(formatUserFacingError(stackCrash, '加载失败'), '加载失败')
+
+  const strippedStack = new Error(
+    'Custom domain error\n    at handler (/Users/dengxsh/app/handler.js:10:5)'
+  )
+  assert.equal(formatUserFacingError(strippedStack), 'Custom domain error')
+
+  const ipcClosed = new Error('Object has been destroyed')
+  assert.equal(formatUserFacingError(ipcClosed, '窗口已关闭'), '窗口已关闭')
+
+  const modelNotFound = formatUserFacingError(new Error('404 Model not found'), undefined, {
+    domain: 'provider'
+  })
+  assert.match(modelNotFound, /Provider 需要处理：/)
+  assert.doesNotMatch(modelNotFound, /404 Model not found/)
+
+  const streamTimeout = formatUserFacingError(new Error('Model stream idle timeout'), undefined, {
+    domain: 'provider'
+  })
+  assert.match(streamTimeout, /模型服务连接失败：/)
+  assert.doesNotMatch(streamTimeout, /Model stream idle timeout/)
+
+  const redactedLegacy = readableErrorMessage(
+    new Error('Auth failed with sk-secret-1234567890'),
+    'fallback'
+  )
+  assert.doesNotMatch(redactedLegacy, /sk-secret-1234567890/)
+  assert.match(redactedLegacy, /\[redacted\]/)
 })

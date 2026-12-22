@@ -5,7 +5,7 @@ import {
   type CustomProviderConfigInput
 } from '../../shared/customProviderTypes'
 import type { ActiveAuthPrompt, AuthInteractionEvent, ProviderAuthStatus } from './types'
-import { readableErrorMessage } from './lib/sessionNotifications'
+import { formatUserFacingError } from './lib/userFacingError'
 import type { AuthEvent } from './lib/authTypes'
 import { useUiLanguage } from './lib/i18n'
 import { settingsUi } from './features/settings/lib/settingsUi'
@@ -151,7 +151,7 @@ export function useProviderAuth(
       } catch (error) {
         notify(
           settingsUi.providerAuth.apiKeySaveFailed(
-            readableErrorMessage(error, settingsUi.providerAuth.retry)
+            formatUserFacingError(error, settingsUi.providerAuth.retry, { domain: 'provider' })
           ),
           'error'
         )
@@ -176,7 +176,7 @@ export function useProviderAuth(
       } catch (error) {
         notify(
           settingsUi.providerAuth.customProviderSaveFailed(
-            readableErrorMessage(error, settingsUi.providerAuth.retry)
+            formatUserFacingError(error, settingsUi.providerAuth.retry, { domain: 'provider' })
           ),
           'error'
         )
@@ -206,7 +206,7 @@ export function useProviderAuth(
         if (activeOAuth.current !== attempt) return
         notify(
           settingsUi.providerAuth.loginFailed(
-            readableErrorMessage(error, settingsUi.providerAuth.retry)
+            formatUserFacingError(error, settingsUi.providerAuth.retry, { domain: 'provider' })
           ),
           'error'
         )
@@ -239,7 +239,7 @@ export function useProviderAuth(
       } catch (error) {
         notify(
           settingsUi.providerAuth.logoutFailed(
-            readableErrorMessage(error, settingsUi.providerAuth.retry)
+            formatUserFacingError(error, settingsUi.providerAuth.retry, { domain: 'provider' })
           ),
           'error'
         )
