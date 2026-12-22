@@ -14,6 +14,8 @@ import {
   appUpdateMessageId,
   buildMessages,
   filterMessagesByTab,
+  formatMessageRelativeTime,
+  groupMessagesByDay,
   messageIdsForContent,
   orderMessagesByReadState,
   packageUpdateMessageId
@@ -246,7 +248,12 @@ test('starting a package update closes the dialog before the background update f
   assert.match(apply, /if \(updatingKeysRef\.current\.has\(key\)\) return/)
 
   // Busy belongs to the package, so reopening the same message disables only Update.
-  assert.match(panel, /busy=\{selectedUpdateBusy\}/)
+  const chrome = readFileSync(
+    'src/renderer/src/features/messages/components/MessagesChrome.tsx',
+    'utf8'
+  )
+  assert.match(panel, /selectedUpdateBusy=\{ctrl\.selectedUpdateBusy\}/)
+  assert.match(chrome, /busy=\{selectedUpdateBusy\}/)
   assert.match(panel, /closeUpdate: \(\) => setSelectedUpdate\(null\)/)
   assert.doesNotMatch(panel, /if \(!busy\)|setError|errorMessage/)
 })
@@ -564,26 +571,161 @@ test('MessagesStore.markUnread and removeMessage handle single-item actions acro
   }
 })
 
-test('messages panel uses full-width tabs, single-line truncation, no redundant notice title, and hover actions', () => {
+test('messages panel uses segmented pill tabs, day-grouped notification cards, inline actions, and undo bar', () => {
   const panel = readFileSync('src/renderer/src/features/messages/MessagesPanel.tsx', 'utf8')
-  assert.match(panel, /variant="fullWidth"/)
-  assert.doesNotMatch(panel, /variant="scrollable"/)
+  assert.match(panel, /role="tablist"/)
+  assert.match(panel, /layoutId=\{pillId\}/)
   assert.match(panel, /onMarkRead=\{markRead\}/)
   assert.match(panel, /onMarkUnread=\{markUnread\}/)
   assert.match(panel, /onRemoveMessage=\{removeMessage\}/)
+  assert.match(panel, /<DismissUndoBar/)
+  assert.match(panel, /aria-live="polite"/)
 
   const feed = readFileSync('src/renderer/src/features/messages/components/MessageFeed.tsx', 'utf8')
-  assert.match(feed, /textOverflow:\s*'ellipsis'/)
-  assert.match(feed, /whiteSpace:\s*'nowrap'/)
-  assert.match(feed, /message\.kind !== 'system-notice'/)
-  assert.match(feed, /bgcolor:\s*'transparent'/)
-  assert.doesNotMatch(feed, /bgcolor:\s*'background\.paper'/)
+  assert.match(feed, /groupMessagesByDay/)
+  assert.match(feed, /formatMessageRelativeTime/)
+  assert.match(feed, /AnimatePresence/)
+  assert.match(feed, /data-phi-message-group=\{group\.key\}/)
   assert.match(feed, /data-phi-message-action=\{read \? 'mark-unread' : 'mark-read'\}/)
   assert.match(feed, /data-phi-message-action="delete"/)
-  assert.doesNotMatch(feed, /&:focus-within\s+\.phi-message-row-actions/)
-  assert.match(
-    feed,
-    /&:hover \.phi-message-row-actions,\s*&:focus-visible \.phi-message-row-actions,\s*&:has\(:focus-visible\) \.phi-message-row-actions/
-  )
   assert.match(feed, /if \(event\.detail > 0\) event\.currentTarget\.blur\(\)/)
+
+  const chrome = readFileSync(
+    'src/renderer/src/features/messages/components/MessagesChrome.tsx',
+    'utf8'
+  )
+  assert.match(chrome, /data-phi-messages-undo-bar="true"/)
+  assert.match(chrome, /data-phi-messages-undo="true"/)
+  assert.match(chrome, /border:\s*'1px dashed'/)
+})
+
+test('formatMessageRelativeTime and groupMessagesByDay localize relative timestamps and day sections', () => {
+  const now = new Date(2026, 11, 22, 14, 30, 0).getTime()
+  const eightMinAgo = new Date(now - 8 * 60_000).toISOString()
+  const twoHoursAgo = new Date(now - 2 * 60 * 60_000).toISOString()
+  const yesterday = new Date(2026, 11, 21, 10, 0, 0).toISOString()
+
+  setUiLanguage('en')
+  assert.equal(formatMessageRelativeTime(eightMinAgo, now), '8m')
+  assert.equal(formatMessageRelativeTime(twoHoursAgo, now), '2h')
+  assert.equal(formatMessageRelativeTime(yesterday, now), 'Yesterday')
+
+  const messages = buildMessages({
+    updates: [update({ id: 'pkg-1' })],
+    appUpdate: null,
+    systemNotices: [
+      { id: 'n1', severity: 'info', message: 'First line\nDetail line', createdAt: eightMinAgo },
+      { id: 'n2', severity: 'warning', message: 'Old notice', createdAt: yesterday }
+    ]
+  })
+  assert.equal(messages[0]?.description, 'Detail line')
+
+  const groupsEn = groupMessagesByDay(messages, now)
+  assert.deepEqual(
+    groupsEn.map((g) => [g.key, g.label, g.items.map((item) => item.id)]),
+    [
+      ['today', 'Today', ['n1']],
+      ['yesterday', 'Yesterday', ['n2']],
+      ['updates', 'Updates', ['package:skill:pkg-1@1.1.0']]
+    ]
+  )
+
+  setUiLanguage('zh-CN')
+  assert.equal(formatMessageRelativeTime(eightMinAgo, now), '8分钟前')
+  assert.equal(formatMessageRelativeTime(twoHoursAgo, now), '2小时前')
+  assert.equal(formatMessageRelativeTime(yesterday, now), '昨天')
+  const groupsZh = groupMessagesByDay(messages, now)
+  assert.deepEqual(
+    groupsZh.map((g) => g.label),
+    ['今天', '昨天', '可用更新']
+  )
+
+  // Unread yesterday notice + read today notice must still keep Today above Yesterday.
+  setUiLanguage('en')
+  const orderedWithYesterdayUnread = orderMessagesByReadState(messages, new Set(['n1']))
+  assert.deepEqual(
+    groupMessagesByDay(orderedWithYesterdayUnread, now).map((g) => g.key),
+    ['today', 'yesterday', 'updates']
+  )
+
+  // Future / clock-skew timestamp stays consistent across group and relative time.
+  const futureTimestamp = new Date(now + 12 * 60 * 60_000).toISOString()
+  assert.equal(formatMessageRelativeTime(futureTimestamp, now), 'Now')
+  const futureMsg = buildMessages({
+    updates: [],
+    appUpdate: null,
+    systemNotices: [
+      { id: 'n-future', severity: 'info', message: 'Skewed', createdAt: futureTimestamp }
+    ]
+  })
+  assert.equal(groupMessagesByDay(futureMsg, now)[0]?.key, 'today')
+})
+
+test('MessagesStore.restoreMessage undoes dismissal and restores read state across message kinds', async () => {
+  resetAppUpdateCheckStateForTests()
+  const originalWindow = (globalThis as { window?: unknown }).window
+  const storage = new MemoryStorage()
+  const currentPackageUpdates: PackageUpdateView[] = [
+    update({ id: 'visualization', type: 'plugin', currentVersion: '1.4.0', newVersion: '1.5.0' })
+  ]
+  ;(globalThis as { window?: unknown }).window = {
+    localStorage: storage,
+    setTimeout: () => 0,
+    setInterval: () => 0,
+    api: {
+      listPackageUpdates: async () => currentPackageUpdates
+    }
+  }
+  try {
+    const store = new MessagesStore()
+    await store.refreshPackageUpdates()
+    store.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.9', currentVersion: '0.2.8' }))
+    store.archiveSystemNotice({
+      id: 'toast:undo-1',
+      severity: 'info',
+      message: 'Restorable notice',
+      markAsRead: true
+    })
+
+    const initialMessages = buildMessages({
+      updates: store.getSnapshot().packageUpdates,
+      appUpdate: store.getSnapshot().appUpdate,
+      systemNotices: store.getSnapshot().systemNotices
+    })
+    const noticeMsg = initialMessages.find((item) => item.id === 'toast:undo-1')!
+    const pkgMsg = initialMessages.find((item) => item.kind === 'package-update')!
+    const appMsg = initialMessages.find((item) => item.kind === 'app-update')!
+
+    store.removeMessage(noticeMsg.id)
+    assert.equal(store.getSnapshot().systemNotices.length, 0)
+    assert.equal(store.restoreMessage({ message: noticeMsg, wasRead: true, index: 0 }), true)
+    assert.equal(store.restoreMessage({ message: noticeMsg, wasRead: true, index: 0 }), false)
+    assert.equal(store.getSnapshot().systemNotices.length, 1)
+    assert.equal(store.getSnapshot().readIds.has(noticeMsg.id), true)
+
+    store.removeMessage(pkgMsg.id)
+    assert.equal(store.getSnapshot().packageUpdates.length, 0)
+    assert.equal(store.restoreMessage({ message: pkgMsg, wasRead: false, index: 0 }), true)
+    assert.equal(store.getSnapshot().packageUpdates.length, 1)
+    await store.refreshPackageUpdates()
+    assert.equal(store.getSnapshot().packageUpdates.length, 1)
+
+    store.removeMessage(appMsg.id)
+    assert.equal(store.getSnapshot().appUpdate, null)
+    assert.equal(store.restoreMessage({ message: appMsg, wasRead: false, index: 0 }), true)
+    assert.equal(store.getSnapshot().appUpdate?.latestVersion, '0.2.9')
+
+    // Rejected restore (newer app update already active) must not clear dismissed state.
+    store.removeMessage(appMsg.id)
+    store.applyAppUpdateCheck(appUpdate({ latestVersion: '0.3.0', currentVersion: '0.2.8' }))
+    assert.equal(store.restoreMessage({ message: appMsg, wasRead: false, index: 0 }), false)
+    assert.equal(store.getSnapshot().appUpdate?.latestVersion, '0.3.0')
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window
+    } else {
+      ;(globalThis as { window?: unknown }).window = originalWindow
+    }
+    resetAppUpdateCheckStateForTests()
+  }
 })

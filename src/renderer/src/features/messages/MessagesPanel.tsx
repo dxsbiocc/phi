@@ -1,88 +1,86 @@
-import { useEffect, useRef, useState } from 'react'
-import {
-  Box,
-  Button,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  Tab,
-  Tabs,
-  Typography
-} from '@mui/material'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { Box, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
+import { motion, useReducedMotion } from 'motion/react'
 
-import { AppUpdateDialog } from '../../components/AppUpdateDialog'
 import { OverlayScroll } from '../../components/OverlayScroll'
-import { PackageUpdateDialog } from '../../components/PackageUpdateDialog'
 import { useAppUpdateDownload } from '../../lib/appUpdateStore'
 import { useUiLanguage } from '../../lib/i18n'
 import { workspacePanelText } from '../../layout'
 import type { AppUpdateCheck } from '../../../../shared/appUpdateTypes'
 import type { PackageUpdateView } from '../../../../shared/packageManagerTypes'
 import { MessageFeed } from './components/MessageFeed'
+import {
+  DismissUndoBar,
+  MessageDialogs,
+  MessagesEmptyState,
+  type DismissedMessageEntry
+} from './components/MessagesChrome'
 import { useMessages } from './hooks/useMessages'
 import { messagesCopy } from './lib/messagesCopy'
 import {
   buildMessages,
   filterMessagesByTab,
   orderMessagesByReadState,
+  packageUpdateMessageId,
   type Message,
   type MessageTab,
   type SystemNoticeItem
 } from './lib/messages'
+
+const UNDO_TIMEOUT_MS = 6000
+
+const SR_ONLY_SX = {
+  position: 'absolute',
+  width: 1,
+  height: 1,
+  p: 0,
+  m: -1,
+  overflow: 'hidden',
+  clip: 'rect(0, 0, 0, 0)',
+  whiteSpace: 'nowrap',
+  border: 0
+} as const
 
 /** Busy state is per package, not per dialog: reopening the same message stays disabled. */
 function packageUpdateKey(update: PackageUpdateView): string {
   return `${update.type}:${update.id}`
 }
 
-const TABS_SX = {
-  minHeight: 40,
-  minWidth: 0,
-  width: '100%',
-  '& .MuiTabs-indicator': { height: 2, borderRadius: 999 },
-  '& .MuiTab-root': {
-    minWidth: 0,
-    minHeight: 40,
-    px: 1,
-    py: 0.5,
-    fontSize: '0.78rem',
-    fontWeight: 500,
-    textTransform: 'none',
-    color: 'text.secondary',
-    '&.Mui-selected': { color: 'text.primary', fontWeight: 600 }
-  }
-} as const
-
 function TabCountPill({
   count,
+  selected,
   highlight = false
 }: {
   count: number
+  selected: boolean
   highlight?: boolean
 }): React.JSX.Element {
   return (
     <Box
       component="span"
-      sx={(theme) => ({
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        minWidth: 18,
-        height: 18,
-        px: 0.55,
-        borderRadius: 999,
-        fontFamily: 'var(--font-mono)',
-        fontSize: '0.68rem',
-        fontWeight: 600,
-        lineHeight: 1,
-        fontVariantNumeric: 'tabular-nums',
-        color: highlight ? theme.palette.success.main : theme.palette.text.secondary,
-        bgcolor: highlight
-          ? alpha(theme.palette.success.main, theme.palette.mode === 'dark' ? 0.2 : 0.12)
-          : alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.11 : 0.06)
-      })}
+      sx={(theme) => {
+        const isDark = theme.palette.mode === 'dark'
+        const accent = highlight || selected
+        return {
+          flexShrink: 0,
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          minWidth: 18,
+          height: 18,
+          px: 0.6,
+          borderRadius: 999,
+          fontSize: '0.66rem',
+          fontWeight: 600,
+          lineHeight: 1,
+          fontVariantNumeric: 'tabular-nums',
+          color: accent ? theme.palette.primary.main : theme.palette.text.secondary,
+          bgcolor: accent
+            ? alpha(theme.palette.primary.main, isDark ? 0.22 : 0.12)
+            : alpha(theme.palette.background.paper, isDark ? 0.45 : 0.72)
+        }
+      }}
     >
       {count}
     </Box>
@@ -102,6 +100,9 @@ function MessagesTabBar({
   readCount: number
   onChangeTab: (tab: MessageTab) => void
 }): React.JSX.Element {
+  const reduceMotion = useReducedMotion() ?? false
+  const pillId = `messages-tab-pill-${useId().replace(/[^a-zA-Z0-9-]/g, '')}`
+  const tabRefs = useRef<Partial<Record<MessageTab, HTMLButtonElement | null>>>({})
   const tabs: readonly { value: MessageTab; label: string; count: number; highlight?: boolean }[] =
     [
       { value: 'all', label: messagesCopy.allTab, count: totalCount },
@@ -114,145 +115,134 @@ function MessagesTabBar({
       { value: 'read', label: messagesCopy.readTab, count: readCount }
     ]
 
+  const handleTabKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    current: MessageTab
+  ): void => {
+    const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']
+    if (!keys.includes(event.key)) return
+    event.preventDefault()
+    const currentIndex = tabs.findIndex((entry) => entry.value === current)
+    let nextIndex: number
+    if (event.key === 'Home') {
+      nextIndex = 0
+    } else if (event.key === 'End') {
+      nextIndex = tabs.length - 1
+    } else {
+      const delta = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1
+      nextIndex = (currentIndex + delta + tabs.length) % tabs.length
+    }
+    const next = tabs[nextIndex]?.value
+    if (!next) return
+    onChangeTab(next)
+    tabRefs.current[next]?.focus()
+  }
+
   return (
-    <Box
-      sx={{
-        display: 'flex',
-        alignItems: 'center',
-        minHeight: 40,
-        borderBottom: 1,
-        borderColor: 'divider',
-        flexShrink: 0
-      }}
-    >
-      <Tabs
-        value={activeTab}
-        onChange={(_, next: MessageTab) => onChangeTab(next)}
+    <Box sx={{ px: 1.5, pt: 1.25, pb: 0.75, flexShrink: 0 }}>
+      <Box
+        role="tablist"
         aria-label={messagesCopy.tabsAriaLabel}
-        variant="fullWidth"
-        sx={TABS_SX}
+        sx={(theme) => ({
+          position: 'relative',
+          display: 'flex',
+          alignItems: 'center',
+          width: '100%',
+          p: '3px',
+          borderRadius: '10px',
+          bgcolor: alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.08 : 0.055)
+        })}
       >
-        {tabs.map((tab) => (
-          <Tab
-            key={tab.value}
-            id={`messages-tab-${tab.value}`}
-            aria-controls="messages-tabpanel"
-            value={tab.value}
-            data-phi-messages-tab={tab.value}
-            label={
-              <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.6 }}>
-                <span>{tab.label}</span>
-                <TabCountPill count={tab.count} highlight={tab.highlight} />
+        {tabs.map((tab) => {
+          const selected = activeTab === tab.value
+          return (
+            <Box
+              key={tab.value}
+              component="button"
+              ref={(node: HTMLButtonElement | null) => {
+                tabRefs.current[tab.value] = node
+              }}
+              id={`messages-tab-${tab.value}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-controls="messages-tabpanel"
+              tabIndex={selected ? 0 : -1}
+              data-phi-messages-tab={tab.value}
+              onClick={() => onChangeTab(tab.value)}
+              onKeyDown={(event) => handleTabKeyDown(event, tab.value)}
+              sx={{
+                position: 'relative',
+                flex: 1,
+                minWidth: 0,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                px: 0.75,
+                py: 0.7,
+                border: 0,
+                borderRadius: '8px',
+                bgcolor: 'transparent',
+                color: selected ? 'text.primary' : 'text.secondary',
+                fontFamily: 'inherit',
+                fontSize: '0.78rem',
+                fontWeight: selected ? 600 : 500,
+                lineHeight: 1.2,
+                whiteSpace: 'nowrap',
+                cursor: 'pointer',
+                outline: 'none',
+                transition: 'color 140ms ease',
+                '&:hover': { color: 'text.primary' },
+                '&:focus-visible': {
+                  outline: '2px solid',
+                  outlineColor: 'primary.main',
+                  outlineOffset: -1
+                }
+              }}
+            >
+              {selected ? (
+                <Box
+                  component={motion.span}
+                  layoutId={pillId}
+                  transition={
+                    reduceMotion ? { duration: 0 } : { type: 'spring', stiffness: 420, damping: 34 }
+                  }
+                  sx={(theme) => ({
+                    position: 'absolute',
+                    inset: 0,
+                    borderRadius: '8px',
+                    bgcolor: 'background.paper',
+                    boxShadow:
+                      theme.palette.mode === 'dark'
+                        ? '0 1px 2px rgba(0, 0, 0, 0.35)'
+                        : '0 1px 2px rgba(15, 23, 42, 0.08)'
+                  })}
+                />
+              ) : null}
+              <Box
+                component="span"
+                sx={{
+                  position: 'relative',
+                  zIndex: 1,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 0.5,
+                  minWidth: 0
+                }}
+              >
+                <Box
+                  component="span"
+                  sx={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}
+                >
+                  {tab.label}
+                </Box>
+                <TabCountPill count={tab.count} selected={selected} highlight={tab.highlight} />
               </Box>
-            }
-          />
-        ))}
-      </Tabs>
+            </Box>
+          )
+        })}
+      </Box>
     </Box>
-  )
-}
-
-function NoticeDetailDialog({
-  notice,
-  copied,
-  onCopy,
-  onRemove,
-  onClose
-}: {
-  notice: SystemNoticeItem | null
-  copied: boolean
-  onCopy: () => void
-  onRemove: (id: string) => void
-  onClose: () => void
-}): React.JSX.Element {
-  return (
-    <Dialog open={notice !== null} onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle>{messagesCopy.noticeDetailTitle}</DialogTitle>
-      <DialogContent dividers>
-        <Typography
-          component="pre"
-          sx={{
-            m: 0,
-            fontFamily: 'var(--font-mono)',
-            fontSize: '0.82rem',
-            lineHeight: 1.55,
-            whiteSpace: 'pre-wrap',
-            overflowWrap: 'anywhere',
-            userSelect: 'text'
-          }}
-        >
-          {notice?.message ?? ''}
-        </Typography>
-      </DialogContent>
-      <DialogActions>
-        {notice ? (
-          <Button color="error" onClick={() => onRemove(notice.id)}>
-            {messagesCopy.removeMessage}
-          </Button>
-        ) : null}
-        <Box sx={{ flex: 1 }} />
-        <Button onClick={onCopy}>{copied ? messagesCopy.copied : messagesCopy.copyMessage}</Button>
-        <Button variant="contained" onClick={onClose}>
-          {messagesCopy.close}
-        </Button>
-      </DialogActions>
-    </Dialog>
-  )
-}
-
-function emptyMessageForTab(tab: MessageTab): string {
-  if (tab === 'unread') return messagesCopy.noUnreadMessages
-  if (tab === 'read') return messagesCopy.noReadMessages
-  return messagesCopy.noMessages
-}
-
-function MessageDialogs({
-  selectedUpdate,
-  selectedUpdateBusy,
-  selectedAppUpdate,
-  selectedNotice,
-  copiedNotice,
-  onCloseUpdate,
-  onApplyUpdate,
-  onCloseAppUpdate,
-  onCopyNotice,
-  onRemoveNotice,
-  onCloseNotice
-}: {
-  selectedUpdate: PackageUpdateView | null
-  selectedUpdateBusy: boolean
-  selectedAppUpdate: AppUpdateCheck | null
-  selectedNotice: SystemNoticeItem | null
-  copiedNotice: boolean
-  onCloseUpdate: () => void
-  onApplyUpdate: (update: PackageUpdateView) => void
-  onCloseAppUpdate: () => void
-  onCopyNotice: () => void
-  onRemoveNotice: (id: string) => void
-  onCloseNotice: () => void
-}): React.JSX.Element {
-  return (
-    <>
-      <PackageUpdateDialog
-        open={selectedUpdate !== null}
-        update={selectedUpdate}
-        busy={selectedUpdateBusy}
-        onClose={onCloseUpdate}
-        onApply={onApplyUpdate}
-      />
-      <AppUpdateDialog
-        open={selectedAppUpdate !== null}
-        update={selectedAppUpdate}
-        onClose={onCloseAppUpdate}
-      />
-      <NoticeDetailDialog
-        notice={selectedNotice}
-        copied={copiedNotice}
-        onCopy={onCopyNotice}
-        onRemove={onRemoveNotice}
-        onClose={onCloseNotice}
-      />
-    </>
   )
 }
 
@@ -289,11 +279,7 @@ function MessagesPanelBody({
             {messagesCopy.loadingMessages}
           </Typography>
         ) : visibleMessages.length === 0 ? (
-          <Box data-phi-messages-empty={activeTab} sx={{ px: 2, py: 4, textAlign: 'center' }}>
-            <Typography variant="body2" color="text.secondary" sx={workspacePanelText.body}>
-              {emptyMessageForTab(activeTab)}
-            </Typography>
-          </Box>
+          <MessagesEmptyState activeTab={activeTab} />
         ) : (
           <MessageFeed
             messages={visibleMessages}
@@ -317,6 +303,8 @@ interface MessagesPanelController {
   visibleMessages: readonly Message[]
   unreadCount: number
   readCount: number
+  lastDismissed: DismissedMessageEntry | null
+  announcement: string
   selectedUpdate: PackageUpdateView | null
   selectedUpdateBusy: boolean
   selectedAppUpdate: AppUpdateCheck | null
@@ -326,6 +314,7 @@ interface MessagesPanelController {
   markRead: (messageId: string) => void
   markUnread: (messageId: string) => void
   removeMessage: (messageId: string) => void
+  undoDismiss: () => void
   apply: (update: PackageUpdateView) => void
   openMessage: (message: Message) => void
   closeUpdate: () => void
@@ -392,9 +381,10 @@ function useMessagesPanelController(): MessagesPanelController {
     readIds,
     activeTab,
     setActiveTab,
-    markRead,
-    markUnread,
-    removeMessage,
+    markRead: storeMarkRead,
+    markUnread: storeMarkUnread,
+    removeMessage: storeRemoveMessage,
+    restoreMessage,
     refreshPackageUpdates,
     refreshAppUpdate
   } = useMessages()
@@ -403,7 +393,19 @@ function useMessagesPanelController(): MessagesPanelController {
   const [selectedAppUpdate, setSelectedAppUpdate] = useState<AppUpdateCheck | null>(null)
   const [selectedNoticeId, setSelectedNoticeId] = useState<string | null>(null)
   const [copiedNotice, setCopiedNotice] = useState(false)
+  const [lastDismissed, setLastDismissed] = useState<DismissedMessageEntry | null>(null)
+  const [announcement, setAnnouncement] = useState('')
+  const undoTimerRef = useRef<number | null>(null)
   const { isBusy, apply } = usePackageUpdateApplier(refreshPackageUpdates, setSelectedUpdate)
+
+  const clearUndoTimer = useCallback(() => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current)
+      undoTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => () => clearUndoTimer(), [clearUndoTimer])
 
   useEffect(() => {
     void refreshAppUpdate()
@@ -418,6 +420,48 @@ function useMessagesPanelController(): MessagesPanelController {
     buildMessages({ updates: packageUpdates, appUpdate, downloadState, systemNotices }),
     readIds
   )
+
+  function markRead(messageId: string): void {
+    const wasUnread = !readIds.has(messageId)
+    const target = wasUnread ? messages.find((item) => item.id === messageId) : undefined
+    storeMarkRead(messageId)
+    if (target) setAnnouncement(messagesCopy.announcedRead(target.title))
+  }
+
+  function markUnread(messageId: string): void {
+    const wasRead = readIds.has(messageId)
+    const target = wasRead ? messages.find((item) => item.id === messageId) : undefined
+    storeMarkUnread(messageId)
+    if (target) setAnnouncement(messagesCopy.announcedUnread(target.title))
+  }
+
+  function removeMessage(messageId: string): void {
+    const target = messages.find((item) => item.id === messageId)
+    const wasRead = readIds.has(messageId)
+    const noticeIndex = systemNotices.findIndex((item) => item.id === messageId)
+    const pkgIndex = packageUpdates.findIndex((item) => packageUpdateMessageId(item) === messageId)
+    const index = noticeIndex >= 0 ? noticeIndex : Math.max(0, pkgIndex)
+    storeRemoveMessage(messageId)
+    if (target) {
+      setLastDismissed({ message: target, wasRead, index })
+      setAnnouncement(messagesCopy.announcedDismissed(target.title))
+      clearUndoTimer()
+      undoTimerRef.current = window.setTimeout(() => {
+        setLastDismissed(null)
+        undoTimerRef.current = null
+      }, UNDO_TIMEOUT_MS)
+    }
+  }
+
+  function undoDismiss(): void {
+    if (!lastDismissed) return
+    const restored = restoreMessage(lastDismissed)
+    if (restored) {
+      setAnnouncement(messagesCopy.announcedRestored(lastDismissed.message.title))
+    }
+    setLastDismissed(null)
+    clearUndoTimer()
+  }
 
   function openMessage(message: Message): void {
     markRead(message.id)
@@ -441,6 +485,8 @@ function useMessagesPanelController(): MessagesPanelController {
     visibleMessages: filterMessagesByTab(messages, readIds, activeTab),
     unreadCount: filterMessagesByTab(messages, readIds, 'unread').length,
     readCount: filterMessagesByTab(messages, readIds, 'read').length,
+    lastDismissed,
+    announcement,
     selectedUpdate,
     selectedUpdateBusy: isBusy(selectedUpdate),
     selectedAppUpdate,
@@ -450,6 +496,7 @@ function useMessagesPanelController(): MessagesPanelController {
     markRead,
     markUnread,
     removeMessage,
+    undoDismiss,
     apply,
     openMessage,
     closeUpdate: () => setSelectedUpdate(null),
@@ -508,6 +555,12 @@ export function MessagesPanel(): React.JSX.Element {
         onMarkUnread={markUnread}
         onRemoveMessage={removeMessage}
       />
+
+      <DismissUndoBar dismissed={ctrl.lastDismissed} onUndo={ctrl.undoDismiss} />
+
+      <Box component="p" aria-live="polite" sx={SR_ONLY_SX}>
+        {ctrl.announcement}
+      </Box>
 
       <MessageDialogs
         selectedUpdate={ctrl.selectedUpdate}

@@ -23,8 +23,12 @@ export interface Message {
   id: string
   kind: MessageKind
   title: string
+  /** Optional secondary body lines (e.g. extra lines of a system notice). */
+  description?: string
   subtitle: string
   status: string
+  /** ISO timestamp when available, used for relative time and day grouping. */
+  createdAt?: string
   /** Set on content package messages; each one opens its own update dialog. */
   packageType?: PackageManagerType
   packageUpdate?: PackageUpdateView
@@ -33,6 +37,12 @@ export interface Message {
   releasesUrl?: string
   /** Set on archived toast / system notifications so clicking opens full details. */
   systemNotice?: SystemNoticeItem
+}
+
+export interface MessageDayGroup {
+  key: string
+  label: string
+  items: Message[]
 }
 
 /** A newer package version produces a new id, so the message returns as unread. */
@@ -153,8 +163,20 @@ function systemNoticeStatusLabel(severity: SystemNoticeSeverity): string {
 }
 
 function summarizeNoticeTitle(message: string): string {
-  const firstLine = message.split(/\r?\n/, 1)[0]?.trim() ?? message.trim()
+  const trimmed = message.trim()
+  const firstLine = trimmed.split(/\r?\n/, 1)[0]?.trim() ?? trimmed
   return firstLine.length > 96 ? `${firstLine.slice(0, 95)}…` : firstLine
+}
+
+function summarizeNoticeDescription(message: string): string | undefined {
+  const lines = message
+    .trim()
+    .split(/\r?\n/)
+    .slice(1)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  if (lines.length === 0) return undefined
+  return lines.join(' ')
 }
 
 function formatNoticeTime(createdAt: string): string {
@@ -164,6 +186,101 @@ function formatNoticeTime(createdAt: string): string {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit'
+  })
+}
+
+function localCalendarDayNumber(ms: number): number {
+  const date = new Date(ms)
+  return Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / ONE_DAY_MS)
+}
+
+const ONE_DAY_MS = 24 * 60 * 60 * 1000
+
+export function formatMessageRelativeTime(
+  createdAt: string | undefined,
+  nowMs: number = Date.now()
+): string {
+  if (!createdAt) return ''
+  const parsed = Date.parse(createdAt)
+  if (!Number.isFinite(parsed)) return ''
+
+  const diffMs = Math.max(0, nowMs - parsed)
+  const dayDiff = localCalendarDayNumber(nowMs) - localCalendarDayNumber(parsed)
+
+  if (dayDiff <= 0) {
+    const minutes = Math.floor(diffMs / 60_000)
+    if (minutes < 1) return messagesCopy.justNow
+    if (minutes < 60) return messagesCopy.minutesAgo(minutes)
+    const hours = Math.floor(minutes / 60)
+    return messagesCopy.hoursAgo(hours)
+  }
+  if (dayDiff === 1) return messagesCopy.yesterdayTime
+
+  const parsedDate = new Date(parsed)
+  const sameYear = parsedDate.getFullYear() === new Date(nowMs).getFullYear()
+  return parsedDate.toLocaleDateString(
+    getUiLocale(),
+    sameYear
+      ? { month: 'short', day: 'numeric' }
+      : { year: 'numeric', month: 'short', day: 'numeric' }
+  )
+}
+
+export function messageDayGroup(
+  message: Message,
+  nowMs: number = Date.now()
+): { key: string; label: string } {
+  if (!message.createdAt) {
+    return { key: 'updates', label: messagesCopy.updatesGroup }
+  }
+  const parsed = Date.parse(message.createdAt)
+  if (!Number.isFinite(parsed)) {
+    return { key: 'updates', label: messagesCopy.updatesGroup }
+  }
+  const dayDiff = localCalendarDayNumber(nowMs) - localCalendarDayNumber(parsed)
+  if (dayDiff <= 0) return { key: 'today', label: messagesCopy.todayGroup }
+  if (dayDiff === 1) return { key: 'yesterday', label: messagesCopy.yesterdayGroup }
+
+  const date = new Date(parsed)
+  const sameYear = date.getFullYear() === new Date(nowMs).getFullYear()
+  const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
+    date.getDate()
+  ).padStart(2, '0')}`
+  const label = date.toLocaleDateString(
+    getUiLocale(),
+    sameYear
+      ? { month: 'short', day: 'numeric' }
+      : { year: 'numeric', month: 'short', day: 'numeric' }
+  )
+  return { key, label }
+}
+
+function dayGroupSortRank(key: string): number {
+  if (key === 'today') return 0
+  if (key === 'yesterday') return 1
+  if (key === 'updates') return 3
+  return 2
+}
+
+export function groupMessagesByDay(
+  messages: readonly Message[],
+  nowMs: number = Date.now()
+): MessageDayGroup[] {
+  const map = new Map<string, MessageDayGroup>()
+  for (const message of messages) {
+    const { key, label } = messageDayGroup(message, nowMs)
+    let group = map.get(key)
+    if (!group) {
+      group = { key, label, items: [] }
+      map.set(key, group)
+    }
+    group.items.push(message)
+  }
+  return [...map.values()].sort((a, b) => {
+    const rankDiff = dayGroupSortRank(a.key) - dayGroupSortRank(b.key)
+    if (rankDiff !== 0) return rankDiff
+    // For YYYY-MM-DD keys, lexicographical descending puts newer dates first.
+    return b.key.localeCompare(a.key)
   })
 }
 
@@ -186,8 +303,10 @@ export function buildMessages({
     id: notice.id,
     kind: 'system-notice',
     title: summarizeNoticeTitle(notice.message),
+    description: summarizeNoticeDescription(notice.message),
     subtitle: formatNoticeTime(notice.createdAt),
     status: systemNoticeStatusLabel(notice.severity),
+    createdAt: notice.createdAt,
     systemNotice: notice
   }))
   for (const update of updates) {
@@ -211,6 +330,7 @@ export function buildMessages({
       title: messagesCopy.appUpdateAvailable(appUpdate.latestVersion),
       subtitle: messagesCopy.currentVersion(appUpdate.currentVersion),
       status: appUpdateStatusLabel(appUpdate, downloadState),
+      createdAt: appUpdate.checkedAt,
       appUpdate,
       releasesUrl: appUpdate.releasesUrl
     })

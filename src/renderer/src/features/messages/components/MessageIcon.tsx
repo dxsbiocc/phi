@@ -31,12 +31,12 @@ function NoticeSeverityIcon({ severity }: { severity: SystemNoticeSeverity }): R
   }
 }
 
-/** Circular soft-tinted icon disc that adapts across light and dark modes. */
+/** Rounded-square soft-tinted icon badge that adapts across light and dark modes. */
 export function MessageIcon({
   kind,
   packageType,
   noticeSeverity,
-  size = 34
+  size = 36
 }: {
   kind: MessageKind
   packageType?: PackageManagerType
@@ -58,14 +58,12 @@ export function MessageIcon({
       sx={(theme) => ({
         width: size,
         height: size,
-        borderRadius: '50%',
+        borderRadius: '10px',
         flexShrink: 0,
         display: 'grid',
         placeItems: 'center',
-        color: theme.palette.mode === 'dark' ? lighten(accent, 0.35) : accent,
-        bgcolor: alpha(accent, theme.palette.mode === 'dark' ? 0.22 : 0.12),
-        border: 1,
-        borderColor: alpha(accent, theme.palette.mode === 'dark' ? 0.34 : 0.18)
+        color: theme.palette.mode === 'dark' ? lighten(accent, 0.32) : accent,
+        bgcolor: alpha(accent, theme.palette.mode === 'dark' ? 0.18 : 0.11)
       })}
     >
       {kind === 'system-notice' ? (

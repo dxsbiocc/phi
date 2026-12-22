@@ -99,7 +99,7 @@ function MessagesHeaderSlotAction({
   const unreadCount = unreadMessageCount(ids, readIds)
   const readCount = ids.length - unreadCount
 
-  if (activeTab === 'unread') {
+  if (activeTab === 'all' || activeTab === 'unread') {
     return (
       <Tooltip title={messagesCopy.markAllRead}>
         <span style={{ display: 'inline-flex' }}>

@@ -21,6 +21,7 @@ import {
   appUpdateMessageId,
   messageIdsForContent,
   packageUpdateMessageId,
+  type Message,
   type MessageTab,
   type SystemNoticeItem,
   type SystemNoticeSeverity
@@ -322,6 +323,55 @@ export class MessagesStore {
     this.emit()
   }
 
+  restoreMessage = (input: { message: Message; wasRead: boolean; index?: number }): boolean => {
+    const patch = this.buildRestorePatch(input.message, input.index)
+    if (!patch) return false
+
+    let readIds = this.state.readIds
+    if (input.wasRead && !readIds.has(input.message.id)) {
+      const nextRead = new Set(readIds)
+      nextRead.add(input.message.id)
+      readIds = nextRead
+      writeMessageReadIds(readIds)
+    }
+    this.state = { ...this.state, ...patch, readIds }
+    this.emit()
+    return true
+  }
+
+  private buildRestorePatch(
+    message: Message,
+    index?: number
+  ): Partial<Pick<MessagesSnapshot, 'systemNotices' | 'packageUpdates' | 'appUpdate'>> | null {
+    if (message.kind === 'system-notice' && message.systemNotice) {
+      if (this.state.systemNotices.some((item) => item.id === message.systemNotice!.id)) return null
+      const list = [...this.state.systemNotices]
+      const insertAt = Math.min(Math.max(0, index ?? 0), list.length, MAX_SYSTEM_NOTICES - 1)
+      list.splice(insertAt, 0, message.systemNotice)
+      const systemNotices = list.slice(0, MAX_SYSTEM_NOTICES)
+      writePersistedSystemNotices(systemNotices)
+      return { systemNotices }
+    }
+    if (message.kind === 'package-update' && message.packageUpdate) {
+      const id = packageUpdateMessageId(message.packageUpdate)
+      if (this.state.packageUpdates.some((item) => packageUpdateMessageId(item) === id)) return null
+      if (this.dismissedIds.delete(id)) writeMessageDismissedIds(this.dismissedIds)
+      const packageUpdates = [...this.state.packageUpdates]
+      const insertAt = Math.min(Math.max(0, index ?? packageUpdates.length), packageUpdates.length)
+      packageUpdates.splice(insertAt, 0, message.packageUpdate)
+      return { packageUpdates }
+    }
+    if (message.kind === 'app-update' && message.appUpdate) {
+      if (this.state.appUpdate !== null) return null
+      const version = message.appUpdate.latestVersion
+      if (version && this.dismissedIds.delete(appUpdateMessageId(version))) {
+        writeMessageDismissedIds(this.dismissedIds)
+      }
+      return { appUpdate: message.appUpdate }
+    }
+    return null
+  }
+
   readonly applyAppUpdateCheck = (
     result: AppUpdateCheck,
     options?: AppUpdateCheckNoticeOptions
@@ -526,6 +576,7 @@ export function useMessages(): MessagesSnapshot & {
   markAllRead: () => void
   clearReadMessages: () => void
   removeMessage: (messageId: string) => void
+  restoreMessage: (input: { message: Message; wasRead: boolean; index?: number }) => boolean
   refreshPackageUpdates: () => Promise<void>
   refreshAppUpdate: (options?: { minIntervalMs?: number }) => Promise<void>
 } {
@@ -539,6 +590,7 @@ export function useMessages(): MessagesSnapshot & {
     markAllRead: store.markAllRead,
     clearReadMessages: store.clearReadMessages,
     removeMessage: store.removeMessage,
+    restoreMessage: store.restoreMessage,
     refreshPackageUpdates: store.refreshPackageUpdates,
     refreshAppUpdate: store.refreshAppUpdate
   }
