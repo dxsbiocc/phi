@@ -45,9 +45,13 @@ export function sessionRuntimeStatePausesQueue(
 }
 
 export function sessionRuntimeStateNeedsAcknowledgement(
-  state: Pick<SessionRuntimeState, 'unreadKind'> | null | undefined
+  state: Partial<Pick<SessionRuntimeState, 'status' | 'unreadKind'>> | null | undefined
 ): boolean {
-  return state?.unreadKind === 'completed' || state?.unreadKind === 'failed'
+  return (
+    state?.status === 'completed_unread' ||
+    state?.unreadKind === 'completed' ||
+    state?.unreadKind === 'failed'
+  )
 }
 
 function sessionRuntimeStateHasTerminalSignal(state: SessionRuntimeState): boolean {
@@ -241,4 +245,127 @@ export function reduceSessionRuntimeState(
   }
 
   return previous
+}
+
+/**
+ * Resolves the post-acknowledgement runtime state for an active session.
+ * When `acknowledged` is null (main already cleared `unreadKind` on disk),
+ * returns an idle cleared state only if no newer live event arrived and the
+ * session is not busy/awaiting approval, so stale sidebar markers still clear.
+ */
+export function resolveAcknowledgedSessionRuntime(input: {
+  acknowledged: Partial<SessionRuntimeState> | null
+  liveRuntime: SessionRuntimeState | undefined
+  runtimeAtStart: SessionRuntimeState | undefined
+  activeRuntime: SessionRuntimeState
+  summary: Partial<SessionRuntimeState> | undefined
+  activeStillMatches: boolean
+  force: boolean
+}): SessionRuntimeState | null {
+  const {
+    acknowledged,
+    liveRuntime,
+    runtimeAtStart,
+    activeRuntime,
+    summary,
+    activeStillMatches,
+    force
+  } = input
+  if (acknowledged) {
+    return liveRuntime && liveRuntime !== runtimeAtStart
+      ? liveRuntime
+      : sessionRuntimeStateFrom(acknowledged)
+  }
+  if (
+    (liveRuntime && liveRuntime !== runtimeAtStart) ||
+    sessionRuntimeStateIsBusy(liveRuntime) ||
+    (activeStillMatches && sessionRuntimeStateIsBusy(activeRuntime)) ||
+    (!activeStillMatches && !liveRuntime && sessionRuntimeStateIsBusy(runtimeAtStart))
+  ) {
+    return null
+  }
+  const needsClear =
+    force ||
+    sessionRuntimeStateNeedsAcknowledgement(liveRuntime) ||
+    (activeStillMatches && sessionRuntimeStateNeedsAcknowledgement(activeRuntime)) ||
+    (!activeStillMatches && sessionRuntimeStateNeedsAcknowledgement(runtimeAtStart)) ||
+    sessionRuntimeStateNeedsAcknowledgement(summary)
+  if (!needsClear) return null
+  const base =
+    liveRuntime ??
+    (activeStillMatches ? activeRuntime : runtimeAtStart) ??
+    (summary ? sessionRuntimeStateFrom(summary) : idleSessionRuntimeState())
+  const isFailed =
+    base.status === 'failed' ||
+    base.unreadKind === 'failed' ||
+    summary?.status === 'failed' ||
+    summary?.unreadKind === 'failed'
+  return {
+    status: isFailed ? 'failed' : 'idle',
+    unreadKind: null,
+    ...(base.lastRunOutcome ? { lastRunOutcome: base.lastRunOutcome } : {}),
+    ...(base.lastActivityAt ? { lastActivityAt: base.lastActivityAt } : {})
+  }
+}
+
+export function patchSessionSummariesFromCurrent<
+  T extends Partial<SessionRuntimeState> & {
+    path: string
+    phiSessionId?: string | null
+    name?: string | null
+  }
+>(
+  list: T[],
+  identity: { phiSessionId: string | null; path: string | null },
+  nextSessionName: string | null,
+  nextRuntimeState: SessionRuntimeState,
+  runtimeStateChanged: boolean
+): T[] {
+  let sessions = list
+  for (let index = 0; index < list.length; index++) {
+    const session = list[index]
+    const matches =
+      (identity.phiSessionId !== null && session.phiSessionId === identity.phiSessionId) ||
+      (identity.path !== null && session.path === identity.path)
+    if (!matches) continue
+    const nameChanged = Boolean(nextSessionName && session.name !== nextSessionName)
+    const runtimeDiff =
+      runtimeStateChanged &&
+      !sessionRuntimeStatesEqual(sessionRuntimeStateFrom(session), nextRuntimeState)
+    if (!nameChanged && !runtimeDiff) continue
+    if (sessions === list) sessions = list.slice()
+    sessions[index] = {
+      ...session,
+      ...(nameChanged && nextSessionName ? { name: nextSessionName } : {}),
+      ...(runtimeDiff ? sessionRuntimeStateFrom(nextRuntimeState) : {})
+    }
+  }
+  return sessions
+}
+
+export function projectRefreshPatch(
+  state: {
+    projectSessionRefreshKey: number
+    projectSessionRefreshVersions: Record<string, number>
+    projectSessionRefreshSequence: number
+  },
+  projectId: string | null
+): {
+  projectSessionRefreshKey?: number
+  projectSessionRefreshVersions?: Record<string, number>
+  projectSessionRefreshSequence: number
+} {
+  const nextSeq = state.projectSessionRefreshSequence + 1
+  return projectId
+    ? {
+        projectSessionRefreshVersions: {
+          ...state.projectSessionRefreshVersions,
+          [projectId]: (state.projectSessionRefreshVersions[projectId] ?? 0) + 1
+        },
+        projectSessionRefreshSequence: nextSeq
+      }
+    : {
+        projectSessionRefreshKey: state.projectSessionRefreshKey + 1,
+        projectSessionRefreshSequence: nextSeq
+      }
 }

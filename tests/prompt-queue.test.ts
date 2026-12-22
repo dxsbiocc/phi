@@ -5,6 +5,7 @@ import {
   appendQueuedPrompt,
   clearQueuedPrompts,
   dropQueuedPrompt,
+  reorderQueuedPrompt,
   restoreQueuedPrompt,
   retargetQueuedPrompts,
   shiftQueuedPrompt,
@@ -249,4 +250,73 @@ test('restoreQueuedPrompt does not duplicate an existing retryUserMessageId', ()
     0
   )
   assert.equal(restored, queue)
+})
+
+test('reorderQueuedPrompt moves an item within its session without touching other sessions', () => {
+  const beta = [prompt('beta-1')]
+  const queue: QueuedPromptsBySession = {
+    alpha: [prompt('one'), prompt('two'), prompt('three')],
+    beta
+  }
+  const movedDown = reorderQueuedPrompt(queue, 'alpha', 'one', 'three')
+  assert.deepEqual(
+    movedDown.alpha.map((item) => item.id),
+    ['two', 'three', 'one']
+  )
+  assert.equal(movedDown.beta, beta)
+  assert.deepEqual(
+    queue.alpha.map((item) => item.id),
+    ['one', 'two', 'three']
+  )
+
+  const movedUp = reorderQueuedPrompt(movedDown, 'alpha', 'one', 'two')
+  assert.deepEqual(
+    movedUp.alpha.map((item) => item.id),
+    ['one', 'two', 'three']
+  )
+})
+
+test('reorderQueuedPrompt is a no-op for same id, missing id, or empty session', () => {
+  const queue: QueuedPromptsBySession = {
+    alpha: [prompt('one'), prompt('two')]
+  }
+  assert.equal(reorderQueuedPrompt(queue, 'alpha', 'one', 'one'), queue)
+  assert.equal(reorderQueuedPrompt(queue, 'alpha', 'missing', 'two'), queue)
+  assert.equal(reorderQueuedPrompt(queue, 'alpha', 'one', 'missing'), queue)
+  assert.equal(reorderQueuedPrompt(queue, 'missing', 'one', 'two'), queue)
+})
+
+test('PromptQueuePanel disables send-now buttons when sendNowDisabled is true and hides send-now when canSendNow is false', async () => {
+  const { createElement } = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { createTheme, ThemeProvider } = await import('@mui/material')
+  const { setUiLanguage } = await import('../src/renderer/src/lib/i18n')
+  const { PromptQueuePanel } =
+    await import('../src/renderer/src/features/chat/components/PromptQueuePanel')
+
+  setUiLanguage('en')
+  const theme = createTheme()
+  const disabledMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(PromptQueuePanel, {
+        items: [
+          { id: 'q-1', text: 'Normal queued message', canSendNow: true },
+          { id: 'q-2', text: 'Retry queued message', canSendNow: false }
+        ],
+        sendNowDisabled: true,
+        onSendNow: () => undefined,
+        onEdit: () => undefined,
+        onRemove: () => undefined
+      })
+    )
+  )
+  // Only q-1 renders the Send now button (q-2 hides it because canSendNow === false), and it is disabled.
+  const sendNowMatches = disabledMarkup.match(/aria-label="Send queued message now"/g) ?? []
+  assert.equal(sendNowMatches.length, 1)
+  assert.match(
+    disabledMarkup,
+    /disabled=""[^>]*aria-label="Send queued message now"|aria-label="Send queued message now"[^>]*disabled=""/
+  )
 })

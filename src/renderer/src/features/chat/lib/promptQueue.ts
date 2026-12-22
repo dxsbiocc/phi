@@ -96,6 +96,24 @@ export function restoreQueuedPrompt(
   }
 }
 
+/** Moves a queued prompt from `fromId`'s slot to `toId`'s slot within the same session. */
+export function reorderQueuedPrompt(
+  queue: QueuedPromptsBySession,
+  key: string,
+  fromId: string,
+  toId: string
+): QueuedPromptsBySession {
+  if (fromId === toId) return queue
+  const current = queue[key] ?? []
+  const fromIndex = current.findIndex((item) => item.id === fromId)
+  const toIndex = current.findIndex((item) => item.id === toId)
+  if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return queue
+  const next = [...current]
+  const [moved] = next.splice(fromIndex, 1)
+  next.splice(toIndex, 0, moved)
+  return { ...queue, [key]: next }
+}
+
 /**
  * Removes the head prompt only when it is still `id`.
  *

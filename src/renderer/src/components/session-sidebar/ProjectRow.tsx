@@ -170,6 +170,7 @@ function ProjectRowImpl({
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }))
   const sessionsReady = searchSessions !== undefined || sessions !== null
   const orderedSessions = useMemo(() => {
+    void effectiveRefreshKey
     const sourceSessions = searchSessions ?? sessions ?? []
     return orderSessionsForDisplay(
       sourceSessions.map((session) =>
@@ -187,6 +188,7 @@ function ProjectRowImpl({
       )
     )
   }, [
+    effectiveRefreshKey,
     getSessionRuntimeState,
     project.workingDirectory,
     searchSessions,

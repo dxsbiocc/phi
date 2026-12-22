@@ -266,3 +266,85 @@ test('automatic queue admission rechecks busy, paused, approval and selection at
   selected = { ...target, sessionGeneration: 2 }
   assert.equal(matches(prompt), false)
 })
+
+test('onSendQueuedPrompt refuses to send a queued retry prompt as a mid-run follow-up', async () => {
+  const target = {
+    phiSessionId: 'phi-1',
+    path: '/session.jsonl',
+    cwd: '/workspace',
+    sessionGeneration: 3
+  }
+  const retryPrompt: QueuedPrompt = {
+    id: 'queued-retry',
+    text: 'edited past message',
+    target,
+    sendOptions: {
+      appendUserMessage: false,
+      retryUserMessageId: 'user-msg-1',
+      suppressUserMessageEvent: true
+    }
+  }
+  const queue = [retryPrompt]
+  let sendCalls = 0
+  const send = appCallback<(id: string) => Promise<void>>('onSendQueuedPrompt', {
+    queuedPromptSendRef: { current: null },
+    isSessionChanging: false,
+    isCompactingKey: () => false,
+    activeContextCompactionKey: 'phi-1',
+    activeQueuedPrompts: queue,
+    activeQueuedPromptsRef: { current: queue },
+    currentSessionIsBusyRef: { current: true },
+    isSendingRef: { current: true },
+    useSessionStore: {
+      getState: () => ({
+        activePhiSessionId: target.phiSessionId,
+        activeSessionPath: target.path,
+        activeCwd: target.cwd,
+        activeSessionGeneration: target.sessionGeneration
+      })
+    },
+    sessionDraftKey: () => 'draft-1',
+    activeDraftKey: 'draft-1',
+    sendPromptText: async () => {
+      sendCalls += 1
+      return true
+    },
+    removeQueuedPrompt: () => {
+      throw new Error('must not remove queued retry prompt while busy')
+    },
+    restoreQueuedPrompt: () => undefined,
+    showSnackbarError: () => undefined
+  })
+
+  await send('queued-retry')
+  assert.equal(sendCalls, 0)
+  assert.equal(queue.length, 1)
+})
+
+test('isCurrentQueuedPrompt blocks automatic head drain while a queue drag-reorder is in progress', () => {
+  const target = { path: '/a', phiSessionId: 'phi-a', cwd: '/project', sessionGeneration: 1 }
+  const prompt: QueuedPrompt = { id: 'head', text: 'hello', target }
+  const isQueueDraggingRef = { current: true }
+  const matches = appCallback<(candidate: QueuedPrompt) => boolean>('isCurrentQueuedPrompt', {
+    activeQueuedPromptsRef: { current: [prompt] },
+    isQueueDraggingRef,
+    activeHistorySelection: () => target,
+    sameHistorySelection,
+    isSendingRef: { current: false },
+    sessionRuntimeStateIsBusy,
+    sessionRuntimeStatePausesQueue,
+    isCompactingKey: () => false,
+    useSessionStore: {
+      getState: () => ({
+        activeSessionRuntimeState: { status: 'idle', unreadKind: null },
+        pendingApproval: false,
+        pendingUserInteraction: false,
+        isSessionChanging: false
+      })
+    }
+  })
+
+  assert.equal(matches(prompt), false)
+  isQueueDraggingRef.current = false
+  assert.equal(matches(prompt), true)
+})

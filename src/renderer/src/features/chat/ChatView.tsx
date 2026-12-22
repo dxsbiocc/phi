@@ -3,7 +3,7 @@ import { useUiLanguage } from '../../lib/i18n'
 import { useSessionStore } from '../../stores/sessionStore'
 import { agentEventTranscript } from '../../lib/agentEventReducer'
 import type { ChatHistoryPagingControls } from './lib/historyPagingUi'
-import { Box, Button, CircularProgress, IconButton, Paper, Stack, Typography } from '@mui/material'
+import { Box, CircularProgress, Typography } from '@mui/material'
 import {
   useMemo,
   useCallback,
@@ -32,7 +32,6 @@ import type { TabViewStateStore } from '../../lib/tabViewState'
 import { ResourceMentionsProvider } from '../../components/ResourceMention'
 import type { ChatResourceMention } from '../../lib/chatResourceMentions'
 import type { UserMessageRetryTarget } from '../../components/chat/ChatUserMessage'
-import { PhiIcons } from '../../icons'
 import { chatComposerLayoutSx, chatLayoutVariables, type ChatPlacement } from './lib/chatLayout'
 import {
   canNavigatePromptHistory,
@@ -47,6 +46,7 @@ import {
   suggestedNextActionToAccept
 } from '../../lib/suggestedNextAction'
 import { ChatComposerNotifications } from './components/ChatComposerNotifications'
+import { PromptQueuePanel, type PromptQueueItem } from './components/PromptQueuePanel'
 import type { ChatTranscriptSource } from './lib/chatTranscriptSource'
 import type {
   AgentExecutionItem,
@@ -63,10 +63,6 @@ import type {
 } from '../../types'
 
 export { ThinkingBlock } from '../../components/chat/ThinkingBlock'
-
-const CloseIcon = PhiIcons.action.close
-const EditIcon = PhiIcons.action.edit
-const SendIcon = PhiIcons.action.send
 
 type ViewProps = {
   sessionId?: string
@@ -142,8 +138,10 @@ type ViewProps = {
   placement?: ChatPlacement
   pendingApproval: ToolApprovalRequest | null
   pendingUserInteraction: AgentUserInteractionRequest | null
-  queuedPrompts?: Array<{ id: string; text: string }>
+  queuedPrompts?: readonly PromptQueueItem[]
   queuedPromptsPaused?: boolean
+  sendQueuedPromptDisabled?: boolean
+  onQueueDraggingChange?: (dragging: boolean) => void
   onRespondApproval: (
     requestId: string,
     approved: boolean,
@@ -154,6 +152,7 @@ type ViewProps = {
     response: AgentUserInteractionResponse,
     cancelled?: boolean
   ) => void
+  onReorderQueuedPrompt?: (fromId: string, toId: string) => void
   onSendQueuedPrompt?: (id: string) => Promise<void> | void
   /** Returns the original text after App removes the prompt and restores its images. */
   onEditQueuedPrompt?: (id: string) => string | undefined
@@ -243,8 +242,11 @@ function ChatView({
   pendingUserInteraction,
   queuedPrompts = [],
   queuedPromptsPaused = false,
+  sendQueuedPromptDisabled = false,
+  onQueueDraggingChange,
   onRespondApproval,
   onRespondUserInteraction,
+  onReorderQueuedPrompt,
   onSendQueuedPrompt,
   onEditQueuedPrompt,
   onRemoveQueuedPrompt,
@@ -411,6 +413,8 @@ function ChatView({
       data-phi-chat-session-id={sessionId}
       onPointerDownCapture={onAcknowledgeActiveSession}
       onFocusCapture={onAcknowledgeActiveSession}
+      onWheelCapture={onAcknowledgeActiveSession}
+      onKeyDownCapture={onAcknowledgeActiveSession}
       sx={{
         flex: 1,
         minWidth: 0,
@@ -529,110 +533,6 @@ function ChatView({
                 </Typography>
               </Box>
             ) : null}
-            {queuedPrompts.length > 0 && (
-              <Paper
-                variant="outlined"
-                aria-label={chatCopy.messageQueue}
-                sx={{ width: '100%', mb: 1, borderRadius: 2, p: 1.25 }}
-              >
-                <Stack spacing={0.75}>
-                  <Box
-                    sx={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 1
-                    }}
-                  >
-                    <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
-                      {queuedPromptsPaused
-                        ? chatCopy.valuePausedResumesAfterANewMessageIsSent(queuedPrompts.length)
-                        : chatCopy.valueQueued(queuedPrompts.length)}
-                    </Typography>
-                    {onClearQueuedPrompts ? (
-                      <Button
-                        size="small"
-                        variant="text"
-                        color="inherit"
-                        onClick={onClearQueuedPrompts}
-                        sx={{ minWidth: 0, px: 0.75, py: 0.25, color: 'text.secondary' }}
-                      >
-                        {chatCopy.clearQueue}
-                      </Button>
-                    ) : null}
-                  </Box>
-                  {queuedPrompts.map((item) => (
-                    <Box
-                      key={item.id}
-                      sx={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 1,
-                        minWidth: 0,
-                        bgcolor: 'action.hover',
-                        borderRadius: 1,
-                        px: 1,
-                        py: 0.75
-                      }}
-                    >
-                      <Typography
-                        variant="body2"
-                        sx={{
-                          flex: 1,
-                          minWidth: 0,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap'
-                        }}
-                        title={item.text}
-                      >
-                        {item.text}
-                      </Typography>
-                      {onSendQueuedPrompt && (
-                        <IconButton
-                          size="small"
-                          aria-label={chatCopy.sendQueuedMessageNow}
-                          title={chatCopy.sendQueuedMessageNow}
-                          onClick={() => {
-                            void onSendQueuedPrompt(item.id)
-                          }}
-                        >
-                          <SendIcon fontSize="small" />
-                        </IconButton>
-                      )}
-                      {onEditQueuedPrompt && (
-                        <IconButton
-                          size="small"
-                          aria-label={chatCopy.editQueuedMessage}
-                          title={
-                            input.length > 0 || images.length > 0
-                              ? chatCopy.clearComposerToEditQueuedMessage
-                              : chatCopy.editQueuedMessage
-                          }
-                          disabled={input.length > 0 || images.length > 0}
-                          onClick={() => {
-                            const content = onEditQueuedPrompt(item.id)
-                            if (content !== undefined) editQueuedPrompt(content)
-                          }}
-                        >
-                          <EditIcon fontSize="small" />
-                        </IconButton>
-                      )}
-                      {onRemoveQueuedPrompt && (
-                        <IconButton
-                          size="small"
-                          aria-label={chatCopy.removeQueuedMessage}
-                          title={chatCopy.removeQueuedMessage}
-                          onClick={() => onRemoveQueuedPrompt(item.id)}
-                        >
-                          <CloseIcon fontSize="small" />
-                        </IconButton>
-                      )}
-                    </Box>
-                  ))}
-                </Stack>
-              </Paper>
-            )}
             <ChatComposerNotifications
               messages={messages}
               sessionScopeKey={sessionId ?? scrollResetKey ?? ''}
@@ -649,6 +549,30 @@ function ChatView({
               onOpenSettings={onGoSettings}
             />
             <ChatComposer
+              header={
+                queuedPrompts.length > 0 ? (
+                  <PromptQueuePanel
+                    items={queuedPrompts}
+                    paused={queuedPromptsPaused}
+                    compact={compactComposerControls}
+                    editDisabled={input.length > 0 || images.length > 0}
+                    sendNowDisabled={sendQueuedPromptDisabled || contextCompacting || inputDisabled}
+                    onDraggingChange={onQueueDraggingChange}
+                    onReorder={onReorderQueuedPrompt}
+                    onSendNow={onSendQueuedPrompt}
+                    onEdit={
+                      onEditQueuedPrompt
+                        ? (id) => {
+                            const content = onEditQueuedPrompt(id)
+                            if (content !== undefined) editQueuedPrompt(content)
+                          }
+                        : undefined
+                    }
+                    onRemove={onRemoveQueuedPrompt}
+                    onClear={onClearQueuedPrompts}
+                  />
+                ) : undefined
+              }
               inputRef={inputRef}
               editorKey={scrollResetKey}
               value={input}

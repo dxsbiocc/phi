@@ -7,9 +7,11 @@ import { createTheme, ThemeProvider } from '@mui/material'
 import { TodoListContent, TodoPillContent } from '../src/renderer/src/components/chat/TodoStepPanel'
 import ToolCallCard from '../src/renderer/src/components/ToolCallCard'
 import {
+  countInitialTodoItems,
   createTodoCompatExtension,
   normalizeTodoOpAlias,
   reconcileTodoPhases,
+  refineEagerTodoPreludeMessages,
   rewriteTodoInput
 } from '../src/main/agent/engine/phi-extension/extensions/todo-compat'
 import { todoToolDetailsFromResult } from '../src/main/agent/session/session-event-payload-projection'
@@ -381,7 +383,7 @@ test('rewriteTodoInput translates initial TodoWrite-style todos payloads into OM
   assert.equal(rewriteTodoInput({ op: 'init', items: ['Step 1'] }), undefined)
 })
 
-test('createTodoCompatExtension rewrites todo calls only', () => {
+test('createTodoCompatExtension rewrites multi-item todo calls only and blocks 1-item initialization', () => {
   let handler: ((event: { toolName: string; input: unknown }) => unknown) | undefined
   createTodoCompatExtension()({
     on: (name: string, fn: (event: { toolName: string; input: unknown }) => unknown) => {
@@ -389,9 +391,34 @@ test('createTodoCompatExtension rewrites todo calls only', () => {
     }
   } as never)
   assert.ok(handler)
-  assert.deepEqual(handler({ toolName: 'todo', input: { todos: [{ content: 'Step 1' }] } }), {
-    input: { op: 'init', items: ['Step 1'] }
-  })
+  assert.deepEqual(
+    handler({
+      toolName: 'todo',
+      input: { todos: [{ content: 'Step 1' }, { content: 'Step 2' }] }
+    }),
+    {
+      input: { op: 'init', items: ['Step 1', 'Step 2'] }
+    }
+  )
+  const blockedTodoWrite = handler({
+    toolName: 'todo',
+    input: { todos: [{ content: 'Run single R version check' }] }
+  }) as { block?: boolean; reason?: string }
+  assert.equal(blockedTodoWrite.block, true)
+  assert.match(blockedTodoWrite.reason ?? '', /single-step|1-item/i)
+
+  const blockedNativeInit = handler({
+    toolName: 'todo',
+    input: { op: 'init', items: ['Delegate BulkRnaSeq to print DESeq2 version'] }
+  }) as { block?: boolean; reason?: string }
+  assert.equal(blockedNativeInit.block, true)
+
+  const blockedMultiPhaseSingle = handler({
+    toolName: 'todo',
+    input: { op: 'init', list: [{ phase: 'Check', items: ['Print version'] }] }
+  }) as { block?: boolean; reason?: string }
+  assert.equal(blockedMultiPhaseSingle.block, true)
+
   assert.equal(handler({ toolName: 'read', input: { todos: [{ content: 'Step 1' }] } }), undefined)
 })
 
@@ -1529,4 +1556,218 @@ test('todo-compat accepts op+todos hybrid calls and normalizes common op aliases
     ),
     undefined
   )
+})
+
+test('countInitialTodoItems and refineEagerTodoPreludeMessages guard single-step todo creation without blocking updates', () => {
+  assert.equal(countInitialTodoItems({ op: 'init', items: ['Only one'] }, false), 1)
+  assert.equal(countInitialTodoItems({ op: 'init', items: ['Same', 'same'] }, false), 1)
+  assert.equal(countInitialTodoItems({ op: 'init', items: ['One', 'Two'] }, false), 2)
+  assert.equal(
+    countInitialTodoItems({ op: 'init', list: [{ phase: 'P1', items: ['Only one'] }] }, false),
+    1
+  )
+  assert.equal(
+    countInitialTodoItems(
+      { merge: true, todos: [{ content: 'Only one', status: 'in_progress' }] },
+      false
+    ),
+    1
+  )
+  assert.equal(countInitialTodoItems({ op: 'append', items: ['Only one'] }, false), 1)
+  // Non-init updates on an existing list are never treated as initialization.
+  assert.equal(countInitialTodoItems({ op: 'append', items: ['One more'] }, true), undefined)
+  assert.equal(
+    countInitialTodoItems({ merge: true, todos: [{ id: 't1', status: 'completed' }] }, true),
+    undefined
+  )
+  assert.equal(
+    countInitialTodoItems({ todos: [{ content: 'Step A', status: 'completed' }] }, true),
+    undefined
+  )
+
+  const original = [
+    { role: 'user', content: 'Check DESeq2 version' },
+    {
+      role: 'custom',
+      customType: 'eager-todo-prelude',
+      content: 'Consider calling `todo` first to lay out a phased plan.'
+    }
+  ]
+  const refined = refineEagerTodoPreludeMessages(original)
+  assert.ok(refined)
+  assert.match(String(refined[1]?.content), /Never initialize a 1-item `todo` list/)
+  assert.equal(
+    countInitialTodoItems({ list: [{ phase: 'Tasks', items: ['Check DESeq2 version'] }] }, false),
+    1
+  )
+  assert.equal(
+    countInitialTodoItems({ list: [{ phase: 'Tasks', items: ['Check DESeq2 version'] }] }, true),
+    1
+  )
+  assert.equal(
+    countInitialTodoItems(
+      { todos: [{ content: 'Check DESeq2 version', status: 'in_progress' }] },
+      true
+    ),
+    1
+  )
+  assert.equal(countInitialTodoItems({ op: 'append', todos: ['Only one'] }, false), 1)
+  // Idempotent on subsequent turns.
+  assert.equal(refineEagerTodoPreludeMessages(refined), undefined)
+})
+
+test('OMP implicit native append { phase, items: string[] } passes through on existing lists without blocking or wiping tasks', () => {
+  const existingPhases = [
+    {
+      name: 'Tasks',
+      tasks: [
+        { content: 'Load cohort', status: 'completed' },
+        { content: 'Fit Cox model', status: 'in_progress' }
+      ]
+    }
+  ]
+
+  // When a list already exists, { phase, items: string[] } is OMP native implicit append.
+  assert.equal(
+    countInitialTodoItems({ phase: 'Tasks', items: ['One extra check'] }, true),
+    undefined
+  )
+  assert.equal(
+    reconcileTodoPhases(existingPhases, { phase: 'Tasks', items: ['One extra check'] }),
+    undefined
+  )
+  assert.equal(
+    reconcileTodoPhases(existingPhases, { phase: 'Tasks', items: ['Extra 1', 'Extra 2'] }),
+    undefined
+  )
+
+  // When no list exists yet, { phase, items: ['Only one'] } creates a 1-item list and must still be blocked.
+  assert.equal(countInitialTodoItems({ phase: 'Tasks', items: ['Only one'] }, false), 1)
+
+  let setCalls = 0
+  let handler: ((event: { toolName: string; input: unknown }, ctx: unknown) => unknown) | undefined
+  createTodoCompatExtension({
+    getTodoPhases: () => existingPhases,
+    setTodoPhases: () => {
+      setCalls += 1
+    }
+  })({
+    on: (
+      name: string,
+      fn: (event: { toolName: string; input: unknown }, ctx: unknown) => unknown
+    ) => {
+      if (name === 'tool_call') handler = fn
+    }
+  } as never)
+  assert.ok(handler)
+
+  // Must pass through untouched (undefined) rather than blocking or rewriting to op: 'init'.
+  assert.equal(
+    handler({ toolName: 'todo', input: { phase: 'Tasks', items: ['One extra check'] } }, {}),
+    undefined
+  )
+  assert.equal(
+    handler({ toolName: 'todo', input: { phase: 'Tasks', items: ['Extra 1', 'Extra 2'] } }, {}),
+    undefined
+  )
+  assert.equal(setCalls, 0)
+})
+
+test('normalizeTodoOpAlias and createTodoCompatExtension normalize uppercase native ops, strip compat merge flags, and sanitize hybrid append payloads', () => {
+  // Uppercase/padded native ops must normalize to lowercase so OMP TodoOp schema passes.
+  assert.deepEqual(normalizeTodoOpAlias({ op: 'INIT', items: ['Step A', 'Step B'] }), {
+    op: 'init',
+    items: ['Step A', 'Step B']
+  })
+  assert.deepEqual(normalizeTodoOpAlias({ op: ' Done ', task: 'Step A' }), {
+    op: 'done',
+    task: 'Step A'
+  })
+
+  // Strip TodoWrite `merge`/`merged` flags from native init/append when valid items/list exist,
+  // while leaving unknown fields like `{ op: 'init', tasks: [...] }` untouched so OMP emits its native hint.
+  assert.deepEqual(
+    normalizeTodoOpAlias({ op: 'init', items: ['Step A', 'Step B'], merge: false }),
+    { op: 'init', items: ['Step A', 'Step B'] }
+  )
+  assert.deepEqual(normalizeTodoOpAlias({ op: 'append', items: ['Step C'], merged: true }), {
+    op: 'append',
+    items: ['Step C']
+  })
+  assert.equal(normalizeTodoOpAlias({ op: 'init', tasks: ['Step A', 'Step B'] }), undefined)
+
+  // Hybrid append/add calls with `todos` or `{ id, content }` objects rewrite to strict OMP `TODO_FIELDS`.
+  assert.deepEqual(
+    normalizeTodoOpAlias({
+      op: 'add',
+      phase: 'Validation',
+      merge: true,
+      todos: [
+        { id: 't3', content: 'Run permutation test', status: 'pending' },
+        { id: 't4', content: 'Export QC summary', status: 'pending' }
+      ]
+    }),
+    {
+      op: 'append',
+      phase: 'Validation',
+      items: ['Run permutation test', 'Export QC summary']
+    }
+  )
+
+  let storedPhases: Array<{ name: string; tasks: Array<{ content: string; status: string }> }> = [
+    {
+      name: 'Validation',
+      tasks: [
+        { content: 'Load cohort', status: 'completed' },
+        { content: 'Fit Cox model', status: 'in_progress' }
+      ]
+    }
+  ]
+  let handler: ((event: { toolName: string; input: unknown }, ctx: unknown) => unknown) | undefined
+  createTodoCompatExtension({
+    getTodoPhases: () => storedPhases,
+    setTodoPhases: (phases) => {
+      storedPhases = phases.map((phase) => ({
+        name: phase.name,
+        tasks: phase.tasks.map(({ content, status }) => ({ content, status }))
+      }))
+    }
+  })({
+    on: (
+      name: string,
+      fn: (event: { toolName: string; input: unknown }, ctx: unknown) => unknown
+    ) => {
+      if (name === 'tool_call') handler = fn
+    }
+  } as never)
+  assert.ok(handler)
+
+  const ctx = { agent: { id: 'main' } }
+  const appendRewrite = handler(
+    {
+      toolName: 'todo',
+      input: {
+        op: 'APPEND',
+        items: [{ id: 't3', content: 'Run permutation test' }],
+        merge: true
+      }
+    },
+    ctx
+  )
+  assert.deepEqual(appendRewrite, {
+    input: { op: 'append', items: ['Run permutation test'] }
+  })
+
+  // Simulate OMP executing append (storing content without id), then completing by id alias via uppercase DONE.
+  storedPhases[0].tasks.push({ content: 'Run permutation test', status: 'pending' })
+  const doneByIdRewrite = handler(
+    {
+      toolName: 'todo',
+      input: { op: 'DONE', task: 't3' }
+    },
+    ctx
+  )
+  assert.deepEqual(doneByIdRewrite, {
+    input: { op: 'done', task: 'Run permutation test' }
+  })
 })

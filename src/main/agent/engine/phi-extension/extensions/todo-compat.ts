@@ -27,6 +27,14 @@ export interface TodoCompatOptions {
 
 const INITIAL_TODO_STATUSES = new Set(['pending', 'in_progress'])
 const DEFAULT_PHASE_NAME = 'Tasks'
+const EAGER_TODO_PRELUDE_CUSTOM_TYPE = 'eager-todo-prelude'
+const EAGER_TODO_SINGLE_STEP_GUARD =
+  'Skip `todo` completely for single-step requests, one-command checks, or single subagent lookups. Never initialize a 1-item `todo` list—act directly and only use `todo` when the task has at least 2 distinct stages.'
+const SINGLE_ITEM_TODO_BLOCK_REASON =
+  'Skip `todo` for single-step or 1-item tasks (including a single subagent check or one-command lookup). Proceed directly with the task without creating a todo list; only initialize `todo` when the work has at least 2 distinct stages.'
+const NATIVE_TODO_OPS = new Set(['init', 'start', 'done', 'rm', 'drop', 'append', 'view'])
+const TASK_TARGET_OPS = new Set(['start', 'done', 'rm', 'drop'])
+const COMPAT_FLAG_KEYS = new Set(['merge', 'merged'])
 const TODOS_ARRAY_OPS = new Set(['update', 'write', 'set', 'init', 'replace', 'sync'])
 const TODO_OP_ALIASES: Readonly<Record<string, string>> = {
   complete: 'done',
@@ -54,6 +62,19 @@ function isNativeInitInput(input: Record<string, unknown>, todos: readonly unkno
   )
 }
 
+function isImplicitNativeAppend(input: Record<string, unknown>): boolean {
+  return (
+    typeof input.op !== 'string' &&
+    !Array.isArray(input.todos) &&
+    !(Array.isArray(input.list) && input.list.length > 0) &&
+    typeof input.phase === 'string' &&
+    input.phase.trim().length > 0 &&
+    Array.isArray(input.items) &&
+    input.items.length > 0 &&
+    input.items.every((entry) => typeof entry === 'string')
+  )
+}
+
 function resolveTodosArray(input: Record<string, unknown>): readonly unknown[] | undefined {
   const op = typeof input.op === 'string' ? input.op.trim().toLowerCase() : undefined
   if (op !== undefined && !TODOS_ARRAY_OPS.has(op)) return undefined
@@ -65,14 +86,90 @@ function resolveTodosArray(input: Record<string, unknown>): readonly unknown[] |
   return undefined
 }
 
-export function normalizeTodoOpAlias(input: unknown): Record<string, unknown> | undefined {
+function stripCompatFlagsFromNativeOp(
+  input: Record<string, unknown>,
+  targetOp: string,
+  idToContent?: ReadonlyMap<string, string>
+): Record<string, unknown> | undefined {
+  const hasNativeInitOrAppendPayload =
+    (Array.isArray(input.items) && input.items.length > 0) ||
+    (Array.isArray(input.list) && input.list.length > 0)
+  const shouldStripFlags =
+    (targetOp === 'init' || targetOp === 'append') &&
+    hasNativeInitOrAppendPayload &&
+    Object.keys(input).some((key) => COMPAT_FLAG_KEYS.has(key))
+  const mappedTask =
+    TASK_TARGET_OPS.has(targetOp) && typeof input.task === 'string'
+      ? idToContent?.get(input.task.trim())
+      : undefined
+  const taskChanged = mappedTask !== undefined && mappedTask !== input.task
+  const opChanged = input.op !== targetOp
+  if (!opChanged && !shouldStripFlags && !taskChanged) return undefined
+  const cleaned: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(input)) {
+    if (shouldStripFlags && COMPAT_FLAG_KEYS.has(key)) continue
+    if (key === 'op') cleaned[key] = targetOp
+    else if (key === 'task' && taskChanged) cleaned[key] = mappedTask
+    else cleaned[key] = value
+  }
+  return cleaned
+}
+
+function rewriteAppendCompatPayload(
+  input: Record<string, unknown>,
+  targetOp: string
+): Record<string, unknown> | undefined {
+  if (targetOp !== 'append') return undefined
+  const rawEntries = Array.isArray(input.todos)
+    ? input.todos
+    : Array.isArray(input.items)
+      ? input.items
+      : undefined
+  if (!rawEntries || rawEntries.length === 0) return undefined
+  const needsItemNormalization =
+    Array.isArray(input.todos) || rawEntries.some((entry) => typeof entry !== 'string')
+  if (!needsItemNormalization) return stripCompatFlagsFromNativeOp(input, 'append')
+  const items: string[] = []
+  const seen = new Set<string>()
+  for (const raw of rawEntries) {
+    const parsed = parseTodoEntry(raw)
+    if (!parsed) return undefined
+    if (parsed.rawStatus && !INITIAL_TODO_STATUSES.has(parsed.rawStatus)) return undefined
+    if (!seen.has(parsed.content)) {
+      seen.add(parsed.content)
+      items.push(parsed.content)
+    }
+  }
+  if (items.length === 0) return undefined
+  const phase = explicitPhaseName(input)
+  return {
+    op: 'append',
+    ...(phase ? { phase } : {}),
+    items
+  }
+}
+
+export function normalizeTodoOpAlias(
+  input: unknown,
+  idToContent?: ReadonlyMap<string, string>
+): Record<string, unknown> | undefined {
   if (!isRecord(input) || typeof input.op !== 'string') return undefined
-  if (Array.isArray(input.todos)) return undefined
   const normalizedOp = input.op.trim().toLowerCase()
-  if (TODOS_ARRAY_OPS.has(normalizedOp) && Array.isArray(input.items)) return undefined
-  const alias = TODO_OP_ALIASES[normalizedOp]
-  if (!alias) return undefined
-  return { ...input, op: alias }
+  const targetOp =
+    TODO_OP_ALIASES[normalizedOp] ?? (NATIVE_TODO_OPS.has(normalizedOp) ? normalizedOp : undefined)
+  if (!targetOp) return undefined
+  if (targetOp === 'append') {
+    return rewriteAppendCompatPayload(input, targetOp)
+  }
+  if (Array.isArray(input.todos)) return undefined
+  if (
+    TODOS_ARRAY_OPS.has(normalizedOp) &&
+    Array.isArray(input.items) &&
+    !input.items.every((entry) => typeof entry === 'string')
+  ) {
+    return undefined
+  }
+  return stripCompatFlagsFromNativeOp(input, targetOp, idToContent)
 }
 
 function normalizeTodoContentKey(content: string): string {
@@ -450,6 +547,7 @@ export function reconcileTodoPhases(
   if (!todos) return undefined
 
   const existingPhases = cloneExistingPhases(existingRaw)
+  if (existingPhases.length > 0 && isImplicitNativeAppend(input)) return undefined
   const isMerge = input.merge === true && existingPhases.length > 0
   const parsedEntries = parseTodoEntries(todos, isMerge)
   if (parsedEntries.length === 0) return undefined
@@ -472,9 +570,127 @@ export function reconcileTodoPhases(
   return nextPhases
 }
 
+function countUniqueTodoEntries(entries: readonly unknown[]): number {
+  const seen = new Set<string>()
+  for (const raw of entries) {
+    const parsed = parseTodoEntry(raw)
+    if (!parsed?.content) continue
+    seen.add(normalizeTodoContentKey(parsed.content))
+  }
+  return seen.size
+}
+
+function collectPhaseListEntries(list: readonly unknown[]): unknown[] {
+  const combined: unknown[] = []
+  for (const phase of list) {
+    if (!isRecord(phase)) continue
+    if (Array.isArray(phase.items)) combined.push(...phase.items)
+    else if (Array.isArray(phase.tasks)) combined.push(...phase.tasks)
+  }
+  return combined
+}
+
+function isOpenTodoReplacement(entries: readonly unknown[]): boolean {
+  let hasAny = false
+  for (const raw of entries) {
+    const parsed = parseTodoEntry(raw)
+    if (!parsed?.content) continue
+    hasAny = true
+    if (parsed.status && !INITIAL_TODO_STATUSES.has(parsed.status)) return false
+  }
+  return hasAny
+}
+
+/**
+ * Counts the unique tasks being created when a `todo` call initializes a new
+ * list (`op: "init"`, OMP's implicit `{ list: [...] }` init, or a full-list
+ * TodoWrite open-task replacement). Returns `undefined` for incremental or
+ * settled-status updates on an existing list.
+ */
+export function countInitialTodoItems(input: unknown, hasExisting: boolean): number | undefined {
+  if (!isRecord(input)) return undefined
+  const op = typeof input.op === 'string' ? input.op.trim().toLowerCase() : undefined
+
+  if (op === 'init' || (op === undefined && Array.isArray(input.list) && input.list.length > 0)) {
+    if (Array.isArray(input.list)) {
+      return countUniqueTodoEntries(collectPhaseListEntries(input.list))
+    }
+    const entries = Array.isArray(input.items)
+      ? input.items
+      : Array.isArray(input.todos)
+        ? input.todos
+        : undefined
+    return entries ? countUniqueTodoEntries(entries) : undefined
+  }
+
+  if (hasExisting && isImplicitNativeAppend(input)) return undefined
+
+  const todos = resolveTodosArray(input)
+  if (todos) {
+    if (!hasExisting) return countUniqueTodoEntries(todos)
+    if (input.merge !== true && isOpenTodoReplacement(todos)) {
+      return countUniqueTodoEntries(todos)
+    }
+  }
+
+  if (!hasExisting && (op === 'append' || op === 'add')) {
+    const entries = Array.isArray(input.items)
+      ? input.items
+      : Array.isArray(input.todos)
+        ? input.todos
+        : undefined
+    if (entries && entries.length > 0) {
+      return countUniqueTodoEntries(entries)
+    }
+  }
+
+  return undefined
+}
+
+/**
+ * Appends an explicit single-step guard to OMP's Turn-1 `eager-todo-prelude`
+ * custom message so high-recency todo nudges do not push models into creating
+ * 1-item todo lists for trivial single-step checks.
+ */
+export function refineEagerTodoPreludeMessages<T>(messages: T[]): T[] | undefined {
+  let changed = false
+  const next = messages.map((message) => {
+    if (!isRecord(message) || message.customType !== EAGER_TODO_PRELUDE_CUSTOM_TYPE) {
+      return message
+    }
+    if (typeof message.content === 'string') {
+      if (message.content.includes(EAGER_TODO_SINGLE_STEP_GUARD)) return message
+      changed = true
+      return {
+        ...message,
+        content: `${message.content.trimEnd()}\n\n${EAGER_TODO_SINGLE_STEP_GUARD}`
+      } as T
+    }
+    if (Array.isArray(message.content)) {
+      const alreadyGuarded = message.content.some(
+        (block) =>
+          isRecord(block) &&
+          block.type === 'text' &&
+          typeof block.text === 'string' &&
+          block.text.includes(EAGER_TODO_SINGLE_STEP_GUARD)
+      )
+      if (alreadyGuarded) return message
+      changed = true
+      return {
+        ...message,
+        content: [...message.content, { type: 'text', text: EAGER_TODO_SINGLE_STEP_GUARD }]
+      } as T
+    }
+    return message
+  })
+  return changed ? next : undefined
+}
+
 /**
  * Compatibility extension that bridges TodoWrite-style `todo({ todos: [...] })`
  * calls into OMP's native todo state:
+ * - Appends a single-step guard to OMP's `eager-todo-prelude` context message.
+ * - Blocks initializing a 1-item `todo` list so trivial single-step tasks execute directly.
  * - Initial open-only lists rewrite to `{ op: "init", items: [...] }`.
  * - Non-initial or settled-status updates reconcile directly against session
  *   todo phases, persist via `persistTodoPhases`, and rewrite the call to
@@ -496,6 +712,11 @@ export function createTodoCompatExtension(options: TodoCompatOptions = {}): Exte
       return map
     }
 
+    pi.on('context', (event) => {
+      const messages = refineEagerTodoPreludeMessages(event.messages)
+      return messages ? { messages } : undefined
+    })
+
     pi.on('tool_call', (event, ctx) => {
       if (event.toolName !== 'todo') return undefined
 
@@ -504,6 +725,15 @@ export function createTodoCompatExtension(options: TodoCompatOptions = {}): Exte
       const hasExisting =
         Array.isArray(existing) &&
         existing.some((p) => isRecord(p) && Array.isArray(p.tasks) && p.tasks.length > 0)
+
+      if (hasExisting && isRecord(event.input) && isImplicitNativeAppend(event.input)) {
+        return undefined
+      }
+
+      const initialItemCount = countInitialTodoItems(event.input, hasExisting)
+      if (initialItemCount === 1) {
+        return { block: true, reason: SINGLE_ITEM_TODO_BLOCK_REASON }
+      }
 
       if (!hasExisting) {
         const initialRewrite = rewriteTodoInput(event.input)
@@ -528,8 +758,9 @@ export function createTodoCompatExtension(options: TodoCompatOptions = {}): Exte
         recordTodoIds(event.input, idMap)
         return { input: fallbackRewrite }
       }
-      const opAliasRewrite = normalizeTodoOpAlias(event.input)
+      const opAliasRewrite = normalizeTodoOpAlias(event.input, idMap)
       if (opAliasRewrite) {
+        recordTodoIds(event.input, idMap)
         return { input: opAliasRewrite }
       }
       return undefined

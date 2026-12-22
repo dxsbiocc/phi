@@ -56,6 +56,19 @@ export function lookupProjectIdForSession(identity: {
   return null
 }
 
+function normalizeProjectPath(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const normalized = value
+    .trim()
+    .replaceAll('\\', '/')
+    .replace(/(.+)\/+$/u, '$1')
+  return normalized.length > 0 ? normalized : null
+}
+
+function matchesRemoteProjectAnchorCwd(normalizedCwd: string, projectId: string): boolean {
+  return normalizedCwd.endsWith(`/remote-project-anchors/${projectId}`)
+}
+
 export function resolveProjectIdsForSession(
   target: SessionProjectLookupInput,
   projects: readonly Pick<Project, 'id' | 'workingDirectory' | 'location'>[]
@@ -67,15 +80,22 @@ export function resolveProjectIdsForSession(
   const indexed = lookupProjectIdForSession(target)
   if (indexed) return [indexed]
 
-  const cwd = typeof target.cwd === 'string' && target.cwd.length > 0 ? target.cwd : null
+  const cwd = normalizeProjectPath(target.cwd)
   if (!cwd) return []
 
   const matched: string[] = []
   for (const project of projects) {
-    if (
-      project.workingDirectory === cwd ||
-      (project.location?.kind === 'ssh' && project.location.remoteRoot === cwd)
-    ) {
+    const matchesLocal =
+      normalizeProjectPath(project.workingDirectory) === cwd ||
+      (project.location?.kind === 'local' &&
+        (normalizeProjectPath(project.location.path) === cwd ||
+          normalizeProjectPath(project.location.realPath) === cwd))
+    const matchesRemote =
+      project.location?.kind === 'ssh' &&
+      (normalizeProjectPath(project.location.remoteRoot) === cwd ||
+        normalizeProjectPath(project.location.canonicalRoot) === cwd ||
+        matchesRemoteProjectAnchorCwd(cwd, project.id))
+    if (matchesLocal || matchesRemote) {
       matched.push(project.id)
     }
   }

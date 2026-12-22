@@ -5,6 +5,7 @@ import {
   appendQueuedPrompt,
   clearQueuedPrompts as clearQueuedPromptsForKey,
   dropQueuedPrompt,
+  reorderQueuedPrompt as reorderQueuedPromptForKey,
   restoreQueuedPrompt as restoreQueuedPromptAtIndex,
   retargetQueuedPrompts,
   shiftQueuedPrompt,
@@ -29,6 +30,7 @@ export type PromptQueue = {
   queuePromptText: (text: string, target: PromptTarget, sendOptions?: SendPromptOptions) => void
   removeQueuedPrompt: (id: string) => void
   clearQueuedPrompts: () => void
+  reorderQueuedPrompt: (fromId: string, toId: string) => void
   restoreQueuedPrompt: (prompt: QueuedPrompt, index: number) => void
   /** Removes the head prompt only if it is still `id`; the drain races the session. */
   dequeueQueuedPrompt: (id: string) => void
@@ -57,6 +59,15 @@ export function usePromptQueue(
   const clearQueuedPrompts = useCallback((): void => {
     setQueuedPromptsBySession((queue) => clearQueuedPromptsForKey(queue, activeDraftKey))
   }, [activeDraftKey])
+
+  const reorderQueuedPrompt = useCallback(
+    (fromId: string, toId: string): void => {
+      setQueuedPromptsBySession((queue) =>
+        reorderQueuedPromptForKey(queue, activeDraftKey, fromId, toId)
+      )
+    },
+    [activeDraftKey]
+  )
 
   const restoreQueuedPrompt = useCallback(
     (prompt: QueuedPrompt, index: number): void => {
@@ -108,6 +119,7 @@ export function usePromptQueue(
     queuePromptText,
     removeQueuedPrompt,
     clearQueuedPrompts,
+    reorderQueuedPrompt,
     restoreQueuedPrompt,
     dequeueQueuedPrompt,
     moveQueuedPromptsToSession

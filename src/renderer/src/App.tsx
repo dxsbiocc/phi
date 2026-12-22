@@ -225,6 +225,7 @@ import type { WorkspaceSidePanelMode } from './lib/workspaceSidePanelMode'
 import { useWorkspaceSidePanel } from './lib/app-shell/useWorkspaceSidePanel'
 import {
   sessionRuntimeStateIsBusy,
+  sessionRuntimeStateNeedsAcknowledgement,
   sessionRuntimeStatePausesQueue,
   sessionStatusIsBusy
 } from './lib/sessionRuntimeState'
@@ -493,10 +494,33 @@ function App(): React.JSX.Element {
   const [tabViewStateStore] = useState(() => new TabViewStateStore())
   const [notebookViewStateStore] = useState<NotebookViewStateStore>(() => new Map())
   const [activeView, setActiveViewState] = useState<AppView>('chat')
-
-  const navigateToView = useCallback((view: AppView): void => {
-    setActiveViewState(view)
+  const activeConversationVisibleRef = useRef(false)
+  const isQueueDraggingRef = useRef(false)
+  const [isQueueDragging, setIsQueueDragging] = useState(false)
+  const handleQueueDraggingChange = useCallback((dragging: boolean): void => {
+    isQueueDraggingRef.current = dragging
+    setIsQueueDragging(dragging)
   }, [])
+  const acknowledgeVisibleActiveConversation = useCallback((): void => {
+    if (!activeConversationVisibleRef.current) return
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+    if (
+      !sessionRuntimeStateNeedsAcknowledgement(useSessionStore.getState().activeSessionRuntimeState)
+    ) {
+      return
+    }
+    void acknowledgeActiveSession()
+  }, [acknowledgeActiveSession])
+
+  const navigateToView = useCallback(
+    (view: AppView): void => {
+      if (view !== 'chat') {
+        acknowledgeVisibleActiveConversation()
+      }
+      setActiveViewState(view)
+    },
+    [acknowledgeVisibleActiveConversation]
+  )
 
   const [workspaceTabs, setWorkspaceTabs] = useState<WorkspaceTab[]>([])
   const [activeWorkspaceTabKey, setActiveWorkspaceTabKey] = useState<string | null>(null)
@@ -1209,6 +1233,7 @@ function App(): React.JSX.Element {
 
   const createChatSession = useCallback(
     async (project: Project | null, initialInput?: string): Promise<CurrentSession | null> => {
+      acknowledgeVisibleActiveConversation()
       projectSidebarSelectionRequestRef.current += 1
       const request = ++sessionRequestRef.current
       setIsSessionChanging(true)
@@ -1252,6 +1277,7 @@ function App(): React.JSX.Element {
       }
     },
     [
+      acknowledgeVisibleActiveConversation,
       applyCurrentSession,
       openSessionTab,
       onResetSending,
@@ -1300,6 +1326,7 @@ function App(): React.JSX.Element {
         await acknowledgeActiveSession({ force: true })
         return
       }
+      acknowledgeVisibleActiveConversation()
       const request = ++sessionRequestRef.current
       // Canonical IDs have a stable renderer key before the switch reply. If
       // events change that cache while IPC is pending, never replace it with
@@ -1415,6 +1442,7 @@ function App(): React.JSX.Element {
     },
     [
       acknowledgeActiveSession,
+      acknowledgeVisibleActiveConversation,
       adoptPagedHistory,
       applyCurrentSession,
       chatScrollPositionStore,
@@ -2012,6 +2040,7 @@ function App(): React.JSX.Element {
     queuePromptText,
     removeQueuedPrompt,
     clearQueuedPrompts,
+    reorderQueuedPrompt,
     restoreQueuedPrompt,
     dequeueQueuedPrompt,
     moveQueuedPromptsToSession,
@@ -2039,6 +2068,7 @@ function App(): React.JSX.Element {
       const current = useSessionStore.getState()
       return (
         activeQueuedPromptsRef.current[0] === prompt &&
+        !(typeof isQueueDraggingRef !== 'undefined' && isQueueDraggingRef.current) &&
         sameHistorySelection(prompt.target, activeHistorySelection()) &&
         !current.isSessionChanging &&
         !isSendingRef.current &&
@@ -2790,6 +2820,13 @@ function App(): React.JSX.Element {
         : null)
   const activeWorkspaceTab =
     visibleWorkspaceTabs.find((tab) => tab.key === effectiveActiveWorkspaceTabKey) ?? null
+  const isActiveConversationVisible =
+    Boolean(activeSessionPath) &&
+    ((activeView === 'chat' && activeWorkspaceTab?.kind === 'session') ||
+      (activeView === 'analysis' && isSidebarOpen && workspaceSidebarMode === 'conversations'))
+  useLayoutEffect(() => {
+    activeConversationVisibleRef.current = isActiveConversationVisible
+  }, [isActiveConversationVisible])
   const activeWorkspaceResourceTab =
     activeWorkspaceTab && isWorkspaceResourceKind(activeWorkspaceTab.kind)
       ? activeWorkspaceTab
@@ -2953,6 +2990,12 @@ function App(): React.JSX.Element {
       const promptIndex = activeQueuedPrompts.findIndex((item) => item.id === id)
       if (promptIndex < 0) return
       const prompt = activeQueuedPrompts[promptIndex]
+      if (
+        prompt.sendOptions?.retryUserMessageId &&
+        (currentSessionIsBusyRef.current || isSendingRef.current)
+      ) {
+        return
+      }
       let sendStarted = false
       let runCancelled = false
 
@@ -3101,7 +3144,7 @@ function App(): React.JSX.Element {
     session: {
       currentSessionIsBusy,
       currentSessionIsCompacting,
-      queuedPromptsPaused,
+      queuedPromptsPaused: queuedPromptsPaused || isQueueDragging,
       isSessionChanging: isSessionChanging || historyPagingStatus !== null,
       isBusy
     },
@@ -3527,6 +3570,9 @@ function App(): React.JSX.Element {
 
   const onCloseWorkspaceTab = useCallback(
     (tab: WorkspaceTab): void => {
+      if (tab.kind === 'session') {
+        acknowledgeVisibleActiveConversation()
+      }
       chatScrollPositionStore.delete(tab.key)
       tabViewStateStore.deleteScope(tab.key)
       if (tab.kind === 'session') {
@@ -3545,7 +3591,12 @@ function App(): React.JSX.Element {
       }
       closeWorkspaceTabRaw(tab)
     },
-    [chatScrollPositionStore, closeWorkspaceTabRaw, tabViewStateStore]
+    [
+      acknowledgeVisibleActiveConversation,
+      chatScrollPositionStore,
+      closeWorkspaceTabRaw,
+      tabViewStateStore
+    ]
   )
 
   const onOpenAgentSession = useCallback(
@@ -3926,12 +3977,18 @@ function App(): React.JSX.Element {
 
   const openHomeForNewConversation = useCallback(
     (projectId: string | null): void => {
+      acknowledgeVisibleActiveConversation()
       selectHomeProject(projectId)
       setSessionTabWasOpened(false)
       setActiveWorkspaceTabKey(null)
       navigateToView('chat')
     },
-    [navigateToView, selectHomeProject, setSessionTabWasOpened]
+    [
+      acknowledgeVisibleActiveConversation,
+      navigateToView,
+      selectHomeProject,
+      setSessionTabWasOpened
+    ]
   )
 
   const onNewChatFromSidebar = useCallback(async (): Promise<void> => {
@@ -4350,11 +4407,15 @@ function App(): React.JSX.Element {
             pendingUserInteraction={pendingUserInteraction}
             queuedPrompts={activeQueuedPrompts.map((item) => ({
               id: item.id,
-              text: item.text || appCopy.imageCount(item.sendOptions?.images?.length ?? 0)
+              text: item.text || appCopy.imageCount(item.sendOptions?.images?.length ?? 0),
+              canSendNow: !(Boolean(item.sendOptions?.retryUserMessageId) && currentSessionIsBusy)
             }))}
             queuedPromptsPaused={queuedPromptsPaused}
+            sendQueuedPromptDisabled={isSessionChanging || isBusy}
+            onQueueDraggingChange={handleQueueDraggingChange}
             onRespondApproval={handleRespondToolApproval}
             onRespondUserInteraction={onRespondAgentUserInteraction}
+            onReorderQueuedPrompt={reorderQueuedPrompt}
             onSendQueuedPrompt={onSendQueuedPrompt}
             onEditQueuedPrompt={onEditQueuedPrompt}
             onRemoveQueuedPrompt={removeQueuedPrompt}

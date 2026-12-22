@@ -557,6 +557,52 @@ test('acknowledgeSession keeps active approval attention visible', () => {
   })
 })
 
+test('acknowledgeSession repairs zombie completed_unread manifests and clears stale currentRunId', () => {
+  withPhiDir(() => {
+    const zombie = createPhiSession({
+      kind: 'project',
+      projectId: 'proj-zombie',
+      cwd: '/project',
+      cwdRealPath: '/project',
+      permissionMode: 'auto'
+    })
+    updateSessionManifest(zombie.sessionId, {
+      status: 'completed_unread',
+      unreadKind: null,
+      lastRunOutcome: 'completed'
+    })
+
+    const repaired = acknowledgeSession(phiOnlySessionPath(zombie.sessionId), '/project')
+    assert.equal(repaired?.status, 'idle')
+    assert.equal(repaired?.unreadKind, null)
+    assert.equal(findPhiSessionById(zombie.sessionId)?.status, 'idle')
+
+    const staleRun = createPhiSession({
+      kind: 'project',
+      projectId: 'proj-stale',
+      cwd: '/project',
+      cwdRealPath: '/project',
+      permissionMode: 'auto'
+    })
+    updateSessionManifest(staleRun.sessionId, {
+      status: 'completed_unread',
+      unreadKind: 'completed',
+      currentRunId: 'stale-run-id',
+      currentRunStartedAt: '2026-09-05T10:00:00.000Z',
+      lastRunOutcome: 'completed'
+    })
+
+    const cleared = acknowledgeSession(phiOnlySessionPath(staleRun.sessionId), '/project')
+    assert.equal(cleared?.status, 'idle')
+    assert.equal(cleared?.unreadKind, null)
+    assert.equal(cleared?.currentRunId, undefined)
+    const saved = findPhiSessionById(staleRun.sessionId)
+    assert.equal(saved?.status, 'idle')
+    assert.equal(saved?.unreadKind, null)
+    assert.equal(saved?.currentRunId, undefined)
+  })
+})
+
 test('remote OMP sessions list offline with stable Phi identity, title, model and local anchor', () => {
   withPhiDir(() => {
     const session = createPhiSession({

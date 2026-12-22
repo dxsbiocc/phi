@@ -197,6 +197,7 @@ export type ChatComposerProps = {
   onChange: (value: string) => void
   onKeyDown?: (event: KeyboardEvent, editor: ComposerTextEditorHandle) => boolean
   onOpenWebUrl?: (url: string) => void
+  header?: ReactNode
   aboveEditor?: ReactNode
   accessory?: ReactNode
   skills?: SkillSummary[]
@@ -247,6 +248,7 @@ export function ChatComposer({
   onChange,
   onKeyDown,
   onOpenWebUrl,
+  header,
   aboveEditor,
   accessory,
   skills = [],
@@ -397,6 +399,19 @@ export function ChatComposer({
         })}
       >
         <PromptBarSparkles active={highestEffort} />
+        {header ? (
+          <Box
+            data-phi-composer-header="true"
+            data-phi-composer-surface-ignore="true"
+            sx={{
+              mx: compact ? -1.25 : -2,
+              mt: -1.5,
+              mb: 1.25
+            }}
+          >
+            {header}
+          </Box>
+        ) : null}
         <FileReferenceCards
           paths={interactions.fileReferences}
           variant="composer"

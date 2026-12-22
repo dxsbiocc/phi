@@ -217,7 +217,7 @@ export function useComposerInteractions({
 
       if (
         target.closest(
-          'button, a, input, textarea, select, [contenteditable="true"], .cm-editor, [role="button"], [role="menuitem"], [aria-haspopup="true"]'
+          'button, a, input, textarea, select, [contenteditable="true"], .cm-editor, [role="button"], [role="menuitem"], [aria-haspopup="true"], [data-phi-composer-surface-ignore="true"]'
         )
       ) {
         return

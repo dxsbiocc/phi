@@ -273,13 +273,25 @@ export function acknowledgeSession(path: string, cwd: string): SessionSummary | 
     : findPhiSessionByRuntimePath(path, cwd)
   if (!manifest) return null
   if (manifest.status === 'needs_approval' || manifest.status === 'needs_input') return null
-  if (manifest.unreadKind !== 'completed' && manifest.unreadKind !== 'failed') return null
+  const hasCompletedUnread =
+    manifest.status === 'completed_unread' || manifest.unreadKind === 'completed'
+  const hasFailedUnread = manifest.unreadKind === 'failed'
+  if (!hasCompletedUnread && !hasFailedUnread) return null
 
-  const nextStatus =
-    manifest.unreadKind === 'failed' ? 'failed' : manifest.currentRunId ? manifest.status : 'idle'
+  const isActiveRun = manifest.status === 'running' || manifest.status === 'queued'
+  const nextStatus = hasFailedUnread
+    ? isActiveRun
+      ? manifest.status
+      : 'failed'
+    : isActiveRun
+      ? manifest.status
+      : 'idle'
   const updated = updateSessionManifest(manifest.sessionId, {
     status: nextStatus,
-    unreadKind: null
+    unreadKind: null,
+    ...(manifest.status === 'completed_unread'
+      ? { currentRunId: undefined, currentRunStartedAt: undefined }
+      : {})
   })
 
   return {

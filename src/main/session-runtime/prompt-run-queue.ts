@@ -258,6 +258,9 @@ async function submitFollowUpRun(
   deps: PromptRunQueueDeps,
   input: SubmitPromptInput
 ): Promise<PromptRunResult> {
+  if (input.promptTarget?.retryUserMessageId) {
+    throw new Error('重试历史消息需等待当前运行结束后执行')
+  }
   const target = deps.admission.resolve(input)
   const promptRun = deps.runs.activeRun(target.runSessionKey)
   if (

@@ -11,6 +11,9 @@ import {
 import {
   idleSessionRuntimeState,
   mergeSessionRuntimeState,
+  patchSessionSummariesFromCurrent,
+  projectRefreshPatch,
+  resolveAcknowledgedSessionRuntime,
   sessionRuntimeStateFrom,
   sessionRuntimeStateIsBusy,
   sessionRuntimeStateNeedsAcknowledgement,
@@ -671,26 +674,15 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
       current,
       { preserveBusy: false }
     )
-    get().storeSessionRuntimeState(nextStateKey, nextRuntimeState)
+    const runtimeStateChanged = get().storeSessionRuntimeState(nextStateKey, nextRuntimeState)
     const nextSessionName = messageContentTitleText(current.name) || null
-    // A selection commonly confirms the same title. Do not invalidate the
-    // entire sidebar array or its memoized rows unless a title actually changes.
-    let sessions = state.sessions
-    if (nextSessionName) {
-      for (let index = 0; index < state.sessions.length; index++) {
-        const session = state.sessions[index]
-        if (
-          session.name === nextSessionName ||
-          !(
-            (currentPhiSessionId !== null && session.phiSessionId === currentPhiSessionId) ||
-            (current.path !== null && session.path === current.path)
-          )
-        )
-          continue
-        if (sessions === state.sessions) sessions = state.sessions.slice()
-        sessions[index] = { ...session, name: nextSessionName }
-      }
-    }
+    const sessions = patchSessionSummariesFromCurrent(
+      state.sessions,
+      { phiSessionId: currentPhiSessionId, path: current.path },
+      nextSessionName,
+      nextRuntimeState,
+      runtimeStateChanged
+    )
 
     let nextAgentEventState = state.agentEventState
     if (generationChanged || targetChanged || stateKeyChanged) {
@@ -712,7 +704,12 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
       { phiSessionId: currentPhiSessionId, sessionPath: current.path },
       current.projectId
     )
-    set({
+    const targetProjectId =
+      current.projectId ??
+      lookupProjectIdForSession({ phiSessionId: currentPhiSessionId, sessionPath: current.path })
+    const bumpProjectId = runtimeStateChanged && targetProjectId ? targetProjectId : null
+    if (bumpProjectId) recordProjectRefreshBump('targeted', 1)
+    set((s) => ({
       activeSessionGeneration: current.sessionGeneration,
       activeSessionPath: current.path,
       activePhiSessionId: currentPhiSessionId,
@@ -724,16 +721,15 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
       activeProjectLocation: current.projectLocation ?? null,
       activeLegacyRemoteSession: current.legacyRemoteSession === true,
       activeAgentEventStateKey: nextStateKey,
-      activeChatScrollResetKey: shouldCarryActiveState
-        ? state.activeChatScrollResetKey
-        : nextStateKey,
+      activeChatScrollResetKey: shouldCarryActiveState ? s.activeChatScrollResetKey : nextStateKey,
       currentPermissionMode: current.permissionMode ?? 'auto',
       currentWorkMode: current.workMode ?? 'auto',
       activeSessionRuntimeState: nextRuntimeState,
       pendingApproval: pendingApprovalsBySession.get(nextStateKey) ?? null,
       pendingUserInteraction: pendingUserInteractionsBySession.get(nextStateKey) ?? null,
-      agentEventState: nextAgentEventState
-    })
+      agentEventState: nextAgentEventState,
+      ...(bumpProjectId ? projectRefreshPatch(s, bumpProjectId) : {})
+    }))
 
     if (options.resetSending || generationChanged || targetChanged) {
       callbacks.onResetSending?.()
@@ -816,14 +812,14 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     try {
       const acknowledged = await getRendererApi().acknowledgeSession(path)
       if (
-        !acknowledged ||
+        acknowledged &&
         !sameSessionIdentity(acknowledged, { path, phiSessionId: state.activePhiSessionId })
       )
         return false
 
       const acknowledgedIdentity = {
-        path: acknowledged.path,
-        phiSessionId: acknowledged.phiSessionId ?? state.activePhiSessionId
+        path: acknowledged?.path ?? path,
+        phiSessionId: acknowledged?.phiSessionId ?? state.activePhiSessionId
       }
       const latest = get()
       const activeStillMatches = sameSessionIdentity(acknowledgedIdentity, {
@@ -839,15 +835,19 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
             sessionGeneration: latest.activeSessionGeneration
           }))
         : requestKey
-
-      const liveRuntime = sessionRuntimeStates.get(stateKey)
-      const nextRuntimeState =
-        liveRuntime && liveRuntime !== runtimeAtStart
-          ? liveRuntime
-          : sessionRuntimeStateFrom(acknowledged)
+      const nextRuntimeState = resolveAcknowledgedSessionRuntime({
+        acknowledged,
+        liveRuntime: sessionRuntimeStates.get(stateKey),
+        runtimeAtStart,
+        activeRuntime: latest.activeSessionRuntimeState,
+        summary: latest.sessions.find((s) => sameSessionIdentity(s, acknowledgedIdentity)),
+        activeStillMatches,
+        force: options.force === true
+      })
+      if (!nextRuntimeState) return false
       latest.storeSessionRuntimeState(stateKey, nextRuntimeState)
       const acknowledgedProjectId =
-        (activeStillMatches ? latest.activeProjectId : null) ??
+        (activeStillMatches ? latest.activeProjectId : state.activeProjectId) ??
         lookupProjectIdForSession({
           phiSessionId: acknowledgedIdentity.phiSessionId,
           sessionPath: acknowledgedIdentity.path
@@ -866,19 +866,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
         activeSessionRuntimeState: activeStillMatches
           ? nextRuntimeState
           : current.activeSessionRuntimeState,
-        ...(acknowledgedProjectId
-          ? {
-              projectSessionRefreshVersions: {
-                ...current.projectSessionRefreshVersions,
-                [acknowledgedProjectId]:
-                  (current.projectSessionRefreshVersions[acknowledgedProjectId] ?? 0) + 1
-              },
-              projectSessionRefreshSequence: current.projectSessionRefreshSequence + 1
-            }
-          : {
-              projectSessionRefreshKey: current.projectSessionRefreshKey + 1,
-              projectSessionRefreshSequence: current.projectSessionRefreshSequence + 1
-            })
+        ...projectRefreshPatch(current, acknowledgedProjectId)
       }))
 
       return true

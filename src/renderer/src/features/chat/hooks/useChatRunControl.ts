@@ -61,6 +61,7 @@ export type ChatRunControl = {
   queuePromptText: (text: string, target: PromptTarget, sendOptions?: SendPromptOptions) => void
   removeQueuedPrompt: (id: string) => void
   clearQueuedPrompts: () => void
+  reorderQueuedPrompt: (fromId: string, toId: string) => void
   restoreQueuedPrompt: (prompt: QueuedPrompt, index: number) => void
   dequeueQueuedPrompt: (id: string) => void
   moveQueuedPromptsToSession: (targetKey: string, target: PromptTarget) => void
@@ -125,6 +126,7 @@ export function useChatRunControl(deps: ChatRunControlDeps): ChatRunControl {
     queuePromptText: queue.queuePromptText,
     removeQueuedPrompt: queue.removeQueuedPrompt,
     clearQueuedPrompts: queue.clearQueuedPrompts,
+    reorderQueuedPrompt: queue.reorderQueuedPrompt,
     restoreQueuedPrompt: queue.restoreQueuedPrompt,
     dequeueQueuedPrompt: queue.dequeueQueuedPrompt,
     moveQueuedPromptsToSession: queue.moveQueuedPromptsToSession,
