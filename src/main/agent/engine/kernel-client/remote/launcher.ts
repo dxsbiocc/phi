@@ -42,6 +42,7 @@ export interface LaunchRemoteKernelOptions {
   /** Required only when runtimeHost is omitted. */
   readonly profile?: HostCapabilityProfile
   /** Optional per-run isolated paths; callers create and own their contents. */
+  readonly homeDirName?: string
   readonly home?: string
   readonly agentDir?: string
   readonly signal?: AbortSignal
@@ -543,6 +544,7 @@ export async function launchRemoteKernel(
     runtimeHost,
     runtimeRoot: options.runtimeRoot,
     buildDirectory: options.buildDirectory,
+    homeDirName: options.homeDirName,
     signal: options.signal,
     onProgress: options.onProgress,
     uploadOptions: options.uploadOptions

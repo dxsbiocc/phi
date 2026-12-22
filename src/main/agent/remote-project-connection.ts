@@ -51,6 +51,18 @@ export function classifyRemoteProjectConnectionError(
             : 'offline'
     return connectionState(phase, diagnosis.message, diagnosis.suggestion)
   }
+  if (
+    (typeof error === 'object' &&
+      error !== null &&
+      (error as { code?: unknown }).code === 'NOT_CONTROLLER') ||
+    (error instanceof Error && /\[PHI_KERNEL:NOT_CONTROLLER\]/.test(error.message))
+  ) {
+    return connectionState(
+      'offline',
+      '远程内核已被另一个连接接管',
+      '若需在此窗口继续控制，请重新连接并同步最新状态。'
+    )
+  }
   if (errorCodeOf(error) === 'TRANSPORT_LOST') {
     return connectionState(
       'offline',

@@ -449,6 +449,7 @@ export interface KernelSessionFactoryOptions {
 export type RunCompletion = {
   readonly status: 'completed' | 'failed' | 'cancelled' | 'unknown'
   readonly detail?: string
+  readonly errorCode?: ProtocolErrorCode
 }
 
 export type SessionBinding = {

@@ -275,8 +275,9 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
           ...(kernelInstanceId ? { kernelInstanceId } : {})
         })
     if (completion.status === 'failed' || completion.status === 'unknown') {
+      const code = completion.errorCode ?? (this.host.isSuperseded ? 'NOT_CONTROLLER' : 'INTERNAL')
       throw new KernelEngineError(
-        'INTERNAL',
+        code,
         completion.detail ?? `Kernel run ended with ${completion.status}.`
       )
     }

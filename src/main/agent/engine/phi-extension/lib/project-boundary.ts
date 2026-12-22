@@ -120,9 +120,10 @@ export function managedRuntimeSubdirs(agentDir?: string): string[] {
   if (effectiveAgentDir) {
     const normalizedAgentDir = resolve(effectiveAgentDir)
     addRoot(join(normalizedAgentDir, 'runtime'))
+    const parentDirName = basename(dirname(normalizedAgentDir))
     if (
       basename(normalizedAgentDir) === 'agent' &&
-      basename(dirname(normalizedAgentDir)) === 'kernel-home'
+      (parentDirName === 'kernel-home' || parentDirName === 'kernel-home-dev')
     ) {
       addRoot(dirname(dirname(normalizedAgentDir)))
     }

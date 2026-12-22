@@ -121,7 +121,11 @@ export function resolveRuntimeRoots(agentDir?: string): string[] {
   if (effectiveAgentDir) {
     const normalized = resolve(effectiveAgentDir)
     add(join(normalized, 'runtime'))
-    if (basename(normalized) === 'agent' && basename(dirname(normalized)) === 'kernel-home') {
+    const parentDirName = basename(dirname(normalized))
+    if (
+      basename(normalized) === 'agent' &&
+      (parentDirName === 'kernel-home' || parentDirName === 'kernel-home-dev')
+    ) {
       add(dirname(dirname(normalized)))
     }
   }

@@ -1,6 +1,6 @@
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
-
+import { remoteKernelHomeDirName, resolveRuntimeChannel } from '../runtime-channel'
 import { writeAppLog, type AppLogEntry } from './app-logger'
 import { loadRemoteAgentCatalog } from './agents/remote-agent-service'
 import { getProject } from './projects'
@@ -819,6 +819,7 @@ async function launchAppRemoteKernel(input: {
       session: target.session,
       runtimeHost: target.workspace.runtimeHost,
       runtimeRoot: target.workspace.runtimeRoot,
+      homeDirName: remoteKernelHomeDirName(resolveRuntimeChannel({ isPackaged: paths.isPackaged })),
       buildDirectory: kernelBuildDirectory(paths, 'linux-x64'),
       signal: input.signal,
       environment: {

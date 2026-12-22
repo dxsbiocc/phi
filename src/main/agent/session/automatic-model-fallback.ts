@@ -17,7 +17,7 @@ function modelKey(model: Pick<FallbackModel, 'provider' | 'id'>): string {
 }
 
 const NON_FALLBACK_CONTROL_RE =
-  /\b(?:abort(?:ed|ing)?|AbortError|cancel(?:led|ed|ing)?)\b|permission.*(?:tool|command|file)|approval|denied.*(?:tool|command|file)|user\s+(?:rejected|declined|denied)/i
+  /\b(?:abort(?:ed|ing)?|AbortError|cancel(?:led|ed|ing)?|NOT_CONTROLLER)\b|\[PHI_KERNEL:NOT_CONTROLLER\]|permission.*(?:tool|command|file)|approval|denied.*(?:tool|command|file)|user\s+(?:rejected|declined|denied)/i
 
 const FALLBACK_HTTP_STATUS_CODES = new Set([401, 402, 403, 404, 408, 409, 413, 429])
 

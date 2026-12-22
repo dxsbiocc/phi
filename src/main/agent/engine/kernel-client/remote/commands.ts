@@ -27,8 +27,12 @@ export function remoteKernelPaths(
   root: string,
   phiVersion: string,
   kernel: KernelBuildManifestFile,
-  native: KernelBuildManifestFile
+  native: KernelBuildManifestFile,
+  homeDirName = 'kernel-home'
 ): RemoteKernelPaths {
+  if (!/^[A-Za-z0-9._-]+$/.test(homeDirName) || homeDirName === '.' || homeDirName === '..') {
+    throw new Error(`Invalid remote kernel home directory name: ${homeDirName}`)
+  }
   const kernelRoot = posix.join(root, 'kernel')
   const directory = posix.join(kernelRoot, phiVersion, kernel.sha256)
   return {
@@ -40,8 +44,8 @@ export function remoteKernelPaths(
     stagingKernel: posix.join(directory, `.${kernel.name}.${kernel.sha256}.staging`),
     stagingNative: posix.join(directory, `.${native.name}.${native.sha256}.staging`),
     readyMarker: deploymentReadyMarkerPath(directory),
-    home: posix.join(root, 'kernel-home'),
-    agentDir: posix.join(root, 'kernel-home', 'agent')
+    home: posix.join(root, homeDirName),
+    agentDir: posix.join(root, homeDirName, 'agent')
   }
 }
 

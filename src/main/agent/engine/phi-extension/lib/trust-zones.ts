@@ -196,9 +196,10 @@ export function collectManagedRuntimeSubdirs(agentDir?: string, home = homedir()
   if (effectiveAgentDir) {
     const normalizedAgentDir = resolve(effectiveAgentDir)
     addRoot(join(normalizedAgentDir, 'runtime'))
+    const parentDirName = basename(dirname(normalizedAgentDir))
     if (
       basename(normalizedAgentDir) === 'agent' &&
-      basename(dirname(normalizedAgentDir)) === 'kernel-home'
+      (parentDirName === 'kernel-home' || parentDirName === 'kernel-home-dev')
     ) {
       addRoot(dirname(dirname(normalizedAgentDir)))
     }
@@ -276,7 +277,10 @@ function isInsidePhiAgentRoot(
   home: string
 ): string | undefined {
   const candidates = [join(home, '.phi')]
-  if (agentDir) candidates.push(resolve(agentDir))
+  const effectiveAgentDir = agentDir || process.env.PI_CODING_AGENT_DIR
+  if (effectiveAgentDir && effectiveAgentDir.trim().length > 0) {
+    candidates.push(resolve(effectiveAgentDir))
+  }
   for (const candidate of candidates) {
     const canonicalRoot = (() => {
       try {

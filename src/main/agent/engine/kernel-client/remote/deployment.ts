@@ -110,7 +110,7 @@ export async function ensureRemoteKernelDeployment(
 ): Promise<RemoteKernelDeployment> {
   assertRuntimeRoot(options.runtimeRoot)
   assertLinuxX64Glibc(options.runtimeHost.capabilities())
-  const key = `${options.uploadOptions?.hostKey ?? ''}\0${options.runtimeRoot}\0${options.buildDirectory}`
+  const key = `${options.uploadOptions?.hostKey ?? ''}\0${options.runtimeRoot}\0${options.buildDirectory}\0${options.homeDirName ?? 'kernel-home'}`
   return withDeploymentLock(key, options.signal, () => deploy(options))
 }
 
@@ -291,7 +291,8 @@ async function deploy(options: RemoteKernelDeploymentOptions): Promise<RemoteKer
     options.runtimeRoot,
     build.manifest.phiVersion,
     build.kernel,
-    build.native
+    build.native,
+    options.homeDirName
   )
   const count = { value: 0 }
   options.onProgress?.({ phase: 'checking' })
