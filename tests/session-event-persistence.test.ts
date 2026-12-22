@@ -1080,3 +1080,46 @@ test('persistFailedCompaction redacts secrets in persisted errorMessage', () => 
   assert.ok(stored)
   assert.doesNotMatch(String(stored.event.errorMessage ?? ''), /secret_token_1234567890/)
 })
+
+test('persistAssistantMessageEnd strips forged extra fields and invalid providerError objects before forwarding', () => {
+  const f = harness()
+  const currentRun = run()
+
+  const forwardedWithExtra = persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'error',
+        errorMessage: 'Model request failed',
+        providerError: {
+          kind: 'billing',
+          provider: 'bad\ninjected',
+          extraSecret: 'sk-leak1234567890'
+        }
+      }
+    }),
+    f.deps
+  ) as { message?: { providerError?: Record<string, unknown> } }
+
+  assert.deepEqual(forwardedWithExtra.message?.providerError, { kind: 'billing' })
+
+  const forwardedWithGarbage = persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'error',
+        providerError: {
+          kind: 'not_a_valid_kind',
+          injected: 'secret'
+        }
+      }
+    }),
+    f.deps
+  ) as { message?: Record<string, unknown> }
+
+  assert.equal('providerError' in (forwardedWithGarbage.message ?? {}), false)
+})

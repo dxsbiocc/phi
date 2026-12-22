@@ -17,6 +17,8 @@ export function findEquivalentErrorMessageIndex(
     (item) =>
       item.id !== options.exceptId &&
       item.role === 'error' &&
+      !item.noticeKind &&
+      !item.olderKernelBusy &&
       item.runId === options.runId &&
       normalizedErrorText(item.content) === normalized
   )

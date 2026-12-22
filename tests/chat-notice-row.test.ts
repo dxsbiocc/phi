@@ -282,3 +282,41 @@ test('context_maintenance_notice redacts inline secrets from historical noticeTe
   assert.doesNotMatch(item.content, /eyJhbGciOiJIUzI1NiJ9/)
   assert.match(item.content, /Bearer \[redacted\]/)
 })
+
+test('equivalent error deduplication does not swallow a plain provider error into a noticeKind or olderKernelBusy card', async () => {
+  const { findEquivalentErrorMessageIndex, mergeEquivalentErrorDetail } = await import(
+    '../src/renderer/src/lib/chatErrorDeduplication'
+  )
+  const items: ChatItem[] = [
+    {
+      id: 'notice-1',
+      role: 'error',
+      runId: 'run-dedup-1',
+      noticeKind: 'runtime_failure',
+      content: 'Model request failed'
+    },
+    {
+      id: 'busy-1',
+      role: 'error',
+      runId: 'run-dedup-1',
+      olderKernelBusy: { pid: 123, startedAt: '2026-01-01T00:00:00Z' } as never,
+      content: 'Model request failed'
+    }
+  ]
+
+  assert.equal(
+    findEquivalentErrorMessageIndex(items, 'Model request failed', { runId: 'run-dedup-1' }),
+    -1
+  )
+  assert.equal(
+    mergeEquivalentErrorDetail(
+      items,
+      'Model request failed',
+      { kind: 'billing', provider: 'deepseek', httpStatus: 402 },
+      { runId: 'run-dedup-1' }
+    ),
+    false
+  )
+  assert.equal('providerError' in items[0], false)
+  assert.equal('providerError' in items[1], false)
+})

@@ -479,21 +479,41 @@ function recomputeFinalDeliverables(run: SessionEventPersistenceRun): void {
   }
 }
 
+function rawProviderErrorMatches(
+  raw: unknown,
+  canonical: ProviderErrorDetail | undefined
+): boolean {
+  if (canonical === undefined) return raw === undefined
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const record = raw as Record<string, unknown>
+  if (Object.keys(record).length !== Object.keys(canonical).length) return false
+  return (
+    record.kind === canonical.kind &&
+    record.provider === canonical.provider &&
+    record.model === canonical.model &&
+    record.httpStatus === canonical.httpStatus
+  )
+}
+
 function sanitizeErrorAssistantMessage(
   assistantMessage: Record<string, unknown>,
   rawError: string | undefined,
   redactedError: string,
-  parsedProviderError: ProviderErrorDetail | undefined,
   providerError: ProviderErrorDetail | undefined
 ): Record<string, unknown> | undefined {
   const needsRedactedError = rawError !== undefined && redactedError !== rawError
-  const needsProviderError = Boolean(providerError && providerError !== parsedProviderError)
+  const needsProviderError =
+    ('providerError' in assistantMessage || providerError !== undefined) &&
+    !rawProviderErrorMatches(assistantMessage.providerError, providerError)
   const hasClassificationMessage = 'errorClassificationMessage' in assistantMessage
   if (!needsRedactedError && !needsProviderError && !hasClassificationMessage) return undefined
   const sanitized = { ...assistantMessage }
   delete sanitized.errorClassificationMessage
   if (needsRedactedError) sanitized.errorMessage = redactedError
-  if (needsProviderError) sanitized.providerError = providerError
+  if (needsProviderError) {
+    if (providerError) sanitized.providerError = providerError
+    else delete sanitized.providerError
+  }
   return sanitized
 }
 
@@ -535,7 +555,6 @@ function persistAssistantMessageEnd(
         assistantMessage,
         rawError,
         errorMessage,
-        parsedProviderError,
         providerError
       )
       return sanitizedMessage
