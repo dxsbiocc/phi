@@ -68,9 +68,15 @@ export function resolveAgentUserInteraction(
   cancelled = false,
   senderId?: number
 ): void {
+  if (typeof requestId !== 'string' || requestId.length === 0) return
   const pending = pendingInteractions.get(requestId)
   if (!pending || (senderId !== undefined && pending.senderId !== senderId)) return
-  pending.settle({ ...response, requestId, cancelled })
+  const safeObj =
+    typeof response === 'object' && response !== null && !Array.isArray(response)
+      ? response
+      : ({ requestId, answers: [] } as AgentUserInteractionResponse)
+  const answers = Array.isArray(safeObj.answers) ? safeObj.answers : []
+  pending.settle({ ...safeObj, answers, requestId, cancelled })
 }
 
 export function hasPendingAgentUserInteractions(sessionId: string): boolean {

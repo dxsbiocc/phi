@@ -2,16 +2,19 @@ import {
   A2UI_MAX_DATA_MODEL_DEPTH,
   A2UI_MAX_DATA_MODEL_KEYS,
   A2UI_MAX_DEPTH,
+  A2UI_MAX_FALLBACK_TEXT_LENGTH,
   A2UI_MAX_NODES,
   A2UI_MAX_TABLE_ROWS,
   A2UI_MAX_TABS,
   A2UI_MAX_TEXT_LENGTH,
+  A2UI_MAX_USER_INPUT_LENGTH,
   containsForbiddenHtmlOrScript,
   isForbiddenA2UIKey,
   isPlainA2UIRecord,
   isSafeA2UIIdentifier,
   isSafeA2UIPath,
   isSafeA2UIText,
+  isSafeA2UIUserText,
   SAFE_PATH_SEGMENT_RE,
   type A2UIDataModel,
   type A2UINode,
@@ -124,6 +127,49 @@ export type A2UITreeAuditState = {
   interactiveCount: number
   actionIds: Set<string>
   bindPaths: string[]
+}
+
+function pushPrecheckChildren(
+  rec: Record<string, unknown>,
+  nextDepth: number,
+  maxChildren: number,
+  stack: Array<{ node: unknown; depth: number }>
+): boolean {
+  if (Array.isArray(rec.children)) {
+    if (rec.children.length > maxChildren) return false
+    for (const child of rec.children) stack.push({ node: child, depth: nextDepth })
+  }
+  if (!Array.isArray(rec.items)) return true
+  if (rec.items.length > A2UI_MAX_TABS + 2) return false
+  for (const tab of rec.items) {
+    if (!isPlainA2UIRecord(tab) || !Array.isArray(tab.children)) continue
+    if (tab.children.length > maxChildren) return false
+    for (const child of tab.children) stack.push({ node: child, depth: nextDepth })
+  }
+  return true
+}
+
+/**
+ * Iterative $O(1)$-stack precheck preventing recursive `z.lazy()` stack overflow
+ * on deeply nested or circular untrusted payloads while allowing `.superRefine`
+ * to emit human-readable boundary diagnostics at `MAX_DEPTH + 1` / `MAX_NODES + 1`.
+ */
+export function withinA2UITreePrecheckBounds(rawRoot: unknown): boolean {
+  if (!isPlainA2UIRecord(rawRoot)) return false
+  const stack: Array<{ node: unknown; depth: number }> = [{ node: rawRoot, depth: 1 }]
+  let count = 0
+  const maxPrecheckDepth = A2UI_MAX_DEPTH + 2
+  const maxPrecheckNodes = A2UI_MAX_NODES + 4
+  while (stack.length > 0) {
+    const current = stack.pop()!
+    count += 1
+    if (count > maxPrecheckNodes || current.depth > maxPrecheckDepth) return false
+    if (!isPlainA2UIRecord(current.node)) continue
+    if (!pushPrecheckChildren(current.node, current.depth + 1, maxPrecheckNodes, stack)) {
+      return false
+    }
+  }
+  return true
 }
 
 export function hasA2UIBindPathConflict(existing: readonly string[], candidate: string): boolean {
@@ -302,15 +348,21 @@ function parseA2UINodeTree(
   return auditErr ? { ok: false, reason: auditErr } : leafRes
 }
 
-function validateDataModelArray(value: readonly unknown[]): string | null {
+function isValidStringLeaf(item: string, allowUserMarkup: boolean): boolean {
+  if (allowUserMarkup) return isSafeA2UIUserText(item, A2UI_MAX_USER_INPUT_LENGTH)
+  return item.length <= A2UI_MAX_TEXT_LENGTH && !containsForbiddenHtmlOrScript(item)
+}
+
+function validateDataModelArray(
+  value: readonly unknown[],
+  allowUserMarkup: boolean
+): string | null {
   if (value.length > A2UI_MAX_TABLE_ROWS) return 'Array exceeds max items in dataModel'
   for (const item of value) {
     if (typeof item === 'number') {
       if (!Number.isFinite(item)) return 'Non-finite number in dataModel array'
     } else if (typeof item === 'string') {
-      if (item.length > A2UI_MAX_TEXT_LENGTH || containsForbiddenHtmlOrScript(item)) {
-        return 'Invalid string item in dataModel array'
-      }
+      if (!isValidStringLeaf(item, allowUserMarkup)) return 'Invalid string item in dataModel array'
     } else {
       return 'dataModel arrays may contain only strings or finite numbers'
     }
@@ -321,22 +373,23 @@ function validateDataModelArray(value: readonly unknown[]): string | null {
 function validateDataModelValue(
   value: unknown,
   depth: number,
-  state: { keyCount: number }
+  state: { keyCount: number },
+  allowUserMarkup: boolean
 ): string | null {
   if (value === null || typeof value === 'boolean') return null
   if (typeof value === 'number') return Number.isFinite(value) ? null : 'Non-finite number'
   if (typeof value === 'string') {
-    if (value.length > A2UI_MAX_TEXT_LENGTH) return 'String exceeds max length in dataModel'
-    return containsForbiddenHtmlOrScript(value) ? 'Forbidden HTML or script in dataModel' : null
+    return isValidStringLeaf(value, allowUserMarkup) ? null : 'Invalid string in dataModel'
   }
-  if (Array.isArray(value)) return validateDataModelArray(value)
-  return validateA2UIDataModelRecord(value, depth, state)
+  if (Array.isArray(value)) return validateDataModelArray(value, allowUserMarkup)
+  return validateDataModelRecordInternal(value, depth, state, allowUserMarkup)
 }
 
-export function validateA2UIDataModelRecord(
+function validateDataModelRecordInternal(
   value: unknown,
-  depth = 1,
-  state: { keyCount: number } = { keyCount: 0 }
+  depth: number,
+  state: { keyCount: number },
+  allowUserMarkup: boolean
 ): string | null {
   if (!isPlainA2UIRecord(value)) {
     return 'dataModel must contain only plain objects and scalar/array leaves'
@@ -348,10 +401,26 @@ export function validateA2UIDataModelRecord(
     }
     state.keyCount += 1
     if (state.keyCount > A2UI_MAX_DATA_MODEL_KEYS) return 'dataModel exceeds max key count'
-    const childErr = validateDataModelValue(value[key], depth + 1, state)
+    const childErr = validateDataModelValue(value[key], depth + 1, state, allowUserMarkup)
     if (childErr) return childErr
   }
   return null
+}
+
+export function validateA2UIDataModelRecord(
+  value: unknown,
+  depth = 1,
+  state: { keyCount: number } = { keyCount: 0 }
+): string | null {
+  return validateDataModelRecordInternal(value, depth, state, false)
+}
+
+export function validateA2UIUserDataModelRecord(
+  value: unknown,
+  depth = 1,
+  state: { keyCount: number } = { keyCount: 0 }
+): string | null {
+  return validateDataModelRecordInternal(value, depth, state, true)
 }
 
 export function parseA2UISurfacePayload(
@@ -399,7 +468,7 @@ function parseReceiptEntry(raw: unknown): A2UIReceiptEntry | null {
     typeof raw.path !== 'string' ||
     !isSafeA2UIPath(raw.path) ||
     !isSafeA2UIText(raw.label, true) ||
-    !isSafeA2UIText(raw.value, false)
+    !isSafeA2UIUserText(raw.value, A2UI_MAX_USER_INPUT_LENGTH)
   ) {
     return null
   }
@@ -414,7 +483,7 @@ function isReceiptEnvelopeValid(raw: Record<string, unknown>): boolean {
     isOptIdentifier(raw.actionId) &&
     isOptSafeText(raw.actionLabel) &&
     (raw.fallbackText === undefined ||
-      (typeof raw.fallbackText === 'string' && raw.fallbackText.length <= 4000)) &&
+      isSafeA2UIUserText(raw.fallbackText, A2UI_MAX_FALLBACK_TEXT_LENGTH)) &&
     Array.isArray(raw.entries) &&
     raw.entries.length <= A2UI_MAX_NODES
   )

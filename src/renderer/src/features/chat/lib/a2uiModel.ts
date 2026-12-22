@@ -15,8 +15,9 @@ import type {
 } from '../../../../../shared/a2uiTypes'
 import { isRecord } from '../../../../../shared/guards'
 import {
-  A2UI_MAX_TEXT_LENGTH as MAX_TEXT_LENGTH,
+  A2UI_MAX_USER_INPUT_LENGTH,
   isForbiddenA2UIKey,
+  isSafeA2UIDecimalString,
   isSafeA2UIPath
 } from '../../../../../shared/kernel-protocol/a2ui-guards'
 import {
@@ -30,6 +31,7 @@ export type A2UIFieldError =
   | { code: 'invalid_number' }
   | { code: 'min'; min: number }
   | { code: 'max'; max: number }
+  | { code: 'max_length'; max: number }
   | { code: 'max_select'; max: number }
 
 export type A2UIValidationOutcome = {
@@ -37,6 +39,7 @@ export type A2UIValidationOutcome = {
   errorsByPath: Record<string, A2UIFieldError>
   firstInvalidTab?: { tabsPathKey: string; tabId: string }
   firstInvalidTabs?: Record<string, string>
+  firstInvalidSections?: Record<string, boolean>
 }
 
 export function formatA2UIFieldError(error: A2UIFieldError | undefined): string | undefined {
@@ -50,6 +53,8 @@ export function formatA2UIFieldError(error: A2UIFieldError | undefined): string 
       return chatCopy.a2uiNumberMinValue(error.min)
     case 'max':
       return chatCopy.a2uiNumberMaxValue(error.max)
+    case 'max_length':
+      return chatCopy.a2uiTextMaxLengthValue(error.max)
     case 'max_select':
       return chatCopy.a2uiMaxSelectValue(error.max)
   }
@@ -133,7 +138,11 @@ function sanitizeSelectValue(node: A2UISelectNode, existing: unknown): string {
   return node.options[0]?.value ?? ''
 }
 
-function sanitizeAllowedStringList(existing: unknown, allowed: ReadonlySet<string>): string[] {
+function sanitizeAllowedStringList(
+  existing: unknown,
+  allowed: ReadonlySet<string>,
+  maxSelect?: number
+): string[] {
   if (!Array.isArray(existing)) return []
   const seen = new Set<string>()
   const result: string[] = []
@@ -142,6 +151,7 @@ function sanitizeAllowedStringList(existing: unknown, allowed: ReadonlySet<strin
     if (allowed.has(str) && !seen.has(str)) {
       seen.add(str)
       result.push(str)
+      if (maxSelect !== undefined && result.length >= maxSelect) break
     }
   }
   return result
@@ -151,18 +161,30 @@ function stepDecimalPlaces(step: number): number {
   const text = String(step)
   const expIdx = text.indexOf('e-')
   if (expIdx >= 0) {
-    return Math.min(6, Math.max(0, Number(text.slice(expIdx + 2)) || 0))
+    return Math.min(8, Math.max(0, Number(text.slice(expIdx + 2)) || 0))
   }
   const dotIdx = text.indexOf('.')
-  return dotIdx >= 0 ? Math.min(6, text.length - dotIdx - 1) : 0
+  return dotIdx >= 0 ? Math.min(8, text.length - dotIdx - 1) : 0
+}
+
+function parseExplicitNumericInput(existing: unknown): number | null {
+  if (typeof existing === 'number') return Number.isFinite(existing) ? existing : null
+  if (typeof existing === 'string' && isSafeA2UIDecimalString(existing)) {
+    const parsed = Number(existing.trim())
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
 }
 
 export function sanitizeSliderValue(node: A2UISliderNode, existing: unknown): number {
-  const num = typeof existing === 'number' ? existing : Number(existing)
-  if (!Number.isFinite(num)) return node.min
+  const num = parseExplicitNumericInput(existing)
+  if (num === null) return node.min
   const clamped = Math.min(node.max, Math.max(node.min, num))
+  const stepped =
+    node.step > 0 ? node.min + Math.round((clamped - node.min) / node.step) * node.step : clamped
+  const bounded = Math.min(node.max, Math.max(node.min, stepped))
   const decimals = Math.max(stepDecimalPlaces(node.step), stepDecimalPlaces(node.min))
-  return decimals > 0 ? Number(clamped.toFixed(decimals)) : clamped
+  return decimals > 0 ? Number(bounded.toFixed(decimals)) : bounded
 }
 
 function normalizeInitialBoundValue(node: A2UINode, existing: unknown): A2UIDataValue | undefined {
@@ -172,7 +194,11 @@ function normalizeInitialBoundValue(node: A2UINode, existing: unknown): A2UIData
     case 'CheckboxGroup':
       return sanitizeAllowedStringList(existing, new Set(node.options.map((o) => o.value)))
     case 'SelectableTable':
-      return sanitizeAllowedStringList(existing, new Set(node.rows.map((r) => r.id)))
+      return sanitizeAllowedStringList(
+        existing,
+        new Set(node.rows.map((r) => r.id)),
+        node.maxSelect
+      )
     case 'Slider':
       return sanitizeSliderValue(node, existing)
     case 'Select':
@@ -224,13 +250,17 @@ export function evaluateA2UIVisibleWhen(
 }
 
 function validateTextFieldValue(node: A2UITextFieldNode, raw: unknown): A2UIFieldError | undefined {
-  const text = raw === undefined || raw === null ? '' : String(raw).trim()
+  const rawStr = raw === undefined || raw === null ? '' : String(raw)
+  if (rawStr.length > A2UI_MAX_USER_INPUT_LENGTH) {
+    return { code: 'max_length', max: A2UI_MAX_USER_INPUT_LENGTH }
+  }
+  const text = rawStr.trim()
   if (text.length === 0) {
     return node.required ? { code: 'required' } : undefined
   }
   if (node.inputType === 'number') {
-    const num = typeof raw === 'number' ? raw : Number(text)
-    if (!Number.isFinite(num)) return { code: 'invalid_number' }
+    const num = parseExplicitNumericInput(raw)
+    if (num === null) return { code: 'invalid_number' }
     if (node.min !== undefined && num < node.min) return { code: 'min', min: node.min }
     if (node.max !== undefined && num > node.max) return { code: 'max', max: node.max }
   }
@@ -240,8 +270,7 @@ function validateTextFieldValue(node: A2UITextFieldNode, raw: unknown): A2UIFiel
 function validateSelectNodeValue(node: A2UISelectNode, raw: unknown): A2UIFieldError | undefined {
   const str = typeof raw === 'string' ? raw.trim() : ''
   const isValidOption = str.length > 0 && node.options.some((opt) => opt.value === str)
-  if (node.required && !isValidOption) return { code: 'required' }
-  return undefined
+  return node.required && !isValidOption ? { code: 'required' } : undefined
 }
 
 function validateCheckboxGroupValue(
@@ -282,25 +311,39 @@ function validateInputNode(node: A2UINode, model: A2UIDataModel): A2UIFieldError
 }
 
 type EnclosingTabRef = { tabsPathKey: string; tabId: string }
+type WalkAncestors = {
+  tabs: readonly EnclosingTabRef[]
+  sections: readonly string[]
+}
 
 function walkVisibleNodes(
   node: A2UINode,
   model: A2UIDataModel,
   nodeKey: string,
-  enclosingTabs: readonly EnclosingTabRef[],
-  onVisibleNode: (n: A2UINode, tabs: readonly EnclosingTabRef[]) => void
+  ancestors: WalkAncestors,
+  onVisibleNode: (n: A2UINode, anc: WalkAncestors) => void
 ): void {
   if (!evaluateA2UIVisibleWhen(node.visibleWhen, model)) return
-  onVisibleNode(node, enclosingTabs)
-  if (node.type === 'Stack' || node.type === 'Section') {
+  onVisibleNode(node, ancestors)
+  if (node.type === 'Stack') {
     node.children.forEach((child, idx) =>
-      walkVisibleNodes(child, model, `${nodeKey}.${idx}`, enclosingTabs, onVisibleNode)
+      walkVisibleNodes(child, model, `${nodeKey}.${idx}`, ancestors, onVisibleNode)
+    )
+  } else if (node.type === 'Section') {
+    const nextAnc: WalkAncestors = node.collapsible
+      ? { ...ancestors, sections: [...ancestors.sections, nodeKey] }
+      : ancestors
+    node.children.forEach((child, idx) =>
+      walkVisibleNodes(child, model, `${nodeKey}.${idx}`, nextAnc, onVisibleNode)
     )
   } else if (node.type === 'Tabs') {
     node.items.forEach((tab) => {
-      const nextTabs = [...enclosingTabs, { tabsPathKey: nodeKey, tabId: tab.id }]
+      const nextAnc: WalkAncestors = {
+        ...ancestors,
+        tabs: [...ancestors.tabs, { tabsPathKey: nodeKey, tabId: tab.id }]
+      }
       tab.children.forEach((child, idx) =>
-        walkVisibleNodes(child, model, `${nodeKey}.${tab.id}.${idx}`, nextTabs, onVisibleNode)
+        walkVisibleNodes(child, model, `${nodeKey}.${tab.id}.${idx}`, nextAnc, onVisibleNode)
       )
     })
   }
@@ -312,31 +355,75 @@ export function validateVisibleA2UISurface(
 ): A2UIValidationOutcome {
   const errorsByPath: Record<string, A2UIFieldError> = {}
   let firstInvalidTabChain: readonly EnclosingTabRef[] | undefined
-  walkVisibleNodes(surface.root, model, 'root', [], (node, tabChain) => {
-    if (!('bindPath' in node)) return
-    const err = validateInputNode(node, model)
-    if (!err) return
-    errorsByPath[node.bindPath] = err
-    if (!firstInvalidTabChain && tabChain.length > 0) firstInvalidTabChain = tabChain
-  })
+  const invalidSectionKeys = new Set<string>()
+  walkVisibleNodes(
+    surface.root,
+    model,
+    'root',
+    { tabs: [], sections: [] },
+    (node, { tabs, sections }) => {
+      if (!('bindPath' in node)) return
+      const err = validateInputNode(node, model)
+      if (!err) return
+      errorsByPath[node.bindPath] = err
+      if (!firstInvalidTabChain && tabs.length > 0) firstInvalidTabChain = tabs
+      for (const secKey of sections) invalidSectionKeys.add(secKey)
+    }
+  )
   const firstInvalidTabs = firstInvalidTabChain
     ? Object.fromEntries(firstInvalidTabChain.map((t) => [t.tabsPathKey, t.tabId]))
     : undefined
+  const firstInvalidSections =
+    invalidSectionKeys.size > 0
+      ? Object.fromEntries([...invalidSectionKeys].map((k) => [k, true]))
+      : undefined
   const leafTab = firstInvalidTabChain?.at(-1)
   return {
     valid: Object.keys(errorsByPath).length === 0,
     errorsByPath,
     ...(leafTab ? { firstInvalidTab: leafTab } : {}),
-    ...(firstInvalidTabs ? { firstInvalidTabs } : {})
+    ...(firstInvalidTabs ? { firstInvalidTabs } : {}),
+    ...(firstInvalidSections ? { firstInvalidSections } : {})
   }
 }
 
+/**
+ * Checks whether the currently active tab(s) and expanded collapsible section(s)
+ * display at least one non-cancel submit Button so the user is never stranded without
+ * an actionable submit button on the currently open tab.
+ */
+export function hasReachableA2UISubmitButton(
+  surface: A2UISurfacePayload,
+  model: A2UIDataModel,
+  activeTabsByKey: Record<string, string> = {},
+  expandedSectionsByKey: Record<string, boolean> = {}
+): boolean {
+  function scanRendered(node: A2UINode, nodeKey: string): boolean {
+    if (!evaluateA2UIVisibleWhen(node.visibleWhen, model)) return false
+    if (node.type === 'Button') return node.actionId !== 'cancel'
+    if (node.type === 'Stack') {
+      return node.children.some((child, idx) => scanRendered(child, `${nodeKey}.${idx}`))
+    }
+    if (node.type === 'Section') {
+      const isExpanded = expandedSectionsByKey[nodeKey] ?? node.defaultExpanded ?? true
+      if (node.collapsible && !isExpanded) return false
+      return node.children.some((child, idx) => scanRendered(child, `${nodeKey}.${idx}`))
+    }
+    if (node.type === 'Tabs') {
+      const controlledId = activeTabsByKey[nodeKey]
+      const activeTab = node.items.find((item) => item.id === controlledId) ?? node.items[0]
+      if (!activeTab) return false
+      return activeTab.children.some((child, idx) =>
+        scanRendered(child, `${nodeKey}.${activeTab.id}.${idx}`)
+      )
+    }
+    return false
+  }
+  return scanRendered(surface.root, 'root')
+}
+
 export function hasVisibleA2UIButtons(surface: A2UISurfacePayload, model: A2UIDataModel): boolean {
-  let found = false
-  walkVisibleNodes(surface.root, model, 'root', [], (node) => {
-    if (node.type === 'Button') found = true
-  })
-  return found
+  return hasReachableA2UISubmitButton(surface, model)
 }
 
 function optionLabelsFor(
@@ -345,15 +432,19 @@ function optionLabelsFor(
 ): string {
   const byVal = new Map(options.map((opt) => [opt.value, opt.label]))
   const labels = selectedValues.map((val) => byVal.get(String(val)) ?? String(val))
-  return labels.length > 0 ? labels.join(', ').slice(0, MAX_TEXT_LENGTH) : '—'
+  return labels.length > 0 ? labels.join(', ').slice(0, A2UI_MAX_USER_INPUT_LENGTH) : '—'
 }
 
 function normalizeNumberFieldValue(raw: unknown): A2UIDataValue {
-  if (typeof raw === 'number' && Number.isFinite(raw)) return raw
-  const trimmed = typeof raw === 'string' ? raw.trim() : ''
-  if (trimmed.length === 0) return null
-  const parsed = Number(trimmed)
-  return Number.isFinite(parsed) ? parsed : trimmed
+  const parsed = parseExplicitNumericInput(raw)
+  if (parsed !== null) return parsed
+  const trimmed = typeof raw === 'string' ? raw.replace(/\0/gu, '').trim() : ''
+  return trimmed.length === 0 ? null : trimmed.slice(0, A2UI_MAX_USER_INPUT_LENGTH)
+}
+
+function sanitizeUserTextValue(raw: unknown): string {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return ''
+  return String(raw).replace(/\0/gu, '').slice(0, A2UI_MAX_USER_INPUT_LENGTH)
 }
 
 function formatVisibleNodeValue(node: A2UINode, raw: unknown): A2UIDataValue {
@@ -361,13 +452,11 @@ function formatVisibleNodeValue(node: A2UINode, raw: unknown): A2UIDataValue {
     case 'TextField':
       return node.inputType === 'number'
         ? normalizeNumberFieldValue(raw)
-        : typeof raw === 'string' || typeof raw === 'number'
-          ? String(raw)
-          : ''
+        : sanitizeUserTextValue(raw)
     case 'CheckboxGroup':
       return sanitizeAllowedStringList(raw, new Set(node.options.map((o) => o.value)))
     case 'SelectableTable':
-      return sanitizeAllowedStringList(raw, new Set(node.rows.map((r) => r.id)))
+      return sanitizeAllowedStringList(raw, new Set(node.rows.map((r) => r.id)), node.maxSelect)
     case 'Select':
       return typeof raw === 'string' && node.options.some((opt) => opt.value === raw) ? raw : ''
     case 'Switch':
@@ -380,9 +469,7 @@ function formatVisibleNodeValue(node: A2UINode, raw: unknown): A2UIDataValue {
 }
 
 function formatReceiptValueForNode(node: A2UINode, value: A2UIDataValue): string {
-  if (node.type === 'Select') {
-    return optionLabelsFor(node.options, value ? [value] : [])
-  }
+  if (node.type === 'Select') return optionLabelsFor(node.options, value ? [value] : [])
   if (node.type === 'CheckboxGroup') {
     return optionLabelsFor(node.options, Array.isArray(value) ? value : [])
   }
@@ -390,10 +477,10 @@ function formatReceiptValueForNode(node: A2UINode, value: A2UIDataValue): string
     return node.unit ? `${String(value)} ${node.unit}` : String(value)
   }
   if (Array.isArray(value)) {
-    return value.length > 0 ? value.join(', ').slice(0, MAX_TEXT_LENGTH) : '—'
+    return value.length > 0 ? value.join(', ').slice(0, A2UI_MAX_USER_INPUT_LENGTH) : '—'
   }
   if (value === null || value === '') return '—'
-  return String(value).slice(0, MAX_TEXT_LENGTH)
+  return String(value).replace(/\0/gu, '').slice(0, A2UI_MAX_USER_INPUT_LENGTH)
 }
 
 export function buildA2UISubmissionPayload(
@@ -402,7 +489,7 @@ export function buildA2UISubmissionPayload(
 ): { dataModel: A2UIDataModel; summaryEntries: A2UIReceiptEntry[] } {
   let pruned: A2UIDataModel = {}
   const summaryEntries: A2UIReceiptEntry[] = []
-  walkVisibleNodes(surface.root, draftModel, 'root', [], (node) => {
+  walkVisibleNodes(surface.root, draftModel, 'root', { tabs: [], sections: [] }, (node) => {
     if (!('bindPath' in node)) return
     const normalized = formatVisibleNodeValue(node, getA2UIDataValue(draftModel, node.bindPath))
     pruned = setA2UIDataValue(pruned, node.bindPath, normalized)
@@ -416,38 +503,7 @@ export function buildA2UISubmissionPayload(
   return { dataModel: pruned, summaryEntries }
 }
 
-function sanitizePlainPreview(value: unknown, maxLen = 180): string {
-  if (typeof value !== 'string') return ''
-  return value
-    .replace(/<[^>]*>/gu, '')
-    .replace(/\s+/gu, ' ')
-    .trim()
-    .slice(0, maxLen)
-}
-
-export function summarizeDegradedA2UIPayload(raw: unknown): {
-  title: string
-  lines: string[]
-} {
-  if (!isRecord(raw)) return { title: chatCopy.interactiveFormNeeded, lines: [] }
-  const title = sanitizePlainPreview(raw.title, 120) || chatCopy.interactiveFormNeeded
-  const lines: string[] = []
-  const desc = sanitizePlainPreview(raw.description, 240)
-  if (desc) lines.push(desc)
-  const queue: unknown[] = isRecord(raw.root) ? [raw.root] : []
-  while (queue.length > 0 && lines.length < 12) {
-    const current = queue.shift()
-    if (!isRecord(current)) continue
-    const label =
-      sanitizePlainPreview(current.label, 100) ||
-      sanitizePlainPreview(current.title, 100) ||
-      sanitizePlainPreview(current.text, 140)
-    if (label && label !== title && !lines.includes(label)) lines.push(`• ${label}`)
-    if (Array.isArray(current.children)) queue.push(...current.children.slice(0, 16))
-    if (Array.isArray(current.items)) queue.push(...current.items.slice(0, 8))
-  }
-  return { title, lines }
-}
+export { summarizeDegradedA2UIPayload } from './a2uiDraftCache'
 
 /** Validates a2ui_receipt tool details in the renderer without loading Zod at startup. */
 export function parseA2UIReceiptDetails(raw: unknown): A2UIReceiptDetails | undefined {
@@ -464,6 +520,7 @@ export type A2UISurfaceDraftState = {
   dataModel: A2UIDataModel
   errorsByPath: Record<string, A2UIFieldError>
   activeTabsByKey: Record<string, string>
+  expandedSectionsByKey: Record<string, boolean>
   hasSubmittedAttempt: boolean
 }
 
@@ -476,6 +533,7 @@ export function createA2UISurfaceDraft(
     dataModel: buildInitialA2UIDataModel(surface),
     errorsByPath: {},
     activeTabsByKey: {},
+    expandedSectionsByKey: {},
     hasSubmittedAttempt: false
   }
 }
@@ -522,6 +580,20 @@ export function reduceA2UITabChange(
   }
 }
 
+export function reduceA2UISectionToggle(
+  draft: A2UISurfaceDraftState,
+  sectionKey: string,
+  expanded: boolean
+): A2UISurfaceDraftState {
+  return {
+    ...draft,
+    expandedSectionsByKey: {
+      ...draft.expandedSectionsByKey,
+      [sectionKey]: expanded
+    }
+  }
+}
+
 export type A2UIButtonActionEvaluation =
   | { kind: 'cancel' }
   | { kind: 'invalid'; nextDraft: A2UISurfaceDraftState }
@@ -552,7 +624,10 @@ export function evaluateA2UIButtonAction(
           errorsByPath: outcome.errorsByPath,
           activeTabsByKey: outcome.firstInvalidTabs
             ? { ...draft.activeTabsByKey, ...outcome.firstInvalidTabs }
-            : draft.activeTabsByKey
+            : draft.activeTabsByKey,
+          expandedSectionsByKey: outcome.firstInvalidSections
+            ? { ...draft.expandedSectionsByKey, ...outcome.firstInvalidSections }
+            : draft.expandedSectionsByKey
         }
       }
     }

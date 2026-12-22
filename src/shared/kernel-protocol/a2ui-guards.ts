@@ -1,6 +1,8 @@
 export const A2UI_MAX_NODES = 40
 export const A2UI_MAX_DEPTH = 5
 export const A2UI_MAX_TEXT_LENGTH = 300
+export const A2UI_MAX_USER_INPUT_LENGTH = 2000
+export const A2UI_MAX_FALLBACK_TEXT_LENGTH = 4000
 export const A2UI_MAX_TABLE_ROWS = 100
 export const A2UI_MAX_TABLE_COLUMNS = 10
 export const A2UI_MAX_OPTIONS = 20
@@ -30,6 +32,7 @@ const HTML_TAG_OR_COMMENT_RE = /<!--|<\/?[a-zA-Z][a-zA-Z0-9:-]*(?:[\s/][^<>]*)?>
 const DANGEROUS_SCHEME_RE = /\b(?:javascript|vbscript)\s*:|data\s*:\s*text\/html/iu
 export const SAFE_PATH_SEGMENT_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u
 const SAFE_IDENTIFIER_RE = /^[A-Za-z0-9_.:-]{1,64}$/u
+const SCIENTIFIC_DECIMAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/iu
 
 export function isForbiddenA2UIKey(key: string): boolean {
   return FORBIDDEN_KEYS.has(key)
@@ -44,6 +47,19 @@ export function isSafeA2UIText(value: unknown, required = false): value is strin
   if (typeof value !== 'string' || value.length > A2UI_MAX_TEXT_LENGTH) return false
   if (required && value.trim().length === 0) return false
   return !containsForbiddenHtmlOrScript(value)
+}
+
+/** Validates user-authored text values (allows `<NA>`, `vector<int>`, file paths; bans null bytes). */
+export function isSafeA2UIUserText(
+  value: unknown,
+  maxLen = A2UI_MAX_USER_INPUT_LENGTH
+): value is string {
+  return typeof value === 'string' && value.length <= maxLen && !value.includes('\0')
+}
+
+export function isSafeA2UIDecimalString(value: string): boolean {
+  const trimmed = value.trim()
+  return trimmed.length > 0 && SCIENTIFIC_DECIMAL_RE.test(trimmed)
 }
 
 export function isSafeA2UIPath(path: string): boolean {

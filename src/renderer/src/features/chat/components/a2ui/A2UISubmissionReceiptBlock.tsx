@@ -29,8 +29,8 @@ function A2UIReceiptEntriesGrid({
         alignItems: 'baseline'
       }}
     >
-      {entries.map((entry) => (
-        <Box key={entry.path} sx={{ display: 'contents' }}>
+      {entries.map((entry, idx) => (
+        <Box key={`${entry.path}-${idx}`} sx={{ display: 'contents' }}>
           <Typography
             variant="caption"
             color="text.secondary"

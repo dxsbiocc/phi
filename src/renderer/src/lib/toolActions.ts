@@ -15,6 +15,11 @@ const COMMAND_TOOL_NAMES = new Set([
 const SEARCH_TOOL_NAMES = new Set(['search', 'web_search', 'file_search', 'grep', 'rg'])
 const WEB_TOOL_NAMES = new Set(['browser', 'open_url', 'fetch', 'web_fetch'])
 const PYTHON_TOOL_NAMES = new Set(['eval'])
+const INTERACTION_OR_UI_TOOL_NAMES = new Set([
+  'ask_user_question',
+  'ask_user_form',
+  'render_blocks'
+])
 
 function normalizedToolName(toolName: string): string {
   return toolName
@@ -29,6 +34,9 @@ function looksLikeUrl(value: string): boolean {
 
 export function toolActionKind(toolName: string, argsPreview = '', argsJson = ''): ToolActionKind {
   const name = normalizedToolName(toolName)
+  if (INTERACTION_OR_UI_TOOL_NAMES.has(name)) {
+    return 'generic'
+  }
   const preview = argsPreview.trim().toLowerCase()
   const args = argsJson.trim().toLowerCase()
   const isCommandTool =

@@ -448,6 +448,7 @@ export const chatEnglish = {
   a2uiInvalidNumber: 'Enter a valid number',
   a2uiNumberMinValue: (min: number) => `Must be at least ${min}`,
   a2uiNumberMaxValue: (max: number) => `Must be at most ${max}`,
+  a2uiTextMaxLengthValue: (max: number) => `Must be at most ${max} characters`,
   a2uiMaxSelectValue: (max: number) => `Select up to ${max}`,
   a2uiSelectedCountValue: (selected: number, max?: number) =>
     max !== undefined ? `${selected} / ${max} selected` : `${selected} selected`,

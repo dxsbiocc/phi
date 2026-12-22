@@ -5,6 +5,7 @@ import {
   reduceAgentEventState
 } from '../../../lib/agentEventReducer'
 import { isCoalescableAgentEvent } from './agentEventBatcher'
+import { clearCachedA2UIDrafts } from './a2uiDraftCache'
 import {
   agentEventBelongsToActiveSession,
   agentEventMaterializesActiveFreshSession
@@ -599,6 +600,7 @@ export function handleAgentUserInteractionRequest(
 
 export function handleAgentUserInteractionCancelled(deps: SessionEventBridgeDeps): void {
   deps.cancelTrustedOverlay('interaction')
+  clearCachedA2UIDrafts()
   pendingUserInteractionsBySession.clear()
   notifySessionEventListeners()
   const state = deps.store.getState()

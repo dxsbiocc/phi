@@ -1,16 +1,19 @@
 import { z } from 'zod'
 import {
   A2UI_MAX_DEPTH,
+  A2UI_MAX_FALLBACK_TEXT_LENGTH,
   A2UI_MAX_NODES,
   A2UI_MAX_OPTIONS,
   A2UI_MAX_TABLE_COLUMNS,
   A2UI_MAX_TABLE_ROWS,
   A2UI_MAX_TABS,
+  A2UI_MAX_USER_INPUT_LENGTH,
   a2uiPathSchema,
   a2uiSelectOptionSchema,
   a2uiTableColumnSchema,
   a2uiVisibleWhenSchema,
   finiteNumberSchema,
+  isSafeA2UIUserText,
   positiveFiniteNumberSchema,
   rawTableRowSchema,
   requiredSafeTextSchema,
@@ -29,7 +32,9 @@ import {
   hasA2UIBindPathConflict,
   parseA2UIReceiptDetailsStrict,
   parseA2UISurfacePayload,
-  validateA2UIDataModelRecord
+  validateA2UIDataModelRecord,
+  validateA2UIUserDataModelRecord,
+  withinA2UITreePrecheckBounds
 } from './a2ui-runtime-validation'
 
 export * from './a2ui-node-types'
@@ -37,8 +42,24 @@ export {
   hasA2UIBindPathConflict,
   parseA2UIReceiptDetailsStrict,
   parseA2UISurfacePayload,
-  validateA2UIDataModelRecord
+  validateA2UIDataModelRecord,
+  validateA2UIUserDataModelRecord,
+  withinA2UITreePrecheckBounds
 }
+
+const userTextValueSchema = z
+  .string()
+  .max(A2UI_MAX_USER_INPUT_LENGTH)
+  .refine((val) => isSafeA2UIUserText(val, A2UI_MAX_USER_INPUT_LENGTH), {
+    message: 'User input text must not contain null bytes or exceed max length'
+  })
+
+const fallbackTextValueSchema = z
+  .string()
+  .max(A2UI_MAX_FALLBACK_TEXT_LENGTH)
+  .refine((val) => isSafeA2UIUserText(val, A2UI_MAX_FALLBACK_TEXT_LENGTH), {
+    message: 'Fallback text must not contain null bytes or exceed max length'
+  })
 
 const textNodeObjectSchema = z
   .object({
@@ -304,6 +325,12 @@ const rawA2uiNodeSchema: z.ZodType<A2UINode> = z.lazy(() =>
   ])
 )
 
+const precheckedRootNodeSchema: z.ZodType<A2UINode> = z
+  .custom<unknown>(withinA2UITreePrecheckBounds, {
+    message: `A2UI surface exceeds maximum nesting depth (${A2UI_MAX_DEPTH}) or maximum node count (${A2UI_MAX_NODES})`
+  })
+  .pipe(rawA2uiNodeSchema)
+
 type TreeAuditState = {
   nodeCount: number
   maxDepthSeen: number
@@ -382,16 +409,18 @@ function auditA2UITree(
   }
 }
 
-export const a2uiNodeSchema: z.ZodType<A2UINode> = rawA2uiNodeSchema.superRefine((node, ctx) => {
-  const state: TreeAuditState = {
-    nodeCount: 0,
-    maxDepthSeen: 0,
-    interactiveCount: 0,
-    actionIds: new Set(),
-    bindPaths: []
+export const a2uiNodeSchema: z.ZodType<A2UINode> = precheckedRootNodeSchema.superRefine(
+  (node, ctx) => {
+    const state: TreeAuditState = {
+      nodeCount: 0,
+      maxDepthSeen: 0,
+      interactiveCount: 0,
+      actionIds: new Set(),
+      bindPaths: []
+    }
+    auditA2UITree(node, 1, [], state, ctx)
   }
-  auditA2UITree(node, 1, [], state, ctx)
-})
+)
 
 export const a2uiDataModelSchema: z.ZodType<A2UIDataModel> = z.custom<A2UIDataModel>(
   (val) => validateA2UIDataModelRecord(val, 1, { keyCount: 0 }) === null,
@@ -401,17 +430,25 @@ export const a2uiDataModelSchema: z.ZodType<A2UIDataModel> = z.custom<A2UIDataMo
   }
 )
 
+export const a2uiUserDataModelSchema: z.ZodType<A2UIDataModel> = z.custom<A2UIDataModel>(
+  (val) => validateA2UIUserDataModelRecord(val, 1, { keyCount: 0 }) === null,
+  {
+    message:
+      'Invalid user dataModel: must be a bounded plain object without prototype-pollution keys or null bytes'
+  }
+)
+
 export const a2uiSurfacePayloadSchema: z.ZodType<A2UISurfacePayload> = z
   .object({
     title: requiredSafeTextSchema,
     description: safeTextSchema.optional(),
-    root: rawA2uiNodeSchema,
+    root: precheckedRootNodeSchema,
     dataModel: a2uiDataModelSchema.optional()
   })
   .strict()
   .superRefine((payload, ctx) => {
     if (payload.dataModel !== undefined) {
-      const err = validateA2UIDataModelRecord(payload.dataModel, 1, { keyCount: 0 })
+      const err = validateDataModelRecordForSchema(payload.dataModel)
       if (err) {
         ctx.addIssue({ code: 'custom', path: ['dataModel'], message: err })
       }
@@ -434,11 +471,15 @@ export const a2uiSurfacePayloadSchema: z.ZodType<A2UISurfacePayload> = z
     }
   })
 
+function validateDataModelRecordForSchema(dataModel: A2UIDataModel): string | null {
+  return validateA2UIDataModelRecord(dataModel, 1, { keyCount: 0 })
+}
+
 export const a2uiReceiptEntrySchema: z.ZodType<A2UIReceiptEntry> = z
   .object({
     path: a2uiPathSchema,
     label: requiredSafeTextSchema,
-    value: safeTextSchema
+    value: userTextValueSchema
   })
   .strict()
 
@@ -446,9 +487,9 @@ export const a2uiInteractionResultSchema: z.ZodType<A2UIInteractionResult> = z
   .object({
     actionId: safeIdentifierSchema,
     actionLabel: safeTextSchema.optional(),
-    dataModel: a2uiDataModelSchema,
+    dataModel: a2uiUserDataModelSchema,
     summaryEntries: z.array(a2uiReceiptEntrySchema).max(A2UI_MAX_NODES).optional(),
-    fallbackText: z.string().max(4000).optional()
+    fallbackText: fallbackTextValueSchema.optional()
   })
   .strict()
 
@@ -460,6 +501,6 @@ export const a2uiReceiptDetailsSchema: z.ZodType<A2UIReceiptDetails> = z
     actionId: safeIdentifierSchema.optional(),
     actionLabel: safeTextSchema.optional(),
     entries: z.array(a2uiReceiptEntrySchema).max(A2UI_MAX_NODES),
-    fallbackText: z.string().max(4000).optional()
+    fallbackText: fallbackTextValueSchema.optional()
   })
   .strict()

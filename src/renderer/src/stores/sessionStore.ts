@@ -27,6 +27,7 @@ import {
   sessionAgentEventStateHasLiveWork,
   setCachedSessionAgentEventState
 } from '../lib/sessionAgentEventCache'
+import { deleteCachedA2UIDraft } from '../features/chat/lib/a2uiDraftCache'
 import { sessionDraftKey } from '../lib/sessionDrafts'
 import { orderSessionsForDisplay } from '../lib/sessionOrder'
 import { sessionTitleFromTranscript } from '../lib/sessionTitles'
@@ -1077,6 +1078,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
 
   onRespondAgentUserInteraction: async (requestId, response, cancelled = false) => {
     const rendererApi = getRendererApi()
+    deleteCachedA2UIDraft(requestId)
     for (const [key, pending] of pendingUserInteractionsBySession.entries()) {
       if (pending.requestId !== requestId) continue
       pendingUserInteractionsBySession.delete(key)

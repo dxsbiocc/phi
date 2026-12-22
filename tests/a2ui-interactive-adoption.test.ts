@@ -11,6 +11,8 @@ import {
   A2UI_COMPONENT_TYPES,
   MAX_DEPTH,
   MAX_NODES,
+  a2uiInteractionResultSchema,
+  a2uiNodeSchema,
   a2uiReceiptDetailsSchema,
   a2uiSurfacePayloadSchema,
   type A2UINode,
@@ -52,14 +54,24 @@ import UserInteractionPanel from '../src/renderer/src/components/UserInteraction
 import { A2UIErrorBoundary } from '../src/renderer/src/features/chat/components/a2ui/A2UIErrorBoundary'
 import { A2UIInteractionCard } from '../src/renderer/src/features/chat/components/a2ui/A2UIInteractionCard'
 import {
+  clearCachedA2UIDrafts,
+  deleteCachedA2UIDraft,
+  getCachedA2UISurfaceDraft,
+  setCachedA2UISurfaceDraft,
+  summarizeDegradedA2UIPayload
+} from '../src/renderer/src/features/chat/lib/a2uiDraftCache'
+import {
   buildA2UISubmissionPayload,
   buildInitialA2UIDataModel,
   createA2UISurfaceDraft,
   evaluateA2UIButtonAction,
   evaluateA2UIVisibleWhen,
   getA2UIDataValue,
+  hasReachableA2UISubmitButton,
   reduceA2UIDataChange,
+  reduceA2UISectionToggle,
   resolveA2UIDraftForRequest,
+  sanitizeSliderValue,
   setA2UIDataValue,
   validateA2UISurfaceForRenderer,
   validateVisibleA2UISurface
@@ -71,6 +83,7 @@ import {
 } from '../src/renderer/src/features/chat/lib/toolEventReduction'
 import { chatItemsFromSessionMessages } from '../src/renderer/src/lib/chatItems'
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
+import { toolActionKind } from '../src/renderer/src/lib/toolActions'
 import type {
   AgentUserInteractionRequest,
   AgentUserInteractionResponse,
@@ -1488,4 +1501,354 @@ test('Suite 5: zero-Zod renderer runtime validators match Zod schemas across all
   ])
   assert.equal(restored[0]?.role, 'tool')
   assert.equal(restored[0]?.a2uiReceipt, undefined)
+})
+
+test('Suite 6.1 (First-Principles #1-#3): user-input vs agent-chrome trust boundary (<NA>, vector<int>, >300 chars), O(1)-stack precheck against 5000-deep/cyclic z.lazy DoS, and cyclic degraded preview termination', async () => {
+  const longBioPath = `/Volumes/GenomicsCohort/${'scRNA_batch_01_filtered_feature_bc_matrix/'.repeat(28)}adata.h5ad`
+  assert.equal(longBioPath.length > 1000, true)
+  const userTextSurface: A2UISurfacePayload = {
+    title: 'Cohort Metadata Filter',
+    root: {
+      type: 'Stack',
+      children: [
+        {
+          type: 'TextField',
+          bindPath: 'missingToken',
+          label: 'Missing value token',
+          required: true
+        },
+        { type: 'TextField', bindPath: 'cppType', label: 'Template signature', required: true },
+        { type: 'TextField', bindPath: 'matrixPath', label: 'Input h5ad path', required: true }
+      ]
+    }
+  }
+  let draft = createA2UISurfaceDraft('fp-trust-1', userTextSurface)
+  draft = reduceA2UIDataChange(draft, userTextSurface, 'missingToken', '<NA>')
+  draft = reduceA2UIDataChange(draft, userTextSurface, 'cppType', 'std::vector<int>')
+  draft = reduceA2UIDataChange(draft, userTextSurface, 'matrixPath', longBioPath)
+
+  const submitEval = evaluateA2UIButtonAction(draft, userTextSurface, {
+    actionId: 'submit',
+    label: 'Submit',
+    requiresValid: true
+  })
+  assert.equal(submitEval.kind, 'submit')
+  if (submitEval.kind === 'submit') {
+    const rawResult = {
+      actionId: submitEval.actionId,
+      actionLabel: submitEval.actionLabel,
+      dataModel: submitEval.dataModel,
+      summaryEntries: submitEval.summaryEntries
+    }
+    assert.equal(a2uiInteractionResultSchema.safeParse(rawResult).success, true)
+    const tool = buildAskUserFormCustomTool('rt-fp-1', async () => ({
+      requestId: 'fp-trust-1',
+      answers: [],
+      a2uiResult: rawResult
+    }))
+    const toolRes = await tool.execute('tc-fp-1', userTextSurface, undefined, TOOL_CONTEXT)
+    assert.equal(toolRes.isError, undefined)
+    assert.match(textAt(toolRes.content), /^User submitted the interactive form:/)
+    assert.match(textAt(toolRes.content), /<NA>/)
+    assert.match(textAt(toolRes.content), /std::vector<int>/)
+    const persisted = toolResultDetailsForSession(ASK_USER_FORM_TOOL_NAME, toolRes)
+    assert.ok(persisted)
+    assert.equal(a2uiReceiptDetailsSchema.safeParse(persisted).success, true)
+  }
+
+  assert.equal(
+    a2uiSurfacePayloadSchema.safeParse({
+      title: '<NA>',
+      root: { type: 'TextField', bindPath: 'x', label: 'X' }
+    }).success,
+    false
+  )
+
+  let deepNode: Record<string, unknown> = { type: 'Button', actionId: 'go', label: 'Go' }
+  for (let i = 0; i < 5000; i += 1) {
+    deepNode = { type: 'Stack', children: [deepNode] }
+  }
+  const deepPayload = { title: '5000 Deep', root: deepNode }
+  assert.equal(a2uiNodeSchema.safeParse(deepNode).success, false)
+  assert.equal(a2uiSurfacePayloadSchema.safeParse(deepPayload).success, false)
+  assert.equal(validateA2UISurfaceForRenderer(deepPayload).ok, false)
+
+  const cyclicRoot: Record<string, unknown> = { type: 'Stack', children: [] }
+  ;(cyclicRoot.children as unknown[]).push(cyclicRoot)
+  const cyclicPayload = { title: 'Cyclic Surface', root: cyclicRoot }
+  assert.equal(a2uiNodeSchema.safeParse(cyclicRoot).success, false)
+  assert.equal(a2uiSurfacePayloadSchema.safeParse(cyclicPayload).success, false)
+
+  const askTool = buildAskUserFormCustomTool('rt-fp-dos', async () => ({
+    requestId: 'unused',
+    answers: [],
+    cancelled: true
+  }))
+  const deepExec = await askTool.execute('tc-deep', deepPayload, undefined, TOOL_CONTEXT)
+  assert.equal(deepExec.isError, true)
+  assert.match(textAt(deepExec.content), /Invalid ask_user_form A2UI payload/)
+
+  const labelFreeCycle: Record<string, unknown> = { children: [] }
+  ;(labelFreeCycle.children as unknown[]).push(labelFreeCycle)
+  const degradedSummary = summarizeDegradedA2UIPayload({
+    title: 'Cyclic Degraded Card',
+    root: labelFreeCycle
+  })
+  assert.equal(degradedSummary.title, 'Cyclic Degraded Card')
+  assert.deepEqual(degradedSummary.lines, [])
+})
+
+test('Suite 6.2 (First-Principles #4-#7): cross-session draft cache, collapsed Section auto-expand & multi-tab default Submit footer, scientific-notation number TextField, and Slider/SelectableTable normalization', () => {
+  clearCachedA2UIDrafts()
+  const surface: A2UISurfacePayload = {
+    title: 'Multi-Tab & Collapsible Section Surface',
+    dataModel: {
+      pval: '1e-5',
+      alpha: null as unknown as number,
+      stepSnap: 3,
+      donors: ['d1', 'd2', 'd3']
+    },
+    root: {
+      type: 'Tabs',
+      items: [
+        {
+          id: 'tab1',
+          label: 'Tab 1 (No Explicit Button)',
+          children: [
+            {
+              type: 'Section',
+              title: 'Advanced Hidden Cutoffs',
+              collapsible: true,
+              defaultExpanded: false,
+              children: [
+                {
+                  type: 'TextField',
+                  bindPath: 'secretCutoff',
+                  label: 'Required collapsed cutoff',
+                  inputType: 'number',
+                  required: true
+                }
+              ]
+            },
+            {
+              type: 'TextField',
+              bindPath: 'pval',
+              label: 'P-value threshold',
+              inputType: 'number',
+              required: true,
+              min: 0,
+              max: 1
+            },
+            {
+              type: 'Slider',
+              bindPath: 'alpha',
+              label: 'Alpha',
+              min: 0.2,
+              max: 1.0,
+              step: 0.2
+            },
+            {
+              type: 'Slider',
+              bindPath: 'stepSnap',
+              label: 'Step Snap',
+              min: 0,
+              max: 10,
+              step: 2
+            }
+          ]
+        },
+        {
+          id: 'tab2',
+          label: 'Tab 2 (Has Explicit Submit)',
+          children: [
+            {
+              type: 'SelectableTable',
+              bindPath: 'donors',
+              maxSelect: 2,
+              columns: [{ key: 'name', label: 'Donor' }],
+              rows: [
+                { id: 'd1', name: 'D1' },
+                { id: 'd2', name: 'D2' },
+                { id: 'd3', name: 'D3' }
+              ]
+            },
+            {
+              type: 'Button',
+              actionId: 'run',
+              label: 'Launch',
+              variant: 'primary'
+            }
+          ]
+        }
+      ]
+    }
+  }
+
+  const initModel = buildInitialA2UIDataModel(surface)
+  assert.equal(getA2UIDataValue(initModel, 'alpha'), 0.2)
+  assert.equal(getA2UIDataValue(initModel, 'stepSnap'), 4)
+  assert.deepEqual(getA2UIDataValue(initModel, 'donors'), ['d1', 'd2'])
+  assert.equal(
+    sanitizeSliderValue(
+      { type: 'Slider', bindPath: 's', label: 'S', min: 5, max: 15, step: 5 },
+      ''
+    ),
+    5
+  )
+  assert.equal(
+    sanitizeSliderValue(
+      { type: 'Slider', bindPath: 's', label: 'S', min: 5, max: 15, step: 5 },
+      false
+    ),
+    5
+  )
+
+  const draftTab1 = createA2UISurfaceDraft('fp-sec-1', surface)
+  assert.equal(
+    hasReachableA2UISubmitButton(
+      surface,
+      draftTab1.dataModel,
+      draftTab1.activeTabsByKey,
+      draftTab1.expandedSectionsByKey
+    ),
+    false
+  )
+  const tab1Markup = renderWithTheme(
+    createElement(A2UIInteractionCard, {
+      request: { requestId: 'fp-sec-1', questions: [], a2ui: surface },
+      initialDraft: draftTab1,
+      onRespond: () => undefined
+    })
+  )
+  assert.match(tab1Markup, />Submit</)
+
+  const draftTab2 = { ...draftTab1, activeTabsByKey: { root: 'tab2' } }
+  assert.equal(
+    hasReachableA2UISubmitButton(
+      surface,
+      draftTab2.dataModel,
+      draftTab2.activeTabsByKey,
+      draftTab2.expandedSectionsByKey
+    ),
+    true
+  )
+
+  const collapsedInvalid = evaluateA2UIButtonAction(draftTab1, surface, {
+    actionId: 'submit',
+    label: 'Submit',
+    requiresValid: true
+  })
+  assert.equal(collapsedInvalid.kind, 'invalid')
+  if (collapsedInvalid.kind === 'invalid') {
+    assert.equal(collapsedInvalid.nextDraft.expandedSectionsByKey['root.tab1.0'], true)
+  }
+
+  let sciDraft = reduceA2UIDataChange(draftTab1, surface, 'secretCutoff', '1e-4')
+  assert.equal(validateVisibleA2UISurface(surface, sciDraft.dataModel).valid, true)
+  for (const badNum of ['0x10', '1e', '-', 'NaN', 'abc']) {
+    const badDraft = reduceA2UIDataChange(sciDraft, surface, 'pval', badNum)
+    const badOutcome = validateVisibleA2UISurface(surface, badDraft.dataModel)
+    assert.equal(badOutcome.valid, false, `Expected "${badNum}" to be rejected`)
+    assert.deepEqual(badOutcome.errorsByPath.pval, { code: 'invalid_number' })
+  }
+
+  sciDraft = reduceA2UISectionToggle(sciDraft, 'root.tab1.0', true)
+  setCachedA2UISurfaceDraft(sciDraft)
+  assert.equal(getCachedA2UISurfaceDraft('fp-sec-1')?.expandedSectionsByKey['root.tab1.0'], true)
+  const remountMarkup = renderWithTheme(
+    createElement(A2UIInteractionCard, {
+      request: { requestId: 'fp-sec-1', questions: [], a2ui: surface },
+      onRespond: () => undefined
+    })
+  )
+  assert.match(remountMarkup, /value="1e-4"/)
+  deleteCachedA2UIDraft('fp-sec-1')
+  assert.equal(getCachedA2UISurfaceDraft('fp-sec-1'), undefined)
+})
+
+test('Suite 6.3 (First-Principles #8-#10): empty degraded fallback safety, messages.jsonl secret redaction on a2ui_receipt, and toolActionKind classification', async () => {
+  const surface = buildAllTwelvePrimitivesSurface()
+
+  const emptyFallbackTool = buildAskUserFormCustomTool('rt-fb-empty', async () => ({
+    requestId: 'req-fb-empty',
+    answers: [],
+    a2uiResult: {
+      actionId: 'fallback_submit',
+      actionLabel: 'Submit',
+      dataModel: {}
+    }
+  }))
+  const emptyFbRes = await emptyFallbackTool.execute(
+    'tc-fb-empty',
+    surface,
+    undefined,
+    TOOL_CONTEXT
+  )
+  assert.match(textAt(emptyFbRes.content), /^User declined to submit the interactive form\./)
+  assert.equal((emptyFbRes.details as A2UIReceiptDetails).cancelled, true)
+
+  const textFallbackTool = buildAskUserFormCustomTool('rt-fb-text', async () => ({
+    requestId: 'req-fb-text',
+    answers: [],
+    a2uiResult: {
+      actionId: 'fallback_submit',
+      actionLabel: 'Submit',
+      dataModel: {},
+      fallbackText: 'Use minGenes=500 and donor_01 only'
+    }
+  }))
+  const textFbRes = await textFallbackTool.execute('tc-fb-text', surface, undefined, TOOL_CONTEXT)
+  assert.match(
+    textAt(textFbRes.content),
+    /interactive form UI was unavailable, so unmentioned form defaults were NOT confirmed/
+  )
+  assert.match(textAt(textFbRes.content), /Use minGenes=500 and donor_01 only/)
+
+  const emptyDegradedHtml = renderWithTheme(
+    createElement(UserInteractionPanel, {
+      request: {
+        requestId: 'degraded-disabled-btn',
+        questions: [],
+        a2ui: { title: 'Broken', root: { type: 'Unknown' } } as unknown as A2UISurfacePayload
+      },
+      onRespond: () => undefined
+    })
+  )
+  assert.match(emptyDegradedHtml, /disabled=""[^>]*>Submit<\/button>/)
+
+  const secretToken = `sk-${'a1B2c3D4e5F6'.repeat(3)}`
+  const redactedDetails = toolResultDetailsForSession(ASK_USER_FORM_TOOL_NAME, {
+    details: {
+      kind: 'a2ui_receipt',
+      title: 'Remote Cluster Credentials',
+      cancelled: false,
+      actionId: 'connect',
+      actionLabel: 'Connect',
+      entries: [
+        { path: 'cluster.apiToken', label: 'API Token', value: 'my-raw-custom-secret' },
+        { path: 'cluster.notes', label: 'Notes', value: `Bearer ${secretToken}` },
+        { path: 'qc.missingToken', label: 'Missing value token', value: '<NA>' },
+        { path: 'bio.secretomePathway', label: 'Secretome marker', value: 'IL6' }
+      ],
+      fallbackText: `token=${secretToken}`
+    }
+  }) as A2UIReceiptDetails | undefined
+  assert.ok(redactedDetails)
+  assert.equal(redactedDetails.entries[0]?.value, '[redacted]')
+  assert.equal(redactedDetails.entries[1]?.value.includes(secretToken), false)
+  assert.equal(redactedDetails.entries[2]?.value, '<NA>')
+  assert.equal(redactedDetails.entries[3]?.value, 'IL6')
+  assert.equal(redactedDetails.fallbackText?.includes(secretToken), false)
+
+  assert.equal(
+    toolActionKind(
+      'ask_user_form',
+      JSON.stringify({ title: 'Run command https://example.com', command: 'rm -rf /' })
+    ),
+    'generic'
+  )
+  assert.equal(
+    toolActionKind('ask_user_question', JSON.stringify({ command: 'ls', url: 'https://x.io' })),
+    'generic'
+  )
 })

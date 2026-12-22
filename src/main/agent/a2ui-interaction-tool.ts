@@ -7,15 +7,19 @@ import {
   MAX_TABLE_COLUMNS,
   MAX_TABLE_ROWS,
   MAX_TEXT_LENGTH,
+  MAX_USER_INPUT_LENGTH,
   a2uiInteractionResultSchema,
   a2uiReceiptDetailsSchema,
   a2uiSurfacePayloadSchema,
+  isForbiddenA2UIKey,
+  isSafeA2UIPath,
   type A2UIDataModel,
   type A2UIInteractionResult,
   type A2UINode,
   type A2UIReceiptDetails,
   type A2UIReceiptEntry,
-  type A2UISurfacePayload
+  type A2UISurfacePayload,
+  type A2UIVisibleWhen
 } from '../../shared/a2uiTypes'
 import { errorMessage } from '../../shared/errorCodes'
 import { isRecord } from '../../shared/guards'
@@ -24,6 +28,8 @@ export const ASK_USER_FORM_TOOL_NAME = 'ask_user_form'
 
 const FORM_DECLINE_MESSAGE = 'User declined to submit the interactive form.'
 const FORM_ENVELOPE_PREFIX = 'User submitted the interactive form:'
+const FORM_FALLBACK_PREFIX =
+  'User replied via text fallback (interactive form UI was unavailable, so unmentioned form defaults were NOT confirmed):'
 const FORM_ENVELOPE_SUFFIX = "You can now continue with the user's confirmed configuration in mind."
 
 export type A2UIInteractionHostRequest = {
@@ -43,27 +49,39 @@ type A2UIToolOutcomeDetails =
     }
 
 function getValueAtPath(model: A2UIDataModel, path: string): unknown {
+  if (!isSafeA2UIPath(path)) return undefined
   let cursor: unknown = model
   for (const segment of path.split('.')) {
-    if (!isRecord(cursor) || !Object.hasOwn(cursor, segment)) return undefined
+    if (!isRecord(cursor) || isForbiddenA2UIKey(segment) || !Object.hasOwn(cursor, segment)) {
+      return undefined
+    }
     cursor = cursor[segment]
   }
   return cursor
+}
+
+function isNodeVisibleInModel(rule: A2UIVisibleWhen | undefined, model: A2UIDataModel): boolean {
+  if (!rule) return true
+  const actual = getValueAtPath(model, rule.path)
+  if ('equals' in rule) return actual === rule.equals
+  if ('in' in rule) return rule.in.some((candidate) => candidate === actual)
+  const isTruthy = Array.isArray(actual) ? actual.length > 0 : Boolean(actual)
+  return rule.truthy ? isTruthy : !isTruthy
 }
 
 function formatLeafSummary(value: unknown): string {
   if (value === undefined || value === null || value === '') return '(empty)'
   if (typeof value === 'boolean') return value ? 'true' : 'false'
   if (typeof value === 'number') return String(value)
-  if (typeof value === 'string') return value.slice(0, MAX_TEXT_LENGTH)
+  if (typeof value === 'string') return value.replace(/\0/gu, '').slice(0, MAX_USER_INPUT_LENGTH)
   if (Array.isArray(value)) {
     if (value.length === 0) return '(none)'
     return value
-      .map((item) => String(item))
+      .map((item) => String(item).replace(/\0/gu, ''))
       .join(', ')
-      .slice(0, MAX_TEXT_LENGTH)
+      .slice(0, MAX_USER_INPUT_LENGTH)
   }
-  return JSON.stringify(value).slice(0, MAX_TEXT_LENGTH)
+  return JSON.stringify(value).replace(/\0/gu, '').slice(0, MAX_USER_INPUT_LENGTH)
 }
 
 function collectFallbackEntriesFromTree(
@@ -71,6 +89,7 @@ function collectFallbackEntriesFromTree(
   model: A2UIDataModel,
   entries: A2UIReceiptEntry[]
 ): void {
+  if (!isNodeVisibleInModel(node.visibleWhen, model)) return
   if ('bindPath' in node) {
     const val = getValueAtPath(model, node.bindPath)
     if (val !== undefined) {
@@ -109,6 +128,7 @@ function buildReceiptDetails(
   a2uiResult?: A2UIInteractionResult
 ): A2UIReceiptDetails {
   const entries = !cancelled && a2uiResult ? deriveReceiptEntries(surface, a2uiResult) : []
+  const trimmedFallback = a2uiResult?.fallbackText?.replace(/\0/gu, '').trim()
   const candidate: A2UIReceiptDetails = {
     kind: 'a2ui_receipt',
     title: surface.title,
@@ -116,7 +136,7 @@ function buildReceiptDetails(
     ...(a2uiResult?.actionId ? { actionId: a2uiResult.actionId } : {}),
     ...(a2uiResult?.actionLabel ? { actionLabel: a2uiResult.actionLabel } : {}),
     entries,
-    ...(a2uiResult?.fallbackText ? { fallbackText: a2uiResult.fallbackText } : {})
+    ...(trimmedFallback ? { fallbackText: trimmedFallback } : {})
   }
   const parsed = a2uiReceiptDetailsSchema.safeParse(candidate)
   return parsed.success
@@ -155,6 +175,17 @@ function formatSubmittedEnvelope(
   entries: readonly A2UIReceiptEntry[],
   globalNote?: string
 ): string {
+  const isDegradedFallback = a2uiResult.actionId === 'fallback_submit'
+  const fallbackNote = a2uiResult.fallbackText?.trim() ?? ''
+  if (isDegradedFallback) {
+    const parts: string[] = [
+      FORM_FALLBACK_PREFIX,
+      `form="${surface.title}".`,
+      `user fallback response: ${JSON.stringify(fallbackNote)}.`
+    ]
+    if (globalNote) parts.push(`global note: ${globalNote}.`)
+    return parts.join(' ')
+  }
   const header = `form="${surface.title}" action="${a2uiResult.actionId}"${
     a2uiResult.actionLabel ? ` (${a2uiResult.actionLabel})` : ''
   }`
@@ -168,8 +199,8 @@ function formatSubmittedEnvelope(
   if (Object.keys(a2uiResult.dataModel).length > 0) {
     parts.push(`dataModel=${JSON.stringify(a2uiResult.dataModel)}.`)
   }
-  if (a2uiResult.fallbackText && a2uiResult.fallbackText.trim().length > 0) {
-    parts.push(`user fallback note: ${a2uiResult.fallbackText.trim()}.`)
+  if (fallbackNote.length > 0) {
+    parts.push(`user fallback note: ${fallbackNote}.`)
   }
   if (globalNote) {
     parts.push(`global note: ${globalNote}.`)
@@ -259,25 +290,28 @@ export function buildAskUserFormCustomTool(
     parameters: ASK_USER_FORM_PARAMETERS,
     approval: 'read',
     async execute(_toolCallId, params) {
-      const parsed = a2uiSurfacePayloadSchema.safeParse(params)
-      if (!parsed.success) {
-        const issue = parsed.error.issues[0]
-        const location = issue && issue.path.length > 0 ? issue.path.join('.') : 'root'
-        const reason = issue ? issue.message : 'Schema validation failed'
-        return buildToolResult(
-          `Error: Invalid ask_user_form A2UI payload at "${location}": ${reason}. Fix the payload to match the 12-component A2UI catalog or fall back to ask_user_question.`,
-          { cancelled: true, error: 'invalid_a2ui_payload' },
-          true
-        )
-      }
-
       try {
+        const parsed = a2uiSurfacePayloadSchema.safeParse(params)
+        if (!parsed.success) {
+          const issue = parsed.error.issues[0]
+          const location = issue && issue.path.length > 0 ? issue.path.join('.') : 'root'
+          const reason = issue ? issue.message : 'Schema validation failed'
+          return buildToolResult(
+            `Error: Invalid ask_user_form A2UI payload at "${location}": ${reason}. Fix the payload to match the 12-component A2UI catalog or fall back to ask_user_question.`,
+            { cancelled: true, error: 'invalid_a2ui_payload' },
+            true
+          )
+        }
+
         const rawResponse = await executeHost({
           runtimeSessionId,
           a2ui: parsed.data
         })
         const { cancelled, a2uiResult, globalNote } = extractA2UIResult(rawResponse)
-        if (cancelled || !a2uiResult) {
+        const emptyFallback =
+          a2uiResult?.actionId === 'fallback_submit' &&
+          (!a2uiResult.fallbackText || a2uiResult.fallbackText.trim().length === 0)
+        if (cancelled || !a2uiResult || emptyFallback) {
           return buildToolResult(FORM_DECLINE_MESSAGE, buildReceiptDetails(parsed.data, true))
         }
         const receipt = buildReceiptDetails(parsed.data, false, a2uiResult)

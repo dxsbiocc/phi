@@ -437,6 +437,7 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   a2uiInvalidNumber: '请输入有效数字',
   a2uiNumberMinValue: (min: number) => `不能小于 ${min}`,
   a2uiNumberMaxValue: (max: number) => `不能大于 ${max}`,
+  a2uiTextMaxLengthValue: (max: number) => `最多输入 ${max} 个字符`,
   a2uiMaxSelectValue: (max: number) => `最多选择 ${max} 项`,
   a2uiSelectedCountValue: (selected: number, max?: number) =>
     max !== undefined ? `已选 ${selected} / ${max}` : `已选 ${selected} 项`,

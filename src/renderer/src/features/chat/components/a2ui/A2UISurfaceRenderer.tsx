@@ -20,6 +20,7 @@ import type {
   A2UIDataValue,
   A2UINode,
   A2UISectionNode,
+  A2UIStackNode,
   A2UITabsNode,
   A2UITextNode
 } from '../../../../../../shared/a2uiTypes'
@@ -42,9 +43,12 @@ export type A2UISurfaceRendererProps = {
   root: A2UINode
   dataModel: A2UIDataModel
   mode?: A2UIRenderMode
+  submitting?: boolean
   errorsByPath?: Record<string, A2UIFieldError>
   activeTabsByKey?: Record<string, string>
+  expandedSectionsByKey?: Record<string, boolean>
   onTabChange?: (tabsPathKey: string, tabId: string) => void
+  onSectionToggle?: (sectionKey: string, expanded: boolean) => void
   onDataChange?: (bindPath: string, value: A2UIDataValue) => void
   onAction?: (button: A2UIButtonNode) => void
 }
@@ -54,9 +58,12 @@ type BoundA2UINode = Extract<A2UINode, { bindPath: string }>
 type RenderContext = {
   dataModel: A2UIDataModel
   mode: A2UIRenderMode
+  submitting: boolean
   errorsByPath: Record<string, A2UIFieldError>
   activeTabsByKey?: Record<string, string>
+  expandedSectionsByKey?: Record<string, boolean>
   onTabChange?: (tabsPathKey: string, tabId: string) => void
+  onSectionToggle?: (sectionKey: string, expanded: boolean) => void
   onChange: (bindPath: string, value: A2UIDataValue) => void
   onAction?: (button: A2UIButtonNode) => void
 }
@@ -118,19 +125,29 @@ function A2UIBadgePrimitive({ node }: { node: A2UIBadgeNode }): React.JSX.Elemen
 
 function A2UISectionPrimitive({
   node,
+  nodeKey,
+  ctx,
   childrenNodes
 }: {
   node: A2UISectionNode
+  nodeKey: string
+  ctx: RenderContext
   childrenNodes: React.ReactNode
 }): React.JSX.Element {
-  const [expanded, setExpanded] = useState(node.defaultExpanded ?? true)
+  const [localExpanded, setLocalExpanded] = useState(node.defaultExpanded ?? true)
+  const controlledExpanded = ctx.expandedSectionsByKey?.[nodeKey]
+  const expanded = controlledExpanded ?? localExpanded
+
   if (node.collapsible) {
     return (
       <Accordion
         disableGutters
         elevation={0}
         expanded={expanded}
-        onChange={(_, next) => setExpanded(next)}
+        onChange={(_, next) => {
+          setLocalExpanded(next)
+          ctx.onSectionToggle?.(nodeKey, next)
+        }}
         sx={{
           border: '1px solid',
           borderColor: 'divider',
@@ -237,7 +254,7 @@ function A2UITabsPrimitive({
       {activeTab ? (
         <Box sx={{ p: 1.25 }}>
           <MuiStack spacing={1.25}>
-            {renderA2UIChildList(activeTab.children, `${nodeKey}.${activeTab.id}`, ctx)}
+            {renderA2UIChildList(activeTab.children, `${nodeKey}.${activeTab.id}`, ctx, false)}
           </MuiStack>
         </Box>
       ) : null}
@@ -248,13 +265,14 @@ function A2UITabsPrimitive({
 function renderBoundControl(node: BoundA2UINode, ctx: RenderContext): React.JSX.Element {
   const val = getA2UIDataValue(ctx.dataModel, node.bindPath)
   const err = ctx.errorsByPath[node.bindPath]
+  const effectiveMode: A2UIRenderMode = ctx.submitting ? 'readonly' : ctx.mode
   switch (node.type) {
     case 'TextField':
       return (
         <A2UITextFieldControl
           node={node}
           value={val}
-          mode={ctx.mode}
+          mode={effectiveMode}
           error={err}
           onChange={ctx.onChange}
         />
@@ -264,7 +282,7 @@ function renderBoundControl(node: BoundA2UINode, ctx: RenderContext): React.JSX.
         <A2UISliderControl
           node={node}
           value={val}
-          mode={ctx.mode}
+          mode={effectiveMode}
           error={err}
           onChange={ctx.onChange}
         />
@@ -274,7 +292,7 @@ function renderBoundControl(node: BoundA2UINode, ctx: RenderContext): React.JSX.
         <A2UISelectControl
           node={node}
           value={val}
-          mode={ctx.mode}
+          mode={effectiveMode}
           error={err}
           onChange={ctx.onChange}
         />
@@ -284,7 +302,7 @@ function renderBoundControl(node: BoundA2UINode, ctx: RenderContext): React.JSX.
         <A2UICheckboxGroupControl
           node={node}
           value={val}
-          mode={ctx.mode}
+          mode={effectiveMode}
           error={err}
           onChange={ctx.onChange}
         />
@@ -294,7 +312,7 @@ function renderBoundControl(node: BoundA2UINode, ctx: RenderContext): React.JSX.
         <A2UISwitchControl
           node={node}
           value={val}
-          mode={ctx.mode}
+          mode={effectiveMode}
           error={err}
           onChange={ctx.onChange}
         />
@@ -304,7 +322,7 @@ function renderBoundControl(node: BoundA2UINode, ctx: RenderContext): React.JSX.
         <A2UISelectableTable
           node={node}
           value={val}
-          mode={ctx.mode}
+          mode={effectiveMode}
           error={err}
           onChange={ctx.onChange}
         />
@@ -312,18 +330,48 @@ function renderBoundControl(node: BoundA2UINode, ctx: RenderContext): React.JSX.
   }
 }
 
+function rowStackLayoutSx(
+  node: A2UIStackNode,
+  dataModel: A2UIDataModel
+): Record<string, unknown> | undefined {
+  if (node.direction !== 'row') return undefined
+  const visibleChildren = node.children.filter((child) =>
+    evaluateA2UIVisibleWhen(child.visibleWhen, dataModel)
+  )
+  const allButtons =
+    visibleChildren.length > 0 && visibleChildren.every((child) => child.type === 'Button')
+  const hasInputs = visibleChildren.some((child) => 'bindPath' in child)
+  return {
+    flexWrap: 'wrap',
+    alignItems: hasInputs ? 'flex-start' : 'center',
+    justifyContent: allButtons ? 'flex-end' : 'flex-start'
+  }
+}
+
 function renderA2UIChildList(
   children: readonly A2UINode[],
   keyPrefix: string,
-  ctx: RenderContext
+  ctx: RenderContext,
+  parentIsRow: boolean
 ): React.ReactNode {
-  return children.map((child, idx) => renderA2UINode(child, `${keyPrefix}.${idx}`, ctx))
+  return children.map((child, idx) =>
+    renderA2UINode(child, `${keyPrefix}.${idx}`, ctx, parentIsRow)
+  )
 }
 
-function renderA2UINode(node: A2UINode, nodeKey: string, ctx: RenderContext): React.ReactNode {
+function renderA2UINode(
+  node: A2UINode,
+  nodeKey: string,
+  ctx: RenderContext,
+  parentIsRow = false
+): React.ReactNode {
   if (!evaluateA2UIVisibleWhen(node.visibleWhen, ctx.dataModel)) return null
   if ('bindPath' in node) {
-    return <Box key={nodeKey}>{renderBoundControl(node, ctx)}</Box>
+    return (
+      <Box key={nodeKey} sx={parentIsRow ? { flex: '1 1 180px', minWidth: 0 } : undefined}>
+        {renderBoundControl(node, ctx)}
+      </Box>
+    )
   }
 
   switch (node.type) {
@@ -335,13 +383,9 @@ function renderA2UINode(node: A2UINode, nodeKey: string, ctx: RenderContext): Re
           direction={isRow ? 'row' : 'column'}
           spacing={GAP_SPACING[node.gap ?? 'md']}
           useFlexGap
-          sx={
-            isRow
-              ? { flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end' }
-              : undefined
-          }
+          sx={rowStackLayoutSx(node, ctx.dataModel)}
         >
-          {renderA2UIChildList(node.children, nodeKey, ctx)}
+          {renderA2UIChildList(node.children, nodeKey, ctx, isRow)}
         </MuiStack>
       )
     }
@@ -350,7 +394,9 @@ function renderA2UINode(node: A2UINode, nodeKey: string, ctx: RenderContext): Re
         <A2UISectionPrimitive
           key={nodeKey}
           node={node}
-          childrenNodes={renderA2UIChildList(node.children, nodeKey, ctx)}
+          nodeKey={nodeKey}
+          ctx={ctx}
+          childrenNodes={renderA2UIChildList(node.children, nodeKey, ctx, false)}
         />
       )
     case 'Tabs':
@@ -365,8 +411,11 @@ function renderA2UINode(node: A2UINode, nodeKey: string, ctx: RenderContext): Re
         <MuiButton
           key={nodeKey}
           size="small"
+          disabled={ctx.submitting}
           variant={node.variant === 'secondary' ? 'outlined' : 'contained'}
-          onClick={() => ctx.onAction?.(node)}
+          onClick={() => {
+            if (!ctx.submitting) ctx.onAction?.(node)
+          }}
         >
           {node.label}
         </MuiButton>
@@ -378,9 +427,12 @@ export function A2UISurfaceRenderer({
   root,
   dataModel,
   mode = 'interactive',
+  submitting = false,
   errorsByPath = {},
   activeTabsByKey,
+  expandedSectionsByKey,
   onTabChange,
+  onSectionToggle,
   onDataChange,
   onAction
 }: A2UISurfaceRendererProps): React.JSX.Element {
@@ -388,14 +440,17 @@ export function A2UISurfaceRenderer({
   const ctx: RenderContext = {
     dataModel,
     mode,
+    submitting,
     errorsByPath,
     activeTabsByKey,
+    expandedSectionsByKey,
     onTabChange,
+    onSectionToggle,
     onChange: (bindPath, value) => {
-      if (mode !== 'readonly') onDataChange?.(bindPath, value)
+      if (mode !== 'readonly' && !submitting) onDataChange?.(bindPath, value)
     },
     onAction
   }
 
-  return <Box data-phi-a2ui-surface={mode}>{renderA2UINode(root, 'root', ctx)}</Box>
+  return <Box data-phi-a2ui-surface={mode}>{renderA2UINode(root, 'root', ctx, false)}</Box>
 }

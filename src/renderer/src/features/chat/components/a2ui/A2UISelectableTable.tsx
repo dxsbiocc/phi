@@ -285,7 +285,7 @@ function useSelectableTableController(
   const selectedIds = useMemo(() => {
     if (!Array.isArray(value)) return []
     const validIds = new Set(node.rows.map((r) => r.id))
-    return value.map(String).filter((id) => validIds.has(id))
+    return Array.from(new Set(value.map(String).filter((id) => validIds.has(id))))
   }, [node.rows, value])
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
   const sortedRows = useMemo(

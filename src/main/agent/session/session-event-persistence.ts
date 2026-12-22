@@ -616,6 +616,23 @@ function recordProviderToolResultArtifacts(
   if (run.closingDeliverableSnapshot) recomputeFinalDeliverables(run)
 }
 
+function providerToolCompletionFields(
+  toolName: string,
+  result: { isError?: unknown } & Record<string, unknown>,
+  persisted: PersistedToolOutput
+): Record<string, unknown> {
+  const todoDetails =
+    result.isError !== true && isTodoToolName(toolName)
+      ? todoToolDetailsFromResult(result)
+      : undefined
+  const sessionDetails = toolResultDetailsForSession(toolName, result) ?? todoDetails
+  return {
+    ...(sessionDetails ? { details: sessionDetails } : {}),
+    ...(persisted.outputPath ? { outputPath: persisted.outputPath } : {}),
+    ...(persisted.outputArtifact ? { outputArtifact: persisted.outputArtifact } : {})
+  }
+}
+
 function persistToolResultMessage(
   run: SessionEventPersistenceRun,
   summary: PhiAgentEvent,
@@ -661,10 +678,6 @@ function persistToolResultMessage(
     output: toolOutputText,
     inlineLimit: deps.storage.toolOutputInlineLimit
   })
-  const todoDetails =
-    result.isError !== true && isTodoToolName(pending.toolName)
-      ? todoToolDetailsFromResult(result)
-      : undefined
   const completed = deps.storage.appendSessionEvent(run.phiSessionId, {
     type: 'tool_call_completed',
     runId: run.runId,
@@ -675,9 +688,7 @@ function persistToolResultMessage(
     output: persisted.outputPreview,
     outputBytes: persisted.outputBytes,
     outputTruncated: persisted.truncated,
-    ...(todoDetails ? { details: todoDetails } : {}),
-    ...(persisted.outputPath ? { outputPath: persisted.outputPath } : {}),
-    ...(persisted.outputArtifact ? { outputArtifact: persisted.outputArtifact } : {})
+    ...providerToolCompletionFields(pending.toolName, result, persisted)
   })
   return { ...completed, type: 'provider_tool_call_completed', args: pending.args, source: 'phi' }
 }

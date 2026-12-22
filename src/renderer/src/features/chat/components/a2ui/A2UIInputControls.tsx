@@ -26,8 +26,10 @@ import type {
   A2UISwitchNode,
   A2UITextFieldNode
 } from '../../../../../../shared/a2uiTypes'
+import { A2UI_MAX_USER_INPUT_LENGTH } from '../../../../../../shared/kernel-protocol/a2ui-guards'
 import { useUiLanguage } from '../../../../lib/i18n'
 import { formatA2UIFieldError, sanitizeSliderValue, type A2UIFieldError } from '../../lib/a2uiModel'
+import { chatCopy } from '../../lib/chatCopy'
 
 export type A2UIRenderMode = 'interactive' | 'readonly'
 
@@ -88,13 +90,14 @@ export function A2UITextFieldControl({
   useUiLanguage()
   const errorText = formatA2UIFieldError(error)
   const displayValue = value === undefined || value === null ? '' : String(value)
+  const isNumber = node.inputType === 'number'
 
   return (
     <MuiTextField
       fullWidth
       size="small"
       label={node.label}
-      type={node.inputType === 'number' ? 'number' : 'text'}
+      type="text"
       required={Boolean(node.required)}
       disabled={mode === 'readonly'}
       placeholder={node.placeholder}
@@ -110,8 +113,8 @@ export function A2UITextFieldControl({
       }}
       slotProps={{
         htmlInput: {
-          ...(node.min !== undefined ? { min: node.min } : {}),
-          ...(node.max !== undefined ? { max: node.max } : {})
+          inputMode: isNumber ? 'decimal' : 'text',
+          maxLength: A2UI_MAX_USER_INPUT_LENGTH
         }
       }}
     />
@@ -258,6 +261,15 @@ export function A2UISelectControl({
         value={selected}
         displayEmpty
         inputProps={{ 'aria-label': node.label }}
+        renderValue={(val) => {
+          const matched = node.options.find((opt) => opt.value === val)
+          if (matched) return matched.label
+          return (
+            <Typography component="span" variant="body2" color="text.disabled">
+              {chatCopy.selectionNeeded}
+            </Typography>
+          )
+        }}
         onChange={(event) => onChange(node.bindPath, String(event.target.value))}
       >
         {node.options.map((opt) => (
@@ -287,7 +299,7 @@ export function A2UICheckboxGroupControl({
   const errorText = formatA2UIFieldError(error)
   const validSet = new Set(node.options.map((opt) => opt.value))
   const selected = Array.isArray(value)
-    ? value.map(String).filter((item) => validSet.has(item))
+    ? Array.from(new Set(value.map(String).filter((item) => validSet.has(item))))
     : []
 
   const toggleOption = (optValue: string): void => {

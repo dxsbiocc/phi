@@ -9,15 +9,22 @@ import type {
 import { LabeledIconButton } from '../../../../components/LabeledIconButton'
 import { PhiIcons } from '../../../../icons'
 import { useUiLanguage } from '../../../../lib/i18n'
-import type { AgentUserInteractionRequest } from '../../../../types'
+import type { AgentUserInteractionRequest, AgentUserInteractionResponse } from '../../../../types'
+import {
+  deleteCachedA2UIDraft,
+  getCachedA2UISurfaceDraft,
+  setCachedA2UISurfaceDraft
+} from '../../lib/a2uiDraftCache'
 import {
   createA2UISurfaceDraft,
   evaluateA2UIButtonAction,
-  hasVisibleA2UIButtons,
+  hasReachableA2UISubmitButton,
   reduceA2UIDataChange,
+  reduceA2UISectionToggle,
   reduceA2UITabChange,
   resolveA2UIDraftForRequest,
   validateA2UISurfaceForRenderer,
+  type A2UIButtonActionEvaluation,
   type A2UISurfaceDraftState
 } from '../../lib/a2uiModel'
 import { chatCopy } from '../../lib/chatCopy'
@@ -43,10 +50,12 @@ const INTERACTION_CARD_PAPER_SX = {
 function A2UISurfaceHeader({
   title,
   description,
+  disabled,
   onCancel
 }: {
   title: string
   description?: string
+  disabled: boolean
   onCancel: () => void
 }): React.JSX.Element {
   return (
@@ -61,7 +70,12 @@ function A2UISurfaceHeader({
           </Typography>
         ) : null}
       </Box>
-      <LabeledIconButton label={chatCopy.cancel} size="small" onClick={onCancel}>
+      <LabeledIconButton
+        label={chatCopy.cancel}
+        size="small"
+        disabled={disabled}
+        onClick={onCancel}
+      >
         <PhiIcons.action.close size={16} aria-hidden />
       </LabeledIconButton>
     </Box>
@@ -70,24 +84,53 @@ function A2UISurfaceHeader({
 
 function A2UIDefaultActionFooter({
   visible,
+  disabled,
   onCancel,
   onSubmit
 }: {
   visible: boolean
+  disabled: boolean
   onCancel: () => void
   onSubmit: () => void
 }): React.JSX.Element | null {
   if (!visible) return null
   return (
     <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1, pt: 0.25 }}>
-      <Button size="small" variant="outlined" onClick={onCancel}>
+      <Button size="small" variant="outlined" disabled={disabled} onClick={onCancel}>
         {chatCopy.cancel}
       </Button>
-      <Button size="small" variant="contained" onClick={onSubmit}>
+      <Button size="small" variant="contained" disabled={disabled} onClick={onSubmit}>
         {chatCopy.submit}
       </Button>
     </Box>
   )
+}
+
+function resolveSeedA2UIDraft(
+  requestId: string,
+  provided: A2UISurfaceDraftState | null | undefined,
+  cached: A2UISurfaceDraftState | undefined,
+  fallback: A2UISurfaceDraftState
+): A2UISurfaceDraftState {
+  if (provided?.requestId === requestId) return provided
+  if (cached?.requestId === requestId) return cached
+  return fallback
+}
+
+function buildA2UISubmitResponse(
+  requestId: string,
+  evaluation: Extract<A2UIButtonActionEvaluation, { kind: 'submit' }>
+): AgentUserInteractionResponse {
+  return {
+    requestId,
+    answers: [],
+    a2uiResult: {
+      actionId: evaluation.actionId,
+      actionLabel: evaluation.actionLabel,
+      dataModel: evaluation.dataModel,
+      summaryEntries: evaluation.summaryEntries
+    }
+  }
 }
 
 function useA2UISurfaceController(
@@ -97,8 +140,10 @@ function useA2UISurfaceController(
   onRespond: A2UIRespondHandler
 ): {
   draft: A2UISurfaceDraftState
+  submitting: boolean
   handleDataChange: (bindPath: string, value: A2UIDataValue) => void
   handleTabChange: (tabsKey: string, tabId: string) => void
+  handleSectionToggle: (sectionKey: string, expanded: boolean) => void
   handleCancel: () => void
   handleAction: (button: A2UIButtonNode) => void
 } {
@@ -106,43 +151,53 @@ function useA2UISurfaceController(
     () => createA2UISurfaceDraft(requestId, surface),
     [requestId, surface]
   )
-  const seedDraft =
-    providedInitialDraft?.requestId === requestId ? providedInitialDraft : fallbackDraft
-  const [draftState, setDraftState] = useState<A2UISurfaceDraftState | null>(
-    providedInitialDraft ?? null
+  const cachedDraft = getCachedA2UISurfaceDraft(requestId)
+  const seedDraft = resolveSeedA2UIDraft(
+    requestId,
+    providedInitialDraft,
+    cachedDraft,
+    fallbackDraft
   )
+  const [draftState, setDraftState] = useState<A2UISurfaceDraftState | null>(
+    providedInitialDraft ?? cachedDraft ?? null
+  )
+  const [submittedForId, setSubmittedForId] = useState<string | null>(null)
+  const submitting = submittedForId === requestId
   const draft = resolveA2UIDraftForRequest(requestId, surface, draftState ?? seedDraft)
+
   const updateDraft = (updater: (prev: A2UISurfaceDraftState) => A2UISurfaceDraftState): void => {
-    setDraftState((prev) =>
-      updater(resolveA2UIDraftForRequest(requestId, surface, prev ?? seedDraft))
-    )
+    setDraftState((prev) => {
+      const next = updater(resolveA2UIDraftForRequest(requestId, surface, prev ?? seedDraft))
+      setCachedA2UISurfaceDraft(next)
+      return next
+    })
   }
-  const handleCancel = (): void =>
+  const handleCancel = (): void => {
+    if (submitting) return
+    setSubmittedForId(requestId)
+    deleteCachedA2UIDraft(requestId)
     onRespond(requestId, { requestId, answers: [], cancelled: true }, true)
+  }
   const handleAction = (button: A2UIButtonNode): void => {
+    if (submitting) return
     const evaluation = evaluateA2UIButtonAction(draft, surface, button)
     if (evaluation.kind === 'cancel') return handleCancel()
-    if (evaluation.kind === 'invalid') return setDraftState(evaluation.nextDraft)
-    onRespond(
-      requestId,
-      {
-        requestId,
-        answers: [],
-        a2uiResult: {
-          actionId: evaluation.actionId,
-          actionLabel: evaluation.actionLabel,
-          dataModel: evaluation.dataModel,
-          summaryEntries: evaluation.summaryEntries
-        }
-      },
-      false
-    )
+    if (evaluation.kind === 'invalid') {
+      setCachedA2UISurfaceDraft(evaluation.nextDraft)
+      return setDraftState(evaluation.nextDraft)
+    }
+    setSubmittedForId(requestId)
+    deleteCachedA2UIDraft(requestId)
+    onRespond(requestId, buildA2UISubmitResponse(requestId, evaluation), false)
   }
   return {
     draft,
+    submitting,
     handleDataChange: (path, val) =>
       updateDraft((prev) => reduceA2UIDataChange(prev, surface, path, val)),
     handleTabChange: (key, id) => updateDraft((prev) => reduceA2UITabChange(prev, key, id)),
+    handleSectionToggle: (key, exp) =>
+      updateDraft((prev) => reduceA2UISectionToggle(prev, key, exp)),
     handleCancel,
     handleAction
   }
@@ -160,10 +215,14 @@ function A2UIInteractiveSurfaceBody({
   onRespond: A2UIRespondHandler
 }): React.JSX.Element {
   useUiLanguage()
-  const { draft, handleDataChange, handleTabChange, handleCancel, handleAction } =
-    useA2UISurfaceController(requestId, surface, initialDraft, onRespond)
-  const hasErrors = Object.keys(draft.errorsByPath).length > 0
-  const showFooter = !hasVisibleA2UIButtons(surface, draft.dataModel)
+  const ctrl = useA2UISurfaceController(requestId, surface, initialDraft, onRespond)
+  const hasErrors = Object.keys(ctrl.draft.errorsByPath).length > 0
+  const showFooter = !hasReachableA2UISubmitButton(
+    surface,
+    ctrl.draft.dataModel,
+    ctrl.draft.activeTabsByKey,
+    ctrl.draft.expandedSectionsByKey
+  )
 
   return (
     <Paper
@@ -177,28 +236,33 @@ function A2UIInteractiveSurfaceBody({
         <A2UISurfaceHeader
           title={surface.title}
           description={surface.description}
-          onCancel={handleCancel}
+          disabled={ctrl.submitting}
+          onCancel={ctrl.handleCancel}
         />
-        {draft.hasSubmittedAttempt && hasErrors ? (
+        {ctrl.draft.hasSubmittedAttempt && hasErrors ? (
           <Alert severity="error" variant="outlined" sx={{ py: 0.25 }}>
             {chatCopy.a2uiValidationBanner}
           </Alert>
         ) : null}
         <A2UISurfaceRenderer
           root={surface.root}
-          dataModel={draft.dataModel}
+          dataModel={ctrl.draft.dataModel}
           mode="interactive"
-          errorsByPath={draft.errorsByPath}
-          activeTabsByKey={draft.activeTabsByKey}
-          onTabChange={handleTabChange}
-          onDataChange={handleDataChange}
-          onAction={handleAction}
+          submitting={ctrl.submitting}
+          errorsByPath={ctrl.draft.errorsByPath}
+          activeTabsByKey={ctrl.draft.activeTabsByKey}
+          expandedSectionsByKey={ctrl.draft.expandedSectionsByKey}
+          onTabChange={ctrl.handleTabChange}
+          onSectionToggle={ctrl.handleSectionToggle}
+          onDataChange={ctrl.handleDataChange}
+          onAction={ctrl.handleAction}
         />
         <A2UIDefaultActionFooter
           visible={showFooter}
-          onCancel={handleCancel}
+          disabled={ctrl.submitting}
+          onCancel={ctrl.handleCancel}
           onSubmit={() =>
-            handleAction({
+            ctrl.handleAction({
               type: 'Button',
               label: chatCopy.submit,
               actionId: 'submit',

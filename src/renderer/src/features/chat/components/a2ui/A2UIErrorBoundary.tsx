@@ -1,9 +1,15 @@
 import { Alert, Box, Button, Paper, Stack, TextField, Typography } from '@mui/material'
 import { Component, useState, type ErrorInfo, type ReactNode } from 'react'
+import { A2UI_MAX_FALLBACK_TEXT_LENGTH } from '../../../../../../shared/kernel-protocol/a2ui-guards'
 import { LabeledIconButton } from '../../../../components/LabeledIconButton'
 import { PhiIcons } from '../../../../icons'
 import { useUiLanguage } from '../../../../lib/i18n'
 import type { AgentUserInteractionResponse } from '../../../../types'
+import {
+  deleteCachedA2UIDraft,
+  getCachedA2UIFallbackText,
+  setCachedA2UIFallbackText
+} from '../../lib/a2uiDraftCache'
 import { summarizeDegradedA2UIPayload } from '../../lib/a2uiModel'
 import { chatCopy } from '../../lib/chatCopy'
 
@@ -29,7 +35,7 @@ function buildFallbackSubmitResponse(
   requestId: string,
   rawText: string
 ): AgentUserInteractionResponse {
-  const trimmed = rawText.trim()
+  const trimmed = rawText.replace(/\0/gu, '').trim().slice(0, A2UI_MAX_FALLBACK_TEXT_LENGTH)
   return {
     requestId,
     answers: [],
@@ -55,6 +61,50 @@ function DegradedSummaryLines({ lines }: { lines: readonly string[] }): React.JS
   )
 }
 
+function useDegradedFallbackController(
+  requestId: string,
+  onRespond: A2UIRespondHandler
+): {
+  text: string
+  submitting: boolean
+  canSubmit: boolean
+  updateText: (raw: string) => void
+  submitFallback: () => void
+  cancelFallback: () => void
+} {
+  const cachedText = getCachedA2UIFallbackText(requestId) ?? ''
+  const [draft, setDraft] = useState<{ requestId: string; text: string }>({
+    requestId,
+    text: cachedText
+  })
+  const [submittedForId, setSubmittedForId] = useState<string | null>(null)
+  const submitting = submittedForId === requestId
+  const text = draft.requestId === requestId ? draft.text : cachedText
+  const canSubmit = !submitting && text.trim().length > 0
+  return {
+    text,
+    submitting,
+    canSubmit,
+    updateText: (raw) => {
+      const nextText = raw.slice(0, A2UI_MAX_FALLBACK_TEXT_LENGTH)
+      setCachedA2UIFallbackText(requestId, nextText)
+      setDraft({ requestId, text: nextText })
+    },
+    submitFallback: () => {
+      if (!canSubmit) return
+      setSubmittedForId(requestId)
+      deleteCachedA2UIDraft(requestId)
+      onRespond(requestId, buildFallbackSubmitResponse(requestId, text), false)
+    },
+    cancelFallback: () => {
+      if (submitting) return
+      setSubmittedForId(requestId)
+      deleteCachedA2UIDraft(requestId)
+      onRespond(requestId, { requestId, answers: [], cancelled: true }, true)
+    }
+  }
+}
+
 export function A2UIDegradedFallbackCard({
   requestId,
   rawPayload,
@@ -66,13 +116,8 @@ export function A2UIDegradedFallbackCard({
   onRespond: A2UIRespondHandler
 }): React.JSX.Element {
   useUiLanguage()
-  const [draft, setDraft] = useState<{ requestId: string; text: string }>({ requestId, text: '' })
-  const text = draft.requestId === requestId ? draft.text : ''
+  const ctrl = useDegradedFallbackController(requestId, onRespond)
   const summary = summarizeDegradedA2UIPayload(rawPayload)
-  const submitFallback = (): void =>
-    onRespond(requestId, buildFallbackSubmitResponse(requestId, text), false)
-  const cancelFallback = (): void =>
-    onRespond(requestId, { requestId, answers: [], cancelled: true }, true)
 
   return (
     <Paper
@@ -87,7 +132,12 @@ export function A2UIDegradedFallbackCard({
           <Typography variant="subtitle2" sx={{ fontWeight: 700, flex: 1, minWidth: 0 }}>
             {summary.title}
           </Typography>
-          <LabeledIconButton label={chatCopy.cancel} size="small" onClick={cancelFallback}>
+          <LabeledIconButton
+            label={chatCopy.cancel}
+            size="small"
+            disabled={ctrl.submitting}
+            onClick={ctrl.cancelFallback}
+          >
             <PhiIcons.action.close size={16} aria-hidden />
           </LabeledIconButton>
         </Box>
@@ -101,16 +151,32 @@ export function A2UIDegradedFallbackCard({
           minRows={2}
           maxRows={5}
           size="small"
+          disabled={ctrl.submitting}
           placeholder={chatCopy.a2uiFallbackInputPlaceholder}
-          value={text}
-          onChange={(event) => setDraft({ requestId, text: event.target.value })}
-          slotProps={{ htmlInput: { 'aria-label': chatCopy.a2uiFallbackInputPlaceholder } }}
+          value={ctrl.text}
+          onChange={(event) => ctrl.updateText(event.target.value)}
+          slotProps={{
+            htmlInput: {
+              'aria-label': chatCopy.a2uiFallbackInputPlaceholder,
+              maxLength: A2UI_MAX_FALLBACK_TEXT_LENGTH
+            }
+          }}
         />
         <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1 }}>
-          <Button size="small" variant="text" onClick={cancelFallback}>
+          <Button
+            size="small"
+            variant="text"
+            disabled={ctrl.submitting}
+            onClick={ctrl.cancelFallback}
+          >
             {chatCopy.cancel}
           </Button>
-          <Button size="small" variant="contained" onClick={submitFallback}>
+          <Button
+            size="small"
+            variant="contained"
+            disabled={!ctrl.canSubmit}
+            onClick={ctrl.submitFallback}
+          >
             {chatCopy.submit}
           </Button>
         </Box>
