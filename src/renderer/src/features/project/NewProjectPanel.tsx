@@ -21,6 +21,7 @@ import {
 } from '@mui/material'
 import type { RemoteProjectCreateInput } from '../../../../shared/projectLocation'
 import { PERMISSION_MODE_ICON_META } from '../../icons'
+import { permissionModeColors, permissionToggleButtonSx } from '../../lib/permissionModeStyle'
 import type { PermissionMode, RemoteHostProfile } from '../../types'
 import {
   projectDialogActionButtonSx,
@@ -211,43 +212,33 @@ function NewProjectDialog({
               }}
               sx={projectSegmentedGroupSx}
             >
-              <ToggleButton value="ask">
+              <ToggleButton value="ask" sx={permissionToggleButtonSx('ask')}>
                 <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
-                  <AskPermissionIcon
-                    fontSize="small"
-                    sx={{ color: PERMISSION_MODE_ICON_META.ask.color }}
-                  />
+                  <AskPermissionIcon data-phi-permission-icon="true" fontSize="small" />
                   <span>{projectCopy.ask}</span>
                 </Stack>
               </ToggleButton>
-              <ToggleButton
-                value="auto"
-                sx={{
-                  color: 'warning.main',
-                  '&.Mui-selected': { color: 'warning.main' }
-                }}
-              >
+              <ToggleButton value="auto" sx={permissionToggleButtonSx('auto')}>
                 <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
-                  <AutoPermissionIcon
-                    fontSize="small"
-                    sx={{ color: PERMISSION_MODE_ICON_META.auto.color }}
-                  />
+                  <AutoPermissionIcon data-phi-permission-icon="true" fontSize="small" />
                   <span>{projectCopy.approveForMe}</span>
                 </Stack>
               </ToggleButton>
-              <ToggleButton value="full" sx={{ color: 'error.main' }}>
+              <ToggleButton value="full" sx={permissionToggleButtonSx('full')}>
                 <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
-                  <FullPermissionIcon
-                    fontSize="small"
-                    sx={{ color: PERMISSION_MODE_ICON_META.full.color }}
-                  />
+                  <FullPermissionIcon data-phi-permission-icon="true" fontSize="small" />
                   <span>{projectCopy.fullAccess}</span>
                 </Stack>
               </ToggleButton>
             </ToggleButtonGroup>
             <Typography
               variant="caption"
-              color={permissionMode === 'full' ? 'error.main' : 'text.secondary'}
+              sx={(theme) => ({
+                color:
+                  permissionMode === 'full'
+                    ? permissionModeColors(theme, 'full').color
+                    : 'text.secondary'
+              })}
             >
               {permissionMode === 'ask'
                 ? projectCopy.askBeforeRunningCommandsWritingOrEditingFiles

@@ -184,7 +184,7 @@ function ParamRow({
         display: { xs: 'flex', sm: 'grid' },
         flexDirection: { xs: 'column' },
         gridTemplateColumns: { sm: '240px minmax(0, 1fr)' },
-        alignItems: 'baseline',
+        alignItems: { xs: 'stretch', sm: 'center' },
         columnGap: { sm: 2.5 },
         rowGap: { xs: 0.5, sm: 0 },
         bgcolor: highlighted
@@ -219,8 +219,9 @@ function ParamRow({
             fontFamily: 'var(--font-mono)',
             fontSize: '0.8125rem',
             fontWeight: 600,
+            lineHeight: 1.35,
             color: highlighted ? 'primary.main' : 'text.primary',
-            wordBreak: 'break-word'
+            overflowWrap: 'anywhere'
           }}
         >
           {name}
@@ -286,7 +287,7 @@ function OutputRow({
         display: { xs: 'flex', sm: 'grid' },
         flexDirection: { xs: 'column' },
         gridTemplateColumns: { sm: '240px minmax(0, 1fr)' },
-        alignItems: 'baseline',
+        alignItems: { xs: 'stretch', sm: 'center' },
         columnGap: { sm: 2.5 },
         rowGap: { xs: 0.5, sm: 0 },
         bgcolor: highlighted ? alpha(theme.palette.info.main, isDark ? 0.14 : 0.07) : 'transparent',
@@ -319,8 +320,9 @@ function OutputRow({
             fontFamily: 'var(--font-mono)',
             fontSize: '0.8125rem',
             fontWeight: 600,
+            lineHeight: 1.35,
             color: highlighted ? 'info.main' : 'text.primary',
-            wordBreak: 'break-word'
+            overflowWrap: 'anywhere'
           }}
         >
           {name}
@@ -331,16 +333,17 @@ function OutputRow({
 
       <Typography
         variant="body2"
-        color="text.secondary"
+        color={output.path ? 'text.secondary' : 'text.disabled'}
         sx={{
-          fontFamily: 'var(--font-mono)',
-          fontSize: '0.78rem',
+          fontFamily: output.path ? 'var(--font-mono)' : undefined,
+          fontSize: output.path ? '0.78rem' : undefined,
+          lineHeight: 1.5,
           minWidth: 0,
           flex: 1,
           overflowWrap: 'anywhere'
         }}
       >
-        {output.path}
+        {output.path || '—'}
       </Typography>
     </Box>
   )

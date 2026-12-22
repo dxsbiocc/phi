@@ -55,6 +55,11 @@ export function SortableSessionRow({
     ...({ WebkitAppRegion: 'no-drag' } as CSSProperties)
   }
 
+  const dragHandleProps = useMemo(
+    () => (dragDisabled ? undefined : { ...attributes, ...listeners }),
+    [attributes, dragDisabled, listeners]
+  )
+
   return (
     <div
       ref={setNodeRef}
@@ -62,10 +67,8 @@ export function SortableSessionRow({
       data-phi-sortable-session={sortId}
       data-phi-dragging={isDragging ? 'true' : undefined}
       data-phi-drag-delete-armed={deleteArmed ? 'true' : undefined}
-      {...(dragDisabled ? {} : attributes)}
-      {...(dragDisabled ? {} : listeners)}
     >
-      <SessionRow {...rowProps} />
+      <SessionRow {...rowProps} dragHandleProps={dragHandleProps} suppressHover={isDragging} />
     </div>
   )
 }

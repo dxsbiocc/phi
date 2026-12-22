@@ -102,6 +102,25 @@ test('wrapper paths retain nested component names and the legacy grouped package
         {
           id: 'nf-core/modules/samtools/view',
           path: 'resources/wrappers/modules/local/samtools/view/wrapper'
+        },
+        {
+          id: 'local/modules/three-d-dna',
+          path: 'resources/wrappers/modules/local/3d-dna/wrapper'
+        },
+        {
+          id: 'local/modules/three-seq',
+          path: 'resources/wrappers/modules/local/3seq/wrapper'
+        },
+        {
+          id: 'nf-core/modules/two-bit'
+        },
+        {
+          id: 'local/workflows/three-d-genome',
+          path: 'resources/wrappers/workflows/3d-genome/wrapper'
+        },
+        {
+          id: 'nf-core/workflows/three-d-genome',
+          path: 'resources/wrappers/workflows/local/3d-genome/wrapper'
         }
       ])
   })
@@ -111,7 +130,16 @@ test('wrapper paths retain nested component names and the legacy grouped package
     { type: 'wrapper', id: 'subworkflow-nf-core-rnaseq-qc-fastqc' },
     { type: 'wrapper', id: 'subworkflow-nf-core-rnaseq-qc' },
     { type: 'wrapper', id: 'workflow-local-rnaseq' },
-    { type: 'wrapper', id: 'module-local-differential-expression' }
+    { type: 'wrapper', id: 'module-local-differential-expression' },
+    { type: 'wrapper', id: 'module-local-3d-dna' },
+    { type: 'wrapper', id: 'module-local-three-d-dna' },
+    { type: 'wrapper', id: 'module-local-3seq' },
+    { type: 'wrapper', id: 'module-local-three-seq' },
+    { type: 'wrapper', id: 'module-nf-core-2bit' },
+    { type: 'wrapper', id: 'module-nf-core-2-bit' },
+    { type: 'wrapper', id: 'module-nf-core-two-bit' },
+    { type: 'wrapper', id: 'workflow-local-3d-genome' },
+    { type: 'wrapper', id: 'workflow-local-three-d-genome' }
   ])
 })
 

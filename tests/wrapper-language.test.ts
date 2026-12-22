@@ -120,6 +120,56 @@ test('Wrapper contract sections and graph fallbacks localize without changing au
   assert.equal(buildWrapperParamsFlowGraph(source).nodes[1].data.label, 'Author name')
 })
 
+test('Wrapper contract parameter and output rows vertically center parameter labels on multi-line descriptions', () => {
+  const manifest = {
+    id: 'nf-core/subworkflows/align_star',
+    name: 'with STAR',
+    summary: 'Align reads with STAR.',
+    params: {
+      fasta: {
+        kind: 'input' as const,
+        type: 'fasta',
+        required: false,
+        description:
+          "Genome FASTA to build a STAR index from. Required only when `index` is not given; also used as samtools stats' reference when set."
+      },
+      gtf: {
+        kind: 'input' as const,
+        type: 'gtf',
+        required: true,
+        description:
+          'Gene annotation GTF, used both for the STAR index and alignment splice junctions.'
+      }
+    },
+    outputs: {
+      bam: {
+        type: 'bam',
+        path: 'results/star/*.Aligned.sortedByCoord.out.bam',
+        primary: true
+      },
+      empty_out: {
+        type: 'path',
+        path: '',
+        primary: false
+      }
+    }
+  }
+  const html = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(WrapperContractSections, { manifest })
+    )
+  )
+  assert.match(html, /data-phi-wrapper-param-row="fasta"/)
+  assert.match(html, /data-phi-wrapper-output-row="bam"/)
+  assert.match(html, /data-phi-wrapper-output-row="empty_out"[\s\S]*?>—</)
+  assert.doesNotMatch(html, /align-items:\s*baseline/i)
+  assert.doesNotMatch(html, /word-break:\s*break-word/i)
+  assert.match(html, /overflow-wrap:\s*anywhere/i)
+  assert.match(html, /align-items:\s*center/i)
+})
+
 test('runtime source and controls do not capture the language used when the module loaded', () => {
   const props = {
     label: '/author/label',

@@ -416,6 +416,8 @@ function SessionSidebar({
                     deleteArmed={projectDragOutDelete.dragDeleteId === project.id}
                     sidebarBoundsRef={listRef}
                     expanded={expandedProjectIds.has(project.id)}
+                    isContextTarget={deleteProjectTarget?.id === project.id}
+                    deleteTargetSessionPath={deleteTarget?.path ?? null}
                     refreshKey={projectSessionRefreshKey}
                     onToggleExpanded={() => toggleProjectExpanded(project.id)}
                     activeSessionPath={activeSessionPath}
@@ -455,6 +457,8 @@ function SessionSidebar({
                 project={project}
                 sidebarBoundsRef={listRef}
                 expanded={expandedProjectIds.has(project.id)}
+                isContextTarget={deleteProjectTarget?.id === project.id}
+                deleteTargetSessionPath={deleteTarget?.path ?? null}
                 refreshKey={projectSessionRefreshKey}
                 onToggleExpanded={() => toggleProjectExpanded(project.id)}
                 activeSessionPath={activeSessionPath}
@@ -499,6 +503,7 @@ function SessionSidebar({
                         }
                         session={session}
                         isActive={session.path === activeSessionPath}
+                        isContextTarget={deleteTarget?.path === session.path}
                         isPinned
                         nowMs={nowMs}
                         compactHoverPreview={compactHoverPreview}
@@ -530,6 +535,7 @@ function SessionSidebar({
                     key={session.path}
                     session={session}
                     isActive={session.path === activeSessionPath}
+                    isContextTarget={deleteTarget?.path === session.path}
                     isPinned
                     nowMs={nowMs}
                     compactHoverPreview={compactHoverPreview}
@@ -550,6 +556,7 @@ function SessionSidebar({
                 key={session.path}
                 session={session}
                 isActive={session.path === activeSessionPath}
+                isContextTarget={deleteTarget?.path === session.path}
                 nowMs={nowMs}
                 compactHoverPreview={compactHoverPreview}
                 onPreviewInteractionChange={onPreviewInteractionChange}

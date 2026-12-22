@@ -25,6 +25,13 @@ import {
   type GlobalSecurityPolicy
 } from '../../../shared/appSettingsTypes'
 import { PERMISSION_MODE_ICON_META, PhiIcons } from '../icons'
+import {
+  PERMISSION_MODE_TONE,
+  permissionIconBadgeSx,
+  permissionOutlinedButtonSx,
+  permissionOutlinedChipSx,
+  permissionToggleButtonSx
+} from '../lib/permissionModeStyle'
 import type {
   ModelOption,
   PermissionMode,
@@ -82,9 +89,9 @@ const TOOL_LABELS: Record<string, string> = {
 const ApproveIcon = PhiIcons.action.approve
 const DenyIcon = PhiIcons.state.denied
 const ShieldIcon = PhiIcons.settings.permissions
-const AskPermissionIcon = PhiIcons.state.ask
-const AutoPermissionIcon = PhiIcons.state.auto
-const FullPermissionIcon = PhiIcons.state.full
+const AskPermissionIcon = PERMISSION_MODE_ICON_META.ask.Icon
+const AutoPermissionIcon = PERMISSION_MODE_ICON_META.auto.Icon
+const FullPermissionIcon = PERMISSION_MODE_ICON_META.full.Icon
 const AddIcon = PhiIcons.action.add
 const SearchIcon = PhiIcons.action.search
 
@@ -213,12 +220,6 @@ function ScrollSafeTooltip({
   )
 }
 
-function permissionColor(mode: PermissionMode): 'success' | 'warning' | 'error' {
-  if (mode === 'ask') return 'success'
-  if (mode === 'full') return 'error'
-  return 'warning'
-}
-
 function PermissionModeToggle({
   value,
   disabled,
@@ -249,30 +250,30 @@ function PermissionModeToggle({
         }
       }}
     >
-      <ToggleButton value="ask">
+      <ToggleButton value="ask" sx={permissionToggleButtonSx('ask')}>
         <ScrollSafeTooltip title={PERMISSION_MODE_DETAILS.ask.description}>
           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-            <AskPermissionIcon sx={{ fontSize: 15 }} />
+            <AskPermissionIcon data-phi-permission-icon="true" sx={{ fontSize: 15 }} />
             <Typography component="span" variant="caption" sx={{ fontWeight: 600 }} noWrap>
               {settingsUi.ask}
             </Typography>
           </Stack>
         </ScrollSafeTooltip>
       </ToggleButton>
-      <ToggleButton value="auto">
+      <ToggleButton value="auto" sx={permissionToggleButtonSx('auto')}>
         <ScrollSafeTooltip title={PERMISSION_MODE_DETAILS.auto.description}>
           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-            <AutoPermissionIcon sx={{ fontSize: 15 }} />
+            <AutoPermissionIcon data-phi-permission-icon="true" sx={{ fontSize: 15 }} />
             <Typography component="span" variant="caption" sx={{ fontWeight: 600 }} noWrap>
               {settingsUi.auto}
             </Typography>
           </Stack>
         </ScrollSafeTooltip>
       </ToggleButton>
-      <ToggleButton value="full" sx={{ color: 'error.main' }}>
+      <ToggleButton value="full" sx={permissionToggleButtonSx('full')}>
         <ScrollSafeTooltip title={PERMISSION_MODE_DETAILS.full.description}>
           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-            <FullPermissionIcon sx={{ fontSize: 15 }} />
+            <FullPermissionIcon data-phi-permission-icon="true" sx={{ fontSize: 15 }} />
             <Typography component="span" variant="caption" sx={{ fontWeight: 600 }} noWrap>
               {settingsUi.fullAccess}
             </Typography>
@@ -516,24 +517,27 @@ export function PermissionSettingsSection({
           <Chip size="small" label={settingsUi.valueProjects(projects.length)} />
           <Chip
             size="small"
-            color="success"
+            color={PERMISSION_MODE_TONE.ask}
             icon={<AskPermissionIcon />}
             variant="outlined"
             label={settingsUi.valueAsk(askCount)}
+            sx={permissionOutlinedChipSx('ask')}
           />
           <Chip
             size="small"
-            color="warning"
+            color={PERMISSION_MODE_TONE.auto}
             icon={<AutoPermissionIcon />}
             variant="outlined"
             label={settingsUi.valueAuto(autoCount)}
+            sx={permissionOutlinedChipSx('auto')}
           />
           <Chip
             size="small"
-            color="error"
+            color={PERMISSION_MODE_TONE.full}
             icon={<FullPermissionIcon />}
             variant="outlined"
             label={settingsUi.valueFullAccess(fullCount)}
+            sx={permissionOutlinedChipSx('full')}
           />
         </Stack>
       </Box>
@@ -733,7 +737,7 @@ export function PermissionSettingsSection({
                   <Button
                     size="small"
                     variant="outlined"
-                    color="success"
+                    color={PERMISSION_MODE_TONE.ask}
                     startIcon={<AskPermissionIcon fontSize="small" />}
                     disabled={
                       nonAskProjects.length === 0 ||
@@ -741,7 +745,7 @@ export function PermissionSettingsSection({
                       updatingProjectId !== null
                     }
                     onClick={() => void handleBatchDowngradeToAsk()}
-                    sx={{ flexShrink: 0 }}
+                    sx={[{ flexShrink: 0 }, permissionOutlinedButtonSx('ask')]}
                   >
                     {settingsUi.batchDowngradeToAsk}
                   </Button>
@@ -810,7 +814,6 @@ export function PermissionSettingsSection({
             {filteredProjects.map((project) => {
               const permissionIcon = PERMISSION_MODE_ICON_META[project.permissionMode]
               const PermissionIcon = permissionIcon.Icon
-              const modeColor = permissionColor(project.permissionMode)
 
               return (
                 <Stack
@@ -830,19 +833,7 @@ export function PermissionSettingsSection({
                     spacing={1.25}
                     sx={{ alignItems: 'center', flex: 1, minWidth: 0, width: '100%' }}
                   >
-                    <Box
-                      sx={{
-                        width: 28,
-                        height: 28,
-                        borderRadius: 1,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        bgcolor: `${modeColor}.main`,
-                        color: `${modeColor}.contrastText`,
-                        flexShrink: 0
-                      }}
-                    >
+                    <Box sx={permissionIconBadgeSx(project.permissionMode, 28)}>
                       <PermissionIcon aria-label={permissionIcon.label} sx={{ fontSize: 15 }} />
                     </Box>
                     <Box sx={{ flex: 1, minWidth: 0 }}>

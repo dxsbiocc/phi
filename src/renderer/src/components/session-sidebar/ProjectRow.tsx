@@ -83,6 +83,8 @@ const projectMenuItemSx = {
 type ProjectRowProps = {
   project: Project
   expanded: boolean
+  isContextTarget?: boolean
+  deleteTargetSessionPath?: string | null
   refreshKey?: number
   searchSessions?: SessionSummary[]
   onToggleExpanded: () => void
@@ -111,6 +113,8 @@ function projectRowPropsMatch(left: ProjectRowProps, right: ProjectRowProps): bo
   return (
     left.project === right.project &&
     left.expanded === right.expanded &&
+    left.isContextTarget === right.isContextTarget &&
+    (!left.expanded || left.deleteTargetSessionPath === right.deleteTargetSessionPath) &&
     left.refreshKey === right.refreshKey &&
     left.searchSessions === right.searchSessions &&
     left.activeSessionPath === right.activeSessionPath &&
@@ -130,6 +134,8 @@ function projectRowPropsMatch(left: ProjectRowProps, right: ProjectRowProps): bo
 function ProjectRowImpl({
   project,
   expanded,
+  isContextTarget = false,
+  deleteTargetSessionPath = null,
   refreshKey = 0,
   searchSessions,
   onToggleExpanded,
@@ -268,17 +274,19 @@ function ProjectRowImpl({
     setMenuAnchor(null)
   }, [])
 
+  const projectContextOpen = menuAnchor !== null || isContextTarget
+
   useEffect(() => {
-    if (!compactHoverPreview || (menuAnchor === null && !hoverDetailsOpen)) return undefined
+    if (!compactHoverPreview || (!projectContextOpen && !hoverDetailsOpen)) return undefined
     onPreviewInteractionChange?.(true)
     return () => onPreviewInteractionChange?.(false)
-  }, [compactHoverPreview, hoverDetailsOpen, menuAnchor, onPreviewInteractionChange])
+  }, [compactHoverPreview, hoverDetailsOpen, onPreviewInteractionChange, projectContextOpen])
 
   return (
     <Box ref={fallbackBoundsRef}>
       <Tooltip
         describeChild
-        open={hoverDetailsOpen && menuAnchor === null && !suppressHover}
+        open={hoverDetailsOpen && menuAnchor === null && !projectContextOpen && !suppressHover}
         onOpen={() => setHoverDetailsOpen(true)}
         onClose={() => setHoverDetailsOpen(false)}
         placement="right"
@@ -286,7 +294,7 @@ function ProjectRowImpl({
         enterNextDelay={250}
         disableTouchListener
         title={
-          menuAnchor === null ? (
+          menuAnchor === null && !projectContextOpen ? (
             <ProjectHoverCard
               project={project}
               sessionsReady={sessionsReady}
@@ -319,6 +327,7 @@ function ProjectRowImpl({
         <ListItemButton
           {...dragHandleProps}
           data-phi-project-row="true"
+          data-phi-project-target={projectContextOpen ? 'true' : undefined}
           data-phi-project-id={project.id}
           aria-expanded={expanded}
           onClick={() => {
@@ -334,7 +343,17 @@ function ProjectRowImpl({
             marginLeft: 0,
             marginRight: 0,
             border: 1,
-            borderColor: 'transparent',
+            borderColor: projectContextOpen
+              ? (theme: Theme) =>
+                  alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.45 : 0.34)
+              : 'transparent',
+            backgroundColor: projectContextOpen
+              ? (theme: Theme) =>
+                  `${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.16 : 0.08)} !important`
+              : 'transparent !important',
+            boxShadow: projectContextOpen
+              ? (theme: Theme) => theme.customShadows?.listItem ?? theme.shadows[2]
+              : 'none',
             borderRadius: 1.25,
             minHeight: 40,
             px: 1,
@@ -345,8 +364,21 @@ function ProjectRowImpl({
             // lift only reads once hover paints the surface.
             '&:hover, &.Mui-focusVisible, &:has(.project-actions :focus-visible)': {
               backgroundColor: (theme: Theme) =>
-                `${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.14 : 0.065)} !important`,
-              borderColor: (theme: Theme) => alpha(theme.palette.primary.main, 0.32),
+                `${alpha(
+                  theme.palette.primary.main,
+                  theme.palette.mode === 'dark'
+                    ? projectContextOpen
+                      ? 0.2
+                      : 0.14
+                    : projectContextOpen
+                      ? 0.11
+                      : 0.065
+                )} !important`,
+              borderColor: (theme: Theme) =>
+                alpha(
+                  theme.palette.primary.main,
+                  projectContextOpen ? (theme.palette.mode === 'dark' ? 0.5 : 0.38) : 0.32
+                ),
               boxShadow: (theme: Theme) => theme.customShadows?.listItem ?? theme.shadows[2]
             },
             '&.Mui-focusVisible': {
@@ -361,7 +393,8 @@ function ProjectRowImpl({
             '&:hover .project-row-meta': {
               opacity: 0
             },
-            '&:hover .project-toggle-icon, &.Mui-focusVisible .project-toggle-icon': { opacity: 1 }
+            '&:hover .project-toggle-icon, &.Mui-focusVisible .project-toggle-icon, &[data-phi-project-target="true"] .project-toggle-icon':
+              { opacity: 1 }
           }}
         >
           {isRemote ? (
@@ -378,7 +411,15 @@ function ProjectRowImpl({
               gap: 0.5
             }}
           >
-            <Typography component="span" noWrap sx={{ minWidth: 0, fontSize: ROW_LABEL_FONT_SIZE }}>
+            <Typography
+              component="span"
+              noWrap
+              sx={{
+                minWidth: 0,
+                fontSize: ROW_LABEL_FONT_SIZE,
+                fontWeight: projectContextOpen ? 600 : undefined
+              }}
+            >
               {project.name}
             </Typography>
             <ExpandMoreIcon
@@ -419,7 +460,7 @@ function ProjectRowImpl({
                   fontSize: ROW_META_FONT_SIZE,
                   color: project.gitStatus?.dirty ? 'warning.main' : 'text.secondary',
                   transition: 'opacity 0.15s ease',
-                  opacity: 1
+                  opacity: projectContextOpen ? 0 : 1
                 }}
               >
                 {rowMetaLabel}
@@ -434,8 +475,8 @@ function ProjectRowImpl({
                 inset: 0,
                 alignItems: 'center',
                 justifyContent: 'flex-end',
-                opacity: 0,
-                pointerEvents: 'none',
+                opacity: projectContextOpen ? 1 : 0,
+                pointerEvents: projectContextOpen ? 'auto' : 'none',
                 transition: 'opacity 0.15s ease'
               }}
             >
@@ -443,7 +484,21 @@ function ProjectRowImpl({
                 <IconButton
                   size="small"
                   aria-label={navigationCopy.moreProjectActions}
-                  sx={{ width: 32, height: 32, p: 0.5 }}
+                  aria-haspopup="menu"
+                  aria-expanded={menuAnchor !== null}
+                  sx={{
+                    width: 32,
+                    height: 32,
+                    p: 0.5,
+                    ...(projectContextOpen && {
+                      color: 'primary.main',
+                      bgcolor: (theme: Theme) =>
+                        alpha(
+                          theme.palette.primary.main,
+                          theme.palette.mode === 'dark' ? 0.2 : 0.12
+                        )
+                    })
+                  }}
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={(event) => {
                     event.stopPropagation()
@@ -564,6 +619,7 @@ function ProjectRowImpl({
                         deleteArmed={pinnedDragOutDelete.dragDeleteId === sessionPinKey(session)}
                         session={session}
                         isActive={session.path === activeSessionPath}
+                        isContextTarget={deleteTargetSessionPath === session.path}
                         isPinned
                         indent
                         compactHoverPreview={compactHoverPreview}
@@ -594,6 +650,7 @@ function ProjectRowImpl({
                     key={session.path}
                     session={session}
                     isActive={session.path === activeSessionPath}
+                    isContextTarget={deleteTargetSessionPath === session.path}
                     isPinned
                     indent
                     compactHoverPreview={compactHoverPreview}
@@ -614,6 +671,7 @@ function ProjectRowImpl({
                 key={session.path}
                 session={session}
                 isActive={session.path === activeSessionPath}
+                isContextTarget={deleteTargetSessionPath === session.path}
                 indent
                 compactHoverPreview={compactHoverPreview}
                 onPreviewInteractionChange={onPreviewInteractionChange}

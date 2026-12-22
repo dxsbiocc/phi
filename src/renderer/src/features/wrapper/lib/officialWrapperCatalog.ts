@@ -14,6 +14,7 @@ import type { WrapperCompositionManifest } from '../../../../../shared/wrapperCo
 import type { CatalogBrowseGroup } from '../../../components/catalog/CatalogBrowseLayout'
 import type { WrapperFlowGraph } from './wrapperFlow'
 import { buildWrapperParamsFlowGraph } from './wrapperFlow'
+import { parseWrapperNextflowDag } from './wrapperNextflowDag'
 import { wrapperChoiceIcon, type WrapperCatalogChoice } from './wrapperCatalog'
 import { wrapperCopy } from './wrapperCopy'
 import { parseWrapperCompositionId } from './wrapperView'
@@ -175,22 +176,193 @@ const PACKAGE_KIND_BY_TIER: Readonly<Record<string, string>> = {
   workflows: 'workflow'
 }
 
+const CONVENTIONAL_WRAPPER_PACKAGE_ID = /^(module|subworkflow|workflow)-(nf-core|local)-(.+)$/
+
+const LEADING_NUMBER_WORDS: Readonly<Record<string, string>> = {
+  zero: '0',
+  one: '1',
+  two: '2',
+  three: '3',
+  four: '4',
+  five: '5',
+  six: '6',
+  seven: '7',
+  eight: '8',
+  nine: '9',
+  ten: '10'
+}
+
+function normalizeWrapperPackageSlug(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/_/g, '-')
+    .replace(/[^a-z0-9-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+}
+
+/**
+ * Canonicalizes leading spelled-out digit tokens used in YAML wrapper ids when the on-disk
+ * directory begins with a digit (e.g. `three-d-dna` ↔ `3d-dna`, `ten-x-cellranger` ↔ `10x-cellranger`).
+ */
+export function canonicalWrapperSlugKey(value: string): string {
+  const slug = normalizeWrapperPackageSlug(value)
+  const withDigit = slug.replace(
+    /^(zero|one|two|three|four|five|six|seven|eight|nine|ten)-(?=[a-z0-9])/,
+    (_, word: string) => `${LEADING_NUMBER_WORDS[word] ?? word}-`
+  )
+  return withDigit.replace(/^(\d+)-([a-z])/, '$1$2')
+}
+
+function safeWrapperTreeSegment(segment: string): boolean {
+  return /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(segment)
+}
+
+function formatWrapperPackageId(kind: string, provider: string, names: readonly string[]): string {
+  return `${kind}-${provider}-${names.join('-')}`
+    .toLowerCase()
+    .replace(/_/g, '-')
+    .replace(/[^a-z0-9-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+}
+
+/**
+ * Signed wrapper registries derive module and subworkflow package ids from their source directory
+ * (`resources/wrappers/<tier>/<provider>/<dir>/wrapper`), which may keep leading digits (`3d-dna`)
+ * even when `wrapper.yaml` spells them out (`local/modules/three-d-dna`).
+ *
+ * When `expectedToolId` (`<provider>/<tier>/<name...>`) is supplied, the path's tier, provider,
+ * and canonicalized name slug must match `expectedToolId` so a mismatched path cannot redirect
+ * installation to a different provider or package.
+ */
+export function officialWrapperRegistryIdFromPath(
+  path: string | undefined,
+  expectedToolId?: string
+): string | undefined {
+  if (!path) return undefined
+  const treeRoot = /^resources\/wrappers\/(.+)\/wrapper$/.exec(path.trim())?.[1]
+  if (!treeRoot) return undefined
+  const segments = treeRoot.split('/')
+  if (segments.length < 2 || !segments.every(safeWrapperTreeSegment)) return undefined
+  const [tier, ...rest] = segments
+  const kind = PACKAGE_KIND_BY_TIER[tier ?? '']
+  if (!kind || rest.length === 0) return undefined
+
+  let expectedProvider: string | undefined
+  let expectedTier: string | undefined
+  let expectedCanonicalKey: string | undefined
+  if (expectedToolId && expectedToolId.includes('/')) {
+    const [rawProvider, rawTier, ...rawNames] = expectedToolId.split('/')
+    if (!rawProvider || !rawTier || rawNames.length === 0) return undefined
+    expectedProvider = normalizeWrapperPackageSlug(rawProvider)
+    expectedTier = rawTier
+    expectedCanonicalKey = canonicalWrapperSlugKey(rawNames.join('-'))
+    if (tier !== expectedTier) return undefined
+  } else if (expectedToolId) {
+    expectedProvider = normalizeWrapperPackageSlug(expectedToolId)
+  }
+
+  if (tier === 'workflows') {
+    const firstNormalized = normalizeWrapperPackageSlug(rest[0] ?? '')
+    const hasProviderPrefix =
+      rest.length >= 2 &&
+      (expectedProvider
+        ? firstNormalized === expectedProvider
+        : rest[0] === 'nf-core' || rest[0] === 'local')
+    if (hasProviderPrefix) {
+      const pathProvider = firstNormalized
+      const pathNames = rest.slice(1)
+      if (expectedProvider && pathProvider !== expectedProvider) return undefined
+      if (
+        expectedCanonicalKey &&
+        canonicalWrapperSlugKey(pathNames.join('-')) !== expectedCanonicalKey
+      ) {
+        return undefined
+      }
+      return formatWrapperPackageId(kind, pathProvider, pathNames)
+    }
+    if (!expectedProvider) return undefined
+    if (expectedCanonicalKey && canonicalWrapperSlugKey(rest.join('-')) !== expectedCanonicalKey) {
+      return undefined
+    }
+    return formatWrapperPackageId(kind, expectedProvider, rest)
+  }
+
+  const [rawPathProvider, ...names] = rest
+  if (!rawPathProvider || names.length === 0) return undefined
+  const pathProvider = normalizeWrapperPackageSlug(rawPathProvider)
+  if (expectedProvider && pathProvider !== expectedProvider) return undefined
+  if (expectedCanonicalKey && canonicalWrapperSlugKey(names.join('-')) !== expectedCanonicalKey) {
+    return undefined
+  }
+  return formatWrapperPackageId(kind, pathProvider, names)
+}
+
 /** Website wrapper ids are canonical paths; registry ids use the package-manager convention. */
 export function officialWrapperRegistryId(id: string): string {
   const [provider, tier, ...name] = id.split('/')
   const kind = PACKAGE_KIND_BY_TIER[tier ?? '']
   if (!provider || !kind || name.length === 0) return id
-  return `${kind}-${provider}-${name.join('-')}`
-    .toLowerCase()
-    .replace(/_/g, '-')
-    .replace(/[^a-z0-9-]/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/-$/, '')
+  return formatWrapperPackageId(kind, provider, name)
 }
 
 export interface OfficialWrapperToolChoice {
   tool: PhiWrapperCatalogTool
   choice: WrapperCatalogChoice
+}
+
+interface ChoiceIdentity {
+  kind: string
+  provider: string
+  slugs: string[]
+  canonicalKeys: string[]
+}
+
+function parseChoiceIdentity(choice: WrapperCatalogChoice): ChoiceIdentity | undefined {
+  let kind: string | undefined
+  let provider: string | undefined
+  const slugs: string[] = []
+  const idMatch = CONVENTIONAL_WRAPPER_PACKAGE_ID.exec(choice.id)
+  if (idMatch) {
+    kind = idMatch[1]!
+    provider = idMatch[2]!
+    slugs.push(normalizeWrapperPackageSlug(idMatch[3]!))
+  }
+  if (choice.cached?.id) {
+    const parsed = parseWrapperCompositionId(choice.cached.id)
+    const cachedKind = PACKAGE_KIND_BY_TIER[parsed.tier]
+    if (cachedKind && parsed.provider && parsed.name) {
+      kind ??= cachedKind
+      provider ??= normalizeWrapperPackageSlug(parsed.provider)
+      const cachedSlug = normalizeWrapperPackageSlug(parsed.name)
+      if (cachedSlug && !slugs.includes(cachedSlug)) slugs.push(cachedSlug)
+    }
+  }
+  if (!kind || !provider || slugs.length === 0) return undefined
+  const canonicalKeys = [...new Set(slugs.map(canonicalWrapperSlugKey).filter(Boolean))]
+  return { kind, provider, slugs, canonicalKeys }
+}
+
+function parseToolIdentity(tool: Pick<PhiWrapperCatalogTool, 'id' | 'path'>):
+  | {
+      kind: string
+      provider: string
+      canonicalKey: string
+      familyRegistryId?: string
+    }
+  | undefined {
+  const [rawProvider, tier, ...name] = tool.id.split('/')
+  const kind = PACKAGE_KIND_BY_TIER[tier ?? '']
+  if (!rawProvider || !kind || name.length === 0) return undefined
+  const provider = normalizeWrapperPackageSlug(rawProvider)
+  const canonicalKey = canonicalWrapperSlugKey(name.join('-'))
+  if (!provider || !canonicalKey) return undefined
+  const familyRegistryId =
+    tier === 'subworkflows' && name.length > 1
+      ? formatWrapperPackageId(kind, provider, name.slice(0, 1))
+      : undefined
+  return { kind, provider, canonicalKey, familyRegistryId }
 }
 
 /**
@@ -202,19 +374,44 @@ export function officialWrapperToolChoices(
   registryChoices: readonly WrapperCatalogChoice[]
 ): OfficialWrapperToolChoice[] {
   const byId = new Map(registryChoices.map((choice) => [choice.id, choice]))
+  const byCanonicalIdentity = new Map<string, WrapperCatalogChoice | null>()
+  for (const choice of registryChoices) {
+    const identity = parseChoiceIdentity(choice)
+    if (!identity) continue
+    for (const key of identity.canonicalKeys) {
+      const composite = `${identity.kind}:${identity.provider}:${key}`
+      byCanonicalIdentity.set(composite, byCanonicalIdentity.has(composite) ? null : choice)
+    }
+  }
+
   return tools.map((tool) => {
-    const registryId = officialWrapperRegistryId(tool.id)
-    const registryChoice = byId.get(registryId)
+    const pathRegistryId = officialWrapperRegistryIdFromPath(tool.path, tool.id)
+    const idRegistryId = officialWrapperRegistryId(tool.id)
+    const toolIdentity = parseToolIdentity(tool)
+    const canonicalMatch = toolIdentity
+      ? (byCanonicalIdentity.get(
+          `${toolIdentity.kind}:${toolIdentity.provider}:${toolIdentity.canonicalKey}`
+        ) ?? undefined)
+      : undefined
+    const familyMatch = toolIdentity?.familyRegistryId
+      ? byId.get(toolIdentity.familyRegistryId)
+      : undefined
+    const registryChoice =
+      (pathRegistryId ? byId.get(pathRegistryId) : undefined) ??
+      byId.get(idRegistryId) ??
+      canonicalMatch ??
+      familyMatch
+    const resolvedId = registryChoice?.id ?? pathRegistryId ?? idRegistryId
     return {
       tool,
       choice: {
         ...(registryChoice ?? {
-          id: registryId,
+          id: resolvedId,
           installed: false,
           selected: false,
           enabled: false
         }),
-        id: registryId,
+        id: resolvedId,
         title: tool.name,
         summary: tool.summary ?? '',
         metadata: tool.source,
@@ -257,9 +454,23 @@ export function officialWrapperDetailManifest(
 }
 
 export function officialWrapperDetailGraph(detail: PhiWrapperCatalogDetail): WrapperFlowGraph {
+  const tier = parseWrapperCompositionId(detail.id).tier || detail.category
+  if ((tier === 'workflows' || tier === 'subworkflows') && detail.dag) {
+    const parsed = parseWrapperNextflowDag(detail.dag)
+    if (parsed) return parsed
+  }
+  const declaredInputs = detail.inputs.filter((param) => param.kind === 'input')
+  const nonOutputInputs =
+    declaredInputs.length > 0
+      ? declaredInputs
+      : detail.inputs.filter((param) => param.kind !== 'output' && param.kind !== 'option')
+  const inputLabels =
+    nonOutputInputs.length > 0
+      ? nonOutputInputs.map((param) => param.name)
+      : detail.structure.inputs
   return buildWrapperParamsFlowGraph({
     name: detail.structure.process || detail.name,
-    inputLabels: detail.structure.inputs,
+    inputLabels,
     outputLabels: detail.structure.outputs
   })
 }
@@ -268,11 +479,18 @@ export function officialWrapperGroupRowDetails(group: PhiWrapperCatalogGroup): s
   return wrapperCopy.toolCount(group.count)
 }
 
+function normalizeDisplaySuiteTitle(suite: string): string {
+  return suite.replace(/^(two|three|four)-(d)(?=-|$)/i, (_, word: string, dim: string) => {
+    const digit = LEADING_NUMBER_WORDS[word.toLowerCase()] ?? word
+    return `${digit}${dim.toLowerCase()}`
+  })
+}
+
 /**
  * Canonical display title for a catalog group row. Multi-tool suites keep `group.suite`;
- * single-tool groups whose website suite is a truncated prefix of the sole package
- * (e.g. suite `reference` for `module-local-reference-genome-fetch`) display the canonical
- * package family name so Discover matches the Wrappers sidebar.
+ * single-tool groups display the canonical package family name when `group.suite` is a truncated
+ * prefix (e.g. `reference` → `reference-genome-fetch`) or a spelled-out leading-digit slug
+ * (`three-d-dna` → `3d-dna`) so Discover matches the Wrappers sidebar.
  */
 export function officialWrapperGroupTitle(
   group: Pick<PhiWrapperCatalogGroup, 'suite' | 'count'>,
@@ -280,39 +498,19 @@ export function officialWrapperGroupTitle(
 ): string {
   if (group.count === 1 && choices?.length === 1) {
     const family = wrapperFamilyName(choices[0]!.choice.id)
-    if (family && family !== choices[0]!.choice.id) return family
-  }
-  return group.suite
-}
-
-const CONVENTIONAL_WRAPPER_PACKAGE_ID = /^(module|subworkflow|workflow)-(nf-core|local)-(.+)$/
-
-function normalizeWrapperPackageSlug(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/_/g, '-')
-    .replace(/[^a-z0-9-]/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-}
-
-function parseChoiceIdentity(
-  choice: WrapperCatalogChoice
-): { kind: string; provider: string; slug: string } | undefined {
-  if (choice.cached?.id) {
-    const parsed = parseWrapperCompositionId(choice.cached.id)
-    const kind = PACKAGE_KIND_BY_TIER[parsed.tier]
-    if (kind && parsed.provider && parsed.name) {
-      return {
-        kind,
-        provider: normalizeWrapperPackageSlug(parsed.provider),
-        slug: normalizeWrapperPackageSlug(parsed.name)
+    if (family && family !== choices[0]!.choice.id) {
+      const suiteSlug = normalizeWrapperPackageSlug(group.suite)
+      if (
+        !suiteSlug ||
+        family === suiteSlug ||
+        family.startsWith(`${suiteSlug}-`) ||
+        canonicalWrapperSlugKey(family) === canonicalWrapperSlugKey(suiteSlug)
+      ) {
+        return family
       }
     }
   }
-  const match = CONVENTIONAL_WRAPPER_PACKAGE_ID.exec(choice.id)
-  if (!match) return undefined
-  return { kind: match[1]!, provider: match[2]!, slug: match[3]! }
+  return normalizeDisplaySuiteTitle(group.suite)
 }
 
 function syntheticGroupToolChoice(
@@ -348,19 +546,28 @@ function groupAllowedKinds(group: PhiWrapperCatalogGroup): ReadonlySet<string> {
   )
 }
 
-function groupSuiteTarget(suite: string): { provider?: string; slug: string } {
-  if (!suite.includes('/')) return { slug: normalizeWrapperPackageSlug(suite) }
+function groupSuiteTarget(suite: string): {
+  provider?: string
+  slug: string
+  canonicalKey: string
+} {
+  if (!suite.includes('/')) {
+    const slug = normalizeWrapperPackageSlug(suite)
+    return { slug, canonicalKey: canonicalWrapperSlugKey(slug) }
+  }
   const [rawProvider, ...rawRest] = suite.split('/')
+  const slug = normalizeWrapperPackageSlug(rawRest.join('-'))
   return {
     provider: normalizeWrapperPackageSlug(rawProvider ?? ''),
-    slug: normalizeWrapperPackageSlug(rawRest.join('-'))
+    slug,
+    canonicalKey: canonicalWrapperSlugKey(slug)
   }
 }
 
 function matchRegistryChoicesToGroup(
   registryChoices: readonly WrapperCatalogChoice[],
   allowedKinds: ReadonlySet<string>,
-  target: { provider?: string; slug: string }
+  target: { provider?: string; slug: string; canonicalKey: string }
 ): { exact: WrapperCatalogChoice[]; prefix: WrapperCatalogChoice[] } {
   const exact: WrapperCatalogChoice[] = []
   const prefix: WrapperCatalogChoice[] = []
@@ -369,10 +576,17 @@ function matchRegistryChoicesToGroup(
     if (!identity) continue
     if (allowedKinds.size > 0 && !allowedKinds.has(identity.kind)) continue
     if (target.provider && identity.provider !== target.provider) continue
-    if (identity.slug === target.slug) {
+    const isExact =
+      identity.slugs.includes(target.slug) ||
+      (Boolean(target.canonicalKey) && identity.canonicalKeys.includes(target.canonicalKey))
+    const isPrefix =
+      identity.slugs.some((slug) => slug.startsWith(`${target.slug}-`)) ||
+      (Boolean(target.canonicalKey) &&
+        identity.canonicalKeys.some((key) => key.startsWith(`${target.canonicalKey}-`)))
+    if (isExact) {
       exact.push(choice)
       prefix.push(choice)
-    } else if (identity.slug.startsWith(`${target.slug}-`)) {
+    } else if (isPrefix) {
       prefix.push(choice)
     }
   }

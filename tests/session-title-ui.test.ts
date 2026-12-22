@@ -1,5 +1,6 @@
 import { navigationCopy } from '../src/renderer/src/lib/navigationCopy'
 import { getUiLanguage, setUiLanguage } from '../src/renderer/src/lib/i18n'
+import { formatUserFacingError } from '../src/renderer/src/lib/userFacingError'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -101,6 +102,7 @@ function panel(overrides: Partial<PanelProps> = {}): {
       if (name === 'react/jsx-runtime') return jsxRuntime
       if (name.endsWith('/i18n')) return { useUiLanguage: getUiLanguage }
       if (name.endsWith('/navigationCopy')) return { navigationCopy }
+      if (name.endsWith('/userFacingError')) return { formatUserFacingError }
       return new Proxy({}, { get: (_target, property) => String(property) })
     },
     componentModule,

@@ -281,3 +281,97 @@ test('permission mode and work mode updates call their independent APIs', async 
   })
   assert.equal(updated.length, 2)
 })
+
+test('permission approval colors and icons stay unified across composer, new-project dialog, and settings', async () => {
+  const { PERMISSION_MODE_ICON_META, PhiIcons } = await import('../src/renderer/src/icons')
+  const { PERMISSION_MODE_TONE, permissionModeColors, permissionToggleButtonSx } =
+    await import('../src/renderer/src/lib/permissionModeStyle')
+  const { createAppTheme } = await import('../src/renderer/src/theme')
+
+  assert.deepEqual(PERMISSION_MODE_TONE, {
+    ask: 'warning',
+    auto: 'success',
+    full: 'error'
+  })
+  assert.equal(PERMISSION_MODE_ICON_META.ask.color, 'warning.main')
+  assert.equal(PERMISSION_MODE_ICON_META.auto.color, 'success.main')
+  assert.equal(PERMISSION_MODE_ICON_META.full.color, 'error.main')
+  assert.equal(PERMISSION_MODE_ICON_META.ask.Icon, PhiIcons.state.ask)
+  assert.equal(PERMISSION_MODE_ICON_META.auto.Icon, PhiIcons.settings.permissions)
+  assert.equal(PERMISSION_MODE_ICON_META.full.Icon, PhiIcons.state.full)
+
+  for (const mode of ['light', 'dark'] as const) {
+    const theme = createAppTheme(mode)
+    for (const perm of ['ask', 'auto', 'full'] as const) {
+      const expected = permissionModeColors(theme, perm)
+      const toggleFn = permissionToggleButtonSx(perm) as (
+        t: typeof theme
+      ) => Record<string, unknown>
+      const toggleStyles = toggleFn(theme)
+      const selectedStyles = toggleStyles['&.Mui-selected'] as Record<string, unknown>
+      assert.equal(selectedStyles.color, expected.color)
+      assert.equal(selectedStyles.bgcolor, expected.bgTint)
+    }
+  }
+
+  const { getContrastRatio } = await import('@mui/material/styles')
+  const { permissionOutlinedButtonSx, permissionOutlinedChipSx } =
+    await import('../src/renderer/src/lib/permissionModeStyle')
+  for (const mode of ['light', 'dark'] as const) {
+    const theme = createAppTheme(mode)
+    const paper = theme.palette.background.paper
+    for (const perm of ['ask', 'auto', 'full'] as const) {
+      const chipStyles = (
+        permissionOutlinedChipSx(perm) as (t: typeof theme) => Record<string, unknown>
+      )(theme)
+      const btnStyles = (
+        permissionOutlinedButtonSx(perm) as (t: typeof theme) => Record<string, unknown>
+      )(theme)
+      assert.ok(
+        getContrastRatio(String(chipStyles.color), paper) >= 4.5,
+        `${mode} ${perm} chip contrast must be >= 4.5:1`
+      )
+      assert.ok(
+        getContrastRatio(String(btnStyles.color), paper) >= 4.5,
+        `${mode} ${perm} button contrast must be >= 4.5:1`
+      )
+      const toggleStyles = (
+        permissionToggleButtonSx(perm) as (t: typeof theme) => Record<string, unknown>
+      )(theme)
+      assert.ok(
+        '&:not(.Mui-disabled) [data-phi-permission-icon="true"]' in toggleStyles,
+        'disabled ToggleButtons must not bleed saturated icon colors'
+      )
+      const selectedDisabled = (toggleStyles['&.Mui-selected'] as Record<string, unknown>)[
+        '&.Mui-disabled'
+      ] as Record<string, unknown>
+      assert.equal(selectedDisabled.color, 'action.disabled')
+      const unselectedDisabled = toggleStyles['&.Mui-disabled'] as Record<string, unknown>
+      assert.equal(unselectedDisabled.color, 'action.disabled')
+      const btnDisabled = btnStyles['&.Mui-disabled'] as Record<string, unknown>
+      assert.equal(btnDisabled.color, 'action.disabled')
+      assert.equal(btnDisabled.borderColor, 'action.disabledBackground')
+    }
+  }
+
+  for (const compact of [false, true]) {
+    const disabledMarkup = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme: createAppTheme('light') },
+        createElement(PermissionModeSelector, {
+          mode: 'full',
+          disabled: true,
+          compact,
+          onSelectMode: () => undefined
+        })
+      )
+    )
+    const activeColor = permissionModeColors(createAppTheme('light'), 'full').iconColor
+    assert.doesNotMatch(
+      disabledMarkup,
+      new RegExp(`color="${activeColor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`),
+      'disabled PermissionModeSelector trigger icon must inherit action.disabled instead of active color'
+    )
+  }
+})

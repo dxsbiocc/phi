@@ -1,7 +1,7 @@
 import { navigationCopy } from '../../lib/navigationCopy'
 import { getUiLocale, useUiLanguage } from '../../lib/i18n'
 import { useWallClockNow } from '../../lib/wallClockTicker'
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useState, type HTMLAttributes } from 'react'
 import {
   Box,
   Divider,
@@ -177,6 +177,7 @@ type SessionRowProps = {
   session: SessionSummary
   runtimeState?: SessionRuntimeState | null
   isActive: boolean
+  isContextTarget?: boolean
   isPinned?: boolean
   indent?: boolean
   nowMs?: number
@@ -187,6 +188,8 @@ type SessionRowProps = {
   onTogglePin?: () => void
   compactHoverPreview?: boolean
   onPreviewInteractionChange?: (active: boolean) => void
+  dragHandleProps?: HTMLAttributes<HTMLElement>
+  suppressHover?: boolean
 }
 
 function sessionRuntimeStatesMatch(
@@ -245,6 +248,7 @@ function mergedSessionForDisplay({
 function sessionRowPropsMatch(left: SessionRowProps, right: SessionRowProps): boolean {
   if (
     left.isActive !== right.isActive ||
+    left.isContextTarget !== right.isContextTarget ||
     left.isPinned !== right.isPinned ||
     left.indent !== right.indent
   ) {
@@ -252,7 +256,9 @@ function sessionRowPropsMatch(left: SessionRowProps, right: SessionRowProps): bo
   }
   if (
     left.compactHoverPreview !== right.compactHoverPreview ||
-    left.onPreviewInteractionChange !== right.onPreviewInteractionChange
+    left.onPreviewInteractionChange !== right.onPreviewInteractionChange ||
+    left.dragHandleProps !== right.dragHandleProps ||
+    left.suppressHover !== right.suppressHover
   ) {
     return false
   }
@@ -280,6 +286,7 @@ export const SessionRow = memo(function SessionRow({
   session,
   runtimeState,
   isActive,
+  isContextTarget = false,
   isPinned = false,
   indent,
   nowMs,
@@ -289,7 +296,9 @@ export const SessionRow = memo(function SessionRow({
   onExport,
   onTogglePin,
   compactHoverPreview = false,
-  onPreviewInteractionChange
+  onPreviewInteractionChange,
+  dragHandleProps,
+  suppressHover = false
 }: SessionRowProps): React.JSX.Element {
   useUiLanguage()
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
@@ -306,6 +315,7 @@ export const SessionRow = memo(function SessionRow({
   )
 
   const interactionOpen = menuAnchor !== null || renameOpen
+  const contextHighlighted = interactionOpen || isContextTarget
   const exportDisabled =
     displaySession.status === 'queued' ||
     displaySession.status === 'running' ||
@@ -314,40 +324,45 @@ export const SessionRow = memo(function SessionRow({
   const closeMenu = (): void => setMenuAnchor(null)
   const openRename = (generateTitle = false): void => {
     closeMenu()
-    setEditingName(editableSessionTitle(session))
+    setEditingName(fullTitle)
     setGenerateTitleOnOpen(generateTitle)
     setRenameOpen(true)
   }
   const commitRename = async (): Promise<void> => {
     const nextName = editingName.trim()
     if (!nextName) return
-    if (nextName !== editableSessionTitle(session)) await onRename(nextName)
+    if (nextName !== fullTitle) await onRename(nextName)
     setRenameOpen(false)
   }
 
   useEffect(() => {
-    if (!compactHoverPreview || (!interactionOpen && !hoverDetailsOpen)) return undefined
+    if (!compactHoverPreview || (!contextHighlighted && !hoverDetailsOpen)) return undefined
     onPreviewInteractionChange?.(true)
     return () => onPreviewInteractionChange?.(false)
-  }, [compactHoverPreview, hoverDetailsOpen, interactionOpen, onPreviewInteractionChange])
+  }, [compactHoverPreview, contextHighlighted, hoverDetailsOpen, onPreviewInteractionChange])
 
   return (
     <>
       <Box
         data-phi-session-row-shell="true"
+        data-phi-session-context-open={contextHighlighted ? 'true' : undefined}
         sx={{
           position: 'relative',
           mb: 0.5,
-          '&:hover .session-actions': {
+          '&:hover .session-actions, &:has(.session-actions :focus-visible) .session-actions': {
             opacity: 1,
             pointerEvents: 'auto'
           },
-          '&:hover .session-title': { pr: '34px' }
+          '&:hover .session-title, &:has(.session-actions :focus-visible) .session-title': {
+            pr: '34px'
+          },
+          '&:hover [data-phi-session-pinned="true"], &:has(.session-actions :focus-visible) [data-phi-session-pinned="true"]':
+            { opacity: 0 }
         }}
       >
         <Tooltip
           describeChild
-          open={hoverDetailsOpen && !interactionOpen}
+          open={hoverDetailsOpen && !contextHighlighted && !suppressHover}
           onOpen={() => setHoverDetailsOpen(true)}
           onClose={() => setHoverDetailsOpen(false)}
           placement="right"
@@ -355,7 +370,7 @@ export const SessionRow = memo(function SessionRow({
           enterNextDelay={250}
           disableTouchListener
           title={
-            interactionOpen ? (
+            contextHighlighted ? (
               ''
             ) : (
               <Box data-phi-session-hover-details="true">
@@ -410,8 +425,10 @@ export const SessionRow = memo(function SessionRow({
           }}
         >
           <ListItemButton
+            {...dragHandleProps}
             selected={isActive}
             data-phi-session-row={isActive ? 'active' : 'inactive'}
+            data-phi-session-target={contextHighlighted ? 'true' : undefined}
             data-phi-session-id={session.phiSessionId}
             aria-label={fullTitle}
             onClick={() => {
@@ -427,34 +444,75 @@ export const SessionRow = memo(function SessionRow({
               pr: 1,
               position: 'relative',
               overflow: 'hidden',
-              // The selected row is marked by its fill alone; the transparent border keeps rows the same height.
+              // The selected row is marked by its fill alone; opening a row's
+              // actions menu or dialog keeps a clear ring & tint so users see
+              // which conversation the floating menu belongs to.
               border: 1,
-              borderColor: 'transparent',
-              borderRadius: isActive ? '999px' : 1.5,
-              bgcolor: isActive
+              borderColor: contextHighlighted
                 ? (theme: Theme) =>
-                    alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.2 : 0.1)
+                    alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.48 : 0.36)
                 : 'transparent',
-              boxShadow: 'none',
+              borderRadius: isActive ? '999px' : 1.5,
+              backgroundColor: contextHighlighted
+                ? (theme: Theme) =>
+                    `${alpha(
+                      theme.palette.primary.main,
+                      theme.palette.mode === 'dark'
+                        ? isActive
+                          ? 0.26
+                          : 0.18
+                        : isActive
+                          ? 0.15
+                          : 0.09
+                    )} !important`
+                : isActive
+                  ? (theme: Theme) =>
+                      `${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.2 : 0.1)} !important`
+                  : 'transparent !important',
+              boxShadow:
+                contextHighlighted && !isActive
+                  ? (theme: Theme) => theme.customShadows?.listItem ?? theme.shadows[2]
+                  : 'none',
               transition:
                 'border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease',
               '&.Mui-selected': {
                 backgroundColor: isActive
                   ? (theme: Theme) =>
-                      `${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.2 : 0.1)} !important`
+                      `${alpha(
+                        theme.palette.primary.main,
+                        theme.palette.mode === 'dark'
+                          ? contextHighlighted
+                            ? 0.26
+                            : 0.2
+                          : contextHighlighted
+                            ? 0.15
+                            : 0.1
+                      )} !important`
                   : 'transparent !important'
               },
               '&.Mui-selected:hover': {
                 backgroundColor: isActive
                   ? (theme: Theme) =>
-                      `${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.24 : 0.14)} !important`
+                      `${alpha(
+                        theme.palette.primary.main,
+                        theme.palette.mode === 'dark'
+                          ? contextHighlighted
+                            ? 0.28
+                            : 0.24
+                          : contextHighlighted
+                            ? 0.17
+                            : 0.14
+                      )} !important`
                   : 'transparent !important'
               },
               '&:hover': {
                 backgroundColor: isActive
                   ? (theme: Theme) =>
                       `${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.24 : 0.14)} !important`
-                  : 'background.paper !important',
+                  : contextHighlighted
+                    ? (theme: Theme) =>
+                        `${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.22 : 0.12)} !important`
+                    : 'background.paper !important',
                 // plainSidebarRowSx forces a transparent resting background, so
                 // the lift only reads once hover paints the surface.
                 boxShadow: isActive
@@ -480,9 +538,10 @@ export const SessionRow = memo(function SessionRow({
                 sx={{
                   minWidth: 0,
                   flex: 1,
-                  pr: 0,
+                  pr: contextHighlighted ? '34px' : 0,
                   fontSize: ROW_LABEL_FONT_SIZE,
-                  fontWeight: hasAttentionWeight ? 600 : 400
+                  fontWeight: hasAttentionWeight || contextHighlighted ? 600 : 400,
+                  color: contextHighlighted ? 'text.primary' : undefined
                 }}
               >
                 {sessionTitle(displaySession)}
@@ -497,7 +556,8 @@ export const SessionRow = memo(function SessionRow({
                     alignItems: 'center',
                     flexShrink: 0,
                     color: 'text.secondary',
-                    opacity: 0.72
+                    opacity: contextHighlighted ? 0 : 0.72,
+                    transition: 'opacity 0.15s ease'
                   }}
                 >
                   <GoPin aria-hidden size={13} />
@@ -510,11 +570,11 @@ export const SessionRow = memo(function SessionRow({
           className="session-actions"
           sx={{
             position: 'absolute',
-            right: 14,
+            right: 8,
             top: '50%',
             transform: 'translateY(-50%)',
-            opacity: 0,
-            pointerEvents: 'none',
+            opacity: contextHighlighted ? 1 : 0,
+            pointerEvents: contextHighlighted ? 'auto' : 'none',
             transition: 'opacity 0.15s ease',
             zIndex: 1,
             WebkitAppRegion: 'no-drag'
@@ -528,8 +588,10 @@ export const SessionRow = memo(function SessionRow({
               aria-expanded={menuAnchor !== null}
               sx={{
                 ...sessionActionButtonSx,
-                ...(menuAnchor && {
-                  color: 'primary.main'
+                ...(contextHighlighted && {
+                  color: 'primary.main',
+                  bgcolor: (theme: Theme) =>
+                    alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.2 : 0.12)
                 })
               }}
               onPointerDown={(event) => event.stopPropagation()}

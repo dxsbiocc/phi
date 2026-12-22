@@ -1136,8 +1136,8 @@ export const PHI_ICON_META = {
   'file.vue': localizedIconMeta('file.vue', PhiIcons.file.vue, '#42B883'),
   'file.yaml': localizedIconMeta('file.yaml', PhiIcons.file.yaml, '#CB171E'),
   'file.zig': localizedIconMeta('file.zig', PhiIcons.file.zig, '#F7A41D'),
-  'state.ask': localizedIconMeta('state.ask', PhiIcons.state.ask, 'success.main'),
-  'state.auto': localizedIconMeta('state.auto', PhiIcons.state.auto, 'warning.main'),
+  'state.ask': localizedIconMeta('state.ask', PhiIcons.state.ask, 'warning.main'),
+  'state.auto': localizedIconMeta('state.auto', PhiIcons.state.auto, 'success.main'),
   'state.check': localizedIconMeta('state.check', PhiIcons.state.check),
   'state.denied': localizedIconMeta('state.denied', PhiIcons.state.denied, 'error.main'),
   'state.done': localizedIconMeta('state.done', PhiIcons.state.done, 'success.main'),
@@ -1301,7 +1301,7 @@ export const FILE_TYPE_ICON_META = {
 
 export const PERMISSION_MODE_ICON_META = {
   ask: PHI_ICON_META['state.ask'],
-  auto: PHI_ICON_META['state.auto'],
+  auto: localizedIconMeta('state.auto', PhiIcons.settings.permissions, 'success.main'),
   full: PHI_ICON_META['state.full']
 } satisfies Record<PermissionMode, PhiIconMeta>
 

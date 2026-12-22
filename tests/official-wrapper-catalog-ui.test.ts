@@ -771,3 +771,182 @@ test('single-tool official groups display the canonical package name when the we
   )
   assert.equal(officialWrapperGroupTitle(sraGroup, resolvedSra.choices), 'sra-fastq-fetch')
 })
+
+test('digit-prefixed directory modules like 3D-DNA match module-local-3d-dna and display 3d-dna without disabling Install', () => {
+  const threeDDnaRegistryEntry: PackageRegistryEntryView = {
+    id: 'module-local-3d-dna',
+    type: 'wrapper',
+    version: '1.0.0',
+    title: '3D-DNA',
+    summary: 'Scaffold a draft genome with 3D-DNA using Hi-C merged_nodups contacts.',
+    archive: 'wrapper-module-local-3d-dna-1.0.0.tar.gz',
+    sha256: 'b'.repeat(64),
+    size: 4096,
+    dependsOn: []
+  }
+  const threeDDnaChoice: WrapperCatalogChoice = {
+    id: 'module-local-3d-dna',
+    title: '3D-DNA',
+    summary: threeDDnaRegistryEntry.summary,
+    metadata: 'Official registry',
+    category: '模块',
+    version: '1.0.0',
+    registryEntry: threeDDnaRegistryEntry,
+    registryPath: '/registry',
+    installed: false,
+    selected: false,
+    enabled: false
+  }
+  const websiteTool: PhiWrapperCatalogTool = {
+    id: 'local/modules/three-d-dna',
+    name: '3D-DNA',
+    summary: threeDDnaRegistryEntry.summary,
+    category: 'modules',
+    categoryLabel: '模块',
+    path: 'resources/wrappers/modules/local/3d-dna/wrapper',
+    version: '1.0.0',
+    source: 'Phi Packages',
+    suite: 'three-d-dna'
+  }
+
+  for (const suite of ['three-d-dna', '3d-dna']) {
+    const group = {
+      suite,
+      count: 1,
+      category: 'modules',
+      categories: { modules: 1 },
+      categoryLabel: '模块'
+    }
+    const beforePrefetch = officialWrapperGroupChoices(group, [threeDDnaChoice], undefined)
+    assert.equal(beforePrefetch.authoritative, true)
+    assert.equal(beforePrefetch.choices?.[0]?.choice.id, 'module-local-3d-dna')
+    assert.equal(beforePrefetch.choices?.[0]?.choice.registryEntry, threeDDnaRegistryEntry)
+    assert.equal(officialWrapperGroupTitle(group, beforePrefetch.choices), '3d-dna')
+
+    const afterPrefetch = officialWrapperGroupChoices(group, [threeDDnaChoice], [websiteTool])
+    assert.equal(afterPrefetch.authoritative, true)
+    assert.equal(afterPrefetch.choices?.[0]?.choice.id, 'module-local-3d-dna')
+    assert.equal(afterPrefetch.choices?.[0]?.choice.registryEntry, threeDDnaRegistryEntry)
+    assert.equal(officialWrapperGroupTitle(group, afterPrefetch.choices), '3d-dna')
+    assert.equal(officialWrapperGroupTitle(group, undefined), '3d-dna')
+  }
+
+  // Also stays consistent after installation when choice.cached.id is `local/modules/three-d-dna`.
+  const installedChoice: WrapperCatalogChoice = {
+    ...threeDDnaChoice,
+    installed: true,
+    selected: true,
+    enabled: true,
+    cached: {
+      id: 'local/modules/three-d-dna',
+      name: '3D-DNA',
+      summary: threeDDnaRegistryEntry.summary,
+      params: {},
+      outputs: {}
+    }
+  }
+  const installedResolution = officialWrapperGroupChoices(
+    {
+      suite: '3d-dna',
+      count: 1,
+      category: 'modules',
+      categories: { modules: 1 },
+      categoryLabel: '模块'
+    },
+    [installedChoice],
+    undefined
+  )
+  assert.equal(installedResolution.authoritative, true)
+  assert.equal(installedResolution.choices?.[0]?.choice.installed, true)
+  assert.equal(
+    officialWrapperGroupTitle({ suite: 'three-d-dna', count: 1 }, installedResolution.choices),
+    '3d-dna'
+  )
+})
+
+test('officialWrapperToolChoices rejects cross-provider or cross-tool path spoofing and keeps split-view fallback title stable while loading', () => {
+  const localVictim: WrapperCatalogChoice = {
+    ...registryChoice(),
+    id: 'module-local-samtools-sort',
+    title: 'local samtools-sort'
+  }
+  const spoofedTool = tool({
+    id: 'nf-core/modules/samtools-sort',
+    path: 'resources/wrappers/modules/local/samtools/sort/wrapper'
+  })
+  const [resolvedSpoofed] = officialWrapperToolChoices([spoofedTool], [localVictim])
+  assert.equal(resolvedSpoofed?.choice.id, 'module-nf-core-samtools-sort')
+  assert.equal(resolvedSpoofed?.choice.registryEntry, undefined)
+
+  const referenceChoice: WrapperCatalogChoice = {
+    ...registryChoice(),
+    id: 'module-local-reference-genome-fetch',
+    title: 'reference-genome-fetch'
+  }
+  const referenceGroup = {
+    suite: 'reference',
+    count: 1,
+    category: 'modules',
+    categories: { modules: 1 },
+    categoryLabel: '模块'
+  }
+  const fallbackChoices = officialWrapperGroupChoices(referenceGroup, [referenceChoice]).choices
+  const loadingSplitMarkup = themed(
+    createElement(OfficialWrapperSuiteView, {
+      suite: 'reference',
+      choices: [],
+      fallbackChoices,
+      loading: true,
+      detailLoading: false,
+      busy: false,
+      query: '',
+      renderSuiteAction: () => null,
+      onQueryChange: () => undefined,
+      onSelect: () => undefined,
+      onBack: () => undefined,
+      onClose: () => undefined
+    })
+  )
+  assert.match(loadingSplitMarkup, />reference-genome-fetch</)
+  assert.doesNotMatch(loadingSplitMarkup, />reference</)
+
+  // Multi-letter digit-prefixed directories (`3seq`, `2bit`) and empty/multi-tool `three-d-dna`
+  // suites also canonicalize deterministically.
+  const threeSeqChoice: WrapperCatalogChoice = {
+    ...registryChoice(),
+    id: 'module-local-3seq',
+    title: '3SEQ'
+  }
+  const threeSeqTool = tool({
+    id: 'local/modules/three-seq',
+    path: 'resources/wrappers/modules/local/3seq/wrapper'
+  })
+  const [resolvedThreeSeq] = officialWrapperToolChoices([threeSeqTool], [threeSeqChoice])
+  assert.equal(resolvedThreeSeq?.choice.id, 'module-local-3seq')
+  assert.equal(resolvedThreeSeq?.choice.registryEntry, threeSeqChoice.registryEntry)
+  assert.equal(officialWrapperGroupTitle({ suite: 'three-d-dna', count: 0 }, []), '3d-dna')
+  assert.equal(officialWrapperGroupTitle({ suite: 'three-d-dna', count: 2 }, []), '3d-dna')
+})
+
+test('WrapperCatalogDialog clears loading across superseding sequenced requests and resets on fast reopen', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { resolve } = await import('node:path')
+  const dialogSource = readFileSync(
+    resolve(process.cwd(), 'src/renderer/src/features/wrapper/components/WrapperCatalogDialog.tsx'),
+    'utf8'
+  )
+  assert.match(
+    dialogSource,
+    /onPackageResourcesChanged\(\(\) => \{[\s\S]{0,400}\.finally\(\(\) => \{\s*if \(active && eventSeq === catalogRequestSeqRef\.current\) setLoading\(false\)/,
+    'onPackageResourcesChanged must clear loading when it supersedes an in-flight initial/manual load'
+  )
+  assert.match(
+    dialogSource,
+    /const readSequencedCatalog = useCallback[\s\S]{0,350}finally \{\s*if \(openRef\.current && seq === catalogRequestSeqRef\.current\) setLoading\(false\)/
+  )
+  assert.match(
+    dialogSource,
+    /if \(!open\) \{[\s\S]{0,160}\}\s*autoRefreshedStaleRegistryRef\.current = false/,
+    'reopening before MUI onExited must still reset stale-registry self-healing state'
+  )
+})

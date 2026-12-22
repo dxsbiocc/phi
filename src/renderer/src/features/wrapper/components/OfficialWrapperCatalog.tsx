@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Button, CircularProgress, Typography } from '@mui/material'
 import type {
   PhiWrapperCatalogDetail,
@@ -202,6 +202,7 @@ export function OfficialWrapperCatalog({
   registryLoading,
   busy,
   onRefreshRegistry,
+  onMissingRegistryEntry,
   actions,
   feedback,
   renderSuiteAction,
@@ -216,6 +217,7 @@ export function OfficialWrapperCatalog({
   registryLoading: boolean
   busy: boolean
   onRefreshRegistry?: () => void
+  onMissingRegistryEntry?: () => void
   actions?: React.ReactNode
   feedback?: React.ReactNode
   renderSuiteAction: (
@@ -237,10 +239,16 @@ export function OfficialWrapperCatalog({
   const [groupPage, setGroupPage] = useState(0)
   const [groupPageSize, setGroupPageSize] = useState(CATALOG_DEFAULT_PAGE_SIZE)
   const [selectedSuite, setSelectedSuite] = useState<string>()
+  const [selectedGroup, setSelectedGroup] = useState<PhiWrapperCatalogGroup>()
   const [suiteTools, setSuiteTools] = useState<PhiWrapperCatalogTool[]>()
   const [suiteToolsBySuite, setSuiteToolsBySuite] = useState<
     Record<string, PhiWrapperCatalogTool[]>
   >({})
+  const [prefetchSettledSuites, setPrefetchSettledSuites] = useState<Set<string>>(() => new Set())
+  const [prefetchSession, setPrefetchSession] = useState(0)
+  const inFlightPrefetchSuitesRef = useRef<Set<string>>(new Set())
+  const resolvingSuitesRef = useRef<Set<string>>(new Set())
+  const prefetchEpochRef = useRef(0)
   const [resolvingSuites, setResolvingSuites] = useState<Set<string>>(() => new Set())
   const [toolQuery, setToolQuery] = useState('')
   const [selectedToolId, setSelectedToolId] = useState<string>()
@@ -259,7 +267,11 @@ export function OfficialWrapperCatalog({
   if (open !== wasOpen) setWasOpen(open)
   if (resetEpoch !== lastResetEpoch) setLastResetEpoch(resetEpoch)
   if (shouldReset) {
+    setPrefetchSession((value) => value + 1)
+    setPrefetchSettledSuites(new Set())
+    setResolvingSuites(new Set())
     setSelectedSuite(undefined)
+    setSelectedGroup(undefined)
     setSuiteTools(undefined)
     setSelectedToolId(undefined)
     setSuiteDetail(undefined)
@@ -306,6 +318,17 @@ export function OfficialWrapperCatalog({
   const activeGroupsPage = cachedGroupsPage ?? groupsPage
 
   useEffect(() => {
+    prefetchEpochRef.current += 1
+    inFlightPrefetchSuitesRef.current.clear()
+    resolvingSuitesRef.current.clear()
+    return () => {
+      prefetchEpochRef.current += 1
+      inFlightPrefetchSuitesRef.current.clear()
+      resolvingSuitesRef.current.clear()
+    }
+  }, [open, prefetchSession])
+
+  useEffect(() => {
     if (
       !open ||
       selectedSuite ||
@@ -313,27 +336,44 @@ export function OfficialWrapperCatalog({
       !activeGroupsPage ||
       !api.listOfficialWrapperTools
     ) {
-      return undefined
+      return
     }
     const pendingSuites = activeGroupsPage.items
       .filter(
         (group) =>
           !suiteToolsBySuite[group.suite] &&
+          !prefetchSettledSuites.has(group.suite) &&
+          !inFlightPrefetchSuitesRef.current.has(group.suite) &&
           !officialWrapperGroupChoices(group, registryChoices, undefined).authoritative
       )
       .map((group) => group.suite)
-    if (pendingSuites.length === 0) return undefined
+    if (pendingSuites.length === 0) return
 
-    let active = true
+    const epoch = prefetchEpochRef.current
+    for (const suite of pendingSuites) inFlightPrefetchSuitesRef.current.add(suite)
     let cursor = 0
     const worker = async (): Promise<void> => {
-      while (active && cursor < pendingSuites.length) {
+      while (prefetchEpochRef.current === epoch && cursor < pendingSuites.length) {
         const suite = pendingSuites[cursor++]!
-        const result = await loadOfficialWrapperSuiteTools(api, suite)
-        if (!active || result.source === 'fallback') continue
-        setSuiteToolsBySuite((current) =>
-          current[suite] ? current : { ...current, [suite]: result.data }
-        )
+        try {
+          const result = await loadOfficialWrapperSuiteTools(api, suite)
+          if (prefetchEpochRef.current !== epoch) continue
+          if (result.source === 'official') {
+            setSuiteToolsBySuite((current) =>
+              current[suite] ? current : { ...current, [suite]: result.data }
+            )
+          }
+          setPrefetchSettledSuites((current) => {
+            if (current.has(suite)) return current
+            const next = new Set(current)
+            next.add(suite)
+            return next
+          })
+        } finally {
+          if (prefetchEpochRef.current === epoch) {
+            inFlightPrefetchSuitesRef.current.delete(suite)
+          }
+        }
       }
     }
     void Promise.all(
@@ -341,13 +381,11 @@ export function OfficialWrapperCatalog({
         worker()
       )
     )
-    return () => {
-      active = false
-    }
   }, [
     activeGroupsPage,
     api,
     open,
+    prefetchSettledSuites,
     registryChoices,
     registryLoading,
     selectedSuite,
@@ -392,29 +430,79 @@ export function OfficialWrapperCatalog({
     [registryChoices, suiteTools]
   )
 
+  const hasMissingRegistryEntry = useMemo(() => {
+    if (registryLoading || !open) return false
+    if (toolChoices.some(({ choice }) => !choice.installed && !choice.registryEntry)) return true
+    for (const group of activeGroupsPage?.items ?? []) {
+      const resolved = officialWrapperGroupChoices(
+        group,
+        registryChoices,
+        suiteToolsBySuite[group.suite]
+      ).choices
+      if (resolved?.some(({ choice }) => !choice.installed && !choice.registryEntry)) return true
+    }
+    return false
+  }, [
+    activeGroupsPage?.items,
+    open,
+    registryChoices,
+    registryLoading,
+    suiteToolsBySuite,
+    toolChoices
+  ])
+
+  useEffect(() => {
+    if (hasMissingRegistryEntry) onMissingRegistryEntry?.()
+  }, [hasMissingRegistryEntry, onMissingRegistryEntry])
+
   async function installPendingGroup(group: PhiWrapperCatalogGroup): Promise<void> {
-    if (!onInstallSuite || !api.listOfficialWrapperTools || resolvingSuites.has(group.suite)) return
+    if (
+      !open ||
+      !onInstallSuite ||
+      !api.listOfficialWrapperTools ||
+      resolvingSuitesRef.current.has(group.suite) ||
+      resolvingSuites.has(group.suite)
+    ) {
+      return
+    }
+    const epoch = prefetchEpochRef.current
+    resolvingSuitesRef.current.add(group.suite)
     setResolvingSuites((current) => new Set(current).add(group.suite))
     try {
       const result = await loadOfficialWrapperSuiteTools(api, group.suite)
+      if (prefetchEpochRef.current !== epoch) return
       if (result.source === 'fallback') {
         onUnavailable()
         return
       }
       setSuiteToolsBySuite((current) => ({ ...current, [group.suite]: result.data }))
       const resolved = officialWrapperToolChoices(result.data, registryChoices)
+      if (prefetchEpochRef.current !== epoch) return
       if (resolved.length > 0) await onInstallSuite(group.suite, resolved)
     } finally {
-      setResolvingSuites((current) => {
-        const next = new Set(current)
-        next.delete(group.suite)
-        return next
-      })
+      resolvingSuitesRef.current.delete(group.suite)
+      if (prefetchEpochRef.current === epoch) {
+        setResolvingSuites((current) => {
+          if (!current.has(group.suite)) return current
+          const next = new Set(current)
+          next.delete(group.suite)
+          return next
+        })
+      }
     }
   }
 
+  const selectedGroupFallbackChoices = useMemo(
+    () =>
+      selectedGroup
+        ? officialWrapperGroupChoices(selectedGroup, registryChoices, suiteTools).choices
+        : undefined,
+    [registryChoices, selectedGroup, suiteTools]
+  )
+
   function resetSuite(): void {
     setSelectedSuite(undefined)
+    setSelectedGroup(undefined)
     setSuiteTools(undefined)
     setSelectedToolId(undefined)
     setSuiteDetail(undefined)
@@ -428,6 +516,7 @@ export function OfficialWrapperCatalog({
       <OfficialWrapperSuiteSplitView
         suite={selectedSuite}
         choices={toolChoices}
+        fallbackChoices={selectedGroupFallbackChoices}
         selectedToolId={selectedToolId}
         detail={suiteDetail}
         query={toolQuery}
@@ -464,12 +553,16 @@ export function OfficialWrapperCatalog({
       renderSuiteAction={renderSuiteAction}
       renderPendingGroupAction={(group) => {
         const resolving = resolvingSuites.has(group.suite)
+        const prefetching =
+          Boolean(api.listOfficialWrapperTools) &&
+          !suiteToolsBySuite[group.suite] &&
+          !prefetchSettledSuites.has(group.suite)
         const canResolve = Boolean(onInstallSuite && api.listOfficialWrapperTools)
         return (
           <Button
             size="small"
             variant="contained"
-            disabled={busy || registryLoading || resolving || !canResolve}
+            disabled={busy || registryLoading || resolving || prefetching || !canResolve}
             onClick={() => void installPendingGroup(group)}
             aria-label={`${resourceUi.install} ${group.suite}`}
             data-phi-wrapper-suite-action="true"
@@ -498,13 +591,20 @@ export function OfficialWrapperCatalog({
         setGroupPage(0)
       }}
       onRefresh={() => {
+        prefetchEpochRef.current += 1
+        inFlightPrefetchSuitesRef.current.clear()
+        resolvingSuitesRef.current.clear()
+        setResolvingSuites(new Set())
         setGroupsLoading(true)
+        setPrefetchSettledSuites(new Set())
+        setSuiteToolsBySuite({})
         setRefreshRevision((value) => value + 1)
         onRefreshRegistry?.()
       }}
       onOpen={(group) => {
         const cached = suiteToolsBySuite[group.suite]
         const firstToolId = cached ? officialWrapperDefaultToolId(cached) : undefined
+        setSelectedGroup(group)
         setSuiteTools(cached)
         setSelectedToolId(firstToolId)
         setSuiteDetail(undefined)

@@ -27,6 +27,7 @@ function DetailLoading(): React.JSX.Element {
 export function OfficialWrapperSuiteSplitView({
   suite,
   choices,
+  fallbackChoices,
   selectedToolId,
   detail,
   query,
@@ -42,6 +43,7 @@ export function OfficialWrapperSuiteSplitView({
 }: {
   suite: string
   choices: readonly OfficialWrapperToolChoice[]
+  fallbackChoices?: readonly OfficialWrapperToolChoice[]
   selectedToolId?: string
   detail?: PhiWrapperCatalogDetail
   query: string
@@ -61,8 +63,12 @@ export function OfficialWrapperSuiteSplitView({
   useUiLanguage()
   const selected = choices.find(({ tool }) => tool.id === selectedToolId)
   const selectedDetail = detail?.id === selectedToolId ? detail : undefined
+  const titleChoices = choices.length > 0 ? choices : fallbackChoices
   const headerTitle = loading
-    ? suite
+    ? officialWrapperGroupTitle(
+        { suite, count: Math.max(1, titleChoices?.length ?? 1) },
+        titleChoices
+      )
     : officialWrapperGroupTitle({ suite, count: choices.length }, choices)
 
   return (

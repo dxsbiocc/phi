@@ -22,8 +22,9 @@ import {
   COMPOSER_ICON_SIZE,
   compactComposerIconButtonSx
 } from '../../../components/chat/composerControlStyles'
-import { PhiIcons, type PhiIconComponent } from '../../../icons'
+import { PERMISSION_MODE_ICON_META, PhiIcons, type PhiIconComponent } from '../../../icons'
 import { useUiLanguage } from '../../../lib/i18n'
+import { PERMISSION_MODE_TONE, permissionToneColors } from '../../../lib/permissionModeStyle'
 import { planCopy } from '../lib/planCopy'
 import {
   availablePermissionModes,
@@ -64,7 +65,7 @@ function sessionModeOptions(): ModeOption<SessionMode>[] {
       label: planCopy.sessionModeAsk,
       description: planCopy.sessionModeAskDescription,
       Icon: PhiIcons.state.ask,
-      tone: 'warning'
+      tone: PERMISSION_MODE_TONE.ask
     },
     plan: {
       mode: 'plan',
@@ -87,7 +88,7 @@ function sessionModeOptions(): ModeOption<SessionMode>[] {
       label: planCopy.sessionModeFull,
       description: planCopy.sessionModeFullDescription,
       Icon: PhiIcons.state.full,
-      tone: 'error',
+      tone: PERMISSION_MODE_TONE.full,
       danger: true
     }
   }
@@ -100,22 +101,22 @@ function permissionModeOptions(): ModeOption<SessionPermissionMode>[] {
       mode: 'ask',
       label: planCopy.permissionModeAsk,
       description: planCopy.permissionModeAskDescription,
-      Icon: PhiIcons.state.ask,
-      tone: 'warning'
+      Icon: PERMISSION_MODE_ICON_META.ask.Icon,
+      tone: PERMISSION_MODE_TONE.ask
     },
     auto: {
       mode: 'auto',
       label: planCopy.permissionModeAuto,
       description: planCopy.permissionModeAutoDescription,
-      Icon: PhiIcons.settings.permissions,
-      tone: 'success'
+      Icon: PERMISSION_MODE_ICON_META.auto.Icon,
+      tone: PERMISSION_MODE_TONE.auto
     },
     full: {
       mode: 'full',
       label: planCopy.permissionModeFull,
       description: planCopy.permissionModeFullDescription,
-      Icon: PhiIcons.state.full,
-      tone: 'error',
+      Icon: PERMISSION_MODE_ICON_META.full.Icon,
+      tone: PERMISSION_MODE_TONE.full,
       danger: true
     }
   }
@@ -163,6 +164,13 @@ function modeColors<TMode extends string>(
   theme: Theme,
   option: ModeOption<TMode>
 ): { color: string; iconColor: string } {
+  if (
+    !option.useMainIconInLight &&
+    (option.tone === 'warning' || option.tone === 'success' || option.tone === 'error')
+  ) {
+    const { color, iconColor } = permissionToneColors(theme, option.tone)
+    return { color, iconColor }
+  }
   const tone = theme.palette[option.tone]
   const color =
     theme.palette.mode === 'dark'
@@ -194,9 +202,13 @@ function CompactModeTrigger<TMode extends string>({
           aria-describedby={popoverId}
           disabled={disabled}
           onClick={onOpen}
-          sx={{ ...compactComposerIconButtonSx, color }}
+          sx={{
+            ...compactComposerIconButtonSx,
+            color,
+            '&.Mui-disabled': { color: 'action.disabled' }
+          }}
         >
-          <Icon color={iconColor} size={COMPOSER_ICON_SIZE} />
+          <Icon color={disabled ? undefined : iconColor} size={COMPOSER_ICON_SIZE} />
         </IconButton>
       </span>
     </Tooltip>
@@ -223,14 +235,15 @@ function ModeTrigger<TMode extends string>({
           aria-describedby={popoverId}
           disabled={disabled}
           onClick={onOpen}
-          startIcon={<Icon color={iconColor} size={COMPOSER_ICON_SIZE} />}
+          startIcon={<Icon color={disabled ? undefined : iconColor} size={COMPOSER_ICON_SIZE} />}
           sx={{
             minWidth: 0,
             px: 1,
             flexShrink: 0,
             whiteSpace: 'nowrap',
             textTransform: 'none',
-            color
+            color,
+            '&.Mui-disabled': { color: 'action.disabled' }
           }}
         >
           {option.label}

@@ -2,8 +2,8 @@ import { useUiLanguage } from '../../../lib/i18n'
 import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { resourceUi, resourceCategoryLabel, resourceSourceLabel } from '../../../lib/resourceUi'
 import { localizeWrapperMessage, wrapperCopy } from '../lib/wrapperCopy'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, Box, Button, CircularProgress, Dialog, Typography } from '@mui/material'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Alert, Box, Button, CircularProgress, Dialog, Tooltip, Typography } from '@mui/material'
 import type {
   InstalledPackageView,
   PackageRegistryView,
@@ -87,6 +87,8 @@ export function WrapperCatalogDialog({
   const [installedPackages, setInstalledPackages] = useState<InstalledPackageView[]>([])
   const [updates, setUpdates] = useState<PackageUpdateView[]>([])
   const [loading, setLoading] = useState(true)
+  const [wasOpen, setWasOpen] = useState(open)
+  const [autoRefreshingRegistry, setAutoRefreshingRegistry] = useState(false)
   const busy = useBusyKeys()
   const [error, setError] = useState<string | null>(null)
   const [sourceNotice, setSourceNotice] = useState<string | null>(null)
@@ -97,6 +99,25 @@ export function WrapperCatalogDialog({
     choice: WrapperCatalogChoice
     summary: WrapperInstallSummary
   } | null>(null)
+  const autoRefreshedStaleRegistryRef = useRef(false)
+  const autoRefreshSeqRef = useRef(0)
+  const catalogRequestSeqRef = useRef(0)
+  const openRef = useRef(open)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    if (open) {
+      setLoading(true)
+      setAutoRefreshingRegistry(false)
+      setDetailId(null)
+      setPendingInstall(null)
+      setError(null)
+      setCatalogMode('official')
+      setPage(0)
+      setRowsPerPage(CATALOG_DEFAULT_PAGE_SIZE)
+      setGroupId('all')
+      setQuery('')
+    }
+  }
 
   const applySnapshot = useCallback((snapshot: CatalogSnapshot): void => {
     setRegistries(snapshot.registries)
@@ -126,53 +147,97 @@ export function WrapperCatalogDialog({
     }
   }, [])
 
+  const readSequencedCatalog = useCallback(
+    async (forceRefresh = false): Promise<void> => {
+      const seq = ++catalogRequestSeqRef.current
+      try {
+        const snapshot = await readCatalog(forceRefresh)
+        if (openRef.current && seq === catalogRequestSeqRef.current) applySnapshot(snapshot)
+      } finally {
+        if (openRef.current && seq === catalogRequestSeqRef.current) setLoading(false)
+      }
+    },
+    [applySnapshot, readCatalog]
+  )
+
   /** Group actions refresh the wrapper catalog once after all sequential work finishes. */
   const refreshCatalog = useCallback(async (): Promise<void> => {
     await onRefresh()
-    applySnapshot(await readCatalog())
-  }, [applySnapshot, onRefresh, readCatalog])
+    await readSequencedCatalog()
+  }, [onRefresh, readSequencedCatalog])
 
   const manualRefresh = useCallback(async (): Promise<void> => {
+    const seq = ++catalogRequestSeqRef.current
     setLoading(true)
     setError(null)
     try {
       await onRefresh()
-      applySnapshot(await readCatalog(true))
+      const snapshot = await readCatalog(true)
+      if (openRef.current && seq === catalogRequestSeqRef.current) applySnapshot(snapshot)
     } catch (cause) {
-      setError(formatUserFacingError(cause))
+      if (openRef.current && seq === catalogRequestSeqRef.current) {
+        setError(formatUserFacingError(cause))
+      }
     } finally {
-      setLoading(false)
+      if (openRef.current && seq === catalogRequestSeqRef.current) setLoading(false)
     }
   }, [applySnapshot, onRefresh, readCatalog])
+
+  const refreshStaleRegistryOnce = useCallback((): void => {
+    if (autoRefreshedStaleRegistryRef.current || loading || autoRefreshingRegistry) return
+    autoRefreshedStaleRegistryRef.current = true
+    const seq = ++catalogRequestSeqRef.current
+    const autoSeq = ++autoRefreshSeqRef.current
+    setAutoRefreshingRegistry(true)
+    void readCatalog(true)
+      .then((snapshot) => {
+        if (openRef.current && seq === catalogRequestSeqRef.current) applySnapshot(snapshot)
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (autoSeq === autoRefreshSeqRef.current) setAutoRefreshingRegistry(false)
+        if (openRef.current && seq === catalogRequestSeqRef.current) setLoading(false)
+      })
+  }, [applySnapshot, autoRefreshingRegistry, loading, readCatalog])
   const removal = useWrapperRemoval(refreshCatalog, onNotify)
   useEffect(() => {
-    if (!open) return undefined
+    openRef.current = open
+    if (!open) {
+      catalogRequestSeqRef.current += 1
+      autoRefreshSeqRef.current += 1
+      return undefined
+    }
+    autoRefreshedStaleRegistryRef.current = false
+    autoRefreshSeqRef.current += 1
     let active = true
-    void Promise.resolve().then(() => {
-      if (active) setLoading(true)
-    })
+    const seq = ++catalogRequestSeqRef.current
     void readCatalog()
       .then((data) => {
-        if (active) applySnapshot(data)
+        if (active && seq === catalogRequestSeqRef.current) applySnapshot(data)
       })
       .catch((cause) => {
-        if (active) setError(formatUserFacingError(cause))
+        if (active && seq === catalogRequestSeqRef.current) setError(formatUserFacingError(cause))
       })
       .finally(() => {
-        if (active) setLoading(false)
+        if (active && seq === catalogRequestSeqRef.current) setLoading(false)
       })
     const unsubscribe =
       typeof window.api.onPackageResourcesChanged === 'function'
         ? window.api.onPackageResourcesChanged(() => {
+            const eventSeq = ++catalogRequestSeqRef.current
             void readCatalog()
               .then((data) => {
-                if (active) applySnapshot(data)
+                if (active && eventSeq === catalogRequestSeqRef.current) applySnapshot(data)
               })
               .catch(() => undefined)
+              .finally(() => {
+                if (active && eventSeq === catalogRequestSeqRef.current) setLoading(false)
+              })
           })
         : undefined
     return () => {
       active = false
+      catalogRequestSeqRef.current += 1
       unsubscribe?.()
     }
   }, [applySnapshot, open, readCatalog])
@@ -265,7 +330,7 @@ export function WrapperCatalogDialog({
         setInstalledPackages(installed)
       }
       await enableChoice(choice, true)
-      applySnapshot(await readCatalog())
+      await readSequencedCatalog()
     } catch (cause) {
       setError(formatUserFacingError(cause))
     } finally {
@@ -278,7 +343,7 @@ export function WrapperCatalogDialog({
     const removing = kind === 'remove'
     const working = busy.has(choice.id) || removal.busyId === choice.id
     const missingRegistryEntry = !choice.installed && !choice.registryEntry
-    return (
+    const button = (
       <Button
         size="small"
         variant={removing ? 'outlined' : 'contained'}
@@ -289,6 +354,13 @@ export function WrapperCatalogDialog({
       >
         {working ? <CircularProgress size={16} /> : label}
       </Button>
+    )
+    return missingRegistryEntry ? (
+      <Tooltip title={wrapperCopy.noInstallSource}>
+        <span style={{ display: 'inline-flex' }}>{button}</span>
+      </Tooltip>
+    ) : (
+      button
     )
   }
 
@@ -311,7 +383,7 @@ export function WrapperCatalogDialog({
         : action.kind === 'update'
           ? () => void suiteActions.update(suite, choices)
           : () => void suiteActions.install(suite, choices)
-    return (
+    const button = (
       <Button
         size="small"
         variant={action.kind === 'uninstall' ? 'outlined' : 'contained'}
@@ -323,6 +395,13 @@ export function WrapperCatalogDialog({
       >
         {working ? <CircularProgress size={16} /> : action.label}
       </Button>
+    )
+    return missingRegistryEntry ? (
+      <Tooltip title={wrapperCopy.noInstallSource}>
+        <span style={{ display: 'inline-flex' }}>{button}</span>
+      </Tooltip>
+    ) : (
+      button
     )
   }
 
@@ -348,6 +427,10 @@ export function WrapperCatalogDialog({
   }
 
   function resetAfterClose(): void {
+    autoRefreshedStaleRegistryRef.current = false
+    autoRefreshSeqRef.current += 1
+    setLoading(true)
+    setAutoRefreshingRegistry(false)
     setDetailId(null)
     setPendingInstall(null)
     suiteActions.cancelInstall()
@@ -392,9 +475,10 @@ export function WrapperCatalogDialog({
           resetEpoch={resetEpoch}
           api={websiteCatalogApi}
           registryChoices={choices}
-          registryLoading={loading}
+          registryLoading={loading || autoRefreshingRegistry}
           busy={busy.any || removal.removing}
           onRefreshRegistry={() => void manualRefresh()}
+          onMissingRegistryEntry={refreshStaleRegistryOnce}
           actions={
             <CatalogAddButton
               label={wrapperCopy.addDirectory}

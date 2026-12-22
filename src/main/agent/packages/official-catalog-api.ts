@@ -218,6 +218,40 @@ function parsePage(value: unknown, expectedPage: number): CatalogPage {
   return { items: value.items as Record<string, unknown>[], pageCount: value.pageCount as number }
 }
 
+const LEADING_NUMBER_WORDS: Readonly<Record<string, string>> = {
+  zero: '0',
+  one: '1',
+  two: '2',
+  three: '3',
+  four: '4',
+  five: '5',
+  six: '6',
+  seven: '7',
+  eight: '8',
+  nine: '9',
+  ten: '10'
+}
+
+function normalizeWrapperSlug(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/_/g, '-')
+    .replace(/[^a-z0-9-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+}
+
+function replaceLeadingNumberWord(slug: string): string {
+  return slug.replace(
+    /^(zero|one|two|three|four|five|six|seven|eight|nine|ten)-(?=[a-z0-9])/,
+    (_, word: string) => `${LEADING_NUMBER_WORDS[word] ?? word}-`
+  )
+}
+
+function canonicalWrapperSlugKey(value: string): string {
+  return replaceLeadingNumberWord(normalizeWrapperSlug(value)).replace(/^(\d+)-([a-z])/, '$1$2')
+}
+
 export function wrapperPackageIds(item: Record<string, unknown>): string[] {
   if (typeof item.id !== 'string') return []
   if (PACKAGE_ID.test(item.id)) return [item.id]
@@ -230,19 +264,63 @@ export function wrapperPackageIds(item: Record<string, unknown>): string[] {
   ) {
     return []
   }
+  let pathNames: string[] | undefined
   if (item.path !== undefined) {
     if (typeof item.path !== 'string') return []
     const treeRoot = item.path.match(/^resources\/wrappers\/(.+)\/wrapper$/)?.[1]
     if (!treeRoot || !treeRoot.split('/').every(safeWrapperSegment)) return []
     const expected = `${treeKind}/${provider}/${names.join('/')}`
     const workflowRoot = `${treeKind}/${names.join('/')}`
-    if (treeRoot !== expected && !(treeKind === 'workflows' && treeRoot === workflowRoot)) return []
+    if (treeKind === 'workflows') {
+      if (treeRoot !== expected && treeRoot !== workflowRoot) {
+        const [pathKind, ...rest] = treeRoot.split('/')
+        const restPathNames = rest[0] === provider && rest.length >= 2 ? rest.slice(1) : rest
+        if (
+          pathKind !== treeKind ||
+          restPathNames.length === 0 ||
+          canonicalWrapperSlugKey(restPathNames.join('-')) !==
+            canonicalWrapperSlugKey(names.join('-'))
+        ) {
+          return []
+        }
+        pathNames = restPathNames
+      }
+    } else if (treeRoot !== expected) {
+      const [pathKind, pathProvider, ...restPathNames] = treeRoot.split('/')
+      if (
+        pathKind !== treeKind ||
+        pathProvider !== provider ||
+        restPathNames.length === 0 ||
+        canonicalWrapperSlugKey(restPathNames.join('-')) !==
+          canonicalWrapperSlugKey(names.join('-'))
+      ) {
+        return []
+      }
+      pathNames = restPathNames
+    }
   }
   const kind = WRAPPER_KINDS[treeKind as keyof typeof WRAPPER_KINDS]
+  const candidates: string[] = []
+  if (pathNames) {
+    candidates.push(wrapperId(kind, provider, pathNames))
+  } else {
+    const normalizedNamesSlug = normalizeWrapperSlug(names.join('-'))
+    const canonicalSlug = canonicalWrapperSlugKey(normalizedNamesSlug)
+    if (canonicalSlug && canonicalSlug !== normalizedNamesSlug) {
+      candidates.push(wrapperId(kind, provider, [canonicalSlug]))
+    }
+    const hyphenatedDigitSlug = replaceLeadingNumberWord(normalizedNamesSlug)
+    if (
+      hyphenatedDigitSlug &&
+      hyphenatedDigitSlug !== normalizedNamesSlug &&
+      hyphenatedDigitSlug !== canonicalSlug
+    ) {
+      candidates.push(wrapperId(kind, provider, [hyphenatedDigitSlug]))
+    }
+  }
   // Signed registries may still contain family packages while the website lists individual adapters.
-  return [
-    ...new Set([wrapperId(kind, provider, names), wrapperId(kind, provider, names.slice(0, 1))])
-  ]
+  candidates.push(wrapperId(kind, provider, names), wrapperId(kind, provider, names.slice(0, 1)))
+  return [...new Set(candidates)]
 }
 
 function safeWrapperSegment(segment: string): boolean {
