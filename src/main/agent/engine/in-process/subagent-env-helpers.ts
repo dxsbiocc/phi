@@ -232,17 +232,23 @@ export async function bindSpecialistEnvironment(
 ): Promise<{ ref: string; variables: Record<string, string>; pluginId?: string } | undefined> {
   const ref = definition.environment
   if (!ref) return undefined
-  const result = await requestHost(
-    'environments.bindSession',
-    {
-      runtimeSessionId: deps.sessionId,
-      ref,
-      agent: definition.name,
-      cwd: deps.cwd,
-      ...(definition.pluginId ? { pluginId: definition.pluginId } : {})
-    },
-    deps.agentRunId ? { agentRunId: deps.agentRunId } : undefined
-  )
+  let result: unknown
+  try {
+    result = await requestHost(
+      'environments.bindSession',
+      {
+        runtimeSessionId: deps.sessionId,
+        ref,
+        agent: definition.name,
+        cwd: deps.cwd,
+        ...(definition.pluginId ? { pluginId: definition.pluginId } : {})
+      },
+      deps.agentRunId ? { agentRunId: deps.agentRunId } : undefined
+    )
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw error
+    throw environmentBindingError(error instanceof Error ? error.message : String(error))
+  }
   if (!isRecord(result)) {
     throw environmentBindingError('environments.bindSession returned an unexpected result')
   }

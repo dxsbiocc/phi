@@ -1279,7 +1279,7 @@ test('remote sourcePackages handles CRLF DESCRIPTION, unsets R_LIBS_USER, and pa
   prefix="$2"
   shift 2
   if [ "$1" = "R" ] && [ "$2" = "CMD" ] && [ "$3" = "INSTALL" ]; then
-    printf 'R_LIBS_USER=%s ARGS=%s\\n' "\${R_LIBS_USER:-}" "$*" >> "${installArgsLog}"
+    printf 'R_LIBS_USER=%s R_ENVIRON_USER=%s R_MAKEVARS_USER=%s ARGS=%s\\n' "\${R_LIBS_USER:-}" "\${R_ENVIRON_USER:-}" "\${R_MAKEVARS_USER:-}" "$*" >> "${installArgsLog}"
     mkdir -p "$prefix/.fake-r-lib"
     printf '1.2.2' > "$prefix/.fake-r-lib/gelnet"
     exit 0
@@ -1336,7 +1336,7 @@ fi`
       })
       assert.equal(bound.ref, 'plugin:bulk-rna-seq')
       const log = readFileSync(installArgsLog, 'utf8')
-      assert.match(log, /^R_LIBS_USER= /u)
+      assert.match(log, /^R_LIBS_USER= R_ENVIRON_USER=\/dev\/null R_MAKEVARS_USER=\/dev\/null /u)
       assert.ok(log.includes(`--library=${bound.prefix}/lib/R/library`))
       assert.ok(log.includes(`VERIFY_LIB=${bound.prefix}/lib/R/library`))
     } finally {

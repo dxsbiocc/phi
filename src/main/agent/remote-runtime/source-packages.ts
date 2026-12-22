@@ -144,7 +144,11 @@ export function buildRemoteSourcePackageInstallScript(options: {
   const lines = [
     'set -eu',
     'for phi_var in $(env | awk -F= \'/^(CONDA|MAMBA)_[A-Za-z0-9_]*=/ {print $1}\'); do unset "$phi_var"; done',
-    'unset R_LIBS R_LIBS_USER R_LIBS_SITE R_HOME R_PROFILE R_PROFILE_USER R_ENVIRON R_ENVIRON_USER',
+    'unset R_LIBS R_LIBS_SITE R_HOME R_PROFILE R_ENVIRON R_MAKEVARS_SITE',
+    'export R_LIBS_USER=""',
+    'export R_PROFILE_USER=/dev/null',
+    'export R_ENVIRON_USER=/dev/null',
+    'export R_MAKEVARS_USER=/dev/null',
     `export MAMBA_ROOT_PREFIX=${shellQuote(runtimeRoot)}`,
     `export MAMBA_PKGS_DIRS=${shellQuote(posix.join(runtimeRoot, 'pkgs'))}`,
     `export XDG_CACHE_HOME=${shellQuote(posix.join(runtimeRoot, 'cache'))}`,
