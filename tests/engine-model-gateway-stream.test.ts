@@ -107,15 +107,105 @@ test('SDK raw provider errors and fallback credits never leave native stream err
   )
   const event = JSON.parse(result.split('\n')[0].slice(6)) as {
     type: string
-    error: { errorMessage: string; errorStatus: number; provider: string }
+    error: {
+      errorMessage: string
+      errorStatus: number
+      provider: string
+      providerError?: { kind: string; provider?: string; model?: string; httpStatus?: number }
+    }
   }
   assert.equal(event.type, 'error')
   assert.equal(event.error.errorMessage, 'Model request failed')
   assert.equal(event.error.errorStatus, 401)
   assert.equal(event.error.provider, 'fixture')
+  assert.deepEqual(event.error.providerError, {
+    kind: 'authentication',
+    provider: 'fixture',
+    model: 'model',
+    httpStatus: 401
+  })
   assert.match(result, /legitimate partial|text-signature/)
   assert.match(result, /thinking-signature/)
   assert.match(result, /tool-signature/)
+})
+
+test('gateway classifies billing, rate limit, context length, and 5xx errors into closed enums before redacting text', async () => {
+  const cases = [
+    {
+      name: 'billing 402',
+      error: {
+        errorMessage: '402 Insufficient Balance (sk-secret123456789)',
+        errorStatus: 402
+      },
+      expectedKind: 'billing',
+      expectedStatus: 402
+    },
+    {
+      name: 'billing disguised as 400',
+      error: {
+        errorMessage: 'Your credit balance is too low to access this API',
+        errorStatus: 400
+      },
+      expectedKind: 'billing',
+      expectedStatus: 400
+    },
+    {
+      name: 'rate limit 429',
+      error: {
+        errorMessage: '429 Too Many Requests org-secret-123',
+        errorStatus: 429
+      },
+      expectedKind: 'rate_limit',
+      expectedStatus: 429
+    },
+    {
+      name: 'context length 400',
+      error: {
+        errorMessage: 'This model maximum context length is 128000 tokens',
+        errorStatus: 400
+      },
+      expectedKind: 'context_length',
+      expectedStatus: 400
+    },
+    {
+      name: 'upstream 503',
+      error: {
+        errorMessage: '503 Service Unavailable',
+        errorStatus: 503
+      },
+      expectedKind: 'service_unavailable',
+      expectedStatus: 503
+    }
+  ] as const
+
+  for (const item of cases) {
+    const result = await text(
+      boundedGatewayStream(
+        source([frame({ type: 'error', reason: 'error', error: item.error }), done]),
+        new AbortController(),
+        { provider: 'deepseek', id: 'deepseek-chat', api: 'openai-completions' },
+        () => undefined
+      )
+    )
+    assert.doesNotMatch(result, /sk-secret|org-secret|Insufficient Balance|credit balance|Too Many/)
+    const event = JSON.parse(result.split('\n')[0].slice(6)) as {
+      error: {
+        errorMessage: string
+        providerError?: { kind: string; provider?: string; model?: string; httpStatus?: number }
+      }
+    }
+    assert.equal(event.error.errorMessage, 'Model request failed', item.name)
+    assert.deepEqual(
+      event.error.providerError,
+      {
+        kind: item.expectedKind,
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        httpStatus: item.expectedStatus
+      },
+      item.name
+    )
+  }
 })
 
 test('only the exact trusted Cursor incomplete-stream diagnostic crosses the gateway', async () => {

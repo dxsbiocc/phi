@@ -22,14 +22,7 @@ import type {
   GithubSourceSummary,
   GithubSourceUpdateCheck
 } from '../../../../../shared/githubSourceTypes'
-import { errorMessage as sharedErrorMessage } from '../../../../../shared/errorCodes'
-
-function errorMessage(cause: unknown): string {
-  return sharedErrorMessage(cause).replace(
-    /^Error invoking remote method '[^']+': (?:[^:]+: )?/,
-    ''
-  )
-}
+import { formatUserFacingError } from '../../../lib/userFacingError'
 
 function diffText(update: Extract<GithubSourceUpdateCheck, { changed: true }>): string[] {
   return [
@@ -76,7 +69,7 @@ export function McpSourcesPanel({
         if (active) setSources(entries)
       })
       .catch((cause: unknown) => {
-        if (active) setError(errorMessage(cause))
+        if (active) setError(formatUserFacingError(cause))
       })
     return () => {
       active = false
@@ -92,7 +85,7 @@ export function McpSourcesPanel({
       if (update.changed) setPendingUpdate(update)
       else setNotice(connectorCopy.sourceCurrent(source.repo))
     } catch (cause) {
-      setError(errorMessage(cause))
+      setError(formatUserFacingError(cause))
     } finally {
       setBusy(null)
     }
@@ -111,7 +104,7 @@ export function McpSourcesPanel({
       await onChanged()
       setNotice(connectorCopy.sourceUpdated)
     } catch (cause) {
-      setError(errorMessage(cause))
+      setError(formatUserFacingError(cause))
     } finally {
       setBusy(null)
     }
@@ -127,7 +120,7 @@ export function McpSourcesPanel({
       await onChanged()
       setNotice(connectorCopy.sourceRemoved)
     } catch (cause) {
-      setError(errorMessage(cause))
+      setError(formatUserFacingError(cause))
     } finally {
       setBusy(null)
     }

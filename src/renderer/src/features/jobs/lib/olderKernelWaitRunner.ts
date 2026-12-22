@@ -1,4 +1,4 @@
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type {
   OlderKernelProbeRequest,
   OlderKernelProbeResult,
@@ -95,7 +95,7 @@ async function runResumeAfterRelease(
     return updateJob({
       state: 'failed',
       finishedAt: new Date().toISOString(),
-      error: errorMessage(err) || '自动恢复任务失败'
+      error: formatUserFacingError(err, '自动恢复任务失败')
     })
   }
 }
@@ -132,7 +132,7 @@ function handleProbeFailure(
     state: 'failed',
     lastPolledAt: now,
     finishedAt: now,
-    error: errorMessage(error) || '轮询旧内核状态失败'
+    error: formatUserFacingError(error, '轮询旧内核状态失败')
   })
 }
 

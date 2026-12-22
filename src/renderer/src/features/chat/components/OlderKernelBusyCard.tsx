@@ -1,7 +1,8 @@
 import { Box, Button, CircularProgress, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
 import { useState, type ReactNode } from 'react'
-import { errorMessage, type OlderKernelBusyErrorDetail } from '../../../../../shared/errorCodes'
+import { type OlderKernelBusyErrorDetail } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { OlderKernelTakeoverOutcome } from '../../../../../shared/olderKernelWaitJobTypes'
 import { PhiIcons } from '../../../icons'
 import type { UserMessageRetryTarget } from '../../../components/chat/ChatUserMessage'
@@ -272,7 +273,7 @@ function useTakeoverController(
       )
       applyFeedback(next.phase, next.tone, next.message)
     } catch (err) {
-      applyFeedback('idle', 'error', errorMessage(err) || '终止旧内核失败')
+      applyFeedback('idle', 'error', formatUserFacingError(err, '终止旧内核失败'))
     }
   }
 

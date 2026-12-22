@@ -17,7 +17,7 @@ import type {
 } from '../../../../../shared/phiPluginTypes'
 import type { PhiPluginDependencyManifest } from '../../../../../shared/phiPluginDetailTypes'
 import type { PluginInstallJob } from '../../../../../shared/pluginInstallJobTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import {
   refreshBackgroundJobs,
   useActivePluginInstalls
@@ -284,11 +284,11 @@ export function usePhiPlugins(): PhiPluginsState {
             setPlugins(withEnvironmentStatuses(installed, environments, packages, builds))
           })
           .catch((cause) => {
-            if (request === requestRef.current) setError(pluginCopy.loadFailed(errorMessage(cause)))
+            if (request === requestRef.current) setError(pluginCopy.loadFailed(formatUserFacingError(cause)))
           })
       } catch (cause) {
         if (request !== requestRef.current) return
-        setError(pluginCopy.loadFailed(errorMessage(cause)))
+        setError(pluginCopy.loadFailed(formatUserFacingError(cause)))
       } finally {
         if (readRef.current?.request === request) readRef.current = null
         if (request === requestRef.current) setLoading(false)
@@ -364,7 +364,7 @@ export function usePhiPlugins(): PhiPluginsState {
           if (publishGlobal) setNotice(message)
         }
       } catch (cause) {
-        const message = `${failurePrefix}: ${errorMessage(cause)}`
+        const message = `${failurePrefix}: ${formatUserFacingError(cause)}`
         setPluginErrors((prev) => ({ ...prev, [busyId]: message }))
         if (publishGlobal) setError(message)
       } finally {

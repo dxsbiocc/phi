@@ -6,7 +6,7 @@ import Stack from '@mui/material/Stack'
 import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
 
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import {
   CONDA_MIRROR_PRESETS,
   DOCKER_REGISTRY_MIRROR_PRESETS,
@@ -200,7 +200,7 @@ export function WrapperMirrorSettingsSection({
       setCondaMirrorBaseUrl(saved.condaMirrorBaseUrl ?? '')
       onNotify?.('success', mirrorCopy.saved)
     } catch (error) {
-      onNotify?.('error', errorMessage(error))
+      onNotify?.('error', formatUserFacingError(error))
     } finally {
       setSaving(false)
     }

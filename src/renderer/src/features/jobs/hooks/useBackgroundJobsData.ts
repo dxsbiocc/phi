@@ -5,7 +5,7 @@ import type {
   ResourceUninstallJob,
   ResourceUninstallTargetKind
 } from '../../../../../shared/resourceUninstallJobTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import {
   deriveSessionBackgroundActivity,
   lookupSessionBackgroundActivity,
@@ -165,7 +165,7 @@ export function runResourceUninstallInBackground({
       return true
     })
     .catch((cause: unknown) => {
-      const message = errorMessage(cause)
+      const message = formatUserFacingError(cause)
       store.upsertResourceUninstall({
         ...base,
         state: 'failed',

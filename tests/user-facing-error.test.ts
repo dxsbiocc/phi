@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict'
+import test, { afterEach, beforeEach } from 'node:test'
+import { setUiLanguage } from '../src/renderer/src/lib/i18n'
+import { formatUserFacingError } from '../src/renderer/src/lib/userFacingError'
+
+beforeEach(() => setUiLanguage('zh-CN'))
+afterEach(() => setUiLanguage('en'))
+
+test('formatUserFacingError strips Electron IPC wrappers and keeps domain messages', () => {
+  const err = new Error(
+    "Error invoking remote method 'mcp:setFeaturedApiKey': McpApiKeyValidationError: API Key 不能为空"
+  )
+  assert.equal(formatUserFacingError(err), 'API Key 不能为空')
+})
+
+test('formatUserFacingError translates provider billing and generic gateway failures', () => {
+  const billing = formatUserFacingError(
+    new Error('402 Insufficient Balance sk-secret-1234567890')
+  )
+  assert.match(billing, /余额不足|充值/)
+  assert.doesNotMatch(billing, /sk-secret/)
+
+  const structured = Object.assign(new Error('Model request failed'), {
+    providerError: {
+      kind: 'billing',
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+      httpStatus: 402
+    }
+  })
+  const zhStructured = formatUserFacingError(structured)
+  assert.match(zhStructured, /deepseek 账户余额不足/)
+  assert.doesNotMatch(zhStructured, /Model request failed/)
+
+  setUiLanguage('en')
+  const enStructured = formatUserFacingError(structured)
+  assert.match(enStructured, /Insufficient balance for deepseek/)
+  assert.doesNotMatch(enStructured, /Model request failed/)
+
+  const generic = formatUserFacingError(new Error('Model request failed'))
+  assert.match(generic, /did not complete/)
+  assert.doesNotMatch(generic, /^Model request failed$/)
+})
+
+test('formatUserFacingError translates low-level network and OS errors in zh-CN and en', () => {
+  assert.match(formatUserFacingError(new Error('connect ECONNREFUSED 127.0.0.1:8080')), /无法连接/)
+  assert.match(formatUserFacingError(new Error('getaddrinfo ENOTFOUND api.example.com')), /无法解析/)
+  assert.match(formatUserFacingError(new Error('request timed out (ETIMEDOUT)')), /超时/)
+  assert.match(formatUserFacingError(new Error('TypeError: fetch failed')), /网络/)
+  assert.match(formatUserFacingError(new Error('EACCES: permission denied')), /权限/)
+  assert.match(formatUserFacingError(new Error('ENOENT: no such file or directory')), /找不到/)
+  assert.match(formatUserFacingError(new Error('ENOSPC: no space left on device')), /磁盘空间不足/)
+  assert.match(formatUserFacingError(new Error('Unexpected token < in JSON')), /格式异常/)
+
+  setUiLanguage('en')
+  assert.match(formatUserFacingError(new Error('connect ECONNREFUSED 127.0.0.1:8080')), /Could not connect/)
+  assert.match(formatUserFacingError(new Error('ENOENT: no such file or directory')), /could not be found/)
+})
+
+test('formatUserFacingError redacts inline secrets from unmatched errors and uses fallback for empty inputs', () => {
+  const redacted = formatUserFacingError(new Error('Rejected Bearer token_abcdefgh12345'))
+  assert.doesNotMatch(redacted, /token_abcdefgh12345/)
+  assert.match(redacted, /\[redacted\]/)
+
+  assert.equal(formatUserFacingError('', '自定义兜底'), '自定义兜底')
+  assert.equal(formatUserFacingError(undefined), '操作失败，请稍后重试。')
+})

@@ -12,6 +12,7 @@ import type {
 } from '../../../../../shared/remoteEnvironmentTypes'
 import type { HostResourceStoreConfig } from '../../../../../shared/sharedReferenceTypes'
 import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type {
   SshBootstrapFinalResult,
   SshBootstrapTarget
@@ -98,7 +99,7 @@ export function RemoteHostSettingsSection({
             : discovered.status === 'rejected'
               ? discovered.reason
               : null
-        if (failure) notify('warning', errorMessage(failure))
+        if (failure) notify('warning', formatUserFacingError(failure))
         if (profiles.status === 'fulfilled' || discovered.status === 'fulfilled') {
           remoteHostProbeStore.ensureSilentProbe(nextHosts, nextDiscovered)
         }
@@ -138,7 +139,7 @@ export function RemoteHostSettingsSection({
           : discovered.status === 'rejected'
             ? discovered.reason
             : null
-      if (failure) notify('warning', errorMessage(failure))
+      if (failure) notify('warning', formatUserFacingError(failure))
       if (clearChecks) {
         remoteHostProbeStore.probeAllHosts(nextHosts, nextDiscovered)
       } else {

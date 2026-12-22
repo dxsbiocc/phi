@@ -29,7 +29,7 @@ import { EnvironmentBuildConfirmDialog } from '../../../components/EnvironmentBu
 import { PhiIcons } from '../../../icons'
 import { ResourceIcon } from '../../../components/ResourceIcon'
 import type { PhiPluginDisplayItem, PhiPluginEnvironmentStatus } from '../hooks/usePhiPlugins'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { refreshBackgroundJobs } from '../../jobs/hooks/useBackgroundJobsData'
 import { requestPhiPluginEnvironmentBuild } from '../lib/environmentBuild'
 import type { PhiPluginCatalogAction, PhiPluginCatalogEntry } from '../lib/phiPluginCatalog'
@@ -179,7 +179,7 @@ export function PhiPluginDetail({
     } catch (cause) {
       setEnvironmentActionError({
         pluginId: targetPluginId,
-        message: pluginCopy.buildFailed(errorMessage(cause))
+        message: pluginCopy.buildFailed(formatUserFacingError(cause))
       })
       setPendingBuild((current) =>
         current?.pluginId === targetPluginId && current.environment.ref === targetEnv.ref
@@ -213,7 +213,7 @@ export function PhiPluginDetail({
     } catch (cause) {
       setEnvironmentActionError({
         pluginId: targetPluginId,
-        message: pluginCopy.rebuildFailed(errorMessage(cause))
+        message: pluginCopy.rebuildFailed(formatUserFacingError(cause))
       })
     } finally {
       setBusyEnvironments((list) => list.filter((entry) => entry.token !== token))
@@ -248,7 +248,7 @@ export function PhiPluginDetail({
     } catch (cause) {
       setEnvironmentActionError({
         pluginId: targetPluginId,
-        message: pluginCopy.removeFailed(errorMessage(cause))
+        message: pluginCopy.removeFailed(formatUserFacingError(cause))
       })
       setPendingRemove((current) =>
         current?.pluginId === targetPluginId && current.environment.ref === targetRef

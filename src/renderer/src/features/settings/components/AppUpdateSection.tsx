@@ -25,7 +25,7 @@ import {
   type AppUpdateInstallMode,
   type AppUpdateSourceMode
 } from '../../../../../shared/appUpdateTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { AppUpdateDialog } from '../../../components/AppUpdateDialog'
 import { appUpdateCopy, localizeAppUpdateError } from '../../../lib/appUpdateCopy'
 import {
@@ -290,7 +290,7 @@ function createCheckErrorResult(previous: AppUpdateCheck | null, error: unknown)
     currentVersion: previous?.currentVersion ?? '',
     releasesUrl: previous?.releasesUrl ?? '',
     checkedAt: new Date().toISOString(),
-    error: errorMessage(error)
+    error: formatUserFacingError(error)
   }
 }
 
@@ -363,7 +363,7 @@ export function AppUpdateSection({
       const saved = await api.updateAppSettings({ appUpdateSource: nextSource })
       setUpdateSource(saved.appUpdateSource ?? DEFAULT_APP_UPDATE_SOURCE)
     } catch (error) {
-      setCustomMirrorError(errorMessage(error))
+      setCustomMirrorError(formatUserFacingError(error))
     } finally {
       setSavingSource(false)
     }
@@ -387,7 +387,7 @@ export function AppUpdateSection({
       setUpdateSource(saved.appUpdateSource ?? DEFAULT_APP_UPDATE_SOURCE)
       setCustomMirrorInput(saved.appUpdateCustomMirrorUrl ?? DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL)
     } catch (error) {
-      setCustomMirrorError(errorMessage(error))
+      setCustomMirrorError(formatUserFacingError(error))
     } finally {
       setSavingSource(false)
     }

@@ -25,7 +25,7 @@ import { GoCheck, GoPlus, GoSync } from 'react-icons/go'
 
 import type { PackageTrust, PackageUpdateView } from '../../../../../shared/packageManagerTypes'
 import type { PluginInstallJob } from '../../../../../shared/pluginInstallJobTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { PhiPluginInstallPreview } from '../../../../../shared/phiPluginTypes'
 import type { ResourceIconRef } from '../../../../../shared/resourceIconTypes'
 import { CatalogAddButton } from '../../../components/catalog/CatalogAddButton'
@@ -684,7 +684,7 @@ export function PhiPluginCatalogDialog({
     try {
       await Promise.all([syncCatalog(true), onChanged()])
     } catch (cause) {
-      if (mountedRef.current) setError(errorMessage(cause))
+      if (mountedRef.current) setError(formatUserFacingError(cause))
     } finally {
       if (mountedRef.current) setLoading(false)
     }
@@ -698,7 +698,7 @@ export function PhiPluginCatalogDialog({
     })
     void syncCatalog()
       .catch((cause) => {
-        if (active && mountedRef.current) setError(errorMessage(cause))
+        if (active && mountedRef.current) setError(formatUserFacingError(cause))
       })
       .finally(() => {
         if (active && mountedRef.current) setLoading(false)
@@ -731,7 +731,7 @@ export function PhiPluginCatalogDialog({
       else await installCatalogPackage(window.api, entry.registryPath, entry)
       await Promise.all([syncCatalog(), onChanged()])
     } catch (cause) {
-      if (mountedRef.current) setError(errorMessage(cause))
+      if (mountedRef.current) setError(formatUserFacingError(cause))
     } finally {
       window.clearTimeout(jobPollTimer)
       endLocalBusy(entry.id)
@@ -758,7 +758,7 @@ export function PhiPluginCatalogDialog({
       }
       setPendingInstall(preview)
     } catch (cause) {
-      onShowError(pluginCopy.readDirectoryFailed(errorMessage(cause)))
+      onShowError(pluginCopy.readDirectoryFailed(formatUserFacingError(cause)))
     } finally {
       if (mountedRef.current) setPickingDirectory(false)
     }

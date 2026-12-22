@@ -18,6 +18,7 @@ import {
   TOOL_POLICY_DENIED_ERROR_CODE,
   type OlderKernelBusyErrorDetail
 } from '../../../../../shared/errorCodes'
+import { parseProviderErrorDetail } from '../../../../../shared/providerErrors'
 import { isRecord } from '../../../../../shared/guards'
 import { planCopy } from '../../plan/lib/planCopy'
 import { planRunSnapshotFromUnknown } from '../../plan/lib/planRunView'
@@ -196,6 +197,7 @@ export function chatItemFromPhiTimelineEvent(event: {
   errorMessage?: unknown
   errorCode?: unknown
   errorDetail?: unknown
+  providerError?: unknown
   createdAt?: string
   fromProviderId?: unknown
   fromModelId?: unknown
@@ -241,11 +243,13 @@ export function chatItemFromPhiTimelineEvent(event: {
     const error = typeof event.errorMessage === 'string' ? event.errorMessage.trim() : ''
     const isToolPolicyDenied = event.errorCode === TOOL_POLICY_DENIED_ERROR_CODE
     const olderKernelBusy = parseOlderKernelBusyDetail(event.errorCode, event.errorDetail)
+    const providerError = parseProviderErrorDetail(event.providerError)
     return {
       id,
       role: 'error',
       ...(isToolPolicyDenied ? { noticeKind: 'tool_policy_denied' as const } : {}),
       ...(olderKernelBusy ? { olderKernelBusy } : {}),
+      ...(providerError ? { providerError } : {}),
       get content() {
         return (
           remoteOmpFailureMessage(event.errorCode, event.errorDetail) ??

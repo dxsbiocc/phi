@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 
 import type { AppUpdateCheck, AppUpdateDownloadState } from '../../../shared/appUpdateTypes'
-import { errorMessage } from '../../../shared/errorCodes'
+import { formatUserFacingError } from './userFacingError'
 
 export interface AppUpdateCheckNoticeOptions {
   userInitiated?: boolean
@@ -156,7 +156,7 @@ class AppUpdateDownloadStore {
       this.setState({
         ...this.state,
         stage: 'error',
-        error: errorMessage(error)
+        error: formatUserFacingError(error)
       })
     }
   }
@@ -181,7 +181,7 @@ class AppUpdateDownloadStore {
       this.setState({
         ...this.state,
         stage: 'error',
-        error: errorMessage(error)
+        error: formatUserFacingError(error)
       })
     }
   }

@@ -30,7 +30,7 @@ import {
 } from '@mui/material'
 import { GoSearch, GoSync } from 'react-icons/go'
 import type { SearxngEngineOption } from '../../../../../shared/webSearchSettingsTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import {
   isSearxngEngineUnavailable,
   listSearxngEnginePage,
@@ -108,7 +108,7 @@ export function SearxngEnginePicker({
       setFromInstance(true)
       onConnectionChange?.(true)
     } catch (cause) {
-      showAppSnackbar(`${settingsUi.unableToLoadInstanceEngines}${errorMessage(cause)}`, 'warning')
+      showAppSnackbar(`${settingsUi.unableToLoadInstanceEngines}${formatUserFacingError(cause)}`, 'warning')
       setLoaded(SEARXNG_DEFAULT_ENGINES)
       setFromInstance(false)
       onConnectionChange?.(false)
@@ -132,7 +132,7 @@ export function SearxngEnginePicker({
       .catch((cause: unknown) => {
         if (active) {
           showAppSnackbar(
-            `${settingsUi.unableToLoadInstanceEngines}${errorMessage(cause)}`,
+            `${settingsUi.unableToLoadInstanceEngines}${formatUserFacingError(cause)}`,
             'warning'
           )
           setLoaded(SEARXNG_DEFAULT_ENGINES)

@@ -44,6 +44,11 @@ import {
   toolArgsForPersistence
 } from './session-event-payload-projection'
 import {
+  classifyProviderError,
+  parseProviderErrorDetail,
+  type ProviderErrorDetail
+} from '../../../shared/providerErrors'
+import {
   toolResultDetailsForSession,
   type PersistedToolOutput,
   type SessionEventInput,
@@ -55,6 +60,7 @@ export interface SessionEventPersistenceRun {
   runId: string
   cancelled?: boolean
   recordedFailureMessage?: string
+  recordedFailureProviderError?: ProviderErrorDetail
   policyDeniedFailureMessage?: string
   /** Tracks whether a post-denial turn has started so only a subsequent successful tool recovers the run. */
   policyDeniedRecoveryStage?: 'denied_in_current_turn' | 'awaiting_recovery_tool'
@@ -342,6 +348,7 @@ function persistCompactionEvent(
       } else {
         delete run.recordedFailureMessage
       }
+      delete run.recordedFailureProviderError
     }
     return withRunId(run, summary)
   }
@@ -385,6 +392,7 @@ function reconcileSettledAssistantFailure(
     } else {
       delete run.recordedFailureMessage
     }
+    delete run.recordedFailureProviderError
     return
   }
   if (
@@ -467,6 +475,18 @@ function persistAssistantMessageEnd(
       const { errorMessage: rawErrorValue } = assistantMessage
       const rawError = typeof rawErrorValue === 'string' ? rawErrorValue : undefined
       const errorMessage = rawError !== undefined ? redactSensitiveText(rawError) : '请求失败'
+      const parsedProviderError = parseProviderErrorDetail(assistantMessage.providerError)
+      const providerError =
+        parsedProviderError && parsedProviderError.kind !== 'unknown'
+          ? parsedProviderError
+          : (classifyProviderError({
+              message: rawError,
+              classificationMessage: assistantMessage.errorClassificationMessage,
+              status: assistantMessage.errorStatus,
+              api: assistantMessage.api,
+              provider: assistantMessage.provider,
+              model: assistantMessage.model
+            }) ?? parsedProviderError)
       persistCompletedThinkingBlocks(run, summary, deps)
       persistStreamedTextBeforeError(run, summary, deps, rawError)
       const cursorStreamFailure =
@@ -478,6 +498,14 @@ function persistAssistantMessageEnd(
           isCursorStreamEndError(run.recordedFailureMessage))
       ) {
         run.recordedFailureMessage = errorMessage
+        if (providerError) run.recordedFailureProviderError = providerError
+        else delete run.recordedFailureProviderError
+      }
+      if (providerError && !assistantMessage.providerError) {
+        return withRunId(run, {
+          ...summary,
+          message: { ...assistantMessage, providerError }
+        })
       }
       return withRunId(run, summary)
     }

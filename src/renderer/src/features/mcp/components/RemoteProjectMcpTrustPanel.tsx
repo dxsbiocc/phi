@@ -20,7 +20,7 @@ import type {
   RemoteProjectMcpConfirmationItem,
   RemoteProjectMcpTrustRequest
 } from '../../../../../shared/remoteProjectMcpTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { RemoteProjectTrustStatus } from '../../agent/AgentTrustPanel'
 import type { McpServerSummary } from '../lib/mcpTypes'
 import {
@@ -77,7 +77,7 @@ export function RemoteProjectMcpTrustDialog({
       await onTrusted(items.map((item) => item.id))
       close()
     } catch (cause) {
-      setError(errorMessage(cause))
+      setError(formatUserFacingError(cause))
     } finally {
       setBusy(false)
     }
@@ -181,7 +181,7 @@ export function RemoteProjectMcpTrustPanel({
       else await api.revokeRemoteProjectMcpTrust(request)
       await onChanged?.()
     } catch (cause) {
-      setError(errorMessage(cause))
+      setError(formatUserFacingError(cause))
       throw cause
     } finally {
       setBusy(false)

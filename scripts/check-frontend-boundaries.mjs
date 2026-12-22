@@ -143,10 +143,43 @@ function checkNativeDialogs() {
   }
 }
 
+const rawErrorMessageImportAllowlist = new Set([
+  // Passes raw error strings into dedicated domain-specific localizers.
+  'src/renderer/src/features/environment/components/HostToolsSection.tsx',
+  'src/renderer/src/features/wrapper/components/RemoteHostSettings.tsx',
+  // Internal subagent session event transport (rendered via ChatBubble / providerErrors).
+  'src/renderer/src/features/chat/lib/subagentSession.ts'
+])
+
+function checkRawErrorMessageImports() {
+  const uiRoots = [componentsDir, featuresDir]
+  const rawImportPattern =
+    /import\s*\{[^}]*\berrorMessage\b[^}]*\}\s*from\s*['"][^'"]*shared\/errorCodes['"]/s
+
+  for (const root of uiRoots) {
+    const files = listFiles(root)
+      .filter((filePath) => /\.(ts|tsx)$/.test(filePath))
+      .filter((filePath) => statSync(filePath).isFile())
+      .filter((filePath) => !/[\\/](?:__tests__)[\\/]/.test(filePath))
+      .filter((filePath) => !/\.(?:test|spec)\.(?:ts|tsx)$/.test(filePath))
+
+    for (const filePath of files) {
+      const rel = relativePath(filePath)
+      if (rawErrorMessageImportAllowlist.has(rel)) continue
+      const contents = readFileSync(filePath, 'utf8')
+      if (!rawImportPattern.test(contents)) continue
+      failures.push(
+        `${rel} imports raw errorMessage from shared/errorCodes. Use formatUserFacingError from src/renderer/src/lib/userFacingError.ts so errors are redacted and localized for users.`
+      )
+    }
+  }
+}
+
 checkSharedComponentViews()
 checkFeatureEntries()
 checkFileSizes()
 checkNativeDialogs()
+checkRawErrorMessageImports()
 
 for (const warning of warnings) {
   console.warn(`frontend-boundaries warning: ${warning}`)

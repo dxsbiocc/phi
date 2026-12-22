@@ -1,5 +1,5 @@
 import type { FeaturedMcpConnector } from '../../../../../shared/mcpConnectorCatalog'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { McpServerSummary } from '../../../types'
 import type { ConnectorAuthStatus } from '../components/McpFeaturedConnectorCard'
 import { connectorCopy } from './connectorCopy'
@@ -7,12 +7,12 @@ import { featuredOAuthStatusFromError } from './featuredAuthStatus'
 import { cacheFeaturedToolNames, cachedFeaturedToolNames } from './featuredToolCache'
 
 export function ipcErrorMessage(cause: unknown): string {
-  const message = errorMessage(cause)
+  const message = formatUserFacingError(cause)
   return message.replace(/^Error invoking remote method '[^']+': (?:[^:]+: )?/, '')
 }
 
 export function apiKeyErrorMessage(cause: unknown): string {
-  const message = errorMessage(cause)
+  const message = formatUserFacingError(cause)
   return message.replace(
     /^Error invoking remote method ['"]mcp:setFeaturedApiKey['"]: (?:McpApiKeyValidationError|Error): /,
     ''

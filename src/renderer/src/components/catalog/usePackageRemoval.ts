@@ -1,8 +1,7 @@
 import { useCallback, useState } from 'react'
 
 import { useBusyKeys } from './useBusyKeys'
-import { errorMessage } from '../../../../shared/errorCodes'
-import { readableErrorMessage } from '../../lib/sessionNotifications'
+import { formatUserFacingError } from '../../lib/userFacingError'
 
 export interface PackageRemoval {
   /** Whether this package is being removed right now. */
@@ -38,8 +37,9 @@ export function usePackageRemoval(
         await afterRemove()
         return true
       } catch (cause) {
-        if (onError) onError(readableErrorMessage(cause, errorMessage(cause)))
-        else setError(errorMessage(cause))
+        const formatted = formatUserFacingError(cause)
+        if (onError) onError(formatted)
+        else setError(formatted)
         return false
       } finally {
         finish(id)

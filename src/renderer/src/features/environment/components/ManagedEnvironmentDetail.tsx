@@ -21,7 +21,7 @@ import type {
   ManagedEnvironmentCheckResult,
   ManagedEnvironmentEntry
 } from '../../../../../shared/environmentTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import {
   formatEnvironmentSize,
   type ManagedEnvironmentHostResources,
@@ -103,7 +103,7 @@ export function ManagedEnvironmentDetail({
     try {
       await onSaveHostPath(hostTool.id, nextPath ?? null)
     } catch (cause) {
-      showAppSnackbar(errorMessage(cause), 'error')
+      showAppSnackbar(formatUserFacingError(cause), 'error')
     } finally {
       setSwitchingMode(false)
     }

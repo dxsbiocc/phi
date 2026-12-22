@@ -5,7 +5,7 @@ import { connectorCopy } from '../lib/connectorCopy'
 import { useEffect, useRef, useState } from 'react'
 import { Box, Button, Chip, Divider, Stack, Typography } from '@mui/material'
 import type { FeaturedMcpConnector } from '../../../../../shared/mcpConnectorCatalog'
-import { errorMessage as sharedErrorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { PhiIcons } from '../../../icons'
 import type { McpServerSummary } from '../../../types'
 import { featuredAuthFailureNotice, featuredOAuthStatusFromError } from '../lib/featuredAuthStatus'
@@ -32,14 +32,6 @@ export interface McpDetailPanelProps {
 
 function commandLine(server: McpServerSummary): string {
   return [server.command, ...(server.args ?? [])].filter(Boolean).join(' ')
-}
-
-function errorMessage(cause: unknown): string {
-  const message = sharedErrorMessage(cause)
-  return message.replace(
-    /^Error invoking remote method ['"]mcp:setFeaturedApiKey['"]: (?:McpApiKeyValidationError|Error): /,
-    ''
-  )
 }
 
 export function McpDetailPanel({
@@ -132,7 +124,7 @@ export function McpDetailPanel({
       })
       .catch((cause: unknown) => {
         if (!active) return
-        const message = sharedErrorMessage(cause)
+        const message = formatUserFacingError(cause)
         setAuthStatusById((current) => ({
           ...current,
           [connector.id]: connector.oauthAuthorizationOrigin
@@ -162,7 +154,7 @@ export function McpDetailPanel({
             connectorId: connector.id,
             refresh: toolRefresh,
             names: null,
-            error: errorMessage(cause)
+            error: formatUserFacingError(cause)
           })
         }
       })
@@ -210,7 +202,7 @@ export function McpDetailPanel({
           await onRemoveServer(targetServer)
           if (targetConnector) clearFeaturedToolNames(targetConnector.id)
         } catch (cause) {
-          setError(errorMessage(cause))
+          setError(formatUserFacingError(cause))
           throw cause
         } finally {
           setBusy(false)
@@ -228,7 +220,7 @@ export function McpDetailPanel({
       setAuthStatusById((current) => ({ ...current, [connector.id]: 'authenticated' }))
       refreshTools()
     } catch (cause) {
-      const message = errorMessage(cause)
+      const message = formatUserFacingError(cause)
       setError(featuredAuthFailureNotice(message))
       setAuthStatusById((current) => ({
         ...current,
@@ -251,7 +243,7 @@ export function McpDetailPanel({
       )
       await onRefreshServers()
     } catch (cause) {
-      setError(errorMessage(cause))
+      setError(formatUserFacingError(cause))
     } finally {
       setBusy(false)
     }
@@ -268,7 +260,7 @@ export function McpDetailPanel({
       setApiKeyDialogOpen(false)
       refreshTools()
     } catch (cause) {
-      setApiKeyError(errorMessage(cause))
+      setApiKeyError(formatUserFacingError(cause))
     } finally {
       setBusy(false)
     }

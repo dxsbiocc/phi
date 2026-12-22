@@ -21,7 +21,7 @@ import {
 import { PhiIcons } from '../../../icons'
 import { showAppSnackbar } from '../../../lib/appSnackbar'
 import type { Project } from '../../../lib/projectTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type {
   EmpiricalMemoryEntry,
   ProjectMemoryLesson,
@@ -91,7 +91,7 @@ function useProjectMemoryCardState(
     try {
       setSnapshot(await action())
     } catch (failure) {
-      showAppSnackbar(errorMessage(failure), 'error')
+      showAppSnackbar(formatUserFacingError(failure), 'error')
     } finally {
       operationRef.current = false
       setLoading(false)
@@ -113,7 +113,7 @@ function useProjectMemoryCardState(
         )
       )
     } catch (failure) {
-      showAppSnackbar(errorMessage(failure), 'error')
+      showAppSnackbar(formatUserFacingError(failure), 'error')
     } finally {
       savingRef.current = false
       setSaving(false)

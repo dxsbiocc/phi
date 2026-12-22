@@ -5,6 +5,7 @@ import { Box, Button, Typography } from '@mui/material'
 import { memo, type ReactNode } from 'react'
 import { splitPhiProtocolSegments } from '../../lib/phiProtocolTags'
 import MarkdownContent, { type LocalPathKind } from '../MarkdownContent'
+import { TechnicalDetailsDisclosure } from '../TechnicalDetailsDisclosure'
 import { ChatAssistantMessage } from './ChatAssistantMessage'
 import { PhiProtocolBlock } from './PhiProtocolBlock'
 import { getProviderErrorDisplay } from '../../lib/providerErrors'
@@ -230,11 +231,8 @@ export const ChatBubble = memo(function ChatBubble({
         </NoticeRow>
       )
     }
-    const display = getProviderErrorDisplay(message.content)
-    // Without the raw provider text, the description is the useful hint (e.g. "recharge").
-    const detail = display.showRawMessage
-      ? firstLine(display.rawMessage)
-      : firstLine(display.description)
+    const display = getProviderErrorDisplay(message.content, message.providerError)
+    const detail = firstLine(display.description)
     return (
       <NoticeRow
         level="error"
@@ -250,8 +248,11 @@ export const ChatBubble = memo(function ChatBubble({
         onContentResize={onContentResize}
       >
         <NoticeBody text={display.description} />
-        {display.showRawMessage ? (
-          <NoticeBody text={`${chatCopy.originalError}${display.rawMessage}`} />
+        {display.technicalDetails ? (
+          <TechnicalDetailsDisclosure
+            details={display.technicalDetails}
+            onToggle={onContentResize}
+          />
         ) : null}
       </NoticeRow>
     )

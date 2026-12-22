@@ -1,0 +1,120 @@
+import { errorMessage } from '../../../shared/errorCodes'
+import {
+  classifyProviderError,
+  isGenericProviderErrorMessage,
+  parseProviderErrorDetail,
+  type ProviderErrorDetail,
+  type ProviderErrorKind
+} from '../../../shared/providerErrors'
+import { getProviderErrorDisplay, redactProviderErrorMessage } from './providerErrors'
+import { userFacingErrorCopy } from './userFacingErrorCopy'
+
+const REMOTE_METHOD_ERROR_PREFIX =
+  /^Error invoking remote method ['"][^'"]+['"]:\s*(?:(?:[A-Za-z_$][\w$]*)?Error:\s*)?/u
+const ERROR_PREFIX = /^(?:[A-Za-z_$][\w$]*)?Error:\s*/u
+
+const TRANSLATABLE_PROVIDER_KINDS = new Set<ProviderErrorKind>([
+  'billing',
+  'cursor_limit',
+  'cursor_transport',
+  'rate_limit',
+  'authentication',
+  'context_length',
+  'service_unavailable'
+])
+
+const SYSTEM_ERROR_RULES: ReadonlyArray<{
+  readonly pattern: RegExp
+  readonly message: () => string
+}> = [
+  {
+    pattern: /\b(?:ECONNREFUSED|EHOSTUNREACH)\b/i,
+    message: () => userFacingErrorCopy.connectionRefused
+  },
+  {
+    pattern: /\b(?:ENOTFOUND|EAI_AGAIN)\b/i,
+    message: () => userFacingErrorCopy.hostNotFound
+  },
+  {
+    pattern: /\b(?:ETIMEDOUT|AbortError)\b|request\s+timed?\s*out/i,
+    message: () => userFacingErrorCopy.timedOut
+  },
+  {
+    pattern: /\b(?:ECONNRESET|EPIPE)\b|fetch\s+failed|socket\s+hang\s+up|network\s+error/i,
+    message: () => userFacingErrorCopy.networkInterrupted
+  },
+  {
+    pattern: /\b(?:EACCES|EPERM)\b/i,
+    message: () => userFacingErrorCopy.permissionDenied
+  },
+  {
+    pattern: /\bENOENT\b/i,
+    message: () => userFacingErrorCopy.notFound
+  },
+  {
+    pattern: /\bENOSPC\b/i,
+    message: () => userFacingErrorCopy.diskFull
+  },
+  {
+    pattern: /Unexpected\s+token\b|JSON\.parse|is\s+not\s+valid\s+JSON/i,
+    message: () => userFacingErrorCopy.invalidResponseFormat
+  }
+]
+
+function extractRawMessage(cause: unknown): string {
+  if (cause instanceof Error) return cause.message
+  if (typeof cause === 'string') return cause
+  if (cause === null || cause === undefined) return ''
+  return errorMessage(cause)
+}
+
+function stripTransportPrefixes(raw: string): string {
+  return raw.trim().replace(REMOTE_METHOD_ERROR_PREFIX, '').replace(ERROR_PREFIX, '').trim()
+}
+
+function structuredProviderErrorFromCause(cause: unknown): ProviderErrorDetail | undefined {
+  if (!cause || typeof cause !== 'object') return undefined
+  return parseProviderErrorDetail((cause as Record<string, unknown>).providerError)
+}
+
+function formatStructuredProviderError(cleaned: string, structured: ProviderErrorDetail): string {
+  const display = getProviderErrorDisplay(cleaned, structured)
+  const separator = /[A-Za-z]$/.test(display.title) ? ': ' : '：'
+  return `${display.title}${separator}${display.description}`
+}
+
+function matchProviderGuidance(cleaned: string): string | undefined {
+  if (isGenericProviderErrorMessage(cleaned)) {
+    return getProviderErrorDisplay(cleaned).description
+  }
+  const kind = classifyProviderError({ message: cleaned })?.kind
+  if (kind && TRANSLATABLE_PROVIDER_KINDS.has(kind)) {
+    return getProviderErrorDisplay(cleaned).description
+  }
+  return undefined
+}
+
+/**
+ * Convert an arbitrary thrown error (IPC, Node/OS, network, or provider failure)
+ * into concise, localized, user-facing text without Electron IPC wrappers,
+ * inline secrets, or raw stack/transport jargon.
+ */
+export function formatUserFacingError(cause: unknown, fallback?: string): string {
+  const defaultFallback = fallback?.trim() || userFacingErrorCopy.genericFallback
+  const cleaned = redactProviderErrorMessage(stripTransportPrefixes(extractRawMessage(cause)))
+  if (!cleaned) return defaultFallback
+
+  const structured = structuredProviderErrorFromCause(cause)
+  if (structured && structured.kind !== 'unknown') {
+    return formatStructuredProviderError(cleaned, structured)
+  }
+
+  const providerGuidance = matchProviderGuidance(cleaned)
+  if (providerGuidance) return providerGuidance
+
+  for (const rule of SYSTEM_ERROR_RULES) {
+    if (rule.pattern.test(cleaned)) return rule.message()
+  }
+
+  return cleaned
+}

@@ -19,7 +19,8 @@ test('provider errors recognize insufficient balance responses as billing failur
   assert.equal(display.title, '账户余额不足')
   assert.match(display.description, /充值/)
   assert.equal(display.showRawMessage, false)
-  assert.equal(display.action, null)
+  assert.equal(display.action, 'providerSettings')
+  assert.equal(display.actionLabel, '去配置 Provider')
 })
 
 test('provider errors keep missing provider failures actionable as configuration issues', () => {
@@ -145,4 +146,47 @@ test('remote SSH and kernel recovery failures are classified as remote connectio
   assert.match(en.description, /SSH connection/)
   assert.equal(en.showRawMessage, true)
   assert.equal(en.rawMessage, raw)
+})
+
+test('structured gateway providerError classifies generic Model request failed cleanly in zh-CN and en', () => {
+  const billingDetail = {
+    kind: 'billing' as const,
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    httpStatus: 402
+  }
+  const zh = getProviderErrorDisplay('Model request failed', billingDetail)
+  assert.equal(zh.title, 'deepseek 账户余额不足')
+  assert.match(zh.description, /充值/)
+  assert.equal(zh.showRawMessage, false)
+  assert.equal(zh.action, 'providerSettings')
+  assert.ok(zh.technicalDetails)
+  assert.doesNotMatch(zh.technicalDetails, /Model request failed/)
+  assert.match(zh.technicalDetails, /HTTP 402/)
+
+  setUiLanguage('en')
+  const en = getProviderErrorDisplay('Model request failed', billingDetail)
+  assert.equal(en.title, 'Insufficient balance for deepseek')
+  assert.match(en.description, /insufficient balance/i)
+  assert.equal(en.action, 'providerSettings')
+})
+
+test('generic Model request failed without structured detail does not surface redundant raw error text', () => {
+  const display = getProviderErrorDisplay('Model request failed')
+  assert.equal(display.title, '请求失败')
+  assert.equal(display.showRawMessage, false)
+  assert.equal(display.technicalDetails, undefined)
+  assert.doesNotMatch(display.description, /原始错误信息/)
+})
+
+test('context length, service unavailable, and network failures get clear localized guidance', () => {
+  const ctx = getProviderErrorDisplay('maximum context length exceeded')
+  assert.equal(ctx.title, '上下文长度超出限制')
+  assert.match(ctx.description, /压缩上下文/)
+
+  const outage = getProviderErrorDisplay('503 Service Unavailable')
+  assert.equal(outage.title, '模型服务暂时不可用')
+
+  const net = getProviderErrorDisplay('fetch failed: ECONNRESET')
+  assert.equal(net.title, '模型服务连接失败')
 })

@@ -18,7 +18,7 @@ import type {
   PackageRegistryEntryView,
   PackageRegistryView
 } from '../../../../../shared/packageManagerTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { ConfirmationDialog } from '../../../components/ConfirmationDialog'
 import { ResourceIcon } from '../../../components/ResourceIcon'
 import { runResourceUninstallInBackground } from '../../jobs/hooks/useBackgroundJobsData'
@@ -146,7 +146,7 @@ export function SkillCatalogDialog({
           setSourceNotice(catalog.notices.join('\n') || null)
         })
         .catch((cause) => {
-          if (current()) setSourceError(errorMessage(cause))
+          if (current()) setSourceError(formatUserFacingError(cause))
         })
         .finally(() => {
           if (current()) setLoadingKnownRegistries(false)
@@ -289,7 +289,7 @@ export function SkillCatalogDialog({
       const nextRegistry = await onReadRegistry(dir)
       setLocalRegistry(nextRegistry)
     } catch (cause) {
-      setActionError(skillCopy.readCatalogFailed(errorMessage(cause)))
+      setActionError(skillCopy.readCatalogFailed(formatUserFacingError(cause)))
     } finally {
       setLoadingRegistry(false)
     }
@@ -316,7 +316,7 @@ export function SkillCatalogDialog({
       })
       await onRefresh?.()
     } catch (cause) {
-      setActionError(skillCopy.installFailed(errorMessage(cause)))
+      setActionError(skillCopy.installFailed(formatUserFacingError(cause)))
     } finally {
       installing.finish(entry.id)
     }

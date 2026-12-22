@@ -10,7 +10,7 @@ import {
   TextField,
   Typography
 } from '@mui/material'
-import { errorMessage } from '../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../lib/userFacingError'
 import {
   LOCAL_RESOURCE_HOST_ID,
   type HostSharedResourceSnapshot,
@@ -103,7 +103,7 @@ async function runProbeHostStorage(
     if (seq === probeSeqRef.current) patch({ probeResult, probing: false })
   } catch (cause) {
     if (seq !== probeSeqRef.current) return
-    const msg = errorMessage(cause)
+    const msg = formatUserFacingError(cause)
     patch({ probing: false, probeError: () => sharedResourcesCopy.probeFailed(msg) })
   }
 }
@@ -150,7 +150,7 @@ async function runSaveHostConfig(
     })
     if (stillSelected) await inspectHost(host.hostProfileId, { refresh: host.remote })
   } catch (cause) {
-    const msg = errorMessage(cause)
+    const msg = formatUserFacingError(cause)
     patch((prev) =>
       prev.selectedHostId === host.hostProfileId
         ? { ...prev, saving: false, saveError: () => sharedResourcesCopy.saveConfigFailed(msg) }
@@ -191,7 +191,7 @@ async function runDeleteSharedAsset(
       await inspectHost(host.hostProfileId, { refresh: host.remote, syncDraft: false })
     }
   } catch (cause) {
-    const msg = errorMessage(cause)
+    const msg = formatUserFacingError(cause)
     patch((prev) =>
       prev.selectedHostId === host.hostProfileId
         ? {
@@ -333,7 +333,7 @@ async function runInspectHost(
     }))
   } catch (cause) {
     if (seq !== inspectSeqRef.current) return
-    const msg = errorMessage(cause)
+    const msg = formatUserFacingError(cause)
     patch({
       snapshotLoading: false,
       snapshotRefreshing: false,
@@ -434,7 +434,7 @@ function useSharedResourcesController(
         if (cancelled) return
         patch({
           hostsLoading: false,
-          hostsError: () => sharedResourcesCopy.loadHostsFailed(errorMessage(cause))
+          hostsError: () => sharedResourcesCopy.loadHostsFailed(formatUserFacingError(cause))
         })
       })
     return (): void => {

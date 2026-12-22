@@ -1,10 +1,12 @@
 import type { AssistantRetryRecovery } from '../../../../../shared/assistantRetryRecoveryTypes'
 import type { ToolApprovalCapabilityMetadata } from '../../../../../shared/capabilityApproval'
+import type { ProviderErrorDetail } from '../../../../../shared/providerErrors'
 
 export interface AgentMessage {
   role?: string
   stopReason?: string
   errorMessage?: string
+  providerError?: ProviderErrorDetail
   /**
    * Present on a failed assistant attempt that an automatic retry later superseded. `recovered`
    * means the retry succeeded, so replaying this message must not add a visible error item.
@@ -120,6 +122,7 @@ export interface AgentEventSummary {
   errorMessage?: string
   errorCode?: string
   errorDetail?: unknown
+  providerError?: ProviderErrorDetail
   phase?: string
   file?: string
   bytesTransferred?: number

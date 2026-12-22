@@ -1,3 +1,9 @@
+import {
+  classifyProviderError,
+  parseProviderErrorDetail,
+  type ProviderErrorDetail
+} from '../../../../shared/providerErrors'
+
 export interface GatewayStreamLimits {
   readonly maxEventBytes: number
   readonly maxQueuedBytes: number
@@ -35,12 +41,35 @@ const eventTypes = new Set([
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
-function safeAssistant(value: unknown): unknown {
+function classifyGatewayError(
+  source: Record<string, unknown>,
+  identity?: GatewayModelIdentity
+): ProviderErrorDetail | undefined {
+  const existing = parseProviderErrorDetail(source.providerError)
+  if (existing && existing.kind !== 'unknown') return existing
+  return classifyProviderError({
+    message: source.errorMessage,
+    classificationMessage: source.errorClassificationMessage,
+    status: source.errorStatus ?? source.status ?? source.statusCode,
+    api: identity?.api ?? source.api,
+    provider: identity?.provider ?? source.provider,
+    model: identity?.id ?? source.model
+  })
+}
+
+function safeAssistant(value: unknown, identity?: GatewayModelIdentity): unknown {
   if (!record(value)) return value
   const result = { ...value }
+  const providerError =
+    result.errorMessage !== undefined ||
+    result.errorClassificationMessage !== undefined ||
+    result.errorStatus !== undefined
+      ? classifyGatewayError(result, identity)
+      : undefined
   delete result.fallbackCreditHandle
   delete result.errorClassificationMessage
   if (result.errorMessage !== undefined) result.errorMessage = 'Model request failed'
+  if (providerError) result.providerError = providerError
   return result
 }
 const contentFields: Record<string, readonly string[]> = {
@@ -162,6 +191,7 @@ function safeErrorEvent(
 ): { bytes: Uint8Array; terminal: boolean } {
   const reason = value.reason === 'aborted' ? 'aborted' : 'error'
   const original = record(value.error) ? value.error : {}
+  const providerError = reason === 'aborted' ? undefined : classifyGatewayError(original, identity)
   const error = {
     role: 'assistant',
     content: safeErrorContent(original.content),
@@ -172,6 +202,7 @@ function safeErrorEvent(
     ...safeReplayMetadata(original),
     stopReason: reason,
     errorMessage: safeErrorMessage(reason, identity.api, original.errorMessage),
+    ...(providerError ? { providerError } : {}),
     timestamp:
       typeof original.timestamp === 'number' && Number.isFinite(original.timestamp)
         ? original.timestamp
@@ -259,8 +290,8 @@ function safeEvent(
     const errored = safeErrorEvent(value, identity)
     return { kind: 'raw', bytes: errored.bytes, terminal: errored.terminal }
   }
-  if (value.partial !== undefined) value.partial = safeAssistant(value.partial)
-  if (value.message !== undefined) value.message = safeAssistant(value.message)
+  if (value.partial !== undefined) value.partial = safeAssistant(value.partial, identity)
+  if (value.message !== undefined) value.message = safeAssistant(value.message, identity)
   if (coalesceCompactDeltas && isCoalescableCompactDelta(value)) {
     return {
       kind: 'delta',

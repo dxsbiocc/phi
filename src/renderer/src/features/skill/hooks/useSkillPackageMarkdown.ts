@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 
 import type { SkillMarkdownState } from '../components/SkillDetailBody'
 import { skillMarkdownBody } from '../lib/skillMarkdown'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 
 interface Loaded {
   key: string
@@ -41,7 +41,7 @@ export function useSkillPackageMarkdown(
           setLoaded({
             key,
             content: null,
-            error: errorMessage(cause),
+            error: formatUserFacingError(cause),
             missingMarkdown: false
           })
         }

@@ -24,7 +24,7 @@ import {
 } from '@mui/material'
 import { GoSearch } from 'react-icons/go'
 
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type {
   HomeSkillCandidate,
   HomeSkillSource,
@@ -102,7 +102,7 @@ export function ExternalSkillsImportDialog({
       })
       .catch((cause) => {
         if (cancelled) return
-        showAppSnackbar(errorMessage(cause), 'error')
+        showAppSnackbar(formatUserFacingError(cause), 'error')
         setCandidates([])
         setSources([])
       })
@@ -194,7 +194,7 @@ export function ExternalSkillsImportDialog({
       setSources(refreshed.sources)
       setSelected(new Set())
     } catch (cause) {
-      showAppSnackbar(settingsUi.importExternalSkillsFailed(errorMessage(cause)), 'error')
+      showAppSnackbar(settingsUi.importExternalSkillsFailed(formatUserFacingError(cause)), 'error')
     } finally {
       setImporting(false)
     }

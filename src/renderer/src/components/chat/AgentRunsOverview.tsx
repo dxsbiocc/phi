@@ -24,7 +24,7 @@ import {
 import { runProgressLabel, runStateLabel } from '../../features/wrapper/lib/wrapperView'
 import { useLostAgentRunsStore } from '../../stores/lostAgentRunsStore'
 import { useHoverIntent } from './useHoverIntent'
-import { errorMessage } from '../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../lib/userFacingError'
 import { AgentAvatar } from '../AgentAvatar'
 import { agentDisplayLabel } from '../../lib/agentAvatar'
 import { useWallClockNow } from '../../lib/wallClockTicker'
@@ -32,7 +32,7 @@ import { useWallClockNow } from '../../lib/wallClockTicker'
 const StopIcon = PhiIcons.action.stop
 
 function errorText(error: unknown): string {
-  const message = errorMessage(error)
+  const message = formatUserFacingError(error)
   return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 }
 

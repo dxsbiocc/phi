@@ -6,6 +6,11 @@ import {
   type OlderKernelBusyErrorDetail,
   type RemoteOmpFailureDetail
 } from '../../../shared/errorCodes'
+import {
+  classifyProviderError,
+  parseProviderErrorDetail,
+  type ProviderErrorDetail
+} from '../../../shared/providerErrors'
 import { redactSensitiveText } from '../redaction'
 import {
   olderKernelBusyDetailForPersistence,
@@ -37,11 +42,42 @@ export function redactedErrorMessage(error: unknown): string {
   return redactSensitiveText(errorMessage(error))
 }
 
+function providerErrorForPersistence(error: unknown): ProviderErrorDetail | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  const record = error as Record<string, unknown>
+  const parsed = parseProviderErrorDetail(record.providerError)
+  if (parsed && parsed.kind !== 'unknown') return parsed
+  const status = record.errorStatus ?? record.status ?? record.statusCode
+  const classified = classifyProviderError({
+    message: errorMessage(error),
+    classificationMessage: record.errorClassificationMessage,
+    status,
+    provider: record.provider,
+    model: record.model
+  })
+  return classified && classified.kind !== 'unknown' ? classified : parsed
+}
+
+function remoteOmpFailureDetail(
+  errorCode: string,
+  error: unknown
+): RemoteOmpFailureDetail | undefined {
+  if (errorCode !== 'REMOTE_OMP_DOWNLOAD_FAILED' && errorCode !== 'REMOTE_OMP_HASH_MISMATCH') {
+    return undefined
+  }
+  const candidate = remoteOmpFailureDetailForPersistence(error)
+  if (errorCode === 'REMOTE_OMP_HASH_MISMATCH') {
+    return candidate?.cause === 'checksum' ? candidate : undefined
+  }
+  return candidate?.cause !== 'checksum' ? candidate : undefined
+}
+
 /** Additive failure classification for the persisted event; uncoded errors stay as before. */
 export function failureFields(error: unknown): {
   errorCode?: string
   retryable?: boolean
   errorDetail?: RemoteOmpFailureDetail | OlderKernelBusyErrorDetail
+  providerError?: ProviderErrorDetail
 } {
   const olderKernelBusy = olderKernelBusyDetailForPersistence(error)
   if (olderKernelBusy) {
@@ -52,20 +88,19 @@ export function failureFields(error: unknown): {
     }
   }
   const errorCode = errorCodeOf(error)
-  if (errorCode === 'UNKNOWN') return {}
-  const candidate =
-    errorCode === 'REMOTE_OMP_DOWNLOAD_FAILED' || errorCode === 'REMOTE_OMP_HASH_MISMATCH'
-      ? remoteOmpFailureDetailForPersistence(error)
+  const providerError =
+    errorCode === 'UNKNOWN' || errorCode === 'PROVIDER_ERROR'
+      ? providerErrorForPersistence(error)
       : undefined
-  const errorDetail =
-    (errorCode === 'REMOTE_OMP_HASH_MISMATCH' && candidate?.cause === 'checksum') ||
-    (errorCode === 'REMOTE_OMP_DOWNLOAD_FAILED' && candidate?.cause !== 'checksum')
-      ? candidate
-      : undefined
+  if (errorCode === 'UNKNOWN') {
+    return providerError ? { providerError } : {}
+  }
+  const errorDetail = remoteOmpFailureDetail(errorCode, error)
   return {
     errorCode,
     retryable: isRetryable(error),
-    ...(errorDetail ? { errorDetail } : {})
+    ...(errorDetail ? { errorDetail } : {}),
+    ...(providerError ? { providerError } : {})
   }
 }
 

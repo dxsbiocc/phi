@@ -18,7 +18,7 @@ import {
   LOCAL_RESOURCE_HOST_ID,
   type HostResourceStoreConfig
 } from '../../../../../shared/sharedReferenceTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { SnackbarSeverity } from '../../../components/AppSnackbarCard'
 import { PhiIcons } from '../../../icons'
 import { useUiLanguage } from '../../../lib/i18n'
@@ -131,7 +131,7 @@ export function EnvironmentStorageSection({
         setRuntimeRootDraft(loaded.configuredRuntimeRoot ?? '')
         setSharedRootsDraft(loaded.sharedEnvRoots)
       } else {
-        onNotifyRef.current?.('error', errorMessage(storageResult.reason))
+        onNotifyRef.current?.('error', formatUserFacingError(storageResult.reason))
       }
       if (hostsResult.status === 'fulfilled') {
         const localHost = hostsResult.value.find(
@@ -143,7 +143,7 @@ export function EnvironmentStorageSection({
         setReferenceRootDraft(refConfig?.writableRoot ?? '')
       } else {
         setLocalRefLoaded(false)
-        onNotifyRef.current?.('error', errorMessage(hostsResult.reason))
+        onNotifyRef.current?.('error', formatUserFacingError(hostsResult.reason))
       }
     } finally {
       setLoading(false)
@@ -224,7 +224,7 @@ export function EnvironmentStorageSection({
       }
       onNotify?.('success', isZh ? '路径配置已保存并生效。' : 'Storage paths saved.')
     } catch (err) {
-      onNotify?.('error', errorMessage(err))
+      onNotify?.('error', formatUserFacingError(err))
     } finally {
       setSaving(false)
       if (envStorageSaved) onStorageChanged?.()
@@ -245,7 +245,7 @@ export function EnvironmentStorageSection({
       )
       onStorageChanged?.()
     } catch (err) {
-      onNotify?.('error', errorMessage(err))
+      onNotify?.('error', formatUserFacingError(err))
     } finally {
       setSaving(false)
     }
@@ -267,7 +267,7 @@ export function EnvironmentStorageSection({
         isZh ? '已恢复为默认参考库路径。' : 'Restored default reference library path.'
       )
     } catch (err) {
-      onNotify?.('error', errorMessage(err))
+      onNotify?.('error', formatUserFacingError(err))
     } finally {
       setSaving(false)
     }
@@ -280,7 +280,7 @@ export function EnvironmentStorageSection({
       const result = await window.api.probeEnvironmentStorage()
       setProbeResult(result)
     } catch (err) {
-      onNotify?.('error', errorMessage(err))
+      onNotify?.('error', formatUserFacingError(err))
     } finally {
       setProbing(false)
     }

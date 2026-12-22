@@ -1,3 +1,10 @@
+import {
+  classifyProviderError,
+  isGenericProviderErrorMessage,
+  parseProviderErrorDetail,
+  type ProviderErrorDetail,
+  type ProviderErrorKind
+} from '../../../shared/providerErrors'
 import { providerErrorCopy } from './providerErrorCopy'
 
 export type ProviderErrorAction = 'providerSettings' | null
@@ -7,6 +14,8 @@ export interface ProviderErrorDisplay {
   description: string
   rawMessage: string
   showRawMessage: boolean
+  /** Redacted diagnostic text for the collapsed-by-default technical details drawer. */
+  technicalDetails?: string
   action: ProviderErrorAction
   actionLabel?: string
 }
@@ -18,53 +27,6 @@ const SENSITIVE_ERROR_PATTERNS = [
   /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi,
   /\b(api[-_]?key|token|secret|password)(\s*[:=]\s*)(["']?)[^\s"',;)]+/gi
 ]
-
-const BILLING_PATTERNS = [
-  /\b402\b/i,
-  /insufficient[\s_-]*(balance|quota|credits?)/i,
-  /quota[_\s-]*exceeded/i,
-  /\bbilling\b/i,
-  /余额不足/,
-  /欠费/,
-  /充值/
-]
-
-const RATE_LIMIT_PATTERNS = [
-  /\b429\b/i,
-  /rate[_\s-]*limit/i,
-  /too many requests/i,
-  /max\s+rpm/i,
-  /retry-after/i,
-  /请求.*(过于频繁|太频繁|限流)/
-]
-
-const AUTHENTICATION_PATTERNS = [
-  /\b401\b/i,
-  /unauthorized/i,
-  /invalid[\s_-]*authentication/i,
-  /authentication[\s_-]*error/i,
-  /invalid[\s_-]*(api[\s_-]*)?key/i
-]
-
-const CONFIGURATION_PATTERNS = [
-  /provider/i,
-  /api[\s_-]*key/i,
-  /resource[_\s-]*not[_\s-]*found/i,
-  /not\s+found\s+the\s+model/i,
-  /model\s+not\s+found/i,
-  /permission\s+denied/i,
-  /未配置/,
-  /没有配置/,
-  /模型不可用/,
-  /模型.*不可用/,
-  /模型.*不存在/,
-  /权限.*拒绝/,
-  /无可用模型/
-]
-
-function matchesAnyPattern(message: string, patterns: RegExp[]): boolean {
-  return patterns.some((pattern) => pattern.test(message))
-}
 
 export function redactProviderErrorMessage(message: string): string {
   return SENSITIVE_ERROR_PATTERNS.reduce((current, pattern) => {
@@ -79,7 +41,24 @@ export function redactProviderErrorMessage(message: string): string {
 }
 
 export function isProviderBillingError(message: string): boolean {
-  return matchesAnyPattern(message, BILLING_PATTERNS)
+  return classifyProviderError({ message })?.kind === 'billing'
+}
+
+function buildTechnicalDetails(
+  rawMessage: string,
+  detail: ProviderErrorDetail | undefined,
+  includeRawMessage: boolean
+): string | undefined {
+  const lines: string[] = []
+  const metaParts: string[] = []
+  if (detail?.provider) metaParts.push(`Provider: ${detail.provider}`)
+  if (detail?.model) metaParts.push(`Model: ${detail.model}`)
+  if (detail?.httpStatus !== undefined) metaParts.push(`HTTP ${detail.httpStatus}`)
+  if (metaParts.length > 0) lines.push(metaParts.join(' · '))
+  if (includeRawMessage && rawMessage && !isGenericProviderErrorMessage(rawMessage)) {
+    lines.push(rawMessage)
+  }
+  return lines.length > 0 ? lines.join('\n') : undefined
 }
 
 /** Kernel lock contention (src/kernel/protocol/errors.ts WRITER_BUSY_MESSAGES). */
@@ -112,33 +91,9 @@ function kernelRestartedDisplay(rawMessage: string): ProviderErrorDisplay | unde
     description: providerErrorCopy.kernelRestartedBody,
     rawMessage,
     showRawMessage: true,
+    technicalDetails: rawMessage,
     action: null
   }
-}
-
-function cursorErrorDisplay(rawMessage: string): ProviderErrorDisplay | undefined {
-  if (
-    /ERROR_RATE_LIMITED_CHANGEABLE/i.test(rawMessage) &&
-    /["']?isRetryable["']?\s*[:=]\s*false/i.test(rawMessage)
-  ) {
-    return {
-      title: providerErrorCopy.cursorLimitTitle,
-      description: providerErrorCopy.cursorLimitBody,
-      rawMessage,
-      showRawMessage: false,
-      action: null
-    }
-  }
-  if (/Cursor run transport could not negotiate HTTP\/2|h2 is not supported/i.test(rawMessage)) {
-    return {
-      title: providerErrorCopy.cursorTransportTitle,
-      description: providerErrorCopy.cursorTransportBody,
-      rawMessage,
-      showRawMessage: false,
-      action: null
-    }
-  }
-  return undefined
 }
 
 function remoteConnectionDisplay(rawMessage: string): ProviderErrorDisplay | undefined {
@@ -154,11 +109,106 @@ function remoteConnectionDisplay(rawMessage: string): ProviderErrorDisplay | und
     description: providerErrorCopy.remoteConnectionBody,
     rawMessage,
     showRawMessage: true,
+    technicalDetails: rawMessage,
     action: null
   }
 }
 
-export function getProviderErrorDisplay(message: string): ProviderErrorDisplay {
+interface ProviderErrorKindSpec {
+  readonly title: (provider?: string) => string
+  readonly description: () => string
+  readonly includeRaw: boolean
+  readonly openSettings?: boolean
+}
+
+const PROVIDER_ERROR_SPECS: Record<ProviderErrorKind, ProviderErrorKindSpec> = {
+  cursor_limit: {
+    title: () => providerErrorCopy.cursorLimitTitle,
+    description: () => providerErrorCopy.cursorLimitBody,
+    includeRaw: false
+  },
+  cursor_transport: {
+    title: () => providerErrorCopy.cursorTransportTitle,
+    description: () => providerErrorCopy.cursorTransportBody,
+    includeRaw: false
+  },
+  billing: {
+    title: (p) =>
+      p ? providerErrorCopy.billingTitleForProvider(p) : providerErrorCopy.billingTitle,
+    description: () => providerErrorCopy.billingBody,
+    includeRaw: false,
+    openSettings: true
+  },
+  rate_limit: {
+    title: (p) =>
+      p ? providerErrorCopy.rateLimitTitleForProvider(p) : providerErrorCopy.rateLimitTitle,
+    description: () => providerErrorCopy.rateLimitBody,
+    includeRaw: true
+  },
+  authentication: {
+    title: (p) =>
+      p
+        ? providerErrorCopy.authenticationTitleForProvider(p)
+        : providerErrorCopy.authenticationTitle,
+    description: () => providerErrorCopy.authenticationBody,
+    includeRaw: true,
+    openSettings: true
+  },
+  context_length: {
+    title: () => providerErrorCopy.contextLengthTitle,
+    description: () => providerErrorCopy.contextLengthBody,
+    includeRaw: true
+  },
+  configuration: {
+    title: (p) =>
+      p ? providerErrorCopy.configurationTitleForProvider(p) : providerErrorCopy.configurationTitle,
+    description: () => providerErrorCopy.configurationBody,
+    includeRaw: true,
+    openSettings: true
+  },
+  service_unavailable: {
+    title: (p) =>
+      p
+        ? providerErrorCopy.serviceUnavailableTitleForProvider(p)
+        : providerErrorCopy.serviceUnavailableTitle,
+    description: () => providerErrorCopy.serviceUnavailableBody,
+    includeRaw: true
+  },
+  network: {
+    title: (p) =>
+      p ? providerErrorCopy.networkTitleForProvider(p) : providerErrorCopy.networkTitle,
+    description: () => providerErrorCopy.networkBody,
+    includeRaw: true
+  },
+  unknown: {
+    title: () => providerErrorCopy.requestFailed,
+    description: () => providerErrorCopy.requestFailedBody,
+    includeRaw: true
+  }
+}
+
+function displayForProviderErrorKind(
+  kind: ProviderErrorKind,
+  rawMessage: string,
+  detail: ProviderErrorDetail | undefined
+): ProviderErrorDisplay {
+  const spec = PROVIDER_ERROR_SPECS[kind] ?? PROVIDER_ERROR_SPECS.unknown
+  const hasNonGenericRaw = !isGenericProviderErrorMessage(rawMessage)
+  return {
+    title: spec.title(detail?.provider),
+    description: spec.description(),
+    rawMessage,
+    showRawMessage: spec.includeRaw && hasNonGenericRaw,
+    technicalDetails: buildTechnicalDetails(rawMessage, detail, spec.includeRaw),
+    action: spec.openSettings ? 'providerSettings' : null,
+    ...(spec.openSettings ? { actionLabel: providerErrorCopy.configureProvider } : {})
+  }
+}
+
+export function getProviderErrorDisplay(
+  message: string,
+  structured?: ProviderErrorDetail
+): ProviderErrorDisplay {
   const rawMessage = redactProviderErrorMessage(message.trim() || providerErrorCopy.requestFailed)
 
   if (rawMessage.startsWith('AI 没有生成可插入内容')) {
@@ -167,6 +217,7 @@ export function getProviderErrorDisplay(message: string): ProviderErrorDisplay {
       description: providerErrorCopy.notebookEmptyBody,
       rawMessage,
       showRawMessage: true,
+      technicalDetails: rawMessage,
       action: null
     }
   }
@@ -174,57 +225,15 @@ export function getProviderErrorDisplay(message: string): ProviderErrorDisplay {
   const kernelDisplay =
     kernelLockDisplay(rawMessage) ??
     kernelRestartedDisplay(rawMessage) ??
-    remoteConnectionDisplay(rawMessage) ??
-    cursorErrorDisplay(rawMessage)
+    remoteConnectionDisplay(rawMessage)
   if (kernelDisplay) return kernelDisplay
 
-  if (isProviderBillingError(rawMessage)) {
-    return {
-      title: providerErrorCopy.billingTitle,
-      description: providerErrorCopy.billingBody,
-      rawMessage,
-      showRawMessage: false,
-      action: null
-    }
+  const parsedStructured = parseProviderErrorDetail(structured)
+  if (parsedStructured && parsedStructured.kind !== 'unknown') {
+    return displayForProviderErrorKind(parsedStructured.kind, rawMessage, parsedStructured)
   }
 
-  if (matchesAnyPattern(rawMessage, RATE_LIMIT_PATTERNS)) {
-    return {
-      title: providerErrorCopy.rateLimitTitle,
-      description: providerErrorCopy.rateLimitBody,
-      rawMessage,
-      showRawMessage: true,
-      action: null
-    }
-  }
-
-  if (matchesAnyPattern(rawMessage, AUTHENTICATION_PATTERNS)) {
-    return {
-      title: providerErrorCopy.authenticationTitle,
-      description: providerErrorCopy.authenticationBody,
-      rawMessage,
-      showRawMessage: true,
-      action: 'providerSettings',
-      actionLabel: providerErrorCopy.configureProvider
-    }
-  }
-
-  if (matchesAnyPattern(rawMessage, CONFIGURATION_PATTERNS)) {
-    return {
-      title: providerErrorCopy.configurationTitle,
-      description: providerErrorCopy.configurationBody,
-      rawMessage,
-      showRawMessage: true,
-      action: 'providerSettings',
-      actionLabel: providerErrorCopy.configureProvider
-    }
-  }
-
-  return {
-    title: providerErrorCopy.requestFailed,
-    description: providerErrorCopy.requestFailedBody,
-    rawMessage,
-    showRawMessage: true,
-    action: null
-  }
+  const classified = classifyProviderError({ message: rawMessage })
+  const mergedDetail = parsedStructured ?? classified
+  return displayForProviderErrorKind(classified?.kind ?? 'unknown', rawMessage, mergedDetail)
 }

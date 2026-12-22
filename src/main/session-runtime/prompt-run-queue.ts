@@ -185,6 +185,13 @@ async function runQueuedPrompt(
           errorCode: TOOL_POLICY_DENIED_ERROR_CODE
         }
       }
+      if (!context.promptRun.recordedFailureMessage) return undefined
+      if (context.promptRun.recordedFailureProviderError) {
+        return {
+          message: context.promptRun.recordedFailureMessage,
+          providerError: context.promptRun.recordedFailureProviderError
+        }
+      }
       return context.promptRun.recordedFailureMessage
     },
     wasInterrupted: () => Boolean(context.promptRun.cancelled || context.promptRun.interrupted),

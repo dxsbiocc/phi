@@ -13,6 +13,7 @@ import type { PersonaPresetItem, PersonaPresetsState } from '../../../../../shar
 import { useUiLanguage } from '../../../lib/i18n'
 import { getRendererApi } from '../../../lib/rendererApi'
 import { showAppSnackbar } from '../../../lib/appSnackbar'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import {
   estimatePersonaTokens,
   getPersonaPresets,
@@ -21,10 +22,6 @@ import {
   utf8ByteLength
 } from '../lib/personaPresets'
 import { settingsUi } from '../lib/settingsUi'
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
 
 export interface PersonaSettingsPanelProps {
   personaMarkdown: string | null
@@ -127,7 +124,7 @@ export function PersonaSettingsPanel({
       await syncPresets()
       if (mountedRef.current) showAppSnackbar(settingsUi.saved, 'success')
     } catch (cause) {
-      if (mountedRef.current) showAppSnackbar(errorMessage(cause), 'error')
+      if (mountedRef.current) showAppSnackbar(formatUserFacingError(cause), 'error')
     } finally {
       if (mountedRef.current) setIsSaving(false)
     }
@@ -150,7 +147,7 @@ export function PersonaSettingsPanel({
       setIsNamingPreset(false)
       showAppSnackbar(settingsUi.personaResetDone, 'success')
     } catch (cause) {
-      if (mountedRef.current) showAppSnackbar(errorMessage(cause), 'error')
+      if (mountedRef.current) showAppSnackbar(formatUserFacingError(cause), 'error')
     } finally {
       if (mountedRef.current) setIsSaving(false)
     }
@@ -169,7 +166,7 @@ export function PersonaSettingsPanel({
       setIsNamingPreset(false)
       showAppSnackbar(settingsUi.personaPresetActivated(preset.name), 'success')
     } catch (cause) {
-      if (mountedRef.current) showAppSnackbar(errorMessage(cause), 'error')
+      if (mountedRef.current) showAppSnackbar(formatUserFacingError(cause), 'error')
     } finally {
       if (mountedRef.current) setIsSaving(false)
     }
@@ -186,7 +183,7 @@ export function PersonaSettingsPanel({
       setIsNamingPreset(false)
       showAppSnackbar(settingsUi.personaPresetDeleted(preset.name), 'success')
     } catch (cause) {
-      if (mountedRef.current) showAppSnackbar(errorMessage(cause), 'error')
+      if (mountedRef.current) showAppSnackbar(formatUserFacingError(cause), 'error')
     } finally {
       if (mountedRef.current) setIsSaving(false)
     }
@@ -216,7 +213,7 @@ export function PersonaSettingsPanel({
       setPresetNameDraft('')
       showAppSnackbar(settingsUi.personaPresetSaved(name), 'success')
     } catch (cause) {
-      if (mountedRef.current) showAppSnackbar(errorMessage(cause), 'error')
+      if (mountedRef.current) showAppSnackbar(formatUserFacingError(cause), 'error')
     } finally {
       if (mountedRef.current) setIsSaving(false)
     }
@@ -238,7 +235,7 @@ export function PersonaSettingsPanel({
       setAiPrompt('')
       showAppSnackbar(settingsUi.personaDraftGenerated, 'success')
     } catch (cause) {
-      if (mountedRef.current) showAppSnackbar(errorMessage(cause), 'error')
+      if (mountedRef.current) showAppSnackbar(formatUserFacingError(cause), 'error')
     } finally {
       if (mountedRef.current) setIsGenerating(false)
     }
