@@ -401,20 +401,25 @@ function validateLocalEnvironment(
   skillDir: string,
   fail: (path: string, message: string) => void
 ): void {
+  const hasUvLock = isFile(join(skillDir, 'uv.lock'))
+  const hasRYaml = isFile(join(skillDir, 'r.yaml')) || isFile(join(skillDir, 'r.lock.json'))
   const specPath = join(skillDir, 'environment.yml')
   if (!isFile(specPath)) {
-    fail('environment.yml', 'environment.yml is required for ./environment.yml')
-  } else {
-    try {
-      const parsed = parseEnvironmentSpec(readFileSync(specPath, 'utf8'))
-      if (!parsed.ok) {
-        for (const message of parsed.errors) fail('environment.yml', message)
-      }
-    } catch (error) {
-      const message = errorMessage(error)
-      fail('environment.yml', `cannot read environment.yml: ${message}`)
+    if (!hasUvLock && !hasRYaml) {
+      fail('environment.yml', 'environment.yml is required for ./environment.yml')
     }
+    return
   }
+  try {
+    const parsed = parseEnvironmentSpec(readFileSync(specPath, 'utf8'))
+    if (!parsed.ok) {
+      for (const message of parsed.errors) fail('environment.yml', message)
+    }
+  } catch (error) {
+    const message = errorMessage(error)
+    fail('environment.yml', `cannot read environment.yml: ${message}`)
+  }
+  if (hasUvLock || hasRYaml) return
   for (const platform of PHI_LOCK_PLATFORMS) {
     const rel = `locks/${platform}.txt`
     if (!isFile(join(skillDir, 'locks', `${platform}.txt`))) {

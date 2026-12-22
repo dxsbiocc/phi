@@ -12,6 +12,7 @@ import {
   throwForTermination,
   type EnvironmentRecord
 } from './environment-record'
+import { installRemoteRSpecPackages } from './r-yaml-environment'
 import { installRemoteSourcePackages } from './source-packages'
 import type { RemoteRuntimeWorkspace } from './types'
 
@@ -109,6 +110,18 @@ export async function materializeRemoteCondaEnvironment(
           `Installing remote R source package ${pkg.name} (${index + 1}/${total})...`
         )
       }
+    })
+    signal.throwIfAborted()
+  }
+  if (record.rSpec) {
+    await installRemoteRSpecPackages(workspace, {
+      binary,
+      prefix: record.prefix,
+      rSpec: record.rSpec,
+      signal,
+      timeoutMs,
+      maxOutputBytes,
+      onProgress: input.onProgress
     })
     signal.throwIfAborted()
   }

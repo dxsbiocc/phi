@@ -7,6 +7,11 @@ import { errorMessage } from '../../../shared/errorCodes'
 import type { CommandResult } from '../workspace-host/types'
 import type { RemoteEnvironmentBackend, ResolvedRemoteBaseEnvironment } from './base-environment'
 import type { ValidRemoteEnvironmentRequest } from './environment-request-validation'
+import {
+  parseRemoteRSpecPlan,
+  sameRemoteRSpecPlan,
+  type RemoteRSpecPlan
+} from './r-yaml-environment'
 import { canonicalSourcePackages, sameSourcePackages } from './source-packages'
 import type { RemoteEnvironmentHandle, RemoteRuntimeWorkspace } from './types'
 
@@ -14,6 +19,7 @@ export interface EnvironmentRecord extends RemoteEnvironmentHandle {
   baseRef: string
   added: string[]
   sourcePackages?: SourcePackage[]
+  rSpec?: RemoteRSpecPlan
   uvLockSha256?: string
   pythonVersion?: string
 }
@@ -21,6 +27,7 @@ export interface EnvironmentRecord extends RemoteEnvironmentHandle {
 export function inferRemoteRuntimeKind(record: EnvironmentRecord): EnvSetupRuntimeKind {
   if (record.backend === 'uv') return 'python'
   if (
+    record.rSpec ||
     record.sourcePackages?.some((pkg) => pkg.language === 'r') ||
     record.packages.some((pkg) => /^(?:r-base\b|r-|bioconductor-)/i.test(pkg))
   ) {
@@ -74,15 +81,18 @@ export function uvEnvironmentDigest(
 export function environmentDigest(
   packages: readonly string[],
   channels: readonly string[],
-  sourcePackages?: readonly SourcePackage[]
+  sourcePackages?: readonly SourcePackage[],
+  rSpec?: RemoteRSpecPlan
 ): string {
   const normalized = canonicalSourcePackages(sourcePackages)
-  if (normalized.length > 0) {
+  const normalizedRSpec = parseRemoteRSpecPlan(rSpec)
+  if (normalized.length > 0 || normalizedRSpec) {
     return digest(
       JSON.stringify({
         packages: [...packages].sort(),
         channels,
-        sourcePackages: normalized
+        ...(normalized.length > 0 ? { sourcePackages: normalized } : {}),
+        ...(normalizedRSpec ? { rSpec: normalizedRSpec } : {})
       })
     )
   }
@@ -99,7 +109,8 @@ export function recordDigest(record: EnvironmentRecord): string {
     if (!safeId(record.uvLockSha256) || typeof record.pythonVersion !== 'string') return ''
     return uvEnvironmentDigest(record.uvLockSha256, record.pythonVersion, record.added ?? [])
   }
-  return environmentDigest(record.packages, record.channels, record.sourcePackages)
+  if (record.rSpec !== undefined && !parseRemoteRSpecPlan(record.rSpec)) return ''
+  return environmentDigest(record.packages, record.channels, record.sourcePackages, record.rSpec)
 }
 
 export function sameEnvironmentMetadata(
@@ -112,6 +123,7 @@ export function sameEnvironmentMetadata(
   if (!sameStringArray(left.packages, right.packages)) return false
   if (!sameStringArray(left.channels, right.channels)) return false
   if (!sameSourcePackages(left.sourcePackages, right.sourcePackages)) return false
+  if (!sameRemoteRSpecPlan(left.rSpec, right.rSpec)) return false
   if (leftBackend === 'uv') {
     return (
       left.uvLockSha256 === right.uvLockSha256 &&
@@ -157,7 +169,8 @@ export function buildExpectedRecord(
   })
   const packages = uniquePackages([...base.packages, ...input.packages])
   const sourcePackages = canonicalSourcePackages(base.sourcePackages)
-  return environmentRecord(workspace, input, packages, channels, sourcePackages)
+  const rSpec = parseRemoteRSpecPlan(base.rSpec)
+  return environmentRecord(workspace, input, packages, channels, sourcePackages, rSpec)
 }
 
 function environmentRecord(
@@ -165,9 +178,10 @@ function environmentRecord(
   input: ValidRemoteEnvironmentRequest,
   packages: string[],
   channels: string[],
-  sourcePackages: SourcePackage[] = []
+  sourcePackages: SourcePackage[] = [],
+  rSpec?: RemoteRSpecPlan
 ): EnvironmentRecord {
-  const envId = environmentDigest(packages, channels, sourcePackages)
+  const envId = environmentDigest(packages, channels, sourcePackages, rSpec)
   const name = `remote-${envId.slice(0, 16)}`
   return {
     baseRef: input.environment,
@@ -178,7 +192,48 @@ function environmentRecord(
     packages,
     channels,
     added: [...input.packages],
-    ...(sourcePackages.length > 0 ? { sourcePackages } : {})
+    ...(sourcePackages.length > 0 ? { sourcePackages } : {}),
+    ...(rSpec ? { rSpec } : {})
+  }
+}
+
+export async function storedRecordAsBase(
+  workspace: RemoteRuntimeWorkspace,
+  record: EnvironmentRecord,
+  signal: AbortSignal
+): Promise<ResolvedRemoteBaseEnvironment> {
+  if (record.backend !== 'uv') {
+    return {
+      backend: 'conda',
+      packages: record.packages,
+      channels: record.channels,
+      ...(record.sourcePackages ? { sourcePackages: record.sourcePackages } : {}),
+      ...(record.rSpec ? { rSpec: record.rSpec } : {})
+    }
+  }
+  const uvLockText = await readRemoteEnvTextFile(
+    workspace,
+    posix.join('envs', record.envId, 'uv.lock'),
+    signal
+  )
+  if (!uvLockText || !record.uvLockSha256 || digest(uvLockText) !== record.uvLockSha256) {
+    throw new Error(
+      'The remote uv environment lock is missing or drifted. Rebuild the base environment before extending it.'
+    )
+  }
+  const pyprojectText = await readRemoteEnvTextFile(
+    workspace,
+    posix.join('envs', record.envId, 'pyproject.toml'),
+    signal
+  )
+  return {
+    backend: 'uv',
+    packages: record.packages,
+    channels: ['pypi'],
+    uvLockText,
+    uvLockSha256: record.uvLockSha256,
+    pythonVersion: record.pythonVersion,
+    ...(pyprojectText !== undefined ? { pyprojectText } : {})
   }
 }
 

@@ -4,7 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { resolveRemoteBaseEnvironment } from '../src/main/agent/remote-runtime/base-environment'
+import {
+  remoteBaseEnvironmentPlatform,
+  resolveRemoteBaseEnvironment
+} from '../src/main/agent/remote-runtime/base-environment'
+import { describeRemoteUvRelease } from '../src/main/agent/remote-runtime/remote-uv-toolchain'
 
 const linux = { platform: 'linux-x64' } as const
 
@@ -74,7 +78,7 @@ test('remote base environment forwards declared source packages for stage-2 inst
   }
 })
 
-test('remote base environment resolves uv.lock environments (including bundled phi:base@1) and rejects unlocked or Linux r.yaml-only specs', async () => {
+test('remote base environment resolves uv.lock, r.yaml, and linux-arm64 specs and rejects unlocked specs', async () => {
   const phiBase = await resolveRemoteBaseEnvironment(
     'phi:base@1',
     undefined,
@@ -158,13 +162,69 @@ test('remote base environment resolves uv.lock environments (including bundled p
 
     const rOnlyDir = join(environmentsDir, 'phi-r')
     mkdirSync(rOnlyDir, { recursive: true })
-    writeFileSync(join(rOnlyDir, 'r.yaml'), 'backend: phi-r\nid: r-only\n')
+    writeFileSync(
+      join(rOnlyDir, 'r.yaml'),
+      [
+        'backend: phi-r',
+        'id: r-only',
+        'r: "4.5.3"',
+        'bioconductor: "3.22"',
+        'packages:',
+        '  - tidyverse',
+        '  - gelnet',
+        'archived:',
+        '  - name: tidyestimate',
+        '    version: "1.1.1"',
+        'github:',
+        '  - name: immunedeconv',
+        '    repo: omnidebench/immunedeconv',
+        '    ref: v2.1.0',
+        ''
+      ].join('\n')
+    )
+    const rResolved = await resolveRemoteBaseEnvironment('phi:r@1', undefined, '/unused-agent', {
+      ...linux,
+      environmentsDir
+    })
+    assert.equal(rResolved.backend, 'conda')
+    assert.ok(rResolved.packages.includes('r-base=4.5.3'))
+    assert.ok(rResolved.packages.includes('c-compiler'))
+    assert.equal(rResolved.rSpec?.rVersion, '4.5.3')
+    assert.equal(rResolved.rSpec?.bioconductor, '3.22')
+    assert.deepEqual(rResolved.rSpec?.packages, ['tidyverse', 'gelnet'])
+    assert.deepEqual(rResolved.rSpec?.archived, [{ name: 'tidyestimate', version: '1.1.1' }])
+    assert.deepEqual(rResolved.rSpec?.github, [
+      { name: 'immunedeconv', repo: 'omnidebench/immunedeconv', ref: 'v2.1.0' }
+    ])
+
+    // linux-arm64 platform support for base environments and uv manifest
+    assert.equal(remoteBaseEnvironmentPlatform({ os: 'linux', arch: 'aarch64' }), 'linux-arm64')
+    assert.equal(remoteBaseEnvironmentPlatform({ os: 'linux', arch: 'arm64' }), 'linux-arm64')
+    assert.throws(
+      () => remoteBaseEnvironmentPlatform({ os: 'darwin', arch: 'arm64' }),
+      /Linux x64 or arm64/u
+    )
+    const armUvRelease = describeRemoteUvRelease({ os: 'linux', arch: 'aarch64' })
+    assert.equal(armUvRelease.platform, 'linux-arm64')
+    assert.match(armUvRelease.url, /uv-aarch64-unknown-linux-gnu\.tar\.gz$/u)
+    assert.equal(armUvRelease.archivePath, 'uv-aarch64-unknown-linux-gnu/uv')
+
+    const armResolved = await resolveRemoteBaseEnvironment('phi:r@1', undefined, '/unused-agent', {
+      platform: 'linux-arm64',
+      environmentsDir
+    })
+    assert.equal(armResolved.rSpec?.rVersion, '4.5.3')
+
+    writeFileSync(
+      join(rOnlyDir, 'linux-arm64.unavailable.json'),
+      JSON.stringify({ platform: 'linux-arm64', reason: 'arm64 test gate' })
+    )
     await assert.rejects(
       resolveRemoteBaseEnvironment('phi:r@1', undefined, '/unused-agent', {
-        ...linux,
+        platform: 'linux-arm64',
         environmentsDir
       }),
-      /require a Linux conda environment\.yml.*phi-r \(r\.yaml\)/u
+      /unavailable on linux-arm64: arm64 test gate/u
     )
   } finally {
     rmSync(environmentsDir, { recursive: true, force: true })

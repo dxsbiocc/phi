@@ -35,12 +35,12 @@ import {
   optionalRequestId,
   optionalText,
   parsedRecord,
-  readRemoteEnvTextFile,
   recordDigest,
   requireRecord,
   requireText,
   safeId,
   sameEnvironmentMetadata,
+  storedRecordAsBase,
   type EnvironmentRecord
 } from './environment-record'
 import { materializeRemoteUvEnvironment } from './uv-environment'
@@ -133,7 +133,7 @@ export class RemoteEnvironmentService {
       // An installed plugin must own its named environment even when an alias exists.
       const base =
         previous && !input.environment.startsWith('plugin:')
-          ? await this.storedRecordAsBase(target, previous, signal)
+          ? await storedRecordAsBase(target, previous, signal)
           : await this.baseEnvironment(target, input)
       signal.throwIfAborted()
       if (!(await untilAbort(this.confirm(input), signal))) return { declined: true }
@@ -150,7 +150,7 @@ export class RemoteEnvironmentService {
           }
           const activeBase =
             current && !input.environment.startsWith('plugin:')
-              ? await this.storedRecordAsBase(target, current, signal)
+              ? await storedRecordAsBase(target, current, signal)
               : base
           return this.createOrReuse(target, input, current, activeBase, signal)
         }
@@ -176,17 +176,18 @@ export class RemoteEnvironmentService {
       pluginId?: string
       agent?: string
       reason: string
+      resolvedBase?: ResolvedRemoteBaseEnvironment
     },
     signal: AbortSignal
   ): Promise<
     | { status: 'ready'; handle: RemoteEnvironmentHandle }
     | { status: 'aborted' | 'notReady'; message: string }
   > {
-    const { requestId, runtimeSessionId, ref, pluginId, agent, reason } = input
+    const { requestId, runtimeSessionId, ref, pluginId, agent, reason, resolvedBase } = input
     const previous = await this.storedEnvironment(ref, target, signal)
     const toHandle = (env: EnvironmentRecord): RemoteEnvironmentHandle =>
       handleFromRecord(target, env)
-    if (previous && !ref.startsWith('plugin:')) {
+    if (previous && !ref.startsWith('plugin:') && !resolvedBase) {
       return { status: 'ready', handle: toHandle(previous) }
     }
     const buildInput: ValidRemoteEnvironmentRequest = {
@@ -197,7 +198,7 @@ export class RemoteEnvironmentService {
       environment: ref,
       ...(pluginId ? { pluginId } : {})
     }
-    const base = await this.baseEnvironment(target, buildInput)
+    const base = resolvedBase ?? (await this.baseEnvironment(target, buildInput))
     signal.throwIfAborted()
     const expectedRecord = buildExpectedRecord(target, buildInput, base)
     if (previous && sameEnvironmentMetadata(previous, expectedRecord)) {
@@ -206,7 +207,10 @@ export class RemoteEnvironmentService {
     const linkHostReadyAlias = async (): Promise<RemoteEnvironmentHandle> =>
       this.withLock(this.projectLockKey(target, ref), signal, async () => {
         const current = await this.storedEnvironment(ref, target, signal)
-        if (current && (!ref.startsWith('plugin:') || current.envId === expectedRecord.envId)) {
+        if (
+          current &&
+          ((!ref.startsWith('plugin:') && !resolvedBase) || current.envId === expectedRecord.envId)
+        ) {
           return toHandle(current)
         }
         await this.writeAliases(target, ref, expectedRecord, signal)
@@ -289,7 +293,10 @@ export class RemoteEnvironmentService {
       }
       outcome = await this.withLock(this.projectLockKey(target, ref), signal, async () => {
         const current = await this.storedEnvironment(ref, target, signal)
-        if (current && (!ref.startsWith('plugin:') || current.envId === expectedRecord.envId)) {
+        if (
+          current &&
+          ((!ref.startsWith('plugin:') && !resolvedBase) || current.envId === expectedRecord.envId)
+        ) {
           return {
             ref: current.ref,
             envId: current.envId,
@@ -529,6 +536,31 @@ export class RemoteEnvironmentService {
     return handleFromRecord(workspace, alias)
   }
 
+  async ensureSkillLocalInWorkspace(
+    workspace: RemoteRuntimeWorkspace,
+    input: {
+      runtimeSessionId: string
+      skillName: string
+      base: ResolvedRemoteBaseEnvironment
+      reason: string
+    },
+    signal: AbortSignal
+  ): Promise<
+    | { status: 'ready'; handle: RemoteEnvironmentHandle }
+    | { status: 'aborted' | 'notReady'; message: string }
+  > {
+    return this.ensureInWorkspace(
+      workspace,
+      {
+        runtimeSessionId: input.runtimeSessionId,
+        ref: `skill:${input.skillName}`,
+        reason: input.reason,
+        resolvedBase: input.base
+      },
+      signal
+    )
+  }
+
   /** Read an already-created environment without confirming, building or publishing anything. */
   async describeReadyInWorkspace(
     ref: string,
@@ -635,8 +667,16 @@ export class RemoteEnvironmentService {
     base: ResolvedRemoteBaseEnvironment,
     signal: AbortSignal
   ): Promise<EnvRequestResult> {
+    const baseUvLockSha =
+      base.backend === 'uv' ? (base.uvLockSha256 ?? digest(base.uvLockText ?? '')) : undefined
     const previousUvAdded =
-      base.backend === 'uv' && previous?.backend === 'uv' ? previous.added : []
+      base.backend === 'uv' &&
+      previous?.backend === 'uv' &&
+      input.packages.length > 0 &&
+      !input.environment.startsWith('plugin:') &&
+      previous.uvLockSha256 === baseUvLockSha
+        ? previous.added
+        : []
     const record = buildExpectedRecord(workspace, input, base, previousUvAdded)
     let usedLocalCache = false
     const buildKey = this.buildLockKey(workspace, record.envId)
@@ -710,45 +750,6 @@ export class RemoteEnvironmentService {
     const packages =
       (await this.options.resolveBasePackages?.(input.environment, input.pluginId)) ?? []
     return { packages, channels: ['conda-forge'] }
-  }
-
-  private async storedRecordAsBase(
-    workspace: RemoteRuntimeWorkspace,
-    record: EnvironmentRecord,
-    signal: AbortSignal
-  ): Promise<ResolvedRemoteBaseEnvironment> {
-    if (record.backend !== 'uv') {
-      return {
-        backend: 'conda',
-        packages: record.packages,
-        channels: record.channels,
-        ...(record.sourcePackages ? { sourcePackages: record.sourcePackages } : {})
-      }
-    }
-    const uvLockText = await readRemoteEnvTextFile(
-      workspace,
-      posix.join('envs', record.envId, 'uv.lock'),
-      signal
-    )
-    if (!uvLockText || !record.uvLockSha256 || digest(uvLockText) !== record.uvLockSha256) {
-      throw new Error(
-        'The remote uv environment lock is missing or drifted. Rebuild the base environment before extending it.'
-      )
-    }
-    const pyprojectText = await readRemoteEnvTextFile(
-      workspace,
-      posix.join('envs', record.envId, 'pyproject.toml'),
-      signal
-    )
-    return {
-      backend: 'uv',
-      packages: record.packages,
-      channels: ['pypi'],
-      uvLockText,
-      uvLockSha256: record.uvLockSha256,
-      pythonVersion: record.pythonVersion,
-      ...(pyprojectText !== undefined ? { pyprojectText } : {})
-    }
   }
 
   private async environmentReady(

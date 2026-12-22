@@ -340,9 +340,9 @@ test('remote env_request rejects unsupported bases and unbound plugins before ap
     assert.ok('error' in undeclaredPlugin)
     assert.match(undeclaredPlugin.error, /environment plugin:python is not available/u)
 
-    const rYamlOnlyBase = await service.request(request({ environment: 'phi:r@1' }))
-    assert.ok('error' in rYamlOnlyBase)
-    assert.match(rYamlOnlyBase.error, /require a Linux conda environment\.yml.*phi-r \(r\.yaml\)/u)
+    const rYamlInvalidBase = await service.request(request({ environment: 'phi:r@1' }))
+    assert.ok('error' in rYamlInvalidBase)
+    assert.match(rYamlInvalidBase.error, /invalid r\.yaml: missing "r" version/u)
 
     const unlockedPyBase = await service.request(request({ environment: 'phi:jupyter@1' }))
     assert.ok('error' in unlockedPyBase)
@@ -366,7 +366,7 @@ test('remote env_request fails closed on an unsupported workspace platform', asy
       ...fixture.workspace.runtimeHost,
       capabilities: () => ({
         ...fixture.workspace.runtimeHost.capabilities(),
-        platform: { os: 'linux', arch: 'aarch64' }
+        platform: { os: 'linux', arch: 'riscv64' }
       })
     }
     const service = new RemoteEnvironmentService({
@@ -380,7 +380,7 @@ test('remote env_request fails closed on an unsupported workspace platform', asy
     const result = await service.request(request())
     assert.deepEqual(result, {
       error:
-        'Remote base environments require a supported Linux x64 target; detected linux/aarch64. No local fallback was used.'
+        'Remote base environments require a supported Linux x64 or arm64 target; detected linux/riscv64. No local fallback was used.'
     })
   } finally {
     fixture.cleanup()

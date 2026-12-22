@@ -12,7 +12,7 @@ import type { HostCapabilityProfile } from '../workspace-host/types'
 import { untilAbort } from './abort-wait'
 import type { RemoteRuntimeWorkspace } from './types'
 
-export type RemoteUvPlatform = 'linux-x64'
+export type RemoteUvPlatform = 'linux-x64' | 'linux-arm64'
 
 export interface RemoteUvReleasePlan {
   version: string
@@ -72,8 +72,12 @@ export function remoteUvTargetPlatform(
       `Unsupported: remote uv requires glibc; detected ${platform.libc.name || 'unknown libc'}`
     )
   }
-  if (['x86_64', 'amd64', 'x64'].includes(platform.arch.toLowerCase())) {
+  const arch = platform.arch.toLowerCase()
+  if (['x86_64', 'amd64', 'x64'].includes(arch)) {
     return 'linux-x64'
+  }
+  if (['aarch64', 'arm64'].includes(arch)) {
+    return 'linux-arm64'
   }
   throw new Error(`Unsupported: remote uv does not support architecture ${platform.arch}`)
 }

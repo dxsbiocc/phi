@@ -128,6 +128,12 @@
         "sha256": "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9",
         "archivePath": "uv-x86_64-unknown-linux-gnu/uv"
       },
+      "linux-arm64": {
+        "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-unknown-linux-gnu.tar.gz",
+        "mirrorPrefixes": ["https://gh-proxy.com/", "https://ghfast.top/"],
+        "sha256": "cb1c1815b66b9f5a5e80fb502d597ca201c77ad46b1cbde4ec4cd7c93e8a1a04",
+        "archivePath": "uv-aarch64-unknown-linux-gnu/uv"
+      },
       "win32-x64": {
         "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip",
         "mirrorPrefixes": ["https://gh-proxy.com/", "https://ghfast.top/"],

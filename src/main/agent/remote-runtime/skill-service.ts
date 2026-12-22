@@ -13,6 +13,11 @@ import type { ScriptToolDescriptor } from '../content/skill-tool-types'
 import { buildRemoteMicromambaHostCommand } from '../workspace-host/remote-micromamba-command'
 import { buildRemoteUvRunHostCommand } from '../workspace-host/remote-uv-command'
 import type { CommandResult, HostCommand } from '../workspace-host/types'
+import {
+  remoteBaseEnvironmentPlatform,
+  resolveRemoteBaseEnvironmentFromDir,
+  type ResolvedRemoteBaseEnvironment
+} from './base-environment'
 import { RemoteEnvironmentService } from './environment-service'
 import { remoteScriptArguments } from './script-arguments'
 import {
@@ -179,10 +184,18 @@ export class RemoteSkillService {
       const selected = await this.environmentFor(
         workspace,
         resolved.skill,
+        resolved.source,
+        input.runtimeSessionId,
+        controller.signal,
         input.sessionEnvironment,
         input.script
       )
-      if (!selected.environment) return notReady(selected.ref)
+      if (selected.aborted) return abortedSkillResult()
+      if (!selected.environment) {
+        return selected.notReadyMessage
+          ? { notReady: { ref: selected.ref, envId: '', message: selected.notReadyMessage } }
+          : notReady(selected.ref)
+      }
       const args = checkedRawArgs(input.args, workspace, bundle)
       const argv: [string, ...string[]] = [interpreter(input.script), script, ...args]
       const startedAt = performance.now()
@@ -330,12 +343,6 @@ export class RemoteSkillService {
         expectedName: source.name
       })
       if (result.ok && result.skill) {
-        if (result.skill.phi?.environment === './environment.yml') {
-          problems.push(
-            `${source.name}: Remote Skills do not yet build ./environment.yml. Use a phi: base environment, or prebuild on a machine with network access and transfer it. No local fallback was used.`
-          )
-          return undefined
-        }
         return consume(result.skill)
       }
       const problem = result.errors[0]
@@ -370,18 +377,75 @@ export class RemoteSkillService {
     return { skill, source }
   }
 
+  private resolveSkillLocalBase(
+    source: RemoteSkillSource,
+    skill: ValidatedSkill,
+    workspace: RemoteRuntimeWorkspace
+  ): ResolvedRemoteBaseEnvironment {
+    const platform = remoteBaseEnvironmentPlatform(workspace.runtimeHost.capabilities().platform)
+    let temporaryRoot: string | undefined
+    try {
+      let dir = source.dir
+      if (source.files) {
+        const files = validateRemoteSkillBundleFiles(source.files)
+        temporaryRoot = mkdtempSync(join(tmpdir(), 'phi-remote-skill-env-'))
+        dir = join(temporaryRoot, 'skill')
+        materializeSkillSnapshot(dir, files)
+      } else if (source.remoteProject) {
+        throw new Error(
+          'The server project Skill has no discovered file snapshot. No local fallback was used.'
+        )
+      }
+      return resolveRemoteBaseEnvironmentFromDir(dir, `skill:${skill.name}`, platform)
+    } finally {
+      if (temporaryRoot) rmSync(temporaryRoot, { recursive: true, force: true })
+    }
+  }
+
   private async environmentFor(
     workspace: RemoteRuntimeWorkspace,
     skill: ValidatedSkill,
+    source: RemoteSkillSource,
+    runtimeSessionId: string,
+    signal: AbortSignal,
     sessionEnvironment?: string,
     scriptPath?: string
   ): Promise<{
     environment?: RemoteEnvironmentHandle
     ref: string
     warnings: string[]
+    aborted?: boolean
+    notReadyMessage?: string
   }> {
     const choice = resolveSkillEnvironment(skill, sessionEnvironment, scriptPath)
-    const environment = await this.options.environments.resolveInWorkspace(choice.ref, workspace)
+    if (choice.ref === './environment.yml') {
+      const base = this.resolveSkillLocalBase(source, skill, workspace)
+      const ensured = await this.options.environments.ensureSkillLocalInWorkspace(
+        workspace,
+        {
+          runtimeSessionId,
+          skillName: skill.name,
+          base,
+          reason: `Prepare local environment for skill ${skill.name}`
+        },
+        signal
+      )
+      const ref = `skill:${skill.name}`
+      if (ensured.status === 'ready') {
+        return { ref, warnings: choice.warnings, environment: ensured.handle }
+      }
+      return {
+        ref,
+        warnings: choice.warnings,
+        ...(ensured.status === 'aborted' ? { aborted: true } : {}),
+        notReadyMessage: ensured.message
+      }
+    }
+    const environment = await this.options.environments.resolveInWorkspace(
+      choice.ref,
+      workspace,
+      signal
+    )
     return { ref: choice.ref, warnings: choice.warnings, ...(environment ? { environment } : {}) }
   }
 
@@ -540,11 +604,24 @@ export class RemoteSkillService {
     const selected = await this.environmentFor(
       workspace,
       remembered.skill,
+      remembered.source,
+      input.runtimeSessionId,
+      signal,
       input.sessionEnvironment,
       inferredScriptPath
     )
-    if (!selected.environment)
-      return missingToolEnvironment(remembered.skill, input.sessionEnvironment)
+    if (selected.aborted) {
+      return {
+        ok: false,
+        error: selected.notReadyMessage || 'aborted',
+        warnings: selected.warnings
+      }
+    }
+    if (!selected.environment) {
+      return selected.notReadyMessage
+        ? { ok: false, error: selected.notReadyMessage, warnings: selected.warnings }
+        : missingToolEnvironment(remembered.skill, input.sessionEnvironment)
+    }
     const { flags } = await remoteScriptArguments(workspace, remembered.tool.args, input.args)
     const run = translatedRun(remembered.skill, remembered.tool, bundle)
     const timeout = (remembered.tool.timeoutSeconds ?? DEFAULT_TIMEOUT_MS / 1000) * 1000
