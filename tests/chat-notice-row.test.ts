@@ -253,3 +253,19 @@ test('remote runtime HTTP 403 run_failed stays a runtime_failure notice and is n
   assert.match(html, /remote-omp-preseed\.md/)
   assert.doesNotMatch(html, /打开模型设置|Provider 需要处理|请求过于频繁/)
 })
+
+test('ChatBubble redacts secrets in historical context compaction failure messages', () => {
+  setUiLanguage('zh-CN')
+  const html = renderToStaticMarkup(
+    createElement(ChatBubble, {
+      message: {
+        id: 'compact-err-1',
+        role: 'error',
+        content: '上下文压缩失败：Request failed with sk-historicalsecret1234567890',
+        contextCompaction: { action: 'compact' }
+      }
+    })
+  )
+  assert.doesNotMatch(html, /sk-historicalsecret1234567890/)
+  assert.match(html, /\[redacted\]/)
+})

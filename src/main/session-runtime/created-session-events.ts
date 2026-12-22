@@ -177,7 +177,7 @@ class CreatedSessionEventsService<
             noticeLevel: summary.aborted ? 'info' : 'warning',
             noticeText:
               typeof summary.errorMessage === 'string'
-                ? summary.errorMessage.slice(0, 1000)
+                ? this.deps.runtime.redactSensitiveText(summary.errorMessage).slice(0, 1000)
                 : '自动精简已取消'
           }
         : {}),
@@ -212,6 +212,7 @@ class CreatedSessionEventsService<
     ) {
       run.stoppingPermanentProviderError = true
       run.recordedFailureMessage = this.deps.runtime.redactSensitiveText(summary.errorMessage)
+      delete run.recordedFailureProviderError
       void this.deps.runtime.abortSessionWithoutCancellingApprovals(session).catch((error) => {
         this.deps.events.logUnexpectedError(error)
       })

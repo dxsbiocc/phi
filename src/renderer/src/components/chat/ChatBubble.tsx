@@ -8,7 +8,7 @@ import MarkdownContent, { type LocalPathKind } from '../MarkdownContent'
 import { TechnicalDetailsDisclosure } from '../TechnicalDetailsDisclosure'
 import { ChatAssistantMessage } from './ChatAssistantMessage'
 import { PhiProtocolBlock } from './PhiProtocolBlock'
-import { getProviderErrorDisplay } from '../../lib/providerErrors'
+import { getProviderErrorDisplay, redactProviderErrorMessage } from '../../lib/providerErrors'
 import { PhiIcons } from '../../icons'
 import type { ChatMessage } from '../../types'
 import {
@@ -147,7 +147,7 @@ export const ChatBubble = memo(function ChatBubble({
       const detailMatch = message.content.match(
         /^(?:上下文压缩失败|Context compaction failed)\s*[：:]\s*([\s\S]+)$/
       )
-      const rawDetail = detailMatch?.[1]?.trim() || ''
+      const rawDetail = redactProviderErrorMessage(detailMatch?.[1]?.trim() || '')
       if (rawDetail) {
         const { summary, hasExtraDetail } = formatCompactionFailureDetail(rawDetail)
         if (hasExtraDetail) {

@@ -256,3 +256,11 @@ test('classifyProviderError recognizes gateway 413 payload message without expli
   })
   assert.equal(detail?.kind, 'context_length')
 })
+
+test('classifyProviderError classifies regional availability restrictions as configuration', () => {
+  const detail = classifyProviderError({
+    message: 'This model is not available in your region',
+    status: 400
+  })
+  assert.equal(detail?.kind, 'configuration')
+})

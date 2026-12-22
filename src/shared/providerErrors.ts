@@ -103,6 +103,7 @@ const CONFIGURATION_PATTERNS: readonly RegExp[] = [
   /model[_\s-]*(not[_\s-]*found|unavailable|unsupported|deprecated|disabled)/i,
   /does\s+not\s+exist/i,
   /permission\s+denied/i,
+  /(?:not\s+(?:supported|available)|unavailable)\s+in\s+your\s+(?:region|country|territory)/i,
   httpStatusPattern('403|404'),
   /(?:no\s+provider|provider\s+(?:not\s+(?:found|configured|enabled|available)|is\s+not\s+(?:configured|available)|missing|disabled|error)|unknown\s+provider)/i,
   /(?:missing|no|invalid|expired|revoked|unconfigured)\s+api[\s_-]*key|api[\s_-]*key\s+(?:is\s+)?(?:missing|required|not\s+(?:set|configured|found)|invalid|expired|revoked)/i,
