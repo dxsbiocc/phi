@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { VisualizationTemplateCatalog } from '../../../../../shared/visualizationTemplateTypes'
 
 export function useVisualizationTemplates(enabled: boolean): {
@@ -22,7 +22,7 @@ export function useVisualizationTemplates(enabled: boolean): {
         if (!cancelled) setState({ catalog, error: null })
       })
       .catch((cause: unknown) => {
-        if (!cancelled) setState({ catalog: null, error: errorMessage(cause) })
+        if (!cancelled) setState({ catalog: null, error: formatUserFacingError(cause) })
       })
     return () => {
       cancelled = true

@@ -15,7 +15,7 @@ import {
 } from '@mui/material'
 
 import type { PhiAppSettingsPatch } from '../../../../shared/appSettingsTypes'
-import { errorMessage } from '../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../lib/userFacingError'
 import { showAppSnackbar } from '../../lib/appSnackbar'
 import { useUiLanguage } from '../../lib/i18n'
 import type { Project } from '../../lib/projectTypes'
@@ -115,7 +115,7 @@ export function MemorySettingsPanel({
         for (const project of updated) onProjectUpdated(project)
       }
     } catch (failure) {
-      showAppSnackbar(errorMessage(failure), 'error')
+      showAppSnackbar(formatUserFacingError(failure), 'error')
     } finally {
       setBatchBusy(false)
     }
@@ -136,7 +136,7 @@ export function MemorySettingsPanel({
         showAppSnackbar(memoryUi.batchClearedSuccess(result.cleared.length), 'success')
       }
     } catch (failure) {
-      showAppSnackbar(errorMessage(failure), 'error')
+      showAppSnackbar(formatUserFacingError(failure), 'error')
     } finally {
       setBatchBusy(false)
     }

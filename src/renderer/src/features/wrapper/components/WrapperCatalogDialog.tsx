@@ -9,7 +9,7 @@ import type {
   PackageRegistryView,
   PackageUpdateView
 } from '../../../../../shared/packageManagerTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { WrapperCompositionCatalogItem } from '../../../../../shared/wrapperCompositionManifestTypes'
 import { CatalogBrowseLayout } from '../../../components/catalog/CatalogBrowseLayout'
 import { CatalogAddButton } from '../../../components/catalog/CatalogAddButton'
@@ -139,7 +139,7 @@ export function WrapperCatalogDialog({
       await onRefresh()
       applySnapshot(await readCatalog(true))
     } catch (cause) {
-      setError(errorMessage(cause))
+      setError(formatUserFacingError(cause))
     } finally {
       setLoading(false)
     }
@@ -156,7 +156,7 @@ export function WrapperCatalogDialog({
         if (active) applySnapshot(data)
       })
       .catch((cause) => {
-        if (active) setError(errorMessage(cause))
+        if (active) setError(formatUserFacingError(cause))
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -267,7 +267,7 @@ export function WrapperCatalogDialog({
       await enableChoice(choice, true)
       applySnapshot(await readCatalog())
     } catch (cause) {
-      setError(errorMessage(cause))
+      setError(formatUserFacingError(cause))
     } finally {
       busy.finish(choice.id)
     }
@@ -336,7 +336,7 @@ export function WrapperCatalogDialog({
       const registry = await window.api.readPackageRegistry(path)
       setRegistries((current) => [...current.filter((entry) => entry.id !== registry.id), registry])
     } catch (cause) {
-      setError(errorMessage(cause))
+      setError(formatUserFacingError(cause))
     } finally {
       busy.finish(DIRECTORY_KEY)
     }

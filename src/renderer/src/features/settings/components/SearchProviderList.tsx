@@ -37,7 +37,7 @@ import type {
   WebSearchKeyStatus,
   WebSearchProviderOption
 } from '../../../../../shared/webSearchSettingsTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import {
   listSearchProviderPage,
   type SearchProviderCostFilter,
@@ -135,7 +135,7 @@ export function SearchProviderList({
       setKey('')
       setKeyProvider(null)
     } catch (cause) {
-      showAppSnackbar(errorMessage(cause), 'error')
+      showAppSnackbar(formatUserFacingError(cause), 'error')
     } finally {
       setBusy(false)
     }
@@ -148,7 +148,7 @@ export function SearchProviderList({
       const status = await onClearApiKey(provider.id)
       setKeyStatus((current) => ({ ...current, [provider.id]: status }))
     } catch (cause) {
-      showAppSnackbar(errorMessage(cause), 'error')
+      showAppSnackbar(formatUserFacingError(cause), 'error')
     } finally {
       setBusy(false)
     }

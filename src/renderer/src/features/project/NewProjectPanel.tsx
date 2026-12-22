@@ -1,6 +1,7 @@
 import { fileNameFromPath } from '../../lib/workspacePaths'
 import { projectCopy } from './lib/projectCopy'
 import { useUiLanguage } from '../../lib/i18n'
+import { formatUserFacingError } from '../../lib/userFacingError'
 import { useEffect, useState } from 'react'
 import {
   Alert,
@@ -139,9 +140,7 @@ function NewProjectDialog({
       reset()
       onClose()
     } catch (error) {
-      setCreateError(
-        error instanceof Error ? error.message : projectCopy.unableToCreateProjectTryAgain
-      )
+      setCreateError(formatUserFacingError(error, projectCopy.unableToCreateProjectTryAgain))
     } finally {
       setIsCreating(false)
     }

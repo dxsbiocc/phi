@@ -15,7 +15,7 @@ import {
   Typography
 } from '@mui/material'
 
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type {
   EmpiricalMemoryEntry,
   ProjectMemoryLesson,
@@ -74,7 +74,7 @@ export function ProjectMemoryDetailView({
     try {
       setSnapshot(await action())
     } catch (failure) {
-      showAppSnackbar(errorMessage(failure), 'error')
+      showAppSnackbar(formatUserFacingError(failure), 'error')
     } finally {
       operationRef.current = false
       setLoading(false)
@@ -89,7 +89,7 @@ export function ProjectMemoryDetailView({
         if (!cancelled) setSnapshot(result)
       })
       .catch((failure: unknown) => {
-        if (!cancelled) showAppSnackbar(errorMessage(failure), 'error')
+        if (!cancelled) showAppSnackbar(formatUserFacingError(failure), 'error')
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -114,7 +114,7 @@ export function ProjectMemoryDetailView({
         )
       )
     } catch (failure) {
-      showAppSnackbar(errorMessage(failure), 'error')
+      showAppSnackbar(formatUserFacingError(failure), 'error')
     } finally {
       savingRef.current = false
       setSaving(false)

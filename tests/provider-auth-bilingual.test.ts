@@ -7,7 +7,7 @@ import ts from 'typescript'
 import type { ProviderAuthState } from '../src/renderer/src/useProviderAuth'
 import type { ProviderAuthStatus } from '../src/renderer/src/types'
 import { getUiLanguage, setUiLanguage } from '../src/renderer/src/lib/i18n'
-import { readableErrorMessage } from '../src/renderer/src/lib/sessionNotifications'
+import { formatUserFacingError } from '../src/renderer/src/lib/userFacingError'
 import { settingsUi } from '../src/renderer/src/features/settings/lib/settingsUi'
 import * as customProviderTypes from '../src/shared/customProviderTypes'
 
@@ -118,7 +118,7 @@ function harness(overrides: Partial<AuthApi> = {}): {
       if (specifier.endsWith('/modelAvailabilityEvents')) return { MODEL_AVAILABILITY_CHANGED }
       if (specifier.endsWith('/settingsUi')) return { settingsUi }
       if (specifier.endsWith('/i18n')) return { useUiLanguage: getUiLanguage }
-      if (specifier.endsWith('/sessionNotifications')) return { readableErrorMessage }
+      if (specifier.endsWith('/userFacingError')) return { formatUserFacingError }
       if (specifier.endsWith('/customProviderTypes')) return customProviderTypes
       throw new Error(`Unexpected runtime import ${specifier}`)
     }

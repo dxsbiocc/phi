@@ -7,7 +7,7 @@ import type {
   PackageRegistryEntryView,
   PackageRegistryView
 } from '../../../shared/packageManagerTypes'
-import { errorMessage } from '../../../shared/errorCodes'
+import { formatUserFacingError } from './userFacingError'
 
 type ContentCatalogApi = {
   readOfficialContentCatalog?: (forceRefresh?: boolean) => Promise<PackageRegistryView>
@@ -33,7 +33,7 @@ export async function loadContentCatalog(
     try {
       officialRegistry = await api.readOfficialContentCatalog(options.forceRefresh)
     } catch (cause) {
-      errors.push(resourceCatalogCopy.officialRefreshFailed(errorMessage(cause)))
+      errors.push(resourceCatalogCopy.officialRefreshFailed(formatUserFacingError(cause)))
       notices.push(resourceCatalogCopy.fallbackSource)
     }
   }
@@ -41,7 +41,7 @@ export async function loadContentCatalog(
   try {
     knownSources = await api.listPackageRegistries()
   } catch (cause) {
-    errors.push(resourceCatalogCopy.sourceListFailed(errorMessage(cause)))
+    errors.push(resourceCatalogCopy.sourceListFailed(formatUserFacingError(cause)))
   }
   const backendNeedsRestart =
     !api.readOfficialContentCatalog &&
@@ -88,7 +88,7 @@ export async function loadContentCatalog(
             (status === 'cached' ? resourceCatalogCopy.cachedSource(label) : undefined)
         }
       } catch (cause) {
-        return { error: `${label}: ${errorMessage(cause)}` }
+        return { error: `${label}: ${formatUserFacingError(cause)}` }
       }
     })
   )

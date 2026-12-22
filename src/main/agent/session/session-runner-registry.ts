@@ -10,6 +10,7 @@ import {
   type StoredSessionEvent
 } from './session-store'
 import { writeAppLog } from '../app-logger'
+import { mergeProviderErrorDetails, type ProviderErrorDetail } from '../../../shared/providerErrors'
 import type { ResearchPauseIdentity } from '../../../shared/planRunTypes'
 import { claimApprovalDeniedPersistence } from './session-event-persistence'
 import {
@@ -36,7 +37,13 @@ export interface SessionRunContext {
   signal: AbortSignal
 }
 
-export type RecordedRunFailure = string | { readonly message: string; readonly errorCode?: string }
+export type RecordedRunFailure =
+  | string
+  | {
+      readonly message: string
+      readonly errorCode?: string
+      readonly providerError?: ProviderErrorDetail
+    }
 
 export interface StartSessionRunInput {
   sessionId: string
@@ -262,7 +269,8 @@ export class SessionRunnerRegistry {
     input: StartSessionRunInput,
     run: MutableSessionRun,
     recordedFailureMessage: string,
-    recordedFailureCode?: string
+    recordedFailureCode?: string,
+    recordedFailureProviderError?: ProviderErrorDetail
   ): StoredSessionEvent {
     const failedAtMs = Date.now()
     const failedAt = new Date(failedAtMs).toISOString()
@@ -277,7 +285,8 @@ export class SessionRunnerRegistry {
         createdAt: failedAt,
         durationMs,
         errorMessage: errorText,
-        ...(recordedFailureCode ? { errorCode: recordedFailureCode } : {})
+        ...(recordedFailureCode ? { errorCode: recordedFailureCode } : {}),
+        ...(recordedFailureProviderError ? { providerError: recordedFailureProviderError } : {})
       },
       {
         status: 'failed',
@@ -301,12 +310,18 @@ export class SessionRunnerRegistry {
     input: StartSessionRunInput,
     run: MutableSessionRun,
     interrupted: boolean
-  ): { message: string; errorCode?: string } | null {
+  ): { message: string; errorCode?: string; providerError?: ProviderErrorDetail } | null {
     if (run.signal.aborted || interrupted) return null
     const recorded = input.getRecordedFailure?.()
     if (!recorded) return null
     if (typeof recorded === 'string') return { message: recorded }
-    return recorded.message ? { message: recorded.message, errorCode: recorded.errorCode } : null
+    return recorded.message
+      ? {
+          message: recorded.message,
+          errorCode: recorded.errorCode,
+          providerError: recorded.providerError
+        }
+      : null
   }
 
   private settleRunSuccess(
@@ -317,7 +332,13 @@ export class SessionRunnerRegistry {
     const interrupted = !run.signal.aborted && input.wasInterrupted?.() === true
     const failure = this.extractRecordedFailure(input, run, interrupted)
     if (failure) {
-      return this.recordRecordedRunFailure(input, run, failure.message, failure.errorCode)
+      return this.recordRecordedRunFailure(
+        input,
+        run,
+        failure.message,
+        failure.errorCode,
+        failure.providerError
+      )
     }
 
     const completedAtMs = Date.now()
@@ -358,6 +379,14 @@ export class SessionRunnerRegistry {
     run.outcome = run.signal.aborted ? 'stopped' : interrupted ? 'interrupted' : 'failed'
     const isInterrupted = run.outcome === 'stopped' || run.outcome === 'interrupted'
     const durationMs = run.status === 'queued' ? 0 : runDurationMs(run, completedAtMs)
+    const fields = failureFields(error)
+    const allowRecordedProviderError =
+      !fields.errorCode || fields.errorCode === 'PROVIDER_ERROR'
+    const recorded =
+      isInterrupted || !allowRecordedProviderError
+        ? null
+        : this.extractRecordedFailure(input, run, false)
+    const providerError = mergeProviderErrorDetails(fields.providerError, recorded?.providerError)
     const terminalEvent = this.appendEvent(
       input.sessionId,
       {
@@ -366,7 +395,8 @@ export class SessionRunnerRegistry {
         createdAt: completedAt,
         durationMs,
         errorMessage: errorText,
-        ...failureFields(error)
+        ...fields,
+        ...(providerError ? { providerError } : {})
       },
       {
         status: run.outcome === 'failed' ? 'failed' : 'idle',

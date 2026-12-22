@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import type { PhiAgentEvent } from '../src/main/agent/engine/types'
+import { failureFields } from '../src/main/agent/session/session-runner-helpers'
 import {
   persistSessionEvent,
   type SessionEventPersistenceDeps,
@@ -945,4 +946,137 @@ test('shifted thinking contentIndex in message_end persists one authoritative ev
       }
     ]
   )
+})
+
+test('policy denial and recovery clear stale recordedFailureProviderError', () => {
+  const f = harness()
+  const currentRun = run()
+
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'error',
+        errorMessage: 'Model request failed',
+        providerError: {
+          kind: 'billing',
+          provider: 'deepseek',
+          model: 'deepseek-chat',
+          httpStatus: 402
+        }
+      }
+    }),
+    f.deps
+  )
+  assert.equal(currentRun.recordedFailureMessage, 'Model request failed')
+  assert.equal(currentRun.recordedFailureProviderError?.kind, 'billing')
+
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'tool_policy_denied',
+      toolCallId: 'tool-deny-1',
+      toolName: 'bash',
+      reason: 'Command blocked by policy'
+    }),
+    f.deps
+  )
+  assert.equal(currentRun.recordedFailureMessage, 'Command blocked by policy')
+  assert.equal(currentRun.recordedFailureProviderError, undefined)
+})
+
+test('persistAssistantMessageEnd forwards upgraded providerError when incoming detail is unknown', () => {
+  const f = harness()
+  const currentRun = run()
+
+  const forwarded = persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'error',
+        errorMessage: '402 Insufficient Balance',
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        providerError: { kind: 'unknown', provider: 'deepseek' }
+      }
+    }),
+    f.deps
+  ) as { message?: { providerError?: { kind: string; provider?: string } } }
+
+  assert.equal(forwarded.message?.providerError?.kind, 'billing')
+  assert.equal(forwarded.message?.providerError?.provider, 'deepseek')
+})
+
+test('failureFields does not persist guessed providerError for uncoded errors without provider provenance', () => {
+  assert.equal(failureFields(new Error('Permission denied')).providerError, undefined)
+  assert.equal(
+    failureFields(new Error('Failed to read /data/billing/report.csv')).providerError,
+    undefined
+  )
+  const providerFailure = Object.assign(new Error('402 Insufficient Balance'), {
+    status: 402,
+    provider: 'deepseek'
+  })
+  assert.deepEqual(failureFields(providerFailure).providerError, {
+    kind: 'billing',
+    provider: 'deepseek',
+    httpStatus: 402
+  })
+})
+
+test('persistAssistantMessageEnd redacts forwarded errorMessage and strips errorClassificationMessage', () => {
+  const f = harness()
+  const currentRun = run()
+
+  const forwarded = persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'error',
+        errorMessage: 'Auth failed with sk-secret1234567890abcd',
+        errorClassificationMessage: '401 Unauthorized',
+        provider: 'openai',
+        model: 'gpt-5'
+      }
+    }),
+    f.deps
+  ) as {
+    message?: {
+      errorMessage?: string
+      errorClassificationMessage?: unknown
+      providerError?: { kind: string }
+    }
+  }
+
+  assert.equal(forwarded.message?.errorMessage, currentRun.recordedFailureMessage)
+  assert.doesNotMatch(forwarded.message?.errorMessage ?? '', /sk-secret1234567890abcd/)
+  assert.equal('errorClassificationMessage' in (forwarded.message ?? {}), false)
+  assert.equal(forwarded.message?.providerError?.kind, 'authentication')
+})
+
+test('persistFailedCompaction redacts secrets in persisted errorMessage', () => {
+  const f = harness()
+  const currentRun = run()
+
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'auto_compaction_end',
+      action: 'handoff',
+      aborted: false,
+      willRetry: false,
+      errorMessage: 'Failed with Authorization: Bearer secret_token_1234567890'
+    }),
+    f.deps
+  )
+
+  const stored = f.appended.find(({ event }) => event.type === 'context_compaction_failed')
+  assert.ok(stored)
+  assert.doesNotMatch(String(stored.event.errorMessage ?? ''), /secret_token_1234567890/)
 })

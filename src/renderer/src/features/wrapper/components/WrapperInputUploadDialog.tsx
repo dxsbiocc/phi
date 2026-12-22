@@ -17,7 +17,7 @@ import { useEffect, useMemo, useState } from 'react'
 
 import type { RemoteProjectUploadJob } from '../../../../../shared/remoteProjectUploadTypes'
 import type { WrapperRunPlan } from '../../../../../shared/wrapperTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import {
   remoteUploadDestinationDirectory,
   selectedRemoteUploadDestination
@@ -86,7 +86,7 @@ export function WrapperInputUploadDialog({
       }
       setSourcePaths(paths)
     } catch (cause) {
-      setError(errorMessage(cause))
+      setError(formatUserFacingError(cause))
     }
   }
 
@@ -135,7 +135,7 @@ export function WrapperInputUploadDialog({
       onUploaded(revised)
       onClose()
     } catch (cause) {
-      setError(errorMessage(cause))
+      setError(formatUserFacingError(cause))
     } finally {
       setBusy(false)
     }

@@ -44,6 +44,12 @@ import {
   toolArgsForPersistence
 } from './session-event-payload-projection'
 import {
+  classifyProviderError,
+  mergeProviderErrorDetails,
+  parseProviderErrorDetail,
+  type ProviderErrorDetail
+} from '../../../shared/providerErrors'
+import {
   toolResultDetailsForSession,
   type PersistedToolOutput,
   type SessionEventInput,
@@ -55,6 +61,7 @@ export interface SessionEventPersistenceRun {
   runId: string
   cancelled?: boolean
   recordedFailureMessage?: string
+  recordedFailureProviderError?: ProviderErrorDetail
   policyDeniedFailureMessage?: string
   /** Tracks whether a post-denial turn has started so only a subsequent successful tool recovers the run. */
   policyDeniedRecoveryStage?: 'denied_in_current_turn' | 'awaiting_recovery_tool'
@@ -219,7 +226,7 @@ function persistToolPolicyDeniedEvent(
     return withRunId(run, { ...summary, reason: redactedReason })
   }
   run.policyDeniedFailureMessage = redactedReason
-  run.recordedFailureMessage = run.policyDeniedFailureMessage
+  setRecordedFailure(run, run.policyDeniedFailureMessage)
   run.policyDeniedRecoveryStage = 'denied_in_current_turn'
   clearFinalDeliverables(run)
   const effectiveApprovalId = approvalId ?? (toolCallId ? `policy-deny:${toolCallId}` : undefined)
@@ -237,6 +244,32 @@ function persistToolPolicyDeniedEvent(
 }
 
 const UNEXPECTED_ASSISTANT_ABORT_MESSAGE = '模型响应意外中断，未完成当前任务；请继续或重试。'
+
+function setRecordedFailure(
+  run: SessionEventPersistenceRun,
+  message: string,
+  providerError?: ProviderErrorDetail
+): void {
+  run.recordedFailureMessage = message
+  if (providerError) {
+    run.recordedFailureProviderError = providerError
+  } else {
+    delete run.recordedFailureProviderError
+  }
+}
+
+function clearRecordedFailure(run: SessionEventPersistenceRun): void {
+  delete run.recordedFailureMessage
+  delete run.recordedFailureProviderError
+}
+
+function resetRecordedFailureToPolicyDenialOrClear(run: SessionEventPersistenceRun): void {
+  if (run.policyDeniedFailureMessage) {
+    setRecordedFailure(run, run.policyDeniedFailureMessage)
+  } else {
+    clearRecordedFailure(run)
+  }
+}
 
 function isCursorStreamEndError(message: string | undefined): boolean {
   return (
@@ -281,7 +314,10 @@ function persistFailedCompaction(
     action: compactionEndAction(summary),
     ...deps.shared.createdAtFromSummary(summary),
     ...(reason ? { reason } : {}),
-    errorMessage: typeof summary.errorMessage === 'string' ? summary.errorMessage : '已取消'
+    errorMessage:
+      typeof summary.errorMessage === 'string'
+        ? redactSensitiveText(summary.errorMessage)
+        : '已取消'
   })
   return { source: 'phi', ...stored }
 }
@@ -337,11 +373,7 @@ function persistCompactionEvent(
   if (notice) return notice
   if (isPhiEventType(summary, 'auto_retry_end')) {
     if (summary.success && !run.stoppingPermanentProviderError) {
-      if (run.policyDeniedFailureMessage) {
-        run.recordedFailureMessage = run.policyDeniedFailureMessage
-      } else {
-        delete run.recordedFailureMessage
-      }
+      resetRecordedFailureToPolicyDenialOrClear(run)
     }
     return withRunId(run, summary)
   }
@@ -370,7 +402,7 @@ function reconcileSettledAssistantFailure(
 ): void {
   if (stopReason === 'aborted') {
     if (!run.cancelled && !run.stoppingPermanentProviderError && !run.recordedFailureMessage) {
-      run.recordedFailureMessage = UNEXPECTED_ASSISTANT_ABORT_MESSAGE
+      setRecordedFailure(run, UNEXPECTED_ASSISTANT_ABORT_MESSAGE)
     }
     return
   }
@@ -380,22 +412,14 @@ function reconcileSettledAssistantFailure(
     stopReason === 'stop' &&
     isCursorStreamEndError(run.recordedFailureMessage)
   ) {
-    if (run.policyDeniedFailureMessage) {
-      run.recordedFailureMessage = run.policyDeniedFailureMessage
-    } else {
-      delete run.recordedFailureMessage
-    }
+    resetRecordedFailureToPolicyDenialOrClear(run)
     return
   }
   if (
     (stopReason === 'stop' || stopReason === 'toolUse') &&
     run.recordedFailureMessage === UNEXPECTED_ASSISTANT_ABORT_MESSAGE
   ) {
-    if (run.policyDeniedFailureMessage) {
-      run.recordedFailureMessage = run.policyDeniedFailureMessage
-    } else {
-      delete run.recordedFailureMessage
-    }
+    resetRecordedFailureToPolicyDenialOrClear(run)
   }
 }
 
@@ -455,6 +479,24 @@ function recomputeFinalDeliverables(run: SessionEventPersistenceRun): void {
   }
 }
 
+function sanitizeErrorAssistantMessage(
+  assistantMessage: Record<string, unknown>,
+  rawError: string | undefined,
+  redactedError: string,
+  parsedProviderError: ProviderErrorDetail | undefined,
+  providerError: ProviderErrorDetail | undefined
+): Record<string, unknown> | undefined {
+  const needsRedactedError = rawError !== undefined && redactedError !== rawError
+  const needsProviderError = Boolean(providerError && providerError !== parsedProviderError)
+  const hasClassificationMessage = 'errorClassificationMessage' in assistantMessage
+  if (!needsRedactedError && !needsProviderError && !hasClassificationMessage) return undefined
+  const sanitized = { ...assistantMessage }
+  delete sanitized.errorClassificationMessage
+  if (needsRedactedError) sanitized.errorMessage = redactedError
+  if (needsProviderError) sanitized.providerError = providerError
+  return sanitized
+}
+
 function persistAssistantMessageEnd(
   run: SessionEventPersistenceRun,
   summary: PhiAgentEvent,
@@ -467,6 +509,16 @@ function persistAssistantMessageEnd(
       const { errorMessage: rawErrorValue } = assistantMessage
       const rawError = typeof rawErrorValue === 'string' ? rawErrorValue : undefined
       const errorMessage = rawError !== undefined ? redactSensitiveText(rawError) : '请求失败'
+      const parsedProviderError = parseProviderErrorDetail(assistantMessage.providerError)
+      const classifiedProviderError = classifyProviderError({
+        message: rawError,
+        classificationMessage: assistantMessage.errorClassificationMessage,
+        status: assistantMessage.errorStatus,
+        api: assistantMessage.api,
+        provider: assistantMessage.provider,
+        model: assistantMessage.model
+      })
+      const providerError = mergeProviderErrorDetails(parsedProviderError, classifiedProviderError)
       persistCompletedThinkingBlocks(run, summary, deps)
       persistStreamedTextBeforeError(run, summary, deps, rawError)
       const cursorStreamFailure =
@@ -477,9 +529,18 @@ function persistAssistantMessageEnd(
           !run.recordedFailureMessage ||
           isCursorStreamEndError(run.recordedFailureMessage))
       ) {
-        run.recordedFailureMessage = errorMessage
+        setRecordedFailure(run, errorMessage, providerError)
       }
-      return withRunId(run, summary)
+      const sanitizedMessage = sanitizeErrorAssistantMessage(
+        assistantMessage,
+        rawError,
+        errorMessage,
+        parsedProviderError,
+        providerError
+      )
+      return sanitizedMessage
+        ? withRunId(run, { ...summary, message: sanitizedMessage })
+        : withRunId(run, summary)
     }
     persistAssistantContentInOrder(run, summary, deps)
     reconcileSettledAssistantFailure(run, assistantMessage.api, assistantMessage.stopReason)
@@ -921,7 +982,7 @@ const orderedHandlers: EventHandler[] = [
 function markPolicyDenialRecovered(run: SessionEventPersistenceRun): void {
   if (run.policyDeniedRecoveryStage !== 'awaiting_recovery_tool') return
   if (run.recordedFailureMessage === run.policyDeniedFailureMessage) {
-    delete run.recordedFailureMessage
+    clearRecordedFailure(run)
   }
   delete run.policyDeniedFailureMessage
   delete run.policyDeniedRecoveryStage

@@ -23,6 +23,7 @@ export interface PromptRunState {
   cancelled: boolean
   interrupted?: boolean
   recordedFailureMessage?: string
+  recordedFailureProviderError?: import('../../shared/providerErrors').ProviderErrorDetail
   policyDeniedFailureMessage?: string
   policyDeniedRecoveryStage?: 'denied_in_current_turn' | 'awaiting_recovery_tool'
   persistedPolicyDenialIds?: Set<string>

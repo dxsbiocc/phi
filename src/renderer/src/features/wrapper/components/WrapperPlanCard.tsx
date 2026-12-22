@@ -5,7 +5,7 @@ import { Box, Button, CircularProgress, Collapse, Paper, Stack, Typography } fro
 import { memo, useEffect, useState } from 'react'
 import type { WrapperPlanItem } from '../../../types'
 import type { WrapperRun, WrapperRunPlan } from '../../../../../shared/wrapperTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { PhiIcons } from '../../../icons'
 import { buildWrapperFlowGraph } from '../lib/wrapperFlow'
 import { parseSamplesheetCsv } from '../lib/wrapperSamplesheet'
@@ -165,7 +165,7 @@ function WrapperPlanCardImpl({ item }: { item: WrapperPlanItem }): React.JSX.Ele
       .catch((error: unknown) => {
         // Keep empty messages falsy because `loadState.error` selects error versus loading state.
         if (!cancelled)
-          setLoadState({ error: error instanceof Error ? error.message : String(error) })
+          setLoadState({ error: formatUserFacingError(error) })
       })
     return (): void => {
       cancelled = true
@@ -317,7 +317,7 @@ function WrapperPlanCardImpl({ item }: { item: WrapperPlanItem }): React.JSX.Ele
       if (result) setPlan(result)
       else setPlan(await window.api.getWrapperPlan(currentPlanId))
     } catch (error) {
-      setActionError(errorMessage(error))
+      setActionError(formatUserFacingError(error))
     } finally {
       setBusy(false)
     }
@@ -336,7 +336,7 @@ function WrapperPlanCardImpl({ item }: { item: WrapperPlanItem }): React.JSX.Ele
     try {
       setRun(await window.api.cancelWrapperRun(runId))
     } catch (error) {
-      setActionError(errorMessage(error))
+      setActionError(formatUserFacingError(error))
     } finally {
       setBusy(false)
     }

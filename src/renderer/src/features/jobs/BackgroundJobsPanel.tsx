@@ -2,6 +2,7 @@ import type { BackgroundAgentJob } from '../../../../shared/backgroundJobTypes'
 import { jobsCopy } from './lib/jobsCopy'
 import { OverlayScroll } from '../../components/OverlayScroll'
 import { useUiLanguage } from '../../lib/i18n'
+import { formatUserFacingError } from '../../lib/userFacingError'
 import { AnimatedList, AnimatedListItem } from './components/AnimatedList'
 import { Box, Tooltip, Typography } from '@mui/material'
 import { alpha, type Theme } from '@mui/material/styles'
@@ -398,7 +399,7 @@ export function BackgroundJobsPanel({
       await action()
       await refresh()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : failure)
+      setError(formatUserFacingError(cause, failure))
     } finally {
       setBusyKeys((current) => {
         if (!current.has(item.key)) return current

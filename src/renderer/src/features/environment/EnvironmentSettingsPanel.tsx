@@ -22,7 +22,7 @@ import type {
   ManagedEnvironmentCheckResult,
   ManagedEnvironmentEntry
 } from '../../../../shared/environmentTypes'
-import { errorMessage } from '../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../lib/userFacingError'
 import type { SnackbarSeverity } from '../../components/AppSnackbarCard'
 import { PhiIcons } from '../../icons'
 import { EnvironmentBuildConfirmDialog } from '../../components/EnvironmentBuildConfirmDialog'
@@ -220,9 +220,9 @@ export function EnvironmentSettingsPanel({
         setManaged([...environments])
       } catch (cause) {
         if (request !== requestRef.current) return
-        const message = environmentUi.unableToLoadManagedEnvironmentsValue(errorMessage(cause))
+        const message = environmentUi.unableToLoadManagedEnvironmentsValue(formatUserFacingError(cause))
         setManagedError(
-          () => () => environmentUi.unableToLoadManagedEnvironmentsValue(errorMessage(cause))
+          () => () => environmentUi.unableToLoadManagedEnvironmentsValue(formatUserFacingError(cause))
         )
         if (includeDynamic) notify('error', message)
       } finally {
@@ -261,7 +261,7 @@ export function EnvironmentSettingsPanel({
       await onRedetect()
       await loadManaged({ force: true })
     } catch (cause) {
-      notify('error', environmentUi.detectionFailedValue(errorMessage(cause)))
+      notify('error', environmentUi.detectionFailedValue(formatUserFacingError(cause)))
     }
   }
 
@@ -279,7 +279,7 @@ export function EnvironmentSettingsPanel({
       notify('success', environmentUi.rebuiltValue(environment.label ?? environment.ref))
       await loadManaged({ force: true })
     } catch (cause) {
-      notify('error', environmentUi.unableToRebuildEnvironmentValue(errorMessage(cause)))
+      notify('error', environmentUi.unableToRebuildEnvironmentValue(formatUserFacingError(cause)))
     } finally {
       setBusyEnvId(null)
       setActionWorking(false)
@@ -302,7 +302,7 @@ export function EnvironmentSettingsPanel({
     } catch (cause) {
       notify(
         'error',
-        environmentUi.valueFailedValue(environmentUi.checkEnvironment, errorMessage(cause))
+        environmentUi.valueFailedValue(environmentUi.checkEnvironment, formatUserFacingError(cause))
       )
     } finally {
       setCheckingEnvId(null)
@@ -317,7 +317,7 @@ export function EnvironmentSettingsPanel({
       notify('success', environmentUi.trimCacheComplete(formatEnvironmentSize(result.bytesFreed)))
       await loadManaged({ force: true, blocking: false })
     } catch (cause) {
-      notify('error', environmentUi.valueFailedValue(environmentUi.trimCache, errorMessage(cause)))
+      notify('error', environmentUi.valueFailedValue(environmentUi.trimCache, formatUserFacingError(cause)))
     } finally {
       setTrimmingCache(false)
     }
@@ -382,7 +382,7 @@ export function EnvironmentSettingsPanel({
           : action.kind === 'remove'
             ? environmentUi.remove
             : environmentUi.cleanUp
-      notify('error', environmentUi.valueFailedValue(verb, errorMessage(cause)))
+      notify('error', environmentUi.valueFailedValue(verb, formatUserFacingError(cause)))
       setPendingAction(null)
     } finally {
       setBusyEnvId(null)

@@ -128,20 +128,44 @@ function safeDescriptor(model: RuntimeModel): SafeModelDescriptor {
       : {})
   }
 }
+export function gatewayFailurePayload(status: number): {
+  readonly type: string
+  readonly message: string
+} {
+  if (status === 401) {
+    return { type: 'authentication_error', message: 'Model gateway authentication failed' }
+  }
+  if (status === 402) {
+    return { type: 'billing_error', message: '402 Insufficient balance' }
+  }
+  if (status === 429) {
+    return { type: 'rate_limit_error', message: '429 Too many requests' }
+  }
+  if (status === 413) {
+    return { type: 'context_length_error', message: 'Model request exceeds its input limit' }
+  }
+  if (status === 403) {
+    return { type: 'configuration_error', message: 'Model request unavailable' }
+  }
+  if (status === 404) {
+    return { type: 'configuration_error', message: '404 Model unavailable or not found' }
+  }
+  if (status === 408) {
+    return { type: 'timeout_error', message: '408 Model request timed out' }
+  }
+  if (status === 400) {
+    return { type: 'model_gateway_error', message: 'Invalid model request' }
+  }
+  if (status >= 500 && status <= 599) {
+    return { type: 'service_unavailable_error', message: `${status} Model service unavailable` }
+  }
+  return { type: 'model_gateway_error', message: 'Model request unavailable' }
+}
+
 function failure(status: number): Response {
   return new Response(
     JSON.stringify({
-      error: {
-        type: status === 401 ? 'authentication_error' : 'model_gateway_error',
-        message:
-          status === 413
-            ? 'Model request exceeds its input limit'
-            : status === 401
-              ? 'Model gateway authentication failed'
-              : status === 400
-                ? 'Invalid model request'
-                : 'Model request unavailable'
-      }
+      error: gatewayFailurePayload(status)
     }),
     {
       status,

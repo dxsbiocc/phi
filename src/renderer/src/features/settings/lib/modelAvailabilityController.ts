@@ -2,7 +2,7 @@ import type {
   ModelAvailabilityChange,
   ModelAvailabilitySnapshot
 } from '../../../../../shared/modelAvailabilityTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 
 export function availabilityTarget(
   change: Pick<ModelAvailabilityChange, 'providerId' | 'modelId'>
@@ -110,7 +110,7 @@ export class ModelAvailabilityController {
       if (revision === this.revision) this.publish({ snapshot })
     } catch (cause) {
       if (revision === this.revision) {
-        const message = errorMessage(cause)
+        const message = formatUserFacingError(cause)
         this.publish({ loadError: message })
         this.onError?.('load', message)
       }
@@ -135,7 +135,7 @@ export class ModelAvailabilityController {
       this.acknowledged()
     } catch (cause) {
       if (generation === this.generation) {
-        const message = errorMessage(cause)
+        const message = formatUserFacingError(cause)
         this.publish({ errors: { ...this.state.errors, [target]: message } })
         this.onError?.('save', message)
       }

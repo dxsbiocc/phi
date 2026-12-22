@@ -11,7 +11,7 @@ import {
   Stack,
   TextField
 } from '@mui/material'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 
 export function SearxngInstanceDialog({
   initialEndpoint,
@@ -32,7 +32,7 @@ export function SearxngInstanceDialog({
       await onSave(value)
       onClose()
     } catch (cause) {
-      showAppSnackbar(errorMessage(cause), 'error')
+      showAppSnackbar(formatUserFacingError(cause), 'error')
     } finally {
       setSaving(false)
     }

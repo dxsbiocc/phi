@@ -1,10 +1,9 @@
 import { useCallback, useState } from 'react'
 
 import type { WrapperRemovalPreview } from '../../../../../shared/packageManagerTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { SnackbarSeverity } from '../../../components/AppSnackbarCard'
 import type { BusyKeys } from '../../../components/catalog/useBusyKeys'
-import { readableErrorMessage } from '../../../lib/sessionNotifications'
 import { runResourceUninstallInBackground } from '../../jobs/hooks/useBackgroundJobsData'
 import type { OfficialWrapperToolChoice } from '../lib/officialWrapperCatalog'
 import { wrapperCopy } from '../lib/wrapperCopy'
@@ -130,7 +129,7 @@ export function useWrapperSuiteActions({
         for (const { choice } of choices) await enable(choice)
         await refresh()
       } catch (cause) {
-        onError(errorMessage(cause))
+        onError(formatUserFacingError(cause))
       } finally {
         busy.finish(key)
       }
@@ -152,7 +151,7 @@ export function useWrapperSuiteActions({
         }
         await refresh()
       } catch (cause) {
-        onError(errorMessage(cause))
+        onError(formatUserFacingError(cause))
       } finally {
         busy.finish(key)
       }
@@ -175,7 +174,7 @@ export function useWrapperSuiteActions({
         }
         setPendingRemoval({ suite, choices: installed, previews })
       } catch (cause) {
-        onError(readableErrorMessage(cause, wrapperCopy.removePackagePreviewFailed))
+        onError(formatUserFacingError(cause, wrapperCopy.removePackagePreviewFailed))
       } finally {
         busy.finish(key)
       }
@@ -211,7 +210,7 @@ export function useWrapperSuiteActions({
           if (onNotify) onNotify(wrapperCopy.removedSuite(pending.suite), 'success')
           await refresh()
         } catch (cause) {
-          onError(errorMessage(cause))
+          onError(formatUserFacingError(cause))
           throw cause
         } finally {
           busy.finish(key)

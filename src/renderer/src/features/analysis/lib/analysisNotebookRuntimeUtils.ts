@@ -1,5 +1,6 @@
 import { analysisCopy } from './analysisUiCopy'
 import { readableErrorMessage } from '../../../lib/sessionNotifications'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type {
   AnalysisNotebookFile,
   JupyterServerStatus,
@@ -116,7 +117,7 @@ export function missingJupyterRuntimeHandler(error: unknown): boolean {
 }
 
 export function notebookEnvironmentErrorMessage(error: unknown, fallback: string): string {
-  const message = readableErrorMessage(error, fallback)
+  const message = formatUserFacingError(error, fallback)
   // These are raw diagnostics from current/older runtimes, not interface copy.
   // Keep both language patterns while translating only Phi's appended guidance.
   const environmentNotBuilt =

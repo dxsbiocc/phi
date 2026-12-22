@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
+import { gatewayFailurePayload } from '../src/main/agent/engine/in-process/model-gateway'
 import {
   boundedGatewayStream,
   DEFAULT_GATEWAY_STREAM_IDLE_TIMEOUT_MS,
@@ -107,15 +108,105 @@ test('SDK raw provider errors and fallback credits never leave native stream err
   )
   const event = JSON.parse(result.split('\n')[0].slice(6)) as {
     type: string
-    error: { errorMessage: string; errorStatus: number; provider: string }
+    error: {
+      errorMessage: string
+      errorStatus: number
+      provider: string
+      providerError?: { kind: string; provider?: string; model?: string; httpStatus?: number }
+    }
   }
   assert.equal(event.type, 'error')
   assert.equal(event.error.errorMessage, 'Model request failed')
   assert.equal(event.error.errorStatus, 401)
   assert.equal(event.error.provider, 'fixture')
+  assert.deepEqual(event.error.providerError, {
+    kind: 'authentication',
+    provider: 'fixture',
+    model: 'model',
+    httpStatus: 401
+  })
   assert.match(result, /legitimate partial|text-signature/)
   assert.match(result, /thinking-signature/)
   assert.match(result, /tool-signature/)
+})
+
+test('gateway classifies billing, rate limit, context length, and 5xx errors into closed enums before redacting text', async () => {
+  const cases = [
+    {
+      name: 'billing 402',
+      error: {
+        errorMessage: '402 Insufficient Balance (sk-secret123456789)',
+        errorStatus: 402
+      },
+      expectedKind: 'billing',
+      expectedStatus: 402
+    },
+    {
+      name: 'billing disguised as 400',
+      error: {
+        errorMessage: 'Your credit balance is too low to access this API',
+        errorStatus: 400
+      },
+      expectedKind: 'billing',
+      expectedStatus: 400
+    },
+    {
+      name: 'rate limit 429',
+      error: {
+        errorMessage: '429 Too Many Requests org-secret-123',
+        errorStatus: 429
+      },
+      expectedKind: 'rate_limit',
+      expectedStatus: 429
+    },
+    {
+      name: 'context length 400',
+      error: {
+        errorMessage: 'This model maximum context length is 128000 tokens',
+        errorStatus: 400
+      },
+      expectedKind: 'context_length',
+      expectedStatus: 400
+    },
+    {
+      name: 'upstream 503',
+      error: {
+        errorMessage: '503 Service Unavailable',
+        errorStatus: 503
+      },
+      expectedKind: 'service_unavailable',
+      expectedStatus: 503
+    }
+  ] as const
+
+  for (const item of cases) {
+    const result = await text(
+      boundedGatewayStream(
+        source([frame({ type: 'error', reason: 'error', error: item.error }), done]),
+        new AbortController(),
+        { provider: 'deepseek', id: 'deepseek-chat', api: 'openai-completions' },
+        () => undefined
+      )
+    )
+    assert.doesNotMatch(result, /sk-secret|org-secret|Insufficient Balance|credit balance|Too Many/)
+    const event = JSON.parse(result.split('\n')[0].slice(6)) as {
+      error: {
+        errorMessage: string
+        providerError?: { kind: string; provider?: string; model?: string; httpStatus?: number }
+      }
+    }
+    assert.equal(event.error.errorMessage, 'Model request failed', item.name)
+    assert.deepEqual(
+      event.error.providerError,
+      {
+        kind: item.expectedKind,
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        httpStatus: item.expectedStatus
+      },
+      item.name
+    )
+  }
 })
 
 test('only the exact trusted Cursor incomplete-stream diagnostic crosses the gateway', async () => {
@@ -503,4 +594,127 @@ test('compact delta coalescing absorbs slow-consumer bursts without merging acro
   })
   assert.deepEqual(events[5], { type: 'text_delta', contentIndex: 0, delta: 'z' })
   assert.equal(events[6].type, 'done')
+})
+
+test('gatewayFailurePayload preserves 403 Model request unavailable contract while classifying other statuses', () => {
+  assert.deepEqual(gatewayFailurePayload(403), {
+    type: 'configuration_error',
+    message: 'Model request unavailable'
+  })
+  assert.equal(gatewayFailurePayload(402).type, 'billing_error')
+  assert.equal(gatewayFailurePayload(429).type, 'rate_limit_error')
+  assert.equal(gatewayFailurePayload(401).type, 'authentication_error')
+  assert.equal(gatewayFailurePayload(413).type, 'context_length_error')
+  assert.equal(gatewayFailurePayload(503).type, 'service_unavailable_error')
+})
+
+test('gateway classifies top-level GatewayFailureFrame errorMessage when error object is absent', async () => {
+  const result = await text(
+    boundedGatewayStream(
+      source([
+        frame({
+          type: 'error',
+          reason: 'error',
+          errorMessage: '402 Insufficient Balance sk-top-secret-123456'
+        }),
+        done
+      ]),
+      new AbortController(),
+      { provider: 'deepseek', id: 'deepseek-chat', api: 'openai-completions' },
+      () => undefined
+    )
+  )
+  assert.doesNotMatch(result, /sk-top-secret-123456/)
+  const wireEvent = JSON.parse(result.split('\n')[0].slice(6)) as {
+    error: { errorMessage: string; providerError?: { kind: string; provider?: string } }
+  }
+  assert.equal(wireEvent.error.errorMessage, 'Model request failed')
+  assert.equal(wireEvent.error.providerError?.kind, 'billing')
+  assert.equal(wireEvent.error.providerError?.provider, 'deepseek')
+})
+
+test('safeAssistant sanitizes untrusted providerError even without errorMessage and enriches partial providerError', async () => {
+  const result = await text(
+    boundedGatewayStream(
+      source([
+        frame({
+          type: 'start',
+          partial: {
+            providerError: {
+              kind: 'billing',
+              provider: 'leaked secret with spaces sk-secret-99999999',
+              extra: 'smuggled-payload'
+            }
+          }
+        }),
+        frame({
+          type: 'done',
+          reason: 'stop',
+          message: {
+            errorMessage: '402 Insufficient balance',
+            errorStatus: 402,
+            providerError: { kind: 'billing' }
+          }
+        }),
+        done
+      ]),
+      new AbortController(),
+      { provider: 'deepseek', id: 'deepseek-chat', api: 'openai-completions' },
+      () => undefined
+    )
+  )
+  assert.doesNotMatch(result, /smuggled-payload|sk-secret-99999999|leaked secret/)
+  const frames = result
+    .trim()
+    .split('\n\n')
+    .filter((line) => line.startsWith('data: {'))
+    .map((line) => JSON.parse(line.slice(6)) as Record<string, unknown>)
+  const startPartial = frames[0].partial as { providerError?: Record<string, unknown> }
+  assert.deepEqual(startPartial.providerError, { kind: 'billing' })
+  const doneMessage = frames[1].message as { providerError?: Record<string, unknown> }
+  assert.deepEqual(doneMessage.providerError, {
+    kind: 'billing',
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    httpStatus: 402
+  })
+})
+
+test('safeAssistant strips forged non-integer errorStatus and safeErrorEvent preserves top-level providerError', async () => {
+  const result = await text(
+    boundedGatewayStream(
+      source([
+        frame({
+          type: 'start',
+          partial: {
+            errorStatus: 'forged-secret-sk-123456789'
+          }
+        }),
+        frame({
+          type: 'error',
+          reason: 'error',
+          providerError: { kind: 'billing', provider: 'deepseek', httpStatus: 402 }
+        }),
+        done
+      ]),
+      new AbortController(),
+      { provider: 'deepseek', id: 'deepseek-chat', api: 'openai-completions' },
+      () => undefined
+    )
+  )
+  assert.doesNotMatch(result, /forged-secret-sk-123456789/)
+  const frames = result
+    .trim()
+    .split('\n\n')
+    .filter((line) => line.startsWith('data: {'))
+    .map((line) => JSON.parse(line.slice(6)) as Record<string, unknown>)
+  const startPartial = frames[0].partial as Record<string, unknown>
+  assert.equal(startPartial.errorStatus, undefined)
+  const errorPayload = frames[1].error as { providerError?: Record<string, unknown> }
+  assert.deepEqual(errorPayload.providerError, {
+    kind: 'billing',
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    httpStatus: 402
+  })
 })

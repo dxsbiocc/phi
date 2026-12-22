@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Box, Button, IconButton, Paper, Stack, Tooltip, Typography } from '@mui/material'
 import { GoPlus, GoSync } from 'react-icons/go'
 import type { SavedCustomProviderConfig } from '../../../../../shared/customProviderTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { ProviderAuthStatus } from '../../../types'
 import { PhiIcons } from '../../../icons'
 import { showAppSnackbar } from '../../../lib/appSnackbar'
@@ -138,7 +138,10 @@ export function ProvidersSection({
       await controller.refresh()
     } catch (cause) {
       if (refreshRevision.current === revision) {
-        showAppSnackbar(`${copy.authFailed}: ${errorMessage(cause)}`, 'error')
+        showAppSnackbar(
+          `${copy.authFailed}: ${formatUserFacingError(cause, undefined, { domain: 'provider' })}`,
+          'error'
+        )
       }
     } finally {
       if (refreshRevision.current === revision) setRefreshing(false)

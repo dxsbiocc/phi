@@ -15,7 +15,7 @@ import type {
   JupyterServerStatus,
   NotebookCellJumpTarget
 } from '../../../types'
-import { readableErrorMessage } from '../../../lib/sessionNotifications'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { useUiLanguage } from '../../../lib/i18n'
 import { pollJupyterServerStartupStatus } from '../../runtime/lib/jupyterStatusPolling'
 import { clearNotebookCellOutput, updateNotebookCell } from '../../../../../shared/notebookDocument'
@@ -360,7 +360,7 @@ export function useAnalysisNotebookRuntime({
       setAnalysisNotebookRegistry(registry)
     } catch (error) {
       if (request !== analysisNotebooksRequestRef.current) return
-      setAnalysisNotebookError(readableErrorMessage(error, analysisCopy.readNotebooksFailed))
+      setAnalysisNotebookError(formatUserFacingError(error, analysisCopy.readNotebooksFailed))
     } finally {
       if (request === analysisNotebooksRequestRef.current) {
         setIsLoadingAnalysisNotebooks(false)
@@ -374,7 +374,9 @@ export function useAnalysisNotebookRuntime({
         await rendererApi.initializeProjectAnalysis(cwd)
         await refreshAnalysisNotebooks()
       } catch (error) {
-        setAnalysisNotebookError(readableErrorMessage(error, analysisCopy.initializeAnalysisFailed))
+        setAnalysisNotebookError(
+          formatUserFacingError(error, analysisCopy.initializeAnalysisFailed)
+        )
       }
     },
     [refreshAnalysisNotebooks, rendererApi]
@@ -421,7 +423,7 @@ export function useAnalysisNotebookRuntime({
           return
         }
         setAnalysisNotebookSessionStatus(null)
-        setAnalysisNotebookSessionError(readableErrorMessage(error, analysisCopy.readKernelFailed))
+        setAnalysisNotebookSessionError(formatUserFacingError(error, analysisCopy.readKernelFailed))
       }
     },
     [getActiveAnalysisCwd, rendererApi]
@@ -455,7 +457,7 @@ export function useAnalysisNotebookRuntime({
       } catch (error) {
         if (request !== analysisNotebookOpenRequestRef.current) return null
         setAnalysisNotebookContentError(
-          readableErrorMessage(error, analysisCopy.openNotebookFailed)
+          formatUserFacingError(error, analysisCopy.openNotebookFailed)
         )
         return null
       } finally {
@@ -596,7 +598,7 @@ export function useAnalysisNotebookRuntime({
           activeAnalysisNotebookRef.current?.path === file.path
         ) {
           setAnalysisNotebookContentError(
-            readableErrorMessage(error, analysisCopy.saveNotebookFailed)
+            formatUserFacingError(error, analysisCopy.saveNotebookFailed)
           )
         }
         return false
@@ -652,7 +654,7 @@ export function useAnalysisNotebookRuntime({
             .catch((error) => {
               if (cwd !== getActiveCwd() || epoch !== notebookScopeEpochRef.current) return
               setAnalysisNotebookContentError(
-                readableErrorMessage(error, analysisCopy.syncNotebookDraftFailed)
+                formatUserFacingError(error, analysisCopy.syncNotebookDraftFailed)
               )
             })
         }, 300)
@@ -674,7 +676,7 @@ export function useAnalysisNotebookRuntime({
         await refreshAnalysisNotebooks()
       } catch (error) {
         setAnalysisNotebookContentError(
-          readableErrorMessage(error, analysisCopy.createNotebookFailed)
+          formatUserFacingError(error, analysisCopy.createNotebookFailed)
         )
       } finally {
         setIsOpeningAnalysisNotebook(false)
@@ -709,7 +711,7 @@ export function useAnalysisNotebookRuntime({
         showSnackbar(analysisCopy.deletedNamed(file.relativePath), 'success')
       } catch (error) {
         setAnalysisNotebookContentError(
-          readableErrorMessage(error, analysisCopy.deleteNotebookFailed)
+          formatUserFacingError(error, analysisCopy.deleteNotebookFailed)
         )
       }
     },
@@ -739,7 +741,7 @@ export function useAnalysisNotebookRuntime({
       setAnalysisKernelDiagnostics(diagnostics)
     } catch (error) {
       if (request !== analysisKernelsRequestRef.current) return
-      setAnalysisKernelError(readableErrorMessage(error, analysisCopy.checkKernelsFailed))
+      setAnalysisKernelError(formatUserFacingError(error, analysisCopy.checkKernelsFailed))
     } finally {
       if (request === analysisKernelsRequestRef.current) {
         setIsLoadingAnalysisKernels(false)
@@ -771,7 +773,7 @@ export function useAnalysisNotebookRuntime({
       if (jupyterServerIsReady(status)) setPendingJupyterCellStart(null)
     } catch (error) {
       if (request !== analysisJupyterRequestRef.current) return
-      setAnalysisJupyterError(readableErrorMessage(error, analysisCopy.jupyterStatusFailed))
+      setAnalysisJupyterError(formatUserFacingError(error, analysisCopy.jupyterStatusFailed))
       setAnalysisJupyterErrorStatus(null)
       setAnalysisJupyterStatus(null)
     }
@@ -933,7 +935,7 @@ export function useAnalysisNotebookRuntime({
         setAnalysisNotebookSessionStatus(null)
       } catch (error) {
         if (request !== analysisJupyterRequestRef.current) return
-        setAnalysisJupyterError(readableErrorMessage(error, analysisCopy.stopJupyterFailed))
+        setAnalysisJupyterError(formatUserFacingError(error, analysisCopy.stopJupyterFailed))
         setAnalysisJupyterErrorStatus(null)
       } finally {
         if (request === analysisJupyterRequestRef.current) {
@@ -1056,7 +1058,7 @@ export function useAnalysisNotebookRuntime({
       } catch (error) {
         if (request !== analysisNotebookSessionRequestRef.current) return
         setAnalysisNotebookSessionError(
-          readableErrorMessage(error, analysisCopy.disconnectKernelFailed)
+          formatUserFacingError(error, analysisCopy.disconnectKernelFailed)
         )
       } finally {
         if (request === analysisNotebookSessionRequestRef.current) {
@@ -1085,7 +1087,7 @@ export function useAnalysisNotebookRuntime({
         await refreshAnalysisJupyterRuntimeStatus()
       } catch (error) {
         if (cwd !== getActiveCwd()) return
-        setAnalysisJupyterRuntimeError(readableErrorMessage(error, analysisCopy.stopKernelFailed))
+        setAnalysisJupyterRuntimeError(formatUserFacingError(error, analysisCopy.stopKernelFailed))
       } finally {
         if (cwd === getActiveCwd()) {
           setClosingRuntimeNotebookPath((current) => (current === notebookPath ? null : current))
@@ -1284,7 +1286,7 @@ export function useAnalysisNotebookRuntime({
         showSnackbar(analysisCopy.stopCellRequested, 'info')
       } catch (error) {
         if (request !== analysisCellExecutionRequestRef.current) return
-        setAnalysisCellExecutionError(readableErrorMessage(error, analysisCopy.stopCellFailed))
+        setAnalysisCellExecutionError(formatUserFacingError(error, analysisCopy.stopCellFailed))
       }
     },
     [getActiveCwd, rendererApi, showSnackbar]
@@ -1581,7 +1583,7 @@ export function useAnalysisNotebookRuntime({
         activeAnalysisNotebookRef.current?.path === current.path
       ) {
         setAnalysisNotebookContentError(
-          readableErrorMessage(error, analysisCopy.notebookRefreshFailed)
+          formatUserFacingError(error, analysisCopy.notebookRefreshFailed)
         )
       }
     }

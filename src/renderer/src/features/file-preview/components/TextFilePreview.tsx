@@ -25,7 +25,7 @@ import type { FilePreview } from '../../../types'
 import type { FileTreeActions } from '../lib/fileTreeActions'
 import { textFileDraftIsDirty, useTextFileDrafts } from '../lib/textFileDrafts'
 import { findTextFileMatches, nextTextFileMatch, type TextFileMatch } from '../lib/textFileSearch'
-import { readableErrorMessage } from '../../../lib/sessionNotifications'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { WORKSPACE_TEXT_MAX_BYTES } from '../../../../../shared/workspaceFileOperations'
 import { SourceTextEditor } from './SourceTextEditor'
 import { FilePreviewActionsContext } from '../lib/filePreviewActionsContext'
@@ -142,7 +142,7 @@ export function TextFilePreview({
     } catch (error) {
       useTextFileDrafts
         .getState()
-        .failed(file.path, readableErrorMessage(error, filePreviewCopy.saveFailed))
+        .failed(file.path, formatUserFacingError(error, filePreviewCopy.saveFailed))
     } finally {
       const latest = useTextFileDrafts.getState().drafts[file.path]
       onDirtyChange?.(file.path, Boolean(latest?.saving || textFileDraftIsDirty(latest)))

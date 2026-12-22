@@ -6,7 +6,7 @@ import type { SyntaxLanguage } from '../../../lib/syntaxHighlight'
 import type { NotebookCanvasProps } from '../lib/notebookCanvasTypes'
 import { notebookSyntaxLanguage } from '../lib/notebookViewModel'
 
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 type NotebookSourceServicesOptions = {
   notebookFile?: AnalysisNotebookFile | null
   draftDocument: NotebookDocument | null
@@ -73,7 +73,7 @@ export function useNotebookSourceServices({
           document ? updateNotebookCell(document, cellId, { source: result.source }) : document
         )
       } catch (error) {
-        setFormattingError(errorMessage(error))
+        setFormattingError(formatUserFacingError(error))
       }
     },
     [draftDocument, notebookFile, onFormatNotebookCell, setDraftDocument]
@@ -109,7 +109,7 @@ export function useNotebookSourceServices({
         setFormattingError(lastMessage)
       }
     } catch (error) {
-      setFormattingError(errorMessage(error))
+      setFormattingError(formatUserFacingError(error))
     } finally {
       setIsFormattingNotebook(false)
     }

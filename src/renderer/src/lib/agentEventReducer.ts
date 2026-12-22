@@ -5,10 +5,11 @@ import {
   chatItemFromPhiTimelineEvent,
   extractToolText,
   extractWrapperPlanId,
-  hasEquivalentErrorMessage,
+  findEquivalentErrorMessageIndex,
   isDisplayableAssistantText,
   isTodoToolName,
   isWrapperToolName,
+  mergeEquivalentErrorDetail,
   runLifecycleItemFromPhiTimelineEvent
 } from './chatItems'
 import { latestTodoSnapshot } from './todoPanel'
@@ -677,10 +678,20 @@ function reduceAgentEvent(
 
   const timelineItem = chatItemFromPhiTimelineEvent(event)
   if (timelineItem) {
-    const isDuplicateError =
+    if (
       timelineItem.role === 'error' &&
-      hasEquivalentErrorMessage(next, timelineItem.content, { runId: timelineItem.runId })
-    if (!isDuplicateError && !next.some((item) => item.id === timelineItem.id)) {
+      !timelineItem.olderKernelBusy &&
+      !timelineItem.noticeKind &&
+      findEquivalentErrorMessageIndex(next, timelineItem.content, {
+        runId: timelineItem.runId
+      }) >= 0
+    ) {
+      mergeEquivalentErrorDetail(edit(), timelineItem.content, timelineItem.providerError, {
+        runId: timelineItem.runId
+      })
+      return finish()
+    }
+    if (!next.some((item) => item.id === timelineItem.id)) {
       edit().push(timelineItem)
     }
     return finish()

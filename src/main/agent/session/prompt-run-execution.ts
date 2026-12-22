@@ -23,6 +23,7 @@ export interface PromptRunExecutionState {
   cancelled: boolean
   interrupted?: boolean
   recordedFailureMessage?: string
+  recordedFailureProviderError?: import('../../../shared/providerErrors').ProviderErrorDetail
   policyDeniedFailureMessage?: string
   stoppingPermanentProviderError?: boolean
   closingDeliverableSnapshot?: {
@@ -130,6 +131,7 @@ function promptRunFallbackInput<TContext extends PromptRunExecutionContext>(
         : context.promptRun.recordedFailureMessage,
     clearFailure: () => {
       delete context.promptRun.recordedFailureMessage
+      delete context.promptRun.recordedFailureProviderError
       delete context.promptRun.stoppingPermanentProviderError
       delete context.promptRun.closingDeliverableSnapshot
       delete context.promptRun.finalDeliverablePaths

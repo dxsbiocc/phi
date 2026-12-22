@@ -12,7 +12,7 @@ import {
   type LocalMcpConnectorRequest,
   type RemoteMcpConnectorOptions
 } from '../../../../../shared/mcpConnectorCatalog'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { PackageUpdateView } from '../../../../../shared/packageManagerTypes'
 import { loadContentCatalog } from '../../../lib/contentCatalog'
 import { CatalogBrowseLayout } from '../../../components/catalog/CatalogBrowseLayout'
@@ -295,7 +295,7 @@ export function McpConnectorCatalogDialog({
       await onRefresh()
       await refreshCatalog()
     } catch (cause) {
-      setError(errorMessage(cause))
+      setError(formatUserFacingError(cause))
       await Promise.allSettled([onRefresh(), refreshCatalog()])
     } finally {
       setBusy(null)
@@ -330,7 +330,7 @@ export function McpConnectorCatalogDialog({
       await onRefresh()
       await refreshCatalog()
     } catch (cause) {
-      setError(errorMessage(cause))
+      setError(formatUserFacingError(cause))
       await Promise.allSettled([onRefresh(), refreshCatalog()])
     } finally {
       setBusy(null)
@@ -373,7 +373,7 @@ export function McpConnectorCatalogDialog({
       await onRefresh()
       await refreshCatalog()
     } catch (cause) {
-      setError(errorMessage(cause))
+      setError(formatUserFacingError(cause))
     } finally {
       setBusy(null)
     }
@@ -404,7 +404,7 @@ export function McpConnectorCatalogDialog({
         [connector.id]: authenticated ? 'authenticated' : 'unauthenticated'
       }))
     } catch (cause) {
-      const message = errorMessage(cause)
+      const message = formatUserFacingError(cause)
       setAuthStatusById((current) => ({
         ...current,
         [connector.id]: featuredOAuthStatusFromError(message, connector.name)
@@ -437,7 +437,7 @@ export function McpConnectorCatalogDialog({
       cacheFeaturedToolNames(connector.id, names)
       setToolNames(names)
     } catch (cause) {
-      const message = errorMessage(cause)
+      const message = formatUserFacingError(cause)
       await refreshOAuthStatus(connector)
       setError(featuredAuthFailureNotice(message))
     } finally {
@@ -500,7 +500,7 @@ export function McpConnectorCatalogDialog({
           page === 'detail' &&
           selectedId === connector.id
         ) {
-          setToolsError(errorMessage(cause))
+          setToolsError(formatUserFacingError(cause))
         }
       }
     } catch (cause) {

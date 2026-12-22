@@ -143,10 +143,37 @@ function checkNativeDialogs() {
   }
 }
 
+const rawErrorMessageImportAllowlist = new Set([
+  // Central user-facing error formatter that wraps and redacts shared/errorCodes.
+  'src/renderer/src/lib/userFacingError.ts'
+])
+
+function checkRawErrorMessageImports() {
+  const rawImportPattern =
+    /import\s*\{[^}]*\berrorMessage\b[^}]*\}\s*from\s*['"][^'"]*shared\/errorCodes['"]/s
+
+  const files = listFiles(rendererRoot)
+    .filter((filePath) => /\.(ts|tsx)$/.test(filePath))
+    .filter((filePath) => statSync(filePath).isFile())
+    .filter((filePath) => !/[\\/](?:__tests__)[\\/]/.test(filePath))
+    .filter((filePath) => !/\.(?:test|spec)\.(?:ts|tsx)$/.test(filePath))
+
+  for (const filePath of files) {
+    const rel = relativePath(filePath)
+    if (rawErrorMessageImportAllowlist.has(rel)) continue
+    const contents = readFileSync(filePath, 'utf8')
+    if (!rawImportPattern.test(contents)) continue
+    failures.push(
+      `${rel} imports raw errorMessage from shared/errorCodes. Use formatUserFacingError from src/renderer/src/lib/userFacingError.ts so errors are redacted and localized for users.`
+    )
+  }
+}
+
 checkSharedComponentViews()
 checkFeatureEntries()
 checkFileSizes()
 checkNativeDialogs()
+checkRawErrorMessageImports()
 
 for (const warning of warnings) {
   console.warn(`frontend-boundaries warning: ${warning}`)

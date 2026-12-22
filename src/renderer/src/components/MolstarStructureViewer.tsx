@@ -2,7 +2,7 @@ import { markdownCopy } from './markdown/markdownUiCopy'
 import { useUiLanguage } from '../lib/i18n'
 import { Box, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
-import { errorMessage } from '../../../shared/errorCodes'
+import { formatUserFacingError } from '../lib/userFacingError'
 
 export type MolstarStructureSource =
   | { kind: 'pdb-id'; value: string; label?: string }
@@ -117,7 +117,7 @@ export function MolstarStructureViewer({
       if (cancelled) return
       setLoadState({
         sourceKey: loadKey,
-        status: errorMessage(error)
+        status: formatUserFacingError(error)
       })
     })
 

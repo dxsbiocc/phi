@@ -5,6 +5,7 @@ import {
 } from '../../../../../shared/wrapperRunNotice'
 import type { ChatItem } from '../../../types'
 import { getUiLanguage } from '../../../lib/i18n'
+import { redactProviderErrorMessage } from '../../../lib/providerErrors'
 import { approvalItemFromEvent } from './approvalTimeline'
 import { chatCopy } from './chatCopy'
 import { chatEventCopy } from './chatEventCopy'
@@ -18,6 +19,7 @@ import {
   TOOL_POLICY_DENIED_ERROR_CODE,
   type OlderKernelBusyErrorDetail
 } from '../../../../../shared/errorCodes'
+import { parseProviderErrorDetail } from '../../../../../shared/providerErrors'
 import { isRecord } from '../../../../../shared/guards'
 import { planCopy } from '../../plan/lib/planCopy'
 import { planRunSnapshotFromUnknown } from '../../plan/lib/planRunView'
@@ -196,6 +198,7 @@ export function chatItemFromPhiTimelineEvent(event: {
   errorMessage?: unknown
   errorCode?: unknown
   errorDetail?: unknown
+  providerError?: unknown
   createdAt?: string
   fromProviderId?: unknown
   fromModelId?: unknown
@@ -241,11 +244,27 @@ export function chatItemFromPhiTimelineEvent(event: {
     const error = typeof event.errorMessage === 'string' ? event.errorMessage.trim() : ''
     const isToolPolicyDenied = event.errorCode === TOOL_POLICY_DENIED_ERROR_CODE
     const olderKernelBusy = parseOlderKernelBusyDetail(event.errorCode, event.errorDetail)
+    const isDedicatedRuntimeFailure =
+      !isToolPolicyDenied &&
+      !olderKernelBusy &&
+      (event.errorCode === 'REMOTE_OMP_DOWNLOAD_FAILED' ||
+        event.errorCode === 'REMOTE_OMP_HASH_MISMATCH' ||
+        event.errorCode === 'REMOTE_KERNEL_UPLOAD_FAILED' ||
+        Boolean(kernelErrorPresentationFromCode(event.errorCode)) ||
+        Boolean(localizeKernelHistoryMissingMessage(error)))
+    const providerError = isDedicatedRuntimeFailure
+      ? undefined
+      : parseProviderErrorDetail(event.providerError)
     return {
       id,
       role: 'error',
-      ...(isToolPolicyDenied ? { noticeKind: 'tool_policy_denied' as const } : {}),
+      ...(isToolPolicyDenied
+        ? { noticeKind: 'tool_policy_denied' as const }
+        : isDedicatedRuntimeFailure
+          ? { noticeKind: 'runtime_failure' as const }
+          : {}),
       ...(olderKernelBusy ? { olderKernelBusy } : {}),
+      ...(providerError ? { providerError } : {}),
       get content() {
         return (
           remoteOmpFailureMessage(event.errorCode, event.errorDetail) ??
@@ -382,7 +401,8 @@ export function chatItemFromPhiTimelineEvent(event: {
   if (event.type === 'context_maintenance_notice') {
     // Successful maintenance has its own compacted status; its process diagnostics stay in storage.
     if (event.noticeLevel !== 'warning' && event.noticeLevel !== 'error') return null
-    const raw = typeof event.noticeText === 'string' ? event.noticeText : ''
+    const raw =
+      typeof event.noticeText === 'string' ? redactProviderErrorMessage(event.noticeText) : ''
     const images = raw.match(/dropped (\d+) attached images?/i)
 
     return {

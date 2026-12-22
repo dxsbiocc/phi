@@ -5,9 +5,10 @@ import { Box, Button, Typography } from '@mui/material'
 import { memo, type ReactNode } from 'react'
 import { splitPhiProtocolSegments } from '../../lib/phiProtocolTags'
 import MarkdownContent, { type LocalPathKind } from '../MarkdownContent'
+import { TechnicalDetailsDisclosure } from '../TechnicalDetailsDisclosure'
 import { ChatAssistantMessage } from './ChatAssistantMessage'
 import { PhiProtocolBlock } from './PhiProtocolBlock'
-import { getProviderErrorDisplay } from '../../lib/providerErrors'
+import { getProviderErrorDisplay, redactProviderErrorMessage } from '../../lib/providerErrors'
 import { PhiIcons } from '../../icons'
 import type { ChatMessage } from '../../types'
 import {
@@ -146,7 +147,7 @@ export const ChatBubble = memo(function ChatBubble({
       const detailMatch = message.content.match(
         /^(?:上下文压缩失败|Context compaction failed)\s*[：:]\s*([\s\S]+)$/
       )
-      const rawDetail = detailMatch?.[1]?.trim() || ''
+      const rawDetail = redactProviderErrorMessage(detailMatch?.[1]?.trim() || '')
       if (rawDetail) {
         const { summary, hasExtraDetail } = formatCompactionFailureDetail(rawDetail)
         if (hasExtraDetail) {
@@ -222,7 +223,9 @@ export const ChatBubble = memo(function ChatBubble({
           level="error"
           title={chatEventCopy.noticeTitle[message.noticeKind] ?? chatEventCopy.noticeTitle.error}
           detail={
-            message.noticeKind === 'tool_policy_denied' ? firstLine(message.content) : undefined
+            message.noticeKind === 'tool_policy_denied' || message.noticeKind === 'runtime_failure'
+              ? firstLine(message.content)
+              : undefined
           }
           onContentResize={onContentResize}
         >
@@ -230,11 +233,8 @@ export const ChatBubble = memo(function ChatBubble({
         </NoticeRow>
       )
     }
-    const display = getProviderErrorDisplay(message.content)
-    // Without the raw provider text, the description is the useful hint (e.g. "recharge").
-    const detail = display.showRawMessage
-      ? firstLine(display.rawMessage)
-      : firstLine(display.description)
+    const display = getProviderErrorDisplay(message.content, message.providerError)
+    const detail = firstLine(display.description)
     return (
       <NoticeRow
         level="error"
@@ -250,8 +250,11 @@ export const ChatBubble = memo(function ChatBubble({
         onContentResize={onContentResize}
       >
         <NoticeBody text={display.description} />
-        {display.showRawMessage ? (
-          <NoticeBody text={`${chatCopy.originalError}${display.rawMessage}`} />
+        {display.technicalDetails ? (
+          <TechnicalDetailsDisclosure
+            details={display.technicalDetails}
+            onToggle={onContentResize}
+          />
         ) : null}
       </NoticeRow>
     )

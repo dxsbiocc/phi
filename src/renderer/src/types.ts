@@ -265,6 +265,7 @@ export type ChatNoticeKind =
   | 'run_interrupted'
   | 'remote_run_stopped'
   | 'tool_policy_denied'
+  | 'runtime_failure'
   | 'mcp_servers_skipped'
   | 'remote_skill_sync_failed'
   | 'context_maintenance'
@@ -287,6 +288,7 @@ export interface ChatMessage {
   /** Stable identifier of an app-generated notice; the title is localized from it at render time. */
   noticeKind?: ChatNoticeKind
   olderKernelBusy?: import('../../shared/errorCodes').OlderKernelBusyErrorDetail
+  providerError?: import('../../shared/providerErrors').ProviderErrorDetail
   contextCompaction?: ContextCompactionDetails
   approval?: import('./features/chat/lib/approvalTimeline').ApprovalDetails
   images?: Array<PromptImageInput | StoredPromptImage>

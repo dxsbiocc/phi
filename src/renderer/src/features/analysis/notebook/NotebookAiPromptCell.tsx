@@ -35,6 +35,7 @@ import {
 } from '../../../components/chat/ComposerTextEditor'
 import { compactComposerIconButtonSx } from '../../../components/chat/composerControlStyles'
 import { PhiIcons } from '../../../icons'
+import { TechnicalDetailsDisclosure } from '../../../components/TechnicalDetailsDisclosure'
 import { getProviderErrorDisplay } from '../../../lib/providerErrors'
 import {
   filterNotebookAiContextOptions,
@@ -925,25 +926,19 @@ export default function NotebookAiPromptCell({
                 variant="body2"
                 sx={{
                   color: 'inherit',
-                  mb: errorDisplay.showRawMessage || showErrorSummary ? 0.75 : 0
+                  mb: errorDisplay.technicalDetails || showErrorSummary ? 0.75 : 0
                 }}
               >
                 {errorDisplay.description}
               </Typography>
-              {errorDisplay.showRawMessage ? (
-                <Typography
-                  variant="body2"
-                  data-phi-notebook-ai-error-raw="true"
-                  sx={{ color: 'inherit', whiteSpace: 'pre-wrap' }}
-                >
-                  {analysisCopy.originalError} {errorDisplay.rawMessage}
-                </Typography>
+              {errorDisplay.technicalDetails ? (
+                <TechnicalDetailsDisclosure details={errorDisplay.technicalDetails} />
               ) : null}
               {showErrorSummary ? (
                 <Typography
                   data-phi-notebook-ai-error-summary="true"
                   variant="body2"
-                  sx={{ color: 'inherit', mt: errorDisplay.showRawMessage ? 0.75 : 0 }}
+                  sx={{ color: 'inherit', mt: errorDisplay.technicalDetails ? 0.75 : 0 }}
                 >
                   {error}
                 </Typography>

@@ -19,7 +19,7 @@ import type {
   WebSearchSettings,
   WebSearchSettingsPatch
 } from '../../../../shared/webSearchSettingsTypes'
-import { errorMessage } from '../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../lib/userFacingError'
 import { LabeledIconButton } from '../../components/LabeledIconButton'
 import { PhiIcons } from '../../icons'
 import { SearxngEnginePicker } from './components/SearxngEnginePicker'
@@ -93,7 +93,7 @@ export function WebSearchSettingsEditor({
         searxngEngines: engines
       })
     } catch (cause) {
-      showAppSnackbar(errorMessage(cause), 'error')
+      showAppSnackbar(formatUserFacingError(cause), 'error')
     } finally {
       setSaving(false)
     }
@@ -278,7 +278,7 @@ export function WebSearchSettingsPanel({
       setSettings(await window.api.getWebSearchSettings())
       setRevision((current) => current + 1)
     } catch (cause) {
-      const message = errorMessage(cause)
+      const message = formatUserFacingError(cause)
       setError(message)
       if (settings) {
         showAppSnackbar(`${settingsUi.refreshFailed}${message}`, 'error')
@@ -296,7 +296,7 @@ export function WebSearchSettingsPanel({
         if (active) setSettings(result)
       })
       .catch((cause: unknown) => {
-        if (active) setError(errorMessage(cause))
+        if (active) setError(formatUserFacingError(cause))
       })
       .finally(() => {
         if (active) setLoading(false)

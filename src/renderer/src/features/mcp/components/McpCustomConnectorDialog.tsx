@@ -19,7 +19,7 @@ import type {
   LocalMcpConnectorRequest,
   RemoteMcpConnectorOptions
 } from '../../../../../shared/mcpConnectorCatalog'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { PhiIcons } from '../../../icons'
 import {
   buildLocalConnectorRequest,
@@ -97,7 +97,7 @@ export function McpCustomConnectorDialog({
         })
       })
       .catch((cause: unknown) => {
-        if (active) setLocalError(errorMessage(cause))
+        if (active) setLocalError(formatUserFacingError(cause))
       })
       .finally(() => {
         if (active) setRuntimesLoading(false)
@@ -121,7 +121,7 @@ export function McpCustomConnectorDialog({
       const request = buildLocalConnectorRequest(localDraft)
       setLocalConfirmRequest(request)
     } catch (cause) {
-      setLocalError(errorMessage(cause))
+      setLocalError(formatUserFacingError(cause))
     }
   }
   async function confirmLocal(): Promise<void> {

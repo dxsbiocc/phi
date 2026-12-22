@@ -1,4 +1,10 @@
 import { chatItemFromPhiTimelineEvent } from '../features/chat/lib/chatTimelineNotices'
+import { mergeEquivalentErrorDetail } from './chatErrorDeduplication'
+export {
+  findEquivalentErrorMessageIndex,
+  hasEquivalentErrorMessage,
+  mergeEquivalentErrorDetail
+} from './chatErrorDeduplication'
 import { applyChatShellJobEvent } from '../features/chat/lib/chatShellTimeline'
 export { chatItemFromPhiTimelineEvent } from '../features/chat/lib/chatTimelineNotices'
 import type { ChatItem, RunLifecycleItem, ToolCallItem } from '../types'
@@ -213,10 +219,6 @@ function completedAtField(completedAt?: string): { completedAt: string } | Recor
   return typeof completedAt === 'string' ? { completedAt } : {}
 }
 
-function normalizedVisibleText(text: string): string {
-  return text.replace(/\s+/g, ' ').trim()
-}
-
 function runIdField(runId?: unknown): { runId: string } | Record<string, never> {
   return typeof runId === 'string' && runId ? { runId } : {}
 }
@@ -241,23 +243,6 @@ function finalizeRestoredRunningToolsForRun(
       durationBetween(item.createdAt, event.createdAt)
     )
   }
-}
-
-export function hasEquivalentErrorMessage(
-  items: ChatItem[],
-  content: string,
-  options: { runId?: string; exceptId?: string } = {}
-): boolean {
-  const normalized = normalizedVisibleText(content)
-  if (!normalized || !options.runId) return false
-
-  return items.some(
-    (item) =>
-      item.id !== options.exceptId &&
-      item.role === 'error' &&
-      item.runId === options.runId &&
-      normalizedVisibleText(item.content) === normalized
-  )
 }
 
 export function isDisplayableAssistantText(text: string): boolean {
@@ -837,7 +822,9 @@ function appendGenericPhiTimelineItem(items: ChatItem[], message: RestoredSessio
   if (!item) return
   if (
     item.role === 'error' &&
-    hasEquivalentErrorMessage(items, item.content, { runId: item.runId })
+    !item.olderKernelBusy &&
+    !item.noticeKind &&
+    mergeEquivalentErrorDetail(items, item.content, item.providerError, { runId: item.runId })
   ) {
     return
   }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { WrapperCompositionCatalogItem } from '../../../../../shared/wrapperCompositionManifestTypes'
 import type { WrapperRun } from '../../../../../shared/wrapperTypes'
 import { retainSelectedCatalogId } from '../../../lib/catalogSelection'
@@ -41,7 +41,7 @@ async function reportWrapperError(
   try {
     await operation()
   } catch (error) {
-    setError(errorMessage(error))
+    setError(formatUserFacingError(error))
   }
 }
 
@@ -77,7 +77,7 @@ export function useWrapperCatalog(): WrapperCatalogState {
     if (navRefreshRef.current) return navRefreshRef.current
     const promise = loadWrappers(false)
       .catch((err) => {
-        setWrapperError(errorMessage(err))
+        setWrapperError(formatUserFacingError(err))
       })
       .finally(() => {
         if (navRefreshRef.current === promise) navRefreshRef.current = null
@@ -93,7 +93,7 @@ export function useWrapperCatalog(): WrapperCatalogState {
       try {
         await loadWrappers(forceRuns)
       } catch (err) {
-        setWrapperError(errorMessage(err))
+        setWrapperError(formatUserFacingError(err))
       } finally {
         setIsLoadingWrappers(false)
       }
@@ -124,7 +124,7 @@ export function useWrapperCatalog(): WrapperCatalogState {
         await loadWrappers()
         return true
       } catch (err) {
-        setWrapperError(errorMessage(err))
+        setWrapperError(formatUserFacingError(err))
         return false
       } finally {
         mutationRef.current = null

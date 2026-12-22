@@ -3,7 +3,7 @@ import { getUiLanguage, useUiLanguage } from '../../lib/i18n'
 import { Button, Chip, Stack, Typography } from '@mui/material'
 import { useState } from 'react'
 
-import { errorMessage } from '../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../lib/userFacingError'
 import type { PromptAgentSummary } from '../../types'
 import { summarizeAgentDiagnostics } from './lib/agentDiagnostics'
 import { mutateRemoteAgentTrust } from './lib/remoteAgentTrust'
@@ -183,7 +183,7 @@ export function RemoteProjectTrustControl({
     try {
       await onMutate(resource, cwd, onChanged)
     } catch (reason) {
-      setError(errorMessage(reason))
+      setError(formatUserFacingError(reason))
     } finally {
       setBusy(false)
     }

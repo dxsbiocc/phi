@@ -4,7 +4,7 @@ import type {
   LocalMcpRuntime,
   LocalMcpRuntimeOption
 } from '../../../../../shared/mcpConnectorCatalog'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 
 export interface LocalConnectorEnvRow {
   id: string
@@ -188,6 +188,6 @@ export function localConnectorDraftError(draft: LocalConnectorDraft): string | n
     buildLocalConnectorRequest(draft)
     return null
   } catch (cause) {
-    return errorMessage(cause)
+    return formatUserFacingError(cause)
   }
 }

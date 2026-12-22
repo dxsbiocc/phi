@@ -1,5 +1,6 @@
 import { analysisCopy } from '../lib/analysisUiCopy'
 import { useUiLanguage } from '../../../lib/i18n'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { useEffect, useMemo, useRef, useState, type MouseEventHandler, type ReactNode } from 'react'
 import { Box, IconButton, Menu, MenuItem, Tooltip, Typography } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
@@ -206,7 +207,7 @@ export function NotebookVegaOutput({
       .catch((cause: unknown) => {
         if (cancelled) return
         setIsRendering(false)
-        setError(cause instanceof Error ? cause.message : analysisCopy.renderVegaFailed)
+        setError(formatUserFacingError(cause, analysisCopy.renderVegaFailed))
       })
 
     return () => {
@@ -450,7 +451,7 @@ export function NotebookPlotlyOutput({
       })
       .catch((cause: unknown) => {
         if (cancelled) return
-        setError(cause instanceof Error ? cause.message : analysisCopy.renderPlotlyFailed)
+        setError(formatUserFacingError(cause, analysisCopy.renderPlotlyFailed))
       })
 
     return () => {

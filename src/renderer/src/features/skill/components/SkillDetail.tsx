@@ -19,7 +19,7 @@ import {
 
 import { ConfirmationDialog } from '../../../components/ConfirmationDialog'
 import { PhiIcons } from '../../../icons'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { SkillSummary } from '../../../types'
 import { RemoteProjectTrustControl, RemoteProjectTrustStatus } from '../../agent/AgentTrustPanel'
 import { runResourceUninstallInBackground } from '../../jobs/hooks/useBackgroundJobsData'
@@ -91,7 +91,7 @@ function useSkillContent(selectedSkill: SkillSummary | null): SkillContentState 
           filePath: selectedFilePath,
           contentHash: selectedContentHash,
           content: null,
-          error: errorMessage(error)
+          error: formatUserFacingError(error)
         })
       })
 

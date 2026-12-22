@@ -1,4 +1,5 @@
 import { analysisCopy } from './analysisUiCopy'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { NotebookDocument } from '../../../../../shared/notebookDocument'
 import type { AnalysisNotebookFile } from '../../../types'
 
@@ -117,7 +118,7 @@ export function createNotebookAutosave({
       // An external revision conflict is never retried silently. Keep the local
       // document and require an explicit retry with a deliberately chosen baseline.
       entry.blocked = true
-      entry.error = error instanceof Error ? error.message : analysisCopy.autosaveUnavailable
+      entry.error = formatUserFacingError(error, analysisCopy.autosaveUnavailable)
       entry.ready = false
       cancelTimer(entry)
       settle(entry, false)

@@ -11,7 +11,7 @@ import type {
   RemoteToolDiscoveryResult
 } from '../../../../../shared/remoteEnvironmentTypes'
 import type { HostResourceStoreConfig } from '../../../../../shared/sharedReferenceTypes'
-import { errorMessage } from '../../../../../shared/errorCodes'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import type {
   SshBootstrapFinalResult,
   SshBootstrapTarget
@@ -98,7 +98,7 @@ export function RemoteHostSettingsSection({
             : discovered.status === 'rejected'
               ? discovered.reason
               : null
-        if (failure) notify('warning', errorMessage(failure))
+        if (failure) notify('warning', formatUserFacingError(failure))
         if (profiles.status === 'fulfilled' || discovered.status === 'fulfilled') {
           remoteHostProbeStore.ensureSilentProbe(nextHosts, nextDiscovered)
         }
@@ -138,7 +138,7 @@ export function RemoteHostSettingsSection({
           : discovered.status === 'rejected'
             ? discovered.reason
             : null
-      if (failure) notify('warning', errorMessage(failure))
+      if (failure) notify('warning', formatUserFacingError(failure))
       if (clearChecks) {
         remoteHostProbeStore.probeAllHosts(nextHosts, nextDiscovered)
       } else {
@@ -182,7 +182,7 @@ export function RemoteHostSettingsSection({
       setHostDraft(EMPTY_HOST_DRAFT)
       setHostDialogOpen(false)
     } catch (error) {
-      notify('error', localizeRemoteSetupMessage(errorMessage(error)))
+      notify('error', localizeRemoteSetupMessage(formatUserFacingError(error)))
     } finally {
       setHostBusy(false)
     }
@@ -195,7 +195,7 @@ export function RemoteHostSettingsSection({
       setHosts((previous) => previous.filter((item) => item.id !== id))
       remoteHostProbeStore.invalidateHost(id)
     } catch (error) {
-      notify('error', localizeRemoteSetupMessage(errorMessage(error)))
+      notify('error', localizeRemoteSetupMessage(formatUserFacingError(error)))
     } finally {
       setHostBusy(false)
     }
@@ -230,7 +230,7 @@ export function RemoteHostSettingsSection({
         remoteHostProbeStore.invalidateHost(host.id)
         remoteHostProbeStore.ensureSilentProbe([savedProfile], [])
       }
-      notify('error', localizeRemoteSetupMessage(errorMessage(error)))
+      notify('error', localizeRemoteSetupMessage(formatUserFacingError(error)))
     } finally {
       setHostBusy(false)
     }
@@ -255,7 +255,7 @@ export function RemoteHostSettingsSection({
       )
       return result
     } catch (error) {
-      notify('error', localizeRemoteSetupMessage(errorMessage(error)))
+      notify('error', localizeRemoteSetupMessage(formatUserFacingError(error)))
       return undefined
     }
   }
@@ -292,7 +292,7 @@ export function RemoteHostSettingsSection({
       setBootstrapTarget({ alias, hostname, user, port })
       setHostDialogOpen(false)
     } catch (error) {
-      notify('error', localizeRemoteSetupMessage(errorMessage(error)))
+      notify('error', localizeRemoteSetupMessage(formatUserFacingError(error)))
     }
   }
 

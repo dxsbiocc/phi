@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test, { afterEach } from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { boundedGatewayStream } from '../src/main/agent/engine/in-process/model-gateway-stream'
 import { ChatBubble } from '../src/renderer/src/components/chat/ChatBubble'
 import { MarkdownSmilesTokenView } from '../src/renderer/src/components/markdown/MarkdownSmilesToken'
 import { PlanRunRecord } from '../src/renderer/src/features/plan/PlanRunPanel'
@@ -40,7 +41,7 @@ test('warning notices render as a collapsed row with a localized title', () => {
   assert.match(render(item as ChatMessage), /部分连接器未启用/)
 })
 
-test('error notices keep the failure in the one-line title and hide the detail', () => {
+test('error notices show human-readable guidance in the one-line title and keep raw details hidden', () => {
   const item = chatItemFromPhiTimelineEvent({
     type: 'run_failed',
     eventId: 'f1',
@@ -52,8 +53,63 @@ test('error notices keep the failure in the one-line title and hide the detail',
   const html = render(item as ChatMessage)
   assert.match(html, /data-notice-level="error"/)
   assert.match(html, /Request failed/)
-  assert.match(html, /MCP discovery failed/)
+  assert.match(html, /The model request did not complete/)
+  assert.doesNotMatch(html, /MCP discovery failed/)
   assert.doesNotMatch(html, /Original error/)
+})
+
+test('end-to-end: gateway 402 billing error renders actionable balance guidance instead of raw Model request failed', async () => {
+  const encoder = new TextEncoder()
+  const upstreamFrame = encoder.encode(
+    `data: ${JSON.stringify({
+      type: 'error',
+      reason: 'error',
+      error: {
+        errorMessage: '402 Insufficient Balance sk-secret-token-999',
+        errorStatus: 402
+      }
+    })}\n\ndata: [DONE]\n\n`
+  )
+  const stream = boundedGatewayStream(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(upstreamFrame)
+        controller.close()
+      }
+    }),
+    new AbortController(),
+    { provider: 'deepseek', id: 'deepseek-chat', api: 'openai-completions' },
+    () => undefined
+  )
+  const wireText = await new Response(stream).text()
+  const wireEvent = JSON.parse(wireText.split('\n')[0].slice(6)) as {
+    error: { errorMessage: string; providerError?: unknown }
+  }
+  assert.equal(wireEvent.error.errorMessage, 'Model request failed')
+
+  const item = chatItemFromPhiTimelineEvent({
+    type: 'run_failed',
+    eventId: 'f-billing',
+    runId: 'r-billing',
+    errorMessage: wireEvent.error.errorMessage,
+    providerError: wireEvent.error.providerError as ChatMessage['providerError']
+  })
+  assert.ok(item && 'content' in item)
+
+  setUiLanguage('zh-CN')
+  const zhHtml = render(item as ChatMessage)
+  assert.match(zhHtml, /deepseek 账户余额不足/)
+  assert.match(zhHtml, /充值/)
+  assert.match(zhHtml, /去配置 Provider/)
+  assert.doesNotMatch(zhHtml, /Model request failed/)
+  assert.doesNotMatch(zhHtml, /原始错误/)
+  assert.doesNotMatch(zhHtml, /sk-secret-token-999/)
+
+  setUiLanguage('en')
+  const enHtml = render(item as ChatMessage)
+  assert.match(enHtml, /Insufficient balance for deepseek/)
+  assert.match(enHtml, /Open provider settings/)
+  assert.doesNotMatch(enHtml, /Model request failed/)
 })
 
 test('model migration is an info-level notice', () => {
@@ -170,4 +226,59 @@ test('visually-hidden labels in NoticeRow and MarkdownSmilesTokenView use 1px si
   assert.match(smilesClipRule, /margin:-1px/)
   assert.doesNotMatch(smilesClipRule, /width:100%/)
   assert.doesNotMatch(smilesClipRule, /height:100%/)
+})
+
+test('remote runtime HTTP 403 run_failed stays a runtime_failure notice and is not hijacked as a model provider error', async () => {
+  const { chatItemFromPhiTimelineEvent } = await import(
+    '../src/renderer/src/features/chat/lib/chatTimelineNotices'
+  )
+  setUiLanguage('zh-CN')
+  const item = chatItemFromPhiTimelineEvent({
+    type: 'run_failed',
+    eventId: 'evt-remote-omp-403',
+    runId: 'run-remote-omp-403',
+    errorCode: 'REMOTE_OMP_DOWNLOAD_FAILED',
+    errorDetail: { cause: 'http', httpStatus: 403, attempts: 3 },
+    errorMessage: 'HTTP 403 Forbidden',
+    providerError: { kind: 'rate_limit', provider: 'openai' }
+  })
+  assert.ok(item)
+  assert.equal(item.role, 'error')
+  assert.equal(item.noticeKind, 'runtime_failure')
+  assert.equal(item.providerError, undefined)
+
+  const html = renderToStaticMarkup(createElement(ChatBubble, { message: item }))
+  assert.match(html, /运行时错误/)
+  assert.match(html, /远程运行时下载失败（HTTP 403）/)
+  assert.match(html, /remote-omp-preseed\.md/)
+  assert.doesNotMatch(html, /打开模型设置|Provider 需要处理|请求过于频繁/)
+})
+
+test('ChatBubble redacts secrets in historical context compaction failure messages', () => {
+  setUiLanguage('zh-CN')
+  const html = renderToStaticMarkup(
+    createElement(ChatBubble, {
+      message: {
+        id: 'compact-err-1',
+        role: 'error',
+        content: '上下文压缩失败：Request failed with sk-historicalsecret1234567890',
+        contextCompaction: { action: 'compact' }
+      }
+    })
+  )
+  assert.doesNotMatch(html, /sk-historicalsecret1234567890/)
+  assert.match(html, /\[redacted\]/)
+})
+
+test('context_maintenance_notice redacts inline secrets from historical noticeText', () => {
+  setUiLanguage('en')
+  const item = chatItemFromPhiTimelineEvent({
+    type: 'context_maintenance_notice',
+    eventId: 'maint-1',
+    noticeLevel: 'warning',
+    noticeText: 'Shake failed with Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig'
+  })
+  assert.ok(item)
+  assert.doesNotMatch(item.content, /eyJhbGciOiJIUzI1NiJ9/)
+  assert.match(item.content, /Bearer \[redacted\]/)
 })

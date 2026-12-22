@@ -8,6 +8,7 @@ import type { WorkspaceChangeSummaryItem } from '../../../types'
 import type { WorkspaceDiffReference } from '../../../../../shared/workspaceChangeTypes'
 import { fileIconForPath } from '../../../icons'
 import { getRendererApi } from '../../../lib/rendererApi'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { WorkspaceDiffDialog } from './WorkspaceDiffDialog'
 
 const STATUS_LABELS = {
@@ -52,7 +53,7 @@ export function WorkspaceChangesCard({
         if (active)
           setLoaded({
             id: selection.ref.id,
-            error: error instanceof Error ? error.message : chatCopy.unableToReadDiffFile
+            error: formatUserFacingError(error, chatCopy.unableToReadDiffFile)
           })
       })
     return () => {

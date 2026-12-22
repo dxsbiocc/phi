@@ -2,6 +2,7 @@ import { PhiIcons } from '../../../icons'
 import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { chatCopy } from '../lib/chatCopy'
 import { getUiLocale, useUiLanguage } from '../../../lib/i18n'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import {
   Box,
   Button,
@@ -78,7 +79,7 @@ export function AutoCompactionSettingsSection({
         if (!cancelled && request === requestRef.current)
           setErrorState({
             key: targetKey,
-            message: failure instanceof Error ? failure.message : String(failure)
+            message: formatUserFacingError(failure)
           })
       })
     return () => {
@@ -110,7 +111,7 @@ export function AutoCompactionSettingsSection({
         // Keep empty messages falsy because `loading` is derived from `!error`.
         setErrorState({
           key: targetKey,
-          message: failure instanceof Error ? failure.message : String(failure)
+          message: formatUserFacingError(failure)
         })
       }
     } finally {
