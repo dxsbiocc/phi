@@ -166,7 +166,7 @@ export class RemoteKernelspecAdapter {
     try {
       assertManagedPrefix(workspace, handle)
       await prepareJupyterDirectories(workspace)
-      const jupyterPath = posix.join(handle.prefix, 'bin', 'jupyter')
+      const jupyterPath = posix.join(managedBinDir(handle), 'jupyter')
       input.onProgress?.(`Using Jupyter from the managed environment: ${jupyterPath}`, {
         code: 'using_managed_jupyter',
         params: { jupyterPath }
@@ -456,7 +456,18 @@ function remoteEnvironmentHandle(value: Record<string, unknown>): RemoteEnvironm
   if (!Array.isArray(value.packages) || !Array.isArray(value.channels)) {
     throw new Error('The remote Notebook environment binding result is invalid')
   }
-  return value as unknown as RemoteEnvironmentHandle
+  const vars =
+    value.variables && typeof value.variables === 'object' && !Array.isArray(value.variables)
+      ? (value.variables as Record<string, unknown>)
+      : undefined
+  const inferredBackend =
+    value.backend === 'uv' || (typeof vars?.VIRTUAL_ENV === 'string' && vars.VIRTUAL_ENV.length > 0)
+      ? ('uv' as const)
+      : undefined
+  return {
+    ...(value as unknown as RemoteEnvironmentHandle),
+    ...(inferredBackend ? { backend: inferredBackend } : {})
+  }
 }
 
 function assertManagedPrefix(
@@ -471,28 +482,43 @@ function assertManagedPrefix(
   }
 }
 
+function managedBinDir(handle: RemoteEnvironmentHandle): string {
+  return handle.backend === 'uv'
+    ? posix.join(handle.prefix, 'venv', 'bin')
+    : posix.join(handle.prefix, 'bin')
+}
+
 function managedPythonSpec(handle: RemoteEnvironmentHandle): KernelSpecFile {
+  const isUv = handle.backend === 'uv'
+  const venvDir = posix.join(handle.prefix, 'venv')
+  const binDir = managedBinDir(handle)
   return {
-    argv: [
-      posix.join(handle.prefix, 'bin', 'python'),
-      '-m',
-      'ipykernel_launcher',
-      '-f',
-      '{connection_file}'
-    ],
+    argv: [posix.join(binDir, 'python'), '-m', 'ipykernel_launcher', '-f', '{connection_file}'],
     display_name: MANAGED_KERNEL_DISPLAY_NAME,
     language: 'python',
-    env: {
-      PATH: `${posix.join(handle.prefix, 'bin')}:/usr/bin:/bin`,
-      CONDA_PREFIX: handle.prefix,
-      CONDA_DEFAULT_ENV: handle.name,
-      CONDA_SHLVL: '1',
-      PYTHONNOUSERSITE: '1',
-      PYTHONDONTWRITEBYTECODE: '1',
-      MPLBACKEND: 'module://matplotlib_inline.backend_inline',
-      PHI_ENV_ID: handle.envId,
-      PHI_ENV_PREFIX: handle.prefix
-    },
+    env: isUv
+      ? {
+          PATH: `${binDir}:/usr/bin:/bin`,
+          VIRTUAL_ENV: venvDir,
+          PYTHONUTF8: '1',
+          PYTHONIOENCODING: 'utf-8',
+          PYTHONNOUSERSITE: '1',
+          PYTHONDONTWRITEBYTECODE: '1',
+          MPLBACKEND: 'module://matplotlib_inline.backend_inline',
+          PHI_ENV_ID: handle.envId,
+          PHI_ENV_PREFIX: handle.prefix
+        }
+      : {
+          PATH: `${binDir}:/usr/bin:/bin`,
+          CONDA_PREFIX: handle.prefix,
+          CONDA_DEFAULT_ENV: handle.name,
+          CONDA_SHLVL: '1',
+          PYTHONNOUSERSITE: '1',
+          PYTHONDONTWRITEBYTECODE: '1',
+          MPLBACKEND: 'module://matplotlib_inline.backend_inline',
+          PHI_ENV_ID: handle.envId,
+          PHI_ENV_PREFIX: handle.prefix
+        },
     interrupt_mode: 'signal',
     metadata: {
       debugger: true,

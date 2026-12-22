@@ -134,10 +134,10 @@ function aliasProbeScript(workspace: RemoteRuntimeWorkspace, relativeAlias: stri
     'phi_small "$phi_alias" || phi_missing',
     'phi_env_id=$(sed -n \'s/.*"envId":"\\([a-f0-9]\\{64\\}\\)".*/\\1/p\' "$phi_alias")',
     'case "$phi_env_id" in [a-f0-9][a-f0-9]*) [ "${#phi_env_id}" = 64 ] || phi_missing ;; *) phi_missing ;; esac',
-    'phi_marker="$phi_root/envs/$phi_env_id/.phi-remote-env.json"',
-    'phi_history="$phi_root/envs/$phi_env_id/conda-meta/history"',
+    'phi_env_dir="$phi_root/envs/$phi_env_id"',
+    'phi_marker="$phi_env_dir/.phi-remote-env.json"',
     'phi_regular "$phi_marker" && phi_small "$phi_marker" || phi_missing',
-    'phi_regular "$phi_history" || phi_missing',
+    'phi_check_witness "$phi_env_dir" "$phi_marker" || phi_missing',
     'phi_alias_b64=$(phi_b64 < "$phi_alias") || exit 44',
     'phi_marker_b64=$(phi_b64 < "$phi_marker") || exit 44',
     'printf \'{"status":"ready","alias":"%s","marker":"%s"}\\n\' "$phi_alias_b64" "$phi_marker_b64"'
@@ -150,15 +150,15 @@ function markerProbeScript(workspace: RemoteRuntimeWorkspace, envId: string): st
 }
 
 function markerProbeScriptForRoot(root: string, envId: string): string {
-  const marker = posix.join(root, 'envs', envId, '.phi-remote-env.json')
-  const history = posix.join(root, 'envs', envId, 'conda-meta', 'history')
+  const envDir = posix.join(root, 'envs', envId)
+  const marker = posix.join(envDir, '.phi-remote-env.json')
   const lines = [
     'set -u',
+    `phi_env_dir=${shellQuote(envDir)}`,
     `phi_marker=${shellQuote(marker)}`,
-    `phi_history=${shellQuote(history)}`,
     ...probeFunctions(),
     'phi_regular "$phi_marker" && phi_small "$phi_marker" || phi_missing',
-    'phi_regular "$phi_history" || phi_missing',
+    'phi_check_witness "$phi_env_dir" "$phi_marker" || phi_missing',
     'phi_marker_b64=$(phi_b64 < "$phi_marker") || exit 44',
     'printf \'{"status":"ready","marker":"%s"}\\n\' "$phi_marker_b64"'
   ]
@@ -170,6 +170,13 @@ function probeFunctions(): string[] {
     'phi_missing() { printf \'{"status":"missing"}\\n\'; exit 0; }',
     'phi_regular() { [ -f "$1" ] && [ ! -L "$1" ]; }',
     `phi_small() { [ "$(wc -c < "$1" | tr -d ' ')" -le ${MAX_METADATA_BYTES} ]; }`,
+    'phi_check_witness() {',
+    '  if grep -q \'"backend"[[:space:]]*:[[:space:]]*"uv"\' "$2" 2>/dev/null; then',
+    '    phi_regular "$1/.phi-uv-ready.json" && [ -x "$1/venv/bin/python" ]',
+    '  else',
+    '    phi_regular "$1/conda-meta/history"',
+    '  fi',
+    '}',
     'phi_b64() {',
     "  if command -v base64 >/dev/null 2>&1; then base64 | tr -d '\\n';",
     '  elif command -v openssl >/dev/null 2>&1; then openssl base64 -A;',

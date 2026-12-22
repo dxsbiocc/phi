@@ -74,22 +74,97 @@ test('remote base environment forwards declared source packages for stage-2 inst
   }
 })
 
-test('remote base environment rejects uv-only environments instead of creating an empty conda prefix', async () => {
-  const environmentsDir = mkdtempSync(join(tmpdir(), 'phi-remote-uv-only-'))
+test('remote base environment resolves uv.lock environments (including bundled phi:base@1) and rejects unlocked or Linux r.yaml-only specs', async () => {
+  const phiBase = await resolveRemoteBaseEnvironment(
+    'phi:base@1',
+    undefined,
+    '/unused-agent',
+    linux
+  )
+  assert.equal(phiBase.backend, 'uv')
+  assert.deepEqual(phiBase.channels, ['pypi'])
+  assert.ok(phiBase.uvLockText && phiBase.uvLockText.length > 0)
+  assert.match(phiBase.uvLockSha256 ?? '', /^[a-f0-9]{64}$/)
+  assert.ok(phiBase.packages.length > 0)
+
+  const environmentsDir = mkdtempSync(join(tmpdir(), 'phi-remote-uv-dispatch-'))
   try {
-    const envDir = join(environmentsDir, 'phi-python')
-    mkdirSync(envDir, { recursive: true })
+    const uvDir = join(environmentsDir, 'phi-python')
+    mkdirSync(uvDir, { recursive: true })
     writeFileSync(
-      join(envDir, 'pyproject.toml'),
+      join(uvDir, 'pyproject.toml'),
       '[project]\nname = "phi-env-single-cell"\nversion = "0.1.0"\ndependencies = ["scanpy"]\n'
     )
-    writeFileSync(join(envDir, 'uv.lock'), 'version = 1\n')
+    writeFileSync(
+      join(uvDir, 'uv.lock'),
+      [
+        'version = 1',
+        'requires-python = ">=3.12,<3.13"',
+        '',
+        '[[package]]',
+        'name = "phi-env-single-cell"',
+        'version = "0.1.0"',
+        'source = { virtual = "." }',
+        '',
+        '[[package]]',
+        'name = "scanpy"',
+        'version = "1.10.4"',
+        ''
+      ].join('\n')
+    )
+    const resolvedUv = await resolveRemoteBaseEnvironment(
+      'phi:python@1',
+      undefined,
+      '/unused-agent',
+      {
+        ...linux,
+        environmentsDir
+      }
+    )
+    assert.equal(resolvedUv.backend, 'uv')
+    assert.equal(resolvedUv.pythonVersion, '3.12')
+    assert.deepEqual(resolvedUv.packages, ['scanpy'])
+
+    writeFileSync(
+      join(uvDir, 'linux-x64.unavailable.json'),
+      JSON.stringify({
+        platform: 'linux-x64',
+        modules: ['custom-cuda'],
+        reason: 'requires prebuilt container',
+        alternative: 'wrapper:gpu'
+      })
+    )
     await assert.rejects(
       resolveRemoteBaseEnvironment('phi:python@1', undefined, '/unused-agent', {
         ...linux,
         environmentsDir
       }),
-      /require a Linux conda environment\.yml|uv \(pyproject\.toml \/ uv\.lock\)|No local fallback was used/u
+      /unavailable on linux-x64.*alternative: wrapper:gpu/u
+    )
+
+    const unlockedDir = join(environmentsDir, 'phi-jupyter')
+    mkdirSync(unlockedDir, { recursive: true })
+    writeFileSync(
+      join(unlockedDir, 'pyproject.toml'),
+      '[project]\nname = "unlocked"\nversion = "0.1.0"\n'
+    )
+    await assert.rejects(
+      resolveRemoteBaseEnvironment('phi:jupyter@1', undefined, '/unused-agent', {
+        ...linux,
+        environmentsDir
+      }),
+      /declares pyproject\.toml without uv\.lock or a Linux environment\.yml/u
+    )
+
+    const rOnlyDir = join(environmentsDir, 'phi-r')
+    mkdirSync(rOnlyDir, { recursive: true })
+    writeFileSync(join(rOnlyDir, 'r.yaml'), 'backend: phi-r\nid: r-only\n')
+    await assert.rejects(
+      resolveRemoteBaseEnvironment('phi:r@1', undefined, '/unused-agent', {
+        ...linux,
+        environmentsDir
+      }),
+      /require a Linux conda environment\.yml.*phi-r \(r\.yaml\)/u
     )
   } finally {
     rmSync(environmentsDir, { recursive: true, force: true })

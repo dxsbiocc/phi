@@ -17,6 +17,8 @@ export interface ToolCallRewrite {
 export function isReservedExecutionName(name: string): boolean {
   return (
     name === 'PATH' ||
+    name === 'VIRTUAL_ENV' ||
+    name.startsWith('UV_') ||
     name.startsWith('PYTHON') ||
     name.startsWith('R_') ||
     name.startsWith('CONDA_') ||

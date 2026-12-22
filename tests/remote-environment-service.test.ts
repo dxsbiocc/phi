@@ -4,7 +4,6 @@ import { createHash } from 'node:crypto'
 import {
   chmodSync,
   copyFileSync,
-  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -293,13 +292,15 @@ test('remote env_request rejects unsupported bases and unbound plugins before ap
   try {
     installFakeMicromamba(fixture)
     const environmentsDir = join(fixture.root, 'environments')
-    const uvOnly = join(environmentsDir, 'phi-r')
-    mkdirSync(uvOnly, { recursive: true })
+    const rYamlOnly = join(environmentsDir, 'phi-r')
+    mkdirSync(rYamlOnly, { recursive: true })
+    writeFileSync(join(rYamlOnly, 'r.yaml'), 'backend: phi-r\nid: phi-r-only\n')
+    const unlockedPy = join(environmentsDir, 'phi-jupyter')
+    mkdirSync(unlockedPy, { recursive: true })
     writeFileSync(
-      join(uvOnly, 'pyproject.toml'),
-      '[project]\nname = "phi-env-uv-only"\nversion = "0.1.0"\ndependencies = ["scanpy"]\n'
+      join(unlockedPy, 'pyproject.toml'),
+      '[project]\nname = "phi-env-unlocked"\nversion = "0.1.0"\ndependencies = ["scanpy"]\n'
     )
-    writeFileSync(join(uvOnly, 'uv.lock'), 'version = 1\n')
     const pip = join(environmentsDir, 'phi-python')
     mkdirSync(join(pip, 'locks'), { recursive: true })
     writeFileSync(
@@ -339,9 +340,13 @@ test('remote env_request rejects unsupported bases and unbound plugins before ap
     assert.ok('error' in undeclaredPlugin)
     assert.match(undeclaredPlugin.error, /environment plugin:python is not available/u)
 
-    const uvOnlyBase = await service.request(request({ environment: 'phi:r@1' }))
-    assert.ok('error' in uvOnlyBase)
-    assert.match(uvOnlyBase.error, /require a Linux conda environment\.yml|uv \(pyproject\.toml \/ uv\.lock\)/u)
+    const rYamlOnlyBase = await service.request(request({ environment: 'phi:r@1' }))
+    assert.ok('error' in rYamlOnlyBase)
+    assert.match(rYamlOnlyBase.error, /require a Linux conda environment\.yml.*phi-r \(r\.yaml\)/u)
+
+    const unlockedPyBase = await service.request(request({ environment: 'phi:jupyter@1' }))
+    assert.ok('error' in unlockedPyBase)
+    assert.match(unlockedPyBase.error, /declares pyproject\.toml without uv\.lock/u)
 
     const pipBase = await service.request(request())
     assert.ok('error' in pipBase)
@@ -1063,7 +1068,12 @@ fi`
     )
 
     // Marker persists sourcePackages and describeReadyInWorkspace accepts the digest.
-    const markerPath = join(fixture.runtimeRoot, 'envs', String(bound1.envId), '.phi-remote-env.json')
+    const markerPath = join(
+      fixture.runtimeRoot,
+      'envs',
+      String(bound1.envId),
+      '.phi-remote-env.json'
+    )
     const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as {
       sourcePackages?: Array<{ name: string; ref: string; sha256: string }>
     }
@@ -1372,7 +1382,12 @@ test('remote bindSession self-heals when an existing marker has malformed source
     assert.ok(typeof initial.envId === 'string' && initial.envId.length === 64)
 
     // Corrupt marker with non-array sourcePackages; must not throw TypeError and must rebuild.
-    const markerPath = join(fixture.runtimeRoot, 'envs', String(initial.envId), '.phi-remote-env.json')
+    const markerPath = join(
+      fixture.runtimeRoot,
+      'envs',
+      String(initial.envId),
+      '.phi-remote-env.json'
+    )
     const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as Record<string, unknown>
     marker.sourcePackages = [{ name: 'gelnet' }]
     writeFileSync(markerPath, `${JSON.stringify(marker)}\n`)
@@ -1738,8 +1753,14 @@ test('cross-project concurrent callers with separate confirmations do not re-run
       inv.argv.includes('create')
     )
     assert.equal(createCalls.length, 1, 'second project must not re-run a failed in-flight build')
-    assert.match((res1.notReady as { message?: string })?.message ?? '', /cross-project unsatisfiable/i)
-    assert.match((res2.notReady as { message?: string })?.message ?? '', /cross-project unsatisfiable/i)
+    assert.match(
+      (res1.notReady as { message?: string })?.message ?? '',
+      /cross-project unsatisfiable/i
+    )
+    assert.match(
+      (res2.notReady as { message?: string })?.message ?? '',
+      /cross-project unsatisfiable/i
+    )
   } finally {
     fixture.cleanup()
   }

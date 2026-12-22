@@ -17,6 +17,7 @@ export interface RemoteRuntimeDispatchControl {
 
 export interface RemoteRuntimeControllerOptions {
   micromambaVersion: string
+  agentDir?: string
   resolveTarget: (params: unknown) => RemoteRuntimeTarget | undefined
   listSkills: (
     runtimeSessionId?: string,
@@ -65,6 +66,7 @@ export class RemoteRuntimeController {
     this.environments = new RemoteEnvironmentService({
       openWorkspace,
       micromambaVersion: options.micromambaVersion,
+      ...(options.agentDir ? { agentDir: options.agentDir } : {}),
       confirm: options.confirmEnvironment,
       ...(options.confirmBuild ? { confirmBuild: options.confirmBuild } : {}),
       ...(options.resolveBasePackages ? { resolveBasePackages: options.resolveBasePackages } : {}),

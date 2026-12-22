@@ -11,6 +11,7 @@ import type { SkillRunResult } from '../content/skill-run'
 import type { ScriptToolResult } from '../content/script-tools'
 import type { ScriptToolDescriptor } from '../content/skill-tool-types'
 import { buildRemoteMicromambaHostCommand } from '../workspace-host/remote-micromamba-command'
+import { buildRemoteUvRunHostCommand } from '../workspace-host/remote-uv-command'
 import type { CommandResult, HostCommand } from '../workspace-host/types'
 import { RemoteEnvironmentService } from './environment-service'
 import { remoteScriptArguments } from './script-arguments'
@@ -178,25 +179,39 @@ export class RemoteSkillService {
       const selected = await this.environmentFor(
         workspace,
         resolved.skill,
-        input.sessionEnvironment
+        input.sessionEnvironment,
+        input.script
       )
       if (!selected.environment) return notReady(selected.ref)
       const args = checkedRawArgs(input.args, workspace, bundle)
-      const command: [string, 'run', ...string[]] = [
-        this.options.environments.micromambaPath(workspace),
-        'run',
-        '-p',
-        selected.environment.prefix,
-        interpreter(input.script),
-        script,
-        ...args
-      ]
+      const argv: [string, ...string[]] = [interpreter(input.script), script, ...args]
       const startedAt = performance.now()
-      const result = await this.executeMicromambaRun(workspace, command, cwd, controller.signal)
+      let result: CommandResult
+      let displayCommand: readonly string[]
+      if (selected.environment.backend === 'uv') {
+        displayCommand = argv
+        result = await this.executeUvRun(
+          workspace,
+          selected.environment.prefix,
+          argv,
+          cwd,
+          controller.signal
+        )
+      } else {
+        const command: [string, 'run', ...string[]] = [
+          this.options.environments.micromambaPath(workspace),
+          'run',
+          '-p',
+          selected.environment.prefix,
+          ...argv
+        ]
+        displayCommand = command
+        result = await this.executeMicromambaRun(workspace, command, cwd, controller.signal)
+      }
       return skillResult(
         result,
         selected.environment,
-        command,
+        displayCommand,
         controller.signal,
         performance.now() - startedAt,
         selected.warnings
@@ -358,13 +373,14 @@ export class RemoteSkillService {
   private async environmentFor(
     workspace: RemoteRuntimeWorkspace,
     skill: ValidatedSkill,
-    sessionEnvironment?: string
+    sessionEnvironment?: string,
+    scriptPath?: string
   ): Promise<{
     environment?: RemoteEnvironmentHandle
     ref: string
     warnings: string[]
   }> {
-    const choice = resolveSkillEnvironment(skill, sessionEnvironment)
+    const choice = resolveSkillEnvironment(skill, sessionEnvironment, scriptPath)
     const environment = await this.options.environments.resolveInWorkspace(choice.ref, workspace)
     return { ref: choice.ref, warnings: choice.warnings, ...(environment ? { environment } : {}) }
   }
@@ -410,6 +426,31 @@ export class RemoteSkillService {
       timeoutMs,
       maxOutputBytes: this.options.maxOutputBytes ?? DEFAULT_OUTPUT_BYTES
     })
+  }
+
+  private async executeUvRun(
+    workspace: RemoteRuntimeWorkspace,
+    prefixPath: string,
+    args: readonly [string, ...string[]],
+    cwd: string,
+    signal: AbortSignal,
+    timeoutMs = this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  ): Promise<CommandResult> {
+    const result = await this.execute(
+      workspace,
+      buildRemoteUvRunHostCommand({
+        runtimeRoot: workspace.runtimeRoot,
+        prefixPath,
+        args
+      }),
+      cwd,
+      signal,
+      timeoutMs
+    )
+    const diagnosis = await this.diagnoseFailure(workspace, result, signal)
+    return diagnosis && diagnosis.kind !== 'other'
+      ? { ...result, stderr: appendMessage(result.stderr, diagnosis.message) }
+      : result
   }
 
   private async executeMicromambaRun(
@@ -493,31 +534,51 @@ export class RemoteSkillService {
     signal: AbortSignal
   ): Promise<ScriptToolResult> {
     const bundle = await this.prepareBundleBounded(remembered.source, workspace, signal)
+    const inferredScriptPath = remembered.tool.run.find((item) =>
+      /\.(?:r|rmd|py|sh)$/i.test(item.trim())
+    )
     const selected = await this.environmentFor(
       workspace,
       remembered.skill,
-      input.sessionEnvironment
+      input.sessionEnvironment,
+      inferredScriptPath
     )
     if (!selected.environment)
       return missingToolEnvironment(remembered.skill, input.sessionEnvironment)
     const { flags } = await remoteScriptArguments(workspace, remembered.tool.args, input.args)
     const run = translatedRun(remembered.skill, remembered.tool, bundle)
-    const command: [string, 'run', ...string[]] = [
-      this.options.environments.micromambaPath(workspace),
-      'run',
-      '-p',
-      selected.environment.prefix,
-      ...run,
-      ...flags
-    ]
     const timeout = (remembered.tool.timeoutSeconds ?? DEFAULT_TIMEOUT_MS / 1000) * 1000
-    const result = await this.executeMicromambaRun(
-      workspace,
-      command,
-      workspace.projectRoot,
-      signal,
-      timeout
-    )
+    let result: CommandResult
+    if (selected.environment.backend === 'uv') {
+      const argv = [...run, ...flags]
+      if (argv.length === 0) {
+        throw new Error(`script tool '${remembered.tool.name}' has an empty command`)
+      }
+      result = await this.executeUvRun(
+        workspace,
+        selected.environment.prefix,
+        argv as [string, ...string[]],
+        workspace.projectRoot,
+        signal,
+        timeout
+      )
+    } else {
+      const command: [string, 'run', ...string[]] = [
+        this.options.environments.micromambaPath(workspace),
+        'run',
+        '-p',
+        selected.environment.prefix,
+        ...run,
+        ...flags
+      ]
+      result = await this.executeMicromambaRun(
+        workspace,
+        command,
+        workspace.projectRoot,
+        signal,
+        timeout
+      )
+    }
     return scriptToolResult(
       result,
       remembered.tool,

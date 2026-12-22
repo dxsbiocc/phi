@@ -166,7 +166,10 @@ import {
   createRemoteProjectRequests,
   remoteRequestProjectId
 } from './agent/remote-runtime/remote-project-requests'
-import { createRemoteProjectSkills } from './agent/remote-runtime/remote-project-skills'
+import {
+  createRemoteProjectSkills,
+  createRemoteRuntimeSkillLister
+} from './agent/remote-runtime/remote-project-skills'
 import { createSkippedMcpNotifier } from './agent/mcp/skipped-notice'
 import { createDesktopMcpAdapter } from './agent/engine/rpc/desktop-mcp-adapter'
 import { RemoteLibraryService } from './agent/engine/rpc/remote-library-service'
@@ -185,11 +188,7 @@ import {
   resolveRemoteWorkspaceHostBinding
 } from './agent/remote-workspace-boundary'
 import { RemoteProjectDownloadManager } from './agent/download/remote-project-download'
-import {
-  ensureRemoteProjectAnchor,
-  isRemoteProjectAnchorPath,
-  remoteProjectAnchorPath
-} from './agent/remote-project-anchor'
+import { ensureRemoteProjectAnchor, isRemoteProjectAnchorPath } from './agent/remote-project-anchor'
 import {
   requestToolApproval,
   requestRuntimeToolApproval,
@@ -200,7 +199,6 @@ import { createEnvironmentBuilds } from './agent/content/environment-builds'
 import { buildEnvironment } from './agent/content/environment-refs'
 import { bindAgentSession } from './agent/content/environment-gate'
 import { createSkillHost } from './agent/content/skill-host'
-import { loadRemoteProjectSkillCatalog } from './agent/content/remote-project-skill-service'
 import { loadRemoteProjectMcpCatalog } from './agent/mcp/remote-project-mcp-service'
 import { getRuntimeRoot } from './agent/envs/runtime'
 import { createAppCapabilityWiring } from './agent/packages/app-capability-wiring'
@@ -247,7 +245,6 @@ import {
   resolveRuntimeModelSelection,
   selectableRuntimeModels
 } from './agent/runtime/runtime-model-selection'
-import { loadedPlugins } from './agent/plugins/loader'
 import { createPluginInstallJobs } from './agent/plugins/plugin-install-jobs'
 import { createInstalledPluginNamespace } from './agent/plugins/installed-plugin-namespace'
 import { migrateEnablementFromHistory } from './agent/enablement'
@@ -267,7 +264,7 @@ import {
   isFeaturedMcpApiKeyInstalled,
   readFeaturedMcpApiKey
 } from './agent/mcp-key-credentials'
-import { listGlobalMcpServers, listGlobalSkills, listSkills } from './agent/resources'
+import { listGlobalMcpServers, listSkills } from './agent/resources'
 import { migrateLegacyCustomWrappers, startLegacyBundledCleanup } from './agent/wrappers/catalog'
 import { resetWrapperCompositionCatalogCache } from './agent/wrappers/composition/discovery'
 import { wrapperJobHostHandlers } from './agent/wrappers/composition/job-host-handlers'
@@ -343,7 +340,10 @@ import {
 import { RemoteJupyterStartJobs } from './agent/notebook/remote-jupyter-start-jobs'
 import { resolveEffectiveProjectMemorySettings } from '../shared/projectMemoryTypes'
 import { type SessionSnapshot } from './agent/session/session-lifecycle'
-import { queuedRunUpdatedEvent, SessionRunnerRegistry } from './agent/session/session-runner-registry'
+import {
+  queuedRunUpdatedEvent,
+  SessionRunnerRegistry
+} from './agent/session/session-runner-registry'
 import {
   executePromptRun as executePromptRunWithDeps,
   type PromptRunExecutionDeps
@@ -1373,6 +1373,7 @@ function directRemoteRuntimeTarget(params: unknown): RemoteRuntimeTarget | undef
 
 const remoteRuntimeController = new RemoteRuntimeController({
   micromambaVersion: remoteMicromambaManifestVersion(),
+  agentDir: AGENT_DIR,
   resolveTarget: directRemoteRuntimeTarget,
   confirmEnvironment: (request) => confirmEnvironmentRequest(request),
   confirmBuild: (request) =>
@@ -1387,35 +1388,7 @@ const remoteRuntimeController = new RemoteRuntimeController({
     }),
   resolveBaseEnvironment: (ref, pluginId, platform) =>
     resolveRemoteBaseEnvironment(ref, pluginId, AGENT_DIR, { platform }),
-  listSkills: async (_runtimeSessionId, target) => {
-    const plugins = new Map(loadedPlugins({ agentDir: AGENT_DIR }).map((p) => [p.id, p]))
-    const globalSkills = (await listGlobalSkills())
-      .filter((skill) => skill.enabled)
-      .map((skill) => {
-        const plugin = skill.sourceId ? plugins.get(skill.sourceId) : undefined
-        return {
-          name: skill.name,
-          filePath: skill.filePath,
-          dir: dirname(skill.filePath),
-          insidePlugin: skill.sourceCategory === 'plugin',
-          ...(plugin
-            ? { pluginId: plugin.id, toolPrefix: plugin.toolPrefix, allowedRoot: plugin.dir }
-            : {})
-        }
-      })
-    if (!target) return globalSkills
-    const projectCatalog = await loadRemoteProjectSkillCatalog({
-      sessionId: target.sessionId,
-      projectId: target.projectId,
-      cwd: remoteProjectAnchorPath(target.projectId, AGENT_DIR),
-      agentDir: AGENT_DIR
-    })
-    const projectNames = new Set(projectCatalog.sources.map((skill) => skill.name))
-    return [
-      ...projectCatalog.sources,
-      ...globalSkills.filter((skill) => !projectNames.has(skill.name))
-    ]
-  }
+  listSkills: createRemoteRuntimeSkillLister(AGENT_DIR)
 })
 
 const remoteLibraryService = new RemoteLibraryService(async (identity, signal, context) => {
@@ -3880,11 +3853,20 @@ function registerWrapperJobsAndPersonaIpc(
     lifecycle: { invalidateAgentSession, logUnexpectedError },
     generation: {
       generatePersonaMarkdown: (description, control, draftOptions) =>
-        generatePersonaMarkdownForIpc(description, control, {
-          getSelectedModel: () => sessionState.selectedModel,
-          getNoProjectTaskFolder,
-          text: { extractAssistantText: extractAssistantMessageText, extractMessageText, lastAssistantMessageFrom }
-        }, draftOptions)
+        generatePersonaMarkdownForIpc(
+          description,
+          control,
+          {
+            getSelectedModel: () => sessionState.selectedModel,
+            getNoProjectTaskFolder,
+            text: {
+              extractAssistantText: extractAssistantMessageText,
+              extractMessageText,
+              lastAssistantMessageFrom
+            }
+          },
+          draftOptions
+        )
     },
     rpc: {
       getCurrentSessionKey: () => sessionState.sessionKey,

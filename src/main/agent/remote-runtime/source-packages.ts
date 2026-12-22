@@ -228,7 +228,7 @@ export function buildRemoteSourcePackageInstallScript(options: {
     '  echo "PHI_SRC_ERR: expected one top-level directory with DESCRIPTION, found $phi_pkg_count" >&2',
     '  exit 23',
     'fi',
-    'phi_desc_pkg=$(sed -n \'s/^Package:[[:space:]]*\\([^[:space:]]*\\).*/\\1/p\' "$phi_pkg_dir/DESCRIPTION" | head -n 1 | tr -d \'\\r\')',
+    "phi_desc_pkg=$(sed -n 's/^Package:[[:space:]]*\\([^[:space:]]*\\).*/\\1/p' \"$phi_pkg_dir/DESCRIPTION\" | head -n 1 | tr -d '\\r')",
     'if [ "$phi_desc_pkg" != "$phi_pkg_name" ]; then',
     '  echo "PHI_SRC_ERR: archive DESCRIPTION declares Package: $phi_desc_pkg, expected $phi_pkg_name" >&2',
     '  exit 24',

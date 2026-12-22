@@ -16,8 +16,9 @@ export interface RpcChildSkillResource {
   readonly sha256: string
 }
 export interface RpcChildEnvironmentExecution {
+  readonly backend?: 'uv'
   readonly runtimeRoot: string
-  readonly micromambaPath: string
+  readonly micromambaPath?: string
   readonly prefixPath: string
   readonly markerPath: string
   readonly markerSha256: string
@@ -90,6 +91,19 @@ export function validateChildEnvironmentExecution(
   value: unknown
 ): Readonly<RpcChildEnvironmentExecution> {
   const raw = snapshot(value)
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && raw.backend === 'uv') {
+    exact(raw, ['backend', 'runtimeRoot', 'prefixPath', 'markerPath', 'markerSha256'])
+    if (
+      !canonicalPath(raw.runtimeRoot) ||
+      raw.runtimeRoot === '/' ||
+      !executionCapability(raw.markerSha256) ||
+      !['prefixPath', 'markerPath'].every(
+        (key) => canonicalPath(raw[key]) && (raw[key] as string).startsWith(raw.runtimeRoot + '/')
+      )
+    )
+      throw new Error('Child environment execution is outside its managed runtime')
+    return Object.freeze(raw) as unknown as Readonly<RpcChildEnvironmentExecution>
+  }
   exact(raw, ['runtimeRoot', 'micromambaPath', 'prefixPath', 'markerPath', 'markerSha256'])
   if (
     !canonicalPath(raw.runtimeRoot) ||

@@ -24,6 +24,8 @@ export interface RemoteRuntimeWorkspace {
   runtimeRoot: string
   /** Optional server-level micromamba executable override. */
   micromambaPath?: string
+  /** Optional server-level uv executable override. */
+  uvPath?: string
   /** One direct SSH command whose script body is streamed over stdin. */
   execWithInput: RemoteRuntimeInputExec
   close?(): Promise<void>
@@ -35,6 +37,7 @@ export type OpenRemoteRuntimeWorkspace = (
 ) => Promise<RemoteRuntimeWorkspace>
 
 export interface RemoteEnvironmentHandle {
+  backend?: 'conda' | 'uv'
   ref: string
   envId: string
   name: string

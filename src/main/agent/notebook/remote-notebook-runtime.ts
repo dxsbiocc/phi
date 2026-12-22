@@ -167,6 +167,7 @@ function createRemoteNotebookBackend(
     serverRootDir: '/',
     runtimeSessionId: target.runtimeSessionId,
     micromambaVersion: state.services.remoteMicromambaManifestVersion(),
+    agentDir: state.deps.agentDir,
     projectHostConfig: binding.config,
     openWorkspace: (runtimeSessionId, signal) => {
       if (runtimeSessionId !== target.runtimeSessionId) {

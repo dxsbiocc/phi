@@ -346,6 +346,7 @@ type RemoteBackendOptions = {
   serverRootDir?: string
   runtimeSessionId: string
   micromambaVersion: string
+  agentDir?: string
   projectHost: WorkspaceHost
   openWorkspace: OpenRemoteRuntimeWorkspace
   connection: RemoteConnectionConfig
@@ -518,6 +519,7 @@ export class RemoteAnalysisNotebookBackend {
     const environments = new RemoteEnvironmentService({
       openWorkspace: options.openWorkspace,
       micromambaVersion: options.micromambaVersion,
+      ...(options.agentDir ? { agentDir: options.agentDir } : {}),
       confirm: options.confirmEnvironment,
       ...(options.resolveBaseEnvironment
         ? { resolveBaseEnvironment: options.resolveBaseEnvironment }

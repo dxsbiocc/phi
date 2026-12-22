@@ -1,0 +1,348 @@
+import { createHash } from 'node:crypto'
+import { posix } from 'node:path'
+
+import { resolveEnvRequestChannels, type SourcePackage } from '../envs'
+import type { EnvSetupRuntimeKind } from '../../../shared/envSetupTypes'
+import { errorMessage } from '../../../shared/errorCodes'
+import type { CommandResult } from '../workspace-host/types'
+import type { RemoteEnvironmentBackend, ResolvedRemoteBaseEnvironment } from './base-environment'
+import type { ValidRemoteEnvironmentRequest } from './environment-request-validation'
+import { canonicalSourcePackages, sameSourcePackages } from './source-packages'
+import type { RemoteEnvironmentHandle, RemoteRuntimeWorkspace } from './types'
+
+export interface EnvironmentRecord extends RemoteEnvironmentHandle {
+  baseRef: string
+  added: string[]
+  sourcePackages?: SourcePackage[]
+  uvLockSha256?: string
+  pythonVersion?: string
+}
+
+export function inferRemoteRuntimeKind(record: EnvironmentRecord): EnvSetupRuntimeKind {
+  if (record.backend === 'uv') return 'python'
+  if (
+    record.sourcePackages?.some((pkg) => pkg.language === 'r') ||
+    record.packages.some((pkg) => /^(?:r-base\b|r-|bioconductor-)/i.test(pkg))
+  ) {
+    return 'r'
+  }
+  return 'python'
+}
+
+export function handleFromRecord(
+  workspace: RemoteRuntimeWorkspace,
+  env: EnvironmentRecord
+): RemoteEnvironmentHandle {
+  return {
+    ...(env.backend === 'uv' ? { backend: 'uv' as const } : {}),
+    ref: env.ref,
+    envId: env.envId,
+    name: env.name,
+    prefix: posix.join(workspace.runtimeRoot, 'envs', env.envId),
+    packages: [...env.packages],
+    channels: [...env.channels]
+  }
+}
+
+export function bindSessionPayload(handle: RemoteEnvironmentHandle): Record<string, unknown> {
+  return {
+    ref: handle.ref,
+    envId: handle.envId,
+    name: handle.name,
+    prefix: handle.prefix,
+    packages: [...handle.packages],
+    channels: [...handle.channels],
+    variables: remoteEnvironmentVariables(handle.prefix, handle.backend)
+  }
+}
+
+export function uvEnvironmentDigest(
+  uvLockSha256: string,
+  pythonVersion: string,
+  added: readonly string[]
+): string {
+  return digest(
+    JSON.stringify({
+      backend: 'uv',
+      uvLockSha256,
+      pythonVersion,
+      added: [...added].sort()
+    })
+  )
+}
+
+export function environmentDigest(
+  packages: readonly string[],
+  channels: readonly string[],
+  sourcePackages?: readonly SourcePackage[]
+): string {
+  const normalized = canonicalSourcePackages(sourcePackages)
+  if (normalized.length > 0) {
+    return digest(
+      JSON.stringify({
+        packages: [...packages].sort(),
+        channels,
+        sourcePackages: normalized
+      })
+    )
+  }
+  return digest(
+    JSON.stringify({
+      packages: [...packages].sort(),
+      channels
+    })
+  )
+}
+
+export function recordDigest(record: EnvironmentRecord): string {
+  if (record.backend === 'uv') {
+    if (!safeId(record.uvLockSha256) || typeof record.pythonVersion !== 'string') return ''
+    return uvEnvironmentDigest(record.uvLockSha256, record.pythonVersion, record.added ?? [])
+  }
+  return environmentDigest(record.packages, record.channels, record.sourcePackages)
+}
+
+export function sameEnvironmentMetadata(
+  left: EnvironmentRecord,
+  right: EnvironmentRecord
+): boolean {
+  const leftBackend: RemoteEnvironmentBackend = left.backend === 'uv' ? 'uv' : 'conda'
+  const rightBackend: RemoteEnvironmentBackend = right.backend === 'uv' ? 'uv' : 'conda'
+  if (left.envId !== right.envId || leftBackend !== rightBackend) return false
+  if (!sameStringArray(left.packages, right.packages)) return false
+  if (!sameStringArray(left.channels, right.channels)) return false
+  if (!sameSourcePackages(left.sourcePackages, right.sourcePackages)) return false
+  if (leftBackend === 'uv') {
+    return (
+      left.uvLockSha256 === right.uvLockSha256 &&
+      left.pythonVersion === right.pythonVersion &&
+      sameStringArray(left.added, right.added)
+    )
+  }
+  return true
+}
+
+export function buildExpectedRecord(
+  workspace: RemoteRuntimeWorkspace,
+  input: ValidRemoteEnvironmentRequest,
+  base: ResolvedRemoteBaseEnvironment,
+  previousUvAdded: readonly string[] = []
+): EnvironmentRecord {
+  if (base.backend === 'uv') {
+    const uvLockSha256 = base.uvLockSha256 ?? digest(base.uvLockText ?? '')
+    const pythonVersion = base.pythonVersion ?? '3.14'
+    const added = uniquePackages([...previousUvAdded, ...input.packages])
+    const packages = uniquePackages([...base.packages, ...added])
+    const channels = ['pypi']
+    const envId = uvEnvironmentDigest(uvLockSha256, pythonVersion, added)
+    const name = `remote-${envId.slice(0, 16)}`
+    return {
+      backend: 'uv',
+      baseRef: input.environment,
+      ref: `project:${name}`,
+      envId,
+      name,
+      prefix: posix.join(workspace.runtimeRoot, 'envs', envId),
+      packages,
+      channels,
+      added,
+      uvLockSha256,
+      pythonVersion
+    }
+  }
+  const platformOs = workspace.runtimeHost.capabilities().platform.os.toLowerCase()
+  const channels = resolveEnvRequestChannels(base.channels, {
+    includeBioconda: platformOs !== 'win32' && platformOs !== 'windows',
+    fallbackDefault: ['conda-forge']
+  })
+  const packages = uniquePackages([...base.packages, ...input.packages])
+  const sourcePackages = canonicalSourcePackages(base.sourcePackages)
+  return environmentRecord(workspace, input, packages, channels, sourcePackages)
+}
+
+function environmentRecord(
+  workspace: RemoteRuntimeWorkspace,
+  input: ValidRemoteEnvironmentRequest,
+  packages: string[],
+  channels: string[],
+  sourcePackages: SourcePackage[] = []
+): EnvironmentRecord {
+  const envId = environmentDigest(packages, channels, sourcePackages)
+  const name = `remote-${envId.slice(0, 16)}`
+  return {
+    baseRef: input.environment,
+    ref: `project:${name}`,
+    envId,
+    name,
+    prefix: posix.join(workspace.runtimeRoot, 'envs', envId),
+    packages,
+    channels,
+    added: [...input.packages],
+    ...(sourcePackages.length > 0 ? { sourcePackages } : {})
+  }
+}
+
+export async function readRemoteEnvTextFile(
+  workspace: RemoteRuntimeWorkspace,
+  relativePath: string,
+  signal: AbortSignal
+): Promise<string | undefined> {
+  try {
+    const stat = await workspace.runtimeHost.fs.stat(relativePath)
+    signal.throwIfAborted()
+    if (stat.kind !== 'file' || stat.size < 0 || stat.size > 16 * 1024 * 1024) return undefined
+    const chunks: Buffer[] = []
+    let offset = 0
+    while (offset < stat.size) {
+      const length = Math.min(256 * 1024, stat.size - offset)
+      const range = await workspace.runtimeHost.fs.readRange(relativePath, { offset, length })
+      signal.throwIfAborted()
+      if (range.bytesRead <= 0) break
+      chunks.push(Buffer.from(range.content.subarray(0, range.bytesRead)))
+      offset += range.bytesRead
+      if (range.eof) break
+    }
+    return Buffer.concat(chunks).toString('utf8')
+  } catch (error) {
+    if (signal.aborted) throw error
+    return undefined
+  }
+}
+
+export function createArguments(record: EnvironmentRecord, offline = false): string[] {
+  return [
+    '-p',
+    record.prefix,
+    '--override-channels',
+    ...record.channels.flatMap((channel) => ['-c', channel]),
+    '--yes',
+    ...(offline ? ['--offline'] : []),
+    ...record.packages
+  ]
+}
+
+export function throwForTermination(result: CommandResult): void {
+  if (result.terminationReason === 'cancelled')
+    throw new Error('Remote environment creation cancelled')
+  if (result.terminationReason === 'timeout')
+    throw new Error('Remote environment creation timed out')
+}
+
+export function isCondaConnectivityFailure(result: CommandResult): boolean {
+  const detail = `${result.stderr}\n${result.stdout}`
+  return /resolve host|network is unreachable|connection|repodata|timed? out|ssl/iu.test(detail)
+}
+
+export function isStaleNonCondaPrefixFailure(result: CommandResult): boolean {
+  const detail = `${result.stderr}\n${result.stdout}`
+  return /non-conda folder exists at prefix/iu.test(detail)
+}
+
+export function throwCondaConnectivityFailure(): never {
+  throw new Error(
+    'The server cannot reach the conda source and the Phi local cache cannot satisfy this request. Use the conda mirror configuration provided by the server administrator, or build the environment on a machine with network access and transfer it to the server. Phi did not fall back to creating the environment locally.'
+  )
+}
+
+export function throwCreateFailure(result: CommandResult): never {
+  const detail = `${result.stderr}\n${result.stdout}`.trim()
+  throw new Error(
+    `micromamba environment creation failed on the server: ${detail || `exit code ${result.code}`}`
+  )
+}
+
+export function aliasPath(projectRoot: string, ref: string): string {
+  return posix.join('envs', 'aliases', digest(projectRoot), `${digest(ref)}.json`)
+}
+
+export async function isFile(workspace: RemoteRuntimeWorkspace, path: string): Promise<boolean> {
+  try {
+    return (await workspace.runtimeHost.fs.stat(path)).kind === 'file'
+  } catch {
+    return false
+  }
+}
+
+export function parsedRecord(value: string): EnvironmentRecord | undefined {
+  try {
+    return JSON.parse(value) as EnvironmentRecord
+  } catch {
+    return undefined
+  }
+}
+
+export function remoteEnvironmentVariables(
+  prefix: string,
+  backend?: RemoteEnvironmentBackend
+): Record<string, string> {
+  if (backend === 'uv') {
+    const venvDir = posix.join(prefix, 'venv')
+    return {
+      PATH: `${posix.join(venvDir, 'bin')}:/usr/bin:/bin`,
+      VIRTUAL_ENV: venvDir,
+      PHI_ENV_PREFIX: prefix,
+      PYTHONUTF8: '1',
+      PYTHONIOENCODING: 'utf-8',
+      PYTHONNOUSERSITE: '1',
+      PYTHONDONTWRITEBYTECODE: '1'
+    }
+  }
+  return { PATH: `${posix.join(prefix, 'bin')}:/usr/bin:/bin`, CONDA_PREFIX: prefix }
+}
+
+export function notReady(ref: string): { ref: string; envId: string; message: string } {
+  return {
+    ref,
+    envId: '',
+    message: `Remote environment ${ref} has not been created. Call env_request first.`
+  }
+}
+
+export function uniquePackages(packages: readonly string[]): string[] {
+  return [...new Set(packages)]
+}
+
+export function digest(value: string): string {
+  return createHash('sha256').update(value).digest('hex')
+}
+
+export function safeId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+}
+
+export function sameStringArray(left: unknown, right: unknown): left is string[] {
+  return (
+    Array.isArray(left) &&
+    Array.isArray(right) &&
+    left.length === right.length &&
+    left.every((value, index) => typeof value === 'string' && value === right[index])
+  )
+}
+
+export function json(value: unknown): string {
+  return `${JSON.stringify(value)}\n`
+}
+
+export function requireRecord(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error('expected an object')
+  return value as Record<string, unknown>
+}
+
+export function requireText(record: Record<string, unknown>, key: string): string {
+  const value = record[key]
+  if (typeof value !== 'string' || !value.trim()) throw new Error(`${key} is required`)
+  return value
+}
+
+export function optionalText(value: unknown): string | undefined {
+  return typeof value === 'string' && value ? value : undefined
+}
+
+export function optionalRequestId(params: unknown): string | undefined {
+  return optionalText(requireRecord(params).requestId)
+}
+
+export function errorText(error: unknown): string {
+  return errorMessage(error)
+}
