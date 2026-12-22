@@ -371,9 +371,50 @@ function persistCompactionEvent(
       ? deps.shared.persistSdkCompactionNotice(run.phiSessionId, run.runId, summary)
       : null
   if (notice) return notice
-  if (isPhiEventType(summary, 'auto_retry_end')) {
-    if (summary.success && !run.stoppingPermanentProviderError) {
+  if (summary.type === 'auto_retry_start') {
+    if (typeof summary.errorMessage === 'string') {
+      const redacted = redactSensitiveText(summary.errorMessage)
+      if (redacted !== summary.errorMessage) {
+        return withRunId(run, { ...summary, errorMessage: redacted })
+      }
+    }
+    return withRunId(run, summary)
+  }
+  if (summary.type === 'auto_retry_end') {
+    if (
+      isPhiEventType(summary, 'auto_retry_end') &&
+      summary.success &&
+      !run.stoppingPermanentProviderError
+    ) {
       resetRecordedFailureToPolicyDenialOrClear(run)
+    }
+    const rawFinalError = typeof summary.finalError === 'string' ? summary.finalError : undefined
+    const redactedFinalError =
+      rawFinalError !== undefined ? redactSensitiveText(rawFinalError) : undefined
+    let retryErrorsChanged = false
+    const sanitizedRetryErrors = Array.isArray(summary.retryErrors)
+      ? summary.retryErrors.map((entry) => {
+          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry
+          const record = entry as Record<string, unknown>
+          const rawEntryError =
+            typeof record.errorMessage === 'string' ? record.errorMessage : undefined
+          const redactedEntryError =
+            rawEntryError !== undefined ? redactSensitiveText(rawEntryError) : undefined
+          const hasClassification = 'errorClassificationMessage' in record
+          if (redactedEntryError === rawEntryError && !hasClassification) return entry
+          retryErrorsChanged = true
+          const cleaned = { ...record }
+          delete cleaned.errorClassificationMessage
+          if (redactedEntryError !== undefined) cleaned.errorMessage = redactedEntryError
+          return cleaned
+        })
+      : undefined
+    if (redactedFinalError !== rawFinalError || retryErrorsChanged) {
+      return withRunId(run, {
+        ...summary,
+        ...(redactedFinalError !== rawFinalError ? { finalError: redactedFinalError } : {}),
+        ...(retryErrorsChanged ? { retryErrors: sanitizedRetryErrors } : {})
+      })
     }
     return withRunId(run, summary)
   }

@@ -13,6 +13,7 @@ import {
   normalizeWorkspacePathForComparison
 } from './lib/workspacePaths'
 import { readableErrorMessage } from './lib/sessionNotifications'
+import { formatUserFacingError } from './lib/userFacingError'
 import type { AppView } from './App'
 import type { DirectoryListing, RendererApi } from './types'
 import type { RemoteWorkspaceFileRequest } from '../../shared/remoteWorkspacePath'
@@ -335,7 +336,7 @@ export function useWorkspaceFileTabs({
           status: 'error',
           path,
           pathKind,
-          message: readableErrorMessage(error, filePreviewCopy.accessRemoteFileFailed)
+          message: formatUserFacingError(error, filePreviewCopy.accessRemoteFileFailed)
         })
         return
       }
@@ -371,7 +372,7 @@ export function useWorkspaceFileTabs({
               status: 'error',
               path,
               pathKind: 'directory',
-              message: readableErrorMessage(error, filePreviewCopy.readDirectoryFailed)
+              message: formatUserFacingError(error, filePreviewCopy.readDirectoryFailed)
             })
           })
         return
@@ -407,7 +408,7 @@ export function useWorkspaceFileTabs({
           setFilePreview({
             status: 'error',
             path,
-            message: readableErrorMessage(error, filePreviewCopy.previewFileFailed)
+            message: formatUserFacingError(error, filePreviewCopy.previewFileFailed)
           })
         })
         .finally(() => {

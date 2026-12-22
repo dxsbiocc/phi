@@ -416,6 +416,8 @@ export class SubagentTranscriptStore {
       input.durationMs >= 0
         ? input.durationMs
         : undefined
+    const recordedProviderError =
+      input.state === 'error' ? activeRun?.persistenceRun.recordedFailureProviderError : undefined
     const eventInput: SessionEventInput = {
       type,
       runId,
@@ -423,7 +425,8 @@ export class SubagentTranscriptStore {
       ...(durationMs !== undefined ? { durationMs } : {}),
       ...(input.error && input.state !== 'done'
         ? { errorMessage: redactSensitiveText(input.error) }
-        : {})
+        : {}),
+      ...(recordedProviderError ? { providerError: recordedProviderError } : {})
     }
 
     try {

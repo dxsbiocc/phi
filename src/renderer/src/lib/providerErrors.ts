@@ -119,9 +119,12 @@ function remoteConnectionDisplay(rawMessage: string): ProviderErrorDisplay | und
 
 export function unwrapFailedResearchError(message: string): string {
   const trimmed = message.trim()
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return trimmed
+  const candidate = trimmed.startsWith('{')
+    ? trimmed
+    : trimmed.replace(/^(?:(?:[A-Za-z_$][\w$]*)?Error:\s*)+/u, '').trim()
+  if (!candidate.startsWith('{') || !candidate.endsWith('}')) return trimmed
   try {
-    const parsed = JSON.parse(trimmed) as Record<string, unknown>
+    const parsed = JSON.parse(candidate) as Record<string, unknown>
     if (
       parsed &&
       typeof parsed === 'object' &&

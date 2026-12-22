@@ -298,7 +298,7 @@ export class RemoteEnvironmentService {
       }
       outcome = await this.withLock(this.projectLockKey(target, ref), signal, async () => {
         const current = await this.storedEnvironment(ref, target, signal)
-        if (current && !ref.startsWith('plugin:')) {
+        if (current && (!ref.startsWith('plugin:') || current.envId === expectedRecord.envId)) {
           return {
             ref: current.ref,
             envId: current.envId,
@@ -764,13 +764,13 @@ export class RemoteEnvironmentService {
         `No usable micromamba was found in the server runtime root. ${SETTINGS_GUIDANCE}`
       )
     }
-    publish(
-      'preparing',
-      10,
-      `Building remote environment ${envName} (${record.packages.length} conda packages)...`
-    )
     let prefixTouched = false
     try {
+      publish(
+        'preparing',
+        10,
+        `Building remote environment ${envName} (${record.packages.length} conda packages)...`
+      )
       const args = createArguments(record)
       prefixTouched = true
       let result = await this.runCreate(workspace, binary, args, signal)

@@ -523,3 +523,42 @@ test('summarizeSpecialistRuntimeError and AgentRunRegistry surface remote/local 
   )
   assert.doesNotMatch(retriedTask, /\{"originalQuestion":/)
 })
+
+test('createAgentRunner + AgentRunRegistry preserve closed-enum gateway providerError diagnostics in failed research reports', async () => {
+  const { createAgentRunner } = await import('../src/main/agent/agents/runner')
+  const registry = new AgentRunRegistry()
+  const runner = createAgentRunner({
+    agent: 'BulkRnaSeq',
+    createSession: async () => ({
+      subscribe: () => () => undefined,
+      prompt: async () => undefined,
+      abort: async () => undefined,
+      dispose: () => undefined,
+      getLastAssistantMessage: () => ({
+        stopReason: 'error',
+        errorMessage: 'Model request failed',
+        providerError: {
+          kind: 'billing',
+          provider: 'openai',
+          model: 'gpt-5',
+          httpStatus: 402
+        }
+      })
+    })
+  })
+
+  const snapshot = await registry.launch({
+    agent: 'BulkRnaSeq',
+    background: false,
+    researchQuestion: QUESTION,
+    task: 'Run DESeq2 analysis',
+    runner
+  }).done
+
+  assert.equal(snapshot.state, 'error')
+  const parsed = JSON.parse(snapshot.error!) as { answer: string }
+  assert.equal(
+    parsed.answer,
+    'Runtime failure before a scientific answer could be returned: Model request failed: insufficient balance or quota (HTTP 402)'
+  )
+})

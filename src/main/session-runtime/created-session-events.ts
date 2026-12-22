@@ -1,4 +1,5 @@
 import type { ContextUsageSnapshot } from '../../shared/contextUsageTypes'
+import { classifyProviderError } from '../../shared/providerErrors'
 import type { PhiAgentEvent } from '../agent/engine/types'
 import { captureAndPersistSessionContextUsage } from '../agent/session/context-usage-persistence'
 import type { SessionSnapshot } from '../agent/session/session-lifecycle'
@@ -151,7 +152,7 @@ class CreatedSessionEventsService<
       ...(runId ? { runId } : {}),
       ...this.createdAtFromSummary(summary),
       noticeLevel: summary.level === 'error' ? 'error' : 'info',
-      noticeText: summary.message.slice(0, 1000)
+      noticeText: this.deps.runtime.redactSensitiveText(summary.message).slice(0, 1000)
     })
     return { source: 'phi', ...stored }
   }
@@ -197,7 +198,10 @@ class CreatedSessionEventsService<
     persistSessionEventWithDeps(run, summary, this.sessionEventPersistenceDeps)
 
   private readonly isPermanentProviderRegionError = (message: unknown): message is string =>
-    typeof message === 'string' && /(?:not supported|not available) in your region/i.test(message)
+    typeof message === 'string' &&
+    /(?:not\s+(?:supported|available)|unavailable)\s+in\s+your\s+(?:region|country|territory)/i.test(
+      message
+    )
 
   readonly stopCreatedSessionForPermanentProviderError = (
     run: TRun | undefined,
@@ -212,7 +216,12 @@ class CreatedSessionEventsService<
     ) {
       run.stoppingPermanentProviderError = true
       run.recordedFailureMessage = this.deps.runtime.redactSensitiveText(summary.errorMessage)
-      delete run.recordedFailureProviderError
+      const classified = classifyProviderError({ message: summary.errorMessage })
+      if (classified && classified.kind !== 'unknown') {
+        run.recordedFailureProviderError = classified
+      } else {
+        delete run.recordedFailureProviderError
+      }
       void this.deps.runtime.abortSessionWithoutCancellingApprovals(session).catch((error) => {
         this.deps.events.logUnexpectedError(error)
       })

@@ -82,10 +82,101 @@ test('created-session events stop permanent provider failures, persist, then bro
   assert.deepEqual(log, ['abort', 'broadcast'])
   assert.equal(run.stoppingPermanentProviderError, true)
   assert.equal(run.recordedFailureMessage, 'redacted:provider is not available in your region')
+  assert.deepEqual(
+    (run as { recordedFailureProviderError?: unknown }).recordedFailureProviderError,
+    { kind: 'configuration' }
+  )
 
   log.length = 0
   listener?.({ type: 'notice', source: 'compaction', message: 'context saved' })
   assert.deepEqual(log, ['persist', 'broadcast'])
+})
+
+test('created-session events redact compaction notices and stop country/territory region errors', async () => {
+  const appended: Array<Record<string, unknown>> = []
+  let aborted = 0
+  const run = {
+    phiSessionId: 'phi-region',
+    runId: 'run-region',
+    recordedFailureMessage: undefined as string | undefined,
+    recordedFailureProviderError: undefined as Record<string, unknown> | undefined,
+    stoppingPermanentProviderError: false,
+    thinkingBlocks: new Map<number, string>(),
+    thinkingBlockStartedAtMs: new Map<number, number>(),
+    compactionReasons: new Map<string, string>(),
+    agentToolCallIds: new Set<string>(),
+    sdkToolCallIds: new Set<string>(),
+    browserSdkToolCallIds: new Set<string>(),
+    persistedToolCallIds: new Set<string>(),
+    pendingProviderToolCalls: new Map()
+  }
+  let listener: ((event: TestEvent) => void) | undefined
+  const session = {
+    subscribe: (next: (event: TestEvent) => void) => {
+      listener = next
+      return () => undefined
+    }
+  }
+  const events = createCreatedSessionEvents({
+    state: {
+      promptRuns: { activeRun: () => run },
+      sessionKeys: { phiSessionIdFor: () => 'phi-region' }
+    },
+    persistence: {
+      storage: {
+        appendSessionEvent: (_sessionId, event) => {
+          appended.push(event)
+          return {
+            ...event,
+            eventId: `ev-${appended.length}`,
+            sessionId: 'phi-region',
+            createdAt: '2026-12-22T00:00:00.000Z'
+          }
+        },
+        persistToolOutput: () => ({ outputPreview: '', outputBytes: 0, truncated: false }),
+        toolOutputInlineLimit: 20_000
+      },
+      extractAssistantText: () => '',
+      redactStructuredValue: (value) => value
+    },
+    runtime: {
+      redactSensitiveText: (message) => message.replace(/sk-secret-key-123456/g, '[redacted]'),
+      abortSessionWithoutCancellingApprovals: async () => {
+        aborted += 1
+      },
+      phiOnlySessionPath: (sessionId) => `phi-session:${sessionId}`
+    },
+    events: {
+      publish: () => undefined,
+      logUnexpectedError: () => undefined
+    }
+  })
+  events.subscribeToCreatedSession(
+    {
+      sessionKey: 'k',
+      generation: 1,
+      snapshot: { path: undefined, cwd: '/work', permissionMode: 'auto' },
+      lifecycle: { isCurrentGeneration: () => true }
+    },
+    { session }
+  )
+
+  listener?.({
+    type: 'notice',
+    source: 'compaction',
+    level: 'error',
+    message: 'compaction failed with sk-secret-key-123456'
+  })
+  assert.equal(appended[0]?.noticeText, 'compaction failed with [redacted]')
+
+  listener?.({
+    type: 'auto_retry_start',
+    errorMessage: 'Model is unavailable in your country'
+  })
+  await Promise.resolve()
+  assert.equal(aborted, 1)
+  assert.equal(run.stoppingPermanentProviderError, true)
+  assert.deepEqual(run.recordedFailureProviderError, { kind: 'configuration' })
 })
 
 test('created-session events ignore stale generations before persistence or broadcast', () => {

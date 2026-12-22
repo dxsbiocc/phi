@@ -1634,6 +1634,48 @@ test('buildAgentTool records delegated task in subagent transcript instead of ra
     } finally {
       failedOpened.unsubscribe()
     }
+
+    // Subagent transcript run_failed preserves structured providerError captured during message_end.
+    store.recordStart('parent-research', 'child-provider-err', {
+      agentName: 'BulkRnaSeq',
+      task: 'Check package versions'
+    })
+    store.recordEvent('parent-research', 'child-provider-err', {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'error',
+        errorMessage: 'Model request failed',
+        providerError: {
+          kind: 'billing',
+          provider: 'openai',
+          model: 'gpt-5',
+          httpStatus: 402
+        }
+      }
+    })
+    store.recordFinish('parent-research', 'child-provider-err', {
+      state: 'error',
+      error: 'Model request failed: insufficient balance or quota (HTTP 402)'
+    })
+    const providerOpened = store.openTranscript(
+      'parent-research',
+      'child-provider-err',
+      () => undefined
+    )
+    try {
+      const providerFailed = providerOpened.events.find((event) => event.type === 'run_failed') as
+        | { errorMessage?: string; providerError?: Record<string, unknown> }
+        | undefined
+      assert.deepEqual(providerFailed?.providerError, {
+        kind: 'billing',
+        provider: 'openai',
+        model: 'gpt-5',
+        httpStatus: 402
+      })
+    } finally {
+      providerOpened.unsubscribe()
+    }
   } finally {
     unsubscribe()
     temp.cleanup()

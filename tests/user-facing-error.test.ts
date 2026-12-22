@@ -177,4 +177,12 @@ test('formatUserFacingError unwraps failed research handoff JSON and redacts inl
   assert.doesNotMatch(formatted, /secret_token_1234567890/)
   assert.match(formatted, /Environment binding failed:/)
   assert.match(formatted, /Bearer \[redacted\]/)
+
+  const ipcWrapped = formatUserFacingError(
+    new Error(`Error invoking remote method 'agent:run': Error: ${handoffJson}`)
+  )
+  assert.doesNotMatch(ipcWrapped, /"originalQuestion"/)
+  assert.doesNotMatch(ipcWrapped, /secret_token_1234567890/)
+  assert.match(ipcWrapped, /Environment binding failed:/)
+  assert.match(ipcWrapped, /Bearer \[redacted\]/)
 })

@@ -151,13 +151,42 @@ test('compaction events preserve notice priority, retry cleanup, reasons and per
   assert.equal(notice.type, 'context_maintenance_notice')
   assert.equal(notice.runId, 'run-1')
 
+  const retryStart = persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'auto_retry_start',
+      attempt: 1,
+      errorMessage: '429 failed with Bearer secret_retry_token_12345'
+    }),
+    f.deps
+  )
+  assert.equal(retryStart.errorMessage, '429 failed with Bearer [redacted]')
+
   const retry = persistSessionEvent(
     currentRun,
-    phiEvent({ type: 'auto_retry_end', success: true, attempt: 1 }),
+    phiEvent({
+      type: 'auto_retry_end',
+      success: true,
+      attempt: 1,
+      finalError: 'failed with sk-live-secret123456',
+      retryErrors: [
+        {
+          errorMessage: '429 Bearer retry_secret_token_999',
+          errorClassificationMessage: 'internal upstream detail'
+        }
+      ]
+    }),
     f.deps
   )
   assert.equal(currentRun.recordedFailureMessage, undefined)
-  assert.deepEqual(retry, { type: 'auto_retry_end', success: true, attempt: 1, runId: 'run-1' })
+  assert.deepEqual(retry, {
+    type: 'auto_retry_end',
+    success: true,
+    attempt: 1,
+    finalError: 'failed with [redacted]',
+    retryErrors: [{ errorMessage: '429 Bearer [redacted]' }],
+    runId: 'run-1'
+  })
 
   persistSessionEvent(
     currentRun,

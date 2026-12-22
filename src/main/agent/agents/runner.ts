@@ -6,6 +6,12 @@
 
 import { isPhiEventType } from '../engine/events'
 import type { PhiAgentEvent } from '../engine/types'
+import {
+  isGenericProviderErrorMessage,
+  parseProviderErrorDetail,
+  type ProviderErrorDetail,
+  type ProviderErrorKind
+} from '../../../shared/providerErrors'
 import { checkScientificCompletion } from './research-evidence'
 import { AgentUsageCollector, type AgentRunStatus, type AgentRunUsageRecord } from './usage'
 import { isRecord } from '../../../shared/guards'
@@ -34,13 +40,71 @@ export interface AgentSessionLike {
   getAuditWorkspaceDrift?(): AuditWorkspaceDriftReport | undefined
   asyncJobManager?: { cancelAll(filter?: unknown, reason?: unknown): void }
   getLastAssistantMessage():
-    { stopReason?: string; errorMessage?: string; content?: unknown } | undefined
+    | {
+        stopReason?: string
+        errorMessage?: string
+        providerError?: unknown
+        errorStatus?: unknown
+        content?: unknown
+      }
+    | undefined
 }
 
 export interface AgentImage {
   type: 'image'
   data: string
   mimeType: string
+}
+
+const PROVIDER_ERROR_KIND_DIAGNOSTIC: Readonly<Record<ProviderErrorKind, string>> = {
+  billing: 'insufficient balance or quota',
+  cursor_limit: 'Cursor usage limit reached',
+  cursor_transport: 'Cursor HTTP/2 connection failed',
+  rate_limit: 'rate limit exceeded',
+  authentication: 'authentication failed',
+  configuration: 'model unavailable or not configured',
+  context_length: 'context length exceeded',
+  service_unavailable: 'service unavailable',
+  network: 'network error',
+  unknown: ''
+}
+
+function buildAssistantModelError(message: {
+  errorMessage?: string
+  providerError?: unknown
+  errorStatus?: unknown
+}): Error {
+  const rawMessage = typeof message.errorMessage === 'string' ? message.errorMessage.trim() : ''
+  const parsedProviderError = parseProviderErrorDetail(message.providerError)
+  const rawStatus =
+    typeof message.errorStatus === 'number' &&
+    Number.isInteger(message.errorStatus) &&
+    message.errorStatus >= 400 &&
+    message.errorStatus <= 599
+      ? message.errorStatus
+      : undefined
+  const httpStatus = parsedProviderError?.httpStatus ?? rawStatus
+  let text = rawMessage || 'The agent stopped with a model error.'
+  if (!rawMessage || isGenericProviderErrorMessage(rawMessage)) {
+    const kindSummary = parsedProviderError
+      ? PROVIDER_ERROR_KIND_DIAGNOSTIC[parsedProviderError.kind]
+      : ''
+    const statusSuffix = httpStatus !== undefined ? ` (HTTP ${httpStatus})` : ''
+    if (kindSummary) {
+      text = `Model request failed: ${kindSummary}${statusSuffix}`
+    } else if (httpStatus !== undefined) {
+      text = `Model request failed${statusSuffix}`
+    } else if (rawMessage) {
+      text = rawMessage
+    }
+  }
+  const error = new Error(text) as Error & {
+    providerError?: ProviderErrorDetail
+    errorStatus?: number
+  }
+  if (parsedProviderError) error.providerError = parsedProviderError
+  if (httpStatus !== undefined) error.errorStatus = httpStatus
+  return error
 }
 
 export type AgentSteerSource = 'user' | 'main_agent'
@@ -573,7 +637,7 @@ export function createAgentRunner(deps: {
         if (block) throw new PlanHostBlockedError(block.reason)
         const message = session.getLastAssistantMessage()
         if (message?.stopReason === 'error') {
-          throw new Error(message.errorMessage || 'The agent stopped with a model error.')
+          throw buildAssistantModelError(message)
         }
         return extractAssistantText(message)
       }
