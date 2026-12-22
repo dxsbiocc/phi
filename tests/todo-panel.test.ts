@@ -1770,4 +1770,16 @@ test('normalizeTodoOpAlias and createTodoCompatExtension normalize uppercase nat
   assert.deepEqual(doneByIdRewrite, {
     input: { op: 'done', task: 'Run permutation test' }
   })
+
+  // Implicit native append { phase, items } strips compat merge/merged flags instead of forwarding them raw.
+  const implicitAppendWithMerge = handler(
+    {
+      toolName: 'todo',
+      input: { phase: 'Validation', items: ['Export QC summary'], merge: true, merged: true }
+    },
+    ctx
+  )
+  assert.deepEqual(implicitAppendWithMerge, {
+    input: { phase: 'Validation', items: ['Export QC summary'] }
+  })
 })

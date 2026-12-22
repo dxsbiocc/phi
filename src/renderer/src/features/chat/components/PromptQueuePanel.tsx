@@ -424,10 +424,11 @@ export function PromptQueuePanel({
 
   const handleDragEnd = useCallback(
     (event: DragEndEvent): void => {
-      finishDragging()
       const { active, over } = event
-      if (!over || active.id === over.id) return
-      onReorder?.(String(active.id), String(over.id))
+      if (over && active.id !== over.id) {
+        onReorder?.(String(active.id), String(over.id))
+      }
+      finishDragging()
     },
     [finishDragging, onReorder]
   )

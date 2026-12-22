@@ -162,3 +162,19 @@ test('formatUserFacingError matches SQLiteError, AbortError, and Unexpected end 
     assert.match(authErr.message, /access_token=\[redacted\]/)
   }
 })
+
+test('formatUserFacingError unwraps failed research handoff JSON and redacts inline secrets inside answer', () => {
+  const handoffJson = JSON.stringify({
+    originalQuestion: 'Read ./instruction.md\n\n### Standardized Execution Rules',
+    status: 'failed',
+    missingInputs: [],
+    answer:
+      'Environment binding failed: remote host rejected Bearer secret_token_1234567890'
+  })
+
+  const formatted = formatUserFacingError(new Error(handoffJson))
+  assert.doesNotMatch(formatted, /"originalQuestion"/)
+  assert.doesNotMatch(formatted, /secret_token_1234567890/)
+  assert.match(formatted, /Environment binding failed:/)
+  assert.match(formatted, /Bearer \[redacted\]/)
+})

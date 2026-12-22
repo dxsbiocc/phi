@@ -117,7 +117,7 @@ function remoteConnectionDisplay(rawMessage: string): ProviderErrorDisplay | und
   }
 }
 
-function unwrapFailedResearchError(message: string): string {
+export function unwrapFailedResearchError(message: string): string {
   const trimmed = message.trim()
   if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return trimmed
   try {

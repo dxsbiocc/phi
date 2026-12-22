@@ -7,7 +7,11 @@ import {
   type ProviderErrorKind
 } from '../../../shared/providerErrors'
 import { getUiLanguage } from './i18n'
-import { getProviderErrorDisplay, redactProviderErrorMessage } from './providerErrors'
+import {
+  getProviderErrorDisplay,
+  redactProviderErrorMessage,
+  unwrapFailedResearchError
+} from './providerErrors'
 import { userFacingErrorCopy } from './userFacingErrorCopy'
 
 const REMOTE_METHOD_PREFIX = /^Error invoking remote method ['"][^'"]+['"]:\s*/u
@@ -137,7 +141,9 @@ export function formatUserFacingError(
   options?: FormatUserFacingErrorOptions
 ): string {
   const defaultFallback = fallback?.trim() || userFacingErrorCopy.genericFallback
-  const diagnostic = redactProviderErrorMessage(stripIpcAndStack(extractRawMessage(cause)))
+  const diagnostic = redactProviderErrorMessage(
+    unwrapFailedResearchError(stripIpcAndStack(extractRawMessage(cause)))
+  )
   const cleaned = stripErrorClassPrefixes(diagnostic)
   if (!cleaned) return defaultFallback
 

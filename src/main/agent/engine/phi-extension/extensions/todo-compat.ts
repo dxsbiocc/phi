@@ -86,6 +86,18 @@ function resolveTodosArray(input: Record<string, unknown>): readonly unknown[] |
   return undefined
 }
 
+function stripCompatFlagsFromImplicitAppend(
+  input: Record<string, unknown>
+): Record<string, unknown> | undefined {
+  if (!Object.keys(input).some((key) => COMPAT_FLAG_KEYS.has(key))) return undefined
+  const cleaned: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(input)) {
+    if (COMPAT_FLAG_KEYS.has(key)) continue
+    cleaned[key] = value
+  }
+  return cleaned
+}
+
 function stripCompatFlagsFromNativeOp(
   input: Record<string, unknown>,
   targetOp: string,
@@ -727,7 +739,8 @@ export function createTodoCompatExtension(options: TodoCompatOptions = {}): Exte
         existing.some((p) => isRecord(p) && Array.isArray(p.tasks) && p.tasks.length > 0)
 
       if (hasExisting && isRecord(event.input) && isImplicitNativeAppend(event.input)) {
-        return undefined
+        const cleaned = stripCompatFlagsFromImplicitAppend(event.input)
+        return cleaned ? { input: cleaned } : undefined
       }
 
       const initialItemCount = countInitialTodoItems(event.input, hasExisting)

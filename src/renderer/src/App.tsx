@@ -3025,6 +3025,10 @@ function App(): React.JSX.Element {
           restoreDraftOnFailure: false,
           shouldDispatch: () =>
             queuedPromptSendRef.current === id &&
+            !(
+              prompt.sendOptions?.retryUserMessageId &&
+              (currentSessionIsBusyRef.current || isSendingRef.current)
+            ) &&
             sameHistorySelection(prompt.target, activeHistorySelection()) &&
             !useSessionStore.getState().isSessionChanging &&
             !isCompactingKey(activeContextCompactionKey) &&
