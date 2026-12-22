@@ -146,9 +146,7 @@ function checkNativeDialogs() {
 const rawErrorMessageImportAllowlist = new Set([
   // Passes raw error strings into dedicated domain-specific localizers.
   'src/renderer/src/features/environment/components/HostToolsSection.tsx',
-  'src/renderer/src/features/wrapper/components/RemoteHostSettings.tsx',
-  // Internal subagent session event transport (rendered via ChatBubble / providerErrors).
-  'src/renderer/src/features/chat/lib/subagentSession.ts'
+  'src/renderer/src/features/wrapper/components/RemoteHostSettings.tsx'
 ])
 
 function checkRawErrorMessageImports() {

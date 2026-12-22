@@ -1,7 +1,7 @@
-import { errorMessage } from '../../../../../shared/errorCodes'
 import type { AgentExecutionItem, ChatItem } from '../../../types'
 import { stepAsToolCall } from '../../../lib/agentStepPresentation'
 import { outputPreviewText } from '../../../lib/toolOutputPresentation'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 
 /** The delegation's original instruction, before any one-line task preview. */
 export function subagentPrompt(item: Pick<AgentExecutionItem, 'task' | 'argsJson'>): string {
@@ -17,8 +17,7 @@ export function subagentPrompt(item: Pick<AgentExecutionItem, 'task' | 'argsJson
 }
 
 export function agentControlErrorText(error: unknown): string {
-  const message = errorMessage(error)
-  return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+  return formatUserFacingError(error)
 }
 
 function projectSubagentStep(

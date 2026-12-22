@@ -17,6 +17,7 @@ export function TechnicalDetailsDisclosure({
       <Button
         size="small"
         variant="text"
+        aria-expanded={open}
         onClick={() => {
           setOpen((prev) => !prev)
           onToggle?.()
