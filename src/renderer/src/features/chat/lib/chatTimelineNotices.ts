@@ -5,6 +5,7 @@ import {
 } from '../../../../../shared/wrapperRunNotice'
 import type { ChatItem } from '../../../types'
 import { getUiLanguage } from '../../../lib/i18n'
+import { redactProviderErrorMessage } from '../../../lib/providerErrors'
 import { approvalItemFromEvent } from './approvalTimeline'
 import { chatCopy } from './chatCopy'
 import { chatEventCopy } from './chatEventCopy'
@@ -400,7 +401,8 @@ export function chatItemFromPhiTimelineEvent(event: {
   if (event.type === 'context_maintenance_notice') {
     // Successful maintenance has its own compacted status; its process diagnostics stay in storage.
     if (event.noticeLevel !== 'warning' && event.noticeLevel !== 'error') return null
-    const raw = typeof event.noticeText === 'string' ? event.noticeText : ''
+    const raw =
+      typeof event.noticeText === 'string' ? redactProviderErrorMessage(event.noticeText) : ''
     const images = raw.match(/dropped (\d+) attached images?/i)
 
     return {

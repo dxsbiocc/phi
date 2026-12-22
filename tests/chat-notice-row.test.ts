@@ -269,3 +269,16 @@ test('ChatBubble redacts secrets in historical context compaction failure messag
   assert.doesNotMatch(html, /sk-historicalsecret1234567890/)
   assert.match(html, /\[redacted\]/)
 })
+
+test('context_maintenance_notice redacts inline secrets from historical noticeText', () => {
+  setUiLanguage('en')
+  const item = chatItemFromPhiTimelineEvent({
+    type: 'context_maintenance_notice',
+    eventId: 'maint-1',
+    noticeLevel: 'warning',
+    noticeText: 'Shake failed with Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig'
+  })
+  assert.ok(item)
+  assert.doesNotMatch(item.content, /eyJhbGciOiJIUzI1NiJ9/)
+  assert.match(item.content, /Bearer \[redacted\]/)
+})
