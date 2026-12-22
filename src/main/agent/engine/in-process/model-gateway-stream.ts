@@ -190,7 +190,17 @@ function safeErrorEvent(
   identity: GatewayModelIdentity
 ): { bytes: Uint8Array; terminal: boolean } {
   const reason = value.reason === 'aborted' ? 'aborted' : 'error'
-  const original = record(value.error) ? value.error : {}
+  const original: Record<string, unknown> = record(value.error)
+    ? value.error
+    : {
+        ...(typeof value.errorMessage === 'string' ? { errorMessage: value.errorMessage } : {}),
+        ...(typeof value.errorClassificationMessage === 'string'
+          ? { errorClassificationMessage: value.errorClassificationMessage }
+          : {}),
+        ...(value.errorStatus !== undefined ? { errorStatus: value.errorStatus } : {}),
+        ...(value.status !== undefined ? { status: value.status } : {}),
+        ...(value.statusCode !== undefined ? { statusCode: value.statusCode } : {})
+      }
   const providerError = reason === 'aborted' ? undefined : classifyGatewayError(original, identity)
   const error = {
     role: 'assistant',

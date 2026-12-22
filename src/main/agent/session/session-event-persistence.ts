@@ -45,6 +45,7 @@ import {
 } from './session-event-payload-projection'
 import {
   classifyProviderError,
+  isMoreSpecificProviderError,
   parseProviderErrorDetail,
   type ProviderErrorDetail
 } from '../../../shared/providerErrors'
@@ -511,7 +512,7 @@ function persistAssistantMessageEnd(
       ) {
         setRecordedFailure(run, errorMessage, providerError)
       }
-      if (providerError && !assistantMessage.providerError) {
+      if (providerError && isMoreSpecificProviderError(parsedProviderError, providerError)) {
         return withRunId(run, {
           ...summary,
           message: { ...assistantMessage, providerError }

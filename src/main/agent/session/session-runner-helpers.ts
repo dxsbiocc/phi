@@ -42,16 +42,34 @@ export function redactedErrorMessage(error: unknown): string {
   return redactSensitiveText(errorMessage(error))
 }
 
-function providerErrorForPersistence(error: unknown): ProviderErrorDetail | undefined {
+function hasProviderProvenance(record: Record<string, unknown>): boolean {
+  return (
+    record.providerError !== undefined ||
+    record.errorClassificationMessage !== undefined ||
+    record.errorStatus !== undefined ||
+    record.status !== undefined ||
+    record.statusCode !== undefined ||
+    typeof record.provider === 'string' ||
+    typeof record.model === 'string' ||
+    typeof record.api === 'string'
+  )
+}
+
+function providerErrorForPersistence(
+  error: unknown,
+  requireProvenance: boolean
+): ProviderErrorDetail | undefined {
   if (!error || typeof error !== 'object') return undefined
   const record = error as Record<string, unknown>
   const parsed = parseProviderErrorDetail(record.providerError)
   if (parsed && parsed.kind !== 'unknown') return parsed
+  if (requireProvenance && !hasProviderProvenance(record)) return parsed
   const status = record.errorStatus ?? record.status ?? record.statusCode
   const classified = classifyProviderError({
     message: errorMessage(error),
     classificationMessage: record.errorClassificationMessage,
     status,
+    api: record.api,
     provider: record.provider,
     model: record.model
   })
@@ -89,9 +107,11 @@ export function failureFields(error: unknown): {
   }
   const errorCode = errorCodeOf(error)
   const providerError =
-    errorCode === 'UNKNOWN' || errorCode === 'PROVIDER_ERROR'
-      ? providerErrorForPersistence(error)
-      : undefined
+    errorCode === 'PROVIDER_ERROR'
+      ? providerErrorForPersistence(error, false)
+      : errorCode === 'UNKNOWN'
+        ? providerErrorForPersistence(error, true)
+        : undefined
   if (errorCode === 'UNKNOWN') {
     return providerError ? { providerError } : {}
   }

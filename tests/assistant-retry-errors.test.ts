@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 import {
   createAgentEventReducerState,
   reduceAgentEventState
@@ -229,4 +230,41 @@ test('error deduplication enriches existing error item with more specific provid
   const restoredErrors = errorMessages(restored)
   assert.equal(restoredErrors.length, 1)
   assert.deepEqual(restoredErrors[0]?.providerError, providerError)
+})
+
+test('error deduplication upgrade preserves live localization getter on content', () => {
+  setUiLanguage('zh-CN')
+  try {
+    const providerError = {
+      kind: 'billing' as const,
+      provider: 'deepseek',
+      httpStatus: 402
+    }
+    const restored = chatItemsFromSessionMessages([
+      {
+        source: 'phi',
+        type: 'run_failed',
+        eventId: 'evt-empty-1',
+        runId: 'run-i18n',
+        errorMessage: ''
+      },
+      {
+        source: 'phi',
+        type: 'run_failed',
+        eventId: 'evt-empty-2',
+        runId: 'run-i18n',
+        errorMessage: '',
+        providerError
+      }
+    ])
+    const errors = errorMessages(restored)
+    assert.equal(errors.length, 1)
+    assert.deepEqual(errors[0]?.providerError, providerError)
+    const zhContent = errors[0]?.content
+    setUiLanguage('en')
+    const enContent = errors[0]?.content
+    assert.notEqual(zhContent, enContent)
+  } finally {
+    setUiLanguage('en')
+  }
 })

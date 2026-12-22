@@ -607,3 +607,28 @@ test('gatewayFailurePayload preserves 403 Model request unavailable contract whi
   assert.equal(gatewayFailurePayload(413).type, 'context_length_error')
   assert.equal(gatewayFailurePayload(503).type, 'service_unavailable_error')
 })
+
+test('gateway classifies top-level GatewayFailureFrame errorMessage when error object is absent', async () => {
+  const result = await text(
+    boundedGatewayStream(
+      source([
+        frame({
+          type: 'error',
+          reason: 'error',
+          errorMessage: '402 Insufficient Balance sk-top-secret-123456'
+        }),
+        done
+      ]),
+      new AbortController(),
+      { provider: 'deepseek', id: 'deepseek-chat', api: 'openai-completions' },
+      () => undefined
+    )
+  )
+  assert.doesNotMatch(result, /sk-top-secret-123456/)
+  const wireEvent = JSON.parse(result.split('\n')[0].slice(6)) as {
+    error: { errorMessage: string; providerError?: { kind: string; provider?: string } }
+  }
+  assert.equal(wireEvent.error.errorMessage, 'Model request failed')
+  assert.equal(wireEvent.error.providerError?.kind, 'billing')
+  assert.equal(wireEvent.error.providerError?.provider, 'deepseek')
+})

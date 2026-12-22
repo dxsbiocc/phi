@@ -206,3 +206,22 @@ test('classifyProviderError requires HTTP context for numeric status codes and i
   assert.equal(classifyProviderError({ message: 'Upstream failure (503)' })?.kind, 'service_unavailable')
   assert.equal(classifyProviderError({ message: '401 Invalid token' })?.kind, 'authentication')
 })
+
+test('classifyProviderError avoids false positives on generic billing, provider, and api_key mentions', () => {
+  assert.equal(
+    classifyProviderError({ message: 'Failed to read /data/billing/report.csv' })?.kind,
+    'unknown'
+  )
+  assert.equal(
+    classifyProviderError({ message: "Invalid schema for tool 'provider_info'" })?.kind,
+    'unknown'
+  )
+  assert.equal(
+    classifyProviderError({ message: 'api_key rotation job scheduled' })?.kind,
+    'unknown'
+  )
+
+  assert.equal(classifyProviderError({ message: 'Check your billing settings' })?.kind, 'billing')
+  assert.equal(classifyProviderError({ message: 'Provider not configured' })?.kind, 'configuration')
+  assert.equal(classifyProviderError({ message: 'Missing API key' })?.kind, 'configuration')
+})

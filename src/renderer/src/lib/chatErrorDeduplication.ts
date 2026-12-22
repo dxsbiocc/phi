@@ -53,10 +53,20 @@ export function mergeEquivalentErrorDetail(
     incomingProviderError &&
     isMoreSpecificProviderError(existing.providerError, incomingProviderError)
   ) {
-    items[existingIndex] = {
-      ...existing,
-      providerError: incomingProviderError
-    }
+    // Preserve property descriptors (such as `get content()` localization getters)
+    // while creating a new immutable object reference.
+    items[existingIndex] = Object.defineProperties(
+      {},
+      {
+        ...Object.getOwnPropertyDescriptors(existing),
+        providerError: {
+          value: incomingProviderError,
+          enumerable: true,
+          writable: true,
+          configurable: true
+        }
+      }
+    ) as ChatItem
   }
   return true
 }

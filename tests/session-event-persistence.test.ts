@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import type { PhiAgentEvent } from '../src/main/agent/engine/types'
+import { failureFields } from '../src/main/agent/session/session-runner-helpers'
 import {
   persistSessionEvent,
   type SessionEventPersistenceDeps,
@@ -984,4 +985,45 @@ test('policy denial and recovery clear stale recordedFailureProviderError', () =
   )
   assert.equal(currentRun.recordedFailureMessage, 'Command blocked by policy')
   assert.equal(currentRun.recordedFailureProviderError, undefined)
+})
+
+test('persistAssistantMessageEnd forwards upgraded providerError when incoming detail is unknown', () => {
+  const f = harness()
+  const currentRun = run()
+
+  const forwarded = persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'error',
+        errorMessage: '402 Insufficient Balance',
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        providerError: { kind: 'unknown', provider: 'deepseek' }
+      }
+    }),
+    f.deps
+  ) as { message?: { providerError?: { kind: string; provider?: string } } }
+
+  assert.equal(forwarded.message?.providerError?.kind, 'billing')
+  assert.equal(forwarded.message?.providerError?.provider, 'deepseek')
+})
+
+test('failureFields does not persist guessed providerError for uncoded errors without provider provenance', () => {
+  assert.equal(failureFields(new Error('Permission denied')).providerError, undefined)
+  assert.equal(
+    failureFields(new Error('Failed to read /data/billing/report.csv')).providerError,
+    undefined
+  )
+  const providerFailure = Object.assign(new Error('402 Insufficient Balance'), {
+    status: 402,
+    provider: 'deepseek'
+  })
+  assert.deepEqual(failureFields(providerFailure).providerError, {
+    kind: 'billing',
+    provider: 'deepseek',
+    httpStatus: 402
+  })
 })
