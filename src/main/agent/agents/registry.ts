@@ -258,6 +258,28 @@ function isFailedAttemptSnapshot(snapshot: AgentRunSnapshot): boolean {
   )
 }
 
+function unwrapFailedResearchAnswer(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return undefined
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      parsed.status === 'failed' &&
+      typeof parsed.originalQuestion === 'string' &&
+      typeof parsed.answer === 'string' &&
+      parsed.answer.trim()
+    ) {
+      return parsed.answer.trim()
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
 function summarizeResearchFailure(record: RunRecord, researchQuestion: string): string {
   const { snapshot } = record
   if (snapshot.report && record.input.researchQuestion === researchQuestion) {
@@ -267,6 +289,10 @@ function summarizeResearchFailure(record: RunRecord, researchQuestion: string): 
       const detail = [parsed.answer, parsed.rationale].filter(Boolean).join(' ')
       if (detail) return detail.slice(0, PRIOR_FAILURE_LINE_MAX_CHARS)
     }
+  }
+  if (snapshot.state === 'error' || snapshot.state === 'cancelled') {
+    const unwrapped = unwrapFailedResearchAnswer(snapshot.error)
+    if (unwrapped) return unwrapped.slice(0, PRIOR_FAILURE_LINE_MAX_CHARS)
   }
   const safeErr = summarizeSpecialistRuntimeError(snapshot.error)
   return safeErr ?? 'Previous attempt did not produce a valid verified scientific handoff.'

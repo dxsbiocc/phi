@@ -502,4 +502,24 @@ test('summarizeSpecialistRuntimeError and AgentRunRegistry surface remote/local 
   assert.equal(snapshot.state, 'error')
   const parsed = JSON.parse(snapshot.error!) as { answer: string }
   assert.match(parsed.answer, /Environment binding failed: Remote env_request does not yet support/)
+
+  // Retrying the same specialist injects clean prose failure memory (never raw JSON or dropped diagnostic).
+  let retriedTask = ''
+  const retryHandle = registry.launch({
+    agent: 'BulkRnaSeq',
+    background: false,
+    researchQuestion: QUESTION,
+    task: 'Retry DESeq2 on cervical spinal cord counts',
+    runner: async ({ task }) => {
+      retriedTask = task
+      throw new Error('Environment binding failed: second attempt')
+    }
+  })
+  await retryHandle.done
+  assert.match(retriedTask, /Prior failed attempts by BulkRnaSeq/)
+  assert.match(
+    retriedTask,
+    /Environment binding failed: Remote env_request does not yet support base environments with pip dependencies\./
+  )
+  assert.doesNotMatch(retriedTask, /\{"originalQuestion":/)
 })

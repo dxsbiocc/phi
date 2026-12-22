@@ -1666,3 +1666,74 @@ test('remote bindSession self-heals a stale non-conda directory left at the targ
     fixture.cleanup()
   }
 })
+
+test('cross-project concurrent callers with separate confirmations do not re-run a failed in-flight build', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    const mmPath = installFakeMicromamba(fixture)
+    const originalMm = readFileSync(mmPath, 'utf8')
+    writeFileSync(
+      mmPath,
+      originalMm.replace(
+        'mkdir -p "$prefix/conda-meta" "$prefix/bin"',
+        'sleep 0.3\n  echo "libmamba solver error: cross-project unsatisfiable" >&2\n  exit 1'
+      )
+    )
+    chmodSync(mmPath, 0o755)
+
+    let resolveSecondConfirm!: (ok: boolean) => void
+    let confirmIndex = 0
+    const service = new RemoteEnvironmentService({
+      openWorkspace: async (runtimeSessionId) => ({
+        ...fixture.workspace,
+        hostId: 'profile:gpu-shared',
+        projectRoot:
+          runtimeSessionId === 'runtime-proj-2'
+            ? `${fixture.workspace.projectRoot}-proj2`
+            : fixture.workspace.projectRoot
+      }),
+      micromambaVersion: 'test',
+      confirm: async () => true,
+      confirmBuild: async () => {
+        confirmIndex += 1
+        if (confirmIndex === 1) return true
+        return new Promise<boolean>((resolve) => {
+          resolveSecondConfirm = resolve
+        })
+      },
+      resolveBaseEnvironment: async () => ({
+        packages: ['r-base=4.5'],
+        channels: ['conda-forge']
+      })
+    })
+
+    const proj1 = service.bindSession({
+      runtimeSessionId: 'runtime-proj-1',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    // Project 2 opens its own confirmation dialog before Project 1 enters activeBuilds.
+    const proj2 = service.bindSession({
+      runtimeSessionId: 'runtime-proj-2',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    // Wait until Project 1 is mid-build, then approve Project 2 so it enters createOrReuse while proj1 is active.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    resolveSecondConfirm(true)
+
+    const [res1, res2] = await Promise.all([proj1, proj2])
+    const createCalls = readFakeMicromambaInvocations(fixture).filter((inv) =>
+      inv.argv.includes('create')
+    )
+    assert.equal(createCalls.length, 1, 'second project must not re-run a failed in-flight build')
+    assert.match((res1.notReady as { message?: string })?.message ?? '', /cross-project unsatisfiable/i)
+    assert.match((res2.notReady as { message?: string })?.message ?? '', /cross-project unsatisfiable/i)
+  } finally {
+    fixture.cleanup()
+  }
+})

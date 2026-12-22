@@ -86,6 +86,8 @@ export interface RemoteEnvironmentServiceOptions {
 
 interface SharedBuildConfirmation {
   promise: Promise<boolean>
+  settled: boolean
+  waiters: number
   failedBuildError?: string
 }
 
@@ -245,10 +247,17 @@ export class RemoteEnvironmentService {
     }
     const question = `Prepare managed environment ${ref} on the remote host? (${reason})`
     const confirmKey = `${runtimeSessionId}\0${buildKey}`
+    const releaseConfirmationBatch = (batch: SharedBuildConfirmation): void => {
+      if (batch.settled && batch.waiters === 0 && this.buildConfirmations.get(confirmKey) === batch) {
+        this.buildConfirmations.delete(confirmKey)
+      }
+    }
     let confirmationBatch = this.buildConfirmations.get(confirmKey)
     if (!confirmationBatch) {
       const batch: SharedBuildConfirmation = {
-        promise: Promise.resolve(false)
+        promise: Promise.resolve(false),
+        settled: false,
+        waiters: 0
       }
       batch.promise = (
         this.options.confirmBuild
@@ -268,48 +277,54 @@ export class RemoteEnvironmentService {
               question
             })
       ).finally(() => {
-        if (this.buildConfirmations.get(confirmKey) === batch) {
-          this.buildConfirmations.delete(confirmKey)
-        }
+        batch.settled = true
+        releaseConfirmationBatch(batch)
       })
       this.buildConfirmations.set(confirmKey, batch)
       // Prevent unhandled rejections if every caller aborts before confirmation settles.
       void batch.promise.catch(() => undefined)
       confirmationBatch = batch
     }
-    const confirmed = await untilAbort(confirmationBatch.promise, signal)
-    if (!confirmed) {
-      return {
-        status: 'aborted',
-        message: `用户取消了远程环境 ${ref} 的构建。`
-      }
-    }
-    const outcome = await this.withLock(this.projectLockKey(target, ref), signal, async () => {
-      const current = await this.storedEnvironment(ref, target, signal)
-      if (current && !ref.startsWith('plugin:')) {
+    confirmationBatch.waiters += 1
+    let outcome: EnvRequestResult
+    try {
+      const confirmed = await untilAbort(confirmationBatch.promise, signal)
+      if (!confirmed) {
         return {
-          ref: current.ref,
-          envId: current.envId,
-          name: current.name,
-          added: current.added
+          status: 'aborted',
+          message: `用户取消了远程环境 ${ref} 的构建。`
         }
       }
-      if (confirmationBatch.failedBuildError) {
-        return { error: confirmationBatch.failedBuildError }
-      }
-      try {
-        const result = await this.createOrReuse(target, buildInput, current, base, signal)
-        if ('error' in result && result.error && !signal.aborted) {
-          confirmationBatch.failedBuildError = result.error
+      outcome = await this.withLock(this.projectLockKey(target, ref), signal, async () => {
+        const current = await this.storedEnvironment(ref, target, signal)
+        if (current && !ref.startsWith('plugin:')) {
+          return {
+            ref: current.ref,
+            envId: current.envId,
+            name: current.name,
+            added: current.added
+          }
         }
-        return result
-      } catch (error) {
-        if (!signal.aborted) {
-          confirmationBatch.failedBuildError = errorText(error)
+        if (confirmationBatch.failedBuildError) {
+          return { error: confirmationBatch.failedBuildError }
         }
-        throw error
-      }
-    })
+        try {
+          const result = await this.createOrReuse(target, buildInput, current, base, signal)
+          if ('error' in result && result.error && !signal.aborted) {
+            confirmationBatch.failedBuildError = result.error
+          }
+          return result
+        } catch (error) {
+          if (!signal.aborted) {
+            confirmationBatch.failedBuildError = errorText(error)
+          }
+          throw error
+        }
+      })
+    } finally {
+      confirmationBatch.waiters -= 1
+      releaseConfirmationBatch(confirmationBatch)
+    }
     if ('error' in outcome && outcome.error) {
       return { status: 'notReady', message: outcome.error }
     }
@@ -637,30 +652,45 @@ export class RemoteEnvironmentService {
     const record = environmentRecord(workspace, input, packages, channels, sourcePackages)
     let usedLocalCache = false
     const buildKey = this.buildLockKey(workspace, record.envId)
-    await this.withLock(buildKey, signal, async () => {
-      const previousReady = previous?.envId === record.envId
-      if (!previousReady && !(await this.environmentReady(workspace, record, signal))) {
-        let resolveBuild = (): void => undefined
-        const activeBuild: ActiveRemoteBuild = {
-          promise: new Promise<void>((resolve) => {
-            resolveBuild = resolve
-          })
-        }
-        this.activeBuilds.set(buildKey, activeBuild)
-        try {
-          usedLocalCache = await this.createEnvironment(workspace, record, signal)
-        } catch (error) {
-          if (signal.aborted) activeBuild.aborted = true
-          else activeBuild.error = errorText(error)
-          throw error
-        } finally {
-          if (this.activeBuilds.get(buildKey) === activeBuild) {
-            this.activeBuilds.delete(buildKey)
-          }
-          resolveBuild()
-        }
+    let skipBuild = previous?.envId === record.envId
+    while (!skipBuild) {
+      const inFlight = this.activeBuilds.get(buildKey)
+      if (!inFlight) break
+      await untilAbort(inFlight.promise, signal)
+      if (await this.environmentReady(workspace, record, signal)) {
+        skipBuild = true
+        break
       }
-    })
+      if (!inFlight.aborted && inFlight.error) {
+        throw new Error(inFlight.error)
+      }
+    }
+    if (!skipBuild) {
+      await this.withLock(buildKey, signal, async () => {
+        const previousReady = previous?.envId === record.envId
+        if (!previousReady && !(await this.environmentReady(workspace, record, signal))) {
+          let resolveBuild = (): void => undefined
+          const activeBuild: ActiveRemoteBuild = {
+            promise: new Promise<void>((resolve) => {
+              resolveBuild = resolve
+            })
+          }
+          this.activeBuilds.set(buildKey, activeBuild)
+          try {
+            usedLocalCache = await this.createEnvironment(workspace, record, signal)
+          } catch (error) {
+            if (signal.aborted) activeBuild.aborted = true
+            else activeBuild.error = errorText(error)
+            throw error
+          } finally {
+            if (this.activeBuilds.get(buildKey) === activeBuild) {
+              this.activeBuilds.delete(buildKey)
+            }
+            resolveBuild()
+          }
+        }
+      })
+    }
     signal.throwIfAborted()
     await this.writeAliases(workspace, input.environment, record, signal)
     return {
