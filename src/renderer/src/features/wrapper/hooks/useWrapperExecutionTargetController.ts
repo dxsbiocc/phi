@@ -155,7 +155,7 @@ function handleInstallFailure(
     patchControllerState(setState, {
       installStatus: {
         severity: 'error',
-        message: cause instanceof Error ? cause.message : remoteSetupCopy.nextflowInstallIncomplete
+        message: formatUserFacingError(cause, remoteSetupCopy.nextflowInstallIncomplete)
       }
     })
   }

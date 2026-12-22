@@ -1,5 +1,6 @@
 import { navigationCopy } from '../../lib/navigationCopy'
 import { useUiLanguage } from '../../lib/i18n'
+import { formatUserFacingError } from '../../lib/userFacingError'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Box,
@@ -90,7 +91,9 @@ function SessionRenameDialog({
     } catch (error) {
       if (request !== generationRequestRef.current) return
       setGenerationError(
-        error instanceof Error ? error.message : navigationCopy.titleGenerationFailedTryAgain
+        formatUserFacingError(error, navigationCopy.titleGenerationFailedTryAgain, {
+          domain: 'provider'
+        })
       )
     } finally {
       if (request === generationRequestRef.current) {
@@ -116,7 +119,7 @@ function SessionRenameDialog({
       await onSave()
     } catch (error) {
       if (request !== saveRequestRef.current) return
-      setSaveError(error instanceof Error ? error.message : navigationCopy.titleSaveFailedTryAgain)
+      setSaveError(formatUserFacingError(error, navigationCopy.titleSaveFailedTryAgain))
     } finally {
       if (request === saveRequestRef.current) {
         savePendingRef.current = false

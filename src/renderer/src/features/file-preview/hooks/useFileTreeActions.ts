@@ -1,5 +1,6 @@
 import { filePreviewCopy } from '../lib/filePreviewUiCopy'
 import { showAppSnackbar } from '../../../lib/appSnackbar'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import {
   useEffect,
   useLayoutEffect,
@@ -123,10 +124,7 @@ export function useFileTreeActions({
       if (action === 'copy') await navigator.clipboard.writeText(fileTreeDisplayPath(entry))
     } catch (cause) {
       if (currentScope.current === actionScope) {
-        showAppSnackbar(
-          cause instanceof Error ? cause.message : filePreviewCopy.actionFailed,
-          'error'
-        )
+        showAppSnackbar(formatUserFacingError(cause, filePreviewCopy.actionFailed), 'error')
       }
     }
   }
@@ -154,7 +152,7 @@ export function useFileTreeActions({
       onMutation(target.entry)
     } catch (cause) {
       if (currentScope.current === actionScope) {
-        setError(cause instanceof Error ? cause.message : filePreviewCopy.actionFailed)
+        setError(formatUserFacingError(cause, filePreviewCopy.actionFailed))
       }
     } finally {
       if (currentScope.current === actionScope) setBusy(false)

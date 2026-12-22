@@ -1,4 +1,5 @@
 import { filePreviewCopy } from './filePreviewUiCopy'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 import { textContentsEqual } from './textFiles'
 import { loadTextFileDrafts, saveTextFileDrafts } from './textFileDraftPersistence'
@@ -118,7 +119,7 @@ export function createTextFileDraftStore(
       store.setState({ drafts: loadTextFileDrafts(storage) })
     } catch (error) {
       store.setState({
-        persistenceError: error instanceof Error ? error.message : filePreviewCopy.readDraftFailed
+        persistenceError: formatUserFacingError(error, filePreviewCopy.readDraftFailed)
       })
     }
     store.subscribe((state, previous) => {
@@ -128,7 +129,7 @@ export function createTextFileDraftStore(
         if (state.persistenceError) store.setState({ persistenceError: null })
       } catch (error) {
         store.setState({
-          persistenceError: error instanceof Error ? error.message : filePreviewCopy.saveDraftFailed
+          persistenceError: formatUserFacingError(error, filePreviewCopy.saveDraftFailed)
         })
       }
     })

@@ -165,7 +165,7 @@ function WrapperPlanCardImpl({ item }: { item: WrapperPlanItem }): React.JSX.Ele
       .catch((error: unknown) => {
         // Keep empty messages falsy because `loadState.error` selects error versus loading state.
         if (!cancelled)
-          setLoadState({ error: error instanceof Error ? error.message : String(error) })
+          setLoadState({ error: formatUserFacingError(error) })
       })
     return (): void => {
       cancelled = true

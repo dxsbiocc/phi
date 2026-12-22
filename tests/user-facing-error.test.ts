@@ -68,10 +68,27 @@ test('formatUserFacingError translates low-level network and OS errors in zh-CN 
   assert.match(formatUserFacingError(new Error('ENOENT: no such file or directory')), /找不到/)
   assert.match(formatUserFacingError(new Error('ENOSPC: no space left on device')), /磁盘空间不足/)
   assert.match(formatUserFacingError(new Error('Unexpected token < in JSON')), /格式异常/)
+  const sqliteSchema = formatUserFacingError(
+    new Error(
+      `Error invoking remote method 'models:availability': Error: Database "/Users/dengxsh/.phi-dev/agent.db": no such table: main.cache`
+    )
+  )
+  assert.match(sqliteSchema, /本地数据缓存异常/)
+  assert.doesNotMatch(sqliteSchema, /Error invoking remote method|agent\.db|main\.cache/)
+  assert.match(formatUserFacingError(new Error('SQLITE_BUSY: database is locked')), /正忙/)
 
   setUiLanguage('en')
   assert.match(formatUserFacingError(new Error('connect ECONNREFUSED 127.0.0.1:8080')), /Could not connect/)
   assert.match(formatUserFacingError(new Error('ENOENT: no such file or directory')), /could not be found/)
+  assert.match(
+    formatUserFacingError(
+      new Error(
+        `Error invoking remote method 'models:availability': Error: Database "/Users/dengxsh/.phi-dev/agent.db": no such table: main.cache`
+      )
+    ),
+    /Local data cache encountered an error/
+  )
+  assert.match(formatUserFacingError(new Error('SQLITE_BUSY: database is locked')), /storage is busy/)
 })
 
 test('formatUserFacingError redacts inline secrets from unmatched errors and uses fallback for empty inputs', () => {

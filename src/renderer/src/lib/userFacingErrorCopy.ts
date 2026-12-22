@@ -13,7 +13,9 @@ export const userFacingErrorCopy = defineCopy(
     permissionDenied: 'Permission denied. Check file or folder permissions and try again.',
     notFound: 'The requested file or directory could not be found. Check that the path exists.',
     diskFull: 'Not enough disk space available. Free up space and try again.',
-    invalidResponseFormat: 'Received an unexpected response format. Please try again.'
+    invalidResponseFormat: 'Received an unexpected response format. Please try again.',
+    localDatabaseLocked: 'Local data storage is busy. Wait a moment and try again.',
+    localDatabaseError: 'Local data cache encountered an error. Restart the app and try again.'
   },
   {
     genericFallback: '操作失败，请稍后重试。',
@@ -24,6 +26,8 @@ export const userFacingErrorCopy = defineCopy(
     permissionDenied: '没有足够的访问权限，请检查文件或目录权限后重试。',
     notFound: '找不到目标文件或目录，请确认路径是否存在。',
     diskFull: '磁盘空间不足，请清理空间后重试。',
-    invalidResponseFormat: '返回数据格式异常，无法解析，请稍后重试。'
+    invalidResponseFormat: '返回数据格式异常，无法解析，请稍后重试。',
+    localDatabaseLocked: '本地数据存储正忙，请稍后重试。',
+    localDatabaseError: '本地数据缓存异常，请重启应用后重试。'
   }
 )

@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 
 import { projectCopy } from '../lib/projectCopy'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { resolveRemoteNewFolderDraft, validateRemoteFolderName } from '../lib/remoteNewFolderDraft'
 
 export interface RemoteFolderCreatorController {
@@ -83,7 +84,7 @@ export function useRemoteFolderCreator({
       onCreated({ parentPath: created.parentPath, path: created.path, requestedParent })
     } catch (cause) {
       if (requestId !== requestIdRef.current) return
-      setError(cause instanceof Error ? cause.message : projectCopy.unableToCreateFolderTryAgain)
+      setError(formatUserFacingError(cause, projectCopy.unableToCreateFolderTryAgain))
     } finally {
       if (requestId === requestIdRef.current) setBusy(false)
     }

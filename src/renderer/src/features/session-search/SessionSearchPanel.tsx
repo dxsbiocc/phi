@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { formatUserFacingError } from '../../lib/userFacingError'
 import {
   Box,
   Chip,
@@ -206,9 +207,7 @@ export function SessionSearchPanel({
       }
     } catch (error) {
       if (row.kind === 'session') clearSearchJump()
-      setSelectionError(
-        error instanceof Error ? error.message : navigationCopy.unableToOpenConversation
-      )
+      setSelectionError(formatUserFacingError(error, navigationCopy.unableToOpenConversation))
     } finally {
       setOpeningItem(false)
     }

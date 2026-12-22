@@ -1,4 +1,5 @@
 import { chatCopy } from '../lib/chatCopy'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent } from 'react'
 
 import {
@@ -100,7 +101,7 @@ export function usePastedImages(input: {
         .catch((error: unknown) => {
           if (!mountedRef.current) return
           setPasteErrorState({
-            message: error instanceof Error ? error.message : chatCopy.unableToReadClipboardImage,
+            message: formatUserFacingError(error, chatCopy.unableToReadClipboardImage),
             supportsImages
           })
         })

@@ -59,6 +59,15 @@ const SYSTEM_ERROR_RULES: ReadonlyArray<{
   {
     pattern: /Unexpected\s+token\b|JSON\.parse|is\s+not\s+valid\s+JSON/i,
     message: () => userFacingErrorCopy.invalidResponseFormat
+  },
+  {
+    pattern: /\bSQLITE_BUSY\b|database\s+is\s+locked/i,
+    message: () => userFacingErrorCopy.localDatabaseLocked
+  },
+  {
+    pattern:
+      /\bSQLiteError\b|\bSQLITE_[A-Z_]+\b|Database\s+"[^"]+"\s*:|no\s+such\s+(?:table|column)\s*:|database\s+disk\s+image\s+is\s+malformed|malformed\s+database\s+schema/i,
+    message: () => userFacingErrorCopy.localDatabaseError
   }
 ]
 

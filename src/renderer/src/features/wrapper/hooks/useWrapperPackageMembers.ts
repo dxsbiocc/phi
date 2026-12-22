@@ -1,4 +1,5 @@
 import { wrapperCopy } from '../lib/wrapperCopy'
+import { formatUserFacingError } from '../../../lib/userFacingError'
 import { useEffect, useMemo, useState } from 'react'
 
 import type { WrapperPackageMember } from '../../../../../shared/packageManagerTypes'
@@ -51,7 +52,7 @@ export function useWrapperPackageMembers(
             key,
             wrappers: [],
             skipped: 0,
-            error: cause instanceof Error ? cause.message : String(cause)
+            error: formatUserFacingError(cause)
           })
         }
       })
