@@ -225,7 +225,7 @@ function persistToolPolicyDeniedEvent(
     return withRunId(run, { ...summary, reason: redactedReason })
   }
   run.policyDeniedFailureMessage = redactedReason
-  run.recordedFailureMessage = run.policyDeniedFailureMessage
+  setRecordedFailure(run, run.policyDeniedFailureMessage)
   run.policyDeniedRecoveryStage = 'denied_in_current_turn'
   clearFinalDeliverables(run)
   const effectiveApprovalId = approvalId ?? (toolCallId ? `policy-deny:${toolCallId}` : undefined)
@@ -243,6 +243,32 @@ function persistToolPolicyDeniedEvent(
 }
 
 const UNEXPECTED_ASSISTANT_ABORT_MESSAGE = '模型响应意外中断，未完成当前任务；请继续或重试。'
+
+function setRecordedFailure(
+  run: SessionEventPersistenceRun,
+  message: string,
+  providerError?: ProviderErrorDetail
+): void {
+  run.recordedFailureMessage = message
+  if (providerError) {
+    run.recordedFailureProviderError = providerError
+  } else {
+    delete run.recordedFailureProviderError
+  }
+}
+
+function clearRecordedFailure(run: SessionEventPersistenceRun): void {
+  delete run.recordedFailureMessage
+  delete run.recordedFailureProviderError
+}
+
+function resetRecordedFailureToPolicyDenialOrClear(run: SessionEventPersistenceRun): void {
+  if (run.policyDeniedFailureMessage) {
+    setRecordedFailure(run, run.policyDeniedFailureMessage)
+  } else {
+    clearRecordedFailure(run)
+  }
+}
 
 function isCursorStreamEndError(message: string | undefined): boolean {
   return (
@@ -343,12 +369,7 @@ function persistCompactionEvent(
   if (notice) return notice
   if (isPhiEventType(summary, 'auto_retry_end')) {
     if (summary.success && !run.stoppingPermanentProviderError) {
-      if (run.policyDeniedFailureMessage) {
-        run.recordedFailureMessage = run.policyDeniedFailureMessage
-      } else {
-        delete run.recordedFailureMessage
-      }
-      delete run.recordedFailureProviderError
+      resetRecordedFailureToPolicyDenialOrClear(run)
     }
     return withRunId(run, summary)
   }
@@ -377,7 +398,7 @@ function reconcileSettledAssistantFailure(
 ): void {
   if (stopReason === 'aborted') {
     if (!run.cancelled && !run.stoppingPermanentProviderError && !run.recordedFailureMessage) {
-      run.recordedFailureMessage = UNEXPECTED_ASSISTANT_ABORT_MESSAGE
+      setRecordedFailure(run, UNEXPECTED_ASSISTANT_ABORT_MESSAGE)
     }
     return
   }
@@ -387,23 +408,14 @@ function reconcileSettledAssistantFailure(
     stopReason === 'stop' &&
     isCursorStreamEndError(run.recordedFailureMessage)
   ) {
-    if (run.policyDeniedFailureMessage) {
-      run.recordedFailureMessage = run.policyDeniedFailureMessage
-    } else {
-      delete run.recordedFailureMessage
-    }
-    delete run.recordedFailureProviderError
+    resetRecordedFailureToPolicyDenialOrClear(run)
     return
   }
   if (
     (stopReason === 'stop' || stopReason === 'toolUse') &&
     run.recordedFailureMessage === UNEXPECTED_ASSISTANT_ABORT_MESSAGE
   ) {
-    if (run.policyDeniedFailureMessage) {
-      run.recordedFailureMessage = run.policyDeniedFailureMessage
-    } else {
-      delete run.recordedFailureMessage
-    }
+    resetRecordedFailureToPolicyDenialOrClear(run)
   }
 }
 
@@ -497,9 +509,7 @@ function persistAssistantMessageEnd(
           !run.recordedFailureMessage ||
           isCursorStreamEndError(run.recordedFailureMessage))
       ) {
-        run.recordedFailureMessage = errorMessage
-        if (providerError) run.recordedFailureProviderError = providerError
-        else delete run.recordedFailureProviderError
+        setRecordedFailure(run, errorMessage, providerError)
       }
       if (providerError && !assistantMessage.providerError) {
         return withRunId(run, {
@@ -949,7 +959,7 @@ const orderedHandlers: EventHandler[] = [
 function markPolicyDenialRecovered(run: SessionEventPersistenceRun): void {
   if (run.policyDeniedRecoveryStage !== 'awaiting_recovery_tool') return
   if (run.recordedFailureMessage === run.policyDeniedFailureMessage) {
-    delete run.recordedFailureMessage
+    clearRecordedFailure(run)
   }
   delete run.policyDeniedFailureMessage
   delete run.policyDeniedRecoveryStage

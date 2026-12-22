@@ -1,6 +1,6 @@
 import type { AgentEventSummary, ChatItem, ChatMessage } from '../types'
 import { chatEventCopy } from '../features/chat/lib/chatEventCopy'
-import { hasEquivalentErrorMessage } from './chatItems'
+import { mergeEquivalentErrorDetail } from './chatItems'
 import { parseProviderErrorDetail } from '../../../shared/providerErrors'
 import { isStreamedErrorText } from '../../../shared/streamErrorText'
 
@@ -163,8 +163,10 @@ function appendErrorUnlessDuplicate(
   nextId: number,
   exceptId?: string
 ): number {
+  const providerError = parseProviderErrorDetail(event.message?.providerError)
   const duplicateExists =
-    content.length > 0 && hasEquivalentErrorMessage(next, content, { runId: event.runId, exceptId })
+    content.length > 0 &&
+    mergeEquivalentErrorDetail(next, content, providerError, { runId: event.runId, exceptId })
   return duplicateExists ? nextId : appendErrorItem(next, event, nextId)
 }
 
@@ -180,7 +182,13 @@ function applyConvertedTextError(
   if (current?.role !== 'assistant') {
     return appendErrorUnlessDuplicate(next, event, errorText, nextId)
   }
-  if (hasEquivalentErrorMessage(next, content, { runId: event.runId, exceptId: current.id })) {
+  const providerError = parseProviderErrorDetail(event.message?.providerError)
+  if (
+    mergeEquivalentErrorDetail(next, content, providerError, {
+      runId: event.runId,
+      exceptId: current.id
+    })
+  ) {
     next.splice(index, 1)
     return nextId
   }

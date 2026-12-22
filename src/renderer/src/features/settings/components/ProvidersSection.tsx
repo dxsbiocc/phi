@@ -138,7 +138,10 @@ export function ProvidersSection({
       await controller.refresh()
     } catch (cause) {
       if (refreshRevision.current === revision) {
-        showAppSnackbar(`${copy.authFailed}: ${formatUserFacingError(cause)}`, 'error')
+        showAppSnackbar(
+          `${copy.authFailed}: ${formatUserFacingError(cause, undefined, { domain: 'provider' })}`,
+          'error'
+        )
       }
     } finally {
       if (refreshRevision.current === revision) setRefreshing(false)

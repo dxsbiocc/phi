@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
+import { gatewayFailurePayload } from '../src/main/agent/engine/in-process/model-gateway'
 import {
   boundedGatewayStream,
   DEFAULT_GATEWAY_STREAM_IDLE_TIMEOUT_MS,
@@ -593,4 +594,16 @@ test('compact delta coalescing absorbs slow-consumer bursts without merging acro
   })
   assert.deepEqual(events[5], { type: 'text_delta', contentIndex: 0, delta: 'z' })
   assert.equal(events[6].type, 'done')
+})
+
+test('gatewayFailurePayload preserves 403 Model request unavailable contract while classifying other statuses', () => {
+  assert.deepEqual(gatewayFailurePayload(403), {
+    type: 'configuration_error',
+    message: 'Model request unavailable'
+  })
+  assert.equal(gatewayFailurePayload(402).type, 'billing_error')
+  assert.equal(gatewayFailurePayload(429).type, 'rate_limit_error')
+  assert.equal(gatewayFailurePayload(401).type, 'authentication_error')
+  assert.equal(gatewayFailurePayload(413).type, 'context_length_error')
+  assert.equal(gatewayFailurePayload(503).type, 'service_unavailable_error')
 })

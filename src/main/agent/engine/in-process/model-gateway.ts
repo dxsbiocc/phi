@@ -128,7 +128,7 @@ function safeDescriptor(model: RuntimeModel): SafeModelDescriptor {
       : {})
   }
 }
-function gatewayFailurePayload(status: number): {
+export function gatewayFailurePayload(status: number): {
   readonly type: string
   readonly message: string
 } {
@@ -144,8 +144,11 @@ function gatewayFailurePayload(status: number): {
   if (status === 413) {
     return { type: 'context_length_error', message: 'Model request exceeds its input limit' }
   }
-  if (status === 403 || status === 404) {
-    return { type: 'configuration_error', message: `${status} Model unavailable or forbidden` }
+  if (status === 403) {
+    return { type: 'configuration_error', message: 'Model request unavailable' }
+  }
+  if (status === 404) {
+    return { type: 'configuration_error', message: '404 Model unavailable or not found' }
   }
   if (status === 408) {
     return { type: 'timeout_error', message: '408 Model request timed out' }

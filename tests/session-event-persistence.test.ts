@@ -946,3 +946,42 @@ test('shifted thinking contentIndex in message_end persists one authoritative ev
     ]
   )
 })
+
+test('policy denial and recovery clear stale recordedFailureProviderError', () => {
+  const f = harness()
+  const currentRun = run()
+
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'error',
+        errorMessage: 'Model request failed',
+        providerError: {
+          kind: 'billing',
+          provider: 'deepseek',
+          model: 'deepseek-chat',
+          httpStatus: 402
+        }
+      }
+    }),
+    f.deps
+  )
+  assert.equal(currentRun.recordedFailureMessage, 'Model request failed')
+  assert.equal(currentRun.recordedFailureProviderError?.kind, 'billing')
+
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'tool_policy_denied',
+      toolCallId: 'tool-deny-1',
+      toolName: 'bash',
+      reason: 'Command blocked by policy'
+    }),
+    f.deps
+  )
+  assert.equal(currentRun.recordedFailureMessage, 'Command blocked by policy')
+  assert.equal(currentRun.recordedFailureProviderError, undefined)
+})

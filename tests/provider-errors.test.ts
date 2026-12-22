@@ -1,6 +1,7 @@
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { classifyProviderError } from '../src/shared/providerErrors'
 import {
   getProviderErrorDisplay,
   isProviderBillingError,
@@ -189,4 +190,19 @@ test('context length, service unavailable, and network failures get clear locali
 
   const net = getProviderErrorDisplay('fetch failed: ECONNRESET')
   assert.equal(net.title, '模型服务连接失败')
+})
+
+test('classifyProviderError requires HTTP context for numeric status codes and ignores bare prose numbers', () => {
+  assert.equal(classifyProviderError({ message: 'Loaded 500 tools' })?.kind, 'unknown')
+  assert.equal(classifyProviderError({ message: 'Port 401 already in use' })?.kind, 'unknown')
+  assert.equal(classifyProviderError({ message: 'Line 402 syntax issue' })?.kind, 'unknown')
+  assert.equal(classifyProviderError({ message: 'Item 429 skipped' })?.kind, 'unknown')
+
+  assert.equal(classifyProviderError({ message: 'HTTP 402 from gateway' })?.kind, 'billing')
+  assert.equal(
+    classifyProviderError({ message: 'Request failed with status code 429' })?.kind,
+    'rate_limit'
+  )
+  assert.equal(classifyProviderError({ message: 'Upstream failure (503)' })?.kind, 'service_unavailable')
+  assert.equal(classifyProviderError({ message: '401 Invalid token' })?.kind, 'authentication')
 })

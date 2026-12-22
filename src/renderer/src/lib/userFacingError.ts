@@ -6,6 +6,7 @@ import {
   type ProviderErrorDetail,
   type ProviderErrorKind
 } from '../../../shared/providerErrors'
+import { getUiLanguage } from './i18n'
 import { getProviderErrorDisplay, redactProviderErrorMessage } from './providerErrors'
 import { userFacingErrorCopy } from './userFacingErrorCopy'
 
@@ -79,14 +80,22 @@ function structuredProviderErrorFromCause(cause: unknown): ProviderErrorDetail |
 
 function formatStructuredProviderError(cleaned: string, structured: ProviderErrorDetail): string {
   const display = getProviderErrorDisplay(cleaned, structured)
-  const separator = /[A-Za-z]$/.test(display.title) ? ': ' : '：'
+  const separator = getUiLanguage() === 'zh-CN' ? '：' : ': '
   return `${display.title}${separator}${display.description}`
 }
 
-function matchProviderGuidance(cleaned: string): string | undefined {
+export interface FormatUserFacingErrorOptions {
+  readonly domain?: 'general' | 'provider'
+}
+
+function matchProviderGuidance(
+  cleaned: string,
+  domain: FormatUserFacingErrorOptions['domain']
+): string | undefined {
   if (isGenericProviderErrorMessage(cleaned)) {
     return getProviderErrorDisplay(cleaned).description
   }
+  if (domain !== 'provider') return undefined
   const kind = classifyProviderError({ message: cleaned })?.kind
   if (kind && TRANSLATABLE_PROVIDER_KINDS.has(kind)) {
     return getProviderErrorDisplay(cleaned).description
@@ -99,7 +108,11 @@ function matchProviderGuidance(cleaned: string): string | undefined {
  * into concise, localized, user-facing text without Electron IPC wrappers,
  * inline secrets, or raw stack/transport jargon.
  */
-export function formatUserFacingError(cause: unknown, fallback?: string): string {
+export function formatUserFacingError(
+  cause: unknown,
+  fallback?: string,
+  options?: FormatUserFacingErrorOptions
+): string {
   const defaultFallback = fallback?.trim() || userFacingErrorCopy.genericFallback
   const cleaned = redactProviderErrorMessage(stripTransportPrefixes(extractRawMessage(cause)))
   if (!cleaned) return defaultFallback
@@ -109,7 +122,7 @@ export function formatUserFacingError(cause: unknown, fallback?: string): string
     return formatStructuredProviderError(cleaned, structured)
   }
 
-  const providerGuidance = matchProviderGuidance(cleaned)
+  const providerGuidance = matchProviderGuidance(cleaned, options?.domain)
   if (providerGuidance) return providerGuidance
 
   for (const rule of SYSTEM_ERROR_RULES) {

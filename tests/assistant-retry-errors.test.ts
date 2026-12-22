@@ -5,6 +5,7 @@ import {
   createAgentEventReducerState,
   reduceAgentEventState
 } from '../src/renderer/src/lib/agentEventReducer'
+import { chatItemsFromSessionMessages } from '../src/renderer/src/lib/chatItems'
 import type { AgentEventSummary, ChatItem, ChatMessage } from '../src/renderer/src/types'
 
 function assistantError(
@@ -178,4 +179,54 @@ test('a legacy error without a timestamp is still removed by its unique text', (
   })
 
   assert.deepEqual(state.messages, [])
+})
+
+test('error deduplication enriches existing error item with more specific providerError in reducer and restore', () => {
+  const providerError = {
+    kind: 'billing' as const,
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    httpStatus: 402
+  }
+
+  let state = createAgentEventReducerState()
+  state = reduceAgentEventState(state, {
+    type: 'message_end',
+    runId: 'run-dedup',
+    message: assistantError('Model request failed', 100)
+  })
+  assert.equal(errorMessages(state.messages).length, 1)
+  assert.equal(errorMessages(state.messages)[0]?.providerError, undefined)
+
+  state = reduceAgentEventState(state, {
+    type: 'run_failed',
+    eventId: 'evt-failed',
+    runId: 'run-dedup',
+    errorMessage: 'Model request failed',
+    providerError
+  })
+  const reducedErrors = errorMessages(state.messages)
+  assert.equal(reducedErrors.length, 1)
+  assert.deepEqual(reducedErrors[0]?.providerError, providerError)
+
+  const restored = chatItemsFromSessionMessages([
+    {
+      source: 'phi',
+      type: 'run_failed',
+      eventId: 'evt-1',
+      runId: 'run-restore',
+      errorMessage: 'Model request failed'
+    },
+    {
+      source: 'phi',
+      type: 'run_failed',
+      eventId: 'evt-2',
+      runId: 'run-restore',
+      errorMessage: 'Model request failed',
+      providerError
+    }
+  ])
+  const restoredErrors = errorMessages(restored)
+  assert.equal(restoredErrors.length, 1)
+  assert.deepEqual(restoredErrors[0]?.providerError, providerError)
 })

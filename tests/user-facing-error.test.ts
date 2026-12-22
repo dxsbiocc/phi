@@ -13,9 +13,11 @@ test('formatUserFacingError strips Electron IPC wrappers and keeps domain messag
   assert.equal(formatUserFacingError(err), 'API Key 不能为空')
 })
 
-test('formatUserFacingError translates provider billing and generic gateway failures', () => {
+test('formatUserFacingError translates provider billing when domain is provider and always translates structured or generic gateway failures', () => {
   const billing = formatUserFacingError(
-    new Error('402 Insufficient Balance sk-secret-1234567890')
+    new Error('402 Insufficient Balance sk-secret-1234567890'),
+    undefined,
+    { domain: 'provider' }
   )
   assert.match(billing, /余额不足|充值/)
   assert.doesNotMatch(billing, /sk-secret/)
@@ -29,17 +31,32 @@ test('formatUserFacingError translates provider billing and generic gateway fail
     }
   })
   const zhStructured = formatUserFacingError(structured)
-  assert.match(zhStructured, /deepseek 账户余额不足/)
+  assert.match(zhStructured, /deepseek 账户余额不足：/)
   assert.doesNotMatch(zhStructured, /Model request failed/)
 
   setUiLanguage('en')
   const enStructured = formatUserFacingError(structured)
-  assert.match(enStructured, /Insufficient balance for deepseek/)
+  assert.match(enStructured, /Insufficient balance for deepseek: /)
   assert.doesNotMatch(enStructured, /Model request failed/)
 
   const generic = formatUserFacingError(new Error('Model request failed'))
   assert.match(generic, /did not complete/)
   assert.doesNotMatch(generic, /^Model request failed$/)
+})
+
+test('formatUserFacingError does not hijack non-provider app errors with provider classification', () => {
+  assert.equal(
+    formatUserFacingError(new Error('Failed to read /data/billing/report.csv')),
+    'Failed to read /data/billing/report.csv'
+  )
+  assert.equal(
+    formatUserFacingError(new Error('Port 500 already in use')),
+    'Port 500 already in use'
+  )
+  assert.equal(
+    formatUserFacingError(new Error('GitHub API returned 401 Unauthorized')),
+    'GitHub API returned 401 Unauthorized'
+  )
 })
 
 test('formatUserFacingError translates low-level network and OS errors in zh-CN and en', () => {

@@ -41,8 +41,15 @@ export interface ClassifyProviderErrorInput {
   readonly model?: unknown
 }
 
+function httpStatusPattern(codes: string): RegExp {
+  return new RegExp(
+    `(?:^|\\b(?:http|status(?:\\s+code)?|code|error|returned|response)\\s*[:=]?\\s*|[(\\[])(?:${codes})(?:\\b|[)\\]])`,
+    'im'
+  )
+}
+
 const BILLING_PATTERNS: readonly RegExp[] = [
-  /\b402\b/i,
+  httpStatusPattern('402'),
   /insufficient[\s_-]*(balance|quota|credits?|funds?)/i,
   /credit[\s_-]*balance[\s_-]*(is\s+)?too\s+low/i,
   /quota[_\s-]*exceeded/i,
@@ -56,7 +63,7 @@ const BILLING_PATTERNS: readonly RegExp[] = [
 ]
 
 const RATE_LIMIT_PATTERNS: readonly RegExp[] = [
-  /\b429\b/i,
+  httpStatusPattern('429'),
   /rate[_\s-]*limit/i,
   /too many requests/i,
   /max\s+rpm/i,
@@ -67,7 +74,7 @@ const RATE_LIMIT_PATTERNS: readonly RegExp[] = [
 ]
 
 const AUTHENTICATION_PATTERNS: readonly RegExp[] = [
-  /\b401\b/i,
+  httpStatusPattern('401'),
   /unauthorized/i,
   /invalid[\s_-]*authentication/i,
   /authentication[\s_-]*(error|failed)/i,
@@ -77,7 +84,7 @@ const AUTHENTICATION_PATTERNS: readonly RegExp[] = [
 ]
 
 const CONTEXT_LENGTH_PATTERNS: readonly RegExp[] = [
-  /\b413\b/i,
+  httpStatusPattern('413'),
   /context[_\s-]*(length|window)[\s_-]*(exceeded|too\s+long|limit)/i,
   /maximum\s+context\s+length/i,
   /too\s+many\s+tokens/i,
@@ -95,8 +102,7 @@ const CONFIGURATION_PATTERNS: readonly RegExp[] = [
   /model[_\s-]*(not[_\s-]*found|unavailable|unsupported|deprecated|disabled)/i,
   /does\s+not\s+exist/i,
   /permission\s+denied/i,
-  /\b403\b/i,
-  /\b404\b/i,
+  httpStatusPattern('403|404'),
   /provider/i,
   /api[\s_-]*key/i,
   /未配置/,
@@ -109,7 +115,7 @@ const CONFIGURATION_PATTERNS: readonly RegExp[] = [
 ]
 
 const SERVICE_UNAVAILABLE_PATTERNS: readonly RegExp[] = [
-  /\b(?:500|502|503|504|529)\b/,
+  httpStatusPattern('500|502|503|504|529'),
   /overloaded/i,
   /service\s+unavailable/i,
   /bad\s+gateway/i,
@@ -165,6 +171,21 @@ export function isProviderErrorKind(value: unknown): value is ProviderErrorKind 
 
 export function isGenericProviderErrorMessage(message: string): boolean {
   return GENERIC_ERROR_MESSAGES.has(message.trim().toLowerCase())
+}
+
+export function isMoreSpecificProviderError(
+  existing: ProviderErrorDetail | undefined,
+  incoming: ProviderErrorDetail | undefined
+): boolean {
+  if (!incoming) return false
+  if (!existing) return true
+  if (existing.kind === 'unknown' && incoming.kind !== 'unknown') return true
+  return (
+    existing.kind === incoming.kind &&
+    ((!existing.provider && Boolean(incoming.provider)) ||
+      (!existing.model && Boolean(incoming.model)) ||
+      (existing.httpStatus === undefined && incoming.httpStatus !== undefined))
+  )
 }
 
 export function parseProviderErrorDetail(value: unknown): ProviderErrorDetail | undefined {
