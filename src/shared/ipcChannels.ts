@@ -275,15 +275,18 @@ export const IPC = {
     discoverTools: 'remote:discoverTools',
     doctor: 'remote:doctor',
     listHostAvailability: 'remote:listHostAvailability',
+    listManagedEnvironments: 'remote:listManagedEnvironments',
     saveHostAvailability: 'remote:saveHostAvailability',
     installNextflow: 'remote:installNextflow',
     micromamba: 'remote:micromamba',
     micromambaProgress: 'remote:micromambaProgress',
+    removeManagedEnvironment: 'remote:removeManagedEnvironment',
     ripgrep: 'remote:ripgrep',
     ripgrepProgress: 'remote:ripgrepProgress',
     saveEnvironment: 'remote:saveEnvironment',
     saveMicromambaMirror: 'remote:saveMicromambaMirror',
-    saveRuntimeRoot: 'remote:saveRuntimeRoot'
+    saveRuntimeRoot: 'remote:saveRuntimeRoot',
+    trimManagedEnvironmentCache: 'remote:trimManagedEnvironmentCache'
   },
   remoteJupyterJobs: {
     changed: 'remoteJupyterJobs:changed',

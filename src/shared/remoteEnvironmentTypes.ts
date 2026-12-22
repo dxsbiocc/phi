@@ -25,6 +25,46 @@ export interface RemoteToolDiscoveryResult {
   skipped: boolean
 }
 
+export type RemoteManagedEnvironmentBackend = 'uv' | 'r-yaml' | 'conda'
+
+export type RemoteManagedEnvironmentState = 'ready' | 'incomplete'
+
+export interface RemoteManagedEnvironmentEntry {
+  envId: string
+  ref: string
+  baseRef: string
+  name: string
+  backend: RemoteManagedEnvironmentBackend
+  runtimeKind: 'python' | 'r'
+  prefix: string
+  state: RemoteManagedEnvironmentState
+  sizeBytes: number
+  aliases: string[]
+  packages: string[]
+  added: string[]
+  rPackages: string[]
+  sourcePackageCount: number
+  pythonVersion?: string
+}
+
+export interface RemoteManagedEnvironmentSnapshot {
+  hostProfileId: string
+  runtimeRoot: string
+  scannedAt: string
+  cacheBytes: number
+  environments: RemoteManagedEnvironmentEntry[]
+}
+
+export interface RemoteManagedEnvironmentRemoveResult {
+  removed: boolean
+  envId: string
+  bytesFreed: number
+}
+
+export interface RemoteManagedEnvironmentTrimCacheResult {
+  bytesFreed: number
+}
+
 export function remoteEnvironmentPathError(value: string, label = 'Path'): string | null {
   const path = value.trim()
   if (!path) return null

@@ -13,6 +13,11 @@ import { listSshHostAvailability, saveSshHostAvailability } from '../agent/ssh-h
 import type { SshHostAvailabilityRecord } from '../../shared/sshHostAvailability'
 import { installRemoteNextflow } from '../agent/remote-nextflow-install'
 import {
+  listRemoteManagedEnvironments,
+  removeRemoteManagedEnvironment,
+  trimRemoteManagedEnvironmentCache
+} from '../agent/remote-runtime/remote-managed-environments'
+import {
   saveRemoteEnvironmentSetting,
   saveRemoteMicromambaMirrorSetting,
   saveRemoteRuntimeRootSetting
@@ -139,6 +144,30 @@ export function registerRemoteIpc(options: RemoteIpcOptions): void {
       throw new Error('SSH 服务器档案 ID 无效')
     }
     return discoverAndSaveRemoteHostTools(hostProfileId, { force: true })
+  })
+  ipcMain.handle(IPC.remote.listManagedEnvironments, async (_, hostProfileId: unknown) => {
+    if (typeof hostProfileId !== 'string' || !hostProfileId.trim()) {
+      throw new Error('SSH 服务器档案 ID 无效')
+    }
+    return listRemoteManagedEnvironments(hostProfileId)
+  })
+  ipcMain.handle(
+    IPC.remote.removeManagedEnvironment,
+    async (_, hostProfileId: unknown, envId: unknown) => {
+      if (typeof hostProfileId !== 'string' || !hostProfileId.trim()) {
+        throw new Error('SSH 服务器档案 ID 无效')
+      }
+      if (typeof envId !== 'string' || !/^[a-f0-9]{64}$/.test(envId)) {
+        throw new Error('远程环境 ID 无效')
+      }
+      return removeRemoteManagedEnvironment(hostProfileId, envId)
+    }
+  )
+  ipcMain.handle(IPC.remote.trimManagedEnvironmentCache, async (_, hostProfileId: unknown) => {
+    if (typeof hostProfileId !== 'string' || !hostProfileId.trim()) {
+      throw new Error('SSH 服务器档案 ID 无效')
+    }
+    return trimRemoteManagedEnvironmentCache(hostProfileId)
   })
   /* eslint-enable complexity */
 }

@@ -399,5 +399,36 @@ export const remoteSetupChinese: LocalizedCopy<typeof remoteSetupEnglish> = {
   remoteTarget: (label: string) => `远程执行：${label}`,
   nextflowFound: (path: string) => `已找到 Nextflow：${path}，请保存执行模式。`,
   nextflowInstalled: (path: string) => `Nextflow 已安装到 ${path}，请保存执行模式。`,
-  submitAsClusterBatchJob: (scheduler: string) => `作为 ${scheduler} 批处理作业提交`
+  submitAsClusterBatchJob: (scheduler: string) => `作为 ${scheduler} 批处理作业提交`,
+  remoteManagedEnvironments: '远程托管环境',
+  remoteManagedEnvironmentsHelp:
+    '查看并管理此服务器上由 Phi 托管的 Python（uv）与 R（r.yaml / conda）环境。',
+  loadRemoteEnvironments: '加载环境列表',
+  refreshRemoteEnvironments: '刷新',
+  trimRemoteCache: '清理缓存',
+  remoteEnvNotLoadedYet: '点击“加载环境列表”以查看此服务器上已安装的托管环境。',
+  remoteEnvEmpty: '此服务器上尚未创建任何 Phi 托管环境。',
+  remoteEnvReady: '就绪',
+  remoteEnvIncomplete: '不完整',
+  remoteEnvPrefix: '远程路径',
+  remoteEnvAliases: '别名',
+  remoteEnvPackages: '基础包',
+  remoteEnvAddedPackages: '额外安装包',
+  remoteEnvRPackages: 'R 包',
+  remoteEnvShowDetails: '详情',
+  remoteEnvHideDetails: '收起',
+  remoteEnvRemoveTitle: (name: string) => `删除远程环境 ${name}？`,
+  remoteEnvRemoveBody: (size: string) =>
+    `此操作会删除服务器上的该环境目录（${size}）及其别名索引。后续如再次需要会自动重建。`,
+  remoteEnvRemoved: (name: string, freed: string) => `已删除 ${name}（释放 ${freed}）。`,
+  remoteEnvNotRemoved: '该远程环境已不存在。',
+  remoteCacheTrimTitle: '清理远程包缓存？',
+  remoteCacheTrimBody: (size: string) =>
+    `此操作会清理服务器运行目录下的下载缓存（uv、micromamba pkgs、tmp，共 ${size}），不会影响已创建的环境。`,
+  remoteCacheTrimmed: (freed: string) => `已清理远程缓存（释放 ${freed}）。`,
+  remoteEnvSummary: (count: number, totalSize: string, cacheSize: string) =>
+    `共 ${count} 个环境 · 占用 ${totalSize} · 缓存 ${cacheSize}`,
+  remoteEnvCancel: '取消',
+  remoteEnvConfirm: '确认',
+  remoteEnvWorking: '处理中…'
 }

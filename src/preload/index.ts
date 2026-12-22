@@ -148,6 +148,9 @@ import type {
 import type { SshHostAvailabilityRecord } from '../shared/sshHostAvailability'
 import type {
   RemoteEnvironmentSettingInput,
+  RemoteManagedEnvironmentRemoveResult,
+  RemoteManagedEnvironmentSnapshot,
+  RemoteManagedEnvironmentTrimCacheResult,
   RemoteToolDiscoveryResult,
   RemoteEnvironmentToolPaths
 } from '../shared/remoteEnvironmentTypes'
@@ -344,13 +347,7 @@ type SelectedModel = {
 
 type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 type SessionStatus =
-  | 'idle'
-  | 'queued'
-  | 'running'
-  | 'needs_approval'
-  | 'needs_input'
-  | 'failed'
-  | 'completed_unread'
+  'idle' | 'queued' | 'running' | 'needs_approval' | 'needs_input' | 'failed' | 'completed_unread'
 type UnreadKind = 'completed' | 'failed' | 'approval' | 'input'
 type LastRunOutcome = 'completed' | 'failed' | 'interrupted' | 'stopped'
 
@@ -1189,6 +1186,16 @@ type RendererAuthApi = PreloadApiBase & {
       profile: RemoteHostProfile
     }
   >
+  listRemoteManagedEnvironments: (
+    hostProfileId: string
+  ) => Promise<RemoteManagedEnvironmentSnapshot>
+  removeRemoteManagedEnvironment: (
+    hostProfileId: string,
+    envId: string
+  ) => Promise<RemoteManagedEnvironmentRemoveResult>
+  trimRemoteManagedEnvironmentCache: (
+    hostProfileId: string
+  ) => Promise<RemoteManagedEnvironmentTrimCacheResult>
   saveRemoteMicromambaMirror: (
     hostProfileId: string,
     downloadMirrorPrefix?: string
@@ -2051,6 +2058,19 @@ const api: RendererAuthApi = {
     hostProfileId: string
   ): Promise<RemoteToolDiscoveryResult & { profile: RemoteHostProfile }> =>
     ipcRenderer.invoke(IPC.remote.discoverTools, hostProfileId),
+  listRemoteManagedEnvironments: (
+    hostProfileId: string
+  ): Promise<RemoteManagedEnvironmentSnapshot> =>
+    ipcRenderer.invoke(IPC.remote.listManagedEnvironments, hostProfileId),
+  removeRemoteManagedEnvironment: (
+    hostProfileId: string,
+    envId: string
+  ): Promise<RemoteManagedEnvironmentRemoveResult> =>
+    ipcRenderer.invoke(IPC.remote.removeManagedEnvironment, hostProfileId, envId),
+  trimRemoteManagedEnvironmentCache: (
+    hostProfileId: string
+  ): Promise<RemoteManagedEnvironmentTrimCacheResult> =>
+    ipcRenderer.invoke(IPC.remote.trimManagedEnvironmentCache, hostProfileId),
   saveRemoteMicromambaMirror: (
     hostProfileId: string,
     downloadMirrorPrefix?: string

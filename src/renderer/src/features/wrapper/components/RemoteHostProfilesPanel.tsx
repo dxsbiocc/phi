@@ -45,6 +45,7 @@ import {
 import { remoteHostRows, type RemoteHostRow } from '../lib/remoteHostRows'
 import { RemoteHostDialog, type RemoteHostDraft } from './RemoteHostDialog'
 import { RemoteHostEnvironmentEditor } from './RemoteHostEnvironmentEditor'
+import { RemoteManagedEnvironmentsSection } from './RemoteManagedEnvironmentsSection'
 
 export type { RemoteHostDraft } from './RemoteHostDialog'
 
@@ -405,6 +406,14 @@ function RemoteHostDetail({
           onDiscoverTools={onDiscoverTools}
         />
       )}
+
+      <Divider />
+
+      <RemoteManagedEnvironmentsSection
+        key={`envs:${host.id}`}
+        host={host}
+        disabled={busy || checking}
+      />
     </Stack>
   )
 }

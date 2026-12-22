@@ -445,5 +445,37 @@ export const remoteSetupEnglish = {
   remoteTarget: (label: string) => `Remote execution: ${label}`,
   nextflowFound: (path: string) => `Nextflow found: ${path}. Save the execution mode.`,
   nextflowInstalled: (path: string) => `Nextflow installed to ${path}. Save the execution mode.`,
-  submitAsClusterBatchJob: (scheduler: string) => `Submit as ${scheduler} batch job`
+  submitAsClusterBatchJob: (scheduler: string) => `Submit as ${scheduler} batch job`,
+  remoteManagedEnvironments: 'Remote managed environments',
+  remoteManagedEnvironmentsHelp:
+    'Inspect and manage Phi-managed Python (uv) and R (r.yaml / conda) environments stored on this server.',
+  loadRemoteEnvironments: 'Load environments',
+  refreshRemoteEnvironments: 'Refresh',
+  trimRemoteCache: 'Trim cache',
+  remoteEnvNotLoadedYet:
+    'Click "Load environments" to inspect environments installed on this server.',
+  remoteEnvEmpty: 'No Phi-managed environments have been created on this server yet.',
+  remoteEnvReady: 'Ready',
+  remoteEnvIncomplete: 'Incomplete',
+  remoteEnvPrefix: 'Prefix',
+  remoteEnvAliases: 'Aliases',
+  remoteEnvPackages: 'Packages',
+  remoteEnvAddedPackages: 'Added packages',
+  remoteEnvRPackages: 'R packages',
+  remoteEnvShowDetails: 'Details',
+  remoteEnvHideDetails: 'Hide details',
+  remoteEnvRemoveTitle: (name: string) => `Remove remote environment ${name}?`,
+  remoteEnvRemoveBody: (size: string) =>
+    `This deletes the environment directory on the server (${size}) and clears its aliases. It will be rebuilt automatically if needed again.`,
+  remoteEnvRemoved: (name: string, freed: string) => `Removed ${name} (freed ${freed}).`,
+  remoteEnvNotRemoved: 'Remote environment was already removed.',
+  remoteCacheTrimTitle: 'Trim remote package cache?',
+  remoteCacheTrimBody: (size: string) =>
+    `This removes downloaded package caches (uv, micromamba pkgs, tmp; ${size}) under the server runtime root. Existing environments remain intact.`,
+  remoteCacheTrimmed: (freed: string) => `Trimmed remote cache (freed ${freed}).`,
+  remoteEnvSummary: (count: number, totalSize: string, cacheSize: string) =>
+    `${count} ${count === 1 ? 'environment' : 'environments'} · ${totalSize} total · Cache ${cacheSize}`,
+  remoteEnvCancel: 'Cancel',
+  remoteEnvConfirm: 'Confirm',
+  remoteEnvWorking: 'Working…'
 } as const

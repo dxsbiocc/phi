@@ -42,6 +42,9 @@ import type {
 import type { SshHostAvailabilityRecord } from '../shared/sshHostAvailability'
 import type {
   RemoteEnvironmentSettingInput,
+  RemoteManagedEnvironmentRemoveResult,
+  RemoteManagedEnvironmentSnapshot,
+  RemoteManagedEnvironmentTrimCacheResult,
   RemoteToolDiscoveryResult,
   RemoteEnvironmentToolPaths
 } from '../shared/remoteEnvironmentTypes'
@@ -1283,6 +1286,16 @@ declare global {
       discoverRemoteTools: (
         hostProfileId: string
       ) => Promise<RemoteToolDiscoveryResult & { profile: PreloadRemoteHostProfile }>
+      listRemoteManagedEnvironments: (
+        hostProfileId: string
+      ) => Promise<RemoteManagedEnvironmentSnapshot>
+      removeRemoteManagedEnvironment: (
+        hostProfileId: string,
+        envId: string
+      ) => Promise<RemoteManagedEnvironmentRemoveResult>
+      trimRemoteManagedEnvironmentCache: (
+        hostProfileId: string
+      ) => Promise<RemoteManagedEnvironmentTrimCacheResult>
       saveRemoteMicromambaMirror: (
         hostProfileId: string,
         downloadMirrorPrefix?: string
