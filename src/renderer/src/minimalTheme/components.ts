@@ -68,12 +68,14 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
       }
     },
     MuiAccordion: {
+      defaultProps: {
+        disableGutters: true
+      },
       styleOverrides: {
         root: ({ theme }) => ({
           boxShadow: 'none',
           border: `1px solid ${theme.palette.divider}`,
-          // Connected stacking: only the outer ends are rounded.
-          borderRadius: 0,
+          borderRadius: 12,
           '&:first-of-type': {
             borderTopLeftRadius: 12,
             borderTopRightRadius: 12
@@ -82,9 +84,7 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
             borderBottomLeftRadius: 12,
             borderBottomRightRadius: 12
           },
-          '&:not(:last-child)': { borderBottom: 0 },
-          '&:before': { display: 'none' },
-          '&.Mui-expanded': { margin: 0 }
+          '&:before': { display: 'none' }
         })
       }
     },
@@ -96,7 +96,11 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
           borderRadius: 'inherit',
           transition: theme.transitions.create(['background-color']),
           '&:hover': { backgroundColor: theme.palette.action.hover },
-          '&.Mui-expanded': { minHeight: 48 }
+          '&.Mui-expanded': {
+            minHeight: 48,
+            borderBottomLeftRadius: 0,
+            borderBottomRightRadius: 0
+          }
         }),
         content: {
           margin: '12px 0',
