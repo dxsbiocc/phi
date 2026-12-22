@@ -35,6 +35,7 @@ export type CurrentSessionPayload = {
   lastRunOutcome?: LastRunOutcome
   currentRunId?: string
   currentRunStartedAt?: string
+  queuePosition?: number
   lastActivityAt?: string
 }
 
@@ -122,7 +123,10 @@ function isLegacyRemoteSessionBusy(
   const legacyRemote = remote && !manifest?.kernelRuntimeRef && Boolean(manifest?.runtimeRef)
   return (
     legacyRemote &&
-    (status === 'running' || status === 'needs_approval' || status === 'needs_input')
+    (status === 'queued' ||
+      status === 'running' ||
+      status === 'needs_approval' ||
+      status === 'needs_input')
   )
 }
 

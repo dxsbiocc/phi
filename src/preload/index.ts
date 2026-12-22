@@ -344,7 +344,13 @@ type SelectedModel = {
 
 type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 type SessionStatus =
-  'idle' | 'running' | 'needs_approval' | 'needs_input' | 'failed' | 'completed_unread'
+  | 'idle'
+  | 'queued'
+  | 'running'
+  | 'needs_approval'
+  | 'needs_input'
+  | 'failed'
+  | 'completed_unread'
 type UnreadKind = 'completed' | 'failed' | 'approval' | 'input'
 type LastRunOutcome = 'completed' | 'failed' | 'interrupted' | 'stopped'
 
@@ -354,6 +360,7 @@ type SessionRuntimeState = {
   lastRunOutcome?: LastRunOutcome
   currentRunId?: string
   currentRunStartedAt?: string
+  queuePosition?: number
   lastActivityAt?: string
 }
 

@@ -100,6 +100,7 @@ export interface ProjectsIpcOptions {
       cwd?: string,
       permissionMode?: PermissionMode
     ) => Promise<unknown>
+    getQueuePosition?: (sessionId: string) => number | undefined
   }
   notebooks: {
     disposeRemoteBackend: (projectId: string) => Promise<void>
@@ -414,15 +415,20 @@ export function registerProjectsSessionsIpc(options: ProjectsIpcOptions): void {
     ) => updateProjectRemoteDefaults(id, defaults)
   )
   ipcMain.handle(IPC.projects.sessions, async (_, workingDirectory: string) =>
-    listSessions(workingDirectory)
+    listSessions(workingDirectory, { getQueuePosition: options.sessions.getQueuePosition })
   )
   ipcMain.handle(IPC.projects.sessionsById, async (_, projectId: string) => {
     const project = getProject(projectId)
     if (!project) throw new Error('项目不存在')
     if (project.location.kind === 'ssh') {
-      return listSessions(ensureRemoteProjectAnchor(project.id), { skipRuntimeSessions: true })
+      return listSessions(ensureRemoteProjectAnchor(project.id), {
+        skipRuntimeSessions: true,
+        getQueuePosition: options.sessions.getQueuePosition
+      })
     }
-    return listSessions(project.workingDirectory)
+    return listSessions(project.workingDirectory, {
+      getQueuePosition: options.sessions.getQueuePosition
+    })
   })
   ipcMain.handle(IPC.projects.newRemoteSession, async (_, projectId: string) => {
     const session = createRemoteManagedSession(projectId)

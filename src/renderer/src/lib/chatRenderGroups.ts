@@ -162,13 +162,20 @@ function itemStartedAtMs(item: ChatItem): number | null {
 }
 
 function firstRunStartedAtMs(items: ChatItem[]): number | undefined {
-  const timestamps = items
-    .filter(
-      (item): item is RunLifecycleItem => isRunLifecycleItem(item) && item.event === 'started'
-    )
+  const started = items.filter(
+    (item): item is RunLifecycleItem => isRunLifecycleItem(item) && item.event === 'started'
+  )
+  // Prefer actual execution start (non-queued run_started / run_dequeued) over queue enqueue time
+  // so queue wait time never inflates execution elapsed duration.
+  const executingTimestamps = started
+    .filter((item) => item.queued !== true)
     .map((item) => timestampMs(item.createdAt))
     .filter((value): value is number => value !== null)
-  return timestamps.length > 0 ? Math.min(...timestamps) : undefined
+  if (executingTimestamps.length > 0) return Math.min(...executingTimestamps)
+  const queuedTimestamps = started
+    .map((item) => timestampMs(item.createdAt))
+    .filter((value): value is number => value !== null)
+  return queuedTimestamps.length > 0 ? Math.min(...queuedTimestamps) : undefined
 }
 
 function lastRunTerminalAtMs(items: ChatItem[]): number | undefined {
@@ -188,6 +195,7 @@ function earliestRunStartMs(items: ChatItem[]): number | undefined {
     const createdAt = timestampMs(item.createdAt)
     if (createdAt === null) continue
     if (item.event === 'started') {
+      if (item.queued === true) continue
       timestamps.push(createdAt)
     } else if (typeof item.durationMs === 'number' && Number.isFinite(item.durationMs)) {
       timestamps.push(Math.max(0, createdAt - Math.max(0, item.durationMs)))
@@ -219,7 +227,9 @@ function turnRunTiming(items: ChatItem[]): {
     }
   }
 
-  const startedCount = lifecycleItems.filter((item) => item.event === 'started').length
+  const startedCount = lifecycleItems.filter(
+    (item) => item.event === 'started' && item.queued !== true
+  ).length
   const terminalItems = lifecycleItems.filter((item) => item.event !== 'started')
   const settled = !hasUnclosedRun && terminalItems.length > 0
   if (terminalItems.length === 0) {

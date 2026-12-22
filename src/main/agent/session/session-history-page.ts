@@ -168,6 +168,7 @@ function acceptTurnContent(event: StoredSessionEvent, turn: Turn, ids: IdRegistr
     return acceptToolEvent(event, turn, ids)
   if (event.type === 'approval_requested' || APPROVAL_DECISIONS.has(event.type))
     return acceptApprovalEvent(event, turn, ids)
+  if (event.type === 'run_dequeued') return ids.add('chat', `run-${event.eventId}`)
   if (event.type !== 'run_completed') return false
   turn.completed = true
   return (
@@ -431,7 +432,8 @@ function snapshotMatchesManifest(
       tail.started &&
       !tail.completed &&
       manifest.currentRunId === tail.runId &&
-      (manifest.status === 'running' ||
+      (manifest.status === 'queued' ||
+        manifest.status === 'running' ||
         manifest.status === 'needs_approval' ||
         manifest.status === 'needs_input')
     )

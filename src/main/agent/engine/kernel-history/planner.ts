@@ -79,6 +79,7 @@ export interface PureKernelHistoryPlanInput {
 
 function interruptedStatus(manifest: PhiSessionManifest): 'read-only' | 'unknown' {
   return manifest.lastRunOutcome === 'interrupted' ||
+    manifest.status === 'queued' ||
     manifest.status === 'running' ||
     Boolean(manifest.currentRunId)
     ? 'unknown'

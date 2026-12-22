@@ -34,6 +34,9 @@ export interface AgentEventSummary {
   eventId?: string
   createdAt?: string
   runId?: string
+  queued?: boolean
+  queuePosition?: number
+  maxActiveRuns?: number
   files?: unknown
   totalChanged?: number
   truncated?: boolean

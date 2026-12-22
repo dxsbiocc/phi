@@ -11,7 +11,7 @@ interface ForkSourceStatus {
   activePromptEntries(): Array<[string, { phiSessionId: string; cancelled?: boolean }]>
 }
 
-const RUNNING_STATUSES = new Set(['running', 'needs_approval', 'needs_input'])
+const RUNNING_STATUSES = new Set(['queued', 'running', 'needs_approval', 'needs_input'])
 
 export function forkSourceBusy(
   source: { sessionId: string; status?: string },

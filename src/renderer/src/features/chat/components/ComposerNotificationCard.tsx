@@ -434,7 +434,7 @@ export function ComposerNotificationCard({
   return (
     <Box
       ref={cardRef}
-      role="button"
+      role={item.onAction ? 'button' : 'region'}
       tabIndex={interactive ? 0 : -1}
       aria-label={`${item.title}. ${item.body}`}
       onPointerDown={onPointerDown}

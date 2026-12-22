@@ -396,7 +396,9 @@ export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEvent
     if (nextState !== state.agentEventState) state.setAgentEventState(nextState)
     state.setActiveSessionRuntimeState(nextRuntimeState)
   }
-  if (runtimeStateChanged) bumpProjectRefresh(state, targetProjectIds)
+  if (runtimeStateChanged && event.type !== 'run_queue_updated') {
+    bumpProjectRefresh(state, targetProjectIds)
+  }
   if (shouldRefreshProjectGitStatusForAgentEvent(event, deps.projectsRef.current)) {
     void deps.refreshProjects()
   }

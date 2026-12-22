@@ -13,7 +13,8 @@ import {
   createRunId,
   findPhiSessionById,
   listPhiSessions,
-  listPhiSessionsForCwd
+  listPhiSessionsForCwd,
+  readSessionEvents
 } from '../src/main/agent/session/session-store'
 
 async function withPhiDir<T>(callback: (phiDir: string) => T | Promise<T>): Promise<T> {
@@ -383,5 +384,267 @@ test('listSessions with skipRuntimeSessions returns phi-managed sessions without
     assert.equal(summaries.length, 1)
     assert.equal(summaries[0]?.phiSessionId, session.sessionId)
     assert.equal(summaries[0]?.name, 'SSH session')
+  })
+})
+
+test('queued runs report queued status, live positions, and transition to running on dequeue', async () => {
+  await withPhiDir(async () => {
+    const emitted: Array<{ sessionId: string; type: string; queued?: unknown; queuePosition?: unknown }> = []
+    const queueSnapshots: Array<Array<{ sessionId: string; queuePosition: number; maxActiveRuns: number }>> = []
+    const registry = new SessionRunnerRegistry({
+      maxActiveRuns: 1,
+      maxQueuedRuns: 4,
+      onSessionEvent: (sessionId, event) => {
+        emitted.push({
+          sessionId,
+          type: event.type,
+          queued: event.queued,
+          queuePosition: event.queuePosition
+        })
+      },
+      onQueueChanged: (entries) => {
+        queueSnapshots.push(
+          entries.map((entry) => ({
+            sessionId: entry.sessionId,
+            queuePosition: entry.queuePosition,
+            maxActiveRuns: entry.maxActiveRuns
+          }))
+        )
+      }
+    })
+
+    const gate1 = deferred()
+    const gate2 = deferred()
+    const gate3 = deferred()
+    const s1 = createTestSession('/workspace/q1')
+    const s2 = createTestSession('/workspace/q2')
+    const s3 = createTestSession('/workspace/q3')
+
+    const run1 = registry.startRun({
+      sessionId: s1,
+      runId: createRunId(),
+      execute: async () => {
+        await gate1.promise
+      }
+    })
+    const run2 = registry.startRun({
+      sessionId: s2,
+      runId: createRunId(),
+      execute: async () => {
+        await gate2.promise
+      }
+    })
+    const run3 = registry.startRun({
+      sessionId: s3,
+      runId: createRunId(),
+      execute: async () => {
+        await gate3.promise
+      }
+    })
+
+    assert.equal(run1.status, 'running')
+    assert.equal(run2.status, 'queued')
+    assert.equal(run3.status, 'queued')
+    assert.equal(findPhiSessionById(s1)?.status, 'running')
+    assert.equal(findPhiSessionById(s2)?.status, 'queued')
+    assert.equal(findPhiSessionById(s3)?.status, 'queued')
+    assert.equal(registry.getQueuePosition(s1), undefined)
+    assert.equal(registry.getQueuePosition(s2), 1)
+    assert.equal(registry.getQueuePosition(s3), 2)
+
+    const s2Start = emitted.find((e) => e.sessionId === s2 && e.type === 'run_started')
+    assert.equal(s2Start?.queued, true)
+    assert.equal(s2Start?.queuePosition, 1)
+
+    // Completing s1 dequeues s2 -> running and shifts s3 from #2 -> #1.
+    gate1.resolve()
+    await run1.done
+    assert.equal(run2.status, 'running')
+    assert.equal(findPhiSessionById(s2)?.status, 'running')
+    assert.equal(registry.getQueuePosition(s2), undefined)
+    assert.equal(registry.getQueuePosition(s3), 1)
+    assert.equal(
+      emitted.some((e) => e.sessionId === s2 && e.type === 'run_dequeued'),
+      true
+    )
+    assert.deepEqual(queueSnapshots.at(-1), [{ sessionId: s3, queuePosition: 1, maxActiveRuns: 1 }])
+
+    gate2.resolve()
+    gate3.resolve()
+    await Promise.all([run2.done, run3.done])
+    assert.equal(registry.activeCount, 0)
+    assert.equal(registry.queuedCount, 0)
+  })
+})
+
+test('queued and dequeued callbacks observe consistent registry state and setMaxActiveRuns notifies once', async () => {
+  await withPhiDir(async () => {
+    const callbackObservations: Array<{
+      event: string
+      sessionId: string
+      activeRunStatus: string | undefined
+      queuePosition: number | undefined
+    }> = []
+    let queueChangeCalls = 0
+    const registry = new SessionRunnerRegistry({
+      maxActiveRuns: 1,
+      maxQueuedRuns: 4,
+      onSessionEvent: (sessionId, event) => {
+        if (event.type === 'run_started' || event.type === 'run_dequeued') {
+          callbackObservations.push({
+            event: event.type,
+            sessionId,
+            activeRunStatus: registry.getActiveRun(sessionId)?.status,
+            queuePosition: registry.getQueuePosition(sessionId)
+          })
+        }
+      },
+      onQueueChanged: () => {
+        queueChangeCalls += 1
+      }
+    })
+
+    const gate1 = deferred()
+    const gate2 = deferred()
+    const gate3 = deferred()
+    const s1 = createTestSession('/workspace/atomic-1')
+    const s2 = createTestSession('/workspace/atomic-2')
+    const s3 = createTestSession('/workspace/atomic-3')
+
+    const r1 = registry.startRun({ sessionId: s1, runId: 'r1', execute: () => gate1.promise })
+    const r2 = registry.startRun({ sessionId: s2, runId: 'r2', execute: () => gate2.promise })
+    const r3 = registry.startRun({ sessionId: s3, runId: 'r3', execute: () => gate3.promise })
+
+    const s2QueuedObs = callbackObservations.find(
+      (obs) => obs.sessionId === s2 && obs.event === 'run_started'
+    )
+    assert.equal(s2QueuedObs?.activeRunStatus, 'queued')
+    assert.equal(s2QueuedObs?.queuePosition, 1)
+
+    // Raising maxActiveRuns from 1 -> 2 drains s2 and should fire onQueueChanged exactly once (for s3).
+    queueChangeCalls = 0
+    registry.setMaxActiveRuns(2)
+    assert.equal(queueChangeCalls, 1)
+
+    const s2DequeuedObs = callbackObservations.find(
+      (obs) => obs.sessionId === s2 && obs.event === 'run_dequeued'
+    )
+    assert.equal(s2DequeuedObs?.activeRunStatus, 'running')
+    assert.equal(s2DequeuedObs?.queuePosition, undefined)
+
+    gate1.resolve()
+    gate2.resolve()
+    gate3.resolve()
+    await Promise.all([r1.done, r2.done, r3.done])
+  })
+})
+
+test('stopAll cancels queued runs without broadcasting queue shifts or draining them', async () => {
+  await withPhiDir(async () => {
+    let queueChangeCalls = 0
+    const executed: string[] = []
+    const registry = new SessionRunnerRegistry({
+      maxActiveRuns: 1,
+      maxQueuedRuns: 4,
+      onQueueChanged: () => {
+        queueChangeCalls += 1
+      }
+    })
+
+    const gate1 = deferred()
+    const s1 = createTestSession('/workspace/stopall-1')
+    const s2 = createTestSession('/workspace/stopall-2')
+    const s3 = createTestSession('/workspace/stopall-3')
+    const s4 = createTestSession('/workspace/stopall-4')
+
+    const r1 = registry.startRun({
+      sessionId: s1,
+      runId: 'r1',
+      execute: async ({ signal }) => {
+        executed.push(s1)
+        await new Promise<void>((resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+          void gate1.promise.then(resolve)
+        })
+      }
+    })
+    const r2 = registry.startRun({
+      sessionId: s2,
+      runId: 'r2',
+      execute: async () => {
+        executed.push(s2)
+      }
+    })
+    const r3 = registry.startRun({
+      sessionId: s3,
+      runId: 'r3',
+      execute: async () => {
+        executed.push(s3)
+      }
+    })
+    const r4 = registry.startRun({
+      sessionId: s4,
+      runId: 'r4',
+      execute: async () => {
+        executed.push(s4)
+      }
+    })
+
+    // Let r1 enter execute() before stopAll() so we verify only r1 executed and queued runs never start.
+    await Promise.resolve()
+    queueChangeCalls = 0
+    registry.stopAll()
+    await Promise.all([r1.done, r2.done, r3.done, r4.done])
+
+    assert.equal(queueChangeCalls, 0)
+    assert.deepEqual(executed, [s1])
+    assert.equal(registry.activeCount, 0)
+    assert.equal(registry.queuedCount, 0)
+    const cancelledQueuedEvents = readSessionEvents(s2)
+    const cancelledTerminal = cancelledQueuedEvents.find((e) => e.type === 'run_interrupted')
+    assert.equal(cancelledTerminal?.durationMs, 0)
+  })
+})
+
+test('startRun rolls back active and queued slots if event persistence throws', async () => {
+  await withPhiDir(async () => {
+    let failNextEvent = true
+    const registry = new SessionRunnerRegistry({
+      maxActiveRuns: 1,
+      maxQueuedRuns: 4,
+      onSessionEvent: () => {
+        if (failNextEvent) {
+          failNextEvent = false
+          throw new Error('simulated event failure')
+        }
+      }
+    })
+
+    const s1 = createTestSession('/workspace/rollback-1')
+    const s2 = createTestSession('/workspace/rollback-2')
+    const gate1 = deferred()
+
+    assert.throws(
+      () => registry.startRun({ sessionId: s1, runId: 'r1-fail', execute: async () => undefined }),
+      /simulated event failure/
+    )
+    assert.equal(registry.activeCount, 0)
+    assert.equal(registry.getActiveRun(s1), null)
+
+    // Session s1 can immediately start after rollback.
+    const r1 = registry.startRun({ sessionId: s1, runId: 'r1-ok', execute: () => gate1.promise })
+    assert.equal(registry.activeCount, 1)
+
+    // Now simulate failure when queueing s2; queuedRuns must roll back cleanly.
+    failNextEvent = true
+    assert.throws(
+      () => registry.startRun({ sessionId: s2, runId: 'r2-fail', execute: async () => undefined }),
+      /simulated event failure/
+    )
+    assert.equal(registry.queuedCount, 0)
+    assert.equal(registry.getActiveRun(s2), null)
+
+    gate1.resolve()
+    await r1.done
   })
 })

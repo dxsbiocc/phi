@@ -175,6 +175,7 @@ export interface SessionsIpcOptions {
   }
   status: {
     runnerGetActiveRun: (sessionId: string) => unknown
+    runnerGetQueuePosition?: (sessionId: string) => number | undefined
     activePromptEntries: () => Array<[string, { phiSessionId: string; cancelled?: boolean }]>
     stopPromptRun: (sessionKey: string, run: unknown) => Promise<void>
     getSessionStatusPayload: (sessionKey: string, path: string | undefined, cwd: string) => object
@@ -265,7 +266,11 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
     pushSessionPolicy: (sessionId) => pushSessionToolPolicy(sessionId)
   })
 
-  ipcMain.handle(IPC.sessions.list, async () => listSessions(reads.getNoProjectTaskFolder()))
+  ipcMain.handle(IPC.sessions.list, async () =>
+    listSessions(reads.getNoProjectTaskFolder(), {
+      getQueuePosition: status.runnerGetQueuePosition
+    })
+  )
   ipcMain.handle(IPC.sessions.homeActivity, async () => getHomeActivity())
   ipcMain.handle(IPC.sessions.current, async () => reads.getCurrentSessionPayloadWithMessages())
   ipcMain.handle(IPC.sessions.historyPage, (event, value: unknown) => {

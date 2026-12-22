@@ -4251,6 +4251,10 @@ function App(): React.JSX.Element {
               historyPagingStatus?.loadingMode !== 'full'
             }
             isGenerating={currentSessionIsBusy}
+            isQueued={activeSessionRuntimeState.status === 'queued'}
+            queuePosition={activeSessionRuntimeState.queuePosition}
+            currentRunId={activeSessionRuntimeState.currentRunId}
+            maxConcurrentRuns={maxConcurrentRuns}
             currentRunStartedAt={activeSessionRuntimeState.currentRunStartedAt}
             models={availableModels}
             selectedModel={selectedModel}

@@ -90,6 +90,10 @@ type ViewProps = {
   showStopControl?: boolean
   canQueue?: boolean
   isGenerating: boolean
+  isQueued?: boolean
+  queuePosition?: number
+  currentRunId?: string
+  maxConcurrentRuns?: number
   currentRunStartedAt?: string
   models: ModelOption[]
   selectedModel: ModelOption | null
@@ -190,6 +194,10 @@ function ChatView({
   showStopControl,
   canQueue = false,
   isGenerating,
+  isQueued = false,
+  queuePosition,
+  currentRunId,
+  maxConcurrentRuns,
   currentRunStartedAt,
   models,
   selectedModel,
@@ -427,6 +435,7 @@ function ChatView({
               historyPaging={historyPaging}
               historyPrependRevision={historyPrependRevision}
               isGenerating={isGenerating}
+              queuedRun={isQueued ? { position: queuePosition } : null}
               awaitingUser={Boolean(pendingApproval) || Boolean(pendingUserInteraction)}
               currentRunStartedAt={currentRunStartedAt}
               onGoSettings={onGoSettings}
@@ -629,6 +638,11 @@ function ChatView({
               sessionScopeKey={sessionId ?? scrollResetKey ?? ''}
               contextUsage={contextUsage.usage}
               contextCompacting={contextCompacting}
+              queuedRun={
+                isQueued
+                  ? { runId: currentRunId, position: queuePosition, maxConcurrentRuns }
+                  : null
+              }
               enabled={showComposerNotifications}
               onPrefillPrompt={prefillComposerPrompt}
               onCompactContext={onCompactContext}

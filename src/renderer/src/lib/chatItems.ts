@@ -269,13 +269,14 @@ export function runLifecycleItemFromPhiTimelineEvent(event: {
   type?: string
   eventId?: string
   runId?: string
+  queued?: unknown
   createdAt?: string
   durationMs?: unknown
 }): RunLifecycleItem | null {
   if (typeof event.createdAt !== 'string') return null
 
   const lifecycleEvent =
-    event.type === 'run_started'
+    event.type === 'run_started' || event.type === 'run_dequeued'
       ? 'started'
       : event.type === 'run_completed'
         ? 'completed'
@@ -291,6 +292,7 @@ export function runLifecycleItemFromPhiTimelineEvent(event: {
     role: 'run',
     event: lifecycleEvent,
     ...(typeof event.runId === 'string' ? { runId: event.runId } : {}),
+    ...(event.type === 'run_started' && event.queued === true ? { queued: true } : {}),
     createdAt: event.createdAt,
     ...(typeof event.durationMs === 'number' && Number.isFinite(event.durationMs)
       ? { durationMs: Math.max(0, event.durationMs) }
@@ -304,6 +306,7 @@ type RestoredSessionMessage = {
   type?: string
   eventId?: string
   runId?: string
+  queued?: unknown
   approvalId?: string
   phiSessionId?: string
   sessionId?: string

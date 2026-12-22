@@ -116,6 +116,7 @@ function extractLatestTurnSummary(messages: ChatTranscriptSource): LatestTurnSum
       completedAtMs = maxTimestampMs(completedAtMs, item.completedAt ?? item.createdAt)
     } else if (item.role === 'run') {
       if (item.event === 'interrupted') interrupted = true
+      else if (item.event === 'completed') interrupted = false
       completedAtMs = maxTimestampMs(completedAtMs, item.createdAt)
     }
   }

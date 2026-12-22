@@ -23,7 +23,9 @@ export function homeResourceIcons(
 function continuationPriority(session: SessionSummary): number {
   if (session.status === 'needs_approval' || session.status === 'needs_input') return 3
   if (session.status === 'failed') return 2
-  if (session.status === 'running' || session.backgroundRunning) return 1
+  if (session.status === 'running' || session.status === 'queued' || session.backgroundRunning) {
+    return 1
+  }
   return 0
 }
 

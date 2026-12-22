@@ -4,6 +4,7 @@ export function sessionStatusIsBusy(
   session: Pick<SessionRuntimeState, 'status'> | null | undefined
 ): boolean {
   return (
+    session?.status === 'queued' ||
     session?.status === 'running' ||
     session?.status === 'needs_approval' ||
     session?.status === 'needs_input'
@@ -17,12 +18,14 @@ export function idleSessionRuntimeState(): SessionRuntimeState {
 export function sessionRuntimeStateFrom(
   input: Partial<SessionRuntimeState> | null | undefined
 ): SessionRuntimeState {
+  const status = input?.status ?? 'idle'
   return {
-    status: input?.status ?? 'idle',
+    status,
     unreadKind: input?.unreadKind ?? null,
     lastRunOutcome: input?.lastRunOutcome,
     currentRunId: input?.currentRunId,
     currentRunStartedAt: input?.currentRunStartedAt,
+    queuePosition: status === 'queued' ? input?.queuePosition : undefined,
     lastActivityAt: input?.lastActivityAt
   }
 }
@@ -69,16 +72,36 @@ export function mergeSessionRuntimeState(
   if (!previous) return next
 
   const current = sessionRuntimeStateFrom(previous)
+  const sameRun =
+    !current.currentRunId || !next.currentRunId || current.currentRunId === next.currentRunId
   if (
     options.preserveBusy !== false &&
     sessionRuntimeStateIsBusy(current) &&
     !sessionRuntimeStateIsBusy(next)
   ) {
-    const sameRun =
-      !current.currentRunId || !next.currentRunId || current.currentRunId === next.currentRunId
     if (sameRun && !sessionRuntimeStateHasTerminalSignal(next)) {
       return current
     }
+  }
+  // Never let a stale queued snapshot regress a run that has already dequeued into execution.
+  if (
+    options.preserveBusy !== false &&
+    sameRun &&
+    current.status !== 'queued' &&
+    sessionRuntimeStateIsBusy(current) &&
+    next.status === 'queued'
+  ) {
+    return current
+  }
+  // Preserve live queue position when a persisted refresh omits the in-memory rank for the same run.
+  if (
+    sameRun &&
+    current.status === 'queued' &&
+    next.status === 'queued' &&
+    next.queuePosition === undefined &&
+    current.queuePosition !== undefined
+  ) {
+    return { ...next, queuePosition: current.queuePosition }
   }
 
   return next
@@ -96,6 +119,7 @@ export function sessionRuntimeStatesEqual(
     left.lastRunOutcome === right.lastRunOutcome &&
     left.currentRunId === right.currentRunId &&
     left.currentRunStartedAt === right.currentRunStartedAt &&
+    left.queuePosition === right.queuePosition &&
     left.lastActivityAt === right.lastActivityAt
   )
 }
@@ -140,6 +164,22 @@ export function reduceSessionRuntimeState(
   const runId = typeof event.runId === 'string' ? event.runId : previous.currentRunId
 
   if (event.type === 'run_started') {
+    const isQueued = event.queued === true
+    const queuePosition =
+      isQueued && typeof event.queuePosition === 'number' && Number.isFinite(event.queuePosition)
+        ? event.queuePosition
+        : undefined
+    return {
+      status: isQueued ? 'queued' : 'running',
+      unreadKind: null,
+      currentRunId: runId,
+      currentRunStartedAt: timestamp,
+      ...(queuePosition !== undefined ? { queuePosition } : {}),
+      lastActivityAt: timestamp
+    }
+  }
+
+  if (event.type === 'run_dequeued') {
     return {
       status: 'running',
       unreadKind: null,
@@ -149,9 +189,30 @@ export function reduceSessionRuntimeState(
     }
   }
 
+  if (event.type === 'run_queue_updated') {
+    if (
+      previous.status === 'queued' &&
+      (!runId || !previous.currentRunId || previous.currentRunId === runId) &&
+      typeof event.queuePosition === 'number' &&
+      Number.isFinite(event.queuePosition)
+    ) {
+      return {
+        ...previous,
+        queuePosition: event.queuePosition
+      }
+    }
+    return previous
+  }
+
   const waitState = WAIT_EVENT_STATES[event.type]
   if (waitState) {
-    return { ...previous, ...waitState, currentRunId: runId, lastActivityAt: timestamp }
+    return {
+      ...previous,
+      ...waitState,
+      queuePosition: undefined,
+      currentRunId: runId,
+      lastActivityAt: timestamp
+    }
   }
 
   if (RUNNING_RESUME_EVENTS.has(event.type)) {
@@ -159,6 +220,7 @@ export function reduceSessionRuntimeState(
       ...previous,
       status: 'running',
       unreadKind: null,
+      queuePosition: undefined,
       currentRunId: runId,
       lastActivityAt: timestamp
     }

@@ -40,7 +40,9 @@ export interface CurrentSessionPayloadDeps<
   sessionKeys: Pick<SessionKeyRegistry, 'phiSessionIdFor'>
   lifecycles: Pick<SessionLifecycleRegistry<TSessionResult>, 'forKey'>
   promptRuns: Pick<PromptRunRegistry<TPromptRun>, 'activeRun'>
-  runners: Pick<SessionRunnerRegistry, 'getActiveRun'>
+  runners: Pick<SessionRunnerRegistry, 'getActiveRun'> & {
+    getQueuePosition?: SessionRunnerRegistry['getQueuePosition']
+  }
   sessionResolution: Pick<
     SessionResolution,
     'findPhiManifestForSession' | 'resolveSessionPermissionMode'
@@ -55,6 +57,7 @@ type SessionStatusPayload = Pick<
   | 'lastRunOutcome'
   | 'currentRunId'
   | 'currentRunStartedAt'
+  | 'queuePosition'
   | 'lastActivityAt'
 >
 
@@ -79,6 +82,10 @@ function sessionStatusPayload<TSessionResult, TPromptRun extends CurrentSessionP
   const promptRun = deps.promptRuns.activeRun(sessionKey)
   const activeRun = promptRun ? deps.runners.getActiveRun(promptRun.phiSessionId) : null
   if (activeRun) {
+    const queuePosition =
+      activeRun.status === 'queued'
+        ? deps.runners.getQueuePosition?.(activeRun.sessionId)
+        : undefined
     return {
       status: activeRun.status,
       unreadKind:
@@ -88,7 +95,8 @@ function sessionStatusPayload<TSessionResult, TPromptRun extends CurrentSessionP
             ? 'input'
             : null,
       currentRunId: activeRun.runId,
-      currentRunStartedAt: activeRun.startedAt
+      currentRunStartedAt: activeRun.startedAt,
+      ...(queuePosition !== undefined ? { queuePosition } : {})
     }
   }
   const manifest = deps.sessionResolution.findPhiManifestForSession(sessionKey, path, cwd)
@@ -99,12 +107,15 @@ function sessionStatusPayload<TSessionResult, TPromptRun extends CurrentSessionP
     return { status: 'running', unreadKind: null, currentRunId: promptRun.runId }
   }
   if (manifest) {
+    const queuePosition =
+      manifest.status === 'queued' ? deps.runners.getQueuePosition?.(manifest.sessionId) : undefined
     return {
       status: manifest.status,
       unreadKind: manifest.unreadKind,
       lastRunOutcome: manifest.lastRunOutcome,
       currentRunId: manifest.currentRunId,
       currentRunStartedAt: manifest.currentRunStartedAt,
+      ...(queuePosition !== undefined ? { queuePosition } : {}),
       lastActivityAt: manifest.lastActivityAt
     }
   }

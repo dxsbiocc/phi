@@ -60,6 +60,7 @@ export interface SessionSummary {
   lastRunOutcome?: LastRunOutcome
   currentRunId?: string
   currentRunStartedAt?: string
+  queuePosition?: number
   lastActivityAt?: string
   runtimeRecoveryError?: RuntimeRecoveryDiagnostic
   legacyRemoteSession?: boolean
@@ -92,8 +93,13 @@ function firstUserMessageFromManifest(manifest: PhiSessionManifest): string {
   return sessionDisplayTitleFromManifest(manifest)
 }
 
-function phiOnlySummary(manifest: PhiSessionManifest): SessionSummary {
+function phiOnlySummary(
+  manifest: PhiSessionManifest,
+  getQueuePosition?: (sessionId: string) => number | undefined
+): SessionSummary {
   const firstMessage = firstUserMessageFromManifest(manifest)
+  const queuePosition =
+    manifest.status === 'queued' ? getQueuePosition?.(manifest.sessionId) : undefined
   return {
     path: summaryPathForManifest(manifest),
     id: manifest.sessionId,
@@ -108,6 +114,7 @@ function phiOnlySummary(manifest: PhiSessionManifest): SessionSummary {
     lastRunOutcome: manifest.lastRunOutcome,
     currentRunId: manifest.currentRunId,
     currentRunStartedAt: manifest.currentRunStartedAt,
+    ...(queuePosition !== undefined ? { queuePosition } : {}),
     lastActivityAt: manifest.lastActivityAt,
     ...(isLegacyRemoteSession(manifest) ? { legacyRemoteSession: true } : {}),
     ...(manifest.runtimeRecoveryError
@@ -154,9 +161,10 @@ function runtimeManifestGroups(
 }
 
 function statusPriority(manifest: PhiSessionManifest): number {
-  if (manifest.status === 'needs_approval' || manifest.unreadKind === 'approval') return 5
-  if (manifest.status === 'needs_input' || manifest.unreadKind === 'input') return 5
-  if (manifest.status === 'running') return 4
+  if (manifest.status === 'needs_approval' || manifest.unreadKind === 'approval') return 6
+  if (manifest.status === 'needs_input' || manifest.unreadKind === 'input') return 6
+  if (manifest.status === 'running') return 5
+  if (manifest.status === 'queued') return 4
   if (manifest.status === 'failed' || manifest.unreadKind === 'failed') return 3
   if (manifest.status === 'completed_unread' || manifest.unreadKind === 'completed') return 2
   return 1
@@ -185,7 +193,8 @@ function latestActivityAt(manifests: PhiSessionManifest[]): string | undefined {
 export function mergePhiSessionState(
   infos: SessionInfo[],
   manifests: PhiSessionManifest[],
-  cwd: string
+  cwd: string,
+  getQueuePosition?: (sessionId: string) => number | undefined
 ): SessionSummary[] {
   const linkedManifests = manifests
   const manifestsByRuntimePath = runtimeManifestGroups(linkedManifests, cwd)
@@ -200,6 +209,8 @@ export function mergePhiSessionState(
     const latestActivity = latestActivityAt(runtimeManifests) ?? manifest.lastActivityAt
     const created = earliestCreatedAt(runtimeManifests) ?? manifest.createdAt
     const firstMessage = firstUserMessageFromManifest(manifest) || summary.firstMessage
+    const queuePosition =
+      manifest.status === 'queued' ? getQueuePosition?.(manifest.sessionId) : undefined
     return [
       {
         ...summary,
@@ -214,6 +225,7 @@ export function mergePhiSessionState(
         lastRunOutcome: manifest.lastRunOutcome,
         currentRunId: manifest.currentRunId,
         currentRunStartedAt: manifest.currentRunStartedAt,
+        ...(queuePosition !== undefined ? { queuePosition } : {}),
         lastActivityAt: latestActivity,
         modified: latestActivity > summary.modified ? latestActivity : summary.modified,
         ...(isLegacyRemoteSession(manifest) ? { legacyRemoteSession: true } : {})
@@ -232,7 +244,7 @@ export function mergePhiSessionState(
         !runtimeManifestIds.has(manifest.sessionId) &&
         !isEmptyUnnamedManifest(manifest)
     )
-    .map(phiOnlySummary)
+    .map((manifest) => phiOnlySummary(manifest, getQueuePosition))
 
   return [...runtimeSummaries, ...phiOnlySummaries].sort((a, b) =>
     b.created.localeCompare(a.created)
@@ -241,14 +253,17 @@ export function mergePhiSessionState(
 
 export async function listSessions(
   cwd: string = WORKSPACE_DIR,
-  options?: { readonly skipRuntimeSessions?: boolean }
+  options?: {
+    readonly skipRuntimeSessions?: boolean
+    readonly getQueuePosition?: (sessionId: string) => number | undefined
+  }
 ): Promise<SessionSummary[]> {
   ensureDirExists(cwd)
   const phiManifests = listPhiSessionsForCwd(cwd)
   const needsRuntimeScan =
     !options?.skipRuntimeSessions || phiManifests.some(requiresRuntimeSessionEntry)
   const infos = needsRuntimeScan ? await listRuntimeSessions(cwd) : []
-  return mergePhiSessionState(infos, phiManifests, cwd)
+  return mergePhiSessionState(infos, phiManifests, cwd, options?.getQueuePosition)
 }
 
 export function acknowledgeSession(path: string, cwd: string): SessionSummary | null {

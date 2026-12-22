@@ -132,6 +132,7 @@ export async function exportPhiSession(
   // A full export must include server journal/blobs; offline Phi timeline alone is incomplete.
   assertLocalRuntimeAccess(manifest)
   if (
+    manifest.status === 'queued' ||
     manifest.status === 'running' ||
     manifest.status === 'needs_approval' ||
     manifest.status === 'needs_input' ||
@@ -164,6 +165,7 @@ export async function exportPhiSession(
       before.size !== after.size ||
       before.mtimeMs !== after.mtimeMs ||
       latest?.updatedAt !== manifest.updatedAt ||
+      latest.status === 'queued' ||
       latest.status === 'running' ||
       latest.status === 'needs_approval' ||
       latest.status === 'needs_input'

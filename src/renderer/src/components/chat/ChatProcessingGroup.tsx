@@ -9,6 +9,7 @@ import ToolGroupCard from '../ToolGroupCard'
 import { WrapperPlanCard } from '../../features/wrapper/components/WrapperPlanCard'
 import { WorkspaceChangesCard } from '../../features/chat/components/WorkspaceChangesCard'
 import { MetaBallsLoader } from '../../features/chat/components/MetaBallsLoader'
+import { SessionBeaconDot } from '../SessionBeaconDot'
 import { PresentedFilesCard } from '../../features/chat/components/PresentedFilesCard'
 import { UiBlocksCard } from '../../features/chat/components/UiBlocks/UiBlocksCard'
 import type { PlanRunState, PlanRunTimelineStepSnapshot } from '../../../../shared/planRunTypes'
@@ -60,6 +61,9 @@ export type ChatProcessingGroupProps = {
   onContentResize?: ChatContentResizeHandler
   cwd?: string
   isActive?: boolean
+  /** The active run is waiting in the concurrency queue instead of executing yet. */
+  queued?: boolean
+  queuePosition?: number
   /** Distinguishes a nested processing fold from its enclosing turn fold for persisted state. */
   nested?: boolean
   /** The turn this fold summarizes ended with a run failure instead of a result. */
@@ -112,6 +116,8 @@ function processingGroupPropsEqual(
     prev.onOpenWebUrl === next.onOpenWebUrl &&
     prev.cwd === next.cwd &&
     prev.isActive === next.isActive &&
+    prev.queued === next.queued &&
+    prev.queuePosition === next.queuePosition &&
     prev.nested === next.nested &&
     prev.failed === next.failed &&
     prev.settled === next.settled &&
@@ -134,6 +140,8 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   onContentResize,
   cwd = '',
   isActive = false,
+  queued = false,
+  queuePosition,
   nested = false,
   failed: runFailed = false,
   settled = false,
@@ -172,37 +180,51 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   const groupedItems = groupProcessingItems(items)
   const runningThinkingId = isActive && items.at(-1)?.role === 'thinking' ? items.at(-1)?.id : null
   const status = processingGroupStatus(items, isActive, { settled })
+  const isQueuedActive = isActive && queued
+  const isCollapsible = !(isQueuedActive && groupedItems.length === 0)
   const isProcessingActive = status === 'running'
-  const nowMs = useWallClockNow(isProcessingActive)
+  const nowMs = useWallClockNow(isProcessingActive && !isQueuedActive)
   // The turn lifecycle decides failure. An error card inside the fold (for example a denied
   // approval) is a per-tool-call result and must not relabel a completed run as interrupted.
   const failed = !isProcessingActive && runFailed
-  const summary = processingStatusText({
-    items,
-    isActive: isProcessingActive,
-    failed,
-    nowMs,
-    fallbackStartedAtMs,
-    startedAtMs,
-    completedAtMs,
-    durationMs
-  })
+  const summary = isQueuedActive
+    ? typeof queuePosition === 'number'
+      ? chatCopy.queuedWaitingPosition(queuePosition)
+      : chatCopy.queuedWaiting
+    : processingStatusText({
+        items,
+        isActive: isProcessingActive,
+        failed,
+        nowMs,
+        fallbackStartedAtMs,
+        startedAtMs,
+        completedAtMs,
+        durationMs
+      })
 
   return (
     <Box sx={{ alignSelf: 'stretch', minWidth: 0 }}>
       <Box
-        role="button"
-        tabIndex={0}
-        onClick={toggle}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault()
-            toggle()
-          }
-        }}
-        aria-expanded={expanded}
+        role={isCollapsible ? 'button' : 'status'}
+        tabIndex={isCollapsible ? 0 : undefined}
+        onClick={isCollapsible ? toggle : undefined}
+        onKeyDown={
+          isCollapsible
+            ? (event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  toggle()
+                }
+              }
+            : undefined
+        }
+        aria-expanded={isCollapsible ? expanded : undefined}
         aria-label={
-          expanded ? chatCopy.collapseProcessingDetails : chatCopy.expandProcessingDetails
+          isCollapsible
+            ? expanded
+              ? chatCopy.collapseProcessingDetails
+              : chatCopy.expandProcessingDetails
+            : undefined
         }
         sx={{
           display: 'flex',
@@ -212,16 +234,24 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
           py: 0.5,
           px: 0.5,
           borderRadius: 1,
-          cursor: 'pointer',
+          cursor: isCollapsible ? 'pointer' : 'default',
           color: 'text.secondary',
           transition: 'color 150ms',
-          '&:hover': { color: 'text.primary' },
-          '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
+          ...(isCollapsible
+            ? {
+                '&:hover': { color: 'text.primary' },
+                '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
+              }
+            : {})
         }}
       >
         {status ? (
           <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
-            {isActive && isProcessingActive ? (
+            {isQueuedActive ? (
+              <Box sx={{ width: 20, height: 20, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <SessionBeaconDot kind="queued" sizePx={9} slot="chat-queued-beacon" />
+              </Box>
+            ) : isActive && isProcessingActive ? (
               <MetaBallsLoader size={30} />
             ) : (
               <StatusIndicator status={status} />
@@ -231,15 +261,17 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
         <Typography component="span" variant="body2" noWrap sx={{ flex: '0 1 auto', minWidth: 0 }}>
           {summary}
         </Typography>
-        <ChevronRightIcon
-          data-phi-outer-fold-chevron="true"
-          sx={{
-            fontSize: 16,
-            flexShrink: 0,
-            transition: 'transform 150ms',
-            transform: expanded ? 'rotate(90deg)' : 'none'
-          }}
-        />
+        {isCollapsible ? (
+          <ChevronRightIcon
+            data-phi-outer-fold-chevron="true"
+            sx={{
+              fontSize: 16,
+              flexShrink: 0,
+              transition: 'transform 150ms',
+              transform: expanded ? 'rotate(90deg)' : 'none'
+            }}
+          />
+        ) : null}
       </Box>
       <Collapse
         in={expanded}

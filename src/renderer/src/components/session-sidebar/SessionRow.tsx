@@ -88,6 +88,11 @@ function formatElapsedTime(iso: string, nowMs = Date.now()): string {
 function sessionStatusLabel(session: SessionSummary): string | null {
   if (session.status === 'needs_approval') return navigationCopy.permissionRequested
   if (session.status === 'needs_input') return navigationCopy.awaitingInput
+  if (session.status === 'queued') {
+    return typeof session.queuePosition === 'number'
+      ? navigationCopy.queuedPosition(session.queuePosition)
+      : navigationCopy.queued
+  }
   if (session.status === 'running') return navigationCopy.running
   if (session.backgroundRunning) return navigationCopy.backgroundRunning
   if (session.status === 'failed' || session.unreadKind === 'failed') return navigationCopy.failed
@@ -99,6 +104,7 @@ function sessionStatusLabel(session: SessionSummary): string | null {
 function sessionStatusColor(session: SessionSummary): string {
   if (session.status === 'needs_approval') return 'warning.main'
   if (session.status === 'needs_input') return 'warning.main'
+  if (session.status === 'queued') return 'text.secondary'
   if (session.status === 'running' || session.backgroundRunning) return 'info.main'
   if (session.status === 'failed' || session.unreadKind === 'failed') return 'error.main'
   if (session.status === 'completed_unread' || session.unreadKind === 'completed') {
@@ -195,6 +201,7 @@ function sessionRuntimeStatesMatch(
     left.lastRunOutcome === right.lastRunOutcome &&
     left.currentRunId === right.currentRunId &&
     left.currentRunStartedAt === right.currentRunStartedAt &&
+    left.queuePosition === right.queuePosition &&
     left.lastActivityAt === right.lastActivityAt
   )
 }
@@ -300,6 +307,7 @@ export const SessionRow = memo(function SessionRow({
 
   const interactionOpen = menuAnchor !== null || renameOpen
   const exportDisabled =
+    displaySession.status === 'queued' ||
     displaySession.status === 'running' ||
     displaySession.status === 'needs_approval' ||
     displaySession.status === 'needs_input'

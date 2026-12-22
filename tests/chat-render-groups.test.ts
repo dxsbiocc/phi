@@ -1388,3 +1388,67 @@ test('settled main-chat turns ignore dangling running foreground agent execution
     )
   }
 })
+
+test('dequeued run excludes queue wait time from processing group start time', () => {
+  const groups = groupMessages(
+    [
+      { id: 'user-1', role: 'user', content: 'run queued analysis' },
+      {
+        id: 'run-q-start',
+        role: 'run',
+        event: 'started',
+        queued: true,
+        runId: 'run-q',
+        createdAt: '2026-12-22T00:00:00.000Z'
+      },
+      {
+        id: 'run-q-dequeued',
+        role: 'run',
+        event: 'started',
+        runId: 'run-q',
+        createdAt: '2026-12-22T00:05:00.000Z'
+      }
+    ],
+    { activeRun: true }
+  )
+
+  const processing = groups.find((group) => group.kind === 'processing-group')
+  assert.equal(processing?.kind, 'processing-group')
+  assert.equal(
+    processing?.kind === 'processing-group' ? processing.startedAtMs : undefined,
+    Date.parse('2026-12-22T00:05:00.000Z')
+  )
+
+  const completedGroups = groupMessages([
+    { id: 'user-1', role: 'user', content: 'run queued analysis' },
+    {
+      id: 'run-q-start',
+      role: 'run',
+      event: 'started',
+      queued: true,
+      runId: 'run-q',
+      createdAt: '2026-12-22T00:00:00.000Z'
+    },
+    {
+      id: 'run-q-dequeued',
+      role: 'run',
+      event: 'started',
+      runId: 'run-q',
+      createdAt: '2026-12-22T00:05:00.000Z'
+    },
+    {
+      id: 'run-q-done',
+      role: 'run',
+      event: 'completed',
+      runId: 'run-q',
+      createdAt: '2026-12-22T00:05:12.000Z',
+      durationMs: 12_000
+    }
+  ])
+  const completedProcessing = completedGroups.find((group) => group.kind === 'processing-group')
+  assert.equal(completedProcessing?.kind, 'processing-group')
+  assert.equal(
+    completedProcessing?.kind === 'processing-group' ? completedProcessing.durationMs : undefined,
+    12_000
+  )
+})

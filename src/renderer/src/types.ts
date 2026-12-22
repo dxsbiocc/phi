@@ -345,6 +345,7 @@ export interface RunLifecycleItem {
   role: 'run'
   event: 'started' | 'completed' | 'failed' | 'interrupted'
   runId?: string
+  queued?: boolean
   createdAt?: string
   durationMs?: number
 }

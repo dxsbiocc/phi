@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 
 import type { ContextUsageSnapshot } from '../../../../../shared/contextUsageTypes'
 import { PhiIcons } from '../../../icons'
@@ -199,12 +199,22 @@ function buildNotificationItem(
 function buildQueuedRunItem(args: {
   queuedRun: QueuedRunNotice
   sessionScopeKey: string
-  dismissedQueuedKeys: Set<string>
+  dismissedQueuedRunKeys: Set<string>
+  dismissedFallbackScope: string | null
   onOpenSettings?: () => void
-  onDismiss: (key: string) => void
+  onDismiss: (runKey: string | null, scopeKey: string) => void
 }): ComposerNotificationItem | null {
-  const queuedKey = `${args.sessionScopeKey}:queued:${args.queuedRun.runId ?? 'active'}`
-  if (args.dismissedQueuedKeys.has(queuedKey)) return null
+  const runKey = args.queuedRun.runId
+    ? `${args.sessionScopeKey}:queued:${args.queuedRun.runId}`
+    : null
+  if (
+    runKey
+      ? args.dismissedQueuedRunKeys.has(runKey)
+      : args.dismissedFallbackScope === args.sessionScopeKey
+  ) {
+    return null
+  }
+  const queuedKey = runKey ?? `${args.sessionScopeKey}:queued:active`
   const title =
     typeof args.queuedRun.maxConcurrentRuns === 'number'
       ? notificationsCopy.queueTitleWithLimit(
@@ -221,7 +231,7 @@ function buildQueuedRunItem(args: {
     icon: <QueueIcon fontSize="small" />,
     dismissLabel: notificationsCopy.queueDismiss,
     ...(args.onOpenSettings ? { onAction: args.onOpenSettings } : {}),
-    onDismiss: () => args.onDismiss(queuedKey)
+    onDismiss: () => args.onDismiss(runKey, args.sessionScopeKey)
   }
 }
 
@@ -241,23 +251,21 @@ export function ChatComposerNotifications({
   const [dismissedKeys, setDismissedKeys] = useState<Set<string>>(() =>
     readDismissedComposerNotificationKeys()
   )
-  const [dismissedQueuedKeys, setDismissedQueuedKeys] = useState<Set<string>>(() => new Set())
+  const [dismissedQueuedRunKeys, setDismissedQueuedRunKeys] = useState<Set<string>>(() => new Set())
+  const [dismissedFallbackScope, setDismissedFallbackScope] = useState<string | null>(null)
+  if (!queuedRun && dismissedFallbackScope !== null) {
+    setDismissedFallbackScope(null)
+  }
   const dismissKey = useCallback((key: string) => {
     setDismissedKeys(persistDismissedComposerNotificationKey(key))
   }, [])
-  const dismissQueuedKey = useCallback((key: string) => {
-    setDismissedQueuedKeys((prev) => new Set(prev).add(key))
+  const dismissQueued = useCallback((runKey: string | null, scopeKey: string) => {
+    if (runKey) {
+      setDismissedQueuedRunKeys((prev) => new Set(prev).add(runKey))
+    } else {
+      setDismissedFallbackScope(scopeKey)
+    }
   }, [])
-  useEffect(() => {
-    if (queuedRun) return
-    const fallbackKey = `${sessionScopeKey}:queued:active`
-    setDismissedQueuedKeys((prev) => {
-      if (!prev.has(fallbackKey)) return prev
-      const next = new Set(prev)
-      next.delete(fallbackKey)
-      return next
-    })
-  }, [queuedRun, sessionScopeKey])
 
   const ctxPercent = contextUsage?.percent
   const ctxTokens = contextUsage?.tokens
@@ -282,9 +290,10 @@ export function ChatComposerNotifications({
     const queuedItem = buildQueuedRunItem({
       queuedRun,
       sessionScopeKey,
-      dismissedQueuedKeys,
+      dismissedQueuedRunKeys,
+      dismissedFallbackScope,
       onOpenSettings,
-      onDismiss: dismissQueuedKey
+      onDismiss: dismissQueued
     })
     if (queuedItem) items.push(queuedItem)
   }

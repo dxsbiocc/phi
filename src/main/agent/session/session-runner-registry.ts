@@ -57,12 +57,13 @@ export interface SessionRun {
   readonly signal: AbortSignal
   readonly startedAt: string
   readonly done: Promise<void>
-  status: Extract<SessionStatus, 'running' | 'needs_approval' | 'needs_input'>
+  status: Extract<SessionStatus, 'queued' | 'running' | 'needs_approval' | 'needs_input'>
   outcome?: LastRunOutcome
 }
 
 interface MutableSessionRun extends SessionRun {
   controller: AbortController
+  startedAt: string
   startedAtMs: number
   done: Promise<void>
 }
@@ -77,11 +78,31 @@ interface RunApprovalState {
   mainPending: Set<string>
 }
 
+export interface QueuedRunPosition {
+  readonly sessionId: string
+  readonly runId: string
+  readonly queuePosition: number
+  readonly maxActiveRuns: number
+}
+
+export function queuedRunUpdatedEvent(entry: QueuedRunPosition): StoredSessionEvent {
+  return {
+    eventId: `queue-${entry.runId}-${entry.queuePosition}-${entry.maxActiveRuns}`,
+    sessionId: entry.sessionId,
+    type: 'run_queue_updated',
+    runId: entry.runId,
+    queuePosition: entry.queuePosition,
+    maxActiveRuns: entry.maxActiveRuns,
+    createdAt: new Date().toISOString()
+  }
+}
+
 export interface SessionRunnerRegistryOptions {
   maxActiveRuns?: number
   maxQueuedRuns?: number
   remoteDeploymentProgressIntervalMs?: number
   onSessionEvent?: (sessionId: string, event: StoredSessionEvent) => void
+  onQueueChanged?: (entries: readonly QueuedRunPosition[]) => void
   onRunSettled?: (sessionId: string) => void
 }
 
@@ -142,6 +163,7 @@ export class SessionRunnerRegistry {
   private readonly approvalStates = new WeakMap<SessionRun, RunApprovalState>()
   private readonly deploymentProgress: RemoteDeploymentProgressThrottle<SessionRun>
   private readonly onSessionEvent?: (sessionId: string, event: StoredSessionEvent) => void
+  private readonly onQueueChanged?: (entries: readonly QueuedRunPosition[]) => void
   private readonly onRunSettled?: (sessionId: string) => void
 
   constructor(options: SessionRunnerRegistryOptions = {}) {
@@ -151,6 +173,7 @@ export class SessionRunnerRegistry {
       intervalMs: options.remoteDeploymentProgressIntervalMs
     })
     this.onSessionEvent = options.onSessionEvent
+    this.onQueueChanged = options.onQueueChanged
     this.onRunSettled = options.onRunSettled
   }
 
@@ -182,7 +205,35 @@ export class SessionRunnerRegistry {
     }
     if (this.maxActiveRuns === limit) return
     this.maxActiveRuns = limit
-    this.drainQueue()
+    const drained = this.drainQueue()
+    if (!drained) {
+      this.notifyQueuePositions()
+    }
+  }
+
+  getQueuePosition(sessionId: string): number | undefined {
+    let position = 0
+    for (const queuedSessionId of this.queuedRuns.keys()) {
+      position += 1
+      if (queuedSessionId === sessionId) return position
+    }
+    return undefined
+  }
+
+  private notifyQueuePositions(): void {
+    if (!this.onQueueChanged || this.queuedRuns.size === 0) return
+    const entries: QueuedRunPosition[] = []
+    let position = 0
+    for (const [sessionId, queued] of this.queuedRuns) {
+      position += 1
+      entries.push({
+        sessionId,
+        runId: queued.run.runId,
+        queuePosition: position,
+        maxActiveRuns: this.maxActiveRuns
+      })
+    }
+    this.onQueueChanged(entries)
   }
 
   getActiveRun(sessionId: string): SessionRun | null {
@@ -374,7 +425,7 @@ export class SessionRunnerRegistry {
     const interrupted = !run.signal.aborted && input.wasInterrupted?.() === true
     run.outcome = run.signal.aborted ? 'stopped' : interrupted ? 'interrupted' : 'failed'
     const isInterrupted = run.outcome === 'stopped' || run.outcome === 'interrupted'
-    const durationMs = runDurationMs(run, completedAtMs)
+    const durationMs = run.status === 'queued' ? 0 : runDurationMs(run, completedAtMs)
     const terminalEvent = this.appendEvent(
       input.sessionId,
       {
@@ -462,7 +513,8 @@ export class SessionRunnerRegistry {
   private finalizeRun(
     input: StartSessionRunInput,
     run: MutableSessionRun,
-    terminalEvent: StoredSessionEvent | undefined
+    terminalEvent: StoredSessionEvent | undefined,
+    options: { drain?: boolean } = {}
   ): void {
     if (terminalEvent) {
       this.clearPendingRemoteAutoPlanIfPresent(input, run, terminalEvent)
@@ -477,7 +529,9 @@ export class SessionRunnerRegistry {
     } catch {
       // A sidebar update must never turn a completed run into a rejected promise.
     }
-    this.drainQueue()
+    if (options.drain !== false) {
+      this.drainQueue()
+    }
   }
 
   private executeRun(
@@ -509,7 +563,8 @@ export class SessionRunnerRegistry {
     }
   }
 
-  private drainQueue(): void {
+  private drainQueue(): boolean {
+    let dequeuedAny = false
     while (this.activeRuns.size < this.maxActiveRuns && this.queuedRuns.size > 0) {
       const nextEntry = this.queuedRuns.entries().next().value as
         [string, QueuedSessionRun] | undefined
@@ -517,24 +572,122 @@ export class SessionRunnerRegistry {
       const [sessionId, queued] = nextEntry
       this.queuedRuns.delete(sessionId)
       if (queued.run.signal.aborted) continue
+      const dequeuedAtMs = Date.now()
+      const dequeuedAt = new Date(dequeuedAtMs).toISOString()
+      queued.run.status = 'running'
+      queued.run.startedAtMs = dequeuedAtMs
+      queued.run.startedAt = dequeuedAt
+      this.activeRuns.set(sessionId, queued.run)
+      try {
+        this.appendEvent(
+          sessionId,
+          {
+            type: 'run_dequeued',
+            runId: queued.run.runId,
+            createdAt: dequeuedAt
+          },
+          {
+            status: 'running',
+            currentRunId: queued.run.runId,
+            currentRunStartedAt: dequeuedAt,
+            unreadKind: null
+          }
+        )
+      } catch (error) {
+        this.activeRuns.delete(sessionId)
+        let terminalEvent: StoredSessionEvent | undefined
+        try {
+          terminalEvent = this.settleRunError(queued.input, queued.run, error)
+        } catch {
+          // Best-effort settlement when persistence itself threw.
+        }
+        this.finalizeRun(queued.input, queued.run, terminalEvent, { drain: false })
+        queued.resolveDone()
+        dequeuedAny = true
+        continue
+      }
       writeAppLog({
         event: 'run_dequeued',
         sessionId,
         runId: queued.run.runId,
         metadata: {
-          activeCount: this.activeRuns.size + 1,
+          activeCount: this.activeRuns.size,
           remainingQueued: this.queuedRuns.size
         }
       })
+      dequeuedAny = true
       this.executeRun(queued.input, queued.run, queued.resolveDone)
     }
+    if (dequeuedAny) {
+      this.notifyQueuePositions()
+    }
+    return dequeuedAny
+  }
+
+  private enqueueRun(
+    input: StartSessionRunInput,
+    controller: AbortController,
+    startedAt: string,
+    startedAtMs: number
+  ): SessionRun {
+    let resolveDone!: () => void
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve
+    })
+    const run: MutableSessionRun = {
+      sessionId: input.sessionId,
+      runId: input.runId,
+      signal: controller.signal,
+      controller,
+      startedAt,
+      startedAtMs,
+      status: 'queued',
+      done
+    }
+    this.queuedRuns.set(input.sessionId, { input, run, resolveDone })
+    const queuePosition = this.queuedRuns.size
+    try {
+      this.appendEvent(
+        input.sessionId,
+        {
+          type: 'run_started',
+          runId: input.runId,
+          queued: true,
+          queuePosition,
+          maxActiveRuns: this.maxActiveRuns,
+          ...(input.loadedSkills ? { loadedSkills: [...input.loadedSkills] } : {}),
+          ...(input.researchPauses?.length ? { researchPauses: input.researchPauses } : {}),
+          createdAt: startedAt
+        },
+        {
+          status: 'queued',
+          currentRunId: input.runId,
+          currentRunStartedAt: startedAt,
+          unreadKind: null
+        }
+      )
+    } catch (error) {
+      this.queuedRuns.delete(input.sessionId)
+      throw error
+    }
+    writeAppLog({
+      event: 'run_queued',
+      sessionId: input.sessionId,
+      runId: input.runId,
+      metadata: {
+        activeCount: this.activeRuns.size,
+        queuedCount: this.queuedRuns.size,
+        maxActiveRuns: this.maxActiveRuns
+      }
+    })
+    return run
   }
 
   startRun(input: StartSessionRunInput): SessionRun {
     if (this.activeRuns.has(input.sessionId) || this.queuedRuns.has(input.sessionId)) {
       throw new Error('会话正在运行')
     }
-    const shouldQueue = this.activeRuns.size >= this.maxActiveRuns
+    const shouldQueue = this.activeRuns.size >= this.maxActiveRuns || this.queuedRuns.size > 0
     if (shouldQueue && (this.maxQueuedRuns <= 0 || this.queuedRuns.size >= this.maxQueuedRuns)) {
       throw new Error('运行中的会话已达上限')
     }
@@ -542,57 +695,10 @@ export class SessionRunnerRegistry {
     const controller = new AbortController()
     const startedAtMs = Date.now()
     const startedAt = new Date(startedAtMs).toISOString()
-    this.appendEvent(
-      input.sessionId,
-      {
-        type: 'run_started',
-        runId: input.runId,
-        ...(input.loadedSkills ? { loadedSkills: [...input.loadedSkills] } : {}),
-        ...(input.researchPauses?.length ? { researchPauses: input.researchPauses } : {}),
-        createdAt: startedAt
-      },
-      {
-        status: 'running',
-        currentRunId: input.runId,
-        currentRunStartedAt: startedAt,
-        unreadKind: null
-      }
-    )
 
     if (shouldQueue) {
-      let resolveDone!: () => void
-      const done = new Promise<void>((resolve) => {
-        resolveDone = resolve
-      })
-      const run: MutableSessionRun = {
-        sessionId: input.sessionId,
-        runId: input.runId,
-        signal: controller.signal,
-        controller,
-        startedAt,
-        startedAtMs,
-        status: 'running',
-        done
-      }
-      this.queuedRuns.set(input.sessionId, { input, run, resolveDone })
-      writeAppLog({
-        event: 'run_queued',
-        sessionId: input.sessionId,
-        runId: input.runId,
-        metadata: {
-          activeCount: this.activeRuns.size,
-          queuedCount: this.queuedRuns.size,
-          maxActiveRuns: this.maxActiveRuns
-        }
-      })
-      return run
+      return this.enqueueRun(input, controller, startedAt, startedAtMs)
     }
-
-    writeAppLog({
-      event: 'run_started',
-      sessionId: input.sessionId,
-      runId: input.runId
-    })
 
     const run: MutableSessionRun = {
       sessionId: input.sessionId,
@@ -604,6 +710,34 @@ export class SessionRunnerRegistry {
       status: 'running',
       done: Promise.resolve()
     }
+    this.activeRuns.set(input.sessionId, run)
+    try {
+      this.appendEvent(
+        input.sessionId,
+        {
+          type: 'run_started',
+          runId: input.runId,
+          ...(input.loadedSkills ? { loadedSkills: [...input.loadedSkills] } : {}),
+          ...(input.researchPauses?.length ? { researchPauses: input.researchPauses } : {}),
+          createdAt: startedAt
+        },
+        {
+          status: 'running',
+          currentRunId: input.runId,
+          currentRunStartedAt: startedAt,
+          unreadKind: null
+        }
+      )
+    } catch (error) {
+      this.activeRuns.delete(input.sessionId)
+      throw error
+    }
+
+    writeAppLog({
+      event: 'run_started',
+      sessionId: input.sessionId,
+      runId: input.runId
+    })
 
     this.executeRun(input, run)
     return run
@@ -834,16 +968,21 @@ export class SessionRunnerRegistry {
     )
   }
 
+  private cancelQueuedRun(queued: QueuedSessionRun): void {
+    if (!queued.run.signal.aborted) {
+      queued.run.controller.abort(createStopReason())
+    }
+    const terminalEvent = this.settleRunError(queued.input, queued.run, createStopReason())
+    this.finalizeRun(queued.input, queued.run, terminalEvent, { drain: false })
+    queued.resolveDone()
+  }
+
   stopRun(sessionId: string): void {
     const queued = this.queuedRuns.get(sessionId)
     if (queued) {
       this.queuedRuns.delete(sessionId)
-      if (!queued.run.signal.aborted) {
-        queued.run.controller.abort(createStopReason())
-      }
-      const terminalEvent = this.settleRunError(queued.input, queued.run, createStopReason())
-      this.finalizeRun(queued.input, queued.run, terminalEvent)
-      queued.resolveDone()
+      this.cancelQueuedRun(queued)
+      this.notifyQueuePositions()
       return
     }
     const run = this.activeRuns.get(sessionId)
@@ -853,8 +992,12 @@ export class SessionRunnerRegistry {
   }
 
   stopAll(): void {
-    for (const sessionId of [...this.queuedRuns.keys()]) {
-      this.stopRun(sessionId)
+    // Detach every queued run upfront so cancelling them neither fires O(N^2) queue updates
+    // nor races with active runs draining the queue during shutdown.
+    const queuedEntries = [...this.queuedRuns.values()]
+    this.queuedRuns.clear()
+    for (const queued of queuedEntries) {
+      this.cancelQueuedRun(queued)
     }
     for (const run of this.activeRuns.values()) {
       this.deploymentProgress.clear(run)

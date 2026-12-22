@@ -9,6 +9,7 @@ import {
   sessionRuntimeStatePausesQueue,
   sessionRuntimeStatesEqual
 } from '../src/renderer/src/lib/sessionRuntimeState'
+import { sessionBeaconKind } from '../src/renderer/src/lib/sessionBeacon'
 import type { AgentEventSummary, SessionRuntimeState } from '../src/renderer/src/types'
 
 test('runtime merge preserves a live running state over a stale idle summary', () => {
@@ -173,4 +174,77 @@ test("a finished background wrapper run does not change a conversation's run sta
 
   const running = reduceSessionRuntimeState(idle, { type: 'run_started', runId: 'run-1' })
   assert.equal(reduceSessionRuntimeState(running, event), running)
+})
+
+test('runtime reducer tracks queued status, queue position updates, and dequeue transition', () => {
+  const queued = reduceSessionRuntimeState(idleSessionRuntimeState(), {
+    type: 'run_started',
+    runId: 'run-q',
+    queued: true,
+    queuePosition: 2,
+    createdAt: '2026-12-22T03:16:31.000Z'
+  })
+  assert.equal(queued.status, 'queued')
+  assert.equal(queued.queuePosition, 2)
+  assert.equal(sessionRuntimeStateIsBusy(queued), true)
+  assert.equal(sessionBeaconKind(queued), 'queued')
+
+  const shifted = reduceSessionRuntimeState(queued, {
+    type: 'run_queue_updated',
+    runId: 'run-q',
+    queuePosition: 1
+  })
+  assert.equal(shifted.status, 'queued')
+  assert.equal(shifted.queuePosition, 1)
+  assert.equal(sessionRuntimeStatesEqual(queued, shifted), false)
+
+  const running = reduceSessionRuntimeState(shifted, {
+    type: 'run_dequeued',
+    runId: 'run-q',
+    createdAt: '2026-12-22T03:18:54.000Z'
+  })
+  assert.equal(running.status, 'running')
+  assert.equal(running.queuePosition, undefined)
+  assert.equal(running.currentRunStartedAt, '2026-12-22T03:18:54.000Z')
+  assert.equal(sessionBeaconKind(running), 'running')
+})
+
+test('runtime merge prevents stale queued regression and preserves live queuePosition', () => {
+  const dequeuedRunning = {
+    status: 'running' as const,
+    unreadKind: null,
+    currentRunId: 'run-q',
+    currentRunStartedAt: '2026-12-22T03:18:54.000Z'
+  }
+  const staleQueued = {
+    status: 'queued' as const,
+    unreadKind: null,
+    currentRunId: 'run-q',
+    queuePosition: 1
+  }
+  const mergedRunning = mergeSessionRuntimeState(dequeuedRunning, staleQueued)
+  assert.equal(sessionRuntimeStatesEqual(mergedRunning, dequeuedRunning), true)
+  assert.equal(mergedRunning.status, 'running')
+  assert.equal(mergedRunning.queuePosition, undefined)
+
+  const liveQueued = {
+    status: 'queued' as const,
+    unreadKind: null,
+    currentRunId: 'run-q',
+    queuePosition: 2
+  }
+  const persistedQueuedWithoutRank = {
+    status: 'queued' as const,
+    unreadKind: null,
+    currentRunId: 'run-q'
+  }
+  assert.equal(mergeSessionRuntimeState(liveQueued, persistedQueuedWithoutRank).queuePosition, 2)
+
+  // Non-queued transitions must never retain a stale queuePosition.
+  const approvedWait = reduceSessionRuntimeState(liveQueued, {
+    type: 'approval_requested',
+    runId: 'run-q'
+  })
+  assert.equal(approvedWait.status, 'needs_approval')
+  assert.equal(approvedWait.queuePosition, undefined)
 })

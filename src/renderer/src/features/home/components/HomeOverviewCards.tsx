@@ -95,6 +95,12 @@ const statusPresentation: Record<
     },
     color: 'default'
   },
+  queued: {
+    get label() {
+      return homeCopy.queued
+    },
+    color: 'default'
+  },
   running: {
     get label() {
       return homeCopy.inProgress
@@ -130,11 +136,15 @@ const statusPresentation: Record<
 function recentSessionStatus(session: SessionSummary): (typeof statusPresentation)[SessionStatus] {
   if (
     session.backgroundRunning &&
+    session.status !== 'queued' &&
     session.status !== 'running' &&
     session.status !== 'needs_approval' &&
     session.status !== 'needs_input'
   ) {
     return { label: homeCopy.backgroundRunning, color: 'info' }
+  }
+  if (session.status === 'queued' && typeof session.queuePosition === 'number') {
+    return { label: homeCopy.queuedPosition(session.queuePosition), color: 'default' }
   }
   if (session.status === 'idle' && session.lastRunOutcome === 'completed') {
     return { label: homeCopy.completed, color: 'success' }

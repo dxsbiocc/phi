@@ -91,6 +91,7 @@ export type ChatMessageListProps = {
   scrollPositionStore?: Map<string, number>
   tabViewStateStore?: TabViewStateStore
   isGenerating: boolean
+  queuedRun?: { position?: number } | null
   awaitingUser?: boolean
   currentRunStartedAt?: string
   historyPaging?: ChatHistoryPagingControls
@@ -122,6 +123,15 @@ function isPlanTranscriptItem(item: ChatItem): item is PlanTranscriptItem {
   return item.role === 'plan_review' || item.role === 'plan_run'
 }
 
+type PlanTranscriptCardProps = {
+  item: PlanTranscriptItem
+  cwd: string
+  onOpenStepSession?: (step: PlanRunTimelineStepSnapshot, details: PlanRunState | null) => void
+} & Pick<
+  ChatMessageListProps,
+  'loadPlanRun' | 'onAuditPlanRun' | 'auditPlanRunDisabled' | 'onSteerNextRound' | 'steerDisabled' | 'onArchiveFindings'
+>
+
 /** Plan review and finished plan-run records render as their own cards in the transcript. */
 function PlanTranscriptCard({
   item,
@@ -133,17 +143,7 @@ function PlanTranscriptCard({
   steerDisabled = false,
   onArchiveFindings,
   onOpenStepSession
-}: {
-  item: PlanTranscriptItem
-  cwd: string
-  loadPlanRun?: (runId: string) => Promise<PlanRunState | null>
-  onAuditPlanRun?: (prompt: string) => void
-  auditPlanRunDisabled?: boolean
-  onSteerNextRound?: (prompt: string) => void
-  steerDisabled?: boolean
-  onArchiveFindings?: (entries: readonly SaveEmpiricalMemoryInput[]) => Promise<number>
-  onOpenStepSession?: (step: PlanRunTimelineStepSnapshot, details: PlanRunState | null) => void
-}): React.JSX.Element {
+}: PlanTranscriptCardProps): React.JSX.Element {
   return item.role === 'plan_review' ? (
     <PlanReviewCard item={item} cwd={cwd} />
   ) : (
@@ -168,6 +168,7 @@ const ChatMessageList = memo(function ChatMessageList({
   scrollPositionStore,
   tabViewStateStore,
   isGenerating,
+  queuedRun = null,
   awaitingUser = false,
   currentRunStartedAt,
   historyPaging,
@@ -705,6 +706,8 @@ const ChatMessageList = memo(function ChatMessageList({
             onArchiveFindings={onArchiveFindings}
             onOpenPlanStepSession={handleOpenPlanStepSession}
             isActive={isActiveProcessingGroup}
+            queued={isActiveProcessingGroup && Boolean(queuedRun)}
+            queuePosition={isActiveProcessingGroup ? queuedRun?.position : undefined}
             failed={group.failed === true}
             settled={group.settled === true}
             startedAtMs={(() => {
@@ -827,6 +830,7 @@ const ChatMessageList = memo(function ChatMessageList({
       assistantForkAnchors,
       userMessageStates,
       isGenerating,
+      queuedRun,
       virtualItems.length,
       projection,
       olderKernelSession
@@ -931,9 +935,7 @@ const ChatMessageList = memo(function ChatMessageList({
             }
           }}
         >
-          {virtualCells.beforeHeight > 0 ? (
-            <Box aria-hidden="true" sx={{ height: virtualCells.beforeHeight }} />
-          ) : null}
+          {virtualCells.beforeHeight > 0 && <Box aria-hidden="true" sx={{ height: virtualCells.beforeHeight }} />}
           <ExpandedStateProvider scopeKey={scrollResetKey} store={tabViewStateStore}>
             {virtualCells.items.map(({ item, index }) => (
               <ChatVirtualRowShell
@@ -947,9 +949,10 @@ const ChatMessageList = memo(function ChatMessageList({
               />
             ))}
           </ExpandedStateProvider>
-          {virtualCells.afterHeight > 0 ? (
-            <Box aria-hidden="true" sx={{ height: virtualCells.afterHeight }} />
-          ) : null}
+          {virtualCells.afterHeight > 0 && <Box aria-hidden="true" sx={{ height: virtualCells.afterHeight }} />}
+          {queuedRun && activeProcessingIndex < 0 && (
+            <ChatProcessingGroup items={[]} isActive queued queuePosition={queuedRun.position} cwd={cwd} onGoSettings={onGoSettings} onOpenBackgroundJobs={onOpenBackgroundJobs} onOpenLocalPath={onOpenLocalPath} onOpenWebUrl={onOpenWebUrl} />
+          )}
         </Box>
       </Box>
       {hasBottomStatusPill ? (

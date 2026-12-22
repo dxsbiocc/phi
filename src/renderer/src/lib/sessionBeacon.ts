@@ -4,13 +4,14 @@ export const RUNNING_BEACON_SIZE_PX = 8
 export const TAB_BEACON_SIZE_PX = 7
 
 export type SessionBeaconKind =
-  'running' | 'background' | 'approval' | 'input' | 'failed' | 'completed'
+  'queued' | 'running' | 'background' | 'approval' | 'input' | 'failed' | 'completed'
 
 export function sessionBeaconKind(session: {
   status: string
   unreadKind?: string | null
   backgroundRunning?: boolean
 }): SessionBeaconKind | null {
+  if (session.status === 'queued') return 'queued'
   if (session.status === 'running') return 'running'
   if (session.status === 'needs_approval' || session.unreadKind === 'approval') return 'approval'
   if (session.status === 'needs_input' || session.unreadKind === 'input') return 'input'
@@ -22,7 +23,7 @@ export function sessionBeaconKind(session: {
 }
 
 export function sessionBeaconIsAnimated(kind: SessionBeaconKind): boolean {
-  return kind === 'running' || kind === 'background'
+  return kind === 'queued' || kind === 'running' || kind === 'background'
 }
 
 export function sessionRunningBeaconSlotWidth(indent?: boolean): number {

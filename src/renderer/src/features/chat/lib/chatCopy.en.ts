@@ -408,6 +408,8 @@ export const chatEnglish = {
   interrupted: 'Interrupted',
   runningInBackground: 'Running in background',
   running: 'Running',
+  queuedWaiting: 'Waiting in queue…',
+  queuedWaitingPosition: (position: number) => `Waiting in queue (#${position})…`,
   processingElapsedValue: (value0: string | number) => `Processing, elapsed ${value0}`,
   completedInValue: (value0: string | number) => `Completed in ${value0}`,
   failedInValue: (value0: string | number) => `Interrupted after ${value0}`,

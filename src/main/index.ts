@@ -343,7 +343,7 @@ import {
 import { RemoteJupyterStartJobs } from './agent/notebook/remote-jupyter-start-jobs'
 import { resolveEffectiveProjectMemorySettings } from '../shared/projectMemoryTypes'
 import { type SessionSnapshot } from './agent/session/session-lifecycle'
-import { SessionRunnerRegistry } from './agent/session/session-runner-registry'
+import { queuedRunUpdatedEvent, SessionRunnerRegistry } from './agent/session/session-runner-registry'
 import {
   executePromptRun as executePromptRunWithDeps,
   type PromptRunExecutionDeps
@@ -849,6 +849,8 @@ const runnerRegistry = new SessionRunnerRegistry({
     broadcastSessionTimelineEvent(sessionId, event)
     desktopNotifications.notifySessionEvent(sessionId, event)
   },
+  onQueueChanged: (entries) =>
+    entries.forEach((e) => broadcastSessionTimelineEvent(e.sessionId, queuedRunUpdatedEvent(e))),
   onRunSettled: (sessionId) => {
     backgroundAgentApprovals.afterParentRunSettled(sessionId)
     idleSessionReaper.scheduleSweep()
@@ -3685,6 +3687,7 @@ function createSessionsIpcOptions(
     },
     status: {
       runnerGetActiveRun: (sessionId) => runnerRegistry.getActiveRun(sessionId),
+      runnerGetQueuePosition: (sessionId) => runnerRegistry.getQueuePosition(sessionId),
       activePromptEntries: () => promptRuns.activeEntries(),
       stopPromptRun: (sessionKey, run) => stopPromptRun(sessionKey, run as PromptRun),
       getSessionStatusPayload,
@@ -3745,7 +3748,8 @@ function registerProjectAndAnalysisIpc(): void {
     sessions: {
       createLocal: createPhiManagedSession,
       createRemote: createRemoteManagedSession,
-      switchTo: disposeAndSwitchSession
+      switchTo: disposeAndSwitchSession,
+      getQueuePosition: (sessionId) => runnerRegistry.getQueuePosition(sessionId)
     },
     notebooks: { disposeRemoteBackend: disposeRemoteNotebookBackend },
     remote: {

@@ -673,3 +673,45 @@ test('cross-turn references, duplicate IDs, out-of-order timestamps, incomplete 
     }
   })
 })
+
+test('history pager accepts queued then dequeued turns and blocks paging while status is queued', () => {
+  withFixture((fixture) => {
+    const { identity, manifest, file } = fixture
+    const pager = new SessionHistoryPager()
+    assert.equal(pager.begin(identity, { ...manifest, status: 'queued' }, file), null)
+
+    appendSessionEvent(manifest.sessionId, {
+      type: 'user_message',
+      runId: 'queued-turn',
+      content: 'queued prompt'
+    })
+    appendSessionEvent(
+      manifest.sessionId,
+      { type: 'run_started', runId: 'queued-turn', queued: true, queuePosition: 1 },
+      { status: 'queued', currentRunId: 'queued-turn' }
+    )
+    appendSessionEvent(
+      manifest.sessionId,
+      { type: 'run_dequeued', runId: 'queued-turn' },
+      { status: 'running', currentRunId: 'queued-turn' }
+    )
+    appendSessionEvent(manifest.sessionId, {
+      type: 'assistant_message_finalized',
+      runId: 'queued-turn',
+      content: 'queued answer'
+    })
+    appendSessionEvent(
+      manifest.sessionId,
+      { type: 'run_completed', runId: 'queued-turn', durationMs: 5000 },
+      { status: 'idle', currentRunId: undefined }
+    )
+
+    const latest = findPhiSessionById(manifest.sessionId)!
+    const page = pager.begin(identity, latest, file)
+    assert.ok(page)
+    assert.ok(
+      page.messages.some((message) => (message as { type?: string }).type === 'run_dequeued')
+    )
+    pager.clear()
+  })
+})

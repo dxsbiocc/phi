@@ -5,6 +5,7 @@ import { navigationCopy } from '../lib/navigationCopy'
 import { RUNNING_BEACON_SIZE_PX, type SessionBeaconKind } from '../lib/sessionBeacon'
 
 function sessionBeaconColor(kind: SessionBeaconKind): string {
+  if (kind === 'queued') return 'text.disabled'
   if (kind === 'approval' || kind === 'input') return 'warning.main'
   if (kind === 'running' || kind === 'background') return 'info.main'
   if (kind === 'failed') return 'error.main'
@@ -13,6 +14,8 @@ function sessionBeaconColor(kind: SessionBeaconKind): string {
 
 function sessionBeaconLabel(kind: SessionBeaconKind): string {
   switch (kind) {
+    case 'queued':
+      return navigationCopy.conversationQueued
     case 'running':
       return navigationCopy.conversationRunning
     case 'background':
@@ -41,6 +44,7 @@ export function SessionBeaconDot({
   const label = sessionBeaconLabel(kind)
   const isForegroundRunning = kind === 'running'
   const isBackgroundRunning = kind === 'background'
+  const isQueued = kind === 'queued'
   const ringBorderPx = sizePx <= 7 ? 1.75 : 2
 
   return (
@@ -65,14 +69,23 @@ export function SessionBeaconDot({
               boxShadow: 'none',
               animation: 'sessionBackgroundBeacon 2.2s ease-in-out infinite'
             }
-          : {
-              bgcolor: sessionBeaconColor(kind),
-              opacity: isForegroundRunning ? 0.78 : 0.95,
-              boxShadow: isForegroundRunning ? 'none' : '0 0 0 3px rgba(0, 0, 0, 0.04)',
-              animation: isForegroundRunning
-                ? 'sessionRunningBeacon 1.45s ease-in-out infinite'
-                : 'none'
-            }),
+          : isQueued
+            ? {
+                border: `${ringBorderPx}px solid`,
+                borderColor: 'text.disabled',
+                bgcolor: (theme: Theme) => alpha(theme.palette.text.secondary, 0.14),
+                opacity: 0.72,
+                boxShadow: 'none',
+                animation: 'sessionQueuedBeacon 2.6s ease-in-out infinite'
+              }
+            : {
+                bgcolor: sessionBeaconColor(kind),
+                opacity: isForegroundRunning ? 0.78 : 0.95,
+                boxShadow: isForegroundRunning ? 'none' : '0 0 0 3px rgba(0, 0, 0, 0.04)',
+                animation: isForegroundRunning
+                  ? 'sessionRunningBeacon 1.45s ease-in-out infinite'
+                  : 'none'
+              }),
         '@keyframes sessionRunningBeacon': {
           '0%, 100%': { opacity: 0.45 },
           '50%': { opacity: 1 }
@@ -80,6 +93,10 @@ export function SessionBeaconDot({
         '@keyframes sessionBackgroundBeacon': {
           '0%, 100%': { opacity: 0.32 },
           '50%': { opacity: 0.96 }
+        },
+        '@keyframes sessionQueuedBeacon': {
+          '0%, 100%': { opacity: 0.35 },
+          '50%': { opacity: 0.85 }
         },
         '@media (prefers-reduced-motion: reduce)': {
           animation: 'none',
