@@ -1392,3 +1392,65 @@ test('remote bindSession self-heals when an existing marker has malformed source
     fixture.cleanup()
   }
 })
+
+test('remote bindSession joins an already in-flight build for the same envId without prompting again', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    const mmPath = installFakeMicromamba(fixture)
+    const originalMm = readFileSync(mmPath, 'utf8')
+    writeFileSync(
+      mmPath,
+      originalMm.replace(
+        'mkdir -p "$prefix/conda-meta" "$prefix/bin"',
+        'sleep 0.4\n  mkdir -p "$prefix/conda-meta" "$prefix/bin"'
+      )
+    )
+    chmodSync(mmPath, 0o755)
+
+    let confirmCount = 0
+    const service = new RemoteEnvironmentService({
+      openWorkspace: async (runtimeSessionId) => ({
+        ...fixture.workspace,
+        projectRoot:
+          runtimeSessionId === 'runtime-joiner'
+            ? `${fixture.workspace.projectRoot}-joiner`
+            : fixture.workspace.projectRoot
+      }),
+      micromambaVersion: 'test',
+      confirm: async () => true,
+      confirmBuild: async () => {
+        confirmCount += 1
+        return true
+      },
+      resolveBaseEnvironment: async () => ({
+        packages: ['r-base=4.5'],
+        channels: ['conda-forge']
+      })
+    })
+
+    const builderPromise = service.bindSession({
+      runtimeSessionId: 'runtime-builder',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+    // Wait until builder has passed confirmation and entered createEnvironment.
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const joinerPromise = service.bindSession({
+      runtimeSessionId: 'runtime-joiner',
+      ref: 'plugin:bulk-rna-seq',
+      pluginId: 'bulk-rna-seq',
+      agent: 'BulkRnaSeq',
+      cwd: fixture.localAnchor
+    })
+
+    const [built, joined] = await Promise.all([builderPromise, joinerPromise])
+    assert.equal(built.ref, 'plugin:bulk-rna-seq')
+    assert.equal(joined.ref, 'plugin:bulk-rna-seq')
+    assert.equal(joined.envId, built.envId)
+    assert.equal(confirmCount, 1)
+  } finally {
+    fixture.cleanup()
+  }
+})

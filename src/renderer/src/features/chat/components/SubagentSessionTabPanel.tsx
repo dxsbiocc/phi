@@ -59,6 +59,8 @@ export function SubagentSessionTabPanel({
     pendingInteractionSnapshot,
     pendingInteractionSnapshot
   )
+  const activePendingUserInteraction =
+    !settled && liveItem.status === 'running' ? pendingUserInteraction : null
   const onRespondUserInteraction = useSessionStore((state) => state.onRespondAgentUserInteraction)
   const item = useMemo(() => {
     if (
@@ -100,7 +102,7 @@ export function SubagentSessionTabPanel({
           scrollResetKey={tab.key}
           scrollPositionStore={scrollPositionStore}
           tabViewStateStore={tabViewStateStore}
-          pendingUserInteraction={pendingUserInteraction}
+          pendingUserInteraction={activePendingUserInteraction}
           onRespondUserInteraction={onRespondUserInteraction}
           onOpenLocalPath={onOpenLocalPath}
         />

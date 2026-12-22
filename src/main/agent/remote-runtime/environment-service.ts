@@ -89,6 +89,7 @@ export class RemoteEnvironmentService {
   private readonly cancelled = new Set<string>()
   private readonly locks = new Map<string, Promise<void>>()
   private readonly buildConfirmations = new Map<string, Promise<boolean>>()
+  private readonly activeBuilds = new Set<string>()
 
   constructor(private readonly options: RemoteEnvironmentServiceOptions) {}
 
@@ -200,14 +201,31 @@ export class RemoteEnvironmentService {
       expectedChannels,
       expectedSourcePackages
     )
+    const linkHostReadyAlias = async (): Promise<RemoteEnvironmentHandle> =>
+      this.withLock(`${target.projectRoot}\0${ref}`, signal, async () => {
+        const current = await this.storedEnvironment(ref, target, signal)
+        if (current && !ref.startsWith('plugin:')) {
+          return toHandle(current)
+        }
+        await this.writeAliases(target, ref, expectedRecord, signal)
+        return toHandle({ ...expectedRecord, ref })
+      })
     // Content-addressed remote environments are shared across projects on the same host.
     // If another project on this host already built the exact envId, link the project alias
     // immediately without prompting the user to confirm a build that will not run.
     if (await this.environmentReady(target, expectedRecord, signal)) {
-      await this.withLock(`${target.projectRoot}\0${ref}`, signal, async () => {
-        await this.writeAliases(target, ref, expectedRecord, signal)
-      })
-      return { status: 'ready', handle: toHandle({ ...expectedRecord, ref }) }
+      return { status: 'ready', handle: await linkHostReadyAlias() }
+    }
+    const buildKey = `${target.runtimeRoot}\0${expectedRecord.envId}`
+    if (this.activeBuilds.has(buildKey)) {
+      await this.withLock(buildKey, signal, async () => undefined)
+      if (await this.environmentReady(target, expectedRecord, signal)) {
+        return { status: 'ready', handle: await linkHostReadyAlias() }
+      }
+      return {
+        status: 'notReady',
+        message: `In-flight remote environment build for ${ref} did not complete.`
+      }
     }
     const question = `Prepare managed environment ${ref} on the remote host? (${reason})`
     const confirmKey = `${runtimeSessionId}\0${expectedRecord.envId}`
@@ -584,10 +602,16 @@ export class RemoteEnvironmentService {
     const sourcePackages = canonicalSourcePackages(base.sourcePackages)
     const record = environmentRecord(workspace, input, packages, channels, sourcePackages)
     let usedLocalCache = false
-    await this.withLock(`${workspace.runtimeRoot}\0${record.envId}`, signal, async () => {
+    const buildKey = `${workspace.runtimeRoot}\0${record.envId}`
+    await this.withLock(buildKey, signal, async () => {
       const previousReady = previous?.envId === record.envId
       if (!previousReady && !(await this.environmentReady(workspace, record, signal))) {
-        usedLocalCache = await this.createEnvironment(workspace, record, signal)
+        this.activeBuilds.add(buildKey)
+        try {
+          usedLocalCache = await this.createEnvironment(workspace, record, signal)
+        } finally {
+          this.activeBuilds.delete(buildKey)
+        }
       }
     })
     signal.throwIfAborted()
