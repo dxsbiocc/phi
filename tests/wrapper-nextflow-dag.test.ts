@@ -56,6 +56,27 @@ test('parseWrapperNextflowDag returns undefined when the source has no real proc
   assert.equal(graph, undefined)
 })
 
+test('parseWrapperNextflowDag accepts labeled edges and optional trailing semicolons', () => {
+  const dag = [
+    'flowchart LR;',
+    '    v0(["ALIGN"]);',
+    '    v1["ch_bam"];',
+    '    v2(["SORT"]);',
+    '    v0 -->|bam| v1;',
+    '    v1 -->|sorted| v2;'
+  ].join('\n')
+  const graph = parseWrapperNextflowDag(dag)
+  assert.ok(graph)
+  assert.deepEqual(
+    graph.nodes.map((node) => node.data.label),
+    ['ALIGN', 'SORT']
+  )
+  assert.deepEqual(
+    graph.edges.map((edge) => [edge.source, edge.target]),
+    [['v0', 'v2']]
+  )
+})
+
 test('parseWrapperNextflowDag keeps a large branching graph connected with non-overlapping process boxes', () => {
   const lines = ['flowchart TB']
   for (let level = 0; level < 9; level++) {

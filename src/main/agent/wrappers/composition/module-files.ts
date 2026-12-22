@@ -12,6 +12,7 @@ import { extractStaticNextflowDag } from './nextflow-static-dag'
 export type ReadComponentFile = (name: string) => string | undefined
 
 const DAG_FILE = 'dag.mmd'
+const NEXTFLOW_DAG_NODE_RE = /^\s*v\d+\(\["[^"]*"\]\)\s*;?$/m
 
 function asStringArray(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined
@@ -83,7 +84,10 @@ export function readWrapperDag(
   read: ReadComponentFile,
   readComponentFile?: ReadComponentFile
 ): string | undefined {
-  return (
-    read(DAG_FILE) ?? (readComponentFile ? extractStaticNextflowDag(readComponentFile) : undefined)
-  )
+  const pregenerated = read(DAG_FILE)
+  if (pregenerated && NEXTFLOW_DAG_NODE_RE.test(pregenerated)) {
+    return pregenerated
+  }
+  const staticDag = readComponentFile ? extractStaticNextflowDag(readComponentFile) : undefined
+  return staticDag ?? pregenerated
 }

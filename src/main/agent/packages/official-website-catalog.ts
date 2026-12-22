@@ -31,6 +31,7 @@ const MAX_PAGE_ITEMS = 100
 const MAX_DETAIL_ITEMS = 256
 const MAX_CATEGORIES = 32
 const MAX_MARKDOWN = 512 * 1024
+const MAX_DAG = 256 * 1024
 const SKILL_GROUPS = new Set<PhiSkillGroupId>(['science', 'nextflow', 'meta', 'other'])
 const SAFE_SEGMENT = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/
 
@@ -229,6 +230,7 @@ function wrapperDetail(value: unknown, requestedId: string): PhiWrapperCatalogDe
   if (row.kind !== 'wrapper' || row.id !== requestedId) throw new Error('wrapper detail mismatch')
   const summary = optionalText(row.summary, 'summary', limit.summary)
   const suite = row.suite === undefined ? undefined : wrapperId(row.suite, 'suite')
+  const dag = optionalText(row.dag, 'dag', MAX_DAG)
   const structure = record(row.structure, 'structure')
   return {
     kind: 'wrapper',
@@ -248,6 +250,7 @@ function wrapperDetail(value: unknown, requestedId: string): PhiWrapperCatalogDe
       process: text(structure.process, 'structure.process', limit.title),
       outputs: stringList(structure.outputs, 'structure.outputs', MAX_DETAIL_ITEMS)
     },
+    ...(dag === undefined ? {} : { dag }),
     siblings: array(row.siblings, 'siblings', MAX_DETAIL_ITEMS).map((entry, index) => {
       const sibling = record(entry, `siblings[${index}]`)
       return {

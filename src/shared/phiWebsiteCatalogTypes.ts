@@ -94,6 +94,7 @@ export interface PhiWrapperCatalogDetail {
     process: string
     outputs: string[]
   }
+  dag?: string
   siblings: PhiWrapperCatalogSibling[]
 }
 

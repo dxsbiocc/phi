@@ -29,12 +29,12 @@ interface RawNode {
   label: string
 }
 
-const PROCESS_NODE_RE = /^(v\d+)\(\["(.*)"\]\)$/
+const PROCESS_NODE_RE = /^(v\d+)\(\["([^"]*)"\]\)\s*;?$/
 /** Any other node shape Nextflow's `-with-dag` emits: plain box `["…"]`,
  * blank box `[" "]`, merge/fan circle `(( ))`/`((…))` — all channel/value
  * plumbing, not a real process. */
-const OTHER_NODE_RE = /^(v\d+)(\[.*\]|\(\(.*\)\))$/
-const EDGE_RE = /^(v\d+)\s*-->\s*(v\d+)$/
+const OTHER_NODE_RE = /^(v\d+)(\[.*\]|\(\(.*\)\))\s*;?$/
+const EDGE_RE = /^(v\d+)\s*-->(?:\|[^|]*\|)?\s*(v\d+)\s*;?$/
 
 function parseNodesAndEdges(source: string): {
   nodes: Map<string, RawNode>

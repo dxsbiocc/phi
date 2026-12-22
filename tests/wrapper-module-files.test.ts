@@ -44,3 +44,18 @@ test('the wrapper dag is read from dag.mmd when present', () => {
   assert.equal(readWrapperDag(files({ 'dag.mmd': 'flowchart TD' })), 'flowchart TD')
   assert.equal(readWrapperDag(files({})), undefined)
 })
+
+test('readWrapperDag falls back to static Nextflow DAG when dag.mmd lacks standalone process nodes', () => {
+  const inlineOnly = 'flowchart LR\n  v0(["A"]) --> v1(["B"])\n'
+  const mainNf = [
+    "include { FASTQC } from './modules/fastqc'",
+    "include { MULTIQC } from './modules/multiqc'",
+    'workflow {',
+    '  FASTQC(ch_reads)',
+    '  MULTIQC(FASTQC.out.zip)',
+    '}'
+  ].join('\n')
+  const dag = readWrapperDag(files({ 'dag.mmd': inlineOnly }), files({ 'main.nf': mainNf }))
+  assert.ok(dag?.includes('v0(["FASTQC"])'))
+  assert.ok(dag?.includes('v1(["MULTIQC"])'))
+})
