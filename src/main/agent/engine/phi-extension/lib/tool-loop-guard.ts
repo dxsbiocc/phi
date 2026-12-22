@@ -11,7 +11,7 @@ const MAX_TRACKED_FAILED_CALLS = 256
 const MAX_NORMALIZE_DEPTH = 6
 
 const POLLING_OR_STATUS_TOOLS = new Set(
-  'wait await poll status ask_user_question todo todo_write'.split(' ')
+  'wait await poll status ask_user_question ask_user_form todo todo_write'.split(' ')
 )
 const POLLING_OR_STATUS_NAME_RE = /(?:^|_)(?:wait|poll|status|watch|progress|logs?)(?:$|_)/iu
 
@@ -290,7 +290,11 @@ export class ToolLoopGuard {
   }
 
   private blockedFallbackClause(activeTools: ReadonlySet<string>): string {
-    if (this.isSubagent && !activeTools.has('ask_user_question')) {
+    if (
+      this.isSubagent &&
+      !activeTools.has('ask_user_question') &&
+      !activeTools.has('ask_user_form')
+    ) {
       return 'or return your final report with `status: "blocked"` naming the exact blocker'
     }
     return 'or ask the user via `ask_user_question` if blocked'
@@ -381,7 +385,7 @@ export class ToolLoopGuard {
       return (
         `Phi loop guard blocked further read-only blind scanning (\`${input.toolName}\` after ${this.readOnlyBlindScanErrors} path/search failures): ` +
         'this read-only session has no `bash`, Python/R execution, or `write` tools.' +
-        `${inspectHint} stop probing missing/outside paths immediately and return your final report with \`status: "blocked"\` naming the required execution capability or missing input${this.isSubagent && !input.activeTools.has('ask_user_question') ? '.' : ' (or call `ask_user_question` if available).'}`
+        `${inspectHint} stop probing missing/outside paths immediately and return your final report with \`status: "blocked"\` naming the required execution capability or missing input${this.isSubagent && !input.activeTools.has('ask_user_question') && !input.activeTools.has('ask_user_form') ? '.' : ' (or call `ask_user_question` / `ask_user_form` if available).'}`
       )
     }
     const callKey = toolCallFingerprint(input.toolName, input.args)

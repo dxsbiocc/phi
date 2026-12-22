@@ -1,4 +1,5 @@
 import type { PhiHostRequestContext } from '../engine/types'
+import { a2uiSurfacePayloadSchema, type A2UISurfacePayload } from '../../../shared/a2uiTypes'
 import type {
   AgentUserInteractionQuestion,
   AgentUserInteractionRequest,
@@ -35,7 +36,7 @@ interface AgentInteractionProject {
 }
 
 interface PendingInputState {
-  kind: 'ask_user_question'
+  kind: 'ask_user_question' | 'ask_user_form'
   message: string
 }
 
@@ -74,6 +75,7 @@ export interface AgentInteractionRequestDeps<Window = unknown> {
 interface ParsedInteractionRequest {
   runtimeSessionId: string
   questions: AgentUserInteractionQuestion[]
+  a2ui?: A2UISurfacePayload
   missingTool?: MissingToolPrompt
   mcpAuth?: McpAuthPrompt
 }
@@ -283,6 +285,12 @@ function interactionQuestionsField<Window>(
     .filter((item): item is AgentUserInteractionQuestion => item !== null)
 }
 
+function a2uiSurfaceField(value: unknown): A2UISurfacePayload | undefined {
+  if (value === undefined) return undefined
+  const parsed = a2uiSurfacePayloadSchema.safeParse(value)
+  return parsed.success ? parsed.data : undefined
+}
+
 function parseInteractionRequest<Window>(
   params: unknown,
   deps: AgentInteractionRequestDeps<Window>
@@ -290,7 +298,11 @@ function parseInteractionRequest<Window>(
   const record = isRecord(params) ? params : {}
   const runtimeSessionId = deps.fields.optionalStringField(record, 'runtimeSessionId')
   const questions = interactionQuestionsField(record.questions, deps)
-  if (!runtimeSessionId || questions.length === 0) {
+  const a2ui = a2uiSurfaceField(record.a2ui)
+  if (record.a2ui !== undefined && !a2ui) {
+    throw new Error('Invalid A2UI interaction request')
+  }
+  if (!runtimeSessionId || (questions.length === 0 && !a2ui)) {
     throw new Error('Invalid user interaction request')
   }
   const missingTool = missingToolField(record.missingTool, runtimeSessionId, deps)
@@ -304,6 +316,7 @@ function parseInteractionRequest<Window>(
   return {
     runtimeSessionId,
     questions,
+    ...(a2ui ? { a2ui } : {}),
     ...(missingTool ? { missingTool } : {}),
     ...(mcpAuth ? { mcpAuth } : {})
   }
@@ -335,11 +348,12 @@ function interactionRequest(
   details: {
     project: AgentInteractionProject | undefined
     sessionPath: string
+    a2ui?: A2UISurfacePayload
     missingTool?: MissingToolPrompt
     mcpAuth?: McpAuthPrompt
   }
 ): AgentUserInteractionRequest {
-  const { project, sessionPath, missingTool, mcpAuth } = details
+  const { project, sessionPath, a2ui, missingTool, mcpAuth } = details
   return {
     requestId: interactionId,
     questions,
@@ -349,6 +363,7 @@ function interactionRequest(
     runId: run.runId,
     cwd: project?.location.kind === 'ssh' ? project.location.remoteRoot : run.cwd,
     ...(project?.name ? { projectName: project.name } : {}),
+    ...(a2ui ? { a2ui } : {}),
     ...(missingTool ? { missingTool } : {}),
     ...(mcpAuth ? { mcpAuth } : {})
   }
@@ -388,7 +403,7 @@ export function createAgentInteractionRequest<Window = unknown>(
     params: unknown,
     context?: PhiHostRequestContext
   ): Promise<unknown> {
-    const { runtimeSessionId, questions, missingTool, mcpAuth } = parseInteractionRequest(
+    const { runtimeSessionId, questions, a2ui, missingTool, mcpAuth } = parseInteractionRequest(
       params,
       deps
     )
@@ -400,13 +415,14 @@ export function createAgentInteractionRequest<Window = unknown>(
       ? deps.projects.getById(run.projectId)
       : deps.projects.getByCwd(run.cwd)
     deps.state.markNeedsInput(run.phiSessionId, interactionId, {
-      kind: 'ask_user_question',
-      message: questions[0].question
+      kind: a2ui ? 'ask_user_form' : 'ask_user_question',
+      message: a2ui ? a2ui.title : questions[0].question
     })
     const response = await deps.renderer.waitForResponse(
       interactionRequest(interactionId, questions, run, {
         project,
         sessionPath: deps.state.sessionPath(run.phiSessionId),
+        a2ui,
         missingTool,
         mcpAuth
       }),

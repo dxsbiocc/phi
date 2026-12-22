@@ -1,0 +1,465 @@
+import { z } from 'zod'
+import {
+  A2UI_MAX_DEPTH,
+  A2UI_MAX_NODES,
+  A2UI_MAX_OPTIONS,
+  A2UI_MAX_TABLE_COLUMNS,
+  A2UI_MAX_TABLE_ROWS,
+  A2UI_MAX_TABS,
+  a2uiPathSchema,
+  a2uiSelectOptionSchema,
+  a2uiTableColumnSchema,
+  a2uiVisibleWhenSchema,
+  finiteNumberSchema,
+  positiveFiniteNumberSchema,
+  rawTableRowSchema,
+  requiredSafeTextSchema,
+  safeIdentifierSchema,
+  safeTextSchema,
+  type A2UIDataModel,
+  type A2UIInteractionResult,
+  type A2UINode,
+  type A2UIReceiptDetails,
+  type A2UIReceiptEntry,
+  type A2UISelectableTableNode,
+  type A2UISelectOption,
+  type A2UISurfacePayload
+} from './a2ui-node-types'
+import {
+  hasA2UIBindPathConflict,
+  parseA2UIReceiptDetailsStrict,
+  parseA2UISurfacePayload,
+  validateA2UIDataModelRecord
+} from './a2ui-runtime-validation'
+
+export * from './a2ui-node-types'
+export {
+  hasA2UIBindPathConflict,
+  parseA2UIReceiptDetailsStrict,
+  parseA2UISurfacePayload,
+  validateA2UIDataModelRecord
+}
+
+const textNodeObjectSchema = z
+  .object({
+    type: z.literal('Text'),
+    text: requiredSafeTextSchema,
+    variant: z.enum(['title', 'body', 'caption']).optional(),
+    tone: z.enum(['default', 'secondary', 'warn', 'error']).optional(),
+    visibleWhen: a2uiVisibleWhenSchema.optional()
+  })
+  .strict()
+
+const badgeNodeObjectSchema = z
+  .object({
+    type: z.literal('Badge'),
+    label: requiredSafeTextSchema,
+    status: z.enum(['ok', 'warn', 'error', 'neutral']).optional(),
+    visibleWhen: a2uiVisibleWhenSchema.optional()
+  })
+  .strict()
+
+const selectableTableNodeObjectSchema = z
+  .object({
+    type: z.literal('SelectableTable'),
+    title: safeTextSchema.optional(),
+    columns: z.array(a2uiTableColumnSchema).min(1).max(A2UI_MAX_TABLE_COLUMNS),
+    rows: z.array(rawTableRowSchema).max(A2UI_MAX_TABLE_ROWS),
+    bindPath: a2uiPathSchema,
+    maxSelect: z.number().int().min(1).max(A2UI_MAX_TABLE_ROWS).optional(),
+    required: z.boolean().optional(),
+    helperText: safeTextSchema.optional(),
+    visibleWhen: a2uiVisibleWhenSchema.optional()
+  })
+  .strict()
+
+const textFieldNodeObjectSchema = z
+  .object({
+    type: z.literal('TextField'),
+    bindPath: a2uiPathSchema,
+    label: requiredSafeTextSchema,
+    inputType: z.enum(['text', 'number']).optional(),
+    placeholder: safeTextSchema.optional(),
+    helperText: safeTextSchema.optional(),
+    required: z.boolean().optional(),
+    min: finiteNumberSchema.optional(),
+    max: finiteNumberSchema.optional(),
+    visibleWhen: a2uiVisibleWhenSchema.optional()
+  })
+  .strict()
+
+const sliderNodeObjectSchema = z
+  .object({
+    type: z.literal('Slider'),
+    bindPath: a2uiPathSchema,
+    label: requiredSafeTextSchema,
+    min: finiteNumberSchema,
+    max: finiteNumberSchema,
+    step: positiveFiniteNumberSchema,
+    unit: safeTextSchema.optional(),
+    helperText: safeTextSchema.optional(),
+    visibleWhen: a2uiVisibleWhenSchema.optional()
+  })
+  .strict()
+
+const selectNodeObjectSchema = z
+  .object({
+    type: z.literal('Select'),
+    bindPath: a2uiPathSchema,
+    label: requiredSafeTextSchema,
+    options: z.array(a2uiSelectOptionSchema).min(1).max(A2UI_MAX_OPTIONS),
+    presentation: z.enum(['dropdown', 'radio']).optional(),
+    required: z.boolean().optional(),
+    helperText: safeTextSchema.optional(),
+    visibleWhen: a2uiVisibleWhenSchema.optional()
+  })
+  .strict()
+
+const checkboxGroupNodeObjectSchema = z
+  .object({
+    type: z.literal('CheckboxGroup'),
+    bindPath: a2uiPathSchema,
+    label: requiredSafeTextSchema,
+    options: z.array(a2uiSelectOptionSchema).min(1).max(A2UI_MAX_OPTIONS),
+    required: z.boolean().optional(),
+    helperText: safeTextSchema.optional(),
+    visibleWhen: a2uiVisibleWhenSchema.optional()
+  })
+  .strict()
+
+const switchNodeObjectSchema = z
+  .object({
+    type: z.literal('Switch'),
+    bindPath: a2uiPathSchema,
+    label: requiredSafeTextSchema,
+    helperText: safeTextSchema.optional(),
+    visibleWhen: a2uiVisibleWhenSchema.optional()
+  })
+  .strict()
+
+const buttonNodeObjectSchema = z
+  .object({
+    type: z.literal('Button'),
+    actionId: safeIdentifierSchema,
+    label: requiredSafeTextSchema,
+    variant: z.enum(['primary', 'secondary']).optional(),
+    requiresValid: z.boolean().optional(),
+    visibleWhen: a2uiVisibleWhenSchema.optional()
+  })
+  .strict()
+
+function validateUniqueOptionValues(
+  options: readonly A2UISelectOption[],
+  pathPrefix: ReadonlyArray<string | number>,
+  ctx: z.RefinementCtx
+): void {
+  const seen = new Set<string>()
+  options.forEach((opt, idx) => {
+    if (seen.has(opt.value)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [...pathPrefix, 'options', idx, 'value'],
+        message: `Duplicate option value "${opt.value}"`
+      })
+    }
+    seen.add(opt.value)
+  })
+}
+
+function validateSelectableTableCrossFields(
+  node: A2UISelectableTableNode,
+  pathPrefix: ReadonlyArray<string | number>,
+  ctx: z.RefinementCtx
+): void {
+  if (node.required && node.rows.length === 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: [...pathPrefix, 'rows'],
+      message: 'SelectableTable with required=true must provide at least 1 row'
+    })
+  }
+  const colKeys = new Set<string>()
+  node.columns.forEach((col, colIdx) => {
+    if (colKeys.has(col.key)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [...pathPrefix, 'columns', colIdx, 'key'],
+        message: `Duplicate column key "${col.key}"`
+      })
+    }
+    colKeys.add(col.key)
+  })
+  const rowIds = new Set<string>()
+  node.rows.forEach((row, rowIdx) => {
+    if (rowIds.has(row.id)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [...pathPrefix, 'rows', rowIdx, 'id'],
+        message: `Duplicate row id "${row.id}"`
+      })
+    }
+    rowIds.add(row.id)
+    for (const key of Object.keys(row)) {
+      if (key !== 'id' && !colKeys.has(key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [...pathPrefix, 'rows', rowIdx, key],
+          message: `Row property "${key}" is not declared in columns`
+        })
+      }
+    }
+  })
+}
+
+function validateNodeCrossFields(
+  node: A2UINode,
+  pathPrefix: ReadonlyArray<string | number>,
+  ctx: z.RefinementCtx
+): void {
+  if (
+    node.type === 'TextField' &&
+    node.min !== undefined &&
+    node.max !== undefined &&
+    node.min > node.max
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: [...pathPrefix, 'min'],
+      message: 'TextField min must be less than or equal to max'
+    })
+  } else if (node.type === 'Slider' && node.min >= node.max) {
+    ctx.addIssue({
+      code: 'custom',
+      path: [...pathPrefix, 'min'],
+      message: 'Slider min must be strictly less than max'
+    })
+  } else if (node.type === 'Select' || node.type === 'CheckboxGroup') {
+    validateUniqueOptionValues(node.options, pathPrefix, ctx)
+  } else if (node.type === 'SelectableTable') {
+    validateSelectableTableCrossFields(node, pathPrefix, ctx)
+  } else if (node.type === 'Tabs') {
+    const ids = new Set<string>()
+    node.items.forEach((item, idx) => {
+      if (ids.has(item.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [...pathPrefix, 'items', idx, 'id'],
+          message: `Duplicate tab id "${item.id}"`
+        })
+      }
+      ids.add(item.id)
+    })
+  }
+}
+
+const rawA2uiNodeSchema: z.ZodType<A2UINode> = z.lazy(() =>
+  z.discriminatedUnion('type', [
+    z
+      .object({
+        type: z.literal('Stack'),
+        direction: z.enum(['row', 'column']).optional(),
+        gap: z.enum(['sm', 'md', 'lg']).optional(),
+        children: z.array(rawA2uiNodeSchema).min(1).max(A2UI_MAX_NODES),
+        visibleWhen: a2uiVisibleWhenSchema.optional()
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal('Section'),
+        title: requiredSafeTextSchema,
+        description: safeTextSchema.optional(),
+        collapsible: z.boolean().optional(),
+        defaultExpanded: z.boolean().optional(),
+        children: z.array(rawA2uiNodeSchema).min(1).max(A2UI_MAX_NODES),
+        visibleWhen: a2uiVisibleWhenSchema.optional()
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal('Tabs'),
+        items: z
+          .array(
+            z
+              .object({
+                id: safeIdentifierSchema,
+                label: requiredSafeTextSchema,
+                children: z.array(rawA2uiNodeSchema).min(1).max(A2UI_MAX_NODES)
+              })
+              .strict()
+          )
+          .min(1)
+          .max(A2UI_MAX_TABS),
+        visibleWhen: a2uiVisibleWhenSchema.optional()
+      })
+      .strict(),
+    textNodeObjectSchema,
+    badgeNodeObjectSchema,
+    selectableTableNodeObjectSchema,
+    textFieldNodeObjectSchema,
+    sliderNodeObjectSchema,
+    selectNodeObjectSchema,
+    checkboxGroupNodeObjectSchema,
+    switchNodeObjectSchema,
+    buttonNodeObjectSchema
+  ])
+)
+
+type TreeAuditState = {
+  nodeCount: number
+  maxDepthSeen: number
+  interactiveCount: number
+  actionIds: Set<string>
+  bindPaths: string[]
+}
+
+function auditChildren(
+  children: readonly A2UINode[],
+  depth: number,
+  pathPrefix: ReadonlyArray<string | number>,
+  state: TreeAuditState,
+  ctx: z.RefinementCtx
+): void {
+  children.forEach((child, idx) => {
+    auditA2UITree(child, depth, [...pathPrefix, idx], state, ctx)
+  })
+}
+
+function auditA2UITree(
+  node: A2UINode,
+  depth: number,
+  nodePath: ReadonlyArray<string | number>,
+  state: TreeAuditState,
+  ctx: z.RefinementCtx
+): void {
+  state.nodeCount += 1
+  if (depth > state.maxDepthSeen) state.maxDepthSeen = depth
+  if (state.nodeCount === A2UI_MAX_NODES + 1) {
+    ctx.addIssue({
+      code: 'custom',
+      path: [...nodePath],
+      message: `A2UI surface exceeds maximum node count (${A2UI_MAX_NODES})`
+    })
+  }
+  if (depth > A2UI_MAX_DEPTH) {
+    ctx.addIssue({
+      code: 'custom',
+      path: [...nodePath],
+      message: `A2UI surface exceeds maximum nesting depth (${A2UI_MAX_DEPTH})`
+    })
+    return
+  }
+
+  validateNodeCrossFields(node, nodePath, ctx)
+
+  if ('bindPath' in node) {
+    state.interactiveCount += 1
+    if (hasA2UIBindPathConflict(state.bindPaths, node.bindPath)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [...nodePath, 'bindPath'],
+        message: `Conflicting nested bindPath "${node.bindPath}"`
+      })
+    }
+    state.bindPaths.push(node.bindPath)
+  } else if (node.type === 'Button') {
+    state.interactiveCount += 1
+    if (state.actionIds.has(node.actionId)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [...nodePath, 'actionId'],
+        message: `Duplicate Button actionId "${node.actionId}"`
+      })
+    }
+    state.actionIds.add(node.actionId)
+  }
+
+  if (node.type === 'Stack' || node.type === 'Section') {
+    auditChildren(node.children, depth + 1, [...nodePath, 'children'], state, ctx)
+  } else if (node.type === 'Tabs') {
+    node.items.forEach((tab, tabIdx) => {
+      auditChildren(tab.children, depth + 1, [...nodePath, 'items', tabIdx, 'children'], state, ctx)
+    })
+  }
+}
+
+export const a2uiNodeSchema: z.ZodType<A2UINode> = rawA2uiNodeSchema.superRefine((node, ctx) => {
+  const state: TreeAuditState = {
+    nodeCount: 0,
+    maxDepthSeen: 0,
+    interactiveCount: 0,
+    actionIds: new Set(),
+    bindPaths: []
+  }
+  auditA2UITree(node, 1, [], state, ctx)
+})
+
+export const a2uiDataModelSchema: z.ZodType<A2UIDataModel> = z.custom<A2UIDataModel>(
+  (val) => validateA2UIDataModelRecord(val, 1, { keyCount: 0 }) === null,
+  {
+    message:
+      'Invalid dataModel: must be a bounded plain object without prototype-pollution keys or raw HTML'
+  }
+)
+
+export const a2uiSurfacePayloadSchema: z.ZodType<A2UISurfacePayload> = z
+  .object({
+    title: requiredSafeTextSchema,
+    description: safeTextSchema.optional(),
+    root: rawA2uiNodeSchema,
+    dataModel: a2uiDataModelSchema.optional()
+  })
+  .strict()
+  .superRefine((payload, ctx) => {
+    if (payload.dataModel !== undefined) {
+      const err = validateA2UIDataModelRecord(payload.dataModel, 1, { keyCount: 0 })
+      if (err) {
+        ctx.addIssue({ code: 'custom', path: ['dataModel'], message: err })
+      }
+    }
+    const state: TreeAuditState = {
+      nodeCount: 0,
+      maxDepthSeen: 0,
+      interactiveCount: 0,
+      actionIds: new Set(),
+      bindPaths: []
+    }
+    auditA2UITree(payload.root, 1, ['root'], state, ctx)
+    if (state.interactiveCount === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['root'],
+        message:
+          'Interactive A2UI surface must include at least one input field, SelectableTable, or Button'
+      })
+    }
+  })
+
+export const a2uiReceiptEntrySchema: z.ZodType<A2UIReceiptEntry> = z
+  .object({
+    path: a2uiPathSchema,
+    label: requiredSafeTextSchema,
+    value: safeTextSchema
+  })
+  .strict()
+
+export const a2uiInteractionResultSchema: z.ZodType<A2UIInteractionResult> = z
+  .object({
+    actionId: safeIdentifierSchema,
+    actionLabel: safeTextSchema.optional(),
+    dataModel: a2uiDataModelSchema,
+    summaryEntries: z.array(a2uiReceiptEntrySchema).max(A2UI_MAX_NODES).optional(),
+    fallbackText: z.string().max(4000).optional()
+  })
+  .strict()
+
+export const a2uiReceiptDetailsSchema: z.ZodType<A2UIReceiptDetails> = z
+  .object({
+    kind: z.literal('a2ui_receipt'),
+    title: requiredSafeTextSchema,
+    cancelled: z.boolean(),
+    actionId: safeIdentifierSchema.optional(),
+    actionLabel: safeTextSchema.optional(),
+    entries: z.array(a2uiReceiptEntrySchema).max(A2UI_MAX_NODES),
+    fallbackText: z.string().max(4000).optional()
+  })
+  .strict()

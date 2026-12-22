@@ -45,6 +45,7 @@ import {
 } from '../features/chat/lib/runtimeToolRecovery'
 import { storedPromptImages } from '../features/chat/lib/storedPromptImages'
 import { visibleRuntimeUserText } from '../features/chat/lib/runtimePromptText'
+import { a2uiReceiptFromToolResult } from '../features/chat/lib/a2uiModel'
 import { applyApprovalTimelineEvent } from '../features/chat/lib/approvalTimeline'
 import { applyRemoteKernelDeploymentProgress } from '../features/chat/lib/remoteKernelDeploymentProgress'
 import {
@@ -133,7 +134,7 @@ export function toolArgsPreview(args: unknown): string {
     return ''
   }
   const record = args as Record<string, unknown>
-  const preferred = ['command', 'path', 'file_path', 'pattern', 'code', 'query']
+  const preferred = ['command', 'path', 'file_path', 'pattern', 'code', 'query', 'title']
   for (const key of preferred) {
     if (typeof record[key] === 'string' && record[key]) {
       return record[key] as string
@@ -431,10 +432,13 @@ function restoredStructuredToolDetails(
   isError?: boolean,
   args?: unknown,
   previousTodo?: TodoSnapshot
-): Partial<Pick<ToolCallItem, 'notebook' | 'todo'>> {
-  const details: Partial<Pick<ToolCallItem, 'notebook' | 'todo'>> = {}
+): Partial<Pick<ToolCallItem, 'notebook' | 'todo' | 'a2uiReceipt'>> {
+  const details: Partial<Pick<ToolCallItem, 'notebook' | 'todo' | 'a2uiReceipt'>> = {}
   if (isNotebookToolName(current.toolName)) {
     details.notebook = extractNotebookToolSummary(result) ?? current.notebook
+  }
+  if (current.toolName === 'ask_user_form') {
+    details.a2uiReceipt = a2uiReceiptFromToolResult(result) ?? current.a2uiReceipt
   }
   if (isTodoToolName(current.toolName) && !isError) {
     details.todo =

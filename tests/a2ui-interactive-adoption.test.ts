@@ -1,0 +1,1491 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { registerHooks } from 'node:module'
+import test from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createTheme, ThemeProvider } from '@mui/material'
+
+import {
+  A2UI_COMPONENT_TYPES,
+  MAX_DEPTH,
+  MAX_NODES,
+  a2uiReceiptDetailsSchema,
+  a2uiSurfacePayloadSchema,
+  type A2UINode,
+  type A2UIReceiptDetails,
+  type A2UISurfacePayload
+} from '../src/shared/a2uiTypes'
+import { IPC } from '../src/shared/ipcChannels'
+import {
+  ASK_USER_FORM_TOOL_NAME,
+  buildAskUserFormCustomTool
+} from '../src/main/agent/a2ui-interaction-tool'
+import { resolveBunExecutable } from '../src/main/agent/engine/bun-executable'
+import {
+  createExecutionHarnessExtension,
+  planModeToolDecision
+} from '../src/main/agent/engine/phi-extension'
+import {
+  activePlanReadOnlyToolDecision,
+  CORE_PLANNING_READ_ONLY_TOOLS
+} from '../src/main/agent/engine/phi-extension/lib/plan-mode'
+import { rpcPlanningToolDecision } from '../src/main/agent/engine/phi-extension/lib/rpc-prompt-policy'
+import {
+  isPollingOrStatusTool,
+  ToolLoopGuard
+} from '../src/main/agent/engine/phi-extension/lib/tool-loop-guard'
+import type { PhiToolContent, PhiToolContext } from '../src/main/agent/engine/types'
+import { createAgentInteractionRequest } from '../src/main/agent/host-requests/agent-interaction-request'
+import {
+  enterPlanReviewMode,
+  type PlanReviewSession
+} from '../src/main/agent/plan/plan-review-mode'
+import { toolResultDetailsForSession } from '../src/main/agent/session/tool-result-details'
+import {
+  resolveAgentUserInteraction,
+  waitForAgentUserInteraction
+} from '../src/main/agent/user-interaction'
+import ToolCallCard from '../src/renderer/src/components/ToolCallCard'
+import UserInteractionPanel from '../src/renderer/src/components/UserInteractionPanel'
+import { A2UIErrorBoundary } from '../src/renderer/src/features/chat/components/a2ui/A2UIErrorBoundary'
+import { A2UIInteractionCard } from '../src/renderer/src/features/chat/components/a2ui/A2UIInteractionCard'
+import {
+  buildA2UISubmissionPayload,
+  buildInitialA2UIDataModel,
+  createA2UISurfaceDraft,
+  evaluateA2UIButtonAction,
+  evaluateA2UIVisibleWhen,
+  getA2UIDataValue,
+  reduceA2UIDataChange,
+  resolveA2UIDraftForRequest,
+  setA2UIDataValue,
+  validateA2UISurfaceForRenderer,
+  validateVisibleA2UISurface
+} from '../src/renderer/src/features/chat/lib/a2uiModel'
+import {
+  applyProviderToolCallCompleted,
+  completeToolItem,
+  createOrdinaryToolItem
+} from '../src/renderer/src/features/chat/lib/toolEventReduction'
+import { chatItemsFromSessionMessages } from '../src/renderer/src/lib/chatItems'
+import { setUiLanguage } from '../src/renderer/src/lib/i18n'
+import type {
+  AgentUserInteractionRequest,
+  AgentUserInteractionResponse,
+  ChatItem
+} from '../src/renderer/src/types'
+
+const TOOL_CONTEXT: PhiToolContext = {
+  cwd: process.cwd(),
+  recentUserImages: () => []
+}
+
+function textAt(content: PhiToolContent[], index = 0): string {
+  const part = content[index]
+  return part?.type === 'text' ? part.text : ''
+}
+
+function renderWithTheme(
+  node: ReturnType<typeof createElement>,
+  mode: 'light' | 'dark' = 'light'
+): string {
+  return renderToStaticMarkup(
+    createElement(ThemeProvider, { theme: createTheme({ palette: { mode } }) }, node)
+  )
+}
+
+function buildAllTwelvePrimitivesSurface(): A2UISurfacePayload {
+  return {
+    title: 'Single-Cell RNA-seq QC & Clustering Configuration',
+    description: 'Confirm thresholds where FDR < 0.05 and log2FC > 1.0 before pipeline launch.',
+    dataModel: {
+      qc: {
+        minGenes: 250,
+        maxMtPct: 12,
+        method: 'harmony',
+        assay: 'rna',
+        qcSteps: ['doublet_removal'],
+        retainRawCounts: true
+      },
+      samples: ['donor_01', 'donor_02']
+    },
+    root: {
+      type: 'Tabs',
+      items: [
+        {
+          id: 'thresholds',
+          label: 'QC Thresholds',
+          children: [
+            {
+              type: 'Section',
+              title: 'Cell Filtering',
+              description: 'Mitochondrial & feature cutoffs (p < 0.01)',
+              collapsible: true,
+              defaultExpanded: true,
+              children: [
+                {
+                  type: 'Stack',
+                  direction: 'row',
+                  gap: 'sm',
+                  children: [
+                    { type: 'Text', text: 'Dataset ready for filtering', variant: 'body' },
+                    { type: 'Badge', label: '3,420 cells', status: 'ok' }
+                  ]
+                },
+                {
+                  type: 'TextField',
+                  bindPath: 'qc.minGenes',
+                  label: 'Minimum detected genes',
+                  inputType: 'number',
+                  required: true,
+                  min: 100,
+                  max: 5000
+                },
+                {
+                  type: 'Slider',
+                  bindPath: 'qc.maxMtPct',
+                  label: 'Max mitochondrial fraction',
+                  min: 1,
+                  max: 30,
+                  step: 1,
+                  unit: '%'
+                },
+                {
+                  type: 'Select',
+                  bindPath: 'qc.method',
+                  label: 'Batch integration method',
+                  presentation: 'dropdown',
+                  required: true,
+                  options: [
+                    {
+                      value: 'harmony',
+                      label: 'Harmony',
+                      description: 'Fast PCA embedding alignment'
+                    },
+                    { value: 'scvi', label: 'scVI', description: 'Variational autoencoder' },
+                    { value: 'custom', label: 'Custom latent space' }
+                  ]
+                },
+                {
+                  type: 'TextField',
+                  bindPath: 'qc.customKey',
+                  label: 'Custom obsm key',
+                  required: true,
+                  placeholder: 'X_custom',
+                  visibleWhen: { path: 'qc.method', equals: 'custom' }
+                },
+                {
+                  type: 'Select',
+                  bindPath: 'qc.assay',
+                  label: 'Primary modality',
+                  presentation: 'radio',
+                  options: [
+                    { value: 'rna', label: 'RNA (GEX)' },
+                    { value: 'adt', label: 'ADT (CITE-seq)' }
+                  ]
+                },
+                {
+                  type: 'CheckboxGroup',
+                  bindPath: 'qc.qcSteps',
+                  label: 'Additional preprocessing',
+                  required: true,
+                  options: [
+                    { value: 'doublet_removal', label: 'Scrublet doublet removal' },
+                    { value: 'ambient_rna', label: 'Ambient RNA decontamination' }
+                  ]
+                },
+                {
+                  type: 'Switch',
+                  bindPath: 'qc.retainRawCounts',
+                  label: 'Preserve immutable layers["counts"]'
+                }
+              ]
+            }
+          ]
+        },
+        {
+          id: 'cohort',
+          label: 'Cohort Selection',
+          children: [
+            {
+              type: 'SelectableTable',
+              title: 'Candidate Donors',
+              bindPath: 'samples',
+              required: true,
+              maxSelect: 2,
+              columns: [
+                { key: 'donor', label: 'Donor ID', align: 'left' },
+                { key: 'cells', label: 'Cells', align: 'right' },
+                { key: 'medianGenes', label: 'Median Genes', align: 'right' }
+              ],
+              rows: [
+                { id: 'donor_01', donor: 'D01', cells: 1240, medianGenes: 2150 },
+                { id: 'donor_02', donor: 'D02', cells: 1180, medianGenes: 1980 },
+                { id: 'donor_03', donor: 'D03', cells: 1000, medianGenes: 1640 }
+              ]
+            },
+            {
+              type: 'Stack',
+              direction: 'row',
+              gap: 'sm',
+              children: [
+                {
+                  type: 'Button',
+                  actionId: 'cancel',
+                  label: 'Cancel',
+                  variant: 'secondary',
+                  requiresValid: false
+                },
+                {
+                  type: 'Button',
+                  actionId: 'run_qc',
+                  label: 'Run QC Pipeline',
+                  variant: 'primary',
+                  requiresValid: true
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
+
+test.afterEach(() => setUiLanguage('en'))
+
+test('Suite 1.1: a2uiTypes validates all 12 allowed primitives and preserves scientific inequality expressions', () => {
+  assert.equal(A2UI_COMPONENT_TYPES.length, 12)
+  const surface = buildAllTwelvePrimitivesSurface()
+  const parsed = a2uiSurfacePayloadSchema.safeParse(surface)
+  assert.equal(parsed.success, true, parsed.success ? '' : JSON.stringify(parsed.error.issues))
+
+  const rendererValidated = validateA2UISurfaceForRenderer(surface)
+  assert.equal(rendererValidated.ok, true)
+})
+
+test('Suite 1.2: a2uiTypes rejects unknown components, > MAX_NODES (40), > MAX_DEPTH (5), raw HTML/script schemes, and structural duplicates', () => {
+  // 1. Unknown component type
+  const unknownComp = a2uiSurfacePayloadSchema.safeParse({
+    title: 'Bad Component',
+    root: { type: 'Iframe', src: 'https://example.com' }
+  })
+  assert.equal(unknownComp.success, false)
+
+  // 2. MAX_NODES = 40 boundary (1 Stack + 39 children = 40 passes; 1 Stack + 40 children = 41 fails)
+  const makeChildren = (count: number): A2UINode[] =>
+    Array.from({ length: count }, (_, idx) =>
+      idx === count - 1
+        ? { type: 'Button', actionId: 'ok', label: 'Confirm' }
+        : { type: 'Text', text: `Item ${idx}` }
+    )
+  assert.equal(
+    a2uiSurfacePayloadSchema.safeParse({
+      title: 'Exact 40 Nodes',
+      root: { type: 'Stack', children: makeChildren(MAX_NODES - 1) }
+    }).success,
+    true
+  )
+  const overNodes = a2uiSurfacePayloadSchema.safeParse({
+    title: '41 Nodes',
+    root: { type: 'Stack', children: makeChildren(MAX_NODES) }
+  })
+  assert.equal(overNodes.success, false)
+  assert.match(overNodes.error.issues[0]?.message ?? '', /maximum node count/)
+
+  // 3. MAX_DEPTH = 5 boundary (depth 5 passes; depth 6 fails)
+  const buildNestedDepth = (targetDepth: number): A2UINode => {
+    let current: A2UINode = { type: 'Button', actionId: 'go', label: 'Go' }
+    for (let d = targetDepth - 1; d >= 1; d -= 1) {
+      current = { type: 'Stack', children: [current] }
+    }
+    return current
+  }
+  assert.equal(
+    a2uiSurfacePayloadSchema.safeParse({
+      title: 'Depth 5',
+      root: buildNestedDepth(MAX_DEPTH)
+    }).success,
+    true
+  )
+  const overDepth = a2uiSurfacePayloadSchema.safeParse({
+    title: 'Depth 6',
+    root: buildNestedDepth(MAX_DEPTH + 1)
+  })
+  assert.equal(overDepth.success, false)
+  assert.match(overDepth.error.issues[0]?.message ?? '', /maximum nesting depth/)
+
+  // 4. Raw HTML / script URLs / comments / null bytes rejected
+  for (const malicious of [
+    '<script>alert(1)</script>',
+    'Click <img src=x onerror=alert(1)>',
+    '<!-- hidden comment -->',
+    'javascript:alert(1)',
+    'data:text/html,<h1>x</h1>',
+    'null\0byte'
+  ]) {
+    assert.equal(
+      a2uiSurfacePayloadSchema.safeParse({
+        title: malicious,
+        root: { type: 'Button', actionId: 'ok', label: 'OK' }
+      }).success,
+      false,
+      `Expected malicious text to be rejected: ${malicious}`
+    )
+  }
+
+  // 5. Conflicting nested bindPaths, non-interactive surface, undeclared table row columns
+  assert.equal(
+    a2uiSurfacePayloadSchema.safeParse({
+      title: 'Conflicting bindPaths',
+      root: {
+        type: 'Stack',
+        children: [
+          { type: 'TextField', bindPath: 'qc', label: 'Parent' },
+          { type: 'TextField', bindPath: 'qc.minGenes', label: 'Child' }
+        ]
+      }
+    }).success,
+    false
+  )
+  assert.equal(
+    a2uiSurfacePayloadSchema.safeParse({
+      title: 'Read-only without interactive control',
+      root: {
+        type: 'Stack',
+        children: [{ type: 'Text', text: 'Only static text' }]
+      }
+    }).success,
+    false
+  )
+  assert.equal(
+    a2uiSurfacePayloadSchema.safeParse({
+      title: 'Undeclared table row key',
+      root: {
+        type: 'SelectableTable',
+        bindPath: 'rows',
+        columns: [{ key: 'name', label: 'Name' }],
+        rows: [{ id: 'r1', name: 'Sample A', secretField: 'leaked' }]
+      }
+    }).success,
+    false
+  )
+})
+
+test('Suite 1.3: prototype-pollution defense blocks __proto__, constructor, and prototype in schemas and runtime model helpers', () => {
+  for (const forbidden of [
+    '__proto__.polluted',
+    'qc.__proto__.polluted',
+    'constructor.prototype',
+    'qc.prototype'
+  ]) {
+    assert.equal(
+      a2uiSurfacePayloadSchema.safeParse({
+        title: 'Proto Path',
+        root: { type: 'TextField', bindPath: forbidden, label: 'Field' }
+      }).success,
+      false,
+      `bindPath "${forbidden}" must be rejected`
+    )
+  }
+
+  // JSON.parse creates an actual own "__proto__" property on the parsed object
+  const parsedProtoDataModel = JSON.parse(
+    '{"__proto":{"ok":1},"__proto__":{"polluted":true}}'
+  ) as Record<string, unknown>
+  assert.equal(
+    a2uiSurfacePayloadSchema.safeParse({
+      title: 'Proto DataModel',
+      dataModel: parsedProtoDataModel,
+      root: { type: 'TextField', bindPath: 'safeField', label: 'Safe' }
+    }).success,
+    false
+  )
+
+  // Runtime helpers also refuse to read/write prototype keys without mutating Object.prototype
+  const clean = setA2UIDataValue({}, '__proto__.polluted', 'yes')
+  assert.equal(({} as Record<string, unknown>).polluted, undefined)
+  assert.deepEqual(clean, {})
+  assert.equal(getA2UIDataValue({}, 'constructor'), undefined)
+  assert.equal(getA2UIDataValue({}, '__proto__'), undefined)
+})
+
+test('Suite 2: visibleWhen (equals, in, truthy) skips validation on hidden fields, prunes hidden values on submit, and jumps tabs on invalid hidden-tab fields', () => {
+  const surface = buildAllTwelvePrimitivesSurface()
+  const model = buildInitialA2UIDataModel(surface)
+
+  // 1. Evaluate visibleWhen operators (equals, in, truthy including array length)
+  assert.equal(evaluateA2UIVisibleWhen({ path: 'qc.method', equals: 'harmony' }, model), true)
+  assert.equal(evaluateA2UIVisibleWhen({ path: 'qc.method', equals: 'custom' }, model), false)
+  assert.equal(evaluateA2UIVisibleWhen({ path: 'qc.method', in: ['scvi', 'harmony'] }, model), true)
+  assert.equal(evaluateA2UIVisibleWhen({ path: 'samples', truthy: true }, model), true)
+  assert.equal(
+    evaluateA2UIVisibleWhen(
+      { path: 'samples', truthy: true },
+      setA2UIDataValue(model, 'samples', [])
+    ),
+    false
+  )
+  assert.equal(
+    evaluateA2UIVisibleWhen(
+      { path: 'samples', truthy: false },
+      setA2UIDataValue(model, 'samples', [])
+    ),
+    true
+  )
+
+  // 2. qc.customKey is required=true, empty by default, AND hidden because qc.method === 'harmony'.
+  //    Even if stale data exists at qc.customKey, validation passes AND submission prunes qc.customKey!
+  const draftWithHiddenStale = setA2UIDataValue(model, 'qc.customKey', 'stale_should_be_pruned')
+  const validWhileHidden = validateVisibleA2UISurface(surface, draftWithHiddenStale)
+  assert.equal(validWhileHidden.valid, true)
+  const prunedSubmission = buildA2UISubmissionPayload(surface, draftWithHiddenStale)
+  assert.equal(getA2UIDataValue(prunedSubmission.dataModel, 'qc.customKey'), undefined)
+  assert.equal(
+    prunedSubmission.summaryEntries.some((entry) => entry.path === 'qc.customKey'),
+    false
+  )
+
+  // 3. Switching qc.method -> 'custom' reveals qc.customKey; empty value now fails required check!
+  let draft = createA2UISurfaceDraft('req-vis-1', surface)
+  draft = reduceA2UIDataChange(draft, surface, 'qc.method', 'custom')
+  const blockedCustom = evaluateA2UIButtonAction(draft, surface, {
+    actionId: 'run_qc',
+    label: 'Run QC Pipeline',
+    requiresValid: true
+  })
+  assert.equal(blockedCustom.kind, 'invalid')
+  if (blockedCustom.kind === 'invalid') {
+    assert.deepEqual(blockedCustom.nextDraft.errorsByPath['qc.customKey'], { code: 'required' })
+    assert.deepEqual(blockedCustom.nextDraft.activeTabsByKey, { root: 'thresholds' })
+  }
+
+  // 4. Fix tab 1, break tab 2 (`cohort` SelectableTable required=true -> empty []), verify auto-tab-jump to `cohort`!
+  draft = reduceA2UIDataChange(draft, surface, 'qc.method', 'harmony')
+  draft = reduceA2UIDataChange(draft, surface, 'samples', [])
+  const blockedTab2 = evaluateA2UIButtonAction(draft, surface, {
+    actionId: 'run_qc',
+    label: 'Run QC Pipeline',
+    requiresValid: true
+  })
+  assert.equal(blockedTab2.kind, 'invalid')
+  if (blockedTab2.kind === 'invalid') {
+    assert.deepEqual(blockedTab2.nextDraft.errorsByPath.samples, { code: 'required' })
+    assert.deepEqual(blockedTab2.nextDraft.activeTabsByKey, { root: 'cohort' })
+  }
+
+  // 5. Secondary button with requiresValid: false bypasses validation cleanly
+  const skipped = evaluateA2UIButtonAction(draft, surface, {
+    actionId: 'save_draft',
+    label: 'Save Draft',
+    requiresValid: false
+  })
+  assert.equal(skipped.kind, 'submit')
+})
+
+test('Suite 3.1: UserInteractionPanel renders all 12 primitives in light & dark themes and preserves draft/validation state across live en <-> zh-CN language switches', () => {
+  const surface = buildAllTwelvePrimitivesSurface()
+  const request: AgentUserInteractionRequest = {
+    requestId: 'a2ui-req-1',
+    questions: [],
+    a2ui: surface
+  }
+
+  setUiLanguage('en')
+  const lightMarkup = renderWithTheme(
+    createElement(UserInteractionPanel, { request, onRespond: () => undefined }),
+    'light'
+  )
+  const darkMarkup = renderWithTheme(
+    createElement(UserInteractionPanel, { request, onRespond: () => undefined }),
+    'dark'
+  )
+  for (const markup of [lightMarkup, darkMarkup]) {
+    assert.match(markup, /data-testid="phi-a2ui-interaction-card"/)
+    assert.match(markup, /Single-Cell RNA-seq QC &amp; Clustering Configuration/)
+    assert.match(markup, /3,420 cells/)
+    assert.match(markup, /12 %/)
+    assert.match(markup, /Scrublet doublet removal/)
+    assert.match(markup, /Preserve immutable layers/)
+  }
+
+  // Switch active tab to "cohort" and verify SelectableTable + Buttons render
+  let draft = createA2UISurfaceDraft('a2ui-req-1', surface)
+  draft = { ...draft, activeTabsByKey: { root: 'cohort' } }
+  const cohortEnMarkup = renderWithTheme(
+    createElement(A2UIInteractionCard, {
+      request,
+      initialDraft: draft,
+      onRespond: () => undefined
+    })
+  )
+  assert.match(cohortEnMarkup, /Candidate Donors/)
+  assert.match(cohortEnMarkup, /2 \/ 2 selected/)
+  assert.match(cohortEnMarkup, /Run QC Pipeline/)
+
+  // Enter invalid minGenes = 10 (< min 100) and trigger submit attempt in English
+  let editedDraft = reduceA2UIDataChange(
+    createA2UISurfaceDraft('a2ui-req-1', surface),
+    surface,
+    'qc.minGenes',
+    10
+  )
+  const evalOutcome = evaluateA2UIButtonAction(editedDraft, surface, {
+    actionId: 'run_qc',
+    label: 'Run QC Pipeline',
+    requiresValid: true
+  })
+  assert.equal(evalOutcome.kind, 'invalid')
+  if (evalOutcome.kind === 'invalid') editedDraft = evalOutcome.nextDraft
+
+  const enErrorMarkup = renderWithTheme(
+    createElement(A2UIInteractionCard, {
+      request,
+      initialDraft: editedDraft,
+      onRespond: () => undefined
+    })
+  )
+  assert.match(enErrorMarkup, /Please check the highlighted fields before submitting\./)
+  assert.match(enErrorMarkup, /Must be at least 100/)
+
+  // Live switch to zh-CN: draft identity & user value (10) survive unchanged while copy switches to Chinese!
+  setUiLanguage('zh-CN')
+  const preservedAfterSwitch = resolveA2UIDraftForRequest('a2ui-req-1', surface, editedDraft)
+  assert.equal(preservedAfterSwitch, editedDraft)
+  assert.equal(getA2UIDataValue(preservedAfterSwitch.dataModel, 'qc.minGenes'), 10)
+
+  const zhErrorMarkup = renderWithTheme(
+    createElement(A2UIInteractionCard, {
+      request,
+      initialDraft: preservedAfterSwitch,
+      onRespond: () => undefined
+    })
+  )
+  assert.match(zhErrorMarkup, /提交前请先修正标红的字段。/)
+  assert.match(zhErrorMarkup, /不能小于 100/)
+})
+
+test('Suite 3.2: corrupted payloads and runtime child render errors degrade gracefully to text fallback without session deadlock', () => {
+  setUiLanguage('zh-CN')
+  const corruptedRequest = {
+    requestId: 'corrupt-1',
+    questions: [],
+    a2ui: {
+      title: 'DEG Volcano Thresholds',
+      description: 'Choose p-value cutoff',
+      root: {
+        type: 'UnsupportedChartWidget',
+        label: 'Volcano Plot Selector'
+      }
+    }
+  } as unknown as AgentUserInteractionRequest
+
+  const fallbackMarkup = renderWithTheme(
+    createElement(UserInteractionPanel, { request: corruptedRequest, onRespond: () => undefined })
+  )
+  assert.match(fallbackMarkup, /data-testid="phi-a2ui-degraded-fallback"/)
+  assert.match(fallbackMarkup, /DEG Volcano Thresholds/)
+  assert.match(fallbackMarkup, /交互卡片无法渲染，已自动降级为文本回复/)
+
+  // Even request.a2ui = null (with empty questions) renders the fallback card rather than blank <></>
+  const nullA2uiRequest = {
+    requestId: 'corrupt-null',
+    questions: [],
+    a2ui: null
+  } as unknown as AgentUserInteractionRequest
+  const nullFallbackMarkup = renderWithTheme(
+    createElement(UserInteractionPanel, { request: nullA2uiRequest, onRespond: () => undefined })
+  )
+  assert.match(nullFallbackMarkup, /data-testid="phi-a2ui-degraded-fallback"/)
+  assert.match(nullFallbackMarkup, /需要填写参数/)
+
+  // Runtime ErrorBoundary catches a throwing child and renders A2UIDegradedFallbackCard
+  const derived = A2UIErrorBoundary.getDerivedStateFromError(new Error('Simulated MUI crash'))
+  assert.equal(derived.errorMessage, 'Simulated MUI crash')
+  const boundaryInstance = new A2UIErrorBoundary({
+    requestId: 'crash-1',
+    rawPayload: { title: 'Crashed Form' },
+    onRespond: () => undefined,
+    children: createElement('div', null, 'child')
+  })
+  boundaryInstance.state = {
+    requestId: 'crash-1',
+    errorMessage: derived.errorMessage ?? 'crash'
+  }
+  const crashedMarkup = renderWithTheme(
+    boundaryInstance.render() as ReturnType<typeof createElement>
+  )
+  assert.match(crashedMarkup, /data-testid="phi-a2ui-degraded-fallback"/)
+  assert.match(crashedMarkup, /Crashed Form/)
+
+  // Resetting requestId clears ErrorBoundary crash state for subsequent requests
+  const resetState = A2UIErrorBoundary.getDerivedStateFromProps(
+    {
+      requestId: 'fresh-2',
+      rawPayload: {},
+      onRespond: () => undefined,
+      children: null
+    },
+    boundaryInstance.state
+  )
+  assert.deepEqual(resetState, { requestId: 'fresh-2', errorMessage: null })
+})
+
+test('Suite 3.3: frozen read-only a2ui_receipt persists via toolResultDetailsForSession and replays identically from messages.jsonl and live tool events', async () => {
+  const surface = buildAllTwelvePrimitivesSurface()
+  const tool = buildAskUserFormCustomTool('runtime-receipt-1', async () => ({
+    requestId: 'req-r1',
+    answers: [],
+    a2uiResult: {
+      actionId: 'run_qc',
+      actionLabel: 'Run QC Pipeline',
+      dataModel: {
+        qc: { minGenes: 300, maxMtPct: 10, method: 'harmony' },
+        samples: ['donor_01', 'donor_02']
+      },
+      summaryEntries: [
+        { path: 'qc.minGenes', label: 'Minimum detected genes', value: '300' },
+        { path: 'samples', label: 'Candidate Donors', value: 'donor_01, donor_02' }
+      ]
+    }
+  }))
+
+  const execResult = await tool.execute('tc-a2ui-1', surface, undefined, TOOL_CONTEXT)
+  assert.equal(execResult.isError, undefined)
+  assert.match(textAt(execResult.content), /^User submitted the interactive form:/)
+  assert.match(textAt(execResult.content), /"Minimum detected genes" \(qc\.minGenes\)="300"/)
+
+  // 1. Persistence filter validates a2ui_receipt for ask_user_form and rejects wrong tool names or tampered schemas
+  const persistedDetails = toolResultDetailsForSession(ASK_USER_FORM_TOOL_NAME, execResult)
+  assert.ok(persistedDetails)
+  assert.equal(a2uiReceiptDetailsSchema.safeParse(persistedDetails).success, true)
+  assert.equal(toolResultDetailsForSession('bash', execResult), undefined)
+  assert.equal(
+    toolResultDetailsForSession(ASK_USER_FORM_TOOL_NAME, {
+      details: {
+        kind: 'a2ui_receipt',
+        title: '<script>xss</script>',
+        cancelled: false,
+        entries: []
+      }
+    }),
+    undefined
+  )
+
+  // 2. Replay from Phi timeline events (messages.jsonl)
+  const restoredFromPhi = chatItemsFromSessionMessages([
+    {
+      source: 'phi',
+      type: 'tool_call_started',
+      toolCallId: 'tc-a2ui-1',
+      toolName: 'ask_user_form',
+      args: surface,
+      createdAt: '2026-12-22T04:00:00.000Z'
+    },
+    {
+      source: 'phi',
+      type: 'tool_call_completed',
+      toolCallId: 'tc-a2ui-1',
+      toolName: 'ask_user_form',
+      output: textAt(execResult.content),
+      details: persistedDetails,
+      createdAt: '2026-12-22T04:00:05.000Z'
+    }
+  ])
+  assert.equal(restoredFromPhi.length, 1)
+  const phiToolItem = restoredFromPhi[0]
+  assert.equal(phiToolItem?.role, 'tool')
+  assert.equal(phiToolItem?.argsPreview, surface.title)
+  assert.deepEqual(phiToolItem?.a2uiReceipt, persistedDetails as A2UIReceiptDetails)
+
+  // 3. Replay from raw runtime messages
+  const restoredFromRuntime = chatItemsFromSessionMessages([
+    {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc-a2ui-rt', name: 'ask_user_form', arguments: surface }]
+    },
+    {
+      role: 'toolResult',
+      toolCallId: 'tc-a2ui-rt',
+      toolName: 'ask_user_form',
+      content: execResult.content,
+      details: persistedDetails
+    }
+  ])
+  assert.equal(restoredFromRuntime[0]?.role, 'tool')
+  assert.deepEqual(
+    (restoredFromRuntime[0] as Extract<ChatItem, { role: 'tool' }>).a2uiReceipt,
+    persistedDetails
+  )
+
+  // 4. Live streaming tool completion & provider completion
+  const started = createOrdinaryToolItem(
+    { type: 'tool_execution_start', args: surface },
+    'tc-live-1',
+    'ask_user_form'
+  )
+  const completedLive = completeToolItem(started, {
+    type: 'tool_execution_end',
+    result: execResult
+  })
+  assert.deepEqual(completedLive.a2uiReceipt, persistedDetails)
+
+  const providerList: ChatItem[] = []
+  applyProviderToolCallCompleted(providerList, () => providerList, {
+    type: 'tool_call_completed',
+    toolCallId: 'tc-prov-1',
+    toolName: 'ask_user_form',
+    args: surface,
+    output: textAt(execResult.content),
+    details: persistedDetails
+  })
+  assert.equal(providerList[0]?.role, 'tool')
+  assert.deepEqual(
+    (providerList[0] as Extract<ChatItem, { role: 'tool' }>).a2uiReceipt,
+    persistedDetails
+  )
+
+  // 5. Render expanded ToolCallCard: shows frozen read-only A2UISubmissionReceiptBlock, NEVER an interactive input form
+  setUiLanguage('zh-CN')
+  const receiptCardMarkup = renderWithTheme(
+    createElement(ToolCallCard, { item: completedLive, expanded: true })
+  )
+  assert.match(receiptCardMarkup, /已提交参数/)
+  assert.match(receiptCardMarkup, /data-testid="phi-a2ui-receipt-block"/)
+  assert.match(receiptCardMarkup, /Minimum detected genes/)
+  assert.match(receiptCardMarkup, /donor_01, donor_02/)
+  assert.doesNotMatch(receiptCardMarkup, /data-testid="phi-a2ui-interaction-card"/)
+})
+
+let electronMockInstalled = false
+function ensureElectronMock(): void {
+  if (electronMockInstalled) return
+  electronMockInstalled = true
+  const electronMockUrl = 'phi-test:a2ui-electron'
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === 'electron') return { url: electronMockUrl, shortCircuit: true }
+      return nextResolve(specifier, context)
+    },
+    load(url, context, nextLoad) {
+      if (url !== electronMockUrl) return nextLoad(url, context)
+      return {
+        format: 'module',
+        shortCircuit: true,
+        source: `
+          export const BrowserWindow = {
+            getFocusedWindow: () => null,
+            getAllWindows: () => []
+          };
+        `
+      }
+    }
+  })
+}
+
+class FakeInteractionWebContents extends EventEmitter {
+  id = 77
+  sent: Array<{ channel: string; payload: unknown }> = []
+  send(channel: string, payload: unknown): void {
+    this.sent.push({ channel, payload })
+  }
+  isDestroyed(): boolean {
+    return false
+  }
+}
+
+class FakeInteractionWindow extends EventEmitter {
+  webContents = new FakeInteractionWebContents()
+  isDestroyed(): boolean {
+    return false
+  }
+}
+
+test('Suite 4.1: full host interaction bridge round-trip (ask_user_form -> createAgentInteractionRequest -> waitForAgentUserInteraction -> UI edit -> resolve -> tool_result) & policy/approval/loop-guard parity', async () => {
+  ensureElectronMock()
+  const { createApprovalExtension } = await import('../src/main/agent/tool-approval')
+
+  const surface = buildAllTwelvePrimitivesSurface()
+  const window = new FakeInteractionWindow()
+  const needsInputEvents: Array<{ sessionId: string; id: string; kind: string; message: string }> =
+    []
+  const answeredIds: string[] = []
+
+  const handleHostRequest = createAgentInteractionRequest({
+    fields: {
+      optionalStringField: (rec, key) =>
+        typeof rec[key] === 'string' ? (rec[key] as string) : undefined
+    },
+    runs: (() => {
+      const activeRun = {
+        phiSessionId: 'phi-sess-a2ui',
+        runId: 'run-a2ui-1',
+        cwd: '/tmp/project',
+        sessionGeneration: 1,
+        cancelled: false
+      }
+      return {
+        findByRuntimeSessionId: (id: string) => (id === 'rt-sess-a2ui' ? activeRun : null)
+      }
+    })(),
+    projects: {
+      getById: () => undefined,
+      getByCwd: () => ({ name: 'scRNA-Project', location: { kind: 'local' } })
+    },
+    renderer: {
+      getActiveWindow: () => window,
+      waitForResponse: (req, win, signals) =>
+        waitForAgentUserInteraction(req, win as never, signals)
+    },
+    state: {
+      createId: () => 'interaction-a2ui-42',
+      sessionPath: (sid) => `/tmp/sessions/${sid}`,
+      markNeedsInput: (sessionId, id, state) => {
+        needsInputEvents.push({ sessionId, id, kind: state.kind, message: state.message })
+      },
+      markInputCancelled: () => undefined,
+      markInputAnswered: (_sid, id) => {
+        answeredIds.push(id)
+      },
+      notifySessionChanged: () => undefined
+    }
+  })
+
+  const askFormTool = buildAskUserFormCustomTool('rt-sess-a2ui', (req) =>
+    handleHostRequest(req, { originSessionId: 'rt-sess-a2ui' })
+  )
+
+  // Start tool call -> suspends waiting for renderer response
+  const pendingToolPromise = askFormTool.execute('call-e2e-1', surface, undefined, TOOL_CONTEXT)
+
+  // Verify IPC broadcast reached the renderer window & marked session pending state as ask_user_form
+  assert.equal(needsInputEvents.length, 1)
+  assert.deepEqual(needsInputEvents[0], {
+    sessionId: 'phi-sess-a2ui',
+    id: 'interaction-a2ui-42',
+    kind: 'ask_user_form',
+    message: surface.title
+  })
+  assert.equal(window.webContents.sent.length, 1)
+  assert.equal(window.webContents.sent[0]?.channel, IPC.agent.interactionRequested)
+  const ipcRequest = window.webContents.sent[0]?.payload as AgentUserInteractionRequest
+  assert.equal(ipcRequest.requestId, 'interaction-a2ui-42')
+  assert.ok(ipcRequest.a2ui)
+
+  // Renderer mounts UserInteractionPanel with the real IPC request, user edits draft & clicks Run QC Pipeline
+  const cardMarkup = renderWithTheme(
+    createElement(UserInteractionPanel, { request: ipcRequest, onRespond: () => undefined })
+  )
+  assert.match(cardMarkup, /data-testid="phi-a2ui-interaction-card"/)
+
+  let draft = createA2UISurfaceDraft(ipcRequest.requestId, ipcRequest.a2ui)
+  draft = reduceA2UIDataChange(draft, ipcRequest.a2ui, 'qc.minGenes', 400)
+  draft = reduceA2UIDataChange(draft, ipcRequest.a2ui, 'samples', ['donor_03'])
+  const actionOutcome = evaluateA2UIButtonAction(draft, ipcRequest.a2ui, {
+    actionId: 'run_qc',
+    label: 'Run QC Pipeline',
+    requiresValid: true
+  })
+  assert.equal(actionOutcome.kind, 'submit')
+  if (actionOutcome.kind === 'submit') {
+    const rendererResponse: AgentUserInteractionResponse = {
+      requestId: ipcRequest.requestId,
+      answers: [],
+      a2uiResult: {
+        actionId: actionOutcome.actionId,
+        actionLabel: actionOutcome.actionLabel,
+        dataModel: actionOutcome.dataModel,
+        summaryEntries: actionOutcome.summaryEntries
+      }
+    }
+    resolveAgentUserInteraction(
+      ipcRequest.requestId,
+      rendererResponse,
+      false,
+      window.webContents.id
+    )
+  }
+
+  const finalToolResult = await pendingToolPromise
+  assert.deepEqual(answeredIds, ['interaction-a2ui-42'])
+  assert.equal(finalToolResult.isError, undefined)
+  assert.match(textAt(finalToolResult.content), /action="run_qc" \(Run QC Pipeline\)/)
+  assert.match(textAt(finalToolResult.content), /"Minimum detected genes" \(qc\.minGenes\)="400"/)
+  assert.match(textAt(finalToolResult.content), /"Candidate Donors" \(samples\)="donor_03"/)
+
+  // Policy, Plan Mode, RPC planning, Approval isolation, ExecutionHarness, and Loop-Guard parity checks:
+  assert.equal(CORE_PLANNING_READ_ONLY_TOOLS.includes('ask_user_form'), true)
+  assert.equal(activePlanReadOnlyToolDecision(true, 'ask_user_form', surface).allowed, true)
+  assert.equal(planModeToolDecision(true, 'ask_user_form', surface, false).allowed, true)
+  assert.equal(planModeToolDecision(true, 'ask_user_form', surface, true).allowed, true)
+  assert.equal(
+    planModeToolDecision(
+      true,
+      'write',
+      { path: 'xd://ask_user_form', content: JSON.stringify(surface) },
+      true
+    ).allowed,
+    true
+  )
+  assert.equal(rpcPlanningToolDecision('plan', 'ask_user_form', surface).allowed, true)
+  assert.equal(rpcPlanningToolDecision('plan_execute', 'ask_user_form', surface).allowed, true)
+
+  // PlanReviewSession retains ask_user_form during Plan Mode
+  let planTools = ['read', 'write', 'bash', 'ask_user_question', 'ask_user_form']
+  let planState: ReturnType<PlanReviewSession['getPlanModeState']>
+  const planSession: PlanReviewSession = {
+    getPlanModeState: () => planState,
+    setPlanModeState: (next) => {
+      planState = next
+    },
+    getActiveToolNames: () => [...planTools],
+    getEnabledToolNames: () => [...planTools],
+    hasBuiltInTool: (name) => name === 'write',
+    setActiveToolsByName: async (names) => {
+      planTools = [...names]
+    },
+    setPlanProposalHandler: () => undefined,
+    setPlanReferencePath: () => undefined
+  }
+  await enterPlanReviewMode(
+    planSession,
+    async () => ({ title: 'p', content: '# p', planFilePath: 'local://PLAN.md' }),
+    async () => ({ decision: 'approve' })
+  )
+  assert.equal(planTools.includes('ask_user_form'), true)
+  assert.equal(planTools.includes('bash'), false)
+
+  // Approval extension NEVER gates ask_user_form (neither direct nor xd://ask_user_form) even when shouldGate=() => true
+  let approvalHandler:
+    | ((
+        ev: { toolName: string; toolCallId?: string; input: Record<string, unknown> },
+        ctx: Record<string, unknown>
+      ) => Promise<unknown>)
+    | undefined
+  const approvalWindow = new FakeInteractionWindow()
+  const approvalExt = createApprovalExtension({
+    shouldGate: () => true,
+    getWindow: () => approvalWindow as never
+  })
+  if (typeof approvalExt !== 'function') {
+    await approvalExt.factory({
+      on: (evName: string, fn: typeof approvalHandler) => {
+        if (evName === 'tool_call') approvalHandler = fn
+      }
+    } as never)
+  }
+  assert.ok(approvalHandler)
+  assert.equal(
+    await approvalHandler(
+      {
+        toolName: 'ask_user_form',
+        toolCallId: 'ap-1',
+        input: surface as unknown as Record<string, unknown>
+      },
+      {}
+    ),
+    undefined
+  )
+  assert.equal(
+    await approvalHandler(
+      {
+        toolName: 'write',
+        toolCallId: 'ap-2',
+        input: { path: 'xd://ask_user_form', content: JSON.stringify(surface) }
+      },
+      {}
+    ),
+    undefined
+  )
+  assert.equal(approvalWindow.webContents.sent.length, 0)
+
+  // ExecutionHarness direct ask_user_form call suppresses empty-stop continuation
+  const harnessHandlers = new Map<
+    string,
+    (ev: Record<string, unknown>, ctx: Record<string, unknown>) => unknown
+  >()
+  await createExecutionHarnessExtension()({
+    on: (
+      name: string,
+      fn: (ev: Record<string, unknown>, ctx: Record<string, unknown>) => unknown
+    ) => harnessHandlers.set(name, fn),
+    getActiveTools: () => ['bash', 'ask_user_form']
+  } as never)
+  const mainCtx = { agent: { kind: 'main' as const } }
+  await harnessHandlers.get('before_agent_start')?.(
+    { prompt: 'Configure QC', systemPrompt: [] },
+    mainCtx
+  )
+  await harnessHandlers.get('turn_start')?.({}, mainCtx)
+  await harnessHandlers.get('tool_execution_start')?.(
+    { toolCallId: 'h-1', toolName: 'ask_user_form', args: surface },
+    mainCtx
+  )
+  const emptyMsg = { role: 'assistant', stopReason: 'stop', content: [] }
+  const harnessStop = await harnessHandlers.get('session_stop')?.(
+    {
+      messages: [emptyMsg],
+      turn_id: 1,
+      last_assistant_message: emptyMsg,
+      session_id: 's1',
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    mainCtx
+  )
+  assert.equal(harnessStop, undefined)
+
+  // ToolLoopGuard exempts repeated ask_user_form calls (even after errors) from hard-blocking
+  assert.equal(isPollingOrStatusTool('ask_user_form'), true)
+  const loopGuard = new ToolLoopGuard()
+  const activeSet = new Set(['read', 'bash', 'ask_user_form'])
+  for (let i = 0; i < 5; i += 1) {
+    const beforeDecision = loopGuard.checkBeforeToolCall({
+      toolCallId: `lg-${i}`,
+      toolName: 'ask_user_form',
+      args: surface,
+      activeTools: activeSet
+    })
+    assert.equal(beforeDecision, undefined)
+    loopGuard.recordToolResult({
+      toolCallId: `lg-${i}`,
+      toolName: 'ask_user_form',
+      args: surface,
+      activeTools: activeSet,
+      resultText: 'Invalid payload',
+      isError: true
+    })
+  }
+})
+
+test('Suite 4.2: real production-default createSessionToolRegistry registers ask_user_form in Main (Local & SSH), injects system-prompt routing, and excludes subagents', () => {
+  const bun = resolveBunExecutable()
+  assert.ok(bun, 'Bun executable must be available for production kernel wiring verification')
+
+  const script = `
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { Settings } from './node_modules/@oh-my-pi/pi-coding-agent/src/index.ts'
+import { createSessionToolRegistry } from './src/main/agent/engine/in-process/tool-registry.ts'
+import { setWorkerOutbound } from './src/main/agent/engine/in-process/ipc.ts'
+import { resolveMainPromptActiveTools } from './src/main/agent/engine/phi-extension/index.ts'
+import { buildPhiMainSystemPrompt } from './src/main/agent/main-system-prompt.ts'
+
+const root = mkdtempSync(join(tmpdir(), 'phi-a2ui-prod-wiring-'))
+const cwd = join(root, 'workspace')
+const agentDir = join(root, 'agent')
+mkdirSync(cwd, { recursive: true })
+mkdirSync(agentDir, { recursive: true })
+
+try {
+  const interceptedHostRequests = []
+  setWorkerOutbound({
+    sendEvent: () => undefined,
+    hostRequest: async (method, params) => {
+      interceptedHostRequests.push({ method, params })
+      if (method === 'skills.scriptTools') return { tools: [] }
+      if (method === 'agentInteraction.request') {
+        return {
+          requestId: 'prod-req-1',
+          answers: [],
+          a2uiResult: {
+            actionId: 'confirm',
+            actionLabel: 'Confirm',
+            dataModel: { fdr: 0.05 },
+            summaryEntries: [{ path: 'fdr', label: 'FDR cutoff', value: '0.05' }]
+          }
+        }
+      }
+      return {}
+    }
+  })
+
+  for (const hostKind of ['local', 'ssh']) {
+    const settings = Settings.isolated()
+    const parentRef = { current: undefined }
+    const registry = await createSessionToolRegistry({
+      record: hostKind === 'ssh' ? { executionHost: 'ssh' } : {},
+      sessionId: \`prod-main-\${hostKind}\`,
+      cwd,
+      agentDir,
+      settingsCwd: cwd,
+      settings,
+      resourceSnapshot: { personaMarkdown: '', phiAgents: [] },
+      phiAgents: [],
+      agentRuns: {
+        register: () => undefined,
+        list: () => [],
+        get: () => undefined,
+        subscribe: () => () => undefined,
+        writeLeases: { acquire: () => ({ release: () => undefined }) }
+      },
+      ctx: { authStorage: {}, modelRegistry: { getAll: () => [] } },
+      parentRef,
+      memoryPolicy: { enabled: true, learn: false },
+      browserTextVault: { take: () => undefined },
+      extensionFactories: []
+    })
+
+    const toolNames = registry.customTools.map((t) => t.name)
+    assert.equal(toolNames.includes('ask_user_question'), true, \`\${hostKind} default registry must include ask_user_question\`)
+    assert.equal(toolNames.includes('ask_user_form'), true, \`\${hostKind} default registry must include ask_user_form\`)
+
+    const askFormTool = registry.customTools.find((t) => t.name === 'ask_user_form')
+    assert.ok(askFormTool)
+    assert.equal(askFormTool.loadMode, 'essential')
+    assert.equal(askFormTool.site, 'host')
+    assert.equal(askFormTool.approval, 'read')
+
+    // Verify intercepted system prompt sent to LLM with default active tools includes ask_user_form routing
+    const activeTools = resolveMainPromptActiveTools({
+      session: {
+        getEnabledToolNames: () => ['read', 'write', 'bash', ...toolNames],
+        getActiveToolNames: () => ['read', 'write', 'bash', ...toolNames]
+      },
+      customTools: registry.customTools
+    })
+    assert.equal(activeTools.has('ask_user_form'), true)
+    const defaultPrompt = buildPhiMainSystemPrompt([], { activeTools }).join('\\n\\n')
+    assert.match(defaultPrompt, /ask_user_form/)
+    assert.match(defaultPrompt, /SelectableTable/)
+    assert.match(defaultPrompt, /visibleWhen/)
+
+    // When ask_user_form is removed from activeTools (e.g. subagent or pruned toolset), prompt clause is pruned cleanly
+    const withoutForm = new Set(activeTools)
+    withoutForm.delete('ask_user_form')
+    const prunedPrompt = buildPhiMainSystemPrompt([], { activeTools: withoutForm }).join('\\n\\n')
+    assert.doesNotMatch(prunedPrompt, /ask_user_form/)
+
+    // Execute ask_user_form directly through the default production registry -> requestHost('agentInteraction.request')
+    const res = await askFormTool.execute(
+      'prod-call-1',
+      {
+        title: 'Confirm FDR',
+        dataModel: { fdr: 0.05 },
+        root: {
+          type: 'Stack',
+          children: [
+            { type: 'TextField', bindPath: 'fdr', label: 'FDR cutoff', inputType: 'number', required: true },
+            { type: 'Button', actionId: 'confirm', label: 'Confirm', variant: 'primary' }
+          ]
+        }
+      },
+      undefined,
+      { cwd, recentUserImages: () => [] }
+    )
+    assert.equal(res.isError, undefined)
+    assert.equal(res.details?.kind, 'a2ui_receipt')
+    assert.equal(
+      interceptedHostRequests.some(
+        (r) => r.method === 'agentInteraction.request' && r.params?.runtimeSessionId === \`prod-main-\${hostKind}\`
+      ),
+      true
+    )
+
+    registry.stopAgentRunNotices()
+  }
+
+  console.log('PROD_DEFAULT_A2UI_WIRING_OK')
+} finally {
+  setWorkerOutbound(undefined)
+  rmSync(root, { recursive: true, force: true })
+}
+`
+
+  const out = execFileSync(bun, ['-e', script], {
+    cwd: process.cwd(),
+    encoding: 'utf8',
+    timeout: 30_000
+  })
+  assert.match(out, /PROD_DEFAULT_A2UI_WIRING_OK/)
+})
+
+test('Adversarial Rounds 1-3: duplicate bindPath & required-empty SelectableTable rejection, bogus dataModel sanitization, nested Tabs jump, decimal typing preservation, and IEEE-754 slider rounding', () => {
+  // 1. Duplicate bindPath across two nodes is rejected at schema boundary
+  assert.equal(
+    a2uiSurfacePayloadSchema.safeParse({
+      title: 'Duplicate bindPath',
+      root: {
+        type: 'Stack',
+        children: [
+          { type: 'TextField', bindPath: 'fdr', label: 'FDR A' },
+          { type: 'Slider', bindPath: 'fdr', label: 'FDR B', min: 0.01, max: 0.2, step: 0.01 }
+        ]
+      }
+    }).success,
+    false
+  )
+
+  // 2. SelectableTable with required=true and rows=[] is rejected so user cannot be trapped
+  assert.equal(
+    a2uiSurfacePayloadSchema.safeParse({
+      title: 'Empty Required Table',
+      root: {
+        type: 'SelectableTable',
+        bindPath: 'selected',
+        required: true,
+        columns: [{ key: 'name', label: 'Name' }],
+        rows: []
+      }
+    }).success,
+    false
+  )
+
+  // 3. Bogus pre-filled values in dataModel are sanitized against declared options/rows/slider bounds
+  const advSurface: A2UISurfacePayload = {
+    title: 'Adversarial Sanitization',
+    dataModel: {
+      method: 'hallucinated_method',
+      steps: ['hallucinated_step', 'doublet'],
+      donors: ['ghost_row', 'd1', 'd1'],
+      resolution: 0.1 + 0.2
+    },
+    root: {
+      type: 'Tabs',
+      items: [
+        {
+          id: 'outer_a',
+          label: 'Outer A',
+          children: [
+            {
+              type: 'Select',
+              bindPath: 'method',
+              label: 'Method',
+              required: true,
+              options: [
+                { value: 'harmony', label: 'Harmony' },
+                { value: 'scvi', label: 'scVI' }
+              ]
+            },
+            {
+              type: 'CheckboxGroup',
+              bindPath: 'steps',
+              label: 'Steps',
+              required: true,
+              options: [{ value: 'doublet', label: 'Doublet' }]
+            },
+            {
+              type: 'Slider',
+              bindPath: 'resolution',
+              label: 'Resolution',
+              min: 0.1,
+              max: 2.0,
+              step: 0.1
+            }
+          ]
+        },
+        {
+          id: 'outer_b',
+          label: 'Outer B',
+          children: [
+            {
+              type: 'Tabs',
+              items: [
+                {
+                  id: 'inner_1',
+                  label: 'Inner 1',
+                  children: [
+                    {
+                      type: 'SelectableTable',
+                      bindPath: 'donors',
+                      columns: [{ key: 'name', label: 'Donor' }],
+                      rows: [{ id: 'd1', name: 'Donor 1' }]
+                    }
+                  ]
+                },
+                {
+                  id: 'inner_2',
+                  label: 'Inner 2',
+                  children: [
+                    {
+                      type: 'TextField',
+                      bindPath: 'fdr',
+                      label: 'FDR Cutoff',
+                      inputType: 'number',
+                      required: true,
+                      min: 0.001,
+                      max: 0.25
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+
+  const initModel = buildInitialA2UIDataModel(advSurface)
+  assert.equal(getA2UIDataValue(initModel, 'method'), 'harmony')
+  assert.deepEqual(getA2UIDataValue(initModel, 'steps'), ['doublet'])
+  assert.deepEqual(getA2UIDataValue(initModel, 'donors'), ['d1'])
+  assert.equal(getA2UIDataValue(initModel, 'resolution'), 0.3)
+
+  // 4. Nested Tabs validation jump activates EVERY enclosing ancestor Tab ('root' -> 'outer_b', 'root.outer_b.0' -> 'inner_2')
+  let draft = createA2UISurfaceDraft('adv-req-1', advSurface)
+  const invalidNested = evaluateA2UIButtonAction(draft, advSurface, {
+    actionId: 'submit',
+    label: 'Submit',
+    requiresValid: true
+  })
+  assert.equal(invalidNested.kind, 'invalid')
+  if (invalidNested.kind === 'invalid') {
+    assert.deepEqual(invalidNested.nextDraft.activeTabsByKey, {
+      root: 'outer_b',
+      'root.outer_b.0': 'inner_2'
+    })
+    draft = invalidNested.nextDraft
+  }
+
+  // 5. Intermediate decimal typing ("0." -> "0.0" -> "0.05") stays intact as string in draft, then normalizes to number 0.05 on submit
+  draft = reduceA2UIDataChange(draft, advSurface, 'fdr', '0.')
+  assert.equal(getA2UIDataValue(draft.dataModel, 'fdr'), '0.')
+  draft = reduceA2UIDataChange(draft, advSurface, 'fdr', '0.05')
+  assert.equal(getA2UIDataValue(draft.dataModel, 'fdr'), '0.05')
+  const validSubmit = evaluateA2UIButtonAction(draft, advSurface, {
+    actionId: 'submit',
+    label: 'Submit',
+    requiresValid: true
+  })
+  assert.equal(validSubmit.kind, 'submit')
+  if (validSubmit.kind === 'submit') {
+    assert.equal(validSubmit.dataModel.fdr, 0.05)
+    assert.equal(validSubmit.dataModel.resolution, 0.3)
+  }
+})
+
+test('Suite 5: zero-Zod renderer runtime validators match Zod schemas across all valid & adversarial payloads', () => {
+  const validSurface = buildAllTwelvePrimitivesSurface()
+  const surfaceCases: Array<{ label: string; payload: unknown; expectedOk: boolean }> = [
+    { label: 'valid 12-primitive surface', payload: validSurface, expectedOk: true },
+    {
+      label: 'unknown top-level property (.strict)',
+      payload: { ...validSurface, extraKey: 1 },
+      expectedOk: false
+    },
+    {
+      label: 'unknown node property (.strict)',
+      payload: {
+        title: 'Strict Node',
+        root: { type: 'Button', actionId: 'ok', label: 'OK', onClick: 'alert(1)' }
+      },
+      expectedOk: false
+    },
+    {
+      label: 'raw HTML script tag',
+      payload: {
+        title: '<script>alert(1)</script>',
+        root: { type: 'Button', actionId: 'ok', label: 'OK' }
+      },
+      expectedOk: false
+    },
+    {
+      label: 'prototype pollution in dataModel',
+      payload: {
+        title: 'Proto',
+        dataModel: JSON.parse('{"__proto__":{"x":1}}') as Record<string, unknown>,
+        root: { type: 'TextField', bindPath: 'safe', label: 'Safe' }
+      },
+      expectedOk: false
+    },
+    {
+      label: 'duplicate Select option value',
+      payload: {
+        title: 'Dup Opt',
+        root: {
+          type: 'Select',
+          bindPath: 'm',
+          label: 'Method',
+          options: [
+            { value: 'a', label: 'A' },
+            { value: 'a', label: 'A2' }
+          ]
+        }
+      },
+      expectedOk: false
+    },
+    {
+      label: 'Slider min >= max',
+      payload: {
+        title: 'Bad Slider',
+        root: { type: 'Slider', bindPath: 's', label: 'S', min: 10, max: 10, step: 1 }
+      },
+      expectedOk: false
+    },
+    {
+      label: 'SelectableTable required=true with empty rows',
+      payload: {
+        title: 'Empty Table',
+        root: {
+          type: 'SelectableTable',
+          bindPath: 'rows',
+          required: true,
+          columns: [{ key: 'k', label: 'K' }],
+          rows: []
+        }
+      },
+      expectedOk: false
+    },
+    {
+      label: 'conflicting nested bindPath',
+      payload: {
+        title: 'Conflict',
+        root: {
+          type: 'Stack',
+          children: [
+            { type: 'TextField', bindPath: 'qc', label: 'QC' },
+            { type: 'TextField', bindPath: 'qc.fdr', label: 'FDR' }
+          ]
+        }
+      },
+      expectedOk: false
+    },
+    {
+      label: 'read-only surface with zero interactive nodes',
+      payload: {
+        title: 'Static',
+        root: { type: 'Stack', children: [{ type: 'Text', text: 'Only text' }] }
+      },
+      expectedOk: false
+    }
+  ]
+
+  for (const c of surfaceCases) {
+    assert.equal(a2uiSurfacePayloadSchema.safeParse(c.payload).success, c.expectedOk, c.label)
+    assert.equal(validateA2UISurfaceForRenderer(c.payload).ok, c.expectedOk, c.label)
+  }
+
+  const validReceipt = {
+    kind: 'a2ui_receipt',
+    title: 'QC Form',
+    cancelled: false,
+    actionId: 'run_qc',
+    actionLabel: 'Run QC',
+    entries: [{ path: 'qc.fdr', label: 'FDR', value: '0.05' }]
+  }
+  assert.equal(a2uiReceiptDetailsSchema.safeParse(validReceipt).success, true)
+  assert.deepEqual(
+    toolResultDetailsForSession(ASK_USER_FORM_TOOL_NAME, { details: validReceipt }),
+    validReceipt
+  )
+  const tamperedReceipt = { ...validReceipt, injected: 'bad' }
+  assert.equal(a2uiReceiptDetailsSchema.safeParse(tamperedReceipt).success, false)
+  const restored = chatItemsFromSessionMessages([
+    {
+      source: 'phi',
+      type: 'tool_call_completed',
+      toolCallId: 'tc-bad-receipt',
+      toolName: 'ask_user_form',
+      output: 'done',
+      details: tamperedReceipt
+    }
+  ])
+  assert.equal(restored[0]?.role, 'tool')
+  assert.equal(restored[0]?.a2uiReceipt, undefined)
+})

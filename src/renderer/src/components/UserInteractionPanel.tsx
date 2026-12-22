@@ -19,6 +19,7 @@ import { PlanReviewPanel } from '../features/plan/components/PlanReviewPanel'
 import { McpAuthPromptCard } from '../features/chat/components/McpAuthPromptCard'
 import { MissingToolPromptCard } from '../features/chat/components/MissingToolPromptCard'
 import { InteractionPreviewCard } from '../features/chat/components/InteractionPreviewCard'
+import { A2UIInteractionCard } from '../features/chat/components/a2ui/A2UIInteractionCard'
 import { LabeledIconButton } from './LabeledIconButton'
 import type {
   AgentUserInteractionAnswer,
@@ -147,6 +148,9 @@ function UserInteractionPanel({
         onRespond={onRespond}
       />
     )
+  }
+  if (request && request.a2ui !== undefined) {
+    return <A2UIInteractionCard request={request} onRespond={onRespond} />
   }
 
   if (!request || !initialDraft || request.questions.length === 0) {

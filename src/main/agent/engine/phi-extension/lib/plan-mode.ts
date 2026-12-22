@@ -9,6 +9,7 @@ export const CORE_PLANNING_READ_ONLY_TOOLS = [
   'todo',
   'ask',
   'ask_user_question',
+  'ask_user_form',
   'web_search',
   'capability_search',
   'capability_validate',
@@ -74,7 +75,7 @@ const PLAN_MODE_REMINDER_MARKER = 'Plan mode turn ended without a required tool 
 const STRUCTURED_PLAN_REMINDER = `<system-reminder>
 Plan review turn ended without a required tool call.
 
-You MUST call \`propose_plan_steps\` now with the complete structured plan, or call \`ask_user_question\` if clarification or hypothesis selection is genuinely required. Never output plain text in this turn.
+You MUST call \`propose_plan_steps\` now with the complete structured plan, or call \`ask_user_question\` / \`ask_user_form\` if clarification, multi-parameter tuning, or hypothesis selection is genuinely required. Never output plain text in this turn.
 </system-reminder>`
 
 const OMP_SCOUT_SUBAGENT_PHRASE =

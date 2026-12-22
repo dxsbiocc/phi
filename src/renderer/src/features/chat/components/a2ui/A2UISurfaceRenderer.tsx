@@ -1,0 +1,401 @@
+import {
+  Accordion,
+  AccordionDetails,
+  AccordionSummary,
+  Box,
+  Button as MuiButton,
+  Chip,
+  Paper,
+  Stack as MuiStack,
+  Tab,
+  Tabs as MuiTabs,
+  Typography
+} from '@mui/material'
+import type React from 'react'
+import { useState } from 'react'
+import type {
+  A2UIBadgeNode,
+  A2UIButtonNode,
+  A2UIDataModel,
+  A2UIDataValue,
+  A2UINode,
+  A2UISectionNode,
+  A2UITabsNode,
+  A2UITextNode
+} from '../../../../../../shared/a2uiTypes'
+import { PhiIcons } from '../../../../icons'
+import { useUiLanguage } from '../../../../lib/i18n'
+import { evaluateA2UIVisibleWhen, getA2UIDataValue, type A2UIFieldError } from '../../lib/a2uiModel'
+import {
+  A2UICheckboxGroupControl,
+  A2UISelectControl,
+  A2UISliderControl,
+  A2UISwitchControl,
+  A2UITextFieldControl,
+  type A2UIRenderMode
+} from './A2UIInputControls'
+import { A2UISelectableTable } from './A2UISelectableTable'
+
+const ExpandMoreIcon = PhiIcons.action.expand
+
+export type A2UISurfaceRendererProps = {
+  root: A2UINode
+  dataModel: A2UIDataModel
+  mode?: A2UIRenderMode
+  errorsByPath?: Record<string, A2UIFieldError>
+  activeTabsByKey?: Record<string, string>
+  onTabChange?: (tabsPathKey: string, tabId: string) => void
+  onDataChange?: (bindPath: string, value: A2UIDataValue) => void
+  onAction?: (button: A2UIButtonNode) => void
+}
+
+type BoundA2UINode = Extract<A2UINode, { bindPath: string }>
+
+type RenderContext = {
+  dataModel: A2UIDataModel
+  mode: A2UIRenderMode
+  errorsByPath: Record<string, A2UIFieldError>
+  activeTabsByKey?: Record<string, string>
+  onTabChange?: (tabsPathKey: string, tabId: string) => void
+  onChange: (bindPath: string, value: A2UIDataValue) => void
+  onAction?: (button: A2UIButtonNode) => void
+}
+
+const GAP_SPACING: Record<'sm' | 'md' | 'lg', number> = {
+  sm: 0.75,
+  md: 1.25,
+  lg: 2
+}
+
+const BADGE_COLOR: Record<
+  NonNullable<A2UIBadgeNode['status']>,
+  'success' | 'warning' | 'error' | 'default'
+> = {
+  ok: 'success',
+  warn: 'warning',
+  error: 'error',
+  neutral: 'default'
+}
+
+const TEXT_COLOR: Record<NonNullable<A2UITextNode['tone']>, string> = {
+  default: 'text.primary',
+  secondary: 'text.secondary',
+  warn: 'warning.main',
+  error: 'error.main'
+}
+
+function A2UITextPrimitive({ node }: { node: A2UITextNode }): React.JSX.Element {
+  const variant =
+    node.variant === 'title' ? 'subtitle2' : node.variant === 'caption' ? 'caption' : 'body2'
+  return (
+    <Typography
+      variant={variant}
+      sx={{
+        fontWeight: node.variant === 'title' ? 700 : 400,
+        color: TEXT_COLOR[node.tone ?? 'default'],
+        whiteSpace: 'pre-wrap',
+        overflowWrap: 'anywhere'
+      }}
+    >
+      {node.text}
+    </Typography>
+  )
+}
+
+function A2UIBadgePrimitive({ node }: { node: A2UIBadgeNode }): React.JSX.Element {
+  const status = node.status ?? 'neutral'
+  return (
+    <Box sx={{ display: 'inline-flex', alignSelf: 'flex-start' }}>
+      <Chip
+        size="small"
+        label={node.label}
+        color={BADGE_COLOR[status]}
+        variant={status === 'neutral' ? 'outlined' : 'filled'}
+      />
+    </Box>
+  )
+}
+
+function A2UISectionPrimitive({
+  node,
+  childrenNodes
+}: {
+  node: A2UISectionNode
+  childrenNodes: React.ReactNode
+}): React.JSX.Element {
+  const [expanded, setExpanded] = useState(node.defaultExpanded ?? true)
+  if (node.collapsible) {
+    return (
+      <Accordion
+        disableGutters
+        elevation={0}
+        expanded={expanded}
+        onChange={(_, next) => setExpanded(next)}
+        sx={{
+          border: '1px solid',
+          borderColor: 'divider',
+          borderRadius: '10px !important',
+          bgcolor: 'background.paper',
+          '&::before': { display: 'none' }
+        }}
+      >
+        <AccordionSummary expandIcon={<ExpandMoreIcon sx={{ fontSize: 18 }} />}>
+          <Box sx={{ minWidth: 0 }}>
+            <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+              {node.title}
+            </Typography>
+            {node.description ? (
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                {node.description}
+              </Typography>
+            ) : null}
+          </Box>
+        </AccordionSummary>
+        <AccordionDetails sx={{ pt: 0.5 }}>
+          <MuiStack spacing={1.25}>{childrenNodes}</MuiStack>
+        </AccordionDetails>
+      </Accordion>
+    )
+  }
+
+  return (
+    <Paper
+      variant="outlined"
+      sx={{
+        p: 1.25,
+        borderRadius: 1.5,
+        borderColor: 'divider',
+        bgcolor: 'background.paper',
+        boxShadow: 'none'
+      }}
+    >
+      <MuiStack spacing={1}>
+        <Box>
+          <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+            {node.title}
+          </Typography>
+          {node.description ? (
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.2 }}>
+              {node.description}
+            </Typography>
+          ) : null}
+        </Box>
+        <MuiStack spacing={1.25}>{childrenNodes}</MuiStack>
+      </MuiStack>
+    </Paper>
+  )
+}
+
+function A2UITabsPrimitive({
+  node,
+  nodeKey,
+  ctx
+}: {
+  node: A2UITabsNode
+  nodeKey: string
+  ctx: RenderContext
+}): React.JSX.Element {
+  const [localTabId, setLocalTabId] = useState(node.items[0]?.id ?? '')
+  const controlledId = ctx.activeTabsByKey?.[nodeKey]
+  const activeId = node.items.some((item) => item.id === controlledId)
+    ? (controlledId as string)
+    : node.items.some((item) => item.id === localTabId)
+      ? localTabId
+      : (node.items[0]?.id ?? '')
+  const activeTab = node.items.find((item) => item.id === activeId) ?? node.items[0]
+
+  return (
+    <Paper
+      variant="outlined"
+      sx={{
+        borderRadius: 1.5,
+        borderColor: 'divider',
+        bgcolor: 'background.paper',
+        overflow: 'hidden'
+      }}
+    >
+      <MuiTabs
+        value={activeId}
+        variant="scrollable"
+        scrollButtons="auto"
+        onChange={(_, nextId: string) => {
+          setLocalTabId(nextId)
+          ctx.onTabChange?.(nodeKey, nextId)
+        }}
+        sx={{
+          minHeight: 36,
+          borderBottom: '1px solid',
+          borderColor: 'divider',
+          px: 0.75,
+          '& .MuiTab-root': { minHeight: 36, py: 0.5, textTransform: 'none', fontWeight: 600 }
+        }}
+      >
+        {node.items.map((tab) => (
+          <Tab key={tab.id} value={tab.id} label={tab.label} />
+        ))}
+      </MuiTabs>
+      {activeTab ? (
+        <Box sx={{ p: 1.25 }}>
+          <MuiStack spacing={1.25}>
+            {renderA2UIChildList(activeTab.children, `${nodeKey}.${activeTab.id}`, ctx)}
+          </MuiStack>
+        </Box>
+      ) : null}
+    </Paper>
+  )
+}
+
+function renderBoundControl(node: BoundA2UINode, ctx: RenderContext): React.JSX.Element {
+  const val = getA2UIDataValue(ctx.dataModel, node.bindPath)
+  const err = ctx.errorsByPath[node.bindPath]
+  switch (node.type) {
+    case 'TextField':
+      return (
+        <A2UITextFieldControl
+          node={node}
+          value={val}
+          mode={ctx.mode}
+          error={err}
+          onChange={ctx.onChange}
+        />
+      )
+    case 'Slider':
+      return (
+        <A2UISliderControl
+          node={node}
+          value={val}
+          mode={ctx.mode}
+          error={err}
+          onChange={ctx.onChange}
+        />
+      )
+    case 'Select':
+      return (
+        <A2UISelectControl
+          node={node}
+          value={val}
+          mode={ctx.mode}
+          error={err}
+          onChange={ctx.onChange}
+        />
+      )
+    case 'CheckboxGroup':
+      return (
+        <A2UICheckboxGroupControl
+          node={node}
+          value={val}
+          mode={ctx.mode}
+          error={err}
+          onChange={ctx.onChange}
+        />
+      )
+    case 'Switch':
+      return (
+        <A2UISwitchControl
+          node={node}
+          value={val}
+          mode={ctx.mode}
+          error={err}
+          onChange={ctx.onChange}
+        />
+      )
+    case 'SelectableTable':
+      return (
+        <A2UISelectableTable
+          node={node}
+          value={val}
+          mode={ctx.mode}
+          error={err}
+          onChange={ctx.onChange}
+        />
+      )
+  }
+}
+
+function renderA2UIChildList(
+  children: readonly A2UINode[],
+  keyPrefix: string,
+  ctx: RenderContext
+): React.ReactNode {
+  return children.map((child, idx) => renderA2UINode(child, `${keyPrefix}.${idx}`, ctx))
+}
+
+function renderA2UINode(node: A2UINode, nodeKey: string, ctx: RenderContext): React.ReactNode {
+  if (!evaluateA2UIVisibleWhen(node.visibleWhen, ctx.dataModel)) return null
+  if ('bindPath' in node) {
+    return <Box key={nodeKey}>{renderBoundControl(node, ctx)}</Box>
+  }
+
+  switch (node.type) {
+    case 'Stack': {
+      const isRow = node.direction === 'row'
+      return (
+        <MuiStack
+          key={nodeKey}
+          direction={isRow ? 'row' : 'column'}
+          spacing={GAP_SPACING[node.gap ?? 'md']}
+          useFlexGap
+          sx={
+            isRow
+              ? { flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end' }
+              : undefined
+          }
+        >
+          {renderA2UIChildList(node.children, nodeKey, ctx)}
+        </MuiStack>
+      )
+    }
+    case 'Section':
+      return (
+        <A2UISectionPrimitive
+          key={nodeKey}
+          node={node}
+          childrenNodes={renderA2UIChildList(node.children, nodeKey, ctx)}
+        />
+      )
+    case 'Tabs':
+      return <A2UITabsPrimitive key={nodeKey} node={node} nodeKey={nodeKey} ctx={ctx} />
+    case 'Text':
+      return <A2UITextPrimitive key={nodeKey} node={node} />
+    case 'Badge':
+      return <A2UIBadgePrimitive key={nodeKey} node={node} />
+    case 'Button':
+      if (ctx.mode === 'readonly') return null
+      return (
+        <MuiButton
+          key={nodeKey}
+          size="small"
+          variant={node.variant === 'secondary' ? 'outlined' : 'contained'}
+          onClick={() => ctx.onAction?.(node)}
+        >
+          {node.label}
+        </MuiButton>
+      )
+  }
+}
+
+export function A2UISurfaceRenderer({
+  root,
+  dataModel,
+  mode = 'interactive',
+  errorsByPath = {},
+  activeTabsByKey,
+  onTabChange,
+  onDataChange,
+  onAction
+}: A2UISurfaceRendererProps): React.JSX.Element {
+  useUiLanguage()
+  const ctx: RenderContext = {
+    dataModel,
+    mode,
+    errorsByPath,
+    activeTabsByKey,
+    onTabChange,
+    onChange: (bindPath, value) => {
+      if (mode !== 'readonly') onDataChange?.(bindPath, value)
+    },
+    onAction
+  }
+
+  return <Box data-phi-a2ui-surface={mode}>{renderA2UINode(root, 'root', ctx)}</Box>
+}

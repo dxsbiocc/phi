@@ -45,6 +45,7 @@ export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6
 
 const USER_WAIT_OR_REVIEW_TOOLS = new Set([
   'ask_user_question',
+  'ask_user_form',
   'enter_plan_mode',
   'propose',
   'propose_plan_steps',

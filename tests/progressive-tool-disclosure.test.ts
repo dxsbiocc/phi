@@ -31,6 +31,7 @@ import {
   enterPlanReviewMode,
   type PlanReviewSession
 } from '../src/main/agent/plan/plan-review-mode'
+import { buildAskUserFormCustomTool } from '../src/main/agent/a2ui-interaction-tool'
 import { buildAskUserQuestionCustomTools } from '../src/main/agent/user-interaction-tools'
 import type { WrapperJobClient } from '../src/main/agent/wrappers/composition/job-types'
 import { buildWrapperCompositionTools } from '../src/main/agent/wrappers/composition/tools'
@@ -132,6 +133,7 @@ test('core research, capability, execution, delivery, interaction, and browser t
       model: { providerId: 'test', modelId: 'test-model' }
     })),
     ...buildAskUserQuestionCustomTools('sess-1', async () => ({ answers: {} })),
+    buildAskUserFormCustomTool('sess-1', async () => ({})),
     buildPresentFilesTool('sess-1', async () => ({ files: [] })),
     buildRenderBlocksTool(),
     buildProjectDownloadTool('/tmp/phi-project', '/tmp/phi-agent'),
@@ -161,6 +163,7 @@ test('core research, capability, execution, delivery, interaction, and browser t
     'wrapper_cancel',
     'phi_decide',
     'ask_user_question',
+    'ask_user_form',
     'present_files',
     'render_blocks',
     'download_file',
@@ -813,6 +816,7 @@ test('ExecutionHarness onToolStart unwraps xd:// capability discovery and user-w
   }
   for (const [device, content] of [
     ['ask_user_question', '{"question":"Which donor?"}'],
+    ['ask_user_form', '{"title":"QC","root":{"type":"Button","actionId":"ok","label":"OK"}}'],
     ['enter_plan_mode', '{}'],
     ['propose_plan_steps', '{"goal":"QC","steps":[]}']
   ] as const) {

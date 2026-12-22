@@ -684,6 +684,7 @@ const LEGACY_PHI_READ_ONLY_TOOL_CLASSIFICATIONS: Readonly<Record<string, ToolCla
     agent_steer: 'read',
     agent_stop: 'read',
     agent_wait: 'read',
+    ask_user_form: 'read',
     ask_user_question: 'read',
     browser: 'read',
     capability_activate: 'read',

@@ -21,6 +21,7 @@ type PendingInteraction = {
 export type AgentUserInteractionInput = {
   requestId?: string
   questions: AgentUserInteractionQuestion[]
+  a2ui?: AgentUserInteractionRequest['a2ui']
   planReview?: AgentUserInteractionRequest['planReview']
   missingTool?: AgentUserInteractionRequest['missingTool']
   mcpAuth?: AgentUserInteractionRequest['mcpAuth']
@@ -119,27 +120,50 @@ export function showPendingAgentUserInteractions(window: InteractionWindow): voi
   for (const pending of pendingInteractions.values()) showInteraction(pending, window)
 }
 
+function buildOptionalRequestPayloads(
+  input: AgentUserInteractionInput
+): Partial<AgentUserInteractionRequest> {
+  return {
+    ...(input.a2ui ? { a2ui: input.a2ui } : {}),
+    ...(input.planReview ? { planReview: input.planReview } : {}),
+    ...(input.missingTool ? { missingTool: input.missingTool } : {}),
+    ...(input.mcpAuth ? { mcpAuth: input.mcpAuth } : {})
+  }
+}
+
+function buildOptionalRequestMetadata(
+  input: AgentUserInteractionInput
+): Partial<AgentUserInteractionRequest> {
+  return {
+    ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    ...(input.sessionPath ? { sessionPath: input.sessionPath } : {}),
+    ...(typeof input.sessionGeneration === 'number'
+      ? { sessionGeneration: input.sessionGeneration }
+      : {}),
+    ...(input.runId ? { runId: input.runId } : {}),
+    ...(input.cwd ? { cwd: input.cwd } : {}),
+    ...(input.projectName ? { projectName: input.projectName } : {})
+  }
+}
+
+function buildPendingInteractionRequest(
+  input: AgentUserInteractionInput
+): AgentUserInteractionRequest {
+  return {
+    requestId: input.requestId ?? randomUUID(),
+    questions: input.questions,
+    ...buildOptionalRequestPayloads(input),
+    ...buildOptionalRequestMetadata(input)
+  }
+}
+
 export function waitForAgentUserInteraction(
   input: AgentUserInteractionInput,
   window: InteractionWindow | null,
   signals: ReadonlyArray<AbortSignal | undefined> = []
 ): Promise<AgentUserInteractionResponse> {
   return new Promise<AgentUserInteractionResponse>((resolve) => {
-    const request: AgentUserInteractionRequest = {
-      requestId: input.requestId ?? randomUUID(),
-      questions: input.questions,
-      ...(input.planReview ? { planReview: input.planReview } : {}),
-      ...(input.missingTool ? { missingTool: input.missingTool } : {}),
-      ...(input.mcpAuth ? { mcpAuth: input.mcpAuth } : {}),
-      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-      ...(input.sessionPath ? { sessionPath: input.sessionPath } : {}),
-      ...(typeof input.sessionGeneration === 'number'
-        ? { sessionGeneration: input.sessionGeneration }
-        : {}),
-      ...(input.runId ? { runId: input.runId } : {}),
-      ...(input.cwd ? { cwd: input.cwd } : {}),
-      ...(input.projectName ? { projectName: input.projectName } : {})
-    }
+    const request = buildPendingInteractionRequest(input)
     let settled = false
     const cleanupFns: Array<() => void> = []
 

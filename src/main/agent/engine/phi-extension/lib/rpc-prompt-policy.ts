@@ -14,6 +14,7 @@ const structuredPlanningTools = new Set([
   'todo',
   'ask',
   'ask_user_question',
+  'ask_user_form',
   'web_search',
   'capability_search',
   'find_skills',

@@ -334,6 +334,7 @@ export interface ToolCallItem {
   }
   notebook?: NotebookToolSummary
   todo?: import('./lib/todoTypes').TodoSnapshot
+  a2uiReceipt?: import('../../shared/a2uiTypes').A2UIReceiptDetails
 }
 
 export interface NotebookToolSummary {

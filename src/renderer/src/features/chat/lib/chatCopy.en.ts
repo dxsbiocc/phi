@@ -442,5 +442,24 @@ export const chatEnglish = {
   expandAll: 'Expand all',
   collapseAll: 'Collapse all',
   valueKeys: (value0: string | number) => `${value0} ${Number(value0) === 1 ? 'key' : 'keys'}`,
-  valueItems: (value0: string | number) => `${value0} ${Number(value0) === 1 ? 'item' : 'items'}`
+  valueItems: (value0: string | number) => `${value0} ${Number(value0) === 1 ? 'item' : 'items'}`,
+  interactiveFormNeeded: 'Input needed',
+  a2uiRequiredField: 'Required',
+  a2uiInvalidNumber: 'Enter a valid number',
+  a2uiNumberMinValue: (min: number) => `Must be at least ${min}`,
+  a2uiNumberMaxValue: (max: number) => `Must be at most ${max}`,
+  a2uiMaxSelectValue: (max: number) => `Select up to ${max}`,
+  a2uiSelectedCountValue: (selected: number, max?: number) =>
+    max !== undefined ? `${selected} / ${max} selected` : `${selected} selected`,
+  a2uiSelectAllRows: 'Select all rows',
+  a2uiEmptyTable: 'No rows available',
+  a2uiSelectRowValue: (rowId: string) => `Select row ${rowId}`,
+  a2uiValidationBanner: 'Please check the highlighted fields before submitting.',
+  a2uiFallbackBanner:
+    'Interactive form unavailable — switched to text input so you can still reply.',
+  a2uiFallbackInputPlaceholder: 'Describe your selection or parameter adjustments…',
+  a2uiReceiptSubmitted: 'Form submitted',
+  a2uiReceiptCancelled: 'Form cancelled',
+  a2uiReceiptFallback: 'Replied via text fallback',
+  a2uiReceiptSummaryHeader: 'Submitted parameters'
 }

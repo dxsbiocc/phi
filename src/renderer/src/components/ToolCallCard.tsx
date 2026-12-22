@@ -47,7 +47,20 @@ function todoToolHeadline(item: ToolCallItem): string | null {
   return item.argsPreview || null
 }
 
+function a2uiReceiptHeadline(item: ToolCallItem): string | null {
+  const receipt = item.a2uiReceipt
+  if (!receipt) return null
+  const status = receipt.cancelled
+    ? chatCopy.a2uiReceiptCancelled
+    : receipt.fallbackText || receipt.actionId === 'fallback_submit'
+      ? chatCopy.a2uiReceiptFallback
+      : chatCopy.a2uiReceiptSubmitted
+  return `${receipt.title} · ${status}`
+}
+
 function foldedToolHeadline(item: ToolCallItem, action: ReturnType<typeof toolActionKind>): string {
+  const a2ui = a2uiReceiptHeadline(item)
+  if (a2ui) return a2ui
   const notebook = notebookHeadline(item)
   if (notebook) return notebook
   if (item.toolName === 'todo') return todoToolHeadline(item) ?? ''
