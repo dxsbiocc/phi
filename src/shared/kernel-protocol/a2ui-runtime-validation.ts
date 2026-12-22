@@ -35,6 +35,7 @@ import {
   readOptionalVisibleWhen,
   type A2UINodeParseResult
 } from './a2ui-leaf-parsers'
+import { isA2UIPathResolvableInSurface, isSelfReferentialVisibleWhen } from './a2ui-visibility'
 
 const SURFACE_KEYS = new Set(['title', 'description', 'root', 'dataModel'])
 const RECEIPT_KEYS = new Set([
@@ -127,6 +128,7 @@ export type A2UITreeAuditState = {
   interactiveCount: number
   actionIds: Set<string>
   bindPaths: string[]
+  visibleWhenRefs: Array<{ path: string; loc: string }>
 }
 
 function pushPrecheckChildren(
@@ -310,6 +312,20 @@ function parseTabsNode(
   return { ok: true, node: omitUndefinedFields({ type: 'Tabs' as const, items, visibleWhen }) }
 }
 
+function recordParsedVisibleWhen(
+  raw: Record<string, unknown>,
+  vis: A2UIVisibleWhen | undefined,
+  state: A2UITreeAuditState,
+  loc: string
+): string | null {
+  if (!vis) return null
+  if (typeof raw.bindPath === 'string' && isSelfReferentialVisibleWhen(raw.bindPath, vis)) {
+    return `${loc}.visibleWhen.path: Component cannot depend on its own bindPath "${raw.bindPath}"`
+  }
+  state.visibleWhenRefs.push({ path: vis.path, loc: `${loc}.visibleWhen.path` })
+  return null
+}
+
 function parseA2UINodeTree(
   raw: unknown,
   depth: number,
@@ -338,6 +354,8 @@ function parseA2UINodeTree(
   }
   const visRes = readOptionalVisibleWhen(raw, loc)
   if (!visRes.ok) return visRes
+  const visErr = recordParsedVisibleWhen(raw, visRes.value, state, loc)
+  if (visErr) return { ok: false, reason: visErr }
   if (raw.type === 'Stack') return parseStackNode(raw, visRes.value, depth, state, loc)
   if (raw.type === 'Section') return parseSectionNode(raw, visRes.value, depth, state, loc)
   if (raw.type === 'Tabs') return parseTabsNode(raw, visRes.value, depth, state, loc)
@@ -440,7 +458,8 @@ export function parseA2UISurfacePayload(
     nodeCount: 0,
     interactiveCount: 0,
     actionIds: new Set(),
-    bindPaths: []
+    bindPaths: [],
+    visibleWhenRefs: []
   }
   const rootRes = parseA2UINodeTree(raw.root, 1, state, 'root')
   if (!rootRes.ok) return rootRes
@@ -451,13 +470,22 @@ export function parseA2UISurfacePayload(
         'root: Interactive A2UI surface must include at least one input field, SelectableTable, or Button'
     }
   }
+  const rawDataModel = raw.dataModel as A2UIDataModel | undefined
+  for (const ref of state.visibleWhenRefs) {
+    if (!isA2UIPathResolvableInSurface(ref.path, state.bindPaths, rawDataModel)) {
+      return {
+        ok: false,
+        reason: `${ref.loc}: visibleWhen path "${ref.path}" does not match any control bindPath or dataModel key`
+      }
+    }
+  }
   return {
     ok: true,
     data: omitUndefinedFields({
       title: raw.title,
       description: raw.description as string | undefined,
       root: rootRes.node,
-      dataModel: raw.dataModel as A2UIDataModel | undefined
+      dataModel: rawDataModel
     })
   }
 }

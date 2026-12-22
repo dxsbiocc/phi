@@ -10,21 +10,30 @@ import type {
   A2UISelectOption,
   A2UISliderNode,
   A2UISurfacePayload,
-  A2UITextFieldNode,
-  A2UIVisibleWhen
+  A2UITextFieldNode
 } from '../../../../../shared/a2uiTypes'
 import { isRecord } from '../../../../../shared/guards'
 import {
   A2UI_MAX_USER_INPUT_LENGTH,
-  isForbiddenA2UIKey,
-  isSafeA2UIDecimalString,
-  isSafeA2UIPath
+  isSafeA2UIDecimalString
 } from '../../../../../shared/kernel-protocol/a2ui-guards'
 import {
   parseA2UIReceiptDetailsStrict,
   parseA2UISurfacePayload
 } from '../../../../../shared/kernel-protocol/a2ui-runtime-validation'
+import {
+  clonePlainA2UIDataModel,
+  evaluateA2UIVisibleWhenRule,
+  getA2UIValueAtPath,
+  resolveVisibleA2UIDataModel,
+  setA2UIValueAtPath
+} from '../../../../../shared/kernel-protocol/a2ui-visibility'
 import { chatCopy } from './chatCopy'
+
+export { resolveVisibleA2UIDataModel }
+export const evaluateA2UIVisibleWhen = evaluateA2UIVisibleWhenRule
+export const getA2UIDataValue = getA2UIValueAtPath
+export const setA2UIDataValue = setA2UIValueAtPath
 
 export type A2UIFieldError =
   | { code: 'required' }
@@ -72,70 +81,11 @@ export function validateA2UISurfaceForRenderer(
   }
 }
 
-export function getA2UIDataValue(model: A2UIDataModel, path: string): unknown {
-  if (!isSafeA2UIPath(path)) return undefined
-  let cursor: unknown = model
-  for (const segment of path.split('.')) {
-    if (!isRecord(cursor) || isForbiddenA2UIKey(segment) || !Object.hasOwn(cursor, segment)) {
-      return undefined
-    }
-    cursor = cursor[segment]
-  }
-  return cursor
-}
-
-function setNestedSegment(
-  current: A2UIDataModel,
-  segments: readonly string[],
-  index: number,
-  value: A2UIDataValue
-): A2UIDataModel {
-  const key = segments[index]
-  if (!key || isForbiddenA2UIKey(key)) return current
-  if (index === segments.length - 1) {
-    return { ...current, [key]: value }
-  }
-  const existing = current[key]
-  const childRecord: A2UIDataModel =
-    isRecord(existing) && !Array.isArray(existing) ? (existing as A2UIDataModel) : {}
-  return {
-    ...current,
-    [key]: setNestedSegment(childRecord, segments, index + 1, value)
-  }
-}
-
-export function setA2UIDataValue(
-  model: A2UIDataModel,
-  path: string,
-  value: A2UIDataValue
-): A2UIDataModel {
-  if (!isSafeA2UIPath(path)) return model
-  return setNestedSegment(model, path.split('.'), 0, value)
-}
-
-function clonePlainDataModel(source: A2UIDataModel | undefined): A2UIDataModel {
-  if (!source || !isRecord(source)) return {}
-  const copy: A2UIDataModel = {}
-  for (const key of Object.keys(source)) {
-    if (isForbiddenA2UIKey(key)) continue
-    const val = source[key]
-    if (Array.isArray(val)) {
-      copy[key] = [...val]
-    } else if (isRecord(val)) {
-      copy[key] = clonePlainDataModel(val as A2UIDataModel)
-    } else {
-      copy[key] = val
-    }
-  }
-  return copy
-}
-
 function sanitizeSelectValue(node: A2UISelectNode, existing: unknown): string {
   if (typeof existing === 'string' && node.options.some((opt) => opt.value === existing)) {
     return existing
   }
-  if (existing === '') return ''
-  return node.options[0]?.value ?? ''
+  return ''
 }
 
 function sanitizeAllowedStringList(
@@ -158,13 +108,17 @@ function sanitizeAllowedStringList(
 }
 
 function stepDecimalPlaces(step: number): number {
-  const text = String(step)
+  const text = String(step).toLowerCase()
   const expIdx = text.indexOf('e-')
   if (expIdx >= 0) {
-    return Math.min(8, Math.max(0, Number(text.slice(expIdx + 2)) || 0))
+    const mantissa = text.slice(0, expIdx)
+    const dotIdx = mantissa.indexOf('.')
+    const mantissaFrac = dotIdx >= 0 ? mantissa.length - dotIdx - 1 : 0
+    const expVal = Number(text.slice(expIdx + 2)) || 0
+    return Math.min(12, Math.max(0, expVal + mantissaFrac))
   }
   const dotIdx = text.indexOf('.')
-  return dotIdx >= 0 ? Math.min(8, text.length - dotIdx - 1) : 0
+  return dotIdx >= 0 ? Math.min(12, text.length - dotIdx - 1) : 0
 }
 
 function parseExplicitNumericInput(existing: unknown): number | null {
@@ -180,11 +134,16 @@ export function sanitizeSliderValue(node: A2UISliderNode, existing: unknown): nu
   const num = parseExplicitNumericInput(existing)
   if (num === null) return node.min
   const clamped = Math.min(node.max, Math.max(node.min, num))
+  const ticks = node.step > 0 ? (clamped - node.min) / node.step : Number.NaN
   const stepped =
-    node.step > 0 ? node.min + Math.round((clamped - node.min) / node.step) * node.step : clamped
-  const bounded = Math.min(node.max, Math.max(node.min, stepped))
+    Number.isFinite(ticks) && Math.abs(ticks) <= Number.MAX_SAFE_INTEGER
+      ? node.min + Math.round(ticks) * node.step
+      : clamped
+  const bounded = Number.isFinite(stepped)
+    ? Math.min(node.max, Math.max(node.min, stepped))
+    : clamped
   const decimals = Math.max(stepDecimalPlaces(node.step), stepDecimalPlaces(node.min))
-  return decimals > 0 ? Number(bounded.toFixed(decimals)) : bounded
+  return decimals > 0 && Math.abs(bounded) < 1e15 ? Number(bounded.toFixed(decimals)) : bounded
 }
 
 function normalizeInitialBoundValue(node: A2UINode, existing: unknown): A2UIDataValue | undefined {
@@ -216,10 +175,10 @@ function normalizeInitialBoundValue(node: A2UINode, existing: unknown): A2UIData
 
 function populateDefaultNodeValues(node: A2UINode, state: { model: A2UIDataModel }): void {
   if ('bindPath' in node) {
-    const existing = getA2UIDataValue(state.model, node.bindPath)
+    const existing = getA2UIValueAtPath(state.model, node.bindPath)
     const normalized = normalizeInitialBoundValue(node, existing)
     if (normalized !== undefined) {
-      state.model = setA2UIDataValue(state.model, node.bindPath, normalized)
+      state.model = setA2UIValueAtPath(state.model, node.bindPath, normalized)
     }
   }
   if (node.type === 'Stack' || node.type === 'Section') {
@@ -232,21 +191,9 @@ function populateDefaultNodeValues(node: A2UINode, state: { model: A2UIDataModel
 }
 
 export function buildInitialA2UIDataModel(surface: A2UISurfacePayload): A2UIDataModel {
-  const state = { model: clonePlainDataModel(surface.dataModel) }
+  const state = { model: clonePlainA2UIDataModel(surface.dataModel) }
   populateDefaultNodeValues(surface.root, state)
   return state.model
-}
-
-export function evaluateA2UIVisibleWhen(
-  rule: A2UIVisibleWhen | undefined,
-  model: A2UIDataModel
-): boolean {
-  if (!rule) return true
-  const actual = getA2UIDataValue(model, rule.path)
-  if ('equals' in rule) return actual === rule.equals
-  if ('in' in rule) return rule.in.some((candidate) => candidate === actual)
-  const isTruthy = Array.isArray(actual) ? actual.length > 0 : Boolean(actual)
-  return rule.truthy ? isTruthy : !isTruthy
 }
 
 function validateTextFieldValue(node: A2UITextFieldNode, raw: unknown): A2UIFieldError | undefined {
@@ -318,23 +265,23 @@ type WalkAncestors = {
 
 function walkVisibleNodes(
   node: A2UINode,
-  model: A2UIDataModel,
+  effectiveModel: A2UIDataModel,
   nodeKey: string,
   ancestors: WalkAncestors,
   onVisibleNode: (n: A2UINode, anc: WalkAncestors) => void
 ): void {
-  if (!evaluateA2UIVisibleWhen(node.visibleWhen, model)) return
+  if (!evaluateA2UIVisibleWhen(node.visibleWhen, effectiveModel)) return
   onVisibleNode(node, ancestors)
   if (node.type === 'Stack') {
     node.children.forEach((child, idx) =>
-      walkVisibleNodes(child, model, `${nodeKey}.${idx}`, ancestors, onVisibleNode)
+      walkVisibleNodes(child, effectiveModel, `${nodeKey}.${idx}`, ancestors, onVisibleNode)
     )
   } else if (node.type === 'Section') {
     const nextAnc: WalkAncestors = node.collapsible
       ? { ...ancestors, sections: [...ancestors.sections, nodeKey] }
       : ancestors
     node.children.forEach((child, idx) =>
-      walkVisibleNodes(child, model, `${nodeKey}.${idx}`, nextAnc, onVisibleNode)
+      walkVisibleNodes(child, effectiveModel, `${nodeKey}.${idx}`, nextAnc, onVisibleNode)
     )
   } else if (node.type === 'Tabs') {
     node.items.forEach((tab) => {
@@ -343,7 +290,13 @@ function walkVisibleNodes(
         tabs: [...ancestors.tabs, { tabsPathKey: nodeKey, tabId: tab.id }]
       }
       tab.children.forEach((child, idx) =>
-        walkVisibleNodes(child, model, `${nodeKey}.${tab.id}.${idx}`, nextAnc, onVisibleNode)
+        walkVisibleNodes(
+          child,
+          effectiveModel,
+          `${nodeKey}.${tab.id}.${idx}`,
+          nextAnc,
+          onVisibleNode
+        )
       )
     })
   }
@@ -353,17 +306,18 @@ export function validateVisibleA2UISurface(
   surface: A2UISurfacePayload,
   model: A2UIDataModel
 ): A2UIValidationOutcome {
+  const effectiveModel = resolveVisibleA2UIDataModel(surface.root, model)
   const errorsByPath: Record<string, A2UIFieldError> = {}
   let firstInvalidTabChain: readonly EnclosingTabRef[] | undefined
   const invalidSectionKeys = new Set<string>()
   walkVisibleNodes(
     surface.root,
-    model,
+    effectiveModel,
     'root',
     { tabs: [], sections: [] },
     (node, { tabs, sections }) => {
       if (!('bindPath' in node)) return
-      const err = validateInputNode(node, model)
+      const err = validateInputNode(node, effectiveModel)
       if (!err) return
       errorsByPath[node.bindPath] = err
       if (!firstInvalidTabChain && tabs.length > 0) firstInvalidTabChain = tabs
@@ -398,8 +352,9 @@ export function hasReachableA2UISubmitButton(
   activeTabsByKey: Record<string, string> = {},
   expandedSectionsByKey: Record<string, boolean> = {}
 ): boolean {
+  const effectiveModel = resolveVisibleA2UIDataModel(surface.root, model)
   function scanRendered(node: A2UINode, nodeKey: string): boolean {
-    if (!evaluateA2UIVisibleWhen(node.visibleWhen, model)) return false
+    if (!evaluateA2UIVisibleWhen(node.visibleWhen, effectiveModel)) return false
     if (node.type === 'Button') return node.actionId !== 'cancel'
     if (node.type === 'Stack') {
       return node.children.some((child, idx) => scanRendered(child, `${nodeKey}.${idx}`))
@@ -487,11 +442,12 @@ export function buildA2UISubmissionPayload(
   surface: A2UISurfacePayload,
   draftModel: A2UIDataModel
 ): { dataModel: A2UIDataModel; summaryEntries: A2UIReceiptEntry[] } {
+  const effectiveModel = resolveVisibleA2UIDataModel(surface.root, draftModel)
   let pruned: A2UIDataModel = {}
   const summaryEntries: A2UIReceiptEntry[] = []
-  walkVisibleNodes(surface.root, draftModel, 'root', { tabs: [], sections: [] }, (node) => {
+  walkVisibleNodes(surface.root, effectiveModel, 'root', { tabs: [], sections: [] }, (node) => {
     if (!('bindPath' in node)) return
-    const normalized = formatVisibleNodeValue(node, getA2UIDataValue(draftModel, node.bindPath))
+    const normalized = formatVisibleNodeValue(node, getA2UIDataValue(effectiveModel, node.bindPath))
     pruned = setA2UIDataValue(pruned, node.bindPath, normalized)
     const label = 'label' in node ? node.label : (node.title ?? node.bindPath)
     summaryEntries.push({

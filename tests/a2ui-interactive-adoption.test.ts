@@ -1335,13 +1335,24 @@ test('Adversarial Rounds 1-3: duplicate bindPath & required-empty SelectableTabl
   }
 
   const initModel = buildInitialA2UIDataModel(advSurface)
-  assert.equal(getA2UIDataValue(initModel, 'method'), 'harmony')
+  assert.equal(getA2UIDataValue(initModel, 'method'), '')
   assert.deepEqual(getA2UIDataValue(initModel, 'steps'), ['doublet'])
   assert.deepEqual(getA2UIDataValue(initModel, 'donors'), ['d1'])
   assert.equal(getA2UIDataValue(initModel, 'resolution'), 0.3)
 
-  // 4. Nested Tabs validation jump activates EVERY enclosing ancestor Tab ('root' -> 'outer_b', 'root.outer_b.0' -> 'inner_2')
+  // 4. First submit catches unselected required Select in outer_a; once chosen, nested Tabs validation jump activates EVERY enclosing ancestor Tab ('root' -> 'outer_b', 'root.outer_b.0' -> 'inner_2')
   let draft = createA2UISurfaceDraft('adv-req-1', advSurface)
+  const missingSelect = evaluateA2UIButtonAction(draft, advSurface, {
+    actionId: 'submit',
+    label: 'Submit',
+    requiresValid: true
+  })
+  assert.equal(missingSelect.kind, 'invalid')
+  if (missingSelect.kind === 'invalid') {
+    assert.deepEqual(missingSelect.nextDraft.errorsByPath.method, { code: 'required' })
+    assert.deepEqual(missingSelect.nextDraft.activeTabsByKey, { root: 'outer_a' })
+  }
+  draft = reduceA2UIDataChange(draft, advSurface, 'method', 'harmony')
   const invalidNested = evaluateA2UIButtonAction(draft, advSurface, {
     actionId: 'submit',
     label: 'Submit',
@@ -1850,5 +1861,508 @@ test('Suite 6.3 (First-Principles #8-#10): empty degraded fallback safety, messa
   assert.equal(
     toolActionKind('ask_user_question', JSON.stringify({ command: 'ls', url: 'https://x.io' })),
     'generic'
+  )
+})
+
+test('Suite 7.1 (Round-2 First-Principles #1-#2): @oh-my-pi/pi-ai Anthropic/OpenAI wire-schema preservation & LLM null-optional chrome attribute normalization', async () => {
+  const bun = resolveBunExecutable()
+  assert.ok(bun, 'Bun executable required for @oh-my-pi/pi-ai wire-schema verification')
+
+  const wireScript = `
+import assert from 'node:assert/strict'
+import { buildAskUserFormCustomTool } from './src/main/agent/a2ui-interaction-tool.ts'
+import { normalizeAnthropicToolSchema } from './node_modules/@oh-my-pi/pi-ai/src/providers/anthropic.ts'
+import {
+  adaptSchemaForStrict,
+  findStrictToolSchemaViolation,
+  normalizeSchemaForGoogle,
+  normalizeSchemaForMoonshot,
+  sanitizeSchemaForCursor,
+  sanitizeSchemaForOpenAIResponses,
+  toolWireSchema
+} from './node_modules/@oh-my-pi/pi-ai/src/utils/schema/index.ts'
+import { validateToolArguments } from './node_modules/@oh-my-pi/pi-ai/src/utils/validation.ts'
+
+const tool = buildAskUserFormCustomTool('wire-sess', async () => ({ cancelled: true }))
+const wire = toolWireSchema(tool)
+
+// 1. Anthropic: both dataModel and root remain open objects (never closed to additionalProperties: false)
+const anthropicSchema = normalizeAnthropicToolSchema(wire)
+assert.equal(anthropicSchema.properties?.dataModel?.additionalProperties, true)
+assert.equal(anthropicSchema.properties?.root?.additionalProperties, true)
+
+// 2. OpenAI Responses & Strict adaptation: degrades gracefully to strict=false with zero quarantine violation
+const openaiSanitized = sanitizeSchemaForOpenAIResponses(wire)
+const openaiAdapted = adaptSchemaForStrict(openaiSanitized, true)
+assert.equal(openaiAdapted.strict, false)
+assert.equal(openaiAdapted.schema.properties?.dataModel?.additionalProperties, true)
+assert.equal(openaiAdapted.schema.properties?.root?.additionalProperties, true)
+assert.equal(findStrictToolSchemaViolation(openaiAdapted.schema, '#'), null)
+
+// 3. Google Gemini: strips unsupported additionalProperties AND leaves root.properties={} (open Struct, not closed to { type } only!)
+const googleSchema = normalizeSchemaForGoogle(wire)
+assert.deepEqual(googleSchema.properties?.dataModel?.properties, {})
+assert.deepEqual(googleSchema.properties?.root?.properties, {})
+
+// 4. Moonshot MFJS & Cursor projections succeed cleanly
+assert.ok(normalizeSchemaForMoonshot(wire))
+assert.ok(sanitizeSchemaForCursor(wire))
+
+const richArgs = {
+  title: 'scRNA Integration Tuning',
+  description: 'Confirm batch integration parameters',
+  dataModel: { qc: { method: 'harmony', minGenes: 300 }, samples: ['s1'] },
+  root: {
+    type: 'Section',
+    title: 'QC Parameters',
+    collapsible: true,
+    children: [
+      {
+        type: 'Select',
+        bindPath: 'qc.method',
+        label: 'Method',
+        options: [{ value: 'harmony', label: 'Harmony' }]
+      },
+      {
+        type: 'TextField',
+        bindPath: 'qc.minGenes',
+        label: 'Min genes',
+        inputType: 'number',
+        required: true
+      },
+      {
+        type: 'SelectableTable',
+        bindPath: 'samples',
+        columns: [{ key: 'donor', label: 'Donor' }],
+        rows: [{ id: 's1', donor: 'D1' }]
+      },
+      { type: 'Button', actionId: 'confirm', label: 'Confirm', variant: 'primary' }
+    ]
+  }
+}
+
+for (const candidateSchema of [wire, anthropicSchema, openaiAdapted.schema]) {
+  const validated = validateToolArguments(
+    { name: tool.name, description: tool.description, parameters: candidateSchema },
+    { type: 'toolCall', id: 'tc-wire-1', name: 'ask_user_form', arguments: structuredClone(richArgs) }
+  )
+  assert.deepEqual(validated.dataModel, richArgs.dataModel)
+  assert.equal(Array.isArray(validated.root.children), true)
+  assert.equal(validated.root.children.length, 4)
+}
+console.log('PI_AI_WIRE_SCHEMA_OK')
+`
+  const wireOut = execFileSync(bun, ['-e', wireScript], {
+    cwd: process.cwd(),
+    encoding: 'utf8',
+    timeout: 20_000
+  })
+  assert.match(wireOut, /PI_AI_WIRE_SCHEMA_OK/)
+
+  let capturedSurface: A2UISurfacePayload | undefined
+  const askTool = buildAskUserFormCustomTool('rt-null-opt', async (req) => {
+    capturedSurface = req.a2ui
+    return {
+      requestId: 'req-null-1',
+      answers: [],
+      a2uiResult: {
+        actionId: 'confirm',
+        actionLabel: 'Confirm',
+        dataModel: { missingToken: null, lr: 0.01, rows: ['r1'] }
+      }
+    }
+  })
+
+  const llmNullPayload = {
+    title: 'Null Optional Attributes Test',
+    description: null,
+    dataModel: { missingToken: null, lr: 0.01, rows: ['r1'] },
+    root: {
+      type: 'Stack',
+      direction: null,
+      gap: null,
+      visibleWhen: null,
+      children: [
+        {
+          type: 'TextField',
+          bindPath: 'lr',
+          label: 'Learning rate',
+          inputType: 'number',
+          placeholder: null,
+          helperText: null,
+          min: null,
+          max: null,
+          required: null,
+          visibleWhen: null
+        },
+        {
+          type: 'Select',
+          bindPath: 'opt',
+          label: 'Optimizer',
+          presentation: null,
+          helperText: null,
+          options: [{ value: 'adamw', label: 'AdamW', description: null }]
+        },
+        {
+          type: 'SelectableTable',
+          bindPath: 'rows',
+          title: null,
+          maxSelect: null,
+          helperText: null,
+          columns: [{ key: 'pval', label: 'P-value', align: null }],
+          rows: [{ id: 'r1', pval: null }]
+        },
+        {
+          type: 'Button',
+          actionId: 'confirm',
+          label: 'Confirm',
+          variant: null,
+          requiresValid: null
+        }
+      ]
+    }
+  }
+
+  const res = await askTool.execute('tc-null-opt', llmNullPayload, undefined, TOOL_CONTEXT)
+  assert.equal(res.isError, undefined, textAt(res.content))
+  assert.ok(capturedSurface)
+  assert.equal(capturedSurface.dataModel?.missingToken, null)
+  const tableNode =
+    capturedSurface.root.type === 'Stack' ? capturedSurface.root.children[2] : undefined
+  assert.equal(tableNode?.type, 'SelectableTable')
+  if (tableNode?.type === 'SelectableTable') {
+    assert.equal(tableNode.rows[0]?.pval, null)
+  }
+})
+
+test('Suite 7.2 (Round-2 First-Principles #3-#4): 3-level transitive & container-gated visibleWhen fixed-point projection + dead/self-referential visibleWhen.path rejection', () => {
+  const cascadeSurface: A2UISurfacePayload = {
+    title: 'Cascading Visibility Pipeline',
+    dataModel: {
+      hasGpuContext: true,
+      mode: 'advanced',
+      subMode: 'custom',
+      customKey: '',
+      enableSection: true,
+      sectionPreset: 'special',
+      sectionDependentNote: ''
+    },
+    root: {
+      type: 'Stack',
+      children: [
+        {
+          type: 'Select',
+          bindPath: 'mode',
+          label: 'Mode',
+          required: true,
+          options: [
+            { value: 'basic', label: 'Basic' },
+            { value: 'advanced', label: 'Advanced' }
+          ]
+        },
+        {
+          type: 'Select',
+          bindPath: 'subMode',
+          label: 'Sub-mode',
+          required: true,
+          visibleWhen: { path: 'mode', equals: 'advanced' },
+          options: [
+            { value: 'auto', label: 'Auto' },
+            { value: 'custom', label: 'Custom' }
+          ]
+        },
+        {
+          type: 'TextField',
+          bindPath: 'customKey',
+          label: 'Custom latent key',
+          required: true,
+          visibleWhen: { path: 'subMode', equals: 'custom' }
+        },
+        {
+          type: 'Switch',
+          bindPath: 'enableSection',
+          label: 'Enable extra section',
+          visibleWhen: { path: 'hasGpuContext', truthy: true }
+        },
+        {
+          type: 'Section',
+          title: 'Gated Section',
+          visibleWhen: { path: 'enableSection', truthy: true },
+          children: [
+            {
+              type: 'Select',
+              bindPath: 'sectionPreset',
+              label: 'Section preset',
+              options: [
+                { value: 'normal', label: 'Normal' },
+                { value: 'special', label: 'Special' }
+              ]
+            }
+          ]
+        },
+        {
+          type: 'TextField',
+          bindPath: 'sectionDependentNote',
+          label: 'Special preset note',
+          required: true,
+          visibleWhen: { path: 'sectionPreset', equals: 'special' }
+        },
+        {
+          type: 'Button',
+          actionId: 'run',
+          label: 'Run',
+          variant: 'primary'
+        }
+      ]
+    }
+  }
+
+  assert.equal(a2uiSurfacePayloadSchema.safeParse(cascadeSurface).success, true)
+  assert.equal(validateA2UISurfaceForRenderer(cascadeSurface).ok, true)
+
+  let draft = createA2UISurfaceDraft('req-cascade', cascadeSurface)
+  const initialOutcome = validateVisibleA2UISurface(cascadeSurface, draft.dataModel)
+  assert.equal(initialOutcome.valid, false)
+  assert.deepEqual(initialOutcome.errorsByPath.customKey, { code: 'required' })
+  assert.deepEqual(initialOutcome.errorsByPath.sectionDependentNote, { code: 'required' })
+
+  draft = reduceA2UIDataChange(draft, cascadeSurface, 'mode', 'basic')
+  draft = reduceA2UIDataChange(draft, cascadeSurface, 'enableSection', false)
+
+  assert.equal(getA2UIDataValue(draft.dataModel, 'subMode'), 'custom')
+  assert.equal(getA2UIDataValue(draft.dataModel, 'sectionPreset'), 'special')
+  const hiddenOutcome = validateVisibleA2UISurface(cascadeSurface, draft.dataModel)
+  assert.equal(hiddenOutcome.valid, true)
+  assert.deepEqual(hiddenOutcome.errorsByPath, {})
+
+  const renderedBasic = renderWithTheme(
+    createElement(A2UIInteractionCard, {
+      request: { requestId: 'req-cascade', questions: [], a2ui: cascadeSurface },
+      initialDraft: draft,
+      onRespond: () => undefined
+    })
+  )
+  assert.doesNotMatch(renderedBasic, /Custom latent key/)
+  assert.doesNotMatch(renderedBasic, /Special preset note/)
+
+  const submittedBasic = buildA2UISubmissionPayload(cascadeSurface, draft.dataModel)
+  assert.equal(getA2UIDataValue(submittedBasic.dataModel, 'subMode'), undefined)
+  assert.equal(getA2UIDataValue(submittedBasic.dataModel, 'customKey'), undefined)
+  assert.equal(getA2UIDataValue(submittedBasic.dataModel, 'sectionPreset'), undefined)
+  assert.equal(getA2UIDataValue(submittedBasic.dataModel, 'sectionDependentNote'), undefined)
+
+  draft = reduceA2UIDataChange(draft, cascadeSurface, 'mode', 'advanced')
+  assert.equal(validateVisibleA2UISurface(cascadeSurface, draft.dataModel).valid, false)
+
+  const deadPathPayload = {
+    title: 'Dead visibleWhen Path',
+    root: {
+      type: 'Stack',
+      children: [
+        {
+          type: 'Select',
+          bindPath: 'qc.method',
+          label: 'Method',
+          options: [{ value: 'a', label: 'A' }]
+        },
+        {
+          type: 'TextField',
+          bindPath: 'qc.custom',
+          label: 'Custom',
+          visibleWhen: { path: 'method_typo', equals: 'a' }
+        }
+      ]
+    }
+  }
+  assert.equal(a2uiSurfacePayloadSchema.safeParse(deadPathPayload).success, false)
+  assert.equal(validateA2UISurfaceForRenderer(deadPathPayload).ok, false)
+
+  const selfRefPayload = {
+    title: 'Self-Referential visibleWhen',
+    root: {
+      type: 'TextField',
+      bindPath: 'qc.key',
+      label: 'Self Hiding Key',
+      visibleWhen: { path: 'qc.key', truthy: true }
+    }
+  }
+  assert.equal(a2uiSurfacePayloadSchema.safeParse(selfRefPayload).success, false)
+  assert.equal(validateA2UISurfaceForRenderer(selfRefPayload).ok, false)
+})
+
+test('Suite 7.3 (Round-2 First-Principles #5-#10): uninitialized Select required check, Slider scientific-mantissa & overflow guards, IPC -> strict Kernel RPC sanitization, and single-pass diagnostics', async () => {
+  const selectSurface: A2UISurfacePayload = {
+    title: 'Explicit Strategy Confirmation',
+    root: {
+      type: 'Stack',
+      children: [
+        {
+          type: 'Select',
+          bindPath: 'reqStrategy',
+          label: 'Required Strategy',
+          required: true,
+          options: [
+            { value: 'destructive', label: 'Drop Outliers' },
+            { value: 'conservative', label: 'Keep All' }
+          ]
+        },
+        {
+          type: 'Select',
+          bindPath: 'optTag',
+          label: 'Optional Tag',
+          options: [
+            { value: 'tag_a', label: 'Tag A' },
+            { value: 'tag_b', label: 'Tag B' }
+          ]
+        },
+        { type: 'Button', actionId: 'ok', label: 'Confirm', variant: 'primary' }
+      ]
+    }
+  }
+
+  const selectDraft = createA2UISurfaceDraft('req-sel-1', selectSurface)
+  assert.equal(getA2UIDataValue(selectDraft.dataModel, 'reqStrategy'), '')
+  assert.equal(getA2UIDataValue(selectDraft.dataModel, 'optTag'), '')
+  const blockedSelect = evaluateA2UIButtonAction(selectDraft, selectSurface, {
+    actionId: 'ok',
+    label: 'Confirm',
+    requiresValid: true
+  })
+  assert.equal(blockedSelect.kind, 'invalid')
+  if (blockedSelect.kind === 'invalid') {
+    assert.deepEqual(blockedSelect.nextDraft.errorsByPath.reqStrategy, { code: 'required' })
+    assert.equal(blockedSelect.nextDraft.errorsByPath.optTag, undefined)
+  }
+
+  const chosenDraft = reduceA2UIDataChange(
+    selectDraft,
+    selectSurface,
+    'reqStrategy',
+    'conservative'
+  )
+  const validSelect = evaluateA2UIButtonAction(chosenDraft, selectSurface, {
+    actionId: 'ok',
+    label: 'Confirm',
+    requiresValid: true
+  })
+  assert.equal(validSelect.kind, 'submit')
+  if (validSelect.kind === 'submit') {
+    assert.equal(validSelect.dataModel.reqStrategy, 'conservative')
+    assert.equal(validSelect.dataModel.optTag, '')
+  }
+
+  const microSlider = {
+    type: 'Slider' as const,
+    bindPath: 'lr',
+    label: 'Micro LR',
+    min: 0,
+    max: 1e-5,
+    step: 2.5e-7
+  }
+  assert.equal(sanitizeSliderValue(microSlider, 2.5e-7), 2.5e-7)
+  assert.equal(sanitizeSliderValue(microSlider, 7.5e-7), 7.5e-7)
+
+  const extremeSlider = {
+    type: 'Slider' as const,
+    bindPath: 'wide',
+    label: 'Wide',
+    min: -1e308,
+    max: 1e308,
+    step: 1
+  }
+  assert.equal(sanitizeSliderValue(extremeSlider, 0), 0)
+  assert.equal(Number.isFinite(sanitizeSliderValue(extremeSlider, 42)), true)
+
+  const { KERNEL_HOST_CAPABILITY_REGISTRY } =
+    await import('../src/shared/kernel-protocol/host-capabilities')
+  const rpcResultSchema = KERNEL_HOST_CAPABILITY_REGISTRY['agentInteraction.request'].result
+
+  const win = new FakeInteractionWindow()
+  const pending = waitForAgentUserInteraction(
+    { requestId: 'ipc-strict-1', questions: [], a2ui: selectSurface },
+    win as never
+  )
+  resolveAgentUserInteraction(
+    'ipc-strict-1',
+    {
+      requestId: 'tampered-id',
+      answers: [
+        {
+          questionIndex: 0,
+          question: 'Valid Q',
+          kind: 'option',
+          answer: 'Yes',
+          unexpectedAnswerKey: 'stripped'
+        } as never,
+        { malformed: true } as never
+      ],
+      a2uiResult: {
+        actionId: 'ok',
+        actionLabel: 'Confirm',
+        dataModel: { reqStrategy: 'conservative' }
+      },
+      extraRendererNoise: { bad: 123 }
+    } as unknown as AgentUserInteractionResponse,
+    false,
+    win.webContents.id
+  )
+  const settled = await pending
+  const rpcCheck = rpcResultSchema.safeParse(settled)
+  assert.equal(
+    rpcCheck.success,
+    true,
+    rpcCheck.success ? '' : JSON.stringify(rpcCheck.error.issues)
+  )
+  assert.equal(settled.requestId, 'ipc-strict-1')
+  assert.equal(settled.answers.length, 1)
+  assert.equal('extraRendererNoise' in settled, false)
+
+  const pendingCancel = waitForAgentUserInteraction(
+    { requestId: 'ipc-cancel-2', questions: [], a2ui: selectSurface },
+    win as never
+  )
+  resolveAgentUserInteraction(
+    'ipc-cancel-2',
+    { requestId: 'ipc-cancel-2', answers: [], cancelled: true },
+    undefined,
+    win.webContents.id
+  )
+  const settledCancel = await pendingCancel
+  assert.equal(settledCancel.cancelled, true)
+  assert.equal(rpcResultSchema.safeParse(settledCancel).success, true)
+
+  const protoCheck = a2uiSurfacePayloadSchema.safeParse({
+    title: 'Proto Diagnostic',
+    dataModel: JSON.parse('{"__proto__":{"x":1}}') as Record<string, unknown>,
+    root: { type: 'Button', actionId: 'ok', label: 'OK' }
+  })
+  assert.equal(protoCheck.success, false)
+  assert.match(protoCheck.error.issues[0]?.message ?? '', /Invalid or forbidden key "__proto__"/)
+
+  const receiptTool = buildAskUserFormCustomTool('rt-fallback-entries', async () => ({
+    requestId: 'req-no-summary',
+    answers: [],
+    a2uiResult: {
+      actionId: 'ok',
+      actionLabel: 'Confirm',
+      dataModel: {
+        qc: { minGenes: 300, maxMtPct: 15, method: 'scvi', qcSteps: ['ambient_rna'] },
+        samples: ['donor_02']
+      }
+    }
+  }))
+  const derivedRes = await receiptTool.execute(
+    'tc-derived-1',
+    buildAllTwelvePrimitivesSurface(),
+    undefined,
+    TOOL_CONTEXT
+  )
+  assert.equal(derivedRes.isError, undefined)
+  const receipt = derivedRes.details as A2UIReceiptDetails
+  assert.equal(receipt.entries.find((e) => e.path === 'qc.method')?.value, 'scVI')
+  assert.equal(receipt.entries.find((e) => e.path === 'qc.maxMtPct')?.value, '15 %')
+  assert.equal(
+    receipt.entries.find((e) => e.path === 'qc.qcSteps')?.value,
+    'Ambient RNA decontamination'
   )
 })

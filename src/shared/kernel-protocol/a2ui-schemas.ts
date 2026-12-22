@@ -36,12 +36,28 @@ import {
   validateA2UIUserDataModelRecord,
   withinA2UITreePrecheckBounds
 } from './a2ui-runtime-validation'
+import {
+  deleteA2UIValueAtPath,
+  evaluateA2UIVisibleWhenRule,
+  getA2UIValueAtPath,
+  hasA2UIPathDefined,
+  isA2UIPathResolvableInSurface,
+  isSelfReferentialVisibleWhen,
+  resolveVisibleA2UIDataModel
+} from './a2ui-visibility'
 
 export * from './a2ui-node-types'
 export {
+  deleteA2UIValueAtPath,
+  evaluateA2UIVisibleWhenRule,
+  getA2UIValueAtPath,
   hasA2UIBindPathConflict,
+  hasA2UIPathDefined,
+  isA2UIPathResolvableInSurface,
+  isSelfReferentialVisibleWhen,
   parseA2UIReceiptDetailsStrict,
   parseA2UISurfacePayload,
+  resolveVisibleA2UIDataModel,
   validateA2UIDataModelRecord,
   validateA2UIUserDataModelRecord,
   withinA2UITreePrecheckBounds
@@ -337,6 +353,7 @@ type TreeAuditState = {
   interactiveCount: number
   actionIds: Set<string>
   bindPaths: string[]
+  visibleWhenRefs: Array<{ path: string; issuePath: ReadonlyArray<string | number> }>
 }
 
 function auditChildren(
@@ -349,6 +366,24 @@ function auditChildren(
   children.forEach((child, idx) => {
     auditA2UITree(child, depth, [...pathPrefix, idx], state, ctx)
   })
+}
+
+function recordNodeVisibilityAudit(
+  node: A2UINode,
+  nodePath: ReadonlyArray<string | number>,
+  state: TreeAuditState,
+  ctx: z.RefinementCtx
+): void {
+  if (!node.visibleWhen) return
+  const issuePath = [...nodePath, 'visibleWhen', 'path']
+  if ('bindPath' in node && isSelfReferentialVisibleWhen(node.bindPath, node.visibleWhen)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: issuePath,
+      message: `Component cannot depend on its own bindPath "${node.bindPath}"`
+    })
+  }
+  state.visibleWhenRefs.push({ path: node.visibleWhen.path, issuePath })
 }
 
 function auditA2UITree(
@@ -377,6 +412,7 @@ function auditA2UITree(
   }
 
   validateNodeCrossFields(node, nodePath, ctx)
+  recordNodeVisibilityAudit(node, nodePath, state, ctx)
 
   if ('bindPath' in node) {
     state.interactiveCount += 1
@@ -416,27 +452,24 @@ export const a2uiNodeSchema: z.ZodType<A2UINode> = precheckedRootNodeSchema.supe
       maxDepthSeen: 0,
       interactiveCount: 0,
       actionIds: new Set(),
-      bindPaths: []
+      bindPaths: [],
+      visibleWhenRefs: []
     }
     auditA2UITree(node, 1, [], state, ctx)
   }
 )
 
-export const a2uiDataModelSchema: z.ZodType<A2UIDataModel> = z.custom<A2UIDataModel>(
-  (val) => validateA2UIDataModelRecord(val, 1, { keyCount: 0 }) === null,
-  {
-    message:
-      'Invalid dataModel: must be a bounded plain object without prototype-pollution keys or raw HTML'
-  }
-)
+export const a2uiDataModelSchema: z.ZodType<A2UIDataModel> = z.unknown().superRefine((val, ctx) => {
+  const err = validateA2UIDataModelRecord(val, 1, { keyCount: 0 })
+  if (err) ctx.addIssue({ code: 'custom', message: err })
+}) as z.ZodType<A2UIDataModel>
 
-export const a2uiUserDataModelSchema: z.ZodType<A2UIDataModel> = z.custom<A2UIDataModel>(
-  (val) => validateA2UIUserDataModelRecord(val, 1, { keyCount: 0 }) === null,
-  {
-    message:
-      'Invalid user dataModel: must be a bounded plain object without prototype-pollution keys or null bytes'
-  }
-)
+export const a2uiUserDataModelSchema: z.ZodType<A2UIDataModel> = z
+  .unknown()
+  .superRefine((val, ctx) => {
+    const err = validateA2UIUserDataModelRecord(val, 1, { keyCount: 0 })
+    if (err) ctx.addIssue({ code: 'custom', message: err })
+  }) as z.ZodType<A2UIDataModel>
 
 export const a2uiSurfacePayloadSchema: z.ZodType<A2UISurfacePayload> = z
   .object({
@@ -447,18 +480,13 @@ export const a2uiSurfacePayloadSchema: z.ZodType<A2UISurfacePayload> = z
   })
   .strict()
   .superRefine((payload, ctx) => {
-    if (payload.dataModel !== undefined) {
-      const err = validateDataModelRecordForSchema(payload.dataModel)
-      if (err) {
-        ctx.addIssue({ code: 'custom', path: ['dataModel'], message: err })
-      }
-    }
     const state: TreeAuditState = {
       nodeCount: 0,
       maxDepthSeen: 0,
       interactiveCount: 0,
       actionIds: new Set(),
-      bindPaths: []
+      bindPaths: [],
+      visibleWhenRefs: []
     }
     auditA2UITree(payload.root, 1, ['root'], state, ctx)
     if (state.interactiveCount === 0) {
@@ -469,11 +497,16 @@ export const a2uiSurfacePayloadSchema: z.ZodType<A2UISurfacePayload> = z
           'Interactive A2UI surface must include at least one input field, SelectableTable, or Button'
       })
     }
+    for (const ref of state.visibleWhenRefs) {
+      if (!isA2UIPathResolvableInSurface(ref.path, state.bindPaths, payload.dataModel)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [...ref.issuePath],
+          message: `visibleWhen path "${ref.path}" does not match any control bindPath or dataModel key`
+        })
+      }
+    }
   })
-
-function validateDataModelRecordForSchema(dataModel: A2UIDataModel): string | null {
-  return validateA2UIDataModelRecord(dataModel, 1, { keyCount: 0 })
-}
 
 export const a2uiReceiptEntrySchema: z.ZodType<A2UIReceiptEntry> = z
   .object({

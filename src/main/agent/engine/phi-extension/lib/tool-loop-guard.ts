@@ -290,12 +290,16 @@ export class ToolLoopGuard {
   }
 
   private blockedFallbackClause(activeTools: ReadonlySet<string>): string {
-    if (
-      this.isSubagent &&
-      !activeTools.has('ask_user_question') &&
-      !activeTools.has('ask_user_form')
-    ) {
+    const hasQuestion = activeTools.has('ask_user_question')
+    const hasForm = activeTools.has('ask_user_form')
+    if (this.isSubagent && !hasQuestion && !hasForm) {
       return 'or return your final report with `status: "blocked"` naming the exact blocker'
+    }
+    if (hasForm && !hasQuestion) {
+      return 'or ask the user via `ask_user_form` if blocked'
+    }
+    if (hasQuestion && hasForm) {
+      return 'or ask the user via `ask_user_question` / `ask_user_form` if blocked'
     }
     return 'or ask the user via `ask_user_question` if blocked'
   }

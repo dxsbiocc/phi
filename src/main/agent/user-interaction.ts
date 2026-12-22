@@ -1,8 +1,10 @@
+import { a2uiInteractionResultSchema } from '../../shared/a2uiTypes'
 import { IPC } from '../../shared/ipcChannels'
 import { randomUUID } from 'node:crypto'
 import type { BrowserWindow } from 'electron'
 
 import type {
+  AgentUserInteractionAnswer,
   AgentUserInteractionQuestion,
   AgentUserInteractionRequest,
   AgentUserInteractionResponse
@@ -34,6 +36,7 @@ export type AgentUserInteractionInput = {
 }
 
 const pendingInteractions = new Map<string, PendingInteraction>()
+const VALID_ANSWER_KINDS = new Set(['option', 'custom', 'multi'])
 
 function isUsableWindow(window: InteractionWindow | null): window is InteractionWindow {
   return Boolean(window && !window.isDestroyed() && !window.webContents.isDestroyed?.())
@@ -62,6 +65,65 @@ function addWindowUnavailableListener(window: InteractionWindow, callback: () =>
   }
 }
 
+function isValidAnswerHeader(rec: Record<string, unknown>): boolean {
+  return (
+    typeof rec.questionIndex === 'number' &&
+    Number.isInteger(rec.questionIndex) &&
+    rec.questionIndex >= 0 &&
+    typeof rec.question === 'string' &&
+    rec.question.length > 0 &&
+    typeof rec.kind === 'string' &&
+    VALID_ANSWER_KINDS.has(rec.kind)
+  )
+}
+
+function sanitizeInteractionAnswer(raw: unknown): AgentUserInteractionAnswer | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  if (!isValidAnswerHeader(rec)) return null
+  const selected = Array.isArray(rec.selected)
+    ? rec.selected.filter((item): item is string => typeof item === 'string')
+    : undefined
+  return {
+    questionIndex: rec.questionIndex as number,
+    question: rec.question as string,
+    kind: rec.kind as AgentUserInteractionAnswer['kind'],
+    answer: typeof rec.answer === 'string' ? rec.answer : null,
+    ...(selected !== undefined ? { selected } : {}),
+    ...(typeof rec.notes === 'string' ? { notes: rec.notes } : {}),
+    ...(typeof rec.preview === 'string' ? { preview: rec.preview } : {})
+  }
+}
+
+function sanitizeInteractionResponse(
+  requestId: string,
+  response: unknown,
+  cancelledArg: boolean
+): AgentUserInteractionResponse {
+  const safeObj =
+    typeof response === 'object' && response !== null && !Array.isArray(response)
+      ? (response as Record<string, unknown>)
+      : {}
+  const answers = Array.isArray(safeObj.answers)
+    ? safeObj.answers
+        .map(sanitizeInteractionAnswer)
+        .filter((item): item is AgentUserInteractionAnswer => item !== null)
+    : []
+  const parsedA2ui =
+    safeObj.a2uiResult !== undefined
+      ? a2uiInteractionResultSchema.safeParse(safeObj.a2uiResult)
+      : undefined
+  const cancelled = Boolean(cancelledArg || safeObj.cancelled === true)
+  return {
+    requestId,
+    answers,
+    ...(parsedA2ui?.success ? { a2uiResult: parsedA2ui.data } : {}),
+    cancelled,
+    ...(typeof safeObj.globalNote === 'string' ? { globalNote: safeObj.globalNote } : {}),
+    ...(typeof safeObj.error === 'string' ? { error: safeObj.error } : {})
+  }
+}
+
 export function resolveAgentUserInteraction(
   requestId: string,
   response: AgentUserInteractionResponse,
@@ -71,12 +133,7 @@ export function resolveAgentUserInteraction(
   if (typeof requestId !== 'string' || requestId.length === 0) return
   const pending = pendingInteractions.get(requestId)
   if (!pending || (senderId !== undefined && pending.senderId !== senderId)) return
-  const safeObj =
-    typeof response === 'object' && response !== null && !Array.isArray(response)
-      ? response
-      : ({ requestId, answers: [] } as AgentUserInteractionResponse)
-  const answers = Array.isArray(safeObj.answers) ? safeObj.answers : []
-  pending.settle({ ...safeObj, answers, requestId, cancelled })
+  pending.settle(sanitizeInteractionResponse(requestId, response, cancelled))
 }
 
 export function hasPendingAgentUserInteractions(sessionId: string): boolean {

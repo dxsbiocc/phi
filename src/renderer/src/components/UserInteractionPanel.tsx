@@ -150,7 +150,7 @@ function UserInteractionPanel({
     )
   }
   if (request && request.a2ui !== undefined) {
-    return <A2UIInteractionCard request={request} onRespond={onRespond} />
+    return <A2UIInteractionCard key={request.requestId} request={request} onRespond={onRespond} />
   }
 
   if (!request || !initialDraft || request.questions.length === 0) {

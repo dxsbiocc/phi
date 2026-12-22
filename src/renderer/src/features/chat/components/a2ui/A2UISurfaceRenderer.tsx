@@ -26,7 +26,12 @@ import type {
 } from '../../../../../../shared/a2uiTypes'
 import { PhiIcons } from '../../../../icons'
 import { useUiLanguage } from '../../../../lib/i18n'
-import { evaluateA2UIVisibleWhen, getA2UIDataValue, type A2UIFieldError } from '../../lib/a2uiModel'
+import {
+  evaluateA2UIVisibleWhen,
+  getA2UIDataValue,
+  resolveVisibleA2UIDataModel,
+  type A2UIFieldError
+} from '../../lib/a2uiModel'
 import {
   A2UICheckboxGroupControl,
   A2UISelectControl,
@@ -437,8 +442,9 @@ export function A2UISurfaceRenderer({
   onAction
 }: A2UISurfaceRendererProps): React.JSX.Element {
   useUiLanguage()
+  const effectiveDataModel = resolveVisibleA2UIDataModel(root, dataModel)
   const ctx: RenderContext = {
-    dataModel,
+    dataModel: effectiveDataModel,
     mode,
     submitting,
     errorsByPath,

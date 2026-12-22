@@ -163,11 +163,13 @@ function useA2UISurfaceController(
   )
   const [submittedForId, setSubmittedForId] = useState<string | null>(null)
   const submitting = submittedForId === requestId
-  const draft = resolveA2UIDraftForRequest(requestId, surface, draftState ?? seedDraft)
+  const activeDraft = draftState?.requestId === requestId ? draftState : seedDraft
+  const draft = resolveA2UIDraftForRequest(requestId, surface, activeDraft)
 
   const updateDraft = (updater: (prev: A2UISurfaceDraftState) => A2UISurfaceDraftState): void => {
     setDraftState((prev) => {
-      const next = updater(resolveA2UIDraftForRequest(requestId, surface, prev ?? seedDraft))
+      const base = prev?.requestId === requestId ? prev : seedDraft
+      const next = updater(resolveA2UIDraftForRequest(requestId, surface, base))
       setCachedA2UISurfaceDraft(next)
       return next
     })
@@ -290,6 +292,7 @@ export function A2UIInteractionCard({
   if (!validated.ok) {
     return (
       <A2UIDegradedFallbackCard
+        key={request.requestId}
         requestId={request.requestId}
         rawPayload={request.a2ui}
         reason={validated.reason}
@@ -305,6 +308,7 @@ export function A2UIInteractionCard({
       onRespond={onRespond}
     >
       <A2UIInteractiveSurfaceBody
+        key={request.requestId}
         requestId={request.requestId}
         surface={validated.surface}
         initialDraft={initialDraft}

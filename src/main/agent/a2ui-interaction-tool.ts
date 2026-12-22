@@ -11,15 +11,17 @@ import {
   a2uiInteractionResultSchema,
   a2uiReceiptDetailsSchema,
   a2uiSurfacePayloadSchema,
+  evaluateA2UIVisibleWhenRule,
+  getA2UIValueAtPath,
   isForbiddenA2UIKey,
-  isSafeA2UIPath,
+  resolveVisibleA2UIDataModel,
   type A2UIDataModel,
   type A2UIInteractionResult,
   type A2UINode,
   type A2UIReceiptDetails,
   type A2UIReceiptEntry,
-  type A2UISurfacePayload,
-  type A2UIVisibleWhen
+  type A2UISelectOption,
+  type A2UISurfacePayload
 } from '../../shared/a2uiTypes'
 import { errorMessage } from '../../shared/errorCodes'
 import { isRecord } from '../../shared/guards'
@@ -31,6 +33,29 @@ const FORM_ENVELOPE_PREFIX = 'User submitted the interactive form:'
 const FORM_FALLBACK_PREFIX =
   'User replied via text fallback (interactive form UI was unavailable, so unmentioned form defaults were NOT confirmed):'
 const FORM_ENVELOPE_SUFFIX = "You can now continue with the user's confirmed configuration in mind."
+
+const OPTIONAL_NODE_CHROME_KEYS = new Set([
+  'description',
+  'collapsible',
+  'defaultExpanded',
+  'direction',
+  'gap',
+  'variant',
+  'tone',
+  'status',
+  'title',
+  'maxSelect',
+  'required',
+  'helperText',
+  'inputType',
+  'placeholder',
+  'min',
+  'max',
+  'unit',
+  'presentation',
+  'requiresValid',
+  'visibleWhen'
+])
 
 export type A2UIInteractionHostRequest = {
   runtimeSessionId: string
@@ -48,29 +73,102 @@ type A2UIToolOutcomeDetails =
       error: string
     }
 
-function getValueAtPath(model: A2UIDataModel, path: string): unknown {
-  if (!isSafeA2UIPath(path)) return undefined
-  let cursor: unknown = model
-  for (const segment of path.split('.')) {
-    if (!isRecord(cursor) || isForbiddenA2UIKey(segment) || !Object.hasOwn(cursor, segment)) {
-      return undefined
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function stripNullOptionalKeys(
+  rec: Record<string, unknown>,
+  optionalKeys: ReadonlySet<string>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const key of Reflect.ownKeys(rec)) {
+    if (typeof key !== 'string' || isForbiddenA2UIKey(key)) {
+      if (typeof key === 'string') out[key] = rec[key]
+      continue
     }
-    cursor = cursor[segment]
+    const val = rec[key]
+    if (val === null && optionalKeys.has(key)) continue
+    out[key] = val
   }
-  return cursor
+  return out
 }
 
-function isNodeVisibleInModel(rule: A2UIVisibleWhen | undefined, model: A2UIDataModel): boolean {
-  if (!rule) return true
-  const actual = getValueAtPath(model, rule.path)
-  if ('equals' in rule) return actual === rule.equals
-  if ('in' in rule) return rule.in.some((candidate) => candidate === actual)
-  const isTruthy = Array.isArray(actual) ? actual.length > 0 : Boolean(actual)
-  return rule.truthy ? isTruthy : !isTruthy
+function normalizeChromeSubItems(items: unknown, optionalKeys: ReadonlySet<string>): unknown {
+  if (!Array.isArray(items)) return items
+  return items.map((item) =>
+    isPlainObject(item) ? stripNullOptionalKeys(item, optionalKeys) : item
+  )
 }
 
-function formatLeafSummary(value: unknown): string {
+function normalizeA2UINodeInput(rawNode: unknown, depth: number, seen: Set<object>): unknown {
+  if (!isPlainObject(rawNode) || depth > MAX_DEPTH + 3 || seen.has(rawNode)) return rawNode
+  seen.add(rawNode)
+  try {
+    const optionalKeys =
+      rawNode.type === 'Section'
+        ? new Set([...OPTIONAL_NODE_CHROME_KEYS].filter((k) => k !== 'title'))
+        : OPTIONAL_NODE_CHROME_KEYS
+    const base = stripNullOptionalKeys(rawNode, optionalKeys)
+    if (Array.isArray(base.children)) {
+      base.children = base.children.map((child) => normalizeA2UINodeInput(child, depth + 1, seen))
+    }
+    if (Array.isArray(base.items)) {
+      base.items = base.items.map((tab) => {
+        if (!isPlainObject(tab) || !Array.isArray(tab.children)) return tab
+        return {
+          ...tab,
+          children: tab.children.map((child) => normalizeA2UINodeInput(child, depth + 1, seen))
+        }
+      })
+    }
+    if (Array.isArray(base.options)) {
+      base.options = normalizeChromeSubItems(base.options, new Set(['description']))
+    }
+    if (Array.isArray(base.columns)) {
+      base.columns = normalizeChromeSubItems(base.columns, new Set(['align']))
+    }
+    return base
+  } finally {
+    seen.delete(rawNode)
+  }
+}
+
+/**
+ * Strips LLM-emitted `null` placeholders on optional schema chrome attributes
+ * while preserving `null` values inside `dataModel` and `SelectableTable.rows` cells.
+ */
+export function normalizeA2UIToolInput(raw: unknown): unknown {
+  if (!isPlainObject(raw)) return raw
+  const out = stripNullOptionalKeys(raw, new Set(['description', 'dataModel']))
+  if (out.root !== undefined) {
+    out.root = normalizeA2UINodeInput(out.root, 1, new Set())
+  }
+  return out
+}
+
+function formatOptionLabels(
+  options: readonly A2UISelectOption[],
+  values: readonly unknown[]
+): string {
+  const byValue = new Map(options.map((opt) => [opt.value, opt.label]))
+  const labels = values.map((val) => byValue.get(String(val)) ?? String(val))
+  return labels.length > 0 ? labels.join(', ').slice(0, MAX_USER_INPUT_LENGTH) : '(none)'
+}
+
+function formatNodeFallbackSummary(node: A2UINode, value: unknown): string {
   if (value === undefined || value === null || value === '') return '(empty)'
+  if (node.type === 'Select') return formatOptionLabels(node.options, [value])
+  if (node.type === 'CheckboxGroup') {
+    return Array.isArray(value)
+      ? formatOptionLabels(node.options, value)
+      : formatOptionLabels(node.options, [value])
+  }
+  if (node.type === 'Slider') {
+    return node.unit ? `${String(value)} ${node.unit}` : String(value)
+  }
   if (typeof value === 'boolean') return value ? 'true' : 'false'
   if (typeof value === 'number') return String(value)
   if (typeof value === 'string') return value.replace(/\0/gu, '').slice(0, MAX_USER_INPUT_LENGTH)
@@ -86,26 +184,28 @@ function formatLeafSummary(value: unknown): string {
 
 function collectFallbackEntriesFromTree(
   node: A2UINode,
-  model: A2UIDataModel,
+  effectiveModel: A2UIDataModel,
   entries: A2UIReceiptEntry[]
 ): void {
-  if (!isNodeVisibleInModel(node.visibleWhen, model)) return
+  if (!evaluateA2UIVisibleWhenRule(node.visibleWhen, effectiveModel)) return
   if ('bindPath' in node) {
-    const val = getValueAtPath(model, node.bindPath)
+    const val = getA2UIValueAtPath(effectiveModel, node.bindPath)
     if (val !== undefined) {
       const label = 'label' in node ? node.label : (node.title ?? node.bindPath)
       entries.push({
         path: node.bindPath,
         label,
-        value: formatLeafSummary(val)
+        value: formatNodeFallbackSummary(node, val)
       })
     }
   }
   if (node.type === 'Stack' || node.type === 'Section') {
-    for (const child of node.children) collectFallbackEntriesFromTree(child, model, entries)
+    for (const child of node.children)
+      collectFallbackEntriesFromTree(child, effectiveModel, entries)
   } else if (node.type === 'Tabs') {
     for (const tab of node.items) {
-      for (const child of tab.children) collectFallbackEntriesFromTree(child, model, entries)
+      for (const child of tab.children)
+        collectFallbackEntriesFromTree(child, effectiveModel, entries)
     }
   }
 }
@@ -117,8 +217,9 @@ function deriveReceiptEntries(
   if (result.summaryEntries && result.summaryEntries.length > 0) {
     return result.summaryEntries
   }
+  const effectiveModel = resolveVisibleA2UIDataModel(surface.root, result.dataModel)
   const derived: A2UIReceiptEntry[] = []
-  collectFallbackEntriesFromTree(surface.root, result.dataModel, derived)
+  collectFallbackEntriesFromTree(surface.root, effectiveModel, derived)
   return derived
 }
 
@@ -237,11 +338,21 @@ Routing boundary (strictly enforced):
   3. Conditional field visibility (\`visibleWhen\` with \`equals\`, \`in\`, or \`truthy\`).
   4. Enabling/disabling and tweaking a pre-execution checklist in one view.
 
-Catalog & safety constraints:
-- Allowed \`type\` primitives (12 total): ${A2UI_COMPONENT_TYPES.join(', ')}.
-- Limits: <= ${MAX_NODES} total nodes, <= ${MAX_DEPTH} nesting depth, strings <= ${MAX_TEXT_LENGTH} chars, table <= ${MAX_TABLE_ROWS} rows x ${MAX_TABLE_COLUMNS} columns, options <= ${MAX_OPTIONS}.
-- Pre-fill sensible defaults in \`dataModel\` matching each input's \`bindPath\` (dot-separated identifiers; no __proto__/constructor/prototype, no raw HTML tags).
-- Include at least one primary \`Button\` (e.g. \`{ "type": "Button", "actionId": "confirm", "label": "Confirm", "variant": "primary", "requiresValid": true }\`).`
+Strict 12-component schema (no extra keys allowed; optional \`visibleWhen\` on any node: \`{ path, equals }\` | \`{ path, in: [...] }\` | \`{ path, truthy: boolean }\` where \`path\` matches another control's \`bindPath\` or a \`dataModel\` key):
+- \`Stack\`: \`{ type: "Stack", direction?: "row"|"column", gap?: "sm"|"md"|"lg", children: [...] }\`
+- \`Section\`: \`{ type: "Section", title, description?, collapsible?: boolean, defaultExpanded?: boolean, children: [...] }\`
+- \`Tabs\`: \`{ type: "Tabs", items: [{ id, label, children: [...] }] }\`
+- \`Text\`: \`{ type: "Text", text, variant?: "title"|"body"|"caption", tone?: "default"|"secondary"|"warn"|"error" }\`
+- \`Badge\`: \`{ type: "Badge", label, status?: "ok"|"warn"|"error"|"neutral" }\`
+- \`SelectableTable\`: \`{ type: "SelectableTable", bindPath, title?, columns: [{ key, label, align?: "left"|"center"|"right" }], rows: [{ id, ...colValues }], maxSelect?, required?, helperText? }\`
+- \`TextField\`: \`{ type: "TextField", bindPath, label, inputType?: "text"|"number", placeholder?, helperText?, required?, min?, max? }\`
+- \`Slider\`: \`{ type: "Slider", bindPath, label, min, max, step, unit?, helperText? }\` (\`min < max\`, \`step > 0\`)
+- \`Select\`: \`{ type: "Select", bindPath, label, options: [{ value, label, description? }], presentation?: "dropdown"|"radio", required?, helperText? }\`
+- \`CheckboxGroup\`: \`{ type: "CheckboxGroup", bindPath, label, options: [{ value, label, description? }], required?, helperText? }\`
+- \`Switch\`: \`{ type: "Switch", bindPath, label, helperText? }\`
+- \`Button\`: \`{ type: "Button", actionId, label, variant?: "primary"|"secondary", requiresValid?: boolean }\` (\`actionId: "cancel"\` cancels)
+
+Limits: <= ${MAX_NODES} total nodes, <= ${MAX_DEPTH} nesting depth, strings <= ${MAX_TEXT_LENGTH} chars (no raw HTML tags), table <= ${MAX_TABLE_ROWS} rows x ${MAX_TABLE_COLUMNS} columns, options <= ${MAX_OPTIONS}. Pre-fill defaults in \`dataModel\` matching each unique \`bindPath\`, and include at least one primary \`Button\`.`
 
 const ASK_USER_FORM_PARAMETERS: PhiTool['parameters'] = {
   type: 'object',
@@ -260,19 +371,14 @@ const ASK_USER_FORM_PARAMETERS: PhiTool['parameters'] = {
     },
     dataModel: {
       type: 'object',
+      additionalProperties: true,
       description:
-        'Initial default values keyed by bindPath (supports nested objects matching dot-separated bindPath).'
+        'Initial default values keyed by bindPath (supports nested plain objects matching dot-separated bindPath).'
     },
     root: {
       type: 'object',
-      required: ['type'],
-      description: `Root A2UI component node (typically Stack, Section, or Tabs). Allowed types: ${A2UI_COMPONENT_TYPES.join(', ')}.`,
-      properties: {
-        type: {
-          type: 'string',
-          enum: [...A2UI_COMPONENT_TYPES]
-        }
-      }
+      additionalProperties: true,
+      description: `Root A2UI component node (typically Stack, Section, or Tabs) with required "type" from: ${A2UI_COMPONENT_TYPES.join(', ')}.`
     }
   }
 }
@@ -291,7 +397,8 @@ export function buildAskUserFormCustomTool(
     approval: 'read',
     async execute(_toolCallId, params) {
       try {
-        const parsed = a2uiSurfacePayloadSchema.safeParse(params)
+        const normalizedParams = normalizeA2UIToolInput(params)
+        const parsed = a2uiSurfacePayloadSchema.safeParse(normalizedParams)
         if (!parsed.success) {
           const issue = parsed.error.issues[0]
           const location = issue && issue.path.length > 0 ? issue.path.join('.') : 'root'
