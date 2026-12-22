@@ -9,7 +9,6 @@ import {
   useCallback,
   useLayoutEffect,
   useRef,
-  useState,
   type FormEvent,
   type ReactNode
 } from 'react'
@@ -47,8 +46,7 @@ import {
   suggestedNextActionPlaceholderFromMessages,
   suggestedNextActionToAccept
 } from '../../lib/suggestedNextAction'
-import { ProactiveLearnChip } from './components/ProactiveLearnChip'
-import { detectProactiveLearnSuggestion } from './lib/proactiveLearnSuggestion'
+import { ChatComposerNotifications } from './components/ChatComposerNotifications'
 import type { ChatTranscriptSource } from './lib/chatTranscriptSource'
 import type {
   AgentExecutionItem,
@@ -288,27 +286,23 @@ function ChatView({
   const promptHistoryCursorRef = useRef<number | null>(null)
   const promptHistoryDraftRef = useRef('')
   const promptHistoryKeyRef = useRef(promptHistoryKey)
-  const [dismissedLearnTurnKey, setDismissedLearnTurnKey] = useState<string | null>(null)
   const suggestedNextAction = useMemo(
     () => (!isGenerating ? suggestedNextActionPlaceholderFromMessages(messages) : null),
     [isGenerating, messages]
   )
-  const proactiveLearnSuggestion = useMemo(
-    () => (!isGenerating ? detectProactiveLearnSuggestion(messages) : null),
-    [isGenerating, messages]
+  const showComposerNotifications =
+    !isGenerating && canSend && !input.trim() && images.length === 0 && !inputDisabled
+  const prefillComposerPrompt = useCallback(
+    (prompt: string): void => {
+      onInputChange(prompt)
+      window.requestAnimationFrame(() => {
+        const inputElement = inputRef.current
+        inputElement?.focus({ preventScroll: true })
+        inputElement?.setSelectionRange(prompt.length, prompt.length)
+      })
+    },
+    [onInputChange]
   )
-  const scopedLearnTurnKey = proactiveLearnSuggestion
-    ? `${scrollResetKey ?? ''}:${proactiveLearnSuggestion.turnKey}`
-    : null
-  const visibleLearnSuggestion =
-    proactiveLearnSuggestion &&
-    scopedLearnTurnKey !== dismissedLearnTurnKey &&
-    canSend &&
-    !input.trim() &&
-    images.length === 0 &&
-    !inputDisabled
-      ? proactiveLearnSuggestion
-      : null
   const defaultInputPlaceholder = compactComposerControls
     ? chatCopy.message
     : isGenerating && canQueue
@@ -630,17 +624,16 @@ function ChatView({
                 </Stack>
               </Paper>
             )}
-            {visibleLearnSuggestion && scopedLearnTurnKey && (
-              <ProactiveLearnChip
-                suggestion={visibleLearnSuggestion}
-                onAccept={(prompt) => {
-                  setDismissedLearnTurnKey(scopedLearnTurnKey)
-                  onInputChange(prompt)
-                  inputRef.current?.focus()
-                }}
-                onDismiss={() => setDismissedLearnTurnKey(scopedLearnTurnKey)}
-              />
-            )}
+            <ChatComposerNotifications
+              messages={messages}
+              sessionScopeKey={sessionId ?? scrollResetKey ?? ''}
+              contextUsage={contextUsage.usage}
+              contextCompacting={contextCompacting}
+              enabled={showComposerNotifications}
+              onPrefillPrompt={prefillComposerPrompt}
+              onCompactContext={onCompactContext}
+              onOpenSettings={onGoSettings}
+            />
             <ChatComposer
               inputRef={inputRef}
               editorKey={scrollResetKey}

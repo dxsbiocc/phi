@@ -1,18 +1,23 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { detectProactiveLearnSuggestion } from '../src/renderer/src/features/chat/lib/proactiveLearnSuggestion'
-import type { ChatItem } from '../src/renderer/src/types'
+import {
+  DEFAULT_PROACTIVE_LEARN_MAX_AGE_MS,
+  detectProactiveLearnSuggestion,
+  persistDismissedLearnTurnKey,
+  readDismissedLearnTurnKeys
+} from '../src/renderer/src/features/chat/lib/proactiveLearnSuggestion'
+import type { ChatItem, ChatMessage, ToolCallItem } from '../src/renderer/src/types'
 
-function userMsg(id: string, content: string): ChatItem {
+function userMsg(id: string, content: string): ChatMessage {
   return { id, role: 'user', content }
 }
 
-function assistantMsg(id: string, content: string): ChatItem {
+function assistantMsg(id: string, content: string): ChatMessage {
   return { id, role: 'assistant', content }
 }
 
-function toolMsg(id: string, toolName: string, status: 'running' | 'done' | 'error'): ChatItem {
+function toolMsg(id: string, toolName: string, status: 'running' | 'done' | 'error'): ToolCallItem {
   return {
     id,
     role: 'tool',
@@ -136,4 +141,59 @@ test('detectProactiveLearnSuggestion suppresses when user already ran /learn or 
     ]),
     null
   )
+})
+
+test('detectProactiveLearnSuggestion suppresses stale historical sessions outside recency window', () => {
+  const nowMs = Date.parse('2026-12-22T10:30:00.000Z')
+  const recentIso = new Date(nowMs - 5 * 60 * 1000).toISOString()
+  const staleIso = new Date(nowMs - DEFAULT_PROACTIVE_LEARN_MAX_AGE_MS - 60 * 1000).toISOString()
+
+  const recentMessages: ChatItem[] = [
+    { ...userMsg('u1', 'Fix QC script'), createdAt: recentIso },
+    { ...toolMsg('t1', 'bash', 'error'), createdAt: recentIso },
+    { ...toolMsg('t2', 'edit', 'done'), createdAt: recentIso },
+    { ...toolMsg('t3', 'bash', 'done'), createdAt: recentIso },
+    { ...assistantMsg('a1', 'Fixed.'), completedAt: recentIso }
+  ]
+  assert.ok(detectProactiveLearnSuggestion(recentMessages, { nowMs }))
+
+  const staleMessages: ChatItem[] = [
+    { ...userMsg('u2', 'Old project run'), createdAt: staleIso },
+    { ...toolMsg('t1', 'bash', 'error'), createdAt: staleIso },
+    { ...toolMsg('t2', 'edit', 'done'), createdAt: staleIso },
+    { ...toolMsg('t3', 'bash', 'done'), createdAt: staleIso },
+    { ...assistantMsg('a2', 'Done yesterday.'), completedAt: staleIso }
+  ]
+  assert.equal(detectProactiveLearnSuggestion(staleMessages, { nowMs }), null)
+})
+
+test('persistDismissedLearnTurnKey remembers multiple sessions across reloads', () => {
+  const backing = new Map<string, string>()
+  const fakeStorage = {
+    get length() {
+      return backing.size
+    },
+    clear() {
+      backing.clear()
+    },
+    getItem(key: string) {
+      return backing.get(key) ?? null
+    },
+    key(index: number) {
+      return Array.from(backing.keys())[index] ?? null
+    },
+    removeItem(key: string) {
+      backing.delete(key)
+    },
+    setItem(key: string, value: string) {
+      backing.set(key, value)
+    }
+  } satisfies Storage
+
+  persistDismissedLearnTurnKey('session-a:u1:a1', fakeStorage)
+  persistDismissedLearnTurnKey('session-b:u2:a2', fakeStorage)
+
+  const reloaded = readDismissedLearnTurnKeys(fakeStorage)
+  assert.equal(reloaded.has('session-a:u1:a1'), true)
+  assert.equal(reloaded.has('session-b:u2:a2'), true)
 })

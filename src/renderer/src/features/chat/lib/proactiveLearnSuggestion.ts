@@ -9,7 +9,24 @@ export interface ProactiveLearnSuggestion {
   readonly failedToolCount: number
   /** Suggested `/learn` command to prefill in the composer (never auto-sent). */
   readonly prompt: string
+  /** Epoch milliseconds when the turn finished, if timestamps were recorded. */
+  readonly completedAtMs?: number
 }
+
+export interface DetectProactiveLearnOptions {
+  /** Current time in ms; defaults to Date.now(). */
+  readonly nowMs?: number
+  /**
+   * Maximum age (in ms) for a timestamped completed turn to surface the suggestion.
+   * Prevents old historical sessions from re-surfacing the prompt when revisited.
+   * Defaults to 30 minutes.
+   */
+  readonly maxAgeMs?: number
+}
+
+export const DEFAULT_PROACTIVE_LEARN_MAX_AGE_MS = 30 * 60 * 1000
+export const PROACTIVE_LEARN_DISMISSED_STORAGE_KEY = 'phi.chat.dismissedLearnTurns.v1'
+const MAX_PERSISTED_DISMISSED_KEYS = 200
 
 const ALREADY_LEARNING_TOOLS = new Set(['learn', 'capability_validate'])
 const VERIFICATION_OR_MUTATION_TOOLS = new Set([
@@ -60,23 +77,59 @@ function extractLatestTurn(messages: ChatTranscriptSource): LatestTurnSlice | nu
   return null
 }
 
+function parseTimestampMs(raw: string | undefined): number | null {
+  if (!raw) return null
+  const ms = Date.parse(raw)
+  return Number.isFinite(ms) ? ms : null
+}
+
+export function isSystemNoticeAssistantMessage(item: ChatItem): boolean {
+  if (item.role !== 'assistant') return false
+  return Boolean(
+    item.backgroundJobNotice ||
+    item.noticeKind ||
+    item.shellJob ||
+    item.contextCompaction ||
+    item.approval
+  )
+}
+
 function collectCompletedTurnParts(
   turnItems: readonly ChatItem[]
-): { lastAssistantId: string; tools: ToolCallItem[] } | null {
+): { lastAssistantId: string; tools: ToolCallItem[]; completedAtMs: number | null } | null {
   let lastAssistantId: string | null = null
+  let completedAtMs: number | null = null
   const tools: ToolCallItem[] = []
 
-  for (const item of turnItems) {
-    if (item.role === 'assistant' && item.content.trim().length > 0) {
-      lastAssistantId = item.id
-    } else if (item.role === 'tool') {
-      tools.push(item)
-    } else if (item.role === 'run' && (item.event === 'failed' || item.event === 'interrupted')) {
-      return null
+  const recordTime = (raw: string | undefined): void => {
+    const ms = parseTimestampMs(raw)
+    if (ms !== null && (completedAtMs === null || ms > completedAtMs)) {
+      completedAtMs = ms
     }
   }
 
-  return lastAssistantId ? { lastAssistantId, tools } : null
+  for (const item of turnItems) {
+    if (
+      item.role === 'assistant' &&
+      !isSystemNoticeAssistantMessage(item) &&
+      item.content.trim().length > 0
+    ) {
+      lastAssistantId = item.id
+      recordTime(item.completedAt ?? item.createdAt)
+    } else if (item.role === 'tool') {
+      tools.push(item)
+      recordTime(item.completedAt ?? item.createdAt)
+    } else if (item.role === 'run') {
+      if (item.event === 'failed' || item.event === 'interrupted') {
+        return null
+      }
+      if (item.event === 'completed') {
+        recordTime(item.createdAt)
+      }
+    }
+  }
+
+  return lastAssistantId ? { lastAssistantId, tools, completedAtMs } : null
 }
 
 function countRecoveredFailures(tools: readonly ToolCallItem[]): number {
@@ -112,7 +165,8 @@ function countRecoveredFailures(tools: readonly ToolCallItem[]): number {
  * - Requires at least one failed tool followed by verified execution/mutation recovery.
  */
 export function detectProactiveLearnSuggestion(
-  messages: ChatTranscriptSource
+  messages: ChatTranscriptSource,
+  options?: DetectProactiveLearnOptions
 ): ProactiveLearnSuggestion | null {
   const latestTurn = extractLatestTurn(messages)
   if (!latestTurn || latestTurn.turnItems.length === 0) return null
@@ -124,9 +178,64 @@ export function detectProactiveLearnSuggestion(
   const failedToolCount = countRecoveredFailures(parts.tools)
   if (failedToolCount === 0) return null
 
+  const maxAgeMs = options?.maxAgeMs ?? DEFAULT_PROACTIVE_LEARN_MAX_AGE_MS
+  if (parts.completedAtMs !== null && Number.isFinite(maxAgeMs)) {
+    const nowMs = options?.nowMs ?? Date.now()
+    if (nowMs - parts.completedAtMs > maxAgeMs) {
+      return null
+    }
+  }
+
   return {
     turnKey: `${latestTurn.userId}:${parts.lastAssistantId}`,
     failedToolCount,
-    prompt: '/learn'
+    prompt: '/learn',
+    ...(parts.completedAtMs !== null ? { completedAtMs: parts.completedAtMs } : {})
   }
+}
+
+function defaultStorage(): Storage | null {
+  if (typeof window === 'undefined') return null
+  try {
+    return window.localStorage
+  } catch {
+    return null
+  }
+}
+
+export function readDismissedLearnTurnKeys(
+  storage: Storage | null = defaultStorage()
+): Set<string> {
+  if (!storage) return new Set()
+  try {
+    const raw = storage.getItem(PROACTIVE_LEARN_DISMISSED_STORAGE_KEY)
+    if (!raw) return new Set()
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return new Set()
+    return new Set(
+      parsed.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+    )
+  } catch {
+    return new Set()
+  }
+}
+
+export function persistDismissedLearnTurnKey(
+  turnKey: string,
+  storage: Storage | null = defaultStorage()
+): Set<string> {
+  const keys = readDismissedLearnTurnKeys(storage)
+  if (!turnKey) return keys
+  keys.delete(turnKey)
+  keys.add(turnKey)
+  const bounded = Array.from(keys).slice(-MAX_PERSISTED_DISMISSED_KEYS)
+  const nextSet = new Set(bounded)
+  if (storage) {
+    try {
+      storage.setItem(PROACTIVE_LEARN_DISMISSED_STORAGE_KEY, JSON.stringify(bounded))
+    } catch {
+      // Ignore storage quota or private mode failures.
+    }
+  }
+  return nextSet
 }
