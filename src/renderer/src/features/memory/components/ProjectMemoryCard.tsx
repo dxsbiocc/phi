@@ -2,7 +2,6 @@ import { memoryUi } from '../lib/memoryUi'
 import { useUiLanguage } from '../../../lib/i18n'
 import { useCallback, useRef, useState } from 'react'
 import {
-  Alert,
   Box,
   Button,
   Checkbox,
@@ -20,6 +19,7 @@ import {
 } from '@mui/material'
 
 import { PhiIcons } from '../../../icons'
+import { showAppSnackbar } from '../../../lib/appSnackbar'
 import type { Project } from '../../../lib/projectTypes'
 import { errorMessage } from '../../../../../shared/errorCodes'
 import type {
@@ -59,7 +59,6 @@ type MemoryCardActions = {
   snapshot: ProjectMemorySnapshot | null
   loading: boolean
   confirmingClear: boolean
-  error: string | null
   activeTab: MemoryLayerTab
   empty: boolean
   setSelectedTab: (tab: MemoryLayerTab) => void
@@ -84,17 +83,15 @@ function useProjectMemoryCardState(
   const [selectedTab, setSelectedTab] = useState<MemoryLayerTab | null>(null)
   const [loading, setLoading] = useState(false)
   const [confirmingClear, setConfirmingClear] = useState(false)
-  const [error, setError] = useState<string | null>(null)
 
   const run = useCallback(async (action: () => Promise<ProjectMemorySnapshot>) => {
     if (operationRef.current) return
     operationRef.current = true
     setLoading(true)
-    setError(null)
     try {
       setSnapshot(await action())
     } catch (failure) {
-      setError(errorMessage(failure))
+      showAppSnackbar(errorMessage(failure), 'error')
     } finally {
       operationRef.current = false
       setLoading(false)
@@ -108,7 +105,6 @@ function useProjectMemoryCardState(
     if (savingRef.current) return
     savingRef.current = true
     setSaving(true)
-    setError(null)
     try {
       onSettingsSaved(
         await window.api.updateProjectMemory(
@@ -117,7 +113,7 @@ function useProjectMemoryCardState(
         )
       )
     } catch (failure) {
-      setError(errorMessage(failure))
+      showAppSnackbar(errorMessage(failure), 'error')
     } finally {
       savingRef.current = false
       setSaving(false)
@@ -130,7 +126,6 @@ function useProjectMemoryCardState(
     snapshot,
     loading,
     confirmingClear,
-    error,
     activeTab: snapshot ? resolveMemoryLayerTab(selectedTab, snapshot) : 'empirical',
     empty: isProjectMemorySnapshotEmpty(snapshot),
     setSelectedTab,
@@ -423,12 +418,6 @@ export function ProjectMemoryCard({
           </Button>
         </Stack>
       </Stack>
-
-      {state.error && (
-        <Alert severity="error" variant="outlined" sx={{ mt: 1.5, borderRadius: 1 }}>
-          {state.error}
-        </Alert>
-      )}
 
       {!onInspect && (
         <Collapse in={state.expanded} unmountOnExit>

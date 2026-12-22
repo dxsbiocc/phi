@@ -213,6 +213,7 @@ function cardHarness(
     exports: module.exports,
     require(specifier: string): unknown {
       if (specifier.endsWith('/shared/errorCodes')) return { errorMessage }
+      if (specifier.endsWith('/appSnackbar')) return { showAppSnackbar: () => {} }
       if (specifier.endsWith('/memoryUi')) return { memoryUi }
       if (specifier.endsWith('/lib/i18n')) return { useUiLanguage: getUiLanguage, getUiLocale }
       if (specifier === 'react') return react

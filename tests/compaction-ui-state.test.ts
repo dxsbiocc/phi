@@ -61,7 +61,8 @@ function rendererHarness<State>(
   path: string,
   name: string,
   api: Record<string, unknown>,
-  args: () => unknown[]
+  args: () => unknown[],
+  onSnackbar?: (message: string, severity: string) => void
 ): () => State {
   const slots: Slot[] = []
   let cursor = 0
@@ -121,6 +122,24 @@ function rendererHarness<State>(
     exports: module.exports,
     require(specifier: string): unknown {
       if (specifier.endsWith('/chatCopy')) return { chatCopy }
+      if (specifier.endsWith('/appSnackbar')) {
+        return {
+          showAppSnackbar: (message: string, severity = 'error') => onSnackbar?.(message, severity),
+          useAppSnackbarMessage: (message: string | null | undefined, severity = 'error') => {
+            const lastRef = react.useRef<string | null>(null)
+            react.useEffect(() => {
+              const normalized = message?.trim() ?? ''
+              if (!normalized) {
+                lastRef.current = null
+                return
+              }
+              if (lastRef.current === normalized) return
+              lastRef.current = normalized
+              onSnackbar?.(normalized, severity)
+            }, [message, severity])
+          }
+        }
+      }
       if (specifier.endsWith('/i18n')) return { useUiLanguage: getUiLanguage, getUiLocale }
       if (specifier === 'react') return react
       if (specifier === 'react/jsx-runtime') return jsxRuntime
@@ -170,9 +189,11 @@ async function settingsHarness(overrides: Partial<AutoCompactionApi> = {}): Prom
   setProps: (props: SettingsProps) => void
   saveEnabled: (value: boolean) => void
   calls: Array<{ target: ManualCompactionTarget; patch: unknown }>
+  snackbars: Array<{ message: string; severity: string }>
 }> {
   let props: SettingsProps = { target: first }
   const calls: Array<{ target: ManualCompactionTarget; patch: unknown }> = []
+  const snackbars: Array<{ message: string; severity: string }> = []
   const api: AutoCompactionApi = {
     getAutoCompactionSettings:
       overrides.getAutoCompactionSettings ?? (async (target) => settingsFor(target)),
@@ -187,7 +208,8 @@ async function settingsHarness(overrides: Partial<AutoCompactionApi> = {}): Prom
     'src/renderer/src/features/chat/components/AutoCompactionSettingsSection.tsx',
     'AutoCompactionSettingsSection',
     { ...api },
-    () => [props]
+    () => [props],
+    (message, severity) => snackbars.push({ message, severity })
   )
   read()
   await flush()
@@ -205,7 +227,8 @@ async function settingsHarness(overrides: Partial<AutoCompactionApi> = {}): Prom
       assert.ok(onChange)
       onChange(null, value)
     },
-    calls
+    calls,
+    snackbars
   }
 }
 
@@ -227,10 +250,13 @@ test('an old save failure does not erase the newly active session load error', a
   f.saveEnabled(false)
   f.setProps({ target: second })
   await flush()
-  assert.equal(alert(f.read()), 'Second session failed')
+  f.read()
+  assert.equal(alert(f.read()), undefined)
+  assert.deepEqual(f.snackbars, [{ message: 'Second session failed', severity: 'error' }])
   pending.reject(new Error('First session save failed'))
   await flush()
-  assert.equal(alert(f.read()), 'Second session failed')
+  f.read()
+  assert.deepEqual(f.snackbars, [{ message: 'Second session failed', severity: 'error' }])
 })
 
 test('A to B to A does not apply the old save receipt over current authoritative settings', async () => {
@@ -296,7 +322,9 @@ test('a failed navigation attempt keeps the current settings failure visible', a
   f.setProps({ target: { ...first } })
   pending.reject(new Error('Current save failed'))
   await flush()
-  assert.equal(alert(f.read()), 'Current save failed')
+  f.read()
+  assert.equal(alert(f.read()), undefined)
+  assert.deepEqual(f.snackbars, [{ message: 'Current save failed', severity: 'error' }])
   assert.equal(threshold(f.read()), 70)
 })
 

@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react'
-import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
 import Chip from '@mui/material/Chip'
 import CircularProgress from '@mui/material/CircularProgress'
@@ -320,11 +319,6 @@ function InstalledEnvironmentRow({
           onRemove={onRemove}
         />
       </Stack>
-      {checkResult && !checkResult.ok && checkResult.problems.length > 0 ? (
-        <Alert severity="warning" variant="outlined" sx={{ mt: 1 }}>
-          {checkResult.problems.slice(0, 3).join('; ')}
-        </Alert>
-      ) : null}
     </Paper>
   )
 }
@@ -545,13 +539,13 @@ export function InstalledEnvironmentsSection({
         />
       ) : null}
       {listItems.length === 0 ? (
-        <Alert severity="info" variant="outlined">
+        <Typography variant="body2" color="text.secondary" sx={{ py: 1.5 }}>
           {environmentUi.noInstalledEnvironments}
-        </Alert>
+        </Typography>
       ) : filtered.length === 0 ? (
-        <Alert severity="info" variant="outlined">
+        <Typography variant="body2" color="text.secondary" sx={{ py: 1.5 }}>
           {environmentUi.noEnvironmentsToManage}
-        </Alert>
+        </Typography>
       ) : (
         <Stack spacing={1}>
           {filtered.map((environment) => (

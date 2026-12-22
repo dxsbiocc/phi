@@ -136,3 +136,27 @@ test('ResultDownloadStatus does not render inline Alert banners for saved or err
   assert.match(runningHtml, /progressbar/)
   assert.doesNotMatch(runningHtml, /MuiAlert/)
 })
+
+test('settings panels and dialogs do not render inline MUI Alert banners', () => {
+  const settingsRoots = [
+    path.join(rendererRoot, 'features/settings'),
+    path.join(rendererRoot, 'features/memory'),
+    path.join(rendererRoot, 'features/environment')
+  ]
+  const settingsFiles = [
+    ...settingsRoots.flatMap((dir) => collectSourceFiles(dir)),
+    path.join(rendererRoot, 'components/SettingsDialog.tsx'),
+    path.join(rendererRoot, 'components/PermissionView.tsx'),
+    path.join(rendererRoot, 'features/chat/components/AutoCompactionSettingsSection.tsx'),
+    path.join(rendererRoot, 'features/wrapper/components/RemoteHostSettings.tsx'),
+    path.join(rendererRoot, 'features/wrapper/components/RemoteHostProfilesPanel.tsx'),
+    path.join(rendererRoot, 'features/wrapper/components/RemoteHostDialog.tsx'),
+    path.join(rendererRoot, 'features/wrapper/components/RemoteHostPasswordBootstrapDialog.tsx')
+  ]
+
+  const offenders = settingsFiles
+    .filter((file) => /<Alert\b/.test(readFileSync(file, 'utf8')))
+    .map((file) => path.relative(rendererRoot, file).split(path.sep).join('/'))
+
+  assert.deepEqual(offenders, [])
+})

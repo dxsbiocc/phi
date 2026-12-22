@@ -71,11 +71,13 @@ function harness(overrides: Partial<Api> = {}): {
   click: (label: string) => void
   calls: { reads: number; deletes: unknown[][]; clears: string[]; settings: unknown[][] }
   saved: Project[]
+  snackbars: Array<{ message: string; severity: string }>
 } {
   let cursor = 0
   let currentProject = project
   const slots: Slot[] = []
   const saved: Project[] = []
+  const snackbars: Array<{ message: string; severity: string }> = []
   const calls = {
     reads: 0,
     deletes: [] as unknown[][],
@@ -146,6 +148,13 @@ function harness(overrides: Partial<Api> = {}): {
     exports: module.exports,
     require(specifier: string): unknown {
       if (specifier.endsWith('/shared/errorCodes')) return { errorMessage }
+      if (specifier.endsWith('/appSnackbar')) {
+        return {
+          showAppSnackbar: (message: string, severity = 'error') => {
+            snackbars.push({ message, severity })
+          }
+        }
+      }
       if (specifier.endsWith('/memoryUi')) return { memoryUi }
       if (specifier.endsWith('/lib/i18n')) return { useUiLanguage: getUiLanguage, getUiLocale }
       if (specifier === 'react') return react
@@ -190,7 +199,8 @@ function harness(overrides: Partial<Api> = {}): {
     button,
     click: (label) => (button(label).props.onClick as () => void)(),
     calls,
-    saved
+    saved,
+    snackbars
   }
 }
 
@@ -283,7 +293,8 @@ test('a current failure preserves the snapshot and allows the next real operatio
   f.click('清空记忆')
   f.click('确认清空')
   await flush()
-  assert.equal(nodes(f.read(), 'Alert')[0].props.children, 'Clear failed')
+  assert.equal(nodes(f.read(), 'Alert').length, 0)
+  assert.deepEqual(f.snackbars, [{ message: 'Clear failed', severity: 'error' }])
   assert.equal(
     nodes(f.read(), 'Typography').some((node) => node.props.children === snapshot.summary),
     true

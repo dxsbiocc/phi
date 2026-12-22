@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Box, Button, IconButton, Paper, Stack, Tooltip, Typography } from '@mui/material'
+import { Box, Button, IconButton, Paper, Stack, Tooltip, Typography } from '@mui/material'
 import { GoPlus, GoSync } from 'react-icons/go'
 import type { SavedCustomProviderConfig } from '../../../../../shared/customProviderTypes'
 import { errorMessage } from '../../../../../shared/errorCodes'
 import type { ProviderAuthStatus } from '../../../types'
-import { LabeledIconButton } from '../../../components/LabeledIconButton'
 import { PhiIcons } from '../../../icons'
 import { showAppSnackbar } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
@@ -96,10 +95,10 @@ function EmptyProvidersCard({
 }): React.JSX.Element {
   const AddIcon = PhiIcons.action.add
   return (
-    <Paper sx={{ p: 3, borderRadius: 1 }}>
-      <Alert severity="warning" sx={{ mb: 2 }}>
+    <Paper variant="outlined" sx={{ p: 3, borderRadius: 1 }}>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
         {settingsUi.noProvidersConfigured}
-      </Alert>
+      </Typography>
       <Button
         variant="contained"
         onClick={onOpenAddProvider}
@@ -152,22 +151,6 @@ export function ProvidersSection({
         onRefresh={() => void refresh()}
         onOpenAddProvider={onOpenAddProvider}
       />
-      {state.loadError && (
-        <Alert
-          severity="error"
-          action={
-            <LabeledIconButton
-              label={copy.retry}
-              size="small"
-              onClick={() => void controller.refresh()}
-            >
-              <PhiIcons.action.refresh size={16} aria-hidden />
-            </LabeledIconButton>
-          }
-        >
-          {copy.loadFailed}: {state.loadError}
-        </Alert>
-      )}
       {!configured.length ? (
         <EmptyProvidersCard onOpenAddProvider={onOpenAddProvider} />
       ) : (

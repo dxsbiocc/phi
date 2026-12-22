@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import {
-  Alert,
   Box,
   Button,
   Chip,
@@ -192,7 +191,6 @@ export function ProviderCard(props: ProviderCardProps): React.JSX.Element {
   const models =
     state.snapshot?.models.filter((model) => model.providerId === provider.providerId) ?? []
   const enabled = !state.snapshot?.disabledProviders.includes(provider.providerId)
-  const error = state.errors[availabilityTarget({ providerId: provider.providerId })]
   return (
     <Paper
       variant="outlined"
@@ -215,11 +213,6 @@ export function ProviderCard(props: ProviderCardProps): React.JSX.Element {
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
           {copy.disabledHelp}
         </Typography>
-      )}
-      {error && (
-        <Alert severity="error" sx={{ mt: 1 }}>
-          {copy.saveFailed}: {error}
-        </Alert>
       )}
       <Button
         size="small"

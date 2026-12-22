@@ -2,7 +2,6 @@ import { environmentUi } from './lib/environmentUi'
 import { showAppSnackbar } from '../../lib/appSnackbar'
 import { getUiLocale, useUiLanguage } from '../../lib/i18n'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Chip from '@mui/material/Chip'
@@ -12,6 +11,7 @@ import DialogContent from '@mui/material/DialogContent'
 import DialogContentText from '@mui/material/DialogContentText'
 import DialogTitle from '@mui/material/DialogTitle'
 import IconButton from '@mui/material/IconButton'
+import Paper from '@mui/material/Paper'
 import Stack from '@mui/material/Stack'
 import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
@@ -114,9 +114,12 @@ function DestructiveActionDialog({
                 : ''}
             </DialogContentText>
             {referenceCount > 0 ? (
-              <Alert severity="warning" variant="outlined">
+              <Paper
+                variant="outlined"
+                sx={{ p: 1.5, borderRadius: 1, borderColor: 'warning.main' }}
+              >
                 <Stack spacing={1}>
-                  <Typography variant="body2">
+                  <Typography variant="body2" color="warning.main">
                     {environmentUi.referencedDeleteWarning(referenceCount)}
                   </Typography>
                   {affected.length > 0 ? (
@@ -127,7 +130,7 @@ function DestructiveActionDialog({
                     </Stack>
                   ) : null}
                 </Stack>
-              </Alert>
+              </Paper>
             ) : null}
           </Stack>
         ) : null}
@@ -217,14 +220,16 @@ export function EnvironmentSettingsPanel({
         setManaged([...environments])
       } catch (cause) {
         if (request !== requestRef.current) return
+        const message = environmentUi.unableToLoadManagedEnvironmentsValue(errorMessage(cause))
         setManagedError(
           () => () => environmentUi.unableToLoadManagedEnvironmentsValue(errorMessage(cause))
         )
+        if (includeDynamic) notify('error', message)
       } finally {
         if (request === requestRef.current) setManagedLoading(false)
       }
     },
-    [projectCwd]
+    [notify, projectCwd]
   )
 
   useEffect(() => {

@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  Alert,
-  Box,
   Button,
   Card,
   Checkbox,
@@ -29,10 +27,10 @@ import { GoSearch } from 'react-icons/go'
 import { errorMessage } from '../../../../../shared/errorCodes'
 import type {
   HomeSkillCandidate,
-  HomeSkillImportResult,
   HomeSkillSource,
   HomeSkillSourceStatus
 } from '../../../../../shared/homeSkillImportTypes'
+import { showAppSnackbar } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
 import { settingsUi } from '../lib/settingsUi'
 import { TabLabel } from './TabCountBadge'
@@ -74,8 +72,6 @@ export function ExternalSkillsImportDialog({
   const [candidates, setCandidates] = useState<HomeSkillCandidate[]>([])
   const [sources, setSources] = useState<HomeSkillSourceStatus[]>([])
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [error, setError] = useState<string | null>(null)
-  const [result, setResult] = useState<HomeSkillImportResult | null>(null)
 
   // Reset while rendering the open transition (React's "adjust state when a prop changes"),
   // so the effect below only sets state from its async callbacks.
@@ -84,8 +80,6 @@ export function ExternalSkillsImportDialog({
     setOpenSeen(open)
     if (open) {
       setLoading(true)
-      setError(null)
-      setResult(null)
       setQuery('')
       setPage(0)
       setSelected(new Set())
@@ -108,7 +102,7 @@ export function ExternalSkillsImportDialog({
       })
       .catch((cause) => {
         if (cancelled) return
-        setError(errorMessage(cause))
+        showAppSnackbar(errorMessage(cause), 'error')
         setCandidates([])
         setSources([])
       })
@@ -179,21 +173,28 @@ export function ExternalSkillsImportDialog({
       .filter((candidate) => selected.has(candidateKey(candidate)) && !candidate.installed)
       .map((candidate) => ({ source: candidate.source, id: candidate.id }))
     if (selections.length === 0) {
-      setError(settingsUi.importExternalSkillsNoneSelected)
+      showAppSnackbar(settingsUi.importExternalSkillsNoneSelected, 'warning')
       return
     }
     setImporting(true)
-    setError(null)
-    setResult(null)
     try {
       const response = await window.api.importHomeSkills(selections)
-      setResult(response)
+      const summary = settingsUi.importExternalSkillsDone(
+        response.imported.length,
+        response.skipped.length,
+        response.errors.length
+      )
+      const details =
+        response.errors.length > 0
+          ? `\n${response.errors.map((item) => `${item.id}: ${item.message}`).join('\n')}`
+          : ''
+      showAppSnackbar(`${summary}${details}`, response.errors.length > 0 ? 'warning' : 'success')
       const refreshed = await window.api.listHomeSkillImportCandidates()
       setCandidates(refreshed.candidates)
       setSources(refreshed.sources)
       setSelected(new Set())
     } catch (cause) {
-      setError(settingsUi.importExternalSkillsFailed(errorMessage(cause)))
+      showAppSnackbar(settingsUi.importExternalSkillsFailed(errorMessage(cause)), 'error')
     } finally {
       setImporting(false)
     }
@@ -439,32 +440,6 @@ export function ExternalSkillsImportDialog({
             labelRowsPerPage={settingsUi.perPage}
           />
         </Card>
-        {(error || result) && (
-          <Box sx={{ px: 2, py: 1.5, borderTop: 1, borderColor: 'divider' }}>
-            {error ? <Alert severity="error">{error}</Alert> : null}
-            {result ? (
-              <Alert
-                severity={result.errors.length > 0 ? 'warning' : 'success'}
-                sx={{ mt: error ? 1 : 0 }}
-              >
-                {settingsUi.importExternalSkillsDone(
-                  result.imported.length,
-                  result.skipped.length,
-                  result.errors.length
-                )}
-                {result.errors.length > 0 ? (
-                  <Box component="ul" sx={{ m: 0, pl: 2 }}>
-                    {result.errors.map((item) => (
-                      <li key={`${item.source}:${item.id}`}>
-                        {item.id}: {item.message}
-                      </li>
-                    ))}
-                  </Box>
-                ) : null}
-              </Alert>
-            ) : null}
-          </Box>
-        )}
       </DialogContent>
       <DialogActions sx={{ px: 2, py: 1.5 }}>
         <Button onClick={onClose} disabled={importing}>

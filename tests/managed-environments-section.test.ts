@@ -263,5 +263,5 @@ test('extension environments and installed environments list expose manual delet
   assert.match(installedMarkup, /aria-label="清理闲置"/)
   assert.match(installedMarkup, /清理未引用环境和可清理日志/)
   assert.match(installedMarkup, /存在异常/)
-  assert.match(installedMarkup, /missing lockfile/)
+  assert.doesNotMatch(installedMarkup, /MuiAlert/)
 })

@@ -258,8 +258,7 @@ test('unsupported targets stop on a public preflight explanation without reveali
     })
   )
 
-  assert.match(markup, /ProxyJump/)
-  assert.match(markup, /this setup flow does not support yet/)
+  assert.doesNotMatch(markup, /MuiAlert/)
   assert.doesNotMatch(markup, /Server password|Private key passphrase/)
 })
 

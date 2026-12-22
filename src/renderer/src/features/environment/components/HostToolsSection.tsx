@@ -1,7 +1,6 @@
 import { environmentUi } from '../lib/environmentUi'
 import { useUiLanguage } from '../../../lib/i18n'
 import { useState, type ReactNode } from 'react'
-import Alert from '@mui/material/Alert'
 import Chip from '@mui/material/Chip'
 import CircularProgress from '@mui/material/CircularProgress'
 import IconButton from '@mui/material/IconButton'
@@ -15,6 +14,7 @@ import { TbRoute } from 'react-icons/tb'
 import type { EnvironmentHostTool, EnvironmentToolId } from '../../../../../shared/environmentTypes'
 import { errorMessage } from '../../../../../shared/errorCodes'
 import { PhiIcons } from '../../../icons'
+import { showAppSnackbar } from '../../../lib/appSnackbar'
 import { hostToolDisplayVersion, hostToolPresentation } from '../lib/hostEnvironmentStatus'
 import { HostEnvironmentItem } from './HostEnvironmentItem'
 
@@ -67,17 +67,15 @@ function HostToolChoiceCard({
   const [draft, setDraft] = useState(tool.path ?? tool.detectedPath ?? '')
   const [saving, setSaving] = useState(false)
   const [picking, setPicking] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const status = hostToolPresentation(tool)
   const working = busy || saving || picking
 
   const save = async (path: string | null): Promise<void> => {
     setSaving(true)
-    setError(null)
     try {
       await onSavePath(tool.id, path)
     } catch (cause) {
-      setError(readableToolError(cause))
+      showAppSnackbar(readableToolError(cause), 'error')
     } finally {
       setSaving(false)
     }
@@ -85,12 +83,11 @@ function HostToolChoiceCard({
 
   const pickBinary = async (): Promise<void> => {
     setPicking(true)
-    setError(null)
     try {
       const path = await pickEnvironmentBinary()
       if (path) setDraft(path)
     } catch (cause) {
-      setError(readableToolError(cause))
+      showAppSnackbar(readableToolError(cause), 'error')
     } finally {
       setPicking(false)
     }
@@ -148,14 +145,12 @@ function HostToolChoiceCard({
             }}
           />
           {tool.messages?.length ? (
-            <Alert severity={tool.status === 'invalid' ? 'warning' : 'info'} variant="outlined">
+            <Typography
+              variant="caption"
+              color={tool.status === 'invalid' ? 'warning.main' : 'text.secondary'}
+            >
               {tool.messages.join(' ')}
-            </Alert>
-          ) : null}
-          {error ? (
-            <Alert severity="error" variant="outlined">
-              {error}
-            </Alert>
+            </Typography>
           ) : null}
           {children}
         </Stack>

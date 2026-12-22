@@ -1,8 +1,8 @@
 import { settingsUi } from '../lib/settingsUi'
+import { showAppSnackbar } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
 import { useEffect, useState } from 'react'
 import {
-  Alert,
   Card,
   Chip,
   CircularProgress,
@@ -25,7 +25,8 @@ import {
   TableSortLabel,
   Tabs,
   TextField,
-  Tooltip
+  Tooltip,
+  Typography
 } from '@mui/material'
 import { GoSearch, GoSync } from 'react-icons/go'
 import type { SearxngEngineOption } from '../../../../../shared/webSearchSettingsTypes'
@@ -70,7 +71,6 @@ export function SearxngEnginePicker({
   )
   const [fromInstance, setFromInstance] = useState(Boolean(catalog))
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [filter, setFilter] = useState('')
   const [selectionFilter, setSelectionFilter] = useState<SearxngSelectionFilter>('all')
   const [statusFilter, setStatusFilter] = useState<SearxngStatusFilter>('all')
@@ -103,13 +103,12 @@ export function SearxngEnginePicker({
 
   async function refresh(): Promise<void> {
     setLoading(true)
-    setError(null)
     try {
       setLoaded(mergeSearxngEngines(await window.api.listSearxngEngines()))
       setFromInstance(true)
       onConnectionChange?.(true)
     } catch (cause) {
-      setError(errorMessage(cause))
+      showAppSnackbar(`${settingsUi.unableToLoadInstanceEngines}${errorMessage(cause)}`, 'warning')
       setLoaded(SEARXNG_DEFAULT_ENGINES)
       setFromInstance(false)
       onConnectionChange?.(false)
@@ -132,7 +131,10 @@ export function SearxngEnginePicker({
       })
       .catch((cause: unknown) => {
         if (active) {
-          setError(errorMessage(cause))
+          showAppSnackbar(
+            `${settingsUi.unableToLoadInstanceEngines}${errorMessage(cause)}`,
+            'warning'
+          )
           setLoaded(SEARXNG_DEFAULT_ENGINES)
           setFromInstance(false)
           onConnectionChange?.(false)
@@ -150,12 +152,6 @@ export function SearxngEnginePicker({
 
   return (
     <Stack spacing={2}>
-      {error && (
-        <Alert severity="warning">
-          {settingsUi.unableToLoadInstanceEngines}
-          {error}
-        </Alert>
-      )}
       <Card>
         <Tabs
           value={selectionFilter}
@@ -345,12 +341,11 @@ export function SearxngEnginePicker({
           sx={{ '& .MuiTablePagination-toolbar': { pl: 3 } }}
         />
       </Card>
-
       {unknownNames.length > 0 && (
-        <Alert severity="warning">
+        <Typography variant="caption" color="warning.main">
           {settingsUi.enginesNotListedByTheInstance}
           {unknownNames.join('、')}
-        </Alert>
+        </Typography>
       )}
     </Stack>
   )

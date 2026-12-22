@@ -1,7 +1,7 @@
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
 import { localizeRemoteSetupMessage, remoteSetupCopy } from '../lib/remoteSetupCopy'
 import {
-  Alert,
   Box,
   Button,
   Checkbox,
@@ -11,6 +11,7 @@ import {
   DialogContent,
   DialogTitle,
   FormControlLabel,
+  Paper,
   Stack,
   TextField,
   Typography
@@ -84,6 +85,10 @@ export function RemoteHostPasswordBootstrapDialogView({
   actions: SshBootstrapUiActions
 }): React.JSX.Element {
   useUiLanguage()
+  useAppSnackbarMessage(
+    open && model.error ? localizeRemoteSetupMessage(model.error) : null,
+    'error'
+  )
   const confirmingHostKey = model.phase === 'host-key-confirmation'
   const enteringPassword = model.phase === 'password'
   const choosingPasswordless = model.phase === 'password-choice'
@@ -146,12 +151,16 @@ export function RemoteHostPasswordBootstrapDialogView({
             </>
           ) : choosingPasswordless ? (
             <>
-              <Alert severity="success">{remoteSetupCopy.passwordTestSucceeded}</Alert>
+              <Typography variant="subtitle2" color="success.main">
+                {remoteSetupCopy.passwordTestSucceeded}
+              </Typography>
               <Typography variant="body2">{remoteSetupCopy.recommendPasswordless}</Typography>
             </>
           ) : skippedPasswordless ? (
             <>
-              <Alert severity="info">{remoteSetupCopy.passwordDiscarded}</Alert>
+              <Typography variant="subtitle2" color="text.primary">
+                {remoteSetupCopy.passwordDiscarded}
+              </Typography>
               <Typography variant="body2">{remoteSetupCopy.futurePasswordHelp}</Typography>
             </>
           ) : enteringPassword ? (
@@ -165,7 +174,9 @@ export function RemoteHostPasswordBootstrapDialogView({
                 autoFocus
                 fullWidth
               />
-              <Alert severity="info">{remoteSetupCopy.passwordUseHelp}</Alert>
+              <Typography variant="caption" color="text.secondary">
+                {remoteSetupCopy.passwordUseHelp}
+              </Typography>
             </>
           ) : enteringCredentials ? (
             <>
@@ -194,9 +205,14 @@ export function RemoteHostPasswordBootstrapDialogView({
                 </>
               )}
               {model.passwordlessAvailable && (
-                <Alert severity="warning">
+                <Paper
+                  variant="outlined"
+                  sx={{ p: 1.5, borderRadius: 1, borderColor: 'warning.main' }}
+                >
                   <Stack spacing={1}>
-                    <Typography variant="body2">{remoteSetupCopy.linuxAgentRequired}</Typography>
+                    <Typography variant="body2" color="warning.main">
+                      {remoteSetupCopy.linuxAgentRequired}
+                    </Typography>
                     <Button
                       size="small"
                       onClick={actions.startInspection}
@@ -216,9 +232,11 @@ export function RemoteHostPasswordBootstrapDialogView({
                       label={remoteSetupCopy.unprotectedKeyOption}
                     />
                   </Stack>
-                </Alert>
+                </Paper>
               )}
-              <Alert severity="info">{remoteSetupCopy.passphraseDiscarded}</Alert>
+              <Typography variant="caption" color="text.secondary">
+                {remoteSetupCopy.passphraseDiscarded}
+              </Typography>
             </>
           ) : progressing ? (
             <>
@@ -240,7 +258,9 @@ export function RemoteHostPasswordBootstrapDialogView({
             </>
           ) : previewingConfig ? (
             <>
-              <Alert severity="success">{remoteSetupCopy.keyVerifiedReview}</Alert>
+              <Typography variant="subtitle2" color="success.main">
+                {remoteSetupCopy.keyVerifiedReview}
+              </Typography>
               <Typography variant="body2">
                 {remoteSetupCopy.newKeyPrefix}
                 {model.keyFingerprint}
@@ -269,7 +289,9 @@ export function RemoteHostPasswordBootstrapDialogView({
             </>
           ) : showingResult ? (
             <>
-              <Alert severity="success">{remoteSetupCopy.keyInstalledVerified}</Alert>
+              <Typography variant="subtitle2" color="success.main">
+                {remoteSetupCopy.keyInstalledVerified}
+              </Typography>
               <Typography variant="body2">
                 {remoteSetupCopy.newKeyPrefix}
                 {model.keyFingerprint}
@@ -306,7 +328,6 @@ export function RemoteHostPasswordBootstrapDialogView({
           ) : (
             <Typography variant="body2">{remoteSetupCopy.bootstrapSafetyHelp}</Typography>
           )}
-          {model.error && <Alert severity="error">{localizeRemoteSetupMessage(model.error)}</Alert>}
         </Stack>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>

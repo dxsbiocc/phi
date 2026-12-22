@@ -1,7 +1,7 @@
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
 import { localizeRemoteSetupMessage, remoteSetupCopy } from '../lib/remoteSetupCopy'
 import {
-  Alert,
   Box,
   Button,
   Dialog,
@@ -100,6 +100,7 @@ export function RemoteHostDialog({
   onPasswordBootstrap?: () => void
 }): React.JSX.Element {
   useUiLanguage()
+  useAppSnackbarMessage(open && error ? localizeRemoteSetupMessage(error) : null, 'error')
   const legacy = draft.source === 'phi'
   const authMode: RemoteHostAuthMode =
     legacy || !onPasswordBootstrap ? 'existing-key' : (draft.authMode ?? 'passwordless')
@@ -221,7 +222,6 @@ export function RemoteHostDialog({
               fullWidth
             />
           )}
-          {error && <Alert severity="error">{localizeRemoteSetupMessage(error)}</Alert>}
         </Stack>
       </DialogContent>
       <DialogActions sx={{ px: 3, py: 2.25, borderTop: 1, borderColor: 'divider' }}>

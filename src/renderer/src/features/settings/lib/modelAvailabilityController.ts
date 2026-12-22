@@ -71,7 +71,8 @@ export class ModelAvailabilityController {
   private refreshQueued = false
   constructor(
     private api: AvailabilityApi,
-    private acknowledged: () => void
+    private acknowledged: () => void,
+    private onError?: (kind: 'load' | 'save', message: string) => void
   ) {}
   getSnapshot = (): AvailabilityState => this.state
   subscribe = (listener: () => void): (() => void) => {
@@ -108,7 +109,11 @@ export class ModelAvailabilityController {
       const snapshot = await this.api.getModelAvailability()
       if (revision === this.revision) this.publish({ snapshot })
     } catch (cause) {
-      if (revision === this.revision) this.publish({ loadError: errorMessage(cause) })
+      if (revision === this.revision) {
+        const message = errorMessage(cause)
+        this.publish({ loadError: message })
+        this.onError?.('load', message)
+      }
     } finally {
       if (revision === this.revision) this.publish({ loading: false })
     }
@@ -130,7 +135,9 @@ export class ModelAvailabilityController {
       this.acknowledged()
     } catch (cause) {
       if (generation === this.generation) {
-        this.publish({ errors: { ...this.state.errors, [target]: errorMessage(cause) } })
+        const message = errorMessage(cause)
+        this.publish({ errors: { ...this.state.errors, [target]: message } })
+        this.onError?.('save', message)
       }
     } finally {
       if (generation === this.generation) {

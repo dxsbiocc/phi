@@ -1,6 +1,5 @@
 import { environmentUi } from '../lib/environmentUi'
 import { useUiLanguage } from '../../../lib/i18n'
-import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Card from '@mui/material/Card'
@@ -9,6 +8,7 @@ import CardActions from '@mui/material/CardActions'
 import CardContent from '@mui/material/CardContent'
 import Chip from '@mui/material/Chip'
 import CircularProgress from '@mui/material/CircularProgress'
+import Paper from '@mui/material/Paper'
 import Stack from '@mui/material/Stack'
 import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
@@ -328,37 +328,34 @@ export function ManagedEnvironmentsSection({
 
   return (
     <Stack component="section" spacing={1.25} aria-labelledby="managed-environments-title">
-      <Box>
-        <Typography id="managed-environments-title" variant="h6">
-          {environmentUi.builtinEnvironments}
-        </Typography>
-        <Typography variant="body2" color="text.secondary">
-          {environmentUi.builtinEnvironmentsDescription}
-        </Typography>
-      </Box>
-
-      {error ? (
-        <Alert
-          severity="error"
-          variant="outlined"
-          action={
-            <LabeledIconButton label={environmentUi.retry} size="small" onClick={onRetry}>
-              <PhiIcons.action.refresh size={16} aria-hidden />
-            </LabeledIconButton>
-          }
-        >
-          {error}
-        </Alert>
-      ) : null}
+      <Stack
+        direction="row"
+        spacing={1}
+        sx={{ alignItems: 'flex-start', justifyContent: 'space-between' }}
+      >
+        <Box>
+          <Typography id="managed-environments-title" variant="h6">
+            {environmentUi.builtinEnvironments}
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            {environmentUi.builtinEnvironmentsDescription}
+          </Typography>
+        </Box>
+        {error ? (
+          <LabeledIconButton label={environmentUi.retry} size="small" onClick={onRetry}>
+            <PhiIcons.action.refresh size={16} aria-hidden />
+          </LabeledIconButton>
+        ) : null}
+      </Stack>
 
       {loading && builtinEnvironments.length === 0 ? (
         <Box sx={{ display: 'flex', justifyContent: 'center', py: 5 }}>
           <CircularProgress size={28} />
         </Box>
       ) : builtinEnvironments.length === 0 ? (
-        <Alert severity="info" variant="outlined">
+        <Typography variant="body2" color="text.secondary" sx={{ py: 1.5 }}>
           {environmentUi.noEnvironmentsToManage}
-        </Alert>
+        </Typography>
       ) : (
         <Box
           sx={{
@@ -383,20 +380,25 @@ export function ManagedEnvironmentsSection({
       )}
 
       {orphanedEnvironments.length > 0 ? (
-        <Alert
-          severity="warning"
-          variant="outlined"
-          action={
-            <Button color="warning" disabled={loading} onClick={onClean}>
+        <Paper variant="outlined" sx={{ px: 2, py: 1.25, borderRadius: 1 }}>
+          <Stack
+            direction="row"
+            spacing={1.5}
+            sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
+          >
+            <Typography variant="body2" color="text.secondary">
+              {environmentUi.legacyEnvironmentNotice(
+                orphanedEnvironments.length,
+                orphanedSizeBytes === undefined
+                  ? undefined
+                  : formatEnvironmentSize(orphanedSizeBytes)
+              )}
+            </Typography>
+            <Button size="small" color="warning" disabled={loading} onClick={onClean}>
               {environmentUi.cleanUpLegacyEnvironments}
             </Button>
-          }
-        >
-          {environmentUi.legacyEnvironmentNotice(
-            orphanedEnvironments.length,
-            orphanedSizeBytes === undefined ? undefined : formatEnvironmentSize(orphanedSizeBytes)
-          )}
-        </Alert>
+          </Stack>
+        </Paper>
       ) : null}
     </Stack>
   )

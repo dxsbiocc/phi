@@ -1,6 +1,6 @@
 import { filterProviderModels } from '../lib/providerCapabilities'
 import { useState } from 'react'
-import { Alert, Box, Chip, Stack, Switch, TextField, Typography } from '@mui/material'
+import { Box, Chip, Stack, Switch, TextField, Typography } from '@mui/material'
 import type {
   ManagedProviderModel,
   ModelAvailabilityChange,
@@ -55,11 +55,6 @@ function ModelRow({
           }
         />
       </Stack>
-      {state.errors[target] && (
-        <Alert severity="error">
-          {copy.saveFailed}: {state.errors[target]}
-        </Alert>
-      )}
     </Box>
   )
 }

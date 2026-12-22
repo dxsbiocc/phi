@@ -223,6 +223,6 @@ test('plugin and skill details show packages, consumers, verification, and delet
   assert.match(markup, /依赖包 · 1/)
   assert.match(markup, /data-phi-environment-package="fastqc"/)
   assert.match(markup, /完整性检查/)
-  assert.match(markup, /完整性检查通过/)
+  assert.doesNotMatch(markup, /MuiAlert/)
   assert.match(markup, /移除托管环境/)
 })

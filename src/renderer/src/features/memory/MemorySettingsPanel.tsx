@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react'
 import {
-  Alert,
   Box,
   Button,
   Checkbox,
@@ -17,6 +16,7 @@ import {
 
 import type { PhiAppSettingsPatch } from '../../../../shared/appSettingsTypes'
 import { errorMessage } from '../../../../shared/errorCodes'
+import { showAppSnackbar } from '../../lib/appSnackbar'
 import { useUiLanguage } from '../../lib/i18n'
 import type { Project } from '../../lib/projectTypes'
 import { ProjectMemoryCard } from './components/ProjectMemoryCard'
@@ -60,10 +60,6 @@ export function MemorySettingsPanel({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
   const [batchBusy, setBatchBusy] = useState(false)
   const [confirmingBatchClear, setConfirmingBatchClear] = useState(false)
-  const [batchNotice, setBatchNotice] = useState<{
-    severity: 'success' | 'warning' | 'error'
-    text: string
-  } | null>(null)
 
   const counts = useMemo(() => summarizeProjectMemoryCounts(projects), [projects])
   const filteredProjects = useMemo(
@@ -111,7 +107,6 @@ export function MemorySettingsPanel({
     if (batchBusy || visibleSelectedIds.length === 0) return
     setBatchBusy(true)
     setConfirmingBatchClear(false)
-    setBatchNotice(null)
     try {
       const updated = await window.api.updateProjectsMemoryBatch(visibleSelectedIds, { enabled })
       if (onProjectsUpdated) {
@@ -120,7 +115,7 @@ export function MemorySettingsPanel({
         for (const project of updated) onProjectUpdated(project)
       }
     } catch (failure) {
-      setBatchNotice({ severity: 'error', text: errorMessage(failure) })
+      showAppSnackbar(errorMessage(failure), 'error')
     } finally {
       setBatchBusy(false)
     }
@@ -130,22 +125,18 @@ export function MemorySettingsPanel({
     if (batchBusy || visibleSelectedIds.length === 0) return
     setBatchBusy(true)
     setConfirmingBatchClear(false)
-    setBatchNotice(null)
     try {
       const result = await window.api.clearProjectsMemoryBatch(visibleSelectedIds)
       if (result.failed.length > 0) {
-        setBatchNotice({
-          severity: 'warning',
-          text: memoryUi.batchClearPartialError(result.cleared.length, result.failed.length)
-        })
+        showAppSnackbar(
+          memoryUi.batchClearPartialError(result.cleared.length, result.failed.length),
+          'warning'
+        )
       } else {
-        setBatchNotice({
-          severity: 'success',
-          text: memoryUi.batchClearedSuccess(result.cleared.length)
-        })
+        showAppSnackbar(memoryUi.batchClearedSuccess(result.cleared.length), 'success')
       }
     } catch (failure) {
-      setBatchNotice({ severity: 'error', text: errorMessage(failure) })
+      showAppSnackbar(errorMessage(failure), 'error')
     } finally {
       setBatchBusy(false)
     }
@@ -217,9 +208,13 @@ export function MemorySettingsPanel({
                   <Switch
                     checked={projectMemoryEnabled}
                     disabled={isSavingAppSettings}
-                    onChange={(event) =>
-                      onUpdateAppSettings({ projectMemoryEnabled: event.target.checked })
-                    }
+                    onChange={(event) => {
+                      const enabled = event.target.checked
+                      onUpdateAppSettings({ projectMemoryEnabled: enabled })
+                      if (!enabled) {
+                        showAppSnackbar(memoryUi.globalPausedBanner, 'warning')
+                      }
+                    }}
                   />
                 }
                 label={memoryUi.globalEnableMemory}
@@ -247,12 +242,6 @@ export function MemorySettingsPanel({
                 {memoryUi.defaultNewProjectMemoryHint}
               </Typography>
             </Box>
-
-            {!projectMemoryEnabled && (
-              <Alert severity="warning" variant="outlined" sx={{ borderRadius: 1 }}>
-                {memoryUi.globalPausedBanner}
-              </Alert>
-            )}
           </Stack>
         </Paper>
       )}
@@ -375,17 +364,6 @@ export function MemorySettingsPanel({
               )}
             </Stack>
           </Paper>
-
-          {batchNotice && (
-            <Alert
-              severity={batchNotice.severity}
-              variant="outlined"
-              onClose={() => setBatchNotice(null)}
-              sx={{ borderRadius: 1 }}
-            >
-              {batchNotice.text}
-            </Alert>
-          )}
         </Stack>
       )}
 

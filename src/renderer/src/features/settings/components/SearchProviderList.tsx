@@ -1,8 +1,8 @@
 import { settingsUi } from '../lib/settingsUi'
+import { showAppSnackbar } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
 import { useState } from 'react'
 import {
-  Alert,
   Button,
   Card,
   Chip,
@@ -102,7 +102,6 @@ export function SearchProviderList({
   const [keyProvider, setKeyProvider] = useState<WebSearchProviderOption | null>(null)
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [keyStatus, setKeyStatus] = useState<Record<string, WebSearchKeyStatus>>({})
 
   const result = listSearchProviderPage(providers, enabledIds, {
@@ -130,14 +129,13 @@ export function SearchProviderList({
   async function saveKey(): Promise<void> {
     if (!keyProvider || !onSetApiKey) return
     setBusy(true)
-    setError(null)
     try {
       const status = await onSetApiKey(keyProvider.id, key)
       setKeyStatus((current) => ({ ...current, [keyProvider.id]: status }))
       setKey('')
       setKeyProvider(null)
     } catch (cause) {
-      setError(errorMessage(cause))
+      showAppSnackbar(errorMessage(cause), 'error')
     } finally {
       setBusy(false)
     }
@@ -146,12 +144,11 @@ export function SearchProviderList({
   async function clearKey(provider: WebSearchProviderOption): Promise<void> {
     if (!onClearApiKey) return
     setBusy(true)
-    setError(null)
     try {
       const status = await onClearApiKey(provider.id)
       setKeyStatus((current) => ({ ...current, [provider.id]: status }))
     } catch (cause) {
-      setError(errorMessage(cause))
+      showAppSnackbar(errorMessage(cause), 'error')
     } finally {
       setBusy(false)
     }
@@ -394,7 +391,6 @@ export function SearchProviderList({
           sx={{ '& .MuiTablePagination-toolbar': { pl: 3 } }}
         />
       </Card>
-      {error && <Alert severity="error">{error}</Alert>}
       <Menu anchorEl={menuAnchor} open={Boolean(menuAnchor)} onClose={closeMenu}>
         {menuProvider && menuIndex > 0 && (
           <MenuItem
@@ -429,7 +425,6 @@ export function SearchProviderList({
         {menuProvider && menuCanSetKey && onSetApiKey && (
           <MenuItem
             onClick={() => {
-              setError(null)
               setKeyProvider(menuProvider)
               closeMenu()
             }}
@@ -471,7 +466,6 @@ export function SearchProviderList({
             : () => {
                 setKeyProvider(null)
                 setKey('')
-                setError(null)
               }
         }
         maxWidth="xs"
@@ -505,7 +499,6 @@ export function SearchProviderList({
                   : settingsUi.globalCredentials
               }
             />
-            {error && <Alert severity="error">{error}</Alert>}
           </Stack>
         </DialogContent>
         <DialogActions>
@@ -514,7 +507,6 @@ export function SearchProviderList({
             onClick={() => {
               setKeyProvider(null)
               setKey('')
-              setError(null)
             }}
           >
             {settingsUi.cancel}

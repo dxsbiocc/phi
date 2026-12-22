@@ -1,9 +1,8 @@
 import { settingsUi } from './lib/settingsUi'
-import { showAppSnackbar } from '../../lib/appSnackbar'
+import { showAppSnackbar, useAppSnackbarMessage } from '../../lib/appSnackbar'
 import { useUiLanguage } from '../../lib/i18n'
 import { useEffect, useState } from 'react'
 import {
-  Alert,
   Box,
   Button,
   Chip,
@@ -314,6 +313,8 @@ export function WebSearchSettingsPanel({
     showAppSnackbar(settingsUi.searchSettingsSavedTheyWillApplyToFuture, 'success')
   }
 
+  useAppSnackbarMessage(!loading && !settings ? error : null, 'error')
+
   if (loading) {
     return (
       <Stack spacing={1} sx={{ py: 2 }}>
@@ -330,16 +331,14 @@ export function WebSearchSettingsPanel({
 
   if (!settings) {
     return (
-      <Alert
-        severity="error"
-        action={
-          <LabeledIconButton label={settingsUi.retry} size="small" onClick={() => void load()}>
-            <PhiIcons.action.refresh size={16} aria-hidden />
-          </LabeledIconButton>
-        }
-      >
-        {error ?? settingsUi.unableToLoadWebSearchSettings}
-      </Alert>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', py: 2 }}>
+        <Typography variant="body2" color="text.secondary">
+          {settingsUi.unableToLoadWebSearchSettings}
+        </Typography>
+        <LabeledIconButton label={settingsUi.retry} size="small" onClick={() => void load()}>
+          <PhiIcons.action.refresh size={16} aria-hidden />
+        </LabeledIconButton>
+      </Stack>
     )
   }
 

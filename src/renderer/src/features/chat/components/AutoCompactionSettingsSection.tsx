@@ -1,4 +1,5 @@
 import { PhiIcons } from '../../../icons'
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { chatCopy } from '../lib/chatCopy'
 import { getUiLocale, useUiLanguage } from '../../../lib/i18n'
 import {
@@ -54,6 +55,7 @@ export function AutoCompactionSettingsSection({
   const targetKey = JSON.stringify([sessionPath, phiSessionId, sessionGeneration])
   const settings = settingsState?.key === targetKey ? settingsState.value : null
   const error = errorState?.key === targetKey ? errorState.message : null
+  useAppSnackbarMessage(error, 'error')
   const loading = Boolean(sessionPath) && !settings && !error
   const controlsDisabled =
     disabled || compacting || loading || savingKeys.has(targetKey) || !settings
@@ -198,23 +200,18 @@ export function AutoCompactionSettingsSection({
           )}
         </Box>
       )}
-      {error && (
+      {error && !settings && (
         <Box>
-          <Typography role="alert" variant="caption" color="error">
-            {error}
-          </Typography>
-          {!settings && (
-            <LabeledIconButton
-              label={chatCopy.retry}
-              size="small"
-              onClick={() => {
-                setErrorState(null)
-                setRetryKey((value) => value + 1)
-              }}
-            >
-              <PhiIcons.action.refresh size={16} aria-hidden />
-            </LabeledIconButton>
-          )}
+          <LabeledIconButton
+            label={chatCopy.retry}
+            size="small"
+            onClick={() => {
+              setErrorState(null)
+              setRetryKey((value) => value + 1)
+            }}
+          >
+            <PhiIcons.action.refresh size={16} aria-hidden />
+          </LabeledIconButton>
         </Box>
       )}
       {onCompact && (

@@ -1,6 +1,5 @@
 import { environmentUi } from '../lib/environmentUi'
 import { useUiLanguage } from '../../../lib/i18n'
-import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Chip from '@mui/material/Chip'
@@ -55,12 +54,13 @@ export function EnvironmentSummaryDialog({
           {environmentUi.phiAutomaticallyDetectsLocalJupyterNextflowAndContainer}
         </Typography>
 
-        <Alert
-          severity={readyCapabilities.length === capabilities.length ? 'success' : 'warning'}
+        <Chip
+          size="small"
+          color={readyCapabilities.length === capabilities.length ? 'success' : 'warning'}
+          variant="outlined"
+          label={environmentUi.capabilitySummary(readyCapabilities.length, capabilities.length)}
           sx={{ mb: 1.5 }}
-        >
-          {environmentUi.capabilitySummary(readyCapabilities.length, capabilities.length)}
-        </Alert>
+        />
         {capabilities.length === 0 ? (
           <Typography variant="body2" color="text.secondary">
             {environmentUi.noDetectionResultsYet}

@@ -232,7 +232,7 @@ test('only pending target controls are disabled and failures keep confirmed chec
       onChange: () => undefined
     })
   )
-  assert.match(markup, /disk unavailable/)
+  assert.doesNotMatch(markup, /MuiAlert/)
   const input = markup.match(/<input[^>]*aria-label="Enable JEV test model"[^>]*>/)?.[0]
   assert.ok(input)
   assert.match(input, /checked/)

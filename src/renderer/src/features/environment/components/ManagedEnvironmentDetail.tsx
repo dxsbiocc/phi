@@ -1,7 +1,7 @@
 import { environmentUi } from '../lib/environmentUi'
+import { showAppSnackbar } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
 import { useState } from 'react'
-import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Chip from '@mui/material/Chip'
@@ -59,8 +59,6 @@ export function ManagedEnvironmentDetail({
   environment,
   busy,
   checking = false,
-  checkResult,
-  error,
   hostResources,
   hostBusy,
   onBack,
@@ -96,18 +94,16 @@ export function ManagedEnvironmentDetail({
   const localPath = hostTool?.path ?? hostTool?.detectedPath
   const showPackages = (environment.packages?.length ?? 0) > 0
   const [switchingMode, setSwitchingMode] = useState(false)
-  const [modeError, setModeError] = useState<string | null>(null)
 
   const selectManaged = async (checked: boolean): Promise<void> => {
     if (!hostTool) return
     const nextPath = checked ? null : localPath
     if (!checked && !nextPath) return
     setSwitchingMode(true)
-    setModeError(null)
     try {
       await onSaveHostPath(hostTool.id, nextPath ?? null)
     } catch (cause) {
-      setModeError(errorMessage(cause))
+      showAppSnackbar(errorMessage(cause), 'error')
     } finally {
       setSwitchingMode(false)
     }
@@ -180,14 +176,18 @@ export function ManagedEnvironmentDetail({
         </Box>
       ) : null}
       {environment.state === 'unavailable' ? (
-        <Alert severity="info">{environmentUi.noOfficialLockForThisPlatform}</Alert>
-      ) : error || environment.error ? (
-        <Alert severity="error">{error ?? environment.error}</Alert>
+        <Typography variant="body2" color="text.secondary">
+          {environmentUi.noOfficialLockForThisPlatform}
+        </Typography>
+      ) : environment.error ? (
+        <Typography variant="body2" color="error.main">
+          {environment.error}
+        </Typography>
       ) : null}
       {environment.runtime === 'wsl2' && environment.state !== 'unavailable' ? (
-        <Alert severity={wslBlocker ? 'warning' : 'info'}>
+        <Typography variant="body2" color={wslBlocker ? 'warning.main' : 'text.secondary'}>
           {wslBlocker ?? environmentUi.buildsAndRunsInWsl2}
-        </Alert>
+        </Typography>
       ) : null}
 
       {hasHostResources ? (
@@ -332,22 +332,6 @@ export function ManagedEnvironmentDetail({
           </Stack>
         </Stack>
 
-        {modeError ? (
-          <Alert severity="error" variant="outlined" sx={{ mt: 1.5 }}>
-            {modeError}
-          </Alert>
-        ) : null}
-        {checkResult ? (
-          <Alert
-            severity={checkResult.ok ? 'success' : 'warning'}
-            variant="outlined"
-            sx={{ mt: 1.5 }}
-          >
-            {checkResult.ok
-              ? environmentUi.checkPassed(title(environment))
-              : environmentUi.checkFailed(title(environment), checkResult.problems.join('; '))}
-          </Alert>
-        ) : null}
         {showPackages ? <EnvironmentPackageList packages={environment.packages ?? []} /> : null}
       </Paper>
     </Stack>

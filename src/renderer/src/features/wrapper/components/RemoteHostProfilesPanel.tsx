@@ -1,8 +1,8 @@
+import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
 import { localizeRemoteSetupMessage, remoteSetupCopy } from '../lib/remoteSetupCopy'
 import { useState } from 'react'
 import {
-  Alert,
   Box,
   Button,
   Chip,
@@ -304,7 +304,6 @@ function RemoteHostDetail({
   row,
   resourceConfig,
   busy,
-  error,
   doctorState,
   savedStatus,
   onBack,
@@ -396,7 +395,6 @@ function RemoteHostDetail({
 
       <Divider />
 
-      {error && <Alert severity="error">{localizeRemoteSetupMessage(error)}</Alert>}
       {onEnvironmentSave && (
         <RemoteHostEnvironmentEditor
           key={`${host.id}:${environmentResetKey}`}
@@ -468,6 +466,8 @@ export function RemoteHostProfilesPanel({
     initialSelectedHostAlias
   )
   const selectedRow = rows.find((row) => row.alias === selectedHostAlias)
+  useAppSnackbarMessage(configError, 'warning')
+  useAppSnackbarMessage(error && !dialogOpen ? localizeRemoteSetupMessage(error) : null, 'error')
 
   return (
     <Box>
@@ -545,10 +545,6 @@ export function RemoteHostProfilesPanel({
             </Stack>
           </Stack>
 
-          {configError && <Alert severity="warning">{configError}</Alert>}
-          {error && !dialogOpen && (
-            <Alert severity="error">{localizeRemoteSetupMessage(error)}</Alert>
-          )}
           {configLoading && rows.length === 0 && (
             <Stack direction="row" spacing={1} sx={{ alignItems: 'center', py: 3 }}>
               <CircularProgress size={18} />

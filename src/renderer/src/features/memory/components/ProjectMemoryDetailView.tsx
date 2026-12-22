@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Alert,
   Box,
   Button,
   Chip,
@@ -24,6 +23,7 @@ import type {
   ProjectMemorySnapshot
 } from '../../../../../shared/projectMemoryTypes'
 import { PhiIcons } from '../../../icons'
+import { showAppSnackbar } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
 import type { Project } from '../../../lib/projectTypes'
 import { memoryUi } from '../lib/memoryUi'
@@ -64,7 +64,6 @@ export function ProjectMemoryDetailView({
   const [saving, setSaving] = useState(false)
   const [selectedTab, setSelectedTab] = useState<MemoryLayerTab | null>(null)
   const [confirmingClear, setConfirmingClear] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const operationRef = useRef(false)
   const savingRef = useRef(false)
 
@@ -72,11 +71,10 @@ export function ProjectMemoryDetailView({
     if (operationRef.current) return
     operationRef.current = true
     setLoading(true)
-    setError(null)
     try {
       setSnapshot(await action())
     } catch (failure) {
-      setError(errorMessage(failure))
+      showAppSnackbar(errorMessage(failure), 'error')
     } finally {
       operationRef.current = false
       setLoading(false)
@@ -91,7 +89,7 @@ export function ProjectMemoryDetailView({
         if (!cancelled) setSnapshot(result)
       })
       .catch((failure: unknown) => {
-        if (!cancelled) setError(errorMessage(failure))
+        if (!cancelled) showAppSnackbar(errorMessage(failure), 'error')
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -108,7 +106,6 @@ export function ProjectMemoryDetailView({
     if (savingRef.current) return
     savingRef.current = true
     setSaving(true)
-    setError(null)
     try {
       onSettingsSaved(
         await window.api.updateProjectMemory(
@@ -117,7 +114,7 @@ export function ProjectMemoryDetailView({
         )
       )
     } catch (failure) {
-      setError(errorMessage(failure))
+      showAppSnackbar(errorMessage(failure), 'error')
     } finally {
       savingRef.current = false
       setSaving(false)
@@ -197,12 +194,6 @@ export function ProjectMemoryDetailView({
           </Stack>
         </Stack>
       </Paper>
-
-      {error && (
-        <Alert severity="error" variant="outlined" sx={{ borderRadius: 1 }}>
-          {error}
-        </Alert>
-      )}
 
       <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 1 }}>
         {loading && snapshot === null ? (

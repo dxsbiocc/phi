@@ -1,9 +1,11 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
+import { showAppSnackbar } from '../../../lib/appSnackbar'
 import { MODEL_AVAILABILITY_CHANGED } from '../../../lib/modelAvailabilityEvents'
 import {
   ModelAvailabilityController,
   type AvailabilityState
 } from '../lib/modelAvailabilityController'
+import { providerManagementUi as copy } from '../lib/providerManagementUi'
 
 export function useModelAvailability(providerStatusKey: string): {
   state: AvailabilityState
@@ -16,7 +18,13 @@ export function useModelAvailability(providerStatusKey: string): {
           getModelAvailability: () => window.api.getModelAvailability(),
           setModelEnabled: (change) => window.api.setModelEnabled(change)
         },
-        () => window.dispatchEvent(new Event(MODEL_AVAILABILITY_CHANGED))
+        () => window.dispatchEvent(new Event(MODEL_AVAILABILITY_CHANGED)),
+        (kind, message) => {
+          showAppSnackbar(
+            `${kind === 'load' ? copy.loadFailed : copy.saveFailed}: ${message}`,
+            'error'
+          )
+        }
       )
   )
   const state = useSyncExternalStore(

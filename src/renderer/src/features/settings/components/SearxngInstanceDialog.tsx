@@ -1,8 +1,8 @@
 import { settingsUi } from '../lib/settingsUi'
+import { showAppSnackbar } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
 import { useState } from 'react'
 import {
-  Alert,
   Button,
   Dialog,
   DialogActions,
@@ -25,16 +25,14 @@ export function SearxngInstanceDialog({
   useUiLanguage()
   const [endpoint, setEndpoint] = useState(initialEndpoint)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
 
   async function submit(value: string): Promise<void> {
     setSaving(true)
-    setError(null)
     try {
       await onSave(value)
       onClose()
     } catch (cause) {
-      setError(errorMessage(cause))
+      showAppSnackbar(errorMessage(cause), 'error')
     } finally {
       setSaving(false)
     }
@@ -58,7 +56,6 @@ export function SearxngInstanceDialog({
             onChange={(event) => setEndpoint(event.target.value)}
             helperText={settingsUi.theInstanceMustSupportJSONSearchAndConfig}
           />
-          {error && <Alert severity="error">{error}</Alert>}
         </Stack>
       </DialogContent>
       <DialogActions>
