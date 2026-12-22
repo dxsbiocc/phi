@@ -422,6 +422,7 @@ const appIcon = nativeImage.createFromPath(icon)
 const AGENT_DIR = process.env.PI_CODING_AGENT_DIR as string
 
 app.setName(APP_NAME)
+app.on('second-instance', () => showMainWindowFromMenuBar())
 
 function applyDockIcon(): void {
   // Packaged macOS builds already carry build/icon.icns in Phi.app; overriding it at runtime

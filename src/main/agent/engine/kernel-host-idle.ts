@@ -142,7 +142,11 @@ export function createKernelHostForParams(
   const key = remote ? `ssh:${remote.location.hostProfileId}` : `local:${params.agentDir}`
   cancelIdleClose(key)
   const existing = hosts.get(key)
-  if (existing) return existing
+  if (existing && !existing.isSuperseded) return existing
+  if (existing) {
+    hosts.delete(key)
+    void existing.close().catch(() => undefined)
+  }
   const launcher = remote ? options.launchRemote : options.launchLocal
   if (!launcher) {
     throw new Error(`Kernel launcher is unavailable for ${remote ? 'remote' : 'local'}.`)

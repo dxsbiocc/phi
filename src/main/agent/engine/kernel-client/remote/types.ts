@@ -95,6 +95,8 @@ export interface RemoteKernelDeploymentOptions {
   readonly runtimeHost: RemoteKernelDeploymentHost
   readonly runtimeRoot: string
   readonly buildDirectory: string
+  /** Subdirectory under runtimeRoot for HOME/agentDir isolation (defaults to 'kernel-home'). */
+  readonly homeDirName?: string
   readonly signal?: AbortSignal
   readonly onProgress?: (progress: RemoteKernelDeploymentProgress) => void
   readonly uploadOptions?: Pick<

@@ -1,9 +1,19 @@
-import { getDefaultPhiAgentDir } from './agent/runtime-paths'
+import {
+  defaultPhiAgentDirForChannel,
+  resolveRuntimeChannel,
+  type ResolveRuntimeChannelOptions
+} from './runtime-channel'
 
 export const DEFAULT_MOONSHOT_BASE_URL = 'https://api.moonshot.cn/v1'
 
-export function applyPhiAgentEnvironment(env: NodeJS.ProcessEnv = process.env): void {
-  env.PI_CODING_AGENT_DIR = getDefaultPhiAgentDir()
+export function applyPhiAgentEnvironment(
+  env: NodeJS.ProcessEnv = process.env,
+  options: Omit<ResolveRuntimeChannelOptions, 'env'> = {}
+): void {
+  if (!env.PI_CODING_AGENT_DIR?.trim()) {
+    const channel = resolveRuntimeChannel({ ...options, env })
+    env.PI_CODING_AGENT_DIR = defaultPhiAgentDirForChannel(channel)
+  }
   env.MOONSHOT_BASE_URL ??= DEFAULT_MOONSHOT_BASE_URL
 }
 

@@ -298,7 +298,8 @@ export class KernelExecutionHost {
     if (this.superseded) {
       return {
         status: 'unknown',
-        detail: 'Another connection took over this remote kernel instance.'
+        detail: 'Another connection took over this remote kernel instance.',
+        errorCode: 'NOT_CONTROLLER'
       }
     }
     const currentInstanceId = this.currentActiveKernelInstanceId ?? this.committedKernelInstanceId
@@ -569,7 +570,8 @@ export class KernelExecutionHost {
     if (wasSuperseded) {
       this.settleAllWaiters({
         status: 'unknown',
-        detail: 'Another connection took over this remote kernel instance.'
+        detail: 'Another connection took over this remote kernel instance.',
+        errorCode: 'NOT_CONTROLLER'
       })
       if (!this.shouldAbortRecovery()) {
         this.factory.interruptHost(
@@ -780,7 +782,8 @@ export class KernelExecutionHost {
       this.superseded = true
       this.settleAllWaiters({
         status: 'unknown',
-        detail: 'Another connection took over this remote kernel instance.'
+        detail: 'Another connection took over this remote kernel instance.',
+        errorCode: 'NOT_CONTROLLER'
       })
       return
     }

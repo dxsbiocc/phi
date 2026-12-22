@@ -1,4 +1,6 @@
+import './agent-env'
 import { app, dialog } from 'electron'
+import { configureMainProcessRuntimeChannel } from './runtime-channel'
 import { writeAppLog } from './agent/app-logger'
 import { readAppUiLanguage } from './agent/app-settings'
 import { redactSensitiveText } from './agent/redaction'
@@ -50,13 +52,24 @@ async function reportStartupFailure(
   }
 }
 
-try {
-  // The packaged entry must finish evaluating before Electron emits ready.
-  // Wait for pre-ready registration in the main module, then observe startup separately.
-  const { startup, stopAfterStartupFailure } = await import('./index')
-  void startup.catch((error: unknown) =>
-    reportStartupFailure('bootstrap_initialization_failed', error, stopAfterStartupFailure)
-  )
-} catch (error) {
-  void reportStartupFailure('bootstrap_load_failed', error, () => app.exit(1))
+// Compatibility boundary: Electron derives userData and macOS "Phi Safe Storage" from this name.
+app.setName('Phi')
+const { hasSingleInstanceLock } = configureMainProcessRuntimeChannel(app, {
+  quitOnLockFailure: false
+})
+
+if (!hasSingleInstanceLock) {
+  // Exit before evaluating `./index` so a second instance never runs top-level side effects.
+  app.exit(0)
+} else {
+  try {
+    // The packaged entry must finish evaluating before Electron emits ready.
+    // Wait for pre-ready registration in the main module, then observe startup separately.
+    const { startup, stopAfterStartupFailure } = await import('./index')
+    void startup.catch((error: unknown) =>
+      reportStartupFailure('bootstrap_initialization_failed', error, stopAfterStartupFailure)
+    )
+  } catch (error) {
+    void reportStartupFailure('bootstrap_load_failed', error, () => app.exit(1))
+  }
 }
