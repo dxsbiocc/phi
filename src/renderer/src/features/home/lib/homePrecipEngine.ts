@@ -387,11 +387,15 @@ export function triggerLightningBolt(
   const mainPts = points.join(' ')
   boltLine.setAttribute('points', mainPts)
   boltGlow?.setAttribute('points', mainPts)
-  if (boltBranch && branchStart) {
-    boltBranch.setAttribute('points', buildBoltBranch(branchStart[0], branchStart[1]))
+  if (boltBranch) {
+    boltBranch.setAttribute(
+      'points',
+      branchStart ? buildBoltBranch(branchStart[0], branchStart[1]) : ''
+    )
   }
+  boltSvg.style.opacity = '0.98'
+  flash.style.opacity = '0.3136'
   const sequence: ReadonlyArray<[number, number]> = [
-    [0, 0.98],
     [75, 0.14],
     [140, 0.86],
     [250, 0]

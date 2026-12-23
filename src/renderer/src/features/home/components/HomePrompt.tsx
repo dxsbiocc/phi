@@ -76,6 +76,46 @@ type HomePromptProps = {
  * Memoized greeting header subscribed only to coarse sky-phase + 2-hour rotation
  * transitions (0 re-renders on keystrokes in HomePrompt, 0 re-renders on minute ticks).
  */
+const GREETING_WRAPPER_SX = {
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  textAlign: 'center',
+  mb: 3.75
+} as const
+
+const GREETING_TITLE_ROW_SX = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 1.5
+} as const
+
+const GREETING_SUBTITLE_SX = {
+  mt: 0.85,
+  color: 'text.secondary',
+  fontSize: '0.88rem',
+  letterSpacing: '0.02em',
+  opacity: 0.84,
+  maxWidth: 540
+} as const
+
+const CLOCK_WHISPER_SX = {
+  mt: 0.6,
+  fontSize: '0.76rem',
+  letterSpacing: '0.18em',
+  color: 'text.secondary',
+  opacity: 0.52,
+  fontVariantNumeric: 'tabular-nums',
+  userSelect: 'none'
+} as const
+
+const HOME_PROMPT_WRAPPER_SX = {
+  width: '100%',
+  maxWidth: HOME_COLUMN_MAX_WIDTH,
+  mx: 'auto'
+} as const
+
 const HomeGreetingHeader = memo(function HomeGreetingHeader({
   personaMarkdown,
   recentWork
@@ -98,16 +138,8 @@ const HomeGreetingHeader = memo(function HomeGreetingHeader({
   )
 
   return (
-    <Box
-      sx={{
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        textAlign: 'center',
-        mb: 3.75
-      }}
-    >
-      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1.5 }}>
+    <Box sx={GREETING_WRAPPER_SX}>
+      <Box sx={GREETING_TITLE_ROW_SX}>
         <PhiMark />
         <Typography
           id="home-heading"
@@ -129,18 +161,7 @@ const HomeGreetingHeader = memo(function HomeGreetingHeader({
           {greeting.title}
         </Typography>
       </Box>
-      <Typography
-        variant="body2"
-        data-phi-home-subtitle="true"
-        sx={{
-          mt: 0.85,
-          color: 'text.secondary',
-          fontSize: '0.88rem',
-          letterSpacing: '0.02em',
-          opacity: 0.84,
-          maxWidth: 540
-        }}
-      >
+      <Typography variant="body2" data-phi-home-subtitle="true" sx={GREETING_SUBTITLE_SX}>
         {greeting.subtitle}
       </Typography>
       <HomeClockWhisper />
@@ -151,20 +172,7 @@ const HomeGreetingHeader = memo(function HomeGreetingHeader({
 const HomeClockWhisper = memo(function HomeClockWhisper(): React.JSX.Element {
   const { clockText } = useHomeCelestialState()
   return (
-    <Typography
-      component="div"
-      variant="caption"
-      data-phi-home-clock="true"
-      sx={{
-        mt: 0.6,
-        fontSize: '0.76rem',
-        letterSpacing: '0.18em',
-        color: 'text.secondary',
-        opacity: 0.52,
-        fontVariantNumeric: 'tabular-nums',
-        userSelect: 'none'
-      }}
-    >
+    <Typography component="div" variant="caption" data-phi-home-clock="true" sx={CLOCK_WHISPER_SX}>
       {clockText}
     </Typography>
   )
@@ -197,10 +205,7 @@ export function HomePrompt(props: HomePromptProps): React.JSX.Element {
   )
 
   return (
-    <Box
-      data-phi-home-prompt="true"
-      sx={{ width: '100%', maxWidth: HOME_COLUMN_MAX_WIDTH, mx: 'auto' }}
-    >
+    <Box data-phi-home-prompt="true" sx={HOME_PROMPT_WRAPPER_SX}>
       <HomeGreetingHeader personaMarkdown={props.personaMarkdown} recentWork={props.recentWork} />
       <HomePromptComposer
         projects={props.projects}

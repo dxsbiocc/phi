@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Box, Button, IconButton, Stack, Typography, useMediaQuery } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
 import { PhiIcons } from '../../icons'
@@ -73,6 +73,10 @@ function useHomeRecentWork(
   const storeRefreshSequence = useSessionStore((state) => state.projectSessionRefreshSequence)
   const effectiveRefreshKey = projectSessionRefreshKey + storeRefreshSequence
   const projectScopeKey = `${effectiveRefreshKey}|${projects.map((project) => project.id).join('|')}`
+  const projectsRef = useRef(projects)
+  useLayoutEffect(() => {
+    projectsRef.current = projects
+  }, [projects])
   const [projectResult, setProjectResult] = useState<{
     key: string
     work: HomeRecentWorkItem[]
@@ -81,9 +85,11 @@ function useHomeRecentWork(
     projectResult?.key === projectScopeKey ? projectResult.work : EMPTY_PROJECT_WORK
 
   useEffect(() => {
+    const currentProjects = projectsRef.current
+    if (currentProjects.length === 0) return
     let active = true
     void Promise.allSettled(
-      projects.map(async (project): Promise<HomeRecentWorkItem[]> => {
+      currentProjects.map(async (project): Promise<HomeRecentWorkItem[]> => {
         const projectSessions = await onFetchProjectSessions(project)
         return projectSessions.map((session) => ({ session, project }))
       })
@@ -97,7 +103,7 @@ function useHomeRecentWork(
     return () => {
       active = false
     }
-  }, [onFetchProjectSessions, projectScopeKey, projects])
+  }, [onFetchProjectSessions, projectScopeKey])
 
   return useMemo(() => {
     const enrichedSessions = sessions.map((session) =>
@@ -192,6 +198,30 @@ const HomePersonaHintBanner = memo(function HomePersonaHintBanner({
   )
 })
 
+const DARK_GLOW_STYLE = {
+  position: 'absolute',
+  inset: 0,
+  zIndex: 0,
+  pointerEvents: 'none',
+  opacity: 0.55
+} as const
+
+const LIGHT_GLOW_STYLE = {
+  position: 'absolute',
+  inset: 0,
+  zIndex: 0,
+  pointerEvents: 'none',
+  opacity: 0.65
+} as const
+
+const HOME_ROOT_SX = {
+  flex: 1,
+  minWidth: 0,
+  minHeight: 0,
+  position: 'relative',
+  overflow: 'hidden'
+} as const
+
 const HomeGlowLayer = memo(function HomeGlowLayer({
   prefersReducedMotion
 }: {
@@ -212,13 +242,7 @@ const HomeGlowLayer = memo(function HomeGlowLayer({
       clickBurst
       theme={muiTheme.palette.mode}
       blendMode={darkTheme ? 'screen' : 'normal'}
-      style={{
-        position: 'absolute',
-        inset: 0,
-        zIndex: 0,
-        pointerEvents: 'none',
-        opacity: darkTheme ? 0.55 : 0.65
-      }}
+      style={darkTheme ? DARK_GLOW_STYLE : LIGHT_GLOW_STYLE}
     />
   )
 })
@@ -296,11 +320,7 @@ export function HomeView(props: HomeViewProps): React.JSX.Element {
   }, [])
 
   return (
-    <Box
-      component="section"
-      aria-labelledby="home-heading"
-      sx={{ flex: 1, minWidth: 0, minHeight: 0, position: 'relative', overflow: 'hidden' }}
-    >
+    <Box component="section" aria-labelledby="home-heading" sx={HOME_ROOT_SX}>
       <HomeAtmosphericSkyStage prefersReducedMotion={prefersReducedMotion} />
       <HomeGlowLayer prefersReducedMotion={prefersReducedMotion} />
       <Box sx={HOME_SCROLL_SX}>

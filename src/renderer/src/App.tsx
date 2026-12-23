@@ -4606,6 +4606,13 @@ function App(): React.JSX.Element {
     [mergeSessionSummariesRuntimeState, rendererApi]
   )
 
+  const handleOpenHomeSession = useCallback(
+    (path: string): void => {
+      void onOpenSessionFromSidebar(path)
+    },
+    [onOpenSessionFromSidebar]
+  )
+
   const emptyWorkspaceContent = (
     <HomeView
       sessions={sessions}
@@ -4640,7 +4647,7 @@ function App(): React.JSX.Element {
         onOpenWebUrl,
         onRefreshPromptAgents: refreshPromptAgents
       }}
-      onOpenSession={(path) => void onOpenSessionFromSidebar(path)}
+      onOpenSession={handleOpenHomeSession}
       personaMarkdown={personaMarkdown}
       showPersonaSetupHint={needsPersonaSetup}
       onOpenPersonaSetup={() =>

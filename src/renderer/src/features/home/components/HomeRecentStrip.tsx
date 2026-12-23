@@ -1,4 +1,4 @@
-import { memo } from 'react'
+import { memo, useMemo } from 'react'
 import { Box, Typography } from '@mui/material'
 import { alpha, type Theme } from '@mui/material/styles'
 import { useUiLanguage } from '../../../lib/i18n'
@@ -78,6 +78,23 @@ const STRIP_CONTAINER_SX = {
   mt: 2.25
 } as const
 
+const PILL_TITLE_SX = {
+  fontSize: '0.76rem',
+  fontWeight: 500,
+  color: 'text.primary',
+  minWidth: 0
+} as const
+
+const PILL_PROJECT_SX = {
+  fontSize: '0.7rem',
+  color: 'text.secondary',
+  opacity: 0.78,
+  maxWidth: 72,
+  flexShrink: 0
+} as const
+
+const STARTER_LABEL_SX = { fontSize: '0.76rem', fontWeight: 500, color: 'inherit' } as const
+
 function RecentConversationPills({
   items,
   onOpenSession
@@ -121,27 +138,11 @@ function RecentConversationPills({
                 bgcolor: resolveStatusDotColor(session, theme)
               })}
             />
-            <Typography
-              component="span"
-              variant="caption"
-              noWrap
-              sx={{ fontSize: '0.76rem', fontWeight: 500, color: 'text.primary', minWidth: 0 }}
-            >
+            <Typography component="span" variant="caption" noWrap sx={PILL_TITLE_SX}>
               {title}
             </Typography>
             {projectName ? (
-              <Typography
-                component="span"
-                variant="caption"
-                noWrap
-                sx={{
-                  fontSize: '0.7rem',
-                  color: 'text.secondary',
-                  opacity: 0.78,
-                  maxWidth: 72,
-                  flexShrink: 0
-                }}
-              >
+              <Typography component="span" variant="caption" noWrap sx={PILL_PROJECT_SX}>
                 · {projectName}
               </Typography>
             ) : null}
@@ -191,12 +192,7 @@ function QuickStarterPills({
           data-phi-snow-cap="true"
           sx={glassPillSx}
         >
-          <Typography
-            component="span"
-            variant="caption"
-            noWrap
-            sx={{ fontSize: '0.76rem', fontWeight: 500, color: 'inherit' }}
-          >
+          <Typography component="span" variant="caption" noWrap sx={STARTER_LABEL_SX}>
             {starter.label}
           </Typography>
         </Box>
@@ -217,13 +213,9 @@ export const HomeRecentStrip = memo(function HomeRecentStrip({
   onSelectStarter: (promptText: string) => void
 }): React.JSX.Element | null {
   useUiLanguage()
-  if (recentWork.length > 0) {
-    return (
-      <RecentConversationPills
-        items={recentWork.slice(0, MAX_RECENT_PILLS)}
-        onOpenSession={onOpenSession}
-      />
-    )
+  const visibleItems = useMemo(() => recentWork.slice(0, MAX_RECENT_PILLS), [recentWork])
+  if (visibleItems.length > 0) {
+    return <RecentConversationPills items={visibleItems} onOpenSession={onOpenSession} />
   }
   if (sessionsLoading) return null
   return <QuickStarterPills onSelectStarter={onSelectStarter} />

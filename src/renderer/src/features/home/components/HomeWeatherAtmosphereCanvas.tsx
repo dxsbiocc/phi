@@ -38,11 +38,19 @@ function bindSnowInteractiveObservers(host: HTMLElement, state: PrecipEngineStat
   const markCapsDirty = (): void => {
     state.capsDirty = true
   }
+  const onDomMutation = (records: MutationRecord[]): void => {
+    for (let i = 0; i < records.length; i += 1) {
+      if (records[i].addedNodes.length > 0 || records[i].removedNodes.length > 0) {
+        state.capsDirty = true
+        return
+      }
+    }
+  }
   host.addEventListener('pointermove', onPointerMove, { passive: true })
   host.addEventListener('pointerleave', onPointerLeave, { passive: true })
   host.addEventListener('scroll', markCapsDirty, { capture: true, passive: true })
   const mutationObserver =
-    typeof MutationObserver !== 'undefined' ? new MutationObserver(markCapsDirty) : null
+    typeof MutationObserver !== 'undefined' ? new MutationObserver(onDomMutation) : null
   mutationObserver?.observe(host, { childList: true, subtree: true })
   return () => {
     host.removeEventListener('pointermove', onPointerMove)
@@ -102,6 +110,7 @@ function startPrecipSession(options: PrecipSessionOptions): () => void {
 
   let rafId = 0
   let lastTs = performance.now()
+  let lastCapSyncAt = lastTs
   let nextBoltAt = lastTs + 700 + Math.random() * 700
 
   const frame = (now: number): void => {
@@ -109,7 +118,10 @@ function startPrecipSession(options: PrecipSessionOptions): () => void {
       rafId = 0
       return
     }
-    if (isSnow && state.capsDirty) refreshDirtySnowCaps(host, state)
+    if (isSnow && state.capsDirty && now - lastCapSyncAt >= 180) {
+      refreshDirtySnowCaps(host, state)
+      lastCapSyncAt = now
+    }
     const dtScale = Math.min(48, Math.max(4, now - lastTs)) / 16.667
     lastTs = now
     ctx.clearRect(0, 0, state.width, state.height)

@@ -39,25 +39,26 @@ const CLOUD_CONDITIONS = new Set<HomeWeatherCondition>([
  * Distinct, varied-shape billowing cloud clumps that drift at differential speeds
  * while independently gathering and dispersing ("云聚云散") on the GPU compositor.
  */
-function VolumetricCloudBanks({
-  palette,
-  darkTheme,
-  condition,
+type CloudTintTone = ReturnType<typeof resolveCloudTintTone>
+
+const VolumetricCloudBanks = memo(function VolumetricCloudBanks({
+  cloudCover,
+  cloudOpacity,
+  tone,
   prefersReducedMotion
 }: {
-  palette: CelestialPalette
-  darkTheme: boolean
-  condition?: HomeWeatherCondition
+  cloudCover: number
+  cloudOpacity: number
+  tone: CloudTintTone
   prefersReducedMotion: boolean
 }): React.JSX.Element {
-  const tone = resolveCloudTintTone(palette, darkTheme, condition)
   const banks = useMemo(
     () =>
-      CLOUD_CLUMP_SPECS.filter((b) => palette.cloudCover >= b.minCover).map((bank) => ({
+      CLOUD_CLUMP_SPECS.filter((b) => cloudCover >= b.minCover).map((bank) => ({
         ...bank,
         spriteBg: buildSculptedCloudSprite(bank.shapeIndex, bank.seed, tone)
       })),
-    [palette.cloudCover, tone]
+    [cloudCover, tone]
   )
 
   return (
@@ -68,7 +69,7 @@ function VolumetricCloudBanks({
         inset: 0,
         overflow: 'hidden',
         pointerEvents: 'none',
-        opacity: palette.cloudOpacity,
+        opacity: cloudOpacity,
         transition: prefersReducedMotion ? 'none' : 'opacity 1.6s ease'
       }}
     >
@@ -104,13 +105,13 @@ function VolumetricCloudBanks({
       ))}
     </Box>
   )
-}
+})
 
 /**
  * Broad, diffuse atmospheric mist built from seamlessly stitched low-frequency SVG
  * fractalNoise sheets scrolling in parallax — enveloping and soft, distinct from clouds.
  */
-function FogMistOverlay({
+const FogMistOverlay = memo(function FogMistOverlay({
   darkTheme,
   prefersReducedMotion
 }: {
@@ -177,7 +178,7 @@ function FogMistOverlay({
       })}
     </Box>
   )
-}
+})
 
 /**
  * Memoized 154-node star & planet mesh isolated from `starOpacity` changes so
@@ -502,12 +503,18 @@ const HORIZON_GLOW_SX = {
   pointerEvents: 'none'
 } as const
 
-function SkyGlowAndGrainLayers({
-  palette,
+const BackdropKeyframesStyle = memo(function BackdropKeyframesStyle(): React.JSX.Element {
+  return <style>{BACKDROP_GLOBAL_KEYFRAMES}</style>
+})
+
+const SkyGlowAndGrainLayers = memo(function SkyGlowAndGrainLayers({
+  horizonGlowGradient,
+  skyWashGradient,
   bgTransition,
   darkTheme
 }: {
-  palette: CelestialPalette
+  horizonGlowGradient: string
+  skyWashGradient: string
   bgTransition: string
   darkTheme: boolean
 }): React.JSX.Element {
@@ -516,7 +523,7 @@ function SkyGlowAndGrainLayers({
       <Box
         sx={{
           ...HORIZON_GLOW_SX,
-          background: palette.horizonGlowGradient,
+          background: horizonGlowGradient,
           transition: bgTransition
         }}
       />
@@ -524,7 +531,7 @@ function SkyGlowAndGrainLayers({
         sx={{
           position: 'absolute',
           inset: 0,
-          background: palette.skyWashGradient,
+          background: skyWashGradient,
           transition: bgTransition
         }}
       />
@@ -539,7 +546,7 @@ function SkyGlowAndGrainLayers({
       />
     </>
   )
-}
+})
 
 export const HomeCelestialBackdrop = memo(function HomeCelestialBackdrop({
   celestial,
@@ -555,6 +562,10 @@ export const HomeCelestialBackdrop = memo(function HomeCelestialBackdrop({
   const palette = useMemo(
     () => resolveCelestialPalette(celestial, darkTheme, condition),
     [celestial, condition, darkTheme]
+  )
+  const cloudTone = useMemo(
+    () => resolveCloudTintTone(palette, darkTheme, condition),
+    [condition, darkTheme, palette]
   )
   const bgTransition = prefersReducedMotion ? 'none' : 'background 900ms ease'
 
@@ -575,7 +586,7 @@ export const HomeCelestialBackdrop = memo(function HomeCelestialBackdrop({
         transition: bgTransition
       }}
     >
-      <style>{BACKDROP_GLOBAL_KEYFRAMES}</style>
+      <BackdropKeyframesStyle />
       {palette.starOpacity > 0.01 ? (
         <NightStarfieldOverlay
           starOpacity={palette.starOpacity}
@@ -583,16 +594,21 @@ export const HomeCelestialBackdrop = memo(function HomeCelestialBackdrop({
           prefersReducedMotion={prefersReducedMotion}
         />
       ) : null}
-      <SkyGlowAndGrainLayers palette={palette} bgTransition={bgTransition} darkTheme={darkTheme} />
+      <SkyGlowAndGrainLayers
+        horizonGlowGradient={palette.horizonGlowGradient}
+        skyWashGradient={palette.skyWashGradient}
+        bgTransition={bgTransition}
+        darkTheme={darkTheme}
+      />
       <Box sx={ARC_STAGE_SX}>
         <CelestialArcSvg arc={celestial.arc} palette={palette} darkTheme={darkTheme} />
         <CelestialBodyOverlay celestial={celestial} palette={palette} darkTheme={darkTheme} />
       </Box>
       {condition && CLOUD_CONDITIONS.has(condition) ? (
         <VolumetricCloudBanks
-          palette={palette}
-          darkTheme={darkTheme}
-          condition={condition}
+          cloudCover={palette.cloudCover}
+          cloudOpacity={palette.cloudOpacity}
+          tone={cloudTone}
           prefersReducedMotion={prefersReducedMotion}
         />
       ) : null}

@@ -131,6 +131,8 @@ interface TextPaintContext {
   range: Range
   bounds: SampleBounds
   fallbackColor: string
+  lastParent: HTMLElement | null
+  lastColor: string
 }
 
 function paintSingleTextNode(
@@ -142,7 +144,16 @@ function paintSingleTextNode(
   if (!text || !text.trim()) return 0
 
   const parentEl = textNode.parentElement
-  const textColor = parentEl ? window.getComputedStyle(parentEl).color : paint.fallbackColor
+  let textColor = paint.fallbackColor
+  if (parentEl) {
+    if (parentEl === paint.lastParent) {
+      textColor = paint.lastColor
+    } else {
+      textColor = window.getComputedStyle(parentEl).color
+      paint.lastParent = parentEl
+      paint.lastColor = textColor
+    }
+  }
   paint.range.selectNodeContents(textNode)
   const rects = paint.range.getClientRects()
   paint.ctx.globalAlpha = 0.95
@@ -182,7 +193,14 @@ function paintTextGlyphBars(
   }
   const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
   const range = document.createRange()
-  const paint: TextPaintContext = { ctx, range, bounds, fallbackColor }
+  const paint: TextPaintContext = {
+    ctx,
+    range,
+    bounds,
+    fallbackColor,
+    lastParent: null,
+    lastColor: fallbackColor
+  }
   let paintedTotal = 0
   let textNode = walker.nextNode()
   while (textNode && paintedTotal < MAX_TEXT_RECTS) {
@@ -284,11 +302,20 @@ export function sampleElementParticles(element: HTMLElement): SampledParticleInp
   }
 }
 
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden'
+}
+
 export function triggerElementAnnihilation(
   element: HTMLElement | null | undefined,
   options?: VaporizeBurstOptions
 ): boolean {
-  if (!element || !annihilationStore.hasSubscribers || prefersReducedMotionEnabled()) {
+  if (
+    !element ||
+    !annihilationStore.hasSubscribers ||
+    isDocumentHidden() ||
+    prefersReducedMotionEnabled()
+  ) {
     return false
   }
   const samples = sampleElementParticles(element)
@@ -300,7 +327,12 @@ export function triggerPoofAnnihilation(
   point: { x: number; y: number } | null | undefined,
   options?: PoofBurstOptions
 ): boolean {
-  if (!point || !annihilationStore.hasSubscribers || prefersReducedMotionEnabled()) {
+  if (
+    !point ||
+    !annihilationStore.hasSubscribers ||
+    isDocumentHidden() ||
+    prefersReducedMotionEnabled()
+  ) {
     return false
   }
   if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return false

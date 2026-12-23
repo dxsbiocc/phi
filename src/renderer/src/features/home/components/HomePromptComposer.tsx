@@ -1,6 +1,6 @@
 import { homeCopy } from '../lib/homeCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { useMemo, useRef } from 'react'
+import { memo, useCallback, useMemo, useRef } from 'react'
 import { Box } from '@mui/material'
 import { alpha, type Theme } from '@mui/material/styles'
 import type { PromptImageInput } from '../../../../../shared/promptImageTypes'
@@ -112,12 +112,21 @@ function resolveComposerResourceBindings(
   return { ...rest, cwd, onListInputDirectory: isRemote ? undefined : onListInputDirectory }
 }
 
-export function HomePromptComposer(props: HomePromptComposerProps): React.JSX.Element {
+export const HomePromptComposer = memo(function HomePromptComposer(
+  props: HomePromptComposerProps
+): React.JSX.Element {
   useUiLanguage()
   const inputRef = useRef<ComposerTextEditorHandle | null>(null)
-  const { composerResources, selectedProject } = props
+  const { composerResources, onSubmit, selectedProject } = props
   const editorResources = useHomeComposerResources(composerResources)
-  const resourceBindings = resolveComposerResourceBindings(composerResources, selectedProject)
+  const resourceBindings = useMemo(
+    () => resolveComposerResourceBindings(composerResources, selectedProject),
+    [composerResources, selectedProject]
+  )
+  const handleSubmit = useCallback(
+    (event: React.FormEvent) => submitPrompt(event, onSubmit),
+    [onSubmit]
+  )
 
   return (
     <Box>
@@ -137,7 +146,7 @@ export function HomePromptComposer(props: HomePromptComposerProps): React.JSX.El
       <Box
         component="form"
         data-phi-snow-cap="true"
-        onSubmit={(event) => submitPrompt(event, props.onSubmit)}
+        onSubmit={handleSubmit}
         sx={composerFormGlassSx}
       >
         <ChatComposer
@@ -174,4 +183,4 @@ export function HomePromptComposer(props: HomePromptComposerProps): React.JSX.El
       </Box>
     </Box>
   )
-}
+})

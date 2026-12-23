@@ -72,6 +72,16 @@ function parseGeoCoordinates(record: Record<string, unknown>): ResolvedGeoLocati
   }
 }
 
+function cancelResponseBody(response: Response): void {
+  const body = response.body
+  if (body && typeof body.cancel === 'function') void body.cancel()
+}
+
+function isOversizedResponse(response: Response): boolean {
+  const declaredLength = Number(response.headers.get('content-length') ?? '0')
+  return Number.isFinite(declaredLength) && declaredLength > MAX_JSON_BYTES
+}
+
 async function fetchBoundedJson(
   fetchImpl: WeatherFetchLike,
   url: string,
@@ -87,10 +97,10 @@ async function fetchBoundedJson(
       headers: { Accept: 'application/json' },
       signal: controller.signal
     })
-    if (!response.ok) return null
-    const declaredLength = Number(response.headers.get('content-length') ?? '0')
-    if (Number.isFinite(declaredLength) && declaredLength > MAX_JSON_BYTES) return null
-
+    if (!response.ok || isOversizedResponse(response)) {
+      cancelResponseBody(response)
+      return null
+    }
     const text = await response.text()
     if (!text || text.length > MAX_JSON_BYTES) return null
     const parsed: unknown = JSON.parse(text)
@@ -192,18 +202,23 @@ export function createHomeWeatherService(options: {
   let cached: { expiresAt: number; snapshot: HomeWeatherSnapshot } | null = null
   let cachedGeo: { expiresAt: number; location: ResolvedGeoLocation } | null = null
   let inFlight: Promise<HomeWeatherSnapshot> | null = null
+  let cacheGeneration = 0
 
-  const loadFresh = async (): Promise<HomeWeatherSnapshot> => {
+  const loadFresh = async (generation: number): Promise<HomeWeatherSnapshot> => {
     const nowMs = getNow()
     const fetchedAt = new Date(nowMs).toISOString()
     let geo = cachedGeo && cachedGeo.expiresAt > nowMs ? cachedGeo.location : null
     if (!geo) {
       geo = await resolveCoarseLocation(options.fetchImpl)
-      if (geo) cachedGeo = { expiresAt: nowMs + GEO_CACHE_TTL_MS, location: geo }
+      if (geo && generation === cacheGeneration) {
+        cachedGeo = { expiresAt: getNow() + GEO_CACHE_TTL_MS, location: geo }
+      }
     }
     if (!geo) {
       const offline: HomeWeatherSnapshot = { status: 'offline', fetchedAt }
-      cached = { expiresAt: getNow() + OFFLINE_CACHE_TTL_MS, snapshot: offline }
+      if (generation === cacheGeneration) {
+        cached = { expiresAt: getNow() + OFFLINE_CACHE_TTL_MS, snapshot: offline }
+      }
       return offline
     }
 
@@ -222,11 +237,15 @@ export function createHomeWeatherService(options: {
         latitude: geo.latitude,
         longitude: geo.longitude
       }
-      cached = { expiresAt: getNow() + OFFLINE_CACHE_TTL_MS, snapshot: offline }
+      if (generation === cacheGeneration) {
+        cached = { expiresAt: getNow() + OFFLINE_CACHE_TTL_MS, snapshot: offline }
+      }
       return offline
     }
 
-    cached = { expiresAt: getNow() + SUCCESS_CACHE_TTL_MS, snapshot: parsed }
+    if (generation === cacheGeneration) {
+      cached = { expiresAt: getNow() + SUCCESS_CACHE_TTL_MS, snapshot: parsed }
+    }
     return parsed
   }
 
@@ -235,12 +254,15 @@ export function createHomeWeatherService(options: {
       const nowMs = getNow()
       if (cached && cached.expiresAt > nowMs) return Promise.resolve(cached.snapshot)
       if (inFlight) return inFlight
-      inFlight = loadFresh().finally(() => {
-        inFlight = null
+      const generation = cacheGeneration
+      const request = loadFresh(generation).finally(() => {
+        if (inFlight === request) inFlight = null
       })
-      return inFlight
+      inFlight = request
+      return request
     },
     clearCache(): void {
+      cacheGeneration += 1
       cached = null
       cachedGeo = null
       inFlight = null

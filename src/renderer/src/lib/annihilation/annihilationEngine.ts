@@ -141,7 +141,9 @@ export function createVaporizeBurst(
   indices.sort((aIdx, bIdx) => sortKeys[aIdx] - sortKeys[bIdx])
 
   for (let i = 0; i < count; i += 1) {
-    const sample = samples[order[indices[i]]]
+    const slotIdx = indices[i]
+    const sample = samples[order[slotIdx]]
+    const key = sortKeys[slotIdx]
     burst.x[i] = sample.x
     burst.y[i] = sample.y
 
@@ -157,14 +159,11 @@ export function createVaporizeBurst(
     burst.size[i] = Math.max(1.6, sample.size * (0.88 + rng() * 0.34))
     burst.phase[i] = rng() * TWO_PI
 
-    const cr = clampByte(sample.r)
-    const cg = clampByte(sample.g)
-    const cb = clampByte(sample.b)
-    burst.r[i] = cr
-    burst.g[i] = cg
-    burst.b[i] = cb
+    burst.r[i] = (key >> 16) & 0xff
+    burst.g[i] = (key >> 8) & 0xff
+    burst.b[i] = key & 0xff
     burst.a[i] = clampByte(sample.a)
-    burst.rgbKey[i] = packRgb(cr, cg, cb)
+    burst.rgbKey[i] = key
     burst.kind[i] = 0
   }
 
@@ -200,9 +199,9 @@ export function createPoofBurst(
     burst.phase[i] = rng() * TWO_PI
 
     if (isPuff) {
-      // Quantize puff shade to 8-step bands for high fillStyle cache hit rate.
-      const rawShade = darkTheme ? 196 + ((rng() * 42) | 0) : 112 + ((rng() * 44) | 0)
-      const shade = rawShade & 0xf8
+      // Group puff shades into 6 contiguous 8-step bands so render swaps fillStyle <= 6 times.
+      const band = Math.floor((i * 6) / puffCount)
+      const shade = (darkTheme ? 192 + band * 8 : 112 + band * 8) & 0xf8
       const cb = clampByte(shade + 8)
       burst.r[i] = shade
       burst.g[i] = shade
@@ -273,45 +272,39 @@ export function stepAnnihilationBurst(burst: AnnihilationBurst, dtMs: number): b
   return alive > 0
 }
 
+function syncCanvasState(
+  ctx: CanvasRenderingContext2D,
+  key: number,
+  alpha: number,
+  state: { colorKey: number; alpha: number }
+): void {
+  if (key !== state.colorKey) {
+    ctx.fillStyle = resolveRgbStyle(key)
+    state.colorKey = key
+  }
+  if (Math.abs(alpha - state.alpha) > 0.008) {
+    ctx.globalAlpha = alpha
+    state.alpha = alpha
+  }
+}
+
 export function renderAnnihilationBurst(
   ctx: CanvasRenderingContext2D,
   burst: AnnihilationBurst
 ): void {
-  const {
-    count,
-    x,
-    y,
-    size,
-    lifeMs,
-    maxLifeMs,
-    r,
-    g,
-    b,
-    a,
-    rgbKey,
-    kind,
-    accentR,
-    accentG,
-    accentB
-  } = burst
-
-  let lastColorKey = -1
+  const { count, x, y, size, lifeMs, maxLifeMs, r, g, b, a, rgbKey, kind } = burst
+  const { accentR, accentG, accentB } = burst
+  const paint = { colorKey: -1, alpha: -1 }
 
   for (let i = 0; i < count; i += 1) {
     const life = lifeMs[i]
     const maxLife = maxLifeMs[i]
     if (life >= maxLife) continue
-
     const baseAlpha = a[i] * INV_255
     if (baseAlpha <= 0.01) continue
 
     if (life <= 0) {
-      const key = rgbKey[i]
-      if (key !== lastColorKey) {
-        ctx.fillStyle = resolveRgbStyle(key)
-        lastColorKey = key
-      }
-      ctx.globalAlpha = baseAlpha
+      syncCanvasState(ctx, rgbKey[i], baseAlpha, paint)
       const s = size[i]
       ctx.fillRect(x[i] - s * 0.5, y[i] - s * 0.5, s, s)
       continue
@@ -323,12 +316,7 @@ export function renderAnnihilationBurst(
     if (alphaOut <= 0.012) continue
 
     if (kind[i] === 1) {
-      const key = rgbKey[i]
-      if (key !== lastColorKey) {
-        ctx.fillStyle = resolveRgbStyle(key)
-        lastColorKey = key
-      }
-      ctx.globalAlpha = alphaOut * 0.55
+      syncCanvasState(ctx, rgbKey[i], alphaOut * 0.55, paint)
       ctx.beginPath()
       ctx.arc(x[i], y[i], size[i] * 0.5, 0, TWO_PI)
       ctx.fill()
@@ -338,22 +326,17 @@ export function renderAnnihilationBurst(
     const s = size[i] * (1 - progress * 0.42)
     if (s <= 0.35) continue
 
-    // Brief quantized ember tint right as the wavefront fractures the pixel (progress < 0.18).
     let key = rgbKey[i]
     if (progress < 0.18) {
       const mix = (1 - progress / 0.18) * 0.55
       const invMix = 1 - mix
-      const drawR = clampByte(r[i] * invMix + accentR * mix) & 0xf8
-      const drawG = clampByte(g[i] * invMix + accentG * mix) & 0xf8
-      const drawB = clampByte(b[i] * invMix + accentB * mix) & 0xf8
-      key = packRgb(drawR, drawG, drawB)
+      key = packRgb(
+        clampByte(r[i] * invMix + accentR * mix) & 0xf8,
+        clampByte(g[i] * invMix + accentG * mix) & 0xf8,
+        clampByte(b[i] * invMix + accentB * mix) & 0xf8
+      )
     }
-
-    if (key !== lastColorKey) {
-      ctx.fillStyle = resolveRgbStyle(key)
-      lastColorKey = key
-    }
-    ctx.globalAlpha = alphaOut
+    syncCanvasState(ctx, key, alphaOut, paint)
     ctx.fillRect(x[i] - s * 0.5, y[i] - s * 0.5, s, s)
   }
 
