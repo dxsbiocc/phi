@@ -249,6 +249,41 @@ function SessionResultSection({
   )
 }
 
+const FileResultRow = memo(function FileResultRow({
+  hit,
+  rowIndex,
+  isSelected,
+  openingItem,
+  onSelectIndex,
+  onActivateRow
+}: {
+  hit: WorkspaceFileSearchHit
+  rowIndex: number
+  isSelected: boolean
+  openingItem: boolean
+  onSelectIndex: (index: number) => void
+  onActivateRow: (row: UnifiedSearchRow) => void
+}): React.JSX.Element {
+  return (
+    <ListItemButton
+      selected={isSelected}
+      data-phi-search-selected={isSelected ? 'true' : undefined}
+      disabled={openingItem}
+      onMouseEnter={() => onSelectIndex(rowIndex)}
+      onClick={() => onActivateRow({ kind: 'file', id: `file:${hit.path}`, hit })}
+      sx={{ borderRadius: 1.5, mx: 0.5, minHeight: 40, gap: 1.25 }}
+    >
+      <GoFile size={15} style={{ flexShrink: 0, opacity: 0.7 }} />
+      <Typography noWrap sx={{ flex: 1, minWidth: 0, fontSize: '0.88rem' }}>
+        <HighlightText text={hit.name} highlights={hit.nameHighlights} />
+      </Typography>
+      <Typography noWrap variant="caption" color="text.secondary" sx={{ maxWidth: 200 }}>
+        <HighlightText text={hit.relativePath} highlights={hit.relativePathHighlights} />
+      </Typography>
+    </ListItemButton>
+  )
+})
+
 function FileResultSection({
   hits,
   offset,
@@ -280,30 +315,58 @@ function FileResultSection({
       </Typography>
       {hits.map((hit, idx) => {
         const rowIndex = offset + idx
-        const isSelected = rowIndex === selectedIndex
         return (
-          <ListItemButton
+          <FileResultRow
             key={hit.path}
-            selected={isSelected}
-            data-phi-search-selected={isSelected ? 'true' : undefined}
-            disabled={openingItem}
-            onMouseEnter={() => onSelectIndex(rowIndex)}
-            onClick={() => onActivateRow({ kind: 'file', id: `file:${hit.path}`, hit })}
-            sx={{ borderRadius: 1.5, mx: 0.5, minHeight: 40, gap: 1.25 }}
-          >
-            <GoFile size={15} style={{ flexShrink: 0, opacity: 0.7 }} />
-            <Typography noWrap sx={{ flex: 1, minWidth: 0, fontSize: '0.88rem' }}>
-              <HighlightText text={hit.name} highlights={hit.nameHighlights} />
-            </Typography>
-            <Typography noWrap variant="caption" color="text.secondary" sx={{ maxWidth: 200 }}>
-              <HighlightText text={hit.relativePath} highlights={hit.relativePathHighlights} />
-            </Typography>
-          </ListItemButton>
+            hit={hit}
+            rowIndex={rowIndex}
+            isSelected={rowIndex === selectedIndex}
+            openingItem={openingItem}
+            onSelectIndex={onSelectIndex}
+            onActivateRow={onActivateRow}
+          />
         )
       })}
     </>
   )
 }
+
+const CommandResultRow = memo(function CommandResultRow({
+  hit,
+  rowIndex,
+  isSelected,
+  openingItem,
+  onSelectIndex,
+  onActivateRow
+}: {
+  hit: MatchedPaletteCommand
+  rowIndex: number
+  isSelected: boolean
+  openingItem: boolean
+  onSelectIndex: (index: number) => void
+  onActivateRow: (row: UnifiedSearchRow) => void
+}): React.JSX.Element {
+  return (
+    <ListItemButton
+      selected={isSelected}
+      data-phi-search-selected={isSelected ? 'true' : undefined}
+      disabled={openingItem}
+      onMouseEnter={() => onSelectIndex(rowIndex)}
+      onClick={() => onActivateRow({ kind: 'command', id: `cmd:${hit.command.id}`, hit })}
+      sx={{ borderRadius: 1.5, mx: 0.5, minHeight: 40, gap: 1.25 }}
+    >
+      <GoCommandPalette size={15} style={{ flexShrink: 0, opacity: 0.7 }} />
+      <Typography noWrap sx={{ flex: 1, minWidth: 0, fontSize: '0.88rem' }}>
+        <HighlightText text={hit.command.label} highlights={hit.labelHighlights} />
+      </Typography>
+      {hit.command.shortcut && (
+        <Typography variant="caption" color="text.secondary">
+          {hit.command.shortcut}
+        </Typography>
+      )}
+    </ListItemButton>
+  )
+})
 
 function CommandResultSection({
   hits,
@@ -336,27 +399,16 @@ function CommandResultSection({
       </Typography>
       {hits.map((hit, idx) => {
         const rowIndex = offset + idx
-        const isSelected = rowIndex === selectedIndex
         return (
-          <ListItemButton
+          <CommandResultRow
             key={hit.command.id}
-            selected={isSelected}
-            data-phi-search-selected={isSelected ? 'true' : undefined}
-            disabled={openingItem}
-            onMouseEnter={() => onSelectIndex(rowIndex)}
-            onClick={() => onActivateRow({ kind: 'command', id: `cmd:${hit.command.id}`, hit })}
-            sx={{ borderRadius: 1.5, mx: 0.5, minHeight: 40, gap: 1.25 }}
-          >
-            <GoCommandPalette size={15} style={{ flexShrink: 0, opacity: 0.7 }} />
-            <Typography noWrap sx={{ flex: 1, minWidth: 0, fontSize: '0.88rem' }}>
-              <HighlightText text={hit.command.label} highlights={hit.labelHighlights} />
-            </Typography>
-            {hit.command.shortcut && (
-              <Typography variant="caption" color="text.secondary">
-                {hit.command.shortcut}
-              </Typography>
-            )}
-          </ListItemButton>
+            hit={hit}
+            rowIndex={rowIndex}
+            isSelected={rowIndex === selectedIndex}
+            openingItem={openingItem}
+            onSelectIndex={onSelectIndex}
+            onActivateRow={onActivateRow}
+          />
         )
       })}
     </>

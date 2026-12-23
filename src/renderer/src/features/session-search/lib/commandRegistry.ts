@@ -18,6 +18,22 @@ function normalize(value: string): string {
   return value.normalize('NFKC').toLocaleLowerCase()
 }
 
+function mergeHighlightRanges(ranges: HighlightRange[]): HighlightRange[] {
+  if (ranges.length <= 1) return ranges
+  ranges.sort((a, b) => a.start - b.start || a.end - b.end)
+  const merged: HighlightRange[] = [{ start: ranges[0].start, end: ranges[0].end }]
+  for (let i = 1; i < ranges.length; i += 1) {
+    const prev = merged[merged.length - 1]
+    const next = ranges[i]
+    if (next.start <= prev.end) {
+      if (next.end > prev.end) prev.end = next.end
+    } else {
+      merged.push({ start: next.start, end: next.end })
+    }
+  }
+  return merged
+}
+
 export function filterPaletteCommands(
   commands: readonly PaletteCommandItem[],
   rawQuery: string
@@ -31,7 +47,7 @@ export function filterPaletteCommands(
     }))
   }
 
-  const terms = trimmed.split(/\s+/).filter(Boolean)
+  const terms = Array.from(new Set(trimmed.split(/\s+/).filter(Boolean)))
   const matched: MatchedPaletteCommand[] = []
 
   for (const command of commands) {
@@ -51,7 +67,7 @@ export function filterPaletteCommands(
       }
     }
 
-    matched.push({ command, labelHighlights, score })
+    matched.push({ command, labelHighlights: mergeHighlightRanges(labelHighlights), score })
   }
 
   return matched.sort((a, b) => b.score - a.score)

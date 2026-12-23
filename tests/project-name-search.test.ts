@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { filterPaletteCommands } from '../src/renderer/src/features/session-search/lib/commandRegistry'
 import { filterMatchedProjects } from '../src/renderer/src/features/session-search/lib/projectSearch'
 import type { Project } from '../src/renderer/src/types'
 
@@ -100,6 +101,11 @@ describe('filterMatchedProjects', () => {
       ['p-acronym']
     )
 
+    // Duplicate quoted phrases must not double-score or emit duplicate ranges
+    const dupPhraseHits = filterMatchedProjects(projects, '"stem kit" "stem kit"')
+    assert.equal(dupPhraseHits[0].score, phraseHits[0].score)
+    assert.deepEqual(dupPhraseHits[0].nameHighlights, phraseHits[0].nameHighlights)
+
     const overlapHits = filterMatchedProjects(projects, 'csk sk-a')
     assert.deepEqual(
       overlapHits.map((h) => h.project.id),
@@ -189,5 +195,20 @@ describe('filterMatchedProjects', () => {
     // Exact match placed at the very end (index 119 / 118) must still rank #1 despite early exit
     assert.equal(filterMatchedProjects(large, 'c', 8)[0].project.id, 'p-119')
     assert.equal(filterMatchedProjects(large, 'csk', 8)[0].project.id, 'p-118')
+  })
+
+  it('filterPaletteCommands deduplicates terms and sorts/merges reversed highlight ranges', () => {
+    const cmds = [
+      { id: 'lang', label: '切换语言', keywords: ['language'], run: () => {} },
+      { id: 'cfg', label: '打开设置', keywords: ['settings'], run: () => {} }
+    ]
+    const reversed = filterPaletteCommands(cmds, '语言 切换')
+    assert.equal(reversed.length, 1)
+    assert.deepEqual(reversed[0].labelHighlights, [{ start: 0, end: 4 }])
+
+    const single = filterPaletteCommands(cmds, '设置')
+    const duplicated = filterPaletteCommands(cmds, '设置 设置')
+    assert.equal(duplicated[0].score, single[0].score)
+    assert.deepEqual(duplicated[0].labelHighlights, single[0].labelHighlights)
   })
 })

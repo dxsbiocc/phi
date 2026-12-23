@@ -241,7 +241,7 @@ function extractQueryPhrases(
   let phraseMask = 0
   const remainder = cleaned.replace(/(?:project:)?"([^"]+)"/gi, (_match, inner: string) => {
     const normalizedPhrase = normalizeText(inner).trim()
-    if (normalizedPhrase) {
+    if (normalizedPhrase && !phrases.includes(normalizedPhrase)) {
       phrases.push(normalizedPhrase)
       phraseMask |= computeAsciiMask(normalizedPhrase)
     }

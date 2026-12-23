@@ -247,10 +247,13 @@ function buildInvertedStructures(entries: readonly CompiledProjectEntry[]): {
 function isCachedIndexValid(cached: CompiledProjectIndex, projects: readonly Project[]): boolean {
   if (cached.entries.length !== projects.length) return false
   if (projects.length < INVERTED_INDEX_MIN_PROJECTS) return true
+  const midIdx = projects.length >> 1
   const lastIdx = projects.length - 1
   return (
     cached.entries[0].project === projects[0] &&
     cached.entries[0].rawName === projects[0].name &&
+    cached.entries[midIdx].project === projects[midIdx] &&
+    cached.entries[midIdx].rawName === projects[midIdx].name &&
     cached.entries[lastIdx].project === projects[lastIdx] &&
     cached.entries[lastIdx].rawName === projects[lastIdx].name
   )

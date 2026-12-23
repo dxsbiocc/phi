@@ -77,7 +77,11 @@ export function useSessionSearchData({
     projectId: string | null
     hits: SessionSearchHit[]
   }>({ query: '', scope: 'all', projectId: null, hits: [] })
-  const [fileHits, setFileHits] = useState<WorkspaceFileSearchHit[]>([])
+  const [fileResult, setFileResult] = useState<{
+    cwd: string
+    query: string
+    hits: WorkspaceFileSearchHit[]
+  }>({ cwd: '', query: '', hits: [] })
   const [indexStatus, setIndexStatus] = useState<SearchIndexStatus | null>(null)
   const [indexReadyTick, setIndexReadyTick] = useState(0)
   const [unavailableProjects, setUnavailableProjects] = useState(0)
@@ -198,18 +202,22 @@ export function useSessionSearchData({
     sessionSearchDisabled
   ])
 
+  const isFileSearchEnabled =
+    hasWorkspaceFileSearch &&
+    !isProjectsOnly &&
+    (mode === 'files' ||
+      (mode === 'unified' && scope !== 'title_only' && innerQuery.trim().length >= 2))
+
   // Workspace file search provider.
   useEffect(() => {
     const searchWorkspaceFiles = rendererApi?.searchWorkspaceFiles
-    if (!hasWorkspaceFileSearch || !searchWorkspaceFiles) return
-    if (
-      isProjectsOnly ||
-      (mode !== 'files' && !(mode === 'unified' && innerQuery.trim().length >= 2))
-    ) {
+    if (!isFileSearchEnabled || !searchWorkspaceFiles) {
       fileRequestCounterRef.current += 1
       return
     }
     const requestId = ++fileRequestCounterRef.current
+    const trimmed = innerQuery.trim()
+    const delayMs = mode === 'files' && !trimmed ? 0 : FULLTEXT_DEBOUNCE_MS
     const timer = window.setTimeout(() => {
       void searchWorkspaceFiles({
         query: innerQuery,
@@ -219,21 +227,30 @@ export function useSessionSearchData({
       })
         .then((response) => {
           if (fileRequestCounterRef.current !== requestId) return
-          setFileHits(response.hits)
+          setFileResult({ cwd: activeCwd, query: innerQuery, hits: response.hits })
         })
         .catch(() => {
           if (fileRequestCounterRef.current !== requestId) return
-          setFileHits([])
+          setFileResult({ cwd: activeCwd, query: innerQuery, hits: [] })
         })
-    }, FULLTEXT_DEBOUNCE_MS)
+    }, delayMs)
     return () => window.clearTimeout(timer)
-  }, [activeCwd, hasWorkspaceFileSearch, innerQuery, isProjectsOnly, mode, rendererApi])
+  }, [activeCwd, innerQuery, isFileSearchEnabled, mode, rendererApi])
 
   const visibleFileHits = useMemo<WorkspaceFileSearchHit[]>(() => {
-    if (!hasWorkspaceFileSearch || isProjectsOnly) return []
-    if (mode !== 'files' && !(mode === 'unified' && innerQuery.trim().length >= 2)) return []
-    return fileHits
-  }, [fileHits, hasWorkspaceFileSearch, innerQuery, isProjectsOnly, mode])
+    if (!isFileSearchEnabled || fileResult.cwd !== activeCwd) return []
+    const prevQuery = fileResult.query.trim()
+    const nextQuery = innerQuery.trim()
+    if (
+      prevQuery !== nextQuery &&
+      (!prevQuery ||
+        !nextQuery ||
+        (!nextQuery.startsWith(prevQuery) && !prevQuery.startsWith(nextQuery)))
+    ) {
+      return []
+    }
+    return fileResult.hits
+  }, [activeCwd, fileResult, innerQuery, isFileSearchEnabled])
 
   const effectiveSessionHits = useMemo<SessionSearchHit[]>(() => {
     if (sessionSearchDisabled) return []

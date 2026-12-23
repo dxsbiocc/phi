@@ -172,11 +172,16 @@ export function SessionSearchPanel({
   const matchedCommands = useMemo<MatchedPaletteCommand[]>(() => {
     if (resolvedCommands.length === 0) return []
     if (mode === 'commands') return filterPaletteCommands(resolvedCommands, innerQuery)
-    if (mode === 'unified' && !isProjectsOnly && innerQuery.trim().length >= 2) {
+    if (
+      mode === 'unified' &&
+      !isProjectsOnly &&
+      effectiveScope !== 'title_only' &&
+      innerQuery.trim().length >= 2
+    ) {
       return filterPaletteCommands(resolvedCommands, innerQuery).slice(0, 3)
     }
     return []
-  }, [innerQuery, isProjectsOnly, mode, resolvedCommands])
+  }, [effectiveScope, innerQuery, isProjectsOnly, mode, resolvedCommands])
 
   const unifiedRows = useMemo<UnifiedSearchRow[]>(() => {
     if (mode === 'commands') {
