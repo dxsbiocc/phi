@@ -429,11 +429,17 @@ function toolPathExports(hpc: RemoteHpcSettings | undefined, profile: string): s
  */
 function apptainerCompatShimLines(hpc: RemoteHpcSettings | undefined, profile: string): string[] {
   if (profile !== 'singularity') return []
+  const explicitApptainer = Boolean(
+    hpc?.containerRuntimeBin && /(?:^|\/)apptainer$/.test(hpc.containerRuntimeBin.trim())
+  )
   const configuredExpr = hpc?.containerRuntimeBin
     ? `command -v ${shellPathExpr(hpc.containerRuntimeBin)} 2>/dev/null || `
     : ''
+  const resolveAndLink = `phi_apptainer=$(${configuredExpr}command -v apptainer 2>/dev/null || true); case "$phi_apptainer" in /*) mkdir -p "$PWD/.phi-bin" && ln -sf "$phi_apptainer" "$PWD/.phi-bin/singularity" && export PATH="$PWD/.phi-bin:$PATH" ;; esac`
   return [
-    `if ! command -v singularity >/dev/null 2>&1; then phi_apptainer=$(${configuredExpr}command -v apptainer 2>/dev/null || true); if [ -n "$phi_apptainer" ]; then mkdir -p "$PWD/.phi-bin" && ln -sf "$phi_apptainer" "$PWD/.phi-bin/singularity" && export PATH="$PWD/.phi-bin:$PATH"; fi; fi`
+    explicitApptainer
+      ? resolveAndLink
+      : `if ! command -v singularity >/dev/null 2>&1; then ${resolveAndLink}; fi`
   ]
 }
 
