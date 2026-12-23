@@ -68,7 +68,9 @@ function isInterruptedNotice(message: ChatItem): message is ChatMessage & { role
   return message.role === 'warning' && message.noticeKind === 'run_interrupted'
 }
 
-function isManualInterruptedNotice(message: ChatItem): message is ChatMessage & { role: 'warning' } {
+function isManualInterruptedNotice(
+  message: ChatItem
+): message is ChatMessage & { role: 'warning' } {
   return isInterruptedNotice(message) && message.interruptedReason !== 'app_restarted'
 }
 

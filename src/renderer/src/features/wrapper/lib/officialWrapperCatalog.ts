@@ -184,8 +184,6 @@ const PACKAGE_KIND_BY_TIER: Readonly<Record<string, string>> = {
 
 const CONVENTIONAL_WRAPPER_PACKAGE_ID = /^(module|subworkflow|workflow)-(nf-core|local)-(.+)$/
 
-
-
 function safeWrapperTreeSegment(segment: string): boolean {
   return /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(segment)
 }

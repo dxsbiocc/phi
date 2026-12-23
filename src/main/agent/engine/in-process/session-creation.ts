@@ -30,8 +30,7 @@ import {
 } from '../phi-extension'
 import { applyCustomToolConcurrency, toOmpCustomTool } from '../tool-adapter'
 import type { PhiTool } from '../types'
-import { registerNativeProxyFetchRoute } from './native-wire-stream'
-import { createModelAccessStreamFn } from './cursor-stream-reconnect'
+import { configureSessionModelStreams } from './session-stream-setup'
 import {
   applyAutoCompactionOverrides,
   applyEvalPythonInterpreterOverride,
@@ -54,9 +53,6 @@ import { AgentRunRegistry } from '../../agents/registry'
 import { PHI_TOOL_LESS_SYSTEM_PROMPT, buildPhiMainSystemPrompt } from '../../main-system-prompt'
 import { translateOmpEvent } from '../events'
 import { createCursorStreamRecoveryExtension } from '../phi-extension/extensions/cursor-stream-recovery'
-import { createThinkingLoopGuardStreamFn } from '../phi-extension/lib/thinking-loop-stream'
-import { resolveCustomModelSampling } from '../../custom-providers'
-import { mergeCustomModelSamplingOptions } from '../../../../shared/customProviderTypes'
 import { getSessionPolicySnapshot } from './tool-policy-store'
 import {
   isBlockedPlanningCustomTool,
@@ -871,55 +867,12 @@ async function createSessionBody(input: {
       )
       installAtomicWriteToolWrapper(result.session, { cwd: settingsCwd, sessionId })
     }
-    const access = dependencies.modelAccess
     syncAutoCompactionPolicyForModel(result.session.settings, result.session.model?.api)
-    if (access?.requestFetch || access?.cursorBaseUrl || access?.waitUntilReady) {
-      const upstream = result.session.agent.streamFn
-      const requestFetch = access.requestFetch
-      const proxyRoute = requestFetch ? registerNativeProxyFetchRoute(requestFetch) : undefined
-      const syncModelRoutes = (): void => {
-        if (proxyRoute) {
-          for (const candidate of access.modelRegistry.getAll()) {
-            if (candidate.transport === 'pi-native' && candidate.baseUrl) {
-              proxyRoute.addEndpoint(`${candidate.baseUrl.replace(/\/+$/, '')}/v1/pi/stream`)
-            }
-          }
-        }
-        const cursorUrl = access.cursorBaseUrl?.()
-        const activeModel = result.session.agent.state.model
-        if (cursorUrl && activeModel?.provider === 'cursor' && activeModel.baseUrl !== cursorUrl) {
-          activeModel.baseUrl = cursorUrl
-        }
-      }
-      syncModelRoutes()
-      const unbindAccessChange = access.onChange?.(syncModelRoutes)
-      stopModelAccessSync = () => {
-        unbindAccessChange?.()
-        proxyRoute?.dispose()
-      }
-      result.session.agent.streamFn = createModelAccessStreamFn(upstream, {
-        ...(requestFetch ? { requestFetch } : {}),
-        ...(access.cursorBaseUrl ? { cursorBaseUrl: () => access.cursorBaseUrl?.() } : {}),
-        ...(access.waitUntilReady
-          ? { waitUntilReady: (signal) => access.waitUntilReady!(signal) }
-          : {}),
-        ...(access.onChange ? { onChange: (listener) => access.onChange!(listener) } : {})
-      })
-    }
-    const baseStreamFn = result.session.agent.streamFn
-    const samplingAwareStreamFn: typeof baseStreamFn = (model, context, options) => {
-      const savedSampling = resolveCustomModelSampling(model.provider, model.id, agentDir)
-      if (!savedSampling) return baseStreamFn(model, context, options)
-      return baseStreamFn(
-        model,
-        context,
-        mergeCustomModelSamplingOptions(
-          savedSampling,
-          options as Record<string, unknown> | undefined
-        ) as typeof options
-      )
-    }
-    result.session.agent.streamFn = createThinkingLoopGuardStreamFn(samplingAwareStreamFn)
+    stopModelAccessSync = configureSessionModelStreams({
+      session: result.session,
+      access: dependencies.modelAccess,
+      agentDir
+    })
     installAutoWorkModeBatchGuard(result.session.agent, workMode === 'auto')
     if (leasedMcp) {
       await syncLeasedMcpOnSession(leasedMcp.manager, mcpTools, capabilityController, (tools) =>

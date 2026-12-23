@@ -427,7 +427,6 @@ test('rename dialog starts with the full conversation title', () => {
   assert.notEqual(sessionTitle(session), longName)
 })
 
-
 test('local project menu offers a manual Git status refresh wired to the project list', () => {
   const read = (path: string): string => readFileSync(resolve(process.cwd(), path), 'utf8')
   const projectRowSource = read('src/renderer/src/components/session-sidebar/ProjectRow.tsx')

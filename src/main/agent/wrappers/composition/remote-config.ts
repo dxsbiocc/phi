@@ -39,7 +39,10 @@ function trimTrailingSlashes(path: string): string {
 }
 
 /** Project-local Copy-on-Write override directory for a customized wrapper component. */
-export function remoteOverrideComponentDir(workspaceRoot: string, componentRelPath: string): string {
+export function remoteOverrideComponentDir(
+  workspaceRoot: string,
+  componentRelPath: string
+): string {
   const cleanRel = componentRelPath.replace(/^\/+|\/+$/g, '')
   if (!cleanRel || /[\r\n\0]/.test(cleanRel) || cleanRel.split('/').includes('..')) {
     throw new Error(`Invalid component relative path for override: ${componentRelPath}`)
@@ -50,11 +53,7 @@ export function remoteOverrideComponentDir(workspaceRoot: string, componentRelPa
 function isSafeAbsoluteRemotePath(value: string | undefined): value is string {
   if (!value) return false
   const trimmed = value.trim()
-  return (
-    trimmed.startsWith('/') &&
-    !/[\r\n\0]/.test(trimmed) &&
-    !trimmed.split('/').includes('..')
-  )
+  return trimmed.startsWith('/') && !/[\r\n\0]/.test(trimmed) && !trimmed.split('/').includes('..')
 }
 
 /**

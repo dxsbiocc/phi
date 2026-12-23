@@ -270,7 +270,11 @@ function ChatView({
 }: ViewProps): React.JSX.Element {
   useUiLanguage()
   const input = useSessionStore((state) =>
-    providedInput !== undefined ? providedInput : draftKey ? (state.draftInputs[draftKey] ?? '') : ''
+    providedInput !== undefined
+      ? providedInput
+      : draftKey
+        ? (state.draftInputs[draftKey] ?? '')
+        : ''
   )
   const messages = useSessionStore(
     (state) => providedMessages ?? agentEventTranscript(state.agentEventState)
@@ -419,22 +423,19 @@ function ChatView({
     () => (isQueued ? { position: queuePosition } : null),
     [isQueued, queuePosition]
   )
+  const olderKernelSessionId = contextUsageTarget?.phiSessionId
+  const olderKernelSessionPath = contextUsageTarget?.sessionPath ?? null
   const olderKernelSession = useMemo(
     () =>
-      contextUsageTarget?.phiSessionId
+      olderKernelSessionId
         ? {
-            sessionId: contextUsageTarget.phiSessionId,
-            sessionPath: contextUsageTarget.sessionPath,
+            sessionId: olderKernelSessionId,
+            sessionPath: olderKernelSessionPath,
             sessionTitle,
             onResumePrompt: onResumeOlderKernelPrompt
           }
         : undefined,
-    [
-      contextUsageTarget?.phiSessionId,
-      contextUsageTarget?.sessionPath,
-      sessionTitle,
-      onResumeOlderKernelPrompt
-    ]
+    [olderKernelSessionId, olderKernelSessionPath, sessionTitle, onResumeOlderKernelPrompt]
   )
   const handleChatSubmit = onChatSubmit
 

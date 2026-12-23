@@ -101,6 +101,14 @@
       "plan": "keep"
     },
     {
+      "file": "src/main/agent/engine/phi-extension/lib/thinking-loop-stream.ts",
+      "specifiers": [
+        "@oh-my-pi/pi-ai/utils/event-stream"
+      ],
+      "purpose": "Wrap AssistantMessageEventStream inside the engine thinking-loop guard to interrupt and compact runaway reasoning loops",
+      "plan": "keep"
+    },
+    {
       "file": "src/main/agent/engine/in-process/specialist-tool-call-extensions.ts",
       "specifiers": [
         "@oh-my-pi/pi-coding-agent",

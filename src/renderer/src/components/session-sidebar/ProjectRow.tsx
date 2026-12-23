@@ -175,13 +175,11 @@ function ProjectRowImpl({
   const effectiveRefreshKey = refreshKey + storeRefreshKey
   const sessionBackgroundActivity = useSessionBackgroundActivity(expanded)
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null)
-  const knownSessionsRef = useRef<readonly SessionSummary[]>(EMPTY_PROJECT_SESSIONS)
-  knownSessionsRef.current = searchSessions ?? sessions ?? EMPTY_PROJECT_SESSIONS
+  const knownSessions = searchSessions ?? sessions ?? EMPTY_PROJECT_SESSIONS
   const deletingSessionsByPath = useSessionStore((state) => {
     if (state.deletingSessionsByPath.size === 0) return EMPTY_DELETING_SESSIONS
-    const list = knownSessionsRef.current
-    for (let i = 0; i < list.length; i += 1) {
-      if (state.deletingSessionsByPath.has(list[i].path)) {
+    for (let i = 0; i < knownSessions.length; i += 1) {
+      if (state.deletingSessionsByPath.has(knownSessions[i].path)) {
         return state.deletingSessionsByPath
       }
     }
@@ -211,18 +209,16 @@ function ProjectRowImpl({
     const sourceSessions =
       deletingSessionsByPath.size === 0
         ? rawProjectSessions
-        : rawProjectSessions.filter((session) => deletingSessionsByPath.get(session.path) !== 'local')
+        : rawProjectSessions.filter(
+            (session) => deletingSessionsByPath.get(session.path) !== 'local'
+          )
     if (sourceSessions.length === 0) return EMPTY_PROJECT_SESSIONS as SessionSummary[]
     return orderSessionsForDisplay(
       sourceSessions.map((session) =>
         withSessionBackgroundActivity(
           mergeSessionRuntimeIfNeeded(
             session,
-            getSessionRuntimeState?.(
-              session.path,
-              project.workingDirectory,
-              session.phiSessionId
-            )
+            getSessionRuntimeState?.(session.path, project.workingDirectory, session.phiSessionId)
           ),
           sessionBackgroundActivity
         )
@@ -393,7 +389,7 @@ function ProjectRowImpl({
               borderColor: 'divider',
               boxShadow: (theme: Theme) => theme.customShadows?.dropdown ?? theme.shadows[4]
             }
-          },
+          }
         }}
       >
         <ListItemButton

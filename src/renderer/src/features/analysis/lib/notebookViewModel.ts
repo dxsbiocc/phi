@@ -269,7 +269,9 @@ const DATA_PATH_PATTERN =
   /['"]([^'"]+\.(?:csv|tsv|json|jsonl|xlsx|xls|parquet|h5ad|loom|rds|rda|rdata|feather|fst))['"]/gi
 
 function dataframeAssignmentPatternForCell(cell: CanvasCell): RegExp {
-  return cell.language === 'r' ? R_DATAFRAME_ASSIGNMENT_PATTERN : PYTHON_DATAFRAME_ASSIGNMENT_PATTERN
+  return cell.language === 'r'
+    ? R_DATAFRAME_ASSIGNMENT_PATTERN
+    : PYTHON_DATAFRAME_ASSIGNMENT_PATTERN
 }
 
 function simpleAssignmentPatternForCell(cell: CanvasCell): RegExp {

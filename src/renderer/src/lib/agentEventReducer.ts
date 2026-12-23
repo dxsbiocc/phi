@@ -819,7 +819,9 @@ function reduceAgentEvent(
       isTodoToolName(event.toolName)
     ) {
       const created = createOrdinaryToolItem(event, event.toolCallId, event.toolName)
-      edit().push(completeToolItem(created, event, event.isError ? undefined : latestTodoSnapshot(next)))
+      edit().push(
+        completeToolItem(created, event, event.isError ? undefined : latestTodoSnapshot(next))
+      )
     }
     if (event.type === 'tool_execution_end') {
       const uiBlocks =

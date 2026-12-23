@@ -1257,8 +1257,7 @@ export default function NotebookCanvas({
     selectedCellId
   ])
   const onStopCell = useCallback((cellId: string): void => {
-    const { notebookFile: currentFile, onStopNotebookCell: stop } =
-      liveCellCallbackStateRef.current
+    const { notebookFile: currentFile, onStopNotebookCell: stop } = liveCellCallbackStateRef.current
     if (currentFile) {
       stop?.(currentFile, cellId)
     }

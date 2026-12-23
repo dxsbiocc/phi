@@ -485,7 +485,10 @@ test('all live elapsed timers in renderer use shared useWallClockNow instead of 
       `${file} should not use unaligned 1000ms setInterval`
     )
   }
-  const sidebarSource = readFileSync(resolve('src/renderer/src/components/SessionSidebar.tsx'), 'utf8')
+  const sidebarSource = readFileSync(
+    resolve('src/renderer/src/components/SessionSidebar.tsx'),
+    'utf8'
+  )
   assert.doesNotMatch(
     sidebarSource,
     /\buseWallClockNow\b|setInterval\([^)]*1000\)/,

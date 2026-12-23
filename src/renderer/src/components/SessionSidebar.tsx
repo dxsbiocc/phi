@@ -318,14 +318,12 @@ function SessionSidebarImpl({
     onProjectScrolled?.(scrollToProjectTarget.nonce)
   }, [mode, onProjectScrolled, projects, scrollToProjectTarget])
 
-  const expandedProjectIdsRef = useRef(expandedProjectIds)
-  expandedProjectIdsRef.current = expandedProjectIds
   const toggleProjectExpanded = useCallback(
     (id: string): void => {
-      const isExpanded = expandedProjectIdsRef.current.has(id)
+      const isExpanded = expandedProjectIds.has(id)
       setProjectExpansionOverrides((prev) => ({ ...prev, [id]: !isExpanded }))
     },
-    [setProjectExpansionOverrides]
+    [expandedProjectIds, setProjectExpansionOverrides]
   )
 
   const selectProjectSession = useCallback(
@@ -555,7 +553,7 @@ function SessionSidebarImpl({
                           isContextTarget={deleteTarget?.path === session.path}
                           isDeleting={isDeleting}
                           isPinned
-                                                    onSelect={rowActions.onSelect}
+                          onSelect={rowActions.onSelect}
                           onRename={rowActions.onRename}
                           onDelete={rowActions.onDelete}
                           onExport={rowActions.onExport}
@@ -588,7 +586,7 @@ function SessionSidebarImpl({
                       isContextTarget={deleteTarget?.path === session.path}
                       isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
                       isPinned
-                                            onSelect={rowActions.onSelect}
+                      onSelect={rowActions.onSelect}
                       onRename={rowActions.onRename}
                       onDelete={rowActions.onDelete}
                       onExport={rowActions.onExport}

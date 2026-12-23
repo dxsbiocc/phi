@@ -165,8 +165,7 @@ const NotebookCellExecutionMeta = memo(function NotebookCellExecutionMeta({
     }
   }, [cellId, isRunning])
 
-  const runningElapsedMs =
-    isRunning && runningTimer.cellId === cellId ? runningTimer.elapsedMs : 0
+  const runningElapsedMs = isRunning && runningTimer.cellId === cellId ? runningTimer.elapsedMs : 0
   const executionMetaLabel = isRunning
     ? formatExecutionDuration(runningElapsedMs)
     : executionDurationMs !== undefined

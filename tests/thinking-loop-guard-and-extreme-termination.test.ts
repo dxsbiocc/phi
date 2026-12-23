@@ -165,14 +165,20 @@ test('execution-harness injects thinking excerpt into next-turn additionalContex
 })
 
 test('createExecutionHarnessExtension reads WeakMap interruption metadata and injects excerpt', () => {
-  const handlers = new Map<string, (event: any, ctx?: any) => any>()
+  type HarnessHandler = (
+    event: Record<string, unknown>,
+    ctx?: Record<string, unknown>
+  ) => { continue?: boolean; additionalContext?: string } | undefined
+  const handlers = new Map<string, HarnessHandler>()
   const pi = {
-    on: (name: string, fn: (event: any, ctx?: any) => any) => {
+    on: (name: string, fn: HarnessHandler): void => {
       handlers.set(name, fn)
     },
-    getActiveTools: () => []
+    getActiveTools: (): string[] => []
   }
-  createExecutionHarnessExtension()(pi as any)
+  createExecutionHarnessExtension()(
+    pi as unknown as Parameters<ReturnType<typeof createExecutionHarnessExtension>>[0]
+  )
   const mainCtx = { agent: { kind: 'main' } }
   handlers.get('before_agent_start')?.({ prompt: 'Run analysis' }, mainCtx)
 
@@ -217,9 +223,12 @@ function makeDeps(appended: Array<Record<string, unknown>>): SessionEventPersist
       appendSessionEvent: (_sessionId, event) => {
         const stored = { ...event, eventId: `ev-${appended.length + 1}` }
         appended.push(stored)
-        return stored as any
+        return stored as unknown as ReturnType<
+          SessionEventPersistenceDeps['storage']['appendSessionEvent']
+        >
       },
-      persistToolOutput: (() => ({})) as any
+      persistToolOutput:
+        (() => ({})) as unknown as SessionEventPersistenceDeps['storage']['persistToolOutput']
     },
     shared: {
       createdAtFromSummary: () => ({ createdAt: '2026-12-23T05:38:10.812Z' }),
@@ -250,7 +259,7 @@ test('compaction dead-end notice records recoverable failure and clears if a lat
       level: 'warning',
       message:
         'Compaction freed too little context to make progress — pausing automatic maintenance to avoid a compaction loop.'
-    } as any,
+    } as unknown as Parameters<typeof persistSessionEvent>[1],
     deps
   )
 
@@ -268,7 +277,7 @@ test('compaction dead-end notice records recoverable failure and clears if a lat
         stopReason: 'stop',
         content: [{ type: 'text', text: 'Recovered answer.' }]
       }
-    } as any,
+    } as unknown as Parameters<typeof persistSessionEvent>[1],
     deps
   )
   assert.equal(run.recordedFailureMessage, undefined)
@@ -295,7 +304,7 @@ test('unrecovered thinking-loop stop via WeakMap records recoverable failure and
     {
       type: 'message_end',
       message: interruptedMessage
-    } as any,
+    } as unknown as Parameters<typeof persistSessionEvent>[1],
     deps
   )
   assert.ok(run.recordedFailureMessage)
@@ -311,7 +320,7 @@ test('unrecovered thinking-loop stop via WeakMap records recoverable failure and
         stopReason: 'toolUse',
         content: [{ type: 'toolCall', id: 'tc-1', name: 'bash', arguments: { command: 'ls' } }]
       }
-    } as any,
+    } as unknown as Parameters<typeof persistSessionEvent>[1],
     deps
   )
   assert.equal(run.recordedFailureMessage, undefined)
@@ -410,15 +419,12 @@ test('per-model custom sampling parameters normalize, persist, and resolve per (
       tempDir
     )
 
-    assert.deepEqual(
-      resolveCustomModelSampling('Qwen4', 'qwen4-35b-a3b-mlx-imprint', tempDir),
-      {
-        temperature: 0.6,
-        topP: 0.95,
-        presencePenalty: 0.8,
-        repetitionPenalty: 1.05
-      }
-    )
+    assert.deepEqual(resolveCustomModelSampling('Qwen4', 'qwen4-35b-a3b-mlx-imprint', tempDir), {
+      temperature: 0.6,
+      topP: 0.95,
+      presencePenalty: 0.8,
+      repetitionPenalty: 1.05
+    })
     assert.equal(resolveCustomModelSampling('Qwen4', 'other-local-model', tempDir), undefined)
     assert.equal(resolveCustomModelSampling('anthropic', 'claude-sonnet-4', tempDir), undefined)
 
@@ -461,7 +467,13 @@ test('thinking-loop interruption survives shallow clone and JSON RPC serializati
 
   const run = makeRun()
   const deps = makeDeps([])
-  persistSessionEvent(run, { type: 'message_end', message: rpcDeserialized } as any, deps)
+  persistSessionEvent(
+    run,
+    { type: 'message_end', message: rpcDeserialized } as unknown as Parameters<
+      typeof persistSessionEvent
+    >[1],
+    deps
+  )
   assert.ok(run.recordedFailureMessage)
   assert.equal(run.recoverableTerminationFailure, true)
 
@@ -478,7 +490,10 @@ test('thinking-loop interruption survives shallow clone and JSON RPC serializati
       'Qwen4/qwen4-35b-a3b-mlx-imprint'
     )
   )
-  assert.equal(Object.hasOwn(projected.context.messages[0], PHI_THINKING_LOOP_INTERRUPTED_FIELD), false)
+  assert.equal(
+    Object.hasOwn(projected.context.messages[0], PHI_THINKING_LOOP_INTERRUPTED_FIELD),
+    false
+  )
 })
 
 test('mergeCustomModelSamplingOptions ignores explicit undefined keys and honors defined caller overrides', () => {
@@ -548,14 +563,11 @@ test('provider-level defaultSampling applies to auto-discovered models and is ov
       },
       tempDir
     )
-    assert.deepEqual(
-      resolveCustomModelSampling('Qwen4', 'qwen4-35b-a3b-mlx-imprint', tempDir),
-      {
-        temperature: 0.6,
-        presencePenalty: 1.2,
-        repetitionPenalty: 1.05
-      }
-    )
+    assert.deepEqual(resolveCustomModelSampling('Qwen4', 'qwen4-35b-a3b-mlx-imprint', tempDir), {
+      temperature: 0.6,
+      presencePenalty: 1.2,
+      repetitionPenalty: 1.05
+    })
     const saved = listSavedCustomProviderConfigs(tempDir).get('Qwen4')
     assert.deepEqual(saved?.defaultSampling, {
       temperature: 0.6,
@@ -615,7 +627,7 @@ test('length/max_tokens truncation followed by compaction dead-end upgrades reco
         stopReason: 'max_tokens',
         content: [{ type: 'thinking', thinking: 'Truncated thinking...' }]
       }
-    } as any,
+    } as unknown as Parameters<typeof persistSessionEvent>[1],
     deps
   )
   assert.ok(run.recordedFailureMessage)
@@ -631,7 +643,7 @@ test('length/max_tokens truncation followed by compaction dead-end upgrades reco
       source: 'compaction',
       level: 'warning',
       message: deadEndMsg
-    } as any,
+    } as unknown as Parameters<typeof persistSessionEvent>[1],
     deps
   )
   assert.equal(run.recordedFailureMessage, deadEndMsg)
@@ -665,7 +677,7 @@ test('non-recoverable provider error after a recoverable thinking-loop stop rese
         content: [{ type: 'thinking', thinking: 'Loop excerpt' }],
         [PHI_THINKING_LOOP_INTERRUPTED_FIELD]: true
       }
-    } as any,
+    } as unknown as Parameters<typeof persistSessionEvent>[1],
     deps
   )
   assert.equal(run.recoverableTerminationFailure, true)
@@ -682,7 +694,7 @@ test('non-recoverable provider error after a recoverable thinking-loop stop rese
         errorMessage: '500 Internal Server Error',
         content: []
       }
-    } as any,
+    } as unknown as Parameters<typeof persistSessionEvent>[1],
     deps
   )
   assert.equal(run.recordedFailureMessage, '500 Internal Server Error')
@@ -699,7 +711,7 @@ test('non-recoverable provider error after a recoverable thinking-loop stop rese
         stopReason: 'stop',
         content: [{ type: 'text', text: 'Done' }]
       }
-    } as any,
+    } as unknown as Parameters<typeof persistSessionEvent>[1],
     deps
   )
   assert.equal(run.recordedFailureMessage, '500 Internal Server Error')
@@ -708,9 +720,12 @@ test('non-recoverable provider error after a recoverable thinking-loop stop rese
 test('normalizeCustomModelSampling rejects non-positive topP and repetitionPenalty (0) while keeping temperature: 0', () => {
   assert.equal(normalizeCustomModelSampling({ topP: 0 }), undefined)
   assert.equal(normalizeCustomModelSampling({ repetitionPenalty: 0 }), undefined)
-  assert.deepEqual(normalizeCustomModelSampling({ temperature: 0, topP: 0.95, repetitionPenalty: 1.05 }), {
-    temperature: 0,
-    topP: 0.95,
-    repetitionPenalty: 1.05
-  })
+  assert.deepEqual(
+    normalizeCustomModelSampling({ temperature: 0, topP: 0.95, repetitionPenalty: 1.05 }),
+    {
+      temperature: 0,
+      topP: 0.95,
+      repetitionPenalty: 1.05
+    }
+  )
 })

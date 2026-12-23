@@ -223,8 +223,6 @@ function parsePage(value: unknown, expectedPage: number): CatalogPage {
   return { items: value.items as Record<string, unknown>[], pageCount: value.pageCount as number }
 }
 
-
-
 export function wrapperPackageIds(item: Record<string, unknown>): string[] {
   if (typeof item.id !== 'string') return []
   if (PACKAGE_ID.test(item.id)) return [item.id]

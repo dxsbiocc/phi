@@ -69,7 +69,9 @@ export function extractWrapperFailureRootCause(text: string | undefined): string
   const lines = text
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !GENERIC_NEXTFLOW_NOISE_PATTERNS.some((re) => re.test(line)))
+    .filter(
+      (line) => line.length > 0 && !GENERIC_NEXTFLOW_NOISE_PATTERNS.some((re) => re.test(line))
+    )
   if (lines.length === 0) return undefined
   const prioritized =
     lines.find((line) => HIGH_SIGNAL_FAILURE_PATTERNS.some((re) => re.test(line))) ?? lines[0]
@@ -100,10 +102,14 @@ export function formatWrapperNoticeSummaryLine(
       ].filter(Boolean)
       const latestStr = latestParts.length > 0 ? latestParts.join(' · ') : undefined
       if (language === 'en') {
-        const meta = latestStr ? `${attemptCount} attempts · latest: ${latestStr}` : `${attemptCount} attempts`
+        const meta = latestStr
+          ? `${attemptCount} attempts · latest: ${latestStr}`
+          : `${attemptCount} attempts`
         return cause ? `${wrapper} failed (${meta}): ${cause}` : `${wrapper} failed (${meta})`
       }
-      const meta = latestStr ? `已尝试 ${attemptCount} 次 · 最近：${latestStr}` : `已尝试 ${attemptCount} 次`
+      const meta = latestStr
+        ? `已尝试 ${attemptCount} 次 · 最近：${latestStr}`
+        : `已尝试 ${attemptCount} 次`
       return cause ? `${wrapper} 运行失败（${meta}）：${cause}` : `${wrapper} 运行失败（${meta}）`
     }
     if (language === 'en') {
@@ -111,7 +117,9 @@ export function formatWrapperNoticeSummaryLine(
       return detail ? `${wrapper}${profileTag} failed: ${detail}` : `${wrapper}${profileTag} failed`
     }
     const detail = cause ?? (event.exitCode !== undefined ? `退出码 ${event.exitCode}` : undefined)
-    return detail ? `${wrapper}${profileTag} 运行失败：${detail}` : `${wrapper}${profileTag} 运行失败`
+    return detail
+      ? `${wrapper}${profileTag} 运行失败：${detail}`
+      : `${wrapper}${profileTag} 运行失败`
   }
   if (event.state === 'cancelled') {
     return language === 'en'

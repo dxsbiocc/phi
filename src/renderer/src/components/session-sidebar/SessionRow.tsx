@@ -410,11 +410,7 @@ export const SessionRow = memo(function SessionRow({
           enterNextDelay={250}
           disableTouchListener
           title={
-            contextHighlighted ? (
-              ''
-            ) : (
-              <SessionHoverDetails session={displaySession} nowMs={nowMs} />
-            )
+            contextHighlighted ? '' : <SessionHoverDetails session={displaySession} nowMs={nowMs} />
           }
           slotProps={{
             tooltip: {
@@ -591,45 +587,45 @@ export const SessionRow = memo(function SessionRow({
           </ListItemButton>
         </Tooltip>
         {!isDeleting ? (
-        <Box
-          className="session-actions"
-          sx={{
-            position: 'absolute',
-            right: 8,
-            top: '50%',
-            transform: 'translateY(-50%)',
-            opacity: contextHighlighted ? 1 : 0,
-            pointerEvents: contextHighlighted ? 'auto' : 'none',
-            transition: 'opacity 0.15s ease',
-            zIndex: 1,
-            WebkitAppRegion: 'no-drag'
-          }}
-        >
-          <Tooltip title={navigationCopy.moreActions} disableFocusListener>
-            <IconButton
-              size="small"
-              aria-label={navigationCopy.moreConversationActions}
-              aria-haspopup="menu"
-              aria-expanded={menuAnchor !== null}
-              sx={{
-                ...sessionActionButtonSx,
-                ...(contextHighlighted && {
-                  color: 'primary.main',
-                  bgcolor: (theme: Theme) =>
-                    alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.2 : 0.12)
-                })
-              }}
-              onPointerDown={(event) => event.stopPropagation()}
-              onClick={(event) => {
-                event.stopPropagation()
-                setHoverDetailsOpen(false)
-                setMenuAnchor(event.currentTarget)
-              }}
-            >
-              <GoKebabHorizontal aria-hidden size={18} />
-            </IconButton>
-          </Tooltip>
-        </Box>
+          <Box
+            className="session-actions"
+            sx={{
+              position: 'absolute',
+              right: 8,
+              top: '50%',
+              transform: 'translateY(-50%)',
+              opacity: contextHighlighted ? 1 : 0,
+              pointerEvents: contextHighlighted ? 'auto' : 'none',
+              transition: 'opacity 0.15s ease',
+              zIndex: 1,
+              WebkitAppRegion: 'no-drag'
+            }}
+          >
+            <Tooltip title={navigationCopy.moreActions} disableFocusListener>
+              <IconButton
+                size="small"
+                aria-label={navigationCopy.moreConversationActions}
+                aria-haspopup="menu"
+                aria-expanded={menuAnchor !== null}
+                sx={{
+                  ...sessionActionButtonSx,
+                  ...(contextHighlighted && {
+                    color: 'primary.main',
+                    bgcolor: (theme: Theme) =>
+                      alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.2 : 0.12)
+                  })
+                }}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  setHoverDetailsOpen(false)
+                  setMenuAnchor(event.currentTarget)
+                }}
+              >
+                <GoKebabHorizontal aria-hidden size={18} />
+              </IconButton>
+            </Tooltip>
+          </Box>
         ) : null}
       </Box>
       {menuAnchor !== null ? (
@@ -682,7 +678,9 @@ export const SessionRow = memo(function SessionRow({
           {session.phiSessionId && onExport && (
             <MenuItem
               disabled={exportDisabled}
-              title={exportDisabled ? navigationCopy.availableToExportAfterTheRunFinishes : undefined}
+              title={
+                exportDisabled ? navigationCopy.availableToExportAfterTheRunFinishes : undefined
+              }
               sx={sessionMenuItemSx}
               onClick={() => {
                 closeMenu()

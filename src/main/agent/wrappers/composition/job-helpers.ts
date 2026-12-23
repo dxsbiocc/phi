@@ -151,9 +151,7 @@ function collectDoctorWarnings(doctor: WrapperTargetDoctorSnapshot | undefined):
   )
 }
 
-export async function evaluateProjectWrapperTarget(
-  input: ProjectWrapperTargetInput
-): Promise<
+export async function evaluateProjectWrapperTarget(input: ProjectWrapperTargetInput): Promise<
   | {
       ok: true
       environmentWarnings: string[]

@@ -618,18 +618,22 @@ function MarkdownContentImpl({
     [hasOnOpenLocalPath]
   )
   const blocks = useMemo(() => splitMarkdownStreamingBlocks(text, { inline }), [inline, text])
-  const previousPathReferencesRef = useRef<string[]>(EMPTY_MARKDOWN_PATH_REFERENCES)
-  const pathReferencePaths = useMemo(() => {
-    const resolved = resolveMarkdownPathReferences({
-      text,
-      blocks,
-      cwd,
-      remoteProject,
-      previous: previousPathReferencesRef.current
-    })
-    previousPathReferencesRef.current = resolved
-    return resolved
-  }, [blocks, cwd, remoteProject, text])
+  const rawPathReferencePaths = useMemo(
+    () =>
+      resolveMarkdownPathReferences({
+        text,
+        blocks,
+        cwd,
+        remoteProject,
+        previous: EMPTY_MARKDOWN_PATH_REFERENCES
+      }),
+    [blocks, cwd, remoteProject, text]
+  )
+  const pathReferenceKey = rawPathReferencePaths.join('\0')
+  const pathReferencePaths = useMemo(
+    () => (pathReferenceKey ? pathReferenceKey.split('\0') : EMPTY_MARKDOWN_PATH_REFERENCES),
+    [pathReferenceKey]
+  )
   const localStatPathKinds = useLocalPathKinds(cwd, pathReferencePaths, !remoteProject)
   const remoteStatPathKinds = useRemotePathKinds(remoteProject, pathReferencePaths)
   const localPathKinds = remoteProject ? remoteStatPathKinds : localStatPathKinds

@@ -5710,7 +5710,9 @@ test('Suite 14.4: local/small-model JSON-stringified root/dataModel unwrapping &
     root: {
       type: 'Tabs',
       root: 'bogus',
-      items: [{ id: 't1', label: 'Tab 1', children: [{ type: 'Switch', bindPath: 'a', label: 'A' }] }]
+      items: [
+        { id: 't1', label: 'Tab 1', children: [{ type: 'Switch', bindPath: 'a', label: 'A' }] }
+      ]
     }
   })
   assert.equal(badPropRes.ok, false)
@@ -5742,7 +5744,9 @@ test('Suite 14.4: local/small-model JSON-stringified root/dataModel unwrapping &
     title: 'Bad Tab',
     root: {
       type: 'Tabs',
-      items: [{ id: 't1', title: 'Wrong Key', children: [{ type: 'Switch', bindPath: 'a', label: 'A' }] }]
+      items: [
+        { id: 't1', title: 'Wrong Key', children: [{ type: 'Switch', bindPath: 'a', label: 'A' }] }
+      ]
     }
   })
   assert.equal(badTabKeyRes.ok, false)

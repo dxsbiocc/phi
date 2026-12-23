@@ -1580,7 +1580,9 @@ test('manual run_interrupted notices are deduplicated while app_restarted notice
   )
   assert.equal(appRestarted[1]?.kind === 'processing-group' && appRestarted[1].failed, true)
   assert.deepEqual(
-    appRestarted[1]?.kind === 'processing-group' ? appRestarted[1].items.map((item) => item.id) : [],
+    appRestarted[1]?.kind === 'processing-group'
+      ? appRestarted[1].items.map((item) => item.id)
+      : [],
     ['tool-3']
   )
 

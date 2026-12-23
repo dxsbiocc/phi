@@ -225,7 +225,6 @@ let pendingScheduledRefreshOrdinary = false
 const pendingScheduledProjectRefreshIds = new Set<string>()
 const activeSessionAcknowledgementRequests = new Set<string>()
 
-
 type SessionStoreState = {
   sessions: SessionSummary[]
   deletingSessionsByPath: ReadonlyMap<string, SessionDeletionMode>

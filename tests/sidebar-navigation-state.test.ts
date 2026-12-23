@@ -176,16 +176,13 @@ function activityButton(): (props: Record<string, unknown>) => ReactElement<{
       ts.isFunctionDeclaration(node) && node.name?.text === 'WorkspaceSidebarNavButton'
   )
   assert.ok(declaration)
-  const code = ts.transpileModule(
-    `${declaration.getText(syntax)}\nWorkspaceSidebarNavButton`,
-    {
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.CommonJS,
-        jsx: ts.JsxEmit.ReactJSX
-      }
+  const code = ts.transpileModule(`${declaration.getText(syntax)}\nWorkspaceSidebarNavButton`, {
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.CommonJS,
+      jsx: ts.JsxEmit.ReactJSX
     }
-  ).outputText
+  }).outputText
   const render = runInNewContext(code, {
     exports: {},
     require: (module: string) => {

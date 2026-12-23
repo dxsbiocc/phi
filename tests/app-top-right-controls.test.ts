@@ -635,7 +635,10 @@ test('docked conversation state is decoupled from the conversations list and sid
     appSource,
     /const isConversationDockedInSidebar =\s*activeView === 'analysis' &&\s*isSidebarOpen &&\s*workspaceSidebarMode === 'conversations' &&\s*isConversationDocked &&\s*Boolean\(activeSessionPath\) &&\s*sessionTabWasOpened &&\s*!closedWorkspaceSessionTabKeys\.has\(currentSessionTab\.key\)/
   )
-  assert.match(appSource, /if \(activeView !== 'analysis'\) \{\s*setIsConversationDocked\(false\)\s*\}/)
+  assert.match(
+    appSource,
+    /if \(activeView !== 'analysis'\) \{\s*setIsConversationDocked\(false\)\s*\}/
+  )
   assert.match(appSource, /const shouldShowSessionWorkspaceTab = !isConversationDockedInSidebar/)
   assert.match(appSource, /placement=\{isConversationDockedInSidebar \? 'sidebar' : 'tab'\}/)
   assert.match(appSource, /isConversationDocked=\{isConversationDockedInSidebar\}/)

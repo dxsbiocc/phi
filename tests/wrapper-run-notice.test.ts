@@ -328,7 +328,21 @@ test('formatWrapperNoticeSummaryLine formats single and collapsed retry failure 
 })
 
 test('collapseRepeatedWrapperNotices folds consecutive failures of the same wrapper', () => {
-  const mkNotice = (id: string, wrapperId: string, profile: string) => ({
+  const mkNotice = (
+    id: string,
+    wrapperId: string,
+    profile: string
+  ): {
+    id: string
+    role: 'warning'
+    content: string
+    backgroundJobNotice: {
+      state: 'failed'
+      wrapperId: string
+      profile: string
+      exitCode: number
+    }
+  } => ({
     id,
     role: 'warning' as const,
     content: 'Wrapper 运行失败',
@@ -359,14 +373,8 @@ test('missingOutputs localizes in formatWrapperNoticeSummaryLine without leaking
     { elapsedSeconds: 18, missingOutputs: ['*.log.txt'] }
   )
   assert.equal(event.rootCause, undefined)
-  assert.match(
-    formatWrapperNoticeSummaryLine(event, 'zh-CN', 1),
-    /缺少输出 \*\.log\.txt/
-  )
-  assert.match(
-    formatWrapperNoticeSummaryLine(event, 'en', 1),
-    /missing \*\.log\.txt/
-  )
+  assert.match(formatWrapperNoticeSummaryLine(event, 'zh-CN', 1), /缺少输出 \*\.log\.txt/)
+  assert.match(formatWrapperNoticeSummaryLine(event, 'en', 1), /missing \*\.log\.txt/)
 })
 
 test('extractWrapperFailureDiagnostic prefers the last non-empty Command error block over earlier empty ones', () => {
@@ -381,18 +389,22 @@ test('extractWrapperFailureDiagnostic prefers the last non-empty Command error b
     'Work dir: /tmp/work/2',
     'Tip: view the complete command output'
   ].join('\n')
-  assert.equal(
-    extractWrapperFailureDiagnostic(logTail),
-    'FATAL: Out of memory allocating matrix'
-  )
+  assert.equal(extractWrapperFailureDiagnostic(logTail), 'FATAL: Out of memory allocating matrix')
 })
 
 test('collapseRepeatedWrapperNotices preserves reactive content getter', () => {
   let lang = 'zh'
-  const mkDynamicNotice = (id: string) => ({
+  const mkDynamicNotice = (
+    id: string
+  ): {
+    id: string
+    role: 'warning'
+    readonly content: string
+    backgroundJobNotice: { state: 'failed'; wrapperId: string }
+  } => ({
     id,
     role: 'warning' as const,
-    get content() {
+    get content(): string {
       return lang === 'zh' ? '中文通知' : 'English notice'
     },
     backgroundJobNotice: {

@@ -137,7 +137,11 @@ function summarize(items: ToolCallItem[]): string {
   }
   if (readFileSet.size > 0 && editedFileSet.size > 0) {
     clauses.push(
-      fileToolPhrase('read-edit', joinFiles(uniqueInOrder([...readFileSet, ...editedFileSet])), status)
+      fileToolPhrase(
+        'read-edit',
+        joinFiles(uniqueInOrder([...readFileSet, ...editedFileSet])),
+        status
+      )
     )
   } else if (editedFileSet.size > 0) {
     clauses.push(fileToolPhrase('edit', joinFiles([...editedFileSet]), status))
@@ -189,7 +193,10 @@ function ToolGroupCard({
     setExpanded((value) => !value)
     notifyContentResize()
   }
-  const headline = useMemo(() => { void uiLanguage; return summarize(items) }, [items, uiLanguage])
+  const headline = useMemo(() => {
+    void uiLanguage
+    return summarize(items)
+  }, [items, uiLanguage])
   const toolNamesAttr = useMemo(() => items.map((item) => item.toolName).join(','), [items])
   const stat = useMemo(() => aggregateStat(items), [items])
   const indicatorStatus = useMemo(() => groupIndicatorStatus(items), [items])

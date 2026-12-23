@@ -54,10 +54,7 @@ const AgentRunDetailLine = memo(function AgentRunDetailLine({
   nowMs?: number
 }): ReactNode {
   useUiLanguage()
-  const startedAtMs = useMemo(
-    () => (startedAt ? Date.parse(startedAt) : Number.NaN),
-    [startedAt]
-  )
+  const startedAtMs = useMemo(() => (startedAt ? Date.parse(startedAt) : Number.NaN), [startedAt])
   const liveNowMs = useWallClockNow(active && nowMs === undefined)
   const effectiveNowMs = nowMs ?? liveNowMs
   const detail = [

@@ -111,11 +111,7 @@ type MessagesSnapshot = MessagesSnapshotBase & {
 }
 
 function buildMessagesSnapshot(base: MessagesSnapshotBase): MessagesSnapshot {
-  const messageIds = messageIdsForContent(
-    base.packageUpdates,
-    base.appUpdate,
-    base.systemNotices
-  )
+  const messageIds = messageIdsForContent(base.packageUpdates, base.appUpdate, base.systemNotices)
   return {
     ...base,
     hasMessages: messageIds.length > 0,

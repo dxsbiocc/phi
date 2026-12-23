@@ -1479,7 +1479,10 @@ function App(): React.JSX.Element {
       const previousAgentEventState =
         deletionMode === 'local' && wasActive ? storeBefore.agentEventState : null
       const previousSessionTabWasOpened = sessionTabWasOpened
-      const { removedSummary, previousActive } = storeBefore.beginSessionDeletion(path, deletionMode)
+      const { removedSummary, previousActive } = storeBefore.beginSessionDeletion(
+        path,
+        deletionMode
+      )
 
       const clearActiveSessionUi = (): void => {
         replaceMessages([])
@@ -1546,7 +1549,8 @@ function App(): React.JSX.Element {
       }
       unregisterSessionProject({
         sessionPath: path,
-        phiSessionId: removedSummary?.phiSessionId ?? (wasActive ? storeBefore.activePhiSessionId : null)
+        phiSessionId:
+          removedSummary?.phiSessionId ?? (wasActive ? storeBefore.activePhiSessionId : null)
       })
       useSessionStore.getState().finishSessionDeletion(path, {
         removeFromList: deletionMode === 'remote'
@@ -1622,7 +1626,12 @@ function App(): React.JSX.Element {
     setIsConversationDocked(true)
     setWorkspaceSidebarMode(next.workspaceSidebarMode)
     setIsSidebarOpen(next.isSidebarOpen)
-  }, [fileOpenConversationLayout, setIsConversationDocked, setIsSidebarOpen, setWorkspaceSidebarMode])
+  }, [
+    fileOpenConversationLayout,
+    setIsConversationDocked,
+    setIsSidebarOpen,
+    setWorkspaceSidebarMode
+  ])
 
   const onNotebookDirtyChange = useCallback(
     (file: { path: string }, dirty: boolean): void => {
@@ -4029,6 +4038,23 @@ function App(): React.JSX.Element {
     [openHomeForNewConversation]
   )
 
+  const onSelectProjectFromSearch = useCallback(
+    (project: Project): void => {
+      setWorkspaceSidebarMode('projects')
+      setIsSidebarOpen(true)
+      setProjectExpansionOverrides((previous) => ({ ...previous, [project.id]: true }))
+      requestScrollToProject(project.id)
+      openHomeForNewConversation(project.id)
+    },
+    [
+      openHomeForNewConversation,
+      requestScrollToProject,
+      setIsSidebarOpen,
+      setProjectExpansionOverrides,
+      setWorkspaceSidebarMode
+    ]
+  )
+
   const startPlaceholderProjectSession = (): void => {
     const [project] = orderProjectsForSessionSelection(
       projectsRef.current,
@@ -4837,14 +4863,12 @@ function App(): React.JSX.Element {
       activeWorkspaceResourceContent
     )
 
-
   const runtimeCanonicalCwd =
     activeProjectLocation?.kind === 'ssh'
       ? activeProjectLocation.canonicalRoot
       : activeProjectLocation?.kind === 'local'
         ? activeProjectLocation.realPath
         : undefined
-
 
   return (
     <ThemeProvider theme={theme}>
@@ -5261,6 +5285,7 @@ function App(): React.JSX.Element {
               activeCwd={activeCwd}
               onFetchProjectSessions={onFetchProjectSessions}
               onSelectSession={onOpenSessionFromSidebar}
+              onSelectProject={onSelectProjectFromSearch}
               onOpenWorkspaceFile={onOpenWorkspaceFileFromSidebar}
               onNewConversation={onNewChatFromSidebar}
               onOpenSettings={() => openSettings()}

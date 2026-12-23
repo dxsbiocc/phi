@@ -262,11 +262,11 @@ test('composerSurfaceSx scopes focus ring shadow to editor focus, isolates disab
 
 test('App routes post-creation navigation and Cmd+N to HomeView without leaking active project cwd', () => {
   const appSource = readFileSync('src/renderer/src/App.tsx', 'utf8')
-  const createLocal = appSource.match(/const onCreateProject = async[\s\S]*?\n  \}/)?.[0] ?? ''
+  const createLocal = appSource.match(/const onCreateProject = async[\s\S]*?\n {2}\}/)?.[0] ?? ''
   const createRemote =
-    appSource.match(/const onCreateRemoteProject = async[\s\S]*?\n  \}/)?.[0] ?? ''
+    appSource.match(/const onCreateRemoteProject = async[\s\S]*?\n {2}\}/)?.[0] ?? ''
   const cmdNewChat =
-    appSource.match(/const onNewChat = useCallback[\s\S]*?\n  \}, \[[^\]]+\]\)/)?.[0] ?? ''
+    appSource.match(/const onNewChat = useCallback[\s\S]*?\n {2}\}, \[[^\]]+\]\)/)?.[0] ?? ''
   assert.match(createLocal, /openHomeForNewConversation\(project\.id\)/)
   assert.doesNotMatch(createLocal, /onStartProjectChat\(/)
   assert.match(createRemote, /openHomeForNewConversation\(targetProject\.id\)/)

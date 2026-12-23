@@ -752,10 +752,14 @@ test('launch script bridges apptainer-only hosts for -profile singularity and pr
     )
     assert.equal(parseRemotePreflightCondaTool(preflightOut), 'mamba')
 
-    const mambaCfg = buildRemoteNextflowConfig({ scheduler: 'local', runtime: 'conda' }, undefined, {
-      profile: 'conda',
-      remoteCondaConfig: { useMamba: true, cacheDir: '/shared/wrappers/nextflow-conda' }
-    })
+    const mambaCfg = buildRemoteNextflowConfig(
+      { scheduler: 'local', runtime: 'conda' },
+      undefined,
+      {
+        profile: 'conda',
+        remoteCondaConfig: { useMamba: true, cacheDir: '/shared/wrappers/nextflow-conda' }
+      }
+    )
     assert.match(mambaCfg, /conda\.useMamba = true/)
     assert.match(mambaCfg, /conda\.cacheDir = '\/shared\/wrappers\/nextflow-conda'/)
 
