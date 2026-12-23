@@ -746,6 +746,7 @@ class HarnessTracker {
         !event.signal?.aborted &&
         stopReasonAllowsGuard &&
         !extracted.hasToolCalls &&
+        !extracted.thinkingLoopInterrupted &&
         !this.isAwaitingUserOrBackground() &&
         !this.hasActiveBackgroundRuns(ctx) &&
         this.isPlanModeActive?.(ctx) !== true

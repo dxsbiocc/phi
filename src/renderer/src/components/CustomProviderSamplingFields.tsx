@@ -70,39 +70,34 @@ export function CustomProviderSamplingFields({
     placeholder: string
     min: number
     max: number
-    step: number
   }> = [
     {
       key: 'temperature',
       label: settingsUi.customTemperatureLabel,
       placeholder: '0.6',
       min: 0,
-      max: 2,
-      step: 0.05
+      max: 2
     },
     {
       key: 'topP',
       label: settingsUi.customTopPLabel,
       placeholder: '0.95',
       min: 0,
-      max: 1,
-      step: 0.05
+      max: 1
     },
     {
       key: 'presencePenalty',
       label: settingsUi.customPresencePenaltyLabel,
       placeholder: '0.8',
       min: -2,
-      max: 2,
-      step: 0.1
+      max: 2
     },
     {
       key: 'repetitionPenalty',
       label: settingsUi.customRepetitionPenaltyLabel,
       placeholder: '1.05',
       min: 0,
-      max: 100,
-      step: 0.05
+      max: 100
     }
   ]
 
@@ -148,7 +143,7 @@ export function CustomProviderSamplingFields({
                 value={draft[field.key]}
                 onChange={(event) => onChange({ [field.key]: event.target.value })}
                 slotProps={{
-                  htmlInput: { min: field.min, max: field.max, step: field.step },
+                  htmlInput: { min: field.min, max: field.max, step: 'any' },
                   input: { sx: { fontFamily: 'var(--font-mono)' } }
                 }}
               />

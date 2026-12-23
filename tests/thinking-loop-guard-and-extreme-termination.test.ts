@@ -566,3 +566,85 @@ test('provider-level defaultSampling applies to auto-discovered models and is ov
     rmSync(tempDir, { recursive: true, force: true })
   }
 })
+
+test('ThinkingLoopDetector does not false-positive on structured Chinese/English enumeration under default compression threshold', () => {
+  const zhDetector = new ThinkingLoopDetector()
+  const zhStructured = Array.from(
+    { length: 220 },
+    (_, i) =>
+      `第${i}步检查转录本 ENST00000${100000 + i} 位置 ${i * 37} 的变异坐标，确认外显子 ${i % 15} 边界与参考序列是否一致。\n`
+  ).join('')
+  assert.ok(zhStructured.length > 10_000)
+  // Feed in realistic chunks up to >36k chars
+  const zhLong = Array.from(
+    { length: 700 },
+    (_, i) =>
+      `第${i}步检查转录本 ENST00000${100000 + i} 位置 ${i * 37} 基因 GENE_${i} 的变异坐标，确认外显子 ${i % 15} 边界。\n`
+  ).join('')
+  assert.equal(zhDetector.feed(zhLong), undefined)
+
+  // Realistic 5-sentence degenerate cycle still triggers
+  const loopDetector = new ThinkingLoopDetector()
+  const cycle5 = [
+    'Wait, let me double check whether the CDS starts at position 1 or position 0 in 1-based HGVS coordinates.',
+    'Actually, if cds[0:3] is not ATG, then translate() might return empty or stop early on an internal stop codon.',
+    'Let me re-read generate_peptides.py around line 185 to be 100% sure about how first_diff handles empty proteins.',
+    'Hold on, if wt_prot and mut_prot are both empty strings, then first_diff returns -1 which flags them as identical.',
+    'Wait, why would cds[0:3] be a stop codon? Could the transcript have an incomplete 5-prime CDS or phase offset?'
+  ]
+    .join('\n')
+    .repeat(80)
+  const detected = loopDetector.feed(cycle5)
+  assert.ok(detected)
+  assert.equal(detected.reason, 'repetitive_loop')
+})
+
+test('length/max_tokens truncation followed by compaction dead-end upgrades recordedFailureMessage for clean deduplication', () => {
+  const appended: Array<Record<string, unknown>> = []
+  const run = makeRun()
+  const deps = makeDeps(appended)
+
+  // Step 1: Turn hits max_tokens / length
+  persistSessionEvent(
+    run,
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        api: 'openai-completions',
+        stopReason: 'max_tokens',
+        content: [{ type: 'thinking', thinking: 'Truncated thinking...' }]
+      }
+    } as any,
+    deps
+  )
+  assert.ok(run.recordedFailureMessage)
+  assert.equal(run.recoverableTerminationFailure, true)
+
+  // Step 2: SDK compaction immediately hits dead-end
+  const deadEndMsg =
+    'Compaction freed too little context to make progress — pausing automatic maintenance to avoid a compaction loop.'
+  persistSessionEvent(
+    run,
+    {
+      type: 'notice',
+      source: 'compaction',
+      level: 'warning',
+      message: deadEndMsg
+    } as any,
+    deps
+  )
+  assert.equal(run.recordedFailureMessage, deadEndMsg)
+  assert.equal(run.recoverableTerminationFailure, true)
+
+  // Step 3: UI deduplication matches the upgraded run_failed text against the rendered warning card
+  const warningItem = chatItemFromPhiTimelineEvent({
+    type: 'context_maintenance_notice',
+    runId: 'run-1',
+    noticeLevel: 'warning',
+    noticeText: deadEndMsg,
+    eventId: 'ev-dead-end'
+  })
+  assert.ok(warningItem)
+  assert.equal(findEquivalentErrorMessageIndex([warningItem], deadEndMsg, { runId: 'run-1' }), 0)
+})

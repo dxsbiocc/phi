@@ -271,6 +271,7 @@ function setRecordedFailure(
 function clearRecordedFailure(run: SessionEventPersistenceRun): void {
   delete run.recordedFailureMessage
   delete run.recordedFailureProviderError
+  run.recoverableTerminationFailure = false
 }
 
 function resetRecordedFailureToPolicyDenialOrClear(run: SessionEventPersistenceRun): void {
@@ -300,10 +301,13 @@ function persistCompactionEvent(
     deps,
     resetRecordedFailureToPolicyDenialOrClear,
     (targetRun, message) => {
+      const canReplaceGenericLengthFailure =
+        targetRun.recoverableTerminationFailure === true &&
+        targetRun.recordedFailureMessage === UNEXPECTED_LENGTH_TRUNCATION_MESSAGE
       if (
         !targetRun.cancelled &&
         !targetRun.stoppingPermanentProviderError &&
-        !targetRun.recordedFailureMessage
+        (!targetRun.recordedFailureMessage || canReplaceGenericLengthFailure)
       ) {
         setRecordedFailure(targetRun, message)
         targetRun.recoverableTerminationFailure = true
@@ -325,7 +329,7 @@ function reconcileSettledAssistantFailure(
     }
     return
   }
-  if (stopReason === 'length') {
+  if (stopReason === 'length' || stopReason === 'max_tokens') {
     if (!run.cancelled && !run.stoppingPermanentProviderError && !run.recordedFailureMessage) {
       setRecordedFailure(run, UNEXPECTED_LENGTH_TRUNCATION_MESSAGE)
       run.recoverableTerminationFailure = true

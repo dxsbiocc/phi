@@ -54,7 +54,7 @@ export const DEFAULT_THINKING_LOOP_OPTIONS: Required<ThinkingLoopDetectorOptions
   minSegmentsForRatioCheck: 24,
   minUniqueSegmentRatio: 0.5,
   minTailBytesForCompressionCheck: 12_000,
-  maxCompressionRatio: 0.18,
+  maxCompressionRatio: 0.08,
   maxPureThinkingChars: 160_000,
   preservedHeadChars: 900,
   preservedTailChars: 900
