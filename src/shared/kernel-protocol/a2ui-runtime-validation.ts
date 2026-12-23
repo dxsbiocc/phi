@@ -316,14 +316,13 @@ function parseTabsNode(
     ) {
       return {
         ok: false,
-        reason: formatUnexpectedA2UIKeysReason(
-          itemLoc,
-          'Tab item',
-          item,
-          TAB_ITEM_KEYS,
-          state.protoClean,
-          'Invalid Tab item (requires id, label, children)'
-        )
+        reason: formatUnexpectedA2UIKeysReason(itemLoc, {
+          subject: 'Tab item',
+          raw: item,
+          allowed: TAB_ITEM_KEYS,
+          protoClean: state.protoClean,
+          fallback: 'Invalid Tab item (requires id, label, children)'
+        })
       }
     }
     if (seenTabIds[item.id]) {
@@ -353,12 +352,12 @@ function recordParsedVisibleWhen(
   return null
 }
 
-function parseA2UINodeTree(
+function validateA2UINodeEnvelope(
   raw: unknown,
   depth: number,
   state: A2UITreeAuditState,
   loc: string
-): A2UINodeParseResult {
+): { ok: true; record: Record<string, unknown>; nodeType: string } | { ok: false; reason: string } {
   state.nodeCount += 1
   if (state.nodeCount > A2UI_MAX_NODES) {
     return {
@@ -390,25 +389,36 @@ function parseA2UINodeTree(
   if (!hasStrictPlainKeys(raw, allowedKeys, state.protoClean)) {
     return {
       ok: false,
-      reason: formatUnexpectedA2UIKeysReason(
-        loc,
-        nodeType,
+      reason: formatUnexpectedA2UIKeysReason(loc, {
+        subject: nodeType,
         raw,
-        allowedKeys,
-        state.protoClean,
-        'Unknown component type or unexpected properties'
-      )
+        allowed: allowedKeys,
+        protoClean: state.protoClean,
+        fallback: 'Unknown component type or unexpected properties'
+      })
     }
   }
-  const visRes = readOptionalVisibleWhen(raw, loc, state.protoClean)
-  if (!visRes.ok) return visRes
-  const visErr = recordParsedVisibleWhen(raw, visRes.value, state, loc)
-  if (visErr) return { ok: false, reason: visErr }
-  if (raw.type === 'Stack') return parseStackNode(raw, visRes.value, depth, state, loc)
-  if (raw.type === 'Section') return parseSectionNode(raw, visRes.value, depth, state, loc)
-  if (raw.type === 'Tabs') return parseTabsNode(raw, visRes.value, depth, state, loc)
+  return { ok: true, record: raw, nodeType }
+}
 
-  const leafRes = dispatchA2UILeafNode(raw, visRes.value, loc, state.protoClean)
+function parseA2UINodeTree(
+  raw: unknown,
+  depth: number,
+  state: A2UITreeAuditState,
+  loc: string
+): A2UINodeParseResult {
+  const env = validateA2UINodeEnvelope(raw, depth, state, loc)
+  if (!env.ok) return env
+  const { record, nodeType } = env
+  const visRes = readOptionalVisibleWhen(record, loc, state.protoClean)
+  if (!visRes.ok) return visRes
+  const visErr = recordParsedVisibleWhen(record, visRes.value, state, loc)
+  if (visErr) return { ok: false, reason: visErr }
+  if (nodeType === 'Stack') return parseStackNode(record, visRes.value, depth, state, loc)
+  if (nodeType === 'Section') return parseSectionNode(record, visRes.value, depth, state, loc)
+  if (nodeType === 'Tabs') return parseTabsNode(record, visRes.value, depth, state, loc)
+
+  const leafRes = dispatchA2UILeafNode(record, visRes.value, loc, state.protoClean)
   if (!leafRes.ok) return leafRes
   const auditErr = registerAuditNode(leafRes.node, state, loc)
   return auditErr ? { ok: false, reason: auditErr } : leafRes
@@ -504,14 +514,13 @@ export function parseA2UISurfacePayload(
   if (!hasStrictPlainKeys(raw, SURFACE_KEYS, protoClean)) {
     return {
       ok: false,
-      reason: formatUnexpectedA2UIKeysReason(
-        'root',
-        'A2UI surface',
+      reason: formatUnexpectedA2UIKeysReason('root', {
+        subject: 'A2UI surface',
         raw,
-        SURFACE_KEYS,
+        allowed: SURFACE_KEYS,
         protoClean,
-        'Invalid A2UI surface object or unexpected properties'
-      )
+        fallback: 'Invalid A2UI surface object or unexpected properties'
+      })
     }
   }
   const headerErr = checkSurfaceHeaderFields(raw)

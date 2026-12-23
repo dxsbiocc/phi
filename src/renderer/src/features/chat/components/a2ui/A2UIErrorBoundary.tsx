@@ -110,7 +110,10 @@ const DegradedFallbackHeader = memo(function DegradedFallbackHeader({
 }): React.JSX.Element {
   return (
     <Box sx={FALLBACK_HEADER_SX}>
-      <Typography variant="subtitle2" sx={{ fontWeight: 700, flex: 1, minWidth: 0, lineHeight: 1.4 }}>
+      <Typography
+        variant="subtitle2"
+        sx={{ fontWeight: 700, flex: 1, minWidth: 0, lineHeight: 1.4 }}
+      >
         {title}
       </Typography>
       <LabeledIconButton

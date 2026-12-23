@@ -69,19 +69,21 @@ export function collectUnexpectedA2UIKeys(
 
 export function formatUnexpectedA2UIKeysReason(
   loc: string,
-  subject: string,
-  raw: unknown,
-  allowed: ReadonlySet<string>,
-  protoClean: boolean,
-  fallback: string
+  opts: {
+    subject: string
+    raw: unknown
+    allowed: ReadonlySet<string>
+    protoClean: boolean
+    fallback: string
+  }
 ): string {
-  if (isPlainA2UIRecord(raw)) {
-    const badKeys = collectUnexpectedA2UIKeys(raw, allowed, protoClean)
+  if (isPlainA2UIRecord(opts.raw)) {
+    const badKeys = collectUnexpectedA2UIKeys(opts.raw, opts.allowed, opts.protoClean)
     if (badKeys.length > 0) {
-      return `${loc}: Unexpected property "${badKeys.join('", "')}" on ${subject} (allowed: ${[...allowed].join(', ')})`
+      return `${loc}: Unexpected property "${badKeys.join('", "')}" on ${opts.subject} (allowed: ${[...opts.allowed].join(', ')})`
     }
   }
-  return `${loc}: ${fallback}`
+  return `${loc}: ${opts.fallback}`
 }
 
 export function hasStrictPlainKeys(
@@ -200,14 +202,13 @@ function parseOptionsList(
     if (!opt) {
       return {
         ok: false,
-        reason: formatUnexpectedA2UIKeysReason(
-          `${loc}.options.${idx}`,
-          'select option',
-          raw[idx],
-          OPTION_KEYS,
+        reason: formatUnexpectedA2UIKeysReason(`${loc}.options.${idx}`, {
+          subject: 'select option',
+          raw: raw[idx],
+          allowed: OPTION_KEYS,
           protoClean,
-          'Invalid select option (requires non-empty string value and label)'
-        )
+          fallback: 'Invalid select option (requires non-empty string value and label)'
+        })
       }
     }
     if (seen[opt.value]) {
@@ -255,14 +256,13 @@ function parseTableColumns(
     if (!col) {
       return {
         ok: false,
-        reason: formatUnexpectedA2UIKeysReason(
-          `${loc}.columns.${idx}`,
-          'table column',
-          raw[idx],
-          COLUMN_KEYS,
+        reason: formatUnexpectedA2UIKeysReason(`${loc}.columns.${idx}`, {
+          subject: 'table column',
+          raw: raw[idx],
+          allowed: COLUMN_KEYS,
           protoClean,
-          'Invalid table column (requires safe key and non-empty label)'
-        )
+          fallback: 'Invalid table column (requires safe key and non-empty label)'
+        })
       }
     }
     if (colLookup[col.key]) {

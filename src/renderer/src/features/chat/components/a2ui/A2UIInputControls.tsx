@@ -456,7 +456,11 @@ export const A2UICheckboxGroupControl = memo(function A2UICheckboxGroupControl({
                     />
                   }
                   label={<A2UIOptionCardLabel option={opt} />}
-                  sx={{ alignItems: opt.description ? 'flex-start' : 'center', m: 0, width: '100%' }}
+                  sx={{
+                    alignItems: opt.description ? 'flex-start' : 'center',
+                    m: 0,
+                    width: '100%'
+                  }}
                 />
               </A2UIOptionCardBox>
             )
@@ -511,7 +515,11 @@ export const A2UISwitchControl = memo(function A2UISwitchControl({
               {node.label}
             </Typography>
             {node.helperText ? (
-              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.15 }}>
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ display: 'block', mt: 0.15 }}
+              >
                 {node.helperText}
               </Typography>
             ) : null}

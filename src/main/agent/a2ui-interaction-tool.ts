@@ -229,7 +229,11 @@ function normalizeA2UINodeInput(
 const MAX_STRINGIFIED_OBJECT_CHARS = 256 * 1024
 
 export function unwrapA2UIJsonObjectString(value: unknown): unknown {
-  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_STRINGIFIED_OBJECT_CHARS) {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > MAX_STRINGIFIED_OBJECT_CHARS
+  ) {
     return value
   }
   const trimmed = value.trim()

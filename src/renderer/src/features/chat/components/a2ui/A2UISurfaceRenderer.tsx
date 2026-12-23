@@ -89,6 +89,7 @@ const ACTION_BUTTON_SX = {
   textTransform: 'none',
   fontWeight: 600
 } as const
+const COL_ACTION_BUTTON_SX = { ...ACTION_BUTTON_SX, alignSelf: 'flex-start' } as const
 
 export type A2UISurfaceRendererProps = {
   root: A2UINode
@@ -208,7 +209,7 @@ const A2UIButtonPrimitive = memo(function A2UIButtonPrimitive({
       size="small"
       disabled={submitting}
       variant={node.variant === 'secondary' ? 'outlined' : 'contained'}
-      sx={inRow ? ACTION_BUTTON_SX : { ...ACTION_BUTTON_SX, alignSelf: 'flex-start' }}
+      sx={inRow ? ACTION_BUTTON_SX : COL_ACTION_BUTTON_SX}
       onClick={() => {
         if (!submitting) onAction?.(node)
       }}
@@ -277,7 +278,11 @@ function A2UISectionPrimitive({
             {node.title}
           </Typography>
           {node.description ? (
-            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25 }}>
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ display: 'block', mt: 0.25 }}
+            >
               {node.description}
             </Typography>
           ) : null}

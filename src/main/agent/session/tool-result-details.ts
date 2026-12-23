@@ -286,10 +286,7 @@ function matchesRedactedArgsEntry(
   )
 }
 
-function sanitizeRawRootArg(
-  rawRoot: unknown,
-  sensitivePaths: string[]
-): unknown {
+function sanitizeRawRootArg(rawRoot: unknown, sensitivePaths: string[]): unknown {
   if (rawRoot === undefined) return undefined
   if (typeof rawRoot === 'string') {
     const unwrapped = unwrapA2UIJsonObjectString(rawRoot)
