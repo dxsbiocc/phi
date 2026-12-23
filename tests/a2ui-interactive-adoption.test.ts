@@ -5734,6 +5734,45 @@ test('Suite 14.4: local/small-model JSON-stringified root/dataModel unwrapping &
   })
   assert.equal(badSurfacePropRes.ok, false)
   if (!badSurfacePropRes.ok) {
-    assert.match(badSurfacePropRes.reason, /Unexpected surface property "version"/)
+    assert.match(badSurfacePropRes.reason, /Unexpected property "version" on A2UI surface/)
   }
+
+  const badTabKeyRes = parseA2UISurfacePayload({
+    title: 'Bad Tab',
+    root: {
+      type: 'Tabs',
+      items: [{ id: 't1', title: 'Wrong Key', children: [{ type: 'Switch', bindPath: 'a', label: 'A' }] }]
+    }
+  })
+  assert.equal(badTabKeyRes.ok, false)
+  if (!badTabKeyRes.ok) {
+    assert.match(badTabKeyRes.reason, /Unexpected property "title" on Tab item/)
+  }
+
+  // 4. Persistence redaction parity: stringified root/dataModel with secrets are scrubbed before messages.jsonl
+  const stringifiedSecretArgs = {
+    title: 'Auth Setup',
+    dataModel: JSON.stringify({
+      customField: 'plain-secret-value-not-matching-prefix',
+      apiKey: 'another-secret-val'
+    }),
+    root: JSON.stringify({
+      type: 'Stack',
+      children: [
+        { type: 'TextField', bindPath: 'customField', label: 'Database Password' },
+        { type: 'TextField', bindPath: 'apiKey', label: 'API Key' }
+      ]
+    })
+  }
+  const redactedArgs = toolArgsForPersistence('ask_user_form', stringifiedSecretArgs) as Record<
+    string,
+    unknown
+  >
+  const redactedJson = JSON.stringify(redactedArgs)
+  assert.equal(redactedJson.includes('plain-secret-value-not-matching-prefix'), false)
+  assert.equal(redactedJson.includes('another-secret-val'), false)
+  assert.deepEqual(redactedArgs.dataModel, {
+    customField: '[redacted]',
+    apiKey: '[redacted]'
+  })
 })

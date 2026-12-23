@@ -11,7 +11,8 @@ import {
 } from '../../../shared/a2uiTypes'
 import { isRecord } from '../../../shared/guards'
 import { uiBlocksDetailsSchema, type UiBlocksDetails } from '../../../shared/uiBlockTypes'
-import { ASK_USER_FORM_TOOL_NAME } from '../a2ui-interaction-tool'
+import { ASK_USER_FORM_TOOL_NAME, unwrapA2UIJsonObjectString } from '../a2ui-interaction-tool'
+import { redactSensitiveText } from '../redaction'
 import {
   cloneOwnCleanKeysBefore,
   isSensitiveA2UIField,
@@ -285,19 +286,46 @@ function matchesRedactedArgsEntry(
   )
 }
 
+function sanitizeRawRootArg(
+  rawRoot: unknown,
+  sensitivePaths: string[]
+): unknown {
+  if (rawRoot === undefined) return undefined
+  if (typeof rawRoot === 'string') {
+    const unwrapped = unwrapA2UIJsonObjectString(rawRoot)
+    if (unwrapped !== rawRoot) {
+      return sanitizeNodeTreeAndCollectSensitivePaths(unwrapped, 1, [], sensitivePaths)
+    }
+    return redactSensitiveText(rawRoot)
+  }
+  return sanitizeNodeTreeAndCollectSensitivePaths(rawRoot, 1, [], sensitivePaths)
+}
+
+function sanitizeRawDataModelArg(
+  rawDataModel: unknown,
+  sensitivePaths: readonly string[]
+): unknown {
+  if (typeof rawDataModel === 'string') {
+    const unwrapped = unwrapA2UIJsonObjectString(rawDataModel)
+    if (unwrapped !== rawDataModel) {
+      return sanitizeSurfaceDataModel(unwrapped, sensitivePaths) ?? unwrapped
+    }
+    const scrubbed = redactSensitiveText(rawDataModel)
+    return scrubbed === rawDataModel ? undefined : scrubbed
+  }
+  return sanitizeSurfaceDataModel(rawDataModel, sensitivePaths)
+}
+
 function computeRedactedFormArgs(args: Record<string, unknown>): Record<string, unknown> {
   const sensitivePaths: string[] = []
-  const nextRoot =
-    args.root !== undefined
-      ? sanitizeNodeTreeAndCollectSensitivePaths(args.root, 1, [], sensitivePaths)
-      : args.root
+  const nextRoot = sanitizeRawRootArg(args.root, sensitivePaths)
   const nextTitle =
     typeof args.title === 'string' ? redactAndClampChromeText(args.title) : args.title
   const nextDesc =
     typeof args.description === 'string'
       ? redactAndClampChromeText(args.description)
       : args.description
-  const nextModel = sanitizeSurfaceDataModel(args.dataModel, sensitivePaths)
+  const nextModel = sanitizeRawDataModelArg(args.dataModel, sensitivePaths)
   if (
     nextModel === undefined &&
     nextRoot === args.root &&

@@ -172,13 +172,15 @@ const A2UITextPrimitive = memo(function A2UITextPrimitive({
 })
 
 const A2UIBadgePrimitive = memo(function A2UIBadgePrimitive({
-  node
+  node,
+  inRow
 }: {
   node: A2UIBadgeNode
+  inRow: boolean
 }): React.JSX.Element {
   const status = node.status ?? 'neutral'
   return (
-    <Box sx={{ display: 'inline-flex', alignSelf: 'center' }}>
+    <Box sx={{ display: 'inline-flex', alignSelf: inRow ? 'center' : 'flex-start' }}>
       <Chip
         size="small"
         label={node.label}
@@ -192,10 +194,12 @@ const A2UIBadgePrimitive = memo(function A2UIBadgePrimitive({
 
 const A2UIButtonPrimitive = memo(function A2UIButtonPrimitive({
   node,
+  inRow,
   submitting,
   onAction
 }: {
   node: A2UIButtonNode
+  inRow: boolean
   submitting: boolean
   onAction?: (button: A2UIButtonNode) => void
 }): React.JSX.Element {
@@ -204,7 +208,7 @@ const A2UIButtonPrimitive = memo(function A2UIButtonPrimitive({
       size="small"
       disabled={submitting}
       variant={node.variant === 'secondary' ? 'outlined' : 'contained'}
-      sx={ACTION_BUTTON_SX}
+      sx={inRow ? ACTION_BUTTON_SX : { ...ACTION_BUTTON_SX, alignSelf: 'flex-start' }}
       onClick={() => {
         if (!submitting) onAction?.(node)
       }}
@@ -529,13 +533,14 @@ function renderA2UINode(
     case 'Text':
       return <A2UITextPrimitive key={nodeKey} node={node} />
     case 'Badge':
-      return <A2UIBadgePrimitive key={nodeKey} node={node} />
+      return <A2UIBadgePrimitive key={nodeKey} node={node} inRow={parentIsRow} />
     case 'Button':
       if (ctx.mode === 'readonly') return null
       return (
         <A2UIButtonPrimitive
           key={nodeKey}
           node={node}
+          inRow={parentIsRow}
           submitting={ctx.submitting}
           onAction={ctx.onAction}
         />

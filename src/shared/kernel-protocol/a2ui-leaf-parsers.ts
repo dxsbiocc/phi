@@ -49,6 +49,41 @@ export function omitUndefinedFields<T extends Record<string, unknown>>(obj: T): 
   return clean as T
 }
 
+export function collectUnexpectedA2UIKeys(
+  rec: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  protoClean: boolean
+): string[] {
+  const unexpected: string[] = []
+  const skipHasOwn = protoClean || Object.getPrototypeOf(rec) === null
+  for (const key in rec) {
+    if (!skipHasOwn && !Object.hasOwn(rec, key)) continue
+    if (isForbiddenA2UIKey(key) || !allowed.has(key)) {
+      const clean = key.replace(/[\0\r\n]/gu, ' ')
+      unexpected.push(clean.length > 32 ? `${clean.slice(0, 32)}…` : clean)
+      if (unexpected.length >= 4) break
+    }
+  }
+  return unexpected
+}
+
+export function formatUnexpectedA2UIKeysReason(
+  loc: string,
+  subject: string,
+  raw: unknown,
+  allowed: ReadonlySet<string>,
+  protoClean: boolean,
+  fallback: string
+): string {
+  if (isPlainA2UIRecord(raw)) {
+    const badKeys = collectUnexpectedA2UIKeys(raw, allowed, protoClean)
+    if (badKeys.length > 0) {
+      return `${loc}: Unexpected property "${badKeys.join('", "')}" on ${subject} (allowed: ${[...allowed].join(', ')})`
+    }
+  }
+  return `${loc}: ${fallback}`
+}
+
 export function hasStrictPlainKeys(
   value: unknown,
   allowed: ReadonlySet<string>,
@@ -162,7 +197,19 @@ function parseOptionsList(
   const options = new Array<A2UISelectOption>(raw.length)
   for (let idx = 0; idx < raw.length; idx += 1) {
     const opt = parseSingleOption(raw[idx], protoClean)
-    if (!opt) return { ok: false, reason: `${loc}.options.${idx}: Invalid select option` }
+    if (!opt) {
+      return {
+        ok: false,
+        reason: formatUnexpectedA2UIKeysReason(
+          `${loc}.options.${idx}`,
+          'select option',
+          raw[idx],
+          OPTION_KEYS,
+          protoClean,
+          'Invalid select option (requires non-empty string value and label)'
+        )
+      }
+    }
     if (seen[opt.value]) {
       return { ok: false, reason: `${loc}.options.${idx}.value: Duplicate option "${opt.value}"` }
     }
@@ -205,7 +252,19 @@ function parseTableColumns(
   const columns = new Array<A2UITableColumn>(raw.length)
   for (let idx = 0; idx < raw.length; idx += 1) {
     const col = parseSingleColumn(raw[idx], protoClean)
-    if (!col) return { ok: false, reason: `${loc}.columns.${idx}: Invalid table column` }
+    if (!col) {
+      return {
+        ok: false,
+        reason: formatUnexpectedA2UIKeysReason(
+          `${loc}.columns.${idx}`,
+          'table column',
+          raw[idx],
+          COLUMN_KEYS,
+          protoClean,
+          'Invalid table column (requires safe key and non-empty label)'
+        )
+      }
+    }
     if (colLookup[col.key]) {
       return { ok: false, reason: `${loc}.columns.${idx}.key: Duplicate column key "${col.key}"` }
     }

@@ -228,7 +228,7 @@ function normalizeA2UINodeInput(
 
 const MAX_STRINGIFIED_OBJECT_CHARS = 256 * 1024
 
-function unwrapJsonObjectString(value: unknown): unknown {
+export function unwrapA2UIJsonObjectString(value: unknown): unknown {
   if (typeof value !== 'string' || value.length === 0 || value.length > MAX_STRINGIFIED_OBJECT_CHARS) {
     return value
   }
@@ -255,13 +255,14 @@ export function normalizeA2UIToolInput(raw: unknown): unknown {
   const ensureCopy = (): Record<string, unknown> => (out === raw ? (out = { ...out }) : out)
 
   if (typeof out.dataModel === 'string') {
-    const unwrappedDataModel = unwrapJsonObjectString(out.dataModel)
+    const unwrappedDataModel = unwrapA2UIJsonObjectString(out.dataModel)
     if (unwrappedDataModel !== out.dataModel) {
       ensureCopy().dataModel = unwrappedDataModel
     }
   }
   if (out.root === undefined) return out
-  const unwrappedRoot = typeof out.root === 'string' ? unwrapJsonObjectString(out.root) : out.root
+  const unwrappedRoot =
+    typeof out.root === 'string' ? unwrapA2UIJsonObjectString(out.root) : out.root
   const nextRoot = normalizeA2UINodeInput(unwrappedRoot, 1, [], protoClean)
   if (nextRoot === out.root) return out
   ensureCopy().root = nextRoot

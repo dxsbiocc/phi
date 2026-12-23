@@ -4,7 +4,6 @@ import {
   A2UI_MAX_DEPTH,
   A2UI_MAX_NODES,
   A2UI_MAX_TABS,
-  isForbiddenA2UIKey,
   isObjectProtoEnumerablyClean,
   isPlainA2UIRecord,
   isSafeA2UIIdentifier,
@@ -27,6 +26,7 @@ import {
 } from './a2ui-data-parsers'
 import {
   dispatchA2UILeafNode,
+  formatUnexpectedA2UIKeysReason,
   hasStrictPlainKeys,
   isOptBool,
   isOptEnum,
@@ -314,7 +314,17 @@ function parseTabsNode(
       !isSafeA2UIIdentifier(item.id) ||
       !isSafeA2UIText(item.label, true)
     ) {
-      return { ok: false, reason: `${itemLoc}: Invalid Tab item` }
+      return {
+        ok: false,
+        reason: formatUnexpectedA2UIKeysReason(
+          itemLoc,
+          'Tab item',
+          item,
+          TAB_ITEM_KEYS,
+          state.protoClean,
+          'Invalid Tab item (requires id, label, children)'
+        )
+      }
     }
     if (seenTabIds[item.id]) {
       return { ok: false, reason: `${itemLoc}.id: Duplicate tab id "${item.id}"` }
@@ -341,23 +351,6 @@ function recordParsedVisibleWhen(
   }
   state.visibleWhenRefs.push({ path: vis.path, loc: `${loc}.visibleWhen.path` })
   return null
-}
-
-function collectUnexpectedKeys(
-  rec: Record<string, unknown>,
-  allowed: ReadonlySet<string>,
-  protoClean: boolean
-): string[] {
-  const unexpected: string[] = []
-  const skipHasOwn = protoClean || Object.getPrototypeOf(rec) === null
-  for (const key in rec) {
-    if (!skipHasOwn && !Object.hasOwn(rec, key)) continue
-    if (isForbiddenA2UIKey(key) || !allowed.has(key)) {
-      unexpected.push(key.length > 32 ? `${key.slice(0, 32)}…` : key)
-      if (unexpected.length >= 4) break
-    }
-  }
-  return unexpected
 }
 
 function parseA2UINodeTree(
@@ -387,17 +380,24 @@ function parseA2UINodeTree(
     ? NODE_ALLOWED_KEYS[nodeType]
     : undefined
   if (!allowedKeys) {
-    const safeType = nodeType.length > 32 ? `${nodeType.slice(0, 32)}…` : nodeType
+    const cleanType = nodeType.replace(/[\0\r\n]/gu, ' ')
+    const safeType = cleanType.length > 32 ? `${cleanType.slice(0, 32)}…` : cleanType
     return {
       ok: false,
       reason: `${loc}: Unknown component type "${safeType}" (allowed: ${A2UI_COMPONENT_TYPES.join(', ')})`
     }
   }
   if (!hasStrictPlainKeys(raw, allowedKeys, state.protoClean)) {
-    const badKeys = collectUnexpectedKeys(raw, allowedKeys, state.protoClean)
     return {
       ok: false,
-      reason: `${loc}: Unexpected property "${badKeys.join('", "')}" on ${nodeType} (allowed: ${[...allowedKeys].join(', ')})`
+      reason: formatUnexpectedA2UIKeysReason(
+        loc,
+        nodeType,
+        raw,
+        allowedKeys,
+        state.protoClean,
+        'Unknown component type or unexpected properties'
+      )
     }
   }
   const visRes = readOptionalVisibleWhen(raw, loc, state.protoClean)
@@ -502,16 +502,17 @@ export function parseA2UISurfacePayload(
 ): { ok: true; data: A2UISurfacePayload } | { ok: false; reason: string } {
   const protoClean = isObjectProtoEnumerablyClean()
   if (!hasStrictPlainKeys(raw, SURFACE_KEYS, protoClean)) {
-    if (isPlainA2UIRecord(raw)) {
-      const badKeys = collectUnexpectedKeys(raw, SURFACE_KEYS, protoClean)
-      if (badKeys.length > 0) {
-        return {
-          ok: false,
-          reason: `root: Unexpected surface property "${badKeys.join('", "')}" (allowed: title, description, root, dataModel)`
-        }
-      }
+    return {
+      ok: false,
+      reason: formatUnexpectedA2UIKeysReason(
+        'root',
+        'A2UI surface',
+        raw,
+        SURFACE_KEYS,
+        protoClean,
+        'Invalid A2UI surface object or unexpected properties'
+      )
     }
-    return { ok: false, reason: 'root: Invalid A2UI surface object or unexpected properties' }
   }
   const headerErr = checkSurfaceHeaderFields(raw)
   if (headerErr) return { ok: false, reason: headerErr }
