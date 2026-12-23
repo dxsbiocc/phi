@@ -203,6 +203,56 @@ export function removePendingUserInteraction(requestId: string): string[] {
   )
 }
 
+function findScopedRequestById<T extends { requestId: string }>(
+  pendingMap: ReadonlyMap<string, T>,
+  queuedMap: ReadonlyMap<string, readonly T[]>,
+  requestId: string
+): T | undefined {
+  for (const req of pendingMap.values()) {
+    if (req.requestId === requestId) return req
+  }
+  for (const list of queuedMap.values()) {
+    const found = list.find((item) => item.requestId === requestId)
+    if (found) return found
+  }
+  return undefined
+}
+
+export function findPendingApprovalById(requestId: string): ToolApprovalRequest | undefined {
+  return findScopedRequestById(pendingApprovalsBySession, queuedApprovalsBySession, requestId)
+}
+
+export function findPendingUserInteractionById(
+  requestId: string
+): AgentUserInteractionRequest | undefined {
+  return findScopedRequestById(
+    pendingUserInteractionsBySession,
+    queuedUserInteractionsBySession,
+    requestId
+  )
+}
+
+export function resolveAnsweredRequestProjectId(
+  matchedReq: { sessionId?: string; sessionPath?: string } | undefined,
+  affectedKeys: readonly string[],
+  active: { stateKey: string | null; projectId: string | null },
+  lookupProjectId: (input: {
+    phiSessionId?: string | null
+    sessionPath?: string | null
+  }) => string | null
+): string | null {
+  if (matchedReq) {
+    const resolved = lookupProjectId({
+      phiSessionId: matchedReq.sessionId,
+      sessionPath: matchedReq.sessionPath
+    })
+    if (resolved) return resolved
+  }
+  const touchesActive =
+    !matchedReq || (active.stateKey !== null && affectedKeys.includes(active.stateKey))
+  return touchesActive ? active.projectId : null
+}
+
 export function clearPendingUserInteractions(): string[] {
   clearCachedA2UIDrafts()
   return clearScopedPendingRequests(

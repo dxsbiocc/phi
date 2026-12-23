@@ -5,6 +5,7 @@ import {
   getA2UIValueAtPath,
   isForbiddenA2UIKey,
   isSafeA2UIPath,
+  mapA2UICowList,
   setA2UIValueAtPath,
   type A2UIDataModel,
   type A2UIReceiptDetails,
@@ -69,16 +70,7 @@ export function redactAndClampChromeText(val: string): string {
   return scrubbed.length > MAX_TEXT_LENGTH ? scrubbed.slice(0, MAX_TEXT_LENGTH) : scrubbed
 }
 
-export function mapCowList<T>(items: readonly T[], mapper: (item: T) => T): readonly T[] {
-  let copy: T[] | null = null
-  for (let idx = 0; idx < items.length; idx += 1) {
-    const item = items[idx]!
-    const next = mapper(item)
-    if (next !== item) copy ??= items.slice(0, idx)
-    if (copy) copy.push(next)
-  }
-  return copy ?? items
-}
+export const mapCowList = mapA2UICowList
 
 export function cloneOwnCleanKeysBefore(
   source: Record<string, unknown>,
@@ -282,6 +274,7 @@ function applyReceiptSensitiveReplacements(
 function isCleanModelJsonFast(modelJson: string, sensitivePaths: readonly string[]): boolean {
   return (
     sensitivePaths.length === 0 &&
+    !modelJson.includes('\\') &&
     !mayContainCredentialKeyword(modelJson) &&
     !modelJson.includes('__') &&
     !modelJson.includes('prototype') &&

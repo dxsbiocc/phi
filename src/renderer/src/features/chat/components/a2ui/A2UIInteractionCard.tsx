@@ -21,7 +21,6 @@ import {
 import {
   EMPTY_A2UI_ERRORS,
   evaluateA2UIFormButtonAction,
-  getCompiledA2UIRootPlan,
   reduceA2UIFormDataChange,
   reduceA2UIViewSectionToggle,
   reduceA2UIViewTabChange,
@@ -29,7 +28,7 @@ import {
   resolveA2UIFooterSubmitStateWithEffectiveModel,
   resolveA2UIFormStateForRequest,
   resolveA2UIViewStateForRequest,
-  resolveVisibleA2UIDataModel,
+  resolveA2UIVisibilityEvalModel,
   splitA2UISurfaceDraft,
   validateA2UISurfaceForRenderer,
   type A2UIFooterSubmitState,
@@ -45,8 +44,6 @@ import {
   type A2UIRespondHandler
 } from './A2UIErrorBoundary'
 import { A2UISurfaceRenderer } from './A2UISurfaceRenderer'
-
-const EMPTY_STATIC_DATA_MODEL: A2UIDataModel = Object.freeze({})
 
 const INTERACTION_CARD_PAPER_SX = {
   width: '100%',
@@ -318,30 +315,23 @@ function useA2UIDerivedFooterAndModel(
   formState: A2UISurfaceFormState,
   viewState: A2UISurfaceViewState
 ): {
-  effectiveDataModel: ReturnType<typeof resolveVisibleA2UIDataModel>
+  effectiveDataModel: A2UIDataModel
   footerState: A2UIFooterSubmitState
   hasErrors: boolean
 } {
-  const plan = useMemo(() => getCompiledA2UIRootPlan(surface.root), [surface.root])
   const effectiveDataModel = useMemo(
-    () =>
-      !plan.hasAnyVisibleWhen && plan.numberTextFields.length === 0
-        ? formState.dataModel
-        : resolveVisibleA2UIDataModel(surface.root, formState.dataModel),
-    [plan, surface.root, formState.dataModel]
+    () => resolveA2UIVisibilityEvalModel(surface, formState.dataModel),
+    [surface, formState.dataModel]
   )
-  const footerEvalModel = plan.hasAnyVisibleWhen
-    ? effectiveDataModel
-    : (surface.dataModel ?? EMPTY_STATIC_DATA_MODEL)
   const footerState = useMemo(
     () =>
       resolveA2UIFooterSubmitStateWithEffectiveModel(
         surface,
-        footerEvalModel,
+        effectiveDataModel,
         viewState.activeTabsByKey,
         viewState.expandedSectionsByKey
       ),
-    [surface, footerEvalModel, viewState.activeTabsByKey, viewState.expandedSectionsByKey]
+    [surface, effectiveDataModel, viewState.activeTabsByKey, viewState.expandedSectionsByKey]
   )
   const hasErrors =
     formState.errorsByPath !== EMPTY_A2UI_ERRORS && Object.keys(formState.errorsByPath).length > 0

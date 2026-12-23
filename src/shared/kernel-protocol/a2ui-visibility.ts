@@ -10,6 +10,7 @@ import {
 } from './a2ui-compiled-plan'
 import {
   isForbiddenA2UIKey,
+  isObjectProtoEnumerablyClean,
   isPlainA2UIRecord,
   isSafeA2UIPath,
   type A2UIDataModel,
@@ -46,17 +47,29 @@ export function deleteA2UIValueAtPath(model: A2UIDataModel, path: string): A2UID
   return segs ? deleteAtA2UISegments(model, segs) : model
 }
 
-export function clonePlainA2UIDataModel(source: A2UIDataModel | undefined): A2UIDataModel {
-  if (!source || !isPlainA2UIRecord(source)) return {}
+function clonePlainA2UIDataModelInternal(
+  source: A2UIDataModel,
+  protoClean: boolean
+): A2UIDataModel {
   const copy: A2UIDataModel = {}
-  for (const key of Object.keys(source)) {
+  const skipHasOwn = protoClean || Object.getPrototypeOf(source) === null
+  for (const key in source) {
+    if (!skipHasOwn && !Object.hasOwn(source, key)) continue
     if (isForbiddenA2UIKey(key)) continue
     const val = source[key]
-    if (Array.isArray(val)) copy[key] = [...val]
-    else if (isPlainA2UIRecord(val)) copy[key] = clonePlainA2UIDataModel(val as A2UIDataModel)
-    else copy[key] = val
+    if (Array.isArray(val)) copy[key] = val.slice()
+    else if (isPlainA2UIRecord(val)) {
+      copy[key] = clonePlainA2UIDataModelInternal(val as A2UIDataModel, protoClean)
+    } else {
+      copy[key] = val
+    }
   }
   return copy
+}
+
+export function clonePlainA2UIDataModel(source: A2UIDataModel | undefined): A2UIDataModel {
+  if (!source || !isPlainA2UIRecord(source)) return {}
+  return clonePlainA2UIDataModelInternal(source, isObjectProtoEnumerablyClean())
 }
 
 export function hasA2UIPathDefined(model: A2UIDataModel | undefined, path: string): boolean {

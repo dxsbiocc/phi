@@ -28,7 +28,7 @@ import {
   formatA2UIFieldError,
   getCachedNodeAllowedSet,
   sanitizeAllowedA2UIStringList,
-  sortA2UISelectableRows,
+  sortA2UISelectableRowsReadonly,
   type A2UIFieldError,
   type A2UITableSortState
 } from '../../lib/a2uiModel'
@@ -109,8 +109,8 @@ function sortSelectableRows(
   rows: readonly A2UITableRow[],
   key: string,
   direction: TableSortDirection
-): A2UITableRow[] {
-  return sortA2UISelectableRows(rows, key, direction, getUiLocale())
+): readonly A2UITableRow[] {
+  return sortA2UISelectableRowsReadonly(rows, key, direction, getUiLocale())
 }
 
 const SelectableTableTitleBar = memo(function SelectableTableTitleBar({
@@ -242,7 +242,7 @@ const SelectableTableDataRow = memo(function SelectableTableDataRow({
   )
 })
 
-function SelectableTableBodyRows({
+const SelectableTableBodyRows = memo(function SelectableTableBodyRows({
   columns,
   rows,
   selectedSet,
@@ -293,7 +293,7 @@ function SelectableTableBodyRows({
       })}
     </TableBody>
   )
-}
+})
 
 type TableControllerInput = {
   node: A2UISelectableTableNode
@@ -443,6 +443,19 @@ function useSelectableTableController(
   }
 }
 
+function buildTablePaperSx(borderColor: 'error.main' | 'divider'): SxProps<Theme> {
+  return (theme) => ({
+    borderRadius: 1.5,
+    overflow: 'hidden',
+    borderColor,
+    backgroundImage: `linear-gradient(${tableHeadColor(theme)} ${TABLE_HEAD_HEIGHT - 1}px, ${theme.palette.divider} ${TABLE_HEAD_HEIGHT - 1}px ${TABLE_HEAD_HEIGHT}px, transparent ${TABLE_HEAD_HEIGHT}px)`,
+    backgroundRepeat: 'no-repeat'
+  })
+}
+
+const PAPER_DEFAULT_SX = buildTablePaperSx('divider')
+const PAPER_ERROR_SX = buildTablePaperSx('error.main')
+
 function SelectableTablePaperSurface({
   node,
   ctrl,
@@ -455,16 +468,7 @@ function SelectableTablePaperSurface({
   hasError: boolean
 }): React.JSX.Element {
   return (
-    <Paper
-      variant="outlined"
-      sx={(theme) => ({
-        borderRadius: 1.5,
-        overflow: 'hidden',
-        borderColor: hasError ? 'error.main' : 'divider',
-        backgroundImage: `linear-gradient(${tableHeadColor(theme)} ${TABLE_HEAD_HEIGHT - 1}px, ${theme.palette.divider} ${TABLE_HEAD_HEIGHT - 1}px ${TABLE_HEAD_HEIGHT}px, transparent ${TABLE_HEAD_HEIGHT}px)`,
-        backgroundRepeat: 'no-repeat'
-      })}
-    >
+    <Paper variant="outlined" sx={hasError ? PAPER_ERROR_SX : PAPER_DEFAULT_SX}>
       <TableContainer sx={TABLE_CONTAINER_SX}>
         <Table
           size="small"

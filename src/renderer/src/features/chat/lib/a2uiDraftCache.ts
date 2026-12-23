@@ -134,14 +134,13 @@ export function clearCachedA2UIDrafts(): void {
 }
 
 function sanitizePlainPreview(value: unknown, maxLen = 180): string {
-  if (typeof value !== 'string') return ''
-  return value
-    .slice(0, Math.max(maxLen * 8, 2048))
-    .replace(/\0/gu, '')
-    .replace(/<[^>]*>/gu, '')
-    .replace(/\s+/gu, ' ')
-    .trim()
-    .slice(0, maxLen)
+  if (typeof value !== 'string' || value.length === 0) return ''
+  let s =
+    value.length > Math.max(maxLen * 8, 2048) ? value.slice(0, Math.max(maxLen * 8, 2048)) : value
+  if (s.includes('\0')) s = s.replace(/\0/gu, '')
+  if (s.includes('<')) s = s.replace(/<[^>]*>/gu, '')
+  s = s.replace(/\s+/gu, ' ').trim()
+  return s.length > maxLen ? s.slice(0, maxLen) : s
 }
 
 function summarizeTableColumnsPreview(rec: Record<string, unknown>): string {

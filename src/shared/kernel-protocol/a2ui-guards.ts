@@ -171,6 +171,16 @@ export function isSafeA2UIIdentifier(id: string): boolean {
   return !hasColon || !DANGEROUS_SCHEME_RE.test(id)
 }
 
+export function isSafeA2UIPathSegment(key: string): boolean {
+  const len = key.length
+  if (len < 1 || len > 64 || !isAsciiAlphaOrUnderscore(key.charCodeAt(0))) return false
+  if ((len === 9 || len === 11) && isForbiddenA2UIKey(key)) return false
+  for (let idx = 1; idx < len; idx += 1) {
+    if (!isAsciiPathBodyChar(key.charCodeAt(idx))) return false
+  }
+  return true
+}
+
 export function isObjectProtoEnumerablyClean(): boolean {
   for (const _ in Object.prototype) return false
   return true
@@ -180,6 +190,17 @@ export function isPlainA2UIRecord(value: unknown): value is Record<string, unkno
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const proto = Object.getPrototypeOf(value)
   return proto === Object.prototype || proto === null
+}
+
+export function mapA2UICowList<T>(items: readonly T[], mapper: (item: T) => T): readonly T[] {
+  let copy: T[] | null = null
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const item = items[idx]!
+    const next = mapper(item)
+    if (next !== item) copy ??= items.slice(0, idx)
+    if (copy) copy.push(next)
+  }
+  return copy ?? items
 }
 
 export type A2UIScalarComparison = string | number | boolean

@@ -7,14 +7,13 @@ import {
   A2UI_MAX_TEXT_LENGTH,
   A2UI_MAX_USER_INPUT_LENGTH,
   containsForbiddenHtmlOrScript,
-  isForbiddenA2UIKey,
   isObjectProtoEnumerablyClean,
   isPlainA2UIRecord,
   isSafeA2UIIdentifier,
   isSafeA2UIPath,
+  isSafeA2UIPathSegment,
   isSafeA2UIText,
   isSafeA2UIUserText,
-  SAFE_PATH_SEGMENT_RE,
   type A2UIDataModel,
   type A2UIInteractionResult,
   type A2UIReceiptDetails,
@@ -96,7 +95,7 @@ function validateDataModelRecordInternal(
   const skipHasOwn = state.protoClean || Object.getPrototypeOf(value) === null
   for (const key in value) {
     if (!skipHasOwn && !Object.hasOwn(value, key)) continue
-    if (!SAFE_PATH_SEGMENT_RE.test(key) || isForbiddenA2UIKey(key)) {
+    if (!isSafeA2UIPathSegment(key)) {
       return `Invalid or forbidden key "${key}" in dataModel`
     }
     state.keyCount += 1

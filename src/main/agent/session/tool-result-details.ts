@@ -2,6 +2,7 @@ import {
   MAX_DEPTH,
   getA2UIValueAtPath,
   isForbiddenA2UIKey,
+  isObjectProtoEnumerablyClean,
   isSafeA2UIPath,
   parseA2UIReceiptDetailsStrict,
   setA2UIValueAtPath,
@@ -11,7 +12,6 @@ import {
 import { isRecord } from '../../../shared/guards'
 import { uiBlocksDetailsSchema, type UiBlocksDetails } from '../../../shared/uiBlockTypes'
 import { ASK_USER_FORM_TOOL_NAME } from '../a2ui-interaction-tool'
-import { redactSensitiveText } from '../redaction'
 import {
   cloneOwnCleanKeysBefore,
   isSensitiveA2UIField,
@@ -31,11 +31,6 @@ export type SanitizedSessionToolOutcome = {
   output: string
   sessionDetails?: SessionPersistedToolDetails
   liveResult?: Record<string, unknown>
-}
-
-function isObjectPrototypeClean(): boolean {
-  for (const _ in Object.prototype) return false
-  return true
 }
 
 function buildTableKeySensitivityLookup(columns: unknown): Record<string, boolean> {
@@ -102,7 +97,7 @@ function redactSingleTableRowFast(
 
 function redactSelectableTableRows(rows: readonly unknown[], columns: unknown): readonly unknown[] {
   const keySens = buildTableKeySensitivityLookup(columns)
-  const protoClean = isObjectPrototypeClean()
+  const protoClean = isObjectProtoEnumerablyClean()
   return mapCowList(rows, (item) => redactSingleTableRowFast(item, keySens, protoClean))
 }
 
@@ -296,9 +291,12 @@ function computeRedactedFormArgs(args: Record<string, unknown>): Record<string, 
     args.root !== undefined
       ? sanitizeNodeTreeAndCollectSensitivePaths(args.root, 1, [], sensitivePaths)
       : args.root
-  const nextTitle = typeof args.title === 'string' ? redactSensitiveText(args.title) : args.title
+  const nextTitle =
+    typeof args.title === 'string' ? redactAndClampChromeText(args.title) : args.title
   const nextDesc =
-    typeof args.description === 'string' ? redactSensitiveText(args.description) : args.description
+    typeof args.description === 'string'
+      ? redactAndClampChromeText(args.description)
+      : args.description
   const nextModel = sanitizeSurfaceDataModel(args.dataModel, sensitivePaths)
   if (
     nextModel === undefined &&

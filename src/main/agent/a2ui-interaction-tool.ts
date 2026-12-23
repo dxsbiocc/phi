@@ -8,11 +8,14 @@ import {
   MAX_TABLE_COLUMNS,
   MAX_TABLE_ROWS,
   MAX_TEXT_LENGTH,
-  a2uiInteractionResultSchema,
-  a2uiReceiptDetailsSchema,
-  a2uiSurfacePayloadSchema,
   isForbiddenA2UIKey,
+  isObjectProtoEnumerablyClean,
   isPlainA2UIRecord,
+  mapA2UICowList,
+  parseA2UIInteractionResultStrict,
+  parseA2UIReceiptDetailsStrict,
+  parseA2UISurfacePayload,
+  splitA2UIReasonIntoIssue,
   verifyAndCanonicalizeA2UIHostSubmission,
   type A2UIDataModel,
   type A2UIInteractionResult,
@@ -92,12 +95,14 @@ function hasNullOptionalKey(
 
 function stripNullOptionalKeys(
   rec: Record<string, unknown>,
-  optionalKeys: ReadonlySet<string>
+  optionalKeys: ReadonlySet<string>,
+  protoClean: boolean
 ): Record<string, unknown> {
   if (!hasNullOptionalKey(rec, optionalKeys)) return rec
   const out: Record<string, unknown> = {}
-  for (const key of Reflect.ownKeys(rec)) {
-    if (typeof key !== 'string') continue
+  const skipHasOwn = protoClean || Object.getPrototypeOf(rec) === null
+  for (const key in rec) {
+    if (!skipHasOwn && !Object.hasOwn(rec, key)) continue
     const val = rec[key]
     if (val === null && optionalKeys.has(key)) continue
     if (isForbiddenA2UIKey(key)) {
@@ -114,36 +119,36 @@ function stripNullOptionalKeys(
   return out
 }
 
-function mapCowSubItems<T>(items: readonly T[], mapper: (item: T) => T): readonly T[] {
-  let copy: T[] | null = null
-  for (let idx = 0; idx < items.length; idx += 1) {
-    const item = items[idx]!
-    const next = mapper(item)
-    if (next !== item) copy ??= items.slice(0, idx)
-    if (copy) copy.push(next)
-  }
-  return copy ?? items
-}
-
-function normalizeChromeSubItems(items: unknown, optionalKeys: ReadonlySet<string>): unknown {
+function normalizeChromeSubItems(
+  items: unknown,
+  optionalKeys: ReadonlySet<string>,
+  protoClean: boolean
+): unknown {
   if (!Array.isArray(items)) return items
-  return mapCowSubItems(items, (item) =>
-    isPlainA2UIRecord(item) ? stripNullOptionalKeys(item, optionalKeys) : item
+  return mapA2UICowList(items, (item) =>
+    isPlainA2UIRecord(item) ? stripNullOptionalKeys(item, optionalKeys, protoClean) : item
   )
 }
 
-function normalizeVisibleWhenInput(rawVis: unknown): unknown {
+function normalizeVisibleWhenInput(rawVis: unknown, protoClean: boolean): unknown {
   if (!isPlainA2UIRecord(rawVis)) return rawVis
   const hasActiveOperator = VISIBLE_WHEN_OPERATORS.some(
     (op) => Object.hasOwn(rawVis, op) && rawVis[op] !== null && rawVis[op] !== undefined
   )
-  return hasActiveOperator ? stripNullOptionalKeys(rawVis, VISIBLE_WHEN_OPERATOR_SET) : rawVis
+  return hasActiveOperator
+    ? stripNullOptionalKeys(rawVis, VISIBLE_WHEN_OPERATOR_SET, protoClean)
+    : rawVis
 }
 
-function normalizeTabItemInput(tab: unknown, depth: number, ancestors: object[]): unknown {
+function normalizeTabItemInput(
+  tab: unknown,
+  depth: number,
+  ancestors: object[],
+  protoClean: boolean
+): unknown {
   if (!isPlainA2UIRecord(tab) || !Array.isArray(tab.children)) return tab
-  const nextChildren = mapCowSubItems(tab.children, (child) =>
-    normalizeA2UINodeInput(child, depth + 1, ancestors)
+  const nextChildren = mapA2UICowList(tab.children, (child) =>
+    normalizeA2UINodeInput(child, depth + 1, ancestors, protoClean)
   )
   return nextChildren === tab.children ? tab : { ...tab, children: nextChildren }
 }
@@ -152,7 +157,8 @@ function applyNormalizedNodeCollections(
   source: Record<string, unknown>,
   initialOut: Record<string, unknown> | null,
   depth: number,
-  ancestors: object[]
+  ancestors: object[],
+  protoClean: boolean
 ): Record<string, unknown> {
   let out = initialOut
   const assignIfChanged = (key: string, nextVal: unknown): void => {
@@ -161,32 +167,45 @@ function applyNormalizedNodeCollections(
     out[key] = nextVal
   }
   if (source.visibleWhen !== undefined) {
-    assignIfChanged('visibleWhen', normalizeVisibleWhenInput(source.visibleWhen))
+    assignIfChanged('visibleWhen', normalizeVisibleWhenInput(source.visibleWhen, protoClean))
   }
   if (Array.isArray(source.children)) {
     assignIfChanged(
       'children',
-      mapCowSubItems(source.children, (child) =>
-        normalizeA2UINodeInput(child, depth + 1, ancestors)
+      mapA2UICowList(source.children, (child) =>
+        normalizeA2UINodeInput(child, depth + 1, ancestors, protoClean)
       )
     )
   }
   if (Array.isArray(source.items)) {
     assignIfChanged(
       'items',
-      mapCowSubItems(source.items, (tab) => normalizeTabItemInput(tab, depth, ancestors))
+      mapA2UICowList(source.items, (tab) =>
+        normalizeTabItemInput(tab, depth, ancestors, protoClean)
+      )
     )
   }
   if (Array.isArray(source.options)) {
-    assignIfChanged('options', normalizeChromeSubItems(source.options, OPTIONAL_OPTION_KEYS))
+    assignIfChanged(
+      'options',
+      normalizeChromeSubItems(source.options, OPTIONAL_OPTION_KEYS, protoClean)
+    )
   }
   if (Array.isArray(source.columns)) {
-    assignIfChanged('columns', normalizeChromeSubItems(source.columns, OPTIONAL_COLUMN_KEYS))
+    assignIfChanged(
+      'columns',
+      normalizeChromeSubItems(source.columns, OPTIONAL_COLUMN_KEYS, protoClean)
+    )
   }
   return out ?? source
 }
 
-function normalizeA2UINodeInput(rawNode: unknown, depth: number, ancestors: object[]): unknown {
+function normalizeA2UINodeInput(
+  rawNode: unknown,
+  depth: number,
+  ancestors: object[],
+  protoClean: boolean
+): unknown {
   if (!isPlainA2UIRecord(rawNode) || depth > MAX_DEPTH + 3 || ancestors.includes(rawNode)) {
     return rawNode
   }
@@ -194,12 +213,13 @@ function normalizeA2UINodeInput(rawNode: unknown, depth: number, ancestors: obje
   try {
     const optionalKeys =
       rawNode.type === 'Section' ? OPTIONAL_SECTION_CHROME_KEYS : OPTIONAL_NODE_CHROME_KEYS
-    const stripped = stripNullOptionalKeys(rawNode, optionalKeys)
+    const stripped = stripNullOptionalKeys(rawNode, optionalKeys, protoClean)
     return applyNormalizedNodeCollections(
       stripped,
       stripped === rawNode ? null : stripped,
       depth,
-      ancestors
+      ancestors,
+      protoClean
     )
   } finally {
     ancestors.pop()
@@ -212,9 +232,10 @@ function normalizeA2UINodeInput(rawNode: unknown, depth: number, ancestors: obje
  */
 export function normalizeA2UIToolInput(raw: unknown): unknown {
   if (!isPlainA2UIRecord(raw)) return raw
-  const stripped = stripNullOptionalKeys(raw, OPTIONAL_SURFACE_KEYS)
+  const protoClean = isObjectProtoEnumerablyClean()
+  const stripped = stripNullOptionalKeys(raw, OPTIONAL_SURFACE_KEYS, protoClean)
   if (stripped.root === undefined) return stripped
-  const nextRoot = normalizeA2UINodeInput(stripped.root, 1, [])
+  const nextRoot = normalizeA2UINodeInput(stripped.root, 1, [], protoClean)
   if (nextRoot === stripped.root) return stripped
   return stripped === raw ? { ...raw, root: nextRoot } : ((stripped.root = nextRoot), stripped)
 }
@@ -246,15 +267,14 @@ function buildValidatedReceipt(
     entries: input.entries,
     ...(input.fallbackText ? { fallbackText: input.fallbackText } : {})
   }
-  const parsed = a2uiReceiptDetailsSchema.safeParse(candidate)
-  return parsed.success
-    ? parsed.data
-    : {
-        kind: 'a2ui_receipt',
-        title: surface.title,
-        cancelled: false,
-        entries: []
-      }
+  return (
+    parseA2UIReceiptDetailsStrict(candidate) ?? {
+      kind: 'a2ui_receipt',
+      title: surface.title,
+      cancelled: false,
+      entries: []
+    }
+  )
 }
 
 function extractA2UIResult(raw: unknown): {
@@ -265,7 +285,7 @@ function extractA2UIResult(raw: unknown): {
   if (!isRecord(raw)) return { cancelled: true }
   const cancelled = raw.cancelled === true
   const parsedResult =
-    raw.a2uiResult !== undefined ? a2uiInteractionResultSchema.safeParse(raw.a2uiResult) : undefined
+    raw.a2uiResult !== undefined ? parseA2UIInteractionResultStrict(raw.a2uiResult) : undefined
   const cleanedGlobalNote =
     typeof raw.globalNote === 'string'
       ? raw.globalNote.replace(/\0/gu, '').trim().slice(0, MAX_FALLBACK_TEXT_LENGTH)
@@ -273,7 +293,7 @@ function extractA2UIResult(raw: unknown): {
   const globalNote = cleanedGlobalNote.length > 0 ? cleanedGlobalNote : undefined
   return {
     cancelled,
-    ...(parsedResult?.success ? { a2uiResult: parsedResult.data } : {}),
+    ...(parsedResult?.ok ? { a2uiResult: parsedResult.data } : {}),
     ...(globalNote ? { globalNote } : {})
   }
 }
@@ -416,11 +436,11 @@ export function buildAskUserFormCustomTool(
     async execute(_toolCallId, params) {
       try {
         const normalizedParams = normalizeA2UIToolInput(params)
-        const parsed = a2uiSurfacePayloadSchema.safeParse(normalizedParams)
-        if (!parsed.success) {
-          const issue = parsed.error.issues[0]
-          const location = issue && issue.path.length > 0 ? issue.path.join('.') : 'root'
-          const reason = issue ? issue.message : 'Schema validation failed'
+        const parsed = parseA2UISurfacePayload(normalizedParams)
+        if (!parsed.ok) {
+          const issue = splitA2UIReasonIntoIssue(parsed.reason)
+          const location = issue.path.length > 0 ? issue.path.join('.') : 'root'
+          const reason = issue.message || 'Schema validation failed'
           return buildToolResult(
             `Error: Invalid ask_user_form A2UI payload at "${location}": ${reason}. Fix the payload to match the 12-component A2UI catalog or fall back to ask_user_question.`,
             { cancelled: true, error: 'invalid_a2ui_payload' },

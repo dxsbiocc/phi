@@ -395,6 +395,13 @@ function renderBoundControl(
   }
 }
 
+const ROW_STACK_SX_TABLE = [
+  { flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-start' },
+  { flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end' },
+  { flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'flex-start' },
+  { flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'flex-end' }
+] as const
+
 function rowStackLayoutSx(
   node: A2UIStackNode,
   effectiveDataModel: A2UIDataModel,
@@ -411,11 +418,7 @@ function rowStackLayoutSx(
     if (child.type !== 'Button') allButtons = false
     if ('bindPath' in child) hasInputs = true
   }
-  return {
-    flexWrap: 'wrap',
-    alignItems: hasInputs ? 'flex-start' : 'center',
-    justifyContent: visibleCount > 0 && allButtons ? 'flex-end' : 'flex-start'
-  }
+  return ROW_STACK_SX_TABLE[(hasInputs ? 2 : 0) | (visibleCount > 0 && allButtons ? 1 : 0)]
 }
 
 function renderA2UIChildList(
@@ -520,7 +523,7 @@ function renderA2UINode(
   }
 }
 
-export function A2UISurfaceRenderer({
+export const A2UISurfaceRenderer = memo(function A2UISurfaceRenderer({
   root,
   dataModel,
   effectiveDataModel: precomputedEffectiveDataModel,
@@ -566,4 +569,4 @@ export function A2UISurfaceRenderer({
   }
 
   return <Box data-phi-a2ui-surface={mode}>{renderA2UINode(root, 'root', ctx, false)}</Box>
-}
+})

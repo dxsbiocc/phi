@@ -2,7 +2,9 @@ import {
   getAtA2UISegments,
   getCachedNodeAllowedSet,
   getCompiledA2UIRootPlan,
+  readCompiledControlValue,
   setAtA2UISegments,
+  setMutableA2UISegments,
   type CompiledBoundControl
 } from './a2ui-compiled-plan'
 import {
@@ -178,14 +180,11 @@ export function getCachedInitialSurfaceTemplate(surface: A2UISurfacePayload): A2
     return cached.template
   }
   const plan = getCompiledA2UIRootPlan(surface.root)
-  let model = clonePlainA2UIDataModel(surface.dataModel)
+  const model = clonePlainA2UIDataModel(surface.dataModel)
   for (let idx = 0; idx < plan.controls.length; idx += 1) {
     const ctrl = plan.controls[idx]!
-    const normalized = normalizeInitialCompiledControl(
-      ctrl,
-      getAtA2UISegments(model, ctrl.segments)
-    )
-    model = setAtA2UISegments(model, ctrl.segments, normalized)
+    const normalized = normalizeInitialCompiledControl(ctrl, readCompiledControlValue(ctrl, model))
+    setMutableA2UISegments(model, ctrl.segments, normalized)
   }
   INITIAL_SURFACE_MODEL_CACHE.set(surface, {
     rawDataModelRef: surface.dataModel,

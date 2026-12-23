@@ -55,7 +55,10 @@ import {
   clearPendingApprovals,
   clearPendingRequestsForSession,
   clearPendingUserInteractions,
+  findPendingApprovalById,
+  findPendingUserInteractionById,
   hasPendingOrQueuedSessionRequest,
+  resolveAnsweredRequestProjectId,
   pendingApprovalsBySession,
   pendingUserInteractionsBySession,
   queuedApprovalsBySession,
@@ -226,10 +229,7 @@ function sameSessionSummary(left: SessionSummary, right: SessionSummary): boolea
     leftCount += 1
     if (
       !Object.hasOwn(right, key) ||
-      !Object.is(
-        left[key as keyof SessionSummary],
-        right[key as keyof SessionSummary]
-      )
+      !Object.is(left[key as keyof SessionSummary], right[key as keyof SessionSummary])
     ) {
       return false
     }
@@ -927,51 +927,45 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   },
 
   onRespondToolApproval: async (requestId, approved, options) => {
-    const rendererApi = getRendererApi()
+    const matchedReq = findPendingApprovalById(requestId)
+    const { activeAgentEventStateKey: activeKey, activeProjectId } = get()
     const affectedKeys = removePendingApproval(requestId)
-    const activeKey = get().activeAgentEventStateKey
-    reconcileSettledPendingRequestKeys(
+    const targetProjectId = resolveAnsweredRequestProjectId(
+      matchedReq,
       affectedKeys,
-      'responded',
-      sessionRuntimeStates,
-      (key, reconciled) => {
-        get().storeSessionRuntimeState(key, reconciled)
-        if (key === activeKey) get().setActiveSessionRuntimeState(reconciled)
-      }
+      { stateKey: activeKey, projectId: activeProjectId },
+      lookupProjectIdForSession
     )
+    reconcileSettledPendingRequestKeys(affectedKeys, 'responded', sessionRuntimeStates, (k, r) => {
+      get().storeSessionRuntimeState(k, r)
+      if (k === activeKey) get().setActiveSessionRuntimeState(r)
+    })
     set({ pendingApproval: (activeKey && pendingApprovalsBySession.get(activeKey)) || null })
-    await rendererApi.respondToolApproval(requestId, approved, options)
-    const activeProjectId = get().activeProjectId
-    if (activeProjectId) {
-      get().bumpProjectSessionRefresh(activeProjectId)
-    } else {
-      await get().refreshSessions()
-    }
+    await getRendererApi().respondToolApproval(requestId, approved, options)
+    if (targetProjectId) get().bumpProjectSessionRefresh(targetProjectId)
+    else await get().refreshSessions()
   },
 
   onRespondAgentUserInteraction: async (requestId, response, cancelled = false) => {
-    const rendererApi = getRendererApi()
+    const matchedReq = findPendingUserInteractionById(requestId)
+    const { activeAgentEventStateKey: activeKey, activeProjectId } = get()
     const affectedKeys = removePendingUserInteraction(requestId)
-    const activeKey = get().activeAgentEventStateKey
-    reconcileSettledPendingRequestKeys(
+    const targetProjectId = resolveAnsweredRequestProjectId(
+      matchedReq,
       affectedKeys,
-      'responded',
-      sessionRuntimeStates,
-      (key, reconciled) => {
-        get().storeSessionRuntimeState(key, reconciled)
-        if (key === activeKey) get().setActiveSessionRuntimeState(reconciled)
-      }
+      { stateKey: activeKey, projectId: activeProjectId },
+      lookupProjectIdForSession
     )
+    reconcileSettledPendingRequestKeys(affectedKeys, 'responded', sessionRuntimeStates, (k, r) => {
+      get().storeSessionRuntimeState(k, r)
+      if (k === activeKey) get().setActiveSessionRuntimeState(r)
+    })
     set({
       pendingUserInteraction: (activeKey && pendingUserInteractionsBySession.get(activeKey)) || null
     })
-    await rendererApi.respondAgentUserInteraction(requestId, response, cancelled)
-    const activeProjectId = get().activeProjectId
-    if (activeProjectId) {
-      get().bumpProjectSessionRefresh(activeProjectId)
-    } else {
-      await get().refreshSessions()
-    }
+    await getRendererApi().respondAgentUserInteraction(requestId, response, cancelled)
+    if (targetProjectId) get().bumpProjectSessionRefresh(targetProjectId)
+    else await get().refreshSessions()
   }
 }))
 

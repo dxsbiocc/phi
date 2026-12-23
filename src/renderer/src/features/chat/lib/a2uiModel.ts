@@ -48,7 +48,7 @@ import {
   setA2UIValueAtPath
 } from '../../../../../shared/kernel-protocol/a2ui-visibility'
 import { summarizeDegradedA2UIPayload } from './a2uiDraftCache'
-import { sortA2UISelectableRows } from './a2uiTableSort'
+import { sortA2UISelectableRows, sortA2UISelectableRowsReadonly } from './a2uiTableSort'
 import { chatCopy } from './chatCopy'
 
 export {
@@ -68,6 +68,7 @@ export {
   sanitizeAllowedA2UIStringList,
   sanitizeSelectA2UIValue,
   sortA2UISelectableRows,
+  sortA2UISelectableRowsReadonly,
   summarizeDegradedA2UIPayload,
   validateVisibleA2UISurface,
   validateVisibleA2UISurfaceWithEffectiveModel,
@@ -82,6 +83,24 @@ export const setA2UIDataValue = setA2UIValueAtPath
 export const sanitizeSliderValue = sanitizeA2UISliderValue
 
 export const EMPTY_A2UI_ERRORS: Record<string, A2UIFieldError> = Object.freeze({})
+const EMPTY_VISIBILITY_EVAL_MODEL: A2UIDataModel = Object.freeze({})
+const VISIBILITY_EVAL_CACHE = new WeakMap<
+  A2UIDataModel,
+  { root: A2UINode; evalModel: A2UIDataModel }
+>()
+
+export function resolveA2UIVisibilityEvalModel(
+  surface: A2UISurfacePayload,
+  dataModel: A2UIDataModel
+): A2UIDataModel {
+  const plan = getCompiledA2UIRootPlan(surface.root)
+  if (!plan.hasAnyVisibleWhen) return EMPTY_VISIBILITY_EVAL_MODEL
+  const cached = VISIBILITY_EVAL_CACHE.get(dataModel)
+  if (cached?.root === surface.root) return cached.evalModel
+  const evalModel = resolveVisibleA2UIDataModel(surface.root, dataModel)
+  VISIBILITY_EVAL_CACHE.set(dataModel, { root: surface.root, evalModel })
+  return evalModel
+}
 
 export type A2UIReceiptStatus = 'cancelled' | 'fallback' | 'submitted'
 
@@ -271,18 +290,67 @@ function updateSinglePathError(
   return Object.keys(copy).length === 0 ? EMPTY_A2UI_ERRORS : copy
 }
 
+function countOwnKeys(rec: Record<string, unknown>): number {
+  let n = 0
+  for (const k in rec) if (Object.hasOwn(rec, k)) n += 1
+  return n
+}
+
+function reconcileA2UIErrorsMap(
+  prevErrors: Record<string, A2UIFieldError>,
+  nextErrors: Record<string, A2UIFieldError>
+): Record<string, A2UIFieldError> {
+  if (prevErrors === EMPTY_A2UI_ERRORS) return nextErrors
+  let allIdentical = true
+  let sharedCopy: Record<string, A2UIFieldError> | null = null
+  let nextCount = 0
+  for (const key in nextErrors) {
+    if (!Object.hasOwn(nextErrors, key)) continue
+    nextCount += 1
+    const nextErr = nextErrors[key]!
+    const prevErr = Object.hasOwn(prevErrors, key) ? prevErrors[key] : undefined
+    if (prevErr === nextErr) continue
+    if (prevErr && a2uiFieldErrorsEqual(prevErr, nextErr)) {
+      sharedCopy ??= { ...nextErrors }
+      sharedCopy[key] = prevErr
+    } else {
+      allIdentical = false
+    }
+  }
+  if (allIdentical && countOwnKeys(prevErrors) === nextCount) return prevErrors
+  return sharedCopy ?? nextErrors
+}
+
 function computeSingleNonTriggerError(
   ctrl: CompiledBoundControl,
   value: A2UIDataValue,
   nextModel: A2UIDataModel,
+  cachedEvalModel: A2UIDataModel | undefined,
   numberFields: readonly CompiledBoundControl[]
 ): A2UIFieldError | undefined {
   if (ctrl.visibilityChain.length > 0) {
     const evalModel =
-      numberFields.length > 0 ? normalizeDraftNumberFieldsFast(nextModel, numberFields) : nextModel
+      cachedEvalModel ??
+      (numberFields.length > 0
+        ? normalizeDraftNumberFieldsFast(nextModel, numberFields)
+        : nextModel)
     if (!evaluateCompiledChain(ctrl.visibilityChain, evalModel)) return undefined
   }
   return validateCompiledA2UIControl(ctrl, value)
+}
+
+function propagateNonTriggerVisibilityCache(
+  plan: CompiledA2UIRootPlan,
+  root: A2UINode,
+  prevModel: A2UIDataModel,
+  nextModel: A2UIDataModel,
+  isTrigger: boolean
+): A2UIDataModel | undefined {
+  if (isTrigger || !plan.hasAnyVisibleWhen) return undefined
+  const prevCached = VISIBILITY_EVAL_CACHE.get(prevModel)
+  if (prevCached?.root !== root) return undefined
+  VISIBILITY_EVAL_CACHE.set(nextModel, prevCached)
+  return prevCached.evalModel
 }
 
 export function reduceA2UIFormDataChange(
@@ -297,6 +365,14 @@ export function reduceA2UIFormDataChange(
     ? ctrl.setValue(formState.dataModel, value)
     : setA2UIDataValue(formState.dataModel, bindPath, value)
   if (nextModel === formState.dataModel) return formState
+  const isTrigger = ctrl ? ctrl.isVisibilityTrigger : isA2UIVisibilityTriggerPath(plan, bindPath)
+  const preservedEvalModel = propagateNonTriggerVisibilityCache(
+    plan,
+    surface.root,
+    formState.dataModel,
+    nextModel,
+    isTrigger
+  )
   if (
     !formState.hasSubmittedAttempt &&
     (formState.errorsByPath === EMPTY_A2UI_ERRORS ||
@@ -304,19 +380,31 @@ export function reduceA2UIFormDataChange(
   ) {
     return { ...formState, dataModel: nextModel }
   }
-  if (ctrl && !ctrl.isVisibilityTrigger) {
-    const nextErr = computeSingleNonTriggerError(ctrl, value, nextModel, plan.numberTextFields)
+  if (ctrl && !isTrigger) {
+    const nextErr = computeSingleNonTriggerError(
+      ctrl,
+      value,
+      nextModel,
+      preservedEvalModel,
+      plan.numberTextFields
+    )
     return {
       ...formState,
       dataModel: nextModel,
       errorsByPath: updateSinglePathError(formState.errorsByPath, bindPath, nextErr)
     }
   }
-  const outcome = validateVisibleA2UISurface(surface, nextModel)
+  const effectiveModel = resolveVisibleA2UIDataModel(surface.root, nextModel)
+  if (plan.hasAnyVisibleWhen) {
+    VISIBILITY_EVAL_CACHE.set(nextModel, { root: surface.root, evalModel: effectiveModel })
+  }
+  const outcome = validateVisibleA2UISurfaceWithEffectiveModel(plan, effectiveModel)
   return {
     ...formState,
     dataModel: nextModel,
-    errorsByPath: outcome.valid ? EMPTY_A2UI_ERRORS : outcome.errorsByPath
+    errorsByPath: outcome.valid
+      ? EMPTY_A2UI_ERRORS
+      : reconcileA2UIErrorsMap(formState.errorsByPath, outcome.errorsByPath)
   }
 }
 
@@ -325,14 +413,9 @@ export function reduceA2UIViewTabChange(
   tabsPathKey: string,
   tabId: string
 ): A2UISurfaceViewState {
-  if (viewState.activeTabsByKey[tabsPathKey] === tabId) return viewState
-  return {
-    ...viewState,
-    activeTabsByKey: {
-      ...viewState.activeTabsByKey,
-      [tabsPathKey]: tabId
-    }
-  }
+  return viewState.activeTabsByKey[tabsPathKey] === tabId
+    ? viewState
+    : { ...viewState, activeTabsByKey: { ...viewState.activeTabsByKey, [tabsPathKey]: tabId } }
 }
 
 export function reduceA2UIViewSectionToggle(
@@ -340,14 +423,12 @@ export function reduceA2UIViewSectionToggle(
   sectionKey: string,
   expanded: boolean
 ): A2UISurfaceViewState {
-  if (viewState.expandedSectionsByKey[sectionKey] === expanded) return viewState
-  return {
-    ...viewState,
-    expandedSectionsByKey: {
-      ...viewState.expandedSectionsByKey,
-      [sectionKey]: expanded
-    }
-  }
+  return viewState.expandedSectionsByKey[sectionKey] === expanded
+    ? viewState
+    : {
+        ...viewState,
+        expandedSectionsByKey: { ...viewState.expandedSectionsByKey, [sectionKey]: expanded }
+      }
 }
 
 export function reduceA2UIViewTableSort(
@@ -360,13 +441,7 @@ export function reduceA2UIViewTableSort(
     prev?.key === columnKey
       ? { key: columnKey, direction: prev.direction === 'asc' ? 'desc' : 'asc' }
       : { key: columnKey, direction: 'asc' }
-  return {
-    ...viewState,
-    tableSortByKey: {
-      ...viewState.tableSortByKey,
-      [tableKey]: nextSort
-    }
-  }
+  return { ...viewState, tableSortByKey: { ...viewState.tableSortByKey, [tableKey]: nextSort } }
 }
 
 export function applyA2UIInvalidFocusToViewState(
@@ -392,13 +467,14 @@ export function reduceA2UIDataChange(
   value: A2UIDataValue
 ): A2UISurfaceDraftState {
   const nextForm = reduceA2UIFormDataChange(draft, surface, bindPath, value)
-  if (nextForm === draft) return draft
-  return {
-    ...draft,
-    dataModel: nextForm.dataModel,
-    errorsByPath: nextForm.errorsByPath,
-    hasSubmittedAttempt: nextForm.hasSubmittedAttempt
-  }
+  return nextForm === draft
+    ? draft
+    : {
+        ...draft,
+        dataModel: nextForm.dataModel,
+        errorsByPath: nextForm.errorsByPath,
+        hasSubmittedAttempt: nextForm.hasSubmittedAttempt
+      }
 }
 
 export function reduceA2UITabChange(
@@ -406,14 +482,9 @@ export function reduceA2UITabChange(
   tabsPathKey: string,
   tabId: string
 ): A2UISurfaceDraftState {
-  if (draft.activeTabsByKey[tabsPathKey] === tabId) return draft
-  return {
-    ...draft,
-    activeTabsByKey: {
-      ...draft.activeTabsByKey,
-      [tabsPathKey]: tabId
-    }
-  }
+  return draft.activeTabsByKey[tabsPathKey] === tabId
+    ? draft
+    : { ...draft, activeTabsByKey: { ...draft.activeTabsByKey, [tabsPathKey]: tabId } }
 }
 
 export function reduceA2UISectionToggle(
@@ -421,14 +492,12 @@ export function reduceA2UISectionToggle(
   sectionKey: string,
   expanded: boolean
 ): A2UISurfaceDraftState {
-  if (draft.expandedSectionsByKey[sectionKey] === expanded) return draft
-  return {
-    ...draft,
-    expandedSectionsByKey: {
-      ...draft.expandedSectionsByKey,
-      [sectionKey]: expanded
-    }
-  }
+  return draft.expandedSectionsByKey[sectionKey] === expanded
+    ? draft
+    : {
+        ...draft,
+        expandedSectionsByKey: { ...draft.expandedSectionsByKey, [sectionKey]: expanded }
+      }
 }
 
 export type A2UIFormButtonActionEvaluation =

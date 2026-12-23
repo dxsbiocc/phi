@@ -4874,7 +4874,9 @@ test('Suite 13.1: optimistic & confirmed session deletion synchronizes active/ba
           created: '2026-12-22T00:00:00.000Z',
           modified: '2026-12-22T00:00:00.000Z',
           messageCount: 1,
-          firstMessage: 'Run QC'
+          firstMessage: 'Run QC',
+          status: 'needs_approval' as const,
+          unreadKind: 'approval' as const
         }
       ],
       deletingSessionsByPath: new Map(),
@@ -4950,8 +4952,7 @@ test('Suite 13.1: optimistic & confirmed session deletion synchronizes active/ba
     try {
       const bgManifest = createPhiSession({
         kind: 'ordinary',
-        cwd: '/tmp/bg-work',
-        cwdRealPath: '/tmp/bg-work'
+        cwd: '/tmp/bg-work'
       })
       const bgPath = phiOnlySessionPath(bgManifest.sessionId)
       const bgLifecycle = new SessionLifecycle<{ session: { messages: never[] } }>()
@@ -4966,10 +4967,10 @@ test('Suite 13.1: optimistic & confirmed session deletion synchronizes active/ba
 
       registerSessionsIpc({
         ipcMain: {
-          handle: (channel: string, fn: (...args: unknown[]) => Promise<unknown>) => {
-            handlers.set(channel, fn)
+          handle: (channel: string, fn: (...args: never[]) => unknown) => {
+            handlers.set(channel, fn as (...args: unknown[]) => Promise<unknown>)
           }
-        },
+        } as never,
         state: {
           getCurrentSessionKey: () => 'path:other-foreground',
           getCurrentSessionPath: () => 'phi-session:other-foreground',
@@ -5393,4 +5394,260 @@ test('Suite 13.3: single-pass evaluateA2UIFormButtonAction parity, >128-row stab
   assert.match(dirtySanitized.output, /\(ssh\.pass\)="\[redacted\]"/)
   assert.match(dirtySanitized.output, /"apiKey":"\[redacted\]"/)
   assert.match(dirtySanitized.output, /"host":"node01"/)
+})
+
+// ============================================================================
+// Final 3-Round Exhaustive Audit Suites (Suites 14.1 - 14.3):
+// Unicode-Escape Redaction, Post-Redaction Header Clamping, Cross-Session
+// Refresh Routing, Trigger-Projected Visibility Identity & Readonly Sort Cache
+// ============================================================================
+
+test('Suite 14.1: JSON unicode-escape redaction guard, post-redaction args.title/description MAX_TEXT_LENGTH clamping, and zero-Zod error parity', async () => {
+  const { redactAskUserFormArgsForPersistence } =
+    await import('../src/main/agent/session/tool-result-details')
+
+  // 1. Unicode-escaped credential keys (\u0061piKey) and prototype keys (\u005f\u005fproto__) in dataModel={...} MUST NOT bypass isCleanModelJsonFast!
+  const unicodeEscapedOutput =
+    'User submitted the interactive form: form="Auth" action="ok". ' +
+    'dataModel={"\\u0061piKey":"escaped-raw-secret-123","\\u005f\\u005fproto__":{"polluted":1},"safe":"ok"}. ' +
+    "You can now continue with the user's confirmed configuration in mind."
+  const scrubbedUnicode = sanitizeToolResultForSession(
+    ASK_USER_FORM_TOOL_NAME,
+    {},
+    unicodeEscapedOutput
+  )
+  assert.equal(scrubbedUnicode.output.includes('escaped-raw-secret-123'), false)
+  assert.match(scrubbedUnicode.output, /"apiKey":"\[redacted\]"/)
+  assert.equal(scrubbedUnicode.output.includes('polluted'), false)
+  assert.match(scrubbedUnicode.output, /"safe":"ok"/)
+
+  // 2. args.title and args.description clamp to MAX_TEXT_LENGTH (300) after [redacted] expansion
+  const near300Title = `${'T'.repeat(293)}token=x`
+  assert.equal(near300Title.length, 300)
+  const near300Desc = `${'D'.repeat(293)}token=y`
+  assert.equal(near300Desc.length, 300)
+  const clampedArgs = redactAskUserFormArgsForPersistence({
+    title: near300Title,
+    description: near300Desc,
+    root: { type: 'TextField', bindPath: 'host', label: 'Host' }
+  }) as { title: string; description: string }
+  assert.equal(clampedArgs.title.includes('token=x'), false)
+  assert.equal(clampedArgs.title.length <= 300, true)
+  assert.equal(clampedArgs.description.includes('token=y'), false)
+  assert.equal(clampedArgs.description.length <= 300, true)
+
+  // 3. Zero-Zod ask_user_form tool produces exact location path diagnostics matching a2uiSurfacePayloadSchema
+  const invalidNestedPayload = {
+    title: 'Diagnostic Check',
+    root: {
+      type: 'Stack',
+      children: [
+        {
+          type: 'Select',
+          bindPath: 'mode',
+          label: 'Mode',
+          options: [
+            { value: 'a', label: 'A' },
+            { value: 'a', label: 'Dup' }
+          ]
+        }
+      ]
+    }
+  }
+  const tool = buildAskUserFormCustomTool('rt-diag-1', async () => ({ cancelled: true }))
+  const errRes = await tool.execute('tc-diag-1', invalidNestedPayload, undefined, TOOL_CONTEXT)
+  assert.equal(errRes.isError, true)
+  assert.match(
+    textAt(errRes.content),
+    /at "root\.children\.0\.options\.1\.value": Duplicate option "a"/
+  )
+})
+
+test('Suite 14.2: cross-session approval & interaction responses route refresh strictly to the answered request project vs ordinary session list', async () => {
+  ensureElectronMock()
+  const { registerSessionProject, resetSessionProjectIndexForTesting } =
+    await import('../src/renderer/src/lib/projectSessionRefresh')
+  const {
+    addPendingApproval,
+    addPendingUserInteraction,
+    clearPendingApprovals,
+    clearPendingUserInteractions,
+    useSessionStore
+  } = await import('../src/renderer/src/stores/sessionStore')
+
+  const prevState = useSessionStore.getState()
+  const globalWin = globalThis as unknown as { window?: { api?: unknown } }
+  const prevWindow = globalWin.window
+  clearPendingApprovals()
+  clearPendingUserInteractions()
+  resetSessionProjectIndexForTesting()
+
+  try {
+    registerSessionProject(
+      { phiSessionId: 'sess-proj-a', sessionPath: 'phi-session://sess-proj-a' },
+      'proj-A'
+    )
+    registerSessionProject(
+      { phiSessionId: 'sess-proj-b', sessionPath: 'phi-session://sess-proj-b' },
+      'proj-B'
+    )
+
+    let listSessionsCalls = 0
+    const respondedInteractions: string[] = []
+    const respondedApprovals: string[] = []
+    globalWin.window = {
+      ...(prevWindow ?? {}),
+      api: {
+        listSessions: async () => {
+          listSessionsCalls += 1
+          return []
+        },
+        respondAgentUserInteraction: async (id: string) => {
+          respondedInteractions.push(id)
+        },
+        respondToolApproval: async (id: string) => {
+          respondedApprovals.push(id)
+        }
+      }
+    }
+
+    // Active session is Project A ('proj-A')
+    useSessionStore.setState({
+      activeSessionPath: 'phi-session://sess-proj-a',
+      activePhiSessionId: 'sess-proj-a',
+      activeProjectId: 'proj-A',
+      activeAgentEventStateKey: 'phi:sess-proj-a',
+      projectSessionRefreshVersions: { 'proj-A': 10, 'proj-B': 20 }
+    })
+
+    // Case 1: Answer a background interaction belonging to Project B -> bumps ONLY 'proj-B', 0 listSessions() calls, 'proj-A' untouched!
+    addPendingUserInteraction('phi:sess-proj-b', {
+      requestId: 'req-bg-proj-b',
+      sessionId: 'sess-proj-b',
+      sessionPath: 'phi-session://sess-proj-b',
+      questions: []
+    })
+    await useSessionStore
+      .getState()
+      .onRespondAgentUserInteraction(
+        'req-bg-proj-b',
+        { requestId: 'req-bg-proj-b', answers: [] },
+        false
+      )
+    assert.deepEqual(respondedInteractions, ['req-bg-proj-b'])
+    assert.equal(listSessionsCalls, 0)
+    assert.equal(useSessionStore.getState().projectSessionRefreshVersions['proj-A'], 10)
+    assert.equal(useSessionStore.getState().projectSessionRefreshVersions['proj-B'], 21)
+
+    // Case 2: Answer a background approval belonging to an ordinary non-project session -> calls listSessions() (1), neither Project A nor Project B bumped!
+    addPendingApproval('phi:sess-ordinary', {
+      requestId: 'ap-bg-ordinary',
+      sessionId: 'sess-ordinary',
+      sessionPath: 'phi-session://sess-ordinary',
+      toolName: 'bash',
+      summary: 'ls'
+    })
+    await useSessionStore.getState().onRespondToolApproval('ap-bg-ordinary', true)
+    assert.deepEqual(respondedApprovals, ['ap-bg-ordinary'])
+    assert.equal(listSessionsCalls, 1)
+    assert.equal(useSessionStore.getState().projectSessionRefreshVersions['proj-A'], 10)
+    assert.equal(useSessionStore.getState().projectSessionRefreshVersions['proj-B'], 21)
+  } finally {
+    if (prevWindow === undefined) delete globalWin.window
+    else globalWin.window = prevWindow
+    resetSessionProjectIndexForTesting()
+    clearPendingApprovals()
+    clearPendingUserInteractions()
+    useSessionStore.setState({
+      activeSessionPath: prevState.activeSessionPath,
+      activePhiSessionId: prevState.activePhiSessionId,
+      activeProjectId: prevState.activeProjectId,
+      activeAgentEventStateKey: prevState.activeAgentEventStateKey,
+      projectSessionRefreshVersions: prevState.projectSessionRefreshVersions
+    })
+  }
+})
+
+test('Suite 14.3: trigger-projected visibility eval model === stability, frozen error singleton reconciliation, static subtree renderable bitmask, and sortA2UISelectableRowsReadonly zero-copy identity', async () => {
+  const {
+    createA2UISurfaceFormState,
+    createA2UISurfaceViewState,
+    evaluateA2UIFormButtonAction,
+    isA2UINodeRenderable,
+    reduceA2UIFormDataChange,
+    resolveA2UIVisibilityEvalModel,
+    sortA2UISelectableRowsReadonly
+  } = await import('../src/renderer/src/features/chat/lib/a2uiModel')
+
+  const surface = buildAllTwelvePrimitivesSurface()
+  let form = createA2UISurfaceFormState('vis-proj-1', surface)
+  const initialEvalModel = resolveA2UIVisibilityEvalModel(surface, form.dataModel)
+
+  // 1. 200 non-trigger edits (minGenes, maxMtPct, samples, assay) preserve exact === visibilityEvalModel reference!
+  for (let idx = 0; idx < 200; idx += 1) {
+    form = reduceA2UIFormDataChange(form, surface, 'qc.minGenes', 200 + idx)
+    form = reduceA2UIFormDataChange(
+      form,
+      surface,
+      'samples',
+      idx % 2 === 0 ? ['donor_01'] : ['donor_02']
+    )
+    assert.equal(resolveA2UIVisibilityEvalModel(surface, form.dataModel), initialEvalModel)
+  }
+
+  // Editing visibility trigger 'qc.method' -> 'custom' updates visibilityEvalModel and reveals qc.customKey
+  const customForm = reduceA2UIFormDataChange(form, surface, 'qc.method', 'custom')
+  const customEvalModel = resolveA2UIVisibilityEvalModel(surface, customForm.dataModel)
+  assert.notEqual(customEvalModel, initialEvalModel)
+  assert.equal(
+    customEvalModel.qc && (customEvalModel.qc as Record<string, unknown>).method,
+    'custom'
+  )
+
+  // 2. Frozen error singleton & reconcileA2UIErrorsMap preserve === across trigger edits when errors are unchanged
+  const view0 = createA2UISurfaceViewState('vis-proj-1')
+  const brokenForm = reduceA2UIFormDataChange(customForm, surface, 'samples', [])
+  const invalidSubmit = evaluateA2UIFormButtonAction(brokenForm, view0, surface, {
+    actionId: 'run_qc',
+    label: 'Run QC Pipeline',
+    requiresValid: true
+  })
+  assert.equal(invalidSubmit.kind, 'invalid')
+  if (invalidSubmit.kind === 'invalid') {
+    const errs1 = invalidSubmit.nextFormState.errorsByPath
+    assert.equal(Object.isFrozen(errs1.samples), true)
+    assert.equal(errs1.samples, errs1['qc.customKey'])
+    // Switching trigger 'qc.method' from 'custom' -> 'custom' (or 'harmony' -> 'scvi' when samples still empty) reuses per-field frozen error objects!
+    const harmonyBroken = reduceA2UIFormDataChange(
+      invalidSubmit.nextFormState,
+      surface,
+      'qc.method',
+      'harmony'
+    )
+    const scviBroken = reduceA2UIFormDataChange(harmonyBroken, surface, 'qc.method', 'scvi')
+    assert.equal(scviBroken.errorsByPath, harmonyBroken.errorsByPath)
+  }
+
+  // 3. Static subtree bitmask in isA2UINodeRenderable distinguishes interactive vs readonly Button-only trees in O(1)
+  const buttonOnlyStack: A2UINode = {
+    type: 'Stack',
+    children: [{ type: 'Button', actionId: 'ok', label: 'OK' }]
+  }
+  assert.equal(isA2UINodeRenderable(buttonOnlyStack, {}, true), true)
+  assert.equal(isA2UINodeRenderable(buttonOnlyStack, {}, false), false)
+
+  // 4. sortA2UISelectableRowsReadonly returns frozen zero-copy cached array with === referential identity
+  const rows = [
+    { id: 'r2', score: '1.2e-2' },
+    { id: 'r1', score: '3.5e-6' },
+    { id: 'r3', score: null }
+  ]
+  const s1 = sortA2UISelectableRowsReadonly(rows, 'score', 'asc', 'en-US')
+  const s2 = sortA2UISelectableRowsReadonly(rows, 'score', 'asc', 'en-US')
+  assert.equal(s1, s2)
+  assert.equal(Object.isFrozen(s1), true)
+  assert.deepEqual(
+    s1.map((r) => r.id),
+    ['r1', 'r2', 'r3']
+  )
 })

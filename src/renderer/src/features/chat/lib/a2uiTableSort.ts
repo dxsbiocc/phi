@@ -194,20 +194,20 @@ function computeSortedRows(
     out[idx] = rows[sortedOrder[idx]!]!
     if (hasStringKind) scratchStrs[idx] = ''
   }
-  return out
+  return Object.freeze(out)
 }
 
-export function sortA2UISelectableRows(
+export function sortA2UISelectableRowsReadonly(
   rows: readonly A2UITableRow[],
   key: string,
   direction: 'asc' | 'desc',
   locale?: string
-): A2UITableRow[] {
-  if (rows.length <= 1) return rows.slice()
+): readonly A2UITableRow[] {
+  if (rows.length <= 1) return rows
   const cacheKey = `${locale ?? ''}\0${direction}\0${key}`
   let perRows = SORTED_TABLE_CACHE.get(rows)
   const hit = perRows?.get(cacheKey)
-  if (hit) return hit.slice()
+  if (hit) return hit
   const sorted = computeSortedRows(rows, key, direction, locale)
   if (!perRows) {
     perRows = new Map()
@@ -217,5 +217,14 @@ export function sortA2UISelectableRows(
     if (oldest !== undefined) perRows.delete(oldest)
   }
   perRows.set(cacheKey, sorted)
-  return sorted.slice()
+  return sorted
+}
+
+export function sortA2UISelectableRows(
+  rows: readonly A2UITableRow[],
+  key: string,
+  direction: 'asc' | 'desc',
+  locale?: string
+): A2UITableRow[] {
+  return sortA2UISelectableRowsReadonly(rows, key, direction, locale).slice()
 }

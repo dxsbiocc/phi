@@ -1,4 +1,4 @@
-import { a2uiInteractionResultSchema } from '../../shared/a2uiTypes'
+import { parseA2UIInteractionResultStrict } from '../../shared/a2uiTypes'
 import { IPC } from '../../shared/ipcChannels'
 import { randomUUID } from 'node:crypto'
 import type { BrowserWindow } from 'electron'
@@ -147,14 +147,14 @@ function sanitizeInteractionResponse(
       : []
   const parsedA2ui =
     !cancelled && safeObj.a2uiResult !== undefined
-      ? a2uiInteractionResultSchema.safeParse(safeObj.a2uiResult)
+      ? parseA2UIInteractionResultStrict(safeObj.a2uiResult)
       : undefined
   const globalNote = sanitizeBoundedIpcString(safeObj.globalNote, MAX_IPC_NOTE_LENGTH)
   const error = sanitizeBoundedIpcString(safeObj.error, MAX_IPC_ERROR_LENGTH)
   return {
     requestId,
     answers,
-    ...(parsedA2ui?.success ? { a2uiResult: parsedA2ui.data } : {}),
+    ...(parsedA2ui?.ok ? { a2uiResult: parsedA2ui.data } : {}),
     cancelled,
     ...(globalNote !== undefined ? { globalNote } : {}),
     ...(error !== undefined ? { error } : {})

@@ -17,7 +17,7 @@ import {
   Typography
 } from '@mui/material'
 import type React from 'react'
-import { memo } from 'react'
+import { memo, useMemo } from 'react'
 import type {
   A2UICheckboxGroupNode,
   A2UIDataValue,
@@ -62,6 +62,24 @@ function A2UIOptionCardLabel({ option }: { option: A2UISelectOption }): React.JS
   )
 }
 
+const OPTION_CARD_ACTIVE_SX = {
+  border: '1px solid',
+  borderColor: 'primary.main',
+  borderRadius: 1.25,
+  bgcolor: 'action.selected',
+  px: 0.75,
+  py: 0.25
+} as const
+
+const OPTION_CARD_INACTIVE_SX = {
+  border: '1px solid',
+  borderColor: 'divider',
+  borderRadius: 1.25,
+  bgcolor: 'background.paper',
+  px: 0.75,
+  py: 0.25
+} as const
+
 function A2UIOptionCardBox({
   active,
   children
@@ -69,20 +87,7 @@ function A2UIOptionCardBox({
   active: boolean
   children: React.ReactNode
 }): React.JSX.Element {
-  return (
-    <Box
-      sx={{
-        border: '1px solid',
-        borderColor: active ? 'primary.main' : 'divider',
-        borderRadius: 1.25,
-        bgcolor: active ? 'action.selected' : 'background.paper',
-        px: 0.75,
-        py: 0.25
-      }}
-    >
-      {children}
-    </Box>
-  )
+  return <Box sx={active ? OPTION_CARD_ACTIVE_SX : OPTION_CARD_INACTIVE_SX}>{children}</Box>
 }
 
 export const A2UITextFieldControl = memo(function A2UITextFieldControl({
@@ -257,6 +262,10 @@ export const A2UISelectControl = memo(function A2UISelectControl({
   useUiLanguage()
   const errorText = formatA2UIFieldError(error)
   const selected = sanitizeSelectA2UIValue(node, value, getCachedNodeAllowedSet(node))
+  const labelByValue = useMemo(
+    () => new Map(node.options.map((opt) => [opt.value, opt.label])),
+    [node.options]
+  )
 
   if (node.presentation === 'radio') {
     return (
@@ -281,8 +290,8 @@ export const A2UISelectControl = memo(function A2UISelectControl({
         displayEmpty
         inputProps={{ 'aria-label': node.label }}
         renderValue={(val) => {
-          const matched = node.options.find((opt) => opt.value === val)
-          if (matched) return matched.label
+          const matchedLabel = typeof val === 'string' ? labelByValue.get(val) : undefined
+          if (matchedLabel !== undefined) return matchedLabel
           return (
             <Typography component="span" variant="body2" color="text.disabled">
               {chatCopy.selectionNeeded}
@@ -323,10 +332,14 @@ export const A2UICheckboxGroupControl = memo(function A2UICheckboxGroupControl({
 }): React.JSX.Element {
   useUiLanguage()
   const errorText = formatA2UIFieldError(error)
-  const selected = sanitizeAllowedA2UIStringList(value, getCachedNodeAllowedSet(node))
+  const selected = useMemo(
+    () => sanitizeAllowedA2UIStringList(value, getCachedNodeAllowedSet(node)),
+    [node, value]
+  )
+  const selectedSet = useMemo(() => new Set(selected), [selected])
 
   const toggleOption = (optValue: string): void => {
-    const next = selected.includes(optValue)
+    const next = selectedSet.has(optValue)
       ? selected.filter((item) => item !== optValue)
       : [...selected, optValue]
     onChange(node.bindPath, next)
@@ -346,7 +359,7 @@ export const A2UICheckboxGroupControl = memo(function A2UICheckboxGroupControl({
       <FormGroup>
         <Stack spacing={0.5}>
           {node.options.map((opt) => {
-            const checked = selected.includes(opt.value)
+            const checked = selectedSet.has(opt.value)
             return (
               <A2UIOptionCardBox key={opt.value} active={checked}>
                 <FormControlLabel

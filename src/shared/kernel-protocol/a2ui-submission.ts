@@ -72,11 +72,18 @@ export type A2UIFooterSubmitState = {
   targetButton?: A2UIButtonNode
 }
 
+const ERR_REQUIRED: A2UIFieldError = Object.freeze({ code: 'required' })
+const ERR_INVALID_NUMBER: A2UIFieldError = Object.freeze({ code: 'invalid_number' })
+const ERR_MAX_USER_LEN: A2UIFieldError = Object.freeze({
+  code: 'max_length',
+  max: A2UI_MAX_USER_INPUT_LENGTH
+})
+
 function validateNumberBounds(
   node: A2UITextFieldNode,
   num: number | null
 ): A2UIFieldError | undefined {
-  if (num === null) return { code: 'invalid_number' }
+  if (num === null) return ERR_INVALID_NUMBER
   if (node.min !== undefined && num < node.min) return { code: 'min', min: node.min }
   if (node.max !== undefined && num > node.max) return { code: 'max', max: node.max }
   return undefined
@@ -100,10 +107,8 @@ function validateTextFieldValue(node: A2UITextFieldNode, raw: unknown): A2UIFiel
     }
   }
   const rawStr = cleanA2UIInputText(raw)
-  if (rawStr.length > A2UI_MAX_USER_INPUT_LENGTH) {
-    return { code: 'max_length', max: A2UI_MAX_USER_INPUT_LENGTH }
-  }
-  if (isBlankA2UIString(rawStr)) return node.required ? { code: 'required' } : undefined
+  if (rawStr.length > A2UI_MAX_USER_INPUT_LENGTH) return ERR_MAX_USER_LEN
+  if (isBlankA2UIString(rawStr)) return node.required ? ERR_REQUIRED : undefined
   if (node.inputType === 'number') {
     return validateNumberBounds(node, parseExplicitA2UINumericInput(rawStr))
   }
@@ -118,7 +123,7 @@ function validateSelectableTableControl(
   if (!node.required && node.maxSelect === undefined) return undefined
   const cap = node.maxSelect !== undefined ? node.maxSelect + 1 : undefined
   const valid = sanitizeAllowedA2UIStringList(raw, allowedSet, cap)
-  if (node.required && valid.length === 0) return { code: 'required' }
+  if (node.required && valid.length === 0) return ERR_REQUIRED
   if (node.maxSelect !== undefined && valid.length > node.maxSelect) {
     return { code: 'max_select', max: node.maxSelect }
   }
@@ -136,11 +141,11 @@ export function validateCompiledA2UIControl(
     case 'Select':
       return node.required &&
         !(typeof raw === 'string' && raw.length > 0 && ctrl.allowedSet!.has(raw))
-        ? { code: 'required' }
+        ? ERR_REQUIRED
         : undefined
     case 'CheckboxGroup':
       return node.required && sanitizeAllowedA2UIStringList(raw, ctrl.allowedSet!, 1).length === 0
-        ? { code: 'required' }
+        ? ERR_REQUIRED
         : undefined
     case 'SelectableTable':
       return validateSelectableTableControl(node, ctrl.allowedSet!, raw)
@@ -218,11 +223,40 @@ export function validateVisibleA2UISurface(
   return validateVisibleA2UISurfaceWithEffectiveModel(plan, effectiveModel)
 }
 
+const SUBTREE_RENDER_FLAGS = new WeakMap<A2UINode, number>()
+
+function getStaticSubtreeRenderFlags(node: A2UINode): number {
+  const cached = SUBTREE_RENDER_FLAGS.get(node)
+  if (cached !== undefined) return cached & 8 ? 4 : cached
+  SUBTREE_RENDER_FLAGS.set(node, 8)
+  let flags = node.visibleWhen ? 4 : 0
+  if ('bindPath' in node || node.type === 'Text' || node.type === 'Badge') {
+    flags |= 3
+  } else if (node.type === 'Button') {
+    flags |= 1
+  } else if (node.type === 'Stack' || node.type === 'Section') {
+    for (let idx = 0; idx < node.children.length; idx += 1) {
+      flags |= getStaticSubtreeRenderFlags(node.children[idx]!)
+    }
+  } else if (node.type === 'Tabs') {
+    for (let t = 0; t < node.items.length; t += 1) {
+      const children = node.items[t]!.children
+      for (let idx = 0; idx < children.length; idx += 1) {
+        flags |= getStaticSubtreeRenderFlags(children[idx]!)
+      }
+    }
+  }
+  SUBTREE_RENDER_FLAGS.set(node, flags)
+  return flags
+}
+
 export function isA2UINodeRenderable(
   node: A2UINode,
   effectiveModel: A2UIDataModel,
   includeButtons = true
 ): boolean {
+  const flags = getStaticSubtreeRenderFlags(node)
+  if ((flags & 4) === 0) return (flags & (includeButtons ? 1 : 2)) !== 0
   if (!evaluateA2UIVisibleWhenRule(node.visibleWhen, effectiveModel)) return false
   if ('bindPath' in node || node.type === 'Text' || node.type === 'Badge') return true
   if (node.type === 'Button') return includeButtons

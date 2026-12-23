@@ -1,5 +1,5 @@
 import type { PhiHostRequestContext } from '../engine/types'
-import { a2uiSurfacePayloadSchema, type A2UISurfacePayload } from '../../../shared/a2uiTypes'
+import { parseA2UISurfacePayload, type A2UISurfacePayload } from '../../../shared/a2uiTypes'
 import type {
   AgentUserInteractionQuestion,
   AgentUserInteractionRequest,
@@ -287,8 +287,8 @@ function interactionQuestionsField<Window>(
 
 function a2uiSurfaceField(value: unknown): A2UISurfacePayload | undefined {
   if (value === undefined) return undefined
-  const parsed = a2uiSurfacePayloadSchema.safeParse(value)
-  return parsed.success ? parsed.data : undefined
+  const parsed = parseA2UISurfacePayload(value)
+  return parsed.ok ? parsed.data : undefined
 }
 
 function assertValidInteractionExclusivity(

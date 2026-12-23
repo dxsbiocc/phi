@@ -50,6 +50,7 @@ export {
   parseA2UISurfacePayload,
   resolveVisibleA2UIDataModel,
   setA2UIValueAtPath,
+  splitA2UIReasonIntoIssue,
   validateA2UIDataModelRecord,
   validateA2UIUserDataModelRecord,
   withinA2UITreePrecheckBounds

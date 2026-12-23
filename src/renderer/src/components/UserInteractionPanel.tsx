@@ -1,4 +1,5 @@
 import type React from 'react'
+import { memo } from 'react'
 import { A2UIInteractionCard } from '../features/chat/components/a2ui/A2UIInteractionCard'
 import { McpAuthPromptCard } from '../features/chat/components/McpAuthPromptCard'
 import { MissingToolPromptCard } from '../features/chat/components/MissingToolPromptCard'
@@ -15,7 +16,7 @@ type UserInteractionPanelProps = {
   ) => void
 }
 
-function UserInteractionPanel({
+const UserInteractionPanel = memo(function UserInteractionPanel({
   request,
   onRespond
 }: UserInteractionPanelProps): React.JSX.Element {
@@ -48,6 +49,6 @@ function UserInteractionPanel({
       onRespond={onRespond}
     />
   )
-}
+})
 
 export default UserInteractionPanel

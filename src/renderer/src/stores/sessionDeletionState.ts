@@ -1,3 +1,4 @@
+import { unregisterSessionProject } from '../lib/projectSessionRefresh'
 import { orderSessionsForDisplay } from '../lib/sessionOrder'
 import { idleSessionRuntimeState } from '../lib/sessionRuntimeState'
 import type {
@@ -115,7 +116,9 @@ function evictDeletedSessionKeys(
     ...(trackedKeys ?? []),
     ...collectSessionStateKeysForDeletion({ path })
   ])
+  unregisterSessionProject({ sessionPath: path })
   for (const key of evicted) {
+    if (key.startsWith('phi:')) unregisterSessionProject({ phiSessionId: key.slice(4) })
     clearPendingRequestsForSession(key)
     onEvictKey(key)
   }
