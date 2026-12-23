@@ -21,6 +21,7 @@ import type {
   A2UINode,
   A2UISectionNode,
   A2UIStackNode,
+  A2UITabItem,
   A2UITabsNode,
   A2UITextNode
 } from '../../../../../../shared/a2uiTypes'
@@ -30,10 +31,13 @@ import {
   EMPTY_A2UI_ERRORS,
   evaluateA2UIVisibleWhen,
   getA2UIDataValue,
+  getCompiledA2UIRootPlan,
   isA2UINodeRenderable,
+  readCompiledControlValue,
   resolveVisibleA2UIDataModel,
   type A2UIFieldError,
-  type A2UITableSortState
+  type A2UITableSortState,
+  type CompiledA2UIRootPlan
 } from '../../lib/a2uiModel'
 import {
   A2UICheckboxGroupControl,
@@ -46,6 +50,35 @@ import {
 import { A2UISelectableTable } from './A2UISelectableTable'
 
 const ExpandMoreIcon = PhiIcons.action.expand
+
+const ROW_BOUND_CHILD_SX = { flex: '1 1 180px', minWidth: 0 } as const
+const ACCORDION_SX = {
+  border: '1px solid',
+  borderColor: 'divider',
+  borderRadius: '10px !important',
+  bgcolor: 'background.paper',
+  '&::before': { display: 'none' }
+} as const
+const SECTION_PAPER_SX = {
+  p: 1.25,
+  borderRadius: 1.5,
+  borderColor: 'divider',
+  bgcolor: 'background.paper',
+  boxShadow: 'none'
+} as const
+const TABS_PAPER_SX = {
+  borderRadius: 1.5,
+  borderColor: 'divider',
+  bgcolor: 'background.paper',
+  overflow: 'hidden'
+} as const
+const TABS_HEADER_SX = {
+  minHeight: 36,
+  borderBottom: '1px solid',
+  borderColor: 'divider',
+  px: 0.75,
+  '& .MuiTab-root': { minHeight: 36, py: 0.5, textTransform: 'none', fontWeight: 600 }
+} as const
 
 export type A2UISurfaceRendererProps = {
   root: A2UINode
@@ -67,6 +100,7 @@ export type A2UISurfaceRendererProps = {
 type BoundA2UINode = Extract<A2UINode, { bindPath: string }>
 
 type RenderContext = {
+  plan: CompiledA2UIRootPlan
   rawDataModel: A2UIDataModel
   effectiveDataModel: A2UIDataModel
   mode: A2UIRenderMode
@@ -145,16 +179,37 @@ const A2UIBadgePrimitive = memo(function A2UIBadgePrimitive({
   )
 })
 
+const A2UIButtonPrimitive = memo(function A2UIButtonPrimitive({
+  node,
+  submitting,
+  onAction
+}: {
+  node: A2UIButtonNode
+  submitting: boolean
+  onAction?: (button: A2UIButtonNode) => void
+}): React.JSX.Element {
+  return (
+    <MuiButton
+      size="small"
+      disabled={submitting}
+      variant={node.variant === 'secondary' ? 'outlined' : 'contained'}
+      onClick={() => {
+        if (!submitting) onAction?.(node)
+      }}
+    >
+      {node.label}
+    </MuiButton>
+  )
+})
+
 function A2UISectionPrimitive({
   node,
   nodeKey,
-  ctx,
-  childrenNodes
+  ctx
 }: {
   node: A2UISectionNode
   nodeKey: string
   ctx: RenderContext
-  childrenNodes: React.ReactNode[]
 }): React.JSX.Element {
   const defaultExp = node.defaultExpanded ?? true
   const [localExpanded, setLocalExpanded] = useState(defaultExp)
@@ -173,13 +228,7 @@ function A2UISectionPrimitive({
           if (isControlled) ctx.onSectionToggle?.(nodeKey, next)
           else setLocalExpanded(next)
         }}
-        sx={{
-          border: '1px solid',
-          borderColor: 'divider',
-          borderRadius: '10px !important',
-          bgcolor: 'background.paper',
-          '&::before': { display: 'none' }
-        }}
+        sx={ACCORDION_SX}
       >
         <AccordionSummary expandIcon={<ExpandMoreIcon sx={{ fontSize: 18 }} />}>
           <Box sx={{ minWidth: 0 }}>
@@ -193,24 +242,19 @@ function A2UISectionPrimitive({
             ) : null}
           </Box>
         </AccordionSummary>
-        <AccordionDetails sx={{ pt: 0.5 }}>
-          <MuiStack spacing={1.25}>{childrenNodes}</MuiStack>
-        </AccordionDetails>
+        {expanded ? (
+          <AccordionDetails sx={{ pt: 0.5 }}>
+            <MuiStack spacing={1.25}>
+              {renderA2UIChildList(node.children, nodeKey, ctx, false)}
+            </MuiStack>
+          </AccordionDetails>
+        ) : null}
       </Accordion>
     )
   }
 
   return (
-    <Paper
-      variant="outlined"
-      sx={{
-        p: 1.25,
-        borderRadius: 1.5,
-        borderColor: 'divider',
-        bgcolor: 'background.paper',
-        boxShadow: 'none'
-      }}
-    >
+    <Paper variant="outlined" sx={SECTION_PAPER_SX}>
       <MuiStack spacing={1}>
         <Box>
           <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
@@ -222,7 +266,9 @@ function A2UISectionPrimitive({
             </Typography>
           ) : null}
         </Box>
-        <MuiStack spacing={1.25}>{childrenNodes}</MuiStack>
+        <MuiStack spacing={1.25}>
+          {renderA2UIChildList(node.children, nodeKey, ctx, false)}
+        </MuiStack>
       </MuiStack>
     </Paper>
   )
@@ -231,31 +277,21 @@ function A2UISectionPrimitive({
 function A2UITabsPrimitive({
   nodeKey,
   ctx,
-  renderedTabs
+  visibleTabs
 }: {
   nodeKey: string
   ctx: RenderContext
-  renderedTabs: ReadonlyArray<{ id: string; label: string; children: React.ReactNode[] }>
+  visibleTabs: readonly A2UITabItem[]
 }): React.JSX.Element {
-  const [localTabId, setLocalTabId] = useState(renderedTabs[0]?.id ?? '')
+  const [localTabId, setLocalTabId] = useState(visibleTabs[0]?.id ?? '')
   const isControlled = ctx.activeTabsByKey !== undefined && ctx.onTabChange !== undefined
   const controlledId = ctx.activeTabsByKey?.[nodeKey]
   const candidateId = isControlled ? controlledId : (controlledId ?? localTabId)
-  const activeId = renderedTabs.some((item) => item.id === candidateId)
-    ? (candidateId as string)
-    : (renderedTabs[0]?.id ?? '')
-  const activeTab = renderedTabs.find((item) => item.id === activeId) ?? renderedTabs[0]
+  const activeTab = visibleTabs.find((item) => item.id === candidateId) ?? visibleTabs[0]
+  const activeId = activeTab?.id ?? ''
 
   return (
-    <Paper
-      variant="outlined"
-      sx={{
-        borderRadius: 1.5,
-        borderColor: 'divider',
-        bgcolor: 'background.paper',
-        overflow: 'hidden'
-      }}
-    >
+    <Paper variant="outlined" sx={TABS_PAPER_SX}>
       <MuiTabs
         value={activeId}
         variant="scrollable"
@@ -264,21 +300,17 @@ function A2UITabsPrimitive({
           if (isControlled) ctx.onTabChange?.(nodeKey, nextId)
           else setLocalTabId(nextId)
         }}
-        sx={{
-          minHeight: 36,
-          borderBottom: '1px solid',
-          borderColor: 'divider',
-          px: 0.75,
-          '& .MuiTab-root': { minHeight: 36, py: 0.5, textTransform: 'none', fontWeight: 600 }
-        }}
+        sx={TABS_HEADER_SX}
       >
-        {renderedTabs.map((tab) => (
+        {visibleTabs.map((tab) => (
           <Tab key={tab.id} value={tab.id} label={tab.label} />
         ))}
       </MuiTabs>
       {activeTab ? (
         <Box sx={{ p: 1.25 }}>
-          <MuiStack spacing={1.25}>{activeTab.children}</MuiStack>
+          <MuiStack spacing={1.25}>
+            {renderA2UIChildList(activeTab.children, `${nodeKey}.${activeTab.id}`, ctx, false)}
+          </MuiStack>
         </Box>
       ) : null}
     </Paper>
@@ -290,7 +322,10 @@ function renderBoundControl(
   nodeKey: string,
   ctx: RenderContext
 ): React.JSX.Element {
-  const val = getA2UIDataValue(ctx.rawDataModel, node.bindPath)
+  const ctrl = ctx.plan.controlLookup[node.bindPath]
+  const val = ctrl
+    ? readCompiledControlValue(ctrl, ctx.rawDataModel)
+    : getA2UIDataValue(ctx.rawDataModel, node.bindPath)
   const err = ctx.errorsByPath[node.bindPath]
   const effectiveMode: A2UIRenderMode = ctx.submitting ? 'readonly' : ctx.mode
   switch (node.type) {
@@ -366,16 +401,20 @@ function rowStackLayoutSx(
   includeButtons: boolean
 ): Record<string, unknown> | undefined {
   if (node.direction !== 'row') return undefined
-  const visibleChildren = node.children.filter((child) =>
-    isA2UINodeRenderable(child, effectiveDataModel, includeButtons)
-  )
-  const allButtons =
-    visibleChildren.length > 0 && visibleChildren.every((child) => child.type === 'Button')
-  const hasInputs = visibleChildren.some((child) => 'bindPath' in child)
+  let visibleCount = 0
+  let allButtons = true
+  let hasInputs = false
+  for (let idx = 0; idx < node.children.length; idx += 1) {
+    const child = node.children[idx]!
+    if (!isA2UINodeRenderable(child, effectiveDataModel, includeButtons)) continue
+    visibleCount += 1
+    if (child.type !== 'Button') allButtons = false
+    if ('bindPath' in child) hasInputs = true
+  }
   return {
     flexWrap: 'wrap',
     alignItems: hasInputs ? 'flex-start' : 'center',
-    justifyContent: allButtons ? 'flex-end' : 'flex-start'
+    justifyContent: visibleCount > 0 && allButtons ? 'flex-end' : 'flex-start'
   }
 }
 
@@ -385,9 +424,12 @@ function renderA2UIChildList(
   ctx: RenderContext,
   parentIsRow: boolean
 ): React.ReactNode[] {
-  return children
-    .map((child, idx) => renderA2UINode(child, `${keyPrefix}.${idx}`, ctx, parentIsRow))
-    .filter((child) => child !== null)
+  const out: React.ReactNode[] = []
+  for (let idx = 0; idx < children.length; idx += 1) {
+    const rendered = renderA2UINode(children[idx]!, `${keyPrefix}.${idx}`, ctx, parentIsRow)
+    if (rendered !== null) out.push(rendered)
+  }
+  return out
 }
 
 function renderA2UIStackNode(
@@ -416,17 +458,12 @@ function renderA2UISectionNode(
   nodeKey: string,
   ctx: RenderContext
 ): React.JSX.Element | null {
-  const childrenNodes = renderA2UIChildList(node.children, nodeKey, ctx, false)
-  if (childrenNodes.length === 0) return null
-  return (
-    <A2UISectionPrimitive
-      key={nodeKey}
-      node={node}
-      nodeKey={nodeKey}
-      ctx={ctx}
-      childrenNodes={childrenNodes}
-    />
+  const includeButtons = ctx.mode !== 'readonly'
+  const hasVisibleChild = node.children.some((child) =>
+    isA2UINodeRenderable(child, ctx.effectiveDataModel, includeButtons)
   )
+  if (!hasVisibleChild) return null
+  return <A2UISectionPrimitive key={nodeKey} node={node} nodeKey={nodeKey} ctx={ctx} />
 }
 
 function renderA2UITabsNode(
@@ -434,15 +471,14 @@ function renderA2UITabsNode(
   nodeKey: string,
   ctx: RenderContext
 ): React.JSX.Element | null {
-  const renderedTabs = node.items
-    .map((tab) => ({
-      id: tab.id,
-      label: tab.label,
-      children: renderA2UIChildList(tab.children, `${nodeKey}.${tab.id}`, ctx, false)
-    }))
-    .filter((tab) => tab.children.length > 0)
-  if (renderedTabs.length === 0) return null
-  return <A2UITabsPrimitive key={nodeKey} nodeKey={nodeKey} ctx={ctx} renderedTabs={renderedTabs} />
+  const includeButtons = ctx.mode !== 'readonly'
+  const visibleTabs = node.items.filter((tab) =>
+    tab.children.some((child) =>
+      isA2UINodeRenderable(child, ctx.effectiveDataModel, includeButtons)
+    )
+  )
+  if (visibleTabs.length === 0) return null
+  return <A2UITabsPrimitive key={nodeKey} nodeKey={nodeKey} ctx={ctx} visibleTabs={visibleTabs} />
 }
 
 function renderA2UINode(
@@ -454,7 +490,7 @@ function renderA2UINode(
   if (!evaluateA2UIVisibleWhen(node.visibleWhen, ctx.effectiveDataModel)) return null
   if ('bindPath' in node) {
     return (
-      <Box key={nodeKey} sx={parentIsRow ? { flex: '1 1 180px', minWidth: 0 } : undefined}>
+      <Box key={nodeKey} sx={parentIsRow ? ROW_BOUND_CHILD_SX : undefined}>
         {renderBoundControl(node, nodeKey, ctx)}
       </Box>
     )
@@ -474,17 +510,12 @@ function renderA2UINode(
     case 'Button':
       if (ctx.mode === 'readonly') return null
       return (
-        <MuiButton
+        <A2UIButtonPrimitive
           key={nodeKey}
-          size="small"
-          disabled={ctx.submitting}
-          variant={node.variant === 'secondary' ? 'outlined' : 'contained'}
-          onClick={() => {
-            if (!ctx.submitting) ctx.onAction?.(node)
-          }}
-        >
-          {node.label}
-        </MuiButton>
+          node={node}
+          submitting={ctx.submitting}
+          onAction={ctx.onAction}
+        />
       )
   }
 }
@@ -506,6 +537,7 @@ export function A2UISurfaceRenderer({
   onAction
 }: A2UISurfaceRendererProps): React.JSX.Element {
   useUiLanguage()
+  const plan = useMemo(() => getCompiledA2UIRootPlan(root), [root])
   const effectiveDataModel = useMemo(
     () => precomputedEffectiveDataModel ?? resolveVisibleA2UIDataModel(root, dataModel),
     [precomputedEffectiveDataModel, root, dataModel]
@@ -517,6 +549,7 @@ export function A2UISurfaceRenderer({
     [mode, submitting, onDataChange]
   )
   const ctx: RenderContext = {
+    plan,
     rawDataModel: dataModel,
     effectiveDataModel,
     mode,

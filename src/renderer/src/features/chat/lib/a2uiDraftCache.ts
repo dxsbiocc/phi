@@ -5,9 +5,23 @@ import { chatCopy } from './chatCopy'
 const MAX_CACHED_A2UI_DRAFTS = 32
 const MAX_PREVIEW_VISITS = 64
 
+export type QuestionStepperAnswerState = {
+  requestId: string
+  selectedByQuestion: Record<number, string>
+  multiByQuestion: Record<number, string[]>
+  customByQuestion: Record<number, string>
+}
+
+export type QuestionStepperViewState = {
+  requestId: string
+  activeQuestionIndex: number
+}
+
 const formStateCache = new Map<string, A2UISurfaceFormState>()
 const viewStateCache = new Map<string, A2UISurfaceViewState>()
 const fallbackTextCache = new Map<string, string>()
+const questionStepperAnswerCache = new Map<string, QuestionStepperAnswerState>()
+const questionStepperViewCache = new Map<string, QuestionStepperViewState>()
 
 function getBoundedEntry<V>(cache: Map<string, V>, key: string): V | undefined {
   const existing = cache.get(key)
@@ -83,16 +97,40 @@ export function setCachedA2UIFallbackText(requestId: string, text: string): void
   setBoundedEntry(fallbackTextCache, requestId, text)
 }
 
+export function getCachedQuestionStepperAnswerState(
+  requestId: string
+): QuestionStepperAnswerState | undefined {
+  return getBoundedEntry(questionStepperAnswerCache, requestId)
+}
+
+export function setCachedQuestionStepperAnswerState(state: QuestionStepperAnswerState): void {
+  setBoundedEntry(questionStepperAnswerCache, state.requestId, state)
+}
+
+export function getCachedQuestionStepperViewState(
+  requestId: string
+): QuestionStepperViewState | undefined {
+  return getBoundedEntry(questionStepperViewCache, requestId)
+}
+
+export function setCachedQuestionStepperViewState(state: QuestionStepperViewState): void {
+  setBoundedEntry(questionStepperViewCache, state.requestId, state)
+}
+
 export function deleteCachedA2UIDraft(requestId: string): void {
   formStateCache.delete(requestId)
   viewStateCache.delete(requestId)
   fallbackTextCache.delete(requestId)
+  questionStepperAnswerCache.delete(requestId)
+  questionStepperViewCache.delete(requestId)
 }
 
 export function clearCachedA2UIDrafts(): void {
   formStateCache.clear()
   viewStateCache.clear()
   fallbackTextCache.clear()
+  questionStepperAnswerCache.clear()
+  questionStepperViewCache.clear()
 }
 
 function sanitizePlainPreview(value: unknown, maxLen = 180): string {

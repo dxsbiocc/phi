@@ -1,14 +1,19 @@
+import { pathsOverlapFast } from './a2ui-compiled-plan'
 import {
   A2UI_MAX_DEPTH,
   A2UI_MAX_NODES,
   A2UI_MAX_TABS,
+  isObjectProtoEnumerablyClean,
   isPlainA2UIRecord,
   isSafeA2UIIdentifier,
   isSafeA2UIText,
   type A2UIDataModel,
   type A2UINode,
+  type A2UISectionNode,
+  type A2UIStackNode,
   type A2UISurfacePayload,
   type A2UITabItem,
+  type A2UITabsNode,
   type A2UIVisibleWhen
 } from './a2ui-guards'
 import {
@@ -24,7 +29,6 @@ import {
   isOptBool,
   isOptEnum,
   isOptSafeText,
-  omitUndefinedFields,
   readOptionalVisibleWhen,
   type A2UINodeParseResult
 } from './a2ui-leaf-parsers'
@@ -125,6 +129,7 @@ export type A2UITreeAuditState = {
   actionIds: Set<string>
   bindPaths: string[]
   visibleWhenRefs: Array<{ path: string; loc: string }>
+  protoClean: boolean
 }
 
 export function splitA2UIReasonIntoIssue(
@@ -166,9 +171,10 @@ function pushPrecheckChildren(
 }
 
 /**
- * Iterative $O(1)$-stack precheck preventing recursive stack overflow on deeply nested
- * or circular untrusted payloads while allowing `parseA2UINodeTree` to emit precise
- * boundary diagnostics at `MAX_DEPTH + 1` / `MAX_NODES + 1`.
+ * Iterative $O(1)$-stack precheck exported for standalone tree bounds checks.
+ * Note: `parseA2UINodeTree` itself already caps recursion strictly at `A2UI_MAX_DEPTH + 1` (6 frames)
+ * and `A2UI_MAX_NODES + 1` (41 nodes) before visiting children, so `parseA2UISurfacePayload`
+ * validates in a single tree pass without running a separate pre-traversal.
  */
 export function withinA2UITreePrecheckBounds(rawRoot: unknown): boolean {
   if (!isPlainA2UIRecord(rawRoot)) return false
@@ -189,10 +195,10 @@ export function withinA2UITreePrecheckBounds(rawRoot: unknown): boolean {
 }
 
 export function hasA2UIBindPathConflict(existing: readonly string[], candidate: string): boolean {
-  return existing.some(
-    (prev) =>
-      prev === candidate || prev.startsWith(`${candidate}.`) || candidate.startsWith(`${prev}.`)
-  )
+  for (let idx = 0; idx < existing.length; idx += 1) {
+    if (pathsOverlapFast(existing[idx]!, candidate)) return true
+  }
+  return false
 }
 
 function registerAuditNode(node: A2UINode, state: A2UITreeAuditState, loc: string): string | null {
@@ -225,11 +231,11 @@ function parseChildNodeList(
   ) {
     return { ok: false, reason: `${loc}: Must contain 1-${A2UI_MAX_NODES} child nodes` }
   }
-  const children: A2UINode[] = []
+  const children = new Array<A2UINode>(rawChildren.length)
   for (let idx = 0; idx < rawChildren.length; idx += 1) {
     const childRes = parseA2UINodeTree(rawChildren[idx], depth, state, `${loc}.${idx}`)
     if (!childRes.ok) return childRes
-    children.push(childRes.node)
+    children[idx] = childRes.node
   }
   return { ok: true, children }
 }
@@ -249,16 +255,11 @@ function parseStackNode(
   }
   const childrenRes = parseChildNodeList(rec.children, depth + 1, state, `${loc}.children`)
   if (!childrenRes.ok) return childrenRes
-  return {
-    ok: true,
-    node: omitUndefinedFields({
-      type: 'Stack' as const,
-      children: childrenRes.children,
-      direction: rec.direction,
-      gap: rec.gap,
-      visibleWhen
-    })
-  }
+  const node: A2UIStackNode = { type: 'Stack', children: childrenRes.children }
+  if (rec.direction !== undefined) node.direction = rec.direction
+  if (rec.gap !== undefined) node.gap = rec.gap
+  if (visibleWhen !== undefined) node.visibleWhen = visibleWhen
+  return { ok: true, node }
 }
 
 function parseSectionNode(
@@ -278,18 +279,16 @@ function parseSectionNode(
   }
   const childrenRes = parseChildNodeList(rec.children, depth + 1, state, `${loc}.children`)
   if (!childrenRes.ok) return childrenRes
-  return {
-    ok: true,
-    node: omitUndefinedFields({
-      type: 'Section' as const,
-      title: rec.title,
-      children: childrenRes.children,
-      description: rec.description,
-      collapsible: rec.collapsible,
-      defaultExpanded: rec.defaultExpanded,
-      visibleWhen
-    })
+  const node: A2UISectionNode = {
+    type: 'Section',
+    title: rec.title,
+    children: childrenRes.children
   }
+  if (rec.description !== undefined) node.description = rec.description
+  if (rec.collapsible !== undefined) node.collapsible = rec.collapsible
+  if (rec.defaultExpanded !== undefined) node.defaultExpanded = rec.defaultExpanded
+  if (visibleWhen !== undefined) node.visibleWhen = visibleWhen
+  return { ok: true, node }
 }
 
 function parseTabsNode(
@@ -302,28 +301,30 @@ function parseTabsNode(
   if (!Array.isArray(rec.items) || rec.items.length < 1 || rec.items.length > A2UI_MAX_TABS) {
     return { ok: false, reason: `${loc}.items: Tabs must contain 1-${A2UI_MAX_TABS} items` }
   }
-  const seenTabIds = new Set<string>()
-  const items: A2UITabItem[] = []
+  const seenTabIds = Object.create(null) as Record<string, true | undefined>
+  const items = new Array<A2UITabItem>(rec.items.length)
   for (let idx = 0; idx < rec.items.length; idx += 1) {
     const item = rec.items[idx]
     const itemLoc = `${loc}.items.${idx}`
     if (
-      !hasStrictPlainKeys(item, TAB_ITEM_KEYS) ||
+      !hasStrictPlainKeys(item, TAB_ITEM_KEYS, state.protoClean) ||
       typeof item.id !== 'string' ||
       !isSafeA2UIIdentifier(item.id) ||
       !isSafeA2UIText(item.label, true)
     ) {
       return { ok: false, reason: `${itemLoc}: Invalid Tab item` }
     }
-    if (seenTabIds.has(item.id)) {
+    if (seenTabIds[item.id]) {
       return { ok: false, reason: `${itemLoc}.id: Duplicate tab id "${item.id}"` }
     }
-    seenTabIds.add(item.id)
+    seenTabIds[item.id] = true
     const childrenRes = parseChildNodeList(item.children, depth + 1, state, `${itemLoc}.children`)
     if (!childrenRes.ok) return childrenRes
-    items.push({ id: item.id, label: item.label, children: childrenRes.children })
+    items[idx] = { id: item.id, label: item.label, children: childrenRes.children }
   }
-  return { ok: true, node: omitUndefinedFields({ type: 'Tabs' as const, items, visibleWhen }) }
+  const node: A2UITabsNode = { type: 'Tabs', items }
+  if (visibleWhen !== undefined) node.visibleWhen = visibleWhen
+  return { ok: true, node }
 }
 
 function recordParsedVisibleWhen(
@@ -363,10 +364,10 @@ function parseA2UINodeTree(
     return { ok: false, reason: `${loc}: Node must be a plain object with a valid type` }
   }
   const allowedKeys = NODE_ALLOWED_KEYS[raw.type]
-  if (!allowedKeys || !hasStrictPlainKeys(raw, allowedKeys)) {
+  if (!allowedKeys || !hasStrictPlainKeys(raw, allowedKeys, state.protoClean)) {
     return { ok: false, reason: `${loc}: Unknown component type or unexpected properties` }
   }
-  const visRes = readOptionalVisibleWhen(raw, loc)
+  const visRes = readOptionalVisibleWhen(raw, loc, state.protoClean)
   if (!visRes.ok) return visRes
   const visErr = recordParsedVisibleWhen(raw, visRes.value, state, loc)
   if (visErr) return { ok: false, reason: visErr }
@@ -374,7 +375,7 @@ function parseA2UINodeTree(
   if (raw.type === 'Section') return parseSectionNode(raw, visRes.value, depth, state, loc)
   if (raw.type === 'Tabs') return parseTabsNode(raw, visRes.value, depth, state, loc)
 
-  const leafRes = dispatchA2UILeafNode(raw, visRes.value, loc)
+  const leafRes = dispatchA2UILeafNode(raw, visRes.value, loc, state.protoClean)
   if (!leafRes.ok) return leafRes
   const auditErr = registerAuditNode(leafRes.node, state, loc)
   return auditErr ? { ok: false, reason: auditErr } : leafRes
@@ -383,23 +384,20 @@ function parseA2UINodeTree(
 export function parseA2UINode(
   raw: unknown
 ): { ok: true; data: A2UINode } | { ok: false; reason: string } {
-  if (!withinA2UITreePrecheckBounds(raw)) {
-    return {
-      ok: false,
-      reason: `root: A2UI surface exceeds maximum nesting depth (${A2UI_MAX_DEPTH}) or maximum node count (${A2UI_MAX_NODES})`
-    }
-  }
   const state: A2UITreeAuditState = {
     nodeCount: 0,
     interactiveCount: 0,
     actionIds: new Set(),
     bindPaths: [],
-    visibleWhenRefs: []
+    visibleWhenRefs: [],
+    protoClean: isObjectProtoEnumerablyClean()
   }
   const rootRes = parseA2UINodeTree(raw, 1, state, 'root')
   if (!rootRes.ok) return rootRes
-  const cycleErr = findA2UIVisibleWhenCycle(rootRes.node)
-  if (cycleErr) return { ok: false, reason: `root: ${cycleErr}` }
+  if (state.visibleWhenRefs.length > 0) {
+    const cycleErr = findA2UIVisibleWhenCycle(rootRes.node)
+    if (cycleErr) return { ok: false, reason: `root: ${cycleErr}` }
+  }
   return { ok: true, data: rootRes.node }
 }
 
@@ -410,23 +408,30 @@ function checkSurfaceHeaderFields(raw: Record<string, unknown>): string | null {
     const dataErr = validateA2UIDataModelRecord(raw.dataModel, 1, { keyCount: 0 })
     if (dataErr) return `dataModel: ${dataErr}`
   }
-  if (!withinA2UITreePrecheckBounds(raw.root)) {
-    return `root: A2UI surface exceeds maximum nesting depth (${A2UI_MAX_DEPTH}) or maximum node count (${A2UI_MAX_NODES})`
+  if (!isPlainA2UIRecord(raw.root)) {
+    return 'root: Node must be a plain object with a valid type'
   }
   return null
 }
 
 function checkSingleBindPathInDataModel(model: A2UIDataModel, bp: string): string | null {
+  if (!bp.includes('.')) {
+    const direct = Object.hasOwn(model, bp) ? model[bp] : undefined
+    return isPlainA2UIRecord(direct)
+      ? `dataModel.${bp}: Control bindPath "${bp}" cannot point to a nested plain object in dataModel`
+      : null
+  }
   if (isPlainA2UIRecord(getA2UIValueAtPath(model, bp))) {
     return `dataModel.${bp}: Control bindPath "${bp}" cannot point to a nested plain object in dataModel`
   }
-  const parts = bp.split('.')
-  for (let idx = 1; idx < parts.length; idx += 1) {
-    const prefix = parts.slice(0, idx).join('.')
+  let dotIdx = bp.indexOf('.')
+  while (dotIdx > 0) {
+    const prefix = bp.slice(0, dotIdx)
     const ancestor = getA2UIValueAtPath(model, prefix)
     if (ancestor !== undefined && !isPlainA2UIRecord(ancestor)) {
       return `dataModel.${prefix}: Ancestor of bindPath "${bp}" in dataModel must be a plain object`
     }
+    dotIdx = bp.indexOf('.', dotIdx + 1)
   }
   return null
 }
@@ -436,17 +441,34 @@ function checkDataModelBindPathCompatibility(
   bindPaths: readonly string[]
 ): string | null {
   if (!model) return null
-  for (const bp of bindPaths) {
-    const err = checkSingleBindPathInDataModel(model, bp)
+  for (let idx = 0; idx < bindPaths.length; idx += 1) {
+    const err = checkSingleBindPathInDataModel(model, bindPaths[idx]!)
     if (err) return err
   }
   return null
 }
 
+function verifyVisibleWhenReferences(
+  state: A2UITreeAuditState,
+  rootNode: A2UINode,
+  rawDataModel: A2UIDataModel | undefined
+): string | null {
+  if (state.visibleWhenRefs.length === 0) return null
+  for (let idx = 0; idx < state.visibleWhenRefs.length; idx += 1) {
+    const ref = state.visibleWhenRefs[idx]!
+    if (!isA2UIPathResolvableInSurface(ref.path, state.bindPaths, rawDataModel)) {
+      return `${ref.loc}: visibleWhen path "${ref.path}" does not match any control bindPath or dataModel key`
+    }
+  }
+  const cycleErr = findA2UIVisibleWhenCycle(rootNode)
+  return cycleErr ? `root: ${cycleErr}` : null
+}
+
 export function parseA2UISurfacePayload(
   raw: unknown
 ): { ok: true; data: A2UISurfacePayload } | { ok: false; reason: string } {
-  if (!hasStrictPlainKeys(raw, SURFACE_KEYS)) {
+  const protoClean = isObjectProtoEnumerablyClean()
+  if (!hasStrictPlainKeys(raw, SURFACE_KEYS, protoClean)) {
     return { ok: false, reason: 'root: Invalid A2UI surface object or unexpected properties' }
   }
   const headerErr = checkSurfaceHeaderFields(raw)
@@ -457,7 +479,8 @@ export function parseA2UISurfacePayload(
     interactiveCount: 0,
     actionIds: new Set(),
     bindPaths: [],
-    visibleWhenRefs: []
+    visibleWhenRefs: [],
+    protoClean
   }
   const rootRes = parseA2UINodeTree(raw.root, 1, state, 'root')
   if (!rootRes.ok) return rootRes
@@ -471,23 +494,11 @@ export function parseA2UISurfacePayload(
   const rawDataModel = raw.dataModel as A2UIDataModel | undefined
   const compatErr = checkDataModelBindPathCompatibility(rawDataModel, state.bindPaths)
   if (compatErr) return { ok: false, reason: compatErr }
-  for (const ref of state.visibleWhenRefs) {
-    if (!isA2UIPathResolvableInSurface(ref.path, state.bindPaths, rawDataModel)) {
-      return {
-        ok: false,
-        reason: `${ref.loc}: visibleWhen path "${ref.path}" does not match any control bindPath or dataModel key`
-      }
-    }
-  }
-  const cycleErr = findA2UIVisibleWhenCycle(rootRes.node)
-  if (cycleErr) return { ok: false, reason: `root: ${cycleErr}` }
-  return {
-    ok: true,
-    data: omitUndefinedFields({
-      title: raw.title as string,
-      description: raw.description as string | undefined,
-      root: rootRes.node,
-      dataModel: rawDataModel
-    })
-  }
+  const visErr = verifyVisibleWhenReferences(state, rootRes.node, rawDataModel)
+  if (visErr) return { ok: false, reason: visErr }
+
+  const data: A2UISurfacePayload = { title: raw.title as string, root: rootRes.node }
+  if (raw.description !== undefined) data.description = raw.description as string
+  if (rawDataModel !== undefined) data.dataModel = rawDataModel
+  return { ok: true, data }
 }

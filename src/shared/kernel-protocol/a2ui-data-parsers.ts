@@ -8,6 +8,7 @@ import {
   A2UI_MAX_USER_INPUT_LENGTH,
   containsForbiddenHtmlOrScript,
   isForbiddenA2UIKey,
+  isObjectProtoEnumerablyClean,
   isPlainA2UIRecord,
   isSafeA2UIIdentifier,
   isSafeA2UIPath,
@@ -54,7 +55,8 @@ function validateDataModelArray(
   allowUserMarkup: boolean
 ): string | null {
   if (value.length > A2UI_MAX_TABLE_ROWS) return 'Array exceeds max items in dataModel'
-  for (const item of value) {
+  for (let idx = 0; idx < value.length; idx += 1) {
+    const item = value[idx]
     if (typeof item === 'number') {
       if (!Number.isFinite(item)) return 'Non-finite number in dataModel array'
     } else if (typeof item === 'string') {
@@ -69,7 +71,7 @@ function validateDataModelArray(
 function validateDataModelValue(
   value: unknown,
   depth: number,
-  state: { keyCount: number },
+  state: { keyCount: number; protoClean: boolean },
   allowUserMarkup: boolean
 ): string | null {
   if (value === null || typeof value === 'boolean') return null
@@ -84,16 +86,18 @@ function validateDataModelValue(
 function validateDataModelRecordInternal(
   value: unknown,
   depth: number,
-  state: { keyCount: number },
+  state: { keyCount: number; protoClean: boolean },
   allowUserMarkup: boolean
 ): string | null {
   if (!isPlainA2UIRecord(value)) {
     return 'dataModel must contain only plain objects and scalar/array leaves'
   }
   if (depth > A2UI_MAX_DATA_MODEL_DEPTH) return 'dataModel exceeds max nesting depth'
-  for (const key of Reflect.ownKeys(value)) {
-    if (typeof key !== 'string' || !SAFE_PATH_SEGMENT_RE.test(key) || isForbiddenA2UIKey(key)) {
-      return `Invalid or forbidden key "${String(key)}" in dataModel`
+  const skipHasOwn = state.protoClean || Object.getPrototypeOf(value) === null
+  for (const key in value) {
+    if (!skipHasOwn && !Object.hasOwn(value, key)) continue
+    if (!SAFE_PATH_SEGMENT_RE.test(key) || isForbiddenA2UIKey(key)) {
+      return `Invalid or forbidden key "${key}" in dataModel`
     }
     state.keyCount += 1
     if (state.keyCount > A2UI_MAX_DATA_MODEL_KEYS) return 'dataModel exceeds max key count'
@@ -108,7 +112,10 @@ export function validateA2UIDataModelRecord(
   depth = 1,
   state: { keyCount: number } = { keyCount: 0 }
 ): string | null {
-  return validateDataModelRecordInternal(value, depth, state, false)
+  const internalState = { keyCount: state.keyCount, protoClean: isObjectProtoEnumerablyClean() }
+  const err = validateDataModelRecordInternal(value, depth, internalState, false)
+  state.keyCount = internalState.keyCount
+  return err
 }
 
 export function validateA2UIUserDataModelRecord(
@@ -116,12 +123,18 @@ export function validateA2UIUserDataModelRecord(
   depth = 1,
   state: { keyCount: number } = { keyCount: 0 }
 ): string | null {
-  return validateDataModelRecordInternal(value, depth, state, true)
+  const internalState = { keyCount: state.keyCount, protoClean: isObjectProtoEnumerablyClean() }
+  const err = validateDataModelRecordInternal(value, depth, internalState, true)
+  state.keyCount = internalState.keyCount
+  return err
 }
 
-export function parseA2UIReceiptEntryStrict(raw: unknown): A2UIReceiptEntry | undefined {
+export function parseA2UIReceiptEntryStrict(
+  raw: unknown,
+  protoClean = isObjectProtoEnumerablyClean()
+): A2UIReceiptEntry | undefined {
   if (
-    !hasStrictPlainKeys(raw, RECEIPT_ENTRY_KEYS) ||
+    !hasStrictPlainKeys(raw, RECEIPT_ENTRY_KEYS, protoClean) ||
     typeof raw.path !== 'string' ||
     !isSafeA2UIPath(raw.path) ||
     !isSafeA2UIText(raw.label, true) ||
@@ -132,13 +145,16 @@ export function parseA2UIReceiptEntryStrict(raw: unknown): A2UIReceiptEntry | un
   return { path: raw.path, label: raw.label, value: raw.value }
 }
 
-function parseReceiptEntryList(rawEntries: unknown): A2UIReceiptEntry[] | null {
+function parseReceiptEntryList(
+  rawEntries: unknown,
+  protoClean: boolean
+): A2UIReceiptEntry[] | null {
   if (!Array.isArray(rawEntries) || rawEntries.length > A2UI_MAX_NODES) return null
-  const entries: A2UIReceiptEntry[] = []
-  for (const item of rawEntries) {
-    const parsed = parseA2UIReceiptEntryStrict(item)
+  const entries = new Array<A2UIReceiptEntry>(rawEntries.length)
+  for (let idx = 0; idx < rawEntries.length; idx += 1) {
+    const parsed = parseA2UIReceiptEntryStrict(rawEntries[idx], protoClean)
     if (!parsed) return null
-    entries.push(parsed)
+    entries[idx] = parsed
   }
   return entries
 }
@@ -146,7 +162,8 @@ function parseReceiptEntryList(rawEntries: unknown): A2UIReceiptEntry[] | null {
 export function parseA2UIInteractionResultStrict(
   raw: unknown
 ): { ok: true; data: A2UIInteractionResult } | { ok: false; reason: string } {
-  if (!hasStrictPlainKeys(raw, INTERACTION_RESULT_KEYS)) {
+  const protoClean = isObjectProtoEnumerablyClean()
+  if (!hasStrictPlainKeys(raw, INTERACTION_RESULT_KEYS, protoClean)) {
     return { ok: false, reason: 'Invalid A2UI interaction result object' }
   }
   if (typeof raw.actionId !== 'string' || !isSafeA2UIIdentifier(raw.actionId)) {
@@ -165,7 +182,7 @@ export function parseA2UIInteractionResultStrict(
   if (modelErr) return { ok: false, reason: `dataModel: ${modelErr}` }
   let summaryEntries: A2UIReceiptEntry[] | undefined
   if (raw.summaryEntries !== undefined) {
-    const parsedEntries = parseReceiptEntryList(raw.summaryEntries)
+    const parsedEntries = parseReceiptEntryList(raw.summaryEntries, protoClean)
     if (!parsedEntries) return { ok: false, reason: 'summaryEntries: Invalid receipt entries' }
     summaryEntries = parsedEntries
   }
@@ -202,16 +219,20 @@ function isReceiptEnvelopeValid(raw: Record<string, unknown>): boolean {
 }
 
 export function parseA2UIReceiptDetailsStrict(raw: unknown): A2UIReceiptDetails | undefined {
-  if (!hasStrictPlainKeys(raw, RECEIPT_KEYS) || !isReceiptEnvelopeValid(raw)) return undefined
-  const entries = parseReceiptEntryList(raw.entries)
+  const protoClean = isObjectProtoEnumerablyClean()
+  if (!hasStrictPlainKeys(raw, RECEIPT_KEYS, protoClean) || !isReceiptEnvelopeValid(raw)) {
+    return undefined
+  }
+  const entries = parseReceiptEntryList(raw.entries, protoClean)
   if (!entries) return undefined
-  return omitUndefinedFields({
-    kind: 'a2ui_receipt' as const,
+  const out: A2UIReceiptDetails = {
+    kind: 'a2ui_receipt',
     title: raw.title as string,
     cancelled: raw.cancelled as boolean,
-    entries,
-    actionId: raw.actionId as string | undefined,
-    actionLabel: raw.actionLabel as string | undefined,
-    fallbackText: raw.fallbackText as string | undefined
-  })
+    entries
+  }
+  if (raw.actionId !== undefined) out.actionId = raw.actionId as string
+  if (raw.actionLabel !== undefined) out.actionLabel = raw.actionLabel as string
+  if (raw.fallbackText !== undefined) out.fallbackText = raw.fallbackText as string
+  return out
 }

@@ -802,6 +802,9 @@ function ensureElectronMock(): void {
             getFocusedWindow: () => null,
             getAllWindows: () => []
           };
+          export const dialog = {
+            showOpenDialog: async () => ({ canceled: true, filePaths: [] })
+          };
         `
       }
     }
@@ -4745,4 +4748,649 @@ test('Suite 12.3: compiled host default-slot isolation (non-aliased arrays/sub-o
   }
   const elapsedMs = performance.now() - t0
   assert.ok(elapsedMs < 150, `Expected compiled hot paths < 150ms in CI, took ${elapsedMs}ms`)
+})
+
+// ============================================================================
+// Deep Re-Audit Suites (Suites 13.1 - 13.3): Session-Delete Sync, 5-Plane UI
+// State Separation, Lazy Tab/Section Subtree Isolation & Cold/Warm Hot Paths
+// ============================================================================
+
+test('Suite 13.1: optimistic & confirmed session deletion synchronizes active/background pending interactions, protects sessionAgentEventStates during replaceMessages([]), rolls back atomically, and disposes background main-process lifecycles', async () => {
+  ensureElectronMock()
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { clearSessionManifestCache } = await import('../src/main/agent/session/manifest-file')
+  const { createPhiSession } = await import('../src/main/agent/session/session-store')
+  const { drainPendingTrashRemovals } = await import('../src/main/agent/session/session-trash')
+  const { phiOnlySessionPath } = await import('../src/main/agent/session/sessions')
+  const { SessionLifecycle } = await import('../src/main/agent/session/session-lifecycle')
+  const { registerSessionsIpc } = await import('../src/main/ipc/sessions-ipc')
+  const {
+    setCachedA2UIFallbackText,
+    setCachedA2UISurfaceDraft,
+    setCachedQuestionStepperAnswerState,
+    setCachedQuestionStepperViewState,
+    getCachedA2UIFallbackText,
+    getCachedA2UISurfaceDraft,
+    getCachedQuestionStepperAnswerState,
+    getCachedQuestionStepperViewState
+  } = await import('../src/renderer/src/features/chat/lib/a2uiDraftCache')
+  const {
+    addPendingApproval,
+    addPendingUserInteraction,
+    cacheSessionAgentEventState,
+    clearPendingApprovals,
+    clearPendingUserInteractions,
+    pendingApprovalsBySession,
+    pendingUserInteractionsBySession,
+    sessionAgentEventStates,
+    sessionRuntimeStates,
+    useSessionStore
+  } = await import('../src/renderer/src/stores/sessionStore')
+  const { createAgentEventReducerState, replaceAgentEventMessages } =
+    await import('../src/renderer/src/lib/agentEventReducer')
+
+  const prevStore = useSessionStore.getState()
+  clearPendingApprovals()
+  clearPendingUserInteractions()
+  clearCachedA2UIDrafts()
+  sessionRuntimeStates.clear()
+  sessionAgentEventStates.clear()
+
+  try {
+    const surface = buildAllTwelvePrimitivesSurface()
+    const sActivePath = 'phi-session://del-active-1'
+    const sActiveKey = 'phi:del-active-1'
+    const sBgProjPath = '/workspace/proj-alpha/session-bg.jsonl'
+    const sBgProjKey = 'phi:del-bg-proj'
+    const sSiblingPath = 'phi-session://del-sibling-2'
+    const sSiblingKey = 'phi:del-sibling-2'
+
+    const activeInteraction: AgentUserInteractionRequest = {
+      requestId: 'req-del-active',
+      sessionId: 'del-active-1',
+      sessionPath: sActivePath,
+      questions: [],
+      a2ui: surface
+    }
+    const activeApproval = {
+      requestId: 'ap-del-active',
+      sessionId: 'del-active-1',
+      sessionPath: sActivePath,
+      toolName: 'bash',
+      summary: 'pytest'
+    }
+    const bgProjInteraction: AgentUserInteractionRequest = {
+      requestId: 'req-del-bg-proj',
+      sessionId: 'del-bg-proj',
+      sessionPath: sBgProjPath,
+      questions: [
+        {
+          header: 'Cluster',
+          question: 'Pick partition',
+          options: [{ label: 'gpu-a100', description: '80GB' }]
+        }
+      ]
+    }
+    const siblingInteraction: AgentUserInteractionRequest = {
+      requestId: 'req-del-sibling',
+      sessionId: 'del-sibling-2',
+      sessionPath: sSiblingPath,
+      questions: [],
+      a2ui: surface
+    }
+
+    addPendingApproval(sActiveKey, activeApproval)
+    addPendingUserInteraction(sActiveKey, activeInteraction)
+    addPendingUserInteraction(sBgProjKey, bgProjInteraction)
+    addPendingUserInteraction(sSiblingKey, siblingInteraction)
+
+    setCachedA2UISurfaceDraft(createA2UISurfaceDraft('req-del-active', surface))
+    setCachedA2UIFallbackText('req-del-active', 'fallback note')
+    setCachedQuestionStepperAnswerState({
+      requestId: 'req-del-bg-proj',
+      selectedByQuestion: { 0: 'gpu-a100' },
+      multiByQuestion: {},
+      customByQuestion: { 0: 'gpu-h100' }
+    })
+    setCachedQuestionStepperViewState({ requestId: 'req-del-bg-proj', activeQuestionIndex: 0 })
+    setCachedA2UISurfaceDraft(createA2UISurfaceDraft('req-del-sibling', surface))
+
+    const populatedTranscript = replaceAgentEventMessages(createAgentEventReducerState(), [
+      { id: 'u1', role: 'user', content: 'Run QC' }
+    ])
+    cacheSessionAgentEventState(sActiveKey, populatedTranscript, { historyComplete: true })
+    sessionRuntimeStates.set(sActiveKey, { status: 'needs_approval', unreadKind: 'approval' })
+    sessionRuntimeStates.set(sBgProjKey, { status: 'needs_input', unreadKind: 'input' })
+
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: 'del-active-1',
+          phiSessionId: 'del-active-1',
+          path: sActivePath,
+          name: 'Active QC',
+          created: '2026-12-22T00:00:00.000Z',
+          modified: '2026-12-22T00:00:00.000Z',
+          messageCount: 1,
+          firstMessage: 'Run QC'
+        }
+      ],
+      deletingSessionsByPath: new Map(),
+      activeSessionPath: sActivePath,
+      activePhiSessionId: 'del-active-1',
+      activeSessionName: 'Active QC',
+      activeAgentEventStateKey: sActiveKey,
+      activeSessionRuntimeState: { status: 'needs_approval', unreadKind: 'approval' },
+      pendingApproval: activeApproval,
+      pendingUserInteraction: activeInteraction,
+      agentEventState: populatedTranscript,
+      draftInputs: { [sActiveKey]: 'unsent draft', [sSiblingKey]: 'keep sibling draft' }
+    })
+
+    // 1. Optimistic local deletion clears all 7 active UI fields immediately (zero zombie interaction card)
+    const { removedSummary, previousActive } = useSessionStore
+      .getState()
+      .beginSessionDeletion(sActivePath, 'local')
+    const afterBegin = useSessionStore.getState()
+    assert.equal(afterBegin.activeSessionPath, null)
+    assert.equal(afterBegin.activePhiSessionId, null)
+    assert.equal(afterBegin.activeAgentEventStateKey, null)
+    assert.equal(afterBegin.pendingApproval, null)
+    assert.equal(afterBegin.pendingUserInteraction, null)
+    assert.equal(afterBegin.activeSessionRuntimeState.status, 'idle')
+
+    // App.tsx calls replaceMessages([]) right after beginSessionDeletion — cached sessionAgentEventStates MUST survive!
+    useSessionStore.getState().replaceMessages([])
+    assert.equal(sessionAgentEventStates.get(sActiveKey)?.messages.length, 1)
+
+    // 2. Rollback on failed delete restores all 7 active fields + pending cards + cached drafts intact
+    useSessionStore.getState().finishSessionDeletion(sActivePath, {
+      restore: removedSummary,
+      restoreActive: previousActive
+    })
+    const afterRollback = useSessionStore.getState()
+    assert.equal(afterRollback.activeSessionPath, sActivePath)
+    assert.equal(afterRollback.activeAgentEventStateKey, sActiveKey)
+    assert.equal(afterRollback.pendingApproval?.requestId, 'ap-del-active')
+    assert.equal(afterRollback.pendingUserInteraction?.requestId, 'req-del-active')
+    assert.equal(afterRollback.activeSessionRuntimeState.status, 'needs_approval')
+    assert.ok(getCachedA2UISurfaceDraft('req-del-active'))
+    assert.equal(getCachedA2UIFallbackText('req-del-active'), 'fallback note')
+
+    // 3. Confirmed deletion evicts active session AND background project session (removedSummary === null) while preserving sibling!
+    useSessionStore.getState().beginSessionDeletion(sActivePath, 'local')
+    useSessionStore.getState().finishSessionDeletion(sActivePath)
+    assert.equal(pendingApprovalsBySession.has(sActiveKey), false)
+    assert.equal(pendingUserInteractionsBySession.has(sActiveKey), false)
+    assert.equal(sessionRuntimeStates.has(sActiveKey), false)
+    assert.equal(sessionAgentEventStates.has(sActiveKey), false)
+    assert.equal(getCachedA2UISurfaceDraft('req-del-active'), undefined)
+    assert.equal(getCachedA2UIFallbackText('req-del-active'), undefined)
+    assert.equal(useSessionStore.getState().draftInputs[sActiveKey], undefined)
+
+    useSessionStore.getState().beginSessionDeletion(sBgProjPath, 'local')
+    useSessionStore.getState().finishSessionDeletion(sBgProjPath)
+    assert.equal(pendingUserInteractionsBySession.has(sBgProjKey), false)
+    assert.equal(sessionRuntimeStates.has(sBgProjKey), false)
+    assert.equal(getCachedQuestionStepperAnswerState('req-del-bg-proj'), undefined)
+    assert.equal(getCachedQuestionStepperViewState('req-del-bg-proj'), undefined)
+
+    // Sibling session remains completely untouched
+    assert.equal(pendingUserInteractionsBySession.get(sSiblingKey)?.requestId, 'req-del-sibling')
+    assert.ok(getCachedA2UISurfaceDraft('req-del-sibling'))
+    assert.equal(useSessionStore.getState().draftInputs[sSiblingKey], 'keep sibling draft')
+
+    // 4. Main-process IPC.sessions.delete cancels pending waits and disposes background local SessionLifecycleRecord
+    const tempAgentDir = mkdtempSync(join(tmpdir(), 'phi-a2ui-bg-del-'))
+    const prevEnv = process.env.PHI_AGENT_DIR
+    process.env.PHI_AGENT_DIR = tempAgentDir
+    clearSessionManifestCache()
+    try {
+      const bgManifest = createPhiSession({
+        kind: 'ordinary',
+        cwd: '/tmp/bg-work',
+        cwdRealPath: '/tmp/bg-work'
+      })
+      const bgPath = phiOnlySessionPath(bgManifest.sessionId)
+      const bgLifecycle = new SessionLifecycle<{ session: { messages: never[] } }>()
+      const bgRecord = bgLifecycle.getOrCreate(
+        { path: bgPath, cwd: '/tmp/bg-work', permissionMode: 'auto' },
+        async () => ({ session: { messages: [] } })
+      )
+      await bgRecord.promise
+      const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>()
+      const cancelledWaitSessionIds: string[] = []
+      const cleanedRecords: Array<{ record: unknown; cancelApprovals?: boolean }> = []
+
+      registerSessionsIpc({
+        ipcMain: {
+          handle: (channel: string, fn: (...args: unknown[]) => Promise<unknown>) => {
+            handlers.set(channel, fn)
+          }
+        },
+        state: {
+          getCurrentSessionKey: () => 'path:other-foreground',
+          getCurrentSessionPath: () => 'phi-session:other-foreground',
+          getCurrentCwd: () => '/tmp/bg-work',
+          getCurrentPermissionMode: () => 'auto',
+          setCurrentPermissionMode: () => undefined,
+          nextSessionSwitchRequest: () => 1,
+          getSessionSwitchRequest: () => 1,
+          sessionPermissionModes: { get: () => undefined, set: () => undefined } as never,
+          loadedSkillNamesBySession: new Map([[bgManifest.sessionId, ['qc']]])
+        },
+        reads: {
+          getNoProjectTaskFolder: () => '/tmp/bg-work',
+          getCurrentSessionPayload: () => ({
+            path: 'phi-session:other-foreground',
+            cwd: '/tmp/bg-work',
+            displayCwd: '/tmp/bg-work',
+            sessionGeneration: 1,
+            permissionMode: 'auto',
+            workMode: 'auto'
+          }),
+          getCurrentSessionPayloadWithMessages: async () => ({}),
+          getCurrentContextUsage: async () => ({})
+        },
+        compaction: {
+          getSettings: async () => ({}) as never,
+          setSettings: async () => ({}) as never,
+          compact: async () => ({}) as never
+        },
+        workModeActivity: {
+          hasActivePlanWork: async () => false,
+          hasActiveAgentRuns: async () => false
+        },
+        identity: {
+          createSessionKey: (p, c) => `key:${p}:${c}`,
+          resolveSessionKeyAlias: (k) => k,
+          setPhiSessionIdForKey: () => undefined,
+          getPhiSessionIdForKey: () => undefined,
+          findPhiManifestForSession: () => null,
+          runtimeSessionPath: (p) => p
+        },
+        lifecycle: {
+          createPhiManagedSession: () => ({ path: bgPath, permissionMode: 'auto' }),
+          disposeAndSwitchSession: async () => ({
+            path: null,
+            cwd: '/tmp/bg-work',
+            sessionGeneration: 1,
+            permissionMode: 'auto',
+            workMode: 'auto'
+          }),
+          openRuntimeSessionManager: async () => ({ getCwd: () => '/tmp/bg-work' }),
+          resolveSessionPermissionMode: () => 'auto',
+          getLifecycleForKey: () => bgLifecycle as never,
+          cleanupSessionRecord: async (rec, opts) => {
+            cleanedRecords.push({ record: rec, cancelApprovals: opts?.cancelApprovals })
+          },
+          cancelPendingRunWaits: (scope) => {
+            cancelledWaitSessionIds.push(scope.sessionId)
+          },
+          clearPendingInvalidation: () => undefined,
+          getAgentSession: async () => ({ session: { messages: [] } }) as never,
+          waitForSessionCleanup: async () => undefined
+        },
+        status: {
+          runnerGetActiveRun: () => null,
+          activePromptEntries: () => [],
+          stopPromptRun: async () => undefined,
+          getSessionStatusPayload: () => ({}),
+          notifySessionChanged: () => undefined
+        },
+        remote: {
+          scheduleRemoteProjectCheck: () => undefined,
+          observeRemote: async (_pid, op) => op()
+        },
+        browser: { getRegistry: () => null },
+        titles: {
+          getGenerator: () => ({ cancel: () => undefined, generate: async () => '' }) as never,
+          getGeneratorIfCreated: () => null,
+          context: () => ({}) as never,
+          manualRequests: new Set(),
+          enqueueWrite: async (_p, w) => w(),
+          renameConversation: async () => undefined
+        },
+        windows: {
+          getActiveWindow: () => null,
+          requireMainWindowRenderer: () => ({}) as never
+        }
+      })
+
+      const delHandler = handlers.get(IPC.sessions.delete)
+      assert.ok(delHandler)
+      const delRes = (await delHandler({}, bgPath, true)) as { status: string }
+      assert.equal(delRes.status, 'deleted')
+      assert.deepEqual(cancelledWaitSessionIds, [bgManifest.sessionId])
+      assert.equal(cleanedRecords.length, 1)
+      assert.equal(cleanedRecords[0]?.record, bgRecord)
+      assert.equal(cleanedRecords[0]?.cancelApprovals, true)
+      await drainPendingTrashRemovals(3000)
+    } finally {
+      clearSessionManifestCache()
+      if (prevEnv === undefined) delete process.env.PHI_AGENT_DIR
+      else process.env.PHI_AGENT_DIR = prevEnv
+      rmSync(tempAgentDir, { recursive: true, force: true })
+    }
+  } finally {
+    clearPendingApprovals()
+    clearPendingUserInteractions()
+    clearCachedA2UIDrafts()
+    sessionRuntimeStates.clear()
+    sessionAgentEventStates.clear()
+    useSessionStore.setState({
+      sessions: prevStore.sessions,
+      deletingSessionsByPath: prevStore.deletingSessionsByPath,
+      activeSessionPath: prevStore.activeSessionPath,
+      activePhiSessionId: prevStore.activePhiSessionId,
+      activeSessionName: prevStore.activeSessionName,
+      activeAgentEventStateKey: prevStore.activeAgentEventStateKey,
+      activeSessionRuntimeState: prevStore.activeSessionRuntimeState,
+      pendingApproval: prevStore.pendingApproval,
+      pendingUserInteraction: prevStore.pendingUserInteraction,
+      agentEventState: prevStore.agentEventState,
+      draftInputs: prevStore.draftInputs
+    })
+  }
+})
+
+test('Suite 13.2: 5-plane UI state separation (QuestionStepper Answer/View planes + A2UI Form/View/Fallback planes) and lazy inactive-Tab & collapsed-Section subtree isolation', async () => {
+  const { QuestionStepperInteractionCard } =
+    await import('../src/renderer/src/features/chat/components/QuestionStepperInteractionCard')
+  const {
+    buildQuestionStepperAnswers,
+    createQuestionStepperAnswerState,
+    createQuestionStepperViewState,
+    reduceQuestionStepperActiveStep,
+    reduceQuestionStepperCustomAnswer,
+    reduceQuestionStepperMultiToggle,
+    reduceQuestionStepperSingleSelect
+  } = await import('../src/renderer/src/features/chat/lib/questionStepperModel')
+  const {
+    getCachedA2UIFallbackText,
+    getCachedA2UIFormState,
+    getCachedA2UIViewState,
+    getCachedQuestionStepperAnswerState,
+    getCachedQuestionStepperViewState,
+    setCachedA2UIFallbackText,
+    setCachedA2UIFormState,
+    setCachedA2UIViewState,
+    setCachedQuestionStepperAnswerState,
+    setCachedQuestionStepperViewState
+  } = await import('../src/renderer/src/features/chat/lib/a2uiDraftCache')
+  const { A2UISurfaceRenderer } =
+    await import('../src/renderer/src/features/chat/components/a2ui/A2UISurfaceRenderer')
+  const { createA2UISurfaceFormState, createA2UISurfaceViewState } =
+    await import('../src/renderer/src/features/chat/lib/a2uiModel')
+
+  clearCachedA2UIDrafts()
+  try {
+    // 1. QuestionStepper Answer plane vs View plane evolve independently with === idempotency & cross-session cache persistence
+    const stepperReq: AgentUserInteractionRequest = {
+      requestId: 'qs-5plane-1',
+      questions: [
+        {
+          header: 'Integration',
+          question: 'Select batch integration method',
+          options: [
+            { label: 'Harmony', description: 'PCA space' },
+            { label: 'scVI', description: 'Deep generative' }
+          ]
+        },
+        {
+          header: 'Modalities',
+          question: 'Select enabled assays',
+          multiSelect: true,
+          options: [
+            { label: 'GEX', description: 'RNA' },
+            { label: 'ADT', description: 'Protein' }
+          ]
+        }
+      ]
+    }
+    const ans0 = createQuestionStepperAnswerState(stepperReq)
+    const view0 = createQuestionStepperViewState('qs-5plane-1')
+    assert.equal(reduceQuestionStepperSingleSelect(ans0, 0, 'Harmony'), ans0)
+    assert.equal(reduceQuestionStepperCustomAnswer(ans0, 0, ''), ans0)
+    assert.equal(reduceQuestionStepperActiveStep(view0, 0, 2), view0)
+    assert.equal(reduceQuestionStepperActiveStep(view0, -5, 2), view0)
+
+    const ans1 = reduceQuestionStepperSingleSelect(ans0, 0, 'scVI')
+    const ans2 = reduceQuestionStepperMultiToggle(ans1, 1, 'ADT')
+    const view1 = reduceQuestionStepperActiveStep(view0, 1, 2)
+    setCachedQuestionStepperAnswerState(ans2)
+    setCachedQuestionStepperViewState(view1)
+
+    // Remounting QuestionStepperInteractionCard restores Step 2 (index 1) and checked 'ADT' from split caches!
+    const remountedStepperHtml = renderWithTheme(
+      createElement(QuestionStepperInteractionCard, {
+        request: stepperReq,
+        onRespond: () => undefined
+      })
+    )
+    assert.match(remountedStepperHtml, /Select enabled assays/)
+    assert.match(remountedStepperHtml, /2 \/ 2/)
+    assert.deepEqual(buildQuestionStepperAnswers(stepperReq, ans2), [
+      {
+        questionIndex: 0,
+        question: 'Select batch integration method',
+        kind: 'option',
+        answer: 'scVI'
+      },
+      {
+        questionIndex: 1,
+        question: 'Select enabled assays',
+        kind: 'multi',
+        answer: null,
+        selected: ['ADT']
+      }
+    ])
+
+    // All 5 UI state planes purge atomically via deleteCachedA2UIDraft(id)
+    const surface = buildAllTwelvePrimitivesSurface()
+    setCachedA2UIFormState(createA2UISurfaceFormState('qs-5plane-1', surface))
+    setCachedA2UIViewState(createA2UISurfaceViewState('qs-5plane-1'))
+    setCachedA2UIFallbackText('qs-5plane-1', 'degraded text')
+    deleteCachedA2UIDraft('qs-5plane-1')
+    assert.equal(getCachedA2UIFormState('qs-5plane-1'), undefined)
+    assert.equal(getCachedA2UIViewState('qs-5plane-1'), undefined)
+    assert.equal(getCachedA2UIFallbackText('qs-5plane-1'), undefined)
+    assert.equal(getCachedQuestionStepperAnswerState('qs-5plane-1'), undefined)
+    assert.equal(getCachedQuestionStepperViewState('qs-5plane-1'), undefined)
+
+    // 2. Lazy inactive-Tab & collapsed-Section subtree isolation
+    const lazySurface: A2UISurfacePayload = {
+      title: 'Lazy Subtree Isolation',
+      dataModel: {
+        basicVal: 'active_tab_marker',
+        collapsedVal: 'hidden_section_marker',
+        rows: ['r0']
+      },
+      root: {
+        type: 'Tabs',
+        items: [
+          {
+            id: 't_first',
+            label: 'First Tab',
+            children: [
+              { type: 'TextField', bindPath: 'basicVal', label: 'Visible Basic Field' },
+              {
+                type: 'Section',
+                title: 'Collapsed Section Header',
+                collapsible: true,
+                defaultExpanded: false,
+                children: [
+                  {
+                    type: 'TextField',
+                    bindPath: 'collapsedVal',
+                    label: 'Secret Collapsed Inner Control'
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            id: 't_heavy',
+            label: 'Heavy Table Tab',
+            children: [
+              {
+                type: 'SelectableTable',
+                title: 'Inactive 100-Row Table',
+                bindPath: 'rows',
+                columns: [{ key: 'donor', label: 'DonorCol' }],
+                rows: [{ id: 'r0', donor: 'INACTIVE_HEAVY_ROW_MARKER' }]
+              },
+              { type: 'Button', actionId: 'go', label: 'Heavy Tab Submit', variant: 'primary' }
+            ]
+          }
+        ]
+      }
+    }
+
+    const tab1CollapsedHtml = renderWithTheme(
+      createElement(A2UISurfaceRenderer, {
+        root: lazySurface.root,
+        dataModel: lazySurface.dataModel!,
+        activeTabsByKey: { root: 't_first' },
+        expandedSectionsByKey: {}
+      })
+    )
+    assert.match(tab1CollapsedHtml, /Visible Basic Field/)
+    assert.match(tab1CollapsedHtml, /Collapsed Section Header/)
+    assert.match(tab1CollapsedHtml, /Heavy Table Tab/)
+    // Collapsed section children and inactive Tab 2 table rows MUST NOT be instantiated in DOM!
+    assert.doesNotMatch(tab1CollapsedHtml, /Secret Collapsed Inner Control/)
+    assert.doesNotMatch(tab1CollapsedHtml, /INACTIVE_HEAVY_ROW_MARKER/)
+
+    // Expanding section mounts section child while still keeping Tab 2 unmounted
+    const tab1ExpandedHtml = renderWithTheme(
+      createElement(A2UISurfaceRenderer, {
+        root: lazySurface.root,
+        dataModel: lazySurface.dataModel!,
+        activeTabsByKey: { root: 't_first' },
+        expandedSectionsByKey: { 'root.t_first.1': true }
+      })
+    )
+    assert.match(tab1ExpandedHtml, /Secret Collapsed Inner Control/)
+    assert.doesNotMatch(tab1ExpandedHtml, /INACTIVE_HEAVY_ROW_MARKER/)
+
+    // Switching to Tab 2 mounts table rows and unmounts Tab 1 body
+    const tab2Html = renderWithTheme(
+      createElement(A2UISurfaceRenderer, {
+        root: lazySurface.root,
+        dataModel: lazySurface.dataModel!,
+        activeTabsByKey: { root: 't_heavy' },
+        expandedSectionsByKey: {}
+      })
+    )
+    assert.match(tab2Html, /INACTIVE_HEAVY_ROW_MARKER/)
+    assert.doesNotMatch(tab2Html, /Visible Basic Field/)
+  } finally {
+    clearCachedA2UIDrafts()
+  }
+})
+
+test('Suite 13.3: single-pass evaluateA2UIFormButtonAction parity, >128-row stable zero-allocation sortA2UISelectableRows, and zero-reserialization sanitizeToolResultForSession COW identity', async () => {
+  const {
+    createA2UISurfaceFormState,
+    createA2UISurfaceViewState,
+    evaluateA2UIFormButtonAction,
+    reduceA2UIFormDataChange
+  } = await import('../src/renderer/src/features/chat/lib/a2uiModel')
+
+  const surface = buildAllTwelvePrimitivesSurface()
+  const form0 = createA2UISurfaceFormState('fast-submit-1', surface)
+  const view0 = createA2UISurfaceViewState('fast-submit-1')
+
+  // 1. Single-pass fast submit matches canonical buildA2UISubmissionPayload identically on defaults, edits, undefined/cleared fields, and requiresValid=false
+  const fastDefault = evaluateA2UIFormButtonAction(form0, view0, surface, {
+    actionId: 'run_qc',
+    label: 'Run QC Pipeline',
+    requiresValid: true
+  })
+  const canonicalDefault = buildA2UISubmissionPayload(surface, form0.dataModel)
+  assert.equal(fastDefault.kind, 'submit')
+  if (fastDefault.kind === 'submit') {
+    assert.deepEqual(fastDefault.dataModel, canonicalDefault.dataModel)
+    assert.deepEqual(fastDefault.summaryEntries, canonicalDefault.summaryEntries)
+  }
+
+  // Clearing a required field inside draftModel (or setting undefined) MUST NOT fall back to surface.dataModel defaults — must return 'invalid'!
+  const clearedForm = reduceA2UIFormDataChange(form0, surface, 'samples', [])
+  const clearedEval = evaluateA2UIFormButtonAction(clearedForm, view0, surface, {
+    actionId: 'run_qc',
+    label: 'Run QC Pipeline',
+    requiresValid: true
+  })
+  assert.equal(clearedEval.kind, 'invalid')
+  if (clearedEval.kind === 'invalid') {
+    assert.deepEqual(clearedEval.nextFormState.errorsByPath.samples, { code: 'required' })
+    assert.equal(clearedEval.nextViewState.activeTabsByKey.root, 'cohort')
+  }
+
+  const undefinedRequiredEval = evaluateA2UIFormButtonAction(
+    { ...form0, dataModel: {} },
+    view0,
+    surface,
+    { actionId: 'run_qc', label: 'Run QC Pipeline', requiresValid: true }
+  )
+  assert.equal(undefinedRequiredEval.kind, 'invalid')
+
+  // 2. Zero-object-allocation sortA2UISelectableRows guarantees mathematical stability & >128-row scratch growth
+  const rows200 = Array.from({ length: 200 }, (_, idx) => ({
+    id: `row_${idx}`,
+    tieGroup: idx % 5 === 4 ? null : idx % 5 === 3 ? 'NA' : idx % 3,
+    seq: idx
+  }))
+  const sorted200 = sortA2UISelectableRows(rows200, 'tieGroup', 'asc', 'en-US')
+  assert.equal(sorted200.length, 200)
+  for (let i = 1; i < sorted200.length; i += 1) {
+    const prev = sorted200[i - 1]!
+    const curr = sorted200[i]!
+    if (prev.tieGroup === curr.tieGroup) {
+      assert.ok(
+        (prev.seq as number) < (curr.seq as number),
+        `Expected stable order for tied group ${String(prev.tieGroup)}: ${String(prev.seq)} < ${String(curr.seq)}`
+      )
+    }
+  }
+
+  // 3. Zero-reserialization sanitizeToolResultForSession preserves exact output string (===) when clean, while redacting credentials accurately
+  const cleanOutput =
+    'User submitted the interactive form: form="QC" action="run" ("Run"). ' +
+    'Summary: "Min Genes" (qc.minGenes)="250"; "Samples" (samples)="donor_01". ' +
+    'dataModel={"qc":{"minGenes":250},"samples":["donor_01"]}. ' +
+    "You can now continue with the user's confirmed configuration in mind."
+  const cleanReceipt: A2UIReceiptDetails = {
+    kind: 'a2ui_receipt',
+    title: 'QC',
+    cancelled: false,
+    actionId: 'run',
+    actionLabel: 'Run',
+    entries: [
+      { path: 'qc.minGenes', label: 'Min Genes', value: '250' },
+      { path: 'samples', label: 'Samples', value: 'donor_01' }
+    ]
+  }
+  const cleanSanitized = sanitizeToolResultForSession(
+    ASK_USER_FORM_TOOL_NAME,
+    { details: cleanReceipt },
+    cleanOutput
+  )
+  assert.equal(cleanSanitized.output, cleanOutput)
+  assert.deepEqual(cleanSanitized.sessionDetails, cleanReceipt)
+
+  const dirtyOutput =
+    'User submitted the interactive form: form="Auth" action="login" (" (fake.path)="). ' +
+    'Summary: "SSH Passphrase" (ssh.pass)="top-secret-pw"; "Host" (ssh.host)="node01". ' +
+    'dataModel={"ssh":{"pass":"top-secret-pw","host":"node01"},"apiKey":"raw-key-999"}. ' +
+    "You can now continue with the user's confirmed configuration in mind."
+  const dirtySanitized = sanitizeToolResultForSession(ASK_USER_FORM_TOOL_NAME, {}, dirtyOutput)
+  assert.equal(dirtySanitized.output.includes('top-secret-pw'), false)
+  assert.equal(dirtySanitized.output.includes('raw-key-999'), false)
+  assert.match(dirtySanitized.output, /\(ssh\.pass\)="\[redacted\]"/)
+  assert.match(dirtySanitized.output, /"apiKey":"\[redacted\]"/)
+  assert.match(dirtySanitized.output, /"host":"node01"/)
 })

@@ -6,14 +6,21 @@ import {
   getAtA2UISegments,
   getCompiledA2UIRootPlan,
   readCompiledControlValue,
-  setMutableA2UISegments,
   type CompiledA2UIRootPlan,
   type CompiledBoundControl,
   type CompiledButtonDescriptor
 } from './a2ui-compiled-plan'
 import {
+  cloneFastAllVisibleModel,
+  getCompiledHostSurfaceDefaults,
+  matchesTemplateValue,
+  writeControlFast,
+  type AllVisibleFastTemplate,
+  type CompiledHostDefaultSlot,
+  type CompiledHostSurfaceDefaults
+} from './a2ui-default-slots'
+import {
   canonicalizeA2UIZero,
-  getCachedInitialSurfaceTemplate,
   mergeSubmittedA2UIModelOverDefaults,
   parseExplicitA2UINumericInput,
   sanitizeA2UISliderValue,
@@ -221,182 +228,19 @@ export function validateAndNormalizeCompiledControl(
   }
 }
 
-type CompiledHostDefaultSlot = {
-  rawTemplateVal: unknown
-  previewTemplateVal: unknown
-  isArrayNorm: boolean
-  validNormalized: A2UIDataValue | typeof HIDDEN_A2UI_CONTROL_VALUE
-  unvalidatedNormalized: A2UIDataValue
-  validEntry?: A2UIReceiptEntry
-  unvalidatedEntry: A2UIReceiptEntry
-}
-type ArraySlotDescriptor = { seg0: string; seg1: string | null; arr: readonly string[] }
-type AllVisibleFastTemplate = {
-  baseModel: A2UIDataModel
-  entries: readonly A2UIReceiptEntry[]
-  isFlat2Level: boolean
-  subObjectKeys: readonly string[]
-  arrayControls: readonly ArraySlotDescriptor[]
-}
-type CompiledHostSurfaceDefaults = {
-  rawDataModelRef: A2UIDataModel | undefined
-  template: A2UIDataModel
-  slots: readonly CompiledHostDefaultSlot[]
-  allVisible: AllVisibleFastTemplate | null
-}
-
-const HOST_DEFAULTS_CACHE = new WeakMap<A2UISurfacePayload, CompiledHostSurfaceDefaults>()
-let lastHostSurface: A2UISurfacePayload | null = null
-let lastHostDefaults: CompiledHostSurfaceDefaults | null = null
 const SCRATCH_EFF_VALS = new Array<unknown>(64)
 const SCRATCH_DIFF_IDXS = new Int32Array(64)
 
-function writeControlFast(
-  ctrl: CompiledBoundControl,
-  target: A2UIDataModel,
-  val: A2UIDataValue
-): void {
-  if (!ctrl.fast2Seg) return setMutableA2UISegments(target, ctrl.segments, val)
-  if (ctrl.seg1 === null) {
-    target[ctrl.seg0] = val
-    return
-  }
-  let child = target[ctrl.seg0]
-  if (typeof child !== 'object' || child === null || Array.isArray(child)) {
-    child = {}
-    target[ctrl.seg0] = child as A2UIDataModel
-  }
-  ;(child as A2UIDataModel)[ctrl.seg1] = val
-}
-
-function cloneDeepSpread(source: A2UIDataModel): A2UIDataModel {
-  const out: A2UIDataModel = { ...source }
-  for (const k in out) {
-    const v = out[k]
-    if (Array.isArray(v)) out[k] = v.slice()
-    else if (typeof v === 'object' && v !== null) out[k] = cloneDeepSpread(v as A2UIDataModel)
-  }
-  return out
-}
-
-function cloneFastAllVisibleModel(tpl: AllVisibleFastTemplate): A2UIDataModel {
-  if (!tpl.isFlat2Level) return cloneDeepSpread(tpl.baseModel)
-  const out: A2UIDataModel = { ...tpl.baseModel }
-  for (let idx = 0; idx < tpl.subObjectKeys.length; idx += 1) {
-    const k = tpl.subObjectKeys[idx]!
-    out[k] = { ...(out[k] as A2UIDataModel) }
-  }
-  for (let idx = 0; idx < tpl.arrayControls.length; idx += 1) {
-    const item = tpl.arrayControls[idx]!
-    const copy = item.arr.slice()
-    if (item.seg1 === null) out[item.seg0] = copy
-    else (out[item.seg0] as A2UIDataModel)[item.seg1] = copy
-  }
-  return out
-}
-
-function buildAllVisibleFastTemplate(
-  controls: readonly CompiledBoundControl[],
-  slots: readonly CompiledHostDefaultSlot[]
-): AllVisibleFastTemplate | null {
-  const baseModel: A2UIDataModel = {}
-  const entries = new Array<A2UIReceiptEntry>(controls.length)
-  const subKeySet = new Set<string>()
-  const arrayControls: ArraySlotDescriptor[] = []
-  let isFlat2Level = true
-  for (let idx = 0; idx < controls.length; idx += 1) {
-    const slot = slots[idx]!
-    const ctrl = controls[idx]!
-    if (slot.validNormalized === HIDDEN_A2UI_CONTROL_VALUE) return null
-    if (!ctrl.fast2Seg) isFlat2Level = false
-    else if (ctrl.seg1 !== null) subKeySet.add(ctrl.seg0)
-    if (Array.isArray(slot.validNormalized)) {
-      arrayControls.push({
-        seg0: ctrl.seg0,
-        seg1: ctrl.seg1,
-        arr: slot.validNormalized as readonly string[]
-      })
-    }
-    writeControlFast(ctrl, baseModel, slot.validNormalized)
-    entries[idx] = slot.validEntry!
-  }
-  return { baseModel, entries, isFlat2Level, subObjectKeys: [...subKeySet], arrayControls }
-}
-
-function buildDefaultSlot(
-  ctrl: CompiledBoundControl,
-  template: A2UIDataModel
-): CompiledHostDefaultSlot {
-  const rawTemplateVal = readCompiledControlValue(ctrl, template)
-  const previewTemplateVal =
-    ctrl.isNumberTextField && ctrl.isVisibilityTrigger
-      ? coerceDraftNumberPreviewValue(rawTemplateVal)
-      : rawTemplateVal
-  const validNormalized = validateAndNormalizeCompiledControl(ctrl, rawTemplateVal, true)
-  const unvalidatedNormalized =
-    validNormalized !== HIDDEN_A2UI_CONTROL_VALUE
-      ? validNormalized
-      : (validateAndNormalizeCompiledControl(ctrl, rawTemplateVal, false) as A2UIDataValue)
-  const unvalidatedEntry: A2UIReceiptEntry = {
-    path: ctrl.bindPath,
-    label: ctrl.label,
-    value: formatCompiledReceiptValue(ctrl, unvalidatedNormalized)
-  }
-  return {
-    rawTemplateVal,
-    previewTemplateVal,
-    isArrayNorm: Array.isArray(unvalidatedNormalized),
-    validNormalized,
-    unvalidatedNormalized,
-    ...(validNormalized !== HIDDEN_A2UI_CONTROL_VALUE ? { validEntry: unvalidatedEntry } : {}),
-    unvalidatedEntry
-  }
-}
-
-function getCompiledHostSurfaceDefaults(
+function getDefaults(
   surface: A2UISurfacePayload,
   plan: CompiledA2UIRootPlan
 ): CompiledHostSurfaceDefaults {
-  if (
-    surface === lastHostSurface &&
-    lastHostDefaults !== null &&
-    lastHostDefaults.rawDataModelRef === surface.dataModel
-  ) {
-    return lastHostDefaults
-  }
-  const cached = HOST_DEFAULTS_CACHE.get(surface)
-  if (cached && cached.rawDataModelRef === surface.dataModel) {
-    lastHostSurface = surface
-    lastHostDefaults = cached
-    return cached
-  }
-  const template = getCachedInitialSurfaceTemplate(surface)
-  const slots = plan.controls.map((ctrl) => buildDefaultSlot(ctrl, template))
-  const entry: CompiledHostSurfaceDefaults = {
-    rawDataModelRef: surface.dataModel,
-    template,
-    slots,
-    allVisible: buildAllVisibleFastTemplate(plan.controls, slots)
-  }
-  HOST_DEFAULTS_CACHE.set(surface, entry)
-  lastHostSurface = surface
-  lastHostDefaults = entry
-  return entry
-}
-
-function matchesTemplateValue(rawVal: unknown, templateVal: unknown): boolean {
-  if (Object.is(rawVal, templateVal)) return true
-  if (
-    !Array.isArray(rawVal) ||
-    !Array.isArray(templateVal) ||
-    rawVal.length !== templateVal.length
-  ) {
-    return false
-  }
-  for (let idx = 0; idx < rawVal.length; idx += 1) {
-    if (rawVal[idx] !== templateVal[idx]) return false
-  }
-  return true
+  return getCompiledHostSurfaceDefaults(
+    surface,
+    plan,
+    validateAndNormalizeCompiledControl,
+    formatCompiledReceiptValue
+  )
 }
 
 function findVisibleButton(
@@ -417,8 +261,9 @@ function findVisibleButton(
         ? evaluateCompiledChainFromValues(btn.visibilityChain, SCRATCH_EFF_VALS, template)
         : evaluateCompiledChain(btn.visibilityChain, cyclicModel))
     if (vis) anyVisible = true
-    if (btn.node.actionId === actionId)
+    if (btn.node.actionId === actionId) {
       return vis ? btn : `Action "${actionId}" is currently hidden`
+    }
   }
   return anyVisible
     ? `Undeclared button actionId "${actionId}"`
@@ -427,11 +272,12 @@ function findVisibleButton(
 
 function populateEffectiveAndDiffsPacked(
   plan: CompiledA2UIRootPlan,
-  submitted: A2UIDataModel,
-  defaults: CompiledHostSurfaceDefaults
+  model: A2UIDataModel,
+  defaults: CompiledHostSurfaceDefaults,
+  mergeMissingOverTemplate: boolean
 ): number {
   const ordered = plan.topologicalControls
-  const slots = defaults.slots
+  const fallbackModel = mergeMissingOverTemplate ? defaults.template : model
   let visibleCount = 0
   let diffCount = 0
   for (let idx = 0; idx < ordered.length; idx += 1) {
@@ -439,15 +285,18 @@ function populateEffectiveAndDiffsPacked(
     const cIdx = ctrl.ctrlIndex
     if (
       ctrl.visibilityChain.length > 0 &&
-      !evaluateCompiledChainFromValues(ctrl.visibilityChain, SCRATCH_EFF_VALS, defaults.template)
+      !evaluateCompiledChainFromValues(ctrl.visibilityChain, SCRATCH_EFF_VALS, fallbackModel)
     ) {
       SCRATCH_EFF_VALS[cIdx] = HIDDEN_A2UI_CONTROL_VALUE
       continue
     }
     visibleCount += 1
-    const slot = slots[cIdx]!
-    const subVal = readCompiledControlValue(ctrl, submitted)
-    if (subVal === undefined || matchesTemplateValue(subVal, slot.rawTemplateVal)) {
+    const slot = defaults.slots[cIdx]!
+    const subVal = readCompiledControlValue(ctrl, model)
+    if (
+      (mergeMissingOverTemplate && subVal === undefined) ||
+      matchesTemplateValue(subVal, slot.rawTemplateVal)
+    ) {
       SCRATCH_EFF_VALS[cIdx] = slot.previewTemplateVal
       continue
     }
@@ -528,22 +377,15 @@ function buildAllVisiblePayload(
   return { dataModel: pruned, entries }
 }
 
-function verifyFastAcyclicHostSubmission(
-  plan: CompiledA2UIRootPlan,
+function buildPackedAcyclicPayload(
+  controls: readonly CompiledBoundControl[],
   defaults: CompiledHostSurfaceDefaults,
-  a2uiResult: A2UIInteractionResult,
-  fallbackText: string | undefined
-): A2UIHostVerifiedSubmission {
-  const packed = populateEffectiveAndDiffsPacked(plan, a2uiResult.dataModel, defaults)
-  const btnOrErr = findVisibleButton(plan.buttons, a2uiResult.actionId, defaults.template, null)
-  if (typeof btnOrErr === 'string') return { status: 'invalid', reason: btnOrErr }
-  const requiresValid = !btnOrErr || btnOrErr.node.requiresValid !== false
-  const controls = plan.controls
+  packed: number,
+  requiresValid: boolean
+): { dataModel: A2UIDataModel; entries: A2UIReceiptEntry[] } | string {
   const visibleCount = packed >>> 16
   if (requiresValid && visibleCount === controls.length && defaults.allVisible !== null) {
-    const res = buildAllVisiblePayload(controls, defaults.allVisible, packed & 0xffff)
-    if (typeof res === 'string') return { status: 'invalid', reason: res }
-    return finalizeSubmittedOutcome(a2uiResult.actionId, btnOrErr?.node.label, fallbackText, res)
+    return buildAllVisiblePayload(controls, defaults.allVisible, packed & 0xffff)
   }
   const acc: PrunedBuildAccum = {
     pruned: {},
@@ -553,13 +395,38 @@ function verifyFastAcyclicHostSubmission(
   for (let idx = 0; idx < controls.length; idx += 1) {
     if (SCRATCH_EFF_VALS[idx] === HIDDEN_A2UI_CONTROL_VALUE) continue
     if (!appendPartialVisibleControl(controls[idx]!, defaults.slots[idx]!, requiresValid, acc)) {
-      return { status: 'invalid', reason: `Validation failed on "${controls[idx]!.bindPath}"` }
+      return `Validation failed on "${controls[idx]!.bindPath}"`
     }
   }
-  return finalizeSubmittedOutcome(a2uiResult.actionId, btnOrErr?.node.label, fallbackText, {
-    dataModel: acc.pruned,
-    entries: acc.entries
-  })
+  return { dataModel: acc.pruned, entries: acc.entries }
+}
+
+export function tryBuildValidA2UISubmissionFast(
+  surface: A2UISurfacePayload,
+  draftModel: A2UIDataModel,
+  requiresValid: boolean
+): { dataModel: A2UIDataModel; summaryEntries: A2UIReceiptEntry[] } | null {
+  const plan = getCompiledA2UIRootPlan(surface.root)
+  if (!plan.isAcyclic || plan.hasPartialPathOverlap) return null
+  const defaults = getDefaults(surface, plan)
+  const packed = populateEffectiveAndDiffsPacked(plan, draftModel, defaults, false)
+  const res = buildPackedAcyclicPayload(plan.controls, defaults, packed, requiresValid)
+  return typeof res === 'string' ? null : { dataModel: res.dataModel, summaryEntries: res.entries }
+}
+
+function verifyFastAcyclicHostSubmission(
+  plan: CompiledA2UIRootPlan,
+  defaults: CompiledHostSurfaceDefaults,
+  a2uiResult: A2UIInteractionResult,
+  fallbackText: string | undefined
+): A2UIHostVerifiedSubmission {
+  const packed = populateEffectiveAndDiffsPacked(plan, a2uiResult.dataModel, defaults, true)
+  const btnOrErr = findVisibleButton(plan.buttons, a2uiResult.actionId, defaults.template, null)
+  if (typeof btnOrErr === 'string') return { status: 'invalid', reason: btnOrErr }
+  const requiresValid = !btnOrErr || btnOrErr.node.requiresValid !== false
+  const res = buildPackedAcyclicPayload(plan.controls, defaults, packed, requiresValid)
+  if (typeof res === 'string') return { status: 'invalid', reason: res }
+  return finalizeSubmittedOutcome(a2uiResult.actionId, btnOrErr?.node.label, fallbackText, res)
 }
 
 function verifyFallbackCyclicHostSubmission(
@@ -614,7 +481,7 @@ export function verifyAndCanonicalizeA2UIHostSubmission(
       : { status: 'cancelled' }
   }
   const plan = getCompiledA2UIRootPlan(surface.root)
-  const defaults = getCompiledHostSurfaceDefaults(surface, plan)
+  const defaults = getDefaults(surface, plan)
   if (plan.isAcyclic && !plan.hasPartialPathOverlap) {
     return verifyFastAcyclicHostSubmission(plan, defaults, a2uiResult, fallbackText)
   }

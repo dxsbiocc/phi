@@ -4,8 +4,7 @@ import type {
   A2UINode,
   A2UIReceiptDetails,
   A2UIReceiptEntry,
-  A2UISurfacePayload,
-  A2UITableRow
+  A2UISurfacePayload
 } from '../../../../../shared/a2uiTypes'
 import { isRecord } from '../../../../../shared/guards'
 import {
@@ -14,9 +13,10 @@ import {
   getCompiledA2UIRootPlan,
   isA2UIVisibilityTriggerPath,
   normalizeDraftNumberFieldsFast,
+  readCompiledControlValue,
+  type CompiledA2UIRootPlan,
   type CompiledBoundControl
 } from '../../../../../shared/kernel-protocol/a2ui-compiled-plan'
-import { isSafeA2UIDecimalString } from '../../../../../shared/kernel-protocol/a2ui-guards'
 import {
   parseA2UIReceiptDetailsStrict,
   parseA2UISurfacePayload
@@ -24,6 +24,7 @@ import {
 import {
   a2uiFieldErrorsEqual,
   buildA2UISubmissionPayload,
+  buildA2UISubmissionPayloadWithEffectiveModel,
   buildInitialA2UIDataModel,
   hasReachableA2UISubmitButton,
   isA2UINodeRenderable,
@@ -32,8 +33,10 @@ import {
   sanitizeA2UISliderValue,
   sanitizeAllowedA2UIStringList,
   sanitizeSelectA2UIValue,
+  tryBuildValidA2UISubmissionFast,
   validateCompiledA2UIControl,
   validateVisibleA2UISurface,
+  validateVisibleA2UISurfaceWithEffectiveModel,
   type A2UIFieldError,
   type A2UIFooterSubmitState,
   type A2UIValidationOutcome
@@ -45,27 +48,33 @@ import {
   setA2UIValueAtPath
 } from '../../../../../shared/kernel-protocol/a2ui-visibility'
 import { summarizeDegradedA2UIPayload } from './a2uiDraftCache'
+import { sortA2UISelectableRows } from './a2uiTableSort'
 import { chatCopy } from './chatCopy'
 
 export {
   a2uiFieldErrorsEqual,
   buildA2UISubmissionPayload,
+  buildA2UISubmissionPayloadWithEffectiveModel,
   buildInitialA2UIDataModel,
   getCachedNodeAllowedSet,
   getCompiledA2UIRootPlan,
   hasReachableA2UISubmitButton,
   isA2UINodeRenderable,
   isA2UIVisibilityTriggerPath,
+  readCompiledControlValue,
   resolveA2UIFooterSubmitState,
   resolveA2UIFooterSubmitStateWithEffectiveModel,
   resolveVisibleA2UIDataModel,
   sanitizeAllowedA2UIStringList,
   sanitizeSelectA2UIValue,
+  sortA2UISelectableRows,
   summarizeDegradedA2UIPayload,
   validateVisibleA2UISurface,
+  validateVisibleA2UISurfaceWithEffectiveModel,
   type A2UIFieldError,
   type A2UIFooterSubmitState,
-  type A2UIValidationOutcome
+  type A2UIValidationOutcome,
+  type CompiledA2UIRootPlan
 }
 export const evaluateA2UIVisibleWhen = evaluateA2UIVisibleWhenRule
 export const getA2UIDataValue = getA2UIValueAtPath
@@ -444,8 +453,24 @@ export function evaluateA2UIFormButtonAction(
   button: Pick<Extract<A2UINode, { type: 'Button' }>, 'actionId' | 'label' | 'requiresValid'>
 ): A2UIFormButtonActionEvaluation {
   if (button.actionId === 'cancel') return { kind: 'cancel' }
-  if (button.requiresValid !== false) {
-    const outcome = validateVisibleA2UISurface(surface, formState.dataModel)
+  const requiresValid = button.requiresValid !== false
+  const fast = tryBuildValidA2UISubmissionFast(surface, formState.dataModel, requiresValid)
+  if (fast !== null) {
+    return {
+      kind: 'submit',
+      actionId: button.actionId,
+      actionLabel: button.label,
+      dataModel: fast.dataModel,
+      summaryEntries: fast.summaryEntries
+    }
+  }
+  const plan = getCompiledA2UIRootPlan(surface.root)
+  const effectiveModel =
+    !plan.hasAnyVisibleWhen && plan.numberTextFields.length === 0
+      ? formState.dataModel
+      : resolveVisibleA2UIDataModel(surface.root, formState.dataModel)
+  if (requiresValid) {
+    const outcome = validateVisibleA2UISurfaceWithEffectiveModel(plan, effectiveModel)
     if (!outcome.valid) {
       return {
         kind: 'invalid',
@@ -458,7 +483,7 @@ export function evaluateA2UIFormButtonAction(
       }
     }
   }
-  const submission = buildA2UISubmissionPayload(surface, formState.dataModel)
+  const submission = buildA2UISubmissionPayloadWithEffectiveModel(plan, effectiveModel)
   return {
     kind: 'submit',
     actionId: button.actionId,
@@ -493,119 +518,4 @@ export function evaluateA2UIButtonAction(
     }
   }
   return outcome
-}
-
-const COLLATOR_CACHE = new Map<string, Intl.Collator>()
-const SORTED_TABLE_CACHE = new WeakMap<
-  readonly A2UITableRow[],
-  Map<string, readonly A2UITableRow[]>
->()
-
-function getCachedCollator(locale: string | undefined): Intl.Collator {
-  const cacheKey = locale ?? '__default__'
-  const existing = COLLATOR_CACHE.get(cacheKey)
-  if (existing) return existing
-  const created = new Intl.Collator(locale, { numeric: true, sensitivity: 'base' })
-  if (COLLATOR_CACHE.size >= 16) {
-    const first = COLLATOR_CACHE.keys().next().value
-    if (first !== undefined) COLLATOR_CACHE.delete(first)
-  }
-  COLLATOR_CACHE.set(cacheKey, created)
-  return created
-}
-
-function parseSortableTableNumberFast(value: string | number | boolean): number | null {
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) return null
-    return Object.is(value, -0) ? 0 : value
-  }
-  if (typeof value !== 'string' || !isSafeA2UIDecimalString(value)) return null
-  const parsed = Number(value)
-  if (!Number.isFinite(parsed)) return null
-  return Object.is(parsed, -0) ? 0 : parsed
-}
-
-type DecoratedTableRow = {
-  row: A2UITableRow
-  kind: 0 | 1 | 2 | 3
-  num: number
-  sub: number
-  str: string
-}
-
-function decorateTableRow(row: A2UITableRow, key: string): DecoratedTableRow {
-  const val = row[key]
-  if (val === null || val === undefined) return { row, kind: 3, num: 0, sub: 0, str: '' }
-  const num = parseSortableTableNumberFast(val)
-  if (num !== null) {
-    return { row, kind: 0, num, sub: typeof val === 'number' ? 0 : 1, str: '' }
-  }
-  if (typeof val === 'boolean') {
-    return { row, kind: 1, num: val ? 1 : 0, sub: 0, str: '' }
-  }
-  return { row, kind: 2, num: 0, sub: 0, str: String(val) }
-}
-
-function compareDecoratedNonNull(
-  left: DecoratedTableRow,
-  right: DecoratedTableRow,
-  collator: Intl.Collator | null
-): number {
-  if (left.kind !== right.kind) return left.kind - right.kind
-  if (left.kind === 0) {
-    if (left.num !== right.num) return left.num < right.num ? -1 : 1
-    return left.sub - right.sub
-  }
-  if (left.kind === 1) return left.num - right.num
-  return collator!.compare(left.str, right.str)
-}
-
-function computeSortedRows(
-  rows: readonly A2UITableRow[],
-  key: string,
-  direction: 'asc' | 'desc',
-  locale?: string
-): readonly A2UITableRow[] {
-  const len = rows.length
-  if (len <= 1) return rows.slice()
-  const decorated = new Array<DecoratedTableRow>(len)
-  let hasStringKind = false
-  for (let idx = 0; idx < len; idx += 1) {
-    const item = decorateTableRow(rows[idx]!, key)
-    if (item.kind === 2) hasStringKind = true
-    decorated[idx] = item
-  }
-  const collator = hasStringKind ? getCachedCollator(locale) : null
-  const dirSign = direction === 'asc' ? 1 : -1
-  decorated.sort((left, right) => {
-    if (left.kind === 3) return right.kind === 3 ? 0 : 1
-    if (right.kind === 3) return -1
-    return dirSign * compareDecoratedNonNull(left, right, collator)
-  })
-  const out = new Array<A2UITableRow>(len)
-  for (let idx = 0; idx < len; idx += 1) out[idx] = decorated[idx]!.row
-  return out
-}
-
-export function sortA2UISelectableRows(
-  rows: readonly A2UITableRow[],
-  key: string,
-  direction: 'asc' | 'desc',
-  locale?: string
-): A2UITableRow[] {
-  if (rows.length <= 1) return [...rows]
-  const cacheKey = `${locale ?? ''}\0${direction}\0${key}`
-  let perRows = SORTED_TABLE_CACHE.get(rows)
-  const hit = perRows?.get(cacheKey)
-  if (hit) return [...hit]
-  const sorted = computeSortedRows(rows, key, direction, locale)
-  if (!perRows) {
-    perRows = new Map()
-    SORTED_TABLE_CACHE.set(rows, perRows)
-  } else if (perRows.size >= 24) {
-    const oldest = perRows.keys().next().value
-    if (oldest !== undefined) perRows.delete(oldest)
-  }
-  perRows.set(cacheKey, sorted)
-  return [...sorted]
 }

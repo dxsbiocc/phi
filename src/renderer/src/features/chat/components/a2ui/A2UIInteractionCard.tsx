@@ -1,8 +1,9 @@
 import { Alert, Box, Button, Paper, Stack, Typography } from '@mui/material'
 import type React from 'react'
-import { useCallback, useMemo, useState } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
   A2UIButtonNode,
+  A2UIDataModel,
   A2UIDataValue,
   A2UISurfacePayload
 } from '../../../../../../shared/a2uiTypes'
@@ -45,6 +46,8 @@ import {
 } from './A2UIErrorBoundary'
 import { A2UISurfaceRenderer } from './A2UISurfaceRenderer'
 
+const EMPTY_STATIC_DATA_MODEL: A2UIDataModel = Object.freeze({})
+
 const INTERACTION_CARD_PAPER_SX = {
   width: '100%',
   mb: 1,
@@ -57,7 +60,7 @@ const INTERACTION_CARD_PAPER_SX = {
   overflowY: 'auto'
 } as const
 
-function A2UISurfaceHeader({
+const A2UISurfaceHeader = memo(function A2UISurfaceHeader({
   title,
   description,
   disabled,
@@ -90,9 +93,9 @@ function A2UISurfaceHeader({
       </LabeledIconButton>
     </Box>
   )
-}
+})
 
-function A2UIDefaultActionFooter({
+const A2UIDefaultActionFooter = memo(function A2UIDefaultActionFooter({
   visible,
   cancelDisabled,
   submitDisabled,
@@ -116,7 +119,7 @@ function A2UIDefaultActionFooter({
       </Button>
     </Box>
   )
-}
+})
 
 function buildA2UISubmitResponse(
   requestId: string,
@@ -161,25 +164,44 @@ function useInitialSplitStates(
   }, [requestId, surface, providedInitialDraft])
 }
 
-function useA2UIViewStateHandlers(
-  requestId: string,
-  seedView: A2UISurfaceViewState,
-  setViewState: React.Dispatch<React.SetStateAction<A2UISurfaceViewState>>
-): {
+type ControllerLiveSnapshot = {
+  requestId: string
+  surface: A2UISurfacePayload
+  seedForm: A2UISurfaceFormState
+  seedView: A2UISurfaceViewState
+  formState: A2UISurfaceFormState
+  viewState: A2UISurfaceViewState
+  submitting: boolean
+  onRespond: A2UIRespondHandler
+}
+
+type SurfaceActionHandlers = {
+  handleDataChange: (bindPath: string, value: A2UIDataValue) => void
   handleTabChange: (tabsKey: string, tabId: string) => void
   handleSectionToggle: (sectionKey: string, expanded: boolean) => void
   handleTableSortChange: (tableKey: string, columnKey: string) => void
-} {
+  handleCancel: () => void
+  handleAction: (button: A2UIButtonNode) => void
+}
+
+function useStableViewCallbacks(
+  latestRef: React.RefObject<ControllerLiveSnapshot>,
+  setViewState: React.Dispatch<React.SetStateAction<A2UISurfaceViewState>>
+): Pick<
+  SurfaceActionHandlers,
+  'handleTabChange' | 'handleSectionToggle' | 'handleTableSortChange'
+> {
   const applyViewUpdate = useCallback(
     (reducer: (base: A2UISurfaceViewState) => A2UISurfaceViewState): void => {
+      const cur = latestRef.current
       setViewState((prev) => {
-        const base = prev.requestId === requestId ? prev : seedView
+        const base = prev.requestId === cur.requestId ? prev : cur.seedView
         const next = reducer(base)
         if (next !== base) setCachedA2UIViewState(next)
         return next
       })
     },
-    [requestId, seedView, setViewState]
+    [latestRef, setViewState]
   )
   const handleTabChange = useCallback(
     (key: string, id: string) => applyViewUpdate((b) => reduceA2UIViewTabChange(b, key, id)),
@@ -196,22 +218,74 @@ function useA2UIViewStateHandlers(
   return { handleTabChange, handleSectionToggle, handleTableSortChange }
 }
 
+function useStableSurfaceActions(
+  latestRef: React.RefObject<ControllerLiveSnapshot>,
+  setFormState: React.Dispatch<React.SetStateAction<A2UISurfaceFormState>>,
+  setViewState: React.Dispatch<React.SetStateAction<A2UISurfaceViewState>>,
+  setSubmittedForId: React.Dispatch<React.SetStateAction<string | null>>
+): SurfaceActionHandlers {
+  const viewCallbacks = useStableViewCallbacks(latestRef, setViewState)
+  const handleDataChange = useCallback(
+    (path: string, val: A2UIDataValue): void => {
+      const cur = latestRef.current
+      if (cur.submitting) return
+      setFormState((prev) => {
+        const base = prev.requestId === cur.requestId ? prev : cur.seedForm
+        const next = reduceA2UIFormDataChange(base, cur.surface, path, val)
+        if (next !== base) setCachedA2UIFormState(next)
+        return next
+      })
+    },
+    [latestRef, setFormState]
+  )
+  const handleCancel = useCallback((): void => {
+    const cur = latestRef.current
+    if (cur.submitting) return
+    setSubmittedForId(cur.requestId)
+    deleteCachedA2UIDraft(cur.requestId)
+    cur.onRespond(cur.requestId, { requestId: cur.requestId, answers: [], cancelled: true }, true)
+  }, [latestRef, setSubmittedForId])
+  const handleAction = useCallback(
+    (button: A2UIButtonNode): void => {
+      const cur = latestRef.current
+      if (cur.submitting) return
+      const evaluation = evaluateA2UIFormButtonAction(
+        cur.formState,
+        cur.viewState,
+        cur.surface,
+        button
+      )
+      if (evaluation.kind === 'cancel') return handleCancel()
+      if (evaluation.kind === 'invalid') {
+        setCachedA2UIFormState(evaluation.nextFormState)
+        setFormState(evaluation.nextFormState)
+        if (evaluation.nextViewState !== cur.viewState) {
+          setCachedA2UIViewState(evaluation.nextViewState)
+          setViewState(evaluation.nextViewState)
+        }
+        return
+      }
+      setSubmittedForId(cur.requestId)
+      deleteCachedA2UIDraft(cur.requestId)
+      cur.onRespond(cur.requestId, buildA2UISubmitResponse(cur.requestId, evaluation), false)
+    },
+    [handleCancel, latestRef, setFormState, setSubmittedForId, setViewState]
+  )
+  return { handleDataChange, ...viewCallbacks, handleCancel, handleAction }
+}
+
+type SurfaceControllerResult = SurfaceActionHandlers & {
+  formState: A2UISurfaceFormState
+  viewState: A2UISurfaceViewState
+  submitting: boolean
+}
+
 function useA2UISurfaceController(
   requestId: string,
   surface: A2UISurfacePayload,
   providedInitialDraft: A2UISurfaceDraftState | null | undefined,
   onRespond: A2UIRespondHandler
-): {
-  formState: A2UISurfaceFormState
-  viewState: A2UISurfaceViewState
-  submitting: boolean
-  handleDataChange: (bindPath: string, value: A2UIDataValue) => void
-  handleTabChange: (tabsKey: string, tabId: string) => void
-  handleSectionToggle: (sectionKey: string, expanded: boolean) => void
-  handleTableSortChange: (tableKey: string, columnKey: string) => void
-  handleCancel: () => void
-  handleAction: (button: A2UIButtonNode) => void
-} {
+): SurfaceControllerResult {
   const { seedForm, seedView } = useInitialSplitStates(requestId, surface, providedInitialDraft)
   const [rawFormState, setFormState] = useState<A2UISurfaceFormState>(seedForm)
   const [rawViewState, setViewState] = useState<A2UISurfaceViewState>(seedView)
@@ -220,55 +294,23 @@ function useA2UISurfaceController(
   const submitting = submittedForId === requestId
   const formState = rawFormState.requestId === requestId ? rawFormState : seedForm
   const viewState = rawViewState.requestId === requestId ? rawViewState : seedView
-  const viewHandlers = useA2UIViewStateHandlers(requestId, seedView, setViewState)
-
-  const handleDataChange = useCallback(
-    (path: string, val: A2UIDataValue): void => {
-      setFormState((prev) => {
-        const base = prev.requestId === requestId ? prev : seedForm
-        const next = reduceA2UIFormDataChange(base, surface, path, val)
-        if (next !== base) setCachedA2UIFormState(next)
-        return next
-      })
-    },
-    [requestId, seedForm, surface]
-  )
-  const handleCancel = useCallback((): void => {
-    if (submitting) return
-    setSubmittedForId(requestId)
-    deleteCachedA2UIDraft(requestId)
-    onRespond(requestId, { requestId, answers: [], cancelled: true }, true)
-  }, [onRespond, requestId, submitting])
-  const handleAction = useCallback(
-    (button: A2UIButtonNode): void => {
-      if (submitting) return
-      const evaluation = evaluateA2UIFormButtonAction(formState, viewState, surface, button)
-      if (evaluation.kind === 'cancel') return handleCancel()
-      if (evaluation.kind === 'invalid') {
-        setCachedA2UIFormState(evaluation.nextFormState)
-        setFormState(evaluation.nextFormState)
-        if (evaluation.nextViewState !== viewState) {
-          setCachedA2UIViewState(evaluation.nextViewState)
-          setViewState(evaluation.nextViewState)
-        }
-        return
-      }
-      setSubmittedForId(requestId)
-      deleteCachedA2UIDraft(requestId)
-      onRespond(requestId, buildA2UISubmitResponse(requestId, evaluation), false)
-    },
-    [formState, handleCancel, onRespond, requestId, submitting, surface, viewState]
-  )
-
-  return {
+  const snapshot: ControllerLiveSnapshot = {
+    requestId,
+    surface,
+    seedForm,
+    seedView,
     formState,
     viewState,
     submitting,
-    handleDataChange,
-    ...viewHandlers,
-    handleCancel,
-    handleAction
+    onRespond
   }
+  const latestRef = useRef<ControllerLiveSnapshot>(snapshot)
+  useLayoutEffect(() => {
+    latestRef.current = snapshot
+  })
+
+  const actions = useStableSurfaceActions(latestRef, setFormState, setViewState, setSubmittedForId)
+  return { formState, viewState, submitting, ...actions }
 }
 
 function useA2UIDerivedFooterAndModel(
@@ -288,21 +330,46 @@ function useA2UIDerivedFooterAndModel(
         : resolveVisibleA2UIDataModel(surface.root, formState.dataModel),
     [plan, surface.root, formState.dataModel]
   )
-  const footerModelKey = plan.hasAnyVisibleWhen ? effectiveDataModel : surface.root
+  const footerEvalModel = plan.hasAnyVisibleWhen
+    ? effectiveDataModel
+    : (surface.dataModel ?? EMPTY_STATIC_DATA_MODEL)
   const footerState = useMemo(
     () =>
       resolveA2UIFooterSubmitStateWithEffectiveModel(
         surface,
-        effectiveDataModel,
+        footerEvalModel,
         viewState.activeTabsByKey,
         viewState.expandedSectionsByKey
       ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [surface, footerModelKey, viewState.activeTabsByKey, viewState.expandedSectionsByKey]
+    [surface, footerEvalModel, viewState.activeTabsByKey, viewState.expandedSectionsByKey]
   )
   const hasErrors =
     formState.errorsByPath !== EMPTY_A2UI_ERRORS && Object.keys(formState.errorsByPath).length > 0
   return { effectiveDataModel, footerState, hasErrors }
+}
+
+function useFooterSubmitCallback(
+  footerState: A2UIFooterSubmitState,
+  onAction: (button: A2UIButtonNode) => void
+): () => void {
+  const latestFooterRef = useRef<{
+    footerState: A2UIFooterSubmitState
+    onAction: (button: A2UIButtonNode) => void
+  }>({ footerState, onAction })
+  useLayoutEffect(() => {
+    latestFooterRef.current = { footerState, onAction }
+  })
+  return useCallback((): void => {
+    const { footerState: curFooter, onAction: curAction } = latestFooterRef.current
+    if (curFooter.submitDisabled) return
+    curAction({
+      type: 'Button',
+      actionId: 'submit',
+      label: chatCopy.submit,
+      variant: 'primary',
+      requiresValid: true
+    })
+  }, [])
 }
 
 function A2UIInteractiveSurfaceBody({
@@ -323,6 +390,7 @@ function A2UIInteractiveSurfaceBody({
     ctrl.formState,
     ctrl.viewState
   )
+  const handleFooterSubmit = useFooterSubmitCallback(footerState, ctrl.handleAction)
 
   return (
     <Paper
@@ -365,18 +433,7 @@ function A2UIInteractiveSurfaceBody({
           cancelDisabled={ctrl.submitting}
           submitDisabled={ctrl.submitting || footerState.submitDisabled}
           onCancel={ctrl.handleCancel}
-          onSubmit={() => {
-            if (footerState.submitDisabled) return
-            ctrl.handleAction(
-              footerState.targetButton ?? {
-                type: 'Button',
-                label: chatCopy.submit,
-                actionId: 'submit',
-                variant: 'primary',
-                requiresValid: true
-              }
-            )
-          }}
+          onSubmit={handleFooterSubmit}
         />
       </Stack>
     </Paper>

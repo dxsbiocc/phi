@@ -250,7 +250,8 @@ function persistToolPolicyDeniedEvent(
 }
 
 const UNEXPECTED_ASSISTANT_ABORT_MESSAGE = '模型响应意外中断，未完成当前任务；请继续或重试。'
-const UNEXPECTED_LENGTH_TRUNCATION_MESSAGE = '模型输出达到长度上限被截断，未完成当前任务；请继续或重试。'
+const UNEXPECTED_LENGTH_TRUNCATION_MESSAGE =
+  '模型输出达到长度上限被截断，未完成当前任务；请继续或重试。'
 const UNEXPECTED_THINKING_LOOP_MESSAGE =
   '模型陷入重复或超长思考循环，已中断当前轮次；请继续或调整提示后重试。'
 
@@ -266,11 +267,8 @@ function setRecordedFailure(
 ): void {
   run.recordedFailureMessage = message
   run.recoverableTerminationFailure = recoverable
-  if (providerError) {
-    run.recordedFailureProviderError = providerError
-  } else {
-    delete run.recordedFailureProviderError
-  }
+  if (providerError) run.recordedFailureProviderError = providerError
+  else delete run.recordedFailureProviderError
 }
 
 function clearRecordedFailure(run: SessionEventPersistenceRun): void {
@@ -280,11 +278,8 @@ function clearRecordedFailure(run: SessionEventPersistenceRun): void {
 }
 
 function resetRecordedFailureToPolicyDenialOrClear(run: SessionEventPersistenceRun): void {
-  if (run.policyDeniedFailureMessage) {
-    setRecordedFailure(run, run.policyDeniedFailureMessage)
-  } else {
-    clearRecordedFailure(run)
-  }
+  if (run.policyDeniedFailureMessage) setRecordedFailure(run, run.policyDeniedFailureMessage)
+  else clearRecordedFailure(run)
 }
 
 function isCursorStreamEndError(message: string | undefined): boolean {
@@ -701,10 +696,8 @@ function persistToolExecutionStart(
   const isAgentStart = isAgentDelegationStart(summary)
   markOpaqueExecutionStarted(run, startedToolName, isAgentStart)
   if (summary.toolName === 'browser') run.browserSdkToolCallIds.add(summary.toolCallId)
-  if (summary.toolName === 'ask_user_form') {
-    run.askUserFormSdkToolCallIds ??= new Set()
-    run.askUserFormSdkToolCallIds.add(summary.toolCallId)
-  }
+  if (summary.toolName === 'ask_user_form')
+    (run.askUserFormSdkToolCallIds ??= new Set()).add(summary.toolCallId)
   if (isAgentStart) {
     run.agentToolCallIds.add(summary.toolCallId)
     const task = agentTaskFromArgs(summary.args) ?? ''
@@ -870,8 +863,11 @@ function persistToolExecutionEnd(
 ): HandlerResult {
   if (summary.type !== 'tool_execution_end' || typeof summary.toolCallId !== 'string')
     return undefined
-  const rawOutput = extractToolText(summary.result)
-  const sanitized = sanitizeToolResultForSession(summary.toolName, summary.result, rawOutput)
+  const sanitized = sanitizeToolResultForSession(
+    summary.toolName,
+    summary.result,
+    extractToolText(summary.result)
+  )
   const output = sanitized.output
   const savedCall = run.toolCallArgsForLedger?.get(summary.toolCallId)
   run.toolCallArgsForLedger?.delete(summary.toolCallId)
@@ -918,13 +914,11 @@ function persistToolExecutionEnd(
     ...(persisted.outputArtifact ? { outputArtifact: persisted.outputArtifact } : {})
   })
   if (!persisted.truncated) {
-    if (summary.toolName === 'browser') {
-      return withRunId(run, { ...summary, result: browserToolResultForEvent(summary.result) })
-    }
-    return withRunId(
-      run,
-      sanitized.liveResult ? { ...summary, result: sanitized.liveResult } : summary
-    )
+    const live =
+      summary.toolName === 'browser'
+        ? browserToolResultForEvent(summary.result)
+        : sanitized.liveResult
+    return withRunId(run, live !== undefined ? { ...summary, result: live } : summary)
   }
   return withRunId(run, {
     ...summary,
@@ -949,9 +943,7 @@ const orderedHandlers: EventHandler[] = [
 
 function markPolicyDenialRecovered(run: SessionEventPersistenceRun): void {
   if (run.policyDeniedRecoveryStage !== 'awaiting_recovery_tool') return
-  if (run.recordedFailureMessage === run.policyDeniedFailureMessage) {
-    clearRecordedFailure(run)
-  }
+  if (run.recordedFailureMessage === run.policyDeniedFailureMessage) clearRecordedFailure(run)
   delete run.policyDeniedFailureMessage
   delete run.policyDeniedRecoveryStage
 }

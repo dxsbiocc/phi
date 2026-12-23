@@ -2,11 +2,11 @@ import {
   evaluateCompiledChain,
   getAtA2UISegments,
   getCompiledA2UIRootPlan,
+  readCompiledControlValue,
   setMutableA2UISegments,
   type CompiledA2UIRootPlan,
   type CompiledBoundControl,
-  type CompiledButtonDescriptor,
-  type EnclosingA2UITabRef
+  type CompiledButtonDescriptor
 } from './a2ui-compiled-plan'
 import {
   buildInitialA2UIDataModel,
@@ -31,6 +31,7 @@ import {
   cleanA2UIInputText,
   formatCompiledReceiptValue,
   isBlankA2UIString,
+  tryBuildValidA2UISubmissionFast,
   validateAndNormalizeCompiledControl,
   verifyAndCanonicalizeA2UIHostSubmission,
   type A2UIHostVerifiedSubmission
@@ -44,6 +45,7 @@ export {
   sanitizeA2UISliderValue,
   sanitizeAllowedA2UIStringList,
   sanitizeSelectA2UIValue,
+  tryBuildValidA2UISubmissionFast,
   verifyAndCanonicalizeA2UIHostSubmission,
   type A2UIHostVerifiedSubmission
 }
@@ -164,7 +166,7 @@ function buildInvalidValidationOutcome(
   invalidSectionKeys: ReadonlySet<string> | undefined
 ): A2UIValidationOutcome {
   const firstInvalidTabs = firstInvalidCtrl?.enclosingTabsRecord
-  const leafTab: EnclosingA2UITabRef | undefined = firstInvalidCtrl?.leafTab
+  const leafTab = firstInvalidCtrl?.leafTab
   const firstInvalidSections = invalidSectionKeys
     ? Object.fromEntries([...invalidSectionKeys].map((k) => [k, true]))
     : undefined
@@ -192,7 +194,7 @@ export function validateVisibleA2UISurfaceWithEffectiveModel(
       ctrl.visibilityChain.length === 0 ||
       evaluateCompiledChain(ctrl.visibilityChain, effectiveModel)
     if (!isVisible) continue
-    const err = validateCompiledA2UIControl(ctrl, getAtA2UISegments(effectiveModel, ctrl.segments))
+    const err = validateCompiledA2UIControl(ctrl, readCompiledControlValue(ctrl, effectiveModel))
     if (!err) continue
     errorsByPath[ctrl.bindPath] = err
     errorCount += 1
@@ -234,60 +236,63 @@ export function isA2UINodeRenderable(
   )
 }
 
-type RenderedButtonScanCtx = {
-  effectiveModel: A2UIDataModel
-  activeTabsByKey: Record<string, string>
-  expandedSectionsByKey: Record<string, boolean>
-}
-
-function hasRenderedSubmitButton(
-  node: A2UINode,
-  nodeKey: string,
-  ctx: RenderedButtonScanCtx
-): boolean {
-  if (!evaluateA2UIVisibleWhenRule(node.visibleWhen, ctx.effectiveModel)) return false
-  if (node.type === 'Button') return node.actionId !== 'cancel'
-  if (node.type === 'Stack') {
-    return node.children.some((child, idx) =>
-      hasRenderedSubmitButton(child, `${nodeKey}.${idx}`, ctx)
-    )
-  }
-  if (node.type === 'Section') {
-    const isExpanded = ctx.expandedSectionsByKey[nodeKey] ?? node.defaultExpanded ?? true
-    if (node.collapsible && !isExpanded) return false
-    return node.children.some((child, idx) =>
-      hasRenderedSubmitButton(child, `${nodeKey}.${idx}`, ctx)
-    )
-  }
-  if (node.type === 'Tabs') {
-    const visibleTabs = node.items.filter((tab) =>
-      tab.children.some((child) => isA2UINodeRenderable(child, ctx.effectiveModel, true))
-    )
-    const activeTab =
-      visibleTabs.find((item) => item.id === ctx.activeTabsByKey[nodeKey]) ?? visibleTabs[0]
-    return activeTab
-      ? activeTab.children.some((child, idx) =>
-          hasRenderedSubmitButton(child, `${nodeKey}.${activeTab.id}.${idx}`, ctx)
-        )
-      : false
+function isTabRenderable(children: readonly A2UINode[], effectiveModel: A2UIDataModel): boolean {
+  for (let idx = 0; idx < children.length; idx += 1) {
+    if (isA2UINodeRenderable(children[idx]!, effectiveModel, true)) return true
   }
   return false
 }
 
-function findFirstVisibleButton(
-  buttons: readonly CompiledButtonDescriptor[],
-  effectiveModel: A2UIDataModel
-): CompiledButtonDescriptor | undefined {
-  for (let idx = 0; idx < buttons.length; idx += 1) {
-    const btn = buttons[idx]!
+function isEnclosingTabActive(
+  tabRef: CompiledButtonDescriptor['enclosingTabs'][number],
+  hasAnyVisibleWhen: boolean,
+  effectiveModel: A2UIDataModel,
+  activeTabsByKey: Record<string, string>
+): boolean {
+  const requestedId = activeTabsByKey[tabRef.tabsPathKey]
+  if (!hasAnyVisibleWhen) {
+    const activeId =
+      requestedId !== undefined && tabRef.tabIds.has(requestedId) ? requestedId : tabRef.firstTabId
+    return activeId === tabRef.tabId
+  }
+  if (requestedId === tabRef.tabId) return true
+  const items = tabRef.tabsNode.items
+  if (requestedId !== undefined) {
+    const requestedTab = items.find((item) => item.id === requestedId)
+    if (requestedTab && isTabRenderable(requestedTab.children, effectiveModel)) return false
+  }
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const candidate = items[idx]!
+    if (candidate.id === tabRef.tabId) return true
+    if (isTabRenderable(candidate.children, effectiveModel)) return false
+  }
+  return false
+}
+
+function isCompiledButtonCurrentlyRendered(
+  btn: CompiledButtonDescriptor,
+  hasAnyVisibleWhen: boolean,
+  effectiveModel: A2UIDataModel,
+  activeTabsByKey: Record<string, string>,
+  expandedSectionsByKey: Record<string, boolean>
+): boolean {
+  for (let idx = 0; idx < btn.enclosingCollapsibleSections.length; idx += 1) {
+    const sec = btn.enclosingCollapsibleSections[idx]!
+    if (!(expandedSectionsByKey[sec.key] ?? sec.defaultExpanded)) return false
+  }
+  for (let idx = 0; idx < btn.enclosingTabs.length; idx += 1) {
     if (
-      btn.visibilityChain.length === 0 ||
-      evaluateCompiledChain(btn.visibilityChain, effectiveModel)
+      !isEnclosingTabActive(
+        btn.enclosingTabs[idx]!,
+        hasAnyVisibleWhen,
+        effectiveModel,
+        activeTabsByKey
+      )
     ) {
-      return btn
+      return false
     }
   }
-  return undefined
+  return true
 }
 
 export function resolveA2UIFooterSubmitStateWithEffectiveModel(
@@ -297,24 +302,46 @@ export function resolveA2UIFooterSubmitStateWithEffectiveModel(
   expandedSectionsByKey: Record<string, boolean> = {}
 ): A2UIFooterSubmitState {
   const plan = getCompiledA2UIRootPlan(surface.root)
-  if (plan.buttons.length === 0) {
+  const buttons = plan.buttons
+  if (buttons.length === 0) {
     return { showFooter: true, submitDisabled: false }
   }
-  const firstVisible = findFirstVisibleButton(plan.buttons, effectiveModel)
-  if (!firstVisible) {
+  if (!plan.hasTabsOrCollapsibleSections) {
+    for (let idx = 0; idx < buttons.length; idx += 1) {
+      const btn = buttons[idx]!
+      if (
+        btn.visibilityChain.length === 0 ||
+        evaluateCompiledChain(btn.visibilityChain, effectiveModel)
+      ) {
+        return { showFooter: false, submitDisabled: false }
+      }
+    }
     return { showFooter: true, submitDisabled: true }
   }
-  if (!plan.hasTabsOrCollapsibleSections) {
-    return { showFooter: false, submitDisabled: false }
+  let firstVisible: CompiledButtonDescriptor | undefined
+  for (let idx = 0; idx < buttons.length; idx += 1) {
+    const btn = buttons[idx]!
+    if (
+      btn.visibilityChain.length > 0 &&
+      !evaluateCompiledChain(btn.visibilityChain, effectiveModel)
+    ) {
+      continue
+    }
+    firstVisible ??= btn
+    if (
+      isCompiledButtonCurrentlyRendered(
+        btn,
+        plan.hasAnyVisibleWhen,
+        effectiveModel,
+        activeTabsByKey,
+        expandedSectionsByKey
+      )
+    ) {
+      return { showFooter: false, submitDisabled: false }
+    }
   }
-  if (
-    hasRenderedSubmitButton(surface.root, 'root', {
-      effectiveModel,
-      activeTabsByKey,
-      expandedSectionsByKey
-    })
-  ) {
-    return { showFooter: false, submitDisabled: false }
+  if (!firstVisible) {
+    return { showFooter: true, submitDisabled: true }
   }
   return { showFooter: true, submitDisabled: false, targetButton: firstVisible.node }
 }
@@ -343,12 +370,10 @@ export function hasReachableA2UISubmitButton(
     .showFooter
 }
 
-export function buildA2UISubmissionPayload(
-  surface: A2UISurfacePayload,
-  draftModel: A2UIDataModel
+export function buildA2UISubmissionPayloadWithEffectiveModel(
+  plan: CompiledA2UIRootPlan,
+  effectiveModel: A2UIDataModel
 ): { dataModel: A2UIDataModel; summaryEntries: A2UIReceiptEntry[] } {
-  const plan = getCompiledA2UIRootPlan(surface.root)
-  const effectiveModel = resolveVisibleA2UIDataModel(surface.root, draftModel)
   const pruned: A2UIDataModel = {}
   const summaryEntries: A2UIReceiptEntry[] = []
   for (let idx = 0; idx < plan.controls.length; idx += 1) {
@@ -359,11 +384,10 @@ export function buildA2UISubmissionPayload(
     ) {
       continue
     }
-    const normalized = validateAndNormalizeCompiledControl(
-      ctrl,
-      getAtA2UISegments(effectiveModel, ctrl.segments),
-      false
-    ) as A2UIDataValue
+    const rawVal = ctrl.fast2Seg
+      ? readCompiledControlValue(ctrl, effectiveModel)
+      : getAtA2UISegments(effectiveModel, ctrl.segments)
+    const normalized = validateAndNormalizeCompiledControl(ctrl, rawVal, false) as A2UIDataValue
     setMutableA2UISegments(pruned, ctrl.segments, normalized)
     summaryEntries.push({
       path: ctrl.bindPath,
@@ -372,4 +396,13 @@ export function buildA2UISubmissionPayload(
     })
   }
   return { dataModel: pruned, summaryEntries }
+}
+
+export function buildA2UISubmissionPayload(
+  surface: A2UISurfacePayload,
+  draftModel: A2UIDataModel
+): { dataModel: A2UIDataModel; summaryEntries: A2UIReceiptEntry[] } {
+  const plan = getCompiledA2UIRootPlan(surface.root)
+  const effectiveModel = resolveVisibleA2UIDataModel(surface.root, draftModel)
+  return buildA2UISubmissionPayloadWithEffectiveModel(plan, effectiveModel)
 }

@@ -1,12 +1,9 @@
 import {
   MAX_DEPTH,
-  MAX_FALLBACK_TEXT_LENGTH,
-  MAX_TEXT_LENGTH,
-  MAX_USER_INPUT_LENGTH,
-  a2uiReceiptDetailsSchema,
   getA2UIValueAtPath,
   isForbiddenA2UIKey,
   isSafeA2UIPath,
+  parseA2UIReceiptDetailsStrict,
   setA2UIValueAtPath,
   type A2UIDataModel,
   type A2UIReceiptDetails
@@ -14,7 +11,19 @@ import {
 import { isRecord } from '../../../shared/guards'
 import { uiBlocksDetailsSchema, type UiBlocksDetails } from '../../../shared/uiBlockTypes'
 import { ASK_USER_FORM_TOOL_NAME } from '../a2ui-interaction-tool'
-import { isSecretMetadataKey, redactSensitiveText } from '../redaction'
+import { redactSensitiveText } from '../redaction'
+import {
+  cloneOwnCleanKeysBefore,
+  isSensitiveA2UIField,
+  isSensitiveSingleToken,
+  mapCowList,
+  redactA2UIReceiptForPersistence,
+  redactAndClampChromeText,
+  redactAskUserFormOutput,
+  redactDataModelSubtree
+} from './a2ui-output-redaction'
+
+export { isSensitiveA2UIField }
 
 export type SessionPersistedToolDetails = UiBlocksDetails | A2UIReceiptDetails
 
@@ -22,281 +31,6 @@ export type SanitizedSessionToolOutcome = {
   output: string
   sessionDetails?: SessionPersistedToolDetails
   liveResult?: Record<string, unknown>
-}
-
-const CREDENTIAL_FIELD_PATTERNS = [
-  /(?:^|[-_\s])(password|passwd|passphrase|secret)(?:$|[-_\s])/iu,
-  /(?:^|[-_\s])(api|private|secret|signing|ssh|access)[-_\s]?key(?:$|[-_\s])/iu,
-  /^token$/iu,
-  /(?:^|[-_\s])(api|auth|access|refresh|bearer|oauth|session|client|cluster|service|pat|jwt|webhook|github|gitlab|hf)[-_\s]?token(?:$|[-_\s])/iu
-]
-
-const MAX_SENSITIVE_TOKEN_CACHE = 512
-const SENSITIVE_TOKEN_CACHE = new Map<string, boolean>()
-const SENSITIVE_PATH_CACHE = new Map<string, boolean>()
-
-function normalizeIdentifierWords(raw: string): string {
-  return raw
-    .replace(/([a-z0-9])([A-Z])/gu, '$1_$2')
-    .replace(/[./]+/gu, ' ')
-    .trim()
-}
-
-function isSensitiveSingleToken(token: string): boolean {
-  if (token.length === 0) return false
-  const cached = SENSITIVE_TOKEN_CACHE.get(token)
-  if (cached !== undefined) return cached
-  const matched =
-    isSecretMetadataKey(token) ||
-    CREDENTIAL_FIELD_PATTERNS.some((re) => re.test(normalizeIdentifierWords(token)))
-  if (SENSITIVE_TOKEN_CACHE.size >= MAX_SENSITIVE_TOKEN_CACHE) {
-    const oldest = SENSITIVE_TOKEN_CACHE.keys().next().value
-    if (oldest !== undefined) SENSITIVE_TOKEN_CACHE.delete(oldest)
-  }
-  SENSITIVE_TOKEN_CACHE.set(token, matched)
-  return matched
-}
-
-function isSensitivePathToken(path: string): boolean {
-  const cached = SENSITIVE_PATH_CACHE.get(path)
-  if (cached !== undefined) return cached
-  const lastDot = path.lastIndexOf('.')
-  const matched = isSensitiveSingleToken(lastDot >= 0 ? path.slice(lastDot + 1) : path)
-  if (SENSITIVE_PATH_CACHE.size >= MAX_SENSITIVE_TOKEN_CACHE) {
-    const oldest = SENSITIVE_PATH_CACHE.keys().next().value
-    if (oldest !== undefined) SENSITIVE_PATH_CACHE.delete(oldest)
-  }
-  SENSITIVE_PATH_CACHE.set(path, matched)
-  return matched
-}
-
-export function isSensitiveA2UIField(path: string, label: string): boolean {
-  return isSensitivePathToken(path) || (label.length > 0 && isSensitiveSingleToken(label))
-}
-
-function redactAndClampChromeText(val: string): string {
-  if (val.length < 5) return val
-  const scrubbed = redactSensitiveText(val)
-  return scrubbed.length > MAX_TEXT_LENGTH ? scrubbed.slice(0, MAX_TEXT_LENGTH) : scrubbed
-}
-
-function redactA2UIReceiptForPersistence(receipt: A2UIReceiptDetails): A2UIReceiptDetails {
-  const title = redactAndClampChromeText(receipt.title)
-  const actionLabel =
-    receipt.actionLabel !== undefined ? redactAndClampChromeText(receipt.actionLabel) : undefined
-  const entries = receipt.entries.map((entry) => {
-    const redactedLabel = redactAndClampChromeText(entry.label)
-    const rawRedacted = isSensitiveA2UIField(entry.path, entry.label)
-      ? '[redacted]'
-      : redactSensitiveText(entry.value)
-    const redactedValue =
-      rawRedacted.length > MAX_USER_INPUT_LENGTH
-        ? rawRedacted.slice(0, MAX_USER_INPUT_LENGTH)
-        : rawRedacted
-    return redactedValue === entry.value && redactedLabel === entry.label
-      ? entry
-      : { ...entry, label: redactedLabel, value: redactedValue }
-  })
-  const fallbackText =
-    receipt.fallbackText !== undefined
-      ? redactSensitiveText(receipt.fallbackText).slice(0, MAX_FALLBACK_TEXT_LENGTH)
-      : undefined
-  return {
-    ...receipt,
-    title,
-    ...(actionLabel !== undefined ? { actionLabel } : {}),
-    entries,
-    ...(fallbackText !== undefined ? { fallbackText } : {})
-  }
-}
-
-function findJsonStringEnd(text: string, openQuoteIndex: number): number {
-  let escaped = false
-  for (let idx = openQuoteIndex + 1; idx < text.length; idx += 1) {
-    const ch = text[idx]
-    if (escaped) escaped = false
-    else if (ch === '\\') escaped = true
-    else if (ch === '"') return idx
-  }
-  return -1
-}
-
-function findJsonObjectEnd(text: string, openBraceIndex: number): number {
-  let depth = 0
-  let inString = false
-  let escaped = false
-  for (let idx = openBraceIndex; idx < text.length; idx += 1) {
-    const ch = text[idx]
-    if (escaped) {
-      escaped = false
-      continue
-    }
-    if (inString && ch === '\\') escaped = true
-    else if (ch === '"') inString = !inString
-    else if (!inString && ch === '{') depth += 1
-    else if (!inString && ch === '}') {
-      depth -= 1
-      if (depth === 0) return idx
-    }
-  }
-  return -1
-}
-
-function decodeQuotedToken(slice: string): string {
-  try {
-    const parsed = JSON.parse(slice) as unknown
-    return typeof parsed === 'string' ? parsed : slice.slice(1, -1)
-  } catch {
-    return slice.slice(1, -1)
-  }
-}
-
-type ParsedSummaryEntryMatch = {
-  endIdx: number
-  path: string
-  label: string
-  rawValueLiteral: string
-  decodedValue: string
-}
-
-function tryReadSummaryPairAt(text: string, quoteStart: number): ParsedSummaryEntryMatch | null {
-  const labelEnd = findJsonStringEnd(text, quoteStart)
-  if (labelEnd < 0 || text.slice(labelEnd + 1, labelEnd + 3) !== ' (') return null
-  const closeParen = text.indexOf(')="', labelEnd + 3)
-  if (closeParen < 0 || closeParen - (labelEnd + 3) > 128) return null
-  const path = text.slice(labelEnd + 3, closeParen)
-  if (!isSafeA2UIPath(path)) return null
-  const valQuoteStart = closeParen + 2
-  const valEnd = findJsonStringEnd(text, valQuoteStart)
-  if (valEnd < 0) return null
-  const rawValueLiteral = text.slice(valQuoteStart, valEnd + 1)
-  return {
-    endIdx: valEnd,
-    path,
-    label: decodeQuotedToken(text.slice(quoteStart, labelEnd + 1)),
-    rawValueLiteral,
-    decodedValue: decodeQuotedToken(rawValueLiteral)
-  }
-}
-
-function redactSummaryPairsAndCollectPaths(text: string): {
-  redactedText: string
-  discoveredSensitivePaths: string[]
-} {
-  const discoveredSensitivePaths: string[] = []
-  let out = ''
-  let cursor = 0
-  while (cursor < text.length) {
-    const nextQuote = text.indexOf('"', cursor)
-    if (nextQuote < 0) {
-      out += text.slice(cursor)
-      break
-    }
-    const match = tryReadSummaryPairAt(text, nextQuote)
-    if (!match) {
-      out += text.slice(cursor, nextQuote + 1)
-      cursor = nextQuote + 1
-      continue
-    }
-    const valStart = match.endIdx - match.rawValueLiteral.length + 1
-    out += text.slice(cursor, valStart)
-    if (isSensitiveA2UIField(match.path, match.label)) {
-      discoveredSensitivePaths.push(match.path)
-      out += '"[redacted]"'
-    } else {
-      const scrubbed = redactSensitiveText(match.decodedValue)
-      out += scrubbed === match.decodedValue ? match.rawValueLiteral : JSON.stringify(scrubbed)
-    }
-    cursor = match.endIdx + 1
-  }
-  return { redactedText: out, discoveredSensitivePaths }
-}
-
-function mapCowList<T>(items: readonly T[], mapper: (item: T) => T): readonly T[] {
-  let copy: T[] | null = null
-  for (let idx = 0; idx < items.length; idx += 1) {
-    const item = items[idx]!
-    const next = mapper(item)
-    if (next !== item) copy ??= items.slice(0, idx)
-    if (copy) copy.push(next)
-  }
-  return copy ?? items
-}
-
-function cloneOwnCleanKeysBefore(
-  source: Record<string, unknown>,
-  stopKey: string
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const existingKey in source) {
-    if (!Object.hasOwn(source, existingKey)) continue
-    if (existingKey === stopKey) break
-    if (!isForbiddenA2UIKey(existingKey)) out[existingKey] = source[existingKey]
-  }
-  return out
-}
-
-function redactDataModelSubtree(value: unknown): unknown {
-  if (typeof value === 'string') return redactSensitiveText(value)
-  if (Array.isArray(value)) return mapCowList(value, redactDataModelSubtree)
-  if (!isRecord(value)) return value
-  let out: Record<string, unknown> | null = null
-  for (const key in value) {
-    if (!Object.hasOwn(value, key)) continue
-    if (isForbiddenA2UIKey(key)) {
-      out ??= cloneOwnCleanKeysBefore(value, key)
-      continue
-    }
-    const item = value[key]
-    const nextVal =
-      !isRecord(item) && isSensitiveSingleToken(key) ? '[redacted]' : redactDataModelSubtree(item)
-    if (nextVal !== item) out ??= cloneOwnCleanKeysBefore(value, key)
-    if (out) out[key] = nextVal
-  }
-  return out ?? value
-}
-
-function redactEmbeddedDataModelJson(text: string, sensitivePaths: readonly string[]): string {
-  const marker = 'dataModel={'
-  const markerIdx = text.indexOf(marker)
-  if (markerIdx < 0) return text
-  const jsonStart = markerIdx + 'dataModel='.length
-  const jsonEnd = findJsonObjectEnd(text, jsonStart)
-  if (jsonEnd < 0) return text
-  try {
-    const parsed = JSON.parse(text.slice(jsonStart, jsonEnd + 1)) as unknown
-    if (!isRecord(parsed)) return text
-    let sanitizedModel = redactDataModelSubtree(parsed) as A2UIDataModel
-    for (const path of sensitivePaths) {
-      if (getA2UIValueAtPath(sanitizedModel, path) !== undefined) {
-        sanitizedModel = setA2UIValueAtPath(sanitizedModel, path, '[redacted]')
-      }
-    }
-    return `${text.slice(0, jsonStart)}${JSON.stringify(sanitizedModel)}${text.slice(jsonEnd + 1)}`
-  } catch {
-    return text
-  }
-}
-
-function redactAskUserFormOutput(
-  rawOutput: string,
-  rawReceipt: A2UIReceiptDetails | undefined
-): string {
-  if (!rawOutput) return rawOutput
-  const scanned = redactSummaryPairsAndCollectPaths(rawOutput)
-  let next = scanned.redactedText
-  const sensitivePaths = new Set<string>(scanned.discoveredSensitivePaths)
-  if (rawReceipt) {
-    for (const entry of rawReceipt.entries) {
-      if (!isSensitiveA2UIField(entry.path, entry.label)) continue
-      sensitivePaths.add(entry.path)
-      next = next.replaceAll(
-        `"${entry.label}" (${entry.path})="${entry.value}"`,
-        `"${entry.label}" (${entry.path})="[redacted]"`
-      )
-    }
-  }
-  return redactSensitiveText(redactEmbeddedDataModelJson(next, [...sensitivePaths]))
 }
 
 function isObjectPrototypeClean(): boolean {
@@ -541,6 +275,20 @@ type RedactedArgsCacheEntry = {
 }
 
 const STREAMING_REDACTED_ARGS_CACHE = new WeakMap<object, RedactedArgsCacheEntry>()
+let lastRedactedArgsKey: Record<string, unknown> | null = null
+let lastRedactedArgsEntry: RedactedArgsCacheEntry | null = null
+
+function matchesRedactedArgsEntry(
+  entry: RedactedArgsCacheEntry,
+  args: Record<string, unknown>
+): boolean {
+  return (
+    entry.root === args.root &&
+    entry.dataModel === args.dataModel &&
+    entry.title === args.title &&
+    entry.description === args.description
+  )
+}
 
 function computeRedactedFormArgs(args: Record<string, unknown>): Record<string, unknown> {
   const sensitivePaths: string[] = []
@@ -570,24 +318,30 @@ function computeRedactedFormArgs(args: Record<string, unknown>): Record<string, 
 
 export function redactAskUserFormArgsForPersistence(args: unknown): unknown {
   if (!isRecord(args)) return args
-  const cached = STREAMING_REDACTED_ARGS_CACHE.get(args)
   if (
-    cached &&
-    cached.root === args.root &&
-    cached.dataModel === args.dataModel &&
-    cached.title === args.title &&
-    cached.description === args.description
+    args === lastRedactedArgsKey &&
+    lastRedactedArgsEntry !== null &&
+    matchesRedactedArgsEntry(lastRedactedArgsEntry, args)
   ) {
+    return lastRedactedArgsEntry.out
+  }
+  const cached = STREAMING_REDACTED_ARGS_CACHE.get(args)
+  if (cached && matchesRedactedArgsEntry(cached, args)) {
+    lastRedactedArgsKey = args
+    lastRedactedArgsEntry = cached
     return cached.out
   }
   const out = computeRedactedFormArgs(args)
-  STREAMING_REDACTED_ARGS_CACHE.set(args, {
+  const entry: RedactedArgsCacheEntry = {
     root: args.root,
     dataModel: args.dataModel,
     title: args.title,
     description: args.description,
     out
-  })
+  }
+  STREAMING_REDACTED_ARGS_CACHE.set(args, entry)
+  lastRedactedArgsKey = args
+  lastRedactedArgsEntry = entry
   return out
 }
 
@@ -602,8 +356,8 @@ export function toolResultDetailsForSession(
     return parsed.success ? parsed.data : undefined
   }
   if (toolName === ASK_USER_FORM_TOOL_NAME) {
-    const parsed = a2uiReceiptDetailsSchema.safeParse(rawDetails)
-    return parsed.success ? redactA2UIReceiptForPersistence(parsed.data) : undefined
+    const parsed = parseA2UIReceiptDetailsStrict(rawDetails)
+    return parsed ? redactA2UIReceiptForPersistence(parsed) : undefined
   }
   return undefined
 }
@@ -618,8 +372,7 @@ export function sanitizeToolResultForSession(
     return { output: rawOutput, ...(sessionDetails ? { sessionDetails } : {}) }
   }
   const rawDetails = isRecord(result) ? result.details : undefined
-  const parsed = a2uiReceiptDetailsSchema.safeParse(rawDetails)
-  const rawReceipt = parsed.success ? parsed.data : undefined
+  const rawReceipt = parseA2UIReceiptDetailsStrict(rawDetails)
   const sessionDetails = rawReceipt ? redactA2UIReceiptForPersistence(rawReceipt) : undefined
   const output = redactAskUserFormOutput(rawOutput, rawReceipt)
   const liveResult = isRecord(result)

@@ -15,7 +15,7 @@ import {
 } from '@mui/material'
 import type { SxProps, Theme } from '@mui/material/styles'
 import type React from 'react'
-import { memo, useMemo, useState } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
   A2UIDataValue,
   A2UISelectableTableNode,
@@ -38,12 +38,46 @@ import type { A2UIRenderMode } from './A2UIInputControls'
 
 const TABLE_HEAD_HEIGHT = 36
 
+const TITLE_BAR_SX = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: 1,
+  mb: 0.5,
+  flexWrap: 'wrap'
+} as const
+const HEAD_CHECKBOX_CELL_SX = { width: 40, pl: 0.75 } as const
+const HEAD_DATA_CELL_SX = {
+  height: TABLE_HEAD_HEIGHT,
+  py: 0,
+  px: 1.25,
+  fontWeight: 700,
+  whiteSpace: 'nowrap'
+} as const
+const BODY_CHECKBOX_CELL_SX = { pl: 0.75 } as const
+const BODY_DATA_CELL_SX = {
+  py: 0.65,
+  px: 1.25,
+  maxWidth: 280,
+  whiteSpace: 'normal',
+  overflowWrap: 'anywhere'
+} as const
+const EMPTY_CELL_SX = { py: 2, textAlign: 'center' } as const
+const TABLE_CONTAINER_SX = { maxHeight: 260, overflow: 'auto', bgcolor: 'transparent' } as const
+const HELPER_TEXT_SX = { mx: 0.5, mt: 0.35 } as const
+const ROW_POINTER_SX = { cursor: 'pointer' } as const
+const ROW_DEFAULT_SX = { cursor: 'default' } as const
+
 function tableHeadColor(theme: Theme): string {
   return theme.palette.mode === 'dark' ? theme.palette.grey[800] : theme.palette.grey[100]
 }
 
-function buildTableSx(columnCount: number): SxProps<Theme> {
-  return {
+const TABLE_SX_BY_COLUMNS = new Map<number, SxProps<Theme>>()
+
+function getTableSx(columnCount: number): SxProps<Theme> {
+  const cached = TABLE_SX_BY_COLUMNS.get(columnCount)
+  if (cached) return cached
+  const created: SxProps<Theme> = {
     minWidth: Math.max(240, columnCount * 105),
     borderCollapse: 'collapse',
     '& .MuiTableCell-head': {
@@ -61,6 +95,8 @@ function buildTableSx(columnCount: number): SxProps<Theme> {
       borderBottom: 0
     }
   }
+  TABLE_SX_BY_COLUMNS.set(columnCount, created)
+  return created
 }
 
 function displayCell(value: A2UITableCellValue | undefined): string {
@@ -77,7 +113,7 @@ function sortSelectableRows(
   return sortA2UISelectableRows(rows, key, direction, getUiLocale())
 }
 
-function SelectableTableTitleBar({
+const SelectableTableTitleBar = memo(function SelectableTableTitleBar({
   title,
   required,
   selectedCount,
@@ -89,16 +125,7 @@ function SelectableTableTitleBar({
   maxSelect?: number
 }): React.JSX.Element {
   return (
-    <Box
-      sx={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: 1,
-        mb: 0.5,
-        flexWrap: 'wrap'
-      }}
-    >
+    <Box sx={TITLE_BAR_SX}>
       {title ? (
         <Typography variant="body2" sx={{ fontWeight: 700 }}>
           {title}
@@ -115,9 +142,9 @@ function SelectableTableTitleBar({
       />
     </Box>
   )
-}
+})
 
-function SelectableTableHeadRow({
+const SelectableTableHeadRow = memo(function SelectableTableHeadRow({
   columns,
   canToggleAll,
   selectedCount,
@@ -139,7 +166,7 @@ function SelectableTableHeadRow({
   return (
     <TableHead>
       <TableRow>
-        <TableCell padding="checkbox" sx={{ width: 40, pl: 0.75 }}>
+        <TableCell padding="checkbox" sx={HEAD_CHECKBOX_CELL_SX}>
           {canToggleAll ? (
             <Checkbox
               size="small"
@@ -155,13 +182,7 @@ function SelectableTableHeadRow({
             key={column.key}
             align={column.align ?? 'left'}
             sortDirection={sortKey === column.key ? direction : false}
-            sx={{
-              height: TABLE_HEAD_HEIGHT,
-              py: 0,
-              px: 1.25,
-              fontWeight: 700,
-              whiteSpace: 'nowrap'
-            }}
+            sx={HEAD_DATA_CELL_SX}
           >
             <TableSortLabel
               active={sortKey === column.key}
@@ -175,7 +196,51 @@ function SelectableTableHeadRow({
       </TableRow>
     </TableHead>
   )
-}
+})
+
+const SelectableTableDataRow = memo(function SelectableTableDataRow({
+  row,
+  columns,
+  checked,
+  disabled,
+  interactive,
+  onToggleRow
+}: {
+  row: A2UITableRow
+  columns: readonly A2UITableColumn[]
+  checked: boolean
+  disabled: boolean
+  interactive: boolean
+  onToggleRow: (rowId: string) => void
+}): React.JSX.Element {
+  const canClick = interactive && !disabled
+  return (
+    <TableRow
+      hover={canClick}
+      selected={checked}
+      onClick={() => {
+        if (canClick) onToggleRow(row.id)
+      }}
+      sx={canClick ? ROW_POINTER_SX : ROW_DEFAULT_SX}
+    >
+      <TableCell padding="checkbox" sx={BODY_CHECKBOX_CELL_SX}>
+        <Checkbox
+          size="small"
+          checked={checked}
+          disabled={disabled}
+          onClick={(event) => event.stopPropagation()}
+          onChange={() => onToggleRow(row.id)}
+          slotProps={{ input: { 'aria-label': chatCopy.a2uiSelectRowValue(row.id) } }}
+        />
+      </TableCell>
+      {columns.map((column) => (
+        <TableCell key={column.key} align={column.align ?? 'left'} sx={BODY_DATA_CELL_SX}>
+          {displayCell(row[column.key])}
+        </TableCell>
+      ))}
+    </TableRow>
+  )
+})
 
 function SelectableTableBodyRows({
   columns,
@@ -198,7 +263,7 @@ function SelectableTableBodyRows({
     return (
       <TableBody>
         <TableRow>
-          <TableCell colSpan={columns.length + 1} sx={{ py: 2, textAlign: 'center' }}>
+          <TableCell colSpan={columns.length + 1} sx={EMPTY_CELL_SX}>
             <Typography variant="caption" color="text.secondary">
               {chatCopy.a2uiEmptyTable}
             </Typography>
@@ -208,47 +273,22 @@ function SelectableTableBodyRows({
     )
   }
 
+  const interactive = mode === 'interactive'
   return (
     <TableBody>
       {rows.map((row) => {
         const checked = selectedSet.has(row.id)
-        const disabled = mode === 'readonly' || (!checked && reachedMax && !singleSelect)
+        const disabled = !interactive || (!checked && reachedMax && !singleSelect)
         return (
-          <TableRow
+          <SelectableTableDataRow
             key={row.id}
-            hover={mode === 'interactive' && !disabled}
-            selected={checked}
-            onClick={() => {
-              if (!disabled) onToggleRow(row.id)
-            }}
-            sx={{ cursor: mode === 'interactive' && !disabled ? 'pointer' : 'default' }}
-          >
-            <TableCell padding="checkbox" sx={{ pl: 0.75 }}>
-              <Checkbox
-                size="small"
-                checked={checked}
-                disabled={disabled}
-                onClick={(event) => event.stopPropagation()}
-                onChange={() => onToggleRow(row.id)}
-                slotProps={{ input: { 'aria-label': chatCopy.a2uiSelectRowValue(row.id) } }}
-              />
-            </TableCell>
-            {columns.map((column) => (
-              <TableCell
-                key={column.key}
-                align={column.align ?? 'left'}
-                sx={{
-                  py: 0.65,
-                  px: 1.25,
-                  maxWidth: 280,
-                  whiteSpace: 'normal',
-                  overflowWrap: 'anywhere'
-                }}
-              >
-                {displayCell(row[column.key])}
-              </TableCell>
-            ))}
-          </TableRow>
+            row={row}
+            columns={columns}
+            checked={checked}
+            disabled={disabled}
+            interactive={interactive}
+            onToggleRow={onToggleRow}
+          />
         )
       })}
     </TableBody>
@@ -265,6 +305,18 @@ type TableControllerInput = {
   onChange: (bindPath: string, value: A2UIDataValue) => void
 }
 
+type TableLiveSnapshot = {
+  node: A2UISelectableTableNode
+  tableKey: string
+  mode: A2UIRenderMode
+  selectedIds: readonly string[]
+  selectedSet: ReadonlySet<string>
+  reachedMax: boolean
+  canToggleAll: boolean
+  onSortChange?: (tableKey: string, columnKey: string) => void
+  onChange: (bindPath: string, value: A2UIDataValue) => void
+}
+
 function resolveEffectiveSortState(
   columns: readonly A2UITableColumn[],
   controlledSort: A2UITableSortState | undefined,
@@ -277,7 +329,55 @@ function resolveEffectiveSortState(
   return { sortKey, direction: source?.direction ?? 'asc' }
 }
 
-function useSelectableTableController(input: TableControllerInput): {
+type TableActionHandlers = {
+  handleSortBy: (key: string) => void
+  toggleRow: (rowId: string) => void
+  toggleAll: () => void
+}
+
+function useStableTableActions(
+  latestRef: React.RefObject<TableLiveSnapshot>,
+  setLocalSort: React.Dispatch<React.SetStateAction<A2UITableSortState>>
+): TableActionHandlers {
+  const handleSortBy = useCallback(
+    (key: string): void => {
+      const cur = latestRef.current
+      if (cur.onSortChange) return cur.onSortChange(cur.tableKey, key)
+      setLocalSort((prev) =>
+        prev.key === key
+          ? { key, direction: prev.direction === 'asc' ? 'desc' : 'asc' }
+          : { key, direction: 'asc' }
+      )
+    },
+    [latestRef, setLocalSort]
+  )
+  const toggleRow = useCallback(
+    (rowId: string): void => {
+      const cur = latestRef.current
+      if (cur.mode === 'readonly') return
+      if (cur.selectedSet.has(rowId)) {
+        return cur.onChange(
+          cur.node.bindPath,
+          cur.selectedIds.filter((id) => id !== rowId)
+        )
+      }
+      if (cur.node.maxSelect === 1) return cur.onChange(cur.node.bindPath, [rowId])
+      if (!cur.reachedMax) cur.onChange(cur.node.bindPath, [...cur.selectedIds, rowId])
+    },
+    [latestRef]
+  )
+  const toggleAll = useCallback((): void => {
+    const cur = latestRef.current
+    if (!cur.canToggleAll) return
+    cur.onChange(
+      cur.node.bindPath,
+      cur.selectedIds.length === cur.node.rows.length ? [] : cur.node.rows.map((row) => row.id)
+    )
+  }, [latestRef])
+  return { handleSortBy, toggleRow, toggleAll }
+}
+
+type SelectableTableControllerResult = TableActionHandlers & {
   sortKey: string | null
   direction: TableSortDirection
   selectedIds: string[]
@@ -285,18 +385,18 @@ function useSelectableTableController(input: TableControllerInput): {
   sortedRows: readonly A2UITableRow[]
   reachedMax: boolean
   canToggleAll: boolean
-  handleSortBy: (key: string) => void
-  toggleRow: (rowId: string) => void
-  toggleAll: () => void
-} {
+}
+
+function useSelectableTableController(
+  input: TableControllerInput
+): SelectableTableControllerResult {
   const { node, tableKey, value, mode, sortState, onSortChange, onChange } = input
   const [localSort, setLocalSort] = useState<A2UITableSortState>({ key: null, direction: 'asc' })
-  const isSortControlled = onSortChange !== undefined
   const { sortKey, direction } = resolveEffectiveSortState(
     node.columns,
     sortState,
     localSort,
-    isSortControlled
+    onSortChange !== undefined
   )
   const allowedRowSet = useMemo(() => getCachedNodeAllowedSet(node), [node])
   const selectedIds = useMemo(
@@ -313,32 +413,24 @@ function useSelectableTableController(input: TableControllerInput): {
     mode === 'interactive' &&
     node.rows.length > 0 &&
     (node.maxSelect === undefined || node.maxSelect >= node.rows.length)
-  const handleSortBy = (key: string): void => {
-    if (isSortControlled) return onSortChange(tableKey, key)
-    setLocalSort((prev) =>
-      prev.key === key
-        ? { key, direction: prev.direction === 'asc' ? 'desc' : 'asc' }
-        : { key, direction: 'asc' }
-    )
+
+  const snapshot: TableLiveSnapshot = {
+    node,
+    tableKey,
+    mode,
+    selectedIds,
+    selectedSet,
+    reachedMax,
+    canToggleAll,
+    onSortChange,
+    onChange
   }
-  const toggleRow = (rowId: string): void => {
-    if (mode === 'readonly') return
-    if (selectedSet.has(rowId)) {
-      return onChange(
-        node.bindPath,
-        selectedIds.filter((id) => id !== rowId)
-      )
-    }
-    if (node.maxSelect === 1) return onChange(node.bindPath, [rowId])
-    if (!reachedMax) onChange(node.bindPath, [...selectedIds, rowId])
-  }
-  const toggleAll = (): void => {
-    if (!canToggleAll) return
-    onChange(
-      node.bindPath,
-      selectedIds.length === node.rows.length ? [] : node.rows.map((row) => row.id)
-    )
-  }
+  const latestRef = useRef<TableLiveSnapshot>(snapshot)
+  useLayoutEffect(() => {
+    latestRef.current = snapshot
+  })
+
+  const actions = useStableTableActions(latestRef, setLocalSort)
   return {
     sortKey,
     direction,
@@ -347,9 +439,7 @@ function useSelectableTableController(input: TableControllerInput): {
     sortedRows,
     reachedMax,
     canToggleAll,
-    handleSortBy,
-    toggleRow,
-    toggleAll
+    ...actions
   }
 }
 
@@ -375,11 +465,11 @@ function SelectableTablePaperSurface({
         backgroundRepeat: 'no-repeat'
       })}
     >
-      <TableContainer sx={{ maxHeight: 260, overflow: 'auto', bgcolor: 'transparent' }}>
+      <TableContainer sx={TABLE_CONTAINER_SX}>
         <Table
           size="small"
           aria-label={node.title ?? chatCopy.structuredDataTable}
-          sx={buildTableSx(node.columns.length)}
+          sx={getTableSx(node.columns.length)}
         >
           <SelectableTableHeadRow
             columns={node.columns}
@@ -452,7 +542,7 @@ export const A2UISelectableTable = memo(function A2UISelectableTable({
         hasError={Boolean(errorText)}
       />
       {errorText || node.helperText ? (
-        <FormHelperText error={Boolean(errorText)} sx={{ mx: 0.5, mt: 0.35 }}>
+        <FormHelperText error={Boolean(errorText)} sx={HELPER_TEXT_SX}>
           {errorText ?? node.helperText}
         </FormHelperText>
       ) : null}

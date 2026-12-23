@@ -12,19 +12,32 @@ import {
   Typography
 } from '@mui/material'
 import type React from 'react'
-import { useMemo, useState } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { LabeledIconButton } from '../../../components/LabeledIconButton'
 import { PhiIcons } from '../../../icons'
 import { useUiLanguage } from '../../../lib/i18n'
-import type {
-  AgentUserInteractionAnswer,
-  AgentUserInteractionRequest,
-  AgentUserInteractionResponse
-} from '../../../types'
+import type { AgentUserInteractionRequest, AgentUserInteractionResponse } from '../../../types'
+import {
+  deleteCachedA2UIDraft,
+  setCachedQuestionStepperAnswerState,
+  setCachedQuestionStepperViewState
+} from '../lib/a2uiDraftCache'
 import { chatCopy } from '../lib/chatCopy'
+import {
+  buildQuestionStepperAnswers,
+  reduceQuestionStepperActiveStep,
+  reduceQuestionStepperCustomAnswer,
+  reduceQuestionStepperMultiToggle,
+  reduceQuestionStepperSingleSelect,
+  resolveInitialQuestionStepperStates,
+  selectedQuestionStepperPreviews,
+  type QuestionStepperAnswerState,
+  type QuestionStepperViewState
+} from '../lib/questionStepperModel'
 import { InteractionPreviewCard } from './InteractionPreviewCard'
 
 const StepArrowIcon = PhiIcons.action.back
+const EMPTY_MULTI_SELECTION: readonly string[] = Object.freeze([])
 
 type QuestionItem = AgentUserInteractionRequest['questions'][number]
 
@@ -33,14 +46,6 @@ type QuestionRespondHandler = (
   response: AgentUserInteractionResponse,
   cancelled?: boolean
 ) => void
-
-type DraftState = {
-  requestId: string
-  activeQuestionIndex: number
-  selectedByQuestion: Record<number, string>
-  multiByQuestion: Record<number, string[]>
-  customByQuestion: Record<number, string>
-}
 
 const STEPPER_PAPER_SX = {
   width: '100%',
@@ -54,88 +59,9 @@ const STEPPER_PAPER_SX = {
   overflowY: 'auto'
 } as const
 
-function defaultDraft(request: AgentUserInteractionRequest): DraftState {
-  const selectedByQuestion: Record<number, string> = {}
-  request.questions.forEach((question, index) => {
-    if (!question.multiSelect) {
-      selectedByQuestion[index] = question.options[0]?.label ?? ''
-    }
-  })
-  return {
-    requestId: request.requestId,
-    activeQuestionIndex: 0,
-    selectedByQuestion,
-    multiByQuestion: {},
-    customByQuestion: {}
-  }
-}
-
-function trimmedOrUndefined(value: string | undefined): string | undefined {
-  const trimmed = value?.trim() ?? ''
-  return trimmed.length > 0 ? trimmed : undefined
-}
-
-function selectedPreviews(
-  request: AgentUserInteractionRequest,
-  draft: DraftState,
-  questionIndex: number
-): string[] {
-  const question = request.questions[questionIndex]
-  if (!question || trimmedOrUndefined(draft.customByQuestion[questionIndex])) return []
-  const selectedLabels = question.multiSelect
-    ? (draft.multiByQuestion[questionIndex] ?? [])
-    : [draft.selectedByQuestion[questionIndex]].filter((label): label is string => Boolean(label))
-  return selectedLabels.flatMap((label) => {
-    const preview = question.options.find((option) => option.label === label)?.preview
-    return preview ? [preview] : []
-  })
-}
-
-function answersFromDraft(
-  request: AgentUserInteractionRequest,
-  draft: DraftState
-): AgentUserInteractionAnswer[] {
-  return request.questions.map((question, questionIndex) => {
-    const custom = trimmedOrUndefined(draft.customByQuestion[questionIndex])
-    if (custom) {
-      return { questionIndex, question: question.question, kind: 'custom', answer: custom }
-    }
-    if (question.multiSelect) {
-      return {
-        questionIndex,
-        question: question.question,
-        kind: 'multi',
-        answer: null,
-        selected: draft.multiByQuestion[questionIndex] ?? []
-      }
-    }
-    const selected = draft.selectedByQuestion[questionIndex] ?? question.options[0]?.label ?? null
-    const option = question.options.find((item) => item.label === selected)
-    return {
-      questionIndex,
-      question: question.question,
-      kind: 'option',
-      answer: selected,
-      ...(option?.preview ? { preview: option.preview } : {})
-    }
-  })
-}
-
-function toggleMultiDraftOption(curr: DraftState, idx: number, label: string): DraftState {
-  const hadCustom = Boolean(trimmedOrUndefined(curr.customByQuestion[idx]))
-  const selected = hadCustom ? [] : (curr.multiByQuestion[idx] ?? [])
-  const next = selected.includes(label)
-    ? selected.filter((item) => item !== label)
-    : [...selected, label]
-  return {
-    ...curr,
-    multiByQuestion: { ...curr.multiByQuestion, [idx]: next },
-    customByQuestion: { ...curr.customByQuestion, [idx]: '' }
-  }
-}
-
-function QuestionOptionsList({
+const QuestionOptionsList = memo(function QuestionOptionsList({
   question,
+  disabled,
   hasCustomAnswer,
   selectedSingle,
   selectedMulti,
@@ -143,6 +69,7 @@ function QuestionOptionsList({
   onToggleMulti
 }: {
   question: QuestionItem
+  disabled: boolean
   hasCustomAnswer: boolean
   selectedSingle: string | undefined
   selectedMulti: readonly string[]
@@ -170,16 +97,19 @@ function QuestionOptionsList({
             }}
           >
             <FormControlLabel
+              disabled={disabled}
               control={
                 question.multiSelect ? (
                   <Checkbox
                     size="small"
+                    disabled={disabled}
                     checked={selected}
                     onChange={() => onToggleMulti(option.label)}
                   />
                 ) : (
                   <Radio
                     size="small"
+                    disabled={disabled}
                     checked={selected}
                     onChange={() => onSelectSingle(option.label)}
                   />
@@ -206,15 +136,17 @@ function QuestionOptionsList({
       })}
     </Stack>
   )
-}
+})
 
-function QuestionCustomInput({
+const QuestionCustomInput = memo(function QuestionCustomInput({
   value,
+  disabled,
   hasCustomAnswer,
   onChange,
   onSubmitOrAdvance
 }: {
   value: string
+  disabled: boolean
   hasCustomAnswer: boolean
   onChange: (next: string) => void
   onSubmitOrAdvance: () => void
@@ -222,11 +154,14 @@ function QuestionCustomInput({
   return (
     <TextField
       fullWidth
+      disabled={disabled}
       placeholder={chatCopy.customAnswer}
       value={value}
       onChange={(event) => onChange(event.target.value)}
       onKeyDown={(event) => {
-        if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
+        if (disabled || event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) {
+          return
+        }
         event.preventDefault()
         onSubmitOrAdvance()
       }}
@@ -248,11 +183,12 @@ function QuestionCustomInput({
       }}
     />
   )
-}
+})
 
-function QuestionStepperFooter({
+const QuestionStepperFooter = memo(function QuestionStepperFooter({
   steps,
   activeStep,
+  disabled,
   isFirst,
   isLast,
   onPrevious,
@@ -261,6 +197,7 @@ function QuestionStepperFooter({
 }: {
   steps: number
   activeStep: number
+  disabled: boolean
   isFirst: boolean
   isLast: boolean
   onPrevious: () => void
@@ -289,7 +226,7 @@ function QuestionStepperFooter({
       backButton={
         <Button
           size="small"
-          disabled={isFirst}
+          disabled={disabled || isFirst}
           onClick={onPrevious}
           startIcon={
             <StepArrowIcon sx={{ fontSize: 18, transform: 'rotate(180deg)', flexShrink: 0 }} />
@@ -300,13 +237,14 @@ function QuestionStepperFooter({
       }
       nextButton={
         isLast ? (
-          <Button size="small" variant="contained" onClick={onSubmit}>
+          <Button size="small" variant="contained" disabled={disabled} onClick={onSubmit}>
             {chatCopy.submit}
           </Button>
         ) : (
           <Button
             size="small"
             variant="contained"
+            disabled={disabled}
             onClick={onNext}
             endIcon={<StepArrowIcon sx={{ fontSize: 18, flexShrink: 0 }} />}
           >
@@ -316,79 +254,199 @@ function QuestionStepperFooter({
       }
     />
   )
+})
+
+type StepperLiveSnapshot = {
+  request: AgentUserInteractionRequest
+  seedAnswers: QuestionStepperAnswerState
+  seedView: QuestionStepperViewState
+  answerState: QuestionStepperAnswerState
+  activeQuestionIndex: number
+  isLastQuestion: boolean
+  submitting: boolean
+  onRespond: QuestionRespondHandler
 }
 
-type QuestionStepperController = {
-  draft: DraftState
+type StepperActionHandlers = {
+  onSelectSingle: (label: string) => void
+  onToggleMulti: (label: string) => void
+  onCustomChange: (val: string) => void
+  onSubmitOrAdvance: () => void
+  onPrevious: () => void
+  onNext: () => void
+  onSubmit: () => void
+  onCancel: () => void
+}
+
+function useStepperTerminalActions(
+  latestRef: React.RefObject<StepperLiveSnapshot>,
+  setSubmittedForId: React.Dispatch<React.SetStateAction<string | null>>
+): { onSubmit: () => void; onCancel: () => void } {
+  const onSubmit = useCallback((): void => {
+    const cur = latestRef.current
+    if (cur.submitting) return
+    setSubmittedForId(cur.request.requestId)
+    deleteCachedA2UIDraft(cur.request.requestId)
+    cur.onRespond(
+      cur.request.requestId,
+      {
+        requestId: cur.request.requestId,
+        answers: buildQuestionStepperAnswers(cur.request, cur.answerState)
+      },
+      false
+    )
+  }, [latestRef, setSubmittedForId])
+  const onCancel = useCallback((): void => {
+    const cur = latestRef.current
+    if (cur.submitting) return
+    setSubmittedForId(cur.request.requestId)
+    deleteCachedA2UIDraft(cur.request.requestId)
+    cur.onRespond(
+      cur.request.requestId,
+      { requestId: cur.request.requestId, answers: [], cancelled: true },
+      true
+    )
+  }, [latestRef, setSubmittedForId])
+  return { onSubmit, onCancel }
+}
+
+function useStableStepperActions(
+  latestRef: React.RefObject<StepperLiveSnapshot>,
+  setAnswerState: React.Dispatch<React.SetStateAction<QuestionStepperAnswerState>>,
+  setViewState: React.Dispatch<React.SetStateAction<QuestionStepperViewState>>,
+  setSubmittedForId: React.Dispatch<React.SetStateAction<string | null>>
+): StepperActionHandlers {
+  const updateAnswers = useCallback(
+    (reducer: (base: QuestionStepperAnswerState, idx: number) => QuestionStepperAnswerState) => {
+      const cur = latestRef.current
+      if (cur.submitting) return
+      setAnswerState((prev) => {
+        const base = prev.requestId === cur.request.requestId ? prev : cur.seedAnswers
+        const next = reducer(base, cur.activeQuestionIndex)
+        if (next !== base) setCachedQuestionStepperAnswerState(next)
+        return next
+      })
+    },
+    [latestRef, setAnswerState]
+  )
+  const stepTo = useCallback(
+    (delta: number) => {
+      const cur = latestRef.current
+      if (cur.submitting) return
+      setViewState((prev) => {
+        const base = prev.requestId === cur.request.requestId ? prev : cur.seedView
+        const next = reduceQuestionStepperActiveStep(
+          base,
+          cur.activeQuestionIndex + delta,
+          cur.request.questions.length
+        )
+        if (next !== base) setCachedQuestionStepperViewState(next)
+        return next
+      })
+    },
+    [latestRef, setViewState]
+  )
+  const { onSubmit, onCancel } = useStepperTerminalActions(latestRef, setSubmittedForId)
+  const onSelectSingle = useCallback(
+    (label: string) => updateAnswers((b, idx) => reduceQuestionStepperSingleSelect(b, idx, label)),
+    [updateAnswers]
+  )
+  const onToggleMulti = useCallback(
+    (label: string) => updateAnswers((b, idx) => reduceQuestionStepperMultiToggle(b, idx, label)),
+    [updateAnswers]
+  )
+  const onCustomChange = useCallback(
+    (val: string) => updateAnswers((b, idx) => reduceQuestionStepperCustomAnswer(b, idx, val)),
+    [updateAnswers]
+  )
+  const onPrevious = useCallback(() => stepTo(-1), [stepTo])
+  const onNext = useCallback(() => stepTo(1), [stepTo])
+  const onSubmitOrAdvance = useCallback(() => {
+    if (latestRef.current.isLastQuestion) onSubmit()
+    else stepTo(1)
+  }, [latestRef, onSubmit, stepTo])
+  return {
+    onSelectSingle,
+    onToggleMulti,
+    onCustomChange,
+    onSubmitOrAdvance,
+    onPrevious,
+    onNext,
+    onSubmit,
+    onCancel
+  }
+}
+
+type QuestionStepperControllerResult = StepperActionHandlers & {
+  answerState: QuestionStepperAnswerState
   activeQuestionIndex: number
   activeQuestion: QuestionItem
+  submitting: boolean
   isFirstQuestion: boolean
   isLastQuestion: boolean
   customValue: string
   hasCustomAnswer: boolean
   previews: string[]
-  setActiveQuestion: (idx: number) => void
-  setSingleSelection: (idx: number, label: string) => void
-  toggleMultiSelection: (idx: number, label: string) => void
-  setCustomAnswer: (idx: number, val: string) => void
-  submit: () => void
-  cancel: () => void
 }
 
 function useQuestionStepperController(
   request: AgentUserInteractionRequest,
   onRespond: QuestionRespondHandler
-): QuestionStepperController {
-  const initialDraft = useMemo(() => defaultDraft(request), [request])
-  const [draftState, setDraftState] = useState<DraftState | null>(null)
-  const draft = draftState?.requestId === request.requestId ? draftState : initialDraft
-  const activeQuestionIndex = Math.min(draft.activeQuestionIndex, request.questions.length - 1)
-  const activeQuestion = request.questions[activeQuestionIndex]!
-  const customValue = draft.customByQuestion[activeQuestionIndex] ?? ''
-  const updateDraft = (updater: (curr: DraftState) => DraftState): void => {
-    setDraftState((curr) =>
-      updater(curr?.requestId === request.requestId ? curr : defaultDraft(request))
-    )
+): QuestionStepperControllerResult {
+  const { seedAnswers, seedView } = useMemo(
+    () => resolveInitialQuestionStepperStates(request),
+    [request]
+  )
+  const [rawAnswers, setAnswerState] = useState<QuestionStepperAnswerState>(seedAnswers)
+  const [rawView, setViewState] = useState<QuestionStepperViewState>(seedView)
+  const [submittedForId, setSubmittedForId] = useState<string | null>(null)
+
+  const submitting = submittedForId === request.requestId
+  const answerState = rawAnswers.requestId === request.requestId ? rawAnswers : seedAnswers
+  const viewState = rawView.requestId === request.requestId ? rawView : seedView
+  const activeQuestionIndex = Math.min(
+    viewState.activeQuestionIndex,
+    Math.max(0, request.questions.length - 1)
+  )
+  const isLastQuestion = activeQuestionIndex === request.questions.length - 1
+  const snapshot: StepperLiveSnapshot = {
+    request,
+    seedAnswers,
+    seedView,
+    answerState,
+    activeQuestionIndex,
+    isLastQuestion,
+    submitting,
+    onRespond
   }
+  const latestRef = useRef<StepperLiveSnapshot>(snapshot)
+  useLayoutEffect(() => {
+    latestRef.current = snapshot
+  })
+
+  const actions = useStableStepperActions(
+    latestRef,
+    setAnswerState,
+    setViewState,
+    setSubmittedForId
+  )
+  const customValue = answerState.customByQuestion[activeQuestionIndex] ?? ''
+  const previews = useMemo(
+    () => selectedQuestionStepperPreviews(request, answerState, activeQuestionIndex),
+    [request, answerState, activeQuestionIndex]
+  )
 
   return {
-    draft,
+    answerState,
     activeQuestionIndex,
-    activeQuestion,
+    activeQuestion: request.questions[activeQuestionIndex]!,
+    submitting,
     isFirstQuestion: activeQuestionIndex === 0,
-    isLastQuestion: activeQuestionIndex === request.questions.length - 1,
+    isLastQuestion,
     customValue,
     hasCustomAnswer: customValue.trim().length > 0,
-    previews: selectedPreviews(request, draft, activeQuestionIndex),
-    setActiveQuestion: (idx: number) => {
-      const clamped = Math.max(0, Math.min(idx, request.questions.length - 1))
-      updateDraft((curr) => ({ ...curr, activeQuestionIndex: clamped }))
-    },
-    setSingleSelection: (idx: number, label: string) =>
-      updateDraft((curr) => ({
-        ...curr,
-        selectedByQuestion: { ...curr.selectedByQuestion, [idx]: label },
-        customByQuestion: { ...curr.customByQuestion, [idx]: '' }
-      })),
-    toggleMultiSelection: (idx: number, label: string) =>
-      updateDraft((curr) => toggleMultiDraftOption(curr, idx, label)),
-    setCustomAnswer: (idx: number, val: string) =>
-      updateDraft((curr) => ({
-        ...curr,
-        customByQuestion: { ...curr.customByQuestion, [idx]: val }
-      })),
-    submit: () =>
-      onRespond(
-        request.requestId,
-        { requestId: request.requestId, answers: answersFromDraft(request, draft) },
-        false
-      ),
-    cancel: () =>
-      onRespond(
-        request.requestId,
-        { requestId: request.requestId, answers: [], cancelled: true },
-        true
-      )
+    previews,
+    ...actions
   }
 }
 
@@ -415,7 +473,12 @@ export function QuestionStepperInteractionCard({
           <Typography variant="subtitle2" sx={{ fontWeight: 700, flex: 1, minWidth: 0 }}>
             {chatCopy.selectionNeeded}
           </Typography>
-          <LabeledIconButton label={chatCopy.cancel} size="small" onClick={ctrl.cancel}>
+          <LabeledIconButton
+            label={chatCopy.cancel}
+            size="small"
+            disabled={ctrl.submitting}
+            onClick={ctrl.onCancel}
+          >
             <PhiIcons.action.close size={16} aria-hidden />
           </LabeledIconButton>
         </Box>
@@ -433,32 +496,33 @@ export function QuestionStepperInteractionCard({
           </Typography>
           <QuestionOptionsList
             question={ctrl.activeQuestion}
+            disabled={ctrl.submitting}
             hasCustomAnswer={ctrl.hasCustomAnswer}
-            selectedSingle={ctrl.draft.selectedByQuestion[idx]}
-            selectedMulti={ctrl.draft.multiByQuestion[idx] ?? []}
-            onSelectSingle={(label) => ctrl.setSingleSelection(idx, label)}
-            onToggleMulti={(label) => ctrl.toggleMultiSelection(idx, label)}
+            selectedSingle={ctrl.answerState.selectedByQuestion[idx]}
+            selectedMulti={ctrl.answerState.multiByQuestion[idx] ?? EMPTY_MULTI_SELECTION}
+            onSelectSingle={ctrl.onSelectSingle}
+            onToggleMulti={ctrl.onToggleMulti}
           />
           {ctrl.previews.map((preview) => (
             <InteractionPreviewCard key={preview} preview={preview} />
           ))}
           <QuestionCustomInput
             value={ctrl.customValue}
+            disabled={ctrl.submitting}
             hasCustomAnswer={ctrl.hasCustomAnswer}
-            onChange={(val) => ctrl.setCustomAnswer(idx, val)}
-            onSubmitOrAdvance={() =>
-              ctrl.isLastQuestion ? ctrl.submit() : ctrl.setActiveQuestion(idx + 1)
-            }
+            onChange={ctrl.onCustomChange}
+            onSubmitOrAdvance={ctrl.onSubmitOrAdvance}
           />
         </Stack>
         <QuestionStepperFooter
           steps={request.questions.length}
           activeStep={idx}
+          disabled={ctrl.submitting}
           isFirst={ctrl.isFirstQuestion}
           isLast={ctrl.isLastQuestion}
-          onPrevious={() => ctrl.setActiveQuestion(idx - 1)}
-          onNext={() => ctrl.setActiveQuestion(idx + 1)}
-          onSubmit={ctrl.submit}
+          onPrevious={ctrl.onPrevious}
+          onNext={ctrl.onNext}
+          onSubmit={ctrl.onSubmit}
         />
       </Stack>
     </Paper>

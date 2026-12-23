@@ -30,7 +30,6 @@ export type A2UIComponentType = (typeof A2UI_COMPONENT_TYPES)[number]
 const HTML_TAG_OR_COMMENT_RE = /<!--|<\/?[a-zA-Z][a-zA-Z0-9:-]*(?:[\s/][^<>]*)?>/u
 const DANGEROUS_SCHEME_RE = /\b(?:javascript|vbscript)\s*:|data\s*:\s*text\/html/iu
 export const SAFE_PATH_SEGMENT_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u
-const SAFE_IDENTIFIER_RE = /^[A-Za-z0-9_.:-]{1,64}$/u
 
 export function isForbiddenA2UIKey(key: string): boolean {
   const len = key.length
@@ -151,11 +150,30 @@ export function isSafeA2UIPath(path: string): boolean {
   return true
 }
 
+function isSafeIdentifierCode(code: number): boolean {
+  return (
+    isAsciiPathBodyChar(code) ||
+    code === 46 || // .
+    code === 58 // :
+  )
+}
+
 export function isSafeA2UIIdentifier(id: string): boolean {
-  if (typeof id !== 'string' || !SAFE_IDENTIFIER_RE.test(id) || isForbiddenA2UIKey(id)) {
-    return false
+  if (typeof id !== 'string') return false
+  const len = id.length
+  if (len < 1 || len > 64 || isForbiddenA2UIKey(id)) return false
+  let hasColon = false
+  for (let idx = 0; idx < len; idx += 1) {
+    const code = id.charCodeAt(idx)
+    if (!isSafeIdentifierCode(code)) return false
+    if (code === 58) hasColon = true
   }
-  return !id.includes(':') || !DANGEROUS_SCHEME_RE.test(id)
+  return !hasColon || !DANGEROUS_SCHEME_RE.test(id)
+}
+
+export function isObjectProtoEnumerablyClean(): boolean {
+  for (const _ in Object.prototype) return false
+  return true
 }
 
 export function isPlainA2UIRecord(value: unknown): value is Record<string, unknown> {

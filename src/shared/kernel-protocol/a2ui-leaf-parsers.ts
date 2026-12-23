@@ -3,16 +3,26 @@ import {
   A2UI_MAX_TABLE_COLUMNS,
   A2UI_MAX_TABLE_ROWS,
   isForbiddenA2UIKey,
+  isObjectProtoEnumerablyClean,
   isPlainA2UIRecord,
   isSafeA2UIIdentifier,
   isSafeA2UIPath,
   isSafeA2UIText,
+  type A2UIBadgeNode,
+  type A2UIButtonNode,
+  type A2UICheckboxGroupNode,
   type A2UINode,
   type A2UIScalarComparison,
+  type A2UISelectableTableNode,
+  type A2UISelectNode,
   type A2UISelectOption,
+  type A2UISliderNode,
+  type A2UISwitchNode,
   type A2UITableCellValue,
   type A2UITableColumn,
   type A2UITableRow,
+  type A2UITextFieldNode,
+  type A2UITextNode,
   type A2UIVisibleWhen
 } from './a2ui-guards'
 
@@ -31,19 +41,27 @@ export type A2UINodeParseResult = { ok: true; node: A2UINode } | { ok: false; re
 
 export function omitUndefinedFields<T extends Record<string, unknown>>(obj: T): T {
   const clean: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(obj)) {
-    if (v !== undefined) clean[k] = v
+  for (const key in obj) {
+    if (!Object.hasOwn(obj, key)) continue
+    const val = obj[key]
+    if (val !== undefined) clean[key] = val
   }
   return clean as T
 }
 
 export function hasStrictPlainKeys(
   value: unknown,
-  allowed: ReadonlySet<string>
+  allowed: ReadonlySet<string>,
+  protoClean = isObjectProtoEnumerablyClean()
 ): value is Record<string, unknown> {
-  if (!isPlainA2UIRecord(value)) return false
-  for (const key of Reflect.ownKeys(value)) {
-    if (typeof key !== 'string' || isForbiddenA2UIKey(key) || !allowed.has(key)) return false
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return false
+  const skipHasOwn = protoClean || proto === null
+  const rec = value as Record<string, unknown>
+  for (const key in rec) {
+    if (!skipHasOwn && !Object.hasOwn(rec, key)) continue
+    if (isForbiddenA2UIKey(key) || !allowed.has(key)) return false
   }
   return true
 }
@@ -96,57 +114,60 @@ function isValidInList(value: unknown): value is A2UIScalarComparison[] {
   )
 }
 
-function parseVisibleWhen(raw: unknown): A2UIVisibleWhen | null {
-  if (!isPlainA2UIRecord(raw)) return null
-  if (Reflect.ownKeys(raw).length !== 2) return null
+const VIS_RULE_KEYS = new Set(['path', 'equals', 'in', 'truthy'])
+
+function parseVisibleWhen(raw: unknown, protoClean: boolean): A2UIVisibleWhen | null {
+  if (!hasStrictPlainKeys(raw, VIS_RULE_KEYS, protoClean)) return null
   if (typeof raw.path !== 'string' || !isSafeA2UIPath(raw.path)) return null
-  if (Object.hasOwn(raw, 'equals') && isScalarComparison(raw.equals)) {
-    return { path: raw.path, equals: raw.equals }
-  }
-  if (Object.hasOwn(raw, 'in') && isValidInList(raw.in)) {
-    return { path: raw.path, in: [...raw.in] }
-  }
-  if (Object.hasOwn(raw, 'truthy') && typeof raw.truthy === 'boolean') {
-    return { path: raw.path, truthy: raw.truthy }
-  }
+  const hasEq = Object.hasOwn(raw, 'equals')
+  const hasIn = Object.hasOwn(raw, 'in')
+  const hasTr = Object.hasOwn(raw, 'truthy')
+  if ((hasEq ? 1 : 0) + (hasIn ? 1 : 0) + (hasTr ? 1 : 0) !== 1) return null
+  if (hasEq && isScalarComparison(raw.equals)) return { path: raw.path, equals: raw.equals }
+  if (hasIn && isValidInList(raw.in)) return { path: raw.path, in: raw.in.slice() }
+  if (hasTr && typeof raw.truthy === 'boolean') return { path: raw.path, truthy: raw.truthy }
   return null
 }
 
 export function readOptionalVisibleWhen(
   rec: Record<string, unknown>,
-  loc: string
+  loc: string,
+  protoClean = isObjectProtoEnumerablyClean()
 ): { ok: true; value?: A2UIVisibleWhen } | { ok: false; reason: string } {
   if (rec.visibleWhen === undefined) return { ok: true }
-  const parsed = parseVisibleWhen(rec.visibleWhen)
+  const parsed = parseVisibleWhen(rec.visibleWhen, protoClean)
   return parsed
     ? { ok: true, value: parsed }
     : { ok: false, reason: `${loc}.visibleWhen: Invalid rule` }
 }
 
-function parseSingleOption(raw: unknown): A2UISelectOption | null {
-  if (!hasStrictPlainKeys(raw, OPTION_KEYS)) return null
+function parseSingleOption(raw: unknown, protoClean: boolean): A2UISelectOption | null {
+  if (!hasStrictPlainKeys(raw, OPTION_KEYS, protoClean)) return null
   if (!isSafeA2UIText(raw.value, true) || !isSafeA2UIText(raw.label, true)) return null
   if (!isOptSafeText(raw.description)) return null
-  return omitUndefinedFields({ value: raw.value, label: raw.label, description: raw.description })
+  const opt: A2UISelectOption = { value: raw.value, label: raw.label }
+  if (raw.description !== undefined) opt.description = raw.description
+  return opt
 }
 
 function parseOptionsList(
   raw: unknown,
-  loc: string
+  loc: string,
+  protoClean: boolean
 ): { ok: true; options: A2UISelectOption[] } | { ok: false; reason: string } {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > A2UI_MAX_OPTIONS) {
     return { ok: false, reason: `${loc}.options: Must contain 1-${A2UI_MAX_OPTIONS} options` }
   }
-  const seen = new Set<string>()
-  const options: A2UISelectOption[] = []
+  const seen = Object.create(null) as Record<string, true | undefined>
+  const options = new Array<A2UISelectOption>(raw.length)
   for (let idx = 0; idx < raw.length; idx += 1) {
-    const opt = parseSingleOption(raw[idx])
+    const opt = parseSingleOption(raw[idx], protoClean)
     if (!opt) return { ok: false, reason: `${loc}.options.${idx}: Invalid select option` }
-    if (seen.has(opt.value)) {
+    if (seen[opt.value]) {
       return { ok: false, reason: `${loc}.options.${idx}.value: Duplicate option "${opt.value}"` }
     }
-    seen.add(opt.value)
-    options.push(opt)
+    seen[opt.value] = true
+    options[idx] = opt
   }
   return { ok: true, options }
 }
@@ -160,58 +181,63 @@ function isTableCell(value: unknown): value is A2UITableCellValue {
   )
 }
 
-function parseSingleColumn(raw: unknown): A2UITableColumn | null {
-  if (!hasStrictPlainKeys(raw, COLUMN_KEYS)) return null
+function parseSingleColumn(raw: unknown, protoClean: boolean): A2UITableColumn | null {
+  if (!hasStrictPlainKeys(raw, COLUMN_KEYS, protoClean)) return null
   if (typeof raw.key !== 'string' || !isSafeA2UIIdentifier(raw.key)) return null
   if (!isSafeA2UIText(raw.label, true)) return null
   if (!isOptEnum<'left' | 'center' | 'right'>(raw.align, TABLE_ALIGNS)) return null
-  return omitUndefinedFields({ key: raw.key, label: raw.label, align: raw.align })
+  const col: A2UITableColumn = { key: raw.key, label: raw.label }
+  if (raw.align !== undefined) col.align = raw.align
+  return col
 }
 
 function parseTableColumns(
   raw: unknown,
-  loc: string
-): { ok: true; columns: A2UITableColumn[]; keySet: Set<string> } | { ok: false; reason: string } {
+  loc: string,
+  protoClean: boolean
+):
+  | { ok: true; columns: A2UITableColumn[]; colLookup: Record<string, true | undefined> }
+  | { ok: false; reason: string } {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > A2UI_MAX_TABLE_COLUMNS) {
     return { ok: false, reason: `${loc}.columns: Must contain 1-${A2UI_MAX_TABLE_COLUMNS} columns` }
   }
-  const keySet = new Set<string>()
-  const columns: A2UITableColumn[] = []
+  const colLookup = Object.create(null) as Record<string, true | undefined>
+  const columns = new Array<A2UITableColumn>(raw.length)
   for (let idx = 0; idx < raw.length; idx += 1) {
-    const col = parseSingleColumn(raw[idx])
+    const col = parseSingleColumn(raw[idx], protoClean)
     if (!col) return { ok: false, reason: `${loc}.columns.${idx}: Invalid table column` }
-    if (keySet.has(col.key)) {
+    if (colLookup[col.key]) {
       return { ok: false, reason: `${loc}.columns.${idx}.key: Duplicate column key "${col.key}"` }
     }
-    keySet.add(col.key)
-    columns.push(col)
+    colLookup[col.key] = true
+    columns[idx] = col
   }
-  return { ok: true, columns, keySet }
+  return { ok: true, columns, colLookup }
 }
 
 function parseSingleTableRow(
   raw: unknown,
-  colKeys: ReadonlySet<string>,
-  seenIds: Set<string>,
-  loc: string
+  colLookup: Readonly<Record<string, true | undefined>>,
+  seenIds: Record<string, true | undefined>,
+  loc: string,
+  protoClean: boolean
 ): { ok: true; row: A2UITableRow } | { ok: false; reason: string } {
   if (!isPlainA2UIRecord(raw) || typeof raw.id !== 'string' || !isSafeA2UIIdentifier(raw.id)) {
     return { ok: false, reason: `${loc}: Invalid table row or missing safe string "id"` }
   }
-  if (seenIds.has(raw.id)) return { ok: false, reason: `${loc}.id: Duplicate row id "${raw.id}"` }
+  if (seenIds[raw.id]) return { ok: false, reason: `${loc}.id: Duplicate row id "${raw.id}"` }
+  const skipHasOwn = protoClean || Object.getPrototypeOf(raw) === null
   const row: Record<string, A2UITableCellValue> = { id: raw.id }
-  for (const key of Reflect.ownKeys(raw)) {
-    if (typeof key !== 'string' || isForbiddenA2UIKey(key)) {
-      return { ok: false, reason: `${loc}: Forbidden row property` }
-    }
-    if (key !== 'id' && !colKeys.has(key)) {
-      return { ok: false, reason: `${loc}.${key}: Undeclared column "${key}"` }
-    }
+  for (const key in raw) {
+    if (!skipHasOwn && !Object.hasOwn(raw, key)) continue
+    if (isForbiddenA2UIKey(key)) return { ok: false, reason: `${loc}: Forbidden row property` }
+    if (key === 'id') continue
+    if (!colLookup[key]) return { ok: false, reason: `${loc}.${key}: Undeclared column "${key}"` }
     const cell = raw[key]
     if (!isTableCell(cell)) return { ok: false, reason: `${loc}.${key}: Invalid cell value` }
     row[key] = cell
   }
-  seenIds.add(raw.id)
+  seenIds[raw.id] = true
   return { ok: true, row: row as A2UITableRow }
 }
 
@@ -236,15 +262,36 @@ function isSelectableTableHeaderValid(rec: Record<string, unknown>): boolean {
   )
 }
 
+function buildSelectableTableNode(
+  rec: Record<string, unknown>,
+  columns: A2UITableColumn[],
+  rows: A2UITableRow[],
+  visibleWhen: A2UIVisibleWhen | undefined
+): A2UISelectableTableNode {
+  const node: A2UISelectableTableNode = {
+    type: 'SelectableTable',
+    bindPath: rec.bindPath as string,
+    columns,
+    rows
+  }
+  if (rec.title !== undefined) node.title = rec.title as string
+  if (rec.maxSelect !== undefined) node.maxSelect = rec.maxSelect as number
+  if (rec.required !== undefined) node.required = rec.required as boolean
+  if (rec.helperText !== undefined) node.helperText = rec.helperText as string
+  if (visibleWhen !== undefined) node.visibleWhen = visibleWhen
+  return node
+}
+
 function parseSelectableTableNode(
   rec: Record<string, unknown>,
   visibleWhen: A2UIVisibleWhen | undefined,
-  loc: string
+  loc: string,
+  protoClean: boolean
 ): A2UINodeParseResult {
   if (!isSelectableTableHeaderValid(rec)) {
     return { ok: false, reason: `${loc}: Invalid SelectableTable attributes` }
   }
-  const colsRes = parseTableColumns(rec.columns, loc)
+  const colsRes = parseTableColumns(rec.columns, loc, protoClean)
   if (!colsRes.ok) return colsRes
   if (!Array.isArray(rec.rows) || rec.rows.length > A2UI_MAX_TABLE_ROWS) {
     return { ok: false, reason: `${loc}.rows: Invalid rows array` }
@@ -252,27 +299,20 @@ function parseSelectableTableNode(
   if (rec.required === true && rec.rows.length === 0) {
     return { ok: false, reason: `${loc}.rows: SelectableTable with required=true needs >= 1 row` }
   }
-  const seenIds = new Set<string>()
-  const rows: A2UITableRow[] = []
+  const seenIds = Object.create(null) as Record<string, true | undefined>
+  const rows = new Array<A2UITableRow>(rec.rows.length)
   for (let idx = 0; idx < rec.rows.length; idx += 1) {
-    const rowRes = parseSingleTableRow(rec.rows[idx], colsRes.keySet, seenIds, `${loc}.rows.${idx}`)
+    const rowRes = parseSingleTableRow(
+      rec.rows[idx],
+      colsRes.colLookup,
+      seenIds,
+      `${loc}.rows.${idx}`,
+      protoClean
+    )
     if (!rowRes.ok) return rowRes
-    rows.push(rowRes.row)
+    rows[idx] = rowRes.row
   }
-  return {
-    ok: true,
-    node: omitUndefinedFields({
-      type: 'SelectableTable' as const,
-      bindPath: rec.bindPath as string,
-      columns: colsRes.columns,
-      rows,
-      title: rec.title as string | undefined,
-      maxSelect: rec.maxSelect as number | undefined,
-      required: rec.required as boolean | undefined,
-      helperText: rec.helperText as string | undefined,
-      visibleWhen
-    })
-  }
+  return { ok: true, node: buildSelectableTableNode(rec, colsRes.columns, rows, visibleWhen) }
 }
 
 function isTextFieldValid(rec: Record<string, unknown>): boolean {
@@ -285,6 +325,27 @@ function isTextFieldValid(rec: Record<string, unknown>): boolean {
     isOptFiniteNum(rec.min) &&
     isOptFiniteNum(rec.max)
   )
+}
+
+function buildTextFieldNode(
+  rec: Record<string, unknown>,
+  min: number | undefined,
+  max: number | undefined,
+  visibleWhen: A2UIVisibleWhen | undefined
+): A2UITextFieldNode {
+  const node: A2UITextFieldNode = {
+    type: 'TextField',
+    bindPath: rec.bindPath as string,
+    label: rec.label as string
+  }
+  if (rec.inputType !== undefined) node.inputType = rec.inputType as 'text' | 'number'
+  if (rec.placeholder !== undefined) node.placeholder = rec.placeholder as string
+  if (rec.helperText !== undefined) node.helperText = rec.helperText as string
+  if (rec.required !== undefined) node.required = rec.required as boolean
+  if (min !== undefined) node.min = min
+  if (max !== undefined) node.max = max
+  if (visibleWhen !== undefined) node.visibleWhen = visibleWhen
+  return node
 }
 
 function parseTextFieldNode(
@@ -304,21 +365,7 @@ function parseTextFieldNode(
   if (min !== undefined && max !== undefined && min > max) {
     return { ok: false, reason: `${loc}.min: TextField min must be <= max` }
   }
-  return {
-    ok: true,
-    node: omitUndefinedFields({
-      type: 'TextField' as const,
-      bindPath: rec.bindPath as string,
-      label: rec.label as string,
-      inputType: rec.inputType as 'text' | 'number' | undefined,
-      placeholder: rec.placeholder as string | undefined,
-      helperText: rec.helperText as string | undefined,
-      required: rec.required as boolean | undefined,
-      min,
-      max,
-      visibleWhen
-    })
-  }
+  return { ok: true, node: buildTextFieldNode(rec, min, max, visibleWhen) }
 }
 
 function isSliderValid(rec: Record<string, unknown>): boolean {
@@ -347,62 +394,57 @@ function parseSliderNode(
   if (Number.isFinite(span) && step > span + 1e-12 * Math.max(1, Math.abs(span))) {
     return { ok: false, reason: `${loc}.step: Slider step must not exceed (max - min)` }
   }
-  return {
-    ok: true,
-    node: omitUndefinedFields({
-      type: 'Slider' as const,
-      bindPath: rec.bindPath as string,
-      label: rec.label as string,
-      min,
-      max,
-      step,
-      unit: rec.unit as string | undefined,
-      helperText: rec.helperText as string | undefined,
-      visibleWhen
-    })
+  const node: A2UISliderNode = {
+    type: 'Slider',
+    bindPath: rec.bindPath as string,
+    label: rec.label as string,
+    min,
+    max,
+    step
   }
+  if (rec.unit !== undefined) node.unit = rec.unit as string
+  if (rec.helperText !== undefined) node.helperText = rec.helperText as string
+  if (visibleWhen !== undefined) node.visibleWhen = visibleWhen
+  return { ok: true, node }
 }
 
 function parseChoiceControlNode(
   rec: Record<string, unknown>,
   visibleWhen: A2UIVisibleWhen | undefined,
-  loc: string
+  loc: string,
+  protoClean: boolean
 ): A2UINodeParseResult {
   if (!isValidBindAndLabel(rec) || !isOptBool(rec.required) || !isOptSafeText(rec.helperText)) {
     return { ok: false, reason: `${loc}: Invalid choice control attributes` }
   }
-  const optsRes = parseOptionsList(rec.options, loc)
+  const optsRes = parseOptionsList(rec.options, loc, protoClean)
   if (!optsRes.ok) return optsRes
   if (rec.type === 'Select') {
     if (!isOptEnum<'dropdown' | 'radio'>(rec.presentation, SELECT_PRESENTATIONS)) {
       return { ok: false, reason: `${loc}.presentation: Invalid Select presentation` }
     }
-    return {
-      ok: true,
-      node: omitUndefinedFields({
-        type: 'Select' as const,
-        bindPath: rec.bindPath as string,
-        label: rec.label as string,
-        options: optsRes.options,
-        presentation: rec.presentation as 'dropdown' | 'radio' | undefined,
-        required: rec.required as boolean | undefined,
-        helperText: rec.helperText as string | undefined,
-        visibleWhen
-      })
-    }
-  }
-  return {
-    ok: true,
-    node: omitUndefinedFields({
-      type: 'CheckboxGroup' as const,
+    const node: A2UISelectNode = {
+      type: 'Select',
       bindPath: rec.bindPath as string,
       label: rec.label as string,
-      options: optsRes.options,
-      required: rec.required as boolean | undefined,
-      helperText: rec.helperText as string | undefined,
-      visibleWhen
-    })
+      options: optsRes.options
+    }
+    if (rec.presentation !== undefined) node.presentation = rec.presentation
+    if (rec.required !== undefined) node.required = rec.required
+    if (rec.helperText !== undefined) node.helperText = rec.helperText
+    if (visibleWhen !== undefined) node.visibleWhen = visibleWhen
+    return { ok: true, node }
   }
+  const node: A2UICheckboxGroupNode = {
+    type: 'CheckboxGroup',
+    bindPath: rec.bindPath as string,
+    label: rec.label as string,
+    options: optsRes.options
+  }
+  if (rec.required !== undefined) node.required = rec.required
+  if (rec.helperText !== undefined) node.helperText = rec.helperText
+  if (visibleWhen !== undefined) node.visibleWhen = visibleWhen
+  return { ok: true, node }
 }
 
 function parseTextNode(
@@ -417,16 +459,11 @@ function parseTextNode(
   ) {
     return { ok: false, reason: `${loc}: Invalid Text node` }
   }
-  return {
-    ok: true,
-    node: omitUndefinedFields({
-      type: 'Text' as const,
-      text: rec.text,
-      variant: rec.variant,
-      tone: rec.tone,
-      visibleWhen
-    })
-  }
+  const node: A2UITextNode = { type: 'Text', text: rec.text }
+  if (rec.variant !== undefined) node.variant = rec.variant
+  if (rec.tone !== undefined) node.tone = rec.tone
+  if (visibleWhen !== undefined) node.visibleWhen = visibleWhen
+  return { ok: true, node }
 }
 
 function parseBadgeNode(
@@ -440,15 +477,10 @@ function parseBadgeNode(
   ) {
     return { ok: false, reason: `${loc}: Invalid Badge node` }
   }
-  return {
-    ok: true,
-    node: omitUndefinedFields({
-      type: 'Badge' as const,
-      label: rec.label,
-      status: rec.status,
-      visibleWhen
-    })
-  }
+  const node: A2UIBadgeNode = { type: 'Badge', label: rec.label }
+  if (rec.status !== undefined) node.status = rec.status
+  if (visibleWhen !== undefined) node.visibleWhen = visibleWhen
+  return { ok: true, node }
 }
 
 function parseSwitchNode(
@@ -459,16 +491,14 @@ function parseSwitchNode(
   if (!isValidBindAndLabel(rec) || !isOptSafeText(rec.helperText)) {
     return { ok: false, reason: `${loc}: Invalid Switch node` }
   }
-  return {
-    ok: true,
-    node: omitUndefinedFields({
-      type: 'Switch' as const,
-      bindPath: rec.bindPath as string,
-      label: rec.label as string,
-      helperText: rec.helperText as string | undefined,
-      visibleWhen
-    })
+  const node: A2UISwitchNode = {
+    type: 'Switch',
+    bindPath: rec.bindPath as string,
+    label: rec.label as string
   }
+  if (rec.helperText !== undefined) node.helperText = rec.helperText
+  if (visibleWhen !== undefined) node.visibleWhen = visibleWhen
+  return { ok: true, node }
 }
 
 function parseButtonNode(
@@ -485,34 +515,29 @@ function parseButtonNode(
   ) {
     return { ok: false, reason: `${loc}: Invalid Button node` }
   }
-  return {
-    ok: true,
-    node: omitUndefinedFields({
-      type: 'Button' as const,
-      actionId: rec.actionId,
-      label: rec.label,
-      variant: rec.variant,
-      requiresValid: rec.requiresValid,
-      visibleWhen
-    })
-  }
+  const node: A2UIButtonNode = { type: 'Button', actionId: rec.actionId, label: rec.label }
+  if (rec.variant !== undefined) node.variant = rec.variant
+  if (rec.requiresValid !== undefined) node.requiresValid = rec.requiresValid
+  if (visibleWhen !== undefined) node.visibleWhen = visibleWhen
+  return { ok: true, node }
 }
 
 export function dispatchA2UILeafNode(
   rec: Record<string, unknown>,
   visibleWhen: A2UIVisibleWhen | undefined,
-  loc: string
+  loc: string,
+  protoClean = isObjectProtoEnumerablyClean()
 ): A2UINodeParseResult {
   switch (rec.type) {
     case 'SelectableTable':
-      return parseSelectableTableNode(rec, visibleWhen, loc)
+      return parseSelectableTableNode(rec, visibleWhen, loc, protoClean)
     case 'TextField':
       return parseTextFieldNode(rec, visibleWhen, loc)
     case 'Slider':
       return parseSliderNode(rec, visibleWhen, loc)
     case 'Select':
     case 'CheckboxGroup':
-      return parseChoiceControlNode(rec, visibleWhen, loc)
+      return parseChoiceControlNode(rec, visibleWhen, loc, protoClean)
     case 'Text':
       return parseTextNode(rec, visibleWhen, loc)
     case 'Badge':

@@ -84,8 +84,8 @@ function hasNullOptionalKey(
   rec: Record<string, unknown>,
   optionalKeys: ReadonlySet<string>
 ): boolean {
-  for (const key of Reflect.ownKeys(rec)) {
-    if (typeof key === 'string' && rec[key] === null && optionalKeys.has(key)) return true
+  for (const key in rec) {
+    if (Object.hasOwn(rec, key) && rec[key] === null && optionalKeys.has(key)) return true
   }
   return false
 }
@@ -140,10 +140,10 @@ function normalizeVisibleWhenInput(rawVis: unknown): unknown {
   return hasActiveOperator ? stripNullOptionalKeys(rawVis, VISIBLE_WHEN_OPERATOR_SET) : rawVis
 }
 
-function normalizeTabItemInput(tab: unknown, depth: number, seen: Set<object>): unknown {
+function normalizeTabItemInput(tab: unknown, depth: number, ancestors: object[]): unknown {
   if (!isPlainA2UIRecord(tab) || !Array.isArray(tab.children)) return tab
   const nextChildren = mapCowSubItems(tab.children, (child) =>
-    normalizeA2UINodeInput(child, depth + 1, seen)
+    normalizeA2UINodeInput(child, depth + 1, ancestors)
   )
   return nextChildren === tab.children ? tab : { ...tab, children: nextChildren }
 }
@@ -152,7 +152,7 @@ function applyNormalizedNodeCollections(
   source: Record<string, unknown>,
   initialOut: Record<string, unknown> | null,
   depth: number,
-  seen: Set<object>
+  ancestors: object[]
 ): Record<string, unknown> {
   let out = initialOut
   const assignIfChanged = (key: string, nextVal: unknown): void => {
@@ -166,13 +166,15 @@ function applyNormalizedNodeCollections(
   if (Array.isArray(source.children)) {
     assignIfChanged(
       'children',
-      mapCowSubItems(source.children, (child) => normalizeA2UINodeInput(child, depth + 1, seen))
+      mapCowSubItems(source.children, (child) =>
+        normalizeA2UINodeInput(child, depth + 1, ancestors)
+      )
     )
   }
   if (Array.isArray(source.items)) {
     assignIfChanged(
       'items',
-      mapCowSubItems(source.items, (tab) => normalizeTabItemInput(tab, depth, seen))
+      mapCowSubItems(source.items, (tab) => normalizeTabItemInput(tab, depth, ancestors))
     )
   }
   if (Array.isArray(source.options)) {
@@ -184,9 +186,11 @@ function applyNormalizedNodeCollections(
   return out ?? source
 }
 
-function normalizeA2UINodeInput(rawNode: unknown, depth: number, seen: Set<object>): unknown {
-  if (!isPlainA2UIRecord(rawNode) || depth > MAX_DEPTH + 3 || seen.has(rawNode)) return rawNode
-  seen.add(rawNode)
+function normalizeA2UINodeInput(rawNode: unknown, depth: number, ancestors: object[]): unknown {
+  if (!isPlainA2UIRecord(rawNode) || depth > MAX_DEPTH + 3 || ancestors.includes(rawNode)) {
+    return rawNode
+  }
+  ancestors.push(rawNode)
   try {
     const optionalKeys =
       rawNode.type === 'Section' ? OPTIONAL_SECTION_CHROME_KEYS : OPTIONAL_NODE_CHROME_KEYS
@@ -195,10 +199,10 @@ function normalizeA2UINodeInput(rawNode: unknown, depth: number, seen: Set<objec
       stripped,
       stripped === rawNode ? null : stripped,
       depth,
-      seen
+      ancestors
     )
   } finally {
-    seen.delete(rawNode)
+    ancestors.pop()
   }
 }
 
@@ -210,7 +214,7 @@ export function normalizeA2UIToolInput(raw: unknown): unknown {
   if (!isPlainA2UIRecord(raw)) return raw
   const stripped = stripNullOptionalKeys(raw, OPTIONAL_SURFACE_KEYS)
   if (stripped.root === undefined) return stripped
-  const nextRoot = normalizeA2UINodeInput(stripped.root, 1, new Set())
+  const nextRoot = normalizeA2UINodeInput(stripped.root, 1, [])
   if (nextRoot === stripped.root) return stripped
   return stripped === raw ? { ...raw, root: nextRoot } : ((stripped.root = nextRoot), stripped)
 }

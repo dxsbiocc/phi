@@ -243,6 +243,56 @@ export function hasPendingOrQueuedSessionRequest(key: string): boolean {
   )
 }
 
+function extractPhiIdFromSessionPath(path: string): string | null {
+  if (path.startsWith('phi-session://')) {
+    const id = path.slice('phi-session://'.length)
+    return id.length > 0 ? id : null
+  }
+  if (path.startsWith('phi-session:')) {
+    const id = path.slice('phi-session:'.length)
+    return id.length > 0 ? id : null
+  }
+  return null
+}
+
+function addMatchingScopedMapKeys<T extends { sessionId?: string; sessionPath?: string }>(
+  keys: Set<string>,
+  pendingMap: ReadonlyMap<string, T>,
+  queuedMap: ReadonlyMap<string, readonly T[]>,
+  target: { path: string; phiId: string | null }
+): void {
+  const matches = (req: T): boolean =>
+    req.sessionPath === target.path || (target.phiId !== null && req.sessionId === target.phiId)
+  for (const [key, req] of pendingMap) {
+    if (matches(req)) keys.add(key)
+  }
+  for (const [key, list] of queuedMap) {
+    if (list.some(matches)) keys.add(key)
+  }
+}
+
+export function collectSessionStateKeysForDeletion(input: {
+  path: string
+  phiSessionId?: string | null
+  activeStateKey?: string | null
+}): string[] {
+  const keys = new Set<string>([`path:${input.path}`])
+  const parsedPhiId = extractPhiIdFromSessionPath(input.path)
+  const phiId = input.phiSessionId || parsedPhiId
+  if (phiId) keys.add(`phi:${phiId}`)
+  if (parsedPhiId) keys.add(`phi:${parsedPhiId}`)
+  if (input.activeStateKey) keys.add(input.activeStateKey)
+  const target = { path: input.path, phiId: phiId ?? null }
+  addMatchingScopedMapKeys(keys, pendingApprovalsBySession, queuedApprovalsBySession, target)
+  addMatchingScopedMapKeys(
+    keys,
+    pendingUserInteractionsBySession,
+    queuedUserInteractionsBySession,
+    target
+  )
+  return [...keys]
+}
+
 function mergePendingRequestQueue<T extends { requestId: string }>(
   pendingMap: Map<string, T>,
   queuedMap: Map<string, T[]>,

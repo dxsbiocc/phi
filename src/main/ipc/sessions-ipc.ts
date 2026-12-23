@@ -163,6 +163,7 @@ export interface SessionsIpcOptions {
       options?: { cancelApprovals: boolean }
     ) => Promise<void>
     clearPendingInvalidation?: (phiSessionId: string) => void
+    cancelPendingRunWaits?: (scope: { sessionId: string }) => void
     getAgentSession: (
       sessionKey: string,
       snapshot: { path: string; cwd: string; permissionMode: PermissionMode }
@@ -603,14 +604,16 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
           .activePromptEntries()
           .find(([, run]) => run.phiSessionId === manifest?.sessionId)
         if (activeEntry) await status.stopPromptRun(activeEntry[0], activeEntry[1])
-        if (remoteDeletion && manifest) {
-          const key = identity.resolveSessionKeyAlias(identity.createSessionKey(path, manifest.cwd))
-          const record = lifecycle.getLifecycleForKey(key).advance()
-          await lifecycle.cleanupSessionRecord(record, { cancelApprovals: true })
+        if (manifest?.sessionId) {
+          lifecycle.cancelPendingRunWaits?.({ sessionId: manifest.sessionId })
         }
         if (state.getCurrentSessionPath() === path) {
           await lifecycle.disposeAndSwitchSession(undefined)
           disposedCurrent = true
+        } else if (manifest) {
+          const key = identity.resolveSessionKeyAlias(identity.createSessionKey(path, manifest.cwd))
+          const record = lifecycle.getLifecycleForKey(key).advance()
+          await lifecycle.cleanupSessionRecord(record, { cancelApprovals: true })
         }
         // Let an aborted run finish persisting before unlinking its history; otherwise
         // the final SDK write can recreate a conversation the user just deleted.

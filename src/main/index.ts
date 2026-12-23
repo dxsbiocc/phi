@@ -138,10 +138,7 @@ import {
 import { getAuthManager } from './agent/auth-manager'
 import { getPersonaMarkdown } from './agent/persona-manager'
 import { generatePersonaMarkdown as generatePersonaMarkdownForIpc } from './agent/persona-generation'
-import {
-  drainPendingTrashRemovals,
-  sweepPhiTrashInBackground
-} from './agent/session/session-trash'
+import { drainPendingTrashRemovals, sweepPhiTrashInBackground } from './agent/session/session-trash'
 import {
   createSessionManager,
   phiOnlySessionPath,
@@ -3672,6 +3669,7 @@ function createSessionsIpcOptions(
       getAgentSession,
       cleanupSessionRecord,
       clearPendingInvalidation,
+      cancelPendingRunWaits: (scope) => cancelPendingRunWaits(scope),
       waitForSessionCleanup: lifecycles.waitForCleanup.bind(lifecycles)
     },
     status: {

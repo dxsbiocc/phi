@@ -250,20 +250,23 @@ function sameSessionIdentity(
     : left.path !== null && left.path === right.path
 }
 
-export type SessionDeletionMode = 'local' | 'remote'
+import {
+  EMPTY_DELETING_SESSIONS,
+  buildBeginSessionDeletionTransition,
+  buildFinishSessionDeletionPatch,
+  type BeginSessionDeletionResult,
+  type DeletedActiveSessionSnapshot,
+  type FinishSessionDeletionOptions,
+  type SessionDeletionMode
+} from './sessionDeletionState'
 
-export interface DeletedActiveSessionSnapshot {
-  readonly activeSessionPath: string | null
-  readonly activePhiSessionId: string | null
-  readonly activeSessionName: string | null
+export {
+  EMPTY_DELETING_SESSIONS,
+  type BeginSessionDeletionResult,
+  type DeletedActiveSessionSnapshot,
+  type FinishSessionDeletionOptions,
+  type SessionDeletionMode
 }
-
-export interface BeginSessionDeletionResult {
-  readonly removedSummary: SessionSummary | null
-  readonly previousActive: DeletedActiveSessionSnapshot | null
-}
-
-export const EMPTY_DELETING_SESSIONS: ReadonlyMap<string, SessionDeletionMode> = new Map()
 
 type SessionStoreState = {
   sessions: SessionSummary[]
@@ -700,57 +703,17 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   },
 
   beginSessionDeletion: (path, mode) => {
-    const state = get()
-    const removedSummary = state.sessions.find((session) => session.path === path) ?? null
-    const nextDeleting = new Map(state.deletingSessionsByPath)
-    nextDeleting.set(path, mode)
-    const clearsActive = mode === 'local' && state.activeSessionPath === path
-    const previousActive: DeletedActiveSessionSnapshot | null = clearsActive
-      ? {
-          activeSessionPath: state.activeSessionPath,
-          activePhiSessionId: state.activePhiSessionId,
-          activeSessionName: state.activeSessionName
-        }
-      : null
-    set({
-      deletingSessionsByPath: nextDeleting,
-      ...(mode === 'local' && removedSummary
-        ? { sessions: state.sessions.filter((session) => session.path !== path) }
-        : {}),
-      ...(clearsActive
-        ? { activeSessionPath: null, activePhiSessionId: null, activeSessionName: null }
-        : {})
-    })
-    return { removedSummary, previousActive }
+    const { patch, result } = buildBeginSessionDeletionTransition(get(), path, mode)
+    set(patch)
+    return result
   },
 
   finishSessionDeletion: (path, options) => {
-    const state = get()
-    const hadEntry = state.deletingSessionsByPath.has(path)
-    let nextDeleting = state.deletingSessionsByPath
-    if (hadEntry) {
-      const updated = new Map(state.deletingSessionsByPath)
-      updated.delete(path)
-      nextDeleting = updated.size === 0 ? EMPTY_DELETING_SESSIONS : updated
-    }
-    let nextSessions = state.sessions
-    if (options?.restore && !state.sessions.some((session) => session.path === options.restore!.path)) {
-      nextSessions = orderSessionsForDisplay([...state.sessions, options.restore])
-    } else if (options?.removeFromList) {
-      nextSessions = state.sessions.filter((session) => session.path !== path)
-    }
-    const shouldRestoreActive = Boolean(options?.restoreActive) && state.activeSessionPath === null
-    if (
-      nextDeleting !== state.deletingSessionsByPath ||
-      nextSessions !== state.sessions ||
-      shouldRestoreActive
-    ) {
-      set({
-        deletingSessionsByPath: nextDeleting,
-        ...(nextSessions !== state.sessions ? { sessions: nextSessions } : {}),
-        ...(shouldRestoreActive && options?.restoreActive ? options.restoreActive : {})
-      })
-    }
+    const patch = buildFinishSessionDeletionPatch(get(), path, options, (key) => {
+      sessionRuntimeStates.delete(key)
+      sessionAgentEventStates.delete(key)
+    })
+    if (patch) set(patch)
   },
 
   refreshSessions: () =>
