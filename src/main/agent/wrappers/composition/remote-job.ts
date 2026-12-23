@@ -695,9 +695,10 @@ async function stageLaunchWorkspace(state: LaunchState): Promise<StagedLaunchWor
   if (afterBundleStop) return { result: afterBundleStop }
   // Project-local Copy-on-Write override takes precedence over the shared read-only bundle.
   const candidateOverrideDir = remoteOverrideComponentDir(target.workspaceRoot, relPath)
-  const hasOverride = await state.session
-    .exists(`${candidateOverrideDir}/wrapper/main.nf`)
-    .catch(() => false)
+  const hasOverride = await raceWithAbort(
+    state.session.exists(`${candidateOverrideDir}/wrapper/main.nf`),
+    control.signal
+  ).catch(() => false)
   const layout = remoteRunLayout({
     workspaceRoot: target.workspaceRoot,
     runId: options.runId,

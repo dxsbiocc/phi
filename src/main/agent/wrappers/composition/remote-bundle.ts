@@ -140,7 +140,7 @@ function usesTestFixtures(root: string, componentRel: string): boolean {
   const params = join(root, componentRel, 'wrapper', 'params.json')
   if (!existsSync(params)) return false
   try {
-    return readFileSync(params, 'utf-8').includes('"tests/')
+    return /["'](?:\.\/)?tests\//.test(readFileSync(params, 'utf-8'))
   } catch {
     return false
   }
@@ -590,6 +590,7 @@ export async function ensureRemoteBundle(
     }
     await assertBundleLock(session, lockDir, token)
     if ((await verifyRemoteBundle(session, bundleDir, hash, manifest.digest, scope)) === 'valid') {
+      await touchBundleAccess(session, bundleDir)
       return bundle
     }
     const corrupt = `${bundleDir}.corrupt-${token}`
