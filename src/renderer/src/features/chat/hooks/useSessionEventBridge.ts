@@ -46,7 +46,7 @@ function registerSessionEventSubscriptions(
       flushBefore(batcher, (event) => handleAgentUserInteractionRequest(bridge, event))
     ),
     rendererApi.onAgentUserInteractionCancelled(
-      flushBefore(batcher, () => handleAgentUserInteractionCancelled(bridge))
+      flushBefore(batcher, (requestId) => handleAgentUserInteractionCancelled(bridge, requestId))
     ),
     rendererApi.onAnalysisNotebookDraftChanged(bridge.handleNotebookDraftChanged),
     rendererApi.onAnalysisNotebookFileChanged(bridge.handleNotebookFileChangedEvent),

@@ -1,8 +1,10 @@
+import { parseA2UIInteractionResultStrict } from '../../shared/a2uiTypes'
 import { IPC } from '../../shared/ipcChannels'
 import { randomUUID } from 'node:crypto'
 import type { BrowserWindow } from 'electron'
 
 import type {
+  AgentUserInteractionAnswer,
   AgentUserInteractionQuestion,
   AgentUserInteractionRequest,
   AgentUserInteractionResponse
@@ -15,12 +17,14 @@ type PendingInteraction = {
   settle: (response: AgentUserInteractionResponse) => void
   /** Only the window showing the request may answer it; null while no window shows it. */
   senderId: number | null
+  responder: InteractionWindow['webContents'] | null
   detachWindow: () => void
 }
 
 export type AgentUserInteractionInput = {
   requestId?: string
   questions: AgentUserInteractionQuestion[]
+  a2ui?: AgentUserInteractionRequest['a2ui']
   planReview?: AgentUserInteractionRequest['planReview']
   missingTool?: AgentUserInteractionRequest['missingTool']
   mcpAuth?: AgentUserInteractionRequest['mcpAuth']
@@ -33,9 +37,22 @@ export type AgentUserInteractionInput = {
 }
 
 const pendingInteractions = new Map<string, PendingInteraction>()
+const VALID_ANSWER_KINDS = new Set(['option', 'custom', 'multi'])
 
 function isUsableWindow(window: InteractionWindow | null): window is InteractionWindow {
   return Boolean(window && !window.isDestroyed() && !window.webContents.isDestroyed?.())
+}
+
+function notifyInteractionAutoDismissed(
+  responder: InteractionWindow['webContents'] | null,
+  requestId: string
+): void {
+  if (!responder || responder.isDestroyed?.()) return
+  try {
+    responder.send(IPC.agent.interactionCancelled, requestId)
+  } catch {
+    // Ignore destroyed/closed webContents races during abort teardown.
+  }
 }
 
 function addWindowUnavailableListener(window: InteractionWindow, callback: () => void): () => void {
@@ -61,15 +78,99 @@ function addWindowUnavailableListener(window: InteractionWindow, callback: () =>
   }
 }
 
+const MAX_IPC_ANSWERS = 64
+const MAX_IPC_SELECTED_ITEMS = 100
+const MAX_IPC_QUESTION_LENGTH = 2000
+const MAX_IPC_ANSWER_LENGTH = 8000
+const MAX_IPC_NOTE_LENGTH = 4000
+const MAX_IPC_ERROR_LENGTH = 2000
+
+function sanitizeBoundedIpcString(raw: unknown, maxLength: number): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  return raw.replace(/\0/gu, '').slice(0, maxLength)
+}
+
+function isValidAnswerHeader(rec: Record<string, unknown>): boolean {
+  const question = sanitizeBoundedIpcString(rec.question, MAX_IPC_QUESTION_LENGTH)
+  return (
+    typeof rec.questionIndex === 'number' &&
+    Number.isInteger(rec.questionIndex) &&
+    rec.questionIndex >= 0 &&
+    question !== undefined &&
+    question.length > 0 &&
+    typeof rec.kind === 'string' &&
+    VALID_ANSWER_KINDS.has(rec.kind)
+  )
+}
+
+function sanitizeInteractionAnswer(raw: unknown): AgentUserInteractionAnswer | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  if (!isValidAnswerHeader(rec)) return null
+  const question = sanitizeBoundedIpcString(rec.question, MAX_IPC_QUESTION_LENGTH)!
+  const answer = sanitizeBoundedIpcString(rec.answer, MAX_IPC_ANSWER_LENGTH) ?? null
+  const selected = Array.isArray(rec.selected)
+    ? rec.selected
+        .slice(0, MAX_IPC_SELECTED_ITEMS)
+        .map((item) => sanitizeBoundedIpcString(item, MAX_IPC_QUESTION_LENGTH))
+        .filter((item): item is string => item !== undefined)
+    : undefined
+  const notes = sanitizeBoundedIpcString(rec.notes, MAX_IPC_NOTE_LENGTH)
+  const preview = sanitizeBoundedIpcString(rec.preview, MAX_IPC_ANSWER_LENGTH)
+  return {
+    questionIndex: rec.questionIndex as number,
+    question,
+    kind: rec.kind as AgentUserInteractionAnswer['kind'],
+    answer,
+    ...(selected !== undefined ? { selected } : {}),
+    ...(notes !== undefined ? { notes } : {}),
+    ...(preview !== undefined ? { preview } : {})
+  }
+}
+
+function sanitizeInteractionResponse(
+  requestId: string,
+  response: unknown,
+  cancelledArg: boolean
+): AgentUserInteractionResponse {
+  const safeObj =
+    typeof response === 'object' && response !== null && !Array.isArray(response)
+      ? (response as Record<string, unknown>)
+      : {}
+  const cancelled = Boolean(cancelledArg || safeObj.cancelled === true)
+  const answers =
+    !cancelled && Array.isArray(safeObj.answers)
+      ? safeObj.answers
+          .slice(0, MAX_IPC_ANSWERS)
+          .map(sanitizeInteractionAnswer)
+          .filter((item): item is AgentUserInteractionAnswer => item !== null)
+      : []
+  const parsedA2ui =
+    !cancelled && safeObj.a2uiResult !== undefined
+      ? parseA2UIInteractionResultStrict(safeObj.a2uiResult)
+      : undefined
+  const globalNote = sanitizeBoundedIpcString(safeObj.globalNote, MAX_IPC_NOTE_LENGTH)
+  const error = sanitizeBoundedIpcString(safeObj.error, MAX_IPC_ERROR_LENGTH)
+  return {
+    requestId,
+    answers,
+    ...(parsedA2ui?.ok ? { a2uiResult: parsedA2ui.data } : {}),
+    cancelled,
+    ...(globalNote !== undefined ? { globalNote } : {}),
+    ...(error !== undefined ? { error } : {})
+  }
+}
+
 export function resolveAgentUserInteraction(
   requestId: string,
   response: AgentUserInteractionResponse,
   cancelled = false,
   senderId?: number
 ): void {
+  if (typeof requestId !== 'string' || requestId.length === 0) return
   const pending = pendingInteractions.get(requestId)
   if (!pending || (senderId !== undefined && pending.senderId !== senderId)) return
-  pending.settle({ ...response, requestId, cancelled })
+  pending.settle(sanitizeInteractionResponse(requestId, response, cancelled))
 }
 
 export function hasPendingAgentUserInteractions(sessionId: string): boolean {
@@ -99,15 +200,20 @@ export function cancelAgentUserInteractions(scope?: {
  */
 function showInteraction(pending: PendingInteraction, window: InteractionWindow): void {
   pending.detachWindow()
-  const senderId = window.webContents.id
+  const webContents = window.webContents
+  const senderId = webContents.id
   pending.senderId = senderId
+  pending.responder = webContents
   const release = (): void => {
     pending.detachWindow()
-    if (pending.senderId === senderId) pending.senderId = null
+    if (pending.senderId === senderId) {
+      pending.senderId = null
+      pending.responder = null
+    }
   }
   pending.detachWindow = addWindowUnavailableListener(window, release)
   try {
-    window.webContents.send(IPC.agent.interactionRequested, pending.request)
+    webContents.send(IPC.agent.interactionRequested, pending.request)
   } catch {
     release()
   }
@@ -119,27 +225,50 @@ export function showPendingAgentUserInteractions(window: InteractionWindow): voi
   for (const pending of pendingInteractions.values()) showInteraction(pending, window)
 }
 
+function buildOptionalRequestPayloads(
+  input: AgentUserInteractionInput
+): Partial<AgentUserInteractionRequest> {
+  return {
+    ...(input.a2ui ? { a2ui: input.a2ui } : {}),
+    ...(input.planReview ? { planReview: input.planReview } : {}),
+    ...(input.missingTool ? { missingTool: input.missingTool } : {}),
+    ...(input.mcpAuth ? { mcpAuth: input.mcpAuth } : {})
+  }
+}
+
+function buildOptionalRequestMetadata(
+  input: AgentUserInteractionInput
+): Partial<AgentUserInteractionRequest> {
+  return {
+    ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    ...(input.sessionPath ? { sessionPath: input.sessionPath } : {}),
+    ...(typeof input.sessionGeneration === 'number'
+      ? { sessionGeneration: input.sessionGeneration }
+      : {}),
+    ...(input.runId ? { runId: input.runId } : {}),
+    ...(input.cwd ? { cwd: input.cwd } : {}),
+    ...(input.projectName ? { projectName: input.projectName } : {})
+  }
+}
+
+function buildPendingInteractionRequest(
+  input: AgentUserInteractionInput
+): AgentUserInteractionRequest {
+  return {
+    requestId: input.requestId ?? randomUUID(),
+    questions: input.questions,
+    ...buildOptionalRequestPayloads(input),
+    ...buildOptionalRequestMetadata(input)
+  }
+}
+
 export function waitForAgentUserInteraction(
   input: AgentUserInteractionInput,
   window: InteractionWindow | null,
   signals: ReadonlyArray<AbortSignal | undefined> = []
 ): Promise<AgentUserInteractionResponse> {
   return new Promise<AgentUserInteractionResponse>((resolve) => {
-    const request: AgentUserInteractionRequest = {
-      requestId: input.requestId ?? randomUUID(),
-      questions: input.questions,
-      ...(input.planReview ? { planReview: input.planReview } : {}),
-      ...(input.missingTool ? { missingTool: input.missingTool } : {}),
-      ...(input.mcpAuth ? { mcpAuth: input.mcpAuth } : {}),
-      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-      ...(input.sessionPath ? { sessionPath: input.sessionPath } : {}),
-      ...(typeof input.sessionGeneration === 'number'
-        ? { sessionGeneration: input.sessionGeneration }
-        : {}),
-      ...(input.runId ? { runId: input.runId } : {}),
-      ...(input.cwd ? { cwd: input.cwd } : {}),
-      ...(input.projectName ? { projectName: input.projectName } : {})
-    }
+    const request = buildPendingInteractionRequest(input)
     let settled = false
     const cleanupFns: Array<() => void> = []
 
@@ -157,6 +286,7 @@ export function waitForAgentUserInteraction(
       request,
       settle,
       senderId: null,
+      responder: null,
       detachWindow: () => undefined
     }
     pendingInteractions.set(request.requestId, pending)
@@ -168,8 +298,11 @@ export function waitForAgentUserInteraction(
         settle({ requestId: request.requestId, answers: [], cancelled: true })
         return
       }
-      const onAbort = (): void =>
+      const onAbort = (): void => {
+        const activeResponder = pending.responder
         settle({ requestId: request.requestId, answers: [], cancelled: true })
+        notifyInteractionAutoDismissed(activeResponder, request.requestId)
+      }
       signal.addEventListener('abort', onAbort, { once: true })
       cleanupFns.push(() => signal.removeEventListener('abort', onAbort))
     }

@@ -986,7 +986,7 @@ type RendererAuthApi = PreloadApiBase & {
   readWorkspaceDiff: (ref: WorkspaceDiffReference) => Promise<string>
   onAgentEvent: (cb: (event: AgentEventSummary) => void) => Unsubscribe
   onAgentUserInteractionRequest: (cb: (event: AgentUserInteractionRequest) => void) => Unsubscribe
-  onAgentUserInteractionCancelled: (cb: () => void) => Unsubscribe
+  onAgentUserInteractionCancelled: (cb: (requestId?: string) => void) => Unsubscribe
   respondAgentUserInteraction: (
     requestId: string,
     response: AgentUserInteractionResponse,
@@ -2416,9 +2416,9 @@ const api: RendererAuthApi = {
       ipcRenderer.removeListener(IPC.agent.interactionRequested, handler)
     }
   },
-  onAgentUserInteractionCancelled: (cb: () => void): Unsubscribe => {
-    const handler = (): void => {
-      cb()
+  onAgentUserInteractionCancelled: (cb: (requestId?: string) => void): Unsubscribe => {
+    const handler = (_: unknown, requestId?: string): void => {
+      cb(requestId)
     }
 
     ipcRenderer.on(IPC.agent.interactionCancelled, handler)

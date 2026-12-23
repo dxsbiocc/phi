@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { a2uiInteractionResultSchema, a2uiSurfacePayloadSchema } from './a2ui-schemas'
 import { jsonValueSchema, type JsonValue } from './json'
 import { planReplanParallelImpactSchema, planSpecSchema } from './plan-schemas'
 import { MAX_DELIVERABLE_CANDIDATES } from './deliverable-limits'
@@ -169,6 +170,7 @@ const interactionResponseSchema = z
   .object({
     requestId: nonEmptyStringSchema,
     answers: z.array(interactionAnswerSchema),
+    a2uiResult: a2uiInteractionResultSchema.optional(),
     cancelled: z.boolean().optional(),
     globalNote: z.string().optional(),
     error: z.string().optional()
@@ -786,9 +788,18 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
     params: z
       .object({
         runtimeSessionId: boundedIdSchema,
-        questions: z.array(interactionQuestionSchema).min(1).max(4)
+        questions: z.array(interactionQuestionSchema).max(4).optional(),
+        a2ui: a2uiSurfacePayloadSchema.optional()
       })
-      .strict(),
+      .strict()
+      .refine(
+        (val) =>
+          (val.questions !== undefined && val.questions.length > 0) !== (val.a2ui !== undefined),
+        {
+          message:
+            'agentInteraction.request requires either non-empty questions or an a2ui payload, not both'
+        }
+      ),
     result: interactionResponseSchema,
     ...user()
   },

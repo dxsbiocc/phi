@@ -19,11 +19,16 @@ import {
 import type { WorkspaceSidebarMode } from '../../../lib/workspaceSidebar'
 import {
   addPendingApproval,
+  addPendingUserInteraction,
+  carryPendingSessionRequests,
   clearPendingApprovals,
-  notifySessionEventListeners,
+  clearPendingUserInteractions,
   pendingApprovalsBySession,
   pendingUserInteractionsBySession,
+  reconcileRuntimeStateWithPendingRequests,
+  reconcileSettledPendingRequestKeys,
   removePendingApproval,
+  removePendingUserInteraction,
   sessionAgentEventStates,
   cacheSessionAgentEventState,
   isSessionAgentEventHistoryComplete,
@@ -73,6 +78,7 @@ export type SessionEventStoreState = {
   activeAgentEventStateKey: string | null
   agentEventState: AgentEventReducerState
   pendingApproval: ToolApprovalRequest | null
+  pendingUserInteraction?: AgentUserInteractionRequest | null
   setAgentEventState: (state: AgentEventReducerState) => void
   setActiveSessionRuntimeState: (state: SessionRuntimeState) => void
   setVisibleAgentEventState: (
@@ -253,6 +259,20 @@ function partitionAgentEventBatch(
   return batches
 }
 
+function syncActivePendingRequestsForKey(
+  state: SessionEventStoreState,
+  nextStateKey: string
+): void {
+  const activeApproval = pendingApprovalsBySession.get(nextStateKey) ?? null
+  if (state.pendingApproval !== activeApproval) {
+    state.setPendingApproval(activeApproval)
+  }
+  const activeInteraction = pendingUserInteractionsBySession.get(nextStateKey) ?? null
+  if ((state.pendingUserInteraction ?? null) !== activeInteraction) {
+    state.setPendingUserInteraction(activeInteraction)
+  }
+}
+
 function applyKeyedSessionEventBatch(
   deps: SessionEventBridgeDeps,
   state: SessionEventStoreState,
@@ -265,6 +285,7 @@ function applyKeyedSessionEventBatch(
   let materializedSessionPath: string | undefined
   let belongsToActiveSession = false
   let shouldRefreshProjects = false
+  const previousStateKey = state.activeAgentEventStateKey
   let nextRuntimeState = sessionRuntimeStates.get(eventStateKey) ?? idleSessionRuntimeState()
 
   for (const event of sessionEvents) {
@@ -284,6 +305,20 @@ function applyKeyedSessionEventBatch(
     }
   }
 
+  if (
+    belongsToActiveSession &&
+    materializes &&
+    previousStateKey &&
+    previousStateKey !== eventStateKey
+  ) {
+    carryPendingSessionRequests(previousStateKey, eventStateKey)
+  }
+  const lastEventType = sessionEvents[sessionEvents.length - 1]?.type
+  nextRuntimeState = reconcileRuntimeStateWithPendingRequests(
+    eventStateKey,
+    nextRuntimeState,
+    lastEventType
+  )
   const runtimeStateChanged = state.storeSessionRuntimeState(eventStateKey, nextRuntimeState)
   const reduceStartMs = perfNowMs()
   const baseState =
@@ -306,7 +341,12 @@ function applyKeyedSessionEventBatch(
       materializedPhiSessionId,
       materializedSessionPath
     )
-    if (patch) deps.store.setState(patch)
+    if (patch) {
+      deps.store.setState(patch)
+      if (patch.activeAgentEventStateKey) {
+        syncActivePendingRequestsForKey(state, eventStateKey)
+      }
+    }
     if (nextState !== state.agentEventState) state.setAgentEventState(nextState)
     state.setActiveSessionRuntimeState(nextRuntimeState)
   }
@@ -370,9 +410,22 @@ export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEvent
     return
   }
 
-  const nextRuntimeState = reduceSessionRuntimeState(
-    sessionRuntimeStates.get(eventStateKey) ?? idleSessionRuntimeState(),
-    event
+  const previousStateKey = state.activeAgentEventStateKey
+  if (
+    belongsToActiveSession &&
+    materializesActiveFreshSession &&
+    previousStateKey &&
+    previousStateKey !== eventStateKey
+  ) {
+    carryPendingSessionRequests(previousStateKey, eventStateKey)
+  }
+  const nextRuntimeState = reconcileRuntimeStateWithPendingRequests(
+    eventStateKey,
+    reduceSessionRuntimeState(
+      sessionRuntimeStates.get(eventStateKey) ?? idleSessionRuntimeState(),
+      event
+    ),
+    event.type
   )
   const runtimeStateChanged = state.storeSessionRuntimeState(eventStateKey, nextRuntimeState)
   const reduceStartMs = perfNowMs()
@@ -395,7 +448,12 @@ export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEvent
       event.phiSessionId,
       event.sessionPath
     )
-    if (patch) deps.store.setState(patch)
+    if (patch) {
+      deps.store.setState(patch)
+      if (patch.activeAgentEventStateKey) {
+        syncActivePendingRequestsForKey(state, eventStateKey)
+      }
+    }
     if (nextState !== state.agentEventState) state.setAgentEventState(nextState)
     state.setActiveSessionRuntimeState(nextRuntimeState)
   }
@@ -500,12 +558,11 @@ export function handleToolApprovalRequest(
       const approvalStateKey = sessionStateKeyFromToolApproval(event, state.activeSessionGeneration)
       if (approvalStateKey) {
         const shown = addPendingApproval(approvalStateKey, event)
-        const nextRuntimeState = {
+        const nextRuntimeState = reconcileRuntimeStateWithPendingRequests(approvalStateKey, {
           ...(sessionRuntimeStates.get(approvalStateKey) ?? idleSessionRuntimeState()),
-          status: 'needs_approval' as const,
-          unreadKind: 'approval' as const,
+          status: 'running',
           currentRunId: event.runId
-        }
+        })
         state.storeSessionRuntimeState(approvalStateKey, nextRuntimeState)
         if (approvalStateKey === state.activeAgentEventStateKey) {
           state.setPendingApproval(shown)
@@ -534,15 +591,21 @@ export function handleToolApprovalCancelled(
 ): void {
   deps.cancelTrustedOverlay('approval', requestId)
   const state = deps.store.getState()
-  if (requestId) {
-    removePendingApproval(requestId)
-    if (state.pendingApproval?.requestId === requestId) {
-      const activeKey = state.activeAgentEventStateKey
-      state.setPendingApproval((activeKey && pendingApprovalsBySession.get(activeKey)) || null)
+  const affectedKeys = requestId ? removePendingApproval(requestId) : clearPendingApprovals()
+  reconcileSettledPendingRequestKeys(
+    affectedKeys,
+    'cancelled',
+    sessionRuntimeStates,
+    (key, reconciled) => {
+      state.storeSessionRuntimeState(key, reconciled)
+      if (key === state.activeAgentEventStateKey) state.setActiveSessionRuntimeState(reconciled)
     }
-  } else {
-    clearPendingApprovals()
+  )
+  if (!requestId) {
     state.setPendingApproval(null)
+  } else if (!state.pendingApproval || state.pendingApproval.requestId === requestId) {
+    const activeKey = state.activeAgentEventStateKey
+    state.setPendingApproval((activeKey && pendingApprovalsBySession.get(activeKey)) || null)
   }
   state.scheduleSessionRefresh()
 }
@@ -567,17 +630,15 @@ export function handleAgentUserInteractionRequest(
         state.activeSessionGeneration
       )
       if (interactionStateKey) {
-        pendingUserInteractionsBySession.set(interactionStateKey, event)
-        notifySessionEventListeners(interactionStateKey)
-        const nextRuntimeState = {
+        const shown = addPendingUserInteraction(interactionStateKey, event)
+        const nextRuntimeState = reconcileRuntimeStateWithPendingRequests(interactionStateKey, {
           ...(sessionRuntimeStates.get(interactionStateKey) ?? idleSessionRuntimeState()),
-          status: 'needs_input' as const,
-          unreadKind: 'input' as const,
+          status: 'running',
           currentRunId: event.runId
-        }
+        })
         state.storeSessionRuntimeState(interactionStateKey, nextRuntimeState)
         if (interactionStateKey === state.activeAgentEventStateKey) {
-          state.setPendingUserInteraction(event)
+          state.setPendingUserInteraction(shown)
           state.setActiveSessionRuntimeState(nextRuntimeState)
         }
       } else {
@@ -597,12 +658,35 @@ export function handleAgentUserInteractionRequest(
   })
 }
 
-export function handleAgentUserInteractionCancelled(deps: SessionEventBridgeDeps): void {
-  deps.cancelTrustedOverlay('interaction')
-  pendingUserInteractionsBySession.clear()
-  notifySessionEventListeners()
+export function handleAgentUserInteractionCancelled(
+  deps: SessionEventBridgeDeps,
+  requestId?: string
+): void {
+  deps.cancelTrustedOverlay('interaction', requestId)
   const state = deps.store.getState()
-  state.setPendingUserInteraction(null)
+  const affectedKeys = requestId
+    ? removePendingUserInteraction(requestId)
+    : clearPendingUserInteractions()
+  reconcileSettledPendingRequestKeys(
+    affectedKeys,
+    'cancelled',
+    sessionRuntimeStates,
+    (key, reconciled) => {
+      state.storeSessionRuntimeState(key, reconciled)
+      if (key === state.activeAgentEventStateKey) state.setActiveSessionRuntimeState(reconciled)
+    }
+  )
+  if (!requestId) {
+    state.setPendingUserInteraction(null)
+  } else if (
+    !state.pendingUserInteraction ||
+    state.pendingUserInteraction.requestId === requestId
+  ) {
+    const activeKey = state.activeAgentEventStateKey
+    state.setPendingUserInteraction(
+      (activeKey && pendingUserInteractionsBySession.get(activeKey)) || null
+    )
+  }
   state.scheduleSessionRefresh()
 }
 

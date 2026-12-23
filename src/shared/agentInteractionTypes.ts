@@ -1,3 +1,4 @@
+import type { A2UIInteractionResult, A2UISurfacePayload } from './a2uiTypes'
 import type { PlanReplanParallelImpact, PlanSpec } from './planRunTypes'
 
 export type MissingToolId =
@@ -80,6 +81,7 @@ export type AgentUserInteractionQuestion = {
 export type AgentUserInteractionRequest = {
   requestId: string
   questions: AgentUserInteractionQuestion[]
+  a2ui?: A2UISurfacePayload
   planReview?: {
     title: string
     content: string
@@ -110,6 +112,7 @@ export type AgentUserInteractionAnswer = {
 export type AgentUserInteractionResponse = {
   requestId: string
   answers: AgentUserInteractionAnswer[]
+  a2uiResult?: A2UIInteractionResult
   cancelled?: boolean
   globalNote?: string
   error?: string

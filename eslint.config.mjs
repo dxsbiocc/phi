@@ -30,6 +30,7 @@ export default defineConfig(
       '**/dist',
       '**/out',
       '.omx/**',
+      '.worktrees/**',
       '.claude/worktrees/**',
       '.phi-acceptance/**',
       // Standalone Bun acceptance driver; it runs against the packaged app, not inside it.

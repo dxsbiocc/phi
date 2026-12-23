@@ -206,8 +206,12 @@ export function createSessionWaitCanceller(
       }
     }
     const cancelledInteractions = cancelAgentUserInteractions(scope) ?? []
-    if (!scope || cancelledInteractions.length > 0) {
+    if (!scope) {
       sendToAllWindows(IPC.agent.interactionCancelled)
+    } else {
+      for (const request of cancelledInteractions) {
+        sendToAllWindows(IPC.agent.interactionCancelled, request.requestId)
+      }
     }
   }
 }

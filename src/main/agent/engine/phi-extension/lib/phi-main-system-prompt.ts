@@ -121,8 +121,12 @@ export function renderDelegationProtocolModule(
 function buildExecutionSection(activeTools?: ReadonlySet<string>): string {
   const hasDownloadFile = isToolActive(activeTools, 'download_file')
   const hasTodo = isToolActive(activeTools, 'todo')
+  const hasAskUserForm = isToolActive(activeTools, 'ask_user_form')
   return renderPromptModule('05-execution-and-judgment', {
     DOWNLOAD_TOOL_HINT: hasDownloadFile ? ' (`download_file`)' : '',
+    ASK_GATE_TOOLS: hasAskUserForm
+      ? '`ask_user_question` / `ask_user_form`'
+      : '`ask_user_question`',
     TODO_COMPLETION_HINT: hasTodo ? ' or leaving `todo` items `pending` / `in_progress`' : '',
     PHI_DECIDE_LINE: isToolActive(activeTools, 'phi_decide')
       ? `\n${MAIN_PROMPT_MODULES['fragments/phi-decide']}`
@@ -130,6 +134,9 @@ function buildExecutionSection(activeTools?: ReadonlySet<string>): string {
     TRACK_TARGET: hasTodo ? 'externalize progress in a `todo` list' : 'track progress explicitly',
     NO_TRACK_SUFFIX: hasTodo ? 'a `todo` list or plan' : 'a plan',
     TODO_TRACKING_BLOCK: hasTodo ? `${MAIN_PROMPT_MODULES['fragments/todo-tracking']}\n` : '',
+    ASK_FORM_ROUTING_CLAUSE: hasAskUserForm
+      ? ' for 1–4 simple choices, or `ask_user_form` when >=3 heterogeneous parameters, a `SelectableTable` of candidates, conditional `visibleWhen` fields, or a pre-execution checklist need joint confirmation'
+      : '',
     TRACK_ESCALATION: hasTodo
       ? 'externalize it in `todo` immediately'
       : 'track the steps explicitly'

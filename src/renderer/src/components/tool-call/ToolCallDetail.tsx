@@ -18,6 +18,7 @@ import {
   utf8ByteLength
 } from '../../lib/toolOutputPresentation'
 import { TimelineRail } from '../chat/TimelineRail'
+import { A2UISubmissionReceiptBlock } from '../../features/chat/components/a2ui/A2UISubmissionReceiptBlock'
 import { NotebookToolSummaryBlock } from './NotebookToolSummary'
 import { DiffAwareOutput } from './ToolOutputText'
 
@@ -95,6 +96,7 @@ export function ToolCallDetail({ item, cwd }: { item: ToolCallItem; cwd?: string
           </Typography>
         </Box>
       ) : null}
+      <A2UISubmissionReceiptBlock receipt={item.a2uiReceipt} />
       {item.notebook ? <NotebookToolSummaryBlock notebook={item.notebook} /> : null}
       {target ? (
         <Box

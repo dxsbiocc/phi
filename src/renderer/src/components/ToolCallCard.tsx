@@ -1,3 +1,4 @@
+import { formatA2UIReceiptStatusLabel } from '../features/chat/lib/a2uiModel'
 import { chatCopy } from '../features/chat/lib/chatCopy'
 import { nestedFoldChevronRevealSx } from '../features/chat/lib/nestedFoldChevronStyles'
 import { useUiLanguage } from '../lib/i18n'
@@ -47,7 +48,15 @@ function todoToolHeadline(item: ToolCallItem): string | null {
   return item.argsPreview || null
 }
 
+function a2uiReceiptHeadline(item: ToolCallItem): string | null {
+  const receipt = item.a2uiReceipt
+  if (!receipt) return null
+  return `${receipt.title} · ${formatA2UIReceiptStatusLabel(receipt)}`
+}
+
 function foldedToolHeadline(item: ToolCallItem, action: ReturnType<typeof toolActionKind>): string {
+  const a2ui = a2uiReceiptHeadline(item)
+  if (a2ui) return a2ui
   const notebook = notebookHeadline(item)
   if (notebook) return notebook
   if (item.toolName === 'todo') return todoToolHeadline(item) ?? ''

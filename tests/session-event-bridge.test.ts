@@ -4,6 +4,7 @@ import { beforeEach, test } from 'node:test'
 import { createAgentEventReducerState } from '../src/renderer/src/lib/agentEventReducer'
 import {
   handleAgentEvent,
+  handleAgentEventBatch,
   handleAgentUserInteractionCancelled,
   handleAgentUserInteractionRequest,
   handleAuthInteraction,
@@ -15,12 +16,23 @@ import {
   type SessionEventStoreState
 } from '../src/renderer/src/features/chat/lib/sessionEventBridge'
 import {
+  clearCachedA2UIDrafts,
+  getCachedA2UISurfaceDraft,
+  setCachedA2UISurfaceDraft
+} from '../src/renderer/src/features/chat/lib/a2uiDraftCache'
+import { hasPendingOrQueuedSessionRequest } from '../src/renderer/src/stores/sessionPendingRequests'
+import {
+  addPendingUserInteraction,
   cacheSessionAgentEventState,
+  carryPendingSessionRequests,
   clearPendingApprovals,
+  clearPendingUserInteractions,
   isSessionAgentEventHistoryComplete,
   pendingApprovalsBySession,
   pendingUserInteractionsBySession,
+  queuedUserInteractionsBySession,
   removePendingApproval,
+  removePendingUserInteraction,
   sessionAgentEventStates,
   subscribeSessionEvents,
   sessionRuntimeStates,
@@ -77,6 +89,7 @@ function harness(
     activeAgentEventStateKey: activeKey,
     agentEventState: createAgentEventReducerState(),
     pendingApproval: null,
+    pendingUserInteraction: null,
     setAgentEventState: (next) => {
       state.agentEventState = next
       writes.push('agentEventState')
@@ -90,7 +103,10 @@ function harness(
       state.pendingApproval = approval
       writes.push('pendingApproval')
     },
-    setPendingUserInteraction: () => writes.push('pendingInteraction'),
+    setPendingUserInteraction: (req) => {
+      state.pendingUserInteraction = req
+      writes.push('pendingInteraction')
+    },
     storeSessionRuntimeState: (key, next) => {
       sessionRuntimeStates.set(key, next)
       writes.push('runtime')
@@ -160,7 +176,8 @@ function harness(
 beforeEach(() => {
   sessionRuntimeStates.clear()
   clearPendingApprovals()
-  pendingUserInteractionsBySession.clear()
+  clearPendingUserInteractions()
+  clearCachedA2UIDrafts()
   sessionAgentEventStates.clear()
 })
 
@@ -412,6 +429,73 @@ test('a cancelled user interaction clears the pending prompt and schedules a ref
   assert.ok(h.writes.includes('scheduleRefresh'))
 })
 
+test('scoped interaction cancellation for Session B preserves Session A interaction and cached A2UI draft, while intra-session interactions queue FIFO', () => {
+  const h = harness()
+  const reqA1: AgentUserInteractionRequest = {
+    requestId: 'interaction-a1',
+    questions: [],
+    sessionId: 'phi-a',
+    sessionPath: '/a.jsonl',
+    cwd: '/project',
+    sessionGeneration: 3,
+    runId: 'run-a'
+  }
+  const reqA2: AgentUserInteractionRequest = {
+    ...reqA1,
+    requestId: 'interaction-a2'
+  }
+  const reqB: AgentUserInteractionRequest = {
+    requestId: 'interaction-b1',
+    questions: [],
+    sessionId: 'phi-b',
+    sessionPath: '/b.jsonl',
+    cwd: '/project',
+    sessionGeneration: 3,
+    runId: 'run-b'
+  }
+  handleAgentUserInteractionRequest(h.deps, reqA1)
+  handleAgentUserInteractionRequest(h.deps, reqA2)
+  handleAgentUserInteractionRequest(h.deps, reqB)
+  h.overlays[0]!.publish()
+  h.overlays[1]!.publish()
+  h.overlays[2]!.publish()
+
+  setCachedA2UISurfaceDraft({
+    requestId: 'interaction-a1',
+    dataModel: { fdr: 0.01 },
+    errorsByPath: {},
+    activeTabsByKey: {},
+    expandedSectionsByKey: {},
+    hasSubmittedAttempt: false
+  })
+  setCachedA2UISurfaceDraft({
+    requestId: 'interaction-b1',
+    dataModel: { fdr: 0.2 },
+    errorsByPath: {},
+    activeTabsByKey: {},
+    expandedSectionsByKey: {},
+    hasSubmittedAttempt: false
+  })
+
+  assert.equal(h.state.pendingUserInteraction?.requestId, 'interaction-a1')
+  assert.equal(queuedUserInteractionsBySession.get(activeKey)?.length, 1)
+
+  // Stopping Session B cancels ONLY interaction-b1; Session A card + draft + queue stay intact.
+  handleAgentUserInteractionCancelled(h.deps, 'interaction-b1')
+  assert.deepEqual(h.cancels, [['interaction', 'interaction-b1']])
+  assert.equal(h.state.pendingUserInteraction?.requestId, 'interaction-a1')
+  assert.deepEqual(getCachedA2UISurfaceDraft('interaction-a1')?.dataModel, { fdr: 0.01 })
+  assert.equal(getCachedA2UISurfaceDraft('interaction-b1'), undefined)
+
+  // Answering interaction-a1 promotes queued interaction-a2 onto screen.
+  removePendingUserInteraction('interaction-a1')
+  assert.equal(pendingUserInteractionsBySession.get(activeKey)?.requestId, 'interaction-a2')
+  assert.equal(getCachedA2UISurfaceDraft('interaction-a1'), undefined)
+
+  handleAgentUserInteractionCancelled(h.deps, 'interaction-a2')
+  assert.equal(pendingUserInteractionsBySession.has(activeKey), false)
+})
+
 test('an auth prompt publishes through the overlay and reveals settings without the browser gate', () => {
   const h = harness()
   handleAuthInteraction(h.deps, {
@@ -518,4 +602,103 @@ test('child-run tabs receive live background progress only from their owning ses
   }
   handleAgentEvent(h.deps, event({ type: 'agent_execution_steered', text: 'extra' }))
   assert.equal(notifications, 3, 'closing the view unsubscribes without stopping the run')
+})
+
+test('fresh session stream materialization merges colliding pending interactions FIFO and preserves needs_input while queued interactions remain', () => {
+  const freshKey = sessionStateKey({
+    phiSessionId: null,
+    path: null,
+    cwd: '/project',
+    sessionGeneration: 5
+  })
+  const materializedKey = sessionStateKey({
+    phiSessionId: 'phi-fresh',
+    path: '/fresh.jsonl',
+    cwd: '/project',
+    sessionGeneration: 5
+  })
+  const h = harness(
+    {
+      activePhiSessionId: null,
+      activeSessionPath: null,
+      activeSessionGeneration: 5,
+      activeAgentEventStateKey: freshKey
+    },
+    true
+  )
+
+  addPendingUserInteraction(freshKey, {
+    requestId: 'req-fresh-1',
+    questions: [],
+    cwd: '/project',
+    sessionGeneration: 5,
+    runId: 'run-fresh'
+  })
+  const req2: AgentUserInteractionRequest = {
+    requestId: 'req-fresh-2',
+    questions: [],
+    sessionId: 'phi-fresh',
+    sessionPath: '/fresh.jsonl',
+    cwd: '/project',
+    sessionGeneration: 5,
+    runId: 'run-fresh'
+  }
+  handleAgentUserInteractionRequest(h.deps, req2)
+  h.overlays[0]!.publish()
+
+  handleAgentEventBatch(h.deps, [
+    {
+      type: 'run_started',
+      phiSessionId: 'phi-fresh',
+      sessionPath: '/fresh.jsonl',
+      cwd: '/project',
+      sessionGeneration: 5,
+      runId: 'run-fresh'
+    },
+    {
+      type: 'message_update',
+      phiSessionId: 'phi-fresh',
+      sessionPath: '/fresh.jsonl',
+      cwd: '/project',
+      sessionGeneration: 5,
+      runId: 'run-fresh',
+      assistantMessageEvent: { type: 'text_delta', delta: 'Asking...' }
+    }
+  ])
+
+  assert.equal(h.state.activeAgentEventStateKey, materializedKey)
+  assert.equal(hasPendingOrQueuedSessionRequest(freshKey), false)
+  assert.equal(h.state.pendingUserInteraction?.requestId, 'req-fresh-1')
+  assert.deepEqual(
+    queuedUserInteractionsBySession.get(materializedKey)?.map((r) => r.requestId),
+    ['req-fresh-2']
+  )
+  assert.equal(sessionRuntimeStates.get(materializedKey)?.status, 'needs_input')
+
+  removePendingUserInteraction('req-fresh-1')
+  h.state.setPendingUserInteraction(pendingUserInteractionsBySession.get(materializedKey) ?? null)
+  handleAgentEvent(h.deps, {
+    type: 'input_answered',
+    phiSessionId: 'phi-fresh',
+    sessionPath: '/fresh.jsonl',
+    cwd: '/project',
+    sessionGeneration: 5,
+    runId: 'run-fresh'
+  })
+  assert.equal(sessionRuntimeStates.get(materializedKey)?.status, 'needs_input')
+
+  removePendingUserInteraction('req-fresh-2')
+  h.state.setPendingUserInteraction(null)
+  handleAgentEvent(h.deps, {
+    type: 'input_answered',
+    phiSessionId: 'phi-fresh',
+    sessionPath: '/fresh.jsonl',
+    cwd: '/project',
+    sessionGeneration: 5,
+    runId: 'run-fresh'
+  })
+  assert.equal(sessionRuntimeStates.get(materializedKey)?.status, 'running')
+
+  carryPendingSessionRequests(materializedKey, materializedKey)
+  assert.equal(pendingUserInteractionsBySession.has(materializedKey), false)
 })

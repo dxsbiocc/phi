@@ -15,6 +15,7 @@ import {
 import type { TodoSnapshot } from '../../../lib/todoTypes'
 import { isAgentToolName } from '../../../../../shared/agentDisplayName'
 import { agentTaskFromArgs } from '../../../lib/agentExecutionRestore'
+import { a2uiReceiptFromToolResult } from './a2uiModel'
 import { completedAtField, createdAtField, durationBetween } from './agentEventTiming'
 
 function runIdField(runId?: unknown): { runId: string } | Record<string, never> {
@@ -110,7 +111,9 @@ export function startExistingToolItem(
   event: AgentEventSummary
 ): Extract<ChatItem, { role: 'tool' }> {
   const base = clearStreamingToolArgs(existing)
-  const needsArgsBackfill = event.args !== undefined && (!base.argsJson || base.argsJson === '{}')
+  const forceSanitizedArgs = base.toolName === 'ask_user_form' || base.toolName === 'browser'
+  const needsArgsBackfill =
+    event.args !== undefined && (!base.argsJson || base.argsJson === '{}' || forceSanitizedArgs)
   if (!needsArgsBackfill) return { ...base, status: 'running' }
   return {
     ...base,
@@ -129,6 +132,10 @@ export function completeToolItem(
   const output = extractToolText(event.result)
   const outputMetadata = toolOutputMetadataFrom(event.result)
   const durationMs = durationBetween(base.createdAt, event)
+  const a2uiReceipt =
+    base.toolName === 'ask_user_form'
+      ? (a2uiReceiptFromToolResult(event.result) ?? base.a2uiReceipt)
+      : undefined
   return {
     ...base,
     output: output || base.output,
@@ -136,6 +143,7 @@ export function completeToolItem(
     ...(isNotebookToolName(base.toolName)
       ? { notebook: extractNotebookToolSummary(event.result) ?? base.notebook }
       : {}),
+    ...(a2uiReceipt ? { a2uiReceipt } : {}),
     ...(isTodoToolName(base.toolName) && !event.isError
       ? {
           todo:
@@ -336,6 +344,18 @@ function providerTodoField(
   return resolved ? { todo: resolved } : {}
 }
 
+function providerA2uiReceiptField(
+  toolName: string,
+  event: AgentEventSummary,
+  fallback?: Extract<ChatItem, { role: 'tool' }>['a2uiReceipt']
+):
+  | { a2uiReceipt: NonNullable<Extract<ChatItem, { role: 'tool' }>['a2uiReceipt']> }
+  | Record<string, never> {
+  if (toolName !== 'ask_user_form') return {}
+  const resolved = a2uiReceiptFromToolResult({ details: event.details }) ?? fallback
+  return resolved ? { a2uiReceipt: resolved } : {}
+}
+
 export function applyProviderToolCallCompleted(
   next: readonly ChatItem[],
   edit: () => ChatItem[],
@@ -349,6 +369,7 @@ export function applyProviderToolCallCompleted(
       ...base,
       output: event.output ?? base.output,
       ...providerOutputFields(event),
+      ...providerA2uiReceiptField(base.toolName, event, base.a2uiReceipt),
       ...providerTodoField(
         base.toolName,
         event,
@@ -374,6 +395,7 @@ export function applyProviderToolCallCompleted(
     argsJson,
     output: event.output ?? '',
     ...providerOutputFields(event),
+    ...providerA2uiReceiptField(toolName, event),
     ...providerTodoField(toolName, event, event.args ?? argsJson, next, next.length),
     status: event.isError ? 'error' : 'done',
     ...createdAtField(event.createdAt),

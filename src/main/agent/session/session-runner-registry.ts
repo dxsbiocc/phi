@@ -100,6 +100,7 @@ export class SessionRunnerRegistry {
   private readonly activeRuns = new Map<string, MutableSessionRun>()
   private readonly queuedRuns = new Map<string, QueuedSessionRun>()
   private readonly approvalStates = new WeakMap<SessionRun, RunApprovalState>()
+  private readonly pendingInputs = new WeakMap<SessionRun, Set<string>>()
   private readonly deploymentProgress: RemoteDeploymentProgressThrottle<SessionRun>
   private readonly onSessionEvent?: (sessionId: string, event: StoredSessionEvent) => void
   private readonly onQueueChanged?: (entries: readonly QueuedRunPosition[]) => void
@@ -250,12 +251,9 @@ export class SessionRunnerRegistry {
     state: RunApprovalState | undefined
   ): SessionManifestPatch | undefined {
     if (this.activeRuns.get(parent.sessionId) !== parent || parent.signal.aborted) return undefined
-    const pending = state ? state.pending.size + state.mainPending.size > 0 : false
-    parent.status = pending ? 'needs_approval' : 'running'
-    return {
-      status: parent.status,
-      unreadKind: pending ? 'approval' : null
-    }
+    const patch = this.computeWaitManifestPatch(parent, state)
+    parent.status = patch.status
+    return patch
   }
   private applyApprovalState(parent: SessionRun, state: RunApprovalState): void {
     const previousStatus = parent.status
@@ -482,6 +480,7 @@ export class SessionRunnerRegistry {
     }
     this.deploymentProgress.clear(run)
     this.approvalStates.delete(run)
+    this.pendingInputs.delete(run)
     if (this.activeRuns.get(input.sessionId) === run) {
       this.activeRuns.delete(input.sessionId)
     }
@@ -841,6 +840,23 @@ export class SessionRunnerRegistry {
     )
   }
 
+  private computeWaitManifestPatch(
+    run: SessionRun,
+    explicitApprovalState?: RunApprovalState
+  ): {
+    status: 'needs_approval' | 'needs_input' | 'running'
+    unreadKind: 'approval' | 'input' | null
+  } {
+    const approvalState = explicitApprovalState ?? this.approvalStates.get(run)
+    const hasPendingApprovals = Boolean(
+      approvalState && approvalState.pending.size + approvalState.mainPending.size > 0
+    )
+    const hasPendingInputs = (this.pendingInputs.get(run)?.size ?? 0) > 0
+    if (hasPendingApprovals) return { status: 'needs_approval', unreadKind: 'approval' }
+    if (hasPendingInputs) return { status: 'needs_input', unreadKind: 'input' }
+    return { status: 'running', unreadKind: null }
+  }
+
   markNeedsInput(
     sessionId: string,
     interactionId: string,
@@ -850,7 +866,11 @@ export class SessionRunnerRegistry {
     if (!run) return
     this.flushDeploymentProgress(run)
 
-    run.status = 'needs_input'
+    const set = this.pendingInputs.get(run) ?? new Set<string>()
+    set.add(interactionId)
+    this.pendingInputs.set(run, set)
+    const patch = this.computeWaitManifestPatch(run)
+    run.status = patch.status
     this.appendEvent(
       sessionId,
       {
@@ -859,10 +879,7 @@ export class SessionRunnerRegistry {
         interactionId,
         ...metadata
       },
-      {
-        status: 'needs_input',
-        unreadKind: 'input'
-      }
+      patch
     )
     writeAppLog({
       event: 'input_requested',
@@ -884,7 +901,10 @@ export class SessionRunnerRegistry {
     const run = this.activeRuns.get(sessionId)
     if (!run) return
 
-    run.status = 'running'
+    const set = this.pendingInputs.get(run)
+    set?.delete(interactionId)
+    const patch = this.computeWaitManifestPatch(run)
+    run.status = patch.status
     this.appendEvent(
       sessionId,
       {
@@ -892,10 +912,7 @@ export class SessionRunnerRegistry {
         runId: run.runId,
         interactionId
       },
-      {
-        status: 'running',
-        unreadKind: null
-      }
+      patch
     )
     writeAppLog({
       event: type,

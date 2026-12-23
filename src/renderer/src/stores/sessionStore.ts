@@ -28,18 +28,19 @@ import {
   setCachedSessionAgentEventState
 } from '../lib/sessionAgentEventCache'
 import {
-  EMPTY_DELETING_SESSIONS,
   enqueueSessionRefresh,
   sameSessionIdentity,
-  sameSessionSummary,
-  sessionStateKey,
-  sessionStateKeyFromAgentEvent,
-  sessionStateKeyFromAgentUserInteraction,
-  sessionStateKeyFromToolApproval,
+  sameSessionSummary
+} from '../lib/sessionStoreHelpers'
+import {
+  EMPTY_DELETING_SESSIONS,
+  buildBeginSessionDeletionTransition,
+  buildFinishSessionDeletionPatch,
   type BeginSessionDeletionResult,
   type DeletedActiveSessionSnapshot,
+  type FinishSessionDeletionOptions,
   type SessionDeletionMode
-} from '../lib/sessionStoreHelpers'
+} from './sessionDeletionState'
 import { orderSessionsForDisplay } from '../lib/sessionOrder'
 import { sessionTitleFromTranscript } from '../lib/sessionTitles'
 import { getRendererApi } from '../lib/rendererApi'
@@ -60,15 +61,57 @@ import type {
   ToolApprovalRequest,
   ToolApprovalResponseOptions
 } from '../types'
+import {
+  addPendingApproval,
+  addPendingUserInteraction,
+  bindPendingRequestLifecycleCallbacks,
+  carryPendingSessionRequests,
+  clearPendingApprovals,
+  clearPendingRequestsForSession,
+  clearPendingUserInteractions,
+  findPendingApprovalById,
+  findPendingUserInteractionById,
+  hasPendingOrQueuedSessionRequest,
+  resolveAnsweredRequestProjectId,
+  pendingApprovalsBySession,
+  pendingUserInteractionsBySession,
+  queuedApprovalsBySession,
+  queuedUserInteractionsBySession,
+  reconcileRuntimeAfterPendingRequestSettled,
+  reconcileRuntimeStateWithPendingRequests,
+  reconcileSettledPendingRequestKeys,
+  removePendingApproval,
+  removePendingUserInteraction,
+  sessionStateKey,
+  sessionStateKeyFromAgentEvent,
+  sessionStateKeyFromAgentUserInteraction,
+  sessionStateKeyFromToolApproval
+} from './sessionPendingRequests'
 
 export {
   EMPTY_DELETING_SESSIONS,
+  addPendingApproval,
+  addPendingUserInteraction,
+  carryPendingSessionRequests,
+  clearPendingApprovals,
+  clearPendingRequestsForSession,
+  clearPendingUserInteractions,
+  pendingApprovalsBySession,
+  pendingUserInteractionsBySession,
+  queuedApprovalsBySession,
+  queuedUserInteractionsBySession,
+  reconcileRuntimeAfterPendingRequestSettled,
+  reconcileRuntimeStateWithPendingRequests,
+  reconcileSettledPendingRequestKeys,
+  removePendingApproval,
+  removePendingUserInteraction,
   sessionStateKey,
   sessionStateKeyFromAgentEvent,
   sessionStateKeyFromAgentUserInteraction,
   sessionStateKeyFromToolApproval,
   type BeginSessionDeletionResult,
   type DeletedActiveSessionSnapshot,
+  type FinishSessionDeletionOptions,
   type SessionDeletionMode
 }
 
@@ -84,54 +127,7 @@ export const sessionRuntimeStates = new Map<string, SessionRuntimeState>()
 export function captureSessionRuntimeSnapshot(): ReadonlyMap<string, SessionRuntimeState> {
   return new Map(sessionRuntimeStates)
 }
-export const pendingApprovalsBySession = new Map<string, ToolApprovalRequest>()
-/** Requests waiting behind the one on screen: parallel tool calls can each ask at once. */
-export const queuedApprovalsBySession = new Map<string, ToolApprovalRequest[]>()
 
-/** Records a request and returns the one the session should show. */
-export function addPendingApproval(key: string, request: ToolApprovalRequest): ToolApprovalRequest {
-  const shown = pendingApprovalsBySession.get(key)
-  if (!shown) {
-    pendingApprovalsBySession.set(key, request)
-    return request
-  }
-  const queued = queuedApprovalsBySession.get(key) ?? []
-  if (
-    shown.requestId !== request.requestId &&
-    !queued.some((item) => item.requestId === request.requestId)
-  ) {
-    queuedApprovalsBySession.set(key, [...queued, request])
-  }
-  return shown
-}
-
-/** Drops an answered or cancelled request; the next queued one takes its place on screen. */
-export function removePendingApproval(requestId: string): void {
-  for (const [key, queued] of queuedApprovalsBySession) {
-    const rest = queued.filter((item) => item.requestId !== requestId)
-    if (rest.length) queuedApprovalsBySession.set(key, rest)
-    else queuedApprovalsBySession.delete(key)
-  }
-  for (const [key, shown] of pendingApprovalsBySession) {
-    if (shown.requestId !== requestId) continue
-    const [next, ...rest] = queuedApprovalsBySession.get(key) ?? []
-    if (next) pendingApprovalsBySession.set(key, next)
-    else {
-      pendingApprovalsBySession.delete(key)
-      scheduleSessionAgentCachePrune(key)
-    }
-    if (rest.length) queuedApprovalsBySession.set(key, rest)
-    else queuedApprovalsBySession.delete(key)
-  }
-}
-
-export function clearPendingApprovals(): void {
-  for (const key of pendingApprovalsBySession.keys()) scheduleSessionAgentCachePrune(key)
-  pendingApprovalsBySession.clear()
-  queuedApprovalsBySession.clear()
-}
-
-export const pendingUserInteractionsBySession = new Map<string, AgentUserInteractionRequest>()
 export const sessionAgentEventStates = new SessionAgentEventCache()
 export { MAX_CACHED_SESSION_AGENT_STATES, MAX_IDLE_CACHED_SESSION_AGENT_BYTES }
 
@@ -164,9 +160,7 @@ function isProtectedSessionAgentCacheKey(candidate: string): boolean {
   if (
     candidate === useSessionStore.getState().activeAgentEventStateKey ||
     sessionEventListeners.has(candidate) ||
-    pendingApprovalsBySession.has(candidate) ||
-    queuedApprovalsBySession.has(candidate) ||
-    pendingUserInteractionsBySession.has(candidate) ||
+    hasPendingOrQueuedSessionRequest(candidate) ||
     sessionAgentCacheReleasePending.has(candidate) ||
     sessionRuntimeStateIsBusy(runtime)
   ) {
@@ -197,6 +191,11 @@ function scheduleSessionAgentCachePrune(releasedKey?: string | null): void {
   })
 }
 
+bindPendingRequestLifecycleCallbacks({
+  onReleaseSessionKey: (key) => scheduleSessionAgentCachePrune(key),
+  onNotifySessionListeners: (key) => notifySessionEventListeners(key)
+})
+
 export function isSessionAgentEventHistoryComplete(key: string): boolean {
   return sessionAgentEventStates.hasCompleteHistory(key)
 }
@@ -225,6 +224,7 @@ let pendingScheduledRefreshAll = false
 let pendingScheduledRefreshOrdinary = false
 const pendingScheduledProjectRefreshIds = new Set<string>()
 const activeSessionAcknowledgementRequests = new Set<string>()
+
 
 type SessionStoreState = {
   sessions: SessionSummary[]
@@ -573,21 +573,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
       current.sessionGeneration === previousGeneration &&
       (materializesFreshPath || recordsPhiForKnownPath)
     if (shouldCarryActiveState && previousStateKey) {
-      const previousPendingApproval = pendingApprovalsBySession.get(previousStateKey)
-      if (previousPendingApproval && !pendingApprovalsBySession.has(nextStateKey)) {
-        pendingApprovalsBySession.set(nextStateKey, previousPendingApproval)
-        pendingApprovalsBySession.delete(previousStateKey)
-        const previousQueued = queuedApprovalsBySession.get(previousStateKey)
-        if (previousQueued) queuedApprovalsBySession.set(nextStateKey, previousQueued)
-        queuedApprovalsBySession.delete(previousStateKey)
-      }
-      const previousPendingUserInteraction = pendingUserInteractionsBySession.get(previousStateKey)
-      if (previousPendingUserInteraction && !pendingUserInteractionsBySession.has(nextStateKey)) {
-        pendingUserInteractionsBySession.set(nextStateKey, previousPendingUserInteraction)
-        pendingUserInteractionsBySession.delete(previousStateKey)
-        notifySessionEventListeners(previousStateKey)
-        notifySessionEventListeners(nextStateKey)
-      }
+      carryPendingSessionRequests(previousStateKey, nextStateKey)
       const previousRuntimeState = sessionRuntimeStates.get(previousStateKey)
       if (previousRuntimeState && !sessionRuntimeStates.has(nextStateKey)) {
         sessionRuntimeStates.set(nextStateKey, previousRuntimeState)
@@ -609,10 +595,11 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
       callbacks.onCwdChanged?.()
     }
 
-    const nextRuntimeState = mergeSessionRuntimeState(
-      sessionRuntimeStates.get(nextStateKey),
-      current,
-      { preserveBusy: false }
+    const nextRuntimeState = reconcileRuntimeStateWithPendingRequests(
+      nextStateKey,
+      mergeSessionRuntimeState(sessionRuntimeStates.get(nextStateKey), current, {
+        preserveBusy: false
+      })
     )
     const runtimeStateChanged = get().storeSessionRuntimeState(nextStateKey, nextRuntimeState)
     const nextSessionName = messageContentTitleText(current.name) || null
@@ -677,57 +664,17 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   },
 
   beginSessionDeletion: (path, mode) => {
-    const state = get()
-    const removedSummary = state.sessions.find((session) => session.path === path) ?? null
-    const nextDeleting = new Map(state.deletingSessionsByPath)
-    nextDeleting.set(path, mode)
-    const clearsActive = mode === 'local' && state.activeSessionPath === path
-    const previousActive: DeletedActiveSessionSnapshot | null = clearsActive
-      ? {
-          activeSessionPath: state.activeSessionPath,
-          activePhiSessionId: state.activePhiSessionId,
-          activeSessionName: state.activeSessionName
-        }
-      : null
-    set({
-      deletingSessionsByPath: nextDeleting,
-      ...(mode === 'local' && removedSummary
-        ? { sessions: state.sessions.filter((session) => session.path !== path) }
-        : {}),
-      ...(clearsActive
-        ? { activeSessionPath: null, activePhiSessionId: null, activeSessionName: null }
-        : {})
-    })
-    return { removedSummary, previousActive }
+    const { patch, result } = buildBeginSessionDeletionTransition(get(), path, mode)
+    set(patch)
+    return result
   },
 
   finishSessionDeletion: (path, options) => {
-    const state = get()
-    const hadEntry = state.deletingSessionsByPath.has(path)
-    let nextDeleting = state.deletingSessionsByPath
-    if (hadEntry) {
-      const updated = new Map(state.deletingSessionsByPath)
-      updated.delete(path)
-      nextDeleting = updated.size === 0 ? EMPTY_DELETING_SESSIONS : updated
-    }
-    let nextSessions = state.sessions
-    if (options?.restore && !state.sessions.some((session) => session.path === options.restore!.path)) {
-      nextSessions = orderSessionsForDisplay([...state.sessions, options.restore])
-    } else if (options?.removeFromList) {
-      nextSessions = state.sessions.filter((session) => session.path !== path)
-    }
-    const shouldRestoreActive = Boolean(options?.restoreActive) && state.activeSessionPath === null
-    if (
-      nextDeleting !== state.deletingSessionsByPath ||
-      nextSessions !== state.sessions ||
-      shouldRestoreActive
-    ) {
-      set({
-        deletingSessionsByPath: nextDeleting,
-        ...(nextSessions !== state.sessions ? { sessions: nextSessions } : {}),
-        ...(shouldRestoreActive && options?.restoreActive ? options.restoreActive : {})
-      })
-    }
+    const patch = buildFinishSessionDeletionPatch(get(), path, options, (key) => {
+      sessionRuntimeStates.delete(key)
+      sessionAgentEventStates.delete(key)
+    })
+    if (patch) set(patch)
   },
 
   refreshSessions: () =>
@@ -941,37 +888,45 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   },
 
   onRespondToolApproval: async (requestId, approved, options) => {
-    const rendererApi = getRendererApi()
-    const activeKey = get().activeAgentEventStateKey
-    removePendingApproval(requestId)
+    const matchedReq = findPendingApprovalById(requestId)
+    const { activeAgentEventStateKey: activeKey, activeProjectId } = get()
+    const affectedKeys = removePendingApproval(requestId)
+    const targetProjectId = resolveAnsweredRequestProjectId(
+      matchedReq,
+      affectedKeys,
+      { stateKey: activeKey, projectId: activeProjectId },
+      lookupProjectIdForSession
+    )
+    reconcileSettledPendingRequestKeys(affectedKeys, 'responded', sessionRuntimeStates, (k, r) => {
+      get().storeSessionRuntimeState(k, r)
+      if (k === activeKey) get().setActiveSessionRuntimeState(r)
+    })
     set({ pendingApproval: (activeKey && pendingApprovalsBySession.get(activeKey)) || null })
-    await rendererApi.respondToolApproval(requestId, approved, options)
-    const activeProjectId = get().activeProjectId
-    if (activeProjectId) {
-      get().bumpProjectSessionRefresh(activeProjectId)
-    } else {
-      await get().refreshSessions()
-    }
+    await getRendererApi().respondToolApproval(requestId, approved, options)
+    if (targetProjectId) get().bumpProjectSessionRefresh(targetProjectId)
+    else await get().refreshSessions()
   },
 
   onRespondAgentUserInteraction: async (requestId, response, cancelled = false) => {
-    const rendererApi = getRendererApi()
-    for (const [key, pending] of pendingUserInteractionsBySession.entries()) {
-      if (pending.requestId !== requestId) continue
-      pendingUserInteractionsBySession.delete(key)
-      scheduleSessionAgentCachePrune(key)
-      notifySessionEventListeners(key)
-    }
-    if (get().pendingUserInteraction?.requestId === requestId) {
-      set({ pendingUserInteraction: null })
-    }
-    await rendererApi.respondAgentUserInteraction(requestId, response, cancelled)
-    const activeProjectId = get().activeProjectId
-    if (activeProjectId) {
-      get().bumpProjectSessionRefresh(activeProjectId)
-    } else {
-      await get().refreshSessions()
-    }
+    const matchedReq = findPendingUserInteractionById(requestId)
+    const { activeAgentEventStateKey: activeKey, activeProjectId } = get()
+    const affectedKeys = removePendingUserInteraction(requestId)
+    const targetProjectId = resolveAnsweredRequestProjectId(
+      matchedReq,
+      affectedKeys,
+      { stateKey: activeKey, projectId: activeProjectId },
+      lookupProjectIdForSession
+    )
+    reconcileSettledPendingRequestKeys(affectedKeys, 'responded', sessionRuntimeStates, (k, r) => {
+      get().storeSessionRuntimeState(k, r)
+      if (k === activeKey) get().setActiveSessionRuntimeState(r)
+    })
+    set({
+      pendingUserInteraction: (activeKey && pendingUserInteractionsBySession.get(activeKey)) || null
+    })
+    await getRendererApi().respondAgentUserInteraction(requestId, response, cancelled)
+    if (targetProjectId) get().bumpProjectSessionRefresh(targetProjectId)
+    else await get().refreshSessions()
   }
 }))
 

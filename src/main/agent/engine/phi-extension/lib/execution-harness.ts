@@ -45,6 +45,7 @@ export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6
 
 const USER_WAIT_OR_REVIEW_TOOLS = new Set([
   'ask_user_question',
+  'ask_user_form',
   'enter_plan_mode',
   'propose',
   'propose_plan_steps',
@@ -342,7 +343,7 @@ export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDe
       additionalContext:
         '<phi_execution_harness>\n' +
         `${incompleteTodoCount} todo item(s) remain pending or in_progress${sampleSummary}. ` +
-        'Do not end the turn while unfinished todo items remain. Execute the next pending/in_progress task directly via tools, update completed/dropped/blocked items with `todo`, or call `ask_user_question` if a missing user decision genuinely blocks progress.\n' +
+        'Do not end the turn while unfinished todo items remain. Execute the next pending/in_progress task directly via tools, update completed/dropped/blocked items with `todo`, or call `ask_user_question` / `ask_user_form` if a missing user decision genuinely blocks progress.\n' +
         '</phi_execution_harness>'
     }
   }

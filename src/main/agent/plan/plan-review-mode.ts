@@ -91,6 +91,7 @@ const PLAN_TOOLS = new Set([
   'todo',
   'ask',
   'ask_user_question',
+  'ask_user_form',
   'web_search',
   'capability_search',
   'capability_validate',

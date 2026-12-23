@@ -289,9 +289,25 @@ export class ToolLoopGuard {
     }
   }
 
-  private blockedFallbackClause(activeTools: ReadonlySet<string>): string {
-    if (this.isSubagent && !activeTools.has('ask_user_question')) {
+  private blockedFallbackClause(
+    activeTools: ReadonlySet<string>,
+    failingToolName?: string
+  ): string {
+    const hasQuestion = activeTools.has('ask_user_question')
+    const hasForm = activeTools.has('ask_user_form')
+    if (failingToolName === 'ask_user_form') {
+      return hasQuestion
+        ? 'or fix the A2UI payload to match the 12-component catalog or fall back to `ask_user_question`'
+        : 'or fix the A2UI payload to match the 12-component catalog'
+    }
+    if (this.isSubagent && !hasQuestion && !hasForm) {
       return 'or return your final report with `status: "blocked"` naming the exact blocker'
+    }
+    if (hasForm && !hasQuestion) {
+      return 'or ask the user via `ask_user_form` if blocked'
+    }
+    if (hasQuestion && hasForm) {
+      return 'or ask the user via `ask_user_question` / `ask_user_form` if blocked'
     }
     return 'or ask the user via `ask_user_question` if blocked'
   }
@@ -381,7 +397,7 @@ export class ToolLoopGuard {
       return (
         `Phi loop guard blocked further read-only blind scanning (\`${input.toolName}\` after ${this.readOnlyBlindScanErrors} path/search failures): ` +
         'this read-only session has no `bash`, Python/R execution, or `write` tools.' +
-        `${inspectHint} stop probing missing/outside paths immediately and return your final report with \`status: "blocked"\` naming the required execution capability or missing input${this.isSubagent && !input.activeTools.has('ask_user_question') ? '.' : ' (or call `ask_user_question` if available).'}`
+        `${inspectHint} stop probing missing/outside paths immediately and return your final report with \`status: "blocked"\` naming the required execution capability or missing input${this.isSubagent && !input.activeTools.has('ask_user_question') && !input.activeTools.has('ask_user_form') ? '.' : ' (or call `ask_user_question` / `ask_user_form` if available).'}`
       )
     }
     const callKey = toolCallFingerprint(input.toolName, input.args)
@@ -399,7 +415,7 @@ export class ToolLoopGuard {
       `${priorFailures} times in this run with no intervening state-modifying step. ` +
       'Do NOT retry the same call verbatim. Inspect the root cause, change parameters or strategy, ' +
       `apply a fix first (e.g. ${loopRecoveryFixExamples(input.activeTools)}), ` +
-      `run ${envTools} if the issue is environmental, ${this.blockedFallbackClause(input.activeTools)}.`
+      `run ${envTools} if the issue is environmental, ${this.blockedFallbackClause(input.activeTools, input.toolName)}.`
     )
   }
 
@@ -469,14 +485,14 @@ export class ToolLoopGuard {
       return (
         `Loop guard warning: \`${input.toolName}\` has failed ${nextCallCount} times with identical arguments. ` +
         `${blockNote} Inspect the root cause, change your parameters or approach, ` +
-        `run ${envTools} if environmental, ${this.blockedFallbackClause(input.activeTools)}.`
+        `run ${envTools} if environmental, ${this.blockedFallbackClause(input.activeTools, input.toolName)}.`
       )
     }
 
     return (
       `Loop guard warning: \`${input.toolName}\` has failed ${nextErrorCount} consecutive times with the same error signature. ` +
       'Stop blind retries and do NOT repeat the same failing pattern—inspect the root cause, switch strategy, ' +
-      `run ${envTools} if environmental, ${this.blockedFallbackClause(input.activeTools)}.`
+      `run ${envTools} if environmental, ${this.blockedFallbackClause(input.activeTools, input.toolName)}.`
     )
   }
 }

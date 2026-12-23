@@ -431,5 +431,24 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   expandAll: '全部展开',
   collapseAll: '全部折叠',
   valueKeys: (value0: string | number) => `${value0} 个字段`,
-  valueItems: (value0: string | number) => `${value0} 项`
+  valueItems: (value0: string | number) => `${value0} 项`,
+  interactiveFormNeeded: '需要填写参数',
+  a2uiRequiredField: '必填项',
+  a2uiInvalidNumber: '请输入有效数字',
+  a2uiNumberMinValue: (min: number) => `不能小于 ${min}`,
+  a2uiNumberMaxValue: (max: number) => `不能大于 ${max}`,
+  a2uiTextMaxLengthValue: (max: number) => `最多输入 ${max} 个字符`,
+  a2uiMaxSelectValue: (max: number) => `最多选择 ${max} 项`,
+  a2uiSelectedCountValue: (selected: number, max?: number) =>
+    max !== undefined ? `已选 ${selected} / ${max}` : `已选 ${selected} 项`,
+  a2uiSelectAllRows: '全选所有行',
+  a2uiEmptyTable: '暂无可选条目',
+  a2uiSelectRowValue: (rowId: string) => `选择行 ${rowId}`,
+  a2uiValidationBanner: '提交前请先修正标红的字段。',
+  a2uiFallbackBanner: '交互卡片无法渲染，已自动降级为文本回复，不影响继续执行。',
+  a2uiFallbackInputPlaceholder: '请直接输入你的选择或参数说明…',
+  a2uiReceiptSubmitted: '已提交参数',
+  a2uiReceiptCancelled: '已取消填写',
+  a2uiReceiptFallback: '已通过降级文本回复',
+  a2uiReceiptSummaryHeader: '已确认参数回执'
 }

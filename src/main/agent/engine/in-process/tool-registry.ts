@@ -15,6 +15,7 @@ import { buildHostLibraryCustomTools, buildLibraryCustomTools } from '../../libr
 import { buildPaletteRecommendationTool } from '../../palettes/tools'
 import { buildProjectLearnTool } from '../../memory/learn-tool'
 import { buildSessionNotebookTools } from './session-notebook-tools'
+import { buildAskUserFormCustomTool } from '../../a2ui-interaction-tool'
 import { buildAskUserQuestionCustomTools } from '../../user-interaction-tools'
 import { buildBrowserTool } from '../../browser/browser-tool'
 import { BrowserTextVault } from '../../browser/browser-text-vault'
@@ -553,9 +554,14 @@ export async function createSessionToolRegistry(deps: {
         requestHost(method, params, { originSessionId: sessionId })
       )
     : buildLibraryCustomTools()
-  const userInteractionCustomTools = buildAskUserQuestionCustomTools(sessionId, async (request) =>
-    requestHost('agentInteraction.request', request)
-  )
+  const userInteractionCustomTools = [
+    ...buildAskUserQuestionCustomTools(sessionId, async (request) =>
+      requestHost('agentInteraction.request', request)
+    ),
+    buildAskUserFormCustomTool(sessionId, async (request) =>
+      requestHost('agentInteraction.request', request)
+    )
+  ]
   const browserCustomTool = buildBrowserTool(
     sessionId,
     (request) => requestHost('browser.execute', request) as Promise<BrowserOutcome>,
