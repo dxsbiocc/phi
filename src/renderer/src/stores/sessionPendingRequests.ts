@@ -148,12 +148,13 @@ function removeScopedPendingRequest<T extends { requestId: string }>(
 function clearScopedPendingRequests<T>(
   pendingMap: Map<string, T>,
   queuedMap: Map<string, T[]>
-): void {
-  const keys = new Set<string>([...pendingMap.keys(), ...queuedMap.keys()])
+): string[] {
+  const keys = [...new Set<string>([...pendingMap.keys(), ...queuedMap.keys()])]
   pendingMap.clear()
   queuedMap.clear()
   for (const key of keys) lifecycleCallbacks.onReleaseSessionKey(key)
-  if (keys.size > 0) lifecycleCallbacks.onNotifySessionListeners()
+  if (keys.length > 0) lifecycleCallbacks.onNotifySessionListeners()
+  return keys
 }
 
 export const pendingApprovalsBySession = new Map<string, ToolApprovalRequest>()
@@ -173,8 +174,8 @@ export function removePendingApproval(requestId: string): string[] {
   return removeScopedPendingRequest(pendingApprovalsBySession, queuedApprovalsBySession, requestId)
 }
 
-export function clearPendingApprovals(): void {
-  clearScopedPendingRequests(pendingApprovalsBySession, queuedApprovalsBySession)
+export function clearPendingApprovals(): string[] {
+  return clearScopedPendingRequests(pendingApprovalsBySession, queuedApprovalsBySession)
 }
 
 export const pendingUserInteractionsBySession = new Map<string, AgentUserInteractionRequest>()
@@ -202,9 +203,35 @@ export function removePendingUserInteraction(requestId: string): string[] {
   )
 }
 
-export function clearPendingUserInteractions(): void {
+export function clearPendingUserInteractions(): string[] {
   clearCachedA2UIDrafts()
-  clearScopedPendingRequests(pendingUserInteractionsBySession, queuedUserInteractionsBySession)
+  return clearScopedPendingRequests(
+    pendingUserInteractionsBySession,
+    queuedUserInteractionsBySession
+  )
+}
+
+export function clearPendingRequestsForSession(key: string): boolean {
+  if (!key) return false
+  const shownInteraction = pendingUserInteractionsBySession.get(key)
+  if (shownInteraction) deleteCachedA2UIDraft(shownInteraction.requestId)
+  for (const item of queuedUserInteractionsBySession.get(key) ?? []) {
+    deleteCachedA2UIDraft(item.requestId)
+  }
+  const removedPendingApproval = pendingApprovalsBySession.delete(key)
+  const removedQueuedApproval = queuedApprovalsBySession.delete(key)
+  const removedPendingInteraction = pendingUserInteractionsBySession.delete(key)
+  const removedQueuedInteraction = queuedUserInteractionsBySession.delete(key)
+  const removed =
+    removedPendingApproval ||
+    removedQueuedApproval ||
+    removedPendingInteraction ||
+    removedQueuedInteraction
+  if (removed) {
+    lifecycleCallbacks.onReleaseSessionKey(key)
+    lifecycleCallbacks.onNotifySessionListeners(key)
+  }
+  return removed
 }
 
 export function hasPendingOrQueuedSessionRequest(key: string): boolean {
@@ -305,4 +332,20 @@ export function reconcileRuntimeAfterPendingRequestSettled(
     return { ...current, status: 'running', unreadKind: null }
   }
   return current
+}
+
+export function reconcileSettledPendingRequestKeys(
+  affectedKeys: readonly string[],
+  reason: 'responded' | 'cancelled',
+  runtimeByKey: ReadonlyMap<string, SessionRuntimeState>,
+  commitRuntime: (key: string, next: SessionRuntimeState) => void
+): void {
+  for (const key of affectedKeys) {
+    const reconciled = reconcileRuntimeAfterPendingRequestSettled(
+      key,
+      runtimeByKey.get(key),
+      reason
+    )
+    if (reconciled) commitRuntime(key, reconciled)
+  }
 }

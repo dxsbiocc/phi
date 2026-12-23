@@ -46,12 +46,20 @@ export function isSensitiveA2UIField(path: string, label: string): boolean {
 }
 
 function redactA2UIReceiptForPersistence(receipt: A2UIReceiptDetails): A2UIReceiptDetails {
+  const title = redactSensitiveText(receipt.title).slice(0, MAX_TEXT_LENGTH)
+  const actionLabel =
+    receipt.actionLabel !== undefined
+      ? redactSensitiveText(receipt.actionLabel).slice(0, MAX_TEXT_LENGTH)
+      : undefined
   const entries = receipt.entries.map((entry) => {
+    const redactedLabel = redactSensitiveText(entry.label).slice(0, MAX_TEXT_LENGTH)
     const rawRedacted = isSensitiveA2UIField(entry.path, entry.label)
       ? '[redacted]'
       : redactSensitiveText(entry.value)
     const redactedValue = rawRedacted.slice(0, MAX_USER_INPUT_LENGTH)
-    return redactedValue === entry.value ? entry : { ...entry, value: redactedValue }
+    return redactedValue === entry.value && redactedLabel === entry.label
+      ? entry
+      : { ...entry, label: redactedLabel, value: redactedValue }
   })
   const fallbackText =
     receipt.fallbackText !== undefined
@@ -59,6 +67,8 @@ function redactA2UIReceiptForPersistence(receipt: A2UIReceiptDetails): A2UIRecei
       : undefined
   return {
     ...receipt,
+    title,
+    ...(actionLabel !== undefined ? { actionLabel } : {}),
     entries,
     ...(fallbackText !== undefined ? { fallbackText } : {})
   }
@@ -318,19 +328,44 @@ function sanitizeTabsItemsList(
 ): { items: unknown[]; changed: boolean } {
   let changed = false
   const nextItems = rawItems.map((tab) => {
-    if (!isRecord(tab) || !Array.isArray(tab.children)) return tab
-    const sub = sanitizeNodeChildrenList(tab.children, depth, seen, sensitivePaths)
-    if (!sub.changed) return tab
+    if (!isRecord(tab)) return tab
+    const nextLabel =
+      typeof tab.label === 'string'
+        ? redactSensitiveText(tab.label).slice(0, MAX_TEXT_LENGTH)
+        : tab.label
+    const sub = Array.isArray(tab.children)
+      ? sanitizeNodeChildrenList(tab.children, depth, seen, sensitivePaths)
+      : { children: tab.children, changed: false }
+    if (nextLabel === tab.label && !sub.changed) return tab
     changed = true
-    return { ...tab, children: sub.children }
+    return {
+      ...tab,
+      ...(nextLabel !== tab.label ? { label: nextLabel } : {}),
+      ...(sub.changed ? { children: sub.children } : {})
+    }
   })
   return { items: changed ? nextItems : (rawItems as unknown[]), changed }
+}
+
+function redactTableColumnsList(rawColumns: readonly unknown[]): {
+  columns: unknown[]
+  changed: boolean
+} {
+  let changed = false
+  const nextColumns = rawColumns.map((col) => {
+    if (!isRecord(col) || typeof col.label !== 'string') return col
+    const scrubbed = redactSensitiveText(col.label).slice(0, MAX_TEXT_LENGTH)
+    if (scrubbed === col.label) return col
+    changed = true
+    return { ...col, label: scrubbed }
+  })
+  return { columns: changed ? nextColumns : (rawColumns as unknown[]), changed }
 }
 
 function recordSensitiveBindPath(
   rawNode: Record<string, unknown>,
   sensitivePaths: Set<string>
-): void {
+): boolean {
   const bindPath = typeof rawNode.bindPath === 'string' ? rawNode.bindPath : undefined
   if (
     bindPath &&
@@ -339,6 +374,99 @@ function recordSensitiveBindPath(
   ) {
     sensitivePaths.add(bindPath)
   }
+  return Boolean(bindPath && sensitivePaths.has(bindPath))
+}
+
+const REDACTABLE_NODE_TEXT_KEYS = [
+  'title',
+  'description',
+  'text',
+  'label',
+  'placeholder',
+  'helperText'
+] as const
+
+function redactNodeTextFieldsInPlace(
+  rawNode: Record<string, unknown>,
+  patched: Record<string, unknown>,
+  isSensitiveControl: boolean
+): boolean {
+  let changed = false
+  for (const key of REDACTABLE_NODE_TEXT_KEYS) {
+    const val = rawNode[key]
+    if (typeof val !== 'string' || val.length === 0) continue
+    const scrubbed =
+      key === 'placeholder' && isSensitiveControl
+        ? '[redacted]'
+        : redactSensitiveText(val).slice(0, MAX_TEXT_LENGTH)
+    if (scrubbed !== val) {
+      patched[key] = scrubbed
+      changed = true
+    }
+  }
+  return changed
+}
+
+function redactSelectOptionsList(
+  rawOptions: readonly unknown[],
+  isSensitiveControl: boolean
+): { options: unknown[]; changed: boolean } {
+  let changed = false
+  const nextOptions = rawOptions.map((item) => {
+    if (!isRecord(item)) return item
+    let optChanged = false
+    const copy: Record<string, unknown> = { ...item }
+    for (const key of ['value', 'label', 'description'] as const) {
+      const val = item[key]
+      if (typeof val !== 'string' || val.length === 0) continue
+      const scrubbed =
+        key === 'value' && isSensitiveControl
+          ? '[redacted]'
+          : redactSensitiveText(val).slice(0, MAX_TEXT_LENGTH)
+      if (scrubbed !== val) {
+        copy[key] = scrubbed
+        optChanged = true
+      }
+    }
+    if (optChanged) changed = true
+    return optChanged ? copy : item
+  })
+  return { options: changed ? nextOptions : (rawOptions as unknown[]), changed }
+}
+
+function redactNodeLocalPayloadsInPlace(
+  rawNode: Record<string, unknown>,
+  patched: Record<string, unknown>,
+  isSens: boolean
+): boolean {
+  let changed = redactNodeTextFieldsInPlace(rawNode, patched, isSens)
+  if (Array.isArray(rawNode.options)) {
+    const redactedOpts = redactSelectOptionsList(rawNode.options, isSens)
+    if (redactedOpts.changed) {
+      patched.options = redactedOpts.options
+      changed = true
+    }
+  }
+  if (rawNode.type === 'SelectableTable') {
+    if (Array.isArray(rawNode.columns)) {
+      const redactedCols = redactTableColumnsList(rawNode.columns)
+      if (redactedCols.changed) {
+        patched.columns = redactedCols.columns
+        changed = true
+      }
+    }
+    if (Array.isArray(rawNode.rows)) {
+      const redactedRows = redactSelectableTableRows(
+        rawNode.rows,
+        collectSensitiveTableColumns(rawNode.columns)
+      )
+      if (redactedRows.changed) {
+        patched.rows = redactedRows.rows
+        changed = true
+      }
+    }
+  }
+  return changed
 }
 
 function sanitizeNodeTreeAndCollectSensitivePaths(
@@ -350,19 +478,9 @@ function sanitizeNodeTreeAndCollectSensitivePaths(
   if (!isRecord(rawNode) || depth > MAX_DEPTH + 3 || seen.has(rawNode)) return rawNode
   seen.add(rawNode)
   try {
-    recordSensitiveBindPath(rawNode, sensitivePaths)
-    let changed = false
+    const isSens = recordSensitiveBindPath(rawNode, sensitivePaths)
     const patched: Record<string, unknown> = { ...rawNode }
-    if (rawNode.type === 'SelectableTable' && Array.isArray(rawNode.rows)) {
-      const redactedRows = redactSelectableTableRows(
-        rawNode.rows,
-        collectSensitiveTableColumns(rawNode.columns)
-      )
-      if (redactedRows.changed) {
-        patched.rows = redactedRows.rows
-        changed = true
-      }
-    }
+    let changed = redactNodeLocalPayloadsInPlace(rawNode, patched, isSens)
     if (Array.isArray(rawNode.children)) {
       const sub = sanitizeNodeChildrenList(rawNode.children, depth, seen, sensitivePaths)
       if (sub.changed) {
@@ -383,9 +501,27 @@ function sanitizeNodeTreeAndCollectSensitivePaths(
   }
 }
 
+function sanitizeSurfaceDataModel(
+  rawDataModel: unknown,
+  sensitivePaths: ReadonlySet<string>
+): A2UIDataModel | undefined {
+  if (!isRecord(rawDataModel)) return undefined
+  let sanitizedModel = redactDataModelSubtree(rawDataModel) as A2UIDataModel
+  for (const path of sensitivePaths) {
+    if (getA2UIValueAtPath(sanitizedModel, path) !== undefined) {
+      sanitizedModel = setA2UIValueAtPath(sanitizedModel, path, '[redacted]')
+    }
+  }
+  return sanitizedModel
+}
+
+function scrubOptionalHeaderText(value: unknown): unknown {
+  return typeof value === 'string' ? redactSensitiveText(value) : value
+}
+
 /**
- * Redacts pre-filled default credentials inside `ask_user_form` `args.dataModel` and
- * `SelectableTable.rows` cells before persisting `tool_call_started` or forwarding tool calls.
+ * Redacts pre-filled default credentials inside `ask_user_form` `args.dataModel`,
+ * `SelectableTable.rows`, and surface/node chrome strings before persistence or IPC forwarding.
  */
 export function redactAskUserFormArgsForPersistence(args: unknown): unknown {
   if (!isRecord(args)) return args
@@ -394,19 +530,21 @@ export function redactAskUserFormArgsForPersistence(args: unknown): unknown {
     args.root !== undefined
       ? sanitizeNodeTreeAndCollectSensitivePaths(args.root, 1, new Set(), sensitivePaths)
       : undefined
-  const hasDataModel = isRecord(args.dataModel)
-  if (!hasDataModel && sanitizedRoot === args.root) return args
-  let sanitizedModel: A2UIDataModel | undefined
-  if (hasDataModel) {
-    sanitizedModel = redactDataModelSubtree(args.dataModel) as A2UIDataModel
-    for (const path of sensitivePaths) {
-      if (getA2UIValueAtPath(sanitizedModel, path) !== undefined) {
-        sanitizedModel = setA2UIValueAtPath(sanitizedModel, path, '[redacted]')
-      }
-    }
+  const nextTitle = scrubOptionalHeaderText(args.title)
+  const nextDesc = scrubOptionalHeaderText(args.description)
+  const sanitizedModel = sanitizeSurfaceDataModel(args.dataModel, sensitivePaths)
+  if (
+    sanitizedModel === undefined &&
+    sanitizedRoot === args.root &&
+    nextTitle === args.title &&
+    nextDesc === args.description
+  ) {
+    return args
   }
   return {
     ...args,
+    ...(nextTitle !== args.title ? { title: nextTitle } : {}),
+    ...(nextDesc !== args.description ? { description: nextDesc } : {}),
     ...(sanitizedRoot !== undefined && sanitizedRoot !== args.root ? { root: sanitizedRoot } : {}),
     ...(sanitizedModel !== undefined ? { dataModel: sanitizedModel } : {})
   }

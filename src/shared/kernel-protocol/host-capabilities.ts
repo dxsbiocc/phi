@@ -794,9 +794,10 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       .strict()
       .refine(
         (val) =>
-          (val.questions !== undefined && val.questions.length > 0) || val.a2ui !== undefined,
+          (val.questions !== undefined && val.questions.length > 0) !== (val.a2ui !== undefined),
         {
-          message: 'agentInteraction.request requires non-empty questions or an a2ui payload'
+          message:
+            'agentInteraction.request requires either non-empty questions or an a2ui payload, not both'
         }
       ),
     result: interactionResponseSchema,

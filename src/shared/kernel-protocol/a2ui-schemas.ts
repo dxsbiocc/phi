@@ -6,7 +6,7 @@ import type {
   A2UIReceiptDetails,
   A2UIReceiptEntry,
   A2UISurfacePayload
-} from './a2ui-node-types'
+} from './a2ui-guards'
 import {
   hasA2UIBindPathConflict,
   parseA2UIInteractionResultStrict,
@@ -31,7 +31,7 @@ import {
   setA2UIValueAtPath
 } from './a2ui-visibility'
 
-export * from './a2ui-node-types'
+export * from './a2ui-guards'
 export * from './a2ui-submission'
 export {
   deleteA2UIValueAtPath,

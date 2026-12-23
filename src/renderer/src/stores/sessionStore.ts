@@ -53,6 +53,7 @@ import {
   bindPendingRequestLifecycleCallbacks,
   carryPendingSessionRequests,
   clearPendingApprovals,
+  clearPendingRequestsForSession,
   clearPendingUserInteractions,
   hasPendingOrQueuedSessionRequest,
   pendingApprovalsBySession,
@@ -61,6 +62,7 @@ import {
   queuedUserInteractionsBySession,
   reconcileRuntimeAfterPendingRequestSettled,
   reconcileRuntimeStateWithPendingRequests,
+  reconcileSettledPendingRequestKeys,
   removePendingApproval,
   removePendingUserInteraction,
   sessionStateKey,
@@ -74,6 +76,7 @@ export {
   addPendingUserInteraction,
   carryPendingSessionRequests,
   clearPendingApprovals,
+  clearPendingRequestsForSession,
   clearPendingUserInteractions,
   pendingApprovalsBySession,
   pendingUserInteractionsBySession,
@@ -81,6 +84,7 @@ export {
   queuedUserInteractionsBySession,
   reconcileRuntimeAfterPendingRequestSettled,
   reconcileRuntimeStateWithPendingRequests,
+  reconcileSettledPendingRequestKeys,
   removePendingApproval,
   removePendingUserInteraction,
   sessionStateKey,
@@ -963,17 +967,15 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     const rendererApi = getRendererApi()
     const affectedKeys = removePendingApproval(requestId)
     const activeKey = get().activeAgentEventStateKey
-    for (const key of affectedKeys) {
-      const reconciled = reconcileRuntimeAfterPendingRequestSettled(
-        key,
-        sessionRuntimeStates.get(key),
-        'responded'
-      )
-      if (reconciled) {
+    reconcileSettledPendingRequestKeys(
+      affectedKeys,
+      'responded',
+      sessionRuntimeStates,
+      (key, reconciled) => {
         get().storeSessionRuntimeState(key, reconciled)
         if (key === activeKey) get().setActiveSessionRuntimeState(reconciled)
       }
-    }
+    )
     set({ pendingApproval: (activeKey && pendingApprovalsBySession.get(activeKey)) || null })
     await rendererApi.respondToolApproval(requestId, approved, options)
     const activeProjectId = get().activeProjectId
@@ -988,17 +990,15 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     const rendererApi = getRendererApi()
     const affectedKeys = removePendingUserInteraction(requestId)
     const activeKey = get().activeAgentEventStateKey
-    for (const key of affectedKeys) {
-      const reconciled = reconcileRuntimeAfterPendingRequestSettled(
-        key,
-        sessionRuntimeStates.get(key),
-        'responded'
-      )
-      if (reconciled) {
+    reconcileSettledPendingRequestKeys(
+      affectedKeys,
+      'responded',
+      sessionRuntimeStates,
+      (key, reconciled) => {
         get().storeSessionRuntimeState(key, reconciled)
         if (key === activeKey) get().setActiveSessionRuntimeState(reconciled)
       }
-    }
+    )
     set({
       pendingUserInteraction: (activeKey && pendingUserInteractionsBySession.get(activeKey)) || null
     })

@@ -30,6 +30,7 @@ import {
 } from './a2ui-leaf-parsers'
 import {
   findA2UIVisibleWhenCycle,
+  getA2UIValueAtPath,
   isA2UIPathResolvableInSurface,
   isSelfReferentialVisibleWhen
 } from './a2ui-visibility'
@@ -415,6 +416,33 @@ function checkSurfaceHeaderFields(raw: Record<string, unknown>): string | null {
   return null
 }
 
+function checkSingleBindPathInDataModel(model: A2UIDataModel, bp: string): string | null {
+  if (isPlainA2UIRecord(getA2UIValueAtPath(model, bp))) {
+    return `dataModel.${bp}: Control bindPath "${bp}" cannot point to a nested plain object in dataModel`
+  }
+  const parts = bp.split('.')
+  for (let idx = 1; idx < parts.length; idx += 1) {
+    const prefix = parts.slice(0, idx).join('.')
+    const ancestor = getA2UIValueAtPath(model, prefix)
+    if (ancestor !== undefined && !isPlainA2UIRecord(ancestor)) {
+      return `dataModel.${prefix}: Ancestor of bindPath "${bp}" in dataModel must be a plain object`
+    }
+  }
+  return null
+}
+
+function checkDataModelBindPathCompatibility(
+  model: A2UIDataModel | undefined,
+  bindPaths: readonly string[]
+): string | null {
+  if (!model) return null
+  for (const bp of bindPaths) {
+    const err = checkSingleBindPathInDataModel(model, bp)
+    if (err) return err
+  }
+  return null
+}
+
 export function parseA2UISurfacePayload(
   raw: unknown
 ): { ok: true; data: A2UISurfacePayload } | { ok: false; reason: string } {
@@ -441,6 +469,8 @@ export function parseA2UISurfacePayload(
     }
   }
   const rawDataModel = raw.dataModel as A2UIDataModel | undefined
+  const compatErr = checkDataModelBindPathCompatibility(rawDataModel, state.bindPaths)
+  if (compatErr) return { ok: false, reason: compatErr }
   for (const ref of state.visibleWhenRefs) {
     if (!isA2UIPathResolvableInSurface(ref.path, state.bindPaths, rawDataModel)) {
       return {

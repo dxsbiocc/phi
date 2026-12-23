@@ -26,6 +26,7 @@ import type {
 import { getUiLocale, useUiLanguage } from '../../../../lib/i18n'
 import {
   formatA2UIFieldError,
+  sanitizeAllowedA2UIStringList,
   sortA2UISelectableRows,
   type A2UIFieldError
 } from '../../lib/a2uiModel'
@@ -273,12 +274,10 @@ function useSelectableTableController(
   const [direction, setDirection] = useState<TableSortDirection>('asc')
   const sortKey =
     rawSortKey && node.columns.some((col) => col.key === rawSortKey) ? rawSortKey : null
-  const selectedIds = useMemo(() => {
-    if (!Array.isArray(value)) return []
-    const validIds = new Set(node.rows.map((r) => r.id))
-    const deduped = Array.from(new Set(value.map(String).filter((id) => validIds.has(id))))
-    return node.maxSelect !== undefined ? deduped.slice(0, node.maxSelect) : deduped
-  }, [node.maxSelect, node.rows, value])
+  const selectedIds = useMemo(
+    () => sanitizeAllowedA2UIStringList(value, new Set(node.rows.map((r) => r.id)), node.maxSelect),
+    [node.maxSelect, node.rows, value]
+  )
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
   const sortedRows = useMemo(
     () => (sortKey ? sortSelectableRows(node.rows, sortKey, direction) : node.rows),

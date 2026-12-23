@@ -66,11 +66,24 @@ function sanitizePlainPreview(value: unknown, maxLen = 180): string {
     .slice(0, maxLen)
 }
 
+function summarizeTableColumnsPreview(rec: Record<string, unknown>): string {
+  if (!Array.isArray(rec.columns)) return ''
+  const colLabels = rec.columns
+    .slice(0, 6)
+    .map((col) => (isRecord(col) ? sanitizePlainPreview(col.label ?? col.key, 32) : ''))
+    .filter((item) => item.length > 0)
+  if (colLabels.length === 0) return sanitizePlainPreview(rec.bindPath, 80)
+  const prefix = sanitizePlainPreview(rec.bindPath, 48)
+  return prefix ? `${prefix} (${colLabels.join(', ')})` : colLabels.join(', ')
+}
+
 function extractDegradedNodeLabel(rec: Record<string, unknown>): string {
+  if (rec.type === 'Button') return ''
   return (
     sanitizePlainPreview(rec.label, 100) ||
     sanitizePlainPreview(rec.title, 100) ||
-    sanitizePlainPreview(rec.text, 140)
+    sanitizePlainPreview(rec.text, 140) ||
+    summarizeTableColumnsPreview(rec)
   )
 }
 

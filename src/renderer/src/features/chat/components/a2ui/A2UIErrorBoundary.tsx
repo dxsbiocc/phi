@@ -105,9 +105,40 @@ function useDegradedFallbackController(
   }
 }
 
+function resolveDegradedFallbackKind(
+  reason: string | undefined
+): 'render_error' | 'validation_error' | undefined {
+  if (!reason) return undefined
+  return reason.startsWith('render_error:') ? 'render_error' : 'validation_error'
+}
+
+function DegradedFallbackActions({
+  submitting,
+  canSubmit,
+  onCancel,
+  onSubmit
+}: {
+  submitting: boolean
+  canSubmit: boolean
+  onCancel: () => void
+  onSubmit: () => void
+}): React.JSX.Element {
+  return (
+    <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1 }}>
+      <Button size="small" variant="text" disabled={submitting} onClick={onCancel}>
+        {chatCopy.cancel}
+      </Button>
+      <Button size="small" variant="contained" disabled={!canSubmit} onClick={onSubmit}>
+        {chatCopy.submit}
+      </Button>
+    </Box>
+  )
+}
+
 export function A2UIDegradedFallbackCard({
   requestId,
   rawPayload,
+  reason,
   onRespond
 }: {
   requestId: string
@@ -118,12 +149,23 @@ export function A2UIDegradedFallbackCard({
   useUiLanguage()
   const ctrl = useDegradedFallbackController(requestId, onRespond)
   const summary = summarizeDegradedA2UIPayload(rawPayload)
+  const onInputKeyDown = (event: React.KeyboardEvent): void => {
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      event.key === 'Enter' &&
+      !event.nativeEvent.isComposing
+    ) {
+      event.preventDefault()
+      ctrl.submitFallback()
+    }
+  }
 
   return (
     <Paper
       variant="outlined"
       role="alert"
       data-testid="phi-a2ui-degraded-fallback"
+      data-phi-a2ui-fallback-kind={resolveDegradedFallbackKind(reason)}
       aria-label={chatCopy.awaitingUserInput}
       sx={FALLBACK_PAPER_SX}
     >
@@ -155,6 +197,7 @@ export function A2UIDegradedFallbackCard({
           placeholder={chatCopy.a2uiFallbackInputPlaceholder}
           value={ctrl.text}
           onChange={(event) => ctrl.updateText(event.target.value)}
+          onKeyDown={onInputKeyDown}
           slotProps={{
             htmlInput: {
               'aria-label': chatCopy.a2uiFallbackInputPlaceholder,
@@ -162,24 +205,12 @@ export function A2UIDegradedFallbackCard({
             }
           }}
         />
-        <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1 }}>
-          <Button
-            size="small"
-            variant="text"
-            disabled={ctrl.submitting}
-            onClick={ctrl.cancelFallback}
-          >
-            {chatCopy.cancel}
-          </Button>
-          <Button
-            size="small"
-            variant="contained"
-            disabled={!ctrl.canSubmit}
-            onClick={ctrl.submitFallback}
-          >
-            {chatCopy.submit}
-          </Button>
-        </Box>
+        <DegradedFallbackActions
+          submitting={ctrl.submitting}
+          canSubmit={ctrl.canSubmit}
+          onCancel={ctrl.cancelFallback}
+          onSubmit={ctrl.submitFallback}
+        />
       </Stack>
     </Paper>
   )

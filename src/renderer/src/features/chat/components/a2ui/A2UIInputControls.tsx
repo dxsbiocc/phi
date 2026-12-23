@@ -28,7 +28,13 @@ import type {
 } from '../../../../../../shared/a2uiTypes'
 import { A2UI_MAX_USER_INPUT_LENGTH } from '../../../../../../shared/kernel-protocol/a2ui-guards'
 import { useUiLanguage } from '../../../../lib/i18n'
-import { formatA2UIFieldError, sanitizeSliderValue, type A2UIFieldError } from '../../lib/a2uiModel'
+import {
+  formatA2UIFieldError,
+  sanitizeAllowedA2UIStringList,
+  sanitizeSelectA2UIValue,
+  sanitizeSliderValue,
+  type A2UIFieldError
+} from '../../lib/a2uiModel'
 import { chatCopy } from '../../lib/chatCopy'
 
 export type A2UIRenderMode = 'interactive' | 'readonly'
@@ -245,8 +251,7 @@ export function A2UISelectControl({
 }): React.JSX.Element {
   useUiLanguage()
   const errorText = formatA2UIFieldError(error)
-  const rawStr = typeof value === 'string' ? value : ''
-  const selected = node.options.some((opt) => opt.value === rawStr) ? rawStr : ''
+  const selected = sanitizeSelectA2UIValue(node, value)
 
   if (node.presentation === 'radio') {
     return (
@@ -313,10 +318,10 @@ export function A2UICheckboxGroupControl({
 }): React.JSX.Element {
   useUiLanguage()
   const errorText = formatA2UIFieldError(error)
-  const validSet = new Set(node.options.map((opt) => opt.value))
-  const selected = Array.isArray(value)
-    ? Array.from(new Set(value.map(String).filter((item) => validSet.has(item))))
-    : []
+  const selected = sanitizeAllowedA2UIStringList(
+    value,
+    new Set(node.options.map((opt) => opt.value))
+  )
 
   const toggleOption = (optValue: string): void => {
     const next = selected.includes(optValue)

@@ -35,7 +35,8 @@ export {
   canonicalizeA2UIZero,
   parseExplicitA2UINumericInput,
   sanitizeA2UISliderValue,
-  sanitizeAllowedA2UIStringList
+  sanitizeAllowedA2UIStringList,
+  sanitizeSelectA2UIValue
 }
 
 export type A2UIFieldError =
@@ -63,7 +64,7 @@ export type A2UIFooterSubmitState = {
 export type A2UIHostVerifiedSubmission =
   | { status: 'cancelled' }
   | { status: 'invalid'; reason: string }
-  | { status: 'fallback'; actionId: 'fallback_submit'; actionLabel?: string; fallbackText: string }
+  | { status: 'fallback'; actionId: 'fallback_submit'; fallbackText: string }
   | {
       status: 'submitted'
       actionId: string
@@ -486,7 +487,6 @@ export function verifyAndCanonicalizeA2UIHostSubmission(
     return {
       status: 'fallback',
       actionId: 'fallback_submit',
-      ...(a2uiResult.actionLabel ? { actionLabel: a2uiResult.actionLabel } : {}),
       fallbackText: cleanedFallback
     }
   }
@@ -498,7 +498,7 @@ export function verifyAndCanonicalizeA2UIHostSubmission(
   const gate = checkHostButtonAndValidity(surface, mergedModel, a2uiResult.actionId)
   if (!gate.ok) return { status: 'invalid', reason: gate.reason }
   const canonical = buildA2UISubmissionPayload(surface, mergedModel)
-  const actionLabel = gate.matched ? gate.matched.node.label : a2uiResult.actionLabel?.trim()
+  const actionLabel = gate.matched?.node.label
   return {
     status: 'submitted',
     actionId: a2uiResult.actionId,

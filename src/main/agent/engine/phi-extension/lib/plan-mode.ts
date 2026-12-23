@@ -102,7 +102,7 @@ function textParts(message: Record<string, unknown>): string[] {
 function sanitizePlanReviewText(text: string): string {
   return text
     .replace(OMP_SCOUT_SUBAGENT_PHRASE, 'read-only inspection tools (`read`, `glob`, `grep`)')
-    .replace(OMP_STANDALONE_ASK_TOOL, '`ask_user_question`')
+    .replace(OMP_STANDALONE_ASK_TOOL, '`ask_user_question` / `ask_user_form`')
     .replace(OMP_BUILDING_TREE_BULLET, '')
     .replace(OMP_DOCS_CHANGELOG_BULLET, '')
 }

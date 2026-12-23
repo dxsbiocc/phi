@@ -251,13 +251,9 @@ export class SessionRunnerRegistry {
     state: RunApprovalState | undefined
   ): SessionManifestPatch | undefined {
     if (this.activeRuns.get(parent.sessionId) !== parent || parent.signal.aborted) return undefined
-    const pending = state ? state.pending.size + state.mainPending.size > 0 : false
-    const awaitingInput = (this.pendingInputs.get(parent)?.size ?? 0) > 0
-    parent.status = pending ? 'needs_approval' : awaitingInput ? 'needs_input' : 'running'
-    return {
-      status: parent.status,
-      unreadKind: pending ? 'approval' : awaitingInput ? 'input' : null
-    }
+    const patch = this.computeWaitManifestPatch(parent, state)
+    parent.status = patch.status
+    return patch
   }
   private applyApprovalState(parent: SessionRun, state: RunApprovalState): void {
     const previousStatus = parent.status
@@ -844,11 +840,14 @@ export class SessionRunnerRegistry {
     )
   }
 
-  private computeWaitManifestPatch(run: SessionRun): {
+  private computeWaitManifestPatch(
+    run: SessionRun,
+    explicitApprovalState?: RunApprovalState
+  ): {
     status: 'needs_approval' | 'needs_input' | 'running'
     unreadKind: 'approval' | 'input' | null
   } {
-    const approvalState = this.approvalStates.get(run)
+    const approvalState = explicitApprovalState ?? this.approvalStates.get(run)
     const hasPendingApprovals = Boolean(
       approvalState && approvalState.pending.size + approvalState.mainPending.size > 0
     )

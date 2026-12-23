@@ -30,6 +30,7 @@ import {
   agentRunRefFrom,
   agentTaskFromArgs,
   browserSafeAssistantMessage,
+  browserSafeAssistantMessageUpdate,
   browserToolResultForEvent,
   detailsKind,
   extractToolText,
@@ -541,7 +542,7 @@ function persistAssistantMessageUpdate(
   summary: PhiAgentEvent
 ): Record<string, unknown> {
   if (!isPhiEventType(summary, 'message_update') || summary.message.role !== 'assistant') {
-    return withRunId(run, summary)
+    return withRunId(run, browserSafeAssistantMessageUpdate(summary))
   }
   const ame = summary.assistantMessageEvent
   if (ame?.type === 'thinking_delta' && typeof ame.delta === 'string') {
@@ -554,7 +555,7 @@ function persistAssistantMessageUpdate(
       run.thinkingBlocks.set(contentIndex, prev === undefined ? ame.delta : `${prev}${ame.delta}`)
     }
   }
-  return withRunId(run, summary)
+  return withRunId(run, browserSafeAssistantMessageUpdate(summary))
 }
 
 function persistAssistantMessageEvent(

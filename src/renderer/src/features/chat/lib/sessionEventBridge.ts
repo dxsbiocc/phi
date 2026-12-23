@@ -25,8 +25,8 @@ import {
   clearPendingUserInteractions,
   pendingApprovalsBySession,
   pendingUserInteractionsBySession,
-  reconcileRuntimeAfterPendingRequestSettled,
   reconcileRuntimeStateWithPendingRequests,
+  reconcileSettledPendingRequestKeys,
   removePendingApproval,
   removePendingUserInteraction,
   sessionAgentEventStates,
@@ -558,12 +558,11 @@ export function handleToolApprovalRequest(
       const approvalStateKey = sessionStateKeyFromToolApproval(event, state.activeSessionGeneration)
       if (approvalStateKey) {
         const shown = addPendingApproval(approvalStateKey, event)
-        const nextRuntimeState = {
+        const nextRuntimeState = reconcileRuntimeStateWithPendingRequests(approvalStateKey, {
           ...(sessionRuntimeStates.get(approvalStateKey) ?? idleSessionRuntimeState()),
-          status: 'needs_approval' as const,
-          unreadKind: 'approval' as const,
+          status: 'running',
           currentRunId: event.runId
-        }
+        })
         state.storeSessionRuntimeState(approvalStateKey, nextRuntimeState)
         if (approvalStateKey === state.activeAgentEventStateKey) {
           state.setPendingApproval(shown)
@@ -592,26 +591,21 @@ export function handleToolApprovalCancelled(
 ): void {
   deps.cancelTrustedOverlay('approval', requestId)
   const state = deps.store.getState()
-  if (requestId) {
-    const affectedKeys = removePendingApproval(requestId)
-    for (const key of affectedKeys) {
-      const reconciled = reconcileRuntimeAfterPendingRequestSettled(
-        key,
-        sessionRuntimeStates.get(key),
-        'cancelled'
-      )
-      if (reconciled) {
-        state.storeSessionRuntimeState(key, reconciled)
-        if (key === state.activeAgentEventStateKey) state.setActiveSessionRuntimeState(reconciled)
-      }
+  const affectedKeys = requestId ? removePendingApproval(requestId) : clearPendingApprovals()
+  reconcileSettledPendingRequestKeys(
+    affectedKeys,
+    'cancelled',
+    sessionRuntimeStates,
+    (key, reconciled) => {
+      state.storeSessionRuntimeState(key, reconciled)
+      if (key === state.activeAgentEventStateKey) state.setActiveSessionRuntimeState(reconciled)
     }
-    if (!state.pendingApproval || state.pendingApproval.requestId === requestId) {
-      const activeKey = state.activeAgentEventStateKey
-      state.setPendingApproval((activeKey && pendingApprovalsBySession.get(activeKey)) || null)
-    }
-  } else {
-    clearPendingApprovals()
+  )
+  if (!requestId) {
     state.setPendingApproval(null)
+  } else if (!state.pendingApproval || state.pendingApproval.requestId === requestId) {
+    const activeKey = state.activeAgentEventStateKey
+    state.setPendingApproval((activeKey && pendingApprovalsBySession.get(activeKey)) || null)
   }
   state.scheduleSessionRefresh()
 }
@@ -637,12 +631,11 @@ export function handleAgentUserInteractionRequest(
       )
       if (interactionStateKey) {
         const shown = addPendingUserInteraction(interactionStateKey, event)
-        const nextRuntimeState = {
+        const nextRuntimeState = reconcileRuntimeStateWithPendingRequests(interactionStateKey, {
           ...(sessionRuntimeStates.get(interactionStateKey) ?? idleSessionRuntimeState()),
-          status: 'needs_input' as const,
-          unreadKind: 'input' as const,
+          status: 'running',
           currentRunId: event.runId
-        }
+        })
         state.storeSessionRuntimeState(interactionStateKey, nextRuntimeState)
         if (interactionStateKey === state.activeAgentEventStateKey) {
           state.setPendingUserInteraction(shown)
@@ -671,28 +664,28 @@ export function handleAgentUserInteractionCancelled(
 ): void {
   deps.cancelTrustedOverlay('interaction', requestId)
   const state = deps.store.getState()
-  if (requestId) {
-    const affectedKeys = removePendingUserInteraction(requestId)
-    for (const key of affectedKeys) {
-      const reconciled = reconcileRuntimeAfterPendingRequestSettled(
-        key,
-        sessionRuntimeStates.get(key),
-        'cancelled'
-      )
-      if (reconciled) {
-        state.storeSessionRuntimeState(key, reconciled)
-        if (key === state.activeAgentEventStateKey) state.setActiveSessionRuntimeState(reconciled)
-      }
+  const affectedKeys = requestId
+    ? removePendingUserInteraction(requestId)
+    : clearPendingUserInteractions()
+  reconcileSettledPendingRequestKeys(
+    affectedKeys,
+    'cancelled',
+    sessionRuntimeStates,
+    (key, reconciled) => {
+      state.storeSessionRuntimeState(key, reconciled)
+      if (key === state.activeAgentEventStateKey) state.setActiveSessionRuntimeState(reconciled)
     }
-    if (!state.pendingUserInteraction || state.pendingUserInteraction.requestId === requestId) {
-      const activeKey = state.activeAgentEventStateKey
-      state.setPendingUserInteraction(
-        (activeKey && pendingUserInteractionsBySession.get(activeKey)) || null
-      )
-    }
-  } else {
-    clearPendingUserInteractions()
+  )
+  if (!requestId) {
     state.setPendingUserInteraction(null)
+  } else if (
+    !state.pendingUserInteraction ||
+    state.pendingUserInteraction.requestId === requestId
+  ) {
+    const activeKey = state.activeAgentEventStateKey
+    state.setPendingUserInteraction(
+      (activeKey && pendingUserInteractionsBySession.get(activeKey)) || null
+    )
   }
   state.scheduleSessionRefresh()
 }

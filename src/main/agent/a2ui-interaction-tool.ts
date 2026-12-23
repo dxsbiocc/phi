@@ -239,7 +239,7 @@ function formatSubmittedEnvelope(
   globalNote?: string
 ): string {
   const header = `form=${JSON.stringify(surface.title)} action=${JSON.stringify(submission.actionId)}${
-    submission.actionLabel ? ` (${submission.actionLabel})` : ''
+    submission.actionLabel ? ` (${JSON.stringify(submission.actionLabel)})` : ''
   }`
   const parts: string[] = [FORM_ENVELOPE_PREFIX, `${header}.`]
   if (submission.entries.length > 0) {
@@ -379,7 +379,6 @@ export function buildAskUserFormCustomTool(
         if (verified.status === 'fallback') {
           const receipt = buildValidatedReceipt(parsed.data, {
             actionId: verified.actionId,
-            actionLabel: verified.actionLabel,
             entries: [],
             fallbackText: verified.fallbackText
           })

@@ -291,6 +291,27 @@ function a2uiSurfaceField(value: unknown): A2UISurfacePayload | undefined {
   return parsed.success ? parsed.data : undefined
 }
 
+function assertValidInteractionExclusivity(
+  record: Record<string, unknown>,
+  runtimeSessionId: string | undefined,
+  questions: readonly AgentUserInteractionQuestion[],
+  a2ui: A2UISurfacePayload | undefined
+): asserts runtimeSessionId is string {
+  if (record.a2ui !== undefined && !a2ui) {
+    throw new Error('Invalid A2UI interaction request')
+  }
+  const hasRawQuestions = Array.isArray(record.questions) && record.questions.length > 0
+  if (
+    a2ui &&
+    (hasRawQuestions || record.missingTool !== undefined || record.mcpAuth !== undefined)
+  ) {
+    throw new Error('Ambiguous user interaction request: A2UI cannot be combined with questions')
+  }
+  if (!runtimeSessionId || (questions.length === 0 && !a2ui)) {
+    throw new Error('Invalid user interaction request')
+  }
+}
+
 function parseInteractionRequest<Window>(
   params: unknown,
   deps: AgentInteractionRequestDeps<Window>
@@ -299,12 +320,7 @@ function parseInteractionRequest<Window>(
   const runtimeSessionId = deps.fields.optionalStringField(record, 'runtimeSessionId')
   const questions = interactionQuestionsField(record.questions, deps)
   const a2ui = a2uiSurfaceField(record.a2ui)
-  if (record.a2ui !== undefined && !a2ui) {
-    throw new Error('Invalid A2UI interaction request')
-  }
-  if (!runtimeSessionId || (questions.length === 0 && !a2ui)) {
-    throw new Error('Invalid user interaction request')
-  }
+  assertValidInteractionExclusivity(record, runtimeSessionId, questions, a2ui)
   const missingTool = missingToolField(record.missingTool, runtimeSessionId, deps)
   if (record.missingTool !== undefined && !missingTool) {
     throw new Error('Invalid missing tool interaction request')

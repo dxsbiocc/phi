@@ -161,7 +161,8 @@ import {
   sessionAgentEventStates,
   sessionRuntimeStates,
   isSessionAgentEventHistoryComplete,
-  cacheSessionAgentEventState
+  cacheSessionAgentEventState,
+  clearPendingRequestsForSession
 } from './stores/sessionStore'
 import { getRendererApi } from './lib/rendererApi'
 import { useWindowFullscreen } from './lib/useWindowFullscreen'
@@ -406,8 +407,10 @@ function App(): React.JSX.Element {
     activeSessionPath
   )
 
-  // Stopping a run clears both interaction channels at once; the setters are stable.
+  // Stopping a run clears the active session's scoped queues, A2UI drafts, and visible banners.
   const clearPendingInteractions = useCallback((): void => {
+    const activeKey = useSessionStore.getState().activeAgentEventStateKey
+    if (activeKey) clearPendingRequestsForSession(activeKey)
     setPendingApproval(null)
     setPendingUserInteraction(null)
   }, [setPendingApproval, setPendingUserInteraction])

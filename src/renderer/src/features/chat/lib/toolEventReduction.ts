@@ -111,7 +111,9 @@ export function startExistingToolItem(
   event: AgentEventSummary
 ): Extract<ChatItem, { role: 'tool' }> {
   const base = clearStreamingToolArgs(existing)
-  const needsArgsBackfill = event.args !== undefined && (!base.argsJson || base.argsJson === '{}')
+  const forceSanitizedArgs = base.toolName === 'ask_user_form' || base.toolName === 'browser'
+  const needsArgsBackfill =
+    event.args !== undefined && (!base.argsJson || base.argsJson === '{}' || forceSanitizedArgs)
   if (!needsArgsBackfill) return { ...base, status: 'running' }
   return {
     ...base,

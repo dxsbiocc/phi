@@ -137,17 +137,18 @@ function sanitizeInteractionResponse(
     typeof response === 'object' && response !== null && !Array.isArray(response)
       ? (response as Record<string, unknown>)
       : {}
-  const answers = Array.isArray(safeObj.answers)
-    ? safeObj.answers
-        .slice(0, MAX_IPC_ANSWERS)
-        .map(sanitizeInteractionAnswer)
-        .filter((item): item is AgentUserInteractionAnswer => item !== null)
-    : []
+  const cancelled = Boolean(cancelledArg || safeObj.cancelled === true)
+  const answers =
+    !cancelled && Array.isArray(safeObj.answers)
+      ? safeObj.answers
+          .slice(0, MAX_IPC_ANSWERS)
+          .map(sanitizeInteractionAnswer)
+          .filter((item): item is AgentUserInteractionAnswer => item !== null)
+      : []
   const parsedA2ui =
-    safeObj.a2uiResult !== undefined
+    !cancelled && safeObj.a2uiResult !== undefined
       ? a2uiInteractionResultSchema.safeParse(safeObj.a2uiResult)
       : undefined
-  const cancelled = Boolean(cancelledArg || safeObj.cancelled === true)
   const globalNote = sanitizeBoundedIpcString(safeObj.globalNote, MAX_IPC_NOTE_LENGTH)
   const error = sanitizeBoundedIpcString(safeObj.error, MAX_IPC_ERROR_LENGTH)
   return {
