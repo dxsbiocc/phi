@@ -2806,3 +2806,72 @@ test('Tab or ArrowRight on an empty input accepts the suggested next action as r
   assert.equal(suggestedNextActionToAccept({ ...tab, isComposing: true }, '', 'x'), null)
   assert.equal(suggestedNextActionToAccept({ ...arrowRight, isComposing: true }, '', 'x'), null)
 })
+
+test('interrupted processing fold shows an inline warning icon and omits the duplicate interrupted notice row', () => {
+  const interruptedMarkup = renderChat([
+    { id: 'user-1', role: 'user', content: '跑长时间分析' },
+    {
+      id: 'run-1-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-1',
+      createdAt: '2026-12-22T00:00:00.000Z'
+    },
+    {
+      id: 'tool-1',
+      role: 'tool',
+      toolName: 'bash',
+      argsPreview: 'Rscript analyze.R',
+      argsJson: '{"cmd":"Rscript analyze.R"}',
+      output: 'aborted',
+      status: 'error',
+      createdAt: '2026-12-22T00:00:01.000Z'
+    },
+    {
+      id: 'run-1-end',
+      role: 'run',
+      event: 'interrupted',
+      runId: 'run-1',
+      createdAt: '2026-12-22T00:11:13.000Z',
+      durationMs: 673_000
+    },
+    {
+      id: 'notice-interrupted',
+      role: 'warning',
+      noticeKind: 'run_interrupted',
+      content: '运行已中断。',
+      createdAt: '2026-12-22T00:11:13.000Z'
+    }
+  ])
+
+  const iconAt = interruptedMarkup.indexOf('data-phi-processing-status-icon="interrupted"')
+  const summaryAt = interruptedMarkup.indexOf('已中断，总共用时 11 分钟 13 秒')
+  const chevronAt = interruptedMarkup.indexOf('data-phi-outer-fold-chevron="true"')
+  assert.ok(iconAt >= 0 && iconAt < summaryAt && summaryAt < chevronAt)
+  assert.doesNotMatch(interruptedMarkup, /data-notice-level="warning"/)
+  assert.doesNotMatch(interruptedMarkup, /运行已中断/)
+
+  // Completed turns keep no warning icon, and run_failed turns still show their actionable error card.
+  const failedMarkup = renderChat([
+    { id: 'user-2', role: 'user', content: '查一下' },
+    {
+      id: 'run-2-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-2',
+      createdAt: '2026-12-22T00:00:00.000Z'
+    },
+    {
+      id: 'run-2-failed',
+      role: 'run',
+      event: 'failed',
+      runId: 'run-2',
+      createdAt: '2026-12-22T00:00:04.000Z',
+      durationMs: 4_000
+    },
+    { id: 'error-2', role: 'error', content: 'Provider failed', runId: 'run-2' }
+  ])
+  assert.match(failedMarkup, /data-phi-processing-status-icon="interrupted"/)
+  assert.match(failedMarkup, /已中断，总共用时 4 秒/)
+  assert.match(failedMarkup, /data-notice-level="error"/)
+})

@@ -64,15 +64,21 @@ function isTerminalRunFailureItem(message: ChatItem): boolean {
   )
 }
 
+function isInterruptedNotice(message: ChatItem): message is ChatMessage & { role: 'warning' } {
+  return message.role === 'warning' && message.noticeKind === 'run_interrupted'
+}
+
 /**
  * A run that ends with `run_completed` stays successful even when the turn contains an error card,
- * such as a denied tool approval. Without a completed terminal event, an error card still means the
- * run was lost mid-flight.
+ * such as a denied tool approval. Without a completed terminal event, an error card or
+ * `run_interrupted` notice still means the run was lost mid-flight.
  */
 function turnItemsIndicateRunFailure(items: ChatItem[]): boolean {
   if (items.some(isTerminalRunFailureItem)) return true
-  const hasRunErrorCard = items.some((item) => item.role === 'error' && !isApprovalNotice(item))
-  if (!hasRunErrorCard) return false
+  const hasRunFailureSignal = items.some(
+    (item) => (item.role === 'error' && !isApprovalNotice(item)) || isInterruptedNotice(item)
+  )
+  if (!hasRunFailureSignal) return false
   return !items.some((item) => isTerminalRunLifecycleItem(item) && item.event === 'completed')
 }
 
@@ -306,13 +312,15 @@ export function groupMessages(
     const runFailed = turnItemsIndicateRunFailure(turnItems)
     const lastProcessingIndex = turnItems.findLastIndex(isProcessingArtifact)
     if (lastProcessingIndex < 0) {
+      let foldedInterruptedNotices: Array<ChatMessage & { role: 'warning' }> = []
       if (runStartedAtMs !== undefined) {
         const visibleItems = turnItems.filter(isVisibleChatItem)
         if (visibleItems.length > 0 || groups.length > 0) {
+          foldedInterruptedNotices = runFailed ? visibleItems.filter(isInterruptedNotice) : []
           groups.push({
             kind: 'processing-group',
-            key: processingGroupKey(turnItems, []),
-            items: [],
+            key: processingGroupKey(turnItems, foldedInterruptedNotices),
+            items: foldedInterruptedNotices,
             ...(runFailed ? { failed: true } : {}),
             ...(runSettled ? { settled: true } : {}),
             startedAtMs: runStartedAtMs,
@@ -324,7 +332,10 @@ export function groupMessages(
       groups.push(
         ...turnItems
           .filter(
-            (item): item is VisibleChatItem => isVisibleChatItem(item) && !isTurnTailFileItem(item)
+            (item): item is VisibleChatItem =>
+              isVisibleChatItem(item) &&
+              !isTurnTailFileItem(item) &&
+              !foldedInterruptedNotices.some((notice) => notice === item)
           )
           .map((item) => ({ kind: 'single' as const, key: item.id, item }))
       )
@@ -355,11 +366,13 @@ export function groupMessages(
           .filter(
             (item): item is VisibleChatItem => isVisibleChatItem(item) && !isTurnTailFileItem(item)
           )
-    // A background run's finish notice is part of the work, not of the answer: fold it with the run
-    // even when it lands after the last tool call (for example while agent_wait is still open).
+    // Fold background run finish notices and redundant run_interrupted notices into the turn's
+    // processing group — the fold header already shows the interrupted icon and summary.
     const foldedNotices = keepStreamingTextInProcessing
       ? []
-      : trailingItems.filter(isBackgroundNotice)
+      : trailingItems.filter(
+          (item) => isBackgroundNotice(item) || (runFailed && isInterruptedNotice(item))
+        )
     const answerItems = trailingItems.filter(
       (item) => !foldedNotices.some((notice) => notice === item)
     )

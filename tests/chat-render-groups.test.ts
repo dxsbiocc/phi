@@ -1452,3 +1452,123 @@ test('dequeued run excludes queue wait time from processing group start time', (
     12_000
   )
 })
+
+test('run_interrupted notice folds into the processing group instead of rendering a duplicate row', () => {
+  const withTool = groupMessages([
+    { id: 'user-1', role: 'user', content: '分析数据' },
+    {
+      id: 'run-1-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-1',
+      createdAt: '2026-12-22T00:00:00.000Z'
+    },
+    {
+      id: 'tool-1',
+      role: 'tool',
+      toolName: 'bash',
+      argsPreview: 'sleep 120',
+      argsJson: '{}',
+      output: 'aborted',
+      status: 'error'
+    },
+    {
+      id: 'run-1-end',
+      role: 'run',
+      event: 'interrupted',
+      runId: 'run-1',
+      createdAt: '2026-12-22T00:11:13.000Z',
+      durationMs: 673_000
+    },
+    {
+      id: 'notice-interrupted',
+      role: 'warning',
+      noticeKind: 'run_interrupted',
+      content: '运行已中断。',
+      createdAt: '2026-12-22T00:11:13.000Z'
+    }
+  ])
+
+  assert.deepEqual(
+    withTool.map((group) => group.kind),
+    ['single', 'processing-group']
+  )
+  const foldWithTool = withTool[1]
+  assert.ok(foldWithTool?.kind === 'processing-group')
+  assert.equal(foldWithTool.failed, true)
+  assert.deepEqual(
+    foldWithTool.items.map((item) => item.id),
+    ['tool-1', 'notice-interrupted']
+  )
+
+  // Interrupted before any tool or thinking artifact still folds into the processing group.
+  const withoutTool = groupMessages([
+    { id: 'user-2', role: 'user', content: '立刻停止' },
+    {
+      id: 'run-2-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-2',
+      createdAt: '2026-12-22T00:00:00.000Z'
+    },
+    {
+      id: 'run-2-end',
+      role: 'run',
+      event: 'interrupted',
+      runId: 'run-2',
+      createdAt: '2026-12-22T00:00:03.000Z',
+      durationMs: 3_000
+    },
+    {
+      id: 'notice-interrupted-2',
+      role: 'warning',
+      noticeKind: 'run_interrupted',
+      content: '运行已中断。',
+      createdAt: '2026-12-22T00:00:03.000Z'
+    }
+  ])
+
+  assert.deepEqual(
+    withoutTool.map((group) => group.kind),
+    ['single', 'processing-group']
+  )
+  const foldWithoutTool = withoutTool[1]
+  assert.ok(foldWithoutTool?.kind === 'processing-group')
+  assert.equal(foldWithoutTool.failed, true)
+  assert.deepEqual(
+    foldWithoutTool.items.map((item) => item.id),
+    ['notice-interrupted-2']
+  )
+
+  // A bare run_interrupted notice without any processing group stays visible standalone.
+  const bareNotice = groupMessages([
+    {
+      id: 'notice-bare',
+      role: 'warning',
+      noticeKind: 'run_interrupted',
+      content: '运行已中断。'
+    }
+  ])
+  assert.deepEqual(
+    bareNotice.map((group) => ({ kind: group.kind, key: group.key })),
+    [{ kind: 'single', key: 'notice-bare' }]
+  )
+})
+
+test('sameRenderGroup detects settled transitions on processing-group', async () => {
+  const { sameRenderGroup } = await import('../src/renderer/src/lib/chatListMemo')
+  const items: ProcessingItem[] = []
+  const unsettled = {
+    kind: 'processing-group' as const,
+    key: 'processing-run-1',
+    items,
+    failed: true,
+    settled: false,
+    startedAtMs: 1000,
+    completedAtMs: 2000,
+    durationMs: 1000
+  }
+  const settled = { ...unsettled, settled: true }
+  assert.equal(sameRenderGroup(unsettled, { ...unsettled }), true)
+  assert.equal(sameRenderGroup(unsettled, settled), false)
+})

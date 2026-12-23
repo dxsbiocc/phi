@@ -182,6 +182,7 @@ function sameProcessingGroup(
 ): boolean {
   return (
     a.failed === b.failed &&
+    a.settled === b.settled &&
     a.startedAtMs === b.startedAtMs &&
     a.completedAtMs === b.completedAtMs &&
     a.durationMs === b.durationMs &&

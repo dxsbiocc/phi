@@ -35,6 +35,7 @@ import {
 
 const ChevronRightIcon = PhiIcons.action.back
 const ExpandLessIcon = PhiIcons.action.collapse
+const WarningIcon = PhiIcons.state.warning
 
 function sameItemsByReference<T>(a: T[], b: T[]): boolean {
   if (a === b) return true
@@ -264,6 +265,13 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
             ) : (
               <StatusIndicator status={status} />
             )}
+          </Box>
+        ) : failed ? (
+          <Box
+            data-phi-processing-status-icon="interrupted"
+            sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', color: 'warning.main' }}
+          >
+            <WarningIcon aria-hidden sx={{ fontSize: 16 }} />
           </Box>
         ) : null}
         <Typography component="span" variant="body2" noWrap sx={{ flex: '0 1 auto', minWidth: 0 }}>

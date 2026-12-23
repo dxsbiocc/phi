@@ -318,3 +318,28 @@ test('equivalent error deduplication does not swallow a plain provider error int
   assert.equal('providerError' in items[0], false)
   assert.equal('providerError' in items[1], false)
 })
+
+test('run_interrupted renders as a flat status line without a redundant nested collapsible notice', () => {
+  setUiLanguage('zh-CN')
+  const interrupted = chatItemFromPhiTimelineEvent({
+    type: 'run_interrupted',
+    eventId: 'int-1'
+  })
+  assert.ok(interrupted && 'content' in interrupted)
+  const html = render(interrupted as ChatMessage)
+  assert.match(html, /role="status"/)
+  assert.match(html, /运行已中断。/)
+  assert.doesNotMatch(html, /role="button"/)
+  assert.doesNotMatch(html, /aria-expanded/)
+
+  const restarted = chatItemFromPhiTimelineEvent({
+    type: 'run_interrupted',
+    eventId: 'int-2',
+    reason: 'app_restarted'
+  })
+  assert.ok(restarted && 'content' in restarted)
+  const restartedHtml = render(restarted as ChatMessage)
+  assert.match(restartedHtml, /role="status"/)
+  assert.match(restartedHtml, /应用重启/)
+  assert.doesNotMatch(restartedHtml, /role="button"/)
+})
