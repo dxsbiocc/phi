@@ -27,12 +27,12 @@ import { notifySearchSessionChanged, notifySearchSessionDeleted } from '../searc
 import {
   clearSessionManifestCache,
   evictDeletedSessionFromCaches,
-  invalidateSessionDirListCache,
   listSessionDirIds,
   listSessionIdsForCwd,
   prepareManifestWrite,
   readManifestFileEntry,
   readManifestFileIfMatches,
+  registerCreatedSessionInCaches,
   writeManifestFile
 } from './manifest-file'
 import { moveToTrashAndScheduleDelete } from './session-trash'
@@ -278,7 +278,7 @@ export function createPhiSession(input: CreatePhiSessionInput): PhiSessionRecord
   ensureDir(join(dir, ARTIFACTS_DIR))
   writeManifest(manifest)
   writeFileSync(join(dir, MESSAGES_FILE), '', { flag: 'wx', encoding: 'utf-8' })
-  invalidateSessionDirListCache()
+  registerCreatedSessionInCaches(getPhiSessionsDir(), sessionId, manifest.cwd)
   notifySearchSessionChanged(sessionId)
 
   return { sessionId, dir, manifest }

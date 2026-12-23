@@ -161,9 +161,7 @@ import {
   sessionAgentEventStates,
   sessionRuntimeStates,
   isSessionAgentEventHistoryComplete,
-  cacheSessionAgentEventState,
-  pendingApprovalsBySession,
-  removePendingApproval
+  cacheSessionAgentEventState
 } from './stores/sessionStore'
 import { getRendererApi } from './lib/rendererApi'
 import { useWindowFullscreen } from './lib/useWindowFullscreen'
@@ -238,8 +236,7 @@ import type {
   PromptTarget,
   Project,
   SessionSummary,
-  SkillSummary,
-  ToolApprovalResponseOptions
+  SkillSummary
 } from './types'
 
 const isMac = typeof window !== 'undefined' && window.platform === 'darwin'
@@ -408,26 +405,7 @@ function App(): React.JSX.Element {
     activePhiSessionId,
     activeSessionPath
   )
-  const handleRespondToolApproval = useCallback(
-    async (
-      requestId: string,
-      approved: boolean,
-      options?: ToolApprovalResponseOptions
-    ): Promise<void> => {
-      if (!options?.alwaysAllowInSession) {
-        await onRespondToolApproval(requestId, approved)
-        return
-      }
-      const activeKey = useSessionStore.getState().activeAgentEventStateKey
-      removePendingApproval(requestId)
-      setPendingApproval((activeKey && pendingApprovalsBySession.get(activeKey)) || null)
-      await getRendererApi().respondToolApproval(requestId, approved, options)
-      await refreshSessions()
-      const currentProjectId = useSessionStore.getState().activeProjectId
-      useSessionStore.getState().bumpProjectSessionRefresh(currentProjectId ?? undefined)
-    },
-    [onRespondToolApproval, refreshSessions, setPendingApproval]
-  )
+
   // Stopping a run clears both interaction channels at once; the setters are stable.
   const clearPendingInteractions = useCallback((): void => {
     setPendingApproval(null)
@@ -1952,8 +1930,7 @@ function App(): React.JSX.Element {
     showSettings: showSettingsWithoutGate,
     handleNotebookDraftChanged,
     handleNotebookFileChangedEvent,
-    resetJupyterRuntimeForCwdChange: resetAnalysisJupyterRuntimeForCwdChange,
-    workspaceSidebarMode
+    resetJupyterRuntimeForCwdChange: resetAnalysisJupyterRuntimeForCwdChange
   })
 
   useAppBootstrap({
@@ -2076,7 +2053,9 @@ function App(): React.JSX.Element {
           phiSessionId: current.phiSessionId,
           sessionPath: current.path
         })
-      bumpProjectSessionRefresh(targetProjectId ?? undefined)
+      if (targetProjectId) {
+        bumpProjectSessionRefresh(targetProjectId)
+      }
     },
     [applyCurrentSession, resetAnalysisJupyterRuntimeForCwdChange, bumpProjectSessionRefresh]
   )
@@ -4461,7 +4440,7 @@ function App(): React.JSX.Element {
             queuedPromptsPaused={queuedPromptsPaused}
             sendQueuedPromptDisabled={isSessionChanging || isBusy}
             onQueueDraggingChange={handleQueueDraggingChange}
-            onRespondApproval={handleRespondToolApproval}
+            onRespondApproval={onRespondToolApproval}
             onRespondUserInteraction={onRespondAgentUserInteraction}
             onReorderQueuedPrompt={reorderQueuedPrompt}
             onSendQueuedPrompt={onSendQueuedPrompt}
@@ -5272,7 +5251,7 @@ function App(): React.JSX.Element {
           onProjectsUpdated={onProjectsUpdated}
           onPromoteMemory={onPromoteMemoryToCapability}
           onOpenApprovalSession={onOpenApprovalSession}
-          onRespondToolApproval={handleRespondToolApproval}
+          onRespondToolApproval={onRespondToolApproval}
           themeMode={themeMode}
           setThemeMode={setThemeMode}
           themePalette={themePalette}

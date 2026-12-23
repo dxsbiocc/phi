@@ -59,18 +59,26 @@ const sessionMenuItemSx = {
   fontWeight: 500,
   '& svg': { flexShrink: 0, color: 'action.active' }
 } as const
+let cachedDateTimeLocale = ''
+let cachedDateTimeFormatter: Intl.DateTimeFormat | null = null
+
 function formatDateTime(value: string | number): string {
   const date = new Date(value)
   if (!Number.isFinite(date.getTime())) return navigationCopy.unknown
-  return date.toLocaleString(getUiLocale(), {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23'
-  })
+  const locale = getUiLocale()
+  if (!cachedDateTimeFormatter || cachedDateTimeLocale !== locale) {
+    cachedDateTimeLocale = locale
+    cachedDateTimeFormatter = new Intl.DateTimeFormat(locale, {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23'
+    })
+  }
+  return cachedDateTimeFormatter.format(date)
 }
 
 function formatElapsedTime(iso: string, nowMs = Date.now()): string {
@@ -173,6 +181,44 @@ function SessionHoverStatusText({
   return <Box sx={{ mt: 0.5, color: sessionStatusColor(session) }}>{text}</Box>
 }
 
+const SessionHoverDetails = memo(function SessionHoverDetails({
+  session,
+  nowMs
+}: {
+  session: SessionSummary
+  nowMs?: number
+}): React.JSX.Element {
+  return (
+    <Box data-phi-session-hover-details="true">
+      <Typography
+        data-phi-session-hover-title="true"
+        sx={{
+          fontSize: ROW_LABEL_FONT_SIZE,
+          fontWeight: 600,
+          overflowWrap: 'anywhere',
+          display: '-webkit-box',
+          WebkitBoxOrient: 'vertical',
+          WebkitLineClamp: 3,
+          overflow: 'hidden'
+        }}
+      >
+        {sessionTitle(session)}
+      </Typography>
+      <Box sx={{ mt: 1, fontSize: ROW_META_FONT_SIZE, color: 'text.secondary' }}>
+        <Box>
+          {navigationCopy.lastActivity}
+          {formatDateTime(sessionActivityTime(session) || NaN)}
+        </Box>
+        <Box>
+          {navigationCopy.created}
+          {formatDateTime(session.created)}
+        </Box>
+        <SessionHoverStatusText session={session} nowMs={nowMs} />
+      </Box>
+    </Box>
+  )
+})
+
 type SessionRowProps = {
   session: SessionSummary
   runtimeState?: SessionRuntimeState | null
@@ -241,7 +287,8 @@ function mergedSessionForDisplay({
   session,
   runtimeState
 }: Pick<SessionRowProps, 'session' | 'runtimeState'>): SessionSummary {
-  return runtimeState ? { ...session, ...runtimeState } : session
+  if (!runtimeState || sessionRuntimeStatesMatch(session, runtimeState)) return session
+  return { ...session, ...runtimeState }
 }
 
 function sessionRowPropsMatch(left: SessionRowProps, right: SessionRowProps): boolean {
@@ -366,33 +413,7 @@ export const SessionRow = memo(function SessionRow({
             contextHighlighted ? (
               ''
             ) : (
-              <Box data-phi-session-hover-details="true">
-                <Typography
-                  data-phi-session-hover-title="true"
-                  sx={{
-                    fontSize: ROW_LABEL_FONT_SIZE,
-                    fontWeight: 600,
-                    overflowWrap: 'anywhere',
-                    display: '-webkit-box',
-                    WebkitBoxOrient: 'vertical',
-                    WebkitLineClamp: 3,
-                    overflow: 'hidden'
-                  }}
-                >
-                  {sessionTitle(displaySession)}
-                </Typography>
-                <Box sx={{ mt: 1, fontSize: ROW_META_FONT_SIZE, color: 'text.secondary' }}>
-                  <Box>
-                    {navigationCopy.lastActivity}
-                    {formatDateTime(sessionActivityTime(displaySession) || NaN)}
-                  </Box>
-                  <Box>
-                    {navigationCopy.created}
-                    {formatDateTime(displaySession.created)}
-                  </Box>
-                  <SessionHoverStatusText session={displaySession} nowMs={nowMs} />
-                </Box>
-              </Box>
+              <SessionHoverDetails session={displaySession} nowMs={nowMs} />
             )
           }
           slotProps={{
@@ -409,11 +430,11 @@ export const SessionRow = memo(function SessionRow({
                 borderColor: 'divider',
                 boxShadow: (theme: Theme) => theme.customShadows?.dropdown ?? theme.shadows[4]
               }
-            },
+            }
           }}
         >
           <ListItemButton
-            {...(isDeleting ? undefined : dragHandleProps)}
+            {...dragHandleProps}
             disabled={isDeleting}
             selected={isActive}
             data-phi-session-row={isActive ? 'active' : 'inactive'}
@@ -611,98 +632,102 @@ export const SessionRow = memo(function SessionRow({
         </Box>
         ) : null}
       </Box>
-      <Menu
-        anchorEl={menuAnchor}
-        open={menuAnchor !== null}
-        onClose={closeMenu}
-        anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
-        transformOrigin={{ vertical: 'top', horizontal: 'left' }}
-        slotProps={{
-          paper: {
-            elevation: 0,
-            sx: {
-              width: 208,
-              borderRadius: 1.5,
-              boxShadow: (theme: Theme) => theme.customShadows.dropdown
+      {menuAnchor !== null ? (
+        <Menu
+          anchorEl={menuAnchor}
+          open
+          onClose={closeMenu}
+          anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
+          transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+          slotProps={{
+            paper: {
+              elevation: 0,
+              sx: {
+                width: 208,
+                borderRadius: 1.5,
+                boxShadow: (theme: Theme) => theme.customShadows.dropdown
+              }
             }
-          }
-        }}
-      >
-        {onTogglePin ? (
+          }}
+        >
+          {onTogglePin ? (
+            <MenuItem
+              sx={sessionMenuItemSx}
+              onClick={() => {
+                closeMenu()
+                onTogglePin()
+              }}
+            >
+              <GoPin aria-hidden size={18} />
+              {isPinned ? navigationCopy.unpinConversation : navigationCopy.pinConversation}
+            </MenuItem>
+          ) : null}
+          <MenuItem sx={sessionMenuItemSx} onClick={() => openRename()}>
+            <GoPencil aria-hidden size={18} />
+            {navigationCopy.rename}
+          </MenuItem>
           <MenuItem
             sx={sessionMenuItemSx}
+            disabled={exportDisabled}
+            title={
+              exportDisabled
+                ? navigationCopy.generateATitleAfterTheConversationFinishesRunning
+                : undefined
+            }
+            onClick={() => openRename(true)}
+          >
+            <TbSparkles aria-hidden size={18} />
+            {navigationCopy.generateTitleWithAI}
+          </MenuItem>
+          {session.phiSessionId && onExport && (
+            <MenuItem
+              disabled={exportDisabled}
+              title={exportDisabled ? navigationCopy.availableToExportAfterTheRunFinishes : undefined}
+              sx={sessionMenuItemSx}
+              onClick={() => {
+                closeMenu()
+                onExport()
+              }}
+            >
+              <GoDownload aria-hidden size={18} />
+              {navigationCopy.exportConversation}
+            </MenuItem>
+          )}
+          <Divider sx={{ mx: 1, my: 0.75 }} />
+          <MenuItem
+            sx={{
+              ...sessionMenuItemSx,
+              color: 'error.main',
+              '& svg': { flexShrink: 0, color: 'error.main' },
+              '&:hover': { bgcolor: (theme: Theme) => alpha(theme.palette.error.main, 0.08) }
+            }}
             onClick={() => {
               closeMenu()
-              onTogglePin()
+              onDelete()
             }}
           >
-            <GoPin aria-hidden size={18} />
-            {isPinned ? navigationCopy.unpinConversation : navigationCopy.pinConversation}
+            <GoTrash aria-hidden size={18} />
+            {navigationCopy.delete}
           </MenuItem>
-        ) : null}
-        <MenuItem sx={sessionMenuItemSx} onClick={() => openRename()}>
-          <GoPencil aria-hidden size={18} />
-          {navigationCopy.rename}
-        </MenuItem>
-        <MenuItem
-          sx={sessionMenuItemSx}
-          disabled={exportDisabled}
-          title={
+        </Menu>
+      ) : null}
+      {renameOpen ? (
+        <SessionRenamePanel
+          key={session.path}
+          open={renameOpen}
+          title={editingName}
+          onTitleChange={setEditingName}
+          onClose={() => setRenameOpen(false)}
+          onSave={commitRename}
+          onGenerateTitle={() => window.api.generateSessionTitle(session.path)}
+          autoGenerateOnOpen={generateTitleOnOpen}
+          generateTitleDisabledReason={
             exportDisabled
               ? navigationCopy.generateATitleAfterTheConversationFinishesRunning
               : undefined
           }
-          onClick={() => openRename(true)}
-        >
-          <TbSparkles aria-hidden size={18} />
-          {navigationCopy.generateTitleWithAI}
-        </MenuItem>
-        {session.phiSessionId && onExport && (
-          <MenuItem
-            disabled={exportDisabled}
-            title={exportDisabled ? navigationCopy.availableToExportAfterTheRunFinishes : undefined}
-            sx={sessionMenuItemSx}
-            onClick={() => {
-              closeMenu()
-              onExport()
-            }}
-          >
-            <GoDownload aria-hidden size={18} />
-            {navigationCopy.exportConversation}
-          </MenuItem>
-        )}
-        <Divider sx={{ mx: 1, my: 0.75 }} />
-        <MenuItem
-          sx={{
-            ...sessionMenuItemSx,
-            color: 'error.main',
-            '& svg': { flexShrink: 0, color: 'error.main' },
-            '&:hover': { bgcolor: (theme: Theme) => alpha(theme.palette.error.main, 0.08) }
-          }}
-          onClick={() => {
-            closeMenu()
-            onDelete()
-          }}
-        >
-          <GoTrash aria-hidden size={18} />
-          {navigationCopy.delete}
-        </MenuItem>
-      </Menu>
-      <SessionRenamePanel
-        key={session.path}
-        open={renameOpen}
-        title={editingName}
-        onTitleChange={setEditingName}
-        onClose={() => setRenameOpen(false)}
-        onSave={commitRename}
-        onGenerateTitle={() => window.api.generateSessionTitle(session.path)}
-        autoGenerateOnOpen={generateTitleOnOpen}
-        generateTitleDisabledReason={
-          exportDisabled
-            ? navigationCopy.generateATitleAfterTheConversationFinishesRunning
-            : undefined
-        }
-      />
+        />
+      ) : null}
     </>
   )
 }, sessionRowPropsMatch)

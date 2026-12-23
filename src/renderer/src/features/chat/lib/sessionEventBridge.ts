@@ -134,7 +134,7 @@ export type SessionEventBridgeDeps = {
   handleNotebookDraftChanged: (change: AnalysisNotebookDraftChange) => void
   handleNotebookFileChangedEvent: (change: AnalysisNotebookFileChange) => void
   resetJupyterRuntimeForCwdChange: () => void
-  workspaceSidebarMode: WorkspaceSidebarMode
+  workspaceSidebarMode?: WorkspaceSidebarMode
 }
 
 type ActiveSessionIdentity = {

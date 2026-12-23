@@ -218,3 +218,31 @@ test('rendererPerfDiagnostics measures sidebar IPC calls, cache hits, renders, a
   handle.reset()
   assert.equal(handle.snapshot().sidebarIpc.listProjectSessionsCalls, 0)
 })
+
+test('useSessionEventBridge does not tear down IPC subscriptions on workspaceSidebarMode changes', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { resolve } = await import('node:path')
+  const hookSource = readFileSync(
+    resolve(process.cwd(), 'src/renderer/src/features/chat/hooks/useSessionEventBridge.ts'),
+    'utf8'
+  )
+  assert.doesNotMatch(hookSource, /workspaceSidebarMode/)
+})
+
+test('sessionStore scoped refreshes isolate ordinary vs project sessions on rename and approval', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { resolve } = await import('node:path')
+  const storeSource = readFileSync(
+    resolve(process.cwd(), 'src/renderer/src/stores/sessionStore.ts'),
+    'utf8'
+  )
+  const appSource = readFileSync(resolve(process.cwd(), 'src/renderer/src/App.tsx'), 'utf8')
+
+  // App.tsx no longer duplicates handleRespondToolApproval
+  assert.doesNotMatch(appSource, /const handleRespondToolApproval =/)
+  // onRenameSession scopes refresh strictly to either the target project or ordinary sessions
+  assert.match(
+    storeSource,
+    /onRenameSession:[\s\S]{0,600}if \(targetProjectId\) \{\s*get\(\)\.bumpProjectSessionRefresh\(targetProjectId\)\s*\} else \{\s*await get\(\)\.refreshSessions\(\)\s*\}/
+  )
+})

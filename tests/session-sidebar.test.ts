@@ -286,14 +286,14 @@ test('project conversation delete uses the same confirmation gate as ordinary co
     resolve(process.cwd(), 'src/renderer/src/components/session-sidebar/ProjectRow.tsx'),
     'utf8'
   )
-  assert.match(projectRowSource, /onDelete=\{\(\) => onDeleteSession\(session, project\.id\)\}/)
+  assert.match(projectRowSource, /onDelete: \(\) => onDeleteSession\(session, project\.id\)/)
   assert.match(sidebarSource, /onDeleteSession=\{requestSessionDelete\}/)
   assert.match(sidebarSource, /trustedDialogs\.request\(SESSION_DELETE_OVERLAY_KEY/)
   assert.match(
     sidebarSource,
     /onConfirmSessionDelete=\{\(\) => \{\s*if \(deleteTarget\) onDeleteSession/
   )
-  assert.match(projectRowSource, /onSelect=\{\(\) => onSelectSession\(session.path, project.id\)\}/)
+  assert.match(projectRowSource, /onSelect: \(\) => onSelectSession\(session\.path, project\.id\)/)
   assert.match(sidebarSource, /onSelectSession=\{selectProjectSession\}/)
 })
 

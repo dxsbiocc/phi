@@ -356,6 +356,50 @@ export function invalidateSessionDirListCache(): void {
 }
 
 /**
+ * Registers a newly created session in the directory-list and cwd-index caches
+ * in place and refreshes the directory stat stamp so subsequent cwd queries
+ * remain O(1) cache hits instead of forcing a full cold disk rescan.
+ */
+export function registerCreatedSessionInCaches(
+  sessionsDir: string,
+  sessionId: string,
+  cwd: string
+): void {
+  const resolvedDir = resolve(sessionsDir)
+  const hasDirList = cachedSessionDirList !== null && cachedSessionDirList.dir === resolvedDir
+  const hasCwdIndex = cachedCwdIndex !== null && cachedCwdIndex.dir === resolvedDir
+  if (!hasDirList && !hasCwdIndex) return
+
+  let nextDirStat: ManifestStatStamp
+  try {
+    nextDirStat = statManifestFile(resolvedDir)
+  } catch {
+    invalidateSessionDirListCache()
+    return
+  }
+
+  if (hasDirList && cachedSessionDirList) {
+    const nextIds = cachedSessionDirList.sessionIds.includes(sessionId)
+      ? cachedSessionDirList.sessionIds
+      : [...cachedSessionDirList.sessionIds, sessionId]
+    cachedSessionDirList = {
+      dir: resolvedDir,
+      stat: nextDirStat,
+      sessionIds: nextIds
+    }
+  }
+  if (hasCwdIndex && cachedCwdIndex) {
+    indexSessionCwd(cachedCwdIndex, sessionId, cwd)
+    cachedCwdIndex = {
+      dir: cachedCwdIndex.dir,
+      stat: nextDirStat,
+      cwdBySessionId: cachedCwdIndex.cwdBySessionId,
+      sessionIdsByCwd: cachedCwdIndex.sessionIdsByCwd
+    }
+  }
+}
+
+/**
  * Evicts a single deleted session from the manifest, directory-list, and cwd-index
  * caches in place and refreshes the directory stat stamp so subsequent reads remain
  * O(1) cache hits instead of forcing a full cold disk rescan.

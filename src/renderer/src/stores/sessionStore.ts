@@ -46,7 +46,8 @@ import type {
   PermissionMode,
   SessionRuntimeState,
   SessionSummary,
-  ToolApprovalRequest
+  ToolApprovalRequest,
+  ToolApprovalResponseOptions
 } from '../types'
 
 export function sessionStateKey(input: {
@@ -303,11 +304,26 @@ function enqueueSessionRefresh(read: () => Promise<void>): Promise<void> {
 }
 
 function sameSessionSummary(left: SessionSummary, right: SessionSummary): boolean {
-  const keys = Object.keys(left) as (keyof SessionSummary)[]
-  return (
-    keys.length === Object.keys(right).length &&
-    keys.every((key) => Object.hasOwn(right, key) && Object.is(left[key], right[key]))
-  )
+  if (left === right) return true
+  let leftCount = 0
+  for (const key in left) {
+    if (!Object.hasOwn(left, key)) continue
+    leftCount += 1
+    if (
+      !Object.hasOwn(right, key) ||
+      !Object.is(
+        left[key as keyof SessionSummary],
+        right[key as keyof SessionSummary]
+      )
+    ) {
+      return false
+    }
+  }
+  let rightCount = 0
+  for (const key in right) {
+    if (Object.hasOwn(right, key)) rightCount += 1
+  }
+  return leftCount === rightCount
 }
 
 function sameSessionIdentity(
@@ -415,7 +431,11 @@ type SessionStoreState = {
   scheduleSessionRefresh: (projectIds?: string | readonly string[] | null) => void
   cancelScheduledSessionRefresh: () => void
   onRenameSession: (path: string, name: string) => Promise<void>
-  onRespondToolApproval: (requestId: string, approved: boolean) => Promise<void>
+  onRespondToolApproval: (
+    requestId: string,
+    approved: boolean,
+    options?: ToolApprovalResponseOptions
+  ) => Promise<void>
   onRespondAgentUserInteraction: (
     requestId: string,
     response: AgentUserInteractionResponse,
@@ -586,7 +606,19 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
         runtimeAtReadStart && live && live !== runtimeAtReadStart.get(stateKey) ? live : undefined
       const nextRuntimeState = newerLive ?? mergeSessionRuntimeState(live, session)
       storeSessionRuntimeState(stateKey, nextRuntimeState)
-      return { ...session, ...(newerLive ? sessionRuntimeStateFrom(newerLive) : nextRuntimeState) }
+      const normalizedNext = newerLive ? sessionRuntimeStateFrom(newerLive) : nextRuntimeState
+      if (
+        session.status === normalizedNext.status &&
+        session.unreadKind === normalizedNext.unreadKind &&
+        session.lastRunOutcome === normalizedNext.lastRunOutcome &&
+        session.currentRunId === normalizedNext.currentRunId &&
+        session.currentRunStartedAt === normalizedNext.currentRunStartedAt &&
+        session.queuePosition === normalizedNext.queuePosition &&
+        session.lastActivityAt === normalizedNext.lastActivityAt
+      ) {
+        return session
+      }
+      return { ...session, ...normalizedNext }
     })
   },
 
@@ -1021,20 +1053,26 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   onRenameSession: async (path, name) => {
     const rendererApi = getRendererApi()
     await rendererApi.renameSession(path, name)
-    await get().refreshSessions()
     const targetProjectId = lookupProjectIdForSession({ sessionPath: path })
-    get().bumpProjectSessionRefresh(targetProjectId ?? undefined)
+    if (targetProjectId) {
+      get().bumpProjectSessionRefresh(targetProjectId)
+    } else {
+      await get().refreshSessions()
+    }
   },
 
-  onRespondToolApproval: async (requestId, approved) => {
+  onRespondToolApproval: async (requestId, approved, options) => {
     const rendererApi = getRendererApi()
     const activeKey = get().activeAgentEventStateKey
     removePendingApproval(requestId)
     set({ pendingApproval: (activeKey && pendingApprovalsBySession.get(activeKey)) || null })
-    await rendererApi.respondToolApproval(requestId, approved)
-    await get().refreshSessions()
+    await rendererApi.respondToolApproval(requestId, approved, options)
     const activeProjectId = get().activeProjectId
-    get().bumpProjectSessionRefresh(activeProjectId ?? undefined)
+    if (activeProjectId) {
+      get().bumpProjectSessionRefresh(activeProjectId)
+    } else {
+      await get().refreshSessions()
+    }
   },
 
   onRespondAgentUserInteraction: async (requestId, response, cancelled = false) => {
@@ -1049,9 +1087,12 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
       set({ pendingUserInteraction: null })
     }
     await rendererApi.respondAgentUserInteraction(requestId, response, cancelled)
-    await get().refreshSessions()
     const activeProjectId = get().activeProjectId
-    get().bumpProjectSessionRefresh(activeProjectId ?? undefined)
+    if (activeProjectId) {
+      get().bumpProjectSessionRefresh(activeProjectId)
+    } else {
+      await get().refreshSessions()
+    }
   }
 }))
 

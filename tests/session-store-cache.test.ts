@@ -31,6 +31,7 @@ import {
   deletePhiSession,
   findPhiSessionById,
   listPhiSessions,
+  listPhiSessionsForCwd,
   recordKernelRuntimeReference,
   sessionDisplayTitleFromManifest,
   updateSessionManifest
@@ -531,4 +532,57 @@ test('persistSessionEvent releases pendingProviderToolCalls as soon as SDK tool 
   )
   assert.equal(currentRun.sdkToolCallIds.has('sdk-write-1'), true)
   assert.equal(currentRun.pendingProviderToolCalls.has('sdk-write-1'), false)
+})
+
+test('createPhiSession updates directory list and cwd index caches in O(1) without readdirSync rebuild', async () => {
+  await withPhiDir(() => {
+    createPhiSession({
+      kind: 'ordinary',
+      cwd: '/workspace/a',
+      cwdRealPath: '/workspace/a',
+      title: 'Existing A',
+      permissionMode: 'auto'
+    })
+    createPhiSession({
+      kind: 'project',
+      projectId: 'proj-1',
+      cwd: '/workspace/b',
+      cwdRealPath: '/workspace/b',
+      title: 'Existing B',
+      permissionMode: 'ask'
+    })
+
+    // Warm both directory list cache and cwd index cache.
+    assert.equal(listPhiSessionsForCwd('/workspace/a').length, 1)
+    assert.equal(listPhiSessionsForCwd('/workspace/b').length, 1)
+
+    let readdirCalls = 0
+    const originalReaddirSync = fs.readdirSync
+    const readdirSpy = mock.method(
+      fs,
+      'readdirSync',
+      (...args: Parameters<typeof fs.readdirSync>) => {
+        readdirCalls += 1
+        return originalReaddirSync(...args)
+      }
+    )
+    syncBuiltinESMExports()
+    try {
+      const created = createPhiSession({
+        kind: 'ordinary',
+        cwd: '/workspace/a',
+        cwdRealPath: '/workspace/a',
+        title: 'Created A2',
+        permissionMode: 'auto'
+      })
+      const sessionsInA = listPhiSessionsForCwd('/workspace/a')
+      assert.equal(sessionsInA.length, 2)
+      assert.ok(sessionsInA.some((entry) => entry.sessionId === created.sessionId))
+      assert.equal(listPhiSessionsForCwd('/workspace/b').length, 1)
+      assert.equal(readdirCalls, 0)
+    } finally {
+      readdirSpy.mock.restore()
+      syncBuiltinESMExports()
+    }
+  })
 })

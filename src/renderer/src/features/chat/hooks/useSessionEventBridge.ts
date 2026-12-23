@@ -76,8 +76,7 @@ export function useSessionEventBridge(deps: Omit<SessionEventBridgeDeps, 'store'
     showSettings,
     handleNotebookDraftChanged,
     handleNotebookFileChangedEvent,
-    resetJupyterRuntimeForCwdChange,
-    workspaceSidebarMode
+    resetJupyterRuntimeForCwdChange
   } = deps
 
   const store = useMemo<SessionEventStore>(
@@ -101,8 +100,7 @@ export function useSessionEventBridge(deps: Omit<SessionEventBridgeDeps, 'store'
       showSettings,
       handleNotebookDraftChanged,
       handleNotebookFileChangedEvent,
-      resetJupyterRuntimeForCwdChange,
-      workspaceSidebarMode
+      resetJupyterRuntimeForCwdChange
     }
     const batcher = createAgentEventBatcher({
       onFlushBatch: (events) => handleAgentEventBatch(bridge, events),
@@ -128,7 +126,6 @@ export function useSessionEventBridge(deps: Omit<SessionEventBridgeDeps, 'store'
     refreshProjects,
     rendererApi,
     resetJupyterRuntimeForCwdChange,
-    store,
-    workspaceSidebarMode
+    store
   ])
 }
