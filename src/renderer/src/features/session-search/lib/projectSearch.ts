@@ -1,27 +1,20 @@
 import type { HighlightRange } from '../../../../../shared/searchTypes'
 import type { Project } from '../../../types'
+import {
+  EMPTY_POSTING,
+  compileProjectEntry,
+  computeAsciiMask,
+  getCompiledProjectIndex,
+  normalizeText,
+  stripControlChars,
+  type CompiledProjectEntry,
+  type CompiledProjectIndex
+} from './projectSearchIndex'
 
 export interface MatchedProject {
   project: Project
   nameHighlights: HighlightRange[]
   score: number
-}
-
-interface CompiledProjectEntry {
-  project: Project
-  rawName: string
-  index: number
-  normalized: string
-  normToOrigStart: Int32Array | null
-  normToOrigEnd: Int32Array | null
-  initials: string
-  initialPositions: Int32Array
-  asciiMask: number
-}
-
-interface CompiledProjectIndex {
-  entries: CompiledProjectEntry[]
-  charPostings: Map<number, Int32Array> | null
 }
 
 interface ParsedTerm {
@@ -34,69 +27,6 @@ interface ParsedProjectQuery {
   phrases: string[]
   hasRoleFilter: boolean
   asciiMask: number
-}
-
-const INVERTED_INDEX_MIN_PROJECTS = 32
-const compiledIndexCache = new WeakMap<readonly Project[], CompiledProjectIndex>()
-
-function asciiBitForCode(code: number): number {
-  if (code >= 97 && code <= 122) return 1 << (code - 97)
-  if (code >= 48 && code <= 57) return 1 << (26 + ((code - 48) % 6))
-  return 0
-}
-
-function computeAsciiMask(normalized: string): number {
-  let mask = 0
-  for (let i = 0; i < normalized.length; i += 1) {
-    mask |= asciiBitForCode(normalized.charCodeAt(i))
-  }
-  return mask
-}
-
-function isPrintableAsciiOnly(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i)
-    if (code < 32 || code > 126) return false
-  }
-  return true
-}
-
-function isControlCharCode(code: number): boolean {
-  return (
-    (code >= 0 && code <= 8) ||
-    code === 11 ||
-    code === 12 ||
-    (code >= 14 && code <= 31) ||
-    code === 127
-  )
-}
-
-function stripControlChars(value: string): string {
-  if (isPrintableAsciiOnly(value)) return value
-  let hasControl = false
-  for (let i = 0; i < value.length; i += 1) {
-    if (isControlCharCode(value.charCodeAt(i))) {
-      hasControl = true
-      break
-    }
-  }
-  if (!hasControl) return value
-  const chars = new Array<string>(value.length)
-  for (let i = 0; i < value.length; i += 1) {
-    chars[i] = isControlCharCode(value.charCodeAt(i)) ? ' ' : value[i]
-  }
-  return chars.join('')
-}
-
-function normalizeText(value: string): string {
-  if (isPrintableAsciiOnly(value)) return value.toLowerCase()
-  return stripControlChars(value).normalize('NFKC').toLocaleLowerCase()
-}
-
-function isWordCharCode(code: number): boolean {
-  return (
-    (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || (code >= 0x4e00 && code <= 0x9fff)
-  )
 }
 
 function isAsciiAlnumString(value: string): boolean {
@@ -122,152 +52,7 @@ function isSeparatorCode(code: number): boolean {
   )
 }
 
-function extractInitials(normalized: string): { initials: string; positions: Int32Array } {
-  let initials = ''
-  const positions: number[] = []
-  let atBoundary = true
-
-  for (let i = 0; i < normalized.length; i += 1) {
-    const code = normalized.charCodeAt(i)
-    const isWord = isWordCharCode(code)
-    if (atBoundary && isWord) {
-      initials += normalized[i]
-      positions.push(i)
-      atBoundary = false
-      continue
-    }
-    atBoundary = !isWord
-  }
-
-  return { initials, positions: Int32Array.from(positions) }
-}
-
-function compileProjectEntry(project: Project, index: number): CompiledProjectEntry {
-  const rawName = project.name ?? ''
-  if (!rawName) {
-    return {
-      project,
-      rawName,
-      index,
-      normalized: '',
-      normToOrigStart: null,
-      normToOrigEnd: null,
-      initials: '',
-      initialPositions: new Int32Array(0),
-      asciiMask: 0
-    }
-  }
-
-  if (isPrintableAsciiOnly(rawName)) {
-    const normalized = rawName.toLowerCase()
-    const { initials, positions } = extractInitials(normalized)
-    return {
-      project,
-      rawName,
-      index,
-      normalized,
-      normToOrigStart: null,
-      normToOrigEnd: null,
-      initials,
-      initialPositions: positions,
-      asciiMask: computeAsciiMask(normalized)
-    }
-  }
-
-  const fastNormalized = normalizeText(rawName)
-  if (fastNormalized.length === rawName.length) {
-    const { initials, positions } = extractInitials(fastNormalized)
-    return {
-      project,
-      rawName,
-      index,
-      normalized: fastNormalized,
-      normToOrigStart: null,
-      normToOrigEnd: null,
-      initials,
-      initialPositions: positions,
-      asciiMask: computeAsciiMask(fastNormalized)
-    }
-  }
-
-  let normalized = ''
-  const starts: number[] = []
-  const ends: number[] = []
-  let origIndex = 0
-  for (const ch of rawName) {
-    const origEnd = origIndex + ch.length
-    const folded = normalizeText(ch)
-    for (let k = 0; k < folded.length; k += 1) {
-      starts.push(origIndex)
-      ends.push(origEnd)
-    }
-    normalized += folded
-    origIndex = origEnd
-  }
-
-  const { initials, positions } = extractInitials(normalized)
-  return {
-    project,
-    rawName,
-    index,
-    normalized,
-    normToOrigStart: Int32Array.from(starts),
-    normToOrigEnd: Int32Array.from(ends),
-    initials,
-    initialPositions: positions,
-    asciiMask: computeAsciiMask(normalized)
-  }
-}
-
-function buildCharPostings(entries: readonly CompiledProjectEntry[]): Map<number, Int32Array> {
-  const buckets = new Map<number, number[]>()
-  for (let i = 0; i < entries.length; i += 1) {
-    const { normalized } = entries[i]
-    if (!normalized) continue
-    for (let j = 0; j < normalized.length; j += 1) {
-      const code = normalized.charCodeAt(j)
-      let bucket = buckets.get(code)
-      if (!bucket) {
-        bucket = [i]
-        buckets.set(code, bucket)
-      } else if (bucket[bucket.length - 1] !== i) {
-        bucket.push(i)
-      }
-    }
-  }
-  const postings = new Map<number, Int32Array>()
-  for (const [code, indices] of buckets) {
-    postings.set(code, Int32Array.from(indices))
-  }
-  return postings
-}
-
-function getCompiledIndex(projects: readonly Project[]): CompiledProjectIndex {
-  const cached = compiledIndexCache.get(projects)
-  if (cached && cached.entries.length === projects.length) {
-    if (
-      projects.length < INVERTED_INDEX_MIN_PROJECTS ||
-      (cached.entries[0].project === projects[0] &&
-        cached.entries[0].rawName === projects[0].name &&
-        cached.entries[projects.length - 1].project === projects[projects.length - 1] &&
-        cached.entries[projects.length - 1].rawName === projects[projects.length - 1].name)
-    ) {
-      return cached
-    }
-  }
-  const entries = new Array<CompiledProjectEntry>(projects.length)
-  for (let i = 0; i < projects.length; i += 1) {
-    entries[i] = compileProjectEntry(projects[i], i)
-  }
-  const index: CompiledProjectIndex = {
-    entries,
-    charPostings: projects.length >= INVERTED_INDEX_MIN_PROJECTS ? buildCharPostings(entries) : null
-  }
-  compiledIndexCache.set(projects, index)
-  return index
-}
-
-function pickNarrowerPosting(
+function pickNarrowerCharPosting(
   postings: Map<number, Int32Array>,
   text: string,
   current: Int32Array | null
@@ -284,20 +69,56 @@ function pickNarrowerPosting(
   return smallest
 }
 
-const EMPTY_POSTING = new Int32Array(0)
+function pickNarrowerBigramPosting(
+  postings: Map<number, Int32Array>,
+  text: string,
+  current: Int32Array | null
+): Int32Array | null {
+  let smallest = current
+  for (let j = 1; j < text.length; j += 1) {
+    const key = (text.charCodeAt(j - 1) << 16) | text.charCodeAt(j)
+    const list = postings.get(key)
+    if (!list) return EMPTY_POSTING
+    if (!smallest || list.length < smallest.length) {
+      smallest = list
+      if (smallest.length <= 1) return smallest
+    }
+  }
+  return smallest
+}
+
+function hasAnyLiteralBigramMissing(
+  bigramPostings: Map<number, Int32Array>,
+  text: string
+): boolean {
+  for (let j = 1; j < text.length; j += 1) {
+    const key = (text.charCodeAt(j - 1) << 16) | text.charCodeAt(j)
+    if (!bigramPostings.has(key)) return true
+  }
+  return false
+}
 
 function selectSmallestPosting(
-  postings: Map<number, Int32Array>,
+  charPostings: Map<number, Int32Array>,
+  bigramPostings: Map<number, Int32Array>,
   terms: readonly ParsedTerm[],
   phrases: readonly string[]
 ): Int32Array | null {
   let smallest: Int32Array | null = null
   for (let i = 0; i < phrases.length; i += 1) {
-    smallest = pickNarrowerPosting(postings, phrases[i], smallest)
+    const phrase = phrases[i]
+    smallest =
+      phrase.length >= 2
+        ? pickNarrowerBigramPosting(bigramPostings, phrase, smallest)
+        : pickNarrowerCharPosting(charPostings, phrase, smallest)
     if (smallest && smallest.length <= 1) return smallest
   }
   for (let i = 0; i < terms.length; i += 1) {
-    smallest = pickNarrowerPosting(postings, terms[i].value, smallest)
+    const term = terms[i]
+    smallest =
+      !term.canMatchInitials && term.value.length >= 2
+        ? pickNarrowerBigramPosting(bigramPostings, term.value, smallest)
+        : pickNarrowerCharPosting(charPostings, term.value, smallest)
     if (smallest && smallest.length <= 1) return smallest
   }
   return smallest
@@ -310,9 +131,7 @@ function mapNormalizedRange(
 ): HighlightRange {
   const starts = entry.normToOrigStart
   const ends = entry.normToOrigEnd
-  if (!starts || !ends) {
-    return { start, end }
-  }
+  if (!starts || !ends) return { start, end }
   const safeStart = Math.max(0, Math.min(start, starts.length - 1))
   const safeEnd = Math.max(safeStart + 1, Math.min(end, ends.length))
   return {
@@ -341,9 +160,7 @@ function matchesInitialsSubsequence(initials: string, term: string): boolean {
   if (term.length > initials.length) return false
   let qi = 0
   for (let i = 0; i < initials.length && qi < term.length; i += 1) {
-    if (initials.charCodeAt(i) === term.charCodeAt(qi)) {
-      qi += 1
-    }
+    if (initials.charCodeAt(i) === term.charCodeAt(qi)) qi += 1
   }
   return qi === term.length
 }
@@ -380,53 +197,90 @@ function collectLiteralHighlights(
   }
 }
 
+function scanSingleTokenSlice(
+  rawQuery: string,
+  start: number,
+  end: number
+): 'ascii' | 'unicode' | 'complex' {
+  let asciiOnly = true
+  for (let i = start; i < end; i += 1) {
+    const code = rawQuery.charCodeAt(i)
+    if (code <= 32 || code === 34 || code === 58 || code === 127) return 'complex'
+    if (code > 126) asciiOnly = false
+  }
+  return asciiOnly ? 'ascii' : 'unicode'
+}
+
+function tryFastSingleTokenQuery(rawQuery: string): ParsedProjectQuery | null {
+  let start = 0
+  let end = rawQuery.length
+  while (start < end && rawQuery.charCodeAt(start) === 32) start += 1
+  while (end > start && rawQuery.charCodeAt(end - 1) === 32) end -= 1
+  if (start === end) return { terms: [], phrases: [], hasRoleFilter: false, asciiMask: 0 }
+
+  const kind = scanSingleTokenSlice(rawQuery, start, end)
+  if (kind === 'complex') return null
+
+  const slice = start === 0 && end === rawQuery.length ? rawQuery : rawQuery.slice(start, end)
+  const lower = kind === 'ascii' ? slice.toLowerCase() : slice.normalize('NFKC').toLocaleLowerCase()
+  const canMatchInitials =
+    kind === 'ascii' && lower.length >= 2 && lower.length <= 8 && isAsciiAlnumString(lower)
+  return {
+    terms: [{ value: lower, canMatchInitials }],
+    phrases: [],
+    hasRoleFilter: false,
+    asciiMask: computeAsciiMask(lower)
+  }
+}
+
+function extractQueryPhrases(
+  cleaned: string,
+  phrases: string[]
+): { remainder: string; phraseMask: number } {
+  if (!cleaned.includes('"')) return { remainder: cleaned, phraseMask: 0 }
+  let phraseMask = 0
+  const remainder = cleaned.replace(/(?:project:)?"([^"]+)"/gi, (_match, inner: string) => {
+    const normalizedPhrase = normalizeText(inner).trim()
+    if (normalizedPhrase) {
+      phrases.push(normalizedPhrase)
+      phraseMask |= computeAsciiMask(normalizedPhrase)
+    }
+    return ' '
+  })
+  return { remainder, phraseMask }
+}
+
 function parseProjectQuery(rawQuery: string): ParsedProjectQuery {
+  const fast = tryFastSingleTokenQuery(rawQuery)
+  if (fast) return fast
+
   const cleaned = stripControlChars(rawQuery).trim()
   if (!cleaned) return { terms: [], phrases: [], hasRoleFilter: false, asciiMask: 0 }
 
   const phrases: string[] = []
+  const { remainder, phraseMask } = extractQueryPhrases(cleaned, phrases)
   const seenTerms = new Set<string>()
   const terms: ParsedTerm[] = []
   let hasRoleFilter = false
-  let asciiMask = 0
+  let asciiMask = phraseMask
 
-  const hasQuote = cleaned.includes('"')
-  const withoutPhrases = hasQuote
-    ? cleaned.replace(/"([^"]+)"/g, (_match, inner: string) => {
-        const normalizedPhrase = normalizeText(inner).trim()
-        if (normalizedPhrase) {
-          phrases.push(normalizedPhrase)
-          asciiMask |= computeAsciiMask(normalizedPhrase)
-        }
-        return ' '
-      })
-    : cleaned
-
-  const rawTokens = withoutPhrases.split(/\s+/)
-  for (let i = 0; i < rawTokens.length; i += 1) {
-    const token = rawTokens[i]
+  for (const token of remainder.split(/\s+/)) {
     if (!token) continue
-
     const lower = normalizeText(token)
-    if (lower === 'in:title') continue
+    if (lower === 'in:title' || lower === 'project:' || lower === 'role:') continue
     if (lower.startsWith('role:') && lower.length > 5) {
       hasRoleFilter = true
       continue
     }
-    let termValue = lower
-    if (lower.startsWith('project:') && lower.length > 8) {
-      termValue = lower.slice(8).trim()
-      if (!termValue) continue
-    }
-    if (!seenTerms.has(termValue)) {
-      seenTerms.add(termValue)
-      asciiMask |= computeAsciiMask(termValue)
-      terms.push({
-        value: termValue,
-        canMatchInitials:
-          termValue.length >= 2 && termValue.length <= 8 && isAsciiAlnumString(termValue)
-      })
-    }
+    const termValue = lower.startsWith('project:') ? lower.slice(8).trim() : lower
+    if (!termValue || seenTerms.has(termValue)) continue
+    seenTerms.add(termValue)
+    asciiMask |= computeAsciiMask(termValue)
+    terms.push({
+      value: termValue,
+      canMatchInitials:
+        termValue.length >= 2 && termValue.length <= 8 && isAsciiAlnumString(termValue)
+    })
   }
 
   return { terms, phrases, hasRoleFilter, asciiMask }
@@ -454,15 +308,10 @@ function scoreCompiledEntry(
     const term = terms[i]
     const idx = normalized.indexOf(term.value)
     if (idx !== -1) {
-      if (normalized === term.value) {
-        score += 10
-      } else if (idx === 0) {
-        score += 6
-      } else if (isSeparatorCode(normalized.charCodeAt(idx - 1))) {
-        score += 4
-      } else {
-        score += 2.5
-      }
+      if (normalized === term.value) score += 10
+      else if (idx === 0) score += 6
+      else if (isSeparatorCode(normalized.charCodeAt(idx - 1))) score += 4
+      else score += 2.5
       continue
     }
     if (term.canMatchInitials && matchesInitialsSubsequence(entry.initials, term.value)) {
@@ -529,38 +378,99 @@ function recordCandidateScore(
   topKLimit: number
 ): void {
   if (score <= 0) return
-  if (topKLimit > 0) {
-    insertTopK(scored, topKLimit, entry, score)
-  } else {
-    scored.push({ entry, score })
-  }
+  if (topKLimit > 0) insertTopK(scored, topKLimit, entry, score)
+  else scored.push({ entry, score })
 }
 
-function collectScoredCandidates(
-  projects: readonly Project[],
+function seedExactMatches(
+  entries: readonly CompiledProjectEntry[],
+  exactMap: Map<string, Int32Array>,
+  needle: string,
+  topKLimit: number,
+  scored: Array<{ entry: CompiledProjectEntry; score: number }>
+): { exactSet: Set<number> | null; saturated: boolean } {
+  const exactIndices = exactMap.get(needle)
+  if (!exactIndices) return { exactSet: null, saturated: false }
+  if (exactIndices.length >= topKLimit) {
+    for (let i = 0; i < topKLimit; i += 1) {
+      scored.push({ entry: entries[exactIndices[i]], score: 10 })
+    }
+    return { exactSet: null, saturated: true }
+  }
+  const exactSet = new Set<number>()
+  for (let i = 0; i < exactIndices.length; i += 1) {
+    const idx = exactIndices[i]
+    exactSet.add(idx)
+    scored.push({ entry: entries[idx], score: 10 })
+  }
+  return { exactSet, saturated: false }
+}
+
+function computeSingleNeedleEarlyBreakScore(
+  bigramPostings: Map<number, Int32Array>,
+  parsed: ParsedProjectQuery
+): number {
+  if (parsed.terms.length === 1 && parsed.phrases.length === 0) {
+    const term = parsed.terms[0]
+    if (term.canMatchInitials && hasAnyLiteralBigramMissing(bigramPostings, term.value)) {
+      return 1.2
+    }
+    return 6
+  }
+  if (parsed.phrases.length === 1 && parsed.terms.length === 0) return 6
+  return 0
+}
+
+function collectInvertedCandidates(
   compiledIndex: CompiledProjectIndex,
   parsed: ParsedProjectQuery,
   topKLimit: number
 ): Array<{ entry: CompiledProjectEntry; score: number }> {
-  const { entries, charPostings } = compiledIndex
+  const { entries, charPostings, bigramPostings, exactMap } = compiledIndex
   const { terms, phrases, asciiMask } = parsed
   const scored: Array<{ entry: CompiledProjectEntry; score: number }> = []
+  const candidates = selectSmallestPosting(charPostings!, bigramPostings!, terms, phrases)
+  if (!candidates || candidates.length === 0) return scored
 
-  if (charPostings) {
-    const candidates = selectSmallestPosting(charPostings, terms, phrases)
-    if (!candidates || candidates.length === 0) return scored
-    for (let k = 0; k < candidates.length; k += 1) {
-      const entry = entries[candidates[k]]
-      recordCandidateScore(
-        scored,
-        entry,
-        scoreCompiledEntry(entry, terms, phrases, asciiMask),
-        topKLimit
-      )
-    }
-    return scored
+  const earlyBreakScore =
+    topKLimit > 0 ? computeSingleNeedleEarlyBreakScore(bigramPostings!, parsed) : 0
+  let exactSet: Set<number> | null = null
+  if (earlyBreakScore > 0 && exactMap) {
+    const needle = terms.length === 1 ? terms[0].value : phrases[0]
+    const seeded = seedExactMatches(entries, exactMap, needle, topKLimit, scored)
+    if (seeded.saturated) return scored
+    exactSet = seeded.exactSet
   }
 
+  for (let k = 0; k < candidates.length; k += 1) {
+    const idx = candidates[k]
+    if (exactSet?.has(idx)) continue
+    const entry = entries[idx]
+    recordCandidateScore(
+      scored,
+      entry,
+      scoreCompiledEntry(entry, terms, phrases, asciiMask),
+      topKLimit
+    )
+    if (
+      earlyBreakScore > 0 &&
+      scored.length === topKLimit &&
+      scored[topKLimit - 1].score >= earlyBreakScore
+    ) {
+      break
+    }
+  }
+  return scored
+}
+
+function collectLinearCandidates(
+  projects: readonly Project[],
+  entries: CompiledProjectEntry[],
+  parsed: ParsedProjectQuery,
+  topKLimit: number
+): Array<{ entry: CompiledProjectEntry; score: number }> {
+  const { terms, phrases, asciiMask } = parsed
+  const scored: Array<{ entry: CompiledProjectEntry; score: number }> = []
   for (let i = 0; i < entries.length; i += 1) {
     let entry = entries[i]
     const currentProject = projects[i]
@@ -583,17 +493,17 @@ export function filterMatchedProjects(
   rawQuery: string,
   limit?: number
 ): MatchedProject[] {
-  if (projects.length === 0 || (typeof limit === 'number' && limit <= 0)) {
-    return []
-  }
+  if (projects.length === 0 || (typeof limit === 'number' && limit <= 0)) return []
 
   const parsed = parseProjectQuery(rawQuery)
-  if (parsed.hasRoleFilter || (parsed.terms.length === 0 && parsed.phrases.length === 0)) {
-    return []
-  }
+  if (parsed.hasRoleFilter || (parsed.terms.length === 0 && parsed.phrases.length === 0)) return []
 
+  const compiledIndex = getCompiledProjectIndex(projects)
   const topKLimit = typeof limit === 'number' && limit > 0 && limit <= 32 ? limit : 0
-  const scored = collectScoredCandidates(projects, getCompiledIndex(projects), parsed, topKLimit)
+  const scored = compiledIndex.charPostings
+    ? collectInvertedCandidates(compiledIndex, parsed, topKLimit)
+    : collectLinearCandidates(projects, compiledIndex.entries, parsed, topKLimit)
+
   if (scored.length === 0) return []
   if (topKLimit === 0) {
     scored.sort((a, b) => b.score - a.score || a.entry.index - b.entry.index)

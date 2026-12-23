@@ -71,7 +71,11 @@ export function useSessionSearchData({
   const sessionSearchDisabled = mode === 'commands' || mode === 'files' || isProjectsOnly
   const nativeSessionScope: SearchScope = scope === 'projects' ? 'all' : scope
 
-  const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([])
+  const [sessionResult, setSessionResult] = useState<{
+    scope: SearchScope
+    projectId: string | null
+    hits: SessionSearchHit[]
+  }>({ scope: 'all', projectId: null, hits: [] })
   const [fileHits, setFileHits] = useState<WorkspaceFileSearchHit[]>([])
   const [indexStatus, setIndexStatus] = useState<SearchIndexStatus | null>(null)
   const [indexReadyTick, setIndexReadyTick] = useState(0)
@@ -89,6 +93,7 @@ export function useSessionSearchData({
   const requestCounterRef = useRef(0)
   const fileRequestCounterRef = useRef(0)
   const lastQueriedTextRef = useRef<string | null>(null)
+  const wasSessionSearchDisabledRef = useRef(false)
 
   // Fallback path only when native search IPC is absent (isolated tests).
   useEffect(() => {
@@ -145,12 +150,16 @@ export function useSessionSearchData({
     if (sessionSearchDisabled) {
       // Cancel any in-flight session IPC so late responses cannot mutate state while in projects/files/commands mode.
       requestCounterRef.current += 1
+      wasSessionSearchDisabledRef.current = true
       return
     }
     const requestId = ++requestCounterRef.current
     const trimmed = innerQuery.trim()
+    const returningFromDisabled = wasSessionSearchDisabledRef.current
+    wasSessionSearchDisabledRef.current = false
     const queryUnchanged = lastQueriedTextRef.current === innerQuery
-    const delayMs = trimmed.length >= 2 && !queryUnchanged ? FULLTEXT_DEBOUNCE_MS : 0
+    const delayMs =
+      trimmed.length >= 2 && !queryUnchanged && !returningFromDisabled ? FULLTEXT_DEBOUNCE_MS : 0
     lastQueriedTextRef.current = innerQuery
     const timer = window.setTimeout(() => {
       void searchSessions({
@@ -162,7 +171,11 @@ export function useSessionSearchData({
       })
         .then((response) => {
           if (requestCounterRef.current !== requestId) return
-          setSessionHits(response.hits)
+          setSessionResult({
+            scope: nativeSessionScope,
+            projectId: activeProjectId,
+            hits: response.hits
+          })
           setIndexStatus(response.indexStatus)
           setUnavailableProjects(response.unavailableProjectCount)
         })
@@ -222,10 +235,23 @@ export function useSessionSearchData({
 
   const effectiveSessionHits = useMemo<SessionSearchHit[]>(() => {
     if (sessionSearchDisabled) return []
-    if (hasNativeSearch) return sessionHits
+    if (hasNativeSearch) {
+      if (
+        sessionResult.scope !== nativeSessionScope ||
+        sessionResult.projectId !== activeProjectId
+      ) {
+        return []
+      }
+      return sessionResult.hits
+    }
+    const scopedSessions = nativeSessionScope === 'current_project' ? [] : sessions
+    const scopedProjects =
+      nativeSessionScope === 'current_project'
+        ? projects.filter((project) => project.id === activeProjectId)
+        : projects
     const localResults = buildSessionSearchResults(
-      sessions,
-      projects,
+      scopedSessions,
+      scopedProjects,
       fallbackSnapshot.sessionsByProjectId,
       innerQuery,
       innerQuery.trim() ? MAX_SEARCH_RESULTS : MAX_RECENT_RESULTS
@@ -243,11 +269,13 @@ export function useSessionSearchData({
       score: 1
     }))
   }, [
+    activeProjectId,
     fallbackSnapshot.sessionsByProjectId,
     hasNativeSearch,
     innerQuery,
+    nativeSessionScope,
     projects,
-    sessionHits,
+    sessionResult,
     sessionSearchDisabled,
     sessions
   ])

@@ -37,6 +37,55 @@ interface SectionCommonProps {
   onActivateRow: (row: UnifiedSearchRow) => void
 }
 
+const ProjectResultRow = memo(function ProjectResultRow({
+  hit,
+  rowIndex,
+  isSelected,
+  openingItem,
+  onSelectIndex,
+  onActivateRow
+}: {
+  hit: MatchedProject
+  rowIndex: number
+  isSelected: boolean
+  openingItem: boolean
+  onSelectIndex: (index: number) => void
+  onActivateRow: (row: UnifiedSearchRow) => void
+}): React.JSX.Element {
+  const isRemote = hit.project.location?.kind === 'ssh'
+  const metaLabel =
+    projectRowMetaLabel(hit.project) ??
+    (isRemote ? navigationCopy.remoteProject : navigationCopy.localProject)
+  return (
+    <ListItemButton
+      selected={isSelected}
+      data-phi-search-selected={isSelected ? 'true' : undefined}
+      data-phi-search-project-id={hit.project.id}
+      disabled={openingItem}
+      onMouseEnter={() => onSelectIndex(rowIndex)}
+      onClick={() => onActivateRow({ kind: 'project', id: `project:${hit.project.id}`, hit })}
+      sx={{ borderRadius: 1.5, mx: 0.5, minHeight: 40, gap: 1.25 }}
+    >
+      {isRemote ? (
+        <ServerIcon fontSize="small" sx={{ flexShrink: 0, color: 'text.secondary' }} />
+      ) : (
+        <FolderIcon fontSize="small" sx={{ flexShrink: 0, color: 'text.secondary' }} />
+      )}
+      <Typography noWrap sx={{ flex: 1, minWidth: 0, fontSize: '0.9rem' }}>
+        <HighlightText text={hit.project.name} highlights={hit.nameHighlights} />
+      </Typography>
+      <Typography
+        noWrap
+        variant="caption"
+        color="text.secondary"
+        sx={{ maxWidth: 160, flexShrink: 0 }}
+      >
+        {metaLabel}
+      </Typography>
+    </ListItemButton>
+  )
+})
+
 function ProjectResultSection({
   hits,
   offset,
@@ -60,44 +109,96 @@ function ProjectResultSection({
       </Typography>
       {hits.map((hit, idx) => {
         const rowIndex = offset + idx
-        const isSelected = rowIndex === selectedIndex
-        const isRemote = hit.project.location?.kind === 'ssh'
-        const metaLabel =
-          projectRowMetaLabel(hit.project) ??
-          (isRemote ? navigationCopy.remoteProject : navigationCopy.localProject)
         return (
-          <ListItemButton
+          <ProjectResultRow
             key={hit.project.id}
-            selected={isSelected}
-            data-phi-search-selected={isSelected ? 'true' : undefined}
-            data-phi-search-project-id={hit.project.id}
-            disabled={openingItem}
-            onMouseEnter={() => onSelectIndex(rowIndex)}
-            onClick={() => onActivateRow({ kind: 'project', id: `project:${hit.project.id}`, hit })}
-            sx={{ borderRadius: 1.5, mx: 0.5, minHeight: 40, gap: 1.25 }}
-          >
-            {isRemote ? (
-              <ServerIcon fontSize="small" sx={{ flexShrink: 0, color: 'text.secondary' }} />
-            ) : (
-              <FolderIcon fontSize="small" sx={{ flexShrink: 0, color: 'text.secondary' }} />
-            )}
-            <Typography noWrap sx={{ flex: 1, minWidth: 0, fontSize: '0.9rem' }}>
-              <HighlightText text={hit.project.name} highlights={hit.nameHighlights} />
-            </Typography>
-            <Typography
-              noWrap
-              variant="caption"
-              color="text.secondary"
-              sx={{ maxWidth: 160, flexShrink: 0 }}
-            >
-              {metaLabel}
-            </Typography>
-          </ListItemButton>
+            hit={hit}
+            rowIndex={rowIndex}
+            isSelected={rowIndex === selectedIndex}
+            openingItem={openingItem}
+            onSelectIndex={onSelectIndex}
+            onActivateRow={onActivateRow}
+          />
         )
       })}
     </>
   )
 }
+
+const SessionResultRow = memo(function SessionResultRow({
+  hit,
+  rowIndex,
+  isSelected,
+  openingItem,
+  onSelectIndex,
+  onActivateRow
+}: {
+  hit: SessionSearchHit
+  rowIndex: number
+  isSelected: boolean
+  openingItem: boolean
+  onSelectIndex: (index: number) => void
+  onActivateRow: (row: UnifiedSearchRow) => void
+}): React.JSX.Element {
+  return (
+    <ListItemButton
+      selected={isSelected}
+      data-phi-search-selected={isSelected ? 'true' : undefined}
+      disabled={openingItem}
+      onMouseEnter={() => onSelectIndex(rowIndex)}
+      onClick={() => onActivateRow({ kind: 'session', id: `session:${hit.sessionPath}`, hit })}
+      sx={{
+        borderRadius: 1.5,
+        mx: 0.5,
+        py: 0.85,
+        flexDirection: 'column',
+        alignItems: 'stretch',
+        gap: 0.35
+      }}
+    >
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, width: '100%' }}>
+        <Typography noWrap sx={{ flex: 1, minWidth: 0, fontSize: '0.9rem' }}>
+          <HighlightText text={hit.title} highlights={hit.titleHighlights} />
+        </Typography>
+        <Typography
+          noWrap
+          variant="caption"
+          color="text.secondary"
+          sx={{ maxWidth: 140, flexShrink: 0 }}
+        >
+          <HighlightText
+            text={hit.projectName ?? navigationCopy.ordinaryConversation}
+            highlights={hit.projectNameHighlights}
+          />
+        </Typography>
+      </Box>
+      {hit.snippet && (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, width: '100%' }}>
+          <Typography
+            noWrap
+            variant="caption"
+            color="text.secondary"
+            sx={{ flex: 1, minWidth: 0, fontSize: '0.78rem' }}
+          >
+            <Box component="span" sx={{ fontWeight: 600, mr: 0.5, color: 'text.primary' }}>
+              {roleLabel(hit.snippet.role)}:
+            </Box>
+            <HighlightText text={hit.snippet.text} highlights={hit.snippet.highlights} />
+          </Typography>
+          {hit.snippet.extraMatchCount > 0 && (
+            <Typography
+              variant="caption"
+              color="primary.main"
+              sx={{ flexShrink: 0, fontSize: '0.72rem', fontWeight: 600 }}
+            >
+              {navigationCopy.extraMatches(hit.snippet.extraMatchCount)}
+            </Typography>
+          )}
+        </Box>
+      )}
+    </ListItemButton>
+  )
+})
 
 function SessionResultSection({
   innerQuery,
@@ -132,67 +233,16 @@ function SessionResultSection({
       </Typography>
       {hits.map((hit, idx) => {
         const rowIndex = offset + idx
-        const isSelected = rowIndex === selectedIndex
         return (
-          <ListItemButton
+          <SessionResultRow
             key={hit.sessionPath}
-            selected={isSelected}
-            data-phi-search-selected={isSelected ? 'true' : undefined}
-            disabled={openingItem}
-            onMouseEnter={() => onSelectIndex(rowIndex)}
-            onClick={() =>
-              onActivateRow({ kind: 'session', id: `session:${hit.sessionPath}`, hit })
-            }
-            sx={{
-              borderRadius: 1.5,
-              mx: 0.5,
-              py: 0.85,
-              flexDirection: 'column',
-              alignItems: 'stretch',
-              gap: 0.35
-            }}
-          >
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, width: '100%' }}>
-              <Typography noWrap sx={{ flex: 1, minWidth: 0, fontSize: '0.9rem' }}>
-                <HighlightText text={hit.title} highlights={hit.titleHighlights} />
-              </Typography>
-              <Typography
-                noWrap
-                variant="caption"
-                color="text.secondary"
-                sx={{ maxWidth: 140, flexShrink: 0 }}
-              >
-                <HighlightText
-                  text={hit.projectName ?? navigationCopy.ordinaryConversation}
-                  highlights={hit.projectNameHighlights}
-                />
-              </Typography>
-            </Box>
-            {hit.snippet && (
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, width: '100%' }}>
-                <Typography
-                  noWrap
-                  variant="caption"
-                  color="text.secondary"
-                  sx={{ flex: 1, minWidth: 0, fontSize: '0.78rem' }}
-                >
-                  <Box component="span" sx={{ fontWeight: 600, mr: 0.5, color: 'text.primary' }}>
-                    {roleLabel(hit.snippet.role)}:
-                  </Box>
-                  <HighlightText text={hit.snippet.text} highlights={hit.snippet.highlights} />
-                </Typography>
-                {hit.snippet.extraMatchCount > 0 && (
-                  <Typography
-                    variant="caption"
-                    color="primary.main"
-                    sx={{ flexShrink: 0, fontSize: '0.72rem', fontWeight: 600 }}
-                  >
-                    {navigationCopy.extraMatches(hit.snippet.extraMatchCount)}
-                  </Typography>
-                )}
-              </Box>
-            )}
-          </ListItemButton>
+            hit={hit}
+            rowIndex={rowIndex}
+            isSelected={rowIndex === selectedIndex}
+            openingItem={openingItem}
+            onSelectIndex={onSelectIndex}
+            onActivateRow={onActivateRow}
+          />
         )
       })}
     </>

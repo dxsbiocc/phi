@@ -108,11 +108,16 @@ describe('filterMatchedProjects', () => {
     assert.deepEqual(overlapHits[0].nameHighlights, [{ start: 0, end: 5 }])
   })
 
-  it('handles structured query modifiers and control characters cleanly', () => {
+  it('handles structured query modifiers, quoted project: filters, and control characters cleanly', () => {
     assert.deepEqual(
       filterMatchedProjects(projects, 'project:a-7-7').map((h) => h.project.id),
       ['p-remote']
     )
+    assert.deepEqual(
+      filterMatchedProjects(projects, 'project:"stem kit"').map((h) => h.project.id),
+      ['p-acronym']
+    )
+    assert.deepEqual(filterMatchedProjects(projects, 'project:'), [])
     assert.deepEqual(
       filterMatchedProjects(projects, 'in:title CSK').map((h) => h.project.id),
       ['p-csk', 'p-csk-ext', 'p-sub', 'p-nfkc', 'p-mid', 'p-acronym']
@@ -151,5 +156,38 @@ describe('filterMatchedProjects', () => {
       filterMatchedProjects(tiedProjects, 'a-5').map((h) => h.project.id),
       ['p-2', 'p-3']
     )
+  })
+
+  it('inverted bigram/exact index + early-exit Top-K matches unlimited ranking identically on large project sets', () => {
+    const large: Project[] = Array.from({ length: 120 }, (_, i) =>
+      makeProject({
+        id: `p-${i}`,
+        name:
+          i === 119
+            ? 'c'
+            : i === 118
+              ? 'csk'
+              : i % 4 === 0
+                ? `Cancer-Stem-Kit-v${i}`
+                : i % 4 === 1
+                  ? `a-${i % 10}-${i}`
+                  : i % 4 === 2
+                    ? `阿尔茨海默多组学-${i}`
+                    : `bio-csk-pipeline-${i}`
+      })
+    )
+
+    for (const q of ['c', 'csk', 'a-7', '多组学', '"stem kit"', 'cancer kit', 'nonexistent']) {
+      const unlimited = filterMatchedProjects(large, q)
+      const top8 = filterMatchedProjects(large, q, 8)
+      assert.deepEqual(
+        top8.map((h) => [h.project.id, h.score, h.nameHighlights]),
+        unlimited.slice(0, 8).map((h) => [h.project.id, h.score, h.nameHighlights]),
+        `Mismatch for query "${q}"`
+      )
+    }
+    // Exact match placed at the very end (index 119 / 118) must still rank #1 despite early exit
+    assert.equal(filterMatchedProjects(large, 'c', 8)[0].project.id, 'p-119')
+    assert.equal(filterMatchedProjects(large, 'csk', 8)[0].project.id, 'p-118')
   })
 })
