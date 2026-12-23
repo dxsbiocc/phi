@@ -16,6 +16,8 @@ import {
 import type { RuntimeContext, RuntimeModel } from './common'
 import { getContext, modelBySelector } from './runtime-context'
 import { isModelEnabled, readModelAvailability } from '../../model-availability'
+import { resolveCustomModelSampling } from '../../custom-providers'
+import { mergeCustomModelSamplingOptions } from '../../../../shared/customProviderTypes'
 import { GatewayInputError, readGatewayJson, validateGatewayPayload } from './model-gateway-request'
 import {
   boundedGatewayStream,
@@ -568,6 +570,20 @@ export class ModelGatewayManager {
       // Already admitted streams keep their captured model until their own completion/stop.
       if (!isModelEnabled(readModelAvailability(state.context.agentDir), model.provider, model.id))
         return failure(403)
+      const savedSampling = resolveCustomModelSampling(
+        model.provider,
+        model.id,
+        state.context.agentDir
+      )
+      const effectivePayload = savedSampling
+        ? {
+            ...payload,
+            options: mergeCustomModelSamplingOptions(
+              savedSampling,
+              payload.options as Record<string, unknown>
+            )
+          }
+        : payload
       const scope: RequestScope = {
         model,
         controller,
@@ -578,7 +594,7 @@ export class ModelGatewayManager {
           new Request('http://phi.gateway/v1/pi/stream', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(payload),
+            body: JSON.stringify(effectivePayload),
             signal: controller.signal
           }),
           'phi-model-gateway'

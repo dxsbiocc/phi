@@ -54,6 +54,9 @@ import { AgentRunRegistry } from '../../agents/registry'
 import { PHI_TOOL_LESS_SYSTEM_PROMPT, buildPhiMainSystemPrompt } from '../../main-system-prompt'
 import { translateOmpEvent } from '../events'
 import { createCursorStreamRecoveryExtension } from '../phi-extension/extensions/cursor-stream-recovery'
+import { createThinkingLoopGuardStreamFn } from '../phi-extension/lib/thinking-loop-stream'
+import { resolveCustomModelSampling } from '../../custom-providers'
+import { mergeCustomModelSamplingOptions } from '../../../../shared/customProviderTypes'
 import { getSessionPolicySnapshot } from './tool-policy-store'
 import {
   isBlockedPlanningCustomTool,
@@ -903,6 +906,20 @@ async function createSessionBody(input: {
         ...(access.onChange ? { onChange: (listener) => access.onChange!(listener) } : {})
       })
     }
+    const baseStreamFn = result.session.agent.streamFn
+    const samplingAwareStreamFn: typeof baseStreamFn = (model, context, options) => {
+      const savedSampling = resolveCustomModelSampling(model.provider, model.id, agentDir)
+      if (!savedSampling) return baseStreamFn(model, context, options)
+      return baseStreamFn(
+        model,
+        context,
+        mergeCustomModelSamplingOptions(
+          savedSampling,
+          options as Record<string, unknown> | undefined
+        ) as typeof options
+      )
+    }
+    result.session.agent.streamFn = createThinkingLoopGuardStreamFn(samplingAwareStreamFn)
     installAutoWorkModeBatchGuard(result.session.agent, workMode === 'auto')
     if (leasedMcp) {
       await syncLeasedMcpOnSession(leasedMcp.manager, mcpTools, capabilityController, (tools) =>

@@ -294,6 +294,16 @@ export const settingsUi = defineCopy(
     customMaxTokensLabel: 'Max output tokens',
     customReasoningToggleLabel: 'Thinking / Reasoning',
     customVisionToggleLabel: 'Image input',
+    customSamplingToggleLabel: 'Advanced sampling parameters',
+    customSamplingHint:
+      'Optional per-model defaults (leave blank for server default; applies on next request without restarting the model).',
+    customProviderSamplingToggleLabel: 'Default sampling parameters (all models)',
+    customProviderSamplingHint:
+      'Optional provider-wide defaults (including auto-discovered models). Per-model settings below override these; applies on next request without restarting the server.',
+    customTemperatureLabel: 'Temperature (0–2)',
+    customTopPLabel: 'Top P (0–1)',
+    customPresencePenaltyLabel: 'Presence Penalty (-2–2)',
+    customRepetitionPenaltyLabel: 'Repetition Penalty (0–100)',
     customApiKeyLabel: 'API Key (optional)',
     customApiKeyPlaceholder: 'Leave blank for local keyless servers',
     customApiKeyKeepPlaceholder: 'Leave blank to keep existing API key',
@@ -677,6 +687,16 @@ export const settingsUi = defineCopy(
     customMaxTokensLabel: '最大输出 Token',
     customReasoningToggleLabel: '支持思考强度',
     customVisionToggleLabel: '支持图像输入',
+    customSamplingToggleLabel: '高级采样参数',
+    customSamplingHint:
+      '可选的按模型默认采样参数（留空即使用服务端默认；下一轮请求直接生效，无需重启模型服务）。',
+    customProviderSamplingToggleLabel: '默认采样参数（适用于该提供方下所有模型）',
+    customProviderSamplingHint:
+      '可选的提供方级默认采样参数（对自动发现的本地模型同样生效）。下方单个模型配置可覆盖此处；下一轮请求直接生效，无需重启模型服务。',
+    customTemperatureLabel: 'Temperature (0–2)',
+    customTopPLabel: 'Top P (0–1)',
+    customPresencePenaltyLabel: 'Presence Penalty (-2–2)',
+    customRepetitionPenaltyLabel: 'Repetition Penalty (0–100)',
     customApiKeyLabel: 'API Key（可选）',
     customApiKeyPlaceholder: '本地无鉴权服务请留空',
     customApiKeyKeepPlaceholder: '留空则保留现有 API Key',

@@ -1,5 +1,6 @@
 import type { SimpleStreamOptions, Tool } from '@oh-my-pi/pi-ai'
 import { integrity, NATIVE_EVENT_BYTES, object } from './rpc-native-sse'
+import { PHI_THINKING_LOOP_INTERRUPTED_FIELD } from './thinking-loop-guard'
 
 // Pinned 19.7.1 Tool contract, not AgentTool / wrapped execution state.
 const toolFields = {
@@ -109,8 +110,15 @@ function currentMessageToolNames(message: unknown): unknown {
       : sanitized
   }
   if (message.role !== 'assistant') return message
-  const sanitized = Object.hasOwn(message, 'fallbackCreditHandle')
-    ? Object.fromEntries(Object.entries(message).filter(([key]) => key !== 'fallbackCreditHandle'))
+  const hasInternalField =
+    Object.hasOwn(message, 'fallbackCreditHandle') ||
+    Object.hasOwn(message, PHI_THINKING_LOOP_INTERRUPTED_FIELD)
+  const sanitized = hasInternalField
+    ? Object.fromEntries(
+        Object.entries(message).filter(
+          ([key]) => key !== 'fallbackCreditHandle' && key !== PHI_THINKING_LOOP_INTERRUPTED_FIELD
+        )
+      )
     : message
   if (!Array.isArray(sanitized.content)) return sanitized
   return {

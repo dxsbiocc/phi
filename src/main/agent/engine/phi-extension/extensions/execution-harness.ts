@@ -12,6 +12,10 @@ import type {
 } from '@oh-my-pi/pi-coding-agent'
 
 import {
+  extractThinkingLoopExcerpt,
+  isThinkingLoopInterruptedMessage
+} from '../lib/thinking-loop-guard'
+import {
   CapabilityOrientationGate,
   PollingCircuitBreaker,
   ToolLoopGuard,
@@ -139,12 +143,26 @@ function extractMessageText(message: unknown): {
   stopReason?: string
   hasToolCalls: boolean
   hasNonTextOutput: boolean
+  thinkingLoopInterrupted: boolean
+  thinkingLoopExcerpt?: string
 } {
   if (!message || typeof message !== 'object') {
-    return { text: '', hasToolCalls: false, hasNonTextOutput: false }
+    return {
+      text: '',
+      hasToolCalls: false,
+      hasNonTextOutput: false,
+      thinkingLoopInterrupted: false
+    }
   }
   const record = message as { role?: unknown; stopReason?: unknown; content?: unknown }
-  if (record.role !== 'assistant') return { text: '', hasToolCalls: false, hasNonTextOutput: false }
+  if (record.role !== 'assistant') {
+    return {
+      text: '',
+      hasToolCalls: false,
+      hasNonTextOutput: false,
+      thinkingLoopInterrupted: false
+    }
+  }
   const parts = Array.isArray(record.content) ? record.content : []
   const texts: string[] = []
   let hasToolCalls = false
@@ -156,11 +174,17 @@ function extractMessageText(message: unknown): {
     if (block.type === 'image') hasNonTextOutput = true
     if (block.type === 'text' && typeof block.text === 'string') texts.push(block.text)
   }
+  const thinkingLoopInterrupted = isThinkingLoopInterruptedMessage(message)
+  const thinkingLoopExcerpt = thinkingLoopInterrupted
+    ? extractThinkingLoopExcerpt(message)
+    : undefined
   return {
     text: texts.join('\n'),
     stopReason: typeof record.stopReason === 'string' ? record.stopReason : undefined,
     hasToolCalls,
-    hasNonTextOutput
+    hasNonTextOutput,
+    thinkingLoopInterrupted,
+    ...(thinkingLoopExcerpt ? { thinkingLoopExcerpt } : {})
   }
 }
 
@@ -701,6 +725,10 @@ class HarnessTracker {
       stopReason: extracted.stopReason,
       hasToolCalls: extracted.hasToolCalls,
       hasNonTextOutput: extracted.hasNonTextOutput,
+      thinkingLoopInterrupted: extracted.thinkingLoopInterrupted,
+      ...(extracted.thinkingLoopExcerpt
+        ? { thinkingLoopExcerpt: extracted.thinkingLoopExcerpt }
+        : {}),
       toolCallsInRun: this.toolCallsInRun,
       awaitingUserOrBackground: this.isAwaitingUserOrBackground(),
       backgroundJobStarted: this.hasActiveBackgroundRuns(ctx),

@@ -21,6 +21,7 @@ import {
   persistCompletedThinkingBlocks,
   persistStreamedTextBeforeError
 } from './assistant-message-event-persistence'
+import { isThinkingLoopInterruptedMessage } from '../engine/phi-extension/lib/thinking-loop-guard'
 import { persistCompactionAndRetryEvent } from './compaction-and-retry-event-persistence'
 import {
   agentNameFromDetails,
@@ -63,6 +64,7 @@ export interface SessionEventPersistenceRun {
   cancelled?: boolean
   recordedFailureMessage?: string
   recordedFailureProviderError?: ProviderErrorDetail
+  recoverableTerminationFailure?: boolean
   policyDeniedFailureMessage?: string
   /** Tracks whether a post-denial turn has started so only a subsequent successful tool recovers the run. */
   policyDeniedRecoveryStage?: 'denied_in_current_turn' | 'awaiting_recovery_tool'
@@ -245,6 +247,13 @@ function persistToolPolicyDeniedEvent(
 }
 
 const UNEXPECTED_ASSISTANT_ABORT_MESSAGE = '模型响应意外中断，未完成当前任务；请继续或重试。'
+const UNEXPECTED_LENGTH_TRUNCATION_MESSAGE = '模型输出达到长度上限被截断，未完成当前任务；请继续或重试。'
+const UNEXPECTED_THINKING_LOOP_MESSAGE =
+  '模型陷入重复或超长思考循环，已中断当前轮次；请继续或调整提示后重试。'
+
+function assistantMessageWasInterruptedByThinkingLoop(message: unknown): boolean {
+  return isThinkingLoopInterruptedMessage(message)
+}
 
 function setRecordedFailure(
   run: SessionEventPersistenceRun,
@@ -289,18 +298,44 @@ function persistCompactionEvent(
     run,
     summary,
     deps,
-    resetRecordedFailureToPolicyDenialOrClear
+    resetRecordedFailureToPolicyDenialOrClear,
+    (targetRun, message) => {
+      if (
+        !targetRun.cancelled &&
+        !targetRun.stoppingPermanentProviderError &&
+        !targetRun.recordedFailureMessage
+      ) {
+        setRecordedFailure(targetRun, message)
+        targetRun.recoverableTerminationFailure = true
+      }
+    }
   )
 }
 
 function reconcileSettledAssistantFailure(
   run: SessionEventPersistenceRun,
   api: unknown,
-  stopReason: unknown
+  stopReason: unknown,
+  assistantMessage?: unknown
 ): void {
   if (stopReason === 'aborted') {
     if (!run.cancelled && !run.stoppingPermanentProviderError && !run.recordedFailureMessage) {
       setRecordedFailure(run, UNEXPECTED_ASSISTANT_ABORT_MESSAGE)
+      run.recoverableTerminationFailure = true
+    }
+    return
+  }
+  if (stopReason === 'length') {
+    if (!run.cancelled && !run.stoppingPermanentProviderError && !run.recordedFailureMessage) {
+      setRecordedFailure(run, UNEXPECTED_LENGTH_TRUNCATION_MESSAGE)
+      run.recoverableTerminationFailure = true
+    }
+    return
+  }
+  if (stopReason === 'stop' && assistantMessageWasInterruptedByThinkingLoop(assistantMessage)) {
+    if (!run.cancelled && !run.stoppingPermanentProviderError && !run.recordedFailureMessage) {
+      setRecordedFailure(run, UNEXPECTED_THINKING_LOOP_MESSAGE)
+      run.recoverableTerminationFailure = true
     }
     return
   }
@@ -310,13 +345,16 @@ function reconcileSettledAssistantFailure(
     stopReason === 'stop' &&
     isCursorStreamEndError(run.recordedFailureMessage)
   ) {
+    run.recoverableTerminationFailure = false
     resetRecordedFailureToPolicyDenialOrClear(run)
     return
   }
   if (
     (stopReason === 'stop' || stopReason === 'toolUse') &&
-    run.recordedFailureMessage === UNEXPECTED_ASSISTANT_ABORT_MESSAGE
+    (run.recoverableTerminationFailure ||
+      run.recordedFailureMessage === UNEXPECTED_ASSISTANT_ABORT_MESSAGE)
   ) {
+    run.recoverableTerminationFailure = false
     resetRecordedFailureToPolicyDenialOrClear(run)
   }
 }
@@ -460,7 +498,12 @@ function persistAssistantMessageEnd(
         : withRunId(run, summary)
     }
     persistAssistantContentInOrder(run, summary, deps)
-    reconcileSettledAssistantFailure(run, assistantMessage.api, assistantMessage.stopReason)
+    reconcileSettledAssistantFailure(
+      run,
+      assistantMessage.api,
+      assistantMessage.stopReason,
+      assistantMessage
+    )
     if (
       assistantMessage.stopReason === 'toolUse' &&
       run.policyDeniedRecoveryStage === 'denied_in_current_turn'

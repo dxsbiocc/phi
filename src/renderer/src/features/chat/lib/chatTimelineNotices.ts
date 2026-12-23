@@ -400,10 +400,16 @@ export function chatItemFromPhiTimelineEvent(event: {
     }
   }
   if (event.type === 'context_maintenance_notice') {
-    // Successful maintenance has its own compacted status; its process diagnostics stay in storage.
-    if (event.noticeLevel !== 'warning' && event.noticeLevel !== 'error') return null
     const raw =
       typeof event.noticeText === 'string' ? redactProviderErrorMessage(event.noticeText) : ''
+    const isDeadEndNotice =
+      /compaction freed too little context|compaction cannot create headroom|pausing automatic maintenance/i.test(
+        raw
+      )
+    // Successful maintenance has its own compacted status; its routine diagnostics stay in storage.
+    if (event.noticeLevel !== 'warning' && event.noticeLevel !== 'error' && !isDeadEndNotice) {
+      return null
+    }
     const images = raw.match(/dropped (\d+) attached images?/i)
 
     return {

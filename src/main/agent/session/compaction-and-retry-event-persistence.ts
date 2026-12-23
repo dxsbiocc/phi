@@ -95,17 +95,36 @@ function persistCompactionEnd(
   return persistCompletedCompaction(run, summary, reason, deps)
 }
 
+const COMPACTION_DEAD_END_NOTICE_RE =
+  /compaction freed too little context|compaction cannot create headroom|pausing automatic maintenance/i
+
+export function isCompactionDeadEndNotice(message: unknown): message is string {
+  return typeof message === 'string' && COMPACTION_DEAD_END_NOTICE_RE.test(message)
+}
+
 export function persistCompactionAndRetryEvent(
   run: SessionEventPersistenceRun,
   summary: PhiAgentEvent,
   deps: SessionEventPersistenceDeps,
-  onRetrySucceededResetFailure: (run: SessionEventPersistenceRun) => void
+  onRetrySucceededResetFailure: (run: SessionEventPersistenceRun) => void,
+  onCompactionDeadEnd?: (run: SessionEventPersistenceRun, message: string) => void
 ): Record<string, unknown> | undefined {
   const notice =
     summary.type === 'notice'
       ? deps.shared.persistSdkCompactionNotice(run.phiSessionId, run.runId, summary)
       : null
-  if (notice) return notice
+  if (notice) {
+    const noticeText =
+      typeof notice.noticeText === 'string'
+        ? notice.noticeText
+        : typeof summary.message === 'string'
+          ? summary.message
+          : undefined
+    if (isCompactionDeadEndNotice(noticeText)) {
+      onCompactionDeadEnd?.(run, noticeText)
+    }
+    return notice
+  }
   if (summary.type === 'auto_retry_start') {
     if (typeof summary.errorMessage === 'string') {
       const redacted = redactSensitiveText(summary.errorMessage)

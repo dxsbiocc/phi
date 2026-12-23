@@ -9,7 +9,9 @@ import {
   DEFAULT_CUSTOM_MAX_TOKENS,
   defaultDiscoveryTypeForProvider,
   defaultLocalProviderConfig,
+  normalizeCustomModelSampling,
   normalizeCustomProviderInput,
+  type CustomModelSamplingParams,
   type CustomProviderApi,
   type CustomProviderConfigInput,
   type CustomProviderDiscoveryType,
@@ -22,6 +24,8 @@ import { getPhiAgentDir } from './runtime-paths'
 
 interface CustomProviderMetaEntry {
   displayName?: string
+  defaultSampling?: CustomModelSamplingParams
+  modelSampling?: Record<string, CustomModelSamplingParams>
 }
 
 export function getModelsConfigPath(agentDir = getPhiAgentDir()): string {
@@ -79,7 +83,23 @@ function readCustomProviderMeta(agentDir: string): Record<string, CustomProvider
     for (const [providerId, raw] of Object.entries(parsed)) {
       if (!isRecord(raw)) continue
       const displayName = nonEmptyString(raw.displayName)
-      if (displayName) result[providerId] = { displayName }
+      const defaultSampling = normalizeCustomModelSampling(raw.defaultSampling)
+      let modelSampling: Record<string, CustomModelSamplingParams> | undefined
+      if (isRecord(raw.modelSampling)) {
+        const parsedSampling: Record<string, CustomModelSamplingParams> = {}
+        for (const [modelId, rawSampling] of Object.entries(raw.modelSampling)) {
+          const normalized = normalizeCustomModelSampling(rawSampling)
+          if (modelId.trim() && normalized) parsedSampling[modelId.trim()] = normalized
+        }
+        if (Object.keys(parsedSampling).length > 0) modelSampling = parsedSampling
+      }
+      if (displayName || defaultSampling || modelSampling) {
+        result[providerId] = {
+          ...(displayName ? { displayName } : {}),
+          ...(defaultSampling ? { defaultSampling } : {}),
+          ...(modelSampling ? { modelSampling } : {})
+        }
+      }
     }
     return result
   } catch {
@@ -206,15 +226,35 @@ export function saveCustomProviderConfig(
   providers[normalized.providerId] = buildProviderYamlEntry(normalized, effectiveApiKey)
   writeModelsYaml({ ...doc, providers }, agentDir)
 
-  syncCustomProviderDisplayName(previousId, normalized.providerId, normalized.displayName, agentDir)
+  syncCustomProviderMeta(
+    previousId,
+    normalized.providerId,
+    normalized.displayName,
+    normalized.defaultSampling,
+    normalized.models,
+    agentDir
+  )
   updateRemovedLocalProviderTombstones(previousId, normalized.providerId, agentDir)
   return normalized
 }
 
-function syncCustomProviderDisplayName(
+function buildModelSamplingMap(
+  models: readonly SavedCustomProviderModel[]
+): Record<string, CustomModelSamplingParams> | undefined {
+  const map: Record<string, CustomModelSamplingParams> = {}
+  for (const model of models) {
+    const normalized = normalizeCustomModelSampling(model.sampling)
+    if (normalized) map[model.id] = normalized
+  }
+  return Object.keys(map).length > 0 ? map : undefined
+}
+
+function syncCustomProviderMeta(
   previousId: string | undefined,
   nextId: string,
   displayName: string | undefined,
+  defaultSampling: CustomModelSamplingParams | undefined,
+  models: readonly SavedCustomProviderModel[],
   agentDir: string
 ): void {
   const meta = readCustomProviderMeta(agentDir)
@@ -223,9 +263,19 @@ function syncCustomProviderDisplayName(
     delete meta[previousId]
     metaChanged = true
   }
-  if (displayName) {
-    if (meta[nextId]?.displayName !== displayName) {
-      meta[nextId] = { displayName }
+  const normalizedDefault = normalizeCustomModelSampling(defaultSampling)
+  const modelSampling = buildModelSamplingMap(models)
+  const nextEntry: CustomProviderMetaEntry | undefined =
+    displayName || normalizedDefault || modelSampling
+      ? {
+          ...(displayName ? { displayName } : {}),
+          ...(normalizedDefault ? { defaultSampling: normalizedDefault } : {}),
+          ...(modelSampling ? { modelSampling } : {})
+        }
+      : undefined
+  if (nextEntry) {
+    if (JSON.stringify(meta[nextId]) !== JSON.stringify(nextEntry)) {
+      meta[nextId] = nextEntry
       metaChanged = true
     }
   } else if (Object.hasOwn(meta, nextId)) {
@@ -234,6 +284,22 @@ function syncCustomProviderDisplayName(
   }
   if (metaChanged) {
     writeCustomProviderMeta(meta, agentDir)
+  }
+}
+
+export function resolveCustomModelSampling(
+  providerId: string,
+  modelId: string,
+  agentDir = getPhiAgentDir()
+): CustomModelSamplingParams | undefined {
+  const entry = readCustomProviderMeta(agentDir)[providerId]
+  if (!entry) return undefined
+  const providerDefault = entry.defaultSampling
+  const modelOverride = entry.modelSampling?.[modelId]
+  if (!providerDefault && !modelOverride) return undefined
+  return {
+    ...providerDefault,
+    ...modelOverride
   }
 }
 
@@ -295,7 +361,10 @@ function parseProviderDiscoveryType(
     : defaultDiscoveryTypeForProvider(providerId)
 }
 
-function parseSavedModelEntry(rawModel: unknown): SavedCustomProviderModel | undefined {
+function parseSavedModelEntry(
+  rawModel: unknown,
+  modelSampling?: Record<string, CustomModelSamplingParams>
+): SavedCustomProviderModel | undefined {
   if (!isRecord(rawModel)) return undefined
   const id = nonEmptyString(rawModel.id)
   if (!id) return undefined
@@ -306,13 +375,15 @@ function parseSavedModelEntry(rawModel: unknown): SavedCustomProviderModel | und
     contextWindow
   )
   const supportsImage = Array.isArray(rawModel.input) && rawModel.input.includes('image')
+  const sampling = normalizeCustomModelSampling(modelSampling?.[id])
   return {
     id,
     ...(rawName && rawName !== id ? { name: rawName } : {}),
     reasoning: rawModel.reasoning === true,
     contextWindow,
     maxTokens,
-    supportsImage
+    supportsImage,
+    ...(sampling ? { sampling } : {})
   }
 }
 
@@ -326,11 +397,12 @@ function parseSavedProviderEntry(
   if (!baseUrl) return undefined
   const models: SavedCustomProviderModel[] = Array.isArray(rawEntry.models)
     ? rawEntry.models
-        .map(parseSavedModelEntry)
+        .map((entry) => parseSavedModelEntry(entry, metaEntry?.modelSampling))
         .filter((entry): entry is SavedCustomProviderModel => Boolean(entry))
     : []
   const firstModel = models[0]
   const displayName = nonEmptyString(metaEntry?.displayName)
+  const defaultSampling = normalizeCustomModelSampling(metaEntry?.defaultSampling)
   return {
     providerId,
     ...(displayName && displayName !== providerId ? { displayName } : {}),
@@ -342,7 +414,8 @@ function parseSavedProviderEntry(
     ...(firstModel?.name ? { modelName: firstModel.name } : {}),
     discoveryType: parseProviderDiscoveryType(rawEntry, providerId),
     contextWindow: firstModel?.contextWindow ?? DEFAULT_CUSTOM_CONTEXT_WINDOW,
-    maxTokens: firstModel?.maxTokens ?? DEFAULT_CUSTOM_MAX_TOKENS
+    maxTokens: firstModel?.maxTokens ?? DEFAULT_CUSTOM_MAX_TOKENS,
+    ...(defaultSampling ? { defaultSampling } : {})
   }
 }
 

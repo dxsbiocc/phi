@@ -8,6 +8,7 @@ import {
 } from '../lib/rpc-native-stream-adapter'
 import { integrity } from '../lib/rpc-native-sse'
 import { RPC_CHILD_MODEL_HEADER } from '../lib/rpc-child-model-authority'
+import { createThinkingLoopGuardStreamFn } from '../lib/thinking-loop-stream'
 
 interface Installation {
   readonly agent: { streamFn: StreamFn }
@@ -93,7 +94,7 @@ export function createRpcNativeStreamExtension(
       integrity(typeof header === 'string' && header.length > 0 && header.length <= 8192)
       return headers
     }
-    const wrapper = createNativeStreamIntegrityAdapter(original, {
+    const nativeWrapper = createNativeStreamIntegrityAdapter(original, {
       ...scope,
       signal,
       privateRequestHeaders: actorHeaders,
@@ -107,6 +108,8 @@ export function createRpcNativeStreamExtension(
         }
       }
     })
+    const wrapper =
+      ctx.agent.kind === 'main' ? createThinkingLoopGuardStreamFn(nativeWrapper) : nativeWrapper
     const entry: Installation = { agent: current.agent, original, wrapper, controller, owner }
     current.agent.streamFn = wrapper
     installed.set(current.agent, entry)

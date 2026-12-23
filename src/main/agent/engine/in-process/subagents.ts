@@ -80,6 +80,8 @@ import { requestHost } from './ipc'
 import { assertInProcessLocalProject } from './local-project-boundary'
 import { resourceOptions } from './resources'
 import { createModelAccessStreamFn } from './cursor-stream-reconnect'
+import { resolveCustomModelSampling } from '../../custom-providers'
+import { mergeCustomModelSamplingOptions } from '../../../../shared/customProviderTypes'
 import {
   allowApprovalWaits,
   applyEvalPythonInterpreterOverride,
@@ -865,6 +867,19 @@ export async function createPhiAgentSession(
         ...(ctx.waitUntilReady ? { waitUntilReady: ctx.waitUntilReady } : {}),
         ...(ctx.onModelAccessChange ? { onChange: ctx.onModelAccessChange } : {})
       })
+    }
+    const baseSubagentStreamFn = result.session.agent.streamFn
+    result.session.agent.streamFn = (model, context, options) => {
+      const savedSampling = resolveCustomModelSampling(model.provider, model.id, agentDir)
+      if (!savedSampling) return baseSubagentStreamFn(model, context, options)
+      return baseSubagentStreamFn(
+        model,
+        context,
+        mergeCustomModelSamplingOptions(
+          savedSampling,
+          options as Record<string, unknown> | undefined
+        ) as typeof options
+      )
     }
     const adapted = adaptOmpSessionEvents(result.session)
     let auditWorkspaceDrift: WorkspaceDriftReport | undefined

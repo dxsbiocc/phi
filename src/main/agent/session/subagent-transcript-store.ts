@@ -560,7 +560,12 @@ export class SubagentTranscriptStore {
             type: 'context_maintenance_notice',
             ...(runId ? { runId } : {}),
             ...createdAtFromSummary(summary),
-            noticeLevel: summary.level === 'error' ? 'error' : 'info',
+            noticeLevel:
+              summary.level === 'error'
+                ? 'error'
+                : summary.level === 'warning'
+                  ? 'warning'
+                  : 'info',
             noticeText: summary.message.slice(0, 1000)
           })
           return { source: 'phi', ...stored }

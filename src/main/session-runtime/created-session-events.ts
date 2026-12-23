@@ -151,7 +151,8 @@ class CreatedSessionEventsService<
       type: 'context_maintenance_notice',
       ...(runId ? { runId } : {}),
       ...this.createdAtFromSummary(summary),
-      noticeLevel: summary.level === 'error' ? 'error' : 'info',
+      noticeLevel:
+        summary.level === 'error' ? 'error' : summary.level === 'warning' ? 'warning' : 'info',
       noticeText: this.deps.runtime.redactSensitiveText(summary.message).slice(0, 1000)
     })
     return { source: 'phi', ...stored }

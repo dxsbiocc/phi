@@ -16,11 +16,14 @@ export function findEquivalentErrorMessageIndex(
   return items.findIndex(
     (item) =>
       item.id !== options.exceptId &&
-      item.role === 'error' &&
-      !item.noticeKind &&
-      !item.olderKernelBusy &&
       item.runId === options.runId &&
-      normalizedErrorText(item.content) === normalized
+      ((item.role === 'error' &&
+        !item.noticeKind &&
+        !item.olderKernelBusy &&
+        normalizedErrorText(item.content) === normalized) ||
+        (item.role === 'warning' &&
+          item.noticeKind === 'context_maintenance' &&
+          normalizedErrorText(item.content).includes(normalized)))
   )
 }
 

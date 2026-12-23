@@ -25,6 +25,12 @@ import {
 import { settingsUi } from '../features/settings/lib/settingsUi'
 import { PhiIcons } from '../icons'
 import { useUiLanguage } from '../lib/i18n'
+import {
+  CustomProviderSamplingFields,
+  createSamplingDraft,
+  samplingDraftToParams,
+  type SamplingDraft
+} from './CustomProviderSamplingFields'
 
 export const CUSTOM_PROVIDER_FORM_ID = 'custom-provider-form'
 
@@ -38,7 +44,7 @@ type CustomProviderPreset = {
   seedEmptyModel?: boolean
 }
 
-type ModelDraft = {
+type ModelDraft = SamplingDraft & {
   key: string
   id: string
   name: string
@@ -103,7 +109,11 @@ function createModelDraft(seed?: Partial<Omit<ModelDraft, 'key'>>): ModelDraft {
     contextWindow: seed?.contextWindow ?? String(DEFAULT_CUSTOM_CONTEXT_WINDOW),
     maxTokens: seed?.maxTokens ?? String(DEFAULT_CUSTOM_MAX_TOKENS),
     reasoning: seed?.reasoning ?? false,
-    supportsImage: seed?.supportsImage ?? false
+    supportsImage: seed?.supportsImage ?? false,
+    temperature: seed?.temperature ?? '',
+    topP: seed?.topP ?? '',
+    presencePenalty: seed?.presencePenalty ?? '',
+    repetitionPenalty: seed?.repetitionPenalty ?? ''
   }
 }
 
@@ -117,7 +127,8 @@ function initialModelDrafts(editing: SavedCustomProviderConfig | null): ModelDra
         contextWindow: String(model.contextWindow),
         maxTokens: String(model.maxTokens),
         reasoning: model.reasoning,
-        supportsImage: model.supportsImage
+        supportsImage: model.supportsImage,
+        ...createSamplingDraft(model.sampling)
       })
     )
   }
@@ -146,13 +157,15 @@ function toModelInputs(drafts: ModelDraft[]): CustomProviderModelInput[] {
       const contextWindow = parsePositiveInt(draft.contextWindow)
       const maxTokens = parsePositiveInt(draft.maxTokens)
       const name = draft.name.trim()
+      const sampling = samplingDraftToParams(draft)
       return {
         id: draft.id.trim(),
         ...(name ? { name } : {}),
         reasoning: draft.reasoning,
         supportsImage: draft.supportsImage,
         ...(contextWindow ? { contextWindow } : {}),
-        ...(maxTokens ? { maxTokens } : {})
+        ...(maxTokens ? { maxTokens } : {}),
+        ...(sampling ? { sampling } : {})
       }
     })
 }
@@ -289,6 +302,13 @@ function ModelDraftCard({
             }
           />
         </Stack>
+
+        <CustomProviderSamplingFields
+          draft={draft}
+          toggleLabel={settingsUi.customSamplingToggleLabel}
+          hint={settingsUi.customSamplingHint}
+          onChange={(patch) => onChange(patch)}
+        />
       </Stack>
     </Box>
   )
@@ -322,6 +342,9 @@ export function CustomProviderForm({
     editingCustomProvider?.discoveryType ?? 'llama.cpp'
   )
   const [apiKey, setApiKey] = useState('')
+  const [defaultSampling, setDefaultSampling] = useState<SamplingDraft>(() =>
+    createSamplingDraft(editingCustomProvider?.defaultSampling)
+  )
   const [modelDrafts, setModelDrafts] = useState<ModelDraft[]>(() =>
     initialModelDrafts(editingCustomProvider)
   )
@@ -360,6 +383,7 @@ export function CustomProviderForm({
         event.preventDefault()
         if (!providerId.trim() || !baseUrl.trim()) return
         onStartSubmit()
+        const resolvedDefaultSampling = samplingDraftToParams(defaultSampling)
         void onSaveCustomProvider({
           providerId: providerId.trim(),
           ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
@@ -370,6 +394,7 @@ export function CustomProviderForm({
           api,
           discoveryType,
           models: toModelInputs(modelDrafts),
+          ...(resolvedDefaultSampling ? { defaultSampling: resolvedDefaultSampling } : {}),
           ...(apiKey.trim()
             ? { apiKey: apiKey.trim() }
             : editingCustomProvider?.hasApiKey
@@ -490,6 +515,13 @@ export function CustomProviderForm({
               slotProps={{ input: { sx: { fontFamily: 'var(--font-mono)' } } }}
             />
           </Box>
+
+          <CustomProviderSamplingFields
+            draft={defaultSampling}
+            toggleLabel={settingsUi.customProviderSamplingToggleLabel}
+            hint={settingsUi.customProviderSamplingHint}
+            onChange={(patch) => setDefaultSampling((prev) => ({ ...prev, ...patch }))}
+          />
         </Stack>
 
         <Divider />

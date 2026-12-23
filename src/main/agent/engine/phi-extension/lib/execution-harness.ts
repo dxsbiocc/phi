@@ -40,6 +40,7 @@ export {
 
 export const MAX_CONSECUTIVE_HARNESS_CONTINUATIONS = 3
 export const MAX_INCOMPLETE_TODO_CONSECUTIVE_CONTINUATIONS = 2
+export const MAX_THINKING_LOOP_CONSECUTIVE_CONTINUATIONS = 2
 export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6
 
 const USER_WAIT_OR_REVIEW_TOOLS = new Set([
@@ -72,7 +73,7 @@ const INSTALL_DRY_FLAG_RE = /\s(?:--help|-h|--version|-V|--dry-run)\b/u
 export const MISSING_DEP_ERROR_RE =
   /\b(?:ModuleNotFoundError|ImportError|No module named|command not found|not recognized as an internal or external command)\b|there is no package called|\/bin\/(?:ba|da|z)?sh:\s*(?:\d+:\s*)?[^\s:'"`]+:\s*not found\b/iu
 
-export type PrematureStopKind = 'truncated_turn' | 'incomplete_todos'
+export type PrematureStopKind = 'truncated_turn' | 'incomplete_todos' | 'thinking_loop'
 
 export type PrematureStopDecision =
   { continue: false } | { continue: true; kind: PrematureStopKind; additionalContext: string }
@@ -82,6 +83,8 @@ export interface PrematureStopInput {
   stopReason?: string
   hasToolCalls: boolean
   hasNonTextOutput?: boolean
+  thinkingLoopInterrupted?: boolean
+  thinkingLoopExcerpt?: string
   toolCallsInRun: number
   awaitingUserOrBackground: boolean
   backgroundJobStarted: boolean
@@ -292,6 +295,26 @@ export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDe
   }
 
   if (input.awaitingUserOrBackground) return { continue: false }
+
+  if (input.thinkingLoopInterrupted && !input.hasNonTextOutput && input.text.trim().length === 0) {
+    if (input.consecutiveContinuations >= MAX_THINKING_LOOP_CONSECUTIVE_CONTINUATIONS) {
+      return { continue: false }
+    }
+    const excerpt = input.thinkingLoopExcerpt?.trim()
+    const excerptBlock = excerpt
+      ? `\n\nKey reasoning excerpt before interruption:\n"""\n${excerpt.slice(0, 2_000)}\n"""`
+      : ''
+    return {
+      continue: true,
+      kind: 'thinking_loop',
+      additionalContext:
+        '<phi_execution_harness>\n' +
+        'The previous turn was interrupted because internal reasoning entered a repetitive or excessively long thinking loop without producing a response or tool call.' +
+        excerptBlock +
+        '\n\nDo not keep deliberating in circles — commit to a concrete decision now: either invoke the next tool directly or deliver your final answer.\n' +
+        '</phi_execution_harness>'
+    }
+  }
 
   if (!input.hasNonTextOutput && input.text.trim().length === 0) {
     return {

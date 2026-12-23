@@ -3,6 +3,13 @@ export type CustomProviderApi = 'openai-completions' | 'openai-responses' | 'ant
 export type CustomProviderDiscoveryType =
   'llama.cpp' | 'ollama' | 'lm-studio' | 'openai-models-list'
 
+export interface CustomModelSamplingParams {
+  temperature?: number
+  topP?: number
+  presencePenalty?: number
+  repetitionPenalty?: number
+}
+
 export interface CustomProviderModelInput {
   id: string
   name?: string
@@ -10,6 +17,7 @@ export interface CustomProviderModelInput {
   contextWindow?: number
   maxTokens?: number
   supportsImage?: boolean
+  sampling?: CustomModelSamplingParams
 }
 
 export interface SavedCustomProviderModel {
@@ -19,6 +27,7 @@ export interface SavedCustomProviderModel {
   contextWindow: number
   maxTokens: number
   supportsImage: boolean
+  sampling?: CustomModelSamplingParams
 }
 
 export interface CustomProviderConfigInput {
@@ -37,6 +46,7 @@ export interface CustomProviderConfigInput {
   discoveryType?: CustomProviderDiscoveryType
   contextWindow?: number
   maxTokens?: number
+  defaultSampling?: CustomModelSamplingParams
 }
 
 export interface SavedCustomProviderConfig {
@@ -51,6 +61,7 @@ export interface SavedCustomProviderConfig {
   discoveryType: CustomProviderDiscoveryType
   contextWindow: number
   maxTokens: number
+  defaultSampling?: CustomModelSamplingParams
 }
 
 export interface NormalizedCustomProviderConfig {
@@ -65,6 +76,7 @@ export interface NormalizedCustomProviderConfig {
   discoveryType: CustomProviderDiscoveryType
   contextWindow: number
   maxTokens: number
+  defaultSampling?: CustomModelSamplingParams
 }
 
 const VALID_PROVIDER_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
@@ -153,6 +165,49 @@ function positiveSafeInt(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fallback
 }
 
+function boundedFiniteNumber(value: unknown, min: number, max: number): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
+    ? value
+    : undefined
+}
+
+export function normalizeCustomModelSampling(
+  raw: unknown
+): CustomModelSamplingParams | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const record = raw as Record<string, unknown>
+  const temperature = boundedFiniteNumber(record.temperature, 0, 2)
+  const topP = boundedFiniteNumber(record.topP, 0, 1)
+  const presencePenalty = boundedFiniteNumber(record.presencePenalty, -2, 2)
+  const repetitionPenalty = boundedFiniteNumber(record.repetitionPenalty, 0, 100)
+  const normalized: CustomModelSamplingParams = {
+    ...(temperature !== undefined ? { temperature } : {}),
+    ...(topP !== undefined ? { topP } : {}),
+    ...(presencePenalty !== undefined ? { presencePenalty } : {}),
+    ...(repetitionPenalty !== undefined ? { repetitionPenalty } : {})
+  }
+  return Object.keys(normalized).length > 0 ? normalized : undefined
+}
+
+/**
+ * Merges saved custom sampling defaults into stream options without allowing
+ * explicit `undefined` properties in `options` to clobber saved defaults.
+ * Any defined caller option always wins.
+ */
+export function mergeCustomModelSamplingOptions<T extends Record<string, unknown>>(
+  savedSampling: CustomModelSamplingParams | undefined,
+  options: T | undefined
+): T | undefined {
+  if (!savedSampling) return options
+  const merged: Record<string, unknown> = options ? { ...options } : {}
+  for (const key of ['temperature', 'topP', 'presencePenalty', 'repetitionPenalty'] as const) {
+    if (merged[key] === undefined && savedSampling[key] !== undefined) {
+      merged[key] = savedSampling[key]
+    }
+  }
+  return merged as T
+}
+
 function parseHttpBaseUrl(raw: unknown): string {
   const rawBaseUrl = trimmedString(raw)
   let parsedUrl: URL
@@ -177,13 +232,15 @@ function normalizeModelEntry(
   const name = trimmedString(raw.name)
   const contextWindow = positiveSafeInt(raw.contextWindow, fallbackContextWindow)
   const maxTokens = Math.min(positiveSafeInt(raw.maxTokens, fallbackMaxTokens), contextWindow)
+  const sampling = normalizeCustomModelSampling(raw.sampling)
   return {
     id,
     ...(name && name !== id ? { name } : {}),
     reasoning: Boolean(raw.reasoning),
     contextWindow,
     maxTokens,
-    supportsImage: Boolean(raw.supportsImage)
+    supportsImage: Boolean(raw.supportsImage),
+    ...(sampling ? { sampling } : {})
   }
 }
 
@@ -250,6 +307,7 @@ export function normalizeCustomProviderInput(
   const firstModel = models[0]
   const contextWindow = firstModel?.contextWindow ?? fallbackContextWindow
   const maxTokens = firstModel?.maxTokens ?? fallbackMaxTokens
+  const defaultSampling = normalizeCustomModelSampling(input.defaultSampling)
 
   return {
     providerId,
@@ -262,6 +320,7 @@ export function normalizeCustomProviderInput(
     ...(firstModel?.name ? { modelName: firstModel.name } : {}),
     discoveryType,
     contextWindow,
-    maxTokens
+    maxTokens,
+    ...(defaultSampling ? { defaultSampling } : {})
   }
 }
