@@ -326,8 +326,10 @@ test('run_interrupted renders as a flat status line without a redundant nested c
     eventId: 'int-1'
   })
   assert.ok(interrupted && 'content' in interrupted)
+  assert.equal((interrupted as ChatMessage).interruptedReason, undefined)
   const html = render(interrupted as ChatMessage)
   assert.match(html, /role="status"/)
+  assert.match(html, /align-items:flex-start/)
   assert.match(html, /运行已中断。/)
   assert.doesNotMatch(html, /role="button"/)
   assert.doesNotMatch(html, /aria-expanded/)
@@ -338,8 +340,10 @@ test('run_interrupted renders as a flat status line without a redundant nested c
     reason: 'app_restarted'
   })
   assert.ok(restarted && 'content' in restarted)
+  assert.equal((restarted as ChatMessage).interruptedReason, 'app_restarted')
   const restartedHtml = render(restarted as ChatMessage)
   assert.match(restartedHtml, /role="status"/)
+  assert.match(restartedHtml, /align-items:flex-start/)
   assert.match(restartedHtml, /应用重启/)
   assert.doesNotMatch(restartedHtml, /role="button"/)
 })

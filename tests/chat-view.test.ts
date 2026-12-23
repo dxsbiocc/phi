@@ -1918,7 +1918,21 @@ test('outer processing chevron follows its summary while nested chevrons reveal 
       ThemeProvider,
       { theme: createTheme() },
       createElement(ChatProcessingGroup, {
+        items: [{ id: 'thinking-outer', role: 'thinking', content: '思考中', durationMs: 1000 }],
+        startedAtMs: 0,
+        completedAtMs: 1000,
+        onGoSettings: () => undefined,
+        onOpenBackgroundJobs: () => undefined
+      })
+    )
+  )
+  const emptyOuter = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(ChatProcessingGroup, {
         items: [],
+        failed: true,
         startedAtMs: 0,
         completedAtMs: 1000,
         onGoSettings: () => undefined,
@@ -1930,6 +1944,8 @@ test('outer processing chevron follows its summary while nested chevrons reveal 
 
   assert.match(outer, /flex:0 1 auto/)
   assert.ok(outer.indexOf('已完成') < outer.indexOf('data-phi-outer-fold-chevron="true"'))
+  assert.match(emptyOuter, /role="status"/)
+  assert.doesNotMatch(emptyOuter, /data-phi-outer-fold-chevron="true"/)
   assert.match(nested, /\.phi-nested-fold-chevron\{opacity:0/)
   assert.match(nested, /:hover \.phi-nested-fold-chevron,/)
   assert.match(nested, /:focus-within \.phi-nested-fold-chevron\{opacity:1/)

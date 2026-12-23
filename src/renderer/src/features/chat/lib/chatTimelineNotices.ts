@@ -232,6 +232,7 @@ export function chatItemFromPhiTimelineEvent(event: {
       id,
       role: 'warning',
       noticeKind: 'run_interrupted',
+      ...(event.reason === 'app_restarted' ? { interruptedReason: 'app_restarted' as const } : {}),
       get content() {
         return event.reason === 'app_restarted'
           ? chatEventCopy.interruptedByRestart

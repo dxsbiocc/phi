@@ -182,7 +182,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   const runningThinkingId = isActive && items.at(-1)?.role === 'thinking' ? items.at(-1)?.id : null
   const status = processingGroupStatus(items, isActive, { settled })
   const isQueuedActive = isActive && queued
-  const isCollapsible = !(isQueuedActive && groupedItems.length === 0)
+  const isCollapsible = groupedItems.length > 0
   const isProcessingActive = status === 'running'
   const nowMs = useWallClockNow(isProcessingActive && !isQueuedActive)
   // The turn lifecycle decides failure. An error card inside the fold (for example a denied
@@ -290,7 +290,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
         ) : null}
       </Box>
       <Collapse
-        in={expanded}
+        in={isCollapsible && expanded}
         unmountOnExit
         onEnter={notifyContentResize}
         onEntering={notifyContentResize}

@@ -56,10 +56,11 @@ export function composerSurfaceSx({
     ...(disabled
       ? {}
       : {
-          '&:focus-within': {
-            borderColor: 'primary.main',
-            boxShadow: composerFocusRingShadow
-          }
+          '&:has([data-phi-composer-editor="codemirror"]:focus, [data-phi-composer-editor="codemirror"] :focus, textarea:focus, [contenteditable="true"]:focus)':
+            {
+              borderColor: 'primary.main',
+              boxShadow: composerFocusRingShadow
+            }
         }),
     '& .MuiButton-root:hover, & .MuiIconButton-root:hover': { transform: 'none' }
   }

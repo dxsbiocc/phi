@@ -276,7 +276,7 @@ export const ChatBubble = memo(function ChatBubble({
           role="status"
           sx={{
             display: 'flex',
-            alignItems: 'center',
+            alignItems: 'flex-start',
             gap: 0.75,
             px: 0.5,
             py: 0.5,
@@ -286,7 +286,7 @@ export const ChatBubble = memo(function ChatBubble({
         >
           <PhiIcons.state.warning
             aria-hidden
-            sx={{ fontSize: 16, flexShrink: 0, color: 'warning.main' }}
+            sx={{ fontSize: 16, flexShrink: 0, mt: '2px', color: 'warning.main' }}
           />
           <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
             {message.content}

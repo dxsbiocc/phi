@@ -9,7 +9,13 @@ import type {
   PhiWrapperToolsQuery
 } from '../../../../../shared/phiWebsiteCatalogTypes'
 import type { ResourceIconRef } from '../../../../../shared/resourceIconTypes'
-import { wrapperFamilyName } from '../../../../../shared/wrapperPackageNames'
+import {
+  LEADING_NUMBER_WORDS,
+  canonicalWrapperSlugKey,
+  normalizeWrapperPackageSlug,
+  wrapperFamilyName
+} from '../../../../../shared/wrapperPackageNames'
+export { canonicalWrapperSlugKey }
 import type { WrapperCompositionManifest } from '../../../../../shared/wrapperCompositionManifestTypes'
 import type { CatalogBrowseGroup } from '../../../components/catalog/CatalogBrowseLayout'
 import type { WrapperFlowGraph } from './wrapperFlow'
@@ -178,41 +184,7 @@ const PACKAGE_KIND_BY_TIER: Readonly<Record<string, string>> = {
 
 const CONVENTIONAL_WRAPPER_PACKAGE_ID = /^(module|subworkflow|workflow)-(nf-core|local)-(.+)$/
 
-const LEADING_NUMBER_WORDS: Readonly<Record<string, string>> = {
-  zero: '0',
-  one: '1',
-  two: '2',
-  three: '3',
-  four: '4',
-  five: '5',
-  six: '6',
-  seven: '7',
-  eight: '8',
-  nine: '9',
-  ten: '10'
-}
 
-function normalizeWrapperPackageSlug(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/_/g, '-')
-    .replace(/[^a-z0-9-]/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-}
-
-/**
- * Canonicalizes leading spelled-out digit tokens used in YAML wrapper ids when the on-disk
- * directory begins with a digit (e.g. `three-d-dna` ↔ `3d-dna`, `ten-x-cellranger` ↔ `10x-cellranger`).
- */
-export function canonicalWrapperSlugKey(value: string): string {
-  const slug = normalizeWrapperPackageSlug(value)
-  const withDigit = slug.replace(
-    /^(zero|one|two|three|four|five|six|seven|eight|nine|ten)-(?=[a-z0-9])/,
-    (_, word: string) => `${LEADING_NUMBER_WORDS[word] ?? word}-`
-  )
-  return withDigit.replace(/^(\d+)-([a-z])/, '$1$2')
-}
 
 function safeWrapperTreeSegment(segment: string): boolean {
   return /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(segment)

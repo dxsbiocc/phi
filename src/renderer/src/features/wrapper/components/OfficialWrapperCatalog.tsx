@@ -596,6 +596,7 @@ export function OfficialWrapperCatalog({
         resolvingSuitesRef.current.clear()
         setResolvingSuites(new Set())
         setGroupsLoading(true)
+        setCachedGroupPages({})
         setPrefetchSettledSuites(new Set())
         setSuiteToolsBySuite({})
         setRefreshRevision((value) => value + 1)

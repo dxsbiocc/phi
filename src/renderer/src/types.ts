@@ -287,6 +287,7 @@ export interface ChatMessage {
   shellJob?: import('./features/chat/lib/chatShellTimeline').ChatShellJob
   /** Stable identifier of an app-generated notice; the title is localized from it at render time. */
   noticeKind?: ChatNoticeKind
+  interruptedReason?: 'app_restarted'
   olderKernelBusy?: import('../../shared/errorCodes').OlderKernelBusyErrorDetail
   providerError?: import('../../shared/providerErrors').ProviderErrorDetail
   contextCompaction?: ContextCompactionDetails

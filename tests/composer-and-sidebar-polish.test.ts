@@ -217,20 +217,23 @@ test('ProjectRow keeps expanded chevron visible and SessionSidebar reserves bott
   assert.ok(pbMatches.length >= 2)
 })
 
-test('composerSurfaceSx adds a subtle focus ring shadow on focus-within, isolates disabled state, and derives dragActive from theme primary', async () => {
+test('composerSurfaceSx scopes focus ring shadow to editor focus, isolates disabled state, and derives dragActive from theme primary', async () => {
   const { createAppTheme, createPaletteTheme } = await import('../src/renderer/src/theme')
   const { composerFocusRingShadow, composerSurfaceSx } =
     await import('../src/renderer/src/components/chat/composerControlStyles')
 
+  const editorFocusSelector =
+    '&:has([data-phi-composer-editor="codemirror"]:focus, [data-phi-composer-editor="codemirror"] :focus, textarea:focus, [contenteditable="true"]:focus)'
   const sx = composerSurfaceSx({ compact: false, dragActive: false }) as Record<string, unknown>
   assert.equal(sx.cursor, 'text')
-  const focusWithin = sx['&:focus-within'] as {
+  assert.equal(sx['&:focus-within'], undefined)
+  const editorFocus = sx[editorFocusSelector] as {
     borderColor?: string
     boxShadow?: (theme: ReturnType<typeof createAppTheme>) => string
   }
 
-  assert.equal(focusWithin.borderColor, 'primary.main')
-  assert.equal(focusWithin.boxShadow, composerFocusRingShadow)
+  assert.equal(editorFocus.borderColor, 'primary.main')
+  assert.equal(editorFocus.boxShadow, composerFocusRingShadow)
 
   const lightShadow = composerFocusRingShadow(createAppTheme('light'))
   const darkShadow = composerFocusRingShadow(createAppTheme('dark'))
@@ -246,7 +249,7 @@ test('composerSurfaceSx adds a subtle focus ring shadow on focus-within, isolate
     disabled: true
   }) as Record<string, unknown>
   assert.equal(disabledSx.cursor, 'default')
-  assert.equal(disabledSx['&:focus-within'], undefined)
+  assert.equal(disabledSx[editorFocusSelector], undefined)
 
   const dragSx = composerSurfaceSx({ compact: false, dragActive: true }) as {
     bgcolor: (theme: ReturnType<typeof createAppTheme>) => string
@@ -255,4 +258,22 @@ test('composerSurfaceSx adds a subtle focus ring shadow on focus-within, isolate
   const minimalLight = createPaletteTheme('light', 'minimal')
   assert.match(dragSx.bgcolor(minimalLight), /rgba\(0, 167, 111,/)
   assert.match(dragSx.boxShadow(minimalLight), /^0 0 0 3px rgba\(0, 167, 111,/)
+})
+
+test('App routes post-creation navigation and Cmd+N to HomeView without leaking active project cwd', () => {
+  const appSource = readFileSync('src/renderer/src/App.tsx', 'utf8')
+  const createLocal = appSource.match(/const onCreateProject = async[\s\S]*?\n  \}/)?.[0] ?? ''
+  const createRemote =
+    appSource.match(/const onCreateRemoteProject = async[\s\S]*?\n  \}/)?.[0] ?? ''
+  const cmdNewChat =
+    appSource.match(/const onNewChat = useCallback[\s\S]*?\n  \}, \[[^\]]+\]\)/)?.[0] ?? ''
+  assert.match(createLocal, /openHomeForNewConversation\(project\.id\)/)
+  assert.doesNotMatch(createLocal, /onStartProjectChat\(/)
+  assert.match(createRemote, /openHomeForNewConversation\(targetProject\.id\)/)
+  assert.doesNotMatch(createRemote, /onStartProjectChat\(/)
+  assert.match(cmdNewChat, /openHomeForNewConversation\(null\)/)
+  assert.match(
+    appSource,
+    /activeProject \|\| activeProjectLocation\?\.kind === 'ssh' \? '' : activeCwd/
+  )
 })

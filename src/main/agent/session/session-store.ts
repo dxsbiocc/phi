@@ -808,7 +808,7 @@ function markNoOpenAgentExecutions(sessionId: string): PhiSessionManifest {
   return updated
 }
 
-function recoverPendingPlanReviews(sessionId: string): void {
+function recoverPendingPlanReviews(sessionId: string, createdAt?: string): void {
   const pendingReviews = new Map<string, StoredSessionEvent>()
   for (const event of iterateSessionEvents(sessionId)) {
     if (event.type === 'plan_review_submitted' && typeof event.reviewId === 'string') {
@@ -821,6 +821,7 @@ function recoverPendingPlanReviews(sessionId: string): void {
   for (const [reviewId, event] of pendingReviews) {
     appendSessionEvent(sessionId, {
       type: 'plan_review_decided',
+      ...(createdAt ? { createdAt } : {}),
       reviewId,
       ...(event.runId ? { runId: event.runId } : {}),
       decision: 'cancel',
@@ -845,11 +846,23 @@ function recoverInterruptedManifest(manifest: PhiSessionManifest): PhiSessionMan
     return markNoOpenAgentExecutions(manifest.sessionId)
   }
 
-  recoverPendingPlanReviews(manifest.sessionId)
+  const lastActivityMs = Date.parse(manifest.lastActivityAt)
+  const runStartedMs = manifest.currentRunStartedAt
+    ? Date.parse(manifest.currentRunStartedAt)
+    : Number.NaN
+  const recoveryTimestamp =
+    manifest.currentRunStartedAt &&
+    Number.isFinite(runStartedMs) &&
+    (!Number.isFinite(lastActivityMs) || runStartedMs > lastActivityMs)
+      ? manifest.currentRunStartedAt
+      : manifest.lastActivityAt
+
+  recoverPendingPlanReviews(manifest.sessionId, recoveryTimestamp)
   appendSessionEvent(
     manifest.sessionId,
     {
       type: 'run_interrupted',
+      createdAt: recoveryTimestamp,
       ...(manifest.currentRunId ? { runId: manifest.currentRunId } : {}),
       reason: 'app_restarted'
     },

@@ -524,6 +524,21 @@ function App(): React.JSX.Element {
 
   const [workspaceTabs, setWorkspaceTabs] = useState<WorkspaceTab[]>([])
   const [activeWorkspaceTabKey, setActiveWorkspaceTabKey] = useState<string | null>(null)
+  const openHomeForNewConversation = useCallback(
+    (projectId: string | null): void => {
+      acknowledgeVisibleActiveConversation()
+      selectHomeProject(projectId)
+      setSessionTabWasOpened(false)
+      setActiveWorkspaceTabKey(null)
+      navigateToView('chat')
+    },
+    [
+      acknowledgeVisibleActiveConversation,
+      navigateToView,
+      selectHomeProject,
+      setSessionTabWasOpened
+    ]
+  )
   const [isBusy, setIsBusy] = useState(false)
   const [isSendingMessage, setIsSendingMessage] = useState(false)
   const [personaMarkdown, setPersonaMarkdownState] = useState<string | null>(null)
@@ -1298,8 +1313,8 @@ function App(): React.JSX.Element {
   )
 
   const onNewChat = useCallback(async (): Promise<void> => {
-    await openNewChat()
-  }, [openNewChat])
+    openHomeForNewConversation(null)
+  }, [openHomeForNewConversation])
   const onOpenConnectorSetupAgent = useCallback(
     (prompt: string): void => {
       void openNewChat(prompt)
@@ -1732,11 +1747,7 @@ function App(): React.JSX.Element {
     setIsSidebarOpen(true)
     setProjectExpansionOverrides((previous) => ({ ...previous, [project.id]: true }))
     requestScrollToProject(project.id)
-    try {
-      await onStartProjectChat(project)
-    } catch (error) {
-      showSnackbarError(error, appCopy.readChatFailed)
-    }
+    openHomeForNewConversation(project.id)
   }
 
   const onCreateRemoteProject = async (input: RemoteProjectCreateInput): Promise<void> => {
@@ -1761,11 +1772,7 @@ function App(): React.JSX.Element {
     if (targetProject) {
       setProjectExpansionOverrides((previous) => ({ ...previous, [targetProject.id]: true }))
       requestScrollToProject(targetProject.id)
-      try {
-        await onStartProjectChat(targetProject)
-      } catch (error) {
-        showSnackbarError(error, appCopy.readChatFailed)
-      }
+      openHomeForNewConversation(targetProject.id)
     }
   }
 
@@ -3979,22 +3986,6 @@ function App(): React.JSX.Element {
     [activeView, onSelectWorkspaceSidebarMode, openWorkspaceSidebarPreview, workspaceSidebarMode]
   )
 
-  const openHomeForNewConversation = useCallback(
-    (projectId: string | null): void => {
-      acknowledgeVisibleActiveConversation()
-      selectHomeProject(projectId)
-      setSessionTabWasOpened(false)
-      setActiveWorkspaceTabKey(null)
-      navigateToView('chat')
-    },
-    [
-      acknowledgeVisibleActiveConversation,
-      navigateToView,
-      selectHomeProject,
-      setSessionTabWasOpened
-    ]
-  )
-
   const onNewChatFromSidebar = useCallback(async (): Promise<void> => {
     openHomeForNewConversation(null)
   }, [openHomeForNewConversation])
@@ -4592,7 +4583,9 @@ function App(): React.JSX.Element {
         skills,
         promptAgents,
         resources: chatResourceMentions,
-        cwd: noProjectTaskFolder || (activeProjectLocation?.kind === 'ssh' ? '' : activeCwd),
+        cwd:
+          noProjectTaskFolder ||
+          (activeProject || activeProjectLocation?.kind === 'ssh' ? '' : activeCwd),
         onPickFiles: onPickInputFiles,
         onGetPathForInputFile: rendererApi.getPathForFile,
         onInputFilesDropped: rendererApi.onInputFilesDropped,

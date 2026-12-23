@@ -68,18 +68,24 @@ function isInterruptedNotice(message: ChatItem): message is ChatMessage & { role
   return message.role === 'warning' && message.noticeKind === 'run_interrupted'
 }
 
+function isManualInterruptedNotice(message: ChatItem): message is ChatMessage & { role: 'warning' } {
+  return isInterruptedNotice(message) && message.interruptedReason !== 'app_restarted'
+}
+
 /**
- * A run that ends with `run_completed` stays successful even when the turn contains an error card,
- * such as a denied tool approval. Without a completed terminal event, an error card or
- * `run_interrupted` notice still means the run was lost mid-flight.
+ * A turn's outcome is determined by its latest terminal lifecycle event, plus any subsequent
+ * unclosed error or interruption signal (e.g., a failed continuation after an earlier completion).
+ * A denied approval is a per-tool-call error and does not fail a completed turn.
  */
 function turnItemsIndicateRunFailure(items: ChatItem[]): boolean {
-  if (items.some(isTerminalRunFailureItem)) return true
-  const hasRunFailureSignal = items.some(
+  const lastTerminalIndex = items.findLastIndex(isTerminalRunLifecycleItem)
+  if (lastTerminalIndex >= 0 && isTerminalRunFailureItem(items[lastTerminalIndex])) {
+    return true
+  }
+  const tail = lastTerminalIndex >= 0 ? items.slice(lastTerminalIndex + 1) : items
+  return tail.some(
     (item) => (item.role === 'error' && !isApprovalNotice(item)) || isInterruptedNotice(item)
   )
-  if (!hasRunFailureSignal) return false
-  return !items.some((item) => isTerminalRunLifecycleItem(item) && item.event === 'completed')
 }
 
 function isVisibleChatItem(message: ChatItem): message is VisibleChatItem {
@@ -117,7 +123,9 @@ function isProcessingItem(message: ChatItem): message is ProcessingItem {
   // wrapper_plan is a persistent artifact like the final answer, not
   // transient tool noise to collapse — never sweep it into a processing
   // group. See docs/design/phi-wrapper-technical-design.md, "Chat And UI
-  // Integration".
+  // Integration". Interrupted notices are turn-level status signals: manual
+  // ones are suppressed when the fold summarizes the interruption, while
+  // restart-recovery notices must stay visible outside the fold.
   return (
     message.role !== 'user' &&
     message.role !== 'run' &&
@@ -126,7 +134,8 @@ function isProcessingItem(message: ChatItem): message is ProcessingItem {
     message.role !== 'presented_files' &&
     message.role !== 'ui_blocks' &&
     message.role !== 'plan_review' &&
-    message.role !== 'plan_run'
+    message.role !== 'plan_run' &&
+    !isInterruptedNotice(message)
   )
 }
 
@@ -312,15 +321,15 @@ export function groupMessages(
     const runFailed = turnItemsIndicateRunFailure(turnItems)
     const lastProcessingIndex = turnItems.findLastIndex(isProcessingArtifact)
     if (lastProcessingIndex < 0) {
-      let foldedInterruptedNotices: Array<ChatMessage & { role: 'warning' }> = []
+      let suppressManualInterrupted = false
       if (runStartedAtMs !== undefined) {
         const visibleItems = turnItems.filter(isVisibleChatItem)
         if (visibleItems.length > 0 || groups.length > 0) {
-          foldedInterruptedNotices = runFailed ? visibleItems.filter(isInterruptedNotice) : []
+          suppressManualInterrupted = runFailed
           groups.push({
             kind: 'processing-group',
-            key: processingGroupKey(turnItems, foldedInterruptedNotices),
-            items: foldedInterruptedNotices,
+            key: processingGroupKey(turnItems, []),
+            items: [],
             ...(runFailed ? { failed: true } : {}),
             ...(runSettled ? { settled: true } : {}),
             startedAtMs: runStartedAtMs,
@@ -335,7 +344,7 @@ export function groupMessages(
             (item): item is VisibleChatItem =>
               isVisibleChatItem(item) &&
               !isTurnTailFileItem(item) &&
-              !foldedInterruptedNotices.some((notice) => notice === item)
+              !(suppressManualInterrupted && isManualInterruptedNotice(item))
           )
           .map((item) => ({ kind: 'single' as const, key: item.id, item }))
       )
@@ -366,15 +375,24 @@ export function groupMessages(
           .filter(
             (item): item is VisibleChatItem => isVisibleChatItem(item) && !isTurnTailFileItem(item)
           )
-    // Fold background run finish notices and redundant run_interrupted notices into the turn's
-    // processing group — the fold header already shows the interrupted icon and summary.
+    // Fold background run finish notices into the turn's processing group, and suppress
+    // redundant manual run_interrupted notices because the fold header already shows the
+    // interrupted icon and summary. Restart-recovery notices stay visible outside the fold
+    // so the user still sees why the run stopped.
     const foldedNotices = keepStreamingTextInProcessing
       ? []
-      : trailingItems.filter(
-          (item) => isBackgroundNotice(item) || (runFailed && isInterruptedNotice(item))
-        )
+      : trailingItems.filter(isBackgroundNotice)
+    const suppressManualInterrupted =
+      !keepStreamingTextInProcessing &&
+      runFailed &&
+      (processingItems.length > 0 || foldedNotices.length > 0 || runStartedAtMs !== undefined)
+    const visibleEarlyItems = earlyPersistentItems.filter(
+      (item) => !(suppressManualInterrupted && isManualInterruptedNotice(item))
+    )
     const answerItems = trailingItems.filter(
-      (item) => !foldedNotices.some((notice) => notice === item)
+      (item) =>
+        !foldedNotices.some((notice) => notice === item) &&
+        !(suppressManualInterrupted && isManualInterruptedNotice(item))
     )
     const foldedItems = [...processingItems, ...foldedNotices]
     if (foldedItems.length > 0 || runStartedAtMs !== undefined) {
@@ -391,7 +409,7 @@ export function groupMessages(
     }
 
     groups.push(
-      ...[...earlyPersistentItems, ...answerItems, ...turnTailFiles].map((item) => ({
+      ...[...visibleEarlyItems, ...answerItems, ...turnTailFiles].map((item) => ({
         kind: 'single' as const,
         key: item.id,
         item

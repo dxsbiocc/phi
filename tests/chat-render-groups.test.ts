@@ -1083,6 +1083,7 @@ test('a continuation run dropped without a terminal event does not fall back to 
   const group = groups.find((candidate) => candidate.kind === 'processing-group')
   assert.equal(group?.kind, 'processing-group')
   assert.equal(group?.kind === 'processing-group' && group.durationMs, undefined)
+  assert.equal(group?.kind === 'processing-group' && group.failed, true)
   assert.equal(
     group?.kind === 'processing-group' &&
       processingStatusText({
@@ -1095,7 +1096,7 @@ test('a continuation run dropped without a terminal event does not fall back to 
         completedAtMs: group.completedAtMs,
         durationMs: group.durationMs
       }),
-    '已完成，总共用时 5 分钟 40 秒'
+    '已中断，总共用时 5 分钟 40 秒'
   )
 })
 
@@ -1453,7 +1454,7 @@ test('dequeued run excludes queue wait time from processing group start time', (
   )
 })
 
-test('run_interrupted notice folds into the processing group instead of rendering a duplicate row', () => {
+test('manual run_interrupted notices are deduplicated while app_restarted notices stay visible outside the fold', () => {
   const withTool = groupMessages([
     { id: 'user-1', role: 'user', content: '分析数据' },
     {
@@ -1498,10 +1499,10 @@ test('run_interrupted notice folds into the processing group instead of renderin
   assert.equal(foldWithTool.failed, true)
   assert.deepEqual(
     foldWithTool.items.map((item) => item.id),
-    ['tool-1', 'notice-interrupted']
+    ['tool-1']
   )
 
-  // Interrupted before any tool or thinking artifact still folds into the processing group.
+  // Interrupted before any tool or thinking artifact keeps a 0-item processing status row without duplicating the notice.
   const withoutTool = groupMessages([
     { id: 'user-2', role: 'user', content: '立刻停止' },
     {
@@ -1535,9 +1536,52 @@ test('run_interrupted notice folds into the processing group instead of renderin
   const foldWithoutTool = withoutTool[1]
   assert.ok(foldWithoutTool?.kind === 'processing-group')
   assert.equal(foldWithoutTool.failed, true)
+  assert.deepEqual(foldWithoutTool.items, [])
+
+  // App-restarted notices carry distinct recovery copy and stay visible outside the fold.
+  const appRestarted = groupMessages([
+    { id: 'user-3', role: 'user', content: '重启前任务' },
+    {
+      id: 'run-3-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-3',
+      createdAt: '2026-12-22T00:00:00.000Z'
+    },
+    {
+      id: 'tool-3',
+      role: 'tool',
+      toolName: 'bash',
+      argsPreview: 'sleep 120',
+      argsJson: '{}',
+      output: '',
+      status: 'running'
+    },
+    {
+      id: 'run-3-end',
+      role: 'run',
+      event: 'interrupted',
+      runId: 'run-3',
+      createdAt: '2026-12-22T00:01:00.000Z',
+      durationMs: 60_000
+    },
+    {
+      id: 'notice-restarted',
+      role: 'warning',
+      noticeKind: 'run_interrupted',
+      interruptedReason: 'app_restarted',
+      content: '应用重启导致上次运行中断。',
+      createdAt: '2026-12-22T00:01:00.000Z'
+    }
+  ])
   assert.deepEqual(
-    foldWithoutTool.items.map((item) => item.id),
-    ['notice-interrupted-2']
+    appRestarted.map((group) => group.key),
+    ['user-3', 'processing-run-3', 'notice-restarted']
+  )
+  assert.equal(appRestarted[1]?.kind === 'processing-group' && appRestarted[1].failed, true)
+  assert.deepEqual(
+    appRestarted[1]?.kind === 'processing-group' ? appRestarted[1].items.map((item) => item.id) : [],
+    ['tool-3']
   )
 
   // A bare run_interrupted notice without any processing group stays visible standalone.
@@ -1552,6 +1596,157 @@ test('run_interrupted notice folds into the processing group instead of renderin
   assert.deepEqual(
     bareNotice.map((group) => ({ kind: group.kind, key: group.key })),
     [{ kind: 'single', key: 'notice-bare' }]
+  )
+})
+
+test('turn failure follows chronological order across multi-run retries and continuations', () => {
+  const recovered = groupMessages([
+    { id: 'user-1', role: 'user', content: '重试后成功' },
+    {
+      id: 'run-1-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-1',
+      createdAt: '2026-12-22T00:00:00.000Z'
+    },
+    {
+      id: 'error-1',
+      role: 'error',
+      content: 'Transient network failure',
+      runId: 'run-1',
+      createdAt: '2026-12-22T00:00:10.000Z'
+    },
+    {
+      id: 'run-1-failed',
+      role: 'run',
+      event: 'failed',
+      runId: 'run-1',
+      createdAt: '2026-12-22T00:00:10.000Z'
+    },
+    {
+      id: 'run-2-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-2',
+      createdAt: '2026-12-22T00:00:20.000Z'
+    },
+    {
+      id: 'answer-1',
+      role: 'assistant',
+      content: '已完成。',
+      createdAt: '2026-12-22T00:00:30.000Z'
+    },
+    {
+      id: 'run-2-done',
+      role: 'run',
+      event: 'completed',
+      runId: 'run-2',
+      createdAt: '2026-12-22T00:00:31.000Z',
+      durationMs: 11_000
+    }
+  ])
+  const group = recovered.find((candidate) => candidate.kind === 'processing-group')
+  assert.equal(group?.kind, 'processing-group')
+  assert.equal(group?.kind === 'processing-group' && group.failed === true, false)
+})
+
+test('early run_interrupted notices before later turn artifacts are never folded: manual is suppressed and app_restarted stays visible', () => {
+  const manualEarly = groupMessages([
+    { id: 'user-1', role: 'user', content: '多阶段中断' },
+    {
+      id: 'run-1-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-1',
+      createdAt: '2026-12-22T00:00:00.000Z'
+    },
+    {
+      id: 'tool-1',
+      role: 'tool',
+      toolName: 'bash',
+      argsPreview: 'step1',
+      argsJson: '{}',
+      output: '',
+      status: 'error'
+    },
+    {
+      id: 'notice-manual-early',
+      role: 'warning',
+      noticeKind: 'run_interrupted',
+      content: '运行已中断。',
+      createdAt: '2026-12-22T00:00:10.000Z'
+    },
+    {
+      id: 'tool-2',
+      role: 'tool',
+      toolName: 'bash',
+      argsPreview: 'cleanup',
+      argsJson: '{}',
+      output: '',
+      status: 'done'
+    },
+    {
+      id: 'run-1-end',
+      role: 'run',
+      event: 'interrupted',
+      runId: 'run-1',
+      createdAt: '2026-12-22T00:00:12.000Z',
+      durationMs: 12_000
+    }
+  ])
+  assert.deepEqual(
+    manualEarly.map((group) => group.kind),
+    ['single', 'processing-group']
+  )
+  assert.ok(manualEarly[1]?.kind === 'processing-group')
+  assert.deepEqual(
+    manualEarly[1].items.map((item) => item.id),
+    ['tool-1', 'tool-2']
+  )
+
+  const restartedEarly = groupMessages([
+    { id: 'user-2', role: 'user', content: '重启后残留过程项' },
+    {
+      id: 'run-2-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-2',
+      createdAt: '2026-12-22T00:00:00.000Z'
+    },
+    {
+      id: 'notice-restarted-early',
+      role: 'warning',
+      noticeKind: 'run_interrupted',
+      interruptedReason: 'app_restarted',
+      content: '应用重启导致上次运行中断。',
+      createdAt: '2026-12-22T00:00:10.000Z'
+    },
+    {
+      id: 'tool-late',
+      role: 'tool',
+      toolName: 'bash',
+      argsPreview: 'late',
+      argsJson: '{}',
+      output: '',
+      status: 'error'
+    },
+    {
+      id: 'run-2-end',
+      role: 'run',
+      event: 'interrupted',
+      runId: 'run-2',
+      createdAt: '2026-12-22T00:00:12.000Z',
+      durationMs: 12_000
+    }
+  ])
+  assert.deepEqual(
+    restartedEarly.map((group) => group.key),
+    ['user-2', 'processing-run-2', 'notice-restarted-early']
+  )
+  assert.ok(restartedEarly[1]?.kind === 'processing-group')
+  assert.deepEqual(
+    restartedEarly[1].items.map((item) => item.id),
+    ['tool-late']
   )
 })
 

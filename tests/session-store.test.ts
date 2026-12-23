@@ -571,7 +571,8 @@ test('recoverInterruptedPhiSessions recovers stale active sessions after restart
       status: 'needs_approval',
       unreadKind: 'approval',
       currentRunId: runId,
-      currentRunStartedAt: '2026-09-05T10:00:00.000Z'
+      currentRunStartedAt: '2026-09-05T10:00:00.000Z',
+      lastActivityAt: '2026-09-05T10:02:00.000Z'
     })
 
     const [recovered] = recoverInterruptedPhiSessions()
@@ -581,17 +582,48 @@ test('recoverInterruptedPhiSessions recovers stale active sessions after restart
     assert.equal(recovered.currentRunId, undefined)
     assert.equal(recovered.currentRunStartedAt, undefined)
     assert.equal(recovered.lastRunOutcome, 'interrupted')
+    assert.equal(recovered.lastActivityAt, '2026-09-05T10:02:00.000Z')
     assert.deepEqual(
       readSessionEvents(session.sessionId).map((event) => ({
         type: event.type,
         runId: event.runId,
-        reason: event.reason
+        reason: event.reason,
+        createdAt: event.createdAt
       })),
-      [{ type: 'run_interrupted', runId, reason: 'app_restarted' }]
+      [
+        {
+          type: 'run_interrupted',
+          runId,
+          reason: 'app_restarted',
+          createdAt: '2026-09-05T10:02:00.000Z'
+        }
+      ]
     )
 
     recoverInterruptedPhiSessions()
     assert.equal(readSessionEvents(session.sessionId).length, 1)
+  })
+})
+
+test('recoverInterruptedPhiSessions clamps recovery timestamp to currentRunStartedAt when lastActivityAt lags behind', () => {
+  withPhiDir(() => {
+    const session = createPhiSession({
+      kind: 'ordinary',
+      cwd: '/workspace',
+      cwdRealPath: '/workspace',
+      permissionMode: 'auto'
+    })
+    const runId = createRunId()
+    updateSessionManifest(session.sessionId, {
+      status: 'running',
+      currentRunId: runId,
+      currentRunStartedAt: '2026-09-05T10:05:00.000Z',
+      lastActivityAt: '2026-09-05T10:02:00.000Z'
+    })
+
+    const [recovered] = recoverInterruptedPhiSessions()
+    assert.equal(recovered.lastActivityAt, '2026-09-05T10:05:00.000Z')
+    assert.equal(readSessionEvents(session.sessionId)[0]?.createdAt, '2026-09-05T10:05:00.000Z')
   })
 })
 

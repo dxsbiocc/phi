@@ -949,4 +949,24 @@ test('WrapperCatalogDialog clears loading across superseding sequenced requests 
     /if \(!open\) \{[\s\S]{0,160}\}\s*autoRefreshedStaleRegistryRef\.current = false/,
     'reopening before MUI onExited must still reset stale-registry self-healing state'
   )
+
+  const officialCatalogSource = readFileSync(
+    resolve(process.cwd(), 'src/renderer/src/features/wrapper/components/OfficialWrapperCatalog.tsx'),
+    'utf8'
+  )
+  assert.match(
+    officialCatalogSource,
+    /onRefresh=\{\(\) => \{[\s\S]{0,300}setCachedGroupPages\(\{\}\)/,
+    'manual refresh must clear cachedGroupPages before re-fetching'
+  )
+
+  const [rendererCatalog, sharedWrapperNames] = await Promise.all([
+    import('../src/renderer/src/features/wrapper/lib/officialWrapperCatalog'),
+    import('../src/shared/wrapperPackageNames')
+  ])
+  assert.equal(
+    rendererCatalog.canonicalWrapperSlugKey,
+    sharedWrapperNames.canonicalWrapperSlugKey,
+    'renderer and shared wrapper slug canonicalization must share a single source of truth'
+  )
 })

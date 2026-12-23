@@ -2,6 +2,11 @@ import type { PackageType } from './manifest'
 
 import { isRecord } from '../../../shared/guards'
 import {
+  canonicalWrapperSlugKey,
+  normalizeWrapperPackageSlug,
+  replaceLeadingNumberWord
+} from '../../../shared/wrapperPackageNames'
+import {
   fetchOfficialWebsiteJson,
   OFFICIAL_WEBSITE_BASE_URL,
   type OfficialWebsiteRequestOptions
@@ -218,39 +223,7 @@ function parsePage(value: unknown, expectedPage: number): CatalogPage {
   return { items: value.items as Record<string, unknown>[], pageCount: value.pageCount as number }
 }
 
-const LEADING_NUMBER_WORDS: Readonly<Record<string, string>> = {
-  zero: '0',
-  one: '1',
-  two: '2',
-  three: '3',
-  four: '4',
-  five: '5',
-  six: '6',
-  seven: '7',
-  eight: '8',
-  nine: '9',
-  ten: '10'
-}
 
-function normalizeWrapperSlug(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/_/g, '-')
-    .replace(/[^a-z0-9-]/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-}
-
-function replaceLeadingNumberWord(slug: string): string {
-  return slug.replace(
-    /^(zero|one|two|three|four|five|six|seven|eight|nine|ten)-(?=[a-z0-9])/,
-    (_, word: string) => `${LEADING_NUMBER_WORDS[word] ?? word}-`
-  )
-}
-
-function canonicalWrapperSlugKey(value: string): string {
-  return replaceLeadingNumberWord(normalizeWrapperSlug(value)).replace(/^(\d+)-([a-z])/, '$1$2')
-}
 
 export function wrapperPackageIds(item: Record<string, unknown>): string[] {
   if (typeof item.id !== 'string') return []
@@ -304,7 +277,7 @@ export function wrapperPackageIds(item: Record<string, unknown>): string[] {
   if (pathNames) {
     candidates.push(wrapperId(kind, provider, pathNames))
   } else {
-    const normalizedNamesSlug = normalizeWrapperSlug(names.join('-'))
+    const normalizedNamesSlug = normalizeWrapperPackageSlug(names.join('-'))
     const canonicalSlug = canonicalWrapperSlugKey(normalizedNamesSlug)
     if (canonicalSlug && canonicalSlug !== normalizedNamesSlug) {
       candidates.push(wrapperId(kind, provider, [canonicalSlug]))
