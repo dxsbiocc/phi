@@ -17,7 +17,7 @@ import {
   Typography
 } from '@mui/material'
 import type React from 'react'
-import { memo, useMemo } from 'react'
+import { memo, useId, useMemo } from 'react'
 import type {
   A2UICheckboxGroupNode,
   A2UIDataValue,
@@ -47,14 +47,68 @@ type ControlBaseProps = {
   onChange: (bindPath: string, value: A2UIDataValue) => void
 }
 
+const FIELD_LABEL_SX = {
+  display: 'block',
+  fontSize: '0.8125rem',
+  fontWeight: 600,
+  lineHeight: 1.4,
+  mb: 0.75,
+  color: 'text.primary'
+} as const
+
+const FIELD_LABEL_ERROR_SX = {
+  ...FIELD_LABEL_SX,
+  color: 'error.main'
+} as const
+
+const INPUT_CONTROL_SX = {
+  '& .MuiOutlinedInput-root': {
+    minHeight: 40,
+    borderRadius: 1.25,
+    fontSize: '0.875rem'
+  },
+  '& .MuiOutlinedInput-input': {
+    py: 1,
+    px: 1.5
+  },
+  '& .MuiSelect-select': {
+    display: 'flex',
+    alignItems: 'center',
+    minHeight: '22px !important',
+    py: '9px !important',
+    px: '12px !important'
+  }
+} as const
+
+const HELPER_TEXT_SX = { mx: 0.25, mt: 0.5, lineHeight: 1.4 } as const
+
+function A2UIFieldLabel({
+  label,
+  required,
+  error,
+  htmlFor
+}: {
+  label: string
+  required?: boolean
+  error?: boolean
+  htmlFor?: string
+}): React.JSX.Element {
+  return (
+    <FormLabel htmlFor={htmlFor} sx={error ? FIELD_LABEL_ERROR_SX : FIELD_LABEL_SX}>
+      {label}
+      {required ? ' *' : ''}
+    </FormLabel>
+  )
+}
+
 function A2UIOptionCardLabel({ option }: { option: A2UISelectOption }): React.JSX.Element {
   return (
-    <Box sx={{ py: 0.25 }}>
-      <Typography variant="body2" sx={{ fontWeight: 600, lineHeight: 1.35 }}>
+    <Box sx={{ py: option.description ? 0.5 : 0.25, minWidth: 0 }}>
+      <Typography variant="body2" sx={{ fontWeight: 600, lineHeight: 1.4 }}>
         {option.label}
       </Typography>
       {option.description ? (
-        <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.15 }}>
           {option.description}
         </Typography>
       ) : null}
@@ -62,22 +116,27 @@ function A2UIOptionCardLabel({ option }: { option: A2UISelectOption }): React.JS
   )
 }
 
-const OPTION_CARD_ACTIVE_SX = {
+const OPTION_CARD_BASE_SX = {
+  minHeight: 40,
+  display: 'flex',
+  alignItems: 'center',
   border: '1px solid',
-  borderColor: 'primary.main',
   borderRadius: 1.25,
-  bgcolor: 'action.selected',
-  px: 0.75,
-  py: 0.25
+  px: 1.25,
+  py: 0.35,
+  transition: 'border-color 120ms ease, background-color 120ms ease'
+} as const
+
+const OPTION_CARD_ACTIVE_SX = {
+  ...OPTION_CARD_BASE_SX,
+  borderColor: 'primary.main',
+  bgcolor: 'action.selected'
 } as const
 
 const OPTION_CARD_INACTIVE_SX = {
-  border: '1px solid',
+  ...OPTION_CARD_BASE_SX,
   borderColor: 'divider',
-  borderRadius: 1.25,
-  bgcolor: 'background.paper',
-  px: 0.75,
-  py: 0.25
+  bgcolor: 'background.paper'
 } as const
 
 function A2UIOptionCardBox({
@@ -101,39 +160,51 @@ export const A2UITextFieldControl = memo(function A2UITextFieldControl({
   value: unknown
 }): React.JSX.Element {
   useUiLanguage()
+  const inputId = useId()
   const errorText = formatA2UIFieldError(error)
   const displayValue = value === undefined || value === null ? '' : String(value)
   const isNumber = node.inputType === 'number'
 
   return (
-    <MuiTextField
-      fullWidth
-      size="small"
-      label={node.label}
-      type="text"
-      required={Boolean(node.required)}
-      disabled={mode === 'readonly'}
-      placeholder={node.placeholder}
-      value={displayValue}
-      error={Boolean(errorText)}
-      helperText={errorText ?? node.helperText}
-      onChange={(event) => {
-        const raw = event.target.value
-        onChange(node.bindPath, raw.includes('\0') ? raw.replace(/\0/gu, '') : raw)
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-          event.preventDefault()
-          event.stopPropagation()
-        }
-      }}
-      slotProps={{
-        htmlInput: {
-          inputMode: isNumber ? 'decimal' : 'text',
-          maxLength: A2UI_MAX_USER_INPUT_LENGTH
-        }
-      }}
-    />
+    <FormControl fullWidth error={Boolean(errorText)} disabled={mode === 'readonly'}>
+      <A2UIFieldLabel
+        htmlFor={inputId}
+        label={node.label}
+        required={node.required}
+        error={Boolean(errorText)}
+      />
+      <MuiTextField
+        id={inputId}
+        fullWidth
+        size="small"
+        type="text"
+        required={Boolean(node.required)}
+        disabled={mode === 'readonly'}
+        placeholder={node.placeholder}
+        value={displayValue}
+        error={Boolean(errorText)}
+        sx={INPUT_CONTROL_SX}
+        onChange={(event) => {
+          const raw = event.target.value
+          onChange(node.bindPath, raw.includes('\0') ? raw.replace(/\0/gu, '') : raw)
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+            event.preventDefault()
+            event.stopPropagation()
+          }
+        }}
+        slotProps={{
+          htmlInput: {
+            inputMode: isNumber ? 'decimal' : 'text',
+            maxLength: A2UI_MAX_USER_INPUT_LENGTH
+          }
+        }}
+      />
+      {errorText || node.helperText ? (
+        <FormHelperText sx={HELPER_TEXT_SX}>{errorText ?? node.helperText}</FormHelperText>
+      ) : null}
+    </FormControl>
   )
 })
 
@@ -151,40 +222,50 @@ export const A2UISliderControl = memo(function A2UISliderControl({
   const formattedValue = node.unit ? `${numericValue} ${node.unit}` : String(numericValue)
 
   return (
-    <Box sx={{ px: 0.5 }}>
+    <Box>
       <Box
         sx={{
           display: 'flex',
-          alignItems: 'baseline',
+          alignItems: 'center',
           justifyContent: 'space-between',
-          mb: 0.25
+          gap: 1,
+          mb: 0.5
         }}
       >
-        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+        <Typography sx={{ fontSize: '0.8125rem', fontWeight: 600, lineHeight: 1.4 }}>
           {node.label}
         </Typography>
         <Typography
           variant="caption"
           color="primary"
-          sx={{ fontWeight: 700, fontFamily: 'var(--font-mono)' }}
+          sx={{
+            fontWeight: 700,
+            fontFamily: 'var(--font-mono)',
+            px: 0.75,
+            py: 0.15,
+            borderRadius: 1,
+            bgcolor: 'action.hover'
+          }}
         >
           {formattedValue}
         </Typography>
       </Box>
-      <MuiSlider
-        size="small"
-        disabled={mode === 'readonly'}
-        min={node.min}
-        max={node.max}
-        step={node.step}
-        value={numericValue}
-        aria-label={node.label}
-        onChange={(_, next) => {
-          if (typeof next === 'number') onChange(node.bindPath, sanitizeSliderValue(node, next))
-        }}
-      />
+      <Box sx={{ px: 0.75 }}>
+        <MuiSlider
+          size="small"
+          disabled={mode === 'readonly'}
+          min={node.min}
+          max={node.max}
+          step={node.step}
+          value={numericValue}
+          aria-label={node.label}
+          onChange={(_, next) => {
+            if (typeof next === 'number') onChange(node.bindPath, sanitizeSliderValue(node, next))
+          }}
+        />
+      </Box>
       {node.helperText ? (
-        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: -0.25 }}>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25 }}>
           {node.helperText}
         </Typography>
       ) : null}
@@ -212,15 +293,12 @@ function A2UIRadioSelectControl({
       disabled={mode === 'readonly'}
       fullWidth
     >
-      <FormLabel sx={{ fontSize: '0.85rem', fontWeight: 600, mb: 0.5 }}>
-        {node.label}
-        {node.required ? ' *' : ''}
-      </FormLabel>
+      <A2UIFieldLabel label={node.label} required={node.required} error={Boolean(errorText)} />
       <RadioGroup
         value={selected}
         onChange={(event) => onChange(node.bindPath, event.target.value)}
       >
-        <Stack spacing={0.5}>
+        <Stack spacing={1}>
           {node.options.map((opt) => (
             <A2UIOptionCardBox key={opt.value} active={selected === opt.value}>
               <FormControlLabel
@@ -228,6 +306,7 @@ function A2UIRadioSelectControl({
                 control={
                   <Radio
                     size="small"
+                    sx={{ py: 0.5, pr: 1 }}
                     onClick={() => {
                       if (!node.required && mode !== 'readonly' && selected === opt.value) {
                         onChange(node.bindPath, '')
@@ -236,14 +315,14 @@ function A2UIRadioSelectControl({
                   />
                 }
                 label={<A2UIOptionCardLabel option={opt} />}
-                sx={{ alignItems: 'flex-start', m: 0, width: '100%' }}
+                sx={{ alignItems: opt.description ? 'flex-start' : 'center', m: 0, width: '100%' }}
               />
             </A2UIOptionCardBox>
           ))}
         </Stack>
       </RadioGroup>
       {errorText || node.helperText ? (
-        <FormHelperText>{errorText ?? node.helperText}</FormHelperText>
+        <FormHelperText sx={HELPER_TEXT_SX}>{errorText ?? node.helperText}</FormHelperText>
       ) : null}
     </FormControl>
   )
@@ -260,6 +339,7 @@ export const A2UISelectControl = memo(function A2UISelectControl({
   value: unknown
 }): React.JSX.Element {
   useUiLanguage()
+  const labelId = useId()
   const errorText = formatA2UIFieldError(error)
   const selected = sanitizeSelectA2UIValue(node, value, getCachedNodeAllowedSet(node))
   const labelByValue = useMemo(
@@ -280,12 +360,19 @@ export const A2UISelectControl = memo(function A2UISelectControl({
   }
 
   return (
-    <FormControl fullWidth size="small" error={Boolean(errorText)} disabled={mode === 'readonly'}>
-      <Typography variant="caption" sx={{ fontWeight: 600, mb: 0.35, color: 'text.secondary' }}>
+    <FormControl
+      fullWidth
+      size="small"
+      error={Boolean(errorText)}
+      disabled={mode === 'readonly'}
+      sx={INPUT_CONTROL_SX}
+    >
+      <FormLabel id={labelId} sx={errorText ? FIELD_LABEL_ERROR_SX : FIELD_LABEL_SX}>
         {node.label}
         {node.required ? ' *' : ''}
-      </Typography>
+      </FormLabel>
       <MuiSelect
+        labelId={labelId}
         value={selected}
         displayEmpty
         inputProps={{ 'aria-label': node.label }}
@@ -314,7 +401,7 @@ export const A2UISelectControl = memo(function A2UISelectControl({
         ))}
       </MuiSelect>
       {errorText || node.helperText ? (
-        <FormHelperText>{errorText ?? node.helperText}</FormHelperText>
+        <FormHelperText sx={HELPER_TEXT_SX}>{errorText ?? node.helperText}</FormHelperText>
       ) : null}
     </FormControl>
   )
@@ -352,12 +439,9 @@ export const A2UICheckboxGroupControl = memo(function A2UICheckboxGroupControl({
       disabled={mode === 'readonly'}
       fullWidth
     >
-      <FormLabel sx={{ fontSize: '0.85rem', fontWeight: 600, mb: 0.5 }}>
-        {node.label}
-        {node.required ? ' *' : ''}
-      </FormLabel>
+      <A2UIFieldLabel label={node.label} required={node.required} error={Boolean(errorText)} />
       <FormGroup>
-        <Stack spacing={0.5}>
+        <Stack spacing={1}>
           {node.options.map((opt) => {
             const checked = selectedSet.has(opt.value)
             return (
@@ -366,12 +450,13 @@ export const A2UICheckboxGroupControl = memo(function A2UICheckboxGroupControl({
                   control={
                     <Checkbox
                       size="small"
+                      sx={{ py: 0.5, pr: 1 }}
                       checked={checked}
                       onChange={() => toggleOption(opt.value)}
                     />
                   }
                   label={<A2UIOptionCardLabel option={opt} />}
-                  sx={{ alignItems: 'flex-start', m: 0, width: '100%' }}
+                  sx={{ alignItems: opt.description ? 'flex-start' : 'center', m: 0, width: '100%' }}
                 />
               </A2UIOptionCardBox>
             )
@@ -379,7 +464,7 @@ export const A2UICheckboxGroupControl = memo(function A2UICheckboxGroupControl({
         </Stack>
       </FormGroup>
       {errorText || node.helperText ? (
-        <FormHelperText>{errorText ?? node.helperText}</FormHelperText>
+        <FormHelperText sx={HELPER_TEXT_SX}>{errorText ?? node.helperText}</FormHelperText>
       ) : null}
     </FormControl>
   )
@@ -397,7 +482,20 @@ export const A2UISwitchControl = memo(function A2UISwitchControl({
   useUiLanguage()
   const checked = Boolean(value)
   return (
-    <Box>
+    <Box
+      sx={{
+        minHeight: 40,
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'center',
+        px: 1.25,
+        py: 0.75,
+        border: '1px solid',
+        borderColor: 'divider',
+        borderRadius: 1.25,
+        bgcolor: 'background.paper'
+      }}
+    >
       <FormControlLabel
         disabled={mode === 'readonly'}
         control={
@@ -408,17 +506,19 @@ export const A2UISwitchControl = memo(function A2UISwitchControl({
           />
         }
         label={
-          <Typography variant="body2" sx={{ fontWeight: 600 }}>
-            {node.label}
-          </Typography>
+          <Box sx={{ ml: 0.5 }}>
+            <Typography sx={{ fontSize: '0.8125rem', fontWeight: 600, lineHeight: 1.4 }}>
+              {node.label}
+            </Typography>
+            {node.helperText ? (
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.15 }}>
+                {node.helperText}
+              </Typography>
+            ) : null}
+          </Box>
         }
-        sx={{ m: 0 }}
+        sx={{ alignItems: node.helperText ? 'flex-start' : 'center', m: 0, width: '100%' }}
       />
-      {node.helperText ? (
-        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', pl: 0.5 }}>
-          {node.helperText}
-        </Typography>
-      ) : null}
     </Box>
   )
 })

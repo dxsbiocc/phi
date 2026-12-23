@@ -226,18 +226,46 @@ function normalizeA2UINodeInput(
   }
 }
 
+const MAX_STRINGIFIED_OBJECT_CHARS = 256 * 1024
+
+function unwrapJsonObjectString(value: unknown): unknown {
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_STRINGIFIED_OBJECT_CHARS) {
+    return value
+  }
+  const trimmed = value.trim()
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return value
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    return isPlainA2UIRecord(parsed) ? parsed : value
+  } catch {
+    return value
+  }
+}
+
 /**
- * Strips LLM-emitted `null` placeholders on optional schema chrome attributes
- * while preserving `null` values inside `dataModel` and `SelectableTable.rows` cells.
+ * Normalizes common LLM tool-call quirks without weakening schema security:
+ * - Unwraps JSON-stringified `root` / `dataModel` plain objects emitted by smaller/local models.
+ * - Strips LLM-emitted `null` placeholders on optional schema chrome attributes
+ *   while preserving `null` values inside `dataModel` and `SelectableTable.rows` cells.
  */
 export function normalizeA2UIToolInput(raw: unknown): unknown {
   if (!isPlainA2UIRecord(raw)) return raw
   const protoClean = isObjectProtoEnumerablyClean()
-  const stripped = stripNullOptionalKeys(raw, OPTIONAL_SURFACE_KEYS, protoClean)
-  if (stripped.root === undefined) return stripped
-  const nextRoot = normalizeA2UINodeInput(stripped.root, 1, [], protoClean)
-  if (nextRoot === stripped.root) return stripped
-  return stripped === raw ? { ...raw, root: nextRoot } : ((stripped.root = nextRoot), stripped)
+  let out = stripNullOptionalKeys(raw, OPTIONAL_SURFACE_KEYS, protoClean)
+  const ensureCopy = (): Record<string, unknown> => (out === raw ? (out = { ...out }) : out)
+
+  if (typeof out.dataModel === 'string') {
+    const unwrappedDataModel = unwrapJsonObjectString(out.dataModel)
+    if (unwrappedDataModel !== out.dataModel) {
+      ensureCopy().dataModel = unwrappedDataModel
+    }
+  }
+  if (out.root === undefined) return out
+  const unwrappedRoot = typeof out.root === 'string' ? unwrapJsonObjectString(out.root) : out.root
+  const nextRoot = normalizeA2UINodeInput(unwrappedRoot, 1, [], protoClean)
+  if (nextRoot === out.root) return out
+  ensureCopy().root = nextRoot
+  return out
 }
 
 function buildCancelledReceipt(surface: A2UISurfacePayload): A2UIReceiptDetails {

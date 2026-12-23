@@ -15,6 +15,7 @@ import {
   a2uiNodeSchema,
   a2uiReceiptDetailsSchema,
   a2uiSurfacePayloadSchema,
+  parseA2UISurfacePayload,
   verifyAndCanonicalizeA2UIHostSubmission,
   type A2UINode,
   type A2UIReceiptDetails,
@@ -23,7 +24,8 @@ import {
 import { IPC } from '../src/shared/ipcChannels'
 import {
   ASK_USER_FORM_TOOL_NAME,
-  buildAskUserFormCustomTool
+  buildAskUserFormCustomTool,
+  normalizeA2UIToolInput
 } from '../src/main/agent/a2ui-interaction-tool'
 import { resolveBunExecutable } from '../src/main/agent/engine/bun-executable'
 import {
@@ -5650,4 +5652,88 @@ test('Suite 14.3: trigger-projected visibility eval model === stability, frozen 
     s1.map((r) => r.id),
     ['r1', 'r2', 'r3']
   )
+})
+
+test('Suite 14.4: local/small-model JSON-stringified root/dataModel unwrapping & actionable unexpected-property diagnostics', async () => {
+  // 1. Unwraps JSON-stringified root & dataModel while preserving null-stripping and strict validation
+  const stringifiedParams = {
+    title: 'Local Model Form',
+    description: null,
+    dataModel: JSON.stringify({ env: 'staging', maxWorkers: 8 }),
+    root: JSON.stringify({
+      type: 'Stack',
+      gap: null,
+      children: [
+        {
+          type: 'Select',
+          bindPath: 'env',
+          label: 'Environment',
+          presentation: 'radio',
+          options: [
+            { value: 'dev', label: 'Dev' },
+            { value: 'staging', label: 'Staging' }
+          ]
+        },
+        {
+          type: 'TextField',
+          bindPath: 'maxWorkers',
+          label: 'Max Workers',
+          inputType: 'number',
+          min: 1,
+          max: 64,
+          visibleWhen: { path: 'env', in: ['staging'] }
+        },
+        { type: 'Button', actionId: 'confirm', label: 'Confirm', variant: 'primary' }
+      ]
+    })
+  }
+  const normalized = normalizeA2UIToolInput(stringifiedParams)
+  const parsed = parseA2UISurfacePayload(normalized)
+  assert.equal(parsed.ok, true)
+  if (parsed.ok) {
+    assert.deepEqual(parsed.data.dataModel, { env: 'staging', maxWorkers: 8 })
+    assert.equal(parsed.data.root.type, 'Stack')
+  }
+
+  // 2. Prototype-pollution inside stringified JSON is still rejected
+  const protoInjected = normalizeA2UIToolInput({
+    title: 'Proto Test',
+    root: '{"type":"Stack","__proto__":{"polluted":true},"children":[{"type":"Switch","bindPath":"a","label":"A"}]}'
+  })
+  const protoRes = parseA2UISurfacePayload(protoInjected)
+  assert.equal(protoRes.ok, false)
+
+  // 3. Actionable diagnostics name the exact unexpected key or unknown component type
+  const badPropRes = parseA2UISurfacePayload({
+    title: 'Bad Prop',
+    root: {
+      type: 'Tabs',
+      root: 'bogus',
+      items: [{ id: 't1', label: 'Tab 1', children: [{ type: 'Switch', bindPath: 'a', label: 'A' }] }]
+    }
+  })
+  assert.equal(badPropRes.ok, false)
+  if (!badPropRes.ok) {
+    assert.match(badPropRes.reason, /Unexpected property "root" on Tabs/)
+    assert.match(badPropRes.reason, /allowed:/)
+  }
+
+  const badTypeRes = parseA2UISurfacePayload({
+    title: 'Bad Type',
+    root: { type: 'DatePicker', bindPath: 'd', label: 'Date' }
+  })
+  assert.equal(badTypeRes.ok, false)
+  if (!badTypeRes.ok) {
+    assert.match(badTypeRes.reason, /Unknown component type "DatePicker"/)
+  }
+
+  const badSurfacePropRes = parseA2UISurfacePayload({
+    title: 'Bad Surface',
+    version: '1',
+    root: { type: 'Switch', bindPath: 'a', label: 'A' }
+  })
+  assert.equal(badSurfacePropRes.ok, false)
+  if (!badSurfacePropRes.ok) {
+    assert.match(badSurfacePropRes.reason, /Unexpected surface property "version"/)
+  }
 })

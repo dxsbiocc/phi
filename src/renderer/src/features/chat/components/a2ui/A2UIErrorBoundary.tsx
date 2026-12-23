@@ -32,14 +32,54 @@ export type A2UIRespondHandler = (
 
 const FALLBACK_PAPER_SX = {
   width: '100%',
-  mb: 1,
+  mb: 1.25,
   borderRadius: 2,
-  p: 1.25,
   borderColor: 'divider',
   bgcolor: 'background.paper',
   boxShadow: 'none',
-  maxHeight: 'min(52vh, 460px)',
-  overflowY: 'auto'
+  maxHeight: 'min(66vh, 600px)',
+  display: 'flex',
+  flexDirection: 'column',
+  overflow: 'hidden'
+} as const
+
+const FALLBACK_HEADER_SX = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 1.5,
+  px: 2.25,
+  py: 1.5,
+  borderBottom: '1px solid',
+  borderColor: 'divider',
+  flexShrink: 0
+} as const
+
+const FALLBACK_BODY_SX = {
+  flex: 1,
+  minHeight: 0,
+  overflowY: 'auto',
+  px: 2.25,
+  py: 2
+} as const
+
+const FALLBACK_FOOTER_SX = {
+  display: 'flex',
+  justifyContent: 'flex-end',
+  alignItems: 'center',
+  gap: 1.25,
+  px: 2.25,
+  py: 1.5,
+  borderTop: '1px solid',
+  borderColor: 'divider',
+  flexShrink: 0
+} as const
+
+const FALLBACK_BUTTON_SX = {
+  minHeight: 36,
+  px: 2,
+  borderRadius: 1.25,
+  textTransform: 'none',
+  fontWeight: 600
 } as const
 
 function buildFallbackSubmitResponse(
@@ -69,8 +109,8 @@ const DegradedFallbackHeader = memo(function DegradedFallbackHeader({
   onCancel: () => void
 }): React.JSX.Element {
   return (
-    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-      <Typography variant="subtitle2" sx={{ fontWeight: 700, flex: 1, minWidth: 0 }}>
+    <Box sx={FALLBACK_HEADER_SX}>
+      <Typography variant="subtitle2" sx={{ fontWeight: 700, flex: 1, minWidth: 0, lineHeight: 1.4 }}>
         {title}
       </Typography>
       <LabeledIconButton
@@ -202,29 +242,6 @@ function resolveDegradedFallbackKind(
   return reason.startsWith('render_error:') ? 'render_error' : 'validation_error'
 }
 
-const DegradedFallbackActions = memo(function DegradedFallbackActions({
-  submitting,
-  canSubmit,
-  onCancel,
-  onSubmit
-}: {
-  submitting: boolean
-  canSubmit: boolean
-  onCancel: () => void
-  onSubmit: () => void
-}): React.JSX.Element {
-  return (
-    <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1 }}>
-      <Button size="small" variant="text" disabled={submitting} onClick={onCancel}>
-        {chatCopy.cancel}
-      </Button>
-      <Button size="small" variant="contained" disabled={!canSubmit} onClick={onSubmit}>
-        {chatCopy.submit}
-      </Button>
-    </Box>
-  )
-})
-
 export const A2UIDegradedFallbackCard = memo(function A2UIDegradedFallbackCard({
   requestId,
   rawPayload,
@@ -249,41 +266,58 @@ export const A2UIDegradedFallbackCard = memo(function A2UIDegradedFallbackCard({
       aria-label={chatCopy.awaitingUserInput}
       sx={FALLBACK_PAPER_SX}
     >
-      <Stack spacing={1.25}>
-        <DegradedFallbackHeader
-          title={summary.title}
-          disabled={ctrl.submitting}
-          onCancel={ctrl.cancelFallback}
-        />
-        <Alert severity="warning" variant="outlined" sx={{ py: 0.25 }}>
-          {chatCopy.a2uiFallbackBanner}
-        </Alert>
-        <DegradedSummaryLines lines={summary.lines} />
-        <TextField
-          fullWidth
-          multiline
-          minRows={2}
-          maxRows={5}
+      <DegradedFallbackHeader
+        title={summary.title}
+        disabled={ctrl.submitting}
+        onCancel={ctrl.cancelFallback}
+      />
+      <Box sx={FALLBACK_BODY_SX}>
+        <Stack spacing={1.75}>
+          <Alert severity="warning" variant="outlined" sx={{ py: 0.5, borderRadius: 1.25 }}>
+            {chatCopy.a2uiFallbackBanner}
+          </Alert>
+          <DegradedSummaryLines lines={summary.lines} />
+          <TextField
+            fullWidth
+            multiline
+            minRows={2}
+            maxRows={5}
+            size="small"
+            disabled={ctrl.submitting}
+            placeholder={chatCopy.a2uiFallbackInputPlaceholder}
+            value={ctrl.text}
+            onChange={ctrl.handleInputChange}
+            onKeyDown={ctrl.handleInputKeyDown}
+            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.25 } }}
+            slotProps={{
+              htmlInput: {
+                'aria-label': chatCopy.a2uiFallbackInputPlaceholder,
+                maxLength: A2UI_MAX_FALLBACK_TEXT_LENGTH
+              }
+            }}
+          />
+        </Stack>
+      </Box>
+      <Box sx={FALLBACK_FOOTER_SX}>
+        <Button
           size="small"
+          variant="outlined"
           disabled={ctrl.submitting}
-          placeholder={chatCopy.a2uiFallbackInputPlaceholder}
-          value={ctrl.text}
-          onChange={ctrl.handleInputChange}
-          onKeyDown={ctrl.handleInputKeyDown}
-          slotProps={{
-            htmlInput: {
-              'aria-label': chatCopy.a2uiFallbackInputPlaceholder,
-              maxLength: A2UI_MAX_FALLBACK_TEXT_LENGTH
-            }
-          }}
-        />
-        <DegradedFallbackActions
-          submitting={ctrl.submitting}
-          canSubmit={ctrl.canSubmit}
-          onCancel={ctrl.cancelFallback}
-          onSubmit={ctrl.submitFallback}
-        />
-      </Stack>
+          onClick={ctrl.cancelFallback}
+          sx={FALLBACK_BUTTON_SX}
+        >
+          {chatCopy.cancel}
+        </Button>
+        <Button
+          size="small"
+          variant="contained"
+          disabled={ctrl.submitting || !ctrl.canSubmit}
+          onClick={ctrl.submitFallback}
+          sx={FALLBACK_BUTTON_SX}
+        >
+          {chatCopy.submit}
+        </Button>
+      </Box>
     </Paper>
   )
 })

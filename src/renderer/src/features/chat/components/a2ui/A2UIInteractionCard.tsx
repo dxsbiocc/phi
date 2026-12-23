@@ -47,14 +47,54 @@ import { A2UISurfaceRenderer } from './A2UISurfaceRenderer'
 
 const INTERACTION_CARD_PAPER_SX = {
   width: '100%',
-  mb: 1,
+  mb: 1.25,
   borderRadius: 2,
-  p: 1.25,
   borderColor: 'divider',
   bgcolor: 'background.paper',
   boxShadow: 'none',
-  maxHeight: 'min(58vh, 520px)',
-  overflowY: 'auto'
+  maxHeight: 'min(66vh, 600px)',
+  display: 'flex',
+  flexDirection: 'column',
+  overflow: 'hidden'
+} as const
+
+const INTERACTION_CARD_HEADER_SX = {
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: 1.5,
+  px: 2.25,
+  py: 1.5,
+  borderBottom: '1px solid',
+  borderColor: 'divider',
+  flexShrink: 0
+} as const
+
+const INTERACTION_CARD_BODY_SX = {
+  flex: 1,
+  minHeight: 0,
+  overflowY: 'auto',
+  px: 2.25,
+  py: 2
+} as const
+
+const INTERACTION_CARD_FOOTER_SX = {
+  display: 'flex',
+  justifyContent: 'flex-end',
+  alignItems: 'center',
+  gap: 1.25,
+  px: 2.25,
+  py: 1.5,
+  borderTop: '1px solid',
+  borderColor: 'divider',
+  flexShrink: 0
+} as const
+
+const FOOTER_BUTTON_SX = {
+  minHeight: 36,
+  px: 2,
+  borderRadius: 1.25,
+  textTransform: 'none',
+  fontWeight: 600
 } as const
 
 const A2UISurfaceHeader = memo(function A2UISurfaceHeader({
@@ -69,13 +109,17 @@ const A2UISurfaceHeader = memo(function A2UISurfaceHeader({
   onCancel: () => void
 }): React.JSX.Element {
   return (
-    <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+    <Box sx={INTERACTION_CARD_HEADER_SX}>
       <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+        <Typography variant="subtitle2" sx={{ fontWeight: 700, lineHeight: 1.4 }}>
           {title}
         </Typography>
         {description ? (
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25 }}>
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{ display: 'block', mt: 0.35, lineHeight: 1.45 }}
+          >
             {description}
           </Typography>
         ) : null}
@@ -107,11 +151,23 @@ const A2UIDefaultActionFooter = memo(function A2UIDefaultActionFooter({
 }): React.JSX.Element | null {
   if (!visible) return null
   return (
-    <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1, pt: 0.25 }}>
-      <Button size="small" variant="outlined" disabled={cancelDisabled} onClick={onCancel}>
+    <Box sx={INTERACTION_CARD_FOOTER_SX}>
+      <Button
+        size="small"
+        variant="outlined"
+        disabled={cancelDisabled}
+        onClick={onCancel}
+        sx={FOOTER_BUTTON_SX}
+      >
         {chatCopy.cancel}
       </Button>
-      <Button size="small" variant="contained" disabled={submitDisabled} onClick={onSubmit}>
+      <Button
+        size="small"
+        variant="contained"
+        disabled={submitDisabled}
+        onClick={onSubmit}
+        sx={FOOTER_BUTTON_SX}
+      >
         {chatCopy.submit}
       </Button>
     </Box>
@@ -390,42 +446,44 @@ function A2UIInteractiveSurfaceBody({
       aria-label={chatCopy.awaitingUserInput}
       sx={INTERACTION_CARD_PAPER_SX}
     >
-      <Stack spacing={1.25}>
-        <A2UISurfaceHeader
-          title={surface.title}
-          description={surface.description}
-          disabled={ctrl.submitting}
-          onCancel={ctrl.handleCancel}
-        />
-        {ctrl.formState.hasSubmittedAttempt && hasErrors ? (
-          <Alert severity="error" variant="outlined" sx={{ py: 0.25 }}>
-            {chatCopy.a2uiValidationBanner}
-          </Alert>
-        ) : null}
-        <A2UISurfaceRenderer
-          root={surface.root}
-          dataModel={ctrl.formState.dataModel}
-          effectiveDataModel={effectiveDataModel}
-          mode="interactive"
-          submitting={ctrl.submitting}
-          errorsByPath={ctrl.formState.errorsByPath}
-          activeTabsByKey={ctrl.viewState.activeTabsByKey}
-          expandedSectionsByKey={ctrl.viewState.expandedSectionsByKey}
-          tableSortByKey={ctrl.viewState.tableSortByKey}
-          onTabChange={ctrl.handleTabChange}
-          onSectionToggle={ctrl.handleSectionToggle}
-          onTableSortChange={ctrl.handleTableSortChange}
-          onDataChange={ctrl.handleDataChange}
-          onAction={ctrl.handleAction}
-        />
-        <A2UIDefaultActionFooter
-          visible={footerState.showFooter}
-          cancelDisabled={ctrl.submitting}
-          submitDisabled={ctrl.submitting || footerState.submitDisabled}
-          onCancel={ctrl.handleCancel}
-          onSubmit={handleFooterSubmit}
-        />
-      </Stack>
+      <A2UISurfaceHeader
+        title={surface.title}
+        description={surface.description}
+        disabled={ctrl.submitting}
+        onCancel={ctrl.handleCancel}
+      />
+      <Box sx={INTERACTION_CARD_BODY_SX}>
+        <Stack spacing={2}>
+          {ctrl.formState.hasSubmittedAttempt && hasErrors ? (
+            <Alert severity="error" variant="outlined" sx={{ py: 0.5, borderRadius: 1.25 }}>
+              {chatCopy.a2uiValidationBanner}
+            </Alert>
+          ) : null}
+          <A2UISurfaceRenderer
+            root={surface.root}
+            dataModel={ctrl.formState.dataModel}
+            effectiveDataModel={effectiveDataModel}
+            mode="interactive"
+            submitting={ctrl.submitting}
+            errorsByPath={ctrl.formState.errorsByPath}
+            activeTabsByKey={ctrl.viewState.activeTabsByKey}
+            expandedSectionsByKey={ctrl.viewState.expandedSectionsByKey}
+            tableSortByKey={ctrl.viewState.tableSortByKey}
+            onTabChange={ctrl.handleTabChange}
+            onSectionToggle={ctrl.handleSectionToggle}
+            onTableSortChange={ctrl.handleTableSortChange}
+            onDataChange={ctrl.handleDataChange}
+            onAction={ctrl.handleAction}
+          />
+        </Stack>
+      </Box>
+      <A2UIDefaultActionFooter
+        visible={footerState.showFooter}
+        cancelDisabled={ctrl.submitting}
+        submitDisabled={ctrl.submitting || footerState.submitDisabled}
+        onCancel={ctrl.handleCancel}
+        onSubmit={handleFooterSubmit}
+      />
     </Paper>
   )
 }

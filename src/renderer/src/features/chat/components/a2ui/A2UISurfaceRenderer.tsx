@@ -9,10 +9,11 @@ import {
   Stack as MuiStack,
   Tab,
   Tabs as MuiTabs,
-  Typography
+  Typography,
+  type TabsActions
 } from '@mui/material'
 import type React from 'react'
-import { memo, useCallback, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   A2UIBadgeNode,
   A2UIButtonNode,
@@ -51,16 +52,18 @@ import { A2UISelectableTable } from './A2UISelectableTable'
 
 const ExpandMoreIcon = PhiIcons.action.expand
 
-const ROW_BOUND_CHILD_SX = { flex: '1 1 180px', minWidth: 0 } as const
+const ROW_BOUND_CHILD_SX = { flex: '1 1 220px', minWidth: 0 } as const
 const ACCORDION_SX = {
   border: '1px solid',
   borderColor: 'divider',
-  borderRadius: '10px !important',
+  borderRadius: '12px !important',
   bgcolor: 'background.paper',
-  '&::before': { display: 'none' }
+  '&::before': { display: 'none' },
+  '& .MuiAccordionSummary-root': { minHeight: 48, px: 2, py: 0.5 },
+  '& .MuiAccordionSummary-content': { my: 1 }
 } as const
 const SECTION_PAPER_SX = {
-  p: 1.25,
+  p: 2,
   borderRadius: 1.5,
   borderColor: 'divider',
   bgcolor: 'background.paper',
@@ -73,11 +76,18 @@ const TABS_PAPER_SX = {
   overflow: 'hidden'
 } as const
 const TABS_HEADER_SX = {
-  minHeight: 36,
+  minHeight: 42,
   borderBottom: '1px solid',
   borderColor: 'divider',
-  px: 0.75,
-  '& .MuiTab-root': { minHeight: 36, py: 0.5, textTransform: 'none', fontWeight: 600 }
+  px: 1.5,
+  '& .MuiTab-root': { minHeight: 42, py: 0.75, px: 1.5, textTransform: 'none', fontWeight: 600 }
+} as const
+const ACTION_BUTTON_SX = {
+  minHeight: 36,
+  px: 2,
+  borderRadius: 1.25,
+  textTransform: 'none',
+  fontWeight: 600
 } as const
 
 export type A2UISurfaceRendererProps = {
@@ -117,9 +127,9 @@ type RenderContext = {
 }
 
 const GAP_SPACING: Record<'sm' | 'md' | 'lg', number> = {
-  sm: 0.75,
-  md: 1.25,
-  lg: 2
+  sm: 1.25,
+  md: 2,
+  lg: 2.5
 }
 
 const BADGE_COLOR: Record<
@@ -168,12 +178,13 @@ const A2UIBadgePrimitive = memo(function A2UIBadgePrimitive({
 }): React.JSX.Element {
   const status = node.status ?? 'neutral'
   return (
-    <Box sx={{ display: 'inline-flex', alignSelf: 'flex-start' }}>
+    <Box sx={{ display: 'inline-flex', alignSelf: 'center' }}>
       <Chip
         size="small"
         label={node.label}
         color={BADGE_COLOR[status]}
         variant={status === 'neutral' ? 'outlined' : 'filled'}
+        sx={{ height: 24, fontWeight: 600 }}
       />
     </Box>
   )
@@ -193,6 +204,7 @@ const A2UIButtonPrimitive = memo(function A2UIButtonPrimitive({
       size="small"
       disabled={submitting}
       variant={node.variant === 'secondary' ? 'outlined' : 'contained'}
+      sx={ACTION_BUTTON_SX}
       onClick={() => {
         if (!submitting) onAction?.(node)
       }}
@@ -243,8 +255,8 @@ function A2UISectionPrimitive({
           </Box>
         </AccordionSummary>
         {expanded ? (
-          <AccordionDetails sx={{ pt: 0.5 }}>
-            <MuiStack spacing={1.25}>
+          <AccordionDetails sx={{ px: 2, pt: 1, pb: 2 }}>
+            <MuiStack spacing={1.75}>
               {renderA2UIChildList(node.children, nodeKey, ctx, false)}
             </MuiStack>
           </AccordionDetails>
@@ -255,18 +267,18 @@ function A2UISectionPrimitive({
 
   return (
     <Paper variant="outlined" sx={SECTION_PAPER_SX}>
-      <MuiStack spacing={1}>
+      <MuiStack spacing={1.5}>
         <Box>
           <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
             {node.title}
           </Typography>
           {node.description ? (
-            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.2 }}>
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25 }}>
               {node.description}
             </Typography>
           ) : null}
         </Box>
-        <MuiStack spacing={1.25}>
+        <MuiStack spacing={1.75}>
           {renderA2UIChildList(node.children, nodeKey, ctx, false)}
         </MuiStack>
       </MuiStack>
@@ -284,15 +296,23 @@ function A2UITabsPrimitive({
   visibleTabs: readonly A2UITabItem[]
 }): React.JSX.Element {
   const [localTabId, setLocalTabId] = useState(visibleTabs[0]?.id ?? '')
+  const tabsActionsRef = useRef<TabsActions | null>(null)
   const isControlled = ctx.activeTabsByKey !== undefined && ctx.onTabChange !== undefined
   const controlledId = ctx.activeTabsByKey?.[nodeKey]
   const candidateId = isControlled ? controlledId : (controlledId ?? localTabId)
   const activeTab = visibleTabs.find((item) => item.id === candidateId) ?? visibleTabs[0]
   const activeId = activeTab?.id ?? ''
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const frameId = window.requestAnimationFrame(() => tabsActionsRef.current?.updateIndicator())
+    return () => window.cancelAnimationFrame(frameId)
+  }, [activeId])
+
   return (
     <Paper variant="outlined" sx={TABS_PAPER_SX}>
       <MuiTabs
+        action={tabsActionsRef}
         value={activeId}
         variant="scrollable"
         scrollButtons="auto"
@@ -307,8 +327,8 @@ function A2UITabsPrimitive({
         ))}
       </MuiTabs>
       {activeTab ? (
-        <Box sx={{ p: 1.25 }}>
-          <MuiStack spacing={1.25}>
+        <Box sx={{ p: 2 }}>
+          <MuiStack spacing={2}>
             {renderA2UIChildList(activeTab.children, `${nodeKey}.${activeTab.id}`, ctx, false)}
           </MuiStack>
         </Box>

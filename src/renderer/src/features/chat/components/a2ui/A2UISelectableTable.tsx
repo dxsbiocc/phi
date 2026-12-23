@@ -36,35 +36,35 @@ import { chatCopy } from '../../lib/chatCopy'
 import type { TableSortDirection } from '../../lib/uiBlocks'
 import type { A2UIRenderMode } from './A2UIInputControls'
 
-const TABLE_HEAD_HEIGHT = 36
+const TABLE_HEAD_HEIGHT = 40
 
 const TITLE_BAR_SX = {
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'space-between',
-  gap: 1,
-  mb: 0.5,
+  gap: 1.25,
+  mb: 0.75,
   flexWrap: 'wrap'
 } as const
-const HEAD_CHECKBOX_CELL_SX = { width: 40, pl: 0.75 } as const
+const HEAD_CHECKBOX_CELL_SX = { width: 42, pl: 1 } as const
 const HEAD_DATA_CELL_SX = {
   height: TABLE_HEAD_HEIGHT,
   py: 0,
-  px: 1.25,
+  px: 1.5,
   fontWeight: 700,
   whiteSpace: 'nowrap'
 } as const
-const BODY_CHECKBOX_CELL_SX = { pl: 0.75 } as const
+const BODY_CHECKBOX_CELL_SX = { pl: 1 } as const
 const BODY_DATA_CELL_SX = {
-  py: 0.65,
-  px: 1.25,
+  py: 0.9,
+  px: 1.5,
   maxWidth: 280,
   whiteSpace: 'normal',
   overflowWrap: 'anywhere'
 } as const
-const EMPTY_CELL_SX = { py: 2, textAlign: 'center' } as const
-const TABLE_CONTAINER_SX = { maxHeight: 260, overflow: 'auto', bgcolor: 'transparent' } as const
-const HELPER_TEXT_SX = { mx: 0.5, mt: 0.35 } as const
+const EMPTY_CELL_SX = { py: 2.5, textAlign: 'center' } as const
+const TABLE_CONTAINER_SX = { maxHeight: 280, overflow: 'auto', bgcolor: 'transparent' } as const
+const HELPER_TEXT_SX = { mx: 0.25, mt: 0.5, lineHeight: 1.4 } as const
 const ROW_POINTER_SX = { cursor: 'pointer' } as const
 const ROW_DEFAULT_SX = { cursor: 'default' } as const
 
