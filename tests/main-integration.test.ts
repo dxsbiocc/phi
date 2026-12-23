@@ -52,7 +52,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
+import * as zlib from 'node:zlib'
 import test from 'node:test'
+import { sanitizeToolResultForSession } from '../src/main/agent/session/tool-result-details'
 import ts from 'typescript'
 import * as notebookCodeGeneration from '../src/main/agent/notebook/notebook-code-generation'
 import * as notebookCompletion from '../src/main/agent/notebook/notebook-completion'
@@ -1802,6 +1804,7 @@ async function harness(
     },
     'node:crypto': { createHash, randomUUID },
     'node:path': path,
+    'node:zlib': zlib,
     semver: { gt: (left: string, right: string): boolean => left > right },
     './agent-env': {},
     './app-quit': { createBeforeQuitHandler },
@@ -4863,6 +4866,7 @@ async function harness(
     },
     './agent/session/session-store': {
       toolResultDetailsForSession: (): undefined => undefined,
+      sanitizeToolResultForSession,
       appendSessionEvent: (sessionId: string, event: Record<string, unknown>) => {
         appendedSessionEvents.push({ sessionId, event })
         return { sessionId, eventId: `event-${appendedSessionEvents.length}`, ...event }
@@ -4988,6 +4992,11 @@ async function harness(
       }
     },
     './agent/session/permission-mode-control': permissionModeControl,
+    './agent/session/session-trash': {
+      drainPendingTrashRemovals: async () => undefined,
+      sweepPhiTrashInBackground: noop,
+      moveToTrashAndScheduleDelete: noop
+    },
     './agent/engine/session-routing-engine': {
       SessionRoutingEngine: class SessionRoutingEngine {}
     },
@@ -5130,6 +5139,7 @@ async function harness(
     './agent/engine/phi-extension/lib/trust-zones',
     './agent/engine/phi-extension/lib/eval-boundary',
     './agent/engine/phi-extension/lib/project-path',
+    './agent/engine/phi-extension/lib/thinking-loop-guard',
     './agent/outside-project-session-grants',
     './agent/remote-workspace-tool-input',
     './agent/session/session-event-payload-projection',
@@ -5162,7 +5172,24 @@ async function harness(
     '../shared/uiLanguage',
     '../shared/providerErrors',
     './agent/persona-prompt',
-    './agent/session/compaction-and-retry-event-persistence'
+    './agent/session/compaction-and-retry-event-persistence',
+    './agent/session/tool-result-details',
+    './agent/session/a2ui-output-redaction',
+    './agent/a2ui-interaction-tool',
+    '../shared/a2uiTypes',
+    '../shared/uiBlockTypes',
+    '../shared/kernel-protocol/a2ui-compiled-plan',
+    '../shared/kernel-protocol/a2ui-data-parsers',
+    '../shared/kernel-protocol/a2ui-default-slots',
+    '../shared/kernel-protocol/a2ui-defaults',
+    '../shared/kernel-protocol/a2ui-guards',
+    '../shared/kernel-protocol/a2ui-host-verification',
+    '../shared/kernel-protocol/a2ui-leaf-parsers',
+    '../shared/kernel-protocol/a2ui-runtime-validation',
+    '../shared/kernel-protocol/a2ui-schemas',
+    '../shared/kernel-protocol/a2ui-segments',
+    '../shared/kernel-protocol/a2ui-submission',
+    '../shared/kernel-protocol/a2ui-visibility'
   ])
   const mockProcess = {
     platform: process.platform,
@@ -6011,7 +6038,7 @@ test('main browser cleanup restores idle metadata without loading pages after wi
     url: 'https://delete.example'
   })
   const deletedView = app.browserViews[0]
-  assert.deepEqual(await app.invoke('sessions:delete', current.path), { status: 'deleted' })
+  assert.equal((await app.invoke('sessions:delete', current.path)).status, 'deleted')
   assert.equal(deletedView.webContents.closeCalls, 1)
   assert.deepEqual(app.deleted, [current.path])
 
@@ -14909,7 +14936,7 @@ test('main IPC: legacy SSH history stays readable and all prompt IPC variants fa
   assert.deepEqual(await app.invoke('sessions:delete', created.path), {
     status: 'confirmation-required'
   })
-  assert.deepEqual(await app.invoke('sessions:delete', created.path, true), { status: 'deleted' })
+  assert.equal((await app.invoke('sessions:delete', created.path, true)).status, 'deleted')
 })
 
 test('main IPC: offline remote deletion leaves the selected conversation intact', async () => {
