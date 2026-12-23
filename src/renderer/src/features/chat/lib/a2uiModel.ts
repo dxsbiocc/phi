@@ -16,7 +16,9 @@ import {
   buildA2UISubmissionPayload,
   buildInitialA2UIDataModel,
   hasReachableA2UISubmitButton,
+  isA2UINodeRenderable,
   resolveA2UIFooterSubmitState,
+  resolveA2UIFooterSubmitStateWithEffectiveModel,
   sanitizeA2UISliderValue,
   validateVisibleA2UISurface,
   type A2UIFieldError,
@@ -36,7 +38,9 @@ export {
   buildA2UISubmissionPayload,
   buildInitialA2UIDataModel,
   hasReachableA2UISubmitButton,
+  isA2UINodeRenderable,
   resolveA2UIFooterSubmitState,
+  resolveA2UIFooterSubmitStateWithEffectiveModel,
   resolveVisibleA2UIDataModel,
   summarizeDegradedA2UIPayload,
   validateVisibleA2UISurface,
@@ -48,6 +52,20 @@ export const evaluateA2UIVisibleWhen = evaluateA2UIVisibleWhenRule
 export const getA2UIDataValue = getA2UIValueAtPath
 export const setA2UIDataValue = setA2UIValueAtPath
 export const sanitizeSliderValue = sanitizeA2UISliderValue
+
+export type A2UIReceiptStatus = 'cancelled' | 'fallback' | 'submitted'
+
+export function classifyA2UIReceiptStatus(receipt: A2UIReceiptDetails): A2UIReceiptStatus {
+  if (receipt.cancelled) return 'cancelled'
+  if (receipt.fallbackText || receipt.actionId === 'fallback_submit') return 'fallback'
+  return 'submitted'
+}
+
+export function formatA2UIReceiptStatusLabel(receipt: A2UIReceiptDetails): string {
+  const status = classifyA2UIReceiptStatus(receipt)
+  if (status === 'cancelled') return chatCopy.a2uiReceiptCancelled
+  return status === 'fallback' ? chatCopy.a2uiReceiptFallback : chatCopy.a2uiReceiptSubmitted
+}
 
 export function formatA2UIFieldError(error: A2UIFieldError | undefined): string | undefined {
   if (!error) return undefined
@@ -77,10 +95,6 @@ export function validateA2UISurfaceForRenderer(
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : 'Unexpected validation error' }
   }
-}
-
-export function hasVisibleA2UIButtons(surface: A2UISurfacePayload, model: A2UIDataModel): boolean {
-  return hasReachableA2UISubmitButton(surface, model)
 }
 
 /** Validates a2ui_receipt tool details in the renderer without loading Zod at startup. */

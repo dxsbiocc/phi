@@ -16,15 +16,16 @@ import {
   setCachedA2UISurfaceDraft
 } from '../../lib/a2uiDraftCache'
 import {
-  createA2UISurfaceDraft,
   evaluateA2UIButtonAction,
   reduceA2UIDataChange,
   reduceA2UISectionToggle,
   reduceA2UITabChange,
   resolveA2UIDraftForRequest,
-  resolveA2UIFooterSubmitState,
+  resolveA2UIFooterSubmitStateWithEffectiveModel,
+  resolveVisibleA2UIDataModel,
   validateA2UISurfaceForRenderer,
   type A2UIButtonActionEvaluation,
+  type A2UIFooterSubmitState,
   type A2UISurfaceDraftState
 } from '../../lib/a2uiModel'
 import { chatCopy } from '../../lib/chatCopy'
@@ -108,17 +109,6 @@ function A2UIDefaultActionFooter({
   )
 }
 
-function resolveSeedA2UIDraft(
-  requestId: string,
-  provided: A2UISurfaceDraftState | null | undefined,
-  cached: A2UISurfaceDraftState | undefined,
-  fallback: A2UISurfaceDraftState
-): A2UISurfaceDraftState {
-  if (provided?.requestId === requestId) return provided
-  if (cached?.requestId === requestId) return cached
-  return fallback
-}
-
 function buildA2UISubmitResponse(
   requestId: string,
   evaluation: Extract<A2UIButtonActionEvaluation, { kind: 'submit' }>
@@ -149,29 +139,22 @@ function useA2UISurfaceController(
   handleCancel: () => void
   handleAction: (button: A2UIButtonNode) => void
 } {
-  const fallbackDraft = useMemo(
-    () => createA2UISurfaceDraft(requestId, surface),
-    [requestId, surface]
+  const seedCandidate =
+    providedInitialDraft?.requestId === requestId
+      ? providedInitialDraft
+      : getCachedA2UISurfaceDraft(requestId)
+  const seedDraft = useMemo(
+    () => resolveA2UIDraftForRequest(requestId, surface, seedCandidate),
+    [requestId, surface, seedCandidate]
   )
-  const cachedDraft = getCachedA2UISurfaceDraft(requestId)
-  const seedDraft = resolveSeedA2UIDraft(
-    requestId,
-    providedInitialDraft,
-    cachedDraft,
-    fallbackDraft
-  )
-  const [draftState, setDraftState] = useState<A2UISurfaceDraftState | null>(
-    providedInitialDraft ?? cachedDraft ?? null
-  )
+  const [draftState, setDraftState] = useState<A2UISurfaceDraftState | null>(seedDraft)
   const [submittedForId, setSubmittedForId] = useState<string | null>(null)
   const submitting = submittedForId === requestId
-  const activeDraft = draftState?.requestId === requestId ? draftState : seedDraft
-  const draft = resolveA2UIDraftForRequest(requestId, surface, activeDraft)
+  const draft = draftState?.requestId === requestId ? draftState : seedDraft
 
   const updateDraft = (updater: (prev: A2UISurfaceDraftState) => A2UISurfaceDraftState): void => {
     setDraftState((prev) => {
-      const base = prev?.requestId === requestId ? prev : seedDraft
-      const next = updater(resolveA2UIDraftForRequest(requestId, surface, base))
+      const next = updater(prev?.requestId === requestId ? prev : seedDraft)
       setCachedA2UISurfaceDraft(next)
       return next
     })
@@ -207,6 +190,35 @@ function useA2UISurfaceController(
   }
 }
 
+function useA2UIDerivedFooterAndModel(
+  surface: A2UISurfacePayload,
+  draft: A2UISurfaceDraftState
+): {
+  effectiveDataModel: ReturnType<typeof resolveVisibleA2UIDataModel>
+  footerState: A2UIFooterSubmitState
+  hasErrors: boolean
+} {
+  const effectiveDataModel = useMemo(
+    () => resolveVisibleA2UIDataModel(surface.root, draft.dataModel),
+    [surface.root, draft.dataModel]
+  )
+  const footerState = useMemo(
+    () =>
+      resolveA2UIFooterSubmitStateWithEffectiveModel(
+        surface,
+        effectiveDataModel,
+        draft.activeTabsByKey,
+        draft.expandedSectionsByKey
+      ),
+    [surface, effectiveDataModel, draft.activeTabsByKey, draft.expandedSectionsByKey]
+  )
+  return {
+    effectiveDataModel,
+    footerState,
+    hasErrors: Object.keys(draft.errorsByPath).length > 0
+  }
+}
+
 function A2UIInteractiveSurfaceBody({
   requestId,
   surface,
@@ -220,12 +232,9 @@ function A2UIInteractiveSurfaceBody({
 }): React.JSX.Element {
   useUiLanguage()
   const ctrl = useA2UISurfaceController(requestId, surface, initialDraft, onRespond)
-  const hasErrors = Object.keys(ctrl.draft.errorsByPath).length > 0
-  const footerState = resolveA2UIFooterSubmitState(
+  const { effectiveDataModel, footerState, hasErrors } = useA2UIDerivedFooterAndModel(
     surface,
-    ctrl.draft.dataModel,
-    ctrl.draft.activeTabsByKey,
-    ctrl.draft.expandedSectionsByKey
+    ctrl.draft
   )
 
   return (
@@ -251,6 +260,7 @@ function A2UIInteractiveSurfaceBody({
         <A2UISurfaceRenderer
           root={surface.root}
           dataModel={ctrl.draft.dataModel}
+          effectiveDataModel={effectiveDataModel}
           mode="interactive"
           submitting={ctrl.submitting}
           errorsByPath={ctrl.draft.errorsByPath}

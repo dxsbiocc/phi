@@ -12,7 +12,7 @@ import {
   Typography
 } from '@mui/material'
 import type React from 'react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type {
   A2UIBadgeNode,
   A2UIButtonNode,
@@ -29,6 +29,7 @@ import { useUiLanguage } from '../../../../lib/i18n'
 import {
   evaluateA2UIVisibleWhen,
   getA2UIDataValue,
+  isA2UINodeRenderable,
   resolveVisibleA2UIDataModel,
   type A2UIFieldError
 } from '../../lib/a2uiModel'
@@ -47,6 +48,7 @@ const ExpandMoreIcon = PhiIcons.action.expand
 export type A2UISurfaceRendererProps = {
   root: A2UINode
   dataModel: A2UIDataModel
+  effectiveDataModel?: A2UIDataModel
   mode?: A2UIRenderMode
   submitting?: boolean
   errorsByPath?: Record<string, A2UIFieldError>
@@ -336,11 +338,12 @@ function renderBoundControl(node: BoundA2UINode, ctx: RenderContext): React.JSX.
 
 function rowStackLayoutSx(
   node: A2UIStackNode,
-  effectiveDataModel: A2UIDataModel
+  effectiveDataModel: A2UIDataModel,
+  includeButtons: boolean
 ): Record<string, unknown> | undefined {
   if (node.direction !== 'row') return undefined
   const visibleChildren = node.children.filter((child) =>
-    evaluateA2UIVisibleWhen(child.visibleWhen, effectiveDataModel)
+    isA2UINodeRenderable(child, effectiveDataModel, includeButtons)
   )
   const allButtons =
     visibleChildren.length > 0 && visibleChildren.every((child) => child.type === 'Button')
@@ -377,7 +380,7 @@ function renderA2UIStackNode(
       direction={isRow ? 'row' : 'column'}
       spacing={GAP_SPACING[node.gap ?? 'md']}
       useFlexGap
-      sx={rowStackLayoutSx(node, ctx.effectiveDataModel)}
+      sx={rowStackLayoutSx(node, ctx.effectiveDataModel, ctx.mode !== 'readonly')}
     >
       {renderedChildren}
     </MuiStack>
@@ -465,6 +468,7 @@ function renderA2UINode(
 export function A2UISurfaceRenderer({
   root,
   dataModel,
+  effectiveDataModel: precomputedEffectiveDataModel,
   mode = 'interactive',
   submitting = false,
   errorsByPath = {},
@@ -476,7 +480,10 @@ export function A2UISurfaceRenderer({
   onAction
 }: A2UISurfaceRendererProps): React.JSX.Element {
   useUiLanguage()
-  const effectiveDataModel = resolveVisibleA2UIDataModel(root, dataModel)
+  const effectiveDataModel = useMemo(
+    () => precomputedEffectiveDataModel ?? resolveVisibleA2UIDataModel(root, dataModel),
+    [precomputedEffectiveDataModel, root, dataModel]
+  )
   const ctx: RenderContext = {
     rawDataModel: dataModel,
     effectiveDataModel,

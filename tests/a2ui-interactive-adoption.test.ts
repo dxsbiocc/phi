@@ -2390,7 +2390,7 @@ test('Suite 7.3 (Round-2 First-Principles #5-#10): uninitialized Select required
     requestId: 'req-no-summary',
     answers: [],
     a2uiResult: {
-      actionId: 'ok',
+      actionId: 'run_qc',
       actionLabel: 'Confirm',
       dataModel: {
         qc: { minGenes: 300, maxMtPct: 15, method: 'scvi', qcSteps: ['ambient_rna'] },
@@ -3454,4 +3454,369 @@ test('Suite 9.3: SelectableTable Strict Weak Ordering proof, null-byte required 
   assert.ok(elapsedMs < 150, `Expected fast bounded preview, took ${elapsedMs}ms`)
   assert.ok(degradedSummary.title.startsWith('Header'))
   assert.ok(degradedSummary.title.length <= 120)
+})
+
+test('Suite 10.1: unified zero-drift schema issue paths, strict host actionId allowlist, and cancelled-receipt invariants', async () => {
+  const { classifyA2UIReceiptStatus, formatA2UIReceiptStatusLabel } =
+    await import('../src/renderer/src/features/chat/lib/a2uiModel')
+
+  // 1. Unified parser preserves structured Zod issue paths for both a2uiSurfacePayloadSchema and a2uiNodeSchema
+  const dupOptPayload = {
+    title: 'Dup Opt',
+    root: {
+      type: 'Stack',
+      children: [
+        {
+          type: 'Select',
+          bindPath: 'method',
+          label: 'Method',
+          options: [
+            { value: 'scvi', label: 'scVI' },
+            { value: 'scvi', label: 'scVI Duplicate' }
+          ]
+        }
+      ]
+    }
+  }
+  const surfaceCheck = a2uiSurfacePayloadSchema.safeParse(dupOptPayload)
+  assert.equal(surfaceCheck.success, false)
+  assert.deepEqual(surfaceCheck.error.issues[0]?.path, [
+    'root',
+    'children',
+    0,
+    'options',
+    1,
+    'value'
+  ])
+  const nodeCheck = a2uiNodeSchema.safeParse(dupOptPayload.root)
+  assert.equal(nodeCheck.success, false)
+  assert.deepEqual(nodeCheck.error.issues[0]?.path, ['children', 0, 'options', 1, 'value'])
+
+  // 2. Host submission verification strictly rejects undeclared actionIds whenever a visible Button exists,
+  //    and accepts only 'submit' on buttonless surfaces
+  const fullSurface = buildAllTwelvePrimitivesSurface()
+  const forgedUndeclared = verifyAndCanonicalizeA2UIHostSubmission(fullSurface, {
+    actionId: 'drop_database',
+    dataModel: {
+      qc: { minGenes: 300, maxMtPct: 15, method: 'harmony', qcSteps: ['ambient_rna'] },
+      samples: ['donor_01']
+    }
+  })
+  assert.equal(forgedUndeclared.status, 'invalid')
+  assert.match(forgedUndeclared.reason, /Undeclared button actionId/)
+
+  const forgedDefaultWhenDeclaredButtonVisible = verifyAndCanonicalizeA2UIHostSubmission(
+    fullSurface,
+    {
+      actionId: 'submit',
+      dataModel: {
+        qc: { minGenes: 300, maxMtPct: 15, method: 'harmony', qcSteps: ['ambient_rna'] },
+        samples: ['donor_01']
+      }
+    }
+  )
+  assert.equal(forgedDefaultWhenDeclaredButtonVisible.status, 'invalid')
+
+  const buttonlessSurface: A2UISurfacePayload = {
+    title: 'Buttonless Tuning',
+    root: {
+      type: 'TextField',
+      bindPath: 'sampleTag',
+      label: 'Sample Tag',
+      required: true
+    }
+  }
+  assert.equal(
+    verifyAndCanonicalizeA2UIHostSubmission(buttonlessSurface, {
+      actionId: 'submit',
+      dataModel: { sampleTag: 'batch_A' }
+    }).status,
+    'submitted'
+  )
+  assert.equal(
+    verifyAndCanonicalizeA2UIHostSubmission(buttonlessSurface, {
+      actionId: 'forged_action',
+      dataModel: { sampleTag: 'batch_A' }
+    }).status,
+    'invalid'
+  )
+
+  // 3. Cancelled-receipt invariants & shared receipt status classification
+  assert.equal(
+    a2uiReceiptDetailsSchema.safeParse({
+      kind: 'a2ui_receipt',
+      title: 'Contradictory Cancel',
+      cancelled: true,
+      entries: [{ path: 'x', label: 'X', value: '1' }]
+    }).success,
+    false
+  )
+  assert.equal(
+    a2uiReceiptDetailsSchema.safeParse({
+      kind: 'a2ui_receipt',
+      title: 'Contradictory Fallback Cancel',
+      cancelled: true,
+      entries: [],
+      fallbackText: 'Unexpected fallback'
+    }).success,
+    false
+  )
+  assert.equal(
+    a2uiReceiptDetailsSchema.safeParse({
+      kind: 'a2ui_receipt',
+      title: 'Contradictory Action Cancel',
+      cancelled: false,
+      actionId: 'cancel',
+      entries: []
+    }).success,
+    false
+  )
+
+  const cancelledReceipt: A2UIReceiptDetails = {
+    kind: 'a2ui_receipt',
+    title: 'QC',
+    cancelled: true,
+    entries: []
+  }
+  const fallbackReceipt: A2UIReceiptDetails = {
+    kind: 'a2ui_receipt',
+    title: 'QC',
+    cancelled: false,
+    actionId: 'fallback_submit',
+    entries: [],
+    fallbackText: 'Use default'
+  }
+  const submittedReceipt: A2UIReceiptDetails = {
+    kind: 'a2ui_receipt',
+    title: 'QC',
+    cancelled: false,
+    actionId: 'run',
+    entries: [{ path: 'k', label: 'K', value: '1' }]
+  }
+  assert.equal(classifyA2UIReceiptStatus(cancelledReceipt), 'cancelled')
+  assert.equal(classifyA2UIReceiptStatus(fallbackReceipt), 'fallback')
+  assert.equal(classifyA2UIReceiptStatus(submittedReceipt), 'submitted')
+  setUiLanguage('zh-CN')
+  assert.equal(formatA2UIReceiptStatusLabel(fallbackReceipt), '已通过降级文本回复')
+  setUiLanguage('en')
+  assert.equal(formatA2UIReceiptStatusLabel(submittedReceipt), 'Form submitted')
+})
+
+test('Suite 10.2: recursive deeply-empty Tab container footer parity and SelectableTable.rows persistence redaction', async () => {
+  const { redactAskUserFormArgsForPersistence } =
+    await import('../src/main/agent/session/tool-result-details')
+  const { resolveA2UIFooterSubmitState } =
+    await import('../src/renderer/src/features/chat/lib/a2uiModel')
+  const { A2UIInteractionCard } =
+    await import('../src/renderer/src/features/chat/components/a2ui/A2UIInteractionCard')
+  const { createElement } = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { ThemeProvider, createTheme } = await import('@mui/material')
+
+  // 1. Tab 1 has an unconditional Section whose children are all hidden -> Tab 1 collapses and Tab 2 (with its own Button) is active, so default footer Submit MUST NOT duplicate!
+  const deeplyEmptyTabSurface: A2UISurfacePayload = {
+    title: 'Deeply Empty First Tab',
+    dataModel: { showFirst: false, resolution: '0.8' },
+    root: {
+      type: 'Tabs',
+      items: [
+        {
+          id: 'tab_empty',
+          label: 'Gated Tab',
+          children: [
+            {
+              type: 'Section',
+              title: 'Wrapper Section Without Own visibleWhen',
+              children: [
+                {
+                  type: 'TextField',
+                  bindPath: 'secretParam',
+                  label: 'Gated Param',
+                  visibleWhen: { path: 'showFirst', truthy: true }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          id: 'tab_active',
+          label: 'Clustering Tab',
+          children: [
+            { type: 'Switch', bindPath: 'showFirst', label: 'Reveal Gated Tab' },
+            { type: 'TextField', bindPath: 'resolution', label: 'Resolution' },
+            { type: 'Button', actionId: 'apply_clustering', label: 'Apply Clustering' }
+          ]
+        }
+      ]
+    }
+  }
+  const footer = resolveA2UIFooterSubmitState(deeplyEmptyTabSurface, {
+    showFirst: false,
+    resolution: '0.8'
+  })
+  assert.equal(footer.showFooter, false)
+
+  const html = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(A2UIInteractionCard, {
+        request: {
+          requestId: 'req-deep-empty-tab',
+          questions: [],
+          a2ui: deeplyEmptyTabSurface
+        },
+        onRespond: () => undefined
+      })
+    )
+  )
+  assert.ok(html.includes('Apply Clustering'))
+  assert.ok(!html.includes('>Submit<'))
+
+  // 2. SelectableTable.rows secrets are redacted even when args.dataModel is completely omitted
+  const rawArgsWithoutDataModel = {
+    title: 'Select Credential Profile',
+    root: {
+      type: 'Tabs',
+      items: [
+        {
+          id: 'profiles',
+          label: 'Profiles',
+          children: [
+            {
+              type: 'SelectableTable',
+              bindPath: 'selectedProfiles',
+              columns: [
+                { key: 'env', label: 'Environment' },
+                { key: 'apiToken', label: 'Cluster API Token' },
+                { key: 'note', label: 'Endpoint Note' }
+              ],
+              rows: [
+                {
+                  id: 'prod',
+                  env: 'production',
+                  apiToken: 'plain-secret-value-12345',
+                  note: 'Bearer sk-abcdefghijklmnopqrstuvwxyz123456'
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+  const redactedArgs = redactAskUserFormArgsForPersistence(rawArgsWithoutDataModel) as {
+    root: { items: Array<{ children: Array<{ rows: Array<Record<string, unknown>> }> }> }
+  }
+  const persistedRow = redactedArgs.root.items[0]!.children[0]!.rows[0]!
+  assert.equal(persistedRow.env, 'production')
+  assert.equal(persistedRow.apiToken, '[redacted]')
+  assert.ok(!String(persistedRow.note).includes('sk-abcdefghijklmnopqrstuvwxyz123456'))
+  // Original runtime input object must not be mutated in place
+  assert.equal(
+    rawArgsWithoutDataModel.root.items[0]!.children[0]!.rows[0]!.apiToken,
+    'plain-secret-value-12345'
+  )
+})
+
+test('Suite 10.3: IPC null-byte/length sanitization, pending-queue listener & runtime reconciliation, and subagent A2UI isolation', async () => {
+  ensureElectronMock()
+  const { resolveAgentUserInteraction, waitForAgentUserInteraction } =
+    await import('../src/main/agent/user-interaction')
+  const {
+    addPendingApproval,
+    addPendingUserInteraction,
+    clearPendingApprovals,
+    clearPendingUserInteractions,
+    pendingApprovalsBySession,
+    pendingUserInteractionsBySession,
+    queuedApprovalsBySession,
+    reconcileRuntimeAfterPendingRequestSettled,
+    removePendingApproval,
+    removePendingUserInteraction,
+    subscribeSessionEvents
+  } = await import('../src/renderer/src/stores/sessionStore')
+
+  // 1. IPC boundary strips null bytes and clamps oversized strings & answer arrays
+  const pendingPromise = waitForAgentUserInteraction(
+    {
+      requestId: 'req-ipc-bounds',
+      questions: [{ header: 'Q1', question: 'Q1?', options: [] }]
+    },
+    null
+  )
+  resolveAgentUserInteraction('req-ipc-bounds', {
+    requestId: 'req-ipc-bounds',
+    answers: Array.from({ length: 80 }, (_, idx) => ({
+      questionIndex: idx,
+      question: `Q\0_${idx}_${'q'.repeat(2500)}`,
+      kind: 'custom' as const,
+      answer: `Ans\0_${'a'.repeat(9000)}`,
+      notes: `Note\0_${'n'.repeat(5000)}`
+    })),
+    globalNote: `Global\0_${'g'.repeat(5000)}`,
+    error: `Err\0_${'e'.repeat(3000)}`
+  })
+  const settled = await pendingPromise
+  assert.equal(settled.answers.length, 64)
+  assert.equal(settled.answers[0]!.question.includes('\0'), false)
+  assert.equal(settled.answers[0]!.question.length, 2000)
+  assert.equal(settled.answers[0]!.answer?.includes('\0'), false)
+  assert.equal(settled.answers[0]!.answer?.length, 8000)
+  assert.equal(settled.answers[0]!.notes?.length, 4000)
+  assert.equal(settled.globalNote?.includes('\0'), false)
+  assert.equal(settled.globalNote?.length, 4000)
+  assert.equal(settled.error?.length, 2000)
+
+  // 2. Unified pending-queue notifications & runtime state reconciliation on respond/cancel
+  clearPendingApprovals()
+  clearPendingUserInteractions()
+  let notifyCount = 0
+  const unsub = subscribeSessionEvents('phi:s-queue', () => {
+    notifyCount += 1
+  })
+  try {
+    addPendingApproval('phi:s-queue', {
+      requestId: 'ap-1',
+      toolName: 'bash',
+      summary: 'ls'
+    })
+    assert.equal(notifyCount, 1)
+    // In-place update on matching requestId updates shown record and notifies listeners
+    addPendingApproval('phi:s-queue', {
+      requestId: 'ap-1',
+      toolName: 'bash',
+      summary: 'ls -la'
+    })
+    assert.equal(pendingApprovalsBySession.get('phi:s-queue')?.summary, 'ls -la')
+    assert.equal(queuedApprovalsBySession.has('phi:s-queue'), false)
+
+    addPendingUserInteraction('phi:s-queue', {
+      requestId: 'ui-1',
+      questions: [],
+      a2ui: buildAllTwelvePrimitivesSurface()
+    })
+    // Removing approval while interaction is still pending transitions needs_approval -> needs_input
+    removePendingApproval('ap-1')
+    const afterApproval = reconcileRuntimeAfterPendingRequestSettled(
+      'phi:s-queue',
+      { status: 'needs_approval', unreadKind: 'approval' },
+      'responded'
+    )
+    assert.deepEqual(afterApproval, { status: 'needs_input', unreadKind: 'input' })
+
+    // Responding to the final pending interaction transitions needs_input -> running (unreadKind: null)
+    removePendingUserInteraction('ui-1')
+    const afterInteraction = reconcileRuntimeAfterPendingRequestSettled(
+      'phi:s-queue',
+      afterApproval,
+      'responded'
+    )
+    assert.deepEqual(afterInteraction, { status: 'running', unreadKind: null })
+    assert.equal(pendingUserInteractionsBySession.has('phi:s-queue'), false)
+  } finally {
+    unsub()
+    clearPendingApprovals()
+    clearPendingUserInteractions()
+  }
 })

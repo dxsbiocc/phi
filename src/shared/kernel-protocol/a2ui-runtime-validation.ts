@@ -1,35 +1,28 @@
 import {
-  A2UI_MAX_DATA_MODEL_DEPTH,
-  A2UI_MAX_DATA_MODEL_KEYS,
   A2UI_MAX_DEPTH,
-  A2UI_MAX_FALLBACK_TEXT_LENGTH,
   A2UI_MAX_NODES,
-  A2UI_MAX_TABLE_ROWS,
   A2UI_MAX_TABS,
-  A2UI_MAX_TEXT_LENGTH,
-  A2UI_MAX_USER_INPUT_LENGTH,
-  containsForbiddenHtmlOrScript,
-  isForbiddenA2UIKey,
   isPlainA2UIRecord,
   isSafeA2UIIdentifier,
-  isSafeA2UIPath,
   isSafeA2UIText,
-  isSafeA2UIUserText,
-  SAFE_PATH_SEGMENT_RE,
   type A2UIDataModel,
   type A2UINode,
-  type A2UIReceiptDetails,
-  type A2UIReceiptEntry,
   type A2UISurfacePayload,
   type A2UITabItem,
   type A2UIVisibleWhen
 } from './a2ui-guards'
 import {
+  parseA2UIInteractionResultStrict,
+  parseA2UIReceiptDetailsStrict,
+  parseA2UIReceiptEntryStrict,
+  validateA2UIDataModelRecord,
+  validateA2UIUserDataModelRecord
+} from './a2ui-data-parsers'
+import {
   dispatchA2UILeafNode,
   hasStrictPlainKeys,
   isOptBool,
   isOptEnum,
-  isOptIdentifier,
   isOptSafeText,
   omitUndefinedFields,
   readOptionalVisibleWhen,
@@ -41,17 +34,15 @@ import {
   isSelfReferentialVisibleWhen
 } from './a2ui-visibility'
 
+export {
+  parseA2UIInteractionResultStrict,
+  parseA2UIReceiptDetailsStrict,
+  parseA2UIReceiptEntryStrict,
+  validateA2UIDataModelRecord,
+  validateA2UIUserDataModelRecord
+}
+
 const SURFACE_KEYS = new Set(['title', 'description', 'root', 'dataModel'])
-const RECEIPT_KEYS = new Set([
-  'kind',
-  'title',
-  'cancelled',
-  'actionId',
-  'actionLabel',
-  'entries',
-  'fallbackText'
-])
-const RECEIPT_ENTRY_KEYS = new Set(['path', 'label', 'value'])
 const TAB_ITEM_KEYS = new Set(['id', 'label', 'children'])
 const STACK_DIRECTIONS = new Set(['row', 'column'])
 const STACK_GAPS = new Set(['sm', 'md', 'lg'])
@@ -135,6 +126,24 @@ export type A2UITreeAuditState = {
   visibleWhenRefs: Array<{ path: string; loc: string }>
 }
 
+export function splitA2UIReasonIntoIssue(
+  reason: string,
+  stripLeadingSegment?: string
+): { path: Array<string | number>; message: string } {
+  const sep = reason.indexOf(': ')
+  if (sep < 0) return { path: [], message: reason }
+  const rawLoc = reason.slice(0, sep)
+  const message = reason.slice(sep + 2)
+  const segments = rawLoc
+    .split('.')
+    .filter((seg) => seg.length > 0)
+    .map((seg) => (/^\d+$/u.test(seg) ? Number(seg) : seg))
+  if (stripLeadingSegment !== undefined && segments[0] === stripLeadingSegment) {
+    segments.shift()
+  }
+  return { path: segments, message }
+}
+
 function pushPrecheckChildren(
   rec: Record<string, unknown>,
   nextDepth: number,
@@ -156,9 +165,9 @@ function pushPrecheckChildren(
 }
 
 /**
- * Iterative $O(1)$-stack precheck preventing recursive `z.lazy()` stack overflow
- * on deeply nested or circular untrusted payloads while allowing `.superRefine`
- * to emit human-readable boundary diagnostics at `MAX_DEPTH + 1` / `MAX_NODES + 1`.
+ * Iterative $O(1)$-stack precheck preventing recursive stack overflow on deeply nested
+ * or circular untrusted payloads while allowing `parseA2UINodeTree` to emit precise
+ * boundary diagnostics at `MAX_DEPTH + 1` / `MAX_NODES + 1`.
  */
 export function withinA2UITreePrecheckBounds(rawRoot: unknown): boolean {
   if (!isPlainA2UIRecord(rawRoot)) return false
@@ -370,79 +379,40 @@ function parseA2UINodeTree(
   return auditErr ? { ok: false, reason: auditErr } : leafRes
 }
 
-function isValidStringLeaf(item: string, allowUserMarkup: boolean): boolean {
-  if (allowUserMarkup) return isSafeA2UIUserText(item, A2UI_MAX_USER_INPUT_LENGTH)
-  return item.length <= A2UI_MAX_TEXT_LENGTH && !containsForbiddenHtmlOrScript(item)
-}
-
-function validateDataModelArray(
-  value: readonly unknown[],
-  allowUserMarkup: boolean
-): string | null {
-  if (value.length > A2UI_MAX_TABLE_ROWS) return 'Array exceeds max items in dataModel'
-  for (const item of value) {
-    if (typeof item === 'number') {
-      if (!Number.isFinite(item)) return 'Non-finite number in dataModel array'
-    } else if (typeof item === 'string') {
-      if (!isValidStringLeaf(item, allowUserMarkup)) return 'Invalid string item in dataModel array'
-    } else {
-      return 'dataModel arrays may contain only strings or finite numbers'
+export function parseA2UINode(
+  raw: unknown
+): { ok: true; data: A2UINode } | { ok: false; reason: string } {
+  if (!withinA2UITreePrecheckBounds(raw)) {
+    return {
+      ok: false,
+      reason: `root: A2UI surface exceeds maximum nesting depth (${A2UI_MAX_DEPTH}) or maximum node count (${A2UI_MAX_NODES})`
     }
   }
-  return null
+  const state: A2UITreeAuditState = {
+    nodeCount: 0,
+    interactiveCount: 0,
+    actionIds: new Set(),
+    bindPaths: [],
+    visibleWhenRefs: []
+  }
+  const rootRes = parseA2UINodeTree(raw, 1, state, 'root')
+  if (!rootRes.ok) return rootRes
+  const cycleErr = findA2UIVisibleWhenCycle(rootRes.node)
+  if (cycleErr) return { ok: false, reason: `root: ${cycleErr}` }
+  return { ok: true, data: rootRes.node }
 }
 
-function validateDataModelValue(
-  value: unknown,
-  depth: number,
-  state: { keyCount: number },
-  allowUserMarkup: boolean
-): string | null {
-  if (value === null || typeof value === 'boolean') return null
-  if (typeof value === 'number') return Number.isFinite(value) ? null : 'Non-finite number'
-  if (typeof value === 'string') {
-    return isValidStringLeaf(value, allowUserMarkup) ? null : 'Invalid string in dataModel'
+function checkSurfaceHeaderFields(raw: Record<string, unknown>): string | null {
+  if (!isSafeA2UIText(raw.title, true)) return 'title: Surface title is invalid'
+  if (!isOptSafeText(raw.description)) return 'description: Surface description is invalid'
+  if (raw.dataModel !== undefined) {
+    const dataErr = validateA2UIDataModelRecord(raw.dataModel, 1, { keyCount: 0 })
+    if (dataErr) return `dataModel: ${dataErr}`
   }
-  if (Array.isArray(value)) return validateDataModelArray(value, allowUserMarkup)
-  return validateDataModelRecordInternal(value, depth, state, allowUserMarkup)
-}
-
-function validateDataModelRecordInternal(
-  value: unknown,
-  depth: number,
-  state: { keyCount: number },
-  allowUserMarkup: boolean
-): string | null {
-  if (!isPlainA2UIRecord(value)) {
-    return 'dataModel must contain only plain objects and scalar/array leaves'
-  }
-  if (depth > A2UI_MAX_DATA_MODEL_DEPTH) return 'dataModel exceeds max nesting depth'
-  for (const key of Reflect.ownKeys(value)) {
-    if (typeof key !== 'string' || !SAFE_PATH_SEGMENT_RE.test(key) || isForbiddenA2UIKey(key)) {
-      return `Invalid or forbidden key "${String(key)}" in dataModel`
-    }
-    state.keyCount += 1
-    if (state.keyCount > A2UI_MAX_DATA_MODEL_KEYS) return 'dataModel exceeds max key count'
-    const childErr = validateDataModelValue(value[key], depth + 1, state, allowUserMarkup)
-    if (childErr) return childErr
+  if (!withinA2UITreePrecheckBounds(raw.root)) {
+    return `root: A2UI surface exceeds maximum nesting depth (${A2UI_MAX_DEPTH}) or maximum node count (${A2UI_MAX_NODES})`
   }
   return null
-}
-
-export function validateA2UIDataModelRecord(
-  value: unknown,
-  depth = 1,
-  state: { keyCount: number } = { keyCount: 0 }
-): string | null {
-  return validateDataModelRecordInternal(value, depth, state, false)
-}
-
-export function validateA2UIUserDataModelRecord(
-  value: unknown,
-  depth = 1,
-  state: { keyCount: number } = { keyCount: 0 }
-): string | null {
-  return validateDataModelRecordInternal(value, depth, state, true)
 }
 
 export function parseA2UISurfacePayload(
@@ -451,13 +421,9 @@ export function parseA2UISurfacePayload(
   if (!hasStrictPlainKeys(raw, SURFACE_KEYS)) {
     return { ok: false, reason: 'root: Invalid A2UI surface object or unexpected properties' }
   }
-  if (!isSafeA2UIText(raw.title, true) || !isOptSafeText(raw.description)) {
-    return { ok: false, reason: 'title: Surface title or description is invalid' }
-  }
-  if (raw.dataModel !== undefined) {
-    const dataErr = validateA2UIDataModelRecord(raw.dataModel, 1, { keyCount: 0 })
-    if (dataErr) return { ok: false, reason: `dataModel: ${dataErr}` }
-  }
+  const headerErr = checkSurfaceHeaderFields(raw)
+  if (headerErr) return { ok: false, reason: headerErr }
+
   const state: A2UITreeAuditState = {
     nodeCount: 0,
     interactiveCount: 0,
@@ -484,62 +450,14 @@ export function parseA2UISurfacePayload(
     }
   }
   const cycleErr = findA2UIVisibleWhenCycle(rootRes.node)
-  if (cycleErr) {
-    return { ok: false, reason: `root: ${cycleErr}` }
-  }
+  if (cycleErr) return { ok: false, reason: `root: ${cycleErr}` }
   return {
     ok: true,
     data: omitUndefinedFields({
-      title: raw.title,
+      title: raw.title as string,
       description: raw.description as string | undefined,
       root: rootRes.node,
       dataModel: rawDataModel
     })
   }
-}
-
-function parseReceiptEntry(raw: unknown): A2UIReceiptEntry | null {
-  if (
-    !hasStrictPlainKeys(raw, RECEIPT_ENTRY_KEYS) ||
-    typeof raw.path !== 'string' ||
-    !isSafeA2UIPath(raw.path) ||
-    !isSafeA2UIText(raw.label, true) ||
-    !isSafeA2UIUserText(raw.value, A2UI_MAX_USER_INPUT_LENGTH)
-  ) {
-    return null
-  }
-  return { path: raw.path, label: raw.label, value: raw.value }
-}
-
-function isReceiptEnvelopeValid(raw: Record<string, unknown>): boolean {
-  return (
-    raw.kind === 'a2ui_receipt' &&
-    isSafeA2UIText(raw.title, true) &&
-    typeof raw.cancelled === 'boolean' &&
-    isOptIdentifier(raw.actionId) &&
-    isOptSafeText(raw.actionLabel) &&
-    (raw.fallbackText === undefined ||
-      isSafeA2UIUserText(raw.fallbackText, A2UI_MAX_FALLBACK_TEXT_LENGTH)) &&
-    Array.isArray(raw.entries) &&
-    raw.entries.length <= A2UI_MAX_NODES
-  )
-}
-
-export function parseA2UIReceiptDetailsStrict(raw: unknown): A2UIReceiptDetails | undefined {
-  if (!hasStrictPlainKeys(raw, RECEIPT_KEYS) || !isReceiptEnvelopeValid(raw)) return undefined
-  const entries: A2UIReceiptEntry[] = []
-  for (const item of raw.entries as unknown[]) {
-    const parsed = parseReceiptEntry(item)
-    if (!parsed) return undefined
-    entries.push(parsed)
-  }
-  return omitUndefinedFields({
-    kind: 'a2ui_receipt' as const,
-    title: raw.title as string,
-    cancelled: raw.cancelled as boolean,
-    entries,
-    actionId: raw.actionId as string | undefined,
-    actionLabel: raw.actionLabel as string | undefined,
-    fallbackText: raw.fallbackText as string | undefined
-  })
 }

@@ -2,6 +2,7 @@ import { Box, Chip, Paper, Stack, Typography } from '@mui/material'
 import type React from 'react'
 import type { A2UIReceiptDetails, A2UIReceiptEntry } from '../../../../../../shared/a2uiTypes'
 import { useUiLanguage } from '../../../../lib/i18n'
+import { classifyA2UIReceiptStatus, formatA2UIReceiptStatusLabel } from '../../lib/a2uiModel'
 import { chatCopy } from '../../lib/chatCopy'
 
 const RECEIPT_PAPER_SX = {
@@ -61,13 +62,10 @@ export function A2UISubmissionReceiptBlock({
 }): React.JSX.Element | null {
   useUiLanguage()
   if (!receipt) return null
-  const isFallback = Boolean(receipt.fallbackText) || receipt.actionId === 'fallback_submit'
-  const statusLabel = receipt.cancelled
-    ? chatCopy.a2uiReceiptCancelled
-    : isFallback
-      ? chatCopy.a2uiReceiptFallback
-      : chatCopy.a2uiReceiptSubmitted
-  const chipColor = receipt.cancelled ? 'default' : isFallback ? 'warning' : 'success'
+  const status = classifyA2UIReceiptStatus(receipt)
+  const statusLabel = formatA2UIReceiptStatusLabel(receipt)
+  const chipColor =
+    status === 'cancelled' ? 'default' : status === 'fallback' ? 'warning' : 'success'
 
   return (
     <Paper variant="outlined" data-testid="phi-a2ui-receipt-block" sx={RECEIPT_PAPER_SX}>

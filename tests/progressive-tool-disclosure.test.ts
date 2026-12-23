@@ -752,7 +752,7 @@ test('ExecutionHarness onToolStart unwraps xd:// capability discovery and user-w
     emit(name: string, event: Record<string, unknown>): Promise<unknown>
   }> => {
     const handlers = new Map<string, AnyHandler>()
-    await createExecutionHarnessExtension({ now: () => 1_000 })({
+    await createExecutionHarnessExtension()({
       on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
       getActiveTools: () => ['bash', 'eval', 'write', 'read', 'env_request']
     } as never)

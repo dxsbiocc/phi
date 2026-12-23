@@ -30,10 +30,10 @@ import {
   agentRunRefFrom,
   agentTaskFromArgs,
   browserSafeAssistantMessage,
-  browserSafeToolResultMessage,
   browserToolResultForEvent,
   detailsKind,
   extractToolText,
+  forwardSdkToolResultMessage,
   isAgentDelegationEnd,
   isAgentDelegationStart,
   isAgentDelegationUpdate,
@@ -41,6 +41,7 @@ import {
   isNotebookToolName,
   isTodoToolName,
   notebookToolDetailsFromResult,
+  providerToolCompletionFields,
   summaryTimestampMs,
   todoToolDetailsFromResult,
   toolArgsForPersistence
@@ -615,53 +616,6 @@ function recordProviderToolResultArtifacts(
     run.workspaceRoots
   )
   if (run.closingDeliverableSnapshot) recomputeFinalDeliverables(run)
-}
-
-function providerToolCompletionFields(
-  toolName: string,
-  result: { isError?: unknown } & Record<string, unknown>,
-  persisted: PersistedToolOutput,
-  precomputedDetails: ReturnType<typeof sanitizeToolResultForSession>['sessionDetails']
-): Record<string, unknown> {
-  const todoDetails =
-    result.isError !== true && isTodoToolName(toolName)
-      ? todoToolDetailsFromResult(result)
-      : undefined
-  const sessionDetails = precomputedDetails ?? todoDetails
-  return {
-    ...(sessionDetails ? { details: sessionDetails } : {}),
-    ...(persisted.outputPath ? { outputPath: persisted.outputPath } : {}),
-    ...(persisted.outputArtifact ? { outputArtifact: persisted.outputArtifact } : {})
-  }
-}
-
-function forwardSdkToolResultMessage(
-  run: SessionEventPersistenceRun,
-  summary: PhiAgentEvent,
-  options: {
-    result: { content?: unknown; toolName?: unknown } & Record<string, unknown>
-    browserSdkToolResult: boolean
-    askFormSdkToolResult: boolean
-    pendingToolName?: string
-  }
-): Record<string, unknown> {
-  if (options.browserSdkToolResult) {
-    return withRunId(run, { ...summary, message: browserSafeToolResultMessage(summary.message) })
-  }
-  const sdkToolName = options.askFormSdkToolResult
-    ? 'ask_user_form'
-    : (nonEmptyString(options.result.toolName) ?? options.pendingToolName)
-  const sanitizedSdk = sdkToolName
-    ? sanitizeToolResultForSession(
-        sdkToolName,
-        options.result,
-        extractToolText(options.result.content)
-      )
-    : undefined
-  return withRunId(
-    run,
-    sanitizedSdk?.liveResult ? { ...summary, message: sanitizedSdk.liveResult } : summary
-  )
 }
 
 function persistToolResultMessage(

@@ -51,52 +51,109 @@ export function sessionStateKeyFromAgentEvent(event: AgentEventSummary): string 
   })
 }
 
-export function sessionStateKeyFromToolApproval(
-  request: ToolApprovalRequest,
+function sessionStateKeyFromScopedRequest(
+  request: {
+    sessionId?: string
+    sessionPath?: string
+    cwd?: string
+    sessionGeneration?: number
+  },
   fallbackGeneration: number
 ): string | null {
+  const sessionGeneration =
+    typeof request.sessionGeneration === 'number' ? request.sessionGeneration : fallbackGeneration
   if (typeof request.sessionId === 'string') {
     return sessionStateKey({
       phiSessionId: request.sessionId,
       path: typeof request.sessionPath === 'string' ? request.sessionPath : null,
       cwd: typeof request.cwd === 'string' ? request.cwd : '',
-      sessionGeneration:
-        typeof request.sessionGeneration === 'number'
-          ? request.sessionGeneration
-          : fallbackGeneration
+      sessionGeneration
     })
   }
   if (typeof request.cwd !== 'string') return null
   return sessionStateKey({
     path: typeof request.sessionPath === 'string' ? request.sessionPath : null,
     cwd: request.cwd,
-    sessionGeneration:
-      typeof request.sessionGeneration === 'number' ? request.sessionGeneration : fallbackGeneration
+    sessionGeneration
   })
+}
+
+export function sessionStateKeyFromToolApproval(
+  request: ToolApprovalRequest,
+  fallbackGeneration: number
+): string | null {
+  return sessionStateKeyFromScopedRequest(request, fallbackGeneration)
 }
 
 export function sessionStateKeyFromAgentUserInteraction(
   request: AgentUserInteractionRequest,
   fallbackGeneration: number
 ): string | null {
-  if (typeof request.sessionId === 'string') {
-    return sessionStateKey({
-      phiSessionId: request.sessionId,
-      path: typeof request.sessionPath === 'string' ? request.sessionPath : null,
-      cwd: typeof request.cwd === 'string' ? request.cwd : '',
-      sessionGeneration:
-        typeof request.sessionGeneration === 'number'
-          ? request.sessionGeneration
-          : fallbackGeneration
-    })
+  return sessionStateKeyFromScopedRequest(request, fallbackGeneration)
+}
+
+function enqueueScopedPendingRequest<T extends { requestId: string }>(
+  pendingMap: Map<string, T>,
+  queuedMap: Map<string, T[]>,
+  key: string,
+  request: T
+): T {
+  const shown = pendingMap.get(key)
+  if (!shown || shown.requestId === request.requestId) {
+    pendingMap.set(key, request)
+    lifecycleCallbacks.onNotifySessionListeners(key)
+    return request
   }
-  if (typeof request.cwd !== 'string') return null
-  return sessionStateKey({
-    path: typeof request.sessionPath === 'string' ? request.sessionPath : null,
-    cwd: request.cwd,
-    sessionGeneration:
-      typeof request.sessionGeneration === 'number' ? request.sessionGeneration : fallbackGeneration
-  })
+  const queued = queuedMap.get(key) ?? []
+  const existingIdx = queued.findIndex((item) => item.requestId === request.requestId)
+  if (existingIdx >= 0) {
+    const updated = [...queued]
+    updated[existingIdx] = request
+    queuedMap.set(key, updated)
+  } else {
+    queuedMap.set(key, [...queued, request])
+  }
+  return shown
+}
+
+function removeScopedPendingRequest<T extends { requestId: string }>(
+  pendingMap: Map<string, T>,
+  queuedMap: Map<string, T[]>,
+  requestId: string
+): string[] {
+  const affectedKeys = new Set<string>()
+  for (const [key, queued] of queuedMap) {
+    const rest = queued.filter((item) => item.requestId !== requestId)
+    if (rest.length === queued.length) continue
+    affectedKeys.add(key)
+    if (rest.length > 0) queuedMap.set(key, rest)
+    else queuedMap.delete(key)
+  }
+  for (const [key, shown] of pendingMap) {
+    if (shown.requestId !== requestId) continue
+    affectedKeys.add(key)
+    const [next, ...rest] = queuedMap.get(key) ?? []
+    if (next) pendingMap.set(key, next)
+    else {
+      pendingMap.delete(key)
+      lifecycleCallbacks.onReleaseSessionKey(key)
+    }
+    if (rest.length > 0) queuedMap.set(key, rest)
+    else queuedMap.delete(key)
+    lifecycleCallbacks.onNotifySessionListeners(key)
+  }
+  return [...affectedKeys]
+}
+
+function clearScopedPendingRequests<T>(
+  pendingMap: Map<string, T>,
+  queuedMap: Map<string, T[]>
+): void {
+  const keys = new Set<string>([...pendingMap.keys(), ...queuedMap.keys()])
+  pendingMap.clear()
+  queuedMap.clear()
+  for (const key of keys) lifecycleCallbacks.onReleaseSessionKey(key)
+  if (keys.size > 0) lifecycleCallbacks.onNotifySessionListeners()
 }
 
 export const pendingApprovalsBySession = new Map<string, ToolApprovalRequest>()
@@ -104,44 +161,20 @@ export const pendingApprovalsBySession = new Map<string, ToolApprovalRequest>()
 export const queuedApprovalsBySession = new Map<string, ToolApprovalRequest[]>()
 
 export function addPendingApproval(key: string, request: ToolApprovalRequest): ToolApprovalRequest {
-  const shown = pendingApprovalsBySession.get(key)
-  if (!shown) {
-    pendingApprovalsBySession.set(key, request)
-    return request
-  }
-  const queued = queuedApprovalsBySession.get(key) ?? []
-  if (
-    shown.requestId !== request.requestId &&
-    !queued.some((item) => item.requestId === request.requestId)
-  ) {
-    queuedApprovalsBySession.set(key, [...queued, request])
-  }
-  return shown
+  return enqueueScopedPendingRequest(
+    pendingApprovalsBySession,
+    queuedApprovalsBySession,
+    key,
+    request
+  )
 }
 
-export function removePendingApproval(requestId: string): void {
-  for (const [key, queued] of queuedApprovalsBySession) {
-    const rest = queued.filter((item) => item.requestId !== requestId)
-    if (rest.length) queuedApprovalsBySession.set(key, rest)
-    else queuedApprovalsBySession.delete(key)
-  }
-  for (const [key, shown] of pendingApprovalsBySession) {
-    if (shown.requestId !== requestId) continue
-    const [next, ...rest] = queuedApprovalsBySession.get(key) ?? []
-    if (next) pendingApprovalsBySession.set(key, next)
-    else {
-      pendingApprovalsBySession.delete(key)
-      lifecycleCallbacks.onReleaseSessionKey(key)
-    }
-    if (rest.length) queuedApprovalsBySession.set(key, rest)
-    else queuedApprovalsBySession.delete(key)
-  }
+export function removePendingApproval(requestId: string): string[] {
+  return removeScopedPendingRequest(pendingApprovalsBySession, queuedApprovalsBySession, requestId)
 }
 
 export function clearPendingApprovals(): void {
-  for (const key of pendingApprovalsBySession.keys()) lifecycleCallbacks.onReleaseSessionKey(key)
-  pendingApprovalsBySession.clear()
-  queuedApprovalsBySession.clear()
+  clearScopedPendingRequests(pendingApprovalsBySession, queuedApprovalsBySession)
 }
 
 export const pendingUserInteractionsBySession = new Map<string, AgentUserInteractionRequest>()
@@ -152,48 +185,26 @@ export function addPendingUserInteraction(
   key: string,
   request: AgentUserInteractionRequest
 ): AgentUserInteractionRequest {
-  const shown = pendingUserInteractionsBySession.get(key)
-  if (!shown || shown.requestId === request.requestId) {
-    pendingUserInteractionsBySession.set(key, request)
-    lifecycleCallbacks.onNotifySessionListeners(key)
-    return request
-  }
-  const queued = queuedUserInteractionsBySession.get(key) ?? []
-  if (!queued.some((item) => item.requestId === request.requestId)) {
-    queuedUserInteractionsBySession.set(key, [...queued, request])
-  }
-  return shown
+  return enqueueScopedPendingRequest(
+    pendingUserInteractionsBySession,
+    queuedUserInteractionsBySession,
+    key,
+    request
+  )
 }
 
-export function removePendingUserInteraction(requestId: string): void {
+export function removePendingUserInteraction(requestId: string): string[] {
   deleteCachedA2UIDraft(requestId)
-  for (const [key, queued] of queuedUserInteractionsBySession) {
-    const rest = queued.filter((item) => item.requestId !== requestId)
-    if (rest.length) queuedUserInteractionsBySession.set(key, rest)
-    else queuedUserInteractionsBySession.delete(key)
-  }
-  for (const [key, shown] of pendingUserInteractionsBySession) {
-    if (shown.requestId !== requestId) continue
-    const [next, ...rest] = queuedUserInteractionsBySession.get(key) ?? []
-    if (next) pendingUserInteractionsBySession.set(key, next)
-    else {
-      pendingUserInteractionsBySession.delete(key)
-      lifecycleCallbacks.onReleaseSessionKey(key)
-    }
-    if (rest.length) queuedUserInteractionsBySession.set(key, rest)
-    else queuedUserInteractionsBySession.delete(key)
-    lifecycleCallbacks.onNotifySessionListeners(key)
-  }
+  return removeScopedPendingRequest(
+    pendingUserInteractionsBySession,
+    queuedUserInteractionsBySession,
+    requestId
+  )
 }
 
 export function clearPendingUserInteractions(): void {
   clearCachedA2UIDrafts()
-  for (const key of pendingUserInteractionsBySession.keys()) {
-    lifecycleCallbacks.onReleaseSessionKey(key)
-  }
-  pendingUserInteractionsBySession.clear()
-  queuedUserInteractionsBySession.clear()
-  lifecycleCallbacks.onNotifySessionListeners()
+  clearScopedPendingRequests(pendingUserInteractionsBySession, queuedUserInteractionsBySession)
 }
 
 export function hasPendingOrQueuedSessionRequest(key: string): boolean {
@@ -274,4 +285,24 @@ export function reconcileRuntimeStateWithPendingRequests(
     return { ...nextState, status: 'needs_input', unreadKind: 'input' }
   }
   return nextState
+}
+
+export function reconcileRuntimeAfterPendingRequestSettled(
+  key: string,
+  current: SessionRuntimeState | undefined,
+  reason: 'responded' | 'cancelled'
+): SessionRuntimeState | undefined {
+  if (!current || (current.status !== 'needs_approval' && current.status !== 'needs_input')) {
+    return current
+  }
+  if (pendingApprovalsBySession.has(key)) {
+    return { ...current, status: 'needs_approval', unreadKind: 'approval' }
+  }
+  if (pendingUserInteractionsBySession.has(key)) {
+    return { ...current, status: 'needs_input', unreadKind: 'input' }
+  }
+  if (reason === 'responded') {
+    return { ...current, status: 'running', unreadKind: null }
+  }
+  return current
 }

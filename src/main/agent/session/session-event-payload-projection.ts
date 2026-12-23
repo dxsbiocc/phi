@@ -1,11 +1,13 @@
 import { isRecord } from '../../../shared/guards'
 import { agentDisplayNameFromCall, isAgentToolName } from '../../../shared/agentDisplayName'
+import type { PhiAgentEvent } from '../engine/types'
 import type {
   OlderKernelBusyErrorDetail,
   RemoteOmpFailureCause,
   RemoteOmpFailureDetail
 } from '../../../shared/errorCodes'
 import type { SessionEventPersistenceRun } from './session-event-persistence'
+import { sanitizeToolResultForSession, type PersistedToolOutput } from './session-store'
 import { redactAskUserFormArgsForPersistence } from './tool-result-details'
 
 export { agentDisplayNameFromCall, isAgentToolName }
@@ -466,4 +468,55 @@ export function browserSafeToolResultMessage(message: unknown): unknown {
     ...(isRecord(result) && Array.isArray(result.content) ? { content: result.content } : {}),
     ...(typeof message.isError === 'boolean' ? { isError: message.isError } : {})
   }
+}
+
+export function providerToolCompletionFields(
+  toolName: string,
+  result: { isError?: unknown } & Record<string, unknown>,
+  persisted: PersistedToolOutput,
+  precomputedDetails: ReturnType<typeof sanitizeToolResultForSession>['sessionDetails']
+): Record<string, unknown> {
+  const todoDetails =
+    result.isError !== true && isTodoToolName(toolName)
+      ? todoToolDetailsFromResult(result)
+      : undefined
+  const sessionDetails = precomputedDetails ?? todoDetails
+  return {
+    ...(sessionDetails ? { details: sessionDetails } : {}),
+    ...(persisted.outputPath ? { outputPath: persisted.outputPath } : {}),
+    ...(persisted.outputArtifact ? { outputArtifact: persisted.outputArtifact } : {})
+  }
+}
+
+export function forwardSdkToolResultMessage(
+  run: SessionEventPersistenceRun,
+  summary: PhiAgentEvent,
+  options: {
+    result: { content?: unknown; toolName?: unknown } & Record<string, unknown>
+    browserSdkToolResult: boolean
+    askFormSdkToolResult: boolean
+    pendingToolName?: string
+  }
+): Record<string, unknown> {
+  const withRunId = (event: Record<string, unknown>): Record<string, unknown> =>
+    typeof event.runId === 'string' ? event : { ...event, runId: run.runId }
+  if (options.browserSdkToolResult) {
+    return withRunId({ ...summary, message: browserSafeToolResultMessage(summary.message) })
+  }
+  const rawName = options.result.toolName
+  const sdkToolName = options.askFormSdkToolResult
+    ? 'ask_user_form'
+    : typeof rawName === 'string' && rawName.length > 0
+      ? rawName
+      : options.pendingToolName
+  const sanitizedSdk = sdkToolName
+    ? sanitizeToolResultForSession(
+        sdkToolName,
+        options.result,
+        extractToolText(options.result.content)
+      )
+    : undefined
+  return withRunId(
+    sanitizedSdk?.liveResult ? { ...summary, message: sanitizedSdk.liveResult } : summary
+  )
 }

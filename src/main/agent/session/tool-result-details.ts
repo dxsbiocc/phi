@@ -1,6 +1,7 @@
 import {
   MAX_DEPTH,
   MAX_FALLBACK_TEXT_LENGTH,
+  MAX_TEXT_LENGTH,
   MAX_USER_INPUT_LENGTH,
   a2uiReceiptDetailsSchema,
   getA2UIValueAtPath,
@@ -247,49 +248,168 @@ function extractNodeLabelCandidate(rawNode: Record<string, unknown>): string {
   return typeof rawNode.title === 'string' ? rawNode.title : ''
 }
 
-function collectNodeChildList(rawNode: Record<string, unknown>): unknown[] {
-  const children: unknown[] = Array.isArray(rawNode.children) ? [...rawNode.children] : []
-  if (!Array.isArray(rawNode.items)) return children
-  for (const tab of rawNode.items) {
-    if (isRecord(tab) && Array.isArray(tab.children)) {
-      children.push(...tab.children)
-    }
+function collectSensitiveTableColumns(columns: unknown): Set<string> {
+  const sensitiveCols = new Set<string>()
+  if (!Array.isArray(columns)) return sensitiveCols
+  for (const col of columns) {
+    if (!isRecord(col) || typeof col.key !== 'string') continue
+    const label = typeof col.label === 'string' ? col.label : ''
+    if (isSensitiveA2UIField(col.key, label)) sensitiveCols.add(col.key)
   }
-  return children
+  return sensitiveCols
 }
 
-function collectSensitivePathsFromNodeTree(
+function redactSingleTableRow(
+  row: unknown,
+  sensitiveCols: ReadonlySet<string>
+): { row: unknown; changed: boolean } {
+  if (!isRecord(row)) return { row, changed: false }
+  let changed = false
+  const copy: Record<string, unknown> = {}
+  for (const [key, val] of Object.entries(row)) {
+    if (isForbiddenA2UIKey(key)) continue
+    if (key !== 'id' && sensitiveCols.has(key) && val !== null && val !== undefined) {
+      if (val !== '[redacted]') changed = true
+      copy[key] = '[redacted]'
+    } else if (key !== 'id' && typeof val === 'string') {
+      const scrubbed = redactSensitiveText(val).slice(0, MAX_TEXT_LENGTH)
+      if (scrubbed !== val) changed = true
+      copy[key] = scrubbed
+    } else {
+      copy[key] = val
+    }
+  }
+  return changed ? { row: copy, changed: true } : { row, changed: false }
+}
+
+function redactSelectableTableRows(
+  rows: readonly unknown[],
+  sensitiveCols: ReadonlySet<string>
+): { rows: unknown[]; changed: boolean } {
+  let changed = false
+  const nextRows = rows.map((item) => {
+    const res = redactSingleTableRow(item, sensitiveCols)
+    if (res.changed) changed = true
+    return res.row
+  })
+  return { rows: changed ? nextRows : (rows as unknown[]), changed }
+}
+
+function sanitizeNodeChildrenList(
+  rawChildren: readonly unknown[],
+  depth: number,
+  seen: Set<object>,
+  sensitivePaths: Set<string>
+): { children: unknown[]; changed: boolean } {
+  let changed = false
+  const nextChildren = rawChildren.map((child) => {
+    const next = sanitizeNodeTreeAndCollectSensitivePaths(child, depth + 1, seen, sensitivePaths)
+    if (next !== child) changed = true
+    return next
+  })
+  return { children: changed ? nextChildren : (rawChildren as unknown[]), changed }
+}
+
+function sanitizeTabsItemsList(
+  rawItems: readonly unknown[],
+  depth: number,
+  seen: Set<object>,
+  sensitivePaths: Set<string>
+): { items: unknown[]; changed: boolean } {
+  let changed = false
+  const nextItems = rawItems.map((tab) => {
+    if (!isRecord(tab) || !Array.isArray(tab.children)) return tab
+    const sub = sanitizeNodeChildrenList(tab.children, depth, seen, sensitivePaths)
+    if (!sub.changed) return tab
+    changed = true
+    return { ...tab, children: sub.children }
+  })
+  return { items: changed ? nextItems : (rawItems as unknown[]), changed }
+}
+
+function recordSensitiveBindPath(
+  rawNode: Record<string, unknown>,
+  sensitivePaths: Set<string>
+): void {
+  const bindPath = typeof rawNode.bindPath === 'string' ? rawNode.bindPath : undefined
+  if (
+    bindPath &&
+    isSafeA2UIPath(bindPath) &&
+    isSensitiveA2UIField(bindPath, extractNodeLabelCandidate(rawNode))
+  ) {
+    sensitivePaths.add(bindPath)
+  }
+}
+
+function sanitizeNodeTreeAndCollectSensitivePaths(
   rawNode: unknown,
   depth: number,
   seen: Set<object>,
-  out: Set<string>
-): void {
-  if (!isRecord(rawNode) || depth > MAX_DEPTH + 3 || seen.has(rawNode)) return
+  sensitivePaths: Set<string>
+): unknown {
+  if (!isRecord(rawNode) || depth > MAX_DEPTH + 3 || seen.has(rawNode)) return rawNode
   seen.add(rawNode)
-  const bindPath = typeof rawNode.bindPath === 'string' ? rawNode.bindPath : undefined
-  if (bindPath && isSafeA2UIPath(bindPath)) {
-    if (isSensitiveA2UIField(bindPath, extractNodeLabelCandidate(rawNode))) out.add(bindPath)
-  }
-  for (const child of collectNodeChildList(rawNode)) {
-    collectSensitivePathsFromNodeTree(child, depth + 1, seen, out)
+  try {
+    recordSensitiveBindPath(rawNode, sensitivePaths)
+    let changed = false
+    const patched: Record<string, unknown> = { ...rawNode }
+    if (rawNode.type === 'SelectableTable' && Array.isArray(rawNode.rows)) {
+      const redactedRows = redactSelectableTableRows(
+        rawNode.rows,
+        collectSensitiveTableColumns(rawNode.columns)
+      )
+      if (redactedRows.changed) {
+        patched.rows = redactedRows.rows
+        changed = true
+      }
+    }
+    if (Array.isArray(rawNode.children)) {
+      const sub = sanitizeNodeChildrenList(rawNode.children, depth, seen, sensitivePaths)
+      if (sub.changed) {
+        patched.children = sub.children
+        changed = true
+      }
+    }
+    if (Array.isArray(rawNode.items)) {
+      const subTabs = sanitizeTabsItemsList(rawNode.items, depth, seen, sensitivePaths)
+      if (subTabs.changed) {
+        patched.items = subTabs.items
+        changed = true
+      }
+    }
+    return changed ? patched : rawNode
+  } finally {
+    seen.delete(rawNode)
   }
 }
 
 /**
- * Redacts pre-filled default credentials inside `ask_user_form` `args.dataModel`
- * before persisting `tool_call_started` or forwarding live tool call arguments to UI cards.
+ * Redacts pre-filled default credentials inside `ask_user_form` `args.dataModel` and
+ * `SelectableTable.rows` cells before persisting `tool_call_started` or forwarding tool calls.
  */
 export function redactAskUserFormArgsForPersistence(args: unknown): unknown {
-  if (!isRecord(args) || !isRecord(args.dataModel)) return args
+  if (!isRecord(args)) return args
   const sensitivePaths = new Set<string>()
-  collectSensitivePathsFromNodeTree(args.root, 1, new Set(), sensitivePaths)
-  let sanitizedModel = redactDataModelSubtree(args.dataModel) as A2UIDataModel
-  for (const path of sensitivePaths) {
-    if (getA2UIValueAtPath(sanitizedModel, path) !== undefined) {
-      sanitizedModel = setA2UIValueAtPath(sanitizedModel, path, '[redacted]')
+  const sanitizedRoot =
+    args.root !== undefined
+      ? sanitizeNodeTreeAndCollectSensitivePaths(args.root, 1, new Set(), sensitivePaths)
+      : undefined
+  const hasDataModel = isRecord(args.dataModel)
+  if (!hasDataModel && sanitizedRoot === args.root) return args
+  let sanitizedModel: A2UIDataModel | undefined
+  if (hasDataModel) {
+    sanitizedModel = redactDataModelSubtree(args.dataModel) as A2UIDataModel
+    for (const path of sensitivePaths) {
+      if (getA2UIValueAtPath(sanitizedModel, path) !== undefined) {
+        sanitizedModel = setA2UIValueAtPath(sanitizedModel, path, '[redacted]')
+      }
     }
   }
-  return { ...args, dataModel: sanitizedModel }
+  return {
+    ...args,
+    ...(sanitizedRoot !== undefined && sanitizedRoot !== args.root ? { root: sanitizedRoot } : {}),
+    ...(sanitizedModel !== undefined ? { dataModel: sanitizedModel } : {})
+  }
 }
 
 export function toolResultDetailsForSession(

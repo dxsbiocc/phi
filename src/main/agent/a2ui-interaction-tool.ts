@@ -2,6 +2,7 @@ import type { PhiTool } from './engine/types'
 import {
   A2UI_COMPONENT_TYPES,
   MAX_DEPTH,
+  MAX_FALLBACK_TEXT_LENGTH,
   MAX_NODES,
   MAX_OPTIONS,
   MAX_TABLE_COLUMNS,
@@ -11,6 +12,7 @@ import {
   a2uiReceiptDetailsSchema,
   a2uiSurfacePayloadSchema,
   isForbiddenA2UIKey,
+  isPlainA2UIRecord,
   verifyAndCanonicalizeA2UIHostSubmission,
   type A2UIDataModel,
   type A2UIInteractionResult,
@@ -71,12 +73,6 @@ type A2UIToolOutcomeDetails =
       error: string
     }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (!isRecord(value)) return false
-  const proto = Object.getPrototypeOf(value)
-  return proto === Object.prototype || proto === null
-}
-
 function stripNullOptionalKeys(
   rec: Record<string, unknown>,
   optionalKeys: ReadonlySet<string>
@@ -97,12 +93,12 @@ function stripNullOptionalKeys(
 function normalizeChromeSubItems(items: unknown, optionalKeys: ReadonlySet<string>): unknown {
   if (!Array.isArray(items)) return items
   return items.map((item) =>
-    isPlainObject(item) ? stripNullOptionalKeys(item, optionalKeys) : item
+    isPlainA2UIRecord(item) ? stripNullOptionalKeys(item, optionalKeys) : item
   )
 }
 
 function normalizeVisibleWhenInput(rawVis: unknown): unknown {
-  if (!isPlainObject(rawVis)) return rawVis
+  if (!isPlainA2UIRecord(rawVis)) return rawVis
   const hasActiveOperator = VISIBLE_WHEN_OPERATORS.some(
     (op) => Object.hasOwn(rawVis, op) && rawVis[op] !== null && rawVis[op] !== undefined
   )
@@ -110,7 +106,7 @@ function normalizeVisibleWhenInput(rawVis: unknown): unknown {
 }
 
 function normalizeA2UINodeInput(rawNode: unknown, depth: number, seen: Set<object>): unknown {
-  if (!isPlainObject(rawNode) || depth > MAX_DEPTH + 3 || seen.has(rawNode)) return rawNode
+  if (!isPlainA2UIRecord(rawNode) || depth > MAX_DEPTH + 3 || seen.has(rawNode)) return rawNode
   seen.add(rawNode)
   try {
     const optionalKeys =
@@ -126,7 +122,7 @@ function normalizeA2UINodeInput(rawNode: unknown, depth: number, seen: Set<objec
     }
     if (Array.isArray(base.items)) {
       base.items = base.items.map((tab) => {
-        if (!isPlainObject(tab) || !Array.isArray(tab.children)) return tab
+        if (!isPlainA2UIRecord(tab) || !Array.isArray(tab.children)) return tab
         return {
           ...tab,
           children: tab.children.map((child) => normalizeA2UINodeInput(child, depth + 1, seen))
@@ -150,7 +146,7 @@ function normalizeA2UINodeInput(rawNode: unknown, depth: number, seen: Set<objec
  * while preserving `null` values inside `dataModel` and `SelectableTable.rows` cells.
  */
 export function normalizeA2UIToolInput(raw: unknown): unknown {
-  if (!isPlainObject(raw)) return raw
+  if (!isPlainA2UIRecord(raw)) return raw
   const out = stripNullOptionalKeys(raw, new Set(['description', 'dataModel']))
   if (out.root !== undefined) {
     out.root = normalizeA2UINodeInput(out.root, 1, new Set())
@@ -205,10 +201,11 @@ function extractA2UIResult(raw: unknown): {
   const cancelled = raw.cancelled === true
   const parsedResult =
     raw.a2uiResult !== undefined ? a2uiInteractionResultSchema.safeParse(raw.a2uiResult) : undefined
-  const globalNote =
-    typeof raw.globalNote === 'string' && raw.globalNote.replace(/\0/gu, '').trim().length > 0
-      ? raw.globalNote.replace(/\0/gu, '').trim()
-      : undefined
+  const cleanedGlobalNote =
+    typeof raw.globalNote === 'string'
+      ? raw.globalNote.replace(/\0/gu, '').trim().slice(0, MAX_FALLBACK_TEXT_LENGTH)
+      : ''
+  const globalNote = cleanedGlobalNote.length > 0 ? cleanedGlobalNote : undefined
   return {
     cancelled,
     ...(parsedResult?.success ? { a2uiResult: parsedResult.data } : {}),

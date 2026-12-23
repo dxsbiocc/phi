@@ -20,9 +20,7 @@ import {
   getCachedA2UISurfaceDraft,
   setCachedA2UISurfaceDraft
 } from '../src/renderer/src/features/chat/lib/a2uiDraftCache'
-import {
-  hasPendingOrQueuedSessionRequest
-} from '../src/renderer/src/stores/sessionPendingRequests'
+import { hasPendingOrQueuedSessionRequest } from '../src/renderer/src/stores/sessionPendingRequests'
 import {
   addPendingUserInteraction,
   cacheSessionAgentEventState,

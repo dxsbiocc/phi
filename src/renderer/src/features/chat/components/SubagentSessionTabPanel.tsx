@@ -60,7 +60,9 @@ export function SubagentSessionTabPanel({
     pendingInteractionSnapshot
   )
   const activePendingUserInteraction =
-    !settled && liveItem.status === 'running' ? pendingUserInteraction : null
+    !settled && liveItem.status === 'running' && !pendingUserInteraction?.a2ui
+      ? pendingUserInteraction
+      : null
   const onRespondUserInteraction = useSessionStore((state) => state.onRespondAgentUserInteraction)
   const item = useMemo(() => {
     if (

@@ -1,3 +1,4 @@
+import { formatA2UIReceiptStatusLabel } from '../features/chat/lib/a2uiModel'
 import { chatCopy } from '../features/chat/lib/chatCopy'
 import { nestedFoldChevronRevealSx } from '../features/chat/lib/nestedFoldChevronStyles'
 import { useUiLanguage } from '../lib/i18n'
@@ -50,12 +51,7 @@ function todoToolHeadline(item: ToolCallItem): string | null {
 function a2uiReceiptHeadline(item: ToolCallItem): string | null {
   const receipt = item.a2uiReceipt
   if (!receipt) return null
-  const status = receipt.cancelled
-    ? chatCopy.a2uiReceiptCancelled
-    : receipt.fallbackText || receipt.actionId === 'fallback_submit'
-      ? chatCopy.a2uiReceiptFallback
-      : chatCopy.a2uiReceiptSubmitted
-  return `${receipt.title} · ${status}`
+  return `${receipt.title} · ${formatA2UIReceiptStatusLabel(receipt)}`
 }
 
 function foldedToolHeadline(item: ToolCallItem, action: ReturnType<typeof toolActionKind>): string {

@@ -1,7 +1,6 @@
 import {
   A2UI_MAX_FALLBACK_TEXT_LENGTH,
   A2UI_MAX_USER_INPUT_LENGTH,
-  isSafeA2UIDecimalString,
   type A2UIButtonNode,
   type A2UICheckboxGroupNode,
   type A2UIDataModel,
@@ -12,17 +11,32 @@ import {
   type A2UISelectableTableNode,
   type A2UISelectNode,
   type A2UISelectOption,
-  type A2UISliderNode,
   type A2UISurfacePayload,
   type A2UITextFieldNode
 } from './a2ui-guards'
 import {
-  clonePlainA2UIDataModel,
+  buildInitialA2UIDataModel,
+  canonicalizeA2UIZero,
+  mergeSubmittedA2UIModelOverDefaults,
+  parseExplicitA2UINumericInput,
+  sanitizeA2UISliderValue,
+  sanitizeAllowedA2UIStringList,
+  sanitizeSelectA2UIValue
+} from './a2ui-defaults'
+import {
   evaluateA2UIVisibleWhenRule,
   getA2UIValueAtPath,
   resolveVisibleA2UIDataModel,
   setA2UIValueAtPath
 } from './a2ui-visibility'
+
+export {
+  buildInitialA2UIDataModel,
+  canonicalizeA2UIZero,
+  parseExplicitA2UINumericInput,
+  sanitizeA2UISliderValue,
+  sanitizeAllowedA2UIStringList
+}
 
 export type A2UIFieldError =
   | { code: 'required' }
@@ -58,159 +72,6 @@ export type A2UIHostVerifiedSubmission =
       entries: A2UIReceiptEntry[]
       fallbackText?: string
     }
-
-export function canonicalizeA2UIZero(num: number): number {
-  return Object.is(num, -0) ? 0 : num
-}
-
-export function parseExplicitA2UINumericInput(existing: unknown): number | null {
-  if (typeof existing === 'number') {
-    return Number.isFinite(existing) ? canonicalizeA2UIZero(existing) : null
-  }
-  if (typeof existing === 'string') {
-    const cleaned = existing.replace(/\0/gu, '').trim()
-    if (isSafeA2UIDecimalString(cleaned)) {
-      const parsed = Number(cleaned)
-      return Number.isFinite(parsed) ? canonicalizeA2UIZero(parsed) : null
-    }
-  }
-  return null
-}
-
-function sanitizeSelectValue(node: A2UISelectNode, existing: unknown): string {
-  return typeof existing === 'string' && node.options.some((opt) => opt.value === existing)
-    ? existing
-    : ''
-}
-
-export function sanitizeAllowedA2UIStringList(
-  existing: unknown,
-  allowed: ReadonlySet<string>,
-  maxSelect?: number
-): string[] {
-  if (!Array.isArray(existing)) return []
-  const seen = new Set<string>()
-  const result: string[] = []
-  for (const item of existing) {
-    const str = String(item).replace(/\0/gu, '')
-    if (allowed.has(str) && !seen.has(str)) {
-      seen.add(str)
-      result.push(str)
-      if (maxSelect !== undefined && result.length >= maxSelect) break
-    }
-  }
-  return result
-}
-
-export function sanitizeA2UISliderValue(node: A2UISliderNode, existing: unknown): number {
-  const num = parseExplicitA2UINumericInput(existing)
-  if (num === null) return canonicalizeA2UIZero(node.min)
-  const clamped = Math.min(node.max, Math.max(node.min, num))
-  const ticks = node.step > 0 ? (clamped - node.min) / node.step : Number.NaN
-  const stepped =
-    Number.isFinite(ticks) && Math.abs(ticks) <= Number.MAX_SAFE_INTEGER
-      ? node.min + Math.round(ticks) * node.step
-      : clamped
-  const bounded = Number.isFinite(stepped)
-    ? Math.min(node.max, Math.max(node.min, stepped))
-    : clamped
-  const stripped =
-    Number.isFinite(bounded) && bounded !== 0 ? Number(bounded.toPrecision(15)) : bounded
-  const safeRounded = Number.isFinite(stripped)
-    ? Math.min(node.max, Math.max(node.min, stripped))
-    : bounded
-  return canonicalizeA2UIZero(safeRounded)
-}
-
-function normalizeInitialTextFieldValue(
-  node: A2UITextFieldNode,
-  existing: unknown
-): string | number {
-  if (existing === undefined || existing === null) return ''
-  if (node.inputType === 'number') {
-    if (typeof existing === 'number') {
-      return Number.isFinite(existing) ? canonicalizeA2UIZero(existing) : ''
-    }
-    if (typeof existing === 'string') {
-      const cleaned = existing.replace(/\0/gu, '').trim()
-      if (isSafeA2UIDecimalString(cleaned)) return cleaned
-    }
-    return ''
-  }
-  if (typeof existing === 'string') {
-    return existing.replace(/\0/gu, '').slice(0, A2UI_MAX_USER_INPUT_LENGTH)
-  }
-  if (typeof existing === 'number' && Number.isFinite(existing)) {
-    return String(canonicalizeA2UIZero(existing))
-  }
-  return ''
-}
-
-function normalizeInitialBoundValue(node: A2UINode, existing: unknown): A2UIDataValue | undefined {
-  switch (node.type) {
-    case 'Switch':
-      return typeof existing === 'boolean' ? existing : false
-    case 'CheckboxGroup':
-      return sanitizeAllowedA2UIStringList(existing, new Set(node.options.map((o) => o.value)))
-    case 'SelectableTable':
-      return sanitizeAllowedA2UIStringList(
-        existing,
-        new Set(node.rows.map((r) => r.id)),
-        node.maxSelect
-      )
-    case 'Slider':
-      return sanitizeA2UISliderValue(node, existing)
-    case 'Select':
-      return sanitizeSelectValue(node, existing)
-    case 'TextField':
-      return normalizeInitialTextFieldValue(node, existing)
-    default:
-      return undefined
-  }
-}
-
-function populateDefaultNodeValues(node: A2UINode, state: { model: A2UIDataModel }): void {
-  if ('bindPath' in node) {
-    const existing = getA2UIValueAtPath(state.model, node.bindPath)
-    const normalized = normalizeInitialBoundValue(node, existing)
-    if (normalized !== undefined) {
-      state.model = setA2UIValueAtPath(state.model, node.bindPath, normalized)
-    }
-  }
-  if (node.type === 'Stack' || node.type === 'Section') {
-    for (const child of node.children) populateDefaultNodeValues(child, state)
-  } else if (node.type === 'Tabs') {
-    for (const tab of node.items) {
-      for (const child of tab.children) populateDefaultNodeValues(child, state)
-    }
-  }
-}
-
-export function buildInitialA2UIDataModel(surface: A2UISurfacePayload): A2UIDataModel {
-  const state = { model: clonePlainA2UIDataModel(surface.dataModel) }
-  populateDefaultNodeValues(surface.root, state)
-  return state.model
-}
-
-function mergeSubmittedModelOverDefaults(
-  node: A2UINode,
-  submitted: A2UIDataModel,
-  state: { model: A2UIDataModel }
-): void {
-  if ('bindPath' in node) {
-    const incoming = getA2UIValueAtPath(submitted, node.bindPath)
-    if (incoming !== undefined) {
-      state.model = setA2UIValueAtPath(state.model, node.bindPath, incoming as A2UIDataValue)
-    }
-  }
-  if (node.type === 'Stack' || node.type === 'Section') {
-    for (const child of node.children) mergeSubmittedModelOverDefaults(child, submitted, state)
-  } else if (node.type === 'Tabs') {
-    for (const tab of node.items) {
-      for (const child of tab.children) mergeSubmittedModelOverDefaults(child, submitted, state)
-    }
-  }
-}
 
 function validateTextFieldValue(node: A2UITextFieldNode, raw: unknown): A2UIFieldError | undefined {
   const rawStr = raw === undefined || raw === null ? '' : String(raw).replace(/\0/gu, '')
@@ -350,6 +211,24 @@ export function validateVisibleA2UISurface(
   }
 }
 
+export function isA2UINodeRenderable(
+  node: A2UINode,
+  effectiveModel: A2UIDataModel,
+  includeButtons = true
+): boolean {
+  if (!evaluateA2UIVisibleWhenRule(node.visibleWhen, effectiveModel)) return false
+  if ('bindPath' in node || node.type === 'Text' || node.type === 'Badge') return true
+  if (node.type === 'Button') return includeButtons
+  if (node.type === 'Stack' || node.type === 'Section') {
+    return node.children.some((child) =>
+      isA2UINodeRenderable(child, effectiveModel, includeButtons)
+    )
+  }
+  return node.items.some((tab) =>
+    tab.children.some((child) => isA2UINodeRenderable(child, effectiveModel, includeButtons))
+  )
+}
+
 type DeclaredButtonInfo = { node: A2UIButtonNode; visible: boolean; depPaths: readonly string[] }
 type ButtonCatalogWalkCtx = {
   effectiveModel: A2UIDataModel
@@ -406,28 +285,25 @@ function hasRenderedSubmitButton(
   }
   if (node.type === 'Tabs') {
     const visibleTabs = node.items.filter((tab) =>
-      tab.children.some((child) =>
-        evaluateA2UIVisibleWhenRule(child.visibleWhen, ctx.effectiveModel)
-      )
+      tab.children.some((child) => isA2UINodeRenderable(child, ctx.effectiveModel, true))
     )
-    const controlledId = ctx.activeTabsByKey[nodeKey]
     const activeTab =
-      visibleTabs.find((item) => item.id === controlledId) ?? visibleTabs[0] ?? node.items[0]
-    if (!activeTab) return false
-    return activeTab.children.some((child, idx) =>
-      hasRenderedSubmitButton(child, `${nodeKey}.${activeTab.id}.${idx}`, ctx)
-    )
+      visibleTabs.find((item) => item.id === ctx.activeTabsByKey[nodeKey]) ?? visibleTabs[0]
+    return activeTab
+      ? activeTab.children.some((child, idx) =>
+          hasRenderedSubmitButton(child, `${nodeKey}.${activeTab.id}.${idx}`, ctx)
+        )
+      : false
   }
   return false
 }
 
-export function resolveA2UIFooterSubmitState(
+export function resolveA2UIFooterSubmitStateWithEffectiveModel(
   surface: A2UISurfacePayload,
-  model: A2UIDataModel,
+  effectiveModel: A2UIDataModel,
   activeTabsByKey: Record<string, string> = {},
   expandedSectionsByKey: Record<string, boolean> = {}
 ): A2UIFooterSubmitState {
-  const effectiveModel = resolveVisibleA2UIDataModel(surface.root, model)
   if (
     hasRenderedSubmitButton(surface.root, 'root', {
       effectiveModel,
@@ -447,6 +323,20 @@ export function resolveA2UIFooterSubmitState(
     catalog.buttons.length > 0 &&
     catalog.buttons.some((b) => b.depPaths.some((dep) => catalog.boundPaths.has(dep)))
   return { showFooter: true, submitDisabled: gatedByInteractiveControl }
+}
+
+export function resolveA2UIFooterSubmitState(
+  surface: A2UISurfacePayload,
+  model: A2UIDataModel,
+  activeTabsByKey: Record<string, string> = {},
+  expandedSectionsByKey: Record<string, boolean> = {}
+): A2UIFooterSubmitState {
+  return resolveA2UIFooterSubmitStateWithEffectiveModel(
+    surface,
+    resolveVisibleA2UIDataModel(surface.root, model),
+    activeTabsByKey,
+    expandedSectionsByKey
+  )
 }
 
 export function hasReachableA2UISubmitButton(
@@ -475,23 +365,20 @@ function normalizeNumberFieldValue(raw: unknown): A2UIDataValue {
   return trimmed.length === 0 ? null : trimmed.slice(0, A2UI_MAX_USER_INPUT_LENGTH)
 }
 
-function sanitizeUserTextValue(raw: unknown): string {
-  if (typeof raw !== 'string' && typeof raw !== 'number') return ''
-  return String(raw).replace(/\0/gu, '').slice(0, A2UI_MAX_USER_INPUT_LENGTH)
-}
-
 function formatVisibleNodeValue(node: A2UINode, raw: unknown): A2UIDataValue {
   switch (node.type) {
     case 'TextField':
       return node.inputType === 'number'
         ? normalizeNumberFieldValue(raw)
-        : sanitizeUserTextValue(raw)
+        : typeof raw === 'string' || typeof raw === 'number'
+          ? String(raw).replace(/\0/gu, '').slice(0, A2UI_MAX_USER_INPUT_LENGTH)
+          : ''
     case 'CheckboxGroup':
       return sanitizeAllowedA2UIStringList(raw, new Set(node.options.map((o) => o.value)))
     case 'SelectableTable':
       return sanitizeAllowedA2UIStringList(raw, new Set(node.rows.map((r) => r.id)), node.maxSelect)
     case 'Select':
-      return sanitizeSelectValue(node, raw)
+      return sanitizeSelectA2UIValue(node, raw)
     case 'Switch':
       return Boolean(raw)
     case 'Slider':
@@ -546,6 +433,18 @@ export function buildA2UISubmissionPayload(
   return { dataModel: pruned, summaryEntries }
 }
 
+function verifyUnmatchedDefaultSubmitAction(
+  actionId: string,
+  catalog: ButtonCatalogWalkCtx
+): string | null {
+  if (catalog.buttons.some((b) => b.visible)) return `Undeclared button actionId "${actionId}"`
+  const gatedOff =
+    catalog.buttons.length > 0 &&
+    catalog.buttons.some((b) => b.depPaths.some((dep) => catalog.boundPaths.has(dep)))
+  if (gatedOff) return 'Submit preconditions are not satisfied'
+  return actionId === 'submit' ? null : `Undeclared button actionId "${actionId}"`
+}
+
 function checkHostButtonAndValidity(
   surface: A2UISurfacePayload,
   mergedModel: A2UIDataModel,
@@ -555,15 +454,12 @@ function checkHostButtonAndValidity(
   const catalog: ButtonCatalogWalkCtx = { effectiveModel, boundPaths: new Set(), buttons: [] }
   collectButtonCatalog(surface.root, true, [], catalog)
   const matched = catalog.buttons.find((b) => b.node.actionId === actionId)
-  if (matched && !matched.visible) {
-    return { ok: false, reason: `Action "${actionId}" is currently hidden` }
+  if (matched) {
+    if (!matched.visible) return { ok: false, reason: `Action "${actionId}" is currently hidden` }
+  } else {
+    const unmatchedErr = verifyUnmatchedDefaultSubmitAction(actionId, catalog)
+    if (unmatchedErr) return { ok: false, reason: unmatchedErr }
   }
-  const gatedOff =
-    !matched &&
-    catalog.buttons.length > 0 &&
-    catalog.buttons.every((b) => !b.visible) &&
-    catalog.buttons.some((b) => b.depPaths.some((dep) => catalog.boundPaths.has(dep)))
-  if (gatedOff) return { ok: false, reason: 'Submit preconditions are not satisfied' }
   if (!matched || matched.node.requiresValid !== false) {
     const check = validateVisibleA2UISurface(surface, mergedModel)
     if (!check.valid) {
@@ -594,12 +490,15 @@ export function verifyAndCanonicalizeA2UIHostSubmission(
       fallbackText: cleanedFallback
     }
   }
-  const mergedState = { model: buildInitialA2UIDataModel(surface) }
-  mergeSubmittedModelOverDefaults(surface.root, a2uiResult.dataModel, mergedState)
-  const gate = checkHostButtonAndValidity(surface, mergedState.model, a2uiResult.actionId)
+  const mergedModel = mergeSubmittedA2UIModelOverDefaults(
+    surface.root,
+    a2uiResult.dataModel,
+    buildInitialA2UIDataModel(surface)
+  )
+  const gate = checkHostButtonAndValidity(surface, mergedModel, a2uiResult.actionId)
   if (!gate.ok) return { status: 'invalid', reason: gate.reason }
-  const canonical = buildA2UISubmissionPayload(surface, mergedState.model)
-  const actionLabel = gate.matched ? gate.matched.node.label : a2uiResult.actionLabel
+  const canonical = buildA2UISubmissionPayload(surface, mergedModel)
+  const actionLabel = gate.matched ? gate.matched.node.label : a2uiResult.actionLabel?.trim()
   return {
     status: 'submitted',
     actionId: a2uiResult.actionId,

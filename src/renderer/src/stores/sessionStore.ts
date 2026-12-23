@@ -59,6 +59,7 @@ import {
   pendingUserInteractionsBySession,
   queuedApprovalsBySession,
   queuedUserInteractionsBySession,
+  reconcileRuntimeAfterPendingRequestSettled,
   reconcileRuntimeStateWithPendingRequests,
   removePendingApproval,
   removePendingUserInteraction,
@@ -78,6 +79,7 @@ export {
   pendingUserInteractionsBySession,
   queuedApprovalsBySession,
   queuedUserInteractionsBySession,
+  reconcileRuntimeAfterPendingRequestSettled,
   reconcileRuntimeStateWithPendingRequests,
   removePendingApproval,
   removePendingUserInteraction,
@@ -959,8 +961,19 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
 
   onRespondToolApproval: async (requestId, approved, options) => {
     const rendererApi = getRendererApi()
+    const affectedKeys = removePendingApproval(requestId)
     const activeKey = get().activeAgentEventStateKey
-    removePendingApproval(requestId)
+    for (const key of affectedKeys) {
+      const reconciled = reconcileRuntimeAfterPendingRequestSettled(
+        key,
+        sessionRuntimeStates.get(key),
+        'responded'
+      )
+      if (reconciled) {
+        get().storeSessionRuntimeState(key, reconciled)
+        if (key === activeKey) get().setActiveSessionRuntimeState(reconciled)
+      }
+    }
     set({ pendingApproval: (activeKey && pendingApprovalsBySession.get(activeKey)) || null })
     await rendererApi.respondToolApproval(requestId, approved, options)
     const activeProjectId = get().activeProjectId
@@ -973,14 +986,22 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
 
   onRespondAgentUserInteraction: async (requestId, response, cancelled = false) => {
     const rendererApi = getRendererApi()
+    const affectedKeys = removePendingUserInteraction(requestId)
     const activeKey = get().activeAgentEventStateKey
-    removePendingUserInteraction(requestId)
-    if (get().pendingUserInteraction?.requestId === requestId) {
-      set({
-        pendingUserInteraction:
-          (activeKey && pendingUserInteractionsBySession.get(activeKey)) || null
-      })
+    for (const key of affectedKeys) {
+      const reconciled = reconcileRuntimeAfterPendingRequestSettled(
+        key,
+        sessionRuntimeStates.get(key),
+        'responded'
+      )
+      if (reconciled) {
+        get().storeSessionRuntimeState(key, reconciled)
+        if (key === activeKey) get().setActiveSessionRuntimeState(reconciled)
+      }
     }
+    set({
+      pendingUserInteraction: (activeKey && pendingUserInteractionsBySession.get(activeKey)) || null
+    })
     await rendererApi.respondAgentUserInteraction(requestId, response, cancelled)
     const activeProjectId = get().activeProjectId
     if (activeProjectId) {

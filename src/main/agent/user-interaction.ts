@@ -78,13 +78,26 @@ function addWindowUnavailableListener(window: InteractionWindow, callback: () =>
   }
 }
 
+const MAX_IPC_ANSWERS = 64
+const MAX_IPC_SELECTED_ITEMS = 100
+const MAX_IPC_QUESTION_LENGTH = 2000
+const MAX_IPC_ANSWER_LENGTH = 8000
+const MAX_IPC_NOTE_LENGTH = 4000
+const MAX_IPC_ERROR_LENGTH = 2000
+
+function sanitizeBoundedIpcString(raw: unknown, maxLength: number): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  return raw.replace(/\0/gu, '').slice(0, maxLength)
+}
+
 function isValidAnswerHeader(rec: Record<string, unknown>): boolean {
+  const question = sanitizeBoundedIpcString(rec.question, MAX_IPC_QUESTION_LENGTH)
   return (
     typeof rec.questionIndex === 'number' &&
     Number.isInteger(rec.questionIndex) &&
     rec.questionIndex >= 0 &&
-    typeof rec.question === 'string' &&
-    rec.question.length > 0 &&
+    question !== undefined &&
+    question.length > 0 &&
     typeof rec.kind === 'string' &&
     VALID_ANSWER_KINDS.has(rec.kind)
   )
@@ -94,17 +107,24 @@ function sanitizeInteractionAnswer(raw: unknown): AgentUserInteractionAnswer | n
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const rec = raw as Record<string, unknown>
   if (!isValidAnswerHeader(rec)) return null
+  const question = sanitizeBoundedIpcString(rec.question, MAX_IPC_QUESTION_LENGTH)!
+  const answer = sanitizeBoundedIpcString(rec.answer, MAX_IPC_ANSWER_LENGTH) ?? null
   const selected = Array.isArray(rec.selected)
-    ? rec.selected.filter((item): item is string => typeof item === 'string')
+    ? rec.selected
+        .slice(0, MAX_IPC_SELECTED_ITEMS)
+        .map((item) => sanitizeBoundedIpcString(item, MAX_IPC_QUESTION_LENGTH))
+        .filter((item): item is string => item !== undefined)
     : undefined
+  const notes = sanitizeBoundedIpcString(rec.notes, MAX_IPC_NOTE_LENGTH)
+  const preview = sanitizeBoundedIpcString(rec.preview, MAX_IPC_ANSWER_LENGTH)
   return {
     questionIndex: rec.questionIndex as number,
-    question: rec.question as string,
+    question,
     kind: rec.kind as AgentUserInteractionAnswer['kind'],
-    answer: typeof rec.answer === 'string' ? rec.answer : null,
+    answer,
     ...(selected !== undefined ? { selected } : {}),
-    ...(typeof rec.notes === 'string' ? { notes: rec.notes } : {}),
-    ...(typeof rec.preview === 'string' ? { preview: rec.preview } : {})
+    ...(notes !== undefined ? { notes } : {}),
+    ...(preview !== undefined ? { preview } : {})
   }
 }
 
@@ -119,6 +139,7 @@ function sanitizeInteractionResponse(
       : {}
   const answers = Array.isArray(safeObj.answers)
     ? safeObj.answers
+        .slice(0, MAX_IPC_ANSWERS)
         .map(sanitizeInteractionAnswer)
         .filter((item): item is AgentUserInteractionAnswer => item !== null)
     : []
@@ -127,13 +148,15 @@ function sanitizeInteractionResponse(
       ? a2uiInteractionResultSchema.safeParse(safeObj.a2uiResult)
       : undefined
   const cancelled = Boolean(cancelledArg || safeObj.cancelled === true)
+  const globalNote = sanitizeBoundedIpcString(safeObj.globalNote, MAX_IPC_NOTE_LENGTH)
+  const error = sanitizeBoundedIpcString(safeObj.error, MAX_IPC_ERROR_LENGTH)
   return {
     requestId,
     answers,
     ...(parsedA2ui?.success ? { a2uiResult: parsedA2ui.data } : {}),
     cancelled,
-    ...(typeof safeObj.globalNote === 'string' ? { globalNote: safeObj.globalNote } : {}),
-    ...(typeof safeObj.error === 'string' ? { error: safeObj.error } : {})
+    ...(globalNote !== undefined ? { globalNote } : {}),
+    ...(error !== undefined ? { error } : {})
   }
 }
 
