@@ -439,7 +439,9 @@ export function browserToolResultForEvent(result: unknown): unknown {
 }
 
 const STREAM_PREVIEW_JSON_SECRET_RE =
-  /"([A-Za-z0-9_-]*(?:api[-_]?key|token|secret|password|passwd|passphrase))"(\s*:\s*")[^"]*("?)/giu
+  /"([A-Za-z0-9_-]*(?:api[-_]?key|token|secret|password|passwd|passphrase))"(\s*:\s*")(?:\\.|[^"\\])*("?)/giu
+const STREAM_PREVIEW_ESCAPED_JSON_SECRET_RE =
+  /\\"([A-Za-z0-9_-]*(?:api[-_]?key|token|secret|password|passwd|passphrase))\\"(\s*:\s*\\")(?:\\\\.|[^"\\])*(\\"?)/giu
 
 function isRedactedLiveToolName(name: unknown): boolean {
   return name === 'browser' || name === 'ask_user_form'
@@ -475,10 +477,9 @@ function scrubStreamingToolcallDeltaFields(
     const scrubbed =
       ame.toolName === 'browser'
         ? ''
-        : redactSensitiveText(ame.previewHead).replace(
-            STREAM_PREVIEW_JSON_SECRET_RE,
-            '"$1"$2[redacted]$3'
-          )
+        : redactSensitiveText(ame.previewHead)
+            .replace(STREAM_PREVIEW_JSON_SECRET_RE, '"$1"$2[redacted]$3')
+            .replace(STREAM_PREVIEW_ESCAPED_JSON_SECRET_RE, '\\"$1\\"$2[redacted]$3')
     if (scrubbed !== ame.previewHead) {
       next.previewHead = scrubbed
       changed = true

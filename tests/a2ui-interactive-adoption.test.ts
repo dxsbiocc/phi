@@ -49,6 +49,7 @@ import {
 } from '../src/main/agent/plan/plan-review-mode'
 import {
   browserSafeAssistantMessage,
+  browserSafeAssistantMessageUpdate,
   toolArgsForPersistence
 } from '../src/main/agent/session/session-event-payload-projection'
 import {
@@ -5775,4 +5776,24 @@ test('Suite 14.4: local/small-model JSON-stringified root/dataModel unwrapping &
     customField: '[redacted]',
     apiKey: '[redacted]'
   })
+
+  // 5. Streaming previewHead redacts both escaped-quote values and double-JSON-encoded local-model secrets
+  const escapedPreviewEvent = browserSafeAssistantMessageUpdate({
+    type: 'message_update',
+    assistantMessageEvent: {
+      type: 'toolcall_delta',
+      toolName: 'ask_user_form',
+      delta: 'secret-chunk',
+      previewHead:
+        '{"title":"Auth","password":"abc\\"leaked-tail","dataModel":"{\\"apiKey\\":\\"local-str-secret\\"}"}'
+    }
+  } as unknown as Parameters<typeof browserSafeAssistantMessageUpdate>[0]) as {
+    assistantMessageEvent: { delta: string; previewHead: string }
+  }
+  assert.equal(escapedPreviewEvent.assistantMessageEvent.delta, '')
+  assert.equal(escapedPreviewEvent.assistantMessageEvent.previewHead.includes('leaked-tail'), false)
+  assert.equal(
+    escapedPreviewEvent.assistantMessageEvent.previewHead.includes('local-str-secret'),
+    false
+  )
 })
