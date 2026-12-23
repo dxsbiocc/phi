@@ -9,6 +9,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
  */
 
 const INCLUDE = /include\s*\{[\s\S]*?\}\s*from\s*['"]([^'"]+)['"]/g
+const IMAGE_REF = /(?:\.\.\/)+images\/([A-Za-z0-9._-]+)/g
 
 function pluginIncludeId(target: string): string | undefined {
   return /^plugin\/([a-zA-Z0-9][a-zA-Z0-9_.-]*)$/.exec(target)?.[1]
@@ -91,9 +92,32 @@ export function componentBundleScope(componentDir: string, wrappersRoot: string)
   const dirs = new Set<string>()
   const component = toRelative(resolve(componentDir))
   if (component) dirs.add(component)
-  for (const file of collectIncludedFiles(join(componentDir, 'wrapper', 'main.nf'))) {
+  const includedFiles = collectIncludedFiles(join(componentDir, 'wrapper', 'main.nf'))
+  for (const file of includedFiles) {
     const dir = toRelative(dirname(file))
     if (dir) dirs.add(dir)
+    // Also capture relative references into shared `images/<name>/...` directories (e.g. conda env files).
+    try {
+      const content = readFileSync(file, 'utf-8')
+      for (const match of content.matchAll(IMAGE_REF)) {
+        const imageDir = `images/${match[1]}`
+        if (existsSync(join(root, imageDir))) dirs.add(imageDir)
+      }
+    } catch {
+      // ignore unreadable files
+    }
+  }
+  const wrapperConfig = join(componentDir, 'wrapper', 'nextflow.config')
+  if (existsSync(wrapperConfig)) {
+    try {
+      const content = readFileSync(wrapperConfig, 'utf-8')
+      for (const match of content.matchAll(IMAGE_REF)) {
+        const imageDir = `images/${match[1]}`
+        if (existsSync(join(root, imageDir))) dirs.add(imageDir)
+      }
+    } catch {
+      // ignore unreadable files
+    }
   }
   // A directory inside another one in the set is already covered by it.
   return [...dirs]

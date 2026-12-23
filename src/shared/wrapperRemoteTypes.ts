@@ -69,6 +69,11 @@ export interface RemoteHpcSettings {
   queueSize?: number
   /** Shared, writable directory where Singularity images are cached between runs. */
   singularityCacheDir?: string
+  /**
+   * Optional shared writable root for host-level read-only wrapper bundles (defaults to `~/.phi`).
+   * Useful on clusters where `$HOME` has tight quota and a shared data filesystem should be used.
+   */
+  remoteCacheRoot?: string
   /** Absolute path of the launcher when `nextflow` is not on the login shell's PATH. */
   nextflowBin?: string
   /** Absolute path of Docker or Singularity/Apptainer when this host-level override should win over PATH detection. */

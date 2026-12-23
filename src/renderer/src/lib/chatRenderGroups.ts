@@ -149,6 +149,39 @@ function isBackgroundNotice(message: ChatItem): message is ChatMessage & { role:
   return message.role === 'warning' && Boolean(message.backgroundJobNotice)
 }
 
+/**
+ * Collapses consecutive failed wrapper notices for the same `wrapperId` into a single
+ * notice carrying the latest attempt metadata and the cumulative `attemptCount`.
+ */
+export function collapseRepeatedWrapperNotices<T extends ChatItem>(items: readonly T[]): T[] {
+  const result: T[] = []
+  for (const item of items) {
+    const prev = result[result.length - 1]
+    if (
+      prev &&
+      isBackgroundNotice(prev) &&
+      isBackgroundNotice(item) &&
+      prev.backgroundJobNotice?.state === 'failed' &&
+      item.backgroundJobNotice?.state === 'failed' &&
+      prev.backgroundJobNotice.wrapperId &&
+      prev.backgroundJobNotice.wrapperId === item.backgroundJobNotice.wrapperId
+    ) {
+      const prevAttempts = prev.backgroundJobNotice.attemptCount ?? 1
+      const nextAttempts = item.backgroundJobNotice.attemptCount ?? 1
+      result[result.length - 1] = {
+        ...item,
+        backgroundJobNotice: {
+          ...item.backgroundJobNotice,
+          attemptCount: prevAttempts + nextAttempts
+        }
+      } as T
+      continue
+    }
+    result.push(item)
+  }
+  return result
+}
+
 function isTurnTailFileItem(
   message: ChatItem
 ): message is PresentedFilesItem | WorkspaceChangeSummaryItem {
@@ -338,15 +371,16 @@ export function groupMessages(
           })
         }
       }
+      const collapsedTurnItems = collapseRepeatedWrapperNotices(
+        turnItems.filter(
+          (item): item is VisibleChatItem =>
+            isVisibleChatItem(item) &&
+            !isTurnTailFileItem(item) &&
+            !(suppressManualInterrupted && isManualInterruptedNotice(item))
+        )
+      )
       groups.push(
-        ...turnItems
-          .filter(
-            (item): item is VisibleChatItem =>
-              isVisibleChatItem(item) &&
-              !isTurnTailFileItem(item) &&
-              !(suppressManualInterrupted && isManualInterruptedNotice(item))
-          )
-          .map((item) => ({ kind: 'single' as const, key: item.id, item }))
+        ...collapsedTurnItems.map((item) => ({ kind: 'single' as const, key: item.id, item }))
       )
       groups.push(...turnTailFiles.map((item) => ({ kind: 'single' as const, key: item.id, item })))
       turnItems = []
@@ -394,7 +428,7 @@ export function groupMessages(
         !foldedNotices.some((notice) => notice === item) &&
         !(suppressManualInterrupted && isManualInterruptedNotice(item))
     )
-    const foldedItems = [...processingItems, ...foldedNotices]
+    const foldedItems = collapseRepeatedWrapperNotices([...processingItems, ...foldedNotices])
     if (foldedItems.length > 0 || runStartedAtMs !== undefined) {
       groups.push({
         kind: 'processing-group',
@@ -408,8 +442,13 @@ export function groupMessages(
       })
     }
 
+    const collapsedSingles = collapseRepeatedWrapperNotices([
+      ...visibleEarlyItems,
+      ...answerItems,
+      ...turnTailFiles
+    ])
     groups.push(
-      ...[...visibleEarlyItems, ...answerItems, ...turnTailFiles].map((item) => ({
+      ...collapsedSingles.map((item) => ({
         kind: 'single' as const,
         key: item.id,
         item

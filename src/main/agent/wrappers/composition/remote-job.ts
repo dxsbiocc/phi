@@ -36,7 +36,9 @@ import {
   computeRemoteHostResourceLimits,
   parseRemotePreflightCondaTool,
   parseRemotePreflightHostResources,
+  remoteOverrideComponentDir,
   remoteRunLayout,
+  remoteSharedBundlesRoot,
   resolveRemoteOutDir,
   stripRemotePreflightMachineLines,
   type RemoteAutoResourceLimits,
@@ -249,6 +251,59 @@ const resolveRemoteParams = (
   entry.manifest.params.outdir?.kind !== 'output'
     ? { ...params }
     : { ...params, outdir: resolveRemoteOutDir(params.outdir, layout.runDir) }
+
+/** Anchors relative `tests/...` fixture paths in `componentDir` for Nextflow when running from `runDir`. */
+const materializeParamsForNextflow = (
+  entry: WrapperCompositionEntry,
+  params: Record<string, unknown>,
+  componentDir: string
+): Record<string, unknown> => {
+  const out: Record<string, unknown> = { ...params }
+  for (const [key, spec] of Object.entries(entry.manifest.params)) {
+    const val = out[key]
+    if (spec.kind !== 'output' && typeof val === 'string' && val.startsWith('tests/')) {
+      out[key] = `${componentDir}/${val}`
+    }
+  }
+  return out
+}
+
+/**
+ * Resolves the host-level shared read-only bundles directory on the remote host:
+ * prefers `hpc.remoteCacheRoot`, then a writable `$HOME/.phi/wrappers/bundles`,
+ * falling back to `<workspaceRoot>/wrappers/bundles`.
+ */
+async function resolveRemoteBundlesRoot(
+  session: RemoteSshSession,
+  target: RemoteTarget
+): Promise<string> {
+  const configured = target.hpc?.remoteCacheRoot?.trim()
+  if (configured && configured.startsWith('/')) {
+    return remoteSharedBundlesRoot({
+      remoteCacheRoot: configured,
+      workspaceRoot: target.workspaceRoot
+    })
+  }
+  try {
+    const probe = await session.exec(
+      'if [ -n "$HOME" ] && [ "${HOME#/}" != "$HOME" ]; then mkdir -p "$HOME/.phi/wrappers/bundles" 2>/dev/null && test -w "$HOME/.phi/wrappers/bundles" && printf "PHI_REMOTE_HOME=%s\\n" "$HOME"; fi'
+    )
+    if (probe.code === 0) {
+      for (const rawLine of probe.stdout.split(/\r?\n/)) {
+        const match = /^PHI_REMOTE_HOME=(\/[^\r\n\0]+)$/.exec(rawLine.trim())
+        if (match?.[1]) {
+          return remoteSharedBundlesRoot({
+            remoteHome: match[1],
+            workspaceRoot: target.workspaceRoot
+          })
+        }
+      }
+    }
+  } catch {
+    // fall back to workspaceRoot
+  }
+  return remoteSharedBundlesRoot({ workspaceRoot: target.workspaceRoot })
+}
 
 const LAUNCH_META_FILE = 'launch-meta.json'
 const launchKind = (target: RemoteTarget): RemoteLaunchKind =>
@@ -609,10 +664,17 @@ async function stageLaunchWorkspace(state: LaunchState): Promise<StagedLaunchWor
   const initialStop = stoppedBeforeLaunch(state)
   if (initialStop) return { result: initialStop }
   const transfer = transferContext(target)
+  const relPath = componentRelPath(entry, options.wrappersRoot)
+  const scope = componentBundleScope(entry.componentDir, options.wrappersRoot)
+  const bundlesRoot = await resolveRemoteBundlesRoot(state.session, target)
+  const afterRootStop = stoppedBeforeLaunch(state)
+  if (afterRootStop) return { result: afterRootStop }
   const bundle = await ensureRemoteBundle(state.session, {
     localRoot: options.wrappersRoot,
     workspaceRoot: target.workspaceRoot,
-    verifyScope: componentBundleScope(entry.componentDir, options.wrappersRoot),
+    bundlesRoot,
+    verifyScope: scope,
+    minimalClosure: true,
     signal: control.signal,
     transferHostKey: transfer.hostKey,
     transferWorkspaceId: transfer.workspaceId,
@@ -621,11 +683,18 @@ async function stageLaunchWorkspace(state: LaunchState): Promise<StagedLaunchWor
   })
   const afterBundleStop = stoppedBeforeLaunch(state)
   if (afterBundleStop) return { result: afterBundleStop }
+  // Project-local Copy-on-Write override takes precedence over the shared read-only bundle.
+  const candidateOverrideDir = remoteOverrideComponentDir(target.workspaceRoot, relPath)
+  const hasOverride = await state.session
+    .exists(`${candidateOverrideDir}/wrapper/main.nf`)
+    .catch(() => false)
   const layout = remoteRunLayout({
     workspaceRoot: target.workspaceRoot,
     runId: options.runId,
     bundleHash: bundle.hash,
-    componentRelPath: componentRelPath(entry, options.wrappersRoot)
+    componentRelPath: relPath,
+    bundlesRoot,
+    ...(hasOverride ? { overrideComponentDir: candidateOverrideDir } : {})
   })
   const params = resolveRemoteParams(entry, options.params, layout)
   state.componentDir = layout.componentDir
@@ -710,7 +779,10 @@ async function writeLaunchFilesAndStart(
       joinRemote(layout.runDir, LAUNCH_META_FILE),
       JSON.stringify(meta)
     )
-    await state.session.writeTextFile(layout.paramsFile, JSON.stringify(params, null, 2))
+    await state.session.writeTextFile(
+      layout.paramsFile,
+      JSON.stringify(materializeParamsForNextflow(entry, params, layout.componentDir), null, 2)
+    )
     const effectiveMirrors = resolveEffectiveWrapperMirrors(
       readWrapperMirrorSettings(options.agentDir ?? target.agentDir ?? getPhiAgentDir()),
       target.hpc?.mirrors
@@ -729,11 +801,17 @@ async function writeLaunchFilesAndStart(
         renderRemoteCondarc(effectiveMirrors.condaMirrorBaseUrl)
       )
     }
+    const overrideMount =
+      !layout.componentDir.startsWith(`${layout.bundleDir}/`) ? [layout.componentDir] : []
+    const effectiveReadOnlyMounts = [
+      ...(options.readOnlyBindMounts ?? []),
+      ...overrideMount
+    ]
     const configOptions: RemoteNextflowConfigOptions = {
       profile: options.profile,
       ...(options.profile === 'docker' ? { dockerBundleDir: layout.bundleDir } : {}),
-      ...(options.readOnlyBindMounts?.length
-        ? { readOnlyBindMounts: options.readOnlyBindMounts }
+      ...(effectiveReadOnlyMounts.length > 0
+        ? { readOnlyBindMounts: effectiveReadOnlyMounts }
         : {}),
       ...(autoResourceLimits ? { autoResourceLimits } : {}),
       ...(effectiveMirrors.dockerRegistry || effectiveMirrors.quayRegistry

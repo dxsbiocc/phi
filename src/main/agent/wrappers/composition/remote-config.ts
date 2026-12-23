@@ -38,20 +38,69 @@ function trimTrailingSlashes(path: string): string {
   return path.replace(/\/+$/, '')
 }
 
+/** Project-local Copy-on-Write override directory for a customized wrapper component. */
+export function remoteOverrideComponentDir(workspaceRoot: string, componentRelPath: string): string {
+  const cleanRel = componentRelPath.replace(/^\/+|\/+$/g, '')
+  if (!cleanRel || /[\r\n\0]/.test(cleanRel) || cleanRel.split('/').includes('..')) {
+    throw new Error(`Invalid component relative path for override: ${componentRelPath}`)
+  }
+  return `${trimTrailingSlashes(workspaceRoot)}/wrappers/overrides/${cleanRel}`
+}
+
+function isSafeAbsoluteRemotePath(value: string | undefined): value is string {
+  if (!value) return false
+  const trimmed = value.trim()
+  return (
+    trimmed.startsWith('/') &&
+    !/[\r\n\0]/.test(trimmed) &&
+    !trimmed.split('/').includes('..')
+  )
+}
+
+/**
+ * Resolves the remote shared read-only bundles directory:
+ * 1) explicit `remoteCacheRoot/wrappers/bundles`
+ * 2) host-level `<remoteHome>/.phi/wrappers/bundles`
+ * 3) fallback `<workspaceRoot>/wrappers/bundles`
+ */
+export function remoteSharedBundlesRoot(input: {
+  remoteCacheRoot?: string
+  remoteHome?: string
+  workspaceRoot: string
+}): string {
+  if (isSafeAbsoluteRemotePath(input.remoteCacheRoot)) {
+    return `${trimTrailingSlashes(input.remoteCacheRoot.trim())}/wrappers/bundles`
+  }
+  if (isSafeAbsoluteRemotePath(input.remoteHome)) {
+    return `${trimTrailingSlashes(input.remoteHome.trim())}/.phi/wrappers/bundles`
+  }
+  return `${trimTrailingSlashes(input.workspaceRoot)}/wrappers/bundles`
+}
+
 /** All remote paths are POSIX, whatever OS Phi itself runs on. */
 export function remoteRunLayout(input: {
   workspaceRoot: string
   runId: string
   bundleHash: string
   componentRelPath: string
+  /** Optional shared bundles root (defaults to `<workspaceRoot>/wrappers/bundles`). */
+  bundlesRoot?: string
+  /** Optional project-local Copy-on-Write override directory for the component. */
+  overrideComponentDir?: string
 }): RemoteRunLayout {
   const root = trimTrailingSlashes(input.workspaceRoot)
   const runDir = `${root}/wrappers/runs/${input.runId}`
-  const bundleDir = `${root}/wrappers/bundles/${input.bundleHash}`
+  const bundlesBase = input.bundlesRoot
+    ? trimTrailingSlashes(input.bundlesRoot)
+    : `${root}/wrappers/bundles`
+  const bundleDir = `${bundlesBase}/${input.bundleHash}`
+  const componentDir = input.overrideComponentDir
+    ? trimTrailingSlashes(input.overrideComponentDir)
+    : `${bundleDir}/${input.componentRelPath}`
   return {
     runDir,
     bundleDir,
-    componentDir: `${bundleDir}/${input.componentRelPath}`,
+    componentDir,
     paramsFile: `${runDir}/params.json`,
     configFile: `${runDir}/phi_remote.config`,
     workDir: `${runDir}/work`,
@@ -398,7 +447,7 @@ export function buildRemoteLaunchScript(input: {
     shellPathExpr(hpc?.nextflowBin || 'nextflow'),
     ...[
       'run',
-      'wrapper/main.nf',
+      `${layout.componentDir}/wrapper/main.nf`,
       '-params-file',
       layout.paramsFile,
       '-profile',
@@ -411,7 +460,7 @@ export function buildRemoteLaunchScript(input: {
   ].join(' ')
   return buildRemoteConfiguredLaunchScript({
     runDir: layout.runDir,
-    commands: [`cd ${shellQuote(layout.componentDir)}`, nextflow],
+    commands: [nextflow],
     setupCommands: setup
   })
 }

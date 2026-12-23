@@ -319,7 +319,13 @@ export const ChatBubble = memo(function ChatBubble({
       )
     }
     if (message.backgroundJobNotice) {
-      const state = message.backgroundJobNotice.state
+      const notice = message.backgroundJobNotice
+      const state = notice.state
+      const attempts = notice.attemptCount ?? 1
+      const headline =
+        notice.formatSummaryLine?.(attempts) ??
+        notice.summaryLine ??
+        message.content.split('\n', 1)[0]
       return (
         <Button
           size="small"
@@ -328,10 +334,11 @@ export const ChatBubble = memo(function ChatBubble({
           sx={{
             alignSelf: 'flex-start',
             textTransform: 'none',
+            textAlign: 'left',
             ...(state === 'cancelled' ? { color: 'text.secondary' } : {})
           }}
         >
-          {`${message.content.split('\n', 1)[0]} ${chatCopy.viewBackgroundJobs}`}
+          {`${headline} ${chatCopy.viewBackgroundJobs}`}
         </Button>
       )
     }

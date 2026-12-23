@@ -40,6 +40,7 @@ const BUNDLE_ROOTS = ['modules', 'subworkflows', 'workflows', 'images']
 const SKIPPED_DIRS = new Set(['tests', 'work', 'results', '.git', 'node_modules', '__pycache__'])
 const SKIPPED_FILES = new Set(['.DS_Store', 'dag.mmd'])
 const COMPLETE_MARKER = '.phi-bundle-complete'
+const STALE_BUNDLE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 const LOCK_WAIT_MS = 300_000
 const LOCK_POLL_MS = 500
 const LOCK_STALE_SECONDS = 60
@@ -109,6 +110,11 @@ eval { find({ no_chdir => 1, wanted => sub {
   return if $name eq $root;
   my $path = substr($name, length($root) + 1);
   return if $path eq '.phi-bundle-complete';
+  my ($base) = $path =~ m{([^/]+)$};
+  if (defined($base) && ($base eq '.nextflow' || index($base, '.nextflow.') == 0)) {
+    $File::Find::prune = 1 if -d $name;
+    return;
+  }
   my @st = lstat($name);
   if (!@st) { $bad = 1; return; }
   my $kind = $st[2] & S_IFMT;
@@ -141,7 +147,15 @@ function usesTestFixtures(root: string, componentRel: string): boolean {
 
 /** Every file that belongs in the bundle, as sorted POSIX paths relative to `root`. */
 export function collectBundleFiles(root: string): string[] {
-  const files: string[] = []
+  return collectScopedBundleFiles(root, BUNDLE_ROOTS)
+}
+
+/**
+ * Collects runnable wrapper files only under the given relative POSIX directory prefixes
+ * (e.g. a component's minimal dependency closure from `componentBundleScope`).
+ */
+export function collectScopedBundleFiles(root: string, roots: readonly string[]): string[] {
+  const files = new Set<string>()
   const walk = (relDir: string, filesOnlyBelowData = false): void => {
     let entries
     try {
@@ -154,11 +168,15 @@ export function collectBundleFiles(root: string): string[] {
       if (isSkipped(entry.name, entry.isDirectory(), filesOnlyBelowData)) continue
       const rel = relDir ? `${relDir}/${entry.name}` : entry.name
       if (entry.isDirectory()) walk(rel, filesOnlyBelowData)
-      else if (entry.isFile()) files.push(rel)
+      else if (entry.isFile()) files.add(rel)
     }
   }
-  for (const bundleRoot of BUNDLE_ROOTS) walk(bundleRoot)
-  return files.sort()
+  for (const bundleRoot of roots) {
+    const normalized = bundleRoot.replace(/^\/+|\/+$/g, '')
+    if (!normalized || normalized.split('/').includes('..')) continue
+    walk(normalized)
+  }
+  return [...files].sort()
 }
 
 /** 12 hex chars over the file list and contents; timestamps and permissions do not count. */
@@ -357,11 +375,57 @@ export interface RemoteBundle {
   bundleDir: string
 }
 
+const PRUNE_STALE_BUNDLES_PERL = String.raw`
+use strict;
+use warnings;
+use File::Path qw(remove_tree);
+my ($bundles_dir, $keep_hash, $max_age) = @ARGV;
+opendir(my $dh, $bundles_dir) or exit 0;
+my $now = time;
+while (my $entry = readdir($dh)) {
+  next if $entry eq '.' || $entry eq '..' || $entry eq $keep_hash;
+  my $full = "$bundles_dir/$entry";
+  if ($entry =~ /\.corrupt-/) {
+    eval { remove_tree($full) };
+    next;
+  }
+  next unless $entry =~ /^[0-9a-f]{12}$/ && -d $full && !-l $full;
+  next if -e "$full.lock";
+  my $marker = "$full/.phi-bundle-complete";
+  my @st = lstat(-f $marker ? $marker : $full);
+  next unless @st && ($now - $st[9]) > $max_age;
+  eval { remove_tree($full) };
+}
+closedir($dh);
+exit 0;
+`
+
+async function touchBundleAccess(session: RemoteSshSession, bundleDir: string): Promise<void> {
+  await session.exec(`touch ${shellQuote(`${bundleDir}/${COMPLETE_MARKER}`)} 2>/dev/null || true`).catch(() => undefined)
+}
+
+async function pruneStaleBundles(
+  session: RemoteSshSession,
+  bundlesDir: string,
+  keepHash: string
+): Promise<void> {
+  await session
+    .exec(
+      `perl -e ${shellQuote(PRUNE_STALE_BUNDLES_PERL)} -- ${shellQuote(bundlesDir)} ${shellQuote(keepHash)} ${STALE_BUNDLE_MAX_AGE_SECONDS} 2>/dev/null || true`
+    )
+    .catch(() => undefined)
+}
+
 export async function ensureRemoteBundle(
   session: RemoteSshSession,
   input: {
     localRoot: string
     workspaceRoot: string
+    /**
+     * Optional remote shared bundles root (e.g. `/home/user/.phi/wrappers/bundles`).
+     * Defaults to `<workspaceRoot>/wrappers/bundles` when omitted.
+     */
+    bundlesRoot?: string
     /**
      * Directories (relative to the bundle root) whose files this run reads. Only these are
      * re-hashed when checking a bundle, instead of every file: on cluster shared storage a
@@ -369,6 +433,11 @@ export async function ensureRemoteBundle(
      * always checked in full, and a fresh upload is checked against the archive digest.
      */
     verifyScope?: string[]
+    /**
+     * When true and `verifyScope` is non-empty, only files inside `verifyScope` (the minimal
+     * dependency closure) are hashed, archived, and synced instead of the entire wrapper tree.
+     */
+    minimalClosure?: boolean
     signal?: AbortSignal
     transferCoordinator?: FileTransferCoordinator
     transferHostKey?: string
@@ -383,14 +452,20 @@ export async function ensureRemoteBundle(
   const scope = (input.verifyScope ?? []).filter(
     (prefix) => prefix !== '' && !prefix.startsWith('/') && !prefix.split('/').includes('..')
   )
-  const files = collectBundleFiles(input.localRoot)
+  const files =
+    input.minimalClosure && scope.length > 0
+      ? collectScopedBundleFiles(input.localRoot, scope)
+      : collectBundleFiles(input.localRoot)
   if (files.length === 0) throw new Error(`没有可上传的 wrapper 源码: ${input.localRoot}`)
   const manifest = bundleSnapshot(input.localRoot, files)
   const { hash } = manifest
-  const bundlesDir = `${input.workspaceRoot.replace(/\/+$/, '')}/wrappers/bundles`
+  const bundlesDir = input.bundlesRoot
+    ? input.bundlesRoot.replace(/\/+$/, '')
+    : `${input.workspaceRoot.replace(/\/+$/, '')}/wrappers/bundles`
   const bundleDir = `${bundlesDir}/${hash}`
   const bundle = { hash, bundleDir }
   if ((await verifyRemoteBundle(session, bundleDir, hash, manifest.digest, scope)) === 'valid') {
+    await touchBundleAccess(session, bundleDir)
     return bundle
   }
 
@@ -517,14 +592,21 @@ export async function ensureRemoteBundle(
       [
         'set -e',
         `test ! -e ${shellQuote(corrupt)} && test ! -L ${shellQuote(corrupt)}`,
-        `if [ -e ${shellQuote(bundleDir)} ] || [ -L ${shellQuote(bundleDir)} ]; then mv ${shellQuote(bundleDir)} ${shellQuote(corrupt)}; fi`,
-        `mv ${shellQuote(partial)} ${shellQuote(bundleDir)}`
+        'moved_old=0',
+        `if [ -e ${shellQuote(bundleDir)} ] || [ -L ${shellQuote(bundleDir)} ]; then mv ${shellQuote(bundleDir)} ${shellQuote(corrupt)}; moved_old=1; fi`,
+        `if ! mv ${shellQuote(partial)} ${shellQuote(bundleDir)}; then`,
+        `  if [ "$moved_old" = "1" ]; then mv ${shellQuote(corrupt)} ${shellQuote(bundleDir)} 2>/dev/null || true; fi`,
+        '  exit 1',
+        'fi',
+        `if [ "$moved_old" = "1" ]; then rm -rf ${shellQuote(corrupt)}; fi`
       ].join('\n'),
       '远程发布 Wrapper bundle 失败'
     )
     if ((await verifyRemoteBundle(session, bundleDir, hash, manifest.digest, scope)) !== 'valid') {
       throw new Error('远程 Wrapper bundle 发布后校验失败')
     }
+    // Best-effort cleanup of leftover `.corrupt-*` and >30-day unused bundles.
+    await pruneStaleBundles(session, bundlesDir, hash)
   } finally {
     clearInterval(heartbeat)
     if (tmp) rmSync(tmp, { recursive: true, force: true })

@@ -283,7 +283,18 @@ export interface ChatMessage {
   errorSource?: 'assistant-request'
   /** The failed assistant message timestamp, used to identify the exact retried attempt. */
   assistantMessageTimestamp?: number
-  backgroundJobNotice?: { state: 'completed' | 'failed' | 'cancelled' }
+  backgroundJobNotice?: {
+    state: 'completed' | 'failed' | 'cancelled'
+    wrapperId?: string
+    profile?: string
+    exitCode?: number
+    /** Compact single-line diagnostic summary (supports retry count folding). */
+    summaryLine?: string
+    /** Formats the summary line when consecutive retries of the same wrapper are collapsed. */
+    formatSummaryLine?: (attemptCount: number) => string
+    /** Number of consecutive notices for the same wrapper collapsed into this item. */
+    attemptCount?: number
+  }
   shellJob?: import('./features/chat/lib/chatShellTimeline').ChatShellJob
   /** Stable identifier of an app-generated notice; the title is localized from it at render time. */
   noticeKind?: ChatNoticeKind

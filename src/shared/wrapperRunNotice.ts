@@ -15,6 +15,8 @@ export interface WrapperRunFinishedEvent {
   type: 'wrapper_run_finished'
   wrapperRunId: string
   wrapperId: string
+  /** Execution profile used for the run (e.g. singularity, docker, conda). */
+  profile?: string
   state: WrapperRunEndState
   exitCode?: number
   outDir: string
@@ -22,10 +24,100 @@ export interface WrapperRunFinishedEvent {
   missingOutputs?: string[]
   /** Concise human-readable diagnosis when a run failed with a classified blocker. */
   failureSummary?: string
+  /** Extracted single-line root cause prioritized ahead of generic Nextflow tail lines. */
+  rootCause?: string
   /** Host-verified research QC verdict, when the run was QC-gated and verified locally. */
   researchQc?: WrapperResearchQc
   /** Set when the wrapper declared research QC, even if no local verification happened. */
   researchQcExpected?: true
+}
+
+const GENERIC_NEXTFLOW_NOISE_PATTERNS = [
+  /^Tip:\s/i,
+  /^--\s*Check\s+['"]?\.nextflow\.log/i,
+  /^WARN:\s*Got an interrupted exception/i,
+  /^\|?\s*java\.lang\.InterruptedException/i,
+  /^Command exit status:/i,
+  /^Command output:/i,
+  /^Command error:/i,
+  /^Work dir:/i,
+  /^\(empty\)$/i,
+  /^[-=]{3,}$/
+]
+
+const HIGH_SIGNAL_FAILURE_PATTERNS = [
+  /Missing output file\(s\)/i,
+  /WARNING:.*nothing to do/i,
+  /OutOfMemoryError|Cannot allocate memory|\bOOM\b|exit status 137/i,
+  /PackagesNotFoundError|LibMambaUnsatisfiableError|Could not solve for environment/i,
+  /Unable to find image|manifest unknown|pull access denied|FATAL:/i,
+  /No such file or directory|Permission denied|command not found/i,
+  /^ERROR\s*[:~]/i,
+  /^Caused by:/i,
+  /Error executing process/i
+]
+
+/**
+ * Extracts a concise, high-signal single-line root cause from diagnostic text,
+ * skipping generic Nextflow tail tips and interrupted-agent noise.
+ */
+export function extractWrapperFailureRootCause(text: string | undefined): string | undefined {
+  if (!text) return undefined
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !GENERIC_NEXTFLOW_NOISE_PATTERNS.some((re) => re.test(line)))
+  if (lines.length === 0) return undefined
+  const prioritized =
+    lines.find((line) => HIGH_SIGNAL_FAILURE_PATTERNS.some((re) => re.test(line))) ?? lines[0]
+  return prioritized.length > 120 ? `${prioritized.slice(0, 117)}...` : prioritized
+}
+
+/** Formats a compact single-line summary for chat notice buttons, with optional retry folding. */
+export function formatWrapperNoticeSummaryLine(
+  event: WrapperRunFinishedEvent,
+  language: UiLanguage = 'zh-CN',
+  attemptCount = 1
+): string {
+  const wrapper = event.wrapperId
+  const profileTag = event.profile ? ` (${event.profile})` : ''
+  const cause =
+    event.rootCause ??
+    event.failureSummary ??
+    (event.missingOutputs?.length
+      ? language === 'en'
+        ? `missing ${event.missingOutputs.join(', ')}`
+        : `缺少输出 ${event.missingOutputs.join('、')}`
+      : undefined)
+  if (event.state === 'failed') {
+    if (attemptCount > 1) {
+      const latestParts = [
+        event.profile,
+        event.exitCode !== undefined ? `exit ${event.exitCode}` : undefined
+      ].filter(Boolean)
+      const latestStr = latestParts.length > 0 ? latestParts.join(' · ') : undefined
+      if (language === 'en') {
+        const meta = latestStr ? `${attemptCount} attempts · latest: ${latestStr}` : `${attemptCount} attempts`
+        return cause ? `${wrapper} failed (${meta}): ${cause}` : `${wrapper} failed (${meta})`
+      }
+      const meta = latestStr ? `已尝试 ${attemptCount} 次 · 最近：${latestStr}` : `已尝试 ${attemptCount} 次`
+      return cause ? `${wrapper} 运行失败（${meta}）：${cause}` : `${wrapper} 运行失败（${meta}）`
+    }
+    if (language === 'en') {
+      const detail = cause ?? (event.exitCode !== undefined ? `exit ${event.exitCode}` : undefined)
+      return detail ? `${wrapper}${profileTag} failed: ${detail}` : `${wrapper}${profileTag} failed`
+    }
+    const detail = cause ?? (event.exitCode !== undefined ? `退出码 ${event.exitCode}` : undefined)
+    return detail ? `${wrapper}${profileTag} 运行失败：${detail}` : `${wrapper}${profileTag} 运行失败`
+  }
+  if (event.state === 'cancelled') {
+    return language === 'en'
+      ? `${wrapper}${profileTag} cancelled`
+      : `${wrapper}${profileTag} 运行已取消`
+  }
+  return language === 'en'
+    ? `${wrapper}${profileTag} completed`
+    : `${wrapper}${profileTag} 运行已完成`
 }
 
 export function isWrapperRunEndState(state: WrapperRun['state']): state is WrapperRunEndState {
@@ -51,10 +143,19 @@ export function buildWrapperRunFinishedEvent(
   run: WrapperRun,
   status: { elapsedSeconds: number; missingOutputs?: string[] }
 ): WrapperRunFinishedEvent {
+  const rootCause =
+    run.state === 'failed'
+      ? (run.failureGuidance?.summary ??
+        extractWrapperFailureRootCause(run.environmentError) ??
+        (status.missingOutputs && status.missingOutputs.length > 0
+          ? undefined
+          : extractWrapperFailureRootCause(run.launchDiagnostic)))
+      : undefined
   return {
     type: 'wrapper_run_finished',
     wrapperRunId: run.runId,
     wrapperId: run.wrapper.canonicalId,
+    ...(run.profile ? { profile: run.profile } : {}),
     state: run.state as WrapperRunEndState,
     ...(run.exitCode !== undefined ? { exitCode: run.exitCode } : {}),
     outDir: run.outDir,
@@ -65,6 +166,7 @@ export function buildWrapperRunFinishedEvent(
     ...(run.state === 'failed' && run.failureGuidance?.summary
       ? { failureSummary: run.failureGuidance.summary }
       : {}),
+    ...(rootCause ? { rootCause } : {}),
     ...(run.researchQc ? { researchQc: run.researchQc } : {}),
     ...(run.researchQcExpected ? { researchQcExpected: true } : {})
   }

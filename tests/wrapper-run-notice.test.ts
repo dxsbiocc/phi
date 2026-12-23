@@ -4,10 +4,13 @@ import test from 'node:test'
 import { deliverWrapperRunFinished } from '../src/main/agent/wrappers/composition/job-notify'
 import {
   buildWrapperRunFinishedEvent,
+  extractWrapperFailureRootCause,
+  formatWrapperNoticeSummaryLine,
   formatWrapperRunDuration,
   wrapperRunNotice,
   type WrapperRunFinishedEvent
 } from '../src/shared/wrapperRunNotice'
+import { collapseRepeatedWrapperNotices } from '../src/renderer/src/lib/chatRenderGroups'
 import type { WrapperRun } from '../src/shared/wrapperTypes'
 
 function run(overrides: Partial<WrapperRun> = {}): WrapperRun {
@@ -52,6 +55,7 @@ test('the finished event carries what a reader needs and nothing bulky', () => {
     type: 'wrapper_run_finished',
     wrapperRunId: 'wrun_abc',
     wrapperId: 'nf-core/modules/fastqc',
+    profile: 'docker',
     state: 'completed',
     exitCode: 0,
     outDir: '/data/qc',
@@ -280,4 +284,86 @@ test('failed runs with failureGuidance include concise human-readable failureSum
   assert.equal(event.failureSummary, '内存不足导致任务被系统中止（OOM）。')
   assert.match(wrapperRunNotice(event, 'zh-CN').body, /内存不足导致任务被系统中止/)
   assert.match(wrapperRunNotice(event, 'en').body, /内存不足导致任务被系统中止/)
+})
+
+test('extractWrapperFailureRootCause skips generic Nextflow tips and surfaces real tool errors', () => {
+  const diagnostic = [
+    'Tip: view the complete command output by changing to the process work dir',
+    "-- Check '.nextflow.log' file for details",
+    'WARN: Got an interrupted exception while taking agent result',
+    '| java.lang.InterruptedException',
+    'Missing output file(s) `*.log.txt` expected by process `DIANN`'
+  ].join('\n')
+  assert.equal(
+    extractWrapperFailureRootCause(diagnostic),
+    'Missing output file(s) `*.log.txt` expected by process `DIANN`'
+  )
+})
+
+test('formatWrapperNoticeSummaryLine formats single and collapsed retry failure summaries', () => {
+  const event = buildWrapperRunFinishedEvent(
+    run({
+      state: 'failed',
+      exitCode: 1,
+      profile: 'singularity',
+      launchDiagnostic:
+        'Tip: view the complete command output\nWARNING: no spectral library provided, FASTA digest not enabled: nothing to do'
+    }),
+    { elapsedSeconds: 20 }
+  )
+  assert.equal(event.profile, 'singularity')
+  assert.match(
+    formatWrapperNoticeSummaryLine(event, 'zh-CN', 1),
+    /nf-core\/modules\/fastqc \(singularity\) 运行失败：WARNING: no spectral library provided/
+  )
+  assert.match(
+    formatWrapperNoticeSummaryLine(event, 'zh-CN', 3),
+    /nf-core\/modules\/fastqc 运行失败（已尝试 3 次 · 最近：singularity · exit 1）/
+  )
+  assert.match(
+    formatWrapperNoticeSummaryLine(event, 'en', 3),
+    /nf-core\/modules\/fastqc failed \(3 attempts · latest: singularity · exit 1\)/
+  )
+})
+
+test('collapseRepeatedWrapperNotices folds consecutive failures of the same wrapper', () => {
+  const mkNotice = (id: string, wrapperId: string, profile: string) => ({
+    id,
+    role: 'warning' as const,
+    content: 'Wrapper 运行失败',
+    backgroundJobNotice: {
+      state: 'failed' as const,
+      wrapperId,
+      profile,
+      exitCode: 1
+    }
+  })
+  const collapsed = collapseRepeatedWrapperNotices([
+    mkNotice('n1', 'nf-core/modules/diann', 'singularity'),
+    mkNotice('n2', 'nf-core/modules/diann', 'singularity'),
+    mkNotice('n3', 'nf-core/modules/diann', 'docker'),
+    mkNotice('n4', 'nf-core/modules/star/align', 'singularity')
+  ])
+  assert.equal(collapsed.length, 2)
+  assert.equal(collapsed[0]?.id, 'n3')
+  assert.equal(collapsed[0]?.backgroundJobNotice?.attemptCount, 3)
+  assert.equal(collapsed[0]?.backgroundJobNotice?.profile, 'docker')
+  assert.equal(collapsed[1]?.id, 'n4')
+  assert.equal(collapsed[1]?.backgroundJobNotice?.attemptCount, undefined)
+})
+
+test('missingOutputs localizes in formatWrapperNoticeSummaryLine without leaking English rootCause', () => {
+  const event = buildWrapperRunFinishedEvent(
+    run({ state: 'failed', exitCode: 0, profile: 'singularity' }),
+    { elapsedSeconds: 18, missingOutputs: ['*.log.txt'] }
+  )
+  assert.equal(event.rootCause, undefined)
+  assert.match(
+    formatWrapperNoticeSummaryLine(event, 'zh-CN', 1),
+    /缺少输出 \*\.log\.txt/
+  )
+  assert.match(
+    formatWrapperNoticeSummaryLine(event, 'en', 1),
+    /missing \*\.log\.txt/
+  )
 })

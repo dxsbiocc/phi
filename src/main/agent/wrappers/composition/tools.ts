@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 import type { PhiTool, PhiToolResult } from '../../engine/types'
 
@@ -136,7 +138,7 @@ export function buildWrapperCompositionInspectTool(
     loadMode: 'essential',
     label: 'Inspect Wrapper',
     description:
-      'Get the params/outputs contract and default run parameters for one wrapper by id (from wrapper_search), so you know what to override before calling wrapper_run.',
+      'Get the params/outputs contract, default run parameters, and optional structured USAGE.md guide (modes, built-in flags, common pitfalls) for one wrapper by id (from wrapper_search), so you know what to override before calling wrapper_run.',
     site: 'host',
     parameters: {
       type: 'object',
@@ -169,10 +171,15 @@ export function inspectWrapperCompositionCatalog(
     return { content: [{ type: 'text', text: `Wrapper not found: ${id}` }], isError: true }
   }
   const defaultParams = wrapperRunDefaults(entry)
+  const usagePath = join(entry.wrapperDir, 'USAGE.md')
+  const usage = existsSync(usagePath) ? readFileSync(usagePath, 'utf8').trim() || undefined : undefined
+  const payload = usage
+    ? { ...entry.manifest, defaultParams, usage }
+    : { ...entry.manifest, defaultParams }
 
   return {
-    content: [{ type: 'text', text: JSON.stringify({ ...entry.manifest, defaultParams }) }],
-    details: { kind: 'wrapper_manifest', manifest: entry.manifest, defaultParams }
+    content: [{ type: 'text', text: JSON.stringify(payload) }],
+    details: { kind: 'wrapper_manifest', manifest: entry.manifest, defaultParams, ...(usage ? { usage } : {}) }
   }
 }
 

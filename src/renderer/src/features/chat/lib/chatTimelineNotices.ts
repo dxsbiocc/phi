@@ -1,5 +1,6 @@
 import { agentRunNotice, type AgentRunFinishedEvent } from '../../../../../shared/agentRunNotice'
 import {
+  formatWrapperNoticeSummaryLine,
   wrapperRunNotice,
   type WrapperRunFinishedEvent
 } from '../../../../../shared/wrapperRunNotice'
@@ -476,7 +477,17 @@ export function chatItemFromPhiTimelineEvent(event: {
         const notice = wrapperRunNotice(finished, getUiLanguage())
         return `${notice.title}\n${notice.body}`
       },
-      backgroundJobNotice: { state: finished.state },
+      backgroundJobNotice: {
+        state: finished.state,
+        wrapperId: finished.wrapperId,
+        ...(finished.profile ? { profile: finished.profile } : {}),
+        ...(finished.exitCode !== undefined ? { exitCode: finished.exitCode } : {}),
+        get summaryLine() {
+          return formatWrapperNoticeSummaryLine(finished, getUiLanguage(), 1)
+        },
+        formatSummaryLine: (attemptCount: number) =>
+          formatWrapperNoticeSummaryLine(finished, getUiLanguage(), attemptCount)
+      },
       ...createdAtField(event.createdAt)
     }
   }

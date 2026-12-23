@@ -490,3 +490,103 @@ test('a run bundle scope includes nested dependencies without duplicate child sc
     tree.cleanup()
   }
 })
+
+test('minimalClosure ships only scoped dependencies into shared bundlesRoot and ignores .nextflow artifacts', async () => {
+  const src = makeTree(TREE)
+  const remote = mkdtempSync(join(tmpdir(), 'phi-bundle-shared-'))
+  const sharedBundles = join(remote, 'shared-cache/wrappers/bundles')
+  try {
+    const session = createLocalShellSession()
+    const first = await ensureRemoteBundle(session, {
+      localRoot: src.root,
+      workspaceRoot: join(remote, 'project-a'),
+      bundlesRoot: sharedBundles,
+      verifyScope: ['modules/nf-core/fastqc'],
+      minimalClosure: true
+    })
+    assert.equal(first.bundleDir, `${sharedBundles}/${first.hash}`)
+    assert.equal(existsSync(join(first.bundleDir, 'modules/nf-core/fastqc/main.nf')), true)
+    assert.equal(existsSync(join(first.bundleDir, 'subworkflows/nf-core/x/main.nf')), false)
+    assert.equal(existsSync(join(remote, 'project-a/wrappers/bundles')), false)
+
+    // Nextflow runtime artifacts (.nextflow/ and .nextflow.log) must not invalidate a bundle.
+    mkdirSync(join(first.bundleDir, 'modules/nf-core/fastqc/.nextflow/cache'), { recursive: true })
+    writeFileSync(join(first.bundleDir, 'modules/nf-core/fastqc/.nextflow.log'), 'log\n')
+    const second = await ensureRemoteBundle(session, {
+      localRoot: src.root,
+      workspaceRoot: join(remote, 'project-b'),
+      bundlesRoot: sharedBundles,
+      verifyScope: ['modules/nf-core/fastqc'],
+      minimalClosure: true
+    })
+    assert.equal(second.bundleDir, first.bundleDir)
+    assert.equal(session.uploads.length, 1, 'runtime .nextflow artifacts must not force re-upload')
+  } finally {
+    src.cleanup()
+    rmSync(remote, { recursive: true, force: true })
+  }
+})
+
+test('repairing a damaged bundle cleans up .corrupt-* directories immediately', async () => {
+  const src = makeTree(TREE)
+  const remote = mkdtempSync(join(tmpdir(), 'phi-bundle-corrupt-'))
+  try {
+    const session = createLocalShellSession()
+    const first = await ensureRemoteBundle(session, {
+      localRoot: src.root,
+      workspaceRoot: remote,
+      verifyScope: ['modules/nf-core/fastqc'],
+      minimalClosure: true
+    })
+    writeFileSync(join(first.bundleDir, 'modules/nf-core/fastqc/main.nf'), 'TAMPERED')
+    await ensureRemoteBundle(session, {
+      localRoot: src.root,
+      workspaceRoot: remote,
+      verifyScope: ['modules/nf-core/fastqc'],
+      minimalClosure: true
+    })
+    const entries = readdirSync(join(remote, 'wrappers/bundles'))
+    assert.equal(
+      entries.some((name) => name.includes('.corrupt-')),
+      false,
+      `expected no leftover .corrupt-* dirs, got: ${entries.join(', ')}`
+    )
+  } finally {
+    src.cleanup()
+    rmSync(remote, { recursive: true, force: true })
+  }
+})
+
+test('publishing a new bundle prunes >30-day unused bundles while preserving locked or fresh ones', async () => {
+  const src = makeTree(TREE)
+  const remote = mkdtempSync(join(tmpdir(), 'phi-bundle-gc-'))
+  const bundlesDir = join(remote, 'wrappers/bundles')
+  try {
+    // Seed an old unlocked bundle (>30 days), an old locked bundle, and a fresh bundle.
+    const staleDir = join(bundlesDir, 'aaaaaaaaaaaa')
+    const lockedStaleDir = join(bundlesDir, 'bbbbbbbbbbbb')
+    const freshDir = join(bundlesDir, 'cccccccccccc')
+    for (const dir of [staleDir, lockedStaleDir, freshDir]) {
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, '.phi-bundle-complete'), '{}\n')
+    }
+    mkdirSync(`${lockedStaleDir}.lock`, { recursive: true })
+    const fortyDaysAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000)
+    utimesSync(join(staleDir, '.phi-bundle-complete'), fortyDaysAgo, fortyDaysAgo)
+    utimesSync(join(lockedStaleDir, '.phi-bundle-complete'), fortyDaysAgo, fortyDaysAgo)
+
+    const session = createLocalShellSession()
+    await ensureRemoteBundle(session, {
+      localRoot: src.root,
+      workspaceRoot: remote,
+      verifyScope: ['modules/nf-core/fastqc'],
+      minimalClosure: true
+    })
+    assert.equal(existsSync(staleDir), false, 'stale unlocked bundle should be pruned')
+    assert.equal(existsSync(lockedStaleDir), true, 'stale locked bundle must not be pruned')
+    assert.equal(existsSync(freshDir), true, 'fresh bundle must not be pruned')
+  } finally {
+    src.cleanup()
+    rmSync(remote, { recursive: true, force: true })
+  }
+})

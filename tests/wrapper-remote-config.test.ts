@@ -13,9 +13,12 @@ import {
   buildRemoteNextflowConfig,
   computeRemoteHostResourceLimits,
   parseRemotePreflightHostResources,
+  remoteOverrideComponentDir,
   remoteRunLayout,
+  remoteSharedBundlesRoot,
   stripRemotePreflightMachineLines
 } from '../src/main/agent/wrappers/composition/remote-config'
+import { extractWrapperFailureDiagnostic } from '../src/main/agent/wrappers/remote-runtime-guidance'
 import { controllerFor } from '../src/main/agent/wrappers/composition/remote-controller'
 
 test('slurm settings become process and executor config', () => {
@@ -79,6 +82,59 @@ test('remoteRunLayout tolerates a trailing slash on the workspace root', () => {
   assert.equal(layout.runDir, '/data/lab/.phi/wrappers/runs/r')
 })
 
+test('remoteSharedBundlesRoot and remoteOverrideComponentDir enforce safe paths and precedence', () => {
+  assert.equal(
+    remoteSharedBundlesRoot({
+      remoteCacheRoot: '/shared/cache',
+      remoteHome: '/home/user',
+      workspaceRoot: '/data/proj'
+    }),
+    '/shared/cache/wrappers/bundles'
+  )
+  assert.equal(
+    remoteSharedBundlesRoot({
+      remoteCacheRoot: '../unsafe',
+      remoteHome: '/home/user',
+      workspaceRoot: '/data/proj'
+    }),
+    '/home/user/.phi/wrappers/bundles'
+  )
+  assert.equal(
+    remoteSharedBundlesRoot({
+      remoteHome: '/home/user\nMOTD',
+      workspaceRoot: '/data/proj'
+    }),
+    '/data/proj/wrappers/bundles'
+  )
+  assert.equal(
+    remoteOverrideComponentDir('/data/proj', 'modules/nf-core/diann'),
+    '/data/proj/wrappers/overrides/modules/nf-core/diann'
+  )
+  assert.throws(() => remoteOverrideComponentDir('/data/proj', '../escape'))
+})
+
+test('extractWrapperFailureDiagnostic ignores (empty) and Nextflow Tip noise to surface real causes', () => {
+  const diannLog = [
+    'ERROR ~ Error executing process > DIANN',
+    'Caused by:',
+    '  Missing output file(s) `*.log.txt` expected by process `DIANN`',
+    'Command output:',
+    '  WARNING: no spectral library provided, FASTA digest not enabled: nothing to do',
+    'Command error:',
+    '  (empty)',
+    'Work dir:',
+    '  /data/work/ab/cd',
+    'Tip: view the complete command output by changing to the process work dir',
+    "-- Check '.nextflow.log' file for details",
+    'WARN: Got an interrupted exception while taking agent result',
+    '| java.lang.InterruptedException'
+  ].join('\n')
+  const diag = extractWrapperFailureDiagnostic(diannLog)
+  assert.ok(diag)
+  assert.match(diag, /Missing output file\(s\) `\*\.log\.txt`/)
+  assert.doesNotMatch(diag, /Tip:|InterruptedException|\(empty\)/)
+})
+
 const LAYOUT = remoteRunLayout({
   workspaceRoot: '/w',
   runId: 'r1',
@@ -86,10 +142,14 @@ const LAYOUT = remoteRunLayout({
   componentRelPath: 'modules/nf-core/fastqc'
 })
 
-test('launch script runs nextflow from the component dir with the run files and profile', () => {
+test('launch script runs nextflow from runDir against the absolute component main.nf', () => {
   const script = buildRemoteLaunchScript({ layout: LAYOUT, profile: 'singularity', hpc: undefined })
-  assert.match(script, /cd '\/w\/wrappers\/bundles\/h1\/modules\/nf-core\/fastqc'/)
-  assert.match(script, /'nextflow' 'run' 'wrapper\/main\.nf'/)
+  assert.match(script, /cd '\/w\/wrappers\/runs\/r1'/)
+  assert.doesNotMatch(script, /cd '\/w\/wrappers\/bundles\//)
+  assert.match(
+    script,
+    /'nextflow' 'run' '\/w\/wrappers\/bundles\/h1\/modules\/nf-core\/fastqc\/wrapper\/main\.nf'/
+  )
   assert.match(script, /'-params-file' '\/w\/wrappers\/runs\/r1\/params\.json'/)
   assert.match(script, /'-profile' 'singularity'/)
   assert.match(script, /'-c' '\/w\/wrappers\/runs\/r1\/phi_remote\.config'/)

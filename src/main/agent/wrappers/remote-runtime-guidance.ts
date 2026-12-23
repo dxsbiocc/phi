@@ -111,6 +111,19 @@ function trimDiagnostic(text: string, maxChars: number): string {
   return `${clean.slice(0, maxChars - 1).trimEnd()}…`
 }
 
+const DIAGNOSTIC_NOISE_PATTERNS = [
+  /^Run 'docker run --help'/i,
+  /^\(empty\)$/i,
+  /^Tip:\s/i,
+  /^--\s*Check\s+['"]?\.nextflow\.log/i,
+  /^WARN:\s*Got an interrupted exception/i,
+  /^\|?\s*java\.lang\.InterruptedException/i
+]
+
+function isDiagnosticNoise(line: string): boolean {
+  return DIAGNOSTIC_NOISE_PATTERNS.some((re) => re.test(line))
+}
+
 /**
  * Extracts a concise, user-readable failure reason from `nextflow.log` so the
  * Background Jobs detail panel shows why a Wrapper failed instead of only `exit -1`.
@@ -124,13 +137,28 @@ export function extractWrapperFailureDiagnostic(
   if (!normalized) return undefined
 
   const commandErrorMatch =
-    /Command error:\s*\n([\s\S]*?)(?:\n\s*\nWork dir:|\n\s*Tip:|\n\s*-- Check|$)/i.exec(normalized)
+    /Command error:\s*\n([\s\S]*?)(?:\n\s*\nWork dir:|\n\s*Work dir:|\n\s*Tip:|\n\s*-- Check|$)/i.exec(
+      normalized
+    )
   if (commandErrorMatch?.[1]?.trim()) {
     const errorLines = commandErrorMatch[1]
       .split('\n')
       .map((line) => line.trim())
-      .filter((line) => line.length > 0 && !/^Run 'docker run --help'/i.test(line))
+      .filter((line) => line.length > 0 && !isDiagnosticNoise(line))
     if (errorLines.length > 0) return trimDiagnostic(errorLines.join('\n'), maxChars)
+  }
+
+  const causedByMatch =
+    /Caused by:\s*\n?([\s\S]*?)(?:\n\s*Command executed:|\n\s*Command exit status:|\n\s*Work dir:|\n\s*Tip:|\n\s*-- Check|$)/i.exec(
+      normalized
+    )
+  if (causedByMatch?.[1]?.trim()) {
+    const causeLines = causedByMatch[1]
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !isDiagnosticNoise(line))
+      .slice(0, 4)
+    if (causeLines.length > 0) return trimDiagnostic(causeLines.join('\n'), maxChars)
   }
 
   const nextflowErrorIndex = normalized.lastIndexOf('ERROR ~')
@@ -139,18 +167,31 @@ export function extractWrapperFailureDiagnostic(
       .slice(nextflowErrorIndex)
       .split('\n')
       .map((line) => line.trim())
-      .filter(
-        (line) =>
-          line.length > 0 && !/^Tip:/i.test(line) && !/^-- Check '\.nextflow\.log'/i.test(line)
-      )
+      .filter((line) => line.length > 0 && !isDiagnosticNoise(line))
       .slice(0, 6)
     if (lines.length > 0) return trimDiagnostic(lines.join('\n'), maxChars)
+  }
+
+  const commandOutputMatch =
+    /Command output:\s*\n([\s\S]*?)(?:\n\s*Command error:|\n\s*Work dir:|\n\s*Tip:|\n\s*-- Check|$)/i.exec(
+      normalized
+    )
+  if (commandOutputMatch?.[1]?.trim()) {
+    const outputLines = commandOutputMatch[1]
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !isDiagnosticNoise(line))
+    const highSignal = outputLines.filter((line) =>
+      /WARNING:|ERROR:|FATAL:|Missing output|nothing to do|OutOfMemory|No such file/i.test(line)
+    )
+    const picked = (highSignal.length > 0 ? highSignal : outputLines.slice(-4)).slice(0, 4)
+    if (picked.length > 0) return trimDiagnostic(picked.join('\n'), maxChars)
   }
 
   const tailLines = normalized
     .split('\n')
     .map((line) => line.trim())
-    .filter(Boolean)
+    .filter((line) => line.length > 0 && !isDiagnosticNoise(line))
     .slice(-4)
   return tailLines.length > 0 ? trimDiagnostic(tailLines.join('\n'), maxChars) : undefined
 }
