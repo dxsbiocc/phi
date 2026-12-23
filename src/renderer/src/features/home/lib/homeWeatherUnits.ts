@@ -41,16 +41,24 @@ export function extractRegionFromLocale(locale: string | undefined): string | un
   return match ? match[1].toUpperCase() : undefined
 }
 
+let cachedSystemLocale: string | undefined | null = null
+let cachedSystemTimeZone: string | undefined | null = null
+
 export function detectSystemLocale(): string | undefined {
+  if (cachedSystemLocale !== null) return cachedSystemLocale
   if (typeof navigator !== 'undefined') {
     const primary = navigator.languages?.[0] || navigator.language
-    if (primary) return primary
+    if (primary) {
+      cachedSystemLocale = primary
+      return primary
+    }
   }
   try {
-    return Intl.DateTimeFormat().resolvedOptions().locale
+    cachedSystemLocale = Intl.DateTimeFormat().resolvedOptions().locale
   } catch {
-    return undefined
+    cachedSystemLocale = undefined
   }
+  return cachedSystemLocale
 }
 
 const FAHRENHEIT_TIMEZONE_PREFIXES = [
@@ -101,12 +109,14 @@ export function isFahrenheitTimeZone(timeZone: string | undefined): boolean {
 }
 
 export function detectSystemTimeZone(): string | undefined {
+  if (cachedSystemTimeZone !== null) return cachedSystemTimeZone
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
-    return typeof tz === 'string' && tz.trim() ? tz.trim() : undefined
+    cachedSystemTimeZone = typeof tz === 'string' && tz.trim() ? tz.trim() : undefined
   } catch {
-    return undefined
+    cachedSystemTimeZone = undefined
   }
+  return cachedSystemTimeZone
 }
 
 function normalizeCountryCode(code: string | undefined): string | undefined {

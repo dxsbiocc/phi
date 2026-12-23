@@ -296,42 +296,21 @@ function sampleSkyKeyframes(keys: readonly SkyKeyframe[], hour: number): SkyKeyf
   }
 }
 
-type OrbArcColors = Pick<
-  CelestialPalette,
-  | 'arcTrackStroke'
-  | 'arcActiveStroke'
-  | 'orbCore'
-  | 'orbCoreInner'
-  | 'orbHalo'
-  | 'orbCorona'
-  | 'orbRim'
-  | 'horizonDot'
->
+type ArcAccentColors = Pick<CelestialPalette, 'arcTrackStroke' | 'arcActiveStroke' | 'horizonDot'>
 
-function resolveSunOrbColors(warmth: number, cloudDim: number, darkTheme: boolean): OrbArcColors {
-  const isWarm = warmth > 0.55
-  const warmRgb: Rgb = isWarm ? [255, 156, 86] : [255, 214, 112]
+function resolveSunArcColors(warmth: number, darkTheme: boolean): ArcAccentColors {
+  const warmRgb: Rgb = warmth > 0.55 ? [255, 156, 86] : [255, 214, 112]
   return {
     arcTrackStroke: darkTheme ? 'rgba(255, 255, 255, 0.16)' : 'rgba(51, 65, 85, 0.14)',
     arcActiveStroke: darkTheme ? rgbaCss(warmRgb, 0.58) : 'rgba(217, 119, 6, 0.42)',
-    orbCore: isWarm ? '#ffc480' : '#fff1bc',
-    orbCoreInner: '#fffef4',
-    orbHalo: rgbaCss(warmRgb, 0.54 * cloudDim),
-    orbCorona: rgbaCss(warmRgb, 0.28 * cloudDim),
-    orbRim: isWarm ? '#ff8c42' : '#f5b942',
     horizonDot: rgbaCss(warmRgb, darkTheme ? 0.58 : 0.48)
   }
 }
 
-function resolveMoonOrbColors(cloudDim: number, darkTheme: boolean): OrbArcColors {
+function resolveMoonArcColors(darkTheme: boolean): ArcAccentColors {
   return {
     arcTrackStroke: darkTheme ? 'rgba(255, 255, 255, 0.16)' : 'rgba(51, 65, 85, 0.14)',
     arcActiveStroke: darkTheme ? 'rgba(205, 222, 255, 0.5)' : 'rgba(79, 70, 229, 0.36)',
-    orbCore: darkTheme ? '#e9eef7' : '#475569',
-    orbCoreInner: darkTheme ? '#ffffff' : '#94a3b8',
-    orbHalo: rgbaCss([205, 222, 255], (darkTheme ? 0.38 : 0.24) * cloudDim),
-    orbCorona: rgbaCss([165, 195, 255], (darkTheme ? 0.18 : 0.14) * cloudDim),
-    orbRim: darkTheme ? '#a9b8d0' : '#334155',
     horizonDot: darkTheme ? 'rgba(186, 206, 255, 0.46)' : 'rgba(79, 70, 229, 0.4)'
   }
 }
@@ -369,24 +348,18 @@ export function buildContinuousCelestialPalette(
   const isSun = state.body === 'sun'
   const warmth = isSun ? clamp(1 - Math.sin(Math.PI * state.progress), 0, 1) : 0
   const cloudDim = clamp(1 - profile.cloudCover * 0.55, 0.35, 1)
-  const orbColors = isSun
-    ? resolveSunOrbColors(warmth, cloudDim, darkTheme)
-    : resolveMoonOrbColors(cloudDim, darkTheme)
-
-  const cloudBase = mixRgb(hor, [255, 255, 255], darkTheme ? 0.42 : 0.84)
-  const cloudSub = mixRgb(mid, [255, 255, 255], darkTheme ? 0.28 : 0.64)
+  const arcColors = isSun ? resolveSunArcColors(warmth, darkTheme) : resolveMoonArcColors(darkTheme)
   const baseFloor = darkTheme ? rgbCss(top) : '#f8fafc'
 
   return {
     skyBackdropGradient: `linear-gradient(180deg, ${rgbCss(top)} 0%, ${rgbCss(mid)} 46%, ${rgbCss(hor)} 82%, ${baseFloor} 122%)`,
     horizonGlowGradient: `radial-gradient(ellipse at center, ${rgbaCss(sample.glowRgb, sample.glowAlpha * cloudDim)} 0%, ${rgbaCss(sample.glowRgb, 0)} 62%)`,
     skyWashGradient: resolveWashGradient(state, warmth, cloudDim, darkTheme),
-    ...orbColors,
-    cloudTintPrimary: rgbaCss(cloudBase, darkTheme ? 0.56 : 0.88),
-    cloudTintSecondary: rgbaCss(cloudSub, darkTheme ? 0.38 : 0.68),
+    ...arcColors,
     cloudOpacity: clamp((darkTheme ? 0.52 : 0.68) + profile.cloudCover * 0.34, 0.45, 0.94),
     cloudCover: profile.cloudCover,
-    starOpacity: clamp(sample.stars * (1 - profile.cloudCover * 0.92), 0, 1),
+    starOpacity:
+      Math.round(clamp(sample.stars * (1 - profile.cloudCover * 0.92), 0, 1) * 100) / 100,
     orbWarmth: warmth,
     cloudDim
   }

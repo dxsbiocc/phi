@@ -184,55 +184,59 @@ function buildCapsuleCopy(
   return { primary, secondary, tooltip: tooltipParts.join(' · ') }
 }
 
-function buildCapsuleSurfaceSx(interactive: boolean, isDisabled: boolean): SxProps<Theme> {
-  const clickable = interactive && !isDisabled
-  return {
-    appearance: 'none',
-    font: 'inherit',
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 0.85,
-    maxWidth: '100%',
-    px: 1.45,
-    py: 0.45,
-    borderRadius: 999,
-    border: 1,
-    borderColor: (theme) =>
-      theme.palette.mode === 'dark'
-        ? alpha(theme.palette.common.white, 0.12)
-        : alpha(theme.palette.common.black, 0.08),
-    bgcolor: (theme) =>
-      alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.46 : 0.68),
-    backdropFilter: 'blur(14px) saturate(135%)',
-    color: 'text.secondary',
-    cursor: clickable ? 'pointer' : 'default',
-    opacity: isDisabled ? 0.65 : 1,
-    transition: 'border-color 160ms ease, background-color 160ms ease, transform 140ms ease',
-    '& .phi-weather-forecast-arrow': {
-      opacity: 0.56,
-      transition: 'opacity 160ms ease, transform 160ms ease'
-    },
-    ...(clickable
-      ? {
-          '&:hover': {
-            borderColor: (theme: Theme) => alpha(theme.palette.primary.main, 0.48),
-            bgcolor: (theme: Theme) =>
-              alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.76 : 0.92),
-            '& .phi-weather-forecast-arrow': {
-              opacity: 1,
-              transform: 'translate(1px, -1px)',
-              color: 'primary.main'
-            }
-          },
-          '&:active': { transform: 'scale(0.985)' },
-          '&:focus-visible': {
-            outline: '2px solid',
-            outlineColor: 'primary.main',
-            outlineOffset: 2
-          }
-        }
-      : {})
+const CAPSULE_BASE_SX: SxProps<Theme> = {
+  appearance: 'none',
+  font: 'inherit',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 0.85,
+  maxWidth: '100%',
+  px: 1.45,
+  py: 0.45,
+  borderRadius: 999,
+  border: 1,
+  borderColor: (theme) =>
+    theme.palette.mode === 'dark'
+      ? alpha(theme.palette.common.white, 0.12)
+      : alpha(theme.palette.common.black, 0.08),
+  bgcolor: (theme) =>
+    alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.46 : 0.68),
+  backdropFilter: 'blur(14px) saturate(135%)',
+  color: 'text.secondary',
+  cursor: 'default',
+  transition: 'border-color 160ms ease, background-color 160ms ease, transform 140ms ease',
+  '& .phi-weather-forecast-arrow': {
+    opacity: 0.56,
+    transition: 'opacity 160ms ease, transform 160ms ease'
   }
+}
+
+const CAPSULE_CLICKABLE_SX: SxProps<Theme> = {
+  ...CAPSULE_BASE_SX,
+  cursor: 'pointer',
+  '&:hover': {
+    borderColor: (theme: Theme) => alpha(theme.palette.primary.main, 0.48),
+    bgcolor: (theme: Theme) =>
+      alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.76 : 0.92),
+    '& .phi-weather-forecast-arrow': {
+      opacity: 1,
+      transform: 'translate(1px, -1px)',
+      color: 'primary.main'
+    }
+  },
+  '&:active': { transform: 'scale(0.985)' },
+  '&:focus-visible': {
+    outline: '2px solid',
+    outlineColor: 'primary.main',
+    outlineOffset: 2
+  }
+}
+
+const CAPSULE_DISABLED_SX: SxProps<Theme> = { ...CAPSULE_BASE_SX, opacity: 0.65 }
+
+function resolveCapsuleSurfaceSx(interactive: boolean, isDisabled: boolean): SxProps<Theme> {
+  if (isDisabled) return CAPSULE_DISABLED_SX
+  return interactive ? CAPSULE_CLICKABLE_SX : CAPSULE_BASE_SX
 }
 
 function CapsuleSegments({
@@ -342,7 +346,7 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
         data-phi-home-weather-action={interactive ? 'forecast' : undefined}
         data-phi-snow-cap="true"
         title={tooltip}
-        sx={buildCapsuleSurfaceSx(interactive, isDisabled)}
+        sx={resolveCapsuleSurfaceSx(interactive, isDisabled)}
       >
         <CapsuleSegments
           celestial={celestial}

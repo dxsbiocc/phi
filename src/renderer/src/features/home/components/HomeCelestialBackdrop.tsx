@@ -3,7 +3,7 @@ import { Box } from '@mui/material'
 import { useTheme } from '@mui/material/styles'
 import type { HomeWeatherCondition } from '../../../../../shared/homeWeatherTypes'
 import { useUiLanguage } from '../../../lib/i18n'
-import { useHomeCelestialState, useHomeWeather } from '../hooks/useHomeWeather'
+import { useHomeCelestialState, useHomeWeatherCondition } from '../hooks/useHomeWeather'
 import {
   resolveCelestialPalette,
   type CelestialArcGeometry,
@@ -180,31 +180,19 @@ function FogMistOverlay({
 }
 
 /**
- * Full-sky twinkling starfield + 9 colorful planets (including ringed Saturn).
- * Only mounted when `starOpacity > 0.01`, so daytime uses 0 DOM nodes and 0 animations.
+ * Memoized 154-node star & planet mesh isolated from `starOpacity` changes so
+ * dawn/dusk fade ticks never re-reconcile the starfield children.
  */
-const NightStarfieldOverlay = memo(function NightStarfieldOverlay({
-  starOpacity,
+const NightStarfieldNodes = memo(function NightStarfieldNodes({
   darkTheme,
   prefersReducedMotion
 }: {
-  starOpacity: number
   darkTheme: boolean
   prefersReducedMotion: boolean
 }): React.JSX.Element {
   const starColor = darkTheme ? '#ffffff' : '#6366f1'
   return (
-    <Box
-      aria-hidden="true"
-      data-phi-home-starfield="true"
-      sx={{
-        position: 'absolute',
-        inset: 0,
-        pointerEvents: 'none',
-        opacity: starOpacity,
-        transition: prefersReducedMotion ? 'none' : 'opacity 900ms ease'
-      }}
-    >
+    <>
       {STATIC_NIGHT_STARS.map((s, idx) => (
         <span
           key={idx}
@@ -257,6 +245,36 @@ const NightStarfieldOverlay = memo(function NightStarfieldOverlay({
             </span>
           ))
         : null}
+    </>
+  )
+})
+
+/**
+ * Full-sky twinkling starfield + 9 colorful planets (including ringed Saturn).
+ * Only mounted when `starOpacity > 0.01`, so daytime uses 0 DOM nodes and 0 animations.
+ */
+const NightStarfieldOverlay = memo(function NightStarfieldOverlay({
+  starOpacity,
+  darkTheme,
+  prefersReducedMotion
+}: {
+  starOpacity: number
+  darkTheme: boolean
+  prefersReducedMotion: boolean
+}): React.JSX.Element {
+  return (
+    <Box
+      aria-hidden="true"
+      data-phi-home-starfield="true"
+      style={{ opacity: starOpacity }}
+      sx={{
+        position: 'absolute',
+        inset: 0,
+        pointerEvents: 'none',
+        transition: prefersReducedMotion ? 'none' : 'opacity 900ms ease'
+      }}
+    >
+      <NightStarfieldNodes darkTheme={darkTheme} prefersReducedMotion={prefersReducedMotion} />
     </Box>
   )
 })
@@ -592,11 +610,11 @@ export const HomeAtmosphericSkyStage = memo(function HomeAtmosphericSkyStage({
   prefersReducedMotion: boolean
 }): React.JSX.Element {
   const celestial = useHomeCelestialState()
-  const weather = useHomeWeather()
+  const condition = useHomeWeatherCondition()
   return (
     <HomeCelestialBackdrop
       celestial={celestial}
-      condition={weather?.condition}
+      condition={condition}
       prefersReducedMotion={prefersReducedMotion}
     />
   )

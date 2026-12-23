@@ -165,15 +165,21 @@ export function resolveCloudTintTone(
   return darkTheme && palette.starOpacity > 0.15 ? 'night' : 'day'
 }
 
+const CLOUD_SPRITE_CACHE = new Map<string, string>()
+const FOG_SHEET_CACHE = new Map<string, string>()
+
 /**
- * Generates an organic, tattered-edge cloud clump sprite using fractal displacement
- * over asymmetric lobes — distinct billowy masses rather than uniform ovals or mist.
+ * Generates and caches an organic, tattered-edge cloud clump sprite using fractal
+ * displacement over asymmetric lobes (bounded cache: at most 28 entries per session).
  */
 export function buildSculptedCloudSprite(
   shapeIndex: number,
   seed: number,
   tone: CloudTintTone
 ): string {
+  const key = `${shapeIndex}|${seed}|${tone}`
+  const cached = CLOUD_SPRITE_CACHE.get(key)
+  if (cached) return cached
   const lobes = CLOUD_SHAPE_LOBES[shapeIndex % CLOUD_SHAPE_LOBES.length]
   const [topStop, midStop, baseStop] = CLOUD_TONE_STOPS[tone]
   const ellipses = lobes
@@ -189,7 +195,9 @@ export function buildSculptedCloudSprite(
     `<feDisplacementMap in='SourceGraphic' in2='n' scale='34' xChannelSelector='R' yChannelSelector='G' result='d'/>` +
     `<feGaussianBlur in='d' stdDeviation='4.2'/></filter></defs>` +
     `<g fill='url(%23g)' filter='url(%23c)'>${ellipses}</g></svg>`
-  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
+  const uri = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
+  CLOUD_SPRITE_CACHE.set(key, uri)
+  return uri
 }
 
 export interface FogStratumSpec {
@@ -248,13 +256,16 @@ export const FOG_MIST_STRATA: readonly FogStratumSpec[] = [
   }
 ]
 
-/** Generates a seamlessly stitched, broad diffuse mist sheet texture for fog parallax. */
+/** Generates and caches a seamlessly stitched, broad diffuse mist sheet texture. */
 export function buildDiffuseFogSheetBg(
   seed: number,
   freqX: number,
   freqY: number,
   darkTheme: boolean
 ): string {
+  const key = `${seed}|${freqX}|${freqY}|${darkTheme ? 1 : 0}`
+  const cached = FOG_SHEET_CACHE.get(key)
+  if (cached) return cached
   const rgb = darkTheme ? '0.80  0 0 0 0 0.87  0 0 0 0 0.96' : '1  0 0 0 0 1  0 0 0 0 1'
   const alphaCurve = darkTheme ? '1.18 0 0 0 -0.34' : '1.26 0 0 0 -0.30'
   const svg =
@@ -262,7 +273,9 @@ export function buildDiffuseFogSheetBg(
     `<filter id='f'><feTurbulence type='fractalNoise' baseFrequency='${freqX} ${freqY}' numOctaves='3' seed='${seed}' stitchTiles='stitch'/>` +
     `<feColorMatrix values='0 0 0 0 ${rgb}  ${alphaCurve}'/></filter>` +
     `<rect width='640' height='260' filter='url(%23f)'/></svg>`
-  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
+  const uri = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
+  FOG_SHEET_CACHE.set(key, uri)
+  return uri
 }
 
 export const FILM_GRAIN_BG =

@@ -16,7 +16,7 @@ import type {
 import {
   useHomeCelestialState,
   useHomeGreetingTimeSignal,
-  useHomeWeather
+  useHomeWeatherCondition
 } from '../hooks/useHomeWeather'
 import { useHomePrompt, type HomeProjectSelection } from '../hooks/useHomePrompt'
 import { resolveHomeGreeting } from '../lib/homeGreeting'
@@ -85,8 +85,7 @@ const HomeGreetingHeader = memo(function HomeGreetingHeader({
 }): React.JSX.Element {
   const language = useUiLanguage()
   const { skyPhase, rotationSlot } = useHomeGreetingTimeSignal()
-  const weather = useHomeWeather()
-  const weatherCondition = weather?.condition
+  const weatherCondition = useHomeWeatherCondition()
   const greeting = useMemo(
     () =>
       resolveHomeGreeting({ skyPhase }, weatherCondition, {
@@ -192,7 +191,10 @@ export function HomePrompt(props: HomePromptProps): React.JSX.Element {
     prompt.setDraft(props.externalDraft.text)
   }
 
-  const resolved = resolveHomePromptModel(props.models, props.selectedModel, prompt.selectedProject)
+  const resolved = useMemo(
+    () => resolveHomePromptModel(props.models, props.selectedModel, prompt.selectedProject),
+    [props.models, props.selectedModel, prompt.selectedProject]
+  )
 
   return (
     <Box

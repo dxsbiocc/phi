@@ -1,5 +1,8 @@
 import { useMemo, useSyncExternalStore } from 'react'
-import type { HomeWeatherSnapshot } from '../../../../../shared/homeWeatherTypes'
+import type {
+  HomeWeatherCondition,
+  HomeWeatherSnapshot
+} from '../../../../../shared/homeWeatherTypes'
 import {
   computeHomeCelestialState,
   type HomeCelestialState,
@@ -211,6 +214,14 @@ function getWeatherServerSnapshot(): HomeWeatherSnapshot | null {
   return null
 }
 
+function getWeatherConditionSnapshot(): HomeWeatherCondition | undefined {
+  return getWeatherSnapshot()?.condition
+}
+
+function getWeatherConditionServerSnapshot(): HomeWeatherCondition | undefined {
+  return undefined
+}
+
 function subscribeClockAndWeather(listener: () => void): () => void {
   const unsubClock = subscribeClock(listener)
   const unsubWeather = subscribeWeather(listener)
@@ -259,6 +270,18 @@ export function useHomeCelestialClock(): Date {
  */
 export function useHomeWeather(): HomeWeatherSnapshot | null {
   return useSyncExternalStore(subscribeWeather, getWeatherSnapshot, getWeatherServerSnapshot)
+}
+
+/**
+ * Primitive selector returning only the weather condition string so sky/greeting/precip
+ * leaves skip re-renders when temperature, wind, or fetchedAt refresh with the same condition.
+ */
+export function useHomeWeatherCondition(): HomeWeatherCondition | undefined {
+  return useSyncExternalStore(
+    subscribeWeather,
+    getWeatherConditionSnapshot,
+    getWeatherConditionServerSnapshot
+  )
 }
 
 /**

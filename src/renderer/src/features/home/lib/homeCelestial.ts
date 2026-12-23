@@ -289,14 +289,7 @@ export interface CelestialPalette {
   skyWashGradient: string
   arcTrackStroke: string
   arcActiveStroke: string
-  orbCore: string
-  orbCoreInner: string
-  orbHalo: string
-  orbCorona: string
-  orbRim: string
   horizonDot: string
-  cloudTintPrimary: string
-  cloudTintSecondary: string
   cloudOpacity: number
   cloudCover: number
   starOpacity: number
