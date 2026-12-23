@@ -35,10 +35,10 @@ export function buildSessionSearchResults(
   }
   for (const project of projects) {
     const sessions = projectSessions[project.id] ?? []
-    const projectMatches = normalizeSessionQuery(project.name).includes(normalizedQuery)
-    for (const session of projectMatches
+    const matchedSessions = normalizeSessionQuery(project.name).includes(normalizedQuery)
       ? sessions
-      : filterSessionSummaries(sessions, normalizedQuery)) {
+      : filterSessionSummaries(sessions, normalizedQuery)
+    for (const session of matchedSessions) {
       append(session, project.name)
     }
   }

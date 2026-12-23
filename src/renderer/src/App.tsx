@@ -4038,6 +4038,25 @@ function App(): React.JSX.Element {
     [openHomeForNewConversation]
   )
 
+  const onSelectProjectFromSearch = useCallback(
+    (project: Project): void => {
+      setIsConversationDocked(false)
+      setWorkspaceSidebarMode('projects')
+      setIsSidebarOpen(true)
+      setProjectExpansionOverrides((previous) => ({ ...previous, [project.id]: true }))
+      requestScrollToProject(project.id)
+      openHomeForNewConversation(project.id)
+    },
+    [
+      openHomeForNewConversation,
+      requestScrollToProject,
+      setIsConversationDocked,
+      setIsSidebarOpen,
+      setProjectExpansionOverrides,
+      setWorkspaceSidebarMode
+    ]
+  )
+
   const startPlaceholderProjectSession = (): void => {
     const [project] = orderProjectsForSessionSelection(
       projectsRef.current,
@@ -5258,9 +5277,6 @@ function App(): React.JSX.Element {
         {isSessionSearchOpen && (
           <Suspense fallback={null}>
             <SessionSearchPanel
-              key={JSON.stringify(
-                projects.map((project) => [project.id, project.name, project.workingDirectory])
-              )}
               onClose={() => setSessionSearchOpenWithBrowserGate(false)}
               sessions={sessions}
               projects={projects}
@@ -5268,6 +5284,7 @@ function App(): React.JSX.Element {
               activeCwd={activeCwd}
               onFetchProjectSessions={onFetchProjectSessions}
               onSelectSession={onOpenSessionFromSidebar}
+              onSelectProject={onSelectProjectFromSearch}
               onOpenWorkspaceFile={onOpenWorkspaceFileFromSidebar}
               onNewConversation={onNewChatFromSidebar}
               onOpenSettings={() => openSettings()}

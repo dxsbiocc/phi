@@ -25,7 +25,7 @@ interface UseSessionSearchDataOptions {
   activeCwd: string
   mode: SearchDomainMode
   innerQuery: string
-  scope: SearchScope
+  scope: SearchScope | 'projects'
   canOpenWorkspaceFile: boolean
   onFetchProjectSessions: (
     workingDirectory: string,
@@ -67,6 +67,10 @@ export function useSessionSearchData({
     !isRemoteProject &&
     canOpenWorkspaceFile
 
+  const isProjectsOnly = mode === 'unified' && scope === 'projects'
+  const sessionSearchDisabled = mode === 'commands' || mode === 'files' || isProjectsOnly
+  const nativeSessionScope: SearchScope = scope === 'projects' ? 'all' : scope
+
   const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([])
   const [fileHits, setFileHits] = useState<WorkspaceFileSearchHit[]>([])
   const [indexStatus, setIndexStatus] = useState<SearchIndexStatus | null>(null)
@@ -84,6 +88,7 @@ export function useSessionSearchData({
 
   const requestCounterRef = useRef(0)
   const fileRequestCounterRef = useRef(0)
+  const lastQueriedTextRef = useRef<string | null>(null)
 
   // Fallback path only when native search IPC is absent (isolated tests).
   useEffect(() => {
@@ -137,48 +142,58 @@ export function useSessionSearchData({
   useEffect(() => {
     const searchSessions = rendererApi?.searchSessions
     if (!hasNativeSearch || !searchSessions) return
-    if (mode === 'commands' || mode === 'files') return
+    if (sessionSearchDisabled) {
+      // Cancel any in-flight session IPC so late responses cannot mutate state while in projects/files/commands mode.
+      requestCounterRef.current += 1
+      return
+    }
     const requestId = ++requestCounterRef.current
     const trimmed = innerQuery.trim()
-    const timer = window.setTimeout(
-      () => {
-        void searchSessions({
-          query: innerQuery,
-          scope,
-          currentProjectId: activeProjectId,
-          limit: trimmed ? MAX_SEARCH_RESULTS : MAX_RECENT_RESULTS,
-          requestId
+    const queryUnchanged = lastQueriedTextRef.current === innerQuery
+    const delayMs = trimmed.length >= 2 && !queryUnchanged ? FULLTEXT_DEBOUNCE_MS : 0
+    lastQueriedTextRef.current = innerQuery
+    const timer = window.setTimeout(() => {
+      void searchSessions({
+        query: innerQuery,
+        scope: nativeSessionScope,
+        currentProjectId: activeProjectId,
+        limit: trimmed ? MAX_SEARCH_RESULTS : MAX_RECENT_RESULTS,
+        requestId
+      })
+        .then((response) => {
+          if (requestCounterRef.current !== requestId) return
+          setSessionHits(response.hits)
+          setIndexStatus(response.indexStatus)
+          setUnavailableProjects(response.unavailableProjectCount)
         })
-          .then((response) => {
-            if (requestCounterRef.current !== requestId) return
-            setSessionHits(response.hits)
-            setIndexStatus(response.indexStatus)
-            setUnavailableProjects(response.unavailableProjectCount)
-          })
-          .catch(() => {
-            if (requestCounterRef.current !== requestId) return
-            setUnavailableProjects((count) => Math.max(1, count))
-          })
-      },
-      trimmed.length >= 2 ? FULLTEXT_DEBOUNCE_MS : 0
-    )
+        .catch(() => {
+          if (requestCounterRef.current !== requestId) return
+          setUnavailableProjects((count) => Math.max(1, count))
+        })
+    }, delayMs)
     return () => window.clearTimeout(timer)
   }, [
     activeProjectId,
     hasNativeSearch,
     indexReadyTick,
     innerQuery,
-    mode,
+    nativeSessionScope,
     projectSessionRefreshSequence,
     rendererApi,
-    scope
+    sessionSearchDisabled
   ])
 
   // Workspace file search provider.
   useEffect(() => {
     const searchWorkspaceFiles = rendererApi?.searchWorkspaceFiles
     if (!hasWorkspaceFileSearch || !searchWorkspaceFiles) return
-    if (mode !== 'files' && !(mode === 'unified' && innerQuery.trim().length >= 2)) return
+    if (
+      isProjectsOnly ||
+      (mode !== 'files' && !(mode === 'unified' && innerQuery.trim().length >= 2))
+    ) {
+      fileRequestCounterRef.current += 1
+      return
+    }
     const requestId = ++fileRequestCounterRef.current
     const timer = window.setTimeout(() => {
       void searchWorkspaceFiles({
@@ -197,16 +212,16 @@ export function useSessionSearchData({
         })
     }, FULLTEXT_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [activeCwd, hasWorkspaceFileSearch, innerQuery, mode, rendererApi])
+  }, [activeCwd, hasWorkspaceFileSearch, innerQuery, isProjectsOnly, mode, rendererApi])
 
   const visibleFileHits = useMemo<WorkspaceFileSearchHit[]>(() => {
-    if (!hasWorkspaceFileSearch) return []
+    if (!hasWorkspaceFileSearch || isProjectsOnly) return []
     if (mode !== 'files' && !(mode === 'unified' && innerQuery.trim().length >= 2)) return []
     return fileHits
-  }, [fileHits, hasWorkspaceFileSearch, innerQuery, mode])
+  }, [fileHits, hasWorkspaceFileSearch, innerQuery, isProjectsOnly, mode])
 
   const effectiveSessionHits = useMemo<SessionSearchHit[]>(() => {
-    if (mode === 'commands' || mode === 'files') return []
+    if (sessionSearchDisabled) return []
     if (hasNativeSearch) return sessionHits
     const localResults = buildSessionSearchResults(
       sessions,
@@ -231,9 +246,9 @@ export function useSessionSearchData({
     fallbackSnapshot.sessionsByProjectId,
     hasNativeSearch,
     innerQuery,
-    mode,
     projects,
     sessionHits,
+    sessionSearchDisabled,
     sessions
   ])
 
@@ -241,7 +256,8 @@ export function useSessionSearchData({
     sessionHits: effectiveSessionHits,
     fileHits: visibleFileHits,
     indexStatus,
-    hasPendingFallback: !hasNativeSearch && fallbackSnapshot.pending > 0,
-    hasUnavailableProjects: unavailableProjects > 0 || fallbackSnapshot.failed > 0
+    hasPendingFallback: !isProjectsOnly && !hasNativeSearch && fallbackSnapshot.pending > 0,
+    hasUnavailableProjects:
+      !isProjectsOnly && (unavailableProjects > 0 || fallbackSnapshot.failed > 0)
   }
 }
