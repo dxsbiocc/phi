@@ -103,7 +103,10 @@ export function ChatUserMessage({
       <>
         <FileReferenceCards paths={parsedMessage.references} variant="message" />
         <Box data-phi-user-message-editor sx={{ alignSelf: 'stretch', width: '100%', minWidth: 0 }}>
-          <Paper variant="outlined" sx={composerSurfaceSx({ compact: false, dragActive: false })}>
+          <Paper
+            variant="outlined"
+            sx={composerSurfaceSx({ compact: false, dragActive: false, disabled: saving })}
+          >
             <ComposerTextEditor
               inputRef={editorRef}
               value={draft}

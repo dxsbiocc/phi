@@ -395,7 +395,8 @@ export function ChatComposer({
         sx={composerSurfaceSx({
           compact,
           dragActive: allowFileDrop && interactions.isDragActive,
-          highestEffort
+          highestEffort,
+          disabled: editorDisabled
         })}
       >
         <PromptBarSparkles active={highestEffort} />

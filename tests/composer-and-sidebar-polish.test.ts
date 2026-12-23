@@ -217,12 +217,13 @@ test('ProjectRow keeps expanded chevron visible and SessionSidebar reserves bott
   assert.ok(pbMatches.length >= 2)
 })
 
-test('composerSurfaceSx adds a subtle focus ring shadow on focus-within in light and dark themes', async () => {
-  const { createAppTheme } = await import('../src/renderer/src/theme')
+test('composerSurfaceSx adds a subtle focus ring shadow on focus-within, isolates disabled state, and derives dragActive from theme primary', async () => {
+  const { createAppTheme, createPaletteTheme } = await import('../src/renderer/src/theme')
   const { composerFocusRingShadow, composerSurfaceSx } =
     await import('../src/renderer/src/components/chat/composerControlStyles')
 
   const sx = composerSurfaceSx({ compact: false, dragActive: false }) as Record<string, unknown>
+  assert.equal(sx.cursor, 'text')
   const focusWithin = sx['&:focus-within'] as {
     borderColor?: string
     boxShadow?: (theme: ReturnType<typeof createAppTheme>) => string
@@ -238,4 +239,20 @@ test('composerSurfaceSx adds a subtle focus ring shadow on focus-within in light
   assert.match(darkShadow, /^0 0 0 3px /)
   assert.match(darkShadow, /0 2px 10px /)
   assert.notEqual(lightShadow, darkShadow)
+
+  const disabledSx = composerSurfaceSx({
+    compact: false,
+    dragActive: false,
+    disabled: true
+  }) as Record<string, unknown>
+  assert.equal(disabledSx.cursor, 'default')
+  assert.equal(disabledSx['&:focus-within'], undefined)
+
+  const dragSx = composerSurfaceSx({ compact: false, dragActive: true }) as {
+    bgcolor: (theme: ReturnType<typeof createAppTheme>) => string
+    boxShadow: (theme: ReturnType<typeof createAppTheme>) => string
+  }
+  const minimalLight = createPaletteTheme('light', 'minimal')
+  assert.match(dragSx.bgcolor(minimalLight), /rgba\(0, 167, 111,/)
+  assert.match(dragSx.boxShadow(minimalLight), /^0 0 0 3px rgba\(0, 167, 111,/)
 })

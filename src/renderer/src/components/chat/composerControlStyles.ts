@@ -17,11 +17,13 @@ export function composerFocusRingShadow(theme: Theme): string {
 export function composerSurfaceSx({
   compact,
   dragActive,
-  highestEffort = false
+  highestEffort = false,
+  disabled = false
 }: {
   compact: boolean
   dragActive: boolean
   highestEffort?: boolean
+  disabled?: boolean
 }): SxProps<Theme> {
   return {
     position: 'relative',
@@ -31,7 +33,7 @@ export function composerSurfaceSx({
     px: compact ? 1.25 : 2,
     pt: 1.5,
     pb: 1,
-    cursor: 'text',
+    cursor: disabled ? 'default' : 'text',
     borderColor: (theme) =>
       dragActive
         ? theme.palette.primary.main
@@ -40,23 +42,25 @@ export function composerSurfaceSx({
           : 'rgba(15, 42, 48, 0.14)',
     bgcolor: (theme) =>
       dragActive
-        ? theme.palette.mode === 'dark'
-          ? 'rgba(50, 177, 194, 0.08)'
-          : 'rgba(26, 153, 173, 0.06)'
+        ? alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.1 : 0.06)
         : 'background.paper',
     backgroundImage: highestEffort
       ? 'radial-gradient(140% 120% at 0% 100%, rgba(179, 157, 255, 0.17), transparent 62%)'
       : 'none',
     boxShadow: (theme) =>
       dragActive
-        ? `0 0 0 3px ${theme.palette.mode === 'dark' ? 'rgba(50, 177, 194, 0.12)' : 'rgba(26, 153, 173, 0.12)'}`
+        ? `0 0 0 3px ${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.18 : 0.12)}`
         : 'none',
     transition: 'border-color 200ms, background-color 200ms, box-shadow 200ms',
     '& > :not(canvas)': { position: 'relative', zIndex: 1 },
-    '&:focus-within': {
-      borderColor: 'primary.main',
-      boxShadow: composerFocusRingShadow
-    },
+    ...(disabled
+      ? {}
+      : {
+          '&:focus-within': {
+            borderColor: 'primary.main',
+            boxShadow: composerFocusRingShadow
+          }
+        }),
     '& .MuiButton-root:hover, & .MuiIconButton-root:hover': { transform: 'none' }
   }
 }
