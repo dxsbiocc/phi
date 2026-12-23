@@ -89,10 +89,12 @@ test('home glow stays behind interactive content', () => {
   assert.ok(markup.indexOf('data-phi-home-glow') < markup.indexOf('data-phi-home-prompt'))
 })
 
-test('home dashboard prioritizes resumable work and groups resource-owned icons', () => {
+test('home screen renders full-viewport atmospheric sky, dynamic greeting, and lightweight recent strip', () => {
   const markup = renderHomeView()
 
-  assert.match(markup, /继续你的工作/)
+  assert.match(markup, /data-phi-home-celestial="true"/)
+  assert.match(markup, /data-phi-home-greeting=/)
+  assert.match(markup, /data-phi-home-subtitle="true"/)
   assert.match(markup, /选择项目/)
   assert.doesNotMatch(markup, /新建对话/)
   assert.match(markup, /data-phi-home-prompt="true"/)
@@ -116,8 +118,48 @@ test('home dashboard prioritizes resumable work and groups resource-owned icons'
       markup.indexOf('aria-label="选择任务模式：自动"')
   )
   assert.ok(markup.indexOf('data-phi-home-project') < markup.indexOf('data-phi-composer-editor'))
-  assert.ok(markup.indexOf('data-phi-home-prompt') < markup.indexOf('过去一年的活跃度'))
-  assert.doesNotMatch(markup, /从上次停下的地方接着做/)
+  assert.match(markup, /data-phi-home-recent-strip="true"/)
+  assert.match(markup, /继续 \/ordinary/)
+  assert.doesNotMatch(markup, /过去一年的活跃度/)
+  assert.doesNotMatch(markup, /data-phi-home-primary-card="true"/)
+  assert.doesNotMatch(markup, /data-phi-home-resources-card="true"/)
+
+  const emptyMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(HomeView, {
+        sessions: [],
+        sessionsLoading: false,
+        projects: [],
+        projectSessionRefreshKey: 0,
+        onFetchProjectSessions: async () => [],
+        resources: {
+          skills: { total: 0, active: 0 },
+          wrappers: { total: 0, active: 0 },
+          connectors: { total: 0, active: 0 },
+          plugins: { total: 0, active: 0 }
+        },
+        wrapperRuns: [],
+        wrapperCatalog: [],
+        lastClosedSessionPath: null,
+        onLoadResources: async () => undefined,
+        models: [],
+        selectedModel: null,
+        thinkingLevel: 'high',
+        busy: false,
+        onSelectModel: () => undefined,
+        onSelectThinkingLevel: () => undefined,
+        projectSelection: null,
+        onNewProject: () => undefined,
+        onOpenSession: () => undefined,
+        onStartPrompt: async () => undefined
+      })
+    )
+  )
+  assert.match(emptyMarkup, /data-phi-home-starter-strip="true"/)
+  assert.doesNotMatch(emptyMarkup, /暂无可继续的对话/)
+
   const appSource = readFileSync(resolve(process.cwd(), 'src/renderer/src/App.tsx'), 'utf8')
   assert.match(appSource, /const showHomeWorkspace =/)
   assert.match(
@@ -132,27 +174,6 @@ test('home dashboard prioritizes resumable work and groups resource-owned icons'
     ),
     /\{hideTitle \? null : \(/
   )
-
-  assert.match(markup, /data-phi-home-primary-card="true"/)
-  assert.match(markup, /继续最近的工作/)
-  assert.doesNotMatch(markup, /对话与所属项目放在一起/)
-  assert.doesNotMatch(markup, /1 条普通对话/)
-  assert.match(markup, /继续 \/ordinary/)
-  assert.doesNotMatch(markup, /最近项目|项目与对话/)
-  assert.match(markup, /data-phi-home-resource="skills"/)
-  assert.match(markup, /data-phi-home-resource="wrappers"/)
-  assert.match(markup, /data-phi-home-resource="connectors"/)
-  assert.match(markup, /data-phi-home-resource="plugins"/)
-  assert.match(markup, /data-phi-home-resource-icon="skill"/)
-  assert.match(markup, /data-phi-resource-icon-key="skill-logo"/)
-  assert.match(markup, /data-phi-home-session-status="true"/)
-  assert.ok(
-    markup.indexOf('data-phi-home-primary-card') < markup.indexOf('data-phi-home-resources-card')
-  )
-  assert.match(markup, /data-phi-home-wrapper-ranking="true"/)
-  assert.ok(markup.indexOf('过去一年的活跃度') < markup.indexOf('data-phi-home-primary-card'))
-  assert.match(markup, /开始一次 Wrapper 任务后会显示排行/)
-  assert.doesNotMatch(markup, /工作总览|每个方格代表一天，深色表示更多运行次数与任务历时/)
 
   const source = readFileSync(
     resolve(process.cwd(), 'src/renderer/src/features/home/components/HomeOverviewCards.tsx'),

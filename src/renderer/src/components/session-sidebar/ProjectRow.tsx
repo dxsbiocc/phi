@@ -41,6 +41,7 @@ import {
 } from '../../lib/sessionOrder'
 import { usePinnedSessions } from '../../lib/usePinnedSessions'
 import { useSidebarDragOutDelete } from '../../lib/useSidebarDragOutDelete'
+import { triggerPoofAnnihilation } from '../../lib/annihilation/domSnapshotSampler'
 import {
   plainSidebarRowSx,
   ROW_LABEL_FONT_SIZE,
@@ -211,18 +212,16 @@ function ProjectRowImpl({
     const sourceSessions =
       deletingSessionsByPath.size === 0
         ? rawProjectSessions
-        : rawProjectSessions.filter((session) => deletingSessionsByPath.get(session.path) !== 'local')
+        : rawProjectSessions.filter(
+            (session) => deletingSessionsByPath.get(session.path) !== 'local'
+          )
     if (sourceSessions.length === 0) return EMPTY_PROJECT_SESSIONS as SessionSummary[]
     return orderSessionsForDisplay(
       sourceSessions.map((session) =>
         withSessionBackgroundActivity(
           mergeSessionRuntimeIfNeeded(
             session,
-            getSessionRuntimeState?.(
-              session.path,
-              project.workingDirectory,
-              session.phiSessionId
-            )
+            getSessionRuntimeState?.(session.path, project.workingDirectory, session.phiSessionId)
           ),
           sessionBackgroundActivity
         )
@@ -290,12 +289,13 @@ function ProjectRowImpl({
     : null
   const handlePinnedSessionDragEnd = useCallback(
     (event: DragEndEvent): void => {
-      const droppedOutside = pinnedDragOutDelete.consumeDragEndOutside()
+      const { outside: droppedOutside, point } = pinnedDragOutDelete.consumeDragEndOutsidePoint()
       if (droppedOutside) {
         const targetSession = pinnedSessions.find(
           (session) => sessionPinKey(session) === String(event.active.id)
         )
         if (targetSession) {
+          triggerPoofAnnihilation(point)
           onDeleteSession(targetSession, project.id)
         }
         return
@@ -393,7 +393,7 @@ function ProjectRowImpl({
               borderColor: 'divider',
               boxShadow: (theme: Theme) => theme.customShadows?.dropdown ?? theme.shadows[4]
             }
-          },
+          }
         }}
       >
         <ListItemButton

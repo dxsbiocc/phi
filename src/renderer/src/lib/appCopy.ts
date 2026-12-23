@@ -37,6 +37,7 @@ const english = {
   sessionExported: (path: string) => `Chat exported to ${path}`,
   exportFailed: 'Could not export chat',
   deleteConversationFailed: 'Could not delete conversation',
+  deleteProjectFailed: 'Could not delete project',
   confirmConversationDeletionFirst:
     'Confirm deletion in the dialog before deleting this conversation.',
   remoteDeleteRequiresConnection:
@@ -134,6 +135,7 @@ const chinese: LocalizedCopy<typeof english> = {
   sessionExported: (path) => `会话已导出到 ${path}`,
   exportFailed: '导出会话失败',
   deleteConversationFailed: '删除会话失败',
+  deleteProjectFailed: '删除项目失败',
   confirmConversationDeletionFirst: '请先在确认弹窗中确认删除该会话。',
   remoteDeleteRequiresConnection:
     '无法确认服务器上的删除结果。本地会话已保留，请重新连接、核对服务器后重试。',

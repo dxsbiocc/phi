@@ -107,12 +107,14 @@ import type { AgentEventSummary } from './features/chat/lib/agentEventTypes'
 import type { SessionExportResult } from '../../shared/sessionExportTypes'
 import type { SessionDeleteResult } from '../../shared/sessionDeleteTypes'
 import type { HomeActivitySummary } from '../../shared/homeActivityTypes'
+import type { HomeWeatherSnapshot } from '../../shared/homeWeatherTypes'
 import type { NotebookAiGenerationJob } from '../../shared/notebookAiJobTypes'
 export type {
   HomeActivityDay,
   HomeActivityPeriodSummary,
   HomeActivitySummary
 } from '../../shared/homeActivityTypes'
+export type { HomeWeatherCondition, HomeWeatherSnapshot } from '../../shared/homeWeatherTypes'
 import type {
   EnablementItemKey,
   EnablementScope,
@@ -724,6 +726,7 @@ export interface RendererApi
     request: WorkspaceFileSearchRequest
   ) => Promise<WorkspaceFileSearchResponse>
   getHomeActivity: () => Promise<HomeActivitySummary>
+  getHomeWeather?: () => Promise<HomeWeatherSnapshot>
   getCurrentSession: () => Promise<CurrentSession>
   getCurrentContextUsage: () => Promise<CurrentContextUsage>
   compactCurrentSession: (target: ManualCompactionTarget) => Promise<ManualCompactionOutcome>

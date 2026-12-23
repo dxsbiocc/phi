@@ -10,6 +10,7 @@ import {
 import type { WorkspaceSidePanelMode } from '../../lib/workspaceSidePanelMode'
 import MacWindowControls from '../MacWindowControls'
 import WindowNavigationControls from '../WindowNavigationControls'
+import { AnnihilationPortal } from '../AnnihilationPortal'
 import { TopRightControls, titlebarChromeIconButtonSize } from './TopRightControls'
 import { BackgroundJobArrivalNotice } from '../../features/jobs/components/BackgroundJobArrivalNotice'
 
@@ -163,6 +164,7 @@ export function AppWindowChrome({
       {!activePanels.includes('jobs') && (
         <BackgroundJobArrivalNotice onOpen={(item) => onOpenBackgroundJob(item.key)} />
       )}
+      <AnnihilationPortal />
     </>
   )
 }

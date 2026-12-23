@@ -128,6 +128,7 @@ import type {
   WorkspaceFileSearchResponse
 } from '../shared/searchTypes'
 import type { HomeActivitySummary } from '../shared/homeActivityTypes'
+import type { HomeWeatherSnapshot } from '../shared/homeWeatherTypes'
 import type {
   WrapperRetargetRequest,
   WrapperInputPathMapping,
@@ -1103,6 +1104,7 @@ declare global {
         request: WorkspaceFileSearchRequest
       ) => Promise<WorkspaceFileSearchResponse>
       getHomeActivity: () => Promise<HomeActivitySummary>
+      getHomeWeather: () => Promise<HomeWeatherSnapshot>
       getCurrentSession: () => Promise<{
         path: string | null
         phiSessionId?: string

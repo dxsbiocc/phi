@@ -1,4 +1,4 @@
-import { homeCopy } from '../lib/homeCopy'
+import { memo, useMemo, useState } from 'react'
 import { BRAND_FONT_STACK } from '../../../minimalTheme/tokens'
 import { useUiLanguage } from '../../../lib/i18n'
 import { Box, Typography } from '@mui/material'
@@ -13,8 +13,11 @@ import type {
   SkillSummary,
   ThinkingLevel
 } from '../../../types'
+import { useHomeGreetingTimeSignal, useHomeWeather } from '../hooks/useHomeWeather'
 import { useHomePrompt, type HomeProjectSelection } from '../hooks/useHomePrompt'
+import { resolveHomeGreeting } from '../lib/homeGreeting'
 import { resolveHomePromptModel } from '../lib/homePromptModel'
+import type { HomeRecentWorkItem } from '../lib/homeOverview'
 import type { SessionPermissionMode, WorkMode } from '../../../../../shared/sessionMode'
 import { HomePromptComposer } from './HomePromptComposer'
 import { PhiMark } from './PhiMark'
@@ -43,6 +46,11 @@ export type HomeComposerResources = {
   onRefreshPromptAgents?: () => Promise<void>
 }
 
+export type HomeExternalDraft = {
+  key: number
+  text: string
+}
+
 type HomePromptProps = {
   projects: Project[]
   models: ModelOption[]
@@ -52,10 +60,85 @@ type HomePromptProps = {
   onSelectModel: (model: ModelOption | null) => void
   onSelectThinkingLevel: (level: ThinkingLevel) => void
   projectSelection: HomeProjectSelection | null
+  externalDraft?: HomeExternalDraft | null
+  personaMarkdown?: string | null
+  recentWork?: readonly HomeRecentWorkItem[]
   onNewProject: () => void
   onStart: (request: HomePromptRequest) => Promise<void>
   composerResources?: HomeComposerResources
 }
+
+/**
+ * Memoized greeting header subscribed only to coarse sky-phase + 2-hour rotation
+ * transitions (0 re-renders on keystrokes in HomePrompt, 0 re-renders on minute ticks).
+ */
+const HomeGreetingHeader = memo(function HomeGreetingHeader({
+  personaMarkdown,
+  recentWork
+}: {
+  personaMarkdown?: string | null
+  recentWork?: readonly HomeRecentWorkItem[]
+}): React.JSX.Element {
+  const language = useUiLanguage()
+  const { skyPhase, rotationSlot } = useHomeGreetingTimeSignal()
+  const weather = useHomeWeather()
+  const weatherCondition = weather?.condition
+  const greeting = useMemo(
+    () =>
+      resolveHomeGreeting({ skyPhase }, weatherCondition, {
+        language,
+        personaMarkdown,
+        recentWork,
+        rotationSeed: rotationSlot
+      }),
+    [language, personaMarkdown, recentWork, rotationSlot, skyPhase, weatherCondition]
+  )
+
+  return (
+    <Box
+      sx={{
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        textAlign: 'center',
+        mb: 3.75
+      }}
+    >
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1.5 }}>
+        <PhiMark />
+        <Typography
+          id="home-heading"
+          component="h1"
+          variant="h4"
+          data-phi-home-greeting={greeting.key}
+          data-phi-home-greeting-source={greeting.source}
+          sx={{
+            fontFamily: BRAND_FONT_STACK,
+            letterSpacing: '-0.025em',
+            fontSize: { xs: '1.55rem', sm: '1.9rem' },
+            fontWeight: 600
+          }}
+        >
+          {greeting.title}
+        </Typography>
+      </Box>
+      <Typography
+        variant="body2"
+        data-phi-home-subtitle="true"
+        sx={{
+          mt: 0.85,
+          color: 'text.secondary',
+          fontSize: '0.88rem',
+          letterSpacing: '0.01em',
+          opacity: 0.86,
+          maxWidth: 540
+        }}
+      >
+        {greeting.subtitle}
+      </Typography>
+    </Box>
+  )
+})
 
 export function HomePrompt(props: HomePromptProps): React.JSX.Element {
   useUiLanguage()
@@ -72,32 +155,20 @@ export function HomePrompt(props: HomePromptProps): React.JSX.Element {
         : null
     })
   })
+  const [appliedExternalKey, setAppliedExternalKey] = useState<number | null>(null)
+  if (props.externalDraft && props.externalDraft.key !== appliedExternalKey) {
+    setAppliedExternalKey(props.externalDraft.key)
+    prompt.setDraft(props.externalDraft.text)
+  }
+
   const resolved = resolveHomePromptModel(props.models, props.selectedModel, prompt.selectedProject)
 
   return (
     <Box
       data-phi-home-prompt="true"
-      sx={{ width: '100%', maxWidth: HOME_COLUMN_MAX_WIDTH, mx: 'auto', mb: { xs: 4, sm: 5 } }}
+      sx={{ width: '100%', maxWidth: HOME_COLUMN_MAX_WIDTH, mx: 'auto' }}
     >
-      <Box
-        sx={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: 1.5,
-          mb: 5
-        }}
-      >
-        <PhiMark />
-        <Typography
-          id="home-heading"
-          component="h1"
-          variant="h4"
-          sx={{ fontFamily: BRAND_FONT_STACK, letterSpacing: '-0.025em' }}
-        >
-          {homeCopy.continueYourWork}
-        </Typography>
-      </Box>
+      <HomeGreetingHeader personaMarkdown={props.personaMarkdown} recentWork={props.recentWork} />
       <HomePromptComposer
         projects={props.projects}
         selectedProject={prompt.selectedProject}

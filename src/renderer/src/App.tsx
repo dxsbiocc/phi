@@ -93,7 +93,6 @@ import { HomeView } from './features/home/HomeView'
 import type { HomePromptRequest } from './features/home/components/HomePrompt'
 import { restoreCachedRemoteRunStopNotices } from './features/chat/lib/restoreRemoteRunStopNotices'
 import type { HomeProjectSelection } from './features/home/hooks/useHomePrompt'
-import { homeResourceIcons } from './features/home/lib/homeOverview'
 import { usePublishPluginJobIcons } from './features/jobs/hooks/pluginJobIcons'
 import {
   jupyterProjectJobRequestKey,
@@ -1834,16 +1833,40 @@ function App(): React.JSX.Element {
 
   const onDeleteProjectEntry = useCallback(
     async (project: Project): Promise<void> => {
-      await rendererApi.deleteProject(project.id)
+      const previousIndex = projectsRef.current.findIndex((item) => item.id === project.id)
+      const optimisticProjects = projectsRef.current.filter((item) => item.id !== project.id)
+      projectsRef.current = optimisticProjects
+      setProjects(optimisticProjects)
       setProjectExpansionOverrides((previous) => {
         if (!(project.id in previous)) return previous
         const next = { ...previous }
         delete next[project.id]
         return next
       })
-      await refreshProjects()
+      try {
+        await rendererApi.deleteProject(project.id)
+        await refreshProjects()
+      } catch (error) {
+        setProjects((current) => {
+          if (current.some((item) => item.id === project.id)) return current
+          const restored = [...current]
+          const insertAt =
+            previousIndex >= 0 ? Math.min(previousIndex, restored.length) : restored.length
+          restored.splice(insertAt, 0, project)
+          projectsRef.current = restored
+          return restored
+        })
+        showSnackbarError(error, appCopy.deleteProjectFailed)
+      }
     },
-    [rendererApi, refreshProjects, setProjectExpansionOverrides]
+    [
+      projectsRef,
+      refreshProjects,
+      rendererApi,
+      setProjectExpansionOverrides,
+      setProjects,
+      showSnackbarError
+    ]
   )
 
   const onFetchProjectSessions = useCallback(
@@ -4571,14 +4594,6 @@ function App(): React.JSX.Element {
     </>
   )
 
-  const loadHomeResources = useCallback(async (): Promise<void> => {
-    await Promise.allSettled([
-      refreshSkillsForNavigation(),
-      refreshPromptAgents(),
-      refreshMcpServersForNavigation()
-    ])
-  }, [refreshSkillsForNavigation, refreshPromptAgents, refreshMcpServersForNavigation])
-
   const fetchHomeProjectSessions = useCallback(
     async (project: Project): Promise<SessionSummary[]> => {
       const runtimeAtReadStart = captureSessionRuntimeSnapshot()
@@ -4591,54 +4606,13 @@ function App(): React.JSX.Element {
     [mergeSessionSummariesRuntimeState, rendererApi]
   )
 
-  const homeResources = useMemo(
-    () => ({
-      skills: {
-        total: skills.length,
-        active: skills.filter((skill) => skill.enabled).length,
-        loading: isLoadingSkills,
-        icons: homeResourceIcons(skills)
-      },
-      wrappers: {
-        total: wrapperCatalog.length,
-        active: wrapperCatalog.filter((wrapper) => !wrapper.hiddenReason).length,
-        loading: isLoadingWrappers,
-        icons: homeResourceIcons(wrapperCatalog)
-      },
-      connectors: {
-        total: mcpServers.length,
-        active: mcpServers.filter((server) => server.enabled !== false && !server.userDisabled)
-          .length,
-        icons: homeResourceIcons(mcpServers)
-      },
-      plugins: {
-        total: phiPluginsState.plugins.length,
-        active: phiPluginsState.plugins.filter((plugin) => plugin.enabled).length,
-        loading: phiPluginsState.loading,
-        icons: homeResourceIcons(phiPluginsState.plugins)
-      }
-    }),
-    [
-      skills,
-      isLoadingSkills,
-      wrapperCatalog,
-      isLoadingWrappers,
-      mcpServers,
-      phiPluginsState.plugins,
-      phiPluginsState.loading
-    ]
-  )
   const emptyWorkspaceContent = (
     <HomeView
       sessions={sessions}
       sessionsLoading={isLoadingHomeSessions}
       projects={projects}
       onFetchProjectSessions={fetchHomeProjectSessions}
-      resources={homeResources}
-      wrapperRuns={wrapperRuns}
-      wrapperCatalog={wrapperCatalog}
       lastClosedSessionPath={activeSessionPath}
-      onLoadResources={loadHomeResources}
       models={availableModels}
       selectedModel={selectedModel}
       thinkingLevel={thinkingLevel}
@@ -4667,6 +4641,7 @@ function App(): React.JSX.Element {
         onRefreshPromptAgents: refreshPromptAgents
       }}
       onOpenSession={(path) => void onOpenSessionFromSidebar(path)}
+      personaMarkdown={personaMarkdown}
       showPersonaSetupHint={needsPersonaSetup}
       onOpenPersonaSetup={() =>
         openLocalTrustedOverlay('onboarding', () => setShowOnboarding(true))

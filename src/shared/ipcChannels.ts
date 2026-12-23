@@ -59,7 +59,8 @@ export const IPC = {
     installUpdate: 'app:installUpdate',
     updateDownloadState: 'app:updateDownloadState',
     openReleasesPage: 'app:openReleasesPage',
-    openWebUrl: 'app:openWebUrl'
+    openWebUrl: 'app:openWebUrl',
+    homeWeather: 'app:homeWeather'
   },
   auth: {
     interactionRequested: 'auth:interaction',

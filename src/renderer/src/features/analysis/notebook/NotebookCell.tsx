@@ -3,6 +3,7 @@ import { useUiLanguage } from '../../../lib/i18n'
 import {
   memo,
   useEffect,
+  useRef,
   useState,
   type DragEvent,
   type MouseEvent,
@@ -48,6 +49,7 @@ import {
   notebookLanguageBorderGradient,
   notebookLanguageSurface
 } from './notebookCellStyles'
+import { triggerElementAnnihilation } from '../../../lib/annihilation/domSnapshotSampler'
 
 export type CellPlacement = 'before' | 'after'
 
@@ -165,8 +167,7 @@ const NotebookCellExecutionMeta = memo(function NotebookCellExecutionMeta({
     }
   }, [cellId, isRunning])
 
-  const runningElapsedMs =
-    isRunning && runningTimer.cellId === cellId ? runningTimer.elapsedMs : 0
+  const runningElapsedMs = isRunning && runningTimer.cellId === cellId ? runningTimer.elapsedMs : 0
   const executionMetaLabel = isRunning
     ? formatExecutionDuration(runningElapsedMs)
     : executionDurationMs !== undefined
@@ -222,6 +223,7 @@ function NotebookCellImpl({
   provisional = false
 }: NotebookCellProps): React.JSX.Element {
   useUiLanguage()
+  const shellRef = useRef<HTMLDivElement | null>(null)
   const isMarkdown = cell.type === 'markdown'
   const isLiveMarkdown = isMarkdown && editable
   const [isEditing, setIsEditing] = useState(false)
@@ -289,6 +291,11 @@ function NotebookCellImpl({
   const runMenuAction = (action: () => void | Promise<void>): void => {
     closeMenu()
     void action()
+  }
+  const handleDeleteCell = (): void => {
+    if (isRunning || !onDeleteCell) return
+    triggerElementAnnihilation(shellRef.current)
+    onDeleteCell(cell.id)
   }
   const insertionButtonSx = {
     width: 22,
@@ -493,6 +500,7 @@ function NotebookCellImpl({
         ) : null}
       </Box>
       <Box
+        ref={shellRef}
         className={isMarkdown ? 'cell-shell cell-shell-markdown' : 'cell-shell'}
         data-phi-notebook-cell-surface={
           isLiveMarkdown ? 'markdown-live' : isRenderedMarkdown ? 'markdown-rendered' : 'framed'
@@ -604,9 +612,7 @@ function NotebookCellImpl({
                   event.preventDefault()
                   event.stopPropagation()
                 }}
-                onClick={() => {
-                  if (!isRunning) onDeleteCell(cell.id)
-                }}
+                onClick={handleDeleteCell}
                 sx={{
                   position: 'absolute',
                   right: 2,
@@ -843,14 +849,7 @@ function NotebookCellImpl({
                   <ListItemText primary={analysisCopy.formatCell} />
                 </MenuItem>
                 <Divider />
-                <MenuItem
-                  disabled={isRunning}
-                  onClick={() =>
-                    runMenuAction(() => {
-                      if (!isRunning) onDeleteCell?.(cell.id)
-                    })
-                  }
-                >
+                <MenuItem disabled={isRunning} onClick={() => runMenuAction(handleDeleteCell)}>
                   <ListItemIcon>
                     <DeleteIcon color="error" sx={{ fontSize: 17 }} />
                   </ListItemIcon>

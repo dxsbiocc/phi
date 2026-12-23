@@ -1,0 +1,373 @@
+import { memo, useEffect, useRef, useState } from 'react'
+import { Box, Typography } from '@mui/material'
+import { alpha, type SxProps, type Theme } from '@mui/material/styles'
+import type {
+  HomeWeatherCondition,
+  HomeWeatherSnapshot
+} from '../../../../../shared/homeWeatherTypes'
+import { useUiLanguage } from '../../../lib/i18n'
+import { useHomeCelestialState, useHomeWeather } from '../hooks/useHomeWeather'
+import {
+  formatLunarPhaseLabel,
+  formatWeatherConditionLabel,
+  type HomeCelestialState
+} from '../lib/homeCelestial'
+import { homeCopy } from '../lib/homeCopy'
+import {
+  buildWeatherForecastPrompt,
+  formatRegionalTemperature,
+  formatRegionalWindSpeed,
+  resolveTemperatureUnit,
+  type TemperatureUnit
+} from '../lib/homeWeatherUnits'
+
+const CLOUD_PATH =
+  'M4.2 10.2h7.4a2.6 2.6 0 0 0 .3-5.18A3.8 3.8 0 0 0 4.6 4.1 2.9 2.9 0 0 0 4.2 10.2Z'
+
+function ClearCelestialGlyph({ isSun }: { isSun: boolean }): React.JSX.Element {
+  return isSun ? (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="3.3" stroke="#f59e0b" strokeWidth="1.4" />
+      <path
+        d="M8 1.7v1.5M8 12.8v1.5M1.7 8h1.5M12.8 8h1.5M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1"
+        stroke="#f59e0b"
+        strokeWidth="1.25"
+        strokeLinecap="round"
+      />
+    </svg>
+  ) : (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M10.9 2.6a5.4 5.4 0 1 0 2.5 9.65A4.6 4.6 0 0 1 10.9 2.6Z"
+        stroke="#a5b4fc"
+        strokeWidth="1.35"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function WeatherGlyph({
+  celestial,
+  condition
+}: {
+  celestial: HomeCelestialState
+  condition?: HomeWeatherCondition
+}): React.JSX.Element {
+  const isSun = celestial.body === 'sun'
+  if (condition === 'thunderstorm') {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d={CLOUD_PATH} stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+        <path d="M8.6 10.6L6.9 13h1.6l-.8 2.1 2.4-2.6H8.5l.1-1.9Z" fill="#facc15" />
+      </svg>
+    )
+  }
+  if (condition === 'rain' || condition === 'drizzle') {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d={CLOUD_PATH} stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+        <line
+          x1="5.6"
+          y1="12"
+          x2="4.9"
+          y2="14.2"
+          stroke="#38bdf8"
+          strokeWidth="1.3"
+          strokeLinecap="round"
+        />
+        <line
+          x1="9.8"
+          y1="12"
+          x2="9.1"
+          y2="14.2"
+          stroke="#38bdf8"
+          strokeWidth="1.3"
+          strokeLinecap="round"
+        />
+      </svg>
+    )
+  }
+  if (condition === 'snow') {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d={CLOUD_PATH} stroke="currentColor" strokeWidth="1.35" />
+        <circle cx="6" cy="13" r="1" fill="#93c5fd" />
+        <circle cx="10" cy="13" r="1" fill="#93c5fd" />
+      </svg>
+    )
+  }
+  if (condition === 'cloudy' || condition === 'partly_cloudy' || condition === 'fog') {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle
+          cx="5.2"
+          cy="5.2"
+          r="2.3"
+          stroke={isSun ? '#f59e0b' : '#818cf8'}
+          strokeWidth="1.25"
+        />
+        <path
+          d="M5.2 12.2h6.6a2.3 2.3 0 0 0 .2-4.58 3.3 3.3 0 0 0-6.35-.75A2.5 2.5 0 0 0 5.2 12.2Z"
+          stroke="currentColor"
+          strokeWidth="1.3"
+          strokeLinejoin="round"
+        />
+      </svg>
+    )
+  }
+  return <ClearCelestialGlyph isSun={isSun} />
+}
+
+function ForecastLaunchArrow(): React.JSX.Element {
+  return (
+    <svg
+      width="11"
+      height="11"
+      viewBox="0 0 12 12"
+      fill="none"
+      aria-hidden="true"
+      className="phi-weather-forecast-arrow"
+      style={{ flexShrink: 0 }}
+    >
+      <path
+        d="M3.5 8.5L8.5 3.5M4.5 3.5H8.5V7.5"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function buildCapsuleCopy(
+  celestial: HomeCelestialState,
+  weather: HomeWeatherSnapshot | null,
+  unit: TemperatureUnit,
+  interactive: boolean
+): { primary: string; secondary: string; tooltip: string } {
+  const isOnline =
+    weather?.status === 'ok' &&
+    typeof weather.temperatureC === 'number' &&
+    Number.isFinite(weather.temperatureC)
+  const conditionText = weather?.condition ? formatWeatherConditionLabel(weather.condition) : null
+  const lunarText = formatLunarPhaseLabel(celestial.lunarPhase)
+  const percent = Math.round(celestial.progress * 100)
+  const arcText =
+    celestial.body === 'sun'
+      ? homeCopy.sunProgressLabel(percent)
+      : homeCopy.moonProgressLabel(percent)
+
+  const tempLabel = isOnline ? formatRegionalTemperature(weather.temperatureC!, unit) : ''
+  const primary = isOnline
+    ? `${tempLabel}${conditionText ? ` · ${conditionText}` : ''}${weather.city ? ` · ${weather.city}` : ''}`
+    : `${homeCopy.celestialTrackOffline} · ${arcText}`
+  const secondary =
+    celestial.body === 'sun'
+      ? `${homeCopy.sunriseAt(celestial.sunriseTimeText)} · ${homeCopy.sunsetAt(celestial.sunsetTimeText)}`
+      : `${lunarText} · ${homeCopy.sunriseAt(celestial.sunriseTimeText)}`
+
+  const tooltipParts = [
+    primary,
+    arcText,
+    homeCopy.sunriseAt(celestial.sunriseTimeText),
+    homeCopy.sunsetAt(celestial.sunsetTimeText),
+    `${lunarText} (${Math.round(celestial.lunarIllumination * 100)}%)`
+  ]
+  if (isOnline && typeof weather.windSpeedKmh === 'number') {
+    tooltipParts.push(formatRegionalWindSpeed(weather.windSpeedKmh, unit))
+  }
+  if (interactive) {
+    tooltipParts.push(homeCopy.clickToAskForecast)
+  }
+  return { primary, secondary, tooltip: tooltipParts.join(' · ') }
+}
+
+function buildCapsuleSurfaceSx(interactive: boolean, isDisabled: boolean): SxProps<Theme> {
+  const clickable = interactive && !isDisabled
+  return {
+    appearance: 'none',
+    font: 'inherit',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 0.85,
+    maxWidth: '100%',
+    px: 1.45,
+    py: 0.45,
+    borderRadius: 999,
+    border: 1,
+    borderColor: (theme) =>
+      theme.palette.mode === 'dark'
+        ? alpha(theme.palette.common.white, 0.12)
+        : alpha(theme.palette.common.black, 0.08),
+    bgcolor: (theme) =>
+      alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.46 : 0.68),
+    backdropFilter: 'blur(14px) saturate(135%)',
+    color: 'text.secondary',
+    cursor: clickable ? 'pointer' : 'default',
+    opacity: isDisabled ? 0.65 : 1,
+    transition: 'border-color 160ms ease, background-color 160ms ease, transform 140ms ease',
+    '& .phi-weather-forecast-arrow': {
+      opacity: 0.56,
+      transition: 'opacity 160ms ease, transform 160ms ease'
+    },
+    ...(clickable
+      ? {
+          '&:hover': {
+            borderColor: (theme: Theme) => alpha(theme.palette.primary.main, 0.48),
+            bgcolor: (theme: Theme) =>
+              alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.76 : 0.92),
+            '& .phi-weather-forecast-arrow': {
+              opacity: 1,
+              transform: 'translate(1px, -1px)',
+              color: 'primary.main'
+            }
+          },
+          '&:active': { transform: 'scale(0.985)' },
+          '&:focus-visible': {
+            outline: '2px solid',
+            outlineColor: 'primary.main',
+            outlineOffset: 2
+          }
+        }
+      : {})
+  }
+}
+
+function CapsuleSegments({
+  celestial,
+  condition,
+  primary,
+  secondary,
+  interactive
+}: {
+  celestial: HomeCelestialState
+  condition?: HomeWeatherCondition
+  primary: string
+  secondary: string
+  interactive: boolean
+}): React.JSX.Element {
+  return (
+    <>
+      <Box sx={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+        <WeatherGlyph celestial={celestial} condition={condition} />
+      </Box>
+      <Typography
+        component="span"
+        variant="caption"
+        noWrap
+        sx={{ fontSize: '0.74rem', lineHeight: 1.3, fontWeight: 500, color: 'text.primary' }}
+      >
+        {primary}
+      </Typography>
+      <Box
+        component="span"
+        aria-hidden="true"
+        sx={{ width: 3, height: 3, borderRadius: '50%', bgcolor: 'text.disabled', flexShrink: 0 }}
+      />
+      <Typography
+        component="span"
+        variant="caption"
+        noWrap
+        sx={{
+          fontSize: '0.73rem',
+          lineHeight: 1.3,
+          color: 'text.secondary',
+          fontVariantNumeric: 'tabular-nums'
+        }}
+      >
+        {secondary}
+      </Typography>
+      {interactive ? <ForecastLaunchArrow /> : null}
+    </>
+  )
+}
+
+export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
+  celestial,
+  weather,
+  locale,
+  disabled = false,
+  onAskForecast
+}: {
+  celestial: HomeCelestialState
+  weather: HomeWeatherSnapshot | null
+  locale?: string
+  disabled?: boolean
+  onAskForecast?: (promptText: string) => void | Promise<void>
+}): React.JSX.Element {
+  useUiLanguage()
+  const [submitting, setSubmitting] = useState(false)
+  const inFlightRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const unit = resolveTemperatureUnit({ countryCode: weather?.countryCode, locale })
+  const interactive = typeof onAskForecast === 'function'
+  const isDisabled = disabled || submitting
+  const { primary, secondary, tooltip } = buildCapsuleCopy(celestial, weather, unit, interactive)
+
+  const handleClick = (): void => {
+    if (!onAskForecast || isDisabled || inFlightRef.current) return
+    const promptText = buildWeatherForecastPrompt(celestial, weather, unit)
+    inFlightRef.current = true
+    setSubmitting(true)
+    void Promise.resolve(onAskForecast(promptText))
+      .catch(() => undefined)
+      .finally(() => {
+        inFlightRef.current = false
+        if (mountedRef.current) setSubmitting(false)
+      })
+  }
+
+  return (
+    <Box
+      data-phi-home-weather-bar="true"
+      data-phi-home-weather-unit={unit}
+      sx={{ display: 'flex', justifyContent: 'center', mb: 1.5 }}
+    >
+      <Box
+        component={interactive ? 'button' : 'div'}
+        type={interactive ? 'button' : undefined}
+        disabled={interactive ? isDisabled : undefined}
+        onClick={interactive ? handleClick : undefined}
+        aria-label={interactive ? tooltip : undefined}
+        data-phi-home-weather-action={interactive ? 'forecast' : undefined}
+        title={tooltip}
+        sx={buildCapsuleSurfaceSx(interactive, isDisabled)}
+      >
+        <CapsuleSegments
+          celestial={celestial}
+          condition={weather?.condition}
+          primary={primary}
+          secondary={secondary}
+          interactive={interactive}
+        />
+      </Box>
+    </Box>
+  )
+})
+
+export const HomeWeatherHeader = memo(function HomeWeatherHeader({
+  disabled = false,
+  onAskForecast
+}: {
+  disabled?: boolean
+  onAskForecast?: (promptText: string) => void | Promise<void>
+}): React.JSX.Element {
+  const weather = useHomeWeather()
+  const celestial = useHomeCelestialState()
+  return (
+    <HomeWeatherCapsule
+      celestial={celestial}
+      weather={weather}
+      disabled={disabled}
+      onAskForecast={onAskForecast}
+    />
+  )
+})

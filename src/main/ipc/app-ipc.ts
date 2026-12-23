@@ -14,6 +14,7 @@ import { createAppUpdateManager } from '../app-updater'
 import { resolveWritableMacAppBundlePath } from '../app-updater-macos'
 import { browserPolicyContext, externalBrowserUrl } from '../browser/browser-policy'
 import { desktopFetch } from '../agent/desktop-fetch'
+import { createHomeWeatherService } from './home-weather'
 
 export interface AppIpcOptions {
   ipcMain: Pick<IpcMain, 'handle'>
@@ -59,6 +60,7 @@ export function registerAppIpc(options: AppIpcOptions): void {
       : undefined
 
   const primaryFetch = desktopFetch()
+  const homeWeather = createHomeWeatherService({ fetchImpl: primaryFetch })
   const updater = createAppUpdateManager({
     updatesDir: options.updatesDir ?? path.resolve('.phi-updates'),
     getVersion,
@@ -98,4 +100,5 @@ export function registerAppIpc(options: AppIpcOptions): void {
     if (!url) throw new Error('This address cannot be opened in the default browser')
     await openExternal(url)
   })
+  ipcMain.handle(IPC.app.homeWeather, async () => homeWeather.getSnapshot())
 }

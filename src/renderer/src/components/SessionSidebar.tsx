@@ -45,6 +45,10 @@ import {
 import { usePinnedSessions } from '../lib/usePinnedSessions'
 import { useSidebarDragOutDelete } from '../lib/useSidebarDragOutDelete'
 import {
+  triggerElementAnnihilation,
+  triggerPoofAnnihilation
+} from '../lib/annihilation/domSnapshotSampler'
+import {
   createTrustedDialogRequestCoordinator,
   type TrustedOverlayRequest
 } from '../lib/trustedOverlayRequests'
@@ -101,6 +105,19 @@ type SessionSidebarProps = {
 }
 
 const EMPTY_SESSIONS: SessionSummary[] = []
+
+function findElementByDataset(
+  container: HTMLElement | null,
+  selector: string,
+  key: string,
+  value: string
+): HTMLElement | null {
+  if (!container) return null
+  for (const el of container.querySelectorAll<HTMLElement>(selector)) {
+    if (el.dataset[key] === value) return el
+  }
+  return null
+}
 
 function SessionSidebarImpl({
   mode,
@@ -225,10 +242,11 @@ function SessionSidebarImpl({
 
   const handleProjectDragEnd = useCallback(
     (event: DragEndEvent): void => {
-      const droppedOutside = projectDragOutDelete.consumeDragEndOutside()
+      const { outside: droppedOutside, point } = projectDragOutDelete.consumeDragEndOutsidePoint()
       if (droppedOutside) {
         const targetProject = projects.find((project) => project.id === String(event.active.id))
         if (targetProject) {
+          triggerPoofAnnihilation(point)
           trustedDialogs.request(PROJECT_DELETE_OVERLAY_KEY, () => {
             setDeleteProjectTarget(targetProject)
           })
@@ -249,12 +267,14 @@ function SessionSidebarImpl({
 
   const handlePinnedSessionDragEnd = useCallback(
     (event: DragEndEvent): void => {
-      const droppedOutside = pinnedSessionDragOutDelete.consumeDragEndOutside()
+      const { outside: droppedOutside, point } =
+        pinnedSessionDragOutDelete.consumeDragEndOutsidePoint()
       if (droppedOutside) {
         const targetSession = pinnedSessions.find(
           (session) => sessionPinKey(session) === String(event.active.id)
         )
         if (targetSession) {
+          triggerPoofAnnihilation(point)
           requestSessionDelete(targetSession)
         }
         return
@@ -555,7 +575,7 @@ function SessionSidebarImpl({
                           isContextTarget={deleteTarget?.path === session.path}
                           isDeleting={isDeleting}
                           isPinned
-                                                    onSelect={rowActions.onSelect}
+                          onSelect={rowActions.onSelect}
                           onRename={rowActions.onRename}
                           onDelete={rowActions.onDelete}
                           onExport={rowActions.onExport}
@@ -588,7 +608,7 @@ function SessionSidebarImpl({
                       isContextTarget={deleteTarget?.path === session.path}
                       isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
                       isPinned
-                                            onSelect={rowActions.onSelect}
+                      onSelect={rowActions.onSelect}
                       onRename={rowActions.onRename}
                       onDelete={rowActions.onDelete}
                       onExport={rowActions.onExport}
@@ -631,7 +651,16 @@ function SessionSidebarImpl({
           setDeleteTarget(null)
         }}
         onConfirmSessionDelete={() => {
-          if (deleteTarget) onDeleteSession(deleteTarget.path, true)
+          if (deleteTarget) {
+            const rowEl = findElementByDataset(
+              listRef.current,
+              '[data-phi-session-row-shell="true"]',
+              'phiSessionPath',
+              deleteTarget.path
+            )
+            triggerElementAnnihilation(rowEl)
+            onDeleteSession(deleteTarget.path, true)
+          }
           trustedDialogs.cancel(SESSION_DELETE_OVERLAY_KEY)
           setDeleteTarget(null)
         }}
@@ -640,7 +669,16 @@ function SessionSidebarImpl({
           setDeleteProjectTarget(null)
         }}
         onConfirmProjectDelete={() => {
-          if (deleteProjectTarget) onDeleteProject(deleteProjectTarget)
+          if (deleteProjectTarget) {
+            const projectEl = findElementByDataset(
+              listRef.current,
+              '[data-phi-project-id]',
+              'phiProjectId',
+              deleteProjectTarget.id
+            )
+            triggerElementAnnihilation(projectEl)
+            onDeleteProject(deleteProjectTarget)
+          }
           trustedDialogs.cancel(PROJECT_DELETE_OVERLAY_KEY)
           setDeleteProjectTarget(null)
         }}

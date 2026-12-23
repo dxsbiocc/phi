@@ -1,29 +1,30 @@
-import { homeCopy } from './lib/homeCopy'
-import { useUiLanguage } from '../../lib/i18n'
-import { useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { Box, Button, IconButton, Stack, Typography, useMediaQuery } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
 import { PhiIcons } from '../../icons'
+import { useUiLanguage } from '../../lib/i18n'
+import { homeCopy } from './lib/homeCopy'
 
 import type { WrapperCompositionCatalogItem } from '../../../../shared/wrapperCompositionManifestTypes'
 import type { WrapperRun } from '../../../../shared/wrapperTypes'
 import type { ModelOption, Project, SessionSummary, ThinkingLevel } from '../../types'
-import { HomeCarouselSection, HomeCompanionRow } from './components/HomeLowerLayout'
-import type { HomeOverviewCardsProps } from './components/HomeOverviewCards'
 import GlowCursor from './components/GlowCursor'
+import { HomeAtmosphericSkyStage } from './components/HomeCelestialBackdrop'
+import { HomeWeatherHeader } from './components/HomeWeatherCapsule'
+import { HomeRecentStrip } from './components/HomeRecentStrip'
 import { HOME_COLUMN_MAX_WIDTH } from './lib/homeColumn'
 import {
   HomePrompt,
   type HomeComposerResources,
+  type HomeExternalDraft,
   type HomePromptRequest
 } from './components/HomePrompt'
 import { useSessionBackgroundActivity } from '../jobs/hooks/useBackgroundJobsData'
 import { withSessionBackgroundActivity } from '../jobs/lib/sessionBackgroundActivity'
 import { useSessionStore } from '../../stores/sessionStore'
-import { useHomeActivity } from './hooks/useHomeActivity'
 import type { HomeProjectSelection } from './hooks/useHomePrompt'
+import { resolveHomePromptModel } from './lib/homePromptModel'
 import {
-  rankHomeWrapperRuns,
   selectHomeRecentWork,
   type HomeRecentWorkItem,
   type HomeResourceCounts
@@ -35,11 +36,12 @@ interface HomeViewProps {
   projects: Project[]
   projectSessionRefreshKey?: number
   onFetchProjectSessions: (project: Project) => Promise<SessionSummary[]>
-  resources: HomeResourceCounts
-  wrapperRuns: WrapperRun[]
-  wrapperCatalog: WrapperCompositionCatalogItem[]
+  /** Optional legacy props retained for test/caller compatibility. */
+  resources?: HomeResourceCounts
+  wrapperRuns?: WrapperRun[]
+  wrapperCatalog?: WrapperCompositionCatalogItem[]
   lastClosedSessionPath: string | null
-  onLoadResources: () => Promise<void>
+  onLoadResources?: () => Promise<void>
   models: ModelOption[]
   selectedModel: ModelOption | null
   thinkingLevel: ThinkingLevel
@@ -51,66 +53,31 @@ interface HomeViewProps {
   onOpenSession: (path: string) => void
   onStartPrompt: (request: HomePromptRequest) => Promise<void>
   composerResources?: HomeComposerResources
+  personaMarkdown?: string | null
   showPersonaSetupHint?: boolean
   onOpenPersonaSetup?: () => void
   onDismissPersonaSetup?: () => void
 }
 
-export function HomeView({
-  sessions,
-  sessionsLoading,
-  projects,
-  projectSessionRefreshKey = 0,
-  onFetchProjectSessions,
-  resources,
-  wrapperRuns,
-  wrapperCatalog,
-  lastClosedSessionPath,
-  onLoadResources,
-  models,
-  selectedModel,
-  thinkingLevel,
-  busy,
-  onSelectModel,
-  onSelectThinkingLevel,
-  projectSelection,
-  onNewProject,
-  onOpenSession,
-  onStartPrompt,
-  composerResources,
-  showPersonaSetupHint = false,
-  onOpenPersonaSetup,
-  onDismissPersonaSetup
-}: HomeViewProps): React.JSX.Element {
-  useUiLanguage()
+const EMPTY_PROJECT_WORK: HomeRecentWorkItem[] = []
+
+function useHomeRecentWork(
+  sessions: SessionSummary[],
+  projects: Project[],
+  projectSessionRefreshKey: number,
+  onFetchProjectSessions: (project: Project) => Promise<SessionSummary[]>,
+  lastClosedSessionPath: string | null
+): HomeRecentWorkItem[] {
   const sessionBackgroundActivity = useSessionBackgroundActivity()
-  const muiTheme = useTheme()
-  const darkTheme = muiTheme.palette.mode === 'dark'
-  const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const storeRefreshSequence = useSessionStore((state) => state.projectSessionRefreshSequence)
   const effectiveRefreshKey = projectSessionRefreshKey + storeRefreshSequence
   const projectScopeKey = `${effectiveRefreshKey}|${projects.map((project) => project.id).join('|')}`
   const [projectResult, setProjectResult] = useState<{
     key: string
     work: HomeRecentWorkItem[]
-    incomplete: boolean
   } | null>(null)
-  const projectResultIsCurrent = projectResult?.key === projectScopeKey
-  const projectWork = projectResultIsCurrent ? projectResult.work : []
-  const projectConversationsLoading = projects.length > 0 && !projectResultIsCurrent
-  const projectConversationsIncomplete = projectResultIsCurrent ? projectResult.incomplete : false
-
-  const [resourcesLoaded, setResourcesLoaded] = useState(false)
-  useEffect(() => {
-    let active = true
-    const finish = (): void => {
-      if (active) setResourcesLoaded(true)
-    }
-    void onLoadResources().then(finish, finish)
-    return () => {
-      active = false
-    }
-  }, [onLoadResources])
+  const projectWork =
+    projectResult?.key === projectScopeKey ? projectResult.work : EMPTY_PROJECT_WORK
 
   useEffect(() => {
     let active = true
@@ -123,8 +90,7 @@ export function HomeView({
       if (!active) return
       setProjectResult({
         key: projectScopeKey,
-        work: results.flatMap((result) => (result.status === 'fulfilled' ? result.value : [])),
-        incomplete: results.some((result) => result.status === 'rejected')
+        work: results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
       })
     })
     return () => {
@@ -132,216 +98,243 @@ export function HomeView({
     }
   }, [onFetchProjectSessions, projectScopeKey, projects])
 
-  const refreshKey = `${effectiveRefreshKey}|${sessions
-    .map(
-      (session) =>
-        `${session.phiSessionId ?? session.path}:${session.lastActivityAt ?? session.modified}`
+  return useMemo(() => {
+    const enrichedSessions = sessions.map((session) =>
+      withSessionBackgroundActivity(session, sessionBackgroundActivity)
     )
-    .join('|')}`
-  const activity = useHomeActivity(refreshKey)
-  const enrichedSessions = sessions.map((session) =>
-    withSessionBackgroundActivity(session, sessionBackgroundActivity)
+    const enrichedProjectWork = projectWork.map(({ session, project }) => ({
+      session: withSessionBackgroundActivity(session, sessionBackgroundActivity),
+      project
+    }))
+    return selectHomeRecentWork(enrichedSessions, enrichedProjectWork, lastClosedSessionPath)
+  }, [lastClosedSessionPath, projectWork, sessionBackgroundActivity, sessions])
+}
+
+/**
+ * Floating bottom-anchored persona hint. Positioned out of normal document flow
+ * so showing or dismissing it causes 0px reflow to the hero, composer, or recent strip.
+ */
+const HomePersonaHintBanner = memo(function HomePersonaHintBanner({
+  onOpenPersonaSetup,
+  onDismissPersonaSetup
+}: {
+  onOpenPersonaSetup: () => void
+  onDismissPersonaSetup?: () => void
+}): React.JSX.Element {
+  return (
+    <Box
+      sx={{
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: { xs: 16, sm: 22 },
+        zIndex: 2,
+        display: 'flex',
+        justifyContent: 'center',
+        px: { xs: 2, sm: 3 },
+        pointerEvents: 'none'
+      }}
+    >
+      <Stack
+        direction="row"
+        spacing={1}
+        data-phi-home-persona-hint="true"
+        sx={{
+          pointerEvents: 'auto',
+          width: 'fit-content',
+          maxWidth: HOME_COLUMN_MAX_WIDTH,
+          px: 1.5,
+          py: 0.65,
+          borderRadius: 999,
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          border: 1,
+          borderColor: (theme) =>
+            theme.palette.mode === 'dark'
+              ? alpha(theme.palette.common.white, 0.11)
+              : alpha(theme.palette.common.black, 0.08),
+          bgcolor: (theme) =>
+            alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.56 : 0.78),
+          backdropFilter: 'blur(14px) saturate(135%)',
+          boxShadow: (theme) =>
+            theme.palette.mode === 'dark'
+              ? '0 8px 24px rgba(0, 0, 0, 0.28)'
+              : '0 8px 24px rgba(15, 23, 42, 0.08)'
+        }}
+      >
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0 }}>
+          <PhiIcons.settings.persona
+            fontSize="small"
+            sx={{ color: 'primary.main', flexShrink: 0 }}
+          />
+          <Typography variant="body2" color="text.secondary" noWrap>
+            {homeCopy.personaHintTitle}
+          </Typography>
+        </Stack>
+        <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
+          <Button size="small" onClick={onOpenPersonaSetup}>
+            {homeCopy.personaHintAction}
+          </Button>
+          {onDismissPersonaSetup ? (
+            <IconButton
+              size="small"
+              aria-label={homeCopy.dismissPersonaHint}
+              onClick={onDismissPersonaSetup}
+              sx={{ color: 'text.secondary' }}
+            >
+              <PhiIcons.action.close fontSize="small" />
+            </IconButton>
+          ) : null}
+        </Stack>
+      </Stack>
+    </Box>
   )
-  const enrichedProjectWork = projectWork.map(({ session, project }) => ({
-    session: withSessionBackgroundActivity(session, sessionBackgroundActivity),
-    project
-  }))
-  const recentWork = selectHomeRecentWork(
-    enrichedSessions,
-    enrichedProjectWork,
-    lastClosedSessionPath
+})
+
+const HomeGlowLayer = memo(function HomeGlowLayer({
+  prefersReducedMotion
+}: {
+  prefersReducedMotion: boolean
+}): React.JSX.Element | null {
+  const muiTheme = useTheme()
+  if (prefersReducedMotion) return null
+  const darkTheme = muiTheme.palette.mode === 'dark'
+  return (
+    <GlowCursor
+      data-phi-home-glow="true"
+      color={muiTheme.palette.primary.main}
+      secondaryColor={muiTheme.palette.primary.light}
+      intensity={darkTheme ? 0.85 : 0.8}
+      trailWidth={2.6}
+      linger={1.2}
+      glow={darkTheme ? 0.78 : 0.7}
+      clickBurst
+      theme={muiTheme.palette.mode}
+      blendMode={darkTheme ? 'screen' : 'normal'}
+      style={{
+        position: 'absolute',
+        inset: 0,
+        zIndex: 0,
+        pointerEvents: 'none',
+        opacity: darkTheme ? 0.55 : 0.65
+      }}
+    />
   )
-  const allSessions = [
-    ...new Map(
-      [...enrichedSessions, ...enrichedProjectWork.map(({ session }) => session)].map((session) => [
-        session.path,
-        session
-      ])
-    ).values()
-  ]
-  const runningCount = allSessions.filter(
-    (session) => session.status === 'running' || Boolean(session.backgroundRunning)
-  ).length
-  const attentionCount = allSessions.filter(
-    (session) =>
-      session.status === 'needs_approval' ||
-      session.status === 'needs_input' ||
-      session.status === 'failed'
-  ).length
-  const wrapperRanking = rankHomeWrapperRuns(wrapperRuns, wrapperCatalog)
-  const homeOverview: HomeOverviewCardsProps = {
-    projectCount: projects.length,
-    sessionsLoading,
-    ordinaryConversationCount: sessions.length,
-    projectConversationCount: projectWork.length,
-    projectConversationsLoading,
-    projectConversationsIncomplete,
-    runningCount,
-    attentionCount,
-    recentWork,
-    resources,
-    resourcesLoading: !resourcesLoaded,
-    wrapperRanking,
-    wrapperRunCount: wrapperRuns.length,
-    onOpenSession
-  }
+})
+
+function useAskWeatherForecast(
+  models: ModelOption[],
+  selectedModel: ModelOption | null,
+  onStartPrompt: (request: HomePromptRequest) => Promise<void>
+): (promptText: string) => Promise<void> {
+  return useCallback(
+    async (promptText: string): Promise<void> => {
+      const resolved = resolveHomePromptModel(models, selectedModel, null)
+      await onStartPrompt({
+        text: promptText,
+        projectId: null,
+        permissionMode: 'auto',
+        workMode: 'auto',
+        model: resolved.selectedModel
+          ? {
+              providerId: resolved.selectedModel.providerId,
+              modelId: resolved.selectedModel.modelId
+            }
+          : null
+      })
+    },
+    [models, onStartPrompt, selectedModel]
+  )
+}
+
+const HOME_SCROLL_SX = {
+  position: 'absolute',
+  inset: 0,
+  zIndex: 1,
+  overflowY: 'auto',
+  px: { xs: 2, sm: 3, lg: 4 },
+  overflowX: 'clip'
+} as const
+
+/**
+ * Top-anchored column (`justifyContent: 'flex-start'`) instead of vertical flexbox
+ * centering so dynamically inserted/dismissed elements below the composer (recent strip,
+ * starters, hints) never shift the weather capsule, greeting, or prompt box vertically.
+ */
+const HOME_COLUMN_SX = {
+  boxSizing: 'border-box',
+  minHeight: '100%',
+  display: 'flex',
+  flexDirection: 'column',
+  justifyContent: 'flex-start',
+  width: '100%',
+  maxWidth: HOME_COLUMN_MAX_WIDTH,
+  mx: 'auto',
+  pt: { xs: '17vh', sm: '22vh' },
+  pb: { xs: 10, sm: 12 }
+} as const
+
+export function HomeView(props: HomeViewProps): React.JSX.Element {
+  useUiLanguage()
+  const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+  const [externalDraft, setExternalDraft] = useState<HomeExternalDraft | null>(null)
+  const recentWork = useHomeRecentWork(
+    props.sessions,
+    props.projects,
+    props.projectSessionRefreshKey ?? 0,
+    props.onFetchProjectSessions,
+    props.lastClosedSessionPath
+  )
+  const handleAskWeatherForecast = useAskWeatherForecast(
+    props.models,
+    props.selectedModel,
+    props.onStartPrompt
+  )
+  const handleSelectStarter = useCallback((promptText: string): void => {
+    setExternalDraft((prev) => ({ key: (prev?.key ?? 0) + 1, text: promptText }))
+  }, [])
 
   return (
     <Box
       component="section"
       aria-labelledby="home-heading"
-      sx={{
-        flex: 1,
-        minWidth: 0,
-        minHeight: 0,
-        position: 'relative',
-        overflow: 'hidden',
-        bgcolor: (theme) =>
-          theme.palette.mode === 'dark'
-            ? alpha(theme.palette.background.default, 0.96)
-            : alpha(theme.palette.primary.main, 0.018)
-      }}
+      sx={{ flex: 1, minWidth: 0, minHeight: 0, position: 'relative', overflow: 'hidden' }}
     >
-      {prefersReducedMotion ? null : (
-        <GlowCursor
-          data-phi-home-glow="true"
-          color={muiTheme.palette.primary.main}
-          secondaryColor={muiTheme.palette.primary.light}
-          intensity={darkTheme ? 1.1 : 1.05}
-          trailWidth={3}
-          linger={1.4}
-          glow={darkTheme ? 1 : 0.9}
-          clickBurst
-          theme={muiTheme.palette.mode}
-          blendMode={darkTheme ? 'screen' : 'normal'}
-          style={{
-            position: 'absolute',
-            inset: 0,
-            zIndex: 0,
-            pointerEvents: 'none',
-            opacity: darkTheme ? 0.8 : 1
-          }}
-        />
-      )}
-      <Box
-        sx={{
-          position: 'absolute',
-          inset: 0,
-          zIndex: 1,
-          overflowY: 'auto',
-          scrollbarGutter: 'stable both-edges',
-          px: { xs: 2, sm: 3, lg: 4 },
-          overflowX: 'clip',
-          containerType: 'size'
-        }}
-      >
-        <Box
-          sx={{
-            boxSizing: 'border-box',
-            minHeight: '100cqh',
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'flex-end',
-            width: '100%',
-            maxWidth: HOME_COLUMN_MAX_WIDTH,
-            mx: 'auto',
-            pt: { xs: 8, sm: 10, lg: 12 },
-            pb: 1
-          }}
-        >
+      <HomeAtmosphericSkyStage prefersReducedMotion={prefersReducedMotion} />
+      <HomeGlowLayer prefersReducedMotion={prefersReducedMotion} />
+      <Box sx={HOME_SCROLL_SX}>
+        <Box sx={HOME_COLUMN_SX}>
+          <HomeWeatherHeader disabled={props.busy} onAskForecast={handleAskWeatherForecast} />
           <HomePrompt
-            projects={projects}
-            models={models}
-            selectedModel={selectedModel}
-            thinkingLevel={thinkingLevel}
-            busy={busy}
-            onSelectModel={onSelectModel}
-            onSelectThinkingLevel={onSelectThinkingLevel}
-            projectSelection={projectSelection}
-            onNewProject={onNewProject}
-            onStart={onStartPrompt}
-            composerResources={composerResources}
+            projects={props.projects}
+            models={props.models}
+            selectedModel={props.selectedModel}
+            thinkingLevel={props.thinkingLevel}
+            busy={props.busy}
+            onSelectModel={props.onSelectModel}
+            onSelectThinkingLevel={props.onSelectThinkingLevel}
+            projectSelection={props.projectSelection}
+            externalDraft={externalDraft}
+            personaMarkdown={props.personaMarkdown}
+            recentWork={recentWork}
+            onNewProject={props.onNewProject}
+            onStart={props.onStartPrompt}
+            composerResources={props.composerResources}
           />
-
-          {showPersonaSetupHint && onOpenPersonaSetup ? (
-            <Stack
-              direction="row"
-              spacing={1}
-              data-phi-home-persona-hint="true"
-              sx={{
-                mb: 2,
-                px: 1.5,
-                py: 0.75,
-                borderRadius: 2,
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                border: 1,
-                borderColor: 'divider',
-                bgcolor: (theme) => alpha(theme.palette.primary.main, 0.04)
-              }}
-            >
-              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0 }}>
-                <PhiIcons.settings.persona
-                  fontSize="small"
-                  sx={{ color: 'primary.main', flexShrink: 0 }}
-                />
-                <Typography variant="body2" color="text.secondary" noWrap>
-                  {homeCopy.personaHintTitle}
-                </Typography>
-              </Stack>
-              <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
-                <Button size="small" onClick={onOpenPersonaSetup}>
-                  {homeCopy.personaHintAction}
-                </Button>
-                {onDismissPersonaSetup ? (
-                  <IconButton
-                    size="small"
-                    aria-label={homeCopy.dismissPersonaHint}
-                    onClick={onDismissPersonaSetup}
-                    sx={{ color: 'text.secondary' }}
-                  >
-                    <PhiIcons.action.close fontSize="small" />
-                  </IconButton>
-                ) : null}
-              </Stack>
-            </Stack>
-          ) : null}
-
-          {activity.error ? (
-            <Box
-              role="alert"
-              sx={{
-                mb: 2,
-                px: 1.5,
-                py: 1,
-                borderRadius: 2,
-                bgcolor: (theme) => alpha(theme.palette.warning.main, 0.1),
-                color: 'warning.dark'
-              }}
-            >
-              <Typography variant="body2">
-                {homeCopy.activityDataUnavailable}
-                {activity.error}
-              </Typography>
-            </Box>
-          ) : null}
-
-          <HomeCarouselSection
-            activity={activity.data}
-            activityLoading={activity.loading}
-            overview={homeOverview}
-          />
-        </Box>
-        <Box
-          sx={{ width: '100%', maxWidth: HOME_COLUMN_MAX_WIDTH, mx: 'auto', pb: { xs: 3, sm: 4 } }}
-        >
-          <HomeCompanionRow
-            activity={activity.data}
-            activityLoading={activity.loading}
-            overview={homeOverview}
+          <HomeRecentStrip
+            recentWork={recentWork}
+            sessionsLoading={props.sessionsLoading}
+            onOpenSession={props.onOpenSession}
+            onSelectStarter={handleSelectStarter}
           />
         </Box>
       </Box>
+      {props.showPersonaSetupHint && props.onOpenPersonaSetup ? (
+        <HomePersonaHintBanner
+          onOpenPersonaSetup={props.onOpenPersonaSetup}
+          onDismissPersonaSetup={props.onDismissPersonaSetup}
+        />
+      ) : null}
     </Box>
   )
 }

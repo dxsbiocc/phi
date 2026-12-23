@@ -7983,6 +7983,7 @@ const expectedStartupRegistrationOrder = [
   'app:installUpdate',
   'app:openReleasesPage',
   'app:openWebUrl',
+  'app:homeWeather',
   'settings:get',
   'models:availability',
   'models:setEnabled',

@@ -100,6 +100,7 @@ import type {
 } from '../shared/contextUsageTypes'
 import type { WorkspaceDiffReference } from '../shared/workspaceChangeTypes'
 import type { HomeActivitySummary } from '../shared/homeActivityTypes'
+import type { HomeWeatherSnapshot } from '../shared/homeWeatherTypes'
 import type { SshBootstrapRendererBridge } from '../shared/sshBootstrapTypes'
 import type { RemoteRuntimeRootWarningCode } from '../shared/remoteRuntimeRootTypes'
 import type { RemoteMicromambaResult } from '../shared/remoteMicromambaTypes'
@@ -1078,6 +1079,7 @@ type RendererAuthApi = PreloadApiBase & {
     request: WorkspaceFileSearchRequest
   ) => Promise<WorkspaceFileSearchResponse>
   getHomeActivity: () => Promise<HomeActivitySummary>
+  getHomeWeather: () => Promise<HomeWeatherSnapshot>
   getCurrentSession: () => Promise<CurrentSession>
   getCurrentContextUsage: () => Promise<CurrentContextUsage>
   getAutoCompactionSettings: (
@@ -1913,6 +1915,8 @@ const api: RendererAuthApi = {
   ): Promise<WorkspaceFileSearchResponse> => ipcRenderer.invoke(IPC.search.workspaceFiles, request),
   getHomeActivity: (): Promise<HomeActivitySummary> =>
     ipcRenderer.invoke(IPC.sessions.homeActivity),
+  getHomeWeather: (): Promise<HomeWeatherSnapshot> =>
+    ipcRenderer.invoke(IPC.app.homeWeather),
   getCurrentSession: (): Promise<CurrentSession> => ipcRenderer.invoke(IPC.sessions.current),
   getCurrentContextUsage: (): Promise<CurrentContextUsage> =>
     ipcRenderer.invoke(IPC.sessions.contextUsage),

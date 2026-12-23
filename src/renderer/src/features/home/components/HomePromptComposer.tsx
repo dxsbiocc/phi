@@ -2,6 +2,7 @@ import { homeCopy } from '../lib/homeCopy'
 import { useUiLanguage } from '../../../lib/i18n'
 import { useMemo, useRef } from 'react'
 import { Box } from '@mui/material'
+import { alpha, type Theme } from '@mui/material/styles'
 import type { PromptImageInput } from '../../../../../shared/promptImageTypes'
 import { ChatComposer } from '../../../components/chat/ChatComposer'
 import { type ComposerTextEditorHandle } from '../../../components/chat/ComposerTextEditor'
@@ -71,20 +72,59 @@ function useHomeComposerResources(
   }, [promptAgents, resources])
 }
 
+function projectRowGlassSx(theme: Theme): Record<string, unknown> {
+  const dark = theme.palette.mode === 'dark'
+  return {
+    display: 'flex',
+    mb: 1,
+    '& .MuiButtonBase-root': {
+      backdropFilter: 'blur(12px)',
+      bgcolor: alpha(theme.palette.background.paper, dark ? 0.52 : 0.72)
+    }
+  }
+}
+
+function composerFormGlassSx(theme: Theme): Record<string, unknown> {
+  const dark = theme.palette.mode === 'dark'
+  return {
+    '& > .MuiPaper-root': {
+      bgcolor: alpha(theme.palette.background.paper, dark ? 0.62 : 0.8),
+      backdropFilter: 'blur(20px) saturate(140%)',
+      borderColor: dark
+        ? alpha(theme.palette.common.white, 0.12)
+        : alpha(theme.palette.common.black, 0.08),
+      boxShadow: dark
+        ? '0 18px 48px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06)'
+        : '0 16px 40px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.72)'
+    }
+  }
+}
+
+function resolveComposerResourceBindings(
+  composerResources: HomeComposerResources | undefined,
+  selectedProject: Project | null
+): Partial<Omit<HomeComposerResources, 'resources'>> & { cwd: string } {
+  const isRemote = selectedProject?.location?.kind === 'ssh'
+  const cwd = selectedProject?.workingDirectory ?? composerResources?.cwd ?? ''
+  if (!composerResources) return { cwd }
+  const { resources: _unusedResources, onListInputDirectory, ...rest } = composerResources
+  void _unusedResources
+  return { ...rest, cwd, onListInputDirectory: isRemote ? undefined : onListInputDirectory }
+}
+
 export function HomePromptComposer(props: HomePromptComposerProps): React.JSX.Element {
   useUiLanguage()
   const inputRef = useRef<ComposerTextEditorHandle | null>(null)
   const { composerResources, selectedProject } = props
-  const isRemoteProject = selectedProject?.location?.kind === 'ssh'
-  const cwd = selectedProject?.workingDirectory ?? composerResources?.cwd ?? ''
   const editorResources = useHomeComposerResources(composerResources)
+  const resourceBindings = resolveComposerResourceBindings(composerResources, selectedProject)
 
   return (
     <Box>
       <Box
         data-phi-home-project="true"
         data-phi-home-project-id={selectedProject?.id ?? ''}
-        sx={{ display: 'flex', mb: 1 }}
+        sx={projectRowGlassSx}
       >
         <HomeProjectMenu
           projects={props.projects}
@@ -94,7 +134,11 @@ export function HomePromptComposer(props: HomePromptComposerProps): React.JSX.El
           onNewProject={props.onNewProject}
         />
       </Box>
-      <Box component="form" onSubmit={(event) => submitPrompt(event, props.onSubmit)}>
+      <Box
+        component="form"
+        onSubmit={(event) => submitPrompt(event, props.onSubmit)}
+        sx={composerFormGlassSx}
+      >
         <ChatComposer
           inputRef={inputRef}
           value={props.draft}
@@ -104,7 +148,7 @@ export function HomePromptComposer(props: HomePromptComposerProps): React.JSX.El
           placeholder={homeCopy.promptPlaceholder}
           ariaLabel={homeCopy.promptPlaceholder}
           editorDisabled={props.disabled}
-          editorMinHeight={48}
+          editorMinHeight={52}
           fileDropTarget
           markHomeSend
           sendDisabled={!props.canSend}
@@ -120,19 +164,8 @@ export function HomePromptComposer(props: HomePromptComposerProps): React.JSX.El
           disableModelControls={props.disabled}
           thinkingLevel={props.thinkingLevel}
           onSelectThinkingLevel={props.onSelectThinkingLevel}
-          skills={composerResources?.skills}
-          promptAgents={composerResources?.promptAgents}
           resources={editorResources}
-          cwd={cwd}
-          onPickFiles={composerResources?.onPickFiles}
-          onGetPathForInputFile={composerResources?.onGetPathForInputFile}
-          onInputFilesDropped={composerResources?.onInputFilesDropped}
-          onListInputDirectory={
-            isRemoteProject ? undefined : composerResources?.onListInputDirectory
-          }
-          onOpenAddMenu={composerResources?.onOpenAddMenu}
-          onOpenWebUrl={composerResources?.onOpenWebUrl}
-          onRefreshPromptAgents={composerResources?.onRefreshPromptAgents}
+          {...resourceBindings}
           onChange={props.onDraftChange}
           onKeyDown={submitPromptOnEnter}
           sendLabel={homeCopy.sendPrompt}
