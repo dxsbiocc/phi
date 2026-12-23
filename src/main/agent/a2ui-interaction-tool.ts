@@ -7,20 +7,15 @@ import {
   MAX_TABLE_COLUMNS,
   MAX_TABLE_ROWS,
   MAX_TEXT_LENGTH,
-  MAX_USER_INPUT_LENGTH,
   a2uiInteractionResultSchema,
   a2uiReceiptDetailsSchema,
   a2uiSurfacePayloadSchema,
-  evaluateA2UIVisibleWhenRule,
-  getA2UIValueAtPath,
   isForbiddenA2UIKey,
-  resolveVisibleA2UIDataModel,
+  verifyAndCanonicalizeA2UIHostSubmission,
   type A2UIDataModel,
   type A2UIInteractionResult,
-  type A2UINode,
   type A2UIReceiptDetails,
   type A2UIReceiptEntry,
-  type A2UISelectOption,
   type A2UISurfacePayload
 } from '../../shared/a2uiTypes'
 import { errorMessage } from '../../shared/errorCodes'
@@ -163,110 +158,32 @@ export function normalizeA2UIToolInput(raw: unknown): unknown {
   return out
 }
 
-function formatOptionLabels(
-  options: readonly A2UISelectOption[],
-  values: readonly unknown[]
-): string {
-  const byValue = new Map(options.map((opt) => [opt.value, opt.label]))
-  const labels = values.map((val) => byValue.get(String(val)) ?? String(val))
-  return labels.length > 0 ? labels.join(', ').slice(0, MAX_USER_INPUT_LENGTH) : '—'
-}
-
-function formatArrayFallbackSummary(items: readonly unknown[]): string {
-  if (items.length === 0) return '—'
-  return items
-    .map((item) => String(item).replace(/\0/gu, ''))
-    .join(', ')
-    .slice(0, MAX_USER_INPUT_LENGTH)
-}
-
-function formatScalarFallbackSummary(value: unknown): string {
-  if (value === undefined || value === null || value === '') return '—'
-  if (typeof value === 'boolean') return value ? 'true' : 'false'
-  if (typeof value === 'number') return String(Object.is(value, -0) ? 0 : value)
-  if (typeof value === 'string') return value.replace(/\0/gu, '').slice(0, MAX_USER_INPUT_LENGTH)
-  if (Array.isArray(value)) return formatArrayFallbackSummary(value)
-  return JSON.stringify(value).replace(/\0/gu, '').slice(0, MAX_USER_INPUT_LENGTH)
-}
-
-function formatNodeFallbackSummary(node: A2UINode, value: unknown): string {
-  if (node.type === 'Switch') return value ? 'true' : 'false'
-  if (node.type === 'CheckboxGroup') {
-    return Array.isArray(value) && value.length > 0 ? formatOptionLabels(node.options, value) : '—'
-  }
-  if (node.type === 'SelectableTable') {
-    return Array.isArray(value) ? formatArrayFallbackSummary(value) : '—'
-  }
-  if (value === undefined || value === null || value === '') return '—'
-  if (node.type === 'Select') return formatOptionLabels(node.options, [value])
-  if (node.type === 'Slider') return node.unit ? `${String(value)} ${node.unit}` : String(value)
-  return formatScalarFallbackSummary(value)
-}
-
-function collectVisibleBoundNodesFromTree(
-  node: A2UINode,
-  effectiveModel: A2UIDataModel,
-  visiblePaths: Set<string>,
-  fallbackEntries: A2UIReceiptEntry[]
-): void {
-  if (!evaluateA2UIVisibleWhenRule(node.visibleWhen, effectiveModel)) return
-  if ('bindPath' in node) {
-    visiblePaths.add(node.bindPath)
-    const val = getA2UIValueAtPath(effectiveModel, node.bindPath)
-    if (val !== undefined) {
-      const label = 'label' in node ? node.label : (node.title ?? node.bindPath)
-      fallbackEntries.push({
-        path: node.bindPath,
-        label,
-        value: formatNodeFallbackSummary(node, val)
-      })
-    }
-  }
-  if (node.type === 'Stack' || node.type === 'Section') {
-    for (const child of node.children) {
-      collectVisibleBoundNodesFromTree(child, effectiveModel, visiblePaths, fallbackEntries)
-    }
-  } else if (node.type === 'Tabs') {
-    for (const tab of node.items) {
-      for (const child of tab.children) {
-        collectVisibleBoundNodesFromTree(child, effectiveModel, visiblePaths, fallbackEntries)
-      }
-    }
+function buildCancelledReceipt(surface: A2UISurfacePayload): A2UIReceiptDetails {
+  return {
+    kind: 'a2ui_receipt',
+    title: surface.title,
+    cancelled: true,
+    entries: []
   }
 }
 
-function deriveReceiptEntries(
+function buildValidatedReceipt(
   surface: A2UISurfacePayload,
-  effectiveModel: A2UIDataModel,
-  summaryEntries?: readonly A2UIReceiptEntry[]
-): A2UIReceiptEntry[] {
-  const visiblePaths = new Set<string>()
-  const derived: A2UIReceiptEntry[] = []
-  collectVisibleBoundNodesFromTree(surface.root, effectiveModel, visiblePaths, derived)
-  if (summaryEntries && summaryEntries.length > 0) {
-    return summaryEntries.filter((entry) => visiblePaths.has(entry.path))
+  input: {
+    actionId: string
+    actionLabel?: string
+    entries: A2UIReceiptEntry[]
+    fallbackText?: string
   }
-  return derived
-}
-
-function buildReceiptDetails(
-  surface: A2UISurfacePayload,
-  cancelled: boolean,
-  a2uiResult?: A2UIInteractionResult
 ): A2UIReceiptDetails {
-  const entries =
-    !cancelled && a2uiResult
-      ? deriveReceiptEntries(surface, a2uiResult.dataModel, a2uiResult.summaryEntries)
-      : []
-  const trimmedFallback = a2uiResult?.fallbackText?.replace(/\0/gu, '').trim()
   const candidate: A2UIReceiptDetails = {
     kind: 'a2ui_receipt',
     title: surface.title,
-    cancelled,
-    ...(a2uiResult?.actionId ? { actionId: a2uiResult.actionId } : {}),
-    ...(a2uiResult?.actionLabel ? { actionLabel: a2uiResult.actionLabel } : {}),
-    entries,
-    ...(trimmedFallback ? { fallbackText: trimmedFallback } : {})
+    cancelled: false,
+    actionId: input.actionId,
+    ...(input.actionLabel ? { actionLabel: input.actionLabel } : {}),
+    entries: input.entries,
+    ...(input.fallbackText ? { fallbackText: input.fallbackText } : {})
   }
   const parsed = a2uiReceiptDetailsSchema.safeParse(candidate)
   return parsed.success
@@ -274,7 +191,7 @@ function buildReceiptDetails(
     : {
         kind: 'a2ui_receipt',
         title: surface.title,
-        cancelled,
+        cancelled: false,
         entries: []
       }
 }
@@ -289,8 +206,8 @@ function extractA2UIResult(raw: unknown): {
   const parsedResult =
     raw.a2uiResult !== undefined ? a2uiInteractionResultSchema.safeParse(raw.a2uiResult) : undefined
   const globalNote =
-    typeof raw.globalNote === 'string' && raw.globalNote.trim().length > 0
-      ? raw.globalNote.trim()
+    typeof raw.globalNote === 'string' && raw.globalNote.replace(/\0/gu, '').trim().length > 0
+      ? raw.globalNote.replace(/\0/gu, '').trim()
       : undefined
   return {
     cancelled,
@@ -299,41 +216,51 @@ function extractA2UIResult(raw: unknown): {
   }
 }
 
-function formatSubmittedEnvelope(
+function formatFallbackEnvelope(
   surface: A2UISurfacePayload,
-  a2uiResult: A2UIInteractionResult,
-  entries: readonly A2UIReceiptEntry[],
+  fallbackText: string,
   globalNote?: string
 ): string {
-  const isDegradedFallback = a2uiResult.actionId === 'fallback_submit'
-  const fallbackNote = a2uiResult.fallbackText?.trim() ?? ''
-  if (isDegradedFallback) {
-    const parts: string[] = [
-      FORM_FALLBACK_PREFIX,
-      `form="${surface.title}".`,
-      `user fallback response: ${JSON.stringify(fallbackNote)}.`
-    ]
-    if (globalNote) parts.push(`global note: ${globalNote}.`)
-    return parts.join(' ')
-  }
-  const header = `form="${surface.title}" action="${a2uiResult.actionId}"${
-    a2uiResult.actionLabel ? ` (${a2uiResult.actionLabel})` : ''
+  const parts: string[] = [
+    FORM_FALLBACK_PREFIX,
+    `form=${JSON.stringify(surface.title)}.`,
+    `user fallback response: ${JSON.stringify(fallbackText)}.`
+  ]
+  if (globalNote) parts.push(`global note: ${JSON.stringify(globalNote)}.`)
+  return parts.join(' ')
+}
+
+function formatSubmittedEnvelope(
+  surface: A2UISurfacePayload,
+  submission: {
+    actionId: string
+    actionLabel?: string
+    dataModel: A2UIDataModel
+    entries: readonly A2UIReceiptEntry[]
+    fallbackText?: string
+  },
+  globalNote?: string
+): string {
+  const header = `form=${JSON.stringify(surface.title)} action=${JSON.stringify(submission.actionId)}${
+    submission.actionLabel ? ` (${submission.actionLabel})` : ''
   }`
   const parts: string[] = [FORM_ENVELOPE_PREFIX, `${header}.`]
-  if (entries.length > 0) {
-    const kv = entries
-      .map((entry) => `"${entry.label}" (${entry.path})="${entry.value}"`)
+  if (submission.entries.length > 0) {
+    const kv = submission.entries
+      .map(
+        (entry) => `${JSON.stringify(entry.label)} (${entry.path})=${JSON.stringify(entry.value)}`
+      )
       .join('; ')
     parts.push(`Summary: ${kv}.`)
   }
-  if (Object.keys(a2uiResult.dataModel).length > 0) {
-    parts.push(`dataModel=${JSON.stringify(a2uiResult.dataModel)}.`)
+  if (Object.keys(submission.dataModel).length > 0) {
+    parts.push(`dataModel=${JSON.stringify(submission.dataModel)}.`)
   }
-  if (fallbackNote.length > 0) {
-    parts.push(`user fallback note: ${fallbackNote}.`)
+  if (submission.fallbackText) {
+    parts.push(`user fallback note: ${JSON.stringify(submission.fallbackText)}.`)
   }
   if (globalNote) {
-    parts.push(`global note: ${globalNote}.`)
+    parts.push(`global note: ${JSON.stringify(globalNote)}.`)
   }
   parts.push(FORM_ENVELOPE_SUFFIX)
   return parts.join(' ')
@@ -375,7 +302,7 @@ Strict 12-component schema (no extra keys allowed; optional \`visibleWhen\` on a
 - \`Badge\`: \`{ type: "Badge", label, status?: "ok"|"warn"|"error"|"neutral" }\`
 - \`SelectableTable\`: \`{ type: "SelectableTable", bindPath, title?, columns: [{ key, label, align?: "left"|"center"|"right" }], rows: [{ id, ...colValues }], maxSelect?, required?, helperText? }\`
 - \`TextField\`: \`{ type: "TextField", bindPath, label, inputType?: "text"|"number", placeholder?, helperText?, required?, min?, max? }\`
-- \`Slider\`: \`{ type: "Slider", bindPath, label, min, max, step, unit?, helperText? }\` (\`min < max\`, \`step > 0\`)
+- \`Slider\`: \`{ type: "Slider", bindPath, label, min, max, step, unit?, helperText? }\` (\`min < max\`, \`0 < step <= max - min\`)
 - \`Select\`: \`{ type: "Select", bindPath, label, options: [{ value, label, description? }], presentation?: "dropdown"|"radio", required?, helperText? }\`
 - \`CheckboxGroup\`: \`{ type: "CheckboxGroup", bindPath, label, options: [{ value, label, description? }], required?, helperText? }\`
 - \`Switch\`: \`{ type: "Switch", bindPath, label, helperText? }\`
@@ -444,23 +371,45 @@ export function buildAskUserFormCustomTool(
           a2ui: parsed.data
         })
         const { cancelled, a2uiResult, globalNote } = extractA2UIResult(rawResponse)
-        const emptyFallback =
-          a2uiResult?.actionId === 'fallback_submit' &&
-          (!a2uiResult.fallbackText || a2uiResult.fallbackText.trim().length === 0)
-        if (cancelled || !a2uiResult || emptyFallback) {
-          return buildToolResult(FORM_DECLINE_MESSAGE, buildReceiptDetails(parsed.data, true))
+        if (cancelled || !a2uiResult) {
+          return buildToolResult(FORM_DECLINE_MESSAGE, buildCancelledReceipt(parsed.data))
         }
-        const effectiveDataModel = resolveVisibleA2UIDataModel(
-          parsed.data.root,
-          a2uiResult.dataModel
-        )
-        const prunedResult: A2UIInteractionResult = {
-          ...a2uiResult,
-          dataModel: effectiveDataModel
+
+        const verified = verifyAndCanonicalizeA2UIHostSubmission(parsed.data, a2uiResult)
+        if (verified.status === 'cancelled' || verified.status === 'invalid') {
+          return buildToolResult(FORM_DECLINE_MESSAGE, buildCancelledReceipt(parsed.data))
         }
-        const receipt = buildReceiptDetails(parsed.data, false, prunedResult)
+        if (verified.status === 'fallback') {
+          const receipt = buildValidatedReceipt(parsed.data, {
+            actionId: verified.actionId,
+            actionLabel: verified.actionLabel,
+            entries: [],
+            fallbackText: verified.fallbackText
+          })
+          return buildToolResult(
+            formatFallbackEnvelope(parsed.data, verified.fallbackText, globalNote),
+            receipt
+          )
+        }
+
+        const receipt = buildValidatedReceipt(parsed.data, {
+          actionId: verified.actionId,
+          actionLabel: verified.actionLabel,
+          entries: verified.entries,
+          fallbackText: verified.fallbackText
+        })
         return buildToolResult(
-          formatSubmittedEnvelope(parsed.data, prunedResult, receipt.entries, globalNote),
+          formatSubmittedEnvelope(
+            parsed.data,
+            {
+              actionId: verified.actionId,
+              actionLabel: verified.actionLabel,
+              dataModel: verified.dataModel,
+              entries: receipt.entries,
+              fallbackText: verified.fallbackText
+            },
+            globalNote
+          ),
           receipt
         )
       } catch (error) {

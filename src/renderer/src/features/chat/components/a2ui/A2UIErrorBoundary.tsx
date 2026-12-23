@@ -52,8 +52,8 @@ function DegradedSummaryLines({ lines }: { lines: readonly string[] }): React.JS
   if (lines.length === 0) return null
   return (
     <Stack spacing={0.25} sx={{ px: 0.25 }}>
-      {lines.map((line) => (
-        <Typography key={line} variant="caption" color="text.secondary">
+      {lines.map((line, idx) => (
+        <Typography key={`${idx}-${line}`} variant="caption" color="text.secondary">
           {line}
         </Typography>
       ))}

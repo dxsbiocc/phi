@@ -18,11 +18,11 @@ import {
 import {
   createA2UISurfaceDraft,
   evaluateA2UIButtonAction,
-  hasReachableA2UISubmitButton,
   reduceA2UIDataChange,
   reduceA2UISectionToggle,
   reduceA2UITabChange,
   resolveA2UIDraftForRequest,
+  resolveA2UIFooterSubmitState,
   validateA2UISurfaceForRenderer,
   type A2UIButtonActionEvaluation,
   type A2UISurfaceDraftState
@@ -84,22 +84,24 @@ function A2UISurfaceHeader({
 
 function A2UIDefaultActionFooter({
   visible,
-  disabled,
+  cancelDisabled,
+  submitDisabled,
   onCancel,
   onSubmit
 }: {
   visible: boolean
-  disabled: boolean
+  cancelDisabled: boolean
+  submitDisabled: boolean
   onCancel: () => void
   onSubmit: () => void
 }): React.JSX.Element | null {
   if (!visible) return null
   return (
     <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1, pt: 0.25 }}>
-      <Button size="small" variant="outlined" disabled={disabled} onClick={onCancel}>
+      <Button size="small" variant="outlined" disabled={cancelDisabled} onClick={onCancel}>
         {chatCopy.cancel}
       </Button>
-      <Button size="small" variant="contained" disabled={disabled} onClick={onSubmit}>
+      <Button size="small" variant="contained" disabled={submitDisabled} onClick={onSubmit}>
         {chatCopy.submit}
       </Button>
     </Box>
@@ -219,7 +221,7 @@ function A2UIInteractiveSurfaceBody({
   useUiLanguage()
   const ctrl = useA2UISurfaceController(requestId, surface, initialDraft, onRespond)
   const hasErrors = Object.keys(ctrl.draft.errorsByPath).length > 0
-  const showFooter = !hasReachableA2UISubmitButton(
+  const footerState = resolveA2UIFooterSubmitState(
     surface,
     ctrl.draft.dataModel,
     ctrl.draft.activeTabsByKey,
@@ -260,18 +262,22 @@ function A2UIInteractiveSurfaceBody({
           onAction={ctrl.handleAction}
         />
         <A2UIDefaultActionFooter
-          visible={showFooter}
-          disabled={ctrl.submitting}
+          visible={footerState.showFooter}
+          cancelDisabled={ctrl.submitting}
+          submitDisabled={ctrl.submitting || footerState.submitDisabled}
           onCancel={ctrl.handleCancel}
-          onSubmit={() =>
-            ctrl.handleAction({
-              type: 'Button',
-              label: chatCopy.submit,
-              actionId: 'submit',
-              variant: 'primary',
-              requiresValid: true
-            })
-          }
+          onSubmit={() => {
+            if (footerState.submitDisabled) return
+            ctrl.handleAction(
+              footerState.targetButton ?? {
+                type: 'Button',
+                label: chatCopy.submit,
+                actionId: 'submit',
+                variant: 'primary',
+                requiresValid: true
+              }
+            )
+          }}
         />
       </Stack>
     </Paper>

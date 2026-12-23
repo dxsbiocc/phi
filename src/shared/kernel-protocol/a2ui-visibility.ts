@@ -1,6 +1,7 @@
 import {
   isForbiddenA2UIKey,
   isPlainA2UIRecord,
+  isSafeA2UIDecimalString,
   isSafeA2UIPath,
   type A2UIDataModel,
   type A2UIDataValue,
@@ -71,8 +72,10 @@ export function isA2UIPathResolvableInSurface(
   dataModel: A2UIDataModel | undefined
 ): boolean {
   if (!isSafeA2UIPath(path)) return false
-  if (bindPaths.some((bp) => bp === path || bp.startsWith(`${path}.`))) return true
-  return hasA2UIPathDefined(dataModel, path)
+  if (bindPaths.includes(path)) return true
+  if (bindPaths.some((bp) => bp.startsWith(`${path}.`))) return false
+  const existing = dataModel ? getA2UIValueAtPath(dataModel, path) : undefined
+  return existing !== undefined && !isPlainA2UIRecord(existing)
 }
 
 function pathsOverlap(a: string, b: string): boolean {
@@ -208,8 +211,16 @@ export function evaluateA2UIVisibleWhenRule(
 ): boolean {
   if (!rule) return true
   const actual = getA2UIValueAtPath(model, rule.path)
-  if ('equals' in rule) return actual === rule.equals
-  if ('in' in rule) return rule.in.some((candidate) => candidate === actual)
+  if ('equals' in rule) {
+    return Array.isArray(actual)
+      ? actual.some((item) => item === rule.equals)
+      : actual === rule.equals
+  }
+  if ('in' in rule) {
+    return Array.isArray(actual)
+      ? actual.some((item) => rule.in.some((candidate) => candidate === item))
+      : rule.in.some((candidate) => candidate === actual)
+  }
   const isTruthy = Array.isArray(actual) ? actual.length > 0 : Boolean(actual)
   return rule.truthy ? isTruthy : !isTruthy
 }
@@ -244,15 +255,55 @@ export function deleteA2UIValueAtPath(model: A2UIDataModel, path: string): A2UID
   return deleteNestedPathSegments(model, path.split('.'), 0)
 }
 
-function collectAllBoundPaths(node: A2UINode, out: string[]): void {
-  if ('bindPath' in node) out.push(node.bindPath)
+type BoundVisibilityNodeMeta = {
+  bindPath: string
+  isNumberTextField: boolean
+}
+
+function collectAllBoundNodeMeta(node: A2UINode, out: BoundVisibilityNodeMeta[]): void {
+  if ('bindPath' in node) {
+    out.push({
+      bindPath: node.bindPath,
+      isNumberTextField: node.type === 'TextField' && node.inputType === 'number'
+    })
+  }
   if (node.type === 'Stack' || node.type === 'Section') {
-    for (const child of node.children) collectAllBoundPaths(child, out)
+    for (const child of node.children) collectAllBoundNodeMeta(child, out)
   } else if (node.type === 'Tabs') {
     for (const tab of node.items) {
-      for (const child of tab.children) collectAllBoundPaths(child, out)
+      for (const child of tab.children) collectAllBoundNodeMeta(child, out)
     }
   }
+}
+
+function normalizeDraftNumberForVisibility(
+  rawModel: A2UIDataModel,
+  meta: readonly BoundVisibilityNodeMeta[]
+): A2UIDataModel {
+  let normalized = rawModel
+  for (const item of meta) {
+    if (!item.isNumberTextField) continue
+    const val = getA2UIValueAtPath(normalized, item.bindPath)
+    if (typeof val === 'number') {
+      if (Object.is(val, -0)) normalized = setA2UIValueAtPath(normalized, item.bindPath, 0)
+      continue
+    }
+    if (typeof val !== 'string') continue
+    const cleaned = val.replace(/\0/gu, '').trim()
+    if (cleaned.length === 0) {
+      normalized = setA2UIValueAtPath(normalized, item.bindPath, null)
+    } else if (isSafeA2UIDecimalString(cleaned)) {
+      const parsed = Number(cleaned)
+      if (Number.isFinite(parsed)) {
+        normalized = setA2UIValueAtPath(
+          normalized,
+          item.bindPath,
+          Object.is(parsed, -0) ? 0 : parsed
+        )
+      }
+    }
+  }
+  return normalized
 }
 
 function collectVisibleBoundPaths(
@@ -292,34 +343,36 @@ function collectCycleHiddenPaths(
 }
 
 /**
- * Projects `rawModel` onto the fixed-point effective model of currently visible controls.
- * Hidden bound fields remain intact in `rawModel` (so toggling controls off/on preserves user typing)
- * while resolving to `undefined` for downstream `visibleWhen` rules, validation, and submission.
+ * Projects `rawModel` onto the fixed-point effective model of currently visible controls,
+ * canonicalizing draft string values on `TextField(inputType="number")` so Renderer live typing
+ * and Main-process post-submit visibility evaluation never diverge.
  */
 export function resolveVisibleA2UIDataModel(
   root: A2UINode,
   rawModel: A2UIDataModel
 ): A2UIDataModel {
-  const allBoundPaths: string[] = []
-  collectAllBoundPaths(root, allBoundPaths)
-  if (allBoundPaths.length === 0) return rawModel
+  const boundMeta: BoundVisibilityNodeMeta[] = []
+  collectAllBoundNodeMeta(root, boundMeta)
+  if (boundMeta.length === 0) return rawModel
 
-  let effective = rawModel
+  const baseModel = normalizeDraftNumberForVisibility(rawModel, boundMeta)
+  const allBoundPaths = boundMeta.map((item) => item.bindPath)
+  let effective = baseModel
   const history: Array<{ key: string; hidden: readonly string[] }> = []
   const maxPasses = allBoundPaths.length + 2
   for (let pass = 0; pass < maxPasses; pass += 1) {
     const visible = new Set<string>()
     collectVisibleBoundPaths(root, effective, visible)
     const hiddenPaths = allBoundPaths.filter((bp) => !visible.has(bp))
-    if (pass === 0 && hiddenPaths.length === 0) return rawModel
+    if (pass === 0 && hiddenPaths.length === 0) return baseModel
     const hiddenKey = hiddenPaths.join('\0')
     if (history.length > 0 && history[history.length - 1]?.key === hiddenKey) return effective
     const repeatIdx = history.findIndex((entry) => entry.key === hiddenKey)
     if (repeatIdx >= 0) {
-      return pruneHiddenPaths(rawModel, collectCycleHiddenPaths(history, repeatIdx, hiddenPaths))
+      return pruneHiddenPaths(baseModel, collectCycleHiddenPaths(history, repeatIdx, hiddenPaths))
     }
     history.push({ key: hiddenKey, hidden: hiddenPaths })
-    effective = pruneHiddenPaths(rawModel, hiddenPaths)
+    effective = pruneHiddenPaths(baseModel, hiddenPaths)
   }
   return effective
 }

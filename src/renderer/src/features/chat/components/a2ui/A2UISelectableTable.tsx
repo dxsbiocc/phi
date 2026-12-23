@@ -24,7 +24,11 @@ import type {
   A2UITableRow
 } from '../../../../../../shared/a2uiTypes'
 import { getUiLocale, useUiLanguage } from '../../../../lib/i18n'
-import { formatA2UIFieldError, type A2UIFieldError } from '../../lib/a2uiModel'
+import {
+  formatA2UIFieldError,
+  sortA2UISelectableRows,
+  type A2UIFieldError
+} from '../../lib/a2uiModel'
 import { chatCopy } from '../../lib/chatCopy'
 import type { TableSortDirection } from '../../lib/uiBlocks'
 import type { A2UIRenderMode } from './A2UIInputControls'
@@ -67,26 +71,7 @@ function sortSelectableRows(
   key: string,
   direction: TableSortDirection
 ): A2UITableRow[] {
-  return [...rows].sort((left, right) => {
-    const leftVal = left[key]
-    const rightVal = right[key]
-    if (leftVal === null || leftVal === undefined) {
-      return rightVal === null || rightVal === undefined ? 0 : 1
-    }
-    if (rightVal === null || rightVal === undefined) return -1
-    const cmp =
-      typeof leftVal === 'number' && typeof rightVal === 'number'
-        ? leftVal < rightVal
-          ? -1
-          : leftVal > rightVal
-            ? 1
-            : 0
-        : String(leftVal).localeCompare(String(rightVal), getUiLocale(), {
-            numeric: true,
-            sensitivity: 'base'
-          })
-    return direction === 'asc' ? cmp : -cmp
-  })
+  return sortA2UISelectableRows(rows, key, direction, getUiLocale())
 }
 
 function SelectableTableTitleBar({
@@ -284,8 +269,10 @@ function useSelectableTableController(
   toggleRow: (rowId: string) => void
   toggleAll: () => void
 } {
-  const [sortKey, setSortKey] = useState<string | null>(null)
+  const [rawSortKey, setSortKey] = useState<string | null>(null)
   const [direction, setDirection] = useState<TableSortDirection>('asc')
+  const sortKey =
+    rawSortKey && node.columns.some((col) => col.key === rawSortKey) ? rawSortKey : null
   const selectedIds = useMemo(() => {
     if (!Array.isArray(value)) return []
     const validIds = new Set(node.rows.map((r) => r.id))

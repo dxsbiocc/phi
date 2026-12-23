@@ -779,7 +779,7 @@ function persistToolExecutionStart(
   }
   return withRunId(
     run,
-    summary.toolName === 'browser' ? { ...summary, args: persistedArgs } : summary
+    persistedArgs !== summary.args ? { ...summary, args: persistedArgs } : summary
   )
 }
 

@@ -58,6 +58,7 @@ export function clearCachedA2UIDrafts(): void {
 function sanitizePlainPreview(value: unknown, maxLen = 180): string {
   if (typeof value !== 'string') return ''
   return value
+    .slice(0, Math.max(maxLen * 8, 2048))
     .replace(/\0/gu, '')
     .replace(/<[^>]*>/gu, '')
     .replace(/\s+/gu, ' ')

@@ -6,6 +6,7 @@ import type {
   RemoteOmpFailureDetail
 } from '../../../shared/errorCodes'
 import type { SessionEventPersistenceRun } from './session-event-persistence'
+import { redactAskUserFormArgsForPersistence } from './tool-result-details'
 
 export { agentDisplayNameFromCall, isAgentToolName }
 
@@ -418,6 +419,9 @@ function browserRevisionFields(args: Record<string, unknown>): Record<string, un
 }
 
 export function toolArgsForPersistence(toolName: unknown, args: unknown): unknown {
+  if (toolName === 'ask_user_form') {
+    return redactAskUserFormArgsForPersistence(args)
+  }
   if (toolName !== 'browser') return args
   if (!isRecord(args)) return {}
   return {
@@ -444,8 +448,10 @@ export function browserSafeAssistantMessage(message: unknown): unknown {
   return {
     ...message,
     content: message.content.map((part) =>
-      isRecord(part) && part.type === 'toolCall' && part.name === 'browser'
-        ? { ...part, arguments: toolArgsForPersistence('browser', part.arguments) }
+      isRecord(part) &&
+      part.type === 'toolCall' &&
+      (part.name === 'browser' || part.name === 'ask_user_form')
+        ? { ...part, arguments: toolArgsForPersistence(part.name, part.arguments) }
         : part
     )
   }

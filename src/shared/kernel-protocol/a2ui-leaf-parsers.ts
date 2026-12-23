@@ -341,7 +341,12 @@ function parseSliderNode(
   if (!isSliderValid(rec)) return { ok: false, reason: `${loc}: Invalid Slider attributes` }
   const min = rec.min as number
   const max = rec.max as number
+  const step = rec.step as number
   if (min >= max) return { ok: false, reason: `${loc}.min: Slider min must be < max` }
+  const span = max - min
+  if (Number.isFinite(span) && step > span + 1e-12 * Math.max(1, Math.abs(span))) {
+    return { ok: false, reason: `${loc}.step: Slider step must not exceed (max - min)` }
+  }
   return {
     ok: true,
     node: omitUndefinedFields({
@@ -350,7 +355,7 @@ function parseSliderNode(
       label: rec.label as string,
       min,
       max,
-      step: rec.step as number,
+      step,
       unit: rec.unit as string | undefined,
       helperText: rec.helperText as string | undefined,
       visibleWhen

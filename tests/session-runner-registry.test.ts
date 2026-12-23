@@ -667,3 +667,40 @@ test('failureFields merges partial providerError with top-level provider metadat
     httpStatus: 402
   })
 })
+
+test('runner keeps status=needs_input until all concurrent user interactions in the same run settle', async () => {
+  await withPhiDir(async () => {
+    const registry = new SessionRunnerRegistry()
+    const sessionId = createTestSession()
+    const firstGate = deferred()
+    const secondGate = deferred()
+    const run = registry.startRun({
+      sessionId,
+      runId: createRunId(),
+      execute: async () => {
+        registry.markNeedsInput(sessionId, 'a2ui-1', { kind: 'a2ui', message: 'Form 1' })
+        registry.markNeedsInput(sessionId, 'a2ui-2', { kind: 'a2ui', message: 'Form 2' })
+        await firstGate.promise
+        registry.markInputAnswered(sessionId, 'a2ui-1')
+        await secondGate.promise
+        registry.markInputCancelled(sessionId, 'a2ui-2')
+      }
+    })
+
+    await tick()
+    assert.equal(registry.getActiveRun(sessionId)?.status, 'needs_input')
+    assert.equal(listPhiSessions()[0]?.status, 'needs_input')
+    assert.equal(listPhiSessions()[0]?.unreadKind, 'input')
+
+    firstGate.resolve()
+    await tick()
+    assert.equal(registry.getActiveRun(sessionId)?.status, 'needs_input')
+    assert.equal(listPhiSessions()[0]?.status, 'needs_input')
+    assert.equal(listPhiSessions()[0]?.unreadKind, 'input')
+
+    secondGate.resolve()
+    await run.done
+    assert.equal(run.outcome, 'completed')
+    assert.equal(listPhiSessions()[0]?.status, 'completed_unread')
+  })
+})

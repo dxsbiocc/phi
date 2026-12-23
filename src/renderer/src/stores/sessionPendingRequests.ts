@@ -1,6 +1,11 @@
 import { clearCachedA2UIDrafts, deleteCachedA2UIDraft } from '../features/chat/lib/a2uiDraftCache'
 import { sessionDraftKey } from '../lib/sessionDrafts'
-import type { AgentEventSummary, AgentUserInteractionRequest, ToolApprovalRequest } from '../types'
+import type {
+  AgentEventSummary,
+  AgentUserInteractionRequest,
+  SessionRuntimeState,
+  ToolApprovalRequest
+} from '../types'
 
 type PendingRequestLifecycleCallbacks = {
   onReleaseSessionKey: (key: string) => void
@@ -200,25 +205,73 @@ export function hasPendingOrQueuedSessionRequest(key: string): boolean {
   )
 }
 
+function mergePendingRequestQueue<T extends { requestId: string }>(
+  pendingMap: Map<string, T>,
+  queuedMap: Map<string, T[]>,
+  previousKey: string,
+  nextKey: string
+): boolean {
+  const prevShown = pendingMap.get(previousKey)
+  const prevQueued = queuedMap.get(previousKey) ?? []
+  if (!prevShown && prevQueued.length === 0) return false
+  const nextShown = pendingMap.get(nextKey)
+  const nextQueued = queuedMap.get(nextKey) ?? []
+  const combined = [
+    ...(prevShown ? [prevShown] : []),
+    ...prevQueued,
+    ...(nextShown ? [nextShown] : []),
+    ...nextQueued
+  ]
+  const seen = new Set<string>()
+  const deduped: T[] = []
+  for (const item of combined) {
+    if (seen.has(item.requestId)) continue
+    seen.add(item.requestId)
+    deduped.push(item)
+  }
+  pendingMap.delete(previousKey)
+  queuedMap.delete(previousKey)
+  const [head, ...tail] = deduped
+  if (head) pendingMap.set(nextKey, head)
+  if (tail.length > 0) queuedMap.set(nextKey, tail)
+  else queuedMap.delete(nextKey)
+  return true
+}
+
 export function carryPendingSessionRequests(previousStateKey: string, nextStateKey: string): void {
-  const previousPendingApproval = pendingApprovalsBySession.get(previousStateKey)
-  if (previousPendingApproval && !pendingApprovalsBySession.has(nextStateKey)) {
-    pendingApprovalsBySession.set(nextStateKey, previousPendingApproval)
-    pendingApprovalsBySession.delete(previousStateKey)
-    const previousQueued = queuedApprovalsBySession.get(previousStateKey)
-    if (previousQueued) queuedApprovalsBySession.set(nextStateKey, previousQueued)
-    queuedApprovalsBySession.delete(previousStateKey)
+  if (!previousStateKey || !nextStateKey || previousStateKey === nextStateKey) return
+  const movedApprovals = mergePendingRequestQueue(
+    pendingApprovalsBySession,
+    queuedApprovalsBySession,
+    previousStateKey,
+    nextStateKey
+  )
+  const movedInteractions = mergePendingRequestQueue(
+    pendingUserInteractionsBySession,
+    queuedUserInteractionsBySession,
+    previousStateKey,
+    nextStateKey
+  )
+  if (!movedApprovals && !movedInteractions) return
+  lifecycleCallbacks.onReleaseSessionKey(previousStateKey)
+  lifecycleCallbacks.onNotifySessionListeners(previousStateKey)
+  lifecycleCallbacks.onNotifySessionListeners(nextStateKey)
+}
+
+export function reconcileRuntimeStateWithPendingRequests(
+  key: string,
+  nextState: SessionRuntimeState,
+  lastEventType?: string
+): SessionRuntimeState {
+  const canReconcile =
+    nextState.status === 'running' ||
+    (lastEventType === 'approval_cancelled' && nextState.status === 'idle')
+  if (!canReconcile) return nextState
+  if (pendingApprovalsBySession.has(key)) {
+    return { ...nextState, status: 'needs_approval', unreadKind: 'approval' }
   }
-  const previousPendingUserInteraction = pendingUserInteractionsBySession.get(previousStateKey)
-  if (previousPendingUserInteraction && !pendingUserInteractionsBySession.has(nextStateKey)) {
-    pendingUserInteractionsBySession.set(nextStateKey, previousPendingUserInteraction)
-    pendingUserInteractionsBySession.delete(previousStateKey)
-    const previousQueuedInteractions = queuedUserInteractionsBySession.get(previousStateKey)
-    if (previousQueuedInteractions) {
-      queuedUserInteractionsBySession.set(nextStateKey, previousQueuedInteractions)
-    }
-    queuedUserInteractionsBySession.delete(previousStateKey)
-    lifecycleCallbacks.onNotifySessionListeners(previousStateKey)
-    lifecycleCallbacks.onNotifySessionListeners(nextStateKey)
+  if (pendingUserInteractionsBySession.has(key)) {
+    return { ...nextState, status: 'needs_input', unreadKind: 'input' }
   }
+  return nextState
 }

@@ -11,7 +11,7 @@ const MAX_TRACKED_FAILED_CALLS = 256
 const MAX_NORMALIZE_DEPTH = 6
 
 const POLLING_OR_STATUS_TOOLS = new Set(
-  'wait await poll status ask_user_question ask_user_form todo todo_write'.split(' ')
+  'wait await poll status ask_user_question todo todo_write'.split(' ')
 )
 const POLLING_OR_STATUS_NAME_RE = /(?:^|_)(?:wait|poll|status|watch|progress|logs?)(?:$|_)/iu
 
@@ -289,9 +289,17 @@ export class ToolLoopGuard {
     }
   }
 
-  private blockedFallbackClause(activeTools: ReadonlySet<string>): string {
+  private blockedFallbackClause(
+    activeTools: ReadonlySet<string>,
+    failingToolName?: string
+  ): string {
     const hasQuestion = activeTools.has('ask_user_question')
     const hasForm = activeTools.has('ask_user_form')
+    if (failingToolName === 'ask_user_form') {
+      return hasQuestion
+        ? 'or fix the A2UI payload to match the 12-component catalog or fall back to `ask_user_question`'
+        : 'or fix the A2UI payload to match the 12-component catalog'
+    }
     if (this.isSubagent && !hasQuestion && !hasForm) {
       return 'or return your final report with `status: "blocked"` naming the exact blocker'
     }
@@ -407,7 +415,7 @@ export class ToolLoopGuard {
       `${priorFailures} times in this run with no intervening state-modifying step. ` +
       'Do NOT retry the same call verbatim. Inspect the root cause, change parameters or strategy, ' +
       `apply a fix first (e.g. ${loopRecoveryFixExamples(input.activeTools)}), ` +
-      `run ${envTools} if the issue is environmental, ${this.blockedFallbackClause(input.activeTools)}.`
+      `run ${envTools} if the issue is environmental, ${this.blockedFallbackClause(input.activeTools, input.toolName)}.`
     )
   }
 
@@ -477,14 +485,14 @@ export class ToolLoopGuard {
       return (
         `Loop guard warning: \`${input.toolName}\` has failed ${nextCallCount} times with identical arguments. ` +
         `${blockNote} Inspect the root cause, change your parameters or approach, ` +
-        `run ${envTools} if environmental, ${this.blockedFallbackClause(input.activeTools)}.`
+        `run ${envTools} if environmental, ${this.blockedFallbackClause(input.activeTools, input.toolName)}.`
       )
     }
 
     return (
       `Loop guard warning: \`${input.toolName}\` has failed ${nextErrorCount} consecutive times with the same error signature. ` +
       'Stop blind retries and do NOT repeat the same failing pattern—inspect the root cause, switch strategy, ' +
-      `run ${envTools} if environmental, ${this.blockedFallbackClause(input.activeTools)}.`
+      `run ${envTools} if environmental, ${this.blockedFallbackClause(input.activeTools, input.toolName)}.`
     )
   }
 }

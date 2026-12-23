@@ -4,6 +4,7 @@ import { beforeEach, test } from 'node:test'
 import { createAgentEventReducerState } from '../src/renderer/src/lib/agentEventReducer'
 import {
   handleAgentEvent,
+  handleAgentEventBatch,
   handleAgentUserInteractionCancelled,
   handleAgentUserInteractionRequest,
   handleAuthInteraction,
@@ -20,7 +21,12 @@ import {
   setCachedA2UISurfaceDraft
 } from '../src/renderer/src/features/chat/lib/a2uiDraftCache'
 import {
+  hasPendingOrQueuedSessionRequest
+} from '../src/renderer/src/stores/sessionPendingRequests'
+import {
+  addPendingUserInteraction,
   cacheSessionAgentEventState,
+  carryPendingSessionRequests,
   clearPendingApprovals,
   clearPendingUserInteractions,
   isSessionAgentEventHistoryComplete,
@@ -598,4 +604,103 @@ test('child-run tabs receive live background progress only from their owning ses
   }
   handleAgentEvent(h.deps, event({ type: 'agent_execution_steered', text: 'extra' }))
   assert.equal(notifications, 3, 'closing the view unsubscribes without stopping the run')
+})
+
+test('fresh session stream materialization merges colliding pending interactions FIFO and preserves needs_input while queued interactions remain', () => {
+  const freshKey = sessionStateKey({
+    phiSessionId: null,
+    path: null,
+    cwd: '/project',
+    sessionGeneration: 5
+  })
+  const materializedKey = sessionStateKey({
+    phiSessionId: 'phi-fresh',
+    path: '/fresh.jsonl',
+    cwd: '/project',
+    sessionGeneration: 5
+  })
+  const h = harness(
+    {
+      activePhiSessionId: null,
+      activeSessionPath: null,
+      activeSessionGeneration: 5,
+      activeAgentEventStateKey: freshKey
+    },
+    true
+  )
+
+  addPendingUserInteraction(freshKey, {
+    requestId: 'req-fresh-1',
+    questions: [],
+    cwd: '/project',
+    sessionGeneration: 5,
+    runId: 'run-fresh'
+  })
+  const req2: AgentUserInteractionRequest = {
+    requestId: 'req-fresh-2',
+    questions: [],
+    sessionId: 'phi-fresh',
+    sessionPath: '/fresh.jsonl',
+    cwd: '/project',
+    sessionGeneration: 5,
+    runId: 'run-fresh'
+  }
+  handleAgentUserInteractionRequest(h.deps, req2)
+  h.overlays[0]!.publish()
+
+  handleAgentEventBatch(h.deps, [
+    {
+      type: 'run_started',
+      phiSessionId: 'phi-fresh',
+      sessionPath: '/fresh.jsonl',
+      cwd: '/project',
+      sessionGeneration: 5,
+      runId: 'run-fresh'
+    },
+    {
+      type: 'message_update',
+      phiSessionId: 'phi-fresh',
+      sessionPath: '/fresh.jsonl',
+      cwd: '/project',
+      sessionGeneration: 5,
+      runId: 'run-fresh',
+      assistantMessageEvent: { type: 'text_delta', delta: 'Asking...' }
+    }
+  ])
+
+  assert.equal(h.state.activeAgentEventStateKey, materializedKey)
+  assert.equal(hasPendingOrQueuedSessionRequest(freshKey), false)
+  assert.equal(h.state.pendingUserInteraction?.requestId, 'req-fresh-1')
+  assert.deepEqual(
+    queuedUserInteractionsBySession.get(materializedKey)?.map((r) => r.requestId),
+    ['req-fresh-2']
+  )
+  assert.equal(sessionRuntimeStates.get(materializedKey)?.status, 'needs_input')
+
+  removePendingUserInteraction('req-fresh-1')
+  h.state.setPendingUserInteraction(pendingUserInteractionsBySession.get(materializedKey) ?? null)
+  handleAgentEvent(h.deps, {
+    type: 'input_answered',
+    phiSessionId: 'phi-fresh',
+    sessionPath: '/fresh.jsonl',
+    cwd: '/project',
+    sessionGeneration: 5,
+    runId: 'run-fresh'
+  })
+  assert.equal(sessionRuntimeStates.get(materializedKey)?.status, 'needs_input')
+
+  removePendingUserInteraction('req-fresh-2')
+  h.state.setPendingUserInteraction(null)
+  handleAgentEvent(h.deps, {
+    type: 'input_answered',
+    phiSessionId: 'phi-fresh',
+    sessionPath: '/fresh.jsonl',
+    cwd: '/project',
+    sessionGeneration: 5,
+    runId: 'run-fresh'
+  })
+  assert.equal(sessionRuntimeStates.get(materializedKey)?.status, 'running')
+
+  carryPendingSessionRequests(materializedKey, materializedKey)
+  assert.equal(pendingUserInteractionsBySession.has(materializedKey), false)
 })

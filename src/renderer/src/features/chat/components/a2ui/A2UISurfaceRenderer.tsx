@@ -61,7 +61,8 @@ export type A2UISurfaceRendererProps = {
 type BoundA2UINode = Extract<A2UINode, { bindPath: string }>
 
 type RenderContext = {
-  dataModel: A2UIDataModel
+  rawDataModel: A2UIDataModel
+  effectiveDataModel: A2UIDataModel
   mode: A2UIRenderMode
   submitting: boolean
   errorsByPath: Record<string, A2UIFieldError>
@@ -137,7 +138,7 @@ function A2UISectionPrimitive({
   node: A2UISectionNode
   nodeKey: string
   ctx: RenderContext
-  childrenNodes: React.ReactNode
+  childrenNodes: React.ReactNode[]
 }): React.JSX.Element {
   const [localExpanded, setLocalExpanded] = useState(node.defaultExpanded ?? true)
   const controlledExpanded = ctx.expandedSectionsByKey?.[nodeKey]
@@ -209,22 +210,22 @@ function A2UISectionPrimitive({
 }
 
 function A2UITabsPrimitive({
-  node,
   nodeKey,
-  ctx
+  ctx,
+  renderedTabs
 }: {
-  node: A2UITabsNode
   nodeKey: string
   ctx: RenderContext
+  renderedTabs: ReadonlyArray<{ id: string; label: string; children: React.ReactNode[] }>
 }): React.JSX.Element {
-  const [localTabId, setLocalTabId] = useState(node.items[0]?.id ?? '')
+  const [localTabId, setLocalTabId] = useState(renderedTabs[0]?.id ?? '')
   const controlledId = ctx.activeTabsByKey?.[nodeKey]
-  const activeId = node.items.some((item) => item.id === controlledId)
+  const activeId = renderedTabs.some((item) => item.id === controlledId)
     ? (controlledId as string)
-    : node.items.some((item) => item.id === localTabId)
+    : renderedTabs.some((item) => item.id === localTabId)
       ? localTabId
-      : (node.items[0]?.id ?? '')
-  const activeTab = node.items.find((item) => item.id === activeId) ?? node.items[0]
+      : (renderedTabs[0]?.id ?? '')
+  const activeTab = renderedTabs.find((item) => item.id === activeId) ?? renderedTabs[0]
 
   return (
     <Paper
@@ -252,15 +253,13 @@ function A2UITabsPrimitive({
           '& .MuiTab-root': { minHeight: 36, py: 0.5, textTransform: 'none', fontWeight: 600 }
         }}
       >
-        {node.items.map((tab) => (
+        {renderedTabs.map((tab) => (
           <Tab key={tab.id} value={tab.id} label={tab.label} />
         ))}
       </MuiTabs>
       {activeTab ? (
         <Box sx={{ p: 1.25 }}>
-          <MuiStack spacing={1.25}>
-            {renderA2UIChildList(activeTab.children, `${nodeKey}.${activeTab.id}`, ctx, false)}
-          </MuiStack>
+          <MuiStack spacing={1.25}>{activeTab.children}</MuiStack>
         </Box>
       ) : null}
     </Paper>
@@ -268,7 +267,7 @@ function A2UITabsPrimitive({
 }
 
 function renderBoundControl(node: BoundA2UINode, ctx: RenderContext): React.JSX.Element {
-  const val = getA2UIDataValue(ctx.dataModel, node.bindPath)
+  const val = getA2UIDataValue(ctx.rawDataModel, node.bindPath)
   const err = ctx.errorsByPath[node.bindPath]
   const effectiveMode: A2UIRenderMode = ctx.submitting ? 'readonly' : ctx.mode
   switch (node.type) {
@@ -337,11 +336,11 @@ function renderBoundControl(node: BoundA2UINode, ctx: RenderContext): React.JSX.
 
 function rowStackLayoutSx(
   node: A2UIStackNode,
-  dataModel: A2UIDataModel
+  effectiveDataModel: A2UIDataModel
 ): Record<string, unknown> | undefined {
   if (node.direction !== 'row') return undefined
   const visibleChildren = node.children.filter((child) =>
-    evaluateA2UIVisibleWhen(child.visibleWhen, dataModel)
+    evaluateA2UIVisibleWhen(child.visibleWhen, effectiveDataModel)
   )
   const allButtons =
     visibleChildren.length > 0 && visibleChildren.every((child) => child.type === 'Button')
@@ -378,11 +377,45 @@ function renderA2UIStackNode(
       direction={isRow ? 'row' : 'column'}
       spacing={GAP_SPACING[node.gap ?? 'md']}
       useFlexGap
-      sx={rowStackLayoutSx(node, ctx.dataModel)}
+      sx={rowStackLayoutSx(node, ctx.effectiveDataModel)}
     >
       {renderedChildren}
     </MuiStack>
   )
+}
+
+function renderA2UISectionNode(
+  node: A2UISectionNode,
+  nodeKey: string,
+  ctx: RenderContext
+): React.JSX.Element | null {
+  const childrenNodes = renderA2UIChildList(node.children, nodeKey, ctx, false)
+  if (childrenNodes.length === 0) return null
+  return (
+    <A2UISectionPrimitive
+      key={nodeKey}
+      node={node}
+      nodeKey={nodeKey}
+      ctx={ctx}
+      childrenNodes={childrenNodes}
+    />
+  )
+}
+
+function renderA2UITabsNode(
+  node: A2UITabsNode,
+  nodeKey: string,
+  ctx: RenderContext
+): React.JSX.Element | null {
+  const renderedTabs = node.items
+    .map((tab) => ({
+      id: tab.id,
+      label: tab.label,
+      children: renderA2UIChildList(tab.children, `${nodeKey}.${tab.id}`, ctx, false)
+    }))
+    .filter((tab) => tab.children.length > 0)
+  if (renderedTabs.length === 0) return null
+  return <A2UITabsPrimitive key={nodeKey} nodeKey={nodeKey} ctx={ctx} renderedTabs={renderedTabs} />
 }
 
 function renderA2UINode(
@@ -391,7 +424,7 @@ function renderA2UINode(
   ctx: RenderContext,
   parentIsRow = false
 ): React.ReactNode {
-  if (!evaluateA2UIVisibleWhen(node.visibleWhen, ctx.dataModel)) return null
+  if (!evaluateA2UIVisibleWhen(node.visibleWhen, ctx.effectiveDataModel)) return null
   if ('bindPath' in node) {
     return (
       <Box key={nodeKey} sx={parentIsRow ? { flex: '1 1 180px', minWidth: 0 } : undefined}>
@@ -404,17 +437,9 @@ function renderA2UINode(
     case 'Stack':
       return renderA2UIStackNode(node, nodeKey, ctx)
     case 'Section':
-      return (
-        <A2UISectionPrimitive
-          key={nodeKey}
-          node={node}
-          nodeKey={nodeKey}
-          ctx={ctx}
-          childrenNodes={renderA2UIChildList(node.children, nodeKey, ctx, false)}
-        />
-      )
+      return renderA2UISectionNode(node, nodeKey, ctx)
     case 'Tabs':
-      return <A2UITabsPrimitive key={nodeKey} node={node} nodeKey={nodeKey} ctx={ctx} />
+      return renderA2UITabsNode(node, nodeKey, ctx)
     case 'Text':
       return <A2UITextPrimitive key={nodeKey} node={node} />
     case 'Badge':
@@ -453,7 +478,8 @@ export function A2UISurfaceRenderer({
   useUiLanguage()
   const effectiveDataModel = resolveVisibleA2UIDataModel(root, dataModel)
   const ctx: RenderContext = {
-    dataModel: effectiveDataModel,
+    rawDataModel: dataModel,
+    effectiveDataModel,
     mode,
     submitting,
     errorsByPath,

@@ -20,10 +20,12 @@ import type { WorkspaceSidebarMode } from '../../../lib/workspaceSidebar'
 import {
   addPendingApproval,
   addPendingUserInteraction,
+  carryPendingSessionRequests,
   clearPendingApprovals,
   clearPendingUserInteractions,
   pendingApprovalsBySession,
   pendingUserInteractionsBySession,
+  reconcileRuntimeStateWithPendingRequests,
   removePendingApproval,
   removePendingUserInteraction,
   sessionAgentEventStates,
@@ -256,6 +258,25 @@ function partitionAgentEventBatch(
   return batches
 }
 
+function syncMaterializedActivePendingRequests(
+  state: SessionEventStoreState,
+  previousStateKey: string | null,
+  nextStateKey: string,
+  materializes: boolean
+): void {
+  if (materializes && previousStateKey && previousStateKey !== nextStateKey) {
+    carryPendingSessionRequests(previousStateKey, nextStateKey)
+  }
+  const activeApproval = pendingApprovalsBySession.get(nextStateKey) ?? null
+  if (state.pendingApproval !== activeApproval) {
+    state.setPendingApproval(activeApproval)
+  }
+  const activeInteraction = pendingUserInteractionsBySession.get(nextStateKey) ?? null
+  if ((state.pendingUserInteraction ?? null) !== activeInteraction) {
+    state.setPendingUserInteraction(activeInteraction)
+  }
+}
+
 function applyKeyedSessionEventBatch(
   deps: SessionEventBridgeDeps,
   state: SessionEventStoreState,
@@ -268,6 +289,7 @@ function applyKeyedSessionEventBatch(
   let materializedSessionPath: string | undefined
   let belongsToActiveSession = false
   let shouldRefreshProjects = false
+  const previousStateKey = state.activeAgentEventStateKey
   let nextRuntimeState = sessionRuntimeStates.get(eventStateKey) ?? idleSessionRuntimeState()
 
   for (const event of sessionEvents) {
@@ -287,6 +309,15 @@ function applyKeyedSessionEventBatch(
     }
   }
 
+  if (belongsToActiveSession && materializes && previousStateKey && previousStateKey !== eventStateKey) {
+    carryPendingSessionRequests(previousStateKey, eventStateKey)
+  }
+  const lastEventType = sessionEvents[sessionEvents.length - 1]?.type
+  nextRuntimeState = reconcileRuntimeStateWithPendingRequests(
+    eventStateKey,
+    nextRuntimeState,
+    lastEventType
+  )
   const runtimeStateChanged = state.storeSessionRuntimeState(eventStateKey, nextRuntimeState)
   const reduceStartMs = perfNowMs()
   const baseState =
@@ -309,7 +340,12 @@ function applyKeyedSessionEventBatch(
       materializedPhiSessionId,
       materializedSessionPath
     )
-    if (patch) deps.store.setState(patch)
+    if (patch) {
+      deps.store.setState(patch)
+      if (patch.activeAgentEventStateKey) {
+        syncMaterializedActivePendingRequests(state, previousStateKey, eventStateKey, materializes)
+      }
+    }
     if (nextState !== state.agentEventState) state.setAgentEventState(nextState)
     state.setActiveSessionRuntimeState(nextRuntimeState)
   }
@@ -373,9 +409,22 @@ export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEvent
     return
   }
 
-  const nextRuntimeState = reduceSessionRuntimeState(
-    sessionRuntimeStates.get(eventStateKey) ?? idleSessionRuntimeState(),
-    event
+  const previousStateKey = state.activeAgentEventStateKey
+  if (
+    belongsToActiveSession &&
+    materializesActiveFreshSession &&
+    previousStateKey &&
+    previousStateKey !== eventStateKey
+  ) {
+    carryPendingSessionRequests(previousStateKey, eventStateKey)
+  }
+  const nextRuntimeState = reconcileRuntimeStateWithPendingRequests(
+    eventStateKey,
+    reduceSessionRuntimeState(
+      sessionRuntimeStates.get(eventStateKey) ?? idleSessionRuntimeState(),
+      event
+    ),
+    event.type
   )
   const runtimeStateChanged = state.storeSessionRuntimeState(eventStateKey, nextRuntimeState)
   const reduceStartMs = perfNowMs()
@@ -398,7 +447,17 @@ export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEvent
       event.phiSessionId,
       event.sessionPath
     )
-    if (patch) deps.store.setState(patch)
+    if (patch) {
+      deps.store.setState(patch)
+      if (patch.activeAgentEventStateKey) {
+        syncMaterializedActivePendingRequests(
+          state,
+          previousStateKey,
+          eventStateKey,
+          materializesActiveFreshSession
+        )
+      }
+    }
     if (nextState !== state.agentEventState) state.setAgentEventState(nextState)
     state.setActiveSessionRuntimeState(nextRuntimeState)
   }

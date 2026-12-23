@@ -49,6 +49,7 @@ import {
 } from './a2ui-visibility'
 
 export * from './a2ui-node-types'
+export * from './a2ui-submission'
 export {
   deleteA2UIValueAtPath,
   evaluateA2UIVisibleWhenRule,
@@ -272,6 +273,29 @@ function validateTextFieldCrossFields(
   }
 }
 
+function validateSliderCrossFields(
+  node: Extract<A2UINode, { type: 'Slider' }>,
+  pathPrefix: ReadonlyArray<string | number>,
+  ctx: z.RefinementCtx
+): void {
+  if (node.min >= node.max) {
+    ctx.addIssue({
+      code: 'custom',
+      path: [...pathPrefix, 'min'],
+      message: 'Slider min must be strictly less than max'
+    })
+    return
+  }
+  const span = node.max - node.min
+  if (Number.isFinite(span) && node.step > span + 1e-12 * Math.max(1, Math.abs(span))) {
+    ctx.addIssue({
+      code: 'custom',
+      path: [...pathPrefix, 'step'],
+      message: 'Slider step must not exceed (max - min)'
+    })
+  }
+}
+
 function validateNodeCrossFields(
   node: A2UINode,
   pathPrefix: ReadonlyArray<string | number>,
@@ -279,12 +303,8 @@ function validateNodeCrossFields(
 ): void {
   if (node.type === 'TextField') {
     validateTextFieldCrossFields(node, pathPrefix, ctx)
-  } else if (node.type === 'Slider' && node.min >= node.max) {
-    ctx.addIssue({
-      code: 'custom',
-      path: [...pathPrefix, 'min'],
-      message: 'Slider min must be strictly less than max'
-    })
+  } else if (node.type === 'Slider') {
+    validateSliderCrossFields(node, pathPrefix, ctx)
   } else if (node.type === 'Select' || node.type === 'CheckboxGroup') {
     validateUniqueOptionValues(node.options, pathPrefix, ctx)
   } else if (node.type === 'SelectableTable') {
@@ -440,7 +460,7 @@ function auditA2UITree(
     }
     state.bindPaths.push(node.bindPath)
   } else if (node.type === 'Button') {
-    state.interactiveCount += 1
+    if (node.actionId !== 'cancel') state.interactiveCount += 1
     if (state.actionIds.has(node.actionId)) {
       ctx.addIssue({
         code: 'custom',

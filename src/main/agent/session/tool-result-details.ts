@@ -1,9 +1,11 @@
 import {
+  MAX_DEPTH,
   MAX_FALLBACK_TEXT_LENGTH,
   MAX_USER_INPUT_LENGTH,
   a2uiReceiptDetailsSchema,
   getA2UIValueAtPath,
   isForbiddenA2UIKey,
+  isSafeA2UIPath,
   setA2UIValueAtPath,
   type A2UIDataModel,
   type A2UIReceiptDetails
@@ -35,7 +37,7 @@ function normalizeIdentifierWords(raw: string): string {
     .trim()
 }
 
-function isSensitiveA2UIField(path: string, label: string): boolean {
+export function isSensitiveA2UIField(path: string, label: string): boolean {
   const leafKey = path.split('.').at(-1) ?? path
   if (isSecretMetadataKey(leafKey)) return true
   const candidates = [normalizeIdentifierWords(leafKey), normalizeIdentifierWords(label)]
@@ -59,6 +61,23 @@ function redactA2UIReceiptForPersistence(receipt: A2UIReceiptDetails): A2UIRecei
     entries,
     ...(fallbackText !== undefined ? { fallbackText } : {})
   }
+}
+
+function findJsonStringEnd(text: string, openQuoteIndex: number): number {
+  let escaped = false
+  for (let idx = openQuoteIndex + 1; idx < text.length; idx += 1) {
+    const ch = text[idx]
+    if (escaped) {
+      escaped = false
+      continue
+    }
+    if (ch === '\\') {
+      escaped = true
+      continue
+    }
+    if (ch === '"') return idx
+  }
+  return -1
 }
 
 function findJsonObjectEnd(text: string, openBraceIndex: number): number {
@@ -89,14 +108,93 @@ function findJsonObjectEnd(text: string, openBraceIndex: number): number {
   return -1
 }
 
-function redactDataModelLeaves(value: unknown): unknown {
+function decodeQuotedToken(slice: string): string {
+  try {
+    const parsed = JSON.parse(slice) as unknown
+    return typeof parsed === 'string' ? parsed : slice.slice(1, -1)
+  } catch {
+    return slice.slice(1, -1)
+  }
+}
+
+type ParsedSummaryEntryMatch = {
+  endIdx: number
+  path: string
+  label: string
+  rawValueLiteral: string
+  decodedValue: string
+}
+
+function tryReadSummaryPairAt(text: string, quoteStart: number): ParsedSummaryEntryMatch | null {
+  const labelEnd = findJsonStringEnd(text, quoteStart)
+  if (labelEnd < 0 || text.slice(labelEnd + 1, labelEnd + 3) !== ' (') return null
+  const closeParen = text.indexOf(')="', labelEnd + 3)
+  if (closeParen < 0 || closeParen - (labelEnd + 3) > 128) return null
+  const path = text.slice(labelEnd + 3, closeParen)
+  if (!isSafeA2UIPath(path)) return null
+  const valQuoteStart = closeParen + 2
+  const valEnd = findJsonStringEnd(text, valQuoteStart)
+  if (valEnd < 0) return null
+  const rawValueLiteral = text.slice(valQuoteStart, valEnd + 1)
+  return {
+    endIdx: valEnd,
+    path,
+    label: decodeQuotedToken(text.slice(quoteStart, labelEnd + 1)),
+    rawValueLiteral,
+    decodedValue: decodeQuotedToken(rawValueLiteral)
+  }
+}
+
+/**
+ * Scans `"<json-label>" (<bindPath>)="<json-value>"` pairs without relying on `rawReceipt`,
+ * properly handling embedded escaped quotes, newlines, parentheses, and semicolons.
+ */
+function redactSummaryPairsAndCollectPaths(text: string): {
+  redactedText: string
+  discoveredSensitivePaths: string[]
+} {
+  const discoveredSensitivePaths: string[] = []
+  let out = ''
+  let cursor = 0
+  while (cursor < text.length) {
+    const nextQuote = text.indexOf('"', cursor)
+    if (nextQuote < 0) {
+      out += text.slice(cursor)
+      break
+    }
+    const match = tryReadSummaryPairAt(text, nextQuote)
+    if (!match) {
+      out += text.slice(cursor, nextQuote + 1)
+      cursor = nextQuote + 1
+      continue
+    }
+    const valStart = match.endIdx - match.rawValueLiteral.length + 1
+    out += text.slice(cursor, valStart)
+    if (isSensitiveA2UIField(match.path, match.label)) {
+      discoveredSensitivePaths.push(match.path)
+      out += '"[redacted]"'
+    } else {
+      const scrubbed = redactSensitiveText(match.decodedValue)
+      out += scrubbed === match.decodedValue ? match.rawValueLiteral : JSON.stringify(scrubbed)
+    }
+    cursor = match.endIdx + 1
+  }
+  return { redactedText: out, discoveredSensitivePaths }
+}
+
+function redactDataModelSubtree(value: unknown, parentPath = ''): unknown {
   if (typeof value === 'string') return redactSensitiveText(value)
-  if (Array.isArray(value)) return value.map(redactDataModelLeaves)
+  if (Array.isArray(value)) return value.map((item) => redactDataModelSubtree(item, parentPath))
   if (!isRecord(value)) return value
   const out: Record<string, unknown> = {}
   for (const [key, item] of Object.entries(value)) {
     if (isForbiddenA2UIKey(key)) continue
-    out[key] = redactDataModelLeaves(item)
+    const dotPath = parentPath ? `${parentPath}.${key}` : key
+    if (!isRecord(item) && isSensitiveA2UIField(dotPath, key)) {
+      out[key] = '[redacted]'
+    } else {
+      out[key] = redactDataModelSubtree(item, dotPath)
+    }
   }
   return out
 }
@@ -111,7 +209,7 @@ function redactEmbeddedDataModelJson(text: string, sensitivePaths: readonly stri
   try {
     const parsed = JSON.parse(text.slice(jsonStart, jsonEnd + 1)) as unknown
     if (!isRecord(parsed)) return text
-    let sanitizedModel = redactDataModelLeaves(parsed) as A2UIDataModel
+    let sanitizedModel = redactDataModelSubtree(parsed) as A2UIDataModel
     for (const path of sensitivePaths) {
       if (getA2UIValueAtPath(sanitizedModel, path) !== undefined) {
         sanitizedModel = setA2UIValueAtPath(sanitizedModel, path, '[redacted]')
@@ -128,19 +226,70 @@ function redactAskUserFormOutput(
   rawReceipt: A2UIReceiptDetails | undefined
 ): string {
   if (!rawOutput) return rawOutput
-  let next = rawOutput
-  const sensitivePaths: string[] = []
+  const scanned = redactSummaryPairsAndCollectPaths(rawOutput)
+  let next = scanned.redactedText
+  const sensitivePaths = new Set<string>(scanned.discoveredSensitivePaths)
   if (rawReceipt) {
     for (const entry of rawReceipt.entries) {
       if (!isSensitiveA2UIField(entry.path, entry.label)) continue
-      sensitivePaths.push(entry.path)
-      const exactPair = `"${entry.label}" (${entry.path})="${entry.value}"`
-      const maskedPair = `"${entry.label}" (${entry.path})="[redacted]"`
-      next = next.replaceAll(exactPair, maskedPair)
+      sensitivePaths.add(entry.path)
+      const legacyPair = `"${entry.label}" (${entry.path})="${entry.value}"`
+      const maskedLegacy = `"${entry.label}" (${entry.path})="[redacted]"`
+      next = next.replaceAll(legacyPair, maskedLegacy)
     }
   }
-  next = redactEmbeddedDataModelJson(next, sensitivePaths)
+  next = redactEmbeddedDataModelJson(next, [...sensitivePaths])
   return redactSensitiveText(next)
+}
+
+function extractNodeLabelCandidate(rawNode: Record<string, unknown>): string {
+  if (typeof rawNode.label === 'string') return rawNode.label
+  return typeof rawNode.title === 'string' ? rawNode.title : ''
+}
+
+function collectNodeChildList(rawNode: Record<string, unknown>): unknown[] {
+  const children: unknown[] = Array.isArray(rawNode.children) ? [...rawNode.children] : []
+  if (!Array.isArray(rawNode.items)) return children
+  for (const tab of rawNode.items) {
+    if (isRecord(tab) && Array.isArray(tab.children)) {
+      children.push(...tab.children)
+    }
+  }
+  return children
+}
+
+function collectSensitivePathsFromNodeTree(
+  rawNode: unknown,
+  depth: number,
+  seen: Set<object>,
+  out: Set<string>
+): void {
+  if (!isRecord(rawNode) || depth > MAX_DEPTH + 3 || seen.has(rawNode)) return
+  seen.add(rawNode)
+  const bindPath = typeof rawNode.bindPath === 'string' ? rawNode.bindPath : undefined
+  if (bindPath && isSafeA2UIPath(bindPath)) {
+    if (isSensitiveA2UIField(bindPath, extractNodeLabelCandidate(rawNode))) out.add(bindPath)
+  }
+  for (const child of collectNodeChildList(rawNode)) {
+    collectSensitivePathsFromNodeTree(child, depth + 1, seen, out)
+  }
+}
+
+/**
+ * Redacts pre-filled default credentials inside `ask_user_form` `args.dataModel`
+ * before persisting `tool_call_started` or forwarding live tool call arguments to UI cards.
+ */
+export function redactAskUserFormArgsForPersistence(args: unknown): unknown {
+  if (!isRecord(args) || !isRecord(args.dataModel)) return args
+  const sensitivePaths = new Set<string>()
+  collectSensitivePathsFromNodeTree(args.root, 1, new Set(), sensitivePaths)
+  let sanitizedModel = redactDataModelSubtree(args.dataModel) as A2UIDataModel
+  for (const path of sensitivePaths) {
+    if (getA2UIValueAtPath(sanitizedModel, path) !== undefined) {
+      sanitizedModel = setA2UIValueAtPath(sanitizedModel, path, '[redacted]')
+    }
+  }
+  return { ...args, dataModel: sanitizedModel }
 }
 
 export function toolResultDetailsForSession(

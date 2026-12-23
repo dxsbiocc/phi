@@ -104,7 +104,7 @@ export function A2UITextFieldControl({
       value={displayValue}
       error={Boolean(errorText)}
       helperText={errorText ?? node.helperText}
-      onChange={(event) => onChange(node.bindPath, event.target.value)}
+      onChange={(event) => onChange(node.bindPath, event.target.value.replace(/\0/gu, ''))}
       onKeyDown={(event) => {
         if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
           event.preventDefault()

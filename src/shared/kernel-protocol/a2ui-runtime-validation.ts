@@ -193,7 +193,7 @@ function registerAuditNode(node: A2UINode, state: A2UITreeAuditState, loc: strin
     }
     state.bindPaths.push(node.bindPath)
   } else if (node.type === 'Button') {
-    state.interactiveCount += 1
+    if (node.actionId !== 'cancel') state.interactiveCount += 1
     if (state.actionIds.has(node.actionId)) {
       return `${loc}.actionId: Duplicate Button actionId "${node.actionId}"`
     }

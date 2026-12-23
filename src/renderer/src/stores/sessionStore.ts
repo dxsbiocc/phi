@@ -59,6 +59,7 @@ import {
   pendingUserInteractionsBySession,
   queuedApprovalsBySession,
   queuedUserInteractionsBySession,
+  reconcileRuntimeStateWithPendingRequests,
   removePendingApproval,
   removePendingUserInteraction,
   sessionStateKey,
@@ -70,12 +71,14 @@ import {
 export {
   addPendingApproval,
   addPendingUserInteraction,
+  carryPendingSessionRequests,
   clearPendingApprovals,
   clearPendingUserInteractions,
   pendingApprovalsBySession,
   pendingUserInteractionsBySession,
   queuedApprovalsBySession,
   queuedUserInteractionsBySession,
+  reconcileRuntimeStateWithPendingRequests,
   removePendingApproval,
   removePendingUserInteraction,
   sessionStateKey,
@@ -622,10 +625,11 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
       callbacks.onCwdChanged?.()
     }
 
-    const nextRuntimeState = mergeSessionRuntimeState(
-      sessionRuntimeStates.get(nextStateKey),
-      current,
-      { preserveBusy: false }
+    const nextRuntimeState = reconcileRuntimeStateWithPendingRequests(
+      nextStateKey,
+      mergeSessionRuntimeState(sessionRuntimeStates.get(nextStateKey), current, {
+        preserveBusy: false
+      })
     )
     const runtimeStateChanged = get().storeSessionRuntimeState(nextStateKey, nextRuntimeState)
     const nextSessionName = messageContentTitleText(current.name) || null

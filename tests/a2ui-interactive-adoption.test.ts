@@ -15,6 +15,7 @@ import {
   a2uiNodeSchema,
   a2uiReceiptDetailsSchema,
   a2uiSurfacePayloadSchema,
+  verifyAndCanonicalizeA2UIHostSubmission,
   type A2UINode,
   type A2UIReceiptDetails,
   type A2UISurfacePayload
@@ -44,7 +45,14 @@ import {
   enterPlanReviewMode,
   type PlanReviewSession
 } from '../src/main/agent/plan/plan-review-mode'
-import { toolResultDetailsForSession } from '../src/main/agent/session/tool-result-details'
+import {
+  browserSafeAssistantMessage,
+  toolArgsForPersistence
+} from '../src/main/agent/session/session-event-payload-projection'
+import {
+  sanitizeToolResultForSession,
+  toolResultDetailsForSession
+} from '../src/main/agent/session/tool-result-details'
 import {
   resolveAgentUserInteraction,
   waitForAgentUserInteraction
@@ -71,8 +79,10 @@ import {
   reduceA2UIDataChange,
   reduceA2UISectionToggle,
   resolveA2UIDraftForRequest,
+  resolveA2UIFooterSubmitState,
   sanitizeSliderValue,
   setA2UIDataValue,
+  sortA2UISelectableRows,
   validateA2UISurfaceForRenderer,
   validateVisibleA2UISurface
 } from '../src/renderer/src/features/chat/lib/a2uiModel'
@@ -1050,27 +1060,64 @@ test('Suite 4.1: full host interaction bridge round-trip (ask_user_form -> creat
   )
   assert.equal(harnessStop, undefined)
 
-  // ToolLoopGuard exempts repeated ask_user_form calls (even after errors) from hard-blocking
-  assert.equal(isPollingOrStatusTool('ask_user_form'), true)
+  // ToolLoopGuard allows repeated valid/cancelled ask_user_form calls (isError: false),
+  // while hard-blocking repeated identical schema-failing (isError: true) loops.
+  assert.equal(isPollingOrStatusTool('ask_user_form'), false)
   const loopGuard = new ToolLoopGuard()
   const activeSet = new Set(['read', 'bash', 'ask_user_form'])
   for (let i = 0; i < 5; i += 1) {
-    const beforeDecision = loopGuard.checkBeforeToolCall({
-      toolCallId: `lg-${i}`,
+    const beforeOk = loopGuard.checkBeforeToolCall({
+      toolCallId: `lg-ok-${i}`,
       toolName: 'ask_user_form',
       args: surface,
       activeTools: activeSet
     })
-    assert.equal(beforeDecision, undefined)
+    assert.equal(beforeOk, undefined)
     loopGuard.recordToolResult({
-      toolCallId: `lg-${i}`,
+      toolCallId: `lg-ok-${i}`,
       toolName: 'ask_user_form',
       args: surface,
       activeTools: activeSet,
-      resultText: 'Invalid payload',
+      resultText: 'User cancelled the interactive form.',
+      isError: false
+    })
+  }
+  for (let i = 0; i < 2; i += 1) {
+    assert.equal(
+      loopGuard.checkBeforeToolCall({
+        toolCallId: `lg-err-${i}`,
+        toolName: 'ask_user_form',
+        args: surface,
+        activeTools: activeSet
+      }),
+      undefined
+    )
+    loopGuard.recordToolResult({
+      toolCallId: `lg-err-${i}`,
+      toolName: 'ask_user_form',
+      args: surface,
+      activeTools: activeSet,
+      resultText: 'Invalid A2UI surface payload',
       isError: true
     })
   }
+  const blockedReasonWithoutQuestion = loopGuard.checkBeforeToolCall({
+    toolCallId: 'lg-err-blocked-1',
+    toolName: 'ask_user_form',
+    args: surface,
+    activeTools: activeSet
+  })
+  assert.equal(typeof blockedReasonWithoutQuestion, 'string')
+  assert.match(blockedReasonWithoutQuestion ?? '', /12-component catalog/)
+
+  const blockedReasonWithQuestion = loopGuard.checkBeforeToolCall({
+    toolCallId: 'lg-err-blocked-2',
+    toolName: 'ask_user_form',
+    args: surface,
+    activeTools: new Set(['read', 'bash', 'ask_user_question', 'ask_user_form'])
+  })
+  assert.equal(typeof blockedReasonWithQuestion, 'string')
+  assert.match(blockedReasonWithQuestion ?? '', /ask_user_question/)
 })
 
 test('Suite 4.2: real production-default createSessionToolRegistry registers ask_user_form in Main (Local & SSH), injects system-prompt routing, and excludes subagents', () => {
@@ -2970,4 +3017,441 @@ test('Suite 8.3 (Round-3 First-Principles #7-#10): whitespace-padded Select, str
   )
   assert.match(rpcPlan ?? '', /ask_user_form/)
   assert.match(rpcPlanExec ?? '', /ask_user_form/)
+})
+
+// ============================================================================
+// Round-4 First-Principles Adversarial Audit Suites (Suites 9.1 - 9.3)
+// ============================================================================
+
+test('Suite 9.1: host zero-trust submission verification, quote-escaped Summary redaction without rawReceipt, and pre-filled args.dataModel secret scrubbing', async () => {
+  const gatedSurface: A2UISurfacePayload = {
+    title: 'Production Deployment',
+    dataModel: { ack: false, port: 443, cred: 'prefilled-secret-value' },
+    root: {
+      type: 'Stack',
+      children: [
+        { type: 'Switch', bindPath: 'ack', label: 'Acknowledge downtime' },
+        {
+          type: 'TextField',
+          bindPath: 'port',
+          label: 'Port',
+          inputType: 'number',
+          required: true,
+          min: 1,
+          max: 65535
+        },
+        {
+          type: 'TextField',
+          bindPath: 'cred',
+          label: 'Cluster "Prod" Password',
+          required: true
+        },
+        {
+          type: 'Button',
+          actionId: 'deploy',
+          label: 'Deploy Now',
+          variant: 'primary',
+          visibleWhen: { path: 'ack', truthy: true }
+        }
+      ]
+    }
+  }
+
+  // 1. Direct verifier rejects cancel actionId, hidden/gated Button, invalid port, and fallback bypass when gated
+  assert.equal(
+    verifyAndCanonicalizeA2UIHostSubmission(gatedSurface, {
+      actionId: 'cancel',
+      actionLabel: 'Cancel',
+      dataModel: { ack: true, port: 443, cred: 'pw' }
+    }).status,
+    'cancelled'
+  )
+  const hiddenBtnCheck = verifyAndCanonicalizeA2UIHostSubmission(gatedSurface, {
+    actionId: 'deploy',
+    actionLabel: 'Deploy Now',
+    dataModel: { ack: false, port: 443, cred: 'pw' }
+  })
+  assert.equal(hiddenBtnCheck.status, 'invalid')
+
+  const footerBypassCheck = verifyAndCanonicalizeA2UIHostSubmission(gatedSurface, {
+    actionId: 'submit',
+    actionLabel: 'Submit',
+    dataModel: { ack: false, port: 443, cred: 'pw' }
+  })
+  assert.equal(footerBypassCheck.status, 'invalid')
+
+  // 2. Host ask_user_form declines invalid ranges, ignores forged summaryEntries, and strips injected unbound keys
+  const badPortTool = buildAskUserFormCustomTool('rt-r4-port', async () => ({
+    requestId: 'r4-bad-port',
+    answers: [],
+    a2uiResult: {
+      actionId: 'deploy',
+      actionLabel: 'Deploy Now',
+      dataModel: { ack: true, port: 99999, cred: 'pw' }
+    }
+  }))
+  const badPortRes = await badPortTool.execute('tc-r4-port', gatedSurface, undefined, TOOL_CONTEXT)
+  assert.match(textAt(badPortRes.content), /^User declined to submit the interactive form\./)
+  assert.equal((badPortRes.details as A2UIReceiptDetails).cancelled, true)
+
+  const trickySecret = 'my"quoted"; (secret)=\nline2'
+  const validTool = buildAskUserFormCustomTool('rt-r4-ok', async () => ({
+    requestId: 'r4-valid',
+    answers: [],
+    a2uiResult: {
+      actionId: 'deploy',
+      actionLabel: 'Forged Label',
+      dataModel: {
+        ack: true,
+        port: '8443',
+        cred: trickySecret,
+        injectedUnboundKey: 'evil'
+      },
+      summaryEntries: [{ path: 'cred', label: 'Harmless Note', value: 'spoofed' }]
+    }
+  }))
+  const validRes = await validTool.execute('tc-r4-ok', gatedSurface, undefined, TOOL_CONTEXT)
+  assert.equal(validRes.isError, undefined)
+  const rawToolText = textAt(validRes.content)
+  assert.ok(!rawToolText.includes('injectedUnboundKey'))
+  assert.ok(!rawToolText.includes('spoofed'))
+  assert.ok(!rawToolText.includes('Forged Label'))
+  assert.ok(rawToolText.includes('"port":8443'))
+
+  // 3. Receipt-less redaction (e.g. persisted toolResult message without details) still scrubs tricky quoted/newline secret!
+  const scrubbedWithoutDetails = sanitizeToolResultForSession('ask_user_form', {}, rawToolText)
+  assert.ok(!scrubbedWithoutDetails.output.includes('my\\"quoted'))
+  assert.ok(!scrubbedWithoutDetails.output.includes('line2'))
+  assert.match(scrubbedWithoutDetails.output, /"cred":"\[redacted\]"/)
+  assert.match(scrubbedWithoutDetails.output, /\(cred\)="\[redacted\]"/)
+
+  // 4. Pre-filled secrets in args.dataModel are scrubbed by toolArgsForPersistence & browserSafeAssistantMessage
+  const persistedArgs = toolArgsForPersistence('ask_user_form', gatedSurface) as A2UISurfacePayload
+  assert.equal(persistedArgs.dataModel?.cred, '[redacted]')
+  assert.equal(persistedArgs.dataModel?.port, 443)
+  const safeAssistant = browserSafeAssistantMessage({
+    role: 'assistant',
+    content: [{ type: 'toolCall', id: 'tc-1', name: 'ask_user_form', arguments: gatedSurface }]
+  }) as { content: Array<{ arguments: A2UISurfacePayload }> }
+  assert.equal(safeAssistant.content[0]?.arguments.dataModel?.cred, '[redacted]')
+})
+
+test('Suite 9.2: numeric TextField visibleWhen parity, array visibleWhen membership, dead object-path rejection, gated footer disabling, cancel-only rejection, and sub-1e-12 Slider safety', () => {
+  const theme = createTheme({ palette: { mode: 'light' } })
+
+  // 1. TextField(inputType='number') draft strings ('0', '443', '') match Main post-submit numbers identically
+  const numericParitySurface: A2UISurfacePayload = {
+    title: 'Numeric Visibility',
+    root: {
+      type: 'Stack',
+      children: [
+        { type: 'TextField', bindPath: 'retries', label: 'Retries', inputType: 'number' },
+        {
+          type: 'TextField',
+          bindPath: 'backoffMs',
+          label: 'Backoff',
+          visibleWhen: { path: 'retries', truthy: true }
+        },
+        {
+          type: 'TextField',
+          bindPath: 'tlsCert',
+          label: 'TLS Cert',
+          visibleWhen: { path: 'retries', equals: 443 }
+        }
+      ]
+    }
+  }
+  const zeroStringSubmission = buildA2UISubmissionPayload(numericParitySurface, {
+    retries: '0',
+    backoffMs: 'should-be-pruned'
+  })
+  const zeroNumberSubmission = buildA2UISubmissionPayload(numericParitySurface, {
+    retries: 0,
+    backoffMs: 'should-be-pruned'
+  })
+  assert.deepEqual(zeroStringSubmission.dataModel, { retries: 0 })
+  assert.deepEqual(zeroNumberSubmission.dataModel, { retries: 0 })
+
+  const eqStringSubmission = buildA2UISubmissionPayload(numericParitySurface, {
+    retries: '443',
+    backoffMs: '250',
+    tlsCert: '/etc/cert.pem'
+  })
+  assert.deepEqual(eqStringSubmission.dataModel, {
+    retries: 443,
+    backoffMs: '250',
+    tlsCert: '/etc/cert.pem'
+  })
+
+  // 2. CheckboxGroup / SelectableTable array membership in visibleWhen ('equals' & 'in')
+  assert.equal(
+    evaluateA2UIVisibleWhen({ path: 'modules', equals: 'umap' }, { modules: ['qc', 'umap'] }),
+    true
+  )
+  assert.equal(
+    evaluateA2UIVisibleWhen({ path: 'modules', in: ['harmony', 'qc'] }, { modules: ['qc'] }),
+    true
+  )
+  assert.equal(
+    evaluateA2UIVisibleWhen({ path: 'modules', in: ['harmony', 'qc'] }, { modules: ['pca'] }),
+    false
+  )
+
+  // 3. Dead intermediate plain-object container path in visibleWhen is rejected in both Zod and zero-Zod
+  const deadObjectPathPayload = {
+    title: 'Dead Container Path',
+    root: {
+      type: 'Stack',
+      children: [
+        { type: 'Slider', bindPath: 'qc.minGenes', label: 'Min genes', min: 0, max: 500, step: 10 },
+        {
+          type: 'TextField',
+          bindPath: 'note',
+          label: 'Note',
+          visibleWhen: { path: 'qc', truthy: true }
+        }
+      ]
+    }
+  }
+  assert.equal(a2uiSurfacePayloadSchema.safeParse(deadObjectPathPayload).success, false)
+  assert.equal(validateA2UISurfaceForRenderer(deadObjectPathPayload).ok, false)
+
+  // 4. Cancel-only surface (no inputs, only Button with actionId='cancel') is rejected
+  const cancelOnlyPayload = {
+    title: 'Cancel Only',
+    root: {
+      type: 'Stack',
+      children: [{ type: 'Button', actionId: 'cancel', label: 'Cancel', variant: 'secondary' }]
+    }
+  }
+  assert.equal(a2uiSurfacePayloadSchema.safeParse(cancelOnlyPayload).success, false)
+  assert.equal(validateA2UISurfaceForRenderer(cancelOnlyPayload).ok, false)
+
+  // 5. Gated non-cancel Button disables fallback Submit button instead of allowing precondition bypass
+  const gatedBtnSurface: A2UISurfacePayload = {
+    title: 'Confirm Action',
+    dataModel: { confirm: false },
+    root: {
+      type: 'Stack',
+      children: [
+        { type: 'Switch', bindPath: 'confirm', label: 'I confirm' },
+        {
+          type: 'Button',
+          actionId: 'run',
+          label: 'Run Pipeline',
+          visibleWhen: { path: 'confirm', truthy: true }
+        }
+      ]
+    }
+  }
+  const gatedFooter = resolveA2UIFooterSubmitState(gatedBtnSurface, { confirm: false })
+  assert.equal(gatedFooter.showFooter, true)
+  assert.equal(gatedFooter.submitDisabled, true)
+  const gatedHtml = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(A2UIInteractionCard, {
+        request: {
+          requestId: 'req-r4-gated',
+          questions: [],
+          a2ui: gatedBtnSurface
+        },
+        onRespond: () => undefined
+      })
+    )
+  )
+  assert.match(gatedHtml, /disabled=""[^>]*>提交<|disabled=""[^>]*>Submit</u)
+
+  // 6. Slider rejects step > max - min and preserves sub-1e-12 scientific p-value thresholds
+  const frozenSliderPayload = {
+    title: 'Frozen Slider',
+    root: {
+      type: 'Slider',
+      bindPath: 'alpha',
+      label: 'Alpha',
+      min: 0,
+      max: 5,
+      step: 10
+    }
+  }
+  assert.equal(a2uiSurfacePayloadSchema.safeParse(frozenSliderPayload).success, false)
+  assert.equal(validateA2UISurfaceForRenderer(frozenSliderPayload).ok, false)
+
+  const tinySlider: Extract<A2UINode, { type: 'Slider' }> = {
+    type: 'Slider',
+    bindPath: 'pval',
+    label: 'P-value cutoff',
+    min: 1e-15,
+    max: 1e-13,
+    step: 1e-15
+  }
+  const tinyVal = sanitizeSliderValue(tinySlider, 3e-15)
+  assert.equal(tinyVal, 3e-15)
+  assert.ok(sanitizeSliderValue(tinySlider, 1e-15) >= tinySlider.min)
+})
+
+test('Suite 9.3: SelectableTable Strict Weak Ordering proof, null-byte required guard, hollow Section/Tabs suppression, and O(1) bounded degraded preview', () => {
+  const theme = createTheme({ palette: { mode: 'light' } })
+
+  // 1. Exhaustive Strict Weak Ordering verification across mixed numbers, signed/scientific strings, booleans, text, and nulls
+  const domain = [
+    -10,
+    -2,
+    '-5',
+    '+0',
+    0,
+    '3.4e-15',
+    '1.2e-2',
+    false,
+    true,
+    'chr2',
+    'chr10',
+    null,
+    undefined
+  ] as const
+  const cmp = (a: (typeof domain)[number], b: (typeof domain)[number]): number => {
+    const sorted = sortA2UISelectableRows(
+      [
+        { id: 'a', v: a as never },
+        { id: 'b', v: b as never }
+      ],
+      'v',
+      'asc',
+      'en-US'
+    )
+    const rev = sortA2UISelectableRows(
+      [
+        { id: 'b', v: b as never },
+        { id: 'a', v: a as never }
+      ],
+      'v',
+      'asc',
+      'en-US'
+    )
+    if (sorted[0]?.id === 'a' && rev[0]?.id === 'a') return -1
+    if (sorted[0]?.id === 'b' && rev[0]?.id === 'b') return 1
+    return 0
+  }
+  for (const a of domain) {
+    assert.equal(cmp(a, a), 0, 'irreflexivity')
+    for (const b of domain) {
+      if (cmp(a, b) === -1) assert.equal(cmp(b, a), 1, 'asymmetry')
+      for (const c of domain) {
+        if (cmp(a, b) === -1 && cmp(b, c) === -1) {
+          assert.equal(
+            cmp(a, c),
+            -1,
+            `transitivity violated for ${String(a)}, ${String(b)}, ${String(c)}`
+          )
+        }
+        if (cmp(a, b) === 0 && cmp(b, c) === 0) {
+          assert.equal(
+            cmp(a, c),
+            0,
+            `equivalence transitivity violated for ${String(a)}, ${String(b)}, ${String(c)}`
+          )
+        }
+      }
+    }
+  }
+  const pvalRows = sortA2UISelectableRows(
+    [
+      { id: 'nullRow', p: null },
+      { id: 'weak', p: '1.2e-2' },
+      { id: 'negStr', p: '-5' },
+      { id: 'negNum', p: -10 },
+      { id: 'strong', p: '3.4e-15' }
+    ],
+    'p',
+    'asc',
+    'en-US'
+  )
+  assert.deepEqual(
+    pvalRows.map((r) => r.id),
+    ['negNum', 'negStr', 'strong', 'weak', 'nullRow']
+  )
+
+  // 2. Null-byte required TextField bypass is blocked
+  const reqSurface: A2UISurfacePayload = {
+    title: 'Required Check',
+    root: {
+      type: 'TextField',
+      bindPath: 'sampleId',
+      label: 'Sample ID',
+      required: true
+    }
+  }
+  const nullByteCheck = validateVisibleA2UISurface(reqSurface, { sampleId: ' \0\0 ' })
+  assert.equal(nullByteCheck.valid, false)
+  assert.equal(nullByteCheck.errorsByPath.sampleId?.code, 'required')
+
+  // 3. Hollow Section and hollow Tabs (where all children are gated off by visibleWhen) render cleanly without empty shells
+  const hollowContainersSurface: A2UISurfacePayload = {
+    title: 'Container Suppression',
+    dataModel: { advanced: false },
+    root: {
+      type: 'Stack',
+      children: [
+        { type: 'Switch', bindPath: 'advanced', label: 'Advanced Mode' },
+        {
+          type: 'Section',
+          title: 'Hidden Section Title',
+          children: [
+            {
+              type: 'TextField',
+              bindPath: 'advField',
+              label: 'Advanced Field',
+              visibleWhen: { path: 'advanced', truthy: true }
+            }
+          ]
+        },
+        {
+          type: 'Tabs',
+          items: [
+            {
+              id: 'tab1',
+              label: 'Hidden Tab Label',
+              children: [
+                {
+                  type: 'Text',
+                  text: 'Secret Tab Text',
+                  visibleWhen: { path: 'advanced', truthy: true }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+  const hollowHtml = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(A2UIInteractionCard, {
+        request: {
+          requestId: 'req-r4-hollow',
+          questions: [],
+          a2ui: hollowContainersSurface
+        },
+        onRespond: () => undefined
+      })
+    )
+  )
+  assert.ok(!hollowHtml.includes('Hidden Section Title'))
+  assert.ok(!hollowHtml.includes('Hidden Tab Label'))
+
+  // 4. Bounded degraded preview string sanitization completes in O(1) even on 500 KB pathological strings
+  const hugeString = `<b>Header</b> ${'x'.repeat(500_000)} <script>ignore</script>`
+  const t0 = performance.now()
+  const degradedSummary = summarizeDegradedA2UIPayload({
+    title: hugeString,
+    description: hugeString,
+    root: { label: hugeString }
+  })
+  const elapsedMs = performance.now() - t0
+  assert.ok(elapsedMs < 150, `Expected fast bounded preview, took ${elapsedMs}ms`)
+  assert.ok(degradedSummary.title.startsWith('Header'))
+  assert.ok(degradedSummary.title.length <= 120)
 })
