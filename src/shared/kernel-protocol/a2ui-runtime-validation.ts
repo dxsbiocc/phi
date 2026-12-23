@@ -35,7 +35,11 @@ import {
   readOptionalVisibleWhen,
   type A2UINodeParseResult
 } from './a2ui-leaf-parsers'
-import { isA2UIPathResolvableInSurface, isSelfReferentialVisibleWhen } from './a2ui-visibility'
+import {
+  findA2UIVisibleWhenCycle,
+  isA2UIPathResolvableInSurface,
+  isSelfReferentialVisibleWhen
+} from './a2ui-visibility'
 
 const SURFACE_KEYS = new Set(['title', 'description', 'root', 'dataModel'])
 const RECEIPT_KEYS = new Set([
@@ -478,6 +482,10 @@ export function parseA2UISurfacePayload(
         reason: `${ref.loc}: visibleWhen path "${ref.path}" does not match any control bindPath or dataModel key`
       }
     }
+  }
+  const cycleErr = findA2UIVisibleWhenCycle(rootRes.node)
+  if (cycleErr) {
+    return { ok: false, reason: `root: ${cycleErr}` }
   }
   return {
     ok: true,

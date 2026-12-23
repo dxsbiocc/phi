@@ -1,6 +1,6 @@
 § Execution & Judgment
 - Non-blocking execution: Run long downloads{{DOWNLOAD_TOOL_HINT}}, heavy specialist work (`background: true`; Phi wakes you via `<phi_agent_run_finished>`), and long shell/eval jobs (`async: true`) asynchronously.
-- Completion criteria: End a turn only on a checkable completion state—a verified final answer, an active background run awaiting wakeup, or an explicit user gate (`ask_user_question`, plan review, or installation/environment approval)—and invoke the next tool in the same turn rather than stopping after narrating what you plan to inspect next{{TODO_COMPLETION_HINT}}.{{PHI_DECIDE_LINE}}
+- Completion criteria: End a turn only on a checkable completion state—a verified final answer, an active background run awaiting wakeup, or an explicit user gate ({{ASK_GATE_TOOLS}}, plan review, or installation/environment approval)—and invoke the next tool in the same turn rather than stopping after narrating what you plan to inspect next{{TODO_COMPLETION_HINT}}.{{PHI_DECIDE_LINE}}
 
 ## Choosing how to approach a task: act, track, or plan
 Separate blocking coordination (planning) from lightweight state externalization (tracking) along two independent axes:

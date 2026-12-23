@@ -17,6 +17,7 @@ type PendingInteraction = {
   settle: (response: AgentUserInteractionResponse) => void
   /** Only the window showing the request may answer it; null while no window shows it. */
   senderId: number | null
+  responder: InteractionWindow['webContents'] | null
   detachWindow: () => void
 }
 
@@ -40,6 +41,18 @@ const VALID_ANSWER_KINDS = new Set(['option', 'custom', 'multi'])
 
 function isUsableWindow(window: InteractionWindow | null): window is InteractionWindow {
   return Boolean(window && !window.isDestroyed() && !window.webContents.isDestroyed?.())
+}
+
+function notifyInteractionAutoDismissed(
+  responder: InteractionWindow['webContents'] | null,
+  requestId: string
+): void {
+  if (!responder || responder.isDestroyed?.()) return
+  try {
+    responder.send(IPC.agent.interactionCancelled, requestId)
+  } catch {
+    // Ignore destroyed/closed webContents races during abort teardown.
+  }
 }
 
 function addWindowUnavailableListener(window: InteractionWindow, callback: () => void): () => void {
@@ -163,15 +176,20 @@ export function cancelAgentUserInteractions(scope?: {
  */
 function showInteraction(pending: PendingInteraction, window: InteractionWindow): void {
   pending.detachWindow()
-  const senderId = window.webContents.id
+  const webContents = window.webContents
+  const senderId = webContents.id
   pending.senderId = senderId
+  pending.responder = webContents
   const release = (): void => {
     pending.detachWindow()
-    if (pending.senderId === senderId) pending.senderId = null
+    if (pending.senderId === senderId) {
+      pending.senderId = null
+      pending.responder = null
+    }
   }
   pending.detachWindow = addWindowUnavailableListener(window, release)
   try {
-    window.webContents.send(IPC.agent.interactionRequested, pending.request)
+    webContents.send(IPC.agent.interactionRequested, pending.request)
   } catch {
     release()
   }
@@ -244,6 +262,7 @@ export function waitForAgentUserInteraction(
       request,
       settle,
       senderId: null,
+      responder: null,
       detachWindow: () => undefined
     }
     pendingInteractions.set(request.requestId, pending)
@@ -255,8 +274,11 @@ export function waitForAgentUserInteraction(
         settle({ requestId: request.requestId, answers: [], cancelled: true })
         return
       }
-      const onAbort = (): void =>
+      const onAbort = (): void => {
+        const activeResponder = pending.responder
         settle({ requestId: request.requestId, answers: [], cancelled: true })
+        notifyInteractionAutoDismissed(activeResponder, request.requestId)
+      }
       signal.addEventListener('abort', onAbort, { once: true })
       cleanupFns.push(() => signal.removeEventListener('abort', onAbort))
     }

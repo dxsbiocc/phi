@@ -358,9 +358,30 @@ function renderA2UIChildList(
   keyPrefix: string,
   ctx: RenderContext,
   parentIsRow: boolean
-): React.ReactNode {
-  return children.map((child, idx) =>
-    renderA2UINode(child, `${keyPrefix}.${idx}`, ctx, parentIsRow)
+): React.ReactNode[] {
+  return children
+    .map((child, idx) => renderA2UINode(child, `${keyPrefix}.${idx}`, ctx, parentIsRow))
+    .filter((child) => child !== null)
+}
+
+function renderA2UIStackNode(
+  node: A2UIStackNode,
+  nodeKey: string,
+  ctx: RenderContext
+): React.JSX.Element | null {
+  const isRow = node.direction === 'row'
+  const renderedChildren = renderA2UIChildList(node.children, nodeKey, ctx, isRow)
+  if (renderedChildren.length === 0) return null
+  return (
+    <MuiStack
+      key={nodeKey}
+      direction={isRow ? 'row' : 'column'}
+      spacing={GAP_SPACING[node.gap ?? 'md']}
+      useFlexGap
+      sx={rowStackLayoutSx(node, ctx.dataModel)}
+    >
+      {renderedChildren}
+    </MuiStack>
   )
 }
 
@@ -380,20 +401,8 @@ function renderA2UINode(
   }
 
   switch (node.type) {
-    case 'Stack': {
-      const isRow = node.direction === 'row'
-      return (
-        <MuiStack
-          key={nodeKey}
-          direction={isRow ? 'row' : 'column'}
-          spacing={GAP_SPACING[node.gap ?? 'md']}
-          useFlexGap
-          sx={rowStackLayoutSx(node, ctx.dataModel)}
-        >
-          {renderA2UIChildList(node.children, nodeKey, ctx, isRow)}
-        </MuiStack>
-      )
-    }
+    case 'Stack':
+      return renderA2UIStackNode(node, nodeKey, ctx)
     case 'Section':
       return (
         <A2UISectionPrimitive

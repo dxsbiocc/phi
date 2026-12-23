@@ -61,7 +61,7 @@ import {
 } from './runtime-reference'
 
 export { clearSessionManifestCache }
-export { toolResultDetailsForSession } from './tool-result-details'
+export { sanitizeToolResultForSession, toolResultDetailsForSession } from './tool-result-details'
 
 export type SessionKind = 'ordinary' | 'project'
 export type SessionStatus =

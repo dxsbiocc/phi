@@ -295,6 +295,12 @@ function parseTextFieldNode(
   if (!isTextFieldValid(rec)) return { ok: false, reason: `${loc}: Invalid TextField attributes` }
   const min = rec.min as number | undefined
   const max = rec.max as number | undefined
+  if ((min !== undefined || max !== undefined) && rec.inputType !== 'number') {
+    return {
+      ok: false,
+      reason: `${loc}.${min !== undefined ? 'min' : 'max'}: TextField min and max require inputType="number"`
+    }
+  }
   if (min !== undefined && max !== undefined && min > max) {
     return { ok: false, reason: `${loc}.min: TextField min must be <= max` }
   }

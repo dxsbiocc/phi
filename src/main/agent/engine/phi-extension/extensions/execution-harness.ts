@@ -209,7 +209,8 @@ class HarnessTracker {
   private toolCallsInRun = 0
   private toolCallsInTurn = 0
   private turnSeq = 0
-  private waitToolCalledInCurrentTurn = false
+  private readonly pendingWaitToolCallIds = new Set<string>()
+  private confirmedWaitToolInCurrentTurn = false
   private lastToolTurnHadWaitTool = false
   private backgroundStartedInCurrentTurn = false
   private lastToolTurnStartedBackground = false
@@ -270,7 +271,8 @@ class HarnessTracker {
   resetRun(): void {
     this.toolCallsInRun = 0
     this.toolCallsInTurn = 0
-    this.waitToolCalledInCurrentTurn = false
+    this.pendingWaitToolCallIds.clear()
+    this.confirmedWaitToolInCurrentTurn = false
     this.lastToolTurnHadWaitTool = false
     this.backgroundStartedInCurrentTurn = false
     this.lastToolTurnStartedBackground = false
@@ -393,10 +395,16 @@ class HarnessTracker {
     return this.incompleteTodos
   }
 
+  private hasWaitToolInCurrentTurn(): boolean {
+    return (
+      this.confirmedWaitToolInCurrentTurn ||
+      this.pendingWaitToolCallIds.size > 0 ||
+      this.backgroundStartedInCurrentTurn
+    )
+  }
+
   private isAwaitingUserOrBackground(): boolean {
-    return this.toolCallsInTurn > 0
-      ? this.waitToolCalledInCurrentTurn
-      : this.lastToolTurnHadWaitTool
+    return this.toolCallsInTurn > 0 ? this.hasWaitToolInCurrentTurn() : this.lastToolTurnHadWaitTool
   }
 
   private inspectOutcomeForUserDenial(outcome: {
@@ -414,14 +422,29 @@ class HarnessTracker {
     ) {
       this.toolCallsInRun = Math.max(1, this.toolCallsInRun)
       this.toolCallsInTurn = Math.max(1, this.toolCallsInTurn)
-      this.waitToolCalledInCurrentTurn = true
+      this.confirmedWaitToolInCurrentTurn = true
+    }
+  }
+
+  private settleWaitToolOutcome(
+    toolCallId: unknown,
+    effectiveToolName: string,
+    isError: boolean
+  ): void {
+    if (!isUserWaitOrReviewTool(effectiveToolName)) return
+    const key =
+      typeof toolCallId === 'string' && toolCallId.length > 0 ? toolCallId : '__anon_wait__'
+    this.pendingWaitToolCallIds.delete(key)
+    if (!isError) {
+      this.confirmedWaitToolInCurrentTurn = true
     }
   }
 
   startTurn(): void {
     this.turnSeq += 1
     this.toolCallsInTurn = 0
-    this.waitToolCalledInCurrentTurn = false
+    this.pendingWaitToolCallIds.clear()
+    this.confirmedWaitToolInCurrentTurn = false
     this.backgroundStartedInCurrentTurn = false
   }
 
@@ -440,7 +463,7 @@ class HarnessTracker {
     }
     if (this.toolCallsInTurn > 0) {
       this.consecutiveContinuations = 0
-      this.lastToolTurnHadWaitTool = this.waitToolCalledInCurrentTurn
+      this.lastToolTurnHadWaitTool = this.hasWaitToolInCurrentTurn()
       this.lastToolTurnStartedBackground = this.backgroundStartedInCurrentTurn
     }
   }
@@ -529,20 +552,26 @@ class HarnessTracker {
       this.todoTouchedInRun = true
     }
     if (isUserWaitOrReviewTool(effectiveToolName)) {
-      this.waitToolCalledInCurrentTurn = true
+      const key =
+        typeof event.toolCallId === 'string' && event.toolCallId.length > 0
+          ? event.toolCallId
+          : '__anon_wait__'
+      this.pendingWaitToolCallIds.add(key)
     } else if (isBackgroundToolInvocation(effectiveToolName, effectiveArgs)) {
-      this.waitToolCalledInCurrentTurn = true
+      this.confirmedWaitToolInCurrentTurn = true
       this.backgroundStartedInCurrentTurn = true
     }
   }
 
   onToolEnd(event: ToolExecutionEndEvent): void {
+    const { effectiveToolName } = unwrapXdevToolArgs(event.toolName, undefined)
+    this.settleWaitToolOutcome(event.toolCallId, effectiveToolName, event.isError === true)
     const rawResult = (event as { result?: unknown }).result
     const record =
       rawResult && typeof rawResult === 'object'
         ? (rawResult as { content?: unknown; details?: unknown })
         : undefined
-    if (event.toolName === 'todo' && event.isError !== true) {
+    if (effectiveToolName === 'todo' && event.isError !== true) {
       this.todoTouchedInRun = true
       const incomplete = extractIncompleteTodosFromToolResult(record?.details)
       if (incomplete !== undefined) {
@@ -607,6 +636,7 @@ class HarnessTracker {
       effectiveArgs,
       Boolean(this.resolveScriptToolSkill?.(effectiveToolName))
     )
+    this.settleWaitToolOutcome(event.toolCallId, effectiveToolName, event.isError)
     const details = (event as { details?: unknown }).details
     const isBackground = isBackgroundToolInvocation(
       effectiveToolName,
@@ -615,7 +645,7 @@ class HarnessTracker {
       details
     )
     if (isBackground) {
-      this.waitToolCalledInCurrentTurn = true
+      this.confirmedWaitToolInCurrentTurn = true
       this.backgroundStartedInCurrentTurn = true
     }
     this.inspectOutcomeForUserDenial({

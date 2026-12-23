@@ -15,12 +15,20 @@ import {
   type SessionEventStoreState
 } from '../src/renderer/src/features/chat/lib/sessionEventBridge'
 import {
+  clearCachedA2UIDrafts,
+  getCachedA2UISurfaceDraft,
+  setCachedA2UISurfaceDraft
+} from '../src/renderer/src/features/chat/lib/a2uiDraftCache'
+import {
   cacheSessionAgentEventState,
   clearPendingApprovals,
+  clearPendingUserInteractions,
   isSessionAgentEventHistoryComplete,
   pendingApprovalsBySession,
   pendingUserInteractionsBySession,
+  queuedUserInteractionsBySession,
   removePendingApproval,
+  removePendingUserInteraction,
   sessionAgentEventStates,
   subscribeSessionEvents,
   sessionRuntimeStates,
@@ -77,6 +85,7 @@ function harness(
     activeAgentEventStateKey: activeKey,
     agentEventState: createAgentEventReducerState(),
     pendingApproval: null,
+    pendingUserInteraction: null,
     setAgentEventState: (next) => {
       state.agentEventState = next
       writes.push('agentEventState')
@@ -90,7 +99,10 @@ function harness(
       state.pendingApproval = approval
       writes.push('pendingApproval')
     },
-    setPendingUserInteraction: () => writes.push('pendingInteraction'),
+    setPendingUserInteraction: (req) => {
+      state.pendingUserInteraction = req
+      writes.push('pendingInteraction')
+    },
     storeSessionRuntimeState: (key, next) => {
       sessionRuntimeStates.set(key, next)
       writes.push('runtime')
@@ -160,7 +172,8 @@ function harness(
 beforeEach(() => {
   sessionRuntimeStates.clear()
   clearPendingApprovals()
-  pendingUserInteractionsBySession.clear()
+  clearPendingUserInteractions()
+  clearCachedA2UIDrafts()
   sessionAgentEventStates.clear()
 })
 
@@ -410,6 +423,73 @@ test('a cancelled user interaction clears the pending prompt and schedules a ref
   assert.deepEqual(h.cancels, [['interaction', undefined]])
   assert.ok(h.writes.includes('pendingInteraction'))
   assert.ok(h.writes.includes('scheduleRefresh'))
+})
+
+test('scoped interaction cancellation for Session B preserves Session A interaction and cached A2UI draft, while intra-session interactions queue FIFO', () => {
+  const h = harness()
+  const reqA1: AgentUserInteractionRequest = {
+    requestId: 'interaction-a1',
+    questions: [],
+    sessionId: 'phi-a',
+    sessionPath: '/a.jsonl',
+    cwd: '/project',
+    sessionGeneration: 3,
+    runId: 'run-a'
+  }
+  const reqA2: AgentUserInteractionRequest = {
+    ...reqA1,
+    requestId: 'interaction-a2'
+  }
+  const reqB: AgentUserInteractionRequest = {
+    requestId: 'interaction-b1',
+    questions: [],
+    sessionId: 'phi-b',
+    sessionPath: '/b.jsonl',
+    cwd: '/project',
+    sessionGeneration: 3,
+    runId: 'run-b'
+  }
+  handleAgentUserInteractionRequest(h.deps, reqA1)
+  handleAgentUserInteractionRequest(h.deps, reqA2)
+  handleAgentUserInteractionRequest(h.deps, reqB)
+  h.overlays[0]!.publish()
+  h.overlays[1]!.publish()
+  h.overlays[2]!.publish()
+
+  setCachedA2UISurfaceDraft({
+    requestId: 'interaction-a1',
+    dataModel: { fdr: 0.01 },
+    errorsByPath: {},
+    activeTabsByKey: {},
+    expandedSectionsByKey: {},
+    hasSubmittedAttempt: false
+  })
+  setCachedA2UISurfaceDraft({
+    requestId: 'interaction-b1',
+    dataModel: { fdr: 0.2 },
+    errorsByPath: {},
+    activeTabsByKey: {},
+    expandedSectionsByKey: {},
+    hasSubmittedAttempt: false
+  })
+
+  assert.equal(h.state.pendingUserInteraction?.requestId, 'interaction-a1')
+  assert.equal(queuedUserInteractionsBySession.get(activeKey)?.length, 1)
+
+  // Stopping Session B cancels ONLY interaction-b1; Session A card + draft + queue stay intact.
+  handleAgentUserInteractionCancelled(h.deps, 'interaction-b1')
+  assert.deepEqual(h.cancels, [['interaction', 'interaction-b1']])
+  assert.equal(h.state.pendingUserInteraction?.requestId, 'interaction-a1')
+  assert.deepEqual(getCachedA2UISurfaceDraft('interaction-a1')?.dataModel, { fdr: 0.01 })
+  assert.equal(getCachedA2UISurfaceDraft('interaction-b1'), undefined)
+
+  // Answering interaction-a1 promotes queued interaction-a2 onto screen.
+  removePendingUserInteraction('interaction-a1')
+  assert.equal(pendingUserInteractionsBySession.get(activeKey)?.requestId, 'interaction-a2')
+  assert.equal(getCachedA2UISurfaceDraft('interaction-a1'), undefined)
+
+  handleAgentUserInteractionCancelled(h.deps, 'interaction-a2')
+  assert.equal(pendingUserInteractionsBySession.has(activeKey), false)
 })
 
 test('an auth prompt publishes through the overlay and reveals settings without the browser gate', () => {

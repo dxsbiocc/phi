@@ -34,6 +34,9 @@ const FORM_FALLBACK_PREFIX =
   'User replied via text fallback (interactive form UI was unavailable, so unmentioned form defaults were NOT confirmed):'
 const FORM_ENVELOPE_SUFFIX = "You can now continue with the user's confirmed configuration in mind."
 
+const VISIBLE_WHEN_OPERATORS = ['equals', 'in', 'truthy'] as const
+const VISIBLE_WHEN_OPERATOR_SET = new Set<string>(VISIBLE_WHEN_OPERATORS)
+
 const OPTIONAL_NODE_CHROME_KEYS = new Set([
   'description',
   'collapsible',
@@ -103,6 +106,14 @@ function normalizeChromeSubItems(items: unknown, optionalKeys: ReadonlySet<strin
   )
 }
 
+function normalizeVisibleWhenInput(rawVis: unknown): unknown {
+  if (!isPlainObject(rawVis)) return rawVis
+  const hasActiveOperator = VISIBLE_WHEN_OPERATORS.some(
+    (op) => Object.hasOwn(rawVis, op) && rawVis[op] !== null && rawVis[op] !== undefined
+  )
+  return hasActiveOperator ? stripNullOptionalKeys(rawVis, VISIBLE_WHEN_OPERATOR_SET) : rawVis
+}
+
 function normalizeA2UINodeInput(rawNode: unknown, depth: number, seen: Set<object>): unknown {
   if (!isPlainObject(rawNode) || depth > MAX_DEPTH + 3 || seen.has(rawNode)) return rawNode
   seen.add(rawNode)
@@ -112,6 +123,9 @@ function normalizeA2UINodeInput(rawNode: unknown, depth: number, seen: Set<objec
         ? new Set([...OPTIONAL_NODE_CHROME_KEYS].filter((k) => k !== 'title'))
         : OPTIONAL_NODE_CHROME_KEYS
     const base = stripNullOptionalKeys(rawNode, optionalKeys)
+    if (base.visibleWhen !== undefined) {
+      base.visibleWhen = normalizeVisibleWhenInput(base.visibleWhen)
+    }
     if (Array.isArray(base.children)) {
       base.children = base.children.map((child) => normalizeA2UINodeInput(child, depth + 1, seen))
     }
@@ -155,44 +169,53 @@ function formatOptionLabels(
 ): string {
   const byValue = new Map(options.map((opt) => [opt.value, opt.label]))
   const labels = values.map((val) => byValue.get(String(val)) ?? String(val))
-  return labels.length > 0 ? labels.join(', ').slice(0, MAX_USER_INPUT_LENGTH) : '(none)'
+  return labels.length > 0 ? labels.join(', ').slice(0, MAX_USER_INPUT_LENGTH) : '—'
 }
 
-function formatNodeFallbackSummary(node: A2UINode, value: unknown): string {
-  if (value === undefined || value === null || value === '') return '(empty)'
-  if (node.type === 'Select') return formatOptionLabels(node.options, [value])
-  if (node.type === 'CheckboxGroup') {
-    return Array.isArray(value)
-      ? formatOptionLabels(node.options, value)
-      : formatOptionLabels(node.options, [value])
-  }
-  if (node.type === 'Slider') {
-    return node.unit ? `${String(value)} ${node.unit}` : String(value)
-  }
+function formatArrayFallbackSummary(items: readonly unknown[]): string {
+  if (items.length === 0) return '—'
+  return items
+    .map((item) => String(item).replace(/\0/gu, ''))
+    .join(', ')
+    .slice(0, MAX_USER_INPUT_LENGTH)
+}
+
+function formatScalarFallbackSummary(value: unknown): string {
+  if (value === undefined || value === null || value === '') return '—'
   if (typeof value === 'boolean') return value ? 'true' : 'false'
-  if (typeof value === 'number') return String(value)
+  if (typeof value === 'number') return String(Object.is(value, -0) ? 0 : value)
   if (typeof value === 'string') return value.replace(/\0/gu, '').slice(0, MAX_USER_INPUT_LENGTH)
-  if (Array.isArray(value)) {
-    if (value.length === 0) return '(none)'
-    return value
-      .map((item) => String(item).replace(/\0/gu, ''))
-      .join(', ')
-      .slice(0, MAX_USER_INPUT_LENGTH)
-  }
+  if (Array.isArray(value)) return formatArrayFallbackSummary(value)
   return JSON.stringify(value).replace(/\0/gu, '').slice(0, MAX_USER_INPUT_LENGTH)
 }
 
-function collectFallbackEntriesFromTree(
+function formatNodeFallbackSummary(node: A2UINode, value: unknown): string {
+  if (node.type === 'Switch') return value ? 'true' : 'false'
+  if (node.type === 'CheckboxGroup') {
+    return Array.isArray(value) && value.length > 0 ? formatOptionLabels(node.options, value) : '—'
+  }
+  if (node.type === 'SelectableTable') {
+    return Array.isArray(value) ? formatArrayFallbackSummary(value) : '—'
+  }
+  if (value === undefined || value === null || value === '') return '—'
+  if (node.type === 'Select') return formatOptionLabels(node.options, [value])
+  if (node.type === 'Slider') return node.unit ? `${String(value)} ${node.unit}` : String(value)
+  return formatScalarFallbackSummary(value)
+}
+
+function collectVisibleBoundNodesFromTree(
   node: A2UINode,
   effectiveModel: A2UIDataModel,
-  entries: A2UIReceiptEntry[]
+  visiblePaths: Set<string>,
+  fallbackEntries: A2UIReceiptEntry[]
 ): void {
   if (!evaluateA2UIVisibleWhenRule(node.visibleWhen, effectiveModel)) return
   if ('bindPath' in node) {
+    visiblePaths.add(node.bindPath)
     const val = getA2UIValueAtPath(effectiveModel, node.bindPath)
     if (val !== undefined) {
       const label = 'label' in node ? node.label : (node.title ?? node.bindPath)
-      entries.push({
+      fallbackEntries.push({
         path: node.bindPath,
         label,
         value: formatNodeFallbackSummary(node, val)
@@ -200,26 +223,29 @@ function collectFallbackEntriesFromTree(
     }
   }
   if (node.type === 'Stack' || node.type === 'Section') {
-    for (const child of node.children)
-      collectFallbackEntriesFromTree(child, effectiveModel, entries)
+    for (const child of node.children) {
+      collectVisibleBoundNodesFromTree(child, effectiveModel, visiblePaths, fallbackEntries)
+    }
   } else if (node.type === 'Tabs') {
     for (const tab of node.items) {
-      for (const child of tab.children)
-        collectFallbackEntriesFromTree(child, effectiveModel, entries)
+      for (const child of tab.children) {
+        collectVisibleBoundNodesFromTree(child, effectiveModel, visiblePaths, fallbackEntries)
+      }
     }
   }
 }
 
 function deriveReceiptEntries(
   surface: A2UISurfacePayload,
-  result: A2UIInteractionResult
+  effectiveModel: A2UIDataModel,
+  summaryEntries?: readonly A2UIReceiptEntry[]
 ): A2UIReceiptEntry[] {
-  if (result.summaryEntries && result.summaryEntries.length > 0) {
-    return result.summaryEntries
-  }
-  const effectiveModel = resolveVisibleA2UIDataModel(surface.root, result.dataModel)
+  const visiblePaths = new Set<string>()
   const derived: A2UIReceiptEntry[] = []
-  collectFallbackEntriesFromTree(surface.root, effectiveModel, derived)
+  collectVisibleBoundNodesFromTree(surface.root, effectiveModel, visiblePaths, derived)
+  if (summaryEntries && summaryEntries.length > 0) {
+    return summaryEntries.filter((entry) => visiblePaths.has(entry.path))
+  }
   return derived
 }
 
@@ -228,7 +254,10 @@ function buildReceiptDetails(
   cancelled: boolean,
   a2uiResult?: A2UIInteractionResult
 ): A2UIReceiptDetails {
-  const entries = !cancelled && a2uiResult ? deriveReceiptEntries(surface, a2uiResult) : []
+  const entries =
+    !cancelled && a2uiResult
+      ? deriveReceiptEntries(surface, a2uiResult.dataModel, a2uiResult.summaryEntries)
+      : []
   const trimmedFallback = a2uiResult?.fallbackText?.replace(/\0/gu, '').trim()
   const candidate: A2UIReceiptDetails = {
     kind: 'a2ui_receipt',
@@ -421,9 +450,17 @@ export function buildAskUserFormCustomTool(
         if (cancelled || !a2uiResult || emptyFallback) {
           return buildToolResult(FORM_DECLINE_MESSAGE, buildReceiptDetails(parsed.data, true))
         }
-        const receipt = buildReceiptDetails(parsed.data, false, a2uiResult)
+        const effectiveDataModel = resolveVisibleA2UIDataModel(
+          parsed.data.root,
+          a2uiResult.dataModel
+        )
+        const prunedResult: A2UIInteractionResult = {
+          ...a2uiResult,
+          dataModel: effectiveDataModel
+        }
+        const receipt = buildReceiptDetails(parsed.data, false, prunedResult)
         return buildToolResult(
-          formatSubmittedEnvelope(parsed.data, a2uiResult, receipt.entries, globalNote),
+          formatSubmittedEnvelope(parsed.data, prunedResult, receipt.entries, globalNote),
           receipt
         )
       } catch (error) {

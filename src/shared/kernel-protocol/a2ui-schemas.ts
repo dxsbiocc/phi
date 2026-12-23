@@ -39,17 +39,20 @@ import {
 import {
   deleteA2UIValueAtPath,
   evaluateA2UIVisibleWhenRule,
+  findA2UIVisibleWhenCycle,
   getA2UIValueAtPath,
   hasA2UIPathDefined,
   isA2UIPathResolvableInSurface,
   isSelfReferentialVisibleWhen,
-  resolveVisibleA2UIDataModel
+  resolveVisibleA2UIDataModel,
+  setA2UIValueAtPath
 } from './a2ui-visibility'
 
 export * from './a2ui-node-types'
 export {
   deleteA2UIValueAtPath,
   evaluateA2UIVisibleWhenRule,
+  findA2UIVisibleWhenCycle,
   getA2UIValueAtPath,
   hasA2UIBindPathConflict,
   hasA2UIPathDefined,
@@ -58,6 +61,7 @@ export {
   parseA2UIReceiptDetailsStrict,
   parseA2UISurfacePayload,
   resolveVisibleA2UIDataModel,
+  setA2UIValueAtPath,
   validateA2UIDataModelRecord,
   validateA2UIUserDataModelRecord,
   withinA2UITreePrecheckBounds
@@ -248,22 +252,33 @@ function validateSelectableTableCrossFields(
   })
 }
 
-function validateNodeCrossFields(
-  node: A2UINode,
+function validateTextFieldCrossFields(
+  node: Extract<A2UINode, { type: 'TextField' }>,
   pathPrefix: ReadonlyArray<string | number>,
   ctx: z.RefinementCtx
 ): void {
-  if (
-    node.type === 'TextField' &&
-    node.min !== undefined &&
-    node.max !== undefined &&
-    node.min > node.max
-  ) {
+  if ((node.min !== undefined || node.max !== undefined) && node.inputType !== 'number') {
+    ctx.addIssue({
+      code: 'custom',
+      path: [...pathPrefix, node.min !== undefined ? 'min' : 'max'],
+      message: 'TextField min and max require inputType="number"'
+    })
+  } else if (node.min !== undefined && node.max !== undefined && node.min > node.max) {
     ctx.addIssue({
       code: 'custom',
       path: [...pathPrefix, 'min'],
       message: 'TextField min must be less than or equal to max'
     })
+  }
+}
+
+function validateNodeCrossFields(
+  node: A2UINode,
+  pathPrefix: ReadonlyArray<string | number>,
+  ctx: z.RefinementCtx
+): void {
+  if (node.type === 'TextField') {
+    validateTextFieldCrossFields(node, pathPrefix, ctx)
   } else if (node.type === 'Slider' && node.min >= node.max) {
     ctx.addIssue({
       code: 'custom',
@@ -456,6 +471,10 @@ export const a2uiNodeSchema: z.ZodType<A2UINode> = precheckedRootNodeSchema.supe
       visibleWhenRefs: []
     }
     auditA2UITree(node, 1, [], state, ctx)
+    const cycleErr = findA2UIVisibleWhenCycle(node)
+    if (cycleErr) {
+      ctx.addIssue({ code: 'custom', path: [], message: cycleErr })
+    }
   }
 )
 
@@ -505,6 +524,10 @@ export const a2uiSurfacePayloadSchema: z.ZodType<A2UISurfacePayload> = z
           message: `visibleWhen path "${ref.path}" does not match any control bindPath or dataModel key`
         })
       }
+    }
+    const cycleErr = findA2UIVisibleWhenCycle(payload.root)
+    if (cycleErr) {
+      ctx.addIssue({ code: 'custom', path: ['root'], message: cycleErr })
     }
   })
 

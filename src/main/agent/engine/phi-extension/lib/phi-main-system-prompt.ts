@@ -124,6 +124,9 @@ function buildExecutionSection(activeTools?: ReadonlySet<string>): string {
   const hasAskUserForm = isToolActive(activeTools, 'ask_user_form')
   return renderPromptModule('05-execution-and-judgment', {
     DOWNLOAD_TOOL_HINT: hasDownloadFile ? ' (`download_file`)' : '',
+    ASK_GATE_TOOLS: hasAskUserForm
+      ? '`ask_user_question` / `ask_user_form`'
+      : '`ask_user_question`',
     TODO_COMPLETION_HINT: hasTodo ? ' or leaving `todo` items `pending` / `in_progress`' : '',
     PHI_DECIDE_LINE: isToolActive(activeTools, 'phi_decide')
       ? `\n${MAIN_PROMPT_MODULES['fragments/phi-decide']}`

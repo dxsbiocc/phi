@@ -209,7 +209,16 @@ function A2UIRadioSelectControl({
             <A2UIOptionCardBox key={opt.value} active={selected === opt.value}>
               <FormControlLabel
                 value={opt.value}
-                control={<Radio size="small" />}
+                control={
+                  <Radio
+                    size="small"
+                    onClick={() => {
+                      if (!node.required && mode !== 'readonly' && selected === opt.value) {
+                        onChange(node.bindPath, '')
+                      }
+                    }}
+                  />
+                }
                 label={<A2UIOptionCardLabel option={opt} />}
                 sx={{ alignItems: 'flex-start', m: 0, width: '100%' }}
               />
@@ -272,6 +281,13 @@ export function A2UISelectControl({
         }}
         onChange={(event) => onChange(node.bindPath, String(event.target.value))}
       >
+        {!node.required && selected !== '' ? (
+          <MenuItem value="">
+            <Typography variant="body2" color="text.secondary">
+              —
+            </Typography>
+          </MenuItem>
+        ) : null}
         {node.options.map((opt) => (
           <MenuItem key={opt.value} value={opt.value}>
             <A2UIOptionCardLabel option={opt} />

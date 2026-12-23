@@ -75,16 +75,131 @@ export function isA2UIPathResolvableInSurface(
   return hasA2UIPathDefined(dataModel, path)
 }
 
+function pathsOverlap(a: string, b: string): boolean {
+  return a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`)
+}
+
 export function isSelfReferentialVisibleWhen(
   bindPath: string | undefined,
   rule: A2UIVisibleWhen | undefined
 ): boolean {
   if (!bindPath || !rule) return false
-  return (
-    rule.path === bindPath ||
-    rule.path.startsWith(`${bindPath}.`) ||
-    bindPath.startsWith(`${rule.path}.`)
-  )
+  return pathsOverlap(bindPath, rule.path)
+}
+
+function collectChildrenVisibilityDeps(
+  children: readonly A2UINode[],
+  inherited: readonly string[],
+  out: Map<string, Set<string>>
+): string | null {
+  for (const child of children) {
+    const err = collectNodeVisibilityDeps(child, inherited, out)
+    if (err) return err
+  }
+  return null
+}
+
+function registerBoundVisibilityDeps(
+  bindPath: string,
+  ownRule: A2UIVisibleWhen | undefined,
+  effectiveDeps: readonly string[],
+  out: Map<string, Set<string>>
+): string | null {
+  if (ownRule && pathsOverlap(bindPath, ownRule.path)) {
+    return `Component "${bindPath}" cannot depend on its own bindPath`
+  }
+  const selfAncestor = effectiveDeps.find((dep) => pathsOverlap(bindPath, dep))
+  if (selfAncestor) {
+    return `Component "${bindPath}" cannot be nested inside a container whose visibleWhen depends on "${selfAncestor}"`
+  }
+  const set = out.get(bindPath) ?? new Set<string>()
+  for (const dep of effectiveDeps) set.add(dep)
+  out.set(bindPath, set)
+  return null
+}
+
+function collectNodeVisibilityDeps(
+  node: A2UINode,
+  inherited: readonly string[],
+  out: Map<string, Set<string>>
+): string | null {
+  const effective = node.visibleWhen ? [...inherited, node.visibleWhen.path] : inherited
+  if ('bindPath' in node) {
+    const err = registerBoundVisibilityDeps(node.bindPath, node.visibleWhen, effective, out)
+    if (err) return err
+  }
+  if (node.type === 'Stack' || node.type === 'Section') {
+    return collectChildrenVisibilityDeps(node.children, effective, out)
+  }
+  if (node.type === 'Tabs') {
+    for (const tab of node.items) {
+      const err = collectChildrenVisibilityDeps(tab.children, effective, out)
+      if (err) return err
+    }
+  }
+  return null
+}
+
+function buildBoundDependencyGraph(
+  rawDepsByPath: ReadonlyMap<string, ReadonlySet<string>>
+): Map<string, string[]> {
+  const boundPaths = [...rawDepsByPath.keys()]
+  const graph = new Map<string, string[]>()
+  for (const [source, deps] of rawDepsByPath.entries()) {
+    const targets: string[] = []
+    for (const candidate of boundPaths) {
+      if ([...deps].some((dep) => pathsOverlap(dep, candidate))) {
+        targets.push(candidate)
+      }
+    }
+    graph.set(source, targets)
+  }
+  return graph
+}
+
+function dfsDetectVisibilityCycle(
+  current: string,
+  graph: ReadonlyMap<string, readonly string[]>,
+  visitState: Map<string, 1 | 2>,
+  trail: string[]
+): string | null {
+  visitState.set(current, 1)
+  trail.push(current)
+  for (const neighbor of graph.get(current) ?? []) {
+    const state = visitState.get(neighbor)
+    if (state === 1) {
+      const startIdx = trail.indexOf(neighbor)
+      const loop = [...trail.slice(startIdx >= 0 ? startIdx : 0), neighbor].join(' -> ')
+      return `Circular visibleWhen dependency detected: ${loop}`
+    }
+    if (!state) {
+      const err = dfsDetectVisibilityCycle(neighbor, graph, visitState, trail)
+      if (err) return err
+    }
+  }
+  trail.pop()
+  visitState.set(current, 2)
+  return null
+}
+
+/**
+ * Detects direct self-references, ancestor-container self-references (e.g. a Section whose
+ * `visibleWhen` depends on a descendant control's `bindPath`), and multi-control `visibleWhen`
+ * cycles across an A2UI node tree.
+ */
+export function findA2UIVisibleWhenCycle(root: A2UINode): string | null {
+  const rawDepsByPath = new Map<string, Set<string>>()
+  const directErr = collectNodeVisibilityDeps(root, [], rawDepsByPath)
+  if (directErr) return directErr
+  const graph = buildBoundDependencyGraph(rawDepsByPath)
+  const visitState = new Map<string, 1 | 2>()
+  for (const boundPath of graph.keys()) {
+    if (!visitState.has(boundPath)) {
+      const cycleErr = dfsDetectVisibilityCycle(boundPath, graph, visitState, [])
+      if (cycleErr) return cycleErr
+    }
+  }
+  return null
 }
 
 export function evaluateA2UIVisibleWhenRule(
@@ -156,6 +271,26 @@ function collectVisibleBoundPaths(
   }
 }
 
+function pruneHiddenPaths(rawModel: A2UIDataModel, hiddenPaths: Iterable<string>): A2UIDataModel {
+  let nextModel = rawModel
+  for (const hiddenPath of hiddenPaths) {
+    nextModel = deleteA2UIValueAtPath(nextModel, hiddenPath)
+  }
+  return nextModel
+}
+
+function collectCycleHiddenPaths(
+  history: ReadonlyArray<{ key: string; hidden: readonly string[] }>,
+  repeatIdx: number,
+  currentHidden: readonly string[]
+): Set<string> {
+  const cycleHidden = new Set<string>(currentHidden)
+  for (let idx = repeatIdx; idx < history.length; idx += 1) {
+    for (const p of history[idx]!.hidden) cycleHidden.add(p)
+  }
+  return cycleHidden
+}
+
 /**
  * Projects `rawModel` onto the fixed-point effective model of currently visible controls.
  * Hidden bound fields remain intact in `rawModel` (so toggling controls off/on preserves user typing)
@@ -170,21 +305,21 @@ export function resolveVisibleA2UIDataModel(
   if (allBoundPaths.length === 0) return rawModel
 
   let effective = rawModel
-  let prevHiddenKey = ''
-  const maxPasses = allBoundPaths.length + 1
+  const history: Array<{ key: string; hidden: readonly string[] }> = []
+  const maxPasses = allBoundPaths.length + 2
   for (let pass = 0; pass < maxPasses; pass += 1) {
     const visible = new Set<string>()
     collectVisibleBoundPaths(root, effective, visible)
     const hiddenPaths = allBoundPaths.filter((bp) => !visible.has(bp))
     if (pass === 0 && hiddenPaths.length === 0) return rawModel
     const hiddenKey = hiddenPaths.join('\0')
-    if (pass > 0 && hiddenKey === prevHiddenKey) return effective
-    prevHiddenKey = hiddenKey
-    let nextModel = rawModel
-    for (const hiddenPath of hiddenPaths) {
-      nextModel = deleteA2UIValueAtPath(nextModel, hiddenPath)
+    if (history.length > 0 && history[history.length - 1]?.key === hiddenKey) return effective
+    const repeatIdx = history.findIndex((entry) => entry.key === hiddenKey)
+    if (repeatIdx >= 0) {
+      return pruneHiddenPaths(rawModel, collectCycleHiddenPaths(history, repeatIdx, hiddenPaths))
     }
-    effective = nextModel
+    history.push({ key: hiddenKey, hidden: hiddenPaths })
+    effective = pruneHiddenPaths(rawModel, hiddenPaths)
   }
   return effective
 }

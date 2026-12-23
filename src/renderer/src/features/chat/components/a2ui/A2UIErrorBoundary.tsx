@@ -80,13 +80,13 @@ function useDegradedFallbackController(
   const [submittedForId, setSubmittedForId] = useState<string | null>(null)
   const submitting = submittedForId === requestId
   const text = draft.requestId === requestId ? draft.text : cachedText
-  const canSubmit = !submitting && text.trim().length > 0
+  const canSubmit = !submitting && text.replace(/\0/gu, '').trim().length > 0
   return {
     text,
     submitting,
     canSubmit,
     updateText: (raw) => {
-      const nextText = raw.slice(0, A2UI_MAX_FALLBACK_TEXT_LENGTH)
+      const nextText = raw.replace(/\0/gu, '').slice(0, A2UI_MAX_FALLBACK_TEXT_LENGTH)
       setCachedA2UIFallbackText(requestId, nextText)
       setDraft({ requestId, text: nextText })
     },

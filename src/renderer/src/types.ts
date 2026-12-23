@@ -659,7 +659,7 @@ export interface RendererApi
   readWorkspaceDiff: (ref: WorkspaceDiffReference) => Promise<string>
   onAgentEvent: (cb: (event: AgentEventSummary) => void) => () => void
   onAgentUserInteractionRequest: (cb: (event: AgentUserInteractionRequest) => void) => () => void
-  onAgentUserInteractionCancelled: (cb: () => void) => () => void
+  onAgentUserInteractionCancelled: (cb: (requestId?: string) => void) => () => void
   respondAgentUserInteraction: (
     requestId: string,
     response: AgentUserInteractionResponse,

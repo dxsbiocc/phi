@@ -800,12 +800,20 @@ test('session-invalidation-guards probe in-flight work and scope wait cancellati
   assert.equal(hasPendingToolApprovals('sess-a'), true)
   assert.equal(hasPendingAgentUserInteractions('sess-a'), true)
 
-  // Cancelling waits scoped to sess-a cancels only sess-a.
+  // Cancelling waits scoped to sess-a cancels only sess-a with its exact requestId.
   cancelWaits({ sessionId: 'sess-a' })
   assert.equal(await approvalPromise, 'cancelled')
   assert.equal((await interactionPromise).cancelled, true)
   assert.deepEqual(sent, [
     { channel: IPC.tool.approvalCancelled, args: ['guard-approval-a'] },
+    { channel: IPC.agent.interactionCancelled, args: ['guard-interaction-a'] }
+  ])
+
+  // Unscoped cancellation broadcasts global clear without requestId.
+  sent.length = 0
+  cancelWaits()
+  assert.deepEqual(sent, [
+    { channel: IPC.tool.approvalCancelled, args: [] },
     { channel: IPC.agent.interactionCancelled, args: [] }
   ])
 })

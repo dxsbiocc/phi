@@ -2366,3 +2366,608 @@ test('Suite 7.3 (Round-2 First-Principles #5-#10): uninitialized Select required
     'Ambient RNA decontamination'
   )
 })
+
+test('Suite 8.1 (Round-3 First-Principles #1-#3): cross-session scoped cancellation isolation, intra-session FIFO interaction queueing, and AbortSignal zombie-card auto-dismissal', async () => {
+  ensureElectronMock()
+  const { createSessionWaitCanceller } =
+    await import('../src/main/session-runtime/session-invalidation-guards')
+  const {
+    addPendingUserInteraction,
+    clearPendingUserInteractions,
+    pendingUserInteractionsBySession,
+    queuedUserInteractionsBySession,
+    removePendingUserInteraction
+  } = await import('../src/renderer/src/stores/sessionStore')
+
+  clearPendingUserInteractions()
+  clearCachedA2UIDrafts()
+
+  // 1. Main-process scoped wait cancellation + AbortSignal auto-dismiss notification
+  const winA = new FakeInteractionWindow()
+  const winB = new FakeInteractionWindow()
+  const ctrlA = new AbortController()
+  const ctrlB = new AbortController()
+  const ctrlAbort = new AbortController()
+
+  const pA = waitForAgentUserInteraction(
+    { requestId: 'r3-req-a', sessionId: 'sess-a', runId: 'run-a', questions: [] },
+    winA as never,
+    [ctrlA.signal]
+  )
+  const pB = waitForAgentUserInteraction(
+    { requestId: 'r3-req-b', sessionId: 'sess-b', runId: 'run-b', questions: [] },
+    winB as never,
+    [ctrlB.signal]
+  )
+
+  const broadcast: Array<{ channel: string; args: unknown[] }> = []
+  const cancelWaits = createSessionWaitCanceller((channel, ...args) => {
+    broadcast.push({ channel, args })
+  })
+
+  // Cancelling sess-b emits ONLY ['r3-req-b'], leaving sess-a's pending interaction live!
+  cancelWaits({ sessionId: 'sess-b' })
+  assert.equal((await pB).cancelled, true)
+  assert.deepEqual(broadcast, [{ channel: IPC.agent.interactionCancelled, args: ['r3-req-b'] }])
+
+  // Session A can still be answered normally after Session B was cancelled!
+  resolveAgentUserInteraction(
+    'r3-req-a',
+    { requestId: 'r3-req-a', answers: [], cancelled: false },
+    false,
+    winA.webContents.id
+  )
+  assert.equal((await pA).cancelled, false)
+
+  // AbortSignal cancellation (e.g. SSH disconnect / kernel interaction.cancelled) notifies responder window with exact requestId
+  const winAbort = new FakeInteractionWindow()
+  const pAbort = waitForAgentUserInteraction(
+    { requestId: 'r3-req-abort', sessionId: 'sess-abort', questions: [] },
+    winAbort as never,
+    [ctrlAbort.signal]
+  )
+  ctrlAbort.abort()
+  assert.equal((await pAbort).cancelled, true)
+  assert.deepEqual(winAbort.webContents.sent, [
+    {
+      channel: IPC.agent.interactionRequested,
+      payload: { requestId: 'r3-req-abort', sessionId: 'sess-abort', questions: [] }
+    },
+    { channel: IPC.agent.interactionCancelled, payload: 'r3-req-abort' }
+  ])
+
+  // 2. Intra-session FIFO queue prevents overwrite deadlock and promotes queued interactions cleanly
+  const req1: AgentUserInteractionRequest = { requestId: 'q-1', questions: [], sessionId: 's-1' }
+  const req2: AgentUserInteractionRequest = { requestId: 'q-2', questions: [], sessionId: 's-1' }
+  const req3: AgentUserInteractionRequest = { requestId: 'q-3', questions: [], sessionId: 's-1' }
+  assert.equal(addPendingUserInteraction('key-s1', req1).requestId, 'q-1')
+  assert.equal(addPendingUserInteraction('key-s1', req2).requestId, 'q-1')
+  assert.equal(addPendingUserInteraction('key-s1', req3).requestId, 'q-1')
+  assert.equal(queuedUserInteractionsBySession.get('key-s1')?.length, 2)
+
+  removePendingUserInteraction('q-1')
+  assert.equal(pendingUserInteractionsBySession.get('key-s1')?.requestId, 'q-2')
+  removePendingUserInteraction('q-2')
+  assert.equal(pendingUserInteractionsBySession.get('key-s1')?.requestId, 'q-3')
+  removePendingUserInteraction('q-3')
+  assert.equal(pendingUserInteractionsBySession.has('key-s1'), false)
+  clearPendingUserInteractions()
+})
+
+test('Suite 8.2 (Round-3 First-Principles #4-#6): end-to-end persistence & live IPC secret redaction (including toolResult message_end & post-redaction length clamping) + cyclic/ancestor visibleWhen detection', async () => {
+  const { persistSessionEvent } =
+    await import('../src/main/agent/session/session-event-persistence')
+  const { findA2UIVisibleWhenCycle, resolveVisibleA2UIDataModel } =
+    await import('../src/shared/a2uiTypes')
+
+  // 1. Sensitive credentials (by path leafKey AND by label) are masked in persisted output, live tool_execution_end, AND trailing toolResult message_end without mutating summary.result in place
+  const customApiSecret = 'my-raw-custom-cluster-token-999'
+  const customPassphrase = 'ultra-secret-ssh-passphrase-xyz'
+  const secretSurface: A2UISurfacePayload = {
+    title: 'HPC Authentication',
+    root: {
+      type: 'Stack',
+      children: [
+        { type: 'TextField', bindPath: 'cluster.apiToken', label: 'Cluster Token', required: true },
+        { type: 'TextField', bindPath: 'conn.field1', label: 'SSH Passphrase', required: true },
+        { type: 'TextField', bindPath: 'cluster.partition', label: 'Partition', required: true },
+        { type: 'Button', actionId: 'connect', label: 'Connect', variant: 'primary' }
+      ]
+    }
+  }
+  const askTool = buildAskUserFormCustomTool('rt-sec-1', async () => ({
+    requestId: 'req-sec-1',
+    answers: [],
+    a2uiResult: {
+      actionId: 'connect',
+      actionLabel: 'Connect',
+      dataModel: {
+        cluster: { apiToken: customApiSecret, partition: 'gpu-a100' },
+        conn: { field1: customPassphrase }
+      },
+      summaryEntries: [
+        { path: 'cluster.apiToken', label: 'Cluster Token', value: customApiSecret },
+        { path: 'conn.field1', label: 'SSH Passphrase', value: customPassphrase },
+        { path: 'cluster.partition', label: 'Partition', value: 'gpu-a100' }
+      ]
+    }
+  }))
+  const rawExecResult = await askTool.execute('tc-sec-1', secretSurface, undefined, TOOL_CONTEXT)
+  // In-memory LLM return value still carries actual values for the active turn
+  const originalContentSnapshot = textAt(rawExecResult.content)
+  assert.equal(originalContentSnapshot.includes(customApiSecret), true)
+  assert.equal(originalContentSnapshot.includes(customPassphrase), true)
+
+  const appendedEvents: Array<Record<string, unknown>> = []
+  const persistedOutputs: string[] = []
+  const run = {
+    phiSessionId: 'phi-sec',
+    runId: 'run-sec',
+    thinkingBlocks: new Map<number, string>(),
+    thinkingBlockStartedAtMs: new Map<number, number>(),
+    compactionReasons: new Map<string, string>(),
+    agentToolCallIds: new Set<string>(),
+    sdkToolCallIds: new Set<string>(),
+    browserSdkToolCallIds: new Set<string>(),
+    persistedToolCallIds: new Set<string>(),
+    pendingProviderToolCalls: new Map<string, { toolName: string; args: unknown }>()
+  }
+  const deps = {
+    storage: {
+      toolOutputInlineLimit: 20_000,
+      appendSessionEvent: (_sid: string, ev: Record<string, unknown>) => {
+        const stored = {
+          ...ev,
+          eventId: `ev-${appendedEvents.length}`,
+          sessionId: 'phi-sec',
+          createdAt: '2026-12-22T05:00:00.000Z'
+        }
+        appendedEvents.push(stored)
+        return stored as never
+      },
+      persistToolOutput: (_sid: string, input: { output: string }) => {
+        persistedOutputs.push(input.output)
+        return {
+          outputPreview: input.output,
+          outputBytes: Buffer.byteLength(input.output, 'utf8'),
+          truncated: false
+        }
+      }
+    },
+    shared: {
+      createdAtFromSummary: () => ({}),
+      extractAssistantText: () => '',
+      persistSdkCompactionNotice: () => null,
+      persistSdkShakeEvent: () => null,
+      redactStructuredValue: (v: unknown) => v
+    }
+  }
+
+  persistSessionEvent(
+    run,
+    {
+      type: 'tool_execution_start',
+      toolCallId: 'tc-sec-1',
+      toolName: 'ask_user_form',
+      args: secretSurface
+    } as never,
+    deps as never
+  )
+  const liveEnd = persistSessionEvent(
+    run,
+    {
+      type: 'tool_execution_end',
+      toolCallId: 'tc-sec-1',
+      toolName: 'ask_user_form',
+      isError: false,
+      result: rawExecResult
+    } as never,
+    deps as never
+  )
+  const liveToolResultMsg = persistSessionEvent(
+    run,
+    {
+      type: 'message_end',
+      message: {
+        role: 'toolResult',
+        toolCallId: 'tc-sec-1',
+        content: rawExecResult.content,
+        details: rawExecResult.details,
+        isError: false
+      }
+    } as never,
+    deps as never
+  )
+
+  // Original engine tool result object was NOT mutated in place
+  assert.equal(textAt(rawExecResult.content), originalContentSnapshot)
+  assert.equal(
+    ((rawExecResult.details as A2UIReceiptDetails).entries[0]?.value ?? '') === customApiSecret,
+    true
+  )
+
+  // Every persisted output, stored event, live tool_execution_end, and trailing toolResult message_end is completely scrubbed!
+  for (const serialized of [
+    JSON.stringify(persistedOutputs),
+    JSON.stringify(appendedEvents),
+    JSON.stringify(liveEnd),
+    JSON.stringify(liveToolResultMsg)
+  ]) {
+    assert.equal(serialized.includes(customApiSecret), false)
+    assert.equal(serialized.includes(customPassphrase), false)
+    assert.equal(serialized.includes('gpu-a100'), true)
+  }
+
+  // 2. Post-redaction length expansion near 2000 / 4000 chars never invalidates persisted a2ui_receipt on reload
+  const nearMaxEntryValue = `${'x'.repeat(1993)}token=a`
+  assert.equal(nearMaxEntryValue.length, 2000)
+  const nearMaxFallback = `${'y'.repeat(3993)}token=b`
+  assert.equal(nearMaxFallback.length, 4000)
+  const clampedReceipt = toolResultDetailsForSession(ASK_USER_FORM_TOOL_NAME, {
+    details: {
+      kind: 'a2ui_receipt',
+      title: 'Boundary Redaction Form',
+      cancelled: false,
+      actionId: 'ok',
+      entries: [{ path: 'notes', label: 'Notes', value: nearMaxEntryValue }],
+      fallbackText: nearMaxFallback
+    }
+  }) as A2UIReceiptDetails | undefined
+  assert.ok(clampedReceipt)
+  assert.equal(clampedReceipt.entries[0]!.value.length <= 2000, true)
+  assert.equal((clampedReceipt.fallbackText ?? '').length <= 4000, true)
+  const reloadedBoundary = chatItemsFromSessionMessages([
+    {
+      source: 'phi',
+      type: 'tool_call_completed',
+      toolCallId: 'tc-clamp',
+      toolName: 'ask_user_form',
+      output: 'ok',
+      details: clampedReceipt
+    }
+  ])
+  assert.ok(reloadedBoundary[0]?.role === 'tool' && reloadedBoundary[0].a2uiReceipt)
+
+  // 3. Ancestor-container self-referential visibleWhen & multi-node visibleWhen cycles are rejected in both Zod and zero-Zod validators
+  const ancestorSelfRef = {
+    title: 'Ancestor Lockout',
+    root: {
+      type: 'Section',
+      title: 'Self-hiding container',
+      visibleWhen: { path: 'mode', equals: 'a' },
+      children: [
+        {
+          type: 'Select',
+          bindPath: 'mode',
+          label: 'Mode',
+          options: [
+            { value: 'a', label: 'A' },
+            { value: 'b', label: 'B' }
+          ]
+        }
+      ]
+    }
+  }
+  assert.equal(a2uiSurfacePayloadSchema.safeParse(ancestorSelfRef).success, false)
+  assert.equal(validateA2UISurfaceForRenderer(ancestorSelfRef).ok, false)
+
+  const twoNodeCycle = {
+    title: 'Mutual Cycle',
+    dataModel: { a: false, b: false },
+    root: {
+      type: 'Stack',
+      children: [
+        {
+          type: 'Switch',
+          bindPath: 'a',
+          label: 'A',
+          visibleWhen: { path: 'b', equals: false }
+        },
+        {
+          type: 'Switch',
+          bindPath: 'b',
+          label: 'B',
+          visibleWhen: { path: 'a', equals: false }
+        }
+      ]
+    }
+  }
+  assert.equal(a2uiSurfacePayloadSchema.safeParse(twoNodeCycle).success, false)
+  assert.equal(validateA2UISurfaceForRenderer(twoNodeCycle).ok, false)
+  assert.match(
+    findA2UIVisibleWhenCycle(twoNodeCycle.root as A2UINode) ?? '',
+    /Circular visibleWhen/
+  )
+  // Direct call on unvalidated cyclic AST still converges deterministically independent of extra unrelated fields
+  const cyclicResolved2 = resolveVisibleA2UIDataModel(twoNodeCycle.root as A2UINode, {
+    a: false,
+    b: false
+  })
+  const threeFieldRoot: A2UINode = {
+    type: 'Stack',
+    children: [
+      ...(twoNodeCycle.root.children as A2UINode[]),
+      { type: 'Switch', bindPath: 'unrelated', label: 'Unrelated' }
+    ]
+  }
+  const cyclicResolved3 = resolveVisibleA2UIDataModel(threeFieldRoot, {
+    a: false,
+    b: false,
+    unrelated: true
+  })
+  assert.equal(cyclicResolved2.a, cyclicResolved3.a)
+  assert.equal(cyclicResolved2.b, cyclicResolved3.b)
+})
+
+test('Suite 8.3 (Round-3 First-Principles #7-#10): whitespace-padded Select, strict TextField bounds/coercion/-0 canonicalization, inactive visibleWhen null stripping, main-process hidden-field pruning, empty Stack collapse, and ExecutionHarness failed-wait reset', async () => {
+  const { A2UISurfaceRenderer } =
+    await import('../src/renderer/src/features/chat/components/a2ui/A2UISurfaceRenderer')
+  const { rpcWorkModePrompt } =
+    await import('../src/main/agent/engine/phi-extension/lib/rpc-plan-prompt')
+
+  // 1. TextField with min/max without inputType="number" is rejected by both Zod and zero-Zod validators
+  const misplacedMinTextField = {
+    title: 'Misplaced Min',
+    root: {
+      type: 'TextField',
+      bindPath: 'geneSymbol',
+      label: 'Gene symbol',
+      min: 3,
+      max: 10
+    }
+  }
+  assert.equal(a2uiSurfacePayloadSchema.safeParse(misplacedMinTextField).success, false)
+  assert.equal(validateA2UISurfaceForRenderer(misplacedMinTextField).ok, false)
+
+  // 2. Whitespace-padded Select option passes required=true validation; non-scalar TextField initial values sanitize to '' instead of "[object Object]"; -0 canonicalizes to 0
+  const scalarAndSelectSurface: A2UISurfacePayload = {
+    title: 'Edge Controls',
+    dataModel: {
+      paddedChoice: '  opt_a  ',
+      optionalChoice: 'opt_1',
+      badObjText: { nested: 1 } as unknown as string,
+      badBoolText: false as unknown as string,
+      badStrNum: 'not-a-number' as unknown as number,
+      negZeroNum: '-0',
+      negZeroSlider: -0
+    },
+    root: {
+      type: 'Stack',
+      children: [
+        {
+          type: 'Select',
+          bindPath: 'paddedChoice',
+          label: 'Padded Choice',
+          required: true,
+          options: [{ value: '  opt_a  ', label: 'Option A' }]
+        },
+        {
+          type: 'Select',
+          bindPath: 'optionalChoice',
+          label: 'Optional Choice',
+          presentation: 'radio',
+          options: [
+            { value: 'opt_1', label: 'Opt 1' },
+            { value: 'opt_2', label: 'Opt 2' }
+          ]
+        },
+        { type: 'TextField', bindPath: 'badObjText', label: 'Object Text', required: true },
+        { type: 'TextField', bindPath: 'badBoolText', label: 'Bool Text', required: true },
+        {
+          type: 'TextField',
+          bindPath: 'badStrNum',
+          label: 'Bad Number',
+          inputType: 'number',
+          required: true
+        },
+        {
+          type: 'TextField',
+          bindPath: 'negZeroNum',
+          label: 'Neg Zero Number',
+          inputType: 'number'
+        },
+        {
+          type: 'Slider',
+          bindPath: 'negZeroSlider',
+          label: 'Slider Zero',
+          min: -5,
+          max: 5,
+          step: 1
+        },
+        { type: 'Button', actionId: 'submit', label: 'Submit', variant: 'primary' }
+      ]
+    }
+  }
+
+  const init = buildInitialA2UIDataModel(scalarAndSelectSurface)
+  assert.equal(getA2UIDataValue(init, 'paddedChoice'), '  opt_a  ')
+  assert.equal(getA2UIDataValue(init, 'badObjText'), '')
+  assert.equal(getA2UIDataValue(init, 'badBoolText'), '')
+  assert.equal(getA2UIDataValue(init, 'badStrNum'), '')
+  const checkBeforeFill = validateVisibleA2UISurface(scalarAndSelectSurface, init)
+  assert.equal(checkBeforeFill.valid, false)
+  assert.equal(checkBeforeFill.errorsByPath.paddedChoice, undefined)
+  assert.deepEqual(checkBeforeFill.errorsByPath.badObjText, { code: 'required' })
+  assert.deepEqual(checkBeforeFill.errorsByPath.badBoolText, { code: 'required' })
+  assert.deepEqual(checkBeforeFill.errorsByPath.badStrNum, { code: 'required' })
+
+  let fixedModel = setA2UIDataValue(init, 'badObjText', 'TP53')
+  fixedModel = setA2UIDataValue(fixedModel, 'badBoolText', 'OK')
+  fixedModel = setA2UIDataValue(fixedModel, 'badStrNum', '-0.0')
+  const submitted = buildA2UISubmissionPayload(scalarAndSelectSurface, fixedModel)
+  assert.equal(Object.is(submitted.dataModel.badStrNum, 0), true)
+  assert.equal(Object.is(submitted.dataModel.negZeroNum, 0), true)
+  assert.equal(Object.is(submitted.dataModel.negZeroSlider, 0), true)
+
+  // 3. normalizeA2UIToolInput strips inactive null operators on visibleWhen AND main-process ask_user_form prunes hidden dataModel & summaryEntries
+  const visNullTool = buildAskUserFormCustomTool('rt-vis-null', async () => ({
+    requestId: 'req-vis-null',
+    answers: [],
+    a2uiResult: {
+      actionId: 'go',
+      actionLabel: 'Go',
+      dataModel: { mode: 'auto', customParam: 'SHOULD_BE_PRUNED' },
+      summaryEntries: [
+        { path: 'mode', label: 'Mode', value: 'Auto' },
+        { path: 'customParam', label: 'Custom Param', value: 'SHOULD_BE_PRUNED' }
+      ]
+    }
+  }))
+  const visNullRes = await visNullTool.execute(
+    'tc-vis-null',
+    {
+      title: 'Strict JSON Mode visibleWhen',
+      dataModel: { mode: 'auto' },
+      root: {
+        type: 'Stack',
+        children: [
+          {
+            type: 'Select',
+            bindPath: 'mode',
+            label: 'Mode',
+            options: [
+              { value: 'auto', label: 'Auto' },
+              { value: 'custom', label: 'Custom' }
+            ]
+          },
+          {
+            type: 'TextField',
+            bindPath: 'customParam',
+            label: 'Custom Param',
+            visibleWhen: { path: 'mode', equals: 'custom', in: null, truthy: null }
+          },
+          { type: 'Button', actionId: 'go', label: 'Go', variant: 'primary' }
+        ]
+      }
+    },
+    undefined,
+    TOOL_CONTEXT
+  )
+  assert.equal(visNullRes.isError, undefined, textAt(visNullRes.content))
+  assert.equal(textAt(visNullRes.content).includes('SHOULD_BE_PRUNED'), false)
+  assert.equal(
+    (visNullRes.details as A2UIReceiptDetails).entries.some((e) => e.path === 'customParam'),
+    false
+  )
+
+  // Empty visibleWhen { path: 'mode', equals: null } with NO active operator is still rejected
+  const invalidEqualsNull = await visNullTool.execute(
+    'tc-vis-bad-null',
+    {
+      title: 'Invalid Null Operator',
+      dataModel: { mode: 'auto' },
+      root: {
+        type: 'Stack',
+        children: [
+          {
+            type: 'TextField',
+            bindPath: 'mode',
+            label: 'Mode',
+            visibleWhen: { path: 'mode', equals: null }
+          }
+        ]
+      }
+    },
+    undefined,
+    TOOL_CONTEXT
+  )
+  assert.equal(invalidEqualsNull.isError, true)
+
+  // 4. Readonly Stack containing only Buttons collapses to null (no empty wrapper div)
+  const readonlyButtonStackHtml = renderWithTheme(
+    createElement(A2UISurfaceRenderer, {
+      mode: 'readonly',
+      dataModel: {},
+      root: {
+        type: 'Stack',
+        direction: 'row',
+        children: [{ type: 'Button', actionId: 'ok', label: 'OK' }]
+      }
+    })
+  )
+  assert.equal(readonlyButtonStackHtml.includes('MuiStack-root'), false)
+
+  // 5. ExecutionHarness: schema-failed ask_user_form (isError: true) resets wait state so premature-stop recovery still triggers!
+  const harnessHandlers = new Map<
+    string,
+    (ev: Record<string, unknown>, ctx: Record<string, unknown>) => unknown
+  >()
+  await createExecutionHarnessExtension()({
+    on: (
+      name: string,
+      fn: (ev: Record<string, unknown>, ctx: Record<string, unknown>) => unknown
+    ) => harnessHandlers.set(name, fn),
+    getActiveTools: () => ['bash', 'todo', 'ask_user_form']
+  } as never)
+  const mainCtx = { agent: { kind: 'main' as const } }
+  await harnessHandlers.get('before_agent_start')?.(
+    { prompt: 'Run full pipeline', systemPrompt: [] },
+    mainCtx
+  )
+  await harnessHandlers.get('turn_start')?.({}, mainCtx)
+  // Touch todo with an open task, then call ask_user_form which FAILS schema validation (isError: true)
+  const openTodoDetails = {
+    phases: [{ name: 'Phase 1', tasks: [{ id: '1', content: 'Run QC', status: 'in_progress' }] }]
+  }
+  await harnessHandlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-1', toolName: 'todo', args: {} },
+    mainCtx
+  )
+  await harnessHandlers.get('tool_execution_end')?.(
+    {
+      toolCallId: 'todo-1',
+      toolName: 'todo',
+      isError: false,
+      result: { details: openTodoDetails }
+    },
+    mainCtx
+  )
+  await harnessHandlers.get('tool_execution_start')?.(
+    { toolCallId: 'bad-form-1', toolName: 'ask_user_form', args: {} },
+    mainCtx
+  )
+  await harnessHandlers.get('tool_execution_end')?.(
+    {
+      toolCallId: 'bad-form-1',
+      toolName: 'ask_user_form',
+      isError: true,
+      result: {
+        content: [{ type: 'text', text: 'Error: Invalid ask_user_form A2UI payload' }],
+        details: { cancelled: true, error: 'invalid_a2ui_payload' }
+      }
+    },
+    mainCtx
+  )
+  await harnessHandlers.get('turn_end')?.({}, mainCtx)
+  const prematureMsg = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: 'I encountered an issue.' }]
+  }
+  const stopDecision = (await harnessHandlers.get('session_stop')?.(
+    {
+      messages: [prematureMsg],
+      turn_id: 1,
+      last_assistant_message: prematureMsg,
+      session_id: 's-harness',
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    mainCtx
+  )) as { continue?: boolean } | undefined
+  assert.equal(stopDecision?.continue, true)
+
+  // 6. rpcWorkModePrompt mentions ask_user_form in plan and plan_execute modes when installed
+  const rpcPlan = rpcWorkModePrompt(
+    'plan',
+    ['propose_plan_markdown', 'ask_user_question', 'ask_user_form'],
+    ['propose_plan_markdown', 'ask_user_question', 'ask_user_form']
+  )
+  const rpcPlanExec = rpcWorkModePrompt(
+    'plan_execute',
+    ['propose_plan_steps', 'ask_user_question', 'ask_user_form'],
+    ['propose_plan_steps', 'ask_user_question', 'ask_user_form']
+  )
+  assert.match(rpcPlan ?? '', /ask_user_form/)
+  assert.match(rpcPlanExec ?? '', /ask_user_form/)
+})

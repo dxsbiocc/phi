@@ -27,8 +27,6 @@ import {
   sessionAgentEventStateHasLiveWork,
   setCachedSessionAgentEventState
 } from '../lib/sessionAgentEventCache'
-import { deleteCachedA2UIDraft } from '../features/chat/lib/a2uiDraftCache'
-import { sessionDraftKey } from '../lib/sessionDrafts'
 import { orderSessionsForDisplay } from '../lib/sessionOrder'
 import { sessionTitleFromTranscript } from '../lib/sessionTitles'
 import { getRendererApi } from '../lib/rendererApi'
@@ -39,7 +37,6 @@ import {
 } from '../lib/rendererPerfDiagnostics'
 import { messageContentTitleText } from '../../../shared/sessionTitle'
 import type {
-  AgentEventSummary,
   AgentUserInteractionRequest,
   AgentUserInteractionResponse,
   ChatItem,
@@ -50,143 +47,48 @@ import type {
   ToolApprovalRequest,
   ToolApprovalResponseOptions
 } from '../types'
+import {
+  addPendingApproval,
+  addPendingUserInteraction,
+  bindPendingRequestLifecycleCallbacks,
+  carryPendingSessionRequests,
+  clearPendingApprovals,
+  clearPendingUserInteractions,
+  hasPendingOrQueuedSessionRequest,
+  pendingApprovalsBySession,
+  pendingUserInteractionsBySession,
+  queuedApprovalsBySession,
+  queuedUserInteractionsBySession,
+  removePendingApproval,
+  removePendingUserInteraction,
+  sessionStateKey,
+  sessionStateKeyFromAgentEvent,
+  sessionStateKeyFromAgentUserInteraction,
+  sessionStateKeyFromToolApproval
+} from './sessionPendingRequests'
 
-export function sessionStateKey(input: {
-  phiSessionId?: string | null
-  path: string | null
-  cwd: string
-  sessionGeneration: number
-}): string {
-  return sessionDraftKey(input)
+export {
+  addPendingApproval,
+  addPendingUserInteraction,
+  clearPendingApprovals,
+  clearPendingUserInteractions,
+  pendingApprovalsBySession,
+  pendingUserInteractionsBySession,
+  queuedApprovalsBySession,
+  queuedUserInteractionsBySession,
+  removePendingApproval,
+  removePendingUserInteraction,
+  sessionStateKey,
+  sessionStateKeyFromAgentEvent,
+  sessionStateKeyFromAgentUserInteraction,
+  sessionStateKeyFromToolApproval
 }
 
-export function sessionStateKeyFromAgentEvent(event: AgentEventSummary): string | null {
-  if (typeof event.phiSessionId === 'string') {
-    return sessionStateKey({
-      phiSessionId: event.phiSessionId,
-      path: typeof event.sessionPath === 'string' ? event.sessionPath : null,
-      cwd: typeof event.cwd === 'string' ? event.cwd : '',
-      sessionGeneration: typeof event.sessionGeneration === 'number' ? event.sessionGeneration : 0
-    })
-  }
-  if (typeof event.sessionGeneration !== 'number' || typeof event.cwd !== 'string') {
-    return null
-  }
-  return sessionStateKey({
-    path: typeof event.sessionPath === 'string' ? event.sessionPath : null,
-    cwd: event.cwd,
-    sessionGeneration: event.sessionGeneration
-  })
-}
-
-export function sessionStateKeyFromToolApproval(
-  request: ToolApprovalRequest,
-  fallbackGeneration: number
-): string | null {
-  if (typeof request.sessionId === 'string') {
-    return sessionStateKey({
-      phiSessionId: request.sessionId,
-      path: typeof request.sessionPath === 'string' ? request.sessionPath : null,
-      cwd: typeof request.cwd === 'string' ? request.cwd : '',
-      sessionGeneration:
-        typeof request.sessionGeneration === 'number'
-          ? request.sessionGeneration
-          : fallbackGeneration
-    })
-  }
-  if (typeof request.cwd !== 'string') return null
-  return sessionStateKey({
-    path: typeof request.sessionPath === 'string' ? request.sessionPath : null,
-    cwd: request.cwd,
-    sessionGeneration:
-      typeof request.sessionGeneration === 'number' ? request.sessionGeneration : fallbackGeneration
-  })
-}
-
-export function sessionStateKeyFromAgentUserInteraction(
-  request: AgentUserInteractionRequest,
-  fallbackGeneration: number
-): string | null {
-  if (typeof request.sessionId === 'string') {
-    return sessionStateKey({
-      phiSessionId: request.sessionId,
-      path: typeof request.sessionPath === 'string' ? request.sessionPath : null,
-      cwd: typeof request.cwd === 'string' ? request.cwd : '',
-      sessionGeneration:
-        typeof request.sessionGeneration === 'number'
-          ? request.sessionGeneration
-          : fallbackGeneration
-    })
-  }
-  if (typeof request.cwd !== 'string') return null
-  return sessionStateKey({
-    path: typeof request.sessionPath === 'string' ? request.sessionPath : null,
-    cwd: request.cwd,
-    sessionGeneration:
-      typeof request.sessionGeneration === 'number' ? request.sessionGeneration : fallbackGeneration
-  })
-}
-
-/**
- * These maps back many sessions' worth of bookkeeping (runtime status, pending
- * approvals, cached agent-event state) whose active-session slices live in the reactive store below. Child-run tabs
- * can also subscribe to their owning session event cache.
- * Kept outside `set()` (a single app-lifetime module singleton, same lifetime the
- * old per-component refs had) so high-frequency agent events don't force a
- * store-wide notify for bookkeeping; event listeners are scoped to a session.
- */
 export const sessionRuntimeStates = new Map<string, SessionRuntimeState>()
 export function captureSessionRuntimeSnapshot(): ReadonlyMap<string, SessionRuntimeState> {
   return new Map(sessionRuntimeStates)
 }
-export const pendingApprovalsBySession = new Map<string, ToolApprovalRequest>()
-/** Requests waiting behind the one on screen: parallel tool calls can each ask at once. */
-export const queuedApprovalsBySession = new Map<string, ToolApprovalRequest[]>()
 
-/** Records a request and returns the one the session should show. */
-export function addPendingApproval(key: string, request: ToolApprovalRequest): ToolApprovalRequest {
-  const shown = pendingApprovalsBySession.get(key)
-  if (!shown) {
-    pendingApprovalsBySession.set(key, request)
-    return request
-  }
-  const queued = queuedApprovalsBySession.get(key) ?? []
-  if (
-    shown.requestId !== request.requestId &&
-    !queued.some((item) => item.requestId === request.requestId)
-  ) {
-    queuedApprovalsBySession.set(key, [...queued, request])
-  }
-  return shown
-}
-
-/** Drops an answered or cancelled request; the next queued one takes its place on screen. */
-export function removePendingApproval(requestId: string): void {
-  for (const [key, queued] of queuedApprovalsBySession) {
-    const rest = queued.filter((item) => item.requestId !== requestId)
-    if (rest.length) queuedApprovalsBySession.set(key, rest)
-    else queuedApprovalsBySession.delete(key)
-  }
-  for (const [key, shown] of pendingApprovalsBySession) {
-    if (shown.requestId !== requestId) continue
-    const [next, ...rest] = queuedApprovalsBySession.get(key) ?? []
-    if (next) pendingApprovalsBySession.set(key, next)
-    else {
-      pendingApprovalsBySession.delete(key)
-      scheduleSessionAgentCachePrune(key)
-    }
-    if (rest.length) queuedApprovalsBySession.set(key, rest)
-    else queuedApprovalsBySession.delete(key)
-  }
-}
-
-export function clearPendingApprovals(): void {
-  for (const key of pendingApprovalsBySession.keys()) scheduleSessionAgentCachePrune(key)
-  pendingApprovalsBySession.clear()
-  queuedApprovalsBySession.clear()
-}
-
-export const pendingUserInteractionsBySession = new Map<string, AgentUserInteractionRequest>()
 export const sessionAgentEventStates = new SessionAgentEventCache()
 export { MAX_CACHED_SESSION_AGENT_STATES, MAX_IDLE_CACHED_SESSION_AGENT_BYTES }
 
@@ -219,9 +121,7 @@ function isProtectedSessionAgentCacheKey(candidate: string): boolean {
   if (
     candidate === useSessionStore.getState().activeAgentEventStateKey ||
     sessionEventListeners.has(candidate) ||
-    pendingApprovalsBySession.has(candidate) ||
-    queuedApprovalsBySession.has(candidate) ||
-    pendingUserInteractionsBySession.has(candidate) ||
+    hasPendingOrQueuedSessionRequest(candidate) ||
     sessionAgentCacheReleasePending.has(candidate) ||
     sessionRuntimeStateIsBusy(runtime)
   ) {
@@ -251,6 +151,11 @@ function scheduleSessionAgentCachePrune(releasedKey?: string | null): void {
     pruneCachedSessionAgentEventStates(sessionAgentEventStates, isProtectedSessionAgentCacheKey)
   })
 }
+
+bindPendingRequestLifecycleCallbacks({
+  onReleaseSessionKey: (key) => scheduleSessionAgentCachePrune(key),
+  onNotifySessionListeners: (key) => notifySessionEventListeners(key)
+})
 
 export function isSessionAgentEventHistoryComplete(key: string): boolean {
   return sessionAgentEventStates.hasCompleteHistory(key)
@@ -695,21 +600,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
       current.sessionGeneration === previousGeneration &&
       (materializesFreshPath || recordsPhiForKnownPath)
     if (shouldCarryActiveState && previousStateKey) {
-      const previousPendingApproval = pendingApprovalsBySession.get(previousStateKey)
-      if (previousPendingApproval && !pendingApprovalsBySession.has(nextStateKey)) {
-        pendingApprovalsBySession.set(nextStateKey, previousPendingApproval)
-        pendingApprovalsBySession.delete(previousStateKey)
-        const previousQueued = queuedApprovalsBySession.get(previousStateKey)
-        if (previousQueued) queuedApprovalsBySession.set(nextStateKey, previousQueued)
-        queuedApprovalsBySession.delete(previousStateKey)
-      }
-      const previousPendingUserInteraction = pendingUserInteractionsBySession.get(previousStateKey)
-      if (previousPendingUserInteraction && !pendingUserInteractionsBySession.has(nextStateKey)) {
-        pendingUserInteractionsBySession.set(nextStateKey, previousPendingUserInteraction)
-        pendingUserInteractionsBySession.delete(previousStateKey)
-        notifySessionEventListeners(previousStateKey)
-        notifySessionEventListeners(nextStateKey)
-      }
+      carryPendingSessionRequests(previousStateKey, nextStateKey)
       const previousRuntimeState = sessionRuntimeStates.get(previousStateKey)
       if (previousRuntimeState && !sessionRuntimeStates.has(nextStateKey)) {
         sessionRuntimeStates.set(nextStateKey, previousRuntimeState)
@@ -1078,15 +969,13 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
 
   onRespondAgentUserInteraction: async (requestId, response, cancelled = false) => {
     const rendererApi = getRendererApi()
-    deleteCachedA2UIDraft(requestId)
-    for (const [key, pending] of pendingUserInteractionsBySession.entries()) {
-      if (pending.requestId !== requestId) continue
-      pendingUserInteractionsBySession.delete(key)
-      scheduleSessionAgentCachePrune(key)
-      notifySessionEventListeners(key)
-    }
+    const activeKey = get().activeAgentEventStateKey
+    removePendingUserInteraction(requestId)
     if (get().pendingUserInteraction?.requestId === requestId) {
-      set({ pendingUserInteraction: null })
+      set({
+        pendingUserInteraction:
+          (activeKey && pendingUserInteractionsBySession.get(activeKey)) || null
+      })
     }
     await rendererApi.respondAgentUserInteraction(requestId, response, cancelled)
     const activeProjectId = get().activeProjectId

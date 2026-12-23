@@ -52,7 +52,7 @@ import {
   type ProviderErrorDetail
 } from '../../../shared/providerErrors'
 import {
-  toolResultDetailsForSession,
+  sanitizeToolResultForSession,
   type PersistedToolOutput,
   type SessionEventInput,
   type StoredSessionEvent
@@ -89,6 +89,7 @@ export interface SessionEventPersistenceRun {
   agentToolCallIds: Set<string>
   sdkToolCallIds: Set<string>
   browserSdkToolCallIds: Set<string>
+  askUserFormSdkToolCallIds?: Set<string>
   persistedToolCallIds: Set<string>
   pendingProviderToolCalls: Map<string, { toolName: string; args: unknown; createdAt?: string }>
   session?: { runtimeSessionId?: string }
@@ -619,18 +620,48 @@ function recordProviderToolResultArtifacts(
 function providerToolCompletionFields(
   toolName: string,
   result: { isError?: unknown } & Record<string, unknown>,
-  persisted: PersistedToolOutput
+  persisted: PersistedToolOutput,
+  precomputedDetails: ReturnType<typeof sanitizeToolResultForSession>['sessionDetails']
 ): Record<string, unknown> {
   const todoDetails =
     result.isError !== true && isTodoToolName(toolName)
       ? todoToolDetailsFromResult(result)
       : undefined
-  const sessionDetails = toolResultDetailsForSession(toolName, result) ?? todoDetails
+  const sessionDetails = precomputedDetails ?? todoDetails
   return {
     ...(sessionDetails ? { details: sessionDetails } : {}),
     ...(persisted.outputPath ? { outputPath: persisted.outputPath } : {}),
     ...(persisted.outputArtifact ? { outputArtifact: persisted.outputArtifact } : {})
   }
+}
+
+function forwardSdkToolResultMessage(
+  run: SessionEventPersistenceRun,
+  summary: PhiAgentEvent,
+  options: {
+    result: { content?: unknown; toolName?: unknown } & Record<string, unknown>
+    browserSdkToolResult: boolean
+    askFormSdkToolResult: boolean
+    pendingToolName?: string
+  }
+): Record<string, unknown> {
+  if (options.browserSdkToolResult) {
+    return withRunId(run, { ...summary, message: browserSafeToolResultMessage(summary.message) })
+  }
+  const sdkToolName = options.askFormSdkToolResult
+    ? 'ask_user_form'
+    : (nonEmptyString(options.result.toolName) ?? options.pendingToolName)
+  const sanitizedSdk = sdkToolName
+    ? sanitizeToolResultForSession(
+        sdkToolName,
+        options.result,
+        extractToolText(options.result.content)
+      )
+    : undefined
+  return withRunId(
+    run,
+    sanitizedSdk?.liveResult ? { ...summary, message: sanitizedSdk.liveResult } : summary
+  )
 }
 
 function persistToolResultMessage(
@@ -646,13 +677,14 @@ function persistToolResultMessage(
   const pending = run.pendingProviderToolCalls.get(toolCallId)
   run.pendingProviderToolCalls.delete(toolCallId)
   const browserSdkToolResult = run.browserSdkToolCallIds.delete(toolCallId)
+  const askFormSdkToolResult = run.askUserFormSdkToolCallIds?.delete(toolCallId) === true
   if (!pending || run.sdkToolCallIds.has(toolCallId)) {
-    return withRunId(
-      run,
-      browserSdkToolResult
-        ? { ...summary, message: browserSafeToolResultMessage(summary.message) }
-        : summary
-    )
+    return forwardSdkToolResultMessage(run, summary, {
+      result,
+      browserSdkToolResult,
+      askFormSdkToolResult,
+      pendingToolName: pending?.toolName
+    })
   }
   if (!run.persistedToolCallIds.has(toolCallId)) {
     run.persistedToolCallIds.add(toolCallId)
@@ -667,7 +699,9 @@ function persistToolResultMessage(
         : deps.shared.createdAtFromSummary(summary))
     })
   }
-  const toolOutputText = extractToolText(result.content)
+  const rawToolOutputText = extractToolText(result.content)
+  const sanitized = sanitizeToolResultForSession(pending.toolName, result, rawToolOutputText)
+  const toolOutputText = sanitized.output
   if (result.isError !== true) {
     markPolicyDenialRecovered(run)
   }
@@ -688,7 +722,7 @@ function persistToolResultMessage(
     output: persisted.outputPreview,
     outputBytes: persisted.outputBytes,
     outputTruncated: persisted.truncated,
-    ...providerToolCompletionFields(pending.toolName, result, persisted)
+    ...providerToolCompletionFields(pending.toolName, result, persisted, sanitized.sessionDetails)
   })
   return { ...completed, type: 'provider_tool_call_completed', args: pending.args, source: 'phi' }
 }
@@ -712,6 +746,10 @@ function persistToolExecutionStart(
   const isAgentStart = isAgentDelegationStart(summary)
   markOpaqueExecutionStarted(run, startedToolName, isAgentStart)
   if (summary.toolName === 'browser') run.browserSdkToolCallIds.add(summary.toolCallId)
+  if (summary.toolName === 'ask_user_form') {
+    run.askUserFormSdkToolCallIds ??= new Set()
+    run.askUserFormSdkToolCallIds.add(summary.toolCallId)
+  }
   if (isAgentStart) {
     run.agentToolCallIds.add(summary.toolCallId)
     const task = agentTaskFromArgs(summary.args) ?? ''
@@ -877,7 +915,9 @@ function persistToolExecutionEnd(
 ): HandlerResult {
   if (summary.type !== 'tool_execution_end' || typeof summary.toolCallId !== 'string')
     return undefined
-  const output = extractToolText(summary.result)
+  const rawOutput = extractToolText(summary.result)
+  const sanitized = sanitizeToolResultForSession(summary.toolName, summary.result, rawOutput)
+  const output = sanitized.output
   const savedCall = run.toolCallArgsForLedger?.get(summary.toolCallId)
   run.toolCallArgsForLedger?.delete(summary.toolCallId)
   if (!summary.isError) {
@@ -901,8 +941,7 @@ function persistToolExecutionEnd(
     !summary.isError && isTodoToolName(summary.toolName)
       ? todoToolDetailsFromResult(summary.result)
       : undefined
-  const sessionDetails =
-    toolResultDetailsForSession(summary.toolName, summary.result) ?? notebookDetails ?? todoDetails
+  const sessionDetails = sanitized.sessionDetails ?? notebookDetails ?? todoDetails
   const persisted = deps.storage.persistToolOutput(run.phiSessionId, {
     runId: run.runId,
     toolCallId: summary.toolCallId,
@@ -924,11 +963,12 @@ function persistToolExecutionEnd(
     ...(persisted.outputArtifact ? { outputArtifact: persisted.outputArtifact } : {})
   })
   if (!persisted.truncated) {
+    if (summary.toolName === 'browser') {
+      return withRunId(run, { ...summary, result: browserToolResultForEvent(summary.result) })
+    }
     return withRunId(
       run,
-      summary.toolName === 'browser'
-        ? { ...summary, result: browserToolResultForEvent(summary.result) }
-        : summary
+      sanitized.liveResult ? { ...summary, result: sanitized.liveResult } : summary
     )
   }
   return withRunId(run, {

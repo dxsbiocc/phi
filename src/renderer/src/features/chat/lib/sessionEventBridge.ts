@@ -5,7 +5,6 @@ import {
   reduceAgentEventState
 } from '../../../lib/agentEventReducer'
 import { isCoalescableAgentEvent } from './agentEventBatcher'
-import { clearCachedA2UIDrafts } from './a2uiDraftCache'
 import {
   agentEventBelongsToActiveSession,
   agentEventMaterializesActiveFreshSession
@@ -20,11 +19,13 @@ import {
 import type { WorkspaceSidebarMode } from '../../../lib/workspaceSidebar'
 import {
   addPendingApproval,
+  addPendingUserInteraction,
   clearPendingApprovals,
-  notifySessionEventListeners,
+  clearPendingUserInteractions,
   pendingApprovalsBySession,
   pendingUserInteractionsBySession,
   removePendingApproval,
+  removePendingUserInteraction,
   sessionAgentEventStates,
   cacheSessionAgentEventState,
   isSessionAgentEventHistoryComplete,
@@ -74,6 +75,7 @@ export type SessionEventStoreState = {
   activeAgentEventStateKey: string | null
   agentEventState: AgentEventReducerState
   pendingApproval: ToolApprovalRequest | null
+  pendingUserInteraction?: AgentUserInteractionRequest | null
   setAgentEventState: (state: AgentEventReducerState) => void
   setActiveSessionRuntimeState: (state: SessionRuntimeState) => void
   setVisibleAgentEventState: (
@@ -568,8 +570,7 @@ export function handleAgentUserInteractionRequest(
         state.activeSessionGeneration
       )
       if (interactionStateKey) {
-        pendingUserInteractionsBySession.set(interactionStateKey, event)
-        notifySessionEventListeners(interactionStateKey)
+        const shown = addPendingUserInteraction(interactionStateKey, event)
         const nextRuntimeState = {
           ...(sessionRuntimeStates.get(interactionStateKey) ?? idleSessionRuntimeState()),
           status: 'needs_input' as const,
@@ -578,7 +579,7 @@ export function handleAgentUserInteractionRequest(
         }
         state.storeSessionRuntimeState(interactionStateKey, nextRuntimeState)
         if (interactionStateKey === state.activeAgentEventStateKey) {
-          state.setPendingUserInteraction(event)
+          state.setPendingUserInteraction(shown)
           state.setActiveSessionRuntimeState(nextRuntimeState)
         }
       } else {
@@ -598,13 +599,24 @@ export function handleAgentUserInteractionRequest(
   })
 }
 
-export function handleAgentUserInteractionCancelled(deps: SessionEventBridgeDeps): void {
-  deps.cancelTrustedOverlay('interaction')
-  clearCachedA2UIDrafts()
-  pendingUserInteractionsBySession.clear()
-  notifySessionEventListeners()
+export function handleAgentUserInteractionCancelled(
+  deps: SessionEventBridgeDeps,
+  requestId?: string
+): void {
+  deps.cancelTrustedOverlay('interaction', requestId)
   const state = deps.store.getState()
-  state.setPendingUserInteraction(null)
+  if (requestId) {
+    removePendingUserInteraction(requestId)
+    if (!state.pendingUserInteraction || state.pendingUserInteraction.requestId === requestId) {
+      const activeKey = state.activeAgentEventStateKey
+      state.setPendingUserInteraction(
+        (activeKey && pendingUserInteractionsBySession.get(activeKey)) || null
+      )
+    }
+  } else {
+    clearPendingUserInteractions()
+    state.setPendingUserInteraction(null)
+  }
   state.scheduleSessionRefresh()
 }
 

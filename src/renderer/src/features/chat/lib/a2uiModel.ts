@@ -81,6 +81,10 @@ export function validateA2UISurfaceForRenderer(
   }
 }
 
+function canonicalizeZero(num: number): number {
+  return Object.is(num, -0) ? 0 : num
+}
+
 function sanitizeSelectValue(node: A2UISelectNode, existing: unknown): string {
   if (typeof existing === 'string' && node.options.some((opt) => opt.value === existing)) {
     return existing
@@ -122,17 +126,19 @@ function stepDecimalPlaces(step: number): number {
 }
 
 function parseExplicitNumericInput(existing: unknown): number | null {
-  if (typeof existing === 'number') return Number.isFinite(existing) ? existing : null
+  if (typeof existing === 'number') {
+    return Number.isFinite(existing) ? canonicalizeZero(existing) : null
+  }
   if (typeof existing === 'string' && isSafeA2UIDecimalString(existing)) {
     const parsed = Number(existing.trim())
-    return Number.isFinite(parsed) ? parsed : null
+    return Number.isFinite(parsed) ? canonicalizeZero(parsed) : null
   }
   return null
 }
 
 export function sanitizeSliderValue(node: A2UISliderNode, existing: unknown): number {
   const num = parseExplicitNumericInput(existing)
-  if (num === null) return node.min
+  if (num === null) return canonicalizeZero(node.min)
   const clamped = Math.min(node.max, Math.max(node.min, num))
   const ticks = node.step > 0 ? (clamped - node.min) / node.step : Number.NaN
   const stepped =
@@ -143,7 +149,32 @@ export function sanitizeSliderValue(node: A2UISliderNode, existing: unknown): nu
     ? Math.min(node.max, Math.max(node.min, stepped))
     : clamped
   const decimals = Math.max(stepDecimalPlaces(node.step), stepDecimalPlaces(node.min))
-  return decimals > 0 && Math.abs(bounded) < 1e15 ? Number(bounded.toFixed(decimals)) : bounded
+  const rounded =
+    decimals > 0 && Math.abs(bounded) < 1e15 ? Number(bounded.toFixed(decimals)) : bounded
+  return canonicalizeZero(rounded)
+}
+
+function normalizeInitialTextFieldValue(
+  node: A2UITextFieldNode,
+  existing: unknown
+): string | number {
+  if (existing === undefined || existing === null) return ''
+  if (node.inputType === 'number') {
+    if (typeof existing === 'number') {
+      return Number.isFinite(existing) ? canonicalizeZero(existing) : ''
+    }
+    if (typeof existing === 'string' && isSafeA2UIDecimalString(existing)) {
+      return existing.trim()
+    }
+    return ''
+  }
+  if (typeof existing === 'string') {
+    return existing.replace(/\0/gu, '').slice(0, A2UI_MAX_USER_INPUT_LENGTH)
+  }
+  if (typeof existing === 'number' && Number.isFinite(existing)) {
+    return String(canonicalizeZero(existing))
+  }
+  return ''
 }
 
 function normalizeInitialBoundValue(node: A2UINode, existing: unknown): A2UIDataValue | undefined {
@@ -163,11 +194,7 @@ function normalizeInitialBoundValue(node: A2UINode, existing: unknown): A2UIData
     case 'Select':
       return sanitizeSelectValue(node, existing)
     case 'TextField':
-      return existing === undefined || existing === null
-        ? ''
-        : typeof existing === 'number' || typeof existing === 'string'
-          ? existing
-          : String(existing)
+      return normalizeInitialTextFieldValue(node, existing)
     default:
       return undefined
   }
@@ -215,8 +242,8 @@ function validateTextFieldValue(node: A2UITextFieldNode, raw: unknown): A2UIFiel
 }
 
 function validateSelectNodeValue(node: A2UISelectNode, raw: unknown): A2UIFieldError | undefined {
-  const str = typeof raw === 'string' ? raw.trim() : ''
-  const isValidOption = str.length > 0 && node.options.some((opt) => opt.value === str)
+  const isValidOption =
+    typeof raw === 'string' && raw.length > 0 && node.options.some((opt) => opt.value === raw)
   return node.required && !isValidOption ? { code: 'required' } : undefined
 }
 

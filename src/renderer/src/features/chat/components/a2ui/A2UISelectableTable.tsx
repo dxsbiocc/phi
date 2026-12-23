@@ -76,7 +76,11 @@ function sortSelectableRows(
     if (rightVal === null || rightVal === undefined) return -1
     const cmp =
       typeof leftVal === 'number' && typeof rightVal === 'number'
-        ? leftVal - rightVal
+        ? leftVal < rightVal
+          ? -1
+          : leftVal > rightVal
+            ? 1
+            : 0
         : String(leftVal).localeCompare(String(rightVal), getUiLocale(), {
             numeric: true,
             sensitivity: 'base'
@@ -285,8 +289,9 @@ function useSelectableTableController(
   const selectedIds = useMemo(() => {
     if (!Array.isArray(value)) return []
     const validIds = new Set(node.rows.map((r) => r.id))
-    return Array.from(new Set(value.map(String).filter((id) => validIds.has(id))))
-  }, [node.rows, value])
+    const deduped = Array.from(new Set(value.map(String).filter((id) => validIds.has(id))))
+    return node.maxSelect !== undefined ? deduped.slice(0, node.maxSelect) : deduped
+  }, [node.maxSelect, node.rows, value])
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
   const sortedRows = useMemo(
     () => (sortKey ? sortSelectableRows(node.rows, sortKey, direction) : node.rows),
