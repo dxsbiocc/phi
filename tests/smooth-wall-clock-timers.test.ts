@@ -555,3 +555,29 @@ test('BackgroundJobsStore.subscribeData stays idle on 1Hz ticks and starts no ti
   assert.equal(harness.ticker.subscriberCount(), 0, 'closing panel stops 1Hz ticker immediately')
   unsubData()
 })
+
+test('SubagentSessionView and AgentExecutionCard isolate 1Hz elapsed ticks from parent status state', () => {
+  const subagentView = readFileSync(
+    resolve('src/renderer/src/features/chat/SubagentSessionView.tsx'),
+    'utf8'
+  )
+  const agentCard = readFileSync(
+    resolve('src/renderer/src/features/chat/components/AgentExecutionCard.tsx'),
+    'utf8'
+  )
+
+  assert.match(subagentView, /\buseAgentRunState\b/)
+  assert.match(subagentView, /\buseAgentRunElapsed\b/)
+  assert.doesNotMatch(
+    subagentView,
+    /\buseAgentRunStatus\s*\(/,
+    'SubagentSessionView must not subscribe to 1Hz useAgentRunStatus at the parent level'
+  )
+  assert.match(agentCard, /\buseAgentRunState\b/)
+  assert.match(agentCard, /\buseAgentRunElapsed\b/)
+  assert.doesNotMatch(
+    agentCard,
+    /\buseAgentRunStatus\s*\(/,
+    'AgentExecutionCard must delegate 1Hz elapsed ticks to its leaf component'
+  )
+})

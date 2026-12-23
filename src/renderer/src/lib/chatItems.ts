@@ -576,7 +576,7 @@ function mergeLatePhiToolCallStarted(
     existing.status === 'done' && isTodoToolName(toolName) && !existing.todo
       ? extractTodoSnapshotFromArgs(
           message.args ?? argsJson,
-          latestTodoSnapshot(state.items.slice(0, existingIndex))
+          latestTodoSnapshot(state.items, existingIndex)
         )
       : undefined
   return {
@@ -650,6 +650,8 @@ function completedPhiToolItemFromMessage(
     ...createdAtField(message.createdAt),
     ...completedAtField(message.createdAt)
   }
+  const previousTodo =
+    isTodoToolName(base.toolName) && !message.isError ? latestTodoSnapshot(state.items) : undefined
   return {
     ...base,
     ...restoredStructuredToolDetails(
@@ -657,7 +659,7 @@ function completedPhiToolItemFromMessage(
       { details: message.details },
       message.isError,
       message.args,
-      latestTodoSnapshot(state.items)
+      previousTodo
     )
   }
 }
@@ -670,6 +672,10 @@ function completeExistingPhiToolItem(
   outputArtifact: ReturnType<typeof toolOutputArtifactFrom>
 ): void {
   const durationMs = durationBetween(current.createdAt, message.createdAt)
+  const previousTodo =
+    isTodoToolName(current.toolName) && !message.isError
+      ? latestTodoSnapshot(state.items, index)
+      : undefined
   state.items[index] = {
     ...current,
     output: message.output ?? current.output,
@@ -682,7 +688,7 @@ function completeExistingPhiToolItem(
       { details: message.details },
       message.isError,
       message.args,
-      latestTodoSnapshot(state.items.slice(0, index))
+      previousTodo
     ),
     status: message.isError ? 'error' : 'done',
     ...completedAtField(message.createdAt),
@@ -907,6 +913,10 @@ function applyRuntimeToolResult(state: RestoreState, message: RestoredSessionMes
   const current = state.items[index]
   if (current?.role !== 'tool') return
   const resultSource = message.details !== undefined ? message : message.content
+  const previousTodo =
+    isTodoToolName(current.toolName) && !message.isError
+      ? latestTodoSnapshot(state.items, index)
+      : undefined
   state.items[index] = {
     ...current,
     output: extractToolText(message.content) || current.output,
@@ -915,7 +925,7 @@ function applyRuntimeToolResult(state: RestoreState, message: RestoredSessionMes
       resultSource,
       message.isError,
       undefined,
-      latestTodoSnapshot(state.items.slice(0, index))
+      previousTodo
     ),
     status: message.isError ? 'error' : 'done'
   }

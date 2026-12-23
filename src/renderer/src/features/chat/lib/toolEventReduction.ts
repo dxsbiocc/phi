@@ -293,7 +293,7 @@ function applyStreamingToolCallBoundary(
   if (base.status === 'done' && isTodoToolName(call.name) && !base.todo) {
     const todo = extractTodoSnapshotFromArgs(
       call.arguments,
-      latestTodoSnapshot(next.slice(0, existingIndex))
+      latestTodoSnapshot(next, existingIndex)
     )
     if (todo) updated.todo = todo
   }
@@ -322,13 +322,17 @@ function providerTodoField(
   toolName: string,
   event: AgentEventSummary,
   argsSource: unknown,
-  priorItems: readonly ChatItem[],
+  items: readonly ChatItem[],
+  endIndex: number,
   fallback?: TodoSnapshot
 ): { todo: TodoSnapshot } | Record<string, never> {
   if (event.isError || !isTodoToolName(toolName)) return fallback ? { todo: fallback } : {}
   const resolved =
-    resolveTodoSnapshot({ details: event.details }, argsSource, latestTodoSnapshot(priorItems)) ??
-    fallback
+    resolveTodoSnapshot(
+      { details: event.details },
+      argsSource,
+      latestTodoSnapshot(items, endIndex)
+    ) ?? fallback
   return resolved ? { todo: resolved } : {}
 }
 
@@ -349,7 +353,8 @@ export function applyProviderToolCallCompleted(
         base.toolName,
         event,
         event.args ?? base.argsJson,
-        next.slice(0, existingIndex),
+        next,
+        existingIndex,
         base.todo
       ),
       status: event.isError ? 'error' : 'done',
@@ -369,7 +374,7 @@ export function applyProviderToolCallCompleted(
     argsJson,
     output: event.output ?? '',
     ...providerOutputFields(event),
-    ...providerTodoField(toolName, event, event.args ?? argsJson, next),
+    ...providerTodoField(toolName, event, event.args ?? argsJson, next, next.length),
     status: event.isError ? 'error' : 'done',
     ...createdAtField(event.createdAt),
     ...completedAtField(event.createdAt)

@@ -1,6 +1,6 @@
 import { Box, Typography } from '@mui/material'
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
-import type { MouseEvent } from 'react'
+import { memo, type MouseEvent } from 'react'
 
 import type { ResourceIconRef } from '../../../../shared/resourceIconTypes'
 import { ConnectorIcon } from '../../features/mcp/components/ConnectorIcon'
@@ -91,7 +91,7 @@ function activateFileTab(
   if (!selected) onSelect(tab)
 }
 
-function WorkspaceFileTabItem({
+const WorkspaceFileTabItem = memo(function WorkspaceFileTabItem({
   tab,
   selected,
   onSelect,
@@ -168,7 +168,7 @@ function WorkspaceFileTabItem({
       </Box>
     </Box>
   )
-}
+})
 
 function WorkspaceFileTabs({
   tabs,
@@ -216,7 +216,7 @@ function WorkspaceFileTabs({
   )
 }
 
-export function WorkspaceFileHeader({
+export const WorkspaceFileHeader = memo(function WorkspaceFileHeader({
   tabs,
   activeId,
   onSelect,
@@ -240,7 +240,7 @@ export function WorkspaceFileHeader({
       <WorkspaceFileTabs tabs={tabs} activeId={activeId} onSelect={onSelect} onClose={onClose} />
     </Box>
   )
-}
+})
 
 function renderConnectorTabIcon(icon?: ResourceIconRef): React.JSX.Element {
   return <ConnectorIcon icon={icon} size={20} />
@@ -253,7 +253,7 @@ function renderFileWorkspaceTabIcon(tab: WorkspaceFileWorkspaceTab): React.JSX.E
   return <Icon sx={{ flexShrink: 0, fontSize: 18, color: icon.color }} />
 }
 
-export function WorkspaceResourceHeader({
+export const WorkspaceResourceHeader = memo(function WorkspaceResourceHeader({
   tabs,
   activeKey,
   onSelect,
@@ -290,4 +290,4 @@ export function WorkspaceResourceHeader({
       {actions}
     </Box>
   )
-}
+})

@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { navigationCopy } from '../lib/navigationCopy'
 import { useUiLanguage } from '../lib/i18n'
 import { Box, Tooltip, Typography } from '@mui/material'
@@ -41,7 +42,7 @@ const contentIconKinds: Partial<Record<WorkspaceTabKind, ResourceIconProps['kind
   wrappers: 'wrapper'
 }
 
-export function WorkspaceResourceTabs({
+export const WorkspaceResourceTabs = memo(function WorkspaceResourceTabs({
   tabs,
   activeKey,
   onSelect,
@@ -312,4 +313,4 @@ export function WorkspaceResourceTabs({
       })}
     </Box>
   )
-}
+})

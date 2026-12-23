@@ -1783,3 +1783,17 @@ test('normalizeTodoOpAlias and createTodoCompatExtension normalize uppercase nat
     input: { phase: 'Validation', items: ['Export QC summary'] }
   })
 })
+
+test('latestTodoSnapshot respects optional endIndex boundary without slicing', () => {
+  const items: ChatItem[] = [
+    toolItem({ id: 'call-1', toolName: 'todo', todo: snapshotA }),
+    toolItem({ id: 'call-2', toolName: 'read' }),
+    toolItem({ id: 'call-3', toolName: 'todo', todo: snapshotB })
+  ]
+
+  assert.equal(latestTodoSnapshot(items, 0), undefined)
+  assert.deepEqual(latestTodoSnapshot(items, 1), snapshotA)
+  assert.deepEqual(latestTodoSnapshot(items, 2), snapshotA)
+  assert.deepEqual(latestTodoSnapshot(items, 3), snapshotB)
+  assert.deepEqual(latestTodoSnapshot(items, 99), snapshotB)
+})

@@ -8,10 +8,21 @@ import { AgentAvatar } from '../../../components/AgentAvatar'
 import { AgentRunLoader } from '../../../components/AgentRunLoader'
 import { StatusIndicator } from '../../../components/ToolCallCard'
 import { agentDisplayLabel } from '../../../lib/agentAvatar'
-import { useAgentRunStatus } from '../hooks/useAgentRunStatus'
+import { useAgentRunElapsed, useAgentRunState } from '../hooks/useAgentRunStatus'
 import { chatCopy } from '../lib/chatCopy'
 
 const ChevronRightIcon = PhiIcons.action.back
+
+const AgentRunElapsed = memo(function AgentRunElapsed({
+  item,
+  isRunning
+}: {
+  item: AgentExecutionItem
+  isRunning: boolean
+}): React.JSX.Element {
+  const elapsed = useAgentRunElapsed(item, isRunning)
+  return <>{elapsed}</>
+})
 const StopIcon = PhiIcons.action.stop
 
 function AgentLeadingIcon({
@@ -73,7 +84,7 @@ function AgentExecutionCard({
   onOpen: (item: AgentExecutionItem) => void
 }): React.JSX.Element {
   useUiLanguage()
-  const { lost, isRunning, elapsed } = useAgentRunStatus(item, { settled })
+  const { lost, isRunning } = useAgentRunState(item, { settled })
   const displayName = agentDisplayLabel(item.agentName)
   const statusText = agentRunStatusText(item, { lost })
   const leadingIconKind = item.cancelled
@@ -123,10 +134,12 @@ function AgentExecutionCard({
           {isRunning ? (
             <>
               <AgentRunLoader label={statusText} sx={{ mr: 0.5 }} />
-              {elapsed}
+              <AgentRunElapsed item={item} isRunning={isRunning} />
             </>
           ) : (
-            `${statusText} · ${elapsed}`
+            <>
+              {statusText} · <AgentRunElapsed item={item} isRunning={false} />
+            </>
           )}
         </Typography>
       </Box>

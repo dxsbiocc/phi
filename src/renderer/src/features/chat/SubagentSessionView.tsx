@@ -1,5 +1,5 @@
 import { Box, Typography } from '@mui/material'
-import { useMemo, useState, type FormEvent } from 'react'
+import { memo, useMemo, useState, type FormEvent } from 'react'
 import type { LocalPathKind } from '../../components/MarkdownContent'
 import { agentRunStatusText, isAgentRunGoneError } from '../../lib/agentExecutionControl'
 import { useUiLanguage } from '../../lib/i18n'
@@ -12,7 +12,7 @@ import type {
 import type { ChatTranscriptSource } from './lib/chatTranscriptSource'
 import ChatView from './ChatView'
 import { SavedFinalReportBlock } from './components/SavedFinalReportBlock'
-import { useAgentRunStatus } from './hooks/useAgentRunStatus'
+import { useAgentRunElapsed, useAgentRunState } from './hooks/useAgentRunStatus'
 import { chatCopy } from './lib/chatCopy'
 import { subagentSessionMessages, agentControlErrorText } from './lib/subagentSession'
 import { AgentAvatar } from '../../components/AgentAvatar'
@@ -44,6 +44,17 @@ export type SubagentSessionViewProps = {
 
 const unchanged = (): void => undefined
 
+const SubagentElapsedText = memo(function SubagentElapsedText({
+  item,
+  isRunning
+}: {
+  item: AgentExecutionItem
+  isRunning: boolean
+}): React.JSX.Element {
+  const elapsed = useAgentRunElapsed(item, isRunning)
+  return <>{elapsed}</>
+})
+
 /** The ordinary conversation surface, backed by a parent's child-run record instead of a new session. */
 export default function SubagentSessionView({
   item,
@@ -58,7 +69,7 @@ export default function SubagentSessionView({
   onOpenLocalPath
 }: SubagentSessionViewProps): React.JSX.Element {
   const language = useUiLanguage()
-  const { lost, isRunning, elapsed, controlTarget, markLost } = useAgentRunStatus(item, { settled })
+  const { lost, isRunning, controlTarget, markLost } = useAgentRunState(item, { settled })
   const [input, setInput] = useState('')
   const [pending, setPending] = useState(false)
   const [controlError, setControlError] = useState('')
@@ -116,10 +127,15 @@ export default function SubagentSessionView({
             <>
               {' '}
               <AgentRunLoader label={statusText} sx={{ mx: 0.5 }} />
-              {elapsed}
+              <SubagentElapsedText item={item} isRunning={isRunning} />
             </>
           ) : (
-            ` · ${statusText} · ${elapsed}`
+            <>
+              {' · '}
+              {statusText}
+              {' · '}
+              <SubagentElapsedText item={item} isRunning={false} />
+            </>
           )}
           {' · '}
           {chatCopy.temporaryAgentSession}

@@ -640,19 +640,19 @@ function reduceAgentEvent(
   if (terminalRunStatus) {
     finalizeRunningItemsForRun(edit, next, event)
   }
-  if (lifecycleItem && !next.some((item) => item.id === lifecycleItem.id)) {
+  if (lifecycleItem && findMessageIndexReverse(next, lifecycleItem.id) < 0) {
     edit().push(lifecycleItem)
   }
 
   const workspaceChanges = workspaceChangesItemFromPhiTimelineEvent(event)
   if (workspaceChanges) {
-    if (!next.some((item) => item.id === workspaceChanges.id)) edit().push(workspaceChanges)
+    if (findMessageIndexReverse(next, workspaceChanges.id) < 0) edit().push(workspaceChanges)
     return finish()
   }
 
   const planReview = planReviewItemFromEvent(event)
   if (planReview) {
-    if (!next.some((item) => item.id === planReview.id)) edit().push(planReview)
+    if (findMessageIndexReverse(next, planReview.id) < 0) edit().push(planReview)
     return finish()
   }
   if (event.type === 'plan_review_decided' && applyPlanReviewDecision(edit(), event)) {
@@ -661,7 +661,7 @@ function reduceAgentEvent(
 
   const presentedFiles = presentedFilesItemFromPhiTimelineEvent(event)
   if (presentedFiles) {
-    if (!next.some((item) => item.id === presentedFiles.id)) edit().push(presentedFiles)
+    if (findMessageIndexReverse(next, presentedFiles.id) < 0) edit().push(presentedFiles)
     return finish()
   }
 
@@ -691,7 +691,7 @@ function reduceAgentEvent(
       })
       return finish()
     }
-    if (!next.some((item) => item.id === timelineItem.id)) {
+    if (findMessageIndexReverse(next, timelineItem.id) < 0) {
       edit().push(timelineItem)
     }
     return finish()
@@ -791,14 +791,13 @@ function reduceAgentEvent(
     if (current && current.role === 'wrapper_plan') {
       if (event.type === 'tool_execution_end') {
         const planId = extractWrapperPlanId(event.result) ?? current.planId
+        const durationMs = durationBetween(current.createdAt, event)
         edit()[index] = {
           ...current,
           ...(planId !== undefined ? { planId } : {}),
           status: event.isError ? 'error' : 'done',
           ...completedAtField(event.createdAt),
-          ...(durationBetween(current.createdAt, event) !== undefined
-            ? { durationMs: durationBetween(current.createdAt, event) }
-            : {})
+          ...(durationMs !== undefined ? { durationMs } : {})
         }
       }
       return finish()
@@ -808,7 +807,11 @@ function reduceAgentEvent(
       const output = partial ? outputPreviewText({ output: partial }) : current.output
       if (output !== current.output) edit()[index] = { ...current, output }
     } else if (current?.role === 'tool') {
-      edit()[index] = completeToolItem(current, event, latestTodoSnapshot(next.slice(0, index)))
+      const previousTodo =
+        isTodoToolName(current.toolName) && !event.isError
+          ? latestTodoSnapshot(next, index)
+          : undefined
+      edit()[index] = completeToolItem(current, event, previousTodo)
     } else if (
       !current &&
       event.type === 'tool_execution_end' &&
@@ -816,12 +819,12 @@ function reduceAgentEvent(
       isTodoToolName(event.toolName)
     ) {
       const created = createOrdinaryToolItem(event, event.toolCallId, event.toolName)
-      edit().push(completeToolItem(created, event, latestTodoSnapshot(next)))
+      edit().push(completeToolItem(created, event, event.isError ? undefined : latestTodoSnapshot(next)))
     }
     if (event.type === 'tool_execution_end') {
       const uiBlocks =
         uiBlocksItemFromToolEvent(event) ?? unavailableUiBlocksItemFromToolEvent(event)
-      if (uiBlocks && !next.some((item) => item.id === uiBlocks.id)) edit().push(uiBlocks)
+      if (uiBlocks && findMessageIndexReverse(next, uiBlocks.id) < 0) edit().push(uiBlocks)
     }
     return finish()
   }
@@ -869,17 +872,27 @@ function reduceAgentEvent(
       }
     }
 
+    let thinkingStartedAtById: Map<string, number> | null = null
+    if (thinkingBlockIds.size > 0 && thinkingStartedAtMs.size > 0) {
+      thinkingStartedAtById = new Map()
+      for (const [contentIndex, id] of thinkingBlockIds) {
+        const startedAt = thinkingStartedAtMs.get(contentIndex)
+        if (startedAt !== undefined) thinkingStartedAtById.set(id, startedAt)
+      }
+    }
+    const endCompletedAt = thinkingStartedAtById?.size ? completedAtField(event.createdAt) : null
+    const endTimestampMs = thinkingStartedAtById?.size ? eventTimestampMs(event) : 0
+
     for (let i = next.length - 1; i >= 0; i -= 1) {
       const item = next[i]
-      if (item.role === 'thinking') {
-        const contentIndex = [...thinkingBlockIds.entries()].find(([, id]) => id === item.id)?.[0]
-        const startedAt =
-          contentIndex === undefined ? undefined : thinkingStartedAtMs.get(contentIndex)
+      if (item.role === 'thinking' && thinkingStartedAtById?.size) {
+        const startedAt = thinkingStartedAtById.get(item.id)
         if (startedAt !== undefined) {
+          thinkingStartedAtById.delete(item.id)
           edit()[i] = {
             ...item,
-            ...completedAtField(event.createdAt),
-            durationMs: Math.max(0, eventTimestampMs(event) - startedAt)
+            ...endCompletedAt,
+            durationMs: Math.max(0, endTimestampMs - startedAt)
           }
         }
       }

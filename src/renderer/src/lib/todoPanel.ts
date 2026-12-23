@@ -294,8 +294,11 @@ export function resolveTodoSnapshot(
  * recent completed `todo` call in the timeline already is the full current
  * state. No need to replay every op from the first call.
  */
-export function latestTodoSnapshot(items: readonly ChatItem[]): TodoSnapshot | undefined {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
+export function latestTodoSnapshot(
+  items: readonly ChatItem[],
+  endIndex = items.length
+): TodoSnapshot | undefined {
+  for (let index = Math.min(items.length, endIndex) - 1; index >= 0; index -= 1) {
     const item = items[index]
     if (
       item.role === 'tool' &&
