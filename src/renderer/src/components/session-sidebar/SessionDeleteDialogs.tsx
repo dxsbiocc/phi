@@ -23,42 +23,48 @@ export function SessionDeleteDialogs({
   onConfirmSessionDelete,
   onCancelProjectDelete,
   onConfirmProjectDelete
-}: SessionDeleteDialogsProps): React.JSX.Element {
+}: SessionDeleteDialogsProps): React.JSX.Element | null {
   useUiLanguage()
+
+  if (!deleteSessionOpen && !deleteProjectOpen) return null
 
   return (
     <>
-      <ConfirmationDialog open={deleteSessionOpen} onClose={onCancelSessionDelete}>
-        <DialogTitle>{navigationCopy.deleteThisConversation}</DialogTitle>
-        <DialogContent>
-          <DialogContentText>
-            {deleteSessionTitle} {navigationCopy.willBePermanentlyDeletedAndCannotBeRecovered}
-          </DialogContentText>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={onCancelSessionDelete}>{navigationCopy.cancel}</Button>
-          <Button color="error" variant="contained" onClick={onConfirmSessionDelete}>
-            {navigationCopy.delete}
-          </Button>
-        </DialogActions>
-      </ConfirmationDialog>
+      {deleteSessionOpen ? (
+        <ConfirmationDialog open onClose={onCancelSessionDelete}>
+          <DialogTitle>{navigationCopy.deleteThisConversation}</DialogTitle>
+          <DialogContent>
+            <DialogContentText>
+              {deleteSessionTitle} {navigationCopy.willBePermanentlyDeletedAndCannotBeRecovered}
+            </DialogContentText>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={onCancelSessionDelete}>{navigationCopy.cancel}</Button>
+            <Button color="error" variant="contained" onClick={onConfirmSessionDelete}>
+              {navigationCopy.delete}
+            </Button>
+          </DialogActions>
+        </ConfirmationDialog>
+      ) : null}
 
-      <ConfirmationDialog open={deleteProjectOpen} onClose={onCancelProjectDelete}>
-        <DialogTitle>{navigationCopy.removeThisProject}</DialogTitle>
-        <DialogContent>
-          <DialogContentText>
-            {navigationCopy.remove}
-            {deleteProjectName}
-            {navigationCopy.fromTheListOnlyTheWorkingDirectoryAndConversationHistory}
-          </DialogContentText>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={onCancelProjectDelete}>{navigationCopy.cancel}</Button>
-          <Button color="error" variant="contained" onClick={onConfirmProjectDelete}>
-            {navigationCopy.remove2}
-          </Button>
-        </DialogActions>
-      </ConfirmationDialog>
+      {deleteProjectOpen ? (
+        <ConfirmationDialog open onClose={onCancelProjectDelete}>
+          <DialogTitle>{navigationCopy.removeThisProject}</DialogTitle>
+          <DialogContent>
+            <DialogContentText>
+              {navigationCopy.remove}
+              {deleteProjectName}
+              {navigationCopy.fromTheListOnlyTheWorkingDirectoryAndConversationHistory}
+            </DialogContentText>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={onCancelProjectDelete}>{navigationCopy.cancel}</Button>
+            <Button color="error" variant="contained" onClick={onConfirmProjectDelete}>
+              {navigationCopy.remove2}
+            </Button>
+          </DialogActions>
+        </ConfirmationDialog>
+      ) : null}
     </>
   )
 }

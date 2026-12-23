@@ -474,7 +474,6 @@ test('all live elapsed timers in renderer use shared useWallClockNow instead of 
     'src/renderer/src/components/chat/AgentRunsOverview.tsx',
     'src/renderer/src/components/chat/ChatProcessingGroup.tsx',
     'src/renderer/src/features/jobs/components/ConnectorJobDetailDialog.tsx',
-    'src/renderer/src/components/SessionSidebar.tsx',
     'src/renderer/src/components/session-sidebar/SessionRow.tsx'
   ]
   for (const file of files) {
@@ -486,4 +485,10 @@ test('all live elapsed timers in renderer use shared useWallClockNow instead of 
       `${file} should not use unaligned 1000ms setInterval`
     )
   }
+  const sidebarSource = readFileSync(resolve('src/renderer/src/components/SessionSidebar.tsx'), 'utf8')
+  assert.doesNotMatch(
+    sidebarSource,
+    /\buseWallClockNow\b|setInterval\([^)]*1000\)/,
+    'SessionSidebar should delegate 1Hz live elapsed ticks to hovered SessionRow tooltips instead of re-rendering the entire sidebar every second'
+  )
 })

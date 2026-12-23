@@ -129,6 +129,7 @@ function projectRowPropsMatch(left: ProjectRowProps, right: ProjectRowProps): bo
     left.onToggleExpanded === right.onToggleExpanded &&
     left.onStartChat === right.onStartChat &&
     left.onDeleteProject === right.onDeleteProject &&
+    left.onRefreshGitStatus === right.onRefreshGitStatus &&
     left.onDeleteSession === right.onDeleteSession &&
     left.onSelectSession === right.onSelectSession &&
     left.onRenameSession === right.onRenameSession &&
@@ -195,14 +196,22 @@ function ProjectRowImpl({
   const rowMetaLabel = projectRowMetaLabel(project)
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }))
   const sessionsReady = searchSessions !== undefined || sessions !== null
+  const rawProjectSessions = searchSessions ?? sessions ?? EMPTY_PROJECT_SESSIONS
+  const projectSessionCount = useMemo(() => {
+    if (deletingSessionsByPath.size === 0) return rawProjectSessions.length
+    let count = 0
+    for (let i = 0; i < rawProjectSessions.length; i += 1) {
+      if (deletingSessionsByPath.get(rawProjectSessions[i].path) !== 'local') count += 1
+    }
+    return count
+  }, [deletingSessionsByPath, rawProjectSessions])
   const orderedSessions = useMemo(() => {
     if (!expanded) return EMPTY_PROJECT_SESSIONS as SessionSummary[]
     void effectiveRefreshKey
-    const rawSessions = searchSessions ?? sessions ?? EMPTY_PROJECT_SESSIONS
     const sourceSessions =
       deletingSessionsByPath.size === 0
-        ? rawSessions
-        : rawSessions.filter((session) => deletingSessionsByPath.get(session.path) !== 'local')
+        ? rawProjectSessions
+        : rawProjectSessions.filter((session) => deletingSessionsByPath.get(session.path) !== 'local')
     if (sourceSessions.length === 0) return EMPTY_PROJECT_SESSIONS as SessionSummary[]
     return orderSessionsForDisplay(
       sourceSessions.map((session) =>
@@ -308,7 +317,7 @@ function ProjectRowImpl({
         if (cancelled) return
         registerProjectSessions(project.id, nextSessions)
         setLoadFailed(false)
-        setSessions(orderSessionsForDisplay(nextSessions))
+        setSessions(nextSessions)
       },
       () => {
         if (cancelled) return
@@ -366,7 +375,7 @@ function ProjectRowImpl({
             <ProjectHoverCard
               project={project}
               sessionsReady={sessionsReady}
-              sessionCount={orderedSessions.length}
+              sessionCount={projectSessionCount}
             />
           ) : (
             ''
@@ -595,49 +604,51 @@ function ProjectRowImpl({
         </ListItemButton>
       </Tooltip>
 
-      <Menu
-        anchorEl={menuAnchor}
-        open={menuAnchor !== null}
-        onClose={closeProjectMenu}
-        slotProps={{
-          paper: {
-            elevation: 0,
-            sx: {
-              minWidth: 160,
-              borderRadius: 1.5,
-              boxShadow: (theme: Theme) => theme.customShadows.dropdown
+      {menuAnchor !== null ? (
+        <Menu
+          anchorEl={menuAnchor}
+          open
+          onClose={closeProjectMenu}
+          slotProps={{
+            paper: {
+              elevation: 0,
+              sx: {
+                minWidth: 160,
+                borderRadius: 1.5,
+                boxShadow: (theme: Theme) => theme.customShadows.dropdown
+              }
             }
-          }
-        }}
-      >
-        {!isRemote && onRefreshGitStatus ? (
-          <MenuItem
-            sx={projectMenuItemSx}
-            onClick={() => {
-              closeProjectMenu()
-              void onRefreshGitStatus()
-            }}
-          >
-            <RefreshIcon aria-hidden fontSize="small" />
-            {navigationCopy.refreshGitStatus}
-          </MenuItem>
-        ) : null}
-        <MenuItem
-          sx={{
-            ...projectMenuItemSx,
-            color: 'error.main',
-            '& svg': { flexShrink: 0, color: 'error.main' },
-            '&:hover': { bgcolor: (theme: Theme) => alpha(theme.palette.error.main, 0.08) }
-          }}
-          onClick={() => {
-            closeProjectMenu()
-            onDeleteProject()
           }}
         >
-          <DeleteIcon aria-hidden fontSize="small" />
-          {navigationCopy.deleteProject}
-        </MenuItem>
-      </Menu>
+          {!isRemote && onRefreshGitStatus ? (
+            <MenuItem
+              sx={projectMenuItemSx}
+              onClick={() => {
+                closeProjectMenu()
+                void onRefreshGitStatus()
+              }}
+            >
+              <RefreshIcon aria-hidden fontSize="small" />
+              {navigationCopy.refreshGitStatus}
+            </MenuItem>
+          ) : null}
+          <MenuItem
+            sx={{
+              ...projectMenuItemSx,
+              color: 'error.main',
+              '& svg': { flexShrink: 0, color: 'error.main' },
+              '&:hover': { bgcolor: (theme: Theme) => alpha(theme.palette.error.main, 0.08) }
+            }}
+            onClick={() => {
+              closeProjectMenu()
+              onDeleteProject()
+            }}
+          >
+            <DeleteIcon aria-hidden fontSize="small" />
+            {navigationCopy.deleteProject}
+          </MenuItem>
+        </Menu>
+      ) : null}
 
       {/* A small gap keeps the first session's fill from touching the project row. */}
       <Collapse

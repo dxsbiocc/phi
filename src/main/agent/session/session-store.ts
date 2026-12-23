@@ -235,8 +235,10 @@ function writeManifest(manifest: PhiSessionManifest): void {
 
 function withoutUndefinedOptionalFields(manifest: PhiSessionManifest): PhiSessionManifest {
   const next = { ...manifest } as PhiSessionManifest & Record<string, unknown>
-  for (const key of Object.keys(next)) {
-    if (next[key] === undefined) delete next[key]
+  for (const key in next) {
+    if (Object.prototype.hasOwnProperty.call(next, key) && next[key] === undefined) {
+      delete next[key]
+    }
   }
   return next
 }

@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { navigationCopy } from '../../lib/navigationCopy'
 import { useUiLanguage } from '../../lib/i18n'
 import { Box, Typography } from '@mui/material'
@@ -6,7 +7,7 @@ import { ROW_LABEL_FONT_SIZE, ROW_META_FONT_SIZE } from '../../lib/sessionSideba
 import type { Project } from '../../types'
 import { projectHoverDetailRows } from './projectHoverDetails'
 
-export function ProjectHoverCard({
+export const ProjectHoverCard = memo(function ProjectHoverCard({
   project,
   sessionsReady,
   sessionCount
@@ -53,4 +54,4 @@ export function ProjectHoverCard({
       </Box>
     </Box>
   )
-}
+})

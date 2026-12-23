@@ -50,7 +50,6 @@ import {
 } from '../lib/trustedOverlayRequests'
 import { useSessionBackgroundActivity } from '../features/jobs/hooks/useBackgroundJobsData'
 import { withSessionBackgroundActivity } from '../features/jobs/lib/sessionBackgroundActivity'
-import { useWallClockNow } from '../lib/wallClockTicker'
 import { EMPTY_DELETING_SESSIONS, useSessionStore } from '../stores/sessionStore'
 import type { Project, SessionRuntimeState, SessionSummary } from '../types'
 
@@ -266,22 +265,9 @@ function SessionSidebarImpl({
     },
     [pinnedSessionDragOutDelete, pinnedSessions, reorderPinnedSessions, requestSessionDelete]
   )
-  // Only covers the top-level `sessions` list (conversations mode) — project
-  // sessions live in each ProjectRow's own fetched state and tick their own
-  // clock independently (see ProjectRowImpl), so this no longer needs to
-  // (and shouldn't) special-case 'projects' mode: doing so used to force a
-  // 1s re-render of the whole sidebar the entire time the Projects tab was
-  // open, regardless of whether anything was actually running.
-  const hasActiveAttention =
-    mode === 'conversations' &&
-    orderedSessions.some(
-      (session) =>
-        session.status === 'running' ||
-        session.status === 'needs_approval' ||
-        session.status === 'needs_input' ||
-        Boolean(session.backgroundRunning && session.backgroundStartedAt)
-    )
-  const nowMs = useWallClockNow(hasActiveAttention)
+  // Elapsed time is only rendered inside hovered SessionRow tooltips
+  // (SessionHoverStatusText), which owns its own live clock subscription
+  // while open — avoiding 1Hz full-sidebar re-renders during active runs.
   const sessionRowActionsByPath = useMemo(() => {
     const map = new Map<
       string,
@@ -569,8 +555,7 @@ function SessionSidebarImpl({
                           isContextTarget={deleteTarget?.path === session.path}
                           isDeleting={isDeleting}
                           isPinned
-                          nowMs={nowMs}
-                          onSelect={rowActions.onSelect}
+                                                    onSelect={rowActions.onSelect}
                           onRename={rowActions.onRename}
                           onDelete={rowActions.onDelete}
                           onExport={rowActions.onExport}
@@ -603,8 +588,7 @@ function SessionSidebarImpl({
                       isContextTarget={deleteTarget?.path === session.path}
                       isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
                       isPinned
-                      nowMs={nowMs}
-                      onSelect={rowActions.onSelect}
+                                            onSelect={rowActions.onSelect}
                       onRename={rowActions.onRename}
                       onDelete={rowActions.onDelete}
                       onExport={rowActions.onExport}
@@ -625,7 +609,6 @@ function SessionSidebarImpl({
                   isActive={session.path === activeSessionPath}
                   isContextTarget={deleteTarget?.path === session.path}
                   isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
-                  nowMs={nowMs}
                   onSelect={rowActions.onSelect}
                   onRename={rowActions.onRename}
                   onDelete={rowActions.onDelete}

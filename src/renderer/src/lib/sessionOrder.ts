@@ -49,8 +49,10 @@ export function mergeSessionRuntimeIfNeeded(
   runtimeState: Partial<SessionSummary> | null | undefined
 ): SessionSummary {
   if (!runtimeState) return session
-  for (const key of Object.keys(runtimeState) as (keyof SessionSummary)[]) {
-    if (!Object.is(session[key], runtimeState[key])) {
+  for (const key in runtimeState) {
+    if (!Object.prototype.hasOwnProperty.call(runtimeState, key)) continue
+    const typedKey = key as keyof SessionSummary
+    if (!Object.is(session[typedKey], runtimeState[typedKey])) {
       return { ...session, ...runtimeState }
     }
   }
@@ -137,6 +139,20 @@ export function writePinnedSessionKeys(scopeKey: string, keys: readonly string[]
   notifyPinnedListeners(scopeKey)
 }
 
+let sharedStorageListenerInstalled = false
+
+function handleSharedPinnedStorageEvent(event: StorageEvent): void {
+  if (event.key === null) {
+    for (const scopeKey of pinnedListenersByScope.keys()) {
+      notifyPinnedListeners(scopeKey)
+    }
+    return
+  }
+  if (!event.key.startsWith(PINNED_SESSIONS_STORAGE_PREFIX)) return
+  const scopeKey = event.key.slice(PINNED_SESSIONS_STORAGE_PREFIX.length)
+  notifyPinnedListeners(scopeKey)
+}
+
 export function subscribePinnedSessionKeys(scopeKey: string, listener: () => void): () => void {
   let listeners = pinnedListenersByScope.get(scopeKey)
   if (!listeners) {
@@ -145,14 +161,13 @@ export function subscribePinnedSessionKeys(scopeKey: string, listener: () => voi
   }
   listeners.add(listener)
 
-  const storageKey = pinnedStorageKey(scopeKey)
-  const onStorage = (event: StorageEvent): void => {
-    if (event.key === null || event.key === storageKey) {
-      listener()
-    }
-  }
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('storage', onStorage)
+  if (
+    !sharedStorageListenerInstalled &&
+    typeof window !== 'undefined' &&
+    typeof window.addEventListener === 'function'
+  ) {
+    window.addEventListener('storage', handleSharedPinnedStorageEvent)
+    sharedStorageListenerInstalled = true
   }
 
   return () => {
@@ -160,8 +175,14 @@ export function subscribePinnedSessionKeys(scopeKey: string, listener: () => voi
     if (listeners && listeners.size === 0) {
       pinnedListenersByScope.delete(scopeKey)
     }
-    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-      window.removeEventListener('storage', onStorage)
+    if (
+      sharedStorageListenerInstalled &&
+      pinnedListenersByScope.size === 0 &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
+      window.removeEventListener('storage', handleSharedPinnedStorageEvent)
+      sharedStorageListenerInstalled = false
     }
   }
 }
