@@ -42,7 +42,9 @@ const GENERIC_NEXTFLOW_NOISE_PATTERNS = [
   /^Command error:/i,
   /^Work dir:/i,
   /^\(empty\)$/i,
-  /^[-=]{3,}$/
+  /^[-=]{3,}$/,
+  /^(?:docker\.io|quay\.io|ghcr\.io|registry\.|https?:\/\/containers\.)\S+$/i,
+  /^INFO:\s+(?:Converting|Using cached|Cleaning up)/i
 ]
 
 const HIGH_SIGNAL_FAILURE_PATTERNS = [
@@ -52,6 +54,7 @@ const HIGH_SIGNAL_FAILURE_PATTERNS = [
   /PackagesNotFoundError|LibMambaUnsatisfiableError|Could not solve for environment/i,
   /Unable to find image|manifest unknown|pull access denied|FATAL:/i,
   /No such file or directory|Permission denied|command not found/i,
+  /unrecognized option|unknown option|invalid argument|terminated with an error exit status/i,
   /^ERROR\s*[:~]/i,
   /^Caused by:/i,
   /Error executing process/i

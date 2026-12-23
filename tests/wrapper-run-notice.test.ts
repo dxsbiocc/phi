@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { deliverWrapperRunFinished } from '../src/main/agent/wrappers/composition/job-notify'
+import { extractWrapperFailureDiagnostic } from '../src/main/agent/wrappers/remote-runtime-guidance'
 import {
   buildWrapperRunFinishedEvent,
   extractWrapperFailureRootCause,
@@ -366,4 +367,51 @@ test('missingOutputs localizes in formatWrapperNoticeSummaryLine without leaking
     formatWrapperNoticeSummaryLine(event, 'en', 1),
     /missing \*\.log\.txt/
   )
+})
+
+test('extractWrapperFailureDiagnostic prefers the last non-empty Command error block over earlier empty ones', () => {
+  const logTail = [
+    'ERROR ~ Error executing process > STEP_1',
+    'Command error:',
+    '  (empty)',
+    'Work dir: /tmp/work/1',
+    'ERROR ~ Error executing process > STEP_2',
+    'Command error:',
+    '  FATAL: Out of memory allocating matrix',
+    'Work dir: /tmp/work/2',
+    'Tip: view the complete command output'
+  ].join('\n')
+  assert.equal(
+    extractWrapperFailureDiagnostic(logTail),
+    'FATAL: Out of memory allocating matrix'
+  )
+})
+
+test('collapseRepeatedWrapperNotices preserves reactive content getter', () => {
+  let lang = 'zh'
+  const mkDynamicNotice = (id: string) => ({
+    id,
+    role: 'warning' as const,
+    get content() {
+      return lang === 'zh' ? '中文通知' : 'English notice'
+    },
+    backgroundJobNotice: {
+      state: 'failed' as const,
+      wrapperId: 'nf-core/modules/diann'
+    }
+  })
+  const collapsed = collapseRepeatedWrapperNotices([mkDynamicNotice('n1'), mkDynamicNotice('n2')])
+  assert.equal(collapsed.length, 1)
+  assert.equal(collapsed[0]?.content, '中文通知')
+  lang = 'en'
+  assert.equal(collapsed[0]?.content, 'English notice')
+})
+
+test('extractWrapperFailureRootCause skips bare container image refs and Singularity INFO lines', () => {
+  const diag = [
+    'docker.io/biocontainers/diann:v1.8.1_cv1',
+    'INFO:    Converting OCI blobs to SIF format',
+    "diann: unrecognized option '--bad-flag'"
+  ].join('\n')
+  assert.equal(extractWrapperFailureRootCause(diag), "diann: unrecognized option '--bad-flag'")
 })

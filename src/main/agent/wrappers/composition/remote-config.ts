@@ -299,7 +299,8 @@ function containerBindMountLines(
 ): string[] {
   const lines: string[] = []
   const readOnlyMounts = uniqueBindMounts(options?.readOnlyBindMounts ?? [])
-  const useDocker = Boolean(options?.dockerBundleDir) || hpc.runtime === 'docker'
+  const effectiveProfile = options?.profile ?? hpc.runtime ?? 'singularity'
+  const useDocker = Boolean(options?.dockerBundleDir) || effectiveProfile === 'docker'
   const dockerMounts = useDocker
     ? uniqueBindMounts([options?.dockerBundleDir, ...readOnlyMounts])
     : []
@@ -312,7 +313,7 @@ function containerBindMountLines(
       .join(' ')
     lines.push(`docker.runOptions = ${groovyString(`-u $(id -u):$(id -g) ${volumeFlags}`)}`)
   }
-  if (hpc.runtime !== 'docker' && readOnlyMounts.length > 0) {
+  if (effectiveProfile === 'singularity' && readOnlyMounts.length > 0) {
     const bindFlags = readOnlyMounts
       .map((dir) => {
         const escapedPath = escapeDoubleQuotedShellPath(dir)

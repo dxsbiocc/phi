@@ -172,7 +172,14 @@ export function inspectWrapperCompositionCatalog(
   }
   const defaultParams = wrapperRunDefaults(entry)
   const usagePath = join(entry.wrapperDir, 'USAGE.md')
-  const usage = existsSync(usagePath) ? readFileSync(usagePath, 'utf8').trim() || undefined : undefined
+  let usage: string | undefined
+  if (existsSync(usagePath)) {
+    try {
+      usage = readFileSync(usagePath, 'utf8').trim() || undefined
+    } catch {
+      usage = undefined
+    }
+  }
   const payload = usage
     ? { ...entry.manifest, defaultParams, usage }
     : { ...entry.manifest, defaultParams }

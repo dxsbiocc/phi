@@ -41,6 +41,7 @@ const SKIPPED_DIRS = new Set(['tests', 'work', 'results', '.git', 'node_modules'
 const SKIPPED_FILES = new Set(['.DS_Store', 'dag.mmd'])
 const COMPLETE_MARKER = '.phi-bundle-complete'
 const STALE_BUNDLE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+const ORPHAN_TEMP_MAX_AGE_SECONDS = 60 * 60
 const LOCK_WAIT_MS = 300_000
 const LOCK_POLL_MS = 500
 const LOCK_STALE_SECONDS = 60
@@ -379,14 +380,17 @@ const PRUNE_STALE_BUNDLES_PERL = String.raw`
 use strict;
 use warnings;
 use File::Path qw(remove_tree);
-my ($bundles_dir, $keep_hash, $max_age) = @ARGV;
+my ($bundles_dir, $keep_hash, $max_age, $orphan_age) = @ARGV;
 opendir(my $dh, $bundles_dir) or exit 0;
 my $now = time;
 while (my $entry = readdir($dh)) {
   next if $entry eq '.' || $entry eq '..' || $entry eq $keep_hash;
   my $full = "$bundles_dir/$entry";
-  if ($entry =~ /\.corrupt-/) {
-    eval { remove_tree($full) };
+  if ($entry =~ /\.(?:corrupt|partial)-/ || $entry =~ /\.archive-[0-9a-f]{12}\.tar\.gz$/) {
+    my @st = lstat($full);
+    next unless @st && ($now - $st[9]) > $orphan_age;
+    if (-d $full && !-l $full) { eval { remove_tree($full) }; }
+    else { unlink($full); }
     next;
   }
   next unless $entry =~ /^[0-9a-f]{12}$/ && -d $full && !-l $full;
@@ -411,7 +415,7 @@ async function pruneStaleBundles(
 ): Promise<void> {
   await session
     .exec(
-      `perl -e ${shellQuote(PRUNE_STALE_BUNDLES_PERL)} -- ${shellQuote(bundlesDir)} ${shellQuote(keepHash)} ${STALE_BUNDLE_MAX_AGE_SECONDS} 2>/dev/null || true`
+      `perl -e ${shellQuote(PRUNE_STALE_BUNDLES_PERL)} -- ${shellQuote(bundlesDir)} ${shellQuote(keepHash)} ${STALE_BUNDLE_MAX_AGE_SECONDS} ${ORPHAN_TEMP_MAX_AGE_SECONDS} 2>/dev/null || true`
     )
     .catch(() => undefined)
 }
@@ -488,6 +492,7 @@ export async function ensureRemoteBundle(
     throw error
   }
   if (!ownsLock) {
+    await touchBundleAccess(session, bundleDir)
     return bundle
   }
   let heartbeatBusy = false
@@ -509,6 +514,7 @@ export async function ensureRemoteBundle(
   const partial = `${bundleDir}.partial-${token}`
   try {
     if ((await verifyRemoteBundle(session, bundleDir, hash, manifest.digest, scope)) === 'valid') {
+      await touchBundleAccess(session, bundleDir)
       return bundle
     }
     const currentSnapshot = bundleSnapshot(input.localRoot, files)

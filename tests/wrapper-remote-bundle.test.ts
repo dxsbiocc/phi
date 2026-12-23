@@ -566,14 +566,21 @@ test('publishing a new bundle prunes >30-day unused bundles while preserving loc
     const staleDir = join(bundlesDir, 'aaaaaaaaaaaa')
     const lockedStaleDir = join(bundlesDir, 'bbbbbbbbbbbb')
     const freshDir = join(bundlesDir, 'cccccccccccc')
-    for (const dir of [staleDir, lockedStaleDir, freshDir]) {
+    const freshCorruptDir = join(bundlesDir, 'dddddddddddd.corrupt-active')
+    const oldCorruptDir = join(bundlesDir, 'eeeeeeeeeeee.corrupt-orphan')
+    const oldArchiveFile = join(bundlesDir, 'ffffffffffff.archive-ffffffffffff.tar.gz')
+    for (const dir of [staleDir, lockedStaleDir, freshDir, freshCorruptDir, oldCorruptDir]) {
       mkdirSync(dir, { recursive: true })
       writeFileSync(join(dir, '.phi-bundle-complete'), '{}\n')
     }
+    writeFileSync(oldArchiveFile, 'orphan-tar')
     mkdirSync(`${lockedStaleDir}.lock`, { recursive: true })
     const fortyDaysAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000)
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000)
     utimesSync(join(staleDir, '.phi-bundle-complete'), fortyDaysAgo, fortyDaysAgo)
     utimesSync(join(lockedStaleDir, '.phi-bundle-complete'), fortyDaysAgo, fortyDaysAgo)
+    utimesSync(oldCorruptDir, twoHoursAgo, twoHoursAgo)
+    utimesSync(oldArchiveFile, twoHoursAgo, twoHoursAgo)
 
     const session = createLocalShellSession()
     await ensureRemoteBundle(session, {
@@ -585,8 +592,46 @@ test('publishing a new bundle prunes >30-day unused bundles while preserving loc
     assert.equal(existsSync(staleDir), false, 'stale unlocked bundle should be pruned')
     assert.equal(existsSync(lockedStaleDir), true, 'stale locked bundle must not be pruned')
     assert.equal(existsSync(freshDir), true, 'fresh bundle must not be pruned')
+    assert.equal(
+      existsSync(freshCorruptDir),
+      true,
+      'recently created .corrupt-* dir must not be pruned during concurrent swaps'
+    )
+    assert.equal(
+      existsSync(oldCorruptDir),
+      false,
+      'orphaned .corrupt-* dir older than 1 hour should be pruned'
+    )
+    assert.equal(
+      existsSync(oldArchiveFile),
+      false,
+      'orphaned .archive-*.tar.gz file older than 1 hour should be pruned'
+    )
   } finally {
     src.cleanup()
     rmSync(remote, { recursive: true, force: true })
+  }
+})
+
+test('componentBundleScope captures transitive includeConfig targets and dynamic ${projectDir}/../ script references', () => {
+  const src = makeTree({
+    'workflows/nf-core/rna-seq/wrapper/main.nf': 'include { RNASEQ } from "../main.nf"\n',
+    'workflows/nf-core/rna-seq/wrapper/nextflow.config': "includeConfig '../nextflow.config'\n",
+    'workflows/nf-core/rna-seq/main.nf':
+      'def script = "${projectDir}/../../../../modules/local/helper/bin/run.py"\n',
+    'workflows/nf-core/rna-seq/nextflow.config':
+      "includeConfig '../../../subworkflows/nf-core/quantify_rsem/nextflow.config'\n",
+    'subworkflows/nf-core/quantify_rsem/nextflow.config': 'process {}\n',
+    'modules/local/helper/bin/run.py': 'print("ok")\n'
+  })
+  try {
+    const scope = componentBundleScope(join(src.root, 'workflows/nf-core/rna-seq'), src.root)
+    assert.deepEqual(scope, [
+      'modules/local/helper/bin',
+      'subworkflows/nf-core/quantify_rsem',
+      'workflows/nf-core/rna-seq'
+    ])
+  } finally {
+    src.cleanup()
   }
 })

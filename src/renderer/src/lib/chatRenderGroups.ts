@@ -168,13 +168,30 @@ export function collapseRepeatedWrapperNotices<T extends ChatItem>(items: readon
     ) {
       const prevAttempts = prev.backgroundJobNotice.attemptCount ?? 1
       const nextAttempts = item.backgroundJobNotice.attemptCount ?? 1
-      result[result.length - 1] = {
-        ...item,
-        backgroundJobNotice: {
-          ...item.backgroundJobNotice,
-          attemptCount: prevAttempts + nextAttempts
+      const mergedNotice = Object.defineProperties(
+        {},
+        {
+          ...Object.getOwnPropertyDescriptors(item.backgroundJobNotice),
+          attemptCount: {
+            value: prevAttempts + nextAttempts,
+            enumerable: true,
+            configurable: true,
+            writable: true
+          }
         }
-      } as T
+      )
+      result[result.length - 1] = Object.defineProperties(
+        {},
+        {
+          ...Object.getOwnPropertyDescriptors(item),
+          backgroundJobNotice: {
+            value: mergedNotice,
+            enumerable: true,
+            configurable: true,
+            writable: true
+          }
+        }
+      ) as T
       continue
     }
     result.push(item)

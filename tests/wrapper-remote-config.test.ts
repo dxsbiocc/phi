@@ -658,3 +658,30 @@ test('buildRemoteNextflowConfig applies autoResourceLimits on non-Slurm hosts be
   assert.match(slurmAuto, /process\.resourceLimits = \[:\]/)
   assert.doesNotMatch(slurmAuto, /memory: '35 GB'/)
 })
+
+test('buildRemoteNextflowConfig honors effective run profile over default hpc.runtime for container bind mounts', () => {
+  const singularityOverride = buildRemoteNextflowConfig(
+    { scheduler: 'local', runtime: 'docker' },
+    undefined,
+    {
+      profile: 'singularity',
+      readOnlyBindMounts: ['/shared/bundles/abc123']
+    }
+  )
+  assert.match(
+    singularityOverride,
+    /singularity\.runOptions = '-B "\/shared\/bundles\/abc123:\/shared\/bundles\/abc123:ro"'/
+  )
+  assert.doesNotMatch(singularityOverride, /docker\.runOptions/)
+
+  const condaOverride = buildRemoteNextflowConfig(
+    { scheduler: 'local', runtime: 'singularity' },
+    undefined,
+    {
+      profile: 'conda',
+      readOnlyBindMounts: ['/shared/bundles/abc123']
+    }
+  )
+  assert.doesNotMatch(condaOverride, /singularity\.runOptions/)
+  assert.doesNotMatch(condaOverride, /docker\.runOptions/)
+})

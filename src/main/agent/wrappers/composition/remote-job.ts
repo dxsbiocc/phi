@@ -261,8 +261,11 @@ const materializeParamsForNextflow = (
   const out: Record<string, unknown> = { ...params }
   for (const [key, spec] of Object.entries(entry.manifest.params)) {
     const val = out[key]
-    if (spec.kind !== 'output' && typeof val === 'string' && val.startsWith('tests/')) {
-      out[key] = `${componentDir}/${val}`
+    if (spec.kind !== 'output' && typeof val === 'string') {
+      const normalized = val.startsWith('./') ? val.slice(2) : val
+      if (normalized.startsWith('tests/')) {
+        out[key] = `${componentDir}/${normalized}`
+      }
     }
   }
   return out
@@ -275,19 +278,26 @@ const materializeParamsForNextflow = (
  */
 async function resolveRemoteBundlesRoot(
   session: RemoteSshSession,
-  target: RemoteTarget
+  target: RemoteTarget,
+  signal?: AbortSignal
 ): Promise<string> {
   const configured = target.hpc?.remoteCacheRoot?.trim()
-  if (configured && configured.startsWith('/')) {
+  if (
+    configured &&
+    configured.startsWith('/') &&
+    !/[\r\n\0]/.test(configured) &&
+    !configured.split('/').includes('..')
+  ) {
     return remoteSharedBundlesRoot({
       remoteCacheRoot: configured,
       workspaceRoot: target.workspaceRoot
     })
   }
   try {
-    const probe = await session.exec(
+    const execPromise = session.exec(
       'if [ -n "$HOME" ] && [ "${HOME#/}" != "$HOME" ]; then mkdir -p "$HOME/.phi/wrappers/bundles" 2>/dev/null && test -w "$HOME/.phi/wrappers/bundles" && printf "PHI_REMOTE_HOME=%s\\n" "$HOME"; fi'
     )
+    const probe = signal ? await raceWithAbort(execPromise, signal) : await execPromise
     if (probe.code === 0) {
       for (const rawLine of probe.stdout.split(/\r?\n/)) {
         const match = /^PHI_REMOTE_HOME=(\/[^\r\n\0]+)$/.exec(rawLine.trim())
@@ -666,7 +676,7 @@ async function stageLaunchWorkspace(state: LaunchState): Promise<StagedLaunchWor
   const transfer = transferContext(target)
   const relPath = componentRelPath(entry, options.wrappersRoot)
   const scope = componentBundleScope(entry.componentDir, options.wrappersRoot)
-  const bundlesRoot = await resolveRemoteBundlesRoot(state.session, target)
+  const bundlesRoot = await resolveRemoteBundlesRoot(state.session, target, control.signal)
   const afterRootStop = stoppedBeforeLaunch(state)
   if (afterRootStop) return { result: afterRootStop }
   const bundle = await ensureRemoteBundle(state.session, {
@@ -803,8 +813,10 @@ async function writeLaunchFilesAndStart(
     }
     const overrideMount =
       !layout.componentDir.startsWith(`${layout.bundleDir}/`) ? [layout.componentDir] : []
+    const singularityBundleMount = options.profile === 'singularity' ? [layout.bundleDir] : []
     const effectiveReadOnlyMounts = [
       ...(options.readOnlyBindMounts ?? []),
+      ...singularityBundleMount,
       ...overrideMount
     ]
     const configOptions: RemoteNextflowConfigOptions = {
