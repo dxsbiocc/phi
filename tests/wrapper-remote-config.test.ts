@@ -758,6 +758,20 @@ test('launch script bridges apptainer-only hosts for -profile singularity and pr
     })
     assert.match(mambaCfg, /conda\.useMamba = true/)
     assert.match(mambaCfg, /conda\.cacheDir = '\/shared\/wrappers\/nextflow-conda'/)
+
+    // Singularity runs without explicit singularityCacheDir get a shared fallback honoring NXF_SINGULARITY_CACHEDIR
+    const singDefaultCfg = buildRemoteNextflowConfig(
+      { scheduler: 'local', runtime: 'singularity' },
+      undefined,
+      {
+        profile: 'singularity',
+        defaultSingularityCacheDir: '/data/proj/wrappers/nextflow-singularity'
+      }
+    )
+    assert.match(
+      singDefaultCfg,
+      /singularity\.cacheDir = System\.getenv\('NXF_SINGULARITY_CACHEDIR'\) \?: '\/data\/proj\/wrappers\/nextflow-singularity'/
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

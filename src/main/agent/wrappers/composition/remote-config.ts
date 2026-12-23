@@ -159,6 +159,11 @@ export interface RemoteNextflowConfigOptions {
    */
   autoResourceLimits?: RemoteAutoResourceLimits
   /**
+   * Fallback remote Singularity image cache directory used when `hpc.singularityCacheDir`
+   * and `NXF_SINGULARITY_CACHEDIR` are unset, avoiding per-run re-downloads in `work/singularity`.
+   */
+  defaultSingularityCacheDir?: string
+  /**
    * Conda/micromamba directives for remote `-profile conda` runs (for example enabling
    * `conda.useMicromamba = true` when the host has micromamba instead of conda/mamba).
    */
@@ -349,8 +354,13 @@ function remoteRuntimeCacheLines(
   options: RemoteNextflowConfigOptions | undefined
 ): string[] {
   const lines: string[] = []
+  const effectiveProfile = options?.profile ?? hpc.runtime ?? 'singularity'
   if (hpc.singularityCacheDir) {
     lines.push(`singularity.cacheDir = ${groovyString(hpc.singularityCacheDir)}`)
+  } else if (effectiveProfile === 'singularity' && options?.defaultSingularityCacheDir) {
+    lines.push(
+      `singularity.cacheDir = System.getenv('NXF_SINGULARITY_CACHEDIR') ?: ${groovyString(options.defaultSingularityCacheDir)}`
+    )
   }
   if (options?.remoteCondaConfig?.useMamba) lines.push('conda.useMamba = true')
   if (options?.remoteCondaConfig?.useMicromamba) lines.push('conda.useMicromamba = true')

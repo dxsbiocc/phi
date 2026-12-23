@@ -833,9 +833,13 @@ async function writeLaunchFilesAndStart(
     const condaCacheDir = safeRemoteCacheRoot
       ? `${safeRemoteCacheRoot}/wrappers/nextflow-conda`
       : `${target.workspaceRoot.replace(/\/+$/, '')}/wrappers/nextflow-conda`
+    const defaultSingularityCacheDir = safeRemoteCacheRoot
+      ? `${safeRemoteCacheRoot}/wrappers/nextflow-singularity`
+      : `${target.workspaceRoot.replace(/\/+$/, '')}/wrappers/nextflow-singularity`
     const configOptions: RemoteNextflowConfigOptions = {
       profile: options.profile,
       ...(options.profile === 'docker' ? { dockerBundleDir: layout.bundleDir } : {}),
+      ...(options.profile === 'singularity' ? { defaultSingularityCacheDir } : {}),
       ...(effectiveReadOnlyMounts.length > 0
         ? { readOnlyBindMounts: effectiveReadOnlyMounts }
         : {}),
