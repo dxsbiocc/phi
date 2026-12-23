@@ -38,7 +38,12 @@ function createRemoteEnv(): {
     target: {
       connection: { host: 'login.hpc.test' },
       workspaceRoot: remoteRoot,
-      hpc: { scheduler: 'local', runtime: 'singularity', nextflowBin: process.env.NEXTFLOW_BIN },
+      hpc: {
+        scheduler: 'local',
+        runtime: 'singularity',
+        nextflowBin: process.env.NEXTFLOW_BIN,
+        remoteCacheRoot: join(remoteRoot, 'cache')
+      },
       connectImpl: async () => session,
       pollIntervalMs: 30,
       skipPreflight: true

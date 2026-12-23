@@ -1419,9 +1419,21 @@ test('a finished background wrapper run shows up live as a visible timeline noti
 
   assert.equal(state.messages.length, 1)
   assert.equal(state.messages[0].role, 'warning')
-  assert.deepEqual((state.messages[0] as { backgroundJobNotice?: unknown }).backgroundJobNotice, {
-    state: 'completed'
-  })
+  const notice = (
+    state.messages[0] as {
+      backgroundJobNotice?: {
+        state: string
+        wrapperId?: string
+        exitCode?: number
+        summaryLine?: string
+        formatSummaryLine?: (attemptCount?: number) => string
+      }
+    }
+  ).backgroundJobNotice
+  assert.equal(notice?.state, 'completed')
+  assert.equal(notice?.wrapperId, 'nf-core/modules/fastqc')
+  assert.equal(notice?.exitCode, 0)
+  assert.equal(typeof notice?.formatSummaryLine, 'function')
   assert.match((state.messages[0] as { content: string }).content, /^Wrapper 运行已完成/)
   assert.match((state.messages[0] as { content: string }).content, /wrun_abc/)
 })
