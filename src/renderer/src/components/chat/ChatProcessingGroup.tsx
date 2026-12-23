@@ -1,7 +1,7 @@
 import { chatCopy } from '../../features/chat/lib/chatCopy'
 import { useUiLanguage } from '../../lib/i18n'
 import { Box, Collapse, IconButton, Typography } from '@mui/material'
-import { memo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
 import AgentExecutionCard from '../AgentExecutionCard'
 import { type LocalPathKind } from '../MarkdownContent'
 import ToolCallCard, { StatusIndicator } from '../ToolCallCard'
@@ -129,6 +129,54 @@ function processingGroupPropsEqual(
   )
 }
 
+type ProcessingGroupSummaryTextProps = {
+  items: ProcessingItem[]
+  isProcessingActive: boolean
+  isQueuedActive: boolean
+  queuePosition?: number
+  failed: boolean
+  fallbackStartedAtMs: number
+  startedAtMs?: number
+  completedAtMs?: number
+  durationMs?: number
+}
+
+// Isolate the 1Hz wall-clock subscription to the summary label so an active
+// processing fold and all of its expanded child cards do not re-render every second.
+const ProcessingGroupSummaryText = memo(function ProcessingGroupSummaryText({
+  items,
+  isProcessingActive,
+  isQueuedActive,
+  queuePosition,
+  failed,
+  fallbackStartedAtMs,
+  startedAtMs,
+  completedAtMs,
+  durationMs
+}: ProcessingGroupSummaryTextProps): ReactNode {
+  useUiLanguage()
+  const nowMs = useWallClockNow(isProcessingActive && !isQueuedActive)
+  const summary = isQueuedActive
+    ? typeof queuePosition === 'number'
+      ? chatCopy.queuedWaitingPosition(queuePosition)
+      : chatCopy.queuedWaiting
+    : processingStatusText({
+        items,
+        isActive: isProcessingActive,
+        failed,
+        nowMs,
+        fallbackStartedAtMs,
+        startedAtMs,
+        completedAtMs,
+        durationMs
+      })
+  return (
+    <Typography component="span" variant="body2" noWrap sx={{ flex: '0 1 auto', minWidth: 0 }}>
+      {summary}
+    </Typography>
+  )
+})
+
 export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   items,
   focusRequest = null,
@@ -174,34 +222,32 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   }
   const [fallbackStartedAtMs] = useState(() => Date.now())
   const notifyContentResize = useCollapseResizeNotifier(onContentResize)
-  const toggle = (): void => {
+  const toggle = useCallback((): void => {
     setExpanded((value) => !value)
     notifyContentResize()
-  }
-  const groupedItems = groupProcessingItems(items)
+  }, [notifyContentResize, setExpanded])
+  const handleOpenAgentSession = useCallback(
+    (item: AgentExecutionItem): void => {
+      onOpenAgentSession?.(item)
+    },
+    [onOpenAgentSession]
+  )
+  const handleOpenLocalFile = useMemo(
+    () => (onOpenLocalPath ? (path: string): void => onOpenLocalPath(path, 'file') : undefined),
+    [onOpenLocalPath]
+  )
+  const groupedItems = useMemo(() => groupProcessingItems(items), [items])
   const runningThinkingId = isActive && items.at(-1)?.role === 'thinking' ? items.at(-1)?.id : null
-  const status = processingGroupStatus(items, isActive, { settled })
+  const status = useMemo(
+    () => processingGroupStatus(items, isActive, { settled }),
+    [items, isActive, settled]
+  )
   const isQueuedActive = isActive && queued
   const isCollapsible = groupedItems.length > 0
   const isProcessingActive = status === 'running'
-  const nowMs = useWallClockNow(isProcessingActive && !isQueuedActive)
   // The turn lifecycle decides failure. An error card inside the fold (for example a denied
   // approval) is a per-tool-call result and must not relabel a completed run as interrupted.
   const failed = !isProcessingActive && runFailed
-  const summary = isQueuedActive
-    ? typeof queuePosition === 'number'
-      ? chatCopy.queuedWaitingPosition(queuePosition)
-      : chatCopy.queuedWaiting
-    : processingStatusText({
-        items,
-        isActive: isProcessingActive,
-        failed,
-        nowMs,
-        fallbackStartedAtMs,
-        startedAtMs,
-        completedAtMs,
-        durationMs
-      })
 
   return (
     <Box sx={{ alignSelf: 'stretch', minWidth: 0 }}>
@@ -274,9 +320,17 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
             <WarningIcon aria-hidden sx={{ fontSize: 16 }} />
           </Box>
         ) : null}
-        <Typography component="span" variant="body2" noWrap sx={{ flex: '0 1 auto', minWidth: 0 }}>
-          {summary}
-        </Typography>
+        <ProcessingGroupSummaryText
+          items={items}
+          isProcessingActive={isProcessingActive}
+          isQueuedActive={isQueuedActive}
+          queuePosition={queuePosition}
+          failed={failed}
+          fallbackStartedAtMs={fallbackStartedAtMs}
+          startedAtMs={startedAtMs}
+          completedAtMs={completedAtMs}
+          durationMs={durationMs}
+        />
         {isCollapsible ? (
           <ChevronRightIcon
             data-phi-outer-fold-chevron="true"
@@ -359,7 +413,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
                     key={group.key}
                     item={group.item}
                     settled={settled}
-                    onOpen={(item) => onOpenAgentSession?.(item)}
+                    onOpen={handleOpenAgentSession}
                   />
                 )
               }
@@ -371,9 +425,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
                   <WorkspaceChangesCard
                     key={group.key}
                     item={group.item}
-                    onOpenFile={
-                      onOpenLocalPath ? (path) => onOpenLocalPath(path, 'file') : undefined
-                    }
+                    onOpenFile={handleOpenLocalFile}
                   />
                 )
               }
@@ -382,9 +434,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
                   <PresentedFilesCard
                     key={group.key}
                     item={group.item}
-                    onOpenFile={
-                      onOpenLocalPath ? (path) => onOpenLocalPath(path, 'file') : undefined
-                    }
+                    onOpenFile={handleOpenLocalFile}
                   />
                 )
               }

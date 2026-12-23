@@ -11,7 +11,7 @@ import {
   Popper,
   Typography
 } from '@mui/material'
-import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { WrapperRun } from '../../../../shared/wrapperTypes'
 import { PhiIcons } from '../../icons'
 import { isAgentRunGoneError } from '../../lib/agentExecutionControl'
@@ -36,21 +36,60 @@ function errorText(error: unknown): string {
   return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 }
 
-function elapsedMs(startedAt: string | undefined, nowMs: number): number {
-  const started = startedAt ? Date.parse(startedAt) : Number.NaN
-  return Number.isFinite(started) ? Math.max(0, nowMs - started) : 0
+function elapsedFromMs(startedAtMs: number, nowMs: number): number {
+  return Number.isFinite(startedAtMs) ? Math.max(0, nowMs - startedAtMs) : 0
 }
+
+const AgentRunDetailLine = memo(function AgentRunDetailLine({
+  startedAt,
+  stepCount,
+  currentStep,
+  active,
+  nowMs
+}: {
+  startedAt?: string
+  stepCount: number
+  currentStep?: string
+  active: boolean
+  nowMs?: number
+}): ReactNode {
+  useUiLanguage()
+  const startedAtMs = useMemo(
+    () => (startedAt ? Date.parse(startedAt) : Number.NaN),
+    [startedAt]
+  )
+  const liveNowMs = useWallClockNow(active && nowMs === undefined)
+  const effectiveNowMs = nowMs ?? liveNowMs
+  const detail = [
+    formatAgentDuration(elapsedFromMs(startedAtMs, effectiveNowMs)),
+    chatCopy.stepValue(stepCount),
+    ...(currentStep ? [chatCopy.currentValue(currentStep)] : [])
+  ].join(' · ')
+
+  return (
+    <Typography
+      variant="caption"
+      component="div"
+      noWrap
+      sx={{ color: 'text.secondary', fontFamily: 'var(--font-mono)' }}
+    >
+      {detail}
+    </Typography>
+  )
+})
 
 type AgentRunRowProps = {
   run: AgentRunOverviewEntry
   wrapperRun?: WrapperRun
-  nowMs: number
+  active?: boolean
+  nowMs?: number
   onOpenSession: (id: string) => void
 }
 
-export function AgentRunRow({
+export const AgentRunRow = memo(function AgentRunRow({
   run,
   wrapperRun,
+  active = false,
   nowMs,
   onOpenSession
 }: AgentRunRowProps): ReactNode {
@@ -72,12 +111,6 @@ export function AgentRunRow({
       })
       .finally(() => setStopping(false))
   }
-
-  const detail = [
-    formatAgentDuration(elapsedMs(run.startedAt, nowMs)),
-    chatCopy.stepValue(run.stepCount),
-    ...(run.currentStep ? [chatCopy.currentValue(run.currentStep)] : [])
-  ].join(' · ')
   const wrapperDetail = run.wrapperRunId
     ? [
         `Nextflow：${run.wrapperRunId}`,
@@ -152,14 +185,13 @@ export function AgentRunRow({
                 />
               ) : null}
             </Box>
-            <Typography
-              variant="caption"
-              component="div"
-              noWrap
-              sx={{ color: 'text.secondary', fontFamily: 'var(--font-mono)' }}
-            >
-              {detail}
-            </Typography>
+            <AgentRunDetailLine
+              startedAt={run.startedAt}
+              stepCount={run.stepCount}
+              currentStep={run.currentStep}
+              active={active}
+              nowMs={nowMs}
+            />
             {wrapperDetail ? (
               <Typography
                 variant="caption"
@@ -204,7 +236,7 @@ export function AgentRunRow({
       ) : null}
     </Box>
   )
-}
+})
 
 type AgentRunsOverviewProps = {
   runs: AgentRunOverviewEntry[]
@@ -251,16 +283,21 @@ export function AgentRunsListContent({
 }): ReactNode {
   useUiLanguage()
   const [wrapperRuns, setWrapperRuns] = useState<ReadonlyMap<string, WrapperRun>>(() => new Map())
-  const nowMs = useWallClockNow(open)
-  const wrapperRunIds = useMemo(
-    () => [...new Set(runs.map((run) => run.wrapperRunId).filter((id): id is string => !!id))],
-    [runs]
-  )
+  // Key polling by the actual set of wrapper run IDs (not the `runs` array identity) so step
+  // updates do not tear down and immediately re-fire IPC polling on every subagent tool call.
+  const wrapperRunIdsKey = useMemo(() => {
+    const ids = new Set<string>()
+    for (const run of runs) {
+      if (run.wrapperRunId) ids.add(run.wrapperRunId)
+    }
+    return [...ids].join('\0')
+  }, [runs])
 
   useEffect(() => {
-    if (wrapperRunIds.length === 0) {
+    if (!open || !wrapperRunIdsKey) {
       return undefined
     }
+    const wrapperRunIds = wrapperRunIdsKey.split('\0')
 
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -293,7 +330,7 @@ export function AgentRunsListContent({
       cancelled = true
       if (timer) clearTimeout(timer)
     }
-  }, [wrapperRunIds])
+  }, [open, wrapperRunIdsKey])
 
   return (
     <Box sx={{ p: 0.75, textAlign: 'left' }}>
@@ -303,7 +340,7 @@ export function AgentRunsListContent({
             key={run.id}
             run={run}
             wrapperRun={run.wrapperRunId ? wrapperRuns.get(run.wrapperRunId) : undefined}
-            nowMs={nowMs}
+            active={open}
             onOpenSession={onOpenSession}
           />
         ))}
@@ -339,12 +376,20 @@ function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): Rea
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [open, resetHover])
 
-  if (runs.length === 0) return null
-
-  const close = (): void => {
+  const close = useCallback((): void => {
     setPinned(false)
     resetHover()
-  }
+  }, [resetHover])
+
+  const handleOpenFromList = useCallback(
+    (id: string): void => {
+      close()
+      onOpenSession(id)
+    },
+    [close, onOpenSession]
+  )
+
+  if (runs.length === 0) return null
 
   return (
     <ClickAwayListener onClickAway={close}>
@@ -411,14 +456,7 @@ function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): Rea
               overflowY: 'auto'
             }}
           >
-            <AgentRunsListContent
-              runs={runs}
-              open={open}
-              onOpenSession={(id) => {
-                close()
-                onOpenSession(id)
-              }}
-            />
+            <AgentRunsListContent runs={runs} open={open} onOpenSession={handleOpenFromList} />
           </Paper>
         </Popper>
       </Box>

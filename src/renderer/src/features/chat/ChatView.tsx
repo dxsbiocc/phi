@@ -405,6 +405,30 @@ function ChatView({
     },
     [onRetryUserMessage]
   )
+  const handleStopGeneration = useCallback((): void => {
+    void onStopGeneration()
+  }, [onStopGeneration])
+  const messageListQueuedRun = useMemo(
+    () => (isQueued ? { position: queuePosition } : null),
+    [isQueued, queuePosition]
+  )
+  const olderKernelSession = useMemo(
+    () =>
+      contextUsageTarget?.phiSessionId
+        ? {
+            sessionId: contextUsageTarget.phiSessionId,
+            sessionPath: contextUsageTarget.sessionPath,
+            sessionTitle,
+            onResumePrompt: onResumeOlderKernelPrompt
+          }
+        : undefined,
+    [
+      contextUsageTarget?.phiSessionId,
+      contextUsageTarget?.sessionPath,
+      sessionTitle,
+      onResumeOlderKernelPrompt
+    ]
+  )
   const handleChatSubmit = onChatSubmit
 
   return (
@@ -439,7 +463,7 @@ function ChatView({
               historyPaging={historyPaging}
               historyPrependRevision={historyPrependRevision}
               isGenerating={isGenerating}
-              queuedRun={isQueued ? { position: queuePosition } : null}
+              queuedRun={messageListQueuedRun}
               awaitingUser={Boolean(pendingApproval) || Boolean(pendingUserInteraction)}
               currentRunStartedAt={currentRunStartedAt}
               onGoSettings={onGoSettings}
@@ -452,16 +476,7 @@ function ChatView({
               onRetryUserMessage={retryUserMessage}
               onForkUserMessage={onForkUserMessage}
               cwd={cwd}
-              olderKernelSession={
-                contextUsageTarget?.phiSessionId
-                  ? {
-                      sessionId: contextUsageTarget.phiSessionId,
-                      sessionPath: contextUsageTarget.sessionPath,
-                      sessionTitle,
-                      onResumePrompt: onResumeOlderKernelPrompt
-                    }
-                  : undefined
-              }
+              olderKernelSession={olderKernelSession}
               openPlanReviewId={
                 pendingUserInteraction?.planReview ? pendingUserInteraction.requestId : null
               }
@@ -588,9 +603,7 @@ function ChatView({
               fileDropTarget
               sendDisabled={!canSend || (!input.trim() && images.length === 0)}
               showStop={showStopControl ?? (isGenerating || contextCompacting)}
-              onStop={() => {
-                void onStopGeneration()
-              }}
+              onStop={handleStopGeneration}
               permissionMode={permissionMode}
               onSelectPermissionMode={onSelectPermissionMode}
               disablePermissionModeSelect={disablePermissionModeSelect}

@@ -100,47 +100,49 @@ function aggregateStat(items: ToolCallItem[]): { added: number; removed: number 
 
 function summarize(items: ToolCallItem[]): string {
   const status = summarizeStatus(items)
-  const nonFileReadItems = items.filter(
-    (item) => !FILE_TOOLS.has(item.toolName) && item.toolName !== 'read'
-  )
-  const pythonItems = nonFileReadItems.filter(
-    (item) => toolActionKind(item.toolName, item.argsPreview, item.argsJson) === 'python'
-  )
-  const notebookItems = nonFileReadItems.filter(
-    (item) => toolActionKind(item.toolName, item.argsPreview, item.argsJson) === 'notebook'
-  )
-  const commandItems = nonFileReadItems.filter((item) => {
+  let pythonCount = 0
+  let notebookCount = 0
+  let commandCount = 0
+  const editedFileSet = new Set<string>()
+  const readFileSet = new Set<string>()
+
+  // Single pass over items: classify each non-file item with toolActionKind at most once.
+  for (const item of items) {
+    if (FILE_TOOLS.has(item.toolName)) {
+      editedFileSet.add(basename(item.argsPreview))
+      continue
+    }
+    if (item.toolName === 'read') {
+      // Not deduped against editedFileSet here: a file that was both read and edited
+      // should still trigger the "read and edited" verb clause below, matching it
+      // once in the joined file list rather than silently losing the "read" verb.
+      readFileSet.add(basename(item.argsPreview))
+      continue
+    }
     const action = toolActionKind(item.toolName, item.argsPreview, item.argsJson)
-    return action !== 'python' && action !== 'notebook'
-  })
-  const editedFiles = uniqueInOrder(
-    items.filter((item) => FILE_TOOLS.has(item.toolName)).map((item) => basename(item.argsPreview))
-  )
-  // Not deduped against editedFiles here: a file that was both read and edited
-  // should still trigger the "read and edited" verb clause below, matching it
-  // once in the joined file list rather than silently losing the "read" verb.
-  const readFiles = uniqueInOrder(
-    items.filter((item) => item.toolName === 'read').map((item) => basename(item.argsPreview))
-  )
+    if (action === 'python') pythonCount += 1
+    else if (action === 'notebook') notebookCount += 1
+    else commandCount += 1
+  }
 
   const clauses: string[] = []
-  if (pythonItems.length > 0) {
-    clauses.push(pythonPhrase(pythonItems.length, status))
+  if (pythonCount > 0) {
+    clauses.push(pythonPhrase(pythonCount, status))
   }
-  if (notebookItems.length > 0) {
-    clauses.push(notebookPhrase(notebookItems.length, status))
+  if (notebookCount > 0) {
+    clauses.push(notebookPhrase(notebookCount, status))
   }
-  if (commandItems.length > 0) {
-    clauses.push(commandPhrase(commandItems.length, status))
+  if (commandCount > 0) {
+    clauses.push(commandPhrase(commandCount, status))
   }
-  if (readFiles.length > 0 && editedFiles.length > 0) {
+  if (readFileSet.size > 0 && editedFileSet.size > 0) {
     clauses.push(
-      fileToolPhrase('read-edit', joinFiles(uniqueInOrder([...readFiles, ...editedFiles])), status)
+      fileToolPhrase('read-edit', joinFiles(uniqueInOrder([...readFileSet, ...editedFileSet])), status)
     )
-  } else if (editedFiles.length > 0) {
-    clauses.push(fileToolPhrase('edit', joinFiles(editedFiles), status))
-  } else if (readFiles.length > 0) {
-    clauses.push(fileToolPhrase('read', joinFiles(readFiles), status))
+  } else if (editedFileSet.size > 0) {
+    clauses.push(fileToolPhrase('edit', joinFiles([...editedFileSet]), status))
+  } else if (readFileSet.size > 0) {
+    clauses.push(fileToolPhrase('read', joinFiles([...readFileSet]), status))
   }
 
   const headline =
@@ -178,7 +180,7 @@ function ToolGroupCard({
   onJumpToNotebookCell,
   onContentResize
 }: ToolGroupCardProps): ReactNode {
-  useUiLanguage()
+  const uiLanguage = useUiLanguage()
   const firstId = items[0]?.id
   const persistKey = firstId ? `tool-group:${firstId}` : undefined
   const [expanded, setExpanded] = usePersistedExpanded(persistKey, false)
@@ -187,7 +189,8 @@ function ToolGroupCard({
     setExpanded((value) => !value)
     notifyContentResize()
   }
-  const headline = summarize(items)
+  const headline = useMemo(() => { void uiLanguage; return summarize(items) }, [items, uiLanguage])
+  const toolNamesAttr = useMemo(() => items.map((item) => item.toolName).join(','), [items])
   const stat = useMemo(() => aggregateStat(items), [items])
   const indicatorStatus = useMemo(() => groupIndicatorStatus(items), [items])
 
@@ -195,7 +198,7 @@ function ToolGroupCard({
     <Box sx={{ alignSelf: 'stretch', minWidth: 0 }}>
       <Box
         data-testid="gui-e2e-tool-call"
-        data-phi-tool-call-name={items.map((item) => item.toolName).join(',')}
+        data-phi-tool-call-name={toolNamesAttr}
         data-phi-tool-call-status={indicatorStatus ?? 'mixed'}
         role="button"
         tabIndex={0}

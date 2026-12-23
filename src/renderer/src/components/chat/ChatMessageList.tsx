@@ -207,13 +207,14 @@ const ChatMessageList = memo(function ChatMessageList({
   const rowHeightFrameRef = useRef<number | null>(null)
   const scrollResetKeyRef = useRef(scrollResetKey)
   const seenScrollResetKeyRef = useRef(scrollResetKey)
+  const handleDisableStickToBottom = useCallback((): void => {
+    stickToBottomRef.current = false
+    setIsStuckToBottom(false)
+  }, [])
   const highlightedGroupKey = useSearchJumpScroll({
     scrollContainer,
     projection,
-    onDisableStickToBottom: () => {
-      stickToBottomRef.current = false
-      setIsStuckToBottom(false)
-    },
+    onDisableStickToBottom: handleDisableStickToBottom,
     historyPaging
   })
 
@@ -906,17 +907,20 @@ const ChatMessageList = memo(function ChatMessageList({
             <Box aria-hidden="true" sx={{ height: virtualCells.beforeHeight }} />
           )}
           <ExpandedStateProvider scopeKey={scrollResetKey} store={tabViewStateStore}>
-            {virtualCells.items.map(({ item, index }) => (
-              <ChatVirtualRowShell
-                key={item.id}
-                group={projectedRenderGroupAt(projection, index)}
-                index={index}
-                uiLanguage={uiLanguage}
-                highlighted={highlightedGroupKey === projectedRenderGroupAt(projection, index).key}
-                onMeasure={measureVirtualRow}
-                renderGroup={renderGroup}
-              />
-            ))}
+            {virtualCells.items.map(({ item, index }) => {
+              const group = projectedRenderGroupAt(projection, index)
+              return (
+                <ChatVirtualRowShell
+                  key={item.id}
+                  group={group}
+                  index={index}
+                  uiLanguage={uiLanguage}
+                  highlighted={highlightedGroupKey === group.key}
+                  onMeasure={measureVirtualRow}
+                  renderGroup={renderGroup}
+                />
+              )
+            })}
           </ExpandedStateProvider>
           {virtualCells.afterHeight > 0 && (
             <Box aria-hidden="true" sx={{ height: virtualCells.afterHeight }} />

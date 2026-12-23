@@ -47,7 +47,14 @@ function currentStepName(item: AgentExecutionItem): string | undefined {
 const WRAPPER_RUN_ID_PATTERN = /\bwrun_[A-Za-z0-9_-]+\b/g
 
 function lastWrapperRunIdInText(text: string): string | undefined {
-  return [...text.matchAll(WRAPPER_RUN_ID_PATTERN)].at(-1)?.[0]
+  if (!text || !text.includes('wrun_')) return undefined
+  WRAPPER_RUN_ID_PATTERN.lastIndex = 0
+  let last: string | undefined
+  let match: RegExpExecArray | null
+  while ((match = WRAPPER_RUN_ID_PATTERN.exec(text)) !== null) {
+    last = match[0]
+  }
+  return last
 }
 
 function latestWrapperRunId(item: AgentExecutionItem): string | undefined {

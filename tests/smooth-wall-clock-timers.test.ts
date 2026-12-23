@@ -581,3 +581,48 @@ test('SubagentSessionView and AgentExecutionCard isolate 1Hz elapsed ticks from 
     'AgentExecutionCard must delegate 1Hz elapsed ticks to its leaf component'
   )
 })
+
+test('ChatProcessingGroup, AgentRunsOverview, and ConnectorJobDetailDialog isolate 1Hz ticks to leaf components', () => {
+  const processingGroup = readFileSync(
+    resolve('src/renderer/src/components/chat/ChatProcessingGroup.tsx'),
+    'utf8'
+  )
+  const processingParentBody = processingGroup.slice(
+    processingGroup.indexOf('export const ChatProcessingGroup')
+  )
+  assert.doesNotMatch(
+    processingParentBody,
+    /\buseWallClockNow\s*\(/,
+    'ChatProcessingGroup must delegate 1Hz elapsed ticks to ProcessingGroupSummaryText'
+  )
+  assert.match(processingGroup, /const ProcessingGroupSummaryText = memo\(/)
+
+  const agentRunsOverview = readFileSync(
+    resolve('src/renderer/src/components/chat/AgentRunsOverview.tsx'),
+    'utf8'
+  )
+  const listContentBody = agentRunsOverview.slice(
+    agentRunsOverview.indexOf('export function AgentRunsListContent')
+  )
+  assert.doesNotMatch(
+    listContentBody,
+    /\buseWallClockNow\s*\(/,
+    'AgentRunsListContent must delegate 1Hz elapsed ticks to AgentRunDetailLine'
+  )
+  assert.match(agentRunsOverview, /const AgentRunDetailLine = memo\(/)
+  assert.match(agentRunsOverview, /\[open,\s*wrapperRunIdsKey\]/)
+
+  const connectorDialog = readFileSync(
+    resolve('src/renderer/src/features/jobs/components/ConnectorJobDetailDialog.tsx'),
+    'utf8'
+  )
+  const dialogBody = connectorDialog.slice(
+    connectorDialog.indexOf('export function ConnectorJobDetailDialog')
+  )
+  assert.doesNotMatch(
+    dialogBody,
+    /\buseWallClockNow\s*\(/,
+    'ConnectorJobDetailDialog must delegate 1Hz elapsed ticks to ConnectorJobDurationField'
+  )
+  assert.match(connectorDialog, /const ConnectorJobDurationField = memo\(/)
+})

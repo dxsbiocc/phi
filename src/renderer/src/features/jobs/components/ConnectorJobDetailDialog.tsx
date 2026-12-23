@@ -3,7 +3,7 @@ import { resourceUi } from '../../../lib/resourceUi'
 import { useWallClockNow } from '../../../lib/wallClockTicker'
 import { connectorJobCopy } from '../lib/connectorJobCopy'
 import { Button, Dialog, DialogActions, DialogContent, DialogTitle, Stack } from '@mui/material'
-import { useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 
 import type { McpConnectorSetupProgress } from '../../../../../shared/mcpConnectorCatalog'
 import {
@@ -21,7 +21,8 @@ import { JobDetailField as DetailField } from './JobDetailField'
 
 type DetailContentProps = {
   setup: McpConnectorSetupProgress
-  nowMs: number
+  nowMs?: number
+  liveTick?: boolean
   copied: boolean
   retrying?: boolean
   onCopy: () => void
@@ -32,10 +33,30 @@ type DetailContentProps = {
   onOpenSetupTerminal?: (command: string) => void
 }
 
+const ConnectorJobDurationField = memo(function ConnectorJobDurationField({
+  setup,
+  nowMs,
+  liveTick = false
+}: {
+  setup: McpConnectorSetupProgress
+  nowMs?: number
+  liveTick?: boolean
+}): React.JSX.Element {
+  useUiLanguage()
+  const liveNowMs = useWallClockNow(liveTick && setup.phase === 'starting' && nowMs === undefined)
+  return (
+    <DetailField
+      label={connectorJobCopy.duration}
+      value={connectorJobDuration(setup, nowMs ?? liveNowMs)}
+    />
+  )
+})
+
 /** The connector's fields and setup guide, without dialog chrome; also used in the jobs panel. */
 export function ConnectorJobDetailBody({
   setup,
   nowMs,
+  liveTick = false,
   retrying = false,
   onRetry,
   onOpenSetupAgent = () => undefined,
@@ -45,6 +66,7 @@ export function ConnectorJobDetailBody({
   DetailContentProps,
   | 'setup'
   | 'nowMs'
+  | 'liveTick'
   | 'retrying'
   | 'onRetry'
   | 'onOpenSetupAgent'
@@ -59,7 +81,7 @@ export function ConnectorJobDetailBody({
       <DetailField label={connectorJobCopy.command} value={setup.summary ?? setup.id} mono />
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
         <DetailField label={connectorJobCopy.startedAt} value={connectorJobStartedAtLabel(setup)} />
-        <DetailField label={connectorJobCopy.duration} value={connectorJobDuration(setup, nowMs)} />
+        <ConnectorJobDurationField setup={setup} nowMs={nowMs} liveTick={liveTick} />
       </Stack>
       <DetailField
         label={connectorJobCopy.error}
@@ -92,6 +114,7 @@ export function ConnectorJobDetailBody({
 export function ConnectorJobDetailContent({
   setup,
   nowMs,
+  liveTick = false,
   copied,
   retrying = false,
   onCopy,
@@ -109,6 +132,7 @@ export function ConnectorJobDetailContent({
         <ConnectorJobDetailBody
           setup={setup}
           nowMs={nowMs}
+          liveTick={liveTick}
           retrying={retrying}
           onRetry={onRetry}
           onOpenSetupAgent={onOpenSetupAgent}
@@ -153,21 +177,32 @@ export function ConnectorJobDetailDialog({
   onOpenSetupTerminal?: (command: string) => void
 }): React.JSX.Element {
   useUiLanguage()
-  const liveNowMs = useWallClockNow(open && setup.phase === 'starting' && nowMs === undefined)
   const [copied, setCopied] = useState(false)
-  const displayNowMs = nowMs ?? liveNowMs
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    },
+    []
+  )
 
   const copyDetails = async (): Promise<void> => {
-    await navigator.clipboard.writeText(buildConnectorJobDetailText(setup, displayNowMs))
+    await navigator.clipboard.writeText(buildConnectorJobDetailText(setup, nowMs ?? Date.now()))
     setCopied(true)
-    window.setTimeout(() => setCopied(false), 1200)
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null
+      setCopied(false)
+    }, 1200)
   }
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
       <ConnectorJobDetailContent
         setup={setup}
-        nowMs={displayNowMs}
+        nowMs={nowMs}
+        liveTick={open}
         copied={copied}
         retrying={retrying}
         onCopy={() => void copyDetails().catch(() => undefined)}

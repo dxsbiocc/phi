@@ -83,7 +83,7 @@ function ToolCallCard({
   onJumpToNotebookCell,
   onContentResize
 }: ToolCallCardProps): React.JSX.Element {
-  useUiLanguage()
+  const uiLanguage = useUiLanguage()
   const [ownExpanded, setOwnExpanded] = usePersistedExpanded(`tool:${item.id}`, false)
   const expanded = controlledExpanded ?? ownExpanded
   const stat = useMemo(() => (item.output ? diffStat(item.output) : null), [item.output])
@@ -93,11 +93,18 @@ function ToolCallCard({
     onExpandedChange?.(!expanded)
     notifyContentResize()
   }
-  const action = toolActionKind(item.toolName, item.argsPreview, item.argsJson)
-  const headline =
-    webToolSummary(item.toolName, item.argsJson)?.headline ?? foldedToolHeadline(item, action)
+  const { action, headline, jumpTarget } = useMemo(() => {
+    void uiLanguage
+    const resolvedAction = toolActionKind(item.toolName, item.argsPreview, item.argsJson)
+    return {
+      action: resolvedAction,
+      headline:
+        webToolSummary(item.toolName, item.argsJson)?.headline ??
+        foldedToolHeadline(item, resolvedAction),
+      jumpTarget: notebookJumpTarget(item.notebook)
+    }
+  }, [item, uiLanguage])
   const showToolName = action !== 'command' && action !== 'python' && action !== 'notebook'
-  const jumpTarget = notebookJumpTarget(item.notebook)
 
   return (
     <Box sx={{ alignSelf: 'stretch', minWidth: 0 }}>
