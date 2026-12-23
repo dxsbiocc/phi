@@ -202,6 +202,14 @@ describe('End-to-end SQLite FTS5 SearchService, IPC, and session-store hooks', (
         assert.equal(updatedTitleRes.hits.length, 1)
         assert.equal(updatedTitleRes.hits[0].sessionId, s2.sessionId)
 
+        // 4b. title_only must NOT match a session solely via its project name
+        const titleOnlyProjectLeak = (await queryHandler(null, {
+          query: 'b-9-4',
+          scope: 'title_only',
+          requestId: 40
+        })) as SearchSessionsResponse
+        assert.equal(titleOnlyProjectLeak.hits.length, 0)
+
         // 5. Deletion removes session from index
         deletePhiSession(s2.sessionId)
         const afterDeleteRes = (await queryHandler(null, {

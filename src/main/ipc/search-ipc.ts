@@ -114,7 +114,7 @@ export function registerSearchIpc(options: SearchIpcOptions): SearchService {
       const currentCwd = options.getCurrentCwd?.() ?? ''
       const allowRoots = localFileAllowRoots({
         agentDir: getAgentDir(),
-        sessionCwd: currentCwd || request.workingDirectory,
+        sessionCwd: currentCwd,
         projectRoots: listLocalProjectAllowRoots()
       })
       if (!isLocalFilePathAllowedByRoots(request.workingDirectory, allowRoots)) {

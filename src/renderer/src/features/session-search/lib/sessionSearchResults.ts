@@ -21,16 +21,16 @@ export function buildSessionSearchResults(
   limit: number
 ): SessionSearchResult[] {
   const normalizedQuery = normalizeSessionQuery(query)
-  const results: SessionSearchResult[] = []
+  const results: Array<SessionSearchResult & { time: number }> = []
   const seenPaths = new Set<string>()
 
   const append = (session: SessionSummary, projectName: string | null): void => {
     if (seenPaths.has(session.path)) return
     seenPaths.add(session.path)
-    results.push({ session, projectName })
+    results.push({ session, projectName, time: activityTime(session) })
   }
 
-  for (const session of filterSessionSummaries([...ordinarySessions], normalizedQuery)) {
+  for (const session of filterSessionSummaries(ordinarySessions, normalizedQuery)) {
     append(session, null)
   }
   for (const project of projects) {
@@ -43,5 +43,6 @@ export function buildSessionSearchResults(
     }
   }
 
-  return results.sort((a, b) => activityTime(b.session) - activityTime(a.session)).slice(0, limit)
+  results.sort((a, b) => b.time - a.time)
+  return results.slice(0, limit).map(({ session, projectName }) => ({ session, projectName }))
 }

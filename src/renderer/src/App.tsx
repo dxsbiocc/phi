@@ -4056,6 +4056,12 @@ function App(): React.JSX.Element {
       setWorkspaceSidebarMode
     ]
   )
+  const onCloseSessionSearch = useCallback((): void => {
+    setSessionSearchOpenWithBrowserGate(false)
+  }, [setSessionSearchOpenWithBrowserGate])
+  const onOpenSettingsFromSearch = useCallback((): void => {
+    openSettings()
+  }, [openSettings])
 
   const startPlaceholderProjectSession = (): void => {
     const [project] = orderProjectsForSessionSelection(
@@ -5277,7 +5283,7 @@ function App(): React.JSX.Element {
         {isSessionSearchOpen && (
           <Suspense fallback={null}>
             <SessionSearchPanel
-              onClose={() => setSessionSearchOpenWithBrowserGate(false)}
+              onClose={onCloseSessionSearch}
               sessions={sessions}
               projects={projects}
               activeProjectId={activeProjectId}
@@ -5287,7 +5293,7 @@ function App(): React.JSX.Element {
               onSelectProject={onSelectProjectFromSearch}
               onOpenWorkspaceFile={onOpenWorkspaceFileFromSidebar}
               onNewConversation={onNewChatFromSidebar}
-              onOpenSettings={() => openSettings()}
+              onOpenSettings={onOpenSettingsFromSearch}
             />
           </Suspense>
         )}
