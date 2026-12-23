@@ -1,34 +1,41 @@
 import {
-  A2UI_MAX_FALLBACK_TEXT_LENGTH,
-  A2UI_MAX_USER_INPUT_LENGTH,
-  type A2UIButtonNode,
-  type A2UICheckboxGroupNode,
-  type A2UIDataModel,
-  type A2UIDataValue,
-  type A2UIInteractionResult,
-  type A2UINode,
-  type A2UIReceiptEntry,
-  type A2UISelectableTableNode,
-  type A2UISelectNode,
-  type A2UISelectOption,
-  type A2UISurfacePayload,
-  type A2UITextFieldNode
-} from './a2ui-guards'
+  evaluateCompiledChain,
+  getAtA2UISegments,
+  getCompiledA2UIRootPlan,
+  setMutableA2UISegments,
+  type CompiledA2UIRootPlan,
+  type CompiledBoundControl,
+  type CompiledButtonDescriptor,
+  type EnclosingA2UITabRef
+} from './a2ui-compiled-plan'
 import {
   buildInitialA2UIDataModel,
   canonicalizeA2UIZero,
-  mergeSubmittedA2UIModelOverDefaults,
   parseExplicitA2UINumericInput,
   sanitizeA2UISliderValue,
   sanitizeAllowedA2UIStringList,
   sanitizeSelectA2UIValue
 } from './a2ui-defaults'
 import {
-  evaluateA2UIVisibleWhenRule,
-  getA2UIValueAtPath,
-  resolveVisibleA2UIDataModel,
-  setA2UIValueAtPath
-} from './a2ui-visibility'
+  A2UI_MAX_USER_INPUT_LENGTH,
+  isSafeA2UIDecimalString,
+  type A2UIButtonNode,
+  type A2UIDataModel,
+  type A2UIDataValue,
+  type A2UINode,
+  type A2UIReceiptEntry,
+  type A2UISurfacePayload,
+  type A2UITextFieldNode
+} from './a2ui-guards'
+import {
+  cleanA2UIInputText,
+  formatCompiledReceiptValue,
+  isBlankA2UIString,
+  validateAndNormalizeCompiledControl,
+  verifyAndCanonicalizeA2UIHostSubmission,
+  type A2UIHostVerifiedSubmission
+} from './a2ui-host-verification'
+import { evaluateA2UIVisibleWhenRule, resolveVisibleA2UIDataModel } from './a2ui-visibility'
 
 export {
   buildInitialA2UIDataModel,
@@ -36,7 +43,9 @@ export {
   parseExplicitA2UINumericInput,
   sanitizeA2UISliderValue,
   sanitizeAllowedA2UIStringList,
-  sanitizeSelectA2UIValue
+  sanitizeSelectA2UIValue,
+  verifyAndCanonicalizeA2UIHostSubmission,
+  type A2UIHostVerifiedSubmission
 }
 
 export type A2UIFieldError =
@@ -61,155 +70,150 @@ export type A2UIFooterSubmitState = {
   targetButton?: A2UIButtonNode
 }
 
-export type A2UIHostVerifiedSubmission =
-  | { status: 'cancelled' }
-  | { status: 'invalid'; reason: string }
-  | { status: 'fallback'; actionId: 'fallback_submit'; fallbackText: string }
-  | {
-      status: 'submitted'
-      actionId: string
-      actionLabel?: string
-      dataModel: A2UIDataModel
-      entries: A2UIReceiptEntry[]
-      fallbackText?: string
-    }
+function validateNumberBounds(
+  node: A2UITextFieldNode,
+  num: number | null
+): A2UIFieldError | undefined {
+  if (num === null) return { code: 'invalid_number' }
+  if (node.min !== undefined && num < node.min) return { code: 'min', min: node.min }
+  if (node.max !== undefined && num > node.max) return { code: 'max', max: node.max }
+  return undefined
+}
 
 function validateTextFieldValue(node: A2UITextFieldNode, raw: unknown): A2UIFieldError | undefined {
-  const rawStr = raw === undefined || raw === null ? '' : String(raw).replace(/\0/gu, '')
+  if (node.inputType === 'number') {
+    if (typeof raw === 'number') {
+      return validateNumberBounds(node, Number.isFinite(raw) ? canonicalizeA2UIZero(raw) : null)
+    }
+    if (
+      typeof raw === 'string' &&
+      raw.length <= A2UI_MAX_USER_INPUT_LENGTH &&
+      isSafeA2UIDecimalString(raw)
+    ) {
+      const parsed = Number(raw)
+      return validateNumberBounds(
+        node,
+        Number.isFinite(parsed) ? canonicalizeA2UIZero(parsed) : null
+      )
+    }
+  }
+  const rawStr = cleanA2UIInputText(raw)
   if (rawStr.length > A2UI_MAX_USER_INPUT_LENGTH) {
     return { code: 'max_length', max: A2UI_MAX_USER_INPUT_LENGTH }
   }
-  if (rawStr.trim().length === 0) return node.required ? { code: 'required' } : undefined
+  if (isBlankA2UIString(rawStr)) return node.required ? { code: 'required' } : undefined
   if (node.inputType === 'number') {
-    const num = parseExplicitA2UINumericInput(rawStr)
-    if (num === null) return { code: 'invalid_number' }
-    if (node.min !== undefined && num < node.min) return { code: 'min', min: node.min }
-    if (node.max !== undefined && num > node.max) return { code: 'max', max: node.max }
+    return validateNumberBounds(node, parseExplicitA2UINumericInput(rawStr))
   }
   return undefined
 }
 
-function validateSelectNodeValue(node: A2UISelectNode, raw: unknown): A2UIFieldError | undefined {
-  const isValidOption =
-    typeof raw === 'string' && raw.length > 0 && node.options.some((opt) => opt.value === raw)
-  return node.required && !isValidOption ? { code: 'required' } : undefined
-}
-
-function validateCheckboxGroupValue(
-  node: A2UICheckboxGroupNode,
+function validateSelectableTableControl(
+  node: Extract<A2UINode, { type: 'SelectableTable' }>,
+  allowedSet: ReadonlySet<string>,
   raw: unknown
 ): A2UIFieldError | undefined {
-  const validItems = sanitizeAllowedA2UIStringList(raw, new Set(node.options.map((o) => o.value)))
-  return node.required && validItems.length === 0 ? { code: 'required' } : undefined
-}
-
-function validateSelectableTableValue(
-  node: A2UISelectableTableNode,
-  raw: unknown
-): A2UIFieldError | undefined {
-  const validItems = sanitizeAllowedA2UIStringList(raw, new Set(node.rows.map((r) => r.id)))
-  if (node.required && validItems.length === 0) return { code: 'required' }
-  if (node.maxSelect !== undefined && validItems.length > node.maxSelect) {
+  if (!node.required && node.maxSelect === undefined) return undefined
+  const cap = node.maxSelect !== undefined ? node.maxSelect + 1 : undefined
+  const valid = sanitizeAllowedA2UIStringList(raw, allowedSet, cap)
+  if (node.required && valid.length === 0) return { code: 'required' }
+  if (node.maxSelect !== undefined && valid.length > node.maxSelect) {
     return { code: 'max_select', max: node.maxSelect }
   }
   return undefined
 }
 
-function validateInputNode(node: A2UINode, model: A2UIDataModel): A2UIFieldError | undefined {
-  if (!('bindPath' in node)) return undefined
-  const raw = getA2UIValueAtPath(model, node.bindPath)
+export function validateCompiledA2UIControl(
+  ctrl: CompiledBoundControl,
+  raw: unknown
+): A2UIFieldError | undefined {
+  const { node } = ctrl
   switch (node.type) {
     case 'TextField':
       return validateTextFieldValue(node, raw)
     case 'Select':
-      return validateSelectNodeValue(node, raw)
+      return node.required &&
+        !(typeof raw === 'string' && raw.length > 0 && ctrl.allowedSet!.has(raw))
+        ? { code: 'required' }
+        : undefined
     case 'CheckboxGroup':
-      return validateCheckboxGroupValue(node, raw)
+      return node.required && sanitizeAllowedA2UIStringList(raw, ctrl.allowedSet!, 1).length === 0
+        ? { code: 'required' }
+        : undefined
     case 'SelectableTable':
-      return validateSelectableTableValue(node, raw)
+      return validateSelectableTableControl(node, ctrl.allowedSet!, raw)
     default:
       return undefined
   }
 }
 
-type EnclosingTabRef = { tabsPathKey: string; tabId: string }
-type WalkAncestors = { tabs: readonly EnclosingTabRef[]; sections: readonly string[] }
-type VisibleWalkCtx = {
-  effectiveModel: A2UIDataModel
-  onVisibleNode: (n: A2UINode, anc: WalkAncestors) => void
+export function a2uiFieldErrorsEqual(
+  left: A2UIFieldError | undefined,
+  right: A2UIFieldError | undefined
+): boolean {
+  if (left === right) return true
+  if (!left || !right || left.code !== right.code) return false
+  if ('min' in left && 'min' in right) return left.min === right.min
+  if ('max' in left && 'max' in right) return left.max === right.max
+  return true
 }
 
-function walkVisibleNodes(
-  node: A2UINode,
-  nodeKey: string,
-  ancestors: WalkAncestors,
-  ctx: VisibleWalkCtx
-): void {
-  if (!evaluateA2UIVisibleWhenRule(node.visibleWhen, ctx.effectiveModel)) return
-  ctx.onVisibleNode(node, ancestors)
-  if (node.type === 'Stack') {
-    node.children.forEach((child, idx) =>
-      walkVisibleNodes(child, `${nodeKey}.${idx}`, ancestors, ctx)
-    )
-  } else if (node.type === 'Section') {
-    const nextAnc: WalkAncestors = node.collapsible
-      ? { ...ancestors, sections: [...ancestors.sections, nodeKey] }
-      : ancestors
-    node.children.forEach((child, idx) =>
-      walkVisibleNodes(child, `${nodeKey}.${idx}`, nextAnc, ctx)
-    )
-  } else if (node.type === 'Tabs') {
-    node.items.forEach((tab) => {
-      const nextAnc: WalkAncestors = {
-        ...ancestors,
-        tabs: [...ancestors.tabs, { tabsPathKey: nodeKey, tabId: tab.id }]
-      }
-      tab.children.forEach((child, idx) =>
-        walkVisibleNodes(child, `${nodeKey}.${tab.id}.${idx}`, nextAnc, ctx)
-      )
-    })
+function buildInvalidValidationOutcome(
+  errorsByPath: Record<string, A2UIFieldError>,
+  firstInvalidCtrl: CompiledBoundControl | undefined,
+  invalidSectionKeys: ReadonlySet<string> | undefined
+): A2UIValidationOutcome {
+  const firstInvalidTabs = firstInvalidCtrl?.enclosingTabsRecord
+  const leafTab: EnclosingA2UITabRef | undefined = firstInvalidCtrl?.leafTab
+  const firstInvalidSections = invalidSectionKeys
+    ? Object.fromEntries([...invalidSectionKeys].map((k) => [k, true]))
+    : undefined
+  return {
+    valid: false,
+    errorsByPath,
+    ...(leafTab ? { firstInvalidTab: leafTab } : {}),
+    ...(firstInvalidTabs ? { firstInvalidTabs } : {}),
+    ...(firstInvalidSections ? { firstInvalidSections } : {})
   }
+}
+
+export function validateVisibleA2UISurfaceWithEffectiveModel(
+  plan: CompiledA2UIRootPlan,
+  effectiveModel: A2UIDataModel
+): A2UIValidationOutcome {
+  const errorsByPath: Record<string, A2UIFieldError> = {}
+  let firstInvalidCtrl: CompiledBoundControl | undefined
+  let invalidSectionKeys: Set<string> | undefined
+  let errorCount = 0
+
+  for (let idx = 0; idx < plan.controls.length; idx += 1) {
+    const ctrl = plan.controls[idx]!
+    const isVisible =
+      ctrl.visibilityChain.length === 0 ||
+      evaluateCompiledChain(ctrl.visibilityChain, effectiveModel)
+    if (!isVisible) continue
+    const err = validateCompiledA2UIControl(ctrl, getAtA2UISegments(effectiveModel, ctrl.segments))
+    if (!err) continue
+    errorsByPath[ctrl.bindPath] = err
+    errorCount += 1
+    if (!firstInvalidCtrl && ctrl.enclosingTabChain.length > 0) firstInvalidCtrl = ctrl
+    for (const secKey of ctrl.enclosingCollapsibleSections) {
+      invalidSectionKeys ??= new Set<string>()
+      invalidSectionKeys.add(secKey)
+    }
+  }
+  return errorCount === 0
+    ? { valid: true, errorsByPath }
+    : buildInvalidValidationOutcome(errorsByPath, firstInvalidCtrl, invalidSectionKeys)
 }
 
 export function validateVisibleA2UISurface(
   surface: A2UISurfacePayload,
   model: A2UIDataModel
 ): A2UIValidationOutcome {
+  const plan = getCompiledA2UIRootPlan(surface.root)
   const effectiveModel = resolveVisibleA2UIDataModel(surface.root, model)
-  const errorsByPath: Record<string, A2UIFieldError> = {}
-  let firstInvalidTabChain: readonly EnclosingTabRef[] | undefined
-  const invalidSectionKeys = new Set<string>()
-  walkVisibleNodes(
-    surface.root,
-    'root',
-    { tabs: [], sections: [] },
-    {
-      effectiveModel,
-      onVisibleNode: (node, { tabs, sections }) => {
-        if (!('bindPath' in node)) return
-        const err = validateInputNode(node, effectiveModel)
-        if (!err) return
-        errorsByPath[node.bindPath] = err
-        if (!firstInvalidTabChain && tabs.length > 0) firstInvalidTabChain = tabs
-        for (const secKey of sections) invalidSectionKeys.add(secKey)
-      }
-    }
-  )
-  const firstInvalidTabs = firstInvalidTabChain
-    ? Object.fromEntries(firstInvalidTabChain.map((t) => [t.tabsPathKey, t.tabId]))
-    : undefined
-  const firstInvalidSections =
-    invalidSectionKeys.size > 0
-      ? Object.fromEntries([...invalidSectionKeys].map((k) => [k, true]))
-      : undefined
-  const leafTab = firstInvalidTabChain?.at(-1)
-  return {
-    valid: Object.keys(errorsByPath).length === 0,
-    errorsByPath,
-    ...(leafTab ? { firstInvalidTab: leafTab } : {}),
-    ...(firstInvalidTabs ? { firstInvalidTabs } : {}),
-    ...(firstInvalidSections ? { firstInvalidSections } : {})
-  }
+  return validateVisibleA2UISurfaceWithEffectiveModel(plan, effectiveModel)
 }
 
 export function isA2UINodeRenderable(
@@ -228,35 +232,6 @@ export function isA2UINodeRenderable(
   return node.items.some((tab) =>
     tab.children.some((child) => isA2UINodeRenderable(child, effectiveModel, includeButtons))
   )
-}
-
-type DeclaredButtonInfo = { node: A2UIButtonNode; visible: boolean; depPaths: readonly string[] }
-type ButtonCatalogWalkCtx = {
-  effectiveModel: A2UIDataModel
-  boundPaths: Set<string>
-  buttons: DeclaredButtonInfo[]
-}
-
-function collectButtonCatalog(
-  node: A2UINode,
-  ancestorsVisible: boolean,
-  inheritedDeps: readonly string[],
-  ctx: ButtonCatalogWalkCtx
-): void {
-  const ownVisible =
-    ancestorsVisible && evaluateA2UIVisibleWhenRule(node.visibleWhen, ctx.effectiveModel)
-  const nextDeps = node.visibleWhen ? [...inheritedDeps, node.visibleWhen.path] : inheritedDeps
-  if ('bindPath' in node) ctx.boundPaths.add(node.bindPath)
-  if (node.type === 'Button' && node.actionId !== 'cancel') {
-    ctx.buttons.push({ node, visible: ownVisible, depPaths: nextDeps })
-  }
-  if (node.type === 'Stack' || node.type === 'Section') {
-    for (const child of node.children) collectButtonCatalog(child, ownVisible, nextDeps, ctx)
-  } else if (node.type === 'Tabs') {
-    for (const tab of node.items) {
-      for (const child of tab.children) collectButtonCatalog(child, ownVisible, nextDeps, ctx)
-    }
-  }
 }
 
 type RenderedButtonScanCtx = {
@@ -299,12 +274,39 @@ function hasRenderedSubmitButton(
   return false
 }
 
+function findFirstVisibleButton(
+  buttons: readonly CompiledButtonDescriptor[],
+  effectiveModel: A2UIDataModel
+): CompiledButtonDescriptor | undefined {
+  for (let idx = 0; idx < buttons.length; idx += 1) {
+    const btn = buttons[idx]!
+    if (
+      btn.visibilityChain.length === 0 ||
+      evaluateCompiledChain(btn.visibilityChain, effectiveModel)
+    ) {
+      return btn
+    }
+  }
+  return undefined
+}
+
 export function resolveA2UIFooterSubmitStateWithEffectiveModel(
   surface: A2UISurfacePayload,
   effectiveModel: A2UIDataModel,
   activeTabsByKey: Record<string, string> = {},
   expandedSectionsByKey: Record<string, boolean> = {}
 ): A2UIFooterSubmitState {
+  const plan = getCompiledA2UIRootPlan(surface.root)
+  if (plan.buttons.length === 0) {
+    return { showFooter: true, submitDisabled: false }
+  }
+  const firstVisible = findFirstVisibleButton(plan.buttons, effectiveModel)
+  if (!firstVisible) {
+    return { showFooter: true, submitDisabled: true }
+  }
+  if (!plan.hasTabsOrCollapsibleSections) {
+    return { showFooter: false, submitDisabled: false }
+  }
   if (
     hasRenderedSubmitButton(surface.root, 'root', {
       effectiveModel,
@@ -314,16 +316,7 @@ export function resolveA2UIFooterSubmitStateWithEffectiveModel(
   ) {
     return { showFooter: false, submitDisabled: false }
   }
-  const catalog: ButtonCatalogWalkCtx = { effectiveModel, boundPaths: new Set(), buttons: [] }
-  collectButtonCatalog(surface.root, true, [], catalog)
-  const firstVisible = catalog.buttons.find((b) => b.visible)
-  if (firstVisible) {
-    return { showFooter: true, submitDisabled: false, targetButton: firstVisible.node }
-  }
-  const gatedByInteractiveControl =
-    catalog.buttons.length > 0 &&
-    catalog.buttons.some((b) => b.depPaths.some((dep) => catalog.boundPaths.has(dep)))
-  return { showFooter: true, submitDisabled: gatedByInteractiveControl }
+  return { showFooter: true, submitDisabled: false, targetButton: firstVisible.node }
 }
 
 export function resolveA2UIFooterSubmitState(
@@ -350,161 +343,33 @@ export function hasReachableA2UISubmitButton(
     .showFooter
 }
 
-function optionLabelsFor(
-  options: readonly A2UISelectOption[],
-  selectedValues: readonly unknown[]
-): string {
-  const byVal = new Map(options.map((opt) => [opt.value, opt.label]))
-  const labels = selectedValues.map((val) => byVal.get(String(val)) ?? String(val))
-  return labels.length > 0 ? labels.join(', ').slice(0, A2UI_MAX_USER_INPUT_LENGTH) : '—'
-}
-
-function normalizeNumberFieldValue(raw: unknown): A2UIDataValue {
-  const parsed = parseExplicitA2UINumericInput(raw)
-  if (parsed !== null) return parsed
-  const trimmed = typeof raw === 'string' ? raw.replace(/\0/gu, '').trim() : ''
-  return trimmed.length === 0 ? null : trimmed.slice(0, A2UI_MAX_USER_INPUT_LENGTH)
-}
-
-function formatVisibleNodeValue(node: A2UINode, raw: unknown): A2UIDataValue {
-  switch (node.type) {
-    case 'TextField':
-      return node.inputType === 'number'
-        ? normalizeNumberFieldValue(raw)
-        : typeof raw === 'string' || typeof raw === 'number'
-          ? String(raw).replace(/\0/gu, '').slice(0, A2UI_MAX_USER_INPUT_LENGTH)
-          : ''
-    case 'CheckboxGroup':
-      return sanitizeAllowedA2UIStringList(raw, new Set(node.options.map((o) => o.value)))
-    case 'SelectableTable':
-      return sanitizeAllowedA2UIStringList(raw, new Set(node.rows.map((r) => r.id)), node.maxSelect)
-    case 'Select':
-      return sanitizeSelectA2UIValue(node, raw)
-    case 'Switch':
-      return Boolean(raw)
-    case 'Slider':
-      return sanitizeA2UISliderValue(node, raw)
-    default:
-      return ''
-  }
-}
-
-function formatReceiptValueForNode(node: A2UINode, value: A2UIDataValue): string {
-  if (node.type === 'Select') return optionLabelsFor(node.options, value ? [value] : [])
-  if (node.type === 'CheckboxGroup') {
-    return optionLabelsFor(node.options, Array.isArray(value) ? value : [])
-  }
-  if (node.type === 'Slider') return node.unit ? `${String(value)} ${node.unit}` : String(value)
-  if (Array.isArray(value)) {
-    return value.length > 0 ? value.join(', ').slice(0, A2UI_MAX_USER_INPUT_LENGTH) : '—'
-  }
-  if (value === null || value === '') return '—'
-  return String(value).replace(/\0/gu, '').slice(0, A2UI_MAX_USER_INPUT_LENGTH)
-}
-
 export function buildA2UISubmissionPayload(
   surface: A2UISurfacePayload,
   draftModel: A2UIDataModel
 ): { dataModel: A2UIDataModel; summaryEntries: A2UIReceiptEntry[] } {
+  const plan = getCompiledA2UIRootPlan(surface.root)
   const effectiveModel = resolveVisibleA2UIDataModel(surface.root, draftModel)
-  let pruned: A2UIDataModel = {}
+  const pruned: A2UIDataModel = {}
   const summaryEntries: A2UIReceiptEntry[] = []
-  walkVisibleNodes(
-    surface.root,
-    'root',
-    { tabs: [], sections: [] },
-    {
-      effectiveModel,
-      onVisibleNode: (node) => {
-        if (!('bindPath' in node)) return
-        const normalized = formatVisibleNodeValue(
-          node,
-          getA2UIValueAtPath(effectiveModel, node.bindPath)
-        )
-        pruned = setA2UIValueAtPath(pruned, node.bindPath, normalized)
-        const label = 'label' in node ? node.label : (node.title ?? node.bindPath)
-        summaryEntries.push({
-          path: node.bindPath,
-          label,
-          value: formatReceiptValueForNode(node, normalized)
-        })
-      }
+  for (let idx = 0; idx < plan.controls.length; idx += 1) {
+    const ctrl = plan.controls[idx]!
+    if (
+      ctrl.visibilityChain.length > 0 &&
+      !evaluateCompiledChain(ctrl.visibilityChain, effectiveModel)
+    ) {
+      continue
     }
-  )
+    const normalized = validateAndNormalizeCompiledControl(
+      ctrl,
+      getAtA2UISegments(effectiveModel, ctrl.segments),
+      false
+    ) as A2UIDataValue
+    setMutableA2UISegments(pruned, ctrl.segments, normalized)
+    summaryEntries.push({
+      path: ctrl.bindPath,
+      label: ctrl.label,
+      value: formatCompiledReceiptValue(ctrl, normalized)
+    })
+  }
   return { dataModel: pruned, summaryEntries }
-}
-
-function verifyUnmatchedDefaultSubmitAction(
-  actionId: string,
-  catalog: ButtonCatalogWalkCtx
-): string | null {
-  if (catalog.buttons.some((b) => b.visible)) return `Undeclared button actionId "${actionId}"`
-  const gatedOff =
-    catalog.buttons.length > 0 &&
-    catalog.buttons.some((b) => b.depPaths.some((dep) => catalog.boundPaths.has(dep)))
-  if (gatedOff) return 'Submit preconditions are not satisfied'
-  return actionId === 'submit' ? null : `Undeclared button actionId "${actionId}"`
-}
-
-function checkHostButtonAndValidity(
-  surface: A2UISurfacePayload,
-  mergedModel: A2UIDataModel,
-  actionId: string
-): { ok: true; matched?: DeclaredButtonInfo } | { ok: false; reason: string } {
-  const effectiveModel = resolveVisibleA2UIDataModel(surface.root, mergedModel)
-  const catalog: ButtonCatalogWalkCtx = { effectiveModel, boundPaths: new Set(), buttons: [] }
-  collectButtonCatalog(surface.root, true, [], catalog)
-  const matched = catalog.buttons.find((b) => b.node.actionId === actionId)
-  if (matched) {
-    if (!matched.visible) return { ok: false, reason: `Action "${actionId}" is currently hidden` }
-  } else {
-    const unmatchedErr = verifyUnmatchedDefaultSubmitAction(actionId, catalog)
-    if (unmatchedErr) return { ok: false, reason: unmatchedErr }
-  }
-  if (!matched || matched.node.requiresValid !== false) {
-    const check = validateVisibleA2UISurface(surface, mergedModel)
-    if (!check.valid) {
-      return {
-        ok: false,
-        reason: `Validation failed on "${Object.keys(check.errorsByPath)[0] ?? 'form'}"`
-      }
-    }
-  }
-  return { ok: true, matched }
-}
-
-export function verifyAndCanonicalizeA2UIHostSubmission(
-  surface: A2UISurfacePayload,
-  a2uiResult: A2UIInteractionResult
-): A2UIHostVerifiedSubmission {
-  if (a2uiResult.actionId === 'cancel') return { status: 'cancelled' }
-  const cleanedFallback = a2uiResult.fallbackText
-    ?.replace(/\0/gu, '')
-    .trim()
-    .slice(0, A2UI_MAX_FALLBACK_TEXT_LENGTH)
-  if (a2uiResult.actionId === 'fallback_submit') {
-    if (!cleanedFallback) return { status: 'cancelled' }
-    return {
-      status: 'fallback',
-      actionId: 'fallback_submit',
-      fallbackText: cleanedFallback
-    }
-  }
-  const mergedModel = mergeSubmittedA2UIModelOverDefaults(
-    surface.root,
-    a2uiResult.dataModel,
-    buildInitialA2UIDataModel(surface)
-  )
-  const gate = checkHostButtonAndValidity(surface, mergedModel, a2uiResult.actionId)
-  if (!gate.ok) return { status: 'invalid', reason: gate.reason }
-  const canonical = buildA2UISubmissionPayload(surface, mergedModel)
-  const actionLabel = gate.matched?.node.label
-  return {
-    status: 'submitted',
-    actionId: a2uiResult.actionId,
-    ...(actionLabel ? { actionLabel } : {}),
-    dataModel: canonical.dataModel,
-    entries: canonical.summaryEntries,
-    ...(cleanedFallback ? { fallbackText: cleanedFallback } : {})
-  }
 }

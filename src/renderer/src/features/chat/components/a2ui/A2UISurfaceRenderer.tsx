@@ -12,7 +12,7 @@ import {
   Typography
 } from '@mui/material'
 import type React from 'react'
-import { useMemo, useState } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
 import type {
   A2UIBadgeNode,
   A2UIButtonNode,
@@ -27,11 +27,13 @@ import type {
 import { PhiIcons } from '../../../../icons'
 import { useUiLanguage } from '../../../../lib/i18n'
 import {
+  EMPTY_A2UI_ERRORS,
   evaluateA2UIVisibleWhen,
   getA2UIDataValue,
   isA2UINodeRenderable,
   resolveVisibleA2UIDataModel,
-  type A2UIFieldError
+  type A2UIFieldError,
+  type A2UITableSortState
 } from '../../lib/a2uiModel'
 import {
   A2UICheckboxGroupControl,
@@ -54,8 +56,10 @@ export type A2UISurfaceRendererProps = {
   errorsByPath?: Record<string, A2UIFieldError>
   activeTabsByKey?: Record<string, string>
   expandedSectionsByKey?: Record<string, boolean>
+  tableSortByKey?: Record<string, A2UITableSortState>
   onTabChange?: (tabsPathKey: string, tabId: string) => void
   onSectionToggle?: (sectionKey: string, expanded: boolean) => void
+  onTableSortChange?: (tableKey: string, columnKey: string) => void
   onDataChange?: (bindPath: string, value: A2UIDataValue) => void
   onAction?: (button: A2UIButtonNode) => void
 }
@@ -70,8 +74,10 @@ type RenderContext = {
   errorsByPath: Record<string, A2UIFieldError>
   activeTabsByKey?: Record<string, string>
   expandedSectionsByKey?: Record<string, boolean>
+  tableSortByKey?: Record<string, A2UITableSortState>
   onTabChange?: (tabsPathKey: string, tabId: string) => void
   onSectionToggle?: (sectionKey: string, expanded: boolean) => void
+  onTableSortChange?: (tableKey: string, columnKey: string) => void
   onChange: (bindPath: string, value: A2UIDataValue) => void
   onAction?: (button: A2UIButtonNode) => void
 }
@@ -99,7 +105,11 @@ const TEXT_COLOR: Record<NonNullable<A2UITextNode['tone']>, string> = {
   error: 'error.main'
 }
 
-function A2UITextPrimitive({ node }: { node: A2UITextNode }): React.JSX.Element {
+const A2UITextPrimitive = memo(function A2UITextPrimitive({
+  node
+}: {
+  node: A2UITextNode
+}): React.JSX.Element {
   const variant =
     node.variant === 'title' ? 'subtitle2' : node.variant === 'caption' ? 'caption' : 'body2'
   return (
@@ -115,9 +125,13 @@ function A2UITextPrimitive({ node }: { node: A2UITextNode }): React.JSX.Element 
       {node.text}
     </Typography>
   )
-}
+})
 
-function A2UIBadgePrimitive({ node }: { node: A2UIBadgeNode }): React.JSX.Element {
+const A2UIBadgePrimitive = memo(function A2UIBadgePrimitive({
+  node
+}: {
+  node: A2UIBadgeNode
+}): React.JSX.Element {
   const status = node.status ?? 'neutral'
   return (
     <Box sx={{ display: 'inline-flex', alignSelf: 'flex-start' }}>
@@ -129,7 +143,7 @@ function A2UIBadgePrimitive({ node }: { node: A2UIBadgeNode }): React.JSX.Elemen
       />
     </Box>
   )
-}
+})
 
 function A2UISectionPrimitive({
   node,
@@ -142,9 +156,12 @@ function A2UISectionPrimitive({
   ctx: RenderContext
   childrenNodes: React.ReactNode[]
 }): React.JSX.Element {
-  const [localExpanded, setLocalExpanded] = useState(node.defaultExpanded ?? true)
-  const controlledExpanded = ctx.expandedSectionsByKey?.[nodeKey]
-  const expanded = controlledExpanded ?? localExpanded
+  const defaultExp = node.defaultExpanded ?? true
+  const [localExpanded, setLocalExpanded] = useState(defaultExp)
+  const isControlled = ctx.expandedSectionsByKey !== undefined && ctx.onSectionToggle !== undefined
+  const expanded = isControlled
+    ? (ctx.expandedSectionsByKey?.[nodeKey] ?? defaultExp)
+    : (ctx.expandedSectionsByKey?.[nodeKey] ?? localExpanded)
 
   if (node.collapsible) {
     return (
@@ -153,8 +170,8 @@ function A2UISectionPrimitive({
         elevation={0}
         expanded={expanded}
         onChange={(_, next) => {
-          setLocalExpanded(next)
-          ctx.onSectionToggle?.(nodeKey, next)
+          if (isControlled) ctx.onSectionToggle?.(nodeKey, next)
+          else setLocalExpanded(next)
         }}
         sx={{
           border: '1px solid',
@@ -221,12 +238,12 @@ function A2UITabsPrimitive({
   renderedTabs: ReadonlyArray<{ id: string; label: string; children: React.ReactNode[] }>
 }): React.JSX.Element {
   const [localTabId, setLocalTabId] = useState(renderedTabs[0]?.id ?? '')
+  const isControlled = ctx.activeTabsByKey !== undefined && ctx.onTabChange !== undefined
   const controlledId = ctx.activeTabsByKey?.[nodeKey]
-  const activeId = renderedTabs.some((item) => item.id === controlledId)
-    ? (controlledId as string)
-    : renderedTabs.some((item) => item.id === localTabId)
-      ? localTabId
-      : (renderedTabs[0]?.id ?? '')
+  const candidateId = isControlled ? controlledId : (controlledId ?? localTabId)
+  const activeId = renderedTabs.some((item) => item.id === candidateId)
+    ? (candidateId as string)
+    : (renderedTabs[0]?.id ?? '')
   const activeTab = renderedTabs.find((item) => item.id === activeId) ?? renderedTabs[0]
 
   return (
@@ -244,8 +261,8 @@ function A2UITabsPrimitive({
         variant="scrollable"
         scrollButtons="auto"
         onChange={(_, nextId: string) => {
-          setLocalTabId(nextId)
-          ctx.onTabChange?.(nodeKey, nextId)
+          if (isControlled) ctx.onTabChange?.(nodeKey, nextId)
+          else setLocalTabId(nextId)
         }}
         sx={{
           minHeight: 36,
@@ -268,7 +285,11 @@ function A2UITabsPrimitive({
   )
 }
 
-function renderBoundControl(node: BoundA2UINode, ctx: RenderContext): React.JSX.Element {
+function renderBoundControl(
+  node: BoundA2UINode,
+  nodeKey: string,
+  ctx: RenderContext
+): React.JSX.Element {
   const val = getA2UIDataValue(ctx.rawDataModel, node.bindPath)
   const err = ctx.errorsByPath[node.bindPath]
   const effectiveMode: A2UIRenderMode = ctx.submitting ? 'readonly' : ctx.mode
@@ -327,9 +348,12 @@ function renderBoundControl(node: BoundA2UINode, ctx: RenderContext): React.JSX.
       return (
         <A2UISelectableTable
           node={node}
+          tableKey={nodeKey}
           value={val}
           mode={effectiveMode}
           error={err}
+          sortState={ctx.tableSortByKey?.[nodeKey]}
+          onSortChange={ctx.onTableSortChange}
           onChange={ctx.onChange}
         />
       )
@@ -431,7 +455,7 @@ function renderA2UINode(
   if ('bindPath' in node) {
     return (
       <Box key={nodeKey} sx={parentIsRow ? { flex: '1 1 180px', minWidth: 0 } : undefined}>
-        {renderBoundControl(node, ctx)}
+        {renderBoundControl(node, nodeKey, ctx)}
       </Box>
     )
   }
@@ -471,11 +495,13 @@ export function A2UISurfaceRenderer({
   effectiveDataModel: precomputedEffectiveDataModel,
   mode = 'interactive',
   submitting = false,
-  errorsByPath = {},
+  errorsByPath = EMPTY_A2UI_ERRORS,
   activeTabsByKey,
   expandedSectionsByKey,
+  tableSortByKey,
   onTabChange,
   onSectionToggle,
+  onTableSortChange,
   onDataChange,
   onAction
 }: A2UISurfaceRendererProps): React.JSX.Element {
@@ -483,6 +509,12 @@ export function A2UISurfaceRenderer({
   const effectiveDataModel = useMemo(
     () => precomputedEffectiveDataModel ?? resolveVisibleA2UIDataModel(root, dataModel),
     [precomputedEffectiveDataModel, root, dataModel]
+  )
+  const handleControlChange = useCallback(
+    (bindPath: string, value: A2UIDataValue) => {
+      if (mode !== 'readonly' && !submitting) onDataChange?.(bindPath, value)
+    },
+    [mode, submitting, onDataChange]
   )
   const ctx: RenderContext = {
     rawDataModel: dataModel,
@@ -492,11 +524,11 @@ export function A2UISurfaceRenderer({
     errorsByPath,
     activeTabsByKey,
     expandedSectionsByKey,
+    tableSortByKey,
     onTabChange,
     onSectionToggle,
-    onChange: (bindPath, value) => {
-      if (mode !== 'readonly' && !submitting) onDataChange?.(bindPath, value)
-    },
+    onTableSortChange,
+    onChange: handleControlChange,
     onAction
   }
 

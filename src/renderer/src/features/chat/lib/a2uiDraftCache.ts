@@ -1,12 +1,22 @@
 import { isRecord } from '../../../../../shared/guards'
-import type { A2UISurfaceDraftState } from './a2uiModel'
+import type { A2UISurfaceDraftState, A2UISurfaceFormState, A2UISurfaceViewState } from './a2uiModel'
 import { chatCopy } from './chatCopy'
 
 const MAX_CACHED_A2UI_DRAFTS = 32
 const MAX_PREVIEW_VISITS = 64
 
-const surfaceDraftCache = new Map<string, A2UISurfaceDraftState>()
+const formStateCache = new Map<string, A2UISurfaceFormState>()
+const viewStateCache = new Map<string, A2UISurfaceViewState>()
 const fallbackTextCache = new Map<string, string>()
+
+function getBoundedEntry<V>(cache: Map<string, V>, key: string): V | undefined {
+  const existing = cache.get(key)
+  if (existing !== undefined) {
+    cache.delete(key)
+    cache.set(key, existing)
+  }
+  return existing
+}
 
 function setBoundedEntry<V>(cache: Map<string, V>, key: string, value: V): void {
   if (!key) return
@@ -19,26 +29,54 @@ function setBoundedEntry<V>(cache: Map<string, V>, key: string, value: V): void 
   }
 }
 
+export function getCachedA2UIFormState(requestId: string): A2UISurfaceFormState | undefined {
+  return getBoundedEntry(formStateCache, requestId)
+}
+
+export function setCachedA2UIFormState(formState: A2UISurfaceFormState): void {
+  setBoundedEntry(formStateCache, formState.requestId, formState)
+}
+
+export function getCachedA2UIViewState(requestId: string): A2UISurfaceViewState | undefined {
+  return getBoundedEntry(viewStateCache, requestId)
+}
+
+export function setCachedA2UIViewState(viewState: A2UISurfaceViewState): void {
+  setBoundedEntry(viewStateCache, viewState.requestId, viewState)
+}
+
 export function getCachedA2UISurfaceDraft(requestId: string): A2UISurfaceDraftState | undefined {
-  const existing = surfaceDraftCache.get(requestId)
-  if (existing) {
-    surfaceDraftCache.delete(requestId)
-    surfaceDraftCache.set(requestId, existing)
+  const form = getCachedA2UIFormState(requestId)
+  if (!form) return undefined
+  const view = getCachedA2UIViewState(requestId)
+  return {
+    requestId,
+    dataModel: form.dataModel,
+    errorsByPath: form.errorsByPath,
+    hasSubmittedAttempt: form.hasSubmittedAttempt,
+    activeTabsByKey: view?.activeTabsByKey ?? {},
+    expandedSectionsByKey: view?.expandedSectionsByKey ?? {},
+    tableSortByKey: view?.tableSortByKey ?? {}
   }
-  return existing
 }
 
 export function setCachedA2UISurfaceDraft(draft: A2UISurfaceDraftState): void {
-  setBoundedEntry(surfaceDraftCache, draft.requestId, draft)
+  setCachedA2UIFormState({
+    requestId: draft.requestId,
+    dataModel: draft.dataModel,
+    errorsByPath: draft.errorsByPath,
+    hasSubmittedAttempt: draft.hasSubmittedAttempt
+  })
+  setCachedA2UIViewState({
+    requestId: draft.requestId,
+    activeTabsByKey: draft.activeTabsByKey,
+    expandedSectionsByKey: draft.expandedSectionsByKey,
+    tableSortByKey: draft.tableSortByKey ?? {}
+  })
 }
 
 export function getCachedA2UIFallbackText(requestId: string): string | undefined {
-  const existing = fallbackTextCache.get(requestId)
-  if (existing !== undefined) {
-    fallbackTextCache.delete(requestId)
-    fallbackTextCache.set(requestId, existing)
-  }
-  return existing
+  return getBoundedEntry(fallbackTextCache, requestId)
 }
 
 export function setCachedA2UIFallbackText(requestId: string, text: string): void {
@@ -46,12 +84,14 @@ export function setCachedA2UIFallbackText(requestId: string, text: string): void
 }
 
 export function deleteCachedA2UIDraft(requestId: string): void {
-  surfaceDraftCache.delete(requestId)
+  formStateCache.delete(requestId)
+  viewStateCache.delete(requestId)
   fallbackTextCache.delete(requestId)
 }
 
 export function clearCachedA2UIDrafts(): void {
-  surfaceDraftCache.clear()
+  formStateCache.clear()
+  viewStateCache.clear()
   fallbackTextCache.clear()
 }
 
@@ -88,8 +128,14 @@ function extractDegradedNodeLabel(rec: Record<string, unknown>): string {
 }
 
 function enqueueDegradedChildren(rec: Record<string, unknown>, queue: unknown[]): void {
-  if (Array.isArray(rec.children)) queue.push(...rec.children.slice(0, 16))
-  if (Array.isArray(rec.items)) queue.push(...rec.items.slice(0, 8))
+  if (Array.isArray(rec.children)) {
+    const cap = Math.min(rec.children.length, 16)
+    for (let idx = 0; idx < cap; idx += 1) queue.push(rec.children[idx])
+  }
+  if (Array.isArray(rec.items)) {
+    const cap = Math.min(rec.items.length, 8)
+    for (let idx = 0; idx < cap; idx += 1) queue.push(rec.items[idx])
+  }
 }
 
 export function summarizeDegradedA2UIPayload(raw: unknown): {
@@ -99,18 +145,30 @@ export function summarizeDegradedA2UIPayload(raw: unknown): {
   if (!isRecord(raw)) return { title: chatCopy.interactiveFormNeeded, lines: [] }
   const title = sanitizePlainPreview(raw.title, 120) || chatCopy.interactiveFormNeeded
   const lines: string[] = []
+  const seenLines = new Set<string>()
   const desc = sanitizePlainPreview(raw.description, 240)
-  if (desc) lines.push(desc)
+  if (desc) {
+    lines.push(desc)
+    seenLines.add(desc)
+  }
   const visited = new Set<object>()
   const queue: unknown[] = isRecord(raw.root) ? [raw.root] : []
   let visits = 0
-  while (queue.length > 0 && lines.length < 12 && visits < MAX_PREVIEW_VISITS) {
-    const current = queue.shift()
+  for (
+    let head = 0;
+    head < queue.length && lines.length < 12 && visits < MAX_PREVIEW_VISITS;
+    head += 1
+  ) {
+    const current = queue[head]
     if (!isRecord(current) || visited.has(current)) continue
     visited.add(current)
     visits += 1
     const label = extractDegradedNodeLabel(current)
-    if (label && label !== title && !lines.includes(`• ${label}`)) lines.push(`• ${label}`)
+    const bullet = label && label !== title ? `• ${label}` : ''
+    if (bullet && !seenLines.has(bullet)) {
+      seenLines.add(bullet)
+      lines.push(bullet)
+    }
     enqueueDegradedChildren(current, queue)
   }
   return { title, lines }

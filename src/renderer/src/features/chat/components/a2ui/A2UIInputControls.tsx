@@ -17,6 +17,7 @@ import {
   Typography
 } from '@mui/material'
 import type React from 'react'
+import { memo } from 'react'
 import type {
   A2UICheckboxGroupNode,
   A2UIDataValue,
@@ -30,6 +31,7 @@ import { A2UI_MAX_USER_INPUT_LENGTH } from '../../../../../../shared/kernel-prot
 import { useUiLanguage } from '../../../../lib/i18n'
 import {
   formatA2UIFieldError,
+  getCachedNodeAllowedSet,
   sanitizeAllowedA2UIStringList,
   sanitizeSelectA2UIValue,
   sanitizeSliderValue,
@@ -83,7 +85,7 @@ function A2UIOptionCardBox({
   )
 }
 
-export function A2UITextFieldControl({
+export const A2UITextFieldControl = memo(function A2UITextFieldControl({
   node,
   value,
   mode,
@@ -110,7 +112,10 @@ export function A2UITextFieldControl({
       value={displayValue}
       error={Boolean(errorText)}
       helperText={errorText ?? node.helperText}
-      onChange={(event) => onChange(node.bindPath, event.target.value.replace(/\0/gu, ''))}
+      onChange={(event) => {
+        const raw = event.target.value
+        onChange(node.bindPath, raw.includes('\0') ? raw.replace(/\0/gu, '') : raw)
+      }}
       onKeyDown={(event) => {
         if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
           event.preventDefault()
@@ -125,9 +130,9 @@ export function A2UITextFieldControl({
       }}
     />
   )
-}
+})
 
-export function A2UISliderControl({
+export const A2UISliderControl = memo(function A2UISliderControl({
   node,
   value,
   mode,
@@ -180,7 +185,7 @@ export function A2UISliderControl({
       ) : null}
     </Box>
   )
-}
+})
 
 function A2UIRadioSelectControl({
   node,
@@ -239,7 +244,7 @@ function A2UIRadioSelectControl({
   )
 }
 
-export function A2UISelectControl({
+export const A2UISelectControl = memo(function A2UISelectControl({
   node,
   value,
   mode,
@@ -251,7 +256,7 @@ export function A2UISelectControl({
 }): React.JSX.Element {
   useUiLanguage()
   const errorText = formatA2UIFieldError(error)
-  const selected = sanitizeSelectA2UIValue(node, value)
+  const selected = sanitizeSelectA2UIValue(node, value, getCachedNodeAllowedSet(node))
 
   if (node.presentation === 'radio') {
     return (
@@ -304,9 +309,9 @@ export function A2UISelectControl({
       ) : null}
     </FormControl>
   )
-}
+})
 
-export function A2UICheckboxGroupControl({
+export const A2UICheckboxGroupControl = memo(function A2UICheckboxGroupControl({
   node,
   value,
   mode,
@@ -318,10 +323,7 @@ export function A2UICheckboxGroupControl({
 }): React.JSX.Element {
   useUiLanguage()
   const errorText = formatA2UIFieldError(error)
-  const selected = sanitizeAllowedA2UIStringList(
-    value,
-    new Set(node.options.map((opt) => opt.value))
-  )
+  const selected = sanitizeAllowedA2UIStringList(value, getCachedNodeAllowedSet(node))
 
   const toggleOption = (optValue: string): void => {
     const next = selected.includes(optValue)
@@ -368,9 +370,9 @@ export function A2UICheckboxGroupControl({
       ) : null}
     </FormControl>
   )
-}
+})
 
-export function A2UISwitchControl({
+export const A2UISwitchControl = memo(function A2UISwitchControl({
   node,
   value,
   mode,
@@ -406,4 +408,4 @@ export function A2UISwitchControl({
       ) : null}
     </Box>
   )
-}
+})

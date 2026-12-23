@@ -27,20 +27,22 @@ export const A2UI_COMPONENT_TYPES = [
 
 export type A2UIComponentType = (typeof A2UI_COMPONENT_TYPES)[number]
 
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const HTML_TAG_OR_COMMENT_RE = /<!--|<\/?[a-zA-Z][a-zA-Z0-9:-]*(?:[\s/][^<>]*)?>/u
 const DANGEROUS_SCHEME_RE = /\b(?:javascript|vbscript)\s*:|data\s*:\s*text\/html/iu
 export const SAFE_PATH_SEGMENT_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u
 const SAFE_IDENTIFIER_RE = /^[A-Za-z0-9_.:-]{1,64}$/u
-const SCIENTIFIC_DECIMAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/iu
 
 export function isForbiddenA2UIKey(key: string): boolean {
-  return FORBIDDEN_KEYS.has(key)
+  const len = key.length
+  if (len !== 9 && len !== 11) return false
+  return key === '__proto__' || key === 'prototype' || key === 'constructor'
 }
 
 export function containsForbiddenHtmlOrScript(value: string): boolean {
   if (value.includes('\0')) return true
-  return HTML_TAG_OR_COMMENT_RE.test(value) || DANGEROUS_SCHEME_RE.test(value)
+  if (value.includes('<') && HTML_TAG_OR_COMMENT_RE.test(value)) return true
+  if (value.includes(':') && DANGEROUS_SCHEME_RE.test(value)) return true
+  return false
 }
 
 export function isSafeA2UIText(value: unknown, required = false): value is string {
@@ -57,28 +59,103 @@ export function isSafeA2UIUserText(
   return typeof value === 'string' && value.length <= maxLen && !value.includes('\0')
 }
 
+function isDigitCode(code: number): boolean {
+  return code >= 48 && code <= 57
+}
+
+function scanExponentPart(str: string, startIdx: number, endIdx: number): boolean {
+  let idx = startIdx + 1
+  if (idx < endIdx && (str.charCodeAt(idx) === 43 || str.charCodeAt(idx) === 45)) idx += 1
+  let expDigits = 0
+  while (idx < endIdx && isDigitCode(str.charCodeAt(idx))) {
+    expDigits += 1
+    idx += 1
+  }
+  return expDigits > 0 && idx === endIdx
+}
+
+function scanDecimalRange(str: string, startIdx: number, endIdx: number): boolean {
+  if (startIdx >= endIdx) return false
+  let idx = startIdx
+  if (str.charCodeAt(idx) === 43 || str.charCodeAt(idx) === 45) idx += 1
+  let mantissaDigits = 0
+  while (idx < endIdx && isDigitCode(str.charCodeAt(idx))) {
+    mantissaDigits += 1
+    idx += 1
+  }
+  if (idx < endIdx && str.charCodeAt(idx) === 46) {
+    idx += 1
+    while (idx < endIdx && isDigitCode(str.charCodeAt(idx))) {
+      mantissaDigits += 1
+      idx += 1
+    }
+  }
+  if (mantissaDigits === 0) return false
+  if (idx === endIdx) return true
+  const expChar = str.charCodeAt(idx)
+  return (expChar === 101 || expChar === 69) && scanExponentPart(str, idx, endIdx)
+}
+
 export function isSafeA2UIDecimalString(value: string): boolean {
+  const len = value.length
+  if (len === 0) return false
+  const c0 = value.charCodeAt(0)
+  const cLast = value.charCodeAt(len - 1)
+  if (c0 > 32 && c0 < 127 && cLast > 32 && cLast < 127) {
+    return scanDecimalRange(value, 0, len)
+  }
   const trimmed = value.trim()
-  return trimmed.length > 0 && SCIENTIFIC_DECIMAL_RE.test(trimmed)
+  return scanDecimalRange(trimmed, 0, trimmed.length)
+}
+
+function isAsciiAlphaOrUnderscore(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95
+}
+
+function isAsciiPathBodyChar(code: number): boolean {
+  return isAsciiAlphaOrUnderscore(code) || isDigitCode(code) || code === 45
+}
+
+function checkSegmentEnd(
+  path: string,
+  segStart: number,
+  idx: number,
+  segCount: number
+): number | null {
+  const segLen = idx - segStart
+  if (segLen < 1 || segLen > 64) return null
+  if ((segLen === 9 || segLen === 11) && isForbiddenA2UIKey(path.slice(segStart, idx))) {
+    return null
+  }
+  if (idx === path.length) return segCount
+  const nextCount = segCount + 1
+  return nextCount <= A2UI_MAX_DATA_MODEL_DEPTH ? nextCount : null
 }
 
 export function isSafeA2UIPath(path: string): boolean {
   if (typeof path !== 'string' || path.length === 0 || path.length > 128) return false
-  if (containsForbiddenHtmlOrScript(path)) return false
-  const segments = path.split('.')
-  if (segments.length < 1 || segments.length > A2UI_MAX_DATA_MODEL_DEPTH) return false
-  return segments.every(
-    (segment) => SAFE_PATH_SEGMENT_RE.test(segment) && !FORBIDDEN_KEYS.has(segment)
-  )
+  let segStart = 0
+  let segCount = 1
+  for (let idx = 0; idx <= path.length; idx += 1) {
+    if (idx < path.length && path.charCodeAt(idx) !== 46) {
+      const code = path.charCodeAt(idx)
+      const valid = idx === segStart ? isAsciiAlphaOrUnderscore(code) : isAsciiPathBodyChar(code)
+      if (!valid) return false
+      continue
+    }
+    const updated = checkSegmentEnd(path, segStart, idx, segCount)
+    if (updated === null) return false
+    segCount = updated
+    segStart = idx + 1
+  }
+  return true
 }
 
 export function isSafeA2UIIdentifier(id: string): boolean {
-  return (
-    typeof id === 'string' &&
-    SAFE_IDENTIFIER_RE.test(id) &&
-    !FORBIDDEN_KEYS.has(id) &&
-    !containsForbiddenHtmlOrScript(id)
-  )
+  if (typeof id !== 'string' || !SAFE_IDENTIFIER_RE.test(id) || isForbiddenA2UIKey(id)) {
+    return false
+  }
+  return !id.includes(':') || !DANGEROUS_SCHEME_RE.test(id)
 }
 
 export function isPlainA2UIRecord(value: unknown): value is Record<string, unknown> {

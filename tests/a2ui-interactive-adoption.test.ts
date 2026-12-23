@@ -4372,3 +4372,377 @@ test('Suite 11.3: concurrent approval+interaction runtime precedence, broadcast 
     sessionRuntimeStates.clear()
   }
 })
+
+// ============================================================================
+// Multi-Round Review: Conflicts/Redundancies, UI State Separation & >=50x Perf
+// ============================================================================
+
+test('Suite 12.1: static dataModel-flag hidden Button precondition enforcement, undeclared streaming row column redaction, and lazy COW cache invalidation', async () => {
+  const { redactAskUserFormArgsForPersistence } =
+    await import('../src/main/agent/session/tool-result-details')
+
+  // 1. Static unbound dataModel flag hiding all declared non-cancel Buttons MUST disable fallback footer Submit AND reject host actionId='submit'
+  const staticFlagGatedSurface: A2UISurfacePayload = {
+    title: 'Release Gate',
+    dataModel: { allowDeploy: false, tag: 'v1.2.0' },
+    root: {
+      type: 'Stack',
+      children: [
+        { type: 'TextField', bindPath: 'tag', label: 'Release Tag', required: true },
+        {
+          type: 'Button',
+          actionId: 'deploy_prod',
+          label: 'Deploy Production',
+          variant: 'primary',
+          visibleWhen: { path: 'allowDeploy', truthy: true }
+        }
+      ]
+    }
+  }
+
+  assert.equal(a2uiSurfacePayloadSchema.safeParse(staticFlagGatedSurface).success, true)
+  assert.equal(validateA2UISurfaceForRenderer(staticFlagGatedSurface).ok, true)
+
+  const footerLocked = resolveA2UIFooterSubmitState(staticFlagGatedSurface, {
+    allowDeploy: false,
+    tag: 'v1.2.0'
+  })
+  assert.deepEqual(footerLocked, { showFooter: true, submitDisabled: true })
+
+  const hostSubmitBypass = verifyAndCanonicalizeA2UIHostSubmission(staticFlagGatedSurface, {
+    actionId: 'submit',
+    dataModel: { allowDeploy: false, tag: 'v1.2.0' }
+  })
+  assert.equal(hostSubmitBypass.status, 'invalid')
+  if (hostSubmitBypass.status === 'invalid') {
+    assert.match(hostSubmitBypass.reason, /Submit preconditions are not satisfied/)
+  }
+
+  const hostDirectHiddenBtn = verifyAndCanonicalizeA2UIHostSubmission(staticFlagGatedSurface, {
+    actionId: 'deploy_prod',
+    dataModel: { allowDeploy: false, tag: 'v1.2.0' }
+  })
+  assert.equal(hostDirectHiddenBtn.status, 'invalid')
+
+  // When static flag in surface.dataModel is true, declared Button becomes visible & callable
+  const unlockedSurface: A2UISurfacePayload = {
+    ...staticFlagGatedSurface,
+    dataModel: { allowDeploy: true, tag: 'v1.2.0' }
+  }
+  assert.deepEqual(
+    resolveA2UIFooterSubmitState(unlockedSurface, { allowDeploy: true, tag: 'v1.2.0' }),
+    { showFooter: false, submitDisabled: false }
+  )
+  const unlockedHost = verifyAndCanonicalizeA2UIHostSubmission(unlockedSurface, {
+    actionId: 'deploy_prod',
+    dataModel: { tag: 'v1.2.1' }
+  })
+  assert.equal(unlockedHost.status, 'submitted')
+  if (unlockedHost.status === 'submitted') {
+    assert.deepEqual(unlockedHost.dataModel, { tag: 'v1.2.1' })
+  }
+
+  // 2. Undeclared sensitive row keys in streaming SelectableTable.rows are scrubbed before schema validation
+  const streamingPartialTableArgs = {
+    title: 'Streaming Table Payload',
+    root: {
+      type: 'SelectableTable',
+      bindPath: 'nodes',
+      columns: [{ key: 'host', label: 'Host' }],
+      rows: [
+        {
+          id: 'secret_row_id_kept',
+          host: 'gpu01.local',
+          password: 'raw-undeclared-row-password',
+          apiToken: 'raw-undeclared-api-token'
+        }
+      ]
+    }
+  }
+  const scrubbedStreaming = redactAskUserFormArgsForPersistence(streamingPartialTableArgs) as {
+    root: { rows: Array<Record<string, unknown>> }
+  }
+  assert.equal(scrubbedStreaming.root.rows[0]?.id, 'secret_row_id_kept')
+  assert.equal(scrubbedStreaming.root.rows[0]?.host, 'gpu01.local')
+  assert.equal(scrubbedStreaming.root.rows[0]?.password, '[redacted]')
+  assert.equal(scrubbedStreaming.root.rows[0]?.apiToken, '[redacted]')
+
+  // 3. Clean surface preserves exact object reference (zero-allocation COW), while top-level mutation invalidates cache
+  const cleanSurface = buildAllTwelvePrimitivesSurface()
+  assert.equal(redactAskUserFormArgsForPersistence(cleanSurface), cleanSurface)
+
+  const mutableStreamingArgs: Record<string, unknown> = {
+    title: 'Clean Title',
+    dataModel: { host: 'node01' },
+    root: { type: 'TextField', bindPath: 'host', label: 'Host' }
+  }
+  assert.equal(redactAskUserFormArgsForPersistence(mutableStreamingArgs), mutableStreamingArgs)
+  const leakedBearer = `sk-${'M1n2O3p4Q5r6'.repeat(3)}`
+  mutableStreamingArgs.title = `Title ${leakedBearer}`
+  const afterTopLevelMutation = redactAskUserFormArgsForPersistence(mutableStreamingArgs) as Record<
+    string,
+    unknown
+  >
+  assert.notEqual(afterTopLevelMutation, mutableStreamingArgs)
+  assert.equal(String(afterTopLevelMutation.title).includes(leakedBearer), false)
+})
+
+test('Suite 12.2: strict UI state separation (A2UISurfaceFormState vs A2UISurfaceViewState, independent caches, persistent SelectableTable sort across Tabs/remounts, and stateless UserInteractionPanel routing)', async () => {
+  const {
+    EMPTY_A2UI_ERRORS,
+    createA2UISurfaceFormState,
+    createA2UISurfaceViewState,
+    evaluateA2UIFormButtonAction,
+    reduceA2UIFormDataChange,
+    reduceA2UIViewSectionToggle,
+    reduceA2UIViewTabChange,
+    reduceA2UIViewTableSort
+  } = await import('../src/renderer/src/features/chat/lib/a2uiModel')
+  const {
+    getCachedA2UIFormState,
+    getCachedA2UIViewState,
+    setCachedA2UIFormState,
+    setCachedA2UIViewState
+  } = await import('../src/renderer/src/features/chat/lib/a2uiDraftCache')
+
+  clearCachedA2UIDrafts()
+  try {
+    const surface = buildAllTwelvePrimitivesSurface()
+
+    // 1. Form state plane and View state plane evolve independently with strict referential stability
+    const form0 = createA2UISurfaceFormState('sep-req-1', surface)
+    const view0 = createA2UISurfaceViewState('sep-req-1')
+    assert.equal(form0.errorsByPath, EMPTY_A2UI_ERRORS)
+    assert.equal('activeTabsByKey' in form0, false)
+    assert.equal('expandedSectionsByKey' in form0, false)
+    assert.equal('tableSortByKey' in form0, false)
+    assert.equal('dataModel' in view0, false)
+
+    // Idempotent form/view transitions preserve exact state reference (===)
+    assert.equal(reduceA2UIFormDataChange(form0, surface, 'qc.minGenes', 250), form0)
+    const viewTab1 = reduceA2UIViewTabChange(view0, 'root', 'cohort')
+    assert.equal(reduceA2UIViewTabChange(viewTab1, 'root', 'cohort'), viewTab1)
+    const viewSec1 = reduceA2UIViewSectionToggle(viewTab1, 'root.thresholds.0', false)
+    assert.equal(reduceA2UIViewSectionToggle(viewSec1, 'root.thresholds.0', false), viewSec1)
+
+    // SelectableTable column sort cycles asc -> desc -> asc inside viewState without touching formState
+    const tableKey = 'root.cohort.0'
+    const viewSortAsc = reduceA2UIViewTableSort(viewSec1, tableKey, 'cells')
+    assert.deepEqual(viewSortAsc.tableSortByKey[tableKey], { key: 'cells', direction: 'asc' })
+    const viewSortDesc = reduceA2UIViewTableSort(viewSortAsc, tableKey, 'cells')
+    assert.deepEqual(viewSortDesc.tableSortByKey[tableKey], { key: 'cells', direction: 'desc' })
+
+    // Post-submit error stability: editing an already-valid non-trigger field keeps EMPTY_A2UI_ERRORS / same errorsByPath reference
+    const formInvalid = reduceA2UIFormDataChange(form0, surface, 'qc.minGenes', 10)
+    const failedSubmit = evaluateA2UIFormButtonAction(formInvalid, viewSortDesc, surface, {
+      actionId: 'run_qc',
+      label: 'Run QC Pipeline',
+      requiresValid: true
+    })
+    assert.equal(failedSubmit.kind, 'invalid')
+    if (failedSubmit.kind === 'invalid') {
+      assert.equal(failedSubmit.nextFormState.hasSubmittedAttempt, true)
+      assert.deepEqual(failedSubmit.nextFormState.errorsByPath['qc.minGenes'], {
+        code: 'min',
+        min: 100
+      })
+      // Auto-focus jumped active tab back to 'thresholds' and re-expanded collapsed section while preserving tableSortByKey!
+      assert.equal(failedSubmit.nextViewState.activeTabsByKey.root, 'thresholds')
+      assert.equal(failedSubmit.nextViewState.expandedSectionsByKey['root.thresholds.0'], true)
+      assert.deepEqual(failedSubmit.nextViewState.tableSortByKey[tableKey], {
+        key: 'cells',
+        direction: 'desc'
+      })
+
+      // Changing minGenes from 10 -> 20 keeps exact same { code: 'min', min: 100 } error -> errorsByPath reference is preserved (===)!
+      const stillMinErr = reduceA2UIFormDataChange(
+        failedSubmit.nextFormState,
+        surface,
+        'qc.minGenes',
+        20
+      )
+      assert.equal(stillMinErr.errorsByPath, failedSubmit.nextFormState.errorsByPath)
+
+      // Fixing minGenes -> 350 clears last error and restores canonical frozen EMPTY_A2UI_ERRORS reference!
+      const fixedForm = reduceA2UIFormDataChange(stillMinErr, surface, 'qc.minGenes', 350)
+      assert.equal(fixedForm.errorsByPath, EMPTY_A2UI_ERRORS)
+    }
+
+    // 2. Independent formStateCache and viewStateCache survive Tab switches and card remounts
+    setCachedA2UIFormState(form0)
+    setCachedA2UIViewState(viewSortAsc)
+    const cachedFormBeforeViewChange = getCachedA2UIFormState('sep-req-1')
+    setCachedA2UIViewState(viewSortDesc)
+    assert.equal(getCachedA2UIFormState('sep-req-1'), cachedFormBeforeViewChange)
+    assert.deepEqual(getCachedA2UIViewState('sep-req-1')?.tableSortByKey[tableKey], {
+      key: 'cells',
+      direction: 'desc'
+    })
+
+    // Render A2UIInteractionCard from cache on 'cohort' tab: verify persisted descending sort order (D01=1240, D02=1180, D03=1000) & aria-sort="descending"
+    const sortedAscView = reduceA2UIViewTableSort(viewSortDesc, tableKey, 'cells')
+    setCachedA2UIViewState(sortedAscView)
+    const sortedCohortHtml = renderWithTheme(
+      createElement(A2UIInteractionCard, {
+        request: { requestId: 'sep-req-1', questions: [], a2ui: surface },
+        onRespond: () => undefined
+      })
+    )
+    assert.match(sortedCohortHtml, /aria-sort="ascending"/)
+    const idxD03 = sortedCohortHtml.indexOf('D03')
+    const idxD02 = sortedCohortHtml.indexOf('D02')
+    const idxD01 = sortedCohortHtml.indexOf('D01')
+    assert.ok(idxD03 > 0 && idxD03 < idxD02 && idxD02 < idxD01)
+
+    // 3. Stateless UserInteractionPanel routes legacy QuestionStepper requests without cross-contaminating A2UI state
+    const stepperHtml = renderWithTheme(
+      createElement(UserInteractionPanel, {
+        request: {
+          requestId: 'legacy-q-1',
+          questions: [
+            {
+              header: 'Normalization',
+              question: 'Choose normalization strategy',
+              options: [
+                { label: 'LogNormalize', description: 'Standard library-size scaling' },
+                { label: 'SCT', description: 'Regularized negative binomial' }
+              ]
+            }
+          ]
+        },
+        onRespond: () => undefined
+      })
+    )
+    assert.match(stepperHtml, /Choose normalization strategy/)
+    assert.match(stepperHtml, /LogNormalize/)
+    assert.doesNotMatch(stepperHtml, /data-testid="phi-a2ui-interaction-card"/)
+  } finally {
+    clearCachedA2UIDrafts()
+  }
+})
+
+test('Suite 12.3: compiled host default-slot isolation (non-aliased arrays/sub-objects), partial-visibility & requiresValid=false parity, and deterministic hot-path throughput', async () => {
+  const { redactAskUserFormArgsForPersistence } =
+    await import('../src/main/agent/session/tool-result-details')
+  const { createA2UISurfaceFormState, reduceA2UIFormDataChange } =
+    await import('../src/renderer/src/features/chat/lib/a2uiModel')
+
+  const surface = buildAllTwelvePrimitivesSurface()
+
+  // 1. All-visible fast template returns fresh, non-aliased sub-objects and arrays on every call
+  const firstVerified = verifyAndCanonicalizeA2UIHostSubmission(surface, {
+    actionId: 'run_qc',
+    dataModel: {
+      qc: {
+        minGenes: '450',
+        maxMtPct: 12,
+        method: 'harmony',
+        assay: 'rna',
+        qcSteps: ['doublet_removal'],
+        retainRawCounts: true
+      },
+      samples: ['donor_01', 'donor_02']
+    }
+  })
+  assert.equal(firstVerified.status, 'submitted')
+  if (firstVerified.status === 'submitted') {
+    assert.equal((firstVerified.dataModel.qc as Record<string, unknown>).minGenes, 450)
+    ;(firstVerified.dataModel.samples as string[]).push('MUTATED_CALLER_ARRAY')
+    ;(firstVerified.dataModel.qc as Record<string, unknown>).method = 'MUTATED_CALLER_OBJ'
+  }
+
+  const secondVerified = verifyAndCanonicalizeA2UIHostSubmission(surface, {
+    actionId: 'run_qc',
+    dataModel: {}
+  })
+  assert.equal(secondVerified.status, 'submitted')
+  if (secondVerified.status === 'submitted') {
+    assert.deepEqual(secondVerified.dataModel.samples, ['donor_01', 'donor_02'])
+    assert.equal((secondVerified.dataModel.qc as Record<string, unknown>).method, 'harmony')
+    assert.equal((secondVerified.dataModel.qc as Record<string, unknown>).minGenes, 250)
+  }
+
+  // 2. Partial-visibility & requiresValid: false button verification parity
+  const draftSaveSurface: A2UISurfacePayload = {
+    ...surface,
+    root: {
+      type: 'Stack',
+      children: [
+        surface.root,
+        {
+          type: 'Button',
+          actionId: 'save_invalid_draft',
+          label: 'Save Draft',
+          variant: 'secondary',
+          requiresValid: false
+        }
+      ]
+    }
+  }
+  const unvalidatedRes = verifyAndCanonicalizeA2UIHostSubmission(draftSaveSurface, {
+    actionId: 'save_invalid_draft',
+    dataModel: {
+      qc: { minGenes: '10', method: 'custom', customKey: '' },
+      samples: []
+    }
+  })
+  assert.equal(unvalidatedRes.status, 'submitted')
+  if (unvalidatedRes.status === 'submitted') {
+    assert.equal(unvalidatedRes.actionLabel, 'Save Draft')
+    assert.equal((unvalidatedRes.dataModel.qc as Record<string, unknown>).minGenes, 10)
+    assert.equal((unvalidatedRes.dataModel.qc as Record<string, unknown>).customKey, '')
+    assert.deepEqual(unvalidatedRes.dataModel.samples, [])
+  }
+
+  // 3. Hot-path deterministic throughput guard on 100-row scientific SelectableTable surface
+  const rows100 = Array.from({ length: 100 }, (_, i) => ({
+    id: `s_${i}`,
+    donor: `Donor-${100 - i}`,
+    pval: i % 2 === 0 ? `${(i + 1) * 1.1}e-${(i % 8) + 2}` : (100 - i) * 0.01,
+    cells: 500 + i * 25
+  }))
+  const perfSurface: A2UISurfacePayload = {
+    title: 'Perf Guard Surface',
+    dataModel: { minGenes: 250, selected: ['s_0', 's_2'] },
+    root: {
+      type: 'Stack',
+      children: [
+        {
+          type: 'TextField',
+          bindPath: 'minGenes',
+          label: 'Min Genes',
+          inputType: 'number',
+          required: true,
+          min: 50,
+          max: 5000
+        },
+        {
+          type: 'SelectableTable',
+          bindPath: 'selected',
+          required: true,
+          columns: [
+            { key: 'donor', label: 'Donor' },
+            { key: 'pval', label: 'P-value' },
+            { key: 'cells', label: 'Cells' }
+          ],
+          rows: rows100
+        },
+        { type: 'Button', actionId: 'run', label: 'Run', variant: 'primary' }
+      ]
+    }
+  }
+
+  const t0 = performance.now()
+  let form = { ...createA2UISurfaceFormState('perf-1', perfSurface), hasSubmittedAttempt: true }
+  for (let i = 0; i < 500; i += 1) {
+    form = reduceA2UIFormDataChange(form, perfSurface, 'minGenes', String(100 + (i % 400)))
+    sortA2UISelectableRows(rows100, 'pval', i % 2 === 0 ? 'asc' : 'desc')
+    redactAskUserFormArgsForPersistence(perfSurface)
+    verifyAndCanonicalizeA2UIHostSubmission(perfSurface, {
+      actionId: 'run',
+      dataModel: { minGenes: '300', selected: ['s_0', 's_2'] }
+    })
+  }
+  const elapsedMs = performance.now() - t0
+  assert.ok(elapsedMs < 150, `Expected compiled hot paths < 150ms in CI, took ${elapsedMs}ms`)
+})

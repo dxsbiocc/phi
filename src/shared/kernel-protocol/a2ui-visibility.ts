@@ -1,7 +1,16 @@
 import {
+  compileSafePathSegments,
+  deleteAtA2UISegments,
+  getAtA2UISegments,
+  getCompiledA2UIRootPlan,
+  normalizeDraftNumberFieldsFast,
+  pathsOverlapFast,
+  resolveAcyclicEffectiveA2UIDataModel,
+  setAtA2UISegments
+} from './a2ui-compiled-plan'
+import {
   isForbiddenA2UIKey,
   isPlainA2UIRecord,
-  isSafeA2UIDecimalString,
   isSafeA2UIPath,
   type A2UIDataModel,
   type A2UIDataValue,
@@ -10,33 +19,12 @@ import {
 } from './a2ui-guards'
 
 export function getA2UIValueAtPath(model: A2UIDataModel, path: string): unknown {
-  if (!isSafeA2UIPath(path)) return undefined
-  let cursor: unknown = model
-  for (const segment of path.split('.')) {
-    if (
-      !isPlainA2UIRecord(cursor) ||
-      isForbiddenA2UIKey(segment) ||
-      !Object.hasOwn(cursor, segment)
-    ) {
-      return undefined
-    }
-    cursor = cursor[segment]
+  if (!path.includes('.')) {
+    if (!isSafeA2UIPath(path)) return undefined
+    return Object.hasOwn(model, path) ? model[path] : undefined
   }
-  return cursor
-}
-
-function setNestedPathSegment(
-  current: A2UIDataModel,
-  segments: readonly string[],
-  index: number,
-  value: A2UIDataValue
-): A2UIDataModel {
-  const key = segments[index]
-  if (!key || isForbiddenA2UIKey(key)) return current
-  if (index === segments.length - 1) return { ...current, [key]: value }
-  const existing = current[key]
-  const childRecord = isPlainA2UIRecord(existing) ? (existing as A2UIDataModel) : {}
-  return { ...current, [key]: setNestedPathSegment(childRecord, segments, index + 1, value) }
+  const segs = compileSafePathSegments(path)
+  return segs ? getAtA2UISegments(model, segs) : undefined
 }
 
 export function setA2UIValueAtPath(
@@ -44,8 +32,18 @@ export function setA2UIValueAtPath(
   path: string,
   value: A2UIDataValue
 ): A2UIDataModel {
-  if (!isSafeA2UIPath(path)) return model
-  return setNestedPathSegment(model, path.split('.'), 0, value)
+  if (!path.includes('.')) {
+    if (!isSafeA2UIPath(path)) return model
+    if (Object.hasOwn(model, path) && Object.is(model[path], value)) return model
+    return { ...model, [path]: value }
+  }
+  const segs = compileSafePathSegments(path)
+  return segs ? setAtA2UISegments(model, segs, value) : model
+}
+
+export function deleteA2UIValueAtPath(model: A2UIDataModel, path: string): A2UIDataModel {
+  const segs = compileSafePathSegments(path)
+  return segs ? deleteAtA2UISegments(model, segs) : model
 }
 
 export function clonePlainA2UIDataModel(source: A2UIDataModel | undefined): A2UIDataModel {
@@ -62,7 +60,7 @@ export function clonePlainA2UIDataModel(source: A2UIDataModel | undefined): A2UI
 }
 
 export function hasA2UIPathDefined(model: A2UIDataModel | undefined, path: string): boolean {
-  if (!model || !isSafeA2UIPath(path)) return false
+  if (!model) return false
   return getA2UIValueAtPath(model, path) !== undefined
 }
 
@@ -72,14 +70,14 @@ export function isA2UIPathResolvableInSurface(
   dataModel: A2UIDataModel | undefined
 ): boolean {
   if (!isSafeA2UIPath(path)) return false
-  if (bindPaths.includes(path)) return true
-  if (bindPaths.some((bp) => bp.startsWith(`${path}.`))) return false
+  const prefix = `${path}.`
+  for (let idx = 0; idx < bindPaths.length; idx += 1) {
+    const bp = bindPaths[idx]!
+    if (bp === path) return true
+    if (bp.startsWith(prefix)) return false
+  }
   const existing = dataModel ? getA2UIValueAtPath(dataModel, path) : undefined
   return existing !== undefined && !isPlainA2UIRecord(existing)
-}
-
-function pathsOverlap(a: string, b: string): boolean {
-  return a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`)
 }
 
 export function isSelfReferentialVisibleWhen(
@@ -87,7 +85,7 @@ export function isSelfReferentialVisibleWhen(
   rule: A2UIVisibleWhen | undefined
 ): boolean {
   if (!bindPath || !rule) return false
-  return pathsOverlap(bindPath, rule.path)
+  return pathsOverlapFast(bindPath, rule.path)
 }
 
 function collectChildrenVisibilityDeps(
@@ -108,10 +106,10 @@ function registerBoundVisibilityDeps(
   effectiveDeps: readonly string[],
   out: Map<string, Set<string>>
 ): string | null {
-  if (ownRule && pathsOverlap(bindPath, ownRule.path)) {
+  if (ownRule && pathsOverlapFast(bindPath, ownRule.path)) {
     return `Component "${bindPath}" cannot depend on its own bindPath`
   }
-  const selfAncestor = effectiveDeps.find((dep) => pathsOverlap(bindPath, dep))
+  const selfAncestor = effectiveDeps.find((dep) => pathsOverlapFast(bindPath, dep))
   if (selfAncestor) {
     return `Component "${bindPath}" cannot be nested inside a container whose visibleWhen depends on "${selfAncestor}"`
   }
@@ -143,6 +141,13 @@ function collectNodeVisibilityDeps(
   return null
 }
 
+function hasAnyOverlappingDep(deps: ReadonlySet<string>, candidate: string): boolean {
+  for (const dep of deps) {
+    if (pathsOverlapFast(dep, candidate)) return true
+  }
+  return false
+}
+
 function buildBoundDependencyGraph(
   rawDepsByPath: ReadonlyMap<string, ReadonlySet<string>>
 ): Map<string, string[]> {
@@ -150,10 +155,9 @@ function buildBoundDependencyGraph(
   const graph = new Map<string, string[]>()
   for (const [source, deps] of rawDepsByPath.entries()) {
     const targets: string[] = []
-    for (const candidate of boundPaths) {
-      if ([...deps].some((dep) => pathsOverlap(dep, candidate))) {
-        targets.push(candidate)
-      }
+    for (let idx = 0; idx < boundPaths.length; idx += 1) {
+      const candidate = boundPaths[idx]!
+      if (hasAnyOverlappingDep(deps, candidate)) targets.push(candidate)
     }
     graph.set(source, targets)
   }
@@ -225,88 +229,7 @@ export function evaluateA2UIVisibleWhenRule(
   return rule.truthy ? isTruthy : !isTruthy
 }
 
-function deleteNestedPathSegments(
-  current: A2UIDataModel,
-  segments: readonly string[],
-  index: number
-): A2UIDataModel {
-  const key = segments[index]
-  if (!key || isForbiddenA2UIKey(key) || !Object.hasOwn(current, key)) return current
-  if (index === segments.length - 1) {
-    const next: A2UIDataModel = { ...current }
-    delete next[key]
-    return next
-  }
-  const existing = current[key]
-  if (!isPlainA2UIRecord(existing)) return current
-  const updatedChild = deleteNestedPathSegments(existing as A2UIDataModel, segments, index + 1)
-  if (updatedChild === existing) return current
-  const next: A2UIDataModel = { ...current }
-  if (Object.keys(updatedChild).length === 0) {
-    delete next[key]
-  } else {
-    next[key] = updatedChild
-  }
-  return next
-}
-
-export function deleteA2UIValueAtPath(model: A2UIDataModel, path: string): A2UIDataModel {
-  if (!isSafeA2UIPath(path)) return model
-  return deleteNestedPathSegments(model, path.split('.'), 0)
-}
-
-type BoundVisibilityNodeMeta = {
-  bindPath: string
-  isNumberTextField: boolean
-}
-
-function collectAllBoundNodeMeta(node: A2UINode, out: BoundVisibilityNodeMeta[]): void {
-  if ('bindPath' in node) {
-    out.push({
-      bindPath: node.bindPath,
-      isNumberTextField: node.type === 'TextField' && node.inputType === 'number'
-    })
-  }
-  if (node.type === 'Stack' || node.type === 'Section') {
-    for (const child of node.children) collectAllBoundNodeMeta(child, out)
-  } else if (node.type === 'Tabs') {
-    for (const tab of node.items) {
-      for (const child of tab.children) collectAllBoundNodeMeta(child, out)
-    }
-  }
-}
-
-function normalizeDraftNumberForVisibility(
-  rawModel: A2UIDataModel,
-  meta: readonly BoundVisibilityNodeMeta[]
-): A2UIDataModel {
-  let normalized = rawModel
-  for (const item of meta) {
-    if (!item.isNumberTextField) continue
-    const val = getA2UIValueAtPath(normalized, item.bindPath)
-    if (typeof val === 'number') {
-      if (Object.is(val, -0)) normalized = setA2UIValueAtPath(normalized, item.bindPath, 0)
-      continue
-    }
-    if (typeof val !== 'string') continue
-    const cleaned = val.replace(/\0/gu, '').trim()
-    if (cleaned.length === 0) {
-      normalized = setA2UIValueAtPath(normalized, item.bindPath, null)
-    } else if (isSafeA2UIDecimalString(cleaned)) {
-      const parsed = Number(cleaned)
-      if (Number.isFinite(parsed)) {
-        normalized = setA2UIValueAtPath(
-          normalized,
-          item.bindPath,
-          Object.is(parsed, -0) ? 0 : parsed
-        )
-      }
-    }
-  }
-  return normalized
-}
-
-function collectVisibleBoundPaths(
+function collectVisibleBoundPathsFallback(
   node: A2UINode,
   model: A2UIDataModel,
   visible: Set<string>
@@ -314,15 +237,18 @@ function collectVisibleBoundPaths(
   if (!evaluateA2UIVisibleWhenRule(node.visibleWhen, model)) return
   if ('bindPath' in node) visible.add(node.bindPath)
   if (node.type === 'Stack' || node.type === 'Section') {
-    for (const child of node.children) collectVisibleBoundPaths(child, model, visible)
+    for (const child of node.children) collectVisibleBoundPathsFallback(child, model, visible)
   } else if (node.type === 'Tabs') {
     for (const tab of node.items) {
-      for (const child of tab.children) collectVisibleBoundPaths(child, model, visible)
+      for (const child of tab.children) collectVisibleBoundPathsFallback(child, model, visible)
     }
   }
 }
 
-function pruneHiddenPaths(rawModel: A2UIDataModel, hiddenPaths: Iterable<string>): A2UIDataModel {
+function pruneHiddenPathsFallback(
+  rawModel: A2UIDataModel,
+  hiddenPaths: Iterable<string>
+): A2UIDataModel {
   let nextModel = rawModel
   for (const hiddenPath of hiddenPaths) {
     nextModel = deleteA2UIValueAtPath(nextModel, hiddenPath)
@@ -342,37 +268,46 @@ function collectCycleHiddenPaths(
   return cycleHidden
 }
 
-/**
- * Projects `rawModel` onto the fixed-point effective model of currently visible controls,
- * canonicalizing draft string values on `TextField(inputType="number")` so Renderer live typing
- * and Main-process post-submit visibility evaluation never diverge.
- */
-export function resolveVisibleA2UIDataModel(
-  root: A2UINode,
-  rawModel: A2UIDataModel
-): A2UIDataModel {
-  const boundMeta: BoundVisibilityNodeMeta[] = []
-  collectAllBoundNodeMeta(root, boundMeta)
-  if (boundMeta.length === 0) return rawModel
-
-  const baseModel = normalizeDraftNumberForVisibility(rawModel, boundMeta)
-  const allBoundPaths = boundMeta.map((item) => item.bindPath)
+function resolveCyclicFallbackModel(root: A2UINode, rawModel: A2UIDataModel): A2UIDataModel {
+  const plan = getCompiledA2UIRootPlan(root)
+  if (plan.controls.length === 0) return rawModel
+  const baseModel = normalizeDraftNumberFieldsFast(rawModel, plan.numberTextFields)
+  const allBoundPaths = plan.controls.map((c) => c.bindPath)
   let effective = baseModel
   const history: Array<{ key: string; hidden: readonly string[] }> = []
   const maxPasses = allBoundPaths.length + 2
   for (let pass = 0; pass < maxPasses; pass += 1) {
     const visible = new Set<string>()
-    collectVisibleBoundPaths(root, effective, visible)
+    collectVisibleBoundPathsFallback(root, effective, visible)
     const hiddenPaths = allBoundPaths.filter((bp) => !visible.has(bp))
     if (pass === 0 && hiddenPaths.length === 0) return baseModel
     const hiddenKey = hiddenPaths.join('\0')
     if (history.length > 0 && history[history.length - 1]?.key === hiddenKey) return effective
     const repeatIdx = history.findIndex((entry) => entry.key === hiddenKey)
     if (repeatIdx >= 0) {
-      return pruneHiddenPaths(baseModel, collectCycleHiddenPaths(history, repeatIdx, hiddenPaths))
+      return pruneHiddenPathsFallback(
+        baseModel,
+        collectCycleHiddenPaths(history, repeatIdx, hiddenPaths)
+      )
     }
     history.push({ key: hiddenKey, hidden: hiddenPaths })
-    effective = pruneHiddenPaths(baseModel, hiddenPaths)
+    effective = pruneHiddenPathsFallback(baseModel, hiddenPaths)
   }
   return effective
+}
+
+/**
+ * Projects `rawModel` onto the fixed-point effective model of currently visible controls.
+ * Validated acyclic surfaces execute in a single compiled topological pass (`O(B)` with zero
+ * AST traversals or `Set` allocations); unvalidated cyclic ASTs fall back to cycle convergence.
+ */
+export function resolveVisibleA2UIDataModel(
+  root: A2UINode,
+  rawModel: A2UIDataModel
+): A2UIDataModel {
+  const plan = getCompiledA2UIRootPlan(root)
+  if (plan.isAcyclic) {
+    return resolveAcyclicEffectiveA2UIDataModel(plan, rawModel)
+  }
+  return resolveCyclicFallbackModel(root, rawModel)
 }

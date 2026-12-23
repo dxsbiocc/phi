@@ -15,7 +15,7 @@ import {
 } from '@mui/material'
 import type { SxProps, Theme } from '@mui/material/styles'
 import type React from 'react'
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import type {
   A2UIDataValue,
   A2UISelectableTableNode,
@@ -26,9 +26,11 @@ import type {
 import { getUiLocale, useUiLanguage } from '../../../../lib/i18n'
 import {
   formatA2UIFieldError,
+  getCachedNodeAllowedSet,
   sanitizeAllowedA2UIStringList,
   sortA2UISelectableRows,
-  type A2UIFieldError
+  type A2UIFieldError,
+  type A2UITableSortState
 } from '../../lib/a2uiModel'
 import { chatCopy } from '../../lib/chatCopy'
 import type { TableSortDirection } from '../../lib/uiBlocks'
@@ -253,12 +255,29 @@ function SelectableTableBodyRows({
   )
 }
 
-function useSelectableTableController(
-  node: A2UISelectableTableNode,
-  value: unknown,
-  mode: A2UIRenderMode,
+type TableControllerInput = {
+  node: A2UISelectableTableNode
+  tableKey: string
+  value: unknown
+  mode: A2UIRenderMode
+  sortState?: A2UITableSortState
+  onSortChange?: (tableKey: string, columnKey: string) => void
   onChange: (bindPath: string, value: A2UIDataValue) => void
-): {
+}
+
+function resolveEffectiveSortState(
+  columns: readonly A2UITableColumn[],
+  controlledSort: A2UITableSortState | undefined,
+  localSort: A2UITableSortState,
+  isControlled: boolean
+): { sortKey: string | null; direction: TableSortDirection } {
+  const source = isControlled ? controlledSort : localSort
+  const rawKey = source?.key ?? null
+  const sortKey = rawKey && columns.some((col) => col.key === rawKey) ? rawKey : null
+  return { sortKey, direction: source?.direction ?? 'asc' }
+}
+
+function useSelectableTableController(input: TableControllerInput): {
   sortKey: string | null
   direction: TableSortDirection
   selectedIds: string[]
@@ -270,13 +289,19 @@ function useSelectableTableController(
   toggleRow: (rowId: string) => void
   toggleAll: () => void
 } {
-  const [rawSortKey, setSortKey] = useState<string | null>(null)
-  const [direction, setDirection] = useState<TableSortDirection>('asc')
-  const sortKey =
-    rawSortKey && node.columns.some((col) => col.key === rawSortKey) ? rawSortKey : null
+  const { node, tableKey, value, mode, sortState, onSortChange, onChange } = input
+  const [localSort, setLocalSort] = useState<A2UITableSortState>({ key: null, direction: 'asc' })
+  const isSortControlled = onSortChange !== undefined
+  const { sortKey, direction } = resolveEffectiveSortState(
+    node.columns,
+    sortState,
+    localSort,
+    isSortControlled
+  )
+  const allowedRowSet = useMemo(() => getCachedNodeAllowedSet(node), [node])
   const selectedIds = useMemo(
-    () => sanitizeAllowedA2UIStringList(value, new Set(node.rows.map((r) => r.id)), node.maxSelect),
-    [node.maxSelect, node.rows, value]
+    () => sanitizeAllowedA2UIStringList(value, allowedRowSet, node.maxSelect),
+    [allowedRowSet, node.maxSelect, value]
   )
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
   const sortedRows = useMemo(
@@ -289,9 +314,12 @@ function useSelectableTableController(
     node.rows.length > 0 &&
     (node.maxSelect === undefined || node.maxSelect >= node.rows.length)
   const handleSortBy = (key: string): void => {
-    if (sortKey === key) return setDirection((prev) => (prev === 'asc' ? 'desc' : 'asc'))
-    setSortKey(key)
-    setDirection('asc')
+    if (isSortControlled) return onSortChange(tableKey, key)
+    setLocalSort((prev) =>
+      prev.key === key
+        ? { key, direction: prev.direction === 'asc' ? 'desc' : 'asc' }
+        : { key, direction: 'asc' }
+    )
   }
   const toggleRow = (rowId: string): void => {
     if (mode === 'readonly') return
@@ -325,21 +353,88 @@ function useSelectableTableController(
   }
 }
 
-export function A2UISelectableTable({
+function SelectableTablePaperSurface({
   node,
+  ctrl,
+  mode,
+  hasError
+}: {
+  node: A2UISelectableTableNode
+  ctrl: ReturnType<typeof useSelectableTableController>
+  mode: A2UIRenderMode
+  hasError: boolean
+}): React.JSX.Element {
+  return (
+    <Paper
+      variant="outlined"
+      sx={(theme) => ({
+        borderRadius: 1.5,
+        overflow: 'hidden',
+        borderColor: hasError ? 'error.main' : 'divider',
+        backgroundImage: `linear-gradient(${tableHeadColor(theme)} ${TABLE_HEAD_HEIGHT - 1}px, ${theme.palette.divider} ${TABLE_HEAD_HEIGHT - 1}px ${TABLE_HEAD_HEIGHT}px, transparent ${TABLE_HEAD_HEIGHT}px)`,
+        backgroundRepeat: 'no-repeat'
+      })}
+    >
+      <TableContainer sx={{ maxHeight: 260, overflow: 'auto', bgcolor: 'transparent' }}>
+        <Table
+          size="small"
+          aria-label={node.title ?? chatCopy.structuredDataTable}
+          sx={buildTableSx(node.columns.length)}
+        >
+          <SelectableTableHeadRow
+            columns={node.columns}
+            canToggleAll={ctrl.canToggleAll}
+            selectedCount={ctrl.selectedIds.length}
+            totalCount={node.rows.length}
+            sortKey={ctrl.sortKey}
+            direction={ctrl.direction}
+            onToggleAll={ctrl.toggleAll}
+            onSortBy={ctrl.handleSortBy}
+          />
+          <SelectableTableBodyRows
+            columns={node.columns}
+            rows={ctrl.sortedRows}
+            selectedSet={ctrl.selectedSet}
+            mode={mode}
+            reachedMax={ctrl.reachedMax}
+            singleSelect={node.maxSelect === 1}
+            onToggleRow={ctrl.toggleRow}
+          />
+        </Table>
+      </TableContainer>
+    </Paper>
+  )
+}
+
+export const A2UISelectableTable = memo(function A2UISelectableTable({
+  node,
+  tableKey,
   value,
   mode,
   error,
+  sortState,
+  onSortChange,
   onChange
 }: {
   node: A2UISelectableTableNode
+  tableKey?: string
   value: unknown
   mode: A2UIRenderMode
   error?: A2UIFieldError
+  sortState?: A2UITableSortState
+  onSortChange?: (tableKey: string, columnKey: string) => void
   onChange: (bindPath: string, value: A2UIDataValue) => void
 }): React.JSX.Element {
   useUiLanguage()
-  const ctrl = useSelectableTableController(node, value, mode, onChange)
+  const ctrl = useSelectableTableController({
+    node,
+    tableKey: tableKey ?? node.bindPath,
+    value,
+    mode,
+    sortState,
+    onSortChange,
+    onChange
+  })
   const errorText = formatA2UIFieldError(error)
 
   return (
@@ -350,44 +445,12 @@ export function A2UISelectableTable({
         selectedCount={ctrl.selectedIds.length}
         maxSelect={node.maxSelect}
       />
-      <Paper
-        variant="outlined"
-        sx={(theme) => ({
-          borderRadius: 1.5,
-          overflow: 'hidden',
-          borderColor: errorText ? 'error.main' : 'divider',
-          backgroundImage: `linear-gradient(${tableHeadColor(theme)} ${TABLE_HEAD_HEIGHT - 1}px, ${theme.palette.divider} ${TABLE_HEAD_HEIGHT - 1}px ${TABLE_HEAD_HEIGHT}px, transparent ${TABLE_HEAD_HEIGHT}px)`,
-          backgroundRepeat: 'no-repeat'
-        })}
-      >
-        <TableContainer sx={{ maxHeight: 260, overflow: 'auto', bgcolor: 'transparent' }}>
-          <Table
-            size="small"
-            aria-label={node.title ?? chatCopy.structuredDataTable}
-            sx={buildTableSx(node.columns.length)}
-          >
-            <SelectableTableHeadRow
-              columns={node.columns}
-              canToggleAll={ctrl.canToggleAll}
-              selectedCount={ctrl.selectedIds.length}
-              totalCount={node.rows.length}
-              sortKey={ctrl.sortKey}
-              direction={ctrl.direction}
-              onToggleAll={ctrl.toggleAll}
-              onSortBy={ctrl.handleSortBy}
-            />
-            <SelectableTableBodyRows
-              columns={node.columns}
-              rows={ctrl.sortedRows}
-              selectedSet={ctrl.selectedSet}
-              mode={mode}
-              reachedMax={ctrl.reachedMax}
-              singleSelect={node.maxSelect === 1}
-              onToggleRow={ctrl.toggleRow}
-            />
-          </Table>
-        </TableContainer>
-      </Paper>
+      <SelectableTablePaperSurface
+        node={node}
+        ctrl={ctrl}
+        mode={mode}
+        hasError={Boolean(errorText)}
+      />
       {errorText || node.helperText ? (
         <FormHelperText error={Boolean(errorText)} sx={{ mx: 0.5, mt: 0.35 }}>
           {errorText ?? node.helperText}
@@ -395,4 +458,4 @@ export function A2UISelectableTable({
       ) : null}
     </Box>
   )
-}
+})

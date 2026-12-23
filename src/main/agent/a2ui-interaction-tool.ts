@@ -57,6 +57,13 @@ const OPTIONAL_NODE_CHROME_KEYS = new Set([
   'visibleWhen'
 ])
 
+const OPTIONAL_SECTION_CHROME_KEYS = new Set(
+  [...OPTIONAL_NODE_CHROME_KEYS].filter((k) => k !== 'title')
+)
+const OPTIONAL_SURFACE_KEYS = new Set(['description', 'dataModel'])
+const OPTIONAL_OPTION_KEYS = new Set(['description'])
+const OPTIONAL_COLUMN_KEYS = new Set(['align'])
+
 export type A2UIInteractionHostRequest = {
   runtimeSessionId: string
   a2ui: A2UISurfacePayload
@@ -73,26 +80,54 @@ type A2UIToolOutcomeDetails =
       error: string
     }
 
+function hasNullOptionalKey(
+  rec: Record<string, unknown>,
+  optionalKeys: ReadonlySet<string>
+): boolean {
+  for (const key of Reflect.ownKeys(rec)) {
+    if (typeof key === 'string' && rec[key] === null && optionalKeys.has(key)) return true
+  }
+  return false
+}
+
 function stripNullOptionalKeys(
   rec: Record<string, unknown>,
   optionalKeys: ReadonlySet<string>
 ): Record<string, unknown> {
+  if (!hasNullOptionalKey(rec, optionalKeys)) return rec
   const out: Record<string, unknown> = {}
   for (const key of Reflect.ownKeys(rec)) {
-    if (typeof key !== 'string' || isForbiddenA2UIKey(key)) {
-      if (typeof key === 'string') out[key] = rec[key]
-      continue
-    }
+    if (typeof key !== 'string') continue
     const val = rec[key]
     if (val === null && optionalKeys.has(key)) continue
-    out[key] = val
+    if (isForbiddenA2UIKey(key)) {
+      Object.defineProperty(out, key, {
+        value: val,
+        enumerable: true,
+        configurable: true,
+        writable: true
+      })
+    } else {
+      out[key] = val
+    }
   }
   return out
 }
 
+function mapCowSubItems<T>(items: readonly T[], mapper: (item: T) => T): readonly T[] {
+  let copy: T[] | null = null
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const item = items[idx]!
+    const next = mapper(item)
+    if (next !== item) copy ??= items.slice(0, idx)
+    if (copy) copy.push(next)
+  }
+  return copy ?? items
+}
+
 function normalizeChromeSubItems(items: unknown, optionalKeys: ReadonlySet<string>): unknown {
   if (!Array.isArray(items)) return items
-  return items.map((item) =>
+  return mapCowSubItems(items, (item) =>
     isPlainA2UIRecord(item) ? stripNullOptionalKeys(item, optionalKeys) : item
   )
 }
@@ -105,37 +140,63 @@ function normalizeVisibleWhenInput(rawVis: unknown): unknown {
   return hasActiveOperator ? stripNullOptionalKeys(rawVis, VISIBLE_WHEN_OPERATOR_SET) : rawVis
 }
 
+function normalizeTabItemInput(tab: unknown, depth: number, seen: Set<object>): unknown {
+  if (!isPlainA2UIRecord(tab) || !Array.isArray(tab.children)) return tab
+  const nextChildren = mapCowSubItems(tab.children, (child) =>
+    normalizeA2UINodeInput(child, depth + 1, seen)
+  )
+  return nextChildren === tab.children ? tab : { ...tab, children: nextChildren }
+}
+
+function applyNormalizedNodeCollections(
+  source: Record<string, unknown>,
+  initialOut: Record<string, unknown> | null,
+  depth: number,
+  seen: Set<object>
+): Record<string, unknown> {
+  let out = initialOut
+  const assignIfChanged = (key: string, nextVal: unknown): void => {
+    if (nextVal === source[key]) return
+    out ??= { ...source }
+    out[key] = nextVal
+  }
+  if (source.visibleWhen !== undefined) {
+    assignIfChanged('visibleWhen', normalizeVisibleWhenInput(source.visibleWhen))
+  }
+  if (Array.isArray(source.children)) {
+    assignIfChanged(
+      'children',
+      mapCowSubItems(source.children, (child) => normalizeA2UINodeInput(child, depth + 1, seen))
+    )
+  }
+  if (Array.isArray(source.items)) {
+    assignIfChanged(
+      'items',
+      mapCowSubItems(source.items, (tab) => normalizeTabItemInput(tab, depth, seen))
+    )
+  }
+  if (Array.isArray(source.options)) {
+    assignIfChanged('options', normalizeChromeSubItems(source.options, OPTIONAL_OPTION_KEYS))
+  }
+  if (Array.isArray(source.columns)) {
+    assignIfChanged('columns', normalizeChromeSubItems(source.columns, OPTIONAL_COLUMN_KEYS))
+  }
+  return out ?? source
+}
+
 function normalizeA2UINodeInput(rawNode: unknown, depth: number, seen: Set<object>): unknown {
   if (!isPlainA2UIRecord(rawNode) || depth > MAX_DEPTH + 3 || seen.has(rawNode)) return rawNode
   seen.add(rawNode)
   try {
     const optionalKeys =
-      rawNode.type === 'Section'
-        ? new Set([...OPTIONAL_NODE_CHROME_KEYS].filter((k) => k !== 'title'))
-        : OPTIONAL_NODE_CHROME_KEYS
-    const base = stripNullOptionalKeys(rawNode, optionalKeys)
-    if (base.visibleWhen !== undefined) {
-      base.visibleWhen = normalizeVisibleWhenInput(base.visibleWhen)
-    }
-    if (Array.isArray(base.children)) {
-      base.children = base.children.map((child) => normalizeA2UINodeInput(child, depth + 1, seen))
-    }
-    if (Array.isArray(base.items)) {
-      base.items = base.items.map((tab) => {
-        if (!isPlainA2UIRecord(tab) || !Array.isArray(tab.children)) return tab
-        return {
-          ...tab,
-          children: tab.children.map((child) => normalizeA2UINodeInput(child, depth + 1, seen))
-        }
-      })
-    }
-    if (Array.isArray(base.options)) {
-      base.options = normalizeChromeSubItems(base.options, new Set(['description']))
-    }
-    if (Array.isArray(base.columns)) {
-      base.columns = normalizeChromeSubItems(base.columns, new Set(['align']))
-    }
-    return base
+      rawNode.type === 'Section' ? OPTIONAL_SECTION_CHROME_KEYS : OPTIONAL_NODE_CHROME_KEYS
+    const stripped = stripNullOptionalKeys(rawNode, optionalKeys)
+    return applyNormalizedNodeCollections(
+      stripped,
+      stripped === rawNode ? null : stripped,
+      depth,
+      seen
+    )
   } finally {
     seen.delete(rawNode)
   }
@@ -147,11 +208,11 @@ function normalizeA2UINodeInput(rawNode: unknown, depth: number, seen: Set<objec
  */
 export function normalizeA2UIToolInput(raw: unknown): unknown {
   if (!isPlainA2UIRecord(raw)) return raw
-  const out = stripNullOptionalKeys(raw, new Set(['description', 'dataModel']))
-  if (out.root !== undefined) {
-    out.root = normalizeA2UINodeInput(out.root, 1, new Set())
-  }
-  return out
+  const stripped = stripNullOptionalKeys(raw, OPTIONAL_SURFACE_KEYS)
+  if (stripped.root === undefined) return stripped
+  const nextRoot = normalizeA2UINodeInput(stripped.root, 1, new Set())
+  if (nextRoot === stripped.root) return stripped
+  return stripped === raw ? { ...raw, root: nextRoot } : ((stripped.root = nextRoot), stripped)
 }
 
 function buildCancelledReceipt(surface: A2UISurfacePayload): A2UIReceiptDetails {

@@ -31,6 +31,7 @@ import {
   setA2UIValueAtPath
 } from './a2ui-visibility'
 
+export * from './a2ui-compiled-plan'
 export * from './a2ui-guards'
 export * from './a2ui-submission'
 export {
