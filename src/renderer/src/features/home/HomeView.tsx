@@ -299,7 +299,7 @@ const HOME_COLUMN_SX = {
   pb: { xs: 10, sm: 12 }
 } as const
 
-export function HomeView(props: HomeViewProps): React.JSX.Element {
+export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.Element {
   useUiLanguage()
   const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const [externalDraft, setExternalDraft] = useState<HomeExternalDraft | null>(null)
@@ -359,4 +359,4 @@ export function HomeView(props: HomeViewProps): React.JSX.Element {
       ) : null}
     </Box>
   )
-}
+})

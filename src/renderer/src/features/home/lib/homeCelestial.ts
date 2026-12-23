@@ -72,6 +72,7 @@ const HORIZON_Y = 336
 const ZENITH_Y = 78
 const CONTROL_X = (EAST_X + WEST_X) / 2
 const CONTROL_Y = 2 * ZENITH_Y - HORIZON_Y
+const FULL_ARC_PATH = `M ${EAST_X} ${HORIZON_Y} Q ${CONTROL_X} ${CONTROL_Y} ${WEST_X} ${HORIZON_Y}`
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
@@ -106,9 +107,10 @@ function parseMatchingLocalIsoMinutes(
 }
 
 function dayOfYearLocal(date: Date): number {
-  const start = new Date(date.getFullYear(), 0, 1)
-  const current = new Date(date.getFullYear(), date.getMonth(), date.getDate())
-  return Math.floor((current.getTime() - start.getTime()) / 86_400_000) + 1
+  const year = date.getFullYear()
+  const startUtc = Date.UTC(year, 0, 1)
+  const currentUtc = Date.UTC(year, date.getMonth(), date.getDate())
+  return Math.floor((currentUtc - startUtc) / 86_400_000) + 1
 }
 
 export function computeSolarEventsMinutes(
@@ -209,7 +211,6 @@ export function evaluateCelestialArc(progress: number): CelestialArcGeometry {
   const orbX = inv * inv * EAST_X + 2 * inv * t * CONTROL_X + t * t * WEST_X
   const orbY = inv * inv * HORIZON_Y + 2 * inv * t * CONTROL_Y + t * t * HORIZON_Y
 
-  const fullArcPath = `M ${EAST_X} ${HORIZON_Y} Q ${CONTROL_X} ${CONTROL_Y} ${WEST_X} ${HORIZON_Y}`
   const traversedArcPath =
     t <= 0.002
       ? `M ${EAST_X} ${HORIZON_Y}`
@@ -224,7 +225,7 @@ export function evaluateCelestialArc(progress: number): CelestialArcGeometry {
     zenithY: ZENITH_Y,
     controlX: CONTROL_X,
     controlY: CONTROL_Y,
-    fullArcPath,
+    fullArcPath: FULL_ARC_PATH,
     traversedArcPath,
     orbX: Number(orbX.toFixed(2)),
     orbY: Number(orbY.toFixed(2))

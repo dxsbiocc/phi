@@ -4613,6 +4613,64 @@ function App(): React.JSX.Element {
     [onOpenSessionFromSidebar]
   )
 
+  const handleHomeNewProject = useCallback((): void => {
+    homeCreateSelectRef.current = true
+    setIsNewProjectDialogOpen(true)
+  }, [setIsNewProjectDialogOpen])
+
+  const onStartHomePromptRef = useRef(onStartHomePrompt)
+  useLayoutEffect(() => {
+    onStartHomePromptRef.current = onStartHomePrompt
+  })
+  const handleStartHomePrompt = useCallback(
+    (request: HomePromptRequest): Promise<void> => onStartHomePromptRef.current(request),
+    []
+  )
+
+  const onSkipOnboardingRef = useRef(onSkipOnboarding)
+  useLayoutEffect(() => {
+    onSkipOnboardingRef.current = onSkipOnboarding
+  })
+  const handleOpenPersonaSetup = useCallback((): void => {
+    openLocalTrustedOverlay('onboarding', () => setShowOnboarding(true))
+  }, [openLocalTrustedOverlay, setShowOnboarding])
+  const handleDismissPersonaSetup = useCallback((): void => {
+    void onSkipOnboardingRef.current().catch(() => {
+      setNeedsPersonaSetup(false)
+    })
+  }, [])
+
+  const homeComposerCwd =
+    noProjectTaskFolder || (activeProject || activeProjectLocation?.kind === 'ssh' ? '' : activeCwd)
+  const homeComposerResources = useMemo(
+    () => ({
+      skills,
+      promptAgents,
+      resources: chatResourceMentions,
+      cwd: homeComposerCwd,
+      onPickFiles: onPickInputFiles,
+      onGetPathForInputFile: rendererApi.getPathForFile,
+      onInputFilesDropped: rendererApi.onInputFilesDropped,
+      onListInputDirectory,
+      onOpenAddMenu: onOpenInputAddMenu,
+      onOpenWebUrl,
+      onRefreshPromptAgents: refreshPromptAgents
+    }),
+    [
+      chatResourceMentions,
+      homeComposerCwd,
+      onListInputDirectory,
+      onOpenInputAddMenu,
+      onOpenWebUrl,
+      onPickInputFiles,
+      promptAgents,
+      refreshPromptAgents,
+      rendererApi.getPathForFile,
+      rendererApi.onInputFilesDropped,
+      skills
+    ]
+  )
+
   const emptyWorkspaceContent = (
     <HomeView
       sessions={sessions}
@@ -4624,40 +4682,17 @@ function App(): React.JSX.Element {
       selectedModel={selectedModel}
       thinkingLevel={thinkingLevel}
       busy={isSessionChanging}
-      onSelectModel={(model) => void onSelectModel(model)}
-      onSelectThinkingLevel={(level) => void onSelectThinkingLevel(level)}
+      onSelectModel={handleSelectChatModel}
+      onSelectThinkingLevel={onSelectThinkingLevel}
       projectSelection={homeProjectSelection}
-      onNewProject={() => {
-        homeCreateSelectRef.current = true
-        setIsNewProjectDialogOpen(true)
-      }}
-      onStartPrompt={(request) => onStartHomePrompt(request)}
-      composerResources={{
-        skills,
-        promptAgents,
-        resources: chatResourceMentions,
-        cwd:
-          noProjectTaskFolder ||
-          (activeProject || activeProjectLocation?.kind === 'ssh' ? '' : activeCwd),
-        onPickFiles: onPickInputFiles,
-        onGetPathForInputFile: rendererApi.getPathForFile,
-        onInputFilesDropped: rendererApi.onInputFilesDropped,
-        onListInputDirectory: onListInputDirectory,
-        onOpenAddMenu: onOpenInputAddMenu,
-        onOpenWebUrl,
-        onRefreshPromptAgents: refreshPromptAgents
-      }}
+      onNewProject={handleHomeNewProject}
+      onStartPrompt={handleStartHomePrompt}
+      composerResources={homeComposerResources}
       onOpenSession={handleOpenHomeSession}
       personaMarkdown={personaMarkdown}
       showPersonaSetupHint={needsPersonaSetup}
-      onOpenPersonaSetup={() =>
-        openLocalTrustedOverlay('onboarding', () => setShowOnboarding(true))
-      }
-      onDismissPersonaSetup={() =>
-        void onSkipOnboarding().catch(() => {
-          setNeedsPersonaSetup(false)
-        })
-      }
+      onOpenPersonaSetup={handleOpenPersonaSetup}
+      onDismissPersonaSetup={handleDismissPersonaSetup}
     />
   )
 

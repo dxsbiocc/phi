@@ -47,14 +47,13 @@ function ClearCelestialGlyph({ isSun }: { isSun: boolean }): React.JSX.Element {
   )
 }
 
-function WeatherGlyph({
-  celestial,
+const WeatherGlyph = memo(function WeatherGlyph({
+  isSun,
   condition
 }: {
-  celestial: HomeCelestialState
+  isSun: boolean
   condition?: HomeWeatherCondition
 }): React.JSX.Element {
-  const isSun = celestial.body === 'sun'
   if (condition === 'thunderstorm') {
     return (
       <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -117,7 +116,7 @@ function WeatherGlyph({
     )
   }
   return <ClearCelestialGlyph isSun={isSun} />
-}
+})
 
 function ForecastLaunchArrow(): React.JSX.Element {
   return (
@@ -239,14 +238,36 @@ function resolveCapsuleSurfaceSx(interactive: boolean, isDisabled: boolean): SxP
   return interactive ? CAPSULE_CLICKABLE_SX : CAPSULE_BASE_SX
 }
 
+const WEATHER_BAR_SX = { display: 'flex', justifyContent: 'center', mb: 1.5 } as const
+const GLYPH_WRAP_SX = { display: 'inline-flex', alignItems: 'center', flexShrink: 0 } as const
+const PRIMARY_TEXT_SX = {
+  fontSize: '0.74rem',
+  lineHeight: 1.3,
+  fontWeight: 500,
+  color: 'text.primary'
+} as const
+const SEPARATOR_DOT_SX = {
+  width: 3,
+  height: 3,
+  borderRadius: '50%',
+  bgcolor: 'text.disabled',
+  flexShrink: 0
+} as const
+const SECONDARY_TEXT_SX = {
+  fontSize: '0.73rem',
+  lineHeight: 1.3,
+  color: 'text.secondary',
+  fontVariantNumeric: 'tabular-nums'
+} as const
+
 function CapsuleSegments({
-  celestial,
+  isSun,
   condition,
   primary,
   secondary,
   interactive
 }: {
-  celestial: HomeCelestialState
+  isSun: boolean
   condition?: HomeWeatherCondition
   primary: string
   secondary: string
@@ -254,33 +275,14 @@ function CapsuleSegments({
 }): React.JSX.Element {
   return (
     <>
-      <Box sx={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
-        <WeatherGlyph celestial={celestial} condition={condition} />
+      <Box sx={GLYPH_WRAP_SX}>
+        <WeatherGlyph isSun={isSun} condition={condition} />
       </Box>
-      <Typography
-        component="span"
-        variant="caption"
-        noWrap
-        sx={{ fontSize: '0.74rem', lineHeight: 1.3, fontWeight: 500, color: 'text.primary' }}
-      >
+      <Typography component="span" variant="caption" noWrap sx={PRIMARY_TEXT_SX}>
         {primary}
       </Typography>
-      <Box
-        component="span"
-        aria-hidden="true"
-        sx={{ width: 3, height: 3, borderRadius: '50%', bgcolor: 'text.disabled', flexShrink: 0 }}
-      />
-      <Typography
-        component="span"
-        variant="caption"
-        noWrap
-        sx={{
-          fontSize: '0.73rem',
-          lineHeight: 1.3,
-          color: 'text.secondary',
-          fontVariantNumeric: 'tabular-nums'
-        }}
-      >
+      <Box component="span" aria-hidden="true" sx={SEPARATOR_DOT_SX} />
+      <Typography component="span" variant="caption" noWrap sx={SECONDARY_TEXT_SX}>
         {secondary}
       </Typography>
       {interactive ? <ForecastLaunchArrow /> : null}
@@ -332,11 +334,7 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
   }
 
   return (
-    <Box
-      data-phi-home-weather-bar="true"
-      data-phi-home-weather-unit={unit}
-      sx={{ display: 'flex', justifyContent: 'center', mb: 1.5 }}
-    >
+    <Box data-phi-home-weather-bar="true" data-phi-home-weather-unit={unit} sx={WEATHER_BAR_SX}>
       <Box
         component={interactive ? 'button' : 'div'}
         type={interactive ? 'button' : undefined}
@@ -349,7 +347,7 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
         sx={resolveCapsuleSurfaceSx(interactive, isDisabled)}
       >
         <CapsuleSegments
-          celestial={celestial}
+          isSun={celestial.body === 'sun'}
           condition={weather?.condition}
           primary={primary}
           secondary={secondary}

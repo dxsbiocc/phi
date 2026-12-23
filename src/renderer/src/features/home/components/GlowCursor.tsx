@@ -1,7 +1,14 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type, max-lines, max-lines-per-function, max-params, complexity -- Vendored React Bits WebGL lifecycle stays together for upstream parity. */
 'use client'
 
-import { useEffect, useRef, type CSSProperties, type HTMLAttributes, type ReactNode } from 'react'
+import {
+  memo,
+  useEffect,
+  useRef,
+  type CSSProperties,
+  type HTMLAttributes,
+  type ReactNode
+} from 'react'
 
 import './GlowCursor.css'
 import {
@@ -258,6 +265,10 @@ const GlowCursor = ({
     const state = {
       width: 1,
       height: 1,
+      rectLeft: 0,
+      rectTop: 0,
+      rectWidth: 1,
+      rectHeight: 1,
       ratio: 1,
       colorKey: '',
       color: [0.37, 0.55, 1] as number[],
@@ -416,6 +427,14 @@ const GlowCursor = ({
       }
     }
 
+    const syncRect = () => {
+      const rect = container.getBoundingClientRect()
+      state.rectLeft = rect.left
+      state.rectTop = rect.top
+      state.rectWidth = rect.width
+      state.rectHeight = rect.height
+    }
+
     const resize = () => {
       const s = settingsRef.current
       const width = Math.max(1, container.clientWidth)
@@ -433,6 +452,7 @@ const GlowCursor = ({
       state.width = width
       state.height = height
       state.ratio = ratio
+      syncRect()
       allocate()
     }
 
@@ -731,26 +751,29 @@ const GlowCursor = ({
       if (quiet && resting) {
         clearTargets()
         blank()
+        state.active = -Infinity
         last = 0
         return
       }
       raf = requestAnimationFrame(frame)
     }
 
+    const hasActiveTrail = () =>
+      state.ready || state.bursts.length > 0 || state.active !== -Infinity
+
     const wake = () => {
       if (!raf && alive && visible && !document.hidden) raf = requestAnimationFrame(frame)
     }
 
     const onPointerMove = (event: PointerEvent) => {
-      const rect = container.getBoundingClientRect()
-      const x = event.clientX - rect.left
-      const y = event.clientY - rect.top
-      const inside = x >= 0 && y >= 0 && x <= rect.width && y <= rect.height
+      const x = event.clientX - state.rectLeft
+      const y = event.clientY - state.rectTop
+      const inside = x >= 0 && y >= 0 && x <= state.rectWidth && y <= state.rectHeight
       if (!inside) {
         if (state.pointer.inside) {
           state.pointer.inside = false
           state.ready = false
-          wake()
+          if (hasActiveTrail()) wake()
         }
         return
       }
@@ -772,10 +795,9 @@ const GlowCursor = ({
     const onPointerDown = (event: PointerEvent) => {
       const s = settingsRef.current
       if (!s.clickBurst || !s.enabled) return
-      const rect = container.getBoundingClientRect()
-      const x = event.clientX - rect.left
-      const y = event.clientY - rect.top
-      if (x < 0 || y < 0 || x > rect.width || y > rect.height) return
+      const x = event.clientX - state.rectLeft
+      const y = event.clientY - state.rectTop
+      if (x < 0 || y < 0 || x > state.rectWidth || y > state.rectHeight) return
       state.bursts.push([x, y])
       wake()
     }
@@ -783,29 +805,44 @@ const GlowCursor = ({
     const onPointerLeave = () => {
       state.pointer.inside = false
       state.ready = false
-      wake()
+      if (hasActiveTrail()) wake()
     }
 
     const onVisibility = () => {
+      if (document.hidden) {
+        if (raf) {
+          cancelAnimationFrame(raf)
+          raf = 0
+        }
+        last = 0
+        return
+      }
       last = 0
-      wake()
+      if (hasActiveTrail()) wake()
     }
 
     const resizeObserver = new ResizeObserver(() => {
       resize()
-      wake()
+      if (hasActiveTrail()) wake()
     })
     resizeObserver.observe(container)
     const intersection = new IntersectionObserver((entries) => {
       visible = entries.some((entry) => entry.isIntersecting)
       if (visible) {
+        syncRect()
         last = 0
-        wake()
+        if (hasActiveTrail()) wake()
+      } else if (raf) {
+        cancelAnimationFrame(raf)
+        raf = 0
+        last = 0
       }
     })
     intersection.observe(container)
     window.addEventListener('pointermove', onPointerMove, { passive: true })
     window.addEventListener('pointerdown', onPointerDown, { passive: true })
+    window.addEventListener('resize', syncRect, { passive: true })
+    window.addEventListener('scroll', syncRect, { passive: true, capture: true })
     document.documentElement.addEventListener('pointerleave', onPointerLeave)
     document.addEventListener('visibilitychange', onVisibility)
     resize()
@@ -818,6 +855,8 @@ const GlowCursor = ({
       intersection.disconnect()
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('resize', syncRect)
+      window.removeEventListener('scroll', syncRect, true)
       document.documentElement.removeEventListener('pointerleave', onPointerLeave)
       document.removeEventListener('visibilitychange', onVisibility)
       release()
@@ -848,4 +887,4 @@ const GlowCursor = ({
   )
 }
 
-export default GlowCursor
+export default memo(GlowCursor)

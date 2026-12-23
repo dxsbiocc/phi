@@ -307,12 +307,20 @@ function resolveSunArcColors(warmth: number, darkTheme: boolean): ArcAccentColor
   }
 }
 
+const MOON_ARC_DARK: ArcAccentColors = {
+  arcTrackStroke: 'rgba(255, 255, 255, 0.16)',
+  arcActiveStroke: 'rgba(205, 222, 255, 0.5)',
+  horizonDot: 'rgba(186, 206, 255, 0.46)'
+}
+
+const MOON_ARC_LIGHT: ArcAccentColors = {
+  arcTrackStroke: 'rgba(51, 65, 85, 0.14)',
+  arcActiveStroke: 'rgba(79, 70, 229, 0.36)',
+  horizonDot: 'rgba(79, 70, 229, 0.4)'
+}
+
 function resolveMoonArcColors(darkTheme: boolean): ArcAccentColors {
-  return {
-    arcTrackStroke: darkTheme ? 'rgba(255, 255, 255, 0.16)' : 'rgba(51, 65, 85, 0.14)',
-    arcActiveStroke: darkTheme ? 'rgba(205, 222, 255, 0.5)' : 'rgba(79, 70, 229, 0.36)',
-    horizonDot: darkTheme ? 'rgba(186, 206, 255, 0.46)' : 'rgba(79, 70, 229, 0.4)'
-  }
+  return darkTheme ? MOON_ARC_DARK : MOON_ARC_LIGHT
 }
 
 function resolveWashGradient(
