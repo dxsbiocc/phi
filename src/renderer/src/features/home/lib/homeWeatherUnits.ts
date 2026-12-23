@@ -53,19 +53,84 @@ export function detectSystemLocale(): string | undefined {
   }
 }
 
+const FAHRENHEIT_TIMEZONE_PREFIXES = [
+  'US/',
+  'America/Indiana/',
+  'America/Kentucky/',
+  'America/North_Dakota/'
+]
+
+const FAHRENHEIT_TIMEZONES = new Set<string>([
+  'America/New_York',
+  'America/Chicago',
+  'America/Denver',
+  'America/Los_Angeles',
+  'America/Phoenix',
+  'America/Anchorage',
+  'America/Juneau',
+  'America/Sitka',
+  'America/Metlakatla',
+  'America/Yakutat',
+  'America/Nome',
+  'America/Adak',
+  'America/Boise',
+  'America/Detroit',
+  'America/Menominee',
+  'Pacific/Honolulu',
+  'America/Puerto_Rico',
+  'Pacific/Guam',
+  'Pacific/Saipan',
+  'America/St_Thomas',
+  'Pacific/Pago_Pago',
+  'America/Nassau',
+  'America/Cayman',
+  'Africa/Monrovia',
+  'Pacific/Palau',
+  'Pacific/Chuuk',
+  'Pacific/Pohnpei',
+  'Pacific/Kosrae',
+  'Pacific/Majuro',
+  'Pacific/Kwajalein'
+])
+
+export function isFahrenheitTimeZone(timeZone: string | undefined): boolean {
+  if (!timeZone || !timeZone.trim()) return false
+  const tz = timeZone.trim()
+  if (FAHRENHEIT_TIMEZONES.has(tz)) return true
+  return FAHRENHEIT_TIMEZONE_PREFIXES.some((prefix) => tz.startsWith(prefix))
+}
+
+export function detectSystemTimeZone(): string | undefined {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    return typeof tz === 'string' && tz.trim() ? tz.trim() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function normalizeCountryCode(code: string | undefined): string | undefined {
+  const normalized = code?.trim().toUpperCase()
+  return normalized && /^[A-Z]{2}$/.test(normalized) ? normalized : undefined
+}
+
 export function resolveTemperatureUnit(options?: {
   countryCode?: string
   locale?: string
+  timeZone?: string
 }): TemperatureUnit {
-  const geoCountry = options?.countryCode?.trim().toUpperCase()
-  if (geoCountry && /^[A-Z]{2}$/.test(geoCountry)) {
-    return FAHRENHEIT_REGIONS.has(geoCountry) ? 'F' : 'C'
-  }
+  const tz = options?.timeZone !== undefined ? options.timeZone : detectSystemTimeZone()
+  // Local OS timezone is immune to VPN/proxy exit IP nodes: if the user's machine
+  // is in a Celsius timezone (e.g. Asia/Shanghai, Europe/London), never flip to °F.
+  if (tz && !isFahrenheitTimeZone(tz)) return 'C'
+
+  const validGeo = normalizeCountryCode(options?.countryCode)
+  if (validGeo) return FAHRENHEIT_REGIONS.has(validGeo) ? 'F' : 'C'
+
   const localeRegion = extractRegionFromLocale(options?.locale ?? detectSystemLocale())
-  if (localeRegion) {
-    return FAHRENHEIT_REGIONS.has(localeRegion) ? 'F' : 'C'
-  }
-  return 'C'
+  if (localeRegion) return FAHRENHEIT_REGIONS.has(localeRegion) ? 'F' : 'C'
+
+  return tz && isFahrenheitTimeZone(tz) ? 'F' : 'C'
 }
 
 export function celsiusToFahrenheit(tempC: number): number {

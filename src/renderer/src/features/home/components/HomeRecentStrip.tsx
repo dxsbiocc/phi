@@ -107,6 +107,7 @@ function RecentConversationPills({
             aria-label={ariaLabel}
             title={projectName ? `${title} · ${projectName}` : title}
             data-phi-home-recent-item="true"
+            data-phi-snow-cap="true"
             sx={glassPillSx}
           >
             <Box
@@ -187,6 +188,7 @@ function QuickStarterPills({
           type="button"
           onClick={() => onSelectStarter(starter.prompt)}
           data-phi-home-starter-item={starter.id}
+          data-phi-snow-cap="true"
           sx={glassPillSx}
         >
           <Typography

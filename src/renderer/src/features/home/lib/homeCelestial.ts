@@ -1,5 +1,6 @@
 import type { HomeWeatherCondition } from '../../../../../shared/homeWeatherTypes'
 import { homeCopy } from './homeCopy'
+import { buildContinuousCelestialPalette } from './homeSkyPalette'
 
 export type CelestialBodyKind = 'sun' | 'moon'
 export type SkyPhase = 'dawn' | 'day' | 'dusk' | 'night'
@@ -31,6 +32,10 @@ export interface CelestialArcGeometry {
 export interface HomeCelestialState {
   body: CelestialBodyKind
   skyPhase: SkyPhase
+  /** Local minutes elapsed since midnight in [0, 1440). */
+  minuteOfDay: number
+  /** Local wall clock string (HH:mm). */
+  clockText: string
   /** Normalized East -> West progress in [0, 1]. 0 = East horizon, 0.5 = Zenith, 1 = West horizon. */
   progress: number
   /** Normalized altitude above horizon in [0, 1]. */
@@ -260,6 +265,8 @@ export function computeHomeCelestialState(
   return {
     body,
     skyPhase,
+    minuteOfDay: Number(minuteOfDay.toFixed(2)),
+    clockText: formatMinutesAsClock(Math.floor(minuteOfDay)),
     progress: Number(progress.toFixed(4)),
     altitude: Number(Math.sin(progress * Math.PI).toFixed(4)),
     sunriseMinutes,
@@ -276,6 +283,8 @@ export function computeHomeCelestialState(
 export interface CelestialPalette {
   /** Full-viewport atmospheric sky gradient replacing flat background. */
   skyBackdropGradient: string
+  /** Wide bottom-anchored horizon atmospheric glow. */
+  horizonGlowGradient: string
   /** Localized atmospheric scattering glow centered on the sun/moon position. */
   skyWashGradient: string
   arcTrackStroke: string
@@ -289,217 +298,12 @@ export interface CelestialPalette {
   cloudTintPrimary: string
   cloudTintSecondary: string
   cloudOpacity: number
+  cloudCover: number
   starOpacity: number
-}
-
-function overcastFactor(condition?: HomeWeatherCondition): number {
-  if (condition === 'rain' || condition === 'thunderstorm' || condition === 'cloudy') return 0.68
-  if (condition === 'fog' || condition === 'snow' || condition === 'drizzle') return 0.82
-  return 1
-}
-
-function isHeavyWeather(condition?: HomeWeatherCondition): boolean {
-  return (
-    condition === 'rain' ||
-    condition === 'thunderstorm' ||
-    condition === 'cloudy' ||
-    condition === 'fog'
-  )
-}
-
-function resolveOrbViewportCoords(state: HomeCelestialState): { xPct: number; yPct: number } {
-  const xPct = Math.round((state.arc.orbX / state.arc.viewBoxWidth) * 100)
-  const yPct = Math.round(clamp((state.arc.orbY / state.arc.viewBoxHeight) * 52, 6, 44))
-  return { xPct, yPct }
-}
-
-interface TwilightPaletteInput {
-  isDawn: boolean
-  isSun: boolean
-  xPct: number
-  yPct: number
-  damping: number
-  heavy: boolean
-}
-
-function resolveDarkTwilightOrb(
-  isDawn: boolean,
-  isSun: boolean
-): Pick<CelestialPalette, 'orbCore' | 'orbCoreInner' | 'orbHalo' | 'orbCorona' | 'orbRim'> {
-  if (!isSun) {
-    return {
-      orbCore: '#e2e8f0',
-      orbCoreInner: '#ffffff',
-      orbHalo: 'rgba(165, 180, 252, 0.34)',
-      orbCorona: 'rgba(148, 163, 184, 0.18)',
-      orbRim: '#cbd5e1'
-    }
-  }
-  return {
-    orbCore: isDawn ? '#fde68a' : '#fed7aa',
-    orbCoreInner: '#fffbeb',
-    orbHalo: 'rgba(251, 146, 60, 0.48)',
-    orbCorona: 'rgba(253, 186, 116, 0.24)',
-    orbRim: '#fb923c'
-  }
-}
-
-function resolveDarkTwilightPalette(input: TwilightPaletteInput): CelestialPalette {
-  const { isDawn, isSun, xPct, yPct, damping, heavy } = input
-  const zenith = isDawn ? '#0c1629' : '#121329'
-  const mid = heavy ? '#1b2234' : isDawn ? '#1d2842' : '#251e3b'
-  const horizon = heavy ? '#2b2630' : isDawn ? '#3d2b38' : '#402436'
-  const glowRgb = isDawn ? '251, 146, 60' : '244, 114, 182'
-  return {
-    skyBackdropGradient: `linear-gradient(180deg, ${zenith} 0%, ${mid} 44%, ${horizon} 78%, #0d1118 100%)`,
-    skyWashGradient: `radial-gradient(ellipse 68% 48% at ${xPct}% ${yPct}%, rgba(${glowRgb}, ${(0.26 * damping).toFixed(3)}) 0%, rgba(251, 191, 36, ${(0.09 * damping).toFixed(3)}) 38%, rgba(13, 17, 24, 0) 74%)`,
-    arcTrackStroke: 'rgba(253, 186, 116, 0.14)',
-    arcActiveStroke: isDawn ? 'rgba(251, 146, 60, 0.45)' : 'rgba(249, 115, 22, 0.45)',
-    ...resolveDarkTwilightOrb(isDawn, isSun),
-    horizonDot: 'rgba(251, 146, 60, 0.55)',
-    cloudTintPrimary: isDawn ? 'rgba(253, 186, 116, 0.22)' : 'rgba(244, 114, 182, 0.18)',
-    cloudTintSecondary: 'rgba(148, 163, 184, 0.14)',
-    cloudOpacity: heavy ? 0.92 : 0.72,
-    starOpacity: (isDawn ? 0.24 : 0.34) * damping
-  }
-}
-
-function resolveLightTwilightPalette(input: TwilightPaletteInput): CelestialPalette {
-  const { isDawn, isSun, xPct, yPct, damping, heavy } = input
-  const zenith = isDawn ? '#dbeafe' : '#e0e7ff'
-  const mid = heavy ? '#e2e8f0' : isDawn ? '#ffedd5' : '#fce7f3'
-  return {
-    skyBackdropGradient: `linear-gradient(180deg, ${zenith} 0%, ${mid} 48%, #f8fafc 100%)`,
-    skyWashGradient: `radial-gradient(ellipse 68% 48% at ${xPct}% ${yPct}%, rgba(251, 146, 60, ${(0.28 * damping).toFixed(3)}) 0%, rgba(253, 186, 116, ${(0.12 * damping).toFixed(3)}) 42%, rgba(255, 255, 255, 0) 76%)`,
-    arcTrackStroke: 'rgba(234, 88, 12, 0.14)',
-    arcActiveStroke: 'rgba(234, 88, 12, 0.38)',
-    orbCore: isSun ? '#fb923c' : '#64748b',
-    orbCoreInner: isSun ? '#fff7ed' : '#f1f5f9',
-    orbHalo: isSun ? 'rgba(251, 146, 60, 0.38)' : 'rgba(100, 116, 139, 0.22)',
-    orbCorona: isSun ? 'rgba(253, 186, 116, 0.22)' : 'rgba(148, 163, 184, 0.15)',
-    orbRim: isSun ? '#ea580c' : '#475569',
-    horizonDot: 'rgba(234, 88, 12, 0.45)',
-    cloudTintPrimary: 'rgba(255, 255, 255, 0.76)',
-    cloudTintSecondary: isDawn ? 'rgba(254, 215, 170, 0.48)' : 'rgba(251, 207, 232, 0.42)',
-    cloudOpacity: heavy ? 0.92 : 0.78,
-    starOpacity: 0
-  }
-}
-
-function resolveTwilightPalette(
-  state: HomeCelestialState,
-  darkTheme: boolean,
-  damping: number,
-  heavy: boolean
-): CelestialPalette {
-  const { xPct, yPct } = resolveOrbViewportCoords(state)
-  const input: TwilightPaletteInput = {
-    isDawn: state.skyPhase === 'dawn',
-    isSun: state.body === 'sun',
-    xPct,
-    yPct,
-    damping,
-    heavy
-  }
-  return darkTheme ? resolveDarkTwilightPalette(input) : resolveLightTwilightPalette(input)
-}
-
-function resolveDayPalette(
-  state: HomeCelestialState,
-  darkTheme: boolean,
-  damping: number,
-  heavy: boolean
-): CelestialPalette {
-  const { xPct, yPct } = resolveOrbViewportCoords(state)
-  if (darkTheme) {
-    const zenith = heavy ? '#111927' : '#0c1c34'
-    const mid = heavy ? '#182230' : '#132842'
-    const lower = '#0d121a'
-    return {
-      skyBackdropGradient: `linear-gradient(180deg, ${zenith} 0%, ${mid} 46%, ${lower} 100%)`,
-      skyWashGradient: `radial-gradient(ellipse 68% 50% at ${xPct}% ${yPct}%, rgba(250, 204, 21, ${(0.2 * damping).toFixed(3)}) 0%, rgba(56, 189, 248, ${(0.12 * damping).toFixed(3)}) 42%, rgba(13, 18, 26, 0) 76%)`,
-      arcTrackStroke: 'rgba(253, 224, 71, 0.12)',
-      arcActiveStroke: 'rgba(250, 204, 21, 0.42)',
-      orbCore: '#fde047',
-      orbCoreInner: '#fffbeb',
-      orbHalo: 'rgba(250, 204, 21, 0.46)',
-      orbCorona: 'rgba(253, 224, 71, 0.22)',
-      orbRim: '#f59e0b',
-      horizonDot: 'rgba(250, 204, 21, 0.46)',
-      cloudTintPrimary: 'rgba(226, 232, 240, 0.16)',
-      cloudTintSecondary: 'rgba(148, 163, 184, 0.1)',
-      cloudOpacity: heavy ? 0.92 : 0.68,
-      starOpacity: 0
-    }
-  }
-  const zenith = heavy ? '#cbd5e1' : '#bae6fd'
-  const mid = heavy ? '#e2e8f0' : '#e0f2fe'
-  const bottom = '#f8fafc'
-  return {
-    skyBackdropGradient: `linear-gradient(180deg, ${zenith} 0%, ${mid} 46%, ${bottom} 100%)`,
-    skyWashGradient: `radial-gradient(ellipse 68% 50% at ${xPct}% ${yPct}%, rgba(253, 224, 71, ${(0.34 * damping).toFixed(3)}) 0%, rgba(56, 189, 248, ${(0.14 * damping).toFixed(3)}) 42%, rgba(248, 250, 252, 0) 76%)`,
-    arcTrackStroke: 'rgba(202, 138, 4, 0.14)',
-    arcActiveStroke: 'rgba(217, 119, 6, 0.36)',
-    orbCore: '#fbbf24',
-    orbCoreInner: '#fffbeb',
-    orbHalo: 'rgba(251, 191, 36, 0.42)',
-    orbCorona: 'rgba(253, 224, 71, 0.24)',
-    orbRim: '#d97706',
-    horizonDot: 'rgba(217, 119, 6, 0.42)',
-    cloudTintPrimary: 'rgba(255, 255, 255, 0.86)',
-    cloudTintSecondary: 'rgba(226, 232, 240, 0.62)',
-    cloudOpacity: heavy ? 0.95 : 0.82,
-    starOpacity: 0
-  }
-}
-
-function resolveNightPalette(
-  state: HomeCelestialState,
-  darkTheme: boolean,
-  damping: number,
-  heavy: boolean
-): CelestialPalette {
-  const { xPct, yPct } = resolveOrbViewportCoords(state)
-  if (darkTheme) {
-    const zenith = heavy ? '#0a101b' : '#060c1a'
-    const mid = heavy ? '#121b2b' : '#0d192e'
-    const lower = '#0b0f16'
-    return {
-      skyBackdropGradient: `linear-gradient(180deg, ${zenith} 0%, ${mid} 48%, ${lower} 100%)`,
-      skyWashGradient: `radial-gradient(ellipse 66% 48% at ${xPct}% ${yPct}%, rgba(165, 180, 252, ${(0.2 * damping).toFixed(3)}) 0%, rgba(56, 189, 248, ${(0.075 * damping).toFixed(3)}) 42%, rgba(11, 15, 22, 0) 76%)`,
-      arcTrackStroke: 'rgba(148, 163, 184, 0.12)',
-      arcActiveStroke: 'rgba(165, 180, 252, 0.36)',
-      orbCore: '#e2e8f0',
-      orbCoreInner: '#f8fafc',
-      orbHalo: 'rgba(165, 180, 252, 0.38)',
-      orbCorona: 'rgba(199, 210, 254, 0.18)',
-      orbRim: '#cbd5e1',
-      horizonDot: 'rgba(165, 180, 252, 0.42)',
-      cloudTintPrimary: 'rgba(148, 163, 184, 0.14)',
-      cloudTintSecondary: 'rgba(99, 102, 241, 0.1)',
-      cloudOpacity: heavy ? 0.9 : 0.65,
-      starOpacity: 0.84 * damping
-    }
-  }
-  const zenith = heavy ? '#cbd5e1' : '#c7d2fe'
-  const mid = heavy ? '#e2e8f0' : '#e0e7ff'
-  const bottom = '#f8fafc'
-  return {
-    skyBackdropGradient: `linear-gradient(180deg, ${zenith} 0%, ${mid} 46%, ${bottom} 100%)`,
-    skyWashGradient: `radial-gradient(ellipse 66% 48% at ${xPct}% ${yPct}%, rgba(99, 102, 241, ${(0.18 * damping).toFixed(3)}) 0%, rgba(56, 189, 248, ${(0.08 * damping).toFixed(3)}) 44%, rgba(248, 250, 252, 0) 76%)`,
-    arcTrackStroke: 'rgba(71, 85, 105, 0.14)',
-    arcActiveStroke: 'rgba(79, 70, 229, 0.34)',
-    orbCore: '#475569',
-    orbCoreInner: '#94a3b8',
-    orbHalo: 'rgba(99, 102, 241, 0.24)',
-    orbCorona: 'rgba(129, 140, 248, 0.14)',
-    orbRim: '#334155',
-    horizonDot: 'rgba(79, 70, 229, 0.4)',
-    cloudTintPrimary: 'rgba(255, 255, 255, 0.72)',
-    cloudTintSecondary: 'rgba(199, 210, 254, 0.42)',
-    cloudOpacity: heavy ? 0.88 : 0.72,
-    starOpacity: 0.22 * damping
-  }
+  /** Sun horizon warmth [0..1] for limb darkening & corona expansion. */
+  orbWarmth: number
+  /** Cloud dimming multiplier [0.35..1] for sun/moon glow. */
+  cloudDim: number
 }
 
 export function resolveCelestialPalette(
@@ -507,15 +311,7 @@ export function resolveCelestialPalette(
   darkTheme: boolean,
   condition?: HomeWeatherCondition
 ): CelestialPalette {
-  const damping = overcastFactor(condition)
-  const heavy = isHeavyWeather(condition)
-  if (state.skyPhase === 'dawn' || state.skyPhase === 'dusk') {
-    return resolveTwilightPalette(state, darkTheme, damping, heavy)
-  }
-  if (state.skyPhase === 'day') {
-    return resolveDayPalette(state, darkTheme, damping, heavy)
-  }
-  return resolveNightPalette(state, darkTheme, damping, heavy)
+  return buildContinuousCelestialPalette(state, darkTheme, condition)
 }
 
 export function formatWeatherConditionLabel(condition: HomeWeatherCondition): string {

@@ -10,6 +10,7 @@ import type { WrapperRun } from '../../../../shared/wrapperTypes'
 import type { ModelOption, Project, SessionSummary, ThinkingLevel } from '../../types'
 import GlowCursor from './components/GlowCursor'
 import { HomeAtmosphericSkyStage } from './components/HomeCelestialBackdrop'
+import { HomeWeatherAtmosphereCanvas } from './components/HomeWeatherAtmosphereCanvas'
 import { HomeWeatherHeader } from './components/HomeWeatherCapsule'
 import { HomeRecentStrip } from './components/HomeRecentStrip'
 import { HOME_COLUMN_MAX_WIDTH } from './lib/homeColumn'
@@ -329,6 +330,7 @@ export function HomeView(props: HomeViewProps): React.JSX.Element {
           />
         </Box>
       </Box>
+      <HomeWeatherAtmosphereCanvas prefersReducedMotion={prefersReducedMotion} />
       {props.showPersonaSetupHint && props.onOpenPersonaSetup ? (
         <HomePersonaHintBanner
           onOpenPersonaSetup={props.onOpenPersonaSetup}

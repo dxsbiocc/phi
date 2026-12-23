@@ -136,6 +136,7 @@ export function HomePromptComposer(props: HomePromptComposerProps): React.JSX.El
       </Box>
       <Box
         component="form"
+        data-phi-snow-cap="true"
         onSubmit={(event) => submitPrompt(event, props.onSubmit)}
         sx={composerFormGlassSx}
       >

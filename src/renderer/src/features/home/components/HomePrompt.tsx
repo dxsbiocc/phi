@@ -13,7 +13,11 @@ import type {
   SkillSummary,
   ThinkingLevel
 } from '../../../types'
-import { useHomeGreetingTimeSignal, useHomeWeather } from '../hooks/useHomeWeather'
+import {
+  useHomeCelestialState,
+  useHomeGreetingTimeSignal,
+  useHomeWeather
+} from '../hooks/useHomeWeather'
 import { useHomePrompt, type HomeProjectSelection } from '../hooks/useHomePrompt'
 import { resolveHomeGreeting } from '../lib/homeGreeting'
 import { resolveHomePromptModel } from '../lib/homePromptModel'
@@ -114,9 +118,13 @@ const HomeGreetingHeader = memo(function HomeGreetingHeader({
           data-phi-home-greeting-source={greeting.source}
           sx={{
             fontFamily: BRAND_FONT_STACK,
-            letterSpacing: '-0.025em',
-            fontSize: { xs: '1.55rem', sm: '1.9rem' },
-            fontWeight: 600
+            letterSpacing: '-0.02em',
+            fontSize: { xs: '1.55rem', sm: '1.95rem' },
+            fontWeight: 650,
+            textShadow: (theme) =>
+              theme.palette.mode === 'dark'
+                ? '0 2px 24px rgba(0, 0, 0, 0.34)'
+                : '0 1px 16px rgba(255, 255, 255, 0.55)'
           }}
         >
           {greeting.title}
@@ -129,14 +137,37 @@ const HomeGreetingHeader = memo(function HomeGreetingHeader({
           mt: 0.85,
           color: 'text.secondary',
           fontSize: '0.88rem',
-          letterSpacing: '0.01em',
-          opacity: 0.86,
+          letterSpacing: '0.02em',
+          opacity: 0.84,
           maxWidth: 540
         }}
       >
         {greeting.subtitle}
       </Typography>
+      <HomeClockWhisper />
     </Box>
+  )
+})
+
+const HomeClockWhisper = memo(function HomeClockWhisper(): React.JSX.Element {
+  const { clockText } = useHomeCelestialState()
+  return (
+    <Typography
+      component="div"
+      variant="caption"
+      data-phi-home-clock="true"
+      sx={{
+        mt: 0.6,
+        fontSize: '0.76rem',
+        letterSpacing: '0.18em',
+        color: 'text.secondary',
+        opacity: 0.52,
+        fontVariantNumeric: 'tabular-nums',
+        userSelect: 'none'
+      }}
+    >
+      {clockText}
+    </Typography>
   )
 })
 

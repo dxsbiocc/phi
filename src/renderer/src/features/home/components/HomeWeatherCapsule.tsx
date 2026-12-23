@@ -288,12 +288,14 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
   celestial,
   weather,
   locale,
+  timeZone,
   disabled = false,
   onAskForecast
 }: {
   celestial: HomeCelestialState
   weather: HomeWeatherSnapshot | null
   locale?: string
+  timeZone?: string
   disabled?: boolean
   onAskForecast?: (promptText: string) => void | Promise<void>
 }): React.JSX.Element {
@@ -307,7 +309,7 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
       mountedRef.current = false
     }
   }, [])
-  const unit = resolveTemperatureUnit({ countryCode: weather?.countryCode, locale })
+  const unit = resolveTemperatureUnit({ countryCode: weather?.countryCode, locale, timeZone })
   const interactive = typeof onAskForecast === 'function'
   const isDisabled = disabled || submitting
   const { primary, secondary, tooltip } = buildCapsuleCopy(celestial, weather, unit, interactive)
@@ -338,6 +340,7 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
         onClick={interactive ? handleClick : undefined}
         aria-label={interactive ? tooltip : undefined}
         data-phi-home-weather-action={interactive ? 'forecast' : undefined}
+        data-phi-snow-cap="true"
         title={tooltip}
         sx={buildCapsuleSurfaceSx(interactive, isDisabled)}
       >

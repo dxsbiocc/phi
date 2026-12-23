@@ -106,21 +106,46 @@ test('lunar phase classification and SVG terminator geometry cover synodic phase
   assert.match(buildMoonPhaseSvgPath(10, 0.75), /^M 0 -10\.00 A 10\.00 10\.00 0 0 0 0 10\.00/)
 })
 
-test('regional temperature unit automatically selects °F for US/Fahrenheit regions and °C elsewhere', () => {
-  assert.equal(resolveTemperatureUnit({ countryCode: 'US', locale: 'zh-CN' }), 'F')
-  assert.equal(resolveTemperatureUnit({ countryCode: 'BS', locale: 'en-GB' }), 'F')
-  assert.equal(resolveTemperatureUnit({ countryCode: 'PR', locale: 'es' }), 'F')
-  assert.equal(resolveTemperatureUnit({ countryCode: 'CN', locale: 'en-US' }), 'C')
-  assert.equal(resolveTemperatureUnit({ countryCode: 'GB', locale: 'en-US' }), 'C')
-  assert.equal(resolveTemperatureUnit({ countryCode: 'CA', locale: 'en-US' }), 'C')
-  assert.equal(resolveTemperatureUnit({ countryCode: 'JP', locale: 'en-US' }), 'C')
-
-  // Fallback to locale subtag when geo countryCode is unavailable
-  assert.equal(resolveTemperatureUnit({ locale: 'en-US' }), 'F')
-  assert.equal(resolveTemperatureUnit({ locale: 'zh-US' }), 'F')
-  assert.equal(resolveTemperatureUnit({ locale: 'zh-CN' }), 'C')
-  assert.equal(resolveTemperatureUnit({ locale: 'en-GB' }), 'C')
-  assert.equal(resolveTemperatureUnit({ locale: 'en' }), 'C')
+test('regional temperature unit selects °F for physical Fahrenheit regions and protects °C behind VPN', () => {
+  assert.equal(
+    resolveTemperatureUnit({ countryCode: 'US', locale: 'zh-CN', timeZone: 'America/Los_Angeles' }),
+    'F'
+  )
+  assert.equal(
+    resolveTemperatureUnit({ countryCode: 'BS', locale: 'en-GB', timeZone: 'America/Nassau' }),
+    'F'
+  )
+  assert.equal(
+    resolveTemperatureUnit({ countryCode: 'PR', locale: 'es', timeZone: 'America/Puerto_Rico' }),
+    'F'
+  )
+  // Celsius timezone (e.g. China) stays °C even when IP geolocation returns a US VPN exit node
+  assert.equal(
+    resolveTemperatureUnit({ countryCode: 'US', locale: 'zh-CN', timeZone: 'Asia/Shanghai' }),
+    'C'
+  )
+  assert.equal(
+    resolveTemperatureUnit({ countryCode: 'US', locale: 'en-US', timeZone: 'Europe/London' }),
+    'C'
+  )
+  assert.equal(
+    resolveTemperatureUnit({ countryCode: 'CN', locale: 'en-US', timeZone: 'Asia/Shanghai' }),
+    'C'
+  )
+  assert.equal(
+    resolveTemperatureUnit({ countryCode: 'CA', locale: 'en-US', timeZone: 'America/Toronto' }),
+    'C'
+  )
+  assert.equal(
+    resolveTemperatureUnit({ countryCode: 'JP', locale: 'en-US', timeZone: 'Asia/Tokyo' }),
+    'C'
+  )
+  // Fallback to locale subtag when geo countryCode and timeZone are absent
+  assert.equal(resolveTemperatureUnit({ locale: 'en-US', timeZone: '' }), 'F')
+  assert.equal(resolveTemperatureUnit({ locale: 'zh-US', timeZone: '' }), 'F')
+  assert.equal(resolveTemperatureUnit({ locale: 'zh-CN', timeZone: '' }), 'C')
+  assert.equal(resolveTemperatureUnit({ locale: 'en-GB', timeZone: '' }), 'C')
+  assert.equal(resolveTemperatureUnit({ locale: 'en', timeZone: '' }), 'C')
 
   assert.equal(formatRegionalTemperature(18.4, 'F'), '65°F')
   assert.equal(formatRegionalTemperature(18.4, 'C'), '18°C')
@@ -150,11 +175,12 @@ test('HomeCelestialBackdrop, regional °F/°C HomeWeatherCapsule, and forecast p
   assert.match(backdropMarkup, /data-phi-home-celestial="true"/)
   assert.match(backdropMarkup, /data-phi-celestial-body="moon"/)
   assert.match(backdropMarkup, /data-phi-home-starfield="true"/)
+  assert.match(backdropMarkup, /phiHomeTwinkle/)
   assert.match(backdropMarkup, /data-phi-home-weather-ambient="rain"/)
   assert.match(backdropMarkup, />东</)
   assert.match(backdropMarkup, />西</)
 
-  // US region -> °F + mph + clickable forecast button
+  // US physical region -> °F + mph + clickable forecast button
   const usWeather = {
     status: 'ok' as const,
     fetchedAt: '2026-12-23T22:00:00.000Z',
@@ -171,6 +197,7 @@ test('HomeCelestialBackdrop, regional °F/°C HomeWeatherCapsule, and forecast p
       createElement(HomeWeatherCapsule, {
         celestial: nightState,
         weather: usWeather,
+        timeZone: 'America/Los_Angeles',
         onAskForecast: () => undefined
       })
     )
@@ -430,4 +457,3 @@ test('resolveHomeGreeting personalizes by user behavior & assistant persona, and
   assert.match(lightDayPalette.skyBackdropGradient, /^linear-gradient\(180deg,/)
   assert.notEqual(darkDayPalette.skyBackdropGradient, lightDayPalette.skyBackdropGradient)
 })
-
