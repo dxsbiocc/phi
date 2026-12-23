@@ -249,3 +249,57 @@ test('parseNotebook rejects non-notebook inputs', () => {
     /cells must be an array/
   )
 })
+
+test('notebook mutations preserve untouched cell and output identities while matching disk round-trip revisions', () => {
+  const largePayload = 'A'.repeat(64_000)
+  const initial = parseNotebook({
+    nbformat: 4,
+    nbformat_minor: 5,
+    metadata: { kernelspec: { name: 'python3', display_name: 'Python 3' } },
+    cells: Array.from({ length: 40 }, (_, index) => ({
+      id: `cell-${index}`,
+      cell_type: 'code',
+      metadata: { index },
+      execution_count: index + 1,
+      source: `x_${index} = ${index}`,
+      outputs: [
+        {
+          output_type: 'display_data',
+          data: { 'image/png': `${index}:${largePayload}` },
+          metadata: {}
+        }
+      ]
+    }))
+  })
+
+  const edited = updateNotebookCell(initial, 'cell-12', { source: 'x_12 = 1200' })
+  for (let i = 0; i < 40; i += 1) {
+    if (i === 12) {
+      assert.notStrictEqual(edited.cells[i], initial.cells[i])
+      assert.strictEqual(edited.cells[i]?.outputs, initial.cells[i]?.outputs)
+    } else {
+      assert.strictEqual(edited.cells[i], initial.cells[i])
+    }
+  }
+
+  const inserted = insertNotebookCell(edited, 5, {
+    id: 'inserted-md',
+    cellType: 'markdown',
+    source: '## Section'
+  })
+  assert.strictEqual(inserted.cells[0], edited.cells[0])
+  assert.strictEqual(inserted.cells[13], edited.cells[12])
+
+  const moved = moveNotebookCell(inserted, 'inserted-md', 20)
+  assert.strictEqual(moved.cells[12], edited.cells[12])
+
+  const deleted = deleteNotebookCell(moved, 'cell-0')
+  assert.strictEqual(deleted.cells[11], edited.cells[12])
+
+  const reparsed = parseNotebook(JSON.parse(JSON.stringify(serializeNotebook(deleted))))
+  assert.equal(reparsed.revision, deleted.revision)
+  assert.deepEqual(
+    reparsed.cells.map((cell) => cell.contentHash),
+    deleted.cells.map((cell) => cell.contentHash)
+  )
+})

@@ -1,4 +1,11 @@
-import { useCallback, useState, type Dispatch, type SetStateAction } from 'react'
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction
+} from 'react'
 
 import { updateNotebookCell, type NotebookDocument } from '../../../../../shared/notebookDocument'
 import type { AnalysisNotebookCompletionResult, AnalysisNotebookFile } from '../../../types'
@@ -38,6 +45,20 @@ export function useNotebookSourceServices({
   const [formattingError, setFormattingError] = useState<string | null>(null)
   const [isFormattingNotebook, setIsFormattingNotebook] = useState(false)
   const canUseCompletionProvider = Boolean(notebookFile && draftDocument && onCompleteNotebookCell)
+  const latestRef = useRef({
+    notebookFile,
+    draftDocument,
+    onCompleteNotebookCell,
+    onFormatNotebookCell
+  })
+  useLayoutEffect(() => {
+    latestRef.current = {
+      notebookFile,
+      draftDocument,
+      onCompleteNotebookCell,
+      onFormatNotebookCell
+    }
+  }, [draftDocument, notebookFile, onCompleteNotebookCell, onFormatNotebookCell])
 
   const onCompleteCellSource = useCallback(
     async (
@@ -45,22 +66,32 @@ export function useNotebookSourceServices({
       source: string,
       cursorPosition: number
     ): Promise<AnalysisNotebookCompletionResult | null> => {
-      if (!notebookFile || !draftDocument || !onCompleteNotebookCell) {
+      const {
+        notebookFile: currentFile,
+        draftDocument: currentDocument,
+        onCompleteNotebookCell: complete
+      } = latestRef.current
+      if (!currentFile || !currentDocument || !complete) {
         return null
       }
-      return onCompleteNotebookCell(notebookFile, draftDocument, cellId, source, cursorPosition)
+      return complete(currentFile, currentDocument, cellId, source, cursorPosition)
     },
-    [draftDocument, notebookFile, onCompleteNotebookCell]
+    []
   )
 
   const onFormatCellSource = useCallback(
     async (cellId: string, source: string, language?: SyntaxLanguage): Promise<void> => {
-      if (!notebookFile || !draftDocument || !onFormatNotebookCell) return
+      const {
+        notebookFile: currentFile,
+        draftDocument: currentDocument,
+        onFormatNotebookCell: format
+      } = latestRef.current
+      if (!currentFile || !currentDocument || !format) return
       setFormattingError(null)
       try {
-        const result = await onFormatNotebookCell(
-          notebookFile,
-          draftDocument,
+        const result = await format(
+          currentFile,
+          currentDocument,
           cellId,
           source,
           language
@@ -76,7 +107,7 @@ export function useNotebookSourceServices({
         setFormattingError(formatUserFacingError(error))
       }
     },
-    [draftDocument, notebookFile, onFormatNotebookCell, setDraftDocument]
+    [setDraftDocument]
   )
 
   const onFormatNotebook = useCallback(async (): Promise<void> => {

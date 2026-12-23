@@ -96,7 +96,7 @@ const APP_UPDATE_POLL_INTERVAL_MS = 4 * 60 * 60 * 1000
 /** Minimum interval between automatic panel-open refreshes. */
 export const APP_UPDATE_MIN_REFRESH_MS = 5 * 60 * 1000
 
-type MessagesSnapshot = {
+type MessagesSnapshotBase = {
   packageUpdates: readonly PackageUpdateView[]
   appUpdate: AppUpdateCheck | null
   systemNotices: readonly SystemNoticeItem[]
@@ -105,21 +105,39 @@ type MessagesSnapshot = {
   loaded: boolean
 }
 
-const EMPTY_SNAPSHOT: MessagesSnapshot = {
+type MessagesSnapshot = MessagesSnapshotBase & {
+  hasMessages: boolean
+  unreadCount: number
+}
+
+function buildMessagesSnapshot(base: MessagesSnapshotBase): MessagesSnapshot {
+  const messageIds = messageIdsForContent(
+    base.packageUpdates,
+    base.appUpdate,
+    base.systemNotices
+  )
+  return {
+    ...base,
+    hasMessages: messageIds.length > 0,
+    unreadCount: unreadMessageCount(messageIds, base.readIds)
+  }
+}
+
+const EMPTY_SNAPSHOT: MessagesSnapshot = buildMessagesSnapshot({
   packageUpdates: [],
   appUpdate: null,
   systemNotices: [],
   readIds: new Set(),
   activeTab: 'all',
   loaded: false
-}
+})
 
 export class MessagesStore {
-  private state: MessagesSnapshot = {
+  private state: MessagesSnapshot = buildMessagesSnapshot({
     ...EMPTY_SNAPSHOT,
     systemNotices: readPersistedSystemNotices(),
     readIds: readMessageReadIds()
-  }
+  })
   private dismissedIds: Set<string> = readMessageDismissedIds()
   private readonly listeners = new Set<() => void>()
   private started = false
@@ -136,10 +154,26 @@ export class MessagesStore {
     }
   }
 
+  private commitState(patch: Partial<MessagesSnapshotBase>, recomputeCounts = true): void {
+    if (!recomputeCounts) {
+      this.state = { ...this.state, ...patch }
+      this.emit()
+      return
+    }
+    this.state = buildMessagesSnapshot({
+      packageUpdates: patch.packageUpdates ?? this.state.packageUpdates,
+      appUpdate: patch.appUpdate !== undefined ? patch.appUpdate : this.state.appUpdate,
+      systemNotices: patch.systemNotices ?? this.state.systemNotices,
+      readIds: patch.readIds ?? this.state.readIds,
+      activeTab: patch.activeTab ?? this.state.activeTab,
+      loaded: patch.loaded ?? this.state.loaded
+    })
+    this.emit()
+  }
+
   setActiveTab = (activeTab: MessageTab): void => {
     if (this.state.activeTab === activeTab) return
-    this.state = { ...this.state, activeTab }
-    this.emit()
+    this.commitState({ activeTab }, false)
   }
 
   /**
@@ -154,9 +188,8 @@ export class MessagesStore {
     )
     const readIds = markMessageRead(this.state.readIds, messageIds, messageId)
     if (sameStringSet(readIds, this.state.readIds)) return
-    this.state = { ...this.state, readIds }
     writeMessageReadIds(readIds)
-    this.emit()
+    this.commitState({ readIds })
   }
 
   markUnread = (messageId: string): void => {
@@ -167,9 +200,8 @@ export class MessagesStore {
       this.state.systemNotices
     )
     const readIds = markMessageUnread(this.state.readIds, messageIds, messageId)
-    this.state = { ...this.state, readIds }
     writeMessageReadIds(readIds)
-    this.emit()
+    this.commitState({ readIds })
   }
 
   markAllRead = (): void => {
@@ -181,9 +213,8 @@ export class MessagesStore {
     if (messageIds.length === 0) return
     const readIds = new Set(messageIds)
     if (sameStringSet(readIds, this.state.readIds)) return
-    this.state = { ...this.state, readIds }
     writeMessageReadIds(readIds)
-    this.emit()
+    this.commitState({ readIds })
   }
 
   clearReadMessages = (): void => {
@@ -219,14 +250,12 @@ export class MessagesStore {
     if (noticesChanged) writePersistedSystemNotices(remainingNotices)
     const readIds = new Set<string>()
     writeMessageReadIds(readIds)
-    this.state = {
-      ...this.state,
+    this.commitState({
       packageUpdates: remainingPackageUpdates,
       appUpdate: nextAppUpdate,
       systemNotices: remainingNotices,
       readIds
-    }
-    this.emit()
+    })
   }
 
   archiveSystemNotice = (input: {
@@ -278,8 +307,7 @@ export class MessagesStore {
     if (readIdsChanged) {
       writeMessageReadIds(readIds)
     }
-    this.state = { ...this.state, systemNotices, readIds }
-    this.emit()
+    this.commitState({ systemNotices, readIds })
   }
 
   hasSystemNoticeContaining = (severity: SystemNoticeSeverity, needle: string): boolean => {
@@ -295,8 +323,7 @@ export class MessagesStore {
     if (systemNotices.length !== this.state.systemNotices.length) {
       writePersistedSystemNotices(systemNotices)
       const readIds = this.withoutReadId(messageId)
-      this.state = { ...this.state, systemNotices, readIds }
-      this.emit()
+      this.commitState({ systemNotices, readIds })
       return
     }
 
@@ -314,13 +341,11 @@ export class MessagesStore {
       writeMessageDismissedIds(this.dismissedIds)
     }
     const readIds = this.withoutReadId(messageId)
-    this.state = {
-      ...this.state,
+    this.commitState({
       packageUpdates: removedPackage ? remainingPackageUpdates : this.state.packageUpdates,
       appUpdate: removedApp ? null : this.state.appUpdate,
       readIds
-    }
-    this.emit()
+    })
   }
 
   restoreMessage = (input: { message: Message; wasRead: boolean; index?: number }): boolean => {
@@ -334,8 +359,7 @@ export class MessagesStore {
       readIds = nextRead
       writeMessageReadIds(readIds)
     }
-    this.state = { ...this.state, ...patch, readIds }
-    this.emit()
+    this.commitState({ ...patch, readIds })
     return true
   }
 
@@ -384,8 +408,7 @@ export class MessagesStore {
     if (result.status !== 'up-to-date') return
     this.pruneDismissed((id) => id.startsWith('app@'))
     if (this.state.appUpdate !== null) {
-      this.state = { ...this.state, appUpdate: null }
-      this.emit()
+      this.commitState({ appUpdate: null })
     }
   }
 
@@ -436,8 +459,7 @@ export class MessagesStore {
     )
     if (this.dismissedIds.has(id)) {
       if (this.state.appUpdate !== null) {
-        this.state = { ...this.state, appUpdate: null }
-        this.emit()
+        this.commitState({ appUpdate: null })
       }
       return
     }
@@ -451,8 +473,7 @@ export class MessagesStore {
       readIds = markMessageRead(readIds, messageIds, id)
       writeMessageReadIds(readIds)
     }
-    this.state = { ...this.state, appUpdate: result, readIds }
-    this.emit()
+    this.commitState({ appUpdate: result, readIds })
   }
 
   private rememberDismissed(id: string): boolean {
@@ -486,14 +507,12 @@ export class MessagesStore {
     const visibleUpdates = packageUpdates.filter(
       (update) => !this.dismissedIds.has(packageUpdateMessageId(update))
     )
-    this.state = { ...this.state, packageUpdates: visibleUpdates, loaded: true }
-    this.emit()
+    this.commitState({ packageUpdates: visibleUpdates, loaded: true })
   }
 
   private readonly setLoaded = (): void => {
     if (this.state.loaded) return
-    this.state = { ...this.state, loaded: true }
-    this.emit()
+    this.commitState({ loaded: true }, false)
   }
 
   private start(): void {
@@ -542,29 +561,17 @@ export function useHasMessages(): boolean {
   const store = messagesStore()
   return useSyncExternalStore(
     store.subscribe,
-    () => {
-      const snapshot = store.getSnapshot()
-      return (
-        messageIdsForContent(snapshot.packageUpdates, snapshot.appUpdate, snapshot.systemNotices)
-          .length > 0
-      )
-    },
+    () => store.getSnapshot().hasMessages,
     () => false
   )
 }
 
-/** The toolbar subscribes only to the count, not to every message list change. */
+/** The toolbar subscribes only to the precomputed O(1) count, not to every message list change. */
 export function useUnreadMessageCount(): number {
   const store = messagesStore()
   return useSyncExternalStore(
     store.subscribe,
-    () => {
-      const snapshot = store.getSnapshot()
-      return unreadMessageCount(
-        messageIdsForContent(snapshot.packageUpdates, snapshot.appUpdate, snapshot.systemNotices),
-        snapshot.readIds
-      )
-    },
+    () => store.getSnapshot().unreadCount,
     () => 0
   )
 }

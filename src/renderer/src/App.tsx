@@ -387,7 +387,6 @@ function App(): React.JSX.Element {
     pendingUserInteraction,
     setPendingUserInteraction,
     activeSessionRuntimeState,
-    draftInputs,
     setDraftInputs,
     getSessionRuntimeState,
     replaceMessages,
@@ -2036,7 +2035,6 @@ function App(): React.JSX.Element {
     cwd: activeCwd,
     sessionGeneration: activeSessionGeneration
   })
-  const input = draftInputs[activeDraftKey] ?? ''
   const sessionModeTarget = {
     sessionPath: activeSessionPath,
     phiSessionId: activePhiSessionId,
@@ -2233,7 +2231,8 @@ function App(): React.JSX.Element {
     ) {
       return
     }
-    const text = input.trim()
+    const submittedInput = current.draftInputs[activeDraftKey] ?? ''
+    const text = submittedInput.trim()
     const images = inputImages
     if (!text && images.length === 0) return
     if (images.length && selectedModel?.supportsImages === false) {
@@ -2241,10 +2240,10 @@ function App(): React.JSX.Element {
       return
     }
     const target: PromptTarget = {
-      path: useSessionStore.getState().activeSessionPath,
-      phiSessionId: useSessionStore.getState().activePhiSessionId ?? undefined,
-      cwd: useSessionStore.getState().activeCwd,
-      sessionGeneration: useSessionStore.getState().activeSessionGeneration
+      path: current.activeSessionPath,
+      phiSessionId: current.activePhiSessionId ?? undefined,
+      cwd: current.activeCwd,
+      sessionGeneration: current.activeSessionGeneration
     }
     if (currentSessionIsBusy || isSendingRef.current) {
       queuePromptText(text, target, { images })
@@ -2261,7 +2260,7 @@ function App(): React.JSX.Element {
       // an older Send click waiting on IPC.
       const selected = useSessionStore.getState()
       if (
-        (selected.draftInputs[activeDraftKey] ?? '') !== input ||
+        (selected.draftInputs[activeDraftKey] ?? '') !== submittedInput ||
         selected.isSessionChanging ||
         isSendingRef.current ||
         sessionRuntimeStateIsBusy(selected.activeSessionRuntimeState)
@@ -3160,7 +3159,8 @@ function App(): React.JSX.Element {
   )
   const onEditQueuedPrompt = useCallback(
     (id: string): string | undefined => {
-      if (input.length > 0 || inputImages.length > 0) return undefined
+      const currentInput = useSessionStore.getState().draftInputs[activeDraftKey] ?? ''
+      if (currentInput.length > 0 || inputImages.length > 0) return undefined
       const prompt = activeQueuedPrompts.find((item) => item.id === id)
       if (!prompt) return undefined
       const images = prompt.sendOptions?.images ?? []
@@ -3173,7 +3173,7 @@ function App(): React.JSX.Element {
       removeQueuedPrompt(id)
       return prompt.text
     },
-    [activeDraftKey, activeQueuedPrompts, input, inputImages, removeQueuedPrompt]
+    [activeDraftKey, activeQueuedPrompts, inputImages, removeQueuedPrompt]
   )
   const forkInProgressRef = useRef(false)
   const onForkUserMessage = useCallback(
@@ -4239,13 +4239,94 @@ function App(): React.JSX.Element {
     !selectedModel ||
     !hasMessages ||
     activeLegacyRemoteSession
-  const handleCompactCurrentContext = (): void => {
+  const handleCompactCurrentContext = useCallback((): void => {
     void onCompactContext({
       sessionPath: activeSessionPath,
       phiSessionId: activePhiSessionId ?? null,
       sessionGeneration: activeSessionGeneration
     })
-  }
+  }, [activePhiSessionId, activeSessionGeneration, activeSessionPath, onCompactContext])
+  const chatHistoryBlocked =
+    isSessionChanging ||
+    currentSessionIsBusy ||
+    currentSessionIsCompacting ||
+    Boolean(pendingApproval || pendingUserInteraction)
+  const chatHistoryPaging = useMemo(
+    () =>
+      historyPagingStatus
+        ? {
+            loading: historyPagingStatus.loading,
+            invalidated: historyPagingStatus.mode === 'invalidated',
+            error: historyPagingStatus.error,
+            blocked: chatHistoryBlocked,
+            blockedOlder: isSessionChanging,
+            onLoadOlder: () => {
+              void loadOlderHistory()
+            },
+            onLoadAll: () => {
+              void ensureCompleteHistory(historyPagingStatus.selection)
+            }
+          }
+        : undefined,
+    [
+      chatHistoryBlocked,
+      ensureCompleteHistory,
+      historyPagingStatus,
+      isSessionChanging,
+      loadOlderHistory
+    ]
+  )
+  const chatContextUsageTarget = useMemo(
+    () => ({
+      sessionPath: activeSessionPath,
+      phiSessionId: activePhiSessionId ?? null,
+      sessionGeneration: activeSessionGeneration
+    }),
+    [activePhiSessionId, activeSessionGeneration, activeSessionPath]
+  )
+  const chatQueuedPromptItems = useMemo(
+    () =>
+      activeQueuedPrompts.map((item) => ({
+        id: item.id,
+        text: item.text || appCopy.imageCount(item.sendOptions?.images?.length ?? 0),
+        canSendNow: !(Boolean(item.sendOptions?.retryUserMessageId) && currentSessionIsBusy)
+      })),
+    [activeQueuedPrompts, currentSessionIsBusy]
+  )
+  const handleCreateSessionInProject = useMemo(
+    () => (activeProject ? (): void => void onStartProjectChat(activeProject) : undefined),
+    [activeProject, onStartProjectChat]
+  )
+  const handleSelectChatModel = useCallback(
+    (model: ModelOption | null): void => {
+      void onSelectModel(model)
+    },
+    [onSelectModel]
+  )
+  const selectPermissionMode = permissionModeControl.selectMode
+  const handleSelectPermissionMode = useCallback(
+    (mode: Parameters<typeof selectPermissionMode>[0]): void => {
+      void selectPermissionMode(mode)
+    },
+    [selectPermissionMode]
+  )
+  const selectWorkMode = workModeControl.selectMode
+  const handleSelectWorkMode = useCallback(
+    (mode: Parameters<typeof selectWorkMode>[0]): void => {
+      void selectWorkMode(mode)
+    },
+    [selectWorkMode]
+  )
+  const handleLoadPlanRun = useMemo(
+    () =>
+      activePhiSessionId
+        ? (runId: string) => rendererApi.getPlanRun(activePhiSessionId, runId)
+        : undefined,
+    [activePhiSessionId, rendererApi]
+  )
+  const handleOpenRemoteSettings = useCallback((): void => {
+    openSettings('remote')
+  }, [openSettings])
   const needsActiveChatView =
     isConversationDockedInSidebar ||
     (activeView === 'chat' && !showHomeWorkspace && !showProjectSessionPlaceholder)
@@ -4267,7 +4348,7 @@ function App(): React.JSX.Element {
             hostAlias={activeProject?.remoteHostAlias}
             connection={activeRemoteConnection}
             onRetry={onRetryRemoteConnection}
-            onOpenRemoteSettings={() => openSettings('remote')}
+            onOpenRemoteSettings={handleOpenRemoteSettings}
           />
         ) : null}
         <Suspense
@@ -4287,10 +4368,8 @@ function App(): React.JSX.Element {
             sessionId={isSessionChanging ? undefined : (activePhiSessionId ?? undefined)}
             onOpenAgentSession={onOpenAgentSession}
             legacyRemoteSession={activeLegacyRemoteSession}
-            onCreateSessionInProject={
-              activeProject ? () => void onStartProjectChat(activeProject) : undefined
-            }
-            input={input}
+            onCreateSessionInProject={handleCreateSessionInProject}
+            draftKey={activeDraftKey}
             images={inputImages}
             onImagesAdded={addInputImages}
             onRemoveImage={removeInputImage}
@@ -4298,27 +4377,7 @@ function App(): React.JSX.Element {
             scrollPositionStore={chatScrollPositionStore}
             tabViewStateStore={tabViewStateStore}
             historyPrependRevision={historyPrependRevision}
-            historyPaging={
-              historyPagingStatus
-                ? {
-                    loading: historyPagingStatus.loading,
-                    invalidated: historyPagingStatus.mode === 'invalidated',
-                    error: historyPagingStatus.error,
-                    blocked:
-                      isSessionChanging ||
-                      currentSessionIsBusy ||
-                      currentSessionIsCompacting ||
-                      Boolean(pendingApproval || pendingUserInteraction),
-                    blockedOlder: isSessionChanging,
-                    onLoadOlder: () => {
-                      void loadOlderHistory()
-                    },
-                    onLoadAll: () => {
-                      void ensureCompleteHistory(historyPagingStatus.selection)
-                    }
-                  }
-                : undefined
-            }
+            historyPaging={chatHistoryPaging}
             inputDisabled={historyPagingStatus?.loadingMode === 'full'}
             canSend={
               !isSessionChanging &&
@@ -4342,11 +4401,7 @@ function App(): React.JSX.Element {
             currentRunStartedAt={activeSessionRuntimeState.currentRunStartedAt}
             models={availableModels}
             selectedModel={selectedModel}
-            contextUsageTarget={{
-              sessionPath: activeSessionPath,
-              phiSessionId: activePhiSessionId ?? null,
-              sessionGeneration: activeSessionGeneration
-            }}
+            contextUsageTarget={chatContextUsageTarget}
             contextUsageRefreshKey={contextUsageRefreshKey}
             contextCompacting={currentSessionIsCompacting}
             compactDisabled={compactContextDisabled}
@@ -4354,9 +4409,7 @@ function App(): React.JSX.Element {
             skills={skills}
             resourceMentions={chatResourceMentions}
             promptAgents={promptAgents}
-            onSelectModel={(model) => {
-              void onSelectModel(model)
-            }}
+            onSelectModel={handleSelectChatModel}
             thinkingLevel={thinkingLevel}
             onSelectThinkingLevel={onSelectThinkingLevel}
             onInputChange={setActiveInput}
@@ -4411,16 +4464,12 @@ function App(): React.JSX.Element {
             onGoSettings={onGoProviderSettings}
             onOpenBackgroundJobs={onOpenBackgroundJobs}
             permissionMode={permissionModeControl.mode}
-            onSelectPermissionMode={(mode) => {
-              void permissionModeControl.selectMode(mode)
-            }}
+            onSelectPermissionMode={handleSelectPermissionMode}
             disablePermissionModeSelect={
               isSessionChanging || currentSessionIsCompacting || permissionModeControl.updating
             }
             workMode={workModeControl.mode}
-            onSelectWorkMode={(mode) => {
-              void workModeControl.selectMode(mode)
-            }}
+            onSelectWorkMode={handleSelectWorkMode}
             disableWorkModeSelect={
               isSessionChanging ||
               currentSessionIsBusy ||
@@ -4432,11 +4481,7 @@ function App(): React.JSX.Element {
             }
             pendingApproval={pendingApproval}
             pendingUserInteraction={pendingUserInteraction}
-            queuedPrompts={activeQueuedPrompts.map((item) => ({
-              id: item.id,
-              text: item.text || appCopy.imageCount(item.sendOptions?.images?.length ?? 0),
-              canSendNow: !(Boolean(item.sendOptions?.retryUserMessageId) && currentSessionIsBusy)
-            }))}
+            queuedPrompts={chatQueuedPromptItems}
             queuedPromptsPaused={queuedPromptsPaused}
             sendQueuedPromptDisabled={isSessionChanging || isBusy}
             onQueueDraggingChange={handleQueueDraggingChange}
@@ -4459,11 +4504,7 @@ function App(): React.JSX.Element {
             compactComposerControls={activeView === 'analysis'}
             placement={isConversationDockedInSidebar ? 'sidebar' : 'tab'}
             cwd={activeDisplayCwd}
-            loadPlanRun={
-              activePhiSessionId
-                ? (runId) => rendererApi.getPlanRun(activePhiSessionId, runId)
-                : undefined
-            }
+            loadPlanRun={handleLoadPlanRun}
             onAuditPlanRun={onAuditPlanRun}
             auditPlanRunDisabled={
               !activePhiSessionId ||

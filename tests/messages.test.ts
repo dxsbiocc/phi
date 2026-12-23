@@ -729,3 +729,33 @@ test('MessagesStore.restoreMessage undoes dismissal and restores read state acro
     resetAppUpdateCheckStateForTests()
   }
 })
+
+test('MessagesStore precomputes O(1) hasMessages and unreadCount across state transitions', () => {
+  const store = new MessagesStore()
+  assert.equal(store.getSnapshot().hasMessages, false)
+  assert.equal(store.getSnapshot().unreadCount, 0)
+
+  store.archiveSystemNotice({ id: 'n-1', severity: 'error', message: 'First error' })
+  store.archiveSystemNotice({
+    id: 'n-2',
+    severity: 'info',
+    message: 'Already read info',
+    markAsRead: true
+  })
+  assert.equal(store.getSnapshot().hasMessages, true)
+  assert.equal(store.getSnapshot().unreadCount, 1)
+
+  store.markUnread('n-2')
+  assert.equal(store.getSnapshot().unreadCount, 2)
+
+  store.markRead('n-1')
+  assert.equal(store.getSnapshot().unreadCount, 1)
+
+  store.markAllRead()
+  assert.equal(store.getSnapshot().hasMessages, true)
+  assert.equal(store.getSnapshot().unreadCount, 0)
+
+  store.clearReadMessages()
+  assert.equal(store.getSnapshot().hasMessages, false)
+  assert.equal(store.getSnapshot().unreadCount, 0)
+})

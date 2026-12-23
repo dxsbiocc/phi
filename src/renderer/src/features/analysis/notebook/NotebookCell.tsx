@@ -135,6 +135,68 @@ function notebookCellPropsEqual(prev: NotebookCellProps, next: NotebookCellProps
   )
 }
 
+const NotebookCellExecutionMeta = memo(function NotebookCellExecutionMeta({
+  cellId,
+  isRunning,
+  executionDurationMs,
+  isCellActive
+}: {
+  cellId: string
+  isRunning: boolean
+  executionDurationMs?: number
+  isCellActive: boolean
+}): React.JSX.Element {
+  const [runningTimer, setRunningTimer] = useState({ cellId: '', elapsedMs: 0 })
+
+  useEffect(() => {
+    if (!isRunning) return
+
+    const startedAt = Date.now()
+    const resetTimer = window.setTimeout(() => {
+      setRunningTimer({ cellId, elapsedMs: 0 })
+    }, 0)
+    const timer = window.setInterval(() => {
+      setRunningTimer({ cellId, elapsedMs: Math.max(0, Date.now() - startedAt) })
+    }, 250)
+
+    return () => {
+      window.clearTimeout(resetTimer)
+      window.clearInterval(timer)
+    }
+  }, [cellId, isRunning])
+
+  const runningElapsedMs =
+    isRunning && runningTimer.cellId === cellId ? runningTimer.elapsedMs : 0
+  const executionMetaLabel = isRunning
+    ? formatExecutionDuration(runningElapsedMs)
+    : executionDurationMs !== undefined
+      ? formatExecutionDuration(executionDurationMs)
+      : null
+  const showExecutionMeta = isRunning || isCellActive
+
+  return executionMetaLabel ? (
+    <Typography
+      className="cell-execution-meta"
+      variant="caption"
+      data-phi-notebook-cell-execution-duration={executionMetaLabel}
+      sx={{
+        minHeight: 18,
+        opacity: showExecutionMeta ? 1 : 0,
+        color: isRunning ? 'primary.main' : 'text.secondary',
+        fontFamily: 'var(--font-mono)',
+        fontSize: '0.68rem',
+        lineHeight: '18px',
+        transition: 'opacity 140ms ease, color 140ms ease',
+        whiteSpace: 'nowrap'
+      }}
+    >
+      {executionMetaLabel}
+    </Typography>
+  ) : (
+    <Box sx={{ minHeight: 18 }} />
+  )
+})
+
 function NotebookCellImpl({
   cell,
   cellNumber,
@@ -165,8 +227,9 @@ function NotebookCellImpl({
   const [isEditing, setIsEditing] = useState(false)
   const [initialEditorSelection, setInitialEditorSelection] = useState<number | undefined>()
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
+  const [menuMounted, setMenuMounted] = useState(false)
+  if (menuAnchor && !menuMounted) setMenuMounted(true)
   const [dropPlacement, setDropPlacement] = useState<CellPlacement | null>(null)
-  const [runningTimer, setRunningTimer] = useState({ cellId: '', elapsedMs: 0 })
   const [isCellActive, setIsCellActive] = useState(false)
   const cellAccent = notebookCellAccent(cell)
   const isCellSelected = Boolean(selected)
@@ -182,13 +245,6 @@ function NotebookCellImpl({
   const hasOutputs = cell.outputs.length > 0
   const canMove = editable && Boolean(onMoveCell) && !provisional
   const showCellActions = !provisional
-  const runningElapsedMs = isRunning && runningTimer.cellId === cell.id ? runningTimer.elapsedMs : 0
-  const executionMetaLabel = isRunning
-    ? formatExecutionDuration(runningElapsedMs)
-    : cell.executionDurationMs !== undefined
-      ? formatExecutionDuration(cell.executionDurationMs)
-      : null
-  const showExecutionMeta = isRunning || isCellActive
   const pythonGradient =
     cellAccent === 'python' && !provisional && !agentHighlighted && cell.state !== 'error'
   const languageSurface = notebookLanguageSurface(
@@ -228,23 +284,6 @@ function NotebookCellImpl({
     event.stopPropagation()
     if (canRun) onRunCell?.(cell.id)
   }
-
-  useEffect(() => {
-    if (!isRunning) return
-
-    const startedAt = Date.now()
-    const resetTimer = window.setTimeout(() => {
-      setRunningTimer({ cellId: cell.id, elapsedMs: 0 })
-    }, 0)
-    const timer = window.setInterval(() => {
-      setRunningTimer({ cellId: cell.id, elapsedMs: Math.max(0, Date.now() - startedAt) })
-    }, 250)
-
-    return () => {
-      window.clearTimeout(resetTimer)
-      window.clearInterval(timer)
-    }
-  }, [cell.id, isRunning])
 
   const closeMenu = (): void => setMenuAnchor(null)
   const runMenuAction = (action: () => void | Promise<void>): void => {
@@ -745,78 +784,80 @@ function NotebookCellImpl({
                 </IconButton>
               </Tooltip>
             </Box>
-            <Menu
-              anchorEl={menuAnchor}
-              open={Boolean(menuAnchor)}
-              onClose={closeMenu}
-              slotProps={{ paper: { sx: { minWidth: 230 } } }}
-            >
-              <MenuItem onClick={() => runMenuAction(() => onInsertAfter?.(cell.id, 'code'))}>
-                <ListItemIcon>
-                  <CodeIcon sx={{ fontSize: 17 }} />
-                </ListItemIcon>
-                <ListItemText primary={analysisCopy.addCodeBelow} />
-              </MenuItem>
-              <MenuItem onClick={() => runMenuAction(() => onInsertAfter?.(cell.id, 'markdown'))}>
-                <ListItemIcon>
-                  <FileIcon sx={{ fontSize: 17 }} />
-                </ListItemIcon>
-                <ListItemText primary={analysisCopy.addMarkdownBelow} />
-              </MenuItem>
-              <Divider />
-              <MenuItem
-                disabled={cell.type === 'code'}
-                onClick={() => runMenuAction(() => onConvertCell?.(cell.id, 'code'))}
+            {menuMounted ? (
+              <Menu
+                anchorEl={menuAnchor}
+                open={Boolean(menuAnchor)}
+                onClose={closeMenu}
+                slotProps={{ paper: { sx: { minWidth: 230 } } }}
               >
-                <ListItemIcon>
-                  <CodeIcon sx={{ fontSize: 17 }} />
-                </ListItemIcon>
-                <ListItemText primary={analysisCopy.convertToCode} />
-              </MenuItem>
-              <MenuItem
-                disabled={cell.type === 'markdown'}
-                onClick={() => runMenuAction(() => onConvertCell?.(cell.id, 'markdown'))}
-              >
-                <ListItemIcon>
-                  <FileIcon sx={{ fontSize: 17 }} />
-                </ListItemIcon>
-                <ListItemText primary={analysisCopy.convertToMarkdown} />
-              </MenuItem>
-              <MenuItem
-                disabled={!hasOutputs}
-                onClick={() => runMenuAction(() => onClearOutputs?.(cell.id))}
-              >
-                <ListItemIcon>
-                  <RefreshIcon sx={{ fontSize: 17 }} />
-                </ListItemIcon>
-                <ListItemText primary={analysisCopy.clearOutput} />
-              </MenuItem>
-              <MenuItem
-                disabled={cell.type !== 'code' || !onFormatSource}
-                onClick={() =>
-                  runMenuAction(() => onFormatSource?.(cell.id, cell.source, cell.language))
-                }
-              >
-                <ListItemIcon>
-                  <FormatIcon sx={{ fontSize: 17 }} />
-                </ListItemIcon>
-                <ListItemText primary={analysisCopy.formatCell} />
-              </MenuItem>
-              <Divider />
-              <MenuItem
-                disabled={isRunning}
-                onClick={() =>
-                  runMenuAction(() => {
-                    if (!isRunning) onDeleteCell?.(cell.id)
-                  })
-                }
-              >
-                <ListItemIcon>
-                  <DeleteIcon color="error" sx={{ fontSize: 17 }} />
-                </ListItemIcon>
-                <ListItemText primary={analysisCopy.deleteCell} />
-              </MenuItem>
-            </Menu>
+                <MenuItem onClick={() => runMenuAction(() => onInsertAfter?.(cell.id, 'code'))}>
+                  <ListItemIcon>
+                    <CodeIcon sx={{ fontSize: 17 }} />
+                  </ListItemIcon>
+                  <ListItemText primary={analysisCopy.addCodeBelow} />
+                </MenuItem>
+                <MenuItem onClick={() => runMenuAction(() => onInsertAfter?.(cell.id, 'markdown'))}>
+                  <ListItemIcon>
+                    <FileIcon sx={{ fontSize: 17 }} />
+                  </ListItemIcon>
+                  <ListItemText primary={analysisCopy.addMarkdownBelow} />
+                </MenuItem>
+                <Divider />
+                <MenuItem
+                  disabled={cell.type === 'code'}
+                  onClick={() => runMenuAction(() => onConvertCell?.(cell.id, 'code'))}
+                >
+                  <ListItemIcon>
+                    <CodeIcon sx={{ fontSize: 17 }} />
+                  </ListItemIcon>
+                  <ListItemText primary={analysisCopy.convertToCode} />
+                </MenuItem>
+                <MenuItem
+                  disabled={cell.type === 'markdown'}
+                  onClick={() => runMenuAction(() => onConvertCell?.(cell.id, 'markdown'))}
+                >
+                  <ListItemIcon>
+                    <FileIcon sx={{ fontSize: 17 }} />
+                  </ListItemIcon>
+                  <ListItemText primary={analysisCopy.convertToMarkdown} />
+                </MenuItem>
+                <MenuItem
+                  disabled={!hasOutputs}
+                  onClick={() => runMenuAction(() => onClearOutputs?.(cell.id))}
+                >
+                  <ListItemIcon>
+                    <RefreshIcon sx={{ fontSize: 17 }} />
+                  </ListItemIcon>
+                  <ListItemText primary={analysisCopy.clearOutput} />
+                </MenuItem>
+                <MenuItem
+                  disabled={cell.type !== 'code' || !onFormatSource}
+                  onClick={() =>
+                    runMenuAction(() => onFormatSource?.(cell.id, cell.source, cell.language))
+                  }
+                >
+                  <ListItemIcon>
+                    <FormatIcon sx={{ fontSize: 17 }} />
+                  </ListItemIcon>
+                  <ListItemText primary={analysisCopy.formatCell} />
+                </MenuItem>
+                <Divider />
+                <MenuItem
+                  disabled={isRunning}
+                  onClick={() =>
+                    runMenuAction(() => {
+                      if (!isRunning) onDeleteCell?.(cell.id)
+                    })
+                  }
+                >
+                  <ListItemIcon>
+                    <DeleteIcon color="error" sx={{ fontSize: 17 }} />
+                  </ListItemIcon>
+                  <ListItemText primary={analysisCopy.deleteCell} />
+                </MenuItem>
+              </Menu>
+            ) : null}
           </>
         ) : null}
         {/* NotebookOutputArea owns the single divider between source and output. */}
@@ -840,27 +881,12 @@ function NotebookCellImpl({
           py: 0.25
         }}
       >
-        {executionMetaLabel ? (
-          <Typography
-            className="cell-execution-meta"
-            variant="caption"
-            data-phi-notebook-cell-execution-duration={executionMetaLabel}
-            sx={{
-              minHeight: 18,
-              opacity: showExecutionMeta ? 1 : 0,
-              color: isRunning ? 'primary.main' : 'text.secondary',
-              fontFamily: 'var(--font-mono)',
-              fontSize: '0.68rem',
-              lineHeight: '18px',
-              transition: 'opacity 140ms ease, color 140ms ease',
-              whiteSpace: 'nowrap'
-            }}
-          >
-            {executionMetaLabel}
-          </Typography>
-        ) : (
-          <Box sx={{ minHeight: 18 }} />
-        )}
+        <NotebookCellExecutionMeta
+          cellId={cell.id}
+          isRunning={isRunning}
+          executionDurationMs={cell.executionDurationMs}
+          isCellActive={isCellActive}
+        />
         {canMove ? (
           <Tooltip title={analysisCopy.dragCell}>
             <IconButton

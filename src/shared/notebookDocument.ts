@@ -247,13 +247,49 @@ function serializeOutput(output: NotebookOutput): JsonObject {
   return raw
 }
 
+function serializedOutputView(output: NotebookOutput): JsonObject {
+  const raw: JsonObject = {
+    ...pickExtra(output.extra, OUTPUT_KEYS),
+    output_type: output.outputType
+  }
+  if (
+    Object.keys(output.data).length > 0 ||
+    output.outputType === 'display_data' ||
+    output.outputType === 'execute_result' ||
+    output.outputType === 'update_display_data'
+  ) {
+    raw.data = output.data
+  }
+  if (Object.keys(output.metadata).length > 0 || raw.data !== undefined) {
+    raw.metadata = output.metadata
+  }
+  if (output.name !== undefined) raw.name = output.name
+  if (output.text !== undefined) raw.text = serializeSource(output.text)
+  if (output.executionCount !== undefined) raw.execution_count = output.executionCount
+  if (output.ename !== undefined) raw.ename = output.ename
+  if (output.evalue !== undefined) raw.evalue = output.evalue
+  if (output.traceback !== undefined) raw.traceback = output.traceback
+  return raw
+}
+
+const outputsHashCache = new WeakMap<readonly NotebookOutput[], string>()
+
+function outputsContentHash(outputs: readonly NotebookOutput[]): string {
+  if (outputs.length === 0) return 'nb-00000000'
+  const cached = outputsHashCache.get(outputs)
+  if (cached !== undefined) return cached
+  const computed = hashNotebookValue(outputs.map(serializedOutputView))
+  outputsHashCache.set(outputs, computed)
+  return computed
+}
+
 function cloneNotebookOutput(output: NotebookOutput): NotebookOutput {
   return {
     ...output,
     data: cloneJsonObject(output.data),
     metadata: cloneJsonObject(output.metadata),
     traceback: output.traceback ? [...output.traceback] : undefined,
-    extra: cloneJsonObject(output.extra)
+    extra: pickExtra(cloneJsonObject(output.extra), OUTPUT_KEYS)
   }
 }
 
@@ -264,10 +300,15 @@ function createCell(input: NotebookCellInput, index: number, seen: Set<string>):
     source: input.source ?? '',
     metadata: cloneJsonObject(input.metadata),
     executionCount: input.cellType === 'code' ? (input.executionCount ?? null) : null,
-    outputs: input.cellType === 'code' ? (input.outputs?.map(cloneNotebookOutput) ?? []) : [],
-    extra: cloneJsonObject(input.extra)
+    outputs:
+      input.cellType === 'code'
+        ? input.outputs && input.outputs.length > 0
+          ? input.outputs.map(cloneNotebookOutput)
+          : []
+        : [],
+    extra: pickExtra(cloneJsonObject(input.extra), CELL_KEYS)
   }
-  return { ...cell, contentHash: hashNotebookValue(cell) }
+  return { ...cell, contentHash: cellContentHash(cell) }
 }
 
 function normalizeCell(input: JsonValue, index: number, seen: Set<string>): NotebookCell {
@@ -304,12 +345,34 @@ function serializeCell(cell: NotebookCell): JsonObject {
   return raw
 }
 
-function withRevision(input: Omit<NotebookDocument, 'revision'>): NotebookDocument {
-  const document = {
-    ...input,
-    cells: input.cells.map((cell) => ({ ...cell, contentHash: cellContentHash(cell) }))
+function ensureCellsContentHashes(cells: NotebookCell[]): NotebookCell[] {
+  let copied: NotebookCell[] | null = null
+  for (let index = 0; index < cells.length; index += 1) {
+    const cell = cells[index]
+    if (typeof cell.contentHash === 'string' && cell.contentHash.length > 0) {
+      if (copied) copied.push(cell)
+      continue
+    }
+    if (!copied) copied = cells.slice(0, index)
+    copied.push({ ...cell, contentHash: cellContentHash(cell) })
   }
-  return { ...document, revision: hashNotebookValue(serializeNotebookBody(document)) }
+  return copied ?? cells
+}
+
+function computeNotebookRevision(document: Omit<NotebookDocument, 'revision'>): string {
+  return hashNotebookValue({
+    ...pickExtra(document.extra, NOTEBOOK_KEYS),
+    nbformat: document.nbformat,
+    nbformat_minor: document.nbformatMinor,
+    metadata: document.metadata,
+    cells: document.cells.map((cell) => `${cell.id}:${cell.contentHash}`)
+  })
+}
+
+function withRevision(input: Omit<NotebookDocument, 'revision'>): NotebookDocument {
+  const cells = ensureCellsContentHashes(input.cells)
+  const document = cells === input.cells ? input : { ...input, cells }
+  return { ...document, revision: computeNotebookRevision(document) }
 }
 
 function serializeNotebookBody(document: Omit<NotebookDocument, 'revision'>): JsonObject {
@@ -548,8 +611,18 @@ export function updateNotebookCell(
     if (cell.id !== cellId) return cell
     changed = true
     const cellType = patch.cellType ?? cell.cellType
+    const outputs =
+      cellType === 'code'
+        ? patch.outputs !== undefined
+          ? patch.outputs.map(cloneNotebookOutput)
+          : cell.cellType === 'code'
+            ? cell.outputs
+            : []
+        : cell.outputs.length === 0
+          ? cell.outputs
+          : []
     const nextCell: Omit<NotebookCell, 'contentHash'> = {
-      ...cell,
+      id: cell.id,
       cellType,
       source: patch.source ?? cell.source,
       metadata: patch.metadata ? cloneJsonObject(patch.metadata) : cell.metadata,
@@ -559,9 +632,10 @@ export function updateNotebookCell(
             ? (patch.executionCount ?? null)
             : cell.executionCount
           : null,
-      outputs: cellType === 'code' ? (patch.outputs ?? cell.outputs).map(cloneNotebookOutput) : []
+      outputs,
+      extra: cell.extra
     }
-    return { ...nextCell, contentHash: hashNotebookValue(nextCell) }
+    return { ...nextCell, contentHash: cellContentHash(nextCell) }
   })
   if (!changed) {
     throw new Error(`Notebook cell not found: ${cellId}`)
@@ -607,14 +681,14 @@ export function clearNotebookCellOutput(
   return updateNotebookCell(document, cellId, { executionCount: null, outputs: [], metadata })
 }
 
-export function cellContentHash(cell: NotebookCell): string {
+export function cellContentHash(cell: Omit<NotebookCell, 'contentHash'>): string {
   return hashNotebookValue({
     cell_type: cell.cellType,
     source: cell.source,
     metadata: cell.metadata,
-    execution_count: cell.executionCount,
-    outputs: cell.outputs,
-    extra: cell.extra
+    execution_count: cell.cellType === 'code' ? cell.executionCount : null,
+    outputs: cell.cellType === 'code' ? outputsContentHash(cell.outputs) : 'nb-00000000',
+    extra: pickExtra(cell.extra, CELL_KEYS)
   })
 }
 

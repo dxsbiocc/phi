@@ -544,7 +544,7 @@ test('Home composer shares file drop target, @ file menu, file reference cards, 
   const appSource = readFileSync(resolve(process.cwd(), 'src/renderer/src/App.tsx'), 'utf8')
   assert.match(
     appSource,
-    /composerResources=\{\{[\s\S]*?cwd: noProjectTaskFolder \|\| \(activeProjectLocation\?\.kind === 'ssh' \? '' : activeCwd\)[\s\S]*?onGetPathForInputFile: rendererApi\.getPathForFile[\s\S]*?onInputFilesDropped: rendererApi\.onInputFilesDropped[\s\S]*?onListInputDirectory: onListInputDirectory/
+    /composerResources=\{\{[\s\S]*?cwd:\s*noProjectTaskFolder \|\|\s*\((?:activeProject \|\| )?activeProjectLocation\?\.kind === 'ssh' \? '' : activeCwd\)[\s\S]*?onGetPathForInputFile: rendererApi\.getPathForFile[\s\S]*?onInputFilesDropped: rendererApi\.onInputFilesDropped[\s\S]*?onListInputDirectory: onListInputDirectory/
   )
   assert.match(
     appSource,

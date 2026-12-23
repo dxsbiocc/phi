@@ -90,6 +90,7 @@ const notebookSiblingSpacingSelector =
   '& > [data-phi-notebook-cell] + [data-phi-notebook-cell], & > [data-phi-notebook-cell] + [data-phi-notebook-ai-prompt-cell], & > [data-phi-notebook-ai-prompt-cell] + [data-phi-notebook-cell], & > [data-phi-notebook-cell] + [data-phi-notebook-ai-preview-actions], & > [data-phi-notebook-ai-preview-actions] + [data-phi-notebook-cell], & > [data-phi-notebook-ai-preview-actions] + [data-phi-notebook-ai-prompt-cell]'
 
 const AddIcon = PhiIcons.action.add
+const EMPTY_AI_CONTEXT_OPTIONS: AnalysisNotebookContextReference[] = []
 function NotebookVirtualRowShell({
   cellId,
   index,
@@ -292,9 +293,14 @@ export default function NotebookCanvas({
     () => (draftDocument ? documentCells(draftDocument, executingCellId) : []),
     [draftDocument, executingCellId]
   )
+  const hasAiPrompt = aiPromptDraft !== null
   // Context previews contain localized labels; update them without replacing notebook state.
+  // Skip O(N^2) context extraction across all cell sources/outputs unless the AI prompt cell is open.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const aiContextOptions = useMemo(() => buildNotebookAiContextOptions(cells), [cells, uiLanguage])
+  const aiContextOptions = useMemo(
+    () => (hasAiPrompt ? buildNotebookAiContextOptions(cells) : EMPTY_AI_CONTEXT_OPTIONS),
+    [cells, hasAiPrompt, uiLanguage]
+  )
   const insertCodeLanguage = draftDocument ? notebookSyntaxLanguage(draftDocument) : 'plain'
   const displayCells = useMemo(
     () => notebookCellsWithAiPreview(cells, aiPromptDraft, insertCodeLanguage),
@@ -344,6 +350,11 @@ export default function NotebookCanvas({
   const syncVirtualViewport = captureViewState
 
   const findOutlineCellElement = useCallback((cellId: string): HTMLElement | null => {
+    const observedRow = virtualRowObserversRef.current.get(cellId)?.element
+    if (observedRow) {
+      const direct = observedRow.querySelector<HTMLElement>('[data-phi-notebook-cell-id]')
+      if (direct?.dataset.phiNotebookCellId === cellId) return direct
+    }
     const scrollViewport = scrollViewportRef.current
     if (!scrollViewport) return null
     return (
@@ -782,22 +793,49 @@ export default function NotebookCanvas({
     },
     [autosave, notebookFile, onSaveNotebook]
   )
-  const onUpdateCellSource = (cellId: string, source: string): void => {
+  const liveCellCallbackStateRef = useRef({
+    draftDocument,
+    cells,
+    notebookFile,
+    onRunNotebookCell,
+    onStopNotebookCell,
+    saveNotebookDocument
+  })
+  useLayoutEffect(() => {
+    liveCellCallbackStateRef.current = {
+      draftDocument,
+      cells,
+      notebookFile,
+      onRunNotebookCell,
+      onStopNotebookCell,
+      saveNotebookDocument
+    }
+  }, [
+    cells,
+    draftDocument,
+    notebookFile,
+    onRunNotebookCell,
+    onStopNotebookCell,
+    saveNotebookDocument
+  ])
+  const onUpdateCellSource = useCallback((cellId: string, source: string): void => {
     setDraftDocument((document) =>
       document ? updateNotebookCell(document, cellId, { source }) : document
     )
-  }
+  }, [])
   const onInsertCell = useCallback(
     async (
       cellId: string,
       placement: CellPlacement,
       cellType: Extract<NotebookCellType, 'code' | 'markdown'> = 'code'
     ): Promise<void> => {
-      if (!draftDocument) return
+      const { draftDocument: currentDocument, saveNotebookDocument: saveCurrent } =
+        liveCellCallbackStateRef.current
+      if (!currentDocument) return
 
-      const index = draftDocument.cells.findIndex((cell) => cell.id === cellId)
+      const index = currentDocument.cells.findIndex((cell) => cell.id === cellId)
       const nextDocument = insertNotebookCell(
-        draftDocument,
+        currentDocument,
         index + (placement === 'after' ? 1 : 0),
         {
           cellType,
@@ -805,16 +843,10 @@ export default function NotebookCanvas({
         }
       )
       setDraftDocument(nextDocument)
-      await saveNotebookDocument(nextDocument)
+      await saveCurrent(nextDocument)
     },
-    [draftDocument, saveNotebookDocument]
+    []
   )
-  // Stable per-direction wrappers so NotebookCell (memoized) doesn't see a
-  // fresh function identity on every render — onInsertCell itself reads
-  // draftDocument directly (not via a setState updater), so a stale
-  // reference here could insert against an outdated document snapshot;
-  // keeping both in lockstep via useCallback avoids that without needing
-  // NotebookCell to treat them as always-safe-to-ignore.
   const onInsertCellBefore = useCallback(
     (cellId: string, cellType?: Extract<NotebookCellType, 'code' | 'markdown'>) =>
       onInsertCell(cellId, 'before', cellType),
@@ -1071,58 +1103,55 @@ export default function NotebookCanvas({
     setDraftDocument(nextDocument)
     await saveNotebookDocument(nextDocument)
   }
-  const onClearCellOutputs = (cellId: string): void => {
+  const onClearCellOutputs = useCallback((cellId: string): void => {
     setDraftDocument((document) =>
       document ? clearNotebookCellOutput(document, cellId) : document
     )
-  }
-  const onDeleteCell = (cellId: string): void => {
+  }, [])
+  const onDeleteCell = useCallback((cellId: string): void => {
     setDraftDocument((document) => (document ? deleteNotebookCell(document, cellId) : document))
-  }
-  const onConvertCell = (
-    cellId: string,
-    cellType: Extract<NotebookCellType, 'code' | 'markdown'>
-  ): void => {
-    setDraftDocument((document) =>
-      document ? updateNotebookCell(document, cellId, { cellType }) : document
-    )
-  }
-  const onMoveCell = (
-    sourceCellId: string,
-    targetCellId: string,
-    placement: CellPlacement
-  ): void => {
-    setDraftDocument((document) => {
-      if (!document || sourceCellId === targetCellId) return document
-      const sourceIndex = document.cells.findIndex((cell) => cell.id === sourceCellId)
-      const targetIndex = document.cells.findIndex((cell) => cell.id === targetCellId)
-      if (sourceIndex < 0 || targetIndex < 0) return document
-      const targetInsertionIndex = targetIndex + (placement === 'after' ? 1 : 0)
-      const adjustedInsertionIndex =
-        sourceIndex < targetInsertionIndex ? targetInsertionIndex - 1 : targetInsertionIndex
-      if (sourceIndex === adjustedInsertionIndex) return document
-      return moveNotebookCell(document, sourceCellId, adjustedInsertionIndex)
-    })
-  }
-  // useCallback below: this reads `cells` directly (not via a setState
-  // updater), and is handed to the memoized NotebookCell as onMoveAiPrompt
-  // — an identity that changes only when it actually needs to keeps that
-  // memoization meaningful without risking a stale `cells` snapshot.
-  const onMoveAiPrompt = useCallback(
-    (targetCellId: string, placement: CellPlacement): void => {
-      const targetIndex = cells.findIndex((cell) => cell.id === targetCellId)
-      if (targetIndex < 0) return
-      const afterCellId =
-        placement === 'after' ? targetCellId : targetIndex > 0 ? cells[targetIndex - 1].id : null
-
-      setAiPromptDraft((current) => {
-        if (!current) return current
-        if (current.mode === 'refactor') return current
-        return current.afterCellId === afterCellId ? current : { ...current, afterCellId }
+  }, [])
+  const onConvertCell = useCallback(
+    (cellId: string, cellType: Extract<NotebookCellType, 'code' | 'markdown'>): void => {
+      setDraftDocument((document) =>
+        document ? updateNotebookCell(document, cellId, { cellType }) : document
+      )
+    },
+    []
+  )
+  const onMoveCell = useCallback(
+    (sourceCellId: string, targetCellId: string, placement: CellPlacement): void => {
+      setDraftDocument((document) => {
+        if (!document || sourceCellId === targetCellId) return document
+        const sourceIndex = document.cells.findIndex((cell) => cell.id === sourceCellId)
+        const targetIndex = document.cells.findIndex((cell) => cell.id === targetCellId)
+        if (sourceIndex < 0 || targetIndex < 0) return document
+        const targetInsertionIndex = targetIndex + (placement === 'after' ? 1 : 0)
+        const adjustedInsertionIndex =
+          sourceIndex < targetInsertionIndex ? targetInsertionIndex - 1 : targetInsertionIndex
+        if (sourceIndex === adjustedInsertionIndex) return document
+        return moveNotebookCell(document, sourceCellId, adjustedInsertionIndex)
       })
     },
-    [cells]
+    []
   )
+  const onMoveAiPrompt = useCallback((targetCellId: string, placement: CellPlacement): void => {
+    const currentCells = liveCellCallbackStateRef.current.cells
+    const targetIndex = currentCells.findIndex((cell) => cell.id === targetCellId)
+    if (targetIndex < 0) return
+    const afterCellId =
+      placement === 'after'
+        ? targetCellId
+        : targetIndex > 0
+          ? currentCells[targetIndex - 1].id
+          : null
+
+    setAiPromptDraft((current) => {
+      if (!current) return current
+      if (current.mode === 'refactor') return current
+      return current.afterCellId === afterCellId ? current : { ...current, afterCellId }
+    })
+  }, [])
   const onDragAiPrompt = (event: DragEvent<HTMLButtonElement>): void => {
     event.dataTransfer.setData('application/x-phi-notebook-ai-prompt', 'true')
     event.dataTransfer.effectAllowed = 'move'
@@ -1132,25 +1161,21 @@ export default function NotebookCanvas({
       void saveNotebookDocument(draftDocument)
     }
   }, [draftDocument, notebookFile, saveNotebookDocument])
-  // Same rationale as onInsertCell/onMoveAiPrompt above: onRunCell/onStopCell
-  // read notebookFile/draftDocument directly, so NotebookCell needs their
-  // real identity (not a blanket "ignore all functions") to avoid running a
-  // stale document snapshot from a bailed-out memoized cell.
-  const onAdvanceCell = useCallback(
-    (cellId: string): void => {
-      const nextCell = cells[cells.findIndex((cell) => cell.id === cellId) + 1]
-      if (nextCell) setSelectedCellId(nextCell.id)
-    },
-    [cells]
-  )
-  const onRunCell = useCallback(
-    (cellId: string): void => {
-      if (notebookFile && draftDocument) {
-        onRunNotebookCell?.(notebookFile, draftDocument, cellId)
-      }
-    },
-    [draftDocument, notebookFile, onRunNotebookCell]
-  )
+  const onAdvanceCell = useCallback((cellId: string): void => {
+    const currentCells = liveCellCallbackStateRef.current.cells
+    const nextCell = currentCells[currentCells.findIndex((cell) => cell.id === cellId) + 1]
+    if (nextCell) setSelectedCellId(nextCell.id)
+  }, [])
+  const onRunCell = useCallback((cellId: string): void => {
+    const {
+      notebookFile: currentFile,
+      draftDocument: currentDocument,
+      onRunNotebookCell: run
+    } = liveCellCallbackStateRef.current
+    if (currentFile && currentDocument) {
+      run?.(currentFile, currentDocument, cellId)
+    }
+  }, [])
   useEffect(() => {
     const handleNotebookShortcut = (event: KeyboardEvent): void => {
       const canvas = notebookCanvasRef.current
@@ -1231,14 +1256,13 @@ export default function NotebookCanvas({
     scrollToNotebookCell,
     selectedCellId
   ])
-  const onStopCell = useCallback(
-    (cellId: string): void => {
-      if (notebookFile) {
-        onStopNotebookCell?.(notebookFile, cellId)
-      }
-    },
-    [notebookFile, onStopNotebookCell]
-  )
+  const onStopCell = useCallback((cellId: string): void => {
+    const { notebookFile: currentFile, onStopNotebookCell: stop } =
+      liveCellCallbackStateRef.current
+    if (currentFile) {
+      stop?.(currentFile, cellId)
+    }
+  }, [])
   const onKernelChange = async (kernelName: string): Promise<void> => {
     if (!kernelDiagnostics || !draftDocument || !notebookFile) return
     const kernel = kernelDiagnostics.kernels.find((candidate) => candidate.name === kernelName)

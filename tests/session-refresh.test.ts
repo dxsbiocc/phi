@@ -267,3 +267,19 @@ test('a failed in-flight refresh does not prevent its trailing refresh', async (
   assert.equal(reads, 2)
   assert.equal(useSessionStore.getState().sessions[0]?.id, summary.id)
 })
+
+test('selectSessionShellState stays shallow-equal across composer draftInputs keystrokes', () => {
+  const before = selectSessionShellState(useSessionStore.getState())
+  assert.equal('draftInputs' in before, false)
+  assert.equal(typeof before.setDraftInputs, 'function')
+
+  for (let i = 0; i < 120; i += 1) {
+    useSessionStore.getState().setDraftInputs((prev) => ({
+      ...prev,
+      [key]: `typing character ${i}`
+    }))
+    const after = selectSessionShellState(useSessionStore.getState())
+    assert.equal(shallow(before, after), true)
+  }
+  assert.equal(useSessionStore.getState().draftInputs[key], 'typing character 119')
+})

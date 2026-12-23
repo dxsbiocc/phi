@@ -71,7 +71,10 @@ type ViewProps = {
   recoveryNotice?: ReactNode
   legacyRemoteSession?: boolean
   onCreateSessionInProject?: () => void
-  input: string
+  /** Direct composer value for child-run tabs or standalone tests; omit when `draftKey` subscribes to the store. */
+  input?: string
+  /** Session draft key subscribed directly inside ChatView so App shell skips keystroke re-renders. */
+  draftKey?: string
   images?: PromptImageInput[]
   onImagesAdded?: (images: PromptImageInput[]) => void
   onRemoveImage?: (index: number) => void
@@ -178,7 +181,8 @@ function ChatView({
   recoveryNotice,
   legacyRemoteSession = false,
   onCreateSessionInProject,
-  input,
+  input: providedInput,
+  draftKey,
   images = [],
   onImagesAdded,
   onRemoveImage,
@@ -265,6 +269,9 @@ function ChatView({
   onArchiveFindings
 }: ViewProps): React.JSX.Element {
   useUiLanguage()
+  const input = useSessionStore((state) =>
+    providedInput !== undefined ? providedInput : draftKey ? (state.draftInputs[draftKey] ?? '') : ''
+  )
   const messages = useSessionStore(
     (state) => providedMessages ?? agentEventTranscript(state.agentEventState)
   )

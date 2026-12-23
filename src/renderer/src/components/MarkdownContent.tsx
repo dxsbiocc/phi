@@ -27,12 +27,14 @@ import {
   useRemoteProjectFileContext,
   type RemoteProjectFileContextValue
 } from '../lib/remoteProjectFileContext'
-import { collectLocalPathTokenPaths, tokenizeLocalPaths } from '../lib/localPaths'
+import { tokenizeLocalPaths } from '../lib/localPaths'
+import {
+  EMPTY_MARKDOWN_PATH_REFERENCES,
+  resolveMarkdownPathReferences
+} from '../lib/markdownBlockPathCache'
 import { smilesExpressionFromInlineCode } from '../lib/moleculeExpressions'
 import type { FilePreview } from '../types'
 import {
-  collectBareFileReferencePaths,
-  collectRemoteProjectReferencePaths,
   inlineCodeBareFilePath,
   inlineCodeFilePath,
   isInlinePreviewImagePath,
@@ -615,18 +617,19 @@ function MarkdownContentImpl({
         : undefined,
     [hasOnOpenLocalPath]
   )
-  const pathReferencePaths = useMemo(
-    () =>
-      remoteProject
-        ? collectRemoteProjectReferencePaths(text, cwd, remoteProject)
-        : [
-            ...new Set([
-              ...collectBareFileReferencePaths(text, cwd),
-              ...collectLocalPathTokenPaths(text, cwd)
-            ])
-          ],
-    [cwd, remoteProject, text]
-  )
+  const blocks = useMemo(() => splitMarkdownStreamingBlocks(text, { inline }), [inline, text])
+  const previousPathReferencesRef = useRef<string[]>(EMPTY_MARKDOWN_PATH_REFERENCES)
+  const pathReferencePaths = useMemo(() => {
+    const resolved = resolveMarkdownPathReferences({
+      text,
+      blocks,
+      cwd,
+      remoteProject,
+      previous: previousPathReferencesRef.current
+    })
+    previousPathReferencesRef.current = resolved
+    return resolved
+  }, [blocks, cwd, remoteProject, text])
   const localStatPathKinds = useLocalPathKinds(cwd, pathReferencePaths, !remoteProject)
   const remoteStatPathKinds = useRemotePathKinds(remoteProject, pathReferencePaths)
   const localPathKinds = remoteProject ? remoteStatPathKinds : localStatPathKinds
@@ -651,7 +654,6 @@ function MarkdownContentImpl({
           : defaultUrlTransform(value),
     [remoteProject, resourceMentions]
   )
-  const blocks = useMemo(() => splitMarkdownStreamingBlocks(text, { inline }), [inline, text])
 
   const components = useMemo<Components>(() => {
     const renderInline = (children: ReactNode): ReactNode =>

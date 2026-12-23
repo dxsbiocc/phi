@@ -13,7 +13,8 @@ import {
   plainMarkdownInlineText,
   withNotebookKernel
 } from '../src/renderer/src/features/analysis/lib/notebookViewModel'
-import { parseNotebook } from '../src/shared/notebookDocument'
+import { readFileSync } from 'node:fs'
+import { parseNotebook, updateNotebookCell } from '../src/shared/notebookDocument'
 import type { AnalysisKernelDiagnostics, AnalysisKernelSummary } from '../src/renderer/src/types'
 
 const pythonKernel: AnalysisKernelSummary = {
@@ -229,4 +230,56 @@ test('contextReferenceForFilePath produces a stable id so picking the same file 
   const second = contextReferenceForFilePath('/project/data.csv')
 
   assert.equal(first.id, second.id)
+})
+
+test('documentCells preserves CanvasCell object identity for untouched cells across edits and execution toggles', () => {
+  const base = parseNotebook({
+    nbformat: 4,
+    nbformat_minor: 5,
+    metadata: {
+      kernelspec: { name: 'python3', display_name: 'Python 3', language: 'python' },
+      language_info: { name: 'python' }
+    },
+    cells: Array.from({ length: 50 }, (_, index) => ({
+      id: `cell-${index}`,
+      cell_type: index % 5 === 0 ? 'markdown' : 'code',
+      metadata: {},
+      execution_count: index,
+      source: `val_${index} = ${index}`,
+      outputs: []
+    }))
+  })
+
+  const firstPass = documentCells(base)
+  const editedDoc = updateNotebookCell(base, 'cell-17', { source: 'val_17 = 1700' })
+  const secondPass = documentCells(editedDoc)
+
+  for (let i = 0; i < 50; i += 1) {
+    if (i === 17) {
+      assert.notStrictEqual(secondPass[i], firstPass[i])
+      assert.equal(secondPass[i]?.source, 'val_17 = 1700')
+    } else {
+      assert.strictEqual(secondPass[i], firstPass[i])
+    }
+  }
+
+  const runningPass = documentCells(editedDoc, 'cell-3')
+  for (let i = 0; i < 50; i += 1) {
+    if (i === 3) {
+      assert.notStrictEqual(runningPass[i], secondPass[i])
+      assert.equal(runningPass[i]?.state, 'running')
+    } else {
+      assert.strictEqual(runningPass[i], secondPass[i])
+    }
+  }
+})
+
+test('NotebookCell isolates 250ms execution timer to NotebookCellExecutionMeta leaf and lazy-mounts actions Menu', () => {
+  const cellSource = readFileSync(
+    'src/renderer/src/features/analysis/notebook/NotebookCell.tsx',
+    'utf8'
+  )
+  assert.match(cellSource, /const NotebookCellExecutionMeta = memo\(/)
+  assert.match(cellSource, /<NotebookCellExecutionMeta\b/)
+  assert.match(cellSource, /\{menuMounted \? \(\s*<Menu\b/)
 })

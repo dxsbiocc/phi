@@ -245,32 +245,39 @@ const R_IDENTIFIER_SOURCE = '(?:[A-Za-z]|\\.(?!\\d))[A-Za-z0-9._]*'
 const R_DATAFRAME_CALL_SOURCE =
   '(?:read(?:\\.csv2?|\\.delim|\\.table)|readr::read_(?:csv|csv2|tsv|delim)|readxl::read_excel|arrow::read_parquet|data\\.table::fread|vroom::vroom|data\\.frame|as\\.data\\.frame|tibble(?:::tibble)?|dplyr::as_tibble|jsonlite::fromJSON|readRDS)'
 
+const R_DATAFRAME_ASSIGNMENT_PATTERN = new RegExp(
+  `(?:^|\\n)\\s*(${R_IDENTIFIER_SOURCE})\\s*(?:<-|=)\\s*([^\\n#]*(?:${R_DATAFRAME_CALL_SOURCE})[^\\n#]*)`,
+  'g'
+)
+const PYTHON_DATAFRAME_ASSIGNMENT_PATTERN = new RegExp(
+  `(?:^|\\n)\\s*(${PYTHON_IDENTIFIER_SOURCE})\\s*=\\s*([^\\n#]*(?:read_csv|read_json|read_excel|read_parquet|DataFrame|scanpy\\.read|sc\\.read|anndata\\.read)[^\\n#]*)`,
+  'g'
+)
+const R_SIMPLE_ASSIGNMENT_PATTERN = new RegExp(
+  `(?:^|\\n)\\s*(${R_IDENTIFIER_SOURCE})\\s*(?:<-|=)\\s*([^\\n#]+)`,
+  'g'
+)
+const PYTHON_SIMPLE_ASSIGNMENT_PATTERN = new RegExp(
+  `(?:^|\\n)\\s*(${PYTHON_IDENTIFIER_SOURCE})\\s*=\\s*([^\\n#]+)`,
+  'g'
+)
+const PYTHON_IMPORT_PATTERN = new RegExp(
+  `(?:^|\\n)\\s*(?:import\\s+([A-Za-z_][A-Za-z0-9_.]*)\\s+as\\s+(${PYTHON_IDENTIFIER_SOURCE})|from\\s+([A-Za-z_][A-Za-z0-9_.]*)\\s+import\\s+(${PYTHON_IDENTIFIER_SOURCE}))`,
+  'g'
+)
+const DATA_PATH_PATTERN =
+  /['"]([^'"]+\.(?:csv|tsv|json|jsonl|xlsx|xls|parquet|h5ad|loom|rds|rda|rdata|feather|fst))['"]/gi
+
 function dataframeAssignmentPatternForCell(cell: CanvasCell): RegExp {
-  if (cell.language === 'r') {
-    return new RegExp(
-      `(?:^|\\n)\\s*(${R_IDENTIFIER_SOURCE})\\s*(?:<-|=)\\s*([^\\n#]*(?:${R_DATAFRAME_CALL_SOURCE})[^\\n#]*)`,
-      'g'
-    )
-  }
-  return new RegExp(
-    `(?:^|\\n)\\s*(${PYTHON_IDENTIFIER_SOURCE})\\s*=\\s*([^\\n#]*(?:read_csv|read_json|read_excel|read_parquet|DataFrame|scanpy\\.read|sc\\.read|anndata\\.read)[^\\n#]*)`,
-    'g'
-  )
+  return cell.language === 'r' ? R_DATAFRAME_ASSIGNMENT_PATTERN : PYTHON_DATAFRAME_ASSIGNMENT_PATTERN
 }
 
 function simpleAssignmentPatternForCell(cell: CanvasCell): RegExp {
-  if (cell.language === 'r') {
-    return new RegExp(`(?:^|\\n)\\s*(${R_IDENTIFIER_SOURCE})\\s*(?:<-|=)\\s*([^\\n#]+)`, 'g')
-  }
-  return new RegExp(`(?:^|\\n)\\s*(${PYTHON_IDENTIFIER_SOURCE})\\s*=\\s*([^\\n#]+)`, 'g')
+  return cell.language === 'r' ? R_SIMPLE_ASSIGNMENT_PATTERN : PYTHON_SIMPLE_ASSIGNMENT_PATTERN
 }
 
 function importPatternForCell(cell: CanvasCell): RegExp | null {
-  if (cell.language === 'r') return null
-  return new RegExp(
-    `(?:^|\\n)\\s*(?:import\\s+([A-Za-z_][A-Za-z0-9_.]*)\\s+as\\s+(${PYTHON_IDENTIFIER_SOURCE})|from\\s+([A-Za-z_][A-Za-z0-9_.]*)\\s+import\\s+(${PYTHON_IDENTIFIER_SOURCE}))`,
-    'g'
-  )
+  return cell.language === 'r' ? null : PYTHON_IMPORT_PATTERN
 }
 
 export function buildNotebookAiContextOptions(
@@ -280,8 +287,7 @@ export function buildNotebookAiContextOptions(
   const seen = new Set<string>()
   const dataframeNames = new Set<string>()
   const dataframeSourcePaths = new Set<string>()
-  const dataPathPattern =
-    /['"]([^'"]+\.(?:csv|tsv|json|jsonl|xlsx|xls|parquet|h5ad|loom|rds|rda|rdata|feather|fst))['"]/gi
+  const dataPathPattern = DATA_PATH_PATTERN
 
   for (const cell of cells) {
     if (cell.type !== 'code') continue
@@ -649,27 +655,87 @@ export function notebookArtifacts(
   })
 }
 
+const EMPTY_CELL_OUTPUTS: NotebookOutput[] = []
+
+type CachedCanvasCellEntry = {
+  id: string
+  count: number | null
+  type: CanvasCell['type']
+  language: SyntaxLanguage | undefined
+  executing: boolean
+  source: string
+  outputs: NotebookOutput[]
+  metadata: JsonObject
+  hasErrorOutput: boolean
+  executionDurationMs: number | undefined
+  executionCompletedAt: string | undefined
+  canvasCell: CanvasCell
+}
+
+const canvasCellCache = new WeakMap<NotebookDocument['cells'][number], CachedCanvasCellEntry>()
+
 export function documentCells(
   document: NotebookDocument,
   executingCellId?: string | null
 ): CanvasCell[] {
   const language = notebookSyntaxLanguage(document)
-  return document.cells.map((cell) => ({
-    id: cell.id,
-    count: cell.executionCount,
-    type: cell.cellType,
-    language: cell.cellType === 'code' ? language : undefined,
-    state:
-      executingCellId === cell.id
-        ? 'running'
+  return document.cells.map((cell) => {
+    const cellLanguage = cell.cellType === 'code' ? language : undefined
+    const cellOutputs = cell.cellType === 'code' ? cell.outputs : EMPTY_CELL_OUTPUTS
+    const executing = executingCellId === cell.id
+    const cached = canvasCellCache.get(cell)
+    if (
+      cached &&
+      cached.id === cell.id &&
+      cached.count === cell.executionCount &&
+      cached.type === cell.cellType &&
+      cached.language === cellLanguage &&
+      cached.executing === executing &&
+      cached.source === cell.source &&
+      cached.outputs === cellOutputs &&
+      cached.metadata === cell.metadata
+    ) {
+      return cached.canvasCell
+    }
+    const hasErrorOutput =
+      cached && cached.outputs === cellOutputs
+        ? cached.hasErrorOutput
         : cell.outputs.some((output) => output.outputType === 'error')
-          ? 'error'
-          : 'idle',
-    source: cell.source,
-    executionDurationMs: cellExecutionDurationMs(cell.metadata),
-    executionCompletedAt: notebookExecutionCompletedAt(cell.metadata),
-    outputs: cell.cellType === 'code' ? cell.outputs : []
-  }))
+    const executionDurationMs =
+      cached && cached.metadata === cell.metadata
+        ? cached.executionDurationMs
+        : cellExecutionDurationMs(cell.metadata)
+    const executionCompletedAt =
+      cached && cached.metadata === cell.metadata
+        ? cached.executionCompletedAt
+        : notebookExecutionCompletedAt(cell.metadata)
+    const canvasCell: CanvasCell = {
+      id: cell.id,
+      count: cell.executionCount,
+      type: cell.cellType,
+      language: cellLanguage,
+      state: executing ? 'running' : hasErrorOutput ? 'error' : 'idle',
+      source: cell.source,
+      executionDurationMs,
+      executionCompletedAt,
+      outputs: cellOutputs
+    }
+    canvasCellCache.set(cell, {
+      id: cell.id,
+      count: cell.executionCount,
+      type: cell.cellType,
+      language: cellLanguage,
+      executing,
+      source: cell.source,
+      outputs: cellOutputs,
+      metadata: cell.metadata,
+      hasErrorOutput,
+      executionDurationMs,
+      executionCompletedAt,
+      canvasCell
+    })
+    return canvasCell
+  })
 }
 
 export function markdownHeadingTitle(line: string): { level: number; title: string } | null {
