@@ -128,10 +128,24 @@ for my $path (keys %expected) { exit 11 unless $seen{$path}; }
 exit 0;
 `
 
-function isSkipped(name: string, isDirectory: boolean, inFixtures: boolean): boolean {
+function isSkipped(
+  name: string,
+  isDirectory: boolean,
+  inFixtures: boolean,
+  parentRelDir = ''
+): boolean {
   if (inFixtures) return name === '.DS_Store'
   if (name.startsWith('.nextflow')) return true
-  if (isDirectory) return SKIPPED_DIRS.has(name)
+  if (isDirectory) {
+    // Preserve Nextflow config directories such as `workflows/nf-core/quantms/conf/tests`.
+    if (
+      name === 'tests' &&
+      (parentRelDir.endsWith('/conf') || parentRelDir.includes('/conf/'))
+    ) {
+      return false
+    }
+    return SKIPPED_DIRS.has(name)
+  }
   return SKIPPED_FILES.has(name) || name.endsWith('.log')
 }
 
@@ -166,7 +180,7 @@ export function collectScopedBundleFiles(root: string, roots: readonly string[])
     }
     if (!filesOnlyBelowData && usesTestFixtures(root, relDir)) walk(`${relDir}/tests/data`, true)
     for (const entry of entries) {
-      if (isSkipped(entry.name, entry.isDirectory(), filesOnlyBelowData)) continue
+      if (isSkipped(entry.name, entry.isDirectory(), filesOnlyBelowData, relDir)) continue
       const rel = relDir ? `${relDir}/${entry.name}` : entry.name
       if (entry.isDirectory()) walk(rel, filesOnlyBelowData)
       else if (entry.isFile()) files.add(rel)

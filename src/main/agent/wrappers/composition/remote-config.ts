@@ -135,6 +135,7 @@ export interface RemoteAutoResourceLimits {
 }
 
 export interface RemoteCondaConfigOptions {
+  useMamba?: boolean
   useMicromamba?: boolean
   cacheDir?: string
 }
@@ -351,6 +352,7 @@ function remoteRuntimeCacheLines(
   if (hpc.singularityCacheDir) {
     lines.push(`singularity.cacheDir = ${groovyString(hpc.singularityCacheDir)}`)
   }
+  if (options?.remoteCondaConfig?.useMamba) lines.push('conda.useMamba = true')
   if (options?.remoteCondaConfig?.useMicromamba) lines.push('conda.useMicromamba = true')
   if (options?.remoteCondaConfig?.cacheDir) {
     lines.push(`conda.cacheDir = ${groovyString(options.remoteCondaConfig.cacheDir)}`)
@@ -425,6 +427,16 @@ function toolPathExports(hpc: RemoteHpcSettings | undefined, profile: string): s
  * a `set -e` subshell so a failed `module load` stops the launch, and the exit code
  * is recorded either way (Phi's status polling reads that file).
  */
+function apptainerCompatShimLines(hpc: RemoteHpcSettings | undefined, profile: string): string[] {
+  if (profile !== 'singularity') return []
+  const configuredExpr = hpc?.containerRuntimeBin
+    ? `command -v ${shellPathExpr(hpc.containerRuntimeBin)} 2>/dev/null || `
+    : ''
+  return [
+    `if ! command -v singularity >/dev/null 2>&1; then phi_apptainer=$(${configuredExpr}command -v apptainer 2>/dev/null || true); if [ -n "$phi_apptainer" ]; then mkdir -p "$PWD/.phi-bin" && ln -sf "$phi_apptainer" "$PWD/.phi-bin/singularity" && export PATH="$PWD/.phi-bin:$PATH"; fi; fi`
+  ]
+}
+
 export function buildRemoteLaunchScript(input: {
   layout: RemoteRunLayout
   profile: string
@@ -440,7 +452,8 @@ export function buildRemoteLaunchScript(input: {
   const setup = [
     ...toolPathExports(hpc, profile),
     ...condaMirrorExports,
-    ...(hpc?.setupCommands ?? [])
+    ...(hpc?.setupCommands ?? []),
+    ...apptainerCompatShimLines(hpc, profile)
   ]
     .map((line) => line.trim())
     .filter(Boolean)
@@ -790,10 +803,10 @@ function remoteCondaToolProbeLines(hpc: RemoteHpcSettings | undefined): string[]
     ? `command -v ${shellPathExpr(hpc.micromambaBin)} >/dev/null 2>&1 || command -v micromamba >/dev/null 2>&1`
     : 'command -v micromamba >/dev/null 2>&1'
   return [
-    'if command -v conda >/dev/null 2>&1; then',
-    `  printf '${REMOTE_CONDA_TOOL_PREFIX}conda\\n'`,
-    'elif command -v mamba >/dev/null 2>&1; then',
+    'if command -v mamba >/dev/null 2>&1; then',
     `  printf '${REMOTE_CONDA_TOOL_PREFIX}mamba\\n'`,
+    'elif command -v conda >/dev/null 2>&1; then',
+    `  printf '${REMOTE_CONDA_TOOL_PREFIX}conda\\n'`,
     `elif ${micromambaCheck}; then`,
     `  printf '${REMOTE_CONDA_TOOL_PREFIX}micromamba\\n'`,
     'fi'

@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 
 import type { WrapperRunSharedAssetsSummary } from '../../../../shared/sharedReferenceTypes'
 import type { WrapperOutputRecord } from '../types'
+import { resolveCommand } from '../../envs'
 import { toWslPath, wslProcessEnvironment, type ReadyWsl } from '../../envs/wsl'
 import { readWrapperMirrorSettings } from '../../app-settings'
 import { resolveEffectiveWrapperMirrors } from '../../../../shared/wrapperMirrorTypes'
@@ -195,7 +196,18 @@ export function startWrapperComposition(
   const componentDir = dirname(wrapperDir)
   // The launch env already sets NXF_DISABLE_CHECK_LATEST: the launcher otherwise curls
   // nextflow.io for a newer version, with no timeout.
-  const env = preparedProfile.env
+  const env = { ...preparedProfile.env }
+  if (
+    profile === 'singularity' &&
+    process.platform !== 'win32' &&
+    !resolveCommand('singularity', env.PATH ?? '')
+  ) {
+    const apptainer = resolveCommand('apptainer', env.PATH ?? '')
+    if (apptainer) {
+      symlinkSync(apptainer, join(tmpDir, 'singularity'))
+      env.PATH = [tmpDir, ...(env.PATH ?? '').split(delimiter).filter(Boolean)].join(delimiter)
+    }
+  }
 
   const args = ['run', 'wrapper/main.nf', '-params-file', paramsFilePath, '-profile', profile]
   if (preparedProfile.config) {
@@ -220,6 +232,24 @@ export function startWrapperComposition(
       `// Mount wrapper component directory and shared reference roots read-only inside Docker.\ndocker.runOptions = '${groovyLiteral}'\n`
     )
     args.push('-c', dockerConfigPath)
+  }
+  if (profile === 'singularity' && options.readOnlyBindMounts?.length) {
+    const mounts = uniqueBindMounts(options.readOnlyBindMounts)
+    if (mounts.length > 0) {
+      const bindFlags = mounts
+        .map((dir) => {
+          const escapedDir = dir.replace(/(["\\$`])/g, '\\$1')
+          return `-B "${escapedDir}:${escapedDir}:ro"`
+        })
+        .join(' ')
+      const groovyLiteral = bindFlags.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+      const singularityConfigPath = join(tmpDir, 'singularity-mounts.config')
+      writeFileSync(
+        singularityConfigPath,
+        `// Mount shared reference roots read-only inside Singularity.\nsingularity.runOptions = '${groovyLiteral}'\n`
+      )
+      args.push('-c', singularityConfigPath)
+    }
   }
   const mirrorConfig = buildContainerMirrorNextflowConfig({
     profile,

@@ -12,6 +12,7 @@ import {
   buildRemoteSbatchScript,
   buildRemoteNextflowConfig,
   computeRemoteHostResourceLimits,
+  parseRemotePreflightCondaTool,
   parseRemotePreflightHostResources,
   remoteOverrideComponentDir,
   remoteRunLayout,
@@ -684,4 +685,80 @@ test('buildRemoteNextflowConfig honors effective run profile over default hpc.ru
   )
   assert.doesNotMatch(condaOverride, /singularity\.runOptions/)
   assert.doesNotMatch(condaOverride, /docker\.runOptions/)
+})
+
+test('launch script bridges apptainer-only hosts for -profile singularity and preflight prefers mamba over conda', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'phi-apptainer-mamba-'))
+  try {
+    const binDir = join(dir, 'bin')
+    const runDir = join(dir, 'run')
+    mkdirSync(binDir, { recursive: true })
+    mkdirSync(runDir, { recursive: true })
+
+    // Fake apptainer and fake nextflow that checks `command -v singularity`
+    writeFileSync(join(binDir, 'apptainer'), '#!/bin/sh\necho "apptainer 1.3.0"\n')
+    chmodSync(join(binDir, 'apptainer'), 0o755)
+    writeFileSync(
+      join(binDir, 'nextflow'),
+      '#!/bin/sh\nif [ "$1" = "-version" ]; then echo "version 25.04.0"; exit 0; fi\ncommand -v singularity > resolved_singularity.txt\n'
+    )
+    chmodSync(join(binDir, 'nextflow'), 0o755)
+    writeFileSync(join(binDir, 'java'), '#!/bin/sh\necho "openjdk 17"\n')
+    chmodSync(join(binDir, 'java'), 0o755)
+    writeFileSync(join(binDir, 'conda'), '#!/bin/sh\nexit 0\n')
+    chmodSync(join(binDir, 'conda'), 0o755)
+    writeFileSync(join(binDir, 'mamba'), '#!/bin/sh\nexit 0\n')
+    chmodSync(join(binDir, 'mamba'), 0o755)
+
+    const layout = {
+      ...remoteRunLayout({
+        workspaceRoot: dir,
+        runId: 'r1',
+        bundleHash: 'h1',
+        componentRelPath: 'modules/nf-core/fastqc'
+      }),
+      runDir
+    }
+    const launchPath = join(runDir, 'launch.sh')
+    writeFileSync(
+      launchPath,
+      buildRemoteLaunchScript({
+        layout,
+        profile: 'singularity',
+        hpc: { scheduler: 'local', nextflowBin: join(binDir, 'nextflow') }
+      })
+    )
+    execFileSync('/bin/bash', [launchPath], {
+      cwd: runDir,
+      env: { HOME: dir, PATH: `${binDir}:/usr/bin:/bin` }
+    })
+    assert.match(
+      readFileSync(join(runDir, 'resolved_singularity.txt'), 'utf8').trim(),
+      /\.phi-bin\/singularity$/
+    )
+
+    // Preflight prefers mamba over conda when both exist, and config emits conda.useMamba = true
+    const preflightOut = execFileSync(
+      '/bin/bash',
+      [
+        '-c',
+        buildRemotePreflightScript({
+          hpc: { scheduler: 'local', runtime: 'conda', nextflowBin: join(binDir, 'nextflow') },
+          profile: 'conda',
+          workspaceRoot: dir
+        })
+      ],
+      { env: { HOME: dir, PATH: `${binDir}:/usr/bin:/bin` }, encoding: 'utf8' }
+    )
+    assert.equal(parseRemotePreflightCondaTool(preflightOut), 'mamba')
+
+    const mambaCfg = buildRemoteNextflowConfig({ scheduler: 'local', runtime: 'conda' }, undefined, {
+      profile: 'conda',
+      remoteCondaConfig: { useMamba: true, cacheDir: '/shared/wrappers/nextflow-conda' }
+    })
+    assert.match(mambaCfg, /conda\.useMamba = true/)
+    assert.match(mambaCfg, /conda\.cacheDir = '\/shared\/wrappers\/nextflow-conda'/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

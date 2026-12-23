@@ -56,7 +56,10 @@ function sharedAssetsLines(status: WrapperJobStatus): string[] {
 }
 
 /** A compact report of one run for the agent: enough to act on, never the whole log. */
-export function formatJobStatus(status: WrapperJobStatus): string {
+export function formatJobStatus(
+  status: WrapperJobStatus,
+  options?: { requiresContainer?: boolean }
+): string {
   const exit = status.exitCode !== undefined ? ` (exit ${status.exitCode})` : ''
   const lines = [
     `Run ${status.runId} — ${status.wrapperId}`,
@@ -91,7 +94,8 @@ export function formatJobStatus(status: WrapperJobStatus): string {
       const guidance = formatAsyncWrapperRecoveryGuidance({
         profile: status.profile,
         logTail: tail,
-        host: status.remote?.host
+        host: status.remote?.host,
+        ...(options?.requiresContainer ? { requiresContainer: true } : {})
       })
       if (guidance) lines.push(guidance)
     }

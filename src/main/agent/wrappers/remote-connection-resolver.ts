@@ -76,6 +76,8 @@ export interface ResolvedRemoteTarget {
   connectionId: string
   projectId: string
   hostProfileId: string
+  /** True only when `hpc.runtime` was explicitly configured on the connection (not populated from saved host preference). */
+  runtimeExplicit?: boolean
 }
 
 /**
@@ -134,7 +136,8 @@ export function resolveProjectRemoteTarget(
       },
       connectionId: configured?.id ?? project.location.hostProfileId,
       projectId: project.id,
-      hostProfileId: project.location.hostProfileId
+      hostProfileId: project.location.hostProfileId,
+      runtimeExplicit: Boolean(configured?.hpc?.runtime)
     }
   }
   if (!project.remoteWorkspaceRoot) {
@@ -165,7 +168,8 @@ export function resolveProjectRemoteTarget(
       },
       connectionId: connection.id,
       projectId: project.id,
-      hostProfileId: connection.hostProfileId
+      hostProfileId: connection.hostProfileId,
+      runtimeExplicit: Boolean(connection.hpc?.runtime)
     }
   } catch (error) {
     return { reason: errorMessage(error) }

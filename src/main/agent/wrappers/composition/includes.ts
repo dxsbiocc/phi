@@ -11,7 +11,8 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 const INCLUDE = /include\s*\{[\s\S]*?\}\s*from\s*['"]([^'"]+)['"]/g
 const INCLUDE_CONFIG = /includeConfig\s+['"]([^'"]+)['"]/g
 const IMAGE_REF = /(?:\.\.\/)+images\/([A-Za-z0-9._-]+)/g
-const DYNAMIC_REL_REF = /\$\{(projectDir|moduleDir|baseDir)\}\/(\.\.\/[^'"\s),;}\]]+)/g
+const DYNAMIC_REL_REF =
+  /\$(?:\{(projectDir|moduleDir|baseDir)\}|(projectDir|moduleDir|baseDir))\/(\.\.\/[^'"\s),;}\]]+)/g
 
 function pluginIncludeId(target: string): string | undefined {
   return /^plugin\/([a-zA-Z0-9][a-zA-Z0-9_.-]*)$/.exec(target)?.[1]
@@ -104,8 +105,9 @@ export function componentBundleScope(componentDir: string, wrappersRoot: string)
       if (existsSync(join(root, imageDir))) dirs.add(imageDir)
     }
     for (const match of content.matchAll(DYNAMIC_REL_REF)) {
-      const anchor = match[1] === 'moduleDir' ? dirname(file) : projectDir
-      const target = resolve(anchor, match[2])
+      const baseVar = match[1] ?? match[2]
+      const anchor = baseVar === 'moduleDir' ? dirname(file) : projectDir
+      const target = resolve(anchor, match[3])
       if (!existsSync(target)) continue
       const isDir = statSync(target).isDirectory()
       const targetDir = isDir ? target : dirname(target)

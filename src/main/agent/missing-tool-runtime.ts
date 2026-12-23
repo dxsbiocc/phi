@@ -77,6 +77,8 @@ export interface MissingToolRuntime {
     project: Project
     resolved: ResolvedRemoteTarget
     profile: WrapperExecutionProfile
+    profileExplicit?: boolean
+    requiresContainer?: boolean
     runtimeSessionId?: string
     signal?: AbortSignal
   }): Promise<WrapperTargetDoctorSnapshot | { blocked: string }>
@@ -636,6 +638,7 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
     resolved: ResolvedRemoteTarget
     profile: WrapperExecutionProfile
     profileExplicit?: boolean
+    requiresContainer?: boolean
     runtimeSessionId?: string
     signal?: AbortSignal
   }): Promise<WrapperTargetDoctorSnapshot | { blocked: string }> {
@@ -700,8 +703,12 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
     let runtimeUnavailable = isRuntimeCheckBlocking(report)
     if (runtimeUnavailable && input.profileExplicit === false) {
       const tried = new Set<RemoteContainerRuntime>([activeProfile])
+      const excluded = input.requiresContainer
+        ? new Set<RemoteContainerRuntime>(['conda'])
+        : undefined
       for (;;) {
-        const nextCandidate = selectPreferredRemoteRuntime(report.capabilityProfile, tried)
+        const skip = excluded ? new Set<RemoteContainerRuntime>([...tried, ...excluded]) : tried
+        const nextCandidate = selectPreferredRemoteRuntime(report.capabilityProfile, skip)
         if (!nextCandidate) break
         tried.add(nextCandidate)
         activeProfile = nextCandidate
@@ -725,6 +732,7 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
             requestedProfile: activeProfile,
             failedRuntimes: tried,
             profileExplicit: false,
+            ...(input.requiresContainer ? { requiresContainer: true } : {}),
             capabilityProfile: report.capabilityProfile
           })
         }
@@ -858,6 +866,7 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
               hostAlias: input.resolved.target.connection.host,
               requestedProfile: tool,
               profileExplicit: true,
+              ...(input.requiresContainer ? { requiresContainer: true } : {}),
               capabilityProfile: currentReport.capabilityProfile
             }),
           rerun: runDoctor

@@ -618,19 +618,26 @@ test('componentBundleScope captures transitive includeConfig targets and dynamic
     'workflows/nf-core/rna-seq/wrapper/main.nf': 'include { RNASEQ } from "../main.nf"\n',
     'workflows/nf-core/rna-seq/wrapper/nextflow.config': "includeConfig '../nextflow.config'\n",
     'workflows/nf-core/rna-seq/main.nf':
-      'def script = "${projectDir}/../../../../modules/local/helper/bin/run.py"\n',
+      'def script = "${projectDir}/../../../../modules/local/helper/bin/run.py"\ndef extra = "$projectDir/../../../../modules/local/unbraced/bin/tool.sh"\n',
     'workflows/nf-core/rna-seq/nextflow.config':
       "includeConfig '../../../subworkflows/nf-core/quantify_rsem/nextflow.config'\n",
     'subworkflows/nf-core/quantify_rsem/nextflow.config': 'process {}\n',
-    'modules/local/helper/bin/run.py': 'print("ok")\n'
+    'modules/local/helper/bin/run.py': 'print("ok")\n',
+    'modules/local/unbraced/bin/tool.sh': 'echo ok\n',
+    'workflows/nf-core/rna-seq/conf/tests/test_lfq.config': 'params {}\n',
+    'workflows/nf-core/rna-seq/tests/main.nf.test': 'nf-test\n'
   })
   try {
     const scope = componentBundleScope(join(src.root, 'workflows/nf-core/rna-seq'), src.root)
     assert.deepEqual(scope, [
       'modules/local/helper/bin',
+      'modules/local/unbraced/bin',
       'subworkflows/nf-core/quantify_rsem',
       'workflows/nf-core/rna-seq'
     ])
+    const files = collectBundleFiles(src.root)
+    assert.equal(files.includes('workflows/nf-core/rna-seq/conf/tests/test_lfq.config'), true)
+    assert.equal(files.includes('workflows/nf-core/rna-seq/tests/main.nf.test'), false)
   } finally {
     src.cleanup()
   }

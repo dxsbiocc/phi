@@ -21,7 +21,10 @@ import {
 } from './job-types'
 import { rankWrapperEntries } from './search'
 import { parseWrapperWorkflow } from './workflow-identity'
-import { isContainerOrEnvironmentFailureLog } from '../remote-runtime-guidance'
+import {
+  isContainerOrEnvironmentFailureLog,
+  wrapperRequiresContainerRuntime
+} from '../remote-runtime-guidance'
 
 import { errorMessage } from '../../../../shared/errorCodes'
 import { isRecord } from '../../../../shared/guards'
@@ -41,19 +44,25 @@ const USER_DECLINED_PATTERN = /\b(declined|cancelled|canceled|aborted)\b|取消/
 
 export function withAgentEnvironmentRecoveryGuidance(
   error: string,
-  context: { profile?: string; target?: string } = {}
+  context: { profile?: string; target?: string; requiresContainer?: boolean } = {}
 ): string {
   if (
     !ENVIRONMENT_ERROR_PATTERN.test(error) ||
     USER_DECLINED_PATTERN.test(error) ||
     error.includes('[Agent action required]') ||
-    error.includes('[Agent recovery guidance]')
+    error.includes('[Agent recovery guidance]') ||
+    /cannot run with profile "conda"/i.test(error)
   ) {
     return error
   }
+  const requiresContainer =
+    Boolean(context.requiresContainer) ||
+    /requires a container runtime|requires Docker\/Singularity/i.test(error)
   const guidance =
     context.profile !== 'conda' && /\b(singularity|apptainer|docker)\b/i.test(error)
-      ? 'Try inspecting available container modules/binaries on the host (e.g. `module avail`, `which apptainer singularity docker`), or retry `wrapper_run` with `profile: "conda"` so Phi can use or automatically install managed `micromamba`.'
+      ? requiresContainer
+        ? 'This Wrapper requires a container runtime and cannot run under `conda`. Inspect available container modules/binaries on the host (e.g. `module avail`, `which apptainer singularity docker`), try the alternate container profile (`docker` or `singularity`), or ask the user to configure a container runtime.'
+        : 'Try inspecting available container modules/binaries on the host (e.g. `module avail`, `which apptainer singularity docker`), or retry `wrapper_run` with `profile: "conda"` so Phi can use or automatically install managed `micromamba`.'
       : 'Do not stop and pass this raw environment error straight to the user if you can resolve it: inspect available modules/installations on the host (`module avail`, existing conda/mamba/micromamba/nextflow paths) or use Phi built-in environment tools to repair/install the missing runtime before asking the user.'
   return `${error}\n\n[Agent recovery guidance] ${guidance}`
 }
@@ -406,6 +415,7 @@ export function buildWrapperCompositionRunTool(
   jobs: WrapperJobClient,
   guardState?: WrapperDelegationGuardState,
   options?: {
+    discovery?: WrapperCompositionDiscoveryOptions
     verifyTargetEgress?: (
       input: WrapperTargetEgressCheckInput
     ) => { allowed: boolean; reason?: string } | Promise<{ allowed: boolean; reason?: string }>
@@ -551,7 +561,17 @@ export function buildWrapperCompositionRunTool(
         return errorResult(`Failed to start wrapper run (${id}): ${errorMessage(error)}`)
       }
       if (!started.ok) {
-        return errorResult(withAgentEnvironmentRecoveryGuidance(started.error, { profile, target }))
+        const entry = options?.discovery
+          ? findWrapperCompositionEntry(id, options.discovery)
+          : undefined
+        const requiresContainer = wrapperRequiresContainerRuntime(entry?.manifest.summary)
+        return errorResult(
+          withAgentEnvironmentRecoveryGuidance(started.error, {
+            profile,
+            target,
+            ...(requiresContainer ? { requiresContainer: true } : {})
+          })
+        )
       }
       const { runId, outDir, remote } = started.status
       guardState?.runIdToWrapperId.set(runId, id)
@@ -565,8 +585,15 @@ export function buildWrapperCompositionRunTool(
       }
       if (TERMINAL_RUN_STATES.includes(started.status.state)) {
         recordObservedWrapperFailure(guardState, runId, started.status)
+        const entry = options?.discovery
+          ? findWrapperCompositionEntry(id, options.discovery)
+          : undefined
         return {
-          ...textResult(formatJobStatus(started.status)),
+          ...textResult(
+            formatJobStatus(started.status, {
+              requiresContainer: wrapperRequiresContainerRuntime(entry?.manifest.summary)
+            })
+          ),
           details: { kind: 'wrapper_run_started', id, runId, outDir, state: started.status.state }
         }
       }
@@ -591,7 +618,8 @@ export function buildWrapperCompositionRunTool(
 /** One run in detail, or the list of recent runs when no run id is given. */
 export function buildWrapperCompositionStatusTool(
   jobs: WrapperJobClient,
-  guardState?: WrapperDelegationGuardState
+  guardState?: WrapperDelegationGuardState,
+  discovery?: WrapperCompositionDiscoveryOptions
 ): PhiTool {
   return {
     name: WRAPPER_COMPOSITION_TOOL_NAMES[3],
@@ -626,8 +654,16 @@ export function buildWrapperCompositionStatusTool(
       const status = await jobs.status(runId)
       if (!status) return errorResult(`Run not found: ${runId}`)
       recordObservedWrapperFailure(guardState, runId, status)
+      const entry =
+        discovery && status.wrapperId
+          ? findWrapperCompositionEntry(status.wrapperId, discovery)
+          : undefined
       return {
-        ...textResult(formatJobStatus(status)),
+        ...textResult(
+          formatJobStatus(status, {
+            requiresContainer: wrapperRequiresContainerRuntime(entry?.manifest.summary)
+          })
+        ),
         details: { kind: 'wrapper_run_status', runId, state: status.state }
       }
     }
@@ -637,7 +673,8 @@ export function buildWrapperCompositionStatusTool(
 /** Blocks (up to a limit) until a run ends. Aborting the call stops the wait, never the run. */
 export function buildWrapperCompositionWaitTool(
   jobs: WrapperJobClient,
-  guardState?: WrapperDelegationGuardState
+  guardState?: WrapperDelegationGuardState,
+  discovery?: WrapperCompositionDiscoveryOptions
 ): PhiTool {
   return {
     name: WRAPPER_COMPOSITION_TOOL_NAMES[4],
@@ -679,8 +716,16 @@ export function buildWrapperCompositionWaitTool(
       const prefix = stillRunning
         ? `Still running${outcome === 'aborted' ? ' (stopped waiting)' : ` after ${seconds}s`}.\n`
         : ''
+      const entry =
+        discovery && status.wrapperId
+          ? findWrapperCompositionEntry(status.wrapperId, discovery)
+          : undefined
       return {
-        ...textResult(`${prefix}${formatJobStatus(status)}`),
+        ...textResult(
+          `${prefix}${formatJobStatus(status, {
+            requiresContainer: wrapperRequiresContainerRuntime(entry?.manifest.summary)
+          })}`
+        ),
         details: { kind: 'wrapper_run_status', runId, state: status.state }
       }
     }
@@ -730,9 +775,9 @@ export function buildWrapperCompositionTools(
   return [
     buildWrapperCompositionSearchTool(discovery, catalog),
     buildWrapperCompositionInspectTool(discovery, catalog),
-    buildWrapperCompositionRunTool(jobs, guardState, options),
-    buildWrapperCompositionStatusTool(jobs, guardState),
-    buildWrapperCompositionWaitTool(jobs, guardState),
+    buildWrapperCompositionRunTool(jobs, guardState, { ...options, discovery }),
+    buildWrapperCompositionStatusTool(jobs, guardState, discovery),
+    buildWrapperCompositionWaitTool(jobs, guardState, discovery),
     buildWrapperCompositionCancelTool(jobs)
   ]
 }

@@ -812,14 +812,27 @@ async function writeLaunchFilesAndStart(
         renderRemoteCondarc(effectiveMirrors.condaMirrorBaseUrl)
       )
     }
-    const overrideMount =
-      !layout.componentDir.startsWith(`${layout.bundleDir}/`) ? [layout.componentDir] : []
+    const overridesRoot = `${target.workspaceRoot.replace(/\/+$/, '')}/wrappers/overrides`
+    const overrideMount = !layout.componentDir.startsWith(`${layout.bundleDir}/`)
+      ? [overridesRoot]
+      : []
     const singularityBundleMount = options.profile === 'singularity' ? [layout.bundleDir] : []
     const effectiveReadOnlyMounts = [
       ...(options.readOnlyBindMounts ?? []),
       ...singularityBundleMount,
       ...overrideMount
     ]
+    const configuredCacheRoot = target.hpc?.remoteCacheRoot?.trim()
+    const safeRemoteCacheRoot =
+      configuredCacheRoot &&
+      configuredCacheRoot.startsWith('/') &&
+      !/[\r\n\0]/.test(configuredCacheRoot) &&
+      !configuredCacheRoot.split('/').includes('..')
+        ? configuredCacheRoot.replace(/\/+$/, '')
+        : undefined
+    const condaCacheDir = safeRemoteCacheRoot
+      ? `${safeRemoteCacheRoot}/wrappers/nextflow-conda`
+      : `${target.workspaceRoot.replace(/\/+$/, '')}/wrappers/nextflow-conda`
     const configOptions: RemoteNextflowConfigOptions = {
       profile: options.profile,
       ...(options.profile === 'docker' ? { dockerBundleDir: layout.bundleDir } : {}),
@@ -833,11 +846,15 @@ async function writeLaunchFilesAndStart(
             wrapperMainNf: join(entry.wrapperDir, 'main.nf')
           }
         : {}),
-      ...(options.profile === 'conda' && condaTool === 'micromamba'
+      ...(options.profile === 'conda'
         ? {
             remoteCondaConfig: {
-              useMicromamba: true,
-              cacheDir: `${target.workspaceRoot.replace(/\/+$/, '')}/wrappers/nextflow-conda`
+              ...(condaTool === 'micromamba'
+                ? { useMicromamba: true }
+                : condaTool === 'mamba'
+                  ? { useMamba: true }
+                  : {}),
+              cacheDir: condaCacheDir
             }
           }
         : {})

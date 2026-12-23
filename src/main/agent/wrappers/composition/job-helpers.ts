@@ -94,6 +94,7 @@ type ProjectWrapperTargetInput = {
   explicitTarget?: 'local' | 'remote'
   profile: WrapperExecutionProfile
   profileExplicit?: boolean
+  requiresContainer?: boolean
   remote: boolean
   envCheckScope: { runtimeSessionId?: string; signal?: AbortSignal }
   control?: WrapperJobControl
@@ -102,6 +103,7 @@ type ProjectWrapperTargetInput = {
     resolved: ResolvedRemoteTarget
     profile: WrapperExecutionProfile
     profileExplicit?: boolean
+    requiresContainer?: boolean
     runtimeSessionId?: string
     signal?: AbortSignal
   }) => Promise<WrapperTargetDoctorSnapshot | { blocked: string }>
@@ -176,6 +178,7 @@ export async function evaluateProjectWrapperTarget(
           ...(input.profileExplicit !== undefined
             ? { profileExplicit: input.profileExplicit }
             : {}),
+          ...(input.requiresContainer ? { requiresContainer: true } : {}),
           ...input.envCheckScope
         })
       )

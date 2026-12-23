@@ -17,7 +17,8 @@ import type { ResolvedRemoteTarget } from '../remote-connection-resolver'
 import {
   isContainerOrEnvironmentFailureLog,
   isRuntimeUnavailableFailureLog,
-  selectPreferredRemoteRuntime
+  selectPreferredRemoteRuntime,
+  wrapperRequiresContainerRuntime
 } from '../remote-runtime-guidance'
 import { chooseWrapperTarget, type WrapperTargetDoctorSnapshot } from '../target-policy'
 import { captureLocalRuntimeProvenance } from '../runtime-provenance'
@@ -107,6 +108,7 @@ export interface WrapperJobManagerOptions {
     resolved: ResolvedRemoteTarget
     profile: WrapperExecutionProfile
     profileExplicit?: boolean
+    requiresContainer?: boolean
     runtimeSessionId?: string
     signal?: AbortSignal
   }) => Promise<WrapperTargetDoctorSnapshot | { blocked: string }>
@@ -365,7 +367,20 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     const remote = resolved !== undefined
     let environmentWarnings: string[] = []
     const agentDir = this.agentDir()
-    const profileExplicit = Boolean(input.profile || resolved?.target.hpc?.runtime)
+    const requiresContainer = wrapperRequiresContainerRuntime(entry.manifest.summary)
+    if (requiresContainer && input.profile === 'conda') {
+      return {
+        ok: false,
+        error: `Wrapper ${id} requires a container runtime ("docker" or "singularity") because upstream provides no Conda package, so it cannot run with profile "conda". Re-run with profile "singularity" or "docker".`
+      }
+    }
+    const configuredRemoteRuntime =
+      requiresContainer && resolved?.target.hpc?.runtime === 'conda'
+        ? undefined
+        : resolved?.target.hpc?.runtime
+    const profileExplicit = Boolean(
+      input.profile || (resolved?.runtimeExplicit && configuredRemoteRuntime)
+    )
     let probedRemoteRuntime: RemoteContainerRuntime | undefined
     if (resolved && !profileExplicit) {
       try {
@@ -376,7 +391,8 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
               projectRoot: resolved.target.workspaceRoot
             },
             { agentDir }
-          ) ?? readLatestCapabilityProfileForHost(resolved.target.connection.host, { agentDir })
+          ) ?? readLatestCapabilityProfileForHost(resolved.target.connection.host, { agentDir }),
+          requiresContainer ? new Set<RemoteContainerRuntime>(['conda']) : undefined
         )
       } catch {
         probedRemoteRuntime = undefined
@@ -385,7 +401,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     let profile: string =
       input.profile ??
       (resolved
-        ? (resolved.target.hpc?.runtime ?? probedRemoteRuntime ?? DEFAULT_REMOTE_RUNTIME)
+        ? (configuredRemoteRuntime ?? probedRemoteRuntime ?? DEFAULT_REMOTE_RUNTIME)
         : 'docker')
     if (!(WRAPPER_EXECUTION_PROFILES as readonly string[]).includes(profile)) {
       return {
@@ -414,6 +430,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
         explicitTarget: windowsAutoRemoteReason ? 'remote' : input.target,
         profile: profile as WrapperExecutionProfile,
         profileExplicit,
+        ...(requiresContainer ? { requiresContainer: true } : {}),
         remote,
         envCheckScope,
         control,

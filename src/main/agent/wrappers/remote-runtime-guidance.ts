@@ -46,6 +46,16 @@ export const REMOTE_RUNTIME_PRIORITY: readonly RemoteContainerRuntime[] = [
   'conda'
 ]
 
+/** True when a wrapper manifest summary declares `(Requires Docker/Singularity)`. */
+export function wrapperRequiresContainerRuntime(summary: string | undefined): boolean {
+  return /\(Requires Docker\/Singularity\)/i.test(summary ?? '')
+}
+
+/** True when a wrapper manifest summary declares `(Requires host DRAGEN hardware)`. */
+export function wrapperRequiresHostDragen(summary: string | undefined): boolean {
+  return /\(Requires host DRAGEN hardware\)/i.test(summary ?? '')
+}
+
 export function summarizeRemoteRuntimeCapabilities(
   profile: RemoteHostCapabilityProfile | undefined
 ): RemoteRuntimeSummary {
@@ -81,13 +91,27 @@ export function formatRuntimeSelectionGuidance(input: {
   requestedProfile?: RemoteContainerRuntime
   failedRuntimes?: ReadonlySet<RemoteContainerRuntime>
   profileExplicit: boolean
+  requiresContainer?: boolean
   capabilityProfile?: RemoteHostCapabilityProfile
 }): string {
   const summary = summarizeRemoteRuntimeCapabilities(input.capabilityProfile)
   const headline =
     input.profileExplicit && input.requestedProfile
       ? `Selected Wrapper runtime "${input.requestedProfile}" is unavailable on server ${input.hostAlias}.`
-      : `No available default Wrapper runtime is configured for server ${input.hostAlias}.`
+      : input.requiresContainer
+        ? `No available container runtime ("singularity" or "docker") was detected on server ${input.hostAlias} (this Wrapper requires Docker/Singularity and does not support Conda).`
+        : `No available default Wrapper runtime is configured for server ${input.hostAlias}.`
+
+  const condaLine = input.requiresContainer
+    ? '- conda (Conda / Mamba / Micromamba): unsupported by this Wrapper (requires Docker/Singularity)'
+    : formatCapabilityLine('conda (Conda / Mamba / Micromamba)', summary.conda, {
+        knownUnavailable: input.requestedProfile === 'conda' || input.failedRuntimes?.has('conda'),
+        installableNote:
+          'Phi can prompt to install managed micromamba to the recommended default directory or a custom path'
+      })
+  const actionLine = input.requiresContainer
+    ? `[Agent action required] This Wrapper requires a container runtime and cannot run under \`conda\`. Ask the user which container runtime (\`singularity\` or \`docker\`) they want to use or configure on ${input.hostAlias} (e.g. via \`module load\` or a custom binary path), then retry \`wrapper_run\` with their chosen container \`profile\`.`
+    : `[Agent action required] Ask the user which container or virtual environment (\`docker\`, \`singularity\`, or \`conda\`) they want to use on ${input.hostAlias}, then retry \`wrapper_run\` with their chosen \`profile\`. Once confirmed, Phi will save that choice as the default for ${input.hostAlias} and prompt to install or locate any missing tool (such as Nextflow or micromamba).`
 
   const lines = [
     headline,
@@ -99,13 +123,9 @@ export function formatRuntimeSelectionGuidance(input: {
     formatCapabilityLine('docker (Docker)', summary.docker, {
       knownUnavailable: input.requestedProfile === 'docker' || input.failedRuntimes?.has('docker')
     }),
-    formatCapabilityLine('conda (Conda / Mamba / Micromamba)', summary.conda, {
-      knownUnavailable: input.requestedProfile === 'conda' || input.failedRuntimes?.has('conda'),
-      installableNote:
-        'Phi can prompt to install managed micromamba to the recommended default directory or a custom path'
-    }),
+    condaLine,
     '',
-    `[Agent action required] Ask the user which container or virtual environment (\`docker\`, \`singularity\`, or \`conda\`) they want to use on ${input.hostAlias}, then retry \`wrapper_run\` with their chosen \`profile\`. Once confirmed, Phi will save that choice as the default for ${input.hostAlias} and prompt to install or locate any missing tool (such as Nextflow or micromamba).`
+    actionLine
   ]
   return lines.join('\n')
 }
@@ -122,10 +142,22 @@ export function formatAsyncWrapperRecoveryGuidance(input: {
   profile: string
   logTail: string
   host?: string
+  requiresContainer?: boolean
 }): string | undefined {
+  const rejectsConda = /does not support Conda|Conda environments cannot be used/i.test(
+    input.logTail
+  )
+  if (rejectsConda && input.profile === 'conda') {
+    const where = input.host ? ` on ${input.host}` : ''
+    return `[Agent recovery guidance] This Wrapper requires a container runtime (\`singularity\` or \`docker\`) and cannot run with \`profile: "conda"\`${where}. Retry with \`profile: "singularity"\` or \`profile: "docker"\` if available, or ask the user to provide a container runtime.`
+  }
   if (!isContainerOrEnvironmentFailureLog(input.logTail)) return undefined
   const where = input.host ? ` on ${input.host}` : ''
   if (input.profile !== 'conda') {
+    if (input.requiresContainer || rejectsConda) {
+      const alt = input.profile === 'singularity' ? 'docker' : 'singularity'
+      return `[Agent recovery guidance] This container-only Wrapper failed due to a container runtime or image pull issue (profile "${input.profile}"${where}). Do not switch to \`conda\` (unsupported by this Wrapper); try \`profile: "${alt}"\` if available or ask the user to configure a working container mirror/cache.`
+    }
     return `[Agent recovery guidance] This run failed due to a container runtime or image pull issue (profile "${input.profile}"${where}). Do not blindly retry the same failing profile; ask the user whether to switch to \`profile: "conda"\` (or configure a working container mirror/cache) and re-run with their choice.`
   }
   return `[Agent recovery guidance] This run failed due to an environment or tool issue (profile "${input.profile}"${where}). Inspect the error above, verify available tools or ask the user how to proceed before retrying.`

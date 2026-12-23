@@ -19,8 +19,10 @@ import {
   formatRuntimeSelectionGuidance,
   isContainerOrEnvironmentFailureLog,
   isRuntimeUnavailableFailureLog,
-  selectPreferredRemoteRuntime
+  selectPreferredRemoteRuntime,
+  wrapperRequiresContainerRuntime
 } from '../src/main/agent/wrappers/remote-runtime-guidance'
+import { WrapperJobManager } from '../src/main/agent/wrappers/composition/job-manager'
 import { evaluateProjectWrapperTarget } from '../src/main/agent/wrappers/composition/job-helpers'
 import { recoverRemoteWrapperTools } from '../src/main/agent/wrappers/missing-tool-recovery'
 import { formatJobStatus } from '../src/main/agent/wrappers/composition/job-format'
@@ -481,5 +483,133 @@ test('evaluateProjectWrapperTarget adopts auto-selected remote runtime returned 
   assert.equal(result.ok, true)
   if (result.ok) {
     assert.equal(result.effectiveProfile, 'docker')
+  }
+})
+
+test('container-only wrappers reject conda pre-flight, suppress conda recovery advice, and distinguish implicit host preference from explicit runtime', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'phi-container-only-'))
+  try {
+    assert.equal(
+      wrapperRequiresContainerRuntime(
+        'Quantify DIA proteomics runs with DIA-NN (Requires Docker/Singularity).'
+      ),
+      true
+    )
+    assert.equal(wrapperRequiresContainerRuntime('FastQC quality checks.'), false)
+
+    // Guidance for container-only wrappers must never advise switching to conda.
+    const runtimeGuidance = formatRuntimeSelectionGuidance({
+      hostAlias: 'GPU',
+      requestedProfile: 'singularity',
+      failedRuntimes: new Set(['singularity', 'docker']),
+      profileExplicit: false,
+      requiresContainer: true
+    })
+    assert.match(runtimeGuidance, /conda.*unsupported by this Wrapper/i)
+    assert.doesNotMatch(runtimeGuidance, /install managed micromamba/i)
+
+    const toolGuidance = withAgentEnvironmentRecoveryGuidance(
+      'The cluster check failed on GPU: singularity / apptainer 在主机上不可用',
+      { profile: 'singularity', target: 'remote', requiresContainer: true }
+    )
+    assert.match(toolGuidance, /cannot run under `conda`/)
+    assert.doesNotMatch(toolGuidance, /retry `wrapper_run` with `profile: "conda"`/)
+
+    const asyncGuidance = formatAsyncWrapperRecoveryGuidance({
+      profile: 'docker',
+      logTail: 'Unable to find image biocontainers/diann:v1.8.1_cv1',
+      host: 'GPU',
+      requiresContainer: true
+    })
+    assert.ok(asyncGuidance)
+    assert.match(asyncGuidance, /Do not switch to `conda`/)
+
+    // Saved host preference sets runtimeExplicit: false, while explicit connection.hpc.runtime sets runtimeExplicit: true.
+    const agentDir = join(workDir, 'agent')
+    const host = saveRemoteHostProfile(
+      { label: 'GPU Server', hostAlias: 'GPU' },
+      agentDir,
+      join(workDir, 'empty-ssh-config')
+    )
+    saveHostPreferredWrapperRuntime(host.id, 'conda', agentDir)
+    const sshProjectImplicit = {
+      id: 'proj-implicit',
+      name: 'GPU Implicit',
+      location: {
+        kind: 'ssh',
+        hostProfileId: host.id,
+        remoteRoot: '/data/proj',
+        canonicalRoot: '/data/proj'
+      },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z'
+    } as unknown as Project
+    const resolvedImplicit = resolveProjectRemoteTarget(sshProjectImplicit, undefined, agentDir)
+    assert.ok(!('reason' in resolvedImplicit))
+    assert.equal(resolvedImplicit.target.hpc?.runtime, 'conda')
+    assert.equal(resolvedImplicit.runtimeExplicit, false)
+
+    const sshProjectExplicit = {
+      ...sshProjectImplicit,
+      defaultRemoteConnectionId: 'conn-1',
+      remoteConnections: [
+        {
+          id: 'conn-1',
+          label: 'Explicit Docker',
+          hostProfileId: host.id,
+          hpc: { scheduler: 'local', runtime: 'docker' }
+        }
+      ]
+    } as unknown as Project
+    const resolvedExplicit = resolveProjectRemoteTarget(sshProjectExplicit, undefined, agentDir)
+    assert.ok(!('reason' in resolvedExplicit))
+    assert.equal(resolvedExplicit.target.hpc?.runtime, 'docker')
+    assert.equal(resolvedExplicit.runtimeExplicit, true)
+
+    // WrapperJobManager blocks explicit profile: "conda" on a (Requires Docker/Singularity) wrapper immediately.
+    const { mkdirSync: mkdir, writeFileSync: writeFile } = await import('node:fs')
+    const sourceRoot = join(workDir, 'wrappers')
+    const wrapperDir = join(sourceRoot, 'modules/nf-core/diann/wrapper')
+    mkdir(wrapperDir, { recursive: true })
+    writeFile(
+      join(wrapperDir, 'wrapper.yaml'),
+      [
+        'id: nf-core/modules/diann',
+        'name: DIA-NN',
+        'summary: Quantify DIA proteomics runs with DIA-NN (Requires Docker/Singularity).',
+        'params:',
+        '  outdir:',
+        '    kind: output',
+        '    type: path',
+        '    required: true',
+        '    description: Output dir.',
+        'outputs:',
+        '  output:',
+        '    type: directory',
+        '    path: ${outdir}/diann',
+        '    primary: true',
+        ''
+      ].join('\n')
+    )
+    writeFile(join(wrapperDir, 'params.json'), '{"outdir":"results"}\n')
+    writeFile(join(wrapperDir, 'main.nf'), 'workflow {}\n')
+
+    const manager = new WrapperJobManager({
+      agentDir: () => agentDir,
+      discovery: { sourceRoot },
+      resolveProjectForRun: () => sshProjectImplicit,
+      resolveRemoteTarget: () => resolvedImplicit
+    })
+    const rejected = await manager.start({
+      id: 'nf-core/modules/diann',
+      profile: 'conda',
+      overrides: {}
+    })
+    assert.equal(rejected.ok, false)
+    if (!rejected.ok) {
+      assert.match(rejected.error, /cannot run with profile "conda"/)
+    }
+  } finally {
+    rmSync(workDir, { recursive: true, force: true })
   }
 })
