@@ -82,7 +82,7 @@ export function CustomProviderSamplingFields({
       key: 'topP',
       label: settingsUi.customTopPLabel,
       placeholder: '0.95',
-      min: 0,
+      min: 0.01,
       max: 1
     },
     {

@@ -705,9 +705,12 @@ test('non-recoverable provider error after a recoverable thinking-loop stop rese
   assert.equal(run.recordedFailureMessage, '500 Internal Server Error')
 })
 
-test('normalizeCustomModelSampling rejects non-positive repetitionPenalty (0)', () => {
+test('normalizeCustomModelSampling rejects non-positive topP and repetitionPenalty (0) while keeping temperature: 0', () => {
+  assert.equal(normalizeCustomModelSampling({ topP: 0 }), undefined)
   assert.equal(normalizeCustomModelSampling({ repetitionPenalty: 0 }), undefined)
-  assert.deepEqual(normalizeCustomModelSampling({ repetitionPenalty: 1.05 }), {
+  assert.deepEqual(normalizeCustomModelSampling({ temperature: 0, topP: 0.95, repetitionPenalty: 1.05 }), {
+    temperature: 0,
+    topP: 0.95,
     repetitionPenalty: 1.05
   })
 })
