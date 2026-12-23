@@ -216,3 +216,26 @@ test('ProjectRow keeps expanded chevron visible and SessionSidebar reserves bott
   const pbMatches = sidebarSource.match(/pb:\s*1,/g) ?? []
   assert.ok(pbMatches.length >= 2)
 })
+
+test('composerSurfaceSx adds a subtle focus ring shadow on focus-within in light and dark themes', async () => {
+  const { createAppTheme } = await import('../src/renderer/src/theme')
+  const { composerFocusRingShadow, composerSurfaceSx } =
+    await import('../src/renderer/src/components/chat/composerControlStyles')
+
+  const sx = composerSurfaceSx({ compact: false, dragActive: false }) as Record<string, unknown>
+  const focusWithin = sx['&:focus-within'] as {
+    borderColor?: string
+    boxShadow?: (theme: ReturnType<typeof createAppTheme>) => string
+  }
+
+  assert.equal(focusWithin.borderColor, 'primary.main')
+  assert.equal(focusWithin.boxShadow, composerFocusRingShadow)
+
+  const lightShadow = composerFocusRingShadow(createAppTheme('light'))
+  const darkShadow = composerFocusRingShadow(createAppTheme('dark'))
+  assert.match(lightShadow, /^0 0 0 3px /)
+  assert.match(lightShadow, /0 2px 10px /)
+  assert.match(darkShadow, /^0 0 0 3px /)
+  assert.match(darkShadow, /0 2px 10px /)
+  assert.notEqual(lightShadow, darkShadow)
+})

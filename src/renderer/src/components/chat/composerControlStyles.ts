@@ -1,9 +1,18 @@
 import type { SxProps, Theme } from '@mui/material'
+import { alpha } from '@mui/material/styles'
 
 export const COMPACT_COMPOSER_CONTROL_SIZE = 32
 export const REGULAR_COMPOSER_ACTION_SIZE = 40
 export const COMPOSER_ICON_SIZE = 18
 export const COMPOSER_STOP_MARK_SIZE = 14
+
+export function composerFocusRingShadow(theme: Theme): string {
+  const isDark = theme.palette.mode === 'dark'
+  return [
+    `0 0 0 3px ${alpha(theme.palette.primary.main, isDark ? 0.18 : 0.12)}`,
+    `0 2px 10px ${alpha(theme.palette.common.black, isDark ? 0.26 : 0.06)}`
+  ].join(', ')
+}
 
 export function composerSurfaceSx({
   compact,
@@ -44,7 +53,10 @@ export function composerSurfaceSx({
         : 'none',
     transition: 'border-color 200ms, background-color 200ms, box-shadow 200ms',
     '& > :not(canvas)': { position: 'relative', zIndex: 1 },
-    '&:focus-within': { borderColor: 'primary.main' },
+    '&:focus-within': {
+      borderColor: 'primary.main',
+      boxShadow: composerFocusRingShadow
+    },
     '& .MuiButton-root:hover, & .MuiIconButton-root:hover': { transform: 'none' }
   }
 }
