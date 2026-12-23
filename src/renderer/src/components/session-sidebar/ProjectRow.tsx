@@ -34,7 +34,11 @@ import {
 } from '@mui/material'
 import { alpha, type Theme } from '@mui/material/styles'
 import { PhiIcons } from '../../icons'
-import { orderSessionsForDisplay, sessionPinKey } from '../../lib/sessionOrder'
+import {
+  mergeSessionRuntimeIfNeeded,
+  orderSessionsForDisplay,
+  sessionPinKey
+} from '../../lib/sessionOrder'
 import { usePinnedSessions } from '../../lib/usePinnedSessions'
 import { useSidebarDragOutDelete } from '../../lib/useSidebarDragOutDelete'
 import {
@@ -119,9 +123,12 @@ function projectRowPropsMatch(left: ProjectRowProps, right: ProjectRowProps): bo
     left.expanded === right.expanded &&
     left.isContextTarget === right.isContextTarget &&
     (!left.expanded || left.deleteTargetSessionPath === right.deleteTargetSessionPath) &&
+    (!left.expanded || left.activeSessionPath === right.activeSessionPath) &&
     left.refreshKey === right.refreshKey &&
     left.searchSessions === right.searchSessions &&
-    left.activeSessionPath === right.activeSessionPath &&
+    left.onToggleExpanded === right.onToggleExpanded &&
+    left.onStartChat === right.onStartChat &&
+    left.onDeleteProject === right.onDeleteProject &&
     left.onDeleteSession === right.onDeleteSession &&
     left.onSelectSession === right.onSelectSession &&
     left.onRenameSession === right.onRenameSession &&
@@ -165,7 +172,7 @@ function ProjectRowImpl({
       state.projectSessionRefreshKey + (state.projectSessionRefreshVersions[project.id] ?? 0)
   )
   const effectiveRefreshKey = refreshKey + storeRefreshKey
-  const sessionBackgroundActivity = useSessionBackgroundActivity()
+  const sessionBackgroundActivity = useSessionBackgroundActivity(expanded)
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null)
   const knownSessionsRef = useRef<readonly SessionSummary[]>(EMPTY_PROJECT_SESSIONS)
   knownSessionsRef.current = searchSessions ?? sessions ?? EMPTY_PROJECT_SESSIONS
@@ -189,21 +196,25 @@ function ProjectRowImpl({
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }))
   const sessionsReady = searchSessions !== undefined || sessions !== null
   const orderedSessions = useMemo(() => {
+    if (!expanded) return EMPTY_PROJECT_SESSIONS as SessionSummary[]
     void effectiveRefreshKey
-    const sourceSessions = (searchSessions ?? sessions ?? []).filter(
-      (session) => deletingSessionsByPath.get(session.path) !== 'local'
-    )
+    const rawSessions = searchSessions ?? sessions ?? EMPTY_PROJECT_SESSIONS
+    const sourceSessions =
+      deletingSessionsByPath.size === 0
+        ? rawSessions
+        : rawSessions.filter((session) => deletingSessionsByPath.get(session.path) !== 'local')
+    if (sourceSessions.length === 0) return EMPTY_PROJECT_SESSIONS as SessionSummary[]
     return orderSessionsForDisplay(
       sourceSessions.map((session) =>
         withSessionBackgroundActivity(
-          {
-            ...session,
-            ...getSessionRuntimeState?.(
+          mergeSessionRuntimeIfNeeded(
+            session,
+            getSessionRuntimeState?.(
               session.path,
               project.workingDirectory,
               session.phiSessionId
             )
-          },
+          ),
           sessionBackgroundActivity
         )
       )
@@ -211,6 +222,7 @@ function ProjectRowImpl({
   }, [
     deletingSessionsByPath,
     effectiveRefreshKey,
+    expanded,
     getSessionRuntimeState,
     project.workingDirectory,
     searchSessions,
@@ -220,11 +232,42 @@ function ProjectRowImpl({
   const { pinnedSessions, unpinnedSessions, togglePinSession, reorderPinnedSessions } =
     usePinnedSessions(`project:${project.id}`, orderedSessions, {
       allowPrune:
+        expanded &&
         sessionsReady &&
         !loadFailed &&
         searchSessions === undefined &&
         deletingSessionsByPath.size === 0
     })
+  const sessionRowActionsByPath = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        onSelect: () => void
+        onRename: (name: string) => void | Promise<void>
+        onDelete: () => void
+        onExport: () => void
+        onTogglePin: () => void
+      }
+    >()
+    for (const session of orderedSessions) {
+      map.set(session.path, {
+        onSelect: () => onSelectSession(session.path, project.id),
+        onRename: (name) => onRenameSession(session.path, name),
+        onDelete: () => onDeleteSession(session, project.id),
+        onExport: () => onExportSession(session),
+        onTogglePin: () => togglePinSession(session)
+      })
+    }
+    return map
+  }, [
+    onDeleteSession,
+    onExportSession,
+    onRenameSession,
+    onSelectSession,
+    orderedSessions,
+    project.id,
+    togglePinSession
+  ])
   const pinnedSessionIds = useMemo(
     () => pinnedSessions.map((session) => sessionPinKey(session)),
     [pinnedSessions]
@@ -631,6 +674,7 @@ function ProjectRowImpl({
                   <SortableContext items={pinnedSessionIds} strategy={verticalListSortingStrategy}>
                     {pinnedSessions.map((session) => {
                       const isDeleting = deletingSessionsByPath.get(session.path) === 'remote'
+                      const rowActions = sessionRowActionsByPath.get(session.path)!
                       return (
                         <SortableSessionRow
                           key={session.path}
@@ -643,11 +687,11 @@ function ProjectRowImpl({
                           isDeleting={isDeleting}
                           isPinned
                           indent
-                          onSelect={() => onSelectSession(session.path, project.id)}
-                          onRename={(name) => onRenameSession(session.path, name)}
-                          onDelete={() => onDeleteSession(session, project.id)}
-                          onExport={() => onExportSession(session)}
-                          onTogglePin={() => togglePinSession(session)}
+                          onSelect={rowActions.onSelect}
+                          onRename={rowActions.onRename}
+                          onDelete={rowActions.onDelete}
+                          onExport={rowActions.onExport}
+                          onTogglePin={rowActions.onTogglePin}
                         />
                       )
                     })}
@@ -665,41 +709,47 @@ function ProjectRowImpl({
                   </SidebarDragOverlay>
                 </DndContext>
               ) : (
-                pinnedSessions.map((session) => (
-                  <SessionRow
-                    key={session.path}
-                    session={session}
-                    isActive={session.path === activeSessionPath}
-                    isContextTarget={deleteTargetSessionPath === session.path}
-                    isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
-                    isPinned
-                    indent
-                    onSelect={() => onSelectSession(session.path, project.id)}
-                    onRename={(name) => onRenameSession(session.path, name)}
-                    onDelete={() => onDeleteSession(session, project.id)}
-                    onExport={() => onExportSession(session)}
-                    onTogglePin={() => togglePinSession(session)}
-                  />
-                ))
+                pinnedSessions.map((session) => {
+                  const rowActions = sessionRowActionsByPath.get(session.path)!
+                  return (
+                    <SessionRow
+                      key={session.path}
+                      session={session}
+                      isActive={session.path === activeSessionPath}
+                      isContextTarget={deleteTargetSessionPath === session.path}
+                      isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
+                      isPinned
+                      indent
+                      onSelect={rowActions.onSelect}
+                      onRename={rowActions.onRename}
+                      onDelete={rowActions.onDelete}
+                      onExport={rowActions.onExport}
+                      onTogglePin={rowActions.onTogglePin}
+                    />
+                  )
+                })
               ))}
             {pinnedSessions.length > 0 && unpinnedSessions.length > 0 && (
               <Divider sx={{ ml: 3, mr: 1, my: 0.5, opacity: 0.6 }} />
             )}
-            {unpinnedSessions.map((session) => (
-              <SessionRow
-                key={session.path}
-                session={session}
-                isActive={session.path === activeSessionPath}
-                isContextTarget={deleteTargetSessionPath === session.path}
-                isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
-                indent
-                onSelect={() => onSelectSession(session.path, project.id)}
-                onRename={(name) => onRenameSession(session.path, name)}
-                onDelete={() => onDeleteSession(session, project.id)}
-                onExport={() => onExportSession(session)}
-                onTogglePin={() => togglePinSession(session)}
-              />
-            ))}
+            {unpinnedSessions.map((session) => {
+              const rowActions = sessionRowActionsByPath.get(session.path)!
+              return (
+                <SessionRow
+                  key={session.path}
+                  session={session}
+                  isActive={session.path === activeSessionPath}
+                  isContextTarget={deleteTargetSessionPath === session.path}
+                  isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
+                  indent
+                  onSelect={rowActions.onSelect}
+                  onRename={rowActions.onRename}
+                  onDelete={rowActions.onDelete}
+                  onExport={rowActions.onExport}
+                  onTogglePin={rowActions.onTogglePin}
+                />
+              )
+            })}
           </>
         )}
         {sessionsReady && loadFailed && searchSessions === undefined && (

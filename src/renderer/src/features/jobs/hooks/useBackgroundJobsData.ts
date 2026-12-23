@@ -247,12 +247,19 @@ function currentSessionBackgroundActivity(): ReadonlyMap<string, SessionBackgrou
  * Active background work keyed by Phi session ID and session path.
  * Reference-stable across 1s wall-clock ticks and unchanged 2s polls.
  */
-export function useSessionBackgroundActivity(): ReadonlyMap<string, SessionBackgroundActivity> {
+const NOOP_UNSUBSCRIBE = (): void => {}
+const noopSubscribe = (): (() => void) => NOOP_UNSUBSCRIBE
+const getEmptySessionBackgroundActivity = (): ReadonlyMap<string, SessionBackgroundActivity> =>
+  EMPTY_SESSION_BACKGROUND_ACTIVITY
+
+export function useSessionBackgroundActivity(
+  enabled = true
+): ReadonlyMap<string, SessionBackgroundActivity> {
   const store = jobsStore()
   return useSyncExternalStore(
-    store.subscribe,
-    currentSessionBackgroundActivity,
-    () => EMPTY_SESSION_BACKGROUND_ACTIVITY
+    enabled ? store.subscribe : noopSubscribe,
+    enabled ? currentSessionBackgroundActivity : getEmptySessionBackgroundActivity,
+    getEmptySessionBackgroundActivity
   )
 }
 

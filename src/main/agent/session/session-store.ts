@@ -894,6 +894,11 @@ export function recoverInterruptedPhiSessions(): PhiSessionManifest[] {
     .filter((manifest): manifest is PhiSessionManifest => manifest !== null)
 }
 
+function compareLastActivityDesc(a: PhiSessionManifest, b: PhiSessionManifest): number {
+  if (a.lastActivityAt === b.lastActivityAt) return 0
+  return a.lastActivityAt < b.lastActivityAt ? 1 : -1
+}
+
 export function listPhiSessions(): PhiSessionManifest[] {
   const sessionsDir = getPhiSessionsDir()
   const sessionIds = listSessionDirIds(sessionsDir)
@@ -907,7 +912,7 @@ export function listPhiSessions(): PhiSessionManifest[] {
       // Skip malformed or concurrently removed session directories.
     }
   }
-  return manifests.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))
+  return manifests.sort(compareLastActivityDesc)
 }
 
 export function listPhiSessionsForCwd(cwd: string): PhiSessionManifest[] {
@@ -928,7 +933,7 @@ export function listPhiSessionsForCwd(cwd: string): PhiSessionManifest[] {
       // Skip malformed or concurrently removed session directories.
     }
   }
-  return manifests.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))
+  return manifests.sort(compareLastActivityDesc)
 }
 
 export function findPhiSessionByRuntimePath(
@@ -958,7 +963,7 @@ export function findPhiSessionByRuntimePath(
     }
   }
   if (matches.length === 0) return null
-  matches.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))
+  matches.sort(compareLastActivityDesc)
   return matches[0] ?? null
 }
 

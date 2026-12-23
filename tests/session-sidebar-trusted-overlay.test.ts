@@ -54,8 +54,9 @@ test('expanded session sidebar routes destructive confirmations through the app 
   )
   assert.match(
     sidebarSource,
-    /onDeleteProject=\{\(\) => \{[\s\S]{0,180}trustedDialogs\.request\(PROJECT_DELETE_OVERLAY_KEY/
+    /onDeleteProject: \(\) => \{[\s\S]{0,180}trustedDialogs\.request\(PROJECT_DELETE_OVERLAY_KEY/
   )
+  assert.match(sidebarSource, /onDeleteProject=\{projectActions\.onDeleteProject\}/)
   assert.match(
     sidebarSource,
     /requestSessionDelete = useCallback\([\s\S]{0,260}trustedDialogs\.request\(SESSION_DELETE_OVERLAY_KEY/

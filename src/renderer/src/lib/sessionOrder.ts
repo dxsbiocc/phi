@@ -29,19 +29,69 @@ function notifyPinnedListeners(scopeKey: string): void {
 }
 
 export function sessionActivityTime(session: SessionSummary): number {
-  for (const value of [session.lastActivityAt, session.modified, session.created]) {
-    const timestamp = value ? Date.parse(value) : NaN
+  if (session.lastActivityAt) {
+    const timestamp = Date.parse(session.lastActivityAt)
+    if (Number.isFinite(timestamp)) return timestamp
+  }
+  if (session.modified) {
+    const timestamp = Date.parse(session.modified)
+    if (Number.isFinite(timestamp)) return timestamp
+  }
+  if (session.created) {
+    const timestamp = Date.parse(session.created)
     if (Number.isFinite(timestamp)) return timestamp
   }
   return 0
 }
 
+export function mergeSessionRuntimeIfNeeded(
+  session: SessionSummary,
+  runtimeState: Partial<SessionSummary> | null | undefined
+): SessionSummary {
+  if (!runtimeState) return session
+  for (const key of Object.keys(runtimeState) as (keyof SessionSummary)[]) {
+    if (!Object.is(session[key], runtimeState[key])) {
+      return { ...session, ...runtimeState }
+    }
+  }
+  return session
+}
+
 export function orderSessionsForDisplay<T extends SessionSummary>(sessions: readonly T[]): T[] {
-  return [...sessions].sort((left, right) => {
-    const activityDifference = sessionActivityTime(right) - sessionActivityTime(left)
+  const count = sessions.length
+  if (count <= 1) return count === 0 ? [] : [sessions[0]]
+
+  // Precompute timestamps once (O(N) Date.parse instead of O(N log N)) and check
+  // whether the input is already sorted (the common case for main-process lists).
+  const timestamps = new Float64Array(count)
+  let alreadySorted = true
+  for (let i = 0; i < count; i += 1) {
+    const ts = sessionActivityTime(sessions[i])
+    timestamps[i] = ts
+    if (alreadySorted && i > 0) {
+      const prevTs = timestamps[i - 1]
+      if (ts > prevTs || (ts === prevTs && sessions[i - 1].path > sessions[i].path)) {
+        alreadySorted = false
+      }
+    }
+  }
+  if (alreadySorted) return [...sessions]
+
+  const indices = new Array<number>(count)
+  for (let i = 0; i < count; i += 1) indices[i] = i
+  indices.sort((leftIdx, rightIdx) => {
+    const activityDifference = timestamps[rightIdx] - timestamps[leftIdx]
     if (activityDifference !== 0) return activityDifference
-    return left.path.localeCompare(right.path)
+    const leftPath = sessions[leftIdx].path
+    const rightPath = sessions[rightIdx].path
+    return leftPath < rightPath ? -1 : leftPath > rightPath ? 1 : 0
   })
+
+  const ordered = new Array<T>(count)
+  for (let i = 0; i < count; i += 1) {
+    ordered[i] = sessions[indices[i]]
+  }
+  return ordered
 }
 
 export function sessionPinKey(session: Pick<SessionSummary, 'phiSessionId' | 'path'>): string {

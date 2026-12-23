@@ -37,7 +37,11 @@ import {
   SIDEBAR_AUTO_SCROLL_OPTIONS,
   sessionTitle
 } from '../lib/sessionSidebarShared'
-import { orderSessionsForDisplay, sessionPinKey } from '../lib/sessionOrder'
+import {
+  mergeSessionRuntimeIfNeeded,
+  orderSessionsForDisplay,
+  sessionPinKey
+} from '../lib/sessionOrder'
 import { usePinnedSessions } from '../lib/usePinnedSessions'
 import { useSidebarDragOutDelete } from '../lib/useSidebarDragOutDelete'
 import {
@@ -127,7 +131,7 @@ function SessionSidebarImpl({
   getSessionRuntimeState
 }: SessionSidebarProps): React.JSX.Element {
   useUiLanguage()
-  const sessionBackgroundActivity = useSessionBackgroundActivity()
+  const sessionBackgroundActivity = useSessionBackgroundActivity(mode === 'conversations')
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
   const [deleteProjectTarget, setDeleteProjectTarget] = useState<Project | null>(null)
   const trustedDialogs = useMemo(
@@ -172,10 +176,10 @@ function SessionSidebarImpl({
         : orderSessionsForDisplay(
             sessions.map((session) =>
               withSessionBackgroundActivity(
-                {
-                  ...session,
-                  ...getSessionRuntimeState?.(session.path, activeCwd, session.phiSessionId)
-                },
+                mergeSessionRuntimeIfNeeded(
+                  session,
+                  getSessionRuntimeState?.(session.path, activeCwd, session.phiSessionId)
+                ),
                 sessionBackgroundActivity
               )
             )
@@ -328,12 +332,14 @@ function SessionSidebarImpl({
     onProjectScrolled?.(scrollToProjectTarget.nonce)
   }, [mode, onProjectScrolled, projects, scrollToProjectTarget])
 
+  const expandedProjectIdsRef = useRef(expandedProjectIds)
+  expandedProjectIdsRef.current = expandedProjectIds
   const toggleProjectExpanded = useCallback(
     (id: string): void => {
-      const isExpanded = expandedProjectIds.has(id)
+      const isExpanded = expandedProjectIdsRef.current.has(id)
       setProjectExpansionOverrides((prev) => ({ ...prev, [id]: !isExpanded }))
     },
-    [expandedProjectIds, setProjectExpansionOverrides]
+    [setProjectExpansionOverrides]
   )
 
   const selectProjectSession = useCallback(
@@ -343,6 +349,29 @@ function SessionSidebarImpl({
     },
     [onSelectSession, setProjectExpansionOverrides]
   )
+
+  const projectRowActionsById = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        onToggleExpanded: () => void
+        onStartChat: () => void
+        onDeleteProject: () => void
+      }
+    >()
+    for (const project of projects) {
+      map.set(project.id, {
+        onToggleExpanded: () => toggleProjectExpanded(project.id),
+        onStartChat: () => onStartProjectChat(project),
+        onDeleteProject: () => {
+          trustedDialogs.request(PROJECT_DELETE_OVERLAY_KEY, () => {
+            setDeleteProjectTarget(project)
+          })
+        }
+      })
+    }
+    return map
+  }, [onStartProjectChat, projects, toggleProjectExpanded, trustedDialogs])
 
   const isProjectsMode = mode === 'projects'
   const isConversationsMode = mode === 'conversations'
@@ -445,33 +474,32 @@ function SessionSidebarImpl({
               onDragCancel={projectDragOutDelete.handleDragCancel}
             >
               <SortableContext items={projectIds} strategy={verticalListSortingStrategy}>
-                {projects.map((project) => (
-                  <SortableProjectRow
-                    key={project.id}
-                    project={project}
-                    deleteArmed={projectDragOutDelete.dragDeleteId === project.id}
-                    sidebarBoundsRef={listRef}
-                    expanded={expandedProjectIds.has(project.id)}
-                    isContextTarget={deleteProjectTarget?.id === project.id}
-                    deleteTargetSessionPath={deleteTarget?.path ?? null}
-                    refreshKey={projectSessionRefreshKey}
-                    onToggleExpanded={() => toggleProjectExpanded(project.id)}
-                    activeSessionPath={activeSessionPath}
-                    onStartChat={() => onStartProjectChat(project)}
-                    onSelectSession={selectProjectSession}
-                    onRenameSession={onRenameSession}
-                    onDeleteSession={requestSessionDelete}
-                    onExportSession={onExportSession}
-                    onDeleteProject={() => {
-                      trustedDialogs.request(PROJECT_DELETE_OVERLAY_KEY, () => {
-                        setDeleteProjectTarget(project)
-                      })
-                    }}
-                    onRefreshGitStatus={onRefreshProjects}
-                    onFetchSessions={onFetchProjectSessions}
-                    getSessionRuntimeState={getSessionRuntimeState}
-                  />
-                ))}
+                {projects.map((project) => {
+                  const projectActions = projectRowActionsById.get(project.id)!
+                  return (
+                    <SortableProjectRow
+                      key={project.id}
+                      project={project}
+                      deleteArmed={projectDragOutDelete.dragDeleteId === project.id}
+                      sidebarBoundsRef={listRef}
+                      expanded={expandedProjectIds.has(project.id)}
+                      isContextTarget={deleteProjectTarget?.id === project.id}
+                      deleteTargetSessionPath={deleteTarget?.path ?? null}
+                      refreshKey={projectSessionRefreshKey}
+                      onToggleExpanded={projectActions.onToggleExpanded}
+                      activeSessionPath={activeSessionPath}
+                      onStartChat={projectActions.onStartChat}
+                      onSelectSession={selectProjectSession}
+                      onRenameSession={onRenameSession}
+                      onDeleteSession={requestSessionDelete}
+                      onExportSession={onExportSession}
+                      onDeleteProject={projectActions.onDeleteProject}
+                      onRefreshGitStatus={onRefreshProjects}
+                      onFetchSessions={onFetchProjectSessions}
+                      getSessionRuntimeState={getSessionRuntimeState}
+                    />
+                  )
+                })}
               </SortableContext>
               <SidebarDragOverlay>
                 {activeDraggedProject ? (
@@ -485,32 +513,31 @@ function SessionSidebarImpl({
               </SidebarDragOverlay>
             </DndContext>
           ) : (
-            projects.map((project) => (
-              <ProjectRow
-                key={project.id}
-                project={project}
-                sidebarBoundsRef={listRef}
-                expanded={expandedProjectIds.has(project.id)}
-                isContextTarget={deleteProjectTarget?.id === project.id}
-                deleteTargetSessionPath={deleteTarget?.path ?? null}
-                refreshKey={projectSessionRefreshKey}
-                onToggleExpanded={() => toggleProjectExpanded(project.id)}
-                activeSessionPath={activeSessionPath}
-                onStartChat={() => onStartProjectChat(project)}
-                onSelectSession={selectProjectSession}
-                onRenameSession={onRenameSession}
-                onDeleteSession={requestSessionDelete}
-                onExportSession={onExportSession}
-                onDeleteProject={() => {
-                  trustedDialogs.request(PROJECT_DELETE_OVERLAY_KEY, () => {
-                    setDeleteProjectTarget(project)
-                  })
-                }}
-                onRefreshGitStatus={onRefreshProjects}
-                onFetchSessions={onFetchProjectSessions}
-                getSessionRuntimeState={getSessionRuntimeState}
-              />
-            ))
+            projects.map((project) => {
+              const projectActions = projectRowActionsById.get(project.id)!
+              return (
+                <ProjectRow
+                  key={project.id}
+                  project={project}
+                  sidebarBoundsRef={listRef}
+                  expanded={expandedProjectIds.has(project.id)}
+                  isContextTarget={deleteProjectTarget?.id === project.id}
+                  deleteTargetSessionPath={deleteTarget?.path ?? null}
+                  refreshKey={projectSessionRefreshKey}
+                  onToggleExpanded={projectActions.onToggleExpanded}
+                  activeSessionPath={activeSessionPath}
+                  onStartChat={projectActions.onStartChat}
+                  onSelectSession={selectProjectSession}
+                  onRenameSession={onRenameSession}
+                  onDeleteSession={requestSessionDelete}
+                  onExportSession={onExportSession}
+                  onDeleteProject={projectActions.onDeleteProject}
+                  onRefreshGitStatus={onRefreshProjects}
+                  onFetchSessions={onFetchProjectSessions}
+                  getSessionRuntimeState={getSessionRuntimeState}
+                />
+              )
+            })
           ))}
 
         {isConversationsMode && (pinnedSessions.length > 0 || unpinnedSessions.length > 0) && (
