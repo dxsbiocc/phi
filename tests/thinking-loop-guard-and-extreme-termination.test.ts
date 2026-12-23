@@ -648,3 +648,66 @@ test('length/max_tokens truncation followed by compaction dead-end upgrades reco
   assert.ok(warningItem)
   assert.equal(findEquivalentErrorMessageIndex([warningItem], deadEndMsg, { runId: 'run-1' }), 0)
 })
+
+test('non-recoverable provider error after a recoverable thinking-loop stop resets recoverableTerminationFailure', () => {
+  const run = makeRun()
+  const deps = makeDeps([])
+
+  // Turn 1: recoverable thinking-loop stop
+  persistSessionEvent(
+    run,
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        api: 'openai-completions',
+        stopReason: 'stop',
+        content: [{ type: 'thinking', thinking: 'Loop excerpt' }],
+        [PHI_THINKING_LOOP_INTERRUPTED_FIELD]: true
+      }
+    } as any,
+    deps
+  )
+  assert.equal(run.recoverableTerminationFailure, true)
+
+  // Turn 2: real non-recoverable provider error
+  persistSessionEvent(
+    run,
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        api: 'openai-completions',
+        stopReason: 'error',
+        errorMessage: '500 Internal Server Error',
+        content: []
+      }
+    } as any,
+    deps
+  )
+  assert.equal(run.recordedFailureMessage, '500 Internal Server Error')
+  assert.equal(run.recoverableTerminationFailure, false)
+
+  // Turn 3: even if another stop arrives, the real provider error is preserved
+  persistSessionEvent(
+    run,
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        api: 'openai-completions',
+        stopReason: 'stop',
+        content: [{ type: 'text', text: 'Done' }]
+      }
+    } as any,
+    deps
+  )
+  assert.equal(run.recordedFailureMessage, '500 Internal Server Error')
+})
+
+test('normalizeCustomModelSampling rejects non-positive repetitionPenalty (0)', () => {
+  assert.equal(normalizeCustomModelSampling({ repetitionPenalty: 0 }), undefined)
+  assert.deepEqual(normalizeCustomModelSampling({ repetitionPenalty: 1.05 }), {
+    repetitionPenalty: 1.05
+  })
+})

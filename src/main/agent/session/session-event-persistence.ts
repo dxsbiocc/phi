@@ -258,9 +258,11 @@ function assistantMessageWasInterruptedByThinkingLoop(message: unknown): boolean
 function setRecordedFailure(
   run: SessionEventPersistenceRun,
   message: string,
-  providerError?: ProviderErrorDetail
+  providerError?: ProviderErrorDetail,
+  recoverable = false
 ): void {
   run.recordedFailureMessage = message
+  run.recoverableTerminationFailure = recoverable
   if (providerError) {
     run.recordedFailureProviderError = providerError
   } else {
@@ -309,8 +311,7 @@ function persistCompactionEvent(
         !targetRun.stoppingPermanentProviderError &&
         (!targetRun.recordedFailureMessage || canReplaceGenericLengthFailure)
       ) {
-        setRecordedFailure(targetRun, message)
-        targetRun.recoverableTerminationFailure = true
+        setRecordedFailure(targetRun, message, undefined, true)
       }
     }
   )
@@ -324,22 +325,19 @@ function reconcileSettledAssistantFailure(
 ): void {
   if (stopReason === 'aborted') {
     if (!run.cancelled && !run.stoppingPermanentProviderError && !run.recordedFailureMessage) {
-      setRecordedFailure(run, UNEXPECTED_ASSISTANT_ABORT_MESSAGE)
-      run.recoverableTerminationFailure = true
+      setRecordedFailure(run, UNEXPECTED_ASSISTANT_ABORT_MESSAGE, undefined, true)
     }
     return
   }
   if (stopReason === 'length' || stopReason === 'max_tokens') {
     if (!run.cancelled && !run.stoppingPermanentProviderError && !run.recordedFailureMessage) {
-      setRecordedFailure(run, UNEXPECTED_LENGTH_TRUNCATION_MESSAGE)
-      run.recoverableTerminationFailure = true
+      setRecordedFailure(run, UNEXPECTED_LENGTH_TRUNCATION_MESSAGE, undefined, true)
     }
     return
   }
   if (stopReason === 'stop' && assistantMessageWasInterruptedByThinkingLoop(assistantMessage)) {
     if (!run.cancelled && !run.stoppingPermanentProviderError && !run.recordedFailureMessage) {
-      setRecordedFailure(run, UNEXPECTED_THINKING_LOOP_MESSAGE)
-      run.recoverableTerminationFailure = true
+      setRecordedFailure(run, UNEXPECTED_THINKING_LOOP_MESSAGE, undefined, true)
     }
     return
   }

@@ -96,7 +96,7 @@ export function CustomProviderSamplingFields({
       key: 'repetitionPenalty',
       label: settingsUi.customRepetitionPenaltyLabel,
       placeholder: '1.05',
-      min: 0,
+      min: 0.01,
       max: 100
     }
   ]

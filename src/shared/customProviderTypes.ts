@@ -179,7 +179,8 @@ export function normalizeCustomModelSampling(
   const temperature = boundedFiniteNumber(record.temperature, 0, 2)
   const topP = boundedFiniteNumber(record.topP, 0, 1)
   const presencePenalty = boundedFiniteNumber(record.presencePenalty, -2, 2)
-  const repetitionPenalty = boundedFiniteNumber(record.repetitionPenalty, 0, 100)
+  const rawRepetition = boundedFiniteNumber(record.repetitionPenalty, 0, 100)
+  const repetitionPenalty = rawRepetition !== undefined && rawRepetition > 0 ? rawRepetition : undefined
   const normalized: CustomModelSamplingParams = {
     ...(temperature !== undefined ? { temperature } : {}),
     ...(topP !== undefined ? { topP } : {}),
