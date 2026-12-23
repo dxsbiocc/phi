@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
-import { gatewayFailurePayload } from '../src/main/agent/engine/in-process/model-gateway'
 import {
   boundedGatewayStream,
   DEFAULT_GATEWAY_STREAM_IDLE_TIMEOUT_MS,
   GATEWAY_STREAM_LIMITS,
+  gatewayFailurePayload,
   type GatewayStreamLimits
 } from '../src/main/agent/engine/in-process/model-gateway-stream'
 
