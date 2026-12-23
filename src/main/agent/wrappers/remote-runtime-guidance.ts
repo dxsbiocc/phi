@@ -23,6 +23,9 @@ function formatCapabilityLine(
   capability: RemoteHostCapability | undefined,
   options: { installableNote?: string; knownUnavailable?: boolean } = {}
 ): string {
+  if (options.knownUnavailable) {
+    return `- ${label}: unavailable${options.installableNote ? ` — ${options.installableNote}` : ''}`
+  }
   if (capability?.state === 'available') {
     const detail = capability.version ? ` (${capability.version})` : ''
     return `- ${label}: available${detail}`
@@ -31,11 +34,17 @@ function formatCapabilityLine(
     const reason = capability.reason ? ` (${capability.reason})` : ''
     return `- ${label}: uncertain${reason}`
   }
-  if (!capability && !options.knownUnavailable) {
+  if (!capability) {
     return `- ${label}: not detected${options.installableNote ? ` — ${options.installableNote}` : ''}`
   }
   return `- ${label}: unavailable${options.installableNote ? ` — ${options.installableNote}` : ''}`
 }
+
+export const REMOTE_RUNTIME_PRIORITY: readonly RemoteContainerRuntime[] = [
+  'singularity',
+  'docker',
+  'conda'
+]
 
 export function summarizeRemoteRuntimeCapabilities(
   profile: RemoteHostCapabilityProfile | undefined
@@ -50,9 +59,27 @@ export function summarizeRemoteRuntimeCapabilities(
   return { singularity, docker, conda, availableRuntimes }
 }
 
+/**
+ * Selects the highest-priority available remote runtime from a probed host capability profile
+ * (`singularity` -> `docker` -> `conda`). Returns `undefined` when no runtime is detected available.
+ */
+export function selectPreferredRemoteRuntime(
+  profile: RemoteHostCapabilityProfile | undefined,
+  exclude?: ReadonlySet<RemoteContainerRuntime>
+): RemoteContainerRuntime | undefined {
+  if (!profile) return undefined
+  const { availableRuntimes } = summarizeRemoteRuntimeCapabilities(profile)
+  for (const candidate of REMOTE_RUNTIME_PRIORITY) {
+    if (exclude?.has(candidate)) continue
+    if (availableRuntimes.includes(candidate)) return candidate
+  }
+  return undefined
+}
+
 export function formatRuntimeSelectionGuidance(input: {
   hostAlias: string
   requestedProfile?: RemoteContainerRuntime
+  failedRuntimes?: ReadonlySet<RemoteContainerRuntime>
   profileExplicit: boolean
   capabilityProfile?: RemoteHostCapabilityProfile
 }): string {
@@ -66,13 +93,14 @@ export function formatRuntimeSelectionGuidance(input: {
     headline,
     'Detected runtime capabilities on this server:',
     formatCapabilityLine('singularity (Singularity / Apptainer)', summary.singularity, {
-      knownUnavailable: input.requestedProfile === 'singularity'
+      knownUnavailable:
+        input.requestedProfile === 'singularity' || input.failedRuntimes?.has('singularity')
     }),
     formatCapabilityLine('docker (Docker)', summary.docker, {
-      knownUnavailable: input.requestedProfile === 'docker'
+      knownUnavailable: input.requestedProfile === 'docker' || input.failedRuntimes?.has('docker')
     }),
     formatCapabilityLine('conda (Conda / Mamba / Micromamba)', summary.conda, {
-      knownUnavailable: input.requestedProfile === 'conda',
+      knownUnavailable: input.requestedProfile === 'conda' || input.failedRuntimes?.has('conda'),
       installableNote:
         'Phi can prompt to install managed micromamba to the recommended default directory or a custom path'
     }),

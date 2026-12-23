@@ -152,7 +152,13 @@ function collectDoctorWarnings(doctor: WrapperTargetDoctorSnapshot | undefined):
 export async function evaluateProjectWrapperTarget(
   input: ProjectWrapperTargetInput
 ): Promise<
-  { ok: true; environmentWarnings: string[]; targetReason: string } | { ok: false; error: string }
+  | {
+      ok: true
+      environmentWarnings: string[]
+      targetReason: string
+      effectiveProfile?: WrapperExecutionProfile
+    }
+  | { ok: false; error: string }
 > {
   const policyInput = buildProjectPolicyInput(input)
   const preliminary = chooseWrapperTarget(policyInput)
@@ -179,7 +185,15 @@ export async function evaluateProjectWrapperTarget(
     }
     assertJobControlActive(input.control)
   }
-  const decision = chooseWrapperTarget({ ...policyInput, doctor })
+  const effectiveProfile =
+    doctor?.runtime && (WRAPPER_EXECUTION_PROFILES as readonly string[]).includes(doctor.runtime)
+      ? (doctor.runtime as WrapperExecutionProfile)
+      : input.profile
+  const effectivePolicyInput =
+    effectiveProfile !== input.profile
+      ? buildProjectPolicyInput({ ...input, profile: effectiveProfile })
+      : policyInput
+  const decision = chooseWrapperTarget({ ...effectivePolicyInput, doctor })
   if (decision.kind === 'blocked') return { ok: false, error: decision.reason }
   if ((decision.target === 'remote') !== input.remote) {
     return { ok: false, error: 'Wrapper 执行目标与项目策略不一致，已停止提交。' }
@@ -187,7 +201,8 @@ export async function evaluateProjectWrapperTarget(
   return {
     ok: true,
     environmentWarnings: collectDoctorWarnings(doctor),
-    targetReason: decision.reason
+    targetReason: decision.reason,
+    ...(effectiveProfile !== input.profile ? { effectiveProfile } : {})
   }
 }
 

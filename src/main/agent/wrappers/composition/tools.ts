@@ -439,7 +439,7 @@ export function buildWrapperCompositionRunTool(
           type: 'string',
           enum: [...WRAPPER_EXECUTION_PROFILES],
           description:
-            'Execution profile. Omit it to use the default: docker for local runs, or the configured runtime for a remote run. Docker and Singularity use containers. Conda builds or reuses an environment (supporting conda, mamba, or micromamba).'
+            'Execution profile. Omit it to use the default: docker for local runs, or on a remote server the configured runtime else the highest-priority auto-probed available runtime (singularity -> docker -> conda). Docker and Singularity use containers. Conda builds or reuses an environment (supporting conda, mamba, or micromamba).'
         },
         continue_when_done: {
           type: 'boolean',

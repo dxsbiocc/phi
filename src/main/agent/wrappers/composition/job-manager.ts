@@ -7,12 +7,17 @@ import {
   saveHostPreferredWrapperRuntime
 } from '../../remote-environment-store'
 import { getPhiAgentDir } from '../../runtime-paths'
-import { invalidateCapabilityProfilesForHost } from '../../workspace-host/capability-profile-store'
+import {
+  invalidateCapabilityProfilesForHost,
+  readCapabilityProfile,
+  readLatestCapabilityProfileForHost
+} from '../../workspace-host/capability-profile-store'
 import { wrapperTreeDir } from '../../packages/wrapper-tree'
 import type { ResolvedRemoteTarget } from '../remote-connection-resolver'
 import {
   isContainerOrEnvironmentFailureLog,
-  isRuntimeUnavailableFailureLog
+  isRuntimeUnavailableFailureLog,
+  selectPreferredRemoteRuntime
 } from '../remote-runtime-guidance'
 import { chooseWrapperTarget, type WrapperTargetDoctorSnapshot } from '../target-policy'
 import { captureLocalRuntimeProvenance } from '../runtime-provenance'
@@ -359,17 +364,35 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     }
     const remote = resolved !== undefined
     let environmentWarnings: string[] = []
+    const agentDir = this.agentDir()
     const profileExplicit = Boolean(input.profile || resolved?.target.hpc?.runtime)
-    const profile =
+    let probedRemoteRuntime: RemoteContainerRuntime | undefined
+    if (resolved && !profileExplicit) {
+      try {
+        probedRemoteRuntime = selectPreferredRemoteRuntime(
+          readCapabilityProfile(
+            {
+              hostAlias: resolved.target.connection.host,
+              projectRoot: resolved.target.workspaceRoot
+            },
+            { agentDir }
+          ) ?? readLatestCapabilityProfileForHost(resolved.target.connection.host, { agentDir })
+        )
+      } catch {
+        probedRemoteRuntime = undefined
+      }
+    }
+    let profile: string =
       input.profile ??
-      (resolved ? (resolved.target.hpc?.runtime ?? DEFAULT_REMOTE_RUNTIME) : 'docker')
+      (resolved
+        ? (resolved.target.hpc?.runtime ?? probedRemoteRuntime ?? DEFAULT_REMOTE_RUNTIME)
+        : 'docker')
     if (!(WRAPPER_EXECUTION_PROFILES as readonly string[]).includes(profile)) {
       return {
         ok: false,
         error: `Invalid profile: ${profile}. Must be one of ${WRAPPER_EXECUTION_PROFILES.join(', ')}.`
       }
     }
-    const agentDir = this.agentDir()
     resolved = jobRuntimeHelpers.applyRemoteRuntimeProfile(
       resolved,
       profile as WrapperExecutionProfile,
@@ -397,6 +420,14 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
         checkRemoteEnvironment: this.checkRemoteEnvironment
       })
       if (!evaluated.ok) return evaluated
+      if (evaluated.effectiveProfile && evaluated.effectiveProfile !== profile) {
+        profile = evaluated.effectiveProfile
+        resolved = jobRuntimeHelpers.applyRemoteRuntimeProfile(
+          resolved,
+          profile as WrapperExecutionProfile,
+          agentDir
+        )
+      }
       environmentWarnings = evaluated.environmentWarnings
       targetReason = windowsAutoRemoteReason ?? evaluated.targetReason
     } else if (windowsAutoRemoteReason) {

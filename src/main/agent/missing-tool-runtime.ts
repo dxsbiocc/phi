@@ -21,7 +21,10 @@ import { connectRemoteSshSession } from './wrappers/remote-ssh-session'
 import type { WrapperExecutionProfile } from './wrappers/composition/executor'
 import type { WrapperTargetDoctorSnapshot } from './wrappers/target-policy'
 import type { ResolvedRemoteTarget } from './wrappers/remote-connection-resolver'
-import { formatRuntimeSelectionGuidance } from './wrappers/remote-runtime-guidance'
+import {
+  formatRuntimeSelectionGuidance,
+  selectPreferredRemoteRuntime
+} from './wrappers/remote-runtime-guidance'
 import {
   recoverRemoteWrapperTools,
   type MissingToolCandidate as WrapperMissingToolCandidate
@@ -33,6 +36,7 @@ import {
   type MissingToolHostExecution
 } from './workspace-host/missing-tool-discovery'
 import { LocalHost } from './workspace-host/local-host'
+import { invalidateCapabilityProfilesForHost } from './workspace-host/capability-profile-store'
 import { remoteSessionMissingToolExecution } from './workspace-host/remote-session-execution'
 
 type PromptRun = {
@@ -648,8 +652,12 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
     const runtimeRootOverride = remoteConnection?.runtimeRoot
       ? { source: 'project' as const, configured: remoteConnection.runtimeRoot }
       : undefined
+    let activeProfile = input.profile as RemoteContainerRuntime
+    let clearInitialContainerRuntimeBin = false
     const baseConnect = input.resolved.target.connectImpl ?? connectRemoteSshSession
-    const runDoctor = async (): Promise<Awaited<ReturnType<typeof remoteDoctor>>> => {
+    const runDoctor = async (
+      runtimeProfile: RemoteContainerRuntime = activeProfile
+    ): Promise<Awaited<ReturnType<typeof remoteDoctor>>> => {
       signal?.throwIfAborted()
       const hpc = input.resolved.target.hpc ?? { scheduler: 'local' as const }
       return withAbortableRemoteConnect(baseConnect, signal, (connectImpl) =>
@@ -660,10 +668,12 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
             scope: 'full',
             scheduler: hpc.scheduler,
             controller: hpc.controller ?? 'login',
-            runtime: input.profile,
+            runtime: runtimeProfile,
             ...(runtimeRootOverride ? { runtimeRootOverride } : {}),
             ...(hpc.nextflowBin ? { nextflowBin: hpc.nextflowBin } : {}),
-            ...(hpc.containerRuntimeBin ? { containerRuntimeBin: hpc.containerRuntimeBin } : {}),
+            ...(!clearInitialContainerRuntimeBin && hpc.containerRuntimeBin
+              ? { containerRuntimeBin: hpc.containerRuntimeBin }
+              : {}),
             ...(hpc.micromambaBin ? { micromambaBin: hpc.micromambaBin } : {})
           },
           {
@@ -675,19 +685,49 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
         )
       )
     }
-    let report = await runDoctor()
+    const isRuntimeCheckBlocking = (currentReport: Awaited<ReturnType<typeof remoteDoctor>>): boolean => {
+      const hpc = input.resolved.target.hpc ?? { scheduler: 'local' as const }
+      const isDirectHost = hpc.scheduler === 'local'
+      const deferTools = Boolean(hpc.setupCommands?.length)
+      return currentReport.checks.some(
+        (check) =>
+          check.id === 'runtime' &&
+          (check.status === 'error' || (isDirectHost && !deferTools && check.status !== 'ok'))
+      )
+    }
+    let report = await runDoctor(activeProfile)
     signal?.throwIfAborted()
-    const runtimeUnavailable = report.checks.some(
-      (check) => check.id === 'runtime' && check.status === 'error'
-    )
+    let runtimeUnavailable = isRuntimeCheckBlocking(report)
     if (runtimeUnavailable && input.profileExplicit === false) {
-      return {
-        blocked: formatRuntimeSelectionGuidance({
-          hostAlias: input.resolved.target.connection.host,
-          requestedProfile: input.profile as RemoteContainerRuntime,
-          profileExplicit: false,
-          capabilityProfile: report.capabilityProfile
-        })
+      const tried = new Set<RemoteContainerRuntime>([activeProfile])
+      for (;;) {
+        const nextCandidate = selectPreferredRemoteRuntime(report.capabilityProfile, tried)
+        if (!nextCandidate) break
+        tried.add(nextCandidate)
+        activeProfile = nextCandidate
+        clearInitialContainerRuntimeBin = true
+        report = await runDoctor(activeProfile)
+        signal?.throwIfAborted()
+        runtimeUnavailable = isRuntimeCheckBlocking(report)
+        if (!runtimeUnavailable) break
+      }
+      if (runtimeUnavailable) {
+        if (tried.size > 1) {
+          try {
+            invalidateCapabilityProfilesForHost(input.resolved.target.connection.host, deps.agentDir)
+          } catch {
+            // Best-effort cache invalidation when cached-available runtimes failed doctor.
+          }
+        }
+        return {
+          blocked: formatRuntimeSelectionGuidance({
+            hostAlias: input.resolved.target.connection.host,
+            requestedProfile: activeProfile,
+            failedRuntimes: tried,
+            profileExplicit: false,
+            capabilityProfile: report.capabilityProfile
+          })
+        }
       }
     }
     if (input.runtimeSessionId) {
@@ -702,7 +742,7 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
         {
           runtimeSessionId: input.runtimeSessionId,
           hostProfileId,
-          profile: input.profile as RemoteContainerRuntime,
+          profile: activeProfile,
           report,
           installLocation: `${recommendedRuntimeRoot}/envs`,
           micromambaInstallLocation: recommendedRuntimeRoot
@@ -760,6 +800,9 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
               )
             }
             const hpc = input.resolved.target.hpc ?? { scheduler: 'local' as const }
+            if (tool === 'docker' || tool === 'singularity') {
+              clearInitialContainerRuntimeBin = false
+            }
             input.resolved.target.hpc = {
               ...hpc,
               ...(tool === 'nextflow'
@@ -830,7 +873,7 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
       remotePath: input.resolved.target.workspaceRoot,
       scheduler: hpc.scheduler,
       controller: hpc.controller ?? 'login',
-      runtime: input.profile,
+      runtime: activeProfile,
       deferToolChecksToLaunch: Boolean(hpc.setupCommands?.length)
     }
   }

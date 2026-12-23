@@ -18,8 +18,10 @@ import {
   formatAsyncWrapperRecoveryGuidance,
   formatRuntimeSelectionGuidance,
   isContainerOrEnvironmentFailureLog,
-  isRuntimeUnavailableFailureLog
+  isRuntimeUnavailableFailureLog,
+  selectPreferredRemoteRuntime
 } from '../src/main/agent/wrappers/remote-runtime-guidance'
+import { evaluateProjectWrapperTarget } from '../src/main/agent/wrappers/composition/job-helpers'
 import { recoverRemoteWrapperTools } from '../src/main/agent/wrappers/missing-tool-recovery'
 import { formatJobStatus } from '../src/main/agent/wrappers/composition/job-format'
 import { withAgentEnvironmentRecoveryGuidance } from '../src/main/agent/wrappers/composition/tools'
@@ -324,5 +326,160 @@ test('adversarial regressions: inherited preferred runtime resolves tool paths, 
     )
   } finally {
     rmSync(workDir, { recursive: true, force: true })
+  }
+})
+
+test('selectPreferredRemoteRuntime prioritizes probed available runtimes: singularity -> docker -> conda', () => {
+  const mkProfile = (states: {
+    singularity: 'available' | 'unavailable'
+    docker: 'available' | 'unavailable'
+    conda: 'available' | 'unavailable'
+  }) =>
+    ({
+      toolchain: {
+        conda: { state: states.conda },
+        containerRuntimes: {
+          singularity: { state: states.singularity },
+          apptainer: { state: 'unavailable' },
+          docker: { state: states.docker }
+        }
+      }
+    }) as unknown as Parameters<typeof selectPreferredRemoteRuntime>[0]
+
+  assert.equal(
+    selectPreferredRemoteRuntime(
+      mkProfile({ singularity: 'available', docker: 'available', conda: 'available' })
+    ),
+    'singularity'
+  )
+  assert.equal(
+    selectPreferredRemoteRuntime(
+      mkProfile({ singularity: 'unavailable', docker: 'available', conda: 'available' })
+    ),
+    'docker'
+  )
+  assert.equal(
+    selectPreferredRemoteRuntime(
+      mkProfile({ singularity: 'unavailable', docker: 'unavailable', conda: 'available' })
+    ),
+    'conda'
+  )
+  assert.equal(
+    selectPreferredRemoteRuntime(
+      mkProfile({ singularity: 'unavailable', docker: 'available', conda: 'available' }),
+      new Set(['docker'])
+    ),
+    'conda'
+  )
+  assert.equal(
+    selectPreferredRemoteRuntime(
+      mkProfile({ singularity: 'unavailable', docker: 'unavailable', conda: 'unavailable' })
+    ),
+    undefined
+  )
+  assert.equal(selectPreferredRemoteRuntime(undefined), undefined)
+
+  // Degraded singularity must not shadow an available apptainer.
+  const degradedSingularityAvailableApptainer = {
+    toolchain: {
+      conda: { state: 'unavailable' },
+      containerRuntimes: {
+        singularity: { state: 'degraded', reason: 'probe timed out' },
+        apptainer: { state: 'available', version: 'apptainer 1.3.0' },
+        docker: { state: 'available', version: 'Docker 27.0' }
+      }
+    }
+  } as unknown as Parameters<typeof selectPreferredRemoteRuntime>[0]
+  assert.equal(selectPreferredRemoteRuntime(degradedSingularityAvailableApptainer), 'singularity')
+
+  // Phi-managed micromamba counts as available conda when container runtimes are absent.
+  const managedMicromambaOnly = {
+    toolchain: {
+      conda: { state: 'unavailable' },
+      containerRuntimes: {
+        singularity: { state: 'unavailable' },
+        apptainer: { state: 'unavailable' },
+        docker: { state: 'unavailable' }
+      }
+    },
+    runtimeRoot: {
+      micromamba: { status: 'installed', version: '2.0.5' }
+    }
+  } as unknown as Parameters<typeof selectPreferredRemoteRuntime>[0]
+  assert.equal(selectPreferredRemoteRuntime(managedMicromambaOnly), 'conda')
+
+  // Stale cached "available" status must never override runtimes proven unavailable by doctor.
+  const staleCacheGuidance = formatRuntimeSelectionGuidance({
+    hostAlias: 'GPU',
+    requestedProfile: 'docker',
+    failedRuntimes: new Set(['singularity', 'docker']),
+    profileExplicit: false,
+    capabilityProfile: mkProfile({
+      singularity: 'unavailable',
+      docker: 'available',
+      conda: 'unavailable'
+    })
+  })
+  assert.match(staleCacheGuidance, /docker \(Docker\): unavailable/)
+  assert.doesNotMatch(staleCacheGuidance, /docker \(Docker\): available/)
+})
+
+test('evaluateProjectWrapperTarget adopts auto-selected remote runtime returned by doctor', async () => {
+  const project = {
+    id: 'proj-ssh',
+    name: 'GPU Project',
+    location: {
+      kind: 'ssh',
+      hostProfileId: 'host-gpu',
+      remoteRoot: '/data/proj',
+      canonicalRoot: '/data/proj'
+    },
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z'
+  } as unknown as Project
+  const resolved = {
+    projectId: 'proj-ssh',
+    connectionId: 'host-gpu',
+    hostProfileId: 'host-gpu',
+    target: {
+      connection: { host: 'GPU' },
+      workspaceRoot: '/data/proj',
+      hpc: { scheduler: 'local' as const }
+    }
+  }
+  const result = await evaluateProjectWrapperTarget({
+    project,
+    resolved,
+    profile: 'singularity',
+    profileExplicit: false,
+    remote: true,
+    envCheckScope: {},
+    checkRemoteEnvironment: async () => ({
+      report: {
+        hostProfileId: 'host-gpu',
+        checkedAt: '2026-12-23T00:00:00.000Z',
+        ok: true,
+        checks: [
+          { id: 'ssh', status: 'ok', message: 'SSH ok' },
+          { id: 'sftp', status: 'ok', message: 'SFTP ok' },
+          { id: 'path', status: 'ok', message: 'Path ok' },
+          { id: 'path_read', status: 'ok', message: 'Read ok' },
+          { id: 'path_write', status: 'ok', message: 'Write ok' },
+          { id: 'shell', status: 'ok', message: 'Shell ok' },
+          { id: 'nextflow', status: 'ok', message: 'Nextflow found' },
+          { id: 'java', status: 'ok', message: 'Java found' },
+          { id: 'runtime', status: 'ok', message: 'docker found' }
+        ]
+      },
+      remotePath: '/data/proj',
+      scheduler: 'local',
+      controller: 'login',
+      runtime: 'docker',
+      deferToolChecksToLaunch: false
+    })
+  })
+  assert.equal(result.ok, true)
+  if (result.ok) {
+    assert.equal(result.effectiveProfile, 'docker')
   }
 })

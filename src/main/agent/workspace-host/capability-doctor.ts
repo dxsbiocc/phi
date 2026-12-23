@@ -55,6 +55,8 @@ export function selectedRuntimeCapability(
   const runtimes = profile.toolchain.containerRuntimes
   if (runtimes) {
     if (runtime === 'docker') return runtimes.docker
+    if (runtimes.singularity.state === 'available') return runtimes.singularity
+    if (runtimes.apptainer.state === 'available') return runtimes.apptainer
     return runtimes.singularity.state !== 'unavailable' ? runtimes.singularity : runtimes.apptainer
   }
   const container = profile.toolchain.containerRuntime
