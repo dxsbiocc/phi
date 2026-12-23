@@ -72,10 +72,11 @@ export function useSessionSearchData({
   const nativeSessionScope: SearchScope = scope === 'projects' ? 'all' : scope
 
   const [sessionResult, setSessionResult] = useState<{
+    query: string
     scope: SearchScope
     projectId: string | null
     hits: SessionSearchHit[]
-  }>({ scope: 'all', projectId: null, hits: [] })
+  }>({ query: '', scope: 'all', projectId: null, hits: [] })
   const [fileHits, setFileHits] = useState<WorkspaceFileSearchHit[]>([])
   const [indexStatus, setIndexStatus] = useState<SearchIndexStatus | null>(null)
   const [indexReadyTick, setIndexReadyTick] = useState(0)
@@ -172,6 +173,7 @@ export function useSessionSearchData({
         .then((response) => {
           if (requestCounterRef.current !== requestId) return
           setSessionResult({
+            query: innerQuery,
             scope: nativeSessionScope,
             projectId: activeProjectId,
             hits: response.hits
@@ -239,6 +241,16 @@ export function useSessionSearchData({
       if (
         sessionResult.scope !== nativeSessionScope ||
         sessionResult.projectId !== activeProjectId
+      ) {
+        return []
+      }
+      const prevQuery = sessionResult.query.trim()
+      const nextQuery = innerQuery.trim()
+      if (
+        prevQuery !== nextQuery &&
+        (!prevQuery ||
+          !nextQuery ||
+          (!nextQuery.startsWith(prevQuery) && !prevQuery.startsWith(nextQuery)))
       ) {
         return []
       }

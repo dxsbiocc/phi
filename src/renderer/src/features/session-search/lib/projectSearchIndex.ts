@@ -16,6 +16,7 @@ export interface CompiledProjectIndex {
   entries: CompiledProjectEntry[]
   charPostings: Map<number, Int32Array> | null
   bigramPostings: Map<number, Int32Array> | null
+  firstBigramPostings: Map<number, Int32Array> | null
   exactMap: Map<string, Int32Array> | null
 }
 
@@ -200,10 +201,12 @@ function finalizePostingMap(buckets: Map<number, number[]>): Map<number, Int32Ar
 function buildInvertedStructures(entries: readonly CompiledProjectEntry[]): {
   charPostings: Map<number, Int32Array>
   bigramPostings: Map<number, Int32Array>
+  firstBigramPostings: Map<number, Int32Array>
   exactMap: Map<string, Int32Array>
 } {
   const charBuckets = new Map<number, number[]>()
   const bigramBuckets = new Map<number, number[]>()
+  const firstBigramBuckets = new Map<number, number[]>()
   const exactBuckets = new Map<string, number[]>()
 
   for (let i = 0; i < entries.length; i += 1) {
@@ -216,6 +219,10 @@ function buildInvertedStructures(entries: readonly CompiledProjectEntry[]): {
 
     let prevCode = normalized.charCodeAt(0)
     appendUniqueIndex(charBuckets, prevCode, i)
+    if (normalized.length >= 2) {
+      const firstKey = (prevCode << 16) | normalized.charCodeAt(1)
+      appendUniqueIndex(firstBigramBuckets, firstKey, i)
+    }
     for (let j = 1; j < normalized.length; j += 1) {
       const code = normalized.charCodeAt(j)
       appendUniqueIndex(charBuckets, code, i)
@@ -232,6 +239,7 @@ function buildInvertedStructures(entries: readonly CompiledProjectEntry[]): {
   return {
     charPostings: finalizePostingMap(charBuckets),
     bigramPostings: finalizePostingMap(bigramBuckets),
+    firstBigramPostings: finalizePostingMap(firstBigramBuckets),
     exactMap
   }
 }
@@ -263,6 +271,7 @@ export function getCompiledProjectIndex(projects: readonly Project[]): CompiledP
     entries,
     charPostings: inverted?.charPostings ?? null,
     bigramPostings: inverted?.bigramPostings ?? null,
+    firstBigramPostings: inverted?.firstBigramPostings ?? null,
     exactMap: inverted?.exactMap ?? null
   }
   compiledIndexCache.set(projects, index)

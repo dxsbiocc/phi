@@ -406,45 +406,61 @@ function seedExactMatches(
   return { exactSet, saturated: false }
 }
 
-function computeSingleNeedleEarlyBreakScore(
-  bigramPostings: Map<number, Int32Array>,
-  parsed: ParsedProjectQuery
+function maxNeedleScore(
+  compiledIndex: CompiledProjectIndex,
+  needle: string,
+  canMatchInitials: boolean,
+  exactAlreadySeeded: boolean
 ): number {
-  if (parsed.terms.length === 1 && parsed.phrases.length === 0) {
-    const term = parsed.terms[0]
-    if (term.canMatchInitials && hasAnyLiteralBigramMissing(bigramPostings, term.value)) {
-      return 1.2
-    }
-    return 6
+  if (!exactAlreadySeeded && compiledIndex.exactMap?.has(needle)) return 10
+  if (needle.length === 1) return 6
+  const firstKey = (needle.charCodeAt(0) << 16) | needle.charCodeAt(1)
+  if (compiledIndex.firstBigramPostings?.has(firstKey)) return 6
+  if (canMatchInitials && hasAnyLiteralBigramMissing(compiledIndex.bigramPostings!, needle)) {
+    return 1.2
   }
-  if (parsed.phrases.length === 1 && parsed.terms.length === 0) return 6
-  return 0
+  return 4
 }
 
-function collectInvertedCandidates(
+function computeQueryMaxScore(
   compiledIndex: CompiledProjectIndex,
   parsed: ParsedProjectQuery,
-  topKLimit: number
-): Array<{ entry: CompiledProjectEntry; score: number }> {
-  const { entries, charPostings, bigramPostings, exactMap } = compiledIndex
-  const { terms, phrases, asciiMask } = parsed
-  const scored: Array<{ entry: CompiledProjectEntry; score: number }> = []
-  const candidates = selectSmallestPosting(charPostings!, bigramPostings!, terms, phrases)
-  if (!candidates || candidates.length === 0) return scored
-
-  const earlyBreakScore =
-    topKLimit > 0 ? computeSingleNeedleEarlyBreakScore(bigramPostings!, parsed) : 0
-  let exactSet: Set<number> | null = null
-  if (earlyBreakScore > 0 && exactMap) {
-    const needle = terms.length === 1 ? terms[0].value : phrases[0]
-    const seeded = seedExactMatches(entries, exactMap, needle, topKLimit, scored)
-    if (seeded.saturated) return scored
-    exactSet = seeded.exactSet
+  singleNeedleExactSeeded: boolean
+): number {
+  let maxScore = 0
+  for (let i = 0; i < parsed.phrases.length; i += 1) {
+    maxScore += maxNeedleScore(compiledIndex, parsed.phrases[i], false, singleNeedleExactSeeded)
   }
+  for (let i = 0; i < parsed.terms.length; i += 1) {
+    const term = parsed.terms[i]
+    maxScore += maxNeedleScore(
+      compiledIndex,
+      term.value,
+      term.canMatchInitials,
+      singleNeedleExactSeeded
+    )
+  }
+  return maxScore
+}
 
+interface PostingScanContext {
+  entries: readonly CompiledProjectEntry[]
+  parsed: ParsedProjectQuery
+  topKLimit: number
+  earlyBreakScore: number
+  scored: Array<{ entry: CompiledProjectEntry; score: number }>
+}
+
+function scanPostingIntoTopK(
+  ctx: PostingScanContext,
+  candidates: Int32Array,
+  skipSet: Set<number> | null
+): void {
+  const { entries, parsed, topKLimit, earlyBreakScore, scored } = ctx
+  const { terms, phrases, asciiMask } = parsed
   for (let k = 0; k < candidates.length; k += 1) {
     const idx = candidates[k]
-    if (exactSet?.has(idx)) continue
+    if (skipSet?.has(idx)) continue
     const entry = entries[idx]
     recordCandidateScore(
       scored,
@@ -454,12 +470,65 @@ function collectInvertedCandidates(
     )
     if (
       earlyBreakScore > 0 &&
+      topKLimit > 0 &&
       scored.length === topKLimit &&
       scored[topKLimit - 1].score >= earlyBreakScore
     ) {
       break
     }
   }
+}
+
+function tryLiteralFirstInitialsScan(
+  ctx: PostingScanContext,
+  bigramPostings: Map<number, Int32Array>,
+  term: ParsedTerm,
+  exactSet: Set<number> | null
+): { saturated: boolean; skipSet: Set<number> | null } {
+  const literalCandidates = pickNarrowerBigramPosting(bigramPostings, term.value, null)
+  if (!literalCandidates || literalCandidates.length === 0) {
+    return { saturated: false, skipSet: exactSet }
+  }
+  scanPostingIntoTopK(ctx, literalCandidates, exactSet)
+  if (ctx.scored.length === ctx.topKLimit && ctx.scored[ctx.topKLimit - 1].score >= 2.5) {
+    return { saturated: true, skipSet: exactSet }
+  }
+  const visited = exactSet ?? new Set<number>()
+  for (let i = 0; i < ctx.scored.length; i += 1) visited.add(ctx.scored[i].entry.index)
+  return { saturated: false, skipSet: visited }
+}
+
+function collectInvertedCandidates(
+  compiledIndex: CompiledProjectIndex,
+  parsed: ParsedProjectQuery,
+  topKLimit: number
+): Array<{ entry: CompiledProjectEntry; score: number }> {
+  const { entries, charPostings, bigramPostings, exactMap } = compiledIndex
+  const { terms, phrases } = parsed
+  const scored: Array<{ entry: CompiledProjectEntry; score: number }> = []
+  const isSingleNeedle = terms.length + phrases.length === 1
+
+  let skipSet: Set<number> | null = null
+  if (isSingleNeedle && topKLimit > 0 && exactMap) {
+    const needle = terms.length === 1 ? terms[0].value : phrases[0]
+    const seeded = seedExactMatches(entries, exactMap, needle, topKLimit, scored)
+    if (seeded.saturated) return scored
+    skipSet = seeded.exactSet
+  }
+
+  const earlyBreakScore =
+    topKLimit > 0 ? computeQueryMaxScore(compiledIndex, parsed, isSingleNeedle) : 0
+  const ctx: PostingScanContext = { entries, parsed, topKLimit, earlyBreakScore, scored }
+
+  if (isSingleNeedle && topKLimit > 0 && terms.length === 1 && terms[0].canMatchInitials) {
+    const literalPass = tryLiteralFirstInitialsScan(ctx, bigramPostings!, terms[0], skipSet)
+    if (literalPass.saturated) return scored
+    skipSet = literalPass.skipSet
+  }
+
+  const candidates = selectSmallestPosting(charPostings!, bigramPostings!, terms, phrases)
+  if (!candidates || candidates.length === 0) return scored
+  scanPostingIntoTopK(ctx, candidates, skipSet)
   return scored
 }
 

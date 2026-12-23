@@ -211,6 +211,7 @@ export function SessionSearchPanel({
         : 0
 
   useEffect(() => {
+    if (effectiveSelectedIndex < 0) return
     resultListRef.current
       ?.querySelector('[data-phi-search-selected="true"]')
       ?.scrollIntoView({ block: 'nearest' })
