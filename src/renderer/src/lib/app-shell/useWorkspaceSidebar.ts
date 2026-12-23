@@ -23,6 +23,8 @@ export interface WorkspaceSidebarState {
   setSidebarWidth: Dispatch<SetStateAction<number>>
   workspaceSidebarMode: WorkspaceSidebarMode
   setWorkspaceSidebarMode: Dispatch<SetStateAction<WorkspaceSidebarMode>>
+  isConversationDocked: boolean
+  setIsConversationDocked: Dispatch<SetStateAction<boolean>>
   sessionTabWasOpened: boolean
   setSessionTabWasOpened: Dispatch<SetStateAction<boolean>>
   closedWorkspaceSessionTabKeys: Set<string>
@@ -39,6 +41,7 @@ export function useWorkspaceSidebar(): WorkspaceSidebarState {
   const [sidebarWidth, setSidebarWidth] = useState(navigationPaneWidth)
   const [workspaceSidebarMode, setWorkspaceSidebarMode] =
     useState<WorkspaceSidebarMode>('conversations')
+  const [isConversationDocked, setIsConversationDocked] = useState(false)
   const [sessionTabWasOpened, setSessionTabWasOpened] = useState(false)
   const [closedWorkspaceSessionTabKeys, setClosedWorkspaceSessionTabKeys] = useState<Set<string>>(
     () => new Set()
@@ -64,6 +67,8 @@ export function useWorkspaceSidebar(): WorkspaceSidebarState {
     setSidebarWidth,
     workspaceSidebarMode,
     setWorkspaceSidebarMode,
+    isConversationDocked,
+    setIsConversationDocked,
     sessionTabWasOpened,
     setSessionTabWasOpened,
     closedWorkspaceSessionTabKeys,

@@ -624,6 +624,31 @@ test('workspace activity bar uses lightweight text tooltips without content hove
   assert.doesNotMatch(activityBarSource, /compactHoverPreview/)
 })
 
+test('docked conversation state is decoupled from the conversations list and sidebar refreshes gate on open state', () => {
+  const appSource = readFileSync(resolve(process.cwd(), 'src/renderer/src/App.tsx'), 'utf8')
+  const sidebarSource = readFileSync(
+    resolve(process.cwd(), 'src/renderer/src/AppWorkspaceSidebar.tsx'),
+    'utf8'
+  )
+
+  assert.match(
+    appSource,
+    /const isConversationDockedInSidebar =\s*activeView === 'analysis' &&\s*isSidebarOpen &&\s*workspaceSidebarMode === 'conversations' &&\s*isConversationDocked &&\s*Boolean\(activeSessionPath\) &&\s*sessionTabWasOpened &&\s*!closedWorkspaceSessionTabKeys\.has\(currentSessionTab\.key\)/
+  )
+  assert.match(appSource, /if \(activeView !== 'analysis'\) \{\s*setIsConversationDocked\(false\)\s*\}/)
+  assert.match(appSource, /const shouldShowSessionWorkspaceTab = !isConversationDockedInSidebar/)
+  assert.match(appSource, /placement=\{isConversationDockedInSidebar \? 'sidebar' : 'tab'\}/)
+  assert.match(appSource, /isConversationDocked=\{isConversationDockedInSidebar\}/)
+  assert.match(appSource, /onShowConversationList=\{onShowConversationListInSidebar\}/)
+  assert.match(
+    appSource,
+    /if \(\s*!isSidebarOpen \|\|\s*workspaceSidebarMode === 'conversations' \|\|\s*workspaceSidebarMode === 'files'\s*\)/
+  )
+  assert.doesNotMatch(appSource, /projectSidebarSelectionRequestRef/)
+  assert.match(sidebarSource, /data-phi-show-conversation-list="true"/)
+  assert.doesNotMatch(sidebarSource, /memo\(AppWorkspaceSidebarImpl\)/)
+})
+
 test('active env setup telemetry shows top-bar indicator without inflating background job badge count', () => {
   publishEnvSetupState({
     stage: 'preparing',

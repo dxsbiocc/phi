@@ -139,6 +139,10 @@ import { getAuthManager } from './agent/auth-manager'
 import { getPersonaMarkdown } from './agent/persona-manager'
 import { generatePersonaMarkdown as generatePersonaMarkdownForIpc } from './agent/persona-generation'
 import {
+  drainPendingTrashRemovals,
+  sweepPhiTrashInBackground
+} from './agent/session/session-trash'
+import {
   createSessionManager,
   phiOnlySessionPath,
   phiSessionIdFromPath,
@@ -3220,6 +3224,7 @@ function runStartupMaintenance(): void {
   logServerConnections()
   migrateEnablementFromHistory(['create-wrapper'], { agentDir: AGENT_DIR })
   void warmOfficialRegistryCachesInBackground(AGENT_DIR)
+  void sweepPhiTrashInBackground(AGENT_DIR)
 }
 
 function migrateStartupPluginEnablement(): void {
@@ -3960,6 +3965,7 @@ app.on(
     cleanup: async () => {
       await Promise.all([
         cleanupMainWindowRuntime(),
+        safeCleanupStep('session_trash_drain_failed', () => drainPendingTrashRemovals(1500)),
         safeCleanupStep('environment_scan_cleanup_failed', () => backgroundEnvironment.dispose()),
         safeCleanupStep('team_source_service_cleanup_failed', closeTeamPackDesktop)
       ])

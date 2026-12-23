@@ -63,7 +63,7 @@ const script = ts.transpileModule(
   `${['applyFileOpenConversationLayout', 'onOpenNotebookWorkspaceFile']
     .map((name) => `const ${name} = ${expression(name)};`)
     .join('\n')}
-  ({ applyFileOpenConversationLayout, onOpenNotebookWorkspaceFile, showSession: () => (${expression('shouldShowSessionWorkspaceTab')}) })`,
+  ({ applyFileOpenConversationLayout, onOpenNotebookWorkspaceFile, showSession: () => { const isConversationDockedInSidebar = ${expression('isConversationDockedInSidebar')}; return ${expression('shouldShowSessionWorkspaceTab')}; } })`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
 ).outputText
 
@@ -98,9 +98,16 @@ async function openNotebook(options: {
     activeView: 'chat',
     isSidebarOpen: options.open,
     workspaceSidebarMode: options.mode,
+    isConversationDocked: false,
+    setIsConversationDocked: (next: boolean) => {
+      state.isConversationDocked = next
+    },
+    activeSessionPath: 'phi-session:current',
+    sessionTabWasOpened: true,
+    closedWorkspaceSessionTabKeys: new Set<string>(),
+    currentSessionTab: conversation,
     fileOpenConversationLayout: options.layout,
     sidebarStateForFileOpenConversationLayout,
-    projectSidebarSelectionRequestRef: { current: 0 },
     filePreviewRequestRef: { current: 0 },
     useSessionStore: {
       getState: () => ({

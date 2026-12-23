@@ -41,6 +41,18 @@ export function registerProjectSessions(
   }
 }
 
+export function unregisterSessionProject(identity: {
+  phiSessionId?: string | null
+  sessionPath?: string | null
+}): void {
+  if (typeof identity.phiSessionId === 'string' && identity.phiSessionId.length > 0) {
+    projectIdByPhiSessionId.delete(identity.phiSessionId)
+  }
+  if (typeof identity.sessionPath === 'string' && identity.sessionPath.length > 0) {
+    projectIdBySessionPath.delete(identity.sessionPath)
+  }
+}
+
 export function lookupProjectIdForSession(identity: {
   phiSessionId?: string | null
   sessionPath?: string | null

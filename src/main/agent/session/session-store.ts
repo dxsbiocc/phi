@@ -9,7 +9,6 @@ import {
   realpathSync,
   readSync,
   readdirSync,
-  rmSync,
   writeFileSync
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -27,7 +26,7 @@ import { getPhiAgentDir } from '../runtime-paths'
 import { notifySearchSessionChanged, notifySearchSessionDeleted } from '../search/search-hooks'
 import {
   clearSessionManifestCache,
-  invalidateManifestFileCache,
+  evictDeletedSessionFromCaches,
   invalidateSessionDirListCache,
   listSessionDirIds,
   listSessionIdsForCwd,
@@ -36,6 +35,7 @@ import {
   readManifestFileIfMatches,
   writeManifestFile
 } from './manifest-file'
+import { moveToTrashAndScheduleDelete } from './session-trash'
 import {
   appendIndexedSessionEvent,
   invalidateSessionActivityFile,
@@ -981,11 +981,10 @@ export function deletePhiSession(sessionId: string): void {
   assertSafeSessionId(sessionId)
   const dir = getSessionDir(sessionId)
   try {
-    rmSync(dir, { recursive: true, force: true })
+    moveToTrashAndScheduleDelete(dir, { label: `session-${sessionId}` })
   } finally {
-    invalidateManifestFileCache(join(dir, MANIFEST_FILE))
     invalidateSessionActivityFile(join(dir, MESSAGES_FILE))
-    invalidateSessionDirListCache()
+    evictDeletedSessionFromCaches(getPhiSessionsDir(), sessionId)
     notifySearchSessionDeleted(sessionId)
   }
 }

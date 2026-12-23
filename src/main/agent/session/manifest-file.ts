@@ -355,6 +355,49 @@ export function invalidateSessionDirListCache(): void {
   cachedCwdIndex = null
 }
 
+/**
+ * Evicts a single deleted session from the manifest, directory-list, and cwd-index
+ * caches in place and refreshes the directory stat stamp so subsequent reads remain
+ * O(1) cache hits instead of forcing a full cold disk rescan.
+ */
+export function evictDeletedSessionFromCaches(sessionsDir: string, sessionId: string): void {
+  const resolvedDir = resolve(sessionsDir)
+  manifestCache.delete(join(resolvedDir, sessionId, 'manifest.json'))
+
+  const hasDirList = cachedSessionDirList !== null && cachedSessionDirList.dir === resolvedDir
+  const hasCwdIndex = cachedCwdIndex !== null && cachedCwdIndex.dir === resolvedDir
+  if (!hasDirList && !hasCwdIndex) return
+
+  let nextDirStat: ManifestStatStamp
+  try {
+    nextDirStat = statManifestFile(resolvedDir)
+  } catch {
+    invalidateSessionDirListCache()
+    return
+  }
+
+  if (hasDirList && cachedSessionDirList) {
+    const nextIds =
+      cachedSessionDirList.sessionIds.indexOf(sessionId) === -1
+        ? cachedSessionDirList.sessionIds
+        : cachedSessionDirList.sessionIds.filter((id) => id !== sessionId)
+    cachedSessionDirList = {
+      dir: resolvedDir,
+      stat: nextDirStat,
+      sessionIds: nextIds
+    }
+  }
+  if (hasCwdIndex && cachedCwdIndex) {
+    unindexSessionCwd(cachedCwdIndex, sessionId)
+    cachedCwdIndex = {
+      dir: cachedCwdIndex.dir,
+      stat: nextDirStat,
+      cwdBySessionId: cachedCwdIndex.cwdBySessionId,
+      sessionIdsByCwd: cachedCwdIndex.sessionIdsByCwd
+    }
+  }
+}
+
 export function listSessionDirIds(sessionsDir: string): readonly string[] {
   const resolvedDir = resolve(sessionsDir)
   let dirStat: ManifestStatStamp

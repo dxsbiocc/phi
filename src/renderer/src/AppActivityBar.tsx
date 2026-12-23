@@ -59,7 +59,6 @@ function activityBarIconSize(
 }
 
 function ActivityBarIconBox({ children }: { children: React.ReactNode }): React.JSX.Element {
-  useUiLanguage()
   return (
     <Box
       component="span"
@@ -80,7 +79,6 @@ function ActivityBarIconBox({ children }: { children: React.ReactNode }): React.
 
 function createActivityBarPhiIcon(Icon: PhiIconComponent): ActivityBarIconComponent {
   return function ActivityBarPhiIcon({ fontSize, size }: ActivityBarIconProps): React.JSX.Element {
-    useUiLanguage()
     return (
       <ActivityBarIconBox>
         <Icon size={activityBarIconSize(fontSize, size, activityBarPhiIconGlyphSize)} />
@@ -95,7 +93,6 @@ function createActivityBarReactIcon(Icon: IconType): ActivityBarIconComponent {
     fontSize,
     size
   }: ActivityBarIconProps): React.JSX.Element {
-    useUiLanguage()
     return (
       <ActivityBarIconBox>
         <Icon
@@ -144,7 +141,6 @@ function WorkspaceSidebarNavButton({
   active: boolean
   onClick: (event: MouseEvent<HTMLButtonElement>) => void
 }): React.JSX.Element {
-  useUiLanguage()
   return (
     <Tooltip title={label} placement="right" enterDelay={activityBarTooltipDelayMs}>
       <IconButton

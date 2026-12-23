@@ -566,7 +566,11 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
   })
   ipcMain.handle(
     IPC.sessions.delete,
-    async (_, path: string, confirmed?: true): Promise<SessionDeleteResult> => {
+    async (
+      _,
+      path: string,
+      confirmed?: true
+    ): Promise<SessionDeleteResult<CurrentSessionPayload>> => {
       const deletionCwd = state.getCurrentCwd()
       const phiSessionId = phiSessionIdFromPath(path)
       const manifest = phiSessionId
@@ -592,6 +596,7 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
         throw error
       }
       const wasCurrent = state.getCurrentSessionPath() === path
+      let disposedCurrent = false
       try {
         options.titles.getGeneratorIfCreated()?.cancel(path)
         const activeEntry = status
@@ -605,6 +610,7 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
         }
         if (state.getCurrentSessionPath() === path) {
           await lifecycle.disposeAndSwitchSession(undefined)
+          disposedCurrent = true
         }
         // Let an aborted run finish persisting before unlinking its history; otherwise
         // the final SDK write can recreate a conversation the user just deleted.
@@ -631,7 +637,9 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
           state.loadedSkillNamesBySession.delete(manifest.sessionId)
           lifecycle.clearPendingInvalidation?.(manifest.sessionId)
         }
-        return { status: 'deleted' }
+        return disposedCurrent
+          ? { status: 'deleted', currentSession: reads.getCurrentSessionPayload() }
+          : { status: 'deleted' }
       } catch (error) {
         if (
           remoteDeletion &&

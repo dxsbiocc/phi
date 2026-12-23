@@ -40,6 +40,7 @@ export const navigationCopy = defineCopy(
     willBePermanentlyDeletedAndCannotBeRecovered:
       'will be permanently deleted and cannot be recovered.',
     delete: 'Delete',
+    deleting: 'Deleting…',
     removeThisProject: 'Remove this project?',
     remove: 'Remove “',
     fromTheListOnlyTheWorkingDirectoryAndConversationHistory:
@@ -162,6 +163,7 @@ export const navigationCopy = defineCopy(
     deleteThisConversation: '删除这段对话？',
     willBePermanentlyDeletedAndCannotBeRecovered: '将被永久删除，无法恢复。',
     delete: '删除',
+    deleting: '删除中…',
     removeThisProject: '移除这个项目？',
     remove: '仅从列表中移除「',
     fromTheListOnlyTheWorkingDirectoryAndConversationHistory: '」，不会删除工作目录或对话记录。',

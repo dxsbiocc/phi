@@ -1111,7 +1111,7 @@ type RendererAuthApi = PreloadApiBase & {
   ) => Promise<SessionSwitchResult | null>
   getSessionHistoryPage: (request: SessionHistoryPageRequest) => Promise<SessionHistoryPage | null>
   acknowledgeSession: (path: string) => Promise<SessionSummary | null>
-  deleteSession: (path: string, confirmed?: true) => Promise<SessionDeleteResult>
+  deleteSession: (path: string, confirmed?: true) => Promise<SessionDeleteResult<CurrentSession>>
   renameSession: (path: string, name: string) => Promise<void>
   generateSessionTitle: (path: string) => Promise<string>
   exportSession: (sessionId: string) => Promise<SessionExportResult | null>
@@ -1955,7 +1955,7 @@ const api: RendererAuthApi = {
     ipcRenderer.invoke(IPC.sessions.historyPage, request),
   acknowledgeSession: (path: string): Promise<SessionSummary | null> =>
     ipcRenderer.invoke(IPC.sessions.acknowledge, path),
-  deleteSession: (path: string, confirmed?: true): Promise<SessionDeleteResult> =>
+  deleteSession: (path: string, confirmed?: true): Promise<SessionDeleteResult<CurrentSession>> =>
     ipcRenderer.invoke(IPC.sessions.delete, path, confirmed),
   renameSession: (path: string, name: string): Promise<void> =>
     ipcRenderer.invoke(IPC.sessions.rename, path, name),

@@ -1,2 +1,4 @@
-export type SessionDeleteResult =
-  { status: 'deleted' } | { status: 'connection-required' } | { status: 'confirmation-required' }
+export type SessionDeleteResult<TCurrentSession = unknown> =
+  | { status: 'deleted'; currentSession?: TCurrentSession }
+  | { status: 'connection-required' }
+  | { status: 'confirmation-required' }

@@ -319,8 +319,24 @@ function sameSessionIdentity(
     : left.path !== null && left.path === right.path
 }
 
+export type SessionDeletionMode = 'local' | 'remote'
+
+export interface DeletedActiveSessionSnapshot {
+  readonly activeSessionPath: string | null
+  readonly activePhiSessionId: string | null
+  readonly activeSessionName: string | null
+}
+
+export interface BeginSessionDeletionResult {
+  readonly removedSummary: SessionSummary | null
+  readonly previousActive: DeletedActiveSessionSnapshot | null
+}
+
+export const EMPTY_DELETING_SESSIONS: ReadonlyMap<string, SessionDeletionMode> = new Map()
+
 type SessionStoreState = {
   sessions: SessionSummary[]
+  deletingSessionsByPath: ReadonlyMap<string, SessionDeletionMode>
   activeSessionPath: string | null
   activePhiSessionId: string | null
   /** Title from the live session payload. Project chats are absent from `sessions`. */
@@ -384,6 +400,15 @@ type SessionStoreState = {
     options?: { resetSending?: boolean },
     callbacks?: { onCwdChanged?: () => void; onResetSending?: () => void }
   ) => void
+  beginSessionDeletion: (path: string, mode: SessionDeletionMode) => BeginSessionDeletionResult
+  finishSessionDeletion: (
+    path: string,
+    options?: {
+      restore?: SessionSummary | null
+      restoreActive?: DeletedActiveSessionSnapshot | null
+      removeFromList?: boolean
+    }
+  ) => void
   refreshSessions: () => Promise<void>
   acknowledgeActiveSession: (options?: { force?: boolean }) => Promise<boolean>
   startFreshChat: () => void
@@ -402,6 +427,7 @@ type SessionStoreState = {
 export function selectSessionShellState(state: SessionStoreState): Omit<
   SessionStoreState,
   | 'agentEventState'
+  | 'deletingSessionsByPath'
   | 'projectSessionRefreshKey'
   | 'projectSessionRefreshVersions'
   | 'projectSessionRefreshSequence'
@@ -411,11 +437,13 @@ export function selectSessionShellState(state: SessionStoreState): Omit<
 } {
   const {
     agentEventState,
+    deletingSessionsByPath,
     projectSessionRefreshKey,
     projectSessionRefreshVersions,
     projectSessionRefreshSequence,
     ...shellState
   } = state
+  void deletingSessionsByPath
   void projectSessionRefreshKey
   void projectSessionRefreshVersions
   void projectSessionRefreshSequence
@@ -431,6 +459,7 @@ export function selectSessionShellState(state: SessionStoreState): Omit<
 
 export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   sessions: [],
+  deletingSessionsByPath: EMPTY_DELETING_SESSIONS,
   activeSessionPath: null,
   activePhiSessionId: null,
   activeSessionName: null,
@@ -736,15 +765,72 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     }
   },
 
+  beginSessionDeletion: (path, mode) => {
+    const state = get()
+    const removedSummary = state.sessions.find((session) => session.path === path) ?? null
+    const nextDeleting = new Map(state.deletingSessionsByPath)
+    nextDeleting.set(path, mode)
+    const clearsActive = mode === 'local' && state.activeSessionPath === path
+    const previousActive: DeletedActiveSessionSnapshot | null = clearsActive
+      ? {
+          activeSessionPath: state.activeSessionPath,
+          activePhiSessionId: state.activePhiSessionId,
+          activeSessionName: state.activeSessionName
+        }
+      : null
+    set({
+      deletingSessionsByPath: nextDeleting,
+      ...(mode === 'local' && removedSummary
+        ? { sessions: state.sessions.filter((session) => session.path !== path) }
+        : {}),
+      ...(clearsActive
+        ? { activeSessionPath: null, activePhiSessionId: null, activeSessionName: null }
+        : {})
+    })
+    return { removedSummary, previousActive }
+  },
+
+  finishSessionDeletion: (path, options) => {
+    const state = get()
+    const hadEntry = state.deletingSessionsByPath.has(path)
+    let nextDeleting = state.deletingSessionsByPath
+    if (hadEntry) {
+      const updated = new Map(state.deletingSessionsByPath)
+      updated.delete(path)
+      nextDeleting = updated.size === 0 ? EMPTY_DELETING_SESSIONS : updated
+    }
+    let nextSessions = state.sessions
+    if (options?.restore && !state.sessions.some((session) => session.path === options.restore!.path)) {
+      nextSessions = orderSessionsForDisplay([...state.sessions, options.restore])
+    } else if (options?.removeFromList) {
+      nextSessions = state.sessions.filter((session) => session.path !== path)
+    }
+    const shouldRestoreActive = Boolean(options?.restoreActive) && state.activeSessionPath === null
+    if (
+      nextDeleting !== state.deletingSessionsByPath ||
+      nextSessions !== state.sessions ||
+      shouldRestoreActive
+    ) {
+      set({
+        deletingSessionsByPath: nextDeleting,
+        ...(nextSessions !== state.sessions ? { sessions: nextSessions } : {}),
+        ...(shouldRestoreActive && options?.restoreActive ? options.restoreActive : {})
+      })
+    }
+  },
+
   refreshSessions: () =>
     enqueueSessionRefresh(async () => {
       const runtimeAtReadStart = captureSessionRuntimeSnapshot()
       const summaries = await getRendererApi().listSessions()
       const state = get()
+      const visibleSummaries = summaries.filter(
+        (summary) => state.deletingSessionsByPath.get(summary.path) !== 'local'
+      )
       const previousByPath = new Map(state.sessions.map((session) => [session.path, session]))
       const list = orderSessionsForDisplay(
         state
-          .mergeSessionSummariesRuntimeState(summaries, state.activeCwd, runtimeAtReadStart)
+          .mergeSessionSummariesRuntimeState(visibleSummaries, state.activeCwd, runtimeAtReadStart)
           .map((session) => {
             const previous = previousByPath.get(session.path)
             return previous && sameSessionSummary(previous, session) ? previous : session

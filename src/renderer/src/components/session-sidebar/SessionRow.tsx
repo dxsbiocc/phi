@@ -178,6 +178,7 @@ type SessionRowProps = {
   runtimeState?: SessionRuntimeState | null
   isActive: boolean
   isContextTarget?: boolean
+  isDeleting?: boolean
   isPinned?: boolean
   indent?: boolean
   nowMs?: number
@@ -247,6 +248,7 @@ function sessionRowPropsMatch(left: SessionRowProps, right: SessionRowProps): bo
   if (
     left.isActive !== right.isActive ||
     left.isContextTarget !== right.isContextTarget ||
+    left.isDeleting !== right.isDeleting ||
     left.isPinned !== right.isPinned ||
     left.indent !== right.indent
   ) {
@@ -283,6 +285,7 @@ export const SessionRow = memo(function SessionRow({
   runtimeState,
   isActive,
   isContextTarget = false,
+  isDeleting = false,
   isPinned = false,
   indent,
   nowMs,
@@ -337,15 +340,17 @@ export const SessionRow = memo(function SessionRow({
         sx={{
           position: 'relative',
           mb: 0.5,
-          '&:hover .session-actions, &:has(.session-actions :focus-visible) .session-actions': {
-            opacity: 1,
-            pointerEvents: 'auto'
-          },
-          '&:hover .session-title, &:has(.session-actions :focus-visible) .session-title': {
-            pr: '34px'
-          },
-          '&:hover [data-phi-session-pinned="true"], &:has(.session-actions :focus-visible) [data-phi-session-pinned="true"]':
-            { opacity: 0 }
+          ...(!isDeleting && {
+            '&:hover .session-actions, &:has(.session-actions :focus-visible) .session-actions': {
+              opacity: 1,
+              pointerEvents: 'auto'
+            },
+            '&:hover .session-title, &:has(.session-actions :focus-visible) .session-title': {
+              pr: '34px'
+            },
+            '&:hover [data-phi-session-pinned="true"], &:has(.session-actions :focus-visible) [data-phi-session-pinned="true"]':
+              { opacity: 0 }
+          })
         }}
       >
         <Tooltip
@@ -408,13 +413,16 @@ export const SessionRow = memo(function SessionRow({
           }}
         >
           <ListItemButton
-            {...dragHandleProps}
+            {...(isDeleting ? undefined : dragHandleProps)}
+            disabled={isDeleting}
             selected={isActive}
             data-phi-session-row={isActive ? 'active' : 'inactive'}
             data-phi-session-target={contextHighlighted ? 'true' : undefined}
+            data-phi-session-deleting={isDeleting ? 'true' : undefined}
             data-phi-session-id={session.phiSessionId}
             aria-label={fullTitle}
             onClick={() => {
+              if (isDeleting) return
               setHoverDetailsOpen(false)
               onSelect()
             }}
@@ -529,7 +537,19 @@ export const SessionRow = memo(function SessionRow({
               >
                 {sessionTitle(displaySession)}
               </Typography>
-              {isPinned ? (
+              {isDeleting ? (
+                <Typography
+                  component="span"
+                  data-phi-session-deleting-label="true"
+                  sx={{
+                    flexShrink: 0,
+                    fontSize: ROW_META_FONT_SIZE,
+                    color: 'text.secondary'
+                  }}
+                >
+                  {navigationCopy.deleting}
+                </Typography>
+              ) : isPinned ? (
                 <Box
                   component="span"
                   data-phi-session-pinned="true"
@@ -549,6 +569,7 @@ export const SessionRow = memo(function SessionRow({
             </Box>
           </ListItemButton>
         </Tooltip>
+        {!isDeleting ? (
         <Box
           className="session-actions"
           sx={{
@@ -588,6 +609,7 @@ export const SessionRow = memo(function SessionRow({
             </IconButton>
           </Tooltip>
         </Box>
+        ) : null}
       </Box>
       <Menu
         anchorEl={menuAnchor}

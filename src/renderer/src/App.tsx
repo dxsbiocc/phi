@@ -10,7 +10,8 @@ import type { AgentExecutionItem } from './lib/agentExecutionTypes'
 import { appCopy } from './lib/appCopy'
 import { registerAppSnackbarHandler } from './lib/appSnackbar'
 import { installRendererPerfDiagnostics, recordAppShellRender } from './lib/rendererPerfDiagnostics'
-import { lookupProjectIdForSession } from './lib/projectSessionRefresh'
+import { lookupProjectIdForSession, unregisterSessionProject } from './lib/projectSessionRefresh'
+import { evictProjectSessionFromCache } from './components/session-sidebar/projectSessionLoading'
 import {
   browserPresentationSessionId,
   HUMAN_BROWSER_SESSION_GENERATION
@@ -477,6 +478,8 @@ function App(): React.JSX.Element {
     setSidebarWidth,
     workspaceSidebarMode,
     setWorkspaceSidebarMode,
+    isConversationDocked,
+    setIsConversationDocked,
     sessionTabWasOpened,
     setSessionTabWasOpened,
     closedWorkspaceSessionTabKeys,
@@ -525,6 +528,7 @@ function App(): React.JSX.Element {
     (projectId: string | null): void => {
       acknowledgeVisibleActiveConversation()
       selectHomeProject(projectId)
+      setIsConversationDocked(false)
       setSessionTabWasOpened(false)
       setActiveWorkspaceTabKey(null)
       navigateToView('chat')
@@ -533,6 +537,7 @@ function App(): React.JSX.Element {
       acknowledgeVisibleActiveConversation,
       navigateToView,
       selectHomeProject,
+      setIsConversationDocked,
       setSessionTabWasOpened
     ]
   )
@@ -564,7 +569,6 @@ function App(): React.JSX.Element {
     [activeProjectLocation?.kind, sessionTabWasOpened]
   )
   const sendRequestRef = useRef(0)
-  const projectSidebarSelectionRequestRef = useRef(0)
   const rendererApi = useMemo(() => getRendererApi(), [])
   const isHistorySendBlocked = useCallback(
     () => isSendingRef.current || currentSessionIsBusyRef.current,
@@ -1246,7 +1250,6 @@ function App(): React.JSX.Element {
   const createChatSession = useCallback(
     async (project: Project | null, initialInput?: string): Promise<CurrentSession | null> => {
       acknowledgeVisibleActiveConversation()
-      projectSidebarSelectionRequestRef.current += 1
       const request = ++sessionRequestRef.current
       setIsSessionChanging(true)
       try {
@@ -1477,24 +1480,100 @@ function App(): React.JSX.Element {
         showSnackbar(appCopy.confirmConversationDeletionFirst, 'warning')
         return
       }
+      const storeBefore = useSessionStore.getState()
+      if (storeBefore.deletingSessionsByPath.has(path)) {
+        return
+      }
       const request = sessionRequestRef.current
-      const wasActive = path === useSessionStore.getState().activeSessionPath
+      const wasActive = path === storeBefore.activeSessionPath
+      const deletedProjectId = lookupProjectIdForSession({ sessionPath: path })
+      const deletedProject = deletedProjectId
+        ? projectsRef.current.find((item) => item.id === deletedProjectId)
+        : undefined
+      const isRemoteSession =
+        deletedProject?.location?.kind === 'ssh' ||
+        (wasActive &&
+          (storeBefore.activeProjectLocation?.kind === 'ssh' ||
+            storeBefore.activeLegacyRemoteSession))
+      const deletionMode = isRemoteSession ? 'remote' : 'local'
+      const previousAgentEventState =
+        deletionMode === 'local' && wasActive ? storeBefore.agentEventState : null
+      const previousSessionTabWasOpened = sessionTabWasOpened
+      const { removedSummary, previousActive } = storeBefore.beginSessionDeletion(path, deletionMode)
+
+      const clearActiveSessionUi = (): void => {
+        replaceMessages([])
+        setSessionTabWasOpened(false)
+        setIsConversationDocked(false)
+        setActiveWorkspaceTabKey((currentKey) =>
+          currentKey?.startsWith('session:') ? null : currentKey
+        )
+      }
+
+      if (deletionMode === 'local' && wasActive && request === sessionRequestRef.current) {
+        clearActiveSessionUi()
+      }
+
+      const rollbackFailedDeletion = async (): Promise<void> => {
+        useSessionStore.getState().finishSessionDeletion(path, {
+          restore: deletionMode === 'local' ? removedSummary : null,
+          restoreActive: deletionMode === 'local' ? previousActive : null
+        })
+        if (deletionMode === 'local' && wasActive && request === sessionRequestRef.current) {
+          if (previousAgentEventState) {
+            setAgentEventState(previousAgentEventState)
+          }
+          setSessionTabWasOpened(previousSessionTabWasOpened)
+          try {
+            const current = await rendererApi.getCurrentSession()
+            if (request === sessionRequestRef.current) {
+              applyCurrentSession(
+                current,
+                { resetSending: true },
+                { onCwdChanged: resetAnalysisJupyterRuntimeForCwdChange, onResetSending }
+              )
+            }
+          } catch {
+            // Keep UI responsive even if recovery read fails.
+          }
+        }
+      }
+
+      let result: Awaited<ReturnType<typeof rendererApi.deleteSession>>
       try {
-        const result = await rendererApi.deleteSession(path, confirmed)
+        result = await rendererApi.deleteSession(path, confirmed)
         if (result.status === 'connection-required') {
+          await rollbackFailedDeletion()
           showSnackbar(appCopy.remoteDeleteRequiresConnection, 'warning')
           return
         }
         if (result.status === 'confirmation-required') {
+          await rollbackFailedDeletion()
           showSnackbar(appCopy.confirmConversationDeletionFirst, 'warning')
           return
         }
       } catch (error) {
+        await rollbackFailedDeletion()
         showSnackbarError(error, appCopy.deleteConversationFailed)
         return
       }
+
+      // Evict the project cache BEFORE releasing the deleting guard so mounted
+      // ProjectRow instances remove the row synchronously with zero zombie flicker
+      // and zero redundant IPC refetch.
+      if (deletedProjectId) {
+        evictProjectSessionFromCache(deletedProjectId, path)
+      }
+      unregisterSessionProject({
+        sessionPath: path,
+        phiSessionId: removedSummary?.phiSessionId ?? (wasActive ? storeBefore.activePhiSessionId : null)
+      })
+      useSessionStore.getState().finishSessionDeletion(path, {
+        removeFromList: deletionMode === 'remote'
+      })
+
       if (wasActive && request === sessionRequestRef.current) {
-        const current = await rendererApi.getCurrentSession()
+        const current = result.currentSession ?? (await rendererApi.getCurrentSession())
         if (request === sessionRequestRef.current) {
           applyCurrentSession(
             current,
@@ -1502,28 +1581,28 @@ function App(): React.JSX.Element {
             { onCwdChanged: resetAnalysisJupyterRuntimeForCwdChange, onResetSending }
           )
           void refreshCurrentModelControls(request)
-          replaceMessages([])
-          setSessionTabWasOpened(false)
-          setActiveWorkspaceTabKey((currentKey) =>
-            currentKey?.startsWith('session:') ? null : currentKey
-          )
+          clearActiveSessionUi()
         }
       }
-      await refreshSessions()
-      const deletedProjectId = lookupProjectIdForSession({ sessionPath: path })
-      bumpProjectSessionRefresh(deletedProjectId ?? undefined)
+
+      if (!deletedProjectId && !removedSummary) {
+        void refreshSessions()
+      }
     },
     [
       rendererApi,
       applyCurrentSession,
+      projectsRef,
       resetAnalysisJupyterRuntimeForCwdChange,
       onResetSending,
       refreshCurrentModelControls,
       replaceMessages,
       refreshSessions,
+      sessionTabWasOpened,
+      setAgentEventState,
       showSnackbar,
       showSnackbarError,
-      bumpProjectSessionRefresh,
+      setIsConversationDocked,
       setSessionTabWasOpened
     ]
   )
@@ -1552,18 +1631,18 @@ function App(): React.JSX.Element {
   }
 
   const showActiveConversationInSidebar = useCallback((): void => {
-    projectSidebarSelectionRequestRef.current += 1
+    setIsConversationDocked(true)
     setWorkspaceSidebarMode('conversations')
     setIsSidebarOpen(true)
-  }, [setIsSidebarOpen, setWorkspaceSidebarMode])
+  }, [setIsConversationDocked, setIsSidebarOpen, setWorkspaceSidebarMode])
 
   const applyFileOpenConversationLayout = useCallback((): void => {
     const next = sidebarStateForFileOpenConversationLayout(fileOpenConversationLayout)
     if (!next) return
-    projectSidebarSelectionRequestRef.current += 1
+    setIsConversationDocked(true)
     setWorkspaceSidebarMode(next.workspaceSidebarMode)
     setIsSidebarOpen(next.isSidebarOpen)
-  }, [fileOpenConversationLayout, setIsSidebarOpen, setWorkspaceSidebarMode])
+  }, [fileOpenConversationLayout, setIsConversationDocked, setIsSidebarOpen, setWorkspaceSidebarMode])
 
   const onNotebookDirtyChange = useCallback(
     (file: { path: string }, dirty: boolean): void => {
@@ -1893,7 +1972,7 @@ function App(): React.JSX.Element {
   })
 
   useEffect(() => {
-    if (workspaceSidebarMode !== 'projects') return
+    if (!isSidebarOpen || workspaceSidebarMode !== 'projects') return
     let cancelled = false
     queueMicrotask(() => {
       if (cancelled) return
@@ -1904,9 +1983,29 @@ function App(): React.JSX.Element {
     return () => {
       cancelled = true
     }
-  }, [activeCwd, activeProjectId, projects, setProjectExpansionOverrides, workspaceSidebarMode])
+  }, [
+    activeCwd,
+    activeProjectId,
+    isSidebarOpen,
+    projects,
+    setProjectExpansionOverrides,
+    workspaceSidebarMode
+  ])
 
   useEffect(() => {
+    if (activeView !== 'analysis') {
+      setIsConversationDocked(false)
+    }
+  }, [activeView, setIsConversationDocked])
+
+  useEffect(() => {
+    if (
+      !isSidebarOpen ||
+      workspaceSidebarMode === 'conversations' ||
+      workspaceSidebarMode === 'files'
+    ) {
+      return
+    }
     void Promise.resolve().then(() => {
       if (workspaceSidebarMode === 'projects') {
         void refreshProjects()
@@ -1926,25 +2025,32 @@ function App(): React.JSX.Element {
       if (workspaceSidebarMode === 'wrappers') {
         void refreshWrappersForNavigation()
       }
-      if (activeView === 'analysis') {
-        void refreshAnalysisNotebooks()
-        void refreshAnalysisKernels()
-        void refreshAnalysisJupyterStatus()
-      }
     })
   }, [
     activeCwd,
-    activeView,
-    refreshAnalysisKernels,
+    isSidebarOpen,
     refreshAnalysisJupyterRuntimeStatus,
-    refreshAnalysisJupyterStatus,
-    refreshAnalysisNotebooks,
     refreshMcpServersForNavigation,
     refreshPhiPluginsForNavigation,
     refreshProjects,
     refreshSkillsForNavigation,
     refreshWrappersForNavigation,
     workspaceSidebarMode
+  ])
+
+  useEffect(() => {
+    if (activeView !== 'analysis') return
+    void Promise.resolve().then(() => {
+      void refreshAnalysisNotebooks()
+      void refreshAnalysisKernels()
+      void refreshAnalysisJupyterStatus()
+    })
+  }, [
+    activeCwd,
+    activeView,
+    refreshAnalysisKernels,
+    refreshAnalysisJupyterStatus,
+    refreshAnalysisNotebooks
   ])
 
   const activeDraftKey = sessionDraftKey({
@@ -2776,11 +2882,15 @@ function App(): React.JSX.Element {
       })),
     [workspaceFileTabs]
   )
-  const shouldShowSessionWorkspaceTab = !(
+  const isConversationDockedInSidebar =
     activeView === 'analysis' &&
     isSidebarOpen &&
-    workspaceSidebarMode === 'conversations'
-  )
+    workspaceSidebarMode === 'conversations' &&
+    isConversationDocked &&
+    Boolean(activeSessionPath) &&
+    sessionTabWasOpened &&
+    !closedWorkspaceSessionTabKeys.has(currentSessionTab.key)
+  const shouldShowSessionWorkspaceTab = !isConversationDockedInSidebar
   const visibleWorkspaceTabs = useMemo(() => {
     return resolveWorkspaceResourceTabIcons(
       visibleWorkspaceTabsForState({
@@ -2827,7 +2937,7 @@ function App(): React.JSX.Element {
   const isActiveConversationVisible =
     Boolean(activeSessionPath) &&
     ((activeView === 'chat' && activeWorkspaceTab?.kind === 'session') ||
-      (activeView === 'analysis' && isSidebarOpen && workspaceSidebarMode === 'conversations'))
+      isConversationDockedInSidebar)
   useLayoutEffect(() => {
     activeConversationVisibleRef.current = isActiveConversationVisible
   }, [isActiveConversationVisible])
@@ -3263,10 +3373,11 @@ function App(): React.JSX.Element {
   )
   const onOpenSessionFromSidebar = useCallback(
     async (path: string): Promise<void> => {
+      setIsConversationDocked(false)
       await onSelectSession(path)
       navigateToView('chat')
     },
-    [navigateToView, onSelectSession]
+    [navigateToView, onSelectSession, setIsConversationDocked]
   )
 
   const [pendingNotebookTab, setPendingNotebookTab] = useState<{
@@ -3536,6 +3647,7 @@ function App(): React.JSX.Element {
     (tab: WorkspaceTab): void => {
       if (tab.kind === 'session') {
         acknowledgeVisibleActiveConversation()
+        setIsConversationDocked(false)
       }
       chatScrollPositionStore.delete(tab.key)
       tabViewStateStore.deleteScope(tab.key)
@@ -3559,6 +3671,7 @@ function App(): React.JSX.Element {
       acknowledgeVisibleActiveConversation,
       chatScrollPositionStore,
       closeWorkspaceTabRaw,
+      setIsConversationDocked,
       tabViewStateStore
     ]
   )
@@ -3876,9 +3989,6 @@ function App(): React.JSX.Element {
 
   const onSelectWorkspaceSidebarMode = useCallback(
     (mode: WorkspaceSidebarMode): void => {
-      if (mode === 'projects' || mode === 'conversations') {
-        projectSidebarSelectionRequestRef.current += 1
-      }
       setWorkspaceSidebarMode(mode)
       if (workspaceSidebarMode === mode) {
         setIsSidebarOpen((value) => !value)
@@ -3906,11 +4016,25 @@ function App(): React.JSX.Element {
     ]
   )
 
-  const onRestoreConversationToMain = useCallback((): void => {
-    onSelectWorkspaceTab(currentSessionTab)
-    setWorkspaceSidebarMode('files')
+  const onShowConversationListInSidebar = useCallback((): void => {
+    setIsConversationDocked(false)
+    setWorkspaceSidebarMode('conversations')
     setIsSidebarOpen(true)
-  }, [currentSessionTab, onSelectWorkspaceTab, setIsSidebarOpen, setWorkspaceSidebarMode])
+  }, [setIsConversationDocked, setIsSidebarOpen, setWorkspaceSidebarMode])
+
+  const onRestoreConversationToMain = useCallback((): void => {
+    setIsConversationDocked(false)
+    onSelectWorkspaceTab(currentSessionTab)
+    setWorkspaceSidebarMode(workspaceFilesRootPath ? 'files' : 'conversations')
+    setIsSidebarOpen(true)
+  }, [
+    currentSessionTab,
+    onSelectWorkspaceTab,
+    setIsConversationDocked,
+    setIsSidebarOpen,
+    setWorkspaceSidebarMode,
+    workspaceFilesRootPath
+  ])
 
   const onNewChatFromSidebar = useCallback(async (): Promise<void> => {
     openHomeForNewConversation(null)
@@ -4143,7 +4267,10 @@ function App(): React.JSX.Element {
       sessionGeneration: activeSessionGeneration
     })
   }
-  const activeChatView = (
+  const needsActiveChatView =
+    isConversationDockedInSidebar ||
+    (activeView === 'chat' && !showHomeWorkspace && !showProjectSessionPlaceholder)
+  const activeChatView = needsActiveChatView ? (
     <RemoteProjectFileContext.Provider value={remoteProjectFileContext}>
       <Box
         sx={{
@@ -4351,11 +4478,7 @@ function App(): React.JSX.Element {
                 : undefined
             }
             compactComposerControls={activeView === 'analysis'}
-            placement={
-              activeView === 'analysis' && workspaceSidebarMode === 'conversations'
-                ? 'sidebar'
-                : 'tab'
-            }
+            placement={isConversationDockedInSidebar ? 'sidebar' : 'tab'}
             cwd={activeDisplayCwd}
             loadPlanRun={
               activePhiSessionId
@@ -4385,7 +4508,7 @@ function App(): React.JSX.Element {
         </Suspense>
       </Box>
     </RemoteProjectFileContext.Provider>
-  )
+  ) : null
 
   const chatWorkspaceContent = (
     <>
@@ -4745,6 +4868,7 @@ function App(): React.JSX.Element {
           remoteConnection={activeRemoteConnection}
           onRetryRemoteConnection={onRetryRemoteConnection}
           onOpenRemoteSettings={() => openSettings('remote')}
+          onShowConversationList={onShowConversationListInSidebar}
           onRestoreConversationToMain={onRestoreConversationToMain}
           activeWorkspacePath={activeWorkspaceSidePanelPath}
           workspaceFileTreeRevision={workspaceSidePanelTreeRevision}
@@ -4847,8 +4971,8 @@ function App(): React.JSX.Element {
           getSessionRuntimeState={getSessionRuntimeState}
           isSidebarOpen={isSidebarOpen}
           sidebarWidth={sidebarWidth}
-          activeView={activeView}
-          activeChatView={activeView === 'analysis' ? activeChatView : null}
+          isConversationDocked={isConversationDockedInSidebar}
+          activeChatView={isConversationDockedInSidebar ? activeChatView : null}
           onStartSidebarResize={onStartSidebarResize}
           workspaceSidebarMode={workspaceSidebarMode}
         />

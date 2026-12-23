@@ -125,7 +125,6 @@ function harness(): {
     }
   )
   const create = callback<ReturnType<typeof harness>['create']>('createChatSession', {
-    projectSidebarSelectionRequestRef: { current: 0 },
     sessionRequestRef: { current: 0 },
     setIsSessionChanging: (value: boolean) => {
       state.changing = value

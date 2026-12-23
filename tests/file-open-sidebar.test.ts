@@ -66,19 +66,21 @@ for (const open of [false, true]) {
     test(`opening a file in tab layout preserves ${open ? 'expanded' : 'collapsed'} ${mode} sidebar`, () => {
       const state = {
         open,
+        docked: false,
         mode: mode as WorkspaceSidebarMode,
         view: 'chat',
         activePath: '',
         tab: null as { path: string } | null,
         loaded: ''
       }
-      const selectRef = { current: 7 }
       const invoke = runInNewContext(
         `${callbacks}\n({ applyFileOpenConversationLayout, previewFilePath })`,
         {
           fileOpenConversationLayout: 'tab',
           sidebarStateForFileOpenConversationLayout,
-          projectSidebarSelectionRequestRef: selectRef,
+          setIsConversationDocked: (next: boolean) => {
+            state.docked = next
+          },
           setIsSidebarOpen: (next: boolean) => {
             state.open = next
           },
@@ -113,8 +115,8 @@ for (const open of [false, true]) {
         '/project/sample_qc.tsv'
       )
       assert.equal(state.open, open)
+      assert.equal(state.docked, false)
       assert.equal(state.mode, mode)
-      assert.equal(selectRef.current, 7)
       assert.equal(state.view, 'analysis')
       assert.equal(state.activePath, 'file:/project/sample_qc.tsv')
       assert.equal(state.tab?.path, '/project/sample_qc.tsv')
@@ -143,13 +145,15 @@ test('the preview hook does not reopen the sidebar after an explicit conversatio
 })
 
 test('the explicit side-by-side conversation preference still opens its requested companion', () => {
-  const state = { open: false, mode: 'files' as WorkspaceSidebarMode }
+  const state = { open: false, docked: false, mode: 'files' as WorkspaceSidebarMode }
   const invoke = runInNewContext(
     `${callback(app, 'applyFileOpenConversationLayout')}\napplyFileOpenConversationLayout`,
     {
       fileOpenConversationLayout: 'sidebar',
       sidebarStateForFileOpenConversationLayout,
-      projectSidebarSelectionRequestRef: { current: 0 },
+      setIsConversationDocked: (docked: boolean) => {
+        state.docked = docked
+      },
       setIsSidebarOpen: (open: boolean) => {
         state.open = open
       },
@@ -159,7 +163,7 @@ test('the explicit side-by-side conversation preference still opens its requeste
     }
   ) as () => void
   invoke()
-  assert.deepEqual(state, { open: true, mode: 'conversations' })
+  assert.deepEqual(state, { open: true, docked: true, mode: 'conversations' })
 })
 
 test('opening a notebook in tab layout keeps the selected sidebar folded', () => {
@@ -169,7 +173,7 @@ test('opening a notebook in tab layout keeps the selected sidebar folded', () =>
     {
       fileOpenConversationLayout: 'tab',
       sidebarStateForFileOpenConversationLayout,
-      projectSidebarSelectionRequestRef: { current: 0 },
+      setIsConversationDocked: () => undefined,
       setIsSidebarOpen: (open: boolean) => {
         state.open = open
       },

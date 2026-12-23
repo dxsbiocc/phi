@@ -306,7 +306,7 @@ test('session rows bind suggestions to their own path while preserving manual sa
   assert.match(source, /onSave=\{commitRename\}/)
   assert.match(source, /onClick=\{\(\) => openRename\(true\)\}/)
   assert.match(source, /autoGenerateOnOpen=\{generateTitleOnOpen\}/)
-  assert.match(sidebar, /onRenameSession=\{\(path, name\) => onRenameSession\(path, name\)\}/)
+  assert.match(sidebar, /onRenameSession=\{onRenameSession\}/)
   assert.match(source, /generateTitleDisabledReason=\{[\s\S]*exportDisabled/)
 })
 

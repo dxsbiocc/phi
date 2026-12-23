@@ -3,8 +3,8 @@ import { useUiLanguage } from './lib/i18n'
 import type { FileTreeActions } from './features/file-preview/lib/fileTreeActions'
 import type { FileDownloadState } from './features/file-preview/lib/filePreviewState'
 import {
-  memo,
   Suspense,
+  useCallback,
   type Dispatch,
   type MouseEvent,
   type ReactNode,
@@ -12,7 +12,9 @@ import {
 } from 'react'
 import type { ProjectExpansionOverrides } from './lib/projectSidebar'
 import type { ProjectSidebarScrollTarget } from './lib/app-shell/useWorkspaceSidebar'
-import { Box, Typography } from '@mui/material'
+import { Box, IconButton, Tooltip, Typography } from '@mui/material'
+import { alpha } from '@mui/material/styles'
+import { GoChevronLeft } from 'react-icons/go'
 import SessionSidebar from './components/SessionSidebar'
 import {
   McpSidebar,
@@ -27,7 +29,6 @@ import type { SnackbarSeverity } from './components/AppSnackbarCard'
 import { RemoteConnectionNotice } from './features/project/components/RemoteConnectionNotice'
 import { RetainedCatalogSidebars } from './components/RetainedCatalogSidebars'
 import { CompanionChatToggle } from './features/chat/components/CompanionChatToggle'
-import type { AppView } from './App'
 import type { WorkspaceSidebarMode } from './lib/workspaceSidebar'
 import type {
   WrapperCompositionCatalogItem,
@@ -53,8 +54,9 @@ const isMac = typeof window !== 'undefined' && window.platform === 'darwin'
 export type AppWorkspaceSidebarProps = {
   isSidebarOpen: boolean
   sidebarWidth: number
-  activeView: AppView
+  isConversationDocked: boolean
   activeChatView: ReactNode
+  onShowConversationList: () => void
   onRestoreConversationToMain: () => void
   onStartSidebarResize: (event: MouseEvent<HTMLDivElement>) => void
   activeWorkspaceIsProject: boolean
@@ -160,11 +162,12 @@ export type AppWorkspaceSidebarProps = {
   ) => SessionRuntimeState | null
 }
 
-function AppWorkspaceSidebarImpl({
+export default function AppWorkspaceSidebar({
   isSidebarOpen,
   sidebarWidth,
-  activeView,
+  isConversationDocked,
   activeChatView,
+  onShowConversationList,
   onRestoreConversationToMain,
   onStartSidebarResize,
   activeWorkspaceIsProject,
@@ -255,12 +258,12 @@ function AppWorkspaceSidebarImpl({
   getSessionRuntimeState
 }: AppWorkspaceSidebarProps): React.JSX.Element | null {
   useUiLanguage()
+  const handleNewProject = useCallback((): void => {
+    setIsNewProjectDialogOpen(true)
+  }, [setIsNewProjectDialogOpen])
 
-  const sidebarContent = (
-    mode: WorkspaceSidebarMode = workspaceSidebarMode,
-    visible = true
-  ): ReactNode =>
-    activeView === 'analysis' && mode === 'conversations' ? (
+  const sidebarContent = (mode: WorkspaceSidebarMode, visible: boolean): ReactNode =>
+    isConversationDocked && mode === 'conversations' ? (
       <Box
         data-phi-analysis-sidebar="true"
         sx={{
@@ -298,20 +301,48 @@ function AppWorkspaceSidebarImpl({
               color: 'text.primary'
             }}
           >
-            <Typography
-              variant="subtitle1"
-              title={activeWorkspaceTitle}
-              sx={{
-                minWidth: 0,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                fontWeight: 700,
-                lineHeight: 1.35
-              }}
-            >
-              {activeWorkspaceTitle}
-            </Typography>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0, flex: 1 }}>
+              <Tooltip title={navigationCopy.recentConversations} enterDelay={400}>
+                <IconButton
+                  data-phi-show-conversation-list="true"
+                  size="small"
+                  aria-label={navigationCopy.recentConversations}
+                  onClick={(event) => {
+                    if (event.detail > 0) event.currentTarget.blur()
+                    onShowConversationList()
+                  }}
+                  sx={{
+                    width: 28,
+                    height: 28,
+                    flexShrink: 0,
+                    borderRadius: 1.5,
+                    color: 'text.secondary',
+                    bgcolor: 'transparent',
+                    WebkitAppRegion: 'no-drag',
+                    '&:hover': {
+                      bgcolor: (theme) => alpha(theme.palette.primary.main, 0.1),
+                      color: 'primary.main'
+                    }
+                  }}
+                >
+                  <GoChevronLeft aria-hidden focusable="false" size={18} />
+                </IconButton>
+              </Tooltip>
+              <Typography
+                variant="subtitle1"
+                title={activeWorkspaceTitle}
+                sx={{
+                  minWidth: 0,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  fontWeight: 700,
+                  lineHeight: 1.35
+                }}
+              >
+                {activeWorkspaceTitle}
+              </Typography>
+            </Box>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexShrink: 0 }}>
               <Box
                 component="span"
@@ -320,9 +351,9 @@ function AppWorkspaceSidebarImpl({
                 }
                 title={activeWorkspaceScopeLabel}
                 sx={{
-                  flexShrink: 0,
-                  maxWidth: 132,
-                  minWidth: 52,
+                  flexShrink: 1,
+                  maxWidth: 92,
+                  minWidth: 0,
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
@@ -504,24 +535,14 @@ function AppWorkspaceSidebarImpl({
         onChangeProjectExpansionOverrides={onChangeProjectExpansionOverrides}
         scrollToProjectTarget={scrollToProjectTarget}
         onProjectScrolled={onProjectScrolled}
-        onNewChat={() => {
-          void onNewChat()
-        }}
-        onNewProject={() => setIsNewProjectDialogOpen(true)}
-        onSelectSession={(path) => {
-          void onSelectSession(path)
-        }}
-        onRenameSession={(path, name) => onRenameSession(path, name)}
-        onDeleteSession={(path, confirmed) => {
-          void onDeleteSession(path, confirmed)
-        }}
+        onNewChat={onNewChat}
+        onNewProject={handleNewProject}
+        onSelectSession={onSelectSession}
+        onRenameSession={onRenameSession}
+        onDeleteSession={onDeleteSession}
         onExportSession={onExportSession}
-        onStartProjectChat={(project) => {
-          void onStartProjectChat(project)
-        }}
-        onDeleteProject={(project) => {
-          void onDeleteProjectEntry(project)
-        }}
+        onStartProjectChat={onStartProjectChat}
+        onDeleteProject={onDeleteProjectEntry}
         onReorderProjects={onReorderProjects}
         onRefreshProjects={onRefreshProjects}
         onFetchProjectSessions={onFetchProjectSessions}
@@ -589,7 +610,3 @@ function AppWorkspaceSidebarImpl({
     </>
   )
 }
-
-const AppWorkspaceSidebar = memo(AppWorkspaceSidebarImpl)
-
-export default AppWorkspaceSidebar

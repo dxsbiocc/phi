@@ -1,7 +1,7 @@
 import { getPhiEngine } from '../engine/in-process-engine'
 import { hasRoutedPhiOwner } from '../engine/session-routing-engine'
 import { getPhiAgentDir } from '../runtime-paths'
-import { existsSync, mkdirSync, rmSync, unlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, unlinkSync } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import {
   createRuntimeSessionManager,
@@ -30,6 +30,7 @@ import { excludesManifestLocalJournalPath } from './manifest-file'
 import { assertLocalRuntimeAccess, type RuntimeRecoveryDiagnostic } from './runtime-reference'
 import { isLegacyRemoteSession } from './legacy-remote-session'
 import { phiOnlySessionPath, phiSessionIdFromPath } from './session-path'
+import { moveToTrashAndScheduleDelete } from './session-trash'
 
 export { isPhiOnlySessionPath, phiOnlySessionPath, phiSessionIdFromPath } from './session-path'
 
@@ -345,7 +346,9 @@ function deleteUncommittedKernelFork(path: string): boolean {
   ) {
     return false
   }
-  rmSync(join(kernelSessionsRoot, kernelParts[0]), { recursive: true, force: true })
+  moveToTrashAndScheduleDelete(join(kernelSessionsRoot, kernelParts[0]), {
+    label: `kernel-fork-${kernelParts[0]}`
+  })
   return true
 }
 
@@ -370,6 +373,14 @@ export function createSessionManager(cwd: string, path?: string): RuntimeSession
     : createRuntimeSessionManager(cwd)
 }
 
+function unlinkIfPresent(filePath: string): void {
+  try {
+    unlinkSync(filePath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error
+  }
+}
+
 export function deleteSession(path: string): void {
   // Deletion removes the local kernel's own history below.
   assertLocalSessionOperation(path, { allowLocalKernel: true })
@@ -377,18 +388,18 @@ export function deleteSession(path: string): void {
   if (phiSessionId) {
     const manifest = findPhiSessionById(phiSessionId)
     if (manifest) assertLocalRuntimeAccess(manifest, { allowLocalKernel: true })
-    if (manifest?.runtimeSessionPath && existsSync(manifest.runtimeSessionPath)) {
-      unlinkSync(manifest.runtimeSessionPath)
+    if (manifest?.runtimeSessionPath) {
+      unlinkIfPresent(manifest.runtimeSessionPath)
     }
     // Current local kernel history belongs to the current agent directory. The recorded
     // agentDir may be stale after a moved data directory and must never be deleted.
     if (manifest?.kernelRuntimeRef?.host.kind === 'local') {
       const kernelSessionId = manifest.kernelRuntimeRef.kernelSessionId
       if (/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(kernelSessionId)) {
-        rmSync(join(getPhiAgentDir(), 'phi-kernel', 'sessions', kernelSessionId), {
-          recursive: true,
-          force: true
-        })
+        moveToTrashAndScheduleDelete(
+          join(getPhiAgentDir(), 'phi-kernel', 'sessions', kernelSessionId),
+          { label: `kernel-${kernelSessionId}` }
+        )
       }
     }
     remoteWorkspaceHosts.releaseSession(phiSessionId)
@@ -396,9 +407,7 @@ export function deleteSession(path: string): void {
     return
   }
   if (deleteUncommittedKernelFork(path)) return
-  if (existsSync(path)) {
-    unlinkSync(path)
-  }
+  unlinkIfPresent(path)
 }
 
 export async function renameSession(path: string, name: string): Promise<void> {
