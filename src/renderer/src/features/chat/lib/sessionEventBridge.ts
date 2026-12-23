@@ -337,16 +337,18 @@ function resolveCanonicalEventStateKey(
 export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEventSummary): void {
   const state = deps.store.getState()
   const activeSessionIdentity = activeSessionIdentityFrom(state)
-  const targetProjectIds = resolveProjectIdsForSession(
-    {
-      phiSessionId: event.phiSessionId,
-      sessionPath: event.sessionPath,
-      cwd: event.cwd
-    },
-    deps.projectsRef.current
-  )
+  let resolvedProjectIds: string[] | undefined
+  const getTargetProjectIds = (): string[] =>
+    (resolvedProjectIds ??= resolveProjectIdsForSession(
+      {
+        phiSessionId: event.phiSessionId,
+        sessionPath: event.sessionPath,
+        cwd: event.cwd
+      },
+      deps.projectsRef.current
+    ))
   if (shouldRefreshSessionSummary(event, activeSessionIdentity)) {
-    state.scheduleSessionRefresh(targetProjectIds)
+    state.scheduleSessionRefresh(getTargetProjectIds())
   }
 
   const materializesActiveFreshSession = agentEventMaterializesActiveFreshSession(
@@ -398,7 +400,7 @@ export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEvent
     state.setActiveSessionRuntimeState(nextRuntimeState)
   }
   if (runtimeStateChanged && event.type !== 'run_queue_updated') {
-    bumpProjectRefresh(state, targetProjectIds)
+    bumpProjectRefresh(state, getTargetProjectIds())
   }
   if (shouldRefreshProjectGitStatusForAgentEvent(event, deps.projectsRef.current)) {
     void deps.refreshProjects()

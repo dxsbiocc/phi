@@ -32,6 +32,14 @@ const AGENT_JOB_EVENT_TYPES = new Set([
   'plan_run_updated',
   'plan_run_finished'
 ])
+const RELEVANT_BACKGROUND_JOB_EVENT_TYPES = new Set([
+  ...AGENT_JOB_EVENT_TYPES,
+  'agent_execution_step',
+  'shell_job_started',
+  'shell_job_finished',
+  'tool_execution_end',
+  'agent_end'
+])
 
 type JobLists = { active: UnifiedBackgroundJob[]; recent: UnifiedBackgroundJob[] }
 export type BackgroundJobsSnapshot = {
@@ -117,6 +125,7 @@ export class BackgroundJobsStore {
   private pendingHistory: string | null = null
   private state: BackgroundJobsSnapshot
   private readonly listeners = new Set<() => void>()
+  private readonly dataListeners = new Set<() => void>()
   private references = 0
   private timer: ReturnType<typeof globalThis.setInterval> | undefined
   private unsubscribeTick: (() => void) | undefined
@@ -193,8 +202,24 @@ export class BackgroundJobsStore {
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
     const release = this.retain()
+    this.syncTickSubscription()
     return () => {
       this.listeners.delete(listener)
+      release()
+      this.syncTickSubscription()
+    }
+  }
+
+  /**
+   * Subscribes only to structural job data/status changes, never 1Hz wall-clock
+   * elapsed-time ticks. Keeps toolbar badges, tabs, and sidebars idle while the
+   * Background Jobs panel is closed or ticking.
+   */
+  subscribeData = (listener: () => void): (() => void) => {
+    this.dataListeners.add(listener)
+    const release = this.retain()
+    return () => {
+      this.dataListeners.delete(listener)
       release()
     }
   }
@@ -471,13 +496,13 @@ export class BackgroundJobsStore {
   }
 
   private syncTickSubscription(): void {
-    const shouldTick = this.references > 0 && this.state.jobs.active.length > 0
+    const shouldTick = this.listeners.size > 0 && this.state.jobs.active.length > 0
     if (shouldTick && !this.unsubscribeTick) {
       this.unsubscribeTick = this.ticker.subscribe(
         (nowMs) => {
-          if (this.references <= 0 || this.state.jobs.active.length === 0) return
+          if (this.listeners.size === 0 || this.state.jobs.active.length === 0) return
           this.state = { ...this.state, nowMs }
-          this.emit()
+          this.emitTick()
         },
         { syncImmediately: false }
       )
@@ -544,8 +569,13 @@ export class BackgroundJobsStore {
       })
   }
 
+  private emitTick(): void {
+    for (const listener of this.listeners) listener()
+  }
+
   private emit(): void {
     for (const listener of this.listeners) listener()
+    for (const listener of this.dataListeners) listener()
   }
 
   private isAgentJobEvent(event: AgentEventSummary): boolean {
@@ -585,6 +615,7 @@ export class BackgroundJobsStore {
   }
 
   private handleAgentEvent(event: AgentEventSummary): void {
+    if (!RELEVANT_BACKGROUND_JOB_EVENT_TYPES.has(event.type)) return
     const nextPlanRuns = applyPlanRunEventToActiveMap(this.state.activePlanRuns, event)
     if (nextPlanRuns !== this.state.activePlanRuns) {
       this.state = { ...this.state, activePlanRuns: nextPlanRuns }

@@ -22,7 +22,7 @@ type SortableSessionRowProps = ComponentProps<typeof SessionRow> & {
   deleteArmed?: boolean
 }
 
-export function SortableSessionRow({
+export const SortableSessionRow = memo(function SortableSessionRow({
   sortId,
   dragDisabled = false,
   deleteArmed = false,
@@ -71,14 +71,14 @@ export function SortableSessionRow({
       <SessionRow {...rowProps} dragHandleProps={dragHandleProps} suppressHover={isDragging} />
     </div>
   )
-}
+})
 
 type SortableProjectRowProps = ComponentProps<typeof ProjectRow> & {
   dragDisabled?: boolean
   deleteArmed?: boolean
 }
 
-export function SortableProjectRow({
+export const SortableProjectRow = memo(function SortableProjectRow({
   dragDisabled = false,
   deleteArmed = false,
   ...rowProps
@@ -122,7 +122,7 @@ export function SortableProjectRow({
       <ProjectRow {...rowProps} dragHandleProps={dragHandleProps} suppressHover={isDragging} />
     </div>
   )
-}
+})
 
 const DRAG_OVERLAY_STYLE: CSSProperties = {
   willChange: 'transform',

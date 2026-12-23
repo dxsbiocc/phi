@@ -56,7 +56,7 @@ function currentJupyterStartupOverview(): JupyterStartupOverview {
 export function useJupyterStartupOverview(): JupyterStartupOverview {
   const store = jobsStore()
   return useSyncExternalStore(
-    store.subscribe,
+    store.subscribeData,
     currentJupyterStartupOverview,
     () => jupyterStartupOverview
   )
@@ -101,7 +101,7 @@ function currentActivePluginInstalls(): ReadonlyMap<string, PluginInstallJob> {
 export function useActivePluginInstalls(): ReadonlyMap<string, PluginInstallJob> {
   const store = jobsStore()
   return useSyncExternalStore(
-    store.subscribe,
+    store.subscribeData,
     currentActivePluginInstalls,
     () => EMPTY_PLUGIN_INSTALLS
   )
@@ -190,7 +190,7 @@ export function clearCompletedBackgroundJobs(): void {
 export function useHasClearableBackgroundJobs(): boolean {
   const store = jobsStore()
   return useSyncExternalStore(
-    store.subscribe,
+    store.subscribeData,
     () => {
       const snapshot = store.getSnapshot()
       return snapshot.loaded && snapshot.jobs.recent.length > 0
@@ -203,7 +203,7 @@ export function useHasClearableBackgroundJobs(): boolean {
 export function useBackgroundWrapperRuns(): BackgroundJobsData['wrapperRuns'] {
   const store = jobsStore()
   const getRuns = (): BackgroundJobsData['wrapperRuns'] => store.getSnapshot().data.wrapperRuns
-  return useSyncExternalStore(store.subscribe, getRuns, getRuns)
+  return useSyncExternalStore(store.subscribeData, getRuns, getRuns)
 }
 
 export function refreshBackgroundWrapperRuns(force = true): Promise<void> {
@@ -257,7 +257,7 @@ export function useSessionBackgroundActivity(
 ): ReadonlyMap<string, SessionBackgroundActivity> {
   const store = jobsStore()
   return useSyncExternalStore(
-    enabled ? store.subscribe : noopSubscribe,
+    enabled ? store.subscribeData : noopSubscribe,
     enabled ? currentSessionBackgroundActivity : getEmptySessionBackgroundActivity,
     getEmptySessionBackgroundActivity
   )
@@ -281,7 +281,7 @@ export function useSessionHasBackgroundActivity(
     () => getSessionHasBackgroundActivity({ phiSessionId, path }),
     [phiSessionId, path]
   )
-  return useSyncExternalStore(store.subscribe, getSnapshot, () => false)
+  return useSyncExternalStore(store.subscribeData, getSnapshot, () => false)
 }
 
 let lastCountJobs: BackgroundJobsSnapshot['jobs'] | undefined
@@ -298,7 +298,7 @@ function currentActiveBackgroundJobCount(): number {
 /** Subscribe the toolbar only to count changes, rather than every polling timestamp. */
 export function useActiveBackgroundJobCount(): number {
   const store = jobsStore()
-  return useSyncExternalStore(store.subscribe, currentActiveBackgroundJobCount, () => 0)
+  return useSyncExternalStore(store.subscribeData, currentActiveBackgroundJobCount, () => 0)
 }
 
 // Notifications need membership/state changes, not elapsed-time wall-clock ticks.
@@ -314,7 +314,7 @@ function currentBackgroundJobArrivalsData(): Pick<BackgroundJobsSnapshot, 'loade
 export function useBackgroundJobArrivalsData(): Pick<BackgroundJobsSnapshot, 'loaded' | 'jobs'> {
   const store = jobsStore()
   return useSyncExternalStore(
-    store.subscribe,
+    store.subscribeData,
     currentBackgroundJobArrivalsData,
     currentBackgroundJobArrivalsData
   )
@@ -328,7 +328,7 @@ export function useOlderKernelWaitJob(
     if (!sessionId) return undefined
     return store.getSnapshot().data.olderKernelWaitJobs.find((item) => item.sessionId === sessionId)
   }, [store, sessionId])
-  return useSyncExternalStore(store.subscribe, getJob, getJob)
+  return useSyncExternalStore(store.subscribeData, getJob, getJob)
 }
 
 export function useBackgroundJobsData(): BackgroundJobsSnapshot & {

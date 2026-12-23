@@ -492,3 +492,66 @@ test('all live elapsed timers in renderer use shared useWallClockNow instead of 
     'SessionSidebar should delegate 1Hz live elapsed ticks to hovered SessionRow tooltips instead of re-rendering the entire sidebar every second'
   )
 })
+
+test('BackgroundJobsStore.subscribeData stays idle on 1Hz ticks and starts no ticker until a clock-aware subscriber attaches', async () => {
+  const startedAt = '2026-12-03T10:00:00.000Z'
+  const harness = createFakeTimerHarness(Date.parse(startedAt) + 100)
+  const activeAgents: BackgroundAgentJob[] = [
+    {
+      agentSessionId: 'runtime-1',
+      agentRunId: 'agent-1',
+      sessionId: 'session-1',
+      sessionPath: 'phi-session:session-1',
+      sessionTitle: 'Background job',
+      agentName: 'Wrapper',
+      task: 'Run job',
+      state: 'running',
+      background: true,
+      startedAt
+    }
+  ]
+  const fakeApi = {
+    readBackgroundJobHistory: async () => null,
+    writeBackgroundJobHistory: async () => undefined,
+    listAgentJobs: async () => activeAgents,
+    listShellJobs: async () => [],
+    listWrapperRuns: async () => []
+  } as unknown as Window['api']
+
+  const store = new BackgroundJobsStore({
+    ticker: harness.ticker,
+    getApi: () => fakeApi,
+    setInterval: () => 1 as unknown as ReturnType<typeof globalThis.setInterval>,
+    clearInterval: () => undefined
+  })
+
+  let dataNotifications = 0
+  const unsubData = store.subscribeData(() => {
+    dataNotifications += 1
+  })
+  await new Promise((resolvePromise) => setImmediate(resolvePromise))
+
+  assert.equal(store.getSnapshot().jobs.active.length, 1)
+  assert.equal(harness.ticker.subscriberCount(), 0, 'data-only subscribers must not arm 1Hz ticker')
+  assert.equal(harness.activeTimerCount(), 0)
+
+  const notificationsBeforeTick = dataNotifications
+  let clockNotifications = 0
+  const unsubClock = store.subscribe(() => {
+    clockNotifications += 1
+  })
+  assert.equal(harness.ticker.subscriberCount(), 1, 'clock-aware subscriber arms 1Hz ticker')
+
+  harness.advanceToNextTimer()
+  harness.advanceToNextTimer()
+  assert.equal(clockNotifications, 2)
+  assert.equal(
+    dataNotifications,
+    notificationsBeforeTick,
+    '1Hz wall-clock ticks must not wake data-only subscribers'
+  )
+
+  unsubClock()
+  assert.equal(harness.ticker.subscriberCount(), 0, 'closing panel stops 1Hz ticker immediately')
+  unsubData()
+})
