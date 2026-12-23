@@ -1106,10 +1106,15 @@ async function harness(
             this.runs.delete(input.sessionId)
             const recordedFailure = input.getRecordedFailure?.()
             if (recordedFailure) {
+              const failureMessage =
+                typeof recordedFailure === 'string' ? recordedFailure : recordedFailure.message
+              const failureDetail =
+                typeof recordedFailure === 'string' ? undefined : recordedFailure.providerError
               const event = {
                 type: 'run_failed',
                 runId: input.runId,
-                errorMessage: recordedFailure
+                errorMessage: failureMessage,
+                ...(failureDetail ? { providerError: failureDetail } : {})
               }
               appendedSessionEvents.push({ sessionId: input.sessionId, event })
               runnerEvents.push({
@@ -4381,6 +4386,21 @@ async function harness(
     './agent/wrappers/remote-ssh-session': {
       connectRemoteSshSession: async () => ({ close: async () => undefined })
     },
+    './agent/remote-runtime/remote-managed-environments': {
+      listRemoteManagedEnvironments: async () => ({
+        hostId: 'fixture',
+        runtimeRoot: '~/.phi/runtime',
+        environments: [],
+        cacheBytes: 0,
+        inspectedAt: new Date(0).toISOString()
+      }),
+      removeRemoteManagedEnvironment: async (_hostId: string, envId: string) => ({
+        envId,
+        removed: true,
+        bytesFreed: 0
+      }),
+      trimRemoteManagedEnvironmentCache: async () => ({ bytesFreed: 0 })
+    },
     './agent/remote-workspace-boundary': {
       remoteBashApprovalScope: (hostAlias: string, cwd: string) =>
         `SSH ${hostAlias} · cwd ${cwd}；Shell 命令可访问项目目录之外，当前路径检查不是命令沙箱。`,
@@ -5140,7 +5160,9 @@ async function harness(
     '../shared/sharedReferenceTypes',
     '../shared/inputFileReferences',
     '../shared/uiLanguage',
-    './agent/persona-prompt'
+    '../shared/providerErrors',
+    './agent/persona-prompt',
+    './agent/session/compaction-and-retry-event-persistence'
   ])
   const mockProcess = {
     platform: process.platform,
@@ -8044,6 +8066,9 @@ const expectedStartupRegistrationOrder = [
   'remote:saveHostAvailability',
   'remote:installNextflow',
   'remote:discoverTools',
+  'remote:listManagedEnvironments',
+  'remote:removeManagedEnvironment',
+  'remote:trimManagedEnvironmentCache',
   'projects:updateRemoteConnection',
   'projects:updateRemoteDefaults',
   'projects:sessions',

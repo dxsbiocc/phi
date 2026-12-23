@@ -12,6 +12,7 @@ import { runInNewContext } from 'node:vm'
 import * as jsxRuntime from 'react/jsx-runtime'
 import ts from 'typescript'
 import { errorMessage } from '../src/shared/errorCodes'
+import * as userFacingError from '../src/renderer/src/lib/userFacingError'
 import type { ProjectMemorySnapshot } from '../src/shared/projectMemoryTypes'
 import type { Project } from '../src/renderer/src/lib/projectTypes'
 import { memoryUi } from '../src/renderer/src/features/memory/lib/memoryUi'
@@ -148,6 +149,7 @@ function harness(overrides: Partial<Api> = {}): {
     exports: module.exports,
     require(specifier: string): unknown {
       if (specifier.endsWith('/shared/errorCodes')) return { errorMessage }
+      if (specifier.endsWith('/userFacingError')) return userFacingError
       if (specifier.endsWith('/appSnackbar')) {
         return {
           showAppSnackbar: (message: string, severity = 'error') => {

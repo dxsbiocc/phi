@@ -5,10 +5,15 @@ import test from 'node:test'
 
 import { RemoteEnvironmentService } from '../src/main/agent/remote-runtime/environment-service'
 import { RemoteSkillService } from '../src/main/agent/remote-runtime/skill-service'
-import { createRemoteRuntimeFixture, writeTestSkill } from './helpers/remoteRuntimeFixture'
+import {
+  createRemoteRuntimeFixture,
+  installFakeMicromamba,
+  writeTestSkill
+} from './helpers/remoteRuntimeFixture'
 
-test('remote skills reject package-local environments with an actionable alternative', async () => {
+test('remote skills accept package-local ./environment.yml and provision it on the remote host', async () => {
   const fixture = createRemoteRuntimeFixture()
+  installFakeMicromamba(fixture)
   try {
     const skill = writeTestSkill(fixture)
     const markdown = readFileSync(skill.filePath, 'utf8').replace(
@@ -29,18 +34,19 @@ test('remote skills reject package-local environments with an actionable alterna
     })
 
     const listed = await service.scriptTools()
-    assert.deepEqual(listed.tools, [])
-    assert.match(listed.problems.join('\n'), /phi:.*prebuild.*No local fallback/u)
-    await assert.rejects(
-      service.run({
-        requestId: 'local-environment-skill',
-        runtimeSessionId: 'runtime-1',
-        skill: skill.name,
-        script: 'run.sh',
-        args: []
-      }),
-      /phi:.*prebuild.*No local fallback/u
+    assert.deepEqual(listed.problems, [])
+    assert.deepEqual(
+      listed.tools.map((tool) => tool.name),
+      ['remotedemo_json', 'remotedemo_write']
     )
+    const result = await service.run({
+      requestId: 'local-environment-skill',
+      runtimeSessionId: 'runtime-1',
+      skill: skill.name,
+      script: 'run.sh',
+      args: []
+    })
+    assert.equal(result.exitCode, 0)
   } finally {
     fixture.cleanup()
   }
