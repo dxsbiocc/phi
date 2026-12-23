@@ -95,7 +95,10 @@ export async function getContext(agentDirParam?: unknown): Promise<RuntimeContex
       agentDir
     )
     return { agentDir, auth, authStorage, modelRegistry }
-  })()
+  })().catch((error) => {
+    if (contexts.get(key) === promise) contexts.delete(key)
+    throw error
+  })
   contexts.set(key, promise)
   return promise
 }
