@@ -2,7 +2,6 @@ import { filePreviewCopy } from '../lib/filePreviewUiCopy'
 import { showAppSnackbar } from '../../../lib/appSnackbar'
 import { formatUserFacingError } from '../../../lib/userFacingError'
 import {
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -34,8 +33,6 @@ export type FileTreeActionDialog = {
 
 type FileTreeActionController = {
   targetPath: string | null
-  isMenuOpen: boolean
-  isDialogOpen: boolean
   onContextMenu: (entry: FileTreeEntry, event: MouseEvent<HTMLElement>) => void
   onKeyDown: (entry: FileTreeEntry, event: KeyboardEvent<HTMLElement>) => void
   onDownload: (entry: FileTreeEntry) => void
@@ -54,26 +51,6 @@ export function contextMenuAnchorPosition(
     return elementMenuAnchorPosition(event.currentTarget)
   }
   return { left: event.clientX, top: event.clientY }
-}
-
-export function useFileTreeOverlayCallbacks(
-  isMenuOpen: boolean,
-  isDialogOpen: boolean,
-  onInteractionOpenChange?: (open: boolean) => void,
-  onDialogOpenChange?: (open: boolean) => void
-): void {
-  const isInteractionOpen = isMenuOpen || isDialogOpen
-  useEffect(() => {
-    if (!isInteractionOpen || !onInteractionOpenChange) return undefined
-    onInteractionOpenChange(true)
-    return () => onInteractionOpenChange(false)
-  }, [isInteractionOpen, onInteractionOpenChange])
-
-  useEffect(() => {
-    if (!isDialogOpen || !onDialogOpenChange) return undefined
-    onDialogOpenChange(true)
-    return () => onDialogOpenChange(false)
-  }, [isDialogOpen, onDialogOpenChange])
 }
 
 export function useFileTreeActions({
@@ -161,8 +138,6 @@ export function useFileTreeActions({
 
   return {
     targetPath,
-    isMenuOpen: visibleMenu !== null,
-    isDialogOpen: visibleDialog !== null,
     onContextMenu: (entry: FileTreeEntry, event: MouseEvent<HTMLElement>): void => {
       event.preventDefault()
       event.stopPropagation()

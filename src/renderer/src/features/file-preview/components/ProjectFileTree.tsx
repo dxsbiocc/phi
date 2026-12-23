@@ -35,7 +35,7 @@ import {
   type DirectoryLoadState,
   type FileTreeRowDescriptor
 } from '../lib/fileTreeRows'
-import { useFileTreeActions, useFileTreeOverlayCallbacks } from '../hooks/useFileTreeActions'
+import { useFileTreeActions } from '../hooks/useFileTreeActions'
 import {
   fileTreeParentPath,
   fileTreePathInSubtree,
@@ -81,8 +81,6 @@ type ProjectFileTreeProps = {
   subHeader?: ReactNode
   toolbarAction?: ReactNode
   variant?: 'sidebar' | 'standalone'
-  onInteractionOpenChange?: (open: boolean) => void
-  onDialogOpenChange?: (open: boolean) => void
 }
 
 function FileTreeVirtualRowShell({
@@ -146,9 +144,7 @@ export function ProjectFileTree({
   stateKey,
   subHeader,
   toolbarAction,
-  variant = 'sidebar',
-  onInteractionOpenChange,
-  onDialogOpenChange
+  variant = 'sidebar'
 }: ProjectFileTreeProps): React.JSX.Element {
   useUiLanguage()
   const treeStateKey = stateKey ?? `${variant}:${rootPath}`
@@ -340,12 +336,6 @@ export function ProjectFileTree({
       if (parent !== rootPath) loadDirectory(parent)
     }
   })
-  useFileTreeOverlayCallbacks(
-    actions.isMenuOpen,
-    actions.isDialogOpen,
-    onInteractionOpenChange,
-    onDialogOpenChange
-  )
 
   const rootExpanded = expandedPaths.has(rootPath)
   const flatRows = useMemo(

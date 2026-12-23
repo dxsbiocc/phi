@@ -14,8 +14,7 @@ export interface ProjectSidebarScrollTarget {
  *
  * Second slice of the App.tsx split. It owns how the left rail is shown: open
  * state, width, the active sidebar mode, and the session-tab bookkeeping that
- * decides whether the conversation tab is restored. Hover preview lifecycle is
- * owned separately by `useWorkspaceSidebarPreview`.
+ * decides whether the conversation tab is restored.
  */
 export interface WorkspaceSidebarState {
   isSidebarOpen: boolean

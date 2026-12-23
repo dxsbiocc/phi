@@ -16,14 +16,12 @@ import {
   Tooltip,
   Typography
 } from '@mui/material'
-import type { Theme } from '@mui/material/styles'
 import { GoX } from 'react-icons/go'
 import { TbSparkles } from 'react-icons/tb'
 
 type SessionRenamePanelProps = {
   open: boolean
   title: string
-  compactHoverPreview: boolean
   onTitleChange: (title: string) => void
   onClose: () => void
   onSave: () => void | Promise<void>
@@ -40,7 +38,6 @@ export function SessionRenamePanel(props: SessionRenamePanelProps): React.JSX.El
 function SessionRenameDialog({
   open,
   title,
-  compactHoverPreview,
   onTitleChange,
   onClose,
   onSave,
@@ -147,7 +144,6 @@ function SessionRenameDialog({
           }
         }
       }}
-      sx={compactHoverPreview ? { zIndex: (theme: Theme) => theme.zIndex.tooltip + 2 } : undefined}
     >
       <DialogTitle
         id="session-rename-title"

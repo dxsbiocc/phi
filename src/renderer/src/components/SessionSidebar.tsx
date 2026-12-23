@@ -51,8 +51,6 @@ import type { Project, SessionRuntimeState, SessionSummary } from '../types'
 const AddIcon = PhiIcons.action.add
 const AddCommentIcon = PhiIcons.action.addSession
 const CONTENT_TOP_GAP = 1
-const HOVER_PREVIEW_MAX_HEIGHT = 'min(420px, calc(100vh - 96px))'
-const HOVER_PREVIEW_LIST_MAX_HEIGHT = 'min(320px, calc(100vh - 176px))'
 const SESSION_DELETE_OVERLAY_KEY = 'session-delete'
 const PROJECT_DELETE_OVERLAY_KEY = 'project-delete'
 const CONVERSATION_PIN_SCOPE = 'conversation'
@@ -64,9 +62,6 @@ const isMac = typeof window !== 'undefined' && window.platform === 'darwin'
 
 type SessionSidebarProps = {
   mode: 'conversations' | 'projects'
-  hideWindowDragSpacer?: boolean
-  compactHoverPreview?: boolean
-  onPreviewInteractionChange?: (active: boolean) => void
   requestTrustedOverlay?: TrustedOverlayRequest
   cancelTrustedOverlay?: (key: string) => void
   sessions: SessionSummary[]
@@ -102,9 +97,6 @@ type SessionSidebarProps = {
 
 function SessionSidebar({
   mode,
-  hideWindowDragSpacer = false,
-  compactHoverPreview = false,
-  onPreviewInteractionChange,
   requestTrustedOverlay,
   cancelTrustedOverlay,
   sessions,
@@ -181,8 +173,8 @@ function SessionSidebar({
     () => pinnedSessions.map((session) => sessionPinKey(session)),
     [pinnedSessions]
   )
-  const canDragProjects = !compactHoverPreview && projects.length > 0 && Boolean(onReorderProjects)
-  const canDragPinnedSessions = !compactHoverPreview && pinnedSessions.length > 0
+  const canDragProjects = projects.length > 0 && Boolean(onReorderProjects)
+  const canDragPinnedSessions = pinnedSessions.length > 0
   const projectDragOutDelete = useSidebarDragOutDelete(listRef)
   const pinnedSessionDragOutDelete = useSidebarDragOutDelete(listRef)
   const isSidebarDragging =
@@ -262,14 +254,6 @@ function SessionSidebar({
       Boolean(session.backgroundRunning && session.backgroundStartedAt)
   )
   const nowMs = useWallClockNow(hasActiveAttention)
-  const previewDialogOpen =
-    compactHoverPreview && (deleteTarget !== null || deleteProjectTarget !== null)
-
-  useEffect(() => {
-    if (!previewDialogOpen) return undefined
-    onPreviewInteractionChange?.(true)
-    return () => onPreviewInteractionChange?.(false)
-  }, [onPreviewInteractionChange, previewDialogOpen])
 
   useEffect(() => () => trustedDialogs.dispose(), [trustedDialogs])
 
@@ -286,10 +270,8 @@ function SessionSidebar({
       ).find((element) => element.dataset.phiProjectId === scrollToProjectTarget.projectId)
       targetRow?.scrollIntoView({ block: 'nearest' })
     }
-    if (!compactHoverPreview) {
-      onProjectScrolled?.(scrollToProjectTarget.nonce)
-    }
-  }, [compactHoverPreview, mode, onProjectScrolled, projects, scrollToProjectTarget])
+    onProjectScrolled?.(scrollToProjectTarget.nonce)
+  }, [mode, onProjectScrolled, projects, scrollToProjectTarget])
 
   const toggleProjectExpanded = (id: string): void => {
     const isExpanded = expandedProjectIds.has(id)
@@ -310,40 +292,37 @@ function SessionSidebar({
   return (
     <Box
       className="app-sidebar-surface"
-      data-phi-session-sidebar-variant={compactHoverPreview ? 'hover-preview' : 'sidebar'}
+      data-phi-session-sidebar-variant="sidebar"
       sx={{
         display: 'flex',
         flexDirection: 'column',
         width: '100%',
         minWidth: 0,
-        height: compactHoverPreview ? 'auto' : '100%',
-        maxHeight: compactHoverPreview ? HOVER_PREVIEW_MAX_HEIGHT : undefined,
+        height: '100%',
         backgroundColor: 'background.default'
       }}
     >
-      {!hideWindowDragSpacer ? (
-        // No label here by design — this strip exists only so macOS's traffic
-        // lights have room, and so the window has something to drag by.
-        <Box
-          sx={{
-            flexShrink: 0,
-            minHeight: 44,
-            pl: isMac ? '80px' : '16px',
-            WebkitAppRegion: 'drag'
-          }}
-        />
-      ) : null}
+      {/* No label here by design — this strip exists only so macOS's traffic
+          lights have room, and so the window has something to drag by. */}
+      <Box
+        sx={{
+          flexShrink: 0,
+          minHeight: 44,
+          pl: isMac ? '80px' : '16px',
+          WebkitAppRegion: 'drag'
+        }}
+      />
 
       <Stack
         spacing={1}
         sx={{
-          pl: compactHoverPreview ? 1 : 0.5,
-          pr: compactHoverPreview ? 1 : 1.5,
-          pt: compactHoverPreview ? 1 : CONTENT_TOP_GAP,
+          pl: 0.5,
+          pr: 1.5,
+          pt: CONTENT_TOP_GAP,
           pb: 1,
           flexShrink: 0,
           backgroundColor: 'transparent !important',
-          WebkitAppRegion: compactHoverPreview ? 'no-drag' : 'drag'
+          WebkitAppRegion: 'drag'
         }}
       >
         {isProjectsMode ? (
@@ -353,7 +332,7 @@ function SessionSidebar({
             startIcon={<AddIcon />}
             onClick={onNewProject}
             sx={{
-              minHeight: compactHoverPreview ? 38 : 44,
+              minHeight: 44,
               justifyContent: 'flex-start',
               fontSize: ROW_LABEL_FONT_SIZE,
               WebkitAppRegion: 'no-drag'
@@ -368,7 +347,7 @@ function SessionSidebar({
             startIcon={<AddCommentIcon />}
             onClick={onNewChat}
             sx={{
-              minHeight: compactHoverPreview ? 38 : 44,
+              minHeight: 44,
               justifyContent: 'flex-start',
               fontSize: ROW_LABEL_FONT_SIZE,
               WebkitAppRegion: 'no-drag'
@@ -382,17 +361,16 @@ function SessionSidebar({
       <List
         ref={listRef}
         sx={{
-          flex: compactHoverPreview ? '0 1 auto' : 1,
+          flex: 1,
           minHeight: 0,
-          maxHeight: compactHoverPreview ? HOVER_PREVIEW_LIST_MAX_HEIGHT : undefined,
           overflowX: 'hidden',
           overflowY: 'auto',
           // Disable pointer hit-testing on child rows during drag (not on the
           // List itself) so wheel scrolling still works while :hover/Tooltips
           // on underlying rows stay completely silent.
           ...(isSidebarDragging && { '& > *': { pointerEvents: 'none' } }),
-          pl: compactHoverPreview ? 1 : 0.5,
-          pr: compactHoverPreview ? 1 : 1.5,
+          pl: 0.5,
+          pr: 1.5,
           pb: 1,
           backgroundColor: 'transparent !important'
         }}
@@ -434,8 +412,6 @@ function SessionSidebar({
                     onRefreshGitStatus={onRefreshProjects}
                     onFetchSessions={onFetchProjectSessions}
                     getSessionRuntimeState={getSessionRuntimeState}
-                    compactHoverPreview={compactHoverPreview}
-                    onPreviewInteractionChange={onPreviewInteractionChange}
                   />
                 ))}
               </SortableContext>
@@ -475,8 +451,6 @@ function SessionSidebar({
                 onRefreshGitStatus={onRefreshProjects}
                 onFetchSessions={onFetchProjectSessions}
                 getSessionRuntimeState={getSessionRuntimeState}
-                compactHoverPreview={compactHoverPreview}
-                onPreviewInteractionChange={onPreviewInteractionChange}
               />
             ))
           ))}
@@ -506,8 +480,6 @@ function SessionSidebar({
                         isContextTarget={deleteTarget?.path === session.path}
                         isPinned
                         nowMs={nowMs}
-                        compactHoverPreview={compactHoverPreview}
-                        onPreviewInteractionChange={onPreviewInteractionChange}
                         onSelect={() => onSelectSession(session.path)}
                         onRename={(name) => onRenameSession(session.path, name)}
                         onDelete={() => requestSessionDelete(session)}
@@ -538,8 +510,6 @@ function SessionSidebar({
                     isContextTarget={deleteTarget?.path === session.path}
                     isPinned
                     nowMs={nowMs}
-                    compactHoverPreview={compactHoverPreview}
-                    onPreviewInteractionChange={onPreviewInteractionChange}
                     onSelect={() => onSelectSession(session.path)}
                     onRename={(name) => onRenameSession(session.path, name)}
                     onDelete={() => requestSessionDelete(session)}
@@ -558,8 +528,6 @@ function SessionSidebar({
                 isActive={session.path === activeSessionPath}
                 isContextTarget={deleteTarget?.path === session.path}
                 nowMs={nowMs}
-                compactHoverPreview={compactHoverPreview}
-                onPreviewInteractionChange={onPreviewInteractionChange}
                 onSelect={() => onSelectSession(session.path)}
                 onRename={(name) => onRenameSession(session.path, name)}
                 onDelete={() => requestSessionDelete(session)}
@@ -576,7 +544,6 @@ function SessionSidebar({
         deleteSessionTitle={deleteTarget ? sessionTitle(deleteTarget) : ''}
         deleteProjectOpen={deleteProjectTarget !== null}
         deleteProjectName={deleteProjectTarget?.name ?? ''}
-        compactHoverPreview={compactHoverPreview}
         onCancelSessionDelete={() => {
           trustedDialogs.cancel(SESSION_DELETE_OVERLAY_KEY)
           setDeleteTarget(null)

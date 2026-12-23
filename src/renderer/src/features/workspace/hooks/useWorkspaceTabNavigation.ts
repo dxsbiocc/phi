@@ -51,8 +51,6 @@ export type WorkspaceTabNavigationDeps = {
   acknowledgeActiveSession: (options: { force: boolean }) => Promise<unknown>
   onSelectWorkspaceFileTab: (tab: WorkspaceFileWorkspaceTab) => void
   onCloseWorkspaceFileTab: (tab: WorkspaceFileWorkspaceTab) => void
-  /** Closes the sidebar hover preview so a click is not stolen by it. */
-  closeWorkspaceSidebarPreview: () => void
   /** Reads the session currently shown, to avoid re-selecting it. */
   activeSessionPath: string | null
 }
@@ -60,8 +58,6 @@ export type WorkspaceTabNavigationDeps = {
 export type WorkspaceTabNavigation = {
   upsertTab: (tab: WorkspaceTab) => void
   selectTab: (tab: WorkspaceTab) => void
-  /** Header/strip entry point: drops the sidebar preview before selecting. */
-  selectTabFromChrome: (tab: WorkspaceTab) => void
   closeTab: (tab: WorkspaceTab) => void
   openResourceTab: (tab: Omit<WorkspaceResourceTab, 'key'>) => void
   openPluginsTab: () => void
@@ -278,8 +274,7 @@ export function useWorkspaceTabNavigation(
     activeSkillId,
     activeMcpServerId,
     selectedWrapperId,
-    setActiveSkillId,
-    closeWorkspaceSidebarPreview
+    setActiveSkillId
   } = deps
 
   const upsertTab = useCallback(
@@ -312,14 +307,6 @@ export function useWorkspaceTabNavigation(
     ]
   )
 
-  const selectTabFromChrome = useCallback(
-    (tab: WorkspaceTab): void => {
-      closeWorkspaceSidebarPreview()
-      selectTab(tab)
-    },
-    [closeWorkspaceSidebarPreview, selectTab]
-  )
-
   const closeTab = useCallback(
     (tab: WorkspaceTab): void => {
       applyCloseTab({ ...deps, selectTab }, tab)
@@ -350,7 +337,6 @@ export function useWorkspaceTabNavigation(
   return {
     upsertTab,
     selectTab,
-    selectTabFromChrome,
     closeTab,
     openResourceTab,
     openPluginsTab,

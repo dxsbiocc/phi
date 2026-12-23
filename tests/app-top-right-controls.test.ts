@@ -187,16 +187,7 @@ test('workspace sessions and resources share the same tab strip', () => {
   assert.match(appSource, /tabs: visibleWorkspaceTabs,/)
   assert.match(appSource, /onSelect: onSelectWorkspaceTab,/)
   assert.match(appSource, /onClose: onCloseWorkspaceTab,/)
-  assert.match(
-    readFileSync(
-      resolve(
-        process.cwd(),
-        'src/renderer/src/features/workspace/hooks/useWorkspaceTabNavigation.ts'
-      ),
-      'utf8'
-    ),
-    /const selectTabFromChrome = useCallback\([\s\S]{0,200}closeWorkspaceSidebarPreview\(\)[\s\S]{0,40}selectTab\(tab\)/
-  )
+  assert.doesNotMatch(tabNavigationSource, /selectTabFromChrome/)
   assert.match(
     appSource,
     /activeWorkspaceResourceTab\.kind === 'plugins'[\s\S]{0,500}<PhiPluginsView/
@@ -427,7 +418,7 @@ test('conversation tab and sidebar expose opposite companion layout actions', ()
   assert.match(appSource, /const onRestoreConversationToMain = useCallback/)
   assert.match(appSource, /onDockSessionTab:[\s\S]{0,160}onDockConversationToSidebar[\s\S]{0,60}/)
   assert.doesNotMatch(appSource, /<CompanionChatToggle[\s\S]{0,100}destination="sidebar"/)
-  assert.match(appSource, /onRestoreConversationToMain: onRestoreConversationToMain/)
+  assert.match(appSource, /onRestoreConversationToMain=\{onRestoreConversationToMain\}/)
   assert.match(sidebarSource, /destination="tab"/)
   assert.match(sidebarSource, /onRestoreConversationToMain/)
 })
@@ -490,11 +481,11 @@ test('workspace files are available from the left sidebar activity item', () => 
   assert.match(sidebarSource, /\bmode === 'files'/)
   assert.match(sidebarSource, /data-phi-files-sidebar="true"/)
   assert.match(sidebarSource, /<WorkspaceFilesPane/)
-  assert.match(appSource, /workspaceRootPath: workspaceFilesRootPath/)
+  assert.match(appSource, /workspaceRootPath=\{workspaceFilesRootPath\}/)
   assert.doesNotMatch(sidebarSource, /远程项目文件浏览暂不可用/)
   assert.doesNotMatch(sidebarSource, /Tooltip title="刷新文件树"/)
   assert.doesNotMatch(sidebarSource, /aria-label="刷新文件树"/)
-  assert.match(appSource, /onOpenWorkspaceFile: onOpenWorkspaceFileFromSidebar/)
+  assert.match(appSource, /onOpenWorkspaceFile=\{onOpenWorkspaceFileFromSidebar\}/)
   assert.doesNotMatch(appSource, /onRefreshWorkspaceFiles=\{onRefreshWorkspaceSidePanel\}/)
 })
 
@@ -582,10 +573,9 @@ test('analysis sidebar shows a static session title instead of a selector button
   assert.doesNotMatch(sidebarSource, /analysisSessionSelectorAnchor/)
 })
 
-test('workspace nav content hover is used whenever the target sidebar mode is collapsed', () => {
+test('workspaceSidebarModeIsExpanded reflects whether the target sidebar mode is open', () => {
   assert.equal(
     workspaceSidebarModeIsExpanded({
-      activeView: 'chat',
       isSidebarOpen: true,
       workspaceSidebarMode: 'conversations',
       mode: 'conversations'
@@ -594,7 +584,6 @@ test('workspace nav content hover is used whenever the target sidebar mode is co
   )
   assert.equal(
     workspaceSidebarModeIsExpanded({
-      activeView: 'chat',
       isSidebarOpen: true,
       workspaceSidebarMode: 'conversations',
       mode: 'projects'
@@ -603,7 +592,6 @@ test('workspace nav content hover is used whenever the target sidebar mode is co
   )
   assert.equal(
     workspaceSidebarModeIsExpanded({
-      activeView: 'projects',
       isSidebarOpen: false,
       workspaceSidebarMode: 'projects',
       mode: 'projects'
@@ -612,7 +600,6 @@ test('workspace nav content hover is used whenever the target sidebar mode is co
   )
   assert.equal(
     workspaceSidebarModeIsExpanded({
-      activeView: 'runtime',
       isSidebarOpen: true,
       workspaceSidebarMode: 'projects',
       mode: 'projects'
@@ -621,25 +608,20 @@ test('workspace nav content hover is used whenever the target sidebar mode is co
   )
 })
 
-test('workspace nav content hover renders as a compact flyout', () => {
+test('workspace activity bar uses lightweight text tooltips without content hover flyouts', () => {
   const activityBarSource = readFileSync(
     resolve(process.cwd(), 'src/renderer/src/AppActivityBar.tsx'),
     'utf8'
   )
-  const hoverPreviewStart = activityBarSource.indexOf('data-phi-workspace-sidebar-hover-preview=')
-  const hoverPreviewEnd = activityBarSource.indexOf('<AppWorkspaceSidebar', hoverPreviewStart)
 
-  assert.notEqual(hoverPreviewStart, -1)
-  assert.notEqual(hoverPreviewEnd, -1)
-
-  const hoverPreviewSource = activityBarSource.slice(hoverPreviewStart, hoverPreviewEnd)
-
-  assert.match(hoverPreviewSource, /width: workspaceSidebarPreviewWidth/)
-  assert.match(hoverPreviewSource, /maxHeight: 'min\(420px, calc\(100vh - 96px\)\)'/)
-  assert.doesNotMatch(hoverPreviewSource, /height: `calc\(100vh/)
-
-  const sessionSidebarSource = activityBarSource.slice(hoverPreviewEnd)
-  assert.match(sessionSidebarSource, /compactHoverPreview/)
+  assert.match(
+    activityBarSource,
+    /<Tooltip title=\{label\} placement="right" enterDelay=\{activityBarTooltipDelayMs\}>/
+  )
+  assert.match(activityBarSource, /aria-pressed=\{active\}/)
+  assert.doesNotMatch(activityBarSource, /describeChild/)
+  assert.doesNotMatch(activityBarSource, /data-phi-workspace-sidebar-hover-preview/)
+  assert.doesNotMatch(activityBarSource, /compactHoverPreview/)
 })
 
 test('active env setup telemetry shows top-bar indicator without inflating background job badge count', () => {

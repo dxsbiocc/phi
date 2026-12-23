@@ -1,7 +1,7 @@
 import { navigationCopy } from '../../lib/navigationCopy'
 import { getUiLocale, useUiLanguage } from '../../lib/i18n'
 import { useWallClockNow } from '../../lib/wallClockTicker'
-import { memo, useEffect, useState, type HTMLAttributes } from 'react'
+import { memo, useState, type HTMLAttributes } from 'react'
 import {
   Box,
   Divider,
@@ -186,8 +186,6 @@ type SessionRowProps = {
   onDelete: () => void
   onExport?: () => void
   onTogglePin?: () => void
-  compactHoverPreview?: boolean
-  onPreviewInteractionChange?: (active: boolean) => void
   dragHandleProps?: HTMLAttributes<HTMLElement>
   suppressHover?: boolean
 }
@@ -255,8 +253,6 @@ function sessionRowPropsMatch(left: SessionRowProps, right: SessionRowProps): bo
     return false
   }
   if (
-    left.compactHoverPreview !== right.compactHoverPreview ||
-    left.onPreviewInteractionChange !== right.onPreviewInteractionChange ||
     left.dragHandleProps !== right.dragHandleProps ||
     left.suppressHover !== right.suppressHover
   ) {
@@ -295,8 +291,6 @@ export const SessionRow = memo(function SessionRow({
   onDelete,
   onExport,
   onTogglePin,
-  compactHoverPreview = false,
-  onPreviewInteractionChange,
   dragHandleProps,
   suppressHover = false
 }: SessionRowProps): React.JSX.Element {
@@ -334,12 +328,6 @@ export const SessionRow = memo(function SessionRow({
     if (nextName !== fullTitle) await onRename(nextName)
     setRenameOpen(false)
   }
-
-  useEffect(() => {
-    if (!compactHoverPreview || (!contextHighlighted && !hoverDetailsOpen)) return undefined
-    onPreviewInteractionChange?.(true)
-    return () => onPreviewInteractionChange?.(false)
-  }, [compactHoverPreview, contextHighlighted, hoverDetailsOpen, onPreviewInteractionChange])
 
   return (
     <>
@@ -417,11 +405,6 @@ export const SessionRow = memo(function SessionRow({
                 boxShadow: (theme: Theme) => theme.customShadows?.dropdown ?? theme.shadows[4]
               }
             },
-            popper: {
-              sx: compactHoverPreview
-                ? { zIndex: (theme: Theme) => theme.zIndex.tooltip + 2 }
-                : undefined
-            }
           }}
         >
           <ListItemButton
@@ -622,9 +605,6 @@ export const SessionRow = memo(function SessionRow({
             }
           }
         }}
-        sx={
-          compactHoverPreview ? { zIndex: (theme: Theme) => theme.zIndex.tooltip + 1 } : undefined
-        }
       >
         {onTogglePin ? (
           <MenuItem
@@ -690,7 +670,6 @@ export const SessionRow = memo(function SessionRow({
         key={session.path}
         open={renameOpen}
         title={editingName}
-        compactHoverPreview={compactHoverPreview}
         onTitleChange={setEditingName}
         onClose={() => setRenameOpen(false)}
         onSave={commitRename}

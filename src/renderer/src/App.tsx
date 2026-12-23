@@ -81,8 +81,6 @@ import {
 } from './lib/app-shell/useSessionHistoryPaging'
 import { sameHistorySelection } from './lib/app-shell/sessionHistoryPaging'
 import { useWorkspaceSidebar } from './lib/app-shell/useWorkspaceSidebar'
-import { useWorkspaceSidebarPreview } from './lib/app-shell/useWorkspaceSidebarPreview'
-import type { WorkspaceSidebarPreviewTarget } from './lib/workspaceSidebarPreviewMachine'
 import { useChatRunControl } from './features/chat/hooks/useChatRunControl'
 import { useChatShellRun } from './features/chat/hooks/useChatShellRun'
 import { useSessionEventBridge } from './features/chat/hooks/useSessionEventBridge'
@@ -132,7 +130,7 @@ import { type SettingsCategory } from './components/SettingsDialog'
 import AppDialogs, { type SnackbarNotice } from './AppDialogs'
 import { useConfirmation } from './components/useConfirmation'
 import AppActivityBar from './AppActivityBar'
-import AppWorkspaceSidebar, { type WorkspaceSidebarDataProps } from './AppWorkspaceSidebar'
+import AppWorkspaceSidebar from './AppWorkspaceSidebar'
 import type { FilePreviewPanelState } from './features/file-preview/lib/filePreviewState'
 import type { AnalysisWorkspaceFileTab } from './features/analysis/AnalysisView'
 import { useAnalysisNotebookRuntime } from './features/analysis/hooks/useAnalysisNotebookRuntime'
@@ -229,7 +227,6 @@ import {
   sessionRuntimeStatePausesQueue,
   sessionStatusIsBusy
 } from './lib/sessionRuntimeState'
-import { navigationPaneWidth } from './layout'
 import type { UserMessageRetryTarget } from './components/chat/ChatUserMessage'
 import type {
   AnalysisNotebookFileChange,
@@ -3200,56 +3197,14 @@ function App(): React.JSX.Element {
     !isAnalysisWorkspaceView && !isResourceWorkspaceView && !showWorkspaceTabs
   const showHomeWorkspace =
     isChatWorkspaceView && visibleWorkspaceTabs.length === 0 && !showProjectSessionPlaceholder
-  const workspaceSidebarPreviewWidth = Math.min(360, Math.max(navigationPaneWidth, sidebarWidth))
   const isWorkspaceSidebarModeExpanded = useCallback(
     (mode: WorkspaceSidebarMode): boolean =>
       workspaceSidebarModeIsExpanded({
-        activeView,
         isSidebarOpen,
         workspaceSidebarMode,
         mode
       }),
-    [activeView, isSidebarOpen, workspaceSidebarMode]
-  )
-  const isWorkspaceSidebarPreviewBlocked = Boolean(
-    isSettingsOpen ||
-    pendingApproval ||
-    pendingUserInteraction ||
-    isSessionSearchOpen ||
-    isProviderDialogOpen ||
-    isNewProjectDialogOpen ||
-    isSkillCatalogOpen ||
-    isPhiPluginCatalogOpen ||
-    showEnvironmentSummary ||
-    showOnboarding ||
-    exportTarget
-  )
-  const shouldUseWorkspaceSidebarPreview = useCallback(
-    (mode: WorkspaceSidebarMode): boolean =>
-      !isWorkspaceSidebarPreviewBlocked && !isWorkspaceSidebarModeExpanded(mode),
-    [isWorkspaceSidebarModeExpanded, isWorkspaceSidebarPreviewBlocked]
-  )
-  const workspaceSidebarPreviewController = useWorkspaceSidebarPreview({
-    isBlocked: isWorkspaceSidebarPreviewBlocked,
-    isSidebarOpen,
-    workspaceSidebarMode,
-    shouldUsePreview: shouldUseWorkspaceSidebarPreview
-  })
-  const {
-    hardDismiss: hardDismissWorkspaceSidebarPreview,
-    openImmediate: openImmediateWorkspaceSidebarPreview
-  } = workspaceSidebarPreviewController
-  const closeWorkspaceSidebarPreview = useCallback(
-    (expectedTarget?: WorkspaceSidebarPreviewTarget | null): void => {
-      hardDismissWorkspaceSidebarPreview(expectedTarget)
-    },
-    [hardDismissWorkspaceSidebarPreview]
-  )
-  const openWorkspaceSidebarPreview = useCallback(
-    (mode: WorkspaceSidebarMode, anchorEl: HTMLElement): void => {
-      openImmediateWorkspaceSidebarPreview(mode, anchorEl, 'explicit')
-    },
-    [openImmediateWorkspaceSidebarPreview]
+    [isSidebarOpen, workspaceSidebarMode]
   )
 
   const activeWorkspaceFileTab =
@@ -3547,8 +3502,7 @@ function App(): React.JSX.Element {
 
   const {
     upsertTab: upsertWorkspaceTab,
-    selectTab: selectWorkspaceTab,
-    selectTabFromChrome: onSelectWorkspaceTab,
+    selectTab: onSelectWorkspaceTab,
     closeTab: closeWorkspaceTabRaw,
     openResourceTab: openWorkspaceResourceTab,
     openPluginsTab: onOpenPhiPlugins,
@@ -3575,7 +3529,6 @@ function App(): React.JSX.Element {
     acknowledgeActiveSession,
     onSelectWorkspaceFileTab,
     onCloseWorkspaceFileTab,
-    closeWorkspaceSidebarPreview,
     activeSessionPath: activeSessionPath ?? null
   })
 
@@ -3885,8 +3838,6 @@ function App(): React.JSX.Element {
     [onOpenWrapperTab, wrapperCatalog, setIsSidebarOpen, setWorkspaceSidebarMode]
   )
 
-  // Selecting a tab closes any sidebar hover preview first, so the clicked tab
-
   const onRemoveMcpServer = useCallback(
     async (server: McpServerSummary): Promise<void> => {
       if (server.userStdio) {
@@ -3925,7 +3876,6 @@ function App(): React.JSX.Element {
 
   const onSelectWorkspaceSidebarMode = useCallback(
     (mode: WorkspaceSidebarMode): void => {
-      closeWorkspaceSidebarPreview()
       if (mode === 'projects' || mode === 'conversations') {
         projectSidebarSelectionRequestRef.current += 1
       }
@@ -3936,7 +3886,7 @@ function App(): React.JSX.Element {
       }
       setIsSidebarOpen(true)
     },
-    [closeWorkspaceSidebarPreview, workspaceSidebarMode, setIsSidebarOpen, setWorkspaceSidebarMode]
+    [workspaceSidebarMode, setIsSidebarOpen, setWorkspaceSidebarMode]
   )
 
   const onDockConversationToSidebar = useCallback(
@@ -3944,14 +3894,12 @@ function App(): React.JSX.Element {
       if (tab.key !== currentSessionTab.key) return
       const target = activeWorkspaceFileTab ?? workspaceFileTabs.at(-1) ?? null
       if (!target) return
-      closeWorkspaceSidebarPreview()
       onSelectWorkspaceFileTab(target)
       showActiveConversationInSidebar()
     },
     [
       activeWorkspaceFileTab,
       currentSessionTab.key,
-      closeWorkspaceSidebarPreview,
       onSelectWorkspaceFileTab,
       showActiveConversationInSidebar,
       workspaceFileTabs
@@ -3959,32 +3907,10 @@ function App(): React.JSX.Element {
   )
 
   const onRestoreConversationToMain = useCallback((): void => {
-    closeWorkspaceSidebarPreview()
-    selectWorkspaceTab(currentSessionTab)
+    onSelectWorkspaceTab(currentSessionTab)
     setWorkspaceSidebarMode('files')
     setIsSidebarOpen(true)
-  }, [
-    closeWorkspaceSidebarPreview,
-    currentSessionTab,
-    selectWorkspaceTab,
-    setIsSidebarOpen,
-    setWorkspaceSidebarMode
-  ])
-
-  const onSelectWorkspaceView = useCallback(
-    (view: 'chat' | 'projects', anchorEl: HTMLElement): void => {
-      if (
-        view === 'chat' &&
-        activeView === 'analysis' &&
-        workspaceSidebarMode === 'conversations'
-      ) {
-        openWorkspaceSidebarPreview('conversations', anchorEl)
-        return
-      }
-      onSelectWorkspaceSidebarMode(view === 'projects' ? 'projects' : 'conversations')
-    },
-    [activeView, onSelectWorkspaceSidebarMode, openWorkspaceSidebarPreview, workspaceSidebarMode]
-  )
+  }, [currentSessionTab, onSelectWorkspaceTab, setIsSidebarOpen, setWorkspaceSidebarMode])
 
   const onNewChatFromSidebar = useCallback(async (): Promise<void> => {
     openHomeForNewConversation(null)
@@ -4765,23 +4691,6 @@ function App(): React.JSX.Element {
       activeWorkspaceResourceContent
     )
 
-  const onWorkspaceSidebarPreviewNavigate = useCallback((): void => {
-    const previewMode = workspaceSidebarPreviewController.mode
-    const dismiss = previewMode === 'conversations' || previewMode === 'projects'
-    if (dismiss) {
-      workspaceSidebarPreviewController.hardDismiss(workspaceSidebarPreviewController.activeTarget)
-    } else {
-      workspaceSidebarPreviewController.cancelSoftClose()
-    }
-    if (!isSidebarOpen) setIsSidebarOpen(false)
-    else if (!dismiss) setWorkspaceSidebarMode(workspaceSidebarMode)
-  }, [
-    isSidebarOpen,
-    setIsSidebarOpen,
-    setWorkspaceSidebarMode,
-    workspaceSidebarMode,
-    workspaceSidebarPreviewController
-  ])
 
   const runtimeCanonicalCwd =
     activeProjectLocation?.kind === 'ssh'
@@ -4790,203 +4699,6 @@ function App(): React.JSX.Element {
         ? activeProjectLocation.realPath
         : undefined
 
-  const workspaceSidebarProps = useMemo<WorkspaceSidebarDataProps>(
-    () => ({
-      activeWorkspaceIsProject: activeWorkspaceIsProject,
-      activeWorkspaceTitle: activeWorkspaceTitle,
-      activeWorkspaceScopeLabel: activeWorkspaceScopeLabel,
-      workspaceRootPath: workspaceFilesRootPath,
-      isRemoteProject: activeProjectLocation?.kind === 'ssh',
-      remoteHostAlias: activeProject?.remoteHostAlias,
-      remoteConnection: activeRemoteConnection,
-      onRetryRemoteConnection: onRetryRemoteConnection,
-      onOpenRemoteSettings: () => openSettings('remote'),
-      onRestoreConversationToMain: onRestoreConversationToMain,
-      activeWorkspacePath: activeWorkspaceSidePanelPath,
-      workspaceFileTreeRevision: workspaceSidePanelTreeRevision,
-      onOpenWorkspaceFile: onOpenWorkspaceFileFromSidebar,
-      onSelectWorkspaceDirectory:
-        activeProjectLocation?.kind === 'ssh' ? onSelectRemoteUploadDirectory : undefined,
-      onDropLocalPaths:
-        activeProjectLocation?.kind === 'ssh'
-          ? (paths, destinationPath) => void onDropRemoteProjectFiles(paths, destinationPath)
-          : undefined,
-      onListWorkspaceDirectory: onListPreviewDirectory,
-      workspaceFileActions,
-      fileDownloadState: fileDownload,
-      onCancelFileDownload: cancelActiveWrapperResultDownload,
-      runtimeProjectCwd: activeProject?.workingDirectory ?? activeCwd,
-      runtimeCanonicalCwd,
-      runtimeStatus: analysisJupyterRuntimeStatus,
-      additionalRuntimeStatuses: runningJupyterRuntimes,
-      isRuntimeLoading: isLoadingAnalysisJupyterRuntime || isStartingAnalysisJupyter,
-      runtimeClosingNotebookPath: closingRuntimeNotebookPath,
-      onOpenRuntimeNotebook: onOpenNotebookWorkspaceFile,
-      onRefreshRuntime: () => {
-        void refreshAnalysisJupyterRuntimeStatus()
-        void refreshRunningJupyterRuntimes()
-      },
-      onStartRuntime: (cwd) => {
-        void onStartAnalysisJupyter(cwd).then(async () => {
-          await refreshAnalysisJupyterRuntimeStatus()
-          await refreshRunningJupyterRuntimes()
-        })
-      },
-      onOpenRuntimeStartLog: onOpenJupyterStartLog,
-      runtimeStartLogCwds,
-      onStopRuntime: (cwd, options) => {
-        void onStopAnalysisJupyter(cwd, options).then(async () => {
-          await refreshAnalysisJupyterRuntimeStatus()
-          await refreshRunningJupyterRuntimes()
-        })
-      },
-      onStopRuntimeNotebookKernel: (notebookPath) => {
-        void onStopRuntimeNotebookSession(notebookPath)
-      },
-      phiPlugins: phiPluginsState.plugins,
-      activePhiPluginId: activePhiPluginId,
-      isLoadingPhiPlugins: phiPluginsState.loading,
-      busyPhiPluginIds: phiPluginsState.busyPluginIds,
-      onSetPhiPluginEnabled: phiPluginsState.setEnabled,
-      onOpenPhiPlugin: onOpenPhiPluginTab,
-      onOpenPhiPluginCatalog: () =>
-        openLocalTrustedOverlay('phi-plugin-catalog', () => setIsPhiPluginCatalogOpen(true)),
-      isPhiPluginCatalogOpen: isPhiPluginCatalogOpen,
-      skills: skills,
-      activeSkillId: activeSkillId,
-      isLoadingSkills: isLoadingSkills,
-      busySkillId: busySkillId,
-      onSetSkillEnabled: onSetSidebarSkillEnabled,
-      onOpenSkill: onOpenSkillTab,
-      onOpenSkillCatalog: () =>
-        openLocalTrustedOverlay('skill-catalog', () => setIsSkillCatalogOpen(true)),
-      mcpServers: mcpServers,
-      activeMcpServerId: activeMcpServerId,
-      onOpenMcpServer: onOpenMcpServerTab,
-      onRefreshMcpServers: refreshMcpServers,
-      onRegisterMcpConnectorDialogCloser: registerMcpConnectorDialogCloser,
-      onOpenConnectorJob: onOpenLocalConnectorJobs,
-      wrapperCatalog: wrapperCatalog,
-      selectedWrapperId: selectedWrapperId,
-      isLoadingWrappers: isLoadingWrappers,
-      onOpenWrapper: onOpenWrapperTab,
-      onRefreshWrappers: refreshWrappers,
-      busyWrapperPackageId: busyWrapperPackageId,
-      onSetWrapperPackageEnabled: setPackageEnabled,
-      onNotify: showSnackbar,
-      sessions: sessions,
-      activeSessionPath: sidebarSelectedSessionPath,
-      activeCwd: activeCwd,
-      activeProjectId: activeProjectId,
-      projects: projects,
-      projectExpansionOverrides: projectExpansionOverrides,
-      onChangeProjectExpansionOverrides: setProjectExpansionOverrides,
-      scrollToProjectTarget: scrollToProjectTarget,
-      onProjectScrolled: clearScrollToProjectTarget,
-      onNewChat: onNewChatFromSidebar,
-      setIsNewProjectDialogOpen: setNewProjectDialogOpenWithBrowserGate,
-      requestTrustedOverlay: openLocalTrustedOverlay,
-      cancelTrustedOverlay: cancelLocalTrustedOverlay,
-      onSelectSession: onOpenSessionFromSidebar,
-      onRenameSession: onRenameSession,
-      onDeleteSession: onDeleteSession,
-      onExportSession: onExportSession,
-      onStartProjectChat: onStartProjectChatFromSidebar,
-      onDeleteProjectEntry: onDeleteProjectEntry,
-      onReorderProjects: onReorderProjects,
-      onRefreshProjects: refreshProjects,
-      onFetchProjectSessions: onFetchProjectSessions,
-      getSessionRuntimeState: getSessionRuntimeState
-    }),
-    [
-      onOpenJupyterStartLog,
-      runtimeStartLogCwds,
-      activeWorkspaceIsProject,
-      activeWorkspaceTitle,
-      activeWorkspaceScopeLabel,
-      workspaceFilesRootPath,
-      activeProjectLocation?.kind,
-      runtimeCanonicalCwd,
-      activeProject?.remoteHostAlias,
-      activeRemoteConnection,
-      onRetryRemoteConnection,
-      openSettings,
-      onRestoreConversationToMain,
-      activeWorkspaceSidePanelPath,
-      workspaceSidePanelTreeRevision,
-      onOpenWorkspaceFileFromSidebar,
-      onSelectRemoteUploadDirectory,
-      onDropRemoteProjectFiles,
-      onListPreviewDirectory,
-      workspaceFileActions,
-      fileDownload,
-      cancelActiveWrapperResultDownload,
-      activeProject?.workingDirectory,
-      analysisJupyterRuntimeStatus,
-      runningJupyterRuntimes,
-      isLoadingAnalysisJupyterRuntime,
-      isStartingAnalysisJupyter,
-      closingRuntimeNotebookPath,
-      onOpenNotebookWorkspaceFile,
-      refreshAnalysisJupyterRuntimeStatus,
-      refreshRunningJupyterRuntimes,
-      onStartAnalysisJupyter,
-      onStopAnalysisJupyter,
-      onStopRuntimeNotebookSession,
-      phiPluginsState.plugins,
-      activePhiPluginId,
-      phiPluginsState.loading,
-      phiPluginsState.busyPluginIds,
-      phiPluginsState.setEnabled,
-      onOpenPhiPluginTab,
-      setIsPhiPluginCatalogOpen,
-      isPhiPluginCatalogOpen,
-      skills,
-      activeSkillId,
-      isLoadingSkills,
-      busySkillId,
-      onSetSidebarSkillEnabled,
-      onOpenSkillTab,
-      setIsSkillCatalogOpen,
-      mcpServers,
-      activeMcpServerId,
-      onOpenMcpServerTab,
-      refreshMcpServers,
-      registerMcpConnectorDialogCloser,
-      onOpenLocalConnectorJobs,
-      wrapperCatalog,
-      selectedWrapperId,
-      isLoadingWrappers,
-      busyWrapperPackageId,
-      setPackageEnabled,
-      showSnackbar,
-      onOpenWrapperTab,
-      refreshWrappers,
-      sessions,
-      sidebarSelectedSessionPath,
-      activeCwd,
-      activeProjectId,
-      projects,
-      projectExpansionOverrides,
-      setProjectExpansionOverrides,
-      scrollToProjectTarget,
-      clearScrollToProjectTarget,
-      onNewChatFromSidebar,
-      setNewProjectDialogOpenWithBrowserGate,
-      openLocalTrustedOverlay,
-      cancelLocalTrustedOverlay,
-      onOpenSessionFromSidebar,
-      onRenameSession,
-      onDeleteSession,
-      onExportSession,
-      onStartProjectChatFromSidebar,
-      onDeleteProjectEntry,
-      onReorderProjects,
-      refreshProjects,
-      onFetchProjectSessions,
-      getSessionRuntimeState
-    ]
-  )
 
   return (
     <ThemeProvider theme={theme}>
@@ -5019,24 +4731,120 @@ function App(): React.JSX.Element {
         />
         <AppActivityBar
           isWorkspaceSidebarModeExpanded={isWorkspaceSidebarModeExpanded}
-          shouldUseWorkspaceSidebarPreview={shouldUseWorkspaceSidebarPreview}
-          preview={workspaceSidebarPreviewController}
-          onSelectWorkspaceView={onSelectWorkspaceView}
           onSelectWorkspaceSidebarMode={onSelectWorkspaceSidebarMode}
-          refreshAnalysisJupyterRuntimeStatus={refreshAnalysisJupyterRuntimeStatus}
-          refreshPhiPlugins={refreshPhiPluginsForNavigation}
-          refreshSkills={refreshSkillsForNavigation}
-          refreshMcpServers={refreshMcpServersForNavigation}
-          refreshWrappers={refreshWrappersForNavigation}
           setIsSettingsOpen={setSettingsOpenWithBrowserGate}
-          isWorkspaceSidebarPreviewBlocked={isWorkspaceSidebarPreviewBlocked}
-          workspaceSidebarPreviewWidth={workspaceSidebarPreviewWidth}
-          sidebarProps={workspaceSidebarProps}
-          onPreviewNavigate={onWorkspaceSidebarPreviewNavigate}
         />
 
         <AppWorkspaceSidebar
-          {...workspaceSidebarProps}
+          activeWorkspaceIsProject={activeWorkspaceIsProject}
+          activeWorkspaceTitle={activeWorkspaceTitle}
+          activeWorkspaceScopeLabel={activeWorkspaceScopeLabel}
+          workspaceRootPath={workspaceFilesRootPath}
+          isRemoteProject={activeProjectLocation?.kind === 'ssh'}
+          remoteHostAlias={activeProject?.remoteHostAlias}
+          remoteConnection={activeRemoteConnection}
+          onRetryRemoteConnection={onRetryRemoteConnection}
+          onOpenRemoteSettings={() => openSettings('remote')}
+          onRestoreConversationToMain={onRestoreConversationToMain}
+          activeWorkspacePath={activeWorkspaceSidePanelPath}
+          workspaceFileTreeRevision={workspaceSidePanelTreeRevision}
+          onOpenWorkspaceFile={onOpenWorkspaceFileFromSidebar}
+          onSelectWorkspaceDirectory={
+            activeProjectLocation?.kind === 'ssh' ? onSelectRemoteUploadDirectory : undefined
+          }
+          onDropLocalPaths={
+            activeProjectLocation?.kind === 'ssh'
+              ? (paths, destinationPath) => void onDropRemoteProjectFiles(paths, destinationPath)
+              : undefined
+          }
+          onListWorkspaceDirectory={onListPreviewDirectory}
+          workspaceFileActions={workspaceFileActions}
+          fileDownloadState={fileDownload}
+          onCancelFileDownload={cancelActiveWrapperResultDownload}
+          runtimeProjectCwd={activeProject?.workingDirectory ?? activeCwd}
+          runtimeCanonicalCwd={runtimeCanonicalCwd}
+          runtimeStatus={analysisJupyterRuntimeStatus}
+          additionalRuntimeStatuses={runningJupyterRuntimes}
+          isRuntimeLoading={isLoadingAnalysisJupyterRuntime || isStartingAnalysisJupyter}
+          runtimeClosingNotebookPath={closingRuntimeNotebookPath}
+          onOpenRuntimeNotebook={onOpenNotebookWorkspaceFile}
+          onRefreshRuntime={() => {
+            void refreshAnalysisJupyterRuntimeStatus()
+            void refreshRunningJupyterRuntimes()
+          }}
+          onStartRuntime={(cwd) => {
+            void onStartAnalysisJupyter(cwd).then(async () => {
+              await refreshAnalysisJupyterRuntimeStatus()
+              await refreshRunningJupyterRuntimes()
+            })
+          }}
+          onOpenRuntimeStartLog={onOpenJupyterStartLog}
+          runtimeStartLogCwds={runtimeStartLogCwds}
+          onStopRuntime={(cwd, options) => {
+            void onStopAnalysisJupyter(cwd, options).then(async () => {
+              await refreshAnalysisJupyterRuntimeStatus()
+              await refreshRunningJupyterRuntimes()
+            })
+          }}
+          onStopRuntimeNotebookKernel={(notebookPath) => {
+            void onStopRuntimeNotebookSession(notebookPath)
+          }}
+          phiPlugins={phiPluginsState.plugins}
+          activePhiPluginId={activePhiPluginId}
+          isLoadingPhiPlugins={phiPluginsState.loading}
+          busyPhiPluginIds={phiPluginsState.busyPluginIds}
+          onSetPhiPluginEnabled={phiPluginsState.setEnabled}
+          onOpenPhiPlugin={onOpenPhiPluginTab}
+          onOpenPhiPluginCatalog={() =>
+            openLocalTrustedOverlay('phi-plugin-catalog', () => setIsPhiPluginCatalogOpen(true))
+          }
+          isPhiPluginCatalogOpen={isPhiPluginCatalogOpen}
+          skills={skills}
+          activeSkillId={activeSkillId}
+          isLoadingSkills={isLoadingSkills}
+          busySkillId={busySkillId}
+          onSetSkillEnabled={onSetSidebarSkillEnabled}
+          onOpenSkill={onOpenSkillTab}
+          onOpenSkillCatalog={() =>
+            openLocalTrustedOverlay('skill-catalog', () => setIsSkillCatalogOpen(true))
+          }
+          mcpServers={mcpServers}
+          activeMcpServerId={activeMcpServerId}
+          onOpenMcpServer={onOpenMcpServerTab}
+          onRefreshMcpServers={refreshMcpServers}
+          onRegisterMcpConnectorDialogCloser={registerMcpConnectorDialogCloser}
+          onOpenConnectorJob={onOpenLocalConnectorJobs}
+          wrapperCatalog={wrapperCatalog}
+          selectedWrapperId={selectedWrapperId}
+          isLoadingWrappers={isLoadingWrappers}
+          onOpenWrapper={onOpenWrapperTab}
+          onRefreshWrappers={refreshWrappers}
+          busyWrapperPackageId={busyWrapperPackageId}
+          onSetWrapperPackageEnabled={setPackageEnabled}
+          onNotify={showSnackbar}
+          sessions={sessions}
+          activeSessionPath={sidebarSelectedSessionPath}
+          activeCwd={activeCwd}
+          activeProjectId={activeProjectId}
+          projects={projects}
+          projectExpansionOverrides={projectExpansionOverrides}
+          onChangeProjectExpansionOverrides={setProjectExpansionOverrides}
+          scrollToProjectTarget={scrollToProjectTarget}
+          onProjectScrolled={clearScrollToProjectTarget}
+          onNewChat={onNewChatFromSidebar}
+          setIsNewProjectDialogOpen={setNewProjectDialogOpenWithBrowserGate}
+          requestTrustedOverlay={openLocalTrustedOverlay}
+          cancelTrustedOverlay={cancelLocalTrustedOverlay}
+          onSelectSession={onOpenSessionFromSidebar}
+          onRenameSession={onRenameSession}
+          onDeleteSession={onDeleteSession}
+          onExportSession={onExportSession}
+          onStartProjectChat={onStartProjectChatFromSidebar}
+          onDeleteProjectEntry={onDeleteProjectEntry}
+          onReorderProjects={onReorderProjects}
+          onRefreshProjects={refreshProjects}
+          onFetchProjectSessions={onFetchProjectSessions}
+          getSessionRuntimeState={getSessionRuntimeState}
           isSidebarOpen={isSidebarOpen}
           sidebarWidth={sidebarWidth}
           activeView={activeView}

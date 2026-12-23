@@ -24,7 +24,6 @@ type Recorded = {
   sessionOpened: boolean | null
   selectedSession: string | null
   acknowledged: number
-  previewCloses: number
   closedKeys: string[]
   storedTabs: string[]
   fileTabSelected: string | null
@@ -51,7 +50,6 @@ function harness(
     sessionOpened: null,
     selectedSession: null,
     acknowledged: 0,
-    previewCloses: 0,
     closedKeys: [],
     storedTabs: [],
     fileTabSelected: null,
@@ -106,9 +104,6 @@ function harness(
     onCloseWorkspaceFileTab: (tab) => {
       state.fileTabClosed = tab.key
     },
-    closeWorkspaceSidebarPreview: () => {
-      state.previewCloses += 1
-    },
     activeSessionPath: options.activeSessionPath ?? null
   }
 
@@ -150,23 +145,10 @@ test('selecting a resource tab sets the sidebar item that tab represents', () =>
   assert.equal(wrappers.state.wrapper, 'chosen')
 })
 
-test('the tab strip entry point drops the sidebar preview before selecting', () => {
-  const { actions, state } = harness()
-  actions.selectTabFromChrome(resourceTab('skills'))
-  assert.equal(state.previewCloses, 1)
-  assert.equal(state.key, 'skills:chosen')
-})
-
-test('selecting a tab directly leaves any hover preview alone', () => {
-  const { actions, state } = harness()
-  actions.selectTab(resourceTab('skills'))
-  assert.equal(state.previewCloses, 0)
-})
-
 for (const sidebarMode of ['conversations', 'projects'] as const) {
   test(`a ${sidebarMode} session tab moves the view to chat without re-selecting itself`, () => {
     const { actions, state } = harness({ activeSessionPath: '/current' })
-    actions.selectTabFromChrome({
+    actions.selectTab({
       key: 'session:/current',
       kind: 'session',
       itemId: '/current',
@@ -180,7 +162,6 @@ for (const sidebarMode of ['conversations', 'projects'] as const) {
     assert.equal(state.sidebarMode, sidebarMode)
     assert.equal(state.view, 'chat')
     assert.equal(state.sessionOpened, true)
-    assert.equal(state.previewCloses, 1)
     // Same session path: acknowledge instead of selecting it again.
     assert.equal(state.selectedSession, null)
     assert.equal(state.acknowledged, 1)
@@ -235,7 +216,6 @@ test('closing the active tab falls back to its neighbour', () => {
 
   assert.equal(state.key, 'plugins:chosen')
   assert.equal(state.view, 'plugins')
-  assert.equal(state.previewCloses, 0)
 })
 
 test('closing the last tab clears the selection and returns to chat', () => {
@@ -258,8 +238,6 @@ test('closing a resource tab clears its sidebar highlight even when inactive', (
 
   actions.closeTab(tabs[0])
 
-  // The hover preview must survive: closing a tab is not selecting one.
-  assert.equal(state.previewCloses, 0)
   assert.equal(state.skill, null)
   // Inactive tab closed: the active one stays selected.
   assert.equal(state.key, null)
@@ -326,7 +304,7 @@ test('docking an inactive conversation keeps the selected file and opens its com
   assert.ok(expression, 'onDockConversationToSidebar callback exists')
 
   const file = { path: '/project/notes.ipynb' },
-    state = { file: '', docks: 0, previewCloses: 0 }
+    state = { file: '', docks: 0 }
   const dock = runInNewContext(
     ts.transpileModule(`const dock=${expression.getText(syntax)};dock`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 }
@@ -335,7 +313,6 @@ test('docking an inactive conversation keeps the selected file and opens its com
       currentSessionTab: { key: 'session:/current' },
       activeWorkspaceFileTab: file,
       workspaceFileTabs: [file],
-      closeWorkspaceSidebarPreview: () => state.previewCloses++,
       onSelectWorkspaceFileTab: (tab: { path: string }) => {
         state.file = tab.path
       },
@@ -343,9 +320,9 @@ test('docking an inactive conversation keeps the selected file and opens its com
     }
   ) as (tab: { key: string }) => void
   dock({ key: 'session:/current' })
-  assert.deepEqual(state, { file: '/project/notes.ipynb', docks: 1, previewCloses: 1 })
+  assert.deepEqual(state, { file: '/project/notes.ipynb', docks: 1 })
   dock({ key: 'session:/old' })
-  assert.deepEqual(state, { file: '/project/notes.ipynb', docks: 1, previewCloses: 1 })
+  assert.deepEqual(state, { file: '/project/notes.ipynb', docks: 1 })
 })
 
 test('temporary child-run tabs navigate without switching or acknowledging a real session', () => {
@@ -369,7 +346,7 @@ test('temporary child-run tabs navigate without switching or acknowledging a rea
     }
   }
   const { actions, state } = harness({ visibleTabs: [tab], activeKey: tab.key })
-  actions.selectTabFromChrome(tab)
+  actions.selectTab(tab)
   assert.equal(state.key, tab.key)
   assert.equal(state.view, 'chat')
   assert.equal(state.selectedSession, null)

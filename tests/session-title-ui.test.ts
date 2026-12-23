@@ -50,7 +50,6 @@ function panel(overrides: Partial<PanelProps> = {}): {
   const props: PanelProps = {
     open: true,
     title: '原来的长标题',
-    compactHoverPreview: false,
     onTitleChange: (title) => {
       props.title = title
     },

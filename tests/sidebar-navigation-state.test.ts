@@ -6,10 +6,7 @@ import { createElement, type ReactElement, type ReactNode } from 'react'
 import * as jsxRuntime from 'react/jsx-runtime'
 import ts from 'typescript'
 import { getUiLanguage, setUiLanguage } from '../src/renderer/src/lib/i18n'
-import {
-  workspaceSidebarModeIsExpanded,
-  type WorkspaceSidebarMode
-} from '../src/renderer/src/lib/workspaceSidebar'
+import type { WorkspaceSidebarMode } from '../src/renderer/src/lib/workspaceSidebar'
 
 setUiLanguage('zh-CN')
 
@@ -142,42 +139,34 @@ function activityClick(mode: WorkspaceSidebarMode): { selected: string[]; refres
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
   }).outputText
   const selected: string[] = []
-  const anchor = {}
-  let refreshes = 0
   runInNewContext(code, {
     mode,
-    event: { currentTarget: anchor },
-    closeWorkspaceSidebarPreview: () => undefined,
-    onSelectWorkspaceView: (view: string, anchorEl: unknown) => {
-      assert.equal(anchorEl, anchor)
-      selected.push(view)
-    },
-    onSelectWorkspaceSidebarMode: (sidebar: string) => selected.push(sidebar),
-    refreshForMode: () => async () => refreshes++
+    event: {},
+    onSelectWorkspaceSidebarMode: (sidebar: string) => selected.push(sidebar)
   })
-  return { selected, refreshes }
+  return { selected, refreshes: 0 }
 }
 
-for (const [mode, view] of [
-  ['conversations', 'chat'],
-  ['projects', 'projects']
+for (const mode of [
+  'conversations',
+  'projects',
+  'files',
+  'runtime',
+  'plugins',
+  'skills',
+  'mcp',
+  'wrappers'
 ] as const) {
-  test(`${mode} activity navigation passes its button as the preview anchor`, () => {
-    assert.deepEqual(activityClick(mode), { selected: [view], refreshes: 0 })
-  })
-}
-
-for (const mode of ['runtime', 'plugins', 'skills', 'mcp', 'wrappers'] as const) {
-  test(`${mode} activity navigation does not issue a second data refresh`, () => {
+  test(`${mode} activity navigation routes directly through onSelectWorkspaceSidebarMode`, () => {
     assert.deepEqual(activityClick(mode), { selected: [mode], refreshes: 0 })
   })
 }
 
 function activityButton(): (props: Record<string, unknown>) => ReactElement<{
   title: string
-  disableHoverListener: boolean
-  disableFocusListener: boolean
-  disableTouchListener: boolean
+  placement: string
+  enterDelay: number
+  describeChild?: boolean
   children: Panel
 }> {
   const path = 'src/renderer/src/AppActivityBar.tsx'
@@ -186,14 +175,9 @@ function activityButton(): (props: Record<string, unknown>) => ReactElement<{
     (node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && node.name?.text === 'WorkspaceSidebarNavButton'
   )
-  const focusVisibleDeclaration = syntax.statements.find(
-    (node): node is ts.FunctionDeclaration =>
-      ts.isFunctionDeclaration(node) && node.name?.text === 'isFocusVisibleTarget'
-  )
   assert.ok(declaration)
-  assert.ok(focusVisibleDeclaration)
   const code = ts.transpileModule(
-    `${focusVisibleDeclaration.getText(syntax)}\n${declaration.getText(syntax)}\nWorkspaceSidebarNavButton`,
+    `${declaration.getText(syntax)}\nWorkspaceSidebarNavButton`,
     {
       compilerOptions: {
         target: ts.ScriptTarget.ES2022,
@@ -209,7 +193,7 @@ function activityButton(): (props: Record<string, unknown>) => ReactElement<{
       return jsxRuntime
     },
     useUiLanguage: getUiLanguage,
-    activityBarHoverPreviewDelayMs: 700,
+    activityBarTooltipDelayMs: 350,
     IconButton: 'button',
     Tooltip: 'tooltip',
     activityBarButtonSx: () => ({})
@@ -217,98 +201,35 @@ function activityButton(): (props: Record<string, unknown>) => ReactElement<{
   return render
 }
 
-test('content preview and selected navigation keep the same wrapper and button slot', () => {
+test('activity bar nav buttons show lightweight right-placed text tooltips and blur on pointer click', () => {
   const render = activityButton()
-  const props = {
-    mode: 'skills',
-    label: '技能',
-    icon: 'span',
-    active: false,
-    onPreviewPointerEnter: () => undefined,
-    onPreviewPointerLeave: () => undefined,
-    onPreviewKeyboardOpen: () => undefined,
-    onPreviewBlur: () => undefined,
-    onClick: () => undefined,
-    previewOpen: true,
-    onFocusPreview: () => undefined
-  }
-  const preview = render({ ...props, useContentPreview: true })
-  const selected = render({ ...props, active: true, previewOpen: false, useContentPreview: false })
-  assert.equal(preview.type, selected.type, 'wrapper replacement would disconnect the exit anchor')
-  assert.equal((preview.props.children as Panel).type, (selected.props.children as Panel).type)
-  assert.equal((preview.props.children as Panel).key, (selected.props.children as Panel).key)
-})
-
-test('an expanded navigation panel does not show a redundant label tooltip', () => {
-  const selected = activityButton()({ active: true, useContentPreview: false, label: '技能' })
-  assert.equal(selected.props.title, '')
-  assert.equal(selected.props.disableHoverListener, true)
-  assert.equal(selected.props.disableFocusListener, true)
-  assert.equal(selected.props.disableTouchListener, true)
-})
-
-test('inactive navigation without a content preview still describes its action', () => {
-  const inactive = activityButton()({ active: false, useContentPreview: false, label: '技能' })
-  assert.equal(inactive.props.title, '技能')
-  assert.equal(inactive.props.disableHoverListener, false)
-})
-
-test('docked conversation content delegates pointer arming, focus-visible gating, and pointer-click blur', () => {
-  const active = workspaceSidebarModeIsExpanded({
-    activeView: 'analysis',
-    isSidebarOpen: true,
-    workspaceSidebarMode: 'conversations',
-    mode: 'conversations'
-  })
-  assert.equal(active, false)
-  const armed: string[] = []
-  const keyboardOpened: string[] = []
-  let focused = 0
-  let prevented = 0
   let blurred = 0
   let clicked = 0
-  const button = activityButton()({
-    mode: 'conversations',
+  for (const active of [false, true]) {
+    const tooltip = render({
+      label: '技能',
+      icon: 'span',
+      active,
+      onClick: () => clicked++
+    })
+    assert.equal(tooltip.type, 'tooltip')
+    assert.equal(tooltip.props.title, '技能')
+    assert.equal(tooltip.props.placement, 'right')
+    assert.equal(tooltip.props.enterDelay, 350)
+    assert.equal(tooltip.props.describeChild, undefined)
+    const navButton = tooltip.props.children as ReactElement<{ 'aria-pressed'?: boolean }>
+    assert.equal(navButton.props['aria-pressed'], active)
+  }
+
+  const button = render({
     label: '对话',
-    active,
-    useContentPreview: !active,
-    onPreviewPointerEnter: (mode: string) => armed.push(mode),
-    onPreviewPointerLeave: () => undefined,
-    onPreviewKeyboardOpen: (mode: string) => keyboardOpened.push(mode),
-    onPreviewBlur: () => undefined,
-    onClick: () => clicked++,
-    onFocusPreview: () => focused++
+    icon: 'span',
+    active: false,
+    onClick: () => clicked++
   }).props.children as ReactElement<{
-    onMouseEnter: (event: unknown) => void
-    onFocus: (event: unknown) => void
-    onKeyDown: (event: unknown) => void
     onClick: (event: unknown) => void
   }>
 
-  // Pointer enter arms through controller rather than opening immediately
-  button.props.onMouseEnter({ currentTarget: {} })
-  assert.deepEqual(armed, ['conversations'])
-  assert.deepEqual(keyboardOpened, [])
-
-  // Programmatic or mouse focus without :focus-visible does NOT open preview
-  button.props.onFocus({ currentTarget: { matches: () => false } })
-  assert.deepEqual(keyboardOpened, [])
-
-  // Keyboard focus (:focus-visible) opens preview immediately
-  button.props.onFocus({ currentTarget: { matches: (sel: string) => sel === ':focus-visible' } })
-  assert.deepEqual(keyboardOpened, ['conversations'])
-
-  // ArrowRight opens and moves focus into preview
-  button.props.onKeyDown({
-    key: 'ArrowRight',
-    currentTarget: {},
-    preventDefault: () => prevented++
-  })
-  assert.deepEqual(keyboardOpened, ['conversations', 'conversations'])
-  assert.equal(focused, 1)
-  assert.equal(prevented, 1)
-
-  // Pointer click (detail > 0) blurs the button so focus cannot stick on the rail
   button.props.onClick({
     detail: 1,
     currentTarget: { blur: () => blurred++ }
@@ -317,51 +238,19 @@ test('docked conversation content delegates pointer arming, focus-visible gating
   assert.equal(clicked, 1)
 })
 
-for (const [activeView, workspaceSidebarMode, view, dockedPreview] of [
-  ['analysis', 'conversations', 'chat', true],
-  ['analysis', 'conversations', 'projects', false],
-  ['chat', 'conversations', 'chat', false],
-  ['analysis', 'files', 'chat', false]
-] as const) {
-  test(`${view} navigation from ${activeView}/${workspaceSidebarMode} uses the correct destination`, () => {
-    const path = 'src/renderer/src/App.tsx'
-    const syntax = ts.createSourceFile(
-      path,
-      readFileSync(path, 'utf8'),
-      ts.ScriptTarget.Latest,
-      true
-    )
-    let callback: ts.Expression | undefined
-    const visit = (node: ts.Node): void => {
-      if (
-        ts.isVariableDeclaration(node) &&
-        node.name.getText(syntax) === 'onSelectWorkspaceView' &&
-        node.initializer &&
-        ts.isCallExpression(node.initializer)
-      )
-        callback = node.initializer.arguments[0]
-      ts.forEachChild(node, visit)
-    }
-    visit(syntax)
-    assert.ok(callback)
-    const anchor = {}
-    const previews: unknown[] = []
-    const selected: string[] = []
-    const code = ts.transpileModule(`(${callback.getText(syntax)})`, {
-      compilerOptions: { target: ts.ScriptTarget.ES2022 }
-    }).outputText
-    const select = runInNewContext(code, {
-      activeView,
-      workspaceSidebarMode,
-      openWorkspaceSidebarPreview: (mode: string, anchorEl: unknown) =>
-        previews.push([mode, anchorEl]),
-      onSelectWorkspaceSidebarMode: (mode: string) => selected.push(mode)
-    }) as (view: string, anchorEl: unknown) => void
-    select(view, anchor)
-    assert.deepEqual(previews, dockedPreview ? [['conversations', anchor]] : [])
-    assert.deepEqual(
-      selected,
-      dockedPreview ? [] : [view === 'chat' ? 'conversations' : 'projects']
-    )
-  })
-}
+test('workspace activity buttons apply selected theme color to every icon implementation', () => {
+  const activityBarSource = readFileSync('src/renderer/src/AppActivityBar.tsx', 'utf8')
+
+  assert.match(activityBarSource, /function activityBarButtonSx\(active: boolean\)/)
+  assert.match(activityBarSource, /color: active \? 'primary\.main' : 'text\.secondary'/)
+  assert.match(activityBarSource, /'& svg': \{\s*color: 'inherit'\s*\}/)
+  assert.match(
+    activityBarSource,
+    /mode: 'wrappers', label: resourceUi\.wrappers, icon: NavWrappersIcon/
+  )
+  assert.match(activityBarSource, /active=\{isWorkspaceSidebarModeExpanded\(mode\)\}/)
+  assert.match(
+    activityBarSource,
+    /prev\.isWorkspaceSidebarModeExpanded === next\.isWorkspaceSidebarModeExpanded/
+  )
+})

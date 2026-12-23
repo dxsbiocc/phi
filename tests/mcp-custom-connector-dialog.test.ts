@@ -54,7 +54,7 @@ test('查看进度 threads the existing dialog-close and requested-job path from
   assert.match(view, /onOpenConnectorJob/)
   assert.match(view, /<McpConnectorCatalogDialog[\s\S]*?onOpenConnectorJob=\{onOpenConnectorJob\}/)
   assert.match(sidebar, /onOpenConnectorJob=\{onOpenLocalConnectorJobs\}/)
-  assert.match(app, /onOpenConnectorJob:\s*onOpenLocalConnectorJobs/)
+  assert.match(app, /onOpenConnectorJob=\{onOpenLocalConnectorJobs\}/)
   assert.match(
     app,
     /onOpenLocalConnectorJobs[\s\S]*?mcpConnectorDialogCloserRef\.current\?\.\(\)[\s\S]*?requestConnectorJob\(jobId\)[\s\S]*?onOpenBackgroundJobs\(\)/

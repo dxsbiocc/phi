@@ -46,7 +46,6 @@ export type McpSidebarProps = {
   onRefreshServers?: () => Promise<void>
   requestTrustedOverlay?: TrustedOverlayRequest
   cancelTrustedOverlay?: (key: string) => void
-  onPreviewInteractionChange?: (active: boolean) => void
   localConnectorsAllowed?: boolean
   notice?: string
   onRegisterConnectorDialogCloser?: (close: () => void) => () => void
@@ -154,7 +153,6 @@ export function McpSidebar({
   onRefreshServers,
   requestTrustedOverlay,
   cancelTrustedOverlay,
-  onPreviewInteractionChange,
   localConnectorsAllowed = true,
   notice,
   onRegisterConnectorDialogCloser,
@@ -172,10 +170,9 @@ export function McpSidebar({
         cancel: cancelTrustedOverlay,
         onCancel: () => {
           setCatalogPending(false)
-          onPreviewInteractionChange?.(false)
         }
       }),
-    [requestTrustedOverlay, cancelTrustedOverlay, onPreviewInteractionChange]
+    [requestTrustedOverlay, cancelTrustedOverlay]
   )
   const closeCatalog = useCallback((): void => {
     catalogDialogs.cancel('mcp-sidebar-catalog')
@@ -194,16 +191,9 @@ export function McpSidebar({
   useLayoutEffect(() => {
     if (!visible) catalogDialogs.cancel('mcp-sidebar-catalog')
   }, [visible, catalogDialogs])
-  const catalogInteractionActive = visible && (catalogOpen || catalogPending)
-  useEffect(() => {
-    if (!catalogInteractionActive) return undefined
-    onPreviewInteractionChange?.(true)
-    return () => onPreviewInteractionChange?.(false)
-  }, [catalogInteractionActive, onPreviewInteractionChange])
   const openCatalog = (): void => {
     if (!visible) return
     catalogDialogs.cancel('mcp-sidebar-catalog')
-    onPreviewInteractionChange?.(true)
     setCatalogPending(true)
     catalogDialogs.request('mcp-sidebar-catalog', () => {
       setCatalogPending(false)

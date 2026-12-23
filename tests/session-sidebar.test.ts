@@ -83,8 +83,7 @@ function renderSidebar(
     path: string,
     cwd: string,
     phiSessionId?: string | null
-  ) => SessionRuntimeState | null,
-  options: { hideWindowDragSpacer?: boolean; compactHoverPreview?: boolean } = {}
+  ) => SessionRuntimeState | null
 ): string {
   const theme = createTheme()
   return renderToStaticMarkup(
@@ -93,8 +92,6 @@ function renderSidebar(
       { theme },
       createElement(SessionSidebar, {
         mode: 'conversations',
-        hideWindowDragSpacer: options.hideWindowDragSpacer,
-        compactHoverPreview: options.compactHoverPreview,
         sessions,
         activeSessionPath: sessions[0]?.path ?? null,
         activeCwd: '/workspace',
@@ -251,17 +248,14 @@ test('project creation activates, expands, and scrolls to the newly created proj
   assert.match(remoteCreateBlock, /setIsSidebarOpen\(true\)/)
   assert.match(remoteCreateBlock, /setProjectExpansionOverrides/)
   assert.match(remoteCreateBlock, /requestScrollToProject\(targetProject\.id\)/)
-  assert.match(remoteCreateBlock, /await onStartProjectChat\(targetProject\)/)
+  assert.match(remoteCreateBlock, /openHomeForNewConversation\(targetProject\.id\)/)
 
   assert.match(workspaceSidebarSource, /projectExpansionOverrides=\{projectExpansionOverrides\}/)
   assert.match(
     workspaceSidebarSource,
     /onChangeProjectExpansionOverrides=\{onChangeProjectExpansionOverrides\}/
   )
-  assert.match(
-    workspaceSidebarSource,
-    /scrollToProjectTarget=\{compactHoverPreview \? null : scrollToProjectTarget\}/
-  )
+  assert.match(workspaceSidebarSource, /scrollToProjectTarget=\{scrollToProjectTarget\}/)
   assert.match(sessionSidebarSource, /ref=\{listRef\}/)
   assert.match(sessionSidebarSource, /listElement\.scrollTop = 0/)
 })
@@ -433,49 +427,6 @@ test('rename dialog starts with the full conversation title', () => {
   assert.notEqual(sessionTitle(session), longName)
 })
 
-test('embedded session sidebar fills menu width without the window drag spacer', () => {
-  const markup = renderSidebar([baseSession], undefined, { hideWindowDragSpacer: true })
-
-  assert.match(markup, /class="[^"]*app-sidebar-surface/)
-  assert.match(markup, /width:100%/)
-  assert.match(markup, /min-width:0/)
-  assert.doesNotMatch(markup, /min-height:44px;padding-left:80px/)
-})
-
-test('hover preview session sidebar stays compact and scrolls its own list', () => {
-  const markup = renderSidebar(
-    [baseSession, { ...baseSession, path: 'session-b', id: 'session-b', firstMessage: '第二段' }],
-    undefined,
-    { hideWindowDragSpacer: true, compactHoverPreview: true }
-  )
-
-  assert.match(markup, /data-phi-session-sidebar-variant="hover-preview"/)
-  assert.match(markup, /height:auto/)
-  assert.match(markup, /max-height:min\(420px, calc\(100vh - 96px\)\)/)
-  assert.match(markup, /flex:0 1 auto/)
-  assert.match(markup, /max-height:min\(320px, calc\(100vh - 176px\)\)/)
-  assert.doesNotMatch(markup, /height:100%/)
-})
-
-test('hover preview project actions keep their menu above the flyout', () => {
-  const sidebarSource = readFileSync(
-    resolve(process.cwd(), 'src/renderer/src/components/SessionSidebar.tsx'),
-    'utf8'
-  )
-  const projectRowSource = readFileSync(
-    resolve(process.cwd(), 'src/renderer/src/components/session-sidebar/ProjectRow.tsx'),
-    'utf8'
-  )
-  const deleteDialogsSource = readFileSync(
-    resolve(process.cwd(), 'src/renderer/src/components/session-sidebar/SessionDeleteDialogs.tsx'),
-    'utf8'
-  )
-
-  assert.match(sidebarSource, /onPreviewInteractionChange\?: \(active: boolean\) => void/)
-  assert.match(projectRowSource, /menuAnchor === null/)
-  assert.match(projectRowSource, /theme\.zIndex\.tooltip \+ 1/)
-  assert.match(deleteDialogsSource, /theme\.zIndex\.tooltip \+ 2/)
-})
 
 test('local project menu offers a manual Git status refresh wired to the project list', () => {
   const read = (path: string): string => readFileSync(resolve(process.cwd(), path), 'utf8')
@@ -488,7 +439,7 @@ test('local project menu offers a manual Git status refresh wired to the project
   assert.match(projectRowSource, /navigationCopy\.refreshGitStatus/)
   assert.match(sidebarSource, /onRefreshGitStatus=\{onRefreshProjects\}/)
   assert.match(workspaceSidebarSource, /onRefreshProjects=\{onRefreshProjects\}/)
-  assert.match(appSource, /onRefreshProjects: refreshProjects/)
+  assert.match(appSource, /onRefreshProjects=\{refreshProjects\}/)
 
   setUiLanguage('en')
   assert.equal(navigationCopy.refreshGitStatus, 'Refresh Git status')
@@ -944,7 +895,7 @@ test('pinned sessions stay above recent conversations in manual order while unpi
   assert.deepEqual(pruned, ['phi-oldest', 'phi-middle'])
 })
 
-test('SessionSidebar enables project drag wrappers only outside hover preview and shows pinned badge', () => {
+test('SessionSidebar enables project drag wrappers and shows pinned badge', () => {
   const theme = createTheme()
   const projects = [
     {
@@ -990,32 +941,6 @@ test('SessionSidebar enables project drag wrappers only outside hover preview an
   )
   assert.match(sidebarHtml, /data-phi-sortable-project="proj-1"/)
   assert.match(sidebarHtml, /data-phi-sortable-project="proj-2"/)
-
-  const previewHtml = renderToStaticMarkup(
-    createElement(
-      ThemeProvider,
-      { theme },
-      createElement(SessionSidebar, {
-        mode: 'projects',
-        compactHoverPreview: true,
-        sessions: [],
-        activeSessionPath: null,
-        activeCwd: '/workspace',
-        projects,
-        onNewChat: () => undefined,
-        onNewProject: () => undefined,
-        onSelectSession: () => undefined,
-        onRenameSession: () => undefined,
-        onDeleteSession: () => undefined,
-        onExportSession: () => undefined,
-        onStartProjectChat: () => undefined,
-        onDeleteProject: () => undefined,
-        onReorderProjects: () => undefined,
-        onFetchProjectSessions: async () => []
-      })
-    )
-  )
-  assert.doesNotMatch(previewHtml, /data-phi-sortable-project=/)
 
   const pinnedRowHtml = renderToStaticMarkup(
     createElement(

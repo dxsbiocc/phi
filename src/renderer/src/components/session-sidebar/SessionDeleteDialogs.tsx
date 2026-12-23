@@ -1,7 +1,6 @@
 import { navigationCopy } from '../../lib/navigationCopy'
 import { useUiLanguage } from '../../lib/i18n'
 import { Button, DialogActions, DialogContent, DialogContentText, DialogTitle } from '@mui/material'
-import type { Theme } from '@mui/material/styles'
 import { ConfirmationDialog } from '../ConfirmationDialog'
 
 type SessionDeleteDialogsProps = {
@@ -9,7 +8,6 @@ type SessionDeleteDialogsProps = {
   deleteSessionTitle: string
   deleteProjectOpen: boolean
   deleteProjectName: string
-  compactHoverPreview?: boolean
   onCancelSessionDelete: () => void
   onConfirmSessionDelete: () => void
   onCancelProjectDelete: () => void
@@ -21,24 +19,16 @@ export function SessionDeleteDialogs({
   deleteSessionTitle,
   deleteProjectOpen,
   deleteProjectName,
-  compactHoverPreview = false,
   onCancelSessionDelete,
   onConfirmSessionDelete,
   onCancelProjectDelete,
   onConfirmProjectDelete
 }: SessionDeleteDialogsProps): React.JSX.Element {
   useUiLanguage()
-  const previewDialogSx = compactHoverPreview
-    ? { zIndex: (theme: Theme) => theme.zIndex.tooltip + 2 }
-    : undefined
 
   return (
     <>
-      <ConfirmationDialog
-        open={deleteSessionOpen}
-        onClose={onCancelSessionDelete}
-        sx={previewDialogSx}
-      >
+      <ConfirmationDialog open={deleteSessionOpen} onClose={onCancelSessionDelete}>
         <DialogTitle>{navigationCopy.deleteThisConversation}</DialogTitle>
         <DialogContent>
           <DialogContentText>
@@ -53,11 +43,7 @@ export function SessionDeleteDialogs({
         </DialogActions>
       </ConfirmationDialog>
 
-      <ConfirmationDialog
-        open={deleteProjectOpen}
-        onClose={onCancelProjectDelete}
-        sx={previewDialogSx}
-      >
+      <ConfirmationDialog open={deleteProjectOpen} onClose={onCancelProjectDelete}>
         <DialogTitle>{navigationCopy.removeThisProject}</DialogTitle>
         <DialogContent>
           <DialogContentText>

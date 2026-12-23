@@ -48,7 +48,6 @@ export interface WrapperSidebarProps {
   onNotify?: (message: string, severity?: SnackbarSeverity) => void
   requestTrustedOverlay?: TrustedOverlayRequest
   cancelTrustedOverlay?: (key: string) => void
-  onPreviewInteractionChange?: (active: boolean) => void
 }
 
 /** Groups tool families by the `<provider>/<tier>/...` id convention of their wrappers. */
@@ -332,8 +331,7 @@ export function WrapperSidebar({
   busyPackageId,
   onNotify,
   requestTrustedOverlay,
-  cancelTrustedOverlay,
-  onPreviewInteractionChange
+  cancelTrustedOverlay
 }: WrapperSidebarProps): React.JSX.Element {
   useUiLanguage()
   const removal = useWrapperRemoval(onRefresh, onNotify)
@@ -348,10 +346,9 @@ export function WrapperSidebar({
         cancel: cancelTrustedOverlay,
         onCancel: () => {
           setCatalogPending(false)
-          onPreviewInteractionChange?.(false)
         }
       }),
-    [requestTrustedOverlay, cancelTrustedOverlay, onPreviewInteractionChange]
+    [requestTrustedOverlay, cancelTrustedOverlay]
   )
   useEffect(() => () => catalogDialogs.dispose(), [catalogDialogs])
   if (!visible && (catalogOpen || catalogPending)) {
@@ -361,16 +358,9 @@ export function WrapperSidebar({
   useLayoutEffect(() => {
     if (!visible) catalogDialogs.cancel('wrapper-sidebar-catalog')
   }, [visible, catalogDialogs])
-  const catalogInteractionActive = visible && (catalogOpen || catalogPending)
-  useEffect(() => {
-    if (!catalogInteractionActive) return undefined
-    onPreviewInteractionChange?.(true)
-    return () => onPreviewInteractionChange?.(false)
-  }, [catalogInteractionActive, onPreviewInteractionChange])
   const openCatalog = (): void => {
     if (!visible) return
     catalogDialogs.cancel('wrapper-sidebar-catalog')
-    onPreviewInteractionChange?.(true)
     setCatalogPending(true)
     catalogDialogs.request('wrapper-sidebar-catalog', () => {
       setCatalogPending(false)

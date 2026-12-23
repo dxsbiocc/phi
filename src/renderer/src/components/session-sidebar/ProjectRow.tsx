@@ -102,8 +102,6 @@ type ProjectRowProps = {
     cwd: string,
     phiSessionId?: string | null
   ) => SessionRuntimeState | null
-  compactHoverPreview?: boolean
-  onPreviewInteractionChange?: (active: boolean) => void
   dragHandleProps?: HTMLAttributes<HTMLElement>
   sidebarBoundsRef?: RefObject<HTMLElement | null>
   suppressHover?: boolean
@@ -118,7 +116,6 @@ function projectRowPropsMatch(left: ProjectRowProps, right: ProjectRowProps): bo
     left.refreshKey === right.refreshKey &&
     left.searchSessions === right.searchSessions &&
     left.activeSessionPath === right.activeSessionPath &&
-    left.compactHoverPreview === right.compactHoverPreview &&
     left.onDeleteSession === right.onDeleteSession &&
     left.onSelectSession === right.onSelectSession &&
     left.onRenameSession === right.onRenameSession &&
@@ -149,8 +146,6 @@ function ProjectRowImpl({
   onRefreshGitStatus,
   onFetchSessions,
   getSessionRuntimeState,
-  compactHoverPreview = false,
-  onPreviewInteractionChange,
   dragHandleProps,
   sidebarBoundsRef,
   suppressHover = false
@@ -209,8 +204,7 @@ function ProjectRowImpl({
     () => pinnedSessions.map((session) => sessionPinKey(session)),
     [pinnedSessions]
   )
-  const canDragPinnedSessions =
-    !compactHoverPreview && searchSessions === undefined && pinnedSessions.length > 0
+  const canDragPinnedSessions = searchSessions === undefined && pinnedSessions.length > 0
   const isPinnedDragging = pinnedDragOutDelete.activeDragId !== null
   const activeDraggedSession = pinnedDragOutDelete.activeDragId
     ? (pinnedSessions.find(
@@ -276,12 +270,6 @@ function ProjectRowImpl({
 
   const projectContextOpen = menuAnchor !== null || isContextTarget
 
-  useEffect(() => {
-    if (!compactHoverPreview || (!projectContextOpen && !hoverDetailsOpen)) return undefined
-    onPreviewInteractionChange?.(true)
-    return () => onPreviewInteractionChange?.(false)
-  }, [compactHoverPreview, hoverDetailsOpen, onPreviewInteractionChange, projectContextOpen])
-
   return (
     <Box ref={fallbackBoundsRef}>
       <Tooltip
@@ -317,11 +305,6 @@ function ProjectRowImpl({
               boxShadow: (theme: Theme) => theme.customShadows?.dropdown ?? theme.shadows[4]
             }
           },
-          popper: {
-            sx: compactHoverPreview
-              ? { zIndex: (theme: Theme) => theme.zIndex.tooltip + 2 }
-              : undefined
-          }
         }}
       >
         <ListItemButton
@@ -546,9 +529,6 @@ function ProjectRowImpl({
             }
           }
         }}
-        sx={
-          compactHoverPreview ? { zIndex: (theme: Theme) => theme.zIndex.tooltip + 1 } : undefined
-        }
       >
         {!isRemote && onRefreshGitStatus ? (
           <MenuItem
@@ -622,8 +602,6 @@ function ProjectRowImpl({
                         isContextTarget={deleteTargetSessionPath === session.path}
                         isPinned
                         indent
-                        compactHoverPreview={compactHoverPreview}
-                        onPreviewInteractionChange={onPreviewInteractionChange}
                         onSelect={() => onSelectSession(session.path, project.id)}
                         onRename={(name) => onRenameSession(session.path, name)}
                         onDelete={() => onDeleteSession(session, project.id)}
@@ -653,8 +631,6 @@ function ProjectRowImpl({
                     isContextTarget={deleteTargetSessionPath === session.path}
                     isPinned
                     indent
-                    compactHoverPreview={compactHoverPreview}
-                    onPreviewInteractionChange={onPreviewInteractionChange}
                     onSelect={() => onSelectSession(session.path, project.id)}
                     onRename={(name) => onRenameSession(session.path, name)}
                     onDelete={() => onDeleteSession(session, project.id)}
@@ -673,8 +649,6 @@ function ProjectRowImpl({
                 isActive={session.path === activeSessionPath}
                 isContextTarget={deleteTargetSessionPath === session.path}
                 indent
-                compactHoverPreview={compactHoverPreview}
-                onPreviewInteractionChange={onPreviewInteractionChange}
                 onSelect={() => onSelectSession(session.path, project.id)}
                 onRename={(name) => onRenameSession(session.path, name)}
                 onDelete={() => onDeleteSession(session, project.id)}

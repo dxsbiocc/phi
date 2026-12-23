@@ -132,8 +132,7 @@ export function useBrowserViewport(options: {
     // (e.g. Terminal menus in another workbench slot) only hide it when their paper overlaps.
     const blockingDialogSelector =
       '.MuiDialog-root, .MuiModal-root:not(.MuiPopover-root), [role="dialog"], [role="alertdialog"]'
-    const positionedOverlaySelector =
-      '[data-phi-workspace-sidebar-hover-preview], .MuiPopover-root .MuiPaper-root'
+    const positionedOverlaySelector = '.MuiPopover-root .MuiPaper-root'
     const getUnobstructedRect = (): BrowserViewportRect | null => {
       const rect = contentRef.current?.getBoundingClientRect() ?? null
       if (!rect) return null
@@ -158,7 +157,7 @@ export function useBrowserViewport(options: {
       sessionId: options.sessionId,
       sessionGeneration: options.sessionGeneration,
       tabId: options.tabId,
-      // Recheck at frame delivery so a newly placed preview cannot be
+      // Recheck at frame delivery so a newly placed popover cannot be
       // covered by a viewport update queued before it appeared.
       getRect: getUnobstructedRect,
       requestFrame: (callback) => window.requestAnimationFrame(callback),

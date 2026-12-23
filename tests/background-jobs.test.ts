@@ -921,8 +921,8 @@ test('an arrival card dismisses from its close button without opening the task',
 test('starting remote Jupyter does not open the jobs panel automatically', () => {
   const appSource = readFileSync(resolve('src/renderer/src/App.tsx'), 'utf8')
   const startRuntime = appSource
-    .split('onStartRuntime: (cwd) => {')[1]
-    ?.split('onOpenRuntimeStartLog:')[0]
+    .split('onStartRuntime={(cwd) => {')[1]
+    ?.split('onOpenRuntimeStartLog=')[0]
   assert.ok(startRuntime)
   assert.doesNotMatch(startRuntime, /onOpenJupyterStartLog|onOpenBackgroundJobs/)
 })

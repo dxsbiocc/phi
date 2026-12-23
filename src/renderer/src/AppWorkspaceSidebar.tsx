@@ -52,10 +52,6 @@ const isMac = typeof window !== 'undefined' && window.platform === 'darwin'
 
 export type AppWorkspaceSidebarProps = {
   isSidebarOpen: boolean
-  compactHoverPreview?: boolean
-  onPreviewInteractionChange?: (active: boolean) => void
-  onPreviewDialogChange?: (active: boolean) => void
-  onPreviewNavigate?: () => void
   sidebarWidth: number
   activeView: AppView
   activeChatView: ReactNode
@@ -164,26 +160,8 @@ export type AppWorkspaceSidebarProps = {
   ) => SessionRuntimeState | null
 }
 
-export type WorkspaceSidebarDataProps = Omit<
-  AppWorkspaceSidebarProps,
-  | 'isSidebarOpen'
-  | 'sidebarWidth'
-  | 'onStartSidebarResize'
-  | 'activeView'
-  | 'activeChatView'
-  | 'workspaceSidebarMode'
-  | 'compactHoverPreview'
-  | 'onPreviewInteractionChange'
-  | 'onPreviewDialogChange'
-  | 'onPreviewNavigate'
->
-
 function AppWorkspaceSidebarImpl({
   isSidebarOpen,
-  compactHoverPreview = false,
-  onPreviewInteractionChange,
-  onPreviewDialogChange,
-  onPreviewNavigate,
   sidebarWidth,
   activeView,
   activeChatView,
@@ -277,19 +255,12 @@ function AppWorkspaceSidebarImpl({
   getSessionRuntimeState
 }: AppWorkspaceSidebarProps): React.JSX.Element | null {
   useUiLanguage()
-  if (!isSidebarOpen && compactHoverPreview) return null
-
-  const navigate = (action: () => void | Promise<void>): void => {
-    const pending = action()
-    onPreviewNavigate?.()
-    if (pending && onPreviewNavigate) void pending.then(onPreviewNavigate, onPreviewNavigate)
-  }
 
   const sidebarContent = (
     mode: WorkspaceSidebarMode = workspaceSidebarMode,
     visible = true
   ): ReactNode =>
-    !compactHoverPreview && activeView === 'analysis' && mode === 'conversations' ? (
+    activeView === 'analysis' && mode === 'conversations' ? (
       <Box
         data-phi-analysis-sidebar="true"
         sx={{
@@ -428,17 +399,13 @@ function AppWorkspaceSidebarImpl({
                 remoteConnectionUnavailable={
                   isRemoteProject && isRemoteConnectionUnavailable(remoteConnection?.phase)
                 }
-                onOpenFile={(path) => navigate(() => onOpenWorkspaceFile(path))}
+                onOpenFile={onOpenWorkspaceFile}
                 onSelectDirectory={onSelectWorkspaceDirectory}
                 onDropLocalPaths={onDropLocalPaths}
                 onListDirectory={onListWorkspaceDirectory}
                 fileActions={workspaceFileActions}
                 downloadState={fileDownloadState}
                 onCancelDownload={onCancelFileDownload}
-                onInteractionOpenChange={
-                  compactHoverPreview ? onPreviewInteractionChange : undefined
-                }
-                onDialogOpenChange={compactHoverPreview ? onPreviewDialogChange : undefined}
               />
             </Suspense>
           )}
@@ -454,7 +421,7 @@ function AppWorkspaceSidebarImpl({
           currentRuntimeKind={isRemoteProject ? 'ssh' : 'local'}
           currentServerLabel={remoteHostAlias}
           isLoading={isRuntimeLoading}
-          onOpenNotebook={(path) => navigate(() => onOpenRuntimeNotebook(path))}
+          onOpenNotebook={onOpenRuntimeNotebook}
           closingNotebookPath={runtimeClosingNotebookPath}
           onRefresh={onRefreshRuntime}
           onStartJupyter={onStartRuntime}
@@ -473,8 +440,8 @@ function AppWorkspaceSidebarImpl({
           busyPluginIds={busyPhiPluginIds}
           onSetEnabled={onSetPhiPluginEnabled}
           activePluginId={activePhiPluginId}
-          onSelectPlugin={(plugin) => navigate(() => onOpenPhiPlugin(plugin))}
-          onOpenCatalog={() => navigate(onOpenPhiPluginCatalog)}
+          onSelectPlugin={onOpenPhiPlugin}
+          onOpenCatalog={onOpenPhiPluginCatalog}
           catalogOpen={isPhiPluginCatalogOpen}
         />
       </Suspense>
@@ -487,8 +454,8 @@ function AppWorkspaceSidebarImpl({
           busySkillId={busySkillId}
           onSetEnabled={onSetSkillEnabled}
           activeSkillId={activeSkillId}
-          onSelectSkill={(skill) => navigate(() => onOpenSkill(skill))}
-          onOpenCatalog={() => navigate(onOpenSkillCatalog)}
+          onSelectSkill={onOpenSkill}
+          onOpenCatalog={onOpenSkillCatalog}
         />
       </Suspense>
     ) : mode === 'mcp' ? (
@@ -497,13 +464,12 @@ function AppWorkspaceSidebarImpl({
           visible={visible}
           servers={mcpServers}
           activeServerId={activeMcpServerId}
-          onSelectServer={(server) => navigate(() => onOpenMcpServer(server))}
+          onSelectServer={onOpenMcpServer}
           onRefreshServers={onRefreshMcpServers}
           onRegisterConnectorDialogCloser={onRegisterMcpConnectorDialogCloser}
           onOpenConnectorJob={onOpenLocalConnectorJobs}
           requestTrustedOverlay={requestTrustedOverlay}
           cancelTrustedOverlay={cancelTrustedOverlay}
-          onPreviewInteractionChange={onPreviewDialogChange ?? onPreviewInteractionChange}
           localConnectorsAllowed={!isRemoteProject}
         />
       </Suspense>
@@ -514,22 +480,18 @@ function AppWorkspaceSidebarImpl({
           catalog={wrapperCatalog}
           selectedId={selectedWrapperId}
           isLoading={isLoadingWrappers}
-          onSelect={(entry) => navigate(() => onOpenWrapper(entry))}
+          onSelect={onOpenWrapper}
           onRefresh={onRefreshWrappers}
           busyPackageId={busyWrapperPackageId}
           onSetPackageEnabled={onSetWrapperPackageEnabled}
           onNotify={onNotify}
           requestTrustedOverlay={requestTrustedOverlay}
           cancelTrustedOverlay={cancelTrustedOverlay}
-          onPreviewInteractionChange={onPreviewDialogChange ?? onPreviewInteractionChange}
         />
       </Suspense>
     ) : (
       <SessionSidebar
         mode={mode}
-        hideWindowDragSpacer={compactHoverPreview}
-        compactHoverPreview={compactHoverPreview}
-        onPreviewInteractionChange={onPreviewInteractionChange}
         requestTrustedOverlay={requestTrustedOverlay}
         cancelTrustedOverlay={cancelTrustedOverlay}
         sessions={sessions}
@@ -540,22 +502,22 @@ function AppWorkspaceSidebarImpl({
         projectSessionRefreshKey={projectSessionRefreshKey}
         projectExpansionOverrides={projectExpansionOverrides}
         onChangeProjectExpansionOverrides={onChangeProjectExpansionOverrides}
-        scrollToProjectTarget={compactHoverPreview ? null : scrollToProjectTarget}
+        scrollToProjectTarget={scrollToProjectTarget}
         onProjectScrolled={onProjectScrolled}
         onNewChat={() => {
-          navigate(onNewChat)
+          void onNewChat()
         }}
-        onNewProject={() => navigate(() => setIsNewProjectDialogOpen(true))}
+        onNewProject={() => setIsNewProjectDialogOpen(true)}
         onSelectSession={(path) => {
-          navigate(() => onSelectSession(path))
+          void onSelectSession(path)
         }}
         onRenameSession={(path, name) => onRenameSession(path, name)}
         onDeleteSession={(path, confirmed) => {
           void onDeleteSession(path, confirmed)
         }}
-        onExportSession={(session) => navigate(() => onExportSession(session))}
+        onExportSession={onExportSession}
         onStartProjectChat={(project) => {
-          navigate(() => onStartProjectChat(project))
+          void onStartProjectChat(project)
         }}
         onDeleteProject={(project) => {
           void onDeleteProjectEntry(project)
@@ -566,29 +528,6 @@ function AppWorkspaceSidebarImpl({
         getSessionRuntimeState={getSessionRuntimeState}
       />
     )
-
-  if (compactHoverPreview) {
-    const sessionsPreview =
-      workspaceSidebarMode === 'conversations' || workspaceSidebarMode === 'projects'
-    return (
-      <Box
-        data-phi-sidebar-content-preview={workspaceSidebarMode}
-        sx={{
-          height: sessionsPreview ? 'auto' : 'min(420px, calc(100vh - 96px))',
-          maxHeight: 'min(420px, calc(100vh - 96px))',
-          minHeight: 0,
-          overflow: 'hidden',
-          pt: sessionsPreview ? 0 : 1,
-          '& .app-sidebar-surface': {
-            pt: 0,
-            ...(sessionsPreview ? {} : { minHeight: 0, flex: '1 1 auto' })
-          }
-        }}
-      >
-        {sidebarContent()}
-      </Box>
-    )
-  }
 
   return (
     <>

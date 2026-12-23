@@ -251,9 +251,7 @@ export function WorkspaceFilesPane({
   onListDirectory,
   fileActions,
   downloadState,
-  onCancelDownload,
-  onInteractionOpenChange,
-  onDialogOpenChange
+  onCancelDownload
 }: {
   rootPath?: string | null
   activePath?: string | null
@@ -266,8 +264,6 @@ export function WorkspaceFilesPane({
   downloadState?: FileDownloadState | null
   onCancelDownload?: () => void
   onListDirectory?: (path: string) => Promise<DirectoryListing>
-  onInteractionOpenChange?: (open: boolean) => void
-  onDialogOpenChange?: (open: boolean) => void
 }): React.JSX.Element {
   useUiLanguage()
   if (!rootPath || !onOpenFile || !onListDirectory) {
@@ -309,8 +305,6 @@ export function WorkspaceFilesPane({
         onDropLocalPaths={onDropLocalPaths}
         onListDirectory={onListDirectory}
         fileActions={fileActions}
-        onInteractionOpenChange={onInteractionOpenChange}
-        onDialogOpenChange={onDialogOpenChange}
         variant="standalone"
       />
     </Box>
