@@ -1,14 +1,21 @@
-import { extractQuoteAwareHeredocs, stripHeredocBodiesQuoteAware } from './shell-command-parse'
 import {
+  extractCommandSubstitutions,
+  extractQuoteAwareHeredocs,
+  stripHeredocBodiesQuoteAware
+} from './shell-command-parse'
+import {
+  detectHeredocInterpreters,
   detectUnmanagedPackageInstall,
   extractNestedShellCommand,
   hasRPackageInstallCall,
+  hasUnmanagedPythonInstallCall,
   splitCommandChains,
   splitPipeStages,
   stageCommandBasename,
-  stripLeadingEnvAssignments,
+  stripSudoAndEnvWrappers,
   tokenizeSimpleCommand,
-  unquoteToken
+  unquoteToken,
+  type HeredocInterpreterKind
 } from './shell-stage-parse'
 
 export {
@@ -82,47 +89,8 @@ const INCOMPLETE_TODO_STATUSES = new Set(['pending', 'in_progress'])
 
 const MANAGED_ENV_OR_CAPABILITY_TOOLS = ['capability_search', 'env_build', 'env_request'] as const
 
-const EVAL_PIP_INSTALL_RE =
-  /(?:^|\n)\s*%(?:pip|conda|mamba)\b|(?:^|\n)\s*!(?:pip\d*|conda|mamba|micromamba)\b[^\n]*\b(?:install|create)\b|\bsubprocess\.(?:run|check_call|check_output|Popen)\s*\([^)]*\b(?:pip|conda|mamba)\b[^)]*\binstall\b/u
-const INSTALL_DRY_FLAG_RE = /\s(?:--help|-h|--version|-V|--dry-run)\b/u
-const SUDO_VALUE_FLAGS = new Set([
-  '-u',
-  '--user',
-  '-g',
-  '--group',
-  '-C',
-  '--close-from',
-  '-D',
-  '--chdir',
-  '-h',
-  '--host',
-  '-p',
-  '--prompt',
-  '-r',
-  '--role',
-  '-t',
-  '--type'
-])
-
-function stripInstallCommandWrappers(rawTokens: string[]): string[] {
-  let tokens = stripLeadingEnvAssignments(rawTokens)
-  while (tokens.length > 0 && stageCommandBasename(tokens[0]) === 'sudo') {
-    let idx = 1
-    while (idx < tokens.length && tokens[idx].startsWith('-')) {
-      const flag = tokens[idx]
-      if (flag === '--') {
-        idx += 1
-        break
-      }
-      idx += SUDO_VALUE_FLAGS.has(flag) ? 2 : 1
-    }
-    tokens = stripLeadingEnvAssignments(tokens.slice(idx))
-  }
-  return tokens
-}
-
 function isUnmanagedPackageInstallStage(stage: string, depth: number): boolean {
-  const tokens = stripInstallCommandWrappers(tokenizeSimpleCommand(stage))
+  const tokens = stripSudoAndEnvWrappers(tokenizeSimpleCommand(stage))
   if (tokens.length === 0) return false
   const cmd = stageCommandBasename(tokens[0])
   const args = tokens.slice(1).map(unquoteToken)
@@ -134,43 +102,23 @@ function isUnmanagedPackageInstallStage(stage: string, depth: number): boolean {
   return false
 }
 
-const HEREDOC_SHELL_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
-const HEREDOC_R_INTERPRETERS = new Set(['r', 'rscript', 'phi-r', 'phi-rscript'])
-
-type HeredocInterpreterKind = 'shell' | 'r' | 'python'
-
-function headerHeredocInterpreter(headerLine: string): HeredocInterpreterKind | undefined {
-  for (const chain of splitCommandChains(headerLine)) {
-    if (!chain.includes('<<')) continue
-    for (const stage of splitPipeStages(chain)) {
-      const tokens = stripInstallCommandWrappers(tokenizeSimpleCommand(stage))
-      if (tokens.length === 0) continue
-      const cmd = stageCommandBasename(tokens[0])
-      if (HEREDOC_SHELL_INTERPRETERS.has(cmd)) return 'shell'
-      if (HEREDOC_R_INTERPRETERS.has(cmd)) return 'r'
-      if (/^(?:phi-)?python\d*(?:\.\d+)?$/.test(cmd)) return 'python'
-    }
-  }
-  return undefined
-}
-
 function isUnmanagedHeredocBody(
-  kind: HeredocInterpreterKind | undefined,
+  kind: HeredocInterpreterKind,
   bodyText: string,
   depth: number
 ): boolean {
-  if (!kind || !bodyText.trim()) return false
+  if (!bodyText.trim()) return false
   if (kind === 'shell') {
     return depth < 3 && isUnmanagedBashPackageInstall(bodyText, depth + 1)
   }
   if (kind === 'r') return hasRPackageInstallCall(bodyText)
-  return EVAL_PIP_INSTALL_RE.test(bodyText)
+  return hasUnmanagedPythonInstallCall(bodyText)
 }
 
 function hasUnmanagedInterpreterHeredoc(command: string, depth: number): boolean {
   for (const block of extractQuoteAwareHeredocs(command)) {
-    if (isUnmanagedHeredocBody(headerHeredocInterpreter(block.headerLine), block.body, depth)) {
-      return true
+    for (const kind of detectHeredocInterpreters(block.headerLine)) {
+      if (isUnmanagedHeredocBody(kind, block.body, depth)) return true
     }
   }
   return false
@@ -182,6 +130,11 @@ export function isUnmanagedBashPackageInstall(command: string, depth = 0): boole
   for (const chain of splitCommandChains(stripped)) {
     for (const stage of splitPipeStages(chain)) {
       if (isUnmanagedPackageInstallStage(stage, depth)) return true
+    }
+  }
+  if (depth < 3) {
+    for (const sub of extractCommandSubstitutions(stripped)) {
+      if (isUnmanagedBashPackageInstall(sub, depth + 1)) return true
     }
   }
   return hasUnmanagedInterpreterHeredoc(command, depth)
@@ -332,7 +285,7 @@ export function unmanagedPackageInstallReason(
   if (!hasManagedEcosystemTools(activeTools)) return undefined
   if (toolName === 'eval') {
     const code = stringField(input, 'code') || stringField(input, 'source')
-    return EVAL_PIP_INSTALL_RE.test(code) && !INSTALL_DRY_FLAG_RE.test(code)
+    return hasUnmanagedPythonInstallCall(code) || hasRPackageInstallCall(code)
       ? unmanagedInstallMessage(activeTools)
       : undefined
   }

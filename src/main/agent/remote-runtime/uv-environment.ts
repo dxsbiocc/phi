@@ -45,6 +45,11 @@ export function condaMatchSpecToPep508(spec: string, envName: string): string {
       `Cannot install R/Bioconductor package '${trimmed}' into uv Python environment ${envName}; request it on phi:r@1 or a conda environment instead.`
     )
   }
+  if (/^[^:\s]+::/.test(trimmed)) {
+    throw new Error(
+      `Cannot install conda-channel-prefixed package '${trimmed}' into uv Python environment ${envName}; omit the channel prefix for PyPI packages or use a conda environment instead.`
+    )
+  }
   const singleEq = /^([A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_,.-]+\])?)\s*=([^=].*)$/.exec(trimmed)
   if (singleEq) {
     return `${singleEq[1]}==${singleEq[2].trim()}`

@@ -8,6 +8,7 @@ import {
 } from '../../../../../shared/tool-policy'
 import { isRecord } from './common'
 import {
+  extractCommandSubstitutions,
   extractQuoteAwareHeredocs,
   extractShellCommandPaths,
   stripHeredocBodiesQuoteAware
@@ -18,9 +19,11 @@ import {
   shellCommandWritesMatchingPath
 } from './shell-protected-paths'
 import {
+  detectHeredocInterpreters,
   detectUnmanagedPackageInstall,
   extractNestedShellCommand,
   hasRPackageInstallCall,
+  hasUnmanagedPythonInstallCall,
   splitCommandChains,
   splitPipeStages,
   stageCommandBasename,
@@ -527,6 +530,12 @@ function assessShellCommandRisk(
   risk = mergeRiskAssessments(risk, assessShellTrustZoneRisk(stripped, ctx, osSandboxActive))
 
   if (depth < 3) {
+    for (const sub of extractCommandSubstitutions(stripped)) {
+      risk = mergeRiskAssessments(
+        risk,
+        assessShellCommandRisk(sub, ctx, depth + 1, osSandboxActive)
+      )
+    }
     for (const block of extractQuoteAwareHeredocs(command)) {
       risk = mergeRiskAssessments(
         risk,
@@ -538,9 +547,6 @@ function assessShellCommandRisk(
   return risk ?? makeRisk('moderate')
 }
 
-const SHELL_HEREDOC_CMDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
-const R_HEREDOC_CMDS = new Set(['r', 'rscript', 'phi-r', 'phi-rscript'])
-
 function assessInterpreterHeredocRisk(
   headerLine: string,
   body: string,
@@ -549,24 +555,34 @@ function assessInterpreterHeredocRisk(
   osSandboxActive: boolean
 ): RiskAssessment | undefined {
   if (!body.trim()) return undefined
-  for (const chain of splitCommandChains(headerLine)) {
-    if (!chain.includes('<<')) continue
-    for (const stage of splitPipeStages(chain)) {
-      const tokens = stripLeadingEnvAssignments(tokenizeSimpleCommand(stage))
-      const cmd = tokens[0] ? stageCommandBasename(tokens[0]) : ''
-      if (SHELL_HEREDOC_CMDS.has(cmd)) {
-        return assessShellCommandRisk(body, ctx, depth + 1, osSandboxActive)
-      }
-      if (R_HEREDOC_CMDS.has(cmd) && hasRPackageInstallCall(body)) {
-        return makeRisk(
+  let risk: RiskAssessment | undefined
+  for (const kind of detectHeredocInterpreters(headerLine)) {
+    if (kind === 'shell') {
+      risk = mergeRiskAssessments(
+        risk,
+        assessShellCommandRisk(body, ctx, depth + 1, osSandboxActive)
+      )
+    } else if (kind === 'r' && hasRPackageInstallCall(body)) {
+      risk = mergeRiskAssessments(
+        risk,
+        makeRisk(
           'high',
           'unmanaged_host_pkg_install',
           'Unmanaged R package install (prefer Phi env_request / env_build)'
         )
-      }
+      )
+    } else if (kind === 'python' && hasUnmanagedPythonInstallCall(body)) {
+      risk = mergeRiskAssessments(
+        risk,
+        makeRisk(
+          'high',
+          'unmanaged_host_pkg_install',
+          'Unmanaged pip install (prefer Phi env_request / env_build)'
+        )
+      )
     }
   }
-  return undefined
+  return risk
 }
 
 function isPipeFetchToInterpreter(stages: readonly string[]): boolean {

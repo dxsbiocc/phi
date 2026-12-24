@@ -155,7 +155,7 @@ export function isCompatibleSupersetRecord(
   if (targetBackend === 'uv') {
     if (!candidate.uvLockSha256 || candidate.uvLockSha256 !== target.uvLockSha256) return false
     if (candidate.pythonVersion !== target.pythonVersion) return false
-    return allSpecsSatisfied(target.added, candidate.added, true)
+    return allSpecsSatisfied(target.added, [...candidate.packages, ...candidate.added], true)
   }
 
   return allSpecsSatisfied(

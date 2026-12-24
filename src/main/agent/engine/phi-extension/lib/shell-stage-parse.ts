@@ -213,11 +213,89 @@ export function stripLeadingEnvAssignments(tokens: string[]): string[] {
 }
 
 const DRY_RUN_FLAGS = new Set(['--help', '-h', '--version', '-V', '--dry-run'])
+const SUDO_VALUE_FLAGS = new Set([
+  '-u',
+  '--user',
+  '-g',
+  '--group',
+  '-C',
+  '--close-from',
+  '-D',
+  '--chdir',
+  '-h',
+  '--host',
+  '-p',
+  '--prompt',
+  '-r',
+  '--role',
+  '-t',
+  '--type'
+])
+
+/** Strips leading env/nohup/timeout/nice wrappers as well as `sudo` and its flags. */
+export function stripSudoAndEnvWrappers(rawTokens: string[]): string[] {
+  let tokens = stripLeadingEnvAssignments(rawTokens)
+  while (tokens.length > 0 && stageCommandBasename(tokens[0]) === 'sudo') {
+    let idx = 1
+    while (idx < tokens.length && tokens[idx].startsWith('-')) {
+      const flag = tokens[idx]
+      if (flag === '--') {
+        idx += 1
+        break
+      }
+      idx += SUDO_VALUE_FLAGS.has(flag) ? 2 : 1
+    }
+    tokens = stripLeadingEnvAssignments(tokens.slice(idx))
+  }
+  return tokens
+}
+
 const R_PACKAGE_INSTALL_CALL_RE =
   /\b(?:install\.packages|BiocManager::install|remotes::install_[a-z_]+|devtools::install_[a-z_]+|pak::pkg_install)\s*\(/i
 
 export function hasRPackageInstallCall(code: string): boolean {
   return R_PACKAGE_INSTALL_CALL_RE.test(code)
+}
+
+const PYTHON_EVAL_INSTALL_LINE_RE =
+  /(?:^|\n)\s*%(?:pip|conda|mamba)\b[^\n]*|(?:^|\n)\s*!(?:pip\d*|conda|mamba|micromamba)\b[^\n]*\b(?:install|create)\b[^\n]*|\bsubprocess\.(?:run|check_call|check_output|Popen)\s*\([^)]*\b(?:pip|conda|mamba)\b[^)]*\binstall\b[^)]*\)/gu
+const INSTALL_DRY_FLAG_RE = /(?:^|[\s'"[,])(?:--help|-h|--version|-V|--dry-run)(?:$|[\s'"\],])/u
+
+/**
+ * Detects unmanaged pip/conda/mamba installs in Python eval or heredoc code,
+ * scoping dry-run flag exemptions (`--help`, `--dry-run`, etc.) to the matched
+ * install call rather than the entire script.
+ */
+export function hasUnmanagedPythonInstallCall(code: string): boolean {
+  for (const match of code.matchAll(PYTHON_EVAL_INSTALL_LINE_RE)) {
+    if (!INSTALL_DRY_FLAG_RE.test(match[0])) return true
+  }
+  return false
+}
+
+const HEREDOC_SHELL_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
+const HEREDOC_R_INTERPRETERS = new Set(['r', 'rscript', 'phi-r', 'phi-rscript'])
+
+export type HeredocInterpreterKind = 'shell' | 'r' | 'python'
+
+/**
+ * Identifies the interpreter(s) consuming a heredoc header line (including
+ * piped chains like `cat <<'EOF' | bash` and `sudo bash <<'EOF'`).
+ */
+export function detectHeredocInterpreters(headerLine: string): HeredocInterpreterKind[] {
+  const kinds = new Set<HeredocInterpreterKind>()
+  for (const chain of splitCommandChains(headerLine)) {
+    if (!chain.includes('<<')) continue
+    for (const stage of splitPipeStages(chain)) {
+      const tokens = stripSudoAndEnvWrappers(tokenizeSimpleCommand(stage))
+      if (tokens.length === 0) continue
+      const cmd = stageCommandBasename(tokens[0])
+      if (HEREDOC_SHELL_INTERPRETERS.has(cmd)) kinds.add('shell')
+      else if (HEREDOC_R_INTERPRETERS.has(cmd)) kinds.add('r')
+      else if (/^(?:phi-)?python\d*(?:\.\d+)?$/.test(cmd)) kinds.add('python')
+    }
+  }
+  return [...kinds]
 }
 const CONDA_LEADING_VALUE_FLAGS = new Set([
   '-n',

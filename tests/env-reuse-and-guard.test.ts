@@ -976,7 +976,7 @@ test('unmanaged install guard catches attached -mpip and nested shell flag clust
   assert.ok(pipedRisk.reasons.includes('unmanaged_host_pkg_install'))
 })
 
-test('condaMatchSpecToPep508 rejects channel-prefixed R/Bioconductor specs cleanly', () => {
+test('condaMatchSpecToPep508 rejects channel-prefixed R/Bioconductor and conda-channel specs cleanly', () => {
   assert.throws(
     () => condaMatchSpecToPep508('conda-forge::r-wgcna', 'phi:python@1'),
     /Cannot install R\/Bioconductor package/
@@ -985,6 +985,92 @@ test('condaMatchSpecToPep508 rejects channel-prefixed R/Bioconductor specs clean
     () => condaMatchSpecToPep508('bioconda::bioconductor-deseq2', 'phi:python@1'),
     /Cannot install R\/Bioconductor package/
   )
+  assert.throws(
+    () => condaMatchSpecToPep508('conda-forge::scipy=1.13.0', 'phi:python@1'),
+    /conda-channel-prefixed package/
+  )
+})
+
+test('guard and risk classifier catch command substitutions, python/sudo heredocs, and eval R/multi-line installs', () => {
+  assert.equal(isUnmanagedBashPackageInstall('echo $(pip install scanpy)'), true)
+  assert.equal(isUnmanagedBashPackageInstall('out=`conda install r-wgcna`'), true)
+  assert.equal(
+    isUnmanagedBashPackageInstall(
+      'sudo python3 - <<\'EOF\'\nimport subprocess\nsubprocess.run(["pip", "install", "scanpy"])\nEOF'
+    ),
+    true
+  )
+
+  const ctx = { cwd: '/tmp/project', homeDir: '/tmp/home' }
+  const subRisk = assessToolCallRisk('bash', { command: 'echo $(pip install scanpy)' }, ctx)
+  assert.equal(subRisk.level, 'high')
+  assert.ok(subRisk.reasons.includes('unmanaged_host_pkg_install'))
+
+  const pyHeredocRisk = assessToolCallRisk(
+    'bash',
+    {
+      command:
+        'python3 - <<\'EOF\'\nimport subprocess\nsubprocess.run(["pip", "install", "scanpy"])\nEOF'
+    },
+    ctx
+  )
+  assert.equal(pyHeredocRisk.level, 'high')
+  assert.ok(pyHeredocRisk.reasons.includes('unmanaged_host_pkg_install'))
+
+  const benignSubRisk = assessToolCallRisk('bash', { command: 'echo $(date)' }, ctx)
+  assert.equal(benignSubRisk.level, 'moderate')
+
+  const activeTools = new Set(['env_request', 'env_build'])
+  assert.ok(
+    unmanagedPackageInstallReason('eval', { code: 'install.packages("WGCNA")' }, activeTools)
+  )
+  assert.ok(
+    unmanagedPackageInstallReason(
+      'eval',
+      { code: '# pass -h for help\n%pip install scanpy\n' },
+      activeTools
+    )
+  )
+  assert.equal(
+    unmanagedPackageInstallReason('eval', { code: '%pip install --help\n' }, activeTools),
+    undefined
+  )
+})
+
+test('uv superset reuse recognizes unconstrained packages already present in the shared base lock', () => {
+  const uvLockSha256 = 'd'.repeat(64)
+  const candidateAdded = ['scipy']
+  const candidate: EnvironmentRecord = {
+    backend: 'uv',
+    baseRef: 'phi:python@1',
+    ref: 'project:remote-uv-cand',
+    envId: uvEnvironmentDigest(uvLockSha256, '3.12', candidateAdded),
+    name: 'remote-uv-cand',
+    prefix: '/srv/phi/envs/uv-cand',
+    packages: ['numpy', 'pandas', 'scipy'],
+    channels: ['pypi'],
+    added: candidateAdded,
+    uvLockSha256,
+    pythonVersion: '3.12'
+  }
+  const targetAdded = ['numpy', 'scipy']
+  const target: EnvironmentRecord = {
+    ...candidate,
+    ref: 'project:remote-uv-target',
+    envId: uvEnvironmentDigest(uvLockSha256, '3.12', targetAdded),
+    name: 'remote-uv-target',
+    prefix: '/srv/phi/envs/uv-target',
+    added: targetAdded
+  }
+  assert.equal(isCompatibleSupersetRecord(candidate, target), true)
+
+  const pinnedTargetAdded = ['numpy==2.1.0', 'scipy']
+  const pinnedTarget: EnvironmentRecord = {
+    ...target,
+    envId: uvEnvironmentDigest(uvLockSha256, '3.12', pinnedTargetAdded),
+    added: pinnedTargetAdded
+  }
+  assert.equal(isCompatibleSupersetRecord(candidate, pinnedTarget), false)
 })
 
 test('channel-prefixed remote R specs still classify as r runtime for Rscript shim binding', () => {

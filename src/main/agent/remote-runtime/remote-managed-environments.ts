@@ -218,11 +218,17 @@ function backendForRecord(record: EnvironmentRecord | undefined): RemoteManagedE
 }
 
 function rPackagesForRecord(record: EnvironmentRecord | undefined): string[] {
-  if (!record?.rSpec) return []
   const names = new Set<string>()
-  for (const pkg of record.rSpec.packages ?? []) names.add(pkg)
-  for (const pkg of record.rSpec.archived ?? []) names.add(pkg.name)
-  for (const pkg of record.rSpec.github ?? []) names.add(pkg.name)
+  if (record?.rSpec) {
+    for (const pkg of record.rSpec.packages ?? []) names.add(pkg)
+    for (const pkg of record.rSpec.archived ?? []) names.add(pkg.name)
+    for (const pkg of record.rSpec.github ?? []) names.add(pkg.name)
+  }
+  if (record?.sourcePackages) {
+    for (const pkg of record.sourcePackages) {
+      if (pkg.language === 'r' && pkg.name.trim()) names.add(pkg.name.trim())
+    }
+  }
   return [...names].sort()
 }
 
