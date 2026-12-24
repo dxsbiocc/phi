@@ -687,6 +687,7 @@ export function ProjectFileTree({
 
   return (
     <Box
+      className={isStandalone ? 'app-sidebar-surface' : undefined}
       aria-label={filePreviewCopy.projectFileTree}
       sx={{
         height: '100%',

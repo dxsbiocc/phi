@@ -4989,6 +4989,7 @@ function App(): React.JSX.Element {
           bridge={rendererApi.terminal}
           projects={projects}
           headerActions={slotContext.headerActions}
+          translucent={homeImmersiveChrome && workspaceSidePanelState.maximized === null}
           requestedInput={requestedTerminalInput}
           onRequestedInputHandled={consumeTerminalInput}
         />
@@ -5304,10 +5305,7 @@ function App(): React.JSX.Element {
                 minHeight: 0,
                 bgcolor:
                   workspaceSidePanelState.maximized !== null ? 'background.default' : undefined,
-                boxShadow:
-                  workspaceSidePanelState.maximized === null && workspaceSidePanelOverlay
-                    ? '-12px 0 32px rgba(15, 23, 42, 0.14)'
-                    : 'none',
+                boxShadow: 'none',
                 animation: `${
                   workspaceSidePanelOverlay
                     ? sidePanelOverlayEnterKeyframes
@@ -5408,10 +5406,7 @@ function App(): React.JSX.Element {
               minWidth: 0,
               minHeight: 0,
               bgcolor: closingSidePanelMaximized ? 'background.default' : undefined,
-              boxShadow:
-                !closingSidePanelMaximized && closingSidePanelOverlay
-                  ? '-12px 0 32px rgba(15, 23, 42, 0.14)'
-                  : 'none',
+              boxShadow: 'none',
               animation: `${
                 closingSidePanelMaximized
                   ? sidePanelMaximizeExitKeyframes

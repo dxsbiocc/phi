@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { Box, Stack, Typography, type BoxProps, type SxProps, type Theme } from '@mui/material'
+import { alpha } from '@mui/material/styles'
 
 import { RUNNING_BEACON_SIZE_PX } from '../lib/sessionBeacon'
 
@@ -213,11 +214,12 @@ function cardSx(compact: boolean): SxProps<Theme> {
     overflow: 'hidden',
     minWidth: 0,
     cursor: 'pointer',
-    bgcolor: 'background.paper',
-    boxShadow: '0 1px 3px rgba(18, 35, 43, 0.04)',
-    transition: 'background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease',
+    bgcolor: (theme) =>
+      alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.52 : 0.62),
+    transition: 'background-color 150ms ease, border-color 150ms ease',
     '&:hover': {
-      boxShadow: '0 2px 6px rgba(18, 35, 43, 0.08)'
+      bgcolor: (theme) =>
+        alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.68 : 0.78)
     },
     '@media (prefers-reduced-motion: reduce)': {
       transition: 'none'

@@ -592,7 +592,6 @@ export default function AppWorkspaceSidebar({
         inert={!isSidebarOpen}
         sx={{
           width: isSidebarOpen ? sidebarWidth : 0,
-          maxWidth: isSidebarOpen ? sidebarWidth : 0,
           minWidth: 0,
           height: '100%',
           overflow: 'hidden',

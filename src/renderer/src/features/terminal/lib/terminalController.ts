@@ -288,6 +288,7 @@ class RendererTerminalController implements TerminalController {
 
     const terminal = new this.dependencies.Terminal({
       allowProposedApi: false,
+      allowTransparency: true,
       cols: initialSnapshot.cols,
       rows: initialSnapshot.rows,
       cursorBlink: true,

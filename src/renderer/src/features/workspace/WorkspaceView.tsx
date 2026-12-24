@@ -67,19 +67,35 @@ export type WorkspaceViewContent = {
   empty: ReactNode
 }
 
+function resolveTitlebarTransition(transparentOverlay: boolean, bleedTransition?: string): string {
+  if (transparentOverlay && bleedTransition === 'none') return 'none'
+  const base = `padding-left ${MOTION_PANEL_LAYOUT_MS}ms ${MOTION_EASE_OUT}`
+  if (transparentOverlay && bleedTransition) {
+    return `${base}, left ${MOTION_PANEL_LAYOUT_MS}ms ${MOTION_EASE_OUT}, right ${MOTION_PANEL_LAYOUT_MS}ms ${MOTION_EASE_OUT}`
+  }
+  return base
+}
+
 function WorkspaceTitlebarStrip({
   chromeLayout,
   workspaceTitle,
   hideTitle,
   transparentOverlay = false,
+  bleedLeftPx = 0,
+  bleedRightPx = 0,
+  bleedTransition,
   titlebarTrailing
 }: {
   chromeLayout: WindowChromeLayout
   workspaceTitle: string
   hideTitle: boolean
   transparentOverlay?: boolean
+  bleedLeftPx?: number
+  bleedRightPx?: number
+  bleedTransition?: string
   titlebarTrailing: ReactNode
 }): React.JSX.Element {
+  const titlebarTransition = resolveTitlebarTransition(transparentOverlay, bleedTransition)
   return (
     <Box
       data-phi-workspace-titlebar="true"
@@ -87,7 +103,7 @@ function WorkspaceTitlebarStrip({
       sx={{
         height: WINDOW_TITLEBAR_HEIGHT,
         ...(transparentOverlay
-          ? { position: 'absolute', top: 0, left: 0, right: 0 }
+          ? { position: 'absolute', top: 0, left: `${bleedLeftPx}px`, right: `${bleedRightPx}px` }
           : { flexShrink: 0 }),
         display: 'flex',
         alignItems: 'center',
@@ -101,7 +117,7 @@ function WorkspaceTitlebarStrip({
         zIndex: 7,
         pl: `${chromeLayout.mainColumnTitlebarInset}px`,
         pr: workspaceTitlebarEndInset,
-        transition: `padding-left ${MOTION_PANEL_LAYOUT_MS}ms ${MOTION_EASE_OUT}`,
+        transition: titlebarTransition,
         '@media (prefers-reduced-motion: reduce)': {
           transition: 'none'
         }
@@ -199,22 +215,7 @@ function WorkspaceColumnBody({
   )
 }
 
-export function WorkspaceView({
-  active,
-  hidden = false,
-  bleedLeftPx = 0,
-  bleedRightPx = 0,
-  bleedTransition,
-  chromeLayout,
-  mode,
-  workspaceTitle,
-  showTitlebar,
-  hideTitle,
-  titlebarTrailing,
-  resourceStrip,
-  fileStrip,
-  content
-}: {
+type WorkspaceViewProps = {
   /** False outside any workspace view, where the column is an empty placeholder. */
   active: boolean
   /** True while a right-side panel is maximized across the workspace column. */
@@ -236,7 +237,24 @@ export function WorkspaceView({
   resourceStrip: WorkspaceResourceStrip
   fileStrip: WorkspaceFileStrip
   content: WorkspaceViewContent
-}): React.JSX.Element {
+}
+
+export function WorkspaceView({
+  active,
+  hidden = false,
+  bleedLeftPx = 0,
+  bleedRightPx = 0,
+  bleedTransition,
+  chromeLayout,
+  mode,
+  workspaceTitle,
+  showTitlebar,
+  hideTitle,
+  titlebarTrailing,
+  resourceStrip,
+  fileStrip,
+  content
+}: WorkspaceViewProps): React.JSX.Element {
   if (!active) {
     return (
       <Box
@@ -273,6 +291,9 @@ export function WorkspaceView({
           workspaceTitle={workspaceTitle}
           hideTitle={hideTitle}
           transparentOverlay={transparentTitlebarOverlay}
+          bleedLeftPx={bleedLeftPx}
+          bleedRightPx={bleedRightPx}
+          bleedTransition={bleedTransition}
           titlebarTrailing={titlebarTrailing}
         />
       ) : null}

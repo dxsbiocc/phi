@@ -372,6 +372,7 @@ function WorkspaceSidePanelSlotCard({
         flexDirection: 'column',
         overflow: 'hidden',
         border: 1,
+        backgroundClip: 'padding-box',
         borderColor: (muiTheme) =>
           glassSlot
             ? muiTheme.palette.mode === 'dark'
@@ -383,16 +384,12 @@ function WorkspaceSidePanelSlotCard({
           glassSlot
             ? alpha(
                 muiTheme.palette.background.paper,
-                muiTheme.palette.mode === 'dark' ? 0.68 : 0.72
+                muiTheme.palette.mode === 'dark' ? 0.54 : 0.6
               )
             : muiTheme.palette.background.paper,
-        boxShadow: (muiTheme) =>
-          glassSlot
-            ? muiTheme.palette.mode === 'dark'
-              ? 'inset 0 1px 0 rgba(255, 255, 255, 0.06)'
-              : 'inset 0 1px 0 rgba(255, 255, 255, 0.55)'
-            : 'none',
-        transition: 'border-color 180ms ease, box-shadow 220ms ease, background-color 220ms ease',
+        backdropFilter: glassSlot ? 'blur(22px) saturate(145%)' : 'none',
+        boxShadow: 'none',
+        transition: 'border-color 180ms ease, background-color 220ms ease',
         '@media (prefers-reduced-motion: reduce)': {
           transition: 'none'
         }
@@ -467,11 +464,7 @@ function sidePanelContainerSx({
     gap: workspacePanelGap,
     p: workspacePanelGap,
     pt: isMaximized ? 0 : workspacePanelGap,
-    bgcolor: (muiTheme) =>
-      glassShell
-        ? alpha(muiTheme.palette.background.paper, muiTheme.palette.mode === 'dark' ? 0.24 : 0.28)
-        : muiTheme.palette.background.default,
-    backdropFilter: glassShell ? 'blur(22px) saturate(145%)' : 'none',
+    bgcolor: (muiTheme) => (glassShell ? 'transparent' : muiTheme.palette.background.default),
     transition: isResizing
       ? 'none'
       : `width ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}, background-color 220ms ease`,

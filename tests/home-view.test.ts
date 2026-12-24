@@ -118,7 +118,12 @@ test('home screen renders full-viewport atmospheric sky, dynamic greeting, and l
       markup.indexOf('aria-label="选择任务模式：自动"')
   )
   assert.ok(markup.indexOf('data-phi-home-project') < markup.indexOf('data-phi-composer-editor'))
+  assert.match(markup, /data-phi-home-starter-strip="true"/)
   assert.match(markup, /data-phi-home-recent-strip="true"/)
+  assert.ok(
+    markup.indexOf('data-phi-home-starter-strip="true"') <
+      markup.indexOf('data-phi-home-recent-strip="true"')
+  )
   assert.match(markup, /继续 \/ordinary/)
   assert.doesNotMatch(markup, /过去一年的活跃度/)
   assert.doesNotMatch(markup, /data-phi-home-primary-card="true"/)

@@ -1,20 +1,13 @@
-import type { HomeWeatherCondition } from '../../../../../shared/homeWeatherTypes'
 import { getUiLanguage, type UiLanguage } from '../../../lib/i18n'
-import type { HomeCelestialState } from './homeCelestial'
-import type { HomeRecentWorkItem } from './homeOverview'
 
 export type HomePersonaArchetype =
   'concise' | 'reviewer' | 'mentor' | 'academic' | 'playful' | 'custom' | 'none'
 
-export type HomeBehaviorSignal =
-  'needs_attention' | 'active_work' | 'deep_night_builder' | 'returning_builder' | 'none'
-
-export type HomeGreetingSource = 'behavior' | 'persona' | 'poetry'
+export type HomeGreetingSource = 'persona' | 'poetry'
 
 export interface HomeGreetingContext {
   language?: UiLanguage
   personaMarkdown?: string | null
-  recentWork?: readonly HomeRecentWorkItem[]
   /** Deterministic index for rotating candidate greetings/poems (e.g., 2-hour slot). */
   rotationSeed?: number
 }
@@ -23,7 +16,6 @@ export interface HomeGreeting {
   key: string
   source: HomeGreetingSource
   persona: HomePersonaArchetype
-  behavior: HomeBehaviorSignal
   title: string
   subtitle: string
 }
@@ -33,8 +25,6 @@ interface GreetingCandidate {
   title: string
   subtitle: string
 }
-
-type GreetingTemplateFn = (focus: string, cue: string) => GreetingCandidate
 
 const PERSONA_RULES: ReadonlyArray<{ archetype: HomePersonaArchetype; pattern: RegExp }> = [
   {
@@ -274,62 +264,6 @@ const EN_PERSONA_GREETINGS: Record<
   ]
 }
 
-const ZH_RETURN_BY_PERSONA: Partial<Record<HomePersonaArchetype, GreetingTemplateFn>> = {
-  concise: (focus) => ({
-    id: 'behavior_zh_return_concise',
-    title: '接上刚才的节奏',
-    subtitle: `${focus}可一键继续，或直接发一个新任务。`
-  }),
-  reviewer: (focus) => ({
-    id: 'behavior_zh_return_reviewer',
-    title: '回到现场，继续推敲细节',
-    subtitle: `${focus}的上下文仍在，随时可以复核或开启新议题。`
-  }),
-  mentor: (focus, cue) => ({
-    id: 'behavior_zh_return_mentor',
-    title: '欢迎回来，接着往前走一步',
-    subtitle: `${cue}${focus}随时可续上，有新想法也随时聊。`
-  }),
-  academic: (focus) => ({
-    id: 'behavior_zh_return_academic',
-    title: '文脉未断，继续打磨',
-    subtitle: `${focus}随时可接续，或开启新的研究与写作主题。`
-  }),
-  playful: (focus) => ({
-    id: 'behavior_zh_return_playful',
-    title: '回来啦，接着刚才的好戏',
-    subtitle: `${focus}给你留着位子呢，或者今天换个新花样？`
-  })
-}
-
-const EN_RETURN_BY_PERSONA: Partial<Record<HomePersonaArchetype, GreetingTemplateFn>> = {
-  concise: (focus) => ({
-    id: 'behavior_en_return_concise',
-    title: 'Pick up the momentum',
-    subtitle: `Resume ${focus} below, or drop in the next task.`
-  }),
-  reviewer: (focus) => ({
-    id: 'behavior_en_return_reviewer',
-    title: 'Back to the evidence',
-    subtitle: `${focus} is ready for another pass — or open a fresh question.`
-  }),
-  mentor: (focus, cue) => ({
-    id: 'behavior_en_return_mentor',
-    title: 'Welcome back — ready for the next step?',
-    subtitle: `${cue}${focus} is waiting whenever you’d like to continue.`
-  }),
-  academic: (focus) => ({
-    id: 'behavior_en_return_academic',
-    title: 'Right back into the argument',
-    subtitle: `Continue ${focus} below, or frame a new line of inquiry.`
-  }),
-  playful: (focus) => ({
-    id: 'behavior_en_return_playful',
-    title: 'Back in action — where were we?',
-    subtitle: `Saved your seat on ${focus}, or we can chase a brand-new idea.`
-  })
-}
-
 export function detectPersonaArchetype(personaMarkdown?: string | null): HomePersonaArchetype {
   const normalized = (personaMarkdown ?? '').trim()
   if (!normalized) return 'none'
@@ -339,185 +273,9 @@ export function detectPersonaArchetype(personaMarkdown?: string | null): HomePer
   return 'custom'
 }
 
-function isAttentionStatus(status?: string, unreadKind?: string | null): boolean {
-  return (
-    status === 'needs_approval' ||
-    status === 'needs_input' ||
-    status === 'failed' ||
-    unreadKind === 'attention'
-  )
-}
-
-function isRunningStatus(status?: string, backgroundRunning?: boolean): boolean {
-  return status === 'running' || status === 'queued' || Boolean(backgroundRunning)
-}
-
-function focusLabelForItem(item: HomeRecentWorkItem): string | null {
-  const raw = item.project?.name || item.session.name || item.session.firstMessage || ''
-  const trimmed = raw.trim()
-  if (!trimmed) return null
-  return trimmed.length > 26 ? `${trimmed.slice(0, 25)}…` : trimmed
-}
-
-export function detectUserBehaviorSignal(
-  recentWork: readonly HomeRecentWorkItem[] | undefined,
-  celestial: Pick<HomeCelestialState, 'skyPhase'>
-): { signal: HomeBehaviorSignal; focusLabel: string | null } {
-  if (!recentWork || recentWork.length === 0) {
-    return { signal: 'none', focusLabel: null }
-  }
-  let runningItem: HomeRecentWorkItem | null = null
-  for (let i = 0; i < recentWork.length; i += 1) {
-    const item = recentWork[i]
-    if (isAttentionStatus(item.session.status, item.session.unreadKind)) {
-      return { signal: 'needs_attention', focusLabel: focusLabelForItem(item) }
-    }
-    if (!runningItem && isRunningStatus(item.session.status, item.session.backgroundRunning)) {
-      runningItem = item
-    }
-  }
-  if (runningItem) {
-    return { signal: 'active_work', focusLabel: focusLabelForItem(runningItem) }
-  }
-  return {
-    signal: celestial.skyPhase === 'night' ? 'deep_night_builder' : 'returning_builder',
-    focusLabel: focusLabelForItem(recentWork[0])
-  }
-}
-
 function pickBySeed<T>(items: readonly T[], seed: number): T {
   const idx = ((Math.floor(seed) % items.length) + items.length) % items.length
   return items[idx]
-}
-
-function weatherCue(language: UiLanguage, condition?: HomeWeatherCondition): string {
-  const isRain = condition === 'rain' || condition === 'drizzle' || condition === 'thunderstorm'
-  if (language === 'zh-CN') {
-    if (isRain) return '窗外有雨，'
-    return condition === 'snow' ? '窗外落雪，' : ''
-  }
-  if (isRain) return 'Rain outside — '
-  return condition === 'snow' ? 'Snow outside — ' : ''
-}
-
-function resolveBehaviorGreetingZh(
-  signal: Exclude<HomeBehaviorSignal, 'none'>,
-  persona: HomePersonaArchetype,
-  focus: string,
-  cue: string
-): GreetingCandidate {
-  if (signal === 'needs_attention') {
-    if (persona === 'concise') {
-      return {
-        id: 'behavior_zh_attention_concise',
-        title: '有待确认项等你拍板',
-        subtitle: `${focus}正等待你的决策，处理完即可继续推进。`
-      }
-    }
-    if (persona === 'mentor') {
-      return {
-        id: 'behavior_zh_attention_mentor',
-        title: '手头有一步正等你点亮',
-        subtitle: `${focus}停在关键节点，先看看细节再一起往下走。`
-      }
-    }
-    return {
-      id: 'behavior_zh_attention_default',
-      title: '有对话正等你确认',
-      subtitle: `${focus}有待处理项，点击下方胶囊即可直接接续。`
-    }
-  }
-  if (signal === 'active_work') {
-    return persona === 'reviewer'
-      ? {
-          id: 'behavior_zh_active_reviewer',
-          title: '任务仍在推演，正好复盘假设',
-          subtitle: `${focus}正在运行，你也可以同时开启新的验证思路。`
-        }
-      : {
-          id: 'behavior_zh_active_default',
-          title: '后台正在运转，灵感不必等待',
-          subtitle: `${focus}仍在推进中，随时可以并行发起下一件事。`
-        }
-  }
-  if (signal === 'deep_night_builder') {
-    if (persona === 'concise') {
-      return {
-        id: 'behavior_zh_night_concise',
-        title: '夜深安静，收完这一步',
-        subtitle: `${focus}随时可接续，或直接开启新任务。`
-      }
-    }
-    if (persona === 'mentor') {
-      return {
-        id: 'behavior_zh_night_mentor',
-        title: '夜色已深，依然在打磨好想法',
-        subtitle: `${cue}不急，把${focus}最关键的一步先落稳。`
-      }
-    }
-    return {
-      id: 'behavior_zh_night_default',
-      title: '夜深人静，正宜专注思考',
-      subtitle: `${cue}${focus}还在手边，随时接着往下推。`
-    }
-  }
-  const byPersona = ZH_RETURN_BY_PERSONA[persona]
-  return byPersona
-    ? byPersona(focus, cue)
-    : {
-        id: 'behavior_zh_return_default',
-        title: '顺着刚才的思路，继续推进',
-        subtitle: `${cue}${focus}已准备好，也可以直接开启一段新对话。`
-      }
-}
-
-function resolveBehaviorGreetingEn(
-  signal: Exclude<HomeBehaviorSignal, 'none'>,
-  persona: HomePersonaArchetype,
-  focus: string,
-  cue: string
-): GreetingCandidate {
-  if (signal === 'needs_attention') {
-    return persona === 'concise'
-      ? {
-          id: 'behavior_en_attention_concise',
-          title: 'A decision is waiting on you',
-          subtitle: `${focus} needs your input before moving forward.`
-        }
-      : {
-          id: 'behavior_en_attention_default',
-          title: 'One thread needs your eyes',
-          subtitle: `${focus} is paused for your review — jump back in below.`
-        }
-  }
-  if (signal === 'active_work') {
-    return {
-      id: 'behavior_en_active_default',
-      title: 'Work is moving in the background',
-      subtitle: `${focus} is still running — feel free to start another thread here.`
-    }
-  }
-  if (signal === 'deep_night_builder') {
-    return persona === 'concise'
-      ? {
-          id: 'behavior_en_night_concise',
-          title: 'Quiet hours — close out the loop',
-          subtitle: `Pick up ${focus} below or kick off something new.`
-        }
-      : {
-          id: 'behavior_en_night_default',
-          title: 'Late-night focus, zero noise',
-          subtitle: `${cue}${focus} is right where you left it.`
-        }
-  }
-  const byPersona = EN_RETURN_BY_PERSONA[persona]
-  return byPersona
-    ? byPersona(focus, cue)
-    : {
-        id: 'behavior_en_return_default',
-        title: 'Pick up right where you left off',
-        subtitle: `${cue}${focus} is ready below, or start something fresh.`
-      }
 }
 
 export function getPhilosophicalPoetryPool(language: UiLanguage): readonly GreetingCandidate[] {
@@ -525,45 +283,23 @@ export function getPhilosophicalPoetryPool(language: UiLanguage): readonly Greet
 }
 
 /**
- * Resolves the home screen greeting from:
- * 1. Active user behavior (recent sessions/attention/running/late-night) shaped by assistant persona,
- * 2. Assistant persona style when no recent behavior exists,
- * 3. Language-native philosophical poetry rotation when neither is configured.
+ * Resolves the home screen greeting strictly from:
+ * 1. Assistant persona style when configured,
+ * 2. Language-native philosophical poetry rotation when no persona is configured.
+ * Active conversations never hijack the hero greeting.
  */
-export function resolveHomeGreeting(
-  celestial: Pick<HomeCelestialState, 'skyPhase'>,
-  condition?: HomeWeatherCondition,
-  context: HomeGreetingContext = {}
-): HomeGreeting {
+export function resolveHomeGreeting(context: HomeGreetingContext = {}): HomeGreeting {
   const language = context.language ?? getUiLanguage()
   const persona = detectPersonaArchetype(context.personaMarkdown)
-  const { signal: behavior, focusLabel } = detectUserBehaviorSignal(context.recentWork, celestial)
   const seed = context.rotationSeed ?? 0
-
-  if (behavior !== 'none') {
-    const focus =
-      language === 'zh-CN'
-        ? focusLabel
-          ? `「${focusLabel}」`
-          : '最近的任务'
-        : focusLabel
-          ? `“${focusLabel}”`
-          : 'your recent thread'
-    const cue = weatherCue(language, condition)
-    const picked =
-      language === 'zh-CN'
-        ? resolveBehaviorGreetingZh(behavior, persona, focus, cue)
-        : resolveBehaviorGreetingEn(behavior, persona, focus, cue)
-    return { key: picked.id, source: 'behavior', persona, behavior, ...picked }
-  }
 
   if (persona !== 'none') {
     const pool =
       language === 'zh-CN' ? ZH_PERSONA_GREETINGS[persona] : EN_PERSONA_GREETINGS[persona]
     const picked = pickBySeed(pool, seed)
-    return { key: picked.id, source: 'persona', persona, behavior, ...picked }
+    return { key: picked.id, source: 'persona', persona, ...picked }
   }
 
   const verse = pickBySeed(getPhilosophicalPoetryPool(language), seed)
-  return { key: verse.id, source: 'poetry', persona, behavior, ...verse }
+  return { key: verse.id, source: 'poetry', persona, ...verse }
 }

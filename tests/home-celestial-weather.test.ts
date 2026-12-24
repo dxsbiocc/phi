@@ -283,7 +283,7 @@ test('HomeCelestialBackdrop, regional °F/°C HomeWeatherCapsule, and forecast p
       )
     )
     assert.match(offlineEnMarkup, /East-to-West sky/)
-    assert.match(offlineEnMarkup, /Sunrise 06:55/)
+    assert.doesNotMatch(offlineEnMarkup, /Sunrise|Sunset/)
     assert.match(offlineEnMarkup, /Click to ask for detailed weather forecast/)
 
     const enPrompt = buildWeatherForecastPrompt(nightState, usWeather, 'F')
@@ -369,7 +369,7 @@ test('main-process HomeWeatherService extracts countryCode, caches for 30m, dedu
   assert.equal(offline2.status, 'offline')
 })
 
-test('resolveHomeGreeting personalizes by user behavior & assistant persona, and falls back to independent Chinese/English philosophical poetry', () => {
+test('resolveHomeGreeting always renders assistant persona or independent Chinese/English philosophical poetry without conversation hijacking', () => {
   // 1. Persona archetype detection across Chinese & English presets
   assert.equal(detectPersonaArchetype(''), 'none')
   assert.equal(detectPersonaArchetype('# 助手风格：极简高效\n- 务实直接'), 'concise')
@@ -379,17 +379,17 @@ test('resolveHomeGreeting personalizes by user behavior & assistant persona, and
   assert.equal(detectPersonaArchetype('幽默风趣一点，可以偶尔吐槽'), 'playful')
   assert.equal(detectPersonaArchetype('# My Special Companion'), 'custom')
 
-  // 2. Fallback to language-native philosophical poetry (not translations) when no behavior or persona exists
+  // 2. Fallback to language-native philosophical poetry (not translations) when no persona exists
   const zhPool = getPhilosophicalPoetryPool('zh-CN')
   const enPool = getPhilosophicalPoetryPool('en')
   assert.ok(zhPool.length >= 5)
   assert.ok(enPool.length >= 5)
 
-  const zhPoem0 = resolveHomeGreeting({ skyPhase: 'day' }, 'clear', {
+  const zhPoem0 = resolveHomeGreeting({
     language: 'zh-CN',
     rotationSeed: 0
   })
-  const zhPoem1 = resolveHomeGreeting({ skyPhase: 'day' }, 'clear', {
+  const zhPoem1 = resolveHomeGreeting({
     language: 'zh-CN',
     rotationSeed: 1
   })
@@ -398,11 +398,11 @@ test('resolveHomeGreeting personalizes by user behavior & assistant persona, and
   assert.notEqual(zhPoem0.title, zhPoem1.title)
   assert.match(zhPoem0.title, /行到水穷处/)
 
-  const enPoem0 = resolveHomeGreeting({ skyPhase: 'day' }, 'clear', {
+  const enPoem0 = resolveHomeGreeting({
     language: 'en',
     rotationSeed: 0
   })
-  const enPoem1 = resolveHomeGreeting({ skyPhase: 'day' }, 'clear', {
+  const enPoem1 = resolveHomeGreeting({
     language: 'en',
     rotationSeed: 1
   })
@@ -411,8 +411,8 @@ test('resolveHomeGreeting personalizes by user behavior & assistant persona, and
   assert.match(enPoem0.subtitle, /Mary Oliver/)
   assert.match(enPoem1.subtitle, /William Blake/)
 
-  // 3. Persona-only greeting when persona is set without recent work
-  const reviewerZh = resolveHomeGreeting({ skyPhase: 'day' }, 'clear', {
+  // 3. Persona greeting when persona is set
+  const reviewerZh = resolveHomeGreeting({
     language: 'zh-CN',
     personaMarkdown: '# 助手风格：严谨审稿人',
     rotationSeed: 0
@@ -421,7 +421,7 @@ test('resolveHomeGreeting personalizes by user behavior & assistant persona, and
   assert.equal(reviewerZh.persona, 'reviewer')
   assert.match(reviewerZh.title, /假设/)
 
-  const conciseEn = resolveHomeGreeting({ skyPhase: 'day' }, 'clear', {
+  const conciseEn = resolveHomeGreeting({
     language: 'en',
     personaMarkdown: '# Assistant Style: Concise & Direct',
     rotationSeed: 0
@@ -429,54 +429,7 @@ test('resolveHomeGreeting personalizes by user behavior & assistant persona, and
   assert.equal(conciseEn.source, 'persona')
   assert.equal(conciseEn.persona, 'concise')
 
-  // 4. Behavior + Persona combined greeting
-  const attentionWork = [
-    {
-      session: {
-        path: '/tmp/s1.jsonl',
-        name: 'RNA-seq QC',
-        cwd: '/tmp/proj',
-        modifiedAt: '2026-12-23T05:00:00.000Z',
-        messageCount: 4,
-        firstMessage: 'Check QC',
-        status: 'needs_approval' as const
-      },
-      project: null
-    }
-  ]
-  const attentionGreeting = resolveHomeGreeting({ skyPhase: 'day' }, 'clear', {
-    language: 'zh-CN',
-    personaMarkdown: '# 助手风格：极简高效',
-    recentWork: attentionWork
-  })
-  assert.equal(attentionGreeting.source, 'behavior')
-  assert.equal(attentionGreeting.behavior, 'needs_attention')
-  assert.equal(attentionGreeting.persona, 'concise')
-  assert.match(attentionGreeting.subtitle, /RNA-seq QC/)
-
-  const nightWork = [
-    {
-      session: {
-        path: '/tmp/s2.jsonl',
-        name: 'Figure 2 layout',
-        cwd: '/tmp/proj',
-        modifiedAt: '2026-12-23T05:00:00.000Z',
-        messageCount: 6,
-        firstMessage: 'Tune layout'
-      },
-      project: null
-    }
-  ]
-  const nightMentor = resolveHomeGreeting({ skyPhase: 'night' }, 'snow', {
-    language: 'zh-CN',
-    personaMarkdown: '# 助手风格：耐心科研导师',
-    recentWork: nightWork
-  })
-  assert.equal(nightMentor.source, 'behavior')
-  assert.equal(nightMentor.behavior, 'deep_night_builder')
-  assert.match(nightMentor.subtitle, /窗外落雪/)
-
-  // 5. Full-viewport celestial palette sanity check
+  // 4. Full-viewport celestial palette sanity check
   const dayState = computeHomeCelestialState(localDate(2026, 12, 23, 12, 0), {
     sunriseLocal: '2026-12-23T06:55',
     sunsetLocal: '2026-12-23T16:48'

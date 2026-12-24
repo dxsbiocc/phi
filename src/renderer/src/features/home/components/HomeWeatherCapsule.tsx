@@ -178,16 +178,11 @@ function buildCapsuleCopy(
   const primary = isOnline
     ? formatOnlineWeatherPrimary(weather, unit)
     : `${homeCopy.celestialTrackOffline} · ${arcText}`
-  const secondary =
-    celestial.body === 'sun'
-      ? `${homeCopy.sunriseAt(celestial.sunriseTimeText)} · ${homeCopy.sunsetAt(celestial.sunsetTimeText)}`
-      : `${lunarText} · ${homeCopy.sunriseAt(celestial.sunriseTimeText)}`
+  const secondary = celestial.body === 'moon' ? lunarText : ''
 
   const tooltipParts = [
     primary,
     arcText,
-    homeCopy.sunriseAt(celestial.sunriseTimeText),
-    homeCopy.sunsetAt(celestial.sunsetTimeText),
     `${lunarText} (${Math.round(celestial.lunarIllumination * 100)}%)`
   ]
   if (isOnline && typeof weather.windSpeedKmh === 'number') {
@@ -345,10 +340,14 @@ function CapsuleSegments({
       <Typography component="span" variant="caption" noWrap sx={PRIMARY_TEXT_SX}>
         {primary}
       </Typography>
-      <Box component="span" aria-hidden="true" sx={SEPARATOR_DOT_SX} />
-      <Typography component="span" variant="caption" noWrap sx={SECONDARY_TEXT_SX}>
-        {secondary}
-      </Typography>
+      {secondary ? (
+        <>
+          <Box component="span" aria-hidden="true" sx={SEPARATOR_DOT_SX} />
+          <Typography component="span" variant="caption" noWrap sx={SECONDARY_TEXT_SX}>
+            {secondary}
+          </Typography>
+        </>
+      ) : null}
       {interactive ? <ForecastLaunchArrow /> : null}
     </>
   )

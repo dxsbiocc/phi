@@ -209,7 +209,7 @@ export function BrowserTabs(props: BrowserTabsProps): React.JSX.Element {
         alignItems: 'center',
         gap: 0.25,
         px: 1,
-        bgcolor: 'background.paper',
+        bgcolor: 'transparent',
         WebkitAppRegion: 'drag'
       }}
     >

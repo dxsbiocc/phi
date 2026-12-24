@@ -14,15 +14,38 @@ function resolveSessionLabel(session: SessionSummary): string {
   return singleLine || homeCopy.ordinaryConversation
 }
 
-function resolveStatusDotColor(session: SessionSummary, theme: Theme): string {
-  if (
+function isAttentionSession(session: SessionSummary): boolean {
+  return (
     session.status === 'needs_approval' ||
+    session.unreadKind === 'approval' ||
     session.status === 'needs_input' ||
-    session.status === 'failed'
-  ) {
+    session.unreadKind === 'input' ||
+    session.status === 'failed' ||
+    session.unreadKind === 'failed'
+  )
+}
+
+function resolveSessionStatusBadge(session: SessionSummary): string | null {
+  if (session.status === 'needs_approval' || session.unreadKind === 'approval') {
+    return homeCopy.awaitingApproval
+  }
+  if (session.status === 'needs_input' || session.unreadKind === 'input') {
+    return homeCopy.awaitingReply
+  }
+  if (session.status === 'failed' || session.unreadKind === 'failed') {
+    return homeCopy.needsAttention
+  }
+  if (session.status === 'queued') return homeCopy.queued
+  if (session.backgroundRunning) return homeCopy.backgroundRunning
+  if (session.status === 'running') return homeCopy.inProgress
+  return null
+}
+
+function resolveStatusDotColor(session: SessionSummary, theme: Theme): string {
+  if (isAttentionSession(session)) {
     return theme.palette.warning.main
   }
-  if (session.status === 'running' || session.backgroundRunning) {
+  if (session.status === 'running' || session.status === 'queued' || session.backgroundRunning) {
     return theme.palette.primary.main
   }
   return alpha(theme.palette.text.secondary, 0.45)
@@ -36,7 +59,7 @@ function glassPillSx(theme: Theme): Record<string, unknown> {
     display: 'inline-flex',
     alignItems: 'center',
     gap: 0.75,
-    maxWidth: { xs: '100%', sm: 230 },
+    maxWidth: { xs: '100%', sm: 260 },
     px: 1.35,
     py: 0.6,
     borderRadius: 999,
@@ -69,13 +92,22 @@ function glassPillSx(theme: Theme): Record<string, unknown> {
   }
 }
 
-const STRIP_CONTAINER_SX = {
+const STARTER_STRIP_SX = {
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',
   justifyContent: 'center',
   gap: 1,
   mt: 2.25
+} as const
+
+const RECENT_STRIP_SX = {
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 1,
+  mt: 1.25
 } as const
 
 const PILL_TITLE_SX = {
@@ -95,26 +127,30 @@ const PILL_PROJECT_SX = {
 
 const STARTER_LABEL_SX = { fontSize: '0.76rem', fontWeight: 500, color: 'inherit' } as const
 
-function RecentConversationPills({
+const RecentConversationPills = memo(function RecentConversationPills({
   items,
   onOpenSession
 }: {
   items: HomeRecentWorkItem[]
   onOpenSession: (path: string) => void
 }): React.JSX.Element {
+  useUiLanguage()
   return (
     <Box
       aria-label={homeCopy.recentStripLabel}
       data-phi-home-recent-strip="true"
-      sx={STRIP_CONTAINER_SX}
+      sx={RECENT_STRIP_SX}
     >
       {items.map(({ session, project }) => {
         const title = resolveSessionLabel(session)
         const projectName = project?.name
+        const statusBadge = resolveSessionStatusBadge(session)
+        const attention = isAttentionSession(session)
         const ariaLabel = homeCopy.continueValueValue(
           title,
           projectName ?? homeCopy.ordinaryConversation
         )
+        const tooltip = [title, projectName, statusBadge].filter(Boolean).join(' · ')
         return (
           <Box
             key={session.path}
@@ -122,7 +158,7 @@ function RecentConversationPills({
             type="button"
             onClick={() => onOpenSession(session.path)}
             aria-label={ariaLabel}
-            title={projectName ? `${title} · ${projectName}` : title}
+            title={tooltip}
             data-phi-home-recent-item="true"
             data-phi-snow-cap="true"
             sx={glassPillSx}
@@ -141,6 +177,21 @@ function RecentConversationPills({
             <Typography component="span" variant="caption" noWrap sx={PILL_TITLE_SX}>
               {title}
             </Typography>
+            {statusBadge ? (
+              <Typography
+                component="span"
+                variant="caption"
+                noWrap
+                sx={(theme) => ({
+                  fontSize: '0.68rem',
+                  fontWeight: 550,
+                  flexShrink: 0,
+                  color: attention ? theme.palette.warning.main : theme.palette.primary.main
+                })}
+              >
+                {statusBadge}
+              </Typography>
+            ) : null}
             {projectName ? (
               <Typography component="span" variant="caption" noWrap sx={PILL_PROJECT_SX}>
                 · {projectName}
@@ -151,13 +202,14 @@ function RecentConversationPills({
       })}
     </Box>
   )
-}
+})
 
-function QuickStarterPills({
+const QuickStarterPills = memo(function QuickStarterPills({
   onSelectStarter
 }: {
   onSelectStarter: (promptText: string) => void
 }): React.JSX.Element {
+  useUiLanguage()
   const starters = [
     {
       id: 'analyze',
@@ -180,7 +232,7 @@ function QuickStarterPills({
     <Box
       aria-label={homeCopy.starterStripLabel}
       data-phi-home-starter-strip="true"
-      sx={STRIP_CONTAINER_SX}
+      sx={STARTER_STRIP_SX}
     >
       {starters.map((starter) => (
         <Box
@@ -199,24 +251,24 @@ function QuickStarterPills({
       ))}
     </Box>
   )
-}
+})
 
 export const HomeRecentStrip = memo(function HomeRecentStrip({
   recentWork,
-  sessionsLoading,
   onOpenSession,
   onSelectStarter
 }: {
   recentWork: HomeRecentWorkItem[]
-  sessionsLoading: boolean
   onOpenSession: (path: string) => void
   onSelectStarter: (promptText: string) => void
-}): React.JSX.Element | null {
-  useUiLanguage()
+}): React.JSX.Element {
   const visibleItems = useMemo(() => recentWork.slice(0, MAX_RECENT_PILLS), [recentWork])
-  if (visibleItems.length > 0) {
-    return <RecentConversationPills items={visibleItems} onOpenSession={onOpenSession} />
-  }
-  if (sessionsLoading) return null
-  return <QuickStarterPills onSelectStarter={onSelectStarter} />
+  return (
+    <>
+      <QuickStarterPills onSelectStarter={onSelectStarter} />
+      {visibleItems.length > 0 ? (
+        <RecentConversationPills items={visibleItems} onOpenSession={onOpenSession} />
+      ) : null}
+    </>
+  )
 })

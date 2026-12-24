@@ -54,12 +54,13 @@ const LIGHT_THEME: Readonly<ITheme> = {
 
 export function createTerminalTheme(
   mode: EffectiveMode,
-  surfaceBackground = mode === 'dark' ? MINIMAL_GREY[900] : '#FFFFFF'
+  surfaceBackground = mode === 'dark' ? MINIMAL_GREY[900] : '#FFFFFF',
+  cursorAccent = surfaceBackground
 ): ITheme {
   return {
     ...(mode === 'dark' ? DARK_THEME : LIGHT_THEME),
     background: surfaceBackground,
-    cursorAccent: surfaceBackground,
+    cursorAccent,
     scrollbarSliderBackground:
       mode === 'dark' ? 'rgba(145, 158, 171, 0.28)' : 'rgba(145, 158, 171, 0.3)',
     scrollbarSliderHoverBackground:

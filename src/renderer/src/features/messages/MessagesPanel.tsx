@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Typography } from '@mui/material'
-import { alpha } from '@mui/material/styles'
-import { motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 
 import { OverlayScroll } from '../../components/OverlayScroll'
 import { useAppUpdateDownload } from '../../lib/appUpdateStore'
@@ -16,6 +15,7 @@ import {
   MessagesEmptyState,
   type DismissedMessageEntry
 } from './components/MessagesChrome'
+import { MessagesTabBar } from './components/MessagesTabBar'
 import { useMessages } from './hooks/useMessages'
 import { messagesCopy } from './lib/messagesCopy'
 import {
@@ -29,6 +29,9 @@ import {
 } from './lib/messages'
 
 const UNDO_TIMEOUT_MS = 6000
+const BODY_SWITCH_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1]
+const BODY_SWITCH_TRANSITION = { duration: 0.14, ease: BODY_SWITCH_EASE } as const
+const INSTANT_TRANSITION = { duration: 0 } as const
 
 const SR_ONLY_SX = {
   position: 'absolute',
@@ -45,205 +48,6 @@ const SR_ONLY_SX = {
 /** Busy state is per package, not per dialog: reopening the same message stays disabled. */
 function packageUpdateKey(update: PackageUpdateView): string {
   return `${update.type}:${update.id}`
-}
-
-function TabCountPill({
-  count,
-  selected,
-  highlight = false
-}: {
-  count: number
-  selected: boolean
-  highlight?: boolean
-}): React.JSX.Element {
-  return (
-    <Box
-      component="span"
-      sx={(theme) => {
-        const isDark = theme.palette.mode === 'dark'
-        const accent = highlight || selected
-        return {
-          flexShrink: 0,
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          minWidth: 18,
-          height: 18,
-          px: 0.6,
-          borderRadius: 999,
-          fontSize: '0.66rem',
-          fontWeight: 600,
-          lineHeight: 1,
-          fontVariantNumeric: 'tabular-nums',
-          color: accent ? theme.palette.primary.main : theme.palette.text.secondary,
-          bgcolor: accent
-            ? alpha(theme.palette.primary.main, isDark ? 0.22 : 0.12)
-            : alpha(theme.palette.background.paper, isDark ? 0.45 : 0.72)
-        }
-      }}
-    >
-      {count}
-    </Box>
-  )
-}
-
-function MessagesTabBar({
-  activeTab,
-  totalCount,
-  unreadCount,
-  readCount,
-  onChangeTab
-}: {
-  activeTab: MessageTab
-  totalCount: number
-  unreadCount: number
-  readCount: number
-  onChangeTab: (tab: MessageTab) => void
-}): React.JSX.Element {
-  const reduceMotion = useReducedMotion() ?? false
-  const pillId = `messages-tab-pill-${useId().replace(/[^a-zA-Z0-9-]/g, '')}`
-  const tabRefs = useRef<Partial<Record<MessageTab, HTMLButtonElement | null>>>({})
-  const tabs: readonly { value: MessageTab; label: string; count: number; highlight?: boolean }[] =
-    [
-      { value: 'all', label: messagesCopy.allTab, count: totalCount },
-      {
-        value: 'unread',
-        label: messagesCopy.unreadTab,
-        count: unreadCount,
-        highlight: unreadCount > 0
-      },
-      { value: 'read', label: messagesCopy.readTab, count: readCount }
-    ]
-
-  const handleTabKeyDown = (
-    event: React.KeyboardEvent<HTMLButtonElement>,
-    current: MessageTab
-  ): void => {
-    const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']
-    if (!keys.includes(event.key)) return
-    event.preventDefault()
-    const currentIndex = tabs.findIndex((entry) => entry.value === current)
-    let nextIndex: number
-    if (event.key === 'Home') {
-      nextIndex = 0
-    } else if (event.key === 'End') {
-      nextIndex = tabs.length - 1
-    } else {
-      const delta = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1
-      nextIndex = (currentIndex + delta + tabs.length) % tabs.length
-    }
-    const next = tabs[nextIndex]?.value
-    if (!next) return
-    onChangeTab(next)
-    tabRefs.current[next]?.focus()
-  }
-
-  return (
-    <Box sx={{ px: 1.5, pt: 1.25, pb: 0.75, flexShrink: 0 }}>
-      <Box
-        role="tablist"
-        aria-label={messagesCopy.tabsAriaLabel}
-        sx={(theme) => ({
-          position: 'relative',
-          display: 'flex',
-          alignItems: 'center',
-          width: '100%',
-          p: '3px',
-          borderRadius: '10px',
-          bgcolor: alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.08 : 0.055)
-        })}
-      >
-        {tabs.map((tab) => {
-          const selected = activeTab === tab.value
-          return (
-            <Box
-              key={tab.value}
-              component="button"
-              ref={(node: HTMLButtonElement | null) => {
-                tabRefs.current[tab.value] = node
-              }}
-              id={`messages-tab-${tab.value}`}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              aria-controls="messages-tabpanel"
-              tabIndex={selected ? 0 : -1}
-              data-phi-messages-tab={tab.value}
-              onClick={() => onChangeTab(tab.value)}
-              onKeyDown={(event) => handleTabKeyDown(event, tab.value)}
-              sx={{
-                position: 'relative',
-                flex: 1,
-                minWidth: 0,
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                px: 0.75,
-                py: 0.7,
-                border: 0,
-                borderRadius: '8px',
-                bgcolor: 'transparent',
-                color: selected ? 'text.primary' : 'text.secondary',
-                fontFamily: 'inherit',
-                fontSize: '0.78rem',
-                fontWeight: selected ? 600 : 500,
-                lineHeight: 1.2,
-                whiteSpace: 'nowrap',
-                cursor: 'pointer',
-                outline: 'none',
-                transition: 'color 140ms ease',
-                '&:hover': { color: 'text.primary' },
-                '&:focus-visible': {
-                  outline: '2px solid',
-                  outlineColor: 'primary.main',
-                  outlineOffset: -1
-                }
-              }}
-            >
-              {selected ? (
-                <Box
-                  component={motion.span}
-                  layoutId={pillId}
-                  transition={
-                    reduceMotion ? { duration: 0 } : { type: 'spring', stiffness: 420, damping: 34 }
-                  }
-                  sx={(theme) => ({
-                    position: 'absolute',
-                    inset: 0,
-                    borderRadius: '8px',
-                    bgcolor: 'background.paper',
-                    boxShadow:
-                      theme.palette.mode === 'dark'
-                        ? '0 1px 2px rgba(0, 0, 0, 0.35)'
-                        : '0 1px 2px rgba(15, 23, 42, 0.08)'
-                  })}
-                />
-              ) : null}
-              <Box
-                component="span"
-                sx={{
-                  position: 'relative',
-                  zIndex: 1,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 0.5,
-                  minWidth: 0
-                }}
-              >
-                <Box
-                  component="span"
-                  sx={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}
-                >
-                  {tab.label}
-                </Box>
-                <TabCountPill count={tab.count} selected={selected} highlight={tab.highlight} />
-              </Box>
-            </Box>
-          )
-        })}
-      </Box>
-    </Box>
-  )
 }
 
 function MessagesPanelBody({
@@ -267,29 +71,50 @@ function MessagesPanelBody({
   onMarkUnread: (messageId: string) => void
   onRemoveMessage: (messageId: string) => void
 }): React.JSX.Element {
+  const reduceMotion = useReducedMotion() ?? false
+  const switchTransition = reduceMotion ? INSTANT_TRANSITION : BODY_SWITCH_TRANSITION
+
   return (
     <OverlayScroll sx={{ flex: 1 }}>
       <Box role="tabpanel" id="messages-tabpanel" aria-labelledby={`messages-tab-${activeTab}`}>
-        {!loaded && totalCount === 0 ? (
-          <Typography
-            variant="body2"
-            color="text.secondary"
-            sx={{ ...workspacePanelText.body, px: 2, py: 2 }}
-          >
-            {messagesCopy.loadingMessages}
-          </Typography>
-        ) : visibleMessages.length === 0 ? (
-          <MessagesEmptyState activeTab={activeTab} />
-        ) : (
-          <MessageFeed
-            messages={visibleMessages}
-            readIds={readIds}
-            onOpenMessage={onOpenMessage}
-            onMarkRead={onMarkRead}
-            onMarkUnread={onMarkUnread}
-            onRemoveMessage={onRemoveMessage}
-          />
-        )}
+        <AnimatePresence mode="wait" initial={false}>
+          {!loaded && totalCount === 0 ? (
+            <motion.div
+              key="loading"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={switchTransition}
+            >
+              <Typography
+                variant="body2"
+                color="text.secondary"
+                sx={{ ...workspacePanelText.body, px: 2, py: 2 }}
+              >
+                {messagesCopy.loadingMessages}
+              </Typography>
+            </motion.div>
+          ) : visibleMessages.length === 0 ? (
+            <MessagesEmptyState key={`empty-${activeTab}`} activeTab={activeTab} />
+          ) : (
+            <motion.div
+              key={`feed-${activeTab}`}
+              initial={false}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={switchTransition}
+            >
+              <MessageFeed
+                messages={visibleMessages}
+                readIds={readIds}
+                onOpenMessage={onOpenMessage}
+                onMarkRead={onMarkRead}
+                onMarkUnread={onMarkUnread}
+                onRemoveMessage={onRemoveMessage}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </Box>
     </OverlayScroll>
   )
@@ -333,29 +158,28 @@ function usePackageUpdateApplier(
 } {
   const [updatingKeys, setUpdatingKeys] = useState<ReadonlySet<string>>(() => new Set())
   const updatingKeysRef = useRef(new Set<string>())
-  const refresh = async (): Promise<void> => {
-    await refreshPackageUpdates()
-  }
 
-  function apply(update: PackageUpdateView): void {
-    const key = packageUpdateKey(update)
-    if (updatingKeysRef.current.has(key)) return
-    // Closing first lets the main process finish the update as a background job.
-    setSelectedUpdate(null)
-    updatingKeysRef.current.add(key)
-    setUpdatingKeys(new Set(updatingKeysRef.current))
-    void (async () => {
-      try {
-        await window.api.applyPackageUpdate(update.type, update.id)
-        await refresh()
-      } catch {
-        // The background jobs list reports update failures; keep the message for a retry.
-      } finally {
-        updatingKeysRef.current.delete(key)
-        setUpdatingKeys(new Set(updatingKeysRef.current))
-      }
-    })()
-  }
+  const apply = useCallback(
+    (update: PackageUpdateView): void => {
+      const key = packageUpdateKey(update)
+      if (updatingKeysRef.current.has(key)) return
+      setSelectedUpdate(null)
+      updatingKeysRef.current.add(key)
+      setUpdatingKeys(new Set(updatingKeysRef.current))
+      void (async () => {
+        try {
+          await window.api.applyPackageUpdate(update.type, update.id)
+          await refreshPackageUpdates()
+        } catch {
+          // The background jobs list reports update failures; keep the message for a retry.
+        } finally {
+          updatingKeysRef.current.delete(key)
+          setUpdatingKeys(new Set(updatingKeysRef.current))
+        }
+      })()
+    },
+    [refreshPackageUpdates, setSelectedUpdate]
+  )
 
   return {
     isBusy: (update) => update !== null && updatingKeys.has(packageUpdateKey(update)),
@@ -369,6 +193,189 @@ function openAppReleasesBestEffort(releasesUrl?: string): void {
     void window.api.openAppReleasesPage(releasesUrl).catch(() => undefined)
   } catch {
     // Opening the release page is best-effort and never blocks the panel.
+  }
+}
+
+function useDismissUndoState(
+  restoreMessage: (entry: DismissedMessageEntry) => boolean,
+  setAnnouncement: (text: string) => void
+): {
+  lastDismissed: DismissedMessageEntry | null
+  recordDismissed: (entry: DismissedMessageEntry) => void
+  undoDismiss: () => void
+} {
+  const [lastDismissed, setLastDismissed] = useState<DismissedMessageEntry | null>(null)
+  const undoTimerRef = useRef<number | null>(null)
+
+  const clearUndoTimer = useCallback(() => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current)
+      undoTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => () => clearUndoTimer(), [clearUndoTimer])
+
+  const recordDismissed = useCallback(
+    (entry: DismissedMessageEntry) => {
+      setLastDismissed(entry)
+      setAnnouncement(messagesCopy.announcedDismissed(entry.message.title))
+      clearUndoTimer()
+      undoTimerRef.current = window.setTimeout(() => {
+        setLastDismissed(null)
+        undoTimerRef.current = null
+      }, UNDO_TIMEOUT_MS)
+    },
+    [clearUndoTimer, setAnnouncement]
+  )
+
+  const undoDismiss = useCallback(() => {
+    if (!lastDismissed) return
+    if (restoreMessage(lastDismissed)) {
+      setAnnouncement(messagesCopy.announcedRestored(lastDismissed.message.title))
+    }
+    setLastDismissed(null)
+    clearUndoTimer()
+  }, [clearUndoTimer, lastDismissed, restoreMessage, setAnnouncement])
+
+  return { lastDismissed, recordDismissed, undoDismiss }
+}
+
+function useMessageMutationHandlers(params: {
+  messages: readonly Message[]
+  packageUpdates: readonly PackageUpdateView[]
+  systemNotices: readonly SystemNoticeItem[]
+  readIds: ReadonlySet<string>
+  storeMarkRead: (id: string) => void
+  storeMarkUnread: (id: string) => void
+  storeRemoveMessage: (id: string) => void
+  recordDismissed: (entry: DismissedMessageEntry) => void
+  setAnnouncement: (text: string) => void
+}): {
+  markRead: (messageId: string) => void
+  markUnread: (messageId: string) => void
+  removeMessage: (messageId: string) => void
+} {
+  const {
+    messages,
+    packageUpdates,
+    systemNotices,
+    readIds,
+    storeMarkRead,
+    storeMarkUnread,
+    storeRemoveMessage,
+    recordDismissed,
+    setAnnouncement
+  } = params
+
+  const markRead = useCallback(
+    (messageId: string) => {
+      const target = !readIds.has(messageId) ? messages.find((m) => m.id === messageId) : undefined
+      storeMarkRead(messageId)
+      if (target) setAnnouncement(messagesCopy.announcedRead(target.title))
+    },
+    [messages, readIds, setAnnouncement, storeMarkRead]
+  )
+
+  const markUnread = useCallback(
+    (messageId: string) => {
+      const target = readIds.has(messageId) ? messages.find((m) => m.id === messageId) : undefined
+      storeMarkUnread(messageId)
+      if (target) setAnnouncement(messagesCopy.announcedUnread(target.title))
+    },
+    [messages, readIds, setAnnouncement, storeMarkUnread]
+  )
+
+  const removeMessage = useCallback(
+    (messageId: string) => {
+      const target = messages.find((item) => item.id === messageId)
+      const noticeIndex = systemNotices.findIndex((item) => item.id === messageId)
+      const pkgIndex = packageUpdates.findIndex(
+        (item) => packageUpdateMessageId(item) === messageId
+      )
+      storeRemoveMessage(messageId)
+      if (target) {
+        recordDismissed({
+          message: target,
+          wasRead: readIds.has(messageId),
+          index: noticeIndex >= 0 ? noticeIndex : Math.max(0, pkgIndex)
+        })
+      }
+    },
+    [messages, packageUpdates, readIds, recordDismissed, storeRemoveMessage, systemNotices]
+  )
+
+  return { markRead, markUnread, removeMessage }
+}
+
+function useMessageSelectionState(
+  systemNotices: readonly SystemNoticeItem[],
+  markRead: (messageId: string) => void,
+  removeMessage: (messageId: string) => void,
+  refreshPackageUpdates: () => Promise<void>
+): Pick<
+  MessagesPanelController,
+  | 'selectedUpdate'
+  | 'selectedUpdateBusy'
+  | 'selectedAppUpdate'
+  | 'selectedNotice'
+  | 'copiedNotice'
+  | 'apply'
+  | 'openMessage'
+  | 'closeUpdate'
+  | 'closeAppUpdate'
+  | 'copyNotice'
+  | 'removeNotice'
+  | 'closeNotice'
+> {
+  const [selectedUpdate, setSelectedUpdate] = useState<PackageUpdateView | null>(null)
+  const [selectedAppUpdate, setSelectedAppUpdate] = useState<AppUpdateCheck | null>(null)
+  const [selectedNoticeId, setSelectedNoticeId] = useState<string | null>(null)
+  const [copiedNotice, setCopiedNotice] = useState(false)
+  const { isBusy, apply } = usePackageUpdateApplier(refreshPackageUpdates, setSelectedUpdate)
+  const selectedNotice = selectedNoticeId
+    ? (systemNotices.find((item) => item.id === selectedNoticeId) ?? null)
+    : null
+
+  const openMessage = useCallback(
+    (message: Message) => {
+      markRead(message.id)
+      if (message.kind === 'system-notice' && message.systemNotice) {
+        setCopiedNotice(false)
+        setSelectedNoticeId(message.systemNotice.id)
+      } else if (message.kind === 'package-update' && message.packageUpdate) {
+        setSelectedUpdate(message.packageUpdate)
+      } else if (message.kind === 'app-update' && message.appUpdate) {
+        setSelectedAppUpdate(message.appUpdate)
+      } else {
+        openAppReleasesBestEffort(message.releasesUrl)
+      }
+    },
+    [markRead]
+  )
+
+  return {
+    selectedUpdate,
+    selectedUpdateBusy: isBusy(selectedUpdate),
+    selectedAppUpdate,
+    selectedNotice,
+    copiedNotice,
+    apply,
+    openMessage,
+    closeUpdate: () => setSelectedUpdate(null),
+    closeAppUpdate: () => setSelectedAppUpdate(null),
+    copyNotice: () => {
+      if (!selectedNotice) return
+      void navigator.clipboard
+        ?.writeText(selectedNotice.message)
+        .then(() => setCopiedNotice(true))
+        .catch(() => undefined)
+    },
+    removeNotice: (id: string) => {
+      removeMessage(id)
+      setSelectedNoticeId(null)
+    },
+    closeNotice: () => setSelectedNoticeId(null)
   }
 }
 
@@ -389,130 +396,67 @@ function useMessagesPanelController(): MessagesPanelController {
     refreshAppUpdate
   } = useMessages()
   const { downloadState } = useAppUpdateDownload()
-  const [selectedUpdate, setSelectedUpdate] = useState<PackageUpdateView | null>(null)
-  const [selectedAppUpdate, setSelectedAppUpdate] = useState<AppUpdateCheck | null>(null)
-  const [selectedNoticeId, setSelectedNoticeId] = useState<string | null>(null)
-  const [copiedNotice, setCopiedNotice] = useState(false)
-  const [lastDismissed, setLastDismissed] = useState<DismissedMessageEntry | null>(null)
   const [announcement, setAnnouncement] = useState('')
-  const undoTimerRef = useRef<number | null>(null)
-  const { isBusy, apply } = usePackageUpdateApplier(refreshPackageUpdates, setSelectedUpdate)
-
-  const clearUndoTimer = useCallback(() => {
-    if (undoTimerRef.current !== null) {
-      window.clearTimeout(undoTimerRef.current)
-      undoTimerRef.current = null
-    }
-  }, [])
-
-  useEffect(() => () => clearUndoTimer(), [clearUndoTimer])
+  const { lastDismissed, recordDismissed, undoDismiss } = useDismissUndoState(
+    restoreMessage,
+    setAnnouncement
+  )
 
   useEffect(() => {
     void refreshAppUpdate()
   }, [refreshAppUpdate])
-
   useEffect(() => () => setActiveTab('all'), [setActiveTab])
 
-  const selectedNotice = selectedNoticeId
-    ? (systemNotices.find((item) => item.id === selectedNoticeId) ?? null)
-    : null
-  const messages = orderMessagesByReadState(
-    buildMessages({ updates: packageUpdates, appUpdate, downloadState, systemNotices }),
-    readIds
+  const messages = useMemo(
+    () =>
+      orderMessagesByReadState(
+        buildMessages({ updates: packageUpdates, appUpdate, downloadState, systemNotices }),
+        readIds
+      ),
+    [appUpdate, downloadState, packageUpdates, readIds, systemNotices]
   )
-
-  function markRead(messageId: string): void {
-    const wasUnread = !readIds.has(messageId)
-    const target = wasUnread ? messages.find((item) => item.id === messageId) : undefined
-    storeMarkRead(messageId)
-    if (target) setAnnouncement(messagesCopy.announcedRead(target.title))
-  }
-
-  function markUnread(messageId: string): void {
-    const wasRead = readIds.has(messageId)
-    const target = wasRead ? messages.find((item) => item.id === messageId) : undefined
-    storeMarkUnread(messageId)
-    if (target) setAnnouncement(messagesCopy.announcedUnread(target.title))
-  }
-
-  function removeMessage(messageId: string): void {
-    const target = messages.find((item) => item.id === messageId)
-    const wasRead = readIds.has(messageId)
-    const noticeIndex = systemNotices.findIndex((item) => item.id === messageId)
-    const pkgIndex = packageUpdates.findIndex((item) => packageUpdateMessageId(item) === messageId)
-    const index = noticeIndex >= 0 ? noticeIndex : Math.max(0, pkgIndex)
-    storeRemoveMessage(messageId)
-    if (target) {
-      setLastDismissed({ message: target, wasRead, index })
-      setAnnouncement(messagesCopy.announcedDismissed(target.title))
-      clearUndoTimer()
-      undoTimerRef.current = window.setTimeout(() => {
-        setLastDismissed(null)
-        undoTimerRef.current = null
-      }, UNDO_TIMEOUT_MS)
-    }
-  }
-
-  function undoDismiss(): void {
-    if (!lastDismissed) return
-    const restored = restoreMessage(lastDismissed)
-    if (restored) {
-      setAnnouncement(messagesCopy.announcedRestored(lastDismissed.message.title))
-    }
-    setLastDismissed(null)
-    clearUndoTimer()
-  }
-
-  function openMessage(message: Message): void {
-    markRead(message.id)
-    if (message.kind === 'system-notice' && message.systemNotice) {
-      setCopiedNotice(false)
-      setSelectedNoticeId(message.systemNotice.id)
-    } else if (message.kind === 'package-update' && message.packageUpdate) {
-      setSelectedUpdate(message.packageUpdate)
-    } else if (message.kind === 'app-update' && message.appUpdate) {
-      setSelectedAppUpdate(message.appUpdate)
-    } else {
-      openAppReleasesBestEffort(message.releasesUrl)
-    }
-  }
+  const visibleMessages = useMemo(
+    () => filterMessagesByTab(messages, readIds, activeTab),
+    [activeTab, messages, readIds]
+  )
+  const unreadCount = useMemo(
+    () => messages.reduce((acc, m) => acc + (readIds.has(m.id) ? 0 : 1), 0),
+    [messages, readIds]
+  )
+  const { markRead, markUnread, removeMessage } = useMessageMutationHandlers({
+    messages,
+    packageUpdates,
+    systemNotices,
+    readIds,
+    storeMarkRead,
+    storeMarkUnread,
+    storeRemoveMessage,
+    recordDismissed,
+    setAnnouncement
+  })
+  const selection = useMessageSelectionState(
+    systemNotices,
+    markRead,
+    removeMessage,
+    refreshPackageUpdates
+  )
 
   return {
     activeTab,
     loaded,
     readIds,
     messages,
-    visibleMessages: filterMessagesByTab(messages, readIds, activeTab),
-    unreadCount: filterMessagesByTab(messages, readIds, 'unread').length,
-    readCount: filterMessagesByTab(messages, readIds, 'read').length,
+    visibleMessages,
+    unreadCount,
+    readCount: messages.length - unreadCount,
     lastDismissed,
     announcement,
-    selectedUpdate,
-    selectedUpdateBusy: isBusy(selectedUpdate),
-    selectedAppUpdate,
-    selectedNotice,
-    copiedNotice,
     setActiveTab,
     markRead,
     markUnread,
     removeMessage,
     undoDismiss,
-    apply,
-    openMessage,
-    closeUpdate: () => setSelectedUpdate(null),
-    closeAppUpdate: () => setSelectedAppUpdate(null),
-    copyNotice: () => {
-      if (!selectedNotice) return
-      void navigator.clipboard
-        ?.writeText(selectedNotice.message)
-        .then(() => setCopiedNotice(true))
-        .catch(() => undefined)
-    },
-    removeNotice: (id: string) => {
-      removeMessage(id)
-      setSelectedNoticeId(null)
-    },
-    closeNotice: () => setSelectedNoticeId(null)
+    ...selection
   }
 }
 
@@ -533,7 +477,7 @@ export function MessagesPanel(): React.JSX.Element {
         minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
-        bgcolor: 'background.paper'
+        bgcolor: 'transparent'
       }}
     >
       <MessagesTabBar

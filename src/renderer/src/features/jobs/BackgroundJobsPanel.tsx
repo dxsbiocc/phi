@@ -492,7 +492,7 @@ export function BackgroundJobsPanel({
         minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
-        bgcolor: 'background.paper'
+        bgcolor: 'transparent'
       }}
     >
       {error && (

@@ -50,6 +50,7 @@ export interface TerminalPanelProps {
   projects: readonly Project[]
   /** Maximize/close controls supplied by the workspace workbench slot. */
   headerActions?: ReactNode
+  translucent?: boolean
   requestedInput?: { id: string; text: string } | null
   onRequestedInputHandled?: (id: string) => void
 }
@@ -61,11 +62,16 @@ interface AvailableTerminalPanelProps extends Omit<TerminalPanelProps, 'bridge'>
 const noop = (): void => undefined
 
 function UnavailableTerminalPanel(
-  props: Pick<TerminalPanelProps, 'headerActions'>
+  props: Pick<TerminalPanelProps, 'headerActions' | 'translucent'>
 ): React.JSX.Element {
   useUiLanguage()
   const theme = useTheme()
-  const terminalTheme = createTerminalTheme(theme.palette.mode, theme.palette.background.paper)
+  const surfaceBackground = props.translucent ? 'rgba(0, 0, 0, 0)' : theme.palette.background.paper
+  const terminalTheme = createTerminalTheme(
+    theme.palette.mode,
+    surfaceBackground,
+    theme.palette.background.paper
+  )
 
   return (
     <Box
@@ -105,7 +111,12 @@ function UnavailableTerminalPanel(
 export default function TerminalPanel(props: TerminalPanelProps): React.JSX.Element {
   useUiLanguage()
   if (!isTerminalBridgeAvailable(props.bridge)) {
-    return <UnavailableTerminalPanel headerActions={props.headerActions} />
+    return (
+      <UnavailableTerminalPanel
+        headerActions={props.headerActions}
+        translucent={props.translucent}
+      />
+    )
   }
 
   return (
@@ -113,6 +124,7 @@ export default function TerminalPanel(props: TerminalPanelProps): React.JSX.Elem
       bridge={props.bridge}
       projects={props.projects}
       headerActions={props.headerActions}
+      translucent={props.translucent}
     />
   )
 }
@@ -158,9 +170,11 @@ function AvailableTerminalPanel(props: AvailableTerminalPanelProps): React.JSX.E
   const ensureWorkspace = workspace.ensure
   const workspaceReady = workspace.ready
   const workspaceTarget = workspace.target
+  const surfaceBackground = props.translucent ? 'rgba(0, 0, 0, 0)' : theme.palette.background.paper
   const terminalTheme = useMemo(
-    () => createTerminalTheme(theme.palette.mode, theme.palette.background.paper),
-    [theme.palette.mode, theme.palette.background.paper]
+    () =>
+      createTerminalTheme(theme.palette.mode, surfaceBackground, theme.palette.background.paper),
+    [theme.palette.mode, surfaceBackground, theme.palette.background.paper]
   )
   const activeSelection = activeView?.getSelection() ?? ''
   const currentLineDirty = activeView?.isCurrentLineDirty() ?? false

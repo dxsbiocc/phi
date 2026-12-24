@@ -73,8 +73,12 @@ function syncPrecipCanvasGeometry(
   state.width = host.clientWidth || window.innerWidth
   state.height = host.clientHeight || window.innerHeight
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
-  canvas.width = Math.max(1, Math.floor(state.width * dpr))
-  canvas.height = Math.max(1, Math.floor(state.height * dpr))
+  const nextPixelWidth = Math.max(1, Math.floor(state.width * dpr))
+  const nextPixelHeight = Math.max(1, Math.floor(state.height * dpr))
+  if (canvas.width !== nextPixelWidth || canvas.height !== nextPixelHeight) {
+    canvas.width = nextPixelWidth
+    canvas.height = nextPixelHeight
+  }
   canvas.style.width = `${state.width}px`
   canvas.style.height = `${state.height}px`
   state.ctx.setTransform(dpr, 0, 0, dpr, 0, 0)

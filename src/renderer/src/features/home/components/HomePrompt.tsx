@@ -13,15 +13,10 @@ import type {
   SkillSummary,
   ThinkingLevel
 } from '../../../types'
-import {
-  useHomeCelestialState,
-  useHomeGreetingTimeSignal,
-  useHomeWeatherCondition
-} from '../hooks/useHomeWeather'
+import { useHomeCelestialState, useHomeGreetingTimeSignal } from '../hooks/useHomeWeather'
 import { useHomePrompt, type HomeProjectSelection } from '../hooks/useHomePrompt'
 import { resolveHomeGreeting } from '../lib/homeGreeting'
 import { resolveHomePromptModel } from '../lib/homePromptModel'
-import type { HomeRecentWorkItem } from '../lib/homeOverview'
 import type { SessionPermissionMode, WorkMode } from '../../../../../shared/sessionMode'
 import { HomePromptComposer } from './HomePromptComposer'
 import { PhiMark } from './PhiMark'
@@ -66,7 +61,6 @@ type HomePromptProps = {
   projectSelection: HomeProjectSelection | null
   externalDraft?: HomeExternalDraft | null
   personaMarkdown?: string | null
-  recentWork?: readonly HomeRecentWorkItem[]
   onNewProject: () => void
   onStart: (request: HomePromptRequest) => Promise<void>
   composerResources?: HomeComposerResources
@@ -117,24 +111,20 @@ const HOME_PROMPT_WRAPPER_SX = {
 } as const
 
 const HomeGreetingHeader = memo(function HomeGreetingHeader({
-  personaMarkdown,
-  recentWork
+  personaMarkdown
 }: {
   personaMarkdown?: string | null
-  recentWork?: readonly HomeRecentWorkItem[]
 }): React.JSX.Element {
   const language = useUiLanguage()
-  const { skyPhase, rotationSlot } = useHomeGreetingTimeSignal()
-  const weatherCondition = useHomeWeatherCondition()
+  const { rotationSlot } = useHomeGreetingTimeSignal()
   const greeting = useMemo(
     () =>
-      resolveHomeGreeting({ skyPhase }, weatherCondition, {
+      resolveHomeGreeting({
         language,
         personaMarkdown,
-        recentWork,
         rotationSeed: rotationSlot
       }),
-    [language, personaMarkdown, recentWork, rotationSlot, skyPhase, weatherCondition]
+    [language, personaMarkdown, rotationSlot]
   )
 
   return (
@@ -206,7 +196,7 @@ export function HomePrompt(props: HomePromptProps): React.JSX.Element {
 
   return (
     <Box data-phi-home-prompt="true" sx={HOME_PROMPT_WRAPPER_SX}>
-      <HomeGreetingHeader personaMarkdown={props.personaMarkdown} recentWork={props.recentWork} />
+      <HomeGreetingHeader personaMarkdown={props.personaMarkdown} />
       <HomePromptComposer
         projects={props.projects}
         selectedProject={prompt.selectedProject}

@@ -93,7 +93,7 @@ export function BrowserToolbar(props: BrowserToolbarProps): React.JSX.Element {
       sx={{
         flexShrink: 0,
         minWidth: 0,
-        bgcolor: 'background.paper'
+        bgcolor: 'transparent'
       }}
     >
       <Box

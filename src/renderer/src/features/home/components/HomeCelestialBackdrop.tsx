@@ -401,11 +401,14 @@ const SkyGlowAndGrainLayers = memo(function SkyGlowAndGrainLayers({
 export const HomeCelestialBackdrop = memo(function HomeCelestialBackdrop({
   celestial,
   condition,
-  prefersReducedMotion
+  prefersReducedMotion,
+  fixedViewport = false
 }: {
   celestial: HomeCelestialState
   condition?: HomeWeatherCondition
   prefersReducedMotion: boolean
+  /** Pin sky stage to the full viewport so sidebar/panel layout transitions cause 0px shift. */
+  fixedViewport?: boolean
 }): React.JSX.Element {
   useUiLanguage()
   const darkTheme = useTheme().palette.mode === 'dark'
@@ -427,7 +430,7 @@ export const HomeCelestialBackdrop = memo(function HomeCelestialBackdrop({
       data-phi-sky-phase={celestial.skyPhase}
       data-phi-home-weather-ambient={condition && condition !== 'clear' ? condition : undefined}
       sx={{
-        position: 'absolute',
+        position: fixedViewport ? 'fixed' : 'absolute',
         inset: 0,
         zIndex: 0,
         overflow: 'hidden',
@@ -482,6 +485,7 @@ export const HomeAtmosphericSkyStage = memo(function HomeAtmosphericSkyStage({
       celestial={celestial}
       condition={condition}
       prefersReducedMotion={prefersReducedMotion}
+      fixedViewport
     />
   )
 })

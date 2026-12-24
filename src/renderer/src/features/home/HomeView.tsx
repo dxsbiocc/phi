@@ -372,14 +372,12 @@ export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.
             projectSelection={props.projectSelection}
             externalDraft={externalDraft}
             personaMarkdown={props.personaMarkdown}
-            recentWork={recentWork}
             onNewProject={props.onNewProject}
             onStart={props.onStartPrompt}
             composerResources={props.composerResources}
           />
           <HomeRecentStrip
             recentWork={recentWork}
-            sessionsLoading={props.sessionsLoading}
             onOpenSession={props.onOpenSession}
             onSelectStarter={handleSelectStarter}
           />
