@@ -1,5 +1,6 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { showAppSnackbar } from '../../../lib/appSnackbar'
+import { clearRemoteReadyHostsCache } from '../../../lib/remoteEnvironmentCache'
 import { localizeRemoteSetupMessage, remoteSetupCopy } from '../lib/remoteSetupCopy'
 import { Box, Stack, Typography } from '@mui/material'
 import { useCallback, useEffect, useState } from 'react'
@@ -167,6 +168,7 @@ export function RemoteHostSettingsSection({
           ...connectionFields
         })
         if (hostDraft.id) remoteHostProbeStore.invalidateHost(hostDraft.id)
+        clearRemoteReadyHostsCache()
         await reloadOpenSshHosts(false)
       } else {
         const profile = await window.api.saveRemoteHost({
@@ -176,6 +178,7 @@ export function RemoteHostSettingsSection({
           ...connectionFields
         })
         if (hostDraft.id) remoteHostProbeStore.invalidateHost(hostDraft.id)
+        clearRemoteReadyHostsCache()
         setHosts((previous) => [...previous.filter((item) => item.id !== profile.id), profile])
         remoteHostProbeStore.ensureSilentProbe([profile], [])
       }
@@ -194,6 +197,7 @@ export function RemoteHostSettingsSection({
       await window.api.deleteRemoteHost(id)
       setHosts((previous) => previous.filter((item) => item.id !== id))
       remoteHostProbeStore.invalidateHost(id)
+      clearRemoteReadyHostsCache()
     } catch (error) {
       notify('error', localizeRemoteSetupMessage(formatUserFacingError(error)))
     } finally {

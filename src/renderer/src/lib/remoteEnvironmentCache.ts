@@ -1,7 +1,49 @@
-import {
-  indexRemoteReadyHostsByRef,
-  type RemoteHostEnvironmentSummaryInput
-} from '../features/environment/lib/environmentPanel'
+export interface RemoteHostEnvironmentSummaryInput {
+  hostLabel: string
+  environments: ReadonlyArray<{
+    ref: string
+    baseRef: string
+    state: 'ready' | 'incomplete'
+    aliases?: readonly string[]
+  }>
+}
+
+/**
+ * Indexes ready remote managed environments by canonical environment ref (`baseRef`, `ref`,
+ * and aliases) so the local Environment Settings list can surface remote-ready badges.
+ */
+export function indexRemoteReadyHostsByRef(
+  snapshots: readonly RemoteHostEnvironmentSummaryInput[]
+): Record<string, string[]> {
+  const byRef = new Map<string, Set<string>>()
+  const register = (ref: string | undefined, hostLabel: string): void => {
+    const trimmed = ref?.trim()
+    if (!trimmed) return
+    let hosts = byRef.get(trimmed)
+    if (!hosts) {
+      hosts = new Set<string>()
+      byRef.set(trimmed, hosts)
+    }
+    hosts.add(hostLabel)
+  }
+  for (const snapshot of snapshots) {
+    const label = snapshot.hostLabel.trim()
+    if (!label) continue
+    for (const env of snapshot.environments) {
+      if (env.state !== 'ready') continue
+      register(env.baseRef, label)
+      register(env.ref, label)
+      for (const alias of env.aliases ?? []) {
+        register(alias, label)
+      }
+    }
+  }
+  const result: Record<string, string[]> = {}
+  for (const [ref, hosts] of byRef.entries()) {
+    result[ref] = [...hosts]
+  }
+  return result
+}
 
 export interface RemoteReadyHostsSummary {
   readonly hostCount: number
@@ -31,6 +73,7 @@ interface TimedEntry<T> {
 
 let hostsListCache: TimedEntry<readonly RemoteHostLite[]> | null = null
 let hostsListInFlight: Promise<readonly RemoteHostLite[]> | null = null
+let hostsListGeneration = 0
 const hostSnapshots = new Map<string, TimedEntry<RemoteHostEnvironmentSummaryInput>>()
 const hostInFlight = new Map<string, Promise<RemoteHostEnvironmentSummaryInput>>()
 const hostGenerations = new Map<string, number>()
@@ -58,28 +101,44 @@ function nextGeneration(hostId: string): number {
   return next
 }
 
+function readCacheState(
+  activeRemoteHostId: string | undefined,
+  now: number
+): { summary: RemoteReadyHostsSummary; complete: boolean } | undefined {
+  if (!hostsListCache || hostsListCache.expiresAt <= now) return undefined
+  const hosts = hostsListCache.value
+  if (hosts.length === 0) return { summary: { hostCount: 0, byRef: {} }, complete: true }
+  const prioritized = prioritizeHosts(hosts, activeRemoteHostId)
+  const fresh: RemoteHostEnvironmentSummaryInput[] = []
+  let complete = true
+  for (const host of prioritized) {
+    const entry = hostSnapshots.get(host.id)
+    if (!entry || entry.expiresAt <= now) {
+      complete = false
+      continue
+    }
+    fresh.push(entry.value)
+  }
+  if (fresh.length === 0 && !complete) return undefined
+  return {
+    summary: {
+      hostCount: hosts.length,
+      byRef: indexRemoteReadyHostsByRef(fresh)
+    },
+    complete
+  }
+}
+
 /**
  * Synchronously builds a summary from currently fresh per-host cache entries so
- * switching projects or reopening Settings -> Environments renders with zero latency.
+ * switching projects or reopening Settings -> Environments renders with zero latency,
+ * even when another configured host is offline or still probing.
  */
 export function readRemoteReadyHostsCache(
   activeRemoteHostId?: string,
   now: number = Date.now()
 ): RemoteReadyHostsSummary | undefined {
-  if (!hostsListCache || hostsListCache.expiresAt <= now) return undefined
-  const hosts = hostsListCache.value
-  if (hosts.length === 0) return { hostCount: 0, byRef: {} }
-  const prioritized = prioritizeHosts(hosts, activeRemoteHostId)
-  const fresh: RemoteHostEnvironmentSummaryInput[] = []
-  for (const host of prioritized) {
-    const entry = hostSnapshots.get(host.id)
-    if (!entry || entry.expiresAt <= now) return undefined
-    fresh.push(entry.value)
-  }
-  return {
-    hostCount: hosts.length,
-    byRef: indexRemoteReadyHostsByRef(fresh)
-  }
+  return readCacheState(activeRemoteHostId, now)?.summary
 }
 
 /**
@@ -114,10 +173,13 @@ async function loadHostsList(
     return hostsListCache.value
   }
   if (!options.force && hostsListInFlight) return hostsListInFlight
+  const generation = ++hostsListGeneration
   const request = api
     .listRemoteHosts()
     .then((hosts) => {
-      hostsListCache = { value: hosts, expiresAt: options.nowFn() + options.ttlMs }
+      if (hostsListGeneration === generation) {
+        hostsListCache = { value: hosts, expiresAt: options.nowFn() + options.ttlMs }
+      }
       return hosts
     })
     .finally(() => {
@@ -172,8 +234,8 @@ export async function refreshRemoteReadyHostsCache(
   const nowFn = options.now ?? Date.now
   const ttlMs = options.ttlMs ?? REMOTE_READY_CACHE_TTL_MS
   if (!options.force) {
-    const cached = readRemoteReadyHostsCache(options.activeRemoteHostId, nowFn())
-    if (cached) return cached
+    const state = readCacheState(options.activeRemoteHostId, nowFn())
+    if (state?.complete) return state.summary
   }
   const hosts = await loadHostsList(api, { force: options.force, ttlMs, nowFn })
   if (hosts.length === 0) return { hostCount: 0, byRef: {} }
@@ -193,6 +255,7 @@ export async function refreshRemoteReadyHostsCache(
 }
 
 export function clearRemoteReadyHostsCache(): void {
+  hostsListGeneration += 1
   hostsListCache = null
   hostsListInFlight = null
   hostSnapshots.clear()

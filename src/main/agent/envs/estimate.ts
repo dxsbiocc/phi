@@ -187,8 +187,9 @@ function countUvLockPackages(text: string): number {
 }
 
 function countInlineYamlArray(inlineValue: string): number | undefined {
-  if (!inlineValue.startsWith('[') || !inlineValue.endsWith(']')) return undefined
-  const inner = inlineValue.slice(1, -1).trim()
+  const withoutComment = inlineValue.replace(/\s+#.*$/, '').trim()
+  if (!withoutComment.startsWith('[') || !withoutComment.endsWith(']')) return undefined
+  const inner = withoutComment.slice(1, -1).trim()
   if (!inner) return 0
   return inner
     .split(',')
@@ -226,7 +227,8 @@ function countRYamlPackages(text: string): number {
       itemIndent = -1
       continue
     }
-    if (!trimmed.startsWith('- ')) continue
+    const isListItem = trimmed.startsWith('-') && (trimmed.length === 1 || /\s/.test(trimmed[1]))
+    if (!isListItem) continue
     if (itemIndent === -1) itemIndent = indent
     if (indent === itemIndent) count += 1
   }

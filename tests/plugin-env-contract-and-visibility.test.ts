@@ -18,6 +18,7 @@ import { indexRemoteReadyHostsByRef } from '../src/renderer/src/features/environ
 import {
   clearRemoteReadyHostsCache,
   invalidateRemoteHostEnvironmentCache,
+  readRemoteReadyHostsCache,
   refreshRemoteReadyHostsCache,
   updateRemoteHostEnvironmentCache
 } from '../src/renderer/src/lib/remoteEnvironmentCache'
@@ -299,10 +300,13 @@ test('tryEstimateBuild supports CRLF uv.lock (ignoring subtables) and nested/inl
     cachedPackages: 0
   })
 
-  assert.deepEqual(tryEstimateBuild('/tmp/unused', 'packages: [ggplot2, dplyr, Seurat]\n'), {
-    packages: 3,
-    cachedPackages: 0
-  })
+  assert.deepEqual(
+    tryEstimateBuild('/tmp/unused', 'packages: [ggplot2, dplyr, Seurat] # core R packages\n'),
+    {
+      packages: 3,
+      cachedPackages: 0
+    }
+  )
   assert.deepEqual(tryEstimateBuild('/tmp/unused', 'packages: []\n'), {
     packages: 0,
     cachedPackages: 0
@@ -429,6 +433,27 @@ test('refreshRemoteReadyHostsCache uses per-host TTL caching, skips negative cac
   const finalCached = await refreshRemoteReadyHostsCache(racingApi, { now: () => now })
   assert.deepEqual(finalCached.byRef['plugin:new-env'], ['GPU'])
   assert.equal(finalCached.byRef['plugin:old-env'], undefined)
+
+  // Partial cache hit: if host B is offline, host A's cached data is still immediately readable.
+  clearRemoteReadyHostsCache()
+  const partialApi = {
+    listRemoteHosts: async () => [
+      { id: 'gpu-ok', label: 'GPU-OK' },
+      { id: 'gpu-offline', label: 'GPU-OFFLINE' }
+    ],
+    listRemoteManagedEnvironments: async (hostId: string) => {
+      if (hostId === 'gpu-offline') throw new Error('offline')
+      return {
+        environments: [
+          { ref: 'project:ok', baseRef: 'plugin:spatial-transcriptomics', state: 'ready' as const }
+        ]
+      }
+    }
+  }
+  await refreshRemoteReadyHostsCache(partialApi, { now: () => now })
+  const immediatePartial = readRemoteReadyHostsCache(undefined, now)
+  assert.equal(immediatePartial?.hostCount, 2)
+  assert.deepEqual(immediatePartial?.byRef['plugin:spatial-transcriptomics'], ['GPU-OK'])
 
   clearRemoteReadyHostsCache()
 })

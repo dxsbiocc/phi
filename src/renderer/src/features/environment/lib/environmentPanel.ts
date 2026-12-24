@@ -252,49 +252,7 @@ export function managedEnvironmentConsumerKindLabel(kind: ManagedEnvironmentCons
   return CONSUMER_KIND_LABELS[kind]
 }
 
-export interface RemoteHostEnvironmentSummaryInput {
-  hostLabel: string
-  environments: ReadonlyArray<{
-    ref: string
-    baseRef: string
-    state: 'ready' | 'incomplete'
-    aliases?: readonly string[]
-  }>
-}
-
-/**
- * Indexes ready remote managed environments by canonical environment ref (`baseRef`, `ref`,
- * and aliases) so the local Environment Settings list can surface remote-ready badges.
- */
-export function indexRemoteReadyHostsByRef(
-  snapshots: readonly RemoteHostEnvironmentSummaryInput[]
-): Record<string, string[]> {
-  const byRef = new Map<string, Set<string>>()
-  const register = (ref: string | undefined, hostLabel: string): void => {
-    const trimmed = ref?.trim()
-    if (!trimmed) return
-    let hosts = byRef.get(trimmed)
-    if (!hosts) {
-      hosts = new Set<string>()
-      byRef.set(trimmed, hosts)
-    }
-    hosts.add(hostLabel)
-  }
-  for (const snapshot of snapshots) {
-    const label = snapshot.hostLabel.trim()
-    if (!label) continue
-    for (const env of snapshot.environments) {
-      if (env.state !== 'ready') continue
-      register(env.baseRef, label)
-      register(env.ref, label)
-      for (const alias of env.aliases ?? []) {
-        register(alias, label)
-      }
-    }
-  }
-  const result: Record<string, string[]> = {}
-  for (const [ref, hosts] of byRef.entries()) {
-    result[ref] = [...hosts]
-  }
-  return result
-}
+export {
+  indexRemoteReadyHostsByRef,
+  type RemoteHostEnvironmentSummaryInput
+} from '../../../lib/remoteEnvironmentCache'

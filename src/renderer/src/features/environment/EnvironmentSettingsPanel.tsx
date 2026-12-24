@@ -185,6 +185,15 @@ export function EnvironmentSettingsPanel({
   const cachedManaged = readManagedEnvironmentCache(projectCwd)
   const cachedRemote = readRemoteReadyHostsCache(activeRemoteHostId)
   const requestRef = useRef(0)
+  const remoteRequestRef = useRef(0)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      remoteRequestRef.current += 1
+    }
+  }, [])
   const [managed, setManaged] = useState<ManagedEnvironmentEntry[]>(() => [
     ...(cachedManaged ?? [])
   ])
@@ -265,33 +274,36 @@ export function EnvironmentSettingsPanel({
     }
   }, [loadManaged, projectCwd])
 
-  // Non-blocking background probe of configured SSH hosts (TTL-cached & deduplicated) so
-  // plugin environments built remotely surface a clear "Remote ready" badge alongside local status.
-  useEffect(() => {
-    if (
-      typeof window.api.listRemoteHosts !== 'function' ||
-      typeof window.api.listRemoteManagedEnvironments !== 'function'
-    ) {
-      return
-    }
-    let cancelled = false
-    void refreshRemoteReadyHostsCache(
-      {
-        listRemoteHosts: window.api.listRemoteHosts,
-        listRemoteManagedEnvironments: window.api.listRemoteManagedEnvironments
-      },
-      { activeRemoteHostId }
-    )
-      .then((summary) => {
-        if (!cancelled) setRemoteSummary(summary)
-      })
-      .catch(() => {
+  const probeRemoteReadyHosts = useCallback(
+    async (force: boolean): Promise<void> => {
+      if (
+        typeof window.api.listRemoteHosts !== 'function' ||
+        typeof window.api.listRemoteManagedEnvironments !== 'function'
+      ) {
+        return
+      }
+      const seq = ++remoteRequestRef.current
+      try {
+        const summary = await refreshRemoteReadyHostsCache(
+          {
+            listRemoteHosts: window.api.listRemoteHosts,
+            listRemoteManagedEnvironments: window.api.listRemoteManagedEnvironments
+          },
+          { activeRemoteHostId, force }
+        )
+        if (mountedRef.current && seq === remoteRequestRef.current) {
+          setRemoteSummary(summary)
+        }
+      } catch {
         // Remote host discovery is best-effort and must never disrupt local environment management.
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [activeRemoteHostId])
+      }
+    },
+    [activeRemoteHostId]
+  )
+
+  useEffect(() => {
+    void probeRemoteReadyHosts(false)
+  }, [probeRemoteReadyHosts])
 
   const sections = buildEnvironmentSections(managed)
   const managedEnvironments = sections[0].items
@@ -307,19 +319,7 @@ export function EnvironmentSettingsPanel({
     try {
       await onRedetect()
       await loadManaged({ force: true })
-      if (
-        typeof window.api.listRemoteHosts === 'function' &&
-        typeof window.api.listRemoteManagedEnvironments === 'function'
-      ) {
-        const summary = await refreshRemoteReadyHostsCache(
-          {
-            listRemoteHosts: window.api.listRemoteHosts,
-            listRemoteManagedEnvironments: window.api.listRemoteManagedEnvironments
-          },
-          { activeRemoteHostId, force: true }
-        ).catch(() => undefined)
-        if (summary) setRemoteSummary(summary)
-      }
+      await probeRemoteReadyHosts(true)
     } catch (cause) {
       notify('error', environmentUi.detectionFailedValue(formatUserFacingError(cause)))
     }
