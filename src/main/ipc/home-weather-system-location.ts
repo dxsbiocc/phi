@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
+import { rename, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
@@ -145,6 +145,12 @@ function parseFiniteCoord(value: unknown): number | undefined {
   return undefined
 }
 
+function cancelGeocodingBody(response: Response): void {
+  if (response.body && typeof response.body.cancel === 'function') {
+    void response.body.cancel()
+  }
+}
+
 async function fetchJsonText(
   fetchImpl: CitySearchFetchLike,
   url: string,
@@ -159,7 +165,11 @@ async function fetchJsonText(
       headers,
       signal: controller.signal
     })
-    if (!response.ok) return null
+    const declaredLength = Number(response.headers?.get?.('content-length') ?? '0')
+    if (!response.ok || (Number.isFinite(declaredLength) && declaredLength > MAX_GEOCODING_BYTES)) {
+      cancelGeocodingBody(response)
+      return null
+    }
     const text = await response.text()
     if (!text || text.length > MAX_GEOCODING_BYTES) return null
     return JSON.parse(text) as unknown
@@ -317,27 +327,46 @@ export function parseSystemLocationJson(stdout: string): HomeWeatherSystemLocati
 }
 
 let cachedHelperBinaryPromise: Promise<string | null> | null = null
+let inFlightSystemLocation: Promise<HomeWeatherSystemLocationResult> | null = null
 
-function compileSwiftHelper(srcPath: string, binPath: string): Promise<string | null> {
+function compileSwiftHelper(srcPath: string, tmpBinPath: string): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false
-    const finish = (result: string | null): void => {
+    const finish = (ok: boolean): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      resolve(result)
+      resolve(ok)
     }
-    const child = spawn('/usr/bin/swiftc', ['-O', srcPath, '-o', binPath], {
+    const child = spawn('/usr/bin/swiftc', ['-O', srcPath, '-o', tmpBinPath], {
       stdio: ['ignore', 'ignore', 'ignore']
     })
     const timer = setTimeout(() => {
       child.kill('SIGKILL')
-      finish(null)
+      finish(false)
     }, SWIFTC_COMPILE_TIMEOUT_MS)
     if (typeof timer === 'object' && 'unref' in timer) timer.unref()
-    child.on('error', () => finish(null))
-    child.on('close', (code) => finish(code === 0 && existsSync(binPath) ? binPath : null))
+    child.on('error', () => finish(false))
+    child.on('close', (code) => finish(code === 0 && existsSync(tmpBinPath)))
   })
+}
+
+async function buildHelperAtomically(binPath: string): Promise<string | null> {
+  const suffix = `${process.pid}-${randomBytes(4).toString('hex')}`
+  const srcPath = `${binPath}.${suffix}.swift`
+  const tmpBinPath = `${binPath}.${suffix}.tmp`
+  try {
+    await writeFile(srcPath, MACOS_CORE_LOCATION_SWIFT, 'utf8')
+    const ok = await compileSwiftHelper(srcPath, tmpBinPath)
+    if (!ok) return null
+    await rename(tmpBinPath, binPath)
+    return binPath
+  } catch {
+    return null
+  } finally {
+    void unlink(srcPath).catch(() => undefined)
+    void unlink(tmpBinPath).catch(() => undefined)
+  }
 }
 
 function ensureCompiledLocationHelper(): Promise<string | null> {
@@ -348,14 +377,10 @@ function ensureCompiledLocationHelper(): Promise<string | null> {
     cachedHelperBinaryPromise = Promise.resolve(binPath)
     return cachedHelperBinaryPromise
   }
-  const srcPath = `${binPath}.swift`
-  cachedHelperBinaryPromise = writeFile(srcPath, MACOS_CORE_LOCATION_SWIFT, 'utf8')
-    .then(() => compileSwiftHelper(srcPath, binPath))
-    .catch(() => null)
-    .then((compiled) => {
-      if (!compiled) cachedHelperBinaryPromise = null
-      return compiled
-    })
+  cachedHelperBinaryPromise = buildHelperAtomically(binPath).then((compiled) => {
+    if (!compiled) cachedHelperBinaryPromise = null
+    return compiled
+  })
   return cachedHelperBinaryPromise
 }
 
@@ -398,13 +423,18 @@ function runLocationCommand(
   })
 }
 
-export async function detectMacOsSystemLocation(): Promise<HomeWeatherSystemLocationResult> {
+export function detectMacOsSystemLocation(): Promise<HomeWeatherSystemLocationResult> {
   if (process.platform !== 'darwin') {
-    return { ok: false, reason: 'unsupported' }
+    return Promise.resolve({ ok: false, reason: 'unsupported' })
   }
-  const compiledBin = await ensureCompiledLocationHelper()
-  if (compiledBin) {
-    return runLocationCommand(compiledBin, [])
-  }
-  return runLocationCommand('/usr/bin/swift', ['-'], MACOS_CORE_LOCATION_SWIFT)
+  if (inFlightSystemLocation) return inFlightSystemLocation
+  const request = (async (): Promise<HomeWeatherSystemLocationResult> => {
+    const compiledBin = await ensureCompiledLocationHelper()
+    if (compiledBin) return runLocationCommand(compiledBin, [])
+    return runLocationCommand('/usr/bin/swift', ['-'], MACOS_CORE_LOCATION_SWIFT)
+  })().finally(() => {
+    if (inFlightSystemLocation === request) inFlightSystemLocation = null
+  })
+  inFlightSystemLocation = request
+  return request
 }

@@ -1,10 +1,11 @@
 import { chatCopy } from '../lib/chatCopy'
 import { useUiLanguage } from '../../../lib/i18n'
 import { alpha, Box, Button, IconButton, Typography, useTheme, type Theme } from '@mui/material'
-import { motion, useReducedMotion } from 'motion/react'
+import { keyframes } from '@mui/system'
 import { useState, type KeyboardEvent } from 'react'
 import type { ContextUsageSnapshot } from '../../../../../shared/contextUsageTypes'
 import { PhiIcons } from '../../../icons'
+import { MOTION_EASE_OUT, prefersReducedMotion } from '../../../lib/motionTokens'
 import { contextUsageCategories, type ContextUsageCategoryItem } from '../lib/contextUsageBreakdown'
 import { contextUsagePresentation, formatTokens } from '../lib/contextUsagePresentation'
 import { ContextMeterDial } from './ContextMeterDial'
@@ -12,6 +13,15 @@ import { ContextMeterDial } from './ContextMeterDial'
 const DETAIL_DIAL_SIZE = 68
 const DETAIL_DIAL_TICKS = 48
 const DETAIL_MOTION_MS = 360
+
+const categoryBarRevealKeyframes = keyframes`
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(var(--phi-bar-scale, 0));
+  }
+`
 
 function categoryRowSx(isActive: boolean) {
   return (theme: Theme) => ({
@@ -119,10 +129,10 @@ function ContextCategoryBar({
   dimmed: boolean
   timeSec: number
 }): React.JSX.Element {
-  const spring = timeSec
-    ? { type: 'spring' as const, duration: timeSec, bounce: 0 }
-    : { duration: 0 }
-  const fillPercent = Math.min(100, (category.tokens / barDenominator) * 100)
+  const rawRatio = Math.min(1, Math.max(0, category.tokens / barDenominator))
+  const fillScale = category.tokens > 0 ? Math.max(2 / 62, rawRatio) : 0
+  const durationMs = Math.round(timeSec * 1000)
+  const delayMs = Math.round(durationMs * 0.045 * Math.min(index, 5))
   return (
     <Box
       aria-hidden="true"
@@ -136,18 +146,29 @@ function ContextCategoryBar({
         overflow: 'hidden'
       })}
     >
-      <motion.span
+      <Box
+        component="span"
         data-phi-context-segment={category.id}
         title={`${category.label} ${formatTokens(category.tokens)} tokens`}
-        initial={timeSec ? { width: '0%' } : false}
-        animate={{ width: `${fillPercent}%`, opacity: dimmed ? 0.45 : 1 }}
-        transition={{ ...spring, delay: timeSec * 0.045 * Math.min(index, 5) }}
-        style={{
+        sx={{
+          '--phi-bar-scale': String(fillScale),
           display: 'block',
+          width: '100%',
           height: '100%',
-          minWidth: category.tokens > 0 ? 2 : 0,
           borderRadius: 'inherit',
-          backgroundColor: category.color
+          bgcolor: category.color,
+          opacity: dimmed ? 0.45 : 1,
+          transform: `scaleX(${fillScale})`,
+          transformOrigin: 'left center',
+          animation:
+            durationMs > 0
+              ? `${categoryBarRevealKeyframes} ${durationMs}ms ${MOTION_EASE_OUT} ${delayMs}ms backwards`
+              : 'none',
+          transition:
+            durationMs > 0
+              ? `transform ${durationMs}ms ${MOTION_EASE_OUT}, opacity 160ms ease`
+              : 'none',
+          '@media (prefers-reduced-motion: reduce)': { animation: 'none', transition: 'none' }
         }}
       />
     </Box>
@@ -512,7 +533,7 @@ export function ContextUsageBreakdownPanel({
 }: ContextUsageBreakdownPanelProps): React.JSX.Element {
   useUiLanguage()
   const isDark = useTheme().palette.mode === 'dark'
-  const reduceMotion = useReducedMotion()
+  const reduceMotion = prefersReducedMotion()
   const [hover, setHover] = useState(-1)
   const [focused, setFocused] = useState(-1)
   const [pinned, setPinned] = useState(-1)

@@ -27,10 +27,6 @@ export { prefersReducedMotion }
 export interface WorkspaceSidePanelClosingSnapshot {
   width: number
   overlay: boolean
-  maximized: boolean
-  slotCount: number
-  columnCount: number
-  rowCount: number
 }
 
 export const sidePanelDockEnterKeyframes = keyframes`
@@ -70,17 +66,6 @@ export const sidePanelInnerExitKeyframes = keyframes`
   }
   to {
     transform: translate3d(14px, 0, 0);
-  }
-`
-
-export const sidePanelMaximizeEnterKeyframes = keyframes`
-  from {
-    opacity: 0.85;
-    transform: scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: none;
   }
 `
 

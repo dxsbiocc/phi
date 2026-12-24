@@ -19,11 +19,7 @@ import type {
   HomeWeatherSystemLocationResult
 } from '../../../../../shared/homeWeatherTypes'
 import { useUiLanguage } from '../../../lib/i18n'
-import {
-  MOTION_EASE_OUT,
-  MOTION_POPOVER_ENTER_MS,
-  MOTION_POPOVER_EXIT_MS
-} from '../../../lib/motionTokens'
+import { MOTION_POPOVER_ENTER_MS, MOTION_POPOVER_EXIT_MS } from '../../../lib/motionTokens'
 import {
   requestSystemWeatherLocation,
   searchWeatherCities,
@@ -106,8 +102,7 @@ const POPOVER_PAPER_SX: SxProps<Theme> = {
   boxShadow: (theme) =>
     theme.palette.mode === 'dark'
       ? '0 16px 40px rgba(0, 0, 0, 0.45)'
-      : '0 14px 36px rgba(15, 23, 42, 0.14)',
-  transitionTimingFunction: MOTION_EASE_OUT
+      : '0 14px 36px rgba(15, 23, 42, 0.14)'
 }
 
 const MODE_BADGE_SX: SxProps<Theme> = {
@@ -235,8 +230,9 @@ function useCitySearch(
   language: string
 ): { results: HomeWeatherCityCandidate[]; searching: boolean; hasSearched: boolean } {
   const activeQuery = open && query.trim().length >= 2 ? query.trim() : ''
+  const cacheKey = activeQuery ? `${language}:${activeQuery}` : ''
   const [completed, setCompleted] = useState<{
-    query: string
+    key: string
     results: HomeWeatherCityCandidate[]
   } | null>(null)
   const reqIdRef = useRef(0)
@@ -244,24 +240,25 @@ function useCitySearch(
   useEffect(() => {
     if (!activeQuery) return
     const myReqId = ++reqIdRef.current
+    const myKey = `${language}:${activeQuery}`
     const timer = setTimeout(() => {
       void searchWeatherCities(activeQuery, language)
         .then((candidates) => {
           if (reqIdRef.current === myReqId) {
-            setCompleted({ query: activeQuery, results: candidates })
+            setCompleted({ key: myKey, results: candidates })
           }
         })
         .catch(() => {
           if (reqIdRef.current === myReqId) {
-            setCompleted({ query: activeQuery, results: [] })
+            setCompleted({ key: myKey, results: [] })
           }
         })
     }, SEARCH_DEBOUNCE_MS)
     return () => clearTimeout(timer)
   }, [activeQuery, language])
 
-  if (!activeQuery) return { results: [], searching: false, hasSearched: false }
-  const isCurrent = completed?.query === activeQuery
+  if (!cacheKey) return { results: [], searching: false, hasSearched: false }
+  const isCurrent = completed?.key === cacheKey
   return {
     results: isCurrent ? completed.results : [],
     searching: !isCurrent,
@@ -420,6 +417,54 @@ function LocationSearchInput({
   )
 }
 
+function useSystemLocationRequest(
+  open: boolean,
+  onSuccess: () => void
+): {
+  locating: boolean
+  error: string | null
+  trigger: () => void
+  reset: () => void
+} {
+  const [locating, setLocating] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const reqIdRef = useRef(0)
+
+  useEffect(() => {
+    if (!open) reqIdRef.current += 1
+    return () => {
+      reqIdRef.current += 1
+    }
+  }, [open])
+
+  const reset = (): void => {
+    reqIdRef.current += 1
+    setLocating(false)
+    setError(null)
+  }
+
+  const trigger = (): void => {
+    if (locating) return
+    const reqId = ++reqIdRef.current
+    setError(null)
+    setLocating(true)
+    void requestSystemWeatherLocation()
+      .then((result) => {
+        if (reqIdRef.current !== reqId) return
+        if (result.ok) onSuccess()
+        else setError(formatSystemLocationError(result))
+      })
+      .catch(() => {
+        if (reqIdRef.current === reqId) setError(homeCopy.locationErrorUnknown)
+      })
+      .finally(() => {
+        if (reqIdRef.current === reqId) setLocating(false)
+      })
+  }
+
+  return { locating, error, trigger, reset }
+}
+
 export const HomeWeatherLocationPopover = memo(function HomeWeatherLocationPopover({
   anchorEl,
   onClose
@@ -431,14 +476,17 @@ export const HomeWeatherLocationPopover = memo(function HomeWeatherLocationPopov
   const preference = useHomeWeatherLocationPreference()
   const open = Boolean(anchorEl)
   const [query, setQuery] = useState('')
-  const [locatingSystem, setLocatingSystem] = useState(false)
-  const [systemError, setSystemError] = useState<string | null>(null)
   const { results, searching, hasSearched } = useCitySearch(open, query, language)
 
-  const handleClose = (): void => {
+  const finishClose = (): void => {
     setQuery('')
-    setSystemError(null)
     onClose()
+  }
+  const systemLoc = useSystemLocationRequest(open, finishClose)
+
+  const handleClose = (): void => {
+    systemLoc.reset()
+    finishClose()
   }
 
   const handlePickCandidate = (candidate: HomeWeatherCityCandidate): void => {
@@ -451,19 +499,6 @@ export const HomeWeatherLocationPopover = memo(function HomeWeatherLocationPopov
       ...(candidate.countryCode ? { countryCode: candidate.countryCode } : {})
     })
     handleClose()
-  }
-
-  const handleUseSystemLocation = (): void => {
-    if (locatingSystem) return
-    setSystemError(null)
-    setLocatingSystem(true)
-    void requestSystemWeatherLocation()
-      .then((result) => {
-        if (result.ok) handleClose()
-        else setSystemError(formatSystemLocationError(result))
-      })
-      .catch(() => setSystemError(homeCopy.locationErrorUnknown))
-      .finally(() => setLocatingSystem(false))
   }
 
   return (
@@ -486,9 +521,9 @@ export const HomeWeatherLocationPopover = memo(function HomeWeatherLocationPopov
         />
         <LocationPopoverActions
           mode={preference.mode}
-          locatingSystem={locatingSystem}
-          systemError={systemError}
-          onUseSystem={handleUseSystemLocation}
+          locatingSystem={systemLoc.locating}
+          systemError={systemLoc.error}
+          onUseSystem={systemLoc.trigger}
           onResetAuto={() => {
             void setHomeWeatherLocationPreference({ mode: 'auto' })
             handleClose()

@@ -1,8 +1,9 @@
 import { Box, useTheme } from '@mui/material'
 import { alpha } from '@mui/material/styles'
-import { motion, useReducedMotion } from 'motion/react'
+import { keyframes } from '@mui/system'
 import { useMemo } from 'react'
 import type { ContextUsageSnapshot } from '../../../../../shared/contextUsageTypes'
+import { MOTION_EASE_OUT, prefersReducedMotion } from '../../../lib/motionTokens'
 import type { ContextUsageCategoryItem } from '../lib/contextUsageBreakdown'
 
 export interface ContextMeterDialItem {
@@ -16,6 +17,15 @@ interface DialSegmentSpec {
   color: string
   endFraction: number
 }
+
+const dialSpinKeyframes = keyframes`
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+`
 
 function buildDialSegments(
   items: readonly ContextMeterDialItem[],
@@ -90,10 +100,23 @@ interface DialTicksProps {
   over: boolean
   activeIndex: number
   hasChosen: boolean
-  timeSec: number
+  durationMs: number
   primaryColor: string
   alertColor: string
   emptyColor: string
+}
+
+function resolveTickOwners(tickCount: number, segments: readonly DialSegmentSpec[]): number[] {
+  const owners = new Array<number>(tickCount)
+  let cursor = 0
+  for (let i = 0; i < tickCount; i += 1) {
+    const fraction = (i + 0.5) / tickCount
+    while (cursor < segments.length && segments[cursor].endFraction <= fraction) {
+      cursor += 1
+    }
+    owners[i] = cursor < segments.length ? cursor : -1
+  }
+  return owners
 }
 
 function DialTicks(props: DialTicksProps): React.JSX.Element {
@@ -101,13 +124,17 @@ function DialTicks(props: DialTicksProps): React.JSX.Element {
   const strokeWidth = Math.min(5, (compact ? 168 : 138) / props.tickCount)
   const y1 = compact ? 5 : 3
   const baseY2 = compact ? 17 : 12
-  const litY2 = compact ? 19 : 15
+  const litScaleY = ((compact ? 19 : 15) - y1) / (baseY2 - y1)
+  const transitionMs = Math.round(props.durationMs * 0.5)
+  const tickTransition =
+    transitionMs > 0
+      ? `opacity ${transitionMs}ms ease, transform ${transitionMs}ms ${MOTION_EASE_OUT}`
+      : 'none'
+  const owners = resolveTickOwners(props.tickCount, props.segments)
 
   return (
     <>
-      {Array.from({ length: props.tickCount }, (_, i) => {
-        const fraction = (i + 0.5) / props.tickCount
-        const owner = props.segments.findIndex((segment) => segment.endFraction > fraction)
+      {owners.map((owner, i) => {
         const segment = owner >= 0 ? props.segments[owner] : undefined
         const lit = props.hasChosen && owner === props.activeIndex
         const stroke = resolveTickStroke({
@@ -123,9 +150,11 @@ function DialTicks(props: DialTicksProps): React.JSX.Element {
           alertColor: props.alertColor,
           emptyColor: props.emptyColor
         })
+        const delayMs =
+          lit && transitionMs > 0 ? Math.round((props.durationMs * 0.18 * i) / props.tickCount) : 0
         return (
           <g key={i} transform={`rotate(${(360 * i) / props.tickCount} 40 40)`}>
-            <motion.line
+            <line
               x1="40"
               y1={y1}
               x2="40"
@@ -133,11 +162,12 @@ function DialTicks(props: DialTicksProps): React.JSX.Element {
               stroke={stroke}
               strokeWidth={strokeWidth}
               strokeLinecap="round"
-              initial={false}
-              animate={{ opacity: props.hasChosen && !lit ? 0.24 : 1, y2: lit ? litY2 : baseY2 }}
-              transition={{
-                duration: props.timeSec * 0.5,
-                delay: lit ? (props.timeSec * 0.18 * i) / props.tickCount : 0
+              style={{
+                opacity: props.hasChosen && !lit ? 0.24 : 1,
+                transform: lit ? `scaleY(${litScaleY.toFixed(4)})` : 'scaleY(1)',
+                transformOrigin: `40px ${y1}px`,
+                transition: tickTransition,
+                transitionDelay: delayMs > 0 ? `${delayMs}ms` : undefined
               }}
             />
           </g>
@@ -174,7 +204,7 @@ interface DialRenderState {
   over: boolean
   hasChosen: boolean
   pctText: string
-  timeSec: number
+  effectiveDurationMs: number
   spin: boolean
   emptyColor: string
   alertColor: string
@@ -208,7 +238,7 @@ function deriveDialRenderState({
     over: usage !== null && total > max,
     hasChosen: Boolean(chosen),
     pctText: usage ? formatDialPercent(chosen?.tokens ?? total, max) : '—',
-    timeSec: reduceMotion ? 0 : Math.max(0, durationMs) / 1000,
+    effectiveDurationMs: reduceMotion ? 0 : Math.max(0, durationMs),
     spin: loading && !reduceMotion,
     emptyColor: alpha(textPrimary, isDark ? 0.16 : 0.14),
     alertColor: isDark ? '#ff8888' : '#ba3538'
@@ -238,7 +268,7 @@ function useDialRenderState({
   durationMs: number
 }): DialRenderState & { primaryColor: string } {
   const theme = useTheme()
-  const reduceMotion = Boolean(useReducedMotion())
+  const reduceMotion = prefersReducedMotion()
   const primaryColor = theme.palette.primary.main
   const textPrimary = theme.palette.text.primary
   const isDark = theme.palette.mode === 'dark'
@@ -295,15 +325,17 @@ export function ContextMeterDial({
         fontVariantNumeric: 'tabular-nums'
       }}
     >
-      <motion.svg
+      <Box
+        component="svg"
         viewBox="0 0 80 80"
         width="100%"
         height="100%"
         aria-hidden="true"
-        animate={dial.spin ? { rotate: 360 } : { rotate: 0 }}
-        transition={
-          dial.spin ? { duration: 1.4, ease: 'linear', repeat: Infinity } : { duration: 0.2 }
-        }
+        sx={{
+          display: 'block',
+          animation: dial.spin ? `${dialSpinKeyframes} 1.4s linear infinite` : 'none',
+          '@media (prefers-reduced-motion: reduce)': { animation: 'none' }
+        }}
       >
         <DialTicks
           tickCount={tickCount}
@@ -315,12 +347,12 @@ export function ContextMeterDial({
           over={dial.over}
           activeIndex={activeIndex}
           hasChosen={dial.hasChosen}
-          timeSec={dial.timeSec}
+          durationMs={dial.effectiveDurationMs}
           primaryColor={dial.primaryColor}
           alertColor={dial.alertColor}
           emptyColor={dial.emptyColor}
         />
-      </motion.svg>
+      </Box>
       {showPercent && (
         <Box
           component="span"

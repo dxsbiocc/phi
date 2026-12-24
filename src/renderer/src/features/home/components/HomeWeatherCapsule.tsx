@@ -6,17 +6,18 @@ import type {
   HomeWeatherSnapshot
 } from '../../../../../shared/homeWeatherTypes'
 import { useUiLanguage } from '../../../lib/i18n'
-import { useHomeCelestialState, useHomeWeather } from '../hooks/useHomeWeather'
+import {
+  dismissHomeWeatherMismatchKey,
+  useHomeCelestialState,
+  useHomeWeather,
+  useHomeWeatherDismissedMismatchKey
+} from '../hooks/useHomeWeather'
 import {
   formatLunarPhaseLabel,
   formatWeatherConditionLabel,
   type HomeCelestialState
 } from '../lib/homeCelestial'
 import { homeCopy } from '../lib/homeCopy'
-import {
-  readDismissedMismatchKey,
-  writeDismissedMismatchKey
-} from '../lib/homeWeatherLocationStorage'
 import {
   buildWeatherForecastPrompt,
   formatRegionalTemperature,
@@ -459,7 +460,7 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
   useUiLanguage()
   const { submitting, submit } = useForecastSubmit(onAskForecast)
   const [locationAnchor, setLocationAnchor] = useState<HTMLElement | null>(null)
-  const [dismissedKey, setDismissedKey] = useState<string | null>(() => readDismissedMismatchKey())
+  const dismissedKey = useHomeWeatherDismissedMismatchKey()
   const unit = resolveTemperatureUnit({ countryCode: weather?.countryCode, locale, timeZone })
   const interactive = typeof onAskForecast === 'function'
   const isDisabled = disabled || submitting
@@ -469,8 +470,7 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
 
   const handleDismissMismatch = (): void => {
     if (mismatchKey === null) return
-    writeDismissedMismatchKey(mismatchKey)
-    setDismissedKey(mismatchKey)
+    dismissHomeWeatherMismatchKey(mismatchKey)
   }
 
   return (
