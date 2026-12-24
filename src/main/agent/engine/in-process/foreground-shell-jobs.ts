@@ -1,5 +1,5 @@
 import { isRecord } from '../../../../shared/guards'
-import { stripLeadingBashOwnershipHeaders } from '../phi-extension'
+import { cleanShellCommand } from './process-cleanup'
 import { getShellJobDescription } from './shell-job-descriptions'
 
 export const FOREGROUND_SHELL_JOB_PREFIX = 'fg:'
@@ -38,11 +38,6 @@ interface TerminalForegroundCall {
 const activeBySession = new Map<string, Map<string, ActiveForegroundCall>>()
 const recentTerminalBySession = new Map<string, Map<string, TerminalForegroundCall>>()
 
-function cleanCommand(raw: string): string {
-  const cleaned = stripLeadingBashOwnershipHeaders(raw.trim()).replace(/\s+/g, ' ').trim()
-  return (cleaned || raw.trim()).slice(0, 300)
-}
-
 function extractForegroundBashStart(
   event: {
     type?: unknown
@@ -60,7 +55,7 @@ function extractForegroundBashStart(
   }
   const args = isRecord(event.args) ? event.args : undefined
   if (args?.async === true) return undefined
-  const command = typeof args?.command === 'string' ? cleanCommand(args.command) : ''
+  const command = typeof args?.command === 'string' ? cleanShellCommand(args.command) : ''
   if (!command) return undefined
   return {
     toolCallId,
@@ -117,12 +112,16 @@ function finishActiveForegroundCall(
   return true
 }
 
-function finalizeActiveOnAgentEnd(sessionId: string, now: number): void {
+function finalizeActiveOnAgentEnd(
+  sessionId: string,
+  state: Exclude<ForegroundShellJobState, 'running'>,
+  now: number
+): void {
   const active = activeBySession.get(sessionId)
   if (!active) return
   for (const entry of active.values()) {
     if (entry.surfaced || now - entry.startedAt >= FOREGROUND_BASH_MONITOR_THRESHOLD_MS) {
-      recordTerminalForegroundCall(sessionId, entry, 'completed', now)
+      recordTerminalForegroundCall(sessionId, entry, state, now)
     }
   }
   activeBySession.delete(sessionId)
@@ -146,7 +145,7 @@ function recordActiveForegroundCall(sessionId: string, started: ActiveForeground
  * Tracks active synchronous foreground `bash`/`powershell` tool calls so that
  * commands running longer than `FOREGROUND_BASH_MONITOR_THRESHOLD_MS` are
  * surfaced in Background Jobs UI even when the model did not pass `async: true`,
- * and retain their true terminal state (`completed` / `error` / `cancelled`) on exit.
+ * and retain their true terminal state (`completed` / `failed` / `cancelled`) on exit.
  */
 export function trackForegroundShellEvent(
   sessionId: string,
@@ -156,13 +155,20 @@ export function trackForegroundShellEvent(
     toolCallId?: unknown
     args?: unknown
     isError?: unknown
+    aborted?: unknown
+    cancelled?: unknown
+    reason?: unknown
   },
   now = Date.now()
 ): void {
   const sid = sessionId.trim()
   if (!sid) return
   if (event.type === 'agent_end') {
-    finalizeActiveOnAgentEnd(sid, now)
+    const terminalState: Exclude<ForegroundShellJobState, 'running'> =
+      event.aborted === true || event.cancelled === true || event.reason === 'aborted'
+        ? 'cancelled'
+        : 'completed'
+    finalizeActiveOnAgentEnd(sid, terminalState, now)
     return
   }
   const toolCallId = typeof event.toolCallId === 'string' ? event.toolCallId.trim() : ''

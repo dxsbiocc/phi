@@ -251,6 +251,20 @@ export function collectRunningAsyncJobPids(manager: unknown): number[] {
   }
 }
 
+export function cleanShellCommand(raw: string, stripPsEnvTail = false): string {
+  // macOS `ps axeww -o pid=,pgid=,ppid=,command=` appends ` KEY=VALUE ...` env pairs after argv;
+  // Linux `/proc/<pid>/cmdline` and tool args contain argv only and may include legitimate `KEY=VALUE` args.
+  const withoutEnvTail = stripPsEnvTail
+    ? raw.replace(/\s+[A-Z_][A-Z0-9_]*=[\s\S]*$/, '').trim()
+    : raw.trim()
+  const stripped = stripLeadingBashOwnershipHeaders(
+    unwrapOsSandboxBashCommand(withoutEnvTail || raw.trim())
+  )
+  const unwrapped = unwrapBoundBashCommand(stripped)
+  const normalized = (unwrapped ?? stripped).replace(/\s+/g, ' ').trim()
+  return (normalized || raw.trim()).slice(0, 300)
+}
+
 export function displayShellJobCommand(job: unknown): string {
   if (!job || typeof job !== 'object') return ''
   const record = job as { label?: unknown; process?: { command?: unknown } }
@@ -260,10 +274,7 @@ export function displayShellJobCommand(job: unknown): string {
       : typeof record.label === 'string'
         ? record.label
         : ''
-  if (!raw) return ''
-  const stripped = stripLeadingBashOwnershipHeaders(unwrapOsSandboxBashCommand(raw))
-  const unwrapped = unwrapBoundBashCommand(stripped)
-  return (unwrapped ?? stripped).trim() || raw.trim()
+  return raw ? cleanShellCommand(raw) : ''
 }
 
 export function selectSafeProcessGroups(
@@ -754,18 +765,19 @@ export function containerCliEnv(baseEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv 
   return env
 }
 
-function execContainerCli(
+export function execContainerCli(
   binary: string,
   args: readonly string[],
   timeoutMs: number,
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  maxBuffer = 1024 * 1024
 ): Promise<string | undefined> {
   return new Promise((resolve) => {
     try {
       execFile(
         binary,
         [...args],
-        { maxBuffer: 1024 * 1024, timeout: timeoutMs, encoding: 'utf8', env: containerCliEnv(env) },
+        { maxBuffer, timeout: timeoutMs, encoding: 'utf8', env: containerCliEnv(env) },
         (error, stdout) => {
           if (error) {
             resolve(undefined)

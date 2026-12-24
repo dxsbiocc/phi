@@ -697,7 +697,9 @@ export const shellJobSchema = z
     jobId: nonEmptyIdSchema,
     state: z.enum(['queued', 'running', 'completed', 'failed', 'cancelled']),
     command: z.string(),
+    description: z.string().optional(),
     startedAt: z.number().finite().nonnegative(),
+    completedAt: z.number().finite().nonnegative().optional(),
     output: z.string().optional()
   })
   .strict()

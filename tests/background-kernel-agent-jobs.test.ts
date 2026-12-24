@@ -15,6 +15,7 @@ import {
   listBackgroundAgentJobs,
   type BackgroundAgentJobListingOptions
 } from '../src/main/agent/jobs/background-agent-job-listing'
+import { readColdSessionAgentRuns } from '../src/main/agent/session/kernel-child-run-recovery'
 import {
   appendSessionEvent,
   createPhiSession,
@@ -462,3 +463,68 @@ test('remote SSH kernel sessions recover cold subagent history from local sessio
     assert.equal(completeUtf8Jobs[0]?.agentRunId, 'run-utf8-7')
     assert.equal(completeUtf8Jobs[0]?.task, '运行中文蛋白质组分析流程')
   }))
+
+test('readColdSessionAgentRuns streams across 64KB chunk boundaries and ignores non-lifecycle step noise without re-sorting', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'phi-cold-stream-'))
+  try {
+    const sessionId = 'sess-stream-64k'
+    const sessionDir = join(dir, 'sessions', sessionId)
+    mkdirSync(sessionDir, { recursive: true })
+    const messagesPath = join(sessionDir, 'messages.jsonl')
+
+    // Write >100KB of padding user/assistant lines to span multiple 64KB chunks.
+    const fillerLine = JSON.stringify({
+      type: 'assistant',
+      text: 'x'.repeat(20_000)
+    })
+    const startedLine = JSON.stringify({
+      type: 'agent_execution_started',
+      toolCallId: 'call-chunk-1',
+      agentRunId: 'run-chunk-1',
+      agentName: 'Wrapper',
+      task: 'Run proteomics pipeline across chunk boundary',
+      background: true,
+      createdAt: '2026-12-24T01:00:00.000Z'
+    })
+    const partialTail = '{"type":"agent_execution_completed","toolCallId":"call-chunk-1"'
+    writeFileSync(
+      messagesPath,
+      [fillerLine, fillerLine, fillerLine, fillerLine, startedLine, fillerLine].join('\n') +
+        '\n' +
+        partialTail
+    )
+
+    const first = readColdSessionAgentRuns(sessionId, { agentDir: dir })
+    assert.equal(first.length, 1)
+    assert.equal(first[0]?.id, 'run-chunk-1')
+    assert.equal(first[0]?.status, 'interrupted')
+
+    // Repeated poll with unchanged size/mtime (despite partial EOF line) must return cached reference.
+    const second = readColdSessionAgentRuns(sessionId, { agentDir: dir })
+    assert.equal(second, first)
+
+    // Complete the partial line + verify state transitions to completed.
+    appendFileSync(
+      messagesPath,
+      ',"isError":false,"toolCalls":7,"createdAt":"2026-12-24T01:05:00.000Z"}\n'
+    )
+    const third = readColdSessionAgentRuns(sessionId, { agentDir: dir })
+    assert.equal(third.length, 1)
+    assert.equal(third[0]?.status, 'completed')
+    assert.equal(third[0]?.toolCalls, 7)
+
+    // Appending an agent_execution_step line must not mutate or re-allocate the cached array.
+    appendFileSync(
+      messagesPath,
+      JSON.stringify({
+        type: 'agent_execution_step',
+        toolCallId: 'call-chunk-1',
+        label: 'still stepping'
+      }) + '\n'
+    )
+    const fourth = readColdSessionAgentRuns(sessionId, { agentDir: dir })
+    assert.equal(fourth, third)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

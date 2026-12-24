@@ -28,6 +28,7 @@ import {
   isWrapperTroubleshootingBashCall,
   WRAPPER_DRIFT_BASH_THRESHOLD
 } from '../src/main/agent/engine/phi-extension/lib/execution-harness'
+import { shellJobsListResultSchema } from '../src/shared/kernel-protocol/methods'
 import { BackgroundJobGroup } from '../src/renderer/src/components/BackgroundJobGroup'
 import { BackgroundJobsStore } from '../src/renderer/src/features/jobs/lib/backgroundJobsStore'
 import type { BackgroundShellJob } from '../src/shared/backgroundJobTypes'
@@ -350,4 +351,120 @@ test('execution-harness emits one-shot Wrapper drift reminder after repeated for
     retriggered?.additionalContext,
     'expected Wrapper drift guidance to re-arm after Wrapper call'
   )
+})
+
+test('execution-harness enables Wrapper drift reminder by default when wrapperSupported is omitted and disables when false', () => {
+  const runDrift = (
+    opts?: Parameters<typeof createExecutionHarnessExtension>[0]
+  ): string | undefined => {
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>()
+    const ext = createExecutionHarnessExtension(opts)
+    ext({
+      on: (name: string, fn: (event: unknown, ctx: unknown) => unknown) => {
+        handlers.set(name, fn)
+      },
+      getActiveTools: () => ['bash', 'Wrapper']
+    } as unknown as Parameters<typeof ext>[0])
+    const onToolResult = handlers.get('tool_result')!
+    let last: { additionalContext?: string } | undefined
+    for (let i = 1; i <= WRAPPER_DRIFT_BASH_THRESHOLD; i += 1) {
+      last = onToolResult(
+        {
+          type: 'tool_result',
+          toolCallId: `d-${i}`,
+          toolName: 'bash',
+          input: { command: `docker logs ctr-${i}` },
+          content: [{ type: 'text', text: 'ok' }],
+          isError: false
+        },
+        {}
+      ) as { additionalContext?: string } | undefined
+    }
+    return last?.additionalContext
+  }
+
+  assert.ok(
+    runDrift(),
+    'default options (wrapperSupported omitted) must keep Wrapper drift guardrail active'
+  )
+  assert.equal(
+    runDrift({ wrapperSupported: false }),
+    undefined,
+    'explicit wrapperSupported: false (Windows Native) must disable Wrapper drift guardrail'
+  )
+})
+
+test('listShellJobsForSession output with description and completedAt passes strict kernel shellJobsListResultSchema', async () => {
+  const sessionId = 'sess-kernel-schema-check'
+  clearForegroundShellJobs(sessionId)
+  clearShellJobDescriptions(sessionId)
+  try {
+    const startMs = Date.now() - 10_000
+    recordShellJobDescriptionFromEvent(sessionId, {
+      type: 'tool_execution_start',
+      toolName: 'bash',
+      toolCallId: 'call-schema-1',
+      intent: 'Run DIA-NN container'
+    })
+    trackForegroundShellEvent(
+      sessionId,
+      {
+        type: 'tool_execution_start',
+        toolName: 'bash',
+        toolCallId: 'call-schema-1',
+        args: { command: 'docker run --rm diann' }
+      },
+      startMs
+    )
+    trackForegroundShellEvent(
+      sessionId,
+      {
+        type: 'tool_execution_end',
+        toolName: 'bash',
+        toolCallId: 'call-schema-1',
+        isError: true
+      },
+      startMs + 5_000
+    )
+
+    // Aborted agent_end marks an in-flight foreground bash as cancelled (not completed).
+    trackForegroundShellEvent(
+      sessionId,
+      {
+        type: 'tool_execution_start',
+        toolName: 'bash',
+        toolCallId: 'call-schema-aborted',
+        args: { command: 'sleep 999' }
+      },
+      startMs
+    )
+    trackForegroundShellEvent(
+      sessionId,
+      {
+        type: 'agent_end',
+        aborted: true
+      },
+      startMs + 6_000
+    )
+
+    const rawJobs = await listShellJobsForSession({
+      sessionId,
+      manager: undefined,
+      isStreaming: false
+    })
+    const parsed = shellJobsListResultSchema.parse(rawJobs)
+    const failedJob = parsed.find((job) => job.jobId === 'fg:call-schema-1')
+    assert.ok(failedJob, 'expected terminal failed fg job in kernel-validated result')
+    assert.equal(failedJob.state, 'failed')
+    assert.equal(failedJob.description, 'Run DIA-NN container')
+    assert.equal(failedJob.completedAt, startMs + 5_000)
+
+    const abortedJob = parsed.find((job) => job.jobId === 'fg:call-schema-aborted')
+    assert.ok(abortedJob, 'expected aborted fg job in kernel-validated result')
+    assert.equal(abortedJob.state, 'cancelled')
+    assert.equal(abortedJob.completedAt, startMs + 6_000)
+  } finally {
+    clearForegroundShellJobs(sessionId)
+    clearShellJobDescriptions(sessionId)
+  }
 })

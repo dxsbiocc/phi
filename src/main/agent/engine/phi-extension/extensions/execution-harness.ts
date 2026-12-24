@@ -218,7 +218,7 @@ class HarnessTracker {
   private lastToolTurnStartedBackground = false
   private todoTouchedInRun = false
   private incompleteTodos: string[] = []
-  private consecutiveWrapperDriftBashCalls = 0
+  private wrapperDriftBashCalls = 0
   private wrapperDriftNoticeSent = false
   private consecutiveContinuations = 0
   private totalContinuations = 0
@@ -282,7 +282,7 @@ class HarnessTracker {
     this.lastToolTurnStartedBackground = false
     this.todoTouchedInRun = false
     this.incompleteTodos = []
-    this.consecutiveWrapperDriftBashCalls = 0
+    this.wrapperDriftBashCalls = 0
     this.wrapperDriftNoticeSent = false
     this.consecutiveContinuations = 0
     this.totalContinuations = 0
@@ -635,15 +635,15 @@ class HarnessTracker {
     activeTools: ReadonlySet<string>
   ): string | undefined {
     if (effectiveToolName === 'Wrapper') {
-      this.consecutiveWrapperDriftBashCalls = 0
+      this.wrapperDriftBashCalls = 0
       this.wrapperDriftNoticeSent = false
       return undefined
     }
-    if (!this.wrapperSupported || !activeTools.has('Wrapper')) return undefined
+    if (this.wrapperSupported === false || !activeTools.has('Wrapper')) return undefined
     if (isWrapperTroubleshootingBashCall(effectiveToolName, effectiveArgs)) {
-      this.consecutiveWrapperDriftBashCalls += 1
+      this.wrapperDriftBashCalls += 1
       if (
-        this.consecutiveWrapperDriftBashCalls >= WRAPPER_DRIFT_BASH_THRESHOLD &&
+        this.wrapperDriftBashCalls >= WRAPPER_DRIFT_BASH_THRESHOLD &&
         !this.wrapperDriftNoticeSent
       ) {
         this.wrapperDriftNoticeSent = true
@@ -656,7 +656,7 @@ class HarnessTracker {
       return undefined
     }
     if ((effectiveToolName === 'bash' || effectiveToolName === 'powershell') && isBackground) {
-      this.consecutiveWrapperDriftBashCalls = 0
+      this.wrapperDriftBashCalls = 0
     }
     return undefined
   }
