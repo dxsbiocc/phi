@@ -7,11 +7,7 @@ import type {
   HomeWeatherSnapshot,
   HomeWeatherSystemLocationResult
 } from '../../../../../shared/homeWeatherTypes'
-import {
-  computeHomeCelestialState,
-  type HomeCelestialState,
-  type SkyPhase
-} from '../lib/homeCelestial'
+import { computeHomeCelestialState, type HomeCelestialState } from '../lib/homeCelestial'
 import {
   readDismissedMismatchKey,
   readStoredWeatherLocationPreference,
@@ -400,10 +396,8 @@ function getSharedCelestialSnapshot(): HomeCelestialState {
   return computed
 }
 
-function getGreetingTimeSignalSnapshot(): string {
-  const celestial = getSharedCelestialSnapshot()
-  const slot = Math.floor(getClockSnapshot() / GREETING_ROTATION_WINDOW_MS)
-  return `${celestial.skyPhase}|${slot}`
+function getGreetingRotationSlotSnapshot(): number {
+  return Math.floor(getClockSnapshot() / GREETING_ROTATION_WINDOW_MS)
 }
 
 /**
@@ -460,21 +454,13 @@ export function useHomeCelestialState(): HomeCelestialState {
 }
 
 /**
- * Coarse-grained selector for the Home greeting header.
- * Returns a primitive token that only changes on sky-phase transition (~4x/day)
- * or 2-hour rotation slot (~12x/day) — 0 re-renders on ordinary minute ticks.
+ * Primitive selector returning the 2-hour greeting rotation slot (~12x/day).
+ * Subscribes only to the minute clock (0 weather subscriptions, 0 celestial math).
  */
-export function useHomeGreetingTimeSignal(): { skyPhase: SkyPhase; rotationSlot: number } {
-  const token = useSyncExternalStore(
-    subscribeClockAndWeather,
-    getGreetingTimeSignalSnapshot,
-    getGreetingTimeSignalSnapshot
+export function useHomeGreetingRotationSlot(): number {
+  return useSyncExternalStore(
+    subscribeClock,
+    getGreetingRotationSlotSnapshot,
+    getGreetingRotationSlotSnapshot
   )
-  return useMemo(() => {
-    const sep = token.indexOf('|')
-    return {
-      skyPhase: token.slice(0, sep) as SkyPhase,
-      rotationSlot: Number(token.slice(sep + 1)) || 0
-    }
-  }, [token])
 }

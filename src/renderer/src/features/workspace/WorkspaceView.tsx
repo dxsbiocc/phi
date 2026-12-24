@@ -71,7 +71,10 @@ function resolveTitlebarTransition(transparentOverlay: boolean, bleedTransition?
   if (transparentOverlay && bleedTransition === 'none') return 'none'
   const base = `padding-left ${MOTION_PANEL_LAYOUT_MS}ms ${MOTION_EASE_OUT}`
   if (transparentOverlay && bleedTransition) {
-    return `${base}, left ${MOTION_PANEL_LAYOUT_MS}ms ${MOTION_EASE_OUT}, right ${MOTION_PANEL_LAYOUT_MS}ms ${MOTION_EASE_OUT}`
+    const syncedInsets = bleedTransition
+      .replace(/margin-left/g, 'left')
+      .replace(/margin-right/g, 'right')
+    return `${base}, ${syncedInsets}`
   }
   return base
 }

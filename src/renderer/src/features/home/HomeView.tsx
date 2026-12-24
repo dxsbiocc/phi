@@ -217,7 +217,7 @@ const HomePersonaHintBanner = memo(function HomePersonaHintBanner({
 })
 
 const DARK_GLOW_STYLE = {
-  position: 'absolute',
+  position: 'fixed',
   inset: 0,
   zIndex: 0,
   pointerEvents: 'none',
@@ -225,7 +225,7 @@ const DARK_GLOW_STYLE = {
 } as const
 
 const LIGHT_GLOW_STYLE = {
-  position: 'absolute',
+  position: 'fixed',
   inset: 0,
   zIndex: 0,
   pointerEvents: 'none',

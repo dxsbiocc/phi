@@ -4724,14 +4724,22 @@ function App(): React.JSX.Element {
     homeImmersiveChrome && workspaceSidePanelSlots.length > 0 && !workspaceSidePanelOverlay
       ? activeWorkspaceSidePanelWidth + 1
       : 0
+  const isRightSidePanelClosing =
+    workspaceSidePanelSlots.length === 0 && workspaceSidePanelClosingState !== null
+  const rightSidePanelTransitionDuration = isRightSidePanelClosing
+    ? SIDE_PANEL_CLOSE_MS
+    : SIDE_PANEL_LAYOUT_MS
+  const rightSidePanelTransitionEasing = isRightSidePanelClosing
+    ? SIDE_PANEL_EXIT_EASING
+    : SIDE_PANEL_MOTION_EASING
   const homeBleedTransition =
     isSidebarResizing || isWorkspaceSidePanelResizing
       ? 'none'
-      : `margin-left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, margin-right ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`
+      : `margin-left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, margin-right ${rightSidePanelTransitionDuration}ms ${rightSidePanelTransitionEasing}`
   const homeInsetTransition =
     isSidebarResizing || isWorkspaceSidePanelResizing
       ? 'none'
-      : `left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, right ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`
+      : `left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, right ${rightSidePanelTransitionDuration}ms ${rightSidePanelTransitionEasing}`
 
   const emptyWorkspaceContent = (
     <HomeView
@@ -5313,7 +5321,7 @@ function App(): React.JSX.Element {
                 } ${SIDE_PANEL_OPEN_MS}ms ${SIDE_PANEL_MOTION_EASING}`,
                 transition: isWorkspaceSidePanelResizing
                   ? 'none'
-                  : `width ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}, box-shadow ${SIDE_PANEL_LAYOUT_MS}ms ease`,
+                  : `width ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`,
                 '@media (prefers-reduced-motion: reduce)': {
                   animation: 'none',
                   transition: 'none'

@@ -65,22 +65,37 @@ function syncPrecipCanvasGeometry(
   host: HTMLElement,
   canvas: HTMLCanvasElement,
   state: PrecipEngineState,
-  isSnow: boolean
+  isSnow: boolean,
+  lastDprRef: { current: number }
 ): void {
   const rect = host.getBoundingClientRect()
+  const nextWidth = host.clientWidth || window.innerWidth
+  const nextHeight = host.clientHeight || window.innerHeight
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  const nextPixelWidth = Math.max(1, Math.floor(nextWidth * dpr))
+  const nextPixelHeight = Math.max(1, Math.floor(nextHeight * dpr))
+  if (
+    canvas.width === nextPixelWidth &&
+    canvas.height === nextPixelHeight &&
+    state.width === nextWidth &&
+    state.height === nextHeight &&
+    state.hostLeft === rect.left &&
+    state.hostTop === rect.top &&
+    lastDprRef.current === dpr
+  ) {
+    return
+  }
   state.hostLeft = rect.left
   state.hostTop = rect.top
-  state.width = host.clientWidth || window.innerWidth
-  state.height = host.clientHeight || window.innerHeight
-  const dpr = Math.min(window.devicePixelRatio || 1, 2)
-  const nextPixelWidth = Math.max(1, Math.floor(state.width * dpr))
-  const nextPixelHeight = Math.max(1, Math.floor(state.height * dpr))
+  state.width = nextWidth
+  state.height = nextHeight
+  lastDprRef.current = dpr
   if (canvas.width !== nextPixelWidth || canvas.height !== nextPixelHeight) {
     canvas.width = nextPixelWidth
     canvas.height = nextPixelHeight
   }
-  canvas.style.width = `${state.width}px`
-  canvas.style.height = `${state.height}px`
+  canvas.style.width = `${nextWidth}px`
+  canvas.style.height = `${nextHeight}px`
   state.ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   if (isSnow) {
     state.caps = collectSnowCaps(host, state.caps, state.hostLeft, state.hostTop)
@@ -105,11 +120,20 @@ function startPrecipSession(options: PrecipSessionOptions): () => void {
   const isStorm = condition === 'thunderstorm'
   const state = createPrecipEngineState(ctx, host, condition, darkThemeRef)
   const boltTimers = new Set<ReturnType<typeof setTimeout>>()
-  const syncGeometry = (): void => syncPrecipCanvasGeometry(host, canvas, state, isSnow)
+  const lastDprRef = { current: 0 }
+  let geometryDirty = false
+  const syncGeometry = (): void => {
+    syncPrecipCanvasGeometry(host, canvas, state, isSnow, lastDprRef)
+    geometryDirty = false
+  }
   syncGeometry()
 
   const resizeObserver =
-    typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncGeometry) : null
+    typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => {
+          geometryDirty = true
+        })
+      : null
   resizeObserver?.observe(host)
   const unbindSnow = isSnow ? bindSnowInteractiveObservers(host, state) : null
 
@@ -122,6 +146,9 @@ function startPrecipSession(options: PrecipSessionOptions): () => void {
     if (document.visibilityState === 'hidden') {
       rafId = 0
       return
+    }
+    if (geometryDirty) {
+      syncGeometry()
     }
     if (isSnow && state.capsDirty && now - lastCapSyncAt >= 180) {
       refreshDirtySnowCaps(host, state)

@@ -13,7 +13,7 @@ import type {
   SkillSummary,
   ThinkingLevel
 } from '../../../types'
-import { useHomeCelestialState, useHomeGreetingTimeSignal } from '../hooks/useHomeWeather'
+import { useHomeCelestialState, useHomeGreetingRotationSlot } from '../hooks/useHomeWeather'
 import { useHomePrompt, type HomeProjectSelection } from '../hooks/useHomePrompt'
 import { resolveHomeGreeting } from '../lib/homeGreeting'
 import { resolveHomePromptModel } from '../lib/homePromptModel'
@@ -116,7 +116,7 @@ const HomeGreetingHeader = memo(function HomeGreetingHeader({
   personaMarkdown?: string | null
 }): React.JSX.Element {
   const language = useUiLanguage()
-  const { rotationSlot } = useHomeGreetingTimeSignal()
+  const rotationSlot = useHomeGreetingRotationSlot()
   const greeting = useMemo(
     () =>
       resolveHomeGreeting({
