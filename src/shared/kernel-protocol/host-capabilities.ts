@@ -496,6 +496,8 @@ const environmentBuildResultSchema = z
     ref: z.string(),
     envId: z.string().optional(),
     runtime: z.enum(['native', 'wsl2']).optional(),
+    backend: z.enum(['conda', 'uv', 'r-yaml']).optional(),
+    pythonPath: nonEmptyStringSchema.max(4096).optional(),
     message: nonEmptyStringSchema,
     guidance: environmentIssueGuidanceSchema.optional()
   })

@@ -665,6 +665,7 @@ function SettingsDialog({
               redetecting={isRedetectingEnvironment}
               onRedetect={onRedetectEnvironment}
               onSavePath={onSetEnvironmentToolPath}
+              onOpenRemoteSettings={() => onCategoryChange('remote')}
               onNotify={onNotify}
             />
           )}

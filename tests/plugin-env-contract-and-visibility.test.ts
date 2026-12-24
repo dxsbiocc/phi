@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createTheme, ThemeProvider } from '@mui/material'
+
+import {
+  buildEnvBuildTool,
+  formatEnvBuildReadyMessage,
+  normalizePluginEnvironmentRef
+} from '../src/main/agent/content/env-build-tool'
+import { dispatchEnvironmentBuild } from '../src/main/agent/content/env-host-dispatch'
+import { tryEstimateBuild } from '../src/main/agent/envs/estimate'
+import { setUiLanguage } from '../src/renderer/src/lib/i18n'
+import { indexRemoteReadyHostsByRef } from '../src/renderer/src/features/environment/lib/environmentPanel'
+import { InstalledEnvironmentsSection } from '../src/renderer/src/features/environment/components/InstalledEnvironmentsSection'
+import type { ManagedEnvironmentEntry } from '../src/shared/environmentTypes'
+
+test('normalizePluginEnvironmentRef accepts plugin:<pluginId>/<envName> and rejects conflicting pluginId', () => {
+  assert.deepEqual(
+    normalizePluginEnvironmentRef('plugin:spatial-transcriptomics/spatial-transcriptomics'),
+    {
+      ref: 'plugin:spatial-transcriptomics',
+      pluginId: 'spatial-transcriptomics'
+    }
+  )
+  assert.deepEqual(normalizePluginEnvironmentRef('plugin:viz', 'visualization'), {
+    ref: 'plugin:viz',
+    pluginId: 'visualization'
+  })
+  assert.deepEqual(normalizePluginEnvironmentRef('phi:python@1'), {
+    ref: 'phi:python@1'
+  })
+  assert.throws(
+    () => normalizePluginEnvironmentRef('plugin:spatial-transcriptomics/st', 'other-plugin'),
+    /conflicting pluginId/
+  )
+})
+
+test('env_build tool and dispatchEnvironmentBuild normalize qualified plugin:<id>/<env> refs before RPC', async () => {
+  const captured: Array<{ method: string; params: Record<string, unknown> }> = []
+  const tool = buildEnvBuildTool(
+    async (method, params) => {
+      captured.push({ method, params: params as Record<string, unknown> })
+      return {
+        status: 'ready',
+        ref: 'plugin:spatial-transcriptomics',
+        envId: '46f7f00006fb40c0caab8c7a59f76144b4c0c9843af4d240623b983280d7088c',
+        backend: 'uv',
+        pythonPath:
+          '/home/dev/.phi/runtime/envs/46f7f00006fb40c0caab8c7a59f76144b4c0c9843af4d240623b983280d7088c/venv/bin/python',
+        message: formatEnvBuildReadyMessage({
+          ref: 'plugin:spatial-transcriptomics',
+          envId: '46f7f00006fb40c0caab8c7a59f76144b4c0c9843af4d240623b983280d7088c',
+          remote: true,
+          backend: 'uv',
+          pythonPath:
+            '/home/dev/.phi/runtime/envs/46f7f00006fb40c0caab8c7a59f76144b4c0c9843af4d240623b983280d7088c/venv/bin/python'
+        })
+      }
+    },
+    { runtimeSessionId: 'rt-1' }
+  )
+
+  const res = await tool.execute(
+    'call-1',
+    {
+      ref: 'plugin:spatial-transcriptomics/spatial-transcriptomics',
+      reason: 'Build spatial env'
+    },
+    undefined,
+    { cwd: '/data/task' } as Parameters<typeof tool.execute>[3],
+    undefined
+  )
+
+  assert.equal(res.isError, undefined)
+  assert.equal(captured.length, 1)
+  assert.equal(captured[0]?.method, 'environments.build')
+  assert.equal(captured[0]?.params.ref, 'plugin:spatial-transcriptomics')
+  assert.equal(captured[0]?.params.pluginId, 'spatial-transcriptomics')
+  assert.match(res.content[0]?.text ?? '', /\/venv\/bin\/python/)
+  assert.match(res.content[0]?.text ?? '', /Specialist/)
+
+  let dispatchedRemote: Record<string, unknown> | undefined
+  await dispatchEnvironmentBuild(
+    {
+      runtimeSessionId: 'rt-1',
+      ref: 'plugin:spatial-transcriptomics/spatial-transcriptomics'
+    },
+    {
+      agentDir: '/tmp/nonexistent-agent-dir',
+      builds: undefined,
+      confirmBuild: undefined,
+      ownsRemote: () => true,
+      buildRemote: async (p) => {
+        dispatchedRemote = p as Record<string, unknown>
+        return { status: 'ready', ref: 'plugin:spatial-transcriptomics', message: 'ok' }
+      }
+    }
+  )
+  assert.equal(dispatchedRemote?.ref, 'plugin:spatial-transcriptomics')
+  assert.equal(dispatchedRemote?.pluginId, 'spatial-transcriptomics')
+})
+
+test('tryEstimateBuild counts locked packages in uv.lock and r.lock.json instead of returning 0', () => {
+  const uvLock = [
+    'version = 1',
+    '[[package]]',
+    'name = "phi-env-spatial-transcriptomics"',
+    'version = "0.1.0"',
+    'source = { virtual = "." }',
+    '',
+    '[[package]]',
+    'name = "scanpy"',
+    'version = "1.12.5"',
+    'source = { registry = "https://pypi.org/simple" }',
+    '',
+    '[[package]]',
+    'name = "anndata"',
+    'version = "0.13.5"',
+    'source = { registry = "https://pypi.org/simple" }'
+  ].join('\n')
+
+  assert.deepEqual(tryEstimateBuild('/tmp/unused-root', uvLock), {
+    packages: 2,
+    cachedPackages: 0
+  })
+
+  const rLock = JSON.stringify({
+    Packages: {
+      Seurat: { Version: '5.1.0' },
+      ggplot2: { Version: '3.5.1' },
+      dplyr: { Version: '1.1.4' }
+    }
+  })
+  assert.deepEqual(tryEstimateBuild('/tmp/unused-root', rLock), {
+    packages: 3,
+    cachedPackages: 0
+  })
+})
+
+test('indexRemoteReadyHostsByRef and InstalledEnvironmentsSection surface remote-ready badges', () => {
+  setUiLanguage('zh-CN')
+  const remoteByRef = indexRemoteReadyHostsByRef([
+    {
+      hostLabel: 'GPU',
+      environments: [
+        {
+          ref: 'project:remote-46f7f000',
+          baseRef: 'plugin:spatial-transcriptomics',
+          state: 'ready',
+          aliases: ['plugin:spatial-transcriptomics']
+        },
+        {
+          ref: 'project:remote-incomplete',
+          baseRef: 'plugin:clinical',
+          state: 'incomplete'
+        }
+      ]
+    }
+  ])
+
+  assert.deepEqual(remoteByRef['plugin:spatial-transcriptomics'], ['GPU'])
+  assert.equal(remoteByRef['plugin:clinical'], undefined)
+
+  const entry: ManagedEnvironmentEntry = {
+    ref: 'plugin:spatial-transcriptomics',
+    envId: 'plugin-spatial-transcriptomics-spatial-transcriptomics-1234567890ab',
+    state: 'absent',
+    source: 'plugin',
+    pluginId: 'spatial-transcriptomics',
+    ownerLabel: 'Spatial Transcriptomics',
+    label: 'spatial-transcriptomics',
+    packages: [],
+    referrers: [],
+    consumers: [{ kind: 'plugin', name: 'spatial-transcriptomics' }],
+    estimate: { packages: 142, cachedPackages: 0 }
+  }
+
+  const theme = createTheme()
+  const html = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(InstalledEnvironmentsSection, {
+        environments: [entry],
+        loading: false,
+        busyEnvId: null,
+        checkingEnvId: null,
+        trimmingCache: false,
+        checkResults: {},
+        remoteReadyHostsByRef: remoteByRef,
+        remoteHostCount: 1,
+        onOpenRemoteSettings: () => undefined,
+        onBuild: () => undefined,
+        onRemove: () => undefined,
+        onOpen: () => undefined,
+        onClean: () => undefined,
+        onTrimCache: () => undefined
+      })
+    )
+  )
+
+  assert.match(html, /远程已就绪 · GPU/)
+  assert.match(html, /管理远程环境/)
+  assert.match(html, /142 个包/)
+})

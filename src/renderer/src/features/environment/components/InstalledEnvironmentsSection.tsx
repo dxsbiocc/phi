@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import Box from '@mui/material/Box'
+import Button from '@mui/material/Button'
 import Chip from '@mui/material/Chip'
 import CircularProgress from '@mui/material/CircularProgress'
 import IconButton from '@mui/material/IconButton'
@@ -36,6 +37,9 @@ type InstalledEnvironmentsSectionProps = {
   checkingEnvId: string | null
   trimmingCache: boolean
   checkResults: Readonly<Record<string, ManagedEnvironmentCheckResult>>
+  remoteReadyHostsByRef?: Readonly<Record<string, readonly string[]>>
+  remoteHostCount?: number
+  onOpenRemoteSettings?: () => void
   onBuild: (entry: ManagedEnvironmentEntry) => void
   onCheck?: (entry: ManagedEnvironmentEntry) => void
   onRebuild?: (entry: ManagedEnvironmentEntry) => void
@@ -94,10 +98,14 @@ function sourceBadgeLabel(environment: ManagedEnvironmentEntry): string {
 
 function InstalledRowInfo({
   environment,
-  checkResult
+  checkResult,
+  remoteReadyHosts,
+  onOpenRemoteSettings
 }: {
   environment: ManagedEnvironmentEntry
   checkResult: ManagedEnvironmentCheckResult | undefined
+  remoteReadyHosts?: readonly string[]
+  onOpenRemoteSettings?: () => void
 }): React.JSX.Element {
   const title = environment.label?.trim() || environment.ref
   const consumerCount = environment.consumers.length || environment.referrers.length
@@ -120,6 +128,24 @@ function InstalledRowInfo({
             variant="outlined"
             label={managedEnvironmentStateLabel(environment.state)}
           />
+          {remoteReadyHosts && remoteReadyHosts.length > 0 ? (
+            <Chip
+              size="small"
+              color="info"
+              variant="outlined"
+              clickable={Boolean(onOpenRemoteSettings)}
+              data-phi-remote-ready-badge={environment.ref}
+              label={environmentUi.remoteReadyBadge(remoteReadyHosts.join(', '))}
+              onClick={
+                onOpenRemoteSettings
+                  ? (event) => {
+                      event.stopPropagation()
+                      onOpenRemoteSettings()
+                    }
+                  : undefined
+              }
+            />
+          ) : null}
           <Chip size="small" variant="outlined" label={sourceBadgeLabel(environment)} />
           {checkResult ? (
             <Chip
@@ -268,6 +294,8 @@ function InstalledEnvironmentRow({
   busy,
   checking,
   checkResult,
+  remoteReadyHosts,
+  onOpenRemoteSettings,
   onBuild,
   onRemove,
   onOpen
@@ -276,6 +304,8 @@ function InstalledEnvironmentRow({
   busy: boolean
   checking: boolean
   checkResult: ManagedEnvironmentCheckResult | undefined
+  remoteReadyHosts?: readonly string[]
+  onOpenRemoteSettings?: () => void
   onBuild: () => void
   onRemove: () => void
   onOpen: () => void
@@ -310,7 +340,12 @@ function InstalledEnvironmentRow({
         spacing={1.5}
         sx={{ alignItems: 'center', justifyContent: 'space-between', minWidth: 0 }}
       >
-        <InstalledRowInfo environment={environment} checkResult={checkResult} />
+        <InstalledRowInfo
+          environment={environment}
+          checkResult={checkResult}
+          remoteReadyHosts={remoteReadyHosts}
+          onOpenRemoteSettings={onOpenRemoteSettings}
+        />
         <InstalledRowActions
           environment={environment}
           busy={busy}
@@ -382,6 +417,8 @@ function InstalledSectionToolbar({
   totalBytes,
   loading,
   trimmingCache,
+  remoteHostCount = 0,
+  onOpenRemoteSettings,
   onClean,
   onTrimCache
 }: {
@@ -389,6 +426,8 @@ function InstalledSectionToolbar({
   totalBytes: number
   loading: boolean
   trimmingCache: boolean
+  remoteHostCount?: number
+  onOpenRemoteSettings?: () => void
   onClean: () => void
   onTrimCache: () => void
 }): React.JSX.Element {
@@ -416,6 +455,17 @@ function InstalledSectionToolbar({
               formatEnvironmentSize(totalBytes)
             )}
           />
+          {remoteHostCount > 0 && onOpenRemoteSettings ? (
+            <Button
+              size="small"
+              variant="text"
+              onClick={onOpenRemoteSettings}
+              data-phi-open-remote-environments="true"
+              sx={{ minHeight: 24, px: 0.75, py: 0, fontSize: '0.75rem' }}
+            >
+              {environmentUi.manageRemoteEnvironments}
+            </Button>
+          ) : null}
         </Stack>
         <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>
           {environmentUi.installedEnvironmentsDescription}
@@ -494,6 +544,9 @@ export function InstalledEnvironmentsSection({
   checkingEnvId,
   trimmingCache,
   checkResults,
+  remoteReadyHostsByRef,
+  remoteHostCount = 0,
+  onOpenRemoteSettings,
   onBuild,
   onRemove,
   onOpen,
@@ -527,6 +580,8 @@ export function InstalledEnvironmentsSection({
         totalBytes={totalBytes}
         loading={loading}
         trimmingCache={trimmingCache}
+        remoteHostCount={remoteHostCount}
+        onOpenRemoteSettings={onOpenRemoteSettings}
         onClean={onClean}
         onTrimCache={onTrimCache}
       />
@@ -555,6 +610,8 @@ export function InstalledEnvironmentsSection({
               busy={busyEnvId === environment.envId}
               checking={checkingEnvId === environment.envId}
               checkResult={checkResults[environment.envId]}
+              remoteReadyHosts={remoteReadyHostsByRef?.[environment.ref]}
+              onOpenRemoteSettings={onOpenRemoteSettings}
               onBuild={() => onBuild(environment)}
               onRemove={() => onRemove(environment)}
               onOpen={() => onOpen(environment)}

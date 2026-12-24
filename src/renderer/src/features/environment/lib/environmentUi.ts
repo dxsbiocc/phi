@@ -184,7 +184,9 @@ export const environmentUi = defineCopy(
     updatedAtLabel: 'Updated',
     viewDetailsShort: 'Details',
     checkPassedShort: 'Verified OK',
-    checkIssuesShort: 'Issues found'
+    checkIssuesShort: 'Issues found',
+    remoteReadyBadge: (hosts: string) => `Remote ready · ${hosts}`,
+    manageRemoteEnvironments: 'Remote environments'
   },
   {
     capabilitySummary: (ready: number, total: number) =>
@@ -358,6 +360,8 @@ export const environmentUi = defineCopy(
     updatedAtLabel: '更新时间',
     viewDetailsShort: '详情',
     checkPassedShort: '校验通过',
-    checkIssuesShort: '存在异常'
+    checkIssuesShort: '存在异常',
+    remoteReadyBadge: (hosts: string) => `远程已就绪 · ${hosts}`,
+    manageRemoteEnvironments: '管理远程环境'
   }
 )

@@ -135,6 +135,36 @@ export function estimateBuild(root: string, lockText: string, runtime?: 'wsl2'):
   return estimate
 }
 
+function countModernLockPackages(lockText: string): number {
+  const trimmed = lockText.trim()
+  if (!trimmed) return 0
+  // uv.lock TOML: each locked distribution starts with a `[[package]]` table header.
+  const uvMatches = trimmed.match(/^\[\[package\]\]\s*$/gm)
+  if (uvMatches && uvMatches.length > 0) {
+    const virtualRoots = trimmed.match(/^\s*source\s*=\s*\{\s*virtual\s*=/gm)?.length ?? 0
+    return Math.max(0, uvMatches.length - virtualRoots)
+  }
+  // r.lock.json (renv/JSON lock): count array or map of packages.
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        packages?: unknown
+        Packages?: unknown
+      }
+      if (Array.isArray(parsed.packages)) return parsed.packages.length
+      if (parsed.packages && typeof parsed.packages === 'object') {
+        return Object.keys(parsed.packages).length
+      }
+      if (parsed.Packages && typeof parsed.Packages === 'object') {
+        return Object.keys(parsed.Packages).length
+      }
+    } catch {
+      // Ignore malformed JSON and fall through to 0.
+    }
+  }
+  return 0
+}
+
 /**
  * Best-effort build estimate for environments that may use modern non-conda locks
  * (uv.lock, r.lock.json, r.yaml) where `@EXPLICIT` conda lines do not apply.
@@ -142,7 +172,7 @@ export function estimateBuild(root: string, lockText: string, runtime?: 'wsl2'):
 export function tryEstimateBuild(root: string, lockText: string, runtime?: 'wsl2'): BuildEstimate {
   const parsed = parseExplicitLock(lockText)
   if (!parsed.ok) {
-    return { packages: 0, cachedPackages: 0 }
+    return { packages: countModernLockPackages(lockText), cachedPackages: 0 }
   }
   return estimateBuild(root, lockText, runtime)
 }

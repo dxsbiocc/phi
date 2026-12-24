@@ -36,7 +36,9 @@ import { ManagedEnvironmentDetail } from './components/ManagedEnvironmentDetail'
 import {
   buildEnvironmentSections,
   formatEnvironmentSize,
-  managedEnvironmentHostResources
+  indexRemoteReadyHostsByRef,
+  managedEnvironmentHostResources,
+  type RemoteHostEnvironmentSummaryInput
 } from './lib/environmentPanel'
 import {
   readManagedEnvironmentCache,
@@ -56,6 +58,7 @@ export type EnvironmentSettingsPanelProps = {
   redetecting: boolean
   onRedetect: () => Promise<void>
   onSavePath: (toolId: EnvironmentToolId, path: string | null) => Promise<void>
+  onOpenRemoteSettings?: () => void
   onNotify?: (severity: SnackbarSeverity, message: string) => void
 }
 
@@ -164,11 +167,17 @@ export function EnvironmentSettingsPanel({
   redetecting,
   onRedetect,
   onSavePath,
+  onOpenRemoteSettings,
   onNotify
 }: EnvironmentSettingsPanelProps): React.JSX.Element {
   useUiLanguage()
   const projectCwd = useSessionStore((state) =>
     state.activeProjectLocation?.kind === 'local' ? state.activeCwd || undefined : undefined
+  )
+  const activeRemoteHostId = useSessionStore((state) =>
+    state.activeProjectLocation?.kind === 'ssh'
+      ? state.activeProjectLocation.hostProfileId
+      : undefined
   )
   const cachedManaged = readManagedEnvironmentCache(projectCwd)
   const requestRef = useRef(0)
@@ -177,6 +186,8 @@ export function EnvironmentSettingsPanel({
   ])
   const [managedLoading, setManagedLoading] = useState(() => !cachedManaged)
   const [managedError, setManagedError] = useState<(() => string) | null>(null)
+  const [remoteReadyHostsByRef, setRemoteReadyHostsByRef] = useState<Record<string, string[]>>({})
+  const [remoteHostCount, setRemoteHostCount] = useState(0)
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
   const [actionWorking, setActionWorking] = useState(false)
   const [busyEnvId, setBusyEnvId] = useState<string | null>(null)
@@ -248,6 +259,56 @@ export function EnvironmentSettingsPanel({
       requestRef.current += 1
     }
   }, [loadManaged, projectCwd])
+
+  // Non-blocking background probe of configured SSH hosts so plugin environments built
+  // remotely surface a clear "Remote ready" badge alongside their local status.
+  useEffect(() => {
+    if (
+      typeof window.api.listRemoteHosts !== 'function' ||
+      typeof window.api.listRemoteManagedEnvironments !== 'function'
+    ) {
+      return
+    }
+    let cancelled = false
+    void (async () => {
+      try {
+        const hosts = await window.api.listRemoteHosts()
+        if (cancelled) return
+        setRemoteHostCount(hosts.length)
+        if (hosts.length === 0) {
+          setRemoteReadyHostsByRef({})
+          return
+        }
+        const prioritized = [...hosts]
+          .sort((a, b) => {
+            if (a.id === activeRemoteHostId) return -1
+            if (b.id === activeRemoteHostId) return 1
+            return 0
+          })
+          .slice(0, 3)
+        const settled = await Promise.allSettled(
+          prioritized.map(async (host): Promise<RemoteHostEnvironmentSummaryInput> => {
+            const remoteSnapshot = await window.api.listRemoteManagedEnvironments(host.id)
+            return {
+              hostLabel: host.label || host.hostAlias || host.id,
+              environments: remoteSnapshot.environments
+            }
+          })
+        )
+        if (cancelled) return
+        const readySnapshots: RemoteHostEnvironmentSummaryInput[] = []
+        for (const outcome of settled) {
+          if (outcome.status === 'fulfilled') readySnapshots.push(outcome.value)
+        }
+        setRemoteReadyHostsByRef(indexRemoteReadyHostsByRef(readySnapshots))
+      } catch {
+        // Remote host discovery is best-effort and must never disrupt local environment management.
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [activeRemoteHostId])
 
   const sections = buildEnvironmentSections(managed)
   const managedEnvironments = sections[0].items
@@ -513,6 +574,9 @@ export function EnvironmentSettingsPanel({
         checkingEnvId={checkingEnvId}
         trimmingCache={trimmingCache}
         checkResults={checkResults}
+        remoteReadyHostsByRef={remoteReadyHostsByRef}
+        remoteHostCount={remoteHostCount}
+        onOpenRemoteSettings={onOpenRemoteSettings}
         onBuild={(environment) => setPendingAction({ kind: 'build', environment })}
         onCheck={(environment) => void checkEnvironment(environment)}
         onRebuild={(environment) => void rebuild(environment)}

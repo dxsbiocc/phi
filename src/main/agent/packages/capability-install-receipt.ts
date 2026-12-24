@@ -27,6 +27,7 @@ export interface ActivatedCapabilityUsage {
   readonly mainTools?: readonly string[]
   readonly specialistTools?: Readonly<Record<string, readonly string[]>>
   readonly environments?: readonly string[]
+  readonly environmentUsageNote?: string
 }
 
 export interface ProjectedInstallPackage {
@@ -141,9 +142,11 @@ function summarizePluginUsage(
   for (const [owner, tools] of specialistToolsMap.entries()) {
     if (tools.length > 0) specialistTools[owner] = [...new Set(tools)].sort()
   }
-  const environments = Object.values(plugin.environments).map(
-    (env) => `plugin:${plugin.id}/${env.name}`
-  )
+  const environments = Object.values(plugin.environments).map((env) => `plugin:${env.name}`)
+  const environmentUsageNote =
+    specialists.length > 0 && environments.length > 0
+      ? 'Delegating to this plugin specialist automatically prepares and binds its managed environment; you usually do not need to call env_build manually from the main session.'
+      : undefined
 
   return {
     ...base,
@@ -151,7 +154,8 @@ function summarizePluginUsage(
     ...(specialists.length > 0 ? { specialists: [...new Set(specialists)].sort() } : {}),
     ...(mainTools.length > 0 ? { mainTools: [...new Set(mainTools)].sort() } : {}),
     ...(Object.keys(specialistTools).length > 0 ? { specialistTools } : {}),
-    ...(environments.length > 0 ? { environments: [...new Set(environments)].sort() } : {})
+    ...(environments.length > 0 ? { environments: [...new Set(environments)].sort() } : {}),
+    ...(environmentUsageNote ? { environmentUsageNote } : {})
   }
 }
 

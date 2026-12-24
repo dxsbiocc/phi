@@ -5,7 +5,11 @@ import {
   type EnvironmentRequestConfirm,
   type EnvRequestResult
 } from '../content/env-request'
-import type { EnvBuildRpcResult } from '../content/env-build-tool'
+import {
+  formatEnvBuildReadyMessage,
+  normalizePluginEnvironmentRef,
+  type EnvBuildRpcResult
+} from '../content/env-build-tool'
 import { broadcastEnvSetupState } from '../envs/env-setup-events'
 import { remoteMicromambaPath } from '../../../shared/remoteMicromambaTypes'
 import type { CommandResult } from '../workspace-host/types'
@@ -361,27 +365,32 @@ export class RemoteEnvironmentService {
       typeof record.runtimeSessionId === 'string' && record.runtimeSessionId.trim()
         ? record.runtimeSessionId.trim()
         : ''
-    const ref = typeof record.ref === 'string' && record.ref.trim() ? record.ref.trim() : ''
-    const pluginId =
+    const rawRef = typeof record.ref === 'string' && record.ref.trim() ? record.ref.trim() : ''
+    const rawPluginId =
       typeof record.pluginId === 'string' && record.pluginId.trim()
         ? record.pluginId.trim()
         : undefined
     const reason =
       typeof record.reason === 'string' && record.reason.trim()
         ? record.reason.trim().slice(0, 500)
-        : `Prepare managed environment ${ref}`
+        : `Prepare managed environment ${rawRef}`
     const requestId = optionalRequestId(record)
 
-    if (!ref) {
+    if (!rawRef) {
       return { status: 'notReady', ref: '', message: 'ref is required' }
     }
     if (!runtimeSessionId) {
-      return { status: 'notReady', ref, message: 'runtimeSessionId is required' }
+      return { status: 'notReady', ref: rawRef, message: 'runtimeSessionId is required' }
     }
+    let ref: string
+    let pluginId: string | undefined
     try {
+      const normalized = normalizePluginEnvironmentRef(rawRef, rawPluginId)
+      ref = normalized.ref
+      pluginId = normalized.pluginId
       assertRemoteBaseEnvironmentRef(ref, pluginId)
     } catch (error) {
-      return { status: 'notReady', ref, runtime: 'native', message: errorText(error) }
+      return { status: 'notReady', ref: rawRef, runtime: 'native', message: errorText(error) }
     }
 
     const controller = this.begin(requestId)
@@ -415,13 +424,29 @@ export class RemoteEnvironmentService {
           message: result.message
         }
       }
-      const { envId } = result.handle
+      const { envId, prefix, backend: handleBackend } = result.handle
+      const backend: 'uv' | 'conda' = handleBackend === 'uv' ? 'uv' : 'conda'
+      const pythonPath =
+        prefix && backend === 'uv'
+          ? posix.join(prefix, 'venv', 'bin', 'python')
+          : prefix
+            ? posix.join(prefix, 'bin', 'python')
+            : undefined
       return {
         status: 'ready',
         ref,
         ...(envId ? { envId } : {}),
         runtime: 'native',
-        message: envId ? `远程环境 ${ref} 已就绪（${envId}）。` : `远程环境 ${ref} 已就绪。`
+        backend,
+        ...(pythonPath ? { pythonPath } : {}),
+        message: formatEnvBuildReadyMessage({
+          ref,
+          envId,
+          remote: true,
+          runtime: 'native',
+          backend,
+          pythonPath
+        })
       }
     } catch (error) {
       if (controller.signal.aborted) {
