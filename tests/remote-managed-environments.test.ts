@@ -107,6 +107,10 @@ test('listRemoteManagedEnvironments handles missing runtimeRoot cleanly', async 
     execWithInput
   })
   assert.equal(seenScripts.length, 1)
+  assert.match(seenScripts[0] ?? '', /cache\/r-spec/)
+  assert.match(seenScripts[0] ?? '', /sources/)
+  assert.match(seenScripts[0] ?? '', /\.phi-uv-ready\.json/)
+  assert.match(seenScripts[0] ?? '', /conda-meta\/history/)
   assert.equal(snapshot.environments.length, 0)
   assert.equal(snapshot.cacheBytes, 0)
 })
@@ -158,6 +162,8 @@ test('trimRemoteManagedEnvironmentCache parses freed bytes', async () => {
   })
   assert.equal(result.bytesFreed, 8192 * 1024)
   assert.match(capturedScript, /cache\/uv/)
+  assert.match(capturedScript, /cache\/r-spec/)
+  assert.match(capturedScript, /sources/)
   assert.match(capturedScript, /pkgs/)
 })
 

@@ -7,6 +7,7 @@ import type {
   RemoteManagedEnvironmentSnapshot,
   RemoteManagedEnvironmentTrimCacheResult
 } from '../../../shared/remoteEnvironmentTypes'
+import { clearRemoteDiagnoseCache } from '../environment/remote-diagnose'
 import { getRemoteHostProfile, remoteConnectionConfigForProfile } from '../remote-hosts'
 import { normalizeRemoteRuntimeRoot, resolveRemoteRuntimeRoot } from '../remote-runtime-root'
 import { readHostRuntimeRoot } from '../remote-runtime-root-store'
@@ -21,6 +22,8 @@ const MUTATION_TIMEOUT_MS = 60_000
 const MAX_LIST_OUTPUT_BYTES = 2 * 1024 * 1024
 const MAX_MUTATION_OUTPUT_BYTES = 64 * 1024
 const VALID_ENV_ID = /^[a-f0-9]{64}$/
+const REMOTE_CACHE_SUBDIRS = ['cache/uv', 'cache/r-spec', 'pkgs', 'sources', 'tmp'] as const
+const REMOTE_CACHE_FOR_ITEMS = REMOTE_CACHE_SUBDIRS.map((sub) => `"$phi_root/${sub}"`).join(' ')
 
 export interface RemoteManagedEnvironmentsOptions {
   agentDir?: string
@@ -99,7 +102,7 @@ function buildListScript(configuredRoot: string): string {
     '  fi',
     '}',
     'phi_cache_kb=0',
-    'for phi_cdir in "$phi_root/cache/uv" "$phi_root/pkgs" "$phi_root/tmp"; do',
+    `for phi_cdir in ${REMOTE_CACHE_FOR_ITEMS}; do`,
     '  phi_ckb=$(phi_du_kb "$phi_cdir")',
     '  case "$phi_ckb" in ""|*[!0-9]*) phi_ckb=0 ;; esac',
     '  phi_cache_kb=$((phi_cache_kb + phi_ckb))',
@@ -130,7 +133,9 @@ function buildListScript(configuredRoot: string): string {
     '    phi_ready=0',
     '    if [ -f "$phi_marker" ] && [ ! -L "$phi_marker" ]; then',
     '      phi_marker_b64=$(phi_b64 < "$phi_marker" 2>/dev/null) || phi_marker_b64=""',
-    '      if [ -x "$phi_env_dir/venv/bin/python" ] || [ -d "$phi_env_dir/conda-meta" ] || [ -x "$phi_env_dir/bin/Rscript" ] || [ -x "$phi_env_dir/bin/python" ]; then',
+    '      if grep -q \'"backend"[[:space:]]*:[[:space:]]*"uv"\' "$phi_marker" 2>/dev/null; then',
+    '        if [ -f "$phi_env_dir/.phi-uv-ready.json" ] && [ ! -L "$phi_env_dir/.phi-uv-ready.json" ] && [ -x "$phi_env_dir/venv/bin/python" ]; then phi_ready=1; fi',
+    '      elif [ -f "$phi_env_dir/conda-meta/history" ] && [ ! -L "$phi_env_dir/conda-meta/history" ]; then',
     '        phi_ready=1',
     '      fi',
     '    fi',
@@ -167,7 +172,7 @@ function buildRemoveScript(configuredRoot: string, envId: string): string {
     '    [ -d "$phi_proj_dir" ] && [ ! -L "$phi_proj_dir" ] || continue',
     '    for phi_alias_file in "$phi_proj_dir"/*.json; do',
     '      [ -f "$phi_alias_file" ] && [ ! -L "$phi_alias_file" ] || continue',
-    '      if grep -q -- "\\"envId\\":\\"$phi_env_id\\"" "$phi_alias_file" 2>/dev/null; then',
+    '      if grep -Eq -- "\\"envId\\"[[:space:]]*:[[:space:]]*\\"$phi_env_id\\"" "$phi_alias_file" 2>/dev/null; then',
     '        rm -f -- "$phi_alias_file" || true',
     '      fi',
     '    done',
@@ -189,7 +194,7 @@ function buildTrimCacheScript(configuredRoot: string): string {
     'fi',
     'phi_root=$(CDPATH= cd -P -- "$phi_root" && printf %s "$PWD")',
     'phi_freed_kb=0',
-    'for phi_cdir in "$phi_root/cache/uv" "$phi_root/pkgs" "$phi_root/tmp"; do',
+    `for phi_cdir in ${REMOTE_CACHE_FOR_ITEMS}; do`,
     '  if [ -d "$phi_cdir" ] && [ ! -L "$phi_cdir" ]; then',
     "    phi_kb=$(du -sk -- \"$phi_cdir\" 2>/dev/null | awk 'NR==1 {print $1}' || printf '0')",
     '    case "$phi_kb" in ""|*[!0-9]*) phi_kb=0 ;; esac',
@@ -373,6 +378,7 @@ export async function removeRemoteManagedEnvironment(
       .find((item) => item.startsWith('REMOVED\t'))
     const parts = line ? line.split('\t') : []
     const removed = parts[1] === '1'
+    if (removed) clearRemoteDiagnoseCache()
     const kb = Number.parseInt(parts[2] ?? '0', 10)
     return {
       removed,
