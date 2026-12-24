@@ -34,6 +34,7 @@ import {
 import {
   classifyPathTrustZone,
   collectEphemeralRoots,
+  createTrustZoneClassifier,
   isBenignShellDevicePath,
   isEphemeralTrustPath,
   resolveCanonicalPath,
@@ -158,11 +159,9 @@ export function isProtectedRawDataPath(
   const canonical = resolveCanonicalPath(ctx.cwd, requested, ctx.homeDir)
   // 1. Existing POSIX read-only file (`mode & 0o222 === 0`).
   try {
-    if (existsSync(canonical)) {
-      const stat = lstatSync(canonical)
-      if (stat.isFile() && process.platform !== 'win32' && (stat.mode & 0o222) === 0) {
-        return true
-      }
+    const stat = lstatSync(canonical)
+    if (stat.isFile() && process.platform !== 'win32' && (stat.mode & 0o222) === 0) {
+      return true
     }
   } catch {
     // Ignore stat failures.
@@ -627,10 +626,11 @@ function assessShellTrustZoneRisk(
   osSandboxActive = false
 ): RiskAssessment | undefined {
   let risk: RiskAssessment | undefined
+  const classifyZone = createTrustZoneClassifier(ctx)
   const isZone =
     (target: ReturnType<typeof classifyPathTrustZone>) =>
     (word: string): boolean =>
-      classifyPathTrustZone(word, ctx, 'write') === target
+      classifyZone(word, 'write') === target
 
   const sharedWrite =
     shellCommandWritesMatchingPath(stripped, isZone('shared_reference')) ??
@@ -708,7 +708,7 @@ function assessShellTrustZoneRisk(
     )
   }
   for (const extractedPath of extractShellCommandPaths(stripped)) {
-    if (classifyPathTrustZone(extractedPath, ctx, 'read') === 'protected') {
+    if (classifyZone(extractedPath, 'read') === 'protected') {
       risk = mergeRiskAssessments(
         risk,
         makeRisk(

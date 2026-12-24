@@ -4,7 +4,6 @@ import { basename, dirname, isAbsolute, join, parse, relative, resolve } from 'n
 
 import type { TrustZone } from '../../../../../shared/tool-policy'
 import { EVAL_PROTECTED_HOME_ENTRIES } from './eval-boundary'
-import { resolveInsideDirectory, resolveInsideProject } from './project-path'
 
 export interface TrustZoneContext {
   readonly cwd: string
@@ -99,6 +98,18 @@ function isInsideNormalized(root: string, candidate: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
 }
 
+function tryRealpath(p: string): string | undefined {
+  try {
+    return realpathSync(p)
+  } catch {
+    return undefined
+  }
+}
+
+function canonicalizeIfExists(p: string): string {
+  return tryRealpath(p) ?? resolve(p)
+}
+
 /**
  * Resolves `requested` to its real filesystem path, including dangling symlinks so an attacker
  * cannot create `/tmp/link -> ~/.ssh/new_key` and pretend it lives inside `/tmp`.
@@ -110,13 +121,11 @@ export function resolveCanonicalPath(
   depth = 0
 ): string {
   const expanded = expandHomePath(requested, home)
-  const target = resolve(cwd, expanded)
+  const normalized = expanded.startsWith('..\\') ? expanded.replace(/\\/g, '/') : expanded
+  const target = resolve(cwd, normalized)
   if (depth > 16) return target
-  try {
-    if (existsSync(target)) return realpathSync(target)
-  } catch {
-    // Fall through to dangling-symlink / ancestor resolution.
-  }
+  const directReal = tryRealpath(target)
+  if (directReal !== undefined) return directReal
 
   // Check if the leaf itself is a dangling symlink.
   try {
@@ -138,11 +147,8 @@ export function resolveCanonicalPath(
     if (parent === current) return target
     current = parent
   }
-  try {
-    return join(realpathSync(current), relative(current, target))
-  } catch {
-    return target
-  }
+  const realAncestor = tryRealpath(current)
+  return realAncestor !== undefined ? join(realAncestor, relative(current, target)) : target
 }
 
 /** Collect canonical ephemeral roots (`/tmp`, `/private/tmp`, `os.tmpdir()`, `$TMPDIR`, extra write roots). */
@@ -162,13 +168,7 @@ export function collectEphemeralRoots(extraAllowedWriteRoots?: readonly string[]
     const normalized = resolve(candidate)
     const parsedRoot = parse(normalized).root
     if (parsedRoot.length > 0 && normalized === parsedRoot) continue
-    const canonical = (() => {
-      try {
-        return existsSync(normalized) ? realpathSync(normalized) : normalized
-      } catch {
-        return normalized
-      }
-    })()
+    const canonical = canonicalizeIfExists(normalized)
     for (const entry of [normalized, canonical]) {
       const key = normalizePosixForCompare(entry)
       if (!seen.has(key)) {
@@ -211,6 +211,31 @@ export function collectManagedRuntimeSubdirs(agentDir?: string, home = homedir()
   return roots.flatMap((root) => [join(root, 'envs'), join(root, 'bin')])
 }
 
+function collectExistingRealRoots(paths: readonly string[]): string[] {
+  const realRoots: string[] = []
+  for (const p of paths) {
+    const real = tryRealpath(p)
+    if (real !== undefined) realRoots.push(real)
+  }
+  return realRoots
+}
+
+function collectCanonicalPhiRoots(agentDir: string | undefined, home: string): string[] {
+  const candidates = [join(home, '.phi')]
+  const effectiveAgentDir = agentDir || process.env.PI_CODING_AGENT_DIR
+  if (effectiveAgentDir && effectiveAgentDir.trim().length > 0) {
+    candidates.push(resolve(effectiveAgentDir))
+  }
+  return candidates.map((candidate) => canonicalizeIfExists(candidate))
+}
+
+function relativeInsideAnyRoot(canonical: string, roots: readonly string[]): string | undefined {
+  for (const root of roots) {
+    if (isInsideNormalized(root, canonical)) return relative(root, canonical)
+  }
+  return undefined
+}
+
 export function isManagedRuntimeSubpath(
   cwd: string,
   requested: string,
@@ -219,15 +244,11 @@ export function isManagedRuntimeSubpath(
 ): boolean {
   try {
     const canonical = resolveCanonicalPath(cwd, requested, home)
-    for (const subdir of collectManagedRuntimeSubdirs(agentDir, home)) {
-      if (existsSync(subdir) && resolveInsideDirectory(subdir, canonical, 'Runtime path').ok) {
-        return true
-      }
-    }
+    const subdirs = collectExistingRealRoots(collectManagedRuntimeSubdirs(agentDir, home))
+    return subdirs.some((subdir) => isInsideNormalized(subdir, canonical))
   } catch {
     return false
   }
-  return false
 }
 
 export function isSharedReferenceSubpath(
@@ -239,15 +260,11 @@ export function isSharedReferenceSubpath(
   if (!sharedRoots || sharedRoots.length === 0) return false
   try {
     const canonical = resolveCanonicalPath(cwd, requested, home)
-    for (const root of sharedRoots) {
-      if (existsSync(root) && resolveInsideDirectory(root, canonical, 'Shared reference path').ok) {
-        return true
-      }
-    }
+    const realRoots = collectExistingRealRoots(sharedRoots)
+    return realRoots.some((root) => isInsideNormalized(root, canonical))
   } catch {
     return false
   }
-  return false
 }
 
 /**
@@ -271,29 +288,46 @@ export function isEphemeralTrustPath(
   return false
 }
 
-function isInsidePhiAgentRoot(
+function isProtectedWriteCanonical(
   canonical: string,
-  agentDir: string | undefined,
-  home: string
-): string | undefined {
-  const candidates = [join(home, '.phi')]
-  const effectiveAgentDir = agentDir || process.env.PI_CODING_AGENT_DIR
-  if (effectiveAgentDir && effectiveAgentDir.trim().length > 0) {
-    candidates.push(resolve(effectiveAgentDir))
+  canonicalHome: string,
+  phiRoots: readonly string[]
+): boolean {
+  if (isInsideNormalized(canonicalHome, canonical)) {
+    const first = relative(canonicalHome, canonical).split(/[\\/]/)[0]
+    if (first && PROTECTED_WRITE_HOME_ENTRIES.has(first)) return true
   }
-  for (const candidate of candidates) {
-    const canonicalRoot = (() => {
-      try {
-        return existsSync(candidate) ? realpathSync(candidate) : resolve(candidate)
-      } catch {
-        return resolve(candidate)
-      }
-    })()
-    if (isInsideNormalized(canonicalRoot, canonical)) {
-      return relative(canonicalRoot, canonical)
+  if (relativeInsideAnyRoot(canonical, phiRoots) !== undefined) return true
+  if (process.platform !== 'win32') {
+    for (const sysRoot of SYSTEM_PROTECTED_WRITE_ROOTS) {
+      if (isInsideNormalized(sysRoot, canonical)) return true
     }
   }
-  return undefined
+  return false
+}
+
+function isProtectedReadCanonical(
+  canonical: string,
+  canonicalHome: string,
+  phiRoots: readonly string[]
+): boolean {
+  if (isInsideNormalized(canonicalHome, canonical)) {
+    const first = relative(canonicalHome, canonical).split(/[\\/]/)[0]
+    if (first && SENSITIVE_READ_HOME_ENTRIES.has(first)) return true
+  }
+  const phiRel = relativeInsideAnyRoot(canonical, phiRoots)
+  if (phiRel !== undefined && phiRel !== '') {
+    const first = phiRel.split(/[\\/]/)[0]
+    if (first && (PHI_SENSITIVE_FILENAMES.has(first) || PHI_SENSITIVE_DIRS.has(first))) {
+      return true
+    }
+  }
+  if (process.platform !== 'win32') {
+    for (const sysPath of SYSTEM_SENSITIVE_READ_PATHS) {
+      if (isInsideNormalized(sysPath, canonical)) return true
+    }
+  }
+  return false
 }
 
 /** Whether writing/mutating `requested` hits a hard-protected credential/config/system path. */
@@ -303,36 +337,14 @@ export function isProtectedWritePath(
   agentDir?: string,
   home = homedir()
 ): boolean {
-  if (isManagedRuntimeSubpath(cwd, requested, agentDir, home)) return false
   const canonical = resolveCanonicalPath(cwd, requested, home)
-  const canonicalHome = (() => {
-    try {
-      return existsSync(home) ? realpathSync(home) : resolve(home)
-    } catch {
-      return resolve(home)
-    }
-  })()
-
-  // 1. Protected home entries (~/.ssh, ~/.zshrc, ~/.aws, etc.)
-  if (isInsideNormalized(canonicalHome, canonical)) {
-    const rel = relative(canonicalHome, canonical)
-    const first = rel.split(/[\\/]/)[0]
-    if (first && PROTECTED_WRITE_HOME_ENTRIES.has(first)) return true
-  }
-
-  // 2. Phi internal state (~/.phi/* or <agentDir>/* excluding runtime/{envs,bin})
-  const phiRel = isInsidePhiAgentRoot(canonical, agentDir, home)
-  if (phiRel !== undefined) {
-    return true
-  }
-
-  // 3. System directories (POSIX)
-  if (process.platform !== 'win32') {
-    for (const sysRoot of SYSTEM_PROTECTED_WRITE_ROOTS) {
-      if (isInsideNormalized(sysRoot, canonical)) return true
-    }
-  }
-  return false
+  const managedSubdirs = collectExistingRealRoots(collectManagedRuntimeSubdirs(agentDir, home))
+  if (managedSubdirs.some((subdir) => isInsideNormalized(subdir, canonical))) return false
+  return isProtectedWriteCanonical(
+    canonical,
+    canonicalizeIfExists(home),
+    collectCanonicalPhiRoots(agentDir, home)
+  )
 }
 
 /** Whether reading `requested` hits a sensitive credential/secret/session path (`protected_read`). */
@@ -342,39 +354,75 @@ export function isProtectedReadPath(
   agentDir?: string,
   home = homedir()
 ): boolean {
-  if (isManagedRuntimeSubpath(cwd, requested, agentDir, home)) return false
   const canonical = resolveCanonicalPath(cwd, requested, home)
-  const canonicalHome = (() => {
-    try {
-      return existsSync(home) ? realpathSync(home) : resolve(home)
-    } catch {
-      return resolve(home)
-    }
-  })()
+  const managedSubdirs = collectExistingRealRoots(collectManagedRuntimeSubdirs(agentDir, home))
+  if (managedSubdirs.some((subdir) => isInsideNormalized(subdir, canonical))) return false
+  return isProtectedReadCanonical(
+    canonical,
+    canonicalizeIfExists(home),
+    collectCanonicalPhiRoots(agentDir, home)
+  )
+}
 
-  // 1. Sensitive home credential directories/files
-  if (isInsideNormalized(canonicalHome, canonical)) {
-    const rel = relative(canonicalHome, canonical)
-    const first = rel.split(/[\\/]/)[0]
-    if (first && SENSITIVE_READ_HOME_ENTRIES.has(first)) return true
+export type PathTrustZoneClassifier = (requested: string, access?: 'read' | 'write') => TrustZone
+
+/**
+ * Builds a per-assessment trust-zone classifier that precomputes static canonical roots
+ * once and memoizes `(access, requested) -> TrustZone` lookups, eliminating repeated
+ * `realpathSync`/`existsSync` syscalls across multi-pass shell risk scans.
+ */
+export function createTrustZoneClassifier(ctx: TrustZoneContext): PathTrustZoneClassifier {
+  const home = ctx.homeDir ?? homedir()
+  const canonicalHome = canonicalizeIfExists(home)
+  const realCwd = tryRealpath(ctx.cwd)
+  const managedSubdirs = collectExistingRealRoots(collectManagedRuntimeSubdirs(ctx.agentDir, home))
+  const sharedRoots =
+    ctx.sharedRoots && ctx.sharedRoots.length > 0 ? collectExistingRealRoots(ctx.sharedRoots) : []
+  const phiRoots = collectCanonicalPhiRoots(ctx.agentDir, home)
+  const ephemeralRoots = collectEphemeralRoots(ctx.extraAllowedWriteRoots)
+  const canonicalCache = new Map<string, string>()
+  const zoneCache = new Map<string, TrustZone>()
+
+  const getCanonical = (requested: string): string => {
+    let canonical = canonicalCache.get(requested)
+    if (canonical === undefined) {
+      canonical = resolveCanonicalPath(ctx.cwd, requested, home)
+      canonicalCache.set(requested, canonical)
+    }
+    return canonical
   }
 
-  // 2. Sensitive Phi internal state (~/.phi/auth.json, ~/.phi/sessions/*, etc.)
-  const phiRel = isInsidePhiAgentRoot(canonical, agentDir, home)
-  if (phiRel !== undefined && phiRel !== '') {
-    const first = phiRel.split(/[\\/]/)[0]
-    if (first && (PHI_SENSITIVE_FILENAMES.has(first) || PHI_SENSITIVE_DIRS.has(first))) {
-      return true
-    }
-  }
+  return (requested: string, access: 'read' | 'write' = 'read'): TrustZone => {
+    const cacheKey = `${access}\0${requested}`
+    const cached = zoneCache.get(cacheKey)
+    if (cached !== undefined) return cached
 
-  // 3. Sensitive system credential files
-  if (process.platform !== 'win32') {
-    for (const sysPath of SYSTEM_SENSITIVE_READ_PATHS) {
-      if (isInsideNormalized(sysPath, canonical)) return true
+    const canonical = getCanonical(requested)
+    let zone: TrustZone
+    if (managedSubdirs.some((subdir) => isInsideNormalized(subdir, canonical))) {
+      zone = 'managed_runtime'
+    } else if (sharedRoots.some((root) => isInsideNormalized(root, canonical))) {
+      zone = 'shared_reference'
+    } else if (
+      access === 'write'
+        ? isProtectedWriteCanonical(canonical, canonicalHome, phiRoots)
+        : isProtectedReadCanonical(canonical, canonicalHome, phiRoots)
+    ) {
+      zone = 'protected'
+    } else if (realCwd !== undefined && isInsideNormalized(realCwd, canonical)) {
+      zone = 'project'
+    } else if (
+      isBenignShellDevicePath(requested, access) ||
+      ephemeralRoots.some((root) => isInsideNormalized(root, canonical))
+    ) {
+      zone = 'ephemeral'
+    } else {
+      zone = 'external_user'
     }
+
+    zoneCache.set(cacheKey, zone)
+    return zone
   }
-  return false
 }
 
 /**
@@ -387,41 +435,7 @@ export function classifyPathTrustZone(
   ctx: TrustZoneContext,
   access: 'read' | 'write' = 'read'
 ): TrustZone {
-  const home = ctx.homeDir ?? homedir()
-  // 1. Managed runtime and shared references take precedence over general `~/.phi` protection.
-  if (isManagedRuntimeSubpath(ctx.cwd, requested, ctx.agentDir, home)) {
-    return 'managed_runtime'
-  }
-  if (isSharedReferenceSubpath(ctx.cwd, requested, ctx.sharedRoots, home)) {
-    return 'shared_reference'
-  }
-  // 2. Protected credentials / configs / system paths (checked BEFORE ephemeral to defeat symlinks).
-  if (access === 'write' && isProtectedWritePath(ctx.cwd, requested, ctx.agentDir, home)) {
-    return 'protected'
-  }
-  if (access === 'read' && isProtectedReadPath(ctx.cwd, requested, ctx.agentDir, home)) {
-    return 'protected'
-  }
-  // 3. Project directory (checked before ephemeral so projects created inside `/tmp` still count as `project`).
-  try {
-    const expanded = expandHomePath(requested, home)
-    const normalizedTarget = expanded.startsWith('..\\') ? expanded.replace(/\\/g, '/') : expanded
-    if (resolveInsideProject(ctx.cwd, normalizedTarget, 'Tool path').ok) {
-      return 'project'
-    }
-  } catch {
-    // Fall through.
-  }
-  // 4. Ephemeral scratch/temp roots (`/tmp`, `os.tmpdir()`, `$TMPDIR`, `phi-audit-runs`)
-  //    and benign shell devices (`/dev/null`, `/dev/stderr`, `/dev/stdout`, `/dev/tty`, `/dev/fd/*`).
-  if (
-    isBenignShellDevicePath(requested, access) ||
-    isEphemeralTrustPath(ctx.cwd, requested, ctx.extraAllowedWriteRoots, home)
-  ) {
-    return 'ephemeral'
-  }
-  // 5. Everything else is external user space.
-  return 'external_user'
+  return createTrustZoneClassifier(ctx)(requested, access)
 }
 
 export interface SensitiveReadPaths {

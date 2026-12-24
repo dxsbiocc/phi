@@ -58,6 +58,12 @@ const WRITING_COMMANDS = new Set([
 
 const COPYING_COMMANDS = new Set(['cp', 'install', 'ln', 'rsync', 'dd'])
 
+import {
+  stageCommandBasename,
+  stripSudoAndEnvWrappers,
+  tokenizeSimpleCommand
+} from './shell-stage-parse'
+
 // Installers that edit shell profiles themselves.
 const PROFILE_EDITORS = [
   /^(?:conda|mamba)\s+init\b/,
@@ -65,23 +71,22 @@ const PROFILE_EDITORS = [
   /^(?:conda|mamba|micromamba)\s+config\b.*--(?:set|add|append|prepend|remove)\b/
 ]
 
-function words(command: string): string[] {
-  return command.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) ?? []
-}
-
 function isProtected(word: string): boolean {
   return PROTECTED_PATH.test(word.replace(/^(?:of|--?[\w-]+)=/, ''))
 }
 
 function simpleCommandWrite(command: string): string | undefined {
-  const trimmed = command.trim().replace(/^(?:sudo\s+|env\s+|(?:\w+=\S*\s+))+/, '')
-  if (PROFILE_EDITORS.some((pattern) => pattern.test(trimmed))) return trimmed.split(/\s+/)[0]
+  const trimmed = command.trim()
+  if (!trimmed) return undefined
   // Redirections anywhere, including inside `bash -c "…"`.
   for (const match of trimmed.matchAll(/>>?\|?\s*([^\s;&|<>]+)/g)) {
     if (isProtected(match[1])) return match[1]
   }
-  const tokens = words(trimmed)
-  const name = tokens[0]?.split('/').pop() ?? ''
+  const tokens = stripSudoAndEnvWrappers(tokenizeSimpleCommand(trimmed))
+  if (tokens.length === 0) return undefined
+  const unwrappedText = tokens.join(' ')
+  if (PROFILE_EDITORS.some((pattern) => pattern.test(unwrappedText))) return tokens[0]
+  const name = stageCommandBasename(tokens[0])
   const inPlaceEdit =
     (name === 'sed' || name === 'perl') && tokens.some((token) => /^-\w*i/.test(token))
   if (!WRITING_COMMANDS.has(name) && !inPlaceEdit) return undefined

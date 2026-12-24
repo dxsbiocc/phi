@@ -10,7 +10,8 @@ import {
   unwrapCommandPrefixWithMetadata
 } from './shell-command-parse'
 
-const SHELL_INTERPRETERS = new Set(['bash', 'sh', 'zsh', 'dash'])
+const SHELL_INTERPRETERS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
+const NESTED_SHELL_VALUE_FLAGS = new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-file'])
 const COPY_DEST_COMMANDS = new Set(['cp', 'install', 'ln', 'rsync'])
 const ALL_OPERAND_WRITE_COMMANDS = new Set([
   'rm',
@@ -38,7 +39,7 @@ function findNestedShellInvocation(
         ? { command: words[i + 1], positionalArgs: words.slice(i + 3) }
         : undefined
     }
-    if (arg === '-o' || arg === '+o') {
+    if (NESTED_SHELL_VALUE_FLAGS.has(arg)) {
       i++
       continue
     }
@@ -46,7 +47,7 @@ function findNestedShellInvocation(
       sawC = true
       continue
     }
-    if (arg.startsWith('-')) continue
+    if (arg.startsWith('-') || arg.startsWith('+')) continue
     return sawC ? { command: arg, positionalArgs: words.slice(i + 2) } : undefined
   }
   return undefined
