@@ -57,6 +57,7 @@ interface OwnedProcessCandidate {
 
 const PROC_JOB_PREFIX = 'proc:'
 const CONTAINER_JOB_RE = /^container:(docker|podman):([A-Za-z0-9_.-]{4,128})$/
+const MAC_PS_SESSION_RE = /(?:^|\s)PHI_OWNER_SESSION_ID=([^\s]+)/
 const MAC_PS_TOOL_CALL_RE = /(?:^|\s)PHI_OWNER_TOOL_CALL_ID=([A-Za-z0-9._:-]{1,128})(?:\s|$)/
 const CONTAINER_PS_TIMEOUT_MS = 2_000
 const CONTAINER_STOP_TIMEOUT_MS = 6_000
@@ -70,10 +71,25 @@ const firstSeenAt = new Map<string, number>()
 const cancelledOrphansBySession = new Map<string, Map<string, OrphanedShellJobRecord>>()
 const missingContainerBinUntil = new Map<string, number>()
 
-interface ParsedMacSnapshot {
-  readonly entries: readonly MacProcessEntry[]
+interface LinuxOwnedProcessEntry {
+  readonly pid: number
+  readonly ppid: number
+  readonly sessionId: string
+  readonly command: string
+  readonly toolCallId?: string
+  readonly hasAgentRunEnv: boolean
+}
+
+interface ParsedLinuxSnapshot {
   readonly parentByPid: ReadonlyMap<number, number>
   readonly protectedPids: ReadonlySet<number>
+  readonly bySession: ReadonlyMap<string, LinuxOwnedProcessEntry[]>
+}
+
+interface ParsedMacSnapshot {
+  readonly parentByPid: ReadonlyMap<number, number>
+  readonly protectedPids: ReadonlySet<number>
+  readonly bySession: ReadonlyMap<string, MacProcessEntry[]>
 }
 
 interface DetachedContainerEntry {
@@ -85,8 +101,8 @@ interface DetachedContainerEntry {
   readonly callId: string
 }
 
-let cachedLinuxParentMap:
-  | { readonly expiresAt: number; readonly promise: Promise<Map<number, number> | undefined> }
+let cachedLinuxSnapshot:
+  | { readonly expiresAt: number; readonly promise: Promise<ParsedLinuxSnapshot | undefined> }
   | undefined
 let cachedMacSnapshot:
   | { readonly expiresAt: number; readonly promise: Promise<ParsedMacSnapshot | undefined> }
@@ -99,7 +115,7 @@ let cachedContainerSnapshot:
   | undefined
 
 function invalidateProcessSnapshotCaches(): void {
-  cachedLinuxParentMap = undefined
+  cachedLinuxSnapshot = undefined
   cachedMacSnapshot = undefined
   cachedContainerSnapshot = undefined
 }
@@ -109,26 +125,38 @@ async function readParsedMacSnapshot(): Promise<ParsedMacSnapshot | undefined> {
   if (!snapshot) return undefined
   const entries = parseMacPsEwwOutput(snapshot.stdout)
   const parentByPid = new Map<number, number>()
-  for (const entry of entries) parentByPid.set(entry.pid, entry.ppid)
+  const bySession = new Map<string, MacProcessEntry[]>()
+  for (const entry of entries) {
+    parentByPid.set(entry.pid, entry.ppid)
+    const sessionMatch = MAC_PS_SESSION_RE.exec(entry.command)
+    const sessionId = sessionMatch?.[1]
+    if (!sessionId) continue
+    let list = bySession.get(sessionId)
+    if (!list) {
+      list = []
+      bySession.set(sessionId, list)
+    }
+    list.push(entry)
+  }
   const protectedPids = collectAncestorPids(process.pid, parentByPid)
   if (snapshot.childPid !== undefined) protectedPids.add(snapshot.childPid)
-  return { entries, parentByPid, protectedPids }
+  return { parentByPid, protectedPids, bySession }
 }
 
-function coalesceLinuxParentMap(fresh = false): Promise<Map<number, number> | undefined> {
-  if (fresh) return readLinuxParentMap()
+function coalesceLinuxSnapshot(fresh = false): Promise<ParsedLinuxSnapshot | undefined> {
+  if (fresh) return readParsedLinuxSnapshot()
   const now = Date.now()
-  if (cachedLinuxParentMap && cachedLinuxParentMap.expiresAt > now) {
-    return cachedLinuxParentMap.promise
+  if (cachedLinuxSnapshot && cachedLinuxSnapshot.expiresAt > now) {
+    return cachedLinuxSnapshot.promise
   }
   const entry = {
     expiresAt: now + PROCESS_SNAPSHOT_COALESCE_MS,
-    promise: readLinuxParentMap().then((result) => {
-      if (!result && cachedLinuxParentMap === entry) cachedLinuxParentMap = undefined
+    promise: readParsedLinuxSnapshot().then((result) => {
+      if (!result && cachedLinuxSnapshot === entry) cachedLinuxSnapshot = undefined
       return result
     })
   }
-  cachedLinuxParentMap = entry
+  cachedLinuxSnapshot = entry
   return entry.promise
 }
 
@@ -255,7 +283,7 @@ async function discoverOwnedOrphanCandidates(
   return []
 }
 
-async function readLinuxParentMap(): Promise<Map<number, number> | undefined> {
+async function readParsedLinuxSnapshot(): Promise<ParsedLinuxSnapshot | undefined> {
   let procEntries: string[]
   try {
     procEntries = await readdir('/proc')
@@ -276,7 +304,40 @@ async function readLinuxParentMap(): Promise<Map<number, number> | undefined> {
       // Process exited during scan.
     }
   })
-  return parentByPid
+  const protectedPids = collectAncestorPids(process.pid, parentByPid)
+  const scanPids: Array<[number, number]> = []
+  for (const [pid, ppid] of parentByPid) {
+    // Skip kernel threads (kthreadd PID 2 and its children) and protected ancestors.
+    if (pid === 2 || ppid === 2 || protectedPids.has(pid)) continue
+    scanPids.push([pid, ppid])
+  }
+  const bySession = new Map<string, LinuxOwnedProcessEntry[]>()
+  await forEachConcurrent(scanPids, PROC_READ_CONCURRENCY, async ([pid, ppid]) => {
+    try {
+      const env = parseLinuxEnviron(await readFile(`/proc/${pid}/environ`))
+      const sessionId = env[PHI_OWNER_SESSION_ENV]
+      if (!sessionId) return
+      const callId = env[PHI_OWNER_TOOL_CALL_ENV]
+      const cmdRaw = await readFile(`/proc/${pid}/cmdline`).catch(() => Buffer.alloc(0))
+      const cmd = cmdRaw.toString('utf8').split('\0').filter(Boolean).join(' ').trim()
+      let list = bySession.get(sessionId)
+      if (!list) {
+        list = []
+        bySession.set(sessionId, list)
+      }
+      list.push({
+        pid,
+        ppid,
+        sessionId,
+        command: cleanShellCommand(cmd || `pid ${pid}`),
+        ...(callId ? { toolCallId: callId } : {}),
+        hasAgentRunEnv: env[PHI_OWNER_AGENT_RUN_ENV] !== undefined
+      })
+    } catch {
+      // Process exited or unreadable.
+    }
+  })
+  return { parentByPid, protectedPids, bySession }
 }
 
 async function discoverLinuxOrphans(
@@ -286,40 +347,26 @@ async function discoverLinuxOrphans(
   isStreaming: boolean,
   fresh = false
 ): Promise<OwnedProcessCandidate[]> {
-  const parentByPid = await coalesceLinuxParentMap(fresh)
-  if (!parentByPid) return []
-  const protectedPids = collectAncestorPids(process.pid, parentByPid)
+  const snapshot = await coalesceLinuxSnapshot(fresh)
+  if (!snapshot) return []
+  const sessionEntries = snapshot.bySession.get(sessionId)
+  if (!sessionEntries || sessionEntries.length === 0) return []
+  const { parentByPid, protectedPids } = snapshot
   const trackedSet = new Set(collectDescendantPids(trackedRoots, parentByPid))
-  const candidates: Array<[number, number]> = []
-  for (const [pid, ppid] of parentByPid) {
-    // Skip kernel threads (kthreadd PID 2 and its children), protected ancestors, and tracked jobs.
-    if (pid === 2 || ppid === 2 || protectedPids.has(pid) || trackedSet.has(pid)) continue
-    if (isStreaming && !isReparentedOrphan(ppid, protectedPids)) continue
-    candidates.push([pid, ppid])
-  }
   const matched = new Map<number, OwnedProcessCandidate>()
-  await forEachConcurrent(candidates, PROC_READ_CONCURRENCY, async ([pid, ppid]) => {
-    try {
-      const env = parseLinuxEnviron(await readFile(`/proc/${pid}/environ`))
-      if (env[PHI_OWNER_SESSION_ENV] !== sessionId) return
-      // Skip active subagent foreground children, but surface detached/reparented subagent orphans (`nohup ... &`).
-      if (env[PHI_OWNER_AGENT_RUN_ENV] !== undefined && !isReparentedOrphan(ppid, protectedPids)) {
-        return
-      }
-      const callId = env[PHI_OWNER_TOOL_CALL_ENV]
-      if (callId && trackedToolCallIds.has(callId)) return
-      const cmdRaw = await readFile(`/proc/${pid}/cmdline`).catch(() => Buffer.alloc(0))
-      const cmd = cmdRaw.toString('utf8').split('\0').filter(Boolean).join(' ').trim()
-      matched.set(pid, {
-        pid,
-        ppid,
-        command: cleanShellCommand(cmd || `pid ${pid}`),
-        ...(callId ? { toolCallId: callId } : {})
-      })
-    } catch {
-      // Process exited or unreadable.
-    }
-  })
+  for (const entry of sessionEntries) {
+    if (protectedPids.has(entry.pid) || trackedSet.has(entry.pid)) continue
+    if (isStreaming && !isReparentedOrphan(entry.ppid, protectedPids)) continue
+    // Skip active subagent foreground children, but surface detached/reparented subagent orphans (`nohup ... &`).
+    if (entry.hasAgentRunEnv && !isReparentedOrphan(entry.ppid, protectedPids)) continue
+    if (entry.toolCallId && trackedToolCallIds.has(entry.toolCallId)) continue
+    matched.set(entry.pid, {
+      pid: entry.pid,
+      ppid: entry.ppid,
+      command: entry.command,
+      ...(entry.toolCallId ? { toolCallId: entry.toolCallId } : {})
+    })
+  }
   return collapseToRootCandidates(matched, parentByPid)
 }
 
@@ -372,10 +419,12 @@ async function discoverMacOrphans(
 ): Promise<OwnedProcessCandidate[]> {
   const snapshot = await coalesceMacSnapshot(fresh)
   if (!snapshot) return []
-  const { entries, parentByPid, protectedPids } = snapshot
+  const sessionEntries = snapshot.bySession.get(sessionId)
+  if (!sessionEntries || sessionEntries.length === 0) return []
+  const { parentByPid, protectedPids } = snapshot
   const trackedSet = new Set(collectDescendantPids(trackedRoots, parentByPid))
   const matched = new Map<number, OwnedProcessCandidate>()
-  for (const entry of entries) {
+  for (const entry of sessionEntries) {
     const candidate = toMacOrphanCandidate(
       entry,
       sessionId,
@@ -392,34 +441,18 @@ async function discoverMacOrphans(
 async function discoverOwnedToolCallPids(sessionId: string, toolCallId: string): Promise<number[]> {
   if (!isSafeOwnershipToken(sessionId) || !isSafeOwnershipToken(toolCallId)) return []
   if (process.platform === 'linux') {
-    const parentByPid = await coalesceLinuxParentMap(true)
-    if (!parentByPid) return []
-    const protectedPids = collectAncestorPids(process.pid, parentByPid)
-    const pids: number[] = []
-    for (const [pid, ppid] of parentByPid) {
-      if (pid === 2 || ppid === 2 || protectedPids.has(pid)) continue
-      pids.push(pid)
-    }
-    const matched: number[] = []
-    await forEachConcurrent(pids, PROC_READ_CONCURRENCY, async (pid) => {
-      try {
-        const env = parseLinuxEnviron(await readFile(`/proc/${pid}/environ`))
-        if (
-          env[PHI_OWNER_SESSION_ENV] === sessionId &&
-          env[PHI_OWNER_TOOL_CALL_ENV] === toolCallId
-        ) {
-          matched.push(pid)
-        }
-      } catch {
-        // Process exited or unreadable.
-      }
-    })
-    return matched
+    const snapshot = await coalesceLinuxSnapshot(true)
+    const sessionEntries = snapshot?.bySession.get(sessionId)
+    if (!sessionEntries || sessionEntries.length === 0) return []
+    return sessionEntries
+      .filter((entry) => entry.toolCallId === toolCallId)
+      .map((entry) => entry.pid)
   }
   if (process.platform === 'darwin') {
     const snapshot = await coalesceMacSnapshot(true)
-    if (!snapshot) return []
-    return snapshot.entries
+    const sessionEntries = snapshot?.bySession.get(sessionId)
+    if (!snapshot || !sessionEntries || sessionEntries.length === 0) return []
+    return sessionEntries
       .filter(
         (entry) =>
           entry.pid > 1 &&
@@ -748,6 +781,7 @@ interface SessionAsyncJobLike {
   status: string
   queued?: boolean
   startTime: number
+  endTime?: number
   label?: string
   errorText?: string
   resultText?: string
@@ -783,6 +817,9 @@ export async function listShellJobsForSession(options: {
             command: displayShellJobCommand(job),
             ...(description ? { description } : {}),
             startedAt: job.startTime,
+            ...(typeof job.endTime === 'number' && Number.isFinite(job.endTime)
+              ? { completedAt: job.endTime }
+              : {}),
             ...(output ? { output: output.slice(-400) } : {})
           }
         ]
@@ -861,6 +898,7 @@ export async function cancelShellJobForSession(options: {
       noOtherRunningJobs: (options.manager.getRunningJobs?.() ?? []).length === 0,
       isStreaming: options.isStreaming
     })
+    invalidateProcessSnapshotCaches()
   }
   return { ok }
 }

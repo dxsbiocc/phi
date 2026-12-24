@@ -86,15 +86,17 @@ export function BackgroundJobsPanel({
   onOpenSetupTerminal?: (command: string) => void
 }): React.JSX.Element {
   useUiLanguage()
-  const { data, jobs, loaded, error, nowMs, refresh, setError } = useBackgroundJobsData()
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set())
+  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const { data, jobs, loaded, error, nowMs, refresh, setError } = useBackgroundJobsData({
+    subscribeToTick: selectedKey !== null
+  })
   const {
     downloadState: appUpdateDownloadState,
     startDownload: retryAppUpdateDownload,
     cancelDownload: cancelAppUpdateDownload,
     installUpdate: installAppUpdate
   } = useAppUpdateDownload()
-  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set())
-  const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [expandedOverrides, setExpandedOverrides] = useState<
     Partial<Record<BackgroundJobCategoryId, boolean>>
   >({})
@@ -281,11 +283,6 @@ export function BackgroundJobsPanel({
     </AnimatedListItem>
   )
 
-  const renderDisplayRow = (
-    entry: BackgroundJobDisplayItem,
-    index: number
-  ): React.JSX.Element | null => (entry.kind === 'job' ? renderRow(entry.job, index) : null)
-
   const appUpdateRow = (
     <AppUpdateJobRow
       downloadState={appUpdateDownloadState}
@@ -403,7 +400,9 @@ export function BackgroundJobsPanel({
                     {section.includeAppUpdate && appUpdateRow}
                     {section.items.length > 0 && (
                       <AnimatedList animateInitial>
-                        {section.items.map(renderDisplayRow)}
+                        {section.items.map((entry, rowIndex) =>
+                          entry.kind === 'job' ? renderRow(entry.job, rowIndex) : null
+                        )}
                       </AnimatedList>
                     )}
                   </BackgroundJobGroup>

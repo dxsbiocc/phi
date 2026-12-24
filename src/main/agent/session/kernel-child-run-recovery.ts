@@ -493,6 +493,14 @@ function scanSessionAgentLines(
       remaining -= bytesRead
       consumeChunkLines(chunk.subarray(0, bytesRead), state, runs)
     }
+    if (state.carryParts.length > 0 && !state.skippingOversizedLine) {
+      const tailBuf =
+        state.carryParts.length === 1 ? state.carryParts[0] : Buffer.concat(state.carryParts)
+      if (applySessionAgentLineBuffer(runs, tailBuf)) {
+        state.bytesConsumed += tailBuf.length
+        state.mutated = true
+      }
+    }
     return { bytesConsumed: state.bytesConsumed, mutated: state.mutated }
   } finally {
     closeSync(fd)
@@ -530,7 +538,12 @@ export function readColdSessionAgentRuns(
     touchLruCache(sessionAgentRunCache, path, cached, MAX_SESSION_CACHE_ENTRIES)
     return cached.sorted
   }
-  if (cached && cached.ino === stats.ino && stats.size > cached.offset) {
+  if (
+    cached &&
+    cached.ino === stats.ino &&
+    stats.size >= cached.size &&
+    stats.size > cached.offset
+  ) {
     const { bytesConsumed, mutated } = scanSessionAgentLines(
       path,
       cached.offset,

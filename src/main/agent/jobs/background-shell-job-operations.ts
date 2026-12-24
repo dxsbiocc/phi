@@ -73,15 +73,28 @@ function backgroundShellJob(
   ]
 }
 
+function isActiveShellJob(job: BackgroundShellJob): boolean {
+  return job.state === 'queued' || job.state === 'running'
+}
+
 export async function listBackgroundShellJobs(
   options: BackgroundShellJobOperationsOptions
 ): Promise<BackgroundShellJob[]> {
   const raw = await getPhiEngine().shellJobs.list({})
   if (!Array.isArray(raw)) return []
-  return raw
+  const combined = raw
     .flatMap((value) => backgroundShellJob(value, options))
     .sort((left, right) => right.startedAt.localeCompare(left.startedAt))
-    .slice(0, 50)
+  if (combined.length <= 50) return combined
+  // Never evict active shell jobs when >50 historical jobs exist; keep newest-first order.
+  const active = combined.filter(isActiveShellJob)
+  if (active.length >= 50) return active.slice(0, 50)
+  const inactive = combined
+    .filter((job) => !isActiveShellJob(job))
+    .slice(0, 50 - active.length)
+  return [...active, ...inactive].sort((left, right) =>
+    right.startedAt.localeCompare(left.startedAt)
+  )
 }
 
 export async function stopBackgroundShellJob(

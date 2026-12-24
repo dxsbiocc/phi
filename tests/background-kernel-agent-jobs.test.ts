@@ -545,7 +545,80 @@ test('readColdSessionAgentRuns streams across 64KB chunk boundaries and ignores 
     assert.equal(fifth.length, 2)
     assert.equal(fifth[1]?.id, 'run-after-huge')
     assert.equal(fifth[1]?.task, 'After huge base64 line')
+
+    // Complete JSON event at EOF without a trailing newline must still be applied immediately,
+    // and appending a trailing newline afterward must not duplicate or corrupt state.
+    appendFileSync(
+      messagesPath,
+      JSON.stringify({
+        type: 'agent_execution_completed',
+        toolCallId: 'call-after-huge',
+        agentRunId: 'run-after-huge',
+        isError: false,
+        toolCalls: 2,
+        createdAt: '2026-12-24T01:12:00.000Z'
+      })
+    )
+    const sixth = readColdSessionAgentRuns(sessionId, { agentDir: dir })
+    assert.equal(sixth.length, 2)
+    assert.equal(sixth[1]?.status, 'completed')
+    assert.equal(sixth[1]?.toolCalls, 2)
+
+    appendFileSync(messagesPath, '\n')
+    const seventh = readColdSessionAgentRuns(sessionId, { agentDir: dir })
+    assert.equal(seventh, sixth)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('listBackgroundAgentJobs prioritizes active running runs ahead of 50+ newer completed cold runs', () =>
+  withPhiDir(async (agentDir) => {
+    const phiSessionId = remoteSshKernelSession('kernel-ssh-50-cap')
+    for (let i = 0; i < 55; i += 1) {
+      const minute = String(i % 60).padStart(2, '0')
+      appendSessionEvent(phiSessionId, {
+        type: 'agent_execution_started',
+        toolCallId: `cold-cap-${i}`,
+        agentRunId: `cold-run-${i}`,
+        agentName: 'General',
+        task: `Cold run ${i}`,
+        background: false,
+        createdAt: `2026-12-24T02:${minute}:00.000Z`
+      })
+      appendSessionEvent(phiSessionId, {
+        type: 'agent_execution_completed',
+        toolCallId: `cold-cap-${i}`,
+        agentRunId: `cold-run-${i}`,
+        isError: false,
+        createdAt: `2026-12-24T02:${minute}:30.000Z`
+      })
+    }
+
+    const jobs = await listBackgroundAgentJobs({
+      agentDir,
+      resolveRecoverableJobOrigin: (originSessionId) =>
+        originSessionId === 'kernel-ssh-50-cap'
+          ? { phiSessionId, cwd: '/remote/work/a-7-8' }
+          : undefined,
+      currentRuntimeOriginScope: () => undefined,
+      optionalStringField: (record, key) =>
+        typeof record[key] === 'string' && record[key] ? (record[key] as string) : undefined,
+      listAgentRuns: async () => [
+        {
+          agentSessionId: 'kernel-ssh-50-cap',
+          runId: 'active-old-run',
+          agent: 'Wrapper',
+          task: 'Long-running DIA-NN job started earlier',
+          background: true,
+          state: 'started',
+          startedAt: Date.parse('2026-12-24T00:01:00.000Z')
+        }
+      ]
+    })
+
+    assert.equal(jobs.length, 50)
+    const activeJob = jobs.find((job) => job.agentRunId === 'active-old-run')
+    assert.ok(activeJob, 'expected active running run to survive 50-item cap')
+    assert.equal(activeJob.state, 'running')
+  }))

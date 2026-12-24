@@ -451,10 +451,25 @@ test('listShellJobsForSession output with description and completedAt passes str
 
     const rawJobs = await listShellJobsForSession({
       sessionId,
-      manager: undefined,
+      manager: {
+        getAllJobs: () => [
+          {
+            id: 'async-bash-1',
+            type: 'bash',
+            status: 'completed',
+            startTime: startMs,
+            endTime: startMs + 9_000,
+            label: 'echo done'
+          }
+        ],
+        cancel: () => false
+      },
       isStreaming: false
     })
     const parsed = shellJobsListResultSchema.parse(rawJobs)
+    const managedJob = parsed.find((job) => job.jobId === 'async-bash-1')
+    assert.ok(managedJob, 'expected managed async bash job in kernel-validated result')
+    assert.equal(managedJob.completedAt, startMs + 9_000)
     const failedJob = parsed.find((job) => job.jobId === 'fg:call-schema-1')
     assert.ok(failedJob, 'expected terminal failed fg job in kernel-validated result')
     assert.equal(failedJob.state, 'failed')

@@ -331,13 +331,16 @@ export function useOlderKernelWaitJob(
   return useSyncExternalStore(store.subscribeData, getJob, getJob)
 }
 
-export function useBackgroundJobsData(): BackgroundJobsSnapshot & {
+export function useBackgroundJobsData(
+  options?: { subscribeToTick?: boolean }
+): BackgroundJobsSnapshot & {
   refresh: () => Promise<void>
   clearCompleted: () => void
   setError: (error: string) => void
 } {
   const store = jobsStore()
-  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+  const subscribe = options?.subscribeToTick === false ? store.subscribeData : store.subscribe
+  const snapshot = useSyncExternalStore(subscribe, store.getSnapshot, store.getSnapshot)
   return {
     ...snapshot,
     refresh: store.refresh,

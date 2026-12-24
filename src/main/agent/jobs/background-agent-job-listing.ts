@@ -280,7 +280,18 @@ export async function listBackgroundAgentJobs(
   const cold = listPhiSessions().flatMap((manifest) =>
     coldBackgroundAgentJobsForManifest(manifest, liveIndex, options)
   )
-  return [...live, ...cold]
-    .sort((left, right) => right.startedAt.localeCompare(left.startedAt))
-    .slice(0, 50)
+  const combined = [...live, ...cold].sort((left, right) =>
+    right.startedAt.localeCompare(left.startedAt)
+  )
+  if (combined.length <= 50) return combined
+  // Never evict active runs when >50 historical/cold runs exist; keep newest-first order.
+  const active = combined.filter((job) => job.state === 'queued' || job.state === 'running')
+  if (active.length >= 50) return active.slice(0, 50)
+  const remainingSlots = 50 - active.length
+  const inactive = combined
+    .filter((job) => job.state !== 'queued' && job.state !== 'running')
+    .slice(0, remainingSlots)
+  return [...active, ...inactive].sort((left, right) =>
+    right.startedAt.localeCompare(left.startedAt)
+  )
 }
