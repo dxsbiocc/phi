@@ -3,6 +3,7 @@ import { useUiLanguage } from './lib/i18n'
 import type { FileTreeActions } from './features/file-preview/lib/fileTreeActions'
 import type { FileDownloadState } from './features/file-preview/lib/filePreviewState'
 import {
+  memo,
   Suspense,
   useCallback,
   useEffect,
@@ -393,7 +394,7 @@ export type AppWorkspaceSidebarProps = {
   ) => SessionRuntimeState | null
 }
 
-export default function AppWorkspaceSidebar({
+const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
   isSidebarOpen,
   isSidebarResizing = false,
   translucentHome = false,
@@ -905,4 +906,6 @@ export default function AppWorkspaceSidebar({
       />
     </>
   )
-}
+})
+
+export default AppWorkspaceSidebar

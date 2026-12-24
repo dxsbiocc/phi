@@ -19,6 +19,7 @@ const FULLTEXT_DEBOUNCE_MS = 90
 const INDEX_STATUS_POLL_MS = 500
 
 interface UseSessionSearchDataOptions {
+  open?: boolean
   sessions: SessionSummary[]
   projects: Project[]
   activeProjectId: string | null
@@ -34,6 +35,7 @@ interface UseSessionSearchDataOptions {
 }
 
 export function useSessionSearchData({
+  open = true,
   sessions,
   projects,
   activeProjectId,
@@ -68,6 +70,7 @@ export function useSessionSearchData({
     canOpenWorkspaceFile
 
   const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([])
+  const [hasNativeResult, setHasNativeResult] = useState(false)
   const [fileHits, setFileHits] = useState<WorkspaceFileSearchHit[]>([])
   const [indexStatus, setIndexStatus] = useState<SearchIndexStatus | null>(null)
   const [indexReadyTick, setIndexReadyTick] = useState(0)
@@ -112,7 +115,7 @@ export function useSessionSearchData({
   // Poll indexing progress while background initial indexing is active; refresh query once ready.
   useEffect(() => {
     const getStatus = rendererApi?.getSearchIndexStatus
-    if (!hasNativeSearch || !getStatus || indexStatus?.state !== 'indexing') return
+    if (!open || !hasNativeSearch || !getStatus || indexStatus?.state !== 'indexing') return
     let active = true
     const timer = window.setInterval(() => {
       void getStatus()
@@ -131,12 +134,12 @@ export function useSessionSearchData({
       active = false
       window.clearInterval(timer)
     }
-  }, [hasNativeSearch, indexStatus?.state, rendererApi])
+  }, [hasNativeSearch, indexStatus?.state, open, rendererApi])
 
   // Native main-process SQLite FTS5 + metadata search.
   useEffect(() => {
     const searchSessions = rendererApi?.searchSessions
-    if (!hasNativeSearch || !searchSessions) return
+    if (!open || !hasNativeSearch || !searchSessions) return
     if (mode === 'commands' || mode === 'files') return
     const requestId = ++requestCounterRef.current
     const trimmed = innerQuery.trim()
@@ -152,6 +155,7 @@ export function useSessionSearchData({
           .then((response) => {
             if (requestCounterRef.current !== requestId) return
             setSessionHits(response.hits)
+            setHasNativeResult(true)
             setIndexStatus(response.indexStatus)
             setUnavailableProjects(response.unavailableProjectCount)
           })
@@ -169,6 +173,7 @@ export function useSessionSearchData({
     indexReadyTick,
     innerQuery,
     mode,
+    open,
     projectSessionRefreshSequence,
     rendererApi,
     scope
@@ -207,7 +212,9 @@ export function useSessionSearchData({
 
   const effectiveSessionHits = useMemo<SessionSearchHit[]>(() => {
     if (mode === 'commands' || mode === 'files') return []
-    if (hasNativeSearch) return sessionHits
+    // Before the first native IPC response returns, render the in-memory recent
+    // sessions immediately so the dialog opens at its final height with zero jump.
+    if (hasNativeSearch && hasNativeResult) return sessionHits
     const localResults = buildSessionSearchResults(
       sessions,
       projects,
@@ -229,6 +236,7 @@ export function useSessionSearchData({
     }))
   }, [
     fallbackSnapshot.sessionsByProjectId,
+    hasNativeResult,
     hasNativeSearch,
     innerQuery,
     mode,

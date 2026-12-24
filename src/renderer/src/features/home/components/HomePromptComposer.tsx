@@ -72,20 +72,7 @@ function useHomeComposerResources(
   }, [promptAgents, resources])
 }
 
-function projectRowGlassSx(theme: Theme): Record<string, unknown> {
-  const dark = theme.palette.mode === 'dark'
-  return {
-    display: 'flex',
-    mb: 1,
-    '& .MuiButtonBase-root': {
-      backdropFilter: 'blur(20px) saturate(160%)',
-      bgcolor: alpha(theme.palette.background.paper, dark ? 0.26 : 0.42),
-      borderColor: dark
-        ? alpha(theme.palette.common.white, 0.14)
-        : alpha(theme.palette.common.black, 0.09)
-    }
-  }
-}
+const projectRowSx = { display: 'flex', mb: 1 } as const
 
 function composerFormGlassSx(theme: Theme): Record<string, unknown> {
   const dark = theme.palette.mode === 'dark'
@@ -136,7 +123,7 @@ export const HomePromptComposer = memo(function HomePromptComposer(
       <Box
         data-phi-home-project="true"
         data-phi-home-project-id={selectedProject?.id ?? ''}
-        sx={projectRowGlassSx}
+        sx={projectRowSx}
       >
         <HomeProjectMenu
           projects={props.projects}

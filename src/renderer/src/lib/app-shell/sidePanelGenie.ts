@@ -4,8 +4,9 @@ import { prefersReducedMotion } from '../motionTokens'
 /**
  * macOS Genie Effect (神奇效果) renderer for right-side workspace panels.
  *
- * Uses a transient bounding-box-scoped `<canvas>` overlay (detached & zero-sized
- * when idle to keep 0 bytes of GPU backing store) and adaptive coalesced
+ * Uses a persistent bounding-box-scoped `<canvas>` overlay (hidden via
+ * `display: none` and collapsed to 0x0 when idle to keep 0 bytes of GPU backing
+ * store while avoiding DOM teardown/recreation) and adaptive coalesced
  * device-pixel scanlines along a C∞ cosine S-curve funnel so panels pour
  * smoothly into/out of their top-right toolbar icon with synchronized width &
  * height convergence, zero overlap, and minimal GPU memory & draw calls.

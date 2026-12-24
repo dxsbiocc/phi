@@ -562,7 +562,6 @@ export function useAnimatedList(
     }
     // Only recreate the engine when the observed refs change; resetKey/animation
     // changes are synced incrementally by the effect below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contentRef, viewportRef])
 
   useIsomorphicLayoutEffect(() => {

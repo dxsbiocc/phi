@@ -1,11 +1,20 @@
-import { forwardRef, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import {
+  cloneElement,
+  forwardRef,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactElement
+} from 'react'
+import { Transition } from 'react-transition-group'
 import { formatUserFacingError } from '../../lib/userFacingError'
 import {
   Box,
   Chip,
   Dialog,
   Divider,
-  Grow,
   InputAdornment,
   List,
   Stack,
@@ -38,16 +47,107 @@ import {
 } from './lib/commandRegistry'
 import { readRecentSearchQueries, saveRecentSearchQuery } from './lib/recentSearchQueries'
 
+/**
+ * Animates `opacity` and `translate3d` directly on `.MuiDialog-paper` instead
+ * of `.MuiDialog-container`. In Chromium, setting `opacity < 1` on an ancestor
+ * (`.MuiDialog-container`, as MUI `Fade`/`Grow` do) creates a Backdrop Root
+ * that disables `backdrop-filter` on `.MuiDialog-paper` until the transition
+ * finishes at `opacity: 1`, causing a jarring "transparent -> suddenly blurred"
+ * flash on every open.
+ */
 const SearchDialogTransition = forwardRef(function SearchDialogTransition(
-  props: TransitionProps & { children: ReactElement },
-  ref: React.Ref<unknown>
+  props: TransitionProps & {
+    children: ReactElement<{ ref?: React.Ref<HTMLElement>; style?: CSSProperties }>
+  },
+  ref: React.Ref<HTMLElement>
 ) {
+  const {
+    appear = true,
+    children,
+    in: inProp,
+    mountOnEnter,
+    unmountOnExit,
+    onEnter,
+    onEntered,
+    onEntering,
+    onExit,
+    onExited,
+    onExiting,
+    timeout = { enter: MOTION_POPOVER_ENTER_MS, exit: MOTION_POPOVER_EXIT_MS }
+  } = props
+  const nodeRef = useRef<HTMLElement | null>(null)
+
+  const setMergedRef = (node: HTMLElement | null): void => {
+    nodeRef.current = node
+    if (typeof ref === 'function') {
+      ref(node)
+    } else if (ref && typeof ref === 'object') {
+      ;(ref as React.MutableRefObject<HTMLElement | null>).current = node
+    }
+  }
+
+  const enterMs = typeof timeout === 'number' ? timeout : (timeout.enter ?? MOTION_POPOVER_ENTER_MS)
+  const exitMs = typeof timeout === 'number' ? timeout : (timeout.exit ?? MOTION_POPOVER_EXIT_MS)
+
+  const handleEnter = (isAppearing: boolean): void => {
+    const container = nodeRef.current
+    const paper = container?.querySelector('.MuiDialog-paper') as HTMLElement | null
+    if (paper) {
+      paper.style.transition = 'none'
+      paper.style.opacity = '0'
+      paper.style.transform = 'translate3d(0, -6px, 0)'
+      void paper.offsetHeight
+      paper.style.transition = `opacity ${enterMs}ms ${MOTION_EASE_OUT}, transform ${enterMs}ms ${MOTION_EASE_OUT}`
+      paper.style.opacity = '1'
+      paper.style.transform = 'translate3d(0, 0, 0)'
+    }
+    if (container) onEnter?.(container, isAppearing)
+  }
+
+  const handleExit = (): void => {
+    const container = nodeRef.current
+    const paper = container?.querySelector('.MuiDialog-paper') as HTMLElement | null
+    if (paper) {
+      paper.style.transition = `opacity ${exitMs}ms cubic-bezier(0.4, 0, 1, 1), transform ${exitMs}ms cubic-bezier(0.4, 0, 1, 1)`
+      paper.style.opacity = '0'
+      paper.style.transform = 'translate3d(0, -6px, 0)'
+    }
+    if (container) onExit?.(container)
+  }
+
   return (
-    <Grow
-      ref={ref}
-      {...props}
-      easing={{ enter: MOTION_EASE_OUT, exit: 'cubic-bezier(0.4, 0, 1, 1)' }}
-    />
+    <Transition
+      appear={appear}
+      in={inProp}
+      mountOnEnter={mountOnEnter}
+      unmountOnExit={unmountOnExit}
+      nodeRef={nodeRef}
+      timeout={timeout}
+      onEnter={handleEnter}
+      onEntering={(isAppearing) => {
+        if (nodeRef.current) onEntering?.(nodeRef.current, isAppearing)
+      }}
+      onEntered={(isAppearing) => {
+        if (nodeRef.current) onEntered?.(nodeRef.current, isAppearing)
+      }}
+      onExit={handleExit}
+      onExiting={() => {
+        if (nodeRef.current) onExiting?.(nodeRef.current)
+      }}
+      onExited={() => {
+        if (nodeRef.current) onExited?.(nodeRef.current)
+      }}
+    >
+      {(state) =>
+        cloneElement(children, {
+          ref: setMergedRef,
+          style: {
+            ...children.props.style,
+            visibility: state === 'exited' && !inProp ? 'hidden' : undefined
+          }
+        })
+      }
+    </Transition>
   )
 })
 
@@ -137,12 +237,14 @@ export function SessionSearchPanel({
   const [recentQueries, setRecentQueries] = useState<string[]>(() => readRecentSearchQueries())
   const [openingItem, setOpeningItem] = useState(false)
   const [selectionError, setSelectionError] = useState<string | null>(null)
+  const resultScrollRef = useRef<HTMLDivElement | null>(null)
   const resultListRef = useRef<HTMLUListElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
 
   const { mode, innerQuery } = useMemo(() => parseDomainPrefix(query), [query])
   const { sessionHits, fileHits, indexStatus, hasPendingFallback, hasUnavailableProjects } =
     useSessionSearchData({
+      open,
       sessions,
       projects,
       activeProjectId,
@@ -200,10 +302,28 @@ export function SessionSearchPanel({
         : 0
 
   useEffect(() => {
-    resultListRef.current
-      ?.querySelector('[data-phi-search-selected="true"]')
-      ?.scrollIntoView({ block: 'nearest' })
-  }, [effectiveSelectedIndex, unifiedRows])
+    if (!open) return
+    const rafId = window.requestAnimationFrame(() => {
+      inputRef.current?.focus({ preventScroll: true })
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [open])
+
+  useEffect(() => {
+    if (!open || selectedIndex < 0) return
+    const container = resultScrollRef.current
+    const selectedEl = resultListRef.current?.querySelector(
+      '[data-phi-search-selected="true"]'
+    ) as HTMLElement | null
+    if (!container || !selectedEl) return
+    const itemTop = selectedEl.offsetTop
+    const itemBottom = itemTop + selectedEl.offsetHeight
+    if (itemTop < container.scrollTop) {
+      container.scrollTop = itemTop
+    } else if (itemBottom > container.scrollTop + container.clientHeight) {
+      container.scrollTop = itemBottom - container.clientHeight
+    }
+  }, [effectiveSelectedIndex, open, selectedIndex, unifiedRows])
 
   const activateRow = async (row: UnifiedSearchRow): Promise<void> => {
     if (openingItem) return
@@ -252,6 +372,7 @@ export function SessionSearchPanel({
     <Dialog
       open={open}
       onClose={onClose}
+      disableScrollLock
       aria-label={navigationCopy.findConversations}
       fullWidth
       maxWidth="sm"
@@ -260,7 +381,7 @@ export function SessionSearchPanel({
       slotProps={{
         transition: {
           onEntered: () => {
-            inputRef.current?.focus()
+            inputRef.current?.focus({ preventScroll: true })
           },
           onExited: () => {
             setQuery('')
@@ -275,9 +396,7 @@ export function SessionSearchPanel({
           translucent
             ? {
                 backgroundColor:
-                  theme.palette.mode === 'dark' ? 'rgba(4, 8, 22, 0.28)' : 'rgba(15, 23, 42, 0.12)',
-                backdropFilter: 'blur(6px)',
-                WebkitBackdropFilter: 'blur(6px)'
+                  theme.palette.mode === 'dark' ? 'rgba(4, 8, 22, 0.30)' : 'rgba(15, 23, 42, 0.12)'
               }
             : {},
         '& .MuiDialog-container': { alignItems: 'flex-start' },
@@ -288,7 +407,6 @@ export function SessionSearchPanel({
             mx: 2,
             borderRadius: 3,
             overflow: 'hidden',
-            transformOrigin: 'top center !important',
             ...(translucent
               ? {
                   backgroundImage: 'none',
@@ -311,7 +429,6 @@ export function SessionSearchPanel({
       <Box sx={{ px: 2.25, pt: 2, pb: 1.25 }}>
         <TextField
           inputRef={inputRef}
-          autoFocus
           fullWidth
           variant="standard"
           placeholder={navigationCopy.searchAllPlaceholder}
@@ -391,7 +508,16 @@ export function SessionSearchPanel({
             : undefined
         }
       />
-      <Box sx={{ px: 1, py: 1, maxHeight: 'min(60vh, 520px)', overflowY: 'auto' }}>
+      <Box
+        ref={resultScrollRef}
+        sx={{
+          position: 'relative',
+          px: 1,
+          py: 1,
+          maxHeight: 'min(60vh, 520px)',
+          overflowY: 'auto'
+        }}
+      >
         {!query.trim() && recentQueries.length > 0 && (
           <Box sx={{ px: 1.5, pb: 1 }}>
             <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>

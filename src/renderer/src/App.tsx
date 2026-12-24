@@ -4919,51 +4919,165 @@ function App(): React.JSX.Element {
     !showOnboarding &&
     !isNewProjectDialogOpen
 
-  const renderWorkspaceSidePanelSlot = (
-    mode: WorkspaceSidePanelMode,
-    slotContext: { headerActions: React.ReactNode }
-  ): React.JSX.Element => {
-    if (mode === 'jobs') {
+  const handleOpenSessionFromJobs = useCallback(
+    (path: string): void => {
+      void onOpenSessionFromSidebar(path)
+    },
+    [onOpenSessionFromSidebar]
+  )
+
+  const renderWorkspaceSidePanelSlot = useCallback(
+    (
+      mode: WorkspaceSidePanelMode,
+      slotContext: { headerActions: React.ReactNode }
+    ): React.JSX.Element => {
+      if (mode === 'jobs') {
+        return (
+          <PreloadedBackgroundJobsPanel
+            currentSessionPath={activeSessionPath}
+            onOpenSession={handleOpenSessionFromJobs}
+            onOpenAgentJobSession={onOpenAgentJobSession}
+            onOpenWrapper={onOpenWrapperRunFromJobs}
+            requestedConnectorJobId={requestedConnectorJobId}
+            onRequestedConnectorJobHandled={consumeConnectorJob}
+            requestedJobKey={requestedBackgroundJobKey}
+            onRequestedJobHandled={consumeBackgroundJob}
+            onOpenSetupAgent={onOpenConnectorSetupAgent}
+            onOpenSetupTerminal={onOpenConnectorSetupTerminal}
+          />
+        )
+      }
+      if (mode === 'messages') {
+        return <PreloadedMessagesPanel />
+      }
+      if (mode === 'browser') {
+        return (
+          <PreloadedBrowserPanel
+            bridge={rendererApi.browser}
+            activePhiSessionId={activeBrowserSessionId}
+            activeSessionGeneration={activeBrowserSessionGeneration}
+            headerActions={slotContext.headerActions}
+            visible={browserSlotInteractiveVisible}
+          />
+        )
+      }
       return (
-        <PreloadedBackgroundJobsPanel
-          currentSessionPath={activeSessionPath}
-          onOpenSession={(path) => void onOpenSessionFromSidebar(path)}
-          onOpenAgentJobSession={onOpenAgentJobSession}
-          onOpenWrapper={onOpenWrapperRunFromJobs}
-          requestedConnectorJobId={requestedConnectorJobId}
-          onRequestedConnectorJobHandled={consumeConnectorJob}
-          requestedJobKey={requestedBackgroundJobKey}
-          onRequestedJobHandled={consumeBackgroundJob}
-          onOpenSetupAgent={onOpenConnectorSetupAgent}
-          onOpenSetupTerminal={onOpenConnectorSetupTerminal}
-        />
-      )
-    }
-    if (mode === 'messages') {
-      return <PreloadedMessagesPanel />
-    }
-    if (mode === 'browser') {
-      return (
-        <PreloadedBrowserPanel
-          bridge={rendererApi.browser}
-          activePhiSessionId={activeBrowserSessionId}
-          activeSessionGeneration={activeBrowserSessionGeneration}
+        <PreloadedTerminalPanel
+          bridge={rendererApi.terminal}
+          projects={projects}
           headerActions={slotContext.headerActions}
-          visible={browserSlotInteractiveVisible}
+          translucent={homeImmersiveChrome}
+          requestedInput={requestedTerminalInput}
+          onRequestedInputHandled={consumeTerminalInput}
         />
       )
-    }
-    return (
-      <PreloadedTerminalPanel
-        bridge={rendererApi.terminal}
-        projects={projects}
-        headerActions={slotContext.headerActions}
-        translucent={homeImmersiveChrome}
-        requestedInput={requestedTerminalInput}
-        onRequestedInputHandled={consumeTerminalInput}
-      />
-    )
-  }
+    },
+    [
+      activeBrowserSessionGeneration,
+      activeBrowserSessionId,
+      activeSessionPath,
+      browserSlotInteractiveVisible,
+      consumeBackgroundJob,
+      consumeConnectorJob,
+      consumeTerminalInput,
+      handleOpenSessionFromJobs,
+      homeImmersiveChrome,
+      onOpenAgentJobSession,
+      onOpenConnectorSetupAgent,
+      onOpenConnectorSetupTerminal,
+      onOpenWrapperRunFromJobs,
+      projects,
+      rendererApi.browser,
+      rendererApi.terminal,
+      requestedBackgroundJobKey,
+      requestedConnectorJobId,
+      requestedTerminalInput
+    ]
+  )
+
+  const handleToggleSidebar = useCallback((): void => {
+    setIsSidebarOpen((value) => !value)
+  }, [])
+  const handleOpenSessionSearch = useCallback((): void => {
+    setSessionSearchOpenWithBrowserGate(true)
+  }, [setSessionSearchOpenWithBrowserGate])
+  const handleCloseSessionSearch = useCallback((): void => {
+    setSessionSearchOpenWithBrowserGate(false)
+  }, [setSessionSearchOpenWithBrowserGate])
+  const handleCloseWindow = useCallback((): void => {
+    void rendererApi.closeWindow()
+  }, [rendererApi])
+  const handleMinimizeWindow = useCallback((): void => {
+    void rendererApi.minimizeWindow()
+  }, [rendererApi])
+  const handleToggleFullscreen = useCallback((): void => {
+    void rendererApi.toggleWindowFullscreen()
+  }, [rendererApi])
+  const handleOpenBackgroundJob = useCallback(
+    (key: string): void => {
+      requestBackgroundJob(key)
+      onOpenBackgroundJobs()
+    },
+    [onOpenBackgroundJobs, requestBackgroundJob]
+  )
+  const handleRefreshBackgroundJobs = useCallback((): void => {
+    void refreshBackgroundJobs()
+  }, [refreshBackgroundJobs])
+  const handlePersonaMarkdownChange = useCallback((next: string): void => {
+    setPersonaMarkdownState(next)
+    setNeedsPersonaSetup(false)
+  }, [])
+  const handleOpenDefaultSettings = useCallback((): void => {
+    openSettings()
+  }, [openSettings])
+  const handleRefreshRuntime = useCallback((): void => {
+    void refreshAnalysisJupyterRuntimeStatus()
+    void refreshRunningJupyterRuntimes()
+  }, [refreshAnalysisJupyterRuntimeStatus, refreshRunningJupyterRuntimes])
+  const handleStartRuntime = useCallback(
+    (...args: Parameters<typeof onStartAnalysisJupyter>): void => {
+      void onStartAnalysisJupyter(...args).then(async () => {
+        await refreshAnalysisJupyterRuntimeStatus()
+        await refreshRunningJupyterRuntimes()
+      })
+    },
+    [onStartAnalysisJupyter, refreshAnalysisJupyterRuntimeStatus, refreshRunningJupyterRuntimes]
+  )
+  const handleStopRuntime = useCallback(
+    (...args: Parameters<typeof onStopAnalysisJupyter>): void => {
+      void onStopAnalysisJupyter(...args).then(async () => {
+        await refreshAnalysisJupyterRuntimeStatus()
+        await refreshRunningJupyterRuntimes()
+      })
+    },
+    [onStopAnalysisJupyter, refreshAnalysisJupyterRuntimeStatus, refreshRunningJupyterRuntimes]
+  )
+  const handleStopRuntimeNotebookKernel = useCallback(
+    (notebookPath: string): void => {
+      void onStopRuntimeNotebookSession(notebookPath)
+    },
+    [onStopRuntimeNotebookSession]
+  )
+  const handleOpenPhiPluginCatalog = useCallback((): void => {
+    openLocalTrustedOverlay('phi-plugin-catalog', () => setIsPhiPluginCatalogOpen(true))
+  }, [openLocalTrustedOverlay])
+  const handleOpenSkillCatalog = useCallback((): void => {
+    openLocalTrustedOverlay('skill-catalog', () => setIsSkillCatalogOpen(true))
+  }, [openLocalTrustedOverlay])
+  const handleDropRemotePaths = useCallback(
+    (...args: Parameters<typeof onDropRemoteProjectFiles>): void => {
+      void onDropRemoteProjectFiles(...args)
+    },
+    [onDropRemoteProjectFiles]
+  )
+  const autoCompactionTarget = useMemo(
+    () => ({
+      sessionPath: activeSessionPath,
+      phiSessionId: activePhiSessionId ?? null,
+      sessionGeneration: activeSessionGeneration
+    }),
+    [activePhiSessionId, activeSessionGeneration, activeSessionPath]
+  )
 
   const workspaceTitlebarTrailing = useMemo(
     () =>
@@ -5032,7 +5146,11 @@ function App(): React.JSX.Element {
             left: 0,
             top: 0,
             bottom: 0,
-            width: isSidebarOpen ? activityBarWidth + sidebarWidth : activityBarWidth,
+            width: activityBarWidth + sidebarWidth,
+            transform: isSidebarOpen
+              ? 'translate3d(0, 0, 0)'
+              : `translate3d(${-sidebarWidth}px, 0, 0)`,
+            willChange: 'transform',
             opacity: homeImmersiveChrome ? 0 : 1,
             backgroundColor: (muiTheme) =>
               muiTheme.palette.mode === 'dark' ? muiTheme.palette.background.default : '#FFFFFF',
@@ -5041,7 +5159,7 @@ function App(): React.JSX.Element {
             transition:
               isSidebarResizing || homeImmersiveChrome
                 ? 'none'
-                : `width ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, opacity 220ms ease`,
+                : `transform ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, opacity 220ms ease`,
             '@media (prefers-reduced-motion: reduce)': {
               transition: 'none'
             }
@@ -5065,7 +5183,7 @@ function App(): React.JSX.Element {
           remoteHostAlias={activeProject?.remoteHostAlias}
           remoteConnection={activeRemoteConnection}
           onRetryRemoteConnection={onRetryRemoteConnection}
-          onOpenRemoteSettings={() => openSettings('remote')}
+          onOpenRemoteSettings={handleOpenRemoteSettings}
           onShowConversationList={onShowConversationListInSidebar}
           onRestoreConversationToMain={onRestoreConversationToMain}
           activeWorkspacePath={activeWorkspaceSidePanelPath}
@@ -5075,9 +5193,7 @@ function App(): React.JSX.Element {
             activeProjectLocation?.kind === 'ssh' ? onSelectRemoteUploadDirectory : undefined
           }
           onDropLocalPaths={
-            activeProjectLocation?.kind === 'ssh'
-              ? (paths, destinationPath) => void onDropRemoteProjectFiles(paths, destinationPath)
-              : undefined
+            activeProjectLocation?.kind === 'ssh' ? handleDropRemotePaths : undefined
           }
           onListWorkspaceDirectory={onListPreviewDirectory}
           workspaceFileActions={workspaceFileActions}
@@ -5090,36 +5206,19 @@ function App(): React.JSX.Element {
           isRuntimeLoading={isLoadingAnalysisJupyterRuntime || isStartingAnalysisJupyter}
           runtimeClosingNotebookPath={closingRuntimeNotebookPath}
           onOpenRuntimeNotebook={onOpenNotebookWorkspaceFile}
-          onRefreshRuntime={() => {
-            void refreshAnalysisJupyterRuntimeStatus()
-            void refreshRunningJupyterRuntimes()
-          }}
-          onStartRuntime={(cwd) => {
-            void onStartAnalysisJupyter(cwd).then(async () => {
-              await refreshAnalysisJupyterRuntimeStatus()
-              await refreshRunningJupyterRuntimes()
-            })
-          }}
+          onRefreshRuntime={handleRefreshRuntime}
+          onStartRuntime={handleStartRuntime}
           onOpenRuntimeStartLog={onOpenJupyterStartLog}
           runtimeStartLogCwds={runtimeStartLogCwds}
-          onStopRuntime={(cwd, options) => {
-            void onStopAnalysisJupyter(cwd, options).then(async () => {
-              await refreshAnalysisJupyterRuntimeStatus()
-              await refreshRunningJupyterRuntimes()
-            })
-          }}
-          onStopRuntimeNotebookKernel={(notebookPath) => {
-            void onStopRuntimeNotebookSession(notebookPath)
-          }}
+          onStopRuntime={handleStopRuntime}
+          onStopRuntimeNotebookKernel={handleStopRuntimeNotebookKernel}
           phiPlugins={phiPluginsState.plugins}
           activePhiPluginId={activePhiPluginId}
           isLoadingPhiPlugins={phiPluginsState.loading}
           busyPhiPluginIds={phiPluginsState.busyPluginIds}
           onSetPhiPluginEnabled={phiPluginsState.setEnabled}
           onOpenPhiPlugin={onOpenPhiPluginTab}
-          onOpenPhiPluginCatalog={() =>
-            openLocalTrustedOverlay('phi-plugin-catalog', () => setIsPhiPluginCatalogOpen(true))
-          }
+          onOpenPhiPluginCatalog={handleOpenPhiPluginCatalog}
           isPhiPluginCatalogOpen={isPhiPluginCatalogOpen}
           skills={skills}
           activeSkillId={activeSkillId}
@@ -5127,9 +5226,7 @@ function App(): React.JSX.Element {
           busySkillId={busySkillId}
           onSetSkillEnabled={onSetSidebarSkillEnabled}
           onOpenSkill={onOpenSkillTab}
-          onOpenSkillCatalog={() =>
-            openLocalTrustedOverlay('skill-catalog', () => setIsSkillCatalogOpen(true))
-          }
+          onOpenSkillCatalog={handleOpenSkillCatalog}
           mcpServers={mcpServers}
           activeMcpServerId={activeMcpServerId}
           onOpenMcpServer={onOpenMcpServerTab}
@@ -5342,7 +5439,7 @@ function App(): React.JSX.Element {
                   translucentHome={homeImmersiveChrome}
                   onCloseSlot={onCloseWorkspaceSidePanelSlot}
                   onClearJobs={clearCompletedBackgroundJobs}
-                  onRefreshJobs={() => void refreshBackgroundJobs()}
+                  onRefreshJobs={handleRefreshBackgroundJobs}
                   onToggleMaximized={toggleWorkspaceSidePanelMaximized}
                   renderSlot={renderWorkspaceSidePanelSlot}
                 />
@@ -5355,11 +5452,11 @@ function App(): React.JSX.Element {
           isMac={isMac}
           chromeLayout={chromeLayout}
           isSidebarOpen={isSidebarOpen}
-          onToggleSidebar={() => setIsSidebarOpen((value) => !value)}
-          onOpenSessionSearch={() => setSessionSearchOpenWithBrowserGate(true)}
-          onCloseWindow={() => void rendererApi.closeWindow()}
-          onMinimizeWindow={() => void rendererApi.minimizeWindow()}
-          onToggleFullscreen={() => void rendererApi.toggleWindowFullscreen()}
+          onToggleSidebar={handleToggleSidebar}
+          onOpenSessionSearch={handleOpenSessionSearch}
+          onCloseWindow={handleCloseWindow}
+          onMinimizeWindow={handleMinimizeWindow}
+          onToggleFullscreen={handleToggleFullscreen}
           activePanels={workspaceSidePanelSlots}
           sidePanelWidth={
             workspaceSidePanelSlots.length > 0 && workspaceSidePanelState.maximized !== null
@@ -5370,21 +5467,15 @@ function App(): React.JSX.Element {
           sidePanelResizing={isWorkspaceSidePanelResizing}
           onRefreshSidePanel={onRefreshWorkspaceSidePanel}
           onTogglePanel={onToggleWorkspaceSidePanel}
-          onOpenBackgroundJob={(key) => {
-            requestBackgroundJob(key)
-            onOpenBackgroundJobs()
-          }}
+          onOpenBackgroundJob={handleOpenBackgroundJob}
         />
 
         {sessionSearchMounted && (
           <Suspense fallback={null}>
             <SessionSearchPanel
-              key={JSON.stringify(
-                projects.map((project) => [project.id, project.name, project.workingDirectory])
-              )}
               open={isSessionSearchOpen}
               translucent={homeImmersiveChrome}
-              onClose={() => setSessionSearchOpenWithBrowserGate(false)}
+              onClose={handleCloseSessionSearch}
               sessions={sessions}
               projects={projects}
               activeProjectId={activeProjectId}
@@ -5393,7 +5484,7 @@ function App(): React.JSX.Element {
               onSelectSession={onOpenSessionFromSidebar}
               onOpenWorkspaceFile={onOpenWorkspaceFileFromSidebar}
               onNewConversation={onNewChatFromSidebar}
-              onOpenSettings={() => openSettings()}
+              onOpenSettings={handleOpenDefaultSettings}
             />
           </Suspense>
         )}
@@ -5408,10 +5499,7 @@ function App(): React.JSX.Element {
           providerHints={providerHints}
           personaMarkdown={personaMarkdown}
           onSavePersonaMarkdown={onSavePersonaMarkdown}
-          onPersonaMarkdownChange={(next) => {
-            setPersonaMarkdownState(next)
-            setNeedsPersonaSetup(false)
-          }}
+          onPersonaMarkdownChange={handlePersonaMarkdownChange}
           refreshAuthStatuses={refreshAuthStatuses}
           openProviderDialog={openProviderDialog}
           logoutProvider={logoutProvider}
@@ -5444,11 +5532,7 @@ function App(): React.JSX.Element {
           isSavingAppSettings={isSavingAppSettings}
           onUpdateAppSettings={onUpdateAppSettings}
           onPickNoProjectTaskFolder={onPickNoProjectTaskFolder}
-          autoCompactionTarget={{
-            sessionPath: activeSessionPath,
-            phiSessionId: activePhiSessionId ?? null,
-            sessionGeneration: activeSessionGeneration
-          }}
+          autoCompactionTarget={autoCompactionTarget}
           autoCompactionDisabled={
             currentSessionIsBusy || currentSessionIsCompacting || isSessionChanging
           }

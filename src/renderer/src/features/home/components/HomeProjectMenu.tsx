@@ -21,18 +21,27 @@ import {
 } from '../../../lib/motionTokens'
 import type { Project } from '../../../types'
 
-const projectChipSx = {
-  minHeight: 36,
-  px: 1.25,
-  color: 'text.secondary',
-  textTransform: 'none',
-  bgcolor: 'background.paper',
-  border: 1,
-  borderColor: 'divider',
-  borderRadius: 999,
-  boxShadow: 1,
-  '&:hover': { bgcolor: 'action.hover' }
-} as const
+const projectChipSx = (theme: Theme): Record<string, unknown> => {
+  const dark = theme.palette.mode === 'dark'
+  return {
+    minHeight: 36,
+    px: 1.25,
+    color: 'text.secondary',
+    textTransform: 'none',
+    backdropFilter: 'blur(20px) saturate(160%)',
+    WebkitBackdropFilter: 'blur(20px) saturate(160%)',
+    bgcolor: alpha(theme.palette.background.paper, dark ? 0.26 : 0.42),
+    border: 1,
+    borderColor: dark
+      ? alpha(theme.palette.common.white, 0.14)
+      : alpha(theme.palette.common.black, 0.09),
+    borderRadius: 999,
+    boxShadow: 1,
+    '&:hover': {
+      bgcolor: alpha(theme.palette.background.paper, dark ? 0.36 : 0.56)
+    }
+  }
+}
 
 const menuLabelSlot = {
   primary: {

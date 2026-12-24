@@ -85,20 +85,25 @@ function useTrailingChromeReserve(overlayWidth: number): RefObject<HTMLDivElemen
     const controls = controlsRef.current
     const windowLayout = controls?.parentElement
     if (!controls || !windowLayout) return
+    // Scope the CSS custom property to `<main>` (the only consumer of
+    // TITLEBAR_TRAILING_SPACE) so overlay toggles never invalidate styles across
+    // the entire 100vw x 100vh root flex container.
+    const target = (windowLayout.querySelector('main') as HTMLElement | null) ?? windowLayout
+    let lastValue = ''
     // Docked panels already narrow the workspace column. Floating panels cover it.
     const reserveSpace = (): void => {
       const width = controls.getBoundingClientRect().width
-      windowLayout.style.setProperty(
-        TITLEBAR_TRAILING_SPACE,
-        `calc(${width + overlayWidth}px + ${titlebarChromeHorizontalInset} + 8px)`
-      )
+      const nextValue = `calc(${width + overlayWidth}px + ${titlebarChromeHorizontalInset} + 8px)`
+      if (nextValue === lastValue) return
+      lastValue = nextValue
+      target.style.setProperty(TITLEBAR_TRAILING_SPACE, nextValue)
     }
     reserveSpace()
     const observer = new ResizeObserver(reserveSpace)
     observer.observe(controls)
     return () => {
       observer.disconnect()
-      windowLayout.style.removeProperty(TITLEBAR_TRAILING_SPACE)
+      target.style.removeProperty(TITLEBAR_TRAILING_SPACE)
     }
   }, [overlayWidth])
   return controlsRef

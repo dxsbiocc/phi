@@ -6,7 +6,7 @@ import { formatUserFacingError } from '../../lib/userFacingError'
 import { AnimatedList, AnimatedListItem } from './components/AnimatedList'
 import { Box, Tooltip, Typography } from '@mui/material'
 import { alpha, type Theme } from '@mui/material/styles'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { PhiIcons } from '../../icons'
 import { workspacePanelText } from '../../layout'
@@ -290,9 +290,8 @@ export function BackgroundJobsPanel({
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set())
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [expandedOverrides, setExpandedOverrides] = useState<
-    Partial<Record<BackgroundJobCategoryId, boolean>>
+    Partial<Record<BackgroundJobCategoryId, { expanded: boolean; defaultAtOverride: boolean }>>
   >({})
-  const prevDefaultExpandedRef = useRef<Partial<Record<BackgroundJobCategoryId, boolean>>>({})
   const all = useMemo(() => [...jobs.active, ...jobs.recent], [jobs.active, jobs.recent])
   const display = useMemo<BackgroundJobDisplayItem[]>(
     () =>
@@ -313,55 +312,22 @@ export function BackgroundJobsPanel({
     [display, appUpdateDownloadState.stage]
   )
 
-  // Clear stale manual overrides when a category disappears or transitions from idle to needing
-  // attention (e.g. a new running/failed job or ready app update enters a previously collapsed group).
-  useEffect(() => {
-    const prevDefaults = prevDefaultExpandedRef.current
-    const activeIds = new Set(sections.map((section) => section.id))
-    const nextDefaults: Partial<Record<BackgroundJobCategoryId, boolean>> = {}
-    const idsToClear = new Set<BackgroundJobCategoryId>()
-
-    for (const section of sections) {
-      nextDefaults[section.id] = section.defaultExpanded
-      if (section.defaultExpanded && prevDefaults[section.id] === false) {
-        idsToClear.add(section.id)
-      }
-    }
-    prevDefaultExpandedRef.current = nextDefaults
-
-    const timer = window.setTimeout(() => {
-      setExpandedOverrides((current) => {
-        let changed = false
-        const next = { ...current }
-        for (const key of Object.keys(next) as BackgroundJobCategoryId[]) {
-          if (!activeIds.has(key) || idsToClear.has(key)) {
-            delete next[key]
-            changed = true
-          }
-        }
-        return changed ? next : current
-      })
-    }, 0)
-    return () => window.clearTimeout(timer)
-  }, [sections])
   const selected = resolveSelectedBackgroundJob(selectedKey, all, data.notebookAiJobs)
-
-  useEffect(() => {
-    if (!loaded || !selectedKey || selected) return
-    const timer = window.setTimeout(() => setSelectedKey(null), 0)
-    return () => window.clearTimeout(timer)
-  }, [loaded, selected, selectedKey])
 
   useEffect(() => {
     if (!requestedConnectorJobId || !loaded) return
     const exists = [...jobs.active, ...jobs.recent].some(
       (item) => item.key === `connector:${requestedConnectorJobId}`
     )
-    const timer = window.setTimeout(() => {
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled) return
       if (exists) setSelectedKey(`connector:${requestedConnectorJobId}`)
       onRequestedConnectorJobHandled?.(requestedConnectorJobId)
-    }, 0)
-    return () => window.clearTimeout(timer)
+    })
+    return () => {
+      cancelled = true
+    }
   }, [jobs.active, jobs.recent, loaded, onRequestedConnectorJobHandled, requestedConnectorJobId])
 
   useEffect(() => {
@@ -375,24 +341,37 @@ export function BackgroundJobsPanel({
           return right.timestamp.localeCompare(left.timestamp)
         })
       const target = matching[0]
-      const timer = window.setTimeout(() => {
+      const workflowsDefaultExpanded =
+        sections.find((section) => section.id === 'workflows')?.defaultExpanded ?? false
+      let cancelled = false
+      queueMicrotask(() => {
+        if (cancelled) return
         if (target) {
-          setExpandedOverrides((current) => ({ ...current, workflows: true }))
+          setExpandedOverrides((current) => ({
+            ...current,
+            workflows: { expanded: true, defaultAtOverride: workflowsDefaultExpanded }
+          }))
           setSelectedKey(target.key)
         }
         onRequestedJobHandled?.(requestedJobKey)
-      }, 0)
-      return () => window.clearTimeout(timer)
+      })
+      return () => {
+        cancelled = true
+      }
     }
     const key = resolveRequestedBackgroundJobKey(requestedJobKey, data, jobs.recent)
     if (!key) return
     const resolved = resolveSelectedBackgroundJob(key, all, data.notebookAiJobs)
-    const timer = window.setTimeout(() => {
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled) return
       if (resolved) setSelectedKey(key)
       onRequestedJobHandled?.(requestedJobKey)
-    }, 0)
-    return () => window.clearTimeout(timer)
-  }, [all, data, jobs.recent, loaded, onRequestedJobHandled, requestedJobKey])
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [all, data, jobs.recent, loaded, onRequestedJobHandled, requestedJobKey, sections])
 
   const run = async (
     item: UnifiedBackgroundJob,
@@ -561,7 +540,14 @@ export function BackgroundJobsPanel({
           {loaded && sections.length > 0 && (
             <Box sx={{ minWidth: 0, display: 'flex', flexDirection: 'column' }}>
               {sections.map((section, index) => {
-                const expanded = expandedOverrides[section.id] ?? section.defaultExpanded
+                const override = expandedOverrides[section.id]
+                // Ignore stale manual overrides once a category transitions from idle
+                // (`defaultExpanded === false`) to needing attention (`defaultExpanded === true`).
+                const activeOverride =
+                  override && !(override.defaultAtOverride === false && section.defaultExpanded)
+                    ? override.expanded
+                    : undefined
+                const expanded = activeOverride ?? section.defaultExpanded
                 return (
                   <BackgroundJobGroup
                     key={section.id}
@@ -575,14 +561,26 @@ export function BackgroundJobsPanel({
                     summary={<CategorySummaryBadges section={section} />}
                     onToggle={() =>
                       setExpandedOverrides((current) => {
-                        const nextExpanded = !(current[section.id] ?? section.defaultExpanded)
+                        const currentOverride = current[section.id]
+                        const currentExpanded =
+                          currentOverride &&
+                          !(currentOverride.defaultAtOverride === false && section.defaultExpanded)
+                            ? currentOverride.expanded
+                            : section.defaultExpanded
+                        const nextExpanded = !currentExpanded
                         if (nextExpanded === section.defaultExpanded) {
                           if (!(section.id in current)) return current
                           const next = { ...current }
                           delete next[section.id]
                           return next
                         }
-                        return { ...current, [section.id]: nextExpanded }
+                        return {
+                          ...current,
+                          [section.id]: {
+                            expanded: nextExpanded,
+                            defaultAtOverride: section.defaultExpanded
+                          }
+                        }
                       })
                     }
                   >

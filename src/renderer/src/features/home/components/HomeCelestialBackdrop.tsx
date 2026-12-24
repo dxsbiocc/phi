@@ -73,6 +73,49 @@ const NightStarfieldCanvas = memo(function NightStarfieldCanvas({
         ctx.arc(cx, cy, r, 0, Math.PI * 2)
         ctx.fill()
       }
+      if (darkTheme) {
+        for (let i = 0; i < NIGHT_SKY_PLANETS.length; i += 1) {
+          const pl = NIGHT_SKY_PLANETS[i]
+          const alpha = prefersReducedMotion
+            ? 0.9
+            : 0.45 +
+              0.55 * (0.5 + 0.5 * Math.sin(((tSec + pl.delaySec) / pl.durationSec) * Math.PI * 2))
+          const r = pl.sizePx * 0.5
+          const cx = (pl.leftPct / 100) * width + r
+          const cy = (pl.topPct / 100) * height + r
+
+          ctx.globalAlpha = alpha
+          const haloRadius = pl.sizePx * 2.2
+          const haloGrad = ctx.createRadialGradient(cx, cy, r * 0.4, cx, cy, haloRadius)
+          haloGrad.addColorStop(0, pl.color)
+          haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)')
+          ctx.fillStyle = haloGrad
+          ctx.beginPath()
+          ctx.arc(cx, cy, haloRadius, 0, Math.PI * 2)
+          ctx.fill()
+
+          const bodyGrad = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.36, r * 0.1, cx, cy, r)
+          bodyGrad.addColorStop(0, '#ffffff')
+          bodyGrad.addColorStop(0.55, pl.color)
+          bodyGrad.addColorStop(1, 'rgba(0, 0, 0, 0.25)')
+          ctx.fillStyle = bodyGrad
+          ctx.beginPath()
+          ctx.arc(cx, cy, r, 0, Math.PI * 2)
+          ctx.fill()
+
+          if (pl.ringed) {
+            ctx.save()
+            ctx.translate(cx, cy)
+            ctx.rotate((-18 * Math.PI) / 180)
+            ctx.strokeStyle = 'rgba(255, 225, 180, 0.78)'
+            ctx.lineWidth = 1.3
+            ctx.beginPath()
+            ctx.ellipse(0, 0, pl.sizePx * 1.375, pl.sizePx * 0.36, 0, 0, Math.PI * 2)
+            ctx.stroke()
+            ctx.restore()
+          }
+        }
+      }
       ctx.globalAlpha = 1
     }
 
@@ -131,9 +174,9 @@ const NightStarfieldCanvas = memo(function NightStarfieldCanvas({
 })
 
 /**
- * Memoized single-canvas 154-star field + 9 planet nodes isolated from `starOpacity`
- * changes so dawn/dusk fade ticks never re-reconcile children and night mode avoids
- * 154 concurrent CSS animations behind blurred glass panels.
+ * Memoized single-canvas 154-star + 9-planet field isolated from `starOpacity`
+ * changes so dawn/dusk fade ticks never re-reconcile children and night mode
+ * avoids 60fps CSS animations behind blurred glass panels.
  */
 const NightStarfieldNodes = memo(function NightStarfieldNodes({
   darkTheme,
@@ -142,46 +185,7 @@ const NightStarfieldNodes = memo(function NightStarfieldNodes({
   darkTheme: boolean
   prefersReducedMotion: boolean
 }): React.JSX.Element {
-  return (
-    <>
-      <NightStarfieldCanvas darkTheme={darkTheme} prefersReducedMotion={prefersReducedMotion} />
-      {darkTheme
-        ? NIGHT_SKY_PLANETS.map((pl, idx) => (
-            <span
-              key={`pl-${idx}`}
-              style={{
-                position: 'absolute',
-                left: `${pl.leftPct}%`,
-                top: `${pl.topPct}%`,
-                width: `${pl.sizePx}px`,
-                height: `${pl.sizePx}px`,
-                borderRadius: '50%',
-                background: `radial-gradient(circle at 35% 32%, #ffffff, ${pl.color} 55%, rgba(0, 0, 0, 0.25))`,
-                boxShadow: `0 0 ${Math.round(pl.sizePx * 2.2)}px ${pl.color}`,
-                animation: prefersReducedMotion
-                  ? undefined
-                  : `phiHomeTwinkle ${pl.durationSec}s ease-in-out ${pl.delaySec}s infinite`
-              }}
-            >
-              {pl.ringed ? (
-                <span
-                  style={{
-                    position: 'absolute',
-                    left: '50%',
-                    top: '50%',
-                    width: `${pl.sizePx * 2.75}px`,
-                    height: `${pl.sizePx * 0.72}px`,
-                    transform: 'translate(-50%, -50%) rotate(-18deg)',
-                    border: '1.3px solid rgba(255, 225, 180, 0.78)',
-                    borderRadius: '50%'
-                  }}
-                />
-              ) : null}
-            </span>
-          ))
-        : null}
-    </>
-  )
+  return <NightStarfieldCanvas darkTheme={darkTheme} prefersReducedMotion={prefersReducedMotion} />
 })
 
 /**
