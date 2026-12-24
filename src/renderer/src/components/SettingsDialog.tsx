@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { settingsUi } from '../features/settings/lib/settingsUi'
 import { useUiLanguage } from '../lib/i18n'
 import {
@@ -487,7 +488,7 @@ type SettingsDialogProps = {
   onCategoryChange: (category: SettingsCategory) => void
 }
 
-function SettingsDialog({
+const SettingsDialog = memo(function SettingsDialog({
   open,
   onClose,
   providers,
@@ -733,6 +734,6 @@ function SettingsDialog({
       </Box>
     </Dialog>
   )
-}
+})
 
 export default SettingsDialog

@@ -15,7 +15,7 @@ import { captureSessionRuntimeSnapshot, useSessionStore } from '../../stores/ses
  * list must still surface its error. They live together because they are the
  * only two things that run once on mount and seed the shell.
  */
-export type AppBootstrapDeps = {
+type AppBootstrapDeps = {
   rendererApi: Pick<
     RendererApi,
     | 'getAppName'

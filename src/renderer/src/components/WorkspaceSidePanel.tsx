@@ -225,7 +225,9 @@ function WorkspaceSidePanelSlotHeader({
 
 interface WorkspaceSidePanelSlotCardProps {
   mode: WorkspaceSidePanelMode
-  placement: ReturnType<typeof workspaceSidePanelSlotPlacement>
+  gridColumn: number
+  gridRow: string | number
+  spansFullColumn: boolean
   maximized: boolean
   translucentHome?: boolean
   registerSlotElement: (mode: WorkspaceSidePanelMode, node: HTMLDivElement | null) => void
@@ -241,7 +243,9 @@ interface WorkspaceSidePanelSlotCardProps {
 
 const WorkspaceSidePanelSlotCard = memo(function WorkspaceSidePanelSlotCard({
   mode,
-  placement,
+  gridColumn,
+  gridRow,
+  spansFullColumn,
   maximized,
   translucentHome = false,
   registerSlotElement,
@@ -258,6 +262,12 @@ const WorkspaceSidePanelSlotCard = memo(function WorkspaceSidePanelSlotCard({
     },
     [mode, registerSlotElement]
   )
+  const handleToggleMaximized = useCallback(() => {
+    onToggleMaximized(mode)
+  }, [mode, onToggleMaximized])
+  const handleClose = useCallback(() => {
+    onCloseSlot(mode)
+  }, [mode, onCloseSlot])
 
   const actions = (
     <WorkspaceSidePanelSlotActions
@@ -266,8 +276,8 @@ const WorkspaceSidePanelSlotCard = memo(function WorkspaceSidePanelSlotCard({
       showLayoutAction
       onClearJobs={onClearJobs}
       onRefreshJobs={onRefreshJobs}
-      onToggleMaximized={() => onToggleMaximized(mode)}
-      onClose={() => onCloseSlot(mode)}
+      onToggleMaximized={handleToggleMaximized}
+      onClose={handleClose}
     />
   )
   return (
@@ -279,10 +289,10 @@ const WorkspaceSidePanelSlotCard = memo(function WorkspaceSidePanelSlotCard({
       sx={{
         position: 'relative',
         zIndex: 20,
-        gridColumn: placement.gridColumn,
-        gridRow: placement.gridRow,
+        gridColumn,
+        gridRow,
         minWidth: 0,
-        minHeight: placement.spansFullColumn ? 0 : 240,
+        minHeight: spansFullColumn ? 0 : 240,
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
@@ -441,21 +451,30 @@ export const WorkspaceSidePanel = memo(function WorkspaceSidePanel({
         translucentHome
       })}
     >
-      {visibleSlots.map((mode, index) => (
-        <WorkspaceSidePanelSlotCard
-          key={mode}
-          mode={mode}
-          placement={workspaceSidePanelSlotPlacement(index, visibleSlots.length, visibleColumns)}
-          maximized={maximized === mode}
-          translucentHome={translucentHome}
-          registerSlotElement={registerSlotElement}
-          onCloseSlot={onCloseSlot}
-          onClearJobs={onClearJobs}
-          onRefreshJobs={onRefreshJobs}
-          onToggleMaximized={onToggleMaximized}
-          renderSlot={renderSlot}
-        />
-      ))}
+      {visibleSlots.map((mode, index) => {
+        const placement = workspaceSidePanelSlotPlacement(
+          index,
+          visibleSlots.length,
+          visibleColumns
+        )
+        return (
+          <WorkspaceSidePanelSlotCard
+            key={mode}
+            mode={mode}
+            gridColumn={placement.gridColumn}
+            gridRow={placement.gridRow}
+            spansFullColumn={placement.spansFullColumn}
+            maximized={maximized === mode}
+            translucentHome={translucentHome}
+            registerSlotElement={registerSlotElement}
+            onCloseSlot={onCloseSlot}
+            onClearJobs={onClearJobs}
+            onRefreshJobs={onRefreshJobs}
+            onToggleMaximized={onToggleMaximized}
+            renderSlot={renderSlot}
+          />
+        )
+      })}
     </Box>
   )
 })

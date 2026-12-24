@@ -4,7 +4,6 @@ import type { FileTreeActions } from './features/file-preview/lib/fileTreeAction
 import type { FileDownloadState } from './features/file-preview/lib/filePreviewState'
 import {
   memo,
-  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -663,104 +662,92 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
               }{' '}
             </Typography>
           ) : (
-            <Suspense fallback={null}>
-              <WorkspaceFilesPane
-                rootPath={workspaceRootPath}
-                activePath={activeWorkspacePath}
-                treeRevision={workspaceFileTreeRevision}
-                remoteConnectionUnavailable={
-                  isRemoteProject && isRemoteConnectionUnavailable(remoteConnection?.phase)
-                }
-                onOpenFile={onOpenWorkspaceFile}
-                onSelectDirectory={onSelectWorkspaceDirectory}
-                onDropLocalPaths={onDropLocalPaths}
-                onListDirectory={onListWorkspaceDirectory}
-                fileActions={workspaceFileActions}
-                downloadState={fileDownloadState}
-                onCancelDownload={onCancelFileDownload}
-              />
-            </Suspense>
+            <WorkspaceFilesPane
+              rootPath={workspaceRootPath}
+              activePath={activeWorkspacePath}
+              treeRevision={workspaceFileTreeRevision}
+              remoteConnectionUnavailable={
+                isRemoteProject && isRemoteConnectionUnavailable(remoteConnection?.phase)
+              }
+              onOpenFile={onOpenWorkspaceFile}
+              onSelectDirectory={onSelectWorkspaceDirectory}
+              onDropLocalPaths={onDropLocalPaths}
+              onListDirectory={onListWorkspaceDirectory}
+              fileActions={workspaceFileActions}
+              downloadState={fileDownloadState}
+              onCancelDownload={onCancelFileDownload}
+            />
           )}
         </Box>
       </Box>
     ) : mode === 'runtime' ? (
-      <Suspense fallback={null}>
-        <RuntimeSidebar
-          projectCwd={runtimeProjectCwd}
-          currentCanonicalCwd={runtimeCanonicalCwd}
-          runtimeStatus={runtimeStatus}
-          additionalRuntimeStatuses={additionalRuntimeStatuses}
-          currentRuntimeKind={isRemoteProject ? 'ssh' : 'local'}
-          currentServerLabel={remoteHostAlias}
-          isLoading={isRuntimeLoading}
-          onOpenNotebook={onOpenRuntimeNotebook}
-          closingNotebookPath={runtimeClosingNotebookPath}
-          onRefresh={onRefreshRuntime}
-          onStartJupyter={onStartRuntime}
-          {...(onOpenRuntimeStartLog ? { onOpenStartLog: onOpenRuntimeStartLog } : {})}
-          startLogCwds={runtimeStartLogCwds}
-          onStopJupyter={onStopRuntime}
-          onStopNotebookKernel={onStopRuntimeNotebookKernel}
-        />
-      </Suspense>
+      <RuntimeSidebar
+        projectCwd={runtimeProjectCwd}
+        currentCanonicalCwd={runtimeCanonicalCwd}
+        runtimeStatus={runtimeStatus}
+        additionalRuntimeStatuses={additionalRuntimeStatuses}
+        currentRuntimeKind={isRemoteProject ? 'ssh' : 'local'}
+        currentServerLabel={remoteHostAlias}
+        isLoading={isRuntimeLoading}
+        onOpenNotebook={onOpenRuntimeNotebook}
+        closingNotebookPath={runtimeClosingNotebookPath}
+        onRefresh={onRefreshRuntime}
+        onStartJupyter={onStartRuntime}
+        {...(onOpenRuntimeStartLog ? { onOpenStartLog: onOpenRuntimeStartLog } : {})}
+        startLogCwds={runtimeStartLogCwds}
+        onStopJupyter={onStopRuntime}
+        onStopNotebookKernel={onStopRuntimeNotebookKernel}
+      />
     ) : mode === 'plugins' ? (
-      <Suspense fallback={null}>
-        <PhiPluginSidebar
-          plugins={phiPlugins}
-          loading={isLoadingPhiPlugins}
-          busyPluginId={busyPhiPluginId}
-          busyPluginIds={busyPhiPluginIds}
-          onSetEnabled={onSetPhiPluginEnabled}
-          activePluginId={activePhiPluginId}
-          onSelectPlugin={onOpenPhiPlugin}
-          onOpenCatalog={onOpenPhiPluginCatalog}
-          catalogOpen={isPhiPluginCatalogOpen}
-        />
-      </Suspense>
+      <PhiPluginSidebar
+        plugins={phiPlugins}
+        loading={isLoadingPhiPlugins}
+        busyPluginId={busyPhiPluginId}
+        busyPluginIds={busyPhiPluginIds}
+        onSetEnabled={onSetPhiPluginEnabled}
+        activePluginId={activePhiPluginId}
+        onSelectPlugin={onOpenPhiPlugin}
+        onOpenCatalog={onOpenPhiPluginCatalog}
+        catalogOpen={isPhiPluginCatalogOpen}
+      />
     ) : mode === 'skills' ? (
-      <Suspense fallback={null}>
-        <SkillSidebar
-          visible={visible}
-          skills={skills}
-          isLoading={isLoadingSkills}
-          busySkillId={busySkillId}
-          onSetEnabled={onSetSkillEnabled}
-          activeSkillId={activeSkillId}
-          onSelectSkill={onOpenSkill}
-          onOpenCatalog={onOpenSkillCatalog}
-        />
-      </Suspense>
+      <SkillSidebar
+        visible={visible}
+        skills={skills}
+        isLoading={isLoadingSkills}
+        busySkillId={busySkillId}
+        onSetEnabled={onSetSkillEnabled}
+        activeSkillId={activeSkillId}
+        onSelectSkill={onOpenSkill}
+        onOpenCatalog={onOpenSkillCatalog}
+      />
     ) : mode === 'mcp' ? (
-      <Suspense fallback={null}>
-        <McpSidebar
-          visible={visible}
-          servers={mcpServers}
-          activeServerId={activeMcpServerId}
-          onSelectServer={onOpenMcpServer}
-          onRefreshServers={onRefreshMcpServers}
-          onRegisterConnectorDialogCloser={onRegisterMcpConnectorDialogCloser}
-          onOpenConnectorJob={onOpenLocalConnectorJobs}
-          requestTrustedOverlay={requestTrustedOverlay}
-          cancelTrustedOverlay={cancelTrustedOverlay}
-          localConnectorsAllowed={!isRemoteProject}
-        />
-      </Suspense>
+      <McpSidebar
+        visible={visible}
+        servers={mcpServers}
+        activeServerId={activeMcpServerId}
+        onSelectServer={onOpenMcpServer}
+        onRefreshServers={onRefreshMcpServers}
+        onRegisterConnectorDialogCloser={onRegisterMcpConnectorDialogCloser}
+        onOpenConnectorJob={onOpenLocalConnectorJobs}
+        requestTrustedOverlay={requestTrustedOverlay}
+        cancelTrustedOverlay={cancelTrustedOverlay}
+        localConnectorsAllowed={!isRemoteProject}
+      />
     ) : mode === 'wrappers' ? (
-      <Suspense fallback={null}>
-        <WrapperSidebar
-          visible={visible}
-          catalog={wrapperCatalog}
-          selectedId={selectedWrapperId}
-          isLoading={isLoadingWrappers}
-          onSelect={onOpenWrapper}
-          onRefresh={onRefreshWrappers}
-          busyPackageId={busyWrapperPackageId}
-          onSetPackageEnabled={onSetWrapperPackageEnabled}
-          onNotify={onNotify}
-          requestTrustedOverlay={requestTrustedOverlay}
-          cancelTrustedOverlay={cancelTrustedOverlay}
-        />
-      </Suspense>
+      <WrapperSidebar
+        visible={visible}
+        catalog={wrapperCatalog}
+        selectedId={selectedWrapperId}
+        isLoading={isLoadingWrappers}
+        onSelect={onOpenWrapper}
+        onRefresh={onRefreshWrappers}
+        busyPackageId={busyWrapperPackageId}
+        onSetPackageEnabled={onSetWrapperPackageEnabled}
+        onNotify={onNotify}
+        requestTrustedOverlay={requestTrustedOverlay}
+        cancelTrustedOverlay={cancelTrustedOverlay}
+      />
     ) : (
       <SessionSidebar
         mode={mode}
@@ -828,6 +815,7 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
             overflow: 'hidden',
             contain: 'layout style',
             transformOrigin: 'center center',
+            visibility: retainedSidebarOpen ? 'visible' : 'hidden',
             opacity: isSidebarOpen ? 1 : 0,
             backgroundColor: (muiTheme) =>
               translucentHome
@@ -838,7 +826,7 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
                 : muiTheme.palette.mode === 'dark'
                   ? muiTheme.palette.background.default
                   : '#FFFFFF',
-            backdropFilter: translucentHome ? 'blur(24px) saturate(165%)' : 'none',
+            backdropFilter: isSidebarOpen && translucentHome ? 'blur(24px) saturate(165%)' : 'none',
             '& .app-sidebar-surface': translucentHome
               ? { backgroundColor: 'transparent !important' }
               : undefined,

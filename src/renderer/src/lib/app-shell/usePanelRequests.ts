@@ -19,7 +19,7 @@ import {
  * pairs (`requestedConnectorJobId`, …), so the wiring stayed put; what moved is
  * the rule that consuming a request only clears the one still pending.
  */
-export type PanelRequests = PanelRequestState & {
+type PanelRequests = PanelRequestState & {
   requestConnectorJob: (jobId?: string) => void
   consumeConnectorJob: (handledId: string) => void
   requestBackgroundJob: (key: string) => void

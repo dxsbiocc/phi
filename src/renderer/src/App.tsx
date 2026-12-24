@@ -233,6 +233,7 @@ import {
 import {
   PreloadedBackgroundJobsPanel,
   PreloadedBrowserPanel,
+  PreloadedChatView,
   PreloadedMessagesPanel,
   PreloadedSessionSearchPanel,
   PreloadedTerminalPanel,
@@ -265,7 +266,7 @@ export type AppView =
   'chat' | 'projects' | 'analysis' | 'runtime' | 'plugins' | 'skills' | 'mcp' | 'wrappers'
 
 const activityBarWidth = 48
-const ChatView = lazy(() => import('./features/chat/ChatView'))
+const EMPTY_ACTIVE_PROMPTS: never[] = []
 const SubagentSessionTabPanel = lazy(() =>
   import('./features/chat/components/SubagentSessionTabPanel').then((module) => ({
     default: module.SubagentSessionTabPanel
@@ -1785,56 +1786,81 @@ function App(): React.JSX.Element {
     [createChatSession, showSnackbarError]
   )
 
-  const onCreateProject = async (
-    name: string,
-    workingDirectory: string,
-    permissionMode: PermissionMode,
-    memoryEnabled?: boolean
-  ): Promise<void> => {
-    const project = await rendererApi.createProject(
-      name,
-      workingDirectory,
-      permissionMode,
-      memoryEnabled
-    )
-    await refreshProjects()
-    if (homeCreateSelectRef.current) {
-      homeCreateSelectRef.current = false
-      selectHomeProject(project.id)
-      return
-    }
-    setWorkspaceSidebarMode('projects')
-    setIsSidebarOpen(true)
-    setProjectExpansionOverrides((previous) => ({ ...previous, [project.id]: true }))
-    requestScrollToProject(project.id)
-    openHomeForNewConversation(project.id)
-  }
+  const onCreateProject = useCallback(
+    async (
+      name: string,
+      workingDirectory: string,
+      permissionMode: PermissionMode,
+      memoryEnabled?: boolean
+    ): Promise<void> => {
+      const project = await rendererApi.createProject(
+        name,
+        workingDirectory,
+        permissionMode,
+        memoryEnabled
+      )
+      await refreshProjects()
+      if (homeCreateSelectRef.current) {
+        homeCreateSelectRef.current = false
+        selectHomeProject(project.id)
+        return
+      }
+      setWorkspaceSidebarMode('projects')
+      setIsSidebarOpen(true)
+      setProjectExpansionOverrides((previous) => ({ ...previous, [project.id]: true }))
+      requestScrollToProject(project.id)
+      openHomeForNewConversation(project.id)
+    },
+    [
+      openHomeForNewConversation,
+      refreshProjects,
+      rendererApi,
+      requestScrollToProject,
+      selectHomeProject,
+      setIsSidebarOpen,
+      setProjectExpansionOverrides,
+      setWorkspaceSidebarMode
+    ]
+  )
 
-  const onCreateRemoteProject = async (input: RemoteProjectCreateInput): Promise<void> => {
-    const knownIds = new Set(projectsRef.current.map((project) => project.id))
-    const created = await rendererApi.createRemoteProject(input)
-    remoteHostProbeStore.recordAvailability(input.hostProfileId, 'available')
-    await refreshProjects()
-    const targetProject =
-      (created?.id
-        ? projectsRef.current.find((project) => project.id === created.id)
-        : undefined) ??
-      projectsRef.current.find((project) => !knownIds.has(project.id)) ??
-      created ??
-      null
-    if (homeCreateSelectRef.current) {
-      homeCreateSelectRef.current = false
-      if (targetProject) selectHomeProject(targetProject.id)
-      return
-    }
-    setWorkspaceSidebarMode('projects')
-    setIsSidebarOpen(true)
-    if (targetProject) {
-      setProjectExpansionOverrides((previous) => ({ ...previous, [targetProject.id]: true }))
-      requestScrollToProject(targetProject.id)
-      openHomeForNewConversation(targetProject.id)
-    }
-  }
+  const onCreateRemoteProject = useCallback(
+    async (input: RemoteProjectCreateInput): Promise<void> => {
+      const knownIds = new Set(projectsRef.current.map((project) => project.id))
+      const created = await rendererApi.createRemoteProject(input)
+      remoteHostProbeStore.recordAvailability(input.hostProfileId, 'available')
+      await refreshProjects()
+      const targetProject =
+        (created?.id
+          ? projectsRef.current.find((project) => project.id === created.id)
+          : undefined) ??
+        projectsRef.current.find((project) => !knownIds.has(project.id)) ??
+        created ??
+        null
+      if (homeCreateSelectRef.current) {
+        homeCreateSelectRef.current = false
+        if (targetProject) selectHomeProject(targetProject.id)
+        return
+      }
+      setWorkspaceSidebarMode('projects')
+      setIsSidebarOpen(true)
+      if (targetProject) {
+        setProjectExpansionOverrides((previous) => ({ ...previous, [targetProject.id]: true }))
+        requestScrollToProject(targetProject.id)
+        openHomeForNewConversation(targetProject.id)
+      }
+    },
+    [
+      openHomeForNewConversation,
+      projectsRef,
+      refreshProjects,
+      rendererApi,
+      requestScrollToProject,
+      selectHomeProject,
+      setIsSidebarOpen,
+      setProjectExpansionOverrides,
+      setWorkspaceSidebarMode
+    ]
+  )
 
   const onDeleteProjectEntry = useCallback(
     async (project: Project): Promise<void> => {
@@ -1890,11 +1916,14 @@ function App(): React.JSX.Element {
     [mergeSessionSummariesRuntimeState, rendererApi, projectsRef]
   )
 
-  const onOpenApprovalSession = (path: string): void => {
-    navigateToView('chat')
-    setIsSettingsOpen(false)
-    void onSelectSession(path)
-  }
+  const onOpenApprovalSession = useCallback(
+    (path: string): void => {
+      navigateToView('chat')
+      setIsSettingsOpen(false)
+      void onSelectSession(path)
+    },
+    [navigateToView, onSelectSession, setIsSettingsOpen]
+  )
 
   useEffect(() => {
     const subscribe = rendererApi.onFocusSessionFromNotification
@@ -2385,24 +2414,30 @@ function App(): React.JSX.Element {
     [activeProjectId, rendererApi]
   )
 
-  const onSavePersonaMarkdown = async (markdown: string): Promise<void> => {
-    const next = await rendererApi.setPersonaMarkdown(markdown)
-    setPersonaMarkdownState(next)
-    setNeedsPersonaSetup(false)
-  }
+  const onSavePersonaMarkdown = useCallback(
+    async (markdown: string): Promise<void> => {
+      const next = await rendererApi.setPersonaMarkdown(markdown)
+      setPersonaMarkdownState(next)
+      setNeedsPersonaSetup(false)
+    },
+    [rendererApi]
+  )
 
-  const onCompleteOnboarding = async (description: string): Promise<void> => {
-    const markdown = await rendererApi.completeOnboarding(description)
-    setPersonaMarkdownState(markdown)
-    setNeedsPersonaSetup(false)
-    setShowOnboarding(false)
-  }
+  const onCompleteOnboarding = useCallback(
+    async (description: string): Promise<void> => {
+      const markdown = await rendererApi.completeOnboarding(description)
+      setPersonaMarkdownState(markdown)
+      setNeedsPersonaSetup(false)
+      setShowOnboarding(false)
+    },
+    [rendererApi, setShowOnboarding]
+  )
 
-  const onSkipOnboarding = async (): Promise<void> => {
+  const onSkipOnboarding = useCallback(async (): Promise<void> => {
     await rendererApi.skipOnboarding()
     setNeedsPersonaSetup(false)
     setShowOnboarding(false)
-  }
+  }, [rendererApi, setShowOnboarding])
 
   const onStartHomePrompt = async (request: HomePromptRequest): Promise<void> => {
     const text = request.text.trim()
@@ -2574,9 +2609,10 @@ function App(): React.JSX.Element {
     [getActiveRemoteProject, rendererApi]
   )
 
-  const selectedPrompts = activePrompts.filter(
-    (item) => item.providerId === providerDialogProviderId
-  )
+  const selectedPrompts = useMemo(() => {
+    if (activePrompts.length === 0) return EMPTY_ACTIVE_PROMPTS
+    return activePrompts.filter((item) => item.providerId === providerDialogProviderId)
+  }, [activePrompts, providerDialogProviderId])
   const isResourceWorkspaceView = isWorkspaceResourceKind(activeView)
   const isChatWorkspaceView =
     activeView === 'chat' || activeView === 'projects' || activeView === 'analysis'
@@ -4408,7 +4444,7 @@ function App(): React.JSX.Element {
             </Box>
           }
         >
-          <ChatView
+          <PreloadedChatView
             sessionId={isSessionChanging ? undefined : (activePhiSessionId ?? undefined)}
             onOpenAgentSession={onOpenAgentSession}
             legacyRemoteSession={activeLegacyRemoteSession}
@@ -4774,93 +4810,94 @@ function App(): React.JSX.Element {
     [activeCwd, activeProject?.remoteHostAlias, activeProjectId, activeProjectLocation]
   )
 
-  const activeAnalysisView = (
-    <Suspense
-      fallback={
-        <Box
-          role="status"
-          aria-live="polite"
-          sx={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-        >
-          <Typography variant="body2" color="text.secondary">
-            {appCopy.loadingAnalysis}
-          </Typography>
-        </Box>
-      }
-    >
-      <AnalysisView
-        key={activeProject?.id ?? activeCwd ?? 'notebook-workspace'}
-        hideLeftRail
-        notebookRegistry={analysisNotebookRegistry}
-        notebookFile={activeAnalysisNotebook}
-        notebookViewStateStore={notebookViewStateStore}
-        notebookViewStateScope={notebookViewStateScope}
-        workspaceFileTabs={workspaceFileTabs}
-        activeWorkspaceFilePath={activeWorkspaceFilePath}
-        onSelectWorkspaceFileTab={onSelectWorkspaceFileTab}
-        onCloseWorkspaceFileTab={onCloseWorkspaceFileTab}
-        isLoadingNotebooks={isLoadingAnalysisNotebooks}
-        isOpeningNotebook={isOpeningAnalysisNotebook}
-        notebookError={analysisNotebookError}
-        notebookContentError={analysisNotebookContentError}
-        kernelDiagnostics={analysisKernelDiagnostics}
-        isLoadingKernels={isLoadingAnalysisKernels}
-        kernelError={analysisKernelError}
-        notebookSessionStatus={analysisNotebookSessionStatus}
-        isStartingNotebookSession={isStartingAnalysisNotebookSession}
-        notebookSessionError={analysisNotebookSessionError}
-        executingNotebookCellId={executingAnalysisCellId}
-        notebookCellExecutionError={analysisCellExecutionError}
-        pendingJupyterCellStart={pendingJupyterCellStart}
-        isStartingJupyterForCell={isStartingAnalysisJupyter}
-        jupyterCellStartError={analysisJupyterError}
-        onStartJupyterForCell={() => void onStartJupyterForPendingCell()}
-        onDismissJupyterCellStart={onDismissJupyterCellStart}
-        agentFocus={analysisAgentFocus}
-        onRefreshNotebooks={() => {
-          void refreshAnalysisNotebooks()
-        }}
-        onStartNotebookSession={(file, document) => {
-          return onStartAnalysisNotebookSession(file, document)
-        }}
-        onSyncNotebookDraft={(file, document) => {
-          void onSyncAnalysisNotebookDraft(file, document)
-        }}
-        onNotebookDirtyChange={onNotebookDirtyChange}
-        onStopNotebookSession={(file) => {
-          return onStopAnalysisNotebookSession(file)
-        }}
-        onRunNotebookCell={(file, document, cellId) => {
-          void onRunAnalysisNotebookCell(file, document, cellId)
-        }}
-        onOpenWebUrl={onOpenWebUrl}
-        onStopNotebookCell={(file, cellId) => {
-          void onStopAnalysisNotebookCell(file, cellId)
-        }}
-        onCompleteNotebookCell={onCompleteAnalysisNotebookCell}
-        onFormatNotebookCell={onFormatAnalysisNotebookCell}
-        onGenerateNotebookCode={onGenerateAnalysisNotebookCode}
-        onNotebookCodeGenerationProgress={rendererApi.onAnalysisNotebookCodeGenerationProgress}
-        notebookAiModelOptions={availableModels}
-        notebookAiDefaultModel={notebookAiDefaultModel}
-        onPickNotebookContextFiles={onPickInputFiles}
-        onInitializeProjectAnalysis={(cwd) => {
-          void onInitializeProjectAnalysis(cwd)
-        }}
-        onOpenNotebook={(path) => {
-          onOpenNotebookWorkspaceFile(path)
-        }}
-        onCloseNotebook={() => {
-          closeActiveNotebook()
-          navigateToView(workspaceSidebarMode === 'projects' ? 'projects' : 'chat')
-        }}
-        onSaveNotebook={onSaveAnalysisNotebook}
-        onCreateNotebook={(cwd) => {
-          void onCreateAnalysisNotebook(cwd)
-        }}
-      />
-    </Suspense>
-  )
+  const activeAnalysisView =
+    activeView === 'analysis' ? (
+      <Suspense
+        fallback={
+          <Box
+            role="status"
+            aria-live="polite"
+            sx={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+          >
+            <Typography variant="body2" color="text.secondary">
+              {appCopy.loadingAnalysis}
+            </Typography>
+          </Box>
+        }
+      >
+        <AnalysisView
+          key={activeProject?.id ?? activeCwd ?? 'notebook-workspace'}
+          hideLeftRail
+          notebookRegistry={analysisNotebookRegistry}
+          notebookFile={activeAnalysisNotebook}
+          notebookViewStateStore={notebookViewStateStore}
+          notebookViewStateScope={notebookViewStateScope}
+          workspaceFileTabs={workspaceFileTabs}
+          activeWorkspaceFilePath={activeWorkspaceFilePath}
+          onSelectWorkspaceFileTab={onSelectWorkspaceFileTab}
+          onCloseWorkspaceFileTab={onCloseWorkspaceFileTab}
+          isLoadingNotebooks={isLoadingAnalysisNotebooks}
+          isOpeningNotebook={isOpeningAnalysisNotebook}
+          notebookError={analysisNotebookError}
+          notebookContentError={analysisNotebookContentError}
+          kernelDiagnostics={analysisKernelDiagnostics}
+          isLoadingKernels={isLoadingAnalysisKernels}
+          kernelError={analysisKernelError}
+          notebookSessionStatus={analysisNotebookSessionStatus}
+          isStartingNotebookSession={isStartingAnalysisNotebookSession}
+          notebookSessionError={analysisNotebookSessionError}
+          executingNotebookCellId={executingAnalysisCellId}
+          notebookCellExecutionError={analysisCellExecutionError}
+          pendingJupyterCellStart={pendingJupyterCellStart}
+          isStartingJupyterForCell={isStartingAnalysisJupyter}
+          jupyterCellStartError={analysisJupyterError}
+          onStartJupyterForCell={() => void onStartJupyterForPendingCell()}
+          onDismissJupyterCellStart={onDismissJupyterCellStart}
+          agentFocus={analysisAgentFocus}
+          onRefreshNotebooks={() => {
+            void refreshAnalysisNotebooks()
+          }}
+          onStartNotebookSession={(file, document) => {
+            return onStartAnalysisNotebookSession(file, document)
+          }}
+          onSyncNotebookDraft={(file, document) => {
+            void onSyncAnalysisNotebookDraft(file, document)
+          }}
+          onNotebookDirtyChange={onNotebookDirtyChange}
+          onStopNotebookSession={(file) => {
+            return onStopAnalysisNotebookSession(file)
+          }}
+          onRunNotebookCell={(file, document, cellId) => {
+            void onRunAnalysisNotebookCell(file, document, cellId)
+          }}
+          onOpenWebUrl={onOpenWebUrl}
+          onStopNotebookCell={(file, cellId) => {
+            void onStopAnalysisNotebookCell(file, cellId)
+          }}
+          onCompleteNotebookCell={onCompleteAnalysisNotebookCell}
+          onFormatNotebookCell={onFormatAnalysisNotebookCell}
+          onGenerateNotebookCode={onGenerateAnalysisNotebookCode}
+          onNotebookCodeGenerationProgress={rendererApi.onAnalysisNotebookCodeGenerationProgress}
+          notebookAiModelOptions={availableModels}
+          notebookAiDefaultModel={notebookAiDefaultModel}
+          onPickNotebookContextFiles={onPickInputFiles}
+          onInitializeProjectAnalysis={(cwd) => {
+            void onInitializeProjectAnalysis(cwd)
+          }}
+          onOpenNotebook={(path) => {
+            onOpenNotebookWorkspaceFile(path)
+          }}
+          onCloseNotebook={() => {
+            closeActiveNotebook()
+            navigateToView(workspaceSidebarMode === 'projects' ? 'projects' : 'chat')
+          }}
+          onSaveNotebook={onSaveAnalysisNotebook}
+          onCreateNotebook={(cwd) => {
+            void onCreateAnalysisNotebook(cwd)
+          }}
+        />
+      </Suspense>
+    ) : null
 
   // One preview element for both workspace layouts: the tab content slot and the
   // analysis file strip render exactly the same panel.

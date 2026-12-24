@@ -1,10 +1,12 @@
 import { createElement, lazy, memo, Suspense, type ComponentType, type ReactElement } from 'react'
 import type { WorkspaceSidePanelMode } from '../workspaceSidePanelMode'
+import { preloadWorkspaceSidebarMode } from './lazyWorkspaceSidebars'
 
 /**
  * Memoized dynamic-import loaders, synchronous component cache, and intent/idle
  * preloading for the right-side workspace panel shell, its four sub-panel chunks,
- * and high-frequency dialogs (SessionSearchPanel, SettingsDialog).
+ * high-frequency dialogs (SessionSearchPanel, SettingsDialog, NewProjectDialog),
+ * and the primary ChatView surface.
  *
  * Caching the resolved components synchronously allows callers to render preloaded
  * surfaces directly without crossing a React.lazy / Suspense microtask boundary,
@@ -18,6 +20,8 @@ type TerminalPanelModule = typeof import('../../features/terminal/TerminalPanel'
 type BrowserPanelModule = typeof import('../../features/browser/BrowserPanel')
 type SessionSearchPanelModule = typeof import('../../features/session-search/SessionSearchPanel')
 type SettingsDialogModule = typeof import('../../components/SettingsDialog')
+type ChatViewModule = typeof import('../../features/chat/ChatView')
+type NewProjectDialogModule = typeof import('../../features/project/NewProjectPanel')
 
 type WorkspaceSidePanelComponent = WorkspaceSidePanelModule['WorkspaceSidePanel']
 type MessagesPanelComponent = MessagesPanelModule['MessagesPanel']
@@ -26,6 +30,8 @@ type TerminalPanelComponent = TerminalPanelModule['default']
 type BrowserPanelComponent = BrowserPanelModule['default']
 type SessionSearchPanelComponent = SessionSearchPanelModule['SessionSearchPanel']
 type SettingsDialogComponent = SettingsDialogModule['default']
+type ChatViewComponent = ChatViewModule['default']
+type NewProjectDialogComponent = NewProjectDialogModule['default']
 
 let workspaceSidePanelPromise: Promise<{ default: WorkspaceSidePanelComponent }> | null = null
 let messagesPanelPromise: Promise<{ default: MessagesPanelComponent }> | null = null
@@ -34,6 +40,8 @@ let terminalPanelPromise: Promise<TerminalPanelModule> | null = null
 let browserPanelPromise: Promise<BrowserPanelModule> | null = null
 let sessionSearchPanelPromise: Promise<{ default: SessionSearchPanelComponent }> | null = null
 let settingsDialogPromise: Promise<SettingsDialogModule> | null = null
+let chatViewPromise: Promise<ChatViewModule> | null = null
+let newProjectDialogPromise: Promise<NewProjectDialogModule> | null = null
 
 let loadedWorkspaceSidePanel: WorkspaceSidePanelComponent | null = null
 let loadedMessagesPanel: MessagesPanelComponent | null = null
@@ -42,6 +50,8 @@ let loadedTerminalPanel: TerminalPanelComponent | null = null
 let loadedBrowserPanel: BrowserPanelComponent | null = null
 let loadedSessionSearchPanel: SessionSearchPanelComponent | null = null
 let loadedSettingsDialog: SettingsDialogComponent | null = null
+let loadedChatView: ChatViewComponent | null = null
+let loadedNewProjectDialog: NewProjectDialogComponent | null = null
 
 function getLoadedWorkspaceSidePanel(): WorkspaceSidePanelComponent | null {
   return loadedWorkspaceSidePanel
@@ -69,6 +79,14 @@ function getLoadedSessionSearchPanel(): SessionSearchPanelComponent | null {
 
 function getLoadedSettingsDialog(): SettingsDialogComponent | null {
   return loadedSettingsDialog
+}
+
+function getLoadedChatView(): ChatViewComponent | null {
+  return loadedChatView
+}
+
+function getLoadedNewProjectDialog(): NewProjectDialogComponent | null {
+  return loadedNewProjectDialog
 }
 
 function loadWorkspaceSidePanel(): Promise<{ default: WorkspaceSidePanelComponent }> {
@@ -145,6 +163,26 @@ function loadSettingsDialog(): Promise<SettingsDialogModule> {
   return settingsDialogPromise
 }
 
+function loadChatView(): Promise<ChatViewModule> {
+  if (!chatViewPromise) {
+    chatViewPromise = import('../../features/chat/ChatView').then((module) => {
+      loadedChatView = module.default
+      return module
+    })
+  }
+  return chatViewPromise
+}
+
+function loadNewProjectDialog(): Promise<NewProjectDialogModule> {
+  if (!newProjectDialogPromise) {
+    newProjectDialogPromise = import('../../features/project/NewProjectPanel').then((module) => {
+      loadedNewProjectDialog = module.default
+      return module
+    })
+  }
+  return newProjectDialogPromise
+}
+
 function createPreloadedPanel<P extends object>(
   getLoaded: () => ComponentType<P> | null,
   loader: () => Promise<{ default: ComponentType<P> }>
@@ -183,6 +221,11 @@ export const PreloadedSessionSearchPanel = createPreloadedPanel(
 export const PreloadedSettingsDialog = createPreloadedPanel(
   getLoadedSettingsDialog,
   loadSettingsDialog
+)
+export const PreloadedChatView = createPreloadedPanel(getLoadedChatView, loadChatView)
+export const PreloadedNewProjectDialog = createPreloadedPanel(
+  getLoadedNewProjectDialog,
+  loadNewProjectDialog
 )
 
 export function preloadSessionSearchPanel(): void {
@@ -237,8 +280,8 @@ export function preloadSidePanelMode(mode: WorkspaceSidePanelMode): void {
 }
 
 /**
- * Staggers idle preloading across three phases so lightweight panels warm fast
- * without blocking startup on heavy chunks like @xterm/xterm.
+ * Staggers idle preloading across three phases so lightweight panels and the
+ * primary ChatView warm fast without blocking startup on heavy chunks like @xterm/xterm.
  */
 export function scheduleIdleSidePanelPreload(): () => void {
   if (typeof window === 'undefined') return () => {}
@@ -269,6 +312,7 @@ export function scheduleIdleSidePanelPreload(): () => void {
   schedulePhase(
     () => {
       warmGenieCanvasFonts()
+      void loadChatView().catch(() => {})
       void loadWorkspaceSidePanel().catch(() => {})
       void loadMessagesPanel().catch(() => {})
       void loadBackgroundJobsPanel().catch(() => {})
@@ -277,9 +321,16 @@ export function scheduleIdleSidePanelPreload(): () => void {
         () => {
           void loadBrowserPanel().catch(() => {})
           void loadSettingsDialog().catch(() => {})
+          void loadNewProjectDialog().catch(() => {})
+          preloadWorkspaceSidebarMode('files')
+          preloadWorkspaceSidebarMode('runtime')
           schedulePhase(
             () => {
               void loadTerminalPanel().catch(() => {})
+              preloadWorkspaceSidebarMode('plugins')
+              preloadWorkspaceSidebarMode('skills')
+              preloadWorkspaceSidebarMode('mcp')
+              preloadWorkspaceSidebarMode('wrappers')
             },
             4500,
             2600

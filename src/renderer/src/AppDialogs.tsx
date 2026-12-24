@@ -33,10 +33,12 @@ import type {
 } from './types'
 import { snackbarAutoHideDuration } from './lib/snackbarDuration'
 
-import { PreloadedSettingsDialog } from './lib/app-shell/sidePanelPreload'
+import {
+  PreloadedNewProjectDialog,
+  PreloadedSettingsDialog
+} from './lib/app-shell/sidePanelPreload'
 const AddProviderDialog = lazy(() => import('./components/AddProviderDialog'))
 const OnboardingDialog = lazy(() => import('./components/OnboardingDialog'))
-const NewProjectDialog = lazy(() => import('./features/project/NewProjectPanel'))
 const EnvironmentSummaryDialog = lazy(() =>
   import('./features/environment/components/EnvironmentSummaryDialog').then((module) => ({
     default: module.EnvironmentSummaryDialog
@@ -242,83 +244,96 @@ const AppDialogs = memo(function AppDialogs({
     },
     [onShowSnackbar]
   )
+  const handleCloseSettings = useCallback(() => {
+    setIsSettingsOpen(false)
+    if (returnToNewProject) {
+      setReturnToNewProject(false)
+      setIsNewProjectDialogOpen(true)
+    }
+  }, [returnToNewProject, setIsNewProjectDialogOpen, setIsSettingsOpen])
+  const handleOpenAddProvider = useCallback(() => {
+    setEditingCustomProvider(null)
+    openProviderDialog(null)
+  }, [openProviderDialog])
+  const handleEditCustomProvider = useCallback(
+    (config: SavedCustomProviderConfig) => {
+      setEditingCustomProvider(config)
+      openProviderDialog(null)
+    },
+    [openProviderDialog]
+  )
+  const handleCloseNewProject = useCallback(() => {
+    setIsNewProjectDialogOpen(false)
+  }, [setIsNewProjectDialogOpen])
+  const handlePickNewProjectDirectory = useCallback(
+    () => rendererApi.pickProjectDirectory(),
+    [rendererApi]
+  )
+  const handleOpenRemoteSettingsFromNewProject = useCallback(() => {
+    setReturnToNewProject(true)
+    setIsNewProjectDialogOpen(false)
+    setSettingsCategory('remote')
+    setIsSettingsOpen(true)
+  }, [setIsNewProjectDialogOpen, setIsSettingsOpen, setSettingsCategory])
 
   return (
     <>
       {settingsMounted ? (
-        <Suspense fallback={null}>
-          <PreloadedSettingsDialog
-            open={isSettingsOpen}
-            onClose={() => {
-              setIsSettingsOpen(false)
-              if (returnToNewProject) {
-                setReturnToNewProject(false)
-                setIsNewProjectDialogOpen(true)
-              }
-            }}
-            category={settingsCategory}
-            onCategoryChange={setSettingsCategory}
-            providers={providerStatuses}
-            personaMarkdown={personaMarkdown}
-            onSavePersonaMarkdown={onSavePersonaMarkdown}
-            onPersonaMarkdownChange={onPersonaMarkdownChange}
-            onRefresh={refreshAuthStatuses}
-            onOpenAddProvider={() => {
-              setEditingCustomProvider(null)
-              openProviderDialog(null)
-            }}
-            onEditCustomProvider={(config) => {
-              setEditingCustomProvider(config)
-              openProviderDialog(null)
-            }}
-            onLogout={logoutProvider}
-            projects={projects}
-            models={availableModels}
-            pendingApproval={pendingApproval}
-            updatingProjectId={updatingPermissionProjectId}
-            onUpdateProjectPermissionMode={(projectId, permissionMode) => {
-              void onUpdateProjectPermissionMode(projectId, permissionMode)
-            }}
-            onUpdateProjectDefaults={(projectId, defaults) => {
-              void onUpdateProjectDefaults(projectId, defaults)
-            }}
-            onProjectUpdated={onProjectUpdated}
-            onProjectsUpdated={onProjectsUpdated}
-            onPromoteMemory={onPromoteMemory}
-            onOpenApprovalSession={onOpenApprovalSession}
-            onRespondApproval={onRespondToolApproval}
-            noProjectTaskFolder={noProjectTaskFolder}
-            allowExternalFileRead={allowExternalFileRead}
-            preventSleepDuringRuns={preventSleepDuringRuns}
-            maxConcurrentRuns={maxConcurrentRuns}
-            nextActionSuggestionsEnabled={nextActionSuggestionsEnabled}
-            projectMemoryEnabled={projectMemoryEnabled}
-            defaultProjectMemoryEnabled={defaultProjectMemoryEnabled}
-            showCompatibleAgents={showCompatibleAgents}
-            fileOpenConversationLayout={fileOpenConversationLayout}
-            defaultProjectPermissionMode={defaultProjectPermissionMode}
-            globalSecurityPolicy={globalSecurityPolicy}
-            isSavingAppSettings={isSavingAppSettings}
-            onUpdateAppSettings={onUpdateAppSettings}
-            onPickNoProjectTaskFolder={onPickNoProjectTaskFolder}
-            autoCompactionTarget={autoCompactionTarget}
-            autoCompactionDisabled={autoCompactionDisabled}
-            contextCompacting={contextCompacting}
-            compactDisabled={compactDisabled}
-            onCompactContext={onCompactContext}
-            updateCheckRequestId={updateCheckRequestId}
-            environmentSnapshot={environmentSnapshot}
-            isLoadingEnvironment={isLoadingEnvironment}
-            isRedetectingEnvironment={isRedetectingEnvironment}
-            onRedetectEnvironment={onRedetectEnvironment}
-            onSetEnvironmentToolPath={onSetEnvironmentToolPath}
-            themeMode={themeMode}
-            onSelectThemeMode={setThemeMode}
-            themePalette={themePalette}
-            onSelectThemePalette={setThemePalette}
-            onNotify={handleSettingsNotify}
-          />
-        </Suspense>
+        <PreloadedSettingsDialog
+          open={isSettingsOpen}
+          onClose={handleCloseSettings}
+          category={settingsCategory}
+          onCategoryChange={setSettingsCategory}
+          providers={providerStatuses}
+          personaMarkdown={personaMarkdown}
+          onSavePersonaMarkdown={onSavePersonaMarkdown}
+          onPersonaMarkdownChange={onPersonaMarkdownChange}
+          onRefresh={refreshAuthStatuses}
+          onOpenAddProvider={handleOpenAddProvider}
+          onEditCustomProvider={handleEditCustomProvider}
+          onLogout={logoutProvider}
+          projects={projects}
+          models={availableModels}
+          pendingApproval={pendingApproval}
+          updatingProjectId={updatingPermissionProjectId}
+          onUpdateProjectPermissionMode={onUpdateProjectPermissionMode}
+          onUpdateProjectDefaults={onUpdateProjectDefaults}
+          onProjectUpdated={onProjectUpdated}
+          onProjectsUpdated={onProjectsUpdated}
+          onPromoteMemory={onPromoteMemory}
+          onOpenApprovalSession={onOpenApprovalSession}
+          onRespondApproval={onRespondToolApproval}
+          noProjectTaskFolder={noProjectTaskFolder}
+          allowExternalFileRead={allowExternalFileRead}
+          preventSleepDuringRuns={preventSleepDuringRuns}
+          maxConcurrentRuns={maxConcurrentRuns}
+          nextActionSuggestionsEnabled={nextActionSuggestionsEnabled}
+          projectMemoryEnabled={projectMemoryEnabled}
+          defaultProjectMemoryEnabled={defaultProjectMemoryEnabled}
+          showCompatibleAgents={showCompatibleAgents}
+          fileOpenConversationLayout={fileOpenConversationLayout}
+          defaultProjectPermissionMode={defaultProjectPermissionMode}
+          globalSecurityPolicy={globalSecurityPolicy}
+          isSavingAppSettings={isSavingAppSettings}
+          onUpdateAppSettings={onUpdateAppSettings}
+          onPickNoProjectTaskFolder={onPickNoProjectTaskFolder}
+          autoCompactionTarget={autoCompactionTarget}
+          autoCompactionDisabled={autoCompactionDisabled}
+          contextCompacting={contextCompacting}
+          compactDisabled={compactDisabled}
+          onCompactContext={onCompactContext}
+          updateCheckRequestId={updateCheckRequestId}
+          environmentSnapshot={environmentSnapshot}
+          isLoadingEnvironment={isLoadingEnvironment}
+          isRedetectingEnvironment={isRedetectingEnvironment}
+          onRedetectEnvironment={onRedetectEnvironment}
+          onSetEnvironmentToolPath={onSetEnvironmentToolPath}
+          themeMode={themeMode}
+          onSelectThemeMode={setThemeMode}
+          themePalette={themePalette}
+          onSelectThemePalette={setThemePalette}
+          onNotify={handleSettingsNotify}
+        />
       ) : null}
 
       {envSummaryMounted ? (
@@ -378,23 +393,16 @@ const AppDialogs = memo(function AppDialogs({
       ) : null}
 
       {newProjectMounted ? (
-        <Suspense fallback={null}>
-          <NewProjectDialog
-            open={isNewProjectDialogOpen}
-            defaultPermissionMode={defaultProjectPermissionMode}
-            defaultMemoryEnabled={defaultProjectMemoryEnabled}
-            onClose={() => setIsNewProjectDialogOpen(false)}
-            onPickDirectory={() => rendererApi.pickProjectDirectory()}
-            onCreate={onCreateProject}
-            onCreateRemote={onCreateRemoteProject}
-            onOpenRemoteSettings={() => {
-              setReturnToNewProject(true)
-              setIsNewProjectDialogOpen(false)
-              setSettingsCategory('remote')
-              setIsSettingsOpen(true)
-            }}
-          />
-        </Suspense>
+        <PreloadedNewProjectDialog
+          open={isNewProjectDialogOpen}
+          defaultPermissionMode={defaultProjectPermissionMode}
+          defaultMemoryEnabled={defaultProjectMemoryEnabled}
+          onClose={handleCloseNewProject}
+          onPickDirectory={handlePickNewProjectDirectory}
+          onCreate={onCreateProject}
+          onCreateRemote={onCreateRemoteProject}
+          onOpenRemoteSettings={handleOpenRemoteSettingsFromNewProject}
+        />
       ) : null}
 
       <Snackbar

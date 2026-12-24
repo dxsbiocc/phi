@@ -192,7 +192,10 @@ function releaseOverlayIfIdle(): void {
       overlayCtx.setTransform(1, 0, 0, 1, 0, 0)
       overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height)
     }
+    overlayCanvas.width = 0
+    overlayCanvas.height = 0
     overlayCanvas.style.display = 'none'
+    overlayBox = null
     lastDirtyRect = null
   }
 }
