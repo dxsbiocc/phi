@@ -61,119 +61,91 @@ import type {
 
 const macTitlebarHeight = 44
 const isMac = typeof window !== 'undefined' && window.platform === 'darwin'
-const SIDEBAR_RECYCLE_MS = 520
-const SIDEBAR_RECYCLE_BUMP_DELAY_RATIO = 0.82
+const SIDEBAR_RECYCLE_MS = 500
+const SIDEBAR_RECYCLE_BUMP_DELAY_RATIO = 0.84
 const SIDEBAR_RECYCLE_BUMP_MS = 280
 const SIDEBAR_RECYCLE_BUMP_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'
+const GOLDEN_RATIO = (1 + Math.sqrt(5)) / 2
+const SPIRAL_SAMPLE_STEPS = 20
+const SHRINK_PHASE_END = 0.3
 
-// 16 clockwise perimeter vertices (starting top-left at -135deg) so WAAPI
-// smoothly morphs the flat panel into a rounded, softly crumpled paper wad
-// without twisting.
-const PAPER_FLAT_POLYGON =
-  'polygon(0% 0%, 25% 0%, 50% 0%, 75% 0%, 100% 0%, 100% 25%, 100% 50%, 100% 75%, 100% 100%, 75% 100%, 50% 100%, 25% 100%, 0% 100%, 0% 75%, 0% 50%, 0% 25%)'
-
-const PAPER_FOLD1_POLYGON =
-  'polygon(10% 8%, 30% 6%, 52% 9%, 74% 6%, 91% 11%, 93% 31%, 90% 52%, 92% 73%, 88% 90%, 69% 93%, 48% 90%, 27% 93%, 10% 88%, 8% 69%, 11% 48%, 8% 27%)'
-
-// Smooth, rounded organic undulations (0.91–1.05) so the crumpled paper ball
-// reads as softly wadded paper with subtle dents rather than a spiky star.
-const PAPER_WAD1_RADII = [
-  1.04, 1.01, 0.96, 0.93, 0.98, 1.05, 1.02, 0.94,
-  0.92, 0.97, 1.04, 1.02, 0.95, 0.91, 0.96, 1.02
-] as const
-
-const PAPER_WAD2_RADII = [
-  1.05, 1.0, 0.93, 0.95, 1.03, 1.04, 0.96, 0.91,
-  0.95, 1.03, 1.05, 0.98, 0.92, 0.94, 1.02, 1.04
-] as const
-
-function buildPaperBallPolygon(
-  width: number,
-  height: number,
-  baseRadiusPx: number,
-  radii: readonly number[],
-  angleShiftDeg: number
-): string {
+/**
+ * Computes symmetric `clip-path: inset(...)` percentages that crop the panel to
+ * an exact golden-ratio rectangle (1 : φ) centered on its transform origin.
+ */
+function computeGoldenRatioInsetPct(width: number, height: number): { x: number; y: number } {
   const safeW = Math.max(width, 1)
   const safeH = Math.max(height, 1)
-  const startAngleDeg = -135 + angleShiftDeg
-  const stepDeg = 360 / radii.length
-  const points = radii.map((factor, index) => {
-    const rad = ((startAngleDeg + index * stepDeg) * Math.PI) / 180
-    const r = baseRadiusPx * factor
-    const xPct = Math.max(0, Math.min(100, 50 + (Math.cos(rad) * r * 100) / safeW))
-    const yPct = Math.max(0, Math.min(100, 50 + (Math.sin(rad) * r * 100) / safeH))
-    return `${xPct.toFixed(1)}% ${yPct.toFixed(1)}%`
-  })
-  return `polygon(${points.join(', ')})`
+  if (safeH >= safeW) {
+    if (safeH / safeW >= GOLDEN_RATIO) {
+      return { x: 0, y: Math.max(0, (1 - (safeW * GOLDEN_RATIO) / safeH) * 50) }
+    }
+    return { x: Math.max(0, (1 - safeH / (safeW * GOLDEN_RATIO)) * 50), y: 0 }
+  }
+  if (safeW / safeH >= GOLDEN_RATIO) {
+    return { x: Math.max(0, (1 - (safeH * GOLDEN_RATIO) / safeW) * 50), y: 0 }
+  }
+  return { x: 0, y: Math.max(0, (1 - safeW / (safeH * GOLDEN_RATIO)) * 50) }
 }
 
-function PaperCrumpleCreaseOverlay({
-  creaseRef
-}: {
-  creaseRef: React.RefObject<HTMLDivElement | null>
-}): React.JSX.Element {
-  return (
-    <Box
-      ref={creaseRef}
-      aria-hidden
-      sx={{
-        position: 'absolute',
-        inset: 0,
-        zIndex: 20,
-        pointerEvents: 'none',
-        opacity: 0,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background:
-          'radial-gradient(circle at 38% 34%, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.04) 48%, rgba(0,0,0,0.14) 100%)'
-      }}
-    >
-      <Box
-        component="svg"
-        viewBox="0 0 200 200"
-        sx={(muiTheme) => {
-          const dark = muiTheme.palette.mode === 'dark'
-          return {
-            width: '100%',
-            aspectRatio: '1 / 1',
-            flexShrink: 0,
-            '& .crease-light': {
-              fill: dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.45)'
-            },
-            '& .crease-shadow': {
-              fill: dark ? 'rgba(0, 0, 0, 0.28)' : 'rgba(24, 38, 52, 0.14)'
-            },
-            '& .crease-line': {
-              fill: 'none',
-              stroke: dark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(24, 38, 52, 0.22)',
-              strokeWidth: 1.2,
-              strokeLinecap: 'round',
-              strokeLinejoin: 'round'
-            },
-            '& .crease-ridge': {
-              fill: 'none',
-              stroke: dark ? 'rgba(255, 255, 255, 0.34)' : 'rgba(255, 255, 255, 0.72)',
-              strokeWidth: 1.1,
-              strokeLinecap: 'round'
-            }
-          }
-        }}
-      >
-        {/* A few broad, soft paper planes for gentle volume without busy facets */}
-        <polygon className="crease-light" points="20,42 108,18 118,96 36,108" />
-        <polygon className="crease-shadow" points="118,96 184,78 172,164 94,180" />
-        <polygon className="crease-shadow" points="20,42 36,108 58,176 14,126" />
-        {/* Minimal organic paper fold lines */}
-        <path
-          className="crease-line"
-          d="M36,108 L118,96 L178,80 M108,22 L118,96 L96,176"
-        />
-        <path className="crease-ridge" d="M38,105 L116,93 M106,26 L116,94" />
-      </Box>
-    </Box>
-  )
+/**
+ * Pre-samples a continuous two-stage golden-ratio shrink + inward spiral
+ * rotation into the target Activity Bar icon so WAAPI runs smoothly on the
+ * compositor thread with zero mid-flight pauses.
+ */
+function buildGoldenSpiralCollapseKeyframes(
+  width: number,
+  height: number,
+  deltaX: number,
+  deltaY: number
+): Keyframe[] {
+  const { x: goldenInsetX, y: goldenInsetY } = computeGoldenRatioInsetPct(width, height)
+  const distance = Math.hypot(deltaX, deltaY)
+  const maxSwirlAmp = Math.min(52, distance * 0.28)
+  const frames: Keyframe[] = []
+
+  for (let i = 0; i <= SPIRAL_SAMPLE_STEPS; i += 1) {
+    const t = i / SPIRAL_SAMPLE_STEPS
+    let tx = 0
+    let ty = 0
+    let scale = 1
+    let rotateDeg = 0
+    let insetX = 0
+    let insetY = 0
+    let radiusPx = 0
+    let opacity = 1
+
+    if (t <= SHRINK_PHASE_END) {
+      const p = 1 - Math.pow(1 - t / SHRINK_PHASE_END, 3)
+      insetX = goldenInsetX * p
+      insetY = goldenInsetY * p
+      radiusPx = 22 * p
+      scale = 1 - 0.44 * p
+      rotateDeg = -18 * p
+    } else {
+      const u = (t - SHRINK_PHASE_END) / (1 - SHRINK_PHASE_END)
+      const travel = Math.pow(u, 1.18)
+      const amp = maxSwirlAmp * Math.sin(Math.PI * u) * (1 - u * 0.4)
+      const spiralPhase = u * 2.25 * Math.PI
+      tx = deltaX * travel + Math.cos(spiralPhase) * amp * 0.55
+      ty = deltaY * travel + Math.sin(spiralPhase) * amp
+      scale = 0.56 * Math.pow(1 - u, 1.25) + 0.03 * u
+      rotateDeg = -18 - 522 * Math.pow(u, 1.18)
+      insetX = goldenInsetX
+      insetY = goldenInsetY
+      radiusPx = 22 + 4 * u
+      opacity = u <= 0.72 ? 1 : Math.max(0, 1 - (u - 0.72) / 0.28)
+    }
+
+    frames.push({
+      offset: Number(t.toFixed(4)),
+      transform: `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${scale.toFixed(4)}) rotateZ(${rotateDeg.toFixed(1)}deg)`,
+      clipPath: `inset(${insetY.toFixed(2)}% ${insetX.toFixed(2)}% ${insetY.toFixed(2)}% ${insetX.toFixed(2)}% round ${radiusPx.toFixed(1)}px)`,
+      opacity: Number(opacity.toFixed(3))
+    })
+  }
+
+  return frames
 }
 
 function useRetainedSidebarOpen(isOpen: boolean): boolean {
@@ -194,10 +166,9 @@ function useRetainedSidebarOpen(isOpen: boolean): boolean {
 }
 
 /**
- * Plays a crumpled-paper-ball recycle animation when collapsing the left
- * sidebar: folds and gathers the sheet into a rounded, softly creased paper wad
- * with gentle 3D tilt, then tosses and spins it along a smooth parabolic arc
- * into its Activity Bar button.
+ * Plays a golden-ratio shrink and inward spiral collapse animation when hiding
+ * the left sidebar: crops and scales the panel into a 1:φ golden-ratio card,
+ * then spirals and rotates it into its Activity Bar button.
  */
 function useSidebarRecycleCollapse({
   isSidebarOpen,
@@ -208,14 +179,11 @@ function useSidebarRecycleCollapse({
 }): {
   shellRef: React.RefObject<HTMLDivElement | null>
   panelRef: React.RefObject<HTMLDivElement | null>
-  creaseRef: React.RefObject<HTMLDivElement | null>
 } {
   const shellRef = useRef<HTMLDivElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
-  const creaseRef = useRef<HTMLDivElement | null>(null)
   const prevOpenRef = useRef(isSidebarOpen)
   const recycleAnimRef = useRef<Animation | null>(null)
-  const creaseAnimRef = useRef<Animation | null>(null)
   const bumpTimerRef = useRef<number | null>(null)
 
   const clearRecycle = useCallback((): void => {
@@ -226,10 +194,6 @@ function useSidebarRecycleCollapse({
     if (recycleAnimRef.current) {
       recycleAnimRef.current.cancel()
       recycleAnimRef.current = null
-    }
-    if (creaseAnimRef.current) {
-      creaseAnimRef.current.cancel()
-      creaseAnimRef.current = null
     }
     const shellEl = shellRef.current
     if (shellEl) {
@@ -250,7 +214,6 @@ function useSidebarRecycleCollapse({
 
     const shellEl = shellRef.current
     const panelEl = panelRef.current
-    const creaseEl = creaseRef.current
     if (!shellEl || !panelEl || typeof panelEl.animate !== 'function') return
 
     clearRecycle()
@@ -269,61 +232,8 @@ function useSidebarRecycleCollapse({
     shellEl.style.overflow = 'visible'
     shellEl.style.zIndex = '14'
 
-    const wad1Radius = Math.min(panelRect.width * 0.44, panelRect.height * 0.21)
-    const wad2Radius = Math.min(panelRect.width * 0.36, panelRect.height * 0.165)
-    const wadPoly1 = buildPaperBallPolygon(
-      panelRect.width,
-      panelRect.height,
-      wad1Radius,
-      PAPER_WAD1_RADII,
-      0
-    )
-    const wadPoly2 = buildPaperBallPolygon(
-      panelRect.width,
-      panelRect.height,
-      wad2Radius,
-      PAPER_WAD2_RADII,
-      12
-    )
-
-    // Single continuous motion curve with linear segment interpolation between
-    // pre-sampled arc stops so velocity never brakes or pauses mid-flight.
-    // Avoid animating `filter: drop-shadow(...)` over a `backdrop-filter: blur`
-    // subtree, which forces expensive per-frame rasterization in Chromium.
     const animation = panelEl.animate(
-      [
-        {
-          offset: 0,
-          transform:
-            'perspective(720px) translate3d(0, 0, 0) scale(1, 1) rotateX(0deg) rotateY(0deg) rotateZ(0deg)',
-          clipPath: PAPER_FLAT_POLYGON,
-          opacity: 1
-        },
-        {
-          offset: 0.24,
-          transform: `perspective(720px) translate3d(${(deltaX * 0.08).toFixed(1)}px, ${(deltaY * 0.1 - 12).toFixed(1)}px, 0) scale(0.82, 0.80) rotateX(6deg) rotateY(-8deg) rotateZ(-14deg)`,
-          clipPath: PAPER_FOLD1_POLYGON,
-          opacity: 1
-        },
-        {
-          offset: 0.5,
-          transform: `perspective(720px) translate3d(${(deltaX * 0.36).toFixed(1)}px, ${(deltaY * 0.34 - 34).toFixed(1)}px, 0) scale(0.50, 0.49) rotateX(-4deg) rotateY(6deg) rotateZ(-74deg)`,
-          clipPath: wadPoly1,
-          opacity: 0.98
-        },
-        {
-          offset: 0.78,
-          transform: `perspective(720px) translate3d(${(deltaX * 0.78).toFixed(1)}px, ${(deltaY * 0.76 - 14).toFixed(1)}px, 0) scale(0.22, 0.22) rotateX(0deg) rotateY(0deg) rotateZ(-148deg)`,
-          clipPath: wadPoly2,
-          opacity: 0.86
-        },
-        {
-          offset: 1,
-          transform: `perspective(720px) translate3d(${deltaX.toFixed(1)}px, ${deltaY.toFixed(1)}px, 0) scale(0.04, 0.04) rotateX(0deg) rotateY(0deg) rotateZ(-196deg)`,
-          clipPath: wadPoly2,
-          opacity: 0
-        }
-      ],
+      buildGoldenSpiralCollapseKeyframes(panelRect.width, panelRect.height, deltaX, deltaY),
       {
         duration: SIDEBAR_RECYCLE_MS,
         easing: 'linear',
@@ -342,55 +252,32 @@ function useSidebarRecycleCollapse({
       if (recycleAnimRef.current === animation) recycleAnimRef.current = null
     }
 
-    if (creaseEl && typeof creaseEl.animate === 'function') {
-      const creaseAnim = creaseEl.animate(
-        [
-          { offset: 0, opacity: 0 },
-          { offset: 0.24, opacity: 0.42 },
-          { offset: 0.5, opacity: 0.64 },
-          { offset: 0.78, opacity: 0.52 },
-          { offset: 1, opacity: 0 }
-        ],
-        {
-          duration: SIDEBAR_RECYCLE_MS,
-          easing: 'linear',
-          fill: 'forwards'
-        }
-      )
-      creaseAnimRef.current = creaseAnim
-      creaseAnim.onfinish = () => {
-        if (creaseAnimRef.current !== creaseAnim) return
-        creaseAnimRef.current = null
-        creaseAnim.cancel()
-      }
-      creaseAnim.oncancel = () => {
-        if (creaseAnimRef.current === creaseAnim) creaseAnimRef.current = null
-      }
-    }
-
     if (targetButton && typeof targetButton.animate === 'function') {
-      bumpTimerRef.current = window.setTimeout(() => {
-        bumpTimerRef.current = null
-        targetButton.animate(
-          [
-            { transform: 'scale(1)' },
-            { transform: 'scale(1.34)', offset: 0.34 },
-            { transform: 'scale(0.86)', offset: 0.66 },
-            { transform: 'scale(1.08)', offset: 0.85 },
-            { transform: 'scale(1)' }
-          ],
-          {
-            duration: SIDEBAR_RECYCLE_BUMP_MS,
-            easing: SIDEBAR_RECYCLE_BUMP_EASING
-          }
-        )
-      }, Math.round(SIDEBAR_RECYCLE_MS * SIDEBAR_RECYCLE_BUMP_DELAY_RATIO))
+      bumpTimerRef.current = window.setTimeout(
+        () => {
+          bumpTimerRef.current = null
+          targetButton.animate(
+            [
+              { transform: 'scale(1)' },
+              { transform: 'scale(1.34)', offset: 0.34 },
+              { transform: 'scale(0.86)', offset: 0.66 },
+              { transform: 'scale(1.08)', offset: 0.85 },
+              { transform: 'scale(1)' }
+            ],
+            {
+              duration: SIDEBAR_RECYCLE_BUMP_MS,
+              easing: SIDEBAR_RECYCLE_BUMP_EASING
+            }
+          )
+        },
+        Math.round(SIDEBAR_RECYCLE_MS * SIDEBAR_RECYCLE_BUMP_DELAY_RATIO)
+      )
     }
   }, [clearRecycle, isSidebarOpen, workspaceSidebarMode])
 
   useEffect(() => clearRecycle, [clearRecycle])
 
-  return { shellRef, panelRef, creaseRef }
+  return { shellRef, panelRef }
 }
 
 export type AppWorkspaceSidebarProps = {
@@ -605,7 +492,7 @@ export default function AppWorkspaceSidebar({
 }: AppWorkspaceSidebarProps): React.JSX.Element | null {
   useUiLanguage()
   const retainedSidebarOpen = useRetainedSidebarOpen(isSidebarOpen)
-  const { shellRef, panelRef, creaseRef } = useSidebarRecycleCollapse({
+  const { shellRef, panelRef } = useSidebarRecycleCollapse({
     isSidebarOpen,
     workspaceSidebarMode
   })
@@ -974,9 +861,6 @@ export default function AppWorkspaceSidebar({
             scopeKey={activeCwd}
             renderPanel={sidebarContent}
           />
-          {!isSidebarOpen && retainedSidebarOpen ? (
-            <PaperCrumpleCreaseOverlay creaseRef={creaseRef} />
-          ) : null}
         </Box>
       </Box>
 
