@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -14,6 +15,14 @@ import {
   cancelShellJobForSession,
   listShellJobsForSession
 } from '../src/main/agent/engine/in-process/orphaned-shell-jobs'
+import {
+  clearShellJobDescriptions,
+  recordShellJobDescriptionFromEvent
+} from '../src/main/agent/engine/in-process/shell-job-descriptions'
+import {
+  PHI_OWNER_SESSION_ENV,
+  PHI_OWNER_TOOL_CALL_ENV
+} from '../src/main/agent/engine/phi-extension'
 import { createExecutionHarnessExtension } from '../src/main/agent/engine/phi-extension/extensions/execution-harness'
 import {
   isWrapperTroubleshootingBashCall,
@@ -23,22 +32,21 @@ import { BackgroundJobGroup } from '../src/renderer/src/components/BackgroundJob
 import { BackgroundJobsStore } from '../src/renderer/src/features/jobs/lib/backgroundJobsStore'
 import type { BackgroundShellJob } from '../src/shared/backgroundJobTypes'
 
-test('foreground bash tool calls exceeding threshold surface in listShellJobsForSession and cancel cleanly', async () => {
+test('foreground bash tool calls exceeding threshold surface in listShellJobsForSession, preserve error/cancelled states, and kill real OS processes on cancel', async () => {
   const sessionId = 'fg-session-1'
   clearForegroundShellJobs(sessionId)
+  clearShellJobDescriptions(sessionId)
   const startMs = Date.now() - FOREGROUND_BASH_MONITOR_THRESHOLD_MS - 500
 
-  trackForegroundShellEvent(
-    sessionId,
-    {
-      type: 'tool_execution_start',
-      toolName: 'bash',
-      toolCallId: 'call_fg_1',
-      args: { command: 'docker run --rm biocontainers/diann:v1.8.1_cv1 --fasta ref.fa' },
-      intent: 'Probe DIA-NN container CLI'
-    },
-    startMs
-  )
+  const startEvent = {
+    type: 'tool_execution_start',
+    toolName: 'bash',
+    toolCallId: 'call_fg_1',
+    args: { command: 'docker run --rm biocontainers/diann:v1.8.1_cv1 --fasta ref.fa' },
+    intent: 'Probe DIA-NN container CLI'
+  }
+  recordShellJobDescriptionFromEvent(sessionId, startEvent)
+  trackForegroundShellEvent(sessionId, startEvent, startMs)
   // async: true bash calls are tracked by asyncJobManager and must not be duplicated here.
   trackForegroundShellEvent(
     sessionId,
@@ -77,17 +85,73 @@ test('foreground bash tool calls exceeding threshold surface in listShellJobsFor
   assert.ok(fgJob, 'expected long-running foreground bash job in listShellJobsForSession')
   assert.equal(fgJob.state, 'running')
 
-  const cancelRes = await cancelShellJobForSession({
+  // Spawn a real tagged child process to verify cancel kills the OS process even while isStreaming=true.
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {
+    env: {
+      ...process.env,
+      [PHI_OWNER_SESSION_ENV]: sessionId,
+      [PHI_OWNER_TOOL_CALL_ENV]: 'call_fg_1'
+    },
+    stdio: 'ignore'
+  })
+  const childExited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+  try {
+    const cancelRes = await cancelShellJobForSession({
+      sessionId,
+      jobId: `${FOREGROUND_SHELL_JOB_PREFIX}call_fg_1`,
+      manager: undefined,
+      isStreaming: true,
+      discoverToolCallPids: async () => (child.pid ? [child.pid] : [])
+    })
+    assert.equal(cancelRes.ok, true)
+    await childExited
+    assert.notEqual(child.exitCode === null && child.signalCode === null, true)
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+  }
+
+  // Cancelled foreground job retains its true 'cancelled' terminal state instead of vanishing to 'completed'.
+  const afterCancel = listLongRunningForegroundShellJobs({ sessionId })
+  assert.equal(afterCancel.jobs.length, 1)
+  assert.equal(afterCancel.jobs[0].state, 'cancelled')
+
+  // Unknown fg: job returns ok: false rather than a fake success.
+  const missingCancel = await cancelShellJobForSession({
     sessionId,
-    jobId: `${FOREGROUND_SHELL_JOB_PREFIX}call_fg_1`,
+    jobId: `${FOREGROUND_SHELL_JOB_PREFIX}call_does_not_exist`,
     manager: undefined,
     isStreaming: true
   })
-  assert.equal(cancelRes.ok, true)
-  assert.equal(listLongRunningForegroundShellJobs({ sessionId }).jobs.length, 0)
+  assert.equal(missingCancel.ok, false)
+
+  // Failed long-running foreground bash retains 'error' terminal state.
+  trackForegroundShellEvent(
+    sessionId,
+    {
+      type: 'tool_execution_start',
+      toolName: 'bash',
+      toolCallId: 'call_fg_err',
+      args: { command: 'python3 broken.py' }
+    },
+    startMs
+  )
+  trackForegroundShellEvent(sessionId, {
+    type: 'tool_execution_end',
+    toolName: 'bash',
+    toolCallId: 'call_fg_err',
+    isError: true
+  })
+  const afterError = listLongRunningForegroundShellJobs({ sessionId })
+  const errJob = afterError.jobs.find(
+    (j) => j.jobId === `${FOREGROUND_SHELL_JOB_PREFIX}call_fg_err`
+  )
+  assert.ok(errJob)
+  assert.equal(errJob.state, 'failed')
+  assert.ok(typeof errJob.completedAt === 'number' && errJob.completedAt >= errJob.startedAt)
 
   trackForegroundShellEvent(sessionId, { type: 'agent_end' })
   clearForegroundShellJobs(sessionId)
+  clearShellJobDescriptions(sessionId)
 })
 
 test('BackgroundJobsStore retains vanished synthetic shell jobs (fg:/proc:/container:) in recent history', async () => {
@@ -258,7 +322,32 @@ test('execution-harness emits one-shot Wrapper drift reminder after repeated for
   assert.match(triggered.additionalContext, /`Wrapper`/)
   assert.match(triggered.additionalContext, /`async: true`/)
 
-  // Subsequent call in same run: one-shot, does not spam.
+  // Subsequent call in same drift episode: one-shot, does not spam.
   const next = makeBashResult('c_after', 'docker inspect biocontainers/diann:v1.8.1_cv1')
   assert.equal(next?.additionalContext, undefined)
+
+  // Calling Wrapper resets both counter and one-shot flag so a later drift episode is caught again.
+  onToolResult(
+    {
+      type: 'tool_result',
+      toolCallId: 'c_wrap_reset',
+      toolName: 'Wrapper',
+      input: { task: 'Retry wrapper', background: true },
+      content: [{ type: 'text', text: 'started' }],
+      isError: false
+    },
+    {}
+  )
+  for (let i = 1; i < WRAPPER_DRIFT_BASH_THRESHOLD; i += 1) {
+    assert.equal(
+      makeBashResult(`c2_${i}`, `docker run --rm biocontainers/diann:v1.8.1_cv1 --retry ${i}`)
+        ?.additionalContext,
+      undefined
+    )
+  }
+  const retriggered = makeBashResult('c2_trigger', 'docker logs diann_container')
+  assert.ok(
+    retriggered?.additionalContext,
+    'expected Wrapper drift guidance to re-arm after Wrapper call'
+  )
 })

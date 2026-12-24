@@ -102,12 +102,18 @@ function synthesizeVanishedShellJobs(
   nextLive: { active: readonly LiveBackgroundJob[]; recent: readonly LiveBackgroundJob[] },
   nowIso: string
 ): LiveBackgroundJob[] {
-  const nextKeys = new Set([...nextLive.active, ...nextLive.recent].map((item) => item.key))
+  let nextKeys: Set<string> | undefined
   const vanished: LiveBackgroundJob[] = []
   for (const item of previousActive) {
-    if (item.kind !== 'shell' || !isSyntheticShellJobId(item.run.jobId) || nextKeys.has(item.key)) {
+    if (item.kind !== 'shell' || !isSyntheticShellJobId(item.run.jobId)) {
       continue
     }
+    if (!nextKeys) {
+      nextKeys = new Set<string>()
+      for (const next of nextLive.active) nextKeys.add(next.key)
+      for (const next of nextLive.recent) nextKeys.add(next.key)
+    }
+    if (nextKeys.has(item.key)) continue
     vanished.push({
       ...item,
       active: false,
@@ -555,7 +561,11 @@ export class BackgroundJobsStore {
       live,
       new Date(nowMs).toISOString()
     )
-    this.persistHistory(this.history.observe([...live.active, ...live.recent, ...vanished]))
+    const observed =
+      vanished.length > 0
+        ? [...live.active, ...live.recent, ...vanished]
+        : [...live.active, ...live.recent]
+    this.persistHistory(this.history.observe(observed))
     this.state = {
       ...this.state,
       data,

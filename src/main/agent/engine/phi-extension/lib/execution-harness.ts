@@ -45,7 +45,7 @@ export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6
 export const WRAPPER_DRIFT_BASH_THRESHOLD = 3
 
 const WRAPPER_TROUBLESHOOTING_BASH_RE =
-  /(?:wrappers\/(?:runs|bundles)\/|wrun_[0-9a-f-]+|\.nextflow\.log|\b(?:docker|podman)\s+(?:run|inspect|exec|pull)\b|\b(?:singularity|apptainer)\s+(?:exec|run|pull|inspect)\b)/iu
+  /(?:wrappers\/(?:runs|bundles)\/|wrun_[0-9a-f-]+|\.nextflow\.log|\b(?:docker|podman)\s+(?:run|inspect|exec|pull|logs)\b|\b(?:singularity|apptainer)\s+(?:exec|run|pull|inspect)\b)/iu
 
 const USER_WAIT_OR_REVIEW_TOOLS = new Set([
   'ask_user_question',

@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -405,7 +412,17 @@ test('remote SSH kernel sessions recover cold subagent history from local sessio
       'call_gen_2 should deduplicate by toolCallId when live uses runtime runId'
     )
 
-    // Appending a new event invalidates the mtime+size cache
+    // Appending a non-agent event followed by an agent event exercises the incremental byte-offset tail reader
+    appendSessionEvent(phiSessionId, {
+      type: 'assistant_message',
+      text: 'Checking progress',
+      createdAt: '2026-12-23T10:14:00.000Z'
+    })
+    const unchangedAfterNoise = await listBackgroundAgentJobs(
+      listingOptions(agentDir, phiSessionId, [])
+    )
+    assert.equal(unchangedAfterNoise.length, 5)
+
     appendSessionEvent(phiSessionId, {
       type: 'agent_execution_started',
       toolCallId: 'call_new_6',
@@ -418,4 +435,30 @@ test('remote SSH kernel sessions recover cold subagent history from local sessio
     const refreshedJobs = await listBackgroundAgentJobs(listingOptions(agentDir, phiSessionId, []))
     assert.equal(refreshedJobs[0]?.agentRunId, 'run-new-6')
     assert.equal(refreshedJobs.length, 6)
+
+    // Partial multi-byte UTF-8 write at EOF must not corrupt the task text across incremental reads
+    const messagesPath = join(agentDir, 'sessions', phiSessionId, 'messages.jsonl')
+    const utf8Line = Buffer.from(
+      `${JSON.stringify({
+        type: 'agent_execution_started',
+        toolCallId: 'call_utf8_7',
+        agentName: 'Wrapper',
+        task: '运行中文蛋白质组分析流程',
+        background: true,
+        agentRunId: 'run-utf8-7',
+        createdAt: '2026-12-23T10:16:00.000Z'
+      })}\n`,
+      'utf8'
+    )
+    const splitIndex = utf8Line.indexOf(Buffer.from('中', 'utf8')) + 1
+    appendFileSync(messagesPath, utf8Line.subarray(0, splitIndex))
+    const midWriteJobs = await listBackgroundAgentJobs(listingOptions(agentDir, phiSessionId, []))
+    assert.equal(midWriteJobs.length, 6)
+    appendFileSync(messagesPath, utf8Line.subarray(splitIndex))
+    const completeUtf8Jobs = await listBackgroundAgentJobs(
+      listingOptions(agentDir, phiSessionId, [])
+    )
+    assert.equal(completeUtf8Jobs.length, 7)
+    assert.equal(completeUtf8Jobs[0]?.agentRunId, 'run-utf8-7')
+    assert.equal(completeUtf8Jobs[0]?.task, '运行中文蛋白质组分析流程')
   }))

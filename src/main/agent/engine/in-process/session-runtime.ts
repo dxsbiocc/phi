@@ -52,7 +52,11 @@ import { injectNativeToolAbortSignal } from './native-tool-abort'
 import { clearSessionBackgroundJobToolCalls } from '../phi-extension/extensions/process-ownership'
 import { snapshotRunningAsyncJobPids, terminateOwnedBackgroundProcesses } from './process-cleanup'
 import { releaseSessionClusterReaper } from './cluster-job-reaper'
-import { cancelShellJobForSession, listShellJobsForSession } from './orphaned-shell-jobs'
+import {
+  cancelShellJobForSession,
+  clearOrphanedSessionShellJobState,
+  listShellJobsForSession
+} from './orphaned-shell-jobs'
 import { clearShellJobDescriptions } from './shell-job-descriptions'
 import { clearForegroundShellJobs } from './foreground-shell-jobs'
 import { promptWithAutomaticModelFallback } from '../../session/automatic-model-fallback'
@@ -947,6 +951,7 @@ export async function disposeSession(params: unknown): Promise<void> {
   clearSessionPolicySnapshot(sessionId)
   clearShellJobDescriptions(sessionId)
   clearForegroundShellJobs(sessionId)
+  clearOrphanedSessionShellJobState(sessionId)
   stopSessionOwnedWork(sessionId, entry)
   sessions.delete(sessionId)
   mcpUsageCache.delete(result.session)

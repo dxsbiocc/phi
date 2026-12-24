@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { KernelLocalRuntimeRef } from './runtime-reference'
@@ -202,9 +202,11 @@ export function readColdKernelChildRuns(
 }
 
 interface SessionAgentRunCacheEntry {
+  readonly ino: number
   readonly mtimeMs: number
-  readonly size: number
-  readonly runs: readonly ColdKernelChildRun[]
+  readonly offset: number
+  readonly runs: Map<string, MutableSessionAgentRun>
+  readonly sorted: readonly ColdKernelChildRun[]
 }
 
 interface MutableSessionAgentRun {
@@ -313,9 +315,9 @@ function applySessionAgentEvent(
   }
 }
 
-function parseSessionAgentRuns(content: string): readonly ColdKernelChildRun[] {
-  const runs = new Map<string, MutableSessionAgentRun>()
-  for (const line of content.split('\n')) {
+function applySessionAgentLines(runs: Map<string, MutableSessionAgentRun>, chunk: string): boolean {
+  let mutated = false
+  for (const line of chunk.split('\n')) {
     if (!line || !line.includes('"agent_execution_')) continue
     let parsed: unknown
     try {
@@ -324,8 +326,17 @@ function parseSessionAgentRuns(content: string): readonly ColdKernelChildRun[] {
       continue
     }
     const event = record(parsed)
-    if (event) applySessionAgentEvent(runs, event)
+    if (event) {
+      applySessionAgentEvent(runs, event)
+      mutated = true
+    }
   }
+  return mutated
+}
+
+function finalizeSessionAgentRuns(
+  runs: ReadonlyMap<string, MutableSessionAgentRun>
+): readonly ColdKernelChildRun[] {
   return [...runs.values()]
     .map((entry): ColdKernelChildRun => ({
       id: entry.agentRunId ?? entry.toolCallId,
@@ -341,6 +352,32 @@ function parseSessionAgentRuns(content: string): readonly ColdKernelChildRun[] {
     .sort((left, right) => left.startedAt - right.startedAt)
 }
 
+function readCompleteLinesBuffer(
+  path: string,
+  offset: number,
+  length: number
+): { text: string; bytesConsumed: number } {
+  if (length <= 0) return { text: '', bytesConsumed: 0 }
+  const fd = openSync(path, 'r')
+  try {
+    const buffer = Buffer.allocUnsafe(length)
+    let totalRead = 0
+    while (totalRead < length) {
+      const bytesRead = readSync(fd, buffer, totalRead, length - totalRead, offset + totalRead)
+      if (bytesRead <= 0) break
+      totalRead += bytesRead
+    }
+    const slice = buffer.subarray(0, totalRead)
+    // Never advance past the last '\n' byte so multi-byte UTF-8 sequences at EOF are never split.
+    const lastNewline = slice.lastIndexOf(0x0a)
+    if (lastNewline < 0) return { text: '', bytesConsumed: 0 }
+    const bytesConsumed = lastNewline + 1
+    return { text: slice.subarray(0, bytesConsumed).toString('utf8'), bytesConsumed }
+  } finally {
+    closeSync(fd)
+  }
+}
+
 function cacheSessionAgentRuns(path: string, entry: SessionAgentRunCacheEntry): void {
   if (sessionAgentRunCache.size >= MAX_SESSION_CACHE_ENTRIES && !sessionAgentRunCache.has(path)) {
     const oldestKey = sessionAgentRunCache.keys().next().value
@@ -351,8 +388,8 @@ function cacheSessionAgentRuns(path: string, entry: SessionAgentRunCacheEntry): 
 
 /**
  * Cold recovery for remote SSH kernel sessions whose remote agent-runs.jsonl lives on the SSH host.
- * Reads the locally mirrored `agent_execution_*` lifecycle events from the Phi session's
- * `messages.jsonl` with an mtime+size cache so polling stays O(1) when unchanged.
+ * Reads locally mirrored `agent_execution_*` lifecycle events from the Phi session's `messages.jsonl`
+ * using an incremental byte-offset tail cache so active growing sessions stay O(delta) per poll.
  */
 export function readColdSessionAgentRuns(
   sessionId: string,
@@ -360,7 +397,7 @@ export function readColdSessionAgentRuns(
 ): readonly ColdKernelChildRun[] {
   if (options.messageCount === 0 || !SAFE_SESSION_ID_PATTERN.test(sessionId)) return []
   const path = join(options.agentDir, 'sessions', sessionId, SESSION_MESSAGES_FILE)
-  let stats: { mtimeMs: number; size: number }
+  let stats: { ino: number; mtimeMs: number; size: number }
   try {
     stats = statSync(path)
   } catch (error) {
@@ -371,10 +408,41 @@ export function readColdSessionAgentRuns(
     throw error
   }
   const cached = sessionAgentRunCache.get(path)
-  if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
-    return cached.runs
+  if (
+    cached &&
+    cached.ino === stats.ino &&
+    cached.offset === stats.size &&
+    cached.mtimeMs === stats.mtimeMs
+  ) {
+    return cached.sorted
   }
-  const runs = parseSessionAgentRuns(readFileSync(path, 'utf8'))
-  cacheSessionAgentRuns(path, { mtimeMs: stats.mtimeMs, size: stats.size, runs })
-  return runs
+  if (cached && cached.ino === stats.ino && stats.size > cached.offset) {
+    const { text, bytesConsumed } = readCompleteLinesBuffer(
+      path,
+      cached.offset,
+      stats.size - cached.offset
+    )
+    const mutated = bytesConsumed > 0 ? applySessionAgentLines(cached.runs, text) : false
+    const sorted = mutated ? finalizeSessionAgentRuns(cached.runs) : cached.sorted
+    cacheSessionAgentRuns(path, {
+      ino: stats.ino,
+      mtimeMs: stats.mtimeMs,
+      offset: cached.offset + bytesConsumed,
+      runs: cached.runs,
+      sorted
+    })
+    return sorted
+  }
+  const runs = new Map<string, MutableSessionAgentRun>()
+  const { text, bytesConsumed } = readCompleteLinesBuffer(path, 0, stats.size)
+  if (bytesConsumed > 0) applySessionAgentLines(runs, text)
+  const sorted = finalizeSessionAgentRuns(runs)
+  cacheSessionAgentRuns(path, {
+    ino: stats.ino,
+    mtimeMs: stats.mtimeMs,
+    offset: bytesConsumed,
+    runs,
+    sorted
+  })
+  return sorted
 }

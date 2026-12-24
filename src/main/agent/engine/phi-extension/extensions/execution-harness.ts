@@ -636,6 +636,7 @@ class HarnessTracker {
   ): string | undefined {
     if (effectiveToolName === 'Wrapper') {
       this.consecutiveWrapperDriftBashCalls = 0
+      this.wrapperDriftNoticeSent = false
       return undefined
     }
     if (!this.wrapperSupported || !activeTools.has('Wrapper')) return undefined

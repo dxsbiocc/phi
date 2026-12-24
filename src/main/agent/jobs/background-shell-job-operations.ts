@@ -43,6 +43,10 @@ function backgroundShellJob(
   const manifest = findPhiSessionById(origin.phiSessionId)
   if (!manifest) return []
   const startedAtIso = new Date(startedAt).toISOString()
+  const completedAtIso =
+    typeof value.completedAt === 'number' && Number.isFinite(value.completedAt)
+      ? new Date(value.completedAt).toISOString()
+      : startedAtIso
   const output = options.optionalStringField(value, 'output')?.slice(-160)
   const rawDescription = options
     .optionalStringField(value, 'description')
@@ -63,7 +67,7 @@ function backgroundShellJob(
       ...(description ? { description } : {}),
       state: state as BackgroundShellJob['state'],
       startedAt: startedAtIso,
-      ...(state !== 'queued' && state !== 'running' ? { completedAt: startedAtIso } : {}),
+      ...(state !== 'queued' && state !== 'running' ? { completedAt: completedAtIso } : {}),
       ...(output ? { output } : {})
     }
   ]

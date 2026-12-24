@@ -1,28 +1,42 @@
 import { isRecord } from '../../../../shared/guards'
 import { stripLeadingBashOwnershipHeaders } from '../phi-extension'
-import { getShellJobDescription, normalizeShellJobDescription } from './shell-job-descriptions'
+import { getShellJobDescription } from './shell-job-descriptions'
 
 export const FOREGROUND_SHELL_JOB_PREFIX = 'fg:'
 export const FOREGROUND_BASH_MONITOR_THRESHOLD_MS = 3_000
 const MAX_ACTIVE_FOREGROUND_PER_SESSION = 64
+const MAX_RECENT_TERMINAL_PER_SESSION = 16
+const TERMINAL_RETENTION_MS = 60_000
+
+export type ForegroundShellJobState = 'running' | 'completed' | 'failed' | 'cancelled'
 
 export interface ForegroundShellJobRecord {
   agentSessionId: string
   jobId: string
-  state: 'running'
+  state: ForegroundShellJobState
   command: string
   description?: string
   startedAt: number
+  completedAt?: number
 }
 
 interface ActiveForegroundCall {
   readonly toolCallId: string
   readonly command: string
-  readonly description?: string
   readonly startedAt: number
+  surfaced: boolean
+}
+
+interface TerminalForegroundCall {
+  readonly toolCallId: string
+  readonly command: string
+  readonly state: Exclude<ForegroundShellJobState, 'running'>
+  readonly startedAt: number
+  readonly completedAt: number
 }
 
 const activeBySession = new Map<string, Map<string, ActiveForegroundCall>>()
+const recentTerminalBySession = new Map<string, Map<string, TerminalForegroundCall>>()
 
 function cleanCommand(raw: string): string {
   const cleaned = stripLeadingBashOwnershipHeaders(raw.trim()).replace(/\s+/g, ' ').trim()
@@ -34,7 +48,6 @@ function extractForegroundBashStart(
     type?: unknown
     toolName?: unknown
     args?: unknown
-    intent?: unknown
   },
   toolCallId: string,
   now: number
@@ -49,19 +62,91 @@ function extractForegroundBashStart(
   if (args?.async === true) return undefined
   const command = typeof args?.command === 'string' ? cleanCommand(args.command) : ''
   if (!command) return undefined
-  const intent = typeof event.intent === 'string' ? normalizeShellJobDescription(event.intent) : ''
   return {
     toolCallId,
     command,
-    ...(intent ? { description: intent } : {}),
-    startedAt: now
+    startedAt: now,
+    surfaced: false
+  }
+}
+
+function recordTerminalForegroundCall(
+  sessionId: string,
+  entry: ActiveForegroundCall,
+  state: Exclude<ForegroundShellJobState, 'running'>,
+  now: number
+): void {
+  let map = recentTerminalBySession.get(sessionId)
+  if (!map) {
+    map = new Map()
+    recentTerminalBySession.set(sessionId, map)
+  }
+  map.delete(entry.toolCallId)
+  map.set(entry.toolCallId, {
+    toolCallId: entry.toolCallId,
+    command: entry.command,
+    state,
+    startedAt: entry.startedAt,
+    completedAt: now
+  })
+  if (map.size > MAX_RECENT_TERMINAL_PER_SESSION) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+}
+
+function finishActiveForegroundCall(
+  sessionId: string,
+  toolCallId: string,
+  state: Exclude<ForegroundShellJobState, 'running'>,
+  now: number,
+  forceRecord = false
+): boolean {
+  const map = activeBySession.get(sessionId)
+  const entry = map?.get(toolCallId)
+  if (!map || !entry) return false
+  map.delete(toolCallId)
+  if (map.size === 0) activeBySession.delete(sessionId)
+  if (
+    forceRecord ||
+    entry.surfaced ||
+    now - entry.startedAt >= FOREGROUND_BASH_MONITOR_THRESHOLD_MS
+  ) {
+    recordTerminalForegroundCall(sessionId, entry, state, now)
+  }
+  return true
+}
+
+function finalizeActiveOnAgentEnd(sessionId: string, now: number): void {
+  const active = activeBySession.get(sessionId)
+  if (!active) return
+  for (const entry of active.values()) {
+    if (entry.surfaced || now - entry.startedAt >= FOREGROUND_BASH_MONITOR_THRESHOLD_MS) {
+      recordTerminalForegroundCall(sessionId, entry, 'completed', now)
+    }
+  }
+  activeBySession.delete(sessionId)
+}
+
+function recordActiveForegroundCall(sessionId: string, started: ActiveForegroundCall): void {
+  let map = activeBySession.get(sessionId)
+  if (!map) {
+    map = new Map()
+    activeBySession.set(sessionId, map)
+  }
+  map.delete(started.toolCallId)
+  map.set(started.toolCallId, started)
+  if (map.size > MAX_ACTIVE_FOREGROUND_PER_SESSION) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
   }
 }
 
 /**
  * Tracks active synchronous foreground `bash`/`powershell` tool calls so that
  * commands running longer than `FOREGROUND_BASH_MONITOR_THRESHOLD_MS` are
- * surfaced in Background Jobs UI even when the model did not pass `async: true`.
+ * surfaced in Background Jobs UI even when the model did not pass `async: true`,
+ * and retain their true terminal state (`completed` / `error` / `cancelled`) on exit.
  */
 export function trackForegroundShellEvent(
   sessionId: string,
@@ -70,35 +155,59 @@ export function trackForegroundShellEvent(
     toolName?: unknown
     toolCallId?: unknown
     args?: unknown
-    intent?: unknown
+    isError?: unknown
   },
   now = Date.now()
 ): void {
   const sid = sessionId.trim()
   if (!sid) return
   if (event.type === 'agent_end') {
-    activeBySession.delete(sid)
+    finalizeActiveOnAgentEnd(sid, now)
     return
   }
   const toolCallId = typeof event.toolCallId === 'string' ? event.toolCallId.trim() : ''
   if (!toolCallId) return
   if (event.type === 'tool_execution_end') {
-    removeForegroundShellJob(sid, toolCallId)
+    finishActiveForegroundCall(
+      sid,
+      toolCallId,
+      event.isError === true ? 'failed' : 'completed',
+      now
+    )
     return
   }
   const started = extractForegroundBashStart(event, toolCallId, now)
-  if (!started) return
-  let map = activeBySession.get(sid)
-  if (!map) {
-    map = new Map()
-    activeBySession.set(sid, map)
+  if (started) recordActiveForegroundCall(sid, started)
+}
+
+function collectRecentTerminalForegroundJobs(
+  sessionId: string,
+  active: ReadonlyMap<string, ActiveForegroundCall> | undefined,
+  tracked: ReadonlySet<string> | undefined,
+  now: number
+): ForegroundShellJobRecord[] {
+  const recent = recentTerminalBySession.get(sessionId)
+  if (!recent || recent.size === 0) return []
+  const jobs: ForegroundShellJobRecord[] = []
+  for (const [toolCallId, entry] of recent) {
+    if (now - entry.completedAt > TERMINAL_RETENTION_MS) {
+      recent.delete(toolCallId)
+      continue
+    }
+    if (tracked?.has(toolCallId) || active?.has(toolCallId)) continue
+    const description = getShellJobDescription(sessionId, toolCallId)
+    jobs.push({
+      agentSessionId: sessionId,
+      jobId: `${FOREGROUND_SHELL_JOB_PREFIX}${toolCallId}`,
+      state: entry.state,
+      command: entry.command,
+      ...(description ? { description } : {}),
+      startedAt: entry.startedAt,
+      completedAt: entry.completedAt
+    })
   }
-  map.delete(toolCallId)
-  map.set(toolCallId, started)
-  if (map.size > MAX_ACTIVE_FOREGROUND_PER_SESSION) {
-    const oldest = map.keys().next().value
-    if (oldest !== undefined) map.delete(oldest)
-  }
+  if (recent.size === 0) recentTerminalBySession.delete(sessionId)
+  return jobs
 }
 
 export function listLongRunningForegroundShellJobs(options: {
@@ -107,39 +216,43 @@ export function listLongRunningForegroundShellJobs(options: {
   now?: number
   thresholdMs?: number
 }): { jobs: ForegroundShellJobRecord[]; toolCallIds: string[] } {
-  const map = activeBySession.get(options.sessionId)
-  if (!map || map.size === 0) return { jobs: [], toolCallIds: [] }
   const now = options.now ?? Date.now()
   const thresholdMs = options.thresholdMs ?? FOREGROUND_BASH_MONITOR_THRESHOLD_MS
   const tracked = options.trackedToolCallIds
   const jobs: ForegroundShellJobRecord[] = []
   const toolCallIds: string[] = []
-  for (const entry of map.values()) {
-    if (tracked?.has(entry.toolCallId)) continue
-    if (now - entry.startedAt < thresholdMs) continue
-    const description =
-      entry.description ?? getShellJobDescription(options.sessionId, entry.toolCallId)
-    jobs.push({
-      agentSessionId: options.sessionId,
-      jobId: `${FOREGROUND_SHELL_JOB_PREFIX}${entry.toolCallId}`,
-      state: 'running',
-      command: entry.command,
-      ...(description ? { description } : {}),
-      startedAt: entry.startedAt
-    })
-    toolCallIds.push(entry.toolCallId)
+
+  const active = activeBySession.get(options.sessionId)
+  if (active && active.size > 0) {
+    for (const entry of active.values()) {
+      if (tracked?.has(entry.toolCallId) || now - entry.startedAt < thresholdMs) continue
+      entry.surfaced = true
+      const description = getShellJobDescription(options.sessionId, entry.toolCallId)
+      jobs.push({
+        agentSessionId: options.sessionId,
+        jobId: `${FOREGROUND_SHELL_JOB_PREFIX}${entry.toolCallId}`,
+        state: 'running',
+        command: entry.command,
+        ...(description ? { description } : {}),
+        startedAt: entry.startedAt
+      })
+      toolCallIds.push(entry.toolCallId)
+    }
   }
+
+  jobs.push(...collectRecentTerminalForegroundJobs(options.sessionId, active, tracked, now))
   return { jobs, toolCallIds }
 }
 
-export function removeForegroundShellJob(sessionId: string, toolCallId: string): boolean {
-  const map = activeBySession.get(sessionId)
-  if (!map) return false
-  const removed = map.delete(toolCallId)
-  if (map.size === 0) activeBySession.delete(sessionId)
-  return removed
+export function cancelForegroundShellJob(
+  sessionId: string,
+  toolCallId: string,
+  now = Date.now()
+): boolean {
+  return finishActiveForegroundCall(sessionId, toolCallId, 'cancelled', now, true)
 }
 
 export function clearForegroundShellJobs(sessionId: string): void {
   activeBySession.delete(sessionId)
+  recentTerminalBySession.delete(sessionId)
 }

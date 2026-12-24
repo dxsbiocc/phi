@@ -31,18 +31,19 @@ import {
 } from './process-cleanup'
 import { getShellJobDescription } from './shell-job-descriptions'
 import {
+  cancelForegroundShellJob,
   FOREGROUND_SHELL_JOB_PREFIX,
-  listLongRunningForegroundShellJobs,
-  removeForegroundShellJob
+  listLongRunningForegroundShellJobs
 } from './foreground-shell-jobs'
 
 export interface OrphanedShellJobRecord {
   agentSessionId: string
   jobId: string
-  state: 'queued' | 'running'
+  state: 'queued' | 'running' | 'cancelled'
   command: string
   description?: string
   startedAt: number
+  completedAt?: number
 }
 
 interface OwnedProcessCandidate {
@@ -58,7 +59,118 @@ const MAC_PS_TOOL_CALL_RE = /(?:^|\s)PHI_OWNER_TOOL_CALL_ID=([A-Za-z0-9._:-]{1,1
 const CONTAINER_PS_TIMEOUT_MS = 2_000
 const CONTAINER_STOP_TIMEOUT_MS = 6_000
 const CONTAINER_RM_TIMEOUT_MS = 4_000
+const PROC_READ_CONCURRENCY = 32
+const PROCESS_SNAPSHOT_COALESCE_MS = 500
+const CANCELLED_TOMBSTONE_TTL_MS = 60_000
+const MAX_CANCELLED_TOMBSTONES_PER_SESSION = 16
 const firstSeenAt = new Map<string, number>()
+const cancelledOrphansBySession = new Map<string, Map<string, OrphanedShellJobRecord>>()
+
+let cachedLinuxParentMap:
+  | { readonly expiresAt: number; readonly promise: Promise<Map<number, number> | undefined> }
+  | undefined
+let cachedMacSnapshot:
+  | {
+      readonly expiresAt: number
+      readonly promise: Promise<{ stdout: string; childPid?: number } | undefined>
+    }
+  | undefined
+
+function coalesceLinuxParentMap(): Promise<Map<number, number> | undefined> {
+  const now = Date.now()
+  if (cachedLinuxParentMap && cachedLinuxParentMap.expiresAt > now) {
+    return cachedLinuxParentMap.promise
+  }
+  const promise = readLinuxParentMap()
+  cachedLinuxParentMap = { expiresAt: now + PROCESS_SNAPSHOT_COALESCE_MS, promise }
+  return promise
+}
+
+function coalesceMacProcesses(): Promise<{ stdout: string; childPid?: number } | undefined> {
+  const now = Date.now()
+  if (cachedMacSnapshot && cachedMacSnapshot.expiresAt > now) {
+    return cachedMacSnapshot.promise
+  }
+  const promise = snapshotMacProcesses()
+  cachedMacSnapshot = { expiresAt: now + PROCESS_SNAPSHOT_COALESCE_MS, promise }
+  return promise
+}
+
+export function clearOrphanedSessionShellJobState(sessionId: string): void {
+  cancelledOrphansBySession.delete(sessionId)
+  const prefix = `${sessionId}:`
+  for (const key of firstSeenAt.keys()) {
+    if (key.startsWith(prefix)) firstSeenAt.delete(key)
+  }
+}
+
+function isReparentedOrphan(ppid: number, protectedPids: ReadonlySet<number>): boolean {
+  return ppid === 1 || (protectedPids.has(ppid) && ppid !== process.pid)
+}
+
+async function forEachConcurrent<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  if (items.length === 0) return
+  let nextIndex = 0
+  const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const current = items[nextIndex]
+      nextIndex += 1
+      await worker(current)
+    }
+  })
+  await Promise.all(runners)
+}
+
+function recordCancelledOrphan(
+  sessionId: string,
+  jobId: string,
+  command: string,
+  description?: string
+): void {
+  const now = Date.now()
+  let map = cancelledOrphansBySession.get(sessionId)
+  if (!map) {
+    map = new Map()
+    cancelledOrphansBySession.set(sessionId, map)
+  }
+  map.delete(jobId)
+  map.set(jobId, {
+    agentSessionId: sessionId,
+    jobId,
+    state: 'cancelled',
+    command,
+    ...(description ? { description } : {}),
+    startedAt: firstSeenAt.get(`${sessionId}:${jobId}`) ?? now,
+    completedAt: now
+  })
+  if (map.size > MAX_CANCELLED_TOMBSTONES_PER_SESSION) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+}
+
+function listCancelledOrphans(
+  sessionId: string,
+  liveJobIds: ReadonlySet<string>
+): OrphanedShellJobRecord[] {
+  const map = cancelledOrphansBySession.get(sessionId)
+  if (!map || map.size === 0) return []
+  const now = Date.now()
+  const records: OrphanedShellJobRecord[] = []
+  for (const [jobId, entry] of map) {
+    if (now - (entry.completedAt ?? now) > CANCELLED_TOMBSTONE_TTL_MS) {
+      map.delete(jobId)
+      continue
+    }
+    if (!liveJobIds.has(jobId)) records.push(entry)
+  }
+  if (map.size === 0) cancelledOrphansBySession.delete(sessionId)
+  return records
+}
 
 function stableStartedAt(key: string): number {
   const existing = firstSeenAt.get(key)
@@ -101,23 +213,19 @@ async function discoverOwnedOrphanCandidates(
   return []
 }
 
-async function discoverLinuxOrphans(
-  sessionId: string,
-  trackedRoots: readonly number[],
-  trackedToolCallIds: ReadonlySet<string>,
-  isStreaming: boolean
-): Promise<OwnedProcessCandidate[]> {
+async function readLinuxParentMap(): Promise<Map<number, number> | undefined> {
   let procEntries: string[]
   try {
     procEntries = await readdir('/proc')
   } catch {
-    return []
+    return undefined
   }
+  const pids = procEntries
+    .filter((entry) => /^\d+$/.test(entry))
+    .map((entry) => Number(entry))
+    .filter((pid) => Number.isInteger(pid) && pid > 1)
   const parentByPid = new Map<number, number>()
-  for (const entry of procEntries) {
-    if (!/^\d+$/.test(entry)) continue
-    const pid = Number(entry)
-    if (!Number.isInteger(pid) || pid <= 1) continue
+  await forEachConcurrent(pids, PROC_READ_CONCURRENCY, async (pid) => {
     try {
       const raw = await readFile(`/proc/${pid}/stat`, 'utf8')
       const stat = parseLinuxStat(raw)
@@ -125,20 +233,37 @@ async function discoverLinuxOrphans(
     } catch {
       // Process exited during scan.
     }
-  }
+  })
+  return parentByPid
+}
+
+async function discoverLinuxOrphans(
+  sessionId: string,
+  trackedRoots: readonly number[],
+  trackedToolCallIds: ReadonlySet<string>,
+  isStreaming: boolean
+): Promise<OwnedProcessCandidate[]> {
+  const parentByPid = await coalesceLinuxParentMap()
+  if (!parentByPid) return []
   const protectedPids = collectAncestorPids(process.pid, parentByPid)
   const trackedSet = new Set(collectDescendantPids(trackedRoots, parentByPid))
-  const matched = new Map<number, OwnedProcessCandidate>()
+  const candidates: Array<[number, number]> = []
   for (const [pid, ppid] of parentByPid) {
     if (protectedPids.has(pid) || trackedSet.has(pid)) continue
-    if (isStreaming && ppid !== 1) continue
+    if (isStreaming && !isReparentedOrphan(ppid, protectedPids)) continue
+    candidates.push([pid, ppid])
+  }
+  const matched = new Map<number, OwnedProcessCandidate>()
+  await forEachConcurrent(candidates, PROC_READ_CONCURRENCY, async ([pid, ppid]) => {
     try {
       const env = parseLinuxEnviron(await readFile(`/proc/${pid}/environ`))
-      if (env[PHI_OWNER_SESSION_ENV] !== sessionId) continue
+      if (env[PHI_OWNER_SESSION_ENV] !== sessionId) return
       // Skip active subagent foreground children, but surface detached/reparented subagent orphans (`nohup ... &`).
-      if (env[PHI_OWNER_AGENT_RUN_ENV] !== undefined && ppid !== 1) continue
+      if (env[PHI_OWNER_AGENT_RUN_ENV] !== undefined && !isReparentedOrphan(ppid, protectedPids)) {
+        return
+      }
       const callId = env[PHI_OWNER_TOOL_CALL_ENV]
-      if (callId && trackedToolCallIds.has(callId)) continue
+      if (callId && trackedToolCallIds.has(callId)) return
       const cmdRaw = await readFile(`/proc/${pid}/cmdline`).catch(() => Buffer.alloc(0))
       const cmd = cmdRaw.toString('utf8').split('\0').filter(Boolean).join(' ').trim()
       matched.set(pid, {
@@ -150,7 +275,7 @@ async function discoverLinuxOrphans(
     } catch {
       // Process exited or unreadable.
     }
-  }
+  })
   return collapseToRootCandidates(matched, parentByPid)
 }
 
@@ -160,7 +285,7 @@ async function discoverMacOrphans(
   trackedToolCallIds: ReadonlySet<string>,
   isStreaming: boolean
 ): Promise<OwnedProcessCandidate[]> {
-  const snapshot = await snapshotMacProcesses()
+  const snapshot = await coalesceMacProcesses()
   if (!snapshot) return []
   const entries = parseMacPsEwwOutput(snapshot.stdout)
   const parentByPid = new Map<number, number>()
@@ -171,10 +296,15 @@ async function discoverMacOrphans(
   const matched = new Map<number, OwnedProcessCandidate>()
   for (const entry of entries) {
     if (entry.pid <= 1 || protectedPids.has(entry.pid) || trackedSet.has(entry.pid)) continue
-    if (isStreaming && entry.ppid !== 1) continue
+    if (isStreaming && !isReparentedOrphan(entry.ppid, protectedPids)) continue
     if (!hasExactWhitespaceBoundedToken(entry.command, PHI_OWNER_SESSION_ENV, sessionId)) continue
     // Skip active subagent foreground children, but surface detached/reparented subagent orphans (`nohup ... &`).
-    if (entry.command.includes(`${PHI_OWNER_AGENT_RUN_ENV}=`) && entry.ppid !== 1) continue
+    if (
+      entry.command.includes(`${PHI_OWNER_AGENT_RUN_ENV}=`) &&
+      !isReparentedOrphan(entry.ppid, protectedPids)
+    ) {
+      continue
+    }
     let coveredByTrackedCall = false
     for (const callId of trackedToolCallIds) {
       if (hasExactWhitespaceBoundedToken(entry.command, PHI_OWNER_TOOL_CALL_ENV, callId)) {
@@ -192,6 +322,50 @@ async function discoverMacOrphans(
     })
   }
   return collapseToRootCandidates(matched, parentByPid)
+}
+
+async function discoverOwnedToolCallPids(sessionId: string, toolCallId: string): Promise<number[]> {
+  if (!isSafeOwnershipToken(sessionId) || !isSafeOwnershipToken(toolCallId)) return []
+  if (process.platform === 'linux') {
+    const parentByPid = await readLinuxParentMap()
+    if (!parentByPid) return []
+    const protectedPids = collectAncestorPids(process.pid, parentByPid)
+    const pids = [...parentByPid.keys()].filter((pid) => !protectedPids.has(pid))
+    const matched: number[] = []
+    await forEachConcurrent(pids, PROC_READ_CONCURRENCY, async (pid) => {
+      try {
+        const env = parseLinuxEnviron(await readFile(`/proc/${pid}/environ`))
+        if (
+          env[PHI_OWNER_SESSION_ENV] === sessionId &&
+          env[PHI_OWNER_TOOL_CALL_ENV] === toolCallId
+        ) {
+          matched.push(pid)
+        }
+      } catch {
+        // Process exited or unreadable.
+      }
+    })
+    return matched
+  }
+  if (process.platform === 'darwin') {
+    const snapshot = await snapshotMacProcesses()
+    if (!snapshot) return []
+    const entries = parseMacPsEwwOutput(snapshot.stdout)
+    const parentByPid = new Map<number, number>()
+    for (const entry of entries) parentByPid.set(entry.pid, entry.ppid)
+    const protectedPids = collectAncestorPids(process.pid, parentByPid)
+    if (snapshot.childPid !== undefined) protectedPids.add(snapshot.childPid)
+    return entries
+      .filter(
+        (entry) =>
+          entry.pid > 1 &&
+          !protectedPids.has(entry.pid) &&
+          hasExactWhitespaceBoundedToken(entry.command, PHI_OWNER_SESSION_ENV, sessionId) &&
+          hasExactWhitespaceBoundedToken(entry.command, PHI_OWNER_TOOL_CALL_ENV, toolCallId)
+      )
+      .map((entry) => entry.pid)
+  }
+  return []
 }
 
 function collapseToRootCandidates(
@@ -322,7 +496,10 @@ export async function listOrphanedSessionShellJobs(options: {
       startedAt: stableStartedAt(`${options.sessionId}:${jobId}`)
     }
   })
-  return [...procRecords, ...containers, ...clusterJobs]
+  const liveRecords = [...procRecords, ...containers, ...clusterJobs]
+  const liveJobIds = new Set(liveRecords.map((record) => record.jobId))
+  const cancelledTombstones = listCancelledOrphans(options.sessionId, liveJobIds)
+  return [...liveRecords, ...cancelledTombstones]
 }
 
 /**
@@ -341,9 +518,14 @@ export async function cancelOrphanedSessionShellJob(options: {
     const pid = Number(options.jobId.slice(PROC_JOB_PREFIX.length))
     if (!Number.isInteger(pid) || pid <= 1) return { ok: false }
     const candidates = await discoverOwnedOrphanCandidates(options.sessionId, [], new Set(), false)
-    if (!candidates.some((item) => item.pid === pid)) return { ok: false }
+    const matched = candidates.find((item) => item.pid === pid)
+    if (!matched) return { ok: false }
     const pids = await snapshotProcessTreePids([pid])
     await terminateTrackedProcessTrees({ pids })
+    const description = matched.toolCallId
+      ? getShellJobDescription(options.sessionId, matched.toolCallId)
+      : undefined
+    recordCancelledOrphan(options.sessionId, options.jobId, matched.command, description)
     return { ok: true }
   }
   const match = CONTAINER_JOB_RE.exec(options.jobId)
@@ -375,6 +557,7 @@ export async function cancelOrphanedSessionShellJob(options: {
     options.env
   )
   await execContainerCli(bin, ['rm', '-f', ...matchedIds], CONTAINER_RM_TIMEOUT_MS, options.env)
+  recordCancelledOrphan(options.sessionId, options.jobId, `${bin} run ${id}`)
   return { ok: true }
 }
 
@@ -449,14 +632,20 @@ export async function cancelShellJobForSession(options: {
   jobId: string
   manager: SessionShellJobManagerLike | undefined
   isStreaming: boolean
+  /** Test seam for environments where `/bin/ps` is sandbox-restricted; production uses `discoverOwnedToolCallPids`. */
+  discoverToolCallPids?: (sessionId: string, toolCallId: string) => Promise<number[]>
 }): Promise<{ ok: boolean }> {
   if (options.jobId.startsWith(FOREGROUND_SHELL_JOB_PREFIX)) {
     const toolCallId = options.jobId.slice(FOREGROUND_SHELL_JOB_PREFIX.length).trim()
     if (!toolCallId) return { ok: false }
-    removeForegroundShellJob(options.sessionId, toolCallId)
+    const wasActive = cancelForegroundShellJob(options.sessionId, toolCallId)
+    const discover = options.discoverToolCallPids ?? discoverOwnedToolCallPids
+    const matchedPids = await discover(options.sessionId, toolCallId)
+    const pids = matchedPids.length > 0 ? await snapshotProcessTreePids(matchedPids) : []
+    if (!wasActive && pids.length === 0) return { ok: false }
     await cleanupCancelledShellJob({
       sessionId: options.sessionId,
-      pids: [],
+      pids,
       toolCallId,
       noOtherRunningJobs: (options.manager?.getRunningJobs?.() ?? []).length === 0,
       isStreaming: options.isStreaming
