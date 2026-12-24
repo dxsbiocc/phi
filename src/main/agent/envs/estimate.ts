@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from 'node:fs'
+import { type Dirent, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type {
@@ -83,20 +83,61 @@ function countLinkedPackages(condaMetaDir: string): number {
   return count
 }
 
+function readDirectoryEntries(dir: string): Map<string, Dirent> | undefined {
+  let dirents: Dirent[]
+  try {
+    dirents = readdirSync(dir, { withFileTypes: true })
+  } catch (error) {
+    const code = errorCode(error)
+    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined
+    throw error
+  }
+  const present = new Map<string, Dirent>()
+  for (const dirent of dirents) {
+    present.set(dirent.name, dirent)
+  }
+  return present
+}
+
+function cachedArchiveBytes(
+  pkgs: string,
+  present: ReadonlyMap<string, Dirent>,
+  filename: string
+): number | undefined {
+  const dirent = present.get(filename)
+  if (!dirent || (!dirent.isFile() && !dirent.isSymbolicLink())) return undefined
+  return fileSize(join(pkgs, filename))
+}
+
+function hasExtractedDir(
+  pkgs: string,
+  present: ReadonlyMap<string, Dirent>,
+  extractDir: string
+): boolean {
+  const dirent = present.get(extractDir)
+  if (!dirent) return false
+  return dirent.isDirectory() || (dirent.isSymbolicLink() && isDirectory(join(pkgs, extractDir)))
+}
+
 function cacheProgress(
   pkgs: string,
   entries: readonly ParsedPackageEntry[],
   share: number | undefined
 ): { cachedPackages: number; cachedBytes: number } {
+  const present = readDirectoryEntries(pkgs)
+  if (!present) return { cachedPackages: 0, cachedBytes: 0 }
+
   let cachedPackages = 0
   let cachedBytes = 0
   for (const entry of entries) {
-    const archiveSize = fileSize(join(pkgs, entry.filename))
-    const extractedOnly = archiveSize === undefined && isDirectory(join(pkgs, entry.extractDir))
-    if (archiveSize === undefined && !extractedOnly) continue
-    cachedPackages += 1
-    if (archiveSize !== undefined) cachedBytes += archiveSize
-    else if (share !== undefined) cachedBytes += share
+    const archiveSize = cachedArchiveBytes(pkgs, present, entry.filename)
+    if (archiveSize !== undefined) {
+      cachedPackages += 1
+      cachedBytes += archiveSize
+    } else if (hasExtractedDir(pkgs, present, entry.extractDir)) {
+      cachedPackages += 1
+      if (share !== undefined) cachedBytes += share
+    }
   }
   return { cachedPackages, cachedBytes: Math.round(cachedBytes) }
 }

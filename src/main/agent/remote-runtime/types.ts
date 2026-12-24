@@ -38,6 +38,7 @@ export type OpenRemoteRuntimeWorkspace = (
 
 export interface RemoteEnvironmentHandle {
   backend?: 'conda' | 'uv'
+  runtimeKind?: 'python' | 'r'
   ref: string
   envId: string
   name: string

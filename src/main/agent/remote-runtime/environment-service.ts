@@ -427,9 +427,9 @@ export class RemoteEnvironmentService {
           message: result.message
         }
       }
-      const { envId, prefix, backend: handleBackend, packages } = result.handle
+      const { envId, prefix, backend: handleBackend, runtimeKind, packages } = result.handle
       const backend: 'uv' | 'conda' = handleBackend === 'uv' ? 'uv' : 'conda'
-      const pythonPath = resolveRemoteEnvPythonPath({ ref, prefix, backend, packages })
+      const pythonPath = resolveRemoteEnvPythonPath({ ref, prefix, backend, runtimeKind, packages })
       return {
         status: 'ready',
         ref,

@@ -168,8 +168,22 @@ function tarWriteTargets(args: string[]): string[] {
   return targets
 }
 
+const EMPTY_STRING_SET = new Set<string>()
+const SHORT_TARGET_DIR_FLAGS = new Set(['-t'])
+const LONG_TARGET_DIR_FLAGS = new Set(['--target-directory'])
+const SED_SCRIPT_ARG_FLAGS = new Set(['-e', '--expression', '-f', '--file'])
+const PERL_ARG_FLAGS = new Set(['-e', '-E', '-I', '-M', '-m'])
+const UNZIP_DEST_SHORT_FLAGS = new Set(['-d'])
+const CURL_OUT_SHORT_FLAGS = new Set(['-o'])
+const CURL_OUT_LONG_FLAGS = new Set(['--output', '--output-dir'])
+const STRACE_OUT_LONG_FLAGS = new Set(['--output'])
+const WGET_OUT_SHORT_FLAGS = new Set(['-O', '-P'])
+const WGET_OUT_LONG_FLAGS = new Set(['--output-document', '--directory-prefix'])
+const GIT_DIR_SHORT_FLAGS = new Set(['-C'])
+const GIT_DIR_LONG_FLAGS = new Set(['--git-dir', '--work-tree'])
+
 function copyWriteTargets(name: string, args: string[]): string[] {
-  const targetDirs = extractOptionTargets(args, new Set(['-t']), new Set(['--target-directory']))
+  const targetDirs = extractOptionTargets(args, SHORT_TARGET_DIR_FLAGS, LONG_TARGET_DIR_FLAGS)
   const operands = collectOperands(args, COPY_ARG_FLAGS[name])
   if (name === 'rsync' && args.includes('--remove-source-files')) {
     return [...targetDirs, ...operands]
@@ -200,7 +214,7 @@ function sedWriteTargets(args: string[]): string[] {
     }
   }
   if (!inPlace) return []
-  const operands = collectOperands(args, new Set(['-e', '--expression', '-f', '--file']))
+  const operands = collectOperands(args, SED_SCRIPT_ARG_FLAGS)
   if (!hasScriptFlag) {
     const firstNonEmpty = operands.findIndex((op) => op.length > 0)
     if (firstNonEmpty >= 0 && operands.filter((op) => op.length > 0).length > 1) {
@@ -211,12 +225,16 @@ function sedWriteTargets(args: string[]): string[] {
 }
 
 function perlWriteTargets(args: string[]): string[] {
-  const inPlace = args.some((arg, idx) => {
-    const beforeDoubleDash = !args.slice(0, idx).includes('--')
-    return beforeDoubleDash && /^-[A-Za-z]*i/.test(arg)
-  })
+  let inPlace = false
+  for (const arg of args) {
+    if (arg === '--') break
+    if (/^-[A-Za-z]*i/.test(arg)) {
+      inPlace = true
+      break
+    }
+  }
   if (!inPlace) return []
-  return collectOperands(args, new Set(['-e', '-E', '-I', '-M', '-m']))
+  return collectOperands(args, PERL_ARG_FLAGS)
 }
 
 function isMutatingCommandName(words: string[]): boolean {
@@ -274,16 +292,10 @@ const SPECIAL_WRITE_HANDLERS: Record<string, (args: string[]) => string[]> = {
   perl: perlWriteTargets,
   tar: tarWriteTargets,
   find: findWriteTargets,
-  unzip: (args) => extractOptionTargets(args, new Set(['-d']), new Set()),
-  curl: (args) =>
-    extractOptionTargets(args, new Set(['-o']), new Set(['--output', '--output-dir'])),
-  strace: (args) => extractOptionTargets(args, new Set(['-o']), new Set(['--output'])),
-  wget: (args) =>
-    extractOptionTargets(
-      args,
-      new Set(['-O', '-P']),
-      new Set(['--output-document', '--directory-prefix'])
-    )
+  unzip: (args) => extractOptionTargets(args, UNZIP_DEST_SHORT_FLAGS, EMPTY_STRING_SET),
+  curl: (args) => extractOptionTargets(args, CURL_OUT_SHORT_FLAGS, CURL_OUT_LONG_FLAGS),
+  strace: (args) => extractOptionTargets(args, CURL_OUT_SHORT_FLAGS, STRACE_OUT_LONG_FLAGS),
+  wget: (args) => extractOptionTargets(args, WGET_OUT_SHORT_FLAGS, WGET_OUT_LONG_FLAGS)
 }
 
 function mutatingCommandTargets(words: string[]): string[] {
@@ -293,9 +305,7 @@ function mutatingCommandTargets(words: string[]): string[] {
   if (COPY_DEST_COMMANDS.has(name)) return copyWriteTargets(name, args)
   if (ALL_OPERAND_WRITE_COMMANDS.has(name)) {
     const extraDirs =
-      name === 'mv'
-        ? extractOptionTargets(args, new Set(['-t']), new Set(['--target-directory']))
-        : []
+      name === 'mv' ? extractOptionTargets(args, SHORT_TARGET_DIR_FLAGS, LONG_TARGET_DIR_FLAGS) : []
     return [...extraDirs, ...collectOperands(args, OPERAND_WRITE_ARG_FLAGS[name])]
   }
   return SPECIAL_WRITE_HANDLERS[name]?.(args) ?? []
@@ -325,11 +335,7 @@ function dirChangeTargets(unwrapped: string[], envChdirTargets: readonly string[
     if (target) targets.push(target)
   } else if (name === 'git') {
     targets.push(
-      ...extractOptionTargets(
-        unwrapped.slice(1),
-        new Set(['-C']),
-        new Set(['--git-dir', '--work-tree'])
-      )
+      ...extractOptionTargets(unwrapped.slice(1), GIT_DIR_SHORT_FLAGS, GIT_DIR_LONG_FLAGS)
     )
   }
   return targets

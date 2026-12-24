@@ -51,6 +51,7 @@ export function resolveRemoteEnvPythonPath(input: {
   ref: string
   prefix?: string
   backend: 'uv' | 'conda'
+  runtimeKind?: EnvSetupRuntimeKind
   packages?: readonly string[]
 }): string | undefined {
   if (!input.prefix) return undefined
@@ -61,7 +62,8 @@ export function resolveRemoteEnvPythonPath(input: {
   const hasPython = pkgs.some((pkg) => REMOTE_PYTHON_PACKAGE_PATTERN.test(pkg.trim()))
   const isROnly =
     !hasPython &&
-    (/^phi:r@\d+$/i.test(input.ref) ||
+    (input.runtimeKind === 'r' ||
+      /^phi:r@\d+$/i.test(input.ref) ||
       pkgs.some((pkg) => REMOTE_R_PACKAGE_PATTERN.test(pkg.trim())))
   if (isROnly) return undefined
   return posix.join(input.prefix, 'bin', 'python')
@@ -73,6 +75,7 @@ export function handleFromRecord(
 ): RemoteEnvironmentHandle {
   return {
     ...(env.backend === 'uv' ? { backend: 'uv' as const } : {}),
+    runtimeKind: inferRemoteRuntimeKind(env),
     ref: env.ref,
     envId: env.envId,
     name: env.name,
@@ -83,7 +86,7 @@ export function handleFromRecord(
 }
 
 export function bindSessionPayload(handle: RemoteEnvironmentHandle): Record<string, unknown> {
-  const runtimeKind = inferRemoteRuntimeKind(handle)
+  const runtimeKind = handle.runtimeKind ?? inferRemoteRuntimeKind(handle)
   return {
     ref: handle.ref,
     envId: handle.envId,

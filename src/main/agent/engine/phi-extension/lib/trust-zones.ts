@@ -236,37 +236,6 @@ function relativeInsideAnyRoot(canonical: string, roots: readonly string[]): str
   return undefined
 }
 
-export function isManagedRuntimeSubpath(
-  cwd: string,
-  requested: string,
-  agentDir?: string,
-  home = homedir()
-): boolean {
-  try {
-    const canonical = resolveCanonicalPath(cwd, requested, home)
-    const subdirs = collectExistingRealRoots(collectManagedRuntimeSubdirs(agentDir, home))
-    return subdirs.some((subdir) => isInsideNormalized(subdir, canonical))
-  } catch {
-    return false
-  }
-}
-
-export function isSharedReferenceSubpath(
-  cwd: string,
-  requested: string,
-  sharedRoots?: readonly string[],
-  home = homedir()
-): boolean {
-  if (!sharedRoots || sharedRoots.length === 0) return false
-  try {
-    const canonical = resolveCanonicalPath(cwd, requested, home)
-    const realRoots = collectExistingRealRoots(sharedRoots)
-    return realRoots.some((root) => isInsideNormalized(root, canonical))
-  } catch {
-    return false
-  }
-}
-
 /**
  * Checks whether `requested` resolves inside an ephemeral temp directory (`/tmp`, `os.tmpdir()`,
  * `$TMPDIR`, or `extraAllowedWriteRoots`) AND does NOT escape via symlink into a non-ephemeral zone.

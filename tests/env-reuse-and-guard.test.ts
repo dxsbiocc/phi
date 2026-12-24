@@ -31,6 +31,8 @@ import {
 import {
   bindSessionPayload,
   environmentDigest,
+  handleFromRecord,
+  resolveRemoteEnvPythonPath,
   uvEnvironmentDigest,
   type EnvironmentRecord
 } from '../src/main/agent/remote-runtime/environment-record'
@@ -1160,4 +1162,31 @@ test('build failure diagnostics does not misclassify compiler incompatible warni
   const diag = classifyRemoteBuildFailure(output, 'conda')
   assert.equal(diag.category, 'transient_network')
   assert.equal(diag.retryable, true)
+})
+
+test('handleFromRecord preserves r runtimeKind for rSpec-only remote environments in bindSessionPayload and resolveRemoteEnvPythonPath', () => {
+  const handle = handleFromRecord({ runtimeRoot: '/srv/phi/runtime' } as never, {
+    baseRef: 'plugin:bio/r-only',
+    ref: 'project:remote-abc123',
+    envId: 'a'.repeat(64),
+    name: 'remote-abc123',
+    prefix: '/srv/phi/runtime/envs/' + 'a'.repeat(64),
+    packages: ['libuv', 'pkg-config'],
+    channels: ['conda-forge'],
+    added: [],
+    rSpec: { packages: [{ name: 'DESeq2', source: 'bioc' }] }
+  })
+  assert.equal(handle.runtimeKind, 'r')
+  const payload = bindSessionPayload(handle)
+  assert.equal((payload.variables as Record<string, string>).PHI_ENV_RUNTIME, 'r')
+  assert.equal(
+    resolveRemoteEnvPythonPath({
+      ref: handle.ref,
+      prefix: handle.prefix,
+      backend: 'conda',
+      runtimeKind: handle.runtimeKind,
+      packages: handle.packages
+    }),
+    undefined
+  )
 })

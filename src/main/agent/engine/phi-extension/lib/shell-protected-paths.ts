@@ -38,31 +38,16 @@ const HOME_PREFIX = String.raw`(?:~|\$HOME|\$\{HOME\}|/home/[^/\s'"]+|/Users/[^/
 const ENTRY = PROTECTED_HOME_ENTRIES.map((entry) => entry.replace('.', '\\.')).join('|')
 const PROTECTED_PATH = new RegExp(String.raw`^['"]?${HOME_PREFIX}/(?:${ENTRY})(?:/|['"]?$)`)
 
-// Commands that write one of their file arguments.
-const WRITING_COMMANDS = new Set([
-  'cp',
-  'mv',
-  'install',
-  'ln',
-  'rm',
-  'rmdir',
-  'touch',
-  'truncate',
-  'tee',
-  'chmod',
-  'chown',
-  'mkdir',
-  'rsync',
-  'dd'
-])
-
-const COPYING_COMMANDS = new Set(['cp', 'install', 'ln', 'rsync', 'dd'])
-
 import {
-  stageCommandBasename,
-  stripSudoAndEnvWrappers,
-  tokenizeSimpleCommand
-} from './shell-stage-parse'
+  evalCommandArgs,
+  parseSimpleCommand,
+  splitShellPipelines,
+  unwrapCommandPrefix
+} from './shell-command-parse'
+import {
+  shellCommandChangesDirToMatchingPath,
+  shellCommandWritesMatchingPath
+} from './shell-command-scan'
 
 // Installers that edit shell profiles themselves.
 const PROFILE_EDITORS = [
@@ -75,42 +60,32 @@ function isProtected(word: string): boolean {
   return PROTECTED_PATH.test(word.replace(/^(?:of|--?[\w-]+)=/, ''))
 }
 
-function simpleCommandWrite(command: string): string | undefined {
-  const trimmed = command.trim()
-  if (!trimmed) return undefined
-  // Redirections anywhere, including inside `bash -c "…"`.
-  for (const match of trimmed.matchAll(/>>?\|?\s*([^\s;&|<>]+)/g)) {
-    if (isProtected(match[1])) return match[1]
-  }
-  const tokens = stripSudoAndEnvWrappers(tokenizeSimpleCommand(trimmed))
-  if (tokens.length === 0) return undefined
-  const unwrappedText = tokens.join(' ')
-  if (PROFILE_EDITORS.some((pattern) => pattern.test(unwrappedText))) return tokens[0]
-  const name = stageCommandBasename(tokens[0])
-  const inPlaceEdit =
-    (name === 'sed' || name === 'perl') && tokens.some((token) => /^-\w*i/.test(token))
-  if (!WRITING_COMMANDS.has(name) && !inPlaceEdit) return undefined
-  const args = tokens.slice(1)
-  // These only write their last argument (or `of=`); reading a protected source is fine.
-  if (COPYING_COMMANDS.has(name)) {
-    const operands = args.filter((arg) => !arg.startsWith('-'))
-    return (name === 'dd' ? args.filter((arg) => arg.startsWith('of=')) : operands.slice(-1)).find(
-      isProtected
-    )
-  }
-  return args.find(isProtected)
+function stageProfileEditor(stage: string, depth: number): string | undefined {
+  const { words } = parseSimpleCommand(stage)
+  const unwrapped = unwrapCommandPrefix(words)
+  if (unwrapped.length === 0) return undefined
+  const unwrappedText = unwrapped.join(' ')
+  if (PROFILE_EDITORS.some((pattern) => pattern.test(unwrappedText))) return unwrapped[0]
+  if (unwrapped[0] !== 'eval') return undefined
+  const evalArgs = evalCommandArgs(unwrapped.slice(1))
+  return evalArgs.length > 0 ? profileEditorCommand(evalArgs.join(' '), depth + 1) : undefined
 }
 
-/** The protected home file a shell command would write, if any. */
-export function protectedShellWrite(command: string): string | undefined {
-  for (const part of command.split(/\n|;|&&|\|\||\|(?!\|)|&(?!&)/)) {
-    const target = simpleCommandWrite(part)
-    if (target) return target
+function profileEditorCommand(command: string, depth = 0): string | undefined {
+  if (depth > 4) return undefined
+  for (const pipeline of splitShellPipelines(command)) {
+    for (const stage of pipeline) {
+      const matched = stageProfileEditor(stage, depth)
+      if (matched) return matched
+    }
   }
   return undefined
 }
 
-export {
-  shellCommandChangesDirToMatchingPath,
-  shellCommandWritesMatchingPath
-} from './shell-command-scan'
+/** The protected home file a shell command would write, if any. */
+export function protectedShellWrite(command: string): string | undefined {
+  if (!command.trim()) return undefined
+  return shellCommandWritesMatchingPath(command, isProtected) ?? profileEditorCommand(command)
+}
+
+export { shellCommandChangesDirToMatchingPath, shellCommandWritesMatchingPath }
