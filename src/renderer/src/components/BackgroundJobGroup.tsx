@@ -99,10 +99,10 @@ export interface BackgroundJobGroupProps {
   summary?: React.ReactNode
   divider?: boolean
   expanded: boolean
-  bodyMaxHeight?: number
+  bodyMaxHeight?: number | null
   onToggle: () => void
   action?: React.ReactNode
-  children: React.ReactNode
+  children?: React.ReactNode
 }
 
 function GroupTotalBadge({
@@ -209,7 +209,7 @@ export function BackgroundJobGroup({
       <Collapse in={expanded} id={contentId} timeout={{ enter: 180, exit: 120 }}>
         <OverlayScroll
           data-phi-background-job-group-scroll={id}
-          sx={{ maxHeight: bodyMaxHeight }}
+          sx={bodyMaxHeight === null ? undefined : { maxHeight: bodyMaxHeight }}
           contentSx={GROUP_CONTENT_SX}
         >
           {children}

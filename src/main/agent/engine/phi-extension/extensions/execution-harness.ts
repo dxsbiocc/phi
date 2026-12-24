@@ -26,8 +26,10 @@ import {
   isBackgroundToolInvocation,
   isUserDeniedOrDeferredToolOutcome,
   isUserWaitOrReviewTool,
+  isWrapperTroubleshootingBashCall,
   toolPreflightReason,
-  unmanagedPackageInstallReason
+  unmanagedPackageInstallReason,
+  WRAPPER_DRIFT_BASH_THRESHOLD
 } from '../lib/execution-harness'
 import type { WriteLeaseStore } from '../../../agents/write-leases'
 import type { PlanMethodIntent } from '../../../../../shared/planRunTypes'
@@ -216,6 +218,8 @@ class HarnessTracker {
   private lastToolTurnStartedBackground = false
   private todoTouchedInRun = false
   private incompleteTodos: string[] = []
+  private consecutiveWrapperDriftBashCalls = 0
+  private wrapperDriftNoticeSent = false
   private consecutiveContinuations = 0
   private totalContinuations = 0
   private readonly loopGuard = new ToolLoopGuard()
@@ -278,6 +282,8 @@ class HarnessTracker {
     this.lastToolTurnStartedBackground = false
     this.todoTouchedInRun = false
     this.incompleteTodos = []
+    this.consecutiveWrapperDriftBashCalls = 0
+    this.wrapperDriftNoticeSent = false
     this.consecutiveContinuations = 0
     this.totalContinuations = 0
     this.loopGuard.reset()
@@ -622,6 +628,38 @@ class HarnessTracker {
     }
   }
 
+  private evaluateWrapperDriftNotice(
+    effectiveToolName: string,
+    effectiveArgs: unknown,
+    isBackground: boolean,
+    activeTools: ReadonlySet<string>
+  ): string | undefined {
+    if (effectiveToolName === 'Wrapper') {
+      this.consecutiveWrapperDriftBashCalls = 0
+      return undefined
+    }
+    if (!this.wrapperSupported || !activeTools.has('Wrapper')) return undefined
+    if (isWrapperTroubleshootingBashCall(effectiveToolName, effectiveArgs)) {
+      this.consecutiveWrapperDriftBashCalls += 1
+      if (
+        this.consecutiveWrapperDriftBashCalls >= WRAPPER_DRIFT_BASH_THRESHOLD &&
+        !this.wrapperDriftNoticeSent
+      ) {
+        this.wrapperDriftNoticeSent = true
+        return (
+          'Repeated foreground `bash` / container troubleshooting detected while `Wrapper` is available. ' +
+          'Delegate wrapper contract verification, container probing, execution, and troubleshooting back to `Wrapper` (with `background: true`), ' +
+          'or pass `async: true` if a long-running shell command must run directly so Phi tracks it in Background Jobs.'
+        )
+      }
+      return undefined
+    }
+    if ((effectiveToolName === 'bash' || effectiveToolName === 'powershell') && isBackground) {
+      this.consecutiveWrapperDriftBashCalls = 0
+    }
+    return undefined
+  }
+
   onToolResult(
     event: ToolResultEvent,
     activeTools: ReadonlySet<string>,
@@ -676,12 +714,19 @@ class HarnessTracker {
       isError: event.isError,
       hasActiveBackgroundRuns: this.hasActiveBackgroundRuns(ctx)
     })
+    const wrapperDriftNotice = this.evaluateWrapperDriftNotice(
+      effectiveToolName,
+      effectiveArgs,
+      isBackground,
+      activeTools
+    )
     const outcome = inspectToolResultGuidance({
       toolName: event.toolName,
       resultText,
       activeTools,
       loopNotice,
-      pollingNotice
+      pollingNotice,
+      wrapperDriftNotice
     })
     return outcome.guidance ? { additionalContext: outcome.guidance } : undefined
   }

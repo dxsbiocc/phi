@@ -1,10 +1,13 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { KernelLocalRuntimeRef } from './runtime-reference'
 
 const MAX_RECEIPT_BYTES = 64 * 1024
 const KERNEL_RECEIPT_FILE = 'agent-runs.jsonl'
+const SESSION_MESSAGES_FILE = 'messages.jsonl'
+const MAX_SESSION_CACHE_ENTRIES = 500
+const SAFE_SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
 
 export interface ColdKernelChildRun {
   readonly id: string
@@ -14,6 +17,8 @@ export interface ColdKernelChildRun {
   readonly status: 'completed' | 'failed' | 'aborted' | 'interrupted'
   readonly startedAt: number
   readonly completedAt?: number
+  readonly toolCallId?: string
+  readonly toolCalls?: number
 }
 
 interface AcceptedReceipt {
@@ -194,4 +199,182 @@ export function readColdKernelChildRuns(
       ]
     })
     .sort((left, right) => left.startedAt - right.startedAt)
+}
+
+interface SessionAgentRunCacheEntry {
+  readonly mtimeMs: number
+  readonly size: number
+  readonly runs: readonly ColdKernelChildRun[]
+}
+
+interface MutableSessionAgentRun {
+  readonly toolCallId: string
+  agentRunId?: string
+  agent: string
+  task: string
+  background: boolean
+  startedAt: number
+  completedAt?: number
+  status?: ColdKernelChildRun['status']
+  toolCalls?: number
+}
+
+const sessionAgentRunCache = new Map<string, SessionAgentRunCacheEntry>()
+
+function parseIsoTimeMs(value: unknown): number | undefined {
+  if (typeof value !== 'string') return undefined
+  const parsed = Date.parse(value)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined
+}
+
+function nonEmptyText(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+function nonNegativeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.trunc(value)
+    : undefined
+}
+
+function completedRunStatus(event: Record<string, unknown>): ColdKernelChildRun['status'] {
+  if (event.error === 'app_restarted') return 'interrupted'
+  if (event.cancelled === true) return 'aborted'
+  if (event.isError === true) return 'failed'
+  return 'completed'
+}
+
+function applySessionAgentStarted(
+  runs: Map<string, MutableSessionAgentRun>,
+  toolCallId: string,
+  event: Record<string, unknown>
+): void {
+  const startedAt = parseIsoTimeMs(event.createdAt)
+  if (startedAt === undefined) return
+  const entry = runs.get(toolCallId) ?? {
+    toolCallId,
+    agent: 'Agent',
+    task: '',
+    background: false,
+    startedAt
+  }
+  entry.startedAt = startedAt
+  entry.background = entry.background || event.background === true
+  const agentRunId = nonEmptyText(event.agentRunId)
+  if (agentRunId) entry.agentRunId = agentRunId
+  const agentName = nonEmptyText(event.agentName)
+  if (agentName) entry.agent = agentName
+  if (typeof event.task === 'string') entry.task = event.task
+  runs.set(toolCallId, entry)
+}
+
+function applySessionAgentBackground(
+  current: MutableSessionAgentRun,
+  event: Record<string, unknown>
+): void {
+  current.background = true
+  const agentRunId = nonEmptyText(event.agentRunId)
+  if (agentRunId) current.agentRunId = agentRunId
+  const agentName = nonEmptyText(event.agentName)
+  if (agentName) current.agent = agentName
+}
+
+function applySessionAgentCompleted(
+  current: MutableSessionAgentRun,
+  event: Record<string, unknown>
+): void {
+  const agentRunId = nonEmptyText(event.agentRunId)
+  if (agentRunId) current.agentRunId = agentRunId
+  const agentName = nonEmptyText(event.agentName)
+  if (agentName) current.agent = agentName
+  const completedAt = parseIsoTimeMs(event.createdAt)
+  if (completedAt !== undefined) current.completedAt = completedAt
+  const toolCalls = nonNegativeInt(event.toolCalls)
+  if (toolCalls !== undefined) current.toolCalls = toolCalls
+  current.status = completedRunStatus(event)
+}
+
+function applySessionAgentEvent(
+  runs: Map<string, MutableSessionAgentRun>,
+  event: Record<string, unknown>
+): void {
+  const toolCallId = nonEmptyText(event.toolCallId)
+  if (!toolCallId) return
+  if (event.type === 'agent_execution_started') {
+    applySessionAgentStarted(runs, toolCallId, event)
+    return
+  }
+  const current = runs.get(toolCallId)
+  if (!current) return
+  if (event.type === 'agent_execution_background') {
+    applySessionAgentBackground(current, event)
+  } else if (event.type === 'agent_execution_completed') {
+    applySessionAgentCompleted(current, event)
+  }
+}
+
+function parseSessionAgentRuns(content: string): readonly ColdKernelChildRun[] {
+  const runs = new Map<string, MutableSessionAgentRun>()
+  for (const line of content.split('\n')) {
+    if (!line || !line.includes('"agent_execution_')) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(line)
+    } catch {
+      continue
+    }
+    const event = record(parsed)
+    if (event) applySessionAgentEvent(runs, event)
+  }
+  return [...runs.values()]
+    .map((entry): ColdKernelChildRun => ({
+      id: entry.agentRunId ?? entry.toolCallId,
+      toolCallId: entry.toolCallId,
+      agent: entry.agent,
+      task: entry.task,
+      background: entry.background,
+      status: entry.status ?? 'interrupted',
+      startedAt: entry.startedAt,
+      ...(entry.completedAt !== undefined ? { completedAt: entry.completedAt } : {}),
+      ...(entry.toolCalls !== undefined ? { toolCalls: entry.toolCalls } : {})
+    }))
+    .sort((left, right) => left.startedAt - right.startedAt)
+}
+
+function cacheSessionAgentRuns(path: string, entry: SessionAgentRunCacheEntry): void {
+  if (sessionAgentRunCache.size >= MAX_SESSION_CACHE_ENTRIES && !sessionAgentRunCache.has(path)) {
+    const oldestKey = sessionAgentRunCache.keys().next().value
+    if (oldestKey !== undefined) sessionAgentRunCache.delete(oldestKey)
+  }
+  sessionAgentRunCache.set(path, entry)
+}
+
+/**
+ * Cold recovery for remote SSH kernel sessions whose remote agent-runs.jsonl lives on the SSH host.
+ * Reads the locally mirrored `agent_execution_*` lifecycle events from the Phi session's
+ * `messages.jsonl` with an mtime+size cache so polling stays O(1) when unchanged.
+ */
+export function readColdSessionAgentRuns(
+  sessionId: string,
+  options: { agentDir: string; messageCount?: number }
+): readonly ColdKernelChildRun[] {
+  if (options.messageCount === 0 || !SAFE_SESSION_ID_PATTERN.test(sessionId)) return []
+  const path = join(options.agentDir, 'sessions', sessionId, SESSION_MESSAGES_FILE)
+  let stats: { mtimeMs: number; size: number }
+  try {
+    stats = statSync(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      sessionAgentRunCache.delete(path)
+      return []
+    }
+    throw error
+  }
+  const cached = sessionAgentRunCache.get(path)
+  if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+    return cached.runs
+  }
+  const runs = parseSessionAgentRuns(readFileSync(path, 'utf8'))
+  cacheSessionAgentRuns(path, { mtimeMs: stats.mtimeMs, size: stats.size, runs })
+  return runs
 }

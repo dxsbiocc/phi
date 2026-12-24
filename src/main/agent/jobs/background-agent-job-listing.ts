@@ -9,7 +9,10 @@ import { messageContentTitleText } from '../../../shared/sessionTitle'
 import { writeAppLog } from '../app-logger'
 import { getPhiEngine } from '../engine/in-process-engine'
 import { readColdChildRuns } from '../session/child-run-recovery'
-import { readColdKernelChildRuns } from '../session/kernel-child-run-recovery'
+import {
+  readColdKernelChildRuns,
+  readColdSessionAgentRuns
+} from '../session/kernel-child-run-recovery'
 import {
   parseRuntimeReference,
   type KernelLocalRuntimeRef,
@@ -143,14 +146,24 @@ interface ColdRun {
   readonly status: 'queued' | 'running' | 'completed' | 'failed' | 'aborted' | 'interrupted'
   readonly startedAt: number
   readonly completedAt?: number
+  readonly toolCallId?: string
+  readonly toolCalls?: number
+}
+
+interface LiveRunIndex {
+  readonly runIds: ReadonlySet<string>
+  readonly toolCallIds: ReadonlySet<string>
 }
 
 function coldBackgroundAgentJob(
   manifest: PhiSessionManifest,
   run: ColdRun,
-  liveIds: ReadonlySet<string>
+  liveIndex: LiveRunIndex
 ): BackgroundAgentJob[] {
-  if (liveIds.has(`${manifest.sessionId}:${run.id}`)) return []
+  if (liveIndex.runIds.has(`${manifest.sessionId}:${run.id}`)) return []
+  if (run.toolCallId && liveIndex.toolCallIds.has(`${manifest.sessionId}:${run.toolCallId}`)) {
+    return []
+  }
   return [
     {
       agentSessionId: '',
@@ -174,7 +187,9 @@ function coldBackgroundAgentJob(
       startedAt: new Date(run.startedAt).toISOString(),
       ...(run.completedAt !== undefined
         ? { completedAt: new Date(run.completedAt).toISOString() }
-        : {})
+        : {}),
+      ...(run.toolCalls !== undefined ? { toolCalls: run.toolCalls } : {}),
+      ...(run.toolCallId ? { toolCallId: run.toolCallId } : {})
     }
   ]
 }
@@ -191,7 +206,7 @@ function logUnavailableChildRecovery(manifest: PhiSessionManifest): void {
 
 function coldLegacyBackgroundAgentJobsForManifest(
   manifest: PhiSessionManifest,
-  liveIds: ReadonlySet<string>,
+  liveIndex: LiveRunIndex,
   options: BackgroundAgentJobListingOptions
 ): BackgroundAgentJob[] {
   const runtimeRef = manifest.runtimeRef
@@ -203,7 +218,7 @@ function coldLegacyBackgroundAgentJobsForManifest(
     return readColdChildRuns(
       { phiSessionId: manifest.sessionId, reference },
       options.agentDir
-    ).flatMap((run) => coldBackgroundAgentJob(manifest, run, liveIds))
+    ).flatMap((run) => coldBackgroundAgentJob(manifest, run, liveIndex))
   } catch {
     logUnavailableChildRecovery(manifest)
     return []
@@ -216,16 +231,19 @@ function isLocalKernelReference(reference: KernelRuntimeRef): reference is Kerne
 
 function coldKernelBackgroundAgentJobsForManifest(
   manifest: PhiSessionManifest,
-  liveIds: ReadonlySet<string>
+  liveIndex: LiveRunIndex,
+  options: BackgroundAgentJobListingOptions
 ): BackgroundAgentJob[] {
   const reference = manifest.kernelRuntimeRef
   if (!reference) return []
-  // A remote kernel journal lives on its host; the desktop cannot read it cold.
-  if (!isLocalKernelReference(reference)) return []
   try {
-    return readColdKernelChildRuns(reference).flatMap((run) =>
-      coldBackgroundAgentJob(manifest, run, liveIds)
-    )
+    const runs = isLocalKernelReference(reference)
+      ? readColdKernelChildRuns(reference)
+      : readColdSessionAgentRuns(manifest.sessionId, {
+          agentDir: options.agentDir,
+          messageCount: manifest.messageCount
+        })
+    return runs.flatMap((run) => coldBackgroundAgentJob(manifest, run, liveIndex))
   } catch {
     logUnavailableChildRecovery(manifest)
     return []
@@ -234,14 +252,14 @@ function coldKernelBackgroundAgentJobsForManifest(
 
 function coldBackgroundAgentJobsForManifest(
   manifest: PhiSessionManifest,
-  liveIds: ReadonlySet<string>,
+  liveIndex: LiveRunIndex,
   options: BackgroundAgentJobListingOptions
 ): BackgroundAgentJob[] {
   if (manifest.runtimeRef) {
-    return coldLegacyBackgroundAgentJobsForManifest(manifest, liveIds, options)
+    return coldLegacyBackgroundAgentJobsForManifest(manifest, liveIndex, options)
   }
   if (manifest.kernelRuntimeRef) {
-    return coldKernelBackgroundAgentJobsForManifest(manifest, liveIds)
+    return coldKernelBackgroundAgentJobsForManifest(manifest, liveIndex, options)
   }
   return []
 }
@@ -253,9 +271,14 @@ export async function listBackgroundAgentJobs(
   if (!Array.isArray(raw)) throw new Error('后台 Agent 状态暂时不可用')
   const live = raw.flatMap((value) => liveBackgroundAgentJob(value, options))
   // Only a successful live listing establishes absence. Persisted records never grant control.
-  const liveIds = new Set(live.map((run) => `${run.sessionId}:${run.agentRunId}`))
+  const liveIndex: LiveRunIndex = {
+    runIds: new Set(live.map((run) => `${run.sessionId}:${run.agentRunId}`)),
+    toolCallIds: new Set(
+      live.flatMap((run) => (run.toolCallId ? [`${run.sessionId}:${run.toolCallId}`] : []))
+    )
+  }
   const cold = listPhiSessions().flatMap((manifest) =>
-    coldBackgroundAgentJobsForManifest(manifest, liveIds, options)
+    coldBackgroundAgentJobsForManifest(manifest, liveIndex, options)
   )
   return [...live, ...cold]
     .sort((left, right) => right.startedAt.localeCompare(left.startedAt))

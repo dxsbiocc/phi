@@ -122,6 +122,7 @@ import { loadDesktopMcpHostTools } from './desktop-mcp-host-tools'
 import type { KernelRuntimeServices } from './kernel-services'
 import { subscribeToNativeTaskRunNotices } from './agent-run-notices'
 import { recordShellJobDescriptionFromEvent } from './shell-job-descriptions'
+import { trackForegroundShellEvent } from './foreground-shell-jobs'
 
 type McpRefreshSession = Pick<
   CreateAgentSessionResult['session'],
@@ -903,6 +904,7 @@ async function createSessionBody(input: {
 
     result.session.subscribe((event) => {
       recordShellJobDescriptionFromEvent(sessionId, event)
+      trackForegroundShellEvent(sessionId, event)
       sendEvent('sessionEvent', translateOmpEvent(event, result.session), { sessionId })
       if (event.type !== 'message_update') {
         sendEvent('sessionState', serializeSessionState(result), { sessionId })

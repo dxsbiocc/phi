@@ -42,6 +42,10 @@ export const MAX_CONSECUTIVE_HARNESS_CONTINUATIONS = 3
 export const MAX_INCOMPLETE_TODO_CONSECUTIVE_CONTINUATIONS = 2
 export const MAX_THINKING_LOOP_CONSECUTIVE_CONTINUATIONS = 2
 export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6
+export const WRAPPER_DRIFT_BASH_THRESHOLD = 3
+
+const WRAPPER_TROUBLESHOOTING_BASH_RE =
+  /(?:wrappers\/(?:runs|bundles)\/|wrun_[0-9a-f-]+|\.nextflow\.log|\b(?:docker|podman)\s+(?:run|inspect|exec|pull)\b|\b(?:singularity|apptainer)\s+(?:exec|run|pull|inspect)\b)/iu
 
 const USER_WAIT_OR_REVIEW_TOOLS = new Set([
   'ask_user_question',
@@ -103,6 +107,16 @@ export interface ToolResultGuidanceInput {
   activeTools: ReadonlySet<string>
   loopNotice?: string
   pollingNotice?: string
+  wrapperDriftNotice?: string
+}
+
+export function isWrapperTroubleshootingBashCall(toolName: string, args: unknown): boolean {
+  if (toolName !== 'bash' && toolName !== 'powershell') return false
+  if (args && typeof args === 'object' && (args as { async?: unknown }).async === true) {
+    return false
+  }
+  const command = stringField(args, 'command')
+  return Boolean(command && WRAPPER_TROUBLESHOOTING_BASH_RE.test(command))
 }
 
 function stringField(record: unknown, key: string): string {
@@ -384,6 +398,7 @@ export function inspectToolResultGuidance(input: ToolResultGuidanceInput): {
   if (capabilityNotice) notices.push(capabilityNotice)
   if (input.loopNotice) notices.push(input.loopNotice)
   if (input.pollingNotice) notices.push(input.pollingNotice)
+  if (input.wrapperDriftNotice) notices.push(input.wrapperDriftNotice)
   if (notices.length === 0) return {}
   return {
     guidance: `<phi_execution_harness>\n${notices.join('\n')}\n</phi_execution_harness>`

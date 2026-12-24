@@ -54,6 +54,7 @@ import { snapshotRunningAsyncJobPids, terminateOwnedBackgroundProcesses } from '
 import { releaseSessionClusterReaper } from './cluster-job-reaper'
 import { cancelShellJobForSession, listShellJobsForSession } from './orphaned-shell-jobs'
 import { clearShellJobDescriptions } from './shell-job-descriptions'
+import { clearForegroundShellJobs } from './foreground-shell-jobs'
 import { promptWithAutomaticModelFallback } from '../../session/automatic-model-fallback'
 
 export function getSession(sessionId: unknown): CreateAgentSessionResult {
@@ -945,6 +946,7 @@ export async function disposeSession(params: unknown): Promise<void> {
   const extraPids = await snapshotRunningAsyncJobPids(entry?.result?.session?.asyncJobManager)
   clearSessionPolicySnapshot(sessionId)
   clearShellJobDescriptions(sessionId)
+  clearForegroundShellJobs(sessionId)
   stopSessionOwnedWork(sessionId, entry)
   sessions.delete(sessionId)
   mcpUsageCache.delete(result.session)

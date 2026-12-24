@@ -30,6 +30,11 @@ import {
   terminateTrackedProcessTrees
 } from './process-cleanup'
 import { getShellJobDescription } from './shell-job-descriptions'
+import {
+  FOREGROUND_SHELL_JOB_PREFIX,
+  listLongRunningForegroundShellJobs,
+  removeForegroundShellJob
+} from './foreground-shell-jobs'
 
 export interface OrphanedShellJobRecord {
   agentSessionId: string
@@ -130,7 +135,8 @@ async function discoverLinuxOrphans(
     try {
       const env = parseLinuxEnviron(await readFile(`/proc/${pid}/environ`))
       if (env[PHI_OWNER_SESSION_ENV] !== sessionId) continue
-      if (env[PHI_OWNER_AGENT_RUN_ENV] !== undefined) continue
+      // Skip active subagent foreground children, but surface detached/reparented subagent orphans (`nohup ... &`).
+      if (env[PHI_OWNER_AGENT_RUN_ENV] !== undefined && ppid !== 1) continue
       const callId = env[PHI_OWNER_TOOL_CALL_ENV]
       if (callId && trackedToolCallIds.has(callId)) continue
       const cmdRaw = await readFile(`/proc/${pid}/cmdline`).catch(() => Buffer.alloc(0))
@@ -167,7 +173,8 @@ async function discoverMacOrphans(
     if (entry.pid <= 1 || protectedPids.has(entry.pid) || trackedSet.has(entry.pid)) continue
     if (isStreaming && entry.ppid !== 1) continue
     if (!hasExactWhitespaceBoundedToken(entry.command, PHI_OWNER_SESSION_ENV, sessionId)) continue
-    if (entry.command.includes(`${PHI_OWNER_AGENT_RUN_ENV}=`)) continue
+    // Skip active subagent foreground children, but surface detached/reparented subagent orphans (`nohup ... &`).
+    if (entry.command.includes(`${PHI_OWNER_AGENT_RUN_ENV}=`) && entry.ppid !== 1) continue
     let coveredByTrackedCall = false
     for (const callId of trackedToolCallIds) {
       if (hasExactWhitespaceBoundedToken(entry.command, PHI_OWNER_TOOL_CALL_ENV, callId)) {
@@ -423,13 +430,18 @@ export async function listShellJobsForSession(options: {
     const callId = extractAsyncJobToolCallId(job, options.sessionId)
     if (callId) trackedToolCallIds.add(callId)
   }
+  const { jobs: foreground, toolCallIds: foregroundCallIds } = listLongRunningForegroundShellJobs({
+    sessionId: options.sessionId,
+    trackedToolCallIds
+  })
+  for (const callId of foregroundCallIds) trackedToolCallIds.add(callId)
   const orphans = await listOrphanedSessionShellJobs({
     sessionId: options.sessionId,
     isStreaming: options.isStreaming,
     trackedPids: collectRunningAsyncJobPids(options.manager),
     trackedToolCallIds
   }).catch(() => [])
-  return [...managed, ...orphans]
+  return [...managed, ...foreground, ...orphans]
 }
 
 export async function cancelShellJobForSession(options: {
@@ -438,6 +450,19 @@ export async function cancelShellJobForSession(options: {
   manager: SessionShellJobManagerLike | undefined
   isStreaming: boolean
 }): Promise<{ ok: boolean }> {
+  if (options.jobId.startsWith(FOREGROUND_SHELL_JOB_PREFIX)) {
+    const toolCallId = options.jobId.slice(FOREGROUND_SHELL_JOB_PREFIX.length).trim()
+    if (!toolCallId) return { ok: false }
+    removeForegroundShellJob(options.sessionId, toolCallId)
+    await cleanupCancelledShellJob({
+      sessionId: options.sessionId,
+      pids: [],
+      toolCallId,
+      noOtherRunningJobs: (options.manager?.getRunningJobs?.() ?? []).length === 0,
+      isStreaming: options.isStreaming
+    })
+    return { ok: true }
+  }
   const orphanResult = await cancelOrphanedSessionShellJob({
     sessionId: options.sessionId,
     jobId: options.jobId

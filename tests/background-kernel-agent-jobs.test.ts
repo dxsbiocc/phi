@@ -9,6 +9,7 @@ import {
   type BackgroundAgentJobListingOptions
 } from '../src/main/agent/jobs/background-agent-job-listing'
 import {
+  appendSessionEvent,
   createPhiSession,
   recordKernelRuntimeReference
 } from '../src/main/agent/session/session-store'
@@ -215,4 +216,206 @@ test('kernel receipt journal restores foreground and background agents as cold j
     assert.equal(jobs[0]?.completedAt, '1970-01-01T00:00:08.000Z')
     assert.equal(jobs[1]?.completedAt, undefined)
     assert.equal(jobs[5]?.completedAt, '1970-01-01T00:00:05.000Z')
+  }))
+
+function remoteSshKernelSession(kernelSessionId: string): string {
+  const phi = createPhiSession({
+    kind: 'project',
+    projectId: 'proj-ssh-1',
+    projectLocation: {
+      kind: 'ssh',
+      hostProfileId: 'gpu-host',
+      rootPath: '/remote/work/a-7-8',
+      canonicalRoot: '/remote/work/a-7-8'
+    },
+    cwd: '/remote/work/a-7-8',
+    cwdRealPath: '/remote/work/a-7-8',
+    title: 'SSH remote background work',
+    permissionMode: 'auto'
+  })
+  recordKernelRuntimeReference(phi.sessionId, {
+    kind: 'phi-kernel',
+    version: 1,
+    kernelSessionId,
+    host: {
+      kind: 'ssh',
+      hostProfileId: 'gpu-host',
+      projectId: 'proj-ssh-1',
+      projectRoot: '/remote/work/a-7-8',
+      runtimeRoot: '/home/user/.phi/remote-runtime',
+      home: '/home/user',
+      agentDir: '/home/user/.phi/agent'
+    }
+  })
+  return phi.sessionId
+}
+
+test('remote SSH kernel sessions recover cold subagent history from local session events and deduplicate live runs', () =>
+  withPhiDir(async (agentDir) => {
+    const phiSessionId = remoteSshKernelSession('kernel-ssh-cold')
+
+    // 1. Background Wrapper run completed normally
+    appendSessionEvent(phiSessionId, {
+      type: 'agent_execution_started',
+      toolCallId: 'call_wrap_1',
+      agentName: 'Wrapper',
+      task: 'Run DIA-NN workflow',
+      createdAt: '2026-12-23T10:00:00.000Z'
+    })
+    appendSessionEvent(phiSessionId, {
+      type: 'agent_execution_background',
+      toolCallId: 'call_wrap_1',
+      agentName: 'Wrapper',
+      agentRunId: 'run-wrapper-1',
+      createdAt: '2026-12-23T10:00:01.000Z'
+    })
+    appendSessionEvent(phiSessionId, {
+      type: 'agent_execution_completed',
+      toolCallId: 'call_wrap_1',
+      agentName: 'Wrapper',
+      agentRunId: 'run-wrapper-1',
+      isError: false,
+      toolCalls: 4,
+      createdAt: '2026-12-23T10:05:00.000Z'
+    })
+
+    // 2. Foreground General run failed
+    appendSessionEvent(phiSessionId, {
+      type: 'agent_execution_started',
+      toolCallId: 'call_gen_2',
+      agentName: 'General',
+      task: 'Inspect failure logs',
+      createdAt: '2026-12-23T10:06:00.000Z'
+    })
+    appendSessionEvent(phiSessionId, {
+      type: 'agent_execution_completed',
+      toolCallId: 'call_gen_2',
+      agentName: 'General',
+      isError: true,
+      error: 'nonzero exit',
+      createdAt: '2026-12-23T10:07:00.000Z'
+    })
+
+    // 3. Cancelled run
+    appendSessionEvent(phiSessionId, {
+      type: 'agent_execution_started',
+      toolCallId: 'call_cancel_3',
+      agentName: 'Researcher',
+      task: 'Search literature',
+      background: true,
+      agentRunId: 'run-cancel-3',
+      createdAt: '2026-12-23T10:08:00.000Z'
+    })
+    appendSessionEvent(phiSessionId, {
+      type: 'agent_execution_completed',
+      toolCallId: 'call_cancel_3',
+      agentName: 'Researcher',
+      agentRunId: 'run-cancel-3',
+      isError: true,
+      cancelled: true,
+      createdAt: '2026-12-23T10:09:00.000Z'
+    })
+
+    // 4. App-restarted run (should map to interrupted, not cancelled)
+    appendSessionEvent(phiSessionId, {
+      type: 'agent_execution_started',
+      toolCallId: 'call_restart_4',
+      agentName: 'Wrapper',
+      task: 'Pull container image',
+      background: true,
+      agentRunId: 'run-restart-4',
+      createdAt: '2026-12-23T10:10:00.000Z'
+    })
+    appendSessionEvent(phiSessionId, {
+      type: 'agent_execution_completed',
+      toolCallId: 'call_restart_4',
+      agentName: 'Wrapper',
+      isError: true,
+      cancelled: true,
+      error: 'app_restarted',
+      createdAt: '2026-12-23T10:11:00.000Z'
+    })
+
+    // 5. Open run without completion event (interrupted)
+    appendSessionEvent(phiSessionId, {
+      type: 'agent_execution_started',
+      toolCallId: 'call_open_5',
+      agentName: 'PlanStep',
+      task: 'Execute step 1',
+      background: true,
+      agentRunId: 'run-open-5',
+      createdAt: '2026-12-23T10:12:00.000Z'
+    })
+
+    const coldJobs = await listBackgroundAgentJobs(listingOptions(agentDir, phiSessionId, []))
+    assert.deepEqual(
+      coldJobs.map((job) => [job.agentRunId, job.agentName, job.state, job.background]),
+      [
+        ['run-open-5', 'PlanStep', 'interrupted', true],
+        ['run-restart-4', 'Wrapper', 'interrupted', true],
+        ['run-cancel-3', 'Researcher', 'cancelled', true],
+        ['call_gen_2', 'General', 'error', false],
+        ['run-wrapper-1', 'Wrapper', 'done', true]
+      ]
+    )
+    assert.equal(coldJobs[4]?.toolCalls, 4)
+    assert.equal(coldJobs[4]?.completedAt, '2026-12-23T10:05:00.000Z')
+    for (const job of coldJobs) {
+      assert.equal(job.canControl, false)
+      assert.equal(job.historyAvailable, false)
+    }
+
+    // Deduplicate against live runs by both agentRunId and toolCallId
+    const mixedJobs = await listBackgroundAgentJobs(
+      listingOptions(agentDir, phiSessionId, [
+        {
+          requestId: 'req-open',
+          runId: 'run-open-5',
+          agentSessionId: 'runtime-1',
+          agent: 'PlanStep',
+          task: 'Execute step 1',
+          state: 'running',
+          origin: 'host',
+          background: true,
+          startedAt: Date.parse('2026-12-23T10:12:00.000Z')
+        },
+        {
+          requestId: 'req-gen',
+          runId: 'run-gen-live-id',
+          toolCallId: 'call_gen_2',
+          agentSessionId: 'runtime-1',
+          agent: 'General',
+          task: 'Inspect failure logs',
+          state: 'error',
+          origin: 'tool',
+          background: false,
+          startedAt: Date.parse('2026-12-23T10:06:00.000Z')
+        }
+      ])
+    )
+    assert.equal(mixedJobs.length, 5)
+    assert.equal(
+      mixedJobs.filter((j) => j.agentRunId === 'run-open-5').length,
+      1,
+      'run-open-5 should not duplicate when live'
+    )
+    assert.equal(
+      mixedJobs.filter((j) => j.toolCallId === 'call_gen_2').length,
+      1,
+      'call_gen_2 should deduplicate by toolCallId when live uses runtime runId'
+    )
+
+    // Appending a new event invalidates the mtime+size cache
+    appendSessionEvent(phiSessionId, {
+      type: 'agent_execution_started',
+      toolCallId: 'call_new_6',
+      agentName: 'Wrapper',
+      task: 'Run post-processing',
+      background: true,
+      agentRunId: 'run-new-6',
+      createdAt: '2026-12-23T10:15:00.000Z'
+    })
+    const refreshedJobs = await listBackgroundAgentJobs(listingOptions(agentDir, phiSessionId, []))
+    assert.equal(refreshedJobs[0]?.agentRunId, 'run-new-6')
+    assert.equal(refreshedJobs.length, 6)
   }))

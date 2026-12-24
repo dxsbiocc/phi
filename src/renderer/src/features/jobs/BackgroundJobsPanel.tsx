@@ -549,45 +549,56 @@ export function BackgroundJobsPanel({
               {jobsCopy.noBackgroundJobsYet}
             </Typography>
           )}
-          {loaded && sections.length > 0 && (
-            <Box sx={{ minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-              {sections.map((section, index) => {
-                const expanded = expandedOverrides[section.id] ?? section.defaultExpanded
-                return (
-                  <BackgroundJobGroup
-                    key={section.id}
-                    id={section.id}
-                    title={backgroundJobCategoryTitle(section.id)}
-                    icon={<CategoryGroupIcon categoryId={section.id} />}
-                    count={section.totalCount}
-                    countTooltip={backgroundJobCategoryBreakdown(section)}
-                    divider={index > 0}
-                    expanded={expanded}
-                    summary={<CategorySummaryBadges section={section} />}
-                    onToggle={() =>
-                      setExpandedOverrides((current) => {
-                        const nextExpanded = !(current[section.id] ?? section.defaultExpanded)
-                        if (nextExpanded === section.defaultExpanded) {
-                          if (!(section.id in current)) return current
-                          const next = { ...current }
-                          delete next[section.id]
-                          return next
+          {loaded &&
+            sections.length > 0 &&
+            (() => {
+              const expandedSectionCount = sections.reduce(
+                (total, section) =>
+                  total + ((expandedOverrides[section.id] ?? section.defaultExpanded) ? 1 : 0),
+                0
+              )
+              const groupBodyMaxHeight = expandedSectionCount <= 1 ? null : 320
+              return (
+                <Box sx={{ minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+                  {sections.map((section, index) => {
+                    const expanded = expandedOverrides[section.id] ?? section.defaultExpanded
+                    return (
+                      <BackgroundJobGroup
+                        key={section.id}
+                        id={section.id}
+                        title={backgroundJobCategoryTitle(section.id)}
+                        icon={<CategoryGroupIcon categoryId={section.id} />}
+                        count={section.totalCount}
+                        countTooltip={backgroundJobCategoryBreakdown(section)}
+                        divider={index > 0}
+                        expanded={expanded}
+                        bodyMaxHeight={groupBodyMaxHeight}
+                        summary={<CategorySummaryBadges section={section} />}
+                        onToggle={() =>
+                          setExpandedOverrides((current) => {
+                            const nextExpanded = !(current[section.id] ?? section.defaultExpanded)
+                            if (nextExpanded === section.defaultExpanded) {
+                              if (!(section.id in current)) return current
+                              const next = { ...current }
+                              delete next[section.id]
+                              return next
+                            }
+                            return { ...current, [section.id]: nextExpanded }
+                          })
                         }
-                        return { ...current, [section.id]: nextExpanded }
-                      })
-                    }
-                  >
-                    {section.includeAppUpdate && appUpdateRow}
-                    {section.items.length > 0 && (
-                      <AnimatedList animateInitial>
-                        {section.items.map(renderDisplayRow)}
-                      </AnimatedList>
-                    )}
-                  </BackgroundJobGroup>
-                )
-              })}
-            </Box>
-          )}
+                      >
+                        {section.includeAppUpdate && appUpdateRow}
+                        {section.items.length > 0 && (
+                          <AnimatedList animateInitial>
+                            {section.items.map(renderDisplayRow)}
+                          </AnimatedList>
+                        )}
+                      </BackgroundJobGroup>
+                    )
+                  })}
+                </Box>
+              )
+            })()}
         </OverlayScroll>
       )}
     </Box>

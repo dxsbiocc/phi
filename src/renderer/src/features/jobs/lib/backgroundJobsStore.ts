@@ -5,7 +5,11 @@ import type { ResourceUninstallJob } from '../../../../../shared/resourceUninsta
 import { sharedWallClockTicker, type WallClockTicker } from '../../../lib/wallClockTicker'
 import type { AgentEventSummary } from '../../../types'
 import { BackgroundJobHistory, backgroundJobHistoryStorage } from './backgroundJobHistory'
-import { selectBackgroundJobs, type UnifiedBackgroundJob } from './backgroundJobs'
+import {
+  selectBackgroundJobs,
+  type LiveBackgroundJob,
+  type UnifiedBackgroundJob
+} from './backgroundJobs'
 import { applyPlanRunEventToActiveMap, type ActivePlanRunRecord } from './sessionBackgroundActivity'
 
 import {
@@ -85,6 +89,37 @@ function sameList<T>(left: readonly T[], right: readonly T[]): boolean {
     left === right ||
     (left.length === right.length && left.every((item, index) => sameRecord(item, right[index])))
   )
+}
+
+const SYNTHETIC_SHELL_JOB_PREFIXES = ['proc:', 'container:', 'fg:'] as const
+
+function isSyntheticShellJobId(jobId: string): boolean {
+  return SYNTHETIC_SHELL_JOB_PREFIXES.some((prefix) => jobId.startsWith(prefix))
+}
+
+function synthesizeVanishedShellJobs(
+  previousActive: readonly UnifiedBackgroundJob[],
+  nextLive: { active: readonly LiveBackgroundJob[]; recent: readonly LiveBackgroundJob[] },
+  nowIso: string
+): LiveBackgroundJob[] {
+  const nextKeys = new Set([...nextLive.active, ...nextLive.recent].map((item) => item.key))
+  const vanished: LiveBackgroundJob[] = []
+  for (const item of previousActive) {
+    if (item.kind !== 'shell' || !isSyntheticShellJobId(item.run.jobId) || nextKeys.has(item.key)) {
+      continue
+    }
+    vanished.push({
+      ...item,
+      active: false,
+      timestamp: nowIso,
+      run: {
+        ...item.run,
+        state: 'completed',
+        completedAt: nowIso
+      }
+    })
+  }
+  return vanished
 }
 
 function liveJobs(data: BackgroundJobsData): ReturnType<typeof selectBackgroundJobs> {
@@ -513,13 +548,19 @@ export class BackgroundJobsStore {
   }
 
   private publish(data: BackgroundJobsData): void {
+    const nowMs = this.ticker.now()
     const live = liveJobs(data)
-    this.persistHistory(this.history.observe([...live.active, ...live.recent]))
+    const vanished = synthesizeVanishedShellJobs(
+      this.state.jobs.active,
+      live,
+      new Date(nowMs).toISOString()
+    )
+    this.persistHistory(this.history.observe([...live.active, ...live.recent, ...vanished]))
     this.state = {
       ...this.state,
       data,
       jobs: this.history.select(live),
-      nowMs: this.ticker.now()
+      nowMs
     }
     this.syncTickSubscription()
     this.emit()
