@@ -361,6 +361,7 @@ function ProjectRowImpl({
 
   return (
     <Box ref={fallbackBoundsRef}>
+      <Box data-phi-animated-row="true">
       <Tooltip
         describeChild
         open={hoverDetailsOpen && menuAnchor === null && !projectContextOpen && !suppressHover}
@@ -603,6 +604,7 @@ function ProjectRowImpl({
           </Box>
         </ListItemButton>
       </Tooltip>
+      </Box>
 
       {menuAnchor !== null ? (
         <Menu

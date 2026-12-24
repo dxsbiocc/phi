@@ -44,6 +44,7 @@ import {
 } from '../lib/sessionOrder'
 import { usePinnedSessions } from '../lib/usePinnedSessions'
 import { useSidebarDragOutDelete } from '../lib/useSidebarDragOutDelete'
+import { ANIMATED_LIST_VIEWPORT_STYLE, useAnimatedList } from '../lib/useAnimatedList'
 import {
   triggerElementAnnihilation,
   triggerPoofAnnihilation
@@ -165,6 +166,7 @@ function SessionSidebarImpl({
   const setProjectExpansionOverrides =
     onChangeProjectExpansionOverrides ?? setUncontrolledProjectExpansionOverrides
   const listRef = useRef<HTMLUListElement | null>(null)
+  const listTrackRef = useRef<HTMLDivElement | null>(null)
   const expandedProjectIds = useMemo(
     () =>
       resolveProjectExpandedIds(
@@ -221,6 +223,11 @@ function SessionSidebarImpl({
   const pinnedSessionDragOutDelete = useSidebarDragOutDelete(listRef)
   const isSidebarDragging =
     projectDragOutDelete.activeDragId !== null || pinnedSessionDragOutDelete.activeDragId !== null
+  useAnimatedList(listRef, {
+    contentRef: listTrackRef,
+    resetKey: mode,
+    disabled: isSidebarDragging
+  })
   const activeDraggedProject = projectDragOutDelete.activeDragId
     ? (projects.find((project) => project.id === projectDragOutDelete.activeDragId) ?? null)
     : null
@@ -453,11 +460,16 @@ function SessionSidebarImpl({
 
       <List
         ref={listRef}
+        data-phi-animated-list="true"
+        style={ANIMATED_LIST_VIEWPORT_STYLE}
         sx={{
+          position: 'relative',
           flex: 1,
           minHeight: 0,
           overflowX: 'hidden',
           overflowY: 'auto',
+          // Keep unrevealed rows hidden until the layout effect sets their initial pose.
+          '& [data-phi-animated-row="true"]:not([data-al-state])': { opacity: 0 },
           // Disable pointer hit-testing on child rows during drag (not on the
           // List itself) so wheel scrolling still works while :hover/Tooltips
           // on underlying rows stay completely silent.
@@ -469,7 +481,8 @@ function SessionSidebarImpl({
         }}
         disablePadding
       >
-        {isProjectsMode &&
+        <Box ref={listTrackRef}>
+          {isProjectsMode &&
           (canDragProjects ? (
             <DndContext
               sensors={sensors}
@@ -639,6 +652,7 @@ function SessionSidebarImpl({
             })}
           </>
         )}
+        </Box>
       </List>
 
       <SessionDeleteDialogs

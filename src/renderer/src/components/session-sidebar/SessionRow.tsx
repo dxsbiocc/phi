@@ -383,6 +383,7 @@ export const SessionRow = memo(function SessionRow({
     <>
       <Box
         data-phi-session-row-shell="true"
+        data-phi-animated-row="true"
         data-phi-session-path={session.path}
         data-phi-session-context-open={contextHighlighted ? 'true' : undefined}
         sx={{
