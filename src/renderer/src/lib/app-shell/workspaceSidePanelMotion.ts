@@ -161,10 +161,9 @@ function animateSlotTransition(params: {
   element: HTMLDivElement
   prevRect: SlotRectSnapshot | undefined
   nextRect: SlotRectSnapshot
-  columnsChanged: boolean
   animations: Map<WorkspaceSidePanelMode, Animation>
 }): void {
-  const { mode, element, prevRect, nextRect, columnsChanged, animations } = params
+  const { mode, element, prevRect, nextRect, animations } = params
   if (!prevRect) {
     playSlotAnimation(
       animations,
@@ -179,27 +178,20 @@ function animateSlotTransition(params: {
     return
   }
 
+  // Position-only FLIP: avoid non-uniform scale(sx, sy) which stretches/squashes
+  // live slot typography and fights inner Motion layout projections when another
+  // sub-panel opens or closes.
   const dx = prevRect.left - nextRect.left
   const dy = prevRect.top - nextRect.top
-  const sx = columnsChanged ? 1 : prevRect.width / nextRect.width
-  const sy = prevRect.height / nextRect.height
-  const moved = Math.abs(dx) > 1 || Math.abs(dy) > 1
-  const scaled = Math.abs(sx - 1) > 0.015 || Math.abs(sy - 1) > 0.015
-  if (!moved && !scaled) return
+  if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) return
 
   playSlotAnimation(
     animations,
     mode,
     element,
     [
-      {
-        transformOrigin: 'top left',
-        transform: `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`
-      },
-      {
-        transformOrigin: 'top left',
-        transform: 'translate3d(0, 0, 0) scale(1, 1)'
-      }
+      { transform: `translate3d(${dx}px, ${dy}px, 0)` },
+      { transform: 'translate3d(0, 0, 0)' }
     ],
     SIDE_PANEL_LAYOUT_MS
   )
@@ -227,6 +219,12 @@ export function useWorkspaceSidePanelFlip(options: {
 
   useIsomorphicLayoutEffect(() => {
     const elements = elementsRef.current
+    const animations = animationsRef.current
+    // Cancel any in-flight WAAPI transform before measuring so nextRects always
+    // captures the true layout coordinates rather than a mid-animation offset.
+    for (const animation of animations.values()) animation.cancel()
+    animations.clear()
+
     const nextRects = captureSlotRects(elements)
     const prevMeta = prevMetaRef.current
 
@@ -237,7 +235,6 @@ export function useWorkspaceSidePanelFlip(options: {
     }
 
     if (prevMeta.signature !== signature) {
-      const columnsChanged = prevMeta.columnCount !== columnCount
       for (const [mode, element] of elements) {
         const nextRect = nextRects.get(mode)
         if (!nextRect) continue
@@ -246,8 +243,7 @@ export function useWorkspaceSidePanelFlip(options: {
           element,
           prevRect: prevRectsRef.current.get(mode),
           nextRect,
-          columnsChanged,
-          animations: animationsRef.current
+          animations
         })
       }
     }

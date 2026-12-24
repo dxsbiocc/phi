@@ -634,7 +634,9 @@ function SettingsDialog({
             py: 3,
             pr: { xs: 8, md: 9 },
             overflowX: 'hidden',
-            overflowY: 'auto',
+            ...(category === 'remote'
+              ? { display: 'flex', flexDirection: 'column', overflowY: 'hidden' }
+              : { overflowY: 'auto' }),
             position: 'relative'
           }}
         >

@@ -297,8 +297,8 @@ export function RemoteHostSettingsSection({
   }
 
   return (
-    <Stack spacing={3}>
-      <Box>
+    <Stack spacing={3} sx={{ flex: 1, minHeight: 0 }}>
+      <Box sx={{ flexShrink: 0 }}>
         <Typography variant="h5">{remoteSetupCopy.remote}</Typography>
       </Box>
       <RemoteHostProfilesPanel

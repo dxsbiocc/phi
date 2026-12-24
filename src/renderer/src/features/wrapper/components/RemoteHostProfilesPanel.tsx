@@ -1,7 +1,8 @@
 import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
+import { ANIMATED_LIST_VIEWPORT_STYLE, useAnimatedList } from '../../../lib/useAnimatedList'
 import { localizeRemoteSetupMessage, remoteSetupCopy } from '../lib/remoteSetupCopy'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   Box,
   Button,
@@ -418,6 +419,147 @@ function RemoteHostDetail({
   )
 }
 
+function RemoteHostListView({
+  rows,
+  configLoading,
+  busy,
+  hostDoctorStates,
+  savedAvailability,
+  onReloadConfig,
+  onOpenAdd,
+  onSelectHost
+}: {
+  rows: RemoteHostRow[]
+  configLoading: boolean
+  busy: boolean
+  hostDoctorStates: Record<string, RemoteDoctorUiState>
+  savedAvailability: Record<string, SshHostAvailabilityStatus>
+  onReloadConfig: () => void
+  onOpenAdd: () => void
+  onSelectHost: (alias: string) => void
+}): React.JSX.Element {
+  useUiLanguage()
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const listTrackRef = useRef<HTMLDivElement | null>(null)
+  useAnimatedList(listRef, {
+    contentRef: listTrackRef
+  })
+
+  return (
+    <Stack spacing={2} sx={{ flex: 1, minHeight: 0 }}>
+      <Stack
+        direction={{ xs: 'column', sm: 'row' }}
+        spacing={1.5}
+        sx={{ alignItems: { sm: 'center' }, flexShrink: 0 }}
+      >
+        <Box sx={{ flex: 1 }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+            <Typography variant="h6" sx={{ fontWeight: 750 }}>
+              {remoteSetupCopy.sshServer}
+            </Typography>
+            <Chip size="small" label={remoteSetupCopy.serverCount(rows.length)} />
+          </Stack>
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+            {remoteSetupCopy.serverConfigurationHelp}
+          </Typography>
+        </Box>
+        <Stack direction="row" spacing={0.5}>
+          <Tooltip
+            title={
+              configLoading ? remoteSetupCopy.refreshingServers : remoteSetupCopy.refreshServers
+            }
+            arrow
+          >
+            <span>
+              <IconButton
+                aria-label={remoteSetupCopy.refreshServers}
+                disabled={configLoading}
+                onClick={onReloadConfig}
+                sx={{ width: 44, height: 44 }}
+              >
+                {configLoading ? (
+                  <CircularProgress size={18} />
+                ) : (
+                  <GoSync size={19} aria-hidden="true" />
+                )}
+              </IconButton>
+            </span>
+          </Tooltip>
+          <Tooltip title={remoteSetupCopy.addServer} enterDelay={400}>
+            <span>
+              <Button
+                aria-label={remoteSetupCopy.addServer}
+                variant="contained"
+                size="small"
+                startIcon={<GoPlus aria-hidden="true" />}
+                disabled={busy}
+                onClick={onOpenAdd}
+                sx={{ minHeight: 44, px: 2 }}
+              >
+                {remoteSetupCopy.add}
+              </Button>
+            </span>
+          </Tooltip>
+        </Stack>
+      </Stack>
+
+      <Box
+        ref={listRef}
+        data-phi-animated-list="true"
+        data-phi-remote-host-list-viewport="true"
+        style={ANIMATED_LIST_VIEWPORT_STYLE}
+        sx={{
+          position: 'relative',
+          flex: 1,
+          minHeight: 0,
+          overflowX: 'hidden',
+          overflowY: 'auto',
+          py: 0.5,
+          px: 0.5,
+          mx: -0.5,
+          '& [data-phi-animated-row="true"]:not([data-al-state])': { opacity: 0 }
+        }}
+      >
+        <Box ref={listTrackRef}>
+          {configLoading && rows.length === 0 && (
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center', py: 3 }}>
+              <CircularProgress size={18} />
+              <Typography variant="body2" color="text.secondary">
+                {remoteSetupCopy.readingSshConfiguration}
+              </Typography>
+            </Stack>
+          )}
+          {!configLoading && rows.length === 0 && (
+            <Box sx={{ py: 5, textAlign: 'center', borderTop: 1, borderColor: 'divider' }}>
+              <GoServer size={28} color="var(--mui-palette-text-disabled)" aria-hidden="true" />
+              <Typography variant="subtitle2" sx={{ mt: 1 }}>
+                {remoteSetupCopy.noSshServers}
+              </Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+                {remoteSetupCopy.addServerHelp}
+              </Typography>
+            </Box>
+          )}
+          {rows.length > 0 && (
+            <Stack spacing={1.5} sx={{ minWidth: 0, width: '100%' }}>
+              {rows.map((row) => (
+                <Box key={row.alias} data-phi-animated-row="true">
+                  <RemoteHostListRow
+                    row={row}
+                    doctorState={hostDoctorStates[row.saved.id] ?? { phase: 'idle' }}
+                    savedStatus={savedAvailability[row.saved.id]}
+                    onOpen={() => onSelectHost(row.alias)}
+                  />
+                </Box>
+              ))}
+            </Stack>
+          )}
+        </Box>
+      </Box>
+    </Stack>
+  )
+}
+
 export function RemoteHostProfilesPanel({
   hosts,
   openSshHosts,
@@ -479,114 +621,36 @@ export function RemoteHostProfilesPanel({
   useAppSnackbarMessage(error && !dialogOpen ? localizeRemoteSetupMessage(error) : null, 'error')
 
   return (
-    <Box>
+    <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
       {selectedRow ? (
-        <RemoteHostDetail
-          row={selectedRow}
-          resourceConfig={resourceConfigs[selectedRow.saved.id]}
-          busy={busy}
-          error={error}
-          doctorState={hostDoctorStates[selectedRow.saved.id] ?? { phase: 'idle' }}
-          savedStatus={savedAvailability[selectedRow.saved.id]}
-          onBack={() => setSelectedHostAlias(null)}
-          onEdit={onOpenEdit}
-          onDelete={onDelete}
-          onTest={onTest}
-          onEnvironmentSave={onEnvironmentSave}
-          onDiscoverTools={onDiscoverTools}
-          environmentResetKey={environmentResetKey}
-        />
+        <Box sx={{ flex: 1, minHeight: 0, overflowX: 'hidden', overflowY: 'auto', pr: 0.5 }}>
+          <RemoteHostDetail
+            row={selectedRow}
+            resourceConfig={resourceConfigs[selectedRow.saved.id]}
+            busy={busy}
+            error={error}
+            doctorState={hostDoctorStates[selectedRow.saved.id] ?? { phase: 'idle' }}
+            savedStatus={savedAvailability[selectedRow.saved.id]}
+            onBack={() => setSelectedHostAlias(null)}
+            onEdit={onOpenEdit}
+            onDelete={onDelete}
+            onTest={onTest}
+            onEnvironmentSave={onEnvironmentSave}
+            onDiscoverTools={onDiscoverTools}
+            environmentResetKey={environmentResetKey}
+          />
+        </Box>
       ) : (
-        <Stack spacing={2}>
-          <Stack
-            direction={{ xs: 'column', sm: 'row' }}
-            spacing={1.5}
-            sx={{ alignItems: { sm: 'center' } }}
-          >
-            <Box sx={{ flex: 1 }}>
-              <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-                <Typography variant="h6" sx={{ fontWeight: 750 }}>
-                  {remoteSetupCopy.sshServer}
-                </Typography>
-                <Chip size="small" label={remoteSetupCopy.serverCount(rows.length)} />
-              </Stack>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                {remoteSetupCopy.serverConfigurationHelp}
-              </Typography>
-            </Box>
-            <Stack direction="row" spacing={0.5}>
-              <Tooltip
-                title={
-                  configLoading ? remoteSetupCopy.refreshingServers : remoteSetupCopy.refreshServers
-                }
-                arrow
-              >
-                <span>
-                  <IconButton
-                    aria-label={remoteSetupCopy.refreshServers}
-                    disabled={configLoading}
-                    onClick={onReloadConfig}
-                    sx={{ width: 44, height: 44 }}
-                  >
-                    {configLoading ? (
-                      <CircularProgress size={18} />
-                    ) : (
-                      <GoSync size={19} aria-hidden="true" />
-                    )}
-                  </IconButton>
-                </span>
-              </Tooltip>
-              <Tooltip title={remoteSetupCopy.addServer} enterDelay={400}>
-                <span>
-                  <Button
-                    aria-label={remoteSetupCopy.addServer}
-                    variant="contained"
-                    size="small"
-                    startIcon={<GoPlus aria-hidden="true" />}
-                    disabled={busy}
-                    onClick={onOpenAdd}
-                    sx={{ minHeight: 44, px: 2 }}
-                  >
-                    {remoteSetupCopy.add}
-                  </Button>
-                </span>
-              </Tooltip>
-            </Stack>
-          </Stack>
-
-          {configLoading && rows.length === 0 && (
-            <Stack direction="row" spacing={1} sx={{ alignItems: 'center', py: 3 }}>
-              <CircularProgress size={18} />
-              <Typography variant="body2" color="text.secondary">
-                {remoteSetupCopy.readingSshConfiguration}
-              </Typography>
-            </Stack>
-          )}
-          {!configLoading && rows.length === 0 && (
-            <Box sx={{ py: 5, textAlign: 'center', borderTop: 1, borderColor: 'divider' }}>
-              <GoServer size={28} color="var(--mui-palette-text-disabled)" aria-hidden="true" />
-              <Typography variant="subtitle2" sx={{ mt: 1 }}>
-                {remoteSetupCopy.noSshServers}
-              </Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                {remoteSetupCopy.addServerHelp}
-              </Typography>
-            </Box>
-          )}
-          {rows.length > 0 && (
-            <Stack spacing={1.5} sx={{ minWidth: 0, width: '100%' }}>
-              {rows.map((row) => (
-                <RemoteHostListRow
-                  key={row.alias}
-                  row={row}
-                  doctorState={hostDoctorStates[row.saved.id] ?? { phase: 'idle' }}
-                  savedStatus={savedAvailability[row.saved.id]}
-                  onOpen={() => setSelectedHostAlias(row.alias)}
-                />
-              ))}
-            </Stack>
-          )}
-        </Stack>
+        <RemoteHostListView
+          rows={rows}
+          configLoading={configLoading}
+          busy={busy}
+          hostDoctorStates={hostDoctorStates}
+          savedAvailability={savedAvailability}
+          onReloadConfig={onReloadConfig}
+          onOpenAdd={onOpenAdd}
+          onSelectHost={setSelectedHostAlias}
+        />
       )}
 
       <RemoteHostDialog

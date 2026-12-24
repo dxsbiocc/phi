@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import Box from '@mui/material/Box'
 import Chip from '@mui/material/Chip'
 import CircularProgress from '@mui/material/CircularProgress'
@@ -12,6 +12,7 @@ import Typography from '@mui/material/Typography'
 
 import { PhiIcons } from '../../../icons'
 import { getUiLocale, useUiLanguage } from '../../../lib/i18n'
+import { ANIMATED_LIST_VIEWPORT_STYLE, useAnimatedList } from '../../../lib/useAnimatedList'
 import type {
   ManagedEnvironmentCheckResult,
   ManagedEnvironmentEntry
@@ -503,6 +504,8 @@ export function InstalledEnvironmentsSection({
   useUiLanguage()
   const [filter, setFilter] = useState<InstalledFilter>('all')
   const [query, setQuery] = useState('')
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const listTrackRef = useRef<HTMLDivElement | null>(null)
 
   const installed = useMemo(() => installedManagedEnvironments(environments), [environments])
   const listItems = useMemo(() => unifiedManagedEnvironmentList(environments), [environments])
@@ -514,6 +517,11 @@ export function InstalledEnvironmentsSection({
     () => listItems.filter((entry) => matchesFilter(entry, filter) && matchesQuery(entry, query)),
     [listItems, filter, query]
   )
+
+  useAnimatedList(listRef, {
+    contentRef: listTrackRef,
+    resetKey: filter
+  })
 
   return (
     <Stack
@@ -538,30 +546,50 @@ export function InstalledEnvironmentsSection({
           onFilterChange={setFilter}
         />
       ) : null}
-      {listItems.length === 0 ? (
-        <Typography variant="body2" color="text.secondary" sx={{ py: 1.5 }}>
-          {environmentUi.noInstalledEnvironments}
-        </Typography>
-      ) : filtered.length === 0 ? (
-        <Typography variant="body2" color="text.secondary" sx={{ py: 1.5 }}>
-          {environmentUi.noEnvironmentsToManage}
-        </Typography>
-      ) : (
-        <Stack spacing={1}>
-          {filtered.map((environment) => (
-            <InstalledEnvironmentRow
-              key={environment.envId}
-              environment={environment}
-              busy={busyEnvId === environment.envId}
-              checking={checkingEnvId === environment.envId}
-              checkResult={checkResults[environment.envId]}
-              onBuild={() => onBuild(environment)}
-              onRemove={() => onRemove(environment)}
-              onOpen={() => onOpen(environment)}
-            />
-          ))}
-        </Stack>
-      )}
+      <Box
+        ref={listRef}
+        data-phi-animated-list="true"
+        data-phi-installed-environments-viewport="true"
+        style={ANIMATED_LIST_VIEWPORT_STYLE}
+        sx={{
+          position: 'relative',
+          maxHeight: 'min(420px, 54vh)',
+          overflowX: 'hidden',
+          overflowY: 'auto',
+          py: 0.5,
+          px: 0.5,
+          mx: -0.5,
+          '& [data-phi-animated-row="true"]:not([data-al-state])': { opacity: 0 }
+        }}
+      >
+        <Box ref={listTrackRef}>
+          {listItems.length === 0 ? (
+            <Typography variant="body2" color="text.secondary" sx={{ py: 1.5 }}>
+              {environmentUi.noInstalledEnvironments}
+            </Typography>
+          ) : filtered.length === 0 ? (
+            <Typography variant="body2" color="text.secondary" sx={{ py: 1.5 }}>
+              {environmentUi.noEnvironmentsToManage}
+            </Typography>
+          ) : (
+            <Stack spacing={1}>
+              {filtered.map((environment) => (
+                <Box key={environment.envId} data-phi-animated-row="true">
+                  <InstalledEnvironmentRow
+                    environment={environment}
+                    busy={busyEnvId === environment.envId}
+                    checking={checkingEnvId === environment.envId}
+                    checkResult={checkResults[environment.envId]}
+                    onBuild={() => onBuild(environment)}
+                    onRemove={() => onRemove(environment)}
+                    onOpen={() => onOpen(environment)}
+                  />
+                </Box>
+              ))}
+            </Stack>
+          )}
+        </Box>
+      </Box>
     </Stack>
   )
 }

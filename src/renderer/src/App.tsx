@@ -961,6 +961,7 @@ function App(): React.JSX.Element {
     state: workspaceSidePanelState,
     canSplit: workspaceSidePanelCanSplit,
     overlay: workspaceSidePanelOverlay,
+    enterOverlay: workspaceSidePanelEnterOverlay,
     activeWidth: activeWorkspaceSidePanelWidth,
     singleVisibleMode: responsiveSingleVisibleMode,
     isResizing: isWorkspaceSidePanelResizing,
@@ -5317,7 +5318,7 @@ function App(): React.JSX.Element {
                   workspaceSidePanelState.maximized !== null ? 'background.default' : undefined,
                 boxShadow: 'none',
                 animation: `${
-                  workspaceSidePanelOverlay
+                  workspaceSidePanelEnterOverlay
                     ? sidePanelOverlayEnterKeyframes
                     : sidePanelDockEnterKeyframes
                 } ${SIDE_PANEL_OPEN_MS}ms ${SIDE_PANEL_MOTION_EASING}`,

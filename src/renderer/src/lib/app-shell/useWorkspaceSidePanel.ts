@@ -77,6 +77,8 @@ export type WorkspaceSidePanelController = {
   canSplit: boolean
   /** The panel currently floats above the workspace instead of docking beside it. */
   overlay: boolean
+  /** Presentation mode latched when the panel opens so overlay flips never replay enter keyframes. */
+  enterOverlay: boolean
   /** Rendered width, already clamped to the viewport. */
   activeWidth: number
   /** In a narrow window with several slots, the one that may stay visible. */
@@ -279,6 +281,15 @@ export function useWorkspaceSidePanel(options: {
     width,
     navigationWidth: options.navigationWidth
   })
+  const isOpen = state.slots.length > 0
+  const [latchedOpenOverlay, setLatchedOpenOverlay] = useState(() => ({
+    open: isOpen,
+    overlay
+  }))
+  if (latchedOpenOverlay.open !== isOpen) {
+    setLatchedOpenOverlay({ open: isOpen, overlay })
+  }
+  const enterOverlay = latchedOpenOverlay.open ? latchedOpenOverlay.overlay : overlay
   const { closingSnapshot, closingState, clearClosingSnapshot, scheduleClosingSnapshot } =
     useSidePanelClosingSnapshot({ activeWidth, overlay })
   const { isResizing, startResize } = useSidePanelResize(width, setWidth)
@@ -328,6 +339,7 @@ export function useWorkspaceSidePanel(options: {
     collapsed: state.slots.length === 0,
     canSplit,
     overlay,
+    enterOverlay,
     activeWidth,
     singleVisibleMode,
     isResizing,

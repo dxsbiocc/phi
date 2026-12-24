@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Box, Typography } from '@mui/material'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 
@@ -477,7 +477,9 @@ function useMessagesPanelController(closing: boolean): MessagesPanelController {
   }
 }
 
-export function MessagesPanel({ closing = false }: { closing?: boolean } = {}): React.JSX.Element {
+export const MessagesPanel = memo(function MessagesPanel({
+  closing = false
+}: { closing?: boolean } = {}): React.JSX.Element {
   useUiLanguage()
   const ctrl = useMessagesPanelController(closing)
   const { markRead, markUnread, removeMessage } = ctrl
@@ -538,4 +540,4 @@ export function MessagesPanel({ closing = false }: { closing?: boolean } = {}): 
       />
     </Box>
   )
-}
+})
