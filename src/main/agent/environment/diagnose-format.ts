@@ -56,15 +56,6 @@ function remoteEnvMatchesSinglePackage(
   return identityTokens.includes(queryBare)
 }
 
-export function remoteEnvMatchesPackage(
-  env: RemoteHostManagedEnvironmentEntry,
-  packageQuery: string
-): boolean {
-  const queries = parsePackageQueries(packageQuery)
-  if (queries.length === 0) return true
-  return queries.some((query) => remoteEnvMatchesSinglePackage(env, query))
-}
-
 function formatRemoteEnvPackageMeta(env: RemoteHostManagedEnvironmentEntry): string {
   const parts: string[] = []
   if (env.baseRef && env.baseRef !== env.ref) {
@@ -246,22 +237,28 @@ function formatRemoteReuseBindingHint(
   entries: readonly RemoteHostManagedEnvironmentEntry[],
   queries: readonly string[]
 ): string | undefined {
-  const candidate = [...entries]
-    .filter((env) => {
-      const ref = env.baseRef ?? env.ref
-      return Boolean(ref && /^(?:phi|project):/.test(ref))
+  const candidates = entries
+    .map((env) => {
+      const baseRef = env.baseRef ?? env.ref
+      if (!baseRef || !/^(?:phi|project):/.test(baseRef)) return undefined
+      const specs: string[] = []
+      for (const query of queries) {
+        const matched = resolveMatchedPackageSpec(env, query)
+        if (!matched) return undefined
+        specs.push(matched)
+      }
+      return { env, baseRef, specs }
     })
+    .filter((item): item is NonNullable<typeof item> => item !== undefined)
     .sort((left, right) => {
-      const leftLen = (left.packages ?? left.addedPackages ?? []).length
-      const rightLen = (right.packages ?? right.addedPackages ?? []).length
+      const leftLen = (left.env.packages ?? left.env.addedPackages ?? []).length
+      const rightLen = (right.env.packages ?? right.env.addedPackages ?? []).length
       return leftLen - rightLen
-    })[0]
-  if (!candidate) return undefined
-  const baseRef = candidate.baseRef ?? candidate.ref
-  if (!baseRef) return undefined
-  const specs = queries.map((query) => resolveMatchedPackageSpec(candidate, query) ?? query)
-  const specList = specs.map((spec) => `"${spec}"`).join(', ')
-  return `复用绑定提示：请勿硬编码上述绝对路径；直接调用 env_request(environment="${baseRef}", packages=[${specList}])，Phi 会自动复用上述兼容超集并绑定到当前项目（零重建、零重下载，并启用项目内 phi-r / phi-python shim）。`
+    })
+  const best = candidates[0]
+  if (!best) return undefined
+  const specList = best.specs.map((spec) => `"${spec}"`).join(', ')
+  return `复用绑定提示：请勿硬编码上述绝对路径；直接调用 env_request(environment="${best.baseRef}", packages=[${specList}])，Phi 会自动复用上述兼容超集并绑定到当前项目（零重建、零重下载，并启用项目内 phi-r / phi-python shim）。`
 }
 
 function formatRemoteManagedEnvEntryLine(
@@ -312,11 +309,14 @@ function formatMultiPackageRemoteEnvs(
     const hint = formatRemoteReuseBindingHint(fullMatches, queries)
     if (hint) lines.push(hint)
   } else {
-    const top = scored[0]
-    const topRef = top.env.baseRef ?? top.env.ref
-    if (topRef && /^(?:phi|project):/.test(topRef)) {
+    const reusableTop = scored.find((item) => {
+      const ref = item.env.baseRef ?? item.env.ref
+      return Boolean(ref && /^(?:phi|project):/.test(ref))
+    })
+    const topRef = reusableTop?.env.baseRef ?? reusableTop?.env.ref
+    if (reusableTop && topRef) {
       lines.push(
-        `覆盖度提示：最高命中 ${top.matched.length}/${queries.length}（缺：${top.missing.join(', ')}）；可优先使用 env_request 基于 ${topRef} 补齐缺失包，避免手写脚本循环扫描。`
+        `覆盖度提示：最高可复用命中 ${reusableTop.matched.length}/${queries.length}（缺：${reusableTop.missing.join(', ')}）；可优先使用 env_request 基于 ${topRef} 补齐缺失包，避免手写脚本循环扫描。`
       )
     }
   }

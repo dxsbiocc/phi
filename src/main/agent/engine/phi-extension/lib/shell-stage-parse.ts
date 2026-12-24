@@ -304,7 +304,7 @@ export function detectUnmanagedPackageInstall(
   rawStage: string
 ): UnmanagedPackageInstallKind | undefined {
   if (args.some((arg) => DRY_RUN_FLAGS.has(arg))) return undefined
-  if (/^pip\d*(?:\.\d+)?$/.test(cmd)) {
+  if (/^(?:phi-)?pip\d*(?:\.\d+)?$/.test(cmd)) {
     return firstPositionalArgs(args, PIP_LEADING_VALUE_FLAGS, 1)[0] === 'install'
       ? 'pip'
       : undefined
@@ -313,14 +313,16 @@ export function detectUnmanagedPackageInstall(
     const pos = firstPositionalArgs(args, UV_VALUE_FLAGS, 2)
     return pos[0] === 'pip' && pos[1] === 'install' ? 'pip' : undefined
   }
-  if (/^python\d*(?:\.\d+)?$/.test(cmd)) {
+  if (/^(?:phi-)?python\d*(?:\.\d+)?$/.test(cmd)) {
     return isPythonPipInstall(args) ? 'pip' : undefined
   }
   if (cmd === 'conda' || cmd === 'mamba' || cmd === 'micromamba') {
-    const sub = firstPositionalArgs(args, CONDA_LEADING_VALUE_FLAGS, 1)[0]
-    return sub === 'install' || sub === 'create' ? 'conda' : undefined
+    const pos = firstPositionalArgs(args, CONDA_LEADING_VALUE_FLAGS, 2)
+    if (pos[0] === 'install' || pos[0] === 'create') return 'conda'
+    if (pos[0] === 'env' && (pos[1] === 'create' || pos[1] === 'update')) return 'conda'
+    return undefined
   }
-  if (cmd === 'rscript' || cmd === 'r') {
+  if (cmd === 'rscript' || cmd === 'r' || cmd === 'phi-r' || cmd === 'phi-rscript') {
     return isRPackageInstall(args, rawStage) ? 'r' : undefined
   }
   return undefined

@@ -21,7 +21,7 @@ export const REMOTE_DIAGNOSE_END_SENTINEL = '__PHI_REMOTE_DIAGNOSE_END__'
 export const DEFAULT_REMOTE_PROBE_TIMEOUT_MS = 8_000
 export const REMOTE_DIAGNOSE_CACHE_TTL_MS = 30_000
 export const REMOTE_DIAGNOSE_CACHE_MAX_ENTRIES = 32
-const REMOTE_PROBE_MAX_OUTPUT_BYTES = 64 * 1024
+const REMOTE_PROBE_MAX_OUTPUT_BYTES = 512 * 1024
 
 export type RemoteHostRuntimeToolId =
   'nextflow' | 'docker' | 'singularity' | 'apptainer' | 'micromamba' | 'conda' | 'mamba'
@@ -320,6 +320,15 @@ export function buildRemoteHostProbeScript(input: {
     '  phi_mm=$(command -v micromamba 2>/dev/null || true)',
     'fi',
     'phi_check_tool micromamba "$phi_mm" --version',
+    'phi_fs_target="${phi_ws:-$HOME}"',
+    'phi_fs=$(stat -f -c %T "$phi_fs_target" 2>/dev/null || stat -f %T "$phi_fs_target" 2>/dev/null || true)',
+    'case "$phi_fs" in',
+    '  nfs*|NFS*|cifs*|smb*|afs*|lustre*|gpfs*|panfs*|ceph*|fuse.sshfs*) phi_emit storage.shared 1 ;;',
+    '  ext*|xfs*|btrfs*|tmpfs*|overlay*|apfs*|ufs*) phi_emit storage.shared 0 ;;',
+    'esac',
+    CLUSTER_FAST_PROBE_SNIPPET,
+    CLUSTER_SLOW_PROBE_SNIPPET,
+    'phi_probe_cluster',
     'if [ -n "$phi_rt" ] && [ -d "$phi_rt/envs" ]; then',
     '  phi_env_count=0',
     '  for phi_ed in "$phi_rt"/envs/*; do',
@@ -344,15 +353,6 @@ export function buildRemoteHostProbeScript(input: {
     '    [ "$phi_env_count" -ge 64 ] && break',
     '  done',
     'fi',
-    'phi_fs_target="${phi_ws:-$HOME}"',
-    'phi_fs=$(stat -f -c %T "$phi_fs_target" 2>/dev/null || stat -f %T "$phi_fs_target" 2>/dev/null || true)',
-    'case "$phi_fs" in',
-    '  nfs*|NFS*|cifs*|smb*|afs*|lustre*|gpfs*|panfs*|ceph*|fuse.sshfs*) phi_emit storage.shared 1 ;;',
-    '  ext*|xfs*|btrfs*|tmpfs*|overlay*|apfs*|ufs*) phi_emit storage.shared 0 ;;',
-    'esac',
-    CLUSTER_FAST_PROBE_SNIPPET,
-    CLUSTER_SLOW_PROBE_SNIPPET,
-    'phi_probe_cluster',
     `printf '%s\\n' ${shellQuote(REMOTE_DIAGNOSE_END_SENTINEL)}`
   ].join('\n')
 }

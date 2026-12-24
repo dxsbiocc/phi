@@ -18,10 +18,7 @@ import {
   buildRemoteHostProbeScript,
   parseRemoteHostProbeOutput
 } from '../src/main/agent/environment/remote-diagnose'
-import {
-  formatDiagnosticReportSummary,
-  remoteEnvMatchesPackage
-} from '../src/main/agent/environment/diagnose-format'
+import { formatDiagnosticReportSummary } from '../src/main/agent/environment/diagnose-format'
 import {
   classifyRemoteBuildFailure,
   formatRemoteBuildFailure
@@ -81,7 +78,11 @@ test('unmanaged package install guard blocks wrapped R/conda/pip installs and al
     `python3 -u -m pip install scanpy`,
     `uv --directory /tmp pip install scanpy`,
     `conda -n base install r-wgcna -y`,
-    `nohup micromamba create -n adhoc r-wgcna -y`
+    `nohup micromamba create -n adhoc r-wgcna -y`,
+    `conda env create -f environment.yml`,
+    `mamba env update -n bio -f env.yml`,
+    `phi-r -e 'install.packages("WGCNA")'`,
+    `phi-python -m pip install scanpy`
   ]
 
   for (const command of blockedCommands) {
@@ -189,10 +190,10 @@ test('env_diagnose probes remote env packages and filters by package name across
     assert.ok(wgcnaEntry)
     assert.equal(wgcnaEntry.baseRef, 'phi:r@1')
     assert.deepEqual(wgcnaEntry.addedPackages, ['r-wgcna=1.74.*', 'bioconductor-impute'])
-    assert.equal(remoteEnvMatchesPackage(wgcnaEntry, 'WGCNA'), true)
-    assert.equal(remoteEnvMatchesPackage(wgcnaEntry, 'impute'), true)
-    assert.equal(remoteEnvMatchesPackage(wgcnaEntry, 'scanpy'), false)
-    assert.equal(remoteEnvMatchesPackage(wgcnaEntry, 'r'), false)
+    assert.ok(
+      script.indexOf('phi_probe_cluster') < script.indexOf('for phi_ed in "$phi_rt"/envs/*'),
+      'cluster probe must run before ENV= loop so large env lists cannot truncate cluster info'
+    )
 
     // Validate through RPC handler + kernel protocol schema + tool formatting
     const params = {
@@ -484,6 +485,14 @@ test('Phase 4: classifyRemoteBuildFailure and RemoteEnvironmentService classify 
   assert.equal(netErr.retryable, true)
   assert.match(netErr.guidance, /shared remote cache/i)
 
+  // Normal openssl / repodata lines in an unrelated error must NOT be misclassified as transient_network
+  const opensslErr = classifyRemoteBuildFailure(
+    'conda-forge/linux-64 repodata.json loaded\nBuild failed compiling against openssl-3.3.1',
+    'conda'
+  )
+  assert.equal(opensslErr.category, 'unknown')
+  assert.equal(opensslErr.retryable, false)
+
   const diskErr = classifyRemoteBuildFailure('OSError: [Errno 28] No space left on device', 'uv')
   assert.equal(diskErr.category, 'capacity_or_permission')
   assert.equal(diskErr.retryable, false)
@@ -622,8 +631,15 @@ test('Phase 5: remote-diagnose extracts top-level name/ref and merges nested rSp
     assert.ok(env.packages?.includes('org.Hs.eg.db'))
     assert.ok(env.packages?.includes('WGCNA'))
     assert.ok(env.packages?.includes('tidyestimate'))
-    assert.equal(remoteEnvMatchesPackage(env, 'clusterProfiler'), true)
-    assert.equal(remoteEnvMatchesPackage(env, 'bioconductor-org.hs.eg.db'), true)
+    const diagSummary = formatDiagnosticReportSummary({
+      platform: { os: 'darwin', arch: 'arm64' },
+      hostDependencies: [],
+      managedEnvironments: [],
+      remoteHosts: [],
+      packageQuery: 'clusterProfiler, bioconductor-org.hs.eg.db',
+      remoteHost: parsed
+    })
+    assert.match(diagSummary, /命中 2\/2：clusterProfiler, bioconductor-org\.hs\.eg\.db/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -670,7 +686,67 @@ test('Phase 5: env_diagnose ranks multi-package matches by coverage and emits bi
   const smallIdx = partialSummary.indexOf('remote-small')
   assert.ok(richIdx > 0 && smallIdx > richIdx, 'higher coverage env must rank first')
   assert.match(partialSummary, /命中 3\/4：DESeq2, clusterProfiler, org\.Hs\.eg\.db；缺：readxl/)
-  assert.match(partialSummary, /覆盖度提示：最高命中 3\/4/)
+  assert.match(partialSummary, /覆盖度提示：最高可复用命中 3\/4/)
+
+  // Name-only match must NOT emit a fake env_request(packages=["spatial"]) binding hint
+  const nameOnlySummary = formatDiagnosticReportSummary({
+    platform: { os: 'darwin', arch: 'arm64' },
+    hostDependencies: [],
+    managedEnvironments: [],
+    remoteHosts: [],
+    packageQuery: 'spatial',
+    remoteHost: {
+      ...remoteHost,
+      managedEnvironments: [
+        {
+          dirName: 'spatial-env',
+          name: 'spatial-analysis',
+          ref: 'project:spatial-analysis',
+          baseRef: 'phi:python@1',
+          path: '/home/u/.phi/runtime/envs/spatial-env',
+          interpreters: ['python'],
+          packages: ['python=3.11', 'scanpy']
+        }
+      ]
+    }
+  })
+  assert.match(nameOnlySummary, /匹配包 "spatial"：1\/1/)
+  assert.doesNotMatch(nameOnlySummary, /复用绑定提示/)
+
+  // Partial multi-package match should skip plugin:* top hit and recommend the reusable phi:* env
+  const pluginShadowSummary = formatDiagnosticReportSummary({
+    platform: { os: 'darwin', arch: 'arm64' },
+    hostDependencies: [],
+    managedEnvironments: [],
+    remoteHosts: [],
+    packageQuery: 'DESeq2, clusterProfiler, readxl',
+    remoteHost: {
+      ...remoteHost,
+      managedEnvironments: [
+        {
+          dirName: 'plugin-top',
+          name: 'bulk-rna-seq',
+          ref: 'plugin:bulk-rna-seq',
+          path: '/home/u/.phi/runtime/envs/plugin-top',
+          interpreters: ['R'],
+          packages: ['DESeq2', 'clusterProfiler']
+        },
+        {
+          dirName: 'phi-fallback',
+          name: 'remote-r-fallback',
+          ref: 'project:remote-r-fallback',
+          baseRef: 'phi:r@1',
+          path: '/home/u/.phi/runtime/envs/phi-fallback',
+          interpreters: ['R'],
+          packages: ['r-base', 'bioconductor-deseq2']
+        }
+      ]
+    }
+  })
+  assert.match(
+    pluginShadowSummary,
+    /覆盖度提示：最高可复用命中 1\/3（缺：clusterProfiler, readxl）；可优先使用 env_request 基于 phi:r@1/
+  )
 
   const fullSummary = formatDiagnosticReportSummary({
     platform: { os: 'darwin', arch: 'arm64' },
@@ -754,4 +830,23 @@ test('Phase 5: Tier-2 superset reuse matches unpinned R/Bioconductor specs again
     ),
     false
   )
+
+  // selectBestSupersetRecord counts rSpec packages so a lean conda env beats a bloated rSpec env
+  const leanCondaPkgs = ['r-base', 'c-compiler', 'bioconductor-deseq2']
+  const leanCondaId = environmentDigest(leanCondaPkgs, channels)
+  const leanCondaCandidate: EnvironmentRecord = {
+    baseRef: 'phi:r@1',
+    ref: `project:remote-${leanCondaId.slice(0, 16)}`,
+    envId: leanCondaId,
+    name: `remote-${leanCondaId.slice(0, 16)}`,
+    prefix: `/srv/phi/envs/${leanCondaId}`,
+    packages: leanCondaPkgs,
+    channels,
+    added: ['bioconductor-deseq2']
+  }
+  const chosen = selectBestSupersetRecord(
+    [candidate, leanCondaCandidate],
+    makeTarget(['r-base', 'bioconductor-deseq2'])
+  )
+  assert.equal(chosen?.envId, leanCondaId)
 })

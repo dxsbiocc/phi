@@ -4,6 +4,7 @@ import { join, posix } from 'node:path'
 
 import { parsePhiRSpec, type PhiRSpec } from '../envs/phi-r-spec'
 import { shellQuote } from '../wrappers/remote-ssh-session'
+import { classifyRemoteBuildFailure } from './build-failure-diagnostics'
 import type { RemoteRuntimeWorkspace } from './types'
 
 const R_PKG_NAME_RE = /^[A-Za-z][A-Za-z0-9.]*$/
@@ -529,8 +530,12 @@ export async function installRemoteRSpecPackages(
   }
   if (result.code !== 0) {
     const detail = (result.stderr || result.stdout).trim().split('\n').slice(-10).join('\n')
+    const baseMsg = `Failed to install remote R packages from r.yaml (exit ${result.code ?? 'unknown'})${detail ? `: ${detail}` : ''}`
+    const diagnosis = classifyRemoteBuildFailure(detail, 'conda')
     throw new Error(
-      `Failed to install remote R packages from r.yaml (exit ${result.code ?? 'unknown'})${detail ? `: ${detail}` : ''}`
+      diagnosis.category !== 'unknown' && diagnosis.guidance
+        ? `${baseMsg}\n[${diagnosis.category}] ${diagnosis.guidance}`
+        : baseMsg
     )
   }
   options.onProgress?.(94, `Verified ${total} remote R package(s) from r.yaml`)

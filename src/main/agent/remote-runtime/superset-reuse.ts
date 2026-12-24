@@ -156,6 +156,14 @@ export function isCompatibleSupersetRecord(
   )
 }
 
+function totalPackageCount(record: EnvironmentRecord): number {
+  const rSpecCount = record.rSpec
+    ? record.rSpec.packages.length + record.rSpec.archived.length + record.rSpec.github.length
+    : 0
+  const sourceCount = record.sourcePackages?.length ?? 0
+  return record.packages.length + rSpecCount + sourceCount
+}
+
 /**
  * Picks the smallest compatible superset environment (fewest extra packages),
  * tie-broken deterministically by `envId`.
@@ -167,7 +175,7 @@ export function selectBestSupersetRecord(
   const compatible = candidates.filter((candidate) => isCompatibleSupersetRecord(candidate, target))
   if (compatible.length === 0) return undefined
   compatible.sort((left, right) => {
-    const pkgDiff = left.packages.length - right.packages.length
+    const pkgDiff = totalPackageCount(left) - totalPackageCount(right)
     if (pkgDiff !== 0) return pkgDiff
     const addedDiff = left.added.length - right.added.length
     if (addedDiff !== 0) return addedDiff
