@@ -153,7 +153,15 @@ function prefixFingerprint(
   ecosystem: ManagedEcosystemId,
   platform: NodeJS.Platform
 ): string {
-  return prefixProbePaths(prefix, ecosystem, platform).map(statFingerprint).join(':')
+  const rootFp = statFingerprint(prefix)
+  if (rootFp === 'missing') return 'missing'
+  const probes = prefixProbePaths(prefix, ecosystem, platform)
+  // probes[0] is always `prefix` itself; reuse rootFp instead of stat'ing it twice.
+  const parts = [rootFp]
+  for (let i = 1; i < probes.length; i++) {
+    parts.push(statFingerprint(probes[i]))
+  }
+  return parts.join(':')
 }
 
 function isShimUpToDate(filePath: string, content: string, platform: NodeJS.Platform): boolean {
@@ -274,6 +282,16 @@ export class ManagedEnvShimController {
       ...runtimeRoots.map((root) => statFingerprint(join(root, 'state', 'environments.json')))
     ]
     parts.push(statFingerprint(join(this.cwd, '.phi', 'environments.json')))
+    const prefixFpCache = new Map<string, string>()
+    const cachedPrefixFp = (prefix: string, ecosystem: ManagedEcosystemId): string => {
+      const key = `${ecosystem}\0${prefix}`
+      let fp = prefixFpCache.get(key)
+      if (fp === undefined) {
+        fp = prefixFingerprint(prefix, ecosystem, this.platform)
+        prefixFpCache.set(key, fp)
+      }
+      return fp
+    }
     const activeResolutions = resolutions ?? this.lastSnapshot?.resolutions
     if (activeResolutions) {
       for (const res of activeResolutions) {
@@ -285,36 +303,28 @@ export class ManagedEnvShimController {
             res.source === 'session_default' ||
             Boolean(res.conflict))
         ) {
-          parts.push(
-            `prefix:${res.source}:${prefixFingerprint(res.prefix, res.ecosystem, this.platform)}`
-          )
+          parts.push(`prefix:${res.source}:${cachedPrefixFp(res.prefix, res.ecosystem)}`)
         } else if (res.unavailableExternalBinding) {
           parts.push(
-            `ext-unavail:${prefixFingerprint(res.unavailableExternalBinding.prefix, res.ecosystem, this.platform)}`
+            `ext-unavail:${cachedPrefixFp(res.unavailableExternalBinding.prefix, res.ecosystem)}`
           )
         }
       }
     }
     for (const [eco, ext] of Object.entries(this.localExtensions)) {
       if (ext?.prefix) {
-        parts.push(
-          `cfg-local:${eco}:${prefixFingerprint(ext.prefix, eco as ManagedEcosystemId, this.platform)}`
-        )
+        parts.push(`cfg-local:${eco}:${cachedPrefixFp(ext.prefix, eco as ManagedEcosystemId)}`)
       }
     }
     for (const [eco, def] of Object.entries(this.sessionDefaults ?? {})) {
       if (def?.prefix) {
-        parts.push(
-          `cfg-default:${eco}:${prefixFingerprint(def.prefix, eco as ManagedEcosystemId, this.platform)}`
-        )
+        parts.push(`cfg-default:${eco}:${cachedPrefixFp(def.prefix, eco as ManagedEcosystemId)}`)
       }
     }
     for (const [eco, list] of Object.entries(this.locks ?? {})) {
       for (const lock of list ?? []) {
         if (lock.prefix) {
-          parts.push(
-            `cfg-lock:${eco}:${prefixFingerprint(lock.prefix, eco as ManagedEcosystemId, this.platform)}`
-          )
+          parts.push(`cfg-lock:${eco}:${cachedPrefixFp(lock.prefix, eco as ManagedEcosystemId)}`)
         }
       }
     }
@@ -330,13 +340,14 @@ export class ManagedEnvShimController {
     if (this.disposed) {
       return { shimDir: undefined, resolutions: [], fingerprint: 'disposed' }
     }
-    const sourceFp = this.computeSourceFingerprint()
-    if (
-      this.lastSourceFingerprint === sourceFp &&
-      this.lastSnapshot &&
-      (!this.lastSnapshot.shimDir || existsSync(this.lastSnapshot.shimDir))
-    ) {
-      return this.lastSnapshot
+    if (this.lastSourceFingerprint !== undefined && this.lastSnapshot) {
+      const sourceFp = this.computeSourceFingerprint()
+      if (
+        this.lastSourceFingerprint === sourceFp &&
+        (!this.lastSnapshot.shimDir || existsSync(this.lastSnapshot.shimDir))
+      ) {
+        return this.lastSnapshot
+      }
     }
 
     const resolutions = resolveManagedEcosystems({

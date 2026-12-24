@@ -217,30 +217,70 @@ function parseRawEnvEntry(id: string, value: unknown): RawEnvIndexEntry | undefi
   }
 }
 
+const rawEnvIndexCache = new Map<
+  string,
+  {
+    ino: number
+    mtimeMs: number
+    ctimeMs: number
+    size: number
+    entries: readonly RawEnvIndexEntry[]
+  }
+>()
+
+function parseRawEnvIndexFile(indexFile: string): RawEnvIndexEntry[] {
+  const entries: RawEnvIndexEntry[] = []
+  try {
+    const parsed = JSON.parse(readFileSync(indexFile, 'utf8')) as {
+      version?: unknown
+      environments?: Record<string, unknown>
+    }
+    if (parsed?.version !== 1 || !parsed.environments || typeof parsed.environments !== 'object') {
+      return entries
+    }
+    for (const [id, rawValue] of Object.entries(parsed.environments)) {
+      const entry = parseRawEnvEntry(id, rawValue)
+      if (entry) entries.push(entry)
+    }
+  } catch {
+    // Ignore corrupt or partially written index; fail-safe to host fallback.
+  }
+  return entries
+}
+
+function readRawEnvEntriesFromFile(indexFile: string): readonly RawEnvIndexEntry[] {
+  let st: ReturnType<typeof statSync>
+  try {
+    st = statSync(indexFile)
+  } catch {
+    rawEnvIndexCache.delete(indexFile)
+    return []
+  }
+  const cached = rawEnvIndexCache.get(indexFile)
+  if (
+    cached &&
+    cached.ino === st.ino &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.ctimeMs === st.ctimeMs &&
+    cached.size === st.size
+  ) {
+    return cached.entries
+  }
+  const entries = parseRawEnvIndexFile(indexFile)
+  rawEnvIndexCache.set(indexFile, {
+    ino: st.ino,
+    mtimeMs: st.mtimeMs,
+    ctimeMs: st.ctimeMs,
+    size: st.size,
+    entries
+  })
+  return entries
+}
+
 function readRawEnvEntries(runtimeRoots: readonly string[]): RawEnvIndexEntry[] {
   const entries: RawEnvIndexEntry[] = []
   for (const root of runtimeRoots) {
-    const indexFile = join(root, 'state', 'environments.json')
-    if (!existsSync(indexFile)) continue
-    try {
-      const parsed = JSON.parse(readFileSync(indexFile, 'utf8')) as {
-        version?: unknown
-        environments?: Record<string, unknown>
-      }
-      if (
-        parsed?.version !== 1 ||
-        !parsed.environments ||
-        typeof parsed.environments !== 'object'
-      ) {
-        continue
-      }
-      for (const [id, rawValue] of Object.entries(parsed.environments)) {
-        const entry = parseRawEnvEntry(id, rawValue)
-        if (entry) entries.push(entry)
-      }
-    } catch {
-      // Ignore corrupt or partially written index; fail-safe to host fallback.
-    }
+    entries.push(...readRawEnvEntriesFromFile(join(root, 'state', 'environments.json')))
   }
   return entries
 }
@@ -268,26 +308,60 @@ function parseExternalBindingsTolerant(raw: unknown): ProjectExternalBindings {
   return bindings
 }
 
-function readProjectEnvConfig(cwd: string): {
+type ParsedProjectEnvConfig = {
   overrides: Record<string, string>
   externalBindings: ProjectExternalBindings
-} {
+}
+
+const EMPTY_PROJECT_ENV_CONFIG: ParsedProjectEnvConfig = { overrides: {}, externalBindings: {} }
+const projectEnvConfigCache = new Map<
+  string,
+  { ino: number; mtimeMs: number; ctimeMs: number; size: number; config: ParsedProjectEnvConfig }
+>()
+
+function readProjectEnvConfig(cwd: string): ParsedProjectEnvConfig {
   const file = join(cwd, '.phi', 'environments.json')
-  if (!existsSync(file)) return { overrides: {}, externalBindings: {} }
+  let st: ReturnType<typeof statSync>
+  try {
+    st = statSync(file)
+  } catch {
+    projectEnvConfigCache.delete(file)
+    return EMPTY_PROJECT_ENV_CONFIG
+  }
+  const cached = projectEnvConfigCache.get(file)
+  if (
+    cached &&
+    cached.ino === st.ino &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.ctimeMs === st.ctimeMs &&
+    cached.size === st.size
+  ) {
+    return cached.config
+  }
+  let config: ParsedProjectEnvConfig = EMPTY_PROJECT_ENV_CONFIG
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as {
       version?: unknown
       overrides?: unknown
       externalBindings?: unknown
     }
-    if (parsed?.version !== 1) return { overrides: {}, externalBindings: {} }
-    return {
-      overrides: parseStringRecord(parsed.overrides),
-      externalBindings: parseExternalBindingsTolerant(parsed.externalBindings)
+    if (parsed?.version === 1) {
+      config = {
+        overrides: parseStringRecord(parsed.overrides),
+        externalBindings: parseExternalBindingsTolerant(parsed.externalBindings)
+      }
     }
   } catch {
-    return { overrides: {}, externalBindings: {} }
+    config = EMPTY_PROJECT_ENV_CONFIG
   }
+  projectEnvConfigCache.set(file, {
+    ino: st.ino,
+    mtimeMs: st.mtimeMs,
+    ctimeMs: st.ctimeMs,
+    size: st.size,
+    config
+  })
+  return config
 }
 
 function parseProjectOverrideName(ref: string | undefined): string | undefined {
@@ -621,15 +695,17 @@ function resolveLockedEcosystem(
 
   const hasManagedSelector = Boolean(targetEnvId || targetPrefix || targetEnvName)
   const nameOnlyWithOwner = Boolean(!targetEnvId && !targetPrefix && targetEnvName && owner)
+  const normalizedTargetPrefix = targetPrefix
+    ? normalizePathForCompare(targetPrefix, platform)
+    : undefined
   const matchingEntries =
     !isExternal && hasManagedSelector
       ? readyEntries
           .filter((e) => {
             if (targetEnvId && e.id !== targetEnvId) return false
             if (
-              targetPrefix &&
-              normalizePathForCompare(e.prefix, platform) !==
-                normalizePathForCompare(targetPrefix, platform)
+              normalizedTargetPrefix &&
+              normalizePathForCompare(e.prefix, platform) !== normalizedTargetPrefix
             ) {
               return false
             }

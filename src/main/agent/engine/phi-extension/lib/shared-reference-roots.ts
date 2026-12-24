@@ -9,7 +9,13 @@ const LOCAL_RESOURCE_HOST_ID = 'local'
 
 const resourceStoreConfigCache = new Map<
   string,
-  { mtimeMs: number; size: number; value: Record<string, unknown> | undefined }
+  {
+    ino: number
+    mtimeMs: number
+    ctimeMs: number
+    size: number
+    value: Record<string, unknown> | undefined
+  }
 >()
 
 export function expandHomePath(requested: string): string {
@@ -59,7 +65,13 @@ function readLocalResourceStoreConfig(storePath: string): Record<string, unknown
     return undefined
   }
   const cached = resourceStoreConfigCache.get(storePath)
-  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+  if (
+    cached &&
+    cached.ino === stat.ino &&
+    cached.mtimeMs === stat.mtimeMs &&
+    cached.ctimeMs === stat.ctimeMs &&
+    cached.size === stat.size
+  ) {
     return cached.value
   }
   let value: Record<string, unknown> | undefined
@@ -68,7 +80,13 @@ function readLocalResourceStoreConfig(storePath: string): Record<string, unknown
   } catch {
     value = undefined
   }
-  resourceStoreConfigCache.set(storePath, { mtimeMs: stat.mtimeMs, size: stat.size, value })
+  resourceStoreConfigCache.set(storePath, {
+    ino: stat.ino,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    size: stat.size,
+    value
+  })
   return value
 }
 
