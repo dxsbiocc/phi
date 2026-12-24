@@ -17,7 +17,7 @@ import {
 
 export const SIDE_PANEL_MOTION_EASING = MOTION_EASE_OUT
 export const SIDE_PANEL_LAYOUT_MS = MOTION_PANEL_LAYOUT_MS
-export const SIDE_PANEL_ICON_BUMP_MS = 280
+const SIDE_PANEL_ICON_BUMP_MS = 280
 
 export { captureAndPlaySidePanelCloseGenie }
 

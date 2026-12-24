@@ -4717,7 +4717,7 @@ function App(): React.JSX.Element {
   const homeBleedTransition =
     isSidebarResizing || isWorkspaceSidePanelResizing
       ? 'none'
-      : `margin-left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, margin-right 0ms linear`
+      : `margin-left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}`
   const homeInsetTransition =
     isSidebarResizing || isWorkspaceSidePanelResizing
       ? 'none'

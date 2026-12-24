@@ -182,14 +182,14 @@ function useRetainedSidebarOpen(isOpen: boolean): boolean {
     setRetainedOpen(true)
   }
   useEffect(() => {
-    if (isOpen) return
+    if (isOpen || !retainedOpen) return
     if (prefersReducedMotion()) {
       const frame = window.requestAnimationFrame(() => setRetainedOpen(false))
       return () => window.cancelAnimationFrame(frame)
     }
     const timer = window.setTimeout(() => setRetainedOpen(false), SIDEBAR_RECYCLE_MS)
     return () => window.clearTimeout(timer)
-  }, [isOpen])
+  }, [isOpen, retainedOpen])
   return isOpen || retainedOpen
 }
 
@@ -333,6 +333,8 @@ function useSidebarRecycleCollapse({
     recycleAnimRef.current = animation
     animation.onfinish = () => {
       if (recycleAnimRef.current !== animation) return
+      recycleAnimRef.current = null
+      animation.cancel()
       shellEl.style.overflow = ''
       shellEl.style.zIndex = ''
     }
@@ -356,6 +358,11 @@ function useSidebarRecycleCollapse({
         }
       )
       creaseAnimRef.current = creaseAnim
+      creaseAnim.onfinish = () => {
+        if (creaseAnimRef.current !== creaseAnim) return
+        creaseAnimRef.current = null
+        creaseAnim.cancel()
+      }
       creaseAnim.oncancel = () => {
         if (creaseAnimRef.current === creaseAnim) creaseAnimRef.current = null
       }

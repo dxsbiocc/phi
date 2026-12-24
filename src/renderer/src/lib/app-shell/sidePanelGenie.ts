@@ -11,9 +11,9 @@ import { prefersReducedMotion } from '../motionTokens'
  * alpha stacking, and minimal GPU draw calls.
  */
 
-export const SIDE_PANEL_GENIE_CLOSE_MS = 440
-export const SIDE_PANEL_GENIE_OPEN_MS = 420
-export const SIDE_PANEL_GENIE_BUMP_RATIO = 0.82
+const SIDE_PANEL_GENIE_CLOSE_MS = 440
+const SIDE_PANEL_GENIE_OPEN_MS = 420
+const SIDE_PANEL_GENIE_BUMP_RATIO = 0.82
 
 const SKIPPED_TEXT_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'PATH'])
 const COALESCE_TOLERANCE_PX = 0.65
@@ -205,10 +205,16 @@ function createPanelGenieSnapshot(
   const isDark =
     document.documentElement.dataset.theme === 'dark' ||
     (() => {
-      const match = bg.match(/\d+/g)
-      if (!match || match.length < 3) return false
-      const [r, g, b] = match.map(Number)
-      return (r * 299 + g * 587 + b * 114) / 1000 < 128
+      const match = bg.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i)
+      if (match) {
+        const r = Number(match[1])
+        const g = Number(match[2])
+        const b = Number(match[3])
+        return (r * 299 + g * 587 + b * 114) / 1000 < 128
+      }
+      return typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)').matches
+        : false
     })()
 
   // Card body matching WorkspaceSidePanelSlotCard (16px radius) using its exact
@@ -309,13 +315,18 @@ function drawGenieJobFrame(
   const yEndDev = Math.ceil(currentBottomY * canvasDpr)
   if (yStartDev >= yEndDev) return null
 
-  const stepDev = Math.max(1, Math.round(2 * canvasDpr))
+  const minBandDev = Math.max(1, Math.round(2 * canvasDpr))
   const topDev = currentTopY * canvasDpr
   const invTotalHeightDev = 1 / Math.max(1, currentHeight * canvasDpr)
   const invDpr = 1 / canvasDpr
   const snapW = snapshot.width
   const snapH = snapshot.height
   if (snapW <= 0 || snapH <= 0) return null
+
+  // Analytic O(1) band sizing from |dx/dy| = (π/2) * f * |Δx| / H * sin(πu):
+  // eliminates 2px probing loops and per-probe tuple allocations completely.
+  const maxDeltaX = Math.max(Math.abs(leftDelta), Math.abs(rightDelta))
+  const slopeFactor = Math.PI * 0.5 * funnelProgress * maxDeltaX * invFunnelSpan
 
   let minX = Number.POSITIVE_INFINITY
   let maxX = Number.NEGATIVE_INFINITY
@@ -325,39 +336,23 @@ function drawGenieJobFrame(
   ctx.imageSmoothingEnabled = true
   ctx.imageSmoothingQuality = 'low'
 
-  const sampleEdges = (startDev: number, endDev: number): [number, number] => {
-    const sampleY = (startDev + (endDev - startDev) * 0.5) * invDpr
-    const u = clamp01((sampleY - target.centerY) * invFunnelSpan)
-    const edgeScale = 1 - funnelProgress * (0.5 + 0.5 * Math.cos(Math.PI * u))
-    return [target.left + leftDelta * edgeScale, target.right + rightDelta * edgeScale]
-  }
-
   let bandStartDev = yStartDev
-  let firstEndDev = Math.min(bandStartDev + stepDev, yEndDev)
-  let [sliceLeft, sliceRight] = sampleEdges(bandStartDev, firstEndDev)
-
   while (bandStartDev < yEndDev) {
-    let bandEndDev = firstEndDev
-    let carriedLeft = sliceLeft
-    let carriedRight = sliceRight
-    let carriedNextEnd = bandEndDev
+    const sampleY = (bandStartDev + minBandDev * 0.5) * invDpr
+    const u = clamp01((sampleY - target.centerY) * invFunnelSpan)
+    const localSlope = slopeFactor * Math.sin(Math.PI * u)
+    const jumpCss = localSlope > 1e-4 ? COALESCE_TOLERANCE_PX / localSlope : currentHeight
+    const bandHeightDev = Math.max(minBandDev, Math.floor(jumpCss * canvasDpr))
+    const bandEndDev = Math.min(bandStartDev + bandHeightDev, yEndDev)
 
-    while (bandEndDev < yEndDev) {
-      const nextEndDev = Math.min(bandEndDev + stepDev, yEndDev)
-      const [nextLeft, nextRight] = sampleEdges(bandEndDev, nextEndDev)
-      if (
-        Math.abs(nextLeft - sliceLeft) > COALESCE_TOLERANCE_PX ||
-        Math.abs(nextRight - sliceRight) > COALESCE_TOLERANCE_PX
-      ) {
-        carriedLeft = nextLeft
-        carriedRight = nextRight
-        carriedNextEnd = nextEndDev
-        break
-      }
-      bandEndDev = nextEndDev
-    }
-
+    // Midpoint sampling halves the worst-case horizontal approximation error.
+    const midY = (bandStartDev + bandEndDev) * 0.5 * invDpr
+    const uMid = clamp01((midY - target.centerY) * invFunnelSpan)
+    const edgeScale = 1 - funnelProgress * (0.5 + 0.5 * Math.cos(Math.PI * uMid))
+    const sliceLeft = target.left + leftDelta * edgeScale
+    const sliceRight = target.right + rightDelta * edgeScale
     const sliceWidth = Math.max(sliceRight - sliceLeft, 1)
+
     if (sliceLeft < minX) minX = sliceLeft
     if (sliceRight > maxX) maxX = sliceRight
 
@@ -370,9 +365,6 @@ function drawGenieJobFrame(
 
     ctx.drawImage(snapshot, 0, srcY, snapW, srcH, sliceLeft, destY, sliceWidth, destH)
     bandStartDev = bandEndDev
-    firstEndDev = carriedNextEnd
-    sliceLeft = carriedLeft
-    sliceRight = carriedRight
   }
 
   ctx.restore()
@@ -404,6 +396,13 @@ function tickGenieLoop(now: number): void {
     return
   }
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  const targetW = Math.round(window.innerWidth * dpr)
+  const targetH = Math.round(window.innerHeight * dpr)
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW
+    canvas.height = targetH
+    lastDirtyRect = null
+  }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
   if (lastDirtyRect) {

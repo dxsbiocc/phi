@@ -334,7 +334,7 @@ function buildActivityBarSx(translucentHome: boolean, sidebarOpen: boolean): SxP
             : '#FFFFFF',
     backdropFilter: unifiedGlass ? 'blur(24px) saturate(165%)' : 'none',
     borderRight: 'none',
-    transition: 'background-color 320ms ease, backdrop-filter 320ms ease',
+    transition: 'background-color 320ms ease',
     WebkitAppRegion: 'drag',
     '& > :not([data-phi-activity-bar-active-pill])': {
       position: 'relative',
