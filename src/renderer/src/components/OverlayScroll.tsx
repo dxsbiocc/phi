@@ -31,31 +31,48 @@ const overlayThumbSx = {
   bgcolor: 'rgba(145, 158, 171, 0.45)',
   pointerEvents: 'none',
   opacity: 0,
+  willChange: 'transform, opacity',
   transition: 'opacity 200ms linear'
 }
 
-function placeOverlayThumb(scroller: HTMLElement, thumb: HTMLElement, reveal: boolean): void {
-  const overflow = scroller.scrollHeight - scroller.clientHeight
+interface ThumbMetricsCache {
+  height: number
+  top: number
+}
+
+function placeOverlayThumb(
+  scroller: HTMLElement,
+  thumb: HTMLElement,
+  reveal: boolean,
+  cache: ThumbMetricsCache
+): void {
+  const scrollHeight = scroller.scrollHeight
+  const clientHeight = scroller.clientHeight
+  const overflow = scrollHeight - clientHeight
   if (overflow <= 1) {
-    thumb.style.opacity = '0'
+    if (thumb.style.opacity !== '0') thumb.style.opacity = '0'
     return
   }
-  const height = Math.max(
-    28,
-    (scroller.clientHeight / scroller.scrollHeight) * scroller.clientHeight
-  )
-  const top = (scroller.scrollTop / overflow) * (scroller.clientHeight - height)
-  thumb.style.height = `${height}px`
-  thumb.style.transform = `translateY(${top}px)`
-  if (reveal) thumb.style.opacity = '1'
+  const height = Math.round(Math.max(28, (clientHeight / scrollHeight) * clientHeight))
+  const top = (scroller.scrollTop / overflow) * (clientHeight - height)
+  if (cache.height !== height) {
+    cache.height = height
+    thumb.style.height = `${height}px`
+  }
+  if (Math.abs(cache.top - top) > 0.25) {
+    cache.top = top
+    thumb.style.transform = `translate3d(0, ${top}px, 0)`
+  }
+  if (reveal && thumb.style.opacity !== '1') thumb.style.opacity = '1'
 }
 
 function revealOverlayThumb(
   scroller: HTMLElement,
   thumb: HTMLElement,
-  fadeTimer: { current: number }
+  fadeTimer: { current: number },
+  cache: ThumbMetricsCache
 ): void {
-  placeOverlayThumb(scroller, thumb, true)
+  placeOverlayThumb(scroller, thumb, true, cache)
   window.clearTimeout(fadeTimer.current)
   fadeTimer.current = window.setTimeout(() => {
     if (thumb.isConnected) thumb.style.opacity = '0'
@@ -80,35 +97,61 @@ export function OverlayScroll({
   const scrollerRef = useRef<HTMLDivElement>(null)
   const thumbRef = useRef<HTMLDivElement>(null)
   const fadeTimer = useRef(0)
+  const rafRef = useRef(0)
+  const pendingRevealRef = useRef(false)
+  const metricsCacheRef = useRef<ThumbMetricsCache>({ height: -1, top: -1 })
+
+  const scheduleThumbSync = (reveal: boolean): void => {
+    if (reveal) pendingRevealRef.current = true
+    if (rafRef.current !== 0) return
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = 0
+      const shouldReveal = pendingRevealRef.current
+      pendingRevealRef.current = false
+      const scroller = scrollerRef.current
+      const thumb = thumbRef.current
+      if (!scroller || !thumb) return
+      if (shouldReveal) {
+        revealOverlayThumb(scroller, thumb, fadeTimer, metricsCacheRef.current)
+      } else {
+        placeOverlayThumb(scroller, thumb, false, metricsCacheRef.current)
+      }
+    })
+  }
 
   const syncThumb = (): void => {
-    const scroller = scrollerRef.current
-    const thumb = thumbRef.current
-    if (scroller && thumb) revealOverlayThumb(scroller, thumb, fadeTimer)
+    scheduleThumbSync(true)
   }
 
   useLayoutEffect(() => {
     const scroller = scrollerRef.current
-    const thumb = thumbRef.current
-    if (scroller) scroller.scrollTop = 0
-    if (scroller && thumb) placeOverlayThumb(scroller, thumb, false)
+    if (scroller && scroller.scrollTop !== 0) scroller.scrollTop = 0
+    metricsCacheRef.current.height = -1
+    metricsCacheRef.current.top = -1
+    scheduleThumbSync(false)
   }, [scrollKey])
 
   useEffect(() => {
     const timers = fadeTimer
-    return () => window.clearTimeout(timers.current)
+    const raf = rafRef
+    return () => {
+      window.clearTimeout(timers.current)
+      if (raf.current !== 0) {
+        window.cancelAnimationFrame(raf.current)
+        raf.current = 0
+      }
+    }
   }, [])
 
   useEffect(() => {
     const scroller = scrollerRef.current
     if (!scroller || typeof ResizeObserver === 'undefined') return
     const sync = (): void => {
-      const thumb = thumbRef.current
-      if (thumb) placeOverlayThumb(scroller, thumb, false)
+      scheduleThumbSync(false)
     }
     const resizeObserver = new ResizeObserver(sync)
     const observed = new Set<Element>()
-    const syncObservedChildren = (): void => {
+    const syncObservedChildren = (triggerSync: boolean): void => {
       for (const el of observed) {
         if (el.parentElement !== scroller) {
           resizeObserver.unobserve(el)
@@ -121,12 +164,14 @@ export function OverlayScroll({
           observed.add(child)
         }
       }
-      sync()
+      if (triggerSync) sync()
     }
     resizeObserver.observe(scroller)
-    syncObservedChildren()
+    syncObservedChildren(false)
     const mutationObserver =
-      typeof MutationObserver === 'undefined' ? null : new MutationObserver(syncObservedChildren)
+      typeof MutationObserver === 'undefined'
+        ? null
+        : new MutationObserver(() => syncObservedChildren(true))
     mutationObserver?.observe(scroller, { childList: true })
     return () => {
       mutationObserver?.disconnect()

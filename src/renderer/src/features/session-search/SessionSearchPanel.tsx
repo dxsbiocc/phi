@@ -1,21 +1,23 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { forwardRef, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { formatUserFacingError } from '../../lib/userFacingError'
 import {
   Box,
   Chip,
   Dialog,
   Divider,
+  Grow,
   InputAdornment,
   List,
   Stack,
   TextField,
   Typography
 } from '@mui/material'
+import type { TransitionProps } from '@mui/material/transitions'
+import { alpha, type Theme } from '@mui/material/styles'
 import { GoSearch } from 'react-icons/go'
 import type { SearchScope } from '../../../../shared/searchTypes'
 import { setUiLanguage, useUiLanguage } from '../../lib/i18n'
 import {
-  dialogPopEnterKeyframes,
   MOTION_EASE_OUT,
   MOTION_POPOVER_ENTER_MS,
   MOTION_POPOVER_EXIT_MS
@@ -36,7 +38,22 @@ import {
 } from './lib/commandRegistry'
 import { readRecentSearchQueries, saveRecentSearchQuery } from './lib/recentSearchQueries'
 
+const SearchDialogTransition = forwardRef(function SearchDialogTransition(
+  props: TransitionProps & { children: ReactElement },
+  ref: React.Ref<unknown>
+) {
+  return (
+    <Grow
+      ref={ref}
+      {...props}
+      easing={{ enter: MOTION_EASE_OUT, exit: 'cubic-bezier(0.4, 0, 1, 1)' }}
+    />
+  )
+})
+
 type SessionSearchPanelProps = {
+  open?: boolean
+  translucent?: boolean
   onClose: () => void
   sessions: SessionSummary[]
   projects: Project[]
@@ -95,6 +112,8 @@ function buildDefaultCommands(
 }
 
 export function SessionSearchPanel({
+  open = true,
+  translucent = false,
   onClose,
   sessions,
   projects,
@@ -231,22 +250,61 @@ export function SessionSearchPanel({
 
   return (
     <Dialog
-      open
+      open={open}
       onClose={onClose}
       aria-label={navigationCopy.findConversations}
       fullWidth
       maxWidth="sm"
+      slots={{ transition: SearchDialogTransition }}
       transitionDuration={{ enter: MOTION_POPOVER_ENTER_MS, exit: MOTION_POPOVER_EXIT_MS }}
+      slotProps={{
+        transition: {
+          onEntered: () => {
+            inputRef.current?.focus()
+          },
+          onExited: () => {
+            setQuery('')
+            setSelectedIndex(-1)
+            setSelectionError(null)
+          }
+        },
+        backdrop: {
+          sx: (theme: Theme) => ({
+            bgcolor: translucent
+              ? theme.palette.mode === 'dark'
+                ? 'rgba(4, 8, 22, 0.34)'
+                : 'rgba(15, 23, 42, 0.14)'
+              : undefined,
+            backdropFilter: translucent ? 'blur(6px)' : undefined
+          })
+        }
+      }}
       data-phi-session-search-dialog="true"
       sx={{
         '& .MuiDialog-container': { alignItems: 'flex-start' },
-        '& .MuiDialog-paper': {
-          mt: 'min(10vh, 90px)',
-          mx: 2,
-          borderRadius: 3,
-          overflow: 'hidden',
-          animation: `${dialogPopEnterKeyframes} ${MOTION_POPOVER_ENTER_MS}ms ${MOTION_EASE_OUT}`,
-          '@media (prefers-reduced-motion: reduce)': { animation: 'none' }
+        '& .MuiDialog-paper': (theme: Theme) => {
+          const dark = theme.palette.mode === 'dark'
+          return {
+            mt: 'min(10vh, 90px)',
+            mx: 2,
+            borderRadius: 3,
+            overflow: 'hidden',
+            transformOrigin: 'top center !important',
+            ...(translucent
+              ? {
+                  backgroundImage: 'none',
+                  bgcolor: alpha(theme.palette.background.paper, dark ? 0.38 : 0.66),
+                  backdropFilter: 'blur(28px) saturate(170%)',
+                  border: 1,
+                  borderColor: dark
+                    ? alpha(theme.palette.common.white, 0.14)
+                    : alpha(theme.palette.common.black, 0.09),
+                  boxShadow: dark
+                    ? '0 24px 60px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
+                    : '0 20px 50px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.68)'
+                }
+              : {})
+          }
         }
       }}
     >
@@ -321,7 +379,18 @@ export function SessionSearchPanel({
           </Stack>
         )}
       </Box>
-      <Divider />
+      <Divider
+        sx={
+          translucent
+            ? {
+                borderColor: (theme) =>
+                  theme.palette.mode === 'dark'
+                    ? alpha(theme.palette.common.white, 0.1)
+                    : alpha(theme.palette.common.black, 0.08)
+              }
+            : undefined
+        }
+      />
       <Box sx={{ px: 1, py: 1, maxHeight: 'min(60vh, 520px)', overflowY: 'auto' }}>
         {!query.trim() && recentQueries.length > 0 && (
           <Box sx={{ px: 1.5, pb: 1 }}>

@@ -331,6 +331,59 @@ export function useOlderKernelWaitJob(
   return useSyncExternalStore(store.subscribeData, getJob, getJob)
 }
 
+let listSnapshot: Omit<BackgroundJobsSnapshot, 'nowMs'> | undefined
+function currentBackgroundJobsListSnapshot(): Omit<BackgroundJobsSnapshot, 'nowMs'> {
+  const { data, jobs, activePlanRuns, loaded, error } = jobsStore().getSnapshot()
+  if (
+    !listSnapshot ||
+    listSnapshot.data !== data ||
+    listSnapshot.jobs !== jobs ||
+    listSnapshot.activePlanRuns !== activePlanRuns ||
+    listSnapshot.loaded !== loaded ||
+    listSnapshot.error !== error
+  ) {
+    listSnapshot = { data, jobs, activePlanRuns, loaded, error }
+  }
+  return listSnapshot
+}
+
+/**
+ * Subscribes only to job data/status changes (not the 1Hz elapsed-time clock),
+ * preventing full-panel re-renders every second when viewing the jobs list.
+ */
+export function useBackgroundJobsListData(): Omit<BackgroundJobsSnapshot, 'nowMs'> & {
+  refresh: () => Promise<void>
+  clearCompleted: () => void
+  setError: (error: string) => void
+} {
+  const store = jobsStore()
+  const snapshot = useSyncExternalStore(
+    store.subscribeData,
+    currentBackgroundJobsListSnapshot,
+    currentBackgroundJobsListSnapshot
+  )
+  return {
+    ...snapshot,
+    refresh: store.refresh,
+    clearCompleted: store.clearCompleted,
+    setError: store.setError
+  }
+}
+
+function currentBackgroundJobsClockNowMs(): number {
+  return jobsStore().getSnapshot().nowMs
+}
+
+/** Subscribes a leaf component (e.g. BackgroundJobDetail) to the 1Hz clock tick. */
+export function useBackgroundJobsClockNowMs(): number {
+  const store = jobsStore()
+  return useSyncExternalStore(
+    store.subscribe,
+    currentBackgroundJobsClockNowMs,
+    currentBackgroundJobsClockNowMs
+  )
+}
+
 export function useBackgroundJobsData(): BackgroundJobsSnapshot & {
   refresh: () => Promise<void>
   clearCompleted: () => void

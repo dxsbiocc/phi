@@ -34,27 +34,27 @@ let loadedBackgroundJobsPanel: BackgroundJobsPanelComponent | null = null
 let loadedTerminalPanel: TerminalPanelComponent | null = null
 let loadedBrowserPanel: BrowserPanelComponent | null = null
 
-export function getLoadedWorkspaceSidePanel(): WorkspaceSidePanelComponent | null {
+function getLoadedWorkspaceSidePanel(): WorkspaceSidePanelComponent | null {
   return loadedWorkspaceSidePanel
 }
 
-export function getLoadedMessagesPanel(): MessagesPanelComponent | null {
+function getLoadedMessagesPanel(): MessagesPanelComponent | null {
   return loadedMessagesPanel
 }
 
-export function getLoadedBackgroundJobsPanel(): BackgroundJobsPanelComponent | null {
+function getLoadedBackgroundJobsPanel(): BackgroundJobsPanelComponent | null {
   return loadedBackgroundJobsPanel
 }
 
-export function getLoadedTerminalPanel(): TerminalPanelComponent | null {
+function getLoadedTerminalPanel(): TerminalPanelComponent | null {
   return loadedTerminalPanel
 }
 
-export function getLoadedBrowserPanel(): BrowserPanelComponent | null {
+function getLoadedBrowserPanel(): BrowserPanelComponent | null {
   return loadedBrowserPanel
 }
 
-export function loadWorkspaceSidePanel(): Promise<{ default: WorkspaceSidePanelComponent }> {
+function loadWorkspaceSidePanel(): Promise<{ default: WorkspaceSidePanelComponent }> {
   if (!workspaceSidePanelPromise) {
     workspaceSidePanelPromise = import('../../components/WorkspaceSidePanel').then((module) => {
       loadedWorkspaceSidePanel = module.WorkspaceSidePanel
@@ -64,7 +64,7 @@ export function loadWorkspaceSidePanel(): Promise<{ default: WorkspaceSidePanelC
   return workspaceSidePanelPromise
 }
 
-export function loadMessagesPanel(): Promise<{ default: MessagesPanelComponent }> {
+function loadMessagesPanel(): Promise<{ default: MessagesPanelComponent }> {
   if (!messagesPanelPromise) {
     messagesPanelPromise = import('../../features/messages/MessagesPanel').then((module) => {
       loadedMessagesPanel = module.MessagesPanel
@@ -74,7 +74,7 @@ export function loadMessagesPanel(): Promise<{ default: MessagesPanelComponent }
   return messagesPanelPromise
 }
 
-export function loadBackgroundJobsPanel(): Promise<{ default: BackgroundJobsPanelComponent }> {
+function loadBackgroundJobsPanel(): Promise<{ default: BackgroundJobsPanelComponent }> {
   if (!backgroundJobsPanelPromise) {
     backgroundJobsPanelPromise = import('../../features/jobs/BackgroundJobsPanel').then(
       (module) => {
@@ -86,7 +86,7 @@ export function loadBackgroundJobsPanel(): Promise<{ default: BackgroundJobsPane
   return backgroundJobsPanelPromise
 }
 
-export function loadTerminalPanel(): Promise<TerminalPanelModule> {
+function loadTerminalPanel(): Promise<TerminalPanelModule> {
   if (!terminalPanelPromise) {
     terminalPanelPromise = import('../../features/terminal/TerminalPanel').then((module) => {
       loadedTerminalPanel = module.default
@@ -96,7 +96,7 @@ export function loadTerminalPanel(): Promise<TerminalPanelModule> {
   return terminalPanelPromise
 }
 
-export function loadBrowserPanel(): Promise<BrowserPanelModule> {
+function loadBrowserPanel(): Promise<BrowserPanelModule> {
   if (!browserPanelPromise) {
     browserPanelPromise = import('../../features/browser/BrowserPanel').then((module) => {
       loadedBrowserPanel = module.default
@@ -182,35 +182,62 @@ export function preloadSidePanelMode(mode: WorkspaceSidePanelMode): void {
 }
 
 /**
- * Warms the side-panel shell, sub-panel chunks, and 2D canvas font cache after
- * initial app paint during browser idle time so the first click renders synchronously.
+ * Staggers idle preloading across three phases so lightweight panels warm fast
+ * without blocking startup on heavy chunks like @xterm/xterm.
  */
 export function scheduleIdleSidePanelPreload(): () => void {
   if (typeof window === 'undefined') return () => {}
   let cancelled = false
-  const run = (): void => {
-    if (cancelled) return
-    warmGenieCanvasFonts()
-    void loadWorkspaceSidePanel().catch(() => {})
-    void loadMessagesPanel().catch(() => {})
-    void loadBackgroundJobsPanel().catch(() => {})
-    void loadBrowserPanel().catch(() => {})
-    void loadTerminalPanel().catch(() => {})
-  }
+  const cancels: Array<() => void> = []
   const win = window as Window & {
     requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
     cancelIdleCallback?: (id: number) => void
   }
-  if (typeof win.requestIdleCallback === 'function') {
-    const id = win.requestIdleCallback(run, { timeout: 1200 })
-    return () => {
-      cancelled = true
-      win.cancelIdleCallback?.(id)
+
+  const schedulePhase = (cb: () => void, idleTimeoutMs: number, fallbackMs: number): void => {
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(
+        () => {
+          if (!cancelled) cb()
+        },
+        { timeout: idleTimeoutMs }
+      )
+      cancels.push(() => win.cancelIdleCallback?.(id))
+      return
     }
+    const timer = window.setTimeout(() => {
+      if (!cancelled) cb()
+    }, fallbackMs)
+    cancels.push(() => window.clearTimeout(timer))
   }
-  const timer = window.setTimeout(run, 600)
+
+  schedulePhase(
+    () => {
+      warmGenieCanvasFonts()
+      void loadWorkspaceSidePanel().catch(() => {})
+      void loadMessagesPanel().catch(() => {})
+      void loadBackgroundJobsPanel().catch(() => {})
+      schedulePhase(
+        () => {
+          void loadBrowserPanel().catch(() => {})
+          schedulePhase(
+            () => {
+              void loadTerminalPanel().catch(() => {})
+            },
+            4500,
+            2600
+          )
+        },
+        2200,
+        1200
+      )
+    },
+    1000,
+    500
+  )
+
   return () => {
     cancelled = true
-    window.clearTimeout(timer)
+    for (const cancel of cancels) cancel()
   }
 }

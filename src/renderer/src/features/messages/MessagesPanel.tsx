@@ -421,9 +421,9 @@ function useMessagesPanelController(): MessagesPanelController {
     setAnnouncement
   )
 
-  useEffect(() => {
-    setActiveTab('all')
-  }, [setActiveTab])
+  // Reset to 'all' on unmount so the next panel open starts cleanly on frame 0
+  // without triggering a redundant second render mid-Genie animation.
+  useEffect(() => () => setActiveTab('all'), [setActiveTab])
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void refreshAppUpdate()

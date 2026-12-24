@@ -1,14 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
-import {
-  MOTION_EASE_OUT,
-  MOTION_PANEL_LAYOUT_MS,
-  prefersReducedMotion
-} from '../motionTokens'
+import { MOTION_EASE_OUT, MOTION_PANEL_LAYOUT_MS, prefersReducedMotion } from '../motionTokens'
 import type { WorkspaceSidePanelMode } from '../workspaceSidePanelMode'
-import {
-  captureAndPlaySidePanelCloseGenie,
-  playSidePanelGenieAnimation
-} from './sidePanelGenie'
+import { captureAndPlaySidePanelCloseGenie, playSidePanelGenieAnimation } from './sidePanelGenie'
 
 /**
  * Shared motion tokens, macOS Genie Effect entry/exit helpers,
@@ -45,7 +38,11 @@ const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffec
 
 interface SlotRectSnapshot {
   left: number
+  right: number
   top: number
+  bottom: number
+  width: number
+  height: number
 }
 
 function captureSlotRects(
@@ -55,7 +52,14 @@ function captureSlotRects(
   for (const [mode, element] of elements) {
     const rect = element.getBoundingClientRect()
     if (rect.width > 0 && rect.height > 0) {
-      rects.set(mode, { left: rect.left, top: rect.top })
+      rects.set(mode, {
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height
+      })
     }
   }
   return rects
@@ -87,6 +91,7 @@ function playSlotAnimation(
 function animateSlotEnterWithGenie(
   mode: WorkspaceSidePanelMode,
   element: HTMLDivElement,
+  precomputedRect: SlotRectSnapshot,
   genieCancels: Map<WorkspaceSidePanelMode, () => void>
 ): void {
   genieCancels.get(mode)?.()
@@ -95,6 +100,7 @@ function animateSlotEnterWithGenie(
     panelEl: element,
     title: element.getAttribute('aria-label') || mode,
     direction: 'open',
+    precomputedRect,
     useSettledIconPosition: true,
     onComplete: () => {
       if (genieCancels.get(mode) === cancel) genieCancels.delete(mode)
@@ -113,7 +119,7 @@ function animateSlotTransition(params: {
 }): void {
   const { mode, element, prevRect, nextRect, animations, genieCancels } = params
   if (!prevRect) {
-    animateSlotEnterWithGenie(mode, element, genieCancels)
+    animateSlotEnterWithGenie(mode, element, nextRect, genieCancels)
     return
   }
 
@@ -128,10 +134,7 @@ function animateSlotTransition(params: {
     animations,
     mode,
     element,
-    [
-      { transform: `translate3d(${dx}px, ${dy}px, 0)` },
-      { transform: 'translate3d(0, 0, 0)' }
-    ],
+    [{ transform: `translate3d(${dx}px, ${dy}px, 0)` }, { transform: 'translate3d(0, 0, 0)' }],
     SIDE_PANEL_LAYOUT_MS
   )
 }
@@ -196,8 +199,9 @@ export function useWorkspaceSidePanelFlip(options: {
 
     if (isInitialMount) {
       for (const [mode, element] of elements) {
-        if (!nextRects.has(mode)) continue
-        animateSlotEnterWithGenie(mode, element, genieCancels)
+        const nextRect = nextRects.get(mode)
+        if (!nextRect) continue
+        animateSlotEnterWithGenie(mode, element, nextRect, genieCancels)
       }
     } else if (signatureChanged) {
       for (const [mode, element] of elements) {

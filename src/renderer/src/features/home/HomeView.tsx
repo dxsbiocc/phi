@@ -352,7 +352,10 @@ export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.
                 : HOME_COLUMN_MAX_WIDTH,
             transform: `translate3d(${horizontalShiftPx}px, 0, 0)`,
             willChange: 'transform',
-            transition: insetTransition,
+            transition:
+              insetTransition && insetTransition !== 'none'
+                ? `${insetTransition}, max-width ${insetTransition.replace(/^transform\s+/, '')}`
+                : insetTransition,
             '@media (prefers-reduced-motion: reduce)': {
               transition: 'none'
             }

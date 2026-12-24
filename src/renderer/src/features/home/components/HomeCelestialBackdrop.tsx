@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react'
+import { memo, useEffect, useMemo, useRef } from 'react'
 import { Box } from '@mui/material'
 import { useTheme } from '@mui/material/styles'
 import type { HomeWeatherCondition } from '../../../../../shared/homeWeatherTypes'
@@ -30,9 +30,110 @@ const CLOUD_CONDITIONS = new Set<HomeWeatherCondition>([
   'snow'
 ])
 
+const STARFIELD_FRAME_INTERVAL_MS = 100 // 10fps gentle twinkle to avoid saturating backdrop-filter blur layers
+
+const NightStarfieldCanvas = memo(function NightStarfieldCanvas({
+  darkTheme,
+  prefersReducedMotion
+}: {
+  darkTheme: boolean
+  prefersReducedMotion: boolean
+}): React.JSX.Element {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+
+    let rafId = 0
+    let lastDraw = 0
+    let width = 1
+    let height = 1
+    let dpr = 1
+    const fillStyle = darkTheme ? '#ffffff' : '#6366f1'
+
+    const draw = (nowMs: number): void => {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.clearRect(0, 0, width, height)
+      ctx.fillStyle = fillStyle
+      const tSec = nowMs * 0.001
+      for (let i = 0; i < STATIC_NIGHT_STARS.length; i += 1) {
+        const s = STATIC_NIGHT_STARS[i]
+        const alpha = prefersReducedMotion
+          ? 0.78
+          : 0.35 +
+            0.65 * (0.5 + 0.5 * Math.sin(((tSec + s.delaySec) / s.durationSec) * Math.PI * 2))
+        ctx.globalAlpha = alpha
+        const cx = (s.leftPct / 100) * width
+        const cy = (s.topPct / 100) * height
+        const r = s.sizePx * 0.5
+        ctx.beginPath()
+        ctx.arc(cx, cy, r, 0, Math.PI * 2)
+        ctx.fill()
+      }
+      ctx.globalAlpha = 1
+    }
+
+    const syncSize = (): void => {
+      width = Math.max(1, canvas.clientWidth || window.innerWidth)
+      height = Math.max(1, canvas.clientHeight || window.innerHeight)
+      dpr = Math.min(window.devicePixelRatio || 1, 2)
+      const targetW = Math.round(width * dpr)
+      const targetH = Math.round(height * dpr)
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW
+        canvas.height = targetH
+      }
+      draw(performance.now())
+    }
+
+    syncSize()
+    const resizeObserver =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncSize)
+    resizeObserver?.observe(canvas)
+
+    if (prefersReducedMotion) {
+      return () => {
+        resizeObserver?.disconnect()
+      }
+    }
+
+    const tick = (now: number): void => {
+      rafId = window.requestAnimationFrame(tick)
+      if (document.hidden || document.documentElement.dataset.phiGenieActive === 'true') return
+      if (now - lastDraw < STARFIELD_FRAME_INTERVAL_MS) return
+      lastDraw = now
+      draw(now)
+    }
+    rafId = window.requestAnimationFrame(tick)
+
+    return () => {
+      window.cancelAnimationFrame(rafId)
+      resizeObserver?.disconnect()
+    }
+  }, [darkTheme, prefersReducedMotion])
+
+  return (
+    <canvas
+      ref={canvasRef}
+      aria-hidden="true"
+      style={{
+        position: 'absolute',
+        inset: 0,
+        width: '100%',
+        height: '100%',
+        pointerEvents: 'none'
+      }}
+    />
+  )
+})
+
 /**
- * Memoized 154-node star & planet mesh isolated from `starOpacity` changes so
- * dawn/dusk fade ticks never re-reconcile the starfield children.
+ * Memoized single-canvas 154-star field + 9 planet nodes isolated from `starOpacity`
+ * changes so dawn/dusk fade ticks never re-reconcile children and night mode avoids
+ * 154 concurrent CSS animations behind blurred glass panels.
  */
 const NightStarfieldNodes = memo(function NightStarfieldNodes({
   darkTheme,
@@ -41,26 +142,9 @@ const NightStarfieldNodes = memo(function NightStarfieldNodes({
   darkTheme: boolean
   prefersReducedMotion: boolean
 }): React.JSX.Element {
-  const starColor = darkTheme ? '#ffffff' : '#6366f1'
   return (
     <>
-      {STATIC_NIGHT_STARS.map((s, idx) => (
-        <span
-          key={idx}
-          style={{
-            position: 'absolute',
-            left: `${s.leftPct}%`,
-            top: `${s.topPct}%`,
-            width: `${s.sizePx}px`,
-            height: `${s.sizePx}px`,
-            borderRadius: '50%',
-            background: starColor,
-            animation: prefersReducedMotion
-              ? undefined
-              : `phiHomeTwinkle ${s.durationSec}s ease-in-out ${s.delaySec}s infinite`
-          }}
-        />
-      ))}
+      <NightStarfieldCanvas darkTheme={darkTheme} prefersReducedMotion={prefersReducedMotion} />
       {darkTheme
         ? NIGHT_SKY_PLANETS.map((pl, idx) => (
             <span

@@ -1,5 +1,5 @@
 import { Box } from '@mui/material'
-import { useLayoutEffect, useRef, type RefObject } from 'react'
+import { memo, useLayoutEffect, useRef, type RefObject } from 'react'
 import type { SxProps, Theme } from '@mui/material/styles'
 
 import {
@@ -125,7 +125,7 @@ type AppWindowChromeProps = {
   onOpenBackgroundJob: (key: string) => void
 }
 
-export function AppWindowChrome({
+export const AppWindowChrome = memo(function AppWindowChrome({
   isMac,
   chromeLayout,
   isSidebarOpen,
@@ -195,4 +195,4 @@ export function AppWindowChrome({
       <AnnihilationPortal />
     </>
   )
-}
+})

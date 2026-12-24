@@ -19,7 +19,10 @@ import {
 import { AppUpdateJobRow } from './components/AppUpdateJobRow'
 import { BackgroundJobDetail } from './components/BackgroundJobDetail'
 import { BackgroundJobRow } from './components/BackgroundJobRow'
-import { useBackgroundJobsData } from './hooks/useBackgroundJobsData'
+import {
+  useBackgroundJobsClockNowMs,
+  useBackgroundJobsListData
+} from './hooks/useBackgroundJobsData'
 import type { UnifiedBackgroundJob } from './lib/backgroundJobs'
 import { cancelOlderKernelWaitJob } from './lib/olderKernelWaitRunner'
 import {
@@ -245,6 +248,13 @@ function PinnedAppUpdateSlot({
   return <Box sx={{ pt: 0.75, px: 0.5 }}>{row}</Box>
 }
 
+function LiveBackgroundJobDetail(
+  props: Omit<React.ComponentProps<typeof BackgroundJobDetail>, 'nowMs'>
+): React.JSX.Element {
+  const nowMs = useBackgroundJobsClockNowMs()
+  return <BackgroundJobDetail {...props} nowMs={nowMs} />
+}
+
 export function BackgroundJobsPanel({
   currentSessionPath,
   onOpenSession,
@@ -270,7 +280,7 @@ export function BackgroundJobsPanel({
   onOpenSetupTerminal?: (command: string) => void
 }): React.JSX.Element {
   useUiLanguage()
-  const { data, jobs, loaded, error, nowMs, refresh, setError } = useBackgroundJobsData()
+  const { data, jobs, loaded, error, refresh, setError } = useBackgroundJobsListData()
   const {
     downloadState: appUpdateDownloadState,
     startDownload: retryAppUpdateDownload,
@@ -505,9 +515,8 @@ export function BackgroundJobsPanel({
         </Typography>
       )}
       {selected ? (
-        <BackgroundJobDetail
+        <LiveBackgroundJobDetail
           item={selected}
-          nowMs={nowMs}
           busy={busyKeys.has(selected.key)}
           currentSessionPath={currentSessionPath}
           onBack={() => setSelectedKey(null)}

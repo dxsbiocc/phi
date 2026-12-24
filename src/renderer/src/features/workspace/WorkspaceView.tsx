@@ -240,73 +240,93 @@ type WorkspaceViewProps = {
   content: WorkspaceViewContent
 }
 
-export const WorkspaceView = memo(function WorkspaceView({
-  active,
-  hidden = false,
-  bleedLeftPx = 0,
-  bleedRightPx = 0,
-  bleedTransition,
-  chromeLayout,
-  mode,
-  workspaceTitle,
-  showTitlebar,
-  hideTitle,
-  titlebarTrailing,
-  resourceStrip,
-  fileStrip,
-  content
-}: WorkspaceViewProps): React.JSX.Element {
-  if (!active) {
+export const WorkspaceView = memo(
+  function WorkspaceView({
+    active,
+    hidden = false,
+    bleedLeftPx = 0,
+    bleedRightPx = 0,
+    bleedTransition,
+    chromeLayout,
+    mode,
+    workspaceTitle,
+    showTitlebar,
+    hideTitle,
+    titlebarTrailing,
+    resourceStrip,
+    fileStrip,
+    content
+  }: WorkspaceViewProps): React.JSX.Element {
+    if (!active) {
+      return (
+        <Box
+          component="main"
+          sx={{ display: hidden ? 'none' : 'block', flex: 1, minWidth: 0, height: '100vh' }}
+        />
+      )
+    }
+
+    const transparentTitlebarOverlay = mode === 'chat-empty'
+
     return (
       <Box
         component="main"
-        sx={{ display: hidden ? 'none' : 'block', flex: 1, minWidth: 0, height: '100vh' }}
-      />
-    )
-  }
-
-  const transparentTitlebarOverlay = mode === 'chat-empty'
-
-  return (
-    <Box
-      component="main"
-      sx={{
-        position: 'relative',
-        flex: 1,
-        minWidth: 0,
-        height: '100vh',
-        overflow: 'hidden',
-        display: hidden ? 'none' : 'flex',
-        flexDirection: 'column',
-        ml: bleedLeftPx > 0 ? `-${bleedLeftPx}px` : 0,
-        mr: bleedRightPx > 0 ? `-${bleedRightPx}px` : 0,
-        transition: bleedTransition,
-        '@media (prefers-reduced-motion: reduce)': {
-          transition: 'none'
-        }
-      }}
-    >
-      {showTitlebar ? (
-        <WorkspaceTitlebarStrip
-          chromeLayout={chromeLayout}
-          workspaceTitle={workspaceTitle}
-          hideTitle={hideTitle}
-          transparentOverlay={transparentTitlebarOverlay}
-          bleedLeftPx={bleedLeftPx}
-          bleedRightPx={bleedRightPx}
-          bleedTransition={bleedTransition}
-          titlebarTrailing={titlebarTrailing}
-        />
-      ) : null}
-      <Box sx={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', overflow: 'hidden' }}>
-        <WorkspaceColumnBody
-          mode={mode}
-          chromeLayout={chromeLayout}
-          resourceStrip={resourceStrip}
-          fileStrip={fileStrip}
-          content={content}
-        />
+        sx={{
+          position: 'relative',
+          flex: 1,
+          minWidth: 0,
+          height: '100vh',
+          overflow: 'hidden',
+          display: hidden ? 'none' : 'flex',
+          flexDirection: 'column',
+          ml: bleedLeftPx > 0 ? `-${bleedLeftPx}px` : 0,
+          mr: bleedRightPx > 0 ? `-${bleedRightPx}px` : 0,
+          transition: bleedTransition,
+          '@media (prefers-reduced-motion: reduce)': {
+            transition: 'none'
+          }
+        }}
+      >
+        {showTitlebar ? (
+          <WorkspaceTitlebarStrip
+            chromeLayout={chromeLayout}
+            workspaceTitle={workspaceTitle}
+            hideTitle={hideTitle}
+            transparentOverlay={transparentTitlebarOverlay}
+            bleedLeftPx={bleedLeftPx}
+            bleedRightPx={bleedRightPx}
+            bleedTransition={bleedTransition}
+            titlebarTrailing={titlebarTrailing}
+          />
+        ) : null}
+        <Box sx={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', overflow: 'hidden' }}>
+          <WorkspaceColumnBody
+            mode={mode}
+            chromeLayout={chromeLayout}
+            resourceStrip={resourceStrip}
+            fileStrip={fileStrip}
+            content={content}
+          />
+        </Box>
       </Box>
-    </Box>
-  )
-})
+    )
+  },
+  (prev, next) =>
+    prev.active === next.active &&
+    prev.hidden === next.hidden &&
+    prev.bleedLeftPx === next.bleedLeftPx &&
+    prev.bleedRightPx === next.bleedRightPx &&
+    prev.bleedTransition === next.bleedTransition &&
+    prev.chromeLayout === next.chromeLayout &&
+    prev.mode === next.mode &&
+    prev.workspaceTitle === next.workspaceTitle &&
+    prev.showTitlebar === next.showTitlebar &&
+    prev.hideTitle === next.hideTitle &&
+    prev.titlebarTrailing === next.titlebarTrailing &&
+    prev.resourceStrip === next.resourceStrip &&
+    prev.content === next.content &&
+    prev.fileStrip.tabs === next.fileStrip.tabs &&
+    prev.fileStrip.activeId === next.fileStrip.activeId &&
+    prev.fileStrip.onSelect === next.fileStrip.onSelect &&
+    prev.fileStrip.onClose === next.fileStrip.onClose
+)

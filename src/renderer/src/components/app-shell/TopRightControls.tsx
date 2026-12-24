@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { Badge, Box, IconButton, Tooltip } from '@mui/material'
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import { GoGlobe, GoStack, GoSync, GoTerminal } from 'react-icons/go'
@@ -17,7 +18,7 @@ import { EnvSetupTopBarIndicator } from './EnvSetupTopBarIndicator'
 export const titlebarChromeIconButtonSize = 28
 const RefreshIcon = GoSync
 
-export function TopRightControls({
+export const TopRightControls = memo(function TopRightControls({
   showSidePanelRefresh,
   sidePanelRefreshDisabled,
   activePanels,
@@ -234,4 +235,4 @@ export function TopRightControls({
       ) : null}
     </Box>
   )
-}
+})

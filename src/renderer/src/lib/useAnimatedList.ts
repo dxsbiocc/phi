@@ -335,16 +335,13 @@ function revealRows(state: EngineState, entrance: boolean): void {
 
 function schedulePostPaintEntrance(state: EngineState): void {
   cancelScheduledReveal(state)
-  // Wait for one committed paint frame in the hidden `below` pose so Blink
-  // reliably runs the staggered spring transition instead of coalescing pre-paint styles.
+  // Single rAF after staging: `measureRows` forces style flush of the staged
+  // `below` pose before `revealRows` transitions rows to `in`, saving 1 full vsync.
   state.revealRafOuter = window.requestAnimationFrame(() => {
     state.revealRafOuter = 0
-    state.revealRafInner = window.requestAnimationFrame(() => {
-      state.revealRafInner = 0
-      measureRows(state)
-      updateViewportFades(state)
-      revealRows(state, true)
-    })
+    measureRows(state)
+    updateViewportFades(state)
+    revealRows(state, true)
   })
 }
 

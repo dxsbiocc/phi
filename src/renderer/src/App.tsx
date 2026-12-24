@@ -238,6 +238,7 @@ import {
   PreloadedWorkspaceSidePanel,
   scheduleIdleSidePanelPreload
 } from './lib/app-shell/sidePanelPreload'
+import { useMountOnFirstOpen } from './lib/useMountOnFirstOpen'
 import {
   sessionRuntimeStateIsBusy,
   sessionRuntimeStateNeedsAcknowledgement,
@@ -323,11 +324,6 @@ const ChatShellConfirmation = lazy(() =>
   }))
 )
 
-function useMountOnFirstOpen(open: boolean): boolean {
-  const [mounted, setMounted] = useState(open)
-  if (open && !mounted) setMounted(true)
-  return mounted
-}
 const minNavigationPaneWidth = 240
 const maxNavigationPaneWidth = 520
 
@@ -441,6 +437,7 @@ function App(): React.JSX.Element {
   const skillCatalogMounted = useMountOnFirstOpen(isSkillCatalogOpen)
   const phiPluginCatalogMounted = useMountOnFirstOpen(isPhiPluginCatalogOpen)
   const sessionExportMounted = useMountOnFirstOpen(Boolean(exportTarget))
+  const sessionSearchMounted = useMountOnFirstOpen(isSessionSearchOpen)
   const { confirm, confirmationDialog } = useConfirmation()
   const homeCreateSelectRef = useRef(false)
   const [homeProjectSelection, setHomeProjectSelection] = useState<HomeProjectSelection | null>(
@@ -4968,6 +4965,51 @@ function App(): React.JSX.Element {
     )
   }
 
+  const workspaceTitlebarTrailing = useMemo(
+    () =>
+      filePreview && !showProjectSessionPlaceholder ? (
+        <Suspense fallback={null}>
+          <FilePreviewTitleTab state={filePreview} onClose={onCloseCurrentFilePreview} />
+        </Suspense>
+      ) : null,
+    [filePreview, onCloseCurrentFilePreview, showProjectSessionPlaceholder]
+  )
+
+  const workspaceResourceStrip = useMemo(
+    () => ({
+      tabs: visibleWorkspaceTabs,
+      activeKey: effectiveActiveWorkspaceTabKey,
+      onSelect: onSelectWorkspaceTab,
+      onClose: onCloseWorkspaceTab,
+      onDockSessionTab: workspaceFileTabs.length > 0 ? onDockConversationToSidebar : undefined
+    }),
+    [
+      effectiveActiveWorkspaceTabKey,
+      onCloseWorkspaceTab,
+      onDockConversationToSidebar,
+      onSelectWorkspaceTab,
+      visibleWorkspaceTabs,
+      workspaceFileTabs.length
+    ]
+  )
+
+  const workspaceViewContent = useMemo(
+    () => ({
+      tabs: activeWorkspaceTabContent,
+      filePreview: workspaceFilePreviewContent,
+      analysis: activeAnalysisView,
+      chat: chatWorkspaceContent,
+      empty: emptyWorkspaceContent
+    }),
+    [
+      activeAnalysisView,
+      activeWorkspaceTabContent,
+      chatWorkspaceContent,
+      emptyWorkspaceContent,
+      workspaceFilePreviewContent
+    ]
+  )
+
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
@@ -5190,33 +5232,15 @@ function App(): React.JSX.Element {
           workspaceTitle={activeWorkspaceTitle}
           showTitlebar={showWorkspaceTitlebar}
           hideTitle={showHomeWorkspace}
-          titlebarTrailing={
-            filePreview && !showProjectSessionPlaceholder ? (
-              <Suspense fallback={null}>
-                <FilePreviewTitleTab state={filePreview} onClose={onCloseCurrentFilePreview} />
-              </Suspense>
-            ) : null
-          }
-          resourceStrip={{
-            tabs: visibleWorkspaceTabs,
-            activeKey: effectiveActiveWorkspaceTabKey,
-            onSelect: onSelectWorkspaceTab,
-            onClose: onCloseWorkspaceTab,
-            onDockSessionTab: workspaceFileTabs.length > 0 ? onDockConversationToSidebar : undefined
-          }}
+          titlebarTrailing={workspaceTitlebarTrailing}
+          resourceStrip={workspaceResourceStrip}
           fileStrip={{
             tabs: workspaceFileTabs,
             activeId: activeWorkspaceFileTab?.id ?? null,
             onSelect: onSelectWorkspaceFileTab,
             onClose: onCloseWorkspaceFileTab
           }}
-          content={{
-            tabs: activeWorkspaceTabContent,
-            filePreview: workspaceFilePreviewContent,
-            analysis: activeAnalysisView,
-            chat: chatWorkspaceContent,
-            empty: emptyWorkspaceContent
-          }}
+          content={workspaceViewContent}
         />
 
         {workspaceSidePanelSlots.length > 0 ? (
@@ -5352,12 +5376,14 @@ function App(): React.JSX.Element {
           }}
         />
 
-        {isSessionSearchOpen && (
+        {sessionSearchMounted && (
           <Suspense fallback={null}>
             <SessionSearchPanel
               key={JSON.stringify(
                 projects.map((project) => [project.id, project.name, project.workingDirectory])
               )}
+              open={isSessionSearchOpen}
+              translucent={homeImmersiveChrome}
               onClose={() => setSessionSearchOpenWithBrowserGate(false)}
               sessions={sessions}
               projects={projects}

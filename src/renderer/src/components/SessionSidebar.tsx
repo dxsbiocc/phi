@@ -222,7 +222,6 @@ function SessionSidebarImpl({
     [pinnedSessions]
   )
   const canDragProjects = projects.length > 0 && Boolean(onReorderProjects)
-  const canDragPinnedSessions = pinnedSessions.length > 0
   const projectDragOutDelete = useSidebarDragOutDelete(listRef)
   const pinnedSessionDragOutDelete = useSidebarDragOutDelete(listRef)
   const isSidebarDragging =
@@ -352,13 +351,7 @@ function SessionSidebarImpl({
   const toggleProjectExpanded = useCallback(
     (id: string): void => {
       setProjectExpansionOverrides((prev) => {
-        const resolved = resolveProjectExpandedIds(
-          prev,
-          mode,
-          projects,
-          activeCwd,
-          activeProjectId
-        )
+        const resolved = resolveProjectExpandedIds(prev, mode, projects, activeCwd, activeProjectId)
         return { ...prev, [id]: !resolved.has(id) }
       })
     },
@@ -492,86 +485,85 @@ function SessionSidebarImpl({
       >
         <Box ref={listTrackRef}>
           {isProjectsMode &&
-          (canDragProjects ? (
-            <DndContext
-              sensors={sensors}
-              collisionDetection={closestCenter}
-              autoScroll={SIDEBAR_AUTO_SCROLL_OPTIONS}
-              onDragStart={projectDragOutDelete.handleDragStart}
-              onDragEnd={handleProjectDragEnd}
-              onDragCancel={projectDragOutDelete.handleDragCancel}
-            >
-              <SortableContext items={projectIds} strategy={verticalListSortingStrategy}>
-                {projects.map((project) => {
-                  const projectActions = projectRowActionsById.get(project.id)!
-                  return (
-                    <SortableProjectRow
-                      key={project.id}
-                      project={project}
-                      deleteArmed={projectDragOutDelete.dragDeleteId === project.id}
-                      sidebarBoundsRef={listRef}
-                      expanded={expandedProjectIds.has(project.id)}
-                      isContextTarget={deleteProjectTarget?.id === project.id}
-                      deleteTargetSessionPath={deleteTarget?.path ?? null}
-                      refreshKey={projectSessionRefreshKey}
-                      onToggleExpanded={projectActions.onToggleExpanded}
-                      activeSessionPath={activeSessionPath}
-                      onStartChat={projectActions.onStartChat}
-                      onSelectSession={selectProjectSession}
-                      onRenameSession={onRenameSession}
-                      onDeleteSession={requestSessionDelete}
-                      onExportSession={onExportSession}
-                      onDeleteProject={projectActions.onDeleteProject}
-                      onRefreshGitStatus={onRefreshProjects}
-                      onFetchSessions={onFetchProjectSessions}
-                      getSessionRuntimeState={getSessionRuntimeState}
+            (canDragProjects ? (
+              <DndContext
+                sensors={sensors}
+                collisionDetection={closestCenter}
+                autoScroll={SIDEBAR_AUTO_SCROLL_OPTIONS}
+                onDragStart={projectDragOutDelete.handleDragStart}
+                onDragEnd={handleProjectDragEnd}
+                onDragCancel={projectDragOutDelete.handleDragCancel}
+              >
+                <SortableContext items={projectIds} strategy={verticalListSortingStrategy}>
+                  {projects.map((project) => {
+                    const projectActions = projectRowActionsById.get(project.id)!
+                    return (
+                      <SortableProjectRow
+                        key={project.id}
+                        project={project}
+                        deleteArmed={projectDragOutDelete.dragDeleteId === project.id}
+                        sidebarBoundsRef={listRef}
+                        expanded={expandedProjectIds.has(project.id)}
+                        isContextTarget={deleteProjectTarget?.id === project.id}
+                        deleteTargetSessionPath={deleteTarget?.path ?? null}
+                        refreshKey={projectSessionRefreshKey}
+                        onToggleExpanded={projectActions.onToggleExpanded}
+                        activeSessionPath={activeSessionPath}
+                        onStartChat={projectActions.onStartChat}
+                        onSelectSession={selectProjectSession}
+                        onRenameSession={onRenameSession}
+                        onDeleteSession={requestSessionDelete}
+                        onExportSession={onExportSession}
+                        onDeleteProject={projectActions.onDeleteProject}
+                        onRefreshGitStatus={onRefreshProjects}
+                        onFetchSessions={onFetchProjectSessions}
+                        getSessionRuntimeState={getSessionRuntimeState}
+                      />
+                    )
+                  })}
+                </SortableContext>
+                <SidebarDragOverlay>
+                  {activeDraggedProject ? (
+                    <SidebarDragOverlayCard
+                      kind="project"
+                      label={activeDraggedProject.name}
+                      isRemote={activeDraggedProject.location?.kind === 'ssh'}
+                      deleteArmed={projectDragOutDelete.dragDeleteId === activeDraggedProject.id}
                     />
-                  )
-                })}
-              </SortableContext>
-              <SidebarDragOverlay>
-                {activeDraggedProject ? (
-                  <SidebarDragOverlayCard
-                    kind="project"
-                    label={activeDraggedProject.name}
-                    isRemote={activeDraggedProject.location?.kind === 'ssh'}
-                    deleteArmed={projectDragOutDelete.dragDeleteId === activeDraggedProject.id}
+                  ) : null}
+                </SidebarDragOverlay>
+              </DndContext>
+            ) : (
+              projects.map((project) => {
+                const projectActions = projectRowActionsById.get(project.id)!
+                return (
+                  <ProjectRow
+                    key={project.id}
+                    project={project}
+                    sidebarBoundsRef={listRef}
+                    expanded={expandedProjectIds.has(project.id)}
+                    isContextTarget={deleteProjectTarget?.id === project.id}
+                    deleteTargetSessionPath={deleteTarget?.path ?? null}
+                    refreshKey={projectSessionRefreshKey}
+                    onToggleExpanded={projectActions.onToggleExpanded}
+                    activeSessionPath={activeSessionPath}
+                    onStartChat={projectActions.onStartChat}
+                    onSelectSession={selectProjectSession}
+                    onRenameSession={onRenameSession}
+                    onDeleteSession={requestSessionDelete}
+                    onExportSession={onExportSession}
+                    onDeleteProject={projectActions.onDeleteProject}
+                    onRefreshGitStatus={onRefreshProjects}
+                    onFetchSessions={onFetchProjectSessions}
+                    getSessionRuntimeState={getSessionRuntimeState}
                   />
-                ) : null}
-              </SidebarDragOverlay>
-            </DndContext>
-          ) : (
-            projects.map((project) => {
-              const projectActions = projectRowActionsById.get(project.id)!
-              return (
-                <ProjectRow
-                  key={project.id}
-                  project={project}
-                  sidebarBoundsRef={listRef}
-                  expanded={expandedProjectIds.has(project.id)}
-                  isContextTarget={deleteProjectTarget?.id === project.id}
-                  deleteTargetSessionPath={deleteTarget?.path ?? null}
-                  refreshKey={projectSessionRefreshKey}
-                  onToggleExpanded={projectActions.onToggleExpanded}
-                  activeSessionPath={activeSessionPath}
-                  onStartChat={projectActions.onStartChat}
-                  onSelectSession={selectProjectSession}
-                  onRenameSession={onRenameSession}
-                  onDeleteSession={requestSessionDelete}
-                  onExportSession={onExportSession}
-                  onDeleteProject={projectActions.onDeleteProject}
-                  onRefreshGitStatus={onRefreshProjects}
-                  onFetchSessions={onFetchProjectSessions}
-                  getSessionRuntimeState={getSessionRuntimeState}
-                />
-              )
-            })
-          ))}
+                )
+              })
+            ))}
 
-        {isConversationsMode && (pinnedSessions.length > 0 || unpinnedSessions.length > 0) && (
-          <>
-            {pinnedSessions.length > 0 &&
-              (canDragPinnedSessions ? (
+          {isConversationsMode && (pinnedSessions.length > 0 || unpinnedSessions.length > 0) && (
+            <>
+              {pinnedSessions.length > 0 && (
                 <DndContext
                   sensors={sensors}
                   collisionDetection={closestCenter}
@@ -619,48 +611,29 @@ function SessionSidebarImpl({
                     ) : null}
                   </SidebarDragOverlay>
                 </DndContext>
-              ) : (
-                pinnedSessions.map((session) => {
-                  const rowActions = sessionRowActionsByPath.get(session.path)!
-                  return (
-                    <SessionRow
-                      key={session.path}
-                      session={session}
-                      isActive={session.path === activeSessionPath}
-                      isContextTarget={deleteTarget?.path === session.path}
-                      isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
-                      isPinned
-                      onSelect={rowActions.onSelect}
-                      onRename={rowActions.onRename}
-                      onDelete={rowActions.onDelete}
-                      onExport={rowActions.onExport}
-                      onTogglePin={rowActions.onTogglePin}
-                    />
-                  )
-                })
-              ))}
-            {pinnedSessions.length > 0 && unpinnedSessions.length > 0 && (
-              <Divider sx={{ mx: 1, my: 0.5, opacity: 0.6 }} />
-            )}
-            {unpinnedSessions.map((session) => {
-              const rowActions = sessionRowActionsByPath.get(session.path)!
-              return (
-                <SessionRow
-                  key={session.path}
-                  session={session}
-                  isActive={session.path === activeSessionPath}
-                  isContextTarget={deleteTarget?.path === session.path}
-                  isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
-                  onSelect={rowActions.onSelect}
-                  onRename={rowActions.onRename}
-                  onDelete={rowActions.onDelete}
-                  onExport={rowActions.onExport}
-                  onTogglePin={rowActions.onTogglePin}
-                />
-              )
-            })}
-          </>
-        )}
+              )}
+              {pinnedSessions.length > 0 && unpinnedSessions.length > 0 && (
+                <Divider sx={{ mx: 1, my: 0.5, opacity: 0.6 }} />
+              )}
+              {unpinnedSessions.map((session) => {
+                const rowActions = sessionRowActionsByPath.get(session.path)!
+                return (
+                  <SessionRow
+                    key={session.path}
+                    session={session}
+                    isActive={session.path === activeSessionPath}
+                    isContextTarget={deleteTarget?.path === session.path}
+                    isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
+                    onSelect={rowActions.onSelect}
+                    onRename={rowActions.onRename}
+                    onDelete={rowActions.onDelete}
+                    onExport={rowActions.onExport}
+                    onTogglePin={rowActions.onTogglePin}
+                  />
+                )
+              })}
+            </>
+          )}
         </Box>
       </List>
 

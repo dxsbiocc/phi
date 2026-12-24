@@ -38,7 +38,14 @@ interface ActiveGenieJob {
   direction: 'open' | 'close'
   panelEl: HTMLElement | null
   snapshot: HTMLCanvasElement
-  winRect: { left: number; right: number; top: number; bottom: number; width: number; height: number }
+  winRect: {
+    left: number
+    right: number
+    top: number
+    bottom: number
+    width: number
+    height: number
+  }
   target: GenieTargetRect | null
   useSettledIconPosition: boolean
   duration: number
@@ -111,6 +118,15 @@ function computeJobsOverlayBox(jobs: readonly ActiveGenieJob[]): DirtyRect {
   }
 }
 
+function setGenieActiveFlag(active: boolean): void {
+  if (typeof document === 'undefined') return
+  if (active) {
+    document.documentElement.dataset.phiGenieActive = 'true'
+  } else {
+    delete document.documentElement.dataset.phiGenieActive
+  }
+}
+
 function ensureOverlayCanvas(box: DirtyRect): HTMLCanvasElement | null {
   if (typeof document === 'undefined' || typeof window === 'undefined') return null
   if (!overlayCanvas || !overlayCanvas.isConnected) {
@@ -127,6 +143,8 @@ function ensureOverlayCanvas(box: DirtyRect): HTMLCanvasElement | null {
     overlayCtx = canvas.getContext('2d')
     overlayBox = null
     lastDirtyRect = null
+  } else if (overlayCanvas.style.display === 'none') {
+    overlayCanvas.style.display = ''
   }
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
   const targetW = Math.max(1, Math.round(box.w * dpr))
@@ -155,18 +173,17 @@ function ensureOverlayCanvas(box: DirtyRect): HTMLCanvasElement | null {
 
 function releaseOverlayIfIdle(): void {
   if (activeJobs.length > 0) return
+  setGenieActiveFlag(false)
   if (rafId !== null) {
     window.cancelAnimationFrame(rafId)
     rafId = null
   }
   if (overlayCanvas) {
-    // Release the GPU backing texture completely when idle.
-    overlayCanvas.width = 0
-    overlayCanvas.height = 0
-    overlayCanvas.remove()
-    overlayCanvas = null
-    overlayCtx = null
-    overlayBox = null
+    if (overlayCtx && overlayBox) {
+      overlayCtx.setTransform(1, 0, 0, 1, 0, 0)
+      overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height)
+    }
+    overlayCanvas.style.display = 'none'
     lastDirtyRect = null
   }
 }
@@ -388,7 +405,10 @@ function drawGenieJobFrame(
     const u = clamp01((sampleY - target.centerY) * invFunnelSpan)
     const localSlope = slopeFactor * Math.sin(Math.PI * u)
     const jumpCss = localSlope > 1e-4 ? COALESCE_TOLERANCE_PX / localSlope : 12
-    const bandHeightDev = Math.min(maxBandDev, Math.max(minBandDev, Math.floor(jumpCss * canvasDpr)))
+    const bandHeightDev = Math.min(
+      maxBandDev,
+      Math.max(minBandDev, Math.floor(jumpCss * canvasDpr))
+    )
     const bandEndDev = Math.min(bandStartDev + bandHeightDev, yEndDev)
 
     // Midpoint sampling halves the worst-case horizontal approximation error.
@@ -511,6 +531,14 @@ export function playSidePanelGenieAnimation(options: {
   panelEl: HTMLElement
   title: string
   direction: 'open' | 'close'
+  precomputedRect?: {
+    left: number
+    right: number
+    top: number
+    bottom: number
+    width: number
+    height: number
+  }
   useSettledIconPosition?: boolean
   deferTargetResolution?: boolean
   hidePanelDuringAnimation?: boolean
@@ -522,7 +550,7 @@ export function playSidePanelGenieAnimation(options: {
     return () => {}
   }
 
-  const rect = options.panelEl.getBoundingClientRect()
+  const rect = options.precomputedRect ?? options.panelEl.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) {
     options.onComplete?.()
     return () => {}
@@ -549,6 +577,7 @@ export function playSidePanelGenieAnimation(options: {
     options.panelEl.style.visibility = 'hidden'
   }
 
+  const now = performance.now()
   const jobId = nextJobId++
   const job: ActiveGenieJob = {
     id: jobId,
@@ -567,24 +596,30 @@ export function playSidePanelGenieAnimation(options: {
     target,
     useSettledIconPosition,
     duration: options.direction === 'close' ? SIDE_PANEL_GENIE_CLOSE_MS : SIDE_PANEL_GENIE_OPEN_MS,
-    startTime: -1,
+    startTime: !options.deferTargetResolution && options.direction === 'open' ? now - 14 : -1,
     bumped: false,
     onBump: options.onBump,
     onComplete: options.onComplete
   }
 
   activeJobs.push(job)
+  setGenieActiveFlag(true)
   const canvas = ensureOverlayCanvas(computeJobsOverlayBox(activeJobs))
   if (!canvas) {
     activeJobs = activeJobs.filter((item) => item.id !== jobId)
     if (shouldHide) options.panelEl.style.visibility = ''
     disposeJobSnapshot(job)
+    releaseOverlayIfIdle()
     options.onComplete?.()
     return () => {}
   }
 
   if (rafId === null) {
-    rafId = window.requestAnimationFrame(tickGenieLoop)
+    if (!options.deferTargetResolution) {
+      tickGenieLoop(now)
+    } else {
+      rafId = window.requestAnimationFrame(tickGenieLoop)
+    }
   }
 
   return () => {

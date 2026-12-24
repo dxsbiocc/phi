@@ -106,6 +106,8 @@ const QUALITY: Record<Quality, { sim: number; dye: number }> = {
 const PRESSURE_STEPS = 20
 const FLOW = 0.75
 const BLOOM_LEVELS = 5
+const INTERACTIVE_BURST_EXCLUDE_SELECTOR =
+  'button, a, input, textarea, select, [role="button"], [role="dialog"], [data-phi-workspace-panel-toggle], [data-phi-workspace-top-right-chrome], [data-phi-workspace-side-panel-slot]'
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 
@@ -741,6 +743,11 @@ const GlowCursor = ({
     const frame = (now: number) => {
       raf = 0
       if (!alive || !visible || document.hidden) return
+      if (document.documentElement.dataset.phiGenieActive === 'true') {
+        last = 0
+        raf = requestAnimationFrame(frame)
+        return
+      }
       const s = settingsRef.current
       const dt = last ? Math.min(1 / 30, (now - last) / 1000) : 1 / 60
       last = now
@@ -813,6 +820,12 @@ const GlowCursor = ({
     const onPointerDown = (event: PointerEvent) => {
       const s = settingsRef.current
       if (!s.clickBurst || !s.enabled) return
+      if (
+        event.target instanceof Element &&
+        event.target.closest(INTERACTIVE_BURST_EXCLUDE_SELECTOR)
+      ) {
+        return
+      }
       ensureRect()
       const x = event.clientX - state.rectLeft
       const y = event.clientY - state.rectTop

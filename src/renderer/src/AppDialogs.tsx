@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useState } from 'react'
+import { useMountOnFirstOpen } from './lib/useMountOnFirstOpen'
 import { Snackbar } from '@mui/material'
 import AppSnackbarCard, {
   type SnackbarNotice,
@@ -41,12 +42,6 @@ const EnvironmentSummaryDialog = lazy(() =>
     default: module.EnvironmentSummaryDialog
   }))
 )
-
-function useMountOnFirstOpen(open: boolean): boolean {
-  const [mounted, setMounted] = useState(open)
-  if (open && !mounted) setMounted(true)
-  return mounted
-}
 
 export type { SnackbarNotice, SnackbarSeverity } from './components/AppSnackbarCard'
 
@@ -150,7 +145,7 @@ export type AppDialogsProps = {
   macTitlebarHeight: number
 }
 
-export default function AppDialogs({
+const AppDialogs = memo(function AppDialogs({
   rendererApi,
   isSettingsOpen,
   setIsSettingsOpen,
@@ -449,4 +444,6 @@ export default function AppDialogs({
       </Snackbar>
     </>
   )
-}
+})
+
+export default AppDialogs
