@@ -950,6 +950,28 @@ test('unmanaged install guard catches attached -mpip and nested shell flag clust
     ),
     false
   )
+  assert.equal(isUnmanagedBashPackageInstall('sh -c -- "pip install scanpy"'), true)
+  assert.equal(
+    isUnmanagedBashPackageInstall('bash --rcfile /dev/null -c "conda install r-wgcna"'),
+    true
+  )
+  assert.equal(isUnmanagedBashPackageInstall("bash <<'EOF'\npip install scanpy\nEOF"), true)
+  assert.equal(
+    isUnmanagedBashPackageInstall("Rscript - <<'EOF'\ninstall.packages('WGCNA')\nEOF"),
+    true
+  )
+})
+
+test('channel-prefixed remote R specs still classify as r runtime for Rscript shim binding', () => {
+  const payload = bindSessionPayload({
+    ref: 'project:remote-channel-r',
+    envId: 'b'.repeat(64),
+    name: 'remote-channel-r',
+    prefix: '/srv/phi/envs/bbbb',
+    packages: ['conda-forge::r-base=4.4.1', 'bioconda::bioconductor-deseq2'],
+    channels: ['conda-forge', 'bioconda']
+  })
+  assert.equal((payload.variables as Record<string, string>).PHI_ENV_RUNTIME, 'r')
 })
 
 test('build failure diagnostics does not misclassify compiler incompatible warnings as solver_conflict', () => {

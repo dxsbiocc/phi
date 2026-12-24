@@ -215,6 +215,10 @@ export function stripLeadingEnvAssignments(tokens: string[]): string[] {
 const DRY_RUN_FLAGS = new Set(['--help', '-h', '--version', '-V', '--dry-run'])
 const R_PACKAGE_INSTALL_CALL_RE =
   /\b(?:install\.packages|BiocManager::install|remotes::install_[a-z_]+|devtools::install_[a-z_]+|pak::pkg_install)\s*\(/i
+
+export function hasRPackageInstallCall(code: string): boolean {
+  return R_PACKAGE_INSTALL_CALL_RE.test(code)
+}
 const CONDA_LEADING_VALUE_FLAGS = new Set([
   '-n',
   '--name',
@@ -333,9 +337,11 @@ export function detectUnmanagedPackageInstall(
 
 const NESTED_SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
 
+const NESTED_SHELL_VALUE_FLAGS = new Set(['-o', '+o', '--rcfile', '--init-file'])
+
 /**
  * Extracts the inner script from `sh -c "..."`, `bash -lc "..."`, `sh -cx "..."`,
- * `bash -o pipefail -c "..."`, etc.
+ * `bash -o pipefail -c "..."`, `sh -c -- "..."`, etc.
  */
 export function extractNestedShellCommand(
   cmd: string,
@@ -345,13 +351,14 @@ export function extractNestedShellCommand(
   for (let idx = 0; idx < args.length; idx += 1) {
     const arg = args[idx]
     if (arg === '--') return undefined
-    if (arg === '-o' || arg === '+o') {
+    if (NESTED_SHELL_VALUE_FLAGS.has(arg)) {
       idx += 1
       continue
     }
     if (!arg.startsWith('-') && !arg.startsWith('+')) return undefined
     if (arg.startsWith('-') && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg)) {
-      const inner = args[idx + 1]
+      const next = args[idx + 1]
+      const inner = next === '--' ? args[idx + 2] : next
       return inner && inner.trim().length > 0 ? inner : undefined
     }
   }

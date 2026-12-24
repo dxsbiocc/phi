@@ -2,6 +2,7 @@ import { stripHeredocBodiesQuoteAware } from './shell-command-parse'
 import {
   detectUnmanagedPackageInstall,
   extractNestedShellCommand,
+  hasRPackageInstallCall,
   splitCommandChains,
   splitPipeStages,
   stageCommandBasename,
@@ -133,6 +134,75 @@ function isUnmanagedPackageInstallStage(stage: string, depth: number): boolean {
   return false
 }
 
+const HEREDOC_SHELL_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
+const HEREDOC_R_INTERPRETERS = new Set(['r', 'rscript', 'phi-r', 'phi-rscript'])
+
+function headerHeredocInterpreter(headerLine: string): 'shell' | 'r' | 'python' | undefined {
+  for (const chain of splitCommandChains(headerLine)) {
+    for (const stage of splitPipeStages(chain)) {
+      if (!stage.includes('<<') || stage.includes('<<<')) continue
+      const tokens = stripInstallCommandWrappers(tokenizeSimpleCommand(stage))
+      if (tokens.length === 0) continue
+      const cmd = stageCommandBasename(tokens[0])
+      if (HEREDOC_SHELL_INTERPRETERS.has(cmd)) return 'shell'
+      if (HEREDOC_R_INTERPRETERS.has(cmd)) return 'r'
+      if (/^(?:phi-)?python\d*(?:\.\d+)?$/.test(cmd)) return 'python'
+    }
+  }
+  return undefined
+}
+
+type HeredocInterpreterKind = 'shell' | 'r' | 'python'
+
+function isUnmanagedHeredocBody(
+  kind: HeredocInterpreterKind | undefined,
+  body: readonly string[],
+  depth: number
+): boolean {
+  if (!kind || body.length === 0) return false
+  const bodyText = body.join('\n')
+  if (kind === 'shell') {
+    return depth < 3 && isUnmanagedBashPackageInstall(bodyText, depth + 1)
+  }
+  if (kind === 'r') return hasRPackageInstallCall(bodyText)
+  return EVAL_PIP_INSTALL_RE.test(bodyText)
+}
+
+function hasUnmanagedInterpreterHeredoc(command: string, depth: number): boolean {
+  if (!command.includes('<<')) return false
+  const lines = command.split(/\r?\n/)
+  let active:
+    | {
+        delimiter: string
+        allowTabs: boolean
+        kind: HeredocInterpreterKind | undefined
+        body: string[]
+      }
+    | undefined
+  for (const line of lines) {
+    if (active) {
+      const candidate = active.allowTabs ? line.replace(/^\t+/, '') : line
+      if (candidate !== active.delimiter) {
+        if (active.kind) active.body.push(line)
+        continue
+      }
+      if (isUnmanagedHeredocBody(active.kind, active.body, depth)) return true
+      active = undefined
+      continue
+    }
+    const match = /<<(-?)\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z0-9_.-]+))/.exec(line)
+    const delimiter = match ? (match[2] ?? match[3] ?? match[4]) : undefined
+    if (!delimiter || line.includes('<<<')) continue
+    active = {
+      delimiter,
+      allowTabs: match?.[1] === '-',
+      kind: headerHeredocInterpreter(line),
+      body: []
+    }
+  }
+  return false
+}
+
 export function isUnmanagedBashPackageInstall(command: string, depth = 0): boolean {
   if (!command.trim()) return false
   const stripped = stripHeredocBodiesQuoteAware(command)
@@ -141,7 +211,7 @@ export function isUnmanagedBashPackageInstall(command: string, depth = 0): boole
       if (isUnmanagedPackageInstallStage(stage, depth)) return true
     }
   }
-  return false
+  return hasUnmanagedInterpreterHeredoc(command, depth)
 }
 
 export const MISSING_DEP_ERROR_RE =

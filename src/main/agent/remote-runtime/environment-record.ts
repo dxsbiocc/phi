@@ -25,8 +25,8 @@ export interface EnvironmentRecord extends RemoteEnvironmentHandle {
   pythonVersion?: string
 }
 
-const REMOTE_R_PACKAGE_PATTERN = /^(?:r-base\b|r-|bioconductor-)/i
-const REMOTE_PYTHON_PACKAGE_PATTERN = /^python(?:$|[=<>!~\s])/i
+const REMOTE_R_PACKAGE_PATTERN = /^(?:[^:\s]+::)?(?:r-base\b|r-|bioconductor-)/i
+const REMOTE_PYTHON_PACKAGE_PATTERN = /^(?:[^:\s]+::)?python(?:$|[=<>!~\s])/i
 
 export function inferRemoteRuntimeKind(
   record: Pick<EnvironmentRecord, 'backend' | 'packages' | 'rSpec' | 'sourcePackages'>
@@ -35,7 +35,7 @@ export function inferRemoteRuntimeKind(
   if (
     record.rSpec ||
     record.sourcePackages?.some((pkg) => pkg.language === 'r') ||
-    record.packages.some((pkg) => REMOTE_R_PACKAGE_PATTERN.test(pkg))
+    record.packages.some((pkg) => REMOTE_R_PACKAGE_PATTERN.test(pkg.trim()))
   ) {
     return 'r'
   }

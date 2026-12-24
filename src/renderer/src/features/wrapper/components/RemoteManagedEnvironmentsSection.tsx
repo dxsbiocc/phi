@@ -63,6 +63,8 @@ type PendingAction =
   | { kind: 'trim-cache' }
   | { kind: 'clean-orphaned'; entries: RemoteManagedEnvironmentEntry[] }
 
+const BATCH_ORPHAN_REMOVE_CONCURRENCY = 3
+
 async function runBatchOrphanCleanup(
   hostId: string,
   entries: readonly RemoteManagedEnvironmentEntry[]
@@ -76,18 +78,26 @@ async function runBatchOrphanCleanup(
   let failedCount = 0
   let totalFreed = 0
   let firstError: string | null = null
-  for (const entry of entries) {
-    try {
-      const res = await window.api.removeRemoteManagedEnvironment(hostId, entry.envId)
-      if (res.removed) {
-        removedCount += 1
-        totalFreed += res.bytesFreed
+  let nextIndex = 0
+  const workerCount = Math.min(BATCH_ORPHAN_REMOVE_CONCURRENCY, entries.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < entries.length) {
+        const entry = entries[nextIndex]
+        nextIndex += 1
+        try {
+          const res = await window.api.removeRemoteManagedEnvironment(hostId, entry.envId)
+          if (res.removed) {
+            removedCount += 1
+            totalFreed += res.bytesFreed
+          }
+        } catch (cause) {
+          failedCount += 1
+          if (!firstError) firstError = formatUserFacingError(cause)
+        }
       }
-    } catch (cause) {
-      failedCount += 1
-      if (!firstError) firstError = formatUserFacingError(cause)
-    }
-  }
+    })
+  )
   return { removedCount, failedCount, totalFreed, firstError }
 }
 
