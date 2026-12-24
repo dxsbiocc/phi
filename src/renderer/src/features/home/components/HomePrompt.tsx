@@ -67,8 +67,8 @@ type HomePromptProps = {
 }
 
 /**
- * Memoized greeting header subscribed only to coarse sky-phase + 2-hour rotation
- * transitions (0 re-renders on keystrokes in HomePrompt, 0 re-renders on minute ticks).
+ * Memoized greeting header subscribed only to 2-hour rotation transitions
+ * (0 re-renders on keystrokes in HomePrompt, 0 re-renders on minute ticks).
  */
 const GREETING_WRAPPER_SX = {
   display: 'flex',

@@ -22,21 +22,52 @@ const INSTANT_TRANSITION = { duration: 0 } as const
 const clockListeners = new Set<() => void>()
 let clockNowMs = Date.now()
 let clockTimer: number | null = null
+let clockVisibilityListening = false
+
+function notifyClockListeners(): void {
+  clockNowMs = Date.now()
+  for (const notify of clockListeners) notify()
+}
+
+function startClockTimer(): void {
+  if (clockTimer !== null || typeof window === 'undefined') return
+  if (typeof document !== 'undefined' && document.hidden) return
+  clockTimer = window.setInterval(notifyClockListeners, RELATIVE_TIME_REFRESH_MS)
+}
+
+function stopClockTimer(): void {
+  if (clockTimer !== null && typeof window !== 'undefined') {
+    window.clearInterval(clockTimer)
+    clockTimer = null
+  }
+}
+
+function handleClockVisibilityChange(): void {
+  if (typeof document === 'undefined') return
+  if (document.hidden) {
+    stopClockTimer()
+    return
+  }
+  notifyClockListeners()
+  startClockTimer()
+}
 
 function subscribeMinuteClock(listener: () => void): () => void {
   if (clockListeners.size === 0) clockNowMs = Date.now()
   clockListeners.add(listener)
-  if (clockTimer === null && typeof window !== 'undefined') {
-    clockTimer = window.setInterval(() => {
-      clockNowMs = Date.now()
-      for (const notify of clockListeners) notify()
-    }, RELATIVE_TIME_REFRESH_MS)
+  startClockTimer()
+  if (!clockVisibilityListening && typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleClockVisibilityChange)
+    clockVisibilityListening = true
   }
   return () => {
     clockListeners.delete(listener)
-    if (clockListeners.size === 0 && clockTimer !== null && typeof window !== 'undefined') {
-      window.clearInterval(clockTimer)
-      clockTimer = null
+    if (clockListeners.size === 0) {
+      stopClockTimer()
+      if (clockVisibilityListening && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleClockVisibilityChange)
+        clockVisibilityListening = false
+      }
     }
   }
 }

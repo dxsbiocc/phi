@@ -1,7 +1,7 @@
-import { useId, useRef, useState } from 'react'
+import { useId, useRef } from 'react'
 import { Box } from '@mui/material'
 import { alpha } from '@mui/material/styles'
-import { motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 
 import type { MessageTab } from '../lib/messages'
 import { messagesCopy } from '../lib/messagesCopy'
@@ -59,47 +59,42 @@ function TabCountPill({
   highlight?: boolean
   reduceMotion?: boolean
 }): React.JSX.Element {
-  const [lastCount, setLastCount] = useState(count)
-  const [shouldAnimate, setShouldAnimate] = useState(false)
-  if (lastCount !== count) {
-    setLastCount(count)
-    setShouldAnimate(true)
-  }
-
   return (
-    <Box
-      component={motion.span}
-      key={count}
-      initial={reduceMotion || !shouldAnimate ? false : { scale: 0.72, opacity: 0.4 }}
-      animate={{ scale: 1, opacity: 1 }}
-      transition={
-        reduceMotion ? INSTANT_TRANSITION : { type: 'spring', stiffness: 480, damping: 22 }
-      }
-      sx={(theme) => {
-        const isDark = theme.palette.mode === 'dark'
-        const accent = highlight || selected
-        return {
-          flexShrink: 0,
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          minWidth: 18,
-          height: 18,
-          px: 0.6,
-          borderRadius: 999,
-          fontSize: '0.66rem',
-          fontWeight: 600,
-          lineHeight: 1,
-          fontVariantNumeric: 'tabular-nums',
-          color: accent ? theme.palette.primary.main : theme.palette.text.secondary,
-          bgcolor: accent
-            ? alpha(theme.palette.primary.main, isDark ? 0.22 : 0.12)
-            : alpha(theme.palette.background.paper, isDark ? 0.45 : 0.72)
+    <AnimatePresence initial={false} mode="popLayout">
+      <Box
+        component={motion.span}
+        key={count}
+        initial={reduceMotion ? false : { scale: 0.72, opacity: 0.4 }}
+        animate={{ scale: 1, opacity: 1 }}
+        transition={
+          reduceMotion ? INSTANT_TRANSITION : { type: 'spring', stiffness: 480, damping: 22 }
         }
-      }}
-    >
-      {count}
-    </Box>
+        sx={(theme) => {
+          const isDark = theme.palette.mode === 'dark'
+          const accent = highlight || selected
+          return {
+            flexShrink: 0,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            minWidth: 18,
+            height: 18,
+            px: 0.6,
+            borderRadius: 999,
+            fontSize: '0.66rem',
+            fontWeight: 600,
+            lineHeight: 1,
+            fontVariantNumeric: 'tabular-nums',
+            color: accent ? theme.palette.primary.main : theme.palette.text.secondary,
+            bgcolor: accent
+              ? alpha(theme.palette.primary.main, isDark ? 0.22 : 0.12)
+              : alpha(theme.palette.background.paper, isDark ? 0.45 : 0.72)
+          }
+        }}
+      >
+        {count}
+      </Box>
+    </AnimatePresence>
   )
 }
 

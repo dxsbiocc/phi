@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Box, Typography } from '@mui/material'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 
@@ -268,41 +268,58 @@ function useMessageMutationHandlers(params: {
     setAnnouncement
   } = params
 
+  const latestRef = useRef({ messages, packageUpdates, systemNotices, readIds })
+  useLayoutEffect(() => {
+    latestRef.current = { messages, packageUpdates, systemNotices, readIds }
+  })
+
   const markRead = useCallback(
     (messageId: string) => {
-      const target = !readIds.has(messageId) ? messages.find((m) => m.id === messageId) : undefined
+      const { messages: currentMessages, readIds: currentReadIds } = latestRef.current
+      const target = !currentReadIds.has(messageId)
+        ? currentMessages.find((m) => m.id === messageId)
+        : undefined
       storeMarkRead(messageId)
       if (target) setAnnouncement(messagesCopy.announcedRead(target.title))
     },
-    [messages, readIds, setAnnouncement, storeMarkRead]
+    [setAnnouncement, storeMarkRead]
   )
 
   const markUnread = useCallback(
     (messageId: string) => {
-      const target = readIds.has(messageId) ? messages.find((m) => m.id === messageId) : undefined
+      const { messages: currentMessages, readIds: currentReadIds } = latestRef.current
+      const target = currentReadIds.has(messageId)
+        ? currentMessages.find((m) => m.id === messageId)
+        : undefined
       storeMarkUnread(messageId)
       if (target) setAnnouncement(messagesCopy.announcedUnread(target.title))
     },
-    [messages, readIds, setAnnouncement, storeMarkUnread]
+    [setAnnouncement, storeMarkUnread]
   )
 
   const removeMessage = useCallback(
     (messageId: string) => {
-      const target = messages.find((item) => item.id === messageId)
-      const noticeIndex = systemNotices.findIndex((item) => item.id === messageId)
-      const pkgIndex = packageUpdates.findIndex(
+      const {
+        messages: currentMessages,
+        packageUpdates: currentPackageUpdates,
+        systemNotices: currentSystemNotices,
+        readIds: currentReadIds
+      } = latestRef.current
+      const target = currentMessages.find((item) => item.id === messageId)
+      const noticeIndex = currentSystemNotices.findIndex((item) => item.id === messageId)
+      const pkgIndex = currentPackageUpdates.findIndex(
         (item) => packageUpdateMessageId(item) === messageId
       )
       storeRemoveMessage(messageId)
       if (target) {
         recordDismissed({
           message: target,
-          wasRead: readIds.has(messageId),
+          wasRead: currentReadIds.has(messageId),
           index: noticeIndex >= 0 ? noticeIndex : Math.max(0, pkgIndex)
         })
       }
     },
-    [messages, packageUpdates, readIds, recordDismissed, storeRemoveMessage, systemNotices]
+    [recordDismissed, storeRemoveMessage]
   )
 
   return { markRead, markUnread, removeMessage }
@@ -379,13 +396,15 @@ function useMessageSelectionState(
   }
 }
 
-function useMessagesPanelController(): MessagesPanelController {
+function useMessagesPanelController(closing: boolean): MessagesPanelController {
   const {
     packageUpdates,
     appUpdate,
     systemNotices,
     loaded,
     readIds,
+    unreadCount,
+    readCount,
     activeTab,
     setActiveTab,
     markRead: storeMarkRead,
@@ -402,10 +421,12 @@ function useMessagesPanelController(): MessagesPanelController {
     setAnnouncement
   )
 
+  useLayoutEffect(() => {
+    if (!closing) setActiveTab('all')
+  }, [closing, setActiveTab])
   useEffect(() => {
-    void refreshAppUpdate()
-  }, [refreshAppUpdate])
-  useEffect(() => () => setActiveTab('all'), [setActiveTab])
+    if (!closing) void refreshAppUpdate()
+  }, [closing, refreshAppUpdate])
 
   const messages = useMemo(
     () =>
@@ -418,10 +439,6 @@ function useMessagesPanelController(): MessagesPanelController {
   const visibleMessages = useMemo(
     () => filterMessagesByTab(messages, readIds, activeTab),
     [activeTab, messages, readIds]
-  )
-  const unreadCount = useMemo(
-    () => messages.reduce((acc, m) => acc + (readIds.has(m.id) ? 0 : 1), 0),
-    [messages, readIds]
   )
   const { markRead, markUnread, removeMessage } = useMessageMutationHandlers({
     messages,
@@ -448,7 +465,7 @@ function useMessagesPanelController(): MessagesPanelController {
     messages,
     visibleMessages,
     unreadCount,
-    readCount: messages.length - unreadCount,
+    readCount,
     lastDismissed,
     announcement,
     setActiveTab,
@@ -460,9 +477,9 @@ function useMessagesPanelController(): MessagesPanelController {
   }
 }
 
-export function MessagesPanel(): React.JSX.Element {
+export function MessagesPanel({ closing = false }: { closing?: boolean } = {}): React.JSX.Element {
   useUiLanguage()
-  const ctrl = useMessagesPanelController()
+  const ctrl = useMessagesPanelController(closing)
   const { markRead, markUnread, removeMessage } = ctrl
 
   return (

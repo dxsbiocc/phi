@@ -183,11 +183,15 @@ test('opening the panel does not mark read; reading one leaves the others unread
   assert.ok(!afterOneClick.has(ids[1]!))
 
   const panel = readFileSync('src/renderer/src/features/messages/MessagesPanel.tsx', 'utf8')
+  const tabBar = readFileSync(
+    'src/renderer/src/features/messages/components/MessagesTabBar.tsx',
+    'utf8'
+  )
   assert.match(panel, /markRead\(message\.id\)/)
-  assert.match(panel, /data-phi-messages-tab=\{tab\.value\}/)
-  assert.match(panel, /value: 'all'/)
-  assert.match(panel, /value: 'unread'/)
-  assert.match(panel, /value: 'read'/)
+  assert.match(tabBar, /data-phi-messages-tab=\{tab\.value\}/)
+  assert.match(tabBar, /value: 'all'/)
+  assert.match(tabBar, /value: 'unread'/)
+  assert.match(tabBar, /value: 'read'/)
   assert.match(panel, /orderMessagesByReadState/)
   assert.match(panel, /filterMessagesByTab/)
   assert.match(panel, /<MessageFeed/)
@@ -234,8 +238,8 @@ test('tab filtering separates all, unread, and read messages while preserving or
 test('starting a package update closes the dialog before the background update finishes', () => {
   const panel = readFileSync('src/renderer/src/features/messages/MessagesPanel.tsx', 'utf8')
   const apply = panel
-    .split('function apply(update: PackageUpdateView): void {')[1]
-    ?.split('function openMessage(')[0]
+    .split('function usePackageUpdateApplier(')[1]
+    ?.split('function openAppReleasesBestEffort(')[0]
   assert.ok(apply)
 
   const close = apply.indexOf('setSelectedUpdate(null)')
@@ -244,7 +248,7 @@ test('starting a package update closes the dialog before the background update f
   assert.ok(close >= 0)
   assert.ok(start > close)
   assert.ok(run > start)
-  assert.match(apply, /await refresh\(\)/)
+  assert.match(apply, /await refreshPackageUpdates\(\)/)
   assert.match(apply, /if \(updatingKeysRef\.current\.has\(key\)\) return/)
 
   // Busy belongs to the package, so reopening the same message disables only Update.
@@ -573,8 +577,12 @@ test('MessagesStore.markUnread and removeMessage handle single-item actions acro
 
 test('messages panel uses segmented pill tabs, day-grouped notification cards, inline actions, and undo bar', () => {
   const panel = readFileSync('src/renderer/src/features/messages/MessagesPanel.tsx', 'utf8')
-  assert.match(panel, /role="tablist"/)
-  assert.match(panel, /layoutId=\{pillId\}/)
+  const tabBar = readFileSync(
+    'src/renderer/src/features/messages/components/MessagesTabBar.tsx',
+    'utf8'
+  )
+  assert.match(tabBar, /role="tablist"/)
+  assert.match(tabBar, /layoutId=\{pillId\}/)
   assert.match(panel, /onMarkRead=\{markRead\}/)
   assert.match(panel, /onMarkUnread=\{markUnread\}/)
   assert.match(panel, /onRemoveMessage=\{removeMessage\}/)
@@ -585,7 +593,7 @@ test('messages panel uses segmented pill tabs, day-grouped notification cards, i
   assert.match(feed, /groupMessagesByDay/)
   assert.match(feed, /formatMessageRelativeTime/)
   assert.match(feed, /AnimatePresence/)
-  assert.match(feed, /data-phi-message-group=\{group\.key\}/)
+  assert.match(feed, /data-phi-message-group=\{groupKey\}/)
   assert.match(feed, /data-phi-message-action=\{read \? 'mark-unread' : 'mark-read'\}/)
   assert.match(feed, /data-phi-message-action="delete"/)
   assert.match(feed, /if \(event\.detail > 0\) event\.currentTarget\.blur\(\)/)
@@ -730,10 +738,12 @@ test('MessagesStore.restoreMessage undoes dismissal and restores read state acro
   }
 })
 
-test('MessagesStore precomputes O(1) hasMessages and unreadCount across state transitions', () => {
+test('MessagesStore precomputes O(1) counts across state transitions', () => {
   const store = new MessagesStore()
   assert.equal(store.getSnapshot().hasMessages, false)
+  assert.equal(store.getSnapshot().totalCount, 0)
   assert.equal(store.getSnapshot().unreadCount, 0)
+  assert.equal(store.getSnapshot().readCount, 0)
 
   store.archiveSystemNotice({ id: 'n-1', severity: 'error', message: 'First error' })
   store.archiveSystemNotice({
@@ -743,19 +753,27 @@ test('MessagesStore precomputes O(1) hasMessages and unreadCount across state tr
     markAsRead: true
   })
   assert.equal(store.getSnapshot().hasMessages, true)
+  assert.equal(store.getSnapshot().totalCount, 2)
   assert.equal(store.getSnapshot().unreadCount, 1)
+  assert.equal(store.getSnapshot().readCount, 1)
 
   store.markUnread('n-2')
   assert.equal(store.getSnapshot().unreadCount, 2)
+  assert.equal(store.getSnapshot().readCount, 0)
 
   store.markRead('n-1')
   assert.equal(store.getSnapshot().unreadCount, 1)
+  assert.equal(store.getSnapshot().readCount, 1)
 
   store.markAllRead()
   assert.equal(store.getSnapshot().hasMessages, true)
+  assert.equal(store.getSnapshot().totalCount, 2)
   assert.equal(store.getSnapshot().unreadCount, 0)
+  assert.equal(store.getSnapshot().readCount, 2)
 
   store.clearReadMessages()
   assert.equal(store.getSnapshot().hasMessages, false)
+  assert.equal(store.getSnapshot().totalCount, 0)
   assert.equal(store.getSnapshot().unreadCount, 0)
+  assert.equal(store.getSnapshot().readCount, 0)
 })

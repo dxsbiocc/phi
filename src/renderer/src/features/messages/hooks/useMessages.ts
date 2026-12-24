@@ -107,19 +107,20 @@ type MessagesSnapshotBase = {
 
 type MessagesSnapshot = MessagesSnapshotBase & {
   hasMessages: boolean
+  totalCount: number
   unreadCount: number
+  readCount: number
 }
 
 function buildMessagesSnapshot(base: MessagesSnapshotBase): MessagesSnapshot {
-  const messageIds = messageIdsForContent(
-    base.packageUpdates,
-    base.appUpdate,
-    base.systemNotices
-  )
+  const messageIds = messageIdsForContent(base.packageUpdates, base.appUpdate, base.systemNotices)
+  const unreadCount = unreadMessageCount(messageIds, base.readIds)
   return {
     ...base,
     hasMessages: messageIds.length > 0,
-    unreadCount: unreadMessageCount(messageIds, base.readIds)
+    totalCount: messageIds.length,
+    unreadCount,
+    readCount: messageIds.length - unreadCount
   }
 }
 

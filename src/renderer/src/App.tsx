@@ -4960,7 +4960,7 @@ function App(): React.JSX.Element {
     if (mode === 'messages') {
       return (
         <Suspense fallback={null}>
-          <MessagesPanel />
+          <MessagesPanel closing={closing} />
         </Suspense>
       )
     }
@@ -4997,7 +4997,9 @@ function App(): React.JSX.Element {
           bridge={rendererApi.terminal}
           projects={projects}
           headerActions={slotContext.headerActions}
-          translucent={homeImmersiveChrome && workspaceSidePanelState.maximized === null}
+          translucent={
+            closing ? homeImmersiveChrome && !closingSidePanelMaximized : homeImmersiveChrome
+          }
           requestedInput={requestedTerminalInput}
           onRequestedInputHandled={consumeTerminalInput}
         />

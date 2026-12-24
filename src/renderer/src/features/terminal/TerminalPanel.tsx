@@ -125,6 +125,8 @@ export default function TerminalPanel(props: TerminalPanelProps): React.JSX.Elem
       projects={props.projects}
       headerActions={props.headerActions}
       translucent={props.translucent}
+      requestedInput={props.requestedInput}
+      onRequestedInputHandled={props.onRequestedInputHandled}
     />
   )
 }

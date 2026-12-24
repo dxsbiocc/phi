@@ -14,40 +14,30 @@ function resolveSessionLabel(session: SessionSummary): string {
   return singleLine || homeCopy.ordinaryConversation
 }
 
-function isAttentionSession(session: SessionSummary): boolean {
-  return (
-    session.status === 'needs_approval' ||
-    session.unreadKind === 'approval' ||
-    session.status === 'needs_input' ||
-    session.unreadKind === 'input' ||
-    session.status === 'failed' ||
-    session.unreadKind === 'failed'
-  )
+type SessionPillStatus = {
+  badge: string | null
+  tone: 'attention' | 'active' | 'idle'
 }
 
-function resolveSessionStatusBadge(session: SessionSummary): string | null {
+function resolveSessionPillStatus(session: SessionSummary): SessionPillStatus {
   if (session.status === 'needs_approval' || session.unreadKind === 'approval') {
-    return homeCopy.awaitingApproval
+    return { badge: homeCopy.awaitingApproval, tone: 'attention' }
   }
   if (session.status === 'needs_input' || session.unreadKind === 'input') {
-    return homeCopy.awaitingReply
+    return { badge: homeCopy.awaitingReply, tone: 'attention' }
   }
   if (session.status === 'failed' || session.unreadKind === 'failed') {
-    return homeCopy.needsAttention
+    return { badge: homeCopy.needsAttention, tone: 'attention' }
   }
-  if (session.status === 'queued') return homeCopy.queued
-  if (session.backgroundRunning) return homeCopy.backgroundRunning
-  if (session.status === 'running') return homeCopy.inProgress
-  return null
+  if (session.status === 'queued') return { badge: homeCopy.queued, tone: 'active' }
+  if (session.backgroundRunning) return { badge: homeCopy.backgroundRunning, tone: 'active' }
+  if (session.status === 'running') return { badge: homeCopy.inProgress, tone: 'active' }
+  return { badge: null, tone: 'idle' }
 }
 
-function resolveStatusDotColor(session: SessionSummary, theme: Theme): string {
-  if (isAttentionSession(session)) {
-    return theme.palette.warning.main
-  }
-  if (session.status === 'running' || session.status === 'queued' || session.backgroundRunning) {
-    return theme.palette.primary.main
-  }
+function statusDotColor(tone: SessionPillStatus['tone'], theme: Theme): string {
+  if (tone === 'attention') return theme.palette.warning.main
+  if (tone === 'active') return theme.palette.primary.main
   return alpha(theme.palette.text.secondary, 0.45)
 }
 
@@ -144,8 +134,7 @@ const RecentConversationPills = memo(function RecentConversationPills({
       {items.map(({ session, project }) => {
         const title = resolveSessionLabel(session)
         const projectName = project?.name
-        const statusBadge = resolveSessionStatusBadge(session)
-        const attention = isAttentionSession(session)
+        const { badge: statusBadge, tone } = resolveSessionPillStatus(session)
         const ariaLabel = homeCopy.continueValueValue(
           title,
           projectName ?? homeCopy.ordinaryConversation
@@ -171,7 +160,7 @@ const RecentConversationPills = memo(function RecentConversationPills({
                 height: 6,
                 borderRadius: '50%',
                 flexShrink: 0,
-                bgcolor: resolveStatusDotColor(session, theme)
+                bgcolor: statusDotColor(tone, theme)
               })}
             />
             <Typography component="span" variant="caption" noWrap sx={PILL_TITLE_SX}>
@@ -186,7 +175,8 @@ const RecentConversationPills = memo(function RecentConversationPills({
                   fontSize: '0.68rem',
                   fontWeight: 550,
                   flexShrink: 0,
-                  color: attention ? theme.palette.warning.main : theme.palette.primary.main
+                  color:
+                    tone === 'attention' ? theme.palette.warning.main : theme.palette.primary.main
                 })}
               >
                 {statusBadge}

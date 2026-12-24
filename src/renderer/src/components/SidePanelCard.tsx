@@ -2,20 +2,6 @@ import type { ReactNode } from 'react'
 import { Box, Stack, Typography, type BoxProps, type SxProps, type Theme } from '@mui/material'
 import { alpha } from '@mui/material/styles'
 
-import { RUNNING_BEACON_SIZE_PX } from '../lib/sessionBeacon'
-
-const UNREAD_DOT_SX = {
-  position: 'absolute',
-  left: 6,
-  top: '50%',
-  transform: 'translateY(-50%)',
-  width: RUNNING_BEACON_SIZE_PX,
-  height: RUNNING_BEACON_SIZE_PX,
-  borderRadius: '50%',
-  bgcolor: 'success.main',
-  opacity: 0.95
-} as const
-
 function SidePanelCardTitleRow({
   title,
   tooltipTitle,
@@ -80,8 +66,6 @@ type SidePanelCardProps = Omit<BoxProps, 'children'> & {
   subtitle: string
   statusPlacement?: 'title' | 'center'
   trailing?: ReactNode
-  unread?: boolean
-  unreadLabel?: string
   compact?: boolean
   reserveActionSpace?: boolean
   disableTitleTooltip?: boolean
@@ -112,12 +96,22 @@ function SidePanelCardTrailing({
 }
 
 /**
- * The visual card shared by Background Jobs rows and the Messages panel.
+ * Visual card for Background Jobs side-panel rows.
  *
- * Interaction stays with each feature: callers pass the usual Box event and
- * accessibility props through. This component only owns the card surface, the
- * icon/text rhythm, and the two-line content layout.
+ * Interaction stays with the caller: pass Box event and accessibility props
+ * through. This component owns the card surface, icon/text rhythm, and
+ * two-line content layout.
  */
+function resolveCardTooltip(
+  disableTitleTooltip: boolean,
+  compact: boolean,
+  title: string,
+  trimmedSubtitle: string
+): string | undefined {
+  if (disableTitleTooltip) return undefined
+  return compact && trimmedSubtitle ? `${title} · ${trimmedSubtitle}` : title
+}
+
 export function SidePanelCard({
   icon,
   title,
@@ -127,8 +121,6 @@ export function SidePanelCard({
   subtitle,
   statusPlacement = 'title',
   trailing,
-  unread,
-  unreadLabel,
   compact = false,
   reserveActionSpace = false,
   disableTitleTooltip = false,
@@ -138,28 +130,13 @@ export function SidePanelCard({
   ...boxProps
 }: SidePanelCardProps): React.JSX.Element {
   const centeredStatus = statusPlacement === 'center' || trailing !== undefined
-  const hasReadState = unread !== undefined
-  const titleSx = hasReadState && !unread ? { fontWeight: 500 } : { fontWeight: 600 }
+  const titleSx = { fontWeight: 600 }
   const trimmedSubtitle = subtitle.trim()
   const hasSubtitle = !compact && trimmedSubtitle.length > 0
-  const tooltipTitle = disableTitleTooltip
-    ? undefined
-    : compact && trimmedSubtitle
-      ? `${title} · ${trimmedSubtitle}`
-      : title
+  const tooltipTitle = resolveCardTooltip(disableTitleTooltip, compact, title, trimmedSubtitle)
   const extraSx = Array.isArray(sx) ? sx : sx ? [sx] : []
   return (
-    <Box {...boxProps} sx={[cardSx(compact), hasReadState ? { pl: 2.25 } : {}, ...extraSx]}>
-      {unread ? (
-        <Box
-          component="span"
-          role="img"
-          aria-label={unreadLabel}
-          title={unreadLabel}
-          data-phi-slot="side-panel-card-unread"
-          sx={UNREAD_DOT_SX}
-        />
-      ) : null}
+    <Box {...boxProps} sx={[cardSx(compact), ...extraSx]}>
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0, width: '100%' }}>
         {icon}
         <Box sx={{ minWidth: 0, flex: 1, pr: reserveActionSpace ? 3.5 : 0 }}>

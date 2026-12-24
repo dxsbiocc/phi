@@ -269,6 +269,7 @@ const GlowCursor = ({
       rectTop: 0,
       rectWidth: 1,
       rectHeight: 1,
+      rectDirty: true,
       ratio: 1,
       colorKey: '',
       color: [0.37, 0.55, 1] as number[],
@@ -433,6 +434,22 @@ const GlowCursor = ({
       state.rectTop = rect.top
       state.rectWidth = rect.width
       state.rectHeight = rect.height
+      state.rectDirty = false
+    }
+
+    const ensureRect = () => {
+      if (state.rectDirty) syncRect()
+    }
+
+    const markRectDirty = () => {
+      state.rectDirty = true
+    }
+
+    const onScroll = (event: Event) => {
+      const target = event.target
+      if (target === document || (target instanceof Node && target.contains(container))) {
+        state.rectDirty = true
+      }
     }
 
     const resize = () => {
@@ -766,6 +783,7 @@ const GlowCursor = ({
     }
 
     const onPointerMove = (event: PointerEvent) => {
+      ensureRect()
       const x = event.clientX - state.rectLeft
       const y = event.clientY - state.rectTop
       const inside = x >= 0 && y >= 0 && x <= state.rectWidth && y <= state.rectHeight
@@ -795,6 +813,7 @@ const GlowCursor = ({
     const onPointerDown = (event: PointerEvent) => {
       const s = settingsRef.current
       if (!s.clickBurst || !s.enabled) return
+      ensureRect()
       const x = event.clientX - state.rectLeft
       const y = event.clientY - state.rectTop
       if (x < 0 || y < 0 || x > state.rectWidth || y > state.rectHeight) return
@@ -841,8 +860,8 @@ const GlowCursor = ({
     intersection.observe(container)
     window.addEventListener('pointermove', onPointerMove, { passive: true })
     window.addEventListener('pointerdown', onPointerDown, { passive: true })
-    window.addEventListener('resize', syncRect, { passive: true })
-    window.addEventListener('scroll', syncRect, { passive: true, capture: true })
+    window.addEventListener('resize', markRectDirty, { passive: true })
+    window.addEventListener('scroll', onScroll, { passive: true, capture: true })
     document.documentElement.addEventListener('pointerleave', onPointerLeave)
     document.addEventListener('visibilitychange', onVisibility)
     resize()
@@ -855,8 +874,8 @@ const GlowCursor = ({
       intersection.disconnect()
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerdown', onPointerDown)
-      window.removeEventListener('resize', syncRect)
-      window.removeEventListener('scroll', syncRect, true)
+      window.removeEventListener('resize', markRectDirty)
+      window.removeEventListener('scroll', onScroll, true)
       document.documentElement.removeEventListener('pointerleave', onPointerLeave)
       document.removeEventListener('visibilitychange', onVisibility)
       release()

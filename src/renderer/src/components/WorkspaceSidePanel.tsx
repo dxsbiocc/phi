@@ -30,8 +30,6 @@ import { ProjectFileTree } from '../features/file-preview/components/ProjectFile
 import { useHasClearableBackgroundJobs } from '../features/jobs/hooks/useBackgroundJobsData'
 import { jobsCopy } from '../features/jobs/lib/jobsCopy'
 import { useMessages } from '../features/messages/hooks/useMessages'
-import { unreadMessageCount } from '../features/messages/lib/messageReadState'
-import { messageIdsForContent } from '../features/messages/lib/messages'
 import { messagesCopy } from '../features/messages/lib/messagesCopy'
 
 const ClearIcon = PhiIcons.action.delete
@@ -92,18 +90,7 @@ function MessagesHeaderSlotAction({
   actionSx: Record<string, unknown>
 }): React.JSX.Element | null {
   useUiLanguage()
-  const {
-    packageUpdates,
-    appUpdate,
-    systemNotices,
-    readIds,
-    activeTab,
-    markAllRead,
-    clearReadMessages
-  } = useMessages()
-  const ids = messageIdsForContent(packageUpdates, appUpdate, systemNotices)
-  const unreadCount = unreadMessageCount(ids, readIds)
-  const readCount = ids.length - unreadCount
+  const { unreadCount, readCount, activeTab, markAllRead, clearReadMessages } = useMessages()
 
   if (activeTab === 'all' || activeTab === 'unread') {
     return (
