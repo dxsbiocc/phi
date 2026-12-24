@@ -39,15 +39,8 @@ function remoteEnvMatchesSinglePackage(
 ): boolean {
   const queryNorm = normalizePackageToken(packageQuery)
   if (!queryNorm) return true
+  if (resolveMatchedPackageSpec(env, packageQuery) !== undefined) return true
   const queryBare = stripEcosystemPrefix(queryNorm)
-  const specs = [...(env.addedPackages ?? []), ...(env.packages ?? [])]
-  for (const spec of specs) {
-    const specNorm = normalizePackageToken(spec)
-    if (!specNorm) continue
-    if (specNorm === queryNorm || stripEcosystemPrefix(specNorm) === queryBare) {
-      return true
-    }
-  }
   if (queryBare.length < 2) return false
   const identityTokens = `${env.name} ${env.ref ?? ''}`
     .toLowerCase()
@@ -222,12 +215,15 @@ function resolveMatchedPackageSpec(
   const queryNorm = normalizePackageToken(packageQuery)
   if (!queryNorm) return undefined
   const queryBare = stripEcosystemPrefix(queryNorm)
-  const specs = [...(env.addedPackages ?? []), ...(env.packages ?? [])]
-  for (const spec of specs) {
-    const specNorm = normalizePackageToken(spec)
-    if (!specNorm) continue
-    if (specNorm === queryNorm || stripEcosystemPrefix(specNorm) === queryBare) {
-      return specNorm
+  const lists = [env.addedPackages, env.packages]
+  for (const list of lists) {
+    if (!list) continue
+    for (const spec of list) {
+      const specNorm = normalizePackageToken(spec)
+      if (!specNorm) continue
+      if (specNorm === queryNorm || stripEcosystemPrefix(specNorm) === queryBare) {
+        return specNorm
+      }
     }
   }
   return undefined
@@ -278,8 +274,12 @@ function formatMultiPackageRemoteEnvs(
 ): string[] {
   const scored = remote.managedEnvironments
     .map((env) => {
-      const matched = queries.filter((q) => remoteEnvMatchesSinglePackage(env, q))
-      const missing = queries.filter((q) => !matched.includes(q))
+      const matched: string[] = []
+      const missing: string[] = []
+      for (const q of queries) {
+        if (remoteEnvMatchesSinglePackage(env, q)) matched.push(q)
+        else missing.push(q)
+      }
       return { env, matched, missing }
     })
     .filter((item) => item.matched.length > 0)

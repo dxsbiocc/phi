@@ -934,3 +934,30 @@ test('remote R bindSessionPayload and opaque conda R prefixes classify as r ecos
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('unmanaged install guard catches attached -mpip and nested shell flag clusters while ignoring heredoc bodies', () => {
+  assert.equal(isUnmanagedBashPackageInstall('python3 -mpip install scanpy'), true)
+  assert.equal(isUnmanagedBashPackageInstall('python3 -u -mpip3 install anndata'), true)
+  assert.equal(isUnmanagedBashPackageInstall('sh -cx "pip install scanpy"'), true)
+  assert.equal(isUnmanagedBashPackageInstall('bash -o pipefail -c "conda install r-wgcna"'), true)
+  assert.equal(
+    isUnmanagedBashPackageInstall('bash +e -ce "Rscript -e \'install.packages(\\"WGCNA\\")\'"'),
+    true
+  )
+  assert.equal(
+    isUnmanagedBashPackageInstall(
+      "cat <<'EOF' > README.md\npip install scanpy\nconda install r-wgcna\nEOF"
+    ),
+    false
+  )
+})
+
+test('build failure diagnostics does not misclassify compiler incompatible warnings as solver_conflict', () => {
+  const output = [
+    'warning: passing argument 1 from incompatible pointer type',
+    'curl: (28) Operation timed out after 30001 milliseconds'
+  ].join('\n')
+  const diag = classifyRemoteBuildFailure(output, 'conda')
+  assert.equal(diag.category, 'transient_network')
+  assert.equal(diag.retryable, true)
+})

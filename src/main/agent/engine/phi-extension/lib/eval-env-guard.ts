@@ -5,7 +5,7 @@
  * both `installProcessOwnershipToolWrapper` and `createProcessOwnershipExtension`.
  */
 
-import { existsSync, statSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   compareEnvironmentIdentities,
@@ -92,7 +92,7 @@ const R_REF_RE = /(?:^|[:/_-])(?:phi[:-]r|r-env|r-bio|r-base)(?:$|[-@:_/])/i
 
 function isRegularFile(path: string): boolean {
   try {
-    return existsSync(path) && statSync(path).isFile()
+    return statSync(path).isFile()
   } catch {
     return false
   }

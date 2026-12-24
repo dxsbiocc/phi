@@ -115,6 +115,7 @@ export async function publishEnvironmentMarker(
 ): Promise<void> {
   const target = posix.join(workspace.runtimeRoot, 'envs', envId, '.phi-remote-env.json')
   await runMutation(workspace, atomicWriteScript(target, content), signal, 'completion marker')
+  clearRemoteDiagnoseCache()
 }
 
 export async function ensureEnvironmentAliases(

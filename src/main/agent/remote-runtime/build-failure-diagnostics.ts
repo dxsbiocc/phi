@@ -19,7 +19,7 @@ const PACKAGE_NOT_FOUND_RE =
   /nothing provides requested\b|could not find package\b|package .+ does not exist|no matching distribution found|was not found in the package registry|packagesnotfounderror|cannot find package/iu
 
 const SOLVER_CONFLICT_RE =
-  /could not solve for environment specs|unsatisfiable|no solution found when resolving dependencies|cannot be installed because there are no viable options|incompatible|conflict(?:s|ing)?\b|because .+ depends on/iu
+  /could not solve for environment specs|unsatisfiable|no solution found when resolving dependencies|cannot be installed because there are no viable options|conflicting dependencies|(?:version|package|dependency)\s+conflict|conflicts?\s+with\b|incompatible\s+with\b|because .+ depends on/iu
 
 const TRANSIENT_NETWORK_RE =
   /resolve host|network is unreachable|connection reset|connection refused|timed? out|\betimedout\b|\beconnreset\b|ssl (?:error|handshake|certificate|connect|eof)|tlsv1|certificate verify failed|(?:failed|error|unable|could not).{0,40}repodata|repodata.{0,40}(?:failed|error|timeout|404|502|503)|http (?:429|502|503|504)|download failed|failed to download|temporary failure in name resolution/iu

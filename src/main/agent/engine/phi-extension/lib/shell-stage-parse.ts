@@ -281,6 +281,9 @@ function isPythonPipInstall(args: readonly string[]): boolean {
       if (!/^pip\d*$/.test(mod)) return false
       return firstPositionalArgs(args.slice(idx + 2), PIP_LEADING_VALUE_FLAGS, 1)[0] === 'install'
     }
+    if (/^-mpip\d*$/.test(arg)) {
+      return firstPositionalArgs(args.slice(idx + 1), PIP_LEADING_VALUE_FLAGS, 1)[0] === 'install'
+    }
     if (!arg.startsWith('-') || arg === '--') return false
     idx += PYTHON_VALUE_FLAGS.has(arg) ? 2 : 1
   }
@@ -331,7 +334,8 @@ export function detectUnmanagedPackageInstall(
 const NESTED_SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
 
 /**
- * Extracts the inner script from `sh -c "..."`, `bash -lc "..."`, `sh -ec "..."`, etc.
+ * Extracts the inner script from `sh -c "..."`, `bash -lc "..."`, `sh -cx "..."`,
+ * `bash -o pipefail -c "..."`, etc.
  */
 export function extractNestedShellCommand(
   cmd: string,
@@ -341,8 +345,12 @@ export function extractNestedShellCommand(
   for (let idx = 0; idx < args.length; idx += 1) {
     const arg = args[idx]
     if (arg === '--') return undefined
-    if (!arg.startsWith('-')) return undefined
-    if (/^-[a-zA-Z]*c$/.test(arg)) {
+    if (arg === '-o' || arg === '+o') {
+      idx += 1
+      continue
+    }
+    if (!arg.startsWith('-') && !arg.startsWith('+')) return undefined
+    if (arg.startsWith('-') && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg)) {
       const inner = args[idx + 1]
       return inner && inner.trim().length > 0 ? inner : undefined
     }

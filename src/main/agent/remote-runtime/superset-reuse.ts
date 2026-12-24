@@ -34,9 +34,13 @@ function parsePackageSpec(raw: string, normalizePep503: boolean): ParsedSpec | u
   }
 }
 
-function specSatisfiedByPool(target: ParsedSpec, pool: readonly ParsedSpec[]): boolean {
-  for (const candidate of pool) {
-    if (candidate.name !== target.name) continue
+function specSatisfiedByPool(
+  target: ParsedSpec,
+  poolByName: ReadonlyMap<string, readonly ParsedSpec[]>
+): boolean {
+  const candidates = poolByName.get(target.name)
+  if (!candidates) return false
+  for (const candidate of candidates) {
     if (target.channel && candidate.channel !== target.channel) continue
     if (!target.constraint) return true
     if (candidate.constraint === target.constraint) return true
@@ -77,16 +81,22 @@ function allSpecsSatisfied(
   normalizePep503: boolean,
   installedRPackages: ReadonlySet<string> = new Set()
 ): boolean {
-  const pool: ParsedSpec[] = []
+  const poolByName = new Map<string, ParsedSpec[]>()
   for (const spec of available) {
     const parsed = parsePackageSpec(spec, normalizePep503)
-    if (parsed) pool.push(parsed)
+    if (!parsed) continue
+    let bucket = poolByName.get(parsed.name)
+    if (!bucket) {
+      bucket = []
+      poolByName.set(parsed.name, bucket)
+    }
+    bucket.push(parsed)
   }
   for (const spec of required) {
     const parsed = parsePackageSpec(spec, normalizePep503)
     if (!parsed) return false
     if (
-      !specSatisfiedByPool(parsed, pool) &&
+      !specSatisfiedByPool(parsed, poolByName) &&
       !specSatisfiedByRPackages(parsed, installedRPackages)
     ) {
       return false

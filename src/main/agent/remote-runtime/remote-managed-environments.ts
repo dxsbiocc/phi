@@ -12,7 +12,8 @@ import { getRemoteHostProfile, remoteConnectionConfigForProfile } from '../remot
 import { normalizeRemoteRuntimeRoot, resolveRemoteRuntimeRoot } from '../remote-runtime-root'
 import { readHostRuntimeRoot } from '../remote-runtime-root-store'
 import { getPhiAgentDir } from '../runtime-paths'
-import { connectRemoteSshSession, shellQuote } from '../wrappers/remote-ssh-session'
+import { shellQuote } from '../wrappers/remote-ssh-session'
+import { connectSharedSshSession } from '../wrappers/shared-ssh-connection'
 import { inferRemoteRuntimeKind, parsedRecord, type EnvironmentRecord } from './environment-record'
 import { createRemoteRuntimeInputExec } from './input-exec'
 import type { RemoteRuntimeInputExec } from './types'
@@ -58,7 +59,9 @@ function resolveRemoteHostExec(
   const connectConfig = remoteConnectionConfigForProfile(profile)
   return {
     configuredRoot,
-    execWithInput: createRemoteRuntimeInputExec(() => connectRemoteSshSession(connectConfig)),
+    execWithInput: createRemoteRuntimeInputExec(() =>
+      connectSharedSshSession(connectConfig, undefined, { allowCommandOverflow: true })
+    ),
     owned: true
   }
 }

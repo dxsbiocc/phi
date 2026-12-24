@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   Box,
@@ -138,13 +138,16 @@ export function RemoteManagedEnvironmentsSection({
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
   const [mutating, setMutating] = useState(false)
   const loadSeqRef = useRef(0)
+  const mutationSeqRef = useRef(0)
   const activeHostIdRef = useRef(host.id)
 
   useEffect(() => {
     loadSeqRef.current += 1
+    mutationSeqRef.current += 1
     activeHostIdRef.current = host.id
     return () => {
       loadSeqRef.current += 1
+      mutationSeqRef.current += 1
     }
   }, [host.id])
 
@@ -152,6 +155,7 @@ export function RemoteManagedEnvironmentsSection({
     setPrevHostId(host.id)
     setSnapshot(null)
     setLoading(false)
+    setMutating(false)
     setError(null)
     setExpandedEnvId(null)
     setSearchQuery('')
@@ -182,45 +186,62 @@ export function RemoteManagedEnvironmentsSection({
 
   const confirmAction = async (): Promise<void> => {
     if (!pendingAction) return
+    const action = pendingAction
+    const targetHostId = host.id
+    const actionSeq = ++mutationSeqRef.current
     setMutating(true)
     try {
-      if (pendingAction.kind === 'remove') {
+      if (action.kind === 'remove') {
         const res = await window.api.removeRemoteManagedEnvironment(
-          host.id,
-          pendingAction.entry.envId
+          targetHostId,
+          action.entry.envId
         )
-        if (res.removed) invalidateRemoteHostEnvironmentCache(host.id)
+        if (res.removed) invalidateRemoteHostEnvironmentCache(targetHostId)
         showAppSnackbar(
           res.removed
-            ? remoteSetupCopy.remoteEnvRemoved(pendingAction.entry.ref, formatBytes(res.bytesFreed))
+            ? remoteSetupCopy.remoteEnvRemoved(action.entry.ref, formatBytes(res.bytesFreed))
             : remoteSetupCopy.remoteEnvNotRemoved,
           res.removed ? 'success' : 'warning'
         )
-      } else if (pendingAction.kind === 'clean-orphaned') {
-        const outcome = await runBatchOrphanCleanup(host.id, pendingAction.entries)
-        if (outcome.removedCount > 0) invalidateRemoteHostEnvironmentCache(host.id)
+      } else if (action.kind === 'clean-orphaned') {
+        const outcome = await runBatchOrphanCleanup(targetHostId, action.entries)
+        if (outcome.removedCount > 0) invalidateRemoteHostEnvironmentCache(targetHostId)
         showOrphanCleanupOutcome(outcome)
       } else {
-        const res = await window.api.trimRemoteManagedEnvironmentCache(host.id)
+        const res = await window.api.trimRemoteManagedEnvironmentCache(targetHostId)
         showAppSnackbar(remoteSetupCopy.remoteCacheTrimmed(formatBytes(res.bytesFreed)), 'success')
       }
-      setPendingAction(null)
-      await load()
+      if (activeHostIdRef.current === targetHostId && mutationSeqRef.current === actionSeq) {
+        setPendingAction(null)
+        await load()
+      }
     } catch (cause) {
       showAppSnackbar(formatUserFacingError(cause), 'error')
-      setPendingAction(null)
+      if (activeHostIdRef.current === targetHostId && mutationSeqRef.current === actionSeq) {
+        setPendingAction(null)
+      }
     } finally {
-      setMutating(false)
+      if (activeHostIdRef.current === targetHostId && mutationSeqRef.current === actionSeq) {
+        setMutating(false)
+      }
     }
   }
 
-  const totalEnvBytes = snapshot
-    ? snapshot.environments.reduce((sum, item) => sum + item.sizeBytes, 0)
-    : 0
-  const orphanedEnvs = snapshot ? snapshot.environments.filter(isOrphanedRemoteEnvironment) : []
-  const visibleEnvs = snapshot
-    ? snapshot.environments.filter((entry) => matchesRemoteEnvironmentQuery(entry, searchQuery))
-    : []
+  const totalEnvBytes = useMemo(
+    () => (snapshot ? snapshot.environments.reduce((sum, item) => sum + item.sizeBytes, 0) : 0),
+    [snapshot]
+  )
+  const orphanedEnvs = useMemo(
+    () => (snapshot ? snapshot.environments.filter(isOrphanedRemoteEnvironment) : []),
+    [snapshot]
+  )
+  const visibleEnvs = useMemo(
+    () =>
+      snapshot
+        ? snapshot.environments.filter((entry) => matchesRemoteEnvironmentQuery(entry, searchQuery))
+        : [],
+    [snapshot, searchQuery]
+  )
 
   return (
     <Stack spacing={1.5} data-phi-remote-managed-environments={host.id}>

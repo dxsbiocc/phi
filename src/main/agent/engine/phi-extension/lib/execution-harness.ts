@@ -1,3 +1,4 @@
+import { stripHeredocBodiesQuoteAware } from './shell-command-parse'
 import {
   detectUnmanagedPackageInstall,
   extractNestedShellCommand,
@@ -134,7 +135,8 @@ function isUnmanagedPackageInstallStage(stage: string, depth: number): boolean {
 
 export function isUnmanagedBashPackageInstall(command: string, depth = 0): boolean {
   if (!command.trim()) return false
-  for (const chain of splitCommandChains(command)) {
+  const stripped = stripHeredocBodiesQuoteAware(command)
+  for (const chain of splitCommandChains(stripped)) {
     for (const stage of splitPipeStages(chain)) {
       if (isUnmanagedPackageInstallStage(stage, depth)) return true
     }
