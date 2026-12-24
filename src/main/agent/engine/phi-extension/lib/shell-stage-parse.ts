@@ -174,9 +174,25 @@ const NICE_VALUE_FLAGS = new Set(['-n', '--adjustment'])
 const IONICE_VALUE_FLAGS = new Set(['-c', '-n', '-p', '-P', '-u'])
 const STDBUF_VALUE_FLAGS = new Set(['-i', '-o', '-e'])
 
+const LEADING_REDIR_STANDALONE_RE = /^(?:(?:\d+)?(?:<<-|<<<|<<|<&|<>|<|>>|>&|>\||>)|&>>|&>)$/
+const LEADING_REDIR_ATTACHED_RE = /^(?:(?:\d+)?(?:<<-|<<<|<<|<&|<>|<|>>|>&|>\||>)|&>>|&>)\S+$/
+
+function leadingRedirectionSpan(tokens: readonly string[], idx: number): number {
+  const token = tokens[idx]
+  if (!token) return 0
+  if (LEADING_REDIR_STANDALONE_RE.test(token)) return idx + 1 < tokens.length ? 2 : 1
+  if (LEADING_REDIR_ATTACHED_RE.test(token)) return 1
+  return 0
+}
+
 export function stripLeadingEnvAssignments(tokens: string[]): string[] {
   let idx = 0
   while (idx < tokens.length) {
+    const redirSpan = leadingRedirectionSpan(tokens, idx)
+    if (redirSpan > 0) {
+      idx += redirSpan
+      continue
+    }
     const t = tokens[idx]
     if (t === 'command' || t === 'nohup' || t === 'time' || t === 'setsid') {
       idx += 1
@@ -258,7 +274,7 @@ export function hasRPackageInstallCall(code: string): boolean {
 }
 
 const PYTHON_EVAL_INSTALL_LINE_RE =
-  /(?:^|\n)\s*%(?:pip|conda|mamba)\b[^\n]*|(?:^|\n)\s*!(?:pip\d*|conda|mamba|micromamba)\b[^\n]*\b(?:install|create)\b[^\n]*|\bsubprocess\.(?:run|check_call|check_output|Popen)\s*\([^)]*\b(?:pip|conda|mamba)\b[^)]*\binstall\b[^)]*\)/gu
+  /(?:^|\n)\s*%(?:pip|conda|mamba)\b[^\n]*\b(?:install|create)\b[^\n]*|(?:^|\n)\s*!(?:pip\d*|conda|mamba|micromamba)\b[^\n]*\b(?:install|create)\b[^\n]*|\b(?:subprocess\.(?:run|check_call|check_output|Popen)|os\.system)\s*\([^)]*\b(?:pip|conda|mamba)\b[^)]*\binstall\b[^)]*\)/gu
 const INSTALL_DRY_FLAG_RE = /(?:^|[\s'"[,])(?:--help|-h|--version|-V|--dry-run)(?:$|[\s'"\],])/u
 
 /**
@@ -415,7 +431,7 @@ export function detectUnmanagedPackageInstall(
 
 const NESTED_SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
 
-const NESTED_SHELL_VALUE_FLAGS = new Set(['-o', '+o', '--rcfile', '--init-file'])
+const NESTED_SHELL_VALUE_FLAGS = new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-file'])
 
 /**
  * Extracts the inner script from `sh -c "..."`, `bash -lc "..."`, `sh -cx "..."`,

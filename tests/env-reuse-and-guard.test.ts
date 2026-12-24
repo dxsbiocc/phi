@@ -24,7 +24,10 @@ import {
   formatRemoteBuildFailure
 } from '../src/main/agent/remote-runtime/build-failure-diagnostics'
 import { RemoteEnvironmentService } from '../src/main/agent/remote-runtime/environment-service'
-import { buildRemoteRSpecInstallScript } from '../src/main/agent/remote-runtime/r-yaml-environment'
+import {
+  buildRemoteRSpecInstallScript,
+  installRemoteRSpecPackages
+} from '../src/main/agent/remote-runtime/r-yaml-environment'
 import {
   bindSessionPayload,
   environmentDigest,
@@ -1034,6 +1037,70 @@ test('guard and risk classifier catch command substitutions, python/sudo heredoc
   assert.equal(
     unmanagedPackageInstallReason('eval', { code: '%pip install --help\n' }, activeTools),
     undefined
+  )
+  assert.equal(
+    unmanagedPackageInstallReason('eval', { code: '%pip list\n%conda list\n' }, activeTools),
+    undefined
+  )
+  assert.ok(
+    unmanagedPackageInstallReason(
+      'eval',
+      { code: 'import os\nos.system("pip install scanpy")\n' },
+      activeTools
+    )
+  )
+
+  // Leading POSIX redirections and bash -O/+O shopt flags cannot bypass guard or risk classifier
+  assert.equal(isUnmanagedBashPackageInstall('>/dev/null pip install scanpy'), true)
+  assert.equal(isUnmanagedBashPackageInstall('> /tmp/out pip install scanpy'), true)
+  assert.equal(isUnmanagedBashPackageInstall('2>&1 conda install r-wgcna'), true)
+  assert.equal(isUnmanagedBashPackageInstall("<<'EOF' bash\npip install scanpy\nEOF"), true)
+  assert.equal(isUnmanagedBashPackageInstall('bash -O extglob -c "pip install scanpy"'), true)
+  assert.equal(isUnmanagedBashPackageInstall('bash +O extglob -c "conda install r-wgcna"'), true)
+
+  const leadingRedirRmRisk = assessToolCallRisk('bash', { command: '</dev/null rm -rf /' }, ctx)
+  assert.equal(leadingRedirRmRisk.level, 'high')
+  assert.ok(leadingRedirRmRisk.reasons.includes('destructive_delete'))
+
+  const leadingHeredocRisk = assessToolCallRisk(
+    'bash',
+    { command: "<<'EOF' bash\npip install scanpy\nEOF" },
+    ctx
+  )
+  assert.equal(leadingHeredocRisk.level, 'high')
+  assert.ok(leadingHeredocRisk.reasons.includes('unmanaged_host_pkg_install'))
+})
+
+test('installRemoteRSpecPackages classifies root cause appearing earlier than the last 10 stderr lines', async () => {
+  const trailingNoise = Array.from({ length: 15 }, (_, idx) => `detail line ${idx}`).join('\n')
+  const fakeWorkspace = {
+    runtimeRoot: '/srv/phi',
+    projectRoot: '/srv/proj',
+    execWithInput: async () => ({
+      code: 34,
+      stdout: '',
+      stderr: `Error: No space left on device\n${trailingNoise}\nPHI_R_SPEC_ERR: missing packages: WGCNA\n`
+    })
+  } as unknown as RemoteRuntimeWorkspace
+
+  await assert.rejects(
+    () =>
+      installRemoteRSpecPackages(fakeWorkspace, {
+        binary: '/srv/phi/bin/micromamba',
+        prefix: '/srv/phi/envs/abc',
+        rSpec: {
+          specSha256: 'a'.repeat(64),
+          rVersion: '4.4',
+          repos: ['https://cloud.r-project.org'],
+          packages: ['WGCNA'],
+          archived: [],
+          github: []
+        },
+        signal: new AbortController().signal,
+        timeoutMs: 10_000,
+        maxOutputBytes: 64 * 1024
+      }),
+    /\[capacity_or_permission\]/
   )
 })
 

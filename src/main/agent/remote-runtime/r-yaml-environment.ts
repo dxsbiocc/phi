@@ -529,9 +529,10 @@ export async function installRemoteRSpecPackages(
     throw new Error('Remote R package installation from r.yaml timed out')
   }
   if (result.code !== 0) {
+    const combinedOutput = `${result.stderr}\n${result.stdout}`.trim()
     const detail = (result.stderr || result.stdout).trim().split('\n').slice(-10).join('\n')
     const baseMsg = `Failed to install remote R packages from r.yaml (exit ${result.code ?? 'unknown'})${detail ? `: ${detail}` : ''}`
-    const diagnosis = classifyRemoteBuildFailure(detail, 'conda')
+    const diagnosis = classifyRemoteBuildFailure(combinedOutput, 'conda')
     throw new Error(
       diagnosis.category !== 'unknown' && diagnosis.guidance
         ? `${baseMsg}\n[${diagnosis.category}] ${diagnosis.guidance}`

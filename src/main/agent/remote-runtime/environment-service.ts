@@ -813,7 +813,6 @@ export class RemoteEnvironmentService {
       }
       let prefixTouched = false
       try {
-        prefixTouched = true
         await materializeRemoteUvEnvironment(workspace, {
           envId: record.envId,
           envName,
@@ -833,6 +832,7 @@ export class RemoteEnvironmentService {
           onProgress: (percent, message) => publish('preparing', percent, message),
           onCommandFailure: (res) => this.throwDiagnosedFailure(workspace, res, signal)
         })
+        prefixTouched = true
         signal.throwIfAborted()
         await publishEnvironmentMarker(workspace, record.envId, json(record), signal)
         publish('done', 100, `Remote environment ${envName} is ready`)
