@@ -4,6 +4,7 @@ import { useWallClockNow } from '../../lib/wallClockTicker'
 import { memo, useState, type HTMLAttributes } from 'react'
 import {
   Box,
+  CircularProgress,
   Divider,
   IconButton,
   ListItemButton,
@@ -557,17 +558,32 @@ export const SessionRow = memo(function SessionRow({
                 {sessionTitle(displaySession)}
               </Typography>
               {isDeleting ? (
-                <Typography
-                  component="span"
-                  data-phi-session-deleting-label="true"
-                  sx={{
-                    flexShrink: 0,
-                    fontSize: ROW_META_FONT_SIZE,
-                    color: 'text.secondary'
-                  }}
-                >
-                  {navigationCopy.deleting}
-                </Typography>
+                <Tooltip title={navigationCopy.deleting} placement="top">
+                  <Box
+                    component="span"
+                    data-phi-session-deleting-label="true"
+                    aria-label={navigationCopy.deleting}
+                    sx={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                      color: 'text.secondary',
+                      opacity: 0,
+                      animation: 'phiDeletingSpinnerIn 180ms ease 150ms forwards',
+                      '@keyframes phiDeletingSpinnerIn': {
+                        from: { opacity: 0 },
+                        to: { opacity: 0.85 }
+                      },
+                      '@media (prefers-reduced-motion: reduce)': {
+                        animation: 'none',
+                        opacity: 0.85
+                      }
+                    }}
+                  >
+                    <CircularProgress size={13} thickness={4.5} color="inherit" />
+                  </Box>
+                </Tooltip>
               ) : isPinned ? (
                 <Box
                   component="span"

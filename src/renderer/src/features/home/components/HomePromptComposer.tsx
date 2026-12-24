@@ -78,8 +78,11 @@ function projectRowGlassSx(theme: Theme): Record<string, unknown> {
     display: 'flex',
     mb: 1,
     '& .MuiButtonBase-root': {
-      backdropFilter: 'blur(12px)',
-      bgcolor: alpha(theme.palette.background.paper, dark ? 0.52 : 0.72)
+      backdropFilter: 'blur(20px) saturate(160%)',
+      bgcolor: alpha(theme.palette.background.paper, dark ? 0.26 : 0.42),
+      borderColor: dark
+        ? alpha(theme.palette.common.white, 0.14)
+        : alpha(theme.palette.common.black, 0.09)
     }
   }
 }
@@ -88,14 +91,14 @@ function composerFormGlassSx(theme: Theme): Record<string, unknown> {
   const dark = theme.palette.mode === 'dark'
   return {
     '& > .MuiPaper-root, & > div > .MuiPaper-root': {
-      bgcolor: alpha(theme.palette.background.paper, dark ? 0.68 : 0.78),
-      backdropFilter: 'blur(18px) saturate(140%)',
+      bgcolor: alpha(theme.palette.background.paper, dark ? 0.28 : 0.44),
+      backdropFilter: 'blur(24px) saturate(165%)',
       borderColor: dark
-        ? alpha(theme.palette.common.white, 0.12)
-        : alpha(theme.palette.common.black, 0.08),
+        ? alpha(theme.palette.common.white, 0.14)
+        : alpha(theme.palette.common.black, 0.09),
       boxShadow: dark
-        ? '0 18px 48px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06)'
-        : '0 16px 40px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.72)'
+        ? '0 18px 48px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
+        : '0 16px 40px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.65)'
     }
   }
 }

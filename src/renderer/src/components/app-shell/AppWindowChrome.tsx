@@ -64,14 +64,15 @@ function topRightChromeSx({
   sidePanelOverlay: boolean
   sidePanelResizing: boolean
 }): SxProps<Theme> {
+  const shiftPx = sidePanelOpen ? sidePanelWidth + (sidePanelOverlay ? 0 : 1) : 0
   return {
     ...chromeClusterSx,
-    right: sidePanelOpen
-      ? `calc(${sidePanelWidth}px + ${sidePanelOverlay ? 0 : 1}px + ${titlebarChromeHorizontalInset})`
-      : titlebarChromeHorizontalInset,
+    right: titlebarChromeHorizontalInset,
+    transform: shiftPx > 0 ? `translate3d(-${shiftPx}px, 0, 0)` : 'translate3d(0, 0, 0)',
+    willChange: 'transform',
     transition: sidePanelResizing
       ? 'none'
-      : `right ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`,
+      : `transform ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`,
     '@media (prefers-reduced-motion: reduce)': {
       transition: 'none'
     }

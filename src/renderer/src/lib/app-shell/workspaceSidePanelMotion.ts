@@ -95,7 +95,7 @@ function animateSlotEnterWithGenie(
     panelEl: element,
     title: element.getAttribute('aria-label') || mode,
     direction: 'open',
-    useSettledIconPosition: false,
+    useSettledIconPosition: true,
     onComplete: () => {
       if (genieCancels.get(mode) === cancel) genieCancels.delete(mode)
     }

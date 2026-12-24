@@ -396,7 +396,7 @@ function useMessageSelectionState(
   }
 }
 
-function useMessagesPanelController(closing: boolean): MessagesPanelController {
+function useMessagesPanelController(): MessagesPanelController {
   const {
     packageUpdates,
     appUpdate,
@@ -421,12 +421,15 @@ function useMessagesPanelController(closing: boolean): MessagesPanelController {
     setAnnouncement
   )
 
-  useLayoutEffect(() => {
-    if (!closing) setActiveTab('all')
-  }, [closing, setActiveTab])
   useEffect(() => {
-    if (!closing) void refreshAppUpdate()
-  }, [closing, refreshAppUpdate])
+    setActiveTab('all')
+  }, [setActiveTab])
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void refreshAppUpdate()
+    }, 340)
+    return () => window.clearTimeout(timer)
+  }, [refreshAppUpdate])
 
   const messages = useMemo(
     () =>
@@ -477,11 +480,9 @@ function useMessagesPanelController(closing: boolean): MessagesPanelController {
   }
 }
 
-export const MessagesPanel = memo(function MessagesPanel({
-  closing = false
-}: { closing?: boolean } = {}): React.JSX.Element {
+export const MessagesPanel = memo(function MessagesPanel(): React.JSX.Element {
   useUiLanguage()
-  const ctrl = useMessagesPanelController(closing)
+  const ctrl = useMessagesPanelController()
   const { markRead, markUnread, removeMessage } = ctrl
 
   return (

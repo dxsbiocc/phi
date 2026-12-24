@@ -96,19 +96,26 @@ test('non-mac chrome renders only the workspace toggles', () => {
 })
 
 test('the top-right toggles clear the panel width only while it is docked', () => {
-  assert.match(renderChrome(), /right:14px/)
+  const closed = renderChrome()
+  assert.match(closed, /right:14px/)
+  assert.match(closed, /transform:translate3d\(0, 0, 0\)/)
+  assert.match(closed, /data-phi-target-right-px="14"/)
 
   const docked = renderChrome({
     activePanels: ['jobs'],
     sidePanelWidth: 340,
     sidePanelOverlay: false
   })
-  assert.match(docked, /right:calc\(340px \+ 1px \+ 14px\)/)
+  assert.match(docked, /right:14px/)
+  assert.match(docked, /transform:translate3d\(-341px, 0, 0\)/)
+  assert.match(docked, /data-phi-target-right-px="355"/)
 
   const floating = renderChrome({
     activePanels: ['jobs'],
     sidePanelWidth: 340,
     sidePanelOverlay: true
   })
-  assert.match(floating, /right:calc\(340px \+ 0px \+ 14px\)/)
+  assert.match(floating, /right:14px/)
+  assert.match(floating, /transform:translate3d\(-340px, 0, 0\)/)
+  assert.match(floating, /data-phi-target-right-px="354"/)
 })

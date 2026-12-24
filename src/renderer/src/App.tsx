@@ -231,6 +231,14 @@ import {
   SIDE_PANEL_MOTION_EASING
 } from './lib/app-shell/workspaceSidePanelMotion'
 import {
+  PreloadedBackgroundJobsPanel,
+  PreloadedBrowserPanel,
+  PreloadedMessagesPanel,
+  PreloadedTerminalPanel,
+  PreloadedWorkspaceSidePanel,
+  scheduleIdleSidePanelPreload
+} from './lib/app-shell/sidePanelPreload'
+import {
   sessionRuntimeStateIsBusy,
   sessionRuntimeStateNeedsAcknowledgement,
   sessionRuntimeStatePausesQueue,
@@ -262,27 +270,10 @@ const SubagentSessionTabPanel = lazy(() =>
   }))
 )
 const AnalysisView = lazy(() => import('./features/analysis/AnalysisView'))
-const TerminalPanel = lazy(() => import('./features/terminal/TerminalPanel'))
-const BrowserPanel = lazy(() => import('./features/browser/BrowserPanel'))
 const FilePreviewPanel = lazy(() => import('./features/file-preview/FilePreviewPanel'))
 const FilePreviewTitleTab = lazy(() =>
   import('./features/file-preview/FilePreviewPanel').then((module) => ({
     default: module.FilePreviewTitleTab
-  }))
-)
-const WorkspaceSidePanel = lazy(() =>
-  import('./components/WorkspaceSidePanel').then((module) => ({
-    default: module.WorkspaceSidePanel
-  }))
-)
-const BackgroundJobsPanel = lazy(() =>
-  import('./features/jobs/BackgroundJobsPanel').then((module) => ({
-    default: module.BackgroundJobsPanel
-  }))
-)
-const MessagesPanel = lazy(() =>
-  import('./features/messages/MessagesPanel').then((module) => ({
-    default: module.MessagesPanel
   }))
 )
 const PhiPluginsView = lazy(() => import('./features/phi-plugin/PhiPluginsView'))
@@ -346,6 +337,7 @@ function App(): React.JSX.Element {
   recordAppShellRender()
   useEffect(() => {
     installRendererPerfDiagnostics()
+    return scheduleIdleSidePanelPreload()
   }, [])
   const uiLanguage = useUiLanguage()
   useBackgroundJobRetention()
@@ -4721,7 +4713,7 @@ function App(): React.JSX.Element {
   const homeInsetTransition =
     isSidebarResizing || isWorkspaceSidePanelResizing
       ? 'none'
-      : `left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, right ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`
+      : `transform ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`
 
   const emptyWorkspaceContent = (
     <HomeView
@@ -4916,72 +4908,63 @@ function App(): React.JSX.Element {
         ? activeProjectLocation.realPath
         : undefined
 
+  const browserSlotInteractiveVisible =
+    browserSlotVisible &&
+    !pendingApproval &&
+    !pendingUserInteraction &&
+    !browserOverlaySuspended &&
+    !pendingChatShellRun &&
+    !isSettingsOpen &&
+    !isSessionSearchOpen &&
+    !isProviderDialogOpen &&
+    !exportTarget &&
+    !showEnvironmentSummary &&
+    !showOnboarding &&
+    !isNewProjectDialogOpen
+
   const renderWorkspaceSidePanelSlot = (
     mode: WorkspaceSidePanelMode,
     slotContext: { headerActions: React.ReactNode }
   ): React.JSX.Element => {
     if (mode === 'jobs') {
       return (
-        <Suspense fallback={null}>
-          <BackgroundJobsPanel
-            currentSessionPath={activeSessionPath}
-            onOpenSession={(path) => void onOpenSessionFromSidebar(path)}
-            onOpenAgentJobSession={onOpenAgentJobSession}
-            onOpenWrapper={onOpenWrapperRunFromJobs}
-            requestedConnectorJobId={requestedConnectorJobId}
-            onRequestedConnectorJobHandled={consumeConnectorJob}
-            requestedJobKey={requestedBackgroundJobKey}
-            onRequestedJobHandled={consumeBackgroundJob}
-            onOpenSetupAgent={onOpenConnectorSetupAgent}
-            onOpenSetupTerminal={onOpenConnectorSetupTerminal}
-          />
-        </Suspense>
+        <PreloadedBackgroundJobsPanel
+          currentSessionPath={activeSessionPath}
+          onOpenSession={(path) => void onOpenSessionFromSidebar(path)}
+          onOpenAgentJobSession={onOpenAgentJobSession}
+          onOpenWrapper={onOpenWrapperRunFromJobs}
+          requestedConnectorJobId={requestedConnectorJobId}
+          onRequestedConnectorJobHandled={consumeConnectorJob}
+          requestedJobKey={requestedBackgroundJobKey}
+          onRequestedJobHandled={consumeBackgroundJob}
+          onOpenSetupAgent={onOpenConnectorSetupAgent}
+          onOpenSetupTerminal={onOpenConnectorSetupTerminal}
+        />
       )
     }
     if (mode === 'messages') {
-      return (
-        <Suspense fallback={null}>
-          <MessagesPanel />
-        </Suspense>
-      )
+      return <PreloadedMessagesPanel />
     }
     if (mode === 'browser') {
       return (
-        <Suspense fallback={null}>
-          <BrowserPanel
-            bridge={rendererApi.browser}
-            activePhiSessionId={activeBrowserSessionId}
-            activeSessionGeneration={activeBrowserSessionGeneration}
-            headerActions={slotContext.headerActions}
-            visible={
-              browserSlotVisible &&
-              !pendingApproval &&
-              !pendingUserInteraction &&
-              !browserOverlaySuspended &&
-              !pendingChatShellRun &&
-              !isSettingsOpen &&
-              !isSessionSearchOpen &&
-              !isProviderDialogOpen &&
-              !exportTarget &&
-              !showEnvironmentSummary &&
-              !showOnboarding &&
-              !isNewProjectDialogOpen
-            }
-          />
-        </Suspense>
+        <PreloadedBrowserPanel
+          bridge={rendererApi.browser}
+          activePhiSessionId={activeBrowserSessionId}
+          activeSessionGeneration={activeBrowserSessionGeneration}
+          headerActions={slotContext.headerActions}
+          visible={browserSlotInteractiveVisible}
+        />
       )
     }
     return (
-      <Suspense fallback={null}>
-        <TerminalPanel
-          bridge={rendererApi.terminal}
-          projects={projects}
-          headerActions={slotContext.headerActions}
-          translucent={homeImmersiveChrome}
-          requestedInput={requestedTerminalInput}
-          onRequestedInputHandled={consumeTerminalInput}
-        />
-      </Suspense>
+      <PreloadedTerminalPanel
+        bridge={rendererApi.terminal}
+        projects={projects}
+        headerActions={slotContext.headerActions}
+        translucent={homeImmersiveChrome}
+        requestedInput={requestedTerminalInput}
+        onRequestedInputHandled={consumeTerminalInput}
+      />
     )
   }
 
@@ -5321,26 +5304,24 @@ function App(): React.JSX.Element {
                     }}
                   />
                 ) : null}
-                <Suspense fallback={null}>
-                  <WorkspaceSidePanel
-                    width={
-                      workspaceSidePanelState.maximized !== null
-                        ? '100%'
-                        : activeWorkspaceSidePanelWidth
-                    }
-                    slots={workspaceSidePanelSlots}
-                    columns={workspaceSidePanelState.columns}
-                    maximized={workspaceSidePanelState.maximized}
-                    singleVisibleMode={responsiveSingleVisibleMode}
-                    isResizing={isWorkspaceSidePanelResizing}
-                    translucentHome={homeImmersiveChrome}
-                    onCloseSlot={onCloseWorkspaceSidePanelSlot}
-                    onClearJobs={clearCompletedBackgroundJobs}
-                    onRefreshJobs={() => void refreshBackgroundJobs()}
-                    onToggleMaximized={toggleWorkspaceSidePanelMaximized}
-                    renderSlot={renderWorkspaceSidePanelSlot}
-                  />
-                </Suspense>
+                <PreloadedWorkspaceSidePanel
+                  width={
+                    workspaceSidePanelState.maximized !== null
+                      ? '100%'
+                      : activeWorkspaceSidePanelWidth
+                  }
+                  slots={workspaceSidePanelSlots}
+                  columns={workspaceSidePanelState.columns}
+                  maximized={workspaceSidePanelState.maximized}
+                  singleVisibleMode={responsiveSingleVisibleMode}
+                  isResizing={isWorkspaceSidePanelResizing}
+                  translucentHome={homeImmersiveChrome}
+                  onCloseSlot={onCloseWorkspaceSidePanelSlot}
+                  onClearJobs={clearCompletedBackgroundJobs}
+                  onRefreshJobs={() => void refreshBackgroundJobs()}
+                  onToggleMaximized={toggleWorkspaceSidePanelMaximized}
+                  renderSlot={renderWorkspaceSidePanelSlot}
+                />
               </Box>
             </Box>
           </>

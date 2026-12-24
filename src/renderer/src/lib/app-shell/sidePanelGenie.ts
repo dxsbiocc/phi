@@ -4,19 +4,20 @@ import { prefersReducedMotion } from '../motionTokens'
 /**
  * macOS Genie Effect (神奇效果) renderer for right-side workspace panels.
  *
- * Uses a transient fixed-viewport `<canvas>` overlay (detached & zero-sized
+ * Uses a transient bounding-box-scoped `<canvas>` overlay (detached & zero-sized
  * when idle to keep 0 bytes of GPU backing store) and adaptive coalesced
  * device-pixel scanlines along a C∞ cosine S-curve funnel so panels pour
- * smoothly into/out of their top-right toolbar icon with zero overlap, zero
- * alpha stacking, and minimal GPU draw calls.
+ * smoothly into/out of their top-right toolbar icon with synchronized width &
+ * height convergence, zero overlap, and minimal GPU memory & draw calls.
  */
 
-const SIDE_PANEL_GENIE_CLOSE_MS = 440
-const SIDE_PANEL_GENIE_OPEN_MS = 420
-const SIDE_PANEL_GENIE_BUMP_RATIO = 0.82
+const SIDE_PANEL_GENIE_CLOSE_MS = 340
+const SIDE_PANEL_GENIE_OPEN_MS = 320
+const SIDE_PANEL_GENIE_BUMP_RATIO = 0.85
 
 const SKIPPED_TEXT_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'PATH'])
 const COALESCE_TOLERANCE_PX = 0.65
+const OVERLAY_PADDING_PX = 20
 
 interface GenieTargetRect {
   left: number
@@ -41,6 +42,7 @@ interface ActiveGenieJob {
   target: GenieTargetRect | null
   useSettledIconPosition: boolean
   duration: number
+  /** -1 until anchored to the first rAF timestamp so frame 0 never skips. */
   startTime: number
   bumped: boolean
   onBump?: () => void
@@ -49,6 +51,7 @@ interface ActiveGenieJob {
 
 let overlayCanvas: HTMLCanvasElement | null = null
 let overlayCtx: CanvasRenderingContext2D | null = null
+let overlayBox: DirtyRect | null = null
 let activeJobs: ActiveGenieJob[] = []
 let rafId: number | null = null
 let nextJobId = 1
@@ -59,24 +62,56 @@ function disposeJobSnapshot(job: ActiveGenieJob): void {
   job.snapshot.height = 0
 }
 
-function easeOutCubic(t: number): number {
-  const inv = 1 - t
-  return 1 - inv * inv * inv
-}
-
-function easeInOutCubic(t: number): number {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
-}
-
-function easeInOutSine(t: number): number {
-  return -(Math.cos(Math.PI * t) - 1) / 2
+function easeOutPower(t: number, power: number): number {
+  return 1 - Math.pow(1 - t, power)
 }
 
 function clamp01(value: number): number {
   return value < 0 ? 0 : value > 1 ? 1 : value
 }
 
-function ensureOverlayCanvas(): HTMLCanvasElement | null {
+function computeJobsOverlayBox(jobs: readonly ActiveGenieJob[]): DirtyRect {
+  const vw = window.innerWidth
+  const vh = window.innerHeight
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+
+  for (const job of jobs) {
+    const r = job.winRect
+    minX = Math.min(minX, r.left)
+    maxX = Math.max(maxX, r.right)
+    minY = Math.min(minY, r.top)
+    maxY = Math.max(maxY, r.bottom)
+    if (job.target) {
+      minX = Math.min(minX, job.target.left)
+      maxX = Math.max(maxX, job.target.right)
+      minY = Math.min(minY, job.target.centerY)
+      maxY = Math.max(maxY, job.target.centerY)
+    } else {
+      minY = 0
+      maxX = vw
+    }
+  }
+
+  if (!Number.isFinite(minX)) {
+    return { x: 0, y: 0, w: Math.max(1, vw), h: Math.max(1, vh) }
+  }
+
+  const x = Math.max(0, Math.floor(minX - OVERLAY_PADDING_PX))
+  const y = Math.max(0, Math.floor(minY - OVERLAY_PADDING_PX))
+  const right = Math.min(vw, Math.ceil(maxX + OVERLAY_PADDING_PX))
+  const bottom = Math.min(vh, Math.ceil(maxY + OVERLAY_PADDING_PX))
+  return {
+    x,
+    y,
+    w: Math.max(1, right - x),
+    h: Math.max(1, bottom - y)
+  }
+}
+
+function ensureOverlayCanvas(box: DirtyRect): HTMLCanvasElement | null {
   if (typeof document === 'undefined' || typeof window === 'undefined') return null
   if (!overlayCanvas || !overlayCanvas.isConnected) {
     const canvas = document.createElement('canvas')
@@ -84,21 +119,33 @@ function ensureOverlayCanvas(): HTMLCanvasElement | null {
     canvas.setAttribute('aria-hidden', 'true')
     Object.assign(canvas.style, {
       position: 'fixed',
-      inset: '0',
-      width: '100vw',
-      height: '100vh',
       pointerEvents: 'none',
       zIndex: '60'
     })
     document.body.appendChild(canvas)
     overlayCanvas = canvas
     overlayCtx = canvas.getContext('2d')
+    overlayBox = null
     lastDirtyRect = null
   }
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
-  const targetW = Math.round(window.innerWidth * dpr)
-  const targetH = Math.round(window.innerHeight * dpr)
-  if (overlayCanvas.width !== targetW || overlayCanvas.height !== targetH) {
+  const targetW = Math.max(1, Math.round(box.w * dpr))
+  const targetH = Math.max(1, Math.round(box.h * dpr))
+  const needsResize =
+    !overlayBox ||
+    overlayBox.x > box.x ||
+    overlayBox.y > box.y ||
+    overlayBox.x + overlayBox.w < box.x + box.w ||
+    overlayBox.y + overlayBox.h < box.y + box.h ||
+    overlayCanvas.width < targetW ||
+    overlayCanvas.height < targetH
+
+  if (needsResize) {
+    overlayBox = box
+    overlayCanvas.style.left = `${box.x}px`
+    overlayCanvas.style.top = `${box.y}px`
+    overlayCanvas.style.width = `${box.w}px`
+    overlayCanvas.style.height = `${box.h}px`
     overlayCanvas.width = targetW
     overlayCanvas.height = targetH
     lastDirtyRect = null
@@ -113,12 +160,13 @@ function releaseOverlayIfIdle(): void {
     rafId = null
   }
   if (overlayCanvas) {
-    // Release the fullscreen GPU backing texture completely when idle.
+    // Release the GPU backing texture completely when idle.
     overlayCanvas.width = 0
     overlayCanvas.height = 0
     overlayCanvas.remove()
     overlayCanvas = null
     overlayCtx = null
+    overlayBox = null
     lastDirtyRect = null
   }
 }
@@ -280,15 +328,18 @@ function drawGenieJobFrame(
   }
 
   const progress = job.direction === 'close' ? rawProgress : 1 - rawProgress
-  const alpha = 1 - clamp01((progress - 0.85) / 0.15)
+  const alpha = 1 - clamp01((progress - 0.88) / 0.12)
   if (alpha <= 0.005) return null
 
   const { winRect, target, snapshot } = job
 
-  // Phase 1 (0 ~ 0.48): side rails smoothly curve inward into a C∞ cosine S-curve funnel
-  // Phase 2 (0.08 ~ 1.0): whole sheet glides upward along the stationary S-curve rails
-  const funnelProgress = easeOutCubic(clamp01(progress / 0.48))
-  const slideProgress = easeInOutCubic(clamp01((progress - 0.08) / 0.92))
+  // Synchronized C∞ convergence: all three axes start at t = 0 and reach 1.0
+  // together at t = 1. Height uses a steeper ease-out exponent (2.35 vs 1.85)
+  // to compensate for the ~2.5x–3x taller vertical span so width and height
+  // stay visually proportional and arrive at 0 simultaneously.
+  const funnelProgress = easeOutPower(progress, 1.85)
+  const bottomSlide = easeOutPower(progress, 2.35)
+  const topSlide = easeOutPower(progress, 2.8)
 
   const winLeft = winRect.left
   const winRight = winRect.right
@@ -297,25 +348,21 @@ function drawGenieJobFrame(
   const leftDelta = winLeft - target.left
   const rightDelta = winRight - target.right
 
-  // Smooth non-clamped top/bottom trajectories create natural liquid stretch with zero kinks
-  const topSlide = easeInOutSine(Math.pow(slideProgress, 0.76))
-  const bottomSlide = easeInOutSine(Math.pow(slideProgress, 1.18))
-
   const currentTopY = winTop + (target.centerY - winTop) * topSlide
   const currentBottomY = winBottom + (target.centerY - winBottom) * bottomSlide
   const currentHeight = Math.max(currentBottomY - currentTopY, 1)
 
   const invFunnelSpan = 1 / Math.max(winBottom - target.centerY, 1)
 
-  // Tile destination scanlines on the exact device-pixel grid and coalesce
-  // adjacent bands whose horizontal edges deviate by <0.65px. This guarantees
-  // 0% overlap (no alpha stacking into white), 0% hairline gaps, and an 8x–500x
-  // reduction in per-frame `drawImage` GPU calls.
+  // Tile destination scanlines on the exact device-pixel grid with bounded
+  // analytic band sizing so zero-slope endpoints (u=0 or u=1) never jump past
+  // the curved waist of the funnel.
   const yStartDev = Math.floor(currentTopY * canvasDpr)
   const yEndDev = Math.ceil(currentBottomY * canvasDpr)
   if (yStartDev >= yEndDev) return null
 
   const minBandDev = Math.max(1, Math.round(2 * canvasDpr))
+  const maxBandDev = Math.max(minBandDev, Math.round(12 * canvasDpr))
   const topDev = currentTopY * canvasDpr
   const invTotalHeightDev = 1 / Math.max(1, currentHeight * canvasDpr)
   const invDpr = 1 / canvasDpr
@@ -323,8 +370,6 @@ function drawGenieJobFrame(
   const snapH = snapshot.height
   if (snapW <= 0 || snapH <= 0) return null
 
-  // Analytic O(1) band sizing from |dx/dy| = (π/2) * f * |Δx| / H * sin(πu):
-  // eliminates 2px probing loops and per-probe tuple allocations completely.
   const maxDeltaX = Math.max(Math.abs(leftDelta), Math.abs(rightDelta))
   const slopeFactor = Math.PI * 0.5 * funnelProgress * maxDeltaX * invFunnelSpan
 
@@ -338,11 +383,12 @@ function drawGenieJobFrame(
 
   let bandStartDev = yStartDev
   while (bandStartDev < yEndDev) {
-    const sampleY = (bandStartDev + minBandDev * 0.5) * invDpr
+    const probeEndDev = Math.min(bandStartDev + maxBandDev, yEndDev)
+    const sampleY = (bandStartDev + probeEndDev) * 0.5 * invDpr
     const u = clamp01((sampleY - target.centerY) * invFunnelSpan)
     const localSlope = slopeFactor * Math.sin(Math.PI * u)
-    const jumpCss = localSlope > 1e-4 ? COALESCE_TOLERANCE_PX / localSlope : currentHeight
-    const bandHeightDev = Math.max(minBandDev, Math.floor(jumpCss * canvasDpr))
+    const jumpCss = localSlope > 1e-4 ? COALESCE_TOLERANCE_PX / localSlope : 12
+    const bandHeightDev = Math.min(maxBandDev, Math.max(minBandDev, Math.floor(jumpCss * canvasDpr)))
     const bandEndDev = Math.min(bandStartDev + bandHeightDev, yEndDev)
 
     // Midpoint sampling halves the worst-case horizontal approximation error.
@@ -388,22 +434,32 @@ function mergeDirtyRect(a: DirtyRect | null, b: DirtyRect): DirtyRect {
 }
 
 function tickGenieLoop(now: number): void {
-  const canvas = overlayCanvas
-  const ctx = overlayCtx
-  if (!canvas || !ctx || activeJobs.length === 0) {
+  if (activeJobs.length === 0) {
     rafId = null
     releaseOverlayIfIdle()
     return
   }
-  const dpr = Math.min(window.devicePixelRatio || 1, 2)
-  const targetW = Math.round(window.innerWidth * dpr)
-  const targetH = Math.round(window.innerHeight * dpr)
-  if (canvas.width !== targetW || canvas.height !== targetH) {
-    canvas.width = targetW
-    canvas.height = targetH
-    lastDirtyRect = null
+
+  for (const job of activeJobs) {
+    if (!job.target) {
+      job.target = resolveIconTargetRect(job.mode, job.winRect, job.useSettledIconPosition)
+    }
   }
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+
+  const box = computeJobsOverlayBox(activeJobs)
+  const canvas = ensureOverlayCanvas(box)
+  const ctx = overlayCtx
+  const activeBox = overlayBox
+  if (!canvas || !ctx || !activeBox) {
+    rafId = null
+    releaseOverlayIfIdle()
+    return
+  }
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  // Translate canvas space so all drawing stays in viewport CSS coordinates
+  // while the GPU backing texture covers only the active panel+icon bounding box.
+  ctx.setTransform(dpr, 0, 0, dpr, -activeBox.x * dpr, -activeBox.y * dpr)
 
   if (lastDirtyRect) {
     ctx.clearRect(
@@ -413,12 +469,15 @@ function tickGenieLoop(now: number): void {
       lastDirtyRect.h + 8
     )
   } else {
-    ctx.clearRect(0, 0, window.innerWidth, window.innerHeight)
+    ctx.clearRect(activeBox.x, activeBox.y, activeBox.w, activeBox.h)
   }
 
   let nextDirty: DirtyRect | null = null
   const remaining: ActiveGenieJob[] = []
   for (const job of activeJobs) {
+    if (job.startTime < 0) {
+      job.startTime = now
+    }
     const rawProgress = clamp01((now - job.startTime) / job.duration)
     if (job.direction === 'close' && !job.bumped && rawProgress >= SIDE_PANEL_GENIE_BUMP_RATIO) {
       job.bumped = true
@@ -430,7 +489,7 @@ function tickGenieLoop(now: number): void {
       remaining.push(job)
     } else {
       if (job.direction === 'open' && job.panelEl) {
-        job.panelEl.style.opacity = ''
+        job.panelEl.style.visibility = ''
       }
       disposeJobSnapshot(job)
       job.onComplete?.()
@@ -463,12 +522,6 @@ export function playSidePanelGenieAnimation(options: {
     return () => {}
   }
 
-  const canvas = ensureOverlayCanvas()
-  if (!canvas) {
-    options.onComplete?.()
-    return () => {}
-  }
-
   const rect = options.panelEl.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) {
     options.onComplete?.()
@@ -478,7 +531,7 @@ export function playSidePanelGenieAnimation(options: {
   // Cancel any existing genie job for the same panel mode
   activeJobs = activeJobs.filter((job) => {
     if (job.mode !== options.mode) return true
-    if (job.direction === 'open' && job.panelEl) job.panelEl.style.opacity = ''
+    if (job.direction === 'open' && job.panelEl) job.panelEl.style.visibility = ''
     disposeJobSnapshot(job)
     return false
   })
@@ -491,7 +544,9 @@ export function playSidePanelGenieAnimation(options: {
 
   const shouldHide = options.hidePanelDuringAnimation ?? options.direction === 'open'
   if (shouldHide) {
-    options.panelEl.style.opacity = '0'
+    // visibility:hidden skips the GPU backdrop-filter blur pass on the hidden
+    // real DOM card while the Genie overlay animates, unlike opacity:0.
+    options.panelEl.style.visibility = 'hidden'
   }
 
   const jobId = nextJobId++
@@ -512,13 +567,22 @@ export function playSidePanelGenieAnimation(options: {
     target,
     useSettledIconPosition,
     duration: options.direction === 'close' ? SIDE_PANEL_GENIE_CLOSE_MS : SIDE_PANEL_GENIE_OPEN_MS,
-    startTime: performance.now(),
+    startTime: -1,
     bumped: false,
     onBump: options.onBump,
     onComplete: options.onComplete
   }
 
   activeJobs.push(job)
+  const canvas = ensureOverlayCanvas(computeJobsOverlayBox(activeJobs))
+  if (!canvas) {
+    activeJobs = activeJobs.filter((item) => item.id !== jobId)
+    if (shouldHide) options.panelEl.style.visibility = ''
+    disposeJobSnapshot(job)
+    options.onComplete?.()
+    return () => {}
+  }
+
   if (rafId === null) {
     rafId = window.requestAnimationFrame(tickGenieLoop)
   }
@@ -531,7 +595,7 @@ export function playSidePanelGenieAnimation(options: {
       return false
     })
     if (activeJobs.length !== beforeLen && shouldHide) {
-      options.panelEl.style.opacity = ''
+      options.panelEl.style.visibility = ''
     }
     releaseOverlayIfIdle()
   }

@@ -5,8 +5,6 @@ import { PhiIcons } from '../../icons'
 import { useUiLanguage } from '../../lib/i18n'
 import { homeCopy } from './lib/homeCopy'
 
-import type { WrapperCompositionCatalogItem } from '../../../../shared/wrapperCompositionManifestTypes'
-import type { WrapperRun } from '../../../../shared/wrapperTypes'
 import type { ModelOption, Project, SessionSummary, ThinkingLevel } from '../../types'
 import GlowCursor from './components/GlowCursor'
 import { HomeAtmosphericSkyStage } from './components/HomeCelestialBackdrop'
@@ -25,11 +23,7 @@ import { withSessionBackgroundActivity } from '../jobs/lib/sessionBackgroundActi
 import { useSessionStore } from '../../stores/sessionStore'
 import type { HomeProjectSelection } from './hooks/useHomePrompt'
 import { resolveHomePromptModel } from './lib/homePromptModel'
-import {
-  selectHomeRecentWork,
-  type HomeRecentWorkItem,
-  type HomeResourceCounts
-} from './lib/homeOverview'
+import { selectHomeRecentWork, type HomeRecentWorkItem } from './lib/homeOverview'
 
 interface HomeViewProps {
   sessions: SessionSummary[]
@@ -37,12 +31,7 @@ interface HomeViewProps {
   projects: Project[]
   projectSessionRefreshKey?: number
   onFetchProjectSessions: (project: Project) => Promise<SessionSummary[]>
-  /** Optional legacy props retained for test/caller compatibility. */
-  resources?: HomeResourceCounts
-  wrapperRuns?: WrapperRun[]
-  wrapperCatalog?: WrapperCompositionCatalogItem[]
   lastClosedSessionPath: string | null
-  onLoadResources?: () => Promise<void>
   models: ModelOption[]
   selectedModel: ModelOption | null
   thinkingLevel: ThinkingLevel
@@ -163,18 +152,21 @@ const HomePersonaHintBanner = memo(function HomePersonaHintBanner({
   rightInsetPx?: number
   insetTransition?: string
 }): React.JSX.Element {
+  const horizontalShiftPx = (leftInsetPx - rightInsetPx) / 2
   return (
     <Box
       sx={{
         position: 'absolute',
-        left: leftInsetPx,
-        right: rightInsetPx,
+        left: 0,
+        right: 0,
         bottom: { xs: 16, sm: 22 },
         zIndex: 2,
         display: 'flex',
         justifyContent: 'center',
         px: { xs: 2, sm: 3 },
         pointerEvents: 'none',
+        transform: `translate3d(${horizontalShiftPx}px, 0, 0)`,
+        willChange: 'transform',
         transition: insetTransition,
         '@media (prefers-reduced-motion: reduce)': {
           transition: 'none'
@@ -343,23 +335,29 @@ export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.
   const contentLeftInsetPx = props.contentLeftInsetPx ?? 0
   const contentRightInsetPx = props.contentRightInsetPx ?? 0
   const insetTransition = props.insetTransition
+  const horizontalShiftPx = (contentLeftInsetPx - contentRightInsetPx) / 2
+  const totalHorizontalInsetPx = contentLeftInsetPx + contentRightInsetPx
 
   return (
     <Box component="section" aria-labelledby="home-heading" sx={HOME_ROOT_SX}>
       <HomeAtmosphericSkyStage prefersReducedMotion={prefersReducedMotion} />
       <HomeGlowLayer prefersReducedMotion={prefersReducedMotion} />
-      <Box
-        sx={{
-          ...HOME_SCROLL_SX,
-          left: contentLeftInsetPx,
-          right: contentRightInsetPx,
-          transition: insetTransition,
-          '@media (prefers-reduced-motion: reduce)': {
-            transition: 'none'
-          }
-        }}
-      >
-        <Box sx={HOME_COLUMN_SX}>
+      <Box sx={HOME_SCROLL_SX}>
+        <Box
+          sx={{
+            ...HOME_COLUMN_SX,
+            maxWidth:
+              totalHorizontalInsetPx > 0
+                ? `min(${HOME_COLUMN_MAX_WIDTH}px, calc(100% - ${totalHorizontalInsetPx}px))`
+                : HOME_COLUMN_MAX_WIDTH,
+            transform: `translate3d(${horizontalShiftPx}px, 0, 0)`,
+            willChange: 'transform',
+            transition: insetTransition,
+            '@media (prefers-reduced-motion: reduce)': {
+              transition: 'none'
+            }
+          }}
+        >
           <HomeWeatherHeader disabled={props.busy} onAskForecast={handleAskWeatherForecast} />
           <HomePrompt
             projects={props.projects}

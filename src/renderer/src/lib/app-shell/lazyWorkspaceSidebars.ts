@@ -1,7 +1,7 @@
 import { lazy } from 'react'
 
 export const WorkspaceFilesPane = lazy(() =>
-  import('../../components/WorkspaceSidePanel').then((module) => ({
+  import('../../components/WorkspaceFilesPane').then((module) => ({
     default: module.WorkspaceFilesPane
   }))
 )

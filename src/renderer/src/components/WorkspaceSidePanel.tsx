@@ -17,23 +17,13 @@ import {
   type WorkspaceSidePanelColumns,
   type WorkspaceSidePanelMode
 } from '../lib/workspaceSidePanelMode'
-import {
-  SIDE_PANEL_LAYOUT_MS,
-  SIDE_PANEL_MOTION_EASING,
-  useWorkspaceSidePanelFlip
-} from '../lib/app-shell/workspaceSidePanelMotion'
-import type { DirectoryListing } from '../types'
-import type { FileTreeActions } from '../features/file-preview/lib/fileTreeActions'
-import type { FileDownloadState } from '../features/file-preview/lib/filePreviewState'
-import { ResultDownloadStatus } from '../features/file-preview/components/ResultDownloadStatus'
-import { ProjectFileTree } from '../features/file-preview/components/ProjectFileTree'
+import { useWorkspaceSidePanelFlip } from '../lib/app-shell/workspaceSidePanelMotion'
 import { useHasClearableBackgroundJobs } from '../features/jobs/hooks/useBackgroundJobsData'
 import { jobsCopy } from '../features/jobs/lib/jobsCopy'
 import { useMessages } from '../features/messages/hooks/useMessages'
 import { messagesCopy } from '../features/messages/lib/messagesCopy'
 
 const ClearIcon = PhiIcons.action.delete
-const DirectoryTreeIcon = PhiIcons.entity.directoryTree
 
 const SLOT_ACTION_SX = {
   width: workspacePanelActionSize,
@@ -233,77 +223,6 @@ function WorkspaceSidePanelSlotHeader({
   )
 }
 
-export function WorkspaceFilesPane({
-  rootPath,
-  activePath,
-  treeRevision,
-  remoteConnectionUnavailable = false,
-  onOpenFile,
-  onSelectDirectory,
-  onDropLocalPaths,
-  onListDirectory,
-  fileActions,
-  downloadState,
-  onCancelDownload
-}: {
-  rootPath?: string | null
-  activePath?: string | null
-  treeRevision: number
-  remoteConnectionUnavailable?: boolean
-  onOpenFile?: (path: string) => void
-  onSelectDirectory?: (path: string) => void
-  onDropLocalPaths?: (paths: string[], destinationPath: string) => void
-  fileActions?: FileTreeActions
-  downloadState?: FileDownloadState | null
-  onCancelDownload?: () => void
-  onListDirectory?: (path: string) => Promise<DirectoryListing>
-}): React.JSX.Element {
-  useUiLanguage()
-  if (!rootPath || !onOpenFile || !onListDirectory) {
-    return (
-      <Box
-        sx={{
-          flex: 1,
-          minHeight: 0,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          px: 2.5,
-          textAlign: 'center'
-        }}
-      >
-        <Box sx={{ maxWidth: 260 }}>
-          <DirectoryTreeIcon sx={{ fontSize: 28, color: 'text.disabled', mb: 1 }} />
-          <Typography variant="body2" sx={{ fontWeight: 800 }}>
-            {windowUiCopy.noWorkspace}
-          </Typography>
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
-            {windowUiCopy.selectWorkspace}
-          </Typography>
-        </Box>
-      </Box>
-    )
-  }
-
-  return (
-    <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-      <ResultDownloadStatus state={downloadState} onCancel={onCancelDownload} />
-      <ProjectFileTree
-        key={`${rootPath}:${treeRevision}`}
-        rootPath={rootPath}
-        activePath={activePath ?? rootPath}
-        remoteConnectionUnavailable={remoteConnectionUnavailable}
-        onOpenFile={onOpenFile}
-        onSelectDirectory={onSelectDirectory}
-        onDropLocalPaths={onDropLocalPaths}
-        onListDirectory={onListDirectory}
-        fileActions={fileActions}
-        variant="standalone"
-      />
-    </Box>
-  )
-}
-
 interface WorkspaceSidePanelSlotCardProps {
   mode: WorkspaceSidePanelMode
   placement: ReturnType<typeof workspaceSidePanelSlotPlacement>
@@ -466,9 +385,7 @@ function sidePanelContainerSx({
     p: workspacePanelGap,
     pt: isMaximized ? 0 : workspacePanelGap,
     bgcolor: (muiTheme) => (glassShell ? 'transparent' : muiTheme.palette.background.default),
-    transition: isResizing
-      ? 'none'
-      : `width ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}, background-color 220ms ease`,
+    transition: isResizing ? 'none' : 'background-color 220ms ease',
     '@media (prefers-reduced-motion: reduce)': {
       transition: 'none'
     }

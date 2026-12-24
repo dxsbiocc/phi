@@ -9,6 +9,7 @@ import { appCopy } from '../../lib/appCopy'
 import { isAppUpdateDownloadActive, useAppUpdateDownload } from '../../lib/appUpdateStore'
 import { useUiLanguage } from '../../lib/i18n'
 import type { WorkspaceSidePanelMode } from '../../lib/workspaceSidePanelMode'
+import { preloadSidePanelMode } from '../../lib/app-shell/sidePanelPreload'
 import { AppUpdateTopBarIndicator } from './AppUpdateTopBarIndicator'
 import { EnvSetupTopBarIndicator } from './EnvSetupTopBarIndicator'
 
@@ -120,6 +121,8 @@ export function TopRightControls({
             size="small"
             aria-label={appCopy.messages}
             aria-pressed={activePanels.includes('messages')}
+            onPointerEnter={() => preloadSidePanelMode('messages')}
+            onFocus={() => preloadSidePanelMode('messages')}
             onClick={() => onTogglePanel('messages')}
             sx={panelButtonSx(activePanels.includes('messages'))}
           >
@@ -159,6 +162,8 @@ export function TopRightControls({
             size="small"
             aria-label={backgroundJobsLabel}
             aria-pressed={activePanels.includes('jobs')}
+            onPointerEnter={() => preloadSidePanelMode('jobs')}
+            onFocus={() => preloadSidePanelMode('jobs')}
             onClick={() => onTogglePanel('jobs')}
             sx={
               runningBackgroundJobs > 0
@@ -201,6 +206,8 @@ export function TopRightControls({
             size="small"
             aria-label={appCopy.terminal}
             aria-pressed={activePanels.includes('terminal')}
+            onPointerEnter={() => preloadSidePanelMode('terminal')}
+            onFocus={() => preloadSidePanelMode('terminal')}
             onClick={() => onTogglePanel('terminal')}
             sx={panelButtonSx(activePanels.includes('terminal'))}
           >
@@ -216,6 +223,8 @@ export function TopRightControls({
             size="small"
             aria-label={appCopy.browser}
             aria-pressed={activePanels.includes('browser')}
+            onPointerEnter={() => preloadSidePanelMode('browser')}
+            onFocus={() => preloadSidePanelMode('browser')}
             onClick={() => onTogglePanel('browser')}
             sx={panelButtonSx(activePanels.includes('browser'))}
           >

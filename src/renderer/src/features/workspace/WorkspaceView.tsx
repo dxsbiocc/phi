@@ -1,5 +1,5 @@
 import { Box, Typography } from '@mui/material'
-import { lazy, Suspense, type ReactNode } from 'react'
+import { lazy, memo, Suspense, type ReactNode } from 'react'
 
 import { MOTION_EASE_OUT, MOTION_PANEL_LAYOUT_MS } from '../../lib/motionTokens'
 import {
@@ -71,9 +71,7 @@ function resolveTitlebarTransition(transparentOverlay: boolean, bleedTransition?
   if (transparentOverlay && bleedTransition === 'none') return 'none'
   const base = `padding-left ${MOTION_PANEL_LAYOUT_MS}ms ${MOTION_EASE_OUT}`
   if (transparentOverlay && bleedTransition) {
-    const syncedInsets = bleedTransition
-      .replace(/margin-left/g, 'left')
-      .replace(/margin-right/g, 'right')
+    const syncedInsets = bleedTransition.replace(/margin-left/g, 'left')
     return `${base}, ${syncedInsets}`
   }
   return base
@@ -242,7 +240,7 @@ type WorkspaceViewProps = {
   content: WorkspaceViewContent
 }
 
-export function WorkspaceView({
+export const WorkspaceView = memo(function WorkspaceView({
   active,
   hidden = false,
   bleedLeftPx = 0,
@@ -311,4 +309,4 @@ export function WorkspaceView({
       </Box>
     </Box>
   )
-}
+})

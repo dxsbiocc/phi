@@ -55,12 +55,12 @@ function glassPillSx(theme: Theme): Record<string, unknown> {
     borderRadius: 999,
     border: 1,
     borderColor: dark
-      ? alpha(theme.palette.common.white, 0.11)
+      ? alpha(theme.palette.common.white, 0.13)
       : alpha(theme.palette.common.black, 0.08),
     bgcolor: dark
-      ? alpha(theme.palette.background.paper, 0.48)
-      : alpha(theme.palette.background.paper, 0.68),
-    backdropFilter: 'blur(12px)',
+      ? alpha(theme.palette.background.paper, 0.24)
+      : alpha(theme.palette.background.paper, 0.4),
+    backdropFilter: 'blur(20px) saturate(160%)',
     color: 'text.secondary',
     cursor: 'pointer',
     transition:
@@ -69,8 +69,8 @@ function glassPillSx(theme: Theme): Record<string, unknown> {
       color: 'text.primary',
       borderColor: alpha(theme.palette.primary.main, dark ? 0.48 : 0.42),
       bgcolor: dark
-        ? alpha(theme.palette.background.paper, 0.72)
-        : alpha(theme.palette.background.paper, 0.9),
+        ? alpha(theme.palette.background.paper, 0.38)
+        : alpha(theme.palette.background.paper, 0.62),
       transform: 'translateY(-1px)'
     },
     '&:active': { transform: 'translateY(0) scale(0.985)' },

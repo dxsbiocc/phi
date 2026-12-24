@@ -10,7 +10,7 @@ export const MOTION_EASE_EXIT = 'cubic-bezier(0.22, 0.85, 0.32, 1)'
 
 export const MOTION_PANEL_OPEN_MS = 380
 export const MOTION_PANEL_CLOSE_MS = 340
-export const MOTION_PANEL_LAYOUT_MS = 360
+export const MOTION_PANEL_LAYOUT_MS = 320
 export const MOTION_SURFACE_ENTER_MS = 220
 export const MOTION_CONTENT_SETTLE_MS = 180
 export const MOTION_POPOVER_ENTER_MS = 220

@@ -210,8 +210,8 @@ const CAPSULE_BASE_SX: SxProps<Theme> = {
       ? alpha(theme.palette.common.white, 0.12)
       : alpha(theme.palette.common.black, 0.08),
   bgcolor: (theme) =>
-    alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.46 : 0.68),
-  backdropFilter: 'blur(14px) saturate(135%)',
+    alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.24 : 0.4),
+  backdropFilter: 'blur(20px) saturate(160%)',
   color: 'text.secondary',
   cursor: 'default',
   transition: 'border-color 160ms ease, background-color 160ms ease, transform 140ms ease',
@@ -227,7 +227,7 @@ const CAPSULE_CLICKABLE_SX: SxProps<Theme> = {
   '&:hover': {
     borderColor: (theme: Theme) => alpha(theme.palette.primary.main, 0.48),
     bgcolor: (theme: Theme) =>
-      alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.76 : 0.92),
+      alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.38 : 0.62),
     '& .phi-weather-forecast-arrow': {
       opacity: 1,
       transform: 'translate(1px, -1px)',
@@ -261,15 +261,15 @@ const LOCATION_BUTTON_SX: SxProps<Theme> = {
       ? alpha(theme.palette.common.white, 0.12)
       : alpha(theme.palette.common.black, 0.08),
   bgcolor: (theme) =>
-    alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.46 : 0.68),
-  backdropFilter: 'blur(14px) saturate(135%)',
+    alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.24 : 0.4),
+  backdropFilter: 'blur(20px) saturate(160%)',
   color: 'text.secondary',
   cursor: 'pointer',
   transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease',
   '&:hover': {
     borderColor: (theme) => alpha(theme.palette.primary.main, 0.48),
     bgcolor: (theme) =>
-      alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.76 : 0.92),
+      alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.38 : 0.62),
     color: 'primary.main'
   },
   '&:focus-visible': {
