@@ -75,7 +75,11 @@ function matchesFilter(entry: ManagedEnvironmentEntry, filter: InstalledFilter):
   return true
 }
 
-function matchesQuery(entry: ManagedEnvironmentEntry, query: string): boolean {
+function matchesQuery(
+  entry: ManagedEnvironmentEntry,
+  query: string,
+  remoteReadyHosts?: readonly string[]
+): boolean {
   const normalized = query.trim().toLowerCase()
   if (!normalized) return true
   const haystacks = [
@@ -86,6 +90,7 @@ function matchesQuery(entry: ManagedEnvironmentEntry, query: string): boolean {
     entry.pluginId ?? '',
     entry.skillId ?? '',
     entry.mcpId ?? '',
+    ...(remoteReadyHosts ?? []),
     ...entry.consumers.map((item) => item.label || item.name)
   ]
   return haystacks.some((value) => value.toLowerCase().includes(normalized))
@@ -141,6 +146,15 @@ function InstalledRowInfo({
                   ? (event) => {
                       event.stopPropagation()
                       onOpenRemoteSettings()
+                    }
+                  : undefined
+              }
+              onKeyDown={
+                onOpenRemoteSettings
+                  ? (event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.stopPropagation()
+                      }
                     }
                   : undefined
               }
@@ -564,8 +578,13 @@ export function InstalledEnvironmentsSection({
     [installed]
   )
   const filtered = useMemo(
-    () => listItems.filter((entry) => matchesFilter(entry, filter) && matchesQuery(entry, query)),
-    [listItems, filter, query]
+    () =>
+      listItems.filter(
+        (entry) =>
+          matchesFilter(entry, filter) &&
+          matchesQuery(entry, query, remoteReadyHostsByRef?.[entry.ref])
+      ),
+    [listItems, filter, query, remoteReadyHostsByRef]
   )
 
   return (

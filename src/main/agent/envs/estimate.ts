@@ -101,15 +101,16 @@ function cacheProgress(
   return { cachedPackages, cachedBytes: Math.round(cachedBytes) }
 }
 
-function parseEntries(lockText: string): {
+function buildEntriesFromLock(
+  lockText: string,
+  parsedEntries: ReadonlyArray<{ url: string }>
+): {
   entries: ParsedPackageEntry[]
   downloadBytes: number | undefined
   share: number | undefined
 } {
-  const parsed = parseExplicitLock(lockText)
-  if (!parsed.ok) throw new Error(parsed.errors.join('\n'))
   const downloadBytes = parseLockDownloadBytes(lockText)
-  const entries: ParsedPackageEntry[] = parsed.entries.map((entry) => {
+  const entries: ParsedPackageEntry[] = parsedEntries.map((entry) => {
     const filename = packageArchiveName(entry.url)
     return { filename, extractDir: packageExtractDir(filename) }
   })
@@ -118,9 +119,23 @@ function parseEntries(lockText: string): {
   return { entries, downloadBytes, share }
 }
 
-/** An extracted package with no archive counts as its share of the total download size. */
-export function estimateBuild(root: string, lockText: string, runtime?: 'wsl2'): BuildEstimate {
-  const { entries, downloadBytes, share } = parseEntries(lockText)
+function parseEntries(lockText: string): {
+  entries: ParsedPackageEntry[]
+  downloadBytes: number | undefined
+  share: number | undefined
+} {
+  const parsed = parseExplicitLock(lockText)
+  if (!parsed.ok) throw new Error(parsed.errors.join('\n'))
+  return buildEntriesFromLock(lockText, parsed.entries)
+}
+
+function estimateFromParsed(
+  root: string,
+  lockText: string,
+  parsedEntries: ReadonlyArray<{ url: string }>,
+  runtime?: 'wsl2'
+): BuildEstimate {
+  const { entries, downloadBytes, share } = buildEntriesFromLock(lockText, parsedEntries)
   const packages = entries.length
   // The WSL cache belongs to the guest. Avoid synchronous scans over its network share.
   const { cachedPackages, cachedBytes } =
@@ -135,14 +150,73 @@ export function estimateBuild(root: string, lockText: string, runtime?: 'wsl2'):
   return estimate
 }
 
+/** An extracted package with no archive counts as its share of the total download size. */
+export function estimateBuild(root: string, lockText: string, runtime?: 'wsl2'): BuildEstimate {
+  const parsed = parseExplicitLock(lockText)
+  if (!parsed.ok) throw new Error(parsed.errors.join('\n'))
+  return estimateFromParsed(root, lockText, parsed.entries, runtime)
+}
+
+function countUvLockPackages(text: string): number {
+  let packages = 0
+  let virtualRoots = 0
+  let pos = 0
+  const len = text.length
+  while (pos < len) {
+    let end = text.indexOf('\n', pos)
+    if (end === -1) end = len
+    const lineEnd = end > pos && text.charCodeAt(end - 1) === 13 ? end - 1 : end
+    const line = text.slice(pos, lineEnd).trim()
+    if (line === '[[package]]') {
+      packages += 1
+    } else if (
+      line.startsWith('source') &&
+      /^\s*source\s*=\s*\{\s*(?:virtual|editable)\s*=/.test(line)
+    ) {
+      virtualRoots += 1
+    }
+    pos = end + 1
+  }
+  return packages > 0 ? Math.max(0, packages - virtualRoots) : 0
+}
+
+function countRYamlPackages(text: string): number {
+  let inPackages = false
+  let packagesIndent = -1
+  let count = 0
+  let pos = 0
+  const len = text.length
+  while (pos < len) {
+    let end = text.indexOf('\n', pos)
+    if (end === -1) end = len
+    const lineEnd = end > pos && text.charCodeAt(end - 1) === 13 ? end - 1 : end
+    const raw = text.slice(pos, lineEnd)
+    const trimmed = raw.trim()
+    pos = end + 1
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const indent = raw.length - raw.trimStart().length
+    if (!inPackages) {
+      if (trimmed === 'packages:' || trimmed.startsWith('packages:')) {
+        inPackages = true
+        packagesIndent = indent
+      }
+      continue
+    }
+    if (indent <= packagesIndent && !trimmed.startsWith('-')) {
+      inPackages = false
+      continue
+    }
+    if (trimmed.startsWith('- ')) count += 1
+  }
+  return count
+}
+
 function countModernLockPackages(lockText: string): number {
   const trimmed = lockText.trim()
   if (!trimmed) return 0
-  // uv.lock TOML: each locked distribution starts with a `[[package]]` table header.
-  const uvMatches = trimmed.match(/^\[\[package\]\]\s*$/gm)
-  if (uvMatches && uvMatches.length > 0) {
-    const virtualRoots = trimmed.match(/^\s*source\s*=\s*\{\s*virtual\s*=/gm)?.length ?? 0
-    return Math.max(0, uvMatches.length - virtualRoots)
+  // uv.lock TOML: single-pass scan without regex array allocations.
+  if (trimmed.includes('[[package]]')) {
+    return countUvLockPackages(trimmed)
   }
   // r.lock.json (renv/JSON lock): count array or map of packages.
   if (trimmed.startsWith('{')) {
@@ -161,8 +235,10 @@ function countModernLockPackages(lockText: string): number {
     } catch {
       // Ignore malformed JSON and fall through to 0.
     }
+    return 0
   }
-  return 0
+  // r.yaml / declarative YAML package list fallback.
+  return countRYamlPackages(trimmed)
 }
 
 /**
@@ -174,7 +250,7 @@ export function tryEstimateBuild(root: string, lockText: string, runtime?: 'wsl2
   if (!parsed.ok) {
     return { packages: countModernLockPackages(lockText), cachedPackages: 0 }
   }
-  return estimateBuild(root, lockText, runtime)
+  return estimateFromParsed(root, lockText, parsed.entries, runtime)
 }
 
 /**

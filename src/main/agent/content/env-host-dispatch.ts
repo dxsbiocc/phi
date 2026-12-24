@@ -68,6 +68,31 @@ export function dispatchEnvironmentStorageConfigure(
   })
 }
 
+function normalizeRemoteBuildParams(params: unknown, agentDir: string): unknown {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return params
+  const record = params as Record<string, unknown>
+  const rawRef = typeof record.ref === 'string' ? record.ref.trim() : ''
+  if (!rawRef) return params
+  const explicitPluginId =
+    typeof record.pluginId === 'string' && record.pluginId.trim()
+      ? record.pluginId.trim()
+      : undefined
+  let normalized: { ref: string; pluginId?: string }
+  try {
+    normalized = normalizePluginEnvironmentRef(rawRef, explicitPluginId)
+  } catch {
+    // Pass original params so buildRemote surfaces the validation error in EnvBuildRpcResult shape.
+    return params
+  }
+  const resolvedPluginId = normalized.pluginId ?? inferPluginOwner(normalized.ref, agentDir)
+  if (normalized.ref === rawRef && resolvedPluginId === explicitPluginId) return params
+  return {
+    ...record,
+    ref: normalized.ref,
+    ...(resolvedPluginId ? { pluginId: resolvedPluginId } : {})
+  }
+}
+
 export async function dispatchEnvironmentBuild(
   params: unknown,
   deps: {
@@ -81,40 +106,7 @@ export async function dispatchEnvironmentBuild(
 ): Promise<unknown> {
   if (deps.ownsRemote(params)) {
     try {
-      const record =
-        params && typeof params === 'object' && !Array.isArray(params)
-          ? (params as Record<string, unknown>)
-          : undefined
-      const rawRef = typeof record?.ref === 'string' ? record.ref.trim() : ''
-      const explicitPluginId =
-        typeof record?.pluginId === 'string' && record.pluginId.trim()
-          ? record.pluginId.trim()
-          : undefined
-      let normalized: { ref: string; pluginId?: string } = {
-        ref: rawRef,
-        ...(explicitPluginId ? { pluginId: explicitPluginId } : {})
-      }
-      if (rawRef) {
-        try {
-          normalized = normalizePluginEnvironmentRef(rawRef, explicitPluginId)
-        } catch {
-          // Let buildRemote surface the validation error in its standard EnvBuildRpcResult shape.
-        }
-      }
-      const inferredPluginId =
-        !normalized.pluginId && normalized.ref
-          ? inferPluginOwner(normalized.ref, deps.agentDir)
-          : undefined
-      const resolvedPluginId = normalized.pluginId ?? inferredPluginId
-      const buildParams =
-        record && (normalized.ref !== rawRef || resolvedPluginId !== explicitPluginId)
-          ? {
-              ...record,
-              ref: normalized.ref,
-              ...(resolvedPluginId ? { pluginId: resolvedPluginId } : {})
-            }
-          : params
-      return await deps.buildRemote(buildParams)
+      return await deps.buildRemote(normalizeRemoteBuildParams(params, deps.agentDir))
     } finally {
       clearRemoteDiagnoseCache()
     }

@@ -36,13 +36,14 @@ import { ManagedEnvironmentDetail } from './components/ManagedEnvironmentDetail'
 import {
   buildEnvironmentSections,
   formatEnvironmentSize,
-  indexRemoteReadyHostsByRef,
-  managedEnvironmentHostResources,
-  type RemoteHostEnvironmentSummaryInput
+  managedEnvironmentHostResources
 } from './lib/environmentPanel'
 import {
   readManagedEnvironmentCache,
-  refreshManagedEnvironmentCache
+  readRemoteReadyHostsCache,
+  refreshManagedEnvironmentCache,
+  refreshRemoteReadyHostsCache,
+  type RemoteReadyHostsSummary
 } from './lib/managedEnvironmentApi'
 
 type PendingAction =
@@ -180,14 +181,16 @@ export function EnvironmentSettingsPanel({
       : undefined
   )
   const cachedManaged = readManagedEnvironmentCache(projectCwd)
+  const cachedRemote = readRemoteReadyHostsCache(activeRemoteHostId)
   const requestRef = useRef(0)
   const [managed, setManaged] = useState<ManagedEnvironmentEntry[]>(() => [
     ...(cachedManaged ?? [])
   ])
   const [managedLoading, setManagedLoading] = useState(() => !cachedManaged)
   const [managedError, setManagedError] = useState<(() => string) | null>(null)
-  const [remoteReadyHostsByRef, setRemoteReadyHostsByRef] = useState<Record<string, string[]>>({})
-  const [remoteHostCount, setRemoteHostCount] = useState(0)
+  const [remoteSummary, setRemoteSummary] = useState<RemoteReadyHostsSummary>(
+    () => cachedRemote ?? { hostCount: 0, byRef: {} }
+  )
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
   const [actionWorking, setActionWorking] = useState(false)
   const [busyEnvId, setBusyEnvId] = useState<string | null>(null)
@@ -260,8 +263,8 @@ export function EnvironmentSettingsPanel({
     }
   }, [loadManaged, projectCwd])
 
-  // Non-blocking background probe of configured SSH hosts so plugin environments built
-  // remotely surface a clear "Remote ready" badge alongside their local status.
+  // Non-blocking background probe of configured SSH hosts (TTL-cached & deduplicated) so
+  // plugin environments built remotely surface a clear "Remote ready" badge alongside local status.
   useEffect(() => {
     if (
       typeof window.api.listRemoteHosts !== 'function' ||
@@ -270,41 +273,19 @@ export function EnvironmentSettingsPanel({
       return
     }
     let cancelled = false
-    void (async () => {
-      try {
-        const hosts = await window.api.listRemoteHosts()
-        if (cancelled) return
-        setRemoteHostCount(hosts.length)
-        if (hosts.length === 0) {
-          setRemoteReadyHostsByRef({})
-          return
-        }
-        const prioritized = [...hosts]
-          .sort((a, b) => {
-            if (a.id === activeRemoteHostId) return -1
-            if (b.id === activeRemoteHostId) return 1
-            return 0
-          })
-          .slice(0, 3)
-        const settled = await Promise.allSettled(
-          prioritized.map(async (host): Promise<RemoteHostEnvironmentSummaryInput> => {
-            const remoteSnapshot = await window.api.listRemoteManagedEnvironments(host.id)
-            return {
-              hostLabel: host.label || host.hostAlias || host.id,
-              environments: remoteSnapshot.environments
-            }
-          })
-        )
-        if (cancelled) return
-        const readySnapshots: RemoteHostEnvironmentSummaryInput[] = []
-        for (const outcome of settled) {
-          if (outcome.status === 'fulfilled') readySnapshots.push(outcome.value)
-        }
-        setRemoteReadyHostsByRef(indexRemoteReadyHostsByRef(readySnapshots))
-      } catch {
+    void refreshRemoteReadyHostsCache(
+      {
+        listRemoteHosts: window.api.listRemoteHosts,
+        listRemoteManagedEnvironments: window.api.listRemoteManagedEnvironments
+      },
+      { activeRemoteHostId }
+    )
+      .then((summary) => {
+        if (!cancelled) setRemoteSummary(summary)
+      })
+      .catch(() => {
         // Remote host discovery is best-effort and must never disrupt local environment management.
-      }
-    })()
+      })
     return () => {
       cancelled = true
     }
@@ -574,8 +555,8 @@ export function EnvironmentSettingsPanel({
         checkingEnvId={checkingEnvId}
         trimmingCache={trimmingCache}
         checkResults={checkResults}
-        remoteReadyHostsByRef={remoteReadyHostsByRef}
-        remoteHostCount={remoteHostCount}
+        remoteReadyHostsByRef={remoteSummary.byRef}
+        remoteHostCount={remoteSummary.hostCount}
         onOpenRemoteSettings={onOpenRemoteSettings}
         onBuild={(environment) => setPendingAction({ kind: 'build', environment })}
         onCheck={(environment) => void checkEnvironment(environment)}

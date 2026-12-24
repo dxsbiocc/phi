@@ -24,16 +24,44 @@ export interface EnvironmentRecord extends RemoteEnvironmentHandle {
   pythonVersion?: string
 }
 
+const REMOTE_R_PACKAGE_PATTERN = /^(?:r-base\b|r-|bioconductor-)/i
+const REMOTE_PYTHON_PACKAGE_PATTERN = /^python(?:$|[=<>!~\s])/i
+
 export function inferRemoteRuntimeKind(record: EnvironmentRecord): EnvSetupRuntimeKind {
   if (record.backend === 'uv') return 'python'
   if (
     record.rSpec ||
     record.sourcePackages?.some((pkg) => pkg.language === 'r') ||
-    record.packages.some((pkg) => /^(?:r-base\b|r-|bioconductor-)/i.test(pkg))
+    record.packages.some((pkg) => REMOTE_R_PACKAGE_PATTERN.test(pkg))
   ) {
     return 'r'
   }
   return 'python'
+}
+
+/**
+ * Computes the actionable Python interpreter path for a remote managed environment,
+ * returning `undefined` for R-only environments so `env_build` never reports a
+ * non-existent `<prefix>/bin/python` path.
+ */
+export function resolveRemoteEnvPythonPath(input: {
+  ref: string
+  prefix?: string
+  backend: 'uv' | 'conda'
+  packages?: readonly string[]
+}): string | undefined {
+  if (!input.prefix) return undefined
+  if (input.backend === 'uv') {
+    return posix.join(input.prefix, 'venv', 'bin', 'python')
+  }
+  const pkgs = input.packages ?? []
+  const hasPython = pkgs.some((pkg) => REMOTE_PYTHON_PACKAGE_PATTERN.test(pkg.trim()))
+  const isROnly =
+    !hasPython &&
+    (/^phi:r@\d+$/i.test(input.ref) ||
+      pkgs.some((pkg) => REMOTE_R_PACKAGE_PATTERN.test(pkg.trim())))
+  if (isROnly) return undefined
+  return posix.join(input.prefix, 'bin', 'python')
 }
 
 export function handleFromRecord(

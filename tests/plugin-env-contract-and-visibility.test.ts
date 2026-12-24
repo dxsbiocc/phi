@@ -7,12 +7,18 @@ import { createTheme, ThemeProvider } from '@mui/material'
 import {
   buildEnvBuildTool,
   formatEnvBuildReadyMessage,
-  normalizePluginEnvironmentRef
+  normalizePluginEnvironmentRef,
+  resolveLocalEnvPythonPath
 } from '../src/main/agent/content/env-build-tool'
 import { dispatchEnvironmentBuild } from '../src/main/agent/content/env-host-dispatch'
 import { tryEstimateBuild } from '../src/main/agent/envs/estimate'
+import { resolveRemoteEnvPythonPath } from '../src/main/agent/remote-runtime/environment-record'
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 import { indexRemoteReadyHostsByRef } from '../src/renderer/src/features/environment/lib/environmentPanel'
+import {
+  clearRemoteReadyHostsCache,
+  refreshRemoteReadyHostsCache
+} from '../src/renderer/src/features/environment/lib/managedEnvironmentApi'
 import { InstalledEnvironmentsSection } from '../src/renderer/src/features/environment/components/InstalledEnvironmentsSection'
 import type { ManagedEnvironmentEntry } from '../src/shared/environmentTypes'
 
@@ -204,4 +210,140 @@ test('indexRemoteReadyHostsByRef and InstalledEnvironmentsSection surface remote
   assert.match(html, /远程已就绪 · GPU/)
   assert.match(html, /管理远程环境/)
   assert.match(html, /142 个包/)
+})
+
+test('resolveRemoteEnvPythonPath omits pythonPath for R-only environments and handles uv/conda', () => {
+  assert.equal(
+    resolveRemoteEnvPythonPath({
+      ref: 'plugin:spatial-transcriptomics',
+      prefix: '/home/dev/.phi/runtime/envs/abc',
+      backend: 'uv'
+    }),
+    '/home/dev/.phi/runtime/envs/abc/venv/bin/python'
+  )
+  assert.equal(
+    resolveRemoteEnvPythonPath({
+      ref: 'phi:r@1',
+      prefix: '/home/dev/.phi/runtime/envs/r1',
+      backend: 'conda',
+      packages: ['r-base=4.3.3', 'r-ggplot2']
+    }),
+    undefined
+  )
+  assert.equal(
+    resolveRemoteEnvPythonPath({
+      ref: 'plugin:bulk-rna-seq',
+      prefix: '/home/dev/.phi/runtime/envs/r2',
+      backend: 'conda',
+      packages: ['bioconductor-deseq2']
+    }),
+    undefined
+  )
+  assert.equal(
+    resolveRemoteEnvPythonPath({
+      ref: 'plugin:mixed',
+      prefix: '/home/dev/.phi/runtime/envs/mix',
+      backend: 'conda',
+      packages: ['r-base=4.3.3', 'python=3.11']
+    }),
+    '/home/dev/.phi/runtime/envs/mix/bin/python'
+  )
+})
+
+test('resolveLocalEnvPythonPath uses POSIX paths for WSL2 even on Windows host', () => {
+  assert.equal(
+    resolveLocalEnvPythonPath('/home/user/.phi/runtime/envs/env1', 'uv', 'wsl2', 'win32'),
+    '/home/user/.phi/runtime/envs/env1/venv/bin/python'
+  )
+  assert.equal(
+    resolveLocalEnvPythonPath('/home/user/.phi/runtime/envs/env2', 'conda', 'wsl2', 'win32'),
+    '/home/user/.phi/runtime/envs/env2/bin/python'
+  )
+  assert.equal(
+    resolveLocalEnvPythonPath('/home/user/.phi/runtime/envs/env3', 'r-yaml', 'wsl2', 'win32'),
+    undefined
+  )
+})
+
+test('tryEstimateBuild supports CRLF uv.lock and r.yaml package lists', () => {
+  const crlfUvLock = [
+    'version = 1',
+    '[[package]]',
+    'name = "root"',
+    'source = { editable = "." }',
+    '[[package]]',
+    'name = "numpy"',
+    'source = { registry = "https://pypi.org/simple" }'
+  ].join('\r\n')
+  assert.deepEqual(tryEstimateBuild('/tmp/unused', crlfUvLock), {
+    packages: 1,
+    cachedPackages: 0
+  })
+
+  const rYaml = [
+    'r_version: "4.4.1"',
+    'packages:',
+    '  - ggplot2',
+    '  - dplyr',
+    '  - Seurat',
+    'notes: "ok"'
+  ].join('\n')
+  assert.deepEqual(tryEstimateBuild('/tmp/unused', rYaml), {
+    packages: 3,
+    cachedPackages: 0
+  })
+})
+
+test('refreshRemoteReadyHostsCache caches within TTL and deduplicates concurrent probes', async () => {
+  clearRemoteReadyHostsCache()
+  let hostListCalls = 0
+  let envListCalls = 0
+  let now = 10_000
+
+  const api = {
+    listRemoteHosts: async () => {
+      hostListCalls += 1
+      return [{ id: 'gpu-1', label: 'GPU' }]
+    },
+    listRemoteManagedEnvironments: async () => {
+      envListCalls += 1
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      return {
+        environments: [
+          {
+            ref: 'project:remote-1',
+            baseRef: 'plugin:spatial-transcriptomics',
+            state: 'ready' as const,
+            aliases: ['plugin:spatial-transcriptomics']
+          }
+        ]
+      }
+    }
+  }
+
+  const [first, second] = await Promise.all([
+    refreshRemoteReadyHostsCache(api, { activeRemoteHostId: 'gpu-1', now: () => now }),
+    refreshRemoteReadyHostsCache(api, { activeRemoteHostId: 'gpu-1', now: () => now })
+  ])
+  assert.equal(hostListCalls, 1)
+  assert.equal(envListCalls, 1)
+  assert.deepEqual(first.byRef['plugin:spatial-transcriptomics'], ['GPU'])
+  assert.deepEqual(second, first)
+
+  // Within 60s TTL: zero SSH calls.
+  now += 30_000
+  const cached = await refreshRemoteReadyHostsCache(api, {
+    activeRemoteHostId: 'gpu-1',
+    now: () => now
+  })
+  assert.equal(hostListCalls, 1)
+  assert.equal(envListCalls, 1)
+  assert.equal(cached.hostCount, 1)
+
+  // After TTL expiry: refreshes once.
+  now += 40_000
+  await refreshRemoteReadyHostsCache(api, { activeRemoteHostId: 'gpu-1', now: () => now })
+  assert.equal(hostListCalls, 2)
+  assert.equal(envListCalls, 2)
+  clearRemoteReadyHostsCache()
 })

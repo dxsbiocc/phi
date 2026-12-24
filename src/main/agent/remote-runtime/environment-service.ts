@@ -42,6 +42,7 @@ import {
   recordDigest,
   requireRecord,
   requireText,
+  resolveRemoteEnvPythonPath,
   safeId,
   sameEnvironmentMetadata,
   storedRecordAsBase,
@@ -424,14 +425,9 @@ export class RemoteEnvironmentService {
           message: result.message
         }
       }
-      const { envId, prefix, backend: handleBackend } = result.handle
+      const { envId, prefix, backend: handleBackend, packages } = result.handle
       const backend: 'uv' | 'conda' = handleBackend === 'uv' ? 'uv' : 'conda'
-      const pythonPath =
-        prefix && backend === 'uv'
-          ? posix.join(prefix, 'venv', 'bin', 'python')
-          : prefix
-            ? posix.join(prefix, 'bin', 'python')
-            : undefined
+      const pythonPath = resolveRemoteEnvPythonPath({ ref, prefix, backend, packages })
       return {
         status: 'ready',
         ref,
