@@ -107,8 +107,20 @@ export function classifyBindingEcosystem(
   ref: string | undefined,
   variables: Readonly<Record<string, string>>
 ): 'python' | 'r' {
+  const explicit = variables.PHI_ENV_RUNTIME?.trim().toLowerCase()
+  if (explicit === 'r') return 'r'
+  if (explicit === 'python') return 'python'
   if (ref && R_REF_RE.test(ref)) return 'r'
   if (variables.R_HOME) return 'r'
+  if (variables.VIRTUAL_ENV) return 'python'
+  const prefix = variables.CONDA_PREFIX?.trim()
+  if (prefix) {
+    const hasR =
+      isRegularFile(join(prefix, 'bin', 'Rscript')) || isRegularFile(join(prefix, 'bin', 'R'))
+    const hasPy =
+      isRegularFile(join(prefix, 'bin', 'python3')) || isRegularFile(join(prefix, 'bin', 'python'))
+    if (hasR && !hasPy) return 'r'
+  }
   return 'python'
 }
 

@@ -28,7 +28,9 @@ export interface EnvironmentRecord extends RemoteEnvironmentHandle {
 const REMOTE_R_PACKAGE_PATTERN = /^(?:r-base\b|r-|bioconductor-)/i
 const REMOTE_PYTHON_PACKAGE_PATTERN = /^python(?:$|[=<>!~\s])/i
 
-export function inferRemoteRuntimeKind(record: EnvironmentRecord): EnvSetupRuntimeKind {
+export function inferRemoteRuntimeKind(
+  record: Pick<EnvironmentRecord, 'backend' | 'packages' | 'rSpec' | 'sourcePackages'>
+): EnvSetupRuntimeKind {
   if (record.backend === 'uv') return 'python'
   if (
     record.rSpec ||
@@ -81,6 +83,7 @@ export function handleFromRecord(
 }
 
 export function bindSessionPayload(handle: RemoteEnvironmentHandle): Record<string, unknown> {
+  const runtimeKind = inferRemoteRuntimeKind(handle)
   return {
     ref: handle.ref,
     envId: handle.envId,
@@ -88,7 +91,7 @@ export function bindSessionPayload(handle: RemoteEnvironmentHandle): Record<stri
     prefix: handle.prefix,
     packages: [...handle.packages],
     channels: [...handle.channels],
-    variables: remoteEnvironmentVariables(handle.prefix, handle.backend)
+    variables: remoteEnvironmentVariables(handle.prefix, handle.backend, runtimeKind)
   }
 }
 
@@ -360,7 +363,8 @@ export function parsedRecord(value: string): EnvironmentRecord | undefined {
 
 export function remoteEnvironmentVariables(
   prefix: string,
-  backend?: RemoteEnvironmentBackend
+  backend?: RemoteEnvironmentBackend,
+  runtimeKind?: EnvSetupRuntimeKind
 ): Record<string, string> {
   if (backend === 'uv') {
     const venvDir = posix.join(prefix, 'venv')
@@ -368,13 +372,18 @@ export function remoteEnvironmentVariables(
       PATH: `${posix.join(venvDir, 'bin')}:/usr/bin:/bin`,
       VIRTUAL_ENV: venvDir,
       PHI_ENV_PREFIX: prefix,
+      PHI_ENV_RUNTIME: 'python',
       PYTHONUTF8: '1',
       PYTHONIOENCODING: 'utf-8',
       PYTHONNOUSERSITE: '1',
       PYTHONDONTWRITEBYTECODE: '1'
     }
   }
-  return { PATH: `${posix.join(prefix, 'bin')}:/usr/bin:/bin`, CONDA_PREFIX: prefix }
+  return {
+    PATH: `${posix.join(prefix, 'bin')}:/usr/bin:/bin`,
+    CONDA_PREFIX: prefix,
+    ...(runtimeKind ? { PHI_ENV_RUNTIME: runtimeKind } : {})
+  }
 }
 
 export function notReady(ref: string): { ref: string; envId: string; message: string } {

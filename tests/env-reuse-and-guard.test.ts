@@ -26,10 +26,15 @@ import {
 import { RemoteEnvironmentService } from '../src/main/agent/remote-runtime/environment-service'
 import { buildRemoteRSpecInstallScript } from '../src/main/agent/remote-runtime/r-yaml-environment'
 import {
+  bindSessionPayload,
   environmentDigest,
   uvEnvironmentDigest,
   type EnvironmentRecord
 } from '../src/main/agent/remote-runtime/environment-record'
+import {
+  classifyBindingEcosystem,
+  deriveManagedEnvExtensionFromBinding
+} from '../src/main/agent/engine/phi-extension/lib/eval-env-guard'
 import {
   isCompatibleSupersetRecord,
   selectBestSupersetRecord
@@ -866,4 +871,66 @@ test('Phase 5: Tier-2 superset reuse matches unpinned R/Bioconductor specs again
     makeTarget(['r-base', 'bioconductor-deseq2'])
   )
   assert.equal(chosen?.envId, leanCondaId)
+})
+
+test('remote R bindSessionPayload and opaque conda R prefixes classify as r ecosystem for Rscript shim binding', () => {
+  const rPayload = bindSessionPayload({
+    ref: 'project:remote-4558d2cbb0725019',
+    envId: '4558d2cbb0725019685fd81ab5c8370c6c8465636c71f4c8c0caf31d9f8c7881',
+    name: 'remote-4558d2cbb0725019',
+    prefix: '/srv/phi/envs/4558d2cb',
+    packages: ['r-base=4.4.1', 'r-wgcna'],
+    channels: ['conda-forge', 'bioconda']
+  })
+  const rVars = rPayload.variables as Record<string, string>
+  assert.equal(rVars.PHI_ENV_RUNTIME, 'r')
+  const rExt = deriveManagedEnvExtensionFromBinding({
+    ref: rPayload.ref as string,
+    variables: rVars
+  })
+  assert.equal(rExt?.ecosystem, 'r')
+  assert.equal(rExt?.prefix, '/srv/phi/envs/4558d2cb')
+
+  const pluginRPayload = bindSessionPayload({
+    ref: 'plugin:bulk-rna-seq',
+    envId: 'a'.repeat(64),
+    name: 'bulk-rna-seq',
+    prefix: '/srv/phi/envs/aaaa',
+    packages: ['r-base=4.4.1', 'c-compiler'],
+    channels: ['conda-forge', 'bioconda']
+  })
+  assert.equal(
+    classifyBindingEcosystem(
+      pluginRPayload.ref as string,
+      pluginRPayload.variables as Record<string, string>
+    ),
+    'r'
+  )
+
+  const pyPayload = bindSessionPayload({
+    backend: 'uv',
+    ref: 'project:remote-0a784d2c7dd400bb',
+    envId: '0a784d2c7dd400bbcc504b792959420fb199f7117cbc35d2756720a29c8b810b',
+    name: 'remote-0a784d2c7dd400bb',
+    prefix: '/srv/phi/envs/0a784d2c',
+    packages: ['scanpy'],
+    channels: ['pypi']
+  })
+  assert.equal(
+    classifyBindingEcosystem(
+      pyPayload.ref as string,
+      pyPayload.variables as Record<string, string>
+    ),
+    'python'
+  )
+
+  // Fallback on-disk binary probe for legacy opaque R conda prefix without PHI_ENV_RUNTIME
+  const root = mkdtempSync(join(tmpdir(), 'phi-r-bind-probe-'))
+  try {
+    mkdirSync(join(root, 'bin'), { recursive: true })
+    writeFileSync(join(root, 'bin', 'Rscript'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    assert.equal(classifyBindingEcosystem('project:remote-legacy1234', { CONDA_PREFIX: root }), 'r')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

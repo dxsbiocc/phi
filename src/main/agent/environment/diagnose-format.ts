@@ -258,7 +258,7 @@ function formatRemoteReuseBindingHint(
   const best = candidates[0]
   if (!best) return undefined
   const specList = best.specs.map((spec) => `"${spec}"`).join(', ')
-  return `复用绑定提示：请勿硬编码上述绝对路径；直接调用 env_request(environment="${best.baseRef}", packages=[${specList}])，Phi 会自动复用上述兼容超集并绑定到当前项目（零重建、零重下载，并启用项目内 phi-r / phi-python shim）。`
+  return `复用绑定提示：请勿硬编码上述绝对路径；直接调用 env_request(environment="${best.baseRef}", packages=[${specList}])，Phi 会自动复用上述兼容超集并绑定到当前项目（零重建、零重下载，并自动通过 Rscript / python3 shim 生效）。`
 }
 
 function formatRemoteManagedEnvEntryLine(
