@@ -17,8 +17,10 @@ import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 import { indexRemoteReadyHostsByRef } from '../src/renderer/src/features/environment/lib/environmentPanel'
 import {
   clearRemoteReadyHostsCache,
-  refreshRemoteReadyHostsCache
-} from '../src/renderer/src/features/environment/lib/managedEnvironmentApi'
+  invalidateRemoteHostEnvironmentCache,
+  refreshRemoteReadyHostsCache,
+  updateRemoteHostEnvironmentCache
+} from '../src/renderer/src/lib/remoteEnvironmentCache'
 import { InstalledEnvironmentsSection } from '../src/renderer/src/features/environment/components/InstalledEnvironmentsSection'
 import type { ManagedEnvironmentEntry } from '../src/shared/environmentTypes'
 
@@ -265,7 +267,7 @@ test('resolveLocalEnvPythonPath uses POSIX paths for WSL2 even on Windows host',
   )
 })
 
-test('tryEstimateBuild supports CRLF uv.lock and r.yaml package lists', () => {
+test('tryEstimateBuild supports CRLF uv.lock (ignoring subtables) and nested/inline r.yaml', () => {
   const crlfUvLock = [
     'version = 1',
     '[[package]]',
@@ -273,28 +275,41 @@ test('tryEstimateBuild supports CRLF uv.lock and r.yaml package lists', () => {
     'source = { editable = "." }',
     '[[package]]',
     'name = "numpy"',
-    'source = { registry = "https://pypi.org/simple" }'
+    'source = { registry = "https://pypi.org/simple" }',
+    '[package.metadata]',
+    'source = { editable = "nested-metadata" }'
   ].join('\r\n')
   assert.deepEqual(tryEstimateBuild('/tmp/unused', crlfUvLock), {
     packages: 1,
     cachedPackages: 0
   })
 
-  const rYaml = [
+  const nestedRYaml = [
     'r_version: "4.4.1"',
     'packages:',
-    '  - ggplot2',
-    '  - dplyr',
-    '  - Seurat',
+    '  - name: ggplot2',
+    '    deps:',
+    '      - rlang',
+    '      - cli',
+    '  - name: dplyr',
     'notes: "ok"'
   ].join('\n')
-  assert.deepEqual(tryEstimateBuild('/tmp/unused', rYaml), {
+  assert.deepEqual(tryEstimateBuild('/tmp/unused', nestedRYaml), {
+    packages: 2,
+    cachedPackages: 0
+  })
+
+  assert.deepEqual(tryEstimateBuild('/tmp/unused', 'packages: [ggplot2, dplyr, Seurat]\n'), {
     packages: 3,
+    cachedPackages: 0
+  })
+  assert.deepEqual(tryEstimateBuild('/tmp/unused', 'packages: []\n'), {
+    packages: 0,
     cachedPackages: 0
   })
 })
 
-test('refreshRemoteReadyHostsCache caches within TTL and deduplicates concurrent probes', async () => {
+test('refreshRemoteReadyHostsCache uses per-host TTL caching, skips negative caching, and prevents stale overwrites', async () => {
   clearRemoteReadyHostsCache()
   let hostListCalls = 0
   let envListCalls = 0
@@ -330,20 +345,90 @@ test('refreshRemoteReadyHostsCache caches within TTL and deduplicates concurrent
   assert.deepEqual(first.byRef['plugin:spatial-transcriptomics'], ['GPU'])
   assert.deepEqual(second, first)
 
-  // Within 60s TTL: zero SSH calls.
+  // Switching to a local project (activeRemoteHostId = undefined) still hits per-host cache: 0 SSH calls.
   now += 30_000
-  const cached = await refreshRemoteReadyHostsCache(api, {
-    activeRemoteHostId: 'gpu-1',
+  const switched = await refreshRemoteReadyHostsCache(api, {
+    activeRemoteHostId: undefined,
     now: () => now
   })
   assert.equal(hostListCalls, 1)
   assert.equal(envListCalls, 1)
-  assert.equal(cached.hostCount, 1)
+  assert.deepEqual(switched.byRef['plugin:spatial-transcriptomics'], ['GPU'])
 
-  // After TTL expiry: refreshes once.
-  now += 40_000
+  // Direct single-host cache update from Settings -> Remote reflects immediately without SSH.
+  updateRemoteHostEnvironmentCache('gpu-1', 'GPU', [], { now })
+  const afterDirectUpdate = await refreshRemoteReadyHostsCache(api, {
+    activeRemoteHostId: 'gpu-1',
+    now: () => now
+  })
+  assert.equal(envListCalls, 1)
+  assert.equal(afterDirectUpdate.byRef['plugin:spatial-transcriptomics'], undefined)
+
+  // Single-host invalidation forces re-probe only after invalidation.
+  invalidateRemoteHostEnvironmentCache('gpu-1')
   await refreshRemoteReadyHostsCache(api, { activeRemoteHostId: 'gpu-1', now: () => now })
-  assert.equal(hostListCalls, 2)
   assert.equal(envListCalls, 2)
+
+  // Transient SSH failure must NOT be negatively cached.
+  clearRemoteReadyHostsCache()
+  let shouldFail = true
+  let failProbes = 0
+  const flakyApi = {
+    listRemoteHosts: async () => [{ id: 'gpu-1', label: 'GPU' }],
+    listRemoteManagedEnvironments: async () => {
+      failProbes += 1
+      if (shouldFail) throw new Error('ssh timeout')
+      return {
+        environments: [
+          {
+            ref: 'project:r1',
+            baseRef: 'plugin:spatial-transcriptomics',
+            state: 'ready' as const
+          }
+        ]
+      }
+    }
+  }
+  const failed = await refreshRemoteReadyHostsCache(flakyApi, { now: () => now })
+  assert.deepEqual(failed.byRef, {})
+  shouldFail = false
+  const recovered = await refreshRemoteReadyHostsCache(flakyApi, { now: () => now })
+  assert.equal(failProbes, 2)
+  assert.deepEqual(recovered.byRef['plugin:spatial-transcriptomics'], ['GPU'])
+
+  // Generation guard: a slower earlier probe must not overwrite a newer forced refresh.
+  clearRemoteReadyHostsCache()
+  let resolveSlow!: (v: {
+    environments: Array<{ ref: string; baseRef: string; state: 'ready' }>
+  }) => void
+  let callNum = 0
+  const racingApi = {
+    listRemoteHosts: async () => [{ id: 'gpu-1', label: 'GPU' }],
+    listRemoteManagedEnvironments: async () => {
+      callNum += 1
+      if (callNum === 1) {
+        return new Promise<{
+          environments: Array<{ ref: string; baseRef: string; state: 'ready' }>
+        }>((resolve) => {
+          resolveSlow = resolve
+        })
+      }
+      return {
+        environments: [{ ref: 'project:new', baseRef: 'plugin:new-env', state: 'ready' as const }]
+      }
+    }
+  }
+  const slowPromise = refreshRemoteReadyHostsCache(racingApi, { now: () => now })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const fastResult = await refreshRemoteReadyHostsCache(racingApi, { force: true, now: () => now })
+  assert.deepEqual(fastResult.byRef['plugin:new-env'], ['GPU'])
+  resolveSlow({
+    environments: [{ ref: 'project:old', baseRef: 'plugin:old-env', state: 'ready' }]
+  })
+  await slowPromise
+  const finalCached = await refreshRemoteReadyHostsCache(racingApi, { now: () => now })
+  assert.deepEqual(finalCached.byRef['plugin:new-env'], ['GPU'])
+  assert.equal(finalCached.byRef['plugin:old-env'], undefined)
+
   clearRemoteReadyHostsCache()
 })

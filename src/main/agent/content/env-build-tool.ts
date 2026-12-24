@@ -331,9 +331,11 @@ function formatLocalReadyResult(
 export function inferPluginOwner(ref: string, agentDir: string): string | undefined {
   const trimmed = ref.trim()
   if (!trimmed.startsWith('plugin:')) return undefined
-  const normalized = normalizePluginEnvironmentRef(trimmed)
-  if (normalized.pluginId) return normalized.pluginId
-  const envName = normalized.ref.slice('plugin:'.length)
+  if (trimmed.includes('/')) {
+    const normalized = normalizePluginEnvironmentRef(trimmed)
+    if (normalized.pluginId) return normalized.pluginId
+  }
+  const envName = trimmed.slice('plugin:'.length)
   if (!envName) return undefined
   const owners = listInstalledPlugins({ agentDir })
     .filter((plugin) => Boolean(plugin.manifest.environments?.[envName]))

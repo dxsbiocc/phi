@@ -160,6 +160,7 @@ export function estimateBuild(root: string, lockText: string, runtime?: 'wsl2'):
 function countUvLockPackages(text: string): number {
   let packages = 0
   let virtualRoots = 0
+  let inPackageTopLevel = false
   let pos = 0
   const len = text.length
   while (pos < len) {
@@ -167,22 +168,38 @@ function countUvLockPackages(text: string): number {
     if (end === -1) end = len
     const lineEnd = end > pos && text.charCodeAt(end - 1) === 13 ? end - 1 : end
     const line = text.slice(pos, lineEnd).trim()
+    pos = end + 1
+    if (!line || line.startsWith('#')) continue
     if (line === '[[package]]') {
       packages += 1
+      inPackageTopLevel = true
+    } else if (line.startsWith('[')) {
+      inPackageTopLevel = false
     } else if (
+      inPackageTopLevel &&
       line.startsWith('source') &&
-      /^\s*source\s*=\s*\{\s*(?:virtual|editable)\s*=/.test(line)
+      /^source\s*=\s*\{\s*(?:virtual|editable)\s*=/.test(line)
     ) {
       virtualRoots += 1
     }
-    pos = end + 1
   }
   return packages > 0 ? Math.max(0, packages - virtualRoots) : 0
+}
+
+function countInlineYamlArray(inlineValue: string): number | undefined {
+  if (!inlineValue.startsWith('[') || !inlineValue.endsWith(']')) return undefined
+  const inner = inlineValue.slice(1, -1).trim()
+  if (!inner) return 0
+  return inner
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean).length
 }
 
 function countRYamlPackages(text: string): number {
   let inPackages = false
   let packagesIndent = -1
+  let itemIndent = -1
   let count = 0
   let pos = 0
   const len = text.length
@@ -196,17 +213,22 @@ function countRYamlPackages(text: string): number {
     if (!trimmed || trimmed.startsWith('#')) continue
     const indent = raw.length - raw.trimStart().length
     if (!inPackages) {
-      if (trimmed === 'packages:' || trimmed.startsWith('packages:')) {
-        inPackages = true
-        packagesIndent = indent
-      }
+      if (!trimmed.startsWith('packages:')) continue
+      const inlineCount = countInlineYamlArray(trimmed.slice('packages:'.length).trim())
+      if (inlineCount !== undefined) return inlineCount
+      inPackages = true
+      packagesIndent = indent
+      itemIndent = -1
       continue
     }
     if (indent <= packagesIndent && !trimmed.startsWith('-')) {
       inPackages = false
+      itemIndent = -1
       continue
     }
-    if (trimmed.startsWith('- ')) count += 1
+    if (!trimmed.startsWith('- ')) continue
+    if (itemIndent === -1) itemIndent = indent
+    if (indent === itemIndent) count += 1
   }
   return count
 }

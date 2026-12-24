@@ -40,11 +40,13 @@ import {
 } from './lib/environmentPanel'
 import {
   readManagedEnvironmentCache,
+  refreshManagedEnvironmentCache
+} from './lib/managedEnvironmentApi'
+import {
   readRemoteReadyHostsCache,
-  refreshManagedEnvironmentCache,
   refreshRemoteReadyHostsCache,
   type RemoteReadyHostsSummary
-} from './lib/managedEnvironmentApi'
+} from '../../lib/remoteEnvironmentCache'
 
 type PendingAction =
   | { kind: 'build'; environment: ManagedEnvironmentEntry }
@@ -305,6 +307,19 @@ export function EnvironmentSettingsPanel({
     try {
       await onRedetect()
       await loadManaged({ force: true })
+      if (
+        typeof window.api.listRemoteHosts === 'function' &&
+        typeof window.api.listRemoteManagedEnvironments === 'function'
+      ) {
+        const summary = await refreshRemoteReadyHostsCache(
+          {
+            listRemoteHosts: window.api.listRemoteHosts,
+            listRemoteManagedEnvironments: window.api.listRemoteManagedEnvironments
+          },
+          { activeRemoteHostId, force: true }
+        ).catch(() => undefined)
+        if (summary) setRemoteSummary(summary)
+      }
     } catch (cause) {
       notify('error', environmentUi.detectionFailedValue(formatUserFacingError(cause)))
     }

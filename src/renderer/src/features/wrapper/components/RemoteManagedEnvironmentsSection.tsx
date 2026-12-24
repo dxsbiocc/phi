@@ -26,6 +26,10 @@ import type {
 import { ConfirmationDialog } from '../../../components/ConfirmationDialog'
 import { showAppSnackbar } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
+import {
+  invalidateRemoteHostEnvironmentCache,
+  updateRemoteHostEnvironmentCache
+} from '../../../lib/remoteEnvironmentCache'
 import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { RemoteHostProfile } from '../../../types'
 import { remoteSetupCopy } from '../lib/remoteSetupCopy'
@@ -72,12 +76,17 @@ export function RemoteManagedEnvironmentsSection({
     try {
       const result = await window.api.listRemoteManagedEnvironments(host.id)
       setSnapshot(result)
+      updateRemoteHostEnvironmentCache(
+        host.id,
+        host.label || host.hostAlias || host.id,
+        result.environments
+      )
     } catch (cause) {
       setError(formatUserFacingError(cause))
     } finally {
       setLoading(false)
     }
-  }, [host.id])
+  }, [host.hostAlias, host.id, host.label])
 
   const confirmAction = async (): Promise<void> => {
     if (!pendingAction) return
@@ -88,6 +97,7 @@ export function RemoteManagedEnvironmentsSection({
           host.id,
           pendingAction.entry.envId
         )
+        if (res.removed) invalidateRemoteHostEnvironmentCache(host.id)
         showAppSnackbar(
           res.removed
             ? remoteSetupCopy.remoteEnvRemoved(pendingAction.entry.ref, formatBytes(res.bytesFreed))
