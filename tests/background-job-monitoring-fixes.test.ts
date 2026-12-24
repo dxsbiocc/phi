@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -19,6 +22,10 @@ import {
   clearShellJobDescriptions,
   recordShellJobDescriptionFromEvent
 } from '../src/main/agent/engine/in-process/shell-job-descriptions'
+import {
+  startOwnedBackgroundProcessCleanup,
+  terminateOwnedContainers
+} from '../src/main/agent/engine/in-process/process-cleanup'
 import {
   PHI_OWNER_SESSION_ENV,
   PHI_OWNER_TOOL_CALL_ENV
@@ -483,5 +490,90 @@ test('listShellJobsForSession output with description and completedAt passes str
   } finally {
     clearForegroundShellJobs(sessionId)
     clearShellJobDescriptions(sessionId)
+  }
+})
+
+test('startOwnedBackgroundProcessCleanup returns immediately after SIGTERM and scopes async container cleanup by createdBeforeMs', async () => {
+  const sessionId = 'two-phase-abort-session'
+  // Spawn a child that traps SIGTERM and signals readiness so only detached finish() SIGKILL can reap it.
+  const child = spawn(
+    process.execPath,
+    ['-e', 'process.on("SIGTERM", () => {}); console.log("ready"); setInterval(() => {}, 1000)'],
+    {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      detached: true,
+      env: { ...process.env, [PHI_OWNER_SESSION_ENV]: sessionId }
+    }
+  )
+  assert.ok(child.pid, 'expected stubborn child pid')
+  const pid = child.pid
+  await new Promise<void>((resolveReady, rejectReady) => {
+    child.stdout?.once('data', () => resolveReady())
+    child.once('error', rejectReady)
+  })
+
+  const binDir = mkdtempSync(join(tmpdir(), 'phi-fake-docker-'))
+  const logFile = join(binDir, 'docker.log')
+  const fakeDocker = join(binDir, 'docker')
+  const cutoffMs = Date.parse('2026-12-24T12:00:00.000Z')
+  writeFileSync(
+    fakeDocker,
+    [
+      '#!/bin/sh',
+      `echo "$*" >> "${logFile}"`,
+      'if [ "$1" = "ps" ]; then',
+      '  printf "old_ctr_1111\\nnew_ctr_2222\\n"',
+      '  exit 0',
+      'fi',
+      'if [ "$1" = "inspect" ]; then',
+      '  printf "old_ctr_1111\\t2026-12-24T11:59:50.000Z\\n"',
+      '  printf "new_ctr_2222\\t2026-12-24T12:00:05.000Z\\n"',
+      '  exit 0',
+      'fi',
+      'exit 0'
+    ].join('\n'),
+    'utf8'
+  )
+  chmodSync(fakeDocker, 0o755)
+
+  try {
+    const t0 = Date.now()
+    const handle = await startOwnedBackgroundProcessCleanup({
+      sessionId,
+      extraPids: [pid],
+      graceMs: 120,
+      macPsSnapshot: async () => ({
+        stdout: `${pid} ${pid} ${process.pid} node ${PHI_OWNER_SESSION_ENV}=${sessionId}`
+      }),
+      containerRuntimeBins: []
+    })
+    const phase1Ms = Date.now() - t0
+    assert.ok(
+      phase1Ms < 100,
+      `expected phase 1 to return before graceMs (120ms), took ${phase1Ms}ms`
+    )
+
+    const result = await handle.finish()
+    assert.ok(result.forceKilledPids.includes(pid), 'expected detached finish() to SIGKILL stubborn child')
+
+    // Verify createdBeforeMs preserves containers spawned by a newer turn after the abort cutoff.
+    const terminated = await terminateOwnedContainers({
+      sessionId,
+      createdBeforeMs: cutoffMs,
+      containerRuntimeBins: ['docker'],
+      env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` }
+    })
+    assert.deepEqual(terminated, ['docker:old_ctr_1111'])
+    const log = readFileSync(logFile, 'utf8')
+    assert.match(log, /stop -t 2 old_ctr_1111/)
+    assert.match(log, /rm -f old_ctr_1111/)
+    assert.doesNotMatch(log, /(?:stop|rm)\b[^\n]*new_ctr_2222/)
+  } finally {
+    try {
+      process.kill(-pid, 'SIGKILL')
+    } catch {
+      // Already exited.
+    }
+    rmSync(binDir, { recursive: true, force: true })
   }
 })

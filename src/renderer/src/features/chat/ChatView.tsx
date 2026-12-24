@@ -9,6 +9,7 @@ import {
   useCallback,
   useLayoutEffect,
   useRef,
+  useState,
   type FormEvent,
   type ReactNode
 } from 'react'
@@ -416,9 +417,16 @@ function ChatView({
     },
     [onRetryUserMessage]
   )
+  const [stoppingTargetKey, setStoppingTargetKey] = useState<string | null>(null)
+  const stopScopeKey = scrollResetKey ?? '__default__'
+  const effectiveShowStop = showStopControl ?? (isGenerating || contextCompacting)
+  const isStopping = effectiveShowStop && stoppingTargetKey === stopScopeKey
   const handleStopGeneration = useCallback((): void => {
-    void onStopGeneration()
-  }, [onStopGeneration])
+    setStoppingTargetKey(stopScopeKey)
+    void Promise.resolve(onStopGeneration()).finally(() => {
+      setStoppingTargetKey((current) => (current === stopScopeKey ? null : current))
+    })
+  }, [onStopGeneration, stopScopeKey])
   const messageListQueuedRun = useMemo(
     () => (isQueued ? { position: queuePosition } : null),
     [isQueued, queuePosition]
@@ -610,7 +618,9 @@ function ChatView({
               compact={compactComposerControls}
               fileDropTarget
               sendDisabled={!canSend || (!input.trim() && images.length === 0)}
-              showStop={showStopControl ?? (isGenerating || contextCompacting)}
+              showStop={effectiveShowStop}
+              isStopping={isStopping}
+              stoppingLabel={chatCopy.stoppingGenerating}
               onStop={handleStopGeneration}
               permissionMode={permissionMode}
               onSelectPermissionMode={onSelectPermissionMode}

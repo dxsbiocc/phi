@@ -114,7 +114,7 @@ let cachedContainerSnapshot:
     }
   | undefined
 
-function invalidateProcessSnapshotCaches(): void {
+export function invalidateProcessSnapshotCaches(): void {
   cachedLinuxSnapshot = undefined
   cachedMacSnapshot = undefined
   cachedContainerSnapshot = undefined

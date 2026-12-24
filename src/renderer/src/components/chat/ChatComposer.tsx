@@ -98,32 +98,39 @@ function useComposerAddMenu(
 
 function ComposerSubmitButton({
   showStop,
+  isStopping = false,
   compact,
   sendDisabled,
   sendLabel,
   stopLabel,
   stopTitle,
+  stoppingLabel,
   markHomeSend,
   onStop
 }: {
   showStop: boolean
+  isStopping?: boolean
   compact: boolean
   sendDisabled: boolean
   sendLabel: string
   stopLabel: string
   stopTitle: string
+  stoppingLabel?: string
   markHomeSend: boolean
   onStop?: () => void
 }): React.JSX.Element {
   const actionControlSize = compact ? COMPACT_COMPOSER_CONTROL_SIZE : REGULAR_COMPOSER_ACTION_SIZE
+  const stopping = showStop && isStopping
+  const activeStopLabel = stopping ? stoppingLabel || stopLabel : stopLabel
+  const activeStopTitle = stopping ? stoppingLabel || stopTitle : stopTitle
   return (
     <IconButton
       type={showStop ? 'button' : 'submit'}
-      onClick={showStop ? onStop : undefined}
-      disabled={!showStop && sendDisabled}
-      aria-label={showStop ? stopLabel : sendLabel}
-      title={showStop ? stopTitle : undefined}
-      data-phi-composer-action={showStop ? 'stop' : 'send'}
+      onClick={showStop && !stopping ? onStop : undefined}
+      disabled={stopping || (!showStop && sendDisabled)}
+      aria-label={showStop ? activeStopLabel : sendLabel}
+      title={showStop ? activeStopTitle : undefined}
+      data-phi-composer-action={stopping ? 'stopping' : showStop ? 'stop' : 'send'}
       data-phi-home-send={!showStop && markHomeSend ? 'true' : undefined}
       data-phi-composer-size={actionControlSize}
       sx={{
@@ -140,7 +147,8 @@ function ComposerSubmitButton({
         '&:hover': { bgcolor: 'action.hover' },
         '&.Mui-disabled': {
           bgcolor: 'transparent',
-          color: 'action.disabled'
+          color: stopping ? 'primary.main' : 'action.disabled',
+          opacity: stopping ? 0.55 : 1
         }
       }}
     >
@@ -153,7 +161,17 @@ function ComposerSubmitButton({
             height: COMPOSER_STOP_MARK_SIZE,
             borderRadius: '3px',
             bgcolor: 'currentColor',
-            flexShrink: 0
+            flexShrink: 0,
+            ...(stopping
+              ? {
+                  '@keyframes phiComposerStoppingPulse': {
+                    '0%, 100%': { opacity: 1 },
+                    '50%': { opacity: 0.35 }
+                  },
+                  animation: 'phiComposerStoppingPulse 900ms ease-in-out infinite',
+                  '@media (prefers-reduced-motion: reduce)': { animation: 'none' }
+                }
+              : null)
           }}
         />
       ) : (
@@ -181,6 +199,7 @@ export type ChatComposerProps = {
   markHomeSend?: boolean
   sendDisabled?: boolean
   showStop?: boolean
+  isStopping?: boolean
   onStop?: () => void
   permissionMode: SessionPermissionMode
   onSelectPermissionMode: (mode: SessionPermissionMode) => void
@@ -212,6 +231,7 @@ export type ChatComposerProps = {
   sendLabel: string
   stopLabel?: string
   stopTitle?: string
+  stoppingLabel?: string
 }
 
 export function ChatComposer({
@@ -232,6 +252,7 @@ export function ChatComposer({
   markHomeSend = false,
   sendDisabled = false,
   showStop = false,
+  isStopping = false,
   onStop,
   permissionMode,
   onSelectPermissionMode,
@@ -262,7 +283,8 @@ export function ChatComposer({
   onOpenAddMenu,
   sendLabel,
   stopLabel = '',
-  stopTitle = ''
+  stopTitle = '',
+  stoppingLabel = ''
 }: ChatComposerProps): React.JSX.Element {
   useUiLanguage()
   const surfaceRef = useRef<HTMLDivElement | null>(null)
@@ -502,11 +524,13 @@ export function ChatComposer({
             {accessory}
             <ComposerSubmitButton
               showStop={showStop}
+              isStopping={isStopping}
               compact={compact}
               sendDisabled={sendDisabled || isReadingPastedImage}
               sendLabel={sendLabel}
               stopLabel={stopLabel}
               stopTitle={stopTitle}
+              stoppingLabel={stoppingLabel}
               markHomeSend={markHomeSend}
               onStop={onStop}
             />

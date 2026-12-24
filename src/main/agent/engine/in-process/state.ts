@@ -68,6 +68,8 @@ export type SessionEntry = {
   executionHost?: 'local' | 'ssh'
   mcpEgressAuthorized?: boolean
   remoteTargetHostId?: string
+  /** In-flight detached process/container cleanups started by session aborts; awaited on dispose. */
+  pendingProcessCleanups?: Set<Promise<unknown>>
   disposing?: boolean
 }
 

@@ -26,6 +26,7 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   messageInput: '消息输入框',
   sendMessage: '发送消息',
   stopGenerating: '停止生成',
+  stoppingGenerating: '正在停止…',
   runningClickToStopGenerating: '运行中，点击停止生成',
   thisSessionWasCreatedByTheLegacyRemoteRuntimeAndCannotContinue:
     '此会话由旧版远程运行时创建，无法继续。',
