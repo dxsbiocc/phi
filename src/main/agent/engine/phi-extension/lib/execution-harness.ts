@@ -1,3 +1,13 @@
+import {
+  detectUnmanagedPackageInstall,
+  splitCommandChains,
+  splitPipeStages,
+  stageCommandBasename,
+  stripLeadingEnvAssignments,
+  tokenizeSimpleCommand,
+  unquoteToken
+} from './shell-stage-parse'
+
 export {
   LOOP_BLOCK_IDENTICAL_FAILURES,
   LOOP_WARN_CONSECUTIVE_ERRORS,
@@ -71,9 +81,60 @@ const MANAGED_ENV_OR_CAPABILITY_TOOLS = ['capability_search', 'env_build', 'env_
 
 const EVAL_PIP_INSTALL_RE =
   /(?:^|\n)\s*%(?:pip|conda|mamba)\b|\bsubprocess\.(?:run|check_call|check_output|Popen)\s*\([^)]*\b(?:pip|conda|mamba)\b[^)]*\binstall\b/u
-const BASH_PACKAGE_INSTALL_RE =
-  /(?:^|[;&|\n]\s*)(?:(?:sudo\s+)?(?:python\d*(?:\.\d+)?\s+-m\s+)?(?:uv\s+)?pip\d*\s+install|(?:conda|mamba|micromamba)\s+(?:install|create)|Rscript\b[^\n]*(?:install\.packages|BiocManager::install)\s*\()/u
 const INSTALL_DRY_FLAG_RE = /\s(?:--help|-h|--version|-V|--dry-run)\b/u
+const SUDO_VALUE_FLAGS = new Set([
+  '-u',
+  '--user',
+  '-g',
+  '--group',
+  '-C',
+  '--close-from',
+  '-D',
+  '--chdir',
+  '-h',
+  '--host',
+  '-p',
+  '--prompt',
+  '-r',
+  '--role',
+  '-t',
+  '--type'
+])
+
+function stripInstallCommandWrappers(rawTokens: string[]): string[] {
+  let tokens = stripLeadingEnvAssignments(rawTokens)
+  while (tokens.length > 0 && stageCommandBasename(tokens[0]) === 'sudo') {
+    let idx = 1
+    while (idx < tokens.length && tokens[idx].startsWith('-')) {
+      const flag = tokens[idx]
+      if (flag === '--') {
+        idx += 1
+        break
+      }
+      idx += SUDO_VALUE_FLAGS.has(flag) ? 2 : 1
+    }
+    tokens = stripLeadingEnvAssignments(tokens.slice(idx))
+  }
+  return tokens
+}
+
+function isUnmanagedPackageInstallStage(stage: string): boolean {
+  const tokens = stripInstallCommandWrappers(tokenizeSimpleCommand(stage))
+  if (tokens.length === 0) return false
+  const cmd = stageCommandBasename(tokens[0])
+  const args = tokens.slice(1).map(unquoteToken)
+  return detectUnmanagedPackageInstall(cmd, args, stage) !== undefined
+}
+
+export function isUnmanagedBashPackageInstall(command: string): boolean {
+  if (!command.trim()) return false
+  for (const chain of splitCommandChains(command)) {
+    for (const stage of splitPipeStages(chain)) {
+      if (isUnmanagedPackageInstallStage(stage)) return true
+    }
+  }
+  return false
+}
 
 export const MISSING_DEP_ERROR_RE =
   /\b(?:ModuleNotFoundError|ImportError|No module named|command not found|not recognized as an internal or external command)\b|there is no package called|\/bin\/(?:ba|da|z)?sh:\s*(?:\d+:\s*)?[^\s:'"`]+:\s*not found\b/iu
@@ -226,15 +287,16 @@ export function unmanagedPackageInstallReason(
   }
   if (toolName === 'bash') {
     const command = stringField(input, 'command')
-    return BASH_PACKAGE_INSTALL_RE.test(command) && !INSTALL_DRY_FLAG_RE.test(command)
-      ? unmanagedInstallMessage(activeTools)
-      : undefined
+    return isUnmanagedBashPackageInstall(command) ? unmanagedInstallMessage(activeTools) : undefined
   }
   return undefined
 }
 
 function unmanagedInstallMessage(activeTools: ReadonlySet<string>): string {
   const alternatives = [
+    ...(activeTools.has('env_diagnose')
+      ? ['`env_diagnose(topic="managed", package="<pkg>")` (to reuse an existing managed env)']
+      : []),
     ...(activeTools.has('capability_search') ? ['`capability_search` (for Phi modules)'] : []),
     ...(activeTools.has('env_request') ? ['`env_request`'] : []),
     ...(activeTools.has('env_build') ? ['`env_build`'] : [])
@@ -372,19 +434,22 @@ function capabilityOrMissingDepNotice(input: ToolResultGuidanceInput): string | 
     MISSING_DEP_ERROR_RE.test(input.resultText)
   ) {
     const envTools = [
+      ...(input.activeTools.has('env_diagnose')
+        ? ['`env_diagnose(topic="managed", package="<pkg>")`']
+        : []),
       ...(input.activeTools.has('env_request') ? ['`env_request`'] : []),
       ...(input.activeTools.has('env_build') ? ['`env_build`'] : [])
     ]
     if (input.activeTools.has('capability_search')) {
       const envClause =
-        envTools.length > 0 ? ` or provision packages via ${envTools.join(' / ')}` : ''
+        envTools.length > 0 ? ` or reuse/provision packages via ${envTools.join(' / ')}` : ''
       return (
         'Missing library or command detected. Check `capability_search` for an official Phi module' +
         `${envClause} instead of host installs.`
       )
     }
     if (envTools.length > 0) {
-      return `Missing library or command detected. Provision packages via ${envTools.join(' / ')} instead of host installs.`
+      return `Missing library or command detected. Reuse or provision packages via ${envTools.join(' / ')} instead of host installs.`
     }
   }
   return undefined

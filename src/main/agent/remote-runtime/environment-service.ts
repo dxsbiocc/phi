@@ -61,6 +61,7 @@ import {
   publishEnvironmentMarker
 } from './environment-transport'
 import { diagnoseRemoteCommandFailure, type RemoteWriteProbeFailure } from './write-diagnostics'
+import { findReusableRemoteSuperset, formatSupersetReuseNotice } from './superset-reuse'
 
 import { shellQuote } from '../wrappers/remote-ssh-session'
 const DEFAULT_TIMEOUT_MS = 10 * 60_000
@@ -107,6 +108,7 @@ interface SharedBuildConfirmation {
 interface ActiveRemoteBuild {
   promise: Promise<void>
   succeeded?: boolean
+  reusedRecord?: EnvironmentRecord
   error?: string
   aborted?: boolean
 }
@@ -699,7 +701,9 @@ export class RemoteEnvironmentService {
         ? previous.added
         : []
     const record = buildExpectedRecord(workspace, input, base, previousUvAdded)
+    let activeRecord = record
     let usedLocalCache = false
+    let reusedNotice: string | undefined
     const buildKey = this.buildLockKey(workspace, record.envId)
     let buildDone = previous?.envId === record.envId
     while (!buildDone) {
@@ -708,29 +712,34 @@ export class RemoteEnvironmentService {
       if (inFlight) {
         await untilAbort(inFlight.promise, signal)
         if (inFlight.succeeded) {
+          if (inFlight.reusedRecord) {
+            activeRecord = inFlight.reusedRecord
+            reusedNotice = formatSupersetReuseNotice(activeRecord.envId)
+          }
           buildDone = true
           break
         }
-        if (!inFlight.aborted && inFlight.error) {
-          throw new Error(inFlight.error)
-        }
-        if (await this.environmentReady(workspace, record, signal)) {
-          buildDone = true
-          break
-        }
+        if (!inFlight.aborted && inFlight.error) throw new Error(inFlight.error)
+        if (await this.environmentReady(workspace, record, signal)) { buildDone = true; break }
         continue
       }
       // Register synchronously before any await so same-tick concurrent callers join this flight.
       let resolveBuild = (): void => undefined
-      const activeBuild: ActiveRemoteBuild = {
-        promise: new Promise<void>((resolve) => {
-          resolveBuild = resolve
-        })
-      }
+      const activeBuild: ActiveRemoteBuild = { promise: new Promise<void>((r) => { resolveBuild = r }) }
       this.activeBuilds.set(buildKey, activeBuild)
       try {
         if (!(await this.environmentReady(workspace, record, signal))) {
-          usedLocalCache = await this.createEnvironment(workspace, record, base, signal)
+          const reusable =
+            !input.environment.startsWith('plugin:') && input.packages.length > 0
+              ? await findReusableRemoteSuperset(workspace, record, signal)
+              : undefined
+          if (reusable) {
+            activeRecord = reusable
+            activeBuild.reusedRecord = reusable
+            reusedNotice = formatSupersetReuseNotice(reusable.envId)
+          } else {
+            usedLocalCache = await this.createEnvironment(workspace, record, base, signal)
+          }
         }
         activeBuild.succeeded = true
         buildDone = true
@@ -739,20 +748,19 @@ export class RemoteEnvironmentService {
         else activeBuild.error = errorText(error)
         throw error
       } finally {
-        if (this.activeBuilds.get(buildKey) === activeBuild) {
-          this.activeBuilds.delete(buildKey)
-        }
+        if (this.activeBuilds.get(buildKey) === activeBuild) this.activeBuilds.delete(buildKey)
         resolveBuild()
       }
     }
     signal.throwIfAborted()
-    await this.writeAliases(workspace, input.environment, record, signal)
+    await this.writeAliases(workspace, input.environment, activeRecord, signal)
+    const notice = reusedNotice ?? (usedLocalCache ? 'Used the local cache' : undefined)
     return {
-      ref: record.ref,
-      envId: record.envId,
-      name: record.name,
-      added: record.added,
-      ...(usedLocalCache ? { notice: 'Used the local cache' } : {})
+      ref: activeRecord.ref,
+      envId: activeRecord.envId,
+      name: activeRecord.name,
+      added: reusedNotice ? [...input.packages] : activeRecord.added,
+      ...(notice ? { notice } : {})
     }
   }
 

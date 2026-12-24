@@ -51,6 +51,11 @@ const PROPERTIES = {
     type: 'string',
     description:
       'Optional Nextflow profile being requested (for example "conda", "docker", or "singularity").'
+  },
+  package: {
+    type: 'string',
+    description:
+      'Optional package name to filter ready managed environments (for example "WGCNA", "scanpy", or "r-deseq2"). Matches conda/R/Bioconductor naming variants.'
   }
 } as const
 
@@ -119,6 +124,13 @@ async function runEnvDiagnose(
       isError: true
     }
   }
+  const packageQuery = optionalNonEmptyString(input.package)
+  if (input.package !== undefined && !packageQuery) {
+    return {
+      content: [{ type: 'text', text: 'package must be a non-empty string' }],
+      isError: true
+    }
+  }
 
   try {
     const result = await request(
@@ -128,7 +140,8 @@ async function runEnvDiagnose(
         cwd,
         ...(topic ? { topic } : {}),
         ...(ref ? { ref } : {}),
-        ...(profile ? { profile } : {})
+        ...(profile ? { profile } : {}),
+        ...(packageQuery ? { package: packageQuery } : {})
       },
       options.agentRunId ? { agentRunId: options.agentRunId } : undefined
     )
@@ -266,6 +279,7 @@ export async function handleEnvironmentDiagnoseRequest(
   const topic = optionalTopic(input.topic)
   const ref = optionalNonEmptyString(input.ref)
   const profile = optionalNonEmptyString(input.profile)
+  const packageQuery = optionalNonEmptyString(input.package)
   const cwd = optionalNonEmptyString(input.cwd)
   const { isRemoteSession, remoteSession } = resolveRemoteDiagnoseSession(input, overrides)
   const { remoteTarget, signal, probeRemoteHost, remoteProbeOptions, ...localOverrides } = overrides
@@ -310,7 +324,11 @@ export async function handleEnvironmentDiagnoseRequest(
     runRemoteProbe()
   ])
 
-  return remoteHost ? { ...report, remoteHost } : report
+  return {
+    ...report,
+    ...(remoteHost ? { remoteHost } : {}),
+    ...(packageQuery ? { packageQuery } : {})
+  }
 }
 
 function optionalNonEmptyString(value: unknown): string | undefined {

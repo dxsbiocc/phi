@@ -14,6 +14,7 @@ import {
   shellCommandWritesMatchingPath
 } from './shell-protected-paths'
 import {
+  detectUnmanagedPackageInstall,
   splitCommandChains,
   splitPipeStages,
   stageCommandBasename,
@@ -378,18 +379,8 @@ function assessSimpleStageRisk(
   }
 
   // 5. Unmanaged host package installations.
-  const isPipInstall =
-    ((cmd === 'pip' || cmd === 'pip3') && unquotedArgs[0] === 'install') ||
-    ((cmd === 'python' || cmd === 'python3') &&
-      unquotedArgs[0] === '-m' &&
-      unquotedArgs[1] === 'pip' &&
-      unquotedArgs[2] === 'install')
-  if (
-    isPipInstall &&
-    !unquotedArgs.includes('--dry-run') &&
-    !unquotedArgs.includes('--help') &&
-    !unquotedArgs.includes('-h')
-  ) {
+  const unmanagedPkgKind = detectUnmanagedPackageInstall(cmd, unquotedArgs, stage)
+  if (unmanagedPkgKind === 'pip') {
     result = mergeRiskAssessments(
       result,
       makeRisk(
@@ -398,16 +389,22 @@ function assessSimpleStageRisk(
         'Unmanaged pip install (prefer Phi env_request / env_build)'
       )
     )
-  } else if (
-    (cmd === 'conda' || cmd === 'mamba' || cmd === 'micromamba') &&
-    unquotedArgs[0] === 'install'
-  ) {
+  } else if (unmanagedPkgKind === 'conda') {
     result = mergeRiskAssessments(
       result,
       makeRisk(
         'high',
         'unmanaged_host_pkg_install',
-        `Unmanaged ${cmd} install (prefer Phi env_request / env_build)`
+        `Unmanaged ${cmd} package install/create (prefer Phi env_request / env_build)`
+      )
+    )
+  } else if (unmanagedPkgKind === 'r') {
+    result = mergeRiskAssessments(
+      result,
+      makeRisk(
+        'high',
+        'unmanaged_host_pkg_install',
+        'Unmanaged R package install (prefer Phi env_request / env_build)'
       )
     )
   } else if (
@@ -422,20 +419,6 @@ function assessSimpleStageRisk(
     result = mergeRiskAssessments(
       result,
       makeRisk('high', 'unmanaged_host_pkg_install', `Host package manager install: ${cmd}`)
-    )
-  } else if (
-    (cmd === 'rscript' || cmd === 'r') &&
-    /\b(?:install\.packages|BiocManager::install|remotes::install_|devtools::install_)\s*\(/.test(
-      stage
-    )
-  ) {
-    result = mergeRiskAssessments(
-      result,
-      makeRisk(
-        'high',
-        'unmanaged_host_pkg_install',
-        'Unmanaged R package install (prefer Phi env_request / env_build)'
-      )
     )
   }
 

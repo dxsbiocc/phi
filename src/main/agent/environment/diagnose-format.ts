@@ -3,8 +3,63 @@ import type {
   EnvironmentDiagnosticRemoteHostProbe,
   EnvironmentDiagnosticReport,
   EnvironmentIssueGuidance,
+  RemoteHostManagedEnvironmentEntry,
   RemoteHostRuntimeToolStatus
 } from './diagnose'
+
+function normalizePackageToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^[^:\s]+::/, '')
+    .replace(/[=<>!~\s].*$/, '')
+}
+
+function stripEcosystemPrefix(name: string): string {
+  return name.replace(/^(?:r-|bioconductor-|py-)/, '')
+}
+
+export function remoteEnvMatchesPackage(
+  env: RemoteHostManagedEnvironmentEntry,
+  packageQuery: string
+): boolean {
+  const queryNorm = normalizePackageToken(packageQuery)
+  if (!queryNorm) return true
+  const queryBare = stripEcosystemPrefix(queryNorm)
+  const specs = [...(env.addedPackages ?? []), ...(env.packages ?? [])]
+  for (const spec of specs) {
+    const specNorm = normalizePackageToken(spec)
+    if (!specNorm) continue
+    if (specNorm === queryNorm || stripEcosystemPrefix(specNorm) === queryBare) {
+      return true
+    }
+  }
+  if (queryBare.length < 2) return false
+  const identityTokens = `${env.name} ${env.ref ?? ''}`
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+  return identityTokens.includes(queryBare)
+}
+
+function formatRemoteEnvPackageMeta(env: RemoteHostManagedEnvironmentEntry): string {
+  const parts: string[] = []
+  if (env.baseRef && env.baseRef !== env.ref) {
+    parts.push(`base: ${env.baseRef}`)
+  }
+  if (env.addedPackages && env.addedPackages.length > 0) {
+    const shown = env.addedPackages.slice(0, 8)
+    const extra =
+      env.addedPackages.length > shown.length ? ` +${env.addedPackages.length - shown.length}` : ''
+    parts.push(`added: ${shown.join(', ')}${extra}`)
+  } else if (env.packages && env.packages.length > 0) {
+    const shown = env.packages.slice(0, 8)
+    const extra =
+      env.packages.length > shown.length ? ` +${env.packages.length - shown.length}` : ''
+    parts.push(`packages: ${shown.join(', ')}${extra}`)
+  }
+  return parts.length > 0 ? ` (${parts.join('; ')})` : ''
+}
 
 export function formatEnvironmentGuidanceText(guidance: EnvironmentIssueGuidance): string {
   const lines = [guidance.detail, '', `建议处理方式（${guidance.summary}）：`]
@@ -148,7 +203,8 @@ function formatRemoteHardwareLine(
 
 function formatRemoteManagedEnvLines(
   remote: EnvironmentDiagnosticRemoteHostProbe,
-  runtimeRoot: string | undefined
+  runtimeRoot: string | undefined,
+  packageQuery?: string
 ): string[] {
   if (remote.managedEnvironments.length === 0) {
     const envDirHint = runtimeRoot
@@ -156,12 +212,25 @@ function formatRemoteManagedEnvLines(
       : ''
     return [`远程受管理环境：无${envDirHint}`]
   }
-  const lines = [`远程受管理环境（${remote.managedEnvironments.length}）：`]
-  for (const env of remote.managedEnvironments) {
+  const trimmedQuery = packageQuery?.trim()
+  const entries = trimmedQuery
+    ? remote.managedEnvironments.filter((env) => remoteEnvMatchesPackage(env, trimmedQuery))
+    : remote.managedEnvironments
+  if (trimmedQuery && entries.length === 0) {
+    return [
+      `远程受管理环境（匹配包 "${trimmedQuery}"：0/${remote.managedEnvironments.length}；可调用 env_request 安装预编译包，Phi 会自动复用兼容环境）`
+    ]
+  }
+  const header = trimmedQuery
+    ? `远程受管理环境（匹配包 "${trimmedQuery}"：${entries.length}/${remote.managedEnvironments.length}）：`
+    : `远程受管理环境（${entries.length}）：`
+  const lines = [header]
+  for (const env of entries) {
     const label =
       env.ref && !env.ref.includes(env.name) ? `${env.ref} (${env.name})` : (env.ref ?? env.name)
+    const pkgMeta = formatRemoteEnvPackageMeta(env)
     const interpreters = env.interpreters.length > 0 ? ` [${env.interpreters.join(', ')}]` : ''
-    lines.push(`- ${label}: ${env.path}${interpreters}`)
+    lines.push(`- ${label}${pkgMeta}: ${env.path}${interpreters}`)
   }
   return lines
 }
@@ -208,7 +277,7 @@ function formatRemoteHostReportSummary(
     lines.push(`Wrapper 默认运行时：${remote.preferredWrapperRuntime}`)
   }
   if (remote.cluster) lines.push(...formatRemoteClusterLines(remote.cluster))
-  lines.push(...formatRemoteManagedEnvLines(remote, runtimeRoot))
+  lines.push(...formatRemoteManagedEnvLines(remote, runtimeRoot, report.packageQuery))
   lines.push(
     `桌面控制端：${report.platform.os}/${report.platform.arch}（仅本地控制平面，计算与受管理环境均在上方远程 SSH 主机执行）`
   )

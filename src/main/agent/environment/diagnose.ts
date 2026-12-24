@@ -94,6 +94,7 @@ export interface EnvironmentDiagnosticReport {
   guidance?: EnvironmentIssueGuidance
   remoteSession?: EnvironmentDiagnosticRemoteSession
   remoteHost?: EnvironmentDiagnosticRemoteHostProbe
+  packageQuery?: string
 }
 
 export interface DiagnoseEnvironmentIssueInput {
@@ -360,6 +361,7 @@ export interface DiagnoseLocalEnvironmentOptions {
   listRemoteHosts?: () => RemoteHostProfile[]
   remoteSession?: EnvironmentDiagnosticRemoteSession
   remoteHost?: EnvironmentDiagnosticRemoteHostProbe
+  packageQuery?: string
 }
 
 function buildHostHealthGuidance(
@@ -575,6 +577,7 @@ export async function diagnoseLocalEnvironment(
       : {}),
     ...(guidance ? { guidance } : {}),
     ...(options.remoteSession ? { remoteSession: options.remoteSession } : {}),
-    ...(options.remoteHost ? { remoteHost: options.remoteHost } : {})
+    ...(options.remoteHost ? { remoteHost: options.remoteHost } : {}),
+    ...(options.packageQuery?.trim() ? { packageQuery: options.packageQuery.trim() } : {})
   }
 }

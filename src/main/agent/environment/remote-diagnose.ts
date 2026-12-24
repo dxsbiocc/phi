@@ -50,6 +50,9 @@ export interface RemoteHostManagedEnvironmentEntry {
   dirName: string
   name: string
   ref?: string
+  baseRef?: string
+  addedPackages?: string[]
+  packages?: string[]
   path: string
   interpreters: string[]
 }
@@ -132,6 +135,8 @@ function cloneProbe(
     tools: probe.tools.map((tool) => ({ ...tool })),
     managedEnvironments: probe.managedEnvironments.map((env) => ({
       ...env,
+      ...(env.addedPackages ? { addedPackages: [...env.addedPackages] } : {}),
+      ...(env.packages ? { packages: [...env.packages] } : {}),
       interpreters: [...env.interpreters]
     })),
     ...(probe.cluster
@@ -332,11 +337,15 @@ export function buildRemoteHostProbeScript(input: {
     '    if [ "$phi_has_marker" -eq 0 ] && [ ! -d "$phi_ed/bin" ] && [ ! -d "$phi_ed/venv/bin" ] && [ -z "$phi_bins" ]; then continue; fi',
     '    phi_mname=""',
     '    phi_mref=""',
+    '    phi_mbase=""',
+    '    phi_madded=""',
+    '    phi_mpkgs=""',
     '    if [ "$phi_has_marker" -eq 1 ]; then',
-    `      phi_mname=$(sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$phi_ed/.phi-remote-env.json" 2>/dev/null | head -n 1 || true)`,
-    `      phi_mref=$(sed -n 's/.*"ref"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$phi_ed/.phi-remote-env.json" 2>/dev/null | head -n 1 || true)`,
+    `      phi_meta=$(awk 'function jstr(s,k, r,v){if(match(s,"\\"" k "\\"[ \\t]*:[ \\t]*\\"[^\\"]*\\"")){r=substr(s,RSTART,RLENGTH);sub(/^[^:]*:[ \\t]*"/,"",r);sub(/"$/,"",r);return r}return ""} function jarr(s,k,lim, r,n,i,a,out){if(match(s,"\\"" k "\\"[ \\t]*:[ \\t]*\\\\[[^\\\\]]*\\\\]")){r=substr(s,RSTART,RLENGTH);sub(/^[^[]*\\[/,"",r);sub(/\\]$/,"",r);gsub(/[" \\t\\r\\n]/,"",r);n=split(r,a,",");out="";for(i=1;i<=n&&i<=lim;i++){if(a[i]!=""){out=(out==""?a[i]:out "," a[i])}}return out}return ""} {gsub(/\\r/,"");s=s $0} END{printf "%s\\037%s\\037%s\\037%s\\037%s",jstr(s,"name"),jstr(s,"ref"),jstr(s,"baseRef"),jarr(s,"added",24),jarr(s,"packages",40)}' "$phi_ed/.phi-remote-env.json" 2>/dev/null || true)`,
+    `      phi_ifs=$IFS; set -f; IFS=$(printf '\\037'); set -- $phi_meta ""; IFS=$phi_ifs; set +f`,
+    '      phi_mname=${1:-}; phi_mref=${2:-}; phi_mbase=${3:-}; phi_madded=${4:-}; phi_mpkgs=${5:-}',
     '    fi',
-    `    printf 'ENV=%s\\t%s\\t%s\\t%s\\t%s\\n' "$phi_ename" "$phi_mname" "$phi_mref" "$phi_ed" "\${phi_bins%,}"`,
+    `    printf 'ENV=%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$phi_ename" "$phi_mname" "$phi_mref" "$phi_ed" "\${phi_bins%,}" "$phi_mbase" "$phi_madded" "$phi_mpkgs"`,
     '    phi_env_count=$((phi_env_count + 1))',
     '    [ "$phi_env_count" -ge 64 ] && break',
     '  done',
@@ -425,16 +434,38 @@ function parseToolRow(value: string): RemoteHostRuntimeToolStatus | undefined {
   }
 }
 
+function parseCsvField(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
 function parseEnvRow(value: string): RemoteHostManagedEnvironmentEntry | undefined {
-  const [rawDir = '', rawName = '', rawRef = '', rawPath = '', rawBins = ''] = value.split('\t')
+  const [
+    rawDir = '',
+    rawName = '',
+    rawRef = '',
+    rawPath = '',
+    rawBins = '',
+    rawBase = '',
+    rawAdded = '',
+    rawPkgs = ''
+  ] = value.split('\t')
   const dirName = rawDir.trim()
   const path = rawPath.trim()
   if (!dirName || !path) return undefined
   const markerRef = rawRef.trim()
+  const baseRef = rawBase.trim()
+  const addedPackages = parseCsvField(rawAdded)
+  const packages = parseCsvField(rawPkgs)
   return {
     dirName,
     name: rawName.trim() || dirName,
     ...(markerRef ? { ref: markerRef } : {}),
+    ...(baseRef ? { baseRef } : {}),
+    ...(addedPackages.length > 0 ? { addedPackages } : {}),
+    ...(packages.length > 0 ? { packages } : {}),
     path,
     interpreters: rawBins
       .split(',')

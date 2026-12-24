@@ -151,12 +151,56 @@ export function tokenizeSimpleCommand(stage: string): string[] {
   return tokens
 }
 
+function skipWrapperFlags(
+  tokens: readonly string[],
+  startIdx: number,
+  valueFlags: ReadonlySet<string>
+): number {
+  let idx = startIdx
+  while (idx < tokens.length && tokens[idx].startsWith('-')) {
+    const flag = tokens[idx]
+    if (flag === '--') {
+      idx += 1
+      break
+    }
+    idx += valueFlags.has(flag) ? 2 : 1
+  }
+  return idx
+}
+
+const ENV_VALUE_FLAGS = new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string'])
+const TIMEOUT_VALUE_FLAGS = new Set(['-k', '--kill-after', '-s', '--signal'])
+const NICE_VALUE_FLAGS = new Set(['-n', '--adjustment'])
+const IONICE_VALUE_FLAGS = new Set(['-c', '-n', '-p', '-P', '-u'])
+const STDBUF_VALUE_FLAGS = new Set(['-i', '-o', '-e'])
+
 export function stripLeadingEnvAssignments(tokens: string[]): string[] {
   let idx = 0
   while (idx < tokens.length) {
     const t = tokens[idx]
-    if (t === 'env' || t === 'command' || t === 'nohup' || t === 'time') {
+    if (t === 'command' || t === 'nohup' || t === 'time' || t === 'setsid') {
       idx += 1
+      continue
+    }
+    if (t === 'env') {
+      idx = skipWrapperFlags(tokens, idx + 1, ENV_VALUE_FLAGS)
+      continue
+    }
+    if (t === 'timeout') {
+      idx = skipWrapperFlags(tokens, idx + 1, TIMEOUT_VALUE_FLAGS)
+      if (idx < tokens.length) idx += 1
+      continue
+    }
+    if (t === 'nice') {
+      idx = skipWrapperFlags(tokens, idx + 1, NICE_VALUE_FLAGS)
+      continue
+    }
+    if (t === 'ionice') {
+      idx = skipWrapperFlags(tokens, idx + 1, IONICE_VALUE_FLAGS)
+      continue
+    }
+    if (t === 'stdbuf') {
+      idx = skipWrapperFlags(tokens, idx + 1, STDBUF_VALUE_FLAGS)
       continue
     }
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) {
@@ -166,6 +210,120 @@ export function stripLeadingEnvAssignments(tokens: string[]): string[] {
     break
   }
   return tokens.slice(idx)
+}
+
+const DRY_RUN_FLAGS = new Set(['--help', '-h', '--version', '-V', '--dry-run'])
+const R_PACKAGE_INSTALL_CALL_RE =
+  /\b(?:install\.packages|BiocManager::install|remotes::install_[a-z_]+|devtools::install_[a-z_]+|pak::pkg_install)\s*\(/i
+const CONDA_LEADING_VALUE_FLAGS = new Set([
+  '-n',
+  '--name',
+  '-p',
+  '--prefix',
+  '-r',
+  '--root-prefix',
+  '--rc-file',
+  '--log-level'
+])
+const PIP_LEADING_VALUE_FLAGS = new Set([
+  '--proxy',
+  '--retries',
+  '--timeout',
+  '--cache-dir',
+  '--cert',
+  '--client-cert',
+  '--log',
+  '--python'
+])
+const PYTHON_VALUE_FLAGS = new Set(['-W', '-X', '--check-hash-based-pycs'])
+const UV_VALUE_FLAGS = new Set([
+  '--directory',
+  '--project',
+  '--cache-dir',
+  '--config-file',
+  '--python-preference',
+  '--python-fetch'
+])
+
+function firstPositionalArgs(
+  args: readonly string[],
+  valueFlags: ReadonlySet<string>,
+  count: number
+): string[] {
+  const out: string[] = []
+  let idx = 0
+  while (idx < args.length && out.length < count) {
+    const arg = args[idx]
+    if (arg === '--') {
+      for (let j = idx + 1; j < args.length && out.length < count; j += 1) {
+        out.push(args[j])
+      }
+      break
+    }
+    if (!arg.startsWith('-')) {
+      out.push(arg)
+      idx += 1
+      continue
+    }
+    idx += valueFlags.has(arg) ? 2 : 1
+  }
+  return out
+}
+
+export type UnmanagedPackageInstallKind = 'pip' | 'conda' | 'r'
+
+function isPythonPipInstall(args: readonly string[]): boolean {
+  let idx = 0
+  while (idx < args.length) {
+    const arg = args[idx]
+    if (arg === '-m') {
+      const mod = args[idx + 1] ?? ''
+      if (!/^pip\d*$/.test(mod)) return false
+      return firstPositionalArgs(args.slice(idx + 2), PIP_LEADING_VALUE_FLAGS, 1)[0] === 'install'
+    }
+    if (!arg.startsWith('-') || arg === '--') return false
+    idx += PYTHON_VALUE_FLAGS.has(arg) ? 2 : 1
+  }
+  return false
+}
+
+function isRPackageInstall(args: readonly string[], rawStage: string): boolean {
+  const pos = firstPositionalArgs(args, new Set(), 2)
+  if (pos[0]?.toUpperCase() === 'CMD' && pos[1]?.toUpperCase() === 'INSTALL') return true
+  return R_PACKAGE_INSTALL_CALL_RE.test(rawStage)
+}
+
+/**
+ * Detects unmanaged package installs (`pip`, `uv pip`, `python -m pip`,
+ * `conda|mamba|micromamba install|create`, `R CMD INSTALL`, `Rscript` install calls)
+ * even when leading CLI flags precede the subcommand.
+ */
+export function detectUnmanagedPackageInstall(
+  cmd: string,
+  args: readonly string[],
+  rawStage: string
+): UnmanagedPackageInstallKind | undefined {
+  if (args.some((arg) => DRY_RUN_FLAGS.has(arg))) return undefined
+  if (/^pip\d*(?:\.\d+)?$/.test(cmd)) {
+    return firstPositionalArgs(args, PIP_LEADING_VALUE_FLAGS, 1)[0] === 'install'
+      ? 'pip'
+      : undefined
+  }
+  if (cmd === 'uv') {
+    const pos = firstPositionalArgs(args, UV_VALUE_FLAGS, 2)
+    return pos[0] === 'pip' && pos[1] === 'install' ? 'pip' : undefined
+  }
+  if (/^python\d*(?:\.\d+)?$/.test(cmd)) {
+    return isPythonPipInstall(args) ? 'pip' : undefined
+  }
+  if (cmd === 'conda' || cmd === 'mamba' || cmd === 'micromamba') {
+    const sub = firstPositionalArgs(args, CONDA_LEADING_VALUE_FLAGS, 1)[0]
+    return sub === 'install' || sub === 'create' ? 'conda' : undefined
+  }
+  if (cmd === 'rscript' || cmd === 'r') {
+    return isRPackageInstall(args, rawStage) ? 'r' : undefined
+  }
+  return undefined
 }
 
 /** Lowercased basename of a token once its surrounding quotes are removed. */

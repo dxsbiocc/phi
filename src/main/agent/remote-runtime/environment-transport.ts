@@ -76,6 +76,36 @@ export async function probeEnvironmentMarkerInRoots(
   return undefined
 }
 
+export async function listEnvironmentMarkers(
+  workspace: RemoteRuntimeWorkspace,
+  signal?: AbortSignal
+): Promise<string[]> {
+  try {
+    const result = await workspace.execWithInput(listMarkersScript(workspace.runtimeRoot), {
+      signal,
+      timeoutMs: PROBE_TIMEOUT_MS,
+      maxOutputBytes: 1024 * 1024
+    })
+    signal?.throwIfAborted()
+    if (result.code !== 0 || !result.stdout.trim()) return []
+    const markers: string[] = []
+    for (const line of result.stdout.split(/\r?\n/)) {
+      if (!line.startsWith('MARKER:')) continue
+      const payload = line.slice('MARKER:'.length).trim()
+      if (!payload) continue
+      try {
+        markers.push(decode(payload))
+      } catch {
+        // Ignore malformed marker lines.
+      }
+    }
+    return markers
+  } catch (error) {
+    if (signal?.aborted) throw error
+    return []
+  }
+}
+
 export async function publishEnvironmentMarker(
   workspace: RemoteRuntimeWorkspace,
   envId: string,
@@ -161,6 +191,29 @@ function markerProbeScriptForRoot(root: string, envId: string): string {
     'phi_check_witness "$phi_env_dir" "$phi_marker" || phi_missing',
     'phi_marker_b64=$(phi_b64 < "$phi_marker") || exit 44',
     'printf \'{"status":"ready","marker":"%s"}\\n\' "$phi_marker_b64"'
+  ]
+  return `${lines.join('\n')}\n`
+}
+
+function listMarkersScript(runtimeRoot: string): string {
+  const envsDir = posix.join(runtimeRoot, 'envs')
+  const lines = [
+    'set -u',
+    `phi_envs_dir=${shellQuote(envsDir)}`,
+    ...probeFunctions(),
+    '[ -d "$phi_envs_dir" ] || exit 0',
+    'phi_count=0',
+    'for phi_env_dir in "$phi_envs_dir"/*; do',
+    '  [ -d "$phi_env_dir" ] && [ ! -L "$phi_env_dir" ] || continue',
+    '  phi_marker="$phi_env_dir/.phi-remote-env.json"',
+    '  phi_regular "$phi_marker" && phi_small "$phi_marker" || continue',
+    '  phi_check_witness "$phi_env_dir" "$phi_marker" || continue',
+    '  phi_marker_b64=$(phi_b64 < "$phi_marker") || continue',
+    '  printf \'MARKER:%s\\n\' "$phi_marker_b64"',
+    '  phi_count=$((phi_count + 1))',
+    '  if [ "$phi_count" -ge 64 ]; then break; fi',
+    'done',
+    'exit 0'
   ]
   return `${lines.join('\n')}\n`
 }

@@ -457,6 +457,18 @@ export const remoteSetupEnglish = {
   remoteEnvEmpty: 'No Phi-managed environments have been created on this server yet.',
   remoteEnvReady: 'Ready',
   remoteEnvIncomplete: 'Incomplete',
+  remoteEnvOrphaned: 'Unreferenced',
+  remoteEnvSearchPlaceholder: 'Filter by name, ref, or package (e.g. WGCNA)...',
+  remoteEnvNoMatches: 'No remote environments match this filter.',
+  cleanOrphanedRemoteEnvs: (count: number) => `Clean unreferenced (${count})`,
+  cleanOrphanedRemoteEnvsTitle: (count: number) =>
+    `Remove ${count} unreferenced remote ${count === 1 ? 'environment' : 'environments'}?`,
+  cleanOrphanedRemoteEnvsBody: (count: number, size: string) =>
+    `This deletes ${count} incomplete or unreferenced project ${count === 1 ? 'environment' : 'environments'} (${size}) on the server. Official phi: and plugin: base environments are not affected.`,
+  cleanOrphanedRemoteEnvsDone: (removed: number, freed: string) =>
+    `Removed ${removed} unreferenced ${removed === 1 ? 'environment' : 'environments'} (freed ${freed}).`,
+  cleanOrphanedRemoteEnvsPartial: (removed: number, failed: number, freed: string) =>
+    `Removed ${removed} unreferenced ${removed === 1 ? 'environment' : 'environments'} (freed ${freed}), ${failed} failed.`,
   remoteEnvPrefix: 'Prefix',
   remoteEnvAliases: 'Aliases',
   remoteEnvPackages: 'Packages',

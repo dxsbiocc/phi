@@ -410,6 +410,17 @@ export const remoteSetupChinese: LocalizedCopy<typeof remoteSetupEnglish> = {
   remoteEnvEmpty: '此服务器上尚未创建任何 Phi 托管环境。',
   remoteEnvReady: '就绪',
   remoteEnvIncomplete: '不完整',
+  remoteEnvOrphaned: '未引用',
+  remoteEnvSearchPlaceholder: '按名称、引用或包名筛选（如 WGCNA）…',
+  remoteEnvNoMatches: '没有匹配的远程环境。',
+  cleanOrphanedRemoteEnvs: (count: number) => `清理未引用 (${count})`,
+  cleanOrphanedRemoteEnvsTitle: (count: number) => `清理 ${count} 个未引用的远程环境？`,
+  cleanOrphanedRemoteEnvsBody: (count: number, size: string) =>
+    `此操作会删除服务器上 ${count} 个不完整或无项目引用的临时环境（共 ${size}）。官方 phi: 与 plugin: 基础环境不受影响。`,
+  cleanOrphanedRemoteEnvsDone: (removed: number, freed: string) =>
+    `已清理 ${removed} 个未引用环境（释放 ${freed}）。`,
+  cleanOrphanedRemoteEnvsPartial: (removed: number, failed: number, freed: string) =>
+    `已清理 ${removed} 个未引用环境（释放 ${freed}），${failed} 个清理失败。`,
   remoteEnvPrefix: '远程路径',
   remoteEnvAliases: '别名',
   remoteEnvPackages: '基础包',
