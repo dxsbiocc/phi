@@ -207,13 +207,19 @@ export function BackgroundJobGroup({
         {action}
       </Stack>
       <Collapse in={expanded} id={contentId} timeout={{ enter: 180, exit: 120 }}>
-        <OverlayScroll
-          data-phi-background-job-group-scroll={id}
-          sx={bodyMaxHeight === null ? undefined : { maxHeight: bodyMaxHeight }}
-          contentSx={GROUP_CONTENT_SX}
-        >
-          {children}
-        </OverlayScroll>
+        {bodyMaxHeight === null ? (
+          <Box data-phi-background-job-group-scroll={id} sx={GROUP_CONTENT_SX}>
+            {children}
+          </Box>
+        ) : (
+          <OverlayScroll
+            data-phi-background-job-group-scroll={id}
+            sx={{ maxHeight: bodyMaxHeight }}
+            contentSx={GROUP_CONTENT_SX}
+          >
+            {children}
+          </OverlayScroll>
+        )}
       </Collapse>
     </Box>
   )

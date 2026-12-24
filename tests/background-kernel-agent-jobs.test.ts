@@ -524,6 +524,27 @@ test('readColdSessionAgentRuns streams across 64KB chunk boundaries and ignores 
     )
     const fourth = readColdSessionAgentRuns(sessionId, { agentDir: dir })
     assert.equal(fourth, third)
+
+    // Appending a >350KB single line (e.g. base64 image) followed by a new run must skip the
+    // oversized line in O(1) memory without corrupting byte offsets.
+    const hugeImageLine = JSON.stringify({
+      type: 'user',
+      imageBase64: 'A'.repeat(350_000)
+    })
+    const secondRunLine = JSON.stringify({
+      type: 'agent_execution_started',
+      toolCallId: 'call-after-huge',
+      agentRunId: 'run-after-huge',
+      agentName: 'General',
+      task: 'After huge base64 line',
+      background: false,
+      createdAt: '2026-12-24T01:10:00.000Z'
+    })
+    appendFileSync(messagesPath, `${hugeImageLine}\n${secondRunLine}\n`)
+    const fifth = readColdSessionAgentRuns(sessionId, { agentDir: dir })
+    assert.equal(fifth.length, 2)
+    assert.equal(fifth[1]?.id, 'run-after-huge')
+    assert.equal(fifth[1]?.task, 'After huge base64 line')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

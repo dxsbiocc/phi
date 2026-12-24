@@ -323,6 +323,46 @@ async function discoverLinuxOrphans(
   return collapseToRootCandidates(matched, parentByPid)
 }
 
+function isMacEntryTrackedByCall(
+  command: string,
+  trackedToolCallIds: ReadonlySet<string>
+): boolean {
+  for (const callId of trackedToolCallIds) {
+    if (hasExactWhitespaceBoundedToken(command, PHI_OWNER_TOOL_CALL_ENV, callId)) return true
+  }
+  return false
+}
+
+function toMacOrphanCandidate(
+  entry: MacProcessEntry,
+  sessionId: string,
+  protectedPids: ReadonlySet<number>,
+  trackedSet: ReadonlySet<number>,
+  trackedToolCallIds: ReadonlySet<string>,
+  isStreaming: boolean
+): OwnedProcessCandidate | undefined {
+  if (entry.pid <= 1 || protectedPids.has(entry.pid) || trackedSet.has(entry.pid)) return undefined
+  if (isStreaming && !isReparentedOrphan(entry.ppid, protectedPids)) return undefined
+  if (!hasExactWhitespaceBoundedToken(entry.command, PHI_OWNER_SESSION_ENV, sessionId)) {
+    return undefined
+  }
+  // Skip active subagent foreground children, but surface detached/reparented subagent orphans (`nohup ... &`).
+  if (
+    entry.command.includes(`${PHI_OWNER_AGENT_RUN_ENV}=`) &&
+    !isReparentedOrphan(entry.ppid, protectedPids)
+  ) {
+    return undefined
+  }
+  if (isMacEntryTrackedByCall(entry.command, trackedToolCallIds)) return undefined
+  const callIdMatch = MAC_PS_TOOL_CALL_RE.exec(entry.command)
+  return {
+    pid: entry.pid,
+    ppid: entry.ppid,
+    command: cleanShellCommand(entry.command, true),
+    ...(callIdMatch?.[1] ? { toolCallId: callIdMatch[1] } : {})
+  }
+}
+
 async function discoverMacOrphans(
   sessionId: string,
   trackedRoots: readonly number[],
@@ -336,31 +376,15 @@ async function discoverMacOrphans(
   const trackedSet = new Set(collectDescendantPids(trackedRoots, parentByPid))
   const matched = new Map<number, OwnedProcessCandidate>()
   for (const entry of entries) {
-    if (entry.pid <= 1 || protectedPids.has(entry.pid) || trackedSet.has(entry.pid)) continue
-    if (isStreaming && !isReparentedOrphan(entry.ppid, protectedPids)) continue
-    if (!hasExactWhitespaceBoundedToken(entry.command, PHI_OWNER_SESSION_ENV, sessionId)) continue
-    // Skip active subagent foreground children, but surface detached/reparented subagent orphans (`nohup ... &`).
-    if (
-      entry.command.includes(`${PHI_OWNER_AGENT_RUN_ENV}=`) &&
-      !isReparentedOrphan(entry.ppid, protectedPids)
-    ) {
-      continue
-    }
-    let coveredByTrackedCall = false
-    for (const callId of trackedToolCallIds) {
-      if (hasExactWhitespaceBoundedToken(entry.command, PHI_OWNER_TOOL_CALL_ENV, callId)) {
-        coveredByTrackedCall = true
-        break
-      }
-    }
-    if (coveredByTrackedCall) continue
-    const callIdMatch = MAC_PS_TOOL_CALL_RE.exec(entry.command)
-    matched.set(entry.pid, {
-      pid: entry.pid,
-      ppid: entry.ppid,
-      command: cleanShellCommand(entry.command, true),
-      ...(callIdMatch?.[1] ? { toolCallId: callIdMatch[1] } : {})
-    })
+    const candidate = toMacOrphanCandidate(
+      entry,
+      sessionId,
+      protectedPids,
+      trackedSet,
+      trackedToolCallIds,
+      isStreaming
+    )
+    if (candidate) matched.set(candidate.pid, candidate)
   }
   return collapseToRootCandidates(matched, parentByPid)
 }
@@ -476,6 +500,7 @@ async function readAllOwnedContainers(
   const bySession = new Map<string, DetachedContainerEntry[]>()
   await Promise.all(
     bins.map(async (bin) => {
+      // Keep {{.Command}} as the final column so literal tabs inside container commands cannot shift labels.
       const out = await execContainerPs(
         bin,
         [
@@ -485,15 +510,18 @@ async function readAllOwnedContainers(
           '--filter',
           `label=${PHI_CONTAINER_SESSION_LABEL}`,
           '--format',
-          `{{.ID}}\t{{.Image}}\t{{.Command}}\t{{.Label "${PHI_CONTAINER_SESSION_LABEL}"}}\t{{.Label "${PHI_CONTAINER_TOOL_CALL_LABEL}"}}`
+          `{{.ID}}\t{{.Label "${PHI_CONTAINER_SESSION_LABEL}"}}\t{{.Label "${PHI_CONTAINER_TOOL_CALL_LABEL}"}}\t{{.Image}}\t{{.Command}}`
         ],
         env
       )
       if (!out) return
       for (const line of out.split(/\r?\n/)) {
-        const [id, image, cmd, sessionId, callId] = line
-          .split('\t')
-          .map((part) => part?.trim() ?? '')
+        const parts = line.split('\t')
+        const id = parts[0]?.trim() ?? ''
+        const sessionId = parts[1]?.trim() ?? ''
+        const callId = parts[2]?.trim() ?? ''
+        const image = parts[3]?.trim() ?? ''
+        const cmd = parts.slice(4).join('\t').trim()
         if (!id || !sessionId || !/^[A-Za-z0-9_.-]{4,128}$/.test(id)) continue
         let list = bySession.get(sessionId)
         if (!list) {
@@ -517,63 +545,11 @@ function coalesceAllOwnedContainers(): Promise<ReadonlyMap<string, DetachedConta
   return promise
 }
 
-async function listDetachedSessionContainersDirect(
+function toDetachedContainerRecords(
   sessionId: string,
-  bins: readonly string[],
-  trackedToolCallIds: ReadonlySet<string>,
-  env?: NodeJS.ProcessEnv
-): Promise<OrphanedShellJobRecord[]> {
-  const records: OrphanedShellJobRecord[] = []
-  await Promise.all(
-    bins.map(async (bin) => {
-      const out = await execContainerPs(
-        bin,
-        [
-          'ps',
-          '--filter',
-          'status=running',
-          '--filter',
-          `label=${PHI_CONTAINER_SESSION_LABEL}=${sessionId}`,
-          '--format',
-          `{{.ID}}\t{{.Image}}\t{{.Command}}\t{{.Label "${PHI_CONTAINER_TOOL_CALL_LABEL}"}}`
-        ],
-        env
-      )
-      if (!out) return
-      for (const line of out.split(/\r?\n/)) {
-        const [id, image, cmd, callId] = line.split('\t').map((part) => part?.trim() ?? '')
-        if (!id || !/^[A-Za-z0-9_.-]{4,128}$/.test(id)) continue
-        if (callId && trackedToolCallIds.has(callId)) continue
-        const jobId = `container:${bin}:${id}`
-        const summary = [bin, 'run', image, cmd].filter(Boolean).join(' ').slice(0, 300)
-        const description = callId ? getShellJobDescription(sessionId, callId) : undefined
-        records.push({
-          agentSessionId: sessionId,
-          jobId,
-          state: 'running',
-          command: summary,
-          ...(description ? { description } : {}),
-          startedAt: stableStartedAt(`${sessionId}:${jobId}`)
-        })
-      }
-    })
-  )
-  return records
-}
-
-async function listDetachedSessionContainers(
-  sessionId: string,
-  bins: readonly string[],
-  trackedToolCallIds: ReadonlySet<string>,
-  env?: NodeJS.ProcessEnv
-): Promise<OrphanedShellJobRecord[]> {
-  if (!isSafeOwnershipToken(sessionId)) return []
-  if (env !== undefined || bins !== CONTAINER_SHIM_BINARIES) {
-    return listDetachedSessionContainersDirect(sessionId, bins, trackedToolCallIds, env)
-  }
-  const bySession = await coalesceAllOwnedContainers()
-  const entries = bySession.get(sessionId)
-  if (!entries || entries.length === 0) return []
+  entries: readonly DetachedContainerEntry[],
+  trackedToolCallIds: ReadonlySet<string>
+): OrphanedShellJobRecord[] {
   const records: OrphanedShellJobRecord[] = []
   for (const entry of entries) {
     // Deduplicate foreground containers already represented by a running async bash job.
@@ -594,6 +570,56 @@ async function listDetachedSessionContainers(
     })
   }
   return records
+}
+
+async function listDetachedSessionContainersDirect(
+  sessionId: string,
+  bins: readonly string[],
+  trackedToolCallIds: ReadonlySet<string>,
+  env?: NodeJS.ProcessEnv
+): Promise<OrphanedShellJobRecord[]> {
+  const entries: DetachedContainerEntry[] = []
+  await Promise.all(
+    bins.map(async (bin) => {
+      const out = await execContainerPs(
+        bin,
+        [
+          'ps',
+          '--filter',
+          'status=running',
+          '--filter',
+          `label=${PHI_CONTAINER_SESSION_LABEL}=${sessionId}`,
+          '--format',
+          `{{.ID}}\t{{.Image}}\t{{.Command}}\t{{.Label "${PHI_CONTAINER_TOOL_CALL_LABEL}"}}`
+        ],
+        env
+      )
+      if (!out) return
+      for (const line of out.split(/\r?\n/)) {
+        const [id, image, cmd, callId] = line.split('\t').map((part) => part?.trim() ?? '')
+        if (!id || !/^[A-Za-z0-9_.-]{4,128}$/.test(id)) continue
+        entries.push({ bin, id, image, cmd, sessionId, callId })
+      }
+    })
+  )
+  return toDetachedContainerRecords(sessionId, entries, trackedToolCallIds)
+}
+
+async function listDetachedSessionContainers(
+  sessionId: string,
+  bins: readonly string[],
+  trackedToolCallIds: ReadonlySet<string>,
+  env?: NodeJS.ProcessEnv
+): Promise<OrphanedShellJobRecord[]> {
+  if (!isSafeOwnershipToken(sessionId)) return []
+  if (env !== undefined || bins !== CONTAINER_SHIM_BINARIES) {
+    return listDetachedSessionContainersDirect(sessionId, bins, trackedToolCallIds, env)
+  }
+  const bySession = await coalesceAllOwnedContainers()
+  const entries = bySession.get(sessionId)
+  return entries && entries.length > 0
+    ? toDetachedContainerRecords(sessionId, entries, trackedToolCallIds)
+    : []
 }
 
 /**
@@ -782,6 +808,29 @@ export async function listShellJobsForSession(options: {
   return [...managed, ...foreground, ...orphans]
 }
 
+async function cancelForegroundShellJobForSession(options: {
+  sessionId: string
+  toolCallId: string
+  manager: SessionShellJobManagerLike | undefined
+  isStreaming: boolean
+  discoverToolCallPids?: (sessionId: string, toolCallId: string) => Promise<number[]>
+}): Promise<{ ok: boolean }> {
+  const wasActive = cancelForegroundShellJob(options.sessionId, options.toolCallId)
+  const discover = options.discoverToolCallPids ?? discoverOwnedToolCallPids
+  const matchedPids = await discover(options.sessionId, options.toolCallId)
+  const pids = matchedPids.length > 0 ? await snapshotProcessTreePids(matchedPids) : []
+  if (!wasActive && pids.length === 0) return { ok: false }
+  await cleanupCancelledShellJob({
+    sessionId: options.sessionId,
+    pids,
+    toolCallId: options.toolCallId,
+    noOtherRunningJobs: (options.manager?.getRunningJobs?.() ?? []).length === 0,
+    isStreaming: options.isStreaming
+  })
+  invalidateProcessSnapshotCaches()
+  return { ok: true }
+}
+
 export async function cancelShellJobForSession(options: {
   sessionId: string
   jobId: string
@@ -793,20 +842,7 @@ export async function cancelShellJobForSession(options: {
   if (options.jobId.startsWith(FOREGROUND_SHELL_JOB_PREFIX)) {
     const toolCallId = options.jobId.slice(FOREGROUND_SHELL_JOB_PREFIX.length).trim()
     if (!toolCallId) return { ok: false }
-    const wasActive = cancelForegroundShellJob(options.sessionId, toolCallId)
-    const discover = options.discoverToolCallPids ?? discoverOwnedToolCallPids
-    const matchedPids = await discover(options.sessionId, toolCallId)
-    const pids = matchedPids.length > 0 ? await snapshotProcessTreePids(matchedPids) : []
-    if (!wasActive && pids.length === 0) return { ok: false }
-    await cleanupCancelledShellJob({
-      sessionId: options.sessionId,
-      pids,
-      toolCallId,
-      noOtherRunningJobs: (options.manager?.getRunningJobs?.() ?? []).length === 0,
-      isStreaming: options.isStreaming
-    })
-    invalidateProcessSnapshotCaches()
-    return { ok: true }
+    return cancelForegroundShellJobForSession({ ...options, toolCallId })
   }
   const orphanResult = await cancelOrphanedSessionShellJob({
     sessionId: options.sessionId,

@@ -243,6 +243,8 @@ test('BackgroundJobGroup omits 220px max-height when bodyMaxHeight is null', () 
     )
   )
   assert.doesNotMatch(unbounded, /max-height:220px/)
+  assert.match(unbounded, /data-phi-background-job-group-scroll="shell"/)
+  assert.doesNotMatch(unbounded, /data-overlayscrollbars/)
 
   const multiGroup = renderToStaticMarkup(
     createElement(

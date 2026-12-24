@@ -5,6 +5,7 @@ import type { KernelLocalRuntimeRef } from './runtime-reference'
 
 const MAX_RECEIPT_BYTES = 64 * 1024
 const STREAM_CHUNK_BYTES = 64 * 1024
+const MAX_AGENT_EVENT_LINE_BYTES = 256 * 1024
 const KERNEL_RECEIPT_FILE = 'agent-runs.jsonl'
 const SESSION_MESSAGES_FILE = 'messages.jsonl'
 const MAX_SESSION_CACHE_ENTRIES = 500
@@ -403,36 +404,67 @@ function finalizeSessionAgentRuns(
     .sort((left, right) => left.startedAt - right.startedAt)
 }
 
+interface ChunkScanState {
+  carryParts: Buffer[]
+  carryBytes: number
+  skippingOversizedLine: boolean
+  skippedLineBytes: number
+  bytesConsumed: number
+  mutated: boolean
+}
+
+function resetLineCarry(state: ChunkScanState): void {
+  state.carryParts = []
+  state.carryBytes = 0
+  state.skippingOversizedLine = false
+  state.skippedLineBytes = 0
+}
+
 function consumeChunkLines(
   slice: Buffer,
-  carryIn: Buffer,
+  state: ChunkScanState,
   runs: Map<string, MutableSessionAgentRun>
-): { carry: Buffer; bytesConsumed: number; mutated: boolean } {
-  let carry = carryIn
-  let bytesConsumed = 0
-  let mutated = false
+): void {
   let lineStart = 0
   while (lineStart < slice.length) {
     const nl = slice.indexOf(0x0a, lineStart)
     if (nl < 0) break
     const segment = slice.subarray(lineStart, nl)
-    const lineBuf = carry.length > 0 ? Buffer.concat([carry, segment]) : segment
-    bytesConsumed += lineBuf.length + 1
-    carry = Buffer.alloc(0)
-    if (applySessionAgentLineBuffer(runs, lineBuf)) mutated = true
+    if (state.skippingOversizedLine) {
+      state.bytesConsumed += state.skippedLineBytes + segment.length + 1
+      resetLineCarry(state)
+    } else {
+      const lineBuf =
+        state.carryParts.length > 0 ? Buffer.concat([...state.carryParts, segment]) : segment
+      state.bytesConsumed += lineBuf.length + 1
+      resetLineCarry(state)
+      if (applySessionAgentLineBuffer(runs, lineBuf)) state.mutated = true
+    }
     lineStart = nl + 1
   }
-  if (lineStart < slice.length) {
-    const tail = slice.subarray(lineStart)
-    carry = carry.length > 0 ? Buffer.concat([carry, tail]) : Buffer.from(tail)
+  if (lineStart >= slice.length) return
+  const tail = slice.subarray(lineStart)
+  if (state.skippingOversizedLine) {
+    state.skippedLineBytes += tail.length
+    return
   }
-  return { carry, bytesConsumed, mutated }
+  if (state.carryBytes + tail.length > MAX_AGENT_EVENT_LINE_BYTES) {
+    // Lifecycle events are tiny; drop oversized lines (e.g. base64 images) in O(1) memory.
+    state.skippedLineBytes = state.carryBytes + tail.length
+    state.carryParts = []
+    state.carryBytes = 0
+    state.skippingOversizedLine = true
+    return
+  }
+  state.carryParts.push(Buffer.from(tail))
+  state.carryBytes += tail.length
 }
 
 /**
  * Streams complete `\n`-terminated lines from `offset` in fixed 64KB chunks,
  * scanning for `AGENT_EXECUTION_NEEDLE` at the raw Buffer level so non-matching
- * lines (user/assistant text, thinking, base64 images) are never UTF-8 decoded.
+ * lines (user/assistant text, thinking, base64 images) are never UTF-8 decoded
+ * and oversized single lines never cause quadratic copying or heap spikes.
  */
 function scanSessionAgentLines(
   path: string,
@@ -446,20 +478,22 @@ function scanSessionAgentLines(
     const chunk = Buffer.allocUnsafe(Math.min(STREAM_CHUNK_BYTES, maxBytes))
     let readOffset = startOffset
     let remaining = maxBytes
-    let bytesConsumed = 0
-    let mutated = false
-    let carry: Buffer = Buffer.alloc(0)
+    const state: ChunkScanState = {
+      carryParts: [],
+      carryBytes: 0,
+      skippingOversizedLine: false,
+      skippedLineBytes: 0,
+      bytesConsumed: 0,
+      mutated: false
+    }
     while (remaining > 0) {
       const bytesRead = readSync(fd, chunk, 0, Math.min(chunk.length, remaining), readOffset)
       if (bytesRead <= 0) break
       readOffset += bytesRead
       remaining -= bytesRead
-      const step = consumeChunkLines(chunk.subarray(0, bytesRead), carry, runs)
-      carry = step.carry
-      bytesConsumed += step.bytesConsumed
-      if (step.mutated) mutated = true
+      consumeChunkLines(chunk.subarray(0, bytesRead), state, runs)
     }
-    return { bytesConsumed, mutated }
+    return { bytesConsumed: state.bytesConsumed, mutated: state.mutated }
   } finally {
     closeSync(fd)
   }
