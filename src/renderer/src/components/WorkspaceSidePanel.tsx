@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useCallback, type ReactNode } from 'react'
 import { Box, IconButton, Tooltip, Typography } from '@mui/material'
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import { GoScreenFull, GoScreenNormal, GoSync, GoX } from 'react-icons/go'
@@ -333,6 +333,10 @@ function WorkspaceSidePanelSlotCard({
   renderSlot
 }: WorkspaceSidePanelSlotCardProps): React.JSX.Element {
   const glassSlot = translucentHome && !maximized
+  const slotRef = useCallback(
+    (node: HTMLDivElement | null) => registerSlotElement(mode, node),
+    [mode, registerSlotElement]
+  )
   const actions = (
     <WorkspaceSidePanelSlotActions
       mode={mode}
@@ -346,7 +350,7 @@ function WorkspaceSidePanelSlotCard({
   )
   return (
     <Box
-      ref={(node: HTMLDivElement | null) => registerSlotElement(mode, node)}
+      ref={slotRef}
       data-phi-workspace-side-panel-slot={mode}
       role="region"
       aria-label={workspacePanelLabels[mode]}

@@ -281,15 +281,11 @@ export function useWorkspaceSidePanel(options: {
     width,
     navigationWidth: options.navigationWidth
   })
-  const isOpen = state.slots.length > 0
-  const [latchedOpenOverlay, setLatchedOpenOverlay] = useState(() => ({
-    open: isOpen,
-    overlay
-  }))
-  if (latchedOpenOverlay.open !== isOpen) {
-    setLatchedOpenOverlay({ open: isOpen, overlay })
-  }
-  const enterOverlay = latchedOpenOverlay.open ? latchedOpenOverlay.overlay : overlay
+  const overlayRef = useRef(overlay)
+  useLayoutEffect(() => {
+    overlayRef.current = overlay
+  }, [overlay])
+  const [enterOverlay, setEnterOverlay] = useState(overlay)
   const { closingSnapshot, closingState, clearClosingSnapshot, scheduleClosingSnapshot } =
     useSidePanelClosingSnapshot({ activeWidth, overlay })
   const { isResizing, startResize } = useSidePanelResize(width, setWidth)
@@ -297,7 +293,11 @@ export function useWorkspaceSidePanel(options: {
   const open = useCallback(
     (mode: WorkspaceSidePanelMode): void => {
       clearClosingSnapshot()
-      const next = openWorkspaceSidePanelMode(stateRef.current, mode)
+      const current = stateRef.current
+      const next = openWorkspaceSidePanelMode(current, mode)
+      if (current.slots.length === 0 && next.slots.length > 0) {
+        setEnterOverlay(overlayRef.current)
+      }
       stateRef.current = next
       setState(next)
     },
@@ -319,6 +319,9 @@ export function useWorkspaceSidePanel(options: {
     (mode: WorkspaceSidePanelMode): void => {
       const current = stateRef.current
       const next = toggleWorkspaceSidePanelModeForLayout(current, mode, canSplit)
+      if (current.slots.length === 0 && next.slots.length > 0) {
+        setEnterOverlay(overlayRef.current)
+      }
       stateRef.current = next
       setState(next)
       if (next.slots.length > 0) clearClosingSnapshot()

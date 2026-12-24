@@ -1,8 +1,12 @@
 import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
-import { ANIMATED_LIST_VIEWPORT_STYLE, useAnimatedList } from '../../../lib/useAnimatedList'
+import {
+  ANIMATED_LIST_VIEWPORT_STYLE,
+  ANIMATED_LIST_VIEWPORT_SX,
+  useAnimatedList
+} from '../../../lib/useAnimatedList'
 import { localizeRemoteSetupMessage, remoteSetupCopy } from '../lib/remoteSetupCopy'
-import { useRef, useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import {
   Box,
   Button,
@@ -240,16 +244,18 @@ function HostIdentity({ row }: { row: RemoteHostRow }): React.JSX.Element {
   )
 }
 
-function RemoteHostListRow({
+const IDLE_DOCTOR_STATE: RemoteDoctorUiState = { phase: 'idle' }
+
+const RemoteHostListRow = memo(function RemoteHostListRow({
   row,
   doctorState,
   savedStatus,
-  onOpen
+  onSelect
 }: {
   row: RemoteHostRow
   doctorState: RemoteDoctorUiState
   savedStatus?: SshHostAvailabilityStatus
-  onOpen: () => void
+  onSelect: (alias: string) => void
 }): React.JSX.Element {
   useUiLanguage()
   const host = row.saved
@@ -264,7 +270,7 @@ function RemoteHostListRow({
     >
       <ListItemButton
         aria-label={remoteSetupCopy.configureHost(host.label)}
-        onClick={onOpen}
+        onClick={() => onSelect(row.alias)}
         sx={{ px: 1.5, py: 1.25, minHeight: 72, alignItems: 'center' }}
       >
         <Box sx={{ flex: 1, minWidth: 0 }}>
@@ -300,7 +306,7 @@ function RemoteHostListRow({
       </ListItemButton>
     </Paper>
   )
-}
+})
 
 function RemoteHostDetail({
   row,
@@ -517,7 +523,7 @@ function RemoteHostListView({
           py: 0.5,
           px: 0.5,
           mx: -0.5,
-          '& [data-phi-animated-row="true"]:not([data-al-state])': { opacity: 0 }
+          ...ANIMATED_LIST_VIEWPORT_SX
         }}
       >
         <Box ref={listTrackRef}>
@@ -546,9 +552,9 @@ function RemoteHostListView({
                 <Box key={row.alias} data-phi-animated-row="true">
                   <RemoteHostListRow
                     row={row}
-                    doctorState={hostDoctorStates[row.saved.id] ?? { phase: 'idle' }}
+                    doctorState={hostDoctorStates[row.saved.id] ?? IDLE_DOCTOR_STATE}
                     savedStatus={savedAvailability[row.saved.id]}
-                    onOpen={() => onSelectHost(row.alias)}
+                    onSelect={onSelectHost}
                   />
                 </Box>
               ))}
@@ -612,7 +618,7 @@ export function RemoteHostProfilesPanel({
   initialSelectedHostAlias?: string | null
 }): React.JSX.Element {
   useUiLanguage()
-  const rows = remoteHostRows(hosts, openSshHosts)
+  const rows = useMemo(() => remoteHostRows(hosts, openSshHosts), [hosts, openSshHosts])
   const [selectedHostAlias, setSelectedHostAlias] = useState<string | null>(
     initialSelectedHostAlias
   )

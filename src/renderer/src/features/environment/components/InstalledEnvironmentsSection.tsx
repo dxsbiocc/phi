@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import Box from '@mui/material/Box'
 import Chip from '@mui/material/Chip'
 import CircularProgress from '@mui/material/CircularProgress'
@@ -12,7 +12,11 @@ import Typography from '@mui/material/Typography'
 
 import { PhiIcons } from '../../../icons'
 import { getUiLocale, useUiLanguage } from '../../../lib/i18n'
-import { ANIMATED_LIST_VIEWPORT_STYLE, useAnimatedList } from '../../../lib/useAnimatedList'
+import {
+  ANIMATED_LIST_VIEWPORT_STYLE,
+  ANIMATED_LIST_VIEWPORT_SX,
+  useAnimatedList
+} from '../../../lib/useAnimatedList'
 import type {
   ManagedEnvironmentCheckResult,
   ManagedEnvironmentEntry
@@ -72,20 +76,24 @@ function matchesFilter(entry: ManagedEnvironmentEntry, filter: InstalledFilter):
   return true
 }
 
-function matchesQuery(entry: ManagedEnvironmentEntry, query: string): boolean {
-  const normalized = query.trim().toLowerCase()
+function matchesNormalizedQuery(entry: ManagedEnvironmentEntry, normalized: string): boolean {
   if (!normalized) return true
-  const haystacks = [
-    entry.label ?? '',
-    entry.ref,
-    entry.envId,
-    entry.ownerLabel ?? '',
-    entry.pluginId ?? '',
-    entry.skillId ?? '',
-    entry.mcpId ?? '',
-    ...entry.consumers.map((item) => item.label || item.name)
-  ]
-  return haystacks.some((value) => value.toLowerCase().includes(normalized))
+  if (
+    entry.ref.toLowerCase().includes(normalized) ||
+    entry.envId.toLowerCase().includes(normalized) ||
+    (entry.label?.toLowerCase().includes(normalized) ?? false) ||
+    (entry.ownerLabel?.toLowerCase().includes(normalized) ?? false) ||
+    (entry.pluginId?.toLowerCase().includes(normalized) ?? false) ||
+    (entry.skillId?.toLowerCase().includes(normalized) ?? false) ||
+    (entry.mcpId?.toLowerCase().includes(normalized) ?? false)
+  ) {
+    return true
+  }
+  for (let i = 0; i < entry.consumers.length; i += 1) {
+    const text = entry.consumers[i].label || entry.consumers[i].name
+    if (text.toLowerCase().includes(normalized)) return true
+  }
+  return false
 }
 
 function sourceBadgeLabel(environment: ManagedEnvironmentEntry): string {
@@ -264,7 +272,7 @@ const CLICKABLE_ENV_ROW_SX = {
   '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2 }
 } as const
 
-function InstalledEnvironmentRow({
+const InstalledEnvironmentRow = memo(function InstalledEnvironmentRow({
   environment,
   busy,
   checking,
@@ -277,9 +285,9 @@ function InstalledEnvironmentRow({
   busy: boolean
   checking: boolean
   checkResult: ManagedEnvironmentCheckResult | undefined
-  onBuild: () => void
-  onRemove: () => void
-  onOpen: () => void
+  onBuild: (entry: ManagedEnvironmentEntry) => void
+  onRemove: (entry: ManagedEnvironmentEntry) => void
+  onOpen: (entry: ManagedEnvironmentEntry) => void
 }): React.JSX.Element {
   const clickable = environment.source !== 'orphaned' && !busy
   return (
@@ -293,13 +301,13 @@ function InstalledEnvironmentRow({
           : undefined
       }
       data-phi-installed-environment-row={environment.envId}
-      onClick={clickable ? onOpen : undefined}
+      onClick={clickable ? () => onOpen(environment) : undefined}
       onKeyDown={
         clickable
           ? (event) => {
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault()
-                onOpen()
+                onOpen(environment)
               }
             }
           : undefined
@@ -316,13 +324,13 @@ function InstalledEnvironmentRow({
           environment={environment}
           busy={busy}
           checking={checking}
-          onBuild={onBuild}
-          onRemove={onRemove}
+          onBuild={() => onBuild(environment)}
+          onRemove={() => onRemove(environment)}
         />
       </Stack>
     </Paper>
   )
-}
+})
 
 function InstalledSectionActions({
   loading,
@@ -513,10 +521,12 @@ export function InstalledEnvironmentsSection({
     () => installed.reduce((sum, item) => sum + (item.sizeBytes ?? 0), 0),
     [installed]
   )
-  const filtered = useMemo(
-    () => listItems.filter((entry) => matchesFilter(entry, filter) && matchesQuery(entry, query)),
-    [listItems, filter, query]
-  )
+  const filtered = useMemo(() => {
+    const normalizedQuery = query.trim().toLowerCase()
+    return listItems.filter(
+      (entry) => matchesFilter(entry, filter) && matchesNormalizedQuery(entry, normalizedQuery)
+    )
+  }, [listItems, filter, query])
 
   useAnimatedList(listRef, {
     contentRef: listTrackRef,
@@ -559,7 +569,7 @@ export function InstalledEnvironmentsSection({
           py: 0.5,
           px: 0.5,
           mx: -0.5,
-          '& [data-phi-animated-row="true"]:not([data-al-state])': { opacity: 0 }
+          ...ANIMATED_LIST_VIEWPORT_SX
         }}
       >
         <Box ref={listTrackRef}>
@@ -580,9 +590,9 @@ export function InstalledEnvironmentsSection({
                     busy={busyEnvId === environment.envId}
                     checking={checkingEnvId === environment.envId}
                     checkResult={checkResults[environment.envId]}
-                    onBuild={() => onBuild(environment)}
-                    onRemove={() => onRemove(environment)}
-                    onOpen={() => onOpen(environment)}
+                    onBuild={onBuild}
+                    onRemove={onRemove}
+                    onOpen={onOpen}
                   />
                 </Box>
               ))}

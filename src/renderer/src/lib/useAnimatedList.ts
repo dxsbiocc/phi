@@ -46,6 +46,11 @@ export const ANIMATED_LIST_VIEWPORT_STYLE: CSSProperties = {
   WebkitMaskImage: ANIMATED_LIST_FADE_MASK
 }
 
+/** Shared MUI `sx` fragment that keeps unrevealed rows hidden until layout staging runs. */
+export const ANIMATED_LIST_VIEWPORT_SX = {
+  '& [data-phi-animated-row="true"]:not([data-al-state])': { opacity: 0 }
+} as const
+
 interface ResolvedListOptions {
   animation: AnimatedListMode
   stagger: number
@@ -71,8 +76,11 @@ interface EngineState {
   rowStates: RowRevealState[]
   seen: WeakSet<HTMLElement>
   boxes: Array<[number, number]>
+  boxesSorted: boolean
+  visibleRange: [number, number]
   currentMode: AnimatedListMode | null
-  fades: { top: string; bottom: string }
+  fadeTopPx: number
+  fadeBottomPx: number
   revealRafOuter: number
   revealRafInner: number
   frameRaf: number
@@ -80,7 +88,11 @@ interface EngineState {
   pendingElements: Set<HTMLElement>
 }
 
-function offsetTopRelativeTo(element: HTMLElement, ancestor: HTMLElement): number {
+function offsetTopRelativeTo(
+  element: HTMLElement,
+  ancestor: HTMLElement,
+  getAncestorTop: () => number
+): number {
   let top = 0
   let node: HTMLElement | null = element
   while (node && node !== ancestor) {
@@ -88,9 +100,7 @@ function offsetTopRelativeTo(element: HTMLElement, ancestor: HTMLElement): numbe
     node = node.offsetParent as HTMLElement | null
   }
   if (node === ancestor) return top
-  return (
-    element.getBoundingClientRect().top - ancestor.getBoundingClientRect().top + ancestor.scrollTop
-  )
+  return element.getBoundingClientRect().top - getAncestorTop() + ancestor.scrollTop
 }
 
 function resolveRowTransition(): string {
@@ -126,6 +136,43 @@ export function computeRowRevealState(
   return start + box[1] / 2 < viewHeight / 2 ? 'above' : 'below'
 }
 
+/**
+ * Binary-searches a vertically sorted `boxes` array (`[top, height][]`) to locate
+ * the inclusive index slice `[start, end]` intersecting `[scrollTop, scrollTop + viewHeight]`.
+ * Returns `[0, -1]` when no rows intersect.
+ */
+export function findVisibleRowRange(
+  boxes: ReadonlyArray<readonly [number, number]>,
+  scrollTop: number,
+  viewHeight: number
+): [number, number] {
+  const n = boxes.length
+  if (n === 0 || viewHeight <= 0) return [0, -1]
+  const viewBottom = scrollTop + viewHeight
+
+  // First index whose bottom edge reaches scrollTop.
+  let lo = 0
+  let hi = n
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (boxes[mid][0] + boxes[mid][1] <= scrollTop) lo = mid + 1
+    else hi = mid
+  }
+  const start = lo
+  if (start >= n || boxes[start][0] >= viewBottom) return [0, -1]
+
+  // Last index whose top edge is strictly above viewBottom.
+  lo = start
+  hi = n
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (boxes[mid][0] < viewBottom) lo = mid + 1
+    else hi = mid
+  }
+  const end = lo - 1
+  return end >= start ? [start, end] : [0, -1]
+}
+
 function nodeContainsAnimatedRow(node: Node): boolean {
   if (node.nodeType !== 1) return false
   const el = node as HTMLElement
@@ -149,25 +196,44 @@ export function hasAnimatedRowMutation(records: readonly MutationRecord[]): bool
 function updateViewportFades(state: EngineState): void {
   const span = Math.max(0, state.optionsRef.current.fadeSize)
   const { scrollTop, scrollHeight, clientHeight } = state.viewport
-  const top = span > 0 ? Math.min(span, Math.max(0, scrollTop)) : 0
-  const bottom = span > 0 ? Math.min(span, Math.max(0, scrollHeight - clientHeight - scrollTop)) : 0
-  const nextTop = `${top.toFixed(1)}px`
-  const nextBottom = `${bottom.toFixed(1)}px`
-  if (nextTop !== state.fades.top) {
-    state.fades.top = nextTop
-    state.viewport.style.setProperty('--al-fade-top', nextTop)
+  const top = span > 0 ? Math.round(Math.min(span, Math.max(0, scrollTop)) * 10) / 10 : 0
+  const bottom =
+    span > 0
+      ? Math.round(Math.min(span, Math.max(0, scrollHeight - clientHeight - scrollTop)) * 10) / 10
+      : 0
+  if (top !== state.fadeTopPx) {
+    state.fadeTopPx = top
+    state.viewport.style.setProperty('--al-fade-top', `${top}px`)
   }
-  if (nextBottom !== state.fades.bottom) {
-    state.fades.bottom = nextBottom
-    state.viewport.style.setProperty('--al-fade-bottom', nextBottom)
+  if (bottom !== state.fadeBottomPx) {
+    state.fadeBottomPx = bottom
+    state.viewport.style.setProperty('--al-fade-bottom', `${bottom}px`)
   }
 }
 
 function measureRows(state: EngineState): void {
-  state.boxes = state.items.map((item) => [
-    offsetTopRelativeTo(item, state.viewport),
-    item.offsetHeight
-  ])
+  let cachedAncestorTop: number | null = null
+  const getAncestorTop = (): number => {
+    if (cachedAncestorTop === null) {
+      cachedAncestorTop = state.viewport.getBoundingClientRect().top
+    }
+    return cachedAncestorTop
+  }
+  const boxes: Array<[number, number]> = new Array(state.items.length)
+  let sorted = true
+  let prevTop = -Infinity
+  let prevBottom = -Infinity
+  for (let i = 0; i < state.items.length; i += 1) {
+    const item = state.items[i]
+    const top = offsetTopRelativeTo(item, state.viewport, getAncestorTop)
+    const height = item.offsetHeight
+    if (top < prevTop || top + height < prevBottom) sorted = false
+    prevTop = top
+    prevBottom = top + height
+    boxes[i] = [top, height]
+  }
+  state.boxes = boxes
+  state.boxesSorted = sorted
   state.dirtyMeasure = false
 }
 
@@ -192,32 +258,79 @@ function flushPendingTransitions(state: EngineState): boolean {
   return true
 }
 
+function updateRowAtIndex(
+  state: EngineState,
+  index: number,
+  scrollTop: number,
+  clientHeight: number,
+  opts: ResolvedListOptions,
+  useEntrance: boolean,
+  orderRef: { value: number }
+): void {
+  const item = state.items[index]
+  const box = state.boxes[index]
+  if (!item || !box || box[1] <= 0) return
+  const nextState = computeRowRevealState(box, scrollTop, clientHeight, {
+    mode: state.currentMode,
+    animateOnce: opts.animateOnce,
+    seen: state.seen.has(item)
+  })
+  if (nextState === state.rowStates[index]) return
+  const delay =
+    useEntrance && nextState === 'in'
+      ? Math.min(orderRef.value++, opts.maxStaggerIndex) * Math.max(0, opts.stagger)
+      : 0
+  if (delay > 0) {
+    item.style.transitionDelay = `${delay.toFixed(3)}s`
+  } else if (item.style.transitionDelay !== '') {
+    item.style.transitionDelay = ''
+  }
+  if (nextState === 'in') state.seen.add(item)
+  state.rowStates[index] = nextState
+  applyRowRevealState(item, state.currentMode, nextState)
+}
+
 function revealRows(state: EngineState, entrance: boolean): void {
   const opts = state.optionsRef.current
   if (opts.disabled || state.viewport.clientHeight <= 0) return
   const hadPending = flushPendingTransitions(state)
   const useEntrance = entrance || hadPending
   const { scrollTop, clientHeight } = state.viewport
-  let order = 0
-  for (let i = 0; i < state.items.length; i += 1) {
-    const item = state.items[i]
-    const box = state.boxes[i]
-    if (!item || !box || box[1] <= 0) continue
-    const nextState = computeRowRevealState(box, scrollTop, clientHeight, {
-      mode: state.currentMode,
-      animateOnce: opts.animateOnce,
-      seen: state.seen.has(item)
-    })
-    if (nextState === state.rowStates[i]) continue
-    const delay =
-      useEntrance && nextState === 'in'
-        ? Math.min(order++, opts.maxStaggerIndex) * Math.max(0, opts.stagger)
-        : 0
-    item.style.transitionDelay = delay > 0 ? `${delay.toFixed(3)}s, ${delay.toFixed(3)}s` : ''
-    if (nextState === 'in') state.seen.add(item)
-    state.rowStates[i] = nextState
-    applyRowRevealState(item, state.currentMode, nextState)
+  const orderRef = { value: 0 }
+
+  if (state.boxesSorted && !useEntrance && state.currentMode !== 'none') {
+    const [nextStart, nextEnd] = findVisibleRowRange(state.boxes, scrollTop, clientHeight)
+    const [prevStart, prevEnd] = state.visibleRange
+    const maxIndex = state.items.length - 1
+    // Visit previous visible window first so rows leaving the viewport hide cleanly,
+    // then visit the current visible window (skipping any already-visited overlap).
+    if (prevEnd >= prevStart) {
+      const clampedPrevStart = Math.max(0, prevStart)
+      const clampedPrevEnd = Math.min(maxIndex, prevEnd)
+      for (let i = clampedPrevStart; i <= clampedPrevEnd; i += 1) {
+        updateRowAtIndex(state, i, scrollTop, clientHeight, opts, false, orderRef)
+      }
+    }
+    if (nextEnd >= nextStart) {
+      for (let i = nextStart; i <= nextEnd; i += 1) {
+        if (prevEnd >= prevStart && i >= prevStart && i <= prevEnd) continue
+        updateRowAtIndex(state, i, scrollTop, clientHeight, opts, false, orderRef)
+      }
+    }
+    state.visibleRange = [nextStart, nextEnd]
+    return
   }
+
+  let visStart = -1
+  let visEnd = -1
+  for (let i = 0; i < state.items.length; i += 1) {
+    updateRowAtIndex(state, i, scrollTop, clientHeight, opts, useEntrance, orderRef)
+    if (state.rowStates[i] === 'in') {
+      if (visStart === -1) visStart = i
+      visEnd = i
+    }
+  }
+  state.visibleRange = visStart === -1 ? [0, -1] : [visStart, visEnd]
 }
 
 function schedulePostPaintEntrance(state: EngineState): void {
@@ -242,8 +355,8 @@ function stageRowsForEntrance(
 ): void {
   const disabled = nextMode === 'none'
   for (const item of restyle) {
-    item.style.transition = 'none'
-    item.style.transitionDelay = ''
+    item.style.transition = disabled ? '' : 'none'
+    if (item.style.transitionDelay !== '') item.style.transitionDelay = ''
     const initialState: RowRevealState = disabled
       ? 'in'
       : ((item.dataset.alState as RowRevealState | undefined) ?? 'below')
@@ -253,6 +366,7 @@ function stageRowsForEntrance(
   state.rowStates = state.items.map(
     (item) => (item.dataset.alState as RowRevealState | undefined) ?? 'below'
   )
+  state.visibleRange = [0, state.items.length - 1]
   if (disabled) {
     state.pendingElements.clear()
     measureRows(state)
@@ -285,6 +399,9 @@ function syncRows(state: EngineState, forceReset: boolean): void {
   state.rowStates = state.items.map(
     (item) => (item.dataset.alState as RowRevealState | undefined) ?? 'in'
   )
+  // If an entrance reveal is already queued for the next paint frame, let it
+  // perform the measurement and fade update instead of forcing an extra layout pass now.
+  if (state.revealRafOuter !== 0 || state.revealRafInner !== 0) return
   measureRows(state)
   updateViewportFades(state)
   if (state.pendingElements.size === 0) revealRows(state, false)
@@ -306,8 +423,11 @@ function createAnimatedListEngine(
     rowStates: [],
     seen: new WeakSet(),
     boxes: [],
+    boxesSorted: false,
+    visibleRange: [0, -1],
     currentMode: null,
-    fades: { top: '', bottom: '' },
+    fadeTopPx: -1,
+    fadeBottomPx: -1,
     revealRafOuter: 0,
     revealRafInner: 0,
     frameRaf: 0,
@@ -391,7 +511,7 @@ export interface UseAnimatedListOptions {
 }
 
 /**
- * Scroll-driven staggered entrance & edge-fade engine for sidebar lists.
+ * Scroll-driven staggered entrance & edge-fade engine for sidebar and settings lists.
  * Mutates only CSS transforms/opacity and `--al-fade-top/bottom` custom properties
  * directly on `[data-phi-animated-row="true"]` elements — zero React re-renders on scroll.
  */
@@ -417,7 +537,10 @@ export function useAnimatedList(
     disabled
   })
   const engineRef = useRef<AnimatedListEngine | null>(null)
-  const didMountRef = useRef(false)
+  const syncedResetRef = useRef<{ resetKey: string | number; animation: AnimatedListMode }>({
+    resetKey,
+    animation
+  })
 
   useIsomorphicLayoutEffect(() => {
     optionsRef.current = {
@@ -433,18 +556,22 @@ export function useAnimatedList(
   useIsomorphicLayoutEffect(() => {
     const viewport = viewportRef.current
     if (!viewport || typeof window === 'undefined') return
+    syncedResetRef.current = { resetKey, animation }
     const engine = createAnimatedListEngine(viewport, contentRef?.current ?? null, optionsRef)
     engineRef.current = engine
-    didMountRef.current = true
     return () => {
-      didMountRef.current = false
       engine.dispose()
       engineRef.current = null
     }
+    // Only recreate the engine when the observed refs change; resetKey/animation
+    // changes are synced incrementally by the effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contentRef, viewportRef])
 
   useIsomorphicLayoutEffect(() => {
-    if (!didMountRef.current) return
+    const prev = syncedResetRef.current
+    if (prev.resetKey === resetKey && prev.animation === animation) return
+    syncedResetRef.current = { resetKey, animation }
     engineRef.current?.sync(true)
   }, [resetKey, animation])
 

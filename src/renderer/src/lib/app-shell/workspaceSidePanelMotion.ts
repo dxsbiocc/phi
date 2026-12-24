@@ -107,13 +107,6 @@ const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffec
 interface SlotRectSnapshot {
   left: number
   top: number
-  width: number
-  height: number
-}
-
-interface LayoutMeta {
-  signature: string
-  columnCount: number
 }
 
 function captureSlotRects(
@@ -123,12 +116,7 @@ function captureSlotRects(
   for (const [mode, element] of elements) {
     const rect = element.getBoundingClientRect()
     if (rect.width > 0 && rect.height > 0) {
-      rects.set(mode, {
-        left: rect.left,
-        top: rect.top,
-        width: rect.width,
-        height: rect.height
-      })
+      rects.set(mode, { left: rect.left, top: rect.top })
     }
   }
   return rects
@@ -212,7 +200,7 @@ export function useWorkspaceSidePanelFlip(options: {
   const { visibleSlots, columnCount, maximized, width, isResizing } = options
   const elementsRef = useRef(new Map<WorkspaceSidePanelMode, HTMLDivElement>())
   const prevRectsRef = useRef(new Map<WorkspaceSidePanelMode, SlotRectSnapshot>())
-  const prevMetaRef = useRef<LayoutMeta | null>(null)
+  const prevSignatureRef = useRef<string | null>(null)
   const animationsRef = useRef(new Map<WorkspaceSidePanelMode, Animation>())
 
   const signature = `${visibleSlots.join(',')}|${columnCount}|${maximized ?? ''}`
@@ -220,21 +208,44 @@ export function useWorkspaceSidePanelFlip(options: {
   useIsomorphicLayoutEffect(() => {
     const elements = elementsRef.current
     const animations = animationsRef.current
-    // Cancel any in-flight WAAPI transform before measuring so nextRects always
-    // captures the true layout coordinates rather than a mid-animation offset.
-    for (const animation of animations.values()) animation.cancel()
-    animations.clear()
 
-    const nextRects = captureSlotRects(elements)
-    const prevMeta = prevMetaRef.current
-
-    if (!prevMeta || isResizing || prefersReducedMotion()) {
-      prevRectsRef.current = nextRects
-      prevMetaRef.current = { signature, columnCount }
+    // During active drag-resize, cancel any running WAAPI transition and skip
+    // forced layout reads entirely; fresh rects are captured once drag ends.
+    if (isResizing) {
+      if (animations.size > 0) {
+        for (const animation of animations.values()) animation.cancel()
+        animations.clear()
+      }
+      prevSignatureRef.current = signature
       return
     }
 
-    if (prevMeta.signature !== signature) {
+    const prevSignature = prevSignatureRef.current
+    const signatureChanged = prevSignature !== null && prevSignature !== signature
+
+    // Cancel any in-flight WAAPI transform before measuring when layout changed
+    // so nextRects captures the true layout coordinates rather than a mid-flight offset.
+    if (signatureChanged && animations.size > 0) {
+      for (const animation of animations.values()) animation.cancel()
+      animations.clear()
+    }
+
+    if (prefersReducedMotion()) {
+      if (animations.size > 0) {
+        for (const animation of animations.values()) animation.cancel()
+        animations.clear()
+      }
+      prevSignatureRef.current = signature
+      return
+    }
+
+    // If an animation is still in flight on a width-only tick (no signature change),
+    // leave it running untouched instead of cancelling or measuring a mid-flight rect.
+    if (!signatureChanged && animations.size > 0) return
+
+    const nextRects = captureSlotRects(elements)
+
+    if (signatureChanged) {
       for (const [mode, element] of elements) {
         const nextRect = nextRects.get(mode)
         if (!nextRect) continue
@@ -249,8 +260,8 @@ export function useWorkspaceSidePanelFlip(options: {
     }
 
     prevRectsRef.current = nextRects
-    prevMetaRef.current = { signature, columnCount }
-  }, [signature, columnCount, width, isResizing])
+    prevSignatureRef.current = signature
+  }, [signature, width, isResizing])
 
   useEffect(() => {
     const animations = animationsRef.current

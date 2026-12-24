@@ -5343,10 +5343,7 @@ function App(): React.JSX.Element {
                   flexDirection: 'column',
                   minWidth: 0,
                   minHeight: 0,
-                  animation:
-                    workspaceSidePanelState.maximized !== null
-                      ? 'none'
-                      : `${sidePanelInnerEnterKeyframes} ${SIDE_PANEL_OPEN_MS}ms ${SIDE_PANEL_MOTION_EASING}`,
+                  animation: `${sidePanelInnerEnterKeyframes} ${SIDE_PANEL_OPEN_MS}ms ${SIDE_PANEL_MOTION_EASING}`,
                   '@media (prefers-reduced-motion: reduce)': {
                     animation: 'none'
                   }

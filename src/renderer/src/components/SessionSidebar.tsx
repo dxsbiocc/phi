@@ -44,7 +44,11 @@ import {
 } from '../lib/sessionOrder'
 import { usePinnedSessions } from '../lib/usePinnedSessions'
 import { useSidebarDragOutDelete } from '../lib/useSidebarDragOutDelete'
-import { ANIMATED_LIST_VIEWPORT_STYLE, useAnimatedList } from '../lib/useAnimatedList'
+import {
+  ANIMATED_LIST_VIEWPORT_STYLE,
+  ANIMATED_LIST_VIEWPORT_SX,
+  useAnimatedList
+} from '../lib/useAnimatedList'
 import {
   triggerElementAnnihilation,
   triggerPoofAnnihilation
@@ -345,14 +349,20 @@ function SessionSidebarImpl({
     onProjectScrolled?.(scrollToProjectTarget.nonce)
   }, [mode, onProjectScrolled, projects, scrollToProjectTarget])
 
-  const expandedProjectIdsRef = useRef(expandedProjectIds)
-  expandedProjectIdsRef.current = expandedProjectIds
   const toggleProjectExpanded = useCallback(
     (id: string): void => {
-      const isExpanded = expandedProjectIdsRef.current.has(id)
-      setProjectExpansionOverrides((prev) => ({ ...prev, [id]: !isExpanded }))
+      setProjectExpansionOverrides((prev) => {
+        const resolved = resolveProjectExpandedIds(
+          prev,
+          mode,
+          projects,
+          activeCwd,
+          activeProjectId
+        )
+        return { ...prev, [id]: !resolved.has(id) }
+      })
     },
-    [setProjectExpansionOverrides]
+    [activeCwd, activeProjectId, mode, projects, setProjectExpansionOverrides]
   )
 
   const selectProjectSession = useCallback(
@@ -468,8 +478,7 @@ function SessionSidebarImpl({
           minHeight: 0,
           overflowX: 'hidden',
           overflowY: 'auto',
-          // Keep unrevealed rows hidden until the layout effect sets their initial pose.
-          '& [data-phi-animated-row="true"]:not([data-al-state])': { opacity: 0 },
+          ...ANIMATED_LIST_VIEWPORT_SX,
           // Disable pointer hit-testing on child rows during drag (not on the
           // List itself) so wheel scrolling still works while :hover/Tooltips
           // on underlying rows stay completely silent.

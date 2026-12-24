@@ -3,7 +3,9 @@ import test from 'node:test'
 
 import {
   ANIMATED_LIST_FADE_MASK,
+  ANIMATED_LIST_VIEWPORT_SX,
   computeRowRevealState,
+  findVisibleRowRange,
   hasAnimatedRowMutation
 } from '../src/renderer/src/lib/useAnimatedList'
 
@@ -25,6 +27,17 @@ test('computeRowRevealState classifies visible, above, and below rows accurately
     computeRowRevealState([900, 40], 0, 300, { mode: 'none', animateOnce: false, seen: false }),
     'in'
   )
+})
+
+test('findVisibleRowRange locates intersecting slice in O(log N) across large sorted lists', () => {
+  const boxes: Array<[number, number]> = Array.from({ length: 1000 }, (_, i) => [i * 50, 40])
+
+  assert.deepEqual(findVisibleRowRange(boxes, 0, 200), [0, 3])
+  assert.deepEqual(findVisibleRowRange(boxes, 25000, 200), [500, 503])
+  assert.deepEqual(findVisibleRowRange(boxes, 49900, 200), [998, 999])
+  assert.deepEqual(findVisibleRowRange(boxes, 60000, 200), [0, -1])
+  assert.deepEqual(findVisibleRowRange([], 0, 200), [0, -1])
+  assert.deepEqual(findVisibleRowRange(boxes, 0, 0), [0, -1])
 })
 
 test('hasAnimatedRowMutation ignores non-row DOM ticks and catches row additions/removals', () => {
@@ -53,8 +66,11 @@ test('hasAnimatedRowMutation ignores non-row DOM ticks and catches row additions
   assert.equal(hasAnimatedRowMutation([makeRecord([], [collapseWrapper])]), true)
 })
 
-test('ANIMATED_LIST_FADE_MASK builds a smootherstep linear-gradient driven by fade custom properties', () => {
+test('ANIMATED_LIST_FADE_MASK and ANIMATED_LIST_VIEWPORT_SX expose shared mask and pre-paint rule', () => {
   assert.match(ANIMATED_LIST_FADE_MASK, /^linear-gradient\(to bottom,/)
   assert.match(ANIMATED_LIST_FADE_MASK, /--al-fade-top/)
   assert.match(ANIMATED_LIST_FADE_MASK, /--al-fade-bottom/)
+  assert.deepEqual(ANIMATED_LIST_VIEWPORT_SX['& [data-phi-animated-row="true"]:not([data-al-state])'], {
+    opacity: 0
+  })
 })
