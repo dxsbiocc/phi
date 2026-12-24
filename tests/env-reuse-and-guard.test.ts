@@ -39,6 +39,7 @@ import {
   isCompatibleSupersetRecord,
   selectBestSupersetRecord
 } from '../src/main/agent/remote-runtime/superset-reuse'
+import { condaMatchSpecToPep508 } from '../src/main/agent/remote-runtime/uv-environment'
 import type { RemoteRuntimeWorkspace } from '../src/main/agent/remote-runtime/types'
 import { KERNEL_HOST_CAPABILITY_REGISTRY } from '../src/shared/kernel-protocol/host-capabilities'
 import {
@@ -959,6 +960,30 @@ test('unmanaged install guard catches attached -mpip and nested shell flag clust
   assert.equal(
     isUnmanagedBashPackageInstall("Rscript - <<'EOF'\ninstall.packages('WGCNA')\nEOF"),
     true
+  )
+  assert.equal(isUnmanagedBashPackageInstall("cat <<'EOF' | bash\npip install scanpy\nEOF"), true)
+  assert.equal(isUnmanagedBashPackageInstall("bash <<'EOF'\npip install scanpy"), true)
+  assert.equal(
+    isUnmanagedBashPackageInstall("grep foo <<<bar && bash <<'EOF'\npip install scanpy\nEOF"),
+    true
+  )
+  const pipedRisk = assessToolCallRisk(
+    'bash',
+    { command: "cat <<'EOF' | bash\npip install scanpy\nEOF" },
+    { cwd: '/tmp/project', homeDir: '/tmp/home' }
+  )
+  assert.equal(pipedRisk.level, 'high')
+  assert.ok(pipedRisk.reasons.includes('unmanaged_host_pkg_install'))
+})
+
+test('condaMatchSpecToPep508 rejects channel-prefixed R/Bioconductor specs cleanly', () => {
+  assert.throws(
+    () => condaMatchSpecToPep508('conda-forge::r-wgcna', 'phi:python@1'),
+    /Cannot install R\/Bioconductor package/
+  )
+  assert.throws(
+    () => condaMatchSpecToPep508('bioconda::bioconductor-deseq2', 'phi:python@1'),
+    /Cannot install R\/Bioconductor package/
   )
 })
 

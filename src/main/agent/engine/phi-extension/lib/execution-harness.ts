@@ -1,4 +1,4 @@
-import { stripHeredocBodiesQuoteAware } from './shell-command-parse'
+import { extractQuoteAwareHeredocs, stripHeredocBodiesQuoteAware } from './shell-command-parse'
 import {
   detectUnmanagedPackageInstall,
   extractNestedShellCommand,
@@ -137,10 +137,12 @@ function isUnmanagedPackageInstallStage(stage: string, depth: number): boolean {
 const HEREDOC_SHELL_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
 const HEREDOC_R_INTERPRETERS = new Set(['r', 'rscript', 'phi-r', 'phi-rscript'])
 
-function headerHeredocInterpreter(headerLine: string): 'shell' | 'r' | 'python' | undefined {
+type HeredocInterpreterKind = 'shell' | 'r' | 'python'
+
+function headerHeredocInterpreter(headerLine: string): HeredocInterpreterKind | undefined {
   for (const chain of splitCommandChains(headerLine)) {
+    if (!chain.includes('<<')) continue
     for (const stage of splitPipeStages(chain)) {
-      if (!stage.includes('<<') || stage.includes('<<<')) continue
       const tokens = stripInstallCommandWrappers(tokenizeSimpleCommand(stage))
       if (tokens.length === 0) continue
       const cmd = stageCommandBasename(tokens[0])
@@ -152,15 +154,12 @@ function headerHeredocInterpreter(headerLine: string): 'shell' | 'r' | 'python' 
   return undefined
 }
 
-type HeredocInterpreterKind = 'shell' | 'r' | 'python'
-
 function isUnmanagedHeredocBody(
   kind: HeredocInterpreterKind | undefined,
-  body: readonly string[],
+  bodyText: string,
   depth: number
 ): boolean {
-  if (!kind || body.length === 0) return false
-  const bodyText = body.join('\n')
+  if (!kind || !bodyText.trim()) return false
   if (kind === 'shell') {
     return depth < 3 && isUnmanagedBashPackageInstall(bodyText, depth + 1)
   }
@@ -169,35 +168,9 @@ function isUnmanagedHeredocBody(
 }
 
 function hasUnmanagedInterpreterHeredoc(command: string, depth: number): boolean {
-  if (!command.includes('<<')) return false
-  const lines = command.split(/\r?\n/)
-  let active:
-    | {
-        delimiter: string
-        allowTabs: boolean
-        kind: HeredocInterpreterKind | undefined
-        body: string[]
-      }
-    | undefined
-  for (const line of lines) {
-    if (active) {
-      const candidate = active.allowTabs ? line.replace(/^\t+/, '') : line
-      if (candidate !== active.delimiter) {
-        if (active.kind) active.body.push(line)
-        continue
-      }
-      if (isUnmanagedHeredocBody(active.kind, active.body, depth)) return true
-      active = undefined
-      continue
-    }
-    const match = /<<(-?)\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z0-9_.-]+))/.exec(line)
-    const delimiter = match ? (match[2] ?? match[3] ?? match[4]) : undefined
-    if (!delimiter || line.includes('<<<')) continue
-    active = {
-      delimiter,
-      allowTabs: match?.[1] === '-',
-      kind: headerHeredocInterpreter(line),
-      body: []
+  for (const block of extractQuoteAwareHeredocs(command)) {
+    if (isUnmanagedHeredocBody(headerHeredocInterpreter(block.headerLine), block.body, depth)) {
+      return true
     }
   }
   return false

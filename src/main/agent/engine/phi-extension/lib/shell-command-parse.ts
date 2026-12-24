@@ -99,6 +99,43 @@ function findQuoteAwareHeredocStart(
   return undefined
 }
 
+export interface QuoteAwareHeredocBlock {
+  readonly headerLine: string
+  readonly body: string
+}
+
+/**
+ * Extract heredoc blocks (including unterminated trailing heredocs) while respecting
+ * shell quotes, `#` comments, and `<<<` here-strings.
+ */
+export function extractQuoteAwareHeredocs(command: string): QuoteAwareHeredocBlock[] {
+  if (!command.includes('<<')) return []
+  const lines = command.split(/\r?\n/)
+  const blocks: QuoteAwareHeredocBlock[] = []
+  let active:
+    { headerLine: string; delimiter: string; allowTabs: boolean; body: string[] } | undefined
+  for (const line of lines) {
+    if (active) {
+      const candidate = active.allowTabs ? line.replace(/^\t+/, '') : line
+      if (candidate === active.delimiter) {
+        blocks.push({ headerLine: active.headerLine, body: active.body.join('\n') })
+        active = undefined
+      } else {
+        active.body.push(line)
+      }
+      continue
+    }
+    const found = findQuoteAwareHeredocStart(line)
+    if (found) {
+      active = { headerLine: line, ...found, body: [] }
+    }
+  }
+  if (active) {
+    blocks.push({ headerLine: active.headerLine, body: active.body.join('\n') })
+  }
+  return blocks
+}
+
 /**
  * Strip heredoc bodies while respecting shell quotes, `#` comments, and `<<<` here-strings,
  * so `echo "<<EOF"` cannot hide subsequent commands.

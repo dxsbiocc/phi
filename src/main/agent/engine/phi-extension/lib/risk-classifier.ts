@@ -7,7 +7,11 @@ import {
   type RiskReasonCode
 } from '../../../../../shared/tool-policy'
 import { isRecord } from './common'
-import { extractShellCommandPaths, stripHeredocBodiesQuoteAware } from './shell-command-parse'
+import {
+  extractQuoteAwareHeredocs,
+  extractShellCommandPaths,
+  stripHeredocBodiesQuoteAware
+} from './shell-command-parse'
 import {
   protectedShellWrite,
   shellCommandChangesDirToMatchingPath,
@@ -16,6 +20,7 @@ import {
 import {
   detectUnmanagedPackageInstall,
   extractNestedShellCommand,
+  hasRPackageInstallCall,
   splitCommandChains,
   splitPipeStages,
   stageCommandBasename,
@@ -521,7 +526,47 @@ function assessShellCommandRisk(
 
   risk = mergeRiskAssessments(risk, assessShellTrustZoneRisk(stripped, ctx, osSandboxActive))
 
+  if (depth < 3) {
+    for (const block of extractQuoteAwareHeredocs(command)) {
+      risk = mergeRiskAssessments(
+        risk,
+        assessInterpreterHeredocRisk(block.headerLine, block.body, ctx, depth, osSandboxActive)
+      )
+    }
+  }
+
   return risk ?? makeRisk('moderate')
+}
+
+const SHELL_HEREDOC_CMDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
+const R_HEREDOC_CMDS = new Set(['r', 'rscript', 'phi-r', 'phi-rscript'])
+
+function assessInterpreterHeredocRisk(
+  headerLine: string,
+  body: string,
+  ctx: TrustZoneContext,
+  depth: number,
+  osSandboxActive: boolean
+): RiskAssessment | undefined {
+  if (!body.trim()) return undefined
+  for (const chain of splitCommandChains(headerLine)) {
+    if (!chain.includes('<<')) continue
+    for (const stage of splitPipeStages(chain)) {
+      const tokens = stripLeadingEnvAssignments(tokenizeSimpleCommand(stage))
+      const cmd = tokens[0] ? stageCommandBasename(tokens[0]) : ''
+      if (SHELL_HEREDOC_CMDS.has(cmd)) {
+        return assessShellCommandRisk(body, ctx, depth + 1, osSandboxActive)
+      }
+      if (R_HEREDOC_CMDS.has(cmd) && hasRPackageInstallCall(body)) {
+        return makeRisk(
+          'high',
+          'unmanaged_host_pkg_install',
+          'Unmanaged R package install (prefer Phi env_request / env_build)'
+        )
+      }
+    }
+  }
+  return undefined
 }
 
 function isPipeFetchToInterpreter(stages: readonly string[]): boolean {

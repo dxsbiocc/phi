@@ -40,7 +40,7 @@ export interface MaterializeRemoteUvEnvironmentInput {
 
 export function condaMatchSpecToPep508(spec: string, envName: string): string {
   const trimmed = spec.trim()
-  if (/^(?:r-|bioconductor-)/i.test(trimmed)) {
+  if (/^(?:[^:\s]+::)?(?:r-|bioconductor-)/i.test(trimmed)) {
     throw new Error(
       `Cannot install R/Bioconductor package '${trimmed}' into uv Python environment ${envName}; request it on phi:r@1 or a conda environment instead.`
     )
