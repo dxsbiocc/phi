@@ -44,10 +44,38 @@ function specSatisfiedByPool(target: ParsedSpec, pool: readonly ParsedSpec[]): b
   return false
 }
 
+function collectInstalledRPackageNames(record: EnvironmentRecord): Set<string> {
+  const names = new Set<string>()
+  const addName = (raw: string): void => {
+    const cleaned = raw.trim().toLowerCase()
+    if (cleaned) names.add(cleaned)
+  }
+  if (record.rSpec) {
+    for (const pkg of record.rSpec.packages) addName(pkg)
+    for (const pkg of record.rSpec.archived) addName(pkg.name)
+    for (const pkg of record.rSpec.github) addName(pkg.name)
+  }
+  if (record.sourcePackages) {
+    for (const pkg of record.sourcePackages) {
+      if (pkg.language === 'r') addName(pkg.name)
+    }
+  }
+  return names
+}
+
+function specSatisfiedByRPackages(target: ParsedSpec, rPackages: ReadonlySet<string>): boolean {
+  if (rPackages.size === 0 || target.channel || target.constraint) return false
+  if (rPackages.has(target.name)) return true
+  const bare = target.name.replace(/^(?:r-|bioconductor-)/, '')
+  if (bare === target.name) return false
+  return rPackages.has(bare)
+}
+
 function allSpecsSatisfied(
   required: readonly string[],
   available: readonly string[],
-  normalizePep503: boolean
+  normalizePep503: boolean,
+  installedRPackages: ReadonlySet<string> = new Set()
 ): boolean {
   const pool: ParsedSpec[] = []
   for (const spec of available) {
@@ -57,7 +85,12 @@ function allSpecsSatisfied(
   for (const spec of required) {
     const parsed = parsePackageSpec(spec, normalizePep503)
     if (!parsed) return false
-    if (!specSatisfiedByPool(parsed, pool)) return false
+    if (
+      !specSatisfiedByPool(parsed, pool) &&
+      !specSatisfiedByRPackages(parsed, installedRPackages)
+    ) {
+      return false
+    }
   }
   return true
 }
@@ -100,8 +133,13 @@ export function isCompatibleSupersetRecord(
   const candidateBackend = candidate.backend === 'uv' ? 'uv' : 'conda'
   const targetBackend = target.backend === 'uv' ? 'uv' : 'conda'
   if (candidateBackend !== targetBackend || candidate.baseRef !== target.baseRef) return false
-  if (!sameSourcePackages(candidate.sourcePackages, target.sourcePackages)) return false
-  if (!sameRemoteRSpecPlan(candidate.rSpec, target.rSpec)) return false
+  if (
+    target.sourcePackages?.length &&
+    !sameSourcePackages(candidate.sourcePackages, target.sourcePackages)
+  ) {
+    return false
+  }
+  if (target.rSpec && !sameRemoteRSpecPlan(candidate.rSpec, target.rSpec)) return false
   if (!channelsCover(candidate.channels, target.channels)) return false
 
   if (targetBackend === 'uv') {
@@ -110,7 +148,12 @@ export function isCompatibleSupersetRecord(
     return allSpecsSatisfied(target.added, candidate.added, true)
   }
 
-  return allSpecsSatisfied(target.packages, candidate.packages, false)
+  return allSpecsSatisfied(
+    target.packages,
+    candidate.packages,
+    false,
+    collectInstalledRPackageNames(candidate)
+  )
 }
 
 /**

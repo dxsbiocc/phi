@@ -335,17 +335,11 @@ export function buildRemoteHostProbeScript(input: {
     '    if [ -x "$phi_ed/bin/R" ] || [ -x "$phi_ed/bin/Rscript" ]; then phi_bins="${phi_bins}R,"; fi',
     '    if [ -x "$phi_ed/bin/nextflow" ]; then phi_bins="${phi_bins}nextflow,"; fi',
     '    if [ "$phi_has_marker" -eq 0 ] && [ ! -d "$phi_ed/bin" ] && [ ! -d "$phi_ed/venv/bin" ] && [ -z "$phi_bins" ]; then continue; fi',
-    '    phi_mname=""',
-    '    phi_mref=""',
-    '    phi_mbase=""',
-    '    phi_madded=""',
-    '    phi_mpkgs=""',
+    '    phi_mjson=""',
     '    if [ "$phi_has_marker" -eq 1 ]; then',
-    `      phi_meta=$(awk 'function jstr(s,k, r,v){if(match(s,"\\"" k "\\"[ \\t]*:[ \\t]*\\"[^\\"]*\\"")){r=substr(s,RSTART,RLENGTH);sub(/^[^:]*:[ \\t]*"/,"",r);sub(/"$/,"",r);return r}return ""} function jarr(s,k,lim, r,n,i,a,out){if(match(s,"\\"" k "\\"[ \\t]*:[ \\t]*\\\\[[^\\\\]]*\\\\]")){r=substr(s,RSTART,RLENGTH);sub(/^[^[]*\\[/,"",r);sub(/\\]$/,"",r);gsub(/[" \\t\\r\\n]/,"",r);n=split(r,a,",");out="";for(i=1;i<=n&&i<=lim;i++){if(a[i]!=""){out=(out==""?a[i]:out "," a[i])}}return out}return ""} {gsub(/\\r/,"");s=s $0} END{printf "%s\\037%s\\037%s\\037%s\\037%s",jstr(s,"name"),jstr(s,"ref"),jstr(s,"baseRef"),jarr(s,"added",24),jarr(s,"packages",40)}' "$phi_ed/.phi-remote-env.json" 2>/dev/null || true)`,
-    `      phi_ifs=$IFS; set -f; IFS=$(printf '\\037'); set -- $phi_meta ""; IFS=$phi_ifs; set +f`,
-    '      phi_mname=${1:-}; phi_mref=${2:-}; phi_mbase=${3:-}; phi_madded=${4:-}; phi_mpkgs=${5:-}',
+    `      phi_mjson=$(head -c 65536 "$phi_ed/.phi-remote-env.json" 2>/dev/null | tr '\\r\\n\\t' '   ' || true)`,
     '    fi',
-    `    printf 'ENV=%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$phi_ename" "$phi_mname" "$phi_mref" "$phi_ed" "\${phi_bins%,}" "$phi_mbase" "$phi_madded" "$phi_mpkgs"`,
+    `    printf 'ENV=%s\\t\\t\\t%s\\t%s\\t\\t\\t\\t%s\\n' "$phi_ename" "$phi_ed" "\${phi_bins%,}" "$phi_mjson"`,
     '    phi_env_count=$((phi_env_count + 1))',
     '    [ "$phi_env_count" -ge 64 ] && break',
     '  done',
@@ -441,6 +435,68 @@ function parseCsvField(raw: string): string[] {
     .filter(Boolean)
 }
 
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+}
+
+function namedObjectList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const names: string[] = []
+  for (const item of value) {
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const name = (item as Record<string, unknown>).name
+      if (typeof name === 'string' && name.trim().length > 0) names.push(name.trim())
+    }
+  }
+  return names
+}
+
+function parseEnvMarkerJson(raw: string):
+  | {
+      name?: string
+      ref?: string
+      baseRef?: string
+      addedPackages: string[]
+      packages: string[]
+    }
+  | undefined {
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('{')) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return undefined
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+  const obj = parsed as Record<string, unknown>
+  const str = (key: string): string | undefined => {
+    const val = obj[key]
+    return typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined
+  }
+  const rSpec =
+    obj.rSpec && typeof obj.rSpec === 'object' && !Array.isArray(obj.rSpec)
+      ? (obj.rSpec as Record<string, unknown>)
+      : undefined
+  const mergedPackages = [
+    ...new Set([
+      ...stringList(obj.packages),
+      ...stringList(rSpec?.packages),
+      ...namedObjectList(rSpec?.archived),
+      ...namedObjectList(rSpec?.github),
+      ...namedObjectList(obj.sourcePackages)
+    ])
+  ]
+  return {
+    name: str('name'),
+    ref: str('ref'),
+    baseRef: str('baseRef'),
+    addedPackages: stringList(obj.added),
+    packages: mergedPackages
+  }
+}
+
 function parseEnvRow(value: string): RemoteHostManagedEnvironmentEntry | undefined {
   const [
     rawDir = '',
@@ -450,18 +506,20 @@ function parseEnvRow(value: string): RemoteHostManagedEnvironmentEntry | undefin
     rawBins = '',
     rawBase = '',
     rawAdded = '',
-    rawPkgs = ''
+    rawPkgs = '',
+    rawMarkerJson = ''
   ] = value.split('\t')
   const dirName = rawDir.trim()
   const path = rawPath.trim()
   if (!dirName || !path) return undefined
-  const markerRef = rawRef.trim()
-  const baseRef = rawBase.trim()
-  const addedPackages = parseCsvField(rawAdded)
-  const packages = parseCsvField(rawPkgs)
+  const fromJson = rawMarkerJson ? parseEnvMarkerJson(rawMarkerJson) : undefined
+  const markerRef = fromJson?.ref ?? rawRef.trim()
+  const baseRef = fromJson?.baseRef ?? rawBase.trim()
+  const addedPackages = fromJson ? fromJson.addedPackages : parseCsvField(rawAdded)
+  const packages = fromJson ? fromJson.packages : parseCsvField(rawPkgs)
   return {
     dirName,
-    name: rawName.trim() || dirName,
+    name: fromJson?.name ?? (rawName.trim() || dirName),
     ...(markerRef ? { ref: markerRef } : {}),
     ...(baseRef ? { baseRef } : {}),
     ...(addedPackages.length > 0 ? { addedPackages } : {}),

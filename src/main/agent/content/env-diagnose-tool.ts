@@ -55,7 +55,7 @@ const PROPERTIES = {
   package: {
     type: 'string',
     description:
-      'Optional package name to filter ready managed environments (for example "WGCNA", "scanpy", or "r-deseq2"). Matches conda/R/Bioconductor naming variants.'
+      'Optional package name or comma-separated list of package names to filter and rank ready managed environments by coverage (for example "WGCNA" or "DESeq2,clusterProfiler,org.Hs.eg.db"). Matches conda/R/Bioconductor naming variants.'
   }
 } as const
 

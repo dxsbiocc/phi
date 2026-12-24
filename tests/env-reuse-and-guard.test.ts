@@ -568,3 +568,190 @@ test('Phase 4: buildRemoteRSpecInstallScript caches versioned CRAN archives and 
   // Unpinned GitHub ref without sha256 must NOT write to shared cache
   assert.doesNotMatch(script, /gh-MovingPkg\.tar\.gz.*phi_cache_file/)
 })
+
+test('Phase 5: remote-diagnose extracts top-level name/ref and merges nested rSpec packages', () => {
+  const root = mkdtempSync(join(tmpdir(), 'phi-p5-diag-'))
+  try {
+    const envDir = join(
+      root,
+      'envs',
+      'df939dfdd8e125304cf57a32b23dab35b1e662faee6e6bab9e4272592b89f3be'
+    )
+    mkdirSync(join(envDir, 'bin'), { recursive: true })
+    writeFileSync(join(envDir, 'bin', 'Rscript'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    writeFileSync(
+      join(envDir, '.phi-remote-env.json'),
+      JSON.stringify(
+        {
+          baseRef: 'phi:r@1',
+          ref: 'project:remote-df939dfdd8e12530',
+          envId: 'df939dfdd8e125304cf57a32b23dab35b1e662faee6e6bab9e4272592b89f3be',
+          name: 'remote-df939dfdd8e12530',
+          packages: ['r-base', 'c-compiler'],
+          channels: ['conda-forge', 'bioconda'],
+          added: [],
+          rSpec: {
+            specSha256: 'c'.repeat(64),
+            rVersion: '4.4',
+            repos: ['https://cloud.r-project.org'],
+            packages: ['DESeq2', 'clusterProfiler', 'org.Hs.eg.db'],
+            archived: [{ name: 'WGCNA', version: '1.72-5' }],
+            github: [{ name: 'tidyestimate', repo: 'kaijieli/tidyestimate', ref: '1.1.1' }]
+          }
+        },
+        null,
+        2
+      )
+    )
+
+    const script = buildRemoteHostProbeScript({ configuredRuntimeRoot: root })
+    const stdout = execFileSync('/bin/sh', ['-c', script], { encoding: 'utf8' })
+    const parsed = parseRemoteHostProbeOutput(
+      stdout,
+      { hostProfileId: 'ssh:gpu', hostAlias: 'gpu', hostLabel: 'GPU' },
+      '2026-12-24T08:45:00Z'
+    )
+
+    assert.equal(parsed.managedEnvironments.length, 1)
+    const env = parsed.managedEnvironments[0]
+    assert.equal(env.name, 'remote-df939dfdd8e12530')
+    assert.equal(env.ref, 'project:remote-df939dfdd8e12530')
+    assert.equal(env.baseRef, 'phi:r@1')
+    assert.ok(env.packages?.includes('DESeq2'))
+    assert.ok(env.packages?.includes('clusterProfiler'))
+    assert.ok(env.packages?.includes('org.Hs.eg.db'))
+    assert.ok(env.packages?.includes('WGCNA'))
+    assert.ok(env.packages?.includes('tidyestimate'))
+    assert.equal(remoteEnvMatchesPackage(env, 'clusterProfiler'), true)
+    assert.equal(remoteEnvMatchesPackage(env, 'bioconductor-org.hs.eg.db'), true)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Phase 5: env_diagnose ranks multi-package matches by coverage and emits binding hint on full hit', () => {
+  const remoteHost = {
+    hostId: 'gpu-1',
+    hostAlias: 'gpu',
+    hostLabel: 'GPU',
+    os: 'linux',
+    arch: 'x86_64',
+    resolvedRuntimeRoot: '/home/u/.phi/runtime',
+    tools: [],
+    managedEnvironments: [
+      {
+        name: 'remote-small',
+        ref: 'project:remote-small',
+        baseRef: 'phi:r@1',
+        path: '/home/u/.phi/runtime/envs/small',
+        interpreters: ['R'],
+        packages: ['r-base', 'bioconductor-deseq2', 'r-readxl']
+      },
+      {
+        name: 'remote-rich',
+        ref: 'project:remote-rich',
+        baseRef: 'phi:r@1',
+        path: '/home/u/.phi/runtime/envs/rich',
+        interpreters: ['R'],
+        packages: ['r-base', 'DESeq2', 'clusterProfiler', 'org.Hs.eg.db']
+      }
+    ]
+  }
+
+  const partialSummary = formatDiagnosticReportSummary({
+    platform: { os: 'darwin', arch: 'arm64' },
+    hostDependencies: [],
+    managedEnvironments: [],
+    packageQuery: 'DESeq2, clusterProfiler, org.Hs.eg.db, readxl',
+    remoteHost
+  })
+  assert.match(partialSummary, /多包匹配/)
+  const richIdx = partialSummary.indexOf('remote-rich')
+  const smallIdx = partialSummary.indexOf('remote-small')
+  assert.ok(richIdx > 0 && smallIdx > richIdx, 'higher coverage env must rank first')
+  assert.match(partialSummary, /命中 3\/4：DESeq2, clusterProfiler, org\.Hs\.eg\.db；缺：readxl/)
+  assert.match(partialSummary, /覆盖度提示：最高命中 3\/4/)
+
+  const fullSummary = formatDiagnosticReportSummary({
+    platform: { os: 'darwin', arch: 'arm64' },
+    hostDependencies: [],
+    managedEnvironments: [],
+    packageQuery: 'DESeq2, clusterProfiler, org.Hs.eg.db',
+    remoteHost
+  })
+  assert.match(fullSummary, /命中 3\/3：DESeq2, clusterProfiler, org\.Hs\.eg\.db/)
+  assert.match(
+    fullSummary,
+    /env_request\(environment="phi:r@1", packages=\["deseq2", "clusterprofiler", "org\.hs\.eg\.db"\]\)/
+  )
+})
+
+test('Phase 5: Tier-2 superset reuse matches unpinned R/Bioconductor specs against rSpec packages', () => {
+  const channels = ['conda-forge', 'bioconda']
+  const rSpec = {
+    specSha256: 'c'.repeat(64),
+    rVersion: '4.4',
+    repos: ['https://cloud.r-project.org'],
+    packages: ['DESeq2', 'clusterProfiler', 'org.Hs.eg.db'],
+    archived: [{ name: 'WGCNA', version: '1.72-5' }],
+    github: [{ name: 'tidyestimate', repo: 'kaijieli/tidyestimate', ref: '1.1.1' }]
+  }
+  const candPkgs = ['r-base', 'c-compiler']
+  const candEnvId = environmentDigest(candPkgs, channels, [], rSpec)
+  const candidate: EnvironmentRecord = {
+    baseRef: 'phi:r@1',
+    ref: `project:remote-${candEnvId.slice(0, 16)}`,
+    envId: candEnvId,
+    name: `remote-${candEnvId.slice(0, 16)}`,
+    prefix: `/srv/phi/envs/${candEnvId}`,
+    packages: candPkgs,
+    channels,
+    added: [],
+    rSpec
+  }
+
+  const makeTarget = (pkgs: string[]): EnvironmentRecord => {
+    const id = environmentDigest(pkgs, channels)
+    return {
+      baseRef: 'phi:r@1',
+      ref: `project:remote-${id.slice(0, 16)}`,
+      envId: id,
+      name: `remote-${id.slice(0, 16)}`,
+      prefix: `/srv/phi/envs/${id}`,
+      packages: pkgs,
+      channels,
+      added: pkgs.slice(1)
+    }
+  }
+
+  assert.equal(
+    isCompatibleSupersetRecord(
+      candidate,
+      makeTarget([
+        'r-base',
+        'bioconductor-deseq2',
+        'bioconductor-clusterprofiler',
+        'bioconductor-org.hs.eg.db',
+        'r-wgcna'
+      ])
+    ),
+    true
+  )
+  // Version-pinned or channel-pinned specs must NOT match unversioned rSpec packages
+  assert.equal(
+    isCompatibleSupersetRecord(candidate, makeTarget(['r-base', 'bioconductor-deseq2=1.42'])),
+    false
+  )
+  assert.equal(
+    isCompatibleSupersetRecord(candidate, makeTarget(['r-base', 'bioconda::bioconductor-deseq2'])),
+    false
+  )
+  // Missing package must NOT match
+  assert.equal(
+    isCompatibleSupersetRecord(
+      candidate,
+      makeTarget(['r-base', 'bioconductor-deseq2', 'r-readxl'])
+    ),
+    false
+  )
+})
