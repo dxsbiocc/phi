@@ -5,12 +5,12 @@ import { keyframes } from '@mui/system'
  * sidebars, workspace panels, file previews, and popovers.
  */
 
-export const MOTION_EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)'
-export const MOTION_EASE_EXIT = 'cubic-bezier(0.32, 0.72, 0, 1)'
+export const MOTION_EASE_OUT = 'cubic-bezier(0.16, 1, 0.3, 1)'
+export const MOTION_EASE_EXIT = 'cubic-bezier(0.22, 0.85, 0.32, 1)'
 
-export const MOTION_PANEL_OPEN_MS = 280
-export const MOTION_PANEL_CLOSE_MS = 240
-export const MOTION_PANEL_LAYOUT_MS = 280
+export const MOTION_PANEL_OPEN_MS = 380
+export const MOTION_PANEL_CLOSE_MS = 340
+export const MOTION_PANEL_LAYOUT_MS = 360
 export const MOTION_SURFACE_ENTER_MS = 220
 export const MOTION_CONTENT_SETTLE_MS = 180
 export const MOTION_POPOVER_ENTER_MS = 220

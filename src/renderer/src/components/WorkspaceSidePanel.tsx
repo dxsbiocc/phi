@@ -334,9 +334,12 @@ function WorkspaceSidePanelSlotCard({
 }: WorkspaceSidePanelSlotCardProps): React.JSX.Element {
   const glassSlot = translucentHome && !maximized
   const slotRef = useCallback(
-    (node: HTMLDivElement | null) => registerSlotElement(mode, node),
+    (node: HTMLDivElement | null) => {
+      registerSlotElement(mode, node)
+    },
     [mode, registerSlotElement]
   )
+
   const actions = (
     <WorkspaceSidePanelSlotActions
       mode={mode}
@@ -355,6 +358,8 @@ function WorkspaceSidePanelSlotCard({
       role="region"
       aria-label={workspacePanelLabels[mode]}
       sx={{
+        position: 'relative',
+        zIndex: 20,
         gridColumn: placement.gridColumn,
         gridRow: placement.gridRow,
         minWidth: 0,
@@ -367,20 +372,26 @@ function WorkspaceSidePanelSlotCard({
         borderColor: (muiTheme) =>
           glassSlot
             ? muiTheme.palette.mode === 'dark'
-              ? alpha(muiTheme.palette.common.white, 0.12)
-              : alpha(muiTheme.palette.common.black, 0.08)
+              ? alpha(muiTheme.palette.common.white, 0.14)
+              : alpha(muiTheme.palette.common.black, 0.09)
             : muiTheme.palette.divider,
         borderRadius: '16px',
         bgcolor: (muiTheme) =>
           glassSlot
             ? alpha(
                 muiTheme.palette.background.paper,
-                muiTheme.palette.mode === 'dark' ? 0.54 : 0.6
+                muiTheme.palette.mode === 'dark' ? 0.32 : 0.36
               )
             : muiTheme.palette.background.paper,
-        backdropFilter: glassSlot ? 'blur(22px) saturate(145%)' : 'none',
-        boxShadow: 'none',
-        transition: 'border-color 180ms ease, background-color 220ms ease',
+        backdropFilter: glassSlot ? 'blur(26px) saturate(170%)' : 'none',
+        boxShadow: (muiTheme) =>
+          glassSlot
+            ? muiTheme.palette.mode === 'dark'
+              ? 'inset 0 1px 0 rgba(255, 255, 255, 0.08)'
+              : 'inset 0 1px 0 rgba(255, 255, 255, 0.42)'
+            : 'none',
+        transition:
+          'border-color 220ms ease, background-color 320ms ease, backdrop-filter 320ms ease',
         '@media (prefers-reduced-motion: reduce)': {
           transition: 'none'
         }

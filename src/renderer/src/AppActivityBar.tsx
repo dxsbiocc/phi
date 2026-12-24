@@ -266,12 +266,14 @@ const NavWrappersIcon = createActivityBarReactIcon(GoContainer)
 const NavSettingsIcon = createActivityBarReactIcon(GoGear)
 
 function WorkspaceSidebarNavButton({
+  mode,
   label,
   icon: Icon,
   active,
   buttonRef,
   onClick
 }: {
+  mode: WorkspaceSidebarMode
   label: string
   icon: typeof NavChatIcon
   active: boolean
@@ -282,6 +284,7 @@ function WorkspaceSidebarNavButton({
     <Tooltip title={label} placement="right" enterDelay={activityBarTooltipDelayMs}>
       <IconButton
         ref={buttonRef}
+        data-phi-activity-bar-mode={mode}
         size="small"
         aria-label={label}
         aria-pressed={active}
@@ -323,15 +326,15 @@ function buildActivityBarSx(translucentHome: boolean, sidebarOpen: boolean): SxP
     gap: 0.5,
     backgroundColor: (muiTheme) =>
       unifiedGlass
-        ? alpha(muiTheme.palette.background.paper, muiTheme.palette.mode === 'dark' ? 0.54 : 0.64)
+        ? alpha(muiTheme.palette.background.paper, muiTheme.palette.mode === 'dark' ? 0.34 : 0.38)
         : translucentHome
           ? 'transparent'
           : muiTheme.palette.mode === 'dark'
             ? muiTheme.palette.background.default
             : '#FFFFFF',
-    backdropFilter: unifiedGlass ? 'blur(20px) saturate(140%)' : 'none',
+    backdropFilter: unifiedGlass ? 'blur(24px) saturate(165%)' : 'none',
     borderRight: 'none',
-    transition: 'background-color 220ms ease, backdrop-filter 220ms ease',
+    transition: 'background-color 320ms ease, backdrop-filter 320ms ease',
     WebkitAppRegion: 'drag',
     '& > :not([data-phi-activity-bar-active-pill])': {
       position: 'relative',
@@ -426,6 +429,7 @@ function AppActivityBarImpl({
       {navigationItems.map(({ mode, label, icon }) => (
         <WorkspaceSidebarNavButton
           key={mode}
+          mode={mode}
           label={label}
           icon={icon}
           active={activeMode === mode}

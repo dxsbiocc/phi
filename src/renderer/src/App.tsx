@@ -227,18 +227,8 @@ import {
   MOTION_PANEL_OPEN_MS
 } from './lib/motionTokens'
 import {
-  SIDE_PANEL_CLOSE_MS,
-  SIDE_PANEL_EXIT_EASING,
   SIDE_PANEL_LAYOUT_MS,
-  SIDE_PANEL_MOTION_EASING,
-  SIDE_PANEL_OPEN_MS,
-  sidePanelDockEnterKeyframes,
-  sidePanelDockExitKeyframes,
-  sidePanelInnerEnterKeyframes,
-  sidePanelInnerExitKeyframes,
-  sidePanelMaximizeExitKeyframes,
-  sidePanelOverlayEnterKeyframes,
-  sidePanelOverlayExitKeyframes
+  SIDE_PANEL_MOTION_EASING
 } from './lib/app-shell/workspaceSidePanelMotion'
 import {
   sessionRuntimeStateIsBusy,
@@ -961,12 +951,9 @@ function App(): React.JSX.Element {
     state: workspaceSidePanelState,
     canSplit: workspaceSidePanelCanSplit,
     overlay: workspaceSidePanelOverlay,
-    enterOverlay: workspaceSidePanelEnterOverlay,
     activeWidth: activeWorkspaceSidePanelWidth,
     singleVisibleMode: responsiveSingleVisibleMode,
     isResizing: isWorkspaceSidePanelResizing,
-    closingSnapshot: workspaceSidePanelClosing,
-    closingState: workspaceSidePanelClosingState,
     treeRevision: workspaceSidePanelTreeRevision,
     open: openWorkspaceSidePanel,
     close: closeWorkspaceSidePanel,
@@ -4725,22 +4712,16 @@ function App(): React.JSX.Element {
     homeImmersiveChrome && workspaceSidePanelSlots.length > 0 && !workspaceSidePanelOverlay
       ? activeWorkspaceSidePanelWidth + 1
       : 0
-  const isRightSidePanelClosing =
-    workspaceSidePanelSlots.length === 0 && workspaceSidePanelClosingState !== null
-  const rightSidePanelTransitionDuration = isRightSidePanelClosing
-    ? SIDE_PANEL_CLOSE_MS
-    : SIDE_PANEL_LAYOUT_MS
-  const rightSidePanelTransitionEasing = isRightSidePanelClosing
-    ? SIDE_PANEL_EXIT_EASING
-    : SIDE_PANEL_MOTION_EASING
+  // On immersive Home, right-side bleed snaps in sync with dock mount/unmount so
+  // the full-bleed sky never shifts or exposes a white strip behind the Genie canvas.
   const homeBleedTransition =
     isSidebarResizing || isWorkspaceSidePanelResizing
       ? 'none'
-      : `margin-left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, margin-right ${rightSidePanelTransitionDuration}ms ${rightSidePanelTransitionEasing}`
+      : `margin-left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, margin-right 0ms linear`
   const homeInsetTransition =
     isSidebarResizing || isWorkspaceSidePanelResizing
       ? 'none'
-      : `left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, right ${rightSidePanelTransitionDuration}ms ${rightSidePanelTransitionEasing}`
+      : `left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, right ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`
 
   const emptyWorkspaceContent = (
     <HomeView
@@ -4937,8 +4918,7 @@ function App(): React.JSX.Element {
 
   const renderWorkspaceSidePanelSlot = (
     mode: WorkspaceSidePanelMode,
-    slotContext: { headerActions: React.ReactNode },
-    closing: boolean
+    slotContext: { headerActions: React.ReactNode }
   ): React.JSX.Element => {
     if (mode === 'jobs') {
       return (
@@ -4961,7 +4941,7 @@ function App(): React.JSX.Element {
     if (mode === 'messages') {
       return (
         <Suspense fallback={null}>
-          <MessagesPanel closing={closing} />
+          <MessagesPanel />
         </Suspense>
       )
     }
@@ -4974,7 +4954,6 @@ function App(): React.JSX.Element {
             activeSessionGeneration={activeBrowserSessionGeneration}
             headerActions={slotContext.headerActions}
             visible={
-              !closing &&
               browserSlotVisible &&
               !pendingApproval &&
               !pendingUserInteraction &&
@@ -4998,19 +4977,13 @@ function App(): React.JSX.Element {
           bridge={rendererApi.terminal}
           projects={projects}
           headerActions={slotContext.headerActions}
-          translucent={
-            closing ? homeImmersiveChrome && !closingSidePanelMaximized : homeImmersiveChrome
-          }
+          translucent={homeImmersiveChrome}
           requestedInput={requestedTerminalInput}
           onRequestedInputHandled={consumeTerminalInput}
         />
       </Suspense>
     )
   }
-
-  const closingSidePanelOverlay = workspaceSidePanelClosing?.overlay ?? workspaceSidePanelOverlay
-  const closingSidePanelWidth = workspaceSidePanelClosing?.width ?? activeWorkspaceSidePanelWidth
-  const closingSidePanelMaximized = workspaceSidePanelClosingState?.maximized !== null
 
   return (
     <ThemeProvider theme={theme}>
@@ -5281,7 +5254,6 @@ function App(): React.JSX.Element {
                     : 'dock'
               }
               sx={{
-                '--phi-side-panel-width': `${activeWorkspaceSidePanelWidth}px`,
                 position:
                   workspaceSidePanelState.maximized !== null
                     ? 'relative'
@@ -5317,16 +5289,10 @@ function App(): React.JSX.Element {
                 bgcolor:
                   workspaceSidePanelState.maximized !== null ? 'background.default' : undefined,
                 boxShadow: 'none',
-                animation: `${
-                  workspaceSidePanelEnterOverlay
-                    ? sidePanelOverlayEnterKeyframes
-                    : sidePanelDockEnterKeyframes
-                } ${SIDE_PANEL_OPEN_MS}ms ${SIDE_PANEL_MOTION_EASING}`,
                 transition: isWorkspaceSidePanelResizing
                   ? 'none'
                   : `width ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`,
                 '@media (prefers-reduced-motion: reduce)': {
-                  animation: 'none',
                   transition: 'none'
                 }
               }}
@@ -5342,11 +5308,7 @@ function App(): React.JSX.Element {
                   display: 'flex',
                   flexDirection: 'column',
                   minWidth: 0,
-                  minHeight: 0,
-                  animation: `${sidePanelInnerEnterKeyframes} ${SIDE_PANEL_OPEN_MS}ms ${SIDE_PANEL_MOTION_EASING}`,
-                  '@media (prefers-reduced-motion: reduce)': {
-                    animation: 'none'
-                  }
+                  minHeight: 0
                 }}
               >
                 {workspaceSidePanelState.maximized !== null ? (
@@ -5376,104 +5338,12 @@ function App(): React.JSX.Element {
                     onClearJobs={clearCompletedBackgroundJobs}
                     onRefreshJobs={() => void refreshBackgroundJobs()}
                     onToggleMaximized={toggleWorkspaceSidePanelMaximized}
-                    renderSlot={(mode, slotContext) =>
-                      renderWorkspaceSidePanelSlot(mode, slotContext, false)
-                    }
+                    renderSlot={renderWorkspaceSidePanelSlot}
                   />
                 </Suspense>
               </Box>
             </Box>
           </>
-        ) : workspaceSidePanelClosingState !== null ? (
-          <Box
-            data-phi-workspace-side-panel-shell="true"
-            data-phi-workspace-side-panel-closing="true"
-            data-phi-workspace-side-panel-presentation={
-              closingSidePanelMaximized ? 'maximized' : closingSidePanelOverlay ? 'overlay' : 'dock'
-            }
-            aria-hidden="true"
-            sx={{
-              '--phi-side-panel-width': `${closingSidePanelWidth}px`,
-              position:
-                closingSidePanelMaximized || closingSidePanelOverlay ? 'absolute' : 'relative',
-              top: closingSidePanelMaximized || closingSidePanelOverlay ? 0 : 'auto',
-              right: closingSidePanelMaximized || closingSidePanelOverlay ? 0 : 'auto',
-              zIndex:
-                closingSidePanelMaximized || closingSidePanelOverlay
-                  ? 20
-                  : homeImmersiveChrome
-                    ? 3
-                    : 'auto',
-              width: closingSidePanelMaximized ? '100%' : closingSidePanelWidth,
-              height: '100vh',
-              flexShrink: 0,
-              display: 'flex',
-              flexDirection: 'column',
-              overflow: 'hidden',
-              pointerEvents: 'none',
-              minWidth: 0,
-              minHeight: 0,
-              bgcolor: closingSidePanelMaximized ? 'background.default' : undefined,
-              boxShadow: 'none',
-              animation: `${
-                closingSidePanelMaximized
-                  ? sidePanelMaximizeExitKeyframes
-                  : closingSidePanelOverlay
-                    ? sidePanelOverlayExitKeyframes
-                    : sidePanelDockExitKeyframes
-              } ${SIDE_PANEL_CLOSE_MS}ms ${SIDE_PANEL_EXIT_EASING} forwards`,
-              '@media (prefers-reduced-motion: reduce)': {
-                animation: 'none'
-              }
-            }}
-          >
-            <Box
-              sx={{
-                width: closingSidePanelMaximized ? '100%' : closingSidePanelWidth,
-                height: '100%',
-                flexShrink: 0,
-                display: 'flex',
-                flexDirection: 'column',
-                minWidth: 0,
-                minHeight: 0,
-                animation: closingSidePanelMaximized
-                  ? 'none'
-                  : `${sidePanelInnerExitKeyframes} ${SIDE_PANEL_CLOSE_MS}ms ${SIDE_PANEL_EXIT_EASING} forwards`,
-                '@media (prefers-reduced-motion: reduce)': {
-                  animation: 'none'
-                }
-              }}
-            >
-              {closingSidePanelMaximized ? (
-                <Box
-                  data-phi-workspace-side-panel-maximized-titlebar="true"
-                  sx={{
-                    height: WINDOW_TITLEBAR_HEIGHT,
-                    flexShrink: 0,
-                    WebkitAppRegion: 'drag'
-                  }}
-                />
-              ) : null}
-              <Suspense fallback={null}>
-                <WorkspaceSidePanel
-                  width={closingSidePanelMaximized ? '100%' : closingSidePanelWidth}
-                  slots={workspaceSidePanelClosingState.slots}
-                  columns={workspaceSidePanelClosingState.columns}
-                  maximized={workspaceSidePanelClosingState.maximized}
-                  singleVisibleMode={null}
-                  isResizing
-                  translucentHome={homeImmersiveChrome}
-                  onCloseSlot={onCloseWorkspaceSidePanelSlot}
-                  onClearJobs={clearCompletedBackgroundJobs}
-                  onRefreshJobs={() => void refreshBackgroundJobs()}
-                  onToggleMaximized={toggleWorkspaceSidePanelMaximized}
-                  renderSlot={(mode, slotContext) =>
-                    renderWorkspaceSidePanelSlot(mode, slotContext, true)
-                  }
-                />
-              </Suspense>
-            </Box>
-          </Box>
         ) : null}
 
         <AppWindowChrome

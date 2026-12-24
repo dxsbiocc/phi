@@ -32,7 +32,8 @@ import { BackgroundJobArrivalNotice } from '../../features/jobs/components/Backg
 
 /** Shared with TopRightControls so both clusters sit on one titlebar baseline. */
 const titlebarChromeTopOffset = `${(WINDOW_TITLEBAR_HEIGHT - titlebarChromeIconButtonSize) / 2}px`
-const titlebarChromeHorizontalInset = '14px'
+const titlebarChromeHorizontalInsetPx = 14
+const titlebarChromeHorizontalInset = `${titlebarChromeHorizontalInsetPx}px`
 
 const chromeClusterSx = {
   position: 'absolute',
@@ -141,6 +142,9 @@ export function AppWindowChrome({
   onOpenBackgroundJob
 }: AppWindowChromeProps): React.JSX.Element {
   const sidePanelOpen = activePanels.length > 0 && sidePanelWidth > 0
+  const targetRightPx = sidePanelOpen
+    ? sidePanelWidth + (sidePanelOverlay ? 0 : 1) + titlebarChromeHorizontalInsetPx
+    : titlebarChromeHorizontalInsetPx
   const controlsRef = useTrailingChromeReserve(
     sidePanelOpen && sidePanelOverlay ? sidePanelWidth : 0
   )
@@ -165,6 +169,7 @@ export function AppWindowChrome({
       <Box
         ref={controlsRef}
         data-phi-workspace-top-right-chrome="true"
+        data-phi-target-right-px={targetRightPx}
         sx={topRightChromeSx({
           sidePanelOpen,
           sidePanelWidth,

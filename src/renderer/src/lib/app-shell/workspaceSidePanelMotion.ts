@@ -1,106 +1,45 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
-import { keyframes } from '@mui/system'
 import {
-  MOTION_EASE_EXIT,
   MOTION_EASE_OUT,
-  MOTION_PANEL_CLOSE_MS,
   MOTION_PANEL_LAYOUT_MS,
-  MOTION_PANEL_OPEN_MS,
   prefersReducedMotion
 } from '../motionTokens'
 import type { WorkspaceSidePanelMode } from '../workspaceSidePanelMode'
+import {
+  captureAndPlaySidePanelCloseGenie,
+  playSidePanelGenieAnimation
+} from './sidePanelGenie'
 
 /**
- * Shared motion tokens, CSS keyframes, and FLIP layout animator for the
- * right-side workspace panel (open/close, slot glide, and expand/shrink).
+ * Shared motion tokens, macOS Genie Effect entry/exit helpers,
+ * and FLIP layout animator for the right-side workspace panel.
  */
 
 export const SIDE_PANEL_MOTION_EASING = MOTION_EASE_OUT
-export const SIDE_PANEL_EXIT_EASING = MOTION_EASE_EXIT
-export const SIDE_PANEL_OPEN_MS = MOTION_PANEL_OPEN_MS
-export const SIDE_PANEL_CLOSE_MS = MOTION_PANEL_CLOSE_MS
 export const SIDE_PANEL_LAYOUT_MS = MOTION_PANEL_LAYOUT_MS
-export const SIDE_PANEL_SLOT_ENTER_MS = 240
+export const SIDE_PANEL_ICON_BUMP_MS = 280
 
-export { prefersReducedMotion }
+export { captureAndPlaySidePanelCloseGenie }
 
-export interface WorkspaceSidePanelClosingSnapshot {
-  width: number
-  overlay: boolean
+export function triggerSidePanelIconBump(mode: WorkspaceSidePanelMode): void {
+  if (prefersReducedMotion()) return
+  const iconEl = document.querySelector<HTMLButtonElement>(
+    `[data-phi-workspace-panel-toggle="${mode}"]`
+  )
+  if (!iconEl || typeof iconEl.animate !== 'function') return
+  iconEl.animate(
+    [
+      { transform: 'scale(1)' },
+      { transform: 'scale(1.25)', offset: 0.36 },
+      { transform: 'scale(0.94)', offset: 0.72 },
+      { transform: 'scale(1)' }
+    ],
+    {
+      duration: SIDE_PANEL_ICON_BUMP_MS,
+      easing: 'cubic-bezier(0.22, 1, 0.36, 1)'
+    }
+  )
 }
-
-export const sidePanelDockEnterKeyframes = keyframes`
-  from {
-    width: 0px;
-    opacity: 0;
-  }
-  to {
-    width: var(--phi-side-panel-width);
-    opacity: 1;
-  }
-`
-
-export const sidePanelOverlayEnterKeyframes = keyframes`
-  from {
-    opacity: 0;
-    transform: translate3d(24px, 0, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-`
-
-export const sidePanelInnerEnterKeyframes = keyframes`
-  from {
-    transform: translate3d(16px, 0, 0);
-  }
-  to {
-    transform: translate3d(0, 0, 0);
-  }
-`
-
-export const sidePanelInnerExitKeyframes = keyframes`
-  from {
-    transform: translate3d(0, 0, 0);
-  }
-  to {
-    transform: translate3d(14px, 0, 0);
-  }
-`
-
-export const sidePanelDockExitKeyframes = keyframes`
-  from {
-    width: var(--phi-side-panel-width);
-    opacity: 1;
-  }
-  to {
-    width: 0px;
-    opacity: 0;
-  }
-`
-
-export const sidePanelOverlayExitKeyframes = keyframes`
-  from {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-  to {
-    opacity: 0;
-    transform: translate3d(26px, 0, 0);
-  }
-`
-
-export const sidePanelMaximizeExitKeyframes = keyframes`
-  from {
-    opacity: 1;
-    transform: scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: scale(0.98);
-  }
-`
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
@@ -127,13 +66,14 @@ function playSlotAnimation(
   mode: WorkspaceSidePanelMode,
   element: HTMLDivElement,
   frames: Keyframe[],
-  duration: number
+  duration: number,
+  easing: string = SIDE_PANEL_MOTION_EASING
 ): void {
   if (typeof element.animate !== 'function') return
   animations.get(mode)?.cancel()
   const animation = element.animate(frames, {
     duration,
-    easing: SIDE_PANEL_MOTION_EASING
+    easing
   })
   animations.set(mode, animation)
   animation.onfinish = () => {
@@ -144,25 +84,36 @@ function playSlotAnimation(
   }
 }
 
+function animateSlotEnterWithGenie(
+  mode: WorkspaceSidePanelMode,
+  element: HTMLDivElement,
+  genieCancels: Map<WorkspaceSidePanelMode, () => void>
+): void {
+  genieCancels.get(mode)?.()
+  const cancel = playSidePanelGenieAnimation({
+    mode,
+    panelEl: element,
+    title: element.getAttribute('aria-label') || mode,
+    direction: 'open',
+    useSettledIconPosition: false,
+    onComplete: () => {
+      if (genieCancels.get(mode) === cancel) genieCancels.delete(mode)
+    }
+  })
+  genieCancels.set(mode, cancel)
+}
+
 function animateSlotTransition(params: {
   mode: WorkspaceSidePanelMode
   element: HTMLDivElement
   prevRect: SlotRectSnapshot | undefined
   nextRect: SlotRectSnapshot
   animations: Map<WorkspaceSidePanelMode, Animation>
+  genieCancels: Map<WorkspaceSidePanelMode, () => void>
 }): void {
-  const { mode, element, prevRect, nextRect, animations } = params
+  const { mode, element, prevRect, nextRect, animations, genieCancels } = params
   if (!prevRect) {
-    playSlotAnimation(
-      animations,
-      mode,
-      element,
-      [
-        { opacity: 0, transform: 'translate3d(14px, 6px, 0) scale(0.97)' },
-        { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' }
-      ],
-      SIDE_PANEL_SLOT_ENTER_MS
-    )
+    animateSlotEnterWithGenie(mode, element, genieCancels)
     return
   }
 
@@ -186,9 +137,10 @@ function animateSlotTransition(params: {
 }
 
 /**
- * Animates side-panel slot cards with GPU-composited FLIP transitions whenever
- * the slot arrangement changes (add/remove, stack/split, maximize/restore),
- * while keeping manual drag-resize 1:1 with zero lag.
+ * Animates side-panel slot cards with macOS Genie Effect entry from their
+ * top-right toolbar icon and GPU-composited FLIP transitions whenever the slot
+ * arrangement changes (add/remove, stack/split, maximize/restore), while
+ * keeping manual drag-resize 1:1 with zero lag.
  */
 export function useWorkspaceSidePanelFlip(options: {
   visibleSlots: readonly WorkspaceSidePanelMode[]
@@ -202,50 +154,52 @@ export function useWorkspaceSidePanelFlip(options: {
   const prevRectsRef = useRef(new Map<WorkspaceSidePanelMode, SlotRectSnapshot>())
   const prevSignatureRef = useRef<string | null>(null)
   const animationsRef = useRef(new Map<WorkspaceSidePanelMode, Animation>())
+  const genieCancelsRef = useRef(new Map<WorkspaceSidePanelMode, () => void>())
 
   const signature = `${visibleSlots.join(',')}|${columnCount}|${maximized ?? ''}`
 
   useIsomorphicLayoutEffect(() => {
     const elements = elementsRef.current
     const animations = animationsRef.current
+    const genieCancels = genieCancelsRef.current
 
-    // During active drag-resize, cancel any running WAAPI transition and skip
-    // forced layout reads entirely; fresh rects are captured once drag ends.
-    if (isResizing) {
+    const cancelAllActive = (): void => {
       if (animations.size > 0) {
         for (const animation of animations.values()) animation.cancel()
         animations.clear()
       }
+      if (genieCancels.size > 0) {
+        for (const cancel of genieCancels.values()) cancel()
+        genieCancels.clear()
+      }
+    }
+
+    if (isResizing || prefersReducedMotion()) {
+      cancelAllActive()
       prevSignatureRef.current = signature
       return
     }
 
     const prevSignature = prevSignatureRef.current
-    const signatureChanged = prevSignature !== null && prevSignature !== signature
+    const isInitialMount = prevSignature === null
+    const signatureChanged = !isInitialMount && prevSignature !== signature
 
-    // Cancel any in-flight WAAPI transform before measuring when layout changed
-    // so nextRects captures the true layout coordinates rather than a mid-flight offset.
-    if (signatureChanged && animations.size > 0) {
-      for (const animation of animations.values()) animation.cancel()
-      animations.clear()
+    if (signatureChanged) {
+      cancelAllActive()
     }
 
-    if (prefersReducedMotion()) {
-      if (animations.size > 0) {
-        for (const animation of animations.values()) animation.cancel()
-        animations.clear()
-      }
-      prevSignatureRef.current = signature
+    if (!isInitialMount && !signatureChanged && (animations.size > 0 || genieCancels.size > 0)) {
       return
     }
 
-    // If an animation is still in flight on a width-only tick (no signature change),
-    // leave it running untouched instead of cancelling or measuring a mid-flight rect.
-    if (!signatureChanged && animations.size > 0) return
-
     const nextRects = captureSlotRects(elements)
 
-    if (signatureChanged) {
+    if (isInitialMount) {
+      for (const [mode, element] of elements) {
+        if (!nextRects.has(mode)) continue
+        animateSlotEnterWithGenie(mode, element, genieCancels)
+      }
+    } else if (signatureChanged) {
       for (const [mode, element] of elements) {
         const nextRect = nextRects.get(mode)
         if (!nextRect) continue
@@ -254,7 +208,8 @@ export function useWorkspaceSidePanelFlip(options: {
           element,
           prevRect: prevRectsRef.current.get(mode),
           nextRect,
-          animations
+          animations,
+          genieCancels
         })
       }
     }
@@ -265,9 +220,12 @@ export function useWorkspaceSidePanelFlip(options: {
 
   useEffect(() => {
     const animations = animationsRef.current
+    const genieCancels = genieCancelsRef.current
     return () => {
       for (const animation of animations.values()) animation.cancel()
       animations.clear()
+      for (const cancel of genieCancels.values()) cancel()
+      genieCancels.clear()
     }
   }, [])
 

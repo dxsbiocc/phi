@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { startHorizontalResizeDrag } from '../horizontalResizeDrag'
 import {
-  prefersReducedMotion,
-  SIDE_PANEL_CLOSE_MS,
-  type WorkspaceSidePanelClosingSnapshot
+  captureAndPlaySidePanelCloseGenie,
+  triggerSidePanelIconBump
 } from './workspaceSidePanelMotion'
 
 import {
@@ -20,24 +19,15 @@ import {
 /**
  * Owns the docked workspace side panel: which modes are open, how wide it is,
  * whether it docks or floats, and the drag-to-resize gesture.
- *
- * It does not decide *what* each slot renders, and it does not know about the
- * browser link coordinator — callers that must react to a toggle wrap the
- * returned actions instead of the hook learning about them.
  */
 
-/** Width of a single docked column before the user drags it. */
 const defaultWorkspaceSidePanelWidth = 340
 export const minWorkspaceSidePanelWidth = 240
 export const maxWorkspaceSidePanelWidth = 520
-/** Gap between side-by-side columns when 3 or 4 panels are docked (matches workspacePanelGap = 8px). */
 const workspaceSidePanelColumnGap = 8
-/** Below this viewport width the panel floats over the workspace instead of docking. */
 const overlayViewportWidth = 1100
-/** Two slots may share the dock only when the window is this large. */
 const splitViewportWidth = 1200
 const splitViewportHeight = 640
-/** Gap kept between a floating panel and the window edge. */
 const overlayViewportGutter = 16
 
 type ViewportSize = { width: number; height: number }
@@ -46,11 +36,6 @@ function readViewportSize(): ViewportSize {
   return { width: window.innerWidth, height: window.innerHeight }
 }
 
-/**
- * Drags the docked panel wider or narrower. The width is applied live and
- * clamped to the same bounds the layout uses, so a drag can never produce a
- * panel the responsive rules would immediately override.
- */
 function beginSidePanelResize(
   event: MouseEvent<HTMLDivElement>,
   startWidth: number,
@@ -71,30 +56,17 @@ function beginSidePanelResize(
 export type WorkspaceSidePanelController = {
   state: WorkspaceSidePanelState
   slots: WorkspaceSidePanelMode[]
-  /** True when no slot is open, i.e. the main column owns the full width. */
   collapsed: boolean
-  /** Whether two slots may be shown side by side at the current window size. */
   canSplit: boolean
-  /** The panel currently floats above the workspace instead of docking beside it. */
   overlay: boolean
-  /** Presentation mode latched when the panel opens so overlay flips never replay enter keyframes. */
-  enterOverlay: boolean
-  /** Rendered width, already clamped to the viewport. */
   activeWidth: number
-  /** In a narrow window with several slots, the one that may stay visible. */
   singleVisibleMode: WorkspaceSidePanelMode | null
-  /** True while the user is actively dragging the resize handle. */
   isResizing: boolean
-  /** Non-null briefly after the last slot closes so the shell can animate out cleanly. */
-  closingSnapshot: WorkspaceSidePanelClosingSnapshot | null
-  /** Last open panel state retained briefly during exit so real content glides out smoothly. */
-  closingState: WorkspaceSidePanelState | null
   treeRevision: number
   open: (mode: WorkspaceSidePanelMode) => void
   close: (mode: WorkspaceSidePanelMode) => void
   toggleForLayout: (mode: WorkspaceSidePanelMode) => void
   toggleMaximized: (mode: WorkspaceSidePanelMode) => void
-  /** Bumps the revision so file trees reload what they show. */
   refreshTree: () => void
   startResize: (event: MouseEvent<HTMLDivElement>) => void
 }
@@ -168,69 +140,6 @@ function computeSidePanelLayout({
   return { canSplit, overlay, activeWidth, singleVisibleMode }
 }
 
-interface SidePanelClosingEntry {
-  snapshot: WorkspaceSidePanelClosingSnapshot
-  state: WorkspaceSidePanelState
-}
-
-function useSidePanelClosingSnapshot({
-  activeWidth,
-  overlay
-}: {
-  activeWidth: number
-  overlay: boolean
-}): {
-  closingSnapshot: WorkspaceSidePanelClosingSnapshot | null
-  closingState: WorkspaceSidePanelState | null
-  clearClosingSnapshot: () => void
-  scheduleClosingSnapshot: (nextClosingState: WorkspaceSidePanelState) => void
-} {
-  const [closing, setClosing] = useState<SidePanelClosingEntry | null>(null)
-  const closingTimerRef = useRef<number | null>(null)
-
-  useEffect(() => {
-    return () => {
-      if (closingTimerRef.current !== null) {
-        window.clearTimeout(closingTimerRef.current)
-        closingTimerRef.current = null
-      }
-    }
-  }, [])
-
-  const clearClosingSnapshot = useCallback((): void => {
-    if (closingTimerRef.current !== null) {
-      window.clearTimeout(closingTimerRef.current)
-      closingTimerRef.current = null
-    }
-    setClosing((prev) => (prev === null ? prev : null))
-  }, [])
-
-  const scheduleClosingSnapshot = useCallback(
-    (nextClosingState: WorkspaceSidePanelState): void => {
-      if (prefersReducedMotion()) return
-      if (closingTimerRef.current !== null) {
-        window.clearTimeout(closingTimerRef.current)
-      }
-      setClosing({
-        state: nextClosingState,
-        snapshot: { width: activeWidth, overlay }
-      })
-      closingTimerRef.current = window.setTimeout(() => {
-        closingTimerRef.current = null
-        setClosing(null)
-      }, SIDE_PANEL_CLOSE_MS)
-    },
-    [activeWidth, overlay]
-  )
-
-  return {
-    closingSnapshot: closing?.snapshot ?? null,
-    closingState: closing?.state ?? null,
-    clearClosingSnapshot,
-    scheduleClosingSnapshot
-  }
-}
-
 function useSidePanelResize(
   width: number,
   setWidth: (width: number) => void
@@ -263,7 +172,6 @@ function useSidePanelResize(
 }
 
 export function useWorkspaceSidePanel(options: {
-  /** Width already taken by the activity bar and the navigation sidebar. */
   navigationWidth: number
 }): WorkspaceSidePanelController {
   const viewport = useViewportSize()
@@ -281,57 +189,50 @@ export function useWorkspaceSidePanel(options: {
     width,
     navigationWidth: options.navigationWidth
   })
-  const overlayRef = useRef(overlay)
-  useLayoutEffect(() => {
-    overlayRef.current = overlay
-  }, [overlay])
-  const [enterOverlay, setEnterOverlay] = useState(overlay)
-  const { closingSnapshot, closingState, clearClosingSnapshot, scheduleClosingSnapshot } =
-    useSidePanelClosingSnapshot({ activeWidth, overlay })
   const { isResizing, startResize } = useSidePanelResize(width, setWidth)
 
-  const open = useCallback(
-    (mode: WorkspaceSidePanelMode): void => {
-      clearClosingSnapshot()
-      const current = stateRef.current
-      const next = openWorkspaceSidePanelMode(current, mode)
-      if (current.slots.length === 0 && next.slots.length > 0) {
-        setEnterOverlay(overlayRef.current)
-      }
-      stateRef.current = next
-      setState(next)
-    },
-    [clearClosingSnapshot]
-  )
+  const closeSlotWithGenie = useCallback((mode: WorkspaceSidePanelMode): void => {
+    const current = stateRef.current
+    if (!current.slots.includes(mode)) return
+    captureAndPlaySidePanelCloseGenie(mode, () => triggerSidePanelIconBump(mode))
+    const next = closeWorkspaceSidePanelMode(current, mode)
+    stateRef.current = next
+    setState(next)
+  }, [])
+
+  const open = useCallback((mode: WorkspaceSidePanelMode): void => {
+    const next = openWorkspaceSidePanelMode(stateRef.current, mode)
+    stateRef.current = next
+    setState(next)
+  }, [])
+
   const close = useCallback(
     (mode: WorkspaceSidePanelMode): void => {
-      const current = stateRef.current
-      const next = closeWorkspaceSidePanelMode(current, mode)
-      stateRef.current = next
-      setState(next)
-      if (current.slots.length > 0 && next.slots.length === 0) {
-        scheduleClosingSnapshot(current)
-      }
+      closeSlotWithGenie(mode)
     },
-    [scheduleClosingSnapshot]
+    [closeSlotWithGenie]
   )
+
   const toggleForLayout = useCallback(
     (mode: WorkspaceSidePanelMode): void => {
       const current = stateRef.current
       const next = toggleWorkspaceSidePanelModeForLayout(current, mode, canSplit)
-      if (current.slots.length === 0 && next.slots.length > 0) {
-        setEnterOverlay(overlayRef.current)
+      if (next.slots.length < current.slots.length && !next.slots.includes(mode)) {
+        closeSlotWithGenie(mode)
+        return
       }
       stateRef.current = next
       setState(next)
-      if (next.slots.length > 0) clearClosingSnapshot()
-      else if (current.slots.length > 0) scheduleClosingSnapshot(current)
     },
-    [canSplit, clearClosingSnapshot, scheduleClosingSnapshot]
+    [canSplit, closeSlotWithGenie]
   )
+
   const toggleMaximized = useCallback((mode: WorkspaceSidePanelMode): void => {
-    setState((current) => toggleWorkspaceSidePanelMaximized(current, mode))
+    const next = toggleWorkspaceSidePanelMaximized(stateRef.current, mode)
+    stateRef.current = next
+    setState(next)
   }, [])
+
   const refreshTree = useCallback((): void => {
     setTreeRevision((value) => value + 1)
   }, [])
@@ -342,12 +243,9 @@ export function useWorkspaceSidePanel(options: {
     collapsed: state.slots.length === 0,
     canSplit,
     overlay,
-    enterOverlay,
     activeWidth,
     singleVisibleMode,
     isResizing,
-    closingSnapshot,
-    closingState,
     treeRevision,
     open,
     close,
