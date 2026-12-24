@@ -1,0 +1,114 @@
+export type RemoteBuildFailureCategory =
+  | 'package_not_found'
+  | 'solver_conflict'
+  | 'transient_network'
+  | 'capacity_or_permission'
+  | 'unknown'
+
+export interface RemoteBuildFailureDiagnosis {
+  category: RemoteBuildFailureCategory
+  retryable: boolean
+  offendingSpec?: string
+  guidance: string
+}
+
+const CAPACITY_OR_PERMISSION_RE =
+  /disk quota exceeded|\bedquot\b|quota exceeded|no space left|\benospc\b|not enough space|read-only file system|\berofs\b|permission denied|\beacces\b|\beperm\b/iu
+
+const PACKAGE_NOT_FOUND_RE =
+  /nothing provides requested\b|could not find package\b|package .+ does not exist|no matching distribution found|was not found in the package registry|packagesnotfounderror|cannot find package/iu
+
+const SOLVER_CONFLICT_RE =
+  /could not solve for environment specs|unsatisfiable|no solution found when resolving dependencies|cannot be installed because there are no viable options|incompatible|conflict(?:s|ing)?\b|because .+ depends on/iu
+
+const TRANSIENT_NETWORK_RE =
+  /resolve host|network is unreachable|connection reset|connection refused|timed? out|\betimedout\b|\beconnreset\b|ssl|repodata|http (?:429|502|503|504)|download failed|failed to download|temporary failure in name resolution/iu
+
+const OFFENDING_SPEC_PATTERNS = [
+  /nothing provides requested\s+([^\s,;:'"]+)/iu,
+  /no matching distribution found for\s+([^\s,;:'"]+)/iu,
+  /package\s+['"`]?([^\s,;:'"`]+)['"`]?\s+was not found in the package registry/iu,
+  /could not find package\s+['"`]?([^\s,;:'"`]+)['"`]?/iu
+] as const
+
+function extractOffendingSpec(output: string): string | undefined {
+  for (const pattern of OFFENDING_SPEC_PATTERNS) {
+    const match = pattern.exec(output)
+    if (match?.[1]) return match[1].trim()
+  }
+  return undefined
+}
+
+export function classifyRemoteBuildFailure(
+  output: string,
+  backend: 'conda' | 'uv'
+): RemoteBuildFailureDiagnosis {
+  if (CAPACITY_OR_PERMISSION_RE.test(output)) {
+    return {
+      category: 'capacity_or_permission',
+      retryable: false,
+      guidance:
+        'Server disk space, inode quota, or write permission prevented the build. Free space or remove unreferenced remote environments in Settings → Remote Hosts before retrying.'
+    }
+  }
+
+  if (PACKAGE_NOT_FOUND_RE.test(output)) {
+    const offendingSpec = extractOffendingSpec(output)
+    const specHint = offendingSpec ? ` (${offendingSpec})` : ''
+    const namingGuidance =
+      backend === 'conda'
+        ? 'Do not retry with identical specs. On conda-forge/bioconda, R packages use `r-<lowercase>` (CRAN) or `bioconductor-<lowercase>` (Bioconductor), e.g. `r-wgcna`, `bioconductor-deseq2`; verify exact package names before calling env_request again.'
+        : 'Do not retry with identical specs. Verify the exact PyPI package name and version constraint before calling env_request again.'
+    return {
+      category: 'package_not_found',
+      retryable: false,
+      ...(offendingSpec ? { offendingSpec } : {}),
+      guidance: `Requested package was not found${specHint}. ${namingGuidance}`
+    }
+  }
+
+  if (SOLVER_CONFLICT_RE.test(output)) {
+    const guidance =
+      backend === 'conda'
+        ? 'Dependency solver conflict. Do not retry with identical specs: relax strict version pins, drop conflicting packages, or separate R (`phi:r@1`) and Python (`phi:python@1`) packages into distinct environments.'
+        : 'Dependency solver conflict. Do not retry with identical specs: relax version pins or verify wheel compatibility with the environment Python version.'
+    return {
+      category: 'solver_conflict',
+      retryable: false,
+      guidance
+    }
+  }
+
+  if (TRANSIENT_NETWORK_RE.test(output)) {
+    return {
+      category: 'transient_network',
+      retryable: true,
+      guidance:
+        'Transient network or mirror failure. Previously downloaded packages remain in the shared remote cache, so retrying once (or switching mirror/proxy) will reuse cached artifacts.'
+    }
+  }
+
+  return {
+    category: 'unknown',
+    retryable: false,
+    guidance: ''
+  }
+}
+
+export function formatRemoteBuildFailure(input: {
+  backend: 'conda' | 'uv'
+  label?: string
+  detail: string
+  exitCode: number | null
+}): string {
+  const trimmed = input.detail.trim()
+  const baseMessage =
+    input.backend === 'conda'
+      ? `micromamba environment creation failed on the server: ${trimmed || `exit code ${input.exitCode}`}`
+      : `Remote uv ${input.label ?? 'build'} failed on the server: ${trimmed || `exit code ${input.exitCode}`}`
+  const diagnosis = classifyRemoteBuildFailure(trimmed, input.backend)
+  if (diagnosis.category === 'unknown' || !diagnosis.guidance) {
+    return baseMessage
+  }
+  return `${baseMessage}\n[${diagnosis.category}] ${diagnosis.guidance}`
+}

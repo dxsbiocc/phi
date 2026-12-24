@@ -6,6 +6,7 @@ import type { EnvSetupRuntimeKind } from '../../../shared/envSetupTypes'
 import { errorMessage } from '../../../shared/errorCodes'
 import type { CommandResult } from '../workspace-host/types'
 import type { RemoteEnvironmentBackend, ResolvedRemoteBaseEnvironment } from './base-environment'
+import { formatRemoteBuildFailure } from './build-failure-diagnostics'
 import type { ValidRemoteEnvironmentRequest } from './environment-request-validation'
 import {
   parseRemoteRSpecPlan,
@@ -328,9 +329,12 @@ export function throwCondaConnectivityFailure(): never {
 }
 
 export function throwCreateFailure(result: CommandResult): never {
-  const detail = `${result.stderr}\n${result.stdout}`.trim()
   throw new Error(
-    `micromamba environment creation failed on the server: ${detail || `exit code ${result.code}`}`
+    formatRemoteBuildFailure({
+      backend: 'conda',
+      detail: `${result.stderr}\n${result.stdout}`,
+      exitCode: result.code
+    })
   )
 }
 

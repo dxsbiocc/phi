@@ -4,6 +4,7 @@ import { posix } from 'node:path'
 import { parseUvLockRootMetadata, resolvePythonVersionFromLock } from '../envs/uv'
 import { shellQuote } from '../wrappers/remote-ssh-session'
 import type { CommandResult } from '../workspace-host/types'
+import { formatRemoteBuildFailure } from './build-failure-diagnostics'
 import { ensureRemoteUvBinary, type EnsureRemoteUvOptions } from './remote-uv-toolchain'
 import type { RemoteRuntimeWorkspace } from './types'
 
@@ -174,9 +175,13 @@ export async function materializeRemoteUvEnvironment(
       throw new Error('The remote uv environment path contains an unsafe symlink')
     }
     await input.onCommandFailure?.(result)
-    const detail = `${result.stderr}\n${result.stdout}`.trim()
     throw new Error(
-      `Remote uv ${label} failed on the server: ${detail || `exit code ${result.code}`}`
+      formatRemoteBuildFailure({
+        backend: 'uv',
+        label,
+        detail: `${result.stderr}\n${result.stdout}`,
+        exitCode: result.code
+      })
     )
   }
 

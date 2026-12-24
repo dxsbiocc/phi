@@ -201,6 +201,45 @@ function formatRemoteHardwareLine(
   return parts.length > 0 ? `远程硬件：${parts.join('，')}` : undefined
 }
 
+function resolveMatchedPackageSpec(
+  env: RemoteHostManagedEnvironmentEntry,
+  packageQuery: string
+): string | undefined {
+  const queryNorm = normalizePackageToken(packageQuery)
+  if (!queryNorm) return undefined
+  const queryBare = stripEcosystemPrefix(queryNorm)
+  const specs = [...(env.addedPackages ?? []), ...(env.packages ?? [])]
+  for (const spec of specs) {
+    const specNorm = normalizePackageToken(spec)
+    if (!specNorm) continue
+    if (specNorm === queryNorm || stripEcosystemPrefix(specNorm) === queryBare) {
+      return specNorm
+    }
+  }
+  return undefined
+}
+
+function formatRemoteReuseBindingHint(
+  entries: readonly RemoteHostManagedEnvironmentEntry[],
+  packageQuery: string
+): string | undefined {
+  const candidate = [...entries]
+    .filter((env) => {
+      const ref = env.baseRef ?? env.ref
+      return Boolean(ref && /^(?:phi|project):/.test(ref))
+    })
+    .sort((left, right) => {
+      const leftLen = (left.packages ?? left.addedPackages ?? []).length
+      const rightLen = (right.packages ?? right.addedPackages ?? []).length
+      return leftLen - rightLen
+    })[0]
+  if (!candidate) return undefined
+  const baseRef = candidate.baseRef ?? candidate.ref
+  if (!baseRef) return undefined
+  const matchedSpec = resolveMatchedPackageSpec(candidate, packageQuery) ?? packageQuery.trim()
+  return `复用绑定提示：请勿硬编码上述绝对路径；直接调用 env_request(environment="${baseRef}", packages=["${matchedSpec}"])，Phi 会自动复用上述兼容超集并绑定到当前项目（零重建、零重下载，并启用项目内 phi-r / phi-python shim）。`
+}
+
 function formatRemoteManagedEnvLines(
   remote: EnvironmentDiagnosticRemoteHostProbe,
   runtimeRoot: string | undefined,
@@ -218,7 +257,7 @@ function formatRemoteManagedEnvLines(
     : remote.managedEnvironments
   if (trimmedQuery && entries.length === 0) {
     return [
-      `远程受管理环境（匹配包 "${trimmedQuery}"：0/${remote.managedEnvironments.length}；可调用 env_request 安装预编译包，Phi 会自动复用兼容环境）`
+      `远程受管理环境（匹配包 "${trimmedQuery}"：0/${remote.managedEnvironments.length}；可调用 env_request 安装预编译包，R/Bioconductor 包请使用 r-<小写> 或 bioconductor-<小写> 命名，Phi 会自动复用兼容环境）`
     ]
   }
   const header = trimmedQuery
@@ -231,6 +270,10 @@ function formatRemoteManagedEnvLines(
     const pkgMeta = formatRemoteEnvPackageMeta(env)
     const interpreters = env.interpreters.length > 0 ? ` [${env.interpreters.join(', ')}]` : ''
     lines.push(`- ${label}${pkgMeta}: ${env.path}${interpreters}`)
+  }
+  if (trimmedQuery) {
+    const bindingHint = formatRemoteReuseBindingHint(entries, trimmedQuery)
+    if (bindingHint) lines.push(bindingHint)
   }
   return lines
 }

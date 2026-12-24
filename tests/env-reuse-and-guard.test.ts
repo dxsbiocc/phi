@@ -22,7 +22,12 @@ import {
   formatDiagnosticReportSummary,
   remoteEnvMatchesPackage
 } from '../src/main/agent/environment/diagnose-format'
+import {
+  classifyRemoteBuildFailure,
+  formatRemoteBuildFailure
+} from '../src/main/agent/remote-runtime/build-failure-diagnostics'
 import { RemoteEnvironmentService } from '../src/main/agent/remote-runtime/environment-service'
+import { buildRemoteRSpecInstallScript } from '../src/main/agent/remote-runtime/r-yaml-environment'
 import {
   environmentDigest,
   uvEnvironmentDigest,
@@ -413,4 +418,153 @@ test('remoteManagedEnvironments helpers identify orphaned envs, match packages, 
 
   // Inline summary surfaces baseRef and added packages
   assert.equal(formatInlineRemoteEnvSummary(baseEntry), 'phi:r@1 · r-wgcna, bioconductor-impute')
+})
+
+test('Phase 4: env_diagnose emits reuse-binding hint for matched remote envs and skips plugin bases', () => {
+  const summary = formatDiagnosticReportSummary({
+    platform: { os: 'darwin', arch: 'arm64' },
+    hostDependencies: [],
+    managedEnvironments: [],
+    packageQuery: 'WGCNA',
+    remoteHost: {
+      hostId: 'gpu-1',
+      hostAlias: 'gpu',
+      hostLabel: 'GPU',
+      os: 'linux',
+      arch: 'x86_64',
+      resolvedRuntimeRoot: '/home/u/.phi/runtime',
+      tools: [],
+      managedEnvironments: [
+        {
+          name: 'plugin-bio-1111',
+          ref: 'plugin:bio',
+          path: '/home/u/.phi/runtime/envs/1111',
+          interpreters: ['R'],
+          packages: ['r-wgcna']
+        },
+        {
+          name: '4558d2cbb0725019',
+          ref: 'project:remote-4558d2cbb0725019',
+          baseRef: 'phi:r@1',
+          path: '/home/u/.phi/runtime/envs/4558d2cb',
+          interpreters: ['R', 'Rscript'],
+          addedPackages: ['r-wgcna', 'bioconductor-impute'],
+          packages: ['r-base', 'r-wgcna', 'bioconductor-impute']
+        }
+      ]
+    }
+  })
+
+  assert.match(summary, /复用绑定提示：请勿硬编码上述绝对路径/)
+  assert.match(summary, /env_request\(environment="phi:r@1", packages=\["r-wgcna"\]\)/)
+})
+
+test('Phase 4: classifyRemoteBuildFailure and RemoteEnvironmentService classify build failures cleanly', async () => {
+  const pkgMiss = classifyRemoteBuildFailure(
+    'error libmamba Could not solve for environment specs\nThe following package could not be installed\n└─ WGCNA does not exist (perhaps a typo or a missing channel).\nnothing provides requested WGCNA',
+    'conda'
+  )
+  assert.equal(pkgMiss.category, 'package_not_found')
+  assert.equal(pkgMiss.retryable, false)
+  assert.equal(pkgMiss.offendingSpec, 'WGCNA')
+  assert.match(pkgMiss.guidance, /r-<lowercase>/)
+
+  const conflict = classifyRemoteBuildFailure(
+    'error libmamba Could not solve for environment specs\n└─ r-base 4.4.* is not installable because it conflicts with r-foo',
+    'conda'
+  )
+  assert.equal(conflict.category, 'solver_conflict')
+  assert.equal(conflict.retryable, false)
+
+  const netErr = classifyRemoteBuildFailure(
+    'HTTP 503 Service Unavailable while fetching repodata',
+    'uv'
+  )
+  assert.equal(netErr.category, 'transient_network')
+  assert.equal(netErr.retryable, true)
+  assert.match(netErr.guidance, /shared remote cache/i)
+
+  const diskErr = classifyRemoteBuildFailure('OSError: [Errno 28] No space left on device', 'uv')
+  assert.equal(diskErr.category, 'capacity_or_permission')
+  assert.equal(diskErr.retryable, false)
+
+  const formattedUv = formatRemoteBuildFailure({
+    backend: 'uv',
+    label: 'extra package installation',
+    detail: 'No matching distribution found for not-a-real-pkg',
+    exitCode: 1
+  })
+  assert.match(formattedUv, /^Remote uv extra package installation failed on the server:/)
+  assert.match(formattedUv, /\[package_not_found\]/)
+
+  // End-to-end through RemoteEnvironmentService.request (production entry point)
+  const root = mkdtempSync(join(tmpdir(), 'phi-p4-fail-'))
+  try {
+    mkdirSync(join(root, 'envs'), { recursive: true })
+    const workspace: RemoteRuntimeWorkspace = {
+      hostId: 'gpu-1',
+      projectRoot: join(root, 'proj'),
+      runtimeRoot: root,
+      micromambaPath: '/usr/local/bin/micromamba',
+      runtimeHost: {
+        capabilities: () => ({ platform: { os: 'linux', arch: 'x64' } })
+      } as never,
+      projectHost: {
+        exec: {
+          run: async () => ({
+            code: 1,
+            stdout: '',
+            stderr: 'error libmamba nothing provides requested WGCNA'
+          })
+        }
+      } as never,
+      execWithInput: async (script) => runPosixShell(script)
+    }
+    const service = new RemoteEnvironmentService({
+      openWorkspace: async () => workspace,
+      micromambaVersion: '2.10.0',
+      confirm: async () => true,
+      resolveBaseEnvironment: async () => ({
+        packages: ['r-base'],
+        channels: ['conda-forge', 'bioconda']
+      })
+    })
+    const res = await service.request({
+      runtimeSessionId: 'rt-fail',
+      environment: 'phi:r@1',
+      packages: ['WGCNA'],
+      reason: 'Install WGCNA'
+    })
+    assert.ok('error' in res && typeof res.error === 'string')
+    assert.match(res.error, /\[package_not_found\]/)
+    assert.match(res.error, /r-wgcna/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Phase 4: buildRemoteRSpecInstallScript caches versioned CRAN archives and sha256-pinned GitHub tarballs', () => {
+  const sha = 'a'.repeat(64)
+  const script = buildRemoteRSpecInstallScript({
+    runtimeRoot: '/srv/phi/runtime',
+    binary: '/srv/phi/runtime/bin/micromamba',
+    prefix: '/srv/phi/runtime/envs/demo',
+    rSpec: {
+      specSha256: 'b'.repeat(64),
+      rVersion: '4.4',
+      repos: ['https://cloud.r-project.org'],
+      packages: [],
+      archived: [{ name: 'WGCNA', version: '1.72-5' }],
+      github: [
+        { name: 'PinnedPkg', repo: 'org/pinned', ref: 'v1.0.0', sha256: sha },
+        { name: 'MovingPkg', repo: 'org/moving', ref: 'main' }
+      ]
+    }
+  })
+
+  assert.match(script, /phi_cache_dir='\/srv\/phi\/runtime\/cache\/r-spec'/)
+  assert.match(script, /archived-WGCNA-1\.72-5\.tar\.gz/)
+  assert.match(script, new RegExp(`${sha}\\.tar\\.gz`))
+  // Unpinned GitHub ref without sha256 must NOT write to shared cache
+  assert.doesNotMatch(script, /gh-MovingPkg\.tar\.gz.*phi_cache_file/)
 })

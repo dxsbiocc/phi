@@ -314,6 +314,9 @@ function buildRemoteRInstallHeader(runtimeRoot: string, binary: string, prefix: 
     `export XDG_CACHE_HOME=${shellQuote(posix.join(runtimeRoot, 'cache'))}`,
     `phi_mm=${shellQuote(binary)}`,
     `phi_prefix=${shellQuote(prefix)}`,
+    `phi_cache_dir=${shellQuote(posix.join(runtimeRoot, 'cache', 'r-spec'))}`,
+    'if [ -L "$phi_cache_dir" ]; then echo "PHI_R_SPEC_ERR: r-spec cache directory is an unsafe symlink" >&2; exit 34; fi',
+    'mkdir -p -m 700 -- "$phi_cache_dir"',
     'phi_r_lib="$phi_prefix/lib/R/library"',
     'mkdir -p "$phi_r_lib"',
     'phi_tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/phi-r-spec-XXXXXX")',
@@ -332,11 +335,33 @@ function buildRemoteRInstallHeader(runtimeRoot: string, binary: string, prefix: 
   ]
 }
 
+function buildTarballCacheLines(
+  cacheFileName: string | undefined,
+  normalizedSha: string | undefined
+): string[] {
+  if (!cacheFileName) return []
+  const baseLines = [
+    `phi_cache_file="$phi_cache_dir/"${shellQuote(cacheFileName)}`,
+    'if [ -L "$phi_cache_file" ] || { [ -e "$phi_cache_file" ] && [ ! -f "$phi_cache_file" ]; }; then rm -rf -- "$phi_cache_file"; fi'
+  ]
+  if (normalizedSha) {
+    return [
+      ...baseLines,
+      `if [ -f "$phi_cache_file" ] && [ "$(phi_sha256 "$phi_cache_file" || true)" = ${shellQuote(normalizedSha)} ]; then cp -- "$phi_cache_file" "$phi_archive"; phi_downloaded=1; else rm -f -- "$phi_cache_file"; fi`
+    ]
+  }
+  return [
+    ...baseLines,
+    'if [ -f "$phi_cache_file" ] && [ -s "$phi_cache_file" ] && tar -tzf "$phi_cache_file" >/dev/null 2>&1; then cp -- "$phi_cache_file" "$phi_archive"; phi_downloaded=1; else rm -f -- "$phi_cache_file"; fi'
+  ]
+}
+
 function buildTarballInstallBlock(
   label: string,
   urls: readonly string[],
   repos: readonly string[],
-  expectedSha?: string
+  expectedSha?: string,
+  cacheKey?: string
 ): string[] {
   const safeLabel = label.replace(/[^A-Za-z0-9._-]/g, '_')
   const rRepos = repos.map((u) => JSON.stringify(u)).join(', ')
@@ -359,14 +384,26 @@ function buildTarballInstallBlock(
     '}'
   ].join('; ')
   const normalizedSha = expectedSha?.toLowerCase()
+  const safeCacheKey = cacheKey?.replace(/[^A-Za-z0-9._-]/g, '_')
+  const cacheFileName = normalizedSha
+    ? `${normalizedSha}.tar.gz`
+    : safeCacheKey
+      ? `${safeCacheKey}.tar.gz`
+      : undefined
+  const saveCacheSnippet = cacheFileName
+    ? ' cp -- "$phi_archive" "$phi_cache_file.tmp.$$" && mv -f -- "$phi_cache_file.tmp.$$" "$phi_cache_file" || rm -f -- "$phi_cache_file.tmp.$$";'
+    : ''
   const lines: string[] = [
     `phi_archive="$phi_tmp_dir/"${shellQuote(`${safeLabel}.tar.gz`)}`,
     'phi_downloaded=0',
     'phi_sha_mismatch=0',
+    ...buildTarballCacheLines(cacheFileName, normalizedSha),
     ...urls.map((url) =>
       normalizedSha
-        ? `if [ "$phi_downloaded" = 0 ]; then rm -f -- "$phi_archive"; if phi_download ${shellQuote(url)} "$phi_archive" && [ -s "$phi_archive" ]; then if [ "$(phi_sha256 "$phi_archive" || true)" = ${shellQuote(normalizedSha)} ]; then phi_downloaded=1; else phi_sha_mismatch=1; rm -f -- "$phi_archive"; fi; else rm -f -- "$phi_archive"; fi; fi`
-        : `if [ "$phi_downloaded" = 0 ]; then rm -f -- "$phi_archive"; if phi_download ${shellQuote(url)} "$phi_archive" && [ -s "$phi_archive" ]; then phi_downloaded=1; else rm -f -- "$phi_archive"; fi; fi`
+        ? `if [ "$phi_downloaded" = 0 ]; then rm -f -- "$phi_archive"; if phi_download ${shellQuote(url)} "$phi_archive" && [ -s "$phi_archive" ]; then if [ "$(phi_sha256 "$phi_archive" || true)" = ${shellQuote(normalizedSha)} ]; then phi_downloaded=1;${saveCacheSnippet} else phi_sha_mismatch=1; rm -f -- "$phi_archive"; fi; else rm -f -- "$phi_archive"; fi; fi`
+        : cacheFileName
+          ? `if [ "$phi_downloaded" = 0 ]; then rm -f -- "$phi_archive"; if phi_download ${shellQuote(url)} "$phi_archive" && [ -s "$phi_archive" ] && tar -tzf "$phi_archive" >/dev/null 2>&1; then phi_downloaded=1;${saveCacheSnippet} else rm -f -- "$phi_archive"; fi; fi`
+          : `if [ "$phi_downloaded" = 0 ]; then rm -f -- "$phi_archive"; if phi_download ${shellQuote(url)} "$phi_archive" && [ -s "$phi_archive" ]; then phi_downloaded=1; else rm -f -- "$phi_archive"; fi; fi`
     ),
     ...(normalizedSha
       ? [
@@ -423,7 +460,15 @@ export function buildRemoteRSpecInstallScript(options: {
       `https://cran.r-project.org/src/contrib/Archive/${pkg.name}/${pkg.name}_${pkg.version}.tar.gz`,
       `https://mirrors.tuna.tsinghua.edu.cn/CRAN/src/contrib/Archive/${pkg.name}/${pkg.name}_${pkg.version}.tar.gz`
     ]
-    lines.push(...buildTarballInstallBlock(`arch-${pkg.name}`, urls, rSpec.repos))
+    lines.push(
+      ...buildTarballInstallBlock(
+        `arch-${pkg.name}`,
+        urls,
+        rSpec.repos,
+        undefined,
+        `archived-${pkg.name}-${pkg.version}`
+      )
+    )
   }
 
   for (const pkg of rSpec.github) {
