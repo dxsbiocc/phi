@@ -4,6 +4,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  statSync,
   writeFileSync
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -124,9 +125,14 @@ function resolveProjectRealPath(workingDirectory: string): string {
   }
 }
 
-function normalizeProjectAvailability(project: Project): Project {
+function normalizeProjectAvailability(
+  project: Project,
+  resolveHostProfile: (
+    hostProfileId: string
+  ) => ReturnType<typeof getRemoteHostProfile> = getRemoteHostProfile
+): Project {
   if (project.location.kind === 'ssh') {
-    const profile = getRemoteHostProfile(project.location.hostProfileId)
+    const profile = resolveHostProfile(project.location.hostProfileId)
     const connection = profile
       ? (remoteConnectionByProjectId.get(project.id) ?? { phase: 'unchecked' as const })
       : {
@@ -173,15 +179,51 @@ function withProjectLocation(project: Project): Project {
   }
 }
 
+const projectsFileCache = new Map<
+  string,
+  {
+    ino: number
+    mtimeMs: number
+    ctimeMs: number
+    size: number
+    projects: readonly Project[]
+  }
+>()
+
 function readProjects(): Project[] {
   const projectsPath = getProjectsPath()
-  if (!existsSync(projectsPath)) {
+  let st: ReturnType<typeof statSync>
+  try {
+    st = statSync(projectsPath)
+  } catch {
+    projectsFileCache.delete(projectsPath)
     return []
+  }
+  const cached = projectsFileCache.get(projectsPath)
+  if (
+    cached &&
+    cached.ino === st.ino &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.ctimeMs === st.ctimeMs &&
+    cached.size === st.size
+  ) {
+    return cached.projects.map((project) => ({ ...project }))
   }
   try {
     const raw = JSON.parse(readFileSync(projectsPath, 'utf-8'))
-    return Array.isArray(raw) ? raw.map((project) => withProjectLocation(project as Project)) : []
+    const projects = Array.isArray(raw)
+      ? raw.map((project) => withProjectLocation(project as Project))
+      : []
+    projectsFileCache.set(projectsPath, {
+      ino: st.ino,
+      mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
+      size: st.size,
+      projects
+    })
+    return projects.map((project) => ({ ...project }))
   } catch {
+    projectsFileCache.delete(projectsPath)
     return []
   }
 }
@@ -192,6 +234,7 @@ function writeProjects(projects: Project[]): void {
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
   writeFileSync(temporary, JSON.stringify(projects, null, 2), 'utf-8')
   renameSync(temporary, path)
+  projectsFileCache.delete(path)
 }
 
 function gitOutput(cwd: string, args: string[]): string | null {
@@ -270,8 +313,15 @@ function nextPrependedSortOrder(projects: readonly Project[]): number | undefine
 }
 
 export function listProjects(): Project[] {
+  const hostProfileCache = new Map<string, ReturnType<typeof getRemoteHostProfile>>()
+  const resolveHostProfile = (hostProfileId: string): ReturnType<typeof getRemoteHostProfile> => {
+    if (!hostProfileCache.has(hostProfileId)) {
+      hostProfileCache.set(hostProfileId, getRemoteHostProfile(hostProfileId))
+    }
+    return hostProfileCache.get(hostProfileId)
+  }
   return sortStoredProjects(readProjects())
-    .map(normalizeProjectAvailability)
+    .map((project) => normalizeProjectAvailability(project, resolveHostProfile))
     .map((project) => ({
       ...project,
       gitStatus:
