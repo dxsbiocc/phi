@@ -157,21 +157,24 @@ export function HomeProjectMenu({
             sx: (theme: Theme) => {
               const dark = theme.palette.mode === 'dark'
               return {
-                mt: 1,
-                width: 256,
-                maxWidth: 'calc(100vw - 24px)',
-                borderRadius: 2.5,
-                border: 1,
-                borderColor: dark
-                  ? alpha(theme.palette.common.white, 0.14)
-                  : alpha(theme.palette.common.black, 0.09),
-                backgroundImage: 'none',
-                bgcolor: alpha(theme.palette.background.paper, dark ? 0.42 : 0.68),
-                backdropFilter: 'blur(24px) saturate(165%)',
-                boxShadow: dark
-                  ? '0 18px 44px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
-                  : '0 16px 36px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.65)',
-                transformOrigin: 'top left !important',
+                '&&': {
+                  mt: 1,
+                  width: 256,
+                  maxWidth: 'calc(100vw - 24px)',
+                  borderRadius: 2.5,
+                  border: 1,
+                  borderColor: dark
+                    ? alpha(theme.palette.common.white, 0.14)
+                    : alpha(theme.palette.common.black, 0.09),
+                  backgroundImage: 'none',
+                  backgroundColor: alpha(theme.palette.background.paper, dark ? 0.26 : 0.46),
+                  backdropFilter: 'blur(26px) saturate(165%)',
+                  WebkitBackdropFilter: 'blur(26px) saturate(165%)',
+                  boxShadow: dark
+                    ? '0 18px 48px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
+                    : '0 16px 38px rgba(15, 23, 42, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.65)',
+                  transformOrigin: 'top left !important'
+                },
                 '& .MuiMenuItem-root': {
                   mx: 0.75,
                   my: 0.25,
@@ -180,7 +183,7 @@ export function HomeProjectMenu({
                 },
                 '& .MuiMenuItem-root:hover': {
                   bgcolor: dark
-                    ? alpha(theme.palette.common.white, 0.08)
+                    ? alpha(theme.palette.common.white, 0.09)
                     : alpha(theme.palette.common.black, 0.05)
                 },
                 '& .MuiMenuItem-root.Mui-selected': {

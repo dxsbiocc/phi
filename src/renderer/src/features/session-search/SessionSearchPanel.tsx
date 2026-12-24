@@ -267,20 +267,19 @@ export function SessionSearchPanel({
             setSelectedIndex(-1)
             setSelectionError(null)
           }
-        },
-        backdrop: {
-          sx: (theme: Theme) => ({
-            bgcolor: translucent
-              ? theme.palette.mode === 'dark'
-                ? 'rgba(4, 8, 22, 0.34)'
-                : 'rgba(15, 23, 42, 0.14)'
-              : undefined,
-            backdropFilter: translucent ? 'blur(6px)' : undefined
-          })
         }
       }}
       data-phi-session-search-dialog="true"
       sx={{
+        '& .MuiBackdrop-root': (theme: Theme) =>
+          translucent
+            ? {
+                backgroundColor:
+                  theme.palette.mode === 'dark' ? 'rgba(4, 8, 22, 0.28)' : 'rgba(15, 23, 42, 0.12)',
+                backdropFilter: 'blur(6px)',
+                WebkitBackdropFilter: 'blur(6px)'
+              }
+            : {},
         '& .MuiDialog-container': { alignItems: 'flex-start' },
         '& .MuiDialog-paper': (theme: Theme) => {
           const dark = theme.palette.mode === 'dark'
@@ -293,15 +292,16 @@ export function SessionSearchPanel({
             ...(translucent
               ? {
                   backgroundImage: 'none',
-                  bgcolor: alpha(theme.palette.background.paper, dark ? 0.38 : 0.66),
+                  backgroundColor: alpha(theme.palette.background.paper, dark ? 0.28 : 0.48),
                   backdropFilter: 'blur(28px) saturate(170%)',
+                  WebkitBackdropFilter: 'blur(28px) saturate(170%)',
                   border: 1,
                   borderColor: dark
                     ? alpha(theme.palette.common.white, 0.14)
                     : alpha(theme.palette.common.black, 0.09),
                   boxShadow: dark
-                    ? '0 24px 60px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
-                    : '0 20px 50px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.68)'
+                    ? '0 24px 60px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
+                    : '0 20px 50px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.68)'
                 }
               : {})
           }
