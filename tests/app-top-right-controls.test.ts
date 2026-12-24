@@ -240,7 +240,7 @@ test('workspace top-right controls are app-level chrome, not notebook-only conte
     /import \{ WINDOW_TITLEBAR_HEIGHT, windowChromeLayout \} from '\.\/lib\/windowChromeLayout'/
   )
   // The titlebar offsets now live with the chrome that uses them.
-  assert.match(chromeSource, /const titlebarChromeHorizontalInset = '14px'/)
+  assert.match(chromeSource, /const titlebarChromeHorizontalInsetPx = 14/)
   assert.match(controlsSource, /export const titlebarChromeIconButtonSize = 28/)
   assert.match(
     chromeSource,
@@ -282,7 +282,11 @@ test('workspace top-right controls are app-level chrome, not notebook-only conte
   assert.match(chromeSource, /top: titlebarChromeTopOffset/)
   assert.match(
     chromeSource,
-    /right: sidePanelOpen[\s\S]{0,180}\? `calc\(\$\{sidePanelWidth\}px[\s\S]{0,120}: titlebarChromeHorizontalInset/
+    /const shiftPx = sidePanelOpen \? sidePanelWidth \+ \(sidePanelOverlay \? 0 : 1\) : 0/
+  )
+  assert.match(
+    chromeSource,
+    /right: titlebarChromeHorizontalInset,[\s\S]{0,120}translate3d\(-\$\{shiftPx\}px, 0, 0\)/
   )
   assert.match(chromeSource, /sidePanelOverlay \? 0 : 1/)
   assert.match(chromeSource, /showSidePanelRefresh=\{false\}/)
@@ -315,9 +319,12 @@ test('workspace file previews and chats can show the shared right side panel', (
   const appSource = readFileSync(resolve(process.cwd(), 'src/renderer/src/App.tsx'), 'utf8')
 
   assert.match(appSource, /data-phi-workspace-side-panel-shell="true"/)
-  assert.match(appSource, /workspaceSidePanelSlots\.length > 0 \? \([\s\S]*?<WorkspaceSidePanel/)
+  assert.match(
+    appSource,
+    /workspaceSidePanelSlots\.length > 0 \? \([\s\S]*?<(?:Preloaded)?WorkspaceSidePanel/
+  )
   assert.match(appSource, /slots=\{workspaceSidePanelSlots\}/)
-  assert.match(appSource, /if \(mode === 'jobs'\) \{[\s\S]*?<BackgroundJobsPanel/)
+  assert.match(appSource, /if \(mode === 'jobs'\) \{[\s\S]*?<(?:Preloaded)?BackgroundJobsPanel/)
   assert.doesNotMatch(appSource, /<WorkspaceSidePanel[\s\S]{0,180}workspaceRootPath=/)
   assert.doesNotMatch(appSource, /<WorkspaceSidePanel[\s\S]{0,180}activeWorkspacePath=/)
   assert.doesNotMatch(
@@ -365,7 +372,7 @@ test('terminal panel renders through its workbench slot with the slot header act
 
   assert.match(
     appSource,
-    /<TerminalPanel[\s\S]{0,160}bridge=\{rendererApi\.terminal\}[\s\S]{0,160}headerActions=\{slotContext\.headerActions\}/
+    /<(?:Preloaded)?TerminalPanel[\s\S]{0,160}bridge=\{rendererApi\.terminal\}[\s\S]{0,160}headerActions=\{slotContext\.headerActions\}/
   )
   assert.match(
     appSource,
@@ -635,7 +642,10 @@ test('docked conversation state is decoupled from the conversations list and sid
     appSource,
     /const isConversationDockedInSidebar =\s*activeView === 'analysis' &&\s*isSidebarOpen &&\s*workspaceSidebarMode === 'conversations' &&\s*isConversationDocked &&\s*Boolean\(activeSessionPath\) &&\s*sessionTabWasOpened &&\s*!closedWorkspaceSessionTabKeys\.has\(currentSessionTab\.key\)/
   )
-  assert.match(appSource, /if \(activeView !== 'analysis'\) \{\s*setIsConversationDocked\(false\)\s*\}/)
+  assert.match(
+    appSource,
+    /if \(activeView !== 'analysis'\) \{\s*setIsConversationDocked\(false\)\s*\}/
+  )
   assert.match(appSource, /const shouldShowSessionWorkspaceTab = !isConversationDockedInSidebar/)
   assert.match(appSource, /placement=\{isConversationDockedInSidebar \? 'sidebar' : 'tab'\}/)
   assert.match(appSource, /isConversationDocked=\{isConversationDockedInSidebar\}/)

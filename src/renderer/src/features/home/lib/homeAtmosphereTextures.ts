@@ -304,14 +304,10 @@ export const FOG_LAYER_MASK_GROUND =
   'linear-gradient(180deg, transparent 0%, rgba(0,0,0,0.68) 34%, rgba(0,0,0,1) 100%)'
 
 /**
- * Unhashed global keyframes for GPU-composited star twinkle, organic cloud drift &
+ * Unhashed global keyframes for GPU-composited organic cloud drift &
  * gather/disperse breathing, and seamless diffuse fog parallax.
  */
 export const BACKDROP_GLOBAL_KEYFRAMES = `
-@keyframes phiHomeTwinkle {
-  0%, 100% { opacity: 0.22; }
-  50% { opacity: 1; }
-}
 @keyframes phiHomeCloudDrift {
   0% { transform: translate3d(-44vw, 0, 0); }
   100% { transform: translate3d(114vw, 0, 0); }

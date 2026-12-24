@@ -33,7 +33,7 @@ import type {
 } from './types'
 import { snackbarAutoHideDuration } from './lib/snackbarDuration'
 
-const SettingsDialog = lazy(() => import('./components/SettingsDialog'))
+import { PreloadedSettingsDialog } from './lib/app-shell/sidePanelPreload'
 const AddProviderDialog = lazy(() => import('./components/AddProviderDialog'))
 const OnboardingDialog = lazy(() => import('./components/OnboardingDialog'))
 const NewProjectDialog = lazy(() => import('./features/project/NewProjectPanel'))
@@ -247,7 +247,7 @@ const AppDialogs = memo(function AppDialogs({
     <>
       {settingsMounted ? (
         <Suspense fallback={null}>
-          <SettingsDialog
+          <PreloadedSettingsDialog
             open={isSettingsOpen}
             onClose={() => {
               setIsSettingsOpen(false)

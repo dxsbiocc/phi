@@ -47,17 +47,6 @@ export const contentFadeInKeyframes = keyframes`
   }
 `
 
-export const dialogPopEnterKeyframes = keyframes`
-  from {
-    opacity: 0;
-    transform: translate3d(0, -8px, 0) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-`
-
 export function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches

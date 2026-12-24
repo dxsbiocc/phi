@@ -1,4 +1,5 @@
 import { Box, IconButton, Tooltip } from '@mui/material'
+import { preloadSessionSearchPanel } from '../lib/app-shell/sidePanelPreload'
 import { useUiLanguage } from '../lib/i18n'
 import { windowUiCopy } from '../lib/windowUiCopy'
 import { GoSearch, GoSidebarCollapse, GoSidebarExpand } from 'react-icons/go'
@@ -78,6 +79,8 @@ export default function WindowNavigationControls({
         <IconButton
           size="small"
           aria-label={windowUiCopy.searchChats}
+          onPointerEnter={preloadSessionSearchPanel}
+          onFocus={preloadSessionSearchPanel}
           onClick={onOpenSessionSearch}
           sx={iconButtonSx}
         >

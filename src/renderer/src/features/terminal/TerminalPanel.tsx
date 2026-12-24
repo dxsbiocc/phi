@@ -218,6 +218,11 @@ function AvailableTerminalPanel(props: AvailableTerminalPanelProps): React.JSX.E
     workspace.controller
   ])
 
+  const activeTerminalStateRef = useRef(workspace.activeTerminal?.state)
+  useEffect(() => {
+    activeTerminalStateRef.current = workspace.activeTerminal?.state
+  }, [workspace.activeTerminal?.state])
+
   useEffect(() => {
     const container = viewportRef.current
     if (!container || !activeView || !activeId) return
@@ -240,7 +245,7 @@ function AvailableTerminalPanel(props: AvailableTerminalPanelProps): React.JSX.E
     window.addEventListener('resize', scheduleFit)
     const frame = window.requestAnimationFrame(() => {
       fit()
-      if (workspace.activeTerminal?.state === 'open') activeView.focus()
+      if (activeTerminalStateRef.current === 'open') activeView.focus()
     })
 
     return () => {
@@ -253,7 +258,15 @@ function AvailableTerminalPanel(props: AvailableTerminalPanelProps): React.JSX.E
       activeView.setPasteHandler(null)
       if (activeView.host.parentElement === container) container.removeChild(activeView.host)
     }
-  }, [activeId, activeView, terminalTheme, workspace.activeTerminal?.state])
+  }, [activeId, activeView, terminalTheme])
+
+  useEffect(() => {
+    if (!activeView || workspace.activeTerminal?.state !== 'open') return
+    const frame = window.requestAnimationFrame(() => {
+      activeView.focus()
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [activeView, workspace.activeTerminal?.state])
 
   useEffect(() => {
     if (!notice) return

@@ -191,7 +191,7 @@ export function useWorkspaceSidePanelFlip(options: {
       cancelAllActive()
     }
 
-    if (!isInitialMount && !signatureChanged && (animations.size > 0 || genieCancels.size > 0)) {
+    if (!isInitialMount && !signatureChanged) {
       return
     }
 

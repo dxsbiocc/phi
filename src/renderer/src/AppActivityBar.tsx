@@ -1,4 +1,5 @@
 import { navigationCopy } from './lib/navigationCopy'
+import { preloadSettingsDialog } from './lib/app-shell/sidePanelPreload'
 import { useUiLanguage } from './lib/i18n'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, type MouseEvent } from 'react'
 import { Box, IconButton, Tooltip } from '@mui/material'
@@ -448,6 +449,8 @@ function AppActivityBarImpl({
           size="small"
           aria-label={navigationCopy.settings}
           sx={{ ...activityBarButtonSx(false), mb: 1 }}
+          onPointerEnter={preloadSettingsDialog}
+          onFocus={preloadSettingsDialog}
           onClick={(event) => {
             if (event.detail > 0) event.currentTarget.blur()
             setIsSettingsOpen(true)

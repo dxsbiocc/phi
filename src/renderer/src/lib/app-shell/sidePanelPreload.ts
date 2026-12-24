@@ -1,13 +1,14 @@
-import { createElement, lazy, Suspense, type ComponentType, type ReactElement } from 'react'
+import { createElement, lazy, memo, Suspense, type ComponentType, type ReactElement } from 'react'
 import type { WorkspaceSidePanelMode } from '../workspaceSidePanelMode'
 
 /**
  * Memoized dynamic-import loaders, synchronous component cache, and intent/idle
- * preloading for the right-side workspace panel shell and its four sub-panel chunks.
+ * preloading for the right-side workspace panel shell, its four sub-panel chunks,
+ * and high-frequency dialogs (SessionSearchPanel, SettingsDialog).
  *
- * Caching the resolved components synchronously allows App.tsx to render preloaded
- * panels directly without crossing a React.lazy / Suspense microtask boundary,
- * eliminating the 2-hop cold-click waterfall on the first panel open.
+ * Caching the resolved components synchronously allows callers to render preloaded
+ * surfaces directly without crossing a React.lazy / Suspense microtask boundary,
+ * eliminating the 2-hop cold-click waterfall on the first open.
  */
 
 type WorkspaceSidePanelModule = typeof import('../../components/WorkspaceSidePanel')
@@ -15,24 +16,32 @@ type MessagesPanelModule = typeof import('../../features/messages/MessagesPanel'
 type BackgroundJobsPanelModule = typeof import('../../features/jobs/BackgroundJobsPanel')
 type TerminalPanelModule = typeof import('../../features/terminal/TerminalPanel')
 type BrowserPanelModule = typeof import('../../features/browser/BrowserPanel')
+type SessionSearchPanelModule = typeof import('../../features/session-search/SessionSearchPanel')
+type SettingsDialogModule = typeof import('../../components/SettingsDialog')
 
 type WorkspaceSidePanelComponent = WorkspaceSidePanelModule['WorkspaceSidePanel']
 type MessagesPanelComponent = MessagesPanelModule['MessagesPanel']
 type BackgroundJobsPanelComponent = BackgroundJobsPanelModule['BackgroundJobsPanel']
 type TerminalPanelComponent = TerminalPanelModule['default']
 type BrowserPanelComponent = BrowserPanelModule['default']
+type SessionSearchPanelComponent = SessionSearchPanelModule['SessionSearchPanel']
+type SettingsDialogComponent = SettingsDialogModule['default']
 
 let workspaceSidePanelPromise: Promise<{ default: WorkspaceSidePanelComponent }> | null = null
 let messagesPanelPromise: Promise<{ default: MessagesPanelComponent }> | null = null
 let backgroundJobsPanelPromise: Promise<{ default: BackgroundJobsPanelComponent }> | null = null
 let terminalPanelPromise: Promise<TerminalPanelModule> | null = null
 let browserPanelPromise: Promise<BrowserPanelModule> | null = null
+let sessionSearchPanelPromise: Promise<{ default: SessionSearchPanelComponent }> | null = null
+let settingsDialogPromise: Promise<SettingsDialogModule> | null = null
 
 let loadedWorkspaceSidePanel: WorkspaceSidePanelComponent | null = null
 let loadedMessagesPanel: MessagesPanelComponent | null = null
 let loadedBackgroundJobsPanel: BackgroundJobsPanelComponent | null = null
 let loadedTerminalPanel: TerminalPanelComponent | null = null
 let loadedBrowserPanel: BrowserPanelComponent | null = null
+let loadedSessionSearchPanel: SessionSearchPanelComponent | null = null
+let loadedSettingsDialog: SettingsDialogComponent | null = null
 
 function getLoadedWorkspaceSidePanel(): WorkspaceSidePanelComponent | null {
   return loadedWorkspaceSidePanel
@@ -52,6 +61,14 @@ function getLoadedTerminalPanel(): TerminalPanelComponent | null {
 
 function getLoadedBrowserPanel(): BrowserPanelComponent | null {
   return loadedBrowserPanel
+}
+
+function getLoadedSessionSearchPanel(): SessionSearchPanelComponent | null {
+  return loadedSessionSearchPanel
+}
+
+function getLoadedSettingsDialog(): SettingsDialogComponent | null {
+  return loadedSettingsDialog
 }
 
 function loadWorkspaceSidePanel(): Promise<{ default: WorkspaceSidePanelComponent }> {
@@ -106,18 +123,40 @@ function loadBrowserPanel(): Promise<BrowserPanelModule> {
   return browserPanelPromise
 }
 
+function loadSessionSearchPanel(): Promise<{ default: SessionSearchPanelComponent }> {
+  if (!sessionSearchPanelPromise) {
+    sessionSearchPanelPromise = import('../../features/session-search/SessionSearchPanel').then(
+      (module) => {
+        loadedSessionSearchPanel = module.SessionSearchPanel
+        return { default: module.SessionSearchPanel }
+      }
+    )
+  }
+  return sessionSearchPanelPromise
+}
+
+function loadSettingsDialog(): Promise<SettingsDialogModule> {
+  if (!settingsDialogPromise) {
+    settingsDialogPromise = import('../../components/SettingsDialog').then((module) => {
+      loadedSettingsDialog = module.default
+      return module
+    })
+  }
+  return settingsDialogPromise
+}
+
 function createPreloadedPanel<P extends object>(
   getLoaded: () => ComponentType<P> | null,
   loader: () => Promise<{ default: ComponentType<P> }>
 ): ComponentType<P> {
   const LazyComponent = lazy(loader)
-  return function PreloadedPanel(props: P): ReactElement {
+  return memo(function PreloadedPanel(props: P): ReactElement {
     const Loaded = getLoaded()
     if (Loaded) {
       return createElement(Loaded, props)
     }
     return createElement(Suspense, { fallback: null }, createElement(LazyComponent, props))
-  }
+  }) as unknown as ComponentType<P>
 }
 
 export const PreloadedWorkspaceSidePanel = createPreloadedPanel(
@@ -137,6 +176,22 @@ export const PreloadedTerminalPanel = createPreloadedPanel(
   loadTerminalPanel
 )
 export const PreloadedBrowserPanel = createPreloadedPanel(getLoadedBrowserPanel, loadBrowserPanel)
+export const PreloadedSessionSearchPanel = createPreloadedPanel(
+  getLoadedSessionSearchPanel,
+  loadSessionSearchPanel
+)
+export const PreloadedSettingsDialog = createPreloadedPanel(
+  getLoadedSettingsDialog,
+  loadSettingsDialog
+)
+
+export function preloadSessionSearchPanel(): void {
+  void loadSessionSearchPanel().catch(() => {})
+}
+
+export function preloadSettingsDialog(): void {
+  void loadSettingsDialog().catch(() => {})
+}
 
 const MODE_LOADERS: Record<WorkspaceSidePanelMode, () => Promise<unknown>> = {
   messages: loadMessagesPanel,
@@ -217,9 +272,11 @@ export function scheduleIdleSidePanelPreload(): () => void {
       void loadWorkspaceSidePanel().catch(() => {})
       void loadMessagesPanel().catch(() => {})
       void loadBackgroundJobsPanel().catch(() => {})
+      void loadSessionSearchPanel().catch(() => {})
       schedulePhase(
         () => {
           void loadBrowserPanel().catch(() => {})
+          void loadSettingsDialog().catch(() => {})
           schedulePhase(
             () => {
               void loadTerminalPanel().catch(() => {})

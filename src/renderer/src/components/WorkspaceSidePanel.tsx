@@ -1,4 +1,4 @@
-import { useCallback, type ReactNode } from 'react'
+import { memo, useCallback, type ReactNode } from 'react'
 import { Box, IconButton, Tooltip, Typography } from '@mui/material'
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import { GoScreenFull, GoScreenNormal, GoSync, GoX } from 'react-icons/go'
@@ -239,7 +239,7 @@ interface WorkspaceSidePanelSlotCardProps {
   ) => ReactNode
 }
 
-function WorkspaceSidePanelSlotCard({
+const WorkspaceSidePanelSlotCard = memo(function WorkspaceSidePanelSlotCard({
   mode,
   placement,
   maximized,
@@ -327,7 +327,7 @@ function WorkspaceSidePanelSlotCard({
       )}
     </Box>
   )
-}
+})
 
 interface WorkspaceSidePanelProps {
   width: number | string
@@ -392,7 +392,7 @@ function sidePanelContainerSx({
   }
 }
 
-export function WorkspaceSidePanel({
+export const WorkspaceSidePanel = memo(function WorkspaceSidePanel({
   width,
   slots,
   columns,
@@ -458,4 +458,4 @@ export function WorkspaceSidePanel({
       ))}
     </Box>
   )
-}
+})

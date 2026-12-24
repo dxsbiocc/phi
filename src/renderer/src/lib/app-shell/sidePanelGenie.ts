@@ -64,10 +64,18 @@ let activeJobs: ActiveGenieJob[] = []
 let rafId: number | null = null
 let nextJobId = 1
 let lastDirtyRect: DirtyRect | null = null
+const snapshotCanvasPool: HTMLCanvasElement[] = []
+
+function acquireSnapshotCanvas(): HTMLCanvasElement {
+  return snapshotCanvasPool.pop() ?? document.createElement('canvas')
+}
 
 function disposeJobSnapshot(job: ActiveGenieJob): void {
   job.snapshot.width = 0
   job.snapshot.height = 0
+  if (snapshotCanvasPool.length < 4) {
+    snapshotCanvasPool.push(job.snapshot)
+  }
 }
 
 function easeOutPower(t: number, power: number): number {
@@ -254,9 +262,10 @@ function createPanelGenieSnapshot(
   panelEl: HTMLElement,
   title: string,
   width: number,
-  height: number
+  height: number,
+  sampleBodyText: boolean
 ): HTMLCanvasElement {
-  const offscreen = document.createElement('canvas')
+  const offscreen = acquireSnapshotCanvas()
   const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
   offscreen.width = Math.max(1, Math.round(width * dpr))
   offscreen.height = Math.max(1, Math.round(height * dpr))
@@ -312,24 +321,27 @@ function createPanelGenieSnapshot(
   ctx.lineTo(width - 1, headerH + 0.5)
   ctx.stroke()
 
-  // Lightweight visual sampling of visible text & card blocks inside the panel
-  const lines = extractVisibleTextLines(panelEl, 12).filter((line) => line !== title)
-  ctx.font = '12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
-  const secondaryText = isDark ? 'rgba(226, 232, 240, 0.72)' : 'rgba(51, 65, 85, 0.78)'
-  const cardFill = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(15, 23, 42, 0.035)'
-  let cursorY = headerH + 22
-  const maxY = height - 20
+  // Skip DOM TreeWalker sampling on open (freshly mounted panels are often
+  // still hydrating async content) to keep first-open snapshot capture < 0.3ms.
+  if (sampleBodyText) {
+    const lines = extractVisibleTextLines(panelEl, 12).filter((line) => line !== title)
+    ctx.font = '12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+    const secondaryText = isDark ? 'rgba(226, 232, 240, 0.72)' : 'rgba(51, 65, 85, 0.78)'
+    const cardFill = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(15, 23, 42, 0.035)'
+    let cursorY = headerH + 22
+    const maxY = height - 20
 
-  for (let idx = 0; idx < lines.length && cursorY < maxY; idx++) {
-    if (idx % 3 === 0 && cursorY + 46 < maxY) {
-      ctx.fillStyle = cardFill
-      ctx.beginPath()
-      ctx.roundRect(12, cursorY - 12, width - 24, 54, 10)
-      ctx.fill()
+    for (let idx = 0; idx < lines.length && cursorY < maxY; idx++) {
+      if (idx % 3 === 0 && cursorY + 46 < maxY) {
+        ctx.fillStyle = cardFill
+        ctx.beginPath()
+        ctx.roundRect(12, cursorY - 12, width - 24, 54, 10)
+        ctx.fill()
+      }
+      ctx.fillStyle = secondaryText
+      ctx.fillText(lines[idx], 22, cursorY + 4, Math.max(20, width - 44))
+      cursorY += idx % 3 === 2 ? 28 : 19
     }
-    ctx.fillStyle = secondaryText
-    ctx.fillText(lines[idx], 22, cursorY + 4, Math.max(20, width - 44))
-    cursorY += idx % 3 === 2 ? 28 : 19
   }
 
   return offscreen
@@ -565,7 +577,13 @@ export function playSidePanelGenieAnimation(options: {
     return false
   })
 
-  const snapshot = createPanelGenieSnapshot(options.panelEl, options.title, rect.width, rect.height)
+  const snapshot = createPanelGenieSnapshot(
+    options.panelEl,
+    options.title,
+    rect.width,
+    rect.height,
+    options.direction === 'close'
+  )
   const useSettledIconPosition = Boolean(options.useSettledIconPosition)
   const target = options.deferTargetResolution
     ? null

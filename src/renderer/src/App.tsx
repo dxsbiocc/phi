@@ -234,6 +234,7 @@ import {
   PreloadedBackgroundJobsPanel,
   PreloadedBrowserPanel,
   PreloadedMessagesPanel,
+  PreloadedSessionSearchPanel,
   PreloadedTerminalPanel,
   PreloadedWorkspaceSidePanel,
   scheduleIdleSidePanelPreload
@@ -306,11 +307,6 @@ const WrapperDetail = lazy(() =>
 const SessionPlanRunPanel = lazy(() =>
   import('./features/plan/PlanRunPanel').then((module) => ({
     default: module.SessionPlanRunPanel
-  }))
-)
-const SessionSearchPanel = lazy(() =>
-  import('./features/session-search/SessionSearchPanel').then((module) => ({
-    default: module.SessionSearchPanel
   }))
 )
 const SessionExportDialog = lazy(() =>
@@ -4712,32 +4708,70 @@ function App(): React.JSX.Element {
       ? 'none'
       : `transform ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`
 
-  const emptyWorkspaceContent = (
-    <HomeView
-      sessions={sessions}
-      sessionsLoading={isLoadingHomeSessions}
-      projects={projects}
-      onFetchProjectSessions={fetchHomeProjectSessions}
-      lastClosedSessionPath={activeSessionPath}
-      models={availableModels}
-      selectedModel={selectedModel}
-      thinkingLevel={thinkingLevel}
-      busy={isSessionChanging}
-      onSelectModel={handleSelectChatModel}
-      onSelectThinkingLevel={onSelectThinkingLevel}
-      projectSelection={homeProjectSelection}
-      onNewProject={handleHomeNewProject}
-      onStartPrompt={handleStartHomePrompt}
-      composerResources={homeComposerResources}
-      onOpenSession={handleOpenHomeSession}
-      personaMarkdown={personaMarkdown}
-      showPersonaSetupHint={needsPersonaSetup}
-      onOpenPersonaSetup={handleOpenPersonaSetup}
-      onDismissPersonaSetup={handleDismissPersonaSetup}
-      contentLeftInsetPx={homeLeftBleedPx}
-      contentRightInsetPx={homeRightBleedPx}
-      insetTransition={homeInsetTransition}
-    />
+  const emptyWorkspaceContent = useMemo(
+    () => (
+      <HomeView
+        sessions={sessions}
+        sessionsLoading={isLoadingHomeSessions}
+        projects={projects}
+        onFetchProjectSessions={fetchHomeProjectSessions}
+        lastClosedSessionPath={activeSessionPath}
+        models={availableModels}
+        selectedModel={selectedModel}
+        thinkingLevel={thinkingLevel}
+        busy={isSessionChanging}
+        onSelectModel={handleSelectChatModel}
+        onSelectThinkingLevel={onSelectThinkingLevel}
+        projectSelection={homeProjectSelection}
+        onNewProject={handleHomeNewProject}
+        onStartPrompt={handleStartHomePrompt}
+        composerResources={homeComposerResources}
+        onOpenSession={handleOpenHomeSession}
+        personaMarkdown={personaMarkdown}
+        showPersonaSetupHint={needsPersonaSetup}
+        onOpenPersonaSetup={handleOpenPersonaSetup}
+        onDismissPersonaSetup={handleDismissPersonaSetup}
+        contentLeftInsetPx={homeLeftBleedPx}
+        contentRightInsetPx={homeRightBleedPx}
+        insetTransition={homeInsetTransition}
+      />
+    ),
+    [
+      activeSessionPath,
+      availableModels,
+      fetchHomeProjectSessions,
+      handleDismissPersonaSetup,
+      handleHomeNewProject,
+      handleOpenHomeSession,
+      handleOpenPersonaSetup,
+      handleSelectChatModel,
+      handleStartHomePrompt,
+      homeComposerResources,
+      homeInsetTransition,
+      homeLeftBleedPx,
+      homeProjectSelection,
+      homeRightBleedPx,
+      isLoadingHomeSessions,
+      isSessionChanging,
+      needsPersonaSetup,
+      onSelectThinkingLevel,
+      personaMarkdown,
+      projects,
+      selectedModel,
+      sessions,
+      thinkingLevel
+    ]
+  )
+
+  const notebookViewStateScope = useMemo(
+    () =>
+      JSON.stringify([
+        activeProjectId,
+        activeCwd,
+        activeProjectLocation,
+        activeProject?.remoteHostAlias
+      ]),
+    [activeCwd, activeProject?.remoteHostAlias, activeProjectId, activeProjectLocation]
   )
 
   const activeAnalysisView = (
@@ -4760,12 +4794,7 @@ function App(): React.JSX.Element {
         notebookRegistry={analysisNotebookRegistry}
         notebookFile={activeAnalysisNotebook}
         notebookViewStateStore={notebookViewStateStore}
-        notebookViewStateScope={JSON.stringify([
-          activeProjectId,
-          activeCwd,
-          activeProjectLocation,
-          activeProject?.remoteHostAlias
-        ])}
+        notebookViewStateScope={notebookViewStateScope}
         workspaceFileTabs={workspaceFileTabs}
         activeWorkspaceFilePath={activeWorkspaceFilePath}
         onSelectWorkspaceFileTab={onSelectWorkspaceFileTab}
@@ -5471,22 +5500,20 @@ function App(): React.JSX.Element {
         />
 
         {sessionSearchMounted && (
-          <Suspense fallback={null}>
-            <SessionSearchPanel
-              open={isSessionSearchOpen}
-              translucent={homeImmersiveChrome}
-              onClose={handleCloseSessionSearch}
-              sessions={sessions}
-              projects={projects}
-              activeProjectId={activeProjectId}
-              activeCwd={activeCwd}
-              onFetchProjectSessions={onFetchProjectSessions}
-              onSelectSession={onOpenSessionFromSidebar}
-              onOpenWorkspaceFile={onOpenWorkspaceFileFromSidebar}
-              onNewConversation={onNewChatFromSidebar}
-              onOpenSettings={handleOpenDefaultSettings}
-            />
-          </Suspense>
+          <PreloadedSessionSearchPanel
+            open={isSessionSearchOpen}
+            translucent={homeImmersiveChrome}
+            onClose={handleCloseSessionSearch}
+            sessions={sessions}
+            projects={projects}
+            activeProjectId={activeProjectId}
+            activeCwd={activeCwd}
+            onFetchProjectSessions={onFetchProjectSessions}
+            onSelectSession={onOpenSessionFromSidebar}
+            onOpenWorkspaceFile={onOpenWorkspaceFileFromSidebar}
+            onNewConversation={onNewChatFromSidebar}
+            onOpenSettings={handleOpenDefaultSettings}
+          />
         )}
 
         <AppDialogs
