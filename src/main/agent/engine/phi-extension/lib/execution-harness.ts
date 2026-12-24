@@ -1,5 +1,6 @@
 import {
   detectUnmanagedPackageInstall,
+  extractNestedShellCommand,
   splitCommandChains,
   splitPipeStages,
   stageCommandBasename,
@@ -80,7 +81,7 @@ const INCOMPLETE_TODO_STATUSES = new Set(['pending', 'in_progress'])
 const MANAGED_ENV_OR_CAPABILITY_TOOLS = ['capability_search', 'env_build', 'env_request'] as const
 
 const EVAL_PIP_INSTALL_RE =
-  /(?:^|\n)\s*%(?:pip|conda|mamba)\b|\bsubprocess\.(?:run|check_call|check_output|Popen)\s*\([^)]*\b(?:pip|conda|mamba)\b[^)]*\binstall\b/u
+  /(?:^|\n)\s*%(?:pip|conda|mamba)\b|(?:^|\n)\s*!(?:pip\d*|conda|mamba|micromamba)\b[^\n]*\b(?:install|create)\b|\bsubprocess\.(?:run|check_call|check_output|Popen)\s*\([^)]*\b(?:pip|conda|mamba)\b[^)]*\binstall\b/u
 const INSTALL_DRY_FLAG_RE = /\s(?:--help|-h|--version|-V|--dry-run)\b/u
 const SUDO_VALUE_FLAGS = new Set([
   '-u',
@@ -118,19 +119,24 @@ function stripInstallCommandWrappers(rawTokens: string[]): string[] {
   return tokens
 }
 
-function isUnmanagedPackageInstallStage(stage: string): boolean {
+function isUnmanagedPackageInstallStage(stage: string, depth: number): boolean {
   const tokens = stripInstallCommandWrappers(tokenizeSimpleCommand(stage))
   if (tokens.length === 0) return false
   const cmd = stageCommandBasename(tokens[0])
   const args = tokens.slice(1).map(unquoteToken)
-  return detectUnmanagedPackageInstall(cmd, args, stage) !== undefined
+  if (detectUnmanagedPackageInstall(cmd, args, stage) !== undefined) return true
+  if (depth < 3) {
+    const nested = extractNestedShellCommand(cmd, args)
+    if (nested) return isUnmanagedBashPackageInstall(nested, depth + 1)
+  }
+  return false
 }
 
-export function isUnmanagedBashPackageInstall(command: string): boolean {
+export function isUnmanagedBashPackageInstall(command: string, depth = 0): boolean {
   if (!command.trim()) return false
   for (const chain of splitCommandChains(command)) {
     for (const stage of splitPipeStages(chain)) {
-      if (isUnmanagedPackageInstallStage(stage)) return true
+      if (isUnmanagedPackageInstallStage(stage, depth)) return true
     }
   }
   return false

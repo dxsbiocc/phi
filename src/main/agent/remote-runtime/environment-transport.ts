@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { posix } from 'node:path'
 
+import { clearRemoteDiagnoseCache } from '../environment/remote-diagnose'
 import { shellQuote } from '../wrappers/remote-ssh-session'
 import type { RemoteRuntimeWorkspace } from './types'
 
@@ -131,6 +132,7 @@ export async function ensureEnvironmentAliases(
     signal,
     'environment alias'
   )
+  clearRemoteDiagnoseCache()
 }
 
 async function runMutation(

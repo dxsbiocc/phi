@@ -6,7 +6,7 @@ import type { EnvSetupRuntimeKind } from '../../../shared/envSetupTypes'
 import { errorMessage } from '../../../shared/errorCodes'
 import type { CommandResult } from '../workspace-host/types'
 import type { RemoteEnvironmentBackend, ResolvedRemoteBaseEnvironment } from './base-environment'
-import { formatRemoteBuildFailure } from './build-failure-diagnostics'
+import { classifyRemoteBuildFailure, formatRemoteBuildFailure } from './build-failure-diagnostics'
 import type { ValidRemoteEnvironmentRequest } from './environment-request-validation'
 import {
   parseRemoteRSpecPlan,
@@ -314,7 +314,7 @@ export function throwForTermination(result: CommandResult): void {
 
 export function isCondaConnectivityFailure(result: CommandResult): boolean {
   const detail = `${result.stderr}\n${result.stdout}`
-  return /resolve host|network is unreachable|connection|repodata|timed? out|ssl/iu.test(detail)
+  return classifyRemoteBuildFailure(detail, 'conda').category === 'transient_network'
 }
 
 export function isStaleNonCondaPrefixFailure(result: CommandResult): boolean {

@@ -82,7 +82,10 @@ test('unmanaged package install guard blocks wrapped R/conda/pip installs and al
     `conda env create -f environment.yml`,
     `mamba env update -n bio -f env.yml`,
     `phi-r -e 'install.packages("WGCNA")'`,
-    `phi-python -m pip install scanpy`
+    `phi-python -m pip install scanpy`,
+    `bash -c 'pip install scanpy'`,
+    `sh -lc 'Rscript -e "install.packages(\\"WGCNA\\")"'`,
+    `sh -ec 'conda install -y r-wgcna'`
   ]
 
   for (const command of blockedCommands) {
@@ -121,6 +124,12 @@ test('unmanaged package install guard blocks wrapped R/conda/pip installs and al
       `Expected guard to allow command: ${command}`
     )
   }
+
+  // eval shell-magic installs (!pip / !conda) are also blocked
+  assert.ok(unmanagedPackageInstallReason('eval', { code: '!pip install scanpy' }, activeTools))
+  assert.ok(
+    unmanagedPackageInstallReason('eval', { code: '!mamba install -y r-wgcna' }, activeTools)
+  )
 })
 
 test('env_diagnose probes remote env packages and filters by package name across R/Bioconductor variants', async () => {
@@ -507,9 +516,13 @@ test('Phase 4: classifyRemoteBuildFailure and RemoteEnvironmentService classify 
   assert.match(formattedUv, /\[package_not_found\]/)
 
   // End-to-end through RemoteEnvironmentService.request (production entry point)
+  // Even when micromamba stderr includes normal repodata.json / openssl lines alongside
+  // `nothing provides requested WGCNA`, it must NOT misroute to `--offline` retry and swallow
+  // the real `[package_not_found]` diagnosis.
   const root = mkdtempSync(join(tmpdir(), 'phi-p4-fail-'))
   try {
     mkdirSync(join(root, 'envs'), { recursive: true })
+    let runCalls = 0
     const workspace: RemoteRuntimeWorkspace = {
       hostId: 'gpu-1',
       projectRoot: join(root, 'proj'),
@@ -520,11 +533,14 @@ test('Phase 4: classifyRemoteBuildFailure and RemoteEnvironmentService classify 
       } as never,
       projectHost: {
         exec: {
-          run: async () => ({
-            code: 1,
-            stdout: '',
-            stderr: 'error libmamba nothing provides requested WGCNA'
-          })
+          run: async () => {
+            runCalls += 1
+            return {
+              code: 1,
+              stdout: 'conda-forge/linux-64 repodata.json\nopenssl-3.3.1',
+              stderr: 'error libmamba nothing provides requested WGCNA'
+            }
+          }
         }
       } as never,
       execWithInput: async (script) => runPosixShell(script)
@@ -544,6 +560,7 @@ test('Phase 4: classifyRemoteBuildFailure and RemoteEnvironmentService classify 
       packages: ['WGCNA'],
       reason: 'Install WGCNA'
     })
+    assert.equal(runCalls, 1, 'package_not_found with repodata/openssl text must not retry offline')
     assert.ok('error' in res && typeof res.error === 'string')
     assert.match(res.error, /\[package_not_found\]/)
     assert.match(res.error, /r-wgcna/)

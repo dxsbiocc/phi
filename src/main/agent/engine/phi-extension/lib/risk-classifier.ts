@@ -15,6 +15,7 @@ import {
 } from './shell-protected-paths'
 import {
   detectUnmanagedPackageInstall,
+  extractNestedShellCommand,
   splitCommandChains,
   splitPipeStages,
   stageCommandBasename,
@@ -107,7 +108,6 @@ const PIPE_INTERPRETERS = new Set([
 
 const PRIVILEGE_COMMANDS = new Set(['sudo', 'su', 'doas', 'pkexec', 'systemctl', 'launchctl'])
 const DESTRUCTIVE_RAW_COMMANDS = new Set(['rm', 'unlink', 'truncate', 'shred', 'mv'])
-const SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
 
 function makeRisk(
   level: RiskAssessment['level'],
@@ -456,13 +456,13 @@ function assessSimpleStageRisk(
     }
   }
 
-  // 7. Nested shell wrapper (`bash -c "..."`, `sh -c "..."`).
-  if (depth < 3 && SHELL_WRAPPERS.has(cmd)) {
-    const cIndex = unquotedArgs.findIndex((a) => a === '-c' || a === '-lc')
-    if (cIndex >= 0 && unquotedArgs[cIndex + 1]) {
+  // 7. Nested shell wrapper (`bash -c "..."`, `sh -c "..."`, `sh -ec "..."`).
+  if (depth < 3) {
+    const nestedCommand = extractNestedShellCommand(cmd, unquotedArgs)
+    if (nestedCommand) {
       result = mergeRiskAssessments(
         result,
-        assessShellCommandRisk(unquotedArgs[cIndex + 1], ctx, depth + 1, osSandboxActive)
+        assessShellCommandRisk(nestedCommand, ctx, depth + 1, osSandboxActive)
       )
     }
   }

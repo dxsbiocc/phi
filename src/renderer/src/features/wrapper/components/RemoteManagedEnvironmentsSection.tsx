@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Alert,
   Box,
@@ -137,10 +137,21 @@ export function RemoteManagedEnvironmentsSection({
   const [searchQuery, setSearchQuery] = useState('')
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
   const [mutating, setMutating] = useState(false)
+  const loadSeqRef = useRef(0)
+  const activeHostIdRef = useRef(host.id)
+
+  useEffect(() => {
+    loadSeqRef.current += 1
+    activeHostIdRef.current = host.id
+    return () => {
+      loadSeqRef.current += 1
+    }
+  }, [host.id])
 
   if (prevHostId !== host.id) {
     setPrevHostId(host.id)
     setSnapshot(null)
+    setLoading(false)
     setError(null)
     setExpandedEnvId(null)
     setSearchQuery('')
@@ -148,20 +159,24 @@ export function RemoteManagedEnvironmentsSection({
   }
 
   const load = useCallback(async () => {
+    const targetHostId = host.id
+    const targetHostLabel = host.label || host.hostAlias || host.id
+    const seq = ++loadSeqRef.current
+    activeHostIdRef.current = targetHostId
     setLoading(true)
     setError(null)
     try {
-      const result = await window.api.listRemoteManagedEnvironments(host.id)
+      const result = await window.api.listRemoteManagedEnvironments(targetHostId)
+      if (seq !== loadSeqRef.current || activeHostIdRef.current !== targetHostId) return
       setSnapshot(result)
-      updateRemoteHostEnvironmentCache(
-        host.id,
-        host.label || host.hostAlias || host.id,
-        result.environments
-      )
+      updateRemoteHostEnvironmentCache(targetHostId, targetHostLabel, result.environments)
     } catch (cause) {
+      if (seq !== loadSeqRef.current || activeHostIdRef.current !== targetHostId) return
       setError(formatUserFacingError(cause))
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current && activeHostIdRef.current === targetHostId) {
+        setLoading(false)
+      }
     }
   }, [host.hostAlias, host.id, host.label])
 

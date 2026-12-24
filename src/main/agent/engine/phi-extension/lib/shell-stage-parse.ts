@@ -328,6 +328,28 @@ export function detectUnmanagedPackageInstall(
   return undefined
 }
 
+const NESTED_SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
+
+/**
+ * Extracts the inner script from `sh -c "..."`, `bash -lc "..."`, `sh -ec "..."`, etc.
+ */
+export function extractNestedShellCommand(
+  cmd: string,
+  args: readonly string[]
+): string | undefined {
+  if (!NESTED_SHELL_WRAPPERS.has(cmd)) return undefined
+  for (let idx = 0; idx < args.length; idx += 1) {
+    const arg = args[idx]
+    if (arg === '--') return undefined
+    if (!arg.startsWith('-')) return undefined
+    if (/^-[a-zA-Z]*c$/.test(arg)) {
+      const inner = args[idx + 1]
+      return inner && inner.trim().length > 0 ? inner : undefined
+    }
+  }
+  return undefined
+}
+
 /** Lowercased basename of a token once its surrounding quotes are removed. */
 export function stageCommandBasename(token: string): string {
   return basename(unquoteToken(token)).toLowerCase()
