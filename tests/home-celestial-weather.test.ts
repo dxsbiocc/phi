@@ -24,7 +24,15 @@ import {
 } from '../src/renderer/src/features/home/lib/homeWeatherUnits'
 import { HomeCelestialBackdrop } from '../src/renderer/src/features/home/components/HomeCelestialBackdrop'
 import { HomeWeatherCapsule } from '../src/renderer/src/features/home/components/HomeWeatherCapsule'
+import {
+  buildSunSurfaceStyles,
+  resolveCloudTintTone
+} from '../src/renderer/src/features/home/lib/homeAtmosphereTextures'
 import { createHomeWeatherService, mapWmoWeatherCode } from '../src/main/ipc/home-weather'
+import {
+  parseSystemLocationJson,
+  searchOpenMeteoCities
+} from '../src/main/ipc/home-weather-system-location'
 
 function localDate(year: number, month: number, day: number, hour: number, minute = 0): Date {
   return new Date(year, month - 1, day, hour, minute, 0, 0)
@@ -54,6 +62,28 @@ test('sun tracks smoothly from East (left) at sunrise through zenith at noon to 
   assert.ok(noon.arc.orbY < dawn.arc.orbY, 'solar noon is higher than sunrise horizon')
   assert.ok(noon.arc.orbY < dusk.arc.orbY, 'solar noon is higher than sunset horizon')
   assert.ok(noon.altitude > 0.98)
+})
+
+test('foreign VPN/proxy coordinates in a different timezone do not distort local sunrise or show moon at 10:06', () => {
+  const morningLocal = localDate(2026, 12, 24, 10, 6)
+  const localOffsetMinutesEast = -morningLocal.getTimezoneOffset()
+  const antipodalLongitude = localOffsetMinutesEast >= 0 ? -97.82 : 116.4
+  const remoteOffsetSeconds = (localOffsetMinutesEast >= 0 ? -360 : 480) * 60
+
+  const state = computeHomeCelestialState(morningLocal, {
+    latitude: 37.75,
+    longitude: antipodalLongitude,
+    sunriseLocal: '2026-12-23T07:38',
+    sunsetLocal: '2026-12-23T17:12',
+    utcOffsetSeconds: remoteOffsetSeconds
+  })
+
+  assert.equal(state.body, 'sun')
+  assert.ok(
+    state.sunriseMinutes < 540,
+    `expected realistic local sunrise, got ${state.sunriseTimeText}`
+  )
+  assert.notEqual(state.sunriseTimeText, '10:30')
 })
 
 test('moon tracks from East (left) after sunset across midnight to West (right) before sunrise', () => {
@@ -456,4 +486,261 @@ test('resolveHomeGreeting personalizes by user behavior & assistant persona, and
   assert.match(darkDayPalette.skyBackdropGradient, /^linear-gradient\(180deg,/)
   assert.match(lightDayPalette.skyBackdropGradient, /^linear-gradient\(180deg,/)
   assert.notEqual(darkDayPalette.skyBackdropGradient, lightDayPalette.skyBackdropGradient)
+})
+
+test('HomeWeatherService intercepts IP timezone mismatch in auto mode and bypasses IP lookup for manual/system preferences', async () => {
+  const fetchedUrls: string[] = []
+  const service = createHomeWeatherService({
+    now: () => 1_700_000_000_000,
+    fetchImpl: async (input) => {
+      const url = String(input)
+      fetchedUrls.push(url)
+      if (url.includes('geojs.io')) {
+        return new Response(
+          JSON.stringify({
+            latitude: '37.751',
+            longitude: '-97.822',
+            city: 'Kansas',
+            country_code: 'US'
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+      const isShanghai = url.includes('latitude=31.23')
+      return new Response(
+        JSON.stringify({
+          utc_offset_seconds: isShanghai ? 28_800 : -21_600,
+          current: {
+            temperature_2m: isShanghai ? 19.5 : -2.1,
+            weather_code: 0,
+            is_day: 1,
+            wind_speed_10m: 9.2
+          },
+          daily: {
+            sunrise: ['2026-12-23T06:50'],
+            sunset: ['2026-12-23T17:01']
+          }
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    }
+  })
+
+  const mismatch = await service.getSnapshot({
+    localUtcOffsetMinutes: 480,
+    locationPreference: { mode: 'auto' }
+  })
+  assert.equal(mismatch.status, 'location_mismatch')
+  assert.equal(mismatch.detectedCity, 'Kansas')
+  assert.equal(mismatch.detectedCountryCode, 'US')
+  assert.equal(mismatch.temperatureC, undefined)
+
+  fetchedUrls.length = 0
+  const manual = await service.getSnapshot({
+    localUtcOffsetMinutes: 480,
+    locationPreference: {
+      mode: 'manual',
+      city: 'Shanghai',
+      countryCode: 'CN',
+      latitude: 31.23,
+      longitude: 121.47
+    }
+  })
+  assert.equal(manual.status, 'ok')
+  assert.equal(manual.city, 'Shanghai')
+  assert.equal(manual.temperatureC, 19.5)
+  assert.equal(manual.locationSource, 'manual')
+  assert.equal(
+    fetchedUrls.some((url) => url.includes('geojs.io')),
+    false
+  )
+})
+
+test('parseSystemLocationJson and searchOpenMeteoCities handle valid, denied, timeout, and empty inputs safely', async () => {
+  const ok = parseSystemLocationJson(
+    '{"ok":true,"latitude":31.2304,"longitude":121.4737,"city":"Shanghai","countryCode":"cn"}'
+  )
+  assert.deepEqual(ok, {
+    ok: true,
+    latitude: 31.2304,
+    longitude: 121.4737,
+    city: 'Shanghai',
+    countryCode: 'CN'
+  })
+  assert.deepEqual(parseSystemLocationJson('{"ok":false,"reason":"denied"}'), {
+    ok: false,
+    reason: 'denied'
+  })
+  assert.deepEqual(parseSystemLocationJson('{"ok":false,"reason":"timeout"}'), {
+    ok: false,
+    reason: 'timeout'
+  })
+  assert.deepEqual(parseSystemLocationJson('not-json'), {
+    ok: false,
+    reason: 'unavailable'
+  })
+
+  let called = 0
+  const emptyResult = await searchOpenMeteoCities(async () => {
+    called += 1
+    return new Response('{}')
+  }, '   ')
+  assert.deepEqual(emptyResult, [])
+  assert.equal(called, 0)
+
+  const cities = await searchOpenMeteoCities(
+    async () =>
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              id: 1796236,
+              name: 'Shanghai',
+              admin1: 'Shanghai',
+              country: 'China',
+              country_code: 'cn',
+              latitude: 31.22222,
+              longitude: 121.45806,
+              timezone: 'Asia/Shanghai'
+            }
+          ]
+        }),
+        { status: 200 }
+      ),
+    'Shanghai',
+    'zh-CN'
+  )
+  assert.equal(cities.length, 1)
+  assert.equal(cities[0].name, 'Shanghai')
+  assert.equal(cities[0].countryCode, 'CN')
+  assert.equal(cities[0].admin1, undefined)
+})
+
+test('HomeWeatherCapsule renders clickable mismatch bubble and location trigger when IP timezone mismatches', () => {
+  setUiLanguage('zh-CN')
+  const lightTheme = createTheme({ palette: { mode: 'light' } })
+  const dayState = computeHomeCelestialState(localDate(2026, 12, 23, 10, 30), {
+    sunriseLocal: '2026-12-23T06:55',
+    sunsetLocal: '2026-12-23T16:48'
+  })
+  const markup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: lightTheme },
+      createElement(HomeWeatherCapsule, {
+        celestial: dayState,
+        weather: {
+          status: 'location_mismatch',
+          fetchedAt: '2026-12-23T02:30:00.000Z',
+          detectedCity: 'Kansas',
+          detectedCountryCode: 'US',
+          locationSource: 'ip'
+        },
+        enableLocationPicker: true,
+        onAskForecast: () => undefined
+      })
+    )
+  )
+  assert.match(markup, /data-phi-home-location-mismatch="true"/)
+  assert.match(markup, /data-phi-home-weather-location-trigger="true"/)
+  assert.match(markup, /Kansas/)
+  assert.doesNotMatch(markup, /-2°C/)
+})
+
+test('searchOpenMeteoCities retries short CJK city names with 市 suffix and falls back to Nominatim', async () => {
+  const seenUrls: string[] = []
+  const withSuffix = await searchOpenMeteoCities(
+    async (input) => {
+      const url = String(input)
+      seenUrls.push(url)
+      if (url.includes(encodeURIComponent('厦门市'))) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: 1790645,
+                name: '厦门市',
+                admin1: '福建省',
+                country: '中国',
+                country_code: 'CN',
+                latitude: 24.4798,
+                longitude: 118.0894,
+                timezone: 'Asia/Shanghai'
+              }
+            ]
+          }),
+          { status: 200 }
+        )
+      }
+      return new Response(JSON.stringify({ results: [] }), { status: 200 })
+    },
+    '厦门',
+    'zh-CN'
+  )
+  assert.equal(withSuffix.length, 1)
+  assert.equal(withSuffix[0].name, '厦门市')
+  assert.equal(withSuffix[0].countryCode, 'CN')
+  assert.ok(seenUrls.some((url) => url.includes(encodeURIComponent('厦门市'))))
+
+  const nominatimFallback = await searchOpenMeteoCities(
+    async (input) => {
+      const url = String(input)
+      if (url.includes('nominatim.openstreetmap.org')) {
+        return new Response(
+          JSON.stringify([
+            {
+              place_id: 9988,
+              name: '厦门市',
+              display_name: '厦门市, 福建省, 中国',
+              lat: '24.4798',
+              lon: '118.0894',
+              address: {
+                city: '厦门市',
+                state: '福建省',
+                country: '中国',
+                country_code: 'cn'
+              }
+            }
+          ]),
+          { status: 200 }
+        )
+      }
+      return new Response(JSON.stringify({ results: [] }), { status: 200 })
+    },
+    '厦门',
+    'zh-CN'
+  )
+  assert.equal(nominatimFallback.length, 1)
+  assert.equal(nominatimFallback[0].name, '厦门市')
+  assert.equal(nominatimFallback[0].admin1, '福建省')
+  assert.equal(nominatimFallback[0].countryCode, 'CN')
+})
+
+test('rainy and drizzle weather dim sky, veil sun orb, and shift light-mode clouds to overcast slate', () => {
+  const noon = computeHomeCelestialState(localDate(2026, 12, 23, 12, 0), {
+    sunriseLocal: '2026-12-23T06:55',
+    sunsetLocal: '2026-12-23T16:48'
+  })
+  const clearPalette = resolveCelestialPalette(noon, false, 'clear')
+  const drizzlePalette = resolveCelestialPalette(noon, false, 'drizzle')
+  const rainPalette = resolveCelestialPalette(noon, false, 'rain')
+
+  assert.ok(drizzlePalette.cloudDim < clearPalette.cloudDim)
+  assert.ok(rainPalette.cloudDim < drizzlePalette.cloudDim)
+  assert.notEqual(drizzlePalette.skyBackdropGradient, clearPalette.skyBackdropGradient)
+  assert.notEqual(rainPalette.skyBackdropGradient, clearPalette.skyBackdropGradient)
+
+  const clearSun = buildSunSurfaceStyles(clearPalette.orbWarmth, clearPalette.cloudDim)
+  const drizzleSun = buildSunSurfaceStyles(drizzlePalette.orbWarmth, drizzlePalette.cloudDim)
+  const rainSun = buildSunSurfaceStyles(rainPalette.orbWarmth, rainPalette.cloudDim)
+
+  assert.ok(drizzleSun.opacity < clearSun.opacity)
+  assert.ok(rainSun.opacity < drizzleSun.opacity)
+  assert.match(drizzleSun.surfaceBg, /#e2e8f0/)
+  assert.match(rainSun.surfaceBg, /#e2e8f0/)
+
+  assert.equal(resolveCloudTintTone(clearPalette, false, 'clear'), 'day')
+  assert.equal(resolveCloudTintTone(drizzlePalette, false, 'drizzle'), 'overcast')
+  assert.equal(resolveCloudTintTone(rainPalette, false, 'rain'), 'overcast')
+  assert.equal(resolveCloudTintTone(rainPalette, true, 'rain'), 'storm')
 })

@@ -221,6 +221,26 @@ import type { ChatResourceMention } from './lib/chatResourceMentions'
 import type { WorkspaceSidePanelMode } from './lib/workspaceSidePanelMode'
 import { useWorkspaceSidePanel } from './lib/app-shell/useWorkspaceSidePanel'
 import {
+  MOTION_EASE_EXIT,
+  MOTION_EASE_OUT,
+  MOTION_PANEL_CLOSE_MS,
+  MOTION_PANEL_OPEN_MS
+} from './lib/motionTokens'
+import {
+  SIDE_PANEL_CLOSE_MS,
+  SIDE_PANEL_EXIT_EASING,
+  SIDE_PANEL_LAYOUT_MS,
+  SIDE_PANEL_MOTION_EASING,
+  SIDE_PANEL_OPEN_MS,
+  sidePanelDockEnterKeyframes,
+  sidePanelDockExitKeyframes,
+  sidePanelInnerEnterKeyframes,
+  sidePanelInnerExitKeyframes,
+  sidePanelMaximizeExitKeyframes,
+  sidePanelOverlayEnterKeyframes,
+  sidePanelOverlayExitKeyframes
+} from './lib/app-shell/workspaceSidePanelMotion'
+import {
   sessionRuntimeStateIsBusy,
   sessionRuntimeStateNeedsAcknowledgement,
   sessionRuntimeStatePausesQueue,
@@ -943,6 +963,9 @@ function App(): React.JSX.Element {
     overlay: workspaceSidePanelOverlay,
     activeWidth: activeWorkspaceSidePanelWidth,
     singleVisibleMode: responsiveSingleVisibleMode,
+    isResizing: isWorkspaceSidePanelResizing,
+    closingSnapshot: workspaceSidePanelClosing,
+    closingState: workspaceSidePanelClosingState,
     treeRevision: workspaceSidePanelTreeRevision,
     open: openWorkspaceSidePanel,
     close: closeWorkspaceSidePanel,
@@ -1478,7 +1501,10 @@ function App(): React.JSX.Element {
       const previousAgentEventState =
         deletionMode === 'local' && wasActive ? storeBefore.agentEventState : null
       const previousSessionTabWasOpened = sessionTabWasOpened
-      const { removedSummary, previousActive } = storeBefore.beginSessionDeletion(path, deletionMode)
+      const { removedSummary, previousActive } = storeBefore.beginSessionDeletion(
+        path,
+        deletionMode
+      )
 
       const clearActiveSessionUi = (): void => {
         replaceMessages([])
@@ -1545,7 +1571,8 @@ function App(): React.JSX.Element {
       }
       unregisterSessionProject({
         sessionPath: path,
-        phiSessionId: removedSummary?.phiSessionId ?? (wasActive ? storeBefore.activePhiSessionId : null)
+        phiSessionId:
+          removedSummary?.phiSessionId ?? (wasActive ? storeBefore.activePhiSessionId : null)
       })
       useSessionStore.getState().finishSessionDeletion(path, {
         removeFromList: deletionMode === 'remote'
@@ -1621,7 +1648,12 @@ function App(): React.JSX.Element {
     setIsConversationDocked(true)
     setWorkspaceSidebarMode(next.workspaceSidebarMode)
     setIsSidebarOpen(next.isSidebarOpen)
-  }, [fileOpenConversationLayout, setIsConversationDocked, setIsSidebarOpen, setWorkspaceSidebarMode])
+  }, [
+    fileOpenConversationLayout,
+    setIsConversationDocked,
+    setIsSidebarOpen,
+    setWorkspaceSidebarMode
+  ])
 
   const onNotebookDirtyChange = useCallback(
     (file: { path: string }, dirty: boolean): void => {
@@ -3972,13 +4004,15 @@ function App(): React.JSX.Element {
     [closeRemovedResourceTab, refreshMcpServers, showSnackbar]
   )
 
+  const [isSidebarResizing, setIsSidebarResizing] = useState(false)
   const sidebarResizeCancelRef = useRef<(() => void) | null>(null)
   useEffect(() => () => sidebarResizeCancelRef.current?.(), [])
 
   const onStartSidebarResize = useCallback(
     (event: MouseEvent<HTMLDivElement>): void => {
       sidebarResizeCancelRef.current?.()
-      sidebarResizeCancelRef.current = startHorizontalResizeDrag({
+      setIsSidebarResizing(true)
+      const stopDrag = startHorizontalResizeDrag({
         event,
         initialWidth: sidebarWidth,
         computeWidth: (clientX) =>
@@ -3988,6 +4022,17 @@ function App(): React.JSX.Element {
           ),
         onWidthChange: setSidebarWidth
       })
+      const finishResize = (): void => {
+        setIsSidebarResizing(false)
+        document.removeEventListener('mouseup', finishResize)
+        window.removeEventListener('blur', finishResize)
+      }
+      document.addEventListener('mouseup', finishResize, { once: true })
+      window.addEventListener('blur', finishResize, { once: true })
+      sidebarResizeCancelRef.current = () => {
+        stopDrag()
+        finishResize()
+      }
     },
     [setSidebarWidth, sidebarWidth]
   )
@@ -4671,6 +4716,23 @@ function App(): React.JSX.Element {
     ]
   )
 
+  const homeImmersiveChrome = showHomeWorkspace && workspaceSidePanelState.maximized === null
+  const homeLeftBleedPx = homeImmersiveChrome
+    ? activityBarWidth + (isSidebarOpen ? sidebarWidth + 1 : 0)
+    : 0
+  const homeRightBleedPx =
+    homeImmersiveChrome && workspaceSidePanelSlots.length > 0 && !workspaceSidePanelOverlay
+      ? activeWorkspaceSidePanelWidth + 1
+      : 0
+  const homeBleedTransition =
+    isSidebarResizing || isWorkspaceSidePanelResizing
+      ? 'none'
+      : `margin-left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, margin-right ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`
+  const homeInsetTransition =
+    isSidebarResizing || isWorkspaceSidePanelResizing
+      ? 'none'
+      : `left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, right ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`
+
   const emptyWorkspaceContent = (
     <HomeView
       sessions={sessions}
@@ -4693,6 +4755,9 @@ function App(): React.JSX.Element {
       showPersonaSetupHint={needsPersonaSetup}
       onOpenPersonaSetup={handleOpenPersonaSetup}
       onDismissPersonaSetup={handleDismissPersonaSetup}
+      contentLeftInsetPx={homeLeftBleedPx}
+      contentRightInsetPx={homeRightBleedPx}
+      insetTransition={homeInsetTransition}
     />
   )
 
@@ -4854,7 +4919,6 @@ function App(): React.JSX.Element {
       activeWorkspaceResourceContent
     )
 
-
   const runtimeCanonicalCwd =
     activeProjectLocation?.kind === 'ssh'
       ? activeProjectLocation.canonicalRoot
@@ -4862,6 +4926,79 @@ function App(): React.JSX.Element {
         ? activeProjectLocation.realPath
         : undefined
 
+  const renderWorkspaceSidePanelSlot = (
+    mode: WorkspaceSidePanelMode,
+    slotContext: { headerActions: React.ReactNode },
+    closing: boolean
+  ): React.JSX.Element => {
+    if (mode === 'jobs') {
+      return (
+        <Suspense fallback={null}>
+          <BackgroundJobsPanel
+            currentSessionPath={activeSessionPath}
+            onOpenSession={(path) => void onOpenSessionFromSidebar(path)}
+            onOpenAgentJobSession={onOpenAgentJobSession}
+            onOpenWrapper={onOpenWrapperRunFromJobs}
+            requestedConnectorJobId={requestedConnectorJobId}
+            onRequestedConnectorJobHandled={consumeConnectorJob}
+            requestedJobKey={requestedBackgroundJobKey}
+            onRequestedJobHandled={consumeBackgroundJob}
+            onOpenSetupAgent={onOpenConnectorSetupAgent}
+            onOpenSetupTerminal={onOpenConnectorSetupTerminal}
+          />
+        </Suspense>
+      )
+    }
+    if (mode === 'messages') {
+      return (
+        <Suspense fallback={null}>
+          <MessagesPanel />
+        </Suspense>
+      )
+    }
+    if (mode === 'browser') {
+      return (
+        <Suspense fallback={null}>
+          <BrowserPanel
+            bridge={rendererApi.browser}
+            activePhiSessionId={activeBrowserSessionId}
+            activeSessionGeneration={activeBrowserSessionGeneration}
+            headerActions={slotContext.headerActions}
+            visible={
+              !closing &&
+              browserSlotVisible &&
+              !pendingApproval &&
+              !pendingUserInteraction &&
+              !browserOverlaySuspended &&
+              !pendingChatShellRun &&
+              !isSettingsOpen &&
+              !isSessionSearchOpen &&
+              !isProviderDialogOpen &&
+              !exportTarget &&
+              !showEnvironmentSummary &&
+              !showOnboarding &&
+              !isNewProjectDialogOpen
+            }
+          />
+        </Suspense>
+      )
+    }
+    return (
+      <Suspense fallback={null}>
+        <TerminalPanel
+          bridge={rendererApi.terminal}
+          projects={projects}
+          headerActions={slotContext.headerActions}
+          requestedInput={requestedTerminalInput}
+          onRequestedInputHandled={consumeTerminalInput}
+        />
+      </Suspense>
+    )
+  }
+
+  const closingSidePanelOverlay = workspaceSidePanelClosing?.overlay ?? workspaceSidePanelOverlay
+  const closingSidePanelWidth = workspaceSidePanelClosing?.width ?? activeWorkspaceSidePanelWidth
+  const closingSidePanelMaximized = workspaceSidePanelClosingState?.maximized !== null
 
   return (
     <ThemeProvider theme={theme}>
@@ -4886,19 +5023,30 @@ function App(): React.JSX.Element {
             top: 0,
             bottom: 0,
             width: isSidebarOpen ? activityBarWidth + sidebarWidth : activityBarWidth,
+            opacity: homeImmersiveChrome ? 0 : 1,
             backgroundColor: (muiTheme) =>
               muiTheme.palette.mode === 'dark' ? muiTheme.palette.background.default : '#FFFFFF',
             pointerEvents: 'none',
-            zIndex: 0
+            zIndex: 0,
+            transition:
+              isSidebarResizing || homeImmersiveChrome
+                ? 'none'
+                : `width ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, opacity 220ms ease`,
+            '@media (prefers-reduced-motion: reduce)': {
+              transition: 'none'
+            }
           }}
         />
         <AppActivityBar
           isWorkspaceSidebarModeExpanded={isWorkspaceSidebarModeExpanded}
           onSelectWorkspaceSidebarMode={onSelectWorkspaceSidebarMode}
           setIsSettingsOpen={setSettingsOpenWithBrowserGate}
+          translucentHome={homeImmersiveChrome}
+          sidebarOpen={isSidebarOpen}
         />
 
         <AppWorkspaceSidebar
+          translucentHome={homeImmersiveChrome}
           activeWorkspaceIsProject={activeWorkspaceIsProject}
           activeWorkspaceTitle={activeWorkspaceTitle}
           activeWorkspaceScopeLabel={activeWorkspaceScopeLabel}
@@ -5010,6 +5158,7 @@ function App(): React.JSX.Element {
           onFetchProjectSessions={onFetchProjectSessions}
           getSessionRuntimeState={getSessionRuntimeState}
           isSidebarOpen={isSidebarOpen}
+          isSidebarResizing={isSidebarResizing}
           sidebarWidth={sidebarWidth}
           isConversationDocked={isConversationDockedInSidebar}
           activeChatView={isConversationDockedInSidebar ? activeChatView : null}
@@ -5065,6 +5214,9 @@ function App(): React.JSX.Element {
         <WorkspaceView
           active={isWorkspaceView}
           hidden={workspaceSidePanelSlots.length > 0 && workspaceSidePanelState.maximized !== null}
+          bleedLeftPx={homeLeftBleedPx}
+          bleedRightPx={homeRightBleedPx}
+          bleedTransition={homeBleedTransition}
           chromeLayout={chromeLayout}
           mode={workspaceViewMode}
           workspaceTitle={activeWorkspaceTitle}
@@ -5117,6 +5269,7 @@ function App(): React.JSX.Element {
                     : 'dock'
               }
               sx={{
+                '--phi-side-panel-width': `${activeWorkspaceSidePanelWidth}px`,
                 position:
                   workspaceSidePanelState.maximized !== null
                     ? 'relative'
@@ -5134,19 +5287,161 @@ function App(): React.JSX.Element {
                 zIndex:
                   workspaceSidePanelState.maximized === null && workspaceSidePanelOverlay
                     ? 20
-                    : 'auto',
+                    : homeImmersiveChrome
+                      ? 3
+                      : 'auto',
+                width:
+                  workspaceSidePanelState.maximized !== null
+                    ? undefined
+                    : activeWorkspaceSidePanelWidth,
                 flex: workspaceSidePanelState.maximized !== null ? 1 : undefined,
                 height: '100vh',
                 flexShrink: workspaceSidePanelState.maximized !== null ? 1 : 0,
                 display: 'flex',
                 flexDirection: 'column',
+                overflow: 'hidden',
                 minWidth: 0,
                 minHeight: 0,
                 bgcolor:
-                  workspaceSidePanelState.maximized !== null ? 'background.default' : undefined
+                  workspaceSidePanelState.maximized !== null ? 'background.default' : undefined,
+                boxShadow:
+                  workspaceSidePanelState.maximized === null && workspaceSidePanelOverlay
+                    ? '-12px 0 32px rgba(15, 23, 42, 0.14)'
+                    : 'none',
+                animation: `${
+                  workspaceSidePanelOverlay
+                    ? sidePanelOverlayEnterKeyframes
+                    : sidePanelDockEnterKeyframes
+                } ${SIDE_PANEL_OPEN_MS}ms ${SIDE_PANEL_MOTION_EASING}`,
+                transition: isWorkspaceSidePanelResizing
+                  ? 'none'
+                  : `width ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}, box-shadow ${SIDE_PANEL_LAYOUT_MS}ms ease`,
+                '@media (prefers-reduced-motion: reduce)': {
+                  animation: 'none',
+                  transition: 'none'
+                }
               }}
             >
-              {workspaceSidePanelState.maximized !== null ? (
+              <Box
+                sx={{
+                  width:
+                    workspaceSidePanelState.maximized !== null
+                      ? '100%'
+                      : activeWorkspaceSidePanelWidth,
+                  height: '100%',
+                  flexShrink: 0,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  minWidth: 0,
+                  minHeight: 0,
+                  animation:
+                    workspaceSidePanelState.maximized !== null
+                      ? 'none'
+                      : `${sidePanelInnerEnterKeyframes} ${SIDE_PANEL_OPEN_MS}ms ${SIDE_PANEL_MOTION_EASING}`,
+                  '@media (prefers-reduced-motion: reduce)': {
+                    animation: 'none'
+                  }
+                }}
+              >
+                {workspaceSidePanelState.maximized !== null ? (
+                  <Box
+                    data-phi-workspace-side-panel-maximized-titlebar="true"
+                    sx={{
+                      height: WINDOW_TITLEBAR_HEIGHT,
+                      flexShrink: 0,
+                      WebkitAppRegion: 'drag'
+                    }}
+                  />
+                ) : null}
+                <Suspense fallback={null}>
+                  <WorkspaceSidePanel
+                    width={
+                      workspaceSidePanelState.maximized !== null
+                        ? '100%'
+                        : activeWorkspaceSidePanelWidth
+                    }
+                    slots={workspaceSidePanelSlots}
+                    columns={workspaceSidePanelState.columns}
+                    maximized={workspaceSidePanelState.maximized}
+                    singleVisibleMode={responsiveSingleVisibleMode}
+                    isResizing={isWorkspaceSidePanelResizing}
+                    translucentHome={homeImmersiveChrome}
+                    onCloseSlot={onCloseWorkspaceSidePanelSlot}
+                    onClearJobs={clearCompletedBackgroundJobs}
+                    onRefreshJobs={() => void refreshBackgroundJobs()}
+                    onToggleMaximized={toggleWorkspaceSidePanelMaximized}
+                    renderSlot={(mode, slotContext) =>
+                      renderWorkspaceSidePanelSlot(mode, slotContext, false)
+                    }
+                  />
+                </Suspense>
+              </Box>
+            </Box>
+          </>
+        ) : workspaceSidePanelClosingState !== null ? (
+          <Box
+            data-phi-workspace-side-panel-shell="true"
+            data-phi-workspace-side-panel-closing="true"
+            data-phi-workspace-side-panel-presentation={
+              closingSidePanelMaximized ? 'maximized' : closingSidePanelOverlay ? 'overlay' : 'dock'
+            }
+            aria-hidden="true"
+            sx={{
+              '--phi-side-panel-width': `${closingSidePanelWidth}px`,
+              position:
+                closingSidePanelMaximized || closingSidePanelOverlay ? 'absolute' : 'relative',
+              top: closingSidePanelMaximized || closingSidePanelOverlay ? 0 : 'auto',
+              right: closingSidePanelMaximized || closingSidePanelOverlay ? 0 : 'auto',
+              zIndex:
+                closingSidePanelMaximized || closingSidePanelOverlay
+                  ? 20
+                  : homeImmersiveChrome
+                    ? 3
+                    : 'auto',
+              width: closingSidePanelMaximized ? '100%' : closingSidePanelWidth,
+              height: '100vh',
+              flexShrink: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              pointerEvents: 'none',
+              minWidth: 0,
+              minHeight: 0,
+              bgcolor: closingSidePanelMaximized ? 'background.default' : undefined,
+              boxShadow:
+                !closingSidePanelMaximized && closingSidePanelOverlay
+                  ? '-12px 0 32px rgba(15, 23, 42, 0.14)'
+                  : 'none',
+              animation: `${
+                closingSidePanelMaximized
+                  ? sidePanelMaximizeExitKeyframes
+                  : closingSidePanelOverlay
+                    ? sidePanelOverlayExitKeyframes
+                    : sidePanelDockExitKeyframes
+              } ${SIDE_PANEL_CLOSE_MS}ms ${SIDE_PANEL_EXIT_EASING} forwards`,
+              '@media (prefers-reduced-motion: reduce)': {
+                animation: 'none'
+              }
+            }}
+          >
+            <Box
+              sx={{
+                width: closingSidePanelMaximized ? '100%' : closingSidePanelWidth,
+                height: '100%',
+                flexShrink: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                minWidth: 0,
+                minHeight: 0,
+                animation: closingSidePanelMaximized
+                  ? 'none'
+                  : `${sidePanelInnerExitKeyframes} ${SIDE_PANEL_CLOSE_MS}ms ${SIDE_PANEL_EXIT_EASING} forwards`,
+                '@media (prefers-reduced-motion: reduce)': {
+                  animation: 'none'
+                }
+              }}
+            >
+              {closingSidePanelMaximized ? (
                 <Box
                   data-phi-workspace-side-panel-maximized-titlebar="true"
                   sx={{
@@ -5158,87 +5453,24 @@ function App(): React.JSX.Element {
               ) : null}
               <Suspense fallback={null}>
                 <WorkspaceSidePanel
-                  width={
-                    workspaceSidePanelState.maximized !== null
-                      ? '100%'
-                      : activeWorkspaceSidePanelWidth
-                  }
-                  slots={workspaceSidePanelSlots}
-                  columns={workspaceSidePanelState.columns}
-                  maximized={workspaceSidePanelState.maximized}
-                  singleVisibleMode={responsiveSingleVisibleMode}
+                  width={closingSidePanelMaximized ? '100%' : closingSidePanelWidth}
+                  slots={workspaceSidePanelClosingState.slots}
+                  columns={workspaceSidePanelClosingState.columns}
+                  maximized={workspaceSidePanelClosingState.maximized}
+                  singleVisibleMode={null}
+                  isResizing
+                  translucentHome={homeImmersiveChrome}
                   onCloseSlot={onCloseWorkspaceSidePanelSlot}
                   onClearJobs={clearCompletedBackgroundJobs}
                   onRefreshJobs={() => void refreshBackgroundJobs()}
                   onToggleMaximized={toggleWorkspaceSidePanelMaximized}
-                  renderSlot={(mode, slotContext) => {
-                    if (mode === 'jobs') {
-                      return (
-                        <Suspense fallback={null}>
-                          <BackgroundJobsPanel
-                            currentSessionPath={activeSessionPath}
-                            onOpenSession={(path) => void onOpenSessionFromSidebar(path)}
-                            onOpenAgentJobSession={onOpenAgentJobSession}
-                            onOpenWrapper={onOpenWrapperRunFromJobs}
-                            requestedConnectorJobId={requestedConnectorJobId}
-                            onRequestedConnectorJobHandled={consumeConnectorJob}
-                            requestedJobKey={requestedBackgroundJobKey}
-                            onRequestedJobHandled={consumeBackgroundJob}
-                            onOpenSetupAgent={onOpenConnectorSetupAgent}
-                            onOpenSetupTerminal={onOpenConnectorSetupTerminal}
-                          />
-                        </Suspense>
-                      )
-                    }
-                    if (mode === 'messages') {
-                      return (
-                        <Suspense fallback={null}>
-                          <MessagesPanel />
-                        </Suspense>
-                      )
-                    }
-                    if (mode === 'browser') {
-                      return (
-                        <Suspense fallback={null}>
-                          <BrowserPanel
-                            bridge={rendererApi.browser}
-                            activePhiSessionId={activeBrowserSessionId}
-                            activeSessionGeneration={activeBrowserSessionGeneration}
-                            headerActions={slotContext.headerActions}
-                            visible={
-                              browserSlotVisible &&
-                              !pendingApproval &&
-                              !pendingUserInteraction &&
-                              !browserOverlaySuspended &&
-                              !pendingChatShellRun &&
-                              !isSettingsOpen &&
-                              !isSessionSearchOpen &&
-                              !isProviderDialogOpen &&
-                              !exportTarget &&
-                              !showEnvironmentSummary &&
-                              !showOnboarding &&
-                              !isNewProjectDialogOpen
-                            }
-                          />
-                        </Suspense>
-                      )
-                    }
-                    return (
-                      <Suspense fallback={null}>
-                        <TerminalPanel
-                          bridge={rendererApi.terminal}
-                          projects={projects}
-                          headerActions={slotContext.headerActions}
-                          requestedInput={requestedTerminalInput}
-                          onRequestedInputHandled={consumeTerminalInput}
-                        />
-                      </Suspense>
-                    )
-                  }}
+                  renderSlot={(mode, slotContext) =>
+                    renderWorkspaceSidePanelSlot(mode, slotContext, true)
+                  }
                 />
               </Suspense>
             </Box>
-          </>
+          </Box>
         ) : null}
 
         <AppWindowChrome
@@ -5257,6 +5489,7 @@ function App(): React.JSX.Element {
               : activeWorkspaceSidePanelWidth
           }
           sidePanelOverlay={workspaceSidePanelOverlay}
+          sidePanelResizing={isWorkspaceSidePanelResizing}
           onRefreshSidePanel={onRefreshWorkspaceSidePanel}
           onTogglePanel={onToggleWorkspaceSidePanel}
           onOpenBackgroundJob={(key) => {

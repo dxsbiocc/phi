@@ -1,21 +1,40 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import type {
+  HomeWeatherCityCandidate,
   HomeWeatherCondition,
-  HomeWeatherSnapshot
+  HomeWeatherLocationPreference,
+  HomeWeatherQueryOptions,
+  HomeWeatherSnapshot,
+  HomeWeatherSystemLocationResult
 } from '../../../../../shared/homeWeatherTypes'
 import {
   computeHomeCelestialState,
   type HomeCelestialState,
   type SkyPhase
 } from '../lib/homeCelestial'
+import {
+  readStoredWeatherLocationPreference,
+  writeDismissedMismatchKey,
+  writeStoredWeatherLocationPreference
+} from '../lib/homeWeatherLocationStorage'
 
 const RENDERER_WEATHER_CACHE_TTL_MS = 15 * 60_000
 const OFFLINE_RENDERER_CACHE_TTL_MS = 3 * 60_000
 const WEATHER_FOREGROUND_REFRESH_MS = 30 * 60_000
 const GREETING_ROTATION_WINDOW_MS = 2 * 60 * 60_000
 
+interface HomeWeatherWindowApi {
+  getHomeWeather?: (options?: HomeWeatherQueryOptions) => Promise<HomeWeatherSnapshot>
+  searchHomeWeatherCities?: (
+    query: string,
+    language?: string
+  ) => Promise<HomeWeatherCityCandidate[]>
+  detectSystemLocation?: () => Promise<HomeWeatherSystemLocationResult>
+}
+
 let cachedWeatherEntry: { expiresAt: number; snapshot: HomeWeatherSnapshot } | null = null
 let inFlightRendererWeather: Promise<HomeWeatherSnapshot | null> | null = null
+let fetchGeneration = 0
 
 const clockListeners = new Set<() => void>()
 let currentMinuteEpochMs = Math.floor(Date.now() / 60_000) * 60_000
@@ -26,16 +45,41 @@ let currentWeatherSnapshot: HomeWeatherSnapshot | null = null
 let weatherRefreshTimerId: ReturnType<typeof setTimeout> | null = null
 let visibilityListenerAttached = false
 
+const locationPrefListeners = new Set<() => void>()
+let currentLocationPreference: HomeWeatherLocationPreference | null = null
+
 /** Single-entry shared cache so all Home leaf consumers reuse 1 celestial computation per minute. */
 let cachedCelestialKey = ''
 let cachedCelestialValue: HomeCelestialState | null = null
 
+function getWindowWeatherApi(): HomeWeatherWindowApi | undefined {
+  if (typeof window === 'undefined') return undefined
+  return (window as unknown as { api?: HomeWeatherWindowApi }).api
+}
+
+function getActiveLocationPreference(): HomeWeatherLocationPreference {
+  if (!currentLocationPreference) {
+    currentLocationPreference = readStoredWeatherLocationPreference()
+  }
+  return currentLocationPreference
+}
+
+function emitLocationPreferenceChange(next: HomeWeatherLocationPreference): void {
+  currentLocationPreference = next
+  for (const listener of locationPrefListeners) listener()
+}
+
 export function clearHomeWeatherRendererCacheForTests(): void {
+  clearSharedClockTimer()
+  clearSharedWeatherTimer()
   cachedWeatherEntry = null
   inFlightRendererWeather = null
+  fetchGeneration += 1
   currentWeatherSnapshot = null
+  currentLocationPreference = null
   cachedCelestialKey = ''
   cachedCelestialValue = null
+  currentMinuteEpochMs = Math.floor(Date.now() / 60_000) * 60_000
 }
 
 function readCachedWeather(nowMs = Date.now()): HomeWeatherSnapshot | null {
@@ -58,20 +102,30 @@ function emitWeatherChange(snapshot: HomeWeatherSnapshot | null): void {
   for (const listener of weatherListeners) listener()
 }
 
-function fetchHomeWeatherOnce(): Promise<HomeWeatherSnapshot | null> {
-  if (typeof window === 'undefined') return Promise.resolve(null)
-  const api = (
-    window as unknown as {
-      api?: { getHomeWeather?: () => Promise<HomeWeatherSnapshot> }
-    }
-  ).api
-  if (typeof api?.getHomeWeather !== 'function') return Promise.resolve(null)
-  if (inFlightRendererWeather) return inFlightRendererWeather
+function buildWeatherQueryOptions(forceRefresh = false): HomeWeatherQueryOptions {
+  return {
+    localUtcOffsetMinutes: -new Date().getTimezoneOffset(),
+    locationPreference: getActiveLocationPreference(),
+    ...(forceRefresh ? { forceRefresh: true } : {})
+  }
+}
 
-  inFlightRendererWeather = api
-    .getHomeWeather()
+function fetchHomeWeatherOnce(forceRefresh = false): Promise<HomeWeatherSnapshot | null> {
+  const api = getWindowWeatherApi()
+  if (typeof api?.getHomeWeather !== 'function') return Promise.resolve(null)
+  if (!forceRefresh && inFlightRendererWeather) return inFlightRendererWeather
+
+  const myGeneration = ++fetchGeneration
+  const promise = api
+    .getHomeWeather(buildWeatherQueryOptions(forceRefresh))
     .then((snapshot) => {
-      if (snapshot && (snapshot.status === 'ok' || snapshot.status === 'offline')) {
+      if (myGeneration !== fetchGeneration) return null
+      if (
+        snapshot &&
+        (snapshot.status === 'ok' ||
+          snapshot.status === 'offline' ||
+          snapshot.status === 'location_mismatch')
+      ) {
         const ttl =
           snapshot.status === 'ok' ? RENDERER_WEATHER_CACHE_TTL_MS : OFFLINE_RENDERER_CACHE_TTL_MS
         cachedWeatherEntry = { expiresAt: Date.now() + ttl, snapshot }
@@ -82,10 +136,51 @@ function fetchHomeWeatherOnce(): Promise<HomeWeatherSnapshot | null> {
     })
     .catch(() => null)
     .finally(() => {
-      inFlightRendererWeather = null
+      if (inFlightRendererWeather === promise) {
+        inFlightRendererWeather = null
+      }
     })
 
-  return inFlightRendererWeather
+  inFlightRendererWeather = promise
+  return promise
+}
+
+export function setHomeWeatherLocationPreference(
+  preference: HomeWeatherLocationPreference
+): Promise<HomeWeatherSnapshot | null> {
+  writeStoredWeatherLocationPreference(preference)
+  writeDismissedMismatchKey(null)
+  emitLocationPreferenceChange(preference)
+  cachedWeatherEntry = null
+  return fetchHomeWeatherOnce(true)
+}
+
+export async function requestSystemWeatherLocation(): Promise<HomeWeatherSystemLocationResult> {
+  const api = getWindowWeatherApi()
+  if (typeof api?.detectSystemLocation !== 'function') {
+    return { ok: false, reason: 'unsupported' }
+  }
+  const result = await api.detectSystemLocation()
+  if (result.ok) {
+    await setHomeWeatherLocationPreference({
+      mode: 'system',
+      latitude: result.latitude,
+      longitude: result.longitude,
+      updatedAt: new Date().toISOString(),
+      ...(result.city ? { city: result.city } : {}),
+      ...(result.countryCode ? { countryCode: result.countryCode } : {})
+    })
+  }
+  return result
+}
+
+export async function searchWeatherCities(
+  query: string,
+  language?: string
+): Promise<HomeWeatherCityCandidate[]> {
+  const api = getWindowWeatherApi()
+  if (typeof api?.searchHomeWeatherCities !== 'function') return []
+  return api.searchHomeWeatherCities(query, language)
 }
 
 function clearSharedClockTimer(): void {
@@ -168,9 +263,18 @@ function subscribeClock(listener: () => void): () => void {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return () => undefined
   }
+  const wasEmpty = clockListeners.size === 0
   clockListeners.add(listener)
-  currentMinuteEpochMs = Math.floor(Date.now() / 60_000) * 60_000
   syncVisibilitySubscription()
+  if (wasEmpty) {
+    const nowMinuteMs = Math.floor(Date.now() / 60_000) * 60_000
+    if (nowMinuteMs !== currentMinuteEpochMs) {
+      currentMinuteEpochMs = nowMinuteMs
+      queueMicrotask(() => {
+        if (clockListeners.has(listener)) listener()
+      })
+    }
+  }
   if (clockTimerId === null) scheduleSharedMinuteTick()
   return () => {
     clockListeners.delete(listener)
@@ -180,9 +284,6 @@ function subscribeClock(listener: () => void): () => void {
 }
 
 function getClockSnapshot(): number {
-  if (clockListeners.size === 0) {
-    currentMinuteEpochMs = Math.floor(Date.now() / 60_000) * 60_000
-  }
   return currentMinuteEpochMs
 }
 
@@ -203,6 +304,13 @@ function subscribeWeather(listener: () => void): () => void {
     weatherListeners.delete(listener)
     if (weatherListeners.size === 0) clearSharedWeatherTimer()
     syncVisibilitySubscription()
+  }
+}
+
+function subscribeLocationPreference(listener: () => void): () => void {
+  locationPrefListeners.add(listener)
+  return () => {
+    locationPrefListeners.delete(listener)
   }
 }
 
@@ -231,10 +339,22 @@ function subscribeClockAndWeather(listener: () => void): () => void {
   }
 }
 
+function buildCelestialCacheKey(minuteMs: number, weather: HomeWeatherSnapshot | null): string {
+  if (!weather) return String(minuteMs)
+  return [
+    minuteMs,
+    weather.latitude ?? '',
+    weather.longitude ?? '',
+    weather.sunriseLocal ?? '',
+    weather.sunsetLocal ?? '',
+    weather.utcOffsetSeconds ?? ''
+  ].join('|')
+}
+
 function getSharedCelestialSnapshot(): HomeCelestialState {
   const minuteMs = getClockSnapshot()
   const weather = getWeatherSnapshot()
-  const key = `${minuteMs}|${weather?.latitude ?? ''}|${weather?.longitude ?? ''}|${weather?.sunriseLocal ?? ''}|${weather?.sunsetLocal ?? ''}`
+  const key = buildCelestialCacheKey(minuteMs, weather)
   if (cachedCelestialValue && cachedCelestialKey === key) {
     return cachedCelestialValue
   }
@@ -242,7 +362,8 @@ function getSharedCelestialSnapshot(): HomeCelestialState {
     latitude: weather?.latitude,
     longitude: weather?.longitude,
     sunriseLocal: weather?.sunriseLocal,
-    sunsetLocal: weather?.sunsetLocal
+    sunsetLocal: weather?.sunsetLocal,
+    utcOffsetSeconds: weather?.utcOffsetSeconds
   })
   cachedCelestialKey = key
   cachedCelestialValue = computed
@@ -270,6 +391,14 @@ export function useHomeCelestialClock(): Date {
  */
 export function useHomeWeather(): HomeWeatherSnapshot | null {
   return useSyncExternalStore(subscribeWeather, getWeatherSnapshot, getWeatherServerSnapshot)
+}
+
+export function useHomeWeatherLocationPreference(): HomeWeatherLocationPreference {
+  return useSyncExternalStore(
+    subscribeLocationPreference,
+    getActiveLocationPreference,
+    getActiveLocationPreference
+  )
 }
 
 /**

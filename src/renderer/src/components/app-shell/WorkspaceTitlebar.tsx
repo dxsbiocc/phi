@@ -7,6 +7,7 @@ import { ConnectorIcon } from '../../features/mcp/components/ConnectorIcon'
 import { directoryIconForPath, fileIconForPath, PhiIcons } from '../../icons'
 import { appCopy } from '../../lib/appCopy'
 import { useUiLanguage } from '../../lib/i18n'
+import { MOTION_EASE_OUT, MOTION_PANEL_LAYOUT_MS } from '../../lib/motionTokens'
 import { WINDOW_TITLEBAR_HEIGHT, workspaceTitlebarEndInset } from '../../lib/windowChromeLayout'
 import type {
   WorkspaceFileWorkspaceTab,
@@ -24,7 +25,11 @@ const titlebarHeaderSx = {
   alignItems: 'center',
   gap: 1,
   WebkitAppRegion: 'drag',
-  pr: workspaceTitlebarEndInset
+  pr: workspaceTitlebarEndInset,
+  transition: `padding-left ${MOTION_PANEL_LAYOUT_MS}ms ${MOTION_EASE_OUT}`,
+  '@media (prefers-reduced-motion: reduce)': {
+    transition: 'none'
+  }
 } as const
 
 function fileTabSx(selected: boolean): SxProps<Theme> {

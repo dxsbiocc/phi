@@ -1,5 +1,13 @@
 import { filePreviewCopy } from './lib/filePreviewUiCopy'
 import { useUiLanguage } from '../../lib/i18n'
+import {
+  contentFadeInKeyframes,
+  MOTION_CONTENT_SETTLE_MS,
+  MOTION_EASE_OUT,
+  MOTION_SURFACE_ENTER_MS,
+  surfaceFadeLiftKeyframes,
+  surfaceSlideInRightKeyframes
+} from '../../lib/motionTokens'
 import type { FileTreeActions } from './lib/fileTreeActions'
 import { Box, IconButton, Tooltip, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
@@ -435,7 +443,13 @@ export default function FilePreviewPanel({
           bgcolor: 'background.paper',
           display: 'flex',
           flexDirection: 'column',
-          minHeight: 0
+          minHeight: 0,
+          animation: `${
+            layout === 'workspace' ? surfaceFadeLiftKeyframes : surfaceSlideInRightKeyframes
+          } ${MOTION_SURFACE_ENTER_MS}ms ${MOTION_EASE_OUT}`,
+          '@media (prefers-reduced-motion: reduce)': {
+            animation: 'none'
+          }
         }}
       >
         <Box
@@ -478,13 +492,18 @@ export default function FilePreviewPanel({
           }}
         >
           <Box
+            key={`${state.status}:${path}`}
             data-phi-file-preview-pane={isDirectoryState ? 'directory' : 'file'}
             sx={{
               flex: 1,
               minWidth: 0,
               minHeight: 0,
               display: 'flex',
-              flexDirection: 'column'
+              flexDirection: 'column',
+              animation: `${contentFadeInKeyframes} ${MOTION_CONTENT_SETTLE_MS}ms ${MOTION_EASE_OUT}`,
+              '@media (prefers-reduced-motion: reduce)': {
+                animation: 'none'
+              }
             }}
           >
             <FilePreviewBody

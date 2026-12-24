@@ -146,22 +146,32 @@ const CLOUD_SHAPE_LOBES: ReadonlyArray<ReadonlyArray<readonly [number, number, n
   ]
 ]
 
-export type CloudTintTone = 'night' | 'warm' | 'day' | 'storm'
+export type CloudTintTone = 'night' | 'warm' | 'day' | 'overcast' | 'storm'
 
 const CLOUD_TONE_STOPS: Record<CloudTintTone, readonly [string, string, string]> = {
   night: ['rgba(206,220,242,0.82)', 'rgba(154,174,206,0.62)', 'rgba(92,112,148,0.34)'],
   warm: ['rgba(255,236,214,0.92)', 'rgba(244,194,162,0.74)', 'rgba(168,124,132,0.42)'],
   day: ['rgba(255,255,255,0.96)', 'rgba(232,242,252,0.82)', 'rgba(184,202,226,0.52)'],
-  storm: ['rgba(156,172,196,0.82)', 'rgba(104,120,148,0.72)', 'rgba(54,66,92,0.56)']
+  overcast: ['rgba(214,224,236,0.92)', 'rgba(174,188,206,0.82)', 'rgba(128,144,166,0.62)'],
+  storm: ['rgba(156,172,196,0.86)', 'rgba(104,120,148,0.76)', 'rgba(54,66,92,0.60)']
 }
+
+const OVERCAST_CLOUD_CONDITIONS = new Set<HomeWeatherCondition>([
+  'cloudy',
+  'fog',
+  'drizzle',
+  'rain'
+])
 
 export function resolveCloudTintTone(
   palette: CelestialPalette,
   darkTheme: boolean,
   condition?: HomeWeatherCondition
 ): CloudTintTone {
-  if (condition === 'thunderstorm' || (darkTheme && condition === 'rain')) return 'storm'
-  if (palette.orbWarmth > 0.45) return 'warm'
+  if (condition === 'thunderstorm') return 'storm'
+  if (darkTheme && (condition === 'rain' || condition === 'drizzle')) return 'storm'
+  if (condition && OVERCAST_CLOUD_CONDITIONS.has(condition)) return 'overcast'
+  if (palette.orbWarmth > 0.45 && palette.cloudDim > 0.5) return 'warm'
   return darkTheme && palette.starOpacity > 0.15 ? 'night' : 'day'
 }
 
@@ -328,18 +338,31 @@ export interface CelestialBodyVisualStyle {
 
 export function buildSunSurfaceStyles(warmth: number, cloudDim: number): CelestialBodyVisualStyle {
   const isWarm = warmth > 0.55
-  const coronaSize = Math.round(300 + warmth * 160)
+  const veiled = cloudDim < 0.45
+  const glowStrength = cloudDim * (0.35 + 0.65 * cloudDim)
+  const coronaSize = Math.round(190 + 110 * cloudDim + warmth * 130 * cloudDim)
+  if (veiled) {
+    return {
+      coronaSize,
+      coronaBg: `radial-gradient(circle, rgba(226, 232, 240, ${(0.34 * glowStrength).toFixed(3)}) 0%, rgba(203, 213, 225, ${(0.14 * glowStrength).toFixed(3)}) 42%, transparent 68%)`,
+      surfaceBg: 'radial-gradient(circle at 44% 42%, #f8fafc 0%, #e2e8f0 56%, #cbd5e1 100%)',
+      shadeBg:
+        'radial-gradient(circle at 50% 50%, transparent 52%, rgba(100, 116, 139, 0.24) 100%)',
+      boxShadow: `0 0 20px 4px rgba(226, 232, 240, ${(0.55 * glowStrength).toFixed(3)})`,
+      opacity: Math.max(0.14, 0.14 + 0.86 * cloudDim)
+    }
+  }
   return {
     coronaSize,
-    coronaBg: `radial-gradient(circle, rgba(255, ${isWarm ? 160 : 215}, 100, ${(0.5 * cloudDim).toFixed(3)}) 0%, rgba(255, ${isWarm ? 120 : 190}, 70, ${(0.22 * cloudDim).toFixed(3)}) 38%, transparent 68%)`,
+    coronaBg: `radial-gradient(circle, rgba(255, ${isWarm ? 160 : 215}, 100, ${(0.5 * glowStrength).toFixed(3)}) 0%, rgba(255, ${isWarm ? 120 : 190}, 70, ${(0.22 * glowStrength).toFixed(3)}) 38%, transparent 68%)`,
     surfaceBg: [
       `radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0) 48%, rgba(255, ${isWarm ? 110 : 170}, 60, 0.58) 86%, rgba(255, ${isWarm ? 80 : 140}, 40, 0.92) 100%)`,
       SUN_GRANULATION_BG,
       `radial-gradient(circle at 42% 40%, #fffef4, ${isWarm ? '#ffc98a' : '#fff3c4'} 54%, ${isWarm ? '#ff9a52' : '#ffd76e'} 100%)`
     ].join(', '),
     shadeBg: 'radial-gradient(circle at 50% 50%, transparent 58%, rgba(180, 70, 10, 0.34) 100%)',
-    boxShadow: `0 0 26px 6px rgba(255, ${isWarm ? 150 : 210}, 90, ${(0.8 * cloudDim).toFixed(3)})`,
-    opacity: 0.55 + 0.45 * cloudDim
+    boxShadow: `0 0 26px 6px rgba(255, ${isWarm ? 150 : 210}, 90, ${(0.8 * glowStrength).toFixed(3)})`,
+    opacity: Math.max(0.14, 0.14 + 0.86 * cloudDim)
   }
 }
 
@@ -347,11 +370,12 @@ export function buildMoonSurfaceStyles(
   cloudDim: number,
   darkTheme: boolean
 ): CelestialBodyVisualStyle {
+  const glowStrength = cloudDim * (0.4 + 0.6 * cloudDim)
   return {
-    coronaSize: 230,
+    coronaSize: Math.round(170 + 60 * cloudDim),
     coronaBg: darkTheme
-      ? `radial-gradient(circle, rgba(205, 222, 255, ${(0.36 * cloudDim).toFixed(3)}) 0%, rgba(160, 190, 255, ${(0.14 * cloudDim).toFixed(3)}) 42%, transparent 68%)`
-      : `radial-gradient(circle, rgba(148, 163, 210, ${(0.26 * cloudDim).toFixed(3)}) 0%, rgba(148, 163, 210, 0) 68%)`,
+      ? `radial-gradient(circle, rgba(205, 222, 255, ${(0.36 * glowStrength).toFixed(3)}) 0%, rgba(160, 190, 255, ${(0.14 * glowStrength).toFixed(3)}) 42%, transparent 68%)`
+      : `radial-gradient(circle, rgba(148, 163, 210, ${(0.26 * glowStrength).toFixed(3)}) 0%, rgba(148, 163, 210, 0) 68%)`,
     surfaceBg: [
       MOON_REGOLITH_BG,
       'radial-gradient(circle at 38% 34%, #ffffff 0%, #e9eef7 52%, #c9d4e6 82%, #9eb0cb 100%)'
@@ -361,8 +385,8 @@ export function buildMoonSurfaceStyles(
       'radial-gradient(circle at 50% 50%, transparent 58%, rgba(24, 38, 70, 0.42) 100%)'
     ].join(', '),
     boxShadow: darkTheme
-      ? `0 0 22px 4px rgba(205, 222, 255, ${(0.5 * cloudDim).toFixed(3)})`
-      : `0 0 14px 2px rgba(100, 116, 139, ${(0.28 * cloudDim).toFixed(3)})`,
-    opacity: 0.62 + 0.38 * cloudDim
+      ? `0 0 22px 4px rgba(205, 222, 255, ${(0.5 * glowStrength).toFixed(3)})`
+      : `0 0 14px 2px rgba(100, 116, 139, ${(0.28 * glowStrength).toFixed(3)})`,
+    opacity: Math.max(0.24, 0.24 + 0.76 * cloudDim)
   }
 }

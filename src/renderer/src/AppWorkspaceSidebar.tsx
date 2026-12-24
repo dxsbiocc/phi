@@ -5,11 +5,20 @@ import type { FileDownloadState } from './features/file-preview/lib/filePreviewS
 import {
   Suspense,
   useCallback,
+  useEffect,
+  useState,
   type Dispatch,
   type MouseEvent,
   type ReactNode,
   type SetStateAction
 } from 'react'
+import {
+  MOTION_EASE_EXIT,
+  MOTION_EASE_OUT,
+  MOTION_PANEL_CLOSE_MS,
+  MOTION_PANEL_OPEN_MS,
+  prefersReducedMotion
+} from './lib/motionTokens'
 import type { ProjectExpansionOverrides } from './lib/projectSidebar'
 import type { ProjectSidebarScrollTarget } from './lib/app-shell/useWorkspaceSidebar'
 import { Box, IconButton, Tooltip, Typography } from '@mui/material'
@@ -51,8 +60,27 @@ import type {
 const macTitlebarHeight = 44
 const isMac = typeof window !== 'undefined' && window.platform === 'darwin'
 
+function useRetainedSidebarOpen(isOpen: boolean): boolean {
+  const [retainedOpen, setRetainedOpen] = useState(isOpen)
+  useEffect(() => {
+    if (isOpen) {
+      const frame = window.requestAnimationFrame(() => setRetainedOpen(true))
+      return () => window.cancelAnimationFrame(frame)
+    }
+    if (prefersReducedMotion()) {
+      const frame = window.requestAnimationFrame(() => setRetainedOpen(false))
+      return () => window.cancelAnimationFrame(frame)
+    }
+    const timer = window.setTimeout(() => setRetainedOpen(false), MOTION_PANEL_CLOSE_MS)
+    return () => window.clearTimeout(timer)
+  }, [isOpen])
+  return isOpen || retainedOpen
+}
+
 export type AppWorkspaceSidebarProps = {
   isSidebarOpen: boolean
+  isSidebarResizing?: boolean
+  translucentHome?: boolean
   sidebarWidth: number
   isConversationDocked: boolean
   activeChatView: ReactNode
@@ -164,6 +192,8 @@ export type AppWorkspaceSidebarProps = {
 
 export default function AppWorkspaceSidebar({
   isSidebarOpen,
+  isSidebarResizing = false,
+  translucentHome = false,
   sidebarWidth,
   isConversationDocked,
   activeChatView,
@@ -258,6 +288,9 @@ export default function AppWorkspaceSidebar({
   getSessionRuntimeState
 }: AppWorkspaceSidebarProps): React.JSX.Element | null {
   useUiLanguage()
+  const retainedSidebarOpen = useRetainedSidebarOpen(isSidebarOpen)
+  const sidebarMotionDuration = isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS
+  const sidebarMotionEasing = isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT
   const handleNewProject = useCallback((): void => {
     setIsNewProjectDialogOpen(true)
   }, [setIsNewProjectDialogOpen])
@@ -554,49 +587,95 @@ export default function AppWorkspaceSidebar({
     <>
       <Box
         className="app-sidebar-shell"
+        data-phi-sidebar-translucent={translucentHome ? 'true' : undefined}
+        aria-hidden={!isSidebarOpen || undefined}
+        inert={!isSidebarOpen}
         sx={{
-          display: isSidebarOpen ? 'block' : 'none',
-          width: sidebarWidth,
-          maxWidth: sidebarWidth,
+          width: isSidebarOpen ? sidebarWidth : 0,
+          maxWidth: isSidebarOpen ? sidebarWidth : 0,
           minWidth: 0,
           height: '100%',
           overflow: 'hidden',
           flexShrink: 0,
           position: 'relative',
-          zIndex: 1,
+          zIndex: translucentHome ? 3 : 1,
+          opacity: isSidebarOpen ? 1 : 0,
+          pointerEvents: isSidebarOpen ? 'auto' : 'none',
           backgroundColor: (muiTheme) =>
-            muiTheme.palette.mode === 'dark' ? muiTheme.palette.background.default : '#FFFFFF',
-          '& > *': {
-            position: 'relative',
-            zIndex: 8
+            translucentHome
+              ? alpha(
+                  muiTheme.palette.background.paper,
+                  muiTheme.palette.mode === 'dark' ? 0.54 : 0.64
+                )
+              : muiTheme.palette.mode === 'dark'
+                ? muiTheme.palette.background.default
+                : '#FFFFFF',
+          backdropFilter: translucentHome ? 'blur(20px) saturate(140%)' : 'none',
+          '& .app-sidebar-surface': translucentHome
+            ? { backgroundColor: 'transparent !important' }
+            : undefined,
+          transition: isSidebarResizing
+            ? 'none'
+            : `width ${sidebarMotionDuration}ms ${sidebarMotionEasing}, opacity ${isSidebarOpen ? 200 : 150}ms ease ${isSidebarOpen ? 35 : 0}ms, background-color 220ms ease`,
+          '@media (prefers-reduced-motion: reduce)': {
+            transition: 'none'
           }
         }}
       >
-        <RetainedCatalogSidebars
-          mode={workspaceSidebarMode}
-          open={isSidebarOpen}
-          scopeKey={activeCwd}
-          renderPanel={sidebarContent}
-        />
+        <Box
+          sx={{
+            width: sidebarWidth,
+            height: '100%',
+            position: 'relative',
+            zIndex: 8,
+            transform: isSidebarOpen ? 'translate3d(0, 0, 0)' : 'translate3d(-14px, 0, 0)',
+            transition: isSidebarResizing
+              ? 'none'
+              : `transform ${sidebarMotionDuration}ms ${sidebarMotionEasing}`,
+            '@media (prefers-reduced-motion: reduce)': {
+              transition: 'none',
+              transform: 'none'
+            }
+          }}
+        >
+          <RetainedCatalogSidebars
+            mode={workspaceSidebarMode}
+            open={retainedSidebarOpen}
+            scopeKey={activeCwd}
+            renderPanel={sidebarContent}
+          />
+        </Box>
       </Box>
 
       <Box
         role="separator"
         aria-orientation="vertical"
         aria-label={navigationCopy.resizeSidebar}
+        aria-hidden={!isSidebarOpen || undefined}
         onMouseDown={onStartSidebarResize}
         sx={{
-          display: isSidebarOpen ? 'block' : 'none',
-          width: '1px',
+          width: isSidebarOpen ? '1px' : 0,
+          opacity: isSidebarOpen ? 1 : 0,
+          pointerEvents: isSidebarOpen ? 'auto' : 'none',
           flexShrink: 0,
           position: 'relative',
           cursor: 'col-resize',
           bgcolor: (muiTheme) =>
-            muiTheme.palette.mode === 'dark'
-              ? 'rgba(241, 246, 246, 0.18)'
-              : 'rgba(15, 42, 48, 0.18)',
+            translucentHome
+              ? muiTheme.palette.mode === 'dark'
+                ? 'rgba(241, 246, 246, 0.10)'
+                : 'rgba(15, 42, 48, 0.08)'
+              : muiTheme.palette.mode === 'dark'
+                ? 'rgba(241, 246, 246, 0.18)'
+                : 'rgba(15, 42, 48, 0.18)',
           zIndex: 5,
           WebkitAppRegion: 'no-drag',
+          transition: isSidebarResizing
+            ? 'none'
+            : `width ${sidebarMotionDuration}ms ${sidebarMotionEasing}, opacity 160ms ease`,
+          '@media (prefers-reduced-motion: reduce)': {
+            transition: 'none'
+          },
           '&::before': {
             content: '""',
             position: 'absolute',

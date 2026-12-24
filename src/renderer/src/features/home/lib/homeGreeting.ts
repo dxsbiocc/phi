@@ -366,22 +366,22 @@ export function detectUserBehaviorSignal(
   if (!recentWork || recentWork.length === 0) {
     return { signal: 'none', focusLabel: null }
   }
-  const attentionItem = recentWork.find(({ session }) =>
-    isAttentionStatus(session.status, session.unreadKind)
-  )
-  if (attentionItem) {
-    return { signal: 'needs_attention', focusLabel: focusLabelForItem(attentionItem) }
+  let runningItem: HomeRecentWorkItem | null = null
+  for (let i = 0; i < recentWork.length; i += 1) {
+    const item = recentWork[i]
+    if (isAttentionStatus(item.session.status, item.session.unreadKind)) {
+      return { signal: 'needs_attention', focusLabel: focusLabelForItem(item) }
+    }
+    if (!runningItem && isRunningStatus(item.session.status, item.session.backgroundRunning)) {
+      runningItem = item
+    }
   }
-  const runningItem = recentWork.find(({ session }) =>
-    isRunningStatus(session.status, session.backgroundRunning)
-  )
   if (runningItem) {
     return { signal: 'active_work', focusLabel: focusLabelForItem(runningItem) }
   }
-  const latest = recentWork[0]
   return {
     signal: celestial.skyPhase === 'night' ? 'deep_night_builder' : 'returning_builder',
-    focusLabel: focusLabelForItem(latest)
+    focusLabel: focusLabelForItem(recentWork[0])
   }
 }
 

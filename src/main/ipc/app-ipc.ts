@@ -15,6 +15,8 @@ import { resolveWritableMacAppBundlePath } from '../app-updater-macos'
 import { browserPolicyContext, externalBrowserUrl } from '../browser/browser-policy'
 import { desktopFetch } from '../agent/desktop-fetch'
 import { createHomeWeatherService } from './home-weather'
+import { detectMacOsSystemLocation, searchOpenMeteoCities } from './home-weather-system-location'
+import type { HomeWeatherQueryOptions } from '../../shared/homeWeatherTypes'
 
 export interface AppIpcOptions {
   ipcMain: Pick<IpcMain, 'handle'>
@@ -100,5 +102,11 @@ export function registerAppIpc(options: AppIpcOptions): void {
     if (!url) throw new Error('This address cannot be opened in the default browser')
     await openExternal(url)
   })
-  ipcMain.handle(IPC.app.homeWeather, async () => homeWeather.getSnapshot())
+  ipcMain.handle(IPC.app.homeWeather, async (_, query?: HomeWeatherQueryOptions) =>
+    homeWeather.getSnapshot(query)
+  )
+  ipcMain.handle(IPC.app.homeWeatherSearchCities, async (_, query: string, language?: string) =>
+    searchOpenMeteoCities(primaryFetch, query, language)
+  )
+  ipcMain.handle(IPC.app.homeWeatherSystemLocation, async () => detectMacOsSystemLocation())
 }

@@ -4,6 +4,7 @@ import { useTheme } from '@mui/material/styles'
 import type { HomeWeatherCondition } from '../../../../../shared/homeWeatherTypes'
 import { useHomeWeatherCondition } from '../hooks/useHomeWeather'
 import {
+  clearLightningTimers,
   collectSnowCaps,
   createPrecipEngineState,
   drawSnowCapsAndWipe,
@@ -78,7 +79,7 @@ function syncPrecipCanvasGeometry(
   canvas.style.height = `${state.height}px`
   state.ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   if (isSnow) {
-    state.caps = collectSnowCaps(host, state.caps)
+    state.caps = collectSnowCaps(host, state.caps, state.hostLeft, state.hostTop)
     state.capsDirty = false
   }
 }
@@ -87,7 +88,7 @@ function refreshDirtySnowCaps(host: HTMLElement, state: PrecipEngineState): void
   const rect = host.getBoundingClientRect()
   state.hostLeft = rect.left
   state.hostTop = rect.top
-  state.caps = collectSnowCaps(host, state.caps)
+  state.caps = collectSnowCaps(host, state.caps, state.hostLeft, state.hostTop)
   state.capsDirty = false
 }
 
@@ -144,10 +145,12 @@ function startPrecipSession(options: PrecipSessionOptions): () => void {
         window.cancelAnimationFrame(rafId)
         rafId = 0
       }
+      if (isStorm) clearLightningTimers(boltTimers, getLightningRefs())
       return
     }
     if (!rafId) {
       lastTs = performance.now()
+      if (isStorm) nextBoltAt = Math.max(nextBoltAt, lastTs + 900 + Math.random() * 1400)
       rafId = window.requestAnimationFrame(frame)
     }
   }
@@ -159,8 +162,7 @@ function startPrecipSession(options: PrecipSessionOptions): () => void {
     document.removeEventListener('visibilitychange', onVisibilityChange)
     resizeObserver?.disconnect()
     unbindSnow?.()
-    for (const id of boltTimers) clearTimeout(id)
-    boltTimers.clear()
+    clearLightningTimers(boltTimers, getLightningRefs())
   }
 }
 

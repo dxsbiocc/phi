@@ -1,6 +1,7 @@
 import { Box, Typography } from '@mui/material'
 import { lazy, Suspense, type ReactNode } from 'react'
 
+import { MOTION_EASE_OUT, MOTION_PANEL_LAYOUT_MS } from '../../lib/motionTokens'
 import {
   WINDOW_TITLEBAR_HEIGHT,
   workspaceTitlebarEndInset,
@@ -70,27 +71,40 @@ function WorkspaceTitlebarStrip({
   chromeLayout,
   workspaceTitle,
   hideTitle,
+  transparentOverlay = false,
   titlebarTrailing
 }: {
   chromeLayout: WindowChromeLayout
   workspaceTitle: string
   hideTitle: boolean
+  transparentOverlay?: boolean
   titlebarTrailing: ReactNode
 }): React.JSX.Element {
   return (
     <Box
       data-phi-workspace-titlebar="true"
+      data-phi-workspace-titlebar-overlay={transparentOverlay ? 'true' : undefined}
       sx={{
         height: WINDOW_TITLEBAR_HEIGHT,
-        flexShrink: 0,
+        ...(transparentOverlay
+          ? { position: 'absolute', top: 0, left: 0, right: 0 }
+          : { flexShrink: 0 }),
         display: 'flex',
         alignItems: 'center',
         backgroundColor: (muiTheme) =>
-          muiTheme.palette.mode === 'dark' ? muiTheme.palette.background.default : '#FFFFFF',
+          transparentOverlay
+            ? 'transparent'
+            : muiTheme.palette.mode === 'dark'
+              ? muiTheme.palette.background.default
+              : '#FFFFFF',
         WebkitAppRegion: 'drag',
         zIndex: 7,
         pl: `${chromeLayout.mainColumnTitlebarInset}px`,
-        pr: workspaceTitlebarEndInset
+        pr: workspaceTitlebarEndInset,
+        transition: `padding-left ${MOTION_PANEL_LAYOUT_MS}ms ${MOTION_EASE_OUT}`,
+        '@media (prefers-reduced-motion: reduce)': {
+          transition: 'none'
+        }
       }}
     >
       <Box
@@ -188,6 +202,9 @@ function WorkspaceColumnBody({
 export function WorkspaceView({
   active,
   hidden = false,
+  bleedLeftPx = 0,
+  bleedRightPx = 0,
+  bleedTransition,
   chromeLayout,
   mode,
   workspaceTitle,
@@ -202,6 +219,12 @@ export function WorkspaceView({
   active: boolean
   /** True while a right-side panel is maximized across the workspace column. */
   hidden?: boolean
+  /** Optional negative left bleed so the immersive Home sky extends behind the left chrome. */
+  bleedLeftPx?: number
+  /** Optional negative right bleed so the immersive Home sky extends behind docked right panels. */
+  bleedRightPx?: number
+  /** Synchronized margin transition when left/right panels animate. */
+  bleedTransition?: string
   chromeLayout: WindowChromeLayout
   mode: WorkspaceViewMode
   workspaceTitle: string
@@ -223,16 +246,25 @@ export function WorkspaceView({
     )
   }
 
+  const transparentTitlebarOverlay = mode === 'chat-empty'
+
   return (
     <Box
       component="main"
       sx={{
+        position: 'relative',
         flex: 1,
         minWidth: 0,
         height: '100vh',
         overflow: 'hidden',
         display: hidden ? 'none' : 'flex',
-        flexDirection: 'column'
+        flexDirection: 'column',
+        ml: bleedLeftPx > 0 ? `-${bleedLeftPx}px` : 0,
+        mr: bleedRightPx > 0 ? `-${bleedRightPx}px` : 0,
+        transition: bleedTransition,
+        '@media (prefers-reduced-motion: reduce)': {
+          transition: 'none'
+        }
       }}
     >
       {showTitlebar ? (
@@ -240,6 +272,7 @@ export function WorkspaceView({
           chromeLayout={chromeLayout}
           workspaceTitle={workspaceTitle}
           hideTitle={hideTitle}
+          transparentOverlay={transparentTitlebarOverlay}
           titlebarTrailing={titlebarTrailing}
         />
       ) : null}

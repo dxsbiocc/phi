@@ -1,4 +1,10 @@
-import type { HomeWeatherCondition, HomeWeatherSnapshot } from '../../shared/homeWeatherTypes'
+import type {
+  HomeWeatherCondition,
+  HomeWeatherLocationPreference,
+  HomeWeatherLocationSource,
+  HomeWeatherQueryOptions,
+  HomeWeatherSnapshot
+} from '../../shared/homeWeatherTypes'
 
 export type WeatherFetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>
 
@@ -8,12 +14,14 @@ const GEO_CACHE_TTL_MS = 2 * 60 * 60_000
 const GEO_TIMEOUT_MS = 3_800
 const WEATHER_TIMEOUT_MS = 4_500
 const MAX_JSON_BYTES = 32_768
+const TIMEZONE_MISMATCH_THRESHOLD_MIN = 150
 
 interface ResolvedGeoLocation {
   latitude: number
   longitude: number
   city?: string
   countryCode?: string
+  source: HomeWeatherLocationSource
 }
 
 const WMO_EXACT_CONDITION = new Map<number, HomeWeatherCondition>([
@@ -67,6 +75,7 @@ function parseGeoCoordinates(record: Record<string, unknown>): ResolvedGeoLocati
   return {
     latitude: rawLat,
     longitude: rawLon,
+    source: 'ip',
     ...(rawCity ? { city: rawCity } : {}),
     ...(countryCode ? { countryCode } : {})
   }
@@ -123,11 +132,36 @@ async function resolveCoarseLocation(
     GEO_TIMEOUT_MS
   )
   const primary = geoJs ? parseGeoCoordinates(geoJs) : null
-  if (primary) return primary
+  if (primary && primary.city) return primary
 
   const ipWho = await fetchBoundedJson(fetchImpl, 'https://ipwho.is/', GEO_TIMEOUT_MS)
-  if (!ipWho || ipWho.success === false) return null
-  return parseGeoCoordinates(ipWho)
+  const fallback = ipWho && ipWho.success !== false ? parseGeoCoordinates(ipWho) : null
+  return fallback ?? primary
+}
+
+function geoFromPreference(
+  pref: HomeWeatherLocationPreference | undefined
+): ResolvedGeoLocation | null {
+  if (!pref || pref.mode === 'auto') return null
+  if (!Number.isFinite(pref.latitude) || !Number.isFinite(pref.longitude)) return null
+  return {
+    latitude: pref.latitude,
+    longitude: pref.longitude,
+    source: pref.mode,
+    ...(pref.city ? { city: pref.city } : {}),
+    ...(pref.countryCode ? { countryCode: pref.countryCode } : {})
+  }
+}
+
+function preferenceCacheKey(options?: HomeWeatherQueryOptions): string {
+  const pref = options?.locationPreference
+  const offsetKey =
+    typeof options?.localUtcOffsetMinutes === 'number' &&
+    Number.isFinite(options.localUtcOffsetMinutes)
+      ? String(Math.round(options.localUtcOffsetMinutes))
+      : ''
+  if (!pref || pref.mode === 'auto') return `auto|${offsetKey}`
+  return `${pref.mode}|${pref.latitude.toFixed(3)},${pref.longitude.toFixed(3)}|${pref.city ?? ''}`
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -149,22 +183,35 @@ function parseIsDayField(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined
 }
 
+function parseTimezoneFields(
+  payload: Record<string, unknown>
+): Pick<HomeWeatherSnapshot, 'utcOffsetSeconds' | 'timezone'> {
+  const utcOffsetSeconds = finiteNumberOrUndefined(payload.utc_offset_seconds)
+  const timezone = typeof payload.timezone === 'string' ? payload.timezone : undefined
+  return {
+    ...(utcOffsetSeconds !== undefined ? { utcOffsetSeconds } : {}),
+    ...(timezone ? { timezone } : {})
+  }
+}
+
 function parseOpenMeteoSnapshot(
   payload: Record<string, unknown> | null,
   geo: ResolvedGeoLocation,
   fetchedAt: string
 ): HomeWeatherSnapshot | null {
-  const current = asRecord(payload?.current)
+  if (!payload) return null
+  const current = asRecord(payload.current)
   const temp = finiteNumberOrUndefined(current?.temperature_2m)
   if (temp === undefined) return null
 
   const weatherCode = finiteNumberOrUndefined(current?.weather_code) ?? 0
   const rawWind = finiteNumberOrUndefined(current?.wind_speed_10m)
-  const daily = asRecord(payload?.daily)
+  const daily = asRecord(payload.daily)
 
   return {
     status: 'ok',
     fetchedAt,
+    locationSource: geo.source,
     city: geo.city,
     countryCode: geo.countryCode,
     latitude: geo.latitude,
@@ -175,7 +222,45 @@ function parseOpenMeteoSnapshot(
     condition: mapWmoWeatherCode(weatherCode),
     isDay: parseIsDayField(current?.is_day),
     sunriseLocal: firstStringElement(daily?.sunrise),
-    sunsetLocal: firstStringElement(daily?.sunset)
+    sunsetLocal: firstStringElement(daily?.sunset),
+    ...parseTimezoneFields(payload)
+  }
+}
+
+function isIpTimezoneMismatch(
+  snapshot: HomeWeatherSnapshot,
+  localUtcOffsetMinutes: number | undefined
+): boolean {
+  if (snapshot.locationSource !== 'ip') return false
+  if (typeof localUtcOffsetMinutes !== 'number' || !Number.isFinite(localUtcOffsetMinutes)) {
+    return false
+  }
+  if (
+    typeof snapshot.utcOffsetSeconds !== 'number' ||
+    !Number.isFinite(snapshot.utcOffsetSeconds)
+  ) {
+    return false
+  }
+  return (
+    Math.abs(snapshot.utcOffsetSeconds / 60 - localUtcOffsetMinutes) >
+    TIMEZONE_MISMATCH_THRESHOLD_MIN
+  )
+}
+
+function buildMismatchSnapshot(
+  snapshot: HomeWeatherSnapshot,
+  fetchedAt: string
+): HomeWeatherSnapshot {
+  return {
+    status: 'location_mismatch',
+    fetchedAt,
+    locationSource: 'ip',
+    ...(snapshot.city ? { detectedCity: snapshot.city } : {}),
+    ...(snapshot.countryCode ? { detectedCountryCode: snapshot.countryCode } : {}),
+    ...(snapshot.utcOffsetSeconds !== undefined
+      ? { utcOffsetSeconds: snapshot.utcOffsetSeconds }
+      : {}),
+    ...(snapshot.timezone ? { timezone: snapshot.timezone } : {})
   }
 }
 
@@ -189,8 +274,38 @@ function buildOpenMeteoUrl(geo: ResolvedGeoLocation): string {
   )
 }
 
+function buildOfflineSnapshot(fetchedAt: string, geo?: ResolvedGeoLocation): HomeWeatherSnapshot {
+  if (!geo) return { status: 'offline', fetchedAt }
+  return {
+    status: 'offline',
+    fetchedAt,
+    locationSource: geo.source,
+    city: geo.city,
+    countryCode: geo.countryCode,
+    latitude: geo.latitude,
+    longitude: geo.longitude
+  }
+}
+
+async function fetchWeatherForGeo(
+  fetchImpl: WeatherFetchLike,
+  geo: ResolvedGeoLocation,
+  fetchedAt: string,
+  localUtcOffsetMinutes: number | undefined
+): Promise<{ snapshot: HomeWeatherSnapshot; ttlMs: number }> {
+  const payload = await fetchBoundedJson(fetchImpl, buildOpenMeteoUrl(geo), WEATHER_TIMEOUT_MS)
+  const parsed = parseOpenMeteoSnapshot(payload, geo, fetchedAt)
+  if (!parsed) {
+    return { snapshot: buildOfflineSnapshot(fetchedAt, geo), ttlMs: OFFLINE_CACHE_TTL_MS }
+  }
+  const snapshot = isIpTimezoneMismatch(parsed, localUtcOffsetMinutes)
+    ? buildMismatchSnapshot(parsed, fetchedAt)
+    : parsed
+  return { snapshot, ttlMs: SUCCESS_CACHE_TTL_MS }
+}
+
 export interface HomeWeatherService {
-  getSnapshot: () => Promise<HomeWeatherSnapshot>
+  getSnapshot: (options?: HomeWeatherQueryOptions) => Promise<HomeWeatherSnapshot>
   clearCache: () => void
 }
 
@@ -199,72 +314,60 @@ export function createHomeWeatherService(options: {
   now?: () => number
 }): HomeWeatherService {
   const getNow = options.now ?? Date.now
-  let cached: { expiresAt: number; snapshot: HomeWeatherSnapshot } | null = null
-  let cachedGeo: { expiresAt: number; location: ResolvedGeoLocation } | null = null
-  let inFlight: Promise<HomeWeatherSnapshot> | null = null
+  let cached: { key: string; expiresAt: number; snapshot: HomeWeatherSnapshot } | null = null
+  let cachedIpGeo: { expiresAt: number; location: ResolvedGeoLocation } | null = null
+  let inFlight: { key: string; promise: Promise<HomeWeatherSnapshot> } | null = null
   let cacheGeneration = 0
 
-  const loadFresh = async (generation: number): Promise<HomeWeatherSnapshot> => {
-    const nowMs = getNow()
-    const fetchedAt = new Date(nowMs).toISOString()
-    let geo = cachedGeo && cachedGeo.expiresAt > nowMs ? cachedGeo.location : null
-    if (!geo) {
-      geo = await resolveCoarseLocation(options.fetchImpl)
-      if (geo && generation === cacheGeneration) {
-        cachedGeo = { expiresAt: getNow() + GEO_CACHE_TTL_MS, location: geo }
-      }
+  const resolveGeo = async (
+    query: HomeWeatherQueryOptions | undefined,
+    generation: number
+  ): Promise<ResolvedGeoLocation | null> => {
+    const explicit = geoFromPreference(query?.locationPreference)
+    if (explicit) return explicit
+    if (!query?.forceRefresh && cachedIpGeo && cachedIpGeo.expiresAt > getNow()) {
+      return cachedIpGeo.location
     }
-    if (!geo) {
-      const offline: HomeWeatherSnapshot = { status: 'offline', fetchedAt }
-      if (generation === cacheGeneration) {
-        cached = { expiresAt: getNow() + OFFLINE_CACHE_TTL_MS, snapshot: offline }
-      }
-      return offline
+    const geo = await resolveCoarseLocation(options.fetchImpl)
+    if (geo && generation === cacheGeneration) {
+      cachedIpGeo = { expiresAt: getNow() + GEO_CACHE_TTL_MS, location: geo }
     }
+    return geo
+  }
 
-    const payload = await fetchBoundedJson(
-      options.fetchImpl,
-      buildOpenMeteoUrl(geo),
-      WEATHER_TIMEOUT_MS
-    )
-    const parsed = parseOpenMeteoSnapshot(payload, geo, fetchedAt)
-    if (!parsed) {
-      const offline: HomeWeatherSnapshot = {
-        status: 'offline',
-        fetchedAt,
-        city: geo.city,
-        countryCode: geo.countryCode,
-        latitude: geo.latitude,
-        longitude: geo.longitude
-      }
-      if (generation === cacheGeneration) {
-        cached = { expiresAt: getNow() + OFFLINE_CACHE_TTL_MS, snapshot: offline }
-      }
-      return offline
-    }
-
+  const loadFresh = async (
+    key: string,
+    query: HomeWeatherQueryOptions | undefined,
+    generation: number
+  ): Promise<HomeWeatherSnapshot> => {
+    const fetchedAt = new Date(getNow()).toISOString()
+    const geo = await resolveGeo(query, generation)
+    const result = geo
+      ? await fetchWeatherForGeo(options.fetchImpl, geo, fetchedAt, query?.localUtcOffsetMinutes)
+      : { snapshot: buildOfflineSnapshot(fetchedAt), ttlMs: OFFLINE_CACHE_TTL_MS }
     if (generation === cacheGeneration) {
-      cached = { expiresAt: getNow() + SUCCESS_CACHE_TTL_MS, snapshot: parsed }
+      cached = { key, expiresAt: getNow() + result.ttlMs, snapshot: result.snapshot }
     }
-    return parsed
+    return result.snapshot
   }
 
   return {
-    getSnapshot(): Promise<HomeWeatherSnapshot> {
-      const nowMs = getNow()
-      if (cached && cached.expiresAt > nowMs) return Promise.resolve(cached.snapshot)
-      if (inFlight) return inFlight
-      const generation = cacheGeneration
-      const request = loadFresh(generation).finally(() => {
-        if (inFlight === request) inFlight = null
+    getSnapshot(query?: HomeWeatherQueryOptions): Promise<HomeWeatherSnapshot> {
+      const key = preferenceCacheKey(query)
+      if (!query?.forceRefresh && cached && cached.key === key && cached.expiresAt > getNow()) {
+        return Promise.resolve(cached.snapshot)
+      }
+      if (!query?.forceRefresh && inFlight && inFlight.key === key) return inFlight.promise
+      const request = loadFresh(key, query, cacheGeneration).finally(() => {
+        if (inFlight?.promise === request) inFlight = null
       })
-      inFlight = request
+      inFlight = { key, promise: request }
       return request
     },
     clearCache(): void {
       cacheGeneration += 1
       cached = null
-      cachedGeo = null
+      cachedIpGeo = null
       inFlight = null
     }
   }

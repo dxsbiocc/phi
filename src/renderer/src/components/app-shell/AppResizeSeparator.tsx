@@ -26,6 +26,11 @@ export function AppResizeSeparator({
         cursor: 'col-resize',
         zIndex: 5,
         WebkitAppRegion: 'no-drag',
+        backgroundColor: 'transparent',
+        transition: 'background-color 160ms ease',
+        '&:hover': {
+          backgroundColor: 'primary.main'
+        },
         '&::before': {
           content: '""',
           position: 'absolute',
@@ -33,6 +38,9 @@ export function AppResizeSeparator({
           bottom: 0,
           left: -4,
           right: -4
+        },
+        '@media (prefers-reduced-motion: reduce)': {
+          transition: 'none'
         }
       }}
     />

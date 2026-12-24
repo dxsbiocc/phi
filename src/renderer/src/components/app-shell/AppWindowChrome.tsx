@@ -8,6 +8,10 @@ import {
   type WindowChromeLayout
 } from '../../lib/windowChromeLayout'
 import type { WorkspaceSidePanelMode } from '../../lib/workspaceSidePanelMode'
+import {
+  SIDE_PANEL_LAYOUT_MS,
+  SIDE_PANEL_MOTION_EASING
+} from '../../lib/app-shell/workspaceSidePanelMotion'
 import MacWindowControls from '../MacWindowControls'
 import WindowNavigationControls from '../WindowNavigationControls'
 import { AnnihilationPortal } from '../AnnihilationPortal'
@@ -51,17 +55,25 @@ function topLeftChromeSx(layout: WindowChromeLayout): SxProps<Theme> {
 function topRightChromeSx({
   sidePanelOpen,
   sidePanelWidth,
-  sidePanelOverlay
+  sidePanelOverlay,
+  sidePanelResizing
 }: {
   sidePanelOpen: boolean
   sidePanelWidth: number
   sidePanelOverlay: boolean
+  sidePanelResizing: boolean
 }): SxProps<Theme> {
   return {
     ...chromeClusterSx,
     right: sidePanelOpen
       ? `calc(${sidePanelWidth}px + ${sidePanelOverlay ? 0 : 1}px + ${titlebarChromeHorizontalInset})`
-      : titlebarChromeHorizontalInset
+      : titlebarChromeHorizontalInset,
+    transition: sidePanelResizing
+      ? 'none'
+      : `right ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`,
+    '@media (prefers-reduced-motion: reduce)': {
+      transition: 'none'
+    }
   }
 }
 
@@ -90,22 +102,7 @@ function useTrailingChromeReserve(overlayWidth: number): RefObject<HTMLDivElemen
   return controlsRef
 }
 
-export function AppWindowChrome({
-  isMac,
-  chromeLayout,
-  isSidebarOpen,
-  onToggleSidebar,
-  onOpenSessionSearch,
-  onCloseWindow,
-  onMinimizeWindow,
-  onToggleFullscreen,
-  activePanels,
-  sidePanelWidth,
-  sidePanelOverlay,
-  onRefreshSidePanel,
-  onTogglePanel,
-  onOpenBackgroundJob
-}: {
+type AppWindowChromeProps = {
   isMac: boolean
   chromeLayout: WindowChromeLayout
   isSidebarOpen: boolean
@@ -119,10 +116,30 @@ export function AppWindowChrome({
   sidePanelWidth: number
   /** A floating panel overlays the main column without consuming a dock separator. */
   sidePanelOverlay: boolean
+  /** Disables position transition while the user drags the side-panel resize handle. */
+  sidePanelResizing?: boolean
   onRefreshSidePanel: () => void
   onTogglePanel: (mode: WorkspaceSidePanelMode) => void
   onOpenBackgroundJob: (key: string) => void
-}): React.JSX.Element {
+}
+
+export function AppWindowChrome({
+  isMac,
+  chromeLayout,
+  isSidebarOpen,
+  onToggleSidebar,
+  onOpenSessionSearch,
+  onCloseWindow,
+  onMinimizeWindow,
+  onToggleFullscreen,
+  activePanels,
+  sidePanelWidth,
+  sidePanelOverlay,
+  sidePanelResizing = false,
+  onRefreshSidePanel,
+  onTogglePanel,
+  onOpenBackgroundJob
+}: AppWindowChromeProps): React.JSX.Element {
   const sidePanelOpen = activePanels.length > 0 && sidePanelWidth > 0
   const controlsRef = useTrailingChromeReserve(
     sidePanelOpen && sidePanelOverlay ? sidePanelWidth : 0
@@ -148,7 +165,12 @@ export function AppWindowChrome({
       <Box
         ref={controlsRef}
         data-phi-workspace-top-right-chrome="true"
-        sx={topRightChromeSx({ sidePanelOpen, sidePanelWidth, sidePanelOverlay })}
+        sx={topRightChromeSx({
+          sidePanelOpen,
+          sidePanelWidth,
+          sidePanelOverlay,
+          sidePanelResizing
+        })}
       >
         {/* The app-level chrome never offers a tree refresh; only the notebook
             titlebar does, which is why the refresh slot stays off here. */}

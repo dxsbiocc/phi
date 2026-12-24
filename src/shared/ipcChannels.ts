@@ -60,7 +60,9 @@ export const IPC = {
     updateDownloadState: 'app:updateDownloadState',
     openReleasesPage: 'app:openReleasesPage',
     openWebUrl: 'app:openWebUrl',
-    homeWeather: 'app:homeWeather'
+    homeWeather: 'app:homeWeather',
+    homeWeatherSearchCities: 'app:homeWeatherSearchCities',
+    homeWeatherSystemLocation: 'app:homeWeatherSystemLocation'
   },
   auth: {
     interactionRequested: 'auth:interaction',

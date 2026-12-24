@@ -27,7 +27,7 @@ export function prefersReducedMotionEnabled(): boolean {
 }
 
 function isTransparentCssColor(color: string | null | undefined): boolean {
-  if (!color) return true
+  if (!color || color === 'rgba(0, 0, 0, 0)' || color === 'transparent') return true
   const trimmed = color.trim().toLowerCase()
   return (
     trimmed === '' ||
@@ -97,7 +97,7 @@ function paintDescendantBoxes(
   borderColor: string
 ): void {
   const descendants = element.querySelectorAll<HTMLElement>(
-    'svg, button, code, [data-phi-slot], .cm-line, span'
+    'svg, button, code, [data-phi-slot], .cm-line'
   )
   const maxBoxes = Math.min(descendants.length, MAX_CHILD_BOXES)
   for (let i = 0; i < maxBoxes; i += 1) {

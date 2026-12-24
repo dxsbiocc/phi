@@ -57,6 +57,7 @@ export interface CelestialLocationInput {
   longitude?: number
   sunriseLocal?: string
   sunsetLocal?: string
+  utcOffsetSeconds?: number
 }
 
 const DEG_TO_RAD = Math.PI / 180
@@ -113,26 +114,68 @@ function dayOfYearLocal(date: Date): number {
   return Math.floor((currentUtc - startUtc) / 86_400_000) + 1
 }
 
+function circularLongitudeDiffDeg(a: number, b: number): number {
+  const diff = ((((a - b) % 360) + 540) % 360) - 180
+  return Math.abs(diff)
+}
+
+function hasUtcOffsetMismatch(
+  location: CelestialLocationInput | undefined,
+  tzOffsetMinutesEast: number
+): boolean {
+  if (
+    typeof location?.utcOffsetSeconds !== 'number' ||
+    !Number.isFinite(location.utcOffsetSeconds)
+  ) {
+    return false
+  }
+  return Math.abs(location.utcOffsetSeconds / 60 - tzOffsetMinutesEast) > 150
+}
+
+/**
+ * Returns false when IP geolocation points to a different timezone (e.g. VPN/proxy
+ * exit node in another region), preventing foreign sunrise/longitude from fighting
+ * the user's local system clock.
+ */
+export function isLocationAlignedWithLocalTimezone(
+  location: CelestialLocationInput | undefined,
+  tzOffsetMinutesEast: number
+): boolean {
+  if (!location) return true
+  if (hasUtcOffsetMismatch(location, tzOffsetMinutesEast)) return false
+  if (typeof location.longitude === 'number' && Number.isFinite(location.longitude)) {
+    const expectedLongitude = clamp(tzOffsetMinutesEast / 4, -180, 180)
+    if (circularLongitudeDiffDeg(location.longitude, expectedLongitude) > 45) return false
+  }
+  return true
+}
+
 export function computeSolarEventsMinutes(
   date: Date,
   location?: CelestialLocationInput
 ): { sunriseMinutes: number; sunsetMinutes: number } {
+  const tzOffsetMinutesEast = -date.getTimezoneOffset()
   const todayPrefix = formatLocalDatePrefix(date)
-  const apiSunrise = parseMatchingLocalIsoMinutes(location?.sunriseLocal, todayPrefix)
-  const apiSunset = parseMatchingLocalIsoMinutes(location?.sunsetLocal, todayPrefix)
-  if (apiSunrise !== null && apiSunset !== null && apiSunset > apiSunrise + 30) {
-    return { sunriseMinutes: apiSunrise, sunsetMinutes: apiSunset }
+  if (!hasUtcOffsetMismatch(location, tzOffsetMinutesEast)) {
+    const apiSunrise = parseMatchingLocalIsoMinutes(location?.sunriseLocal, todayPrefix)
+    const apiSunset = parseMatchingLocalIsoMinutes(location?.sunsetLocal, todayPrefix)
+    if (apiSunrise !== null && apiSunset !== null && apiSunset > apiSunrise + 30) {
+      return { sunriseMinutes: apiSunrise, sunsetMinutes: apiSunset }
+    }
   }
 
-  const tzOffsetMinutesEast = -date.getTimezoneOffset()
+  const alignedLocation = isLocationAlignedWithLocalTimezone(location, tzOffsetMinutesEast)
+    ? location
+    : undefined
+
   const fallbackLongitude = clamp(tzOffsetMinutesEast / 4, -180, 180)
   const latitude =
-    typeof location?.latitude === 'number' && Number.isFinite(location.latitude)
-      ? clamp(location.latitude, -65.5, 65.5)
+    typeof alignedLocation?.latitude === 'number' && Number.isFinite(alignedLocation.latitude)
+      ? clamp(alignedLocation.latitude, -65.5, 65.5)
       : 35
   const longitude =
-    typeof location?.longitude === 'number' && Number.isFinite(location.longitude)
-      ? clamp(location.longitude, -180, 180)
+    typeof alignedLocation?.longitude === 'number' && Number.isFinite(alignedLocation.longitude)
+      ? clamp(alignedLocation.longitude, -180, 180)
       : fallbackLongitude
 
   const gamma = ((2 * Math.PI) / 365) * (dayOfYearLocal(date) - 1)

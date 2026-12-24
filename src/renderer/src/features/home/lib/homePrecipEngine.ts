@@ -154,9 +154,9 @@ function spawnWipeParticle(
   pool.count = idx + 1
 }
 
-function buildMaxHeights(buckets: number, seed: number): Float32Array {
+function buildMaxHeights(seed: number): Float32Array {
   const maxHeights = new Float32Array(MAX_BUCKETS)
-  for (let b = 0; b < buckets; b += 1) {
+  for (let b = 0; b < MAX_BUCKETS; b += 1) {
     const wave =
       0.54 + 0.34 * Math.abs(Math.sin(b * 0.13 + seed)) + 0.18 * Math.sin(b * 0.04 + seed * 2)
     maxHeights[b] = MAX_SNOW_CAP_H * wave
@@ -164,26 +164,39 @@ function buildMaxHeights(buckets: number, seed: number): Float32Array {
   return maxHeights
 }
 
-export function collectSnowCaps(host: HTMLElement, existing: SnowCapEntry[]): SnowCapEntry[] {
-  const hostRect = host.getBoundingClientRect()
-  const prevByEl = new Map<HTMLElement, SnowCapEntry>()
-  for (const entry of existing) prevByEl.set(entry.el, entry)
+export function collectSnowCaps(
+  host: HTMLElement,
+  existing: SnowCapEntry[],
+  hostLeft?: number,
+  hostTop?: number
+): SnowCapEntry[] {
+  let baseLeft = hostLeft
+  let baseTop = hostTop
+  if (baseLeft === undefined || baseTop === undefined) {
+    const hostRect = host.getBoundingClientRect()
+    baseLeft = hostRect.left
+    baseTop = hostRect.top
+  }
+  const prevByEl = existing.length > 0 ? new Map<HTMLElement, SnowCapEntry>() : null
+  if (prevByEl) {
+    for (let i = 0; i < existing.length; i += 1) prevByEl.set(existing[i].el, existing[i])
+  }
 
   const nodes = host.querySelectorAll<HTMLElement>('[data-phi-snow-cap="true"]')
   const next: SnowCapEntry[] = []
   for (const el of nodes) {
     const rect = el.getBoundingClientRect()
     if (rect.width < 12 || rect.height < 8) continue
-    const prev = prevByEl.get(el)
+    const prev = prevByEl?.get(el)
     const buckets = Math.min(MAX_BUCKETS, Math.max(1, Math.ceil(rect.width / BUCKET_PX)))
     next.push({
       el,
-      left: rect.left - hostRect.left,
-      top: rect.top - hostRect.top,
+      left: rect.left - baseLeft,
+      top: rect.top - baseTop,
       width: rect.width,
       buckets,
       heights: prev ? prev.heights : new Float32Array(MAX_BUCKETS),
-      maxHeights: prev ? prev.maxHeights : buildMaxHeights(buckets, Math.random() * 100)
+      maxHeights: prev ? prev.maxHeights : buildMaxHeights(Math.random() * 100)
     })
   }
   return next
@@ -367,12 +380,23 @@ function buildBoltBranch(startX: number, startY: number): string {
   return `${Math.round(startX)},${Math.round(startY)} ${Math.round(bx1)},${Math.round(by1)} ${Math.round(bx2)},${Math.round(by2)}`
 }
 
+export function clearLightningTimers(
+  timers: Set<ReturnType<typeof setTimeout>>,
+  refs?: LightningDomRefs
+): void {
+  for (const id of timers) clearTimeout(id)
+  timers.clear()
+  if (refs?.boltSvg) refs.boltSvg.style.opacity = '0'
+  if (refs?.flash) refs.flash.style.opacity = '0'
+}
+
 export function triggerLightningBolt(
   refs: LightningDomRefs,
   timers: Set<ReturnType<typeof setTimeout>>
 ): void {
   const { boltSvg, boltGlow, boltLine, boltBranch, flash } = refs
   if (!boltSvg || !boltLine || !flash) return
+  clearLightningTimers(timers)
   let x = 130 + Math.random() * 740
   let y = 0
   const points: string[] = [`${Math.round(x)},0`]

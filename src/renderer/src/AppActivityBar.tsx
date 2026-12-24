@@ -1,8 +1,8 @@
 import { navigationCopy } from './lib/navigationCopy'
 import { useUiLanguage } from './lib/i18n'
-import { memo, type MouseEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, type MouseEvent } from 'react'
 import { Box, IconButton, Tooltip } from '@mui/material'
-import type { SxProps, Theme } from '@mui/material/styles'
+import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import type { IconType } from 'react-icons'
 import {
   GoBook,
@@ -23,6 +23,10 @@ const activityBarTooltipDelayMs = 350
 const macTitlebarHeight = 44
 const macContentTopGap = 8
 const isMac = typeof window !== 'undefined' && window.platform === 'darwin'
+const RAIL_MAGNIFY_RADIUS_PX = 88
+const RAIL_MAGNIFY_BOOST = 0.16
+const RAIL_PILL_HEIGHT_PX = 18
+const RAIL_SPRING_EASING = 'cubic-bezier(0.22, 1.24, 0.36, 1)'
 type PhiIconComponent = typeof PhiIcons.nav.settings
 type ActivityBarIconFontSize = 'inherit' | 'small' | 'medium' | 'large'
 type ActivityBarIconProps = {
@@ -109,15 +113,146 @@ function createActivityBarReactIcon(Icon: IconType): ActivityBarIconComponent {
 function activityBarButtonSx(active: boolean): SxProps<Theme> {
   return {
     WebkitAppRegion: 'no-drag',
+    borderRadius: 1.5,
     color: active ? 'primary.main' : 'text.secondary',
+    bgcolor: (muiTheme) =>
+      active
+        ? alpha(muiTheme.palette.primary.main, muiTheme.palette.mode === 'dark' ? 0.16 : 0.1)
+        : 'transparent',
+    transform: 'scale(var(--phi-rail-scale, 1))',
+    transition: `transform 210ms ${RAIL_SPRING_EASING}, color 160ms ease, background-color 180ms ease`,
     '&:hover': {
       color: active ? 'primary.main' : 'text.primary',
-      bgcolor: 'action.hover'
+      bgcolor: (muiTheme) =>
+        active
+          ? alpha(muiTheme.palette.primary.main, muiTheme.palette.mode === 'dark' ? 0.22 : 0.14)
+          : muiTheme.palette.action.hover
+    },
+    '&:active': {
+      transform: 'scale(calc(var(--phi-rail-scale, 1) * 0.9))'
+    },
+    '@media (prefers-reduced-motion: reduce)': {
+      transform: 'none',
+      transition: 'color 160ms ease, background-color 180ms ease',
+      '&:active': {
+        transform: 'none'
+      }
     },
     '& svg': {
       color: 'inherit'
     }
-  } as const
+  }
+}
+
+interface CachedRailButton {
+  button: HTMLButtonElement
+  centerY: number
+}
+
+function measureRailButtons(buttons: Iterable<HTMLButtonElement>): CachedRailButton[] {
+  const measured: CachedRailButton[] = []
+  for (const button of buttons) {
+    const rect = button.getBoundingClientRect()
+    measured.push({ button, centerY: rect.top + rect.height / 2 })
+  }
+  return measured
+}
+
+function applyRailScales(
+  entries: readonly CachedRailButton[],
+  lastScales: Map<HTMLButtonElement, string>,
+  pointerY: number
+): void {
+  for (const entry of entries) {
+    const distance = Math.abs(pointerY - entry.centerY)
+    const nextScale =
+      distance >= RAIL_MAGNIFY_RADIUS_PX
+        ? '1'
+        : (
+            1 +
+            RAIL_MAGNIFY_BOOST * 0.5 * (1 + Math.cos((Math.PI * distance) / RAIL_MAGNIFY_RADIUS_PX))
+          ).toFixed(4)
+    if (nextScale !== (lastScales.get(entry.button) ?? '1')) {
+      lastScales.set(entry.button, nextScale)
+      entry.button.style.setProperty('--phi-rail-scale', nextScale)
+    }
+  }
+}
+
+function resetRailScales(lastScales: Map<HTMLButtonElement, string>): void {
+  for (const [button, scale] of lastScales.entries()) {
+    if (scale !== '1') {
+      button.style.setProperty('--phi-rail-scale', '1')
+    }
+  }
+  lastScales.clear()
+}
+
+function useRailProximityScale(): {
+  registerButton: (key: string, node: HTMLButtonElement | null) => void
+  handleMouseEnter: () => void
+  handleMouseMove: (event: MouseEvent<HTMLDivElement>) => void
+  handleMouseLeave: () => void
+  getButtonNode: (key: string) => HTMLButtonElement | null
+} {
+  const buttonMapRef = useRef(new Map<string, HTMLButtonElement>())
+  const cachedButtonsRef = useRef<CachedRailButton[]>([])
+  const lastScalesRef = useRef(new Map<HTMLButtonElement, string>())
+  const rafIdRef = useRef<number | null>(null)
+  const pendingPointerYRef = useRef<number>(Infinity)
+
+  const applyScaleFrame = useCallback(() => {
+    rafIdRef.current = null
+    const pointerY = pendingPointerYRef.current
+    if (!Number.isFinite(pointerY)) return
+    if (cachedButtonsRef.current.length === 0) {
+      cachedButtonsRef.current = measureRailButtons(buttonMapRef.current.values())
+    }
+    applyRailScales(cachedButtonsRef.current, lastScalesRef.current, pointerY)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) window.cancelAnimationFrame(rafIdRef.current)
+    }
+  }, [])
+
+  const registerButton = useCallback((key: string, node: HTMLButtonElement | null) => {
+    if (node) {
+      buttonMapRef.current.set(key, node)
+    } else {
+      buttonMapRef.current.delete(key)
+    }
+    cachedButtonsRef.current = []
+  }, [])
+
+  const handleMouseEnter = useCallback(() => {
+    cachedButtonsRef.current = measureRailButtons(buttonMapRef.current.values())
+  }, [])
+
+  const handleMouseMove = useCallback(
+    (event: MouseEvent<HTMLDivElement>) => {
+      pendingPointerYRef.current = event.clientY
+      if (rafIdRef.current === null) {
+        rafIdRef.current = window.requestAnimationFrame(applyScaleFrame)
+      }
+    },
+    [applyScaleFrame]
+  )
+
+  const handleMouseLeave = useCallback(() => {
+    pendingPointerYRef.current = Infinity
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current)
+      rafIdRef.current = null
+    }
+    resetRailScales(lastScalesRef.current)
+    cachedButtonsRef.current = []
+  }, [])
+
+  const getButtonNode = useCallback((key: string) => buttonMapRef.current.get(key) ?? null, [])
+
+  return { registerButton, handleMouseEnter, handleMouseMove, handleMouseLeave, getButtonNode }
 }
 
 const NavChatIcon = createActivityBarReactIcon(GoComment)
@@ -134,16 +269,19 @@ function WorkspaceSidebarNavButton({
   label,
   icon: Icon,
   active,
+  buttonRef,
   onClick
 }: {
   label: string
   icon: typeof NavChatIcon
   active: boolean
+  buttonRef: (node: HTMLButtonElement | null) => void
   onClick: (event: MouseEvent<HTMLButtonElement>) => void
 }): React.JSX.Element {
   return (
     <Tooltip title={label} placement="right" enterDelay={activityBarTooltipDelayMs}>
       <IconButton
+        ref={buttonRef}
         size="small"
         aria-label={label}
         aria-pressed={active}
@@ -164,14 +302,95 @@ export type AppActivityBarProps = {
   isWorkspaceSidebarModeExpanded: (mode: WorkspaceSidebarMode) => boolean
   onSelectWorkspaceSidebarMode: (mode: WorkspaceSidebarMode) => void
   setIsSettingsOpen: (open: boolean) => void
+  /** Render seamlessly or as frosted glass over the immersive Home sky. */
+  translucentHome?: boolean
+  /** True when the adjacent left workspace sidebar is expanded. */
+  sidebarOpen?: boolean
+}
+
+function buildActivityBarSx(translucentHome: boolean, sidebarOpen: boolean): SxProps<Theme> {
+  const unifiedGlass = translucentHome && sidebarOpen
+  return {
+    width: activityBarWidth,
+    height: '100vh',
+    flexShrink: 0,
+    position: 'relative',
+    zIndex: 3,
+    pt: isMac ? `${macTitlebarHeight + macContentTopGap}px` : 1,
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    gap: 0.5,
+    backgroundColor: (muiTheme) =>
+      unifiedGlass
+        ? alpha(muiTheme.palette.background.paper, muiTheme.palette.mode === 'dark' ? 0.54 : 0.64)
+        : translucentHome
+          ? 'transparent'
+          : muiTheme.palette.mode === 'dark'
+            ? muiTheme.palette.background.default
+            : '#FFFFFF',
+    backdropFilter: unifiedGlass ? 'blur(20px) saturate(140%)' : 'none',
+    borderRight: 'none',
+    transition: 'background-color 220ms ease, backdrop-filter 220ms ease',
+    WebkitAppRegion: 'drag',
+    '& > :not([data-phi-activity-bar-active-pill])': {
+      position: 'relative',
+      zIndex: 8
+    }
+  }
+}
+
+function useActivePillRef(
+  activeMode: WorkspaceSidebarMode | null,
+  getButtonNode: (key: string) => HTMLButtonElement | null
+): React.RefObject<HTMLSpanElement | null> {
+  const pillRef = useRef<HTMLSpanElement>(null)
+  const lastTopRef = useRef<number>(56)
+  useLayoutEffect(() => {
+    const pill = pillRef.current
+    if (!pill) return
+    const button = activeMode ? getButtonNode(activeMode) : null
+    if (!button) {
+      pill.style.opacity = '0'
+      pill.style.transform = `translate3d(0, ${lastTopRef.current}px, 0) scaleY(0.4)`
+      return
+    }
+    const top = button.offsetTop + (button.offsetHeight - RAIL_PILL_HEIGHT_PX) / 2
+    lastTopRef.current = top
+    pill.style.opacity = '1'
+    pill.style.transform = `translate3d(0, ${top}px, 0) scaleY(1)`
+  }, [activeMode, getButtonNode])
+  return pillRef
+}
+
+const ACTIVE_PILL_SX: SxProps<Theme> = {
+  position: 'absolute',
+  left: 2,
+  top: 0,
+  zIndex: 8,
+  width: 3,
+  height: RAIL_PILL_HEIGHT_PX,
+  borderRadius: 999,
+  bgcolor: 'primary.main',
+  pointerEvents: 'none',
+  opacity: 0,
+  transform: 'translate3d(0, 56px, 0) scaleY(0.4)',
+  transition: `transform 260ms ${RAIL_SPRING_EASING}, opacity 160ms ease`,
+  '@media (prefers-reduced-motion: reduce)': {
+    transition: 'none'
+  }
 }
 
 function AppActivityBarImpl({
   isWorkspaceSidebarModeExpanded,
   onSelectWorkspaceSidebarMode,
-  setIsSettingsOpen
+  setIsSettingsOpen,
+  translucentHome = false,
+  sidebarOpen = false
 }: AppActivityBarProps): React.JSX.Element {
   useUiLanguage()
+  const { registerButton, handleMouseEnter, handleMouseMove, handleMouseLeave, getButtonNode } =
+    useRailProximityScale()
 
   const navigationItems = [
     { mode: 'conversations', label: navigationCopy.conversation2, icon: NavChatIcon },
@@ -184,35 +403,33 @@ function AppActivityBarImpl({
     { mode: 'wrappers', label: resourceUi.wrappers, icon: NavWrappersIcon }
   ] as const
 
+  const activeMode =
+    navigationItems.find(({ mode }) => isWorkspaceSidebarModeExpanded(mode))?.mode ?? null
+  const pillRef = useActivePillRef(activeMode, getButtonNode)
+
   return (
     <Box
       className="app-activity-bar"
-      sx={{
-        width: activityBarWidth,
-        height: '100vh',
-        flexShrink: 0,
-        position: 'relative',
-        zIndex: 1,
-        pt: isMac ? `${macTitlebarHeight + macContentTopGap}px` : 1,
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        gap: 0.5,
-        backgroundColor: (muiTheme) =>
-          muiTheme.palette.mode === 'dark' ? muiTheme.palette.background.default : '#FFFFFF',
-        WebkitAppRegion: 'drag',
-        '& > *': {
-          position: 'relative',
-          zIndex: 8
-        }
-      }}
+      data-phi-activity-bar-translucent={translucentHome ? 'true' : undefined}
+      onMouseEnter={handleMouseEnter}
+      onMouseMove={handleMouseMove}
+      onMouseLeave={handleMouseLeave}
+      sx={buildActivityBarSx(translucentHome, sidebarOpen)}
     >
+      <Box
+        ref={pillRef}
+        component="span"
+        aria-hidden
+        data-phi-activity-bar-active-pill={activeMode ?? ''}
+        sx={ACTIVE_PILL_SX}
+      />
       {navigationItems.map(({ mode, label, icon }) => (
         <WorkspaceSidebarNavButton
           key={mode}
           label={label}
           icon={icon}
-          active={isWorkspaceSidebarModeExpanded(mode)}
+          active={activeMode === mode}
+          buttonRef={(node) => registerButton(mode, node)}
           onClick={() => onSelectWorkspaceSidebarMode(mode)}
         />
       ))}
@@ -223,6 +440,7 @@ function AppActivityBarImpl({
         enterDelay={activityBarTooltipDelayMs}
       >
         <IconButton
+          ref={(node) => registerButton('settings', node)}
           size="small"
           aria-label={navigationCopy.settings}
           sx={{ ...activityBarButtonSx(false), mb: 1 }}
@@ -242,7 +460,9 @@ function appActivityBarPropsEqual(prev: AppActivityBarProps, next: AppActivityBa
   return (
     prev.isWorkspaceSidebarModeExpanded === next.isWorkspaceSidebarModeExpanded &&
     prev.onSelectWorkspaceSidebarMode === next.onSelectWorkspaceSidebarMode &&
-    prev.setIsSettingsOpen === next.setIsSettingsOpen
+    prev.setIsSettingsOpen === next.setIsSettingsOpen &&
+    prev.translucentHome === next.translucentHome &&
+    prev.sidebarOpen === next.sidebarOpen
   )
 }
 

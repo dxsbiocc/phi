@@ -127,7 +127,33 @@ export const homeCopy = defineCopy(
       'Walk through the architecture of the current project and highlight the key entry points and risks.',
     starterPlanBuildLabel: 'Draft a research or build plan',
     starterPlanBuildPrompt:
-      'Help me break down a new idea into clear milestones, trade-offs, and a concrete first step.'
+      'Help me break down a new idea into clear milestones, trade-offs, and a concrete first step.',
+    locationMismatchBubble: (detected?: string) =>
+      detected
+        ? `IP looks like ${detected} (timezone mismatch) · Set city`
+        : 'Network location mismatches local timezone · Set city',
+    locationMismatchTooltip:
+      'Your IP location does not match your system timezone (often due to a VPN or proxy). Click to choose your city or use system location.',
+    dismissLocationMismatch: 'Dismiss location mismatch notice',
+    locationSwitchTooltip: 'Change weather location',
+    locationPopoverTitle: 'Weather location',
+    locationSearchPlaceholder: 'Search city (e.g. Beijing, Tokyo, London)',
+    locationSearching: 'Searching cities…',
+    locationNoResults: 'No matching cities found',
+    locationUseSystem: 'Use system location',
+    locationDetectingSystem: 'Locating via macOS…',
+    locationUseAuto: 'Reset to auto (IP)',
+    locationSourceAuto: 'Auto (IP)',
+    locationSourceSystem: 'System location',
+    locationSourceManual: 'Manual city',
+    locationErrorDenied:
+      'Location permission denied. Enable Location Services for Phi in System Settings or search a city above.',
+    locationErrorDisabled:
+      'macOS Location Services are turned off. Enable them in System Settings or search a city above.',
+    locationErrorTimeout: 'System location timed out. Please try again or search a city above.',
+    locationErrorUnsupported:
+      'System location is only available on macOS. Search and pick a city above.',
+    locationErrorUnknown: 'Could not determine system location. Please search a city above.'
   },
   {
     continueYourWork: '继续你的工作',
@@ -249,6 +275,30 @@ export const homeCopy = defineCopy(
     starterExploreCodeLabel: '读懂当前项目',
     starterExploreCodePrompt: '梳理当前项目的整体架构、核心入口与潜在风险点。',
     starterPlanBuildLabel: '起草研究或开发计划',
-    starterPlanBuildPrompt: '帮我把一个新想法拆解成清晰的阶段目标、关键取舍与第一步行动。'
+    starterPlanBuildPrompt: '帮我把一个新想法拆解成清晰的阶段目标、关键取舍与第一步行动。',
+    locationMismatchBubble: (detected?: string) =>
+      detected
+        ? `当前 IP 定位到 ${detected}（与本地时区不一致）· 点击校准`
+        : '当前网络定位与系统时区不一致 · 点击校准位置',
+    locationMismatchTooltip:
+      '检测到当前网络 IP 与系统时区不一致（常见于开启代理或 VPN），已隐藏异地气温。点击可改用系统定位或手动选择城市。',
+    dismissLocationMismatch: '关闭位置不一致提示',
+    locationSwitchTooltip: '切换天气城市或定位方式',
+    locationPopoverTitle: '天气位置',
+    locationSearchPlaceholder: '搜索城市（如 北京、上海、Tokyo）',
+    locationSearching: '正在搜索城市…',
+    locationNoResults: '未找到匹配城市',
+    locationUseSystem: '使用系统定位',
+    locationDetectingSystem: '正在获取系统定位…',
+    locationUseAuto: '恢复自动定位（IP）',
+    locationSourceAuto: '自动（IP）',
+    locationSourceSystem: '系统定位',
+    locationSourceManual: '手动城市',
+    locationErrorDenied:
+      '系统定位权限未授予，可在「系统设置 → 隐私与安全性 → 定位服务」开启，或在上方直接搜索城市。',
+    locationErrorDisabled: 'macOS 定位服务已关闭，请先开启定位服务或在上方直接搜索城市。',
+    locationErrorTimeout: '获取系统定位超时，请重试或在上方搜索城市。',
+    locationErrorUnsupported: '当前系统不支持原生定位，请在上方搜索并选择城市。',
+    locationErrorUnknown: '未能获取系统定位，请在上方搜索并选择城市。'
   }
 )

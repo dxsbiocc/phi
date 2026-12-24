@@ -57,9 +57,17 @@ export default function WindowNavigationControls({
         <IconButton
           size="small"
           aria-label={isSidebarOpen ? windowUiCopy.collapseSidebar : windowUiCopy.expandSidebar}
+          aria-pressed={isSidebarOpen}
           data-phi-window-sidebar-toggle-icon={isSidebarOpen ? 'collapse' : 'expand'}
           onClick={onToggleSidebar}
-          sx={{ ...iconButtonSx, color: isSidebarOpen ? 'text.primary' : 'text.secondary' }}
+          sx={{
+            ...iconButtonSx,
+            color: isSidebarOpen ? 'primary.main' : 'text.secondary',
+            '&:hover': {
+              bgcolor: 'action.hover',
+              color: isSidebarOpen ? 'primary.main' : 'text.primary'
+            }
+          }}
         >
           <SidebarToggleIcon size={20.5} />
         </IconButton>

@@ -7,6 +7,15 @@ const subscribeAnnihilation = (listener: () => void): (() => void) =>
 const getAnnihilationSnapshot = (): boolean => annihilationStore.hasActiveBursts
 const getAnnihilationServerSnapshot = (): boolean => false
 
+const PORTAL_CANVAS_STYLE = {
+  position: 'fixed',
+  inset: 0,
+  width: '100vw',
+  height: '100vh',
+  pointerEvents: 'none',
+  zIndex: 9999
+} as const
+
 /**
  * Shared top-level micro-particle annihilation overlay portal.
  *
@@ -86,14 +95,7 @@ export const AnnihilationPortal = memo(function AnnihilationPortal(): React.JSX.
       ref={canvasRef}
       aria-hidden="true"
       data-phi-annihilation-portal="true"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        width: '100vw',
-        height: '100vh',
-        pointerEvents: 'none',
-        zIndex: 9999
-      }}
+      style={PORTAL_CANVAS_STYLE}
     />,
     document.body
   )

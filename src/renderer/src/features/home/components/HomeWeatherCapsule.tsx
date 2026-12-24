@@ -14,12 +14,21 @@ import {
 } from '../lib/homeCelestial'
 import { homeCopy } from '../lib/homeCopy'
 import {
+  readDismissedMismatchKey,
+  writeDismissedMismatchKey
+} from '../lib/homeWeatherLocationStorage'
+import {
   buildWeatherForecastPrompt,
   formatRegionalTemperature,
   formatRegionalWindSpeed,
   resolveTemperatureUnit,
   type TemperatureUnit
 } from '../lib/homeWeatherUnits'
+import {
+  HomeWeatherLocationPopover,
+  LocationMismatchBubble,
+  LocationPinGlyph
+} from './HomeWeatherLocationPopover'
 
 const CLOUD_PATH =
   'M4.2 10.2h7.4a2.6 2.6 0 0 0 .3-5.18A3.8 3.8 0 0 0 4.6 4.1 2.9 2.9 0 0 0 4.2 10.2Z'
@@ -140,6 +149,14 @@ function ForecastLaunchArrow(): React.JSX.Element {
   )
 }
 
+function formatOnlineWeatherPrimary(weather: HomeWeatherSnapshot, unit: TemperatureUnit): string {
+  const parts = [formatRegionalTemperature(weather.temperatureC!, unit)]
+  if (weather.condition) parts.push(formatWeatherConditionLabel(weather.condition))
+  const locationLabel = weather.city || weather.countryCode
+  if (locationLabel) parts.push(locationLabel)
+  return parts.join(' · ')
+}
+
 function buildCapsuleCopy(
   celestial: HomeCelestialState,
   weather: HomeWeatherSnapshot | null,
@@ -150,7 +167,6 @@ function buildCapsuleCopy(
     weather?.status === 'ok' &&
     typeof weather.temperatureC === 'number' &&
     Number.isFinite(weather.temperatureC)
-  const conditionText = weather?.condition ? formatWeatherConditionLabel(weather.condition) : null
   const lunarText = formatLunarPhaseLabel(celestial.lunarPhase)
   const percent = Math.round(celestial.progress * 100)
   const arcText =
@@ -158,9 +174,8 @@ function buildCapsuleCopy(
       ? homeCopy.sunProgressLabel(percent)
       : homeCopy.moonProgressLabel(percent)
 
-  const tempLabel = isOnline ? formatRegionalTemperature(weather.temperatureC!, unit) : ''
   const primary = isOnline
-    ? `${tempLabel}${conditionText ? ` · ${conditionText}` : ''}${weather.city ? ` · ${weather.city}` : ''}`
+    ? formatOnlineWeatherPrimary(weather, unit)
     : `${homeCopy.celestialTrackOffline} · ${arcText}`
   const secondary =
     celestial.body === 'sun'
@@ -233,12 +248,60 @@ const CAPSULE_CLICKABLE_SX: SxProps<Theme> = {
 
 const CAPSULE_DISABLED_SX: SxProps<Theme> = { ...CAPSULE_BASE_SX, opacity: 0.65 }
 
+const LOCATION_BUTTON_SX: SxProps<Theme> = {
+  appearance: 'none',
+  font: 'inherit',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  width: 26,
+  height: 26,
+  p: 0,
+  flexShrink: 0,
+  borderRadius: 999,
+  border: 1,
+  borderColor: (theme) =>
+    theme.palette.mode === 'dark'
+      ? alpha(theme.palette.common.white, 0.12)
+      : alpha(theme.palette.common.black, 0.08),
+  bgcolor: (theme) =>
+    alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.46 : 0.68),
+  backdropFilter: 'blur(14px) saturate(135%)',
+  color: 'text.secondary',
+  cursor: 'pointer',
+  transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease',
+  '&:hover': {
+    borderColor: (theme) => alpha(theme.palette.primary.main, 0.48),
+    bgcolor: (theme) =>
+      alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.76 : 0.92),
+    color: 'primary.main'
+  },
+  '&:focus-visible': {
+    outline: '2px solid',
+    outlineColor: 'primary.main',
+    outlineOffset: 2
+  }
+}
+
 function resolveCapsuleSurfaceSx(interactive: boolean, isDisabled: boolean): SxProps<Theme> {
   if (isDisabled) return CAPSULE_DISABLED_SX
   return interactive ? CAPSULE_CLICKABLE_SX : CAPSULE_BASE_SX
 }
 
-const WEATHER_BAR_SX = { display: 'flex', justifyContent: 'center', mb: 1.5 } as const
+const WEATHER_BAR_SX = {
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  gap: 0.75,
+  mb: 1.5
+} as const
+const CAPSULE_ROW_SX = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 0.6,
+  maxWidth: '100%'
+} as const
 const GLYPH_WRAP_SX = { display: 'inline-flex', alignItems: 'center', flexShrink: 0 } as const
 const PRIMARY_TEXT_SX = {
   fontSize: '0.74rem',
@@ -290,22 +353,68 @@ function CapsuleSegments({
   )
 }
 
-export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
+function resolveMismatchKey(weather: HomeWeatherSnapshot | null): string | null {
+  if (weather?.status !== 'location_mismatch') return null
+  return `${weather.detectedCity ?? ''}|${weather.detectedCountryCode ?? ''}`
+}
+
+function CapsuleActionPill({
   celestial,
   weather,
-  locale,
-  timeZone,
-  disabled = false,
-  onAskForecast
+  primary,
+  secondary,
+  tooltip,
+  interactive,
+  isDisabled,
+  onClick
 }: {
   celestial: HomeCelestialState
   weather: HomeWeatherSnapshot | null
-  locale?: string
-  timeZone?: string
-  disabled?: boolean
-  onAskForecast?: (promptText: string) => void | Promise<void>
+  primary: string
+  secondary: string
+  tooltip: string
+  interactive: boolean
+  isDisabled: boolean
+  onClick: () => void
 }): React.JSX.Element {
-  useUiLanguage()
+  const condition = weather?.status === 'ok' ? weather.condition : undefined
+  const content = (
+    <CapsuleSegments
+      isSun={celestial.body === 'sun'}
+      condition={condition}
+      primary={primary}
+      secondary={secondary}
+      interactive={interactive}
+    />
+  )
+  if (!interactive) {
+    return (
+      <Box data-phi-snow-cap="true" title={tooltip} sx={CAPSULE_BASE_SX}>
+        {content}
+      </Box>
+    )
+  }
+  return (
+    <Box
+      component="button"
+      type="button"
+      disabled={isDisabled}
+      onClick={onClick}
+      aria-label={tooltip}
+      data-phi-home-weather-action="forecast"
+      data-phi-snow-cap="true"
+      title={tooltip}
+      sx={resolveCapsuleSurfaceSx(true, isDisabled)}
+    >
+      {content}
+    </Box>
+  )
+}
+
+function useForecastSubmit(onAskForecast?: (promptText: string) => void | Promise<void>): {
+  submitting: boolean
+  submit: (promptText: string, disabled: boolean) => void
+} {
   const [submitting, setSubmitting] = useState(false)
   const inFlightRef = useRef(false)
   const mountedRef = useRef(true)
@@ -315,14 +424,9 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
       mountedRef.current = false
     }
   }, [])
-  const unit = resolveTemperatureUnit({ countryCode: weather?.countryCode, locale, timeZone })
-  const interactive = typeof onAskForecast === 'function'
-  const isDisabled = disabled || submitting
-  const { primary, secondary, tooltip } = buildCapsuleCopy(celestial, weather, unit, interactive)
 
-  const handleClick = (): void => {
-    if (!onAskForecast || isDisabled || inFlightRef.current) return
-    const promptText = buildWeatherForecastPrompt(celestial, weather, unit)
+  const submit = (promptText: string, disabled: boolean): void => {
+    if (!onAskForecast || disabled || submitting || inFlightRef.current) return
     inFlightRef.current = true
     setSubmitting(true)
     void Promise.resolve(onAskForecast(promptText))
@@ -332,28 +436,83 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
         if (mountedRef.current) setSubmitting(false)
       })
   }
+  return { submitting, submit }
+}
+
+export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
+  celestial,
+  weather,
+  locale,
+  timeZone,
+  disabled = false,
+  enableLocationPicker = false,
+  onAskForecast
+}: {
+  celestial: HomeCelestialState
+  weather: HomeWeatherSnapshot | null
+  locale?: string
+  timeZone?: string
+  disabled?: boolean
+  enableLocationPicker?: boolean
+  onAskForecast?: (promptText: string) => void | Promise<void>
+}): React.JSX.Element {
+  useUiLanguage()
+  const { submitting, submit } = useForecastSubmit(onAskForecast)
+  const [locationAnchor, setLocationAnchor] = useState<HTMLElement | null>(null)
+  const [dismissedKey, setDismissedKey] = useState<string | null>(() => readDismissedMismatchKey())
+  const unit = resolveTemperatureUnit({ countryCode: weather?.countryCode, locale, timeZone })
+  const interactive = typeof onAskForecast === 'function'
+  const isDisabled = disabled || submitting
+  const copy = buildCapsuleCopy(celestial, weather, unit, interactive)
+  const mismatchKey = resolveMismatchKey(weather)
+  const showMismatch = enableLocationPicker && mismatchKey !== null && dismissedKey !== mismatchKey
+
+  const handleDismissMismatch = (): void => {
+    if (mismatchKey === null) return
+    writeDismissedMismatchKey(mismatchKey)
+    setDismissedKey(mismatchKey)
+  }
 
   return (
     <Box data-phi-home-weather-bar="true" data-phi-home-weather-unit={unit} sx={WEATHER_BAR_SX}>
-      <Box
-        component={interactive ? 'button' : 'div'}
-        type={interactive ? 'button' : undefined}
-        disabled={interactive ? isDisabled : undefined}
-        onClick={interactive ? handleClick : undefined}
-        aria-label={interactive ? tooltip : undefined}
-        data-phi-home-weather-action={interactive ? 'forecast' : undefined}
-        data-phi-snow-cap="true"
-        title={tooltip}
-        sx={resolveCapsuleSurfaceSx(interactive, isDisabled)}
-      >
-        <CapsuleSegments
-          isSun={celestial.body === 'sun'}
-          condition={weather?.condition}
-          primary={primary}
-          secondary={secondary}
+      <Box sx={CAPSULE_ROW_SX}>
+        <CapsuleActionPill
+          celestial={celestial}
+          weather={weather}
+          primary={copy.primary}
+          secondary={copy.secondary}
+          tooltip={copy.tooltip}
           interactive={interactive}
+          isDisabled={isDisabled}
+          onClick={() => submit(buildWeatherForecastPrompt(celestial, weather, unit), disabled)}
         />
+        {enableLocationPicker ? (
+          <Box
+            component="button"
+            type="button"
+            data-phi-home-weather-location-trigger="true"
+            title={homeCopy.locationSwitchTooltip}
+            aria-label={homeCopy.locationSwitchTooltip}
+            onClick={(event) => setLocationAnchor(event.currentTarget)}
+            sx={LOCATION_BUTTON_SX}
+          >
+            <LocationPinGlyph size={12} />
+          </Box>
+        ) : null}
       </Box>
+      {showMismatch ? (
+        <LocationMismatchBubble
+          detectedLabel={weather?.detectedCity || weather?.detectedCountryCode}
+          onOpenPicker={setLocationAnchor}
+          onDismiss={handleDismissMismatch}
+        />
+      ) : null}
+      {enableLocationPicker ? (
+        <HomeWeatherLocationPopover
+          anchorEl={locationAnchor}
+          onClose={() => setLocationAnchor(null)}
+        />
+      ) : null}
     </Box>
   )
 })
@@ -372,6 +531,7 @@ export const HomeWeatherHeader = memo(function HomeWeatherHeader({
       celestial={celestial}
       weather={weather}
       disabled={disabled}
+      enableLocationPicker
       onAskForecast={onAskForecast}
     />
   )

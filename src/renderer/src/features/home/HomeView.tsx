@@ -58,6 +58,12 @@ interface HomeViewProps {
   showPersonaSetupHint?: boolean
   onOpenPersonaSetup?: () => void
   onDismissPersonaSetup?: () => void
+  /** Left inset applied when Home sky bleeds behind the translucent left chrome. */
+  contentLeftInsetPx?: number
+  /** Right inset applied when Home sky bleeds behind a docked translucent right panel. */
+  contentRightInsetPx?: number
+  /** Synchronized inset transition when side panels animate open or closed. */
+  insetTransition?: string
 }
 
 const EMPTY_PROJECT_WORK: HomeRecentWorkItem[] = []
@@ -117,57 +123,69 @@ function useHomeRecentWork(
   }, [lastClosedSessionPath, projectWork, sessionBackgroundActivity, sessions])
 }
 
+const PERSONA_HINT_PILL_SX = {
+  pointerEvents: 'auto',
+  width: 'fit-content',
+  maxWidth: HOME_COLUMN_MAX_WIDTH,
+  px: 1.5,
+  py: 0.65,
+  borderRadius: 999,
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  border: 1,
+  borderColor: (theme: { palette: { mode: string; common: { white: string; black: string } } }) =>
+    theme.palette.mode === 'dark'
+      ? alpha(theme.palette.common.white, 0.11)
+      : alpha(theme.palette.common.black, 0.08),
+  bgcolor: (theme: { palette: { mode: string; background: { paper: string } } }) =>
+    alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.56 : 0.78),
+  backdropFilter: 'blur(14px) saturate(135%)',
+  boxShadow: (theme: { palette: { mode: string } }) =>
+    theme.palette.mode === 'dark'
+      ? '0 8px 24px rgba(0, 0, 0, 0.28)'
+      : '0 8px 24px rgba(15, 23, 42, 0.08)'
+} as const
+
 /**
  * Floating bottom-anchored persona hint. Positioned out of normal document flow
  * so showing or dismissing it causes 0px reflow to the hero, composer, or recent strip.
  */
 const HomePersonaHintBanner = memo(function HomePersonaHintBanner({
   onOpenPersonaSetup,
-  onDismissPersonaSetup
+  onDismissPersonaSetup,
+  leftInsetPx = 0,
+  rightInsetPx = 0,
+  insetTransition
 }: {
   onOpenPersonaSetup: () => void
   onDismissPersonaSetup?: () => void
+  leftInsetPx?: number
+  rightInsetPx?: number
+  insetTransition?: string
 }): React.JSX.Element {
   return (
     <Box
       sx={{
         position: 'absolute',
-        left: 0,
-        right: 0,
+        left: leftInsetPx,
+        right: rightInsetPx,
         bottom: { xs: 16, sm: 22 },
         zIndex: 2,
         display: 'flex',
         justifyContent: 'center',
         px: { xs: 2, sm: 3 },
-        pointerEvents: 'none'
+        pointerEvents: 'none',
+        transition: insetTransition,
+        '@media (prefers-reduced-motion: reduce)': {
+          transition: 'none'
+        }
       }}
     >
       <Stack
         direction="row"
         spacing={1}
         data-phi-home-persona-hint="true"
-        sx={{
-          pointerEvents: 'auto',
-          width: 'fit-content',
-          maxWidth: HOME_COLUMN_MAX_WIDTH,
-          px: 1.5,
-          py: 0.65,
-          borderRadius: 999,
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          border: 1,
-          borderColor: (theme) =>
-            theme.palette.mode === 'dark'
-              ? alpha(theme.palette.common.white, 0.11)
-              : alpha(theme.palette.common.black, 0.08),
-          bgcolor: (theme) =>
-            alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.56 : 0.78),
-          backdropFilter: 'blur(14px) saturate(135%)',
-          boxShadow: (theme) =>
-            theme.palette.mode === 'dark'
-              ? '0 8px 24px rgba(0, 0, 0, 0.28)'
-              : '0 8px 24px rgba(15, 23, 42, 0.08)'
-        }}
+        sx={PERSONA_HINT_PILL_SX}
       >
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0 }}>
           <PhiIcons.settings.persona
@@ -274,7 +292,10 @@ function useAskWeatherForecast(
 
 const HOME_SCROLL_SX = {
   position: 'absolute',
-  inset: 0,
+  top: 0,
+  right: 0,
+  bottom: 0,
+  left: 0,
   zIndex: 1,
   overflowY: 'auto',
   px: { xs: 2, sm: 3, lg: 4 },
@@ -319,11 +340,25 @@ export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.
     setExternalDraft((prev) => ({ key: (prev?.key ?? 0) + 1, text: promptText }))
   }, [])
 
+  const contentLeftInsetPx = props.contentLeftInsetPx ?? 0
+  const contentRightInsetPx = props.contentRightInsetPx ?? 0
+  const insetTransition = props.insetTransition
+
   return (
     <Box component="section" aria-labelledby="home-heading" sx={HOME_ROOT_SX}>
       <HomeAtmosphericSkyStage prefersReducedMotion={prefersReducedMotion} />
       <HomeGlowLayer prefersReducedMotion={prefersReducedMotion} />
-      <Box sx={HOME_SCROLL_SX}>
+      <Box
+        sx={{
+          ...HOME_SCROLL_SX,
+          left: contentLeftInsetPx,
+          right: contentRightInsetPx,
+          transition: insetTransition,
+          '@media (prefers-reduced-motion: reduce)': {
+            transition: 'none'
+          }
+        }}
+      >
         <Box sx={HOME_COLUMN_SX}>
           <HomeWeatherHeader disabled={props.busy} onAskForecast={handleAskWeatherForecast} />
           <HomePrompt
@@ -355,6 +390,9 @@ export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.
         <HomePersonaHintBanner
           onOpenPersonaSetup={props.onOpenPersonaSetup}
           onDismissPersonaSetup={props.onDismissPersonaSetup}
+          leftInsetPx={contentLeftInsetPx}
+          rightInsetPx={contentRightInsetPx}
+          insetTransition={insetTransition}
         />
       ) : null}
     </Box>

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { Box, IconButton, Tooltip, Typography } from '@mui/material'
+import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import { GoScreenFull, GoScreenNormal, GoSync, GoX } from 'react-icons/go'
 import { LuCheckCheck } from 'react-icons/lu'
 import { PhiIcons } from '../icons'
@@ -16,6 +17,11 @@ import {
   type WorkspaceSidePanelColumns,
   type WorkspaceSidePanelMode
 } from '../lib/workspaceSidePanelMode'
+import {
+  SIDE_PANEL_LAYOUT_MS,
+  SIDE_PANEL_MOTION_EASING,
+  useWorkspaceSidePanelFlip
+} from '../lib/app-shell/workspaceSidePanelMotion'
 import type { DirectoryListing } from '../types'
 import type { FileTreeActions } from '../features/file-preview/lib/fileTreeActions'
 import type { FileDownloadState } from '../features/file-preview/lib/filePreviewState'
@@ -311,23 +317,12 @@ export function WorkspaceFilesPane({
   )
 }
 
-export function WorkspaceSidePanel({
-  width,
-  slots,
-  columns,
-  maximized,
-  singleVisibleMode = null,
-  onCloseSlot,
-  onClearJobs,
-  onRefreshJobs,
-  onToggleMaximized,
-  renderSlot
-}: {
-  width: number | string
-  slots: WorkspaceSidePanelMode[]
-  columns?: WorkspaceSidePanelColumns
-  maximized: WorkspaceSidePanelMode | null
-  singleVisibleMode?: WorkspaceSidePanelMode | null
+interface WorkspaceSidePanelSlotCardProps {
+  mode: WorkspaceSidePanelMode
+  placement: ReturnType<typeof workspaceSidePanelSlotPlacement>
+  maximized: boolean
+  translucentHome?: boolean
+  registerSlotElement: (mode: WorkspaceSidePanelMode, node: HTMLDivElement | null) => void
   onCloseSlot: (mode: WorkspaceSidePanelMode) => void
   onClearJobs?: () => void
   onRefreshJobs?: () => void
@@ -336,7 +331,170 @@ export function WorkspaceSidePanel({
     mode: WorkspaceSidePanelMode,
     context: WorkspaceSidePanelSlotRenderContext
   ) => ReactNode
-}): React.JSX.Element {
+}
+
+function WorkspaceSidePanelSlotCard({
+  mode,
+  placement,
+  maximized,
+  translucentHome = false,
+  registerSlotElement,
+  onCloseSlot,
+  onClearJobs,
+  onRefreshJobs,
+  onToggleMaximized,
+  renderSlot
+}: WorkspaceSidePanelSlotCardProps): React.JSX.Element {
+  const glassSlot = translucentHome && !maximized
+  const actions = (
+    <WorkspaceSidePanelSlotActions
+      mode={mode}
+      maximized={maximized}
+      showLayoutAction
+      onClearJobs={onClearJobs}
+      onRefreshJobs={onRefreshJobs}
+      onToggleMaximized={() => onToggleMaximized(mode)}
+      onClose={() => onCloseSlot(mode)}
+    />
+  )
+  return (
+    <Box
+      ref={(node: HTMLDivElement | null) => registerSlotElement(mode, node)}
+      data-phi-workspace-side-panel-slot={mode}
+      role="region"
+      aria-label={workspacePanelLabels[mode]}
+      sx={{
+        gridColumn: placement.gridColumn,
+        gridRow: placement.gridRow,
+        minWidth: 0,
+        minHeight: placement.spansFullColumn ? 0 : 240,
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+        border: 1,
+        borderColor: (muiTheme) =>
+          glassSlot
+            ? muiTheme.palette.mode === 'dark'
+              ? alpha(muiTheme.palette.common.white, 0.12)
+              : alpha(muiTheme.palette.common.black, 0.08)
+            : muiTheme.palette.divider,
+        borderRadius: '16px',
+        bgcolor: (muiTheme) =>
+          glassSlot
+            ? alpha(
+                muiTheme.palette.background.paper,
+                muiTheme.palette.mode === 'dark' ? 0.68 : 0.72
+              )
+            : muiTheme.palette.background.paper,
+        boxShadow: (muiTheme) =>
+          glassSlot
+            ? muiTheme.palette.mode === 'dark'
+              ? 'inset 0 1px 0 rgba(255, 255, 255, 0.06)'
+              : 'inset 0 1px 0 rgba(255, 255, 255, 0.55)'
+            : 'none',
+        transition: 'border-color 180ms ease, box-shadow 220ms ease, background-color 220ms ease',
+        '@media (prefers-reduced-motion: reduce)': {
+          transition: 'none'
+        }
+      }}
+    >
+      {mode === 'browser' || mode === 'terminal' ? (
+        renderSlot(mode, { headerActions: actions })
+      ) : (
+        <>
+          <WorkspaceSidePanelSlotHeader mode={mode} actions={actions} />
+          <Box sx={{ flex: 1, minHeight: 0, display: 'flex' }}>
+            {renderSlot(mode, { headerActions: actions })}
+          </Box>
+        </>
+      )}
+    </Box>
+  )
+}
+
+interface WorkspaceSidePanelProps {
+  width: number | string
+  slots: WorkspaceSidePanelMode[]
+  columns?: WorkspaceSidePanelColumns
+  maximized: WorkspaceSidePanelMode | null
+  singleVisibleMode?: WorkspaceSidePanelMode | null
+  isResizing?: boolean
+  translucentHome?: boolean
+  onCloseSlot: (mode: WorkspaceSidePanelMode) => void
+  onClearJobs?: () => void
+  onRefreshJobs?: () => void
+  onToggleMaximized: (mode: WorkspaceSidePanelMode) => void
+  renderSlot: (
+    mode: WorkspaceSidePanelMode,
+    context: WorkspaceSidePanelSlotRenderContext
+  ) => ReactNode
+}
+
+function sidePanelContainerSx({
+  width,
+  isMaximized,
+  hasVisibleSlots,
+  columnCount,
+  rowCount,
+  isResizing,
+  translucentHome
+}: {
+  width: number | string
+  isMaximized: boolean
+  hasVisibleSlots: boolean
+  columnCount: number
+  rowCount: number
+  isResizing: boolean
+  translucentHome: boolean
+}): SxProps<Theme> {
+  const height = isMaximized ? '100%' : '100vh'
+  const glassShell = translucentHome && !isMaximized
+  return {
+    width,
+    flex: isMaximized ? 1 : undefined,
+    height,
+    maxHeight: height,
+    boxSizing: 'border-box',
+    flexShrink: 0,
+    display: 'grid',
+    gridTemplateColumns: !hasVisibleSlots
+      ? 'none'
+      : columnCount > 1
+        ? 'repeat(2, minmax(0, 1fr))'
+        : 'minmax(0, 1fr)',
+    gridTemplateRows: hasVisibleSlots ? `repeat(${rowCount}, minmax(0, 1fr))` : 'none',
+    minHeight: 0,
+    gap: workspacePanelGap,
+    p: workspacePanelGap,
+    pt: isMaximized ? 0 : workspacePanelGap,
+    bgcolor: (muiTheme) =>
+      glassShell
+        ? alpha(muiTheme.palette.background.paper, muiTheme.palette.mode === 'dark' ? 0.24 : 0.28)
+        : muiTheme.palette.background.default,
+    backdropFilter: glassShell ? 'blur(22px) saturate(145%)' : 'none',
+    transition: isResizing
+      ? 'none'
+      : `width ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}, background-color 220ms ease`,
+    '@media (prefers-reduced-motion: reduce)': {
+      transition: 'none'
+    }
+  }
+}
+
+export function WorkspaceSidePanel({
+  width,
+  slots,
+  columns,
+  maximized,
+  singleVisibleMode = null,
+  isResizing = false,
+  translucentHome = false,
+  onCloseSlot,
+  onClearJobs,
+  onRefreshJobs,
+  onToggleMaximized,
+  renderSlot
+}: WorkspaceSidePanelProps): React.JSX.Element {
   useUiLanguage()
   const selectedMode = maximized ?? singleVisibleMode
   const visibleSlots = selectedMode ? slots.filter((mode) => mode === selectedMode) : slots
@@ -344,86 +502,49 @@ export function WorkspaceSidePanel({
   const isMaximized = maximized !== null
   const columnCount = visibleSlots.length > 2 ? 2 : 1
   const rowCount = Math.min(2, visibleSlots.length)
+  const hasVisibleSlots = visibleSlots.length > 0
+  const registerSlotElement = useWorkspaceSidePanelFlip({
+    visibleSlots,
+    columnCount,
+    maximized,
+    width,
+    isResizing
+  })
+
   return (
     <Box
       data-phi-workspace-tools-side-panel="true"
       data-phi-workspace-side-panel-modes={slots.join(',')}
-      data-phi-workspace-side-panel-columns={
-        visibleSlots.length > 0 ? String(columnCount) : undefined
-      }
+      data-phi-workspace-side-panel-columns={hasVisibleSlots ? String(columnCount) : undefined}
       data-phi-workspace-side-panel-maximized={maximized ?? undefined}
-      sx={{
+      data-phi-workspace-side-panel-translucent={
+        translucentHome && !isMaximized ? 'true' : undefined
+      }
+      sx={sidePanelContainerSx({
         width,
-        flex: isMaximized ? 1 : undefined,
-        height: isMaximized ? '100%' : '100vh',
-        maxHeight: isMaximized ? '100%' : '100vh',
-        boxSizing: 'border-box',
-        flexShrink: 0,
-        display: 'grid',
-        gridTemplateColumns:
-          visibleSlots.length > 0
-            ? columnCount > 1
-              ? 'repeat(2, minmax(0, 1fr))'
-              : 'minmax(0, 1fr)'
-            : 'none',
-        gridTemplateRows: visibleSlots.length > 0 ? `repeat(${rowCount}, minmax(0, 1fr))` : 'none',
-        minHeight: 0,
-        gap: workspacePanelGap,
-        p: workspacePanelGap,
-        pt: isMaximized ? 0 : workspacePanelGap,
-        bgcolor: 'background.default'
-      }}
-    >
-      {visibleSlots.map((mode, index) => {
-        const placement = workspaceSidePanelSlotPlacement(
-          index,
-          visibleSlots.length,
-          visibleColumns
-        )
-        const actions = (
-          <WorkspaceSidePanelSlotActions
-            mode={mode}
-            maximized={maximized === mode}
-            showLayoutAction
-            onClearJobs={onClearJobs}
-            onRefreshJobs={onRefreshJobs}
-            onToggleMaximized={() => onToggleMaximized(mode)}
-            onClose={() => onCloseSlot(mode)}
-          />
-        )
-        return (
-          <Box
-            key={mode}
-            data-phi-workspace-side-panel-slot={mode}
-            role="region"
-            aria-label={workspacePanelLabels[mode]}
-            sx={{
-              gridColumn: placement.gridColumn,
-              gridRow: placement.gridRow,
-              minWidth: 0,
-              minHeight: placement.spansFullColumn ? 0 : 240,
-              display: 'flex',
-              flexDirection: 'column',
-              overflow: 'hidden',
-              border: 1,
-              borderColor: 'divider',
-              borderRadius: '16px',
-              bgcolor: 'background.paper'
-            }}
-          >
-            {mode === 'browser' || mode === 'terminal' ? (
-              renderSlot(mode, { headerActions: actions })
-            ) : (
-              <>
-                <WorkspaceSidePanelSlotHeader mode={mode} actions={actions} />
-                <Box sx={{ flex: 1, minHeight: 0, display: 'flex' }}>
-                  {renderSlot(mode, { headerActions: actions })}
-                </Box>
-              </>
-            )}
-          </Box>
-        )
+        isMaximized,
+        hasVisibleSlots,
+        columnCount,
+        rowCount,
+        isResizing,
+        translucentHome
       })}
+    >
+      {visibleSlots.map((mode, index) => (
+        <WorkspaceSidePanelSlotCard
+          key={mode}
+          mode={mode}
+          placement={workspaceSidePanelSlotPlacement(index, visibleSlots.length, visibleColumns)}
+          maximized={maximized === mode}
+          translucentHome={translucentHome}
+          registerSlotElement={registerSlotElement}
+          onCloseSlot={onCloseSlot}
+          onClearJobs={onClearJobs}
+          onRefreshJobs={onRefreshJobs}
+          onToggleMaximized={onToggleMaximized}
+          renderSlot={renderSlot}
+        />
+      ))}
     </Box>
   )
 }

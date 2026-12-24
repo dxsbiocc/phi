@@ -87,9 +87,9 @@ function projectRowGlassSx(theme: Theme): Record<string, unknown> {
 function composerFormGlassSx(theme: Theme): Record<string, unknown> {
   const dark = theme.palette.mode === 'dark'
   return {
-    '& > .MuiPaper-root': {
-      bgcolor: alpha(theme.palette.background.paper, dark ? 0.62 : 0.8),
-      backdropFilter: 'blur(20px) saturate(140%)',
+    '& > .MuiPaper-root, & > div > .MuiPaper-root': {
+      bgcolor: alpha(theme.palette.background.paper, dark ? 0.68 : 0.78),
+      backdropFilter: 'blur(18px) saturate(140%)',
       borderColor: dark
         ? alpha(theme.palette.common.white, 0.12)
         : alpha(theme.palette.common.black, 0.08),

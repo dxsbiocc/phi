@@ -1,10 +1,45 @@
 import { chatCopy } from '../lib/chatCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { alpha, Box, Button, IconButton, Typography } from '@mui/material'
+import { alpha, Box, Button, IconButton, Typography, useTheme, type Theme } from '@mui/material'
+import { motion, useReducedMotion } from 'motion/react'
+import { useState, type KeyboardEvent } from 'react'
 import type { ContextUsageSnapshot } from '../../../../../shared/contextUsageTypes'
 import { PhiIcons } from '../../../icons'
-import { contextUsageCategories } from '../lib/contextUsageBreakdown'
+import { contextUsageCategories, type ContextUsageCategoryItem } from '../lib/contextUsageBreakdown'
 import { contextUsagePresentation, formatTokens } from '../lib/contextUsagePresentation'
+import { ContextMeterDial } from './ContextMeterDial'
+
+const DETAIL_DIAL_SIZE = 68
+const DETAIL_DIAL_TICKS = 48
+const DETAIL_MOTION_MS = 360
+
+function categoryRowSx(isActive: boolean) {
+  return (theme: Theme) => ({
+    boxSizing: 'border-box',
+    cursor: 'pointer',
+    width: '100%',
+    border: 0,
+    m: 0,
+    px: 1.25,
+    height: 36,
+    display: 'flex',
+    alignItems: 'center',
+    gap: 1,
+    minWidth: 0,
+    borderRadius: '11px',
+    color: 'inherit',
+    bgcolor: isActive ? alpha(theme.palette.text.primary, 0.07) : 'transparent',
+    textAlign: 'left',
+    fontFamily: 'inherit',
+    fontVariantNumeric: 'tabular-nums',
+    transition: 'background-color 160ms ease',
+    '&:focus-visible': {
+      outline: `2px solid ${alpha(theme.palette.text.primary, 0.35)}`,
+      outlineOffset: 1
+    },
+    '@media (prefers-reduced-motion: reduce)': { transition: 'none' }
+  })
+}
 
 function ContextCompactButton({
   compacting,
@@ -28,12 +63,13 @@ function ContextCompactButton({
       sx={(theme) => {
         const isDark = theme.palette.mode === 'dark'
         return {
-          mt: 2,
-          minHeight: 38,
-          py: 0.875,
+          mt: 1,
+          minHeight: 36,
+          py: 0.75,
           px: 1.5,
-          borderRadius: 1.5,
-          fontWeight: 500,
+          borderRadius: '14px',
+          fontWeight: 550,
+          fontSize: 13,
           color: 'text.primary',
           bgcolor: alpha(theme.palette.text.primary, isDark ? 0.08 : 0.05),
           border: 1,
@@ -55,6 +91,417 @@ function ContextCompactButton({
   )
 }
 
+interface ContextCategoryRowProps {
+  category: ContextUsageCategoryItem
+  index: number
+  barDenominator: number
+  isLargest: boolean
+  isActive: boolean
+  isPinned: boolean
+  dimmed: boolean
+  timeSec: number
+  onHover: (index: number) => void
+  onFocus: (index: number) => void
+  onBlur: () => void
+  onTogglePin: (index: number) => void
+}
+
+function ContextCategoryBar({
+  category,
+  index,
+  barDenominator,
+  dimmed,
+  timeSec
+}: {
+  category: ContextUsageCategoryItem
+  index: number
+  barDenominator: number
+  dimmed: boolean
+  timeSec: number
+}): React.JSX.Element {
+  const spring = timeSec
+    ? { type: 'spring' as const, duration: timeSec, bounce: 0 }
+    : { duration: 0 }
+  const fillPercent = Math.min(100, (category.tokens / barDenominator) * 100)
+  return (
+    <Box
+      aria-hidden="true"
+      sx={(theme) => ({
+        display: 'flex',
+        width: 62,
+        height: 5,
+        flexShrink: 0,
+        borderRadius: 5,
+        bgcolor: alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.14 : 0.11),
+        overflow: 'hidden'
+      })}
+    >
+      <motion.span
+        data-phi-context-segment={category.id}
+        title={`${category.label} ${formatTokens(category.tokens)} tokens`}
+        initial={timeSec ? { width: '0%' } : false}
+        animate={{ width: `${fillPercent}%`, opacity: dimmed ? 0.45 : 1 }}
+        transition={{ ...spring, delay: timeSec * 0.045 * Math.min(index, 5) }}
+        style={{
+          display: 'block',
+          height: '100%',
+          minWidth: category.tokens > 0 ? 2 : 0,
+          borderRadius: 'inherit',
+          backgroundColor: category.color
+        }}
+      />
+    </Box>
+  )
+}
+
+function ContextCategoryRow({
+  category,
+  index,
+  barDenominator,
+  isLargest,
+  isActive,
+  isPinned,
+  dimmed,
+  timeSec,
+  onHover,
+  onFocus,
+  onBlur,
+  onTogglePin
+}: ContextCategoryRowProps): React.JSX.Element {
+  return (
+    <Box
+      component="button"
+      type="button"
+      data-phi-context-category={category.id}
+      data-active={isActive ? '' : undefined}
+      aria-pressed={isPinned}
+      onPointerMove={(event) => {
+        if (event.pointerType === 'mouse') onHover(index)
+      }}
+      onFocus={(event) => {
+        if (event.currentTarget.matches(':focus-visible')) onFocus(index)
+      }}
+      onBlur={onBlur}
+      onClick={() => onTogglePin(index)}
+      sx={categoryRowSx(isActive)}
+    >
+      <Box
+        sx={{ width: 9, height: 9, flexShrink: 0, borderRadius: '3px', bgcolor: category.color }}
+      />
+      <Typography
+        variant="body2"
+        noWrap
+        sx={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: isLargest ? 650 : 450 }}
+      >
+        {category.label}
+        {isLargest ? chatCopy.largest : ''}
+      </Typography>
+      <ContextCategoryBar
+        category={category}
+        index={index}
+        barDenominator={barDenominator}
+        dimmed={dimmed}
+        timeSec={timeSec}
+      />
+      <Typography
+        variant="caption"
+        color="text.secondary"
+        sx={{
+          minWidth: 74,
+          textAlign: 'right',
+          fontSize: 12,
+          fontWeight: 500,
+          whiteSpace: 'nowrap'
+        }}
+      >
+        {formatTokens(category.tokens)} · {category.windowPercent.toFixed(1)}%
+      </Typography>
+    </Box>
+  )
+}
+
+interface ContextBreakdownHeaderProps {
+  usage: ContextUsageSnapshot | null
+  categories: readonly ContextUsageCategoryItem[]
+  activeIndex: number
+  headline: string
+  caption: string | null
+  usageSummary: string
+  loading: boolean
+  over: boolean
+  onClose?: () => void
+}
+
+function ContextBreakdownHeader({
+  usage,
+  categories,
+  activeIndex,
+  headline,
+  caption,
+  usageSummary,
+  loading,
+  over,
+  onClose
+}: ContextBreakdownHeaderProps): React.JSX.Element {
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, px: 1, py: 0.75 }}>
+      <ContextMeterDial
+        usage={usage}
+        items={categories}
+        size={DETAIL_DIAL_SIZE}
+        tickCount={DETAIL_DIAL_TICKS}
+        loading={loading}
+        activeIndex={activeIndex}
+        showPercent
+        durationMs={DETAIL_MOTION_MS}
+      />
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Typography
+          variant="subtitle1"
+          noWrap
+          sx={{ fontWeight: 600, fontSize: 14, lineHeight: '20px' }}
+        >
+          {headline}
+        </Typography>
+        {caption && (
+          <Typography
+            variant="caption"
+            noWrap
+            sx={{
+              display: 'block',
+              mt: 0.25,
+              fontSize: 12,
+              lineHeight: '17px',
+              color: over && activeIndex < 0 ? 'error.main' : 'text.secondary'
+            }}
+          >
+            {caption}
+          </Typography>
+        )}
+        <Typography
+          variant="caption"
+          noWrap
+          sx={{
+            display: 'block',
+            fontSize: 11.5,
+            lineHeight: '16px',
+            color: 'text.secondary',
+            opacity: 0.85
+          }}
+        >
+          {usageSummary}
+        </Typography>
+      </Box>
+      {onClose && (
+        <IconButton
+          size="small"
+          aria-label={chatCopy.closeContextDetails}
+          onClick={onClose}
+          sx={{ alignSelf: 'flex-start', color: 'text.secondary', p: 0.5 }}
+        >
+          <PhiIcons.action.close size={16} />
+        </IconButton>
+      )}
+    </Box>
+  )
+}
+
+function ContextBreakdownFooterRows({
+  freeTokens,
+  freePercent,
+  over,
+  deferredMcpTokens,
+  isDark,
+  onClearHover
+}: {
+  freeTokens: number
+  freePercent: number
+  over: boolean
+  deferredMcpTokens?: number
+  isDark: boolean
+  onClearHover: () => void
+}): React.JSX.Element {
+  const rowSx = {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 1,
+    px: 1.25,
+    fontSize: 12,
+    lineHeight: '16px',
+    fontVariantNumeric: 'tabular-nums'
+  } as const
+  return (
+    <>
+      <Box
+        title={chatCopy.unusedCapacityIncludesTheAutoCompactionReserve}
+        onPointerEnter={onClearHover}
+        sx={{
+          ...rowSx,
+          pt: 1,
+          pb: 0.875,
+          color: over ? (isDark ? '#ff8888' : '#ba3538') : 'text.secondary'
+        }}
+      >
+        <span>{chatCopy.unusedCapacity}</span>
+        <span style={{ whiteSpace: 'nowrap' }}>
+          {formatTokens(freeTokens)} · {freePercent.toFixed(1)}%
+        </span>
+      </Box>
+      {deferredMcpTokens !== undefined && deferredMcpTokens > 0 && (
+        <Box
+          data-phi-context-deferred-mcp="true"
+          title={chatCopy.potentialFullSchemaOverheadIsExcludedFromCurrentUsageCatalog}
+          onPointerEnter={onClearHover}
+          sx={{
+            ...rowSx,
+            py: 0.875,
+            borderTop: 1,
+            borderColor: 'divider',
+            color: 'text.secondary'
+          }}
+        >
+          <span>{chatCopy.mCPToolsNotInjected}</span>
+          <span style={{ whiteSpace: 'nowrap' }}>{formatTokens(deferredMcpTokens)} · —</span>
+        </Box>
+      )}
+    </>
+  )
+}
+
+interface ContextBreakdownListProps {
+  usage: ContextUsageSnapshot | null
+  categories: readonly ContextUsageCategoryItem[]
+  barDenominator: number
+  largestId?: string
+  freeTokens: number
+  freePercent: number
+  over: boolean
+  current: number
+  pinned: number
+  timeSec: number
+  fallbackDetail: string
+  onHover: (index: number) => void
+  onFocus: (index: number) => void
+  onBlur: () => void
+  onTogglePin: (index: number) => void
+}
+
+function ContextBreakdownList(props: ContextBreakdownListProps): React.JSX.Element {
+  const isDark = useTheme().palette.mode === 'dark'
+  return (
+    <Box
+      aria-label={chatCopy.contextUsageByCategory}
+      onPointerLeave={() => props.onHover(-1)}
+      sx={{
+        display: 'grid',
+        gap: 0.25,
+        maxHeight: 248,
+        overflowY: 'auto',
+        p: 0.625,
+        mt: 0.625,
+        borderRadius: '16px',
+        bgcolor: isDark ? '#101012' : '#ffffff',
+        boxShadow: isDark
+          ? `inset 0 0 0 1px ${alpha('#ffffff', 0.05)}`
+          : 'inset 0 0 0 1px rgba(0, 0, 0, 0.04)'
+      }}
+    >
+      {props.categories.length > 0 ? (
+        <>
+          {props.categories.map((category, index) => (
+            <ContextCategoryRow
+              key={category.id}
+              category={category}
+              index={index}
+              barDenominator={props.barDenominator}
+              isLargest={category.id === props.largestId}
+              isActive={props.current === index}
+              isPinned={props.pinned === index}
+              dimmed={props.current >= 0 && props.current !== index}
+              timeSec={props.timeSec}
+              onHover={props.onHover}
+              onFocus={props.onFocus}
+              onBlur={props.onBlur}
+              onTogglePin={props.onTogglePin}
+            />
+          ))}
+          <ContextBreakdownFooterRows
+            freeTokens={props.freeTokens}
+            freePercent={props.freePercent}
+            over={props.over}
+            deferredMcpTokens={props.usage?.deferredMcpTokens}
+            isDark={isDark}
+            onClearHover={() => props.onHover(-1)}
+          />
+        </>
+      ) : (
+        <Typography variant="body2" color="text.secondary" sx={{ px: 1.25, py: 1 }}>
+          {props.usage
+            ? chatCopy.theCurrentRuntimeProvidesTotalsOnlyCategoryDetailsAreUnavailable
+            : props.fallbackDetail}
+        </Typography>
+      )}
+    </Box>
+  )
+}
+
+interface ContextBreakdownMetrics {
+  presentation: ReturnType<typeof contextUsagePresentation>
+  categories: ContextUsageCategoryItem[]
+  barDenominator: number
+  freeTokens: number
+  freePercent: number
+  over: boolean
+  largestId?: string
+  headline: string
+  caption: string | null
+  usageSummary: string
+}
+
+function deriveContextBreakdownMetrics(
+  usage: ContextUsageSnapshot | null,
+  loading: boolean,
+  activeIndex: number
+): ContextBreakdownMetrics {
+  const presentation = contextUsagePresentation(usage, loading)
+  const categories = contextUsageCategories(usage)
+  const barDenominator = usage ? Math.max(usage.contextWindow, usage.tokens) : 1
+  const freeTokens = usage ? Math.max(0, usage.contextWindow - usage.tokens) : 0
+  const freePercent = usage ? (freeTokens / usage.contextWindow) * 100 : 0
+  const over = usage !== null && usage.tokens > usage.contextWindow
+  const largestId = categories.find((category) => category.tokens > 0)?.id
+  const chosen = activeIndex >= 0 ? categories[activeIndex] : undefined
+  const headline = chosen?.label ?? chatCopy.contextUsage
+  const caption = chosen
+    ? `${formatTokens(chosen.tokens)} tokens`
+    : usage
+      ? `${formatTokens(usage.tokens)} / ${formatTokens(usage.contextWindow)} tokens`
+      : null
+  const usageSummary = usage ? chatCopy.valueUsed(Math.round(usage.percent)) : presentation.label
+  return {
+    presentation,
+    categories,
+    barDenominator,
+    freeTokens,
+    freePercent,
+    over,
+    largestId,
+    headline,
+    caption,
+    usageSummary
+  }
+}
+
+interface ContextUsageBreakdownPanelProps {
+  usage: ContextUsageSnapshot | null
+  loading: boolean
+  compacting?: boolean
+  compactDisabled?: boolean
+  onCompact?: () => void
+  onClose?: () => void
+}
+
 export function ContextUsageBreakdownPanel({
   usage,
   loading,
@@ -62,197 +509,71 @@ export function ContextUsageBreakdownPanel({
   compactDisabled = false,
   onCompact,
   onClose
-}: {
-  usage: ContextUsageSnapshot | null
-  loading: boolean
-  compacting?: boolean
-  compactDisabled?: boolean
-  onCompact?: () => void
-  onClose?: () => void
-}): React.JSX.Element {
+}: ContextUsageBreakdownPanelProps): React.JSX.Element {
   useUiLanguage()
-  const presentation = contextUsagePresentation(usage, loading)
-  const categories = contextUsageCategories(usage)
-  const barDenominator = usage ? Math.max(usage.contextWindow, usage.tokens) : 1
-  const freeTokens = usage ? Math.max(0, usage.contextWindow - usage.tokens) : 0
-  const freePercent = usage ? (freeTokens / usage.contextWindow) * 100 : 0
-  const largestId = categories.find((category) => category.tokens > 0)?.id
+  const isDark = useTheme().palette.mode === 'dark'
+  const reduceMotion = useReducedMotion()
+  const [hover, setHover] = useState(-1)
+  const [focused, setFocused] = useState(-1)
+  const [pinned, setPinned] = useState(-1)
+  const current = hover >= 0 ? hover : focused >= 0 ? focused : pinned
+  const metrics = deriveContextBreakdownMetrics(usage, loading, current)
+  const timeSec = reduceMotion ? 0 : DETAIL_MOTION_MS / 1000
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === 'Escape' && pinned >= 0) {
+      event.stopPropagation()
+      setPinned(-1)
+      setHover(-1)
+      setFocused(-1)
+    }
+  }
 
   return (
     <Box
       data-phi-context-breakdown-panel="true"
+      onKeyDown={handleKeyDown}
       sx={{
         width: 'min(340px, calc(100vw - 40px))',
         maxWidth: 'calc(100vw - 40px)',
-        p: 2,
-        border: 1,
-        borderColor: 'divider',
-        borderRadius: 2,
-        bgcolor: 'background.paper',
+        p: '6px',
+        borderRadius: '22px',
+        bgcolor: isDark ? '#19191b' : '#f5f5f6',
         color: 'text.primary',
-        boxShadow: 8
+        boxShadow: isDark
+          ? '0 0 0 1px rgba(255, 255, 255, 0.08), 0 12px 32px -8px rgba(0, 0, 0, 0.55)'
+          : '0 0 0 1px rgba(0, 0, 0, 0.06), 0 2px 3px rgba(0, 0, 0, 0.04), 0 10px 24px -10px rgba(0, 0, 0, 0.18)',
+        fontVariantNumeric: 'tabular-nums'
       }}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.5 }}>
-        <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-          {chatCopy.contextUsage}
-        </Typography>
-        {onClose && (
-          <IconButton
-            size="small"
-            aria-label={chatCopy.closeContextDetails}
-            onClick={onClose}
-            sx={{ ml: 1 }}
-          >
-            <PhiIcons.action.close size={16} />
-          </IconButton>
-        )}
-      </Box>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, mb: 1 }}>
-        <Typography variant="body2" color="text.secondary">
-          {usage ? chatCopy.valueUsed(Math.round(usage.percent)) : presentation.label}
-        </Typography>
-        {usage && (
-          <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
-            {formatTokens(usage.tokens)} / {formatTokens(usage.contextWindow)} tokens
-          </Typography>
-        )}
-      </Box>
-      {usage && (
-        <Box
-          aria-label={chatCopy.contextUsageByCategory}
-          sx={{
-            display: 'flex',
-            width: '100%',
-            height: 8,
-            overflow: 'hidden',
-            borderRadius: 4,
-            bgcolor: 'action.hover',
-            mb: 1.5
-          }}
-        >
-          {categories.length > 0 ? (
-            categories.map((category) =>
-              category.tokens > 0 ? (
-                <Box
-                  key={category.id}
-                  title={`${category.label} ${formatTokens(category.tokens)} tokens`}
-                  data-phi-context-segment={category.id}
-                  sx={{
-                    width: `${(category.tokens / barDenominator) * 100}%`,
-                    minWidth: 2,
-                    bgcolor: category.color,
-                    flexShrink: 0
-                  }}
-                />
-              ) : null
-            )
-          ) : (
-            <Box sx={{ width: `${presentation.progress ?? 0}%`, bgcolor: 'text.disabled' }} />
-          )}
-          {freeTokens > 0 && <Box sx={{ flex: 1, bgcolor: 'action.selected' }} />}
-        </Box>
-      )}
-      {categories.length > 0 ? (
-        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-          {categories.map((category) => (
-            <Box
-              key={category.id}
-              data-phi-context-category={category.id}
-              sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}
-            >
-              <Box
-                sx={{
-                  width: 12,
-                  height: 12,
-                  flexShrink: 0,
-                  borderRadius: 0.5,
-                  bgcolor: category.color
-                }}
-              />
-              <Typography
-                variant="body2"
-                sx={{ flex: 1, minWidth: 0, fontWeight: category.id === largestId ? 700 : 400 }}
-              >
-                {category.label}
-                {category.id === largestId ? chatCopy.largest : ''}
-              </Typography>
-              <Typography
-                variant="body2"
-                color="text.secondary"
-                sx={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}
-              >
-                {formatTokens(category.tokens)} · {category.windowPercent.toFixed(1)}%
-              </Typography>
-            </Box>
-          ))}
-          <Box
-            title={chatCopy.unusedCapacityIncludesTheAutoCompactionReserve}
-            sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}
-          >
-            <Box
-              sx={{
-                width: 12,
-                height: 12,
-                flexShrink: 0,
-                borderRadius: 0.5,
-                bgcolor: 'action.disabledBackground'
-              }}
-            />
-            <Typography variant="body2" sx={{ flex: 1, minWidth: 0 }}>
-              {chatCopy.unusedCapacity}
-            </Typography>
-            <Typography
-              variant="body2"
-              color="text.secondary"
-              sx={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}
-            >
-              {formatTokens(freeTokens)} · {freePercent.toFixed(1)}%
-            </Typography>
-          </Box>
-          {usage?.deferredMcpTokens !== undefined && usage.deferredMcpTokens > 0 && (
-            <Box
-              data-phi-context-deferred-mcp="true"
-              title={chatCopy.potentialFullSchemaOverheadIsExcludedFromCurrentUsageCatalog}
-              sx={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 1,
-                minWidth: 0,
-                pt: 0.75,
-                borderTop: 1,
-                borderColor: 'divider'
-              }}
-            >
-              <Box
-                sx={{
-                  width: 12,
-                  height: 12,
-                  flexShrink: 0,
-                  borderRadius: 0.5,
-                  bgcolor: 'text.disabled'
-                }}
-              />
-              <Typography variant="body2" sx={{ flex: 1, minWidth: 0 }}>
-                {chatCopy.mCPToolsNotInjected}
-              </Typography>
-              <Typography
-                variant="body2"
-                color="text.secondary"
-                sx={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}
-              >
-                {formatTokens(usage.deferredMcpTokens)} · —
-              </Typography>
-            </Box>
-          )}
-        </Box>
-      ) : (
-        <Typography variant="body2" color="text.secondary">
-          {usage
-            ? chatCopy.theCurrentRuntimeProvidesTotalsOnlyCategoryDetailsAreUnavailable
-            : presentation.detail}
-        </Typography>
-      )}
+      <ContextBreakdownHeader
+        usage={usage}
+        categories={metrics.categories}
+        activeIndex={current}
+        headline={metrics.headline}
+        caption={metrics.caption}
+        usageSummary={metrics.usageSummary}
+        loading={loading}
+        over={metrics.over}
+        onClose={onClose}
+      />
+      <ContextBreakdownList
+        usage={usage}
+        categories={metrics.categories}
+        barDenominator={metrics.barDenominator}
+        largestId={metrics.largestId}
+        freeTokens={metrics.freeTokens}
+        freePercent={metrics.freePercent}
+        over={metrics.over}
+        current={current}
+        pinned={pinned}
+        timeSec={timeSec}
+        fallbackDetail={metrics.presentation.detail}
+        onHover={setHover}
+        onFocus={setFocused}
+        onBlur={() => setFocused(-1)}
+        onTogglePin={(index) => setPinned((prev) => (prev === index ? -1 : index))}
+      />
       {onCompact && (
         <ContextCompactButton
           compacting={compacting}

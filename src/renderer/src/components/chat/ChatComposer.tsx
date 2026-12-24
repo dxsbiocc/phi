@@ -446,13 +446,15 @@ export function ChatComposer({
         <Box
           sx={{
             display: 'flex',
+            flexWrap: 'wrap',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: 1,
+            columnGap: 1,
+            rowGap: 0.5,
             mt: 1
           }}
         >
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.25, minWidth: 0 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.25, flexShrink: 0 }}>
             <InputAddControl
               open={addMenu.open && !editorDisabled}
               disabled={editorDisabled}
@@ -483,7 +485,8 @@ export function ChatComposer({
               display: 'flex',
               alignItems: 'center',
               gap: compact ? 0.25 : 1,
-              minWidth: 0
+              minWidth: 0,
+              ml: 'auto'
             }}
           >
             <ModelSelectorControl

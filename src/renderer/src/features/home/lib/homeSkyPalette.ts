@@ -206,23 +206,69 @@ const LIGHT_SKY_KEYS: readonly SkyKeyframe[] = [
 export interface WeatherAtmosphereProfile {
   readonly cloudCover: number
   readonly dark: number
+  readonly overcastMix: number
+  readonly sunVisibility: number
   readonly precipIntensity: number
 }
 
 const WEATHER_PROFILES: Record<HomeWeatherCondition, WeatherAtmosphereProfile> = {
-  clear: { cloudCover: 0.08, dark: 0, precipIntensity: 0 },
-  partly_cloudy: { cloudCover: 0.36, dark: 0.06, precipIntensity: 0 },
-  cloudy: { cloudCover: 0.58, dark: 0.16, precipIntensity: 0 },
-  fog: { cloudCover: 0.66, dark: 0.14, precipIntensity: 0 },
-  drizzle: { cloudCover: 0.78, dark: 0.22, precipIntensity: 0.42 },
-  rain: { cloudCover: 0.86, dark: 0.3, precipIntensity: 0.72 },
-  thunderstorm: { cloudCover: 0.96, dark: 0.42, precipIntensity: 1.0 },
-  snow: { cloudCover: 0.72, dark: 0.12, precipIntensity: 0.58 }
+  clear: { cloudCover: 0.08, dark: 0, overcastMix: 0, sunVisibility: 1.0, precipIntensity: 0 },
+  partly_cloudy: {
+    cloudCover: 0.36,
+    dark: 0.06,
+    overcastMix: 0.14,
+    sunVisibility: 0.78,
+    precipIntensity: 0
+  },
+  cloudy: {
+    cloudCover: 0.62,
+    dark: 0.18,
+    overcastMix: 0.48,
+    sunVisibility: 0.42,
+    precipIntensity: 0
+  },
+  fog: {
+    cloudCover: 0.68,
+    dark: 0.16,
+    overcastMix: 0.58,
+    sunVisibility: 0.28,
+    precipIntensity: 0
+  },
+  drizzle: {
+    cloudCover: 0.8,
+    dark: 0.28,
+    overcastMix: 0.66,
+    sunVisibility: 0.24,
+    precipIntensity: 0.42
+  },
+  rain: {
+    cloudCover: 0.88,
+    dark: 0.38,
+    overcastMix: 0.78,
+    sunVisibility: 0.14,
+    precipIntensity: 0.72
+  },
+  thunderstorm: {
+    cloudCover: 0.96,
+    dark: 0.52,
+    overcastMix: 0.88,
+    sunVisibility: 0.06,
+    precipIntensity: 1.0
+  },
+  snow: {
+    cloudCover: 0.74,
+    dark: 0.18,
+    overcastMix: 0.62,
+    sunVisibility: 0.32,
+    precipIntensity: 0.58
+  }
 }
 
 const DEFAULT_WEATHER_PROFILE: WeatherAtmosphereProfile = {
   cloudCover: 0.22,
   dark: 0,
+  overcastMix: 0,
+  sunVisibility: 0.92,
   precipIntensity: 0
 }
 
@@ -246,6 +292,35 @@ function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
 
 function dimRgb(c: Rgb, factor: number): Rgb {
   return [Math.round(c[0] * factor), Math.round(c[1] * factor), Math.round(c[2] * factor)]
+}
+
+/**
+ * Desaturates and cools sky stops toward overcast slate and darkens them according to
+ * weather intensity so rainy, foggy, and stormy skies look genuinely moody rather than sunny blue.
+ */
+function applyWeatherSkyTone(
+  c: Rgb,
+  profile: WeatherAtmosphereProfile,
+  darkTheme: boolean,
+  dimWeight: number
+): Rgb {
+  const luma = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
+  const coolSlate: Rgb = darkTheme
+    ? [
+        clamp(Math.round(luma * 0.86), 0, 255),
+        clamp(Math.round(luma * 0.92), 0, 255),
+        clamp(Math.round(luma * 1.04), 0, 255)
+      ]
+    : [
+        clamp(Math.round(luma * 0.91), 0, 255),
+        clamp(Math.round(luma * 0.95), 0, 255),
+        clamp(Math.round(luma * 1.01), 0, 255)
+      ]
+  const desaturated = mixRgb(c, coolSlate, profile.overcastMix)
+  const dimFactor = darkTheme
+    ? 1 - profile.dark * 0.88 * dimWeight
+    : 1 - profile.dark * 0.36 * dimWeight
+  return dimRgb(desaturated, clamp(dimFactor, 0.35, 1))
 }
 
 function rgbCss(c: Rgb): string {
@@ -298,12 +373,20 @@ function sampleSkyKeyframes(keys: readonly SkyKeyframe[], hour: number): SkyKeyf
 
 type ArcAccentColors = Pick<CelestialPalette, 'arcTrackStroke' | 'arcActiveStroke' | 'horizonDot'>
 
-function resolveSunArcColors(warmth: number, darkTheme: boolean): ArcAccentColors {
+function resolveSunArcColors(
+  warmth: number,
+  cloudDim: number,
+  darkTheme: boolean
+): ArcAccentColors {
   const warmRgb: Rgb = warmth > 0.55 ? [255, 156, 86] : [255, 214, 112]
+  const mutedRgb: Rgb = darkTheme ? [176, 194, 218] : [124, 138, 156]
+  const accentRgb = mixRgb(mutedRgb, warmRgb, clamp(cloudDim, 0, 1))
   return {
     arcTrackStroke: darkTheme ? 'rgba(255, 255, 255, 0.16)' : 'rgba(51, 65, 85, 0.14)',
-    arcActiveStroke: darkTheme ? rgbaCss(warmRgb, 0.58) : 'rgba(217, 119, 6, 0.42)',
-    horizonDot: rgbaCss(warmRgb, darkTheme ? 0.58 : 0.48)
+    arcActiveStroke: darkTheme
+      ? rgbaCss(accentRgb, 0.34 + 0.24 * cloudDim)
+      : rgbaCss(mixRgb(mutedRgb, [217, 119, 6], clamp(cloudDim, 0, 1)), 0.24 + 0.18 * cloudDim),
+    horizonDot: rgbaCss(accentRgb, darkTheme ? 0.36 + 0.22 * cloudDim : 0.3 + 0.18 * cloudDim)
   }
 }
 
@@ -334,9 +417,10 @@ function resolveWashGradient(
   const isSun = state.body === 'sun'
   const sunRgb: Rgb = warmth > 0.55 ? [255, 156, 86] : [255, 214, 112]
   const moonRgb: Rgb = darkTheme ? [175, 198, 255] : [115, 130, 245]
-  const washRgb = isSun ? sunRgb : moonRgb
+  const overcastWashRgb: Rgb = darkTheme ? [136, 152, 178] : [188, 198, 212]
+  const washRgb = isSun ? mixRgb(overcastWashRgb, sunRgb, cloudDim) : moonRgb
   const baseAlpha = isSun ? (darkTheme ? 0.24 : 0.32) : darkTheme ? 0.2 : 0.16
-  const alpha = baseAlpha * cloudDim
+  const alpha = baseAlpha * cloudDim * (0.35 + 0.65 * cloudDim)
   return `radial-gradient(ellipse 68% 48% at ${xPct}% ${yPct}%, ${rgbaCss(washRgb, alpha)} 0%, ${rgbaCss(washRgb, alpha * 0.36)} 40%, ${rgbaCss(washRgb, 0)} 74%)`
 }
 
@@ -348,20 +432,24 @@ export function buildContinuousCelestialPalette(
   const profile = resolveWeatherAtmosphereProfile(condition)
   const solarHour = normalizeSolarHour(state.minuteOfDay, state.sunriseMinutes, state.sunsetMinutes)
   const sample = sampleSkyKeyframes(darkTheme ? DARK_SKY_KEYS : LIGHT_SKY_KEYS, solarHour)
-  const dimFactor = darkTheme ? 1 - profile.dark : 1 - profile.dark * 0.22
-  const top = dimRgb(sample.top, dimFactor)
-  const mid = dimRgb(sample.mid, dimFactor)
-  const hor = dimRgb(sample.hor, dimFactor)
+  const top = applyWeatherSkyTone(sample.top, profile, darkTheme, 1.0)
+  const mid = applyWeatherSkyTone(sample.mid, profile, darkTheme, 0.92)
+  const hor = applyWeatherSkyTone(sample.hor, profile, darkTheme, 0.72)
 
   const isSun = state.body === 'sun'
   const warmth = isSun ? clamp(1 - Math.sin(Math.PI * state.progress), 0, 1) : 0
-  const cloudDim = clamp(1 - profile.cloudCover * 0.55, 0.35, 1)
-  const arcColors = isSun ? resolveSunArcColors(warmth, darkTheme) : resolveMoonArcColors(darkTheme)
-  const baseFloor = darkTheme ? rgbCss(top) : '#f8fafc'
+  const cloudDim = clamp(profile.sunVisibility, 0.06, 1)
+  const arcColors = isSun
+    ? resolveSunArcColors(warmth, cloudDim, darkTheme)
+    : resolveMoonArcColors(darkTheme)
+  const lightFloor = mixRgb([248, 250, 252], [228, 234, 242], profile.overcastMix * 0.85)
+  const baseFloor = darkTheme ? rgbCss(top) : rgbCss(lightFloor)
+  const glowMuted = mixRgb(darkTheme ? [116, 130, 154] : [192, 202, 216], sample.glowRgb, cloudDim)
+  const glowAlpha = sample.glowAlpha * cloudDim * (0.4 + 0.6 * cloudDim)
 
   return {
     skyBackdropGradient: `linear-gradient(180deg, ${rgbCss(top)} 0%, ${rgbCss(mid)} 46%, ${rgbCss(hor)} 82%, ${baseFloor} 122%)`,
-    horizonGlowGradient: `radial-gradient(ellipse at center, ${rgbaCss(sample.glowRgb, sample.glowAlpha * cloudDim)} 0%, ${rgbaCss(sample.glowRgb, 0)} 62%)`,
+    horizonGlowGradient: `radial-gradient(ellipse at center, ${rgbaCss(glowMuted, glowAlpha)} 0%, ${rgbaCss(glowMuted, 0)} 62%)`,
     skyWashGradient: resolveWashGradient(state, warmth, cloudDim, darkTheme),
     ...arcColors,
     cloudOpacity: clamp((darkTheme ? 0.52 : 0.68) + profile.cloudCover * 0.34, 0.45, 0.94),

@@ -14,6 +14,12 @@ import {
 import { GoSearch } from 'react-icons/go'
 import type { SearchScope } from '../../../../shared/searchTypes'
 import { setUiLanguage, useUiLanguage } from '../../lib/i18n'
+import {
+  dialogPopEnterKeyframes,
+  MOTION_EASE_OUT,
+  MOTION_POPOVER_ENTER_MS,
+  MOTION_POPOVER_EXIT_MS
+} from '../../lib/motionTokens'
 import { navigationCopy } from '../../lib/navigationCopy'
 import { useSearchJumpStore } from '../../lib/searchJumpStore'
 import type { Project, SessionSummary } from '../../types'
@@ -230,10 +236,18 @@ export function SessionSearchPanel({
       aria-label={navigationCopy.findConversations}
       fullWidth
       maxWidth="sm"
+      transitionDuration={{ enter: MOTION_POPOVER_ENTER_MS, exit: MOTION_POPOVER_EXIT_MS }}
       data-phi-session-search-dialog="true"
       sx={{
         '& .MuiDialog-container': { alignItems: 'flex-start' },
-        '& .MuiDialog-paper': { mt: 'min(10vh, 90px)', mx: 2, borderRadius: 3, overflow: 'hidden' }
+        '& .MuiDialog-paper': {
+          mt: 'min(10vh, 90px)',
+          mx: 2,
+          borderRadius: 3,
+          overflow: 'hidden',
+          animation: `${dialogPopEnterKeyframes} ${MOTION_POPOVER_ENTER_MS}ms ${MOTION_EASE_OUT}`,
+          '@media (prefers-reduced-motion: reduce)': { animation: 'none' }
+        }
       }}
     >
       <Box sx={{ px: 2.25, pt: 2, pb: 1.25 }}>

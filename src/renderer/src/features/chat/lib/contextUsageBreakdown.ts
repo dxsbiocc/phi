@@ -49,13 +49,17 @@ const CATEGORY_META: Record<ContextUsageCategoryId, { label: string; color: stri
   }
 }
 
-export function contextUsageCategories(usage: ContextUsageSnapshot | null): Array<{
+export type ContextUsageCategoryItem = {
   id: ContextUsageCategoryId
   label: string
   color: string
   tokens: number
   windowPercent: number
-}> {
+}
+
+export function contextUsageCategories(
+  usage: ContextUsageSnapshot | null
+): ContextUsageCategoryItem[] {
   if (!usage?.categories || usage.contextWindow <= 0) return []
   return usage.categories
     .filter((category) => Number.isFinite(category.tokens) && category.tokens >= 0)
