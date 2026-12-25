@@ -1,6 +1,7 @@
 import { projectCopy } from '../lib/projectCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { Alert, Box, Button, CircularProgress, Stack, Typography } from '@mui/material'
+import { Box, Button, CircularProgress, Stack, Typography } from '@mui/material'
+import { alpha } from '@mui/material/styles'
 import { LabeledIconButton } from '../../../components/LabeledIconButton'
 import { PhiIcons } from '../../../icons'
 
@@ -94,40 +95,148 @@ export function RemoteConnectionNotice({
   const message = connectionMessage(connection, connecting)
   if (connecting)
     return <ConnectingNotice hostAlias={hostAlias} message={message} compact={compact} />
+
+  const tone = blocked ? 'error' : phase === 'offline' ? 'warning' : 'info'
+  const StatusIcon =
+    tone === 'error'
+      ? PhiIcons.state.blocked
+      : tone === 'warning'
+        ? PhiIcons.state.warning
+        : PhiIcons.state.info
+
   return (
-    <Alert
-      severity={blocked ? 'error' : phase === 'offline' ? 'warning' : 'info'}
-      variant="outlined"
-      sx={{ mx: compact ? 1 : 2, my: compact ? 1 : 1.5, flexShrink: 0 }}
-      action={
-        <Stack direction={compact ? 'column' : 'row'} spacing={0.5}>
-          <LabeledIconButton label={projectCopy.reconnect} size="small" onClick={onRetry}>
-            <PhiIcons.action.refresh size={16} aria-hidden />
-          </LabeledIconButton>
-          {settingsRelevant && onOpenRemoteSettings ? (
-            <Button size="small" onClick={onOpenRemoteSettings}>
-              {projectCopy.settingsRemote}
-            </Button>
-          ) : null}
-        </Stack>
-      }
+    <Box
+      role={blocked ? 'alert' : 'status'}
+      aria-live={blocked ? 'assertive' : 'polite'}
+      data-remote-connection-phase={phase}
+      sx={(theme) => {
+        const toneColor =
+          tone === 'error'
+            ? theme.palette.error.main
+            : tone === 'warning'
+              ? theme.palette.warning.main
+              : theme.palette.primary.main
+        const isDark = theme.palette.mode === 'dark'
+        return {
+          display: 'flex',
+          alignItems: compact ? 'flex-start' : 'center',
+          gap: compact ? 1 : 1.25,
+          flexShrink: 0,
+          borderRadius: 1.5,
+          border: '1px solid',
+          borderColor: alpha(toneColor, isDark ? 0.3 : 0.22),
+          bgcolor: alpha(toneColor, isDark ? 0.09 : 0.045),
+          px: compact ? 1.25 : 1.75,
+          py: compact ? 1 : 1.125,
+          ...(compact
+            ? { mx: 1, my: 1 }
+            : {
+                width: 'calc(100% - 32px)',
+                maxWidth: 820,
+                mx: 'auto',
+                mt: 1.5,
+                mb: 0.5
+              })
+        }
+      }}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
-        <Typography variant="body2" sx={{ fontWeight: 700 }}>
+      <StatusIcon
+        aria-hidden
+        sx={{
+          fontSize: 16,
+          flexShrink: 0,
+          mt: compact ? '2px' : 0,
+          color:
+            tone === 'error'
+              ? 'error.main'
+              : tone === 'warning'
+                ? 'warning.main'
+                : 'primary.main'
+        }}
+      />
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Typography
+          variant="body2"
+          sx={{ fontWeight: 600, color: 'text.primary', lineHeight: 1.45 }}
+        >
           {hostAlias ? `${hostAlias} · ` : ''}
           {message}
         </Typography>
+        {(!compact || showCooldownGuidance) && connection?.suggestion ? (
+          <Typography
+            variant="caption"
+            sx={{ display: 'block', color: 'text.secondary', lineHeight: 1.5, mt: 0.25 }}
+          >
+            {connection.suggestion}
+          </Typography>
+        ) : null}
+        {!compact && phase === 'offline' ? (
+          <Typography
+            variant="caption"
+            sx={{ display: 'block', color: 'text.secondary', lineHeight: 1.5 }}
+          >
+            {projectCopy.historyAndDraftsRemainAvailableVerifyUncertainFileChangesOr}
+          </Typography>
+        ) : null}
       </Box>
-      {(!compact || showCooldownGuidance) && connection?.suggestion ? (
-        <Typography variant="caption" sx={{ display: 'block' }}>
-          {connection.suggestion}
-        </Typography>
-      ) : null}
-      {!compact && phase === 'offline' ? (
-        <Typography variant="caption" sx={{ display: 'block' }}>
-          {projectCopy.historyAndDraftsRemainAvailableVerifyUncertainFileChangesOr}
-        </Typography>
-      ) : null}
-    </Alert>
+      <Stack
+        direction={compact ? 'column' : 'row'}
+        spacing={0.75}
+        sx={{ flexShrink: 0, alignItems: 'center' }}
+      >
+        {compact ? (
+          <LabeledIconButton label={projectCopy.reconnect} size="small" onClick={onRetry}>
+            <PhiIcons.action.refresh size={15} aria-hidden />
+          </LabeledIconButton>
+        ) : (
+          <Button
+            size="small"
+            variant="outlined"
+            color="inherit"
+            aria-label={projectCopy.reconnect}
+            startIcon={<PhiIcons.action.refresh size={14} aria-hidden />}
+            onClick={onRetry}
+            sx={(theme) => ({
+              borderRadius: 1.25,
+              px: 1.25,
+              py: 0.375,
+              minHeight: 28,
+              fontSize: '0.75rem',
+              fontWeight: 500,
+              color: 'text.primary',
+              borderColor: alpha(theme.palette.text.primary, 0.16),
+              bgcolor: alpha(theme.palette.background.paper, isDarkMode(theme) ? 0.55 : 0.85),
+              '&:hover': {
+                borderColor: alpha(theme.palette.text.primary, 0.3),
+                bgcolor: theme.palette.background.paper
+              }
+            })}
+          >
+            {projectCopy.reconnect}
+          </Button>
+        )}
+        {settingsRelevant && onOpenRemoteSettings ? (
+          <Button
+            size="small"
+            variant="text"
+            color="inherit"
+            onClick={onOpenRemoteSettings}
+            sx={{
+              fontSize: '0.75rem',
+              color: 'text.secondary',
+              minHeight: 28,
+              px: 1,
+              '&:hover': { color: 'text.primary' }
+            }}
+          >
+            {projectCopy.settingsRemote}
+          </Button>
+        ) : null}
+      </Stack>
+    </Box>
   )
+}
+
+function isDarkMode(theme: { palette: { mode: string } }): boolean {
+  return theme.palette.mode === 'dark'
 }
