@@ -15,6 +15,7 @@ import {
 } from '@mui/material'
 
 import type { ThemeMode } from '../../../theme'
+import { isWorkspaceBackgroundStyle, type WorkspaceBackgroundStyle } from '../../../useThemeMode'
 import {
   isThemePaletteId,
   THEME_PALETTES,
@@ -27,9 +28,45 @@ interface AppearanceSettingsSectionProps {
   onSelectMode: (mode: ThemeMode) => void
   palette: ThemePaletteId
   onSelectPalette: (palette: ThemePaletteId) => void
+  backgroundStyle?: WorkspaceBackgroundStyle
+  onSelectBackgroundStyle?: (style: WorkspaceBackgroundStyle) => void
   onSelectLanguage?: (language: UiLanguage) => void
   savingLanguage?: boolean
 }
+
+const BACKGROUND_STYLE_OPTIONS: readonly {
+  value: WorkspaceBackgroundStyle
+  label: string
+  description: string
+}[] = [
+  {
+    value: 'sky',
+    get label() {
+      return settingsUi.backgroundStyleSky
+    },
+    get description() {
+      return settingsUi.backgroundStyleSkyDesc
+    }
+  },
+  {
+    value: 'theme-workspace',
+    get label() {
+      return settingsUi.backgroundStyleThemeWorkspace
+    },
+    get description() {
+      return settingsUi.backgroundStyleThemeWorkspaceDesc
+    }
+  },
+  {
+    value: 'theme-all',
+    get label() {
+      return settingsUi.backgroundStyleThemeAll
+    },
+    get description() {
+      return settingsUi.backgroundStyleThemeAllDesc
+    }
+  }
+]
 
 const MODE_OPTIONS: readonly { value: ThemeMode; label: string; description: string }[] = [
   {
@@ -66,12 +103,15 @@ export function AppearanceSettingsSection({
   onSelectMode,
   palette,
   onSelectPalette,
+  backgroundStyle = 'sky',
+  onSelectBackgroundStyle,
   onSelectLanguage,
   savingLanguage = false
 }: AppearanceSettingsSectionProps): React.JSX.Element {
   const language = useUiLanguage()
   const theme = useTheme()
   const paletteLabelId = useId()
+  const backgroundStyleLabelId = useId()
   const modeLabelId = useId()
   const languageLabelId = useId()
 
@@ -168,6 +208,65 @@ export function AppearanceSettingsSection({
                   outlineOffset: 2
                 },
                 '& .MuiFormControlLabel-label': { flex: 1, minWidth: 0, ml: 0.75 }
+              }}
+            />
+          ))}
+        </RadioGroup>
+      </FormControl>
+
+      <FormControl sx={{ width: '100%' }}>
+        <FormLabel id={backgroundStyleLabelId} sx={{ mb: 1.25, typography: 'body2' }}>
+          {settingsUi.backgroundStyle}
+        </FormLabel>
+        <RadioGroup
+          row
+          aria-labelledby={backgroundStyleLabelId}
+          name="background-style"
+          value={backgroundStyle}
+          onChange={(_, next) => {
+            if (isWorkspaceBackgroundStyle(next)) onSelectBackgroundStyle?.(next)
+          }}
+          sx={{
+            display: 'grid',
+            gridTemplateColumns: { xs: '1fr', md: 'repeat(3, minmax(0, 1fr))' },
+            gap: 1
+          }}
+        >
+          {BACKGROUND_STYLE_OPTIONS.map((option) => (
+            <FormControlLabel
+              key={option.value}
+              value={option.value}
+              control={<Radio size="small" sx={{ p: 0.75 }} />}
+              label={
+                <Box>
+                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                    {option.label}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                    {option.description}
+                  </Typography>
+                </Box>
+              }
+              sx={{
+                m: 0,
+                px: 1.25,
+                py: 0.9,
+                minHeight: 68,
+                alignItems: 'flex-start',
+                border: '1px solid',
+                borderRadius: 1.5,
+                borderColor: backgroundStyle === option.value ? 'primary.main' : 'divider',
+                bgcolor:
+                  backgroundStyle === option.value
+                    ? alpha(theme.palette.primary.main, 0.07)
+                    : 'transparent',
+                '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.08) },
+                '&:has(input:focus-visible)': {
+                  outline: '2px solid',
+                  outlineColor: 'primary.main',
+                  outlineOffset: 2
+                },
+                '& .MuiFormControlLabel-label': { ml: 0.75, minWidth: 0, pt: 0.25 }
               }}
             />
           ))}

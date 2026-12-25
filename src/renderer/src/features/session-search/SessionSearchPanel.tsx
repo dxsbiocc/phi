@@ -28,12 +28,18 @@ import { GoSearch } from 'react-icons/go'
 import type { SearchScope } from '../../../../shared/searchTypes'
 import { setUiLanguage, useUiLanguage } from '../../lib/i18n'
 import {
+  acquireUiTransitionBudget,
+  MOTION_EASE_EXIT,
   MOTION_EASE_OUT,
-  MOTION_POPOVER_ENTER_MS,
-  MOTION_POPOVER_EXIT_MS,
+  MOTION_SEARCH_SCROLL_ENTER_MS,
+  MOTION_SEARCH_SCROLL_EXIT_MS,
   prefersReducedMotion
 } from '../../lib/motionTokens'
 import { navigationCopy } from '../../lib/navigationCopy'
+import {
+  workspaceCanvasSurface,
+  workspacePanelCardBorderColor
+} from '../../lib/workspaceAtmosphere'
 import { useSearchJumpStore } from '../../lib/searchJumpStore'
 import type { Project, SessionSummary } from '../../types'
 import {
@@ -53,11 +59,13 @@ const EMPTY_MATCHED_COMMANDS: MatchedPaletteCommand[] = []
 const EMPTY_UNIFIED_ROWS: UnifiedSearchRow[] = []
 
 /**
- * Animates `opacity` and `translate3d` directly on `.MuiDialog-paper` via the
- * Web Animations API (compositor thread, 0 forced synchronous `offsetHeight`
- * reflow) instead of `.MuiDialog-container`. In Chromium, setting `opacity < 1`
- * on `.MuiDialog-container` creates a Backdrop Root that disables
- * `backdrop-filter` on `.MuiDialog-paper` until `opacity` reaches `1`.
+ * Top-down hanging-scroll unfurl transition for the Search dialog.
+ *
+ * Animates `clip-path`, `transform`, and `opacity` directly on `.MuiDialog-paper`
+ * via the Web Animations API (compositor thread, 0 forced synchronous reflow)
+ * instead of `.MuiDialog-container` so Chromium keeps `backdrop-filter` intact.
+ * On close, rolls up and fades out as a single unified layer (`fill: 'forwards'`)
+ * to avoid any inner-content desync or flash.
  */
 const SearchDialogTransition = forwardRef(function SearchDialogTransition(
   props: TransitionProps & {
@@ -77,12 +85,22 @@ const SearchDialogTransition = forwardRef(function SearchDialogTransition(
     onExit,
     onExited,
     onExiting,
-    timeout = { enter: MOTION_POPOVER_ENTER_MS, exit: MOTION_POPOVER_EXIT_MS }
+    timeout = { enter: MOTION_SEARCH_SCROLL_ENTER_MS, exit: MOTION_SEARCH_SCROLL_EXIT_MS }
   } = props
   const nodeRef = useRef<HTMLElement | null>(null)
-  const paperAnimationRef = useRef<Animation | null>(null)
+  const animationsRef = useRef<Animation[]>([])
+  const budgetReleaseRef = useRef<(() => void) | null>(null)
 
-  useEffect(() => () => paperAnimationRef.current?.cancel(), [])
+  const cancelAll = (): void => {
+    for (const animation of animationsRef.current) {
+      animation.cancel()
+    }
+    animationsRef.current = []
+    budgetReleaseRef.current?.()
+    budgetReleaseRef.current = null
+  }
+
+  useEffect(() => () => cancelAll(), [])
 
   const setMergedRef = (node: HTMLElement | null): void => {
     nodeRef.current = node
@@ -93,25 +111,87 @@ const SearchDialogTransition = forwardRef(function SearchDialogTransition(
     }
   }
 
-  const enterMs = typeof timeout === 'number' ? timeout : (timeout.enter ?? MOTION_POPOVER_ENTER_MS)
-  const exitMs = typeof timeout === 'number' ? timeout : (timeout.exit ?? MOTION_POPOVER_EXIT_MS)
+  const enterMs =
+    typeof timeout === 'number' ? timeout : (timeout.enter ?? MOTION_SEARCH_SCROLL_ENTER_MS)
+  const exitMs =
+    typeof timeout === 'number' ? timeout : (timeout.exit ?? MOTION_SEARCH_SCROLL_EXIT_MS)
 
   const handleEnter = (isAppearing: boolean): void => {
     const container = nodeRef.current
     const paper = container?.querySelector('.MuiDialog-paper') as HTMLElement | null
-    paperAnimationRef.current?.cancel()
-    paperAnimationRef.current = null
+    cancelAll()
     if (paper) {
       paper.style.opacity = '1'
-      paper.style.transform = 'translate3d(0, 0, 0)'
+      paper.style.transformOrigin = '50% 0%'
+      paper.style.transform = 'translate3d(0, 0, 0) scaleY(1)'
+      paper.style.clipPath = 'none'
       if (!prefersReducedMotion() && typeof paper.animate === 'function') {
-        paperAnimationRef.current = paper.animate(
+        budgetReleaseRef.current = acquireUiTransitionBudget(enterMs)
+        const paperAnim = paper.animate(
           [
-            { opacity: 0, transform: 'translate3d(0, -6px, 0)' },
-            { opacity: 1, transform: 'translate3d(0, 0, 0)' }
+            {
+              opacity: 0,
+              clipPath: 'inset(0% 0% 94% 0% round 0 0 16px 16px)',
+              transform: 'translate3d(0, -10px, 0) scaleY(0.92)'
+            },
+            {
+              offset: 0.38,
+              opacity: 1,
+              clipPath: 'inset(0% 0% 34% 0% round 0 0 16px 16px)',
+              transform: 'translate3d(0, -2px, 0) scaleY(0.985)'
+            },
+            {
+              opacity: 1,
+              clipPath: 'inset(0% 0% 0% 0% round 0 0 16px 16px)',
+              transform: 'translate3d(0, 0, 0) scaleY(1)'
+            }
           ],
           { duration: enterMs, easing: MOTION_EASE_OUT }
         )
+        const releaseEnterBudget = (): void => {
+          budgetReleaseRef.current?.()
+          budgetReleaseRef.current = null
+        }
+        paperAnim.onfinish = releaseEnterBudget
+        paperAnim.oncancel = releaseEnterBudget
+        animationsRef.current.push(paperAnim)
+
+        const scrollBody = paper.querySelector(
+          '[data-phi-search-scroll-body="true"]'
+        ) as HTMLElement | null
+        if (scrollBody && typeof scrollBody.animate === 'function') {
+          animationsRef.current.push(
+            scrollBody.animate(
+              [
+                { opacity: 0, transform: 'translate3d(0, -6px, 0)' },
+                { opacity: 1, transform: 'translate3d(0, 0, 0)' }
+              ],
+              {
+                duration: Math.max(160, enterMs - 90),
+                delay: 80,
+                easing: MOTION_EASE_OUT,
+                fill: 'backwards'
+              }
+            )
+          )
+        }
+
+        const roller = paper.querySelector(
+          '[data-phi-search-scroll-roller="true"]'
+        ) as HTMLElement | null
+        if (roller && typeof roller.animate === 'function') {
+          animationsRef.current.push(
+            roller.animate(
+              [
+                { opacity: 0, transform: 'translate3d(0, -100%, 0)' },
+                { offset: 0.25, opacity: 0.85, transform: 'translate3d(0, 20%, 0)' },
+                { offset: 0.82, opacity: 0.45, transform: 'translate3d(0, 92%, 0)' },
+                { opacity: 0, transform: 'translate3d(0, 110%, 0)' }
+              ],
+              { duration: enterMs, easing: MOTION_EASE_OUT }
+            )
+          )
+        }
       }
     }
     if (container) onEnter?.(container, isAppearing)
@@ -120,19 +200,35 @@ const SearchDialogTransition = forwardRef(function SearchDialogTransition(
   const handleExit = (): void => {
     const container = nodeRef.current
     const paper = container?.querySelector('.MuiDialog-paper') as HTMLElement | null
-    paperAnimationRef.current?.cancel()
-    paperAnimationRef.current = null
+    cancelAll()
     if (paper) {
-      paper.style.opacity = '0'
-      paper.style.transform = 'translate3d(0, -6px, 0)'
+      paper.style.transformOrigin = '50% 0%'
       if (!prefersReducedMotion() && typeof paper.animate === 'function') {
-        paperAnimationRef.current = paper.animate(
+        budgetReleaseRef.current = acquireUiTransitionBudget(exitMs)
+        const exitAnim = paper.animate(
           [
-            { opacity: 1, transform: 'translate3d(0, 0, 0)' },
-            { opacity: 0, transform: 'translate3d(0, -6px, 0)' }
+            {
+              opacity: 1,
+              clipPath: 'inset(0% 0% 0% 0% round 0 0 16px 16px)',
+              transform: 'translate3d(0, 0, 0) scaleY(1)'
+            },
+            {
+              opacity: 0,
+              clipPath: 'inset(0% 0% 78% 0% round 0 0 16px 16px)',
+              transform: 'translate3d(0, -6px, 0) scaleY(0.96)'
+            }
           ],
-          { duration: exitMs, easing: 'cubic-bezier(0.4, 0, 1, 1)' }
+          { duration: exitMs, easing: MOTION_EASE_EXIT, fill: 'forwards' }
         )
+        const releaseExitBudget = (): void => {
+          budgetReleaseRef.current?.()
+          budgetReleaseRef.current = null
+        }
+        exitAnim.onfinish = releaseExitBudget
+        exitAnim.oncancel = releaseExitBudget
+        animationsRef.current.push(exitAnim)
+      } else {
+        paper.style.opacity = '0'
       }
     }
     if (container) onExit?.(container)
@@ -401,7 +497,10 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
       fullWidth
       maxWidth="sm"
       slots={{ transition: SearchDialogTransition }}
-      transitionDuration={{ enter: MOTION_POPOVER_ENTER_MS, exit: MOTION_POPOVER_EXIT_MS }}
+      transitionDuration={{
+        enter: MOTION_SEARCH_SCROLL_ENTER_MS,
+        exit: MOTION_SEARCH_SCROLL_EXIT_MS
+      }}
       slotProps={{
         transition: {
           onEntered: () => {
@@ -427,6 +526,7 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
         '& .MuiDialog-paper': (theme: Theme) => {
           const dark = theme.palette.mode === 'dark'
           return {
+            position: 'relative',
             mt: 'min(10vh, 90px)',
             mx: 2,
             borderRadius: 3,
@@ -445,11 +545,33 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
                     ? '0 24px 60px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
                     : '0 20px 50px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.68)'
                 }
-              : {})
+              : {
+                  ...workspaceCanvasSurface(theme),
+                  border: 1,
+                  borderColor: workspacePanelCardBorderColor(theme)
+                })
           }
         }
       }}
     >
+      <Box
+        aria-hidden
+        data-phi-search-scroll-roller="true"
+        sx={(theme) => ({
+          position: 'absolute',
+          inset: 0,
+          pointerEvents: 'none',
+          zIndex: 2,
+          opacity: 0,
+          backgroundImage: `linear-gradient(180deg, transparent 0%, ${alpha(
+            theme.palette.mode === 'dark' ? theme.palette.common.white : theme.palette.text.primary,
+            theme.palette.mode === 'dark' ? 0.08 : 0.045
+          )} 88%, ${alpha(
+            theme.palette.common.white,
+            theme.palette.mode === 'dark' ? 0.16 : 0.45
+          )} 97%, transparent 100%)`
+        })}
+      />
       <Box sx={{ px: 2.25, pt: 2, pb: 1.25 }}>
         <TextField
           inputRef={inputRef}
@@ -534,6 +656,7 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
       />
       <Box
         ref={resultScrollRef}
+        data-phi-search-scroll-body="true"
         sx={{
           position: 'relative',
           px: 1,

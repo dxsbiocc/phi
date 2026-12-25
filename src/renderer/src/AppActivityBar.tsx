@@ -295,6 +295,7 @@ function WorkspaceSidebarNavButton({
         color={active ? 'primary' : 'default'}
         sx={activityBarButtonSx(active)}
         onPointerEnter={() => preloadWorkspaceSidebarWithDetail(mode)}
+        onPointerDown={() => preloadWorkspaceSidebarWithDetail(mode)}
         onFocus={() => preloadWorkspaceSidebarWithDetail(mode)}
         onClick={(event) => {
           if (event.detail > 0) event.currentTarget.blur()
@@ -319,7 +320,7 @@ export type AppActivityBarProps = {
 
 function buildActivityBarSx(translucentHome: boolean, sidebarOpen: boolean): SxProps<Theme> {
   const unifiedGlass = translucentHome && sidebarOpen
-  return {
+  return (muiTheme) => ({
     width: activityBarWidth,
     height: '100vh',
     flexShrink: 0,
@@ -330,14 +331,15 @@ function buildActivityBarSx(translucentHome: boolean, sidebarOpen: boolean): SxP
     flexDirection: 'column',
     alignItems: 'center',
     gap: 0.5,
-    backgroundColor: (muiTheme) =>
-      unifiedGlass
-        ? alpha(muiTheme.palette.background.paper, muiTheme.palette.mode === 'dark' ? 0.34 : 0.38)
-        : translucentHome
-          ? 'transparent'
-          : muiTheme.palette.mode === 'dark'
-            ? muiTheme.palette.background.default
-            : '#FFFFFF',
+    ...(unifiedGlass
+      ? {
+          backgroundColor: alpha(
+            muiTheme.palette.background.paper,
+            muiTheme.palette.mode === 'dark' ? 0.34 : 0.38
+          ),
+          backgroundImage: 'none'
+        }
+      : { backgroundColor: 'transparent', backgroundImage: 'none' }),
     backdropFilter: unifiedGlass ? 'blur(24px) saturate(165%)' : 'none',
     borderRight: 'none',
     transition: 'background-color 320ms ease',
@@ -346,7 +348,7 @@ function buildActivityBarSx(translucentHome: boolean, sidebarOpen: boolean): SxP
       position: 'relative',
       zIndex: 8
     }
-  }
+  })
 }
 
 function useActivePillRef(
@@ -455,6 +457,7 @@ function AppActivityBarImpl({
           aria-label={navigationCopy.settings}
           sx={{ ...activityBarButtonSx(false), mb: 1 }}
           onPointerEnter={preloadSettingsDialog}
+          onPointerDown={preloadSettingsDialog}
           onFocus={preloadSettingsDialog}
           onClick={(event) => {
             if (event.detail > 0) event.currentTarget.blur()

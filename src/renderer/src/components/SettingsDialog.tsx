@@ -39,6 +39,7 @@ import type {
 import type { ThemeMode } from '../theme'
 import { accentAt } from '../theme'
 import type { ThemePaletteId } from '../themePalettes'
+import type { WorkspaceBackgroundStyle } from '../useThemeMode'
 import { RemoteHostSettingsSection } from '../features/wrapper/components/RemoteHostSettings'
 import { EnvironmentSettingsPanel } from '../features/environment/EnvironmentSettingsPanel'
 import { PersonaSettingsPanel } from '../features/settings/components/PersonaSettingsPanel'
@@ -53,6 +54,19 @@ import type { EnvironmentSnapshot, EnvironmentToolId } from '../types'
 import type { SnackbarSeverity } from './AppSnackbarCard'
 import type { ManualCompactionTarget } from '../../../shared/contextUsageTypes'
 import { AutoCompactionSettingsSection } from '../features/chat/components/AutoCompactionSettingsSection'
+import { SettingsBloomTransition } from '../features/settings/components/SettingsBloomTransition'
+import {
+  MOTION_CONTENT_SETTLE_MS,
+  MOTION_DIALOG_BLOOM_ENTER_MS,
+  MOTION_DIALOG_BLOOM_EXIT_MS,
+  MOTION_EASE_OUT,
+  surfaceFadeLiftKeyframes
+} from '../lib/motionTokens'
+import {
+  workspaceCanvasSurface,
+  workspaceChromeDividerColor,
+  workspacePanelCardBorderColor
+} from '../lib/workspaceAtmosphere'
 
 const CloseIcon = PhiIcons.action.close
 const PaletteIcon = PhiIcons.settings.appearance
@@ -483,6 +497,8 @@ type SettingsDialogProps = {
   onSelectThemeMode: (mode: ThemeMode) => void
   themePalette: ThemePaletteId
   onSelectThemePalette: (palette: ThemePaletteId) => void
+  backgroundStyle?: WorkspaceBackgroundStyle
+  onSelectBackgroundStyle?: (style: WorkspaceBackgroundStyle) => void
   onNotify?: (severity: SnackbarSeverity, message: string) => void
   category: SettingsCategory
   onCategoryChange: (category: SettingsCategory) => void
@@ -539,6 +555,8 @@ const SettingsDialog = memo(function SettingsDialog({
   onSelectThemeMode,
   themePalette,
   onSelectThemePalette,
+  backgroundStyle = 'sky',
+  onSelectBackgroundStyle,
   onNotify,
   category,
   onCategoryChange
@@ -549,20 +567,53 @@ const SettingsDialog = memo(function SettingsDialog({
       open={open}
       onClose={onClose}
       maxWidth={false}
+      slots={{ transition: SettingsBloomTransition }}
+      transitionDuration={{
+        enter: MOTION_DIALOG_BLOOM_ENTER_MS,
+        exit: MOTION_DIALOG_BLOOM_EXIT_MS
+      }}
+      data-phi-settings-dialog="true"
       slotProps={{
+        backdrop: {
+          timeout: {
+            enter: MOTION_DIALOG_BLOOM_ENTER_MS,
+            exit: MOTION_DIALOG_BLOOM_EXIT_MS
+          },
+          sx: (theme) => ({
+            backgroundColor:
+              theme.palette.mode === 'dark' ? 'rgba(4, 10, 20, 0.48)' : 'rgba(15, 23, 42, 0.22)'
+          })
+        },
         paper: {
-          sx: {
+          sx: (theme) => ({
             width: 'min(1120px, calc(100vw - 96px))',
             height: 'min(720px, calc(100vh - 96px))',
             maxHeight: 'calc(100vh - 96px)',
             borderRadius: 2,
+            border: 1,
+            borderColor: workspacePanelCardBorderColor(theme),
             overflow: 'hidden',
-            position: 'relative'
-          }
+            position: 'relative',
+            ...workspaceCanvasSurface(theme)
+          })
         }
       }}
     >
+      <Box
+        aria-hidden="true"
+        data-phi-settings-bloom-aura="true"
+        sx={{
+          position: 'absolute',
+          inset: 0,
+          zIndex: 0,
+          pointerEvents: 'none',
+          opacity: 0,
+          background: 'transparent'
+        }}
+      />
+
       <IconButton
+        data-phi-settings-bloom-close="true"
         onClick={onClose}
         sx={{
           position: 'absolute',
@@ -572,10 +623,18 @@ const SettingsDialog = memo(function SettingsDialog({
           width: 36,
           height: 36,
           color: 'text.secondary',
-          bgcolor: 'background.paper',
+          bgcolor: 'transparent',
+          transition: 'background-color 160ms ease, color 160ms ease, transform 180ms ease',
           '&:hover': {
             bgcolor: 'action.hover',
-            color: 'text.primary'
+            color: 'text.primary',
+            transform: 'rotate(90deg)'
+          },
+          '@media (prefers-reduced-motion: reduce)': {
+            transition: 'none',
+            '&:hover': {
+              transform: 'none'
+            }
           }
         }}
         aria-label={settingsUi.closeSettings}
@@ -583,18 +642,19 @@ const SettingsDialog = memo(function SettingsDialog({
         <CloseIcon fontSize="small" />
       </IconButton>
 
-      <Box sx={{ display: 'flex', height: '100%', minHeight: 0, bgcolor: 'background.paper' }}>
+      <Box sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
         <Box
-          sx={{
+          data-phi-settings-bloom-sidebar="true"
+          sx={(theme) => ({
             width: 248,
             flexShrink: 0,
             borderRight: 1,
-            borderColor: 'divider',
+            borderColor: workspaceChromeDividerColor(theme),
             px: 1.5,
             py: 2,
-            bgcolor: 'background.default',
+            bgcolor: 'transparent',
             overflowY: 'auto'
-          }}
+          })}
         >
           <Stack spacing={0.75}>
             {CATEGORIES.map((item, index) => {
@@ -608,6 +668,7 @@ const SettingsDialog = memo(function SettingsDialog({
                     minHeight: 48,
                     borderRadius: 1,
                     px: 1.5,
+                    transition: 'background-color 180ms ease, color 160ms ease',
                     '&.Mui-selected': {
                       bgcolor: (theme) => alpha(theme.palette.primary.main, 0.14),
                       color: 'text.primary'
@@ -628,6 +689,7 @@ const SettingsDialog = memo(function SettingsDialog({
         </Box>
 
         <Box
+          data-phi-settings-bloom-content="true"
           sx={{
             flex: 1,
             minWidth: 0,
@@ -641,95 +703,112 @@ const SettingsDialog = memo(function SettingsDialog({
             position: 'relative'
           }}
         >
-          {category === 'general' && (
-            <GeneralSection
-              noProjectTaskFolder={noProjectTaskFolder}
-              allowExternalFileRead={allowExternalFileRead}
-              preventSleepDuringRuns={preventSleepDuringRuns}
-              maxConcurrentRuns={maxConcurrentRuns}
-              nextActionSuggestionsEnabled={nextActionSuggestionsEnabled}
-              showCompatibleAgents={showCompatibleAgents}
-              fileOpenConversationLayout={fileOpenConversationLayout}
-              isSavingAppSettings={isSavingAppSettings}
-              onUpdateAppSettings={onUpdateAppSettings}
-              onPickNoProjectTaskFolder={onPickNoProjectTaskFolder}
-              autoCompactionTarget={autoCompactionTarget}
-              autoCompactionDisabled={autoCompactionDisabled}
-              contextCompacting={contextCompacting}
-              compactDisabled={compactDisabled}
-              onCompactContext={onCompactContext}
-              updateCheckRequestId={updateCheckRequestId}
-            />
-          )}
-          {category === 'environment' && (
-            <EnvironmentSettingsPanel
-              snapshot={environmentSnapshot}
-              loading={isLoadingEnvironment}
-              redetecting={isRedetectingEnvironment}
-              onRedetect={onRedetectEnvironment}
-              onSavePath={onSetEnvironmentToolPath}
-              onNotify={onNotify}
-            />
-          )}
-          {category === 'persona' && (
-            <PersonaSettingsPanel
-              personaMarkdown={personaMarkdown}
-              hasConfiguredProvider={providers.some((provider) => provider.configured)}
-              onSavePersonaMarkdown={onSavePersonaMarkdown}
-              onPersonaMarkdownChange={onPersonaMarkdownChange}
-            />
-          )}
-          {category === 'providers' && (
-            <ProvidersSection
-              providers={providers}
-              onRefresh={onRefresh}
-              onOpenAddProvider={onOpenAddProvider}
-              onEditCustomProvider={onEditCustomProvider}
-              onLogout={onLogout}
-            />
-          )}
-          {category === 'web-search' && (
-            <WebSearchSettingsPanel onOpenProviderSettings={() => onCategoryChange('providers')} />
-          )}
-          {category === 'permissions' && (
-            <PermissionSettingsSection
-              projects={projects}
-              models={models}
-              pendingApproval={pendingApproval}
-              updatingProjectId={updatingProjectId}
-              onUpdateProjectPermissionMode={onUpdateProjectPermissionMode}
-              onUpdateProjectDefaults={onUpdateProjectDefaults}
-              onOpenApprovalSession={onOpenApprovalSession}
-              onRespondApproval={onRespondApproval}
-              defaultProjectPermissionMode={defaultProjectPermissionMode}
-              globalSecurityPolicy={globalSecurityPolicy}
-              isSavingAppSettings={isSavingAppSettings}
-              onUpdateAppSettings={onUpdateAppSettings}
-            />
-          )}
-          {category === 'memory' && (
-            <MemorySettingsPanel
-              projects={projects}
-              projectMemoryEnabled={projectMemoryEnabled}
-              defaultProjectMemoryEnabled={defaultProjectMemoryEnabled}
-              isSavingAppSettings={isSavingAppSettings}
-              onUpdateAppSettings={onUpdateAppSettings}
-              onProjectUpdated={onProjectUpdated}
-              onProjectsUpdated={onProjectsUpdated}
-              onPromoteMemory={onPromoteMemory}
-            />
-          )}
-          {category === 'remote' && <RemoteHostSettingsSection onNotify={onNotify} />}
-          {category === 'appearance' && (
-            <AppearanceSettingsSection
-              mode={themeMode}
-              onSelectMode={onSelectThemeMode}
-              palette={themePalette}
-              onSelectPalette={onSelectThemePalette}
-              onSelectLanguage={(uiLanguage) => onUpdateAppSettings({ uiLanguage })}
-              savingLanguage={isSavingAppSettings}
-            />
-          )}
+          <Box
+            key={category}
+            sx={{
+              ...(category === 'remote'
+                ? { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }
+                : {}),
+              animation: `${surfaceFadeLiftKeyframes} ${MOTION_CONTENT_SETTLE_MS}ms ${MOTION_EASE_OUT}`,
+              '@media (prefers-reduced-motion: reduce)': {
+                animation: 'none'
+              }
+            }}
+          >
+            {category === 'general' && (
+              <GeneralSection
+                noProjectTaskFolder={noProjectTaskFolder}
+                allowExternalFileRead={allowExternalFileRead}
+                preventSleepDuringRuns={preventSleepDuringRuns}
+                maxConcurrentRuns={maxConcurrentRuns}
+                nextActionSuggestionsEnabled={nextActionSuggestionsEnabled}
+                showCompatibleAgents={showCompatibleAgents}
+                fileOpenConversationLayout={fileOpenConversationLayout}
+                isSavingAppSettings={isSavingAppSettings}
+                onUpdateAppSettings={onUpdateAppSettings}
+                onPickNoProjectTaskFolder={onPickNoProjectTaskFolder}
+                autoCompactionTarget={autoCompactionTarget}
+                autoCompactionDisabled={autoCompactionDisabled}
+                contextCompacting={contextCompacting}
+                compactDisabled={compactDisabled}
+                onCompactContext={onCompactContext}
+                updateCheckRequestId={updateCheckRequestId}
+              />
+            )}
+            {category === 'environment' && (
+              <EnvironmentSettingsPanel
+                snapshot={environmentSnapshot}
+                loading={isLoadingEnvironment}
+                redetecting={isRedetectingEnvironment}
+                onRedetect={onRedetectEnvironment}
+                onSavePath={onSetEnvironmentToolPath}
+                onNotify={onNotify}
+              />
+            )}
+            {category === 'persona' && (
+              <PersonaSettingsPanel
+                personaMarkdown={personaMarkdown}
+                hasConfiguredProvider={providers.some((provider) => provider.configured)}
+                onSavePersonaMarkdown={onSavePersonaMarkdown}
+                onPersonaMarkdownChange={onPersonaMarkdownChange}
+              />
+            )}
+            {category === 'providers' && (
+              <ProvidersSection
+                providers={providers}
+                onRefresh={onRefresh}
+                onOpenAddProvider={onOpenAddProvider}
+                onEditCustomProvider={onEditCustomProvider}
+                onLogout={onLogout}
+              />
+            )}
+            {category === 'web-search' && (
+              <WebSearchSettingsPanel
+                onOpenProviderSettings={() => onCategoryChange('providers')}
+              />
+            )}
+            {category === 'permissions' && (
+              <PermissionSettingsSection
+                projects={projects}
+                models={models}
+                pendingApproval={pendingApproval}
+                updatingProjectId={updatingProjectId}
+                onUpdateProjectPermissionMode={onUpdateProjectPermissionMode}
+                onUpdateProjectDefaults={onUpdateProjectDefaults}
+                onOpenApprovalSession={onOpenApprovalSession}
+                onRespondApproval={onRespondApproval}
+                defaultProjectPermissionMode={defaultProjectPermissionMode}
+                globalSecurityPolicy={globalSecurityPolicy}
+                isSavingAppSettings={isSavingAppSettings}
+                onUpdateAppSettings={onUpdateAppSettings}
+              />
+            )}
+            {category === 'memory' && (
+              <MemorySettingsPanel
+                projects={projects}
+                projectMemoryEnabled={projectMemoryEnabled}
+                defaultProjectMemoryEnabled={defaultProjectMemoryEnabled}
+                isSavingAppSettings={isSavingAppSettings}
+                onUpdateAppSettings={onUpdateAppSettings}
+                onProjectUpdated={onProjectUpdated}
+                onProjectsUpdated={onProjectsUpdated}
+                onPromoteMemory={onPromoteMemory}
+              />
+            )}
+            {category === 'remote' && <RemoteHostSettingsSection onNotify={onNotify} />}
+            {category === 'appearance' && (
+              <AppearanceSettingsSection
+                mode={themeMode}
+                onSelectMode={onSelectThemeMode}
+                palette={themePalette}
+                onSelectPalette={onSelectThemePalette}
+                backgroundStyle={backgroundStyle}
+                onSelectBackgroundStyle={onSelectBackgroundStyle}
+                onSelectLanguage={(uiLanguage) => onUpdateAppSettings({ uiLanguage })}
+                savingLanguage={isSavingAppSettings}
+              />
+            )}
+          </Box>
         </Box>
       </Box>
     </Dialog>

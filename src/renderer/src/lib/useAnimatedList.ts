@@ -82,7 +82,6 @@ interface EngineState {
   fadeTopPx: number
   fadeBottomPx: number
   revealRafOuter: number
-  revealRafInner: number
   frameRaf: number
   dirtyMeasure: boolean
   pendingElements: Set<HTMLElement>
@@ -242,10 +241,6 @@ function cancelScheduledReveal(state: EngineState): void {
     window.cancelAnimationFrame(state.revealRafOuter)
     state.revealRafOuter = 0
   }
-  if (state.revealRafInner !== 0) {
-    window.cancelAnimationFrame(state.revealRafInner)
-    state.revealRafInner = 0
-  }
 }
 
 function flushPendingTransitions(state: EngineState): boolean {
@@ -398,7 +393,7 @@ function syncRows(state: EngineState, forceReset: boolean): void {
   )
   // If an entrance reveal is already queued for the next paint frame, let it
   // perform the measurement and fade update instead of forcing an extra layout pass now.
-  if (state.revealRafOuter !== 0 || state.revealRafInner !== 0) return
+  if (state.revealRafOuter !== 0) return
   measureRows(state)
   updateViewportFades(state)
   if (state.pendingElements.size === 0) revealRows(state, false)
@@ -426,7 +421,6 @@ function createAnimatedListEngine(
     fadeTopPx: -1,
     fadeBottomPx: -1,
     revealRafOuter: 0,
-    revealRafInner: 0,
     frameRaf: 0,
     dirtyMeasure: false,
     pendingElements: new Set()
@@ -440,7 +434,7 @@ function createAnimatedListEngine(
       state.frameRaf = 0
       if (state.dirtyMeasure) measureRows(state)
       updateViewportFades(state)
-      if (state.revealRafOuter === 0 && state.revealRafInner === 0) {
+      if (state.revealRafOuter === 0) {
         revealRows(state, false)
       }
     })

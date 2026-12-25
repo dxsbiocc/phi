@@ -5,7 +5,12 @@ import {
   PreloadedWorkspaceFileHeader,
   PreloadedWorkspaceResourceHeader
 } from '../../lib/app-shell/sidePanelPreload'
-import { MOTION_EASE_OUT, MOTION_PANEL_LAYOUT_MS } from '../../lib/motionTokens'
+import {
+  contentFadeInKeyframes,
+  MOTION_CONTENT_SETTLE_MS,
+  MOTION_EASE_OUT,
+  MOTION_PANEL_LAYOUT_MS
+} from '../../lib/motionTokens'
 import {
   WINDOW_TITLEBAR_HEIGHT,
   workspaceTitlebarEndInset,
@@ -106,12 +111,7 @@ function WorkspaceTitlebarStrip({
           : { flexShrink: 0 }),
         display: 'flex',
         alignItems: 'center',
-        backgroundColor: (muiTheme) =>
-          transparentOverlay
-            ? 'transparent'
-            : muiTheme.palette.mode === 'dark'
-              ? muiTheme.palette.background.default
-              : '#FFFFFF',
+        backgroundColor: 'transparent',
         WebkitAppRegion: 'drag',
         zIndex: 7,
         pl: `${chromeLayout.mainColumnTitlebarInset}px`,
@@ -265,6 +265,7 @@ export const WorkspaceView = memo(
     return (
       <Box
         component="main"
+        data-phi-workspace-surface={mode === 'chat-empty' ? 'home' : 'workspace'}
         sx={{
           position: 'relative',
           flex: 1,
@@ -293,7 +294,24 @@ export const WorkspaceView = memo(
             titlebarTrailing={titlebarTrailing}
           />
         ) : null}
-        <Box sx={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', overflow: 'hidden' }}>
+        <Box
+          key={mode === 'chat-empty' ? 'home' : 'workspace'}
+          sx={{
+            flex: 1,
+            minHeight: 0,
+            minWidth: 0,
+            display: 'flex',
+            overflow: 'hidden',
+            ...(mode !== 'chat-empty'
+              ? {
+                  animation: `${contentFadeInKeyframes} ${MOTION_CONTENT_SETTLE_MS}ms ${MOTION_EASE_OUT}`,
+                  '@media (prefers-reduced-motion: reduce)': {
+                    animation: 'none'
+                  }
+                }
+              : {})
+          }}
+        >
           <WorkspaceColumnBody
             mode={mode}
             chromeLayout={chromeLayout}

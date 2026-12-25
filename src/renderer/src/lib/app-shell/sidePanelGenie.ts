@@ -1,5 +1,5 @@
 import type { WorkspaceSidePanelMode } from '../workspaceSidePanelMode'
-import { prefersReducedMotion } from '../motionTokens'
+import { acquireUiTransitionBudget, prefersReducedMotion } from '../motionTokens'
 
 /**
  * macOS Genie Effect (神奇效果) renderer for right-side workspace panels.
@@ -64,6 +64,7 @@ let activeJobs: ActiveGenieJob[] = []
 let rafId: number | null = null
 let nextJobId = 1
 let lastDirtyRect: DirtyRect | null = null
+let releaseTransitionBudget: (() => void) | null = null
 const snapshotCanvasPool: HTMLCanvasElement[] = []
 
 function acquireSnapshotCanvas(): HTMLCanvasElement {
@@ -128,11 +129,13 @@ function computeJobsOverlayBox(jobs: readonly ActiveGenieJob[]): DirtyRect {
 }
 
 function setGenieActiveFlag(active: boolean): void {
-  if (typeof document === 'undefined') return
   if (active) {
-    document.documentElement.dataset.phiGenieActive = 'true'
-  } else {
-    delete document.documentElement.dataset.phiGenieActive
+    if (!releaseTransitionBudget) {
+      releaseTransitionBudget = acquireUiTransitionBudget()
+    }
+  } else if (releaseTransitionBudget) {
+    releaseTransitionBudget()
+    releaseTransitionBudget = null
   }
 }
 
@@ -276,24 +279,44 @@ function createPanelGenieSnapshot(
   if (!ctx) return offscreen
   ctx.scale(dpr, dpr)
 
-  const computed = window.getComputedStyle(panelEl)
-  const bg = computed.backgroundColor || 'rgba(255, 255, 255, 0.72)'
-  const border = computed.borderColor || 'rgba(148, 163, 184, 0.28)'
-  const textColor = computed.color || '#1e293b'
+  const root = document.documentElement
   const isDark =
-    document.documentElement.dataset.theme === 'dark' ||
-    (() => {
-      const match = bg.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i)
-      if (match) {
-        const r = Number(match[1])
-        const g = Number(match[2])
-        const b = Number(match[3])
-        return (r * 299 + g * 587 + b * 114) / 1000 < 128
-      }
-      return typeof window.matchMedia === 'function'
-        ? window.matchMedia('(prefers-color-scheme: dark)').matches
-        : false
-    })()
+    root.dataset.theme === 'dark' ||
+    (root.dataset.theme !== 'light' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches)
+
+  let bg: string
+  let border: string
+  let textColor: string
+
+  if (!sampleBodyText) {
+    // Frame-0 open fast path: read inline CSS custom properties synced on :root
+    // without calling getComputedStyle(panelEl), avoiding a synchronous style
+    // recalculation flush across the newly revealed panel subtree.
+    const translucent =
+      panelEl.closest('[data-phi-workspace-side-panel-translucent="true"]') !== null
+    const rootStyle = root.style
+    bg = translucent
+      ? isDark
+        ? 'rgba(15, 23, 42, 0.32)'
+        : 'rgba(255, 255, 255, 0.36)'
+      : rootStyle.getPropertyValue('--phi-workspace-bg-color').trim() ||
+        (isDark ? 'rgba(15, 23, 42, 0.84)' : 'rgba(255, 255, 255, 0.86)')
+    border = translucent
+      ? isDark
+        ? 'rgba(255, 255, 255, 0.14)'
+        : 'rgba(0, 0, 0, 0.09)'
+      : rootStyle.getPropertyValue('--phi-workspace-border-color').trim() ||
+        (isDark ? 'rgba(255, 255, 255, 0.13)' : 'rgba(15, 23, 42, 0.09)')
+    textColor = isDark ? '#f1f5f9' : '#1e293b'
+  } else {
+    const computed = window.getComputedStyle(panelEl)
+    bg =
+      computed.backgroundColor || (isDark ? 'rgba(15, 23, 42, 0.84)' : 'rgba(255, 255, 255, 0.72)')
+    border = computed.borderColor || 'rgba(148, 163, 184, 0.28)'
+    textColor = computed.color || (isDark ? '#f1f5f9' : '#1e293b')
+  }
 
   // Card body matching WorkspaceSidePanelSlotCard (16px radius) using its exact
   // computed backgroundColor without extra opaque white tinting.

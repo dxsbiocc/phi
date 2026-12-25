@@ -358,12 +358,24 @@ class RendererTerminalController implements TerminalController {
       terminal: record.terminal,
       fitAndResize: async () => {
         if (record.disposed || this.disposed) return
+        if (
+          typeof record.host.clientWidth === 'number' &&
+          (record.host.clientWidth <= 0 || record.host.clientHeight <= 0)
+        ) {
+          return
+        }
         try {
           record.fitAddon.fit()
         } catch {
           return
         }
         if (record.snapshot.state !== 'open') return
+        if (
+          record.terminal.cols === record.snapshot.cols &&
+          record.terminal.rows === record.snapshot.rows
+        ) {
+          return
+        }
         const result = await this.safeBridgeCall(() =>
           this.bridge.resize(record.snapshot.terminalId, record.terminal.cols, record.terminal.rows)
         )

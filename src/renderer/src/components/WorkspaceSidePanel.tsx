@@ -1,4 +1,4 @@
-import { memo, useCallback, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Box, IconButton, Tooltip, Typography } from '@mui/material'
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import { GoScreenFull, GoScreenNormal, GoSync, GoX } from 'react-icons/go'
@@ -17,7 +17,12 @@ import {
   type WorkspaceSidePanelColumns,
   type WorkspaceSidePanelMode
 } from '../lib/workspaceSidePanelMode'
+import { warmIdleSidePanelSlots } from '../lib/app-shell/sidePanelPreload'
 import { useWorkspaceSidePanelFlip } from '../lib/app-shell/workspaceSidePanelMotion'
+import {
+  workspacePanelCardBorderColor,
+  workspacePanelCardSurface
+} from '../lib/workspaceAtmosphere'
 import { useHasClearableBackgroundJobs } from '../features/jobs/hooks/useBackgroundJobsData'
 import { jobsCopy } from '../features/jobs/lib/jobsCopy'
 import { useMessages } from '../features/messages/hooks/useMessages'
@@ -43,6 +48,12 @@ const SLOT_ACTION_SX = {
 } as const
 
 const workspacePanelLabels = windowUiCopy.panels
+const IDLE_WARM_SLOT_MODES: readonly WorkspaceSidePanelMode[] = ['messages', 'jobs']
+const HIDDEN_SLOT_PLACEMENT = {
+  gridColumn: 1,
+  gridRow: 1,
+  spansFullColumn: true
+} as const
 
 interface WorkspaceSidePanelSlotRenderContext {
   headerActions: ReactNode
@@ -225,6 +236,7 @@ function WorkspaceSidePanelSlotHeader({
 
 interface WorkspaceSidePanelSlotCardProps {
   mode: WorkspaceSidePanelMode
+  visible?: boolean
   gridColumn: number
   gridRow: string | number
   spansFullColumn: boolean
@@ -243,6 +255,7 @@ interface WorkspaceSidePanelSlotCardProps {
 
 const WorkspaceSidePanelSlotCard = memo(function WorkspaceSidePanelSlotCard({
   mode,
+  visible = true,
   gridColumn,
   gridRow,
   spansFullColumn,
@@ -258,9 +271,9 @@ const WorkspaceSidePanelSlotCard = memo(function WorkspaceSidePanelSlotCard({
   const glassSlot = translucentHome && !maximized
   const slotRef = useCallback(
     (node: HTMLDivElement | null) => {
-      registerSlotElement(mode, node)
+      registerSlotElement(mode, visible ? node : null)
     },
-    [mode, registerSlotElement]
+    [mode, registerSlotElement, visible]
   )
   const handleToggleMaximized = useCallback(() => {
     onToggleMaximized(mode)
@@ -283,47 +296,50 @@ const WorkspaceSidePanelSlotCard = memo(function WorkspaceSidePanelSlotCard({
   return (
     <Box
       ref={slotRef}
-      data-phi-workspace-side-panel-slot={mode}
-      role="region"
-      aria-label={workspacePanelLabels[mode]}
-      sx={{
+      data-phi-workspace-side-panel-slot={visible ? mode : undefined}
+      data-phi-workspace-side-panel-retained={!visible ? mode : undefined}
+      aria-hidden={!visible || undefined}
+      inert={!visible || undefined}
+      role={visible ? 'region' : undefined}
+      aria-label={visible ? workspacePanelLabels[mode] : undefined}
+      sx={(muiTheme) => ({
         position: 'relative',
         zIndex: 20,
         gridColumn,
         gridRow,
         minWidth: 0,
         minHeight: spansFullColumn ? 0 : 240,
-        display: 'flex',
+        display: visible ? 'flex' : 'none',
         flexDirection: 'column',
         overflow: 'hidden',
         border: 1,
         backgroundClip: 'padding-box',
-        borderColor: (muiTheme) =>
-          glassSlot
-            ? muiTheme.palette.mode === 'dark'
-              ? alpha(muiTheme.palette.common.white, 0.14)
-              : alpha(muiTheme.palette.common.black, 0.09)
-            : muiTheme.palette.divider,
+        borderColor: glassSlot
+          ? muiTheme.palette.mode === 'dark'
+            ? alpha(muiTheme.palette.common.white, 0.14)
+            : alpha(muiTheme.palette.common.black, 0.09)
+          : workspacePanelCardBorderColor(muiTheme),
         borderRadius: '16px',
-        bgcolor: (muiTheme) =>
-          glassSlot
-            ? alpha(
+        ...(glassSlot
+          ? {
+              backgroundColor: alpha(
                 muiTheme.palette.background.paper,
                 muiTheme.palette.mode === 'dark' ? 0.32 : 0.36
-              )
-            : muiTheme.palette.background.paper,
-        backdropFilter: glassSlot ? 'blur(26px) saturate(170%)' : 'none',
-        boxShadow: (muiTheme) =>
-          glassSlot
-            ? muiTheme.palette.mode === 'dark'
-              ? 'inset 0 1px 0 rgba(255, 255, 255, 0.08)'
-              : 'inset 0 1px 0 rgba(255, 255, 255, 0.42)'
-            : 'none',
+              ),
+              backgroundImage: 'none'
+            }
+          : workspacePanelCardSurface()),
+        backdropFilter: visible && glassSlot ? 'blur(26px) saturate(170%)' : 'none',
+        boxShadow: glassSlot
+          ? muiTheme.palette.mode === 'dark'
+            ? 'inset 0 1px 0 rgba(255, 255, 255, 0.08)'
+            : 'inset 0 1px 0 rgba(255, 255, 255, 0.42)'
+          : 'none',
         transition: 'border-color 220ms ease, background-color 320ms ease',
         '@media (prefers-reduced-motion: reduce)': {
           transition: 'none'
         }
-      }}
+      })}
     >
       {mode === 'browser' || mode === 'terminal' ? (
         renderSlot(mode, { headerActions: actions })
@@ -347,6 +363,13 @@ interface WorkspaceSidePanelProps {
   singleVisibleMode?: WorkspaceSidePanelMode | null
   isResizing?: boolean
   translucentHome?: boolean
+  /**
+   * Keeps visited slots mounted in `display: 'none'` across close/reopen and
+   * silently pre-mounts lightweight UI slots (`messages`, `jobs`) on idle so
+   * first open & reopen pay 0ms cold Fiber/Emotion mount latency without
+   * pre-spawning PTY shells or Browser views.
+   */
+  retainMountedSlots?: boolean
   onCloseSlot: (mode: WorkspaceSidePanelMode) => void
   onClearJobs?: () => void
   onRefreshJobs?: () => void
@@ -363,8 +386,7 @@ function sidePanelContainerSx({
   hasVisibleSlots,
   columnCount,
   rowCount,
-  isResizing,
-  translucentHome
+  isResizing
 }: {
   width: number | string
   isMaximized: boolean
@@ -372,10 +394,8 @@ function sidePanelContainerSx({
   columnCount: number
   rowCount: number
   isResizing: boolean
-  translucentHome: boolean
 }): SxProps<Theme> {
   const height = isMaximized ? '100%' : '100vh'
-  const glassShell = translucentHome && !isMaximized
   return {
     width,
     flex: isMaximized ? 1 : undefined,
@@ -394,7 +414,8 @@ function sidePanelContainerSx({
     gap: workspacePanelGap,
     p: workspacePanelGap,
     pt: isMaximized ? 0 : workspacePanelGap,
-    bgcolor: (muiTheme) => (glassShell ? 'transparent' : muiTheme.palette.background.default),
+    bgcolor: 'transparent',
+    backgroundImage: 'none',
     transition: isResizing ? 'none' : 'background-color 220ms ease',
     '@media (prefers-reduced-motion: reduce)': {
       transition: 'none'
@@ -410,6 +431,7 @@ export const WorkspaceSidePanel = memo(function WorkspaceSidePanel({
   singleVisibleMode = null,
   isResizing = false,
   translucentHome = false,
+  retainMountedSlots = false,
   onCloseSlot,
   onClearJobs,
   onRefreshJobs,
@@ -424,6 +446,61 @@ export const WorkspaceSidePanel = memo(function WorkspaceSidePanel({
   const columnCount = visibleSlots.length > 2 ? 2 : 1
   const rowCount = Math.min(2, visibleSlots.length)
   const hasVisibleSlots = visibleSlots.length > 0
+
+  const [retainedModes, setRetainedModes] = useState<WorkspaceSidePanelMode[]>(() =>
+    retainMountedSlots ? [...visibleSlots] : []
+  )
+
+  let effectiveRetainedModes = retainedModes
+  if (retainMountedSlots) {
+    for (const mode of visibleSlots) {
+      if (!effectiveRetainedModes.includes(mode)) {
+        if (effectiveRetainedModes === retainedModes) {
+          effectiveRetainedModes = [...retainedModes]
+        }
+        effectiveRetainedModes.push(mode)
+      }
+    }
+    if (effectiveRetainedModes !== retainedModes) {
+      setRetainedModes(effectiveRetainedModes)
+    }
+  }
+
+  useEffect(() => {
+    if (!retainMountedSlots || typeof window === 'undefined') return
+    let cancelled = false
+    let idleId: number | null = null
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+    void warmIdleSidePanelSlots().then(() => {
+      if (cancelled) return
+      const mountWarmSlots = (): void => {
+        if (cancelled) return
+        setRetainedModes((prev) => {
+          let next = prev
+          for (const mode of IDLE_WARM_SLOT_MODES) {
+            if (!next.includes(mode)) {
+              if (next === prev) next = [...prev]
+              next.push(mode)
+            }
+          }
+          return next
+        })
+      }
+      if (typeof win.requestIdleCallback === 'function') {
+        idleId = win.requestIdleCallback(mountWarmSlots, { timeout: 900 })
+      } else {
+        mountWarmSlots()
+      }
+    })
+    return () => {
+      cancelled = true
+      if (idleId !== null) win.cancelIdleCallback?.(idleId)
+    }
+  }, [retainMountedSlots])
+
   const registerSlotElement = useWorkspaceSidePanelFlip({
     visibleSlots,
     columnCount,
@@ -431,6 +508,8 @@ export const WorkspaceSidePanel = memo(function WorkspaceSidePanel({
     width,
     isResizing
   })
+
+  const renderedModes = retainMountedSlots ? effectiveRetainedModes : visibleSlots
 
   return (
     <Box
@@ -447,24 +526,24 @@ export const WorkspaceSidePanel = memo(function WorkspaceSidePanel({
         hasVisibleSlots,
         columnCount,
         rowCount,
-        isResizing,
-        translucentHome
+        isResizing
       })}
     >
-      {visibleSlots.map((mode, index) => {
-        const placement = workspaceSidePanelSlotPlacement(
-          index,
-          visibleSlots.length,
-          visibleColumns
-        )
+      {renderedModes.map((mode) => {
+        const visibleIndex = visibleSlots.indexOf(mode)
+        const isVisible = visibleIndex >= 0
+        const placement = isVisible
+          ? workspaceSidePanelSlotPlacement(visibleIndex, visibleSlots.length, visibleColumns)
+          : HIDDEN_SLOT_PLACEMENT
         return (
           <WorkspaceSidePanelSlotCard
             key={mode}
             mode={mode}
+            visible={isVisible}
             gridColumn={placement.gridColumn}
             gridRow={placement.gridRow}
             spansFullColumn={placement.spansFullColumn}
-            maximized={maximized === mode}
+            maximized={isVisible && maximized === mode}
             translucentHome={translucentHome}
             registerSlotElement={registerSlotElement}
             onCloseSlot={onCloseSlot}

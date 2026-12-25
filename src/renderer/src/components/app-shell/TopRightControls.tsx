@@ -123,6 +123,7 @@ export const TopRightControls = memo(function TopRightControls({
             aria-label={appCopy.messages}
             aria-pressed={activePanels.includes('messages')}
             onPointerEnter={() => preloadSidePanelMode('messages')}
+            onPointerDown={() => preloadSidePanelMode('messages')}
             onFocus={() => preloadSidePanelMode('messages')}
             onClick={() => onTogglePanel('messages')}
             sx={panelButtonSx(activePanels.includes('messages'))}
@@ -164,6 +165,7 @@ export const TopRightControls = memo(function TopRightControls({
             aria-label={backgroundJobsLabel}
             aria-pressed={activePanels.includes('jobs')}
             onPointerEnter={() => preloadSidePanelMode('jobs')}
+            onPointerDown={() => preloadSidePanelMode('jobs')}
             onFocus={() => preloadSidePanelMode('jobs')}
             onClick={() => onTogglePanel('jobs')}
             sx={
@@ -208,6 +210,7 @@ export const TopRightControls = memo(function TopRightControls({
             aria-label={appCopy.terminal}
             aria-pressed={activePanels.includes('terminal')}
             onPointerEnter={() => preloadSidePanelMode('terminal')}
+            onPointerDown={() => preloadSidePanelMode('terminal')}
             onFocus={() => preloadSidePanelMode('terminal')}
             onClick={() => onTogglePanel('terminal')}
             sx={panelButtonSx(activePanels.includes('terminal'))}
@@ -225,6 +228,7 @@ export const TopRightControls = memo(function TopRightControls({
             aria-label={appCopy.browser}
             aria-pressed={activePanels.includes('browser')}
             onPointerEnter={() => preloadSidePanelMode('browser')}
+            onPointerDown={() => preloadSidePanelMode('browser')}
             onFocus={() => preloadSidePanelMode('browser')}
             onClick={() => onTogglePanel('browser')}
             sx={panelButtonSx(activePanels.includes('browser'))}

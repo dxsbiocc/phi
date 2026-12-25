@@ -18,6 +18,7 @@ import type {
 } from '../../shared/appSettingsTypes'
 import type { ThemeMode } from './theme'
 import type { ThemePaletteId } from './themePalettes'
+import type { WorkspaceBackgroundStyle } from './useThemeMode'
 import type {
   ActiveAuthPrompt,
   EnvironmentSnapshot,
@@ -81,6 +82,8 @@ export type AppDialogsProps = {
   setThemeMode: (mode: ThemeMode) => void
   themePalette: ThemePaletteId
   setThemePalette: (palette: ThemePaletteId) => void
+  backgroundStyle: WorkspaceBackgroundStyle
+  setBackgroundStyle: (style: WorkspaceBackgroundStyle) => void
   noProjectTaskFolder: string
   allowExternalFileRead: boolean
   preventSleepDuringRuns: boolean
@@ -173,6 +176,8 @@ const AppDialogs = memo(function AppDialogs({
   setThemeMode,
   themePalette,
   setThemePalette,
+  backgroundStyle,
+  setBackgroundStyle,
   noProjectTaskFolder,
   allowExternalFileRead,
   preventSleepDuringRuns,
@@ -230,11 +235,19 @@ const AppDialogs = memo(function AppDialogs({
   const [returnToNewProject, setReturnToNewProject] = useState(false)
   const [editingCustomProvider, setEditingCustomProvider] =
     useState<SavedCustomProviderConfig | null>(null)
-  const settingsMounted = useMountOnFirstOpen(isSettingsOpen)
+  const settingsMounted = useMountOnFirstOpen(isSettingsOpen, {
+    warmAfterIdleMs: 1350,
+    surfaceId: 'settings'
+  })
   const envSummaryMounted = useMountOnFirstOpen(showEnvironmentSummary)
   const onboardingMounted = useMountOnFirstOpen(showOnboarding)
-  const providerMounted = useMountOnFirstOpen(isProviderDialogOpen)
-  const newProjectMounted = useMountOnFirstOpen(isNewProjectDialogOpen)
+  const providerMounted = useMountOnFirstOpen(isProviderDialogOpen, {
+    surfaceId: 'add-provider'
+  })
+  const newProjectMounted = useMountOnFirstOpen(isNewProjectDialogOpen, {
+    warmAfterIdleMs: 1900,
+    surfaceId: 'new-project'
+  })
 
   useEffect(() => {
     if (isSettingsOpen && settingsCategory === 'providers') {
@@ -357,6 +370,8 @@ const AppDialogs = memo(function AppDialogs({
           onSelectThemeMode={setThemeMode}
           themePalette={themePalette}
           onSelectThemePalette={setThemePalette}
+          backgroundStyle={backgroundStyle}
+          onSelectBackgroundStyle={setBackgroundStyle}
           onNotify={handleSettingsNotify}
         />
       ) : null}

@@ -12,6 +12,7 @@ import { warmProjectFileTreeRoot } from '../../features/file-preview/lib/fileTre
 import { warmSessionSearchDefaultSnapshot } from '../../features/session-search/hooks/useSessionSearchData'
 import { getRendererApi } from '../rendererApi'
 import { useSessionStore } from '../../stores/sessionStore'
+import { requestSurfaceWarmMount } from '../useMountOnFirstOpen'
 import type { WorkspaceSidePanelMode } from '../workspaceSidePanelMode'
 import type { WorkspaceSidebarMode } from '../workspaceSidebar'
 import { preloadWorkspaceSidebarMode } from './lazyWorkspaceSidebars'
@@ -612,16 +613,22 @@ export const PreloadedEnvironmentSummaryDialog = createPreloadedDialog(
 )
 
 export function preloadSessionSearchPanel(): void {
-  void loadSessionSearchPanel().catch(() => {})
+  void loadSessionSearchPanel()
+    .then(() => requestSurfaceWarmMount('session-search'))
+    .catch(() => {})
   warmSessionSearchDefaultSnapshot()
 }
 
 export function preloadSettingsDialog(): void {
-  void loadSettingsDialog().catch(() => {})
+  void loadSettingsDialog()
+    .then(() => requestSurfaceWarmMount('settings'))
+    .catch(() => {})
 }
 
 export function preloadNewProjectDialog(): void {
-  void loadNewProjectDialog().catch(() => {})
+  void loadNewProjectDialog()
+    .then(() => requestSurfaceWarmMount('new-project'))
+    .catch(() => {})
 }
 
 export function preloadPhiPluginCatalogDialog(): void {
@@ -633,7 +640,17 @@ export function preloadSkillCatalogDialog(): void {
 }
 
 export function preloadAddProviderDialog(): void {
-  void loadAddProviderDialog().catch(() => {})
+  void loadAddProviderDialog()
+    .then(() => requestSurfaceWarmMount('add-provider'))
+    .catch(() => {})
+}
+
+export function warmIdleSidePanelSlots(): Promise<void> {
+  return Promise.all([
+    loadWorkspaceSidePanel(),
+    loadMessagesPanel(),
+    loadBackgroundJobsPanel()
+  ]).then(() => undefined)
 }
 
 function warmLocalWorkspaceRoot(): void {
@@ -701,17 +718,19 @@ function warmGenieCanvasFonts(): void {
 }
 
 /**
- * Parallel intent preload on pointerenter/focus: warms both the shell and the
- * target sub-panel chunk concurrently during the ~80–200ms hover-to-click gap.
+ * Parallel intent preload on pointerenter/focus/pointerdown: warms both the shell
+ * and the target sub-panel chunk concurrently, then pre-mounts the hidden shell
+ * during the hover/press window before click-up fires.
  */
 export function preloadSidePanelMode(mode: WorkspaceSidePanelMode): void {
-  void loadWorkspaceSidePanel().catch(() => {})
-  void MODE_LOADERS[mode]().catch(() => {})
+  void Promise.all([loadWorkspaceSidePanel(), MODE_LOADERS[mode]()])
+    .then(() => requestSurfaceWarmMount('side-panel'))
+    .catch(() => {})
 }
 
 /**
- * Staggers idle preloading across three phases so primary surfaces warm fast
- * without blocking startup on heavier chunks like @xterm/xterm or AnalysisView.
+ * Staggers idle preloading across three tight phases so primary panels and
+ * dialogs warm within ~0.7–1.8s without blocking startup paint.
  */
 export function scheduleIdleSidePanelPreload(): () => void {
   if (typeof window === 'undefined') return () => {}
@@ -753,8 +772,9 @@ export function scheduleIdleSidePanelPreload(): () => void {
       void loadWorkspaceTitlebar().catch(() => {})
       schedulePhase(
         () => {
-          void loadBrowserPanel().catch(() => {})
           void loadSettingsDialog().catch(() => {})
+          void loadTerminalPanel().catch(() => {})
+          void loadBrowserPanel().catch(() => {})
           void loadNewProjectDialog().catch(() => {})
           void loadAddProviderDialog().catch(() => {})
           void loadAnalysisView().catch(() => {})
@@ -763,7 +783,6 @@ export function scheduleIdleSidePanelPreload(): () => void {
           preloadWorkspaceSidebarMode('runtime')
           schedulePhase(
             () => {
-              void loadTerminalPanel().catch(() => {})
               void loadSubagentSessionTabPanel().catch(() => {})
               void loadPhiPluginCatalogDialog().catch(() => {})
               void loadSkillCatalogDialog().catch(() => {})
@@ -776,16 +795,16 @@ export function scheduleIdleSidePanelPreload(): () => void {
               preloadWorkspaceSidebarWithDetail('mcp')
               preloadWorkspaceSidebarWithDetail('wrappers')
             },
-            4500,
-            2600
+            2800,
+            1600
           )
         },
-        2200,
-        1200
+        1400,
+        750
       )
     },
-    1000,
-    500
+    550,
+    180
   )
 
   return () => {

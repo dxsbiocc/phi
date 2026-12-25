@@ -229,6 +229,8 @@ import {
   SIDE_PANEL_LAYOUT_MS,
   SIDE_PANEL_MOTION_EASING
 } from './lib/app-shell/workspaceSidePanelMotion'
+import { workspaceCanvasSurface } from './lib/workspaceAtmosphere'
+import { WorkspaceAtmosphereSync } from './lib/WorkspaceAtmosphereSync'
 import {
   PreloadedAnalysisView as AnalysisView,
   PreloadedBackgroundJobsPanel,
@@ -300,7 +302,9 @@ function App(): React.JSX.Element {
     effectiveMode,
     setMode: setThemeMode,
     palette: themePalette,
-    setPalette: setThemePalette
+    setPalette: setThemePalette,
+    backgroundStyle,
+    setBackgroundStyle
   } = useThemeMode()
   const theme = useMemo(
     () =>
@@ -394,7 +398,10 @@ function App(): React.JSX.Element {
   const skillCatalogMounted = useMountOnFirstOpen(isSkillCatalogOpen)
   const phiPluginCatalogMounted = useMountOnFirstOpen(isPhiPluginCatalogOpen)
   const sessionExportMounted = useMountOnFirstOpen(Boolean(exportTarget))
-  const sessionSearchMounted = useMountOnFirstOpen(isSessionSearchOpen)
+  const sessionSearchMounted = useMountOnFirstOpen(isSessionSearchOpen, {
+    warmAfterIdleMs: 750,
+    surfaceId: 'session-search'
+  })
   const { confirm, confirmationDialog } = useConfirmation()
   const homeCreateSelectRef = useRef(false)
   const [homeProjectSelection, setHomeProjectSelection] = useState<HomeProjectSelection | null>(
@@ -913,6 +920,10 @@ function App(): React.JSX.Element {
     startResize: onStartWorkspaceSidePanelResize
   } = useWorkspaceSidePanel({
     navigationWidth: activityBarWidth + (isSidebarOpen ? sidebarWidth : 0)
+  })
+  const workspaceSidePanelMounted = useMountOnFirstOpen(workspaceSidePanelSlots.length > 0, {
+    warmAfterIdleMs: 950,
+    surfaceId: 'side-panel'
   })
   // One-shot requests into the jobs/terminal side panels.
   const {
@@ -4854,7 +4865,9 @@ function App(): React.JSX.Element {
     ]
   )
 
-  const homeImmersiveChrome = showHomeWorkspace && workspaceSidePanelState.maximized === null
+  const homeUsesSkyBackdrop = backgroundStyle !== 'theme-all'
+  const homeImmersiveChrome =
+    showHomeWorkspace && homeUsesSkyBackdrop && workspaceSidePanelState.maximized === null
   const homeLeftBleedPx = homeImmersiveChrome
     ? activityBarWidth + (isSidebarOpen ? sidebarWidth + 1 : 0)
     : 0
@@ -4899,6 +4912,7 @@ function App(): React.JSX.Element {
         contentLeftInsetPx={homeLeftBleedPx}
         contentRightInsetPx={homeRightBleedPx}
         insetTransition={homeInsetTransition}
+        useSkyBackdrop={homeUsesSkyBackdrop}
       />
     ),
     [
@@ -4916,6 +4930,7 @@ function App(): React.JSX.Element {
       homeLeftBleedPx,
       homeProjectSelection,
       homeRightBleedPx,
+      homeUsesSkyBackdrop,
       isLoadingHomeSessions,
       isSessionChanging,
       needsPersonaSetup,
@@ -5456,44 +5471,17 @@ function App(): React.JSX.Element {
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
+      <WorkspaceAtmosphereSync backgroundStyle={backgroundStyle} />
       <Box
-        sx={{
+        sx={(muiTheme) => ({
           display: 'flex',
           width: '100vw',
           height: '100vh',
-          backgroundColor: (muiTheme) =>
-            muiTheme.palette.mode === 'dark' ? muiTheme.palette.background.default : '#FFFFFF',
+          ...workspaceCanvasSurface(muiTheme),
           overflow: 'hidden',
           position: 'relative'
-        }}
+        })}
       >
-        <Box
-          aria-hidden
-          className="app-left-background-fill"
-          sx={{
-            position: 'absolute',
-            left: 0,
-            top: 0,
-            bottom: 0,
-            width: activityBarWidth + sidebarWidth,
-            transform: isSidebarOpen
-              ? 'translate3d(0, 0, 0)'
-              : `translate3d(${-sidebarWidth}px, 0, 0)`,
-            willChange: 'transform',
-            opacity: homeImmersiveChrome ? 0 : 1,
-            backgroundColor: (muiTheme) =>
-              muiTheme.palette.mode === 'dark' ? muiTheme.palette.background.default : '#FFFFFF',
-            pointerEvents: 'none',
-            zIndex: 0,
-            transition:
-              isSidebarResizing || homeImmersiveChrome
-                ? 'none'
-                : `transform ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, opacity 220ms ease`,
-            '@media (prefers-reduced-motion: reduce)': {
-              transition: 'none'
-            }
-          }}
-        />
         <AppActivityBar
           isWorkspaceSidebarModeExpanded={isWorkspaceSidebarModeExpanded}
           onSelectWorkspaceSidebarMode={onSelectWorkspaceSidebarMode}
@@ -5659,111 +5647,113 @@ function App(): React.JSX.Element {
         />
 
         {workspaceSidePanelSlots.length > 0 ? (
-          <>
-            {!workspaceSidePanelOverlay && workspaceSidePanelState.maximized === null ? (
-              <AppResizeSeparator
-                label={appCopy.resizeWorkspace}
-                onMouseDown={onStartWorkspaceSidePanelResize}
-              />
-            ) : null}
-            <Box
-              data-phi-workspace-side-panel-shell="true"
-              data-phi-workspace-side-panel-presentation={
+          !workspaceSidePanelOverlay && workspaceSidePanelState.maximized === null ? (
+            <AppResizeSeparator
+              label={appCopy.resizeWorkspace}
+              onMouseDown={onStartWorkspaceSidePanelResize}
+            />
+          ) : null
+        ) : null}
+        {workspaceSidePanelMounted ? (
+          <Box
+            data-phi-workspace-side-panel-shell="true"
+            aria-hidden={workspaceSidePanelSlots.length === 0 || undefined}
+            inert={workspaceSidePanelSlots.length === 0 || undefined}
+            data-phi-workspace-side-panel-presentation={
+              workspaceSidePanelState.maximized !== null
+                ? 'maximized'
+                : workspaceSidePanelOverlay
+                  ? 'overlay'
+                  : 'dock'
+            }
+            sx={{
+              position:
                 workspaceSidePanelState.maximized !== null
-                  ? 'maximized'
+                  ? 'relative'
                   : workspaceSidePanelOverlay
-                    ? 'overlay'
-                    : 'dock'
+                    ? 'absolute'
+                    : 'relative',
+              top:
+                workspaceSidePanelState.maximized === null && workspaceSidePanelOverlay
+                  ? 0
+                  : 'auto',
+              right:
+                workspaceSidePanelState.maximized === null && workspaceSidePanelOverlay
+                  ? 0
+                  : 'auto',
+              zIndex:
+                workspaceSidePanelState.maximized === null && workspaceSidePanelOverlay
+                  ? 20
+                  : homeImmersiveChrome
+                    ? 3
+                    : 'auto',
+              width:
+                workspaceSidePanelState.maximized !== null
+                  ? undefined
+                  : activeWorkspaceSidePanelWidth,
+              flex: workspaceSidePanelState.maximized !== null ? 1 : undefined,
+              height: '100vh',
+              flexShrink: workspaceSidePanelState.maximized !== null ? 1 : 0,
+              display: workspaceSidePanelSlots.length > 0 ? 'flex' : 'none',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              minWidth: 0,
+              minHeight: 0,
+              bgcolor: 'transparent',
+              boxShadow: 'none',
+              transition: isWorkspaceSidePanelResizing
+                ? 'none'
+                : `width ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`,
+              '@media (prefers-reduced-motion: reduce)': {
+                transition: 'none'
               }
+            }}
+          >
+            <Box
               sx={{
-                position:
-                  workspaceSidePanelState.maximized !== null
-                    ? 'relative'
-                    : workspaceSidePanelOverlay
-                      ? 'absolute'
-                      : 'relative',
-                top:
-                  workspaceSidePanelState.maximized === null && workspaceSidePanelOverlay
-                    ? 0
-                    : 'auto',
-                right:
-                  workspaceSidePanelState.maximized === null && workspaceSidePanelOverlay
-                    ? 0
-                    : 'auto',
-                zIndex:
-                  workspaceSidePanelState.maximized === null && workspaceSidePanelOverlay
-                    ? 20
-                    : homeImmersiveChrome
-                      ? 3
-                      : 'auto',
                 width:
                   workspaceSidePanelState.maximized !== null
-                    ? undefined
+                    ? '100%'
                     : activeWorkspaceSidePanelWidth,
-                flex: workspaceSidePanelState.maximized !== null ? 1 : undefined,
-                height: '100vh',
-                flexShrink: workspaceSidePanelState.maximized !== null ? 1 : 0,
+                height: '100%',
+                flexShrink: 0,
                 display: 'flex',
                 flexDirection: 'column',
-                overflow: 'hidden',
                 minWidth: 0,
-                minHeight: 0,
-                bgcolor:
-                  workspaceSidePanelState.maximized !== null ? 'background.default' : undefined,
-                boxShadow: 'none',
-                transition: isWorkspaceSidePanelResizing
-                  ? 'none'
-                  : `width ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`,
-                '@media (prefers-reduced-motion: reduce)': {
-                  transition: 'none'
-                }
+                minHeight: 0
               }}
             >
-              <Box
-                sx={{
-                  width:
-                    workspaceSidePanelState.maximized !== null
-                      ? '100%'
-                      : activeWorkspaceSidePanelWidth,
-                  height: '100%',
-                  flexShrink: 0,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  minWidth: 0,
-                  minHeight: 0
-                }}
-              >
-                {workspaceSidePanelState.maximized !== null ? (
-                  <Box
-                    data-phi-workspace-side-panel-maximized-titlebar="true"
-                    sx={{
-                      height: WINDOW_TITLEBAR_HEIGHT,
-                      flexShrink: 0,
-                      WebkitAppRegion: 'drag'
-                    }}
-                  />
-                ) : null}
-                <PreloadedWorkspaceSidePanel
-                  width={
-                    workspaceSidePanelState.maximized !== null
-                      ? '100%'
-                      : activeWorkspaceSidePanelWidth
-                  }
-                  slots={workspaceSidePanelSlots}
-                  columns={workspaceSidePanelState.columns}
-                  maximized={workspaceSidePanelState.maximized}
-                  singleVisibleMode={responsiveSingleVisibleMode}
-                  isResizing={isWorkspaceSidePanelResizing}
-                  translucentHome={homeImmersiveChrome}
-                  onCloseSlot={onCloseWorkspaceSidePanelSlot}
-                  onClearJobs={clearCompletedBackgroundJobs}
-                  onRefreshJobs={handleRefreshBackgroundJobs}
-                  onToggleMaximized={toggleWorkspaceSidePanelMaximized}
-                  renderSlot={renderWorkspaceSidePanelSlot}
+              {workspaceSidePanelState.maximized !== null ? (
+                <Box
+                  data-phi-workspace-side-panel-maximized-titlebar="true"
+                  sx={{
+                    height: WINDOW_TITLEBAR_HEIGHT,
+                    flexShrink: 0,
+                    WebkitAppRegion: 'drag'
+                  }}
                 />
-              </Box>
+              ) : null}
+              <PreloadedWorkspaceSidePanel
+                width={
+                  workspaceSidePanelState.maximized !== null
+                    ? '100%'
+                    : activeWorkspaceSidePanelWidth
+                }
+                slots={workspaceSidePanelSlots}
+                columns={workspaceSidePanelState.columns}
+                maximized={workspaceSidePanelState.maximized}
+                singleVisibleMode={responsiveSingleVisibleMode}
+                isResizing={isWorkspaceSidePanelResizing}
+                translucentHome={homeImmersiveChrome}
+                retainMountedSlots
+                onCloseSlot={onCloseWorkspaceSidePanelSlot}
+                onClearJobs={clearCompletedBackgroundJobs}
+                onRefreshJobs={handleRefreshBackgroundJobs}
+                onToggleMaximized={toggleWorkspaceSidePanelMaximized}
+                renderSlot={renderWorkspaceSidePanelSlot}
+              />
             </Box>
-          </>
+          </Box>
         ) : null}
 
         <AppWindowChrome
@@ -5834,6 +5824,8 @@ function App(): React.JSX.Element {
           setThemeMode={setThemeMode}
           themePalette={themePalette}
           setThemePalette={setThemePalette}
+          backgroundStyle={backgroundStyle}
+          setBackgroundStyle={setBackgroundStyle}
           noProjectTaskFolder={noProjectTaskFolder}
           allowExternalFileRead={allowExternalFileRead}
           preventSleepDuringRuns={preventSleepDuringRuns}

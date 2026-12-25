@@ -80,6 +80,7 @@ export default function WindowNavigationControls({
           size="small"
           aria-label={windowUiCopy.searchChats}
           onPointerEnter={preloadSessionSearchPanel}
+          onPointerDown={preloadSessionSearchPanel}
           onFocus={preloadSessionSearchPanel}
           onClick={onOpenSessionSearch}
           sx={iconButtonSx}

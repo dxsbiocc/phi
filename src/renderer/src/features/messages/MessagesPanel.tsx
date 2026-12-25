@@ -411,8 +411,7 @@ function useMessagesPanelController(): MessagesPanelController {
     markUnread: storeMarkUnread,
     removeMessage: storeRemoveMessage,
     restoreMessage,
-    refreshPackageUpdates,
-    refreshAppUpdate
+    refreshPackageUpdates
   } = useMessages()
   const { downloadState } = useAppUpdateDownload()
   const [announcement, setAnnouncement] = useState('')
@@ -420,16 +419,6 @@ function useMessagesPanelController(): MessagesPanelController {
     restoreMessage,
     setAnnouncement
   )
-
-  // Reset to 'all' on unmount so the next panel open starts cleanly on frame 0
-  // without triggering a redundant second render mid-Genie animation.
-  useEffect(() => () => setActiveTab('all'), [setActiveTab])
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void refreshAppUpdate()
-    }, 340)
-    return () => window.clearTimeout(timer)
-  }, [refreshAppUpdate])
 
   const messages = useMemo(
     () =>

@@ -487,3 +487,35 @@ test('memory settings list each project with lesson recording tied to project me
   assert.equal((markup.match(/checked=""/g) ?? []).length, 4)
   assert.equal((markup.match(/disabled=""/g) ?? []).length, 4)
 })
+
+test('settings dialog wires compositor-only flower-bloom transition hooks', () => {
+  const markup = renderSettingsDialog({ category: 'general' })
+  assert.match(markup, /data-phi-settings-dialog="true"/)
+  assert.match(markup, /data-phi-settings-bloom-aura="true"/)
+  assert.match(markup, /data-phi-settings-bloom-sidebar="true"/)
+  assert.match(markup, /data-phi-settings-bloom-content="true"/)
+  assert.match(markup, /data-phi-settings-bloom-close="true"/)
+
+  const transitionSource = readFileSync(
+    new URL(
+      '../src/renderer/src/features/settings/components/SettingsBloomTransition.tsx',
+      import.meta.url
+    ),
+    'utf8'
+  )
+  assert.match(transitionSource, /clipPath:\s*'ellipse\(/)
+  assert.match(transitionSource, /prefersReducedMotion\(\)/)
+  assert.doesNotMatch(transitionSource, /offsetHeight|offsetWidth|getBoundingClientRect/)
+})
+
+test('appearance settings expose three background style options defaulting to weather and time', () => {
+  const markup = renderSettingsDialog({ category: 'appearance' })
+  assert.match(markup, /背景风格/)
+  assert.match(markup, /跟随天气与时间/)
+  assert.match(markup, /主题色（工作区）/)
+  assert.match(markup, /主题色（全局）/)
+  const checkedRadio = markup.match(
+    /<input[^>]*name="background-style"[^>]*checked=""[^>]*>|<input[^>]*checked=""[^>]*name="background-style"[^>]*>/
+  )?.[0]
+  assert.ok(checkedRadio?.includes('value="sky"'))
+})

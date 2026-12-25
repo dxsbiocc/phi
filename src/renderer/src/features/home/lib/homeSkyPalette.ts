@@ -1,7 +1,15 @@
 import type { HomeWeatherCondition } from '../../../../../shared/homeWeatherTypes'
 import type { CelestialPalette, HomeCelestialState } from './homeCelestial'
 
-type Rgb = readonly [number, number, number]
+export type SkyRgb = readonly [number, number, number]
+
+export interface HomeSkyRgbStops {
+  readonly top: SkyRgb
+  readonly mid: SkyRgb
+  readonly hor: SkyRgb
+}
+
+type Rgb = SkyRgb
 
 interface SkyKeyframe {
   readonly hour: number
@@ -424,6 +432,29 @@ function resolveWashGradient(
   return `radial-gradient(ellipse 68% 48% at ${xPct}% ${yPct}%, ${rgbaCss(washRgb, alpha)} 0%, ${rgbaCss(washRgb, alpha * 0.36)} 40%, ${rgbaCss(washRgb, 0)} 74%)`
 }
 
+function computeTonedSkyStops(
+  sample: SkyKeyframe,
+  profile: WeatherAtmosphereProfile,
+  darkTheme: boolean
+): HomeSkyRgbStops {
+  return {
+    top: applyWeatherSkyTone(sample.top, profile, darkTheme, 1.0),
+    mid: applyWeatherSkyTone(sample.mid, profile, darkTheme, 0.92),
+    hor: applyWeatherSkyTone(sample.hor, profile, darkTheme, 0.72)
+  }
+}
+
+export function resolveHomeSkyRgbStops(
+  state: HomeCelestialState,
+  darkTheme: boolean,
+  condition?: HomeWeatherCondition
+): HomeSkyRgbStops {
+  const profile = resolveWeatherAtmosphereProfile(condition)
+  const solarHour = normalizeSolarHour(state.minuteOfDay, state.sunriseMinutes, state.sunsetMinutes)
+  const sample = sampleSkyKeyframes(darkTheme ? DARK_SKY_KEYS : LIGHT_SKY_KEYS, solarHour)
+  return computeTonedSkyStops(sample, profile, darkTheme)
+}
+
 export function buildContinuousCelestialPalette(
   state: HomeCelestialState,
   darkTheme: boolean,
@@ -432,9 +463,7 @@ export function buildContinuousCelestialPalette(
   const profile = resolveWeatherAtmosphereProfile(condition)
   const solarHour = normalizeSolarHour(state.minuteOfDay, state.sunriseMinutes, state.sunsetMinutes)
   const sample = sampleSkyKeyframes(darkTheme ? DARK_SKY_KEYS : LIGHT_SKY_KEYS, solarHour)
-  const top = applyWeatherSkyTone(sample.top, profile, darkTheme, 1.0)
-  const mid = applyWeatherSkyTone(sample.mid, profile, darkTheme, 0.92)
-  const hor = applyWeatherSkyTone(sample.hor, profile, darkTheme, 0.72)
+  const { top, mid, hor } = computeTonedSkyStops(sample, profile, darkTheme)
 
   const isSun = state.body === 'sun'
   const warmth = isSun ? clamp(1 - Math.sin(Math.PI * state.progress), 0, 1) : 0

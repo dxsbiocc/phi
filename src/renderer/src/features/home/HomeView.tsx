@@ -53,6 +53,8 @@ interface HomeViewProps {
   contentRightInsetPx?: number
   /** Synchronized inset transition when side panels animate open or closed. */
   insetTransition?: string
+  /** When false (theme-all background style), hides the weather/time sky stage so the unified theme canvas takes over. */
+  useSkyBackdrop?: boolean
 }
 
 const EMPTY_PROJECT_WORK: HomeRecentWorkItem[] = []
@@ -337,10 +339,13 @@ export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.
   const insetTransition = props.insetTransition
   const horizontalShiftPx = (contentLeftInsetPx - contentRightInsetPx) / 2
   const totalHorizontalInsetPx = contentLeftInsetPx + contentRightInsetPx
+  const useSkyBackdrop = props.useSkyBackdrop ?? true
 
   return (
     <Box component="section" aria-labelledby="home-heading" sx={HOME_ROOT_SX}>
-      <HomeAtmosphericSkyStage prefersReducedMotion={prefersReducedMotion} />
+      {useSkyBackdrop ? (
+        <HomeAtmosphericSkyStage prefersReducedMotion={prefersReducedMotion} />
+      ) : null}
       <HomeGlowLayer prefersReducedMotion={prefersReducedMotion} />
       <Box sx={HOME_SCROLL_SX}>
         <Box
@@ -381,7 +386,9 @@ export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.
           />
         </Box>
       </Box>
-      <HomeWeatherAtmosphereCanvas prefersReducedMotion={prefersReducedMotion} />
+      {useSkyBackdrop ? (
+        <HomeWeatherAtmosphereCanvas prefersReducedMotion={prefersReducedMotion} />
+      ) : null}
       {props.showPersonaSetupHint && props.onOpenPersonaSetup ? (
         <HomePersonaHintBanner
           onOpenPersonaSetup={props.onOpenPersonaSetup}

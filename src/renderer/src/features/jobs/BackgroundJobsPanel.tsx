@@ -588,7 +588,7 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
                   >
                     {section.includeAppUpdate && appUpdateRow}
                     {section.items.length > 0 && (
-                      <AnimatedList animateInitial>
+                      <AnimatedList animateInitial={false}>
                         {section.items.map(renderDisplayRow)}
                       </AnimatedList>
                     )}

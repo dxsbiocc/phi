@@ -15,12 +15,14 @@ import {
   type SetStateAction
 } from 'react'
 import {
+  acquireUiTransitionBudget,
   MOTION_EASE_EXIT,
   MOTION_EASE_OUT,
   MOTION_PANEL_CLOSE_MS,
   MOTION_PANEL_OPEN_MS,
   prefersReducedMotion
 } from './lib/motionTokens'
+import { workspaceChromeDividerColor } from './lib/workspaceAtmosphere'
 import type { ProjectExpansionOverrides } from './lib/projectSidebar'
 import type { ProjectSidebarScrollTarget } from './lib/app-shell/useWorkspaceSidebar'
 import { Box, IconButton, Tooltip, Typography } from '@mui/material'
@@ -185,6 +187,7 @@ function useSidebarRecycleCollapse({
   const prevOpenRef = useRef(isSidebarOpen)
   const recycleAnimRef = useRef<Animation | null>(null)
   const bumpTimerRef = useRef<number | null>(null)
+  const budgetReleaseRef = useRef<(() => void) | null>(null)
 
   const clearRecycle = useCallback((): void => {
     if (bumpTimerRef.current !== null) {
@@ -195,6 +198,8 @@ function useSidebarRecycleCollapse({
       recycleAnimRef.current.cancel()
       recycleAnimRef.current = null
     }
+    budgetReleaseRef.current?.()
+    budgetReleaseRef.current = null
     const shellEl = shellRef.current
     if (shellEl) {
       shellEl.style.overflow = ''
@@ -231,6 +236,7 @@ function useSidebarRecycleCollapse({
 
     shellEl.style.overflow = 'visible'
     shellEl.style.zIndex = '14'
+    budgetReleaseRef.current = acquireUiTransitionBudget(SIDEBAR_RECYCLE_MS)
 
     const animation = panelEl.animate(
       buildGoldenSpiralCollapseKeyframes(panelRect.width, panelRect.height, deltaX, deltaY),
@@ -244,12 +250,18 @@ function useSidebarRecycleCollapse({
     animation.onfinish = () => {
       if (recycleAnimRef.current !== animation) return
       recycleAnimRef.current = null
+      budgetReleaseRef.current?.()
+      budgetReleaseRef.current = null
       animation.cancel()
       shellEl.style.overflow = ''
       shellEl.style.zIndex = ''
     }
     animation.oncancel = () => {
-      if (recycleAnimRef.current === animation) recycleAnimRef.current = null
+      if (recycleAnimRef.current === animation) {
+        recycleAnimRef.current = null
+        budgetReleaseRef.current?.()
+        budgetReleaseRef.current = null
+      }
     }
 
     if (targetButton && typeof targetButton.animate === 'function') {
@@ -639,8 +651,7 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
-          bgcolor: (muiTheme) =>
-            muiTheme.palette.mode === 'dark' ? muiTheme.palette.background.default : '#FFFFFF',
+          bgcolor: 'transparent',
           pt: isMac ? `${macTitlebarHeight + 8}px` : 2,
           WebkitAppRegion: 'no-drag'
         }}
@@ -805,7 +816,7 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
       >
         <Box
           ref={panelRef}
-          sx={{
+          sx={(muiTheme) => ({
             position: 'absolute',
             left: 0,
             top: 0,
@@ -817,19 +828,17 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
             transformOrigin: 'center center',
             visibility: retainedSidebarOpen ? 'visible' : 'hidden',
             opacity: isSidebarOpen ? 1 : 0,
-            backgroundColor: (muiTheme) =>
-              translucentHome
-                ? alpha(
+            ...(translucentHome
+              ? {
+                  backgroundColor: alpha(
                     muiTheme.palette.background.paper,
                     muiTheme.palette.mode === 'dark' ? 0.34 : 0.38
-                  )
-                : muiTheme.palette.mode === 'dark'
-                  ? muiTheme.palette.background.default
-                  : '#FFFFFF',
+                  ),
+                  backgroundImage: 'none'
+                }
+              : { backgroundColor: 'transparent', backgroundImage: 'none' }),
             backdropFilter: isSidebarOpen && translucentHome ? 'blur(24px) saturate(165%)' : 'none',
-            '& .app-sidebar-surface': translucentHome
-              ? { backgroundColor: 'transparent !important' }
-              : undefined,
+            '& .app-sidebar-surface': { backgroundColor: 'transparent !important' },
             transform: isSidebarOpen
               ? 'translate3d(0, 0, 0) scale(1)'
               : 'translate3d(-18px, 0, 0) scale(0.985)',
@@ -842,7 +851,7 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
               transition: 'none',
               transform: 'none'
             }
-          }}
+          })}
         >
           <RetainedCatalogSidebars
             mode={workspaceSidebarMode}
@@ -871,9 +880,7 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
               ? muiTheme.palette.mode === 'dark'
                 ? 'rgba(241, 246, 246, 0.10)'
                 : 'rgba(15, 42, 48, 0.08)'
-              : muiTheme.palette.mode === 'dark'
-                ? 'rgba(241, 246, 246, 0.18)'
-                : 'rgba(15, 42, 48, 0.18)',
+              : workspaceChromeDividerColor(muiTheme),
           zIndex: 5,
           WebkitAppRegion: 'no-drag',
           transition: isSidebarResizing

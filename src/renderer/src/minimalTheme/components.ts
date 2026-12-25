@@ -310,7 +310,10 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
           // Modal content must override window drag regions behind it.
           WebkitAppRegion: 'no-drag',
           borderRadius: 16,
-          boxShadow: theme.customShadows.dialog
+          boxShadow: theme.customShadows.dialog,
+          backgroundColor: `var(--phi-workspace-bg-color, ${theme.palette.background.paper})`,
+          backgroundImage: 'var(--phi-workspace-bg-image, none)',
+          border: `1px solid var(--phi-workspace-border-color, ${theme.palette.divider})`
         })
       }
     },
