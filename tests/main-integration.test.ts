@@ -13910,7 +13910,7 @@ test('main IPC: saved retired Kimi Code model selection migrates before promptin
 })
 
 test(
-  'main IPC: starting another session in the same project emits one parallel warning',
+  'main IPC: starting another session in the same project runs cleanly without emitting a parallel warning',
   { timeout: 3000 },
   async () => {
     const app = await harness(async (_cwd, file) => {
@@ -13932,14 +13932,7 @@ test(
         event.channel === 'agent:event' &&
         (event.data as { type?: string }).type === 'project_parallel_warning'
     )
-    assert.equal(warnings.length, 1)
-    assert.deepEqual(warnings[0].data, {
-      type: 'project_parallel_warning',
-      sessionGeneration: 0,
-      sessionPath: 'phi-session:phi-2',
-      cwd: '/projects/parallel',
-      activeCount: 1
-    })
+    assert.equal(warnings.length, 0)
 
     app.sessions.forEach((session) => session.finish.resolve())
     await Promise.all([first, second])

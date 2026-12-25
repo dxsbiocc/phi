@@ -93,7 +93,6 @@ test('a queued prompt insertion follows up the active run instead of admitting a
           ...admission,
           runGeneration: promptRun.generation,
           storedImages: [],
-          otherActiveProjectRuns: 0,
           promptRun
         }) as PromptRunContext,
       prepareFollowUp: (context: PromptRunContext) => {

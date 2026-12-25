@@ -2285,8 +2285,7 @@ const { resolveTarget: resolvePromptRunTarget, admit: admitPromptRun } =
 const promptRunStart = createPromptRunStart({
   runs: {
     advanceGeneration: (key) => promptRuns.advanceGeneration(key),
-    setActiveRun: (key, run) => promptRuns.setActiveRun(key, run),
-    activeRuns: () => promptRuns.activeRuns()
+    setActiveRun: (key, run) => promptRuns.setActiveRun(key, run)
   },
   continuations: {
     delete: (phiSessionId) => continuationScheduler.recordUserMessage(phiSessionId)
@@ -2295,10 +2294,6 @@ const promptRunStart = createPromptRunStart({
   events: { append: (phiSessionId, event) => appendSessionEvent(phiSessionId, event) },
   cleanup: {
     deleteActiveRun: (sessionKey, run) => deleteActivePromptRun(sessionKey, run)
-  },
-  notify: {
-    parallelRun: (sessionGeneration, sessionPath, cwd, activeCount) =>
-      notifyProjectParallelRun(sessionGeneration, sessionPath, cwd, activeCount)
   }
 })
 
@@ -2852,22 +2847,6 @@ function notifySessionChanged(): void {
       writeAppLog({ level: 'error', event: 'browser_presentation_transition_failed' })
     })
   sendToAllWindows(IPC.sessions.changed, payload)
-}
-
-function notifyProjectParallelRun(
-  sessionGeneration: number,
-  sessionPath: string | undefined,
-  cwd: string,
-  activeCount: number
-): void {
-  const window = getActiveWindow()
-  sendToWindow(window, IPC.agent.event, {
-    type: 'project_parallel_warning',
-    sessionGeneration,
-    sessionPath: sessionPath ?? null,
-    cwd,
-    activeCount
-  })
 }
 
 const { stopPromptRun, stopAllPromptRuns } = createPromptRunStop<PromptRun, AgentSessionInstance>({

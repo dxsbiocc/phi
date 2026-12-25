@@ -259,14 +259,12 @@ test('kernel cancelled terminal status maps to run_interrupted (not run_complete
     const start = createPromptRunStart({
       runs: {
         advanceGeneration: (key) => runs.advanceGeneration(key),
-        setActiveRun: (key, run) => runs.setActiveRun(key, run),
-        activeRuns: () => runs.activeRuns()
+        setActiveRun: (key, run) => runs.setActiveRun(key, run)
       },
       continuations: { delete: () => undefined },
       images: { persist: () => [] },
       events: { append: () => ({ eventId: createRunId() }) },
-      cleanup: { deleteActiveRun: (key, run) => runs.deleteActiveRunIfCurrent(key, run) },
-      notify: { parallelRun: () => undefined }
+      cleanup: { deleteActiveRun: (key, run) => runs.deleteActiveRunIfCurrent(key, run) }
     })
 
     const executionDeps: PromptRunExecutionDeps<PromptRunContext> = {
@@ -589,14 +587,12 @@ test('next prompt through prompt queue while async job runs preserves live sessi
     const start = createPromptRunStart({
       runs: {
         advanceGeneration: (k) => runs.advanceGeneration(k),
-        setActiveRun: (k, r) => runs.setActiveRun(k, r),
-        activeRuns: () => runs.activeRuns()
+        setActiveRun: (k, r) => runs.setActiveRun(k, r)
       },
       continuations: { delete: () => undefined },
       images: { persist: () => [] },
       events: { append: () => ({ eventId: createRunId() }) },
-      cleanup: { deleteActiveRun: (k, r) => runs.deleteActiveRunIfCurrent(k, r) },
-      notify: { parallelRun: () => undefined }
+      cleanup: { deleteActiveRun: (k, r) => runs.deleteActiveRunIfCurrent(k, r) }
     })
     const executionDeps: PromptRunExecutionDeps<PromptRunContext> = {
       lifecycle: { getPromptGeneration: (k) => runs.generationFor(k) },
@@ -833,14 +829,12 @@ test('prompt submitted during a slow invalidation probe waits cleanly without in
     const start = createPromptRunStart({
       runs: {
         advanceGeneration: (k) => runs.advanceGeneration(k),
-        setActiveRun: (k, r) => runs.setActiveRun(k, r),
-        activeRuns: () => runs.activeRuns()
+        setActiveRun: (k, r) => runs.setActiveRun(k, r)
       },
       continuations: { delete: () => undefined },
       images: { persist: () => [] },
       events: { append: () => ({ eventId: createRunId() }) },
-      cleanup: { deleteActiveRun: (k, r) => runs.deleteActiveRunIfCurrent(k, r) },
-      notify: { parallelRun: () => undefined }
+      cleanup: { deleteActiveRun: (k, r) => runs.deleteActiveRunIfCurrent(k, r) }
     })
     const executionDeps: PromptRunExecutionDeps<PromptRunContext> = {
       lifecycle: { getPromptGeneration: (k) => runs.generationFor(k) },

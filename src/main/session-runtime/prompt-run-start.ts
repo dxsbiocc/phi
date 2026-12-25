@@ -58,7 +58,6 @@ export interface PromptRunState {
 export interface PromptRunContext extends AdmittedPromptRun<CreateAgentSessionResult> {
   runGeneration: number
   storedImages: StoredPromptImage[]
-  otherActiveProjectRuns: number
   promptRun: PromptRunState
   userMessageEventId?: string
 }
@@ -67,7 +66,6 @@ export interface PromptRunStartDeps {
   runs: {
     advanceGeneration(sessionKey: string): number
     setActiveRun(sessionKey: string, run: PromptRunState): void
-    activeRuns(): PromptRunState[]
   }
   continuations: {
     delete(phiSessionId: string): void
@@ -80,14 +78,6 @@ export interface PromptRunStartDeps {
   }
   cleanup: {
     deleteActiveRun(sessionKey: string, run: PromptRunState): void
-  }
-  notify: {
-    parallelRun(
-      sessionGeneration: number,
-      sessionPath: string | undefined,
-      cwd: string,
-      activeCount: number
-    ): void
   }
 }
 
@@ -186,12 +176,6 @@ function allocatePromptRun(
     ? deps.images.persist(admission.phiSessionId, admission.input.images)
     : []
   const projectId = admission.project?.id
-  const otherActiveProjectRuns = projectId
-    ? deps.runs
-        .activeRuns()
-        .filter((run) => run.projectId === projectId && run.sessionKey !== admission.runSessionKey)
-        .length
-    : 0
   const promptRun: PromptRunState = {
     sessionKey: admission.runSessionKey,
     phiSessionId: admission.phiSessionId,
@@ -218,7 +202,7 @@ function allocatePromptRun(
     sessionPath: admission.stableSessionPath
   }
   deps.runs.setActiveRun(admission.runSessionKey, promptRun)
-  return { ...admission, runGeneration, storedImages, otherActiveProjectRuns, promptRun }
+  return { ...admission, runGeneration, storedImages, promptRun }
 }
 
 function allocateFollowUpPromptRun(
@@ -237,7 +221,6 @@ function allocateFollowUpPromptRun(
     ...admission,
     runGeneration: promptRun.generation,
     storedImages,
-    otherActiveProjectRuns: 0,
     promptRun
   }
 }
@@ -271,14 +254,6 @@ function preparePromptRunForQueue(deps: PromptRunStartDeps, context: PromptRunCo
   } catch (error) {
     deps.cleanup.deleteActiveRun(context.runSessionKey, context.promptRun)
     throw error
-  }
-  if (context.otherActiveProjectRuns > 0 && !context.input.automatic) {
-    deps.notify.parallelRun(
-      context.runSessionGeneration,
-      context.stableSessionPath,
-      context.runSnapshot.cwd,
-      context.otherActiveProjectRuns
-    )
   }
 }
 

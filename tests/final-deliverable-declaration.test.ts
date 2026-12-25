@@ -450,14 +450,12 @@ test('real-machine regression: workspace-rooted absolute paths, file/ssh URIs, 1
     const promptRunStart = createPromptRunStart({
       runs: {
         advanceGeneration: () => ++generation,
-        setActiveRun: () => undefined,
-        activeRuns: () => []
+        setActiveRun: () => undefined
       },
       continuations: { delete: () => undefined },
       images: { persist: () => [] },
       events: { append: () => ({ eventId: 'evt-u1' }) },
-      cleanup: { deleteActiveRun: () => undefined },
-      notify: { parallelRun: () => undefined }
+      cleanup: { deleteActiveRun: () => undefined }
     })
 
     const baseAdmission = (runId: string, automatic: boolean): never =>

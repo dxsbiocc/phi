@@ -245,20 +245,6 @@ function reduceAgentEvent(
       ? state
       : { ...state, messages: next, nextId }
 
-  if (event.type === 'project_parallel_warning') {
-    const count = typeof event.activeCount === 'number' ? event.activeCount : 1
-    edit().push({
-      id: createBlockId('warning', 0, nextId),
-      role: 'warning',
-      get content() {
-        return chatEventCopy.parallelWarning(count)
-      },
-      ...createdAtField(event.createdAt)
-    })
-    nextId += 1
-    return finish()
-  }
-
   if (
     event.type === 'remote_kernel_deployment_progress' &&
     applyRemoteKernelDeploymentProgress(edit(), event)
