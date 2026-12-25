@@ -1,12 +1,20 @@
 import { Box, Button, Typography } from '@mui/material'
-import { alpha } from '@mui/material/styles'
-import { Fragment, isValidElement, useContext, useMemo, useState, type ReactNode } from 'react'
+import { alpha, useTheme } from '@mui/material/styles'
+import {
+  Fragment,
+  isValidElement,
+  memo,
+  useContext,
+  useMemo,
+  useState,
+  type ReactNode
+} from 'react'
 import { PhiIcons } from '../../icons'
 import { useUiLanguage } from '../../lib/i18n'
 import { syntaxLanguageForMarkdownCode } from '../../lib/markdownCodeLanguage'
 import { textFromNode } from '../../lib/markdownText'
-import { highlightLine, type SyntaxLanguage } from '../../lib/syntaxHighlight'
-import { syntaxTokenColor } from '../../lib/syntaxTheme'
+import { highlightLine, type SyntaxLanguage, type SyntaxTokenKind } from '../../lib/syntaxHighlight'
+import { syntaxTokenStyles } from '../../lib/syntaxTheme'
 import { markdownCopy } from './markdownUiCopy'
 import { MarkdownCodeActionsContext } from './MarkdownCodeActionsContext'
 
@@ -20,6 +28,30 @@ function languageFromCodeChild(children: ReactNode): string | null {
   return match?.[1] ?? null
 }
 
+const HighlightedCodeLine = memo(function HighlightedCodeLine({
+  line,
+  language,
+  tokenStyles,
+  trailingNewline
+}: {
+  line: string
+  language: SyntaxLanguage
+  tokenStyles: Record<SyntaxTokenKind, { readonly color: string }>
+  trailingNewline: boolean
+}): React.JSX.Element {
+  const tokens = highlightLine(line, language)
+  return (
+    <Fragment>
+      {tokens.map((token, tokenIndex) => (
+        <span key={tokenIndex} data-phi-syntax-token={token.kind} style={tokenStyles[token.kind]}>
+          {token.value}
+        </span>
+      ))}
+      {trailingNewline ? '\n' : null}
+    </Fragment>
+  )
+})
+
 function HighlightedCodeContent({
   codeText,
   language
@@ -27,35 +59,35 @@ function HighlightedCodeContent({
   codeText: string
   language: SyntaxLanguage
 }): React.JSX.Element {
-  useUiLanguage()
+  const theme = useTheme()
+  const tokenStyles = syntaxTokenStyles(theme)
   const lines = useMemo(
-    () => codeText.split('\n').map((line) => highlightLine(line, language)),
+    () => (language === 'plain' ? [] : codeText.split('\n')),
     [codeText, language]
   )
 
+  if (language === 'plain') {
+    return (
+      <code data-phi-markdown-code="plain" data-phi-markdown-code-language="plain">
+        <span data-phi-syntax-token="plain" style={tokenStyles.plain}>
+          {codeText || ' '}
+        </span>
+      </code>
+    )
+  }
+
   return (
-    <Box
-      component="code"
-      data-phi-markdown-code={language === 'plain' ? 'plain' : 'highlighted'}
-      data-phi-markdown-code-language={language}
-      sx={{ color: 'text.primary' }}
-    >
-      {lines.map((tokens, lineIndex) => (
-        <Fragment key={lineIndex}>
-          {tokens.map((token, tokenIndex) => (
-            <Box
-              key={`${lineIndex}-${tokenIndex}`}
-              component="span"
-              data-phi-syntax-token={token.kind}
-              sx={{ color: (theme) => syntaxTokenColor(theme, token.kind) }}
-            >
-              {token.value}
-            </Box>
-          ))}
-          {lineIndex < lines.length - 1 ? '\n' : null}
-        </Fragment>
+    <code data-phi-markdown-code="highlighted" data-phi-markdown-code-language={language}>
+      {lines.map((line, lineIndex) => (
+        <HighlightedCodeLine
+          key={lineIndex}
+          line={line}
+          language={language}
+          tokenStyles={tokenStyles}
+          trailingNewline={lineIndex < lines.length - 1}
+        />
       ))}
-    </Box>
+    </code>
   )
 }
 

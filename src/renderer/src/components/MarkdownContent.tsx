@@ -28,10 +28,7 @@ import {
   type RemoteProjectFileContextValue
 } from '../lib/remoteProjectFileContext'
 import { tokenizeLocalPaths } from '../lib/localPaths'
-import {
-  EMPTY_MARKDOWN_PATH_REFERENCES,
-  resolveMarkdownPathReferences
-} from '../lib/markdownBlockPathCache'
+import { resolveMarkdownPathReferences } from '../lib/markdownBlockPathCache'
 import { smilesExpressionFromInlineCode } from '../lib/moleculeExpressions'
 import type { FilePreview } from '../types'
 import {
@@ -461,13 +458,21 @@ function renderDecoratedText(
           )
           return
         }
+        if (!fileToken.text.includes('#')) {
+          nodes.push(fileToken.text)
+          return
+        }
         nodes.push(
-          ...tokenizeMarkdownColors(fileToken.text).map((colorToken, colorIndex) => (
-            <MarkdownColorTokenView
-              key={`${keyPrefix}-color-${remoteIndex}-${pathIndex}-${fileIndex}-${colorIndex}`}
-              token={colorToken}
-            />
-          ))
+          ...tokenizeMarkdownColors(fileToken.text).map((colorToken, colorIndex) =>
+            colorToken.kind === 'text' ? (
+              colorToken.text
+            ) : (
+              <MarkdownColorTokenView
+                key={`${keyPrefix}-color-${remoteIndex}-${pathIndex}-${fileIndex}-${colorIndex}`}
+                token={colorToken}
+              />
+            )
+          )
         )
       })
     })
@@ -484,6 +489,15 @@ function renderInlineChildren(
   remoteProject?: RemoteProjectFileContextValue | null
 ): ReactNode {
   if (typeof children === 'string') {
+    if (
+      !children ||
+      (!children.includes('/') &&
+        !children.includes('#') &&
+        (localPathKinds.size === 0 ||
+          (!cwd && !remoteProject) ||
+          (!children.includes('.') && !children.includes('file'))))
+    )
+      return children
     return renderDecoratedText(
       children,
       cwd,
@@ -618,18 +632,16 @@ function MarkdownContentImpl({
     [hasOnOpenLocalPath]
   )
   const blocks = useMemo(() => splitMarkdownStreamingBlocks(text, { inline }), [inline, text])
-  const previousPathReferencesRef = useRef<string[]>(EMPTY_MARKDOWN_PATH_REFERENCES)
-  const pathReferencePaths = useMemo(() => {
-    const resolved = resolveMarkdownPathReferences({
-      text,
-      blocks,
-      cwd,
-      remoteProject,
-      previous: previousPathReferencesRef.current
-    })
-    previousPathReferencesRef.current = resolved
-    return resolved
-  }, [blocks, cwd, remoteProject, text])
+  const pathReferencePaths = useMemo(
+    () =>
+      resolveMarkdownPathReferences({
+        text,
+        blocks,
+        cwd,
+        remoteProject
+      }),
+    [blocks, cwd, remoteProject, text]
+  )
   const localStatPathKinds = useLocalPathKinds(cwd, pathReferencePaths, !remoteProject)
   const remoteStatPathKinds = useRemotePathKinds(remoteProject, pathReferencePaths)
   const localPathKinds = remoteProject ? remoteStatPathKinds : localStatPathKinds
@@ -660,10 +672,17 @@ function MarkdownContentImpl({
       renderInlineChildren(children, cwd, localPathKinds, stableOnOpenLocalPath, remoteProject)
     return {
       p: ({ children }) => {
-        const colors = showColorPalettes ? paletteColorsFromText(textFromNode(children)) : []
+        const needBlockText = !remoteProject
+        const rawText = showColorPalettes || needBlockText ? textFromNode(children) : null
+        const colors = showColorPalettes && rawText ? paletteColorsFromText(rawText) : []
         const content = colors.length > 0 ? omitHexColorNodes(children) : children
+        const blockText = needBlockText
+          ? colors.length > 0
+            ? textFromNode(content)
+            : rawText
+          : null
         return (
-          <MarkdownBlockTextContext.Provider value={textFromNode(content)}>
+          <MarkdownBlockTextContext.Provider value={blockText}>
             <Typography
               variant="body1"
               sx={{
@@ -717,11 +736,19 @@ function MarkdownContentImpl({
       },
       li: ({ children }) => {
         const ownsPalette = !isValidElement(children)
+        const needBlockText = !remoteProject
+        const rawText =
+          (showColorPalettes && ownsPalette) || needBlockText ? textFromNode(children) : null
         const colors =
-          showColorPalettes && ownsPalette ? paletteColorsFromText(textFromNode(children)) : []
+          showColorPalettes && ownsPalette && rawText ? paletteColorsFromText(rawText) : []
         const content = colors.length > 0 ? omitHexColorNodes(children) : children
+        const blockText = needBlockText
+          ? colors.length > 0
+            ? textFromNode(content)
+            : rawText
+          : null
         return (
-          <MarkdownBlockTextContext.Provider value={textFromNode(content)}>
+          <MarkdownBlockTextContext.Provider value={blockText}>
             <Typography
               component="li"
               sx={{

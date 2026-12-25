@@ -298,13 +298,6 @@ export function writeManifestFile(directory: string, manifest: PhiSessionManifes
   cacheWrittenManifest(manifestPath, manifest, prepared)
 }
 
-export function invalidateManifestFileCache(manifestPath: string): void {
-  manifestCache.delete(manifestPath)
-  if (isInCachedCwdIndexDir(manifestPath)) {
-    cachedCwdIndex = null
-  }
-}
-
 let cachedSessionDirList: {
   dir: string
   stat: ManifestStatStamp

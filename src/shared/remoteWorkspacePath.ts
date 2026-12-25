@@ -78,6 +78,7 @@ export function tokenizeRemoteWorkspaceUris(
   hostAlias: string,
   canonicalRoot: string
 ): RemoteUriToken[] {
+  if (!text || !text.includes('ssh://')) return [{ kind: 'text', text }]
   const tokens: RemoteUriToken[] = []
   const pattern = /ssh:\/\/[A-Za-z0-9][A-Za-z0-9._@-]*\/[^\s<>"'`()[\]]+/g
   let cursor = 0

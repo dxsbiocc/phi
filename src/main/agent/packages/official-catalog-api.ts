@@ -8,11 +8,8 @@ import {
 } from '../../../shared/wrapperPackageNames'
 import {
   fetchOfficialWebsiteJson,
-  OFFICIAL_WEBSITE_BASE_URL,
   type OfficialWebsiteRequestOptions
 } from './official-website-transport'
-
-export const OFFICIAL_CATALOG_BASE_URL = OFFICIAL_WEBSITE_BASE_URL
 const ROUTES: Record<PackageType, string> = {
   skill: '/api/skills',
   mcp: '/api/mcp',
@@ -222,8 +219,6 @@ function parsePage(value: unknown, expectedPage: number): CatalogPage {
   }
   return { items: value.items as Record<string, unknown>[], pageCount: value.pageCount as number }
 }
-
-
 
 export function wrapperPackageIds(item: Record<string, unknown>): string[] {
   if (typeof item.id !== 'string') return []

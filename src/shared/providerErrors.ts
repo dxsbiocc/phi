@@ -175,21 +175,6 @@ export function isGenericProviderErrorMessage(message: string): boolean {
   return GENERIC_ERROR_MESSAGES.has(message.trim().toLowerCase())
 }
 
-export function isMoreSpecificProviderError(
-  existing: ProviderErrorDetail | undefined,
-  incoming: ProviderErrorDetail | undefined
-): boolean {
-  if (!incoming) return false
-  if (!existing) return true
-  if (existing.kind === 'unknown' && incoming.kind !== 'unknown') return true
-  return (
-    existing.kind === incoming.kind &&
-    ((!existing.provider && Boolean(incoming.provider)) ||
-      (!existing.model && Boolean(incoming.model)) ||
-      (existing.httpStatus === undefined && incoming.httpStatus !== undefined))
-  )
-}
-
 function combineProviderErrorMetadata(
   kind: ProviderErrorKind,
   primary: ProviderErrorDetail,

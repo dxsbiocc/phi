@@ -102,7 +102,6 @@ function NotebookVirtualRowShell({
   onMeasure: (cellId: string, element: HTMLDivElement | null) => void
   children: ReactNode
 }): React.JSX.Element {
-  useUiLanguage()
   const onRowRef = useCallback(
     (element: HTMLDivElement | null) => onMeasure(cellId, element),
     [cellId, onMeasure]
@@ -274,9 +273,21 @@ export default function NotebookCanvas({
   const scrollViewportRef = useRef<HTMLDivElement | null>(null)
   const virtualListRef = useRef<HTMLDivElement | null>(null)
   const scrollFrameRef = useRef<number | null>(null)
-  const virtualRowObserversRef = useRef<
-    Map<string, { element: HTMLDivElement; observer?: ResizeObserver }>
+  const virtualRowElementsRef = useRef<Map<string, HTMLDivElement>>(new Map())
+  const sharedRowResizeObserverRef = useRef<ResizeObserver | null>(null)
+  const rowElementMetaRef = useRef<
+    WeakMap<
+      Element,
+      { cellId: string; commit: (updates: Readonly<Record<string, number>>) => void }
+    >
+  >(new WeakMap())
+  const pendingFallbackRowsRef = useRef<
+    Map<
+      string,
+      { element: HTMLDivElement; commit: (updates: Readonly<Record<string, number>>) => void }
+    >
   >(new Map())
+  const fallbackMeasureScheduledRef = useRef(false)
   const notebookDocumentKey = notebookFile?.path ?? activeNotebookPath ?? null
   const previousNotebookDocumentKeyRef = useRef<string | null>(notebookDocumentKey)
   const latestDraftForFlushRef = useRef<{
@@ -306,7 +317,7 @@ export default function NotebookCanvas({
     () => notebookCellsWithAiPreview(cells, aiPromptDraft, insertCodeLanguage),
     [aiPromptDraft, cells, insertCodeLanguage]
   )
-  const { virtualViewport, virtualWindowIndex, recordRowHeight, captureViewState } =
+  const { virtualViewport, virtualWindowIndex, recordRowHeights, captureViewState } =
     useNotebookViewState({
       store: viewStateStore,
       scope: viewStateScope ?? projectCwd ?? '',
@@ -334,23 +345,24 @@ export default function NotebookCanvas({
   const [activeOutlineId, setActiveOutlineId] = useState<string | null>(outline[0]?.id ?? null)
 
   useEffect(() => {
-    const virtualRowObservers = virtualRowObserversRef.current
+    const virtualRowElements = virtualRowElementsRef.current
+    const pendingFallbackRows = pendingFallbackRowsRef.current
     return () => {
       if (scrollFrameRef.current !== null) {
         window.cancelAnimationFrame(scrollFrameRef.current)
         scrollFrameRef.current = null
       }
-      for (const row of virtualRowObservers.values()) {
-        row.observer?.disconnect()
-      }
-      virtualRowObservers.clear()
+      sharedRowResizeObserverRef.current?.disconnect()
+      sharedRowResizeObserverRef.current = null
+      virtualRowElements.clear()
+      pendingFallbackRows.clear()
     }
   }, [])
 
   const syncVirtualViewport = captureViewState
 
   const findOutlineCellElement = useCallback((cellId: string): HTMLElement | null => {
-    const observedRow = virtualRowObserversRef.current.get(cellId)?.element
+    const observedRow = virtualRowElementsRef.current.get(cellId)
     if (observedRow) {
       const direct = observedRow.querySelector<HTMLElement>('[data-phi-notebook-cell-id]')
       if (direct?.dataset.phiNotebookCellId === cellId) return direct
@@ -440,29 +452,92 @@ export default function NotebookCanvas({
     [cellIndexById, findOutlineCellElement, virtualWindowIndex]
   )
 
+  const ensureSharedRowResizeObserver = useCallback((): ResizeObserver | null => {
+    if (typeof ResizeObserver === 'undefined') return null
+    if (sharedRowResizeObserverRef.current) return sharedRowResizeObserverRef.current
+    sharedRowResizeObserverRef.current = new ResizeObserver((entries) => {
+      const batches = new Map<
+        (updates: Readonly<Record<string, number>>) => void,
+        Record<string, number>
+      >()
+      for (const entry of entries) {
+        const meta = rowElementMetaRef.current.get(entry.target)
+        if (!meta) continue
+        if (virtualRowElementsRef.current.get(meta.cellId) !== entry.target) continue
+        const borderBoxHeight = entry.borderBoxSize?.[0]?.blockSize
+        const rawHeight =
+          typeof borderBoxHeight === 'number' && borderBoxHeight > 0
+            ? borderBoxHeight
+            : entry.contentRect.height
+        const height = normalizedNotebookVirtualRowHeight(rawHeight)
+        let batch = batches.get(meta.commit)
+        if (!batch) {
+          batch = {}
+          batches.set(meta.commit, batch)
+        }
+        batch[meta.cellId] = height
+      }
+      for (const [commit, batch] of batches) {
+        commit(batch)
+      }
+    })
+    return sharedRowResizeObserverRef.current
+  }, [])
+
   const measureVirtualRow = useCallback(
     (cellId: string, element: HTMLDivElement | null): void => {
-      const existingObserver = virtualRowObserversRef.current.get(cellId)
-      if (existingObserver) {
-        existingObserver.observer?.disconnect()
-        virtualRowObserversRef.current.delete(cellId)
+      const existing = virtualRowElementsRef.current.get(cellId)
+      if (existing === element) {
+        if (element) {
+          rowElementMetaRef.current.set(element, { cellId, commit: recordRowHeights })
+        }
+        return
+      }
+      if (existing) {
+        sharedRowResizeObserverRef.current?.unobserve(existing)
+        rowElementMetaRef.current.delete(existing)
+        virtualRowElementsRef.current.delete(cellId)
+        pendingFallbackRowsRef.current.delete(cellId)
       }
       if (!element) return
 
-      const row: { element: HTMLDivElement; observer?: ResizeObserver } = { element }
-      virtualRowObserversRef.current.set(cellId, row)
-      const updateHeight = (): void => {
-        if (virtualRowObserversRef.current.get(cellId) !== row) return
-        const height = normalizedNotebookVirtualRowHeight(element.getBoundingClientRect().height)
-        recordRowHeight(cellId, height)
+      virtualRowElementsRef.current.set(cellId, element)
+      rowElementMetaRef.current.set(element, { cellId, commit: recordRowHeights })
+      const observer = ensureSharedRowResizeObserver()
+      if (observer) {
+        observer.observe(element)
+        return
       }
-      // Ref callbacks run before the parent layout effect commits the view lease.
-      queueMicrotask(updateHeight)
-      if (typeof ResizeObserver === 'undefined') return
-      row.observer = new ResizeObserver(updateHeight)
-      row.observer.observe(element)
+      // Headless fallback when ResizeObserver is unavailable.
+      pendingFallbackRowsRef.current.set(cellId, { element, commit: recordRowHeights })
+      if (!fallbackMeasureScheduledRef.current) {
+        fallbackMeasureScheduledRef.current = true
+        queueMicrotask(() => {
+          fallbackMeasureScheduledRef.current = false
+          const batches = new Map<
+            (updates: Readonly<Record<string, number>>) => void,
+            Record<string, number>
+          >()
+          for (const [id, item] of pendingFallbackRowsRef.current) {
+            if (virtualRowElementsRef.current.get(id) !== item.element) continue
+            const height = normalizedNotebookVirtualRowHeight(
+              item.element.getBoundingClientRect().height
+            )
+            let batch = batches.get(item.commit)
+            if (!batch) {
+              batch = {}
+              batches.set(item.commit, batch)
+            }
+            batch[id] = height
+          }
+          pendingFallbackRowsRef.current.clear()
+          for (const [commit, batch] of batches) {
+            commit(batch)
+          }
+        })
+      }
     },
-    [recordRowHeight]
+    [ensureSharedRowResizeObserver, recordRowHeights]
   )
 
   const updateNotebookScrollState = useCallback(() => {
@@ -1257,8 +1332,7 @@ export default function NotebookCanvas({
     selectedCellId
   ])
   const onStopCell = useCallback((cellId: string): void => {
-    const { notebookFile: currentFile, onStopNotebookCell: stop } =
-      liveCellCallbackStateRef.current
+    const { notebookFile: currentFile, onStopNotebookCell: stop } = liveCellCallbackStateRef.current
     if (currentFile) {
       stop?.(currentFile, cellId)
     }

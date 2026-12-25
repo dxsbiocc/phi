@@ -135,9 +135,14 @@ export function useWrapperCatalog(): WrapperCatalogState {
   )
 
   useEffect(() => {
-    // The shared job store already loads its Wrapper snapshot on retention. Join
-    // that load rather than starting a second full history read for this view.
+    // The shared job store already loads its Wrapper snapshot on retention. Defer
+    // initial catalog enrichment until idle so cold-start paint stays uncontested.
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      const handle = window.requestIdleCallback(() => void refreshWrappers(false), { timeout: 500 })
+      return () => window.cancelIdleCallback(handle)
+    }
     void Promise.resolve().then(() => refreshWrappers(false))
+    return undefined
   }, [refreshWrappers])
 
   useEffect(() => {

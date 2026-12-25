@@ -80,22 +80,6 @@ export function olderKernelBusyDetailForPersistence(
   }
 }
 
-export function extractAssistantThinkingBlocks(message: unknown): string[] {
-  if (!message || typeof message !== 'object') return []
-  const record = message as { role?: string; content?: unknown }
-  if (record.role !== 'assistant' || !Array.isArray(record.content)) return []
-
-  return record.content
-    .map((part) => {
-      if (!part || typeof part !== 'object') return ''
-      const item = part as { type?: string; thinking?: unknown; text?: unknown }
-      if (item.type !== 'thinking') return ''
-      if (typeof item.thinking === 'string') return item.thinking
-      return typeof item.text === 'string' ? item.text : ''
-    })
-    .filter((text) => text.length > 0)
-}
-
 export function summaryTimestampMs(summary: Record<string, unknown>): number {
   if (typeof summary.createdAt === 'string') {
     const timestamp = Date.parse(summary.createdAt)

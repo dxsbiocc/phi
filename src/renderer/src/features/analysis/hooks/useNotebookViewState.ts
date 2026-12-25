@@ -54,6 +54,7 @@ export function useNotebookViewState<T extends { id: string }>({
   virtualRowHeights: Record<string, number>
   virtualWindowIndex: MeasuredVirtualWindowIndex<T>
   recordRowHeight: (cellId: string, height: number) => void
+  recordRowHeights: (updates: Readonly<Record<string, number>>) => void
   captureViewState: () => void
 } {
   const [localStore] = useState<NotebookViewStateStore>(() => new Map())
@@ -121,33 +122,50 @@ export function useNotebookViewState<T extends { id: string }>({
     setRenderState(latestStateRef.current)
   }, [key, ready, scrollViewportRef, store, viewLease, virtualListRef])
 
-  const recordRowHeight = useCallback(
-    (cellId: string, height: number): void => {
+  const recordRowHeights = useCallback(
+    (updates: Readonly<Record<string, number>>): void => {
       const active = activeViewRef.current
-      if (
-        !key ||
-        !ready ||
-        active?.lease !== viewLease ||
-        !active.geometry.order.rowIndexById.has(cellId)
-      )
-        return
+      if (!key || !ready || active?.lease !== viewLease) return
       const current =
         latestStateRef.current.key === key
           ? latestStateRef.current.value
           : (store.get(key) ?? emptyViewState)
-      const hadMeasurement = Object.hasOwn(current.rowHeights, cellId)
-      const estimated = height === notebookVirtualEstimatedRowHeight
-      if (estimated ? !hadMeasurement : current.rowHeights[cellId] === height) return
-      const rowHeights = { ...current.rowHeights, [cellId]: height }
-      if (estimated) delete rowHeights[cellId]
+      let nextRowHeights: Record<string, number> | null = null
+      let countDelta = 0
+      for (const [cellId, height] of Object.entries(updates)) {
+        if (!active.geometry.order.rowIndexById.has(cellId)) continue
+        const sourceHeights = nextRowHeights ?? current.rowHeights
+        const hadMeasurement = Object.hasOwn(sourceHeights, cellId)
+        const estimated = height === notebookVirtualEstimatedRowHeight
+        if (estimated ? !hadMeasurement : sourceHeights[cellId] === height) continue
+        if (!nextRowHeights) nextRowHeights = { ...current.rowHeights }
+        if (estimated) {
+          delete nextRowHeights[cellId]
+          countDelta -= 1
+        } else {
+          nextRowHeights[cellId] = height
+          if (!hadMeasurement) countDelta += 1
+        }
+      }
+      if (!nextRowHeights) return
       const previousCount = current.rowHeightCount ?? Object.keys(current.rowHeights).length
-      const rowHeightCount = previousCount + (estimated ? -1 : Number(!hadMeasurement))
-      const next = { ...current, rowHeights, rowHeightCount }
+      const next = {
+        ...current,
+        rowHeights: nextRowHeights,
+        rowHeightCount: previousCount + countDelta
+      }
       latestStateRef.current = { key, value: next }
       rememberNotebookViewState(store, key, next)
       setRenderState(latestStateRef.current)
     },
     [key, ready, store, viewLease]
+  )
+
+  const recordRowHeight = useCallback(
+    (cellId: string, height: number): void => {
+      recordRowHeights({ [cellId]: height })
+    },
+    [recordRowHeights]
   )
 
   useLayoutEffect(() => {
@@ -198,6 +216,7 @@ export function useNotebookViewState<T extends { id: string }>({
     virtualRowHeights: value.rowHeights,
     virtualWindowIndex,
     recordRowHeight,
+    recordRowHeights,
     captureViewState
   }
 }

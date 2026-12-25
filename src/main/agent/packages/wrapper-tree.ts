@@ -28,11 +28,7 @@ import {
   isRecord,
   normalizeSourceMetadata
 } from './installer-utils'
-import {
-  readPackageManifest,
-  type PackageDependency,
-  type WrapperPackageManifest
-} from './manifest'
+import { readPackageManifest, type WrapperPackageManifest } from './manifest'
 
 import { errorMessage } from '../../../shared/errorCodes'
 const TREE_REGISTRY_VERSION = 1
@@ -146,13 +142,6 @@ export function listInstalledWrapperPackages(agentDir = getPhiAgentDir()): Insta
       trust: state.source.trust,
       ...(state.source.teamSource ? { teamSource: state.source.teamSource } : {})
     }))
-}
-
-export function installedWrapperDependencies(
-  id: string,
-  agentDir = getPhiAgentDir()
-): PackageDependency[] {
-  return readWrapperTreeState(agentDir).packages[id]?.manifest.dependsOn ?? []
 }
 
 export function installStagedWrapperPackage(

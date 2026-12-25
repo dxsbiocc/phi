@@ -178,12 +178,6 @@ export async function readSessionWriterLockBody(
   }
 }
 
-/** The process that holds a session lock on this host, when the lock names one. */
-export async function sessionWriterLockHolder(path: string): Promise<number | undefined> {
-  const body = await readSessionWriterLockBody(path).catch(() => undefined)
-  return body && body.hostname === hostname() && body.pid !== process.pid ? body.pid : undefined
-}
-
 export async function isWriterLockHolderProvablyDead(
   body: SessionWriterLockBody
 ): Promise<boolean> {

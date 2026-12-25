@@ -47,7 +47,7 @@ export function resolveMarkdownPathReferences(input: {
   blocks: readonly string[]
   cwd: string
   remoteProject: RemoteProjectFileContextValue | null | undefined
-  previous: string[]
+  previous?: string[]
 }): string[] {
   const { text, blocks, cwd, remoteProject, previous } = input
   let nextPaths: string[]
@@ -67,5 +67,21 @@ export function resolveMarkdownPathReferences(input: {
     }
     nextPaths = seen.size === 0 ? EMPTY_MARKDOWN_PATH_REFERENCES : Array.from(seen)
   }
-  return sameStringArray(previous, nextPaths) ? previous : nextPaths
+  if (previous && sameStringArray(previous, nextPaths)) return previous
+  if (nextPaths.length === 0) return EMPTY_MARKDOWN_PATH_REFERENCES
+  const tupleKey = nextPaths.join('\u0000')
+  const interned = canonicalPathTupleCache.get(tupleKey)
+  if (interned && sameStringArray(interned, nextPaths)) {
+    canonicalPathTupleCache.delete(tupleKey)
+    canonicalPathTupleCache.set(tupleKey, interned)
+    return interned
+  }
+  canonicalPathTupleCache.set(tupleKey, nextPaths)
+  if (canonicalPathTupleCache.size > 256) {
+    const oldest = canonicalPathTupleCache.keys().next().value
+    if (oldest !== undefined) canonicalPathTupleCache.delete(oldest)
+  }
+  return nextPaths
 }
+
+const canonicalPathTupleCache = new Map<string, string[]>()

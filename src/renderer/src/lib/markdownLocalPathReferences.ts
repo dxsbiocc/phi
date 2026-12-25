@@ -146,8 +146,12 @@ function bareFileReferenceCandidatePaths(text: string, cwd: string): string[] {
   return [directPath]
 }
 
+function hasPotentialBareFileReference(text: string): boolean {
+  return Boolean(text && (text.includes('.') || text.includes('file')))
+}
+
 export function collectBareFileReferencePaths(text: string, cwd: string): string[] {
-  if (!cwd) return []
+  if (!cwd || !hasPotentialBareFileReference(text)) return []
 
   const paths: string[] = []
   const seen = new Set<string>()
@@ -187,6 +191,7 @@ export function matchedBareFileReference(
   cwd: string,
   localPathKinds: ReadonlyMap<string, LocalPathKind>
 ): { absolutePath: string; pathKind: LocalPathKind } | null {
+  if (localPathKinds.size === 0) return null
   for (const absolutePath of bareFileReferenceCandidatePaths(text, cwd)) {
     const pathKind = localPathKinds.get(absolutePath)
     if (pathKind) return { absolutePath, pathKind }
@@ -200,7 +205,9 @@ export function tokenizeBareFileReferences(
   cwd: string,
   localPathKinds: ReadonlyMap<string, LocalPathKind>
 ): BareFileReferenceToken[] {
-  if (!cwd) return [{ kind: 'text', text }]
+  if (!cwd || localPathKinds.size === 0 || !hasPotentialBareFileReference(text)) {
+    return [{ kind: 'text', text }]
+  }
 
   const tokens: BareFileReferenceToken[] = []
   let cursor = 0
@@ -316,6 +323,9 @@ export function tokenizeRemoteProjectBareFileReferences(
   scope: RemoteProjectPathReferenceScope,
   pathKinds: ReadonlyMap<string, LocalPathKind>
 ): BareFileReferenceToken[] {
+  if (pathKinds.size === 0 || !hasPotentialBareFileReference(text)) {
+    return [{ kind: 'text', text }]
+  }
   const tokens: BareFileReferenceToken[] = []
   let cursor = 0
   for (const match of text.matchAll(BARE_FILE_REFERENCE_PATTERN)) {

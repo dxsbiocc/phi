@@ -130,7 +130,3 @@ export async function drainPendingTrashRemovals(timeoutMs = 1500): Promise<void>
     if (timer !== undefined) clearTimeout(timer)
   }
 }
-
-export function pendingTrashRemovalCountForTesting(): number {
-  return pendingTrashRemovals.size
-}

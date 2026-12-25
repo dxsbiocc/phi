@@ -281,6 +281,7 @@ export function usePhiPlugins(): PhiPluginsState {
         void environmentMetadata
           .then(([environments, builds]) => {
             if (request !== requestRef.current) return
+            if (installed.length === 0 || (environments.length === 0 && builds.length === 0)) return
             setPlugins(withEnvironmentStatuses(installed, environments, packages, builds))
           })
           .catch((cause) => {
@@ -303,6 +304,14 @@ export function usePhiPlugins(): PhiPluginsState {
   const refreshForNavigation = useCallback(() => load(true), [load])
 
   useEffect(() => {
+    if (typeof window.requestIdleCallback === 'function') {
+      const handle = window.requestIdleCallback(() => void load(false), { timeout: 600 })
+      return () => {
+        window.cancelIdleCallback(handle)
+        requestRef.current += 1
+        readRef.current = null
+      }
+    }
     const timer = window.setTimeout(() => void load(false), 0)
     return () => {
       window.clearTimeout(timer)

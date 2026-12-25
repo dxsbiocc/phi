@@ -185,9 +185,14 @@ export function createChatResourceMatcher(resources: readonly ChatResourceMentio
       )
     : undefined
 
+  const hasPotentialResourceOrUrl = (text: string): boolean => {
+    if (text.includes(':') || text.includes('$') || text.includes('：')) return true
+    return text.includes('.') && /www\./i.test(text)
+  }
+
   const tokenize = (text: string): ChatResourceToken[] => {
     if (!text) return []
-    if (!pattern) return [{ kind: 'text', text }]
+    if (!pattern || !hasPotentialResourceOrUrl(text)) return [{ kind: 'text', text }]
     const tokens: ChatResourceToken[] = []
     let plainStart = 0
     pattern.lastIndex = 0

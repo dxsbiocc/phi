@@ -61,6 +61,7 @@ function isPlainRelativeFilePath(path: string): boolean {
 }
 
 export function tokenizeLocalPaths(text: string, cwd: string): LocalPathToken[] {
+  if (!text || !text.includes('/')) return [{ kind: 'text', text }]
   const tokens: LocalPathToken[] = []
   let lastIndex = 0
 

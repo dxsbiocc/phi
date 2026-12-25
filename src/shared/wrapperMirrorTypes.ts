@@ -66,8 +66,6 @@ export const CONDA_MIRROR_PRESETS: readonly WrapperMirrorPreset[] = [
   }
 ] as const
 
-export const DEFAULT_WRAPPER_MIRRORS: WrapperMirrorSettings = {}
-
 const REGISTRY_HOST_PATTERN =
   /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*(?::\d{1,5})?(?:\/[a-zA-Z0-9._-]+)*$/
 
@@ -201,12 +199,6 @@ export function resolveEffectiveWrapperMirrors(
     ...(quayRegistry ? { quayRegistry } : {}),
     ...(condaMirrorBaseUrl ? { condaMirrorBaseUrl } : {})
   }
-}
-
-export function hasAnyWrapperMirror(mirrors: ResolvedWrapperMirrors | undefined): boolean {
-  return Boolean(
-    mirrors && (mirrors.dockerRegistry || mirrors.quayRegistry || mirrors.condaMirrorBaseUrl)
-  )
 }
 
 /** Builds micromamba `mirrored_channels` map for `conda-forge` and `bioconda`. */

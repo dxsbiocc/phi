@@ -675,7 +675,19 @@ function App(): React.JSX.Element {
     onDismissEnvironmentSummary
   } = useEnvironmentSettings(rendererApi, setShowEnvironmentSummary, showSnackbarError)
   useEffect(() => {
-    void remoteHostProbeStore.startSilentBackgroundProbe()
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      const handle = window.requestIdleCallback(
+        () => {
+          void remoteHostProbeStore.startSilentBackgroundProbe()
+        },
+        { timeout: 1200 }
+      )
+      return () => window.cancelIdleCallback(handle)
+    }
+    const timer = setTimeout(() => {
+      void remoteHostProbeStore.startSilentBackgroundProbe()
+    }, 250)
+    return () => clearTimeout(timer)
   }, [])
 
   const {
@@ -4995,17 +5007,6 @@ function App(): React.JSX.Element {
     [onCreateAnalysisNotebook]
   )
 
-  const notebookViewStateScope = useMemo(
-    () =>
-      JSON.stringify([
-        activeProjectId,
-        activeCwd,
-        activeProjectLocation,
-        activeProject?.remoteHostAlias
-      ]),
-    [activeCwd, activeProject?.remoteHostAlias, activeProjectId, activeProjectLocation]
-  )
-
   const activeAnalysisView = useMemo(
     () =>
       activeView === 'analysis' ? (
@@ -5028,7 +5029,12 @@ function App(): React.JSX.Element {
             notebookRegistry={analysisNotebookRegistry}
             notebookFile={activeAnalysisNotebook}
             notebookViewStateStore={notebookViewStateStore}
-            notebookViewStateScope={notebookViewStateScope}
+            notebookViewStateScope={JSON.stringify([
+              activeProjectId,
+              activeCwd,
+              activeProjectLocation,
+              activeProject?.remoteHostAlias
+            ])}
             workspaceFileTabs={workspaceFileTabs}
             activeWorkspaceFilePath={activeWorkspaceFilePath}
             onSelectWorkspaceFileTab={onSelectWorkspaceFileTab}
@@ -5067,7 +5073,7 @@ function App(): React.JSX.Element {
             notebookAiDefaultModel={notebookAiDefaultModel}
             onPickNotebookContextFiles={onPickInputFiles}
             onInitializeProjectAnalysis={handleInitializeAnalysis}
-            onOpenNotebook={onOpenNotebookWorkspaceFile}
+            onOpenNotebook={(path) => onOpenNotebookWorkspaceFile(path)}
             onCloseNotebook={handleCloseAnalysisNotebook}
             onSaveNotebook={onSaveAnalysisNotebook}
             onCreateNotebook={handleCreateAnalysisNotebook}
@@ -5109,7 +5115,6 @@ function App(): React.JSX.Element {
       isStartingAnalysisJupyter,
       isStartingAnalysisNotebookSession,
       notebookAiDefaultModel,
-      notebookViewStateScope,
       notebookViewStateStore,
       onCloseWorkspaceFileTab,
       onCompleteAnalysisNotebookCell,

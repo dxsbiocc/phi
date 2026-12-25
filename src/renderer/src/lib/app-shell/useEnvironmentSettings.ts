@@ -24,21 +24,33 @@ export function useEnvironmentSettings(
   const [isRedetectingEnvironment, setIsRedetectingEnvironment] = useState(false)
   useEffect(() => {
     let cancelled = false
-    void api
-      .getEnvironment()
-      .then((result) => {
-        if (cancelled) return
-        setEnvironmentSnapshot(result.snapshot)
-      })
-      .catch(() => {
-        // Silent background detection never interrupts startup with a toast;
-        // users can view status or trigger manual re-detection in Settings.
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoadingEnvironment(false)
-      })
+    const run = (): void => {
+      if (cancelled) return
+      void api
+        .getEnvironment()
+        .then((result) => {
+          if (cancelled) return
+          setEnvironmentSnapshot(result.snapshot)
+        })
+        .catch(() => {
+          // Silent background detection never interrupts startup with a toast;
+          // users can view status or trigger manual re-detection in Settings.
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoadingEnvironment(false)
+        })
+    }
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      const handle = window.requestIdleCallback(run, { timeout: 800 })
+      return () => {
+        cancelled = true
+        window.cancelIdleCallback(handle)
+      }
+    }
+    const timer = setTimeout(run, 120)
     return () => {
       cancelled = true
+      clearTimeout(timer)
     }
   }, [api])
   const onRedetectEnvironment = useCallback(async (): Promise<void> => {

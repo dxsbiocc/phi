@@ -804,10 +804,6 @@ export function probeCustomToolPath(
   }
 }
 
-export function dirnameOfBinary(path: string): string {
-  return dirname(path)
-}
-
 /**
  * A custom nextflow is accepted only when `-version` reports at least the wrappers'
  * minimum; it is then labelled {@link HOST_UNMANAGED}. Too old or unreadable is invalid,

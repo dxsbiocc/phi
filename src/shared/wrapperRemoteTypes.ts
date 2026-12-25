@@ -23,11 +23,6 @@ export const CLUSTER_SCHEDULER_KINDS: readonly ClusterSchedulerKind[] = [
   'sge'
 ] as const
 
-export const REMOTE_SCHEDULER_KINDS: readonly RemoteScheduler[] = [
-  'local',
-  ...CLUSTER_SCHEDULER_KINDS
-] as const
-
 export function isClusterSchedulerKind(value: unknown): value is ClusterSchedulerKind {
   return typeof value === 'string' && (CLUSTER_SCHEDULER_KINDS as readonly string[]).includes(value)
 }

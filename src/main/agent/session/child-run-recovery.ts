@@ -7,7 +7,7 @@ import {
   remoteOmpJournalPath,
   type RemoteOmpRuntimeRef
 } from './runtime-reference'
-import { readRecoveryFile, recoveryFile, writeRecoveryFile } from './private-recovery-file'
+import { readRecoveryFile, recoveryFile } from './private-recovery-file'
 
 export interface ChildRunRecoverySnapshot {
   readonly id: string
@@ -139,53 +139,6 @@ function sameRoot(a: RemoteOmpRuntimeRef, b: RemoteOmpRuntimeRef): boolean {
     'projectRoot',
     'runtimeRoot'
   ].every((key) => a[key as keyof RemoteOmpRuntimeRef] === b[key as keyof RemoteOmpRuntimeRef])
-}
-
-/** Only a verified main-owned lifecycle sink may call this. No SDK handle/capability is persisted. */
-export function recordChildRunRecovery(
-  input: { reference: RemoteOmpRuntimeRef; snapshot: ChildRunRecoverySnapshot },
-  options: { assertCurrent?(): void } = {},
-  agentDir = getPhiAgentDir()
-): void {
-  const record = parse({ schemaVersion: 1, ...input }, input.snapshot.phiSessionId)
-  options.assertCurrent?.()
-  const path = recoveryFile(
-    agentDir,
-    pathParts(record.snapshot.phiSessionId, record.snapshot.id),
-    true
-  )
-  try {
-    const previous = parse(readRecoveryFile(path), record.snapshot.phiSessionId)
-    if (
-      !sameRoot(previous.reference, record.reference) ||
-      [
-        'id',
-        'phiSessionId',
-        'projectId',
-        'generation',
-        'parentRunId',
-        'parentToolCallId',
-        'nativeId',
-        'agent',
-        'background',
-        'startedAt'
-      ].some(
-        (key) =>
-          previous.snapshot[key as keyof ChildRunRecoverySnapshot] !==
-          record.snapshot[key as keyof ChildRunRecoverySnapshot]
-      ) ||
-      (previous.snapshot.childSessionFile &&
-        previous.snapshot.childSessionFile !== record.snapshot.childSessionFile) ||
-      (previous.snapshot.childOmpSessionId &&
-        previous.snapshot.childOmpSessionId !== record.snapshot.childOmpSessionId)
-    )
-      throw new Error('Child recovery identity cannot be retargeted')
-    if (terminal(previous.snapshot.status)) return
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-  }
-  options.assertCurrent?.()
-  writeRecoveryFile(path, record)
 }
 
 /** Cold metadata only. Old files are remote locators; this function performs no IO on them. */

@@ -29,7 +29,6 @@ export type A2UIComponentType = (typeof A2UI_COMPONENT_TYPES)[number]
 
 const HTML_TAG_OR_COMMENT_RE = /<!--|<\/?[a-zA-Z][a-zA-Z0-9:-]*(?:[\s/][^<>]*)?>/u
 const DANGEROUS_SCHEME_RE = /\b(?:javascript|vbscript)\s*:|data\s*:\s*text\/html/iu
-export const SAFE_PATH_SEGMENT_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u
 
 export function isForbiddenA2UIKey(key: string): boolean {
   const len = key.length

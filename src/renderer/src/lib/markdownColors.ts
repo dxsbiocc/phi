@@ -19,6 +19,7 @@ export function normalizeHexColor(value: string): string | null {
 }
 
 export function paletteColorsFromText(value: string): string[] {
+  if (!value || !value.includes('#')) return []
   const colors = new Set<string>()
   for (const match of value.matchAll(HEX_COLOR_PATTERN)) {
     const color = normalizeHexColor(match[0])
@@ -28,6 +29,7 @@ export function paletteColorsFromText(value: string): string[] {
 }
 
 export function extractLatexColorboxColors(value: string): string[] {
+  if (!value || !value.includes('#')) return []
   const colors: string[] = []
 
   for (const match of value.matchAll(LATEX_COLORBOX_COLOR_PATTERN)) {
@@ -39,6 +41,7 @@ export function extractLatexColorboxColors(value: string): string[] {
 }
 
 function tokenizePlainHexColors(value: string): MarkdownColorToken[] {
+  if (!value || !value.includes('#')) return [{ kind: 'text', text: value }]
   const tokens: MarkdownColorToken[] = []
   let lastIndex = 0
 
@@ -58,6 +61,9 @@ function tokenizePlainHexColors(value: string): MarkdownColorToken[] {
 }
 
 export function tokenizeMarkdownColors(value: string): MarkdownColorToken[] {
+  if (!value || !value.includes('#')) return [{ kind: 'text', text: value }]
+  if (!value.includes('\\colorbox')) return tokenizePlainHexColors(value)
+
   const tokens: MarkdownColorToken[] = []
   let lastIndex = 0
 

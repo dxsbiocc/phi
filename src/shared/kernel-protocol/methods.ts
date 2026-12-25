@@ -596,24 +596,6 @@ export const agentRunsStopParamsSchema = z
   .strict()
 export const agentRunsStopResultSchema = z.object({ ok: z.boolean() }).strict()
 
-export const planRunUpdatedPayloadSchema = z
-  .object({
-    event: z.enum(['plan_run_updated', 'plan_run_finished']),
-    state: planRunStateSchema,
-    deliveryReplay: z.literal(true).optional(),
-    /** Includes evidence for a finished plan or an actionable scientific pause. */
-    fullState: planRunStateSchema.optional()
-  })
-  .strict()
-export const agentRunStartedPayloadSchema = agentRunSnapshotSchema
-export const agentRunStepPayloadSchema = z
-  .object({ run: agentRunSnapshotSchema, step: jsonValueSchema })
-  .strict()
-export const agentRunFinishedPayloadSchema = agentRunSnapshotSchema
-export const agentRunReportedPayloadSchema = z
-  .object({ requestId: nonEmptyIdSchema, runId: nonEmptyIdSchema })
-  .strict()
-
 // Fork source identity stays in trusted request context. `cut` is optional so
 // v1 clients that send `{}` retain the K3-2 full-history behavior.
 export const sessionForkCutSchema = z

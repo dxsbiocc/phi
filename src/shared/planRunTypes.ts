@@ -443,16 +443,6 @@ export interface ResearchPlanPausedEvent {
 /** Identifies one paused attempt without persisting its scientific evidence a second time. */
 export type ResearchPauseIdentity = Pick<ResearchPlanPausedEvent, 'runId' | 'stepId' | 'attempt'>
 
-export function isResearchPause(state: PlanRunState): boolean {
-  return Boolean(
-    !state.approvedReplacement &&
-    state.spec.version === PLAN_SPEC_VERSION &&
-    state.spec.researchQuestion &&
-    state.status === 'paused' &&
-    (state.pause?.reason === 'needs_input' || state.pause?.reason === 'step_failed')
-  )
-}
-
 export function isActionablePlanPause(state: PlanRunState): boolean {
   return (
     !state.approvedReplacement &&

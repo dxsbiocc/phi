@@ -51,11 +51,6 @@ export function wrapperRequiresContainerRuntime(summary: string | undefined): bo
   return /\(Requires Docker\/Singularity\)/i.test(summary ?? '')
 }
 
-/** True when a wrapper manifest summary declares `(Requires host DRAGEN hardware)`. */
-export function wrapperRequiresHostDragen(summary: string | undefined): boolean {
-  return /\(Requires host DRAGEN hardware\)/i.test(summary ?? '')
-}
-
 export function summarizeRemoteRuntimeCapabilities(
   profile: RemoteHostCapabilityProfile | undefined
 ): RemoteRuntimeSummary {

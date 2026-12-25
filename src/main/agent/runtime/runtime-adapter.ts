@@ -53,8 +53,6 @@ import {
 import { resolveSessionCreateModel } from './runtime-model-selection'
 import { pickSessionManager } from './runtime-session-manager-selection'
 import { RuntimeToolApprovalCoordinator } from './runtime-tool-approval'
-export const AGENT_RUNTIME_ID = 'omp-sdk'
-export const AGENT_RUNTIME_PACKAGE = '@oh-my-pi/pi-coding-agent'
 const nodeRequire = createRequire(import.meta.url)
 
 export type {
@@ -1066,18 +1064,6 @@ export async function createRuntimeAgentSession(
 
 export function createRuntimeResourceLoader(options: ResourceLoaderOptions): RuntimeResourceLoader {
   return new RuntimeResourceLoaderProxy(options)
-}
-
-export function createRuntimeSettingsManager(
-  cwd?: string,
-  agentDir?: string,
-  options?: { projectTrusted?: boolean }
-): RuntimeSettingsManager {
-  return {
-    cwd,
-    agentDir,
-    projectTrusted: options?.projectTrusted
-  }
 }
 
 export function createRuntimeSessionManager(cwd: string): RuntimeSessionManager {
