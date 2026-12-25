@@ -492,10 +492,18 @@ test(
       })
       orphanPid = await waitForPid(orphanPidFile)
       assert.ok(orphanPid && isProcessAlive(orphanPid), 'foreground detached process must be alive')
-      await store.refresh()
-      const orphanJob = store
+      // Poll past PROCESS_SNAPSHOT_COALESCE_MS (500ms) since step 6's agent_end refresh cached the OS snapshot.
+      const orphanAppearDeadline = Date.now() + 3000
+      let orphanJob = store
         .getSnapshot()
         .data.shellJobs.find((item) => item.jobId === `proc:${orphanPid}`)
+      while (!orphanJob && Date.now() < orphanAppearDeadline) {
+        await store.refresh()
+        orphanJob = store
+          .getSnapshot()
+          .data.shellJobs.find((item) => item.jobId === `proc:${orphanPid}`)
+        if (!orphanJob) await new Promise((r) => setTimeout(r, 100))
+      }
       assert.ok(
         orphanJob && orphanJob.state === 'running',
         'orphaned non-async detached process must surface in UI shellJobs'
