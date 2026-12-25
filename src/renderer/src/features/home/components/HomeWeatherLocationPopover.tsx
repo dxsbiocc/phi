@@ -22,6 +22,7 @@ import {
   SCROLL_UNROLL_TIMEOUT,
   ScrollUnrollDownTransition
 } from '../../../components/ScrollUnrollTransition'
+import { composerPopupGlassStyles } from '../../../components/chat/composerControlStyles'
 import { useUiLanguage } from '../../../lib/i18n'
 import {
   requestSystemWeatherLocation,
@@ -80,25 +81,16 @@ function SearchGlyph(): React.JSX.Element {
   )
 }
 
-const POPOVER_PAPER_SX: SxProps<Theme> = {
-  mt: 1,
-  width: 312,
-  maxWidth: 'calc(100vw - 32px)',
-  p: 1.5,
-  borderRadius: 3,
-  border: 1,
-  borderColor: (theme) =>
-    theme.palette.mode === 'dark'
-      ? alpha(theme.palette.common.white, 0.12)
-      : alpha(theme.palette.common.black, 0.08),
-  bgcolor: (theme) =>
-    alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.88 : 0.94),
-  backdropFilter: 'blur(18px) saturate(140%)',
-  boxShadow: (theme) =>
-    theme.palette.mode === 'dark'
-      ? '0 16px 40px rgba(0, 0, 0, 0.45)'
-      : '0 14px 36px rgba(15, 23, 42, 0.14)'
-}
+const POPOVER_PAPER_SX: SxProps<Theme> = (theme) => ({
+  '&&': {
+    mt: 1,
+    width: 312,
+    maxWidth: 'calc(100vw - 32px)',
+    p: 1.5,
+    borderRadius: '16px',
+    ...composerPopupGlassStyles(theme)
+  }
+})
 
 const MODE_BADGE_SX: SxProps<Theme> = {
   px: 0.9,

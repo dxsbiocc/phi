@@ -15,7 +15,7 @@ import {
   useTheme,
   type Theme
 } from '@mui/material'
-import { memo, useId, useState } from 'react'
+import { memo, useCallback, useId, useMemo, useState } from 'react'
 
 import type {
   SessionMode,
@@ -24,7 +24,8 @@ import type {
 } from '../../../../../shared/sessionMode'
 import {
   COMPOSER_ICON_SIZE,
-  compactComposerIconButtonSx
+  compactComposerIconButtonSx,
+  composerPopupPaperSx
 } from '../../../components/chat/composerControlStyles'
 import { PERMISSION_MODE_ICON_META, PhiIcons, type PhiIconComponent } from '../../../icons'
 import { useUiLanguage } from '../../../lib/i18n'
@@ -257,7 +258,7 @@ function ModeTrigger<TMode extends string>({
   )
 }
 
-function ModeMenu<TMode extends string>({
+const ModeMenu = memo(function ModeMenu<TMode extends string>({
   options,
   mode,
   menuLabel,
@@ -271,8 +272,9 @@ function ModeMenu<TMode extends string>({
   onSelect: (mode: TMode) => void
 }): React.JSX.Element {
   const theme = useTheme()
+  const dark = theme.palette.mode === 'dark'
   return (
-    <List dense disablePadding aria-label={menuLabel}>
+    <List dense disablePadding aria-label={menuLabel} sx={{ p: 0.625 }}>
       {options.map((option) => {
         const { Icon } = option
         const tone = theme.palette[option.tone]
@@ -284,26 +286,33 @@ function ModeMenu<TMode extends string>({
             selected={mode === option.mode}
             onClick={() => onSelect(option.mode)}
             sx={{
-              minHeight: 52,
+              minHeight: 46,
+              borderRadius: '10px',
               alignItems: 'center',
-              px: 1.5,
+              px: 1.25,
               py: 0.5,
+              '& + &': { mt: 0.25 },
+              '&:hover': {
+                bgcolor: dark
+                  ? alpha(theme.palette.common.white, 0.08)
+                  : alpha(theme.palette.common.black, 0.05)
+              },
               '&.Mui-selected': {
-                bgcolor: alpha(tone.main, theme.palette.mode === 'dark' ? 0.22 : 0.12)
+                bgcolor: alpha(tone.main, dark ? 0.2 : 0.12)
               },
               '&.Mui-selected:hover': {
-                bgcolor: alpha(tone.main, theme.palette.mode === 'dark' ? 0.3 : 0.18)
+                bgcolor: alpha(tone.main, dark ? 0.28 : 0.18)
               }
             }}
           >
             <ListItemIcon
               sx={{
-                width: 32,
-                minWidth: 32,
-                height: 32,
-                mr: 0.5,
-                borderRadius: 1,
-                bgcolor: alpha(tone.main, theme.palette.mode === 'dark' ? 0.2 : 0.12),
+                width: 30,
+                minWidth: 30,
+                height: 30,
+                mr: 0.75,
+                borderRadius: '8px',
+                bgcolor: alpha(tone.main, dark ? 0.18 : 0.11),
                 alignItems: 'center',
                 justifyContent: 'center',
                 color: iconColor
@@ -316,11 +325,17 @@ function ModeMenu<TMode extends string>({
               primary={option.label}
               secondary={option.description}
               slotProps={{
-                primary: { sx: { color, fontWeight: 600, lineHeight: 1.25 } },
+                primary: {
+                  sx: { color, fontSize: '0.84rem', fontWeight: 650, lineHeight: 1.25 }
+                },
                 secondary: {
                   noWrap: true,
                   title: option.description,
-                  sx: { color: option.danger ? color : 'text.secondary', lineHeight: 1.35 }
+                  sx: {
+                    color: option.danger ? color : 'text.secondary',
+                    fontSize: '0.75rem',
+                    lineHeight: 1.35
+                  }
                 }
               }}
             />
@@ -329,7 +344,13 @@ function ModeMenu<TMode extends string>({
       })}
     </List>
   )
-}
+}) as <TMode extends string>(props: {
+  options: ModeOption<TMode>[]
+  mode: TMode
+  menuLabel: string
+  itemTestIdPrefix: string
+  onSelect: (mode: TMode) => void
+}) => React.JSX.Element
 
 function ModePopoverSelector<TMode extends string>({
   options,
@@ -355,21 +376,48 @@ function ModePopoverSelector<TMode extends string>({
   useUiLanguage()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const [open, setOpen] = useState(false)
+  const [prevDisabled, setPrevDisabled] = useState(disabled)
+  if (disabled !== prevDisabled) {
+    setPrevDisabled(disabled)
+    if (disabled && (open || anchor !== null)) {
+      setOpen(false)
+      setAnchor(null)
+    }
+  }
   const [menuBottom, setMenuBottom] = useState<number | null>(null)
   const popoverId = useId()
   const selected = options.find((option) => option.mode === mode) ?? options[0]!
   const ariaLabel = chooseLabel(selected.label)
-  const close = (): void => setOpen(false)
+  const close = useCallback((): void => setOpen(false), [])
+  const handleExited = useCallback((): void => setAnchor(null), [])
+  const handleSelect = useCallback(
+    (nextMode: TMode): void => {
+      onSelectMode(nextMode)
+      close()
+    },
+    [close, onSelectMode]
+  )
   const handleOpen = (event: React.MouseEvent<HTMLElement>): void => {
     if (open) {
       setOpen(false)
       return
     }
     const rect = event.currentTarget.getBoundingClientRect()
-    setMenuBottom(Math.max(16, Math.floor(window.innerHeight - rect.top) + 6))
+    setMenuBottom(Math.max(16, Math.floor(window.innerHeight - rect.top) + 8))
     setAnchor(event.currentTarget)
     setOpen(true)
   }
+  const paperSx = useMemo(
+    () =>
+      composerPopupPaperSx({
+        top: 'auto !important',
+        bottom: menuBottom ?? 16,
+        width: 'max-content',
+        maxWidth: 'min(320px, calc(100vw - 32px))',
+        overflow: 'hidden'
+      }),
+    [menuBottom]
+  )
   const Trigger = compact ? CompactModeTrigger : ModeTrigger
   const mounted = !disabled && (open || anchor !== null)
   return (
@@ -394,18 +442,9 @@ function ModePopoverSelector<TMode extends string>({
           transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
           slotProps={{
             transition: {
-              onExited: () => setAnchor(null)
+              onExited: handleExited
             },
-            paper: {
-              sx: {
-                top: 'auto !important',
-                bottom: menuBottom ?? 16,
-                width: 'max-content',
-                maxWidth: 'calc(100vw - 32px)',
-                overflow: 'hidden',
-                borderRadius: '12px'
-              }
-            }
+            paper: { sx: paperSx }
           }}
         >
           <ModeMenu
@@ -413,10 +452,7 @@ function ModePopoverSelector<TMode extends string>({
             mode={selected.mode}
             menuLabel={menuLabel}
             itemTestIdPrefix={itemTestIdPrefix}
-            onSelect={(nextMode) => {
-              onSelectMode(nextMode)
-              close()
-            }}
+            onSelect={handleSelect}
           />
         </Popover>
       ) : null}
@@ -435,10 +471,14 @@ export const PermissionModeSelector = memo(function PermissionModeSelector({
   compact?: boolean
   onSelectMode: (mode: SessionPermissionMode) => void
 }): React.JSX.Element {
-  useUiLanguage()
+  const language = useUiLanguage()
+  const options = useMemo(() => {
+    void language
+    return permissionModeOptions()
+  }, [language])
   return (
     <ModePopoverSelector
-      options={permissionModeOptions()}
+      options={options}
       mode={mode}
       disabled={disabled}
       compact={compact}
@@ -462,10 +502,14 @@ export const WorkModeSelector = memo(function WorkModeSelector({
   compact?: boolean
   onSelectMode: (mode: WorkMode) => void
 }): React.JSX.Element {
-  useUiLanguage()
+  const language = useUiLanguage()
+  const options = useMemo(() => {
+    void language
+    return workModeOptions()
+  }, [language])
   return (
     <ModePopoverSelector
-      options={workModeOptions()}
+      options={options}
       mode={mode}
       disabled={disabled}
       compact={compact}
@@ -489,10 +533,14 @@ export const SessionModeSelector = memo(function SessionModeSelector({
   compact?: boolean
   onSelectMode: (mode: SessionMode) => void
 }): React.JSX.Element {
-  useUiLanguage()
+  const language = useUiLanguage()
+  const options = useMemo(() => {
+    void language
+    return sessionModeOptions()
+  }, [language])
   return (
     <ModePopoverSelector
-      options={sessionModeOptions()}
+      options={options}
       mode={mode}
       disabled={disabled}
       compact={compact}

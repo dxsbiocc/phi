@@ -229,8 +229,26 @@ const ComposerOverlayMenus = memo(function ComposerOverlayMenus({
   const renderedFileMenuState = activeFileMenuState ?? retainedFileMenuState
   const renderedInvocationMenuState = activeInvocationMenuState ?? retainedInvocationMenuState
 
+  const overlayRootRef = useRef<HTMLDivElement | null>(null)
+  const [maxHeightPx, setMaxHeightPx] = useState<number | null>(null)
+  const anyOverlayOpen =
+    Boolean(activeFileMenuState) || Boolean(activeInvocationMenuState) || addMenuOpen
+
+  useLayoutEffect(() => {
+    if (!anyOverlayOpen) return undefined
+    const measure = (): void => {
+      const rect = overlayRootRef.current?.getBoundingClientRect()
+      if (!rect || rect.top <= 0) return
+      setMaxHeightPx(Math.max(200, Math.floor(rect.top - 52)))
+    }
+    measure()
+    window.addEventListener('resize', measure, { passive: true })
+    return () => window.removeEventListener('resize', measure)
+  }, [anyOverlayOpen])
+
   return (
     <Box
+      ref={overlayRootRef}
       data-phi-composer-overlay="true"
       sx={{
         position: 'absolute',
@@ -242,65 +260,60 @@ const ComposerOverlayMenus = memo(function ComposerOverlayMenus({
         '& > *': { pointerEvents: 'auto' }
       }}
     >
-      <ScrollUnrollUpTransition
-        in={Boolean(activeFileMenuState)}
-        timeout={SCROLL_UNROLL_TIMEOUT}
-        mountOnEnter
-        unmountOnExit
-        onExited={() => setRetainedFileMenuState(null)}
-      >
-        <Box sx={{ width: '100%' }}>
-          {renderedFileMenuState ? (
-            <InputFileReferenceMenu
-              state={renderedFileMenuState}
-              highlightedIndex={fileHighlightedIndex}
-              onHighlight={onFileHighlight}
-              onSelect={onFileSelect}
-            />
-          ) : null}
-        </Box>
-      </ScrollUnrollUpTransition>
-      <ScrollUnrollUpTransition
-        in={Boolean(activeInvocationMenuState)}
-        timeout={SCROLL_UNROLL_TIMEOUT}
-        mountOnEnter
-        unmountOnExit
-        onExited={() => setRetainedInvocationMenuState(null)}
-      >
-        <Box sx={{ width: '100%' }}>
-          {renderedInvocationMenuState ? (
-            <InputInvocationReferenceMenu
-              state={renderedInvocationMenuState}
-              cwd={cwd}
-              highlightedIndex={invocationHighlightedIndex}
-              onHighlight={onInvocationHighlight}
-              onSelect={onInvocationSelect}
-              onTrustChanged={onTrustChanged}
-            />
-          ) : null}
-        </Box>
-      </ScrollUnrollUpTransition>
+      {renderedFileMenuState ? (
+        <ScrollUnrollUpTransition
+          in={Boolean(activeFileMenuState)}
+          timeout={SCROLL_UNROLL_TIMEOUT}
+          appear
+          onExited={() => setRetainedFileMenuState(null)}
+        >
+          <InputFileReferenceMenu
+            state={renderedFileMenuState}
+            maxHeightPx={maxHeightPx}
+            highlightedIndex={fileHighlightedIndex}
+            onHighlight={onFileHighlight}
+            onSelect={onFileSelect}
+          />
+        </ScrollUnrollUpTransition>
+      ) : null}
+      {renderedInvocationMenuState ? (
+        <ScrollUnrollUpTransition
+          in={Boolean(activeInvocationMenuState)}
+          timeout={SCROLL_UNROLL_TIMEOUT}
+          appear
+          onExited={() => setRetainedInvocationMenuState(null)}
+        >
+          <InputInvocationReferenceMenu
+            state={renderedInvocationMenuState}
+            cwd={cwd}
+            maxHeightPx={maxHeightPx}
+            highlightedIndex={invocationHighlightedIndex}
+            onHighlight={onInvocationHighlight}
+            onSelect={onInvocationSelect}
+            onTrustChanged={onTrustChanged}
+          />
+        </ScrollUnrollUpTransition>
+      ) : null}
       <ScrollUnrollUpTransition
         in={addMenuOpen}
         timeout={SCROLL_UNROLL_TIMEOUT}
         mountOnEnter
         unmountOnExit
       >
-        <Box sx={{ width: '100%' }}>
-          <InputAddPanel
-            panelId={addPanelId}
-            panelRef={addPanelRef}
-            skills={skills}
-            promptAgents={promptAgents}
-            resources={resources}
-            cwd={cwd}
-            onPickFiles={onPickFiles}
-            onTriggerFileMention={onTriggerFileMention}
-            onInsertReference={onInsertReference}
-            onTrustChanged={onTrustChanged}
-            onClose={onCloseAddMenu}
-          />
-        </Box>
+        <InputAddPanel
+          panelId={addPanelId}
+          panelRef={addPanelRef}
+          maxHeightPx={maxHeightPx}
+          skills={skills}
+          promptAgents={promptAgents}
+          resources={resources}
+          cwd={cwd}
+          onPickFiles={onPickFiles}
+          onTriggerFileMention={onTriggerFileMention}
+          onInsertReference={onInsertReference}
+          onTrustChanged={onTrustChanged}
+          onClose={onCloseAddMenu}
+        />
       </ScrollUnrollUpTransition>
     </Box>
   )

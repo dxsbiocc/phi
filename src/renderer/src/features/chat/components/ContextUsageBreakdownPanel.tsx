@@ -1,8 +1,17 @@
 import { chatCopy } from '../lib/chatCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { alpha, Box, Button, IconButton, Typography, useTheme, type Theme } from '@mui/material'
+import {
+  alpha,
+  Box,
+  Button,
+  IconButton,
+  Typography,
+  useTheme,
+  type SxProps,
+  type Theme
+} from '@mui/material'
 import { keyframes } from '@mui/system'
-import { useState, type KeyboardEvent } from 'react'
+import { memo, useCallback, useMemo, useState, type KeyboardEvent } from 'react'
 import type { ContextUsageSnapshot } from '../../../../../shared/contextUsageTypes'
 import { PhiIcons } from '../../../icons'
 import { MOTION_EASE_OUT, prefersReducedMotion } from '../../../lib/motionTokens'
@@ -23,33 +32,34 @@ const categoryBarRevealKeyframes = keyframes`
   }
 `
 
-function categoryRowSx(isActive: boolean) {
-  return (theme: Theme) => ({
-    boxSizing: 'border-box',
-    cursor: 'pointer',
-    width: '100%',
-    border: 0,
-    m: 0,
-    px: 1.25,
-    height: 36,
-    display: 'flex',
-    alignItems: 'center',
-    gap: 1,
-    minWidth: 0,
-    borderRadius: '11px',
-    color: 'inherit',
-    bgcolor: isActive ? alpha(theme.palette.text.primary, 0.07) : 'transparent',
-    textAlign: 'left',
-    fontFamily: 'inherit',
-    fontVariantNumeric: 'tabular-nums',
-    transition: 'background-color 160ms ease',
-    '&:focus-visible': {
-      outline: `2px solid ${alpha(theme.palette.text.primary, 0.35)}`,
-      outlineOffset: 1
-    },
-    '@media (prefers-reduced-motion: reduce)': { transition: 'none' }
-  })
-}
+const CATEGORY_ROW_SX: SxProps<Theme> = (theme) => ({
+  boxSizing: 'border-box',
+  cursor: 'pointer',
+  width: '100%',
+  border: 0,
+  m: 0,
+  px: 1.25,
+  height: 36,
+  display: 'flex',
+  alignItems: 'center',
+  gap: 1,
+  minWidth: 0,
+  borderRadius: '11px',
+  color: 'inherit',
+  bgcolor: 'transparent',
+  textAlign: 'left',
+  fontFamily: 'inherit',
+  fontVariantNumeric: 'tabular-nums',
+  transition: 'background-color 160ms ease',
+  '&[data-active]': {
+    bgcolor: alpha(theme.palette.text.primary, 0.07)
+  },
+  '&:focus-visible': {
+    outline: `2px solid ${alpha(theme.palette.text.primary, 0.35)}`,
+    outlineOffset: 1
+  },
+  '@media (prefers-reduced-motion: reduce)': { transition: 'none' }
+})
 
 function ContextCompactButton({
   compacting,
@@ -175,7 +185,7 @@ function ContextCategoryBar({
   )
 }
 
-function ContextCategoryRow({
+const ContextCategoryRow = memo(function ContextCategoryRow({
   category,
   index,
   barDenominator,
@@ -204,7 +214,7 @@ function ContextCategoryRow({
       }}
       onBlur={onBlur}
       onClick={() => onTogglePin(index)}
-      sx={categoryRowSx(isActive)}
+      sx={CATEGORY_ROW_SX}
     >
       <Box
         sx={{ width: 9, height: 9, flexShrink: 0, borderRadius: '3px', bgcolor: category.color }}
@@ -239,7 +249,7 @@ function ContextCategoryRow({
       </Typography>
     </Box>
   )
-}
+})
 
 interface ContextBreakdownHeaderProps {
   usage: ContextUsageSnapshot | null
@@ -421,11 +431,11 @@ function ContextBreakdownList(props: ContextBreakdownListProps): React.JSX.Eleme
         overflowY: 'auto',
         p: 0.625,
         mt: 0.625,
-        borderRadius: '16px',
-        bgcolor: isDark ? '#101012' : '#ffffff',
+        borderRadius: '15px',
+        bgcolor: isDark ? alpha('#000000', 0.22) : alpha('#ffffff', 0.44),
         boxShadow: isDark
-          ? `inset 0 0 0 1px ${alpha('#ffffff', 0.05)}`
-          : 'inset 0 0 0 1px rgba(0, 0, 0, 0.04)'
+          ? `inset 0 0 0 1px ${alpha('#ffffff', 0.07)}`
+          : 'inset 0 0 0 1px rgba(15, 23, 42, 0.06)'
       }}
     >
       {props.categories.length > 0 ? (
@@ -467,7 +477,7 @@ function ContextBreakdownList(props: ContextBreakdownListProps): React.JSX.Eleme
   )
 }
 
-interface ContextBreakdownMetrics {
+interface StaticContextBreakdownMetrics {
   presentation: ReturnType<typeof contextUsagePresentation>
   categories: ContextUsageCategoryItem[]
   barDenominator: number
@@ -475,16 +485,14 @@ interface ContextBreakdownMetrics {
   freePercent: number
   over: boolean
   largestId?: string
-  headline: string
-  caption: string | null
+  defaultCaption: string | null
   usageSummary: string
 }
 
-function deriveContextBreakdownMetrics(
+function deriveStaticContextBreakdownMetrics(
   usage: ContextUsageSnapshot | null,
-  loading: boolean,
-  activeIndex: number
-): ContextBreakdownMetrics {
+  loading: boolean
+): StaticContextBreakdownMetrics {
   const presentation = contextUsagePresentation(usage, loading)
   const categories = contextUsageCategories(usage)
   const barDenominator = usage ? Math.max(usage.contextWindow, usage.tokens) : 1
@@ -492,13 +500,9 @@ function deriveContextBreakdownMetrics(
   const freePercent = usage ? (freeTokens / usage.contextWindow) * 100 : 0
   const over = usage !== null && usage.tokens > usage.contextWindow
   const largestId = categories.find((category) => category.tokens > 0)?.id
-  const chosen = activeIndex >= 0 ? categories[activeIndex] : undefined
-  const headline = chosen?.label ?? chatCopy.contextUsage
-  const caption = chosen
-    ? `${formatTokens(chosen.tokens)} tokens`
-    : usage
-      ? `${formatTokens(usage.tokens)} / ${formatTokens(usage.contextWindow)} tokens`
-      : null
+  const defaultCaption = usage
+    ? `${formatTokens(usage.tokens)} / ${formatTokens(usage.contextWindow)} tokens`
+    : null
   const usageSummary = usage ? chatCopy.valueUsed(Math.round(usage.percent)) : presentation.label
   return {
     presentation,
@@ -508,8 +512,7 @@ function deriveContextBreakdownMetrics(
     freePercent,
     over,
     largestId,
-    headline,
-    caption,
+    defaultCaption,
     usageSummary
   }
 }
@@ -531,15 +534,25 @@ export function ContextUsageBreakdownPanel({
   onCompact,
   onClose
 }: ContextUsageBreakdownPanelProps): React.JSX.Element {
-  useUiLanguage()
-  const isDark = useTheme().palette.mode === 'dark'
+  const language = useUiLanguage()
   const reduceMotion = prefersReducedMotion()
   const [hover, setHover] = useState(-1)
   const [focused, setFocused] = useState(-1)
   const [pinned, setPinned] = useState(-1)
   const current = hover >= 0 ? hover : focused >= 0 ? focused : pinned
-  const metrics = deriveContextBreakdownMetrics(usage, loading, current)
+  const staticMetrics = useMemo(() => {
+    void language
+    return deriveStaticContextBreakdownMetrics(usage, loading)
+  }, [language, loading, usage])
+  const chosen = current >= 0 ? staticMetrics.categories[current] : undefined
+  const headline = chosen?.label ?? chatCopy.contextUsage
+  const caption = chosen ? `${formatTokens(chosen.tokens)} tokens` : staticMetrics.defaultCaption
   const timeSec = reduceMotion ? 0 : DETAIL_MOTION_MS / 1000
+  const handleBlur = useCallback((): void => setFocused(-1), [])
+  const handleTogglePin = useCallback(
+    (index: number): void => setPinned((prev) => (prev === index ? -1 : index)),
+    []
+  )
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key === 'Escape' && pinned >= 0) {
@@ -558,42 +571,39 @@ export function ContextUsageBreakdownPanel({
         width: 'min(340px, calc(100vw - 40px))',
         maxWidth: 'calc(100vw - 40px)',
         p: '6px',
-        borderRadius: '22px',
-        bgcolor: isDark ? '#19191b' : '#f5f5f6',
+        borderRadius: '20px',
+        bgcolor: 'transparent',
         color: 'text.primary',
-        boxShadow: isDark
-          ? '0 0 0 1px rgba(255, 255, 255, 0.08), 0 12px 32px -8px rgba(0, 0, 0, 0.55)'
-          : '0 0 0 1px rgba(0, 0, 0, 0.06), 0 2px 3px rgba(0, 0, 0, 0.04), 0 10px 24px -10px rgba(0, 0, 0, 0.18)',
         fontVariantNumeric: 'tabular-nums'
       }}
     >
       <ContextBreakdownHeader
         usage={usage}
-        categories={metrics.categories}
+        categories={staticMetrics.categories}
         activeIndex={current}
-        headline={metrics.headline}
-        caption={metrics.caption}
-        usageSummary={metrics.usageSummary}
+        headline={headline}
+        caption={caption}
+        usageSummary={staticMetrics.usageSummary}
         loading={loading}
-        over={metrics.over}
+        over={staticMetrics.over}
         onClose={onClose}
       />
       <ContextBreakdownList
         usage={usage}
-        categories={metrics.categories}
-        barDenominator={metrics.barDenominator}
-        largestId={metrics.largestId}
-        freeTokens={metrics.freeTokens}
-        freePercent={metrics.freePercent}
-        over={metrics.over}
+        categories={staticMetrics.categories}
+        barDenominator={staticMetrics.barDenominator}
+        largestId={staticMetrics.largestId}
+        freeTokens={staticMetrics.freeTokens}
+        freePercent={staticMetrics.freePercent}
+        over={staticMetrics.over}
         current={current}
         pinned={pinned}
         timeSec={timeSec}
-        fallbackDetail={metrics.presentation.detail}
+        fallbackDetail={staticMetrics.presentation.detail}
         onHover={setHover}
         onFocus={setFocused}
-        onBlur={() => setFocused(-1)}
-        onTogglePin={(index) => setPinned((prev) => (prev === index ? -1 : index))}
+        onBlur={handleBlur}
+        onTogglePin={handleTogglePin}
       />
       {onCompact && (
         <ContextCompactButton

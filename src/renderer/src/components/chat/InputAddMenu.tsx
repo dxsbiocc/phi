@@ -10,7 +10,16 @@ import {
   Tooltip,
   Typography
 } from '@mui/material'
-import { memo, useCallback, useMemo, type ReactNode, type Ref } from 'react'
+import {
+  forwardRef,
+  memo,
+  useCallback,
+  useMemo,
+  type CSSProperties,
+  type MutableRefObject,
+  type ReactNode,
+  type Ref
+} from 'react'
 import { ResourceIcon } from '../ResourceIcon'
 import { PhiIcons } from '../../icons'
 import { resourceCatalogCopy, resourceUi } from '../../lib/resourceUi'
@@ -24,42 +33,71 @@ import {
 import type { PromptAgentSummary, SkillSummary } from '../../types'
 import type { ChatResourceMention } from '../../lib/chatResourceMentions'
 import { PromptAgentStatus, RemoteAgentTrustControl } from '../../features/agent/AgentTrustPanel'
-import { COMPOSER_ICON_SIZE, compactComposerIconButtonSx } from './composerControlStyles'
+import {
+  COMPOSER_ICON_SIZE,
+  compactComposerIconButtonSx,
+  composerPopupPaperSx,
+  composerPopupRowSx,
+  resolveComposerPopupMaxHeight
+} from './composerControlStyles'
 
 const AddIcon = PhiIcons.action.add
 const InputFileIcon = PhiIcons.tool.read
+const ADD_MENU_ROW_SX = composerPopupRowSx({ gap: 0.5, minHeight: 34 })
+const EXTRA_RESOURCE_KINDS = ['wrapper', 'mcp', 'plugin'] as const
+
+function assignRef<T>(target: Ref<T> | undefined, value: T | null): void {
+  if (!target) return
+  if (typeof target === 'function') {
+    target(value)
+  } else {
+    ;(target as MutableRefObject<T | null>).current = value
+  }
+}
 
 function InputAddGroup({
   title,
+  grid = false,
   children
 }: {
   title: string
+  grid?: boolean
   children: ReactNode
 }): React.JSX.Element {
   useUiLanguage()
   return (
-    <Box
-      sx={{
-        '& + &': { mt: 1.25 }
-      }}
-    >
+    <Box sx={{ '& + &': { mt: 0.625 } }}>
       <Typography
-        variant="body2"
+        variant="caption"
         sx={{
           color: 'text.secondary',
           display: 'block',
-          fontSize: '0.95rem',
-          fontWeight: 800,
-          letterSpacing: 0,
+          fontSize: '0.75rem',
+          fontWeight: 700,
+          letterSpacing: '0.01em',
           lineHeight: 1.35,
-          px: 1.75,
-          pt: 1,
-          pb: 0.5
+          px: 1.25,
+          pt: 0.5,
+          pb: 0.375
         }}
       >
         {title}
       </Typography>
-      <Box sx={{ px: 0.75, pb: 0.75 }}>{children}</Box>
+      <Box
+        sx={
+          grid
+            ? {
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+                gap: 0.375,
+                px: 0.25,
+                pb: 0.25
+              }
+            : { px: 0.25, pb: 0.25 }
+        }
+      >
+        {children}
+      </Box>
     </Box>
   )
 }
@@ -68,11 +106,13 @@ function InputAddEmptyState({ children }: { children: ReactNode }): React.JSX.El
   useUiLanguage()
   return (
     <Typography
-      variant="body2"
+      variant="caption"
       color="text.secondary"
       sx={{
+        display: 'block',
         px: 1,
-        py: 0.75
+        py: 0.5,
+        fontSize: '0.78rem'
       }}
     >
       {children}
@@ -80,7 +120,7 @@ function InputAddEmptyState({ children }: { children: ReactNode }): React.JSX.El
   )
 }
 
-function InputAddMenuRow({
+const InputAddMenuRow = memo(function InputAddMenuRow({
   icon,
   primary,
   disabled = false,
@@ -93,7 +133,6 @@ function InputAddMenuRow({
   selected?: boolean
   onClick: () => void
 }): React.JSX.Element {
-  useUiLanguage()
   return (
     <ListItemButton
       dense
@@ -101,44 +140,24 @@ function InputAddMenuRow({
       disabled={disabled}
       selected={selected}
       onClick={onClick}
-      sx={{
-        borderRadius: 1.5,
-        gap: 0.5,
-        minHeight: 40,
-        px: 1,
-        py: 0.5,
-        '&.Mui-selected': {
-          bgcolor: 'action.hover',
-          '&:hover': { bgcolor: 'action.selected' }
-        }
-      }}
+      sx={ADD_MENU_ROW_SX}
     >
-      <ListItemIcon sx={{ color: 'primary.main', minWidth: 32 }}>{icon}</ListItemIcon>
+      <ListItemIcon sx={{ color: 'primary.main', minWidth: 28 }}>{icon}</ListItemIcon>
       <ListItemText
         primary={primary}
         slotProps={{
-          primary: { noWrap: true, sx: { fontSize: '0.9rem', fontWeight: 700 } }
+          primary: { noWrap: true, sx: { fontSize: '0.825rem', fontWeight: 600 } }
         }}
       />
     </ListItemButton>
   )
-}
+})
 
-export function InputAddPanel({
-  panelId,
-  panelRef,
-  skills,
-  promptAgents,
-  resources = [],
-  cwd,
-  onPickFiles,
-  onTriggerFileMention,
-  onInsertReference,
-  onTrustChanged,
-  onClose
-}: {
+export interface InputAddPanelProps {
   panelId: string
   panelRef: Ref<HTMLDivElement>
+  maxHeightPx?: number | null
+  style?: CSSProperties
   skills: SkillSummary[]
   promptAgents: PromptAgentSummary[]
   resources?: readonly ChatResourceMention[]
@@ -148,136 +167,183 @@ export function InputAddPanel({
   onInsertReference: (reference: string) => void
   onTrustChanged?: () => Promise<void>
   onClose: () => void
-}): ReactNode {
-  useUiLanguage()
-  const enabledSkills = useMemo(() => uniqueEnabledInputSkills(skills), [skills])
-  const insertReference = useCallback(
-    (reference: string): void => {
-      onClose()
-      onInsertReference(reference)
-    },
-    [onClose, onInsertReference]
-  )
-  const pickFiles = useCallback(async (): Promise<void> => {
-    onClose()
-    const paths = (await onPickFiles?.()) ?? []
-    const reference = formatInputFileReferences(paths, cwd)
-    if (reference) {
-      onInsertReference(reference)
-    }
-  }, [cwd, onClose, onInsertReference, onPickFiles])
-
-  return (
-    <Paper
-      ref={panelRef}
-      id={panelId}
-      variant="outlined"
-      role="menu"
-      aria-label={chatCopy.addContext}
-      sx={{
-        width: '100%',
-        mb: 1,
-        borderRadius: 2,
-        bgcolor: 'background.paper',
-        maxHeight: 'min(420px, calc(100vh - 220px))',
-        overflowY: 'auto',
-        p: 1
-      }}
-    >
-      <InputAddGroup title={chatCopy.add}>
-        <InputAddMenuRow
-          icon={<InputFileIcon fontSize="small" />}
-          primary={chatCopy.filesAndFolders}
-          selected
-          disabled={!onPickFiles && !onTriggerFileMention}
-          onClick={() => {
-            if (onPickFiles) {
-              void pickFiles()
-              return
-            }
-            onClose()
-            onTriggerFileMention?.()
-          }}
-        />
-      </InputAddGroup>
-
-      <InputAddGroup title={chatCopy.agent}>
-        {promptAgents.length > 0 ? (
-          promptAgents.map((agent) => (
-            <Box key={agent.id}>
-              <InputAddMenuRow
-                icon={<ResourceIcon icon={agent.icon} kind="agent" size={24} fallbackSize={18} />}
-                primary={agent.name}
-                disabled={agent.available === false}
-                onClick={() => insertReference(formatPromptAgentReference(agent))}
-              />
-              <Box sx={{ px: 1 }}>
-                <PromptAgentStatus agent={agent} />
-              </Box>
-              <RemoteAgentTrustControl
-                agent={agent}
-                cwd={cwd}
-                onChanged={async () => {
-                  await onTrustChanged?.()
-                  onClose()
-                }}
-              />
-            </Box>
-          ))
-        ) : (
-          <InputAddEmptyState>{chatCopy.noAgentsAvailableToSelect}</InputAddEmptyState>
-        )}
-      </InputAddGroup>
-
-      <InputAddGroup title={resourceUi.skills}>
-        {enabledSkills.length > 0 ? (
-          enabledSkills.map((skill) => (
-            <InputAddMenuRow
-              key={skill.id}
-              icon={<ResourceIcon icon={skill.icon} kind="skill" size={24} fallbackSize={18} />}
-              primary={skill.name}
-              onClick={() => insertReference(formatSkillPromptReference(skill))}
-            />
-          ))
-        ) : (
-          <InputAddEmptyState>{resourceCatalogCopy.noSkillReferences}</InputAddEmptyState>
-        )}
-      </InputAddGroup>
-      {(['wrapper', 'mcp', 'plugin'] as const).map((kind) => {
-        const candidates = resources.filter((resource) => resource.kind === kind)
-        if (!candidates.length) return null
-        return (
-          <InputAddGroup
-            key={kind}
-            title={
-              {
-                wrapper: resourceUi.wrappers,
-                mcp: resourceUi.connectors,
-                plugin: resourceUi.plugins
-              }[kind]
-            }
-          >
-            {candidates.map((resource) => (
-              <InputAddMenuRow
-                key={resource.id}
-                icon={
-                  <ResourceIcon
-                    icon={resource.icon}
-                    kind={resource.kind}
-                    size={24}
-                    fallbackSize={18}
-                  />
-                }
-                primary={resource.name}
-                onClick={() => insertReference(formatComposerResourceReference(resource))}
-              />
-            ))}
-          </InputAddGroup>
-        )
-      })}
-    </Paper>
-  )
 }
+
+export const InputAddPanel = memo(
+  forwardRef<HTMLDivElement, InputAddPanelProps>(function InputAddPanel(
+    {
+      panelId,
+      panelRef,
+      maxHeightPx,
+      style,
+      skills,
+      promptAgents,
+      resources = [],
+      cwd,
+      onPickFiles,
+      onTriggerFileMention,
+      onInsertReference,
+      onTrustChanged,
+      onClose
+    },
+    forwardedRef
+  ): React.JSX.Element {
+    useUiLanguage()
+    const enabledSkills = useMemo(() => uniqueEnabledInputSkills(skills), [skills])
+    const groupedResources = useMemo(() => {
+      const byKind: Record<(typeof EXTRA_RESOURCE_KINDS)[number], ChatResourceMention[]> = {
+        wrapper: [],
+        mcp: [],
+        plugin: []
+      }
+      for (const resource of resources) {
+        if (resource.kind === 'wrapper' || resource.kind === 'mcp' || resource.kind === 'plugin') {
+          byKind[resource.kind].push(resource)
+        }
+      }
+      return byKind
+    }, [resources])
+    const setMergedRef = useCallback(
+      (node: HTMLDivElement | null): void => {
+        assignRef(panelRef, node)
+        assignRef(forwardedRef, node)
+      },
+      [forwardedRef, panelRef]
+    )
+    const insertReference = useCallback(
+      (reference: string): void => {
+        onClose()
+        onInsertReference(reference)
+      },
+      [onClose, onInsertReference]
+    )
+    const pickFiles = useCallback(async (): Promise<void> => {
+      onClose()
+      const paths = (await onPickFiles?.()) ?? []
+      const reference = formatInputFileReferences(paths, cwd)
+      if (reference) {
+        onInsertReference(reference)
+      }
+    }, [cwd, onClose, onInsertReference, onPickFiles])
+
+    const paperSx = useMemo(
+      () =>
+        composerPopupPaperSx({
+          width: '100%',
+          mb: 1,
+          maxHeight: resolveComposerPopupMaxHeight(maxHeightPx),
+          overflowY: 'auto',
+          overscrollBehavior: 'contain',
+          p: 0.75
+        }),
+      [maxHeightPx]
+    )
+
+    return (
+      <Paper
+        ref={setMergedRef}
+        id={panelId}
+        variant="outlined"
+        role="menu"
+        aria-label={chatCopy.addContext}
+        style={style}
+        sx={paperSx}
+      >
+        <InputAddGroup title={chatCopy.add}>
+          <InputAddMenuRow
+            icon={<InputFileIcon sx={{ fontSize: 17 }} />}
+            primary={chatCopy.filesAndFolders}
+            disabled={!onPickFiles && !onTriggerFileMention}
+            onClick={() => {
+              if (onPickFiles) {
+                void pickFiles()
+                return
+              }
+              onClose()
+              onTriggerFileMention?.()
+            }}
+          />
+        </InputAddGroup>
+
+        <InputAddGroup title={chatCopy.agent} grid={promptAgents.length > 0}>
+          {promptAgents.length > 0 ? (
+            promptAgents.map((agent) => (
+              <Box key={agent.id} sx={{ minWidth: 0 }}>
+                <InputAddMenuRow
+                  icon={<ResourceIcon icon={agent.icon} kind="agent" size={20} fallbackSize={16} />}
+                  primary={agent.name}
+                  disabled={agent.available === false}
+                  onClick={() => insertReference(formatPromptAgentReference(agent))}
+                />
+                <Box sx={{ px: 1 }}>
+                  <PromptAgentStatus agent={agent} />
+                </Box>
+                <RemoteAgentTrustControl
+                  agent={agent}
+                  cwd={cwd}
+                  onChanged={async () => {
+                    await onTrustChanged?.()
+                    onClose()
+                  }}
+                />
+              </Box>
+            ))
+          ) : (
+            <InputAddEmptyState>{chatCopy.noAgentsAvailableToSelect}</InputAddEmptyState>
+          )}
+        </InputAddGroup>
+
+        <InputAddGroup title={resourceUi.skills} grid={enabledSkills.length > 0}>
+          {enabledSkills.length > 0 ? (
+            enabledSkills.map((skill) => (
+              <InputAddMenuRow
+                key={skill.id}
+                icon={<ResourceIcon icon={skill.icon} kind="skill" size={20} fallbackSize={16} />}
+                primary={skill.name}
+                onClick={() => insertReference(formatSkillPromptReference(skill))}
+              />
+            ))
+          ) : (
+            <InputAddEmptyState>{resourceCatalogCopy.noSkillReferences}</InputAddEmptyState>
+          )}
+        </InputAddGroup>
+        {EXTRA_RESOURCE_KINDS.map((kind) => {
+          const candidates = groupedResources[kind]
+          if (!candidates.length) return null
+          return (
+            <InputAddGroup
+              key={kind}
+              grid
+              title={
+                {
+                  wrapper: resourceUi.wrappers,
+                  mcp: resourceUi.connectors,
+                  plugin: resourceUi.plugins
+                }[kind]
+              }
+            >
+              {candidates.map((resource) => (
+                <InputAddMenuRow
+                  key={resource.id}
+                  icon={
+                    <ResourceIcon
+                      icon={resource.icon}
+                      kind={resource.kind}
+                      size={20}
+                      fallbackSize={16}
+                    />
+                  }
+                  primary={resource.name}
+                  onClick={() => insertReference(formatComposerResourceReference(resource))}
+                />
+              ))}
+            </InputAddGroup>
+          )
+        })}
+      </Paper>
+    )
+  })
+)
 
 export const InputAddControl = memo(function InputAddControl({
   open,

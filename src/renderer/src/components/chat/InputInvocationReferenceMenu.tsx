@@ -1,13 +1,30 @@
 import { chatCopy } from '../../features/chat/lib/chatCopy'
 import { useUiLanguage } from '../../lib/i18n'
 import { Box, ListItemButton, ListItemIcon, ListItemText, Paper, Typography } from '@mui/material'
-import { useEffect, useRef } from 'react'
+import {
+  forwardRef,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  type CSSProperties,
+  type MutableRefObject,
+  type Ref
+} from 'react'
 import type { ResourceIconRef } from '../../../../shared/resourceIconTypes'
 import type { InputInvocationReferenceKind } from '../../lib/inputReferences'
 import type { PromptAgentSummary } from '../../types'
 import { PromptAgentStatus, RemoteAgentTrustControl } from '../../features/agent/AgentTrustPanel'
 import { summarizeAgentDiagnostics } from '../../features/agent/lib/agentDiagnostics'
 import { ResourceIcon } from '../ResourceIcon'
+import {
+  composerPopupPaperSx,
+  composerPopupRowSx,
+  resolveComposerPopupMaxHeight
+} from './composerControlStyles'
+
+const INVOCATION_ROW_SX = composerPopupRowSx({ minHeight: 38, gap: 0.75 })
 
 export type InputInvocationReferenceCandidate = {
   id?: string
@@ -29,10 +46,21 @@ export type InputInvocationReferenceMenuState = {
 type InputInvocationReferenceMenuProps = {
   state: InputInvocationReferenceMenuState
   cwd?: string
+  maxHeightPx?: number | null
+  style?: CSSProperties
   highlightedIndex: number
   onHighlight: (index: number) => void
   onSelect: (candidate: InputInvocationReferenceCandidate) => void
   onTrustChanged?: () => Promise<void>
+}
+
+function assignRef<T>(target: Ref<T> | undefined, value: T | null): void {
+  if (!target) return
+  if (typeof target === 'function') {
+    target(value)
+  } else {
+    ;(target as MutableRefObject<T | null>).current = value
+  }
 }
 
 function menuTitle(state: InputInvocationReferenceMenuState): string {
@@ -53,7 +81,7 @@ function InvocationDiagnosticSummary({
   if (summary.length === 0) return null
   const tooltip = diagnostics?.join('\n')
   return (
-    <Box sx={{ pl: '44px', pr: 1.25, pb: 0.5 }}>
+    <Box sx={{ pl: '40px', pr: 1.25, pb: 0.5 }}>
       {summary.map((message) => (
         <Typography
           key={message}
@@ -71,8 +99,11 @@ function InvocationDiagnosticSummary({
   )
 }
 
-function InputInvocationReferenceRow({
+const NOOP_TRUST_CHANGED = (): void => undefined
+
+const InputInvocationReferenceRow = memo(function InputInvocationReferenceRow({
   candidate,
+  index,
   cwd,
   highlighted,
   onHighlight,
@@ -80,13 +111,13 @@ function InputInvocationReferenceRow({
   onTrustChanged
 }: {
   candidate: InputInvocationReferenceCandidate
+  index: number
   cwd?: string
   highlighted: boolean
-  onHighlight: () => void
-  onSelect: () => void
+  onHighlight: (index: number) => void
+  onSelect: (candidate: InputInvocationReferenceCandidate) => void
   onTrustChanged?: () => Promise<void>
 }): React.JSX.Element {
-  useUiLanguage()
   return (
     <Box>
       <ListItemButton
@@ -96,31 +127,21 @@ function InputInvocationReferenceRow({
         selected={highlighted}
         disabled={candidate.available === false}
         title={[candidate.description, ...(candidate.diagnostics ?? [])].filter(Boolean).join('\n')}
-        onMouseEnter={onHighlight}
+        onMouseEnter={() => onHighlight(index)}
         onMouseDown={(event) => event.preventDefault()}
-        onClick={candidate.available === false ? undefined : onSelect}
-        sx={{
-          borderRadius: 1.5,
-          minHeight: 42,
-          gap: 0.75,
-          px: 1,
-          py: 0.5,
-          '&.Mui-selected': {
-            bgcolor: 'action.hover',
-            '&:hover': { bgcolor: 'action.selected' }
-          }
-        }}
+        onClick={candidate.available === false ? undefined : () => onSelect(candidate)}
+        sx={INVOCATION_ROW_SX}
       >
-        <ListItemIcon sx={{ minWidth: 30, color: 'primary.main' }}>
-          <ResourceIcon icon={candidate.icon} kind={candidate.kind} size={24} fallbackSize={18} />
+        <ListItemIcon sx={{ minWidth: 28, color: 'primary.main' }}>
+          <ResourceIcon icon={candidate.icon} kind={candidate.kind} size={20} fallbackSize={16} />
         </ListItemIcon>
         <ListItemText
           primary={candidate.name}
           secondary={candidate.description || undefined}
           sx={{ minWidth: 0 }}
           slotProps={{
-            primary: { noWrap: true, sx: { fontSize: '0.9rem', fontWeight: 750 } },
-            secondary: { noWrap: true, sx: { fontSize: '0.78rem' } }
+            primary: { noWrap: true, sx: { fontSize: '0.825rem', fontWeight: 650 } },
+            secondary: { noWrap: true, sx: { fontSize: '0.74rem' } }
           }}
         />
         {candidate.kind === 'agent' && (
@@ -134,80 +155,97 @@ function InputInvocationReferenceRow({
         <RemoteAgentTrustControl
           agent={candidate.agent}
           cwd={cwd}
-          onChanged={onTrustChanged ?? (() => undefined)}
+          onChanged={onTrustChanged ?? NOOP_TRUST_CHANGED}
         />
       )}
     </Box>
   )
-}
+})
 
-export function InputInvocationReferenceMenu({
-  state,
-  cwd,
-  highlightedIndex,
-  onHighlight,
-  onSelect,
-  onTrustChanged
-}: InputInvocationReferenceMenuProps): React.JSX.Element {
-  useUiLanguage()
-  const menuRef = useRef<HTMLDivElement>(null)
+export const InputInvocationReferenceMenu = memo(
+  forwardRef<HTMLDivElement, InputInvocationReferenceMenuProps>(
+    function InputInvocationReferenceMenu(
+      { state, cwd, maxHeightPx, style, highlightedIndex, onHighlight, onSelect, onTrustChanged },
+      forwardedRef
+    ): React.JSX.Element {
+      useUiLanguage()
+      const menuRef = useRef<HTMLDivElement | null>(null)
+      const setMergedRef = useCallback(
+        (node: HTMLDivElement | null): void => {
+          menuRef.current = node
+          assignRef(forwardedRef, node)
+        },
+        [forwardedRef]
+      )
 
-  useEffect(() => {
-    menuRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
-  }, [highlightedIndex, state.candidates])
+      useEffect(() => {
+        menuRef.current
+          ?.querySelector('[aria-selected="true"]')
+          ?.scrollIntoView({ block: 'nearest' })
+      }, [highlightedIndex, state.candidates])
 
-  return (
-    <Paper
-      ref={menuRef}
-      variant="outlined"
-      role="listbox"
-      aria-label={chatCopy.referenceASkillOrAgent}
-      sx={{
-        width: '100%',
-        mb: 1,
-        borderRadius: 2,
-        bgcolor: 'background.paper',
-        maxHeight: 'min(300px, calc(100vh - 260px))',
-        overflowY: 'auto',
-        p: 0.75
-      }}
-    >
-      <Box sx={{ px: 1, pt: 0.5, pb: 0.75 }}>
-        <Typography
-          variant="body2"
-          color="text.secondary"
-          sx={{ fontSize: '0.8rem', fontWeight: 800, letterSpacing: 0 }}
+      const paperSx = useMemo(
+        () =>
+          composerPopupPaperSx({
+            width: '100%',
+            mb: 1,
+            maxHeight: resolveComposerPopupMaxHeight(maxHeightPx),
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            p: 0.75
+          }),
+        [maxHeightPx]
+      )
+
+      return (
+        <Paper
+          ref={setMergedRef}
+          variant="outlined"
+          role="listbox"
+          aria-label={chatCopy.referenceASkillOrAgent}
+          style={style}
+          sx={paperSx}
         >
-          {menuTitle(state)}
-        </Typography>
-      </Box>
-      {state.candidates.length === 0 ? (
-        <Typography
-          variant="body2"
-          color="text.secondary"
-          sx={{
-            px: 1.25,
-            py: 1,
-            minHeight: 38,
-            display: 'flex',
-            alignItems: 'center'
-          }}
-        >
-          {emptyText(state.kind)}
-        </Typography>
-      ) : (
-        state.candidates.map((candidate, index) => (
-          <InputInvocationReferenceRow
-            key={candidate.id ?? `${candidate.kind}-${candidate.name}`}
-            candidate={candidate}
-            cwd={cwd}
-            highlighted={index === highlightedIndex}
-            onHighlight={() => onHighlight(index)}
-            onSelect={() => onSelect(candidate)}
-            onTrustChanged={onTrustChanged}
-          />
-        ))
-      )}
-    </Paper>
+          <Box sx={{ px: 1, pt: 0.25, pb: 0.5 }}>
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.01em' }}
+            >
+              {menuTitle(state)}
+            </Typography>
+          </Box>
+          {state.candidates.length === 0 ? (
+            <Typography
+              variant="body2"
+              color="text.secondary"
+              sx={{
+                px: 1.25,
+                py: 0.75,
+                minHeight: 34,
+                fontSize: '0.82rem',
+                display: 'flex',
+                alignItems: 'center'
+              }}
+            >
+              {emptyText(state.kind)}
+            </Typography>
+          ) : (
+            state.candidates.map((candidate, index) => (
+              <InputInvocationReferenceRow
+                key={candidate.id ?? `${candidate.kind}-${candidate.name}`}
+                candidate={candidate}
+                index={index}
+                cwd={cwd}
+                highlighted={index === highlightedIndex}
+                onHighlight={onHighlight}
+                onSelect={onSelect}
+                onTrustChanged={onTrustChanged}
+              />
+            ))
+          )}
+        </Paper>
+      )
+    }
   )
-}
+)

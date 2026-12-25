@@ -5,6 +5,70 @@ export const COMPACT_COMPOSER_CONTROL_SIZE = 32
 export const REGULAR_COMPOSER_ACTION_SIZE = 40
 export const COMPOSER_ICON_SIZE = 18
 export const COMPOSER_STOP_MARK_SIZE = 14
+export const COMPOSER_POPUP_MAX_HEIGHT_PX = 332
+
+export function resolveComposerPopupMaxHeight(maxHeightPx?: number | null): string {
+  return typeof maxHeightPx === 'number' && maxHeightPx > 0
+    ? `${Math.min(COMPOSER_POPUP_MAX_HEIGHT_PX, maxHeightPx)}px`
+    : `min(${COMPOSER_POPUP_MAX_HEIGHT_PX}px, calc(100vh - 220px))`
+}
+
+export function composerPopupRowSx(
+  extra?: Record<string, unknown>
+): (theme: Theme) => Record<string, unknown> {
+  return (theme: Theme) => {
+    const dark = theme.palette.mode === 'dark'
+    return {
+      borderRadius: '10px',
+      px: 1,
+      py: 0.375,
+      '&:hover': {
+        bgcolor: dark
+          ? alpha(theme.palette.common.white, 0.08)
+          : alpha(theme.palette.common.black, 0.05)
+      },
+      '&.Mui-selected': {
+        bgcolor: alpha(theme.palette.primary.main, dark ? 0.16 : 0.1),
+        '&:hover': {
+          bgcolor: alpha(theme.palette.primary.main, dark ? 0.24 : 0.16)
+        }
+      },
+      ...extra
+    }
+  }
+}
+
+export function composerPopupGlassStyles(theme: Theme): Record<string, unknown> {
+  const dark = theme.palette.mode === 'dark'
+  return {
+    backgroundImage: 'none',
+    backgroundColor: alpha(theme.palette.background.paper, dark ? 0.56 : 0.74),
+    backdropFilter: 'blur(28px) saturate(175%)',
+    WebkitBackdropFilter: 'blur(28px) saturate(175%)',
+    border: '1px solid',
+    borderColor: dark
+      ? alpha(theme.palette.common.white, 0.15)
+      : alpha(theme.palette.common.black, 0.09),
+    boxShadow: dark
+      ? '0 20px 52px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.12)'
+      : '0 18px 44px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.72)'
+  }
+}
+
+export function composerPopupPaperSx(
+  extra?: Record<string, unknown> | ((theme: Theme) => Record<string, unknown>)
+): (theme: Theme) => Record<string, unknown> {
+  return (theme: Theme) => {
+    const resolvedExtra = typeof extra === 'function' ? extra(theme) : extra
+    return {
+      '&&': {
+        borderRadius: '16px',
+        ...composerPopupGlassStyles(theme),
+        ...resolvedExtra
+      }
+    }
+  }
+}
 
 export function composerFocusRingShadow(theme: Theme): string {
   const isDark = theme.palette.mode === 'dark'

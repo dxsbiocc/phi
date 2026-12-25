@@ -55,12 +55,20 @@ type SavedSurfaceStyles = {
   clipPath: string
 }
 
+function extractCornerRadius(style: CSSStyleDeclaration): string {
+  const raw = style.borderTopLeftRadius
+  if (!raw || raw === '0px') return '12px'
+  const token = raw.split(' ')[0]?.trim()
+  return token || '12px'
+}
+
 function resolveScrollSurface(node: HTMLElement): {
   surface: HTMLElement
   inner: HTMLElement | null
+  radius: string
 } {
   if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
-    return { surface: node, inner: null }
+    return { surface: node, inner: null, radius: '12px' }
   }
   const style = window.getComputedStyle(node)
   const hasOwnSurface =
@@ -74,25 +82,23 @@ function resolveScrollSurface(node: HTMLElement): {
     first instanceof HTMLElement && first.dataset.phiScrollInner === 'true' ? first : null
 
   if (hasOwnSurface) {
-    return { surface: node, inner: directInner }
+    return { surface: node, inner: directInner, radius: extractCornerRadius(style) }
   }
-  if (directInner && directInner.firstElementChild instanceof HTMLElement) {
-    return { surface: directInner.firstElementChild, inner: null }
+  const resolvedSurface =
+    directInner && directInner.firstElementChild instanceof HTMLElement
+      ? directInner.firstElementChild
+      : first instanceof HTMLElement
+        ? first
+        : node
+  const resolvedRadius =
+    resolvedSurface === node
+      ? extractCornerRadius(style)
+      : extractCornerRadius(window.getComputedStyle(resolvedSurface))
+  return {
+    surface: resolvedSurface,
+    inner: resolvedSurface === node ? directInner : null,
+    radius: resolvedRadius
   }
-  if (first instanceof HTMLElement) {
-    return { surface: first, inner: null }
-  }
-  return { surface: node, inner: directInner }
-}
-
-function readCornerRadius(surface: HTMLElement): string {
-  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
-    return '12px'
-  }
-  const raw = window.getComputedStyle(surface).borderTopLeftRadius
-  if (!raw || raw === '0px') return '12px'
-  const token = raw.split(' ')[0]?.trim()
-  return token || '12px'
 }
 
 function closedClip(isUp: boolean, pct: number, radius: string): string {
@@ -203,9 +209,8 @@ function createScrollUnrollTransition(
 
       if (prefersReducedMotion() || typeof node.animate !== 'function') return
 
-      const { surface, inner } = resolveScrollSurface(node)
+      const { surface, inner, radius } = resolveScrollSurface(node)
       surface.style.opacity = '1'
-      const radius = readCornerRadius(surface)
       const fullOpenClip = `inset(0% 0% 0% 0% round ${radius})`
       const shadowSafeClip = `inset(-28% -28% -28% -28% round ${radius})`
 
@@ -288,9 +293,8 @@ function createScrollUnrollTransition(
       cancelAll()
       if (!node) return
 
-      const { surface } = resolveScrollSurface(node)
+      const { surface, radius } = resolveScrollSurface(node)
       if (!prefersReducedMotion() && typeof surface.animate === 'function') {
-        const radius = readCornerRadius(surface)
         const shadowSafeClip = `inset(-24% -24% -24% -24% round ${radius})`
         const fullOpenClip = `inset(0% 0% 0% 0% round ${radius})`
 

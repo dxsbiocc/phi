@@ -1,10 +1,16 @@
 import { chatCopy } from '../lib/chatCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { MOTION_POPOVER_ENTER_MS, MOTION_POPOVER_EXIT_MS } from '../../../lib/motionTokens'
 import { IconButton, Popover, Tooltip } from '@mui/material'
 import { useId, useMemo, useState } from 'react'
 import type { ContextUsageSnapshot } from '../../../../../shared/contextUsageTypes'
-import { compactComposerIconButtonSx } from '../../../components/chat/composerControlStyles'
+import {
+  SCROLL_UNROLL_TIMEOUT,
+  ScrollUnrollUpTransition
+} from '../../../components/ScrollUnrollTransition'
+import {
+  compactComposerIconButtonSx,
+  composerPopupPaperSx
+} from '../../../components/chat/composerControlStyles'
 import { contextUsageCategories } from '../lib/contextUsageBreakdown'
 import { contextUsagePresentation } from '../lib/contextUsagePresentation'
 import { ContextMeterDial } from './ContextMeterDial'
@@ -21,14 +27,11 @@ const TRIGGER_BUTTON_SX = {
   '@media (prefers-reduced-motion: reduce)': { transition: 'none' }
 } as const
 
-const POPOVER_PAPER_SX = {
-  bgcolor: 'transparent',
-  backgroundImage: 'none',
-  boxShadow: 'none',
-  overflow: 'visible',
-  borderRadius: '22px',
-  mb: 1
-} as const
+const POPOVER_PAPER_SX = composerPopupPaperSx({
+  borderRadius: '20px',
+  mb: 1,
+  overflow: 'hidden'
+})
 
 interface ContextUsageIndicatorProps {
   usage: ContextUsageSnapshot | null
@@ -49,8 +52,18 @@ export function ContextUsageIndicator({
   const presentation = contextUsagePresentation(usage, loading)
   const categories = useMemo(() => contextUsageCategories(usage), [usage])
   const [anchorEl, setAnchorEl] = useState<HTMLButtonElement | null>(null)
+  const [open, setOpen] = useState(false)
   const detailId = useId()
-  const open = Boolean(anchorEl)
+  const mounted = open || anchorEl !== null
+  const close = (): void => setOpen(false)
+  const handleToggle = (event: React.MouseEvent<HTMLButtonElement>): void => {
+    if (open) {
+      setOpen(false)
+      return
+    }
+    setAnchorEl(event.currentTarget)
+    setOpen(true)
+  }
 
   return (
     <>
@@ -67,7 +80,7 @@ export function ContextUsageIndicator({
           aria-expanded={open}
           aria-controls={open ? detailId : undefined}
           data-phi-context-usage={presentation.progress === null ? 'unavailable' : 'available'}
-          onClick={(event) => setAnchorEl(event.currentTarget)}
+          onClick={handleToggle}
           sx={TRIGGER_BUTTON_SX}
         >
           <ContextMeterDial
@@ -80,31 +93,37 @@ export function ContextUsageIndicator({
           />
         </IconButton>
       </Tooltip>
-      <Popover
-        open={open}
-        anchorEl={anchorEl}
-        onClose={() => setAnchorEl(null)}
-        transitionDuration={{ enter: MOTION_POPOVER_ENTER_MS, exit: MOTION_POPOVER_EXIT_MS }}
-        anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
-        transformOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-        slotProps={{
-          paper: {
-            id: detailId,
-            role: 'dialog',
-            'aria-label': chatCopy.contextUsageDetails,
-            sx: POPOVER_PAPER_SX
-          }
-        }}
-      >
-        <ContextUsageBreakdownPanel
-          usage={usage}
-          loading={loading}
-          compacting={compacting}
-          compactDisabled={compactDisabled}
-          onCompact={onCompact}
-          onClose={() => setAnchorEl(null)}
-        />
-      </Popover>
+      {mounted ? (
+        <Popover
+          open={open && Boolean(anchorEl)}
+          anchorEl={anchorEl}
+          onClose={close}
+          slots={{ transition: ScrollUnrollUpTransition }}
+          transitionDuration={SCROLL_UNROLL_TIMEOUT}
+          anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
+          transformOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+          slotProps={{
+            transition: {
+              onExited: () => setAnchorEl(null)
+            },
+            paper: {
+              id: detailId,
+              role: 'dialog',
+              'aria-label': chatCopy.contextUsageDetails,
+              sx: POPOVER_PAPER_SX
+            }
+          }}
+        >
+          <ContextUsageBreakdownPanel
+            usage={usage}
+            loading={loading}
+            compacting={compacting}
+            compactDisabled={compactDisabled}
+            onCompact={onCompact}
+            onClose={close}
+          />
+        </Popover>
+      ) : null}
     </>
   )
 }

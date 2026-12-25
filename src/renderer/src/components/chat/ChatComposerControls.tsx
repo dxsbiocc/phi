@@ -16,7 +16,8 @@ import {
   Tooltip,
   Typography
 } from '@mui/material'
-import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { alpha, type SxProps, type Theme } from '@mui/material/styles'
+import { memo, useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { SparklesIcon } from '@hugeicons/core-free-icons'
 import { PhiIcons } from '../../icons'
@@ -26,17 +27,70 @@ import { ThinkingLevelSlider } from './ComposerThinkingSlider'
 import { resolveThinkingSelection, thinkingLevelAccent } from './composerThinkingLevel'
 import { SCROLL_UNROLL_TIMEOUT, ScrollUnrollUpTransition } from '../ScrollUnrollTransition'
 import { ProviderModelIcon } from './ProviderModelIcon'
-import { COMPOSER_ICON_SIZE, compactComposerIconButtonSx } from './composerControlStyles'
+import {
+  COMPOSER_ICON_SIZE,
+  COMPOSER_POPUP_MAX_HEIGHT_PX,
+  compactComposerIconButtonSx,
+  composerPopupPaperSx
+} from './composerControlStyles'
 
 const BoltIcon = PhiIcons.action.quick
 const ExpandIcon = PhiIcons.action.expand
 const EMPTY_GROUPED_MODELS: Array<[string, ModelOption[]]> = []
 
+const ACCORDION_SUMMARY_SX: SxProps<Theme> = (theme) => ({
+  minHeight: 34,
+  mx: 0.625,
+  px: 1,
+  borderRadius: '8px',
+  '&.Mui-expanded': { minHeight: 34, borderRadius: '8px' },
+  '&:hover': {
+    bgcolor:
+      theme.palette.mode === 'dark'
+        ? alpha(theme.palette.common.white, 0.07)
+        : alpha(theme.palette.common.black, 0.045)
+  },
+  '& .MuiAccordionSummary-content': { my: 0.5 },
+  '& .MuiAccordionSummary-content.Mui-expanded': { my: 0.5 }
+})
+
+const MODEL_ITEM_SX: SxProps<Theme> = (theme) => {
+  const dark = theme.palette.mode === 'dark'
+  return {
+    pl: 2,
+    pr: 1,
+    py: 0.4,
+    borderRadius: '8px',
+    '&:hover': {
+      bgcolor: dark
+        ? alpha(theme.palette.common.white, 0.08)
+        : alpha(theme.palette.common.black, 0.05)
+    },
+    '&.Mui-selected': {
+      bgcolor: alpha(theme.palette.primary.main, dark ? 0.18 : 0.11),
+      '&:hover': {
+        bgcolor: alpha(theme.palette.primary.main, dark ? 0.26 : 0.17)
+      }
+    }
+  }
+}
+
+const MODEL_SEARCH_FIELD_SX: SxProps<Theme> = (theme) => ({
+  '& .MuiOutlinedInput-root': {
+    borderRadius: '10px',
+    fontSize: '0.82rem',
+    bgcolor:
+      theme.palette.mode === 'dark'
+        ? alpha(theme.palette.common.white, 0.05)
+        : alpha(theme.palette.common.black, 0.03)
+  }
+})
+
 function modelMatchesQuery(option: ModelOption, query: string): boolean {
   return `${option.name} ${option.providerId} ${option.modelId}`.toLowerCase().includes(query)
 }
 
-function ProviderModelAccordion({
+const ProviderModelAccordion = memo(function ProviderModelAccordion({
   providerId,
   options,
   expanded,
@@ -65,26 +119,17 @@ function ProviderModelAccordion({
         bgcolor: 'transparent'
       }}
     >
-      <AccordionSummary
-        expandIcon={<ExpandIcon fontSize="small" />}
-        sx={{
-          minHeight: 36,
-          px: 1,
-          '&.Mui-expanded': { minHeight: 36 },
-          '& .MuiAccordionSummary-content': { my: 0.5 },
-          '& .MuiAccordionSummary-content.Mui-expanded': { my: 0.5 }
-        }}
-      >
-        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+      <AccordionSummary expandIcon={<ExpandIcon fontSize="small" />} sx={ACCORDION_SUMMARY_SX}>
+        <Typography variant="body2" sx={{ fontSize: '0.82rem', fontWeight: 650 }}>
           {providerId}
         </Typography>
       </AccordionSummary>
-      <AccordionDetails sx={{ p: 0 }}>
+      <AccordionDetails sx={{ p: 0, px: 0.625, pb: 0.375 }}>
         <List
           dense
           disablePadding
           sx={{
-            maxHeight: 180,
+            maxHeight: 168,
             overflowY: 'auto',
             overscrollBehavior: 'contain'
           }}
@@ -97,19 +142,22 @@ function ProviderModelAccordion({
                 selectedModel?.modelId === option.modelId
               }
               onClick={() => onChooseModel(option)}
-              sx={{ pl: 2.5, pr: 1 }}
+              sx={MODEL_ITEM_SX}
             >
-              <ListItemIcon sx={{ minWidth: 30 }}>
+              <ListItemIcon sx={{ minWidth: 28 }}>
                 <ProviderModelIcon providerId={option.providerId} />
               </ListItemIcon>
-              <ListItemText primary={option.name} />
+              <ListItemText
+                primary={option.name}
+                slotProps={{ primary: { noWrap: true, sx: { fontSize: '0.82rem' } } }}
+              />
             </ListItemButton>
           ))}
         </List>
       </AccordionDetails>
     </Accordion>
   )
-}
+})
 
 function ModelSelectorMenuList({
   models,
@@ -135,7 +183,7 @@ function ModelSelectorMenuList({
   }
   if (grouped.length === 0) {
     return (
-      <Typography variant="body2" color="text.secondary" sx={{ px: 1, py: 1 }}>
+      <Typography variant="body2" color="text.secondary" sx={{ px: 1.25, py: 1 }}>
         {chatCopy.noMatchingModels}
       </Typography>
     )
@@ -181,18 +229,30 @@ export function ModelSelectorControl({
   useUiLanguage()
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null)
   const [open, setOpen] = useState(false)
+  const [prevDisabled, setPrevDisabled] = useState(disabled)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const [query, setQuery] = useState('')
   const [expandedProviderId, setExpandedProviderId] = useState<string | null>(null)
+  if (disabled !== prevDisabled) {
+    setPrevDisabled(disabled)
+    if (disabled && (open || anchorEl !== null)) {
+      setOpen(false)
+      setAnchorEl(null)
+      setQuery('')
+      setExpandedProviderId(null)
+    }
+  }
   const [menuMaxHeight, setMenuMaxHeight] = useState<number | null>(null)
   const [menuBottom, setMenuBottom] = useState<number | null>(null)
   const popoverId = useId()
   const effectiveModel = selectedModel ?? pickDefaultModelOption(models)
-  const defaultProviderId = models.some(
-    (option) => option.providerId === effectiveModel?.providerId
+  const defaultProviderId = useMemo(
+    () =>
+      models.some((option) => option.providerId === effectiveModel?.providerId)
+        ? (effectiveModel?.providerId ?? null)
+        : (models[0]?.providerId ?? null),
+    [effectiveModel?.providerId, models]
   )
-    ? (effectiveModel?.providerId ?? null)
-    : (models[0]?.providerId ?? null)
 
   const popoverMounted = !disabled && (open || anchorEl !== null)
 
@@ -220,8 +280,10 @@ export function ModelSelectorControl({
     setQuery('')
     setExpandedProviderId(defaultProviderId)
     const anchorRect = event.currentTarget.getBoundingClientRect()
-    setMenuMaxHeight(Math.max(0, Math.floor(anchorRect.top - 16)))
-    setMenuBottom(Math.max(0, Math.floor(window.innerHeight - anchorRect.top)))
+    setMenuMaxHeight(
+      Math.min(COMPOSER_POPUP_MAX_HEIGHT_PX, Math.max(180, Math.floor(anchorRect.top - 52)))
+    )
+    setMenuBottom(Math.max(16, Math.floor(window.innerHeight - anchorRect.top) + 8))
     setAnchorEl(event.currentTarget)
     setOpen(true)
   }
@@ -236,15 +298,19 @@ export function ModelSelectorControl({
     )
   }
 
-  const handleClose = (): void => {
+  const handleClose = useCallback((): void => {
     setOpen(false)
-  }
+  }, [])
 
-  const handleExited = (): void => {
+  const handleExited = useCallback((): void => {
     setAnchorEl(null)
     setQuery('')
     setExpandedProviderId(null)
-  }
+  }, [])
+
+  const handleToggleProvider = useCallback((providerId: string, expanded: boolean): void => {
+    setExpandedProviderId(expanded ? providerId : null)
+  }, [])
   const noModelsConfigured = !effectiveModel
   const label = effectiveModel ? effectiveModel.name : chatCopy.noModelConfigured
   const effectiveThinkingLevels =
@@ -253,6 +319,31 @@ export function ModelSelectorControl({
       : (effectiveModel?.thinkingLevels ?? null)
   const showThinking =
     !noModelsConfigured && thinkingLevel !== undefined && onSelectThinkingLevel !== undefined
+  const handleChooseModel = useCallback(
+    (option: ModelOption): void => {
+      onSelectModel(option)
+      if (!showThinking) handleClose()
+    },
+    [handleClose, onSelectModel, showThinking]
+  )
+  const popoverPaperSx = useMemo(
+    () =>
+      composerPopupPaperSx({
+        width: 280,
+        top: 'auto !important',
+        bottom: menuBottom ?? 16,
+        ...(models.length > 0 || showThinking
+          ? {
+              maxHeight:
+                menuMaxHeight ?? `min(${COMPOSER_POPUP_MAX_HEIGHT_PX}px, calc(100vh - 52px))`
+            }
+          : {}),
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden'
+      }),
+    [menuBottom, menuMaxHeight, models.length, showThinking]
+  )
   const thinkingSelection = showThinking
     ? resolveThinkingSelection(thinkingLevel, effectiveThinkingLevels)
     : null
@@ -426,40 +517,11 @@ export function ModelSelectorControl({
               },
               onExited: handleExited
             },
-            paper: {
-              sx: showThinking
-                ? {
-                    width: 280,
-                    top: 'auto !important',
-                    bottom: menuBottom ?? 0,
-                    maxHeight: menuMaxHeight ?? undefined,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    overflow: 'hidden'
-                  }
-                : models.length === 0
-                  ? {
-                      width: 280,
-                      top: 'auto !important',
-                      bottom: menuBottom ?? 16,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      overflow: 'hidden'
-                    }
-                  : {
-                      width: 280,
-                      top: 'auto !important',
-                      bottom: menuBottom ?? 16,
-                      maxHeight: 'min(360px, calc(100vh - 32px))',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      overflow: 'hidden'
-                    }
-            }
+            paper: { sx: popoverPaperSx }
           }}
         >
           {models.length > 0 ? (
-            <Box sx={{ p: 1, pb: 0.5, flexShrink: 0 }}>
+            <Box sx={{ p: 0.875, pb: 0.5, flexShrink: 0 }}>
               <TextField
                 inputRef={searchInputRef}
                 fullWidth
@@ -467,13 +529,15 @@ export function ModelSelectorControl({
                 placeholder={chatCopy.searchModels}
                 value={query}
                 onChange={(event) => handleQueryChange(event.target.value)}
+                sx={MODEL_SEARCH_FIELD_SX}
               />
             </Box>
           ) : null}
           <Box
             sx={{
               overflowY: 'auto',
-              flex: showThinking || models.length === 0 ? '1 1 auto' : 1,
+              overscrollBehavior: 'contain',
+              flex: '1 1 auto',
               minHeight: 0
             }}
           >
@@ -482,13 +546,8 @@ export function ModelSelectorControl({
               grouped={grouped}
               selectedModel={effectiveModel}
               expandedProviderId={expandedProviderId}
-              onToggleProvider={(providerId, expanded) =>
-                setExpandedProviderId(expanded ? providerId : null)
-              }
-              onChooseModel={(option) => {
-                onSelectModel(option)
-                if (!showThinking) handleClose()
-              }}
+              onToggleProvider={handleToggleProvider}
+              onChooseModel={handleChooseModel}
             />
           </Box>
           {showThinking && onSelectThinkingLevel ? (

@@ -2921,3 +2921,58 @@ test('composer toolbar never wraps onto two lines and collapses labels to icon-o
   assert.equal(resolveAutoCompactComposerWidth(510, false, true), true)
   assert.equal(resolveAutoCompactComposerWidth(540, true, true), false)
 })
+
+test('all composer popups share translucent frosted-glass surface, full-width overlays, and 332px max height', async () => {
+  const { createAppTheme } = await import('../src/renderer/src/theme')
+  const { COMPOSER_POPUP_MAX_HEIGHT_PX, composerPopupPaperSx } =
+    await import('../src/renderer/src/components/chat/composerControlStyles')
+
+  assert.equal(COMPOSER_POPUP_MAX_HEIGHT_PX, 332)
+  const darkPaper = composerPopupPaperSx({ width: 300 })(createAppTheme('dark'))['&&'] as Record<
+    string,
+    unknown
+  >
+  const lightPaper = composerPopupPaperSx({ width: 300 })(createAppTheme('light'))['&&'] as Record<
+    string,
+    unknown
+  >
+  assert.match(String(darkPaper.backgroundColor), /0\.56\)$/)
+  assert.match(String(lightPaper.backgroundColor), /0\.74\)$/)
+  assert.equal(darkPaper.backdropFilter, 'blur(28px) saturate(175%)')
+  assert.equal(darkPaper.borderRadius, '16px')
+
+  const fullWidthOverlays = [
+    'src/renderer/src/components/chat/InputAddMenu.tsx',
+    'src/renderer/src/components/chat/InputFileReferenceMenu.tsx',
+    'src/renderer/src/components/chat/InputInvocationReferenceMenu.tsx'
+  ]
+  for (const file of fullWidthOverlays) {
+    const source = readFileSync(file, 'utf8')
+    assert.match(source, /width:\s*'100%'/, `${file} must align flush with composer width`)
+  }
+
+  const popupFiles = [
+    ...fullWidthOverlays,
+    'src/renderer/src/components/chat/ChatComposerControls.tsx',
+    'src/renderer/src/features/plan/components/SessionModeSelector.tsx',
+    'src/renderer/src/features/chat/components/ContextUsageIndicator.tsx'
+  ]
+  for (const file of popupFiles) {
+    const source = readFileSync(file, 'utf8')
+    assert.match(source, /composerPopupPaperSx/, `${file} must use composerPopupPaperSx`)
+    assert.doesNotMatch(source, /bgcolor:\s*'background\.paper'/)
+  }
+
+  const contextBreakdownSource = readFileSync(
+    'src/renderer/src/features/chat/components/ContextUsageBreakdownPanel.tsx',
+    'utf8'
+  )
+  assert.doesNotMatch(contextBreakdownSource, /#19191b|#101012|#f5f5f6/)
+
+  const homePopoverSource = readFileSync(
+    'src/renderer/src/features/home/components/HomeWeatherLocationPopover.tsx',
+    'utf8'
+  )
+  assert.match(homePopoverSource, /composerPopupGlassStyles/)
+  assert.doesNotMatch(homePopoverSource, /backdropFilter:/)
+})
