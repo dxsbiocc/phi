@@ -158,21 +158,16 @@ export function createNativeStreamIntegrityAdapter(
       integrity(scope.isActive() && !scope.signal?.aborted)
     }
     const envelopeBytesCache = new WeakMap<object, number>()
-    const push = (event: AssistantMessageEvent): void => {
-      // Native snapshots are already bounded upstream. Bound this extra queue too.
-      const queued = out.queue.filter(Boolean)
-      integrity(queued.length < 256)
-      const partialBytesCache = new Map<object, number>()
-      const measureEventBytes = (item: AssistantMessageEvent): number => {
-        if (
-          item &&
-          typeof item === 'object' &&
-          !Array.isArray(item) &&
-          typeof (item as { toJSON?: unknown }).toJSON !== 'function' &&
-          'partial' in item &&
-          item.partial &&
-          typeof item.partial === 'object'
-        ) {
+    const partialBytesCache = new WeakMap<object, number>()
+    const wholeEventBytesCache = new WeakMap<object, number>()
+    const measureEventBytes = (item: AssistantMessageEvent): number => {
+      if (
+        item &&
+        typeof item === 'object' &&
+        !Array.isArray(item) &&
+        typeof (item as { toJSON?: unknown }).toJSON !== 'function'
+      ) {
+        if ('partial' in item && item.partial && typeof item.partial === 'object') {
           let partialBytes = partialBytesCache.get(item.partial)
           if (partialBytes === undefined) {
             const partialJson = JSON.stringify(item.partial)
@@ -190,11 +185,34 @@ export function createNativeStreamIntegrityAdapter(
           }
           return restBytes + (restBytes > 2 ? 11 : 10) + partialBytes
         }
-        return Buffer.byteLength(JSON.stringify(item))
+        let wholeBytes = wholeEventBytesCache.get(item)
+        if (wholeBytes === undefined) {
+          wholeBytes = Buffer.byteLength(JSON.stringify(item))
+          wholeEventBytesCache.set(item, wholeBytes)
+        }
+        return wholeBytes
+      }
+      return Buffer.byteLength(JSON.stringify(item))
+    }
+    const push = (event: AssistantMessageEvent): void => {
+      // Invalidate only the incoming event and its `partial` reference so in-place
+      // mutated shared partials recompute once per push, while distinct `JSON.parse`d
+      // SSE partials remain cached in O(1) across the entire stream backlog.
+      if (event && typeof event === 'object') {
+        wholeEventBytesCache.delete(event)
+        if ('partial' in event && event.partial && typeof event.partial === 'object') {
+          partialBytesCache.delete(event.partial)
+        }
       }
       let bytes = measureEventBytes(event)
       integrity(bytes <= NATIVE_EVENT_BYTES)
-      for (const entry of queued) {
+      const queue = out.queue
+      let queuedCount = 0
+      for (let i = 0; i < queue.length; i += 1) {
+        const entry = queue[i]
+        if (!entry) continue
+        queuedCount += 1
+        integrity(queuedCount < 256)
         bytes += measureEventBytes(entry)
         integrity(bytes <= NATIVE_EVENT_BYTES)
       }

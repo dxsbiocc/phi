@@ -12,6 +12,7 @@ import {
   RECOVERY_CLAMP_THINKING_LOOP_OPTIONS,
   ThinkingLoopDetector,
   buildCompactedThinkingOnLoop,
+  coerceRecoveryReasoningForModel,
   contextHasThinkingRecoveryClampMarker,
   downgradeReasoningForRecovery,
   extractRawThinkingExcerpt,
@@ -20,9 +21,11 @@ import {
   getThinkingRecoveryMeta,
   isThinkingLoopInterruptedMessage,
   recordThinkingLoopInterruption,
-  recordThinkingRecoveryMeta
+  recordThinkingRecoveryMeta,
+  stripSyntheticRedactedThinkingFromMessages
 } from '../src/main/agent/engine/phi-extension/lib/thinking-loop-guard'
 import { projectNativeWireBody } from '../src/main/agent/engine/phi-extension/lib/rpc-native-wire'
+import { validateGatewayPayload } from '../src/main/agent/engine/in-process/model-gateway-request'
 import {
   MAX_THINKING_LOOP_CONSECUTIVE_CONTINUATIONS,
   classifyBeforeAgentStartPrompt,
@@ -1705,3 +1708,612 @@ test('renderer reconcileAssistantMessageContent prunes orphan streamed thinking 
   assert.equal(liveMessages[0]?.id, 'thinking-1-0')
   assert.equal(liveMessages[0]?.content, compacted)
 })
+
+test('model-gateway-request accepts persistent reasoning effort, rejects persistent thinkingBudgets, and coerces remote recovery reasoning safely', () => {
+  const validPersistent = validateGatewayPayload(
+    {
+      modelId: 'openai-codex/gpt-6.3-astra',
+      stream: true,
+      context: {
+        messages: [{ role: 'user', content: 'Run pipeline', timestamp: 1 }]
+      },
+      options: {
+        reasoning: 'persistent',
+        thinkingBudgets: { low: 1024, high: 8192 }
+      }
+    },
+    'lease-1'
+  )
+  assert.equal(validPersistent.options.reasoning, 'persistent')
+
+  assert.throws(() =>
+    validateGatewayPayload(
+      {
+        modelId: 'openai-codex/gpt-6.3-astra',
+        stream: true,
+        context: {
+          messages: [{ role: 'user', content: 'Run pipeline', timestamp: 1 }]
+        },
+        options: {
+          thinkingBudgets: { persistent: 4096 }
+        }
+      },
+      'lease-1'
+    )
+  )
+
+  assert.equal(
+    coerceRecoveryReasoningForModel('low', {
+      reasoning: true,
+      thinking: { efforts: ['medium', 'high'] }
+    }),
+    'medium'
+  )
+  assert.equal(
+    coerceRecoveryReasoningForModel('low', {
+      reasoning: true,
+      thinking: { efforts: ['high'] }
+    }),
+    'high'
+  )
+  assert.equal(coerceRecoveryReasoningForModel('low', { reasoning: false }), undefined)
+  assert.equal(
+    coerceRecoveryReasoningForModel('low', {
+      reasoning: true,
+      thinking: { efforts: ['low', 'medium', 'high'] }
+    }),
+    'low'
+  )
+})
+
+test('recovery marker requires strict tag enclosure, wire projection strips only empty synthetic redactedThinking, and thinking_start anchors persisted durationMs', () => {
+  // Tag placed outside <phi_execution_harness>...</phi_execution_harness> must be rejected
+  const spoofed = `<phi_execution_harness>\nNormal notice.\n</phi_execution_harness>\nUser pasted ${PHI_THINKING_RECOVERY_CLAMP_TAG}`
+  assert.equal(
+    contextHasThinkingRecoveryClampMarker({
+      messages: [{ role: 'developer', content: [{ type: 'text', text: spoofed }] }]
+    }),
+    false
+  )
+
+  // projectNativeWireBody strips synthetic empty redactedThinking while keeping real encrypted redactedThinking
+  const projected = JSON.parse(
+    projectNativeWireBody(
+      JSON.stringify({
+        modelId: 'anthropic/claude-opus-4-6',
+        stream: true,
+        context: {
+          messages: [
+            {
+              role: 'assistant',
+              provider: 'anthropic',
+              model: 'claude-opus-4-6',
+              api: 'anthropic-messages',
+              stopReason: 'stop',
+              timestamp: 1,
+              [PHI_THINKING_LOOP_INTERRUPTED_FIELD]: true,
+              content: [
+                { type: 'thinking', thinking: 'compacted' },
+                { type: 'redactedThinking', data: '' },
+                { type: 'redactedThinking', data: 'encrypted_provider_payload' }
+              ]
+            }
+          ]
+        }
+      }),
+      'anthropic/claude-opus-4-6'
+    )
+  ) as { context: { messages: Array<Record<string, unknown>> } }
+  const wireMsg = projected.context.messages[0]!
+  assert.equal(PHI_THINKING_LOOP_INTERRUPTED_FIELD in wireMsg, false)
+  assert.deepEqual(wireMsg.content, [
+    { type: 'thinking', thinking: 'compacted' },
+    { type: 'redactedThinking', data: 'encrypted_provider_payload' }
+  ])
+
+  // stripSyntheticRedactedThinkingFromMessages preserves unaffected message references
+  const cleanUser = { role: 'user', content: 'hi' }
+  const interruptedMsg = {
+    role: 'assistant',
+    content: [
+      { type: 'thinking', thinking: 'excerpt' },
+      { type: 'redactedThinking', data: '' }
+    ]
+  }
+  const list = [cleanUser, interruptedMsg]
+  assert.equal(stripSyntheticRedactedThinkingFromMessages(list), true)
+  assert.equal(list[0], cleanUser)
+  assert.notEqual(list[1], interruptedMsg)
+  assert.deepEqual((list[1] as { content: unknown }).content, [
+    { type: 'thinking', thinking: 'excerpt' }
+  ])
+
+  // session-event-persistence anchors thinkingBlockStartedAtMs on thinking_start (summary-at-end models)
+  const run = makeRun()
+  const appended: Array<Record<string, unknown>> = []
+  const deps = makeDeps(appended)
+  persistSessionEvent(
+    run,
+    {
+      type: 'message_update',
+      createdAt: '2026-12-25T01:00:00.000Z',
+      message: { role: 'assistant', content: [] },
+      assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 }
+    } as unknown as Parameters<typeof persistSessionEvent>[1],
+    deps
+  )
+  persistSessionEvent(
+    run,
+    {
+      type: 'message_update',
+      createdAt: '2026-12-25T01:00:42.000Z',
+      message: { role: 'assistant', content: [] },
+      assistantMessageEvent: {
+        type: 'thinking_delta',
+        contentIndex: 0,
+        delta: 'Delayed reasoning summary.'
+      }
+    } as unknown as Parameters<typeof persistSessionEvent>[1],
+    deps
+  )
+  persistSessionEvent(
+    run,
+    {
+      type: 'message_end',
+      createdAt: '2026-12-25T01:00:45.000Z',
+      message: {
+        role: 'assistant',
+        stopReason: 'stop',
+        content: [
+          { type: 'thinking', thinking: 'Delayed reasoning summary.' },
+          { type: 'text', text: 'Answer.' }
+        ]
+      }
+    } as unknown as Parameters<typeof persistSessionEvent>[1],
+    deps
+  )
+  const thinkingEvent = appended.find((item) => item.type === 'assistant_thinking_completed')
+  assert.equal(thinkingEvent?.durationMs, 45_000)
+})
+
+bunTest(
+  'createThinkingLoopGuardStreamFn protects image_end outputs, interrupts silent thinking_start hangs, and closes delta-only thinking streams',
+  async () => {
+    const { createThinkingLoopGuardStreamFn } = await import(
+      '../src/main/agent/engine/phi-extension/lib/thinking-loop-stream'
+    )
+    type GuardStreamFn = ReturnType<typeof createThinkingLoopGuardStreamFn>
+    const model = {
+      id: 'multimodal-reasoner',
+      provider: 'test',
+      api: 'openai-completions',
+      contextWindow: 128_000
+    } as Parameters<GuardStreamFn>[0]
+
+    // 1. image_end counts as actionable output and cancels the pure-thinking duration timer
+    const imageGuard = createThinkingLoopGuardStreamFn(
+      (_m, _ctx) => {
+        const events: Array<Record<string, unknown>> = []
+        const finalMsg = {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'Planning chart...' },
+            { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' }
+          ],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: {
+            input: 10,
+            output: 50,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 60,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+          },
+          stopReason: 'stop',
+          timestamp: Date.now()
+        }
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: 'thinking_start', contentIndex: 0, partial: finalMsg }
+            yield {
+              type: 'thinking_delta',
+              contentIndex: 0,
+              delta: 'Planning chart...',
+              partial: finalMsg
+            }
+            yield { type: 'thinking_end', contentIndex: 0, content: 'Planning chart...', partial: finalMsg }
+            yield {
+              type: 'image_end',
+              contentIndex: 1,
+              content: { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' },
+              partial: finalMsg
+            }
+            await new Promise((r) => setTimeout(r, 45))
+            // Trailing thinking after image_end must never wipe out the generated image
+            yield {
+              type: 'thinking_delta',
+              contentIndex: 2,
+              delta: 'X'.repeat(800),
+              partial: finalMsg
+            }
+            yield { type: 'done', reason: 'stop', message: finalMsg }
+            void events
+          },
+          async result() {
+            return finalMsg
+          }
+        } as unknown as ReturnType<GuardStreamFn>
+      },
+      { maxPureThinkingMs: 25, maxPureThinkingChars: 500 }
+    )
+    const imageResult = await imageGuard(model, { messages: [] } as Parameters<GuardStreamFn>[1]).result()
+    assert.equal(isThinkingLoopInterruptedMessage(imageResult), false)
+    assert.equal(imageResult.content.some((b) => b.type === 'image'), true)
+
+    // 2. Silent server-side reasoning (thinking_start with 0 thinking_delta events) arms duration timer and interrupts
+    const silentGuard = createThinkingLoopGuardStreamFn(
+      (_m, _ctx, opts) => {
+        const partial = {
+          role: 'assistant',
+          content: [{ type: 'thinking', thinking: '' }],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: {
+            input: 10,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 10,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+          },
+          stopReason: 'stop',
+          timestamp: Date.now()
+        }
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: 'thinking_start', contentIndex: 0, partial }
+            await new Promise<void>((resolve) => {
+              opts?.signal?.addEventListener('abort', () => resolve(), { once: true })
+            })
+          },
+          async result() {
+            return partial
+          }
+        } as unknown as ReturnType<GuardStreamFn>
+      },
+      { maxPureThinkingMs: 30 }
+    )
+    const silentResult = await silentGuard(model, { messages: [] } as Parameters<GuardStreamFn>[1]).result()
+    assert.equal(isThinkingLoopInterruptedMessage(silentResult), true)
+    assert.equal(
+      getThinkingLoopInterruption(silentResult)?.detection.reason,
+      'excessive_thinking_duration'
+    )
+
+    // 3. Delta-only thinking stream (no thinking_start) emits closing thinking_end on interruption
+    //    and preserves context-window-exhausted length stops untouched for OMP compaction
+    const observedEvents: string[] = []
+    const deltaOnlyGuard = createThinkingLoopGuardStreamFn(
+      () =>
+        ({
+          async *[Symbol.asyncIterator]() {
+            const partial = {
+              role: 'assistant',
+              content: [{ type: 'thinking', thinking: '' }],
+              api: model.api,
+              provider: model.provider,
+              model: model.id,
+              usage: {
+                input: 10,
+                output: 100,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 110,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+              },
+              stopReason: 'stop',
+              timestamp: Date.now()
+            }
+            yield { type: 'thinking_delta', contentIndex: 0, delta: 'A'.repeat(200), partial }
+            yield { type: 'thinking_delta', contentIndex: 0, delta: 'B'.repeat(400), partial }
+          },
+          async result() {
+            return undefined
+          }
+        }) as unknown as ReturnType<GuardStreamFn>,
+      { maxPureThinkingChars: 500 }
+    )
+    const deltaStream = deltaOnlyGuard(model, { messages: [] } as Parameters<GuardStreamFn>[1])
+    for await (const ev of deltaStream) {
+      observedEvents.push(ev.type)
+    }
+    assert.deepEqual(observedEvents, ['thinking_delta', 'thinking_end', 'done'])
+
+    // Context-window-exhausted length stop (occupied >= 80% of contextWindow) stays stopReason='length'
+    const windowFullGuard = createThinkingLoopGuardStreamFn(() => {
+      const fullMsg = {
+        role: 'assistant',
+        content: [{ type: 'thinking', thinking: 'Out of window...' }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 110_000,
+          output: 8_000,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 118_000,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+        },
+        stopReason: 'length',
+        timestamp: Date.now()
+      }
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield { type: 'done', reason: 'length', message: fullMsg }
+        },
+        async result() {
+          return fullMsg
+        }
+      } as unknown as ReturnType<GuardStreamFn>
+    })
+    const fullResult = await windowFullGuard(
+      model,
+      { messages: [] } as Parameters<GuardStreamFn>[1]
+    ).result()
+    assert.equal(fullResult.stopReason, 'length')
+    assert.equal(isThinkingLoopInterruptedMessage(fullResult), false)
+  }
+)
+
+bunTest(
+  'real createAgentSession + configureSessionModelStreams + createExecutionHarnessExtension executes 1-2-stop without OMP empty-stop or length-stop hijack',
+  async () => {
+    const { createAgentSession, DefaultResourceLoader, SettingsManager, makeSessionManager } =
+      await import('../src/main/agent/engine/in-process/session-factory')
+    const { createReadOnlyAuthStorage } = await import('../src/kernel/model-access/auth-storage')
+    const { MemoryAuthCredentialStore } = await import(
+      '../src/kernel/model-access/memory-credential-store'
+    )
+    const { ModelRegistry } = await import('../src/kernel/omp/model-access')
+    const { configureSessionModelStreams } = await import(
+      '../src/main/agent/engine/in-process/session-stream-setup'
+    )
+
+    const tempDir = mkdtempSync(join(tmpdir(), 'phi-real-agentsession-12stop-'))
+    try {
+      const settings = SettingsManager.inMemory()
+      const store = new MemoryAuthCredentialStore()
+      store.replaceSnapshot([
+        {
+          id: 1,
+          provider: 'local-mlx',
+          credential: { type: 'api_key', key: 'test-key' },
+          identityKey: null
+        }
+      ])
+      const { authStorage } = createReadOnlyAuthStorage(store, { sourceLabel: 'test' })
+      const reg = new ModelRegistry(authStorage, undefined, {
+        ignoreLocalModelConfig: true,
+        settings
+      })
+      reg.registerProvider('local-mlx', {
+        baseUrl: 'http://127.0.0.1:19999/v1',
+        api: 'openai-completions',
+        apiKey: 'test-key',
+        models: [
+          {
+            id: 'Qwen4-35B-A3B-MLX',
+            name: 'Qwen4 35B A3B MLX',
+            reasoning: true,
+            input: ['text'],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 128_000,
+            maxTokens: 8_192
+          }
+        ]
+      })
+      const model = reg.find('local-mlx', 'Qwen4-35B-A3B-MLX')!
+      const loader = new DefaultResourceLoader({
+        cwd: tempDir,
+        agentDir: tempDir,
+        settingsManager: settings,
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        noContextFiles: true,
+        extensionFactories: [createExecutionHarnessExtension()]
+      })
+      await loader.reload()
+
+      const sessionManager = await makeSessionManager({ kind: 'memory' }, tempDir, tempDir)
+      const { session } = await createAgentSession({
+        cwd: tempDir,
+        agentDir: tempDir,
+        settings,
+        authStorage,
+        modelRegistry: reg,
+        model,
+        thinkingLevel: 'high',
+        sessionManager,
+        resourceLoader: loader,
+        enableMCP: false,
+        enableLsp: false,
+        toolNames: []
+      })
+
+      const runPromptUntilAgentEnd = async (promptText: string): Promise<void> => {
+        const settled = new Promise<void>((resolveDone) => {
+          const unsub = session.subscribe((ev) => {
+            if (ev.type === 'agent_end') {
+              unsub()
+              resolveDone()
+            }
+          })
+        })
+        await session.prompt(promptText)
+        await settled
+      }
+
+      try {
+        type SessionStreamFn = typeof session.agent.streamFn
+        const messagePlainText = (entry: unknown): string => {
+          if (!entry || typeof entry !== 'object') return ''
+          const content = (entry as { content?: unknown }).content
+          if (typeof content === 'string') return content
+          if (!Array.isArray(content)) return ''
+          return content
+            .map((part) =>
+              part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
+                ? (part as { text: string }).text
+                : ''
+            )
+            .join('\n')
+        }
+        // Scenario 1: Mid-stream runaway pure thinking hits default 60,000-char cap (and 6,000-char recovery clamp on Turn 3)
+        let callCount = 0
+        const reasonings: Array<unknown> = []
+        const tailTexts: string[] = []
+        const leakedEmptyRedacted: boolean[] = []
+
+        session.agent.streamFn = ((m, ctx, opts) => {
+          callCount += 1
+          reasonings.push((opts as Record<string, unknown> | undefined)?.reasoning)
+          leakedEmptyRedacted.push(
+            ctx.messages.some(
+              (msg) =>
+                msg.role === 'assistant' &&
+                Array.isArray(msg.content) &&
+                msg.content.some((b) => b.type === 'redactedThinking' && b.data === '')
+            )
+          )
+          tailTexts.push(messagePlainText(ctx.messages.at(-1)))
+          const partial = {
+            role: 'assistant' as const,
+            content: [{ type: 'thinking' as const, thinking: '' }],
+            api: m.api,
+            provider: m.provider,
+            model: m.id,
+            usage: {
+              input: 100,
+              output: 500,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 600,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+            },
+            stopReason: 'stop' as const,
+            timestamp: Date.now()
+          }
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield { type: 'thinking_start', contentIndex: 0, partial }
+              for (let i = 0; i < 1_400; i += 1) {
+                yield {
+                  type: 'thinking_delta',
+                  contentIndex: 0,
+                  delta: `Step ${i}: deliberating unique genomic allele ${i * 97}...\n`,
+                  partial
+                }
+              }
+            },
+            async result() {
+              return partial
+            }
+          } as unknown as ReturnType<SessionStreamFn>
+        }) as SessionStreamFn
+        configureSessionModelStreams({ session, agentDir: tempDir })
+
+        await runPromptUntilAgentEnd('Run cis-mQTL analysis')
+        assert.equal(callCount, 3, 'must run exact 1 -> 2 -> stop (3 total calls, never 4 OMP empty-stop retries)')
+        assert.deepEqual(reasonings, ['high', 'high', 'low'])
+        assert.equal(session.thinkingLevel, 'high', 'session thinkingLevel must remain high')
+        assert.deepEqual(leakedEmptyRedacted, [false, false, false])
+        assert.ok(tailTexts[1]?.includes('<phi_execution_harness>'))
+        assert.ok(!tailTexts[1]?.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
+        assert.ok(tailTexts[2]?.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
+
+        // Scenario 2: Subsequent user prompt on the SAME session hits pure-thinking stopReason='length' (max_tokens)
+        callCount = 0
+        reasonings.length = 0
+        tailTexts.length = 0
+        leakedEmptyRedacted.length = 0
+
+        session.agent.streamFn = ((m, ctx, opts) => {
+          const turn = ++callCount
+          reasonings.push((opts as Record<string, unknown> | undefined)?.reasoning)
+          leakedEmptyRedacted.push(
+            ctx.messages.some(
+              (msg) =>
+                msg.role === 'assistant' &&
+                Array.isArray(msg.content) &&
+                msg.content.some((b) => b.type === 'redactedThinking' && b.data === '')
+            )
+          )
+          tailTexts.push(messagePlainText(ctx.messages.at(-1)))
+          const msg = {
+            role: 'assistant' as const,
+            content: [
+              {
+                type: 'thinking' as const,
+                thinking: `Attempt ${turn}: debating install.packages vs env_request`
+              }
+            ],
+            api: m.api,
+            provider: m.provider,
+            model: m.id,
+            usage: {
+              input: 100,
+              output: 4_096,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 4_196,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+            },
+            stopReason: 'length' as const,
+            timestamp: Date.now()
+          }
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield { type: 'thinking_start', contentIndex: 0, partial: msg }
+              yield {
+                type: 'thinking_delta',
+                contentIndex: 0,
+                delta: `Attempt ${turn}: debating install.packages vs env_request`,
+                partial: msg
+              }
+              yield {
+                type: 'thinking_end',
+                contentIndex: 0,
+                content: `Attempt ${turn}: debating install.packages vs env_request`,
+                partial: msg
+              }
+              yield { type: 'done', reason: 'length', message: msg }
+            },
+            async result() {
+              return msg
+            }
+          } as unknown as ReturnType<SessionStreamFn>
+        }) as SessionStreamFn
+        configureSessionModelStreams({ session, agentDir: tempDir })
+
+        await runPromptUntilAgentEnd('Run SPT5 log2FC calculation')
+        assert.equal(callCount, 3, 'pure-thinking length stop must also follow 1 -> 2 -> stop without OMP incomplete-retry hijack')
+        assert.deepEqual(reasonings, ['high', 'high', 'low'])
+        assert.equal(session.thinkingLevel, 'high')
+        assert.deepEqual(leakedEmptyRedacted, [false, false, false])
+        assert.ok(tailTexts[1]?.includes('exhausted the model output length limit'))
+        assert.ok(tailTexts[1]?.includes('Attempt 1: debating install.packages vs env_request'))
+        assert.ok(tailTexts[2]?.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
+      } finally {
+        await session.dispose()
+      }
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true })
+    }
+  }
+)

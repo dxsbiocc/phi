@@ -14,8 +14,10 @@ import type {
 import {
   extractRawThinkingExcerpt,
   extractThinkingLoopExcerpt,
+  getThinkingLoopInterruption,
   getThinkingRecoveryMeta,
-  isThinkingLoopInterruptedMessage
+  isThinkingLoopInterruptedMessage,
+  stripSyntheticRedactedThinkingFromMessages
 } from '../lib/thinking-loop-guard'
 import {
   CapabilityOrientationGate,
@@ -150,6 +152,7 @@ function extractMessageText(message: unknown): {
   hasToolCalls: boolean
   hasNonTextOutput: boolean
   thinkingLoopInterrupted: boolean
+  thinkingLoopHitMaxTokens: boolean
   recoveryClampApplied: boolean
   thinkingLoopExcerpt?: string
 } {
@@ -159,6 +162,7 @@ function extractMessageText(message: unknown): {
       hasToolCalls: false,
       hasNonTextOutput: false,
       thinkingLoopInterrupted: false,
+      thinkingLoopHitMaxTokens: false,
       recoveryClampApplied: false
     }
   }
@@ -169,6 +173,7 @@ function extractMessageText(message: unknown): {
       hasToolCalls: false,
       hasNonTextOutput: false,
       thinkingLoopInterrupted: false,
+      thinkingLoopHitMaxTokens: false,
       recoveryClampApplied: false
     }
   }
@@ -197,12 +202,18 @@ function extractMessageText(message: unknown): {
     : isPureThinkingLength
       ? extractRawThinkingExcerpt(message)
       : undefined
+  const interruptionReason = getThinkingLoopInterruption(message)?.detection.reason
+  const thinkingLoopHitMaxTokens =
+    isPureThinkingLength ||
+    interruptionReason === 'pure_thinking_max_tokens' ||
+    Boolean(thinkingLoopExcerpt?.includes('(output token limit reached during reasoning)'))
   return {
     text,
     stopReason,
     hasToolCalls,
     hasNonTextOutput,
     thinkingLoopInterrupted,
+    thinkingLoopHitMaxTokens,
     recoveryClampApplied,
     ...(thinkingLoopExcerpt ? { thinkingLoopExcerpt } : {})
   }
@@ -826,6 +837,7 @@ class HarnessTracker {
       hasToolCalls: extracted.hasToolCalls,
       hasNonTextOutput: extracted.hasNonTextOutput,
       thinkingLoopInterrupted: extracted.thinkingLoopInterrupted,
+      thinkingLoopHitMaxTokens: extracted.thinkingLoopHitMaxTokens,
       recoveryClampApplied: extracted.recoveryClampApplied,
       ...(extracted.thinkingLoopExcerpt
         ? { thinkingLoopExcerpt: extracted.thinkingLoopExcerpt }
@@ -891,6 +903,12 @@ export function createExecutionHarnessExtension(
       }
     }
 
+    pi.on('context', (event, ctx) => {
+      if (!isMainAgentContext(ctx)) return undefined
+      const messages = (event as { messages?: unknown[] } | undefined)?.messages
+      if (!Array.isArray(messages)) return undefined
+      return stripSyntheticRedactedThinkingFromMessages(messages) ? { messages: event.messages } : undefined
+    })
     pi.on('before_agent_start', (event, ctx) => {
       if (!isMainAgentContext(ctx)) return undefined
       const payload = event as { prompt?: unknown; systemPrompt?: unknown } | undefined

@@ -18,6 +18,10 @@ import { getContext, modelBySelector } from './runtime-context'
 import { isModelEnabled, readModelAvailability } from '../../model-availability'
 import { resolveCustomModelSampling } from '../../custom-providers'
 import { mergeCustomModelSamplingOptions } from '../../../../shared/customProviderTypes'
+import {
+  coerceRecoveryReasoningForModel,
+  contextHasThinkingRecoveryClampMarker
+} from '../phi-extension/lib/thinking-loop-guard'
 import { GatewayInputError, readGatewayJson, validateGatewayPayload } from './model-gateway-request'
 import {
   boundedGatewayStream,
@@ -575,15 +579,27 @@ export class ModelGatewayManager {
         model.id,
         state.context.agentDir
       )
-      const effectivePayload = savedSampling
-        ? {
-            ...payload,
-            options: mergeCustomModelSamplingOptions(
-              savedSampling,
-              payload.options as Record<string, unknown>
-            )
-          }
-        : payload
+      let mergedOptions = savedSampling
+        ? mergeCustomModelSamplingOptions(savedSampling, payload.options as Record<string, unknown>)
+        : (payload.options as Record<string, unknown>)
+      if (
+        mergedOptions &&
+        typeof mergedOptions.reasoning === 'string' &&
+        contextHasThinkingRecoveryClampMarker(payload.context)
+      ) {
+        const coercedReasoning = coerceRecoveryReasoningForModel(mergedOptions.reasoning, model)
+        if (coercedReasoning !== mergedOptions.reasoning) {
+          const { reasoning: _dropped, ...restOptions } = mergedOptions
+          mergedOptions =
+            coercedReasoning !== undefined
+              ? { ...restOptions, reasoning: coercedReasoning }
+              : restOptions
+        }
+      }
+      const effectivePayload =
+        mergedOptions !== (payload.options as unknown)
+          ? { ...payload, options: mergedOptions }
+          : payload
       const scope: RequestScope = {
         model,
         controller,

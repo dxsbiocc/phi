@@ -4,6 +4,7 @@ export type ThinkingLoopReason =
   | 'repetitive_loop'
   | 'excessive_thinking'
   | 'excessive_thinking_duration'
+  | 'pure_thinking_max_tokens'
 
 export interface ThinkingLoopDetection {
   readonly reason: ThinkingLoopReason
@@ -180,9 +181,47 @@ export function downgradeReasoningForRecovery(
   }
 }
 
+/**
+ * Coerces a recovery-turn `reasoning` option to a level actually supported by an
+ * authoritative `model` (used by Desktop ModelGatewayManager when a remote SSH proxy
+ * downgraded to `'low'` without knowing custom/restricted desktop `thinking.efforts`).
+ * Returns `undefined` when `model.reasoning === false` or `efforts` is empty.
+ */
+export function coerceRecoveryReasoningForModel(
+  reasoning: unknown,
+  model: unknown
+): string | undefined {
+  if (typeof reasoning !== 'string') return undefined
+  const supportedEfforts = resolveModelSupportedEfforts(model)
+  if (supportedEfforts === undefined) return reasoning
+  if (supportedEfforts.length === 0) return undefined
+  const normalized = reasoning.trim().toLowerCase()
+  if (supportedEfforts.includes(normalized)) return reasoning
+  for (let i = 0; i < EFFORT_LADDER.length; i += 1) {
+    const candidate = EFFORT_LADDER[i]
+    if (supportedEfforts.includes(candidate)) return candidate
+  }
+  return supportedEfforts[0]
+}
+
+const HARNESS_OPEN_TAG = '<phi_execution_harness>'
+const HARNESS_CLOSE_TAG = '</phi_execution_harness>'
+
 function textHasRecoveryClampMarker(text: string): boolean {
-  const tagIdx = text.indexOf(PHI_THINKING_RECOVERY_CLAMP_TAG)
-  return tagIdx !== -1 && text.includes('<phi_execution_harness>')
+  if (!text.includes(PHI_THINKING_RECOVERY_CLAMP_TAG)) return false
+  let searchFrom = 0
+  while (searchFrom < text.length) {
+    const openIdx = text.indexOf(HARNESS_OPEN_TAG, searchFrom)
+    if (openIdx === -1) return false
+    const bodyStart = openIdx + HARNESS_OPEN_TAG.length
+    const closeIdx = text.indexOf(HARNESS_CLOSE_TAG, bodyStart)
+    const bodyEnd = closeIdx === -1 ? text.length : closeIdx
+    const tagIdx = text.indexOf(PHI_THINKING_RECOVERY_CLAMP_TAG, bodyStart)
+    if (tagIdx !== -1 && tagIdx < bodyEnd) return true
+    if (closeIdx === -1) return false
+    searchFrom = closeIdx + HARNESS_CLOSE_TAG.length
+  }
+  return false
 }
 
 function contentHasRecoveryClampMarker(content: unknown): boolean {
@@ -305,16 +344,60 @@ export function sliceHeadUtf16Safe(text: string, maxChars: number): string {
   return stripTrailingLoneHighSurrogate(text.slice(0, maxChars))
 }
 
-function isWhitespaceCode(code: number): boolean {
+/**
+ * Strips synthetic empty `{ type: 'redactedThinking', data: '' }` sentinel blocks
+ * (attached so OMP's built-in `isEmptyAssistantStop` / `isUnexpectedStopCandidate`
+ * defer to Phi's `session_stop` harness) before messages reach any LLM provider.
+ * Real provider-issued `redactedThinking` blocks always carry non-empty encrypted `data`.
+ */
+export function isSyntheticEmptyRedactedThinkingBlock(block: unknown): boolean {
   return (
-    code === 32 ||
-    code === 10 ||
-    code === 13 ||
-    code === 9 ||
-    code === 11 ||
-    code === 12 ||
-    code === 0xfeff ||
-    (code >= 0x00a0 && /\s/u.test(String.fromCharCode(code)))
+    Boolean(block) &&
+    typeof block === 'object' &&
+    (block as { type?: unknown }).type === 'redactedThinking' &&
+    (block as { data?: unknown }).data === ''
+  )
+}
+
+export function stripSyntheticRedactedThinkingFromMessages<T>(messages: T[]): boolean {
+  let mutated = false
+  for (let i = 0; i < messages.length; i += 1) {
+    const entry = messages[i]
+    if (!entry || typeof entry !== 'object') continue
+    const record = entry as { role?: unknown; content?: unknown }
+    if (record.role !== 'assistant' || !Array.isArray(record.content)) continue
+    if (!record.content.some(isSyntheticEmptyRedactedThinkingBlock)) continue
+    messages[i] = {
+      ...(entry as Record<string, unknown>),
+      content: record.content.filter((block) => !isSyntheticEmptyRedactedThinkingBlock(block))
+    } as T
+    mutated = true
+  }
+  return mutated
+}
+
+function isWhitespaceCode(code: number): boolean {
+  if (code <= 32) {
+    return (
+      code === 32 ||
+      code === 10 ||
+      code === 13 ||
+      code === 9 ||
+      code === 11 ||
+      code === 12
+    )
+  }
+  if (code < 0x00a0 || code > 0xfeff) return false
+  return (
+    code === 0x00a0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
   )
 }
 
@@ -390,7 +473,9 @@ function extractHeadTailSlices(
     trimmedLength += e - s + (i > firstIdx ? joinerLen : 0)
   }
 
-  const inlineThreshold = headChars + tailChars + 200
+  const safeHeadChars = Math.max(0, headChars)
+  const safeTailChars = Math.max(0, tailChars)
+  const inlineThreshold = safeHeadChars + safeTailChars + 200
   if (trimmedLength <= inlineThreshold) {
     const parts: string[] = []
     for (let i = firstIdx; i <= lastIdx; i += 1) {
@@ -403,29 +488,35 @@ function extractHeadTailSlices(
   }
 
   let head = ''
-  for (let i = firstIdx; i <= lastIdx && head.length < headChars; i += 1) {
+  for (let i = firstIdx; i <= lastIdx && head.length < safeHeadChars; i += 1) {
     if (i > firstIdx && joinerLen > 0) head += joiner
-    if (head.length >= headChars) break
+    if (head.length >= safeHeadChars) break
     const s = i === firstIdx ? firstStart : 0
     const e = i === lastIdx ? lastEnd : chunks[i].length
-    const need = headChars - head.length
+    const need = safeHeadChars - head.length
     head += e - s <= need ? chunks[i].slice(s, e) : chunks[i].slice(s, s + need)
   }
 
   let tail = ''
-  for (let i = lastIdx; i >= firstIdx && tail.length < tailChars; i -= 1) {
+  for (let i = lastIdx; i >= firstIdx && tail.length < safeTailChars; i -= 1) {
     if (i < lastIdx && joinerLen > 0) tail = joiner + tail
-    if (tail.length >= tailChars) break
+    if (tail.length >= safeTailChars) break
     const s = i === firstIdx ? firstStart : 0
     const e = i === lastIdx ? lastEnd : chunks[i].length
-    const need = tailChars - tail.length
+    const need = safeTailChars - tail.length
     tail = e - s <= need ? chunks[i].slice(s, e) + tail : chunks[i].slice(e - need, e) + tail
   }
 
   return {
     trimmedLength,
-    head: stripTrailingLoneHighSurrogate(head.slice(0, headChars)).trimEnd(),
-    tail: stripLeadingLoneLowSurrogate(tail.slice(-tailChars)).trimStart()
+    head:
+      safeHeadChars > 0
+        ? stripTrailingLoneHighSurrogate(head.slice(0, safeHeadChars)).trimEnd()
+        : '',
+    tail:
+      safeTailChars > 0
+        ? stripLeadingLoneLowSurrogate(tail.slice(-safeTailChars)).trimStart()
+        : ''
   }
 }
 
@@ -477,7 +568,9 @@ function formatCompactedThinkingFromChunks(
       ? 'repetitive reasoning loop'
       : detection.reason === 'excessive_thinking_duration'
         ? `excessive thinking duration (${Math.round((detection.elapsedMs ?? 0) / 1000)}s)`
-        : 'excessive thinking'
+        : detection.reason === 'pure_thinking_max_tokens'
+          ? 'output token limit reached during reasoning'
+          : 'excessive thinking'
   const divider = `[... truncated after ${detection.totalChars} chars (${reasonLabel}) ...]`
   const sliced = extractHeadTailSlices(chunks, '', headChars, tailChars)
   if (sliced.trimmedLength === 0) return divider
@@ -551,6 +644,16 @@ export class ThinkingLoopDetector {
     return this.cfg.maxPureThinkingMs
   }
 
+  get elapsedMs(): number | undefined {
+    return this.startedAtMs !== undefined ? Math.max(0, this.now() - this.startedAtMs) : undefined
+  }
+
+  markThinkingStarted(): void {
+    if (this.startedAtMs === undefined) {
+      this.startedAtMs = this.now()
+    }
+  }
+
   /**
    * Builds the compacted head+tail excerpt directly from raw chunks in O(head + tail)
    * without joining the entire accumulated reasoning stream.
@@ -582,7 +685,9 @@ export class ThinkingLoopDetector {
     const combinedTail = this.tailWindow + newBatch
     this.tailWindow =
       combinedTail.length > this.cfg.windowChars
-        ? combinedTail.slice(combinedTail.length - this.cfg.windowChars)
+        ? stripLeadingLoneLowSurrogate(
+            combinedTail.slice(combinedTail.length - this.cfg.windowChars)
+          )
         : combinedTail
 
     const minSegChars = this.cfg.minSegmentChars

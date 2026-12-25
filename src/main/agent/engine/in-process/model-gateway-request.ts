@@ -278,8 +278,9 @@ const booleans = new Set([
   'preferWebsockets',
   'acceptEmptyResponse'
 ])
+const standardReasoningEfforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 const enums: Record<string, readonly string[]> = {
-  reasoning: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+  reasoning: [...standardReasoningEfforts, 'persistent'],
   reasoningSummary: ['auto', 'concise', 'detailed'],
   anthropicPrefixMismatchBehavior: ['drop_block', 'error'],
   cacheRetention: ['none', 'short', 'long'],
@@ -387,7 +388,8 @@ const structuredOptionValidators: Record<string, (item: unknown) => void> = {
       !record(item) ||
       Object.entries(item).some(
         ([effort, budget]) =>
-          !enums.reasoning.includes(effort) || !number(budget, 0, 10_000_000, true)
+          !(standardReasoningEfforts as readonly string[]).includes(effort) ||
+          !number(budget, 0, 10_000_000, true)
       )
     )
       reject()

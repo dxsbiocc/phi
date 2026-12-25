@@ -1,6 +1,9 @@
 import type { SimpleStreamOptions, Tool } from '@oh-my-pi/pi-ai'
 import { integrity, NATIVE_EVENT_BYTES, object } from './rpc-native-sse'
-import { PHI_THINKING_LOOP_INTERRUPTED_FIELD } from './thinking-loop-guard'
+import {
+  PHI_THINKING_LOOP_INTERRUPTED_FIELD,
+  isSyntheticEmptyRedactedThinkingBlock
+} from './thinking-loop-guard'
 
 // Pinned 19.7.1 Tool contract, not AgentTool / wrapped execution state.
 const toolFields = {
@@ -121,9 +124,12 @@ function currentMessageToolNames(message: unknown): unknown {
       )
     : message
   if (!Array.isArray(sanitized.content)) return sanitized
+  const filteredContent = sanitized.content.filter(
+    (block) => !isSyntheticEmptyRedactedThinkingBlock(block)
+  )
   return {
     ...sanitized,
-    content: sanitized.content.map((block) =>
+    content: filteredContent.map((block) =>
       object(block) && block.type === 'toolCall' && typeof block.name === 'string'
         ? { ...block, name: currentToolName(block.name) }
         : block

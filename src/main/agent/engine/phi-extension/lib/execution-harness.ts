@@ -159,6 +159,8 @@ export interface PrematureStopInput {
   hasToolCalls: boolean
   hasNonTextOutput?: boolean
   thinkingLoopInterrupted?: boolean
+  /** True when the pure-thinking turn ended specifically due to `length` / `max_tokens`. */
+  thinkingLoopHitMaxTokens?: boolean
   thinkingLoopExcerpt?: string
   /** True when the settled assistant turn already executed under a one-shot recovery clamp. */
   recoveryClampApplied?: boolean
@@ -222,6 +224,7 @@ export function classifyBeforeAgentStartPrompt(prompt: unknown): BeforeAgentStar
   if (
     trimmed.startsWith('<phi_execution_harness>') ||
     trimmed.includes('\n\n<phi_execution_harness>\n') ||
+    trimmed.startsWith('<system-injection>\n') ||
     trimmed.startsWith('The previous response was interrupted by the provider connection.') ||
     trimmed.startsWith('<system-reminder>\nYou stopped with ')
   ) {
@@ -410,9 +413,10 @@ export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDe
       : ''
 
     if (thinkingFailures === 0) {
-      const reasonLine = isPureThinkingLengthStop
-        ? 'The previous turn exhausted the model output length limit (`length` / `max_tokens`) during internal reasoning without producing any visible response or tool call.'
-        : 'The previous turn was interrupted because internal reasoning entered a repetitive or excessively long thinking loop without producing a response or tool call.'
+      const reasonLine =
+        isPureThinkingLengthStop || input.thinkingLoopHitMaxTokens
+          ? 'The previous turn exhausted the model output length limit (`length` / `max_tokens`) during internal reasoning without producing any visible response or tool call.'
+          : 'The previous turn was interrupted because internal reasoning entered a repetitive or excessively long thinking loop without producing a response or tool call.'
       return {
         continue: true,
         kind: 'thinking_loop',

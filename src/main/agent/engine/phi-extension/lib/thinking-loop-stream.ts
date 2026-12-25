@@ -5,11 +5,13 @@ import {
   PHI_THINKING_LOOP_INTERRUPTED_FIELD,
   RECOVERY_CLAMP_THINKING_LOOP_OPTIONS,
   ThinkingLoopDetector,
+  buildCompactedThinkingOnLoop,
   contextHasThinkingRecoveryClampMarker,
   downgradeReasoningForRecovery,
   isStrictNoThinkingRecoveryDowngradeEnv,
   recordThinkingLoopInterruption,
   recordThinkingRecoveryMeta,
+  stripSyntheticRedactedThinkingFromMessages,
   type ThinkingLoopDetection,
   type ThinkingLoopDetectorOptions,
   type ThinkingRecoveryMeta
@@ -23,12 +25,62 @@ export interface ThinkingLoopStreamOptions extends ThinkingLoopDetectorOptions {
   readonly allowRecoveryDowngrade?: boolean
 }
 
+function extractMessageThinkingText(message: AssistantMessage | undefined): string {
+  if (!message || !Array.isArray(message.content)) return ''
+  const parts: string[] = []
+  for (let i = 0; i < message.content.length; i += 1) {
+    const block = message.content[i]
+    if (block && block.type === 'thinking' && typeof block.thinking === 'string' && block.thinking) {
+      parts.push(block.thinking)
+    }
+  }
+  return parts.join('\n')
+}
+
+function isPureThinkingLengthStopWithoutWindowExhaustion(
+  event: Extract<AssistantMessageEvent, { type: 'done' }>,
+  model: Parameters<StreamFn>[0],
+  hasActionableOutput: boolean
+): boolean {
+  if (hasActionableOutput) return false
+  const stopReason = String(event.message?.stopReason ?? event.reason)
+  if (stopReason !== 'length' && stopReason !== 'max_tokens' && String(event.reason) !== 'length') {
+    return false
+  }
+  if (Array.isArray(event.message?.content)) {
+    for (let i = 0; i < event.message.content.length; i += 1) {
+      const block = event.message.content[i]
+      if (!block || typeof block !== 'object') continue
+      if (block.type === 'toolCall' || block.type === 'image') return false
+      if (block.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0) {
+        return false
+      }
+    }
+  }
+  // Preserve `stopReason: 'length'` when the model's context window itself is near exhaustion
+  // so OMP's `SessionMaintenance.checkCompaction` compacts the conversation.
+  const contextWindow =
+    typeof (model as { contextWindow?: unknown }).contextWindow === 'number'
+      ? (model as { contextWindow: number }).contextWindow
+      : 0
+  if (contextWindow > 0 && event.message?.usage) {
+    const usage = event.message.usage
+    const occupied =
+      (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0) + (usage.output ?? 0)
+    if (occupied >= contextWindow * 0.8) {
+      return false
+    }
+  }
+  return true
+}
+
 function buildInterruptedAssistantMessage(
   partial: AssistantMessage | undefined,
   model: Parameters<StreamFn>[0],
   compactedThinking: string,
   detection: ThinkingLoopDetection,
-  recoveryMeta?: ThinkingRecoveryMeta
+  recoveryMeta?: ThinkingRecoveryMeta,
+  elapsedMs?: number
 ): AssistantMessage {
   const base: AssistantMessage = partial
     ? { ...partial }
@@ -54,12 +106,27 @@ function buildInterruptedAssistantMessage(
   // provider-specific thinkingSignature / itemId / summary) so mutating the
   // text never causes Anthropic/Gemini/Responses 400 signature mismatches on
   // the subsequent turn.
+  // An inert `{ type: 'redactedThinking', data: '' }` sentinel prevents OMP's
+  // built-in `isEmptyAssistantStop` / `isUnexpectedStopCandidate` from deleting
+  // the turn or running 3 unclamped retries ahead of Phi's `session_stop` harness,
+  // and is stripped before any provider replay.
+  const durationMs =
+    elapsedMs !== undefined && Number.isFinite(elapsedMs)
+      ? Math.max(0, Math.round(elapsedMs))
+      : detection.elapsedMs !== undefined && Number.isFinite(detection.elapsedMs)
+        ? Math.max(0, Math.round(detection.elapsedMs))
+        : undefined
   const finalMessage: AssistantMessage & { [PHI_THINKING_LOOP_INTERRUPTED_FIELD]?: true } = {
     ...base,
     content: [
       {
         type: 'thinking' as const,
-        thinking: compactedThinking
+        thinking: compactedThinking,
+        ...(durationMs !== undefined ? { duration: durationMs } : {})
+      },
+      {
+        type: 'redactedThinking' as const,
+        data: ''
       }
     ],
     stopReason: 'stop',
@@ -201,7 +268,8 @@ export function createThinkingLoopGuardStreamFn(
           model,
           compacted,
           detection,
-          recoveryMeta
+          recoveryMeta,
+          detector.elapsedMs
         )
         if (openThinkingIndex !== undefined) {
           out.push({
@@ -246,6 +314,11 @@ export function createThinkingLoopGuardStreamFn(
       }
 
       try {
+        if (context && typeof context === 'object' && Array.isArray(context.messages)) {
+          // Mutate only copied message entries inside `context.messages` without replacing
+          // the `context` object reference itself (which keys OMP's `#promptCacheDispatch` WeakMap).
+          stripSyntheticRedactedThinkingFromMessages(context.messages)
+        }
         const inner = await Promise.resolve(
           upstream(model, context, {
             ...upstreamOptions,
@@ -266,7 +339,8 @@ export function createThinkingLoopGuardStreamFn(
 
           if (
             (event.type === 'text_delta' && event.delta.trim().length > 0) ||
-            (event.type === 'text_end' && event.content.trim().length > 0)
+            (event.type === 'text_end' && event.content.trim().length > 0) ||
+            event.type === 'image_end'
           ) {
             hasActionableOutput = true
             clearDurationTimer()
@@ -277,13 +351,12 @@ export function createThinkingLoopGuardStreamFn(
           ) {
             hasActionableOutput = true
             clearDurationTimer()
-          } else if (event.type === 'thinking_start') {
-            openThinkingIndex = event.contentIndex
-          } else if (event.type === 'thinking_end') {
-            openThinkingIndex = undefined
           }
 
-          if (!hasActionableOutput && event.type === 'thinking_delta') {
+          if (!hasActionableOutput && event.type === 'thinking_start') {
+            detector.markThinkingStarted()
+            armDurationTimerIfNeeded()
+          } else if (!hasActionableOutput && event.type === 'thinking_delta') {
             armDurationTimerIfNeeded()
             const detection = detector.feed(event.delta)
             if (detection && !callerSignal?.aborted) {
@@ -292,8 +365,64 @@ export function createThinkingLoopGuardStreamFn(
             }
           }
 
+          if (
+            event.type === 'done' &&
+            !callerSignal?.aborted &&
+            isPureThinkingLengthStopWithoutWindowExhaustion(event, model, hasActionableOutput)
+          ) {
+            const fallbackThinking =
+              detector.totalChars > 0 ? undefined : extractMessageThinkingText(event.message)
+            const totalChars =
+              detector.totalChars > 0 ? detector.totalChars : (fallbackThinking?.length ?? 0)
+            const detection: ThinkingLoopDetection = {
+              reason: 'pure_thinking_max_tokens',
+              totalChars,
+              ...(detector.elapsedMs !== undefined ? { elapsedMs: detector.elapsedMs } : {})
+            }
+            const compacted =
+              detector.totalChars > 0
+                ? detector.buildCompactedExcerpt(detection, effectiveDetectorOptions)
+                : buildCompactedThinkingOnLoop(
+                    fallbackThinking ?? '',
+                    detection,
+                    effectiveDetectorOptions
+                  )
+            const finalMessage = buildInterruptedAssistantMessage(
+              event.message ?? latestPartial,
+              model,
+              compacted,
+              detection,
+              recoveryMeta,
+              detector.elapsedMs
+            )
+            interrupted = true
+            clearDurationTimer()
+            if (openThinkingIndex !== undefined) {
+              out.push({
+                type: 'thinking_end',
+                contentIndex: openThinkingIndex,
+                content: compacted,
+                partial: finalMessage
+              })
+              openThinkingIndex = undefined
+            }
+            out.push({
+              type: 'done',
+              reason: 'stop',
+              message: finalMessage
+            })
+            out.end(finalMessage)
+            break
+          }
+
           if (event.type === 'done' && recoveryMeta) {
             recordThinkingRecoveryMeta(event.message, recoveryMeta)
+          }
+
+          if (event.type === 'thinking_start' || event.type === 'thinking_delta') {
+            openThinkingIndex = event.contentIndex
+          } else if (event.type === 'thinking_end') {
+            openThinkingIndex = undefined
           }
 
           out.push(event)
