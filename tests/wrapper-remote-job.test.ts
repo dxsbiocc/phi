@@ -1129,3 +1129,88 @@ test('non-Slurm preflight host resources populate auto resourceLimits without le
     )
   })
 })
+
+test('watchRemoteJob closes reconnected SSH sessions when the run completes', async () => {
+  await withSandbox(async (sb) => {
+    await withHarness(sb, async (h) => {
+      let reconnects = 0
+      let closedReconnected = 0
+      let injectedFailure = false
+      const originalConnect = h.target.connectImpl!
+
+      h.target.connectImpl = async (config) => {
+        const sess = await originalConnect(config)
+        if (reconnects === 0) {
+          reconnects += 1
+          const realExec = sess.exec.bind(sess)
+          sess.exec = async (cmd) => {
+            // Trigger one transient poll failure after launch to force reconnect inside watchRemoteJob
+            if (!injectedFailure && cmd.includes('kill -0')) {
+              injectedFailure = true
+              throw new Error('transient SSH drop')
+            }
+            return realExec(cmd)
+          }
+          return sess
+        }
+        reconnects += 1
+        const realClose = sess.close.bind(sess)
+        sess.close = async () => {
+          closedReconnected += 1
+          return realClose()
+        }
+        return sess
+      }
+
+      const result = await start(h, {}, 'wrun_reconnect_close').done
+      assert.equal(result.success, true, result.output)
+      assert.equal(injectedFailure, true, 'expected transient poll failure to trigger reconnect')
+      assert.ok(reconnects >= 2, `expected reconnect session, got ${reconnects} connects`)
+      assert.equal(closedReconnected, reconnects - 1, 'reconnected SSH session must be closed on exit')
+    })
+  })
+})
+
+test('attachRemoteWrapperComposition detaches immediately during pending SSH connect and closes late session', async () => {
+  await withSandbox(async (sb) => {
+    await withHarness(sb, async (h) => {
+      let resolveLateSession!: (sess: typeof h.session) => void
+      let lateClosed = false
+      const lateSession = {
+        ...h.session,
+        close: async () => {
+          lateClosed = true
+        }
+      }
+      const proc = attachRemoteWrapperComposition({
+        entry: bundledEntry(),
+        target: {
+          ...h.target,
+          connectImpl: () =>
+            new Promise((resolve) => {
+              resolveLateSession = resolve
+            })
+        },
+        snapshot: {
+          runId: 'wrun_attach_detach',
+          remoteRunDir: `${h.remoteRoot}/wrappers/runs/wrun_attach_detach`,
+          pid: 999999,
+          params: { gff: 'tests/data/genome.gff3', outdir: 'results' },
+          componentDir: `${h.remoteRoot}/wrappers/bundle/comp`,
+          logOffset: 0,
+          launchKind: 'detached',
+          profile: 'conda'
+        }
+      })
+
+      proc.detach?.()
+      const result = await proc.done
+      assert.equal(result.detached, true)
+      assert.equal(result.lost, undefined)
+
+      resolveLateSession(lateSession)
+      await new Promise((r) => setTimeout(r, 20))
+      assert.equal(lateClosed, true, 'late-resolving SSH session after detach must be closed')
+    })
+  })
+})

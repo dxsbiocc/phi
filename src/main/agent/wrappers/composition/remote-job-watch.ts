@@ -123,25 +123,24 @@ function resolveCancelledWatchResult(
 }
 
 async function drainWatchTail(
-  deliver: () => Promise<number>,
-  control: RemoteWatchControl,
-  options: CommonRemoteJobOptions,
-  snapshot: RemoteJobSnapshot,
-  cursor: RemoteLogCursor
-): Promise<{ detached: boolean; cursor: RemoteLogCursor }> {
-  while ((await deliver()) > 0) {
-    if (control.detached) return { detached: true, cursor }
+  ctx: RemoteWatchContext,
+  state: WatchRuntimeState
+): Promise<{ detached: boolean }> {
+  const { control, options, snapshot } = ctx
+  while ((await deliverWatchLogDelta(ctx, state)) > 0) {
+    if (control.detached) return { detached: true }
   }
-  if (!cursor.pendingUtf8) return { detached: false, cursor }
-  options.onOutput?.(Buffer.from(cursor.pendingUtf8, 'base64').toString('utf8'))
-  const nextCursor = { ...cursor, pendingUtf8: undefined }
+  if (!state.cursor.pendingUtf8) return { detached: false }
+  options.onOutput?.(Buffer.from(state.cursor.pendingUtf8, 'base64').toString('utf8'))
+  const nextCursor = { ...state.cursor, pendingUtf8: undefined }
+  state.cursor = nextCursor
   options.onSnapshot?.({
     ...snapshot,
     logOffset: nextCursor.offset,
     logFileIdentity: nextCursor.identity,
     logPendingUtf8: undefined
   })
-  return { detached: false, cursor: nextCursor }
+  return { detached: false }
 }
 
 interface WatchRuntimeState {
@@ -207,7 +206,7 @@ async function pollWatchOnce(
   ctx: RemoteWatchContext,
   state: WatchRuntimeState
 ): Promise<WatchPollStep> {
-  const { control, options, snapshot } = ctx
+  const { control, options } = ctx
   const status = await state.controller.status(state.session, state.handle)
   options.onStatus?.(status)
   state.failures = 0
@@ -224,15 +223,8 @@ async function pollWatchOnce(
     if (cancelResult) return { kind: 'done', result: cancelResult }
   }
   if (status.outcome !== 'running') {
-    const drained = await drainWatchTail(
-      () => deliverWatchLogDelta(ctx, state),
-      control,
-      options,
-      snapshot,
-      state.cursor
-    )
+    const drained = await drainWatchTail(ctx, state)
     if (drained.detached) return { kind: 'done', result: failure('', { detached: true }) }
-    state.cursor = drained.cursor
     return { kind: 'done', result: await finish(ctx, state.session, status) }
   }
   return { kind: 'continue' }
@@ -252,9 +244,16 @@ async function handleWatchPollError(
       { lost: true }
     )
   }
+  if (ctx.control.detached) return failure('', { detached: true })
   try {
     await state.session.close().catch(() => undefined)
-    state.session = await state.connect(ctx.target.connection)
+    if (ctx.control.detached) return failure('', { detached: true })
+    const reconnected = await state.connect(ctx.target.connection)
+    if (ctx.control.detached) {
+      await reconnected.close().catch(() => undefined)
+      return failure('', { detached: true })
+    }
+    state.session = reconnected
   } catch (reconnectError) {
     state.lastError = errorMessage(reconnectError)
   }
@@ -359,16 +358,22 @@ export async function watchRemoteJob(
   control.onCancel = requestCancel
   if (control.cancelled) requestCancel()
 
-  for (;;) {
-    if (control.detached) return failure('', { detached: true })
-    try {
-      const step = await pollWatchOnce(ctx, state)
-      if (step.kind === 'done') return step.result
-      if (step.kind === 'retry_immediately') continue
-    } catch (error) {
-      const terminal = await handleWatchPollError(ctx, state, error)
-      if (terminal) return terminal
+  try {
+    for (;;) {
+      if (control.detached) return failure('', { detached: true })
+      try {
+        const step = await pollWatchOnce(ctx, state)
+        if (step.kind === 'done') return step.result
+        if (step.kind === 'retry_immediately') continue
+      } catch (error) {
+        const terminal = await handleWatchPollError(ctx, state, error)
+        if (terminal) return terminal
+      }
+      await control.pause(state.pollMs)
     }
-    await control.pause(state.pollMs)
+  } finally {
+    if (state.session !== initial) {
+      await state.session.close().catch(() => undefined)
+    }
   }
 }

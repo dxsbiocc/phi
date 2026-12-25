@@ -878,8 +878,21 @@ export function attachRemoteWrapperComposition(options: AttachRemoteOptions): Wr
   const connect = target.connectImpl ?? connectRemoteSshSession
   const layout = { runDir: snapshot.remoteRunDir }
   const done = (async () => {
-    const session = await connect(target.connection)
+    if (control.detached) return failure('', { detached: true })
+    const connectPromise = connect(target.connection)
+    let session: RemoteSshSession
     try {
+      session = await raceWithAbort(connectPromise, control.detachSignal)
+    } catch (error) {
+      void connectPromise.then(
+        (late) => late.close().catch(() => undefined),
+        () => undefined
+      )
+      if (control.detached) return failure('', { detached: true })
+      throw error
+    }
+    try {
+      if (control.detached) return failure('', { detached: true })
       let current = snapshot
       if (snapshot.launchUnknown || (snapshot.pid === undefined && snapshot.jobId === undefined)) {
         const kind = snapshot.launchKind ?? launchKind(target)
