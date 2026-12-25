@@ -273,7 +273,9 @@ function toolCallCardPropsEqual(prev: ToolCallCardProps, next: ToolCallCardProps
     prev.cwd === next.cwd &&
     prev.expanded === next.expanded &&
     prev.onExpandedChange === next.onExpandedChange &&
-    prev.detailMaxHeight === next.detailMaxHeight
+    prev.detailMaxHeight === next.detailMaxHeight &&
+    prev.onJumpToNotebookCell === next.onJumpToNotebookCell &&
+    prev.onContentResize === next.onContentResize
   )
 }
 

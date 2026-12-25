@@ -9,6 +9,7 @@ import { ToolActionIcon } from './ToolActionIcon'
 import ToolCallCard, { StatusIndicator, ToolCallDetail } from './ToolCallCard'
 import { ScrollableToolDetail } from './tool-call/ScrollableToolDetail'
 import { diffStat } from '../lib/toolOutput'
+import { sameReferenceItems } from '../lib/chatListMemo'
 import { toolActionKind } from '../lib/toolActions'
 import type { NotebookCellJumpTarget, ToolCallItem } from '../types'
 import {
@@ -329,22 +330,18 @@ function ToolGroupCard({
   )
 }
 
-function sameItemsByReference(a: ToolCallItem[], b: ToolCallItem[]): boolean {
-  if (a === b) return true
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
-}
-
 // groupMessages rebuilds each group's `items` array on every call even when
 // the underlying ToolCallItem objects are unchanged, so compare by element
 // reference rather than array identity to avoid re-rendering (and re-running
 // diffStat/summarize over) tool groups unrelated to the message currently
 // streaming in.
 function toolGroupCardPropsEqual(prev: ToolGroupCardProps, next: ToolGroupCardProps): boolean {
-  return sameItemsByReference(prev.items, next.items) && prev.cwd === next.cwd
+  return (
+    sameReferenceItems(prev.items, next.items) &&
+    prev.cwd === next.cwd &&
+    prev.onJumpToNotebookCell === next.onJumpToNotebookCell &&
+    prev.onContentResize === next.onContentResize
+  )
 }
 
 export default memo(ToolGroupCard, toolGroupCardPropsEqual)

@@ -90,6 +90,89 @@ const projectMenuItemSx = {
   fontWeight: 500
 } as const
 
+const PROJECT_TOOLTIP_SLOT_PROPS = {
+  tooltip: {
+    sx: {
+      maxWidth: 'min(360px, calc(100vw - 32px))',
+      px: 1.5,
+      py: 1.25,
+      bgcolor: 'background.paper',
+      color: 'text.primary',
+      border: 1,
+      borderColor: 'divider',
+      boxShadow: (theme: Theme) => theme.customShadows?.dropdown ?? theme.shadows[4]
+    }
+  }
+} as const
+
+function buildProjectRowButtonSx(projectContextOpen: boolean) {
+  return {
+    ...plainSidebarRowSx,
+    WebkitAppRegion: 'no-drag',
+    // Cancel the global MuiListItemButton left/right margin (theme.ts) so this
+    // top-level row's icon lines up flush with the "项目" header above it —
+    // only nested SessionRows (indent prop) are meant to sit further in.
+    marginLeft: 0,
+    marginRight: 0,
+    border: 1,
+    borderColor: projectContextOpen
+      ? (theme: Theme) =>
+          alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.45 : 0.34)
+      : 'transparent',
+    backgroundColor: projectContextOpen
+      ? (theme: Theme) =>
+          `${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.16 : 0.08)} !important`
+      : 'transparent !important',
+    boxShadow: projectContextOpen
+      ? (theme: Theme) => theme.customShadows?.listItem ?? theme.shadows[2]
+      : 'none',
+    borderRadius: 1.25,
+    minHeight: 40,
+    px: 1,
+    py: 0.25,
+    transition:
+      'background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease',
+    // plainSidebarRowSx forces a transparent resting background, so the
+    // lift only reads once hover paints the surface.
+    '&:hover, &.Mui-focusVisible, &:has(.project-actions :focus-visible)': {
+      backgroundColor: (theme: Theme) =>
+        `${alpha(
+          theme.palette.primary.main,
+          theme.palette.mode === 'dark'
+            ? projectContextOpen
+              ? 0.2
+              : 0.14
+            : projectContextOpen
+              ? 0.11
+              : 0.065
+        )} !important`,
+      borderColor: (theme: Theme) =>
+        alpha(
+          theme.palette.primary.main,
+          projectContextOpen ? (theme.palette.mode === 'dark' ? 0.5 : 0.38) : 0.32
+        ),
+      boxShadow: (theme: Theme) => theme.customShadows?.listItem ?? theme.shadows[2]
+    },
+    '&.Mui-focusVisible': {
+      outline: '2px solid',
+      outlineColor: 'primary.main',
+      outlineOffset: 1
+    },
+    '&:hover .project-actions': {
+      opacity: 1,
+      pointerEvents: 'auto'
+    },
+    '&:hover .project-row-meta': {
+      opacity: 0
+    },
+    '&:hover .project-toggle-icon, &.Mui-focusVisible .project-toggle-icon, &[data-phi-project-target="true"] .project-toggle-icon':
+      { opacity: 1 }
+  } as const
+}
+
+const PROJECT_ROW_DEFAULT_SX = buildProjectRowButtonSx(false)
+const PROJECT_ROW_CONTEXT_OPEN_SX = buildProjectRowButtonSx(true)
+
 type ProjectRowProps = {
   project: Project
   expanded: boolean
@@ -539,12 +622,14 @@ function ProjectRowImpl({
   }, [])
 
   const projectContextOpen = menuAnchor !== null || isContextTarget
+  const tooltipOpen =
+    hoverDetailsOpen && menuAnchor === null && !projectContextOpen && !suppressHover
 
   return (
     <Box ref={fallbackBoundsRef}>
       <Tooltip
         describeChild
-        open={hoverDetailsOpen && menuAnchor === null && !projectContextOpen && !suppressHover}
+        open={tooltipOpen}
         onOpen={() => setHoverDetailsOpen(true)}
         onClose={() => setHoverDetailsOpen(false)}
         placement="right"
@@ -562,20 +647,7 @@ function ProjectRowImpl({
             ''
           )
         }
-        slotProps={{
-          tooltip: {
-            sx: {
-              maxWidth: 'min(360px, calc(100vw - 32px))',
-              px: 1.5,
-              py: 1.25,
-              bgcolor: 'background.paper',
-              color: 'text.primary',
-              border: 1,
-              borderColor: 'divider',
-              boxShadow: (theme: Theme) => theme.customShadows?.dropdown ?? theme.shadows[4]
-            }
-          }
-        }}
+        slotProps={PROJECT_TOOLTIP_SLOT_PROPS}
       >
         <ListItemButton
           {...dragHandleProps}
@@ -587,68 +659,7 @@ function ProjectRowImpl({
             setHoverDetailsOpen(false)
             void handleToggle()
           }}
-          sx={{
-            ...plainSidebarRowSx,
-            WebkitAppRegion: 'no-drag',
-            // Cancel the global MuiListItemButton left/right margin (theme.ts) so this
-            // top-level row's icon lines up flush with the "项目" header above it —
-            // only nested SessionRows (indent prop) are meant to sit further in.
-            marginLeft: 0,
-            marginRight: 0,
-            border: 1,
-            borderColor: projectContextOpen
-              ? (theme: Theme) =>
-                  alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.45 : 0.34)
-              : 'transparent',
-            backgroundColor: projectContextOpen
-              ? (theme: Theme) =>
-                  `${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.16 : 0.08)} !important`
-              : 'transparent !important',
-            boxShadow: projectContextOpen
-              ? (theme: Theme) => theme.customShadows?.listItem ?? theme.shadows[2]
-              : 'none',
-            borderRadius: 1.25,
-            minHeight: 40,
-            px: 1,
-            py: 0.25,
-            transition:
-              'background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease',
-            // plainSidebarRowSx forces a transparent resting background, so the
-            // lift only reads once hover paints the surface.
-            '&:hover, &.Mui-focusVisible, &:has(.project-actions :focus-visible)': {
-              backgroundColor: (theme: Theme) =>
-                `${alpha(
-                  theme.palette.primary.main,
-                  theme.palette.mode === 'dark'
-                    ? projectContextOpen
-                      ? 0.2
-                      : 0.14
-                    : projectContextOpen
-                      ? 0.11
-                      : 0.065
-                )} !important`,
-              borderColor: (theme: Theme) =>
-                alpha(
-                  theme.palette.primary.main,
-                  projectContextOpen ? (theme.palette.mode === 'dark' ? 0.5 : 0.38) : 0.32
-                ),
-              boxShadow: (theme: Theme) => theme.customShadows?.listItem ?? theme.shadows[2]
-            },
-            '&.Mui-focusVisible': {
-              outline: '2px solid',
-              outlineColor: 'primary.main',
-              outlineOffset: 1
-            },
-            '&:hover .project-actions': {
-              opacity: 1,
-              pointerEvents: 'auto'
-            },
-            '&:hover .project-row-meta': {
-              opacity: 0
-            },
-            '&:hover .project-toggle-icon, &.Mui-focusVisible .project-toggle-icon, &[data-phi-project-target="true"] .project-toggle-icon':
-              { opacity: 1 }
-          }}
+          sx={projectContextOpen ? PROJECT_ROW_CONTEXT_OPEN_SX : PROJECT_ROW_DEFAULT_SX}
         >
           {isRemote ? (
             <ServerIcon fontSize="small" sx={{ mr: 1, flexShrink: 0, color: 'text.secondary' }} />
