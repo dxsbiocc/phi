@@ -9,6 +9,7 @@ import { serialize } from 'node:v8'
 import { resolveBunExecutable } from '../src/main/agent/engine/bun-executable'
 import {
   PHI_THINKING_LOOP_INTERRUPTED_FIELD,
+  PHI_THINKING_RECOVERY_CLAMP_FIELD,
   PHI_THINKING_RECOVERY_CLAMP_TAG,
   RECOVERY_CLAMP_THINKING_LOOP_OPTIONS,
   ThinkingLoopDetector,
@@ -22,10 +23,26 @@ import {
   getThinkingLoopInterruption,
   getThinkingRecoveryMeta,
   isThinkingLoopInterruptedMessage,
+  isThinkingRecoveryClampApplied,
   recordThinkingLoopInterruption,
   recordThinkingRecoveryMeta,
   stripSyntheticRedactedThinkingFromMessages
 } from '../src/main/agent/engine/phi-extension/lib/thinking-loop-guard'
+import { toJsonSafe } from '../src/main/agent/engine/in-process/common'
+import {
+  StreamingMessageAccumulator,
+  StreamingWireEncoder
+} from '../src/shared/kernel-protocol/streaming-delta'
+import {
+  resolveStreamingMarkdownBlocks,
+  splitMarkdownStreamingBlocks
+} from '../src/renderer/src/lib/markdownStreamingBlocks'
+import {
+  EMPTY_MARKDOWN_PATH_REFERENCES,
+  resolveMarkdownPathReferences
+} from '../src/renderer/src/lib/markdownBlockPathCache'
+import { splitStructuredJsonSegments } from '../src/renderer/src/lib/structuredJson'
+import { stripSuggestedNextActionFromText } from '../src/renderer/src/lib/suggestedNextAction'
 import { projectNativeWireBody } from '../src/main/agent/engine/phi-extension/lib/rpc-native-wire'
 import { validateGatewayPayload } from '../src/main/agent/engine/in-process/model-gateway-request'
 import {
@@ -2953,4 +2970,475 @@ test('resolveStreamingThinkingSegments, splitStreamingThinkingChunks, coerceReco
   const compactedReplacement = 'HEAD\n\n[... truncated after 60000 chars (excessive thinking) ...]\n\nTAIL'
   const resetChunks = splitStreamingThinkingChunks(compactedReplacement, chunkCache, 512, 1024, false)
   assert.deepEqual(resetChunks.chunks, [compactedReplacement])
+})
+
+test('StreamingWireEncoder preserves compacted thinking_end and interruption flags across Desktop and legacy wire while omitting unmodified content', () => {
+  // 1. Normal unmodified stream: thinking_end content matches concatenated deltas -> omitted on compact wire
+  const normalEncoder = new StreamingWireEncoder()
+  const normalAcc = new StreamingMessageAccumulator()
+  const startWire = normalEncoder.encode({
+    type: 'message_update',
+    assistantMessageEvent: {
+      type: 'start',
+      partial: { role: 'assistant', content: [], timestamp: 100 }
+    }
+  })
+  normalAcc.projectForDesktop(startWire)
+  normalAcc.projectForDesktop(
+    normalEncoder.encode({
+      type: 'message_update',
+      assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 }
+    })
+  )
+  normalAcc.projectForDesktop(
+    normalEncoder.encode({
+      type: 'message_update',
+      assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'alpha ' }
+    })
+  )
+  normalAcc.projectForDesktop(
+    normalEncoder.encode({
+      type: 'message_update',
+      assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'beta' }
+    })
+  )
+  const normalEndWire = normalEncoder.encode({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'thinking_end', contentIndex: 0, content: 'alpha beta' }
+  }) as { assistantMessageEvent: Record<string, unknown> }
+  assert.equal(
+    'content' in normalEndWire.assistantMessageEvent,
+    false,
+    'unmodified thinking_end must still omit redundant content over kernel wire'
+  )
+  const normalProjected = normalAcc.projectForDesktop(normalEndWire) as {
+    assistantMessageEvent: { content: string }
+  }
+  assert.equal(normalProjected.assistantMessageEvent.content, 'alpha beta')
+
+  // 2. Interrupted runaway thinking stream: compacted thinking_end differs from 60KB deltas
+  const loopEncoder = new StreamingWireEncoder()
+  const desktopAcc = new StreamingMessageAccumulator()
+  const legacyAcc = new StreamingMessageAccumulator()
+  const route = (raw: Record<string, unknown>): { desktop: unknown; legacy: unknown } => {
+    const wire = loopEncoder.encode(raw as never)
+    return {
+      desktop: desktopAcc.projectForDesktop(wire),
+      legacy: legacyAcc.expandForLegacyWire(wire)
+    }
+  }
+
+  route({
+    type: 'message_update',
+    assistantMessageEvent: {
+      type: 'start',
+      partial: { role: 'assistant', content: [], timestamp: 200 }
+    }
+  })
+  route({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 }
+  })
+  for (let i = 0; i < 600; i += 1) {
+    route({
+      type: 'message_update',
+      assistantMessageEvent: {
+        type: 'thinking_delta',
+        contentIndex: 0,
+        delta: `Runaway chunk ${i}: ${'x'.repeat(85)}\n`
+      }
+    })
+  }
+
+  const compacted =
+    'Runaway chunk 0...\n\n[... truncated after 60000 chars (excessive thinking) ...]\n\n...tail'
+  const finalInterruptedMsg = {
+    role: 'assistant',
+    content: [
+      { type: 'thinking', thinking: compacted, duration: 120_000 },
+      { type: 'redactedThinking', data: '' }
+    ],
+    stopReason: 'stop',
+    timestamp: 300,
+    [PHI_THINKING_LOOP_INTERRUPTED_FIELD]: true,
+    [PHI_THINKING_RECOVERY_CLAMP_FIELD]: true
+  }
+
+  const endRouted = route({
+    type: 'message_update',
+    message: finalInterruptedMsg,
+    assistantMessageEvent: {
+      type: 'thinking_end',
+      contentIndex: 0,
+      content: compacted,
+      partial: finalInterruptedMsg
+    }
+  })
+  assert.equal(
+    (endRouted.desktop as { assistantMessageEvent: { content: string } }).assistantMessageEvent
+      .content,
+    compacted,
+    'Desktop StreamingMessageAccumulator must receive compacted thinking_end content, not 60KB raw deltas'
+  )
+
+  const doneRouted = route({
+    type: 'message_update',
+    message: finalInterruptedMsg,
+    assistantMessageEvent: {
+      type: 'done',
+      reason: 'stop',
+      message: finalInterruptedMsg
+    }
+  })
+  const legacyDoneMsg = (
+    doneRouted.legacy as {
+      message: Record<string, unknown> & { content: Array<{ thinking?: string }> }
+    }
+  ).message
+  assert.equal(legacyDoneMsg.content[0]?.thinking, compacted)
+  assert.equal(isThinkingLoopInterruptedMessage(legacyDoneMsg), true)
+  assert.equal(isThinkingRecoveryClampApplied(legacyDoneMsg), true)
+})
+
+test('recoveryClampApplied survives JSON/shallow-clone boundaries and ThinkingLoopDetector records uniform elapsedMs', () => {
+  let clock = 1_000
+  const charCapDetector = new ThinkingLoopDetector({
+    maxPureThinkingChars: 500,
+    now: () => clock
+  })
+  charCapDetector.markThinkingStarted()
+  clock = 4_250
+  const charHit = charCapDetector.feed('a'.repeat(520))
+  assert.equal(charHit?.reason, 'excessive_thinking')
+  assert.equal(charHit?.elapsedMs, 3_250)
+
+  clock = 10_000
+  const repDetector = new ThinkingLoopDetector({
+    minCharsForRepetitionCheck: 400,
+    checkIntervalChars: 100,
+    windowChars: 2_000,
+    minSegmentChars: 40,
+    minSegmentsInWindow: 6,
+    maxSegmentRepeats: 4,
+    minTailBytesForCompressionCheck: 1_000_000,
+    now: () => clock
+  })
+  repDetector.markThinkingStarted()
+  clock = 15_500
+  const repeatedSentence =
+    'Wait let me reconsider whether omicwas ctcisQTL requires a managed R environment.\n'
+  const repHit = repDetector.feed(repeatedSentence.repeat(10))
+  assert.equal(repHit?.reason, 'repetitive_loop')
+  assert.equal(repHit?.elapsedMs, 5_500)
+
+  // Clone & RPC roundtrip resilience for recoveryClampApplied + WeakMap preservation
+  const msg: Record<string, unknown> = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [
+      { type: 'thinking', thinking: 'compacted excerpt' },
+      { type: 'redactedThinking', data: '' }
+    ],
+    [PHI_THINKING_LOOP_INTERRUPTED_FIELD]: true
+  }
+  recordThinkingLoopInterruption(msg, {
+    detection: { reason: 'excessive_thinking', totalChars: 6_000, elapsedMs: 12_000 },
+    excerpt: 'compacted excerpt'
+  })
+  recordThinkingRecoveryMeta(msg, {
+    recoveryClampApplied: true,
+    recoveryDowngraded: true,
+    originalReasoning: 'high',
+    effectiveReasoning: 'low'
+  })
+
+  // 1. stripSyntheticRedactedThinkingFromMessages shallow clone keeps both WeakMaps AND stamp
+  const contextMessages = [msg]
+  assert.equal(stripSyntheticRedactedThinkingFromMessages(contextMessages), true)
+  assert.notEqual(contextMessages[0], msg)
+  assert.equal(isThinkingRecoveryClampApplied(contextMessages[0]), true)
+  assert.equal(getThinkingRecoveryMeta(contextMessages[0])?.effectiveReasoning, 'low')
+  assert.equal(getThinkingLoopInterruption(contextMessages[0])?.detection.totalChars, 6_000)
+
+  // 2. JSON roundtrip (simulating SSH RPC wire) still stops immediately in execution-harness
+  const jsonRoundtripped = JSON.parse(JSON.stringify(msg)) as Record<string, unknown>
+  assert.equal(getThinkingRecoveryMeta(jsonRoundtripped), undefined)
+  assert.equal(isThinkingRecoveryClampApplied(jsonRoundtripped), true)
+
+  let sessionStopHandler: ((event: unknown, ctx?: unknown) => unknown) | undefined
+  const harnessFactory = createExecutionHarnessExtension()
+  harnessFactory({
+    on(eventName: string, handler: (event: unknown, ctx?: unknown) => unknown) {
+      if (eventName === 'session_stop') sessionStopHandler = handler
+    }
+  } as never)
+  assert.ok(sessionStopHandler)
+  const stopResult = sessionStopHandler(
+    {
+      last_assistant_message: jsonRoundtripped,
+      signal: new AbortController().signal
+    },
+    { agent: { kind: 'main' } }
+  )
+  assert.equal(
+    stopResult,
+    undefined,
+    'execution-harness must stop immediately after a JSON-roundtripped recovery-clamped failure'
+  )
+})
+
+test('live agentEventReducer (standard & segmented), persistSessionEvent, and intervalMs=0 StreamingEventCoalescer handle thinking_end compaction and delta stripping', () => {
+  // 1. StreamingEventCoalescer with intervalMs: 0 still strips O(N^2) message/partial content
+  const zeroIntervalFrames: Array<Record<string, unknown>> = []
+  const coalescer = new StreamingEventCoalescer({
+    intervalMs: 0,
+    onEmit: (frame) => zeroIntervalFrames.push(frame)
+  })
+  const giantThinking = 'x'.repeat(50_000)
+  const uncompactedPayload: Record<string, unknown> = {
+    type: 'message_update',
+    phiSessionId: 'phi-zero',
+    runId: 'run-zero',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'thinking', thinking: giantThinking }]
+    },
+    assistantMessageEvent: {
+      type: 'thinking_delta',
+      contentIndex: 0,
+      delta: 'tail',
+      partial: {
+        role: 'assistant',
+        content: [{ type: 'thinking', thinking: giantThinking }]
+      }
+    }
+  }
+  coalescer.publish(uncompactedPayload, 'phi-zero')
+  assert.equal(zeroIntervalFrames.length, 1)
+  assert.ok(
+    serialize(uncompactedPayload).byteLength / serialize(zeroIntervalFrames[0]).byteLength > 80,
+    'intervalMs=0 coalescer must still compact O(accumulated) partial/message content'
+  )
+
+  // 2. Standard & 16,384+ segmented reducer immediately replace live uncompacted deltas on compacted thinking_end
+  const compactedText = 'HEAD\n\n[... truncated after 60000 chars ...]\n\nTAIL'
+  const updateSeq = [
+    {
+      type: 'message_start',
+      createdAt: '2026-12-25T05:00:00.000Z',
+      message: { role: 'assistant', content: [] }
+    },
+    {
+      type: 'message_update',
+      createdAt: '2026-12-25T05:00:00.000Z',
+      message: { role: 'assistant', content: [] },
+      assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 }
+    },
+    {
+      type: 'message_update',
+      createdAt: '2026-12-25T05:00:10.000Z',
+      message: { role: 'assistant', content: [] },
+      assistantMessageEvent: {
+        type: 'thinking_delta',
+        contentIndex: 0,
+        delta: 'RAW_UNCOMPACTED_60KB_STREAM'
+      }
+    },
+    {
+      type: 'message_update',
+      createdAt: '2026-12-25T05:00:30.000Z',
+      message: { role: 'assistant', content: [] },
+      assistantMessageEvent: {
+        type: 'thinking_end',
+        contentIndex: 0,
+        content: compactedText
+      }
+    }
+  ] as Parameters<typeof reduceAgentEventBatch>[1]
+
+  const stdReduced = reduceAgentEventBatch(createAgentEventReducerState(), updateSeq)
+  const stdThinking = stdReduced.messages.find((m) => m.role === 'thinking')
+  assert.equal(stdThinking?.content, compactedText)
+  assert.equal(stdThinking && 'durationMs' in stdThinking ? stdThinking.durationMs : 0, 30_000)
+
+  const largeHistory = Array.from({ length: 16_400 }, (_, idx) =>
+    idx === 16_399
+      ? ({ id: 'u-tail', role: 'user', content: 'Analyze QTL' } as const)
+      : ({ id: `u-${idx}`, role: 'assistant', content: `msg ${idx}` } as const)
+  )
+  const segReduced = reduceAgentEventBatch(
+    createAgentEventReducerState(largeHistory as never, 20_000),
+    updateSeq
+  )
+  const segTail = segReduced.messages.at(-1)
+  assert.equal(segTail?.role, 'thinking')
+  assert.equal(segTail?.content, compactedText)
+  assert.equal(segTail && 'durationMs' in segTail ? segTail.durationMs : 0, 30_000)
+
+  // 3. persistSessionEvent updates run.thinkingBlocks on thinking_end even before message_end
+  const run: SessionEventPersistenceRun = {
+    phiSessionId: 'phi-end-sync',
+    runId: 'run-end-sync',
+    thinkingBlocks: new Map(),
+    thinkingBlockStartedAtMs: new Map(),
+    compactionReasons: new Map(),
+    agentToolCallIds: new Set(),
+    sdkToolCallIds: new Set(),
+    browserSdkToolCallIds: new Set(),
+    persistedToolCallIds: new Set(),
+    pendingProviderToolCalls: new Map()
+  }
+  const deps: SessionEventPersistenceDeps = {
+    storage: {
+      appendSessionEvent: (_sid, event) => ({
+        ...event,
+        id: 'ev-1',
+        sessionId: 'phi-end-sync',
+        seq: 1,
+        createdAt: event.createdAt ?? '2026-12-25T05:00:30.000Z'
+      }),
+      persistToolOutput: () => ({
+        outputPreview: '',
+        outputBytes: 0,
+        truncated: false
+      }),
+      toolOutputInlineLimit: 4096
+    },
+    shared: {
+      createdAtFromSummary: (s) =>
+        typeof s.createdAt === 'string' ? { createdAt: s.createdAt } : {},
+      extractAssistantText: () => '',
+      persistSdkCompactionNotice: () => null,
+      persistSdkShakeEvent: () => null,
+      redactStructuredValue: (v) => v
+    }
+  }
+  for (const ev of updateSeq) {
+    persistSessionEvent(run, ev as unknown as Parameters<typeof persistSessionEvent>[1], deps)
+  }
+  assert.equal(run.thinkingBlocks.get(0), compactedText)
+})
+
+test('toJsonSafe fast path, resolveStreamingMarkdownBlocks incremental O(tail), splitStructuredJsonSegments, and remote block path caching preserve exact parity', () => {
+  // 1. toJsonSafe parity across edge-case JS types
+  const referenceJsonSafe = (v: unknown): unknown =>
+    JSON.parse(
+      JSON.stringify(v, (_k, item) => {
+        if (typeof item === 'bigint') return item.toString()
+        if (typeof item === 'function') return undefined
+        return item
+      })
+    )
+  const fixtures: unknown[] = [
+    null,
+    'hello',
+    42,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    true,
+    99n,
+    {
+      type: 'message_update',
+      streamingWire: 1,
+      assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'abc' }
+    },
+    {
+      keep: 'ok',
+      dropUndef: undefined,
+      dropFn: () => 1,
+      dropSym: Symbol('x'),
+      arr: [1, undefined, () => 2, Symbol('y'), Number.NaN, 'z']
+    },
+    {
+      big: 12345678901234567890n,
+      err: new Error('boom'),
+      when: new Date('2026-12-25T00:00:00.000Z'),
+      custom: {
+        raw: 1,
+        toJSON() {
+          return { serialized: true }
+        }
+      }
+    }
+  ]
+  for (const sample of fixtures) {
+    assert.deepEqual(toJsonSafe(sample), referenceJsonSafe(sample))
+  }
+
+  // 2. Incremental O(active_tail) Markdown streaming block splitting parity + reference stability
+  const streamChunks = [
+    '# Differential QTL Report\n\n',
+    ...Array.from(
+      { length: 30 },
+      (_, idx) =>
+        `Paragraph ${idx}: analyzing cis-mQTL locus chr${(idx % 22) + 1}:${100_000 + idx * 500} in \`results/qtl_${idx}.tsv\`.\n\n`
+    ),
+    '```r\nfit <- lm(y ~ genotype + cell_type)\nsummary(fit)\n```\n\n',
+    'Final summary with remote file `src/pipeline.nf`.\n\nNext steps: Review `results/qtl_0.tsv`.'
+  ]
+  let mdAcc = ''
+  let mdState: ReturnType<typeof resolveStreamingMarkdownBlocks> | null = null
+  let firstFrozenBlockRef: string | undefined
+  for (const chunk of streamChunks) {
+    mdAcc += chunk
+    mdState = resolveStreamingMarkdownBlocks(mdAcc, mdState)
+    assert.deepEqual(
+      mdState.blocks,
+      splitMarkdownStreamingBlocks(mdAcc),
+      'incremental resolveStreamingMarkdownBlocks must match full splitMarkdownStreamingBlocks on every frame'
+    )
+    if (mdState.frozenBlocks.length > 0) {
+      if (firstFrozenBlockRef === undefined) {
+        firstFrozenBlockRef = mdState.frozenBlocks[0]
+      } else {
+        assert.equal(
+          mdState.frozenBlocks[0],
+          firstFrozenBlockRef,
+          'committed prefix Markdown block string reference must stay stable'
+        )
+      }
+    }
+  }
+
+  // Appending a late reference-link definition must cleanly fall back to single-block [doc]
+  const withLateRefDef = `${mdAcc}\n\n[locus]: https://example.org/qtl\n`
+  const fallbackState = resolveStreamingMarkdownBlocks(withLateRefDef, mdState)
+  assert.deepEqual(fallbackState.blocks, [withLateRefDef])
+  assert.equal(fallbackState.hasCrossBlockDep, true)
+
+  // 3. Per-block remote path reference caching & reference stability
+  const remoteCtx = {
+    hostAlias: 'hpc-gpu',
+    canonicalRoot: '/work/qtl',
+    existsByPath: new Map<string, 'file' | 'directory'>([
+      ['/work/qtl/src/pipeline.nf', 'file']
+    ])
+  }
+  const refs1 = resolveMarkdownPathReferences({
+    text: mdAcc,
+    blocks: mdState!.blocks,
+    cwd: '/work/qtl',
+    remoteProject: remoteCtx as never,
+    previous: EMPTY_MARKDOWN_PATH_REFERENCES
+  })
+  const refs2 = resolveMarkdownPathReferences({
+    text: `${mdAcc} extra prose`,
+    blocks: [...mdState!.blocks.slice(0, -1), `${mdState!.blocks.at(-1)} extra prose`],
+    cwd: '/work/qtl',
+    remoteProject: remoteCtx as never,
+    previous: refs1
+  })
+  assert.equal(refs2, refs1, 'unchanged path references must preserve exact array reference')
+
+  // 4. Zero-allocation fast paths on structuredJson & stripSuggestedNextActionFromText
+  assert.deepEqual(splitStructuredJsonSegments('Pure markdown report\n\n```python\nx = {1: 2}\n```'), [
+    { kind: 'markdown', text: 'Pure markdown report\n\n```python\nx = {1: 2}\n```' }
+  ])
+  assert.equal(
+    stripSuggestedNextActionFromText(mdAcc).includes('Next steps:'),
+    false,
+    'trailing suggested next action must still be stripped when hint keyword is present'
+  )
+  const plainNoHint = 'Pure scientific output without any suggestion trailer.\n'.repeat(50)
+  assert.equal(stripSuggestedNextActionFromText(plainNoHint), plainNoHint)
 })

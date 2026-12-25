@@ -34,6 +34,8 @@ const SUGGESTED_ACTION_HEADING_RE = new RegExp(
   'i'
 )
 
+const QUICK_SUGGESTED_ACTION_HINT_RE = /下一步|建议|next\s+steps?/i
+
 function inlineSuggestedActionText(line: string): string | null {
   const match = line.match(INLINE_SUGGESTED_ACTION_RE)
   if (!match) return null
@@ -49,6 +51,7 @@ function isUsableSuggestedAction(value: string): boolean {
 }
 
 function suggestedNextActionFromText(content: string): string | null {
+  if (!content || !QUICK_SUGGESTED_ACTION_HINT_RE.test(content)) return null
   const lines = content.split(/\r?\n/)
 
   for (let index = lines.length - 1; index >= 0; index -= 1) {
@@ -96,6 +99,7 @@ const DELIVERABLES_COMMENT_LINE_RE = /^<!--\s*phi:deliverables\b[\s\S]*?-->$/
  * Ignores any trailing `<!-- phi:deliverables [...] -->` HTML comment so both markers coexist.
  */
 export function stripSuggestedNextActionFromText(content: string): string {
+  if (!content || !QUICK_SUGGESTED_ACTION_HINT_RE.test(content)) return content
   const lines = content.split(/\r?\n/)
   let lastVisibleIndex = lines.length - 1
   while (

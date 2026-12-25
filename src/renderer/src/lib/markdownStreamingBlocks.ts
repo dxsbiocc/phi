@@ -15,6 +15,8 @@ export interface SplitMarkdownBlocksOptions {
   inline?: boolean
   /** Minimum character length before block splitting engages (defaults to 400). */
   minLength?: number
+  /** Fast O(1) anchor verification when the caller streams monotonic appends. */
+  appendOnlyHint?: boolean
 }
 
 type BlockKind = 'none' | 'list' | 'indented' | 'other'
@@ -52,7 +54,6 @@ const TOP_LEVEL_FENCE_OPEN = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/
 const INDENTED_FENCE_OPEN = /^[ \t]*(`{3,}|~{3,})(.*)$/
 const TOP_LEVEL_FENCE_CLOSE = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/
 const INDENTED_FENCE_CLOSE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/
-const BLANK_LINE_PATTERN = /^[ \t]*$/
 const UNORDERED_LIST_PATTERN = /^[ ]{0,3}[-*+](?:[ \t]+|$)/
 const ORDERED_LIST_PATTERN = /^[ ]{0,3}\d{1,9}[.)](?:[ \t]+|$)/
 const INDENTED_CODE_LINE_PATTERN = /^(?: {4}|\t)/
@@ -183,7 +184,16 @@ function canSplitBeforeLine(line: string, state: ScanState): boolean {
 }
 
 function hasCrossBlockDependency(line: string): boolean {
+  if (!line.includes(']:') && !line.includes('[^')) return false
   return REFERENCE_DEF_PATTERN.test(line) || FOOTNOTE_PATTERN.test(line)
+}
+
+function isBlankRange(text: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code !== 32 && code !== 9) return false
+  }
+  return true
 }
 
 function flushPendingSplitIfSafe(line: string, lineStart: number, state: ScanState): void {
@@ -265,31 +275,155 @@ function recordBlankLine(state: ScanState): void {
   state.pendingBreakEnd = state.lastNonBlankEnd
 }
 
+export interface StreamingMarkdownBlocksState {
+  readonly source: string
+  readonly inline: boolean
+  readonly minLength: number
+  readonly hasCrossBlockDep: boolean
+  readonly frozenBlocks: readonly string[]
+  readonly tailBlockStart: number
+  readonly blocks: string[]
+}
+
+function scanMarkdownBlocksFrom(
+  text: string,
+  startOffset: number,
+  initialBlocks: readonly string[]
+): { blocks: string[]; frozenBlocks: readonly string[]; tailBlockStart: number; hasCrossBlockDep: boolean } {
+  const state = createScanState(text)
+  state.blockStart = startOffset
+  let cursor = startOffset
+  while (cursor < text.length) {
+    const nlIndex = text.indexOf('\n', cursor)
+    const lineEnd = nlIndex === -1 ? text.length : nlIndex
+    const lineContentEnd =
+      lineEnd > cursor && text.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd
+
+    if (isBlankRange(text, cursor, lineContentEnd)) {
+      recordBlankLine(state)
+    } else {
+      const line = text.slice(cursor, lineContentEnd)
+      if (!advanceNonBlankLine(line, cursor, lineContentEnd, state)) {
+        return {
+          blocks: [text],
+          frozenBlocks: [],
+          tailBlockStart: 0,
+          hasCrossBlockDep: true
+        }
+      }
+    }
+
+    cursor = nlIndex === -1 ? text.length : nlIndex + 1
+  }
+
+  if (initialBlocks.length === 0 && state.blocks.length === 0) {
+    return {
+      blocks: [text],
+      frozenBlocks: [],
+      tailBlockStart: 0,
+      hasCrossBlockDep: false
+    }
+  }
+  const frozenBlocks =
+    state.blocks.length === 0
+      ? initialBlocks
+      : initialBlocks.length === 0
+        ? state.blocks
+        : [...initialBlocks, ...state.blocks]
+  const blocks = [...frozenBlocks, text.slice(state.blockStart)]
+  return {
+    blocks,
+    frozenBlocks,
+    tailBlockStart: state.blockStart,
+    hasCrossBlockDep: false
+  }
+}
+
+function canResumeMarkdownScan(
+  text: string,
+  previous: StreamingMarkdownBlocksState | null | undefined,
+  inline: boolean,
+  minLength: number,
+  appendOnlyHint: boolean
+): previous is StreamingMarkdownBlocksState {
+  if (!previous) return false
+  if (
+    previous.inline !== inline ||
+    previous.minLength !== minLength ||
+    previous.hasCrossBlockDep ||
+    previous.frozenBlocks.length === 0
+  ) {
+    return false
+  }
+  const prevLen = previous.source.length
+  if (prevLen === 0 || text.length < prevLen || previous.tailBlockStart > prevLen) {
+    return false
+  }
+  const midIdx = prevLen >> 1
+  if (
+    text.charCodeAt(0) !== previous.source.charCodeAt(0) ||
+    text.charCodeAt(midIdx) !== previous.source.charCodeAt(midIdx) ||
+    text.charCodeAt(prevLen - 1) !== previous.source.charCodeAt(prevLen - 1) ||
+    (previous.tailBlockStart < prevLen &&
+      text.charCodeAt(previous.tailBlockStart) !==
+        previous.source.charCodeAt(previous.tailBlockStart))
+  ) {
+    return false
+  }
+  return appendOnlyHint ? true : text.startsWith(previous.source)
+}
+
+/**
+ * Incrementally updates streaming Markdown top-level blocks in O(active_tail_block) time
+ * when `text` appends to `previous.source`, reusing all committed prefix blocks by reference
+ * while remaining bit-identical to a full scan (including reference-link / footnote fallback).
+ */
+export function resolveStreamingMarkdownBlocks(
+  text: string,
+  previous: StreamingMarkdownBlocksState | null | undefined,
+  options: SplitMarkdownBlocksOptions = {}
+): StreamingMarkdownBlocksState {
+  const {
+    inline = false,
+    minLength = MIN_STREAMING_MARKDOWN_SPLIT_LENGTH,
+    appendOnlyHint = false
+  } = options
+  if (previous && previous.source === text && previous.inline === inline && previous.minLength === minLength) {
+    return previous
+  }
+  if (inline || text.length < minLength) {
+    return {
+      source: text,
+      inline,
+      minLength,
+      hasCrossBlockDep: false,
+      frozenBlocks: [],
+      tailBlockStart: 0,
+      blocks: [text]
+    }
+  }
+  const resume = canResumeMarkdownScan(text, previous, inline, minLength, appendOnlyHint)
+  const scanned = scanMarkdownBlocksFrom(
+    text,
+    resume ? previous.tailBlockStart : 0,
+    resume ? previous.frozenBlocks : []
+  )
+  return {
+    source: text,
+    inline,
+    minLength,
+    hasCrossBlockDep: scanned.hasCrossBlockDep,
+    frozenBlocks: scanned.frozenBlocks,
+    tailBlockStart: scanned.tailBlockStart,
+    blocks: scanned.blocks
+  }
+}
+
 export function splitMarkdownStreamingBlocks(
   text: string,
   options: SplitMarkdownBlocksOptions = {}
 ): string[] {
   const { inline = false, minLength = MIN_STREAMING_MARKDOWN_SPLIT_LENGTH } = options
   if (inline || text.length < minLength) return [text]
-
-  const state = createScanState(text)
-  let cursor = 0
-  while (cursor < text.length) {
-    const nlIndex = text.indexOf('\n', cursor)
-    const lineEnd = nlIndex === -1 ? text.length : nlIndex
-    const lineContentEnd = lineEnd > cursor && text[lineEnd - 1] === '\r' ? lineEnd - 1 : lineEnd
-    const line = text.slice(cursor, lineContentEnd)
-
-    if (BLANK_LINE_PATTERN.test(line)) {
-      recordBlankLine(state)
-    } else if (!advanceNonBlankLine(line, cursor, lineContentEnd, state)) {
-      return [text]
-    }
-
-    cursor = nlIndex === -1 ? text.length : nlIndex + 1
-  }
-
-  if (state.blocks.length === 0) return [text]
-  state.blocks.push(text.slice(state.blockStart))
-  return state.blocks
+  return scanMarkdownBlocksFrom(text, 0, []).blocks
 }

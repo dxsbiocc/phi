@@ -194,6 +194,20 @@ function matchesSessionTarget(
   return targetGeneration === undefined || entry.sessionGeneration === targetGeneration
 }
 
+function compactSingleDeltaPayload(
+  payload: Record<string, unknown>,
+  deltaInfo: CoalesceableDeltaInfo
+): Record<string, unknown> {
+  return deltaInfo.deltaType === 'toolcall_delta'
+    ? compactToolcallDeltaPayload(payload, deltaInfo.assistantMessageEvent)
+    : compactTextOrThinkingDeltaPayload(
+        payload,
+        deltaInfo.assistantMessageEvent,
+        deltaInfo.deltaType,
+        deltaInfo.delta
+      )
+}
+
 function materializePendingPayload(pending: PendingDeltaBuffer): Record<string, unknown> {
   if (pending.deltaType === 'toolcall_delta') {
     return compactToolcallDeltaPayload(pending.latestPayload, pending.latestAssistantMessageEvent, {
@@ -325,12 +339,12 @@ export class StreamingEventCoalescer {
   }
 
   publish(payload: Record<string, unknown>, sessionKey?: string): void {
+    const deltaInfo = extractCoalesceableDelta(payload)
     if (this.intervalMs <= 0) {
-      this.onEmit(payload)
+      this.onEmit(deltaInfo ? compactSingleDeltaPayload(payload, deltaInfo) : payload)
       return
     }
 
-    const deltaInfo = extractCoalesceableDelta(payload)
     if (!deltaInfo) {
       this.flush()
       this.lastEmitted = null
@@ -376,16 +390,7 @@ export class StreamingEventCoalescer {
         : this.intervalMs
 
     if (elapsed < 0 || elapsed >= this.intervalMs) {
-      const immediatePayload =
-        deltaInfo.deltaType === 'toolcall_delta'
-          ? compactToolcallDeltaPayload(payload, deltaInfo.assistantMessageEvent)
-          : compactTextOrThinkingDeltaPayload(
-              payload,
-              deltaInfo.assistantMessageEvent,
-              deltaInfo.deltaType,
-              deltaInfo.delta
-            )
-      this.emitImmediateDelta(immediatePayload, stream, nowMs)
+      this.emitImmediateDelta(compactSingleDeltaPayload(payload, deltaInfo), stream, nowMs)
       return
     }
 

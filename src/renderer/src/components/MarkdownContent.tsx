@@ -17,7 +17,10 @@ import {
 } from 'react'
 import { defaultUrlTransform, type Components } from 'react-markdown'
 import { useMarkdownPlugins } from '../lib/markdownMathPlugins'
-import { splitMarkdownStreamingBlocks } from '../lib/markdownStreamingBlocks'
+import {
+  resolveStreamingMarkdownBlocks,
+  type StreamingMarkdownBlocksState
+} from '../lib/markdownStreamingBlocks'
 import { MemoizedMarkdownBlock } from './markdown/MemoizedMarkdownBlock'
 import {
   remotePathWithinProjectUri,
@@ -29,8 +32,8 @@ import {
 } from '../lib/remoteProjectFileContext'
 import { tokenizeLocalPaths } from '../lib/localPaths'
 import {
-  EMPTY_MARKDOWN_PATH_REFERENCES,
-  resolveMarkdownPathReferences
+  resolveStreamingMarkdownPathReferences,
+  type StreamingMarkdownPathCacheState
 } from '../lib/markdownBlockPathCache'
 import { smilesExpressionFromInlineCode } from '../lib/moleculeExpressions'
 import type { FilePreview } from '../types'
@@ -587,6 +590,8 @@ type MarkdownContentProps = {
   allowCodeActions?: boolean
   /** Render one inline sentence, e.g. a changelog bullet, without block wrappers. */
   inline?: boolean
+  /** Enables O(1) append-only block anchor verification during live token streaming. */
+  isStreaming?: boolean
 }
 
 function MarkdownContentImpl({
@@ -597,7 +602,8 @@ function MarkdownContentImpl({
   enableMath = false,
   showColorPalettes = false,
   allowCodeActions = false,
-  inline = false
+  inline = false,
+  isStreaming = false
 }: MarkdownContentProps): React.JSX.Element {
   const uiLanguage = useUiLanguage()
   const inheritedOpenWebUrl = useContext(WebLinkOpenContext)
@@ -617,23 +623,28 @@ function MarkdownContentImpl({
         : undefined,
     [hasOnOpenLocalPath]
   )
-  const blocks = useMemo(() => splitMarkdownStreamingBlocks(text, { inline }), [inline, text])
-  const rawPathReferencePaths = useMemo(
-    () =>
-      resolveMarkdownPathReferences({
-        text,
-        blocks,
-        cwd,
-        remoteProject,
-        previous: EMPTY_MARKDOWN_PATH_REFERENCES
-      }),
-    [blocks, cwd, remoteProject, text]
-  )
-  const pathReferenceKey = rawPathReferencePaths.join('\0')
-  const pathReferencePaths = useMemo(
-    () => (pathReferenceKey ? pathReferenceKey.split('\0') : EMPTY_MARKDOWN_PATH_REFERENCES),
-    [pathReferenceKey]
-  )
+  const blocksCacheRef = useRef<StreamingMarkdownBlocksState | null>(null)
+  const blockState = useMemo(() => {
+    const nextState = resolveStreamingMarkdownBlocks(text, blocksCacheRef.current, {
+      inline,
+      appendOnlyHint: isStreaming
+    })
+    blocksCacheRef.current = nextState
+    return nextState
+  }, [inline, isStreaming, text])
+  const blocks = blockState.blocks
+  const pathCacheRef = useRef<StreamingMarkdownPathCacheState | null>(null)
+  const pathReferencePaths = useMemo(() => {
+    const nextPathState = resolveStreamingMarkdownPathReferences({
+      blocks: blockState.blocks,
+      frozenBlocks: blockState.frozenBlocks,
+      cwd,
+      remoteProject,
+      previousState: pathCacheRef.current
+    })
+    pathCacheRef.current = nextPathState
+    return nextPathState.paths
+  }, [blockState, cwd, remoteProject])
   const localStatPathKinds = useLocalPathKinds(cwd, pathReferencePaths, !remoteProject)
   const remoteStatPathKinds = useRemotePathKinds(remoteProject, pathReferencePaths)
   const localPathKinds = remoteProject ? remoteStatPathKinds : localStatPathKinds
@@ -957,7 +968,8 @@ function markdownContentPropsEqual(
     prev.enableMath === next.enableMath &&
     prev.allowCodeActions === next.allowCodeActions &&
     prev.showColorPalettes === next.showColorPalettes &&
-    prev.inline === next.inline
+    prev.inline === next.inline &&
+    prev.isStreaming === next.isStreaming
   )
 }
 

@@ -182,6 +182,9 @@ const ChatMessageList = memo(function ChatMessageList({
   // renders never mutate the cached groups or virtual item identity.
   const projection = projectChatTranscript(cachedProjection, messages, projectionOptions)
   if (projection !== cachedProjection) setCachedProjection(projection)
+  const projectionRef = useRef(projection)
+  projectionRef.current = projection
+  const projectionTailStart = projection.tailStart
   const {
     runningAgents,
     todoSnapshot,
@@ -737,7 +740,7 @@ const ChatMessageList = memo(function ChatMessageList({
               cwd,
               ...resolveOlderKernelRowMeta(
                 (i) => {
-                  const g = projectedRenderGroupAt(projection, i)
+                  const g = projectedRenderGroupAt(projectionRef.current, i)
                   return g.kind === 'single' ? g.item : undefined
                 },
                 absoluteIndex,
@@ -800,7 +803,7 @@ const ChatMessageList = memo(function ChatMessageList({
       isGenerating,
       queuedRun,
       virtualItems.length,
-      projection,
+      projectionTailStart,
       olderKernelSession
     ]
   )

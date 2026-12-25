@@ -555,6 +555,14 @@ function persistAssistantMessageUpdate(
     if (prev === undefined || ame.delta.length > 0) {
       run.thinkingBlocks.set(contentIndex, prev === undefined ? ame.delta : `${prev}${ame.delta}`)
     }
+  } else if (ame?.type === 'thinking_end' && typeof ame.content === 'string') {
+    const contentIndex = typeof ame.contentIndex === 'number' ? ame.contentIndex : 0
+    if (!run.thinkingBlockStartedAtMs.has(contentIndex)) {
+      run.thinkingBlockStartedAtMs.set(contentIndex, summaryTimestampMs(summary))
+    }
+    if (ame.content.length > 0) {
+      run.thinkingBlocks.set(contentIndex, ame.content)
+    }
   }
   return withRunId(run, browserSafeAssistantMessageUpdate(summary))
 }

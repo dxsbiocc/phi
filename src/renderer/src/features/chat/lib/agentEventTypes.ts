@@ -55,6 +55,7 @@ export interface AgentEventSummary {
   assistantMessageEvent?: {
     type?: string
     delta?: string
+    content?: string
     contentIndex?: number
     toolCallId?: string
     toolName?: string

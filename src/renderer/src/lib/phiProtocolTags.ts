@@ -277,9 +277,13 @@ function trimStreamingPartialTail(
   return { sliceEnd: lineOffset, trimmed: true }
 }
 
-function hasAsciiCaseInsensitivePhiPrefix(text: string): boolean {
-  let idx = text.indexOf('<')
-  const limit = text.length - 4
+function hasAsciiCaseInsensitivePhiPrefixFrom(
+  text: string,
+  fromIndex: number,
+  endExclusive = text.length
+): boolean {
+  let idx = text.indexOf('<', Math.max(0, fromIndex))
+  const limit = endExclusive - 4
   while (idx !== -1 && idx <= limit) {
     const c1 = text.charCodeAt(idx + 1) | 32
     if (
@@ -292,6 +296,10 @@ function hasAsciiCaseInsensitivePhiPrefix(text: string): boolean {
     idx = text.indexOf('<', idx + 1)
   }
   return false
+}
+
+function hasAsciiCaseInsensitivePhiPrefix(text: string): boolean {
+  return hasAsciiCaseInsensitivePhiPrefixFrom(text, 0)
 }
 
 function nextAsciiCaseInsensitivePhiOpenCandidate(text: string, fromIndex: number): number {
@@ -414,6 +422,153 @@ export function splitPhiProtocolSegments(
   const remaining = text.slice(cursor, endOffset)
   appendTextSegment(segments, remaining, lastWasInlineHidden && !remaining.includes('\n'))
   return segments
+}
+
+const EMPTY_PROTOCOL_SEGMENTS: readonly PhiProtocolSegment[] = Object.freeze([])
+
+function lineRangeHasOnlyClosedInlineCodePhiMentions(
+  text: string,
+  lineStart: number,
+  lineEnd: number
+): boolean {
+  let idx = text.indexOf('<', lineStart)
+  const limit = lineEnd - 4
+  while (idx !== -1 && idx <= limit) {
+    if (
+      (text.charCodeAt(idx + 1) | 32) === 112 &&
+      (text.charCodeAt(idx + 2) | 32) === 104 &&
+      (text.charCodeAt(idx + 3) | 32) === 105
+    ) {
+      let i = lineStart
+      let openTickLen = 0
+      while (i < idx) {
+        if (text.charCodeAt(i) === 96) {
+          let run = 0
+          while (i + run < idx && text.charCodeAt(i + run) === 96) run += 1
+          if (openTickLen === 0) openTickLen = run
+          else if (run === openTickLen) openTickLen = 0
+          i += run
+        } else {
+          i += 1
+        }
+      }
+      if (openTickLen === 0) return false
+      let closed = false
+      let j = idx + 4
+      while (j < lineEnd) {
+        if (text.charCodeAt(j) === 96) {
+          let run = 0
+          while (j + run < lineEnd && text.charCodeAt(j + run) === 96) run += 1
+          if (run === openTickLen) {
+            closed = true
+            break
+          }
+          j += run
+        } else {
+          j += 1
+        }
+      }
+      if (!closed) return false
+    }
+    idx = text.indexOf('<', idx + 1)
+  }
+  return true
+}
+
+function completedLinesAreProtocolInert(
+  text: string,
+  fromOffset: number,
+  endExclusive: number
+): boolean {
+  let cursor = fromOffset
+  while (cursor < endExclusive) {
+    const nl = text.indexOf('\n', cursor)
+    const lineEnd = nl === -1 || nl > endExclusive ? endExclusive : nl
+    if (hasAsciiCaseInsensitivePhiPrefixFrom(text, cursor, lineEnd)) {
+      if (!lineRangeHasOnlyClosedInlineCodePhiMentions(text, cursor, lineEnd)) return false
+    }
+    cursor = lineEnd + 1
+  }
+  return true
+}
+
+export interface StreamingProtocolCacheState {
+  readonly source: string
+  readonly verifiedSafeOffset: number
+  readonly segments: readonly PhiProtocolSegment[]
+}
+
+/**
+ * Incrementally resolves `<phi_*>` protocol segments during live streaming in O(delta)
+ * when completed prefix lines contain no open protocol tags or code fences, falling back
+ * to full `splitPhiProtocolSegments` whenever a protocol tag or code fence is active.
+ */
+export function resolveStreamingProtocolSegments(
+  content: string,
+  isStreaming: boolean,
+  previous?: StreamingProtocolCacheState | null
+): StreamingProtocolCacheState {
+  if (!isStreaming) {
+    return {
+      source: content,
+      verifiedSafeOffset: 0,
+      segments: splitPhiProtocolSegments(content, { settled: true })
+    }
+  }
+  if (!content) {
+    return { source: '', verifiedSafeOffset: 0, segments: EMPTY_PROTOCOL_SEGMENTS }
+  }
+  if (previous && previous.source === content) {
+    return previous
+  }
+
+  const prevLen = previous?.source.length ?? 0
+  const canFastResume =
+    previous !== null &&
+    previous !== undefined &&
+    previous.verifiedSafeOffset > 0 &&
+    content.length >= prevLen &&
+    content.charCodeAt(0) === previous.source.charCodeAt(0) &&
+    content.charCodeAt(previous.verifiedSafeOffset - 1) ===
+      previous.source.charCodeAt(previous.verifiedSafeOffset - 1) &&
+    content.charCodeAt(prevLen - 1) === previous.source.charCodeAt(prevLen - 1)
+
+  if (canFastResume) {
+    const scanStart = Math.max(0, previous.verifiedSafeOffset - 4)
+    if (
+      !content.includes('```', scanStart) &&
+      !content.includes('~~~', scanStart) &&
+      !hasAsciiCaseInsensitivePhiPrefixFrom(content, previous.verifiedSafeOffset)
+    ) {
+      const lastNl = content.lastIndexOf('\n')
+      const nextSafe =
+        lastNl >= previous.verifiedSafeOffset ? lastNl + 1 : previous.verifiedSafeOffset
+      return {
+        source: content,
+        verifiedSafeOffset: nextSafe,
+        segments: [{ kind: 'text', text: content }]
+      }
+    }
+  }
+
+  const segments = splitPhiProtocolSegments(content, { settled: false })
+  let verifiedSafeOffset = 0
+  if (
+    segments.length === 1 &&
+    segments[0].kind === 'text' &&
+    segments[0].text === content &&
+    !content.includes('```') &&
+    !content.includes('~~~')
+  ) {
+    const lastNl = content.lastIndexOf('\n')
+    if (lastNl > 0) {
+      const baseVerified = canFastResume ? previous.verifiedSafeOffset : 0
+      if (completedLinesAreProtocolInert(content, baseVerified, lastNl)) {
+        verifiedSafeOffset = lastNl + 1
+      }
+    }
+  }
+  return { source: content, verifiedSafeOffset, segments }
 }
 
 /**

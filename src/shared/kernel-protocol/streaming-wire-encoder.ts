@@ -4,9 +4,22 @@ export const STREAMING_WIRE_VERSION = 1
 
 export type JsonRecord = Record<string, JsonValue>
 
+const FNV1A_OFFSET_32 = 0x811c9dc5
+
+function updateFnv1a32(hash: number, text: string): number {
+  let h = hash >>> 0
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 0x01000193) >>> 0
+  }
+  return h
+}
+
 type EncoderSlot = {
   kind: 'text' | 'thinking' | 'toolCall'
   sawDelta: boolean
+  deltaChars: number
+  deltaHash: number
   finalized?: boolean
   toolCallId?: string
   toolName?: string
@@ -72,7 +85,12 @@ function createToolCallSlot(options?: {
   toolCallId?: string
   toolName?: string
 }): EncoderSlot {
-  const slot: EncoderSlot = { kind: 'toolCall', sawDelta: false }
+  const slot: EncoderSlot = {
+    kind: 'toolCall',
+    sawDelta: false,
+    deltaChars: 0,
+    deltaHash: FNV1A_OFFSET_32
+  }
   if (options?.finalized) slot.finalized = true
   if (options?.toolCallId) slot.toolCallId = options.toolCallId
   if (options?.toolName) slot.toolName = options.toolName
@@ -173,6 +191,17 @@ export class StreamingWireEncoder {
     if (type === 'done') {
       const compact: JsonRecord = { type: 'done' }
       if (typeof ame.reason === 'string') compact.reason = ame.reason
+      const doneMsg = isJsonRecord(ame.message)
+        ? ame.message
+        : isJsonRecord(payload.message)
+          ? payload.message
+          : undefined
+      if (doneMsg?.phiThinkingLoopInterrupted === true) {
+        compact.phiThinkingLoopInterrupted = true
+      }
+      if (doneMsg?.phiThinkingRecoveryClampApplied === true) {
+        compact.phiThinkingRecoveryClampApplied = true
+      }
       return compact
     }
     return type === 'error' ? ame : undefined
@@ -182,7 +211,9 @@ export class StreamingWireEncoder {
     const contentIndex = finiteIndex(ame.contentIndex)
     this.slots.set(contentIndex, {
       kind: type === 'text_start' ? 'text' : 'thinking',
-      sawDelta: false
+      sawDelta: false,
+      deltaChars: 0,
+      deltaHash: FNV1A_OFFSET_32
     })
     return { type, contentIndex }
   }
@@ -193,10 +224,14 @@ export class StreamingWireEncoder {
     const kind = type === 'text_delta' ? 'text' : 'thinking'
     let slot = this.slots.get(contentIndex)
     if (!slot || slot.kind !== kind) {
-      slot = { kind, sawDelta: false }
+      slot = { kind, sawDelta: false, deltaChars: 0, deltaHash: FNV1A_OFFSET_32 }
       this.slots.set(contentIndex, slot)
     }
-    if (delta.length > 0) slot.sawDelta = true
+    if (delta.length > 0) {
+      slot.sawDelta = true
+      slot.deltaChars += delta.length
+      slot.deltaHash = updateFnv1a32(slot.deltaHash, delta)
+    }
     return { type, contentIndex, delta }
   }
 
@@ -204,8 +239,13 @@ export class StreamingWireEncoder {
     const contentIndex = finiteIndex(ame.contentIndex)
     const slot = this.slots.get(contentIndex)
     const expectedKind = type === 'text_end' ? 'text' : 'thinking'
-    const preserveContent =
-      !(slot?.kind === expectedKind && slot.sawDelta) && typeof ame.content === 'string'
+    const matchesStreamedDeltas =
+      typeof ame.content === 'string' &&
+      slot?.kind === expectedKind &&
+      slot.sawDelta &&
+      ame.content.length === slot.deltaChars &&
+      updateFnv1a32(FNV1A_OFFSET_32, ame.content) === slot.deltaHash
+    const preserveContent = !matchesStreamedDeltas && typeof ame.content === 'string'
     return { type, contentIndex, ...(preserveContent ? { content: ame.content } : {}) }
   }
 
@@ -217,6 +257,8 @@ export class StreamingWireEncoder {
     this.slots.set(contentIndex, {
       kind: 'toolCall',
       sawDelta: false,
+      deltaChars: 0,
+      deltaHash: FNV1A_OFFSET_32,
       ...(toolCallId ? { toolCallId } : {}),
       ...(toolName ? { toolName } : {})
     })

@@ -271,10 +271,8 @@ export function contextHasThinkingRecoveryClampMarker(context: unknown): boolean
   return false
 }
 
-const SEGMENT_SPLIT_RE = /[\n.!?。！？]+/u
-const WHITESPACE_RE = /\s+/gu
-
 export const PHI_THINKING_LOOP_INTERRUPTED_FIELD = 'phiThinkingLoopInterrupted' as const
+export const PHI_THINKING_RECOVERY_CLAMP_FIELD = 'phiThinkingRecoveryClampApplied' as const
 
 /**
  * Out-of-band WeakMap linking synthetic thinking-loop-interrupted AssistantMessage
@@ -286,11 +284,24 @@ const recoveryMessages = new WeakMap<object, ThinkingRecoveryMeta>()
 
 export function recordThinkingRecoveryMeta(message: object, meta: ThinkingRecoveryMeta): void {
   recoveryMessages.set(message, meta)
+  if (meta.recoveryClampApplied && Object.isExtensible(message)) {
+    ;(message as Record<string, unknown>)[PHI_THINKING_RECOVERY_CLAMP_FIELD] = true
+  }
 }
 
 export function getThinkingRecoveryMeta(message: unknown): ThinkingRecoveryMeta | undefined {
   if (!message || typeof message !== 'object') return undefined
   return recoveryMessages.get(message)
+}
+
+/**
+ * Clone- and RPC-safe predicate for whether an assistant message executed under
+ * a one-shot thinking recovery clamp.
+ */
+export function isThinkingRecoveryClampApplied(message: unknown): boolean {
+  if (!message || typeof message !== 'object') return false
+  if (recoveryMessages.get(message)?.recoveryClampApplied) return true
+  return (message as Record<string, unknown>)[PHI_THINKING_RECOVERY_CLAMP_FIELD] === true
 }
 
 export function recordThinkingLoopInterruption(
@@ -371,10 +382,15 @@ export function stripSyntheticRedactedThinkingFromMessages<T>(messages: T[]): bo
     const record = entry as { role?: unknown; content?: unknown }
     if (record.role !== 'assistant' || !Array.isArray(record.content)) continue
     if (!record.content.some(isSyntheticEmptyRedactedThinkingBlock)) continue
-    messages[i] = {
+    const cloned = {
       ...(entry as Record<string, unknown>),
       content: record.content.filter((block) => !isSyntheticEmptyRedactedThinkingBlock(block))
     } as T
+    const interruptedMeta = interruptedMessages.get(entry as object)
+    if (interruptedMeta) interruptedMessages.set(cloned as object, interruptedMeta)
+    const recMeta = recoveryMessages.get(entry as object)
+    if (recMeta) recoveryMessages.set(cloned as object, recMeta)
+    messages[i] = cloned
     mutated = true
   }
   return mutated
@@ -618,6 +634,70 @@ interface WindowSegmentEntry {
   readonly norm: string
 }
 
+function normalizeSegmentSlice(
+  text: string,
+  start: number,
+  end: number,
+  minChars: number
+): string | undefined {
+  let s = start
+  while (s < end && isWhitespaceCode(text.charCodeAt(s))) s += 1
+  let e = end
+  while (e > s && isWhitespaceCode(text.charCodeAt(e - 1))) e -= 1
+  if (e - s < minChars) return undefined
+
+  let needsTransform = false
+  let hasNonAscii = false
+  let prevSpace = false
+  for (let i = s; i < e; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 0x80) hasNonAscii = true
+    if (isWhitespaceCode(code)) {
+      if (code !== 32 || prevSpace) needsTransform = true
+      prevSpace = true
+    } else {
+      if (code >= 65 && code <= 90) needsTransform = true
+      prevSpace = false
+    }
+  }
+  if (!needsTransform && !hasNonAscii) {
+    return text.slice(s, e)
+  }
+
+  let out = ''
+  let chunkStart = -1
+  let inWs = false
+  for (let i = s; i < e; i += 1) {
+    const code = text.charCodeAt(i)
+    if (isWhitespaceCode(code)) {
+      if (chunkStart !== -1) {
+        out += text.slice(chunkStart, i)
+        chunkStart = -1
+      }
+      if (!inWs) {
+        out += ' '
+        inWs = true
+      }
+    } else {
+      inWs = false
+      if (code >= 65 && code <= 90) {
+        if (chunkStart !== -1) {
+          out += text.slice(chunkStart, i)
+          chunkStart = -1
+        }
+        out += String.fromCharCode(code | 32)
+      } else if (chunkStart === -1) {
+        chunkStart = i
+      }
+    }
+  }
+  if (chunkStart !== -1) {
+    out += text.slice(chunkStart, e)
+  }
+  const normalized = hasNonAscii ? out.toLowerCase() : out
+  return normalized.length >= minChars ? normalized : undefined
+}
+
 export class ThinkingLoopDetector {
   private readonly cfg: Required<Omit<ThinkingLoopDetectorOptions, 'now'>>
   private readonly now: () => number
@@ -629,6 +709,8 @@ export class ThinkingLoopDetector {
   private segQueue: WindowSegmentEntry[] = []
   private segHead = 0
   private readonly windowCounts = new Map<string, number>()
+  private readonly freqHistogram: number[] = [0]
+  private maxRepeatCount = 0
   private windowSegmentCount = 0
   private totalLength = 0
   private nextCheckAt: number
@@ -705,6 +787,37 @@ export class ThinkingLoopDetector {
     return undefined
   }
 
+  private incrementSegmentCount(norm: string): void {
+    const prev = this.windowCounts.get(norm) ?? 0
+    const next = prev + 1
+    this.windowCounts.set(norm, next)
+    if (prev > 0) {
+      this.freqHistogram[prev] = (this.freqHistogram[prev] ?? 1) - 1
+    }
+    this.freqHistogram[next] = (this.freqHistogram[next] ?? 0) + 1
+    if (next > this.maxRepeatCount) {
+      this.maxRepeatCount = next
+    }
+    this.windowSegmentCount += 1
+  }
+
+  private decrementSegmentCount(norm: string): void {
+    const prev = this.windowCounts.get(norm) ?? 0
+    if (prev <= 0) return
+    this.freqHistogram[prev] = Math.max(0, (this.freqHistogram[prev] ?? 1) - 1)
+    if (prev === 1) {
+      this.windowCounts.delete(norm)
+    } else {
+      const next = prev - 1
+      this.windowCounts.set(norm, next)
+      this.freqHistogram[next] = (this.freqHistogram[next] ?? 0) + 1
+    }
+    while (this.maxRepeatCount > 0 && (this.freqHistogram[this.maxRepeatCount] ?? 0) === 0) {
+      this.maxRepeatCount -= 1
+    }
+    this.windowSegmentCount -= 1
+  }
+
   private ingestIncrementalBatch(newBatch: string): void {
     if (!newBatch) return
     const combinedTail = this.tailWindow + newBatch
@@ -719,8 +832,31 @@ export class ThinkingLoopDetector {
     const toSplit = this.pendingSegment + newBatch
     const baseOffset = this.parsedChars - this.pendingSegment.length
     this.parsedChars += newBatch.length
-    const parts = toSplit.split(SEGMENT_SPLIT_RE)
-    if (parts.length === 1) {
+
+    let segStart = 0
+    let i = 0
+    let sawDelimiter = false
+    while (i < toSplit.length) {
+      if (!isSegmentDelimiterCode(toSplit.charCodeAt(i))) {
+        i += 1
+        continue
+      }
+      sawDelimiter = true
+      const segEnd = i
+      while (i < toSplit.length && isSegmentDelimiterCode(toSplit.charCodeAt(i))) {
+        i += 1
+      }
+      if (segEnd - segStart >= minSegChars) {
+        const norm = normalizeSegmentSlice(toSplit, segStart, segEnd, minSegChars)
+        if (norm !== undefined) {
+          this.segQueue.push({ endPos: baseOffset + segEnd, norm })
+          this.incrementSegmentCount(norm)
+        }
+      }
+      segStart = i
+    }
+
+    if (!sawDelimiter) {
       this.pendingSegment =
         toSplit.length > this.cfg.windowChars
           ? toSplit.slice(toSplit.length - this.cfg.windowChars)
@@ -728,26 +864,13 @@ export class ThinkingLoopDetector {
       return
     }
 
-    let cursor = 0
-    for (let i = 0; i < parts.length - 1; i += 1) {
-      const raw = parts[i]
-      const endPos = baseOffset + cursor + raw.length
-      cursor += raw.length
-      while (cursor < toSplit.length && isSegmentDelimiterCode(toSplit.charCodeAt(cursor))) {
-        cursor += 1
-      }
-      if (raw.length < minSegChars) continue
-      const norm = raw.trim().toLowerCase().replace(WHITESPACE_RE, ' ')
-      if (norm.length < minSegChars) continue
-      this.segQueue.push({ endPos, norm })
-      this.windowCounts.set(norm, (this.windowCounts.get(norm) ?? 0) + 1)
-      this.windowSegmentCount += 1
-    }
-    const trailing = parts[parts.length - 1]
+    const trailingLen = toSplit.length - segStart
     this.pendingSegment =
-      trailing.length > this.cfg.windowChars
-        ? trailing.slice(trailing.length - this.cfg.windowChars)
-        : trailing
+      trailingLen === 0
+        ? ''
+        : trailingLen > this.cfg.windowChars
+          ? toSplit.slice(toSplit.length - this.cfg.windowChars)
+          : toSplit.slice(segStart)
   }
 
   private evictExpiredSegments(cutoff: number): void {
@@ -758,10 +881,7 @@ export class ThinkingLoopDetector {
     ) {
       const expired = this.segQueue[this.segHead]
       this.segHead += 1
-      const prev = this.windowCounts.get(expired.norm) ?? 0
-      if (prev <= 1) this.windowCounts.delete(expired.norm)
-      else this.windowCounts.set(expired.norm, prev - 1)
-      this.windowSegmentCount -= 1
+      this.decrementSegmentCount(expired.norm)
     }
     if (this.segHead > 64 && this.segHead * 2 >= this.segQueue.length) {
       this.segQueue = this.segQueue.slice(this.segHead)
@@ -782,10 +902,13 @@ export class ThinkingLoopDetector {
     const elapsedHit = this.checkElapsed()
     if (elapsedHit) return elapsedHit
 
+    const elapsedMs = this.elapsedMs
+
     if (total >= this.cfg.maxPureThinkingChars) {
       this.triggered = {
         reason: 'excessive_thinking',
-        totalChars: total
+        totalChars: total,
+        ...(elapsedMs !== undefined ? { elapsedMs } : {})
       }
       return this.triggered
     }
@@ -812,23 +935,26 @@ export class ThinkingLoopDetector {
           this.triggered = {
             reason: 'repetitive_loop',
             totalChars: total,
-            compressionRatio
+            compressionRatio,
+            ...(elapsedMs !== undefined ? { elapsedMs } : {})
           }
           return this.triggered
         }
       }
     }
 
-    // 2. Incremental normalized sentence/line repetition check (including active trailing fragment)
+    // 2. O(1) incremental normalized sentence/line repetition check (including active trailing fragment)
     let segmentCount = this.windowSegmentCount
     let uniqueCount = this.windowCounts.size
-    let topCount = 0
-    for (const count of this.windowCounts.values()) {
-      if (count > topCount) topCount = count
-    }
+    let topCount = this.maxRepeatCount
     if (this.pendingSegment.length >= this.cfg.minSegmentChars) {
-      const pendingNorm = this.pendingSegment.trim().toLowerCase().replace(WHITESPACE_RE, ' ')
-      if (pendingNorm.length >= this.cfg.minSegmentChars) {
+      const pendingNorm = normalizeSegmentSlice(
+        this.pendingSegment,
+        0,
+        this.pendingSegment.length,
+        this.cfg.minSegmentChars
+      )
+      if (pendingNorm !== undefined) {
         segmentCount += 1
         const pendingNext = (this.windowCounts.get(pendingNorm) ?? 0) + 1
         if (pendingNext === 1) uniqueCount += 1
@@ -848,7 +974,8 @@ export class ThinkingLoopDetector {
         reason: 'repetitive_loop',
         totalChars: total,
         repeatedCount: topCount,
-        uniqueRatio
+        uniqueRatio,
+        ...(elapsedMs !== undefined ? { elapsedMs } : {})
       }
       return this.triggered
     }

@@ -2,6 +2,7 @@ import {
   KERNEL_EVENT_APPROVAL_REQUESTED,
   KERNEL_EVENT_SESSION_EVENT,
   KERNEL_EVENT_SESSION_STATE,
+  STREAMING_WIRE_VERSION,
   StreamingWireEncoder,
   type JsonValue
 } from '../../shared/kernel-protocol'
@@ -152,6 +153,24 @@ function encodeSessionEventPayload(
   return encoded
 }
 
+const PRIMITIVE_ONLY_COMPACT_AME_TYPES = new Set([
+  'text_start',
+  'thinking_start',
+  'text_delta',
+  'thinking_delta',
+  'text_end',
+  'thinking_end',
+  'toolcall_start',
+  'toolcall_delta',
+  'done'
+])
+
+function isAlreadyJsonSafeCompactWireEvent(value: unknown): value is JsonValue {
+  if (!isRecord(value) || value.streamingWire !== STREAMING_WIRE_VERSION) return false
+  const ame = value.assistantMessageEvent
+  return isRecord(ame) && typeof ame.type === 'string' && PRIMITIVE_ONLY_COMPACT_AME_TYPES.has(ame.type)
+}
+
 function routeEvent(
   options: BindWorkerOutboundOptions,
   streamingEncoders: Map<string, StreamingWireEncoder>,
@@ -159,16 +178,17 @@ function routeEvent(
   payload: unknown,
   extra: Record<string, unknown>
 ): void {
-  const safeExtra = toJsonSafe(extra)
-  const extraRecord = isRecord(safeExtra) ? safeExtra : {}
-  const sessionId = typeof extraRecord.sessionId === 'string' ? extraRecord.sessionId : undefined
+  const sessionId = isRecord(extra) && typeof extra.sessionId === 'string' ? extra.sessionId : undefined
   const runId = sessionId ? options.activeRunId(sessionId) : undefined
   switch (name) {
     case 'sessionEvent': {
       if (sessionId) maybePauseAfterWriteResult(options, sessionId, payload)
       // Compact streaming updates BEFORE toJsonSafe so O(n) deltas never serialize O(n^2) partials.
       const compacted = encodeSessionEventPayload(streamingEncoders, sessionId, payload)
-      options.core.emitEvent(KERNEL_EVENT_SESSION_EVENT, toJsonSafe(compacted) as JsonValue, {
+      const safePayload = isAlreadyJsonSafeCompactWireEvent(compacted)
+        ? compacted
+        : (toJsonSafe(compacted) as JsonValue)
+      options.core.emitEvent(KERNEL_EVENT_SESSION_EVENT, safePayload, {
         sessionId,
         runId
       })
@@ -181,6 +201,8 @@ function routeEvent(
       emitApproval(options, sessionId, runId, toJsonSafe(payload))
       return
     case 'authPrompt': {
+      const safeExtra = toJsonSafe(extra)
+      const extraRecord = isRecord(safeExtra) ? safeExtra : {}
       const requestId =
         typeof extraRecord.requestId === 'string' ? extraRecord.requestId : undefined
       if (requestId) options.rejectAuthPrompt(requestId)

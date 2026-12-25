@@ -16,8 +16,8 @@ import {
   extractRawThinkingExcerpt,
   extractThinkingLoopExcerpt,
   getThinkingLoopInterruption,
-  getThinkingRecoveryMeta,
   isThinkingLoopInterruptedMessage,
+  isThinkingRecoveryClampApplied,
   stripSyntheticRedactedThinkingFromMessages
 } from '../lib/thinking-loop-guard'
 import {
@@ -192,7 +192,7 @@ function extractMessageText(message: unknown): {
   const stopReason = typeof record.stopReason === 'string' ? record.stopReason : undefined
   const text = texts.join('\n')
   const thinkingLoopInterrupted = isThinkingLoopInterruptedMessage(message)
-  const recoveryClampApplied = Boolean(getThinkingRecoveryMeta(message)?.recoveryClampApplied)
+  const recoveryClampApplied = isThinkingRecoveryClampApplied(message)
   const isPureThinkingLength =
     (stopReason === 'length' || stopReason === 'max_tokens') &&
     !hasToolCalls &&

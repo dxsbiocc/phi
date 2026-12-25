@@ -2,7 +2,11 @@ import { chatCopy } from '../../features/chat/lib/chatCopy'
 import { ThinkingOrb } from '../../features/chat/components/ThinkingOrb'
 import { nestedFoldChevronRevealSx } from '../../features/chat/lib/nestedFoldChevronStyles'
 import { useUiLanguage } from '../../lib/i18n'
-import { splitPhiProtocolSegments, type PhiProtocolSegment } from '../../lib/phiProtocolTags'
+import {
+  resolveStreamingProtocolSegments,
+  type PhiProtocolSegment,
+  type StreamingProtocolCacheState
+} from '../../lib/phiProtocolTags'
 import { Box, Collapse, Tooltip, Typography } from '@mui/material'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { usePersistedExpanded } from '../../lib/tabViewState'
@@ -63,157 +67,9 @@ function formatThinkingDuration(durationMs?: number): string {
     : chatCopy.thoughtForValueM(minutes)
 }
 
-function hasPhiPrefixFrom(text: string, fromIndex: number): boolean {
-  let idx = text.indexOf('<', Math.max(0, fromIndex))
-  const limit = text.length - 4
-  while (idx !== -1 && idx <= limit) {
-    if (
-      (text.charCodeAt(idx + 1) | 32) === 112 /* p */ &&
-      (text.charCodeAt(idx + 2) | 32) === 104 /* h */ &&
-      (text.charCodeAt(idx + 3) | 32) === 105 /* i */
-    ) {
-      return true
-    }
-    idx = text.indexOf('<', idx + 1)
-  }
-  return false
-}
-
-function lineHasOnlyClosedInlineCodePhiMentions(line: string): boolean {
-  let idx = line.indexOf('<')
-  const limit = line.length - 4
-  while (idx !== -1 && idx <= limit) {
-    if (
-      (line.charCodeAt(idx + 1) | 32) === 112 &&
-      (line.charCodeAt(idx + 2) | 32) === 104 &&
-      (line.charCodeAt(idx + 3) | 32) === 105
-    ) {
-      // Check CommonMark inline code span enclosure on this completed single line.
-      let i = 0
-      let openTickLen = 0
-      while (i < idx) {
-        if (line.charCodeAt(i) === 96) {
-          let run = 0
-          while (i + run < idx && line.charCodeAt(i + run) === 96) run += 1
-          if (openTickLen === 0) openTickLen = run
-          else if (run === openTickLen) openTickLen = 0
-          i += run
-        } else {
-          i += 1
-        }
-      }
-      if (openTickLen === 0) return false
-      let closed = false
-      let j = idx + 4
-      while (j < line.length) {
-        if (line.charCodeAt(j) === 96) {
-          let run = 0
-          while (j + run < line.length && line.charCodeAt(j + run) === 96) run += 1
-          if (run === openTickLen) {
-            closed = true
-            break
-          }
-          j += run
-        } else {
-          j += 1
-        }
-      }
-      if (!closed) return false
-    }
-    idx = line.indexOf('<', idx + 1)
-  }
-  return true
-}
-
-function completedLinesAreProtocolInert(text: string, fromOffset: number, endExclusive: number): boolean {
-  let cursor = fromOffset
-  while (cursor < endExclusive) {
-    const nl = text.indexOf('\n', cursor)
-    const lineEnd = nl === -1 || nl > endExclusive ? endExclusive : nl
-    if (hasPhiPrefixFrom(text.slice(cursor, lineEnd), 0)) {
-      if (!lineHasOnlyClosedInlineCodePhiMentions(text.slice(cursor, lineEnd))) return false
-    }
-    cursor = lineEnd + 1
-  }
-  return true
-}
-
-export interface StreamingProtocolCacheState {
-  readonly source: string
-  readonly verifiedSafeOffset: number
-  readonly segments: readonly PhiProtocolSegment[]
-}
-
-/**
- * Incrementally resolves `<phi_*>` protocol segments during live `isRunning` streaming
- * in O(delta) when completed prefix lines contain no open protocol tags or code fences,
- * falling back to full `splitPhiProtocolSegments` whenever a tag or fence is active.
- */
-export function resolveStreamingThinkingSegments(
-  content: string,
-  isRunning: boolean,
-  previous?: StreamingProtocolCacheState | null
-): StreamingProtocolCacheState {
-  if (!isRunning) {
-    return {
-      source: content,
-      verifiedSafeOffset: 0,
-      segments: splitPhiProtocolSegments(content, { settled: true })
-    }
-  }
-  if (!content) {
-    return { source: '', verifiedSafeOffset: 0, segments: EMPTY_PROTOCOL_SEGMENTS }
-  }
-  if (previous && previous.source === content) {
-    return previous
-  }
-
-  const prevLen = previous?.source.length ?? 0
-  const canFastResume =
-    previous !== null &&
-    previous !== undefined &&
-    previous.verifiedSafeOffset > 0 &&
-    content.length >= prevLen &&
-    content.charCodeAt(0) === previous.source.charCodeAt(0) &&
-    content.charCodeAt(previous.verifiedSafeOffset - 1) ===
-      previous.source.charCodeAt(previous.verifiedSafeOffset - 1) &&
-    content.charCodeAt(prevLen - 1) === previous.source.charCodeAt(prevLen - 1)
-
-  if (canFastResume) {
-    const scanStart = Math.max(0, previous.verifiedSafeOffset - 4)
-    if (
-      !content.includes('```', scanStart) &&
-      !content.includes('~~~', scanStart) &&
-      !hasPhiPrefixFrom(content, previous.verifiedSafeOffset)
-    ) {
-      const lastNl = content.lastIndexOf('\n')
-      const nextSafe = lastNl >= previous.verifiedSafeOffset ? lastNl + 1 : previous.verifiedSafeOffset
-      return {
-        source: content,
-        verifiedSafeOffset: nextSafe,
-        segments: [{ kind: 'text', text: content }]
-      }
-    }
-  }
-
-  const segments = splitPhiProtocolSegments(content, { settled: false })
-  let verifiedSafeOffset = 0
-  if (
-    segments.length === 1 &&
-    segments[0].kind === 'text' &&
-    segments[0].text === content &&
-    !content.includes('```') &&
-    !content.includes('~~~')
-  ) {
-    const lastNl = content.lastIndexOf('\n')
-    if (lastNl > 0) {
-      const baseVerified = canFastResume ? previous.verifiedSafeOffset : 0
-      if (completedLinesAreProtocolInert(content, baseVerified, lastNl)) {
-        verifiedSafeOffset = lastNl + 1
-      }
-    }
-  }
-  return { source: content, verifiedSafeOffset, segments }
+export {
+  resolveStreamingProtocolSegments as resolveStreamingThinkingSegments,
+  type StreamingProtocolCacheState
 }
 
 export interface StreamingThinkingChunkState {
@@ -423,7 +279,11 @@ export function ThinkingBlock({
   const protocolCacheRef = useRef<StreamingProtocolCacheState | null>(null)
   const segments = useMemo(() => {
     if (!shouldRenderBody) return EMPTY_PROTOCOL_SEGMENTS
-    const resolved = resolveStreamingThinkingSegments(content, isRunning, protocolCacheRef.current)
+    const resolved = resolveStreamingProtocolSegments(
+      content,
+      isRunning,
+      protocolCacheRef.current
+    )
     protocolCacheRef.current = resolved
     return resolved.segments
   }, [content, isRunning, shouldRenderBody])

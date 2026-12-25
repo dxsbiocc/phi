@@ -8,20 +8,28 @@ export function isJsonContainer(value: JsonValue): value is JsonContainer {
   return value !== null && typeof value === 'object'
 }
 
+function isWhitespaceCharCode(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13
+}
+
 /**
  * Parses raw text as a structured JSON object or array.
  * Returns null for primitives, prose, markdown, or incomplete/truncated JSON.
  */
 export function parseStructuredJson(text: string): JsonContainer | null {
-  const trimmed = text.trim()
-  if (trimmed.length < 2) return null
-  const first = trimmed[0]
-  const last = trimmed[trimmed.length - 1]
-  const isObjectShape = first === '{' && last === '}'
-  const isArrayShape = first === '[' && last === ']'
+  let start = 0
+  while (start < text.length && isWhitespaceCharCode(text.charCodeAt(start))) start += 1
+  let end = text.length
+  while (end > start && isWhitespaceCharCode(text.charCodeAt(end - 1))) end -= 1
+  if (end - start < 2) return null
+  const first = text.charCodeAt(start)
+  const last = text.charCodeAt(end - 1)
+  const isObjectShape = first === 123 /* { */ && last === 125 /* } */
+  const isArrayShape = first === 91 /* [ */ && last === 93 /* ] */
   if (!isObjectShape && !isArrayShape) return null
+  const candidate = start === 0 && end === text.length ? text : text.slice(start, end)
   try {
-    const parsed: unknown = JSON.parse(trimmed)
+    const parsed: unknown = JSON.parse(candidate)
     if (parsed !== null && typeof parsed === 'object') {
       return parsed as JsonContainer
     }
@@ -361,11 +369,161 @@ function isInsideInlineCodeSpan(line: string, targetIndex: number): boolean {
   return openTickLen > 0
 }
 
+function hasCaseInsensitiveAsciiInRange(
+  text: string,
+  start: number,
+  end: number,
+  lowerNeedle: string
+): number {
+  const needleLen = lowerNeedle.length
+  const limit = end - needleLen
+  const firstChar = lowerNeedle.charCodeAt(0)
+  for (let i = start; i <= limit; i += 1) {
+    const c0 = text.charCodeAt(i)
+    if (c0 !== firstChar && (c0 | 32) !== firstChar) continue
+    let matched = true
+    for (let k = 1; k < needleLen; k += 1) {
+      const ck = text.charCodeAt(i + k)
+      const nk = lowerNeedle.charCodeAt(k)
+      if (ck !== nk && (ck | 32) !== nk) {
+        matched = false
+        break
+      }
+    }
+    if (matched) return i
+  }
+  return -1
+}
+
+function hasAnyStructuredJsonCandidateFrom(text: string, fromOffset: number): boolean {
+  if (
+    text.indexOf('<', fromOffset) !== -1 &&
+    hasCaseInsensitiveAsciiInRange(text, fromOffset, text.length, PHI_AGENT_RESULT_OPEN) !== -1
+  ) {
+    return true
+  }
+  const fenceScanStart = Math.max(0, fromOffset - 4)
+  if (text.includes('```', fenceScanStart) || text.includes('~~~', fenceScanStart)) {
+    return true
+  }
+  const hasCr = text.indexOf('\r', fromOffset) !== -1
+  let lineStart = fromOffset
+  const len = text.length
+  while (lineStart < len) {
+    let p = lineStart
+    while (p < len && (text.charCodeAt(p) === 32 || text.charCodeAt(p) === 9)) p += 1
+    if (p < len) {
+      const ch = text.charCodeAt(p)
+      if (ch === 123 /* { */ || ch === 91 /* [ */) return true
+    }
+    const nl = text.indexOf('\n', lineStart)
+    if (!hasCr) {
+      if (nl === -1) break
+      lineStart = nl + 1
+      continue
+    }
+    const cr = text.indexOf('\r', lineStart)
+    if (nl === -1 && cr === -1) break
+    if (cr !== -1 && (nl === -1 || cr < nl)) {
+      lineStart = cr + 1 < len && text.charCodeAt(cr + 1) === 10 ? cr + 2 : cr + 1
+    } else {
+      lineStart = nl + 1
+    }
+  }
+  return false
+}
+
+function hasAnyStructuredJsonCandidate(text: string): boolean {
+  return hasAnyStructuredJsonCandidateFrom(text, 0)
+}
+
+export interface StreamingStructuredJsonCacheState {
+  readonly source: string
+  readonly verifiedSafeOffset: number
+  readonly segments: StructuredContentSegment[]
+}
+
+/**
+ * Incrementally resolves structured JSON / `<phi_agent_result>` segments in O(delta)
+ * during live streaming when completed prefix lines contain pure Markdown prose,
+ * falling back to full `splitStructuredJsonSegments` whenever any JSON / fence / tag candidate appears.
+ */
+export function resolveStreamingStructuredJsonSegments(
+  text: string,
+  isStreaming: boolean,
+  previous?: StreamingStructuredJsonCacheState | null
+): StreamingStructuredJsonCacheState {
+  if (!isStreaming) {
+    return {
+      source: text,
+      verifiedSafeOffset: 0,
+      segments: splitStructuredJsonSegments(text, { settled: true })
+    }
+  }
+  if (!text) {
+    return { source: '', verifiedSafeOffset: 0, segments: [] }
+  }
+  if (previous && previous.source === text) {
+    return previous
+  }
+  const prevLen = previous?.source.length ?? 0
+  const canFastResume =
+    previous !== null &&
+    previous !== undefined &&
+    previous.verifiedSafeOffset > 0 &&
+    text.length >= prevLen &&
+    text.charCodeAt(0) === previous.source.charCodeAt(0) &&
+    text.charCodeAt(previous.verifiedSafeOffset - 1) ===
+      previous.source.charCodeAt(previous.verifiedSafeOffset - 1) &&
+    text.charCodeAt(prevLen - 1) === previous.source.charCodeAt(prevLen - 1)
+
+  if (canFastResume) {
+    let firstNonWs = 0
+    while (firstNonWs < text.length && isWhitespaceCharCode(text.charCodeAt(firstNonWs))) {
+      firstNonWs += 1
+    }
+    const lead = firstNonWs < text.length ? text.charCodeAt(firstNonWs) : 0
+    if (
+      lead !== 123 &&
+      lead !== 91 &&
+      !hasAnyStructuredJsonCandidateFrom(text, previous.verifiedSafeOffset)
+    ) {
+      const lastNl = text.lastIndexOf('\n')
+      const nextSafe =
+        lastNl >= previous.verifiedSafeOffset ? lastNl + 1 : previous.verifiedSafeOffset
+      return {
+        source: text,
+        verifiedSafeOffset: nextSafe,
+        segments: [{ kind: 'markdown', text }]
+      }
+    }
+  }
+
+  const segments = splitStructuredJsonSegments(text, { settled: false })
+  let verifiedSafeOffset = 0
+  if (
+    segments.length === 1 &&
+    segments[0].kind === 'markdown' &&
+    segments[0].text === text &&
+    !hasAnyStructuredJsonCandidateFrom(text, 0)
+  ) {
+    const lastNl = text.lastIndexOf('\n')
+    if (lastNl > 0) {
+      verifiedSafeOffset = lastNl + 1
+    }
+  }
+  return { source: text, verifiedSafeOffset, segments }
+}
+
 function findPhiAgentResultOpenInLine(line: string): number {
-  const lower = line.toLowerCase()
   let searchFrom = 0
-  while (searchFrom < lower.length) {
-    const idx = lower.indexOf(PHI_AGENT_RESULT_OPEN, searchFrom)
+  while (searchFrom < line.length) {
+    const idx = hasCaseInsensitiveAsciiInRange(
+      line,
+      searchFrom,
+      line.length,
+      PHI_AGENT_RESULT_OPEN
+    )
     if (idx === -1) return -1
     if (!isInsideInlineCodeSpan(line, idx)) return idx
     searchFrom = idx + PHI_AGENT_RESULT_OPEN.length
@@ -386,7 +544,11 @@ function tryScanPhiAgentResultBlock(
   lineIdx: number,
   settled: boolean
 ): { nextLineIdx: number; segments: StructuredContentSegment[] } | null {
-  const lineText = text.slice(lines[lineIdx].start, lines[lineIdx].end)
+  const span = lines[lineIdx]
+  if (hasCaseInsensitiveAsciiInRange(text, span.start, span.end, PHI_AGENT_RESULT_OPEN) === -1) {
+    return null
+  }
+  const lineText = text.slice(span.start, span.end)
   const openInLine = findPhiAgentResultOpenInLine(lineText)
   if (openInLine === -1) return null
 
@@ -396,14 +558,19 @@ function tryScanPhiAgentResultBlock(
     emitted.push({ kind: 'markdown', text: leadingOnLine })
   }
 
-  const openOffset = lines[lineIdx].start + openInLine
+  const openOffset = span.start + openInLine
   const bodyStart = openOffset + PHI_AGENT_RESULT_OPEN.length
-  const closeRel = text.slice(bodyStart).toLowerCase().indexOf(PHI_AGENT_RESULT_CLOSE)
+  const closeAbs = hasCaseInsensitiveAsciiInRange(
+    text,
+    bodyStart,
+    text.length,
+    PHI_AGENT_RESULT_CLOSE
+  )
 
   // Streaming / unclosed envelope: while streaming, suppress raw XML tag and partial JSON when the
   // trailing text looks like an in-flight JSON payload. On settled/truncated text, render the
   // unwrapped body as markdown so truncated or aborted reports never render blank.
-  if (closeRel === -1) {
+  if (closeAbs === -1) {
     const trailing = text.slice(bodyStart)
     if (!looksLikeStreamingPhiAgentPayload(trailing)) return null
     if (settled) {
@@ -413,7 +580,7 @@ function tryScanPhiAgentResultBlock(
     return { nextLineIdx: lines.length, segments: emitted }
   }
 
-  const closeOffset = bodyStart + closeRel
+  const closeOffset = closeAbs
   const closeEnd = closeOffset + PHI_AGENT_RESULT_CLOSE.length
   let closeLineIdx = lineIdx
   while (closeLineIdx < lines.length && closeEnd > lines[closeLineIdx].lineEnd) {
@@ -460,6 +627,10 @@ export function splitStructuredJsonSegments(
     return [{ kind: 'json', value: whole, raw: text.trim() }]
   }
 
+  if (!hasAnyStructuredJsonCandidate(text)) {
+    return [{ kind: 'markdown', text }]
+  }
+
   const settled = options?.settled === true
   const lines = scanLineSpans(text)
   const segments: StructuredContentSegment[] = []
@@ -468,8 +639,7 @@ export function splitStructuredJsonSegments(
 
   let i = 0
   while (i < lines.length) {
-    const trimmedStart = text.slice(lines[i].start, lines[i].end).trimStart()
-
+    const span = lines[i]
     const agentResult = tryScanPhiAgentResultBlock(text, lines, i, settled)
     if (agentResult) {
       flushMarkdownSlice(text, lines, mdStartLine, i, segments)
@@ -480,26 +650,40 @@ export function splitStructuredJsonSegments(
       continue
     }
 
-    const fenced = tryScanFencedBlock(text, lines, i, trimmedStart)
-    if (fenced) {
-      if (fenced.jsonSegment) {
-        flushMarkdownSlice(text, lines, mdStartLine, i, segments)
-        segments.push(fenced.jsonSegment)
-        foundStructured = true
-        mdStartLine = fenced.nextLineIdx
-      }
-      i = fenced.nextLineIdx
-      continue
+    let firstNonWs = span.start
+    while (
+      firstNonWs < span.end &&
+      (text.charCodeAt(firstNonWs) === 32 || text.charCodeAt(firstNonWs) === 9)
+    ) {
+      firstNonWs += 1
     }
-
-    const unfenced = tryScanUnfencedJsonBlock(text, lines, i, trimmedStart)
-    if (unfenced) {
-      flushMarkdownSlice(text, lines, mdStartLine, i, segments)
-      segments.push(unfenced.jsonSegment)
-      foundStructured = true
-      i = unfenced.nextLineIdx
-      mdStartLine = i
-      continue
+    if (firstNonWs < span.end) {
+      const leadCode = text.charCodeAt(firstNonWs)
+      if (leadCode === 96 /* ` */ || leadCode === 126 /* ~ */) {
+        const trimmedStart = text.slice(firstNonWs, span.end)
+        const fenced = tryScanFencedBlock(text, lines, i, trimmedStart)
+        if (fenced) {
+          if (fenced.jsonSegment) {
+            flushMarkdownSlice(text, lines, mdStartLine, i, segments)
+            segments.push(fenced.jsonSegment)
+            foundStructured = true
+            mdStartLine = fenced.nextLineIdx
+          }
+          i = fenced.nextLineIdx
+          continue
+        }
+      } else if (leadCode === 123 /* { */ || leadCode === 91 /* [ */) {
+        const trimmedStart = text.slice(firstNonWs, span.end)
+        const unfenced = tryScanUnfencedJsonBlock(text, lines, i, trimmedStart)
+        if (unfenced) {
+          flushMarkdownSlice(text, lines, mdStartLine, i, segments)
+          segments.push(unfenced.jsonSegment)
+          foundStructured = true
+          i = unfenced.nextLineIdx
+          mdStartLine = i
+          continue
+        }
+      }
     }
 
     i++

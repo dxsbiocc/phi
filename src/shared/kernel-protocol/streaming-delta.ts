@@ -342,9 +342,13 @@ export class StreamingMessageAccumulator {
       })
     }
     if (type === 'done') {
+      const interrupted = ame.phiThinkingLoopInterrupted === true
+      const recoveryClamped = ame.phiThinkingRecoveryClampApplied === true
       return wrapMessageUpdate(createdAt, this.minimalMessageShell(), {
         type: 'done',
-        ...(typeof ame.reason === 'string' ? { reason: ame.reason } : {})
+        ...(typeof ame.reason === 'string' ? { reason: ame.reason } : {}),
+        ...(interrupted ? { phiThinkingLoopInterrupted: true } : {}),
+        ...(recoveryClamped ? { phiThinkingRecoveryClampApplied: true } : {})
       })
     }
     if (type === 'error') {
@@ -482,7 +486,19 @@ export class StreamingMessageAccumulator {
     }
     if (type === 'done') {
       const reason = typeof ame.reason === 'string' ? ame.reason : undefined
-      const finalMessage = this.buildLegacyMessage(reason)
+      const baseFinal = this.buildLegacyMessage(reason)
+      const finalMessage: JsonRecord =
+        ame.phiThinkingLoopInterrupted === true || ame.phiThinkingRecoveryClampApplied === true
+          ? {
+              ...baseFinal,
+              ...(ame.phiThinkingLoopInterrupted === true
+                ? { phiThinkingLoopInterrupted: true }
+                : {}),
+              ...(ame.phiThinkingRecoveryClampApplied === true
+                ? { phiThinkingRecoveryClampApplied: true }
+                : {})
+            }
+          : baseFinal
       return wrapMessageUpdate(createdAt, finalMessage, {
         type: 'done',
         ...(reason ? { reason } : {}),
