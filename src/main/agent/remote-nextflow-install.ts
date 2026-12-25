@@ -91,13 +91,15 @@ async function defaultRuntimeRoot(
 }
 
 function environmentReadyCommand(prefix: string): string {
-  const nextflow = `${prefix}/bin/nextflow`
-  const java = `${prefix}/bin/java`
+  const binDir = `${prefix}/bin`
+  const nextflow = `${binDir}/nextflow`
+  const java = `${binDir}/java`
   return `bash -lc ${shellQuote(
     [
       `test -x ${shellPathExpr(nextflow)}`,
       `test -x ${shellPathExpr(java)}`,
-      `NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false ${shellPathExpr(nextflow)} -version >/dev/null 2>&1`,
+      `unset JAVA_HOME`,
+      `PATH=${shellPathExpr(binDir)}:"$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false ${shellPathExpr(nextflow)} -version >/dev/null 2>&1`,
       `${shellPathExpr(java)} -version >/dev/null 2>&1`
     ].join(' && ')
   )}`

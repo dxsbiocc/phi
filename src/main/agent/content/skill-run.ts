@@ -90,6 +90,14 @@ function interpreterFor(script: string): string {
   return interpreter
 }
 
+function normalizeSkillScriptPath(script: string): string {
+  const withoutDotSlash = script.startsWith('./') ? script.slice(2) : script
+  if (withoutDotSlash.startsWith('scripts/')) {
+    return withoutDotSlash.slice('scripts/'.length)
+  }
+  return withoutDotSlash
+}
+
 function resolveSkillScript(skillDir: string, script: string): string {
   if (script.length === 0 || isAbsolute(script)) {
     throw new Error(`script path must be relative to scripts/: '${script}'`)
@@ -98,18 +106,26 @@ function resolveSkillScript(skillDir: string, script: string): string {
     throw new Error(`script path must stay inside scripts/: '${script}'`)
   }
   const scriptsDir = join(skillDir, 'scripts')
-  const absolute = resolve(scriptsDir, script)
-  if (!isInside(resolve(scriptsDir), absolute)) {
-    throw new Error(`script path must stay inside scripts/: '${script}'`)
+  const normalized = normalizeSkillScriptPath(script)
+  const candidates = normalized !== script ? [script, normalized] : [script]
+  let realFile: string | undefined
+  let realScripts: string | undefined
+  let realSkill: string | undefined
+  for (const candidate of candidates) {
+    const absolute = resolve(scriptsDir, candidate)
+    if (!isInside(resolve(scriptsDir), absolute)) {
+      throw new Error(`script path must stay inside scripts/: '${script}'`)
+    }
+    try {
+      realFile = realpathSync(absolute)
+      realScripts = realpathSync(scriptsDir)
+      realSkill = realpathSync(skillDir)
+      break
+    } catch {
+      // Try normalized candidate (e.g. "scripts/foo.py" -> "foo.py") if available.
+    }
   }
-  let realFile: string
-  let realScripts: string
-  let realSkill: string
-  try {
-    realFile = realpathSync(absolute)
-    realScripts = realpathSync(scriptsDir)
-    realSkill = realpathSync(skillDir)
-  } catch {
+  if (!realFile || !realScripts || !realSkill) {
     throw new Error(`script '${script}' does not exist`)
   }
   if (!isInside(realScripts, realFile) || !isInside(realSkill, realFile)) {

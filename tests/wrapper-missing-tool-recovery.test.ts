@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
+import { getCustomToolPath } from '../src/main/agent/environment'
 import { createMissingToolRuntime } from '../src/main/agent/missing-tool-runtime'
 import type { Project } from '../src/main/agent/projects'
 import { readHostRemoteEnvironmentPaths } from '../src/main/agent/remote-environment-store'
@@ -439,6 +440,38 @@ test('aborting checkRemoteWrapperEnvironment during remoteDoctor or installRemot
     await assert.rejects(installPromise, /aborted during micromamba create/)
     assert.equal(installClosed, true)
     assert.equal(readHostRemoteEnvironmentPaths(profile.id, agentDir).nextflow, undefined)
+  } finally {
+    rmSync(workDir, { recursive: true, force: true })
+  }
+})
+
+test('confirmManagedToolBuild rejects an outdated local Nextflow before saving it to environment.json', async () => {
+  if (process.platform === 'win32') return
+  const workDir = mkdtempSync(join(tmpdir(), 'phi-missing-nf-old-'))
+  const agentDir = join(workDir, 'agent')
+  const oldNextflow = join(workDir, 'nextflow')
+  writeFileSync(oldNextflow, '#!/bin/sh\necho "version 23.10.0 build 5889"\n', { mode: 0o755 })
+  try {
+    const runtime = createMissingToolRuntime({
+      agentDir,
+      prompt: async () => ({ action: 'path', path: oldNextflow }),
+      confirmEnvironmentBuild: async () => false,
+      findActivePromptRun: () => ({ phiSessionId: 'phi-old-nf', cwd: workDir }),
+      getProject: () => undefined,
+      projectRemoteRuntimeRoot: () => ({ configured: '/tmp' }),
+      connectRemoteWorkspaceHost: async () => {
+        throw new Error('unused')
+      }
+    })
+    await assert.rejects(
+      runtime.confirmManagedToolBuild({
+        runtimeSessionId: 'rt-old-nf',
+        ref: 'phi:nextflow@1',
+        estimate: {}
+      } as never),
+      /23\.10\.0/
+    )
+    assert.equal(getCustomToolPath('nextflow', agentDir), undefined)
   } finally {
     rmSync(workDir, { recursive: true, force: true })
   }

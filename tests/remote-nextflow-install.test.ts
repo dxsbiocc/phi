@@ -97,8 +97,12 @@ test('Nextflow installer creates and verifies the Phi-managed environment', asyn
       alreadyInstalled: false
     })
     assert.equal(h.commands.length, 3)
+    assert.match(h.commands[0], /unset JAVA_HOME/)
+    assert.match(h.commands[0], /PATH=.*\/srv\/phi\/runtime\/envs\/phi-nextflow\/bin/)
     assert.match(h.commands[1], /micromamba.*create/)
     assert.match(h.commands[1], /openjdk>=17/)
+    assert.match(h.commands[2], /unset JAVA_HOME/)
+    assert.match(h.commands[2], /PATH=.*\/srv\/phi\/runtime\/envs\/phi-nextflow\/bin/)
     assert.doesNotMatch(h.commands.join('\n'), /get\.nextflow\.io|curl|\.local\/bin|\bsudo\b/)
     assert.equal(h.closed(), true)
   } finally {

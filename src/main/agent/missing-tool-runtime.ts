@@ -1,11 +1,11 @@
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 
 import type { MissingToolPrompt, MissingToolRejectReason } from '../../shared/agentInteractionTypes'
 import type { RemoteContainerRuntime } from '../../shared/wrapperRemoteTypes'
 import type { ConfirmBuildRequest } from './content/environment-gate'
 import { formatDownloadBytes } from './content/environment-build-prompt'
 import { getRuntimeRoot } from './envs/runtime'
-import { getCustomToolPath, setEnvironmentToolPath } from './environment'
+import { getActiveToolPath, getCustomToolPath, setEnvironmentToolPath } from './environment'
 import { raceWithAbort, type ResolvedMissingToolChoice } from './host-requests/missing-tool-prompt'
 import type { ResolveMissingRemoteJupyter } from './notebook/remote-kernelspec-adapter'
 import type { Project } from './projects'
@@ -19,6 +19,11 @@ import { readHostRuntimeRoot } from './remote-runtime-root-store'
 import type { RemoteSshSession } from './wrappers/remote-ssh-session'
 import { connectRemoteSshSession } from './wrappers/remote-ssh-session'
 import type { WrapperExecutionProfile } from './wrappers/composition/executor'
+import { hostNextflowRejection } from './wrappers/composition/nextflow-launch'
+import {
+  isNextflowVersionSupported,
+  parseNextflowVersion
+} from './wrappers/composition/nextflow-version'
 import type { WrapperTargetDoctorSnapshot } from './wrappers/target-policy'
 import type { ResolvedRemoteTarget } from './wrappers/remote-connection-resolver'
 import {
@@ -281,12 +286,21 @@ async function hasSupportedRemoteJava(
   execution: ReturnType<typeof remoteSessionMissingToolExecution>,
   signal?: AbortSignal
 ): Promise<boolean> {
-  const java = await execution.run([join(dirname(nextflowPath), 'java'), '-version'], {
-    cwd,
-    timeoutMs: 10_000,
-    maxOutputBytes: 16 * 1024,
-    ...(signal ? { signal } : {})
-  })
+  const java = await execution.run(
+    [
+      'sh',
+      '-c',
+      'nf_dir=$(dirname "$1"); if [ -x "$nf_dir/java" ]; then unset JAVA_HOME; "$nf_dir/java" -version; else java -version; fi',
+      'phi-remote-java-version',
+      nextflowPath
+    ],
+    {
+      cwd,
+      timeoutMs: 10_000,
+      maxOutputBytes: 16 * 1024,
+      ...(signal ? { signal } : {})
+    }
+  )
   const output = `${java.stdout}\n${java.stderr}`
   const major = /(?:openjdk|java) version\s+"?(?:1\.)?(\d+)/i.exec(output)?.[1]
   return java.code === 0 && Boolean(major) && Number(major) >= 17
@@ -315,7 +329,7 @@ async function validateRemoteToolChoice(
   const nextflowVersion = [
     'sh',
     '-c',
-    'PATH="$(dirname "$1"):$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$1" -version',
+    'nf_dir=$(dirname "$1"); if [ -x "$nf_dir/java" ]; then unset JAVA_HOME; fi; PATH="$nf_dir:$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$1" -version',
     'phi-nextflow-version',
     selected.path
   ] as const
@@ -366,7 +380,9 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
         tool: definition.id,
         cwd: run.cwd,
         execution,
-        savedPath: getCustomToolPath(definition.id, deps.agentDir),
+        savedPath:
+          getCustomToolPath(definition.id, deps.agentDir) ??
+          getActiveToolPath(definition.id, deps.agentDir),
         phiRuntimeRoots: [getRuntimeRoot()]
       }),
       signal
@@ -413,7 +429,7 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
           ? [
               'sh',
               '-c',
-              'PATH="$(dirname "$1"):$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$1" -version',
+              'nf_dir=$(dirname "$1"); if [ -x "$nf_dir/java" ]; then unset JAVA_HOME; fi; PATH="$nf_dir:$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$1" -version',
               'phi-local-nextflow-version',
               selected.path
             ]
@@ -427,6 +443,12 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
       throw new Error(
         `${definition.label} path is invalid: the executable did not report a version`
       )
+    }
+    if (definition.id === 'nextflow') {
+      const parsedVersion = parseNextflowVersion(`${version.stdout}\n${version.stderr}`)
+      if (!parsedVersion || !isNextflowVersionSupported(parsedVersion)) {
+        throw new Error(hostNextflowRejection(selected.path, parsedVersion))
+      }
     }
     signal?.throwIfAborted()
     setEnvironmentToolPath(definition.id, selected.path, deps.agentDir)

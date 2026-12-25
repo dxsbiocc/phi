@@ -201,3 +201,45 @@ test('composition inputs normalize declared paths but leave options unchanged', 
   assert.equal(localResult.params.gff, '/Users/me/project/data/genome.gff3')
   assert.deepEqual(localResult.inputs[0]?.localPaths, ['/Users/me/project/data/genome.gff3'])
 })
+
+test('resolveCompositionInputParams resolves existing plain-string project-relative paths locally', async () => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const projDir = mkdtempSync(join(tmpdir(), 'phi-wrapper-relpath-'))
+  try {
+    mkdirSync(join(projDir, 'data'), { recursive: true })
+    const sample = join(projDir, 'data', 'sample.txt.gz')
+    writeFileSync(sample, 'gz')
+    const manifest = {
+      schemaVersion: 1 as const,
+      id: 'nf-core/modules/gunzip',
+      kind: 'module' as const,
+      name: 'Gunzip',
+      summary: 'Test',
+      params: {
+        archive: { kind: 'input' as const, type: 'file', required: true }
+      },
+      outputs: {}
+    }
+    const res = resolveCompositionInputParams(
+      manifest,
+      { archive: 'data/sample.txt.gz' },
+      { remote: false, projectLocation: { kind: 'local', path: projDir } }
+    )
+    assert.deepEqual(res.errors, [])
+    assert.equal(res.params.archive, sample)
+    assert.deepEqual(res.inputs[0]?.localPaths, [sample])
+
+    const globRes = resolveCompositionInputParams(
+      manifest,
+      { archive: 'data/*.txt.gz' },
+      { remote: false, projectLocation: { kind: 'local', path: projDir } }
+    )
+    assert.deepEqual(globRes.errors, [])
+    assert.equal(globRes.params.archive, join(projDir, 'data/*.txt.gz'))
+    assert.equal(globRes.inputs[0]?.kind, 'glob')
+  } finally {
+    rmSync(projDir, { recursive: true, force: true })
+  }
+})

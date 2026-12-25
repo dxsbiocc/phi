@@ -143,6 +143,26 @@ test('a chosen host nextflow at or above the minimum is used and labelled host (
   })
 })
 
+test('a chosen host nextflow clears stale JAVA_HOME when sibling java exists', async () => {
+  await withFixture(async (fixture) => {
+    const binDir = join(fixture.root, 'conda-nf', 'bin')
+    const nfPath = join(binDir, 'nextflow')
+    writeExecutable(nfPath, 'exit 0')
+    writeExecutable(join(binDir, 'java'), 'exit 0')
+    const result = await resolveNextflowLaunch(
+      context(fixture, {
+        hostNextflowPath: () => nfPath,
+        readVersion: () => Promise.resolve('26.04.3'),
+        baseEnv: { PATH: '/host/bin', HOME: '/Users/tester', JAVA_HOME: '/old/jdk8' }
+      })
+    )
+    assert.equal(result.ok, true, JSON.stringify(result))
+    if (!result.ok) return
+    assert.equal(result.launch.env.JAVA_HOME, undefined)
+    assert.equal(result.launch.env.PATH.startsWith(`${binDir}:`), true)
+  })
+})
+
 test('a too-old host nextflow is rejected with both versions and never falls back', async () => {
   await withFixture(async (fixture) => {
     // A ready managed environment exists; the explicit host choice must still win and fail.

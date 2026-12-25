@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { dirname } from 'node:path'
+import { existsSync } from 'node:fs'
+import { delimiter, dirname, join } from 'node:path'
 
 /**
  * The oldest Nextflow the bundled wrappers run on. Nearly every vendored nf-core
@@ -46,20 +47,33 @@ const localVersions = new Map<string, Promise<string | undefined>>()
 export function readLocalNextflowVersion(nextflowBin: string): Promise<string | undefined> {
   const cached = localVersions.get(nextflowBin)
   if (cached) return cached
+  const nextflowDir = dirname(nextflowBin)
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: [nextflowDir, ...(process.env.PATH ?? '').split(delimiter).filter(Boolean)].join(
+      delimiter
+    ),
+    NXF_DISABLE_CHECK_LATEST: 'true',
+    NXF_ANSI_LOG: 'false'
+  }
+  if (existsSync(join(nextflowDir, 'java'))) {
+    delete childEnv.JAVA_HOME
+  }
   const pending = new Promise<string | undefined>((resolve) => {
     execFile(
       nextflowBin,
       ['-version'],
       {
         timeout: LOCAL_VERSION_TIMEOUT_MS,
-        env: {
-          ...process.env,
-          PATH: `${dirname(nextflowBin)}:${process.env.PATH ?? ''}`,
-          NXF_DISABLE_CHECK_LATEST: 'true',
-          NXF_ANSI_LOG: 'false'
-        }
+        env: childEnv
       },
-      (_error, stdout, stderr) => resolve(parseNextflowVersion(`${stdout}\n${stderr}`))
+      (_error, stdout, stderr) => {
+        const version = parseNextflowVersion(`${stdout}\n${stderr}`)
+        if (version === undefined && localVersions.get(nextflowBin) === pending) {
+          localVersions.delete(nextflowBin)
+        }
+        resolve(version)
+      }
     )
   })
   localVersions.set(nextflowBin, pending)

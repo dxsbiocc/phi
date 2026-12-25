@@ -675,6 +675,14 @@ export async function createPhiAgentSession(
     for (const mcpTool of attachedProxiedMcpTools) {
       if (!rawDeclaredTools.includes(mcpTool.name)) rawDeclaredTools.push(mcpTool.name)
     }
+    if (
+      canExecuteArbitraryTools &&
+      availableTools.has('skill_run') &&
+      allowedSkillNames.length > 0 &&
+      !rawDeclaredTools.includes('skill_run')
+    ) {
+      rawDeclaredTools.push('skill_run')
+    }
     if (canExecuteArbitraryTools && !rawDeclaredTools.includes('env_diagnose')) {
       rawDeclaredTools.push('env_diagnose')
     }

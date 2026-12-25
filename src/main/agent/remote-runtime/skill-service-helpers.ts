@@ -88,7 +88,17 @@ export function checkedScript(bundle: RemoteSkillBundle, script: string): string
   ) {
     throw new Error(`script path must stay inside scripts/: '${script}'`)
   }
-  const relativePath = posix.join('scripts', script)
+  const withoutDotSlash = script.startsWith('./') ? script.slice(2) : script
+  const stripped = withoutDotSlash.startsWith('scripts/')
+    ? withoutDotSlash.slice('scripts/'.length)
+    : withoutDotSlash
+  const directPath = posix.join('scripts', script)
+  const strippedPath = posix.join('scripts', stripped)
+  const relativePath = bundle.files.has(directPath)
+    ? directPath
+    : bundle.files.has(strippedPath)
+      ? strippedPath
+      : directPath
   if (!bundle.files.has(relativePath)) throw new Error(`script '${script}' does not exist`)
   return posix.join(bundle.absoluteDir, relativePath)
 }

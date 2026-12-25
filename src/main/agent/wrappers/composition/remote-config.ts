@@ -428,7 +428,12 @@ function toolPathExports(hpc: RemoteHpcSettings | undefined, profile: string): s
         .filter((dir): dir is string => Boolean(dir))
     )
   ]
-  return dirs.reverse().map((dirExpr) => `export PATH=${dirExpr}:"$PATH"`)
+  const exports = dirs.reverse().map((dirExpr) => `export PATH=${dirExpr}:"$PATH"`)
+  const nextflowDir = hpc?.nextflowBin ? shellPathDirExpr(hpc.nextflowBin) : undefined
+  if (nextflowDir) {
+    exports.push(`if [ -x ${nextflowDir}/java ]; then unset JAVA_HOME; fi`)
+  }
+  return exports
 }
 
 /**
