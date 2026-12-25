@@ -260,7 +260,19 @@ const english = {
   serverNotReady: 'The server connection is not ready. Reconnect before submitting.',
   remoteTargetChanged: 'The remote connection or working directory has changed. Create a new plan.',
   progress: (started: number, total?: number) =>
-    total ? `${started}/${total} steps` : `${started} steps started`
+    total ? `${started}/${total} steps` : `${started} steps started`,
+  updatesAvailableBanner: (count: number) =>
+    `${count} tool${count === 1 ? '' : 's'} can be updated`,
+  updatesOnlyFilter: 'Updates only',
+  showAllWrappers: 'Show all',
+  updateAllWrappers: 'Update all',
+  updatingAllWrappers: 'Updating…',
+  updateToVersion: (version: string) => `Update to ${version}`,
+  updateBadge: 'Update',
+  updateFailed: 'Could not update Wrapper. Please try again.',
+  updatedWrappersSuccess: (count: number) =>
+    `Updated ${count} Wrapper package${count === 1 ? '' : 's'}.`,
+  noUpdatesPending: 'No Wrapper updates pending.'
 } as const
 
 const chinese: LocalizedCopy<typeof english> = {
@@ -509,7 +521,17 @@ const chinese: LocalizedCopy<typeof english> = {
   resources: (cpus: number | undefined, memory: string | undefined, time: string | undefined) =>
     `资源：${cpus ?? '-'} CPU · ${memory ?? '-'} · ${time ?? '-'}`,
   progress: (started: number, total?: number) =>
-    total ? `${started}/${total} 步` : `已启动 ${started} 步`
+    total ? `${started}/${total} 步` : `已启动 ${started} 步`,
+  updatesAvailableBanner: (count: number) => `${count} 个工具可更新`,
+  updatesOnlyFilter: '仅看可更新',
+  showAllWrappers: '显示全部',
+  updateAllWrappers: '全部更新',
+  updatingAllWrappers: '更新中…',
+  updateToVersion: (version: string) => `更新至 ${version}`,
+  updateBadge: '可更新',
+  updateFailed: '更新 Wrapper 失败，请重试。',
+  updatedWrappersSuccess: (count: number) => `已更新 ${count} 个 Wrapper 软件包。`,
+  noUpdatesPending: '当前没有可更新的 Wrapper。'
 }
 
 export const wrapperCopy = defineCopy(english, chinese)

@@ -1532,7 +1532,7 @@ declare global {
       importPackage: (path: string) => Promise<InstalledPackageView[]>
       listPackageUpdates: () => Promise<PackageUpdateView[]>
       applyPackageUpdate: (type: PackageManagerType, id: string) => Promise<InstalledPackageView[]>
-      applyAllPackageUpdates: () => Promise<InstalledPackageView[]>
+      applyAllPackageUpdates: (type?: PackageManagerType) => Promise<InstalledPackageView[]>
       onPackageUpdatesAvailable: (cb: (updates: PackageUpdateView[]) => void) => () => void
       planPackageInstall: (
         dir: string,

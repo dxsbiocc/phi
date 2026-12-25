@@ -4,7 +4,9 @@ import { resourceUi } from '../../lib/resourceUi'
 import {
   Alert,
   Box,
+  Button,
   Chip,
+  CircularProgress,
   IconButton,
   Stack,
   Table,
@@ -37,6 +39,8 @@ import { WrapperRunResultActions } from './components/WrapperRunResultActions'
 import { WrapperExecutionTargetControl } from './components/WrapperExecutionTargetControl'
 import { WrapperPackageBadge, WrapperPackageToggle } from './components/WrapperPackageControl'
 import { useWrapperCatalog } from './hooks/useWrapperCatalog'
+import { useWrapperUpdates } from './hooks/useWrapperUpdates'
+import type { SnackbarSeverity } from '../../components/AppSnackbarCard'
 import { WrapperSidebar } from './components/WrapperSidebar'
 export { WrapperSidebar, type WrapperSidebarProps } from './components/WrapperSidebar'
 
@@ -69,6 +73,8 @@ export interface WrapperDetailProps {
   onOpenRemoteSettings?: () => void
   /** Switch to another wrapper of the same package from the tool list. */
   onSelectWrapper?: (entry: WrapperCompositionCatalogItem) => void
+  onRefresh?: () => Promise<void> | void
+  onNotify?: (message: string, severity?: SnackbarSeverity) => void
 }
 
 export interface WrapperViewContentProps extends WrapperDetailProps {
@@ -174,12 +180,22 @@ export function WrapperDetail({
   onUpdateProjectRemoteConnection,
   onUpdateProjectRemoteDefaults,
   onOpenRemoteSettings,
-  onSelectWrapper
+  onSelectWrapper,
+  onRefresh,
+  onNotify
 }: WrapperDetailProps): React.JSX.Element {
   useUiLanguage()
+  const wrapperUpdates = useWrapperUpdates(onRefresh, onNotify)
   const selected = useMemo(
     () => catalog.find((entry) => entry.id === selectedId),
     [catalog, selectedId]
+  )
+  const pendingUpdate = selected?.packageId
+    ? wrapperUpdates.updatesById.get(selected.packageId)
+    : undefined
+  const updatingSelected = Boolean(
+    pendingUpdate &&
+      (wrapperUpdates.updatingAll || wrapperUpdates.updatingPackageId === pendingUpdate.id)
   )
   const selectedRuns = useMemo(
     () => runs.filter((run) => run.wrapper.canonicalId === selectedId),
@@ -225,11 +241,36 @@ export function WrapperDetail({
               moduleDetails={detailData.moduleDetails}
               extraChips={<WrapperPackageBadge wrapper={selected} />}
               headerAction={
-                <WrapperPackageToggle
-                  wrapper={selected}
-                  busy={packageEnablementBusy}
-                  onSetEnabled={onSetPackageEnabled}
-                />
+                <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center' }}>
+                  {pendingUpdate ? (
+                    <Button
+                      size="small"
+                      variant="contained"
+                      disabled={
+                        updatingSelected ||
+                        wrapperUpdates.updatingAll ||
+                        Boolean(wrapperUpdates.updatingPackageId)
+                      }
+                      onClick={() => void wrapperUpdates.updatePackage(pendingUpdate.id)}
+                      startIcon={
+                        updatingSelected ? (
+                          <CircularProgress size={12} color="inherit" />
+                        ) : undefined
+                      }
+                      data-phi-wrapper-detail-update={pendingUpdate.id}
+                      sx={{ textTransform: 'none', minHeight: 28 }}
+                    >
+                      {updatingSelected
+                        ? wrapperCopy.updatingAllWrappers
+                        : wrapperCopy.updateToVersion(pendingUpdate.newVersion)}
+                    </Button>
+                  ) : null}
+                  <WrapperPackageToggle
+                    wrapper={selected}
+                    busy={packageEnablementBusy || updatingSelected}
+                    onSetEnabled={onSetPackageEnabled}
+                  />
+                </Stack>
               }
               identityExtras={
                 selected.hiddenReason ? (
@@ -488,6 +529,7 @@ export function WrapperViewContent({
           onUpdateProjectRemoteDefaults={onUpdateProjectRemoteDefaults}
           onOpenRemoteSettings={onOpenRemoteSettings}
           onSelectWrapper={(entry) => onSelect(entry.id)}
+          onRefresh={onRefresh}
         />
       </DetailPage>
     </>

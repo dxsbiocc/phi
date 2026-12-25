@@ -313,3 +313,22 @@ test('applies one update and all updates through dependency-safe upgrade order',
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('skips updates when the remote package has the same sha256 as the installed package', () => {
+  const { root } = sandbox()
+  try {
+    const source = registry(root, 'source', 'official', [])
+    const entry = skillEntry(source.dir, 'same-content', '1.1.0')
+    source.packages.push(entry)
+
+    const unchanged = { ...installed('same-content', 'skill', 'official'), sha256: entry.sha256 }
+    assert.deepEqual(computePackageUpdates([unchanged], [source], { appVersion: '1.0.0' }), [])
+
+    const changed = { ...installed('same-content', 'skill', 'official'), sha256: '1'.repeat(64) }
+    const [update] = computePackageUpdates([changed], [source], { appVersion: '1.0.0' })
+    assert.ok(update)
+    assert.equal(update.newVersion, '1.1.0')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

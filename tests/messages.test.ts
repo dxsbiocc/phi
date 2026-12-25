@@ -18,7 +18,8 @@ import {
   groupMessagesByDay,
   messageIdsForContent,
   orderMessagesByReadState,
-  packageUpdateMessageId
+  packageUpdateMessageId,
+  wrapperUpdatesGroupMessageId
 } from '../src/renderer/src/features/messages/lib/messages'
 import { messagesCopy } from '../src/renderer/src/features/messages/lib/messagesCopy'
 import {
@@ -758,4 +759,46 @@ test('MessagesStore precomputes O(1) hasMessages and unreadCount across state tr
   store.clearReadMessages()
   assert.equal(store.getSnapshot().hasMessages, false)
   assert.equal(store.getSnapshot().unreadCount, 0)
+})
+
+test('aggregates multiple wrapper updates into one release-level notification', () => {
+  const wrapperUpdates = [
+    update({
+      id: 'module-nf-core-diann',
+      type: 'wrapper',
+      title: 'DIA-NN',
+      currentVersion: '1.0.0',
+      newVersion: '1.1.0'
+    }),
+    update({
+      id: 'module-nf-core-fastqc',
+      type: 'wrapper',
+      title: 'FastQC',
+      currentVersion: '1.0.0',
+      newVersion: '1.1.0'
+    })
+  ]
+
+  assert.equal(wrapperUpdatesGroupMessageId(wrapperUpdates), 'package-group:wrapper@1.1.0')
+  assert.deepEqual(messageIdsForContent(wrapperUpdates, null), ['package-group:wrapper@1.1.0'])
+
+  setUiLanguage('zh-CN')
+  const zhMessages = buildMessages({ updates: wrapperUpdates, appUpdate: null })
+  assert.equal(zhMessages.length, 1)
+  assert.equal(zhMessages[0]?.id, 'package-group:wrapper@1.1.0')
+  assert.equal(zhMessages[0]?.title, '2 个 Wrapper 有可用更新')
+  assert.equal(zhMessages[0]?.subtitle, '最新版本 1.1.0 · 点击前往管理')
+  assert.equal(zhMessages[0]?.packageUpdates?.length, 2)
+
+  setUiLanguage('en')
+  const enMessages = buildMessages({ updates: wrapperUpdates, appUpdate: null })
+  assert.equal(enMessages.length, 1)
+  assert.equal(enMessages[0]?.title, '2 Wrapper updates available')
+  assert.equal(enMessages[0]?.subtitle, 'Latest 1.1.0 · Open Wrappers')
+
+  const nextRelease = [update({ id: 'module-nf-core-diann', type: 'wrapper', newVersion: '1.1.1' })]
+  assert.notEqual(
+    wrapperUpdatesGroupMessageId(wrapperUpdates),
+    wrapperUpdatesGroupMessageId(nextRelease)
+  )
 })

@@ -120,7 +120,8 @@ function eligibleCandidates(
       if (
         entry.type !== installed.type ||
         entry.id !== installed.id ||
-        !semver.gt(entry.version, installed.version)
+        !semver.gt(entry.version, installed.version) ||
+        (installed.sha256 && entry.sha256 && entry.sha256 === installed.sha256)
       ) {
         continue
       }

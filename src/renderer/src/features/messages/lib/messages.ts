@@ -32,6 +32,8 @@ export interface Message {
   /** Set on content package messages; each one opens its own update dialog. */
   packageType?: PackageManagerType
   packageUpdate?: PackageUpdateView
+  /** Set on aggregated wrapper update notifications; clicking opens the Wrappers panel. */
+  packageUpdates?: readonly PackageUpdateView[]
   /** Set on app update messages so clicking opens the in-app update dialog. */
   appUpdate?: AppUpdateCheck
   releasesUrl?: string
@@ -45,9 +47,28 @@ export interface MessageDayGroup {
   items: Message[]
 }
 
+function compareDotVersion(left: string, right: string): number {
+  const a = left.split(/[.-]/).map((part) => Number.parseInt(part, 10))
+  const b = right.split(/[.-]/).map((part) => Number.parseInt(part, 10))
+  const len = Math.max(a.length, b.length)
+  for (let i = 0; i < len; i++) {
+    const da = Number.isFinite(a[i]) ? a[i] : 0
+    const db = Number.isFinite(b[i]) ? b[i] : 0
+    if (da !== db) return da - db
+  }
+  return left.localeCompare(right)
+}
+
 /** A newer package version produces a new id, so the message returns as unread. */
 export function packageUpdateMessageId(update: PackageUpdateView): string {
   return `package:${update.type}:${update.id}@${update.newVersion}`
+}
+
+/** Aggregates all pending Wrapper updates into one release-level notification id. */
+export function wrapperUpdatesGroupMessageId(updates: readonly PackageUpdateView[]): string {
+  const latestVersion =
+    [...new Set(updates.map((item) => item.newVersion))].sort(compareDotVersion).at(-1) ?? ''
+  return `package-group:wrapper@${latestVersion}`
 }
 
 export function appUpdateMessageId(version: string): string {
@@ -60,7 +81,18 @@ export function messageIdsForContent(
   appUpdate: AppUpdateCheck | null,
   systemNotices: readonly SystemNoticeItem[] = []
 ): string[] {
-  const ids = updates.map(packageUpdateMessageId)
+  const wrapperUpdates: PackageUpdateView[] = []
+  const ids: string[] = []
+  for (const update of updates) {
+    if (update.type === 'wrapper') {
+      wrapperUpdates.push(update)
+    } else {
+      ids.push(packageUpdateMessageId(update))
+    }
+  }
+  if (wrapperUpdates.length > 0) {
+    ids.push(wrapperUpdatesGroupMessageId(wrapperUpdates))
+  }
   if (appUpdate?.status === 'available' && appUpdate.latestVersion) {
     ids.push(appUpdateMessageId(appUpdate.latestVersion))
   }
@@ -309,7 +341,12 @@ export function buildMessages({
     createdAt: notice.createdAt,
     systemNotice: notice
   }))
+  const wrapperUpdates: PackageUpdateView[] = []
   for (const update of updates) {
+    if (update.type === 'wrapper') {
+      wrapperUpdates.push(update)
+      continue
+    }
     messages.push({
       id: packageUpdateMessageId(update),
       kind: 'package-update',
@@ -321,6 +358,23 @@ export function buildMessages({
       status: messagesCopy.packageUpdateStatus,
       packageType: update.type,
       packageUpdate: update
+    })
+  }
+  if (wrapperUpdates.length > 0) {
+    const versions = [...new Set(wrapperUpdates.map((item) => item.newVersion))].sort(
+      compareDotVersion
+    )
+    const latestVersion = versions.at(-1)
+    messages.push({
+      id: wrapperUpdatesGroupMessageId(wrapperUpdates),
+      kind: 'package-update',
+      title: messagesCopy.wrapperUpdatesTitle(wrapperUpdates.length),
+      subtitle: latestVersion
+        ? messagesCopy.wrapperUpdatesSubtitleVersion(latestVersion)
+        : messagesCopy.wrapperUpdatesSubtitleManage,
+      status: messagesCopy.packageUpdateStatus,
+      packageType: 'wrapper',
+      packageUpdates: wrapperUpdates
     })
   }
   if (appUpdate?.status === 'available' && appUpdate.latestVersion) {

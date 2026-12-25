@@ -635,12 +635,22 @@ function registerAllPackageUpdatesIpc(context: PackagesIpcContext): void {
   const replaceCachedPackageUpdates = options.updates.replaceCachedPackageUpdates
   ipcMain.handle(
     IPC.packages.applyAllUpdates,
-    serializedPackageMutation(async () => {
+    serializedPackageMutation(async (_event, rawType?: unknown) => {
+      if (
+        rawType !== undefined &&
+        rawType !== 'skill' &&
+        rawType !== 'plugin' &&
+        rawType !== 'wrapper' &&
+        rawType !== 'mcp'
+      ) {
+        throw new Error('Invalid package update type filter')
+      }
       const loaded = await loadPackageRegistries()
-      const updates = listPackageUpdates(loaded.registries, {
+      const allUpdates = listPackageUpdates(loaded.registries, {
         agentDir: AGENT_DIR,
         appVersion: app.getVersion()
       })
+      const updates = rawType ? allUpdates.filter((item) => item.type === rawType) : allUpdates
       const result = await applyPackageUpdates(updates, loaded.registries, {
         preparePackage: async (registry, request) => {
           await prepareContentPackageInstall(registry, request, officialContentSourceOptions())

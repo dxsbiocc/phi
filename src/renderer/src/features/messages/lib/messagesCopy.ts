@@ -33,6 +33,10 @@ const english = {
   announcedDismissed: (title: string) => `Dismissed ${title}. Undo available.`,
   announcedRestored: (title: string) => `Restored ${title}.`,
   packageUpdateStatus: 'Update available',
+  wrapperUpdatesTitle: (count: number) =>
+    `${count} Wrapper update${count === 1 ? '' : 's'} available`,
+  wrapperUpdatesSubtitleVersion: (version: string) => `Latest ${version} · Open Wrappers`,
+  wrapperUpdatesSubtitleManage: 'Open Wrappers to review and update',
   appUpdateStatus: 'Available',
   appUpdateDownloading: (percent: number | null) =>
     percent !== null ? `Downloading ${percent}%` : 'Downloading…',
@@ -86,6 +90,9 @@ export const messagesCopy = defineCopy(english, {
   announcedDismissed: (title) => `已移除“${title}”，可撤销。`,
   announcedRestored: (title) => `已恢复“${title}”。`,
   packageUpdateStatus: '可更新',
+  wrapperUpdatesTitle: (count: number) => `${count} 个 Wrapper 有可用更新`,
+  wrapperUpdatesSubtitleVersion: (version: string) => `最新版本 ${version} · 点击前往管理`,
+  wrapperUpdatesSubtitleManage: '点击前往 Wrapper 面板管理更新',
   appUpdateStatus: '可用',
   appUpdateDownloading: (percent) => (percent !== null ? `下载中 ${percent}%` : '下载中…'),
   appUpdateVerifying: '校验中…',

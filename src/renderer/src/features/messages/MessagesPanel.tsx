@@ -372,7 +372,9 @@ function openAppReleasesBestEffort(releasesUrl?: string): void {
   }
 }
 
-function useMessagesPanelController(): MessagesPanelController {
+function useMessagesPanelController(
+  onOpenWrapperUpdates?: () => void
+): MessagesPanelController {
   const {
     packageUpdates,
     appUpdate,
@@ -468,6 +470,12 @@ function useMessagesPanelController(): MessagesPanelController {
     if (message.kind === 'system-notice' && message.systemNotice) {
       setCopiedNotice(false)
       setSelectedNoticeId(message.systemNotice.id)
+    } else if (message.kind === 'package-update' && message.packageUpdates?.length) {
+      if (onOpenWrapperUpdates) {
+        onOpenWrapperUpdates()
+      } else if (message.packageUpdates.length === 1) {
+        setSelectedUpdate(message.packageUpdates[0])
+      }
     } else if (message.kind === 'package-update' && message.packageUpdate) {
       setSelectedUpdate(message.packageUpdate)
     } else if (message.kind === 'app-update' && message.appUpdate) {
@@ -516,9 +524,13 @@ function useMessagesPanelController(): MessagesPanelController {
   }
 }
 
-export function MessagesPanel(): React.JSX.Element {
+export function MessagesPanel({
+  onOpenWrapperUpdates
+}: {
+  onOpenWrapperUpdates?: () => void
+} = {}): React.JSX.Element {
   useUiLanguage()
-  const ctrl = useMessagesPanelController()
+  const ctrl = useMessagesPanelController(onOpenWrapperUpdates)
   const { markRead, markUnread, removeMessage } = ctrl
 
   return (

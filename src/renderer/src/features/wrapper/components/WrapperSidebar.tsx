@@ -11,7 +11,7 @@ import {
   useState,
   type RefObject
 } from 'react'
-import { Box, CircularProgress, List, Typography } from '@mui/material'
+import { Box, Button, CircularProgress, List, Stack, Tooltip, Typography } from '@mui/material'
 import type { WrapperCompositionCatalogItem } from '../../../../../shared/wrapperCompositionManifestTypes'
 import { CatalogSidebar } from '../../../components/CatalogSidebar'
 import { CatalogResourceRow } from '../../../components/CatalogResourceRow'
@@ -28,6 +28,7 @@ import { filterWrappers, selectedWrappers, visibleWrapperTier } from '../lib/wra
 import { groupWrapperPackages, type WrapperPackageGroup } from '../lib/wrapperFamily'
 import { parseWrapperCompositionId, wrapperTierLabel } from '../lib/wrapperView'
 import { useWrapperRemoval } from '../hooks/useWrapperRemoval'
+import { useWrapperUpdates } from '../hooks/useWrapperUpdates'
 import type { SnackbarSeverity } from '../../../components/AppSnackbarCard'
 import { WrapperCatalogDialog } from './WrapperCatalogDialog'
 import { WrapperRemovalDialog } from './WrapperRemovalDialog'
@@ -46,6 +47,8 @@ export interface WrapperSidebarProps {
   onSetPackageEnabled?: (packageId: string, enabled: boolean) => Promise<boolean | void> | void
   /** App-level notice presenter; removal failures use it instead of an inline sidebar alert. */
   onNotify?: (message: string, severity?: SnackbarSeverity) => void
+  showUpdatesOnly?: boolean
+  onShowUpdatesOnlyChange?: (value: boolean) => void
   requestTrustedOverlay?: TrustedOverlayRequest
   cancelTrustedOverlay?: (key: string) => void
 }
@@ -185,6 +188,8 @@ function WrapperTierGroupAccordion({
   onSelect,
   onLoadMore,
   busyPackageId,
+  updatingAll = false,
+  updatablePackageIds,
   onSetGroupEnabled,
   onRemoveGroup
 }: {
@@ -198,6 +203,8 @@ function WrapperTierGroupAccordion({
   onSelect: (entry: WrapperCompositionCatalogItem) => void
   onLoadMore: (tier: string, totalCount: number) => void
   busyPackageId?: string | null
+  updatingAll?: boolean
+  updatablePackageIds?: ReadonlySet<string>
   onSetGroupEnabled?: (
     group: WrapperPackageGroup,
     enabled: boolean
@@ -245,7 +252,11 @@ function WrapperTierGroupAccordion({
         const { provider } = parseWrapperCompositionId(lead.id)
         const detail = `${provider} · ${wrapperCopy.toolCount(group.members.length)}`
         const groupBusy = Boolean(
-          busyPackageId && (busyPackageId === group.key || group.packageIds.includes(busyPackageId))
+          updatingAll ||
+            (busyPackageId && (busyPackageId === group.key || group.packageIds.includes(busyPackageId)))
+        )
+        const groupHasUpdate = Boolean(
+          updatablePackageIds && group.packageIds.some((id) => updatablePackageIds.has(id))
         )
         return (
           <CatalogResourceRow
@@ -282,18 +293,37 @@ function WrapperTierGroupAccordion({
             }
           >
             <Box sx={{ minWidth: 0, flex: 1 }}>
-              <Typography
-                noWrap
-                title={group.name}
-                sx={{
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: '0.875rem',
-                  fontWeight: 600,
-                  lineHeight: 1.25
-                }}
-              >
-                {group.name}
-              </Typography>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
+                <Typography
+                  noWrap
+                  title={group.name}
+                  sx={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '0.875rem',
+                    fontWeight: 600,
+                    lineHeight: 1.25,
+                    minWidth: 0
+                  }}
+                >
+                  {group.name}
+                </Typography>
+                {groupHasUpdate ? (
+                  <Tooltip title={wrapperCopy.updateBadge}>
+                    <Box
+                      component="span"
+                      aria-label={wrapperCopy.updateBadge}
+                      data-phi-wrapper-update-dot={group.key}
+                      sx={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: '50%',
+                        bgcolor: 'primary.main',
+                        flexShrink: 0
+                      }}
+                    />
+                  </Tooltip>
+                ) : null}
+              </Box>
               <Typography
                 noWrap
                 title={detail}
@@ -330,11 +360,27 @@ export function WrapperSidebar({
   onSetPackageEnabled,
   busyPackageId,
   onNotify,
+  showUpdatesOnly: controlledUpdatesOnly,
+  onShowUpdatesOnlyChange,
   requestTrustedOverlay,
   cancelTrustedOverlay
 }: WrapperSidebarProps): React.JSX.Element {
   useUiLanguage()
   const removal = useWrapperRemoval(onRefresh, onNotify)
+  const wrapperUpdates = useWrapperUpdates(onRefresh, onNotify)
+  const [uncontrolledUpdatesOnly, setUncontrolledUpdatesOnly] = useState(false)
+  const showUpdatesOnly = controlledUpdatesOnly ?? uncontrolledUpdatesOnly
+  const setShowUpdatesOnly = useCallback(
+    (next: boolean): void => {
+      if (onShowUpdatesOnlyChange) onShowUpdatesOnlyChange(next)
+      else setUncontrolledUpdatesOnly(next)
+    },
+    [onShowUpdatesOnlyChange]
+  )
+  const updatablePackageIds = useMemo(
+    () => new Set(wrapperUpdates.updates.map((item) => item.id)),
+    [wrapperUpdates.updates]
+  )
   const [busyGroupKey, setBusyGroupKey] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [catalogOpen, setCatalogOpen] = useState(false)
@@ -369,14 +415,17 @@ export function WrapperSidebar({
   }
   const chosenCatalog = useMemo(() => selectedWrappers(catalog), [catalog])
   const chosenPackages = useMemo(() => groupWrapperPackages(chosenCatalog), [chosenCatalog])
-  const filteredCatalog = useMemo(
-    () => filterWrappers(chosenCatalog, query),
-    [chosenCatalog, query]
-  )
+  const filteredCatalog = useMemo(() => {
+    const byQuery = filterWrappers(chosenCatalog, query)
+    if (!showUpdatesOnly) return byQuery
+    return byQuery.filter((entry) => Boolean(entry.packageId && updatablePackageIds.has(entry.packageId)))
+  }, [chosenCatalog, query, showUpdatesOnly, updatablePackageIds])
   const groups = useMemo(() => {
     const grouped = groupByTier(groupWrapperPackages(filteredCatalog))
-    return query.trim() ? grouped.filter((group) => group.packages.length > 0) : grouped
-  }, [filteredCatalog, query])
+    return query.trim() || showUpdatesOnly
+      ? grouped.filter((group) => group.packages.length > 0)
+      : grouped
+  }, [filteredCatalog, query, showUpdatesOnly])
   const [visibleCounts, setVisibleCounts] = useState<Record<string, number>>({})
   const listRef = useRef<HTMLUListElement | null>(null)
   const selectedTier = selectedId ? parseWrapperCompositionId(selectedId).tier : null
@@ -402,7 +451,12 @@ export function WrapperSidebar({
       ? manualExpandedTier
       : (selectedTier ?? groups[0]?.tier ?? null)
 
-  const visibleTier = visibleWrapperTier(groups, expandedTier, query)
+  const effectiveUpdateCount = wrapperUpdates.updates.length
+  const visibleTier = visibleWrapperTier(
+    groups,
+    expandedTier,
+    showUpdatesOnly && !query.trim() ? 'updates' : query
+  )
   const expandedBodyMaxHeight = useExpandedBodyMaxHeight(listRef, groups.length, visible)
 
   const handleLoadMore = useCallback((tier: string, totalCount: number): void => {
@@ -458,6 +512,59 @@ export function WrapperSidebar({
       )}
       action={<DiscoverButton expanded={catalogOpen} onClick={openCatalog} />}
     >
+      {effectiveUpdateCount > 0 || showUpdatesOnly ? (
+        <Box
+          data-phi-wrapper-updates-banner="true"
+          sx={{
+            mt: 1,
+            px: 1.25,
+            py: 1,
+            borderRadius: 1.5,
+            border: 1,
+            borderColor: 'divider',
+            bgcolor: (theme) =>
+              theme.palette.mode === 'dark'
+                ? 'rgba(0, 155, 125, 0.12)'
+                : 'rgba(0, 155, 125, 0.06)',
+            flexShrink: 0,
+            WebkitAppRegion: 'no-drag'
+          }}
+        >
+          <Typography variant="caption" sx={{ display: 'block', fontWeight: 600, mb: 0.75 }}>
+            {effectiveUpdateCount > 0
+              ? wrapperCopy.updatesAvailableBanner(effectiveUpdateCount)
+              : wrapperCopy.noUpdatesPending}
+          </Typography>
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+            <Button
+              size="small"
+              variant={showUpdatesOnly ? 'contained' : 'outlined'}
+              onClick={() => setShowUpdatesOnly(!showUpdatesOnly)}
+              sx={{ fontSize: '0.72rem', py: 0.25, px: 1, minHeight: 24, textTransform: 'none' }}
+            >
+              {showUpdatesOnly ? wrapperCopy.showAllWrappers : wrapperCopy.updatesOnlyFilter}
+            </Button>
+            {effectiveUpdateCount > 0 ? (
+              <Button
+                size="small"
+                variant="contained"
+                disabled={wrapperUpdates.updatingAll || Boolean(wrapperUpdates.updatingPackageId)}
+                onClick={() => void wrapperUpdates.updateAll()}
+                startIcon={
+                  wrapperUpdates.updatingAll ? (
+                    <CircularProgress size={11} color="inherit" />
+                  ) : undefined
+                }
+                sx={{ fontSize: '0.72rem', py: 0.25, px: 1, minHeight: 24, textTransform: 'none' }}
+              >
+                {wrapperUpdates.updatingAll
+                  ? wrapperCopy.updatingAllWrappers
+                  : wrapperCopy.updateAllWrappers}
+              </Button>
+            ) : null}
+          </Stack>
+        </Box>
+      ) : null}
       <List
         ref={listRef}
         disablePadding
@@ -480,7 +587,11 @@ export function WrapperSidebar({
         ) : filteredCatalog.length === 0 ? (
           <Box sx={{ px: 1.5, py: 2 }}>
             <Typography variant="body2" color="text.secondary">
-              {query.trim() ? wrapperCopy.noMatches : wrapperCopy.noWrappers}
+              {showUpdatesOnly && effectiveUpdateCount === 0
+                ? wrapperCopy.noUpdatesPending
+                : query.trim() || showUpdatesOnly
+                  ? wrapperCopy.noMatches
+                  : wrapperCopy.noWrappers}
             </Typography>
           </Box>
         ) : (
@@ -496,7 +607,11 @@ export function WrapperSidebar({
               onExpandedChange={handleExpandedChange}
               onSelect={onSelect}
               onLoadMore={handleLoadMore}
-              busyPackageId={removal.busyId ?? busyGroupKey ?? busyPackageId}
+              busyPackageId={
+                wrapperUpdates.updatingPackageId ?? removal.busyId ?? busyGroupKey ?? busyPackageId
+              }
+              updatingAll={wrapperUpdates.updatingAll}
+              updatablePackageIds={updatablePackageIds}
               onSetGroupEnabled={onSetPackageEnabled ? handleSetGroupEnabled : undefined}
               onRemoveGroup={handleRemoveGroup}
             />

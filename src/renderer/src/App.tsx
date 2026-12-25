@@ -621,6 +621,7 @@ function App(): React.JSX.Element {
     exportWrapperReproducibility,
     setPackageEnabled
   } = useWrapperCatalog()
+  const [wrapperUpdatesOnly, setWrapperUpdatesOnly] = useState(false)
 
   const archiveSnackbarNotice = useCallback((notice: SnackbarNotice | null): void => {
     if (!notice?.message) return
@@ -4160,6 +4161,8 @@ function App(): React.JSX.Element {
           onUpdateProjectRemoteDefaults={onUpdateProjectRemoteDefaults}
           onOpenRemoteSettings={() => openSettings('remote')}
           onSelectWrapper={onOpenWrapperTab}
+          onRefresh={refreshWrappers}
+          onNotify={showSnackbar}
         />
       </Suspense>
     ) : null
@@ -5000,6 +5003,8 @@ function App(): React.JSX.Element {
           onRefreshWrappers={refreshWrappers}
           busyWrapperPackageId={busyWrapperPackageId}
           onSetWrapperPackageEnabled={setPackageEnabled}
+          wrapperUpdatesOnly={wrapperUpdatesOnly}
+          onWrapperUpdatesOnlyChange={setWrapperUpdatesOnly}
           onNotify={showSnackbar}
           sessions={sessions}
           activeSessionPath={sidebarSelectedSessionPath}
@@ -5208,7 +5213,13 @@ function App(): React.JSX.Element {
                     if (mode === 'messages') {
                       return (
                         <Suspense fallback={null}>
-                          <MessagesPanel />
+                          <MessagesPanel
+                            onOpenWrapperUpdates={() => {
+                              setWrapperUpdatesOnly(true)
+                              setWorkspaceSidebarMode('wrappers')
+                              setIsSidebarOpen(true)
+                            }}
+                          />
                         </Suspense>
                       )
                     }
