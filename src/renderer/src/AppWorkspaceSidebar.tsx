@@ -711,6 +711,7 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
       />
     ) : mode === 'plugins' ? (
       <PhiPluginSidebar
+        visible={visible}
         plugins={phiPlugins}
         loading={isLoadingPhiPlugins}
         busyPluginId={busyPhiPluginId}

@@ -1,11 +1,7 @@
 import { terminalUi } from '../lib/terminalUi'
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 
-import type {
-  TerminalRendererBridge,
-  TerminalSnapshot,
-  TerminalWorkspaceRef
-} from '../../../../../shared/terminalTypes'
+import type { TerminalRendererBridge, TerminalSnapshot } from '../../../../../shared/terminalTypes'
 import type { Project } from '../../../lib/projectTypes'
 import { useSessionStore } from '../../../stores/sessionStore'
 import {
@@ -134,10 +130,4 @@ export function useTerminalWorkspace(
     close,
     closeAll
   }
-}
-
-export function isLocalTerminalWorkspace(
-  target: TerminalWorkspaceTarget
-): target is TerminalWorkspaceRef {
-  return target !== 'remote'
 }

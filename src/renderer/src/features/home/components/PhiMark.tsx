@@ -1,15 +1,22 @@
-import { alpha, Box, useMediaQuery, useTheme, type Theme } from '@mui/material'
-import { memo, useEffect, useId, useRef } from 'react'
+import { alpha, Box, useTheme, type Theme } from '@mui/material'
+import { memo, useEffect, useId, useRef, useSyncExternalStore } from 'react'
 import { PHI_MARK_PATH } from '../../../../../shared/phiMark'
+import { prefersReducedMotion, subscribePrefersReducedMotion } from '../../../lib/motionTokens'
 import { phiMarkFrameAt } from '../lib/phiMarkMotion'
 
 type MarkIds = { ink: string; wash: string; edge: string; shadow: string }
 type PaintColors = readonly [string, string, string, string, string]
 
+const getServerReducedMotion = (): boolean => false
+
 /** A watercolor brush paints a lowercase phi on a transparent surface. */
 export const PhiMark = memo(function PhiMark({ size = 76 }: { size?: number }): React.JSX.Element {
   const theme = useTheme()
-  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+  const reducedMotion = useSyncExternalStore(
+    subscribePrefersReducedMotion,
+    prefersReducedMotion,
+    getServerReducedMotion
+  )
   const svgRef = useRef<SVGSVGElement>(null)
   const id = useId().replace(/:/g, '')
   const ids: MarkIds = {
@@ -57,25 +64,38 @@ export const PhiMark = memo(function PhiMark({ size = 76 }: { size?: number }): 
         frameId = 0
         return
       }
+      // Yield 100% of GPU filter/compositor budget while high-priority UI
+      // transitions (Settings bloom, Search scroll, Genie side panels) run.
+      if (document.documentElement.dataset.phiGenieActive === 'true') {
+        frameId = window.requestAnimationFrame(paint)
+        return
+      }
       startTime ??= now
       const frame = phiMarkFrameAt(now - startTime, pathLength)
+      const dashOffset = Math.round(frame.strokeDashOffset * 100) / 100
+      const inkOpacity = Math.round(frame.inkOpacity * 1000) / 1000
+      const brushOpacity = Math.round(frame.brushOpacity * 1000) / 1000
+      const brushDistance = Math.round(frame.brushDistance * 100) / 100
 
-      if (frame.strokeDashOffset !== prevDashOffset) {
-        prevDashOffset = frame.strokeDashOffset
-        ink.setAttribute('stroke-dashoffset', String(frame.strokeDashOffset))
+      if (dashOffset !== prevDashOffset) {
+        prevDashOffset = dashOffset
+        ink.setAttribute('stroke-dashoffset', String(dashOffset))
       }
-      if (frame.inkOpacity !== prevInkOpacity) {
-        prevInkOpacity = frame.inkOpacity
-        ink.setAttribute('opacity', String(frame.inkOpacity))
+      if (inkOpacity !== prevInkOpacity) {
+        prevInkOpacity = inkOpacity
+        ink.setAttribute('opacity', String(inkOpacity))
       }
-      if (frame.brushOpacity !== prevBrushOpacity) {
-        prevBrushOpacity = frame.brushOpacity
-        brush.setAttribute('opacity', String(frame.brushOpacity))
+      if (brushOpacity !== prevBrushOpacity) {
+        prevBrushOpacity = brushOpacity
+        brush.setAttribute('opacity', String(brushOpacity))
       }
-      if (frame.brushOpacity > 0 && frame.brushDistance !== prevBrushDistance) {
-        prevBrushDistance = frame.brushDistance
-        const tip = path.getPointAtLength(frame.brushDistance)
-        brush.setAttribute('transform', `translate(${tip.x} ${tip.y})`)
+      if (brushOpacity > 0 && brushDistance !== prevBrushDistance) {
+        prevBrushDistance = brushDistance
+        const tip = path.getPointAtLength(brushDistance)
+        brush.setAttribute(
+          'transform',
+          `translate(${Math.round(tip.x * 100) / 100} ${Math.round(tip.y * 100) / 100})`
+        )
       }
 
       frameId = window.requestAnimationFrame(paint)

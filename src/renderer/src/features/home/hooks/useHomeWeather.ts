@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore } from 'react'
+import { useSyncExternalStore } from 'react'
 import type {
   HomeWeatherCityCandidate,
   HomeWeatherCondition,
@@ -85,20 +85,6 @@ function emitDismissedMismatchChange(next: string | null): void {
 export function dismissHomeWeatherMismatchKey(key: string | null): void {
   writeDismissedMismatchKey(key)
   emitDismissedMismatchChange(key)
-}
-
-export function clearHomeWeatherRendererCacheForTests(): void {
-  clearSharedClockTimer()
-  clearSharedWeatherTimer()
-  cachedWeatherEntry = null
-  inFlightRendererWeather = null
-  fetchGeneration += 1
-  currentWeatherSnapshot = null
-  currentLocationPreference = null
-  currentDismissedMismatchKey = undefined
-  cachedCelestialKey = ''
-  cachedCelestialValue = null
-  currentMinuteEpochMs = Math.floor(Date.now() / 60_000) * 60_000
 }
 
 function readCachedWeather(nowMs = Date.now()): HomeWeatherSnapshot | null {
@@ -398,15 +384,6 @@ function getSharedCelestialSnapshot(): HomeCelestialState {
 
 function getGreetingRotationSlotSnapshot(): number {
   return Math.floor(getClockSnapshot() / GREETING_ROTATION_WINDOW_MS)
-}
-
-/**
- * Low-frequency minute-aligned celestial clock shared across leaf components via
- * `useSyncExternalStore` (0 RAF loops, 0 cascading effect setStates).
- */
-export function useHomeCelestialClock(): Date {
-  const minuteEpochMs = useSyncExternalStore(subscribeClock, getClockSnapshot, getClockSnapshot)
-  return useMemo(() => new Date(minuteEpochMs), [minuteEpochMs])
 }
 
 /**

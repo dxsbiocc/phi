@@ -242,7 +242,7 @@ import {
   PreloadedMcpDetail,
   PreloadedMessagesPanel,
   PreloadedPhiPluginCatalogDialog,
-  PreloadedPhiPluginsView,
+  PreloadedPhiPluginsView as PhiPluginsView,
   PreloadedSessionExportDialog,
   PreloadedSessionPlanRunPanel,
   PreloadedSessionSearchPanel,
@@ -395,8 +395,12 @@ function App(): React.JSX.Element {
     isExportingSession,
     setIsExportingSession
   } = useAppDialogs()
-  const skillCatalogMounted = useMountOnFirstOpen(isSkillCatalogOpen)
-  const phiPluginCatalogMounted = useMountOnFirstOpen(isPhiPluginCatalogOpen)
+  const skillCatalogMounted = useMountOnFirstOpen(isSkillCatalogOpen, {
+    surfaceId: 'skill-catalog'
+  })
+  const phiPluginCatalogMounted = useMountOnFirstOpen(isPhiPluginCatalogOpen, {
+    surfaceId: 'phi-plugin-catalog'
+  })
   const sessionExportMounted = useMountOnFirstOpen(Boolean(exportTarget))
   const sessionSearchMounted = useMountOnFirstOpen(isSessionSearchOpen, {
     warmAfterIdleMs: 750,
@@ -4157,7 +4161,7 @@ function App(): React.JSX.Element {
     () =>
       activeWorkspaceResourceTab ? (
         activeWorkspaceResourceTab.kind === 'plugins' ? (
-          <PreloadedPhiPluginsView
+          <PhiPluginsView
             plugin={activeResourcePhiPlugin}
             busyPluginId={
               activePhiPluginId && phiPluginsState.busyPluginIds.has(activePhiPluginId)

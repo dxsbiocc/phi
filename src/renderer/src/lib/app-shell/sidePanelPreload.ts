@@ -615,7 +615,17 @@ export const PreloadedSkillCatalogDialog = createPreloadedDialog(
 )
 export const PreloadedSessionExportDialog = createPreloadedPanel(
   () => loadedSessionExportDialog,
-  loadSessionExportDialog
+  loadSessionExportDialog,
+  {
+    arePropsEqual: (prev, next) => {
+      const prevRecord = prev as Record<string, unknown>
+      const nextRecord = next as Record<string, unknown>
+      if (prevRecord.session === null && nextRecord.session === null) {
+        return true
+      }
+      return shallowEqualRecord(prevRecord, nextRecord)
+    }
+  }
 )
 export const PreloadedChatShellConfirmation = createPreloadedPanel(
   () => loadedChatShellConfirmation,
@@ -654,11 +664,15 @@ export function preloadNewProjectDialog(): void {
 }
 
 export function preloadPhiPluginCatalogDialog(): void {
-  void loadPhiPluginCatalogDialog().catch(() => {})
+  void loadPhiPluginCatalogDialog()
+    .then(() => requestSurfaceWarmMount('phi-plugin-catalog'))
+    .catch(() => {})
 }
 
 export function preloadSkillCatalogDialog(): void {
-  void loadSkillCatalogDialog().catch(() => {})
+  void loadSkillCatalogDialog()
+    .then(() => requestSurfaceWarmMount('skill-catalog'))
+    .catch(() => {})
 }
 
 export function preloadAddProviderDialog(): void {

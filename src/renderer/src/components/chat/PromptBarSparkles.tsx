@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { prefersReducedMotion, subscribePrefersReducedMotion } from '../../lib/motionTokens'
 
 // Adapted from React Bits PromptBar (TS-TW): https://reactbits.dev/micro/prompt-bar
 // Keep the effect separate from the editor so changing effort never remounts the draft.
@@ -23,6 +24,7 @@ export class SparkAnimation {
   private height = 0
   private due = 0
   private clock = 0
+  private disposed = false
   private readonly sparks: Spark[] = []
 
   constructor(
@@ -31,13 +33,42 @@ export class SparkAnimation {
   ) {}
 
   start(): () => void {
+    this.disposed = false
     this.resize()
     for (let index = 0; index < 26; index += 1) this.spawn(true)
     const observer = new ResizeObserver(this.resize)
     observer.observe(this.canvas)
-    this.frame = requestAnimationFrame(this.tick)
+    const hasDoc =
+      typeof document !== 'undefined' && typeof document.addEventListener === 'function'
+    const onVisibility = (): void => {
+      if (this.disposed) return
+      if (typeof document !== 'undefined' && document.hidden) {
+        if (this.frame) {
+          cancelAnimationFrame(this.frame)
+          this.frame = 0
+        }
+        return
+      }
+      if (!this.frame) {
+        this.last = performance.now()
+        this.frame = requestAnimationFrame(this.tick)
+      }
+    }
+    if (hasDoc) {
+      document.addEventListener('visibilitychange', onVisibility)
+    }
+    if (!(typeof document !== 'undefined' && document.hidden)) {
+      this.frame = requestAnimationFrame(this.tick)
+    }
     return () => {
-      cancelAnimationFrame(this.frame)
+      this.disposed = true
+      if (this.frame) {
+        cancelAnimationFrame(this.frame)
+        this.frame = 0
+      }
+      if (hasDoc) {
+        document.removeEventListener('visibilitychange', onVisibility)
+      }
       observer.disconnect()
       this.context.clearRect(0, 0, this.width, this.height)
     }
@@ -67,6 +98,17 @@ export class SparkAnimation {
   }
 
   private readonly tick = (now: number): void => {
+    this.frame = 0
+    if (this.disposed) return
+    if (typeof document !== 'undefined' && document.hidden) return
+    if (
+      typeof document !== 'undefined' &&
+      document.documentElement?.dataset?.phiGenieActive === 'true'
+    ) {
+      this.last = now
+      this.frame = requestAnimationFrame(this.tick)
+      return
+    }
     const dt = Math.min(0.05, (now - this.last) / 1000)
     this.last = now
     this.clock += dt
@@ -118,31 +160,44 @@ export class SparkAnimation {
   }
 }
 
+const subscribeReducedMotionStore = (onStoreChange: () => void): (() => void) =>
+  subscribePrefersReducedMotion(() => onStoreChange())
+
+const getServerReducedMotionSnapshot = (): boolean => false
+
 export function PromptBarSparkles({ active }: { active: boolean }): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const [reducedMotion, setReducedMotion] = useState(false)
+  const reducedMotion = useSyncExternalStore(
+    subscribeReducedMotionStore,
+    prefersReducedMotion,
+    getServerReducedMotionSnapshot
+  )
 
-  useEffect(() => {
-    const media = window.matchMedia('(prefers-reduced-motion: reduce)')
-    const update = (): void => setReducedMotion(media.matches)
-    update()
-    media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
-  }, [])
+  const isActive = active && !reducedMotion
 
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!active || reducedMotion || !canvas) return undefined
+    if (!isActive || !canvas) return undefined
     const context = canvas.getContext('2d')
     if (!context) return undefined
     return new SparkAnimation(canvas, context).start()
-  }, [active, reducedMotion])
+  }, [isActive])
+
+  if (!isActive) {
+    return (
+      <span
+        aria-hidden="true"
+        data-phi-prompt-bar-sparkles="inactive"
+        style={{ display: 'none' }}
+      />
+    )
+  }
 
   return (
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      data-phi-prompt-bar-sparkles={active && !reducedMotion ? 'active' : 'inactive'}
+      data-phi-prompt-bar-sparkles="active"
       style={{
         position: 'absolute',
         inset: 0,

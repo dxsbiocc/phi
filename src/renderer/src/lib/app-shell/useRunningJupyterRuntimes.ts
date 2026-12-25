@@ -59,8 +59,19 @@ export function useRunningJupyterRuntimes(
   useEffect(() => {
     if (!open) return
     void refresh()
-    const interval = window.setInterval(() => void poll(), 2500)
-    return () => window.clearInterval(interval)
+    const pollIfVisible = (): void => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void poll()
+    }
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') void poll()
+    }
+    const interval = window.setInterval(pollIfVisible, 2500)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
   }, [open, poll, refresh])
   return { runningJupyterRuntimes, refreshRunningJupyterRuntimes: refresh }
 }

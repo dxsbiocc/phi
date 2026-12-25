@@ -19,6 +19,7 @@ import { DiscoverButton } from '../../../components/DiscoverButton'
 import { preloadPhiPluginCatalogDialog } from '../../../lib/app-shell/sidePanelPreload'
 
 export type PhiPluginSidebarProps = {
+  visible?: boolean
   plugins: readonly PhiPluginDisplayItem[]
   loading: boolean
   activePluginId: string | null

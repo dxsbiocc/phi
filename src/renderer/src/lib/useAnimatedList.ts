@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type CSSProperties, type RefObject } from 'react'
+import { prefersReducedMotion } from './motionTokens'
 
 const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect
 
@@ -407,9 +408,7 @@ function createAnimatedListEngine(
   const state: EngineState = {
     viewport,
     optionsRef,
-    reducedMotion:
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    reducedMotion: prefersReducedMotion(),
     transition: resolveRowTransition(),
     items: [],
     rowStates: [],

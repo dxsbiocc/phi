@@ -100,6 +100,23 @@ function formatPromptHint(eventType: ActiveAuthPrompt['prompt']['type']): string
   return settingsUi.completeTheFieldAndSubmit
 }
 
+function resolveDialogSessionKey(
+  editingCustomProvider: SavedCustomProviderConfig | null | undefined,
+  initialProviderId: string | null
+): string {
+  if (editingCustomProvider) {
+    return `edit:${editingCustomProvider.providerId}:${editingCustomProvider.baseUrl}:${editingCustomProvider.displayName ?? ''}:${editingCustomProvider.models.length}`
+  }
+  return initialProviderId ?? 'select'
+}
+
+function resolveInitialStep(
+  editingCustomProvider: SavedCustomProviderConfig | null | undefined,
+  initialProviderId: string | null
+): 'select' | 'configure' | 'custom' {
+  return editingCustomProvider ? 'custom' : initialProviderId ? 'configure' : 'select'
+}
+
 function ProviderOAuthSection({
   provider,
   isProcessing,
@@ -251,7 +268,7 @@ function ProviderPromptSection({
   )
 }
 
-function AddProviderDialogContent({
+function AddProviderDialog({
   open,
   providers,
   initialProviderId,
@@ -269,9 +286,13 @@ function AddProviderDialogContent({
   onUpdatePromptValue
 }: AddProviderDialogProps): React.JSX.Element {
   useUiLanguage()
+  const targetSessionKey = resolveDialogSessionKey(editingCustomProvider, initialProviderId)
+  const [wasOpen, setWasOpen] = useState(open)
+  const [activeSessionKey, setActiveSessionKey] = useState(targetSessionKey)
+  const [openSeq, setOpenSeq] = useState(0)
   const isEditingCustom = Boolean(editingCustomProvider)
-  const [step, setStep] = useState<'select' | 'configure' | 'custom'>(
-    editingCustomProvider ? 'custom' : initialProviderId ? 'configure' : 'select'
+  const [step, setStep] = useState<'select' | 'configure' | 'custom'>(() =>
+    resolveInitialStep(editingCustomProvider, initialProviderId)
   )
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(initialProviderId)
   const [apiKey, setApiKey] = useState('')
@@ -279,6 +300,20 @@ function AddProviderDialogContent({
   const [pendingAction, setPendingAction] = useState<PendingAuthAction>(null)
   const [canSubmitCustom, setCanSubmitCustom] = useState(true)
   const providerListRef = useRef<HTMLUListElement>(null)
+
+  if (open && (!wasOpen || targetSessionKey !== activeSessionKey)) {
+    setWasOpen(true)
+    setActiveSessionKey(targetSessionKey)
+    setOpenSeq((seq) => seq + 1)
+    setStep(resolveInitialStep(editingCustomProvider, initialProviderId))
+    setSelectedProviderId(initialProviderId)
+    setApiKey('')
+    setProviderQuery('')
+    setPendingAction(null)
+    setCanSubmitCustom(true)
+  } else if (!open && wasOpen) {
+    setWasOpen(false)
+  }
 
   const selectedProvider = providers.find((item) => item.providerId === selectedProviderId) ?? null
   const visibleProviders = filterProviders(providers, providerQuery)
@@ -306,6 +341,7 @@ function AddProviderDialogContent({
     <Dialog
       open={open}
       onClose={onClose}
+      keepMounted
       fullWidth
       maxWidth={isCustomStep ? 'md' : 'sm'}
       slotProps={{
@@ -350,7 +386,7 @@ function AddProviderDialogContent({
               <TextField
                 id="add-provider-search"
                 size="small"
-                autoFocus
+                autoFocus={open}
                 fullWidth
                 value={providerQuery}
                 onChange={(event) => setProviderQuery(event.target.value)}
@@ -442,6 +478,7 @@ function AddProviderDialogContent({
 
         {step === 'custom' && onSaveCustomProvider ? (
           <CustomProviderForm
+            key={`${openSeq}:${activeSessionKey}`}
             editingCustomProvider={editingCustomProvider}
             onStartSubmit={() => setPendingAction('custom')}
             onSubmitFailed={() => setPendingAction(null)}
@@ -581,16 +618,6 @@ function AddProviderDialogContent({
       </DialogActions>
     </Dialog>
   )
-}
-
-function AddProviderDialog(props: AddProviderDialogProps): React.JSX.Element {
-  useUiLanguage()
-  const dialogSessionKey = props.open
-    ? props.editingCustomProvider
-      ? `edit:${props.editingCustomProvider.providerId}:${props.editingCustomProvider.baseUrl}:${props.editingCustomProvider.displayName ?? ''}:${props.editingCustomProvider.models.length}`
-      : (props.initialProviderId ?? 'select')
-    : 'closed'
-  return <AddProviderDialogContent key={dialogSessionKey} {...props} />
 }
 
 export default AddProviderDialog

@@ -220,10 +220,6 @@ const tray = {
   dismissed: new Set<string>()
 }
 
-export function backgroundJobTrayStartedAt(): string {
-  return tray.startedAt
-}
-
 export function dismissBackgroundJobs(keys: readonly string[]): void {
   for (const key of keys) tray.dismissed.add(key)
 }

@@ -17,8 +17,7 @@ import type {
   AnalysisNotebookFile,
   AnalysisNotebookRegistry,
   AnalysisNotebookSessionStatus,
-  AnalysisNotebookSummary,
-  JupyterServerStatus
+  AnalysisNotebookSummary
 } from '../../../types'
 
 export type CellState = 'idle' | 'running' | 'error' | 'stale'
@@ -42,14 +41,6 @@ export type NotebookOutlineItem = {
   cellId: string
   level: number
   title: string
-}
-
-export type NotebookArtifact = {
-  id: string
-  source: string
-  name: string
-  kind: string
-  size: string
 }
 
 export type NotebookListEntry = {
@@ -269,7 +260,9 @@ const DATA_PATH_PATTERN =
   /['"]([^'"]+\.(?:csv|tsv|json|jsonl|xlsx|xls|parquet|h5ad|loom|rds|rda|rdata|feather|fst))['"]/gi
 
 function dataframeAssignmentPatternForCell(cell: CanvasCell): RegExp {
-  return cell.language === 'r' ? R_DATAFRAME_ASSIGNMENT_PATTERN : PYTHON_DATAFRAME_ASSIGNMENT_PATTERN
+  return cell.language === 'r'
+    ? R_DATAFRAME_ASSIGNMENT_PATTERN
+    : PYTHON_DATAFRAME_ASSIGNMENT_PATTERN
 }
 
 function simpleAssignmentPatternForCell(cell: CanvasCell): RegExp {
@@ -552,26 +545,6 @@ export function kernelAvailabilityColor(
   return 'default'
 }
 
-export function jupyterServerStateLabel(status: JupyterServerStatus | null | undefined): string {
-  if (!status) return analysisCopy.jupyterUnchecked
-  if (status.state === 'starting') return analysisCopy.jupyterStarting
-  if (status.state === 'ready') return analysisCopy.jupyterServerReady
-  if (status.state === 'error') return analysisCopy.jupyterError
-  if (status.state === 'exited') return analysisCopy.jupyterExited
-  return analysisCopy.jupyterStopped
-}
-
-export function jupyterServerStateColor(
-  status: JupyterServerStatus | null | undefined
-): 'default' | 'primary' | 'success' | 'warning' | 'error' {
-  if (!status) return 'default'
-  if (status.state === 'ready') return 'success'
-  if (status.state === 'starting') return 'primary'
-  if (status.state === 'error') return 'error'
-  if (status.state === 'exited') return 'warning'
-  return 'default'
-}
-
 export function notebookSessionStateLabel(
   status: AnalysisNotebookSessionStatus | null | undefined
 ): string {
@@ -608,15 +581,6 @@ export function notebookOutputDataKind(key: string): string {
   return key
 }
 
-export function notebookOutputDataBytes(value: unknown): number {
-  if (typeof value === 'string') return value.length
-  try {
-    return JSON.stringify(value).length
-  } catch {
-    return 0
-  }
-}
-
 export function localizedKernelDisplayName(
   kernelName: string | undefined,
   displayName: string | undefined
@@ -628,31 +592,6 @@ export function kernelOptionLabel(kernel: AnalysisKernelSummary): string {
   const displayName =
     localizedKernelDisplayName(kernel.name, kernel.displayName) ?? kernel.displayName
   return kernel.name === displayName ? displayName : `${displayName} (${kernel.name})`
-}
-
-export function notebookArtifacts(
-  document: NotebookDocument | null | undefined
-): NotebookArtifact[] {
-  if (!document) return []
-  return document.cells.flatMap((cell, cellIndex) => {
-    if (cell.cellType !== 'code') return []
-    return cell.outputs.flatMap((output, outputIndex) => {
-      const entries = Object.entries(output.data).filter(
-        ([key]) => key !== 'text/plain' && key !== 'text/markdown'
-      )
-      return entries.map(([key, value], dataIndex) => {
-        const kind = notebookOutputDataKind(key)
-        return {
-          id: `${cell.id}:${outputIndex}:${key}`,
-          source:
-            cell.executionCount !== null ? `Cell ${cell.executionCount}` : `Cell ${cellIndex + 1}`,
-          name: `${cell.id || `cell-${cellIndex + 1}`}.${kind.toLocaleLowerCase()}`,
-          kind,
-          size: formatBytes(notebookOutputDataBytes(value) + dataIndex)
-        }
-      })
-    })
-  })
 }
 
 const EMPTY_CELL_OUTPUTS: NotebookOutput[] = []

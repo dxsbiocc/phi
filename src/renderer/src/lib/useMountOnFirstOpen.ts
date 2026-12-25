@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 
 export type WarmableSurfaceId =
-  'session-search' | 'settings' | 'new-project' | 'add-provider' | 'side-panel'
+  | 'session-search'
+  | 'settings'
+  | 'new-project'
+  | 'add-provider'
+  | 'side-panel'
+  | 'skill-catalog'
+  | 'phi-plugin-catalog'
 
 export interface MountOnFirstOpenOptions {
   warmAfterIdleMs?: number

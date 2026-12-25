@@ -13,13 +13,6 @@ export type RankedWrapper = { id: string; name: string; count: number }
 export type HomeRecentWorkItem = { session: SessionSummary; project: Project | null }
 export const HOME_RECENT_WORK_LIMIT = 4
 
-export function homeResourceIcons(
-  entries: readonly { icon?: ResourceIconRef }[],
-  limit = 2
-): ResourceIconRef[] {
-  return entries.flatMap((entry) => (entry.icon?.key ? [entry.icon] : [])).slice(0, limit)
-}
-
 function continuationPriority(session: SessionSummary): number {
   if (session.status === 'needs_approval' || session.status === 'needs_input') return 3
   if (session.status === 'failed') return 2

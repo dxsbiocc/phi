@@ -357,17 +357,23 @@ function useServerPendingReplan(
     const key = `${sessionId}:${runId}`
     let active = true
     let reading = false
+    const commitPending = (nextPending: boolean): void => {
+      setServerReplan((prev) =>
+        prev !== null && prev.key === key && prev.pending === nextPending
+          ? prev
+          : { key, pending: nextPending }
+      )
+    }
     const refresh = async (): Promise<void> => {
       if (reading) return
       reading = true
       const revision = replanRevision.current
       try {
         const pending = await api.getPendingPlanRunReplan(sessionId, runId)
-        if (active && revision === replanRevision.current)
-          setServerReplan({ key, pending: pending !== null })
+        if (active && revision === replanRevision.current) commitPending(pending !== null)
       } catch (cause) {
         if (active && revision === replanRevision.current) {
-          setServerReplan({ key, pending: true })
+          commitPending(true)
           setError(formatPlanRunActionError(cause))
         }
       } finally {
@@ -375,7 +381,10 @@ function useServerPendingReplan(
       }
     }
     void refresh()
-    const timer = setInterval(() => void refresh(), 1000)
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void refresh()
+    }, 1000)
     return () => {
       active = false
       clearInterval(timer)

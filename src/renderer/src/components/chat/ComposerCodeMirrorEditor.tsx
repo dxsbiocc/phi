@@ -479,6 +479,7 @@ function mountCodeMirrorView(args: {
   configuration: RefObject<EditorConfiguration>
   viewRef: RefObject<EditorView | null>
   appearance: Compartment
+  historyCompartment: Compartment
   visualExtensions: Extension[]
   handle: ComposerTextEditorHandle
   initialHandoffRef?: RefObject<ComposerEditorHandoff>
@@ -488,7 +489,7 @@ function mountCodeMirrorView(args: {
     state: EditorState.create({
       doc: args.configuration.current.value,
       extensions: [
-        history(),
+        args.historyCompartment.of(history()),
         keymap.of([
           { key: 'Enter', run: insertNewline, shift: insertNewline },
           ...defaultKeymap,
@@ -523,6 +524,8 @@ export function ComposerCodeMirrorEditor({
   const theme = useTheme()
   const configuration = useRef<EditorConfiguration>({ ...props, theme })
   const appearance = useRef(new Compartment())
+  const historyCompartment = useRef(new Compartment())
+  const prevResetKeyRef = useRef(props.resetKey)
   const visualExtensions = useComposerVisualExtensions(props, theme)
   const handle = useMemo<ComposerTextEditorHandle>(
     () => ({
@@ -569,6 +572,7 @@ export function ComposerCodeMirrorEditor({
       configuration,
       viewRef,
       appearance: appearance.current,
+      historyCompartment: historyCompartment.current,
       visualExtensions,
       handle,
       initialHandoffRef
@@ -582,8 +586,20 @@ export function ComposerCodeMirrorEditor({
   }, [handle, initialHandoffRef])
 
   useLayoutEffect(() => {
-    if (viewRef.current) syncExternalDocumentValue(viewRef.current, props.value)
-  }, [props.value])
+    const view = viewRef.current
+    const resetChanged = prevResetKeyRef.current !== props.resetKey
+    prevResetKeyRef.current = props.resetKey
+    if (!view) return
+    syncExternalDocumentValue(view, props.value)
+    if (resetChanged) {
+      const end = view.state.doc.length
+      view.dispatch({
+        selection: EditorSelection.cursor(end),
+        effects: [historyCompartment.current.reconfigure(history()), refreshReferences.of(null)],
+        annotations: [externalValue.of(true), Transaction.addToHistory.of(false)]
+      })
+    }
+  }, [props.resetKey, props.value])
 
   return (
     <Box

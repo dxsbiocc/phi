@@ -74,10 +74,33 @@ function upsertBy<T>(current: T[], next: T, same: (item: T) => boolean): T[] {
   return copy
 }
 
-// IPC job DTOs are serializable records. Compare only the changed source, so an
-// unchanged poll does not rebuild cross-source groups, history, or selectors.
+// IPC job DTOs are serializable records. Structural zero-allocation equality
+// short-circuits on the first mismatch without allocating JSON strings every 2s.
 function sameRecord(left: unknown, right: unknown): boolean {
-  return left === right || JSON.stringify(left) === JSON.stringify(right)
+  if (Object.is(left, right)) return true
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') {
+    return false
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
+      return false
+    }
+    for (let index = 0; index < left.length; index += 1) {
+      if (!sameRecord(left[index], right[index])) return false
+    }
+    return true
+  }
+  const leftObj = left as Record<string, unknown>
+  const rightObj = right as Record<string, unknown>
+  const leftKeys = Object.keys(leftObj)
+  const rightKeys = Object.keys(rightObj)
+  if (leftKeys.length !== rightKeys.length) return false
+  for (let index = 0; index < leftKeys.length; index += 1) {
+    const key = leftKeys[index]
+    if (!Object.hasOwn(rightObj, key)) return false
+    if (!sameRecord(leftObj[key], rightObj[key])) return false
+  }
+  return true
 }
 
 function sameList<T>(left: readonly T[], right: readonly T[]): boolean {
@@ -128,6 +151,7 @@ export class BackgroundJobsStore {
   private readonly dataListeners = new Set<() => void>()
   private references = 0
   private timer: ReturnType<typeof globalThis.setInterval> | undefined
+  private unsubscribeVisibility: (() => void) | undefined
   private unsubscribeTick: (() => void) | undefined
   private readonly flights = new Map<PollSource, Promise<void>>()
   private readonly dirtySources = new Set<PollSource>()
@@ -170,6 +194,15 @@ export class BackgroundJobsStore {
       this.lastReconciledAt = this.ticker.now()
       void this.refresh()
       this.timer = this.setIntervalFn(() => this.poll(), REFRESH_MS)
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        const onVisibilityChange = (): void => {
+          if (document.visibilityState === 'visible') this.poll()
+        }
+        document.addEventListener('visibilitychange', onVisibilityChange)
+        this.unsubscribeVisibility = () => {
+          document.removeEventListener('visibilitychange', onVisibilityChange)
+        }
+      }
     }
     let released = false
     return () => {
@@ -183,6 +216,8 @@ export class BackgroundJobsStore {
         this.clearIntervalFn(this.timer)
         this.timer = undefined
       }
+      this.unsubscribeVisibility?.()
+      this.unsubscribeVisibility = undefined
       this.syncTickSubscription()
       for (const unsubscribe of this.unsubscribes ?? []) unsubscribe?.()
       this.unsubscribes = undefined
@@ -317,6 +352,7 @@ export class BackgroundJobsStore {
   }
 
   private poll(): void {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     const api = this.getApi()
     if (typeof api?.listAgentJobs !== 'function') return
     if (!this.unsubscribes || (!this.state.loaded && this.flights.size === 0)) {

@@ -73,16 +73,18 @@ function useExpandedBodyMaxHeight(
   useLayoutEffect(() => {
     const node = listRef.current
     if (!node || !visible) return undefined
-    // Measure before paint so a newly shown catalog never starts at its minimum height.
-    const height = node.offsetHeight
-    if (height > 0) setListHeight(height)
-    const observer = new ResizeObserver(() => {
+    const syncHeight = (): void => {
       const height = node.offsetHeight
-      if (height > 0) setListHeight(height)
-    })
+      if (height > 0) {
+        setListHeight((prev) => (prev === height ? prev : height))
+      }
+    }
+    // Measure before paint so a newly shown catalog never starts at its minimum height.
+    syncHeight()
+    const observer = new ResizeObserver(syncHeight)
     observer.observe(node)
     return () => observer.disconnect()
-  }, [listRef, visible, listHeight])
+  }, [listRef, visible])
 
   return Math.max(
     EXPANDED_BODY_MIN_HEIGHT,

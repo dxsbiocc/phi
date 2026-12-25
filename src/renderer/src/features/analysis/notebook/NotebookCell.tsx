@@ -154,15 +154,12 @@ const NotebookCellExecutionMeta = memo(function NotebookCellExecutionMeta({
     if (!isRunning) return
 
     const startedAt = Date.now()
-    const resetTimer = window.setTimeout(() => {
-      setRunningTimer({ cellId, elapsedMs: 0 })
-    }, 0)
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       setRunningTimer({ cellId, elapsedMs: Math.max(0, Date.now() - startedAt) })
     }, 250)
 
     return () => {
-      window.clearTimeout(resetTimer)
       window.clearInterval(timer)
     }
   }, [cellId, isRunning])

@@ -94,16 +94,18 @@ function currentActivePluginInstalls(): ReadonlyMap<string, PluginInstallJob> {
   return activePluginInstallsSnapshot.installs
 }
 
+const getEmptyPluginInstalls = (): ReadonlyMap<string, PluginInstallJob> => EMPTY_PLUGIN_INSTALLS
+
 /**
  * Running plugin installs keyed by plugin ID. The snapshot stays stable between
  * polls so a plugin catalog dialog only re-renders when an attempt starts or ends.
  */
-export function useActivePluginInstalls(): ReadonlyMap<string, PluginInstallJob> {
+export function useActivePluginInstalls(enabled = true): ReadonlyMap<string, PluginInstallJob> {
   const store = jobsStore()
   return useSyncExternalStore(
-    store.subscribeData,
-    currentActivePluginInstalls,
-    () => EMPTY_PLUGIN_INSTALLS
+    enabled ? store.subscribeData : noopSubscribe,
+    enabled ? currentActivePluginInstalls : getEmptyPluginInstalls,
+    getEmptyPluginInstalls
   )
 }
 

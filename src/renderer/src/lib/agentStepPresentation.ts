@@ -42,9 +42,6 @@ export function stepAsToolCall(step: AgentExecutionStep): ToolCallItem {
   }
 }
 
-/** The tallest a step's arguments and output grow before the panel scrolls instead. */
-export const AGENT_STEP_DETAIL_MAX_HEIGHT_PX = 320
-
 const FOLLOW_THRESHOLD_PX = 24
 
 /**

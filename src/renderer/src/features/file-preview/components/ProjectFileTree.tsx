@@ -430,6 +430,7 @@ export function ProjectFileTree({
   const elementToRowIdRef = useRef<WeakMap<Element, string>>(new WeakMap())
   const pendingRowHeightsRef = useRef<Record<string, number>>({})
   const rowHeightFrameRef = useRef<number | null>(null)
+  const scrollFrameRef = useRef<number | null>(null)
   const [virtualViewport, setVirtualViewport] = useState<FileTreeVirtualViewport>({
     scrollTop: savedScrollTop,
     viewportHeight: 0
@@ -473,13 +474,14 @@ export function ProjectFileTree({
   }, [])
 
   const queueRowHeight = useCallback(
-    (rowId: string, element: Element): void => {
+    (rowId: string, element: Element, measuredHeight?: number): void => {
       if (!element.isConnected) return
       const estimate = normalizedFileTreeVirtualRowHeight(fileTreeVirtualEstimatedRowHeight)
-      const height = Math.max(
-        estimate,
-        normalizedFileTreeVirtualRowHeight(element.getBoundingClientRect().height)
-      )
+      const rawHeight =
+        measuredHeight !== undefined && measuredHeight > 0
+          ? measuredHeight
+          : element.getBoundingClientRect().height
+      const height = Math.max(estimate, normalizedFileTreeVirtualRowHeight(rawHeight))
       if (pendingRowHeightsRef.current[rowId] === height) return
       pendingRowHeightsRef.current[rowId] = height
       if (rowHeightFrameRef.current !== null) return
@@ -509,7 +511,11 @@ export function ProjectFileTree({
           sharedRowObserverRef.current = new ResizeObserver((entries) => {
             for (const entry of entries) {
               const entryRowId = elementToRowIdRef.current.get(entry.target)
-              if (entryRowId !== undefined) queueRowHeight(entryRowId, entry.target)
+              if (entryRowId !== undefined) {
+                const observedHeight =
+                  entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
+                queueRowHeight(entryRowId, entry.target, observedHeight)
+              }
             }
           })
         }
@@ -531,6 +537,10 @@ export function ProjectFileTree({
       if (rowHeightFrameRef.current !== null) {
         window.cancelAnimationFrame(rowHeightFrameRef.current)
         rowHeightFrameRef.current = null
+      }
+      if (scrollFrameRef.current !== null) {
+        window.cancelAnimationFrame(scrollFrameRef.current)
+        scrollFrameRef.current = null
       }
     }
   }, [])
@@ -578,10 +588,15 @@ export function ProjectFileTree({
   )
 
   const handleFileTreeScroll = useCallback((): void => {
-    updateVirtualViewport()
-    if (!scrollContainer) return
-    const state = rememberedTreeStates.get(treeStateKey)
-    if (state) state.scrollTop = scrollContainer.scrollTop
+    if (scrollContainer) {
+      const state = rememberedTreeStates.get(treeStateKey)
+      if (state) state.scrollTop = scrollContainer.scrollTop
+    }
+    if (scrollFrameRef.current !== null) return
+    scrollFrameRef.current = window.requestAnimationFrame(() => {
+      scrollFrameRef.current = null
+      updateVirtualViewport()
+    })
   }, [scrollContainer, treeStateKey, updateVirtualViewport])
 
   const revealGeometry =

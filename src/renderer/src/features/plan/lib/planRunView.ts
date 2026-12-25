@@ -49,10 +49,6 @@ export function planRunSteps(run: PlanRunViewState): PlanRunTimelineStepSnapshot
   return run.steps
 }
 
-export function planRunGoal(run: PlanRunViewState): string {
-  return 'spec' in run ? run.spec.goal : run.goal
-}
-
 export function planRunSnapshot(run: PlanRunViewState): PlanRunTimelineSnapshot {
   if (!('spec' in run)) return run
   return {

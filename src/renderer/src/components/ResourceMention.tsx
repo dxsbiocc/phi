@@ -1,13 +1,10 @@
 import { chatCopy } from '../features/chat/lib/chatCopy'
 import { useUiLanguage } from '../lib/i18n'
-import { Fragment, useMemo, type ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { Box } from '@mui/material'
 import { PhiIcons } from '../icons'
 import { createChatResourceMatcher, type ChatResourceMention } from '../lib/chatResourceMentions'
-import {
-  ChatResourceMentionsContext,
-  useChatResourceMatcher
-} from '../lib/chatResourceMentionContext'
+import { ChatResourceMentionsContext } from '../lib/chatResourceMentionContext'
 import { ResourceIcon } from './ResourceIcon'
 import { InlineLinkMenu, type InlineLinkMenuAction } from './markdown/InlineLinkMenu'
 import { inlineLinkLabelSx, useInlineLinkMenu } from './markdown/useInlineLinkMenu'
@@ -108,42 +105,4 @@ export function ResourceMention({
       />
     </>
   )
-}
-
-export function ResourceMentionText({
-  text,
-  inheritColor = false,
-  protectCode = false
-}: {
-  text: string
-  inheritColor?: boolean
-  protectCode?: boolean
-}): React.JSX.Element {
-  useUiLanguage()
-  const matcher = useChatResourceMatcher()
-  const render = (value: string, prefix: number): ReactNode =>
-    matcher
-      .tokenize(value)
-      .map((token, index) =>
-        token.kind === 'resource' ? (
-          <ResourceMention
-            key={`${prefix}-${index}`}
-            resource={token.resource}
-            inheritColor={inheritColor}
-          />
-        ) : (
-          token.text
-        )
-      )
-  if (!protectCode) return <>{render(text, 0)}</>
-  const parts: ReactNode[] = []
-  const code = /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|(`+)[\s\S]*?\2/g
-  let end = 0
-  for (const match of text.matchAll(code)) {
-    const start = match.index
-    parts.push(<Fragment key={end}>{render(text.slice(end, start), end)}</Fragment>, match[0])
-    end = start + match[0].length
-  }
-  parts.push(<Fragment key={end}>{render(text.slice(end), end)}</Fragment>)
-  return <>{parts}</>
 }

@@ -28,7 +28,6 @@ export function accentAt(index: number): string {
 }
 
 const PRIMARY = ACCENT_PALETTE[3]
-const NAVY = ACCENT_PALETTE[0]
 const SUCCESS = ACCENT_PALETTE[5]
 const ERROR = ACCENT_PALETTE[2]
 const WARNING = ACCENT_PALETTE[7]
@@ -141,5 +140,3 @@ export function createPaletteTheme(mode: EffectiveMode, paletteId: ThemePaletteI
     }
   })
 }
-
-export const NAVY_ACCENT = NAVY

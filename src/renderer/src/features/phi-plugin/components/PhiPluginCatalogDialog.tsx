@@ -617,7 +617,7 @@ export function PhiPluginCatalogDialog({
 }: PhiPluginCatalogDialogProps): React.JSX.Element {
   useUiLanguage()
 
-  const installing = useActivePluginInstalls()
+  const installing = useActivePluginInstalls(open)
   const installingIds = useMemo(() => new Set(installing.keys()), [installing])
   const [entries, setEntries] = useState<PhiPluginCatalogEntry[]>([])
   const [updates, setUpdates] = useState<PackageUpdateView[]>([])
@@ -801,6 +801,7 @@ export function PhiPluginCatalogDialog({
     <Dialog
       open={open}
       onClose={close}
+      keepMounted
       maxWidth={false}
       slotProps={{
         paper: {

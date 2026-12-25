@@ -206,20 +206,6 @@ export function builtinManagedEnvironments(
   return sortedManaged(managed.filter((item) => item.source === 'official'))
 }
 
-export function extensionManagedEnvironments(
-  managed: readonly ManagedEnvironmentEntry[]
-): ManagedEnvironmentEntry[] {
-  return sortedManaged(
-    managed.filter(
-      (item) =>
-        item.source === 'plugin' ||
-        item.source === 'skill' ||
-        item.source === 'mcp' ||
-        item.source === 'project'
-    )
-  )
-}
-
 export function installedManagedEnvironments(
   managed: readonly ManagedEnvironmentEntry[]
 ): ManagedEnvironmentEntry[] {

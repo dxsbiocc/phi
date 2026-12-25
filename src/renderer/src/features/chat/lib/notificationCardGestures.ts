@@ -1,3 +1,7 @@
+import { prefersReducedMotion } from '../../../lib/motionTokens'
+
+export { prefersReducedMotion }
+
 export const STACK_PEEK = 8
 export const STACK_VISIBLE_BEHIND = 2
 export const STACK_GAP = 8
@@ -17,14 +21,6 @@ export interface CardDragState {
   dx: number
   axis: 'x' | 'y' | null
   samples: Array<{ t: number; x: number }>
-}
-
-export function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  )
 }
 
 export function releaseVelocity(samples: Array<{ t: number; x: number }>): number {

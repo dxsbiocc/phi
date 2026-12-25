@@ -429,7 +429,7 @@ export function ChatComposer({
         {aboveEditor}
         <Box sx={editorMinHeight ? { minHeight: editorMinHeight } : undefined}>
           <ComposerTextEditor
-            key={editorKey}
+            resetKey={editorKey}
             inputRef={inputRef}
             value={interactions.editorBody}
             resources={resources}

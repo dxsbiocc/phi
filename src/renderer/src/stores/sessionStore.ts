@@ -3,7 +3,6 @@ import type { ProjectLocation } from '../../../shared/projectLocation'
 import type { WorkMode } from '../../../shared/sessionMode'
 import {
   type AgentEventReducerState,
-  agentEventTranscript,
   createAgentEventReducerState,
   replaceAgentEventMessages,
   updateAgentEventMessages
@@ -42,8 +41,8 @@ import {
   type SessionDeletionMode
 } from './sessionDeletionState'
 import { orderSessionsForDisplay } from '../lib/sessionOrder'
-import { sessionTitleFromTranscript } from '../lib/sessionTitles'
 import { getRendererApi } from '../lib/rendererApi'
+import { selectSessionShellState, type SessionShellState } from './sessionShellSelector'
 import { lookupProjectIdForSession, registerSessionProject } from '../lib/projectSessionRefresh'
 import {
   recordProjectRefreshBump,
@@ -225,8 +224,7 @@ let pendingScheduledRefreshOrdinary = false
 const pendingScheduledProjectRefreshIds = new Set<string>()
 const activeSessionAcknowledgementRequests = new Set<string>()
 
-
-type SessionStoreState = {
+export type SessionStoreState = {
   sessions: SessionSummary[]
   deletingSessionsByPath: ReadonlyMap<string, SessionDeletionMode>
   activeSessionPath: string | null
@@ -319,42 +317,7 @@ type SessionStoreState = {
   ) => Promise<void>
 }
 
-/** The app shell observes the message-derived title and empty state, not stream deltas, composer keystrokes, or sidebar refresh versions. */
-export function selectSessionShellState(state: SessionStoreState): Omit<
-  SessionStoreState,
-  | 'agentEventState'
-  | 'draftInputs'
-  | 'deletingSessionsByPath'
-  | 'projectSessionRefreshKey'
-  | 'projectSessionRefreshVersions'
-  | 'projectSessionRefreshSequence'
-> & {
-  hasMessages: boolean
-  messageTitle: string | null
-} {
-  const {
-    agentEventState,
-    draftInputs,
-    deletingSessionsByPath,
-    projectSessionRefreshKey,
-    projectSessionRefreshVersions,
-    projectSessionRefreshSequence,
-    ...shellState
-  } = state
-  void draftInputs
-  void deletingSessionsByPath
-  void projectSessionRefreshKey
-  void projectSessionRefreshVersions
-  void projectSessionRefreshSequence
-  const transcript = agentEventTranscript(agentEventState)
-  return {
-    ...shellState,
-    hasMessages: transcript.length > 0,
-    messageTitle: messageContentTitleText(shellState.activeSessionName)
-      ? null
-      : sessionTitleFromTranscript(transcript)
-  }
-}
+export { selectSessionShellState, type SessionShellState }
 
 export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   sessions: [],

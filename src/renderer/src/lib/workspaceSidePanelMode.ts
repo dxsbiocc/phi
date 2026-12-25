@@ -1,7 +1,5 @@
 export type WorkspaceSidePanelMode = 'jobs' | 'messages' | 'terminal' | 'browser'
 
-export const MAX_WORKSPACE_SIDE_PANEL_SLOTS = 4
-
 export interface WorkspaceSidePanelSlotPlacement {
   columnCount: 1 | 2
   rowCount: 1 | 2

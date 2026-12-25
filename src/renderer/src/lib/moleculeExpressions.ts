@@ -1,25 +1,7 @@
-const RENDERABLE_MOLECULE_FIELD_NAMES = new Set([
-  'smiles',
-  'canonicalsmiles',
-  'isomericsmiles',
-  'mol',
-  'molblock',
-  'molfile',
-  'sdf'
-])
-
 const SMILES_ATOM_PATTERN = /(?:Br|Cl|[BCNOPSFIbcnops])/
 const SMILES_STRUCTURE_PATTERN = /[=#()[\]@+\-\\/0-9]/
 const SMILES_BRACKET_ATOM_PATTERN = /\[[^\]\s_]+\]/g
 const SMILES_CANDIDATE_PATTERN = /^[BCNOPSFIHbrclcnops0-9=#()@+\-\\/.%]+$/
-
-export function normalizedMoleculeField(field: string): string {
-  return field.toLowerCase().replace(/[^a-z0-9]/g, '')
-}
-
-export function isRenderableMoleculeField(field: string): boolean {
-  return RENDERABLE_MOLECULE_FIELD_NAMES.has(normalizedMoleculeField(field))
-}
 
 export function smilesExpressionFromInlineCode(value: string): string | null {
   const text = value.trim()

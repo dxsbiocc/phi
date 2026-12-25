@@ -58,6 +58,7 @@ interface HomeViewProps {
 }
 
 const EMPTY_PROJECT_WORK: HomeRecentWorkItem[] = []
+let cachedHomeProjectWorkResult: { key: string; work: HomeRecentWorkItem[] } | null = null
 
 function useHomeRecentWork(
   sessions: SessionSummary[],
@@ -77,11 +78,19 @@ function useHomeRecentWork(
   const [projectResult, setProjectResult] = useState<{
     key: string
     work: HomeRecentWorkItem[]
-  } | null>(null)
-  const projectWork =
-    projectResult?.key === projectScopeKey ? projectResult.work : EMPTY_PROJECT_WORK
+  } | null>(() =>
+    cachedHomeProjectWorkResult?.key === projectScopeKey ? cachedHomeProjectWorkResult : null
+  )
+  const resolvedResult =
+    projectResult?.key === projectScopeKey
+      ? projectResult
+      : cachedHomeProjectWorkResult?.key === projectScopeKey
+        ? cachedHomeProjectWorkResult
+        : null
+  const projectWork = resolvedResult ? resolvedResult.work : EMPTY_PROJECT_WORK
 
   useEffect(() => {
+    if (cachedHomeProjectWorkResult?.key === projectScopeKey) return
     const currentProjects = projectsRef.current
     if (currentProjects.length === 0) return
     let active = true
@@ -92,10 +101,12 @@ function useHomeRecentWork(
       })
     ).then((results) => {
       if (!active) return
-      setProjectResult({
+      const next = {
         key: projectScopeKey,
         work: results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
-      })
+      }
+      cachedHomeProjectWorkResult = next
+      setProjectResult(next)
     })
     return () => {
       active = false

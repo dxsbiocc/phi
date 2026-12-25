@@ -226,7 +226,7 @@ export function McpConnectorCatalogDialog({
     return () => {
       active = false
     }
-  }, [open, probeConnectorAuthStatuses, servers])
+  }, [open, probeConnectorAuthStatuses])
   const selected = connectors.find((connector) => connector.id === selectedId)
   const selectedCustom = customEntries.find(
     (entry): entry is CustomConnectorServerEntry =>

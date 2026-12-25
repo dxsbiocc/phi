@@ -56,7 +56,3 @@ export function notebookAiPromptError(error: unknown): NotebookAiPromptError {
   }
   return { message, detail: message }
 }
-
-export function notebookAiPromptErrorMessage(error: unknown): string {
-  return notebookAiPromptError(error).message
-}

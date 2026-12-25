@@ -205,6 +205,7 @@ const ChatMessageList = memo(function ChatMessageList({
   const elementToGroupKeyRef = useRef<WeakMap<Element, string>>(new WeakMap())
   const pendingRowHeightsRef = useRef<Record<string, number>>({})
   const rowHeightFrameRef = useRef<number | null>(null)
+  const scrollFrameRef = useRef<number | null>(null)
   const scrollResetKeyRef = useRef(scrollResetKey)
   const seenScrollResetKeyRef = useRef(scrollResetKey)
   const handleDisableStickToBottom = useCallback((): void => {
@@ -291,21 +292,25 @@ const ChatMessageList = memo(function ChatMessageList({
   }, [])
 
   const queueRowHeight = useCallback(
-    (groupKey: string, element: Element): void => {
+    (groupKey: string, element: Element, measuredHeight?: number): void => {
       if (!element.isConnected) return
+      const virtualizationEnabled = virtualizationEnabledRef.current
       if (
         !shouldCommitChatRowHeight({
-          virtualizationEnabled: virtualizationEnabledRef.current,
+          virtualizationEnabled,
           rowInWindow: visibleRowKeysRef.current.has(groupKey)
         })
-      ) {
+      )
         return
-      }
-      const height = normalizedChatVirtualRowHeight(element.getBoundingClientRect().height)
+      const height = normalizedChatVirtualRowHeight(
+        measuredHeight && measuredHeight > 0
+          ? measuredHeight
+          : element.getBoundingClientRect().height
+      )
       if (pendingRowHeightsRef.current[groupKey] === height) return
       pendingRowHeightsRef.current[groupKey] = height
-      if (rowHeightFrameRef.current !== null) return
-      rowHeightFrameRef.current = window.requestAnimationFrame(flushRowHeights)
+      if (rowHeightFrameRef.current === null)
+        rowHeightFrameRef.current = window.requestAnimationFrame(flushRowHeights)
     },
     [flushRowHeights]
   )
@@ -327,14 +332,17 @@ const ChatMessageList = memo(function ChatMessageList({
       elementToGroupKeyRef.current.set(element, groupKey)
       observedRowElementsRef.current.set(groupKey, element)
       if (typeof ResizeObserver !== 'undefined') {
-        if (!sharedRowObserverRef.current) {
-          sharedRowObserverRef.current = new ResizeObserver((entries) => {
-            for (const entry of entries) {
-              const entryKey = elementToGroupKeyRef.current.get(entry.target)
-              if (entryKey !== undefined) queueRowHeight(entryKey, entry.target)
-            }
-          })
-        }
+        sharedRowObserverRef.current ??= new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            const entryKey = elementToGroupKeyRef.current.get(entry.target)
+            if (entryKey !== undefined)
+              queueRowHeight(
+                entryKey,
+                entry.target,
+                entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
+              )
+          }
+        })
         sharedRowObserverRef.current.observe(element)
       }
       queueRowHeight(groupKey, element)
@@ -349,10 +357,10 @@ const ChatMessageList = memo(function ChatMessageList({
       sharedRowObserverRef.current = null
       observedElements.clear()
       elementToGroupKeyRef.current = new WeakMap()
-      if (rowHeightFrameRef.current !== null) {
-        window.cancelAnimationFrame(rowHeightFrameRef.current)
-        rowHeightFrameRef.current = null
-      }
+      if (rowHeightFrameRef.current !== null) window.cancelAnimationFrame(rowHeightFrameRef.current)
+      if (scrollFrameRef.current !== null) window.cancelAnimationFrame(scrollFrameRef.current)
+      rowHeightFrameRef.current = null
+      scrollFrameRef.current = null
     }
   }, [])
 
@@ -444,13 +452,22 @@ const ChatMessageList = memo(function ChatMessageList({
   }, [historyPrependRevision, scrollContainer, scrollResetKey])
 
   const handleMessagesScroll = useCallback((): void => {
-    updateScrollState()
+    if (
+      scrollContainer &&
+      scrollResetKey &&
+      scrollPositionStore &&
+      pendingRestoreTopRef.current === null
+    ) {
+      if (isNearMessagesBottom(scrollContainer)) scrollPositionStore.delete(scrollResetKey)
+      else scrollPositionStore.set(scrollResetKey, scrollContainer.scrollTop)
+    }
     if (historyPaging?.loading && historyAnchorRef.current) rememberHistoryAnchor()
-    if (!scrollContainer || !scrollResetKey || !scrollPositionStore) return
-    // Do not overwrite a saved scroll position with an intermediate 0 before restoration lands.
-    if (pendingRestoreTopRef.current !== null) return
-    if (stickToBottomRef.current) scrollPositionStore.delete(scrollResetKey)
-    else scrollPositionStore.set(scrollResetKey, scrollContainer.scrollTop)
+    if (scrollFrameRef.current === null) {
+      scrollFrameRef.current = window.requestAnimationFrame(() => {
+        scrollFrameRef.current = null
+        updateScrollState()
+      })
+    }
   }, [
     historyPaging?.loading,
     rememberHistoryAnchor,
@@ -512,9 +529,7 @@ const ChatMessageList = memo(function ChatMessageList({
     virtualWindowIndex
   ])
 
-  const handleJumpToLatest = useCallback((): void => {
-    scrollToLatest()
-  }, [scrollToLatest])
+  const handleJumpToLatest = useCallback((): void => scrollToLatest(), [scrollToLatest])
 
   useLayoutEffect(() => {
     const savedTop = scrollResetKey ? scrollPositionStore?.get(scrollResetKey) : undefined
@@ -615,9 +630,7 @@ const ChatMessageList = memo(function ChatMessageList({
   }, [onMessagesContentResize, scrollContainer])
 
   const handleOpenAgentExecution = useCallback(
-    (item: AgentExecutionItem): void => {
-      onOpenAgentSession?.(item)
-    },
+    (item: AgentExecutionItem): void => onOpenAgentSession?.(item),
     [onOpenAgentSession]
   )
   const handleOpenPlanStepSession = useMemo(

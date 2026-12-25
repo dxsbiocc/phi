@@ -4,6 +4,7 @@
 // Source: https://reactbits.dev/r/MetaBalls-TS-TW.json
 
 import { useEffect, useRef, type CSSProperties } from 'react'
+import { prefersReducedMotion } from '../../../lib/motionTokens'
 import './MetaBalls.css'
 
 type Variant = 'solid' | 'outline' | 'contour'
@@ -259,7 +260,13 @@ const MetaBalls = ({
     settingsRef.current = settings
   })
   const introRef = useRef(intro)
-  const engineRef = useRef<{ refresh: () => void } | null>(null)
+  const engineRef = useRef<{
+    refresh: () => void
+    onMove: (event: PointerEvent) => void
+    onDown: (event: PointerEvent) => void
+    onLeave: (event: PointerEvent) => void
+    onLift: (event: PointerEvent) => void
+  } | null>(null)
 
   useEffect(() => {
     const container = containerRef.current
@@ -322,8 +329,17 @@ const MetaBalls = ({
       ready: false
     }
     const pointer = { x: 0, y: 0, inside: false }
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    const view = { width: 1, height: 1, ratio: 1 }
+    const reduced = prefersReducedMotion()
+    const view = {
+      width: 1,
+      height: 1,
+      ratio: 1,
+      rectLeft: 0,
+      rectTop: 0,
+      rectRight: 1,
+      rectBottom: 1,
+      rectDirty: true
+    }
     const colors = new Map<string, [number, number, number]>()
     const rgb = (value: string) => {
       if (!colors.has(value)) colors.set(value, toRgb(value))
@@ -337,12 +353,32 @@ const MetaBalls = ({
     let last = 0
     let dirty = true
 
-    const resize = () => {
+    const syncRect = () => {
       const rect = container.getBoundingClientRect()
-      const s = settingsRef.current
-      const ratio = Math.max(0.5, Math.min(s.dpr ?? window.devicePixelRatio ?? 1, 2))
+      view.rectLeft = rect.left
+      view.rectTop = rect.top
+      view.rectRight = rect.right
+      view.rectBottom = rect.bottom
       view.width = Math.max(1, rect.width)
       view.height = Math.max(1, rect.height)
+      view.rectDirty = false
+    }
+
+    const markRectDirty = () => {
+      view.rectDirty = true
+    }
+
+    const onScroll = (event: Event) => {
+      const target = event.target
+      if (target === document || (target instanceof Node && target.contains(container))) {
+        view.rectDirty = true
+      }
+    }
+
+    const resize = () => {
+      syncRect()
+      const s = settingsRef.current
+      const ratio = Math.max(0.5, Math.min(s.dpr ?? window.devicePixelRatio ?? 1, 2))
       view.ratio = ratio
       canvas.width = Math.max(1, Math.round(view.width * ratio))
       canvas.height = Math.max(1, Math.round(view.height * ratio))
@@ -351,16 +387,16 @@ const MetaBalls = ({
     }
 
     const toWorld = (clientX: number, clientY: number) => {
-      const rect = container.getBoundingClientRect()
-      const scale = settingsRef.current.animationSize / Math.max(1, rect.height)
+      if (view.rectDirty) syncRect()
+      const scale = settingsRef.current.animationSize / Math.max(1, view.height)
       return {
-        x: (clientX - rect.left - rect.width / 2) * scale,
-        y: (rect.top + rect.height / 2 - clientY) * scale,
+        x: (clientX - view.rectLeft - view.width / 2) * scale,
+        y: (view.rectTop + view.height / 2 - clientY) * scale,
         inside:
-          clientX >= rect.left &&
-          clientX <= rect.right &&
-          clientY >= rect.top &&
-          clientY <= rect.bottom
+          clientX >= view.rectLeft &&
+          clientX <= view.rectRight &&
+          clientY >= view.rectTop &&
+          clientY <= view.rectBottom
       }
     }
 
@@ -602,7 +638,14 @@ const MetaBalls = ({
 
     const frame = (now: number) => {
       raf = 0
-      if (!visible) return
+      if (!visible || document.hidden) return
+      if (document.documentElement.dataset.phiGenieActive === 'true') {
+        last = 0
+        if (!settingsRef.current.paused) {
+          raf = requestAnimationFrame(frame)
+        }
+        return
+      }
       const dt = Math.min(0.05, last ? (now - last) / 1000 : 1 / 60)
       last = now
       const s = settingsRef.current
@@ -619,16 +662,32 @@ const MetaBalls = ({
         dirty = true
       }
       if (dirty) draw()
-      raf = requestAnimationFrame(frame)
+      if (!s.paused) {
+        raf = requestAnimationFrame(frame)
+      }
     }
 
     const start = () => {
-      if (raf || !visible) return
+      if (raf || !visible || document.hidden) return
+      if (settingsRef.current.paused && !dirty) return
       last = 0
       raf = requestAnimationFrame(frame)
     }
 
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (raf) {
+          cancelAnimationFrame(raf)
+          raf = 0
+        }
+        last = 0
+        return
+      }
+      start()
+    }
+
     const onMove = (event: PointerEvent) => {
+      if (!settingsRef.current.enableMouseInteraction) return
       const point = toWorld(event.clientX, event.clientY)
       pointer.x = point.x
       pointer.y = point.y
@@ -647,45 +706,99 @@ const MetaBalls = ({
       if (point.inside) burst(point.x, point.y)
     }
 
-    const resizeObserver = new ResizeObserver(resize)
+    const resizeObserver = new ResizeObserver(() => {
+      resize()
+      start()
+    })
     resizeObserver.observe(container)
     const intersection = new IntersectionObserver((entries) => {
       visible = entries.some((entry) => entry.isIntersecting)
-      if (visible) start()
+      if (visible) {
+        view.rectDirty = true
+        start()
+      } else if (raf) {
+        cancelAnimationFrame(raf)
+        raf = 0
+        last = 0
+      }
     })
     intersection.observe(container)
-    window.addEventListener('pointermove', onMove, { passive: true })
-    window.addEventListener('pointerdown', onDown, { passive: true })
-    window.addEventListener('pointerout', onLeave)
-    window.addEventListener('pointerup', onLift)
-    window.addEventListener('pointercancel', onLift)
+    window.addEventListener('resize', markRectDirty, { passive: true })
+    window.addEventListener('scroll', onScroll, { passive: true, capture: true })
+    document.addEventListener('visibilitychange', onVisibility)
 
     resize()
     start()
     engineRef.current = {
       refresh: () => {
         dirty = true
-      }
+        start()
+      },
+      onMove,
+      onDown,
+      onLeave,
+      onLift
     }
 
     return () => {
       cancelAnimationFrame(raf)
       resizeObserver.disconnect()
       intersection.disconnect()
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerdown', onDown)
-      window.removeEventListener('pointerout', onLeave)
-      window.removeEventListener('pointerup', onLift)
-      window.removeEventListener('pointercancel', onLift)
+      window.removeEventListener('resize', markRectDirty)
+      window.removeEventListener('scroll', onScroll, true)
+      document.removeEventListener('visibilitychange', onVisibility)
       gl.deleteBuffer(buffer)
       gl.deleteProgram(program)
       engineRef.current = null
     }
   }, [])
 
+  const listenToPointer = (enableMouseInteraction || clickBurst) && !paused
+  useEffect(() => {
+    if (!listenToPointer) return undefined
+    const onMove = (event: PointerEvent) => engineRef.current?.onMove(event)
+    const onDown = (event: PointerEvent) => engineRef.current?.onDown(event)
+    const onLeave = (event: PointerEvent) => engineRef.current?.onLeave(event)
+    const onLift = (event: PointerEvent) => engineRef.current?.onLift(event)
+    window.addEventListener('pointermove', onMove, { passive: true })
+    window.addEventListener('pointerdown', onDown, { passive: true })
+    window.addEventListener('pointerout', onLeave)
+    window.addEventListener('pointerup', onLift)
+    window.addEventListener('pointercancel', onLift)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerdown', onDown)
+      window.removeEventListener('pointerout', onLeave)
+      window.removeEventListener('pointerup', onLift)
+      window.removeEventListener('pointercancel', onLift)
+    }
+  }, [listenToPointer])
+
   useEffect(() => {
     engineRef.current?.refresh()
-  })
+  }, [
+    color,
+    cursorBallColor,
+    speed,
+    enableMouseInteraction,
+    hoverSmoothness,
+    animationSize,
+    ballCount,
+    clumpFactor,
+    cursorBallSize,
+    enableTransparency,
+    variant,
+    motion,
+    gooeyness,
+    stickiness,
+    stretch,
+    wobble,
+    lineWidth,
+    rings,
+    clickBurst,
+    paused,
+    dpr
+  ])
 
   return (
     <div

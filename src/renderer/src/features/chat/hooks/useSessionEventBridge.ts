@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 
 import { useSessionStore } from '../../../stores/sessionStore'
 import type { AgentEventSummary } from '../../../types'
@@ -60,24 +60,17 @@ function registerSessionEventSubscriptions(
  * Wires every main-process session subscription to its handler.
  *
  * The subscriptions share one lifetime and one cleanup; splitting them into
- * separate effects would only change the order in which they detach. The
- * routing itself lives in `lib/sessionEventBridge` so it can be tested with a
- * fake store instead of a mounted shell.
+ * separate effects would only change the order in which they detach. Callbacks
+ * read from a synced ref so switching file tabs or project cwds never tears down
+ * the 9 IPC listeners, flushes/recreates the batcher, or cancels pending sidebar
+ * refresh timers.
  */
 export function useSessionEventBridge(deps: Omit<SessionEventBridgeDeps, 'store'>): void {
-  const {
-    rendererApi,
-    isSendingRef,
-    projectsRef,
-    refreshProjects,
-    enqueueTrustedOverlay,
-    cancelTrustedOverlay,
-    handleAuthInteractionEvent,
-    showSettings,
-    handleNotebookDraftChanged,
-    handleNotebookFileChangedEvent,
-    resetJupyterRuntimeForCwdChange
-  } = deps
+  const { rendererApi } = deps
+  const depsRef = useRef(deps)
+  useLayoutEffect(() => {
+    depsRef.current = deps
+  })
 
   const store = useMemo<SessionEventStore>(
     () => ({
@@ -91,16 +84,21 @@ export function useSessionEventBridge(deps: Omit<SessionEventBridgeDeps, 'store'
     const bridge: SessionEventBridgeDeps = {
       store,
       rendererApi,
-      isSendingRef,
-      projectsRef,
-      refreshProjects,
-      enqueueTrustedOverlay,
-      cancelTrustedOverlay,
-      handleAuthInteractionEvent,
-      showSettings,
-      handleNotebookDraftChanged,
-      handleNotebookFileChangedEvent,
-      resetJupyterRuntimeForCwdChange
+      get isSendingRef() {
+        return depsRef.current.isSendingRef
+      },
+      get projectsRef() {
+        return depsRef.current.projectsRef
+      },
+      refreshProjects: () => depsRef.current.refreshProjects(),
+      enqueueTrustedOverlay: (request) => depsRef.current.enqueueTrustedOverlay(request),
+      cancelTrustedOverlay: (kind, key) => depsRef.current.cancelTrustedOverlay(kind, key),
+      handleAuthInteractionEvent: (event) => depsRef.current.handleAuthInteractionEvent(event),
+      showSettings: () => depsRef.current.showSettings(),
+      handleNotebookDraftChanged: (change) => depsRef.current.handleNotebookDraftChanged(change),
+      handleNotebookFileChangedEvent: (change) =>
+        depsRef.current.handleNotebookFileChangedEvent(change),
+      resetJupyterRuntimeForCwdChange: () => depsRef.current.resetJupyterRuntimeForCwdChange()
     }
     const batcher = createAgentEventBatcher({
       onFlushBatch: (events) => handleAgentEventBatch(bridge, events),
@@ -114,18 +112,5 @@ export function useSessionEventBridge(deps: Omit<SessionEventBridgeDeps, 'store'
       for (const unsubscribe of unsubscribes) unsubscribe()
       store.getState().cancelScheduledSessionRefresh()
     }
-  }, [
-    cancelTrustedOverlay,
-    enqueueTrustedOverlay,
-    handleAuthInteractionEvent,
-    handleNotebookDraftChanged,
-    handleNotebookFileChangedEvent,
-    isSendingRef,
-    showSettings,
-    projectsRef,
-    refreshProjects,
-    rendererApi,
-    resetJupyterRuntimeForCwdChange,
-    store
-  ])
+  }, [rendererApi, store])
 }

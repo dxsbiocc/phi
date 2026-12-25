@@ -422,23 +422,6 @@ export function parseInputInvocationReferences(
   }
 }
 
-export function composeInputWithInvocationReferences(
-  references: readonly InputInvocationReference[],
-  body: string
-): string {
-  const referenceText = references.map((reference) => reference.text).join('\n')
-  if (!referenceText) return body
-  if (body.length === 0) return referenceText
-  return `${referenceText}\n${body}`
-}
-
-export function mergeInputInvocationReferences(
-  existing: readonly InputInvocationReference[],
-  next: readonly InputInvocationReference[]
-): InputInvocationReference[] {
-  return uniqueInvocationReferences([...existing, ...next])
-}
-
 export function inputFileReferencePathsFromDroppedFiles(
   files: File[],
   getPathForFile?: (file: File) => string

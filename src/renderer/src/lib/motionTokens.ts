@@ -53,21 +53,38 @@ export const contentFadeInKeyframes = keyframes`
 `
 
 let cachedReducedMotion: boolean | null = null
-let reducedMotionMediaBound = false
+let reducedMotionMedia: MediaQueryList | null = null
+const reducedMotionListeners = new Set<(reduced: boolean) => void>()
 
-export function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
-  if (cachedReducedMotion === null) {
-    const rm = window.matchMedia('(prefers-reduced-motion: reduce)')
-    cachedReducedMotion = rm.matches
-    if (!reducedMotionMediaBound && typeof rm.addEventListener === 'function') {
-      reducedMotionMediaBound = true
-      rm.addEventListener('change', (event) => {
+function ensureReducedMotionMedia(): MediaQueryList | null {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return null
+  if (!reducedMotionMedia) {
+    const media = window.matchMedia('(prefers-reduced-motion: reduce)')
+    reducedMotionMedia = media
+    cachedReducedMotion = media.matches
+    if (typeof media.addEventListener === 'function') {
+      media.addEventListener('change', (event) => {
         cachedReducedMotion = event.matches
+        for (const listener of reducedMotionListeners) {
+          listener(event.matches)
+        }
       })
     }
   }
-  return cachedReducedMotion
+  return reducedMotionMedia
+}
+
+export function prefersReducedMotion(): boolean {
+  ensureReducedMotionMedia()
+  return cachedReducedMotion ?? false
+}
+
+export function subscribePrefersReducedMotion(listener: (reduced: boolean) => void): () => void {
+  ensureReducedMotionMedia()
+  reducedMotionListeners.add(listener)
+  return () => {
+    reducedMotionListeners.delete(listener)
+  }
 }
 
 let activeTransitionTokens = 0

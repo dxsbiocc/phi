@@ -19,7 +19,6 @@ type UsageState = {
 }
 
 const ACTIVE_CONTEXT_USAGE_POLL_MS = 2_000
-const IDLE_CONTEXT_USAGE_POLL_MS = 15_000
 
 const LIVE_REFRESH_EVENT_TYPES = new Set([
   'turn_end',
@@ -37,6 +36,19 @@ const LIVE_REFRESH_EVENT_TYPES = new Set([
   'agent_pause',
   'agent_end'
 ])
+
+function sameContextUsage(
+  left: ContextUsageSnapshot | null,
+  right: ContextUsageSnapshot | null
+): boolean {
+  if (left === right) return true
+  if (!left || !right) return false
+  return (
+    left.tokens === right.tokens &&
+    left.contextWindow === right.contextWindow &&
+    left.percent === right.percent
+  )
+}
 
 export function shouldRefreshContextUsageForEvent(
   event: AgentEventSummary,
@@ -76,6 +88,28 @@ export function useContextUsage(
     let cancelled = false
     let refreshing = false
     let refreshPending = false
+    const commitUsage = (
+      nextUsage: ContextUsageSnapshot | null,
+      keepPreviousOnNull: boolean
+    ): void => {
+      setState((prev) => {
+        const resolvedUsage =
+          nextUsage ?? (keepPreviousOnNull && prev?.key === key ? prev.usage : null)
+        if (
+          prev !== null &&
+          prev.key === key &&
+          prev.settled &&
+          sameContextUsage(prev.usage, resolvedUsage)
+        ) {
+          return prev
+        }
+        return {
+          key,
+          usage: resolvedUsage,
+          settled: true
+        }
+      })
+    }
     const refresh = async (): Promise<void> => {
       if (refreshing) {
         refreshPending = true
@@ -94,18 +128,10 @@ export function useContextUsage(
           result?.phiSessionId === phiSessionId &&
           result?.sessionGeneration === sessionGeneration
         const nextUsage = matches ? (result?.usage ?? null) : null
-        setState((prev) => ({
-          key,
-          usage: nextUsage ?? (prev?.key === key ? prev.usage : null),
-          settled: true
-        }))
+        commitUsage(nextUsage, true)
       } catch {
         if (!cancelled) {
-          setState((prev) => ({
-            key,
-            usage: prev?.key === key ? prev.usage : null,
-            settled: true
-          }))
+          commitUsage(null, true)
         }
       } finally {
         refreshing = false
@@ -121,13 +147,26 @@ export function useContextUsage(
         void refresh()
       }
     })
-    const timer = window.setInterval(
-      () => void refresh(),
-      isGenerating ? ACTIVE_CONTEXT_USAGE_POLL_MS : IDLE_CONTEXT_USAGE_POLL_MS
-    )
+    const timer = isGenerating
+      ? window.setInterval(() => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+          void refresh()
+        }, ACTIVE_CONTEXT_USAGE_POLL_MS)
+      : null
+    const hasDoc =
+      typeof document !== 'undefined' && typeof document.addEventListener === 'function'
+    const onVisibility = (): void => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void refresh()
+      }
+    }
+    if (hasDoc) {
+      document.addEventListener('visibilitychange', onVisibility)
+    }
     return () => {
       cancelled = true
-      window.clearInterval(timer)
+      if (timer !== null) window.clearInterval(timer)
+      if (hasDoc) document.removeEventListener('visibilitychange', onVisibility)
       unsubscribe()
     }
   }, [

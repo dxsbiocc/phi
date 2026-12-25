@@ -27,6 +27,7 @@ export type ComposerTextEditorHandle = {
 }
 
 export type ComposerTextEditorProps = {
+  resetKey?: string
   value: string
   resources: readonly ChatResourceMention[]
   resolveReferences?: (text: string) => InlineComposerReference[]
@@ -401,6 +402,7 @@ export function ComposerTextEditor(props: ComposerTextEditorProps): React.JSX.El
   const handoffRef = useRef(new ComposerEditorHandoff(value))
   const latestPropsRef = useRef(props)
   const prevValueRef = useRef(value)
+  const prevResetKeyRef = useRef(props.resetKey)
 
   const proxyHandle = useMemo<ComposerTextEditorHandle>(
     () => ({
@@ -446,11 +448,17 @@ export function ComposerTextEditor(props: ComposerTextEditorProps): React.JSX.El
 
   useLayoutEffect(() => {
     latestPropsRef.current = props
+    if (prevResetKeyRef.current !== props.resetKey) {
+      prevResetKeyRef.current = props.resetKey
+      prevValueRef.current = value
+      handoffRef.current = new ComposerEditorHandoff(value)
+      return
+    }
     if (prevValueRef.current !== value) {
       prevValueRef.current = value
       handoffRef.current.syncValue(value)
     }
-  }, [props, value])
+  }, [props, props.resetKey, value])
 
   if (LoadedEditor) {
     return <LoadedEditor {...props} inputRef={innerEditorRef} initialHandoffRef={handoffRef} />

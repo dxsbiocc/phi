@@ -111,15 +111,17 @@ function useExpandedBodyMaxHeight(
   useLayoutEffect(() => {
     const node = listRef.current
     if (!node || !visible) return undefined
-    const height = node.offsetHeight
-    if (height > 0) setListHeight(height)
-    const observer = new ResizeObserver(() => {
+    const syncHeight = (): void => {
       const height = node.offsetHeight
-      if (height > 0) setListHeight(height)
-    })
+      if (height > 0) {
+        setListHeight((prev) => (prev === height ? prev : height))
+      }
+    }
+    syncHeight()
+    const observer = new ResizeObserver(syncHeight)
     observer.observe(node)
     return () => observer.disconnect()
-  }, [listRef, visible, listHeight])
+  }, [listRef, visible])
 
   return Math.max(
     EXPANDED_BODY_MIN_HEIGHT,

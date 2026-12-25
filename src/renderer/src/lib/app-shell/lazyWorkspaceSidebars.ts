@@ -93,18 +93,41 @@ function loadWrapperSidebar(): Promise<{ default: WrapperSidebarComponent }> {
   return wrapperSidebarPromise
 }
 
+function shallowEqualRecord(prev: Record<string, unknown>, next: Record<string, unknown>): boolean {
+  const prevKeys = Object.keys(prev)
+  const nextKeys = Object.keys(next)
+  if (prevKeys.length !== nextKeys.length) return false
+  for (let i = 0; i < prevKeys.length; i += 1) {
+    const key = prevKeys[i]
+    if (!Object.prototype.hasOwnProperty.call(next, key) || !Object.is(prev[key], next[key])) {
+      return false
+    }
+  }
+  return true
+}
+
 function createPreloadedSidebar<P extends object>(
   getLoaded: () => ComponentType<P> | null,
   loader: () => Promise<{ default: ComponentType<P> }>
 ): ComponentType<P> {
   const LazyComponent = lazy(loader)
-  return memo(function PreloadedSidebar(props: P): ReactElement {
-    const Loaded = getLoaded()
-    if (Loaded) {
-      return createElement(Loaded, props)
+  return memo(
+    function PreloadedSidebar(props: P): ReactElement {
+      const Loaded = getLoaded()
+      if (Loaded) {
+        return createElement(Loaded, props)
+      }
+      return createElement(Suspense, { fallback: null }, createElement(LazyComponent, props))
+    },
+    (prev, next) => {
+      const prevRecord = prev as unknown as Record<string, unknown>
+      const nextRecord = next as unknown as Record<string, unknown>
+      if (prevRecord.visible === false && nextRecord.visible === false) {
+        return true
+      }
+      return shallowEqualRecord(prevRecord, nextRecord)
     }
-    return createElement(Suspense, { fallback: null }, createElement(LazyComponent, props))
-  }) as unknown as ComponentType<P>
+  ) as unknown as ComponentType<P>
 }
 
 export const WorkspaceFilesPane = createPreloadedSidebar(

@@ -1,11 +1,6 @@
 import { getUiLocale } from '../../../lib/i18n'
 import { homeCopy } from './homeCopy'
-import type {
-  HomeActivityDay,
-  HomeActivityPeriodSummary,
-  HomeActivitySummary,
-  SessionSummary
-} from '../../../types'
+import type { HomeActivityDay, HomeActivityPeriodSummary, SessionSummary } from '../../../types'
 
 export type HomeActivityLevel = 0 | 1 | 2 | 3 | 4
 
@@ -158,10 +153,6 @@ export function homeActivityMonthLabels(
     const span = nextWeek - start.weekIndex
     return span >= MIN_MONTH_LABEL_WEEKS ? [{ ...start, span }] : []
   })
-}
-
-export function totalActiveDays(summary: HomeActivitySummary): number {
-  return summary.dayBuckets.filter((day) => day.totalRuns > 0 || day.durationMs > 0).length
 }
 
 export function formatSessionActivity(session: SessionSummary, now = new Date()): string {

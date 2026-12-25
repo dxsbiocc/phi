@@ -9,6 +9,7 @@ import {
   type SlideDirection
 } from '../../lib/carouselMotion'
 import { useUiLanguage } from '../../lib/i18n'
+import { prefersReducedMotion } from '../../lib/motionTokens'
 import { todoProgress, type TodoProgress } from '../../lib/todoPanel'
 import type { TodoRunState, TodoSnapshot } from '../../lib/todoTypes'
 import { AgentRunsListContent, AgentRunsPillContent } from './AgentRunsOverview'
@@ -49,13 +50,6 @@ const dotBaseSx = {
 
 function normalizeIndex(index: number, count: number): number {
   return ((index % count) + count) % count
-}
-
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  )
 }
 
 function useStatusCarousel(count: number, paused: boolean): StatusCarouselState {

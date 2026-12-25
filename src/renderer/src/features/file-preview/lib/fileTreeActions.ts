@@ -7,8 +7,6 @@ import type { FileTreeEntry } from '../../../types'
 import type { WorkspaceTextSaveResult } from '../../../../../shared/workspaceFileOperations'
 import type { RemoteProjectFileContextValue } from '../../../lib/remoteProjectFileContext'
 
-export const FILE_TREE_TOOLTIP_DELAY_MS = 800
-
 export type FileTreeActions = {
   onRenameFile?: (path: string, newName: string) => Promise<void>
   onDeleteFile?: (path: string) => Promise<void>

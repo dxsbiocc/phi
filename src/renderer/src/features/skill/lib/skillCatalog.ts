@@ -36,10 +36,6 @@ export function skillIsEnabled(skill: SkillSummary): boolean {
   return typeof skill.enabled === 'boolean' ? skill.enabled : !skill.disabled
 }
 
-export function skillIsGloballyEnabled(skill: SkillSummary): boolean {
-  return typeof skill.globalEnabled === 'boolean' ? skill.globalEnabled : skillIsEnabled(skill)
-}
-
 export function skillSourceLabel(skill: SkillSummary): string {
   if (skill.sourceCategory === 'bundled') {
     return skill.core ? skillCopy.builtInCore : resourceUi.builtIn

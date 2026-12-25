@@ -477,16 +477,6 @@ export function reduceA2UIDataChange(
       }
 }
 
-export function reduceA2UITabChange(
-  draft: A2UISurfaceDraftState,
-  tabsPathKey: string,
-  tabId: string
-): A2UISurfaceDraftState {
-  return draft.activeTabsByKey[tabsPathKey] === tabId
-    ? draft
-    : { ...draft, activeTabsByKey: { ...draft.activeTabsByKey, [tabsPathKey]: tabId } }
-}
-
 export function reduceA2UISectionToggle(
   draft: A2UISurfaceDraftState,
   sectionKey: string,

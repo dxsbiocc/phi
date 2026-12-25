@@ -1628,7 +1628,3 @@ export const TOOL_ACTION_ICON_META = {
   notebook: PHI_ICON_META['nav.analysis'],
   generic: PHI_ICON_META['tool.generic']
 } satisfies Record<ToolIconKey, PhiIconMeta>
-
-export function iconFor(name: PhiIconName): PhiIconComponent {
-  return PHI_ICON_META[name].Icon
-}

@@ -1,11 +1,14 @@
-import { Children, memo, type ReactNode } from 'react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { Children, memo, useSyncExternalStore, type ReactNode } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import { prefersReducedMotion, subscribePrefersReducedMotion } from '../../../lib/motionTokens'
 
 export interface AnimatedListProps {
   children: ReactNode
   className?: string
   animateInitial?: boolean
 }
+
+const getServerReducedMotion = (): boolean => false
 
 /** Animates keyed, live additions and removals without cycling through old items. */
 export const AnimatedList = memo(function AnimatedList({
@@ -27,10 +30,13 @@ export function AnimatedListItem({
   children: ReactNode
   enterDelayMs?: number
 }): React.JSX.Element {
-  const reduceMotion = useReducedMotion()
+  const reduceMotion = useSyncExternalStore(
+    subscribePrefersReducedMotion,
+    prefersReducedMotion,
+    getServerReducedMotion
+  )
   return (
     <motion.div
-      layout={!reduceMotion}
       initial={reduceMotion ? false : { scale: 0, opacity: 0 }}
       animate={{ scale: 1, opacity: 1, originY: 0 }}
       exit={reduceMotion ? { opacity: 0 } : { scale: 0, opacity: 0 }}
