@@ -11,13 +11,10 @@ import {
   Tooltip,
   Typography
 } from '@mui/material'
-import { alpha, type Theme } from '@mui/material/styles'
+import { alpha } from '@mui/material/styles'
 import { PhiIcons } from '../../icons'
-import {
-  contentFadeInKeyframes,
-  MOTION_CONTENT_SETTLE_MS,
-  MOTION_EASE_OUT
-} from '../../lib/motionTokens'
+import { SETTINGS_RADIUS } from '../../features/settings/lib/settingsRadius'
+import { MOTION_EASE_OUT } from '../../lib/motionTokens'
 import { resourceCatalogCopy, resourceUi } from '../../lib/resourceUi'
 import {
   workspaceChromeDividerColor,
@@ -28,12 +25,6 @@ export interface CatalogBrowseGroup {
   id: string
   label: string
   count: number
-}
-
-function catalogRailBg(theme: Theme): string {
-  return theme.palette.mode === 'dark'
-    ? alpha(theme.palette.common.white, 0.018)
-    : alpha(theme.palette.common.black, 0.018)
 }
 
 export function CatalogBrowseLayout({
@@ -119,7 +110,7 @@ export function CatalogBrowseLayout({
           px: 2.5,
           borderRight: 1,
           borderColor: workspaceChromeDividerColor(theme),
-          bgcolor: catalogRailBg(theme)
+          bgcolor: 'transparent'
         })}
       >
         <Typography variant="h6" sx={{ fontWeight: 700 }}>
@@ -250,7 +241,7 @@ export function CatalogBrowseLayout({
           borderRightWidth: { xs: 0, md: 1 },
           borderRightStyle: 'solid',
           borderColor: workspaceChromeDividerColor(theme),
-          bgcolor: catalogRailBg(theme)
+          bgcolor: 'transparent'
         })}
       >
         <List disablePadding sx={{ display: { xs: 'flex', md: 'block' } }}>
@@ -263,7 +254,7 @@ export function CatalogBrowseLayout({
               onClick={() => onGroupChange(group.id)}
               sx={(theme) => ({
                 position: 'relative',
-                borderRadius: 1.5,
+                borderRadius: SETTINGS_RADIUS.navRow,
                 mb: { xs: 0, md: 0.5 },
                 flexShrink: 0,
                 gap: 1,
@@ -359,7 +350,7 @@ export function CatalogBrowseLayout({
               onChange={(event) => onQueryChange(event.target.value)}
               sx={(theme) => ({
                 '& .MuiOutlinedInput-root': {
-                  borderRadius: 1.5,
+                  borderRadius: SETTINGS_RADIUS.control,
                   bgcolor:
                     theme.palette.mode === 'dark'
                       ? alpha(theme.palette.common.white, 0.03)
@@ -416,17 +407,12 @@ export function CatalogBrowseLayout({
           }}
         >
           <Box
-            key={`${selectedGroupId}:${page}`}
             data-phi-catalog-stage="true"
             sx={{
               flex: 1,
               minHeight: 0,
               display: 'flex',
-              flexDirection: 'column',
-              animation: `${contentFadeInKeyframes} ${MOTION_CONTENT_SETTLE_MS}ms ease-out`,
-              '@media (prefers-reduced-motion: reduce)': {
-                animation: 'none'
-              }
+              flexDirection: 'column'
             }}
           >
             {children}

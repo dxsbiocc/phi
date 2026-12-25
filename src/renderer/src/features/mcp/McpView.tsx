@@ -135,8 +135,7 @@ function DetailPage({
           px: 2,
           borderBottom: 1,
           borderColor: 'divider',
-          backgroundColor: (muiTheme) =>
-            muiTheme.palette.mode === 'dark' ? muiTheme.palette.background.default : '#FFFFFF',
+          backgroundColor: 'transparent',
           WebkitAppRegion: 'drag',
           zIndex: 7
         }}

@@ -24,8 +24,9 @@ function WrapperYamlBlock({ yaml }: { yaml: string }): React.JSX.Element {
   const lines = useMemo(() => yaml.replace(/\n$/, '').split('\n'), [yaml])
   return (
     <Box
-      sx={{
-        bgcolor: 'background.default',
+      sx={(theme) => ({
+        bgcolor:
+          theme.palette.mode === 'dark' ? 'rgba(255, 255, 255, 0.03)' : 'rgba(15, 42, 48, 0.025)',
         border: 1,
         borderColor: 'divider',
         borderRadius: 1,
@@ -34,7 +35,7 @@ function WrapperYamlBlock({ yaml }: { yaml: string }): React.JSX.Element {
         fontFamily: 'var(--font-mono)',
         fontSize: '0.8rem',
         lineHeight: 1.6
-      }}
+      })}
     >
       {lines.map((line, index) => (
         <Box key={index} sx={{ whiteSpace: 'pre' }}>

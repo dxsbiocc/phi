@@ -1,6 +1,7 @@
 import type { SxProps, Theme } from '@mui/material/styles'
 import { DialogBloomTransition } from '../DialogBloomTransition'
 import { MOTION_DIALOG_BLOOM_ENTER_MS, MOTION_DIALOG_BLOOM_EXIT_MS } from '../../lib/motionTokens'
+import { SETTINGS_RADIUS } from '../../features/settings/lib/settingsRadius'
 import {
   workspaceCanvasSurface,
   workspacePanelCardBorderColor
@@ -29,13 +30,12 @@ export const catalogDialogBackdropSlotProps = {
 
 /** Shared dialog shell so plugin, skill, connector, and wrapper catalogs match Settings' atmospheric chrome. */
 export const catalogDialogPaperSx: SxProps<Theme> = (theme) => ({
-  width: 'min(1100px, calc(100vw - 48px))',
-  height: 'min(720px, calc(100vh - 64px))',
-  minHeight: 'min(720px, calc(100vh - 64px))',
-  maxWidth: 'calc(100vw - 48px)',
-  maxHeight: 'calc(100vh - 64px)',
-  m: 3,
-  borderRadius: 2.5,
+  width: 'min(1120px, calc(100vw - 96px))',
+  height: 'min(720px, calc(100vh - 96px))',
+  minHeight: 'min(720px, calc(100vh - 96px))',
+  maxWidth: 'calc(100vw - 96px)',
+  maxHeight: 'calc(100vh - 96px)',
+  borderRadius: SETTINGS_RADIUS.shell,
   border: 1,
   borderColor: workspacePanelCardBorderColor(theme),
   WebkitAppRegion: 'no-drag',

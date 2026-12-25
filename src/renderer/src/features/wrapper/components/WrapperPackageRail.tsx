@@ -8,6 +8,8 @@ import { PhiIcons } from '../../../icons'
 import { wrapperToolLabel } from '../lib/wrapperFamily'
 import { filterWrapperMembers } from '../lib/wrapperPackageDetail'
 
+import { workspaceChromeDividerColor } from '../../../lib/workspaceAtmosphere'
+
 /** The tools of the open wrapper's package; choosing one opens that tool's page. */
 export function WrapperPackageRail<T extends WrapperCompositionManifest>({
   familyName,
@@ -28,16 +30,16 @@ export function WrapperPackageRail<T extends WrapperCompositionManifest>({
       component="nav"
       aria-label={wrapperCopy.packageTools(familyName)}
       data-phi-wrapper-package-rail={familyName}
-      sx={{
+      sx={(theme) => ({
         width: 240,
         flexShrink: 0,
         minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
         borderRight: 1,
-        borderColor: 'divider',
-        bgcolor: 'background.default'
-      }}
+        borderColor: workspaceChromeDividerColor(theme),
+        bgcolor: 'transparent'
+      })}
     >
       <Box sx={{ px: 2, pt: 2, pb: 1 }}>
         <Typography variant="subtitle1" sx={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>

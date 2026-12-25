@@ -40,8 +40,7 @@ export function CatalogSidebar({
         display: 'flex',
         flexDirection: 'column',
         position: 'relative',
-        bgcolor: (theme) =>
-          theme.palette.mode === 'dark' ? theme.palette.background.default : '#FFFFFF',
+        bgcolor: 'transparent',
         pt: isMac ? '52px' : 2,
         pl: 1,
         pr: 2,

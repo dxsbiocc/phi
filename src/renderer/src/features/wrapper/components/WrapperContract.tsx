@@ -441,13 +441,16 @@ export function WrapperContractSections({
         </Typography>
       ) : (
         <Box
-          sx={{
+          sx={(theme) => ({
             border: '1px solid',
             borderColor: 'divider',
             borderRadius: 1.5,
             overflow: 'hidden',
-            bgcolor: 'background.paper'
-          }}
+            bgcolor:
+              theme.palette.mode === 'dark'
+                ? alpha(theme.palette.common.white, 0.028)
+                : alpha(theme.palette.common.white, 0.62)
+          })}
         >
           {inputs.map(([key, param]) => {
             const scopedKey = `input:${key}`
@@ -482,7 +485,10 @@ export function WrapperContractSections({
                     borderRadius: 1,
                     border: '1px solid',
                     borderColor: 'divider',
-                    bgcolor: 'background.paper',
+                    bgcolor: (theme) =>
+                      theme.palette.mode === 'dark'
+                        ? alpha(theme.palette.common.white, 0.03)
+                        : alpha(theme.palette.common.white, 0.62),
                     width: { xs: '100%', sm: 210 }
                   }}
                 >
@@ -504,13 +510,16 @@ export function WrapperContractSections({
             </Typography>
           ) : (
             <Box
-              sx={{
+              sx={(theme) => ({
                 border: '1px solid',
                 borderColor: 'divider',
                 borderRadius: 1.5,
                 overflow: 'hidden',
-                bgcolor: 'background.paper'
-              }}
+                bgcolor:
+                  theme.palette.mode === 'dark'
+                    ? alpha(theme.palette.common.white, 0.028)
+                    : alpha(theme.palette.common.white, 0.62)
+              })}
             >
               {visibleOptions.map(([key, param]) => (
                 <ParamRow key={key} name={key} param={param} />
@@ -555,13 +564,16 @@ export function WrapperContractSections({
           </Typography>
         ) : (
           <Box
-            sx={{
+            sx={(theme) => ({
               border: '1px solid',
               borderColor: 'divider',
               borderRadius: 1.5,
               overflow: 'hidden',
-              bgcolor: 'background.paper'
-            }}
+              bgcolor:
+                theme.palette.mode === 'dark'
+                  ? alpha(theme.palette.common.white, 0.028)
+                  : alpha(theme.palette.common.white, 0.62)
+            })}
           >
             {outputs.map(([key, output]) => {
               const scopedKey = `output:${key}`

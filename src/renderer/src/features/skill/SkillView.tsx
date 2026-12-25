@@ -98,8 +98,7 @@ function DetailPage({
           px: 2,
           borderBottom: 1,
           borderColor: 'divider',
-          backgroundColor: (theme) =>
-            theme.palette.mode === 'dark' ? theme.palette.background.default : '#FFFFFF',
+          backgroundColor: 'transparent',
           WebkitAppRegion: isMac ? 'drag' : 'no-drag',
           zIndex: 7
         }}
