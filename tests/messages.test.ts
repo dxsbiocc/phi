@@ -5,6 +5,7 @@ import test from 'node:test'
 import type { AppUpdateCheck, AppUpdateDownloadState } from '../src/shared/appUpdateTypes'
 import type { PackageUpdateView } from '../src/shared/packageManagerTypes'
 import { MessagesStore } from '../src/renderer/src/features/messages/hooks/useMessages'
+import { startBackgroundPackageUpdate } from '../src/renderer/src/features/messages/MessagesPanel'
 import {
   getLatestAppUpdateCheck,
   publishAppUpdateCheck,
@@ -167,7 +168,7 @@ test('unread messages stay first, then read messages in their stable order', () 
   )
 })
 
-test('opening the panel does not mark read; reading one leaves the others unread', () => {
+test('opening the panel does not mark read; reading one leaves the others unread', async () => {
   const messages = buildMessages({
     updates: [update({ id: 'alpha' }), update({ id: 'beta' })],
     appUpdate: appUpdate()
@@ -183,19 +184,30 @@ test('opening the panel does not mark read; reading one leaves the others unread
   assert.ok(afterOneClick.has(ids[0]!))
   assert.ok(!afterOneClick.has(ids[1]!))
 
-  const panel = readFileSync('src/renderer/src/features/messages/MessagesPanel.tsx', 'utf8')
-  assert.match(panel, /markRead\(message\.id\)/)
-  assert.match(panel, /data-phi-messages-tab=\{tab\.value\}/)
-  assert.match(panel, /value: 'all'/)
-  assert.match(panel, /value: 'unread'/)
-  assert.match(panel, /value: 'read'/)
-  assert.match(panel, /orderMessagesByReadState/)
-  assert.match(panel, /filterMessagesByTab/)
-  assert.match(panel, /<MessageFeed/)
-  assert.doesNotMatch(
-    panel,
-    /data-phi-messages-mark-all-read|data-phi-messages-clear-read|BackgroundJobGroup|PackageUpdatesDialog|applyAllPackageUpdates|onApplyAll/
-  )
+  // Verify real MessagesStore state transitions when opening and reading one item.
+  const store = new MessagesStore()
+  const previousWindow = (globalThis as { window?: unknown }).window
+  try {
+    ;(globalThis as { window?: unknown }).window = {
+      api: {
+        listPackageUpdates: async () => [update({ id: 'alpha' }), update({ id: 'beta' })]
+      }
+    }
+    await store.refreshPackageUpdates()
+    store.applyAppUpdateCheck(appUpdate())
+    assert.equal(store.getSnapshot().unreadCount, 3)
+
+    store.setActiveTab('unread')
+    assert.equal(store.getSnapshot().unreadCount, 3)
+
+    store.markRead(ids[0]!)
+    assert.equal(store.getSnapshot().unreadCount, 2)
+    assert.ok(store.getSnapshot().readIds.has(ids[0]!))
+    assert.ok(!store.getSnapshot().readIds.has(ids[1]!))
+  } finally {
+    if (previousWindow === undefined) delete (globalThis as { window?: unknown }).window
+    else (globalThis as { window?: unknown }).window = previousWindow
+  }
 })
 
 test('tab filtering separates all, unread, and read messages while preserving order', () => {
@@ -232,31 +244,67 @@ test('tab filtering separates all, unread, and read messages while preserving or
   assert.equal(messagesCopy.readTab, 'Read')
 })
 
-test('starting a package update closes the dialog before the background update finishes', () => {
-  const panel = readFileSync('src/renderer/src/features/messages/MessagesPanel.tsx', 'utf8')
-  const apply = panel
-    .split('function apply(update: PackageUpdateView): void {')[1]
-    ?.split('function openMessage(')[0]
-  assert.ok(apply)
+test('starting a package update closes the dialog before the background update finishes', async () => {
+  const events: string[] = []
+  const updatingKeys = new Set<string>()
+  const busySnapshots: string[][] = []
+  let resolveApply!: () => void
+  const applyGate = new Promise<void>((resolve) => {
+    resolveApply = resolve
+  })
 
-  const close = apply.indexOf('setSelectedUpdate(null)')
-  const start = apply.indexOf('void (async')
-  const run = apply.indexOf('await window.api.applyPackageUpdate')
-  assert.ok(close >= 0)
-  assert.ok(start > close)
-  assert.ok(run > start)
-  assert.match(apply, /await refresh\(\)/)
-  assert.match(apply, /if \(updatingKeysRef\.current\.has\(key\)\) return/)
+  const target = update({ id: 'alpha' })
+  const task = startBackgroundPackageUpdate({
+    update: target,
+    updatingKeys,
+    onCloseDialog: () => events.push('close'),
+    onBusyChange: (keys) => busySnapshots.push([...keys]),
+    applyPackageUpdate: async () => {
+      events.push('apply:start')
+      await applyGate
+      events.push('apply:done')
+    },
+    refresh: async () => {
+      events.push('refresh')
+    }
+  })
 
-  // Busy belongs to the package, so reopening the same message disables only Update.
-  const chrome = readFileSync(
-    'src/renderer/src/features/messages/components/MessagesChrome.tsx',
-    'utf8'
-  )
-  assert.match(panel, /selectedUpdateBusy=\{ctrl\.selectedUpdateBusy\}/)
-  assert.match(chrome, /busy=\{selectedUpdateBusy\}/)
-  assert.match(panel, /closeUpdate: \(\) => setSelectedUpdate\(null\)/)
-  assert.doesNotMatch(panel, /if \(!busy\)|setError|errorMessage/)
+  assert.ok(task)
+  // Dialog closes synchronously before the async IPC finishes, and duplicate clicks are ignored.
+  assert.deepEqual(events.slice(0, 2), ['close', 'apply:start'])
+  assert.deepEqual(busySnapshots, [['skill:alpha']])
+  const duplicate = startBackgroundPackageUpdate({
+    update: target,
+    updatingKeys,
+    onCloseDialog: () => events.push('duplicate-close'),
+    onBusyChange: () => undefined,
+    applyPackageUpdate: async () => undefined,
+    refresh: async () => undefined
+  })
+  assert.equal(duplicate, null)
+
+  resolveApply()
+  await task
+  assert.deepEqual(events, ['close', 'apply:start', 'apply:done', 'refresh'])
+  assert.deepEqual(busySnapshots, [['skill:alpha'], []])
+  assert.equal(updatingKeys.size, 0)
+
+  // Failures still release busy state so the user can retry.
+  const failing = startBackgroundPackageUpdate({
+    update: target,
+    updatingKeys,
+    onCloseDialog: () => undefined,
+    onBusyChange: () => undefined,
+    applyPackageUpdate: async () => {
+      throw new Error('network error')
+    },
+    refresh: async () => {
+      events.push('unexpected-refresh')
+    }
+  })
+  await failing
+  assert.equal(updatingKeys.size, 0)
+  assert.ok(!events.includes('unexpected-refresh'))
 })
 
 test('a newer package version makes the message unread again', () => {

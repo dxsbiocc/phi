@@ -675,7 +675,7 @@ export function useAvailableWrapperUpdates(): {
   const updates = useSyncExternalStore(
     store.subscribe,
     () => store.getSnapshot().availableWrapperUpdates,
-    () => EMPTY_SNAPSHOT.availableWrapperUpdates
+    () => store.getSnapshot().availableWrapperUpdates
   )
   return {
     updates,

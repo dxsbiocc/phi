@@ -324,6 +324,40 @@ interface MessagesPanelController {
   closeNotice: () => void
 }
 
+export function startBackgroundPackageUpdate({
+  update,
+  updatingKeys,
+  onCloseDialog,
+  onBusyChange,
+  applyPackageUpdate,
+  refresh
+}: {
+  update: PackageUpdateView
+  updatingKeys: Set<string>
+  onCloseDialog: () => void
+  onBusyChange: (keys: ReadonlySet<string>) => void
+  applyPackageUpdate: (type: PackageUpdateView['type'], id: string) => Promise<unknown>
+  refresh: () => Promise<void>
+}): Promise<void> | null {
+  const key = packageUpdateKey(update)
+  if (updatingKeys.has(key)) return null
+  // Closing first lets the main process finish the update as a background job.
+  onCloseDialog()
+  updatingKeys.add(key)
+  onBusyChange(new Set(updatingKeys))
+  return (async () => {
+    try {
+      await applyPackageUpdate(update.type, update.id)
+      await refresh()
+    } catch {
+      // The background jobs list reports update failures; keep the message for a retry.
+    } finally {
+      updatingKeys.delete(key)
+      onBusyChange(new Set(updatingKeys))
+    }
+  })()
+}
+
 function usePackageUpdateApplier(
   refreshPackageUpdates: () => Promise<void>,
   setSelectedUpdate: (value: PackageUpdateView | null) => void
@@ -333,28 +367,16 @@ function usePackageUpdateApplier(
 } {
   const [updatingKeys, setUpdatingKeys] = useState<ReadonlySet<string>>(() => new Set())
   const updatingKeysRef = useRef(new Set<string>())
-  const refresh = async (): Promise<void> => {
-    await refreshPackageUpdates()
-  }
 
   function apply(update: PackageUpdateView): void {
-    const key = packageUpdateKey(update)
-    if (updatingKeysRef.current.has(key)) return
-    // Closing first lets the main process finish the update as a background job.
-    setSelectedUpdate(null)
-    updatingKeysRef.current.add(key)
-    setUpdatingKeys(new Set(updatingKeysRef.current))
-    void (async () => {
-      try {
-        await window.api.applyPackageUpdate(update.type, update.id)
-        await refresh()
-      } catch {
-        // The background jobs list reports update failures; keep the message for a retry.
-      } finally {
-        updatingKeysRef.current.delete(key)
-        setUpdatingKeys(new Set(updatingKeysRef.current))
-      }
-    })()
+    void startBackgroundPackageUpdate({
+      update,
+      updatingKeys: updatingKeysRef.current,
+      onCloseDialog: () => setSelectedUpdate(null),
+      onBusyChange: setUpdatingKeys,
+      applyPackageUpdate: (type, id) => window.api.applyPackageUpdate(type, id),
+      refresh: refreshPackageUpdates
+    })
   }
 
   return {

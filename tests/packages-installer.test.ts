@@ -318,29 +318,27 @@ test('rejects archive sha256 and size mismatches', async () => {
   }
 })
 
-test('rejects traversal, absolute, and link tar entries before extraction', async (t) => {
+test('rejects traversal, absolute, and link tar entries before extraction', async () => {
   for (const attack of ['../escape', '/tmp/phi-package-escape']) {
-    await t.test(attack, async () => {
-      const { root, agentDir, registryDir } = sandbox()
-      try {
-        const original = skillEntry(registryDir, 'alpha-skill')
-        const entry = rewriteArchive(registryDir, original, (files) => {
-          files.set(attack, Buffer.from('escape'))
-        })
-        const registry = writeIndex(registryDir, [entry])
-        await assert.rejects(
-          installPackages(
-            planInstall(registry, { type: 'skill', id: 'alpha-skill' }, { agentDir })
-          ),
-          /路径/
-        )
-      } finally {
-        cleanup(root)
-      }
-    })
+    const { root, agentDir, registryDir } = sandbox()
+    try {
+      const original = skillEntry(registryDir, 'alpha-skill')
+      const entry = rewriteArchive(registryDir, original, (files) => {
+        files.set(attack, Buffer.from('escape'))
+      })
+      const registry = writeIndex(registryDir, [entry])
+      await assert.rejects(
+        installPackages(
+          planInstall(registry, { type: 'skill', id: 'alpha-skill' }, { agentDir })
+        ),
+        /路径/
+      )
+    } finally {
+      cleanup(root)
+    }
   }
 
-  await t.test('symbolic link', async () => {
+  {
     const { root, agentDir, registryDir } = sandbox()
     try {
       const original = skillEntry(registryDir, 'alpha-skill')
@@ -360,11 +358,11 @@ test('rejects traversal, absolute, and link tar entries before extraction', asyn
     } finally {
       cleanup(root)
     }
-  })
+  }
 })
 
-test('checks files.json for extra and missing files', async (t) => {
-  await t.test('extra file', async () => {
+test('checks files.json for extra and missing files', async () => {
+  {
     const { root, agentDir, registryDir } = sandbox()
     try {
       const entry = rewriteArchive(registryDir, skillEntry(registryDir, 'alpha-skill'), (files) => {
@@ -378,8 +376,8 @@ test('checks files.json for extra and missing files', async (t) => {
     } finally {
       cleanup(root)
     }
-  })
-  await t.test('listed file missing', async () => {
+  }
+  {
     const { root, agentDir, registryDir } = sandbox()
     try {
       const entry = rewriteArchive(registryDir, skillEntry(registryDir, 'alpha-skill'), (files) => {
@@ -393,7 +391,7 @@ test('checks files.json for extra and missing files', async (t) => {
     } finally {
       cleanup(root)
     }
-  })
+  }
 })
 
 test('rejects a manifest that disagrees with the registry index', async () => {
