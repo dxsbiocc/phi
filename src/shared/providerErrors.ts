@@ -41,103 +41,121 @@ export interface ClassifyProviderErrorInput {
   readonly model?: unknown
 }
 
-function httpStatusPattern(codes: string): RegExp {
-  return new RegExp(
-    `(?:^|\\b(?:http|status(?:\\s+code)?|code|error|returned|response)\\s*[:=]?\\s*|[(\\[])(?:${codes})(?:\\b|[)\\]])`,
-    'im'
-  )
+export type LocalDatabaseErrorKind = 'locked' | 'error'
+
+const LOCAL_DATABASE_LOCKED_PATTERN = /\bSQLITE_BUSY\b|database\s+is\s+locked/i
+const LOCAL_DATABASE_ERROR_PATTERN =
+  /\bSQLiteError\b|\bSQLITE_[A-Z_]+\b|\bDatabase\s+"[^"]+"\s*:|\bno\s+such\s+(?:table|column)\s*:|unable\s+to\s+open\s+database\s+file|database\s+disk\s+image\s+is\s+malformed|malformed\s+database\s+schema|attempt\s+to\s+write\s+a\s+readonly\s+database/i
+
+/**
+ * Detect local SQLite / storage runtime errors so neither provider error cards
+ * nor user-facing error formatters misreport them as model/provider failures.
+ */
+export function classifyLocalDatabaseError(message: string): LocalDatabaseErrorKind | null {
+  if (!message) return null
+  if (LOCAL_DATABASE_LOCKED_PATTERN.test(message)) return 'locked'
+  if (LOCAL_DATABASE_ERROR_PATTERN.test(message)) return 'error'
+  return null
 }
 
-const BILLING_PATTERNS: readonly RegExp[] = [
-  httpStatusPattern('402'),
-  /insufficient[\s_-]*(balance|quota|credits?|funds?)/i,
-  /credit[\s_-]*balance[\s_-]*(is\s+)?too\s+low/i,
-  /quota[_\s-]*exceeded/i,
-  /exceeded\s+your\s+current\s+quota/i,
-  /account[\s_-]*(is\s+)?(overdue|delinquent|suspended\s+for\s+billing)/i,
-  /(?:billing[\s_-]*(?:limit|error|issue|hard[\s_-]*limit|not[\s_-]*active|disabled|suspended|required|quota)|check\s+your\s+billing|plan\s+and\s+billing)/i,
-  /payment[\s_-]*required/i,
-  /余额不足/,
-  /欠费/,
-  /充值/
-]
+function httpStatusPatternSource(codes: string): string {
+  return `(?:^|\\b(?:http|status(?:\\s+code)?|code|error|returned|response)\\s*[:=]?\\s*|[(\\[])(?:${codes})(?:\\b|[)\\]])`
+}
 
-const RATE_LIMIT_PATTERNS: readonly RegExp[] = [
-  httpStatusPattern('429'),
-  /rate[_\s-]*limit/i,
-  /too many requests/i,
-  /max\s+rpm/i,
-  /retry-after/i,
-  /requests?\s+per\s+min/i,
-  /tokens?\s+per\s+min/i,
-  /请求.*(过于频繁|太频繁|限流)/
-]
+function compilePatternGroup(sources: readonly string[]): RegExp {
+  return new RegExp(sources.map((source) => `(?:${source})`).join('|'), 'im')
+}
 
-const AUTHENTICATION_PATTERNS: readonly RegExp[] = [
-  httpStatusPattern('401'),
-  /unauthorized/i,
-  /invalid[\s_-]*authentication/i,
-  /authentication[\s_-]*(error|failed)/i,
-  /invalid[\s_-]*(api[\s_-]*)?key/i,
-  /incorrect\s+api\s+key/i,
-  /api[\s_-]*key[\s_-]*(expired|revoked|invalid)/i
-]
+const BILLING_PATTERN = compilePatternGroup([
+  httpStatusPatternSource('402'),
+  String.raw`insufficient[\s_-]*(?:balance|quota|credits?|funds?)`,
+  String.raw`credit[\s_-]*balance[\s_-]*(?:is\s+)?too\s+low`,
+  String.raw`quota[_\s-]*exceeded`,
+  String.raw`exceeded\s+your\s+current\s+quota`,
+  String.raw`account[\s_-]*(?:is\s+)?(?:overdue|delinquent|suspended\s+for\s+billing)`,
+  String.raw`(?:billing[\s_-]*(?:limit|error|issue|hard[\s_-]*limit|not[\s_-]*active|disabled|suspended|required|quota)|check\s+your\s+billing|plan\s+and\s+billing)`,
+  String.raw`payment[\s_-]*required`,
+  '余额不足',
+  '欠费',
+  '充值'
+])
 
-const CONTEXT_LENGTH_PATTERNS: readonly RegExp[] = [
-  httpStatusPattern('413'),
-  /context[_\s-]*(length|window)[\s_-]*(exceeded|too\s+long|limit)/i,
-  /maximum\s+context\s+length/i,
-  /too\s+many\s+tokens/i,
-  /prompt\s+is\s+too\s+long/i,
-  /input\s+is\s+too\s+long/i,
-  /exceeds\s+(?:its\s+|the\s+)?(?:input|context|token)\s+limit/i,
-  /payload\s+too\s+large/i,
-  /request\s+entity\s+too\s+large/i,
-  /上下文.*(超长|过长|超出限制)/
-]
+const RATE_LIMIT_PATTERN = compilePatternGroup([
+  httpStatusPatternSource('429'),
+  String.raw`rate[_\s-]*limit`,
+  String.raw`too many requests`,
+  String.raw`max\s+rpm`,
+  String.raw`retry-after`,
+  String.raw`requests?\s+per\s+min`,
+  String.raw`tokens?\s+per\s+min`,
+  String.raw`请求.*(?:过于频繁|太频繁|限流)`
+])
 
-const CONFIGURATION_PATTERNS: readonly RegExp[] = [
-  /resource[_\s-]*not[_\s-]*found/i,
-  /not\s+found\s+the\s+model/i,
-  /model\s+not\s+found/i,
-  /model[_\s-]*(not[_\s-]*found|unavailable|unsupported|deprecated|disabled)/i,
-  /does\s+not\s+exist/i,
-  /permission\s+denied/i,
-  /(?:not\s+(?:supported|available)|unavailable)\s+in\s+your\s+(?:region|country|territory)/i,
-  httpStatusPattern('403|404'),
-  /(?:no\s+provider|provider\s+(?:not\s+(?:found|configured|enabled|available)|is\s+not\s+(?:configured|available)|missing|disabled|error)|unknown\s+provider)/i,
-  /(?:missing|no|invalid|expired|revoked|unconfigured)\s+api[\s_-]*key|api[\s_-]*key\s+(?:is\s+)?(?:missing|required|not\s+(?:set|configured|found)|invalid|expired|revoked)/i,
-  /未配置/,
-  /没有配置/,
-  /模型不可用/,
-  /模型.*不可用/,
-  /模型.*不存在/,
-  /权限.*拒绝/,
-  /无可用模型/
-]
+const AUTHENTICATION_PATTERN = compilePatternGroup([
+  httpStatusPatternSource('401'),
+  String.raw`unauthorized`,
+  String.raw`invalid[\s_-]*authentication`,
+  String.raw`authentication[\s_-]*(?:error|failed)`,
+  String.raw`invalid[\s_-]*(?:api[\s_-]*)?key`,
+  String.raw`incorrect\s+api\s+key`,
+  String.raw`api[\s_-]*key[\s_-]*(?:expired|revoked|invalid)`
+])
 
-const SERVICE_UNAVAILABLE_PATTERNS: readonly RegExp[] = [
-  httpStatusPattern('500|502|503|504|529'),
-  /overloaded/i,
-  /service\s+unavailable/i,
-  /bad\s+gateway/i,
-  /gateway\s+time[\s-]*out/i,
-  /internal\s+server\s+error/i,
-  /upstream\s+(?:error|failed|unavailable)/i,
-  /temporarily\s+unavailable/i,
-  /server\s+is\s+busy/i
-]
+const CONTEXT_LENGTH_PATTERN = compilePatternGroup([
+  httpStatusPatternSource('413'),
+  String.raw`context[_\s-]*(?:length|window)[\s_-]*(?:exceeded|too\s+long|limit)`,
+  String.raw`maximum\s+context\s+length`,
+  String.raw`too\s+many\s+tokens`,
+  String.raw`prompt\s+is\s+too\s+long`,
+  String.raw`input\s+is\s+too\s+long`,
+  String.raw`exceeds\s+(?:its\s+|the\s+)?(?:input|context|token)\s+limit`,
+  String.raw`payload\s+too\s+large`,
+  String.raw`request\s+entity\s+too\s+large`,
+  String.raw`上下文.*(?:超长|过长|超出限制)`
+])
 
-const NETWORK_PATTERNS: readonly RegExp[] = [
-  /fetch\s+failed/i,
-  /network\s+error/i,
-  /socket\s+hang\s+up/i,
-  /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|EPIPE)\b/,
-  /timed?\s*out/i,
-  /model\s+stream\s+(?:idle\s+timeout|stopped)/i,
-  /incomplete\s+model\s+stream/i,
-  /connection\s+(?:refused|reset|closed|lost)/i
-]
+const CONFIGURATION_PATTERN = compilePatternGroup([
+  String.raw`resource[_\s-]*not[_\s-]*found`,
+  String.raw`not\s+found\s+the\s+model`,
+  String.raw`model\s+not\s+found`,
+  String.raw`model[_\s-]*(?:not[_\s-]*found|unavailable|unsupported|deprecated|disabled)`,
+  String.raw`does\s+not\s+exist`,
+  String.raw`permission\s+denied`,
+  String.raw`(?:not\s+(?:supported|available)|unavailable)\s+in\s+your\s+(?:region|country|territory)`,
+  httpStatusPatternSource('403|404'),
+  String.raw`(?:no\s+provider|provider\s+(?:not\s+(?:found|configured|enabled|available)|is\s+not\s+(?:configured|available)|missing|disabled|error)|unknown\s+provider)`,
+  String.raw`(?:missing|no|invalid|expired|revoked|unconfigured)\s+api[\s_-]*key|api[\s_-]*key\s+(?:is\s+)?(?:missing|required|not\s+(?:set|configured|found)|invalid|expired|revoked)`,
+  '未配置',
+  '没有配置',
+  '模型不可用',
+  String.raw`模型.*不可用`,
+  String.raw`模型.*不存在`,
+  String.raw`权限.*拒绝`,
+  '无可用模型'
+])
+
+const SERVICE_UNAVAILABLE_PATTERN = compilePatternGroup([
+  httpStatusPatternSource('500|502|503|504|529'),
+  String.raw`overloaded`,
+  String.raw`service\s+unavailable`,
+  String.raw`bad\s+gateway`,
+  String.raw`gateway\s+time[\s-]*out`,
+  String.raw`internal\s+server\s+error`,
+  String.raw`upstream\s+(?:error|failed|unavailable)`,
+  String.raw`temporarily\s+unavailable`,
+  String.raw`server\s+is\s+busy`
+])
+
+const NETWORK_PATTERN = compilePatternGroup([
+  String.raw`fetch\s+failed`,
+  String.raw`network\s+error`,
+  String.raw`socket\s+hang\s+up`,
+  String.raw`\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|EPIPE)\b`,
+  String.raw`timed?\s*out`,
+  String.raw`model\s+stream\s+(?:idle\s+timeout|stopped)`,
+  String.raw`incomplete\s+model\s+stream`,
+  String.raw`connection\s+(?:refused|reset|closed|lost)`
+])
 
 const GENERIC_ERROR_MESSAGES = new Set([
   'model request failed',
@@ -145,10 +163,6 @@ const GENERIC_ERROR_MESSAGES = new Set([
   '请求失败',
   'model request aborted'
 ])
-
-function matchesAny(text: string, patterns: readonly RegExp[]): boolean {
-  return patterns.some((pattern) => pattern.test(text))
-}
 
 function normalizedStatus(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isInteger(value) && value >= 400 && value <= 599) {
@@ -276,17 +290,17 @@ function classifyHighSpecificityText(text: string): ProviderErrorKind | undefine
   if (/Cursor run transport could not negotiate HTTP\/2|h2 is not supported/i.test(text)) {
     return 'cursor_transport'
   }
-  if (matchesAny(text, BILLING_PATTERNS)) return 'billing'
-  if (matchesAny(text, RATE_LIMIT_PATTERNS)) return 'rate_limit'
-  if (matchesAny(text, AUTHENTICATION_PATTERNS)) return 'authentication'
-  if (matchesAny(text, CONTEXT_LENGTH_PATTERNS)) return 'context_length'
+  if (BILLING_PATTERN.test(text)) return 'billing'
+  if (RATE_LIMIT_PATTERN.test(text)) return 'rate_limit'
+  if (AUTHENTICATION_PATTERN.test(text)) return 'authentication'
+  if (CONTEXT_LENGTH_PATTERN.test(text)) return 'context_length'
   return undefined
 }
 
 function classifyBroadText(text: string): ProviderErrorKind | undefined {
-  if (matchesAny(text, CONFIGURATION_PATTERNS)) return 'configuration'
-  if (matchesAny(text, SERVICE_UNAVAILABLE_PATTERNS)) return 'service_unavailable'
-  if (matchesAny(text, NETWORK_PATTERNS)) return 'network'
+  if (CONFIGURATION_PATTERN.test(text)) return 'configuration'
+  if (SERVICE_UNAVAILABLE_PATTERN.test(text)) return 'service_unavailable'
+  if (NETWORK_PATTERN.test(text)) return 'network'
   return undefined
 }
 

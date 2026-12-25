@@ -247,6 +247,88 @@ index 59922fb..9adc50c 100644
  	/**
  	 * Whether a ref's claimed running state is corroborated by its attached live session:
  	 * its run is open, streaming or paused until a job, child or peer message resumes it.
+diff --git a/src/session/agent-storage.ts b/src/session/agent-storage.ts
+--- a/src/session/agent-storage.ts
++++ b/src/session/agent-storage.ts
+@@ -396,52 +396,61 @@ export class AgentStorage {
+ 	}
+ 
+ 	#applySchema(db: Database): void {
++		// Phi: run each DDL statement individually so PRAGMA query_only=ON always
++		// surfaces SQLITE_READONLY on the first missing table instead of an existing
++		// CREATE INDEX IF NOT EXISTS causing bun:sqlite multi-statement db.run() to
++		// skip subsequent CREATE TABLE statements silently.
+ 		db.run(`
+ CREATE TABLE IF NOT EXISTS cache (
+ 	key TEXT PRIMARY KEY,
+ 	value TEXT NOT NULL,
+ 	expires_at INTEGER NOT NULL
+-);
+-CREATE INDEX IF NOT EXISTS idx_cache_expires ON cache(expires_at);
+-
++)
++`);
++		db.run("CREATE INDEX IF NOT EXISTS idx_cache_expires ON cache(expires_at)");
++		db.run(`
+ CREATE TABLE IF NOT EXISTS model_usage (
+ 	model_key TEXT PRIMARY KEY,
+ 	last_used_at INTEGER NOT NULL DEFAULT (${SQLITE_NOW_EPOCH})
+-);
+-
++)
++`);
++		db.run(`
+ CREATE TABLE IF NOT EXISTS model_perf (
+ 	model_key TEXT PRIMARY KEY,
+ 	samples REAL NOT NULL DEFAULT 0,
+ 	output_tokens REAL NOT NULL DEFAULT 0,
+ 	gen_ms REAL NOT NULL DEFAULT 0,
+ 	ttft_samples REAL NOT NULL DEFAULT 0,
+ 	ttft_ms REAL NOT NULL DEFAULT 0,
+ 	updated_at INTEGER NOT NULL DEFAULT (${SQLITE_NOW_EPOCH})
+-);
+-
++)
++`);
++		db.run(`
+ CREATE TABLE IF NOT EXISTS command_usage (
+ 	name TEXT PRIMARY KEY,
+ 	count INTEGER NOT NULL DEFAULT 0,
+ 	last_used_at INTEGER NOT NULL DEFAULT (${SQLITE_NOW_EPOCH})
+-);
+-
++)
++`);
++		db.run(`
+ CREATE TABLE IF NOT EXISTS hint_usage (
+ 	name TEXT PRIMARY KEY,
+ 	count INTEGER NOT NULL DEFAULT 0,
+ 	last_used_at INTEGER NOT NULL DEFAULT (${SQLITE_NOW_EPOCH})
+-);
+-
++)
++`);
++		db.run(`
+ CREATE TABLE IF NOT EXISTS meta (
+ 	key TEXT PRIMARY KEY,
+ 	value TEXT NOT NULL
+-);
+-
++)
++`);
++		db.run(`
+ CREATE TABLE IF NOT EXISTS notice_claims (
+ 	key TEXT PRIMARY KEY,
+ 	expires_at_ms INTEGER NOT NULL
+-);
+-
+-CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY);
++)
+ `);
++		db.run("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)");
+ 
+ 		// One-off statements are scoped with `using`: an unfinalized statement keeps the SQLite
+ 		// connection (and agent.db) open after close() until GC collects it.
 diff --git a/src/session/eval-runner.ts b/src/session/eval-runner.ts
 index 430a041..202d7cc 100644
 --- a/src/session/eval-runner.ts

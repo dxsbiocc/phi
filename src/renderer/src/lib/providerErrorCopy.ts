@@ -58,7 +58,13 @@ export const providerErrorCopy = defineCopy(
       'The SSH connection to the remote server was interrupted during this run, so the in-flight result could not be confirmed. Check your network and server connection, verify any recent outputs on the server, and retry.',
     environmentBindingTitle: 'Specialist environment not ready',
     environmentBindingBody:
-      'The specialist could not bind its required managed environment before starting. Review the details below, approve or prepare the environment, and try again.'
+      'The specialist could not bind its required managed environment before starting. Review the details below, approve or prepare the environment, and try again.',
+    localDatabaseLockedTitle: 'Local database is busy',
+    localDatabaseLockedBody:
+      'Phi’s local storage is currently busy or locked by another process. Wait a moment and retry.',
+    localDatabaseTitle: 'Local database error',
+    localDatabaseBody:
+      'Phi hit a local storage error before completing this run. This is not a model or provider issue. Review the technical details below, restart Phi, and try again.'
   },
   {
     requestFailed: '请求失败',
@@ -112,6 +118,12 @@ export const providerErrorCopy = defineCopy(
       '本次运行期间与远程服务器的 SSH 连接中断，任务结果无法确认。请检查网络和服务器连接，确认服务器上的最新输出后重试。',
     environmentBindingTitle: '子智能体运行环境未就绪',
     environmentBindingBody:
-      '子智能体启动前未能绑定所需的托管环境。请查看下方详情，确认或准备好对应环境后重试。'
+      '子智能体启动前未能绑定所需的托管环境。请查看下方详情，确认或准备好对应环境后重试。',
+    localDatabaseLockedTitle: '本地数据库正忙',
+    localDatabaseLockedBody:
+      'Phi 的本地存储当前被占用或锁定，并非模型或 Provider 连接问题。请稍候片刻后重试。',
+    localDatabaseTitle: '本地数据库错误',
+    localDatabaseBody:
+      'Phi 在本次运行前遇到了本地存储错误，并非模型或 Provider 连接问题。请查看下方技术详情，重启 Phi 后重试。'
   }
 )

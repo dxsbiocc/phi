@@ -74,11 +74,14 @@ function chatBubblePropsEqual(prev: ChatBubbleProps, next: ChatBubbleProps): boo
     prev.onEditUserMessage === next.onEditUserMessage &&
     prev.onRetryUserMessage === next.onRetryUserMessage &&
     prev.onForkUserMessage === next.onForkUserMessage &&
+    prev.onGoSettings === next.onGoSettings &&
     prev.isThinkingRunning === next.isThinkingRunning &&
     prev.isAssistantStreaming === next.isAssistantStreaming &&
     prev.showAssistantActions === next.showAssistantActions &&
     prev.onOpenBackgroundJobs === next.onOpenBackgroundJobs &&
+    prev.onOpenLocalPath === next.onOpenLocalPath &&
     prev.onOpenWebUrl === next.onOpenWebUrl &&
+    prev.onContentResize === next.onContentResize &&
     prev.olderKernelContext?.sessionId === next.olderKernelContext?.sessionId &&
     prev.olderKernelContext?.retryTarget?.id === next.olderKernelContext?.retryTarget?.id &&
     prev.olderKernelContext?.superseded === next.olderKernelContext?.superseded &&
@@ -135,7 +138,7 @@ export const ChatBubble = memo(function ChatBubble({
   if (message.approval) {
     return (
       <ApprovalTimelineCard
-        message={{ ...message, approval: message.approval }}
+        approval={message.approval}
         onContentResize={onContentResize}
       />
     )

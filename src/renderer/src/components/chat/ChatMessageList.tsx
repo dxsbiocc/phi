@@ -47,7 +47,7 @@ import {
   type MessageScrollMarker
 } from '../../lib/chatListMemo'
 import { virtualListScrollTop } from '../../lib/virtualWindow'
-import { timestampMs, type RenderGroup } from '../../lib/chatRenderGroups'
+import { timestampMs, type ProcessingItem, type RenderGroup } from '../../lib/chatRenderGroups'
 import { shouldCommitChatRowHeight, shouldFollowLatestContent } from '../../lib/chatScrollFollow'
 import {
   chatVirtualMinimumRowCount,
@@ -74,7 +74,7 @@ import type { TabViewStateStore } from '../../lib/tabViewState'
 import { ChatBubble } from './ChatBubble'
 import { ChatProcessingGroup } from './ChatProcessingGroup'
 import ChatStatusDock from './ChatStatusDock'
-import { ChatVirtualRowShell } from './ChatVirtualRowShell'
+import { ChatVirtualRowShell, type ChatVirtualRowDynamicProps } from './ChatVirtualRowShell'
 import { useSearchJumpScroll } from '../../lib/useSearchJumpScroll'
 import { type UserMessageRetryTarget } from './ChatUserMessage'
 import { type ChatContentResizeOptions } from './useCollapseResizeNotifier'
@@ -82,6 +82,7 @@ import { type OlderKernelBusyContext } from '../../features/chat/components/Olde
 import { resolveOlderKernelRowMeta } from '../../features/chat/lib/chatTimelineNotices'
 
 const JumpToLatestIcon = PhiIcons.action.expand
+const EMPTY_PROCESSING_ITEMS: ProcessingItem[] = []
 
 export type ChatMessageListProps = {
   messages: ChatTranscriptSource
@@ -184,7 +185,6 @@ const ChatMessageList = memo(function ChatMessageList({
   if (projection !== cachedProjection) setCachedProjection(projection)
   const projectionRef = useRef(projection)
   projectionRef.current = projection
-  const projectionTailStart = projection.tailStart
   const {
     runningAgents,
     todoSnapshot,
@@ -645,7 +645,11 @@ const ChatMessageList = memo(function ChatMessageList({
   )
 
   const renderGroup = useCallback(
-    (group: RenderGroup, absoluteIndex: number): ReactNode => {
+    (
+      group: RenderGroup,
+      absoluteIndex: number,
+      rowState: ChatVirtualRowDynamicProps
+    ): ReactNode => {
       if (group.kind === 'tool-group') {
         return (
           <ToolGroupCard
@@ -657,7 +661,7 @@ const ChatMessageList = memo(function ChatMessageList({
         )
       }
       if (group.kind === 'processing-group') {
-        const isActiveProcessingGroup = absoluteIndex === activeProcessingIndex
+        const isActiveProcessingGroup = rowState.isActiveProcessing === true
         return (
           <ChatProcessingGroup
             items={group.items}
@@ -677,13 +681,13 @@ const ChatMessageList = memo(function ChatMessageList({
             onArchiveFindings={onArchiveFindings}
             onOpenPlanStepSession={handleOpenPlanStepSession}
             isActive={isActiveProcessingGroup}
-            queued={isActiveProcessingGroup && Boolean(queuedRun)}
-            queuePosition={isActiveProcessingGroup ? queuedRun?.position : undefined}
+            queued={rowState.isQueued === true}
+            queuePosition={rowState.queuePosition}
             failed={group.failed === true}
             settled={group.settled === true}
             startedAtMs={(() => {
               if (!isActiveProcessingGroup) return group.startedAtMs
-              const runStart = timestampMs(currentRunStartedAt)
+              const runStart = timestampMs(rowState.activeRunStartedAt)
               if (group.startedAtMs !== undefined && runStart !== null) {
                 return Math.min(group.startedAtMs, runStart)
               }
@@ -744,24 +748,16 @@ const ChatMessageList = memo(function ChatMessageList({
                   return g.kind === 'single' ? g.item : undefined
                 },
                 absoluteIndex,
-                virtualItems.length
+                rowState.olderKernelRowCount ?? projectionRef.current.virtualItems.length
               )
             }
           : undefined
       return (
         <ChatBubble
           message={group.item}
-          userMessageState={
-            group.item.role === 'user' ? userMessageStates.get(group.item.id) : undefined
-          }
-          forkUserMessageId={
-            group.item.role === 'assistant' ? assistantForkAnchors.get(group.item.id) : undefined
-          }
-          isAssistantStreaming={
-            isGenerating &&
-            group.item.role === 'assistant' &&
-            absoluteIndex === virtualItems.length - 1
-          }
+          userMessageState={rowState.userMessageState}
+          forkUserMessageId={rowState.forkUserMessageId}
+          isAssistantStreaming={rowState.isAssistantStreaming === true}
           onEditUserMessage={onEditUserMessage}
           onRetryUserMessage={onRetryUserMessage}
           onForkUserMessage={onForkUserMessage}
@@ -783,8 +779,6 @@ const ChatMessageList = memo(function ChatMessageList({
       onSteerNextRound,
       steerDisabled,
       onArchiveFindings,
-      currentRunStartedAt,
-      activeProcessingIndex,
       onEditUserMessage,
       onGoSettings,
       onOpenBackgroundJobs,
@@ -798,12 +792,6 @@ const ChatMessageList = memo(function ChatMessageList({
       handleOpenAgentExecution,
       handleOpenPlanStepSession,
       handleOpenLocalFile,
-      assistantForkAnchors,
-      userMessageStates,
-      isGenerating,
-      queuedRun,
-      virtualItems.length,
-      projectionTailStart,
       olderKernelSession
     ]
   )
@@ -912,6 +900,13 @@ const ChatMessageList = memo(function ChatMessageList({
           <ExpandedStateProvider scopeKey={scrollResetKey} store={tabViewStateStore}>
             {virtualCells.items.map(({ item, index }) => {
               const group = projectedRenderGroupAt(projection, index)
+              const isActiveProcessing =
+                group.kind === 'processing-group' && index === activeProcessingIndex
+              const singleItem = group.kind === 'single' ? group.item : null
+              const isOlderKernelRow =
+                singleItem !== null &&
+                singleItem.role === 'error' &&
+                Boolean(singleItem.olderKernelBusy)
               return (
                 <ChatVirtualRowShell
                   key={item.id}
@@ -919,6 +914,24 @@ const ChatMessageList = memo(function ChatMessageList({
                   index={index}
                   uiLanguage={uiLanguage}
                   highlighted={highlightedGroupKey === group.key}
+                  isActiveProcessing={isActiveProcessing}
+                  isQueued={isActiveProcessing && Boolean(queuedRun)}
+                  queuePosition={isActiveProcessing ? queuedRun?.position : undefined}
+                  activeRunStartedAt={isActiveProcessing ? currentRunStartedAt : undefined}
+                  isAssistantStreaming={
+                    isGenerating &&
+                    singleItem?.role === 'assistant' &&
+                    index === virtualItems.length - 1
+                  }
+                  userMessageState={
+                    singleItem?.role === 'user' ? userMessageStates.get(singleItem.id) : undefined
+                  }
+                  forkUserMessageId={
+                    singleItem?.role === 'assistant'
+                      ? assistantForkAnchors.get(singleItem.id)
+                      : undefined
+                  }
+                  olderKernelRowCount={isOlderKernelRow ? virtualItems.length : undefined}
                   onMeasure={measureVirtualRow}
                   renderGroup={renderGroup}
                 />
@@ -930,7 +943,7 @@ const ChatMessageList = memo(function ChatMessageList({
           )}
           {queuedRun && activeProcessingIndex < 0 && (
             <ChatProcessingGroup
-              items={[]}
+              items={EMPTY_PROCESSING_ITEMS}
               isActive
               queued
               queuePosition={queuedRun.position}

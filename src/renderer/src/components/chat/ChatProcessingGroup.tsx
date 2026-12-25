@@ -111,10 +111,13 @@ function processingGroupPropsEqual(
   return (
     sameItemsByReference(prev.items, next.items) &&
     prev.focusRequest === next.focusRequest &&
+    prev.onGoSettings === next.onGoSettings &&
     prev.onOpenBackgroundJobs === next.onOpenBackgroundJobs &&
     prev.onOpenAgentSession === next.onOpenAgentSession &&
     prev.onOpenLocalPath === next.onOpenLocalPath &&
     prev.onOpenWebUrl === next.onOpenWebUrl &&
+    prev.onJumpToNotebookCell === next.onJumpToNotebookCell &&
+    prev.onContentResize === next.onContentResize &&
     prev.cwd === next.cwd &&
     prev.isActive === next.isActive &&
     prev.queued === next.queued &&

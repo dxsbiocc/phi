@@ -102,6 +102,14 @@ test('formatUserFacingError translates low-level network and OS errors in zh-CN 
     formatUserFacingError(new Error('SQLITE_BUSY: database is locked')),
     /storage is busy/
   )
+  assert.match(
+    formatUserFacingError(
+      new Error('SQLITE_READONLY: attempt to write a readonly database (permission denied)'),
+      undefined,
+      { domain: 'provider' }
+    ),
+    /Local data cache encountered an error/
+  )
 })
 
 test('formatUserFacingError redacts inline secrets from unmatched errors and uses fallback for empty inputs', () => {
