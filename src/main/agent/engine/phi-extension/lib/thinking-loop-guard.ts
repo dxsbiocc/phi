@@ -102,6 +102,7 @@ export const RECOVERY_CLAMP_THINKING_LOOP_OPTIONS: Readonly<
 export const PHI_THINKING_RECOVERY_CLAMP_TAG =
   '<phi_thinking_recovery mode="one_shot_clamp" />' as const
 
+const EFFORT_LADDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 const DOWNGRADABLE_REASONING_LEVELS = new Set(['medium', 'high', 'xhigh', 'max'])
 
 export function isStrictNoThinkingRecoveryDowngradeEnv(
@@ -111,7 +112,26 @@ export function isStrictNoThinkingRecoveryDowngradeEnv(
   return raw === '1' || raw === 'true' || raw === 'yes'
 }
 
-export function downgradeReasoningForRecovery(reasoning: unknown): {
+function resolveModelSupportedEfforts(model: unknown): readonly string[] | undefined {
+  if (!model || typeof model !== 'object') return undefined
+  const record = model as { reasoning?: unknown; thinking?: unknown }
+  if (record.reasoning === false) return []
+  if (!record.thinking || typeof record.thinking !== 'object') return undefined
+  const efforts = (record.thinking as { efforts?: unknown }).efforts
+  if (!Array.isArray(efforts)) return undefined
+  return efforts.filter((item): item is string => typeof item === 'string')
+}
+
+/**
+ * Computes a safe single-turn reasoning downgrade that respects `model.reasoning`
+ * and `model.thinking.efforts` so `@oh-my-pi/pi-ai`'s `requireSupportedEffort`
+ * never throws on models whose supported efforts omit `'low'` (e.g. `['high', 'xhigh']`,
+ * `['minimal', 'high']`, or `['medium', 'high']`).
+ */
+export function downgradeReasoningForRecovery(
+  reasoning: unknown,
+  model?: unknown
+): {
   readonly downgraded: boolean
   readonly originalReasoning?: string
   readonly effectiveReasoning?: string
@@ -121,36 +141,70 @@ export function downgradeReasoningForRecovery(reasoning: unknown): {
   if (!DOWNGRADABLE_REASONING_LEVELS.has(normalized)) {
     return { downgraded: false, originalReasoning: reasoning, effectiveReasoning: reasoning }
   }
+  const supportedEfforts = resolveModelSupportedEfforts(model)
+  if (supportedEfforts === undefined) {
+    return {
+      downgraded: true,
+      originalReasoning: reasoning,
+      effectiveReasoning: 'low'
+    }
+  }
+  const currentIdx = EFFORT_LADDER.indexOf(normalized as (typeof EFFORT_LADDER)[number])
+  if (currentIdx <= 0 || supportedEfforts.length === 0) {
+    return { downgraded: false, originalReasoning: reasoning, effectiveReasoning: reasoning }
+  }
+  let target: string | undefined
+  if (supportedEfforts.includes('low')) {
+    target = 'low'
+  } else if (supportedEfforts.includes('minimal')) {
+    target = 'minimal'
+  } else {
+    for (let i = 0; i < currentIdx; i += 1) {
+      const candidate = EFFORT_LADDER[i]
+      if (supportedEfforts.includes(candidate)) {
+        target = candidate
+        break
+      }
+    }
+  }
+  if (!target) {
+    return { downgraded: false, originalReasoning: reasoning, effectiveReasoning: reasoning }
+  }
   return {
     downgraded: true,
     originalReasoning: reasoning,
-    effectiveReasoning: 'low'
+    effectiveReasoning: target
   }
 }
 
-function extractMessageContentText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  const parts: string[] = []
-  for (const item of content) {
+function textHasRecoveryClampMarker(text: string): boolean {
+  const tagIdx = text.indexOf(PHI_THINKING_RECOVERY_CLAMP_TAG)
+  return tagIdx !== -1 && text.includes('<phi_execution_harness>')
+}
+
+function contentHasRecoveryClampMarker(content: unknown): boolean {
+  if (typeof content === 'string') return textHasRecoveryClampMarker(content)
+  if (!Array.isArray(content)) return false
+  for (let i = 0; i < content.length; i += 1) {
+    const item = content[i]
     if (
       item &&
       typeof item === 'object' &&
       (item as { type?: unknown }).type === 'text' &&
-      typeof (item as { text?: unknown }).text === 'string'
+      typeof (item as { text?: unknown }).text === 'string' &&
+      textHasRecoveryClampMarker((item as { text: string }).text)
     ) {
-      parts.push((item as { text: string }).text)
+      return true
     }
   }
-  return parts.join('\n')
+  return false
 }
 
 /**
- * Checks trailing non-assistant messages (after the latest assistant turn) so
- * one-shot recovery clamping works with both OMP's `role: 'developer'`
- * (`session-stop-continuation`) and `role: 'user'` / `role: 'custom'` adapters,
- * even when another developer reminder follows, while never leaking past the
- * next assistant message or mutating session-level thinkingLevel.
+ * Checks trailing non-assistant messages (after the latest assistant turn) without
+ * concatenating multi-block message bodies so one-shot recovery clamping works with
+ * both OMP's `role: 'developer'` (`session-stop-continuation`) and `role: 'user'` /
+ * `role: 'custom'` adapters, while never leaking past the next assistant message.
  */
 export function contextHasThinkingRecoveryClampMarker(context: unknown): boolean {
   if (!context || typeof context !== 'object') return false
@@ -164,11 +218,7 @@ export function contextHasThinkingRecoveryClampMarker(context: unknown): boolean
     if (record.role !== 'developer' && record.role !== 'user' && record.role !== 'custom') {
       continue
     }
-    const text = extractMessageContentText(record.content)
-    if (
-      text.includes(PHI_THINKING_RECOVERY_CLAMP_TAG) &&
-      text.includes('<phi_execution_harness>')
-    ) {
+    if (contentHasRecoveryClampMarker(record.content)) {
       return true
     }
   }
@@ -222,22 +272,128 @@ export function isThinkingLoopInterruptedMessage(message: unknown): boolean {
   return (message as Record<string, unknown>)[PHI_THINKING_LOOP_INTERRUPTED_FIELD] === true
 }
 
-function collectThinkingBlockText(message: unknown): string {
-  if (!message || typeof message !== 'object') return ''
+function isWhitespaceCode(code: number): boolean {
+  return (
+    code === 32 ||
+    code === 10 ||
+    code === 13 ||
+    code === 9 ||
+    code === 11 ||
+    code === 12 ||
+    code === 0xfeff ||
+    (code >= 0x00a0 && /\s/u.test(String.fromCharCode(code)))
+  )
+}
+
+function findTrimStartIndex(text: string): number {
+  let i = 0
+  while (i < text.length && isWhitespaceCode(text.charCodeAt(i))) i += 1
+  return i
+}
+
+function findTrimEndIndex(text: string, minIndex = 0): number {
+  let i = text.length
+  while (i > minIndex && isWhitespaceCode(text.charCodeAt(i - 1))) i -= 1
+  return i
+}
+
+function collectThinkingBlocks(message: unknown): string[] {
+  if (!message || typeof message !== 'object') return []
   const content = (message as { content?: unknown }).content
-  if (!Array.isArray(content)) return ''
-  const parts: string[] = []
-  for (const block of content) {
+  if (!Array.isArray(content)) return []
+  const blocks: string[] = []
+  for (let i = 0; i < content.length; i += 1) {
+    const block = content[i]
     if (
       block &&
       typeof block === 'object' &&
       (block as { type?: unknown }).type === 'thinking' &&
-      typeof (block as { thinking?: unknown }).thinking === 'string'
+      typeof (block as { thinking?: unknown }).thinking === 'string' &&
+      (block as { thinking: string }).thinking.length > 0
     ) {
-      parts.push((block as { thinking: string }).thinking)
+      blocks.push((block as { thinking: string }).thinking)
     }
   }
-  return parts.join('\n').trim()
+  return blocks
+}
+
+/**
+ * Extracts bounded head and tail slices across 1..N chunks in O(headChars + tailChars)
+ * without joining or copying the potentially hundreds-of-kilobytes middle section.
+ */
+function extractHeadTailSlices(
+  chunks: readonly string[],
+  joiner: '' | '\n',
+  headChars: number,
+  tailChars: number
+): { readonly trimmedLength: number; readonly fullTrimmed?: string; readonly head: string; readonly tail: string } {
+  if (chunks.length === 0) return { trimmedLength: 0, fullTrimmed: '', head: '', tail: '' }
+  const joinerLen = joiner.length
+
+  let firstIdx = 0
+  let firstStart = 0
+  while (firstIdx < chunks.length) {
+    firstStart = findTrimStartIndex(chunks[firstIdx])
+    if (firstStart < chunks[firstIdx].length) break
+    firstIdx += 1
+  }
+  if (firstIdx >= chunks.length) {
+    return { trimmedLength: 0, fullTrimmed: '', head: '', tail: '' }
+  }
+
+  let lastIdx = chunks.length - 1
+  let lastEnd = 0
+  while (lastIdx >= firstIdx) {
+    const minIdx = lastIdx === firstIdx ? firstStart : 0
+    lastEnd = findTrimEndIndex(chunks[lastIdx], minIdx)
+    if (lastEnd > minIdx) break
+    lastIdx -= 1
+  }
+
+  let trimmedLength = 0
+  for (let i = firstIdx; i <= lastIdx; i += 1) {
+    const s = i === firstIdx ? firstStart : 0
+    const e = i === lastIdx ? lastEnd : chunks[i].length
+    trimmedLength += e - s + (i > firstIdx ? joinerLen : 0)
+  }
+
+  const inlineThreshold = headChars + tailChars + 200
+  if (trimmedLength <= inlineThreshold) {
+    const parts: string[] = []
+    for (let i = firstIdx; i <= lastIdx; i += 1) {
+      const s = i === firstIdx ? firstStart : 0
+      const e = i === lastIdx ? lastEnd : chunks[i].length
+      parts.push(s === 0 && e === chunks[i].length ? chunks[i] : chunks[i].slice(s, e))
+    }
+    const fullTrimmed = parts.join(joiner)
+    return { trimmedLength, fullTrimmed, head: fullTrimmed, tail: fullTrimmed }
+  }
+
+  let head = ''
+  for (let i = firstIdx; i <= lastIdx && head.length < headChars; i += 1) {
+    if (i > firstIdx && joinerLen > 0) head += joiner
+    if (head.length >= headChars) break
+    const s = i === firstIdx ? firstStart : 0
+    const e = i === lastIdx ? lastEnd : chunks[i].length
+    const need = headChars - head.length
+    head += e - s <= need ? chunks[i].slice(s, e) : chunks[i].slice(s, s + need)
+  }
+
+  let tail = ''
+  for (let i = lastIdx; i >= firstIdx && tail.length < tailChars; i -= 1) {
+    if (i < lastIdx && joinerLen > 0) tail = joiner + tail
+    if (tail.length >= tailChars) break
+    const s = i === firstIdx ? firstStart : 0
+    const e = i === lastIdx ? lastEnd : chunks[i].length
+    const need = tailChars - tail.length
+    tail = e - s <= need ? chunks[i].slice(s, e) + tail : chunks[i].slice(e - need, e) + tail
+  }
+
+  return {
+    trimmedLength,
+    head: head.slice(0, headChars).trimEnd(),
+    tail: tail.slice(-tailChars).trimStart()
+  }
 }
 
 /**
@@ -249,29 +405,29 @@ export function extractThinkingLoopExcerpt(message: unknown): string | undefined
   const meta = getThinkingLoopInterruption(message)
   if (meta) return meta.excerpt
   if (!isThinkingLoopInterruptedMessage(message)) return undefined
-  const combined = collectThinkingBlockText(message)
-  return combined || undefined
+  return extractRawThinkingExcerpt(message)
 }
 
 /**
- * Extracts a bounded head+tail excerpt from any AssistantMessage's thinking blocks,
- * even when the turn ended naturally via `stopReason: 'length'` rather than a
- * mid-stream ThinkingLoopDetector abort.
+ * Extracts a bounded head+tail excerpt from any AssistantMessage's thinking blocks
+ * in O(headChars + tailChars) without copying the full middle of huge thinking blocks.
  */
 export function extractRawThinkingExcerpt(
   message: unknown,
   options?: Pick<ThinkingLoopDetectorOptions, 'preservedHeadChars' | 'preservedTailChars'>
 ): string | undefined {
-  const combined = collectThinkingBlockText(message)
-  if (!combined) return undefined
+  const blocks = collectThinkingBlocks(message)
+  if (blocks.length === 0) return undefined
   const headChars = options?.preservedHeadChars ?? DEFAULT_THINKING_LOOP_OPTIONS.preservedHeadChars
   const tailChars = options?.preservedTailChars ?? DEFAULT_THINKING_LOOP_OPTIONS.preservedTailChars
-  if (combined.length <= headChars + tailChars + 200) return combined
-  return `${combined.slice(0, headChars).trimEnd()}\n\n[... ${combined.length} chars of reasoning omitted ...]\n\n${combined.slice(-tailChars).trimStart()}`
+  const sliced = extractHeadTailSlices(blocks, '\n', headChars, tailChars)
+  if (sliced.trimmedLength === 0) return undefined
+  if (sliced.fullTrimmed !== undefined) return sliced.fullTrimmed
+  return `${sliced.head}\n\n[... ${sliced.trimmedLength} chars of reasoning omitted ...]\n\n${sliced.tail}`
 }
 
-export function buildCompactedThinkingOnLoop(
-  thinking: string,
+function formatCompactedThinkingFromChunks(
+  chunks: readonly string[],
   detection: ThinkingLoopDetection,
   options?: Pick<ThinkingLoopDetectorOptions, 'preservedHeadChars' | 'preservedTailChars'>
 ): string {
@@ -284,19 +440,39 @@ export function buildCompactedThinkingOnLoop(
         ? `excessive thinking duration (${Math.round((detection.elapsedMs ?? 0) / 1000)}s)`
         : 'excessive thinking'
   const divider = `[... truncated after ${detection.totalChars} chars (${reasonLabel}) ...]`
-  const trimmed = thinking.trim()
-  if (trimmed.length <= headChars + tailChars + 200) {
-    return trimmed ? `${trimmed}\n\n${divider}` : divider
+  const sliced = extractHeadTailSlices(chunks, '', headChars, tailChars)
+  if (sliced.trimmedLength === 0) return divider
+  if (sliced.fullTrimmed !== undefined) {
+    return `${sliced.fullTrimmed}\n\n${divider}`
   }
-  const head = trimmed.slice(0, headChars).trimEnd()
-  const tail = trimmed.slice(-tailChars).trimStart()
-  return `${head}\n\n${divider}\n\n${tail}`
+  return `${sliced.head}\n\n${divider}\n\n${sliced.tail}`
+}
+
+export function buildCompactedThinkingOnLoop(
+  thinking: string,
+  detection: ThinkingLoopDetection,
+  options?: Pick<ThinkingLoopDetectorOptions, 'preservedHeadChars' | 'preservedTailChars'>
+): string {
+  return formatCompactedThinkingFromChunks([thinking], detection, options)
+}
+
+interface WindowSegmentEntry {
+  readonly endPos: number
+  readonly norm: string
 }
 
 export class ThinkingLoopDetector {
   private readonly cfg: Required<Omit<ThinkingLoopDetectorOptions, 'now'>>
   private readonly now: () => number
   private chunks: string[] = []
+  private unprocessedChunkIdx = 0
+  private tailWindow = ''
+  private pendingSegment = ''
+  private parsedChars = 0
+  private segQueue: WindowSegmentEntry[] = []
+  private segHead = 0
+  private readonly windowCounts = new Map<string, number>()
+  private windowSegmentCount = 0
   private totalLength = 0
   private nextCheckAt: number
   private startedAtMs: number | undefined
@@ -317,6 +493,7 @@ export class ThinkingLoopDetector {
     if (this.chunks.length === 1) return this.chunks[0]
     const merged = this.chunks.join('')
     this.chunks = [merged]
+    this.unprocessedChunkIdx = this.totalLength > this.parsedChars ? 0 : 1
     return merged
   }
 
@@ -336,6 +513,17 @@ export class ThinkingLoopDetector {
     return this.cfg.maxPureThinkingMs
   }
 
+  /**
+   * Builds the compacted head+tail excerpt directly from raw chunks in O(head + tail)
+   * without joining the entire accumulated reasoning stream.
+   */
+  buildCompactedExcerpt(
+    detection: ThinkingLoopDetection,
+    options?: Pick<ThinkingLoopDetectorOptions, 'preservedHeadChars' | 'preservedTailChars'>
+  ): string {
+    return formatCompactedThinkingFromChunks(this.chunks, detection, options)
+  }
+
   checkElapsed(): ThinkingLoopDetection | undefined {
     if (this.triggered || this.startedAtMs === undefined) return this.triggered
     if (this.cfg.maxPureThinkingMs <= 0) return undefined
@@ -349,6 +537,64 @@ export class ThinkingLoopDetector {
       return this.triggered
     }
     return undefined
+  }
+
+  private ingestIncrementalBatch(newBatch: string): void {
+    if (!newBatch) return
+    const combinedTail = this.tailWindow + newBatch
+    this.tailWindow =
+      combinedTail.length > this.cfg.windowChars
+        ? combinedTail.slice(combinedTail.length - this.cfg.windowChars)
+        : combinedTail
+
+    const minSegChars = this.cfg.minSegmentChars
+    const toSplit = this.pendingSegment + newBatch
+    const baseOffset = this.parsedChars - this.pendingSegment.length
+    this.parsedChars += newBatch.length
+    const parts = toSplit.split(SEGMENT_SPLIT_RE)
+    if (parts.length === 1) {
+      this.pendingSegment =
+        toSplit.length > this.cfg.windowChars
+          ? toSplit.slice(toSplit.length - this.cfg.windowChars)
+          : toSplit
+      return
+    }
+
+    let cursor = 0
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const raw = parts[i]
+      const endPos = baseOffset + cursor + raw.length
+      cursor += raw.length
+      while (cursor < toSplit.length && SEGMENT_SPLIT_RE.test(toSplit[cursor])) {
+        cursor += 1
+      }
+      if (raw.length < minSegChars) continue
+      const norm = raw.trim().toLowerCase().replace(WHITESPACE_RE, ' ')
+      if (norm.length < minSegChars) continue
+      this.segQueue.push({ endPos, norm })
+      this.windowCounts.set(norm, (this.windowCounts.get(norm) ?? 0) + 1)
+      this.windowSegmentCount += 1
+    }
+    const trailing = parts[parts.length - 1]
+    this.pendingSegment =
+      trailing.length > this.cfg.windowChars
+        ? trailing.slice(trailing.length - this.cfg.windowChars)
+        : trailing
+  }
+
+  private evictExpiredSegments(cutoff: number): void {
+    while (this.segHead < this.segQueue.length && this.segQueue[this.segHead].endPos <= cutoff) {
+      const expired = this.segQueue[this.segHead]
+      this.segHead += 1
+      const prev = this.windowCounts.get(expired.norm) ?? 0
+      if (prev <= 1) this.windowCounts.delete(expired.norm)
+      else this.windowCounts.set(expired.norm, prev - 1)
+      this.windowSegmentCount -= 1
+    }
+    if (this.segHead > 64 && this.segHead * 2 >= this.segQueue.length) {
+      this.segQueue = this.segQueue.slice(this.segHead)
+      this.segHead = 0
+    }
   }
 
   feed(delta: string): ThinkingLoopDetection | undefined {
@@ -374,8 +620,15 @@ export class ThinkingLoopDetector {
     if (total < this.nextCheckAt) return undefined
     this.nextCheckAt = total + this.cfg.checkIntervalChars
 
-    const full = this.materializeBuffer()
-    const tail = total > this.cfg.windowChars ? full.slice(total - this.cfg.windowChars) : full
+    const newBatch =
+      this.unprocessedChunkIdx === 0 && this.chunks.length === 1
+        ? this.chunks[0].slice(this.parsedChars)
+        : this.chunks.slice(this.unprocessedChunkIdx).join('')
+    this.unprocessedChunkIdx = this.chunks.length
+    this.ingestIncrementalBatch(newBatch)
+    this.evictExpiredSegments(total - this.cfg.windowChars)
+
+    const tail = this.tailWindow
 
     // 1. Language/punctuation-agnostic compression ratio check (single UTF-8 encode reused by zlib)
     if (tail.length * 3 >= this.cfg.minTailBytesForCompressionCheck) {
@@ -395,26 +648,26 @@ export class ThinkingLoopDetector {
       }
     }
 
-    // 2. Normalized sentence/line repetition check (single-pass with length pruning)
-    const rawParts = tail.split(SEGMENT_SPLIT_RE)
-    const counts = new Map<string, number>()
-    let segmentCount = 0
+    // 2. Incremental normalized sentence/line repetition check (including active trailing fragment)
+    let segmentCount = this.windowSegmentCount
+    let uniqueCount = this.windowCounts.size
     let topCount = 0
-    const minSegChars = this.cfg.minSegmentChars
-    for (let i = 0; i < rawParts.length; i += 1) {
-      const raw = rawParts[i]
-      if (raw.length < minSegChars) continue
-      const seg = raw.trim().toLowerCase().replace(WHITESPACE_RE, ' ')
-      if (seg.length < minSegChars) continue
-      segmentCount += 1
-      const next = (counts.get(seg) ?? 0) + 1
-      counts.set(seg, next)
-      if (next > topCount) topCount = next
+    for (const count of this.windowCounts.values()) {
+      if (count > topCount) topCount = count
+    }
+    if (this.pendingSegment.length >= this.cfg.minSegmentChars) {
+      const pendingNorm = this.pendingSegment.trim().toLowerCase().replace(WHITESPACE_RE, ' ')
+      if (pendingNorm.length >= this.cfg.minSegmentChars) {
+        segmentCount += 1
+        const pendingNext = (this.windowCounts.get(pendingNorm) ?? 0) + 1
+        if (pendingNext === 1) uniqueCount += 1
+        if (pendingNext > topCount) topCount = pendingNext
+      }
     }
 
     if (segmentCount < this.cfg.minSegmentsInWindow) return undefined
 
-    const uniqueRatio = counts.size / segmentCount
+    const uniqueRatio = uniqueCount / segmentCount
     if (
       topCount >= this.cfg.maxSegmentRepeats ||
       (segmentCount >= this.cfg.minSegmentsForRatioCheck &&

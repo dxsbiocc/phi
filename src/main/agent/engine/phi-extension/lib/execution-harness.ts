@@ -159,6 +159,8 @@ export interface PrematureStopInput {
   hasNonTextOutput?: boolean
   thinkingLoopInterrupted?: boolean
   thinkingLoopExcerpt?: string
+  /** True when the settled assistant turn already executed under a one-shot recovery clamp. */
+  recoveryClampApplied?: boolean
   /**
    * When false (or `PHI_DISABLE_THINKING_RECOVERY_DOWNGRADE=1`), disables the
    * 2nd-attempt one-shot recovery clamp/downgrade and stops after 1 soft retry
@@ -218,6 +220,7 @@ export function classifyBeforeAgentStartPrompt(prompt: unknown): BeforeAgentStar
   const trimmed = prompt.trimStart()
   if (
     trimmed.startsWith('<phi_execution_harness>') ||
+    trimmed.includes('\n\n<phi_execution_harness>\n') ||
     trimmed.startsWith('The previous response was interrupted by the provider connection.') ||
     trimmed.startsWith('<system-reminder>\nYou stopped with ')
   ) {
@@ -388,7 +391,9 @@ export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDe
     !input.hasNonTextOutput
 
   if (isPureThinkingFailure) {
-    if (input.awaitingUserOrBackground) return { continue: false }
+    if (input.awaitingUserOrBackground || input.recoveryClampApplied) {
+      return { continue: false }
+    }
     const allowRecoveryDowngrade =
       input.allowRecoveryDowngrade ?? !isStrictNoThinkingRecoveryDowngradeEnv()
     const maxContinuations = allowRecoveryDowngrade

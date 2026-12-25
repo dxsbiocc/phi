@@ -13,15 +13,19 @@ import {
   ThinkingLoopDetector,
   buildCompactedThinkingOnLoop,
   contextHasThinkingRecoveryClampMarker,
+  downgradeReasoningForRecovery,
+  extractRawThinkingExcerpt,
   extractThinkingLoopExcerpt,
   getThinkingLoopInterruption,
   getThinkingRecoveryMeta,
   isThinkingLoopInterruptedMessage,
-  recordThinkingLoopInterruption
+  recordThinkingLoopInterruption,
+  recordThinkingRecoveryMeta
 } from '../src/main/agent/engine/phi-extension/lib/thinking-loop-guard'
 import { projectNativeWireBody } from '../src/main/agent/engine/phi-extension/lib/rpc-native-wire'
 import {
   MAX_THINKING_LOOP_CONSECUTIVE_CONTINUATIONS,
+  classifyBeforeAgentStartPrompt,
   inspectPrematureStop
 } from '../src/main/agent/engine/phi-extension/lib/execution-harness'
 import { createExecutionHarnessExtension } from '../src/main/agent/engine/phi-extension/extensions/execution-harness'
@@ -1344,5 +1348,248 @@ bunTest(
     assert.equal(isThinkingLoopInterruptedMessage(result), true)
     assert.equal(getThinkingLoopInterruption(result)?.detection.reason, 'excessive_thinking_duration')
     assert.equal(iteratorReturnCalled, true, 'iterator.return() must be invoked immediately on watchdog abort')
+  }
+)
+
+test('downgradeReasoningForRecovery respects model.thinking.efforts and never selects unsupported efforts', () => {
+  // Model supporting only ['high', 'xhigh']: 'high' cannot downgrade to 'low', 'xhigh' downgrades to 'high'
+  const highOnlyModel = { reasoning: true, thinking: { efforts: ['high', 'xhigh'] } }
+  assert.deepEqual(downgradeReasoningForRecovery('high', highOnlyModel), {
+    downgraded: false,
+    originalReasoning: 'high',
+    effectiveReasoning: 'high'
+  })
+  assert.deepEqual(downgradeReasoningForRecovery('xhigh', highOnlyModel), {
+    downgraded: true,
+    originalReasoning: 'xhigh',
+    effectiveReasoning: 'high'
+  })
+
+  // Model supporting ['minimal', 'high'] (no 'low'): downgrades 'high' -> 'minimal'
+  const minimalHighModel = { reasoning: true, thinking: { efforts: ['minimal', 'high'] } }
+  assert.deepEqual(downgradeReasoningForRecovery('high', minimalHighModel), {
+    downgraded: true,
+    originalReasoning: 'high',
+    effectiveReasoning: 'minimal'
+  })
+
+  // Model supporting ['medium', 'high']: downgrades 'high' -> 'medium'
+  const mediumHighModel = { reasoning: true, thinking: { efforts: ['medium', 'high'] } }
+  assert.deepEqual(downgradeReasoningForRecovery('high', mediumHighModel), {
+    downgraded: true,
+    originalReasoning: 'high',
+    effectiveReasoning: 'medium'
+  })
+
+  // Non-reasoning model: never downgrades
+  assert.deepEqual(downgradeReasoningForRecovery('high', { reasoning: false }), {
+    downgraded: false,
+    originalReasoning: 'high',
+    effectiveReasoning: 'high'
+  })
+})
+
+test('multi-block thinking interruption does not persist duplicate or uncompacted orphan blocks, and recoverable failure messages update cleanly', () => {
+  const appended: Array<Record<string, unknown>> = []
+  const run = makeRun()
+  const deps = makeDeps(appended)
+
+  // Turn 1: length truncation records provisional length failure
+  persistSessionEvent(
+    run,
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        api: 'openai-completions',
+        stopReason: 'length',
+        content: [{ type: 'thinking', thinking: 'First truncated thinking' }]
+      }
+    } as unknown as Parameters<typeof persistSessionEvent>[1],
+    deps
+  )
+  assert.match(run.recordedFailureMessage ?? '', /长度上限/)
+  assert.equal(run.recoverableTerminationFailure, true)
+
+  // Turn 2: streams 2 thinking blocks (0 and 1), then ThinkingLoopDetector interrupts and compacts into 1 block
+  run.thinkingBlocks.set(0, 'Raw block 0 before pause')
+  run.thinkingBlocks.set(1, 'Raw uncompacted 55KB block 1 that must NOT leak as orphan')
+  const compactedText = 'Head...\n\n[... truncated after 60000 chars (excessive thinking) ...]\n\n...Tail'
+  persistSessionEvent(
+    run,
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        api: 'openai-completions',
+        stopReason: 'stop',
+        content: [{ type: 'thinking', thinking: compactedText }],
+        [PHI_THINKING_LOOP_INTERRUPTED_FIELD]: true
+      }
+    } as unknown as Parameters<typeof persistSessionEvent>[1],
+    deps
+  )
+
+  const thinkingEvents = appended.filter((ev) => ev.type === 'assistant_thinking_completed')
+  // 1 from Turn 1 + ONLY 1 compacted block from Turn 2 (no leaked orphan block 1)
+  assert.equal(thinkingEvents.length, 2)
+  assert.equal(thinkingEvents[1]?.content, compactedText)
+  // Failure message updated from Turn 1's length message to Turn 2's thinking-loop message
+  assert.match(run.recordedFailureMessage ?? '', /思考循环/)
+
+  // If compaction subsequently hits dead-end after thinking-loop stop, recordedFailureMessage upgrades for UI dedup
+  const deadEndMsg =
+    'Compaction freed too little context to make progress — pausing automatic maintenance to avoid a compaction loop.'
+  persistSessionEvent(
+    run,
+    {
+      type: 'notice',
+      source: 'compaction',
+      level: 'warning',
+      message: deadEndMsg
+    } as unknown as Parameters<typeof persistSessionEvent>[1],
+    deps
+  )
+  assert.equal(run.recordedFailureMessage, deadEndMsg)
+})
+
+test('recoveryClampApplied metadata enforces hard stop invariant and multi-hook stop continuations do not reset harness state', () => {
+  // Multi-extension joined session_stop payload must still classify as stop_continuation
+  assert.equal(
+    classifyBeforeAgentStartPrompt(
+      'Earlier stop hook context\n\n<phi_execution_harness>\nContinue.\n</phi_execution_harness>'
+    ),
+    'stop_continuation'
+  )
+
+  // A message already carrying ThinkingRecoveryMeta.recoveryClampApplied must never schedule another clamp retry
+  const msg = {
+    role: 'assistant',
+    stopReason: 'length',
+    content: [{ type: 'thinking', thinking: 'Still pure thinking even under clamp' }]
+  }
+  recordThinkingRecoveryMeta(msg, {
+    recoveryClampApplied: true,
+    recoveryDowngraded: false,
+    originalReasoning: 'high',
+    effectiveReasoning: 'high'
+  })
+
+  type HarnessHandler = (
+    event: Record<string, unknown>,
+    ctx?: Record<string, unknown>
+  ) => { continue?: boolean; additionalContext?: string } | undefined
+  const handlers = new Map<string, HarnessHandler>()
+  createExecutionHarnessExtension()({
+    on: (name: string, fn: HarnessHandler): void => {
+      handlers.set(name, fn)
+    },
+    getActiveTools: (): string[] => []
+  } as unknown as Parameters<ReturnType<typeof createExecutionHarnessExtension>>[0])
+
+  const mainCtx = { agent: { kind: 'main' } }
+  handlers.get('before_agent_start')?.({ prompt: 'Task' }, mainCtx)
+  // Even at consecutiveThinkingFailures === 0, recoveryClampApplied forces an immediate stop
+  const stop = handlers.get('session_stop')?.({ last_assistant_message: msg }, mainCtx)
+  assert.equal(stop, undefined)
+
+  // Verify O(1) multi-block extractRawThinkingExcerpt preserves exact trimmed character count
+  const multiBlockMsg = {
+    role: 'assistant',
+    content: [
+      { type: 'thinking', thinking: '   HEAD_START_' + 'a'.repeat(5_000) },
+      { type: 'thinking', thinking: 'b'.repeat(5_000) + '_TAIL_END   ' }
+    ]
+  }
+  const excerpt = extractRawThinkingExcerpt(multiBlockMsg) ?? ''
+  assert.ok(excerpt.startsWith('HEAD_START_'))
+  assert.ok(excerpt.endsWith('_TAIL_END'))
+  assert.match(excerpt, /\[... 10021 chars of reasoning omitted ...\]/)
+})
+
+bunTest(
+  'createThinkingLoopGuardStreamFn propagates inner.result() rejection without deadlocking and respects model.thinking.efforts',
+  async () => {
+    const { createThinkingLoopGuardStreamFn } = await import(
+      '../src/main/agent/engine/phi-extension/lib/thinking-loop-stream'
+    )
+
+    // 1. Upstream closes iterator without done event and rejects result() -> must fail cleanly, never hang
+    const brokenUpstream: Parameters<typeof createThinkingLoopGuardStreamFn>[0] = () =>
+      ({
+        async *[Symbol.asyncIterator]() {
+          // yields nothing and closes
+        },
+        async result() {
+          throw new Error('Upstream envelope closed unexpectedly')
+        }
+      }) as unknown as ReturnType<Parameters<typeof createThinkingLoopGuardStreamFn>[0]>
+
+    const wrappedBroken = createThinkingLoopGuardStreamFn(brokenUpstream)
+    const strictModel = {
+      id: 'strict-high-only',
+      provider: 'anthropic',
+      api: 'anthropic-messages',
+      reasoning: true,
+      thinking: { efforts: ['high', 'xhigh'] }
+    } as unknown as Parameters<typeof wrappedBroken>[0]
+
+    const failingStream = wrappedBroken(
+      strictModel,
+      { messages: [{ role: 'user', content: 'hi' }] } as Parameters<typeof wrappedBroken>[1],
+      { reasoning: 'high' } as Parameters<typeof wrappedBroken>[2]
+    )
+    await assert.rejects(() => failingStream.result(), /Upstream envelope closed unexpectedly/)
+
+    // 2. Under recovery clamp on a ['high', 'xhigh'] model, stream wrapper must NOT pass unsupported 'low'
+    let observedReasoning: unknown
+    const strictEffortUpstream: Parameters<typeof createThinkingLoopGuardStreamFn>[0] = (
+      m,
+      _ctx,
+      opts
+    ) => {
+      observedReasoning = (opts as Record<string, unknown> | undefined)?.reasoning
+      const supported =
+        ((m as unknown as { thinking?: { efforts?: string[] } }).thinking?.efforts) ?? []
+      if (typeof observedReasoning === 'string' && !supported.includes(observedReasoning)) {
+        throw new Error(`Thinking effort ${observedReasoning} is not supported`)
+      }
+      const msg = {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Recovered safely.' }],
+        api: m.api,
+        provider: m.provider,
+        model: m.id,
+        stopReason: 'stop',
+        timestamp: Date.now()
+      }
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield { type: 'text_delta', contentIndex: 0, delta: 'Recovered safely.', partial: msg }
+          yield { type: 'done', reason: 'stop', message: msg }
+        },
+        async result() {
+          return msg
+        }
+      } as unknown as ReturnType<Parameters<typeof createThinkingLoopGuardStreamFn>[0]>
+    }
+
+    const wrappedStrict = createThinkingLoopGuardStreamFn(strictEffortUpstream)
+    const clampMsg = `<phi_execution_harness>\n${PHI_THINKING_RECOVERY_CLAMP_TAG}\nStop deliberating.\n</phi_execution_harness>`
+    const okStream = wrappedStrict(
+      strictModel,
+      {
+        messages: [{ role: 'developer', content: [{ type: 'text', text: clampMsg }] }]
+      } as Parameters<typeof wrappedStrict>[1],
+      { reasoning: 'high' } as Parameters<typeof wrappedStrict>[2]
+    )
+    const settled = await okStream.result()
+    assert.equal(observedReasoning, 'high')
+    assert.deepEqual(getThinkingRecoveryMeta(settled), {
+      recoveryClampApplied: true,
+      recoveryDowngraded: false,
+      originalReasoning: 'high',
+      effectiveReasoning: 'high'
+    })
   }
 )

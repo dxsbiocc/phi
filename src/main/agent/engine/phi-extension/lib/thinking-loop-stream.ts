@@ -5,7 +5,6 @@ import {
   PHI_THINKING_LOOP_INTERRUPTED_FIELD,
   RECOVERY_CLAMP_THINKING_LOOP_OPTIONS,
   ThinkingLoopDetector,
-  buildCompactedThinkingOnLoop,
   contextHasThinkingRecoveryClampMarker,
   downgradeReasoningForRecovery,
   isStrictNoThinkingRecoveryDowngradeEnv,
@@ -139,7 +138,7 @@ export function createThinkingLoopGuardStreamFn(
     if (isRecoveryClamp) {
       const currentReasoning = (options as Record<string, unknown> | undefined)?.reasoning
       const downgrade = allowDowngrade
-        ? downgradeReasoningForRecovery(currentReasoning)
+        ? downgradeReasoningForRecovery(currentReasoning, model)
         : {
             downgraded: false,
             ...(typeof currentReasoning === 'string'
@@ -196,11 +195,7 @@ export function createThinkingLoopGuardStreamFn(
         interrupted = true
         clearDurationTimer()
         controller.abort(new Error('Phi thinking-loop guard interrupted runaway reasoning'))
-        const compacted = buildCompactedThinkingOnLoop(
-          detector.text,
-          detection,
-          effectiveDetectorOptions
-        )
+        const compacted = detector.buildCompactedExcerpt(detection, effectiveDetectorOptions)
         const finalMessage = buildInterruptedAssistantMessage(
           latestPartial,
           model,
@@ -222,6 +217,7 @@ export function createThinkingLoopGuardStreamFn(
           reason: 'stop',
           message: finalMessage
         })
+        out.end(finalMessage)
         releaseUpstreamResources()
       }
 
@@ -308,12 +304,20 @@ export function createThinkingLoopGuardStreamFn(
         }
 
         if (!interrupted) {
-          const finalResult = await inner.result().catch(() => undefined)
+          let finalResult: AssistantMessage | undefined
+          try {
+            finalResult = await inner.result()
+          } catch (resultError) {
+            out.fail(resultError)
+            return
+          }
           if (finalResult) {
             if (recoveryMeta) {
               recordThinkingRecoveryMeta(finalResult, recoveryMeta)
             }
             out.end(finalResult)
+          } else {
+            out.end()
           }
         }
       } catch (error) {

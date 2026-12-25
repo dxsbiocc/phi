@@ -301,13 +301,14 @@ function persistCompactionEvent(
     deps,
     resetRecordedFailureToPolicyDenialOrClear,
     (targetRun, message) => {
-      const canReplaceGenericLengthFailure =
+      const canReplaceRecoverableTermination =
         targetRun.recoverableTerminationFailure === true &&
-        targetRun.recordedFailureMessage === UNEXPECTED_LENGTH_TRUNCATION_MESSAGE
+        (targetRun.recordedFailureMessage === UNEXPECTED_LENGTH_TRUNCATION_MESSAGE ||
+          targetRun.recordedFailureMessage === UNEXPECTED_THINKING_LOOP_MESSAGE)
       if (
         !targetRun.cancelled &&
         !targetRun.stoppingPermanentProviderError &&
-        (!targetRun.recordedFailureMessage || canReplaceGenericLengthFailure)
+        (!targetRun.recordedFailureMessage || canReplaceRecoverableTermination)
       ) {
         setRecordedFailure(targetRun, message, undefined, true)
       }
@@ -321,20 +322,24 @@ function reconcileSettledAssistantFailure(
   stopReason: unknown,
   assistantMessage?: unknown
 ): void {
+  const canRecordOrUpdateRecoverable =
+    !run.cancelled &&
+    !run.stoppingPermanentProviderError &&
+    (!run.recordedFailureMessage || run.recoverableTerminationFailure === true)
   if (stopReason === 'aborted') {
-    if (!run.cancelled && !run.stoppingPermanentProviderError && !run.recordedFailureMessage) {
+    if (canRecordOrUpdateRecoverable) {
       setRecordedFailure(run, UNEXPECTED_ASSISTANT_ABORT_MESSAGE, undefined, true)
     }
     return
   }
   if (stopReason === 'length' || stopReason === 'max_tokens') {
-    if (!run.cancelled && !run.stoppingPermanentProviderError && !run.recordedFailureMessage) {
+    if (canRecordOrUpdateRecoverable) {
       setRecordedFailure(run, UNEXPECTED_LENGTH_TRUNCATION_MESSAGE, undefined, true)
     }
     return
   }
   if (stopReason === 'stop' && assistantMessageWasInterruptedByThinkingLoop(assistantMessage)) {
-    if (!run.cancelled && !run.stoppingPermanentProviderError && !run.recordedFailureMessage) {
+    if (canRecordOrUpdateRecoverable) {
       setRecordedFailure(run, UNEXPECTED_THINKING_LOOP_MESSAGE, undefined, true)
     }
     return

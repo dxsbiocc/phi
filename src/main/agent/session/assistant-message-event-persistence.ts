@@ -1,6 +1,7 @@
 import { isRecord } from '../../../shared/guards'
 import { isStreamedErrorText } from '../../../shared/streamErrorText'
 import { isOpaqueExecutionTool } from '../deliverables/run-artifact-ledger'
+import { isThinkingLoopInterruptedMessage } from '../engine/phi-extension/lib/thinking-loop-guard'
 import type {
   SessionEventPersistenceDeps,
   SessionEventPersistenceRun
@@ -20,7 +21,8 @@ interface MatchedThinkingBlocks {
 
 function matchThinkingBlocks(
   run: SessionEventPersistenceRun,
-  contentParts: readonly unknown[]
+  contentParts: readonly unknown[],
+  suppressOrphans = false
 ): MatchedThinkingBlocks {
   const authoritativeIndices: number[] = []
   for (let i = 0; i < contentParts.length; i += 1) {
@@ -52,7 +54,9 @@ function matchThinkingBlocks(
 
   return {
     partToStreamedIndex,
-    orphanStreamedIndices: streamedIndices.filter((index) => !matchedStreamed.has(index))
+    orphanStreamedIndices: suppressOrphans
+      ? []
+      : streamedIndices.filter((index) => !matchedStreamed.has(index))
   }
 }
 
@@ -63,7 +67,7 @@ function collectCompletedThinkingBlocks(
   const record = isRecord(message) ? message : undefined
   const contentParts =
     record?.role === 'assistant' && Array.isArray(record.content) ? record.content : []
-  const matched = matchThinkingBlocks(run, contentParts)
+  const matched = matchThinkingBlocks(run, contentParts, isThinkingLoopInterruptedMessage(message))
   const blocks: Array<{
     orderIndex: number
     streamedIndex?: number
@@ -245,7 +249,11 @@ export function persistAssistantContentInOrder(
 ): void {
   const message = summary.message as { content?: unknown }
   const contentParts = Array.isArray(message.content) ? message.content : []
-  const matched = matchThinkingBlocks(run, contentParts)
+  const matched = matchThinkingBlocks(
+    run,
+    contentParts,
+    isThinkingLoopInterruptedMessage(summary.message)
+  )
   const orderedParts: Array<{
     part: unknown
     contentIndex: number

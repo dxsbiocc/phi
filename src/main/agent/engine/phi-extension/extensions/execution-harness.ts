@@ -14,6 +14,7 @@ import type {
 import {
   extractRawThinkingExcerpt,
   extractThinkingLoopExcerpt,
+  getThinkingRecoveryMeta,
   isThinkingLoopInterruptedMessage
 } from '../lib/thinking-loop-guard'
 import {
@@ -149,6 +150,7 @@ function extractMessageText(message: unknown): {
   hasToolCalls: boolean
   hasNonTextOutput: boolean
   thinkingLoopInterrupted: boolean
+  recoveryClampApplied: boolean
   thinkingLoopExcerpt?: string
 } {
   if (!message || typeof message !== 'object') {
@@ -156,7 +158,8 @@ function extractMessageText(message: unknown): {
       text: '',
       hasToolCalls: false,
       hasNonTextOutput: false,
-      thinkingLoopInterrupted: false
+      thinkingLoopInterrupted: false,
+      recoveryClampApplied: false
     }
   }
   const record = message as { role?: unknown; stopReason?: unknown; content?: unknown }
@@ -165,7 +168,8 @@ function extractMessageText(message: unknown): {
       text: '',
       hasToolCalls: false,
       hasNonTextOutput: false,
-      thinkingLoopInterrupted: false
+      thinkingLoopInterrupted: false,
+      recoveryClampApplied: false
     }
   }
   const parts = Array.isArray(record.content) ? record.content : []
@@ -182,6 +186,7 @@ function extractMessageText(message: unknown): {
   const stopReason = typeof record.stopReason === 'string' ? record.stopReason : undefined
   const text = texts.join('\n')
   const thinkingLoopInterrupted = isThinkingLoopInterruptedMessage(message)
+  const recoveryClampApplied = Boolean(getThinkingRecoveryMeta(message)?.recoveryClampApplied)
   const isPureThinkingLength =
     (stopReason === 'length' || stopReason === 'max_tokens') &&
     !hasToolCalls &&
@@ -198,6 +203,7 @@ function extractMessageText(message: unknown): {
     hasToolCalls,
     hasNonTextOutput,
     thinkingLoopInterrupted,
+    recoveryClampApplied,
     ...(thinkingLoopExcerpt ? { thinkingLoopExcerpt } : {})
   }
 }
@@ -820,6 +826,7 @@ class HarnessTracker {
       hasToolCalls: extracted.hasToolCalls,
       hasNonTextOutput: extracted.hasNonTextOutput,
       thinkingLoopInterrupted: extracted.thinkingLoopInterrupted,
+      recoveryClampApplied: extracted.recoveryClampApplied,
       ...(extracted.thinkingLoopExcerpt
         ? { thinkingLoopExcerpt: extracted.thinkingLoopExcerpt }
         : {}),
