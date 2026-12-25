@@ -356,6 +356,26 @@ test('readyEnvironment returns a handle only when the environment is ready', asy
   })
 })
 
+test('describeEnvironment uses skill owner name for modern uv ./environment.yml without conda environment.yml', async () => {
+  await withTemp('uv-skill', (dir) => {
+    const platform = currentPlatform()
+    const skillDir = join(dir, 'uv-skill')
+    mkdirSync(skillDir, { recursive: true })
+    writeFileSync(
+      join(skillDir, 'pyproject.toml'),
+      '[project]\nname = "uv-skill"\nversion = "0.1.0"\nrequires-python = ">=3.11"\ndependencies = []\n'
+    )
+    writeFileSync(
+      join(skillDir, 'uv.lock'),
+      'version = 1\nrevision = 3\nrequires-python = ">=3.11"\n\n[[package]]\nname = "uv-skill"\nversion = "0.1.0"\nsource = { virtual = "." }\n'
+    )
+    const skill = skillStub(skillDir, 'uv-skill', './environment.yml')
+    const descriptor = describeEnvironment('./environment.yml', { skill, platform })
+    assert.equal(descriptor.spec.name, 'uv-skill')
+    assert.match(envIdFor(descriptor), /^skill-uv-skill-uv-skill-[0-9a-f]{12}$/)
+  })
+})
+
 test('runSkillScript maps interpreters and passes argv through', async () => {
   await withRuntime(async (runtime) => {
     const cases = [

@@ -578,7 +578,10 @@ function loadDescriptor(
     }
     spec = parsed.spec
   } else if (modernLockCandidate) {
-    const fallbackName = ref.replace(/^(?:phi|plugin|project):/, '').split('@')[0] || owner || 'env'
+    const fallbackName =
+      ref === LOCAL_ENVIRONMENT
+        ? owner || 'env'
+        : ref.replace(/^(?:phi|plugin|project):/, '').split('@')[0] || owner || 'env'
     spec = { name: fallbackName, channels: [], dependencies: [] }
   } else {
     // Preserve original missing-file error message for legacy conda environments.

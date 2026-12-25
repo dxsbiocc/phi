@@ -7,7 +7,9 @@ import type {
   AgentUserInteractionAnswer,
   AgentUserInteractionQuestion,
   AgentUserInteractionRequest,
-  AgentUserInteractionResponse
+  AgentUserInteractionResponse,
+  McpAuthChoice,
+  MissingToolChoice
 } from '../../shared/agentInteractionTypes'
 
 type InteractionWindow = BrowserWindow
@@ -84,10 +86,44 @@ const MAX_IPC_QUESTION_LENGTH = 2000
 const MAX_IPC_ANSWER_LENGTH = 8000
 const MAX_IPC_NOTE_LENGTH = 4000
 const MAX_IPC_ERROR_LENGTH = 2000
+const MAX_IPC_TOOL_PATH_LENGTH = 4096
 
 function sanitizeBoundedIpcString(raw: unknown, maxLength: number): string | undefined {
   if (typeof raw !== 'string') return undefined
   return raw.replace(/\0/gu, '').slice(0, maxLength)
+}
+
+function sanitizeSingleLinePath(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  if (/[\0\r\n]/u.test(raw)) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > MAX_IPC_TOOL_PATH_LENGTH) return undefined
+  return trimmed
+}
+
+function sanitizeMissingToolChoice(raw: unknown): MissingToolChoice | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  if (rec.action === 'cancel') return { action: 'cancel' }
+  if (rec.action === 'candidate' || rec.action === 'path') {
+    const path = sanitizeSingleLinePath(rec.path)
+    return path ? { action: rec.action, path } : undefined
+  }
+  if (rec.action === 'install') {
+    if (rec.location === undefined || rec.location === '') return { action: 'install' }
+    const location = sanitizeSingleLinePath(rec.location)
+    return location ? { action: 'install', location } : { action: 'install' }
+  }
+  return undefined
+}
+
+function sanitizeMcpAuthChoice(raw: unknown): McpAuthChoice | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  if (rec.action === 'authenticated' || rec.action === 'cancel') {
+    return { action: rec.action }
+  }
+  return undefined
 }
 
 function isValidAnswerHeader(rec: Record<string, unknown>): boolean {
@@ -149,12 +185,18 @@ function sanitizeInteractionResponse(
     !cancelled && safeObj.a2uiResult !== undefined
       ? parseA2UIInteractionResultStrict(safeObj.a2uiResult)
       : undefined
+  const missingToolChoice = !cancelled
+    ? sanitizeMissingToolChoice(safeObj.missingToolChoice)
+    : undefined
+  const mcpAuthChoice = !cancelled ? sanitizeMcpAuthChoice(safeObj.mcpAuthChoice) : undefined
   const globalNote = sanitizeBoundedIpcString(safeObj.globalNote, MAX_IPC_NOTE_LENGTH)
   const error = sanitizeBoundedIpcString(safeObj.error, MAX_IPC_ERROR_LENGTH)
   return {
     requestId,
     answers,
     ...(parsedA2ui?.ok ? { a2uiResult: parsedA2ui.data } : {}),
+    ...(missingToolChoice ? { missingToolChoice } : {}),
+    ...(mcpAuthChoice ? { mcpAuthChoice } : {}),
     cancelled,
     ...(globalNote !== undefined ? { globalNote } : {}),
     ...(error !== undefined ? { error } : {})

@@ -35,6 +35,84 @@ test('a missing-tool prompt reaches the window, so the dedicated card renders', 
     window
   )
   assert.deepEqual((sent[0] as { missingTool?: unknown }).missingTool, missingTool)
-  resolveAgentUserInteraction('r1', { requestId: 'r1', answers: [] }, false, 7)
-  assert.equal((await pending).cancelled, false)
+  resolveAgentUserInteraction(
+    'r1',
+    {
+      requestId: 'r1',
+      answers: [],
+      missingToolChoice: { action: 'candidate', path: '/data/envs/nextflow/bin/nextflow' }
+    },
+    false,
+    7
+  )
+  const resolved = await pending
+  assert.equal(resolved.cancelled, false)
+  assert.deepEqual(resolved.missingToolChoice, {
+    action: 'candidate',
+    path: '/data/envs/nextflow/bin/nextflow'
+  })
+})
+
+test('resolveAgentUserInteraction preserves missingToolChoice and mcpAuthChoice through IPC sanitization', async () => {
+  const { window } = fakeWindow()
+
+  const installPending = waitForAgentUserInteraction(
+    {
+      requestId: 'r-install',
+      questions: [{ header: 'Tool', question: 'Nextflow is required', options: [] }]
+    },
+    window
+  )
+  resolveAgentUserInteraction(
+    'r-install',
+    {
+      requestId: 'r-install',
+      answers: [],
+      missingToolChoice: { action: 'install', location: '/tmp/phi-envs' }
+    },
+    false,
+    7
+  )
+  assert.deepEqual((await installPending).missingToolChoice, {
+    action: 'install',
+    location: '/tmp/phi-envs'
+  })
+
+  const mcpPending = waitForAgentUserInteraction(
+    {
+      requestId: 'r-mcp',
+      questions: [{ header: 'Auth', question: 'Sign in', options: [] }]
+    },
+    window
+  )
+  resolveAgentUserInteraction(
+    'r-mcp',
+    {
+      requestId: 'r-mcp',
+      answers: [],
+      mcpAuthChoice: { action: 'authenticated' }
+    },
+    false,
+    7
+  )
+  assert.deepEqual((await mcpPending).mcpAuthChoice, { action: 'authenticated' })
+
+  const injectedPathPending = waitForAgentUserInteraction(
+    {
+      requestId: 'r-bad-path',
+      questions: [{ header: 'Tool', question: 'Nextflow is required', options: [] }]
+    },
+    window
+  )
+  resolveAgentUserInteraction(
+    'r-bad-path',
+    {
+      requestId: 'r-bad-path',
+      answers: [],
+      missingToolChoice: { action: 'path', path: '/bad/path\nwhoami' }
+    },
+    false,
+    7
+  )
+  assert.equal((await injectedPathPending).missingToolChoice, undefined)
 })
