@@ -3,6 +3,7 @@ import { resourceUi } from '../../../lib/resourceUi'
 import { connectorCopy } from '../lib/connectorCopy'
 import { Box, Chip, CircularProgress, IconButton, Stack, Typography } from '@mui/material'
 import { GoKey, GoLock, GoPlay, GoPlus, GoSync } from 'react-icons/go'
+import { catalogCardActionButtonSx } from '../../../components/catalog/catalogMotion'
 import { ConnectorAddedMark, ConnectorCatalogCardFrame } from './ConnectorCatalogCardFrame'
 import type { FeaturedMcpConnector } from '../../../../../shared/mcpConnectorCatalog'
 import { ConnectorIcon } from './ConnectorIcon'
@@ -143,6 +144,7 @@ export function McpFeaturedConnectorCard({
           </Box>
         ) : (
           <IconButton
+            disableRipple
             aria-label={actionLabel}
             title={actionLabel}
             size="small"
@@ -159,24 +161,18 @@ export function McpFeaturedConnectorCard({
               else if (authorized) onAdd()
               else onAuthorize()
             }}
-            sx={{
-              width: 34,
-              height: 34,
-              p: 0,
-              display: 'grid',
-              placeItems: 'center',
-              flexShrink: 0,
-              border: '1px solid',
-              borderColor: 'divider',
-              borderRadius: 1.5,
-              color: authorizing
-                ? 'primary.main'
-                : installed && !authorized
-                  ? 'warning.main'
-                  : installed && authorized && !enabled
-                    ? 'primary.main'
-                    : undefined
-            }}
+            sx={[
+              catalogCardActionButtonSx,
+              {
+                color: authorizing
+                  ? 'primary.main'
+                  : installed && !authorized
+                    ? 'warning.main'
+                    : installed && authorized && !enabled
+                      ? 'primary.main'
+                      : undefined
+              }
+            ]}
           >
             {authorizing ? (
               <CircularProgress

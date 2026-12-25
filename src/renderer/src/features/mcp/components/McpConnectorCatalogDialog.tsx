@@ -4,7 +4,7 @@ import { resourceUi } from '../../../lib/resourceUi'
 import { resourceCategoryLabel } from '../../../lib/resourceUi'
 import { connectorCopy } from '../lib/connectorCopy'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Box, Button, Dialog, Typography } from '@mui/material'
+import { Alert, Button, Dialog, Typography } from '@mui/material'
 import {
   mcpConnectorCategories,
   type McpConnectorSetupProgress,
@@ -16,7 +16,14 @@ import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { PackageUpdateView } from '../../../../../shared/packageManagerTypes'
 import { loadContentCatalog } from '../../../lib/contentCatalog'
 import { CatalogBrowseLayout } from '../../../components/catalog/CatalogBrowseLayout'
-import { catalogDialogPaperSx } from '../../../components/catalog/catalogPaging'
+import {
+  catalogDialogBackdropSlotProps,
+  catalogDialogMotionProps,
+  catalogDialogPaperSx
+} from '../../../components/catalog/catalogPaging'
+import { CatalogCardGrid, CatalogRevealCardSlot } from '../../../components/catalog/CatalogCardGrid'
+import { CatalogCardGridSkeleton } from '../../../components/catalog/CatalogSkeleton'
+import { useDelayedLoading } from '../../../components/catalog/useDelayedLoading'
 import type { McpServerSummary } from '../../../types'
 import { featuredAuthFailureNotice, featuredOAuthStatusFromError } from '../lib/featuredAuthStatus'
 import {
@@ -249,6 +256,7 @@ export function McpConnectorCatalogDialog({
           isInstalled: (connector) => connector.added || Boolean(matchingServer(connector, servers))
         })
   }, [connectors, group, installFilter, query, servers, signInFilter, sort, uiLanguage])
+  const showCardSkeleton = useDelayedLoading(catalogLoading && filteredFeatured.length === 0)
 
   async function refreshCatalog(): Promise<void> {
     const [nextConnectors, nextUpdates] = await Promise.all([
@@ -708,9 +716,11 @@ export function McpConnectorCatalogDialog({
       open={open}
       onClose={close}
       maxWidth={false}
+      {...catalogDialogMotionProps}
       slotProps={{
+        backdrop: catalogDialogBackdropSlotProps,
         paper: {
-          sx: { ...catalogDialogPaperSx, WebkitAppRegion: 'no-drag' }
+          sx: catalogDialogPaperSx
         },
         transition: {
           onExited: resetAfterClose
@@ -839,6 +849,7 @@ export function McpConnectorCatalogDialog({
           />
         ) : group === CUSTOM_CONNECTOR_GROUP ? (
           <McpCustomConnectorGroup
+            active={open}
             entries={customEntries}
             query={query}
             signIn={signInFilter}
@@ -850,15 +861,17 @@ export function McpConnectorCatalogDialog({
           />
         ) : (
           <>
-            <Box
-              sx={{
-                display: 'grid',
-                gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' },
-                gap: 1.5
-              }}
-            >
-              {filteredFeatured.map((connector) => connectorCard(connector))}
-            </Box>
+            {showCardSkeleton ? (
+              <CatalogCardGridSkeleton />
+            ) : (
+              <CatalogCardGrid active={open}>
+                {filteredFeatured.map((connector) => (
+                  <CatalogRevealCardSlot key={connector.id}>
+                    {connectorCard(connector)}
+                  </CatalogRevealCardSlot>
+                ))}
+              </CatalogCardGrid>
+            )}
             {!catalogLoading && filteredFeatured.length === 0 && (
               <Typography color="text.secondary" sx={{ mt: 2 }}>
                 {normalizedQuery || signInFilter !== 'all' || installFilter !== 'all'

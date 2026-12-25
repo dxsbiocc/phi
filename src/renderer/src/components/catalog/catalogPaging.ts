@@ -1,20 +1,55 @@
+import type { SxProps, Theme } from '@mui/material/styles'
+import { DialogBloomTransition } from '../DialogBloomTransition'
+import { MOTION_DIALOG_BLOOM_ENTER_MS, MOTION_DIALOG_BLOOM_EXIT_MS } from '../../lib/motionTokens'
+import {
+  workspaceCanvasSurface,
+  workspacePanelCardBorderColor
+} from '../../lib/workspaceAtmosphere'
+
 export const CATALOG_DEFAULT_PAGE_SIZE = 10
 
-/** Shared dialog size so skill, connector, and wrapper catalogs keep the same margins. */
-export const catalogDialogPaperSx = {
+export const catalogDialogMotionProps = {
+  slots: { transition: DialogBloomTransition },
+  transitionDuration: {
+    enter: MOTION_DIALOG_BLOOM_ENTER_MS,
+    exit: MOTION_DIALOG_BLOOM_EXIT_MS
+  }
+} as const
+
+export const catalogDialogBackdropSlotProps = {
+  timeout: {
+    enter: MOTION_DIALOG_BLOOM_ENTER_MS,
+    exit: MOTION_DIALOG_BLOOM_EXIT_MS
+  },
+  sx: (theme: Theme) => ({
+    backgroundColor:
+      theme.palette.mode === 'dark' ? 'rgba(4, 10, 20, 0.48)' : 'rgba(15, 23, 42, 0.22)'
+  })
+} as const
+
+/** Shared dialog shell so plugin, skill, connector, and wrapper catalogs match Settings' atmospheric chrome. */
+export const catalogDialogPaperSx: SxProps<Theme> = (theme) => ({
   width: 'min(1100px, calc(100vw - 48px))',
   height: 'min(720px, calc(100vh - 64px))',
   minHeight: 'min(720px, calc(100vh - 64px))',
   maxWidth: 'calc(100vw - 48px)',
   maxHeight: 'calc(100vh - 64px)',
   m: 3,
-  borderRadius: 2,
+  borderRadius: 2.5,
+  border: 1,
+  borderColor: workspacePanelCardBorderColor(theme),
+  WebkitAppRegion: 'no-drag',
+  ...workspaceCanvasSurface(theme),
   // MUI Dialog paper defaults to overflowY:auto; the longhand would otherwise beat
   // `overflow` and let short/tall catalog pages resize the centered paper.
   overflow: 'hidden',
   overflowX: 'hidden',
-  overflowY: 'hidden'
-} as const
+  overflowY: 'hidden',
+  // Suppress Material ink-ripple expansion inside catalog modals for calm desktop feedback.
+  '& .MuiTouchRipple-root': {
+    display: 'none'
+  }
+})
 
 export function getCatalogPage<T>(
   items: readonly T[],

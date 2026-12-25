@@ -62,16 +62,15 @@ interface AvailableTerminalPanelProps extends Omit<TerminalPanelProps, 'bridge'>
 const noop = (): void => undefined
 
 function UnavailableTerminalPanel(
-  props: Pick<TerminalPanelProps, 'headerActions' | 'translucent'>
+  props: Pick<TerminalPanelProps, 'headerActions'>
 ): React.JSX.Element {
   useUiLanguage()
   const theme = useTheme()
-  const surfaceBackground = props.translucent ? 'rgba(0, 0, 0, 0)' : theme.palette.background.paper
-  const terminalTheme = createTerminalTheme(
-    theme.palette.mode,
-    surfaceBackground,
-    theme.palette.background.paper
-  )
+  const cursorAccent =
+    theme.palette.mode === 'dark'
+      ? theme.palette.background.default
+      : theme.palette.background.paper
+  const terminalTheme = createTerminalTheme(theme.palette.mode, 'rgba(0, 0, 0, 0)', cursorAccent)
 
   return (
     <Box
@@ -111,12 +110,7 @@ function UnavailableTerminalPanel(
 const TerminalPanel = memo(function TerminalPanel(props: TerminalPanelProps): React.JSX.Element {
   useUiLanguage()
   if (!isTerminalBridgeAvailable(props.bridge)) {
-    return (
-      <UnavailableTerminalPanel
-        headerActions={props.headerActions}
-        translucent={props.translucent}
-      />
-    )
+    return <UnavailableTerminalPanel headerActions={props.headerActions} />
   }
 
   return (
@@ -174,11 +168,13 @@ function AvailableTerminalPanel(props: AvailableTerminalPanelProps): React.JSX.E
   const ensureWorkspace = workspace.ensure
   const workspaceReady = workspace.ready
   const workspaceTarget = workspace.target
-  const surfaceBackground = props.translucent ? 'rgba(0, 0, 0, 0)' : theme.palette.background.paper
+  const cursorAccent =
+    theme.palette.mode === 'dark'
+      ? theme.palette.background.default
+      : theme.palette.background.paper
   const terminalTheme = useMemo(
-    () =>
-      createTerminalTheme(theme.palette.mode, surfaceBackground, theme.palette.background.paper),
-    [theme.palette.mode, surfaceBackground, theme.palette.background.paper]
+    () => createTerminalTheme(theme.palette.mode, 'rgba(0, 0, 0, 0)', cursorAccent),
+    [theme.palette.mode, cursorAccent]
   )
   const activeSelection = activeView?.getSelection() ?? ''
   const currentLineDirty = activeView?.isCurrentLineDirty() ?? false
@@ -467,12 +463,13 @@ function AvailableTerminalPanel(props: AvailableTerminalPanelProps): React.JSX.E
               p: 1.5,
               overflow: 'hidden',
               bgcolor: terminalTheme.background,
+              visibility: status && !status.compact ? 'hidden' : 'visible',
               WebkitAppRegion: 'no-drag',
               '& .phi-terminal-host, & .xterm': { width: '100%', height: '100%' },
               // xterm.css hard-codes `.xterm .xterm-viewport { background-color: #000; overflow-y: scroll; }`
               // with (0,2,0) specificity. Because TerminalPanel (and xterm.css) can be lazy-loaded after
               // Emotion's style tags, match `.xterm .xterm-viewport` here ((0,3,0)) so the strip below
-              // the last fitted row always uses the active terminal background instead of black.
+              // the last fitted row stays transparent and inherits the unified workbench slot surface.
               '& .xterm .xterm-viewport': {
                 overflowY: 'auto',
                 backgroundColor: terminalTheme.background

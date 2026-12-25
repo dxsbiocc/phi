@@ -477,10 +477,11 @@ test('terminal panel renders the thin reference-style shell without creating dur
     // The workbench slot owns the border; the panel must not draw a second one inside it.
     assert.doesNotMatch(markup, /border-radius:16px/)
     // Beat xterm.css's `.xterm .xterm-viewport { background-color: #000 }` (0,2,0) specificity
-    // even when TerminalPanel's lazy CSS chunk loads after Emotion's style tags.
+    // even when TerminalPanel's lazy CSS chunk loads after Emotion's style tags, keeping the
+    // viewport transparent so it shares the unified workbench slot surface.
     assert.match(
       markup,
-      /\.xterm \.xterm-viewport\{[^}]*background-color:#(?:fff|ffffff)(?:;|\})/iu
+      /\.xterm \.xterm-viewport\{[^}]*background-color:rgba\(0,\s*0,\s*0,\s*0\)(?:;|\})/iu
     )
     assert.match(
       markup,

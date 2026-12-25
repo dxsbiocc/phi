@@ -1,20 +1,7 @@
 import { Box, Stack, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
 import { GoCheck } from 'react-icons/go'
-
-const connectorCatalogCardSx = {
-  minWidth: 0,
-  minHeight: 108,
-  p: 1.75,
-  border: '1px solid',
-  borderColor: 'divider',
-  borderRadius: 2,
-  display: 'flex',
-  alignItems: 'flex-start',
-  gap: 1.5,
-  cursor: 'pointer',
-  '&:hover': { bgcolor: 'action.hover' }
-} as const
+import { catalogCardSurfaceSx } from '../../../components/catalog/catalogMotion'
 
 /** Shared catalog card shell for built-in and custom connectors. */
 export function ConnectorCatalogCardFrame({
@@ -52,14 +39,11 @@ export function ConnectorCatalogCardFrame({
         }
       }}
       onClick={onOpen}
+      data-phi-catalog-card="true"
       data-phi-connector-configured={configured}
-      sx={{
-        ...connectorCatalogCardSx,
-        cursor: interactive ? 'pointer' : 'default',
-        '&:hover': interactive ? { bgcolor: 'action.hover' } : undefined
-      }}
+      sx={catalogCardSurfaceSx(interactive)}
     >
-      {icon}
+      <Box data-phi-catalog-card-icon="true">{icon}</Box>
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Stack
           direction="row"

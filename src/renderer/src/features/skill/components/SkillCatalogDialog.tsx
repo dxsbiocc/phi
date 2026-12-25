@@ -29,7 +29,12 @@ import { CatalogAddButton } from '../../../components/catalog/CatalogAddButton'
 import { CatalogPagination } from '../../../components/catalog/CatalogPagination'
 import { useBusyKeys } from '../../../components/catalog/useBusyKeys'
 import { usePackageRemoval } from '../../../components/catalog/usePackageRemoval'
-import { catalogDialogPaperSx, getCatalogPage } from '../../../components/catalog/catalogPaging'
+import {
+  catalogDialogBackdropSlotProps,
+  catalogDialogMotionProps,
+  catalogDialogPaperSx,
+  getCatalogPage
+} from '../../../components/catalog/catalogPaging'
 import { loadContentCatalog } from '../../../lib/contentCatalog'
 import {
   CatalogResultsTable,
@@ -442,7 +447,9 @@ export function SkillCatalogDialog({
       keepMounted
       aria-label={skillCopy.catalogTitle}
       maxWidth={false}
+      {...catalogDialogMotionProps}
       slotProps={{
+        backdrop: catalogDialogBackdropSlotProps,
         paper: {
           sx: catalogDialogPaperSx
         },
@@ -531,6 +538,7 @@ export function SkillCatalogDialog({
             detailsLabel={skillCopy.versionAndSize}
             rows={rows}
             rowAttribute="data-phi-skill-catalog-card"
+            loading={loading || (isSkillsLoading && skills.length === 0)}
             onOpen={setDetailId}
           />
           {resultCount === 0 && !loading && !(isSkillsLoading && skills.length === 0) ? (

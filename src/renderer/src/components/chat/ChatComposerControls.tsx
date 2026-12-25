@@ -28,7 +28,6 @@ import { resolveThinkingSelection, thinkingLevelAccent } from './composerThinkin
 import { SCROLL_UNROLL_TIMEOUT, ScrollUnrollUpTransition } from '../ScrollUnrollTransition'
 import { ProviderModelIcon } from './ProviderModelIcon'
 import {
-  COMPOSER_ICON_SIZE,
   COMPOSER_POPUP_MAX_HEIGHT_PX,
   compactComposerIconButtonSx,
   composerPopupPaperSx
@@ -379,7 +378,6 @@ export function ModelSelectorControl({
             data-phi-model-unconfigured={noModelsConfigured ? 'true' : undefined}
             sx={{
               ...compactComposerIconButtonSx,
-              ...(showThinking ? { width: 'auto', px: 0.75, gap: 0.75 } : {}),
               color: noModelsConfigured ? 'error.main' : 'text.secondary',
               '&.Mui-focusVisible': {
                 outline: '2px solid',
@@ -393,18 +391,6 @@ export function ModelSelectorControl({
               disabled={disabled}
               tone={noModelsConfigured ? 'error' : 'default'}
             />
-            {showThinking ? (
-              <Box
-                component="span"
-                sx={{ display: 'inline-flex', color: thinkingColor ?? 'inherit' }}
-              >
-                {thinkingSelection?.level === 'max' ? (
-                  <HugeiconsIcon icon={SparklesIcon} size={COMPOSER_ICON_SIZE} />
-                ) : (
-                  <BoltIcon size={COMPOSER_ICON_SIZE} />
-                )}
-              </Box>
-            ) : null}
           </IconButton>
         ) : (
           <Button

@@ -3,6 +3,7 @@ import type { PhiWrapperCatalogDetail } from '../../../../../shared/phiWebsiteCa
 import { CatalogDetailFrame } from '../../../components/catalog/CatalogDetailFrame'
 import { PhiIcons } from '../../../icons'
 import { useUiLanguage } from '../../../lib/i18n'
+import { workspaceChromeDividerColor } from '../../../lib/workspaceAtmosphere'
 import {
   officialWrapperGroupTitle,
   type OfficialWrapperToolChoice
@@ -105,7 +106,10 @@ export function OfficialWrapperSuiteSplitView({
             {loading || choices.length === 0 ? null : renderSuiteAction(suite, choices)}
           </Box>
         </Box>
-        <Divider data-phi-wrapper-suite-divider="true" />
+        <Divider
+          data-phi-wrapper-suite-divider="true"
+          sx={(theme) => ({ borderColor: workspaceChromeDividerColor(theme) })}
+        />
         <Box
           sx={{
             flex: 1,
@@ -115,7 +119,7 @@ export function OfficialWrapperSuiteSplitView({
           }}
         >
           <Box
-            sx={{
+            sx={(theme) => ({
               width: { xs: '100%', md: 260 },
               flex: { xs: '0 0 auto', md: '0 0 260px' },
               maxHeight: { xs: '44%', md: 'none' },
@@ -128,8 +132,8 @@ export function OfficialWrapperSuiteSplitView({
               borderRightStyle: 'solid',
               borderBottomWidth: { xs: 1, md: 0 },
               borderBottomStyle: 'solid',
-              borderColor: 'divider'
-            }}
+              borderColor: workspaceChromeDividerColor(theme)
+            })}
           >
             <OfficialWrapperToolList
               suite={suite}

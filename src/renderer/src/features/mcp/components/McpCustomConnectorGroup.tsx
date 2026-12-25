@@ -1,6 +1,7 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { connectorCopy } from '../lib/connectorCopy'
-import { Box, Typography } from '@mui/material'
+import { Typography } from '@mui/material'
+import { CatalogCardGrid, CatalogRevealCardSlot } from '../../../components/catalog/CatalogCardGrid'
 import {
   filterCustomConnectorEntries,
   type CustomConnectorEntry,
@@ -14,6 +15,7 @@ import type {
 import { McpCustomConnectorCard, McpCustomConnectorEmptyState } from './McpCustomConnectorCard'
 
 export function McpCustomConnectorGroup({
+  active = true,
   entries,
   query,
   signIn = 'all',
@@ -23,6 +25,7 @@ export function McpCustomConnectorGroup({
   onOpen,
   onViewJob
 }: {
+  active?: boolean
   entries: readonly CustomConnectorEntry[]
   query: string
   signIn?: ConnectorSignInFilter
@@ -39,25 +42,22 @@ export function McpCustomConnectorGroup({
 
   return (
     <>
-      <Box
-        sx={{
-          display: 'grid',
-          gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' },
-          gap: 1.5
-        }}
-      >
+      <CatalogCardGrid active={active}>
         {filtered.map((entry) => (
-          <McpCustomConnectorCard
+          <CatalogRevealCardSlot
             key={`${entry.kind}:${entry.kind === 'server' ? entry.server.id : entry.job.id}`}
-            entry={entry}
-            busy={busy}
-            onOpen={() => {
-              if (entry.kind === 'server') onOpen(entry)
-            }}
-            onViewJob={onViewJob}
-          />
+          >
+            <McpCustomConnectorCard
+              entry={entry}
+              busy={busy}
+              onOpen={() => {
+                if (entry.kind === 'server') onOpen(entry)
+              }}
+              onViewJob={onViewJob}
+            />
+          </CatalogRevealCardSlot>
         ))}
-      </Box>
+      </CatalogCardGrid>
       {filtered.length === 0 ? (
         filteredEmpty ? (
           <Typography color="text.secondary" sx={{ mt: 2 }}>

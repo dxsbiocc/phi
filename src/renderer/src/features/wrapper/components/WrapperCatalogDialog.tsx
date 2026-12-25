@@ -3,7 +3,7 @@ import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { resourceUi, resourceCategoryLabel, resourceSourceLabel } from '../../../lib/resourceUi'
 import { localizeWrapperMessage, wrapperCopy } from '../lib/wrapperCopy'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Box, Button, CircularProgress, Dialog, Tooltip, Typography } from '@mui/material'
+import { Alert, Button, CircularProgress, Dialog, Tooltip, Typography } from '@mui/material'
 import type {
   InstalledPackageView,
   PackageRegistryView,
@@ -18,6 +18,8 @@ import { CatalogResultsTable } from '../../../components/catalog/CatalogResultsT
 import { CatalogPagination } from '../../../components/catalog/CatalogPagination'
 import {
   CATALOG_DEFAULT_PAGE_SIZE,
+  catalogDialogBackdropSlotProps,
+  catalogDialogMotionProps,
   catalogDialogPaperSx,
   getCatalogPage
 } from '../../../components/catalog/catalogPaging'
@@ -460,7 +462,9 @@ export function WrapperCatalogDialog({
       onClose={close}
       maxWidth={false}
       aria-label={wrapperCopy.catalog}
+      {...catalogDialogMotionProps}
       slotProps={{
+        backdrop: catalogDialogBackdropSlotProps,
         paper: {
           sx: catalogDialogPaperSx
         },
@@ -566,43 +570,33 @@ export function WrapperCatalogDialog({
               {sourceNotice}
             </Alert>
           ) : null}
-          {loading && choices.length === 0 ? (
-            <Box sx={{ display: 'grid', placeItems: 'center', py: 6 }}>
-              <CircularProgress size={22} />
-            </Box>
-          ) : (
-            <>
-              <CatalogResultsTable
-                label={wrapperCopy.catalogList}
-                nameLabel={resourceUi.tools}
-                detailsLabel={wrapperCopy.categoryVersion}
-                rowAttribute="data-phi-wrapper-catalog-choice"
-                onOpen={setDetailId}
-                rows={visibleChoices.map((choice) => {
-                  return {
-                    rowKey: choice.id,
-                    id: choice.id,
-                    icon: (
-                      <WrapperResourceIcon
-                        icon={wrapperChoiceIcon(choice)}
-                        tier={choice.category}
-                      />
-                    ),
-                    title: choice.title,
-                    summary: '',
-                    metadata: resourceSourceLabel(choice.metadata),
-                    details: `${resourceCategoryLabel(choice.category)}${choice.version ? ` · v${choice.version}` : ''}`,
-                    action: renderAction(choice)
-                  }
-                })}
-              />
-              {!loading && filtered.length === 0 ? (
-                <Typography color="text.secondary" sx={{ py: 4 }}>
-                  {query.trim() ? wrapperCopy.noMatches : wrapperCopy.emptyGroup}
-                </Typography>
-              ) : null}
-            </>
-          )}
+          <CatalogResultsTable
+            label={wrapperCopy.catalogList}
+            nameLabel={resourceUi.tools}
+            detailsLabel={wrapperCopy.categoryVersion}
+            rowAttribute="data-phi-wrapper-catalog-choice"
+            loading={loading && choices.length === 0}
+            onOpen={setDetailId}
+            rows={visibleChoices.map((choice) => {
+              return {
+                rowKey: choice.id,
+                id: choice.id,
+                icon: (
+                  <WrapperResourceIcon icon={wrapperChoiceIcon(choice)} tier={choice.category} />
+                ),
+                title: choice.title,
+                summary: '',
+                metadata: resourceSourceLabel(choice.metadata),
+                details: `${resourceCategoryLabel(choice.category)}${choice.version ? ` · v${choice.version}` : ''}`,
+                action: renderAction(choice)
+              }
+            })}
+          />
+          {!loading && filtered.length === 0 ? (
+            <Typography color="text.secondary" sx={{ py: 4 }}>
+              {query.trim() ? wrapperCopy.noMatches : wrapperCopy.emptyGroup}
+            </Typography>
+          ) : null}
         </CatalogBrowseLayout>
       )}
       <WrapperRemovalDialog

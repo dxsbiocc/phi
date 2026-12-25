@@ -2426,6 +2426,11 @@ test('chat view uses icon-only composer controls when file preview is open', () 
   assert.doesNotMatch(markup, /aria-label="选择思考等级：高"/)
   assert.match(markup, /data-phi-provider-icon="moonshot"/)
   assert.match(markup, /data-phi-provider-icon="moonshot"[\s\S]*<svg/)
+  const compactModelButton = markup.match(
+    /<button[^>]*data-phi-model-thinking="true"[^>]*>[\s\S]*?<\/button>/
+  )?.[0]
+  assert.ok(compactModelButton)
+  assert.equal((compactModelButton.match(/<svg\b/g) ?? []).length, 1)
   assert.match(markup, /data-phi-composer-action="send" data-phi-composer-size="32"/)
   assert.doesNotMatch(markup, />权限 自动</)
   assert.doesNotMatch(markup, />高</)

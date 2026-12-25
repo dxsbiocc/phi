@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Box, Button, CircularProgress, Typography } from '@mui/material'
+import { Button, CircularProgress, Typography } from '@mui/material'
 import type {
   PhiWrapperCatalogDetail,
   PhiWrapperCatalogGroup,
@@ -36,14 +36,6 @@ import { WrapperResourceIcon } from './WrapperResourceIcon'
 export { OfficialWrapperSuiteSplitView as OfficialWrapperSuiteView }
 
 const GROUP_PREFETCH_CONCURRENCY = 4
-
-function LoadingRows(): React.JSX.Element {
-  return (
-    <Box sx={{ display: 'grid', placeItems: 'center', py: 6 }}>
-      <CircularProgress size={22} />
-    </Box>
-  )
-}
 
 export function OfficialWrapperGroupsView({
   page,
@@ -130,66 +122,61 @@ export function OfficialWrapperGroupsView({
       }
     >
       {feedback}
-      {loading && !page ? (
-        <LoadingRows />
-      ) : (
-        <>
-          <CatalogResultsTable
-            label={wrapperCopy.wrapperGroupList}
-            nameLabel={wrapperCopy.wrapperGroups}
-            metadataLabel={wrapperCopy.category}
-            detailsLabel={wrapperCopy.tools}
-            rowAttribute="data-phi-wrapper-catalog-group"
-            onOpen={(suite) => {
-              const group = page?.items.find((item) => item.suite === suite)
-              if (group) onOpen(group)
-            }}
-            rows={(page?.items ?? []).map((group) => {
-              const resolved = officialWrapperGroupChoices(
-                group,
-                registryChoices,
-                suiteToolsBySuite?.[group.suite]
-              )
-              const action =
-                renderSuiteAction && !registryLoading && resolved.choices ? (
-                  renderSuiteAction(group.suite, resolved.choices)
-                ) : renderPendingGroupAction ? (
-                  renderPendingGroupAction(group)
-                ) : (
-                  <Button
-                    size="small"
-                    variant="contained"
-                    disabled
-                    aria-label={`${resourceUi.install} ${group.suite}`}
-                    data-phi-wrapper-suite-action="true"
-                  >
-                    {registryLoading ? <CircularProgress size={16} /> : resourceUi.install}
-                  </Button>
-                )
-              return {
-                rowKey: group.suite,
-                id: group.suite,
-                icon: (
-                  <WrapperResourceIcon
-                    icon={officialWrapperGroupIcon(resolved.choices)}
-                    tier={group.category || group.categoryLabel}
-                  />
-                ),
-                title: officialWrapperGroupTitle(group, resolved.choices),
-                summary: '',
-                metadata: group.categoryLabel,
-                details: officialWrapperGroupRowDetails(group),
-                action
-              }
-            })}
-          />
-          {!page?.items.length ? (
-            <Typography color="text.secondary" sx={{ py: 4 }}>
-              {wrapperCopy.noWrapperGroups}
-            </Typography>
-          ) : null}
-        </>
-      )}
+      <CatalogResultsTable
+        label={wrapperCopy.wrapperGroupList}
+        nameLabel={wrapperCopy.wrapperGroups}
+        metadataLabel={wrapperCopy.category}
+        detailsLabel={wrapperCopy.tools}
+        rowAttribute="data-phi-wrapper-catalog-group"
+        loading={loading && !page}
+        onOpen={(suite) => {
+          const group = page?.items.find((item) => item.suite === suite)
+          if (group) onOpen(group)
+        }}
+        rows={(page?.items ?? []).map((group) => {
+          const resolved = officialWrapperGroupChoices(
+            group,
+            registryChoices,
+            suiteToolsBySuite?.[group.suite]
+          )
+          const action =
+            renderSuiteAction && !registryLoading && resolved.choices ? (
+              renderSuiteAction(group.suite, resolved.choices)
+            ) : renderPendingGroupAction ? (
+              renderPendingGroupAction(group)
+            ) : (
+              <Button
+                size="small"
+                variant="contained"
+                disabled
+                aria-label={`${resourceUi.install} ${group.suite}`}
+                data-phi-wrapper-suite-action="true"
+              >
+                {registryLoading ? <CircularProgress size={16} /> : resourceUi.install}
+              </Button>
+            )
+          return {
+            rowKey: group.suite,
+            id: group.suite,
+            icon: (
+              <WrapperResourceIcon
+                icon={officialWrapperGroupIcon(resolved.choices)}
+                tier={group.category || group.categoryLabel}
+              />
+            ),
+            title: officialWrapperGroupTitle(group, resolved.choices),
+            summary: '',
+            metadata: group.categoryLabel,
+            details: officialWrapperGroupRowDetails(group),
+            action
+          }
+        })}
+      />
+      {!loading && !page?.items.length ? (
+        <Typography color="text.secondary" sx={{ py: 4 }}>
+          {wrapperCopy.noWrapperGroups}
+        </Typography>
+      ) : null}
     </CatalogBrowseLayout>
   )
 }

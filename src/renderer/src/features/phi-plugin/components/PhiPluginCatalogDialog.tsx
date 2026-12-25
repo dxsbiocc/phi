@@ -33,7 +33,18 @@ import {
   CatalogBrowseLayout,
   type CatalogBrowseGroup
 } from '../../../components/catalog/CatalogBrowseLayout'
-import { catalogDialogPaperSx } from '../../../components/catalog/catalogPaging'
+import {
+  catalogDialogBackdropSlotProps,
+  catalogDialogMotionProps,
+  catalogDialogPaperSx
+} from '../../../components/catalog/catalogPaging'
+import { CatalogCardGrid, CatalogRevealCardSlot } from '../../../components/catalog/CatalogCardGrid'
+import {
+  catalogCardActionButtonSx,
+  catalogCardSurfaceSx
+} from '../../../components/catalog/catalogMotion'
+import { CatalogCardGridSkeleton } from '../../../components/catalog/CatalogSkeleton'
+import { useDelayedLoading } from '../../../components/catalog/useDelayedLoading'
 import { ResourceIcon } from '../../../components/ResourceIcon'
 import {
   refreshBackgroundJobs,
@@ -139,6 +150,7 @@ function CatalogCard({
     <Box
       role="button"
       tabIndex={0}
+      data-phi-catalog-card="true"
       onClick={onOpen}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return
@@ -147,21 +159,10 @@ function CatalogCard({
           onOpen()
         }
       }}
-      sx={{
-        minWidth: 0,
-        minHeight: 108,
-        p: 1.75,
-        border: '1px solid',
-        borderColor: 'divider',
-        borderRadius: 2,
-        display: 'flex',
-        alignItems: 'flex-start',
-        gap: 1.5,
-        cursor: 'pointer',
-        '&:hover': { bgcolor: 'action.hover' }
-      }}
+      sx={catalogCardSurfaceSx(true)}
     >
       <Box
+        data-phi-catalog-card-icon="true"
         sx={{
           width: 42,
           height: 42,
@@ -213,6 +214,7 @@ function CatalogCard({
         <PluginAddedMark label={actionLabel} />
       ) : (
         <IconButton
+          disableRipple
           aria-label={actionLabel}
           title={actionLabel}
           size="small"
@@ -221,17 +223,7 @@ function CatalogCard({
             event.stopPropagation()
             onAction?.()
           }}
-          sx={{
-            width: 34,
-            height: 34,
-            p: 0,
-            display: 'grid',
-            placeItems: 'center',
-            flexShrink: 0,
-            border: '1px solid',
-            borderColor: 'divider',
-            borderRadius: 1.5
-          }}
+          sx={catalogCardActionButtonSx}
         >
           {action === 'update' ? (
             <GoSync size={18} aria-hidden="true" />
@@ -247,6 +239,7 @@ function CatalogCard({
 const EMPTY_INSTALLING_IDS: ReadonlySet<string> = new Set()
 
 export type PhiPluginCatalogContentProps = {
+  open?: boolean
   plugins: readonly PhiPluginDisplayItem[]
   entries: readonly PhiPluginCatalogEntry[]
   updates: readonly PackageUpdateView[]
@@ -278,6 +271,7 @@ export type PhiPluginCatalogContentProps = {
 }
 
 export function PhiPluginCatalogContent({
+  open = true,
   plugins,
   entries,
   updates,
@@ -349,13 +343,23 @@ export function PhiPluginCatalogContent({
     ]
   }, [catalog, plugins.length, uiLanguage])
   const normalizedQuery = query.trim().toLowerCase()
-  const visiblePlugins = plugins.filter((plugin) =>
-    [plugin.title, plugin.id, plugin.version, plugin.summary].some((value) =>
-      value.toLowerCase().includes(normalizedQuery)
-    )
+  const visiblePlugins = useMemo(
+    () =>
+      plugins.filter((plugin) =>
+        [plugin.title, plugin.id, plugin.version, plugin.summary].some((value) =>
+          value.toLowerCase().includes(normalizedQuery)
+        )
+      ),
+    [normalizedQuery, plugins]
   )
-  const visibleItems = filterPhiPluginCatalog(catalog, category, query)
+  const visibleItems = useMemo(
+    () => filterPhiPluginCatalog(catalog, category, query),
+    [catalog, category, query]
+  )
   const installedSelected = category === 'installed'
+  const showCardSkeleton = useDelayedLoading(
+    loading && (installedSelected ? visiblePlugins.length === 0 : visibleItems.length === 0)
+  )
   const selectedPlugin = selectedId
     ? (plugins.find((plugin) => plugin.id === selectedId) ?? null)
     : null
@@ -461,55 +465,55 @@ export function PhiPluginCatalogContent({
               {sourceNotice}
             </Alert>
           ) : null}
-          <Box
-            sx={{
-              display: 'grid',
-              gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' },
-              gap: 1.5
-            }}
-          >
-            {installedSelected
-              ? visiblePlugins.map((plugin) => (
-                  <CatalogCard
-                    key={plugin.id}
-                    icon={plugin.icon}
-                    title={plugin.title}
-                    summary={plugin.summary}
-                    version={plugin.version}
-                    trust={plugin.trust}
-                    source={phiPluginDistributionLabel(plugin.distribution)}
-                    action="installed"
-                    busy={isInstalling(plugin.id)}
-                    busyLabel={busyLabelFor(plugin.id)}
-                    disabled
-                    onOpen={() => openDetail(plugin.id)}
-                  />
-                ))
-              : visibleItems.map((item) => {
-                  const entry = item.entry
-                  const action = entry
-                    ? phiPluginCatalogAction(entry, installedIds, updates)
-                    : 'installed'
-                  const itemBusy = isInstalling(item.id)
-                  return (
-                    <CatalogCard
-                      key={item.id}
-                      icon={item.icon}
-                      title={item.title}
-                      summary={item.summary}
-                      version={item.version}
-                      trust={item.trust}
-                      source={item.source}
-                      action={action}
-                      busy={itemBusy}
-                      busyLabel={busyLabelFor(item.id)}
-                      disabled={itemBusy}
-                      onOpen={() => openDetail(item.id)}
-                      onAction={entry ? () => onInstall(entry, action === 'update') : undefined}
-                    />
-                  )
-                })}
-          </Box>
+          {showCardSkeleton ? (
+            <CatalogCardGridSkeleton />
+          ) : (
+            <CatalogCardGrid active={open}>
+              {installedSelected
+                ? visiblePlugins.map((plugin) => (
+                    <CatalogRevealCardSlot key={plugin.id}>
+                      <CatalogCard
+                        icon={plugin.icon}
+                        title={plugin.title}
+                        summary={plugin.summary}
+                        version={plugin.version}
+                        trust={plugin.trust}
+                        source={phiPluginDistributionLabel(plugin.distribution)}
+                        action="installed"
+                        busy={isInstalling(plugin.id)}
+                        busyLabel={busyLabelFor(plugin.id)}
+                        disabled
+                        onOpen={() => openDetail(plugin.id)}
+                      />
+                    </CatalogRevealCardSlot>
+                  ))
+                : visibleItems.map((item) => {
+                    const entry = item.entry
+                    const action = entry
+                      ? phiPluginCatalogAction(entry, installedIds, updates)
+                      : 'installed'
+                    const itemBusy = isInstalling(item.id)
+                    return (
+                      <CatalogRevealCardSlot key={item.id}>
+                        <CatalogCard
+                          icon={item.icon}
+                          title={item.title}
+                          summary={item.summary}
+                          version={item.version}
+                          trust={item.trust}
+                          source={item.source}
+                          action={action}
+                          busy={itemBusy}
+                          busyLabel={busyLabelFor(item.id)}
+                          disabled={itemBusy}
+                          onOpen={() => openDetail(item.id)}
+                          onAction={entry ? () => onInstall(entry, action === 'update') : undefined}
+                        />
+                      </CatalogRevealCardSlot>
+                    )
+                  })}
+            </CatalogCardGrid>
+          )}
           {!loading &&
           ((installedSelected && visiblePlugins.length === 0) ||
             (!installedSelected && visibleItems.length === 0)) ? (
@@ -803,13 +807,16 @@ export function PhiPluginCatalogDialog({
       onClose={close}
       keepMounted
       maxWidth={false}
+      {...catalogDialogMotionProps}
       slotProps={{
+        backdrop: catalogDialogBackdropSlotProps,
         paper: {
-          sx: { ...catalogDialogPaperSx, WebkitAppRegion: 'no-drag' }
+          sx: catalogDialogPaperSx
         }
       }}
     >
       <PhiPluginCatalogContent
+        open={open}
         plugins={plugins}
         entries={entries}
         updates={updates}
