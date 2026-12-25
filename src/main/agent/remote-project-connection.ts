@@ -28,9 +28,36 @@ function connectionState(
   }
 }
 
+function isPlainReachable(state: RemoteProjectConnectionState | undefined): boolean {
+  return (
+    state?.phase === 'reachable' &&
+    state.message === undefined &&
+    state.suggestion === undefined &&
+    state.startupProgress === undefined
+  )
+}
+
 /** Only a confirmed dead transport (or a rejected SSH identity) may drop the shared hosts. */
 function releasesHosts(error: unknown): boolean {
   return error instanceof RemoteSshConnectionError || errorCodeOf(error) === 'TRANSPORT_LOST'
+}
+
+export function isNotControllerError(error: unknown): boolean {
+  let current: unknown = error
+  for (let depth = 0; depth < 5 && current !== null && current !== undefined; depth += 1) {
+    if (
+      typeof current === 'object' &&
+      (current as { code?: unknown }).code === 'NOT_CONTROLLER'
+    ) {
+      return true
+    }
+    if (current instanceof Error && /\[PHI_KERNEL:NOT_CONTROLLER\]/.test(current.message)) {
+      return true
+    }
+    current =
+      typeof current === 'object' ? (current as { cause?: unknown }).cause : undefined
+  }
+  return false
 }
 
 /** Only transport/root failures change the shared connection state; a missing file does not. */
@@ -51,12 +78,7 @@ export function classifyRemoteProjectConnectionError(
             : 'offline'
     return connectionState(phase, diagnosis.message, diagnosis.suggestion)
   }
-  if (
-    (typeof error === 'object' &&
-      error !== null &&
-      (error as { code?: unknown }).code === 'NOT_CONTROLLER') ||
-    (error instanceof Error && /\[PHI_KERNEL:NOT_CONTROLLER\]/.test(error.message))
-  ) {
+  if (isNotControllerError(error)) {
     return connectionState(
       'offline',
       '远程内核已被另一个连接接管',
@@ -86,6 +108,12 @@ export interface RemoteProjectConnectionDependencies {
   setState?: (id: string, state: RemoteProjectConnectionState) => void
   resolvePath?: typeof resolveRemoteWorkspacePath
   releaseProjectHosts?: (projectId: string) => void
+  /**
+   * Called on an explicit user-initiated Reconnect after SSH reachability succeeds.
+   * Evicts any superseded kernel execution host and invalidates interrupted cached
+   * sessions sharing that SSH host so the next prompt cleanly reclaims control.
+   */
+  reclaimRemoteHost?: (hostProfileId: string) => Promise<void> | void
 }
 
 export interface RemoteProjectConnectionCheckOptions {
@@ -94,8 +122,63 @@ export interface RemoteProjectConnectionCheckOptions {
 
 export class RemoteProjectConnectionTracker {
   private readonly revisions = new Map<string, number>()
+  /**
+   * Projects whose shared remote kernel controller was superseded (`NOT_CONTROLLER`).
+   * Background workspace SSH checks/observations must not erase this state — only an
+   * explicit user-initiated Reconnect or a fresh kernel controller connection clears it.
+   */
+  private readonly supersededProjects = new Map<
+    string,
+    { readonly hostProfileId: string; readonly state: RemoteProjectConnectionState }
+  >()
 
   constructor(private readonly dependencies: RemoteProjectConnectionDependencies = {}) {}
+
+  private projectFor(projectId: string): Project | undefined {
+    return (this.dependencies.getProject ?? getProject)(projectId)
+  }
+
+  private markSuperseded(projectId: string, state: RemoteProjectConnectionState): void {
+    const project = this.projectFor(projectId)
+    if (project?.location.kind !== 'ssh') return
+    this.supersededProjects.set(projectId, {
+      hostProfileId: project.location.hostProfileId,
+      state
+    })
+  }
+
+  private snapshotSupersededHost(
+    hostProfileId: string
+  ): Map<string, { readonly hostProfileId: string; readonly state: RemoteProjectConnectionState }> {
+    const snapshot = new Map<
+      string,
+      { readonly hostProfileId: string; readonly state: RemoteProjectConnectionState }
+    >()
+    for (const [projectId, entry] of this.supersededProjects.entries()) {
+      if (entry.hostProfileId === hostProfileId) snapshot.set(projectId, entry)
+    }
+    return snapshot
+  }
+
+  private clearSupersededHost(
+    hostProfileId: string,
+    ready: RemoteProjectConnectionState,
+    primaryProjectId?: string,
+    expectedEntries?: ReadonlyMap<
+      string,
+      { readonly hostProfileId: string; readonly state: RemoteProjectConnectionState }
+    >
+  ): void {
+    for (const [projectId, entry] of [...this.supersededProjects.entries()]) {
+      if (entry.hostProfileId !== hostProfileId) continue
+      // If a newer NOT_CONTROLLER arrived while an async Reconnect was in flight, never clobber it.
+      if (expectedEntries && expectedEntries.get(projectId) !== entry) continue
+      this.supersededProjects.delete(projectId)
+      if (projectId === primaryProjectId) continue
+      const revision = this.nextRevision(projectId)
+      this.set(projectId, ready, revision)
+    }
+  }
 
   private releaseHosts(projectId: string): void {
     const release =
@@ -118,8 +201,16 @@ export class RemoteProjectConnectionTracker {
     return (this.dependencies.getProject ?? getProject)(projectId)?.location.kind === 'ssh'
   }
 
-  private set(projectId: string, state: RemoteProjectConnectionState, revision: number): void {
-    if (!this.validProject(projectId) || this.revisions.get(projectId) !== revision) return
+  private set(
+    projectId: string,
+    state: RemoteProjectConnectionState,
+    revision: number,
+    knownProject?: Project
+  ): void {
+    const valid = knownProject
+      ? knownProject.location.kind === 'ssh'
+      : this.validProject(projectId)
+    if (!valid || this.revisions.get(projectId) !== revision) return
     const setState = this.dependencies.setState ?? setRemoteProjectConnectionState
     setState(projectId, state)
   }
@@ -128,10 +219,15 @@ export class RemoteProjectConnectionTracker {
    * A newer operation outdates an older result, except that nothing else will end "connecting":
    * an operation that fails with its own error, such as a missing file, reports no state at all.
    */
-  private settle(projectId: string, state: RemoteProjectConnectionState, revision: number): void {
-    const project = (this.dependencies.getProject ?? getProject)(projectId)
+  private settle(
+    projectId: string,
+    state: RemoteProjectConnectionState,
+    revision: number,
+    knownProject?: Project
+  ): void {
+    const project = knownProject ?? this.projectFor(projectId)
     const connecting = this.currentPhase(projectId, project) === 'connecting'
-    this.set(projectId, state, connecting ? this.revisions.get(projectId)! : revision)
+    this.set(projectId, state, connecting ? this.revisions.get(projectId)! : revision, project)
   }
 
   private ownedRemoteProject(sessionId: string, projectId: string): Project {
@@ -155,10 +251,18 @@ export class RemoteProjectConnectionTracker {
     options: RemoteProjectConnectionCheckOptions = {}
   ): Promise<RemoteProjectConnectionState> {
     const project = this.ownedRemoteProject(sessionId, projectId)
+    const superseded = this.supersededProjects.get(projectId)
+    if (!options.userInitiated && superseded) {
+      return superseded.state
+    }
     const revision = this.nextRevision(projectId)
+    const supersededSnapshot =
+      options.userInitiated && project.location.kind === 'ssh'
+        ? this.snapshotSupersededHost(project.location.hostProfileId)
+        : undefined
     // A connection already known to work is verified quietly; a failure below still reports.
     if (this.currentPhase(projectId, project) !== 'reachable') {
-      this.set(projectId, connectionState('connecting', '正在连接服务器'), revision)
+      this.set(projectId, connectionState('connecting', '正在连接服务器'), revision, project)
     }
     try {
       await (this.dependencies.resolvePath ?? resolveRemoteWorkspacePath)(
@@ -170,8 +274,24 @@ export class RemoteProjectConnectionTracker {
         },
         options.userInitiated ? { userInitiated: true } : {}
       )
+      if (options.userInitiated && project.location.kind === 'ssh') {
+        await this.dependencies.reclaimRemoteHost?.(project.location.hostProfileId)
+      }
       const ready = connectionState('reachable')
-      this.settle(projectId, ready, revision)
+      if (options.userInitiated && project.location.kind === 'ssh') {
+        this.clearSupersededHost(
+          project.location.hostProfileId,
+          ready,
+          projectId,
+          supersededSnapshot
+        )
+      }
+      // If a brand-new NOT_CONTROLLER arrived while Reconnect was awaiting, keep it intact.
+      const currentSuperseded = this.supersededProjects.get(projectId)
+      if (currentSuperseded) {
+        return currentSuperseded.state
+      }
+      this.settle(projectId, ready, revision, project)
       return ready
     } catch (error) {
       if (releasesHosts(error)) this.releaseHosts(projectId)
@@ -186,13 +306,16 @@ export class RemoteProjectConnectionTracker {
                 .slice(0, 200)
             : '请重试；若仍失败，请查看 Phi 日志。'
         )
+      if (isNotControllerError(error)) this.markSuperseded(projectId, failed)
       this.set(projectId, failed, revision)
       return failed
     }
   }
 
   async observe<T>(projectId: string, operation: () => Promise<T>): Promise<T> {
-    const revision = this.validProject(projectId) ? this.nextRevision(projectId) : 0
+    const project = this.projectFor(projectId)
+    const isSsh = project?.location.kind === 'ssh'
+    const revision = isSsh ? this.nextRevision(projectId) : 0
     try {
       const result = await operation()
       if (
@@ -211,17 +334,24 @@ export class RemoteProjectConnectionTracker {
               'SSH 回执中断，操作结果未知',
               '先到服务器核对结果；不要自动重发写入或提交命令。'
             ),
-            revision
+            revision,
+            project
           )
         }
-      } else {
-        this.settle(projectId, connectionState('reachable'), revision)
+      } else if (isSsh && !this.supersededProjects.has(projectId)) {
+        // Fast path: when already plain reachable (and no custom setState observer is injected),
+        // skip redundant state-write + IPC broadcast churn on every remote file/stat operation.
+        const current = getRemoteProjectConnectionState(projectId)
+        if (this.dependencies.setState || !isPlainReachable(current)) {
+          this.settle(projectId, connectionState('reachable'), revision, project)
+        }
       }
       return result
     } catch (error) {
       const failed = classifyRemoteProjectConnectionError(error)
       if (failed) {
         if (releasesHosts(error)) this.releaseHosts(projectId)
+        if (isNotControllerError(error)) this.markSuperseded(projectId, failed)
         this.set(projectId, failed, revision)
       }
       throw error
@@ -247,11 +377,17 @@ export class RemoteProjectConnectionTracker {
     const revision = this.nextRevision(projectId)
     this.releaseHosts(projectId)
     const classified = error ? classifyRemoteProjectConnectionError(error) : null
-    this.set(
-      projectId,
+    const nextState =
       classified ??
-        connectionState('offline', 'SSH 连接已断开', '恢复网络后下次操作将自动重新连接。'),
-      revision
-    )
+      connectionState('offline', 'SSH 连接已断开', '恢复网络后下次操作将自动重新连接。')
+    if (error && isNotControllerError(error)) {
+      this.markSuperseded(projectId, nextState)
+    }
+    this.set(projectId, nextState, revision)
+  }
+
+  noteHostConnected(hostProfileId: string): void {
+    if (!hostProfileId) return
+    this.clearSupersededHost(hostProfileId, connectionState('reachable'))
   }
 }

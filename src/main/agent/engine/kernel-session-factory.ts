@@ -917,6 +917,24 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     this.options.onHostDisconnected?.({ hostKey, projectIds, error })
   }
 
+  notifyHostConnected(hostKey: string): void {
+    this.options.onHostConnected?.({ hostKey })
+  }
+
+  /**
+   * Evicts a superseded execution host so an explicit user-initiated Reconnect can
+   * establish a fresh controller connection without requiring an app restart.
+   */
+  async reclaimSupersededHost(hostKey: string): Promise<boolean> {
+    const host = this.hosts.get(hostKey)
+    if (!host?.isSuperseded) return false
+    this.idleHostCloser.cancel(hostKey)
+    this.hosts.delete(hostKey)
+    clearHostEarlyEvents(this.earlyEvents, hostKey)
+    await host.close().catch(() => undefined)
+    return true
+  }
+
   resetHostStreamingAccumulators(hostKey: string): void {
     for (const binding of this.bindingsByLogical.values()) {
       if (binding.hostKey === hostKey) binding.streamingAccumulator?.reset()

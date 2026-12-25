@@ -522,6 +522,7 @@ export class KernelExecutionHost {
     this.committedKernelInstanceId = connection.greeting.kernelInstanceId
     this.currentActiveKernelInstanceId = connection.greeting.kernelInstanceId
     reportConnection({ layer: 'kernel', change: 'opened', target: this.key })
+    this.factory.notifyHostConnected?.(this.key)
     commitReopened?.()
     return connection
   }

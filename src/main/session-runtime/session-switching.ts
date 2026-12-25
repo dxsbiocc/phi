@@ -4,7 +4,7 @@ import {
   isStaleSessionError,
   type SessionLifecycleRecord
 } from '../agent/session/session-lifecycle'
-import { createPhiSession } from '../agent/session/session-store'
+import { createPhiSession, findPhiSessionById } from '../agent/session/session-store'
 import { phiOnlySessionPath } from '../agent/session/sessions'
 import type { BrowserWorkspaceRegistry } from '../browser/browser-workspace-registry'
 import { messageContentTitleText } from '../../shared/sessionTitle'
@@ -33,12 +33,14 @@ export interface SessionSwitchingStores {
   getProject: typeof getProject
   getProjectByCwd: typeof getProjectByCwd
   createPhiSession: typeof createPhiSession
+  findPhiSessionById?: typeof findPhiSessionById
 }
 
 const defaultStores: SessionSwitchingStores = {
   getProject,
   getProjectByCwd,
-  createPhiSession
+  createPhiSession,
+  findPhiSessionById
 }
 
 export interface SessionSwitchingDeps<TSessionResult, TPromptRun extends SwitchingPromptRun> {
@@ -132,6 +134,11 @@ export interface SessionSwitching<TSessionResult> {
   }
   getCurrentResolvedSession: () => Promise<TSessionResult | null>
   invalidateAgentSession: (options?: { readonly preferRemoteInPlace?: boolean }) => Promise<void>
+  /** Immediately retires cached sessions bound to a superseded SSH host so Reconnect starts fresh. */
+  invalidateRemoteHostSessions: (
+    hostProfileId: string,
+    options?: { readonly onlyMatching?: (result: TSessionResult) => boolean }
+  ) => Promise<void>
   /** Applies a deferred invalidation, or returns undefined when there is nothing to replay. */
   flushPendingInvalidation: (sessionKey?: string) => Promise<void> | void
   clearPendingInvalidation: (phiSessionId: string | undefined) => void
@@ -550,6 +557,51 @@ export function createSessionSwitching<TSessionResult, TPromptRun extends Switch
     await Promise.all(operations)
   }
 
+  const invalidateRemoteHostSessions = async (
+    hostProfileId: string,
+    options?: { readonly onlyMatching?: (result: TSessionResult) => boolean }
+  ): Promise<void> => {
+    if (!hostProfileId) return
+    const onlyMatching = options?.onlyMatching
+    const targets = candidateInvalidationKeys().filter((sessionKey) => {
+      const { phiSessionId } = resolveSessionIdentity(sessionKey)
+      if (!phiSessionId) return false
+      const manifest = (stores.findPhiSessionById ?? findPhiSessionById)(phiSessionId)
+      const manifestHostId =
+        manifest?.projectLocation?.kind === 'ssh'
+          ? manifest.projectLocation.hostProfileId
+          : manifest?.projectId
+            ? (() => {
+                const project = stores.getProject(manifest.projectId)
+                return project?.location.kind === 'ssh'
+                  ? project.location.hostProfileId
+                  : undefined
+              })()
+            : undefined
+      return manifestHostId === hostProfileId
+    })
+    if (targets.length === 0) return
+    const epoch = ++invalidationEpoch
+    const operations = targets.map((sessionKey) => {
+      const { phiSessionId, invalidationKey, canonicalKey } = resolveSessionIdentity(sessionKey)
+      return enqueueSessionOp(
+        opLookupKeys(phiSessionId, invalidationKey, canonicalKey),
+        'invalidate',
+        async (previous) => {
+          if (previous) await previous.promise.catch(() => undefined)
+          const lifecycle = deps.state.lifecycles.forKey(sessionKey)
+          if (!lifecycle.currentRecord && !pendingInvalidations.has(invalidationKey)) return
+          if (onlyMatching) {
+            const resolved = lifecycle.currentResolvedResult()
+            if (!resolved || !onlyMatching(resolved)) return
+          }
+          await applyInvalidation(sessionKey, { abort: false, deferEpoch: epoch })
+        }
+      ).promise
+    })
+    await Promise.all(operations)
+  }
+
   const flushPendingInvalidation = (
     sessionKey = deps.state.sessionState.sessionKey
   ): Promise<void> | void => {
@@ -638,6 +690,7 @@ export function createSessionSwitching<TSessionResult, TPromptRun extends Switch
     ...sessionCreation,
     getCurrentResolvedSession,
     invalidateAgentSession,
+    invalidateRemoteHostSessions,
     flushPendingInvalidation,
     clearPendingInvalidation,
     clearPendingInvalidations,

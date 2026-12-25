@@ -10,10 +10,11 @@ import {
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { basename, join, posix, resolve } from 'node:path'
-import type {
-  ProjectLocation,
-  RemoteProjectConnectionState,
-  RemoteProjectReachability
+import {
+  isSameRemoteConnectionPresentation,
+  type ProjectLocation,
+  type RemoteProjectConnectionState,
+  type RemoteProjectReachability
 } from '../../shared/projectLocation'
 import type { RemoteHpcSettings } from '../../shared/wrapperRemoteTypes'
 import type { WrapperInputPathMapping } from '../../shared/wrapperTypes'
@@ -609,7 +610,9 @@ export function setRemoteProjectConnectionState(
 ): void {
   const project = getProject(id)
   if (!project || project.location.kind !== 'ssh') throw new Error('远程项目不存在')
+  const previous = remoteConnectionByProjectId.get(id)
   remoteConnectionByProjectId.set(id, state)
+  if (isSameRemoteConnectionPresentation(previous, state)) return
   for (const listener of remoteConnectionListeners) {
     try {
       listener(id, state)

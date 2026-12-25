@@ -231,6 +231,11 @@ export function ownsRemoteRuntimeSession(sessionId: string): boolean {
   return engine?.owns(sessionId) ?? false
 }
 
+export async function reclaimSupersededRemoteKernelHost(hostProfileId: string): Promise<boolean> {
+  if (!kernelFactory || !hostProfileId) return false
+  return kernelFactory.reclaimSupersededHost(`ssh:${hostProfileId}`)
+}
+
 export async function takeoverOlderKernelBuild(
   request: OlderKernelTakeoverRequest
 ): Promise<OlderKernelTakeoverResult> {

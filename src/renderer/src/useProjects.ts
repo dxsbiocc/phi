@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
-import type { RemoteProjectConnectionChange } from '../../shared/projectLocation'
+import {
+  isSameRemoteConnectionPresentation,
+  type RemoteProjectConnectionChange
+} from '../../shared/projectLocation'
 import type { PermissionMode, Project, ProjectRemoteConnection, ThinkingLevel } from './types'
 import { appCopy } from './lib/appCopy'
 
@@ -7,15 +10,23 @@ export function applyRemoteProjectConnectionChange(
   projects: Project[],
   change: RemoteProjectConnectionChange
 ): Project[] {
-  return projects.map((project) =>
-    project.id === change.projectId && project.location.kind === 'ssh'
-      ? {
-          ...project,
-          remoteConnection: change.state,
-          remoteReachability: change.state.phase
-        }
-      : project
-  )
+  let changed = false
+  const next = projects.map((project) => {
+    if (project.id !== change.projectId || project.location.kind !== 'ssh') return project
+    if (
+      project.remoteReachability === change.state.phase &&
+      isSameRemoteConnectionPresentation(project.remoteConnection, change.state)
+    ) {
+      return project
+    }
+    changed = true
+    return {
+      ...project,
+      remoteConnection: change.state,
+      remoteReachability: change.state.phase
+    }
+  })
+  return changed ? next : projects
 }
 
 export type ProjectsState = {

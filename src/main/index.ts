@@ -180,7 +180,10 @@ import {
   type RemoteRuntimeTarget
 } from './agent/remote-runtime/workspace'
 import { createCursorH2Bridge } from './agent/cursor-h2-bridge'
-import { RemoteProjectConnectionTracker } from './agent/remote-project-connection'
+import {
+  isNotControllerError,
+  RemoteProjectConnectionTracker
+} from './agent/remote-project-connection'
 import { RemoteProjectUploadService } from './agent/remote-project-upload'
 import { remoteTransferHostKey } from './agent/transfer'
 import { loadRemoteProjectInstructions } from './agent/remote-project-instructions'
@@ -333,7 +336,11 @@ import { createRemoteNotebookRuntime } from './agent/notebook/remote-notebook-ru
 import { AnalysisNotebookOperations } from './agent/notebook/analysis-notebook-operations'
 import { AnalysisNotebookCodeGenerator } from './agent/notebook/analysis-notebook-code-generator'
 import { NotebookToolHostRouter } from './agent/notebook/notebook-tool-host-router'
-import { getPhiEngine, ownsRemoteRuntimeSession } from './agent/engine/in-process-engine'
+import {
+  getPhiEngine,
+  ownsRemoteRuntimeSession,
+  reclaimSupersededRemoteKernelHost
+} from './agent/engine/in-process-engine'
 import {
   installAppRemoteSessionRouting,
   createAppRemoteSessionManager
@@ -1095,6 +1102,7 @@ const {
   createRemoteManagedSession,
   getCurrentResolvedSession,
   invalidateAgentSession,
+  invalidateRemoteHostSessions,
   flushPendingInvalidation,
   clearPendingInvalidation,
   clearPendingInvalidations,
@@ -1162,6 +1170,17 @@ installAppRemoteSessionRouting({
   onPlanRunFinished: handleKernelPlanRunFinished,
   onHostDisconnected: ({ projectIds, error }) =>
     projectIds.forEach((id) => remoteConnectionTracker.noteHostDisconnected(id, error)),
+  onHostConnected: ({ hostKey }) => {
+    if (!hostKey.startsWith('ssh:')) return
+    const hostProfileId = hostKey.slice(4)
+    remoteConnectionTracker.noteHostConnected(hostProfileId)
+    void invalidateRemoteHostSessions(hostProfileId, {
+      onlyMatching: (result) =>
+        isNotControllerError(
+          getPhiEngine().sessions.interruption?.(result.session.runtimeSessionId)
+        )
+    }).catch(() => undefined)
+  },
   onResearchPlanUpdate: handleResearchPlanUpdate,
   loadDesktopTools: loadAppRemoteDesktopTools,
   onRemoteSkillSyncNotice: (sessionId, notice) =>
@@ -1661,7 +1680,12 @@ getPhiEngine().host.register('mcp.featuredApiKey', (params) => {
   if (!isFeaturedMcpApiKeyInstalled(id)) return undefined
   return readFeaturedMcpApiKey(id)
 })
-const remoteConnectionTracker = new RemoteProjectConnectionTracker()
+const remoteConnectionTracker = new RemoteProjectConnectionTracker({
+  reclaimRemoteHost: async (hostProfileId) => {
+    await reclaimSupersededRemoteKernelHost(hostProfileId)
+    await invalidateRemoteHostSessions(hostProfileId)
+  }
+})
 const { scheduleRemoteProjectCheck } = createRemoteProjectRequests({ remoteConnectionTracker })
 const remoteProjectUploads = new RemoteProjectUploadService({
   connectProject: async (projectId) => {
