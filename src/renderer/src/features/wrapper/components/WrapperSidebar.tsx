@@ -498,6 +498,12 @@ export function WrapperSidebar({
 
   useAppSnackbarMessage(!onNotify ? removal.error : null, 'error', removal.clearError)
 
+  const summaryText = wrapperCopy.sidebarSummary(
+    chosenPackages.length,
+    chosenPackages.filter((group) => group.enabled).length
+  )
+  const showUpdatesCard = effectiveUpdateCount > 0 || showUpdatesOnly
+
   return (
     <CatalogSidebar
       title={resourceUi.wrappers}
@@ -506,19 +512,16 @@ export function WrapperSidebar({
       query={query}
       onQueryChange={setQuery}
       searchPlaceholder={wrapperCopy.searchWrappers}
-      summary={wrapperCopy.sidebarSummary(
-        chosenPackages.length,
-        chosenPackages.filter((group) => group.enabled).length
-      )}
+      summary={showUpdatesCard ? null : summaryText}
       action={<DiscoverButton expanded={catalogOpen} onClick={openCatalog} />}
     >
-      {effectiveUpdateCount > 0 || showUpdatesOnly ? (
+      {showUpdatesCard ? (
         <Box
           data-phi-wrapper-updates-banner="true"
           sx={{
             mt: 1,
             px: 1.25,
-            py: 1,
+            py: 0.875,
             borderRadius: 1.5,
             border: 1,
             borderColor: 'divider',
@@ -530,17 +533,45 @@ export function WrapperSidebar({
             WebkitAppRegion: 'no-drag'
           }}
         >
-          <Typography variant="caption" sx={{ display: 'block', fontWeight: 600, mb: 0.75 }}>
-            {effectiveUpdateCount > 0
-              ? wrapperCopy.updatesAvailableBanner(effectiveUpdateCount)
-              : wrapperCopy.noUpdatesPending}
-          </Typography>
-          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+          <Stack
+            direction="row"
+            spacing={0.5}
+            sx={{ alignItems: 'center', mb: 0.75, minWidth: 0, flexWrap: 'nowrap' }}
+          >
+            <Typography variant="caption" color="text.secondary" noWrap>
+              {summaryText}
+            </Typography>
+            <Typography variant="caption" color="text.disabled" aria-hidden="true">
+              ·
+            </Typography>
+            <Typography
+              variant="caption"
+              noWrap
+              sx={{
+                fontWeight: 600,
+                color: effectiveUpdateCount > 0 ? 'primary.main' : 'text.secondary'
+              }}
+            >
+              {effectiveUpdateCount > 0
+                ? wrapperCopy.updatesAvailableBanner(effectiveUpdateCount)
+                : wrapperCopy.noUpdatesPending}
+            </Typography>
+          </Stack>
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', width: '100%' }}>
             <Button
               size="small"
               variant={showUpdatesOnly ? 'contained' : 'outlined'}
               onClick={() => setShowUpdatesOnly(!showUpdatesOnly)}
-              sx={{ fontSize: '0.72rem', py: 0.25, px: 1, minHeight: 24, textTransform: 'none' }}
+              sx={{
+                flex: 1,
+                minWidth: 0,
+                fontSize: '0.72rem',
+                py: 0.25,
+                px: 1,
+                minHeight: 26,
+                textTransform: 'none',
+                whiteSpace: 'nowrap'
+              }}
             >
               {showUpdatesOnly ? wrapperCopy.showAllWrappers : wrapperCopy.updatesOnlyFilter}
             </Button>
@@ -559,7 +590,16 @@ export function WrapperSidebar({
                     <CircularProgress size={11} color="inherit" />
                   ) : undefined
                 }
-                sx={{ fontSize: '0.72rem', py: 0.25, px: 1, minHeight: 24, textTransform: 'none' }}
+                sx={{
+                  flex: 1,
+                  minWidth: 0,
+                  fontSize: '0.72rem',
+                  py: 0.25,
+                  px: 1,
+                  minHeight: 26,
+                  textTransform: 'none',
+                  whiteSpace: 'nowrap'
+                }}
               >
                 {wrapperUpdates.updatingAll
                   ? wrapperCopy.updatingAllWrappers

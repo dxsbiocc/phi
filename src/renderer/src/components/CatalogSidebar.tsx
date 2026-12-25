@@ -96,14 +96,16 @@ export function CatalogSidebar({
             '& .MuiInputBase-input': { py: 0.75 }
           }}
         />
-        <Typography
-          variant="caption"
-          color="text.secondary"
-          noWrap
-          sx={{ display: 'block', mt: 1, height: 20, lineHeight: '20px' }}
-        >
-          {summary}
-        </Typography>
+        {summary ? (
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            noWrap
+            sx={{ display: 'block', mt: 1, height: 20, lineHeight: '20px' }}
+          >
+            {summary}
+          </Typography>
+        ) : null}
       </Box>
       {notice ? (
         <Typography

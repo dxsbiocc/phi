@@ -181,6 +181,11 @@ export function installStagedWrapperPackages(
       delete packages[id]
       registry = { version: TREE_REGISTRY_VERSION, packages }
     }
+    const preparedStages: Array<{
+      staged: StagedPackage
+      manifest: WrapperPackageManifest
+      paths: string[]
+    }> = []
     for (const staged of stages) {
       if (staged.entry.type !== 'wrapper') {
         throw new Error(
@@ -191,10 +196,26 @@ export function installStagedWrapperPackages(
       if (manifest.type !== 'wrapper') {
         throw new Error(`expected a wrapper package manifest, received ${manifest.type}`)
       }
-      const paths = listPackageTreeFiles(staged.dir)
-      assertNoOwnershipConflicts(registry, staged.entry.id, paths, candidate)
+      preparedStages.push({
+        staged,
+        manifest,
+        paths: listPackageTreeFiles(staged.dir)
+      })
+    }
+    // Release files owned by previous versions of packages being upgraded in this batch
+    // before checking conflicts, so atomic ownership transfers (e.g. a file moving from a
+    // workflow package into a newly split shared support dependency) succeed while genuine
+    // conflicts against third-party packages or within the batch remain strictly rejected.
+    for (const { staged } of preparedStages) {
       const previous = registry.packages[staged.entry.id]
-      if (previous) removeOwnedFiles(candidate, previous.paths)
+      if (!previous) continue
+      removeOwnedFiles(candidate, previous.paths)
+      const packages = { ...registry.packages }
+      delete packages[staged.entry.id]
+      registry = { version: TREE_REGISTRY_VERSION, packages }
+    }
+    for (const { staged, manifest, paths } of preparedStages) {
+      assertNoOwnershipConflicts(registry, staged.entry.id, paths, candidate)
       copyPackageFiles(staged.dir, candidate, paths)
       registry = {
         version: TREE_REGISTRY_VERSION,

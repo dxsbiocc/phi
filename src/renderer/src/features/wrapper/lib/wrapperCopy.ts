@@ -130,8 +130,7 @@ const english = {
   removedPackage: (name: string) => `Removed ${name}.`,
   removedSuite: (suite: string) => `Removed the ${suite} tool group.`,
   searchWrappers: 'Search Wrappers',
-  sidebarSummary: (count: number, enabled: number) =>
-    `${count} tool${count === 1 ? '' : 's'} · ${enabled} enabled`,
+  sidebarSummary: (count: number, enabled: number) => `${enabled}/${count} enabled`,
   noWrappers: 'No Wrappers added yet. Select Discover to browse the catalog.',
   chooseOneInput: 'Select or drop one file or directory for each Wrapper input.',
   missingUploadTarget: 'This Wrapper plan has no available SSH project upload destination.',
@@ -262,8 +261,7 @@ const english = {
   remoteTargetChanged: 'The remote connection or working directory has changed. Create a new plan.',
   progress: (started: number, total?: number) =>
     total ? `${started}/${total} steps` : `${started} steps started`,
-  updatesAvailableBanner: (count: number) =>
-    `${count} tool${count === 1 ? '' : 's'} can be updated`,
+  updatesAvailableBanner: (count: number) => `${count} update${count === 1 ? '' : 's'}`,
   updatesOnlyFilter: 'Updates only',
   showAllWrappers: 'Show all',
   updateAllWrappers: 'Update all',
@@ -467,7 +465,7 @@ const chinese: LocalizedCopy<typeof english> = {
   viewOutput: (id: string) => `查看${id === 'report' ? '报告' : id}`,
   loadMore: (count: number) => `还有 ${count} 项 · 滚动加载`,
   emptyTier: (tier: string) => `${tier}中暂无 Wrapper`,
-  sidebarSummary: (count: number, enabled: number) => `${count} 个工具 · 已启用 ${enabled} 个`,
+  sidebarSummary: (count: number, enabled: number) => `已启用 ${enabled}/${count}`,
   confirmUpload: (count: number, gib: string) => `上传 ${count} 个文件（${gib} GiB）？`,
   confirmUploadTitle: '确认上传',
   confirmUploadAction: '上传',
@@ -524,7 +522,7 @@ const chinese: LocalizedCopy<typeof english> = {
     `资源：${cpus ?? '-'} CPU · ${memory ?? '-'} · ${time ?? '-'}`,
   progress: (started: number, total?: number) =>
     total ? `${started}/${total} 步` : `已启动 ${started} 步`,
-  updatesAvailableBanner: (count: number) => `${count} 个工具可更新`,
+  updatesAvailableBanner: (count: number) => `${count} 项更新`,
   updatesOnlyFilter: '仅看可更新',
   showAllWrappers: '显示全部',
   updateAllWrappers: '全部更新',
