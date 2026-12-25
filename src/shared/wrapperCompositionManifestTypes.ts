@@ -79,6 +79,8 @@ export interface WrapperCompositionCatalogItem extends WrapperCompositionManifes
   toolFamily?: string
   /** Absent for user-authored wrappers under wrappers/custom/. */
   packageId?: string
+  /** Installed version of the package that supplied this wrapper. */
+  packageVersion?: string
   /** Identifier used by wrapper:<id> enablement, including user-authored wrappers. */
   enablementId?: string
   /** False for untouched packages from the former automatic bundled installation. */

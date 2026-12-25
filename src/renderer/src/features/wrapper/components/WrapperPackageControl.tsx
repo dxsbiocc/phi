@@ -60,7 +60,7 @@ export function WrapperPackageBadge({
         variant="outlined"
         clickable
         onClick={handleCopy}
-        label={wrapperCopy.packageLabel(packageId)}
+        label={wrapperCopy.packageLabel(packageId, wrapper.packageVersion)}
         icon={copied ? <FiCheck size={12} /> : <FiCopy size={12} />}
         sx={{
           fontFamily: 'var(--font-mono)',

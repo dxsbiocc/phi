@@ -92,7 +92,8 @@ const english = {
   module: 'Module',
   subworkflow: 'Subworkflow',
   workflow: 'Workflow',
-  packageLabel: (id: string) => `Package · ${id}`,
+  packageLabel: (id: string, version?: string) =>
+    version ? `Package · ${id} · v${version}` : `Package · ${id}`,
   enablePackage: (id: string) => `Enable package ${id}`,
   backToCatalog: 'Back to Wrapper catalog',
   skippedManifests: (count: number) =>
@@ -457,7 +458,8 @@ const chinese: LocalizedCopy<typeof english> = {
   installTitle: (title: string) => `安装 ${title}`,
   installDependencies: (count: number, size: string) =>
     `将一并安装 ${count} 个必需的 Wrapper 软件包（共 ${size}）。`,
-  packageLabel: (id: string) => `软件包 · ${id}`,
+  packageLabel: (id: string, version?: string) =>
+    version ? `软件包 · ${id} · v${version}` : `软件包 · ${id}`,
   enablePackage: (id: string) => `启用软件包 ${id}`,
   skippedManifests: (count: number) => `已跳过 ${count} 个无法解析的 Wrapper 清单。`,
   packageTools: (family: string) => `${family} 软件包工具`,
