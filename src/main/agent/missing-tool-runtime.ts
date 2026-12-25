@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 
 import type { MissingToolPrompt, MissingToolRejectReason } from '../../shared/agentInteractionTypes'
-import type { RemoteContainerRuntime } from '../../shared/wrapperRemoteTypes'
+import { isBatchController, type RemoteContainerRuntime } from '../../shared/wrapperRemoteTypes'
 import type { ConfirmBuildRequest } from './content/environment-gate'
 import { formatDownloadBytes } from './content/environment-build-prompt'
 import { getRuntimeRoot } from './envs/runtime'
@@ -21,6 +21,7 @@ import { connectRemoteSshSession } from './wrappers/remote-ssh-session'
 import type { WrapperExecutionProfile } from './wrappers/composition/executor'
 import { hostNextflowRejection } from './wrappers/composition/nextflow-launch'
 import {
+  MIN_NEXTFLOW_VERSION,
   isNextflowVersionSupported,
   parseNextflowVersion
 } from './wrappers/composition/nextflow-version'
@@ -290,7 +291,7 @@ async function hasSupportedRemoteJava(
     [
       'sh',
       '-c',
-      'nf_dir=$(dirname "$1"); if [ -x "$nf_dir/java" ]; then unset JAVA_HOME; "$nf_dir/java" -version; else java -version; fi',
+      'nf_bin=$(command -v -- "$1" 2>/dev/null || printf "%s" "$1"); nf_dir=$(dirname "$nf_bin"); if [ -x "$nf_dir/java" ]; then unset JAVA_HOME; "$nf_dir/java" -version; else java -version; fi',
       'phi-remote-java-version',
       nextflowPath
     ],
@@ -339,10 +340,49 @@ async function validateRemoteToolChoice(
   )
   if (version.code !== 0 || version.terminationReason) return { ok: false, error: 'no-version' }
   if (tool === 'nextflow') {
+    const parsedVersion = parseNextflowVersion(`${version.stdout}\n${version.stderr}`)
+    if (!parsedVersion || !isNextflowVersionSupported(parsedVersion)) {
+      return { ok: false, error: 'no-version' }
+    }
     const javaOk = await hasSupportedRemoteJava(selected.path, cwd, execution, signal)
     if (!javaOk) return { ok: false, error: 'java-too-old' }
   }
   return { ok: true, path: selected.path }
+}
+
+async function probeRemoteNextflowCompatibility(
+  nextflowCommand: string,
+  cwd: string,
+  execution: ReturnType<typeof remoteSessionMissingToolExecution>,
+  signal?: AbortSignal
+): Promise<{ checkId: 'nextflow' | 'java'; message: string } | undefined> {
+  const version = await execution.run(
+    [
+      'sh',
+      '-c',
+      'nf_bin=$(command -v -- "$1" 2>/dev/null || printf "%s" "$1"); nf_dir=$(dirname "$nf_bin"); if [ -x "$nf_dir/java" ]; then unset JAVA_HOME; fi; PATH="$nf_dir:$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$nf_bin" -version',
+      'phi-remote-nextflow-compat',
+      nextflowCommand
+    ],
+    { cwd, timeoutMs: 15_000, maxOutputBytes: 16 * 1024, ...(signal ? { signal } : {}) }
+  )
+  const parsedVersion = parseNextflowVersion(`${version.stdout}\n${version.stderr}`)
+  if (version.code === 0 && parsedVersion && !isNextflowVersionSupported(parsedVersion)) {
+    return {
+      checkId: 'nextflow',
+      message: `Nextflow ${parsedVersion} at ${nextflowCommand} is older than required ${MIN_NEXTFLOW_VERSION}`
+    }
+  }
+  if (version.code === 0 && parsedVersion) {
+    const javaOk = await hasSupportedRemoteJava(nextflowCommand, cwd, execution, signal)
+    if (!javaOk) {
+      return {
+        checkId: 'java',
+        message: `Java for Nextflow (${nextflowCommand}) is missing or older than Java 17`
+      }
+    }
+  }
+  return undefined
 }
 
 // This is a dependency-closing composition module; behavior lives in the tested discovery,
@@ -724,6 +764,49 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
     }
     let report = await runDoctor(activeProfile)
     signal?.throwIfAborted()
+    const applyNextflowCompatibilityCheck = async (
+      currentReport: Awaited<ReturnType<typeof remoteDoctor>>
+    ): Promise<Awaited<ReturnType<typeof remoteDoctor>>> => {
+      const hpc = input.resolved.target.hpc ?? { scheduler: 'local' as const }
+      if (hpc.setupCommands?.length || isBatchController(hpc.controller)) return currentReport
+      const nextflowOk = currentReport.checks.some(
+        (check) => check.id === 'nextflow' && check.status === 'ok'
+      )
+      const javaOk = currentReport.checks.some(
+        (check) => check.id === 'java' && check.status === 'ok'
+      )
+      if (!nextflowOk || !javaOk) return currentReport
+      const savedNextflow = readHostRemoteEnvironmentPaths(hostProfileId, deps.agentDir).nextflow
+      const nextflowCommand = hpc.nextflowBin ?? savedNextflow ?? 'nextflow'
+      const incompatibility = await withRemoteExecution(
+        input.resolved,
+        (execution) =>
+          probeRemoteNextflowCompatibility(
+            nextflowCommand,
+            input.resolved.target.workspaceRoot,
+            execution,
+            signal
+          ),
+        signal
+      ).catch(() => undefined)
+      if (!incompatibility) return currentReport
+      const updatedChecks = currentReport.checks.map((check) =>
+        check.id === incompatibility.checkId
+          ? {
+              ...check,
+              status: 'error' as const,
+              message: incompatibility.message
+            }
+          : check
+      )
+      return {
+        ...currentReport,
+        ok: false,
+        checks: updatedChecks
+      }
+    }
+    report = await applyNextflowCompatibilityCheck(report)
+    signal?.throwIfAborted()
     let runtimeUnavailable = isRuntimeCheckBlocking(report)
     if (runtimeUnavailable && input.profileExplicit === false) {
       const tried = new Set<RemoteContainerRuntime>([activeProfile])
@@ -896,7 +979,7 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
               ...(input.requiresContainer ? { requiresContainer: true } : {}),
               capabilityProfile: currentReport.capabilityProfile
             }),
-          rerun: runDoctor
+          rerun: async () => applyNextflowCompatibilityCheck(await runDoctor(activeProfile))
         }
       )
       signal?.throwIfAborted()

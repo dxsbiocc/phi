@@ -832,3 +832,46 @@ test('scriptToolResult surfaces structured stdout JSON error on non-zero exit', 
     assert.equal(result.error, "Column 'gene' not found in table")
   }
 })
+
+test('RemoteSkillService surfaces trust guidance for pending remote project skills instead of unknown skill', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    const environments = new RemoteEnvironmentService({
+      openWorkspace: async () => fixture.workspace,
+      micromambaVersion: '2.0.0',
+      confirm: async () => true
+    })
+    const skills = new RemoteSkillService({
+      openWorkspace: async () => fixture.workspace,
+      environments,
+      listSkills: async () => [
+        {
+          name: 'e2e-math',
+          filePath: '.phi/skills/e2e-math/SKILL.md',
+          dir: '.phi/skills/e2e-math',
+          insidePlugin: false,
+          remoteProject: true,
+          remoteUnsupportedReason:
+            "Remote project skill 'e2e-math' (.phi/skills/e2e-math/SKILL.md) has not been trusted yet. Ask the user to trust this server project skill in the Skills panel before running its scripts."
+        }
+      ]
+    })
+    const declared = await skills.scriptTools('rt-pending-skill')
+    assert.deepEqual(declared.tools, [])
+    await assert.rejects(
+      skills.run(
+        {
+          requestId: 'req-pending-1',
+          runtimeSessionId: 'rt-pending-skill',
+          skill: 'e2e-math',
+          script: 'scripts/double_value.py'
+        },
+        fixture.target
+      ),
+      /has not been trusted yet/
+    )
+  } finally {
+    await fixture.workspace.projectHost.close?.()
+    fixture.cleanup()
+  }
+})

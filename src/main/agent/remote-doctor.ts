@@ -40,7 +40,7 @@ import {
   type RemoteSshSession
 } from './wrappers/remote-ssh-session'
 
-const CHECK_TIMEOUT_MS = 5_000
+const CHECK_TIMEOUT_MS = 15_000
 const CONNECT_TIMEOUT_MS = 15_000
 const PROBE_TIMEOUT_MS = 30_000
 
