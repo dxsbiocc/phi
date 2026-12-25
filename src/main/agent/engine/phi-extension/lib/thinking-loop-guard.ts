@@ -1,10 +1,14 @@
 import { deflateSync } from 'node:zlib'
 
-export type ThinkingLoopReason = 'repetitive_loop' | 'excessive_thinking'
+export type ThinkingLoopReason =
+  | 'repetitive_loop'
+  | 'excessive_thinking'
+  | 'excessive_thinking_duration'
 
 export interface ThinkingLoopDetection {
   readonly reason: ThinkingLoopReason
   readonly totalChars: number
+  readonly elapsedMs?: number
   readonly repeatedCount?: number
   readonly uniqueRatio?: number
   readonly compressionRatio?: number
@@ -13,6 +17,13 @@ export interface ThinkingLoopDetection {
 export interface ThinkingLoopInterruptionMeta {
   readonly detection: ThinkingLoopDetection
   readonly excerpt: string
+}
+
+export interface ThinkingRecoveryMeta {
+  readonly recoveryClampApplied: true
+  readonly recoveryDowngraded: boolean
+  readonly originalReasoning?: string
+  readonly effectiveReasoning?: string
 }
 
 export interface ThinkingLoopDetectorOptions {
@@ -38,27 +49,116 @@ export interface ThinkingLoopDetectorOptions {
   readonly maxCompressionRatio?: number
   /** Hard cap on pure-thinking characters with no text or tool call output. */
   readonly maxPureThinkingChars?: number
+  /** Hard cap on pure-thinking wall-clock duration (ms) with no text or tool call output. */
+  readonly maxPureThinkingMs?: number
   /** Maximum characters kept from the head of truncated thinking. */
   readonly preservedHeadChars?: number
   /** Maximum characters kept from the tail of truncated thinking. */
   readonly preservedTailChars?: number
+  /** Optional clock provider for deterministic testing. */
+  readonly now?: () => number
 }
 
-export const DEFAULT_THINKING_LOOP_OPTIONS: Required<ThinkingLoopDetectorOptions> = Object.freeze({
-  minCharsForRepetitionCheck: 32_000,
-  checkIntervalChars: 2_000,
-  windowChars: 20_000,
-  minSegmentChars: 40,
-  minSegmentsInWindow: 20,
-  maxSegmentRepeats: 6,
-  minSegmentsForRatioCheck: 24,
-  minUniqueSegmentRatio: 0.5,
-  minTailBytesForCompressionCheck: 12_000,
-  maxCompressionRatio: 0.08,
-  maxPureThinkingChars: 160_000,
-  preservedHeadChars: 900,
-  preservedTailChars: 900
+export const DEFAULT_THINKING_LOOP_OPTIONS: Required<Omit<ThinkingLoopDetectorOptions, 'now'>> =
+  Object.freeze({
+    minCharsForRepetitionCheck: 12_000,
+    checkIntervalChars: 2_000,
+    windowChars: 16_000,
+    minSegmentChars: 40,
+    minSegmentsInWindow: 20,
+    maxSegmentRepeats: 6,
+    minSegmentsForRatioCheck: 24,
+    minUniqueSegmentRatio: 0.5,
+    minTailBytesForCompressionCheck: 10_000,
+    maxCompressionRatio: 0.08,
+    maxPureThinkingChars: 60_000,
+    maxPureThinkingMs: 120_000,
+    preservedHeadChars: 900,
+    preservedTailChars: 900
+  })
+
+/** Tighter one-shot detector budget applied only on an escalated recovery continuation turn. */
+export const RECOVERY_CLAMP_THINKING_LOOP_OPTIONS: Readonly<
+  Pick<
+    Required<Omit<ThinkingLoopDetectorOptions, 'now'>>,
+    | 'minCharsForRepetitionCheck'
+    | 'checkIntervalChars'
+    | 'windowChars'
+    | 'maxPureThinkingChars'
+    | 'maxPureThinkingMs'
+  >
+> = Object.freeze({
+  minCharsForRepetitionCheck: 3_000,
+  checkIntervalChars: 1_000,
+  windowChars: 6_000,
+  maxPureThinkingChars: 6_000,
+  maxPureThinkingMs: 30_000
 })
+
+/**
+ * Marker placed inside `<phi_execution_harness>` on the 2nd pure-thinking recovery turn
+ * so the stream wrapper applies a strictly one-shot clamp and optional reasoning downgrade.
+ */
+export const PHI_THINKING_RECOVERY_CLAMP_TAG =
+  '<phi_thinking_recovery mode="one_shot_clamp" />' as const
+
+const DOWNGRADABLE_REASONING_LEVELS = new Set(['medium', 'high', 'xhigh', 'max'])
+
+export function isStrictNoThinkingRecoveryDowngradeEnv(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): boolean {
+  const raw = env.PHI_DISABLE_THINKING_RECOVERY_DOWNGRADE?.trim().toLowerCase()
+  return raw === '1' || raw === 'true' || raw === 'yes'
+}
+
+export function downgradeReasoningForRecovery(reasoning: unknown): {
+  readonly downgraded: boolean
+  readonly originalReasoning?: string
+  readonly effectiveReasoning?: string
+} {
+  if (typeof reasoning !== 'string') return { downgraded: false }
+  const normalized = reasoning.trim().toLowerCase()
+  if (!DOWNGRADABLE_REASONING_LEVELS.has(normalized)) {
+    return { downgraded: false, originalReasoning: reasoning, effectiveReasoning: reasoning }
+  }
+  return {
+    downgraded: true,
+    originalReasoning: reasoning,
+    effectiveReasoning: 'low'
+  }
+}
+
+function extractMessageContentText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  const parts: string[] = []
+  for (const item of content) {
+    if (
+      item &&
+      typeof item === 'object' &&
+      (item as { type?: unknown }).type === 'text' &&
+      typeof (item as { text?: unknown }).text === 'string'
+    ) {
+      parts.push((item as { text: string }).text)
+    }
+  }
+  return parts.join('\n')
+}
+
+/**
+ * Checks ONLY the final message in `context.messages` so one-shot recovery clamping
+ * can never leak onto subsequent normal turns or mutate session-level thinkingLevel.
+ */
+export function contextHasThinkingRecoveryClampMarker(context: unknown): boolean {
+  if (!context || typeof context !== 'object') return false
+  const messages = (context as { messages?: unknown }).messages
+  if (!Array.isArray(messages) || messages.length === 0) return false
+  const last = messages[messages.length - 1]
+  if (!last || typeof last !== 'object') return false
+  const record = last as { role?: unknown; content?: unknown }
+  if (record.role !== 'user') return false
+  return extractMessageContentText(record.content).includes(PHI_THINKING_RECOVERY_CLAMP_TAG)
+}
 
 const SEGMENT_SPLIT_RE = /[\n.!?。！？]+/u
 const WHITESPACE_RE = /\s+/gu
@@ -71,6 +171,16 @@ export const PHI_THINKING_LOOP_INTERRUPTED_FIELD = 'phiThinkingLoopInterrupted' 
  * in model content).
  */
 const interruptedMessages = new WeakMap<object, ThinkingLoopInterruptionMeta>()
+const recoveryMessages = new WeakMap<object, ThinkingRecoveryMeta>()
+
+export function recordThinkingRecoveryMeta(message: object, meta: ThinkingRecoveryMeta): void {
+  recoveryMessages.set(message, meta)
+}
+
+export function getThinkingRecoveryMeta(message: unknown): ThinkingRecoveryMeta | undefined {
+  if (!message || typeof message !== 'object') return undefined
+  return recoveryMessages.get(message)
+}
 
 export function recordThinkingLoopInterruption(
   message: object,
@@ -123,6 +233,37 @@ export function extractThinkingLoopExcerpt(message: unknown): string | undefined
   return combined || undefined
 }
 
+/**
+ * Extracts a bounded head+tail excerpt from any AssistantMessage's thinking blocks,
+ * even when the turn ended naturally via `stopReason: 'length'` rather than a
+ * mid-stream ThinkingLoopDetector abort.
+ */
+export function extractRawThinkingExcerpt(
+  message: unknown,
+  options?: Pick<ThinkingLoopDetectorOptions, 'preservedHeadChars' | 'preservedTailChars'>
+): string | undefined {
+  if (!message || typeof message !== 'object') return undefined
+  const content = (message as { content?: unknown }).content
+  if (!Array.isArray(content)) return undefined
+  const parts: string[] = []
+  for (const block of content) {
+    if (
+      block &&
+      typeof block === 'object' &&
+      (block as { type?: unknown }).type === 'thinking' &&
+      typeof (block as { thinking?: unknown }).thinking === 'string'
+    ) {
+      parts.push((block as { thinking: string }).thinking)
+    }
+  }
+  const combined = parts.join('\n').trim()
+  if (!combined) return undefined
+  const headChars = options?.preservedHeadChars ?? DEFAULT_THINKING_LOOP_OPTIONS.preservedHeadChars
+  const tailChars = options?.preservedTailChars ?? DEFAULT_THINKING_LOOP_OPTIONS.preservedTailChars
+  if (combined.length <= headChars + tailChars + 200) return combined
+  return `${combined.slice(0, headChars).trimEnd()}\n\n[... ${combined.length} chars of reasoning omitted ...]\n\n${combined.slice(-tailChars).trimStart()}`
+}
+
 export function buildCompactedThinkingOnLoop(
   thinking: string,
   detection: ThinkingLoopDetection,
@@ -131,7 +272,11 @@ export function buildCompactedThinkingOnLoop(
   const headChars = options?.preservedHeadChars ?? DEFAULT_THINKING_LOOP_OPTIONS.preservedHeadChars
   const tailChars = options?.preservedTailChars ?? DEFAULT_THINKING_LOOP_OPTIONS.preservedTailChars
   const reasonLabel =
-    detection.reason === 'repetitive_loop' ? 'repetitive reasoning loop' : 'excessive thinking'
+    detection.reason === 'repetitive_loop'
+      ? 'repetitive reasoning loop'
+      : detection.reason === 'excessive_thinking_duration'
+        ? `excessive thinking duration (${Math.round((detection.elapsedMs ?? 0) / 1000)}s)`
+        : 'excessive thinking'
   const divider = `[... truncated after ${detection.totalChars} chars (${reasonLabel}) ...]`
   const trimmed = thinking.trim()
   if (trimmed.length <= headChars + tailChars + 200) {
@@ -143,16 +288,20 @@ export function buildCompactedThinkingOnLoop(
 }
 
 export class ThinkingLoopDetector {
-  private readonly cfg: Required<ThinkingLoopDetectorOptions>
+  private readonly cfg: Required<Omit<ThinkingLoopDetectorOptions, 'now'>>
+  private readonly now: () => number
   private buffer = ''
   private nextCheckAt: number
+  private startedAtMs: number | undefined
   private triggered: ThinkingLoopDetection | undefined
 
   constructor(options?: ThinkingLoopDetectorOptions) {
+    const { now, ...rest } = options ?? {}
     this.cfg = {
       ...DEFAULT_THINKING_LOOP_OPTIONS,
-      ...options
+      ...rest
     }
+    this.now = now ?? Date.now
     this.nextCheckAt = this.cfg.minCharsForRepetitionCheck
   }
 
@@ -168,10 +317,35 @@ export class ThinkingLoopDetector {
     return this.triggered
   }
 
+  get maxPureThinkingMs(): number {
+    return this.cfg.maxPureThinkingMs
+  }
+
+  checkElapsed(): ThinkingLoopDetection | undefined {
+    if (this.triggered || this.startedAtMs === undefined) return this.triggered
+    if (this.cfg.maxPureThinkingMs <= 0) return undefined
+    const elapsedMs = Math.max(0, this.now() - this.startedAtMs)
+    if (elapsedMs >= this.cfg.maxPureThinkingMs) {
+      this.triggered = {
+        reason: 'excessive_thinking_duration',
+        totalChars: this.buffer.length,
+        elapsedMs
+      }
+      return this.triggered
+    }
+    return undefined
+  }
+
   feed(delta: string): ThinkingLoopDetection | undefined {
     if (this.triggered || !delta) return this.triggered
+    if (this.startedAtMs === undefined) {
+      this.startedAtMs = this.now()
+    }
     this.buffer += delta
     const total = this.buffer.length
+
+    const elapsedHit = this.checkElapsed()
+    if (elapsedHit) return elapsedHit
 
     if (total >= this.cfg.maxPureThinkingChars) {
       this.triggered = {

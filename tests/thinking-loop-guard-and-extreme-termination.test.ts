@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { resolveBunExecutable } from '../src/main/agent/engine/bun-executable'
 import {
   PHI_THINKING_LOOP_INTERRUPTED_FIELD,
+  PHI_THINKING_RECOVERY_CLAMP_TAG,
+  RECOVERY_CLAMP_THINKING_LOOP_OPTIONS,
   ThinkingLoopDetector,
   buildCompactedThinkingOnLoop,
   extractThinkingLoopExcerpt,
   getThinkingLoopInterruption,
+  getThinkingRecoveryMeta,
   isThinkingLoopInterruptedMessage,
   recordThinkingLoopInterruption
 } from '../src/main/agent/engine/phi-extension/lib/thinking-loop-guard'
@@ -728,4 +734,417 @@ test('normalizeCustomModelSampling rejects non-positive topP and repetitionPenal
       repetitionPenalty: 1.05
     }
   )
+})
+
+test('ThinkingLoopDetector enforces wall-clock pure-thinking duration cap without counting pre-first-token wait', () => {
+  let clock = 1_000
+  const detector = new ThinkingLoopDetector({
+    maxPureThinkingMs: 120_000,
+    maxPureThinkingChars: 500_000,
+    minCharsForRepetitionCheck: 500_000,
+    now: () => clock
+  })
+
+  // Waiting 5 minutes before first thinking token (TTFT / queue) must not trigger
+  clock += 300_000
+  assert.equal(detector.feed('First thinking token.'), undefined)
+
+  // 119s of pure thinking still allowed
+  clock += 119_000
+  assert.equal(detector.feed(' Still thinking.'), undefined)
+
+  // Crossing 120s triggers excessive_thinking_duration
+  clock += 1_500
+  const hit = detector.feed(' Still deliberating between Option A and Option B.')
+  assert.ok(hit)
+  assert.equal(hit.reason, 'excessive_thinking_duration')
+  assert.ok((hit.elapsedMs ?? 0) >= 120_000)
+
+  const compacted = buildCompactedThinkingOnLoop(detector.text, hit)
+  assert.match(compacted, /excessive thinking duration \(121s\)/)
+})
+
+test('inspectPrematureStop enforces 1 -> 2 -> stop escalation for pure-thinking length/loop and preserves output truncation', () => {
+  // 1st pure-thinking max_tokens: soft convergence steer (no clamp tag)
+  const first = inspectPrematureStop({
+    text: '',
+    stopReason: 'length',
+    hasToolCalls: false,
+    hasNonTextOutput: false,
+    thinkingLoopExcerpt: 'Debating Option A vs Option B for omicwas',
+    toolCallsInRun: 2,
+    awaitingUserOrBackground: false,
+    backgroundJobStarted: false,
+    consecutiveContinuations: 0,
+    totalContinuations: 0,
+    signalAborted: false
+  })
+  assert.equal(first.continue, true)
+  if (first.continue) {
+    assert.equal(first.kind, 'thinking_loop')
+    assert.ok(!first.additionalContext.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
+    assert.ok(first.additionalContext.includes('Debating Option A vs Option B for omicwas'))
+    assert.match(first.additionalContext, /exhausted the model output length limit/i)
+  }
+
+  // 2nd consecutive pure-thinking failure: escalated one-shot recovery clamp
+  const second = inspectPrematureStop({
+    text: '',
+    stopReason: 'length',
+    hasToolCalls: false,
+    hasNonTextOutput: false,
+    thinkingLoopExcerpt: 'Still debating Option A vs Option B',
+    toolCallsInRun: 2,
+    awaitingUserOrBackground: false,
+    backgroundJobStarted: false,
+    consecutiveContinuations: 1,
+    totalContinuations: 1,
+    signalAborted: false
+  })
+  assert.equal(second.continue, true)
+  if (second.continue) {
+    assert.equal(second.kind, 'thinking_loop')
+    assert.ok(second.additionalContext.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
+    assert.match(second.additionalContext, /one-shot thinking clamp/i)
+  }
+
+  // 3rd consecutive pure-thinking failure: hard circuit-breaker stop
+  const third = inspectPrematureStop({
+    text: '',
+    stopReason: 'length',
+    hasToolCalls: false,
+    hasNonTextOutput: false,
+    toolCallsInRun: 2,
+    awaitingUserOrBackground: false,
+    backgroundJobStarted: false,
+    consecutiveContinuations: 2,
+    totalContinuations: 2,
+    signalAborted: false
+  })
+  assert.equal(third.continue, false)
+
+  // Strict eval / no-downgrade mode: 1 soft retry, then stop on 2nd failure (zero clamp/downgrade)
+  const strictFirst = inspectPrematureStop({
+    text: '',
+    stopReason: 'length',
+    hasToolCalls: false,
+    hasNonTextOutput: false,
+    allowRecoveryDowngrade: false,
+    toolCallsInRun: 2,
+    awaitingUserOrBackground: false,
+    backgroundJobStarted: false,
+    consecutiveContinuations: 0,
+    totalContinuations: 0,
+    signalAborted: false
+  })
+  assert.equal(strictFirst.continue, true)
+  if (strictFirst.continue) {
+    assert.ok(!strictFirst.additionalContext.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
+  }
+  const strictSecond = inspectPrematureStop({
+    text: '',
+    stopReason: 'length',
+    hasToolCalls: false,
+    hasNonTextOutput: false,
+    allowRecoveryDowngrade: false,
+    toolCallsInRun: 2,
+    awaitingUserOrBackground: false,
+    backgroundJobStarted: false,
+    consecutiveContinuations: 1,
+    totalContinuations: 1,
+    signalAborted: false
+  })
+  assert.equal(strictSecond.continue, false)
+
+  // Normal output truncation (with visible text) stays truncated_turn
+  const normalTruncated = inspectPrematureStop({
+    text: 'Partial answer so far...',
+    stopReason: 'length',
+    hasToolCalls: false,
+    hasNonTextOutput: false,
+    toolCallsInRun: 2,
+    awaitingUserOrBackground: false,
+    backgroundJobStarted: false,
+    consecutiveContinuations: 0,
+    totalContinuations: 0,
+    signalAborted: false
+  })
+  assert.equal(normalTruncated.continue, true)
+  if (normalTruncated.continue) {
+    assert.equal(normalTruncated.kind, 'truncated_turn')
+    assert.ok(!normalTruncated.additionalContext.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
+  }
+})
+
+const BUN_CHILD_TEST_ENV = 'PHI_THINKING_LOOP_BUN_TEST'
+const bunRuntime = 'Bun' in globalThis
+const selectedBunTest = bunRuntime ? process.env[BUN_CHILD_TEST_ENV] : undefined
+
+function bunTest(name: string, body: () => void | Promise<void>): void {
+  if (bunRuntime) {
+    if (!selectedBunTest || selectedBunTest === name) test(name, body)
+    return
+  }
+  const escapedPattern = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  test(name, () => {
+    execFileSync(
+      resolveBunExecutable(),
+      [
+        'test',
+        '--timeout',
+        '60000',
+        fileURLToPath(import.meta.url),
+        '--test-name-pattern',
+        escapedPattern
+      ],
+      {
+        cwd: resolve('.'),
+        env: { ...process.env, [BUN_CHILD_TEST_ENV]: name },
+        stdio: ['ignore', 'pipe', 'pipe']
+      }
+    )
+  })
+}
+
+bunTest(
+  'production-default configureSessionModelStreams + execution-harness applies strictly one-shot recovery downgrade and tight clamp',
+  async () => {
+    const { configureSessionModelStreams } = await import(
+      '../src/main/agent/engine/in-process/session-stream-setup'
+    )
+    type SessionStreamFn = Parameters<
+      typeof configureSessionModelStreams
+    >[0]['session']['agent']['streamFn']
+
+    const makeMockStream = (
+      producer: (push: (event: Record<string, unknown>) => void) => void
+    ): ReturnType<SessionStreamFn> => {
+      const events: Array<Record<string, unknown>> = []
+      let settledMessage: Record<string, unknown> | undefined
+      producer((event) => {
+        events.push(event)
+        if (event.type === 'done' && event.message && typeof event.message === 'object') {
+          settledMessage = event.message as Record<string, unknown>
+        }
+      })
+      return {
+        async *[Symbol.asyncIterator]() {
+          for (const ev of events) {
+            yield ev
+          }
+        },
+        async result() {
+          return settledMessage
+        }
+      } as unknown as ReturnType<SessionStreamFn>
+    }
+
+    const tempDir = mkdtempSync(join(tmpdir(), 'phi-thinking-recovery-e2e-'))
+    try {
+      const recordedReasoning: Array<unknown> = []
+      let callIndex = 0
+      const model = {
+        id: 'Qwen4-35B-A3B-MLX',
+        provider: 'local-mlx',
+        api: 'openai-completions'
+      } as Parameters<SessionStreamFn>[0]
+
+      const makeMessage = (
+        content: Array<Record<string, unknown>>,
+        stopReason: string
+      ): Record<string, unknown> => ({
+        role: 'assistant',
+        content,
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 100,
+          output: 100,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 200,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+        },
+        stopReason,
+        timestamp: Date.now()
+      })
+
+      const upstream: SessionStreamFn = (_m, _ctx, opts) => {
+        recordedReasoning.push((opts as Record<string, unknown> | undefined)?.reasoning)
+        const turn = ++callIndex
+        if (turn === 1 || turn === 2) {
+          return makeMockStream((push) => {
+            const msg = makeMessage(
+              [{ type: 'thinking', thinking: `Turn ${turn}: debating Option A vs Option B` }],
+              'length'
+            )
+            push({ type: 'thinking_start', contentIndex: 0, partial: msg })
+            push({
+              type: 'thinking_delta',
+              contentIndex: 0,
+              delta: `Turn ${turn}: debating Option A vs Option B`,
+              partial: msg
+            })
+            push({
+              type: 'thinking_end',
+              contentIndex: 0,
+              content: `Turn ${turn}: debating Option A vs Option B`,
+              partial: msg
+            })
+            push({ type: 'done', reason: 'length', message: msg })
+          })
+        }
+        if (turn === 3) {
+          return makeMockStream((push) => {
+            const msg = makeMessage([{ type: 'text', text: 'Proceeding with env_request.' }], 'stop')
+            push({
+              type: 'text_delta',
+              contentIndex: 0,
+              delta: 'Proceeding with env_request.',
+              partial: msg
+            })
+            push({ type: 'done', reason: 'stop', message: msg })
+          })
+        }
+        if (turn === 4) {
+          return makeMockStream((push) => {
+            const msg = makeMessage([{ type: 'text', text: 'Analysis done.' }], 'stop')
+            push({ type: 'text_delta', contentIndex: 0, delta: 'Analysis done.', partial: msg })
+            push({ type: 'done', reason: 'stop', message: msg })
+          })
+        }
+        // Turn 5: simulate local MLX server ignoring reasoning='low' and streaming >6,000 chars of pure thinking under clamp
+        return makeMockStream((push) => {
+          const partial = makeMessage([{ type: 'thinking', thinking: '' }], 'stop')
+          push({ type: 'thinking_start', contentIndex: 0, partial })
+          const chunk = 'Deliberating with unique tokens '.padEnd(100, 'x')
+          for (let i = 0; i < 80; i += 1) {
+            push({
+              type: 'thinking_delta',
+              contentIndex: 0,
+              delta: `${i}:${chunk}`,
+              partial
+            })
+          }
+        })
+      }
+
+      const fakeSession = {
+        agent: {
+          streamFn: upstream,
+          state: { model }
+        }
+      } as unknown as Parameters<typeof configureSessionModelStreams>[0]['session']
+
+      // Wire through the real production entry with DEFAULT options
+      configureSessionModelStreams({ session: fakeSession, agentDir: tempDir })
+      const wrappedStreamFn = fakeSession.agent.streamFn
+
+      // Wire real execution harness with DEFAULT options
+      type HarnessHandler = (
+        event: Record<string, unknown>,
+        ctx?: Record<string, unknown>
+      ) => { continue?: boolean; additionalContext?: string } | undefined
+      const handlers = new Map<string, HarnessHandler>()
+      const pi = {
+        on: (name: string, fn: HarnessHandler): void => {
+          handlers.set(name, fn)
+        },
+        getActiveTools: (): string[] => []
+      }
+      createExecutionHarnessExtension()(
+        pi as unknown as Parameters<ReturnType<typeof createExecutionHarnessExtension>>[0]
+      )
+      const mainCtx = { agent: { kind: 'main' } }
+
+      const runStream = async (
+        messages: Array<{ role: string; content: unknown }>,
+        callerOptions: Record<string, unknown>
+      ): Promise<Record<string, unknown>> => {
+        const stream = wrappedStreamFn(
+          model,
+          { messages } as Parameters<SessionStreamFn>[1],
+          callerOptions as Parameters<SessionStreamFn>[2]
+        )
+        return (await stream.result()) as unknown as Record<string, unknown>
+      }
+
+    // Turn 1: initial user prompt at reasoning='high' -> hits pure-thinking length
+    handlers.get('before_agent_start')?.({ prompt: 'Run cis-mQTL with omicwas' }, mainCtx)
+    const opts1 = { reasoning: 'high' }
+    const msg1 = await runStream([{ role: 'user', content: 'Run cis-mQTL with omicwas' }], opts1)
+    assert.equal(recordedReasoning[0], 'high')
+    const stop1 = handlers.get('session_stop')?.({ last_assistant_message: msg1 }, mainCtx)
+    assert.equal(stop1?.continue, true)
+    assert.ok(stop1?.additionalContext && !stop1.additionalContext.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
+    assert.ok(stop1?.additionalContext?.includes('Turn 1: debating Option A vs Option B'))
+
+    // Turn 2: 1st recovery (soft steer) -> still reasoning='high', hits pure-thinking length again
+    handlers.get('before_agent_start')?.({ prompt: stop1?.additionalContext }, mainCtx)
+    const opts2 = { reasoning: 'high' }
+    const msg2 = await runStream(
+      [
+        { role: 'user', content: 'Run cis-mQTL with omicwas' },
+        { role: 'assistant', content: msg1.content },
+        { role: 'user', content: stop1?.additionalContext }
+      ],
+      opts2
+    )
+    assert.equal(recordedReasoning[1], 'high')
+    const stop2 = handlers.get('session_stop')?.({ last_assistant_message: msg2 }, mainCtx)
+    assert.equal(stop2?.continue, true)
+    assert.ok(stop2?.additionalContext?.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
+
+    // Turn 3: 2nd recovery (one-shot clamp) -> reasoning downgraded to 'low' WITHOUT mutating opts3
+    handlers.get('before_agent_start')?.({ prompt: stop2?.additionalContext }, mainCtx)
+    const opts3 = { reasoning: 'high' }
+    const msg3 = await runStream(
+      [
+        { role: 'user', content: 'Run cis-mQTL with omicwas' },
+        { role: 'assistant', content: msg1.content },
+        { role: 'user', content: stop1?.additionalContext },
+        { role: 'assistant', content: msg2.content },
+        { role: 'user', content: stop2?.additionalContext }
+      ],
+      opts3
+    )
+    assert.equal(recordedReasoning[2], 'low')
+    assert.equal(opts3.reasoning, 'high', 'caller options must never be mutated')
+    assert.deepEqual(getThinkingRecoveryMeta(msg3), {
+      recoveryClampApplied: true,
+      recoveryDowngraded: true,
+      originalReasoning: 'high',
+      effectiveReasoning: 'low'
+    })
+
+    // Turn 4: subsequent normal user turn -> reasoning restored to 'high' even with clamp tag earlier in history
+    const opts4 = { reasoning: 'high' }
+    const msg4 = await runStream(
+      [
+        { role: 'user', content: stop2?.additionalContext },
+        { role: 'assistant', content: msg3.content },
+        { role: 'user', content: 'Now run downstream QC' }
+      ],
+      opts4
+    )
+    assert.equal(recordedReasoning[3], 'high')
+    assert.equal(getThinkingRecoveryMeta(msg4), undefined)
+
+    // Turn 5: even when a local MLX server ignores reasoning='low', the 6,000-char clamp aborts runaway thinking
+    const msg5 = await runStream(
+      [{ role: 'user', content: stop2?.additionalContext }],
+      { reasoning: 'high' }
+    )
+    assert.equal(isThinkingLoopInterruptedMessage(msg5), true)
+    const interruption = getThinkingLoopInterruption(msg5)
+    assert.ok(interruption)
+    assert.equal(interruption.detection.reason, 'excessive_thinking')
+    assert.ok(
+      interruption.detection.totalChars >= RECOVERY_CLAMP_THINKING_LOOP_OPTIONS.maxPureThinkingChars &&
+        interruption.detection.totalChars < RECOVERY_CLAMP_THINKING_LOOP_OPTIONS.maxPureThinkingChars + 200
+    )
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true })
+  }
 })

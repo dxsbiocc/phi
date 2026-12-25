@@ -1,4 +1,8 @@
 import {
+  PHI_THINKING_RECOVERY_CLAMP_TAG,
+  isStrictNoThinkingRecoveryDowngradeEnv
+} from './thinking-loop-guard'
+import {
   extractCommandSubstitutions,
   extractQuoteAwareHeredocs,
   stripHeredocBodiesQuoteAware
@@ -155,6 +159,12 @@ export interface PrematureStopInput {
   hasNonTextOutput?: boolean
   thinkingLoopInterrupted?: boolean
   thinkingLoopExcerpt?: string
+  /**
+   * When false (or `PHI_DISABLE_THINKING_RECOVERY_DOWNGRADE=1`), disables the
+   * 2nd-attempt one-shot recovery clamp/downgrade and stops after 1 soft retry
+   * so thinking-level benchmarks remain strictly comparable.
+   */
+  allowRecoveryDowngrade?: boolean
   toolCallsInRun: number
   awaitingUserOrBackground: boolean
   backgroundJobStarted: boolean
@@ -363,6 +373,59 @@ export function extractIncompleteTodosFromToolResult(details: unknown): string[]
 export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDecision {
   if (shouldSkipPrematureStop(input)) return { continue: false }
 
+  const hasVisibleText = input.text.trim().length > 0
+  const isPureThinkingLengthStop =
+    isLengthStopReason(input.stopReason) && !hasVisibleText && !input.hasNonTextOutput
+  const isPureThinkingFailure =
+    (Boolean(input.thinkingLoopInterrupted) || isPureThinkingLengthStop) &&
+    !hasVisibleText &&
+    !input.hasNonTextOutput
+
+  if (isPureThinkingFailure) {
+    if (input.awaitingUserOrBackground) return { continue: false }
+    const allowRecoveryDowngrade =
+      input.allowRecoveryDowngrade ?? !isStrictNoThinkingRecoveryDowngradeEnv()
+    const maxContinuations = allowRecoveryDowngrade
+      ? MAX_THINKING_LOOP_CONSECUTIVE_CONTINUATIONS
+      : 1
+    if (input.consecutiveContinuations >= maxContinuations) {
+      return { continue: false }
+    }
+    const excerpt = input.thinkingLoopExcerpt?.trim()
+    const excerptBlock = excerpt
+      ? `\n\nKey reasoning excerpt before interruption:\n"""\n${excerpt.slice(0, 2_000)}\n"""`
+      : ''
+
+    if (input.consecutiveContinuations === 0) {
+      const reasonLine = isPureThinkingLengthStop
+        ? 'The previous turn exhausted the model output length limit (`length` / `max_tokens`) during internal reasoning without producing any visible response or tool call.'
+        : 'The previous turn was interrupted because internal reasoning entered a repetitive or excessively long thinking loop without producing a response or tool call.'
+      return {
+        continue: true,
+        kind: 'thinking_loop',
+        additionalContext:
+          '<phi_execution_harness>\n' +
+          reasonLine +
+          excerptBlock +
+          '\n\nDo not keep deliberating in circles — commit to a concrete decision now: either invoke the next tool directly, deliver your final answer, or ask the user if a missing decision blocks progress.\n' +
+          '</phi_execution_harness>'
+      }
+    }
+
+    return {
+      continue: true,
+      kind: 'thinking_loop',
+      additionalContext:
+        '<phi_execution_harness>\n' +
+        `${PHI_THINKING_RECOVERY_CLAMP_TAG}\n` +
+        'This is the second consecutive turn that ended in pure internal reasoning without producing any visible response or tool call. ' +
+        'A one-shot thinking clamp is active for this recovery turn only (session thinking level is unchanged).' +
+        excerptBlock +
+        '\n\nStop deliberating immediately: emit a single concrete tool call or a concise direct response now.\n' +
+        '</phi_execution_harness>'
+    }
+  }
+
   if (isLengthStopReason(input.stopReason)) {
     return {
       continue: true,
@@ -377,27 +440,7 @@ export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDe
 
   if (input.awaitingUserOrBackground) return { continue: false }
 
-  if (input.thinkingLoopInterrupted && !input.hasNonTextOutput && input.text.trim().length === 0) {
-    if (input.consecutiveContinuations >= MAX_THINKING_LOOP_CONSECUTIVE_CONTINUATIONS) {
-      return { continue: false }
-    }
-    const excerpt = input.thinkingLoopExcerpt?.trim()
-    const excerptBlock = excerpt
-      ? `\n\nKey reasoning excerpt before interruption:\n"""\n${excerpt.slice(0, 2_000)}\n"""`
-      : ''
-    return {
-      continue: true,
-      kind: 'thinking_loop',
-      additionalContext:
-        '<phi_execution_harness>\n' +
-        'The previous turn was interrupted because internal reasoning entered a repetitive or excessively long thinking loop without producing a response or tool call.' +
-        excerptBlock +
-        '\n\nDo not keep deliberating in circles — commit to a concrete decision now: either invoke the next tool directly or deliver your final answer.\n' +
-        '</phi_execution_harness>'
-    }
-  }
-
-  if (!input.hasNonTextOutput && input.text.trim().length === 0) {
+  if (!input.hasNonTextOutput && !hasVisibleText) {
     return {
       continue: true,
       kind: 'truncated_turn',

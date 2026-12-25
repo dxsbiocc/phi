@@ -12,6 +12,7 @@ import type {
 } from '@oh-my-pi/pi-coding-agent'
 
 import {
+  extractRawThinkingExcerpt,
   extractThinkingLoopExcerpt,
   isThinkingLoopInterruptedMessage
 } from '../lib/thinking-loop-guard'
@@ -88,6 +89,8 @@ export interface ExecutionHarnessOptions {
   evidenceStore?: ExecutionEvidenceStore
   /** Live active-tool provider for in-process sessions where `pi.getActiveTools()` is not bound. */
   getActiveTools?: () => ReadonlySet<string> | readonly string[]
+  /** Override whether 2nd pure-thinking recovery may apply one-shot thinking clamp/downgrade. */
+  allowRecoveryDowngrade?: boolean
 }
 
 const ACTIVE_TODO_STATE_TAG = '<phi_active_todo_state>'
@@ -176,13 +179,22 @@ function extractMessageText(message: unknown): {
     if (block.type === 'image') hasNonTextOutput = true
     if (block.type === 'text' && typeof block.text === 'string') texts.push(block.text)
   }
+  const stopReason = typeof record.stopReason === 'string' ? record.stopReason : undefined
+  const text = texts.join('\n')
   const thinkingLoopInterrupted = isThinkingLoopInterruptedMessage(message)
+  const isPureThinkingLength =
+    (stopReason === 'length' || stopReason === 'max_tokens') &&
+    !hasToolCalls &&
+    !hasNonTextOutput &&
+    text.trim().length === 0
   const thinkingLoopExcerpt = thinkingLoopInterrupted
     ? extractThinkingLoopExcerpt(message)
-    : undefined
+    : isPureThinkingLength
+      ? extractRawThinkingExcerpt(message)
+      : undefined
   return {
-    text: texts.join('\n'),
-    stopReason: typeof record.stopReason === 'string' ? record.stopReason : undefined,
+    text,
+    stopReason,
     hasToolCalls,
     hasNonTextOutput,
     thinkingLoopInterrupted,
@@ -248,6 +260,7 @@ class HarnessTracker {
   private readonly getStepId?: (ctx?: unknown) => string | undefined
   private readonly getPlanRunId?: (ctx?: unknown) => string | undefined
   private readonly sharedEvidenceStore?: ExecutionEvidenceStore
+  private readonly allowRecoveryDowngrade?: boolean
   private evidenceStore: ExecutionEvidenceStore
   private runSequence = 0
   private currentSessionRunId = 'direct_0'
@@ -269,6 +282,7 @@ class HarnessTracker {
     this.getStepId = options.getStepId
     this.getPlanRunId = options.getPlanRunId
     this.sharedEvidenceStore = options.evidenceStore
+    this.allowRecoveryDowngrade = options.allowRecoveryDowngrade
     this.evidenceStore = options.evidenceStore ?? new ExecutionEvidenceStore()
   }
 
@@ -804,6 +818,9 @@ class HarnessTracker {
       thinkingLoopInterrupted: extracted.thinkingLoopInterrupted,
       ...(extracted.thinkingLoopExcerpt
         ? { thinkingLoopExcerpt: extracted.thinkingLoopExcerpt }
+        : {}),
+      ...(this.allowRecoveryDowngrade !== undefined
+        ? { allowRecoveryDowngrade: this.allowRecoveryDowngrade }
         : {}),
       toolCallsInRun: this.toolCallsInRun,
       awaitingUserOrBackground: this.isAwaitingUserOrBackground(),

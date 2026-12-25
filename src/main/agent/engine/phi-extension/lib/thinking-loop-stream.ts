@@ -3,18 +3,33 @@ import type { StreamFn } from '@oh-my-pi/pi-agent-core'
 import type { AssistantMessage, AssistantMessageEvent } from '@oh-my-pi/pi-ai'
 import {
   PHI_THINKING_LOOP_INTERRUPTED_FIELD,
+  RECOVERY_CLAMP_THINKING_LOOP_OPTIONS,
   ThinkingLoopDetector,
   buildCompactedThinkingOnLoop,
+  contextHasThinkingRecoveryClampMarker,
+  downgradeReasoningForRecovery,
+  isStrictNoThinkingRecoveryDowngradeEnv,
   recordThinkingLoopInterruption,
+  recordThinkingRecoveryMeta,
   type ThinkingLoopDetection,
-  type ThinkingLoopDetectorOptions
+  type ThinkingLoopDetectorOptions,
+  type ThinkingRecoveryMeta
 } from './thinking-loop-guard'
+
+export interface ThinkingLoopStreamOptions extends ThinkingLoopDetectorOptions {
+  /**
+   * When false (or when `PHI_DISABLE_THINKING_RECOVERY_DOWNGRADE=1`), one-shot
+   * recovery turns still clamp thinking duration/chars but never alter `reasoning`.
+   */
+  readonly allowRecoveryDowngrade?: boolean
+}
 
 function buildInterruptedAssistantMessage(
   partial: AssistantMessage | undefined,
   model: Parameters<StreamFn>[0],
   compactedThinking: string,
-  detection: ThinkingLoopDetection
+  detection: ThinkingLoopDetection,
+  recoveryMeta?: ThinkingRecoveryMeta
 ): AssistantMessage {
   const base: AssistantMessage = partial
     ? { ...partial }
@@ -55,7 +70,31 @@ function buildInterruptedAssistantMessage(
     detection,
     excerpt: compactedThinking
   })
+  if (recoveryMeta) {
+    recordThinkingRecoveryMeta(finalMessage, recoveryMeta)
+  }
   return finalMessage
+}
+
+function resolveEffectiveDetectorOptions(
+  base: ThinkingLoopStreamOptions | undefined,
+  isRecoveryClamp: boolean
+): ThinkingLoopDetectorOptions | undefined {
+  if (!isRecoveryClamp) return base
+  const clamp = RECOVERY_CLAMP_THINKING_LOOP_OPTIONS
+  const minOr = (a: number | undefined, b: number): number =>
+    typeof a === 'number' && Number.isFinite(a) && a > 0 ? Math.min(a, b) : b
+  return {
+    ...base,
+    minCharsForRepetitionCheck: minOr(
+      base?.minCharsForRepetitionCheck,
+      clamp.minCharsForRepetitionCheck
+    ),
+    checkIntervalChars: minOr(base?.checkIntervalChars, clamp.checkIntervalChars),
+    windowChars: minOr(base?.windowChars, clamp.windowChars),
+    maxPureThinkingChars: minOr(base?.maxPureThinkingChars, clamp.maxPureThinkingChars),
+    maxPureThinkingMs: minOr(base?.maxPureThinkingMs, clamp.maxPureThinkingMs)
+  }
 }
 
 /**
@@ -65,10 +104,14 @@ function buildInterruptedAssistantMessage(
  * records structured interruption metadata in an out-of-band WeakMap, and completes
  * the turn cleanly so the execution harness can inject the excerpt directly into
  * the next turn's continuation context.
+ *
+ * When the latest user message carries `PHI_THINKING_RECOVERY_CLAMP_TAG`, this
+ * wrapper applies a strictly one-shot recovery clamp (tighter char/duration caps
+ * and optional single-turn reasoning downgrade) without mutating session state.
  */
 export function createThinkingLoopGuardStreamFn(
   upstream: StreamFn,
-  detectorOptions?: ThinkingLoopDetectorOptions
+  detectorOptions?: ThinkingLoopStreamOptions
 ): StreamFn {
   return (model, context, options) => {
     const out = new AssistantMessageEventStream()
@@ -83,18 +126,121 @@ export function createThinkingLoopGuardStreamFn(
       else callerSignal.addEventListener('abort', onCallerAbort, { once: true })
     }
 
+    const isRecoveryClamp = contextHasThinkingRecoveryClampMarker(context)
+    const effectiveDetectorOptions = resolveEffectiveDetectorOptions(
+      detectorOptions,
+      isRecoveryClamp
+    )
+    const allowDowngrade =
+      detectorOptions?.allowRecoveryDowngrade ?? !isStrictNoThinkingRecoveryDowngradeEnv()
+
+    let recoveryMeta: ThinkingRecoveryMeta | undefined
+    let upstreamOptions = options
+    if (isRecoveryClamp) {
+      const currentReasoning = (options as Record<string, unknown> | undefined)?.reasoning
+      const downgrade = allowDowngrade
+        ? downgradeReasoningForRecovery(currentReasoning)
+        : {
+            downgraded: false,
+            ...(typeof currentReasoning === 'string'
+              ? { originalReasoning: currentReasoning, effectiveReasoning: currentReasoning }
+              : {})
+          }
+      recoveryMeta = {
+        recoveryClampApplied: true,
+        recoveryDowngraded: downgrade.downgraded,
+        ...(downgrade.originalReasoning !== undefined
+          ? { originalReasoning: downgrade.originalReasoning }
+          : {}),
+        ...(downgrade.effectiveReasoning !== undefined
+          ? { effectiveReasoning: downgrade.effectiveReasoning }
+          : {})
+      }
+      if (downgrade.downgraded && downgrade.effectiveReasoning) {
+        upstreamOptions = {
+          ...options,
+          reasoning: downgrade.effectiveReasoning
+        } as typeof options
+      }
+    }
+
     void (async () => {
       let iterator: AsyncIterator<AssistantMessageEvent> | undefined
-      const detector = new ThinkingLoopDetector(detectorOptions)
+      const detector = new ThinkingLoopDetector(effectiveDetectorOptions)
       let latestPartial: AssistantMessage | undefined
       let hasActionableOutput = false
       let openThinkingIndex: number | undefined
       let interrupted = false
+      let durationTimer: ReturnType<typeof setTimeout> | undefined
+
+      const clearDurationTimer = (): void => {
+        if (durationTimer !== undefined) {
+          clearTimeout(durationTimer)
+          durationTimer = undefined
+        }
+      }
+
+      const triggerInterruption = (detection: ThinkingLoopDetection): void => {
+        if (interrupted || callerSignal?.aborted) return
+        interrupted = true
+        clearDurationTimer()
+        controller.abort(new Error('Phi thinking-loop guard interrupted runaway reasoning'))
+        const compacted = buildCompactedThinkingOnLoop(
+          detector.text,
+          detection,
+          effectiveDetectorOptions
+        )
+        const finalMessage = buildInterruptedAssistantMessage(
+          latestPartial,
+          model,
+          compacted,
+          detection,
+          recoveryMeta
+        )
+        if (openThinkingIndex !== undefined) {
+          out.push({
+            type: 'thinking_end',
+            contentIndex: openThinkingIndex,
+            content: compacted,
+            partial: finalMessage
+          })
+          openThinkingIndex = undefined
+        }
+        out.push({
+          type: 'done',
+          reason: 'stop',
+          message: finalMessage
+        })
+      }
+
+      const armDurationTimerIfNeeded = (): void => {
+        if (
+          durationTimer !== undefined ||
+          hasActionableOutput ||
+          interrupted ||
+          effectiveDetectorOptions?.now !== undefined
+        ) {
+          return
+        }
+        const limitMs = detector.maxPureThinkingMs
+        if (!Number.isFinite(limitMs) || limitMs <= 0) return
+        durationTimer = setTimeout(() => {
+          durationTimer = undefined
+          if (hasActionableOutput || interrupted || callerSignal?.aborted) return
+          const detection = detector.checkElapsed() ?? {
+            reason: 'excessive_thinking_duration' as const,
+            totalChars: detector.totalChars,
+            elapsedMs: limitMs
+          }
+          triggerInterruption(detection)
+        }, limitMs)
+        durationTimer.unref?.()
+      }
 
       try {
         const inner = await Promise.resolve(
           upstream(model, context, {
-            ...options,
+            ...upstreamOptions,
             signal: controller.signal
           })
         )
@@ -103,7 +249,7 @@ export function createThinkingLoopGuardStreamFn(
 
         while (true) {
           const next = await iterator.next()
-          if (next.done) break
+          if (next.done || interrupted) break
           const event = next.value
 
           if ('partial' in event && event.partial) {
@@ -112,12 +258,14 @@ export function createThinkingLoopGuardStreamFn(
 
           if (event.type === 'text_delta' && event.delta.trim().length > 0) {
             hasActionableOutput = true
+            clearDurationTimer()
           } else if (
             event.type === 'toolcall_start' ||
             event.type === 'toolcall_delta' ||
             event.type === 'toolcall_end'
           ) {
             hasActionableOutput = true
+            clearDurationTimer()
           } else if (event.type === 'thinking_start') {
             openThinkingIndex = event.contentIndex
           } else if (event.type === 'thinking_end') {
@@ -125,41 +273,21 @@ export function createThinkingLoopGuardStreamFn(
           }
 
           if (!hasActionableOutput && event.type === 'thinking_delta') {
+            armDurationTimerIfNeeded()
             const detection = detector.feed(event.delta)
             if (detection && !callerSignal?.aborted) {
-              interrupted = true
-              controller.abort(new Error('Phi thinking-loop guard interrupted runaway reasoning'))
-              const compacted = buildCompactedThinkingOnLoop(
-                detector.text,
-                detection,
-                detectorOptions
-              )
-              const finalMessage = buildInterruptedAssistantMessage(
-                latestPartial,
-                model,
-                compacted,
-                detection
-              )
-              if (openThinkingIndex !== undefined) {
-                out.push({
-                  type: 'thinking_end',
-                  contentIndex: openThinkingIndex,
-                  content: compacted,
-                  partial: finalMessage
-                })
-                openThinkingIndex = undefined
-              }
-              out.push({
-                type: 'done',
-                reason: 'stop',
-                message: finalMessage
-              })
+              triggerInterruption(detection)
               break
             }
           }
 
+          if (event.type === 'done' && recoveryMeta) {
+            recordThinkingRecoveryMeta(event.message, recoveryMeta)
+          }
+
           out.push(event)
           if (event.type === 'done' || event.type === 'error') {
+            clearDurationTimer()
             break
           }
         }
@@ -167,6 +295,9 @@ export function createThinkingLoopGuardStreamFn(
         if (!interrupted) {
           const finalResult = await inner.result().catch(() => undefined)
           if (finalResult) {
+            if (recoveryMeta) {
+              recordThinkingRecoveryMeta(finalResult, recoveryMeta)
+            }
             out.end(finalResult)
           }
         }
@@ -175,6 +306,7 @@ export function createThinkingLoopGuardStreamFn(
           out.fail(error)
         }
       } finally {
+        clearDurationTimer()
         callerSignal?.removeEventListener('abort', onCallerAbort)
         if (iterator?.return) {
           void Promise.resolve(iterator.return()).catch(() => undefined)
