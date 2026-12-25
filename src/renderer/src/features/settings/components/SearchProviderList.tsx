@@ -156,7 +156,7 @@ export function SearchProviderList({
 
   return (
     <>
-      <Card>
+      <Card sx={{ borderRadius: 1.5 }}>
         <Tabs
           value={costFilter}
           onChange={(_, value: SearchProviderCostFilter) => {

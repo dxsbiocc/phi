@@ -197,7 +197,7 @@ export function ProviderCard(props: ProviderCardProps): React.JSX.Element {
       sx={{
         px: 1.5,
         py: 1.25,
-        borderRadius: 1,
+        borderRadius: 1.5,
         width: '100%',
         minWidth: 0,
         overflow: 'hidden',

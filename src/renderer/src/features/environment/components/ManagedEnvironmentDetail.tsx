@@ -223,7 +223,11 @@ export function ManagedEnvironmentDetail({
         variant="outlined"
         data-phi-environment-choice="managed"
         data-phi-environment-choice-selected={String(managedSelected)}
-        sx={{ p: 1.5, borderRadius: 2, borderColor: managedSelected ? 'success.main' : 'divider' }}
+        sx={{
+          p: 1.5,
+          borderRadius: 1.5,
+          borderColor: managedSelected ? 'success.main' : 'divider'
+        }}
       >
         <Stack direction="row" spacing={2} sx={{ alignItems: 'center' }}>
           <Box sx={{ flex: 1, minWidth: 0 }}>

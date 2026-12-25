@@ -1,4 +1,5 @@
 import { memo } from 'react'
+import { SETTINGS_RADIUS } from '../features/settings/lib/settingsRadius'
 import { settingsUi } from '../features/settings/lib/settingsUi'
 import { useUiLanguage } from '../lib/i18n'
 import {
@@ -56,11 +57,10 @@ import type { ManualCompactionTarget } from '../../../shared/contextUsageTypes'
 import { AutoCompactionSettingsSection } from '../features/chat/components/AutoCompactionSettingsSection'
 import { SettingsBloomTransition } from '../features/settings/components/SettingsBloomTransition'
 import {
+  contentFadeInKeyframes,
   MOTION_CONTENT_SETTLE_MS,
   MOTION_DIALOG_BLOOM_ENTER_MS,
-  MOTION_DIALOG_BLOOM_EXIT_MS,
-  MOTION_EASE_OUT,
-  surfaceFadeLiftKeyframes
+  MOTION_DIALOG_BLOOM_EXIT_MS
 } from '../lib/motionTokens'
 import {
   workspaceCanvasSurface,
@@ -171,7 +171,7 @@ function CategoryIcon({
       sx={{
         width: 32,
         height: 32,
-        borderRadius: 1,
+        borderRadius: SETTINGS_RADIUS.navIcon,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -593,31 +593,35 @@ const SettingsDialog = memo(function SettingsDialog({
             width: 'min(1120px, calc(100vw - 96px))',
             height: 'min(720px, calc(100vh - 96px))',
             maxHeight: 'calc(100vh - 96px)',
-            borderRadius: 2,
+            borderRadius: SETTINGS_RADIUS.shell,
             border: 1,
             borderColor: workspacePanelCardBorderColor(theme),
             overflow: 'hidden',
             position: 'relative',
-            ...workspaceCanvasSurface(theme)
+            ...workspaceCanvasSurface(theme),
+            // Suppress Material ink-ripple wave expansion across all controls inside Settings
+            // so interactions feel calm and crisp without ripple rings or clipping seams.
+            '& .MuiTouchRipple-root': {
+              display: 'none'
+            },
+            // Enforce 4-tier concentric shape semantics across all 9 Settings categories:
+            // L1 cards = 12px, L2 interactive filter/preset chips = 8px, L3 read-only badges = 6px.
+            '& .MuiCard-root.MuiPaper-root': {
+              borderRadius: SETTINGS_RADIUS.card
+            },
+            '& .MuiChip-root:not(.MuiChip-clickable):not(.MuiChip-deletable)': {
+              borderRadius: SETTINGS_RADIUS.badge
+            },
+            '& .MuiChip-root.MuiChip-clickable, & .MuiChip-root.MuiChip-deletable': {
+              borderRadius: SETTINGS_RADIUS.control
+            }
           })
         }
       }}
     >
-      <Box
-        aria-hidden="true"
-        data-phi-settings-bloom-aura="true"
-        sx={{
-          position: 'absolute',
-          inset: 0,
-          zIndex: 0,
-          pointerEvents: 'none',
-          opacity: 0,
-          background: 'transparent'
-        }}
-      />
-
       <IconButton
-        data-phi-settings-bloom-close="true"
+        disableRipple
+        data-phi-settings-close="true"
         onClick={onClose}
         sx={{
           position: 'absolute',
@@ -628,17 +632,13 @@ const SettingsDialog = memo(function SettingsDialog({
           height: 36,
           color: 'text.secondary',
           bgcolor: 'transparent',
-          transition: 'background-color 160ms ease, color 160ms ease, transform 180ms ease',
+          transition: 'background-color 140ms ease, color 140ms ease',
           '&:hover': {
             bgcolor: 'action.hover',
-            color: 'text.primary',
-            transform: 'rotate(90deg)'
+            color: 'text.primary'
           },
           '@media (prefers-reduced-motion: reduce)': {
-            transition: 'none',
-            '&:hover': {
-              transform: 'none'
-            }
+            transition: 'none'
           }
         }}
         aria-label={settingsUi.closeSettings}
@@ -648,7 +648,7 @@ const SettingsDialog = memo(function SettingsDialog({
 
       <Box sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
         <Box
-          data-phi-settings-bloom-sidebar="true"
+          data-phi-settings-sidebar="true"
           sx={(theme) => ({
             width: 248,
             flexShrink: 0,
@@ -666,13 +666,14 @@ const SettingsDialog = memo(function SettingsDialog({
               return (
                 <ListItemButton
                   key={item.id}
+                  disableRipple
                   selected={selected}
                   onClick={() => onCategoryChange(item.id)}
                   sx={{
                     minHeight: 48,
-                    borderRadius: 1,
+                    borderRadius: SETTINGS_RADIUS.navRow,
                     px: 1.5,
-                    transition: 'background-color 180ms ease, color 160ms ease',
+                    transition: 'background-color 150ms ease, color 150ms ease',
                     '&.Mui-selected': {
                       bgcolor: (theme) => alpha(theme.palette.primary.main, 0.14),
                       color: 'text.primary'
@@ -693,7 +694,7 @@ const SettingsDialog = memo(function SettingsDialog({
         </Box>
 
         <Box
-          data-phi-settings-bloom-content="true"
+          data-phi-settings-content="true"
           sx={{
             flex: 1,
             minWidth: 0,
@@ -713,7 +714,7 @@ const SettingsDialog = memo(function SettingsDialog({
               ...(category === 'remote'
                 ? { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }
                 : {}),
-              animation: `${surfaceFadeLiftKeyframes} ${MOTION_CONTENT_SETTLE_MS}ms ${MOTION_EASE_OUT}`,
+              animation: `${contentFadeInKeyframes} ${MOTION_CONTENT_SETTLE_MS}ms ease-out`,
               '@media (prefers-reduced-motion: reduce)': {
                 animation: 'none'
               }

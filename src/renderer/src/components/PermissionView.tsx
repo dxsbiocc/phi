@@ -543,7 +543,7 @@ export function PermissionSettingsSection({
       </Box>
 
       {pendingApproval ? (
-        <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 1 }}>
+        <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 1.5 }}>
           <Stack
             direction="row"
             sx={{ alignItems: 'center', justifyContent: 'space-between', gap: 2, mb: 1.5 }}
@@ -644,7 +644,7 @@ export function PermissionSettingsSection({
         </Paper>
       ) : null}
 
-      <Paper variant="outlined" sx={{ px: 2.5, py: 2, borderRadius: 1 }}>
+      <Paper variant="outlined" sx={{ px: 2.5, py: 2, borderRadius: 1.5 }}>
         <Stack
           direction={{ xs: 'column', sm: 'row' }}
           spacing={1.5}
@@ -666,7 +666,7 @@ export function PermissionSettingsSection({
         </Stack>
       </Paper>
 
-      <Paper variant="outlined" sx={{ borderRadius: 1, overflow: 'hidden' }}>
+      <Paper variant="outlined" sx={{ borderRadius: 1.5, overflow: 'hidden' }}>
         <Box sx={{ px: 2.5, py: 2 }}>
           <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
             {settingsUi.globalSecurityRules}
@@ -710,7 +710,7 @@ export function PermissionSettingsSection({
         </Stack>
       </Paper>
 
-      <Paper variant="outlined" sx={{ borderRadius: 1, overflow: 'hidden' }}>
+      <Paper variant="outlined" sx={{ borderRadius: 1.5, overflow: 'hidden' }}>
         <Box sx={{ px: 2.5, py: 2 }}>
           <Stack
             direction={{ xs: 'column', sm: 'row' }}

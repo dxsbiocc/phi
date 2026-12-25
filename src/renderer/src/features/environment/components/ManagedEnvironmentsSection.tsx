@@ -134,7 +134,7 @@ function EnvironmentCard({
         minWidth: 0,
         display: 'flex',
         flexDirection: 'column',
-        borderRadius: 2,
+        borderRadius: 1.5,
         transition: (theme) =>
           theme.transitions.create(['background-color', 'border-color'], {
             duration: theme.transitions.duration.shorter
@@ -380,7 +380,7 @@ export function ManagedEnvironmentsSection({
       )}
 
       {orphanedEnvironments.length > 0 ? (
-        <Paper variant="outlined" sx={{ px: 2, py: 1.25, borderRadius: 1 }}>
+        <Paper variant="outlined" sx={{ px: 2, py: 1.25, borderRadius: 1.5 }}>
           <Stack
             direction="row"
             spacing={1.5}

@@ -95,7 +95,7 @@ function EmptyProvidersCard({
 }): React.JSX.Element {
   const AddIcon = PhiIcons.action.add
   return (
-    <Paper variant="outlined" sx={{ p: 3, borderRadius: 1 }}>
+    <Paper variant="outlined" sx={{ p: 3, borderRadius: 1.5 }}>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
         {settingsUi.noProvidersConfigured}
       </Typography>

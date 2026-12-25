@@ -116,7 +116,7 @@ function DestructiveActionDialog({
             {referenceCount > 0 ? (
               <Paper
                 variant="outlined"
-                sx={{ p: 1.5, borderRadius: 1, borderColor: 'warning.main' }}
+                sx={{ p: 1.5, borderRadius: 1.5, borderColor: 'warning.main' }}
               >
                 <Stack spacing={1}>
                   <Typography variant="body2" color="warning.main">
@@ -125,7 +125,13 @@ function DestructiveActionDialog({
                   {affected.length > 0 ? (
                     <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
                       {affected.map((item) => (
-                        <Chip key={item} size="small" variant="outlined" label={item} />
+                        <Chip
+                          key={item}
+                          size="small"
+                          variant="outlined"
+                          label={item}
+                          sx={{ borderRadius: 0.75 }}
+                        />
                       ))}
                     </Stack>
                   ) : null}

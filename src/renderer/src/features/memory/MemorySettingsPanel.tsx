@@ -188,7 +188,7 @@ export function MemorySettingsPanel({
       </Box>
 
       {onUpdateAppSettings && (
-        <Paper variant="outlined" sx={{ p: 2, borderRadius: 1 }}>
+        <Paper variant="outlined" sx={{ p: 2, borderRadius: 1.5 }}>
           <Stack spacing={1.5}>
             <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
               <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
@@ -282,7 +282,7 @@ export function MemorySettingsPanel({
             </Stack>
           </Stack>
 
-          <Paper variant="outlined" sx={{ px: 2, py: 1, borderRadius: 1 }}>
+          <Paper variant="outlined" sx={{ px: 2, py: 1, borderRadius: 1.5 }}>
             <Stack
               direction="row"
               spacing={1}
@@ -367,7 +367,7 @@ export function MemorySettingsPanel({
         </Stack>
       )}
 
-      <Paper variant="outlined" sx={{ borderRadius: 1, overflow: 'hidden' }}>
+      <Paper variant="outlined" sx={{ borderRadius: 1.5, overflow: 'hidden' }}>
         {projects.length === 0 ? (
           <Box sx={{ p: 3 }}>
             <Typography color="text.secondary">{memoryUi.noProjectsYet}</Typography>

@@ -135,7 +135,7 @@ export function ProjectMemoryDetailView({
         </Button>
       </Stack>
 
-      <Paper variant="outlined" sx={{ p: 2, borderRadius: 1 }}>
+      <Paper variant="outlined" sx={{ p: 2, borderRadius: 1.5 }}>
         <Stack spacing={1.25}>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
             <Typography variant="h6" sx={{ fontWeight: 700, minWidth: 0 }}>
@@ -195,7 +195,7 @@ export function ProjectMemoryDetailView({
         </Stack>
       </Paper>
 
-      <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 1 }}>
+      <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 1.5 }}>
         {loading && snapshot === null ? (
           <Box sx={{ py: 3, display: 'flex', justifyContent: 'center' }}>
             <CircularProgress size={22} />

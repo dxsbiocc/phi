@@ -212,7 +212,7 @@ export function WrapperMirrorSettingsSection({
     <Box
       sx={{
         p: 2,
-        borderRadius: 2,
+        borderRadius: 1.5,
         border: 1,
         borderColor: 'divider',
         bgcolor: 'background.paper'

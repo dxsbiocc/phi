@@ -45,7 +45,7 @@ export function HostEnvironmentItem({
       sx={{
         minWidth: 0,
         overflow: 'hidden',
-        borderRadius: 2,
+        borderRadius: 1.5,
         ...(choiceSelected === undefined
           ? {}
           : { borderColor: choiceSelected ? 'success.main' : 'divider' })
@@ -60,7 +60,7 @@ export function HostEnvironmentItem({
             flexShrink: 0,
             display: 'grid',
             placeItems: 'center',
-            borderRadius: 1.5,
+            borderRadius: 1,
             color: 'primary.main',
             bgcolor: 'action.hover'
           }}

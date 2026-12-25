@@ -312,7 +312,7 @@ const InstalledEnvironmentRow = memo(function InstalledEnvironmentRow({
             }
           : undefined
       }
-      sx={{ p: 1.5, borderRadius: 2, ...(clickable ? CLICKABLE_ENV_ROW_SX : {}) }}
+      sx={{ p: 1.5, borderRadius: 1.5, ...(clickable ? CLICKABLE_ENV_ROW_SX : {}) }}
     >
       <Stack
         direction="row"

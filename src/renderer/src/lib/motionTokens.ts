@@ -6,18 +6,17 @@ import { keyframes } from '@mui/system'
  */
 
 export const MOTION_EASE_OUT = 'cubic-bezier(0.16, 1, 0.3, 1)'
-export const MOTION_EASE_BLOOM = 'cubic-bezier(0.22, 1.06, 0.36, 1)'
 export const MOTION_EASE_EXIT = 'cubic-bezier(0.22, 0.85, 0.32, 1)'
 
 export const MOTION_PANEL_OPEN_MS = 380
 export const MOTION_PANEL_CLOSE_MS = 340
 export const MOTION_PANEL_LAYOUT_MS = 320
 export const MOTION_SURFACE_ENTER_MS = 220
-export const MOTION_CONTENT_SETTLE_MS = 180
+export const MOTION_CONTENT_SETTLE_MS = 150
 export const MOTION_POPOVER_ENTER_MS = 220
 export const MOTION_POPOVER_EXIT_MS = 160
-export const MOTION_DIALOG_BLOOM_ENTER_MS = 460
-export const MOTION_DIALOG_BLOOM_EXIT_MS = 260
+export const MOTION_DIALOG_BLOOM_ENTER_MS = 180
+export const MOTION_DIALOG_BLOOM_EXIT_MS = 140
 export const MOTION_SEARCH_SCROLL_ENTER_MS = 380
 export const MOTION_SEARCH_SCROLL_EXIT_MS = 220
 

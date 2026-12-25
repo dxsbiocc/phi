@@ -217,7 +217,7 @@ function HostIdentity({ row }: { row: RemoteHostRow }): React.JSX.Element {
         sx={{
           width: 40,
           height: 40,
-          borderRadius: 1.5,
+          borderRadius: 1,
           display: 'grid',
           placeItems: 'center',
           color: 'primary.main',
@@ -266,12 +266,12 @@ const RemoteHostListRow = memo(function RemoteHostListRow({
   return (
     <Paper
       variant="outlined"
-      sx={{ borderRadius: 1, width: '100%', minWidth: 0, overflow: 'hidden' }}
+      sx={{ borderRadius: 1.5, width: '100%', minWidth: 0, overflow: 'hidden' }}
     >
       <ListItemButton
         aria-label={remoteSetupCopy.configureHost(host.label)}
         onClick={() => onSelect(row.alias)}
-        sx={{ px: 1.5, py: 1.25, minHeight: 72, alignItems: 'center' }}
+        sx={{ px: 1.5, py: 1.25, minHeight: 72, alignItems: 'center', borderRadius: 'inherit' }}
       >
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <HostIdentity row={row} />

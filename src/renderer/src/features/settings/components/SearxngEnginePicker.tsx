@@ -155,7 +155,7 @@ export function SearxngEnginePicker({
 
   return (
     <Stack spacing={2}>
-      <Card>
+      <Card sx={{ borderRadius: 1.5 }}>
         <Tabs
           value={selectionFilter}
           onChange={(_, value: SearxngSelectionFilter) => {

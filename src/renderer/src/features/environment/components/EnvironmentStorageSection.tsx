@@ -287,7 +287,7 @@ export function EnvironmentStorageSection({
   }
 
   return (
-    <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+    <Paper variant="outlined" sx={{ p: 2, borderRadius: 1.5 }}>
       <Stack spacing={2}>
         <Stack
           direction={{ xs: 'column', sm: 'row' }}
@@ -400,7 +400,7 @@ export function EnvironmentStorageSection({
           </Stack>
 
           {sharedRootsDraft.length > 0 ? (
-            <Paper variant="outlined" sx={{ borderRadius: 1.5, overflow: 'hidden', mt: 0.5 }}>
+            <Paper variant="outlined" sx={{ borderRadius: 1, overflow: 'hidden', mt: 0.5 }}>
               <Stack divider={<Divider flexItem />}>
                 {sharedRootsDraft.map((root) => {
                   const summary = config?.sharedRootSummaries?.find((s) => s.path === root)

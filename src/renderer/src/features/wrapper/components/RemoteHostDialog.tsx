@@ -69,7 +69,7 @@ function AuthenticationOption({
         alignItems: 'flex-start',
         border: 1,
         borderColor: selected ? 'primary.main' : 'divider',
-        borderRadius: 2,
+        borderRadius: 1.5,
         bgcolor: selected ? 'action.selected' : 'background.paper',
         transition: 'border-color 180ms ease, background-color 180ms ease',
         '&:hover': { bgcolor: selected ? 'action.selected' : 'action.hover' },
@@ -114,7 +114,7 @@ export function RemoteHostDialog({
       onClose={busy ? undefined : onClose}
       maxWidth="sm"
       fullWidth
-      slotProps={{ paper: { sx: { borderRadius: 3 } } }}
+      slotProps={{ paper: { sx: { borderRadius: 2.5 } } }}
     >
       <DialogTitle component="div" sx={{ px: 3, pt: 3, pb: 1 }}>
         <Typography variant="h5" sx={{ fontWeight: 750 }}>

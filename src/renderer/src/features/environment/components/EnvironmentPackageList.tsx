@@ -56,7 +56,7 @@ export function EnvironmentPackageList({
               py: 0.75,
               border: 1,
               borderColor: 'divider',
-              borderRadius: 1.5
+              borderRadius: 1
             }}
           >
             <Stack direction="row" spacing={1} sx={{ alignItems: 'baseline' }}>

@@ -138,7 +138,7 @@ export function permissionIconBadgeSx(
     return {
       width: size,
       height: size,
-      borderRadius: 1,
+      borderRadius: 0.75,
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',

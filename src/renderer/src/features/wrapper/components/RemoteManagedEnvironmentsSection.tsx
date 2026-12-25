@@ -163,7 +163,7 @@ export function RemoteManagedEnvironmentsSection({
       {error && <Alert severity="error">{error}</Alert>}
 
       {!snapshot && !loading && !error && (
-        <Paper variant="outlined" sx={{ p: 2, borderRadius: 1 }}>
+        <Paper variant="outlined" sx={{ p: 2, borderRadius: 1.5 }}>
           <Typography variant="body2" color="text.secondary">
             {remoteSetupCopy.remoteEnvNotLoadedYet}
           </Typography>
@@ -186,7 +186,7 @@ export function RemoteManagedEnvironmentsSection({
           </Typography>
 
           {snapshot.environments.length === 0 ? (
-            <Paper variant="outlined" sx={{ p: 2, borderRadius: 1 }}>
+            <Paper variant="outlined" sx={{ p: 2, borderRadius: 1.5 }}>
               <Typography variant="body2" color="text.secondary">
                 {remoteSetupCopy.remoteEnvEmpty}
               </Typography>
@@ -200,7 +200,7 @@ export function RemoteManagedEnvironmentsSection({
                     key={entry.envId}
                     variant="outlined"
                     data-phi-remote-env-row={entry.envId}
-                    sx={{ p: 1.5, borderRadius: 1 }}
+                    sx={{ p: 1.5, borderRadius: 1.5 }}
                   >
                     <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
                       <Box sx={{ flex: 1, minWidth: 0 }}>

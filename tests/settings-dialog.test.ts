@@ -12,6 +12,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
 import SettingsDialog from '../src/renderer/src/components/SettingsDialog'
+import { SETTINGS_RADIUS } from '../src/renderer/src/features/settings/lib/settingsRadius'
+import { createMinimalTheme } from '../src/renderer/src/minimalTheme'
 import { ReleaseHistorySection } from '../src/renderer/src/features/team/components/ReleaseHistorySection'
 import { TeamPublishSection } from '../src/renderer/src/features/team/components/TeamPublishSection'
 import { TeamSourceList } from '../src/renderer/src/features/team/components/TeamSourceList'
@@ -488,13 +490,13 @@ test('memory settings list each project with lesson recording tied to project me
   assert.equal((markup.match(/disabled=""/g) ?? []).length, 4)
 })
 
-test('settings dialog wires compositor-only flower-bloom transition hooks', () => {
+test('settings dialog uses a calm single-layer compositor transition without ripple clip-path or rotation', () => {
   const markup = renderSettingsDialog({ category: 'general' })
   assert.match(markup, /data-phi-settings-dialog="true"/)
-  assert.match(markup, /data-phi-settings-bloom-aura="true"/)
-  assert.match(markup, /data-phi-settings-bloom-sidebar="true"/)
-  assert.match(markup, /data-phi-settings-bloom-content="true"/)
-  assert.match(markup, /data-phi-settings-bloom-close="true"/)
+  assert.match(markup, /data-phi-settings-sidebar="true"/)
+  assert.match(markup, /data-phi-settings-content="true"/)
+  assert.match(markup, /data-phi-settings-close="true"/)
+  assert.doesNotMatch(markup, /data-phi-settings-bloom-aura/)
 
   const transitionSource = readFileSync(
     new URL(
@@ -503,7 +505,7 @@ test('settings dialog wires compositor-only flower-bloom transition hooks', () =
     ),
     'utf8'
   )
-  assert.match(transitionSource, /clipPath:\s*'ellipse\(/)
+  assert.doesNotMatch(transitionSource, /ellipse\(|rotate\(/)
   assert.match(transitionSource, /prefersReducedMotion\(\)/)
   assert.doesNotMatch(transitionSource, /offsetHeight|offsetWidth|getBoundingClientRect/)
 })
@@ -518,4 +520,92 @@ test('appearance settings expose three background style options defaulting to we
     /<input[^>]*name="background-style"[^>]*checked=""[^>]*>|<input[^>]*checked=""[^>]*name="background-style"[^>]*>/
   )?.[0]
   assert.ok(checkedRadio?.includes('value="sky"'))
+})
+
+test('settings dialog enforces four-tier concentric border-radius hierarchy under minimal theme', () => {
+  const baseTheme = createMinimalTheme('light')
+  const base = Number(baseTheme.shape.borderRadius)
+  assert.equal(base, 8)
+  assert.equal(SETTINGS_RADIUS.shell * base, 20)
+  assert.equal(SETTINGS_RADIUS.card * base, 12)
+  assert.equal(SETTINGS_RADIUS.navRow * base, 10)
+  assert.equal(SETTINGS_RADIUS.control * base, 8)
+  assert.equal(SETTINGS_RADIUS.navIcon * base, 7)
+  assert.equal(SETTINGS_RADIUS.badge * base, 6)
+  assert.ok(
+    SETTINGS_RADIUS.shell > SETTINGS_RADIUS.card &&
+      SETTINGS_RADIUS.card > SETTINGS_RADIUS.navRow &&
+      SETTINGS_RADIUS.navRow > SETTINGS_RADIUS.control &&
+      SETTINGS_RADIUS.control > SETTINGS_RADIUS.navIcon &&
+      SETTINGS_RADIUS.navIcon > SETTINGS_RADIUS.badge
+  )
+
+  const theme = createTheme(baseTheme, {
+    components: { MuiDialog: { defaultProps: { disablePortal: true } } }
+  })
+  const markup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(SettingsDialog, {
+        open: true,
+        category: 'permissions',
+        onCategoryChange: () => undefined,
+        onClose: () => undefined,
+        providers: [provider],
+        personaMarkdown: null,
+        onSavePersonaMarkdown: async () => undefined,
+        onRefresh: async () => undefined,
+        onOpenAddProvider: () => undefined,
+        onLogout: () => undefined,
+        projects: [
+          {
+            id: 'project-1',
+            name: 'test',
+            location: {
+              kind: 'local',
+              path: '/Users/example/Downloads/Work/App/Phi',
+              realPath: '/Users/example/Downloads/Work/App/Phi'
+            },
+            workingDirectory: '/Users/example/Downloads/Work/App/Phi',
+            permissionMode: 'ask',
+            createdAt: '2026-09-06T00:00:00.000Z'
+          }
+        ],
+        models: [],
+        pendingApproval: null,
+        updatingProjectId: null,
+        onUpdateProjectPermissionMode: () => undefined,
+        onUpdateProjectDefaults: () => undefined,
+        onProjectUpdated: () => undefined,
+        onOpenApprovalSession: () => undefined,
+        onRespondApproval: () => undefined,
+        noProjectTaskFolder: '/Users/example/Documents/Codex',
+        allowExternalFileRead: false,
+        preventSleepDuringRuns: false,
+        nextActionSuggestionsEnabled: true,
+        fileOpenConversationLayout: 'sidebar',
+        isSavingAppSettings: false,
+        onUpdateAppSettings: () => undefined,
+        onPickNoProjectTaskFolder: () => undefined,
+        environmentSnapshot: null,
+        isLoadingEnvironment: false,
+        isRedetectingEnvironment: false,
+        onRedetectEnvironment: async () => undefined,
+        onSetEnvironmentToolPath: async () => undefined,
+        themeMode: 'light',
+        onSelectThemeMode: () => undefined,
+        themePalette: 'plotdb',
+        onSelectThemePalette: () => undefined
+      })
+    )
+  )
+
+  // Verify Emotion SSR emits exact 20px shell, 12px cards, 10px nav rows, 8px controls, 7px nav icons, and 6px badges
+  assert.match(markup, /border-radius:20px/)
+  assert.match(markup, /border-radius:12px/)
+  assert.match(markup, /border-radius:10px/)
+  assert.match(markup, /border-radius:8px/)
+  assert.match(markup, /border-radius:7px/)
+  assert.match(markup, /border-radius:6px/)
 })
